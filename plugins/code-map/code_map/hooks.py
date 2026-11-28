@@ -83,7 +83,7 @@ def handle(event, payload):
             prompt = payload.get('prompt')
             if skip_prompt(prompt):
                 return None
-            hits = [h for h in store.search(root, prompt, limit=12) if h['type'] == 'note'][:6]
+            hits = store.search(root, prompt, limit=6, notes_only=True, specific_only=True)
             store.record_event(root, 'hook:UserPromptSubmit', None, 'notes=%d' % len(hits))
             if not hits:
                 return None

@@ -7,6 +7,7 @@ Two kinds of data, kept apart on purpose:
 
 Standard library only (Python 3.9+), like the existing ~/.claude hooks.
 """
+import math
 import os
 import re
 import secrets
@@ -387,37 +388,65 @@ class Store:
 
     # ---- search ----
 
-    def search(self, root, query, limit=8):
-        """Notes and paths that match the words of a query (trigram: substrings, Korean included). Notes rank first."""
+    def search(self, root, query, limit=8, notes_only=False, specific_only=False):
+        """Notes, then paths, that match the words of a query (trigram: substrings, Korean included).
+
+        Notes are ranked by the rarity of the words they match (IDF over live notes), like ~/.claude/hooks/memory-recall.py.
+        specific_only (the prompt hook): keep a note only if it matches a rare word, or two or more words, so a common word
+        such as 'test' alone does not pull notes into every prompt.
+        """
         terms = query_terms(query)
         if not terms:
             return []
-        scores = {}
+        found = {}
         long_terms = [t for t in terms if len(t) >= 3]
         if long_terms:
             expr = ' OR '.join('"%s"' % t.replace('"', '""') for t in long_terms)
             try:
                 rows = self.con.execute(
                     "SELECT ref, path, body, bm25(search) AS rank FROM search WHERE search MATCH ? AND (root = ? OR root = '') "
-                    'ORDER BY rank LIMIT 200', (expr, root)).fetchall()
+                    'ORDER BY rank LIMIT 300', (expr, root)).fetchall()
             except sqlite3.OperationalError:
                 rows = []
             for row in rows:
-                hay = (row['path'] + ' ' + row['body']).lower()
-                hits = sum(1 for t in terms if t in hay)
-                scores[row['ref']] = (hits, -row['rank'], row['path'], row['body'])
+                found[row['ref']] = (row['path'], row['body'], -row['rank'])
         for t in terms:
             if len(t) >= 3:
                 continue
+            pattern = '%' + like_escape(t) + '%'
             for row in self.con.execute(
-                    "SELECT ref, path, body FROM search WHERE (root = ? OR root = '') AND (path LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\') LIMIT 100",
-                    (root, '%' + like_escape(t) + '%', '%' + like_escape(t) + '%')):
-                if row['ref'] not in scores:
-                    hay = (row['path'] + ' ' + row['body']).lower()
-                    scores[row['ref']] = (sum(1 for x in terms if x in hay), 0.0, row['path'], row['body'])
-        ranked = sorted(scores.items(), key=lambda kv: (-kv[1][0], 0 if kv[0].startswith('note:') else 1, -kv[1][1], kv[0]))
+                    "SELECT ref, path, body FROM search WHERE (root = ? OR root = '') AND (path LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\') LIMIT 200",
+                    (root, pattern, pattern)):
+                found.setdefault(row['ref'], (row['path'], row['body'], 0.0))
+        live = self.con.execute('SELECT COUNT(*) FROM notes WHERE replaced_by IS NULL').fetchone()[0]
+        rare = max(2, int(round(0.05 * live)))
+        frequency = {}
+
+        def df(term):
+            if term not in frequency:
+                frequency[term] = self.con.execute(
+                    'SELECT COUNT(*) FROM notes WHERE replaced_by IS NULL AND (instr(lower(text), ?) > 0 OR instr(lower(path), ?) > 0)',
+                    (term, term)).fetchone()[0]
+            return frequency[term]
+
+        ranked = []
+        for ref, (path, body, rank) in found.items():
+            hay = (path + ' ' + body).lower()
+            matched = [t for t in terms if t in hay]
+            if not matched:
+                continue
+            if ref.startswith('note:'):
+                if specific_only and len(matched) < 2 and not any(df(t) <= rare for t in matched):
+                    continue
+                score = sum(math.log((live + 1.0) / (df(t) + 0.5)) for t in matched)
+                ranked.append((0, -score, -len(matched), ref, len(matched)))
+            elif not notes_only:
+                ranked.append((1, -float(len(matched)), -rank, ref, len(matched)))
+        ranked.sort()
         out = []
-        for ref, (hits, _rank, path, body) in ranked[:limit]:
+        for _group, _a, _b, ref, hits in ranked:
+            if len(out) >= limit:
+                break
             if ref.startswith('note:'):
                 note = self.get_note(ref[5:])
                 if note and not note['replaced_by']:
@@ -471,8 +500,12 @@ def like_escape(text):
     return text.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
 
 
-STOP_WORDS = {'the', 'and', 'for', 'with', 'this', 'that', 'from', 'into', 'please', 'file', 'code',
-              '이거', '그거', '저거', '해줘', '해주세요', '있는', '하는', '그리고', '이번', '지금'}
+STOP_WORDS = {'the', 'and', 'for', 'with', 'this', 'that', 'from', 'into', 'please', 'file', 'code', 'fix', 'add', 'make', 'check',
+              'run', 'update', 'change', 'what', 'how', 'why', 'can', 'you', 'show', 'tell', 'me', 'it', 'is', 'are', 'to', 'of',
+              'in', 'on', 'an', 'be', 'do', 'does', 'did', 'not', 'all', 'some', 'there', 'here', 'about', 'then', 'than',
+              '이거', '그거', '저거', '해줘', '해주세요', '있는', '하는', '그리고', '이번', '지금', '좀', '그럼', '그냥', '한번'}
+# A Korean request verb at the end of a word (고쳐줘, 확인해줘, 돌려줘, 알려주세요 ...) carries no topic.
+KO_REQUEST_END = re.compile(r'(?:주세요|해줘|줘|해봐|봐줘|할래|하자|하세요|해주라)$')
 
 
 def query_terms(query, max_terms=12):
@@ -486,6 +519,8 @@ def query_terms(query, max_terms=12):
         if len(word) < 2 or word in STOP_WORDS:
             continue
         if re.match(r'^[가-힣]+$', word):
+            if KO_REQUEST_END.search(word):
+                continue
             word = re.sub(r'(으로|에서|에게|까지|부터|이랑|하고|이고|이다|입니다|은|는|이|가|을|를|에|의|도|로|와|과)$', '', word) or word
             if len(word) < 2:
                 continue
