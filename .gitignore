@@ -28,6 +28,9 @@ package-backup.json
 .Trash-*
 packages/plugin/typedoc
 plugins
+# Round h (2026-11-29): the line above came from the initial template; this repository's own Claude Code / Codex plugins live in
+# the top-level /plugins folder. Nested folders named plugins (for example under references/) stay ignored.
+!/plugins/
 gh-pages
 .vscode/ipch
 dev-packages/electron/compile_commands.json

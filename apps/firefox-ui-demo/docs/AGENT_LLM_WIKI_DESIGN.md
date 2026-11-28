@@ -272,6 +272,22 @@ owner: "llm-wiki에는 에이전트 entity를 위한 것과 physical world가 �
 
 ## 12. git 호환 (owner 방향 2026-11-29, 세부는 제안)
 
+### 12.0 방향 바뀜: 원본은 SQLite (owner 2026-11-29 04:1x)
+
+owner: "md 보다는 역시 sqlite 안에 있어서 보다 더 프로그래밍적으로 동작되어야 할 것 같아."
+
+- **바뀌는 것:** 원본은 SQLite다. 아래 12.1의 '원본: md 파일'과 'SQLite: 다시 만드는 색인', 12.5의 'Agent별 git 위키 + SQLite 색인'은 이 방향으로 대체된다. §8의 원래 추천(SQLite가 원본)으로 돌아간 것이다.
+- **그대로인 것:** 두 갈래 구분(§11), 쓰는 쪽은 하나(12.2 첫 줄), 원천·민감 정보 원칙(12.3), 갈래별 공유 원칙(12.4의 표).
+- **git 호환은 내보내기로 잇는다(제안):**
+  - 다시 만들 수 있는 것(코드 구조 등)은 내보내지 않는다.
+  - 다시 만들 수 없는 의미(메모·결정·관계)만 결정적 JSONL로 내보낸다. 같은 내용이면 같은 바이트다.
+  - 내보내기는 이력·검토·백업·기기 이동용이고, 사람이 직접 고치지 않는다.
+- **같이 와야 하는 것:** 쓰기 API 하나(검증·출처 기록), 내보내기·가져오기, 스키마 버전. 지금 온톨로지(`ontology.sqlite`)는 이 셋이 없어서 굳었다.
+- **대가:**
+  - Codex·Claude가 파일로 바로 읽지 못한다. MCP나 명령줄이 필요하다.
+  - 12.4 마지막 줄 "파일이라 그대로 읽을 수 있다"는 더 이상 성립하지 않는다.
+- 세계 쪽 코드 지도는 이 방향으로 §13에서 v0을 만들었다.
+
 먼저 구분한다.
 - **git 호환 형식:** 파일로 읽고 고칠 수 있고, 이력·diff·되돌리기가 git으로 된다.
 - **git 원격 공유:** push해서 다른 사람·기기와 나눈다.
@@ -323,3 +339,53 @@ owner: "llm-wiki에는 에이전트 entity를 위한 것과 physical world가 �
   - 색인을 지우고 다시 만들어도 꺼내 쓰기 결과가 같음
   - 편집기로 고친 페이지가 사람 리비전으로 들어옴
   - 커밋 전 검사가 비밀값을 막음
+
+## 13. 코드 지도 플러그인 v0: Claude Code·Codex에 MCP + hook (라운드 h, 2026-11-29)
+
+owner 질문: "온톨로지는 따로 플러그인 같은 걸로 만들어서 클로드코드나 코덱스 연결 가능?", "단순히 mcp만이 아니라 hook 연계까지 생각중". 그리고 §12.0(원본은 SQLite).
+
+### 13.1 무엇을 만들었나
+
+- **위치:** `plugins/code-map/`(가칭). EG-Desk와 따로 설치하는 플러그인이다.
+  - Python 3.9 표준 라이브러리만 쓴다. 이 맥에는 시스템 node가 없고, 사용자의 기존 `~/.claude/hooks`도 python3 표준 라이브러리만 쓴다.
+- **저장:** 저장소마다 SQLite 하나를 `<git 공용 폴더>/code-map/map.sqlite`에 둔다. 커밋되지 않고 `git status`에도 안 나오며, 같은 저장소의 worktree끼리 공유한다.
+  - **구조:** 폴더·파일(blob)·최상위 심볼·상대 import·시험 관계. git에서 다시 만들고, 바뀌지 않은 파일은 지난 결과를 다시 쓴다.
+  - **의미:** 경로(파일, 폴더, `file#symbol`, 저장소)에 붙는 메모. 종류는 rule·decision·warning·todo·note이고, 시간 상태는 present·future·alt·past·vision이며, 작성자·근거가 붙는다.
+  - 파일이 바뀌면 그 파일과 심볼의 메모가 stale이 된다.
+  - 시간 상태는 사용자의 WM 파일 지도 `t`와 같고, 현황판의 '앞으로·후보 공간'과 같은 생각이다.
+- **MCP 도구 6개:** map_overview, map_search(trigram이라 한국어·경로 일부도 찾음), map_node, map_note, map_note_update(confirm으로 stale 해제), map_refresh.
+- **hook 4개:**
+
+| 시점 | 하는 일 |
+|---|---|
+| SessionStart | 다시 훑기(증분) 뒤 개요: 메모 수, 최근 메모, stale 메모 |
+| UserPromptSubmit | 프롬프트 낱말과 맞는 메모만 넣음 |
+| PreToolUse | 고칠 파일과 그 심볼·폴더의 메모를 넣음(Claude Write/Edit/MultiEdit/NotebookEdit, Codex apply_patch) |
+| PostToolUse | 그 파일의 메모를 stale로 표시하고 어떤 메모인지 알림 |
+
+- **에이전트를 막지 않음:** hook은 막는 출력을 내지 않는다. 오류가 나면 조용히 지나가고 기록만 남긴다.
+- **그 밖의 명령:**
+  - 메모 내보내기·가져오기(JSONL)
+  - WM 파일 지도 가져오기(`import-wm`, 예전 평면형·새 트리형)
+  - Codex 설정 조각 출력(`codex-config`)
+
+### 13.2 검증
+
+- **단위 시험 13개:** 임시 git 저장소에서 저장, 훑기, 내보내기 멱등, WM 두 형식, MCP(직접 호출과 stdio 하위 프로세스), hook(두 형식과 출력 없는 경우)을 확인한다.
+- **Claude Code 2.1.332 실행 3회(Haiku):** `--restricted --plugin-dir`로 사용자·프로젝트 설정을 무시하고, EG-Desk 로컬 복제본에서 돌렸다.
+  - A: SessionStart·UserPromptSubmit hook이 success였다. 모델이 도구 없이 주입된 메모 id를 정확히 답했다.
+  - B: 모델이 `mcp__plugin_code-map_code-map__map_search`를 호출했고, 결정 메모 id로 답했다.
+  - C: Edit로 실제 편집했다. PreToolUse가 메모 3개를 넣었고 PostToolUse가 2개를 stale로 바꿨다. 모델은 id 3개를 모두 답했다.
+- **Codex 0.171.0-alpha.13 실행 2회:**
+  - 조건: `--ephemeral --ignore-user-config --dangerously-bypass-hook-trust`이고, MCP와 hook은 `-c`로만 붙였다. 사용자 `~/.codex` 설정은 그대로다.
+  - D: hook 2개가 켜졌다. MCP `map_search`가 완료됐고 답이 정확했다.
+  - E: `apply_patch`로 실제 편집했다. 편집 전후 hook이 기록됐다. 모델은 스스로 `map_node`도 불렀다.
+- **크기:** EG-Desk는 파일 2,666개, 심볼 8,461개에서 첫 훑기 2.26초, 다시 훑기 0.30초, 지도 19.6MB다. Grammar-ON은 4,972개, 14,639개에서 3.96초, 0.98초, 28.3MB다.
+
+### 13.3 정해 주셔야 할 것
+
+1. **이름:** 'code-map', 도구 이름 map_*, 메모 종류 이름. 전부 가칭이다.
+2. **EG-Desk 안 엔진에도 붙일지:** EG-Desk가 띄우는 Claude는 사용자 hook을 일부러 끈다(D-S2). 이 플러그인은 지금 '따로 띄운' Claude Code·Codex용이다. EG-Desk 안 Codex(app-server)에서 사용자 hook이 도는지는 미확인이다.
+3. **메모를 git에 올릴지:** 내보낸 JSONL을 코드 저장소에 둘지, 별도 저장소에 둘지(§12.4), 아예 올리지 않을지.
+4. **Stop hook 점검:** 편집 뒤 stale 메모를 정리하지 않고 끝내려 하면 한 번 붙잡을지. 사용자의 `stop-evidence-check.py` 같은 방식이다. 기본 꺼짐을 추천한다.
+5. **온톨로지와의 관계:** 지금 `ontology.sqlite`(개념 지도)는 따로다. 같은 저장 규약으로 합칠지, 코드 지도에서 개념으로 잇는 관계만 둘지.

@@ -1,0 +1,92 @@
+# code-map (가칭)
+
+git 저장소 하나의 지도를 SQLite에 담습니다. 지도에는 폴더, 파일, 심볼, import, 시험 관계가 있고, 사람과 에이전트가 경로에 남긴 메모가 있습니다. Claude Code와 Codex에는 두 길로 붙습니다.
+
+- **MCP 도구:** 에이전트가 필요할 때 꺼내 씁니다.
+- **hook:** 정해진 순간에 맞는 메모를 넣고, 편집 뒤에는 그 파일의 메모를 오래된 것으로 표시합니다. 모델이 도구를 부를지와 상관없이 동작합니다.
+
+설계 배경은 `apps/firefox-ui-demo/docs/AGENT_LLM_WIKI_DESIGN.md` §12와 §13에 있습니다. 이 플러그인은 그 문서의 '세계 쪽 코드 지도' v0입니다.
+
+## 저장
+
+| 무엇 | 어디 | 원본인가 |
+|---|---|---|
+| 지도 파일 | `$(git rev-parse --git-common-dir)/code-map/map.sqlite` | 예. `CODE_MAP_DB`로 위치를 바꿀 수 있음 |
+| 구조(폴더·파일·심볼·import·시험) | 지도 안 | 아니오. git에서 언제든 다시 만듦 |
+| 메모 | 지도 안 | 예. 다시 만들 수 없는 유일한 데이터 |
+| 메모 내보내기 | `code_map.py export --out <파일>` | 아니오. git 이력·검토·백업·기기 이동용 JSONL |
+
+지도는 `.git` 안에 있습니다. 그래서 커밋되지 않고 `git status`에도 나오지 않습니다. 같은 저장소의 작업 폴더(worktree)끼리는 메모를 같이 봅니다.
+
+메모에는 종류와 시간 상태가 있습니다.
+
+- **종류:** `rule`(편집할 때 지킬 것), `decision`(왜 이렇게 됐나), `warning`(함정), `todo`, `note`
+- **시간 상태:** `present`, `future`, `alt`, `past`, `vision`. WM 파일 지도의 `t`와 같습니다.
+
+메모의 파일이 바뀌면 그 메모는 `stale`이 됩니다. 다시 훑을 때 blob 해시가 달라졌거나, 편집 직후 hook이 표시한 경우입니다.
+
+## Claude Code
+
+한 세션에만 올려 보기(설정 파일을 건드리지 않음):
+
+```bash
+claude --plugin-dir /path/to/EG-Desk-Dev-Space/plugins/code-map
+```
+
+계속 쓰려면 팀 마켓플레이스에 올려 `/plugin install`로 설치합니다. 플러그인을 켜면 구성 요소가 다음처럼 들어옵니다.
+
+- MCP 서버 `plugin:code-map:code-map`. 도구 이름은 `mcp__plugin_code-map_code-map__map_*`입니다.
+- `hooks/hooks.json`의 hook 4개: SessionStart, UserPromptSubmit, PreToolUse·PostToolUse(Write|Edit|MultiEdit|NotebookEdit)
+- 스킬 `code-map`
+
+## Codex
+
+아래 명령이 이 checkout의 절대 경로로 된 설정 조각을 출력합니다.
+
+```bash
+python3 plugins/code-map/bin/code_map.py codex-config
+```
+
+출력은 두 덩어리입니다.
+
+- `[mcp_servers.code_map]` 항목: `~/.codex/config.toml`이나 신뢰한 저장소의 `.codex/config.toml`에 넣습니다.
+- hook: `~/.codex/hooks.json`이나 `<repo>/.codex/hooks.json`에 넣습니다. 편집 hook의 matcher는 `apply_patch|Edit|Write`입니다.
+
+Codex는 새 hook을 `/hooks`에서 한 번 검토하고 신뢰해야 실행합니다.
+
+## 명령줄
+
+```bash
+python3 bin/code_map.py scan                 # 다시 훑기(바뀐 파일만 다시 읽음)
+python3 bin/code_map.py status               # 개요
+python3 bin/code_map.py search "민감 칸"      # 메모와 경로 찾기
+python3 bin/code_map.py node src/a.mjs       # 한 경로의 모든 것
+python3 bin/code_map.py note src/a.mjs "규칙" --kind rule --time present
+python3 bin/code_map.py export --out notes.jsonl
+python3 bin/code_map.py import notes.jsonl   # 같은 id는 updated_at이 더 새 것만 받음
+python3 bin/code_map.py import-wm            # .claude/wm/file-map.json 메모 가져오기(예전 평면형·새 트리형 모두)
+```
+
+## 지키는 것
+
+- **표준 라이브러리만 씁니다.** Python 3.9 이상이 필요하고 설치할 패키지가 없습니다. macOS 기본 `python3`로 돕니다.
+- **hook은 에이전트를 막지 않습니다.** 오류가 나면 아무것도 출력하지 않고 종료 코드 0으로 끝냅니다. 오류는 지도 옆 `hook-errors.log`에 남습니다.
+- **편집 hook은 지도를 만들지 않습니다.** 지도가 아직 없으면 SessionStart나 MCP 도구가 처음 훑을 때까지 조용히 지나갑니다.
+- **비밀값처럼 보이는 메모는 거부합니다.** API 키, 토큰, 개인 키 형식이 대상입니다. 메모는 4,000자까지입니다.
+- **hook 맥락은 사실 문장으로 씁니다.** Claude Code 문서는 지시처럼 쓴 hook 문장이 프롬프트 주입 방어에 걸릴 수 있다고 경고합니다.
+
+## 측정(2026-11-29)
+
+| 저장소 | 파일 | 심볼 | 첫 훑기 | 다시 훑기 | 지도 크기 |
+|---|---|---|---|---|---|
+| EG-Desk-Dev-Space | 2,666 | 8,461 | 2.26초 | 0.30초 | 19.6MB |
+| Grammar-ON | 4,972 | 14,639 | 3.96초 | 0.98초 | 28.3MB |
+
+hook 한 번은 0.07~0.10초이고, SessionStart는 다시 훑기를 포함해 약 0.85초입니다(EG-Desk 기준).
+
+## 한계(v0)
+
+- 심볼과 import는 정규식으로 찾습니다. 대상은 최상위 선언(JS/TS, Python, Go, Rust, shell)과 상대 경로 import뿐입니다.
+- 셸 명령으로 바꾼 파일(`sed -i` 등)은 편집 hook에 잡히지 않습니다. 다음 훑기 때 blob이 바뀐 것으로 stale이 됩니다.
+- 작업 폴더가 여럿이면 stale 판정은 마지막으로 훑은 작업 폴더의 파일을 기준으로 합니다.
+- 파일이 수만 개인 저장소는 첫 훑기가 SessionStart 제한(30초)을 넘길 수 있습니다. 이때는 `scan`을 먼저 한 번 돌려 두면 됩니다.

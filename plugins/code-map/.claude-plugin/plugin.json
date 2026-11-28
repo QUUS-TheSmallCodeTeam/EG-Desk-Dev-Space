@@ -1,0 +1,9 @@
+{
+  "name": "code-map",
+  "version": "0.1.0",
+  "description": "A SQLite map of the current git repository (folders, files, symbols, imports, tests) with notes that people and agents leave on paths. MCP tools read and write it; hooks bring the right notes in at session start, per prompt and before edits.",
+  "author": {
+    "name": "QUUS-TheSmallCodeTeam"
+  },
+  "keywords": ["code-map", "notes", "sqlite", "hooks", "mcp"]
+}
