@@ -362,6 +362,7 @@ owner 질문: "온톨로지는 따로 플러그인 같은 걸로 만들어서 �
 | UserPromptSubmit | 프롬프트 낱말과 맞는 메모를 넣음. 낱말 희소도(IDF)로 순위를 매기고, 드문 낱말이 맞거나 낱말이 둘 이상 맞은 메모만 넣음(흔한 낱말 하나로는 안 넣음) |
 | PreToolUse | 고칠 파일과 그 심볼·폴더의 메모를 넣음(Claude Write/Edit/MultiEdit/NotebookEdit, Codex apply_patch) |
 | PostToolUse | 그 파일의 메모를 stale로 표시하고 어떤 메모인지 알림 |
+| Stop(기본 꺼짐) | 이번 세션에서 고친 파일의 메모가 stale인 채 끝내려 하면 한 번 붙잡음(메모당 세션에 한 번). `config stop-check on` 또는 `CODE_MAP_STOP_CHECK=1` |
 
 - **에이전트를 막지 않음:** hook은 막는 출력을 내지 않는다. 오류가 나면 조용히 지나가고 기록만 남긴다.
 - **그 밖의 명령:**
@@ -371,7 +372,7 @@ owner 질문: "온톨로지는 따로 플러그인 같은 걸로 만들어서 �
 
 ### 13.2 검증
 
-- **단위 시험 14개:** 임시 git 저장소에서 저장, 훑기, 내보내기 멱등, WM 두 형식, MCP(직접 호출, stdio 하위 프로세스, 플러그인 폴더에서 돌 때 `cwd` 필수), hook(두 형식과 출력 없는 경우)을 확인한다.
+- **단위 시험 15개(Stop 점검 포함):** 임시 git 저장소에서 저장, 훑기, 내보내기 멱등, WM 두 형식, MCP(직접 호출, stdio 하위 프로세스, 플러그인 폴더에서 돌 때 `cwd` 필수), hook(두 형식과 출력 없는 경우)을 확인한다.
 - **Claude Code 2.1.332 실행 3회(Haiku):** `--restricted --plugin-dir`로 사용자·프로젝트 설정을 무시하고, EG-Desk 로컬 복제본에서 돌렸다.
   - A: SessionStart·UserPromptSubmit hook이 success였다. 모델이 도구 없이 주입된 메모 id를 정확히 답했다.
   - B: 모델이 `mcp__plugin_code-map_code-map__map_search`를 호출했고, 결정 메모 id로 답했다.
@@ -389,6 +390,11 @@ owner 질문: "온톨로지는 따로 플러그인 같은 걸로 만들어서 �
   - 상대 명령은 `cwd` 기준으로 푼다. 그래서 기성 플러그인처럼 `cwd: "."`(플러그인 폴더)를 쓴다.
   - MCP 클라이언트가 roots 기능을 주지 않는다(initialize의 capabilities에 없음).
   - 그래서 서버가 플러그인 폴더에서 돌 때는 tools/list에서 `cwd`를 필수로 바꾼다. Claude Code와 `-c` 방식은 지금처럼 생략할 수 있다.
+- **Stop 점검 실제 실행(Claude Code, Haiku, stop-check on):** 메모 이야기 없이 주석 한 줄만 넣게 했다.
+  1. PostToolUse가 메모 2개를 stale로 바꿨다.
+  2. 끝내려 할 때 Stop이 그 2개를 들어 붙잡았다.
+  3. 모델이 둘 다 `map_note_update confirm=true`로 확인했다(메모 stale=0).
+  4. 두 번째 Stop은 출력이 없었고 끝났다.
 - **크기:** EG-Desk는 파일 2,666개, 심볼 8,461개에서 첫 훑기 2.26초, 다시 훑기 0.30초, 지도 19.6MB다. Grammar-ON은 4,972개, 14,639개에서 3.96초, 0.98초, 28.3MB다.
 - **프롬프트 hook 정밀도(EG-Desk WM 메모 280개를 가져온 지도):**
   - "테스트 돌려줘"와 "오늘 점심 뭐 먹지"는 아무것도 넣지 않는다. 개선 전에는 처음 것에 메모 6개가 들어갔다.
@@ -400,5 +406,5 @@ owner 질문: "온톨로지는 따로 플러그인 같은 걸로 만들어서 �
 1. **이름:** 'code-map', 도구 이름 map_*, 메모 종류 이름. 전부 가칭이다.
 2. **EG-Desk 안 엔진에도 붙일지:** EG-Desk가 띄우는 Claude는 사용자 hook을 일부러 끈다(D-S2). 이 플러그인은 지금 '따로 띄운' Claude Code·Codex용이다. EG-Desk 안 Codex(app-server)에서 사용자 hook이 도는지는 미확인이다.
 3. **메모를 git에 올릴지:** 내보낸 JSONL을 코드 저장소에 둘지, 별도 저장소에 둘지(§12.4), 아예 올리지 않을지.
-4. **Stop hook 점검:** 편집 뒤 stale 메모를 정리하지 않고 끝내려 하면 한 번 붙잡을지. 사용자의 `stop-evidence-check.py` 같은 방식이다. 기본 꺼짐을 추천한다.
+4. **Stop hook 점검:** 만들었고 기본은 꺼져 있다(사용자의 `stop-evidence-check.py` 같은 방식). 기본으로 켤지, 저장소별로만 켤지 정해 주셔야 한다.
 5. **온톨로지와의 관계:** 지금 `ontology.sqlite`(개념 지도)는 따로다. 같은 저장 규약으로 합칠지, 코드 지도에서 개념으로 잇는 관계만 둘지.

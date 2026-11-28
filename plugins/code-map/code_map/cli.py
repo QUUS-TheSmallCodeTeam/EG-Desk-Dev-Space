@@ -29,6 +29,7 @@ def codex_config():
         'UserPromptSubmit': [{'hooks': [{'type': 'command', 'command': command + ' UserPromptSubmit', 'timeout': 10}]}],
         'PreToolUse': [{'matcher': 'apply_patch|Edit|Write', 'hooks': [{'type': 'command', 'command': command + ' PreToolUse', 'timeout': 10}]}],
         'PostToolUse': [{'matcher': 'apply_patch|Edit|Write', 'hooks': [{'type': 'command', 'command': command + ' PostToolUse', 'timeout': 10}]}],
+        'Stop': [{'hooks': [{'type': 'command', 'command': command + ' Stop', 'timeout': 10}]}],
     }}
     toml = '[mcp_servers.code_map]\ncommand = "python3"\nargs = [%s, "mcp"]\n' % json.dumps(ENTRY)
     return '# ~/.codex/config.toml (or a trusted <repo>/.codex/config.toml)\n' + toml + \
@@ -62,7 +63,10 @@ def main(argv):
     p.add_argument('file', nargs='?', default=None)
     sub.add_parser('mcp')
     p = sub.add_parser('hook')
-    p.add_argument('event', choices=('SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse'))
+    p.add_argument('event', choices=('SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop'))
+    p = sub.add_parser('config', help='per-repository settings: stop-check on|off')
+    p.add_argument('key', choices=('stop-check',))
+    p.add_argument('value', nargs='?', choices=('on', 'off'))
     sub.add_parser('codex-config')
     args = parser.parse_args(argv)
     cwd = args.cwd or os.getcwd()
@@ -96,6 +100,11 @@ def main(argv):
                   % (root, result['files'], result['symbols'], result['folders'], result['edges'], result['parsed'], result['reused'], result['newly_stale']))
         elif args.command == 'status':
             print(views.overview(store, info))
+            print('stop-check: %s' % ('on' if hooks.stop_check_on(store) else 'off'))
+        elif args.command == 'config':
+            if args.value:
+                store.set_setting(args.key, args.value)
+            print('%s: %s' % (args.key, store.setting(args.key, 'off')))
         elif args.command == 'search':
             print(views.search_view(store.search(root, args.query, limit=args.limit), args.query))
         elif args.command == 'node':

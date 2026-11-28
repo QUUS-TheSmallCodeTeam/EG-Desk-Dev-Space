@@ -128,6 +128,9 @@ def open_store(path):
     con.execute('PRAGMA busy_timeout = 5000')
     con.execute('PRAGMA journal_mode = WAL')
     con.executescript(SCHEMA)
+    if 'session' not in [r['name'] for r in con.execute('PRAGMA table_info(events)')]:
+        con.execute('ALTER TABLE events ADD COLUMN session TEXT')
+    con.execute('CREATE INDEX IF NOT EXISTS events_session ON events (session, kind)')
     row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
     if row is None:
         con.execute("INSERT INTO meta (key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
@@ -341,7 +344,7 @@ class Store:
                         out.append(note_dict(row))
         return out[:limit]
 
-    def mark_stale(self, root, path, at=None):
+    def mark_stale(self, root, path, at=None, session=None):
         """A file was just edited: its notes (and its symbols' notes) may no longer hold."""
         path = file_of(norm_path(path))
         at = at or now_ms()
@@ -353,15 +356,38 @@ class Store:
         try:
             if ids:
                 con.executemany('UPDATE notes SET stale = 1 WHERE id = ?', [(i,) for i in ids])
-            con.execute('INSERT INTO events (at, root, kind, path, detail) VALUES (?,?,?,?,?)', (at, root, 'edit', path, 'stale=%d' % len(ids)))
+            con.execute('INSERT INTO events (at, root, kind, path, detail, session) VALUES (?,?,?,?,?,?)', (at, root, 'edit', path, 'stale=%d' % len(ids), session))
             con.execute('COMMIT')
         except BaseException:
             con.execute('ROLLBACK')
             raise
         return ids
 
-    def record_event(self, root, kind, path=None, detail=None, at=None):
-        self.con.execute('INSERT INTO events (at, root, kind, path, detail) VALUES (?,?,?,?,?)', (at or now_ms(), root, kind, path, detail))
+    def record_event(self, root, kind, path=None, detail=None, at=None, session=None):
+        self.con.execute('INSERT INTO events (at, root, kind, path, detail, session) VALUES (?,?,?,?,?,?)', (at or now_ms(), root, kind, path, detail, session))
+
+    def setting(self, key, default=None):
+        row = self.con.execute('SELECT value FROM meta WHERE key = ?', ('setting:' + key,)).fetchone()
+        return row['value'] if row else default
+
+    def set_setting(self, key, value):
+        self.con.execute('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', ('setting:' + key, str(value)))
+
+    def session_stale_notes(self, session):
+        """Stale notes on the files this session edited that a Stop check has not raised yet in this session."""
+        if not session:
+            return []
+        paths = [r['path'] for r in self.con.execute("SELECT DISTINCT path FROM events WHERE session = ? AND kind = 'edit' ORDER BY path", (session,))]
+        raised = set()
+        for row in self.con.execute("SELECT detail FROM events WHERE session = ? AND kind = 'hook:Stop'", (session,)):
+            raised.update((row['detail'] or '').split())
+        out, seen = [], set()
+        for path in paths:
+            for note in self.notes_for(path, with_ancestors=False, with_symbols=True):
+                if note['stale'] and note['id'] not in raised and note['id'] not in seen:
+                    seen.add(note['id'])
+                    out.append(note)
+        return out
 
     def prune_events(self, keep=5000):
         self.con.execute('DELETE FROM events WHERE id <= (SELECT COALESCE(MAX(id), 0) - ? FROM events)', (keep,))

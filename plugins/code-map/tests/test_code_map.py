@@ -380,6 +380,43 @@ class Hooks(unittest.TestCase):
         self.assertIn('hook:PreToolUse', kinds)
         self.assertIn('edit', kinds)
 
+    def run_stop(self, payload, env=None):
+        out = subprocess.run([sys.executable, ENTRY, 'hook', 'Stop'], input=json.dumps(payload).encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             timeout=60, env=dict(os.environ, **(env or {})))
+        self.assertEqual((out.returncode, out.stderr), (0, b''))
+        text = out.stdout.decode().strip()
+        return json.loads(text) if text else None
+
+    def test_stop_check_is_opt_in_and_raises_each_note_once(self):
+        root = self.repo.root
+        self.run_hook('SessionStart', {'cwd': root, 'source': 'startup'})
+        store = self.repo.store()
+        note = store.add_note('src/a.mjs', 'alpha stays pure', kind='rule', root=root)
+        other = store.add_note('src/b.mjs#bee', 'bee returns 2', root=root)
+        store.close()
+        edit = lambda path, session: self.run_hook('PostToolUse', {'cwd': root, 'session_id': session, 'tool_name': 'Edit',
+                                                                   'tool_input': {'file_path': os.path.join(root, path)}, 'tool_response': {}})
+        edit('src/a.mjs', 's1')
+        stop = {'cwd': root, 'session_id': 's1', 'hook_event_name': 'Stop', 'stop_hook_active': False}
+        self.assertIsNone(self.run_stop(stop), 'off by default')
+        held = self.run_stop(stop, env={'CODE_MAP_STOP_CHECK': '1'})
+        self.assertEqual(held['decision'], 'block')
+        self.assertIn(note['id'], held['reason'])
+        store = self.repo.store()
+        store.set_setting('stop-check', 'on')
+        store.close()
+        self.assertIsNone(self.run_stop(stop), 'a note is raised once per session')
+        self.assertIsNone(self.run_stop(dict(stop, session_id='s2')), 'another session edited nothing')
+        edit('src/b.mjs', 's1')
+        self.assertIsNone(self.run_stop(dict(stop, stop_hook_active=True)), 'never while a Stop continuation runs')
+        held = self.run_stop(stop)
+        self.assertIn(other['id'], held['reason'])
+        self.assertNotIn(note['id'], held['reason'])
+        store = self.repo.store()
+        store.update_note(note['id'], confirm=True, root=root)
+        self.assertEqual([n['id'] for n in store.session_stale_notes('s1')], [], 'confirmed or already raised: nothing left')
+        store.close()
+
     def test_target_paths(self):
         root = self.repo.root
         payload = {'cwd': os.path.join(root, 'src'), 'tool_name': 'apply_patch',

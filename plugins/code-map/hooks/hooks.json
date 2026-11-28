@@ -1,5 +1,5 @@
 {
-  "description": "code-map: map overview at session start, matching notes per prompt, notes before file edits, stale marking after them",
+  "description": "code-map: map overview at session start, matching notes per prompt, notes before file edits, stale marking after them, and an opt-in Stop check for stale notes",
   "hooks": {
     "SessionStart": [
       {
@@ -22,6 +22,11 @@
       {
         "matcher": "Write|Edit|MultiEdit|NotebookEdit",
         "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/code_map.py\" hook PostToolUse", "timeout": 10 }]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/code_map.py\" hook Stop", "timeout": 10 }]
       }
     ]
   }

@@ -5,8 +5,11 @@
 - UserPromptSubmit: notes whose text or path matches the prompt.
 - PreToolUse (Claude Write|Edit|MultiEdit|NotebookEdit, Codex apply_patch): notes on the files about to change.
 - PostToolUse (same tools): notes on the changed files become stale; the model is told which ones.
+- Stop (off by default; `code_map.py config stop-check on` or CODE_MAP_STOP_CHECK=1): when the session edited files whose
+  notes are still stale, ask once to confirm or replace them before finishing ({"decision": "block"} continues the turn in
+  both Claude Code and Codex). A note is raised at most once per session, and never while a Stop continuation is running.
 
-A hook never blocks the agent and never fails it: any error prints nothing, exits 0 and is logged next to the map.
+Only that opt-in Stop check ever holds the agent back. Any error prints nothing, exits 0 and is logged next to the map.
 """
 import json
 import os
@@ -57,6 +60,17 @@ def output(event, text):
     return json.dumps({'hookSpecificOutput': {'hookEventName': event, 'additionalContext': views.clip(text, CONTEXT_CHARS)}}, ensure_ascii=False)
 
 
+def stop_check_on(store):
+    return os.environ.get('CODE_MAP_STOP_CHECK') == '1' or store.setting('stop-check') == 'on'
+
+
+def stop_reason(notes):
+    lines = [views.note_line(n, 200) for n in notes[:12]]
+    return ('code-map: these notes are on files edited in this session and were marked stale by the edits:\n' + '\n'.join(lines) +
+            '\nFor each one, map_note_update with confirm=true if it still holds, or map_note with replaces=<id> and the corrected text if it '
+            'does not. Then finish the reply.')
+
+
 def skip_prompt(prompt):
     return not isinstance(prompt, str) or not prompt.strip() or prompt.lstrip().startswith('<task-notification>')
 
@@ -103,12 +117,21 @@ def handle(event, payload):
                         new = '' if store.node(root, rel) else ' (a new file; the notes come from its folders)'
                         parts.append(views.notes_block('code-map notes on %s%s:' % (rel, new), notes))
                 else:
-                    ids = store.mark_stale(root, rel)
+                    ids = store.mark_stale(root, rel, session=payload.get('session_id'))
                     if ids:
                         parts.append('code-map: %d note(s) on %s were written before this edit and are now marked stale: %s. '
                                      'map_note_update with confirm=true keeps a note that still holds; map_note with replaces=<id> '
                                      'supersedes one that does not.' % (len(ids), rel, ', '.join(ids)))
             return output(event, '\n'.join(p for p in parts if p))
+        if event == 'Stop':
+            if not stop_check_on(store) or payload.get('stop_hook_active'):
+                return None
+            session = payload.get('session_id')
+            notes = store.session_stale_notes(session)
+            if not notes:
+                return None
+            store.record_event(root, 'hook:Stop', None, ' '.join(n['id'] for n in notes), session=session)
+            return json.dumps({'decision': 'block', 'reason': views.clip(stop_reason(notes), CONTEXT_CHARS)}, ensure_ascii=False)
         return None
     finally:
         store.close()

@@ -45,8 +45,16 @@ GitHub에 접근할 수 있으면 한 줄로도 됩니다: `/plugin install code
 플러그인을 켜면 구성 요소가 다음처럼 들어옵니다.
 
 - MCP 서버 `plugin:code-map:code-map`. 도구 이름은 `mcp__plugin_code-map_code-map__map_*`입니다.
-- `hooks/hooks.json`의 hook 4개: SessionStart, UserPromptSubmit, PreToolUse·PostToolUse(Write|Edit|MultiEdit|NotebookEdit)
+- `hooks/hooks.json`의 hook 5개: SessionStart, UserPromptSubmit, PreToolUse·PostToolUse(Write|Edit|MultiEdit|NotebookEdit), Stop(기본 꺼짐)
 - 스킬 `code-map`
+
+## Stop 점검(기본 꺼짐)
+
+이번 세션에서 고친 파일의 메모가 stale인 채 대화를 끝내려 하면, 한 번 붙잡아 메모를 정리하게 합니다. 정리는 확인(`confirm=true`)이나 대체(`replaces`)입니다.
+
+- **켜기:** `code_map.py config stop-check on`(저장소별) 또는 환경 변수 `CODE_MAP_STOP_CHECK=1`.
+- **한 번만:** 같은 메모는 한 세션에 한 번만 들고, Stop으로 이어진 차례에서는 다시 붙잡지 않습니다.
+- **형식:** Claude Code와 Codex 모두 `{"decision": "block", "reason": ...}`로 차례를 이어 갑니다.
 
 ## Codex
 
