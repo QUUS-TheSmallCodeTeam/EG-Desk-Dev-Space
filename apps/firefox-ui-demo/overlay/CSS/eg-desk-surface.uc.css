@@ -122,6 +122,7 @@
   --egd-card-selection: var(--egd-primary);
   --egd-card-active-border: color-mix(in srgb, var(--egd-primary) 50%, var(--egd-surface-elevated));
   --egd-card-active-ring: color-mix(in srgb, var(--egd-primary) 30%, transparent);
+  --egd-card-hum-ring: color-mix(in srgb, var(--egd-primary) 50%, transparent);
 }
 
 /* DSN-01: the dark half of each light-dark() pair in
@@ -279,6 +280,7 @@
     --egd-card-selection: Highlight;
     --egd-card-active-border: Highlight;
     --egd-card-active-ring: Highlight;
+    --egd-card-hum-ring: Highlight;
     --egd-primary: SelectedItem;
     --egd-on-primary: SelectedItemText;
     --egd-text-disabled: GrayText;
@@ -1833,6 +1835,13 @@
 .egd-canvas-card.egd-entity-active:not(.egd-card-fullscreen) {
   box-shadow: 0 0 0 calc(8px / var(--egd-camera-zoom, 1)) var(--egd-card-active-ring), var(--egd-card-shadow-active);
 }
+/* Selection hum (pref egdesk.selectionHum): the selected card took a gesture that would otherwise move the board, or a locked card
+   refused a click. Its halo pulses three times so the person sees which card has the input. */
+@keyframes egd-card-hum {
+  0%, 100% { box-shadow: 0 0 0 calc(8px / var(--egd-camera-zoom, 1)) var(--egd-card-active-ring), var(--egd-card-shadow-active); }
+  50% { box-shadow: 0 0 0 calc(18px / var(--egd-camera-zoom, 1)) var(--egd-card-hum-ring), var(--egd-card-shadow-active); }
+}
+.egd-canvas-card.egd-card-hum:not(.egd-card-fullscreen) { animation: egd-card-hum 240ms ease-in-out 3; } /* reduced motion: the shared [class*="egd-"] rule turns it off */
 
 .egd-chat-card.egd-entity-active .egd-chat-card-header {
   background: var(--egd-chat-tint);
