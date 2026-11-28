@@ -372,7 +372,7 @@ owner 질문: "온톨로지는 따로 플러그인 같은 걸로 만들어서 �
 
 ### 13.2 검증
 
-- **단위 시험 15개(Stop 점검 포함):** 임시 git 저장소에서 저장, 훑기, 내보내기 멱등, WM 두 형식, MCP(직접 호출, stdio 하위 프로세스, 플러그인 폴더에서 돌 때 `cwd` 필수), hook(두 형식과 출력 없는 경우)을 확인한다.
+- **단위 시험 16개(Stop 점검과 동시 쓰기 포함, 3회 반복 모두 통과):** 임시 git 저장소에서 저장, 훑기, 내보내기 멱등, WM 두 형식, MCP(직접 호출, stdio 하위 프로세스, 플러그인 폴더에서 돌 때 `cwd` 필수), hook(두 형식과 출력 없는 경우)을 확인한다.
 - **Claude Code 2.1.332 실행 3회(Haiku):** `--restricted --plugin-dir`로 사용자·프로젝트 설정을 무시하고, EG-Desk 로컬 복제본에서 돌렸다.
   - A: SessionStart·UserPromptSubmit hook이 success였다. 모델이 도구 없이 주입된 메모 id를 정확히 답했다.
   - B: 모델이 `mcp__plugin_code-map_code-map__map_search`를 호출했고, 결정 메모 id로 답했다.
@@ -390,6 +390,10 @@ owner 질문: "온톨로지는 따로 플러그인 같은 걸로 만들어서 �
   - 상대 명령은 `cwd` 기준으로 푼다. 그래서 기성 플러그인처럼 `cwd: "."`(플러그인 폴더)를 쓴다.
   - MCP 클라이언트가 roots 기능을 주지 않는다(initialize의 capabilities에 없음).
   - 그래서 서버가 플러그인 폴더에서 돌 때는 tools/list에서 `cwd`를 필수로 바꾼다. Claude Code와 `-c` 방식은 지금처럼 생략할 수 있다.
+- **Codex 설치 플러그인 실제 실행 3회(stop-check on, apply_patch 편집):**
+  - M: 편집 뒤 Stop이 메모 2개를 들어 붙잡았고, Codex가 이어서 `cwd`를 넣어 confirm을 불렀다. 다만 시험 설정의 도구 승인이 빠져 있어 실패했다. 플러그인을 다시 설치하면 그 항목이 지워진다.
+  - M2: Stop이 붙잡고 Codex가 이어서 응답했다. 질문의 '다른 건 바꾸지 마'를 보고 메모는 갱신하지 않기로 판단했다. Stop은 강제가 아니라 한 번의 요청이다.
+  - M3: 편집 직후 PostToolUse 안내만으로 Codex가 `cwd`를 넣어 두 메모를 확인했다(stale=0). 그래서 Stop은 붙잡을 것이 없었다.
 - **Stop 점검 실제 실행(Claude Code, Haiku, stop-check on):** 메모 이야기 없이 주석 한 줄만 넣게 했다.
   1. PostToolUse가 메모 2개를 stale로 바꿨다.
   2. 끝내려 할 때 Stop이 그 2개를 들어 붙잡았다.

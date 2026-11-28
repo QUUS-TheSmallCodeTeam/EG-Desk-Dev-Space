@@ -417,6 +417,31 @@ class Hooks(unittest.TestCase):
         self.assertEqual([n['id'] for n in store.session_stale_notes('s1')], [], 'confirmed or already raised: nothing left')
         store.close()
 
+    def test_parallel_hooks_and_note_writes_share_the_map(self):
+        root = self.repo.root
+        self.run_hook('SessionStart', {'cwd': root, 'source': 'startup'})
+        store = self.repo.store()
+        for i in range(6):
+            store.add_note('src/a.mjs', 'note %d' % i, root=root)
+        store.close()
+        procs = []
+        for i in range(8):
+            payload = {'cwd': root, 'session_id': 'p%d' % i, 'tool_name': 'Edit', 'tool_input': {'file_path': os.path.join(root, 'src', 'a.mjs' if i % 2 else 'b.mjs')}}
+            procs.append(subprocess.Popen([sys.executable, ENTRY, 'hook', 'PostToolUse' if i % 2 else 'PreToolUse'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+            procs[-1].stdin.write(json.dumps(payload).encode())
+            procs[-1].stdin.close()
+        for i in range(4):
+            procs.append(subprocess.Popen([sys.executable, ENTRY, '--cwd', root, 'note', 'src/b.mjs', 'parallel %d' % i], stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+        for proc in procs:
+            proc.wait(timeout=60)
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(proc.stderr.read(), b'')
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.repo.db), 'hook-errors.log')))
+        store = self.repo.store()
+        self.assertEqual(len([n for n in store.notes_for('src/b.mjs', with_ancestors=False) if n['text'].startswith('parallel')]), 4)
+        self.assertEqual(store.con.execute("SELECT COUNT(*) FROM events WHERE kind = 'edit'").fetchone()[0], 4)
+        store.close()
+
     def test_target_paths(self):
         root = self.repo.root
         payload = {'cwd': os.path.join(root, 'src'), 'tool_name': 'apply_patch',
