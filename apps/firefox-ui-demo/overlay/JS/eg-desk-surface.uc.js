@@ -5020,7 +5020,16 @@
             : el('div', { class: 'egd-proc-row-actions' },
               el('button', { type: 'button', class: 'egd-proc-btn egd-proc-primary', data: { testid: 'procedure-run' }, onclick: () => void bridge.procedureLoad(row.id, 'run') }, C.actionRun),
               el('button', { type: 'button', class: 'egd-proc-btn', data: { testid: 'procedure-edit' }, onclick: () => void bridge.procedureLoad(row.id, 'edit') }, C.actionEdit),
-              el('button', { type: 'button', class: 'egd-proc-btn', data: { testid: 'procedure-delete' }, onclick: () => { bridge.procedureSet({ ...ui, confirmDeleteId: row.id }); } }, C.actionDelete)))));
+              el('button', { type: 'button', class: 'egd-proc-btn', data: { testid: 'procedure-delete' }, onclick: () => { bridge.procedureSet({ ...ui, confirmDeleteId: row.id }); } }, C.actionDelete)))),
+        el('div', { class: 'egd-proc-section', data: { testid: 'procedure-recent-title' } }, C.recentTitle),
+        !ui.loading && !(ui.runs || []).length ? el('div', { class: 'egd-proc-note', data: { testid: 'procedure-recent-empty' } }, C.recentEmpty) : null,
+        ...(ui.runs || []).map((run) => el('div', { class: 'egd-proc-row', data: { testid: 'procedure-run-row', runId: run.runId } },
+          el('div', { class: 'egd-proc-row-main' },
+            el('span', { class: 'egd-proc-row-name' }, run.title),
+            el('span', { class: 'egd-proc-row-meta' }, [run.site, run.stepsText, run.timeText].filter(Boolean).join(' · ')),
+            run.labelsText ? el('span', { class: 'egd-proc-row-meta' }, run.labelsText) : null),
+          el('div', { class: 'egd-proc-row-actions' },
+            el('button', { type: 'button', class: 'egd-proc-btn egd-proc-primary', data: { testid: 'procedure-recent-save' }, onclick: () => void bridge.procedureCapture(run.clientThreadId, run.cardId, run.runId) }, C.recentSave)))));
     } else if (ui.mode === 'run') {
       const form = ProcedureView.procedureRunForm(ui.procedure, ui.values);
       const values = { ...(ui.values || {}) };
@@ -14843,7 +14852,7 @@
                 saveOffer ? el('button', {
                   type: 'button', class: 'egd-codex-browser-steps-toggle egd-proc-save', title: ProcedureView.COPY.saveButtonTitle,
                   data: { testid: 'chat-procedure-save' },
-                  onclick: (ev) => { ev.stopPropagation(); void codexBridge.procedureCapture(saveOffer.clientThreadId, saveOffer.cardId); },
+                  onclick: (ev) => { ev.stopPropagation(); void codexBridge.procedureSaveFromChat(saveOffer.clientThreadId, saveOffer.cardId); },
                 }, ProcedureView.COPY.saveButton) : null,
                 view.foldable ? el('button', {
                   type: 'button', class: 'egd-codex-browser-steps-toggle', 'aria-expanded': String(!view.collapsed),
@@ -18169,18 +18178,24 @@
       procedureUi() { return state.codex.proceduresUi === true ? procedureUiState : null; },
       procedureSet(next) { procedureUiState = state.codex.proceduresUi === true ? next : null; procedureToken += 1; emit(); },
       procedureClose() { this.procedureSet(null); },
-      async procedureOpenList() {
+      async procedureOpenList(filter) {
         if (state.codex.proceduresUi !== true) return;
-        this.procedureSet({ mode: 'list', loading: true, rows: [], error: '', confirmDeleteId: '' });
+        const only = filter && filter.clientThreadId && filter.cardId ? { clientThreadId: String(filter.clientThreadId), cardId: String(filter.cardId) } : null;
+        this.procedureSet({ mode: 'list', loading: true, rows: [], runs: [], filter: only, error: '', confirmDeleteId: '' });
         const token = procedureToken;
+        const runsPath = `/v1/procedures/runs?days=14${only ? `&clientThreadId=${encodeURIComponent(only.clientThreadId)}&cardId=${encodeURIComponent(only.cardId)}` : ''}`;
         try {
-          const response = await fetchJson('/v1/procedures', { method: 'GET' });
+          const [response, runsResponse] = await Promise.all([
+            fetchJson('/v1/procedures', { method: 'GET' }),
+            fetchJson(runsPath, { method: 'GET' }).catch(() => ({ runs: [] })),
+          ]);
           if (token !== procedureToken) return;
           const list = Array.isArray(response) ? response : response?.procedures || response?.items || [];
-          procedureUiState = { mode: 'list', loading: false, rows: ProcedureView.procedureListRows(list, { now: Date.now() }), error: '', confirmDeleteId: '' };
+          const runList = Array.isArray(runsResponse) ? runsResponse : runsResponse?.runs || [];
+          procedureUiState = { mode: 'list', loading: false, rows: ProcedureView.procedureListRows(list, { now: Date.now() }), runs: ProcedureView.procedureRunRows(runList, { now: Date.now() }), filter: only, error: '', confirmDeleteId: '' };
         } catch (error) {
           if (token !== procedureToken) return;
-          procedureUiState = { mode: 'list', loading: false, rows: [], error: `${ProcedureView.COPY.loadFailed}: ${error?.message || error}`, confirmDeleteId: '' };
+          procedureUiState = { mode: 'list', loading: false, rows: [], runs: [], filter: only, error: `${ProcedureView.COPY.loadFailed}: ${error?.message || error}`, confirmDeleteId: '' };
         }
         emit();
       },
@@ -18201,12 +18216,32 @@
         emit();
       },
       // "절차로 저장": the draft of the last Browser task on that card; the editor opens with it (nothing is saved yet).
-      async procedureCapture(clientThreadId, cardId) {
+      // Chat block button: one run -> capture it; several -> the list panel filtered to that card, so the person picks.
+      async procedureSaveFromChat(clientThreadId, cardId) {
+        if (state.codex.proceduresUi !== true || !clientThreadId || !cardId) return;
+        this.procedureSet({ mode: 'capture', error: '' });
+        const token = procedureToken;
+        let runs = null;
+        try {
+          const response = await fetchJson(`/v1/procedures/runs?days=14&clientThreadId=${encodeURIComponent(clientThreadId)}&cardId=${encodeURIComponent(cardId)}`, { method: 'GET' });
+          runs = Array.isArray(response) ? response : response?.runs || [];
+        } catch (error) {
+          if (token !== procedureToken) return;
+          procedureUiState = { mode: 'capture', error: `${ProcedureView.COPY.captureFailed}: ${error?.message || error}` };
+          emit(); return;
+        }
+        if (token !== procedureToken) return;
+        if (runs.length === 1 && runs[0]?.runId) { await this.procedureCapture(clientThreadId, cardId, runs[0].runId); return; }
+        if (runs.length > 1) { await this.procedureOpenList({ clientThreadId, cardId }); return; }
+        procedureUiState = { mode: 'capture', error: `${ProcedureView.COPY.captureFailed}: ${ProcedureView.COPY.recentEmpty}` };
+        emit();
+      },
+      async procedureCapture(clientThreadId, cardId, runId) {
         if (state.codex.proceduresUi !== true || !clientThreadId || !cardId) return;
         this.procedureSet({ mode: 'capture', error: '' });
         const token = procedureToken;
         try {
-          const response = await fetchJson('/v1/procedures/capture', { method: 'POST', body: JSON.stringify({ clientThreadId, cardId }) });
+          const response = await fetchJson('/v1/procedures/capture', { method: 'POST', body: JSON.stringify(runId ? { clientThreadId, cardId, runId } : { clientThreadId, cardId }) });
           if (token !== procedureToken) return;
           const draft = response?.draft || response;
           procedureUiState = { mode: 'editor', procedure: draft, isNew: true, messages: ProcedureView.validateProcedure(draft), error: '', busy: false };
