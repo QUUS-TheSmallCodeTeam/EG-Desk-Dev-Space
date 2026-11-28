@@ -371,7 +371,7 @@ owner 질문: "온톨로지는 따로 플러그인 같은 걸로 만들어서 �
 
 ### 13.2 검증
 
-- **단위 시험 13개:** 임시 git 저장소에서 저장, 훑기, 내보내기 멱등, WM 두 형식, MCP(직접 호출과 stdio 하위 프로세스), hook(두 형식과 출력 없는 경우)을 확인한다.
+- **단위 시험 14개:** 임시 git 저장소에서 저장, 훑기, 내보내기 멱등, WM 두 형식, MCP(직접 호출, stdio 하위 프로세스, 플러그인 폴더에서 돌 때 `cwd` 필수), hook(두 형식과 출력 없는 경우)을 확인한다.
 - **Claude Code 2.1.332 실행 3회(Haiku):** `--restricted --plugin-dir`로 사용자·프로젝트 설정을 무시하고, EG-Desk 로컬 복제본에서 돌렸다.
   - A: SessionStart·UserPromptSubmit hook이 success였다. 모델이 도구 없이 주입된 메모 id를 정확히 답했다.
   - B: 모델이 `mcp__plugin_code-map_code-map__map_search`를 호출했고, 결정 메모 id로 답했다.
@@ -380,6 +380,15 @@ owner 질문: "온톨로지는 따로 플러그인 같은 걸로 만들어서 �
   - 조건: `--ephemeral --ignore-user-config --dangerously-bypass-hook-trust`이고, MCP와 hook은 `-c`로만 붙였다. 사용자 `~/.codex` 설정은 그대로다.
   - D: hook 2개가 켜졌다. MCP `map_search`가 완료됐고 답이 정확했다.
   - E: `apply_patch`로 실제 편집했다. 편집 전후 hook이 기록됐다. 모델은 스스로 `map_node`도 불렀다.
+- **플러그인 설치 경로:** 저장소 루트 `.claude-plugin/marketplace.json`(이름 egdesk-dev) 하나를 Claude Code와 Codex가 둘 다 읽는다. 사용자 설정을 건드리지 않으려고 임시 설정 폴더에서 설치해 확인했다.
+  - **Claude Code:** 임시 `CLAUDE_CONFIG_DIR`에 설치했다. `plugin details` 결과는 스킬 1, hook 4, MCP 서버 1이고, 항상 붙는 비용은 약 106토큰이다.
+  - **Codex:** 임시 `CODEX_HOME`에 `codex plugin add`로 설치했다. 실제 실행에서 hook 2개가 돌고, 모델이 `cwd`를 넘겨 `map_search`가 성공했다.
+  - **로그인:** 임시 홈에는 로그인 파일을 복사하지 않고 링크만 걸었다가 실행 뒤 지웠다.
+- **Codex에서 확인한 사실(0.171.0-alpha.13):**
+  - 플러그인 MCP 인자의 `${CLAUDE_PLUGIN_ROOT}`를 풀지 않고, MCP 프로세스에 `CLAUDE_PLUGIN_ROOT`·`PLUGIN_ROOT`를 넣지 않는다. hook에는 넣는다.
+  - 상대 명령은 `cwd` 기준으로 푼다. 그래서 기성 플러그인처럼 `cwd: "."`(플러그인 폴더)를 쓴다.
+  - MCP 클라이언트가 roots 기능을 주지 않는다(initialize의 capabilities에 없음).
+  - 그래서 서버가 플러그인 폴더에서 돌 때는 tools/list에서 `cwd`를 필수로 바꾼다. Claude Code와 `-c` 방식은 지금처럼 생략할 수 있다.
 - **크기:** EG-Desk는 파일 2,666개, 심볼 8,461개에서 첫 훑기 2.26초, 다시 훑기 0.30초, 지도 19.6MB다. Grammar-ON은 4,972개, 14,639개에서 3.96초, 0.98초, 28.3MB다.
 - **프롬프트 hook 정밀도(EG-Desk WM 메모 280개를 가져온 지도):**
   - "테스트 돌려줘"와 "오늘 점심 뭐 먹지"는 아무것도 넣지 않는다. 개선 전에는 처음 것에 메모 6개가 들어갔다.

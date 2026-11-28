@@ -2,6 +2,10 @@
 
 Which repository: a tool's `cwd` argument, else CODE_MAP_ROOT, else CLAUDE_PROJECT_DIR, else the server's working
 directory. A repository that was never scanned is scanned on the first tool call.
+
+An installed Codex plugin starts this server inside the plugin folder (cwd ".": Codex does not expand plugin-root
+variables in MCP arguments, and its MCP client offers no roots). The server then cannot know the session's repository,
+so tools/list marks `cwd` as required and the model passes its working directory on every call.
 """
 import json
 import os
@@ -13,6 +17,7 @@ from . import store as store_mod
 from . import views
 
 SERVER_VERSION = '0.1.0'
+PLUGIN_ROOT = os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PROTOCOL_VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 RESULT_CHARS = 12000
 
@@ -77,8 +82,33 @@ class Server:
         name = re.sub(r'[^A-Za-z0-9_.\-]', '', str(self.client.get('name') or ''))[:40]
         return 'agent:' + name if name else 'agent'
 
+    def default_start(self):
+        """Where the session is when a call names no cwd, or None when this server cannot tell (it runs from the plugin folder)."""
+        for key in ('CODE_MAP_ROOT', 'CLAUDE_PROJECT_DIR'):
+            if self.env.get(key):
+                return self.env[key]
+        here = os.path.realpath(self.cwd)
+        if here == PLUGIN_ROOT or here.startswith(PLUGIN_ROOT + os.sep):
+            return None
+        return self.cwd
+
+    def tools(self):
+        if self.default_start() is not None:
+            return TOOLS
+        out = []
+        for tool in TOOLS:
+            tool = json.loads(json.dumps(tool))
+            schema = tool['inputSchema']
+            schema['properties']['cwd'] = {'type': 'string', 'description': "Required: the session's working directory (an absolute path inside the repository). "
+                                           'This server runs from the plugin folder and cannot see where the session is.'}
+            schema['required'] = schema.get('required', []) + ['cwd']
+            out.append(tool)
+        return out
+
     def repo(self, args):
-        start = args.get('cwd') or self.env.get('CODE_MAP_ROOT') or self.env.get('CLAUDE_PROJECT_DIR') or self.cwd
+        start = args.get('cwd') or self.default_start()
+        if not start:
+            raise ToolError("code-map does not know this session's repository: call again with cwd set to the session's working directory")
         try:
             info = scan_mod.repo_info(start)
         except scan_mod.GitError:
@@ -140,7 +170,7 @@ class Server:
         if method == 'ping':
             return result_response(msg_id, {})
         if method == 'tools/list':
-            return result_response(msg_id, {'tools': TOOLS})
+            return result_response(msg_id, {'tools': self.tools()})
         if method == 'tools/call':
             name = params.get('name')
             if name not in {t['name'] for t in TOOLS}:

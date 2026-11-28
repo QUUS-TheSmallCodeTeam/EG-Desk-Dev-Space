@@ -287,6 +287,25 @@ class McpServer(unittest.TestCase):
         finally:
             server.close()
 
+    def test_server_started_in_the_plugin_folder_requires_cwd(self):
+        server = mcp_server.Server(cwd=mcp_server.PLUGIN_ROOT, env={})
+        try:
+            tools = server.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})['result']['tools']
+            self.assertTrue(all('cwd' in t['inputSchema']['required'] for t in tools))
+            self.assertIn('working directory', tools[1]['inputSchema']['properties']['cwd']['description'])
+            missing = server.handle({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'map_search', 'arguments': {'query': 'bee'}}})['result']
+            self.assertTrue(missing['isError'])
+            self.assertIn('cwd', missing['content'][0]['text'])
+            found = server.handle({'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call',
+                                   'params': {'name': 'map_search', 'arguments': {'query': 'bee', 'cwd': os.path.join(self.repo.root, 'src')}}})['result']
+            self.assertFalse(found['isError'])
+            self.assertIn('src/b.mjs#bee', found['content'][0]['text'])
+            hinted = mcp_server.Server(cwd=mcp_server.PLUGIN_ROOT, env={'CLAUDE_PROJECT_DIR': self.repo.root})
+            self.assertEqual(hinted.tools(), mcp_server.TOOLS, 'Claude Code names the project: cwd stays optional')
+            hinted.close()
+        finally:
+            server.close()
+
     def test_stdio_process(self):
         lines = [
             {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {'protocolVersion': '2025-11-25', 'clientInfo': {'name': 'codex-mcp-client'}, 'capabilities': {}}},

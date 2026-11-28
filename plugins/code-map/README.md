@@ -33,7 +33,16 @@ git 저장소 하나의 지도를 SQLite에 담습니다. 지도에는 폴더, �
 claude --plugin-dir /path/to/EG-Desk-Dev-Space/plugins/code-map
 ```
 
-계속 쓰려면 팀 마켓플레이스에 올려 `/plugin install`로 설치합니다. 플러그인을 켜면 구성 요소가 다음처럼 들어옵니다.
+계속 쓰려면 이 저장소 루트의 마켓플레이스(`.claude-plugin/marketplace.json`, 이름 `egdesk-dev`)에서 설치합니다.
+
+```text
+/plugin marketplace add /path/to/EG-Desk-Dev-Space
+/plugin install code-map@egdesk-dev
+```
+
+GitHub에 접근할 수 있으면 한 줄로도 됩니다: `/plugin install code-map --marketplace QUUS-TheSmallCodeTeam/EG-Desk-Dev-Space`.
+
+플러그인을 켜면 구성 요소가 다음처럼 들어옵니다.
 
 - MCP 서버 `plugin:code-map:code-map`. 도구 이름은 `mcp__plugin_code-map_code-map__map_*`입니다.
 - `hooks/hooks.json`의 hook 4개: SessionStart, UserPromptSubmit, PreToolUse·PostToolUse(Write|Edit|MultiEdit|NotebookEdit)
@@ -41,7 +50,29 @@ claude --plugin-dir /path/to/EG-Desk-Dev-Space/plugins/code-map
 
 ## Codex
 
-아래 명령이 이 checkout의 절대 경로로 된 설정 조각을 출력합니다.
+플러그인으로 설치합니다. Codex는 같은 `.claude-plugin/marketplace.json`을 읽습니다.
+
+```bash
+codex plugin marketplace add /path/to/EG-Desk-Dev-Space
+codex plugin add code-map@egdesk-dev
+```
+
+Codex는 `.codex-plugin/plugin.json`을 보고 `.codex-mcp.json`, `hooks/hooks.json`, `skills/`를 읽습니다.
+
+- **새 hook 신뢰:** Codex는 새 hook을 `/hooks`에서 한 번 검토·신뢰해야 실행합니다.
+- **MCP 도구 승인:** MCP 도구를 묻지 않고 쓰려면 `~/.codex/config.toml`에 다음을 더합니다.
+
+```toml
+[plugins."code-map@egdesk-dev".mcp_servers.code-map]
+default_tools_approval_mode = "approve"
+```
+
+Codex에서만 다른 점이 하나 있습니다. 플러그인 MCP 서버가 플러그인 폴더에서 덕니다.
+
+- **원인:** Codex는 MCP 인자의 `${CLAUDE_PLUGIN_ROOT}`를 풀지 않고, MCP 클라이언트가 roots도 주지 않습니다.
+- **처리:** 그래서 이 경우 도구의 `cwd`가 필수가 되고, 모델이 세션 작업 폴더를 넘깁니다(2026-11-29 실제 실행으로 확인).
+
+플러그인 없이 설정만 넣어 쓸 수도 있습니다. 아래 명령이 이 checkout의 절대 경로로 된 설정 조각을 출력합니다.
 
 ```bash
 python3 plugins/code-map/bin/code_map.py codex-config
