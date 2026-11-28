@@ -13,6 +13,9 @@ export const COPY = Object.freeze({
   listTitle: '저장한 절차',
   listEmpty: '저장한 절차가 없습니다. 브라우저 작업 뒤에 "절차로 저장"을 눌러 만들 수 있어요.',
   listLoading: '불러오는 중…',
+  recentTitle: '최근 실행',
+  recentEmpty: '최근 14일 안에 절차로 저장할 수 있는 브라우저 작업이 없습니다.',
+  recentSave: '절차로 저장',
   actionRun: '실행',
   actionEdit: '편집',
   actionDelete: '삭제',
@@ -107,6 +110,28 @@ export function procedureListRows(summaries, { now } = {}) {
       };
     });
   return rows.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/** Rows for recent runs (act journal on disk), newest first; the person picks which run to save. */
+export function procedureRunRows(runs, { now } = {}) {
+  const rows = (Array.isArray(runs) ? runs : [])
+    .filter((r) => r && typeof r.runId === 'string' && r.runId)
+    .map((r) => {
+      const count = Number.isFinite(r.stepCount) ? r.stepCount : 0;
+      const at = Number.isFinite(r.endedAt) ? r.endedAt : (Number.isFinite(r.startedAt) ? r.startedAt : 0);
+      return {
+        runId: r.runId,
+        clientThreadId: oneLine(r.clientThreadId),
+        cardId: oneLine(r.cardId),
+        title: oneLine(r.title) || oneLine(r.host) || COPY.siteUnknown,
+        site: oneLine(r.host) || COPY.siteUnknown,
+        stepsText: COPY.stepCount(count),
+        at,
+        timeText: timeText(at || undefined, now),
+        labelsText: (Array.isArray(r.labels) ? r.labels.map(oneLine).filter(Boolean) : []).slice(0, 4).join(', '),
+      };
+    });
+  return rows.sort((a, b) => b.at - a.at).map(({ at, ...row }) => row);
 }
 
 /** Messages that say why the procedure cannot be saved as it is (empty when it can). */

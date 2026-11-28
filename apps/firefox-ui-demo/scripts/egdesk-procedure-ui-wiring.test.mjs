@@ -15,10 +15,15 @@ test('gate: only capabilities.browserProcedures === true turns the UI on', () =>
 test('steps block: the save button needs the gate and goes through the capture route', () => {
   assert.match(js, /const saveOffer = codex\.proceduresUi === true \? ProcedureView\.procedureSaveOffer\(block, \{ busy: codex\.isSending === true \}\)/)
   assert.match(js, /saveOffer \? el\('button'/)
-  assert.match(js, /procedureCapture\(saveOffer\.clientThreadId, saveOffer\.cardId\)/)
+  assert.match(js, /procedureSaveFromChat\(saveOffer\.clientThreadId, saveOffer\.cardId\)/)
+  const chat = slice('async procedureSaveFromChat(', 'async procedureCapture(')
+  assert.match(chat, /state\.codex\.proceduresUi !== true/)
+  assert.match(chat, /\/v1\/procedures\/runs\?days=14&clientThreadId=/)
+  assert.match(chat, /runs\.length === 1 && runs\[0\]\?\.runId\) \{ await this\.procedureCapture\(clientThreadId, cardId, runs\[0\]\.runId\)/)
+  assert.match(chat, /runs\.length > 1\) \{ await this\.procedureOpenList\(\{ clientThreadId, cardId \}\)/)
   const cap = slice('async procedureCapture(', 'procedureEdit(')
   assert.match(cap, /state\.codex\.proceduresUi !== true/)
-  assert.match(cap, /fetchJson\('\/v1\/procedures\/capture', \{ method: 'POST', body: JSON\.stringify\(\{ clientThreadId, cardId \}\) \}\)/)
+  assert.match(cap, /fetchJson\('\/v1\/procedures\/capture', \{ method: 'POST', body: JSON\.stringify\(runId \? \{ clientThreadId, cardId, runId \} : \{ clientThreadId, cardId \}\) \}\)/)
   assert.match(cap, /mode: 'editor', procedure: draft, isNew: true/)
 })
 
@@ -28,7 +33,8 @@ test('save calls POST for a draft and PUT for an existing procedure; delete and 
   assert.match(save, /\{ method: 'PUT'/)
   assert.match(save, /validateProcedure\(ui\.procedure\)\.length\) return/)
   assert.match(slice('async procedureRemove(', 'async procedureRun('), /\{ method: 'DELETE' \}/)
-  assert.match(slice('async procedureOpenList()', 'async procedureLoad('), /fetchJson\('\/v1\/procedures', \{ method: 'GET' \}\)/)
+  assert.match(slice('async procedureOpenList(', 'async procedureLoad('), /fetchJson\('\/v1\/procedures', \{ method: 'GET' \}\)/)
+  assert.match(slice('async procedureOpenList(', 'async procedureLoad('), /\/v1\/procedures\/runs\?days=14[\s\S]*Promise\.all\(\[/)
 })
 
 test('run: the message goes through setDraft + sendMessage of the active room, not a new transport', () => {
@@ -56,7 +62,7 @@ test('toolbar: the 절차 control is added and removed by the gate; the panel is
 })
 
 test('gate off: every bridge method returns before any request', () => {
-  for (const [from, to] of [['async procedureOpenList()', 'async procedureLoad('], ['async procedureLoad(', '// "절차로 저장"'], ['async procedureSave()', 'async procedureRemove('], ['async procedureRemove(', 'async procedureRun('], ['async procedureRun(', '// a1 (L1): a folded Browser task']]) {
+  for (const [from, to] of [['async procedureOpenList(', 'async procedureLoad('], ['async procedureLoad(', '// "절차로 저장"'], ['async procedureSaveFromChat(', 'async procedureCapture('], ['async procedureCapture(', 'procedureEdit('], ['async procedureSave()', 'async procedureRemove('], ['async procedureRemove(', 'async procedureRun('], ['async procedureRun(', '// a1 (L1): a folded Browser task']]) {
     const body = slice(from, to)
     assert.ok(body.indexOf('proceduresUi !== true') >= 0 && body.indexOf('proceduresUi !== true') < body.indexOf('fetchJson') + (body.includes('fetchJson') ? 0 : 1e9), from)
   }

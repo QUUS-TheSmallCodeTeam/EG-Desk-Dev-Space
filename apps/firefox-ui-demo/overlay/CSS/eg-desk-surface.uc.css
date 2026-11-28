@@ -10553,6 +10553,7 @@ button.egd-plan-confirm-go[aria-disabled="true"] { opacity: var(--egd-opacity-di
 }
 .egd-proc-body { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 14px; }
 .egd-proc-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.egd-proc-section { font-weight: 600; margin-top: 8px; color: var(--egd-on-surface-variant); font-size: 12px; }
 .egd-proc-title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .egd-proc-btn {
   flex: none; padding: 3px 10px; border-radius: 8px; cursor: pointer; font: inherit;

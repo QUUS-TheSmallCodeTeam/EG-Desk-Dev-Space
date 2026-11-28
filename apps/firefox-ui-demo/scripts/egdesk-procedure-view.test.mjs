@@ -39,6 +39,20 @@ test('list rows: newest first, exact fields, missing host', () => {
   assert.deepEqual(V.procedureListRows(undefined), [])
 })
 
+test('run rows: newest first, exact fields, labels capped, copy', () => {
+  const now = new Date(2026, 10, 29, 12, 0).getTime()
+  const rows = V.procedureRunRows([
+    { runId: 'r1', clientThreadId: 't', cardId: 'c', startedAt: new Date(2026, 10, 20, 9, 0).getTime(), endedAt: new Date(2026, 10, 20, 9, 5).getTime(), host: 'a.com', title: 'A\n', stepCount: 2, labels: ['x', 'y', '', 'z', 'w', 'v'] },
+    { runId: 'r2', clientThreadId: 't', cardId: 'c', startedAt: new Date(2026, 10, 29, 8, 7).getTime(), host: '', title: '', stepCount: 1, labels: [] },
+    null, { title: 'no id' },
+  ], { now })
+  assert.deepEqual(rows.map((r) => r.runId), ['r2', 'r1'])
+  assert.deepEqual(rows[1], { runId: 'r1', clientThreadId: 't', cardId: 'c', title: 'A', site: 'a.com', stepsText: '2단계', timeText: '11월 20일 09:05', labelsText: 'x, y, z, w' })
+  assert.equal(rows[0].timeText, '오늘 08:07'); assert.equal(rows[0].labelsText, ''); assert.equal(rows[0].site, V.COPY.siteUnknown)
+  assert.equal(V.COPY.recentTitle, '최근 실행'); assert.equal(V.COPY.recentSave, '절차로 저장')
+  assert.deepEqual(V.procedureRunRows(undefined), [])
+})
+
 test('editor model: rows, fields, sensitive has no field, confirm, moves', () => {
   const m = V.procedureEditorModel(proc())
   assert.equal(m.valid, true); assert.equal(m.startUrl, 'https://shop.example/send')
