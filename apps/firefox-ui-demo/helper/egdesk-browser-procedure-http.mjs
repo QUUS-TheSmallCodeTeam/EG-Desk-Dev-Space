@@ -4,7 +4,8 @@ import { procedureFlagOn } from './egdesk-browser-procedure.mjs'
 // Round g (L59): /v1/procedures routes, loopback only. Flag off: 404 {status:'off'}.
 //   GET /v1/procedures -> { procedures: [summary] }     GET /v1/procedures/:id -> { procedure }
 //   POST /v1/procedures {procedure} or the procedure itself -> 201 { procedure }     PUT /v1/procedures/:id -> { procedure }
-//   DELETE /v1/procedures/:id -> { status: 'deleted' }  POST /v1/procedures/capture {clientThreadId, cardId, name?} -> { draft } (409 {status:'empty'} when the last run has no act)
+//   DELETE /v1/procedures/:id -> { status: 'deleted' }  POST /v1/procedures/capture {clientThreadId, cardId, runId?, name?} -> { draft } (409 {status:'empty'} when that run has no act)
+//   round g2: GET /v1/procedures/runs?days=14[&clientThreadId=..&cardId=..] -> { runs: [{ runId, clientThreadId, cardId, startedAt, endedAt, stepCount, host, title, labels }] } newest first
 export const PROCEDURE_HTTP = Object.freeze({ base: '/v1/procedures', bodyBytes: 1024 * 1024 + 4096 })
 const ID = /^proc-[0-9a-f]{12,32}$/
 
@@ -35,8 +36,15 @@ export function createProcedureHttp({ service, enabled = () => procedureFlagOn()
       const data = await body(); if (!data) return true
       if (typeof data.clientThreadId !== 'string' || typeof data.cardId !== 'string' || !data.clientThreadId || !data.cardId) return reply(400, { status: 'invalid', reason: 'thread-and-card' })
       if (data.name !== undefined && typeof data.name !== 'string') return reply(400, { status: 'invalid', reason: 'name' })
-      const draft = svc.captureDraft({ clientThreadId: data.clientThreadId, cardId: data.cardId, name: data.name ?? null })
+      if (data.runId !== undefined && (typeof data.runId !== 'string' || !data.runId)) return reply(400, { status: 'invalid', reason: 'runId' })
+      const draft = svc.captureDraft({ clientThreadId: data.clientThreadId, cardId: data.cardId, runId: data.runId ?? null, name: data.name ?? null })
       return draft ? reply(200, { draft }) : reply(409, { status: 'empty' })
+    }
+    if (sub === 'runs') {
+      if (req.method !== 'GET') return allow('GET')
+      const days = Number(url.searchParams.get('days')) || undefined
+      const clientThreadId = url.searchParams.get('clientThreadId') || null, cardId = url.searchParams.get('cardId') || null
+      return reply(200, { runs: typeof svc.recentRuns === 'function' ? svc.recentRuns({ days, clientThreadId, cardId }) : [] })
     }
     if (!ID.test(sub)) return reply(404, { status: 'not-found' })
     if (req.method === 'GET') { const procedure = svc.get(sub); return procedure ? reply(200, { procedure }) : reply(404, { status: 'not-found' }) }

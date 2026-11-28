@@ -11,8 +11,11 @@ export const MAX_PROCEDURES = 200
  *   save(raw) -> { ok, procedure } | { ok: false, errors }          a new id; createdAt = updatedAt = now
  *   update(id, raw) -> { ok, procedure } | { ok: false, errors } | { ok: false, notFound: true }   keeps id and createdAt
  *   remove(id) -> boolean
- *   captureDraft({ clientThreadId, cardId, name? }) -> draft | null (no act in the last run); not saved
- *   saveCaptured({ clientThreadId, cardId, name? }) -> save result, or { ok: false, empty: true }
+ *   captureDraft({ clientThreadId, cardId, runId?, name? }) -> draft | null (no act in that run); not saved
+ *     round g2: runId names exactly that run; without it, the newest run on this card in this conversation, and when this conversation
+ *     has none, the newest run on that card in any conversation (the disk journal keeps runs across restarts, 14 days)
+ *   saveCaptured({ clientThreadId, cardId, runId?, name? }) -> save result, or { ok: false, empty: true }
+ *   recentRuns({ days?, clientThreadId?, cardId? }) -> [{ runId, clientThreadId, cardId, startedAt, endedAt, stepCount, host, title, labels }]
  */
 export function createProcedureService({ store, journal, now = Date.now, newId = () => `proc-${randomBytes(8).toString('hex')}` } = {}) {
   if (!store?.records) throw new TypeError('A workflow store is required')
@@ -43,11 +46,13 @@ export function createProcedureService({ store, journal, now = Date.now, newId =
       return parsed
     },
     remove: id => typeof id === 'string' && store.records.remove(PROCEDURE_KIND, id),
-    captureDraft({ clientThreadId, cardId, name = null } = {}) {
-      const entries = journal?.lastRun(clientThreadId, cardId) ?? []
+    captureDraft({ clientThreadId, cardId, runId = null, name = null } = {}) {
+      let entries = runId ? journal?.run?.(clientThreadId, cardId, runId) ?? [] : journal?.lastRun(clientThreadId, cardId) ?? []
+      if (!entries.length && !runId && typeof journal?.lastRunOnCard === 'function') entries = journal.lastRunOnCard(cardId)
       const draft = draftFromJournal(entries, { now: now(), name, source: { clientThreadId, cardId } })
       return draft.steps.length ? draft : null
     },
+    recentRuns: (options = {}) => (typeof journal?.runs === 'function' ? journal.runs(options) : []),
     saveCaptured(args) {
       const draft = this.captureDraft(args)
       return draft ? this.save(draft) : { ok: false, empty: true }

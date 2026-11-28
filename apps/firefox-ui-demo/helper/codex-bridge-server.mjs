@@ -52,6 +52,7 @@ import { createBrowserToolService } from './egdesk-browser-tool-runtime.mjs'
 import { procedureFlagOn } from './egdesk-browser-procedure.mjs'
 import { createProcedureService } from './egdesk-browser-procedure-service.mjs'
 import { createProcedureHttp } from './egdesk-browser-procedure-http.mjs'
+import { openDiskActJournal } from './egdesk-browser-procedure-disk-journal.mjs'
 import { PERSONAL_FLAGS_FILE, applyPersonalFlags, describePersonalFlags } from './egdesk-personal-flags.mjs'
 import { openDecisionBudgetStore } from './egdesk-decision-budget-store.mjs'
 import { openCalibrationLog } from './egdesk-decision-calibration-log.mjs'
@@ -400,7 +401,17 @@ let browserDecisionGeneration = 0
 const slotReadiness = createSlotReadiness({ shared: () => ({ schemaMatch: nativeCapabilities.schemaMatch, qaReadOnly: nativeCapabilities.qaReadOnly, ready: appServerReady }),
   profiles: { capabilities: id => codexProfileServers.capabilities(id) } })
 // Round g (EGDESK_BROWSER_PROCEDURES, default off): the same service the provider built by default, made here so the procedure service can read its act journal.
-const browserToolService = createBrowserToolService({ sendToUi: request => browserTransport.sendToUi(request), getOwnerKey: () => publicAuthIdentityKey(authState), ownerKeyFor: browserOwnerKeyFor })
+// round g2 (owner 2026-11-29: keep the act journal on disk, not in memory): the tool service writes through this proxy; the disk journal opens
+// next to the workflow store once that is open (flag EGDESK_BROWSER_PROCEDURES on). Until then, and with the flag off, nothing is journaled.
+let procedureDiskJournal = null
+const procedureJournal = {
+  record: (...args) => procedureDiskJournal?.record(...args),
+  lastRun: (...args) => procedureDiskJournal?.lastRun(...args) ?? [],
+  run: (...args) => procedureDiskJournal?.run(...args) ?? [],
+  lastRunOnCard: (...args) => procedureDiskJournal?.lastRunOnCard(...args) ?? [],
+  runs: (...args) => procedureDiskJournal?.runs(...args) ?? [],
+}
+const browserToolService = createBrowserToolService({ sendToUi: request => browserTransport.sendToUi(request), getOwnerKey: () => publicAuthIdentityKey(authState), ownerKeyFor: browserOwnerKeyFor, procedureJournal })
 let procedureService = null // set once the workflow store is open, and only with the flag on
 const procedures = () => (procedureFlagOn() ? procedureService : null)
 const procedureHttp = createProcedureHttp({ service: procedures, port: BRIDGE_PORT })
@@ -797,7 +808,13 @@ workflow = await openWorkflowRuntime({
     return isProfileSlot(slot) ? slot : undefined
   },
 })
-if (procedureFlagOn() && workflow.workflowStore) procedureService = createProcedureService({ store: workflow.workflowStore, journal: browserToolService.procedureJournal })
+if (procedureFlagOn() && workflow.workflowStore) {
+  try {
+    procedureDiskJournal = openDiskActJournal({ filename: path.join(dataDir, 'workflow-store', 'procedure-journal.sqlite') })
+    registerConversationForgetters(chat, { procedureJournal: procedureDiskJournal }) // deleting a conversation drops its journaled acts
+  } catch (error) { console.error('[egdesk-codex-bridge] procedure journal unavailable:', error?.message || error) }
+  procedureService = createProcedureService({ store: workflow.workflowStore, journal: browserToolService.procedureJournal })
+}
 const detachContextServices = contexts.attachServices({ bus: workflow.bus, settings: bridgeSettings.contextSuggest, boards: deskStore })
 for (const root of pendingFileRoots.values()) workflow.watchRoot(root)
 pendingFileRoots.clear()

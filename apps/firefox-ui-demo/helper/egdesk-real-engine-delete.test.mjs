@@ -64,10 +64,12 @@ test('the forgetters the bridge registers come from one module: registered by na
   registerConversationForgetters(chat, {}); assert.deepEqual(seen, [])
   const calls = []
   registerConversationForgetters(chat, { briefingBindings: { forgetConversation: id => { calls.push(['b', id]); return 1 } }, runRequesters: { set: (keys, v) => { calls.push(['r', keys, v]); return 'cleared' } }, workPlacement: { forget: keys => { calls.push(['w', keys]); return 2 } },
-    turnMemoryConfig: { getAdapter: () => ({ withdrawPendingFrom: keys => { calls.push(['pending', keys]); return 3 }, forgetConversation: arg => { calls.push(['memory', arg]); return { pages: 1, readings: 2, pointers: 3 } } }) } })
+    turnMemoryConfig: { getAdapter: () => ({ withdrawPendingFrom: keys => { calls.push(['pending', keys]); return 3 }, forgetConversation: arg => { calls.push(['memory', arg]); return { pages: 1, readings: 2, pointers: 3 } } }) },
+    procedureJournal: { forgetThread: id => { calls.push(['journal', id]); return 4 } } })
   assert.deepEqual(seen.map(([n]) => n), [...FORGETTER_NAMES])
   const ctx = { clientThreadId: 'ui', conversationIds: ['n1', 'n2'], messageRefs: ['chat-message:1'] }, out = Object.fromEntries(seen.map(([n, fn]) => [n, fn(ctx)]))
-  assert.deepEqual(out, { briefing_bindings: 2, run_requesters: 1, work_placement: 2, pending_readings: 3, conversation_memory: 6 })
+  assert.deepEqual(out, { briefing_bindings: 2, run_requesters: 1, work_placement: 2, pending_readings: 3, conversation_memory: 6, procedure_journal: 4 })
+  assert.deepEqual(calls.find(c => c[0] === 'journal'), ['journal', 'ui'], 'the act journal is keyed by the UI conversation')
   assert.deepEqual(calls.find(c => c[0] === 'r'), ['r', ['ui', 'n1', 'n2'], null]); assert.deepEqual(calls.find(c => c[0] === 'memory'), ['memory', { clientThreadId: 'ui', messageRefs: ['chat-message:1'] }])
   // the bridge registers them through this module, not by hand
   const bridge = fs.readFileSync(path.join(here, 'codex-bridge-server.mjs'), 'utf8')
