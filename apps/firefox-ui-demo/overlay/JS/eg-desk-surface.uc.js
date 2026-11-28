@@ -26649,22 +26649,18 @@
   let cardLeaseModule = null; // imported only when the flag is on
   const CardLease = new Proxy({}, { get: (_, key) => (cardLeaseModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardLease.sys.mjs'))[key] });
   function cardLeaseFlagOn() { try { return readSurfacePref('egdesk.cardLease') === 'on'; } catch { return false; } }
-  // Selection hum (pref egdesk.selectionHum, default off): when the selected card takes a gesture that would otherwise move the board (a wheel or
-  // trackpad scroll that starts over it, a drag that starts inside it) or a locked card refuses a click, its halo pulses three times (CSS
-  // .egd-card-hum), so "why doesn't the board move" has a visible answer. At most once per HUM_GAP_MS per card, so reading a page is not a light show.
-  const HUM_GAP_MS = 3000;
-  const humLastAt = new WeakMap();
+  // Selection hum (pref egdesk.selectionHum, default off): while the selected card takes input that would otherwise move the board (wheel or
+  // trackpad scroll over it, a drag inside it) or a locked card refuses input, its halo keeps blinking (CSS .egd-card-hum, infinite), so
+  // "why doesn't the board move" has a visible answer. Every such input event calls humCard; the blink stops HUM_IDLE_MS after the last one.
+  const HUM_IDLE_MS = 350;
+  const humStopTimers = new WeakMap();
   function selectionHumOn() { try { return readSurfacePref('egdesk.selectionHum') === 'on'; } catch { return false; } }
-  function humCard(card, now = Date.now()) {
+  function humCard(card) {
     if (!card?.isConnected || !card.classList?.contains('egd-canvas-card') || !selectionHumOn()) return false;
-    if (now - (humLastAt.get(card) || 0) < HUM_GAP_MS) return false;
-    humLastAt.set(card, now);
-    card.classList.remove('egd-card-hum');
-    void card.offsetWidth; // restart the animation if it is still running
     card.classList.add('egd-card-hum');
-    const clear = () => card.classList.remove('egd-card-hum');
-    card.addEventListener('animationend', clear, { once: true });
-    window.setTimeout(clear, 1500);
+    const previous = humStopTimers.get(card);
+    if (previous) window.clearTimeout(previous);
+    humStopTimers.set(card, window.setTimeout(() => { humStopTimers.delete(card); card.classList.remove('egd-card-hum'); }, HUM_IDLE_MS));
     return true;
   }
   // Wired once by the canvas setup, next to state.panCanvasByWheel (never at definition time: harness tests slice this region of the surface
@@ -26672,7 +26668,7 @@
   function installSelectionHum() {
     state.humCard = humCard; // callers in extracted (harness-tested) code reach it through state, like state.panCanvasByWheel
     // A plain left drag that starts inside the selected card's body goes into that card (its page, text selection), not the board.
-    let humDrag = null;
+    let humDrag = null; // { card, x, y, moved }: the blink starts after 6px and keeps going on every move while the button is held
     window.addEventListener('mousedown', (ev) => {
       humDrag = null;
       if (ev.button !== 0 || ev.shiftKey || ev.metaKey || ev.ctrlKey || ev.altKey || state.panModifier) return;
@@ -26681,15 +26677,14 @@
       const target = ev.target;
       if (!card || !(target instanceof Element) || !card.contains(target) || !target.closest('.egd-card-body')) return;
       if (target.closest('.egd-card-header, .egd-card-resize-hit, button, input, textarea, select, a')) return;
-      humDrag = { card, x: ev.clientX, y: ev.clientY };
+      humDrag = { card, x: ev.clientX, y: ev.clientY, moved: false };
     }, true);
     window.addEventListener('mousemove', (ev) => {
       if (!humDrag) return;
       if (!(ev.buttons & 1)) { humDrag = null; return; }
-      if (Math.hypot(ev.clientX - humDrag.x, ev.clientY - humDrag.y) < 6) return;
-      const card = humDrag.card;
-      humDrag = null;
-      humCard(card);
+      if (!humDrag.moved && Math.hypot(ev.clientX - humDrag.x, ev.clientY - humDrag.y) < 6) return;
+      humDrag.moved = true;
+      humCard(humDrag.card);
     }, true);
     window.addEventListener('mouseup', () => { humDrag = null; }, true);
   }
@@ -28584,8 +28579,9 @@
       for (const name of ['dragenter', 'dragover', 'drop', 'contextmenu', 'wheel', 'mousedown', 'click', 'dblclick']) {
         shield.addEventListener(name, event => { if (name !== 'wheel' || event.cancelable) event.preventDefault(); }, { passive: false });
       }
-      // Selection hum: a refused click on the locked page shows which card holds it.
+      // Selection hum: a refused click or drag on the locked page shows which card holds it (blinks while the button is held and moving).
       shield.addEventListener('mousedown', () => { state.humCard?.(card); });
+      shield.addEventListener('mousemove', (event) => { if (event.buttons & 1) state.humCard?.(card); });
       card._cardLease = {
         start: (key, options) => run(CardLease.leaseStart(lease, key, Date.now(), options)),
         stop: (key, options) => run(CardLease.leaseStop(lease, key, options)),
@@ -31367,10 +31363,8 @@
       const continuesEntityScroll = !sessionExpired && wheelSession.owner === 'entity' && ev.ctrlKey && !ev.metaKey && wheelScrollGuardOn()
         && !!wheelSession.entityId && wheelSession.entityId === state.activeEntityId && shouldAllowActiveEntityScroll(ev.target);
       if (continuesEntityScroll) { wheelSession.lastTs = now; return false; }
-      let sessionStarted = false;
       if (sessionExpired || (wheelSession.nativeActive && !wheelSession.owner)) {
         resolveWheelSessionOwner(ev.target);
-        sessionStarted = true;
       }
       wheelSession.lastTs = now;
       if (state.cardFullscreen?.cardId && (ev.ctrlKey || ev.metaKey)) {
@@ -31398,8 +31392,8 @@
       if (wheelSession.owner === 'entity') {
         const sessionEntityActive = wheelSession.entityId && wheelSession.entityId === state.activeEntityId;
         if (sessionEntityActive && shouldAllowActiveEntityScroll(ev.target)) {
-          // selection hum: a new gesture goes into the selected card, not the board
-          if (sessionStarted) state.humCard?.(document.getElementById(wheelSession.entityId));
+          // selection hum: this wheel goes into the selected card, not the board (blinks while the scroll lasts)
+          state.humCard?.(document.getElementById(wheelSession.entityId));
           return false;
         }
         // If the gesture started inside the active browser card, do not suddenly

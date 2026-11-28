@@ -1835,13 +1835,13 @@
 .egd-canvas-card.egd-entity-active:not(.egd-card-fullscreen) {
   box-shadow: 0 0 0 calc(8px / var(--egd-camera-zoom, 1)) var(--egd-card-active-ring), var(--egd-card-shadow-active);
 }
-/* Selection hum (pref egdesk.selectionHum): the selected card took a gesture that would otherwise move the board, or a locked card
-   refused a click. Its halo pulses three times so the person sees which card has the input. */
+/* Selection hum (pref egdesk.selectionHum): while the selected card takes input that would otherwise move the board (or a locked card
+   refuses it), its halo keeps blinking; the class goes away shortly after the input stops. A small step (8px to 10px), mostly colour. */
 @keyframes egd-card-hum {
   0%, 100% { box-shadow: 0 0 0 calc(8px / var(--egd-camera-zoom, 1)) var(--egd-card-active-ring), var(--egd-card-shadow-active); }
-  50% { box-shadow: 0 0 0 calc(18px / var(--egd-camera-zoom, 1)) var(--egd-card-hum-ring), var(--egd-card-shadow-active); }
+  50% { box-shadow: 0 0 0 calc(10px / var(--egd-camera-zoom, 1)) var(--egd-card-hum-ring), var(--egd-card-shadow-active); }
 }
-.egd-canvas-card.egd-card-hum:not(.egd-card-fullscreen) { animation: egd-card-hum 240ms ease-in-out 3; } /* reduced motion: the shared [class*="egd-"] rule turns it off */
+.egd-canvas-card.egd-card-hum:not(.egd-card-fullscreen) { animation: egd-card-hum 450ms ease-in-out infinite; } /* reduced motion: the shared [class*="egd-"] rule turns it off */
 
 .egd-chat-card.egd-entity-active .egd-chat-card-header {
   background: var(--egd-chat-tint);
