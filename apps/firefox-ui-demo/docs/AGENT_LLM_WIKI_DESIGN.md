@@ -261,6 +261,11 @@ owner: "llm-wiki에는 에이전트 entity를 위한 것과 physical world가 �
 - Agent 쪽은 `agents/<agentId>/wiki.sqlite`(§3).
 - 세계 쪽은 원물별 저장(`world/<종류>/<원물 id>/`, 리비전 키)이고, 접근 권한은 원물의 권한을 따른다.
 
+이름 충돌 주의:
+- 지금 온톨로지 스키마(`ontology/schema.md`)는 `virtual`/`physical`을 '실행 층'으로 쓴다. 예를 들면 "서버(virtual)가 컴퓨터(physical) 위에서 돈다"이고, 정보·의미는 virtual 개념의 속성이다.
+- 이 절의 두 갈래는 다른 축이다. 세계 쪽에는 virtual과 physical이 모두 들어간다(코드베이스와 웹사이트는 virtual, 장비는 physical).
+- 그래서 갈래 이름에 'physical'을 쓰면 스키마와 부딪힌다. '세계 쪽'(가칭)처럼 다른 말을 쓰자고 제안한다. 이름은 owner가 정한다.
+
 영향:
 - §2의 세 층(원천·위키·규약)은 그대로이고, 위키 층이 두 갈래로 나뉜다. 원천(사건·원물)은 두 갈래가 같이 쓴다.
 - §9 질문 6(조직 Agent 사이 공유)은 "세계 쪽은 원물 권한에 따라 공유, Agent 쪽은 단독"으로 좁혀진다.
