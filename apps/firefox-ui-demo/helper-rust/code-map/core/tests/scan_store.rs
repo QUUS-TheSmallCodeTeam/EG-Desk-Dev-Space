@@ -1,0 +1,225 @@
+//! The Python v0 ScanAndStore tests (plugins/code-map/tests/test_code_map.py), ported so the Rust core checks itself
+//! once the Python v0 is gone: a real git repository with the same fixture files.
+
+use code_map_core::notes::NewNote;
+use code_map_core::{scan, store::Store};
+use std::process::Command;
+
+const FILES: [(&str, &str); 9] = [
+    ("src/a.mjs", "import { bee } from './b.mjs'\nimport data from './data.json'\nexport function alpha() { return bee() }\nexport const BETA = 1\nclass Gamma {}\n"),
+    ("src/b.mjs", "export default function bee() { return 2 }\n"),
+    ("src/a.test.mjs", "import { alpha } from './a.mjs'\n"),
+    ("src/data.json", "{\"x\": 1}\n"),
+    ("pkg/__init__.py", ""),
+    ("pkg/mod.py", "from .util import x\n\ndef run():\n    return x\n\nclass Thing:\n    pass\n"),
+    ("pkg/util.py", "x = 1\n"),
+    ("pkg/test_mod.py", "from pkg.mod import run\n"),
+    ("README.md", "# demo\n"),
+];
+
+struct Repo {
+    base: std::path::PathBuf,
+    root: String,
+}
+
+fn git(cwd: &str, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .output()
+        .expect("git runs");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+impl Repo {
+    fn new(tag: &str) -> Repo {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!("code-map-rs-test-{tag}-{}-{nanos}", std::process::id()));
+        let root_path = base.join("repo");
+        std::fs::create_dir_all(&root_path).unwrap();
+        let root = std::fs::canonicalize(&root_path).unwrap().to_string_lossy().into_owned();
+        git(&root, &["init", "-q", "-b", "main"]);
+        let repo = Repo { base, root };
+        for (path, text) in FILES {
+            repo.write(path, text);
+        }
+        std::fs::write(format!("{}/img.bin", repo.root), b"\x00\x01binary").unwrap();
+        git(&repo.root, &["add", "-A"]);
+        git(&repo.root, &["commit", "-q", "-m", "init"]);
+        repo
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let full = format!("{}/{path}", self.root);
+        std::fs::create_dir_all(std::path::Path::new(&full).parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    }
+
+    fn store(&self) -> (Store, String) {
+        assert!(std::env::var("CODE_MAP_DB").map(|v| v.is_empty()).unwrap_or(true), "unset CODE_MAP_DB to run these tests");
+        let info = scan::repo_info(&self.root).unwrap();
+        let db = scan::db_path(&info);
+        (Store::open(&db).unwrap(), db)
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+fn note<'a>(path: &'a str, text: &'a str, kind: &'a str) -> NewNote<'a> {
+    NewNote { path, text, kind, time_state: "present", author: "person", source: None, replaces: None }
+}
+
+#[test]
+fn map_lives_in_the_git_dir_and_git_status_stays_clean() {
+    let repo = Repo::new("location");
+    let (mut store, db) = repo.store();
+    scan::scan(&mut store, &repo.root).unwrap();
+    assert!(db.starts_with(&format!("{}/.git", repo.root)), "{db}");
+    assert_eq!(git(&repo.root, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn scan_structure_symbols_imports_tests() {
+    let repo = Repo::new("structure");
+    let (mut store, _) = repo.store();
+    let r = scan::scan(&mut store, &repo.root).unwrap();
+    assert_eq!(r.applied.files, FILES.len() as i64 + 1);
+    for symbol in ["src/a.mjs#alpha", "src/a.mjs#BETA", "src/a.mjs#Gamma", "src/b.mjs#bee", "pkg/mod.py#run", "pkg/mod.py#Thing"] {
+        assert!(store.node(&repo.root, symbol).is_some(), "{symbol}");
+    }
+    assert_eq!(store.node(&repo.root, "src/a.mjs#alpha").unwrap().line, Some(3));
+    assert_eq!(store.node(&repo.root, "src").unwrap().kind, "folder");
+    assert_eq!(store.node(&repo.root, "img.bin").unwrap().kind, "file");
+    let (out, inc) = store.edges_of(&repo.root, "src/a.mjs").unwrap();
+    assert!(out.contains(&("src/b.mjs".into(), "imports".into())));
+    assert!(out.contains(&("src/data.json".into(), "imports".into())));
+    assert!(inc.contains(&("src/a.test.mjs".into(), "tests".into())));
+    let (out, _) = store.edges_of(&repo.root, "pkg/mod.py").unwrap();
+    assert!(out.contains(&("pkg/util.py".into(), "imports".into())));
+    let (out, _) = store.edges_of(&repo.root, "pkg/test_mod.py").unwrap();
+    assert!(out.contains(&("pkg/mod.py".into(), "tests".into())));
+    assert!(out.contains(&("pkg/mod.py".into(), "imports".into())));
+}
+
+#[test]
+fn rescan_reuses_unchanged_files_and_is_deterministic() {
+    let repo = Repo::new("rescan");
+    let (mut store, _) = repo.store();
+    scan::scan(&mut store, &repo.root).unwrap();
+    let rows = |store: &Store| -> Vec<String> {
+        let mut stmt = store.con.prepare("SELECT path, kind, name, parent, blob, lang, size, line, end_line, tracked FROM nodes ORDER BY path").unwrap();
+        stmt.query_map([], |r| Ok(format!("{:?}", (r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<i64>>(7)?, r.get::<_, Option<i64>>(8)?))))
+            .unwrap()
+            .flatten()
+            .collect()
+    };
+    let first = rows(&store);
+    let again = scan::scan(&mut store, &repo.root).unwrap();
+    assert_eq!(first, rows(&store));
+    assert_eq!(again.parsed, 0);
+    assert_eq!(again.applied.written, 0, "an unchanged checkout writes no structure rows");
+    repo.write("src/b.mjs", "export default function bee() { return 9 }\nexport function wasp() {}\n");
+    scan::scan(&mut store, &repo.root).unwrap();
+    assert!(store.node(&repo.root, "src/b.mjs#wasp").is_some());
+    let hits: Vec<String> = store.search(&repo.root, "wasp", 10, false, false).unwrap().iter().map(|h| h["path"].as_str().unwrap().to_string()).collect();
+    assert_eq!(hits, vec!["src/b.mjs#wasp"]);
+    std::fs::remove_file(format!("{}/src/b.mjs", repo.root)).unwrap();
+    scan::scan(&mut store, &repo.root).unwrap();
+    assert!(store.node(&repo.root, "src/b.mjs#wasp").is_none());
+    assert!(store.search(&repo.root, "wasp", 10, false, false).unwrap().is_empty(), "a removed file leaves nothing in the index");
+}
+
+#[test]
+fn untracked_files_and_working_changes() {
+    let repo = Repo::new("working");
+    let (mut store, _) = repo.store();
+    let root = repo.root.clone();
+    scan::scan(&mut store, &root).unwrap();
+    let file_note = store.add_note(Some(&root), &note("src/a.mjs", "alpha must stay pure", "rule")).unwrap();
+    let sym_note = store.add_note(Some(&root), &note("src/a.mjs#alpha", "alpha calls bee", "note")).unwrap();
+    let folder_note = store.add_note(Some(&root), &note("src", "browser code", "decision")).unwrap();
+    assert!(!file_note["anchor_blob"].is_null());
+    assert!(folder_note["anchor_blob"].is_null());
+    let id = |n: &serde_json::Value| n["id"].as_str().unwrap().to_string();
+    let stale = |store: &Store, n: &serde_json::Value| store.get_note(n["id"].as_str().unwrap()).unwrap()["stale"].as_i64().unwrap();
+    repo.write("src/new.mjs", "export function fresh() {}\n");
+    repo.write("src/a.mjs", &format!("{}export function delta() {{}}\n", FILES[0].1));
+    let r = scan::scan(&mut store, &root).unwrap();
+    assert_eq!(r.applied.newly_stale, 1, "the file note only: adding delta did not touch the lines of alpha");
+    assert!(!store.node(&root, "src/new.mjs").unwrap().tracked);
+    assert!(store.node(&root, "src/new.mjs#fresh").is_some());
+    assert!(store.node(&root, "src/a.mjs#delta").is_some());
+    assert_eq!((stale(&store, &file_note), stale(&store, &sym_note), stale(&store, &folder_note)), (1, 0, 0));
+    repo.write("src/a.mjs", &format!("{}export function delta() {{}}\n", FILES[0].1.replace("return bee()", "return bee() + 1")));
+    assert_eq!(scan::scan(&mut store, &root).unwrap().applied.newly_stale, 1, "now alpha itself changed");
+    assert_eq!(stale(&store, &sym_note), 1);
+    let confirmed = store.confirm_note(Some(&root), &id(&file_note)).unwrap();
+    assert_eq!(confirmed["stale"], 0);
+    assert_eq!(confirmed["anchor_blob"].as_str(), store.node(&root, "src/a.mjs").unwrap().blob.as_deref());
+    assert_eq!(scan::scan(&mut store, &root).unwrap().applied.newly_stale, 0);
+    assert_eq!(stale(&store, &sym_note), 1, "confirming one note leaves the others stale");
+}
+
+#[test]
+fn notes_order_validation_replace_and_search() {
+    let repo = Repo::new("notes");
+    let (mut store, _) = repo.store();
+    let root = repo.root.clone();
+    scan::scan(&mut store, &root).unwrap();
+    let file_note = store.add_note(Some(&root), &note("src/a.mjs", "민감 칸 값은 쓰기 직전에 다시 거른다", "rule")).unwrap();
+    store.add_note(Some(&root), &note("src/a.mjs#alpha", "alpha는 순수 함수", "note")).unwrap();
+    store.add_note(Some(&root), &note("src", "브라우저 쪽 코드", "decision")).unwrap();
+    store.add_note(Some(&root), &note("", "저장소 전체 규칙", "rule")).unwrap();
+    let order: Vec<String> = store.notes_for("src/a.mjs", 40).unwrap().iter().map(|n| n["path"].as_str().unwrap().to_string()).collect();
+    assert_eq!(order, vec!["src/a.mjs", "src/a.mjs#alpha", "src", ""]);
+    let fake_key = format!("key sk-{}-{}", "proj", "A".repeat(30));
+    let too_long = "x".repeat(code_map_core::notes::MAX_NOTE_CHARS + 1);
+    for (text, kind, time_state) in [("", "note", "present"), ("x", "nope", "present"), ("x", "note", "later"), (fake_key.as_str(), "note", "present"), (too_long.as_str(), "note", "present")] {
+        let bad = NewNote { path: "src/a.mjs", text, kind, time_state, author: "person", source: None, replaces: None };
+        assert!(store.add_note(Some(&root), &bad).is_err(), "{}", &text[..text.len().min(20)]);
+    }
+    let old_id = file_note["id"].as_str().unwrap().to_string();
+    let newer = store
+        .add_note(Some(&root), &NewNote { replaces: Some(&old_id), ..note("src/a.mjs", "민감 칸 값은 journalSafeEntry로 거른다", "rule") })
+        .unwrap();
+    assert_eq!(store.get_note(&old_id).unwrap()["replaced_by"], newer["id"]);
+    assert!(store.add_note(Some(&root), &NewNote { replaces: Some(&old_id), ..note("src/a.mjs", "again", "note") }).is_err());
+    assert!(!store.notes_for("src/a.mjs", 40).unwrap().iter().any(|n| n["id"] == old_id.as_str()));
+    let hits = store.search(&root, "민감 칸 처리", 10, false, false).unwrap();
+    assert_eq!(hits[0]["type"], "note");
+    assert_eq!(hits[0]["note"]["id"], newer["id"]);
+    assert!(!hits.iter().any(|h| h["type"] == "note" && h["note"]["id"] == old_id.as_str()));
+    let paths: Vec<String> = store.search(&root, "alpha", 10, false, false).unwrap().iter().map(|h| h["path"].as_str().unwrap().to_string()).collect();
+    assert!(paths.contains(&"src/a.mjs#alpha".to_string()));
+    assert!(store.search(&root, "   ", 10, false, false).unwrap().is_empty());
+    assert_eq!(store.counts(), (4, 0));
+}
+
+#[test]
+fn refresh_marks_only_the_changed_method() {
+    let repo = Repo::new("refresh");
+    repo.write("pkg/store.py", "class Store:\n    def add_note(self, text):\n        return text.strip()\n\n    def get_note(self, i):\n        return i\n");
+    let (mut store, _) = repo.store();
+    let root = repo.root.clone();
+    scan::scan(&mut store, &root).unwrap();
+    let on_add = store.add_note(Some(&root), &note("pkg/store.py#Store.add_note", "strips", "rule")).unwrap();
+    let on_get = store.add_note(Some(&root), &note("pkg/store.py#Store.get_note", "plain", "note")).unwrap();
+    let on_class = store.add_note(Some(&root), &note("pkg/store.py#Store", "the only writer", "decision")).unwrap();
+    repo.write("pkg/store.py", "class Store:\n    def add_note(self, text):\n        return text.strip().lower()\n\n    def get_note(self, i):\n        return i\n");
+    let r = scan::refresh_file(&mut store, &root, "pkg/store.py", Some("s1")).unwrap();
+    assert_eq!(r.changed, vec!["pkg/store.py#Store.add_note"]);
+    assert_eq!(r.ids, vec![on_add["id"].as_str().unwrap().to_string()]);
+    let stale = |n: &serde_json::Value| store.get_note(n["id"].as_str().unwrap()).unwrap()["stale"].as_i64().unwrap();
+    assert_eq!((stale(&on_add), stale(&on_get), stale(&on_class)), (1, 0, 0), "editing a method leaves the class and the other method alone");
+    assert_eq!(scan::scan(&mut store, &root).unwrap().applied.newly_stale, 0, "a later scan agrees with the refresh");
+}
