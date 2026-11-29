@@ -152,7 +152,8 @@ def log_error(payload, error):
     try:
         info = scan_mod.repo_info((payload or {}).get('cwd') or os.getcwd())
         folder = os.path.dirname(scan_mod.db_path(info))
-        os.makedirs(folder, exist_ok=True)
+        if not os.path.isdir(folder):
+            return  # only next to an existing map: a repository that never used code-map gets no code-map folder from a hook
         with open(os.path.join(folder, 'hook-errors.log'), 'a', encoding='utf-8') as handle:
             handle.write('%s %s\n' % (store_mod.now_ms(), ''.join(traceback.format_exception_only(type(error), error)).strip()[:500]))
     except Exception:
