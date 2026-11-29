@@ -11729,3 +11729,17 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root[egd-perf-flat-frost] .egd-card-wrap {
   will-change: auto;
 }
+
+/* Round i (L65, EGDESK_BOARD_AGENTS): Agents to drag in the right Chat rail, and the small circles on a Board region. Tokens only. */
+.egd-board-agent-strip { padding: 6px 10px 8px; border-bottom: 1px solid var(--egd-region-line); }
+.egd-board-agent-strip-title { font: 600 var(--egd-text-sm)/1.4 var(--egd-font); color: var(--egd-muted); margin-bottom: 4px; }
+.egd-board-agent-strip-list { display: flex; flex-wrap: wrap; gap: 4px; }
+.egd-board-agent-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px 2px 3px; border-radius: 999px; cursor: grab; user-select: none;
+  border: 1px solid var(--egd-region-line); font: 500 var(--egd-text-base)/1 var(--egd-font); }
+.egd-board-agent-chip:active { cursor: grabbing; }
+.egd-board-agent-chip .egd-profile-avatar { width: 20px; height: 20px; font-size: var(--egd-text-2xs); }
+.egd-board-region-agents { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
+.egd-board-region-agent { all: unset; box-sizing: border-box; display: inline-grid; cursor: pointer; border-radius: 50%; }
+.egd-board-region-agent .egd-profile-avatar { width: 18px; height: 18px; font-size: var(--egd-text-2xs); }
+.egd-board-region-agent:focus-visible { outline: var(--egd-focus-outline); outline-offset: var(--egd-focus-outline-offset); }
+.egd-board-region[data-agent-drop="true"] { border-color: var(--egd-primary); background: var(--egd-region-fill); }

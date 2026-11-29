@@ -1345,6 +1345,8 @@ const bridgeServer = createServer(async (req, res) => {
         channelContext: true,
         ...(browserSteps.enabled() ? { browserSteps: true } : {}),
         ...(procedureFlagOn() ? { browserProcedures: true } : {}),
+        // Round i (L65): the screen draws Agents on Boards only while this is listed (EGDESK_BOARD_AGENTS=on, default off).
+        ...(process.env.EGDESK_BOARD_AGENTS === 'on' ? { boardAgents: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
