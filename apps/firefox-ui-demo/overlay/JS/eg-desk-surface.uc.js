@@ -6176,7 +6176,9 @@
     if (!views.every(canSaveLocalBoardView)) return null;
     return {
       version: 1, savedAt: Date.now(),
-      agenda: { id: options.agendaId, title: options.title.trim(), memberCardIds: memberIds, contextBindings: [] },
+      // Round i (L64): a Board drawn on the canvas keeps its region and its parent in the body; nothing else changes.
+      agenda: { id: options.agendaId, title: options.title.trim(), memberCardIds: memberIds, contextBindings: [],
+        ...(options.parentBoardId ? { parentBoardId: options.parentBoardId } : {}), ...(options.region ? { region: options.region } : {}) },
       cards: views.map(serializeCardState).filter(Boolean),
       shapes: [],
       groups: boardGroupsForMembers(memberIds),
@@ -6602,6 +6604,7 @@
             toggleBoardRegionMenu(projection.id, ev.currentTarget);
           } }, deskIcon('menu'))));
       document.getElementById('egd-canvas-layer').prepend(region);
+      if (state.codex?.boardDrawUi === true) boardDrawNestRegion(region, projection);
     }
     region.setAttribute('aria-label', `Board ${projection.title}`);
     const name = region.querySelector('.egd-board-region-name');
@@ -6611,7 +6614,7 @@
     syncBoardRegionMarks(region, projection);
     syncBoardRegionProject(region, projection);
     const rects = projection.members.map(m => document.getElementById(m.viewId)).filter(Boolean).map(persistentEntityGeometry);
-    const rect = SurfaceState.boardRegionRect(rects, { fallback: projection.offset,...(projection.jointAccess&&jointDesk?.structure.is(projection)?{titleHeight:82}:{}) });
+    const rect = (state.codex?.boardDrawUi === true && boardDrawnRegion(projection, rects)) || SurfaceState.boardRegionRect(rects, { fallback: projection.offset,...(projection.jointAccess&&jointDesk?.structure.is(projection)?{titleHeight:82}:{}) });
     Object.assign(region.style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` });
     if(projection.jointAccess&&jointDesk)jointDesk.structure.draw(projection);
     scheduleViewportBoardSync();
@@ -7541,7 +7544,7 @@
       }
     }
     // D-V4: a Board saved from open Views binds them where they are (CNV-03).
-    const bound = projection || (Array.isArray(options.memberIds) && options.memberIds.length ? bindSavedBoardInPlace(snapshot) : null);
+    const bound = projection || (Array.isArray(options.memberIds) && (options.memberIds.length || options.region) ? bindSavedBoardInPlace(snapshot) : null);
     state.agenda.dirty = false;
     state.agenda.dirtyReasons = [];
     state.agenda.hasSavedState = true;
@@ -9242,8 +9245,162 @@
     return dialog;
   }
 
+  // ── Round i (L64, flag EGDESK_BOARD_DRAW): a Board is drawn on the canvas ──
+  // The rules are EGDeskBoardDraw (pure); this is the screen side. Option+drag on the select tool draws a Board where the
+  // canvas is empty; the left-rail '+' and 'Board로 저장' arm the same drag. Release asks for the name in the region's own
+  // title spot: Enter confirms (a name is required), Esc cancels and makes nothing. Views completely inside the drawn
+  // rectangle are bound where they are (D-V4); a rectangle inside an existing Board region makes a child of the innermost one.
+  let boardDrawModule = null;
+  const BoardDraw = new Proxy({}, { get: (_, key) => (boardDrawModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBoardDraw.sys.mjs'))[key] });
+  let boardDrawSession = null; // { stage: 'armed' | 'drawing' | 'naming', box, off() }
+
+  function boardDrawEnd() {
+    const session = boardDrawSession;
+    boardDrawSession = null;
+    if (!session) return;
+    session.off?.();
+    session.box?.remove();
+    delete document.documentElement.dataset.egdBoardDraw;
+  }
+
+  function startBoardDraw() {
+    closeAgendaSwitcher();
+    boardDrawEnd();
+    const onKey = ev => { if (ev.key === 'Escape' && !ev.isComposing && boardDrawSession?.stage !== 'naming') { ev.preventDefault(); boardDrawEnd(); } };
+    window.addEventListener('keydown', onKey, true);
+    boardDrawSession = { stage: 'armed', box: null, off: () => window.removeEventListener('keydown', onKey, true) };
+    document.documentElement.dataset.egdBoardDraw = 'armed';
+    return true;
+  }
+
+  function boardDrawBegins(ev) {
+    const armed = boardDrawSession?.stage === 'armed';
+    const option = ev.altKey && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && state.activeTool === 'select' && !state.panModifier && !boardDrawSession;
+    if (!armed && !option) return false;
+    if (boardDrawSession && !armed) return false;
+    const layer = document.getElementById('egd-canvas-layer');
+    const startPoint = viewportToCanvasPoint(ev.clientX, ev.clientY);
+    const box = el('div', { class: 'egd-board-draw-box', 'aria-hidden': 'true' });
+    layer.appendChild(box);
+    const onKey = boardDrawSession?.off;
+    boardDrawSession = { stage: 'drawing', box, off: onKey };
+    if (!onKey) {
+      const esc = e => { if (e.key === 'Escape' && !e.isComposing && boardDrawSession?.stage === 'drawing') { e.preventDefault(); boardDrawEnd(); } };
+      window.addEventListener('keydown', esc, true);
+      boardDrawSession.off = () => window.removeEventListener('keydown', esc, true);
+    }
+    document.documentElement.dataset.egdBoardDraw = 'drawing';
+    const paint = point => {
+      const rect = BoardDraw.drawRect(startPoint, point, { minSize: 0 });
+      Object.assign(box.style, rect ? { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` } : {});
+    };
+    const session = boardDrawSession;
+    const move = e => { if (boardDrawSession === session) paint(viewportToCanvasPoint(e.clientX, e.clientY)); };
+    const up = e => {
+      window.removeEventListener('mousemove', move, true);
+      window.removeEventListener('mouseup', up, true);
+      if (boardDrawSession !== session) return;
+      const rect = BoardDraw.drawRect(startPoint, viewportToCanvasPoint(e.clientX, e.clientY));
+      if (!rect) { boardDrawEnd(); return; }
+      boardDrawName(session, rect);
+    };
+    window.addEventListener('mousemove', move, true);
+    window.addEventListener('mouseup', up, true);
+    paint(startPoint);
+    ev.preventDefault();
+    return true;
+  }
+
+  function boardDrawName(session, rect) {
+    session.stage = 'naming';
+    const box = session.box;
+    Object.assign(box.style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` });
+    box.classList.add('egd-board-draw-named');
+    document.documentElement.dataset.egdBoardDraw = 'naming';
+    const input = el('input', { class: 'egd-board-draw-name', 'aria-label': BoardDraw.BOARD_DRAW_TEXT.nameLabel,
+      placeholder: BoardDraw.BOARD_DRAW_TEXT.namePlaceholder, maxlength: String(BoardDraw.BOARD_NAME_MAX), data: { testid: 'board-draw-name' },
+      oninput: () => input.removeAttribute('aria-invalid') });
+    box.removeAttribute('aria-hidden');
+    box.appendChild(el('div', { class: 'egd-board-draw-head' }, deskIcon('board'), input));
+    let saving = false;
+    const outside = e => { if (!box.contains(e.target)) boardDrawEnd(); };
+    window.addEventListener('mousedown', outside, true);
+    const prevOff = session.off;
+    session.off = () => { window.removeEventListener('mousedown', outside, true); prevOff?.(); };
+    input.addEventListener('keydown', ev => {
+      ev.stopPropagation();
+      const act = BoardDraw.nameKeyAction(ev.key, input.value, { composing: ev.isComposing || ev.keyCode === 229 });
+      if (act.action === 'none') return;
+      ev.preventDefault();
+      if (act.action === 'cancel') { boardDrawEnd(); return; }
+      if (act.action === 'invalid') { input.setAttribute('aria-invalid', 'true'); input.title = BoardDraw.BOARD_DRAW_TEXT.nameInvalid; return; }
+      if (saving) return;
+      saving = true;
+      if (!boardDrawCommit(rect, act.name)) { saving = false; input.setAttribute('aria-invalid', 'true'); input.title = BoardDraw.BOARD_DRAW_TEXT.saveFailed; return; }
+      boardDrawEnd();
+    });
+    input.focus();
+  }
+
+  function boardDrawRegions() {
+    return Object.values(state.boards.projections).filter(projection => projection && !projection.jointAccess && projection.boardId)
+      .map(projection => { const region = document.getElementById(projection.id); return region ? { boardId: projection.boardId, rect: persistentEntityGeometry(region) } : null; })
+      .filter(Boolean);
+  }
+
+  function boardDrawCommit(rect, title) {
+    const views = Array.from(document.querySelectorAll('.egd-canvas-card')).filter(canSaveLocalBoardView)
+      .map(view => ({ id: view.id, rect: persistentEntityGeometry(view) }));
+    const memberIds = BoardDraw.containedViewIds(rect, views);
+    const parentBoardId = BoardDraw.parentBoardForRect(rect, boardDrawRegions());
+    const saved = saveCurrentAgendaState({ agendaId: newAgendaId(), title, memberIds, region: rect, ...(parentBoardId ? { parentBoardId } : {}) });
+    if (!saved) return false;
+    boardDoneNotice(saved.cards?.length ? `화면 ${saved.cards.length}개를 Board로 저장했습니다.` : '빈 Board를 저장했습니다.');
+    return true;
+  }
+
+  // The region a drawn Board keeps (its saved rectangle, widened to any member that moved out), or null for an ordinary Board.
+  function boardDrawnRegion(projection, memberRects) {
+    const saved = BoardDraw.savedRegion(projection.source?.agenda?.region);
+    if (!saved || projection.jointAccess) return null;
+    const dx = projection.offset?.x || 0, dy = projection.offset?.y || 0;
+    const rect = BoardDraw.drawnRegionRect({ ...saved, x: saved.x + dx, y: saved.y + dy }, memberRects);
+    const region = document.getElementById(projection.id);
+    if (region) region.dataset.drawn = 'true';
+    return rect;
+  }
+
+  // A child region is drawn right after its parent's, so it overlaps the parent (the parent's own drawing stays under it).
+  function boardDrawNestRegion(region, projection) {
+    const parentBoardId = projection.source?.agenda?.parentBoardId;
+    const parent = parentBoardId ? Object.values(state.boards.projections).find(item => item.boardId === parentBoardId) : null;
+    const parentEl = parent ? document.getElementById(parent.id) : null;
+    if (parentEl && parentEl !== region) parentEl.after(region);
+  }
+
+  // Board list from this PC's saved Boards (id, title, parentBoardId in the body); trashed or archived Boards count as missing parents.
+  let boardDrawListCache = { at: 0, boards: [] };
+  function boardDrawBoardList() {
+    if (Date.now() - boardDrawListCache.at < 1000) return boardDrawListCache.boards;
+    const store = coerceAgendaStore();
+    const boards = Object.keys(store.agendas || {}).filter(id => !BoardLifecycle.isBoardTrashed(store.meta?.[id]) && !store.meta?.[id]?.archivedAt)
+      .map(id => ({ id, title: store.meta?.[id]?.title || store.agendas[id]?.agenda?.title, parentBoardId: store.agendas[id]?.agenda?.parentBoardId || null }));
+    boardDrawListCache = { at: Date.now(), boards };
+    return boards;
+  }
+
+  function boardDrawPathLabel(projection) {
+    const parentBoardId = projection.source?.agenda?.parentBoardId;
+    if (!parentBoardId) return null;
+    const boards = boardDrawBoardList().filter(board => board.id !== projection.boardId)
+      .concat([{ id: projection.boardId, title: projection.title, parentBoardId }]);
+    const titles = BoardDraw.boardPathTitles(boards, projection.boardId);
+    if (titles.length < 2) return null;
+    return { text: BoardDraw.boardPathText(titles), full: titles.join(BoardDraw.BOARD_DRAW_TEXT.pathSeparator) };
+  }
+
   function createNewAgenda(options = {}) {
-    if (!Array.isArray(options.memberIds)) return showBoardScopeChooser();
+    if (!Array.isArray(options.memberIds)) return state.codex?.boardDrawUi === true ? startBoardDraw() : showBoardScopeChooser();
     return saveCurrentAgendaState({ ...options, agendaId: options.agendaId || newAgendaId() });
   }
 
@@ -10205,9 +10362,12 @@
     // With no Board in view the top bar shows the product name, as in the approved style.
     if (!projection) return { text: 'EG-Desk', title: '화면에 보이는 Board가 없습니다' };
     const names = resolution.visibleIds.map(id => state.boards.projections[id]?.title).filter(Boolean);
+    // Round i (L64): a child Board is named from the top ('A사 › 전산'); a top Board keeps its own title.
+    const path = state.codex?.boardDrawUi === true ? boardDrawPathLabel(projection) : null;
+    const shown = path?.text || projection.title;
     return {
-      text: resolution.extraCount > 0 ? `${projection.title} · +${resolution.extraCount}` : projection.title,
-      title: names.length > 1 ? `화면의 Board: ${names.join(', ')}` : projection.title,
+      text: resolution.extraCount > 0 ? `${shown} · +${resolution.extraCount}` : shown,
+      title: names.length > 1 ? `화면의 Board: ${names.join(', ')}` : (path?.full || projection.title),
     };
   }
 
@@ -12964,6 +13124,11 @@
   // Round g (L61): the procedure controls show only while the bridge reports capabilities.browserProcedures (EGDESK_BROWSER_PROCEDURES=on).
   function bridgeProceduresField(bridgeState) {
     return { proceduresUi: bridgeState?.capabilities?.browserProcedures === true };
+  }
+
+  // Round i (L64): drawing a Board on the canvas shows only while the bridge reports capabilities.boardDraw (EGDESK_BOARD_DRAW=on).
+  function bridgeBoardDrawField(bridgeState) {
+    return { boardDrawUi: bridgeState?.capabilities?.boardDraw === true };
   }
 
   // RT-05: the helper build this overlay was installed with. The launcher
@@ -17195,6 +17360,7 @@
           ...bridgeSessionFields(bridgeState),
           ...bridgeBrowserStepsField(bridgeState),
           ...bridgeProceduresField(bridgeState),
+          ...bridgeBoardDrawField(bridgeState),
         });
         portableBridgeObserved(bridgeState);
         void deskStoreBridgeObserved(bridgeState);
@@ -19661,6 +19827,7 @@
             ...bridgeSessionFields(bridgeState),
             ...bridgeBrowserStepsField(bridgeState),
             ...bridgeProceduresField(bridgeState),
+            ...bridgeBoardDrawField(bridgeState),
           });
           portableBridgeObserved(bridgeState);
         } catch (error) {
@@ -31233,6 +31400,8 @@
         return;
       }
       if (ev.button !== 0) return;
+      // Round i (L64): Option+drag on the select tool, or the next drag after '+' / 'Board로 저장', draws a Board.
+      if (state.codex?.boardDrawUi === true && boardDrawBegins(ev)) return;
       if (ev.metaKey) {        // Cmd+드래그 = 팬 (Cmd+휠 팬과 일관된 modifier)
         beginCanvasPan(ev);
         return;

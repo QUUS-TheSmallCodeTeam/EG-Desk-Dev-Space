@@ -1,0 +1,128 @@
+// Round i (L64, flag EGDESK_BOARD_DRAW, default off): drawing a Board on the canvas.
+// Pure rules only: a dragged rectangle -> the Views fully inside it, the parent Board (the innermost region
+// that holds the rectangle), the region a drawn Board keeps, and the 'A사 › 전산' path text of the top bar.
+// The screen (eg-desk-surface.uc.js) owns events, DOM and saving. Rectangles are { x, y, width, height } in Desk px.
+
+// Every new person-facing word of this flow lives here (not approved yet). All of them are existing words;
+// the ones marked [new] have no earlier use. Nothing else in the flow writes visible text.
+export const BOARD_DRAW_TEXT = Object.freeze({
+  namePlaceholder: 'Board 이름',                       // existing (new Board window)
+  nameLabel: 'Board 이름',                             // existing
+  nameInvalid: 'Board 이름을 1~80자로 입력하세요.',     // existing
+  saveFailed: '저장하지 못했습니다. 다시 시도하세요.',    // existing wording, shortened
+  pathSeparator: ' › ',                                // [new] symbol only, from the owner's example 'A사 › 전산'
+  pathEllipsis: '…',                                   // [new] symbol only, marks the dropped top of a long path
+});
+
+export const BOARD_NAME_MAX = 80;
+export const MIN_DRAW_SIZE = 48;       // a drag smaller than this (either side) draws nothing
+export const PATH_MAX_CHARS = 28;      // longer paths lose their top first
+export const MAX_BOARD_DEPTH = 8;      // the same limit the Desk store checks
+
+const finite = rect => !!rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite);
+const area = rect => rect.width * rect.height;
+
+/** The rectangle between two points, or null when it is too small to be a region. */
+export function drawRect(a, b, { minSize = MIN_DRAW_SIZE } = {}) {
+  if (!a || !b || ![a.x, a.y, b.x, b.y].every(Number.isFinite)) return null;
+  const x = Math.round(Math.min(a.x, b.x)), y = Math.round(Math.min(a.y, b.y));
+  const width = Math.round(Math.abs(a.x - b.x)), height = Math.round(Math.abs(a.y - b.y));
+  return width >= minSize && height >= minSize ? { x, y, width, height } : null;
+}
+
+/** true when `inner` lies completely inside `outer` (touching the edge counts). */
+export function rectContains(outer, inner) {
+  return finite(outer) && finite(inner)
+    && inner.x >= outer.x && inner.y >= outer.y
+    && inner.x + inner.width <= outer.x + outer.width
+    && inner.y + inner.height <= outer.y + outer.height;
+}
+
+/** Ids of the Views completely inside the rectangle. `views` = [{ id, rect }]. A View sticking out is not taken. */
+export function containedViewIds(rect, views) {
+  if (!finite(rect)) return [];
+  return (Array.isArray(views) ? views : []).filter(view => view?.id && rectContains(rect, view.rect)).map(view => view.id);
+}
+
+/**
+ * The parent for a new Board drawn at `rect`: the innermost existing Board region that holds it completely, else null.
+ * `regions` = [{ boardId, rect }]. Innermost = smallest area; a tie goes to the later one in the list.
+ */
+export function parentBoardForRect(rect, regions) {
+  if (!finite(rect)) return null;
+  let best = null;
+  for (const region of Array.isArray(regions) ? regions : []) {
+    if (!region?.boardId || !rectContains(region.rect, rect)) continue;
+    if (!best || area(region.rect) <= area(best.rect)) best = region;
+  }
+  return best ? best.boardId : null;
+}
+
+/** The name a person typed: trimmed, 1..80 chars, else null (the Board is not confirmed). */
+export function confirmedBoardName(value) {
+  const name = typeof value === 'string' ? value.trim() : '';
+  return name && name.length <= BOARD_NAME_MAX ? name : null;
+}
+
+/** What Enter and Esc do in the name field. Esc cancels (nothing is made), Enter confirms only a valid name. */
+export function nameKeyAction(key, value, { composing = false } = {}) {
+  if (composing) return { action: 'none' };
+  if (key === 'Escape') return { action: 'cancel' };
+  if (key === 'Enter') {
+    const name = confirmedBoardName(value);
+    return name ? { action: 'confirm', name } : { action: 'invalid' };
+  }
+  return { action: 'none' };
+}
+
+/** The region a drawn Board shows: the drawn rectangle, widened to take in any member that has since moved out of it. */
+export function drawnRegionRect(drawn, memberRects = []) {
+  if (!finite(drawn)) return null;
+  const all = [drawn, ...(Array.isArray(memberRects) ? memberRects : []).filter(finite)];
+  const x = Math.min(...all.map(r => r.x)), y = Math.min(...all.map(r => r.y));
+  const right = Math.max(...all.map(r => r.x + r.width)), bottom = Math.max(...all.map(r => r.y + r.height));
+  return { x, y, width: right - x, height: bottom - y };
+}
+
+/** A region read back from a saved Board body (agenda.region), or null when it is not a usable rectangle. */
+export function savedRegion(value) {
+  if (!finite(value) || value.width < 1 || value.height < 1) return null;
+  return { x: Math.round(value.x), y: Math.round(value.y), width: Math.round(value.width), height: Math.round(value.height) };
+}
+
+/**
+ * Titles from the top Board down to `boardId`. `boards` = [{ id, title, parentBoardId }] (the Board list).
+ * A missing parent or a loop ends the climb there (that Board is then the top), the same as the Desk store.
+ */
+export function boardPathTitles(boards, boardId) {
+  const byId = new Map((Array.isArray(boards) ? boards : []).filter(board => board?.id).map(board => [board.id, board]));
+  const titles = [], seen = new Set();
+  let cursor = byId.get(boardId);
+  while (cursor && !seen.has(cursor.id) && titles.length < MAX_BOARD_DEPTH + 1) {
+    seen.add(cursor.id);
+    titles.unshift(typeof cursor.title === 'string' && cursor.title.trim() ? cursor.title.trim() : 'Board');
+    cursor = cursor.parentBoardId ? byId.get(cursor.parentBoardId) : null;
+  }
+  return titles;
+}
+
+/** 'A사 › 전산'. Too long: the top is cut first ('… › 전산'); the last title always stays, cut with '…' only if alone it is too long. */
+export function boardPathText(titles, { maxChars = PATH_MAX_CHARS } = {}) {
+  const list = (Array.isArray(titles) ? titles : []).filter(title => typeof title === 'string' && title);
+  if (!list.length) return '';
+  const { pathSeparator: sep, pathEllipsis: dots } = BOARD_DRAW_TEXT;
+  const full = list.join(sep);
+  if (full.length <= maxChars || list.length === 1) {
+    return full.length <= maxChars ? full : `${full.slice(0, Math.max(1, maxChars - 1))}${dots}`;
+  }
+  let kept = [list[list.length - 1]];
+  for (let i = list.length - 2; i >= 0; i--) {
+    const next = [list[i], ...kept];
+    if (`${dots}${sep}${next.join(sep)}`.length > maxChars) break;
+    kept = next;
+  }
+  const text = `${dots}${sep}${kept.join(sep)}`;
+  if (text.length <= maxChars) return text;
+  const last = list[list.length - 1];
+  return last.length <= maxChars ? last : `${last.slice(0, Math.max(1, maxChars - 1))}${dots}`;
+}

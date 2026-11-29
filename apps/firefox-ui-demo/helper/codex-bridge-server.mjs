@@ -1345,6 +1345,8 @@ const bridgeServer = createServer(async (req, res) => {
         channelContext: true,
         ...(browserSteps.enabled() ? { browserSteps: true } : {}),
         ...(procedureFlagOn() ? { browserProcedures: true } : {}),
+        // Round i (L64): drawing a Board on the canvas; the screen asks nothing else of the bridge (flag EGDESK_BOARD_DRAW=on, default off).
+        ...(process.env.EGDESK_BOARD_DRAW === 'on' ? { boardDraw: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
