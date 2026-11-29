@@ -1,8 +1,7 @@
-//! code-map CLI (R0, design §14.6). Same map file as the Python v0. Ported: scan, status, db-path, node, search,
-//! note, notes, confirm, refresh, hook, mcp. Not ported yet: export/import, import-wm (the Python v0 keeps serving those).
-//! Output is JSON (one line) except for scan and status without --json.
+//! code-map CLI (R0, design §14.6): the same map file, commands and text output as the Python v0
+//! (plugins/code-map/bin/code_map.py), plus notes / confirm / refresh. --json prints machine-readable output.
 
-use code_map_core::{notes, scan, store};
+use code_map_core::{export, hooks, mcp, notes, scan, store};
 use serde_json::json;
 use std::collections::HashMap;
 use std::process::ExitCode;
@@ -11,21 +10,45 @@ const USAGE: &str = "usage: code-map [--cwd DIR] [--json] <command>
   scan                         rescan the repository into its map
   status                       what the map holds
   db-path                      where the map file is
-  node PATH                    one folder, file or symbol (PATH#Class.method)
+  node [PATH]                  one folder, file or symbol (PATH#Class.method); none: the repository
   search QUERY [--limit N] [--notes-only] [--specific]
   note PATH TEXT [--kind K] [--time T] [--source S] [--replaces ID]
-  notes PATH                   live notes on a path, its symbols and its folders
-  confirm ID                   a stale note still holds: clear stale, re-anchor
-  refresh PATH [--session S]   after an edit: re-read one file, mark changed symbols' notes stale
-  mcp                          MCP server over stdio (map_overview, map_search, map_node, map_note, map_note_update, map_refresh)
+  notes PATH                   live notes on a path, its symbols and its folders (JSON)
+  confirm ID                   a stale note still holds: clear stale, re-anchor (JSON)
+  refresh PATH [--session S]   after an edit: re-read one file, mark changed symbols' notes stale (JSON)
+  export [--out FILE]          notes as deterministic JSONL
+  import FILE                  notes from an export
+  import-wm [FILE]             notes from a WM file map (default .claude/wm/file-map.json)
+  config stop-check [on|off]   per-repository settings
+  codex-config                 Codex config.toml and hooks.json snippets for this binary
+  mcp                          MCP server over stdio
   hook EVENT                   Claude Code / Codex hook (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop)";
 
-const VALUED: [&str; 7] = ["--cwd", "--limit", "--kind", "--time", "--source", "--replaces", "--session"];
+const VALUED: [&str; 8] = ["--cwd", "--limit", "--kind", "--time", "--source", "--replaces", "--session", "--out"];
 const FLAGS: [&str; 3] = ["--json", "--notes-only", "--specific"];
 
 fn fail(message: &str, code: u8) -> ExitCode {
     eprintln!("{message}");
     ExitCode::from(code)
+}
+
+fn codex_config() -> String {
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "code-map".into());
+    let command = format!("\"{exe}\" hook");
+    let hook = |event: &str, timeout: u32| json!([{"type": "command", "command": format!("{command} {event}"), "timeout": timeout}]);
+    let hooks_json = json!({"hooks": {
+        "SessionStart": [{"matcher": "startup|resume|clear|compact", "hooks": hook("SessionStart", 30)}],
+        "UserPromptSubmit": [{"hooks": hook("UserPromptSubmit", 10)}],
+        "PreToolUse": [{"matcher": "apply_patch|Edit|Write", "hooks": hook("PreToolUse", 10)}],
+        "PostToolUse": [{"matcher": "apply_patch|Edit|Write", "hooks": hook("PostToolUse", 10)}],
+        "Stop": [{"hooks": hook("Stop", 10)}],
+    }});
+    format!(
+        "# ~/.codex/config.toml (or a trusted <repo>/.codex/config.toml)\n[mcp_servers.code_map]\ncommand = {}\nargs = [\"mcp\"]\n\n\
+         # ~/.codex/hooks.json (or a trusted <repo>/.codex/hooks.json); review them once in /hooks\n{}\n",
+        json!(exe),
+        serde_json::to_string_pretty(&hooks_json).unwrap_or_default()
+    )
 }
 
 fn main() -> ExitCode {
@@ -52,19 +75,25 @@ fn main() -> ExitCode {
     }
     let as_json = flags.contains(&"--json");
     let Some(command) = positional.first().cloned() else { return fail(USAGE, 2) };
-    // MCP server over stdio (Claude Code and Codex start it; it finds the repository per call).
-    if command == "mcp" {
-        code_map_core::mcp::serve(options.get("--cwd").cloned());
-        return ExitCode::SUCCESS;
-    }
-    // Claude Code and Codex hooks: one JSON object on stdin; never fails (errors go to hook-errors.log next to the map).
-    if command == "hook" {
-        let mut input = String::new();
-        let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
-        if let Some(text) = code_map_core::hooks::main(positional.get(1).map(String::as_str).unwrap_or(""), &input) {
-            println!("{text}");
+    // These three need no repository of their own: the MCP server and the hooks find it per call.
+    match command.as_str() {
+        "mcp" => {
+            mcp::serve(options.get("--cwd").cloned());
+            return ExitCode::SUCCESS;
         }
-        return ExitCode::SUCCESS;
+        "hook" => {
+            let mut input = String::new();
+            let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
+            if let Some(text) = hooks::main(positional.get(1).map(String::as_str).unwrap_or(""), &input) {
+                println!("{text}");
+            }
+            return ExitCode::SUCCESS;
+        }
+        "codex-config" => {
+            print!("{}", codex_config());
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
     }
     let cwd = options.get("--cwd").cloned().unwrap_or_default();
     let info = match scan::repo_info(&cwd) {
@@ -82,16 +111,22 @@ fn main() -> ExitCode {
     };
     let root = info.root.clone();
     // A path argument may be absolute (agents often pass one) or repository-relative.
-    let path_arg = |i: usize| -> Result<String, String> {
-        let raw = positional.get(i).ok_or_else(|| USAGE.to_string())?;
-        notes::norm_path(&notes::repo_relative(raw, &root)?)
+    let path_arg = |i: usize, default: Option<&str>| -> Result<String, String> {
+        let raw = match (positional.get(i), default) {
+            (Some(p), _) => p.clone(),
+            (None, Some(d)) => d.to_string(),
+            (None, None) => return Err(USAGE.to_string()),
+        };
+        notes::norm_path(&notes::repo_relative(&raw, &root)?)
     };
-    let result: Result<Option<serde_json::Value>, String> = match command.as_str() {
+    // Ok(text) prints text; refusals go to stderr as "refused: ..." with exit 1, like the Python v0.
+    let result: Result<String, String> = match command.as_str() {
         "scan" => scan::scan(&mut map, &root).map(|r| {
             if as_json {
-                Some(json!({"root": r.root, "head": r.head, "branch": r.branch, "files": r.applied.files, "symbols": r.applied.symbols,
-                            "folders": r.folders, "edges": r.edges, "parsed": r.parsed, "reused": r.reused, "reanchored": r.reanchored,
-                            "newly_stale": r.applied.newly_stale, "written": r.applied.written}))
+                json!({"root": r.root, "head": r.head, "branch": r.branch, "files": r.applied.files, "symbols": r.applied.symbols,
+                       "folders": r.folders, "edges": r.edges, "parsed": r.parsed, "reused": r.reused, "reanchored": r.reanchored,
+                       "newly_stale": r.applied.newly_stale, "written": r.applied.written})
+                .to_string()
             } else {
                 let mut line = format!(
                     "scanned {}: {} files, {} symbols, {} folders, {} edges ({} parsed, {} reused); {} notes became stale",
@@ -100,51 +135,57 @@ fn main() -> ExitCode {
                 if r.reanchored > 0 {
                     line.push_str(&format!("; symbol extractor changed: notes on {} unchanged files re-anchored", r.reanchored));
                 }
-                println!("{line}");
-                None
+                line
             }
         }),
         "status" => {
-            let (live, stale) = map.counts();
-            let scanned = map.root_info(&root);
-            let extractor = map.meta("symbol_extractor");
             if as_json {
-                Ok(Some(json!({
+                let (live, stale) = map.counts();
+                let scanned = map.root_info(&root);
+                Ok(json!({
                     "root": root, "head": info.head, "branch": info.branch, "map": db,
                     "scanned_at": scanned.as_ref().map(|r| r.scanned_at), "files": scanned.as_ref().map(|r| r.files),
-                    "symbols": scanned.as_ref().map(|r| r.symbols), "notes": live, "stale_notes": stale, "symbol_extractor": extractor,
-                })))
+                    "symbols": scanned.as_ref().map(|r| r.symbols), "notes": live, "stale_notes": stale,
+                    "symbol_extractor": map.meta("symbol_extractor"), "stop_check": hooks::stop_check_on(&map),
+                })
+                .to_string())
             } else {
-                match scanned {
-                    Some(r) => println!(
-                        "{} ({}): {} files, {} symbols; {} notes, {} stale; extractor {}",
-                        root,
-                        info.branch.as_deref().unwrap_or("detached"),
-                        r.files,
-                        r.symbols,
-                        live,
-                        stale,
-                        extractor.unwrap_or_else(|| "regex (python v0)".into())
-                    ),
-                    None => println!("{root}: not scanned yet (run: code-map scan)"),
-                }
-                Ok(None)
+                hooks::overview(&map, &info, 5, 8).map(|text| format!("{text}\nstop-check: {}", if hooks::stop_check_on(&map) { "on" } else { "off" }))
             }
         }
-        "node" => path_arg(1).and_then(|p| match map.node(&root, &p) {
-            Some(n) => Ok(Some(json!({"path": n.path, "kind": n.kind, "name": n.name, "parent": n.parent, "blob": n.blob, "lang": n.lang,
-                                      "size": n.size, "line": n.line, "end_line": n.end_line, "tracked": n.tracked,
-                                      "notes": map.notes_for(&p, 40).unwrap_or_default()}))),
-            None => Err(format!("not in the map: {p}")),
-        }),
+        "config" => match (positional.get(1).map(String::as_str), positional.get(2).map(String::as_str)) {
+            (Some("stop-check"), value) => match value {
+                None => Ok(format!("stop-check: {}", map.setting("stop-check").unwrap_or_else(|| "off".into()))),
+                Some(v @ ("on" | "off")) => map
+                    .set_meta("setting:stop-check", v)
+                    .map(|_| format!("stop-check: {v}"))
+                    .map_err(|e| e.to_string()),
+                Some(_) => Err(USAGE.to_string()),
+            },
+            _ => Err(USAGE.to_string()),
+        },
         "search" => match positional.get(1) {
             Some(q) => {
-                let limit = options.get("--limit").and_then(|v| v.parse().ok()).unwrap_or(8);
-                map.search(&root, q, limit, flags.contains(&"--notes-only"), flags.contains(&"--specific")).map(|v| Some(json!(v)))
+                let limit = options.get("--limit").and_then(|v| v.parse().ok()).unwrap_or(10);
+                map.search(&root, q, limit, flags.contains(&"--notes-only"), flags.contains(&"--specific"))
+                    .map(|v| if as_json { json!(v).to_string() } else { hooks::search_view(&v, q) })
             }
             None => Err(USAGE.to_string()),
         },
-        "note" => match (path_arg(1), positional.get(2)) {
+        "node" => path_arg(1, Some("")).and_then(|p| {
+            if as_json {
+                match map.node(&root, &p) {
+                    Some(n) => Ok(json!({"path": n.path, "kind": n.kind, "name": n.name, "parent": n.parent, "blob": n.blob, "lang": n.lang,
+                                         "size": n.size, "line": n.line, "end_line": n.end_line, "tracked": n.tracked,
+                                         "notes": map.notes_for(&p, 40).unwrap_or_default()})
+                    .to_string()),
+                    None => Err(format!("not in the map: {p}")),
+                }
+            } else {
+                mcp::node_view(&map, &root, &p)
+            }
+        }),
+        "note" => match (path_arg(1, None), positional.get(2)) {
             (Ok(p), Some(text)) => {
                 let author = std::env::var("CODE_MAP_AUTHOR").unwrap_or_else(|_| "person".into());
                 let new = notes::NewNote {
@@ -156,29 +197,69 @@ fn main() -> ExitCode {
                     source: options.get("--source").map(String::as_str),
                     replaces: options.get("--replaces").map(String::as_str),
                 };
-                map.add_note(Some(&root), &new).map(Some)
+                map.add_note(Some(&root), &new).map(|n| if as_json { n.to_string() } else { hooks::note_line(&n, 300) })
             }
             (Err(problem), _) => Err(problem),
             (_, None) => Err(USAGE.to_string()),
         },
-        "notes" => path_arg(1).and_then(|p| map.notes_for(&p, 40)).map(|v| Some(json!(v))),
+        "notes" => path_arg(1, None).and_then(|p| map.notes_for(&p, 40)).map(|v| json!(v).to_string()),
         "confirm" => match positional.get(1) {
-            Some(id) => map.confirm_note(Some(&root), id).map(Some),
+            Some(id) => map.confirm_note(Some(&root), id).map(|n| n.to_string()),
             None => Err(USAGE.to_string()),
         },
-        "refresh" => path_arg(1).and_then(|p| {
+        "refresh" => path_arg(1, None).and_then(|p| {
             let session = options.get("--session").map(String::as_str);
-            scan::refresh_file(&mut map, &root, &p, session).map(|r| Some(json!({"stale_ids": r.ids, "changed": r.changed, "file_changed": r.file_changed})))
+            scan::refresh_file(&mut map, &root, &p, session).map(|r| json!({"stale_ids": r.ids, "changed": r.changed, "file_changed": r.file_changed}).to_string())
         }),
+        "export" => export::export_notes(&map).and_then(|text| match options.get("--out") {
+            Some(out) => std::fs::write(out, &text)
+                .map(|_| format!("wrote {} notes to {out}", text.matches('\n').count().saturating_sub(1)))
+                .map_err(|e| e.to_string()),
+            None => {
+                print!("{text}");
+                Ok(String::new())
+            }
+        }),
+        "import" => match positional.get(1) {
+            Some(file) => match std::fs::read_to_string(file) {
+                Ok(text) => {
+                    let c = export::import_notes(&mut map, &text);
+                    let mut out = format!("added {}, updated {}, kept {}, errors {}", c.added, c.updated, c.kept, c.errors.len());
+                    for line in c.errors.iter().take(20) {
+                        out.push_str(&format!("\n  {line}"));
+                    }
+                    if c.errors.is_empty() {
+                        Ok(out)
+                    } else {
+                        println!("{out}");
+                        return ExitCode::from(1);
+                    }
+                }
+                Err(problem) => Err(problem.to_string()),
+            },
+            None => Err(USAGE.to_string()),
+        },
+        "import-wm" => {
+            let file = positional.get(1).cloned().unwrap_or_else(|| format!("{root}/.claude/wm/file-map.json"));
+            export::load_wm(&file).map(|(data, label)| {
+                let c = export::import_wm(&mut map, &data, Some(&root), Some(&label));
+                let mut out = format!("from {file}: added {}, replaced {}, same {}, refused {}", c.added, c.replaced, c.same, c.refused.len());
+                for line in c.refused.iter().take(20) {
+                    out.push_str(&format!("\n  {line}"));
+                }
+                out
+            })
+        }
         _ => Err(USAGE.to_string()),
     };
     match result {
-        Ok(Some(value)) => {
-            println!("{value}");
+        Ok(text) => {
+            if !text.is_empty() {
+                println!("{text}");
+            }
             ExitCode::SUCCESS
         }
-        Ok(None) => ExitCode::SUCCESS,
         Err(problem) if problem == USAGE => fail(USAGE, 2),
-        Err(problem) => fail(&format!("code-map: {problem}"), 1),
+        Err(problem) => fail(&format!("refused: {problem}"), 1),
     }
 }
