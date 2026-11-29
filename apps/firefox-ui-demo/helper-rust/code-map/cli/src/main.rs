@@ -1,5 +1,5 @@
 //! code-map CLI (R0, design §14.6). Same map file as the Python v0. Ported: scan, status, db-path, node, search,
-//! note, notes, confirm, refresh, hook. Not ported yet: export/import, import-wm, mcp (the Python v0 keeps serving those).
+//! note, notes, confirm, refresh, hook, mcp. Not ported yet: export/import, import-wm (the Python v0 keeps serving those).
 //! Output is JSON (one line) except for scan and status without --json.
 
 use code_map_core::{notes, scan, store};
@@ -17,6 +17,7 @@ const USAGE: &str = "usage: code-map [--cwd DIR] [--json] <command>
   notes PATH                   live notes on a path, its symbols and its folders
   confirm ID                   a stale note still holds: clear stale, re-anchor
   refresh PATH [--session S]   after an edit: re-read one file, mark changed symbols' notes stale
+  mcp                          MCP server over stdio (map_overview, map_search, map_node, map_note, map_note_update, map_refresh)
   hook EVENT                   Claude Code / Codex hook (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop)";
 
 const VALUED: [&str; 7] = ["--cwd", "--limit", "--kind", "--time", "--source", "--replaces", "--session"];
@@ -51,6 +52,11 @@ fn main() -> ExitCode {
     }
     let as_json = flags.contains(&"--json");
     let Some(command) = positional.first().cloned() else { return fail(USAGE, 2) };
+    // MCP server over stdio (Claude Code and Codex start it; it finds the repository per call).
+    if command == "mcp" {
+        code_map_core::mcp::serve(options.get("--cwd").cloned());
+        return ExitCode::SUCCESS;
+    }
     // Claude Code and Codex hooks: one JSON object on stdin; never fails (errors go to hook-errors.log next to the map).
     if command == "hook" {
         let mut input = String::new();
