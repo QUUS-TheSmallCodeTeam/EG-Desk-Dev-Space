@@ -223,3 +223,65 @@ fn refresh_marks_only_the_changed_method() {
     assert_eq!((stale(&on_add), stale(&on_get), stale(&on_class)), (1, 0, 0), "editing a method leaves the class and the other method alone");
     assert_eq!(scan::scan(&mut store, &root).unwrap().applied.newly_stale, 0, "a later scan agrees with the refresh");
 }
+
+// ---- the Python v0 ExportAndWm tests ----
+
+#[test]
+fn export_is_deterministic_and_round_trips() {
+    use code_map_core::export::{export_notes, import_notes};
+    let repo = Repo::new("export");
+    let (mut store, _) = repo.store();
+    let root = repo.root.clone();
+    scan::scan(&mut store, &root).unwrap();
+    let a = store.add_note(Some(&root), &note("src/a.mjs", "one", "rule")).unwrap();
+    store.add_note(Some(&root), &NewNote { time_state: "future", ..note("src", "two", "note") }).unwrap();
+    let a_id = a["id"].as_str().unwrap().to_string();
+    store.add_note(Some(&root), &NewNote { replaces: Some(&a_id), ..note("src/a.mjs", "three", "note") }).unwrap();
+    let text = export_notes(&store).unwrap();
+    assert_eq!(text, export_notes(&store).unwrap());
+    assert_eq!(text.lines().next(), Some("{\"code_map_notes\":1}"));
+    let mut other = Store::open(&repo.base.join("other.sqlite").to_string_lossy()).unwrap();
+    let c = import_notes(&mut other, &text);
+    assert_eq!((c.added, c.updated, c.kept, c.errors.len()), (3, 0, 0, 0));
+    assert_eq!(export_notes(&other).unwrap(), text, "same notes, same bytes");
+    let again = import_notes(&mut other, &format!("{text}{{\"broken\"\n"));
+    assert_eq!((again.added, again.kept, again.errors.len()), (0, 3, 1));
+    let found: Vec<String> = other
+        .search(&root, "three", 10, false, false)
+        .unwrap()
+        .iter()
+        .filter(|h| h["type"] == "note")
+        .map(|h| h["note"]["text"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(found, vec!["three"]);
+}
+
+#[test]
+fn wm_flat_and_nested_maps() {
+    use code_map_core::export::{import_wm, wm_entries};
+    use serde_json::json;
+    let repo = Repo::new("wm");
+    let (mut store, _) = repo.store();
+    let root = repo.root.clone();
+    scan::scan(&mut store, &root).unwrap();
+    let mut flat = json!({"version": 40, "directories": {"src/": "browser code", "gone/": "old folder"},
+                          "key_files": {"src/a.mjs": "entry", "README.md": ""}, "files": {"pkg/mod.py": {"note": "runner", "t": "future"}}});
+    let c = import_wm(&mut store, &flat, Some(&root), Some("wm v40"));
+    assert_eq!((c.added, c.same, c.refused.len()), (4, 0, 0));
+    assert_eq!(import_wm(&mut store, &flat, Some(&root), None).same, 4);
+    flat["key_files"]["src/a.mjs"] = json!("entry point");
+    let c = import_wm(&mut store, &flat, Some(&root), None);
+    assert_eq!((c.replaced, c.same), (1, 3));
+    let live: Vec<String> = store.notes_on("src/a.mjs", false, false, 40).unwrap().iter().map(|n| n["text"].as_str().unwrap().to_string()).collect();
+    assert_eq!(live, vec!["entry point"]);
+    let states: Vec<String> = store.notes_on("pkg/mod.py", false, true, 40).unwrap().iter().map(|n| n["time_state"].as_str().unwrap().to_string()).collect();
+    assert_eq!(states, vec!["future"]);
+    let nested = json!({"tree": {"src/": {"t": "present", "note": "browser code", "children": {"b.mjs": {"t": "alt", "note": "kept for later"}}},
+                                 "pkg/": {"t": "vision", "note": "", "children": {}}}});
+    assert_eq!(
+        wm_entries(&nested),
+        vec![("src".to_string(), "browser code".to_string(), "present".to_string()), ("src/b.mjs".to_string(), "kept for later".to_string(), "alt".to_string())]
+    );
+    let long_map = json!({"key_files": {"README.md": "x".repeat(code_map_core::notes::MAX_NOTE_CHARS + 50)}});
+    assert_eq!(import_wm(&mut store, &long_map, Some(&root), None).cut, 1);
+}

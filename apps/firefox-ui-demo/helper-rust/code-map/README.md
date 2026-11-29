@@ -12,7 +12,7 @@
 ```sh
 cd apps/firefox-ui-demo/helper-rust/code-map
 cargo build --release      # target/release/code-map (macOS arm64에서 9.06MB)
-cargo test --release       # 시험 22개(단위 16, 통합 6: Python의 scan·저장 시험을 옮김)
+cargo test --release       # 시험 24개(단위 16, 통합 8: Python의 scan·저장, export·WM 시험을 옮김)
 ```
 
 - egdesk-helper와 따로 빌드하는 독립 workspace입니다(core: 라이브러리, cli: 실행 파일).
