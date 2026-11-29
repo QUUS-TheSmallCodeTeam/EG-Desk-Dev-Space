@@ -9606,6 +9606,76 @@
     if (parentEl && parentEl !== region) parentEl.after(region);
   }
 
+  // Round i (L68, flag EGDESK_BOARD_DRAW): dragging a Board's title row moves that Board and every open Board inside it
+  // (region value agenda.region, member cards, children, grandchildren) by the same distance. The rule is BoardDraw.boardMovePlan.
+  let boardMoveDrag = null;
+  let boardMoveSuppressClick = false;
+  function boardMoveProjections(rootProjection) {
+    const open = Object.values(state.boards.projections).filter(item => item && !item.jointAccess && item.boardId);
+    const boards = BoardDraw.mergeBoardLists(open.map(item => ({ id: item.boardId, parentBoardId: item.source?.agenda?.parentBoardId || null })), boardDrawBoardList());
+    const plan = BoardDraw.boardMovePlan({ boards, rootBoardId: rootProjection.boardId, dx: 0, dy: 0, open: open.map(item => ({ boardId: item.boardId, region: item.source?.agenda?.region || null,
+      members: item.members.map(member => { const view = document.getElementById(member.viewId); return view ? { id: member.viewId, rect: persistentEntityGeometry(view) } : null; }).filter(Boolean) })) });
+    return plan ? { boards, open, ids: plan.boardIds } : null;
+  }
+  function boardMoveBegin(ev) {
+    if (state.codex?.boardDrawUi !== true || ev.button !== 0 || ev.isPrimary === false || state.panModifier) return;
+    const title = ev.target?.closest?.('.egd-board-region-title');
+    const projection = title && state.boards.projections[title.dataset.projectionId];
+    if (!projection || projection.jointAccess || !projection.boardId) return;
+    const set = boardMoveProjections(projection);
+    if (!set) return;
+    const start = viewportToCanvasPoint(ev.clientX, ev.clientY);
+    const open = set.open.filter(item => set.ids.includes(item.boardId));
+    const members = open.flatMap(item => item.members.map(member => ({ node: document.getElementById(member.viewId), start: null }))).filter(member => member.node);
+    for (const member of members) member.start = persistentEntityGeometry(member.node);
+    boardMoveDrag = { pointerId: ev.pointerId, x: ev.clientX, y: ev.clientY, start, moved: false, root: projection, set, open, members,
+      regions: open.map(item => ({ item, saved: item.source?.agenda?.region ? { ...item.source.agenda.region } : null })) };
+  }
+  function boardMoveApply(ev) {
+    const drag = boardMoveDrag;
+    if (!drag || ev.pointerId !== drag.pointerId) return;
+    if (!drag.moved && Math.hypot(ev.clientX - drag.x, ev.clientY - drag.y) <= 4) return;
+    drag.moved = true;
+    ev.preventDefault?.();
+    const point = viewportToCanvasPoint(ev.clientX, ev.clientY);
+    const plan = BoardDraw.boardMovePlan({ boards: drag.set.boards, rootBoardId: drag.root.boardId, dx: point.x - drag.start.x, dy: point.y - drag.start.y,
+      open: drag.open.map(item => ({ boardId: item.boardId, region: drag.regions.find(r => r.item === item)?.saved || null,
+        members: drag.members.filter(m => m.node.dataset.projectionId === item.id).map(m => ({ id: m.node.id, rect: m.start })) })) });
+    if (!plan) return;
+    for (const entry of plan.boards) {
+      const projection = drag.open.find(item => item.boardId === entry.boardId);
+      for (const member of entry.members) { const node = document.getElementById(member.id); if (node) applyPersistentEntityGeometry(node, { x: member.x, y: member.y }); }
+      if (entry.region && projection?.source?.agenda) projection.source.agenda.region = entry.region;
+    }
+    drag.plan = plan;
+    for (const entry of plan.boards) { const projection = drag.open.find(item => item.boardId === entry.boardId); if (projection) refreshBoardRegion(projection); }
+  }
+  function boardMoveEnd(ev) {
+    const drag = boardMoveDrag;
+    if (!drag || (ev && ev.pointerId !== drag.pointerId)) return;
+    boardMoveDrag = null;
+    if (!drag.moved || !drag.plan || (!drag.plan.dx && !drag.plan.dy)) return;
+    boardMoveSuppressClick = true;
+    window.setTimeout(() => { boardMoveSuppressClick = false; }, 0);
+    // Saved the way a card drag is: each moved Board is unsaved; an empty Board has no card to report, so it is marked directly.
+    for (const entry of drag.plan.boards) {
+      const projection = drag.open.find(item => item.boardId === entry.boardId);
+      if (!projection) continue;
+      const view = entry.members.map(member => document.getElementById(member.id)).find(Boolean);
+      if (view) markAgendaDirty('board-move', view);
+      else { projection.dirty = true; scheduleDeskSessionSave(); refreshBoardRegion(projection); }
+    }
+  }
+  window.addEventListener('pointerdown', boardMoveBegin, true);
+  window.addEventListener('pointermove', boardMoveApply, true);
+  window.addEventListener('pointerup', boardMoveEnd, true);
+  window.addEventListener('pointercancel', () => boardMoveEnd(null), true);
+  window.addEventListener('click', ev => {
+    if (!boardMoveSuppressClick) return;
+    boardMoveSuppressClick = false;
+    if (ev.target?.closest?.('.egd-board-region-title')) { ev.preventDefault(); ev.stopImmediatePropagation(); }
+  }, true);
+
   // Board list from this PC's saved Boards (id, title, parentBoardId in the body); trashed or archived Boards count as missing parents.
   let boardDrawListCache = { at: 0, boards: [] };
   function boardDrawBoardList() {

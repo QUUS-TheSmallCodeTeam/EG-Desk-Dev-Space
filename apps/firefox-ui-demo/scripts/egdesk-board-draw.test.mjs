@@ -417,3 +417,54 @@ test('a flag that arrives late asks the top bar to be worked out again, once; a 
   assert.deepEqual(run({}, {}), { out: { boardDrawUi: false }, timers: 0 });
   assert.deepEqual(run({}, undefined), { out: { boardDrawUi: false }, timers: 0 });
 });
+
+// ---------------------------------------------------------------- L68: dragging a parent Board moves what is inside it
+test('boardMovePlan: the Board, its open children and grandchildren move together; closed and unrelated ones stay', () => {
+  const boards = [{ id: 'A', parentBoardId: null }, { id: 'B', parentBoardId: 'A' }, { id: 'C', parentBoardId: 'B' }, { id: 'D', parentBoardId: 'A' }, { id: 'X', parentBoardId: null }, { id: 'Y', parentBoardId: 'X' }];
+  const open = [
+    { boardId: 'A', region: rect(0, 0, 800, 600), members: [{ id: 'a1', rect: rect(10, 10, 100, 80) }] },
+    { boardId: 'B', region: rect(20, 120, 400, 300), members: [{ id: 'b1', rect: rect(30, 150, 100, 80) }, { id: 'b2', rect: rect(150, 150, 100, 80) }] },
+    { boardId: 'C', region: rect(40, 200, 200, 150), members: [] },
+    { boardId: 'X', region: rect(2000, 0, 300, 300), members: [{ id: 'x1', rect: rect(2010, 10, 100, 80) }] },
+    { boardId: 'Y', region: rect(2020, 100, 100, 100), members: [{ id: 'y1', rect: rect(2030, 110, 50, 50) }] },
+  ]; // D is closed
+  const plan = Draw.boardMovePlan({ boards, open, rootBoardId: 'A', dx: 30.4, dy: -20.6 });
+  assert.deepEqual(plan.boardIds, ['A', 'B', 'C']);
+  assert.deepEqual([plan.dx, plan.dy], [30, -21]);
+  assert.deepEqual(plan.boards.map(b => b.region), [rect(30, -21, 800, 600), rect(50, 99, 400, 300), rect(70, 179, 200, 150)], 'an empty Board (C) still moves its region');
+  assert.deepEqual(plan.boards.flatMap(b => b.members), [{ id: 'a1', x: 40, y: -11 }, { id: 'b1', x: 60, y: 129 }, { id: 'b2', x: 180, y: 129 }]);
+  assert.ok(!plan.boardIds.includes('X') && !plan.boardIds.includes('Y') && !plan.boardIds.includes('D'));
+});
+
+test('boardMovePlan: an open grandchild moves although the child between is closed; a child drag leaves the parent; a loop ends', () => {
+  const boards = [{ id: 'A' }, { id: 'B', parentBoardId: 'A' }, { id: 'C', parentBoardId: 'B' }];
+  const open = [{ boardId: 'A', region: null, members: [] }, { boardId: 'C', region: rect(5, 5, 50, 50), members: [] }];
+  assert.deepEqual(Draw.boardMovePlan({ boards, open, rootBoardId: 'A', dx: 10, dy: 0 }).boardIds, ['A', 'C']);
+  assert.deepEqual(Draw.boardMovePlan({ boards, open, rootBoardId: 'C', dx: 10, dy: 0 }).boardIds, ['C']);
+  const loop = [{ id: 'P', parentBoardId: 'Q' }, { id: 'Q', parentBoardId: 'P' }, { id: 'R', parentBoardId: 'Q' }];
+  const plan = Draw.boardMovePlan({ boards: loop, rootBoardId: 'Z', dx: 1, dy: 1, open: [{ boardId: 'R', members: [] }] });
+  assert.equal(plan, null);
+  assert.deepEqual(Draw.boardMovePlan({ boards: loop, rootBoardId: 'R', dx: 1, dy: 1, open: [{ boardId: 'R', region: null, members: [] }, { boardId: 'P', members: [] }] }).boardIds, ['R']);
+  assert.equal(Draw.boardMovePlan({ boards, open, rootBoardId: 'A', dx: NaN, dy: 0 }), null);
+});
+
+test('boardMovePlan: a card is moved once, and a Board without a region keeps null', () => {
+  const plan = Draw.boardMovePlan({ boards: [{ id: 'B', parentBoardId: 'A' }], rootBoardId: 'A', dx: 5, dy: 5,
+    open: [{ boardId: 'A', members: [{ id: 'k', rect: rect(0, 0, 10, 10) }] }, { boardId: 'B', members: [{ id: 'k', rect: rect(0, 0, 10, 10) }] }] });
+  assert.deepEqual(plan.boards.map(b => b.members.length), [1, 0]);
+  assert.deepEqual(plan.boards.map(b => b.region), [null, null]);
+});
+
+test('surface: title drag of a Board moves descendants only with the flag on (off = no change)', () => {
+  const begin = decl('boardMoveBegin');
+  assert.match(begin, /state\.codex\?\.boardDrawUi !== true \|\|/, 'flag off: the press does nothing');
+  const apply = decl('boardMoveApply');
+  assert.match(apply, /boardMovePlan/);
+  assert.match(apply, /agenda\.region = entry\.region/, 'the drawn region value moves too');
+  assert.match(decl('boardMoveEnd'), /markAgendaDirty\('board-move'/, 'saved as unsaved like any Board change');
+  // Off: nothing ever starts a drag, so the other handlers see nothing new.
+  let started = null;
+  const run = compile(['boardMoveBegin'], 'boardMoveBegin', { state: { codex: { boardDrawUi: false }, boards: { projections: {} } }, boardMoveProjections: () => { started = true; return null; }, viewportToCanvasPoint: () => ({ x: 0, y: 0 }) });
+  run({ button: 0, target: { closest: () => ({ dataset: { projectionId: 'p' } }) } });
+  assert.equal(started, null);
+});

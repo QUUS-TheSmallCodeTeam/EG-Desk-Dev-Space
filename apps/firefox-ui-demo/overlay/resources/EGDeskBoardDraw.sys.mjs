@@ -186,3 +186,44 @@ export function mergeBoardLists(...lists) {
   }
   return [...byId.values()];
 }
+
+/**
+ * Dragging a Board's title row (flag EGDESK_BOARD_DRAW): which open Boards move with it, and where each lands.
+ * `boards` = [{ id, parentBoardId }] (merged list: open Boards first, then this PC's saved list), `open` = the Boards on the Desk:
+ * [{ boardId, region (saved agenda.region, or null), members: [{ id, rect }] }]. Every open descendant of `rootBoardId`
+ * (child, grandchild, ...; a closed Board in between does not stop the climb) moves by the same whole-pixel distance, so each
+ * region and each member card keeps its place inside the root. Closed descendants are not touched. A card is moved once.
+ * Returns { boardIds, dx, dy, boards: [{ boardId, region, members: [{ id, x, y }] }] } (root first), or null.
+ */
+export function boardMovePlan({ boards = [], open = [], rootBoardId, dx = 0, dy = 0 } = {}) {
+  if (!rootBoardId || !Number.isFinite(dx) || !Number.isFinite(dy)) return null;
+  const openById = new Map();
+  for (const item of Array.isArray(open) ? open : []) if (item?.boardId && !openById.has(item.boardId)) openById.set(item.boardId, item);
+  if (!openById.has(rootBoardId)) return null;
+  const parentOf = new Map();
+  for (const board of Array.isArray(boards) ? boards : []) if (board?.id && board.parentBoardId && !parentOf.has(board.id)) parentOf.set(board.id, board.parentBoardId);
+  const underRoot = id => {
+    const seen = new Set([id]);
+    for (let at = parentOf.get(id); at; at = parentOf.get(at)) {
+      if (at === rootBoardId) return true;
+      if (seen.has(at)) return false;
+      seen.add(at);
+    }
+    return false;
+  };
+  const boardIds = [rootBoardId, ...[...openById.keys()].filter(id => id !== rootBoardId && underRoot(id))];
+  const moveX = Math.round(dx), moveY = Math.round(dy);
+  const taken = new Set();
+  const moved = boardIds.map(boardId => {
+    const item = openById.get(boardId);
+    const region = savedRegion(item.region);
+    const members = [];
+    for (const member of Array.isArray(item.members) ? item.members : []) {
+      if (member?.id == null || taken.has(member.id) || !finite(member.rect)) continue;
+      taken.add(member.id);
+      members.push({ id: member.id, x: member.rect.x + moveX, y: member.rect.y + moveY });
+    }
+    return { boardId, region: region ? { ...region, x: region.x + moveX, y: region.y + moveY } : null, members };
+  });
+  return { boardIds, dx: moveX, dy: moveY, boards: moved };
+}
