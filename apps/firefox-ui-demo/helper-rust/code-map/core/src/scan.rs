@@ -612,6 +612,7 @@ pub fn scan(store: &mut Store, cwd: &str) -> Result<ScanResult, String> {
     let mut folders: BTreeSet<String> = BTreeSet::new();
     let mut reanchor: HashSet<String> = HashSet::new();
     let (mut parsed, mut reused) = (0, 0);
+    let mut jobs: Vec<(&FileEntry, &str, bool)> = Vec::new();
     for entry in &files {
         let path = entry.path.as_str();
         let parent = dirname(path);
@@ -651,16 +652,40 @@ pub fn scan(store: &mut Store, cwd: &str) -> Result<ScanResult, String> {
             }
             continue;
         }
-        let Some(lang) = lang.filter(|l| parsed_lang(l)) else { continue };
-        let Some(text) = read_text(&root, path, entry.size) else { continue };
+        if let Some(lang) = lang.filter(|l| parsed_lang(l)) {
+            jobs.push((entry, lang, unchanged));
+        }
+    }
+    // Parse the changed files on several threads; the result is sorted below, so it does not depend on the split.
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8).min(jobs.len().max(1));
+    let parsed_parts: Result<Vec<Vec<(String, bool, Vec<NodeRow>, Vec<Edge>)>>, String> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|t| {
+                let (root, names, jobs) = (&root, &names, &jobs);
+                // every threads-th job, so large files spread over the threads
+                scope.spawn(move || {
+                    let mut out = Vec::new();
+                    for (entry, lang, unchanged) in jobs.iter().skip(t).step_by(threads) {
+                        let path = entry.path.as_str();
+                        let Some(text) = read_text(root, path, entry.size) else { continue };
+                        let symbols = symbol_nodes(path, lang, entry.tracked, &text);
+                        let imports =
+                            imports_in(&text, lang, path, names).into_iter().map(|dst| Edge { src: path.to_string(), dst, kind: "imports".into() }).collect();
+                        out.push((path.to_string(), *unchanged, symbols, imports));
+                    }
+                    out
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().map_err(|_| "a parser thread failed".to_string())).collect()
+    });
+    for (path, unchanged, symbols, imports) in parsed_parts?.into_iter().flatten() {
         parsed += 1;
         if unchanged {
-            reanchor.insert(path.to_string());
+            reanchor.insert(path);
         }
-        nodes.extend(symbol_nodes(path, lang, entry.tracked, &text));
-        for dst in imports_in(&text, lang, path, &names) {
-            edges.push(Edge { src: path.to_string(), dst, kind: "imports".into() });
-        }
+        nodes.extend(symbols);
+        edges.extend(imports);
     }
     let mut sorted_names: Vec<&String> = names.iter().collect();
     sorted_names.sort();
