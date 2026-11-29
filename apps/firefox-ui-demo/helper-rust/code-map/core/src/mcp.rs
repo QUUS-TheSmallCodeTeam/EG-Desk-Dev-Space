@@ -248,6 +248,17 @@ fn real(path: &str) -> String {
     std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string())
 }
 
+/// A folder with a .codex-plugin or .claude-plugin manifest whose name is code-map.
+pub fn is_code_map_plugin_folder(folder: &str) -> bool {
+    [".codex-plugin", ".claude-plugin"].iter().any(|dir| {
+        std::fs::read_to_string(format!("{folder}/{dir}/plugin.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .map(|manifest| manifest["name"] == "code-map")
+            .unwrap_or(false)
+    })
+}
+
 fn env_nonempty(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.is_empty())
 }
@@ -282,6 +293,11 @@ impl Server {
             if &here == plugin || here.starts_with(&format!("{plugin}/")) {
                 return None;
             }
+        }
+        // The binary may live outside the plugin folder (an EG-Desk build, a downloaded release): a folder holding
+        // code-map's own plugin manifest is the plugin folder too, never the session's repository.
+        if is_code_map_plugin_folder(&here) {
+            return None;
         }
         Some(self.cwd.clone())
     }
@@ -487,5 +503,21 @@ mod tests {
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
         let bad = server.handle(&json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "map_x"}})).unwrap();
         assert_eq!(bad["error"]["message"], "unknown tool map_x");
+    }
+
+    #[test]
+    fn a_plugin_manifest_marks_the_plugin_folder_wherever_the_binary_is() {
+        let base = std::env::temp_dir().join(format!("code-map-manifest-{}", std::process::id()));
+        std::fs::create_dir_all(base.join(".codex-plugin")).unwrap();
+        std::fs::write(base.join(".codex-plugin/plugin.json"), r#"{"name": "code-map", "version": "0.1.0"}"#).unwrap();
+        let folder = real(&base.to_string_lossy());
+        assert!(is_code_map_plugin_folder(&folder));
+        let server = Server { cwd: folder.clone(), plugin_root: Some("/nowhere".into()), client: json!({}), stores: HashMap::new() };
+        if std::env::var("CODE_MAP_ROOT").is_err() && std::env::var("CLAUDE_PROJECT_DIR").is_err() {
+            assert!(server.default_start().is_none(), "cwd must be required in the plugin folder");
+        }
+        std::fs::write(base.join(".codex-plugin/plugin.json"), r#"{"name": "other-plugin"}"#).unwrap();
+        assert!(!is_code_map_plugin_folder(&folder));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
