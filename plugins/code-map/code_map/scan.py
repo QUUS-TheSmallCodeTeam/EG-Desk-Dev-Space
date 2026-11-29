@@ -3,6 +3,7 @@
 Only what git and the file text say; no model. Files whose blob did not change since the last scan reuse their
 symbols and imports, so a rescan of a large repository mostly costs a few git calls.
 """
+import hashlib
 import os
 import posixpath
 import re
@@ -44,6 +45,17 @@ PY_IMPORT_RES = (
     re.compile(r'^\s*from\s+(\.*[\w.]*)\s+import\s', re.M),
     re.compile(r'^\s*import\s+([\w.]+)', re.M),
 )
+# Round h2: methods of top-level classes become symbols named Class.method (parent: the class symbol).
+CLASS_RES = {
+    'js': re.compile(r'^(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)'),
+    'python': re.compile(r'^class\s+([A-Za-z_]\w*)'),
+}
+CLASS_RES['ts'] = CLASS_RES['js']
+PY_METHOD = re.compile(r'^\s+(?:async\s+)?def\s+([A-Za-z_]\w*)')
+JS_METHOD = re.compile(r'^\s+(?:(?:static|async|public|private|protected|readonly|override|abstract|declare|get|set)\s+)*\*?\s*([A-Za-z_$][\w$]*)\s*(?:<[^>()]*>)?\s*\(')
+JS_ARROW_FIELD = re.compile(r'^\s+(?:(?:static|public|private|protected|readonly)\s+)*([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=>]+)?=>')
+JS_NOT_MEMBER = {'if', 'for', 'while', 'switch', 'catch', 'return', 'function', 'else', 'do', 'try', 'with', 'new', 'typeof',
+                 'await', 'yield', 'super', 'this', 'throw', 'case', 'delete', 'void', 'in', 'of'}
 TEST_JS = re.compile(r'^(?P<stem>.+)\.(?:test|spec)(?P<ext>\.(?:m?[jt]sx?|cjs|cts|mts))$')
 TEST_PY = re.compile(r'^(?:test_(?P<a>.+)|(?P<b>.+)_test)\.py$')
 
@@ -137,16 +149,101 @@ def read_text(root, path, size):
     return data.decode('utf-8', 'replace')
 
 
+def indent_of(line):
+    return len(line) - len(line.lstrip(' \t'))
+
+
+def block_end(lines, start, indent, lang):
+    """0-based index of the last line of the block that starts at lines[start] (a heuristic on indentation, no parser).
+
+    The block ends before the next non-blank line indented no deeper than its first line; in brace languages a closing
+    brace at the same indentation belongs to the block."""
+    last = start
+    for i in range(start + 1, len(lines)):
+        stripped = lines[i].strip()
+        if not stripped:
+            continue
+        ind = indent_of(lines[i])
+        if lang == 'python' and stripped.startswith('#') and ind <= indent:
+            continue
+        if ind <= indent:
+            if lang != 'python' and ind == indent and stripped.startswith('}'):
+                return i
+            return last
+        last = i
+    return last
+
+
+def span_hash(lines, first, last, skip=()):
+    """Fingerprint of lines[first..last] (0-based, inclusive), leaving out the line ranges in skip (a class without its methods)."""
+    digest = hashlib.sha1()
+    for i in range(first, last + 1):
+        if any(a <= i <= b for a, b in skip):
+            continue
+        digest.update(lines[i].rstrip().encode('utf-8', 'replace') + b'\n')
+    return digest.hexdigest()
+
+
+def class_members(lines, first, last, lang):
+    """[(name, start, end)] for the methods one level inside a class whose body is lines[first+1..last]."""
+    member_indent = None
+    for i in range(first + 1, last + 1):
+        if lines[i].strip() and not lines[i].strip().startswith(('#', '//', '/*', '*')):
+            member_indent = indent_of(lines[i])
+            break
+    if not member_indent:
+        return []
+    out, seen = [], set()
+    for i in range(first + 1, last + 1):
+        line = lines[i]
+        if indent_of(line) != member_indent:
+            continue
+        name = None
+        if lang == 'python':
+            match = PY_METHOD.match(line)
+            name = match.group(1) if match else None
+        else:
+            match = JS_METHOD.match(line) or JS_ARROW_FIELD.match(line)
+            name = match.group(1) if match and match.group(1) not in JS_NOT_MEMBER else None
+        if name and name not in seen:
+            seen.add(name)
+            out.append((name, i, block_end(lines, i, member_indent, lang)))
+    return out
+
+
 def symbols_in(text, lang):
+    """[{'name', 'line', 'end', 'parent', 'hash'}], 1-based lines, ordered by line. Top-level declarations, plus the methods of
+    top-level classes as Class.method (parent = the class). hash fingerprints the symbol's own lines; a class's lines exclude
+    its methods, so editing one method leaves the class and the other methods unchanged."""
+    lines = text.split('\n')
     found = {}
     for pattern in SYMBOL_RES.get(lang, ()):
         for match in pattern.finditer(text):
             name = match.group(1)
             if name not in found:
-                found[name] = text.count('\n', 0, match.start()) + 1
+                found[name] = text.count('\n', 0, match.start())
             if len(found) >= MAX_SYMBOLS_PER_FILE:
                 break
-    return sorted(found.items(), key=lambda kv: (kv[1], kv[0]))
+    out = []
+    class_re = CLASS_RES.get(lang)
+    for name, start in sorted(found.items(), key=lambda kv: (kv[1], kv[0])):
+        end = block_end(lines, start, 0, lang)
+        members = class_members(lines, start, end, lang) if class_re and class_re.match(lines[start]) else []
+        out.append({'name': name, 'line': start + 1, 'end': end + 1, 'parent': None,
+                    'hash': span_hash(lines, start, end, skip=[(a, b) for _n, a, b in members])})
+        for member, a, b in members:
+            out.append({'name': name + '.' + member, 'line': a + 1, 'end': b + 1, 'parent': name, 'hash': span_hash(lines, a, b)})
+    out.sort(key=lambda s: (s['line'], s['name']))
+    return out[:MAX_SYMBOLS_PER_FILE]
+
+
+def symbol_nodes(path, lang, tracked, text):
+    nodes = []
+    for sym in symbols_in(text, lang):
+        nodes.append({'path': path + '#' + sym['name'], 'kind': 'symbol', 'name': sym['name'],
+                      'parent': path + '#' + sym['parent'] if sym['parent'] else path, 'blob': sym['hash'], 'lang': lang,
+                      'size': None, 'line': sym['line'], 'end_line': sym['end'], 'tracked': tracked})
+    return nodes
 
 
 def resolve_js(spec, src, files):
@@ -221,6 +318,105 @@ def test_target(path, files):
     return None
 
 
+def refresh_file(store, root, rel, session=None):
+    """After an edit: re-read one file, swap in its nodes, and mark stale only the notes whose own lines changed.
+
+    Notes on the file itself go stale on any change; notes on a symbol go stale when its fingerprint changed or it is gone.
+    Notes on the other methods of the same file stay as they were."""
+    old = store.file_nodes(root, rel)
+    full = os.path.join(root, rel)
+    nodes, edges = [], []
+    old_file = old.get(rel)
+    if os.path.isfile(full) and not os.path.islink(full):
+        try:
+            blob = git(root, 'hash-object', '--', rel).decode().strip() or None
+        except GitError:
+            blob = None
+        lang = lang_of(rel)
+        size = os.path.getsize(full)
+        tracked = old_file['tracked'] if old_file else 0
+        nodes.append({'path': rel, 'kind': 'file', 'name': posixpath.basename(rel), 'parent': posixpath.dirname(rel), 'blob': blob,
+                      'lang': lang, 'size': size, 'tracked': tracked})
+        text = read_text(root, rel, size) if lang in SYMBOL_RES else None
+        if text is not None:
+            nodes.extend(symbol_nodes(rel, lang, tracked, text))
+            names = store.file_paths(root) | {rel}
+            edges = [{'src': rel, 'dst': dst, 'kind': 'imports'} for dst in imports_in(text, lang, rel, names)]
+        file_changed = not old_file or old_file['blob'] != blob
+    else:
+        file_changed = True
+    now = {n['path']: n for n in nodes}
+    changed = sorted(path for path, row in old.items() if row['kind'] == 'symbol' and (path not in now or now[path]['blob'] != row['blob']))
+    ids = store.mark_paths_stale(root, ([rel] if file_changed else []) + changed, session=session, file_path=rel)
+    store.replace_file_structure(root, rel, nodes, edges)
+    return {'ids': ids, 'changed': changed, 'file_changed': file_changed}
+
+
+def touched_lines(text, payload, rel):
+    """1-based line numbers an edit is about to change, as far as its input shows (Claude Edit/MultiEdit old_string, Codex patch lines)."""
+    tool = payload.get('tool_name') or ''
+    data = payload.get('tool_input') if isinstance(payload.get('tool_input'), dict) else {}
+    needles = []
+    if tool == 'Edit' and isinstance(data.get('old_string'), str):
+        needles.append(data['old_string'])
+    elif tool == 'MultiEdit' and isinstance(data.get('edits'), list):
+        needles += [e.get('old_string') for e in data['edits'] if isinstance(e, dict) and isinstance(e.get('old_string'), str)]
+    elif tool == 'apply_patch' and isinstance(data.get('command'), str):
+        removed, context, mine = [], [], False
+        for line in data['command'].split('\n'):
+            if line.startswith('*** '):
+                named = line.split(': ', 1)[-1].strip().replace('\\', '/').lstrip('./')
+                mine = line.startswith('*** Update File:') and bool(named) and (named == rel or rel.endswith('/' + named) or named.endswith('/' + rel))
+                continue
+            if not mine:
+                continue
+            if line.startswith('-') and line[1:].strip():
+                removed.append(line[1:])
+            elif line.startswith('@@') and line[2:].strip():
+                removed.append(line[2:].strip())
+            elif line.startswith(' ') and line[1:].strip():
+                context.append(line[1:])
+        # A pure insertion has no removed lines: its context lines (a few around the new lines) say where it lands.
+        needles += removed or context
+    out = set()
+    for needle in needles:
+        if not needle.strip():
+            continue
+        at = text.find(needle)
+        if at < 0:
+            at = text.find(needle.strip())
+            needle = needle.strip()
+        if at < 0:
+            continue
+        first = text.count('\n', 0, at) + 1
+        out.update(range(first, first + needle.count('\n') + 1))
+    return sorted(out)
+
+
+def touched_symbols(store, root, rel, payload):
+    """Symbol paths (innermost: a method rather than its class) that contain the lines this edit is about to change."""
+    full = os.path.join(root, rel)
+    try:
+        size = os.path.getsize(full)
+    except OSError:
+        return []
+    text = read_text(root, rel, size)
+    if text is None:
+        return []
+    lines = touched_lines(text, payload, rel)
+    if not lines:
+        return []
+    spans = [(r['line'], r['end_line'] or r['line'], r['path']) for r in store.file_nodes(root, rel).values() if r['kind'] == 'symbol' and r['line']]
+    out = []
+    for line in lines:
+        holding = [s for s in spans if s[0] <= line <= s[1]]
+        if holding:
+            best = min(holding, key=lambda s: (s[1] - s[0], -s[0]))[2]
+            if best not in out:
+                out.append(best)
+    return out
+
+
 def scan(store, cwd):
     """Rescan the checkout that contains cwd into the store. Returns a summary dict."""
     info = repo_info(cwd)
@@ -242,10 +438,10 @@ def scan(store, cwd):
                       'lang': lang, 'size': entry.get('size'), 'tracked': entry['tracked']})
         if entry['link']:
             continue
-        if entry['blob'] and prev_blobs.get(path) == entry['blob']:
+        if entry['blob'] and prev_blobs.get(path) == entry['blob'] and all(row.get('end_line') for row in prev_symbols.get(path, ())):
             reused += 1
             for row in prev_symbols.get(path, ()):
-                nodes.append({k: row[k] for k in ('path', 'kind', 'name', 'parent', 'blob', 'lang', 'size', 'line', 'tracked')})
+                nodes.append({k: row[k] for k in ('path', 'kind', 'name', 'parent', 'blob', 'lang', 'size', 'line', 'end_line', 'tracked')})
             for row in prev_edges.get(path, ()):
                 if row['kind'] == 'imports' and row['dst'] in names:
                     edges.append({'src': path, 'dst': row['dst'], 'kind': 'imports'})
@@ -256,9 +452,7 @@ def scan(store, cwd):
         if text is None:
             continue
         parsed += 1
-        for name, line in symbols_in(text, lang):
-            nodes.append({'path': path + '#' + name, 'kind': 'symbol', 'name': name, 'parent': path, 'blob': None,
-                          'lang': lang, 'size': None, 'line': line, 'tracked': entry['tracked']})
+        nodes.extend(symbol_nodes(path, lang, entry['tracked'], text))
         for dst in imports_in(text, lang, path, names):
             edges.append({'src': path, 'dst': dst, 'kind': 'imports'})
     for path in sorted(names):

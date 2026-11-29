@@ -131,10 +131,20 @@ class ScanAndStore(unittest.TestCase):
     def test_rescan_reuses_unchanged_files_and_is_deterministic(self):
         scan_mod.scan(self.store, self.repo.root)
         first = [tuple(r) for r in self.store.con.execute('SELECT * FROM nodes ORDER BY path')]
+        changes = self.store.con.total_changes
         second_result = scan_mod.scan(self.store, self.repo.root)
         second = [tuple(r) for r in self.store.con.execute('SELECT * FROM nodes ORDER BY path')]
         self.assertEqual(first, second)
         self.assertEqual(second_result['parsed'], 0)
+        self.assertLessEqual(self.store.con.total_changes - changes, 3, 'an unchanged checkout writes only its scan record')
+        self.repo.write('src/b.mjs', 'export default function bee() { return 9 }\nexport function wasp() {}\n')
+        scan_mod.scan(self.store, self.repo.root)
+        self.assertIsNotNone(self.store.node(self.repo.root, 'src/b.mjs#wasp'))
+        self.assertEqual([h['path'] for h in self.store.search(self.repo.root, 'wasp')], ['src/b.mjs#wasp'])
+        os.remove(os.path.join(self.repo.root, 'src/b.mjs'))
+        scan_mod.scan(self.store, self.repo.root)
+        self.assertIsNone(self.store.node(self.repo.root, 'src/b.mjs#wasp'))
+        self.assertEqual(self.store.search(self.repo.root, 'wasp'), [], 'a removed file leaves nothing in the index')
 
     def test_untracked_files_and_working_changes(self):
         scan_mod.scan(self.store, self.repo.root)
@@ -146,12 +156,16 @@ class ScanAndStore(unittest.TestCase):
         self.repo.write('src/new.mjs', 'export function fresh() {}\n')
         self.repo.write('src/a.mjs', FILES['src/a.mjs'] + 'export function delta() {}\n')
         result = scan_mod.scan(self.store, self.repo.root)
-        self.assertEqual(result['newly_stale'], 2, 'the file note and its symbol note: both are anchored to the file blob')
+        self.assertEqual(result['newly_stale'], 1, 'the file note only: adding delta did not touch the lines of alpha')
         self.assertEqual(self.store.node(self.repo.root, 'src/new.mjs')['tracked'], 0)
         self.assertIsNotNone(self.store.node(self.repo.root, 'src/new.mjs#fresh'))
         self.assertIsNotNone(self.store.node(self.repo.root, 'src/a.mjs#delta'))
         self.assertEqual(self.store.get_note(note['id'])['stale'], 1)
+        self.assertEqual(self.store.get_note(sym_note['id'])['stale'], 0)
         self.assertEqual(self.store.get_note(folder_note['id'])['stale'], 0)
+        self.repo.write('src/a.mjs', FILES['src/a.mjs'].replace('return bee()', 'return bee() + 1') + 'export function delta() {}\n')
+        self.assertEqual(scan_mod.scan(self.store, self.repo.root)['newly_stale'], 1, 'now alpha itself changed')
+        self.assertEqual(self.store.get_note(sym_note['id'])['stale'], 1)
         confirmed = self.store.update_note(note['id'], confirm=True, root=self.repo.root)
         self.assertEqual(confirmed['stale'], 0)
         self.assertEqual(confirmed['anchor_blob'], self.store.node(self.repo.root, 'src/a.mjs')['blob'])
@@ -366,6 +380,7 @@ class Hooks(unittest.TestCase):
         context = self.run_hook('PreToolUse', codex_pre)
         self.assertIn('code-map notes on src/a.mjs', context)
         self.assertIn('src/brand-new.mjs (a new file', context)
+        self.repo.write('src/a.mjs', FILES['src/a.mjs'] + '// edited\n')
         context = self.run_hook('PostToolUse', dict(codex_pre, tool_response={}))
         self.assertIn(note['id'], context)
         self.assertIn('marked stale', context)
@@ -394,8 +409,11 @@ class Hooks(unittest.TestCase):
         note = store.add_note('src/a.mjs', 'alpha stays pure', kind='rule', root=root)
         other = store.add_note('src/b.mjs#bee', 'bee returns 2', root=root)
         store.close()
-        edit = lambda path, session: self.run_hook('PostToolUse', {'cwd': root, 'session_id': session, 'tool_name': 'Edit',
-                                                                   'tool_input': {'file_path': os.path.join(root, path)}, 'tool_response': {}})
+        def edit(path, session):
+            with open(os.path.join(root, path), 'a', encoding='utf-8') as handle:
+                handle.write('\n// edit in %s\n' % session)
+            self.run_hook('PostToolUse', {'cwd': root, 'session_id': session, 'tool_name': 'Edit',
+                                          'tool_input': {'file_path': os.path.join(root, path)}, 'tool_response': {}})
         edit('src/a.mjs', 's1')
         stop = {'cwd': root, 'session_id': 's1', 'hook_event_name': 'Stop', 'stop_hook_active': False}
         self.assertIsNone(self.run_stop(stop), 'off by default')
@@ -407,6 +425,8 @@ class Hooks(unittest.TestCase):
         store.close()
         self.assertIsNone(self.run_stop(stop), 'a note is raised once per session')
         self.assertIsNone(self.run_stop(dict(stop, session_id='s2')), 'another session edited nothing')
+        with open(os.path.join(root, 'src/b.mjs'), 'w', encoding='utf-8') as handle:
+            handle.write('export default function bee() { return 3 }\n')
         edit('src/b.mjs', 's1')
         self.assertIsNone(self.run_stop(dict(stop, stop_hook_active=True)), 'never while a Stop continuation runs')
         held = self.run_stop(stop)
@@ -434,12 +454,62 @@ class Hooks(unittest.TestCase):
             procs.append(subprocess.Popen([sys.executable, ENTRY, '--cwd', root, 'note', 'src/b.mjs', 'parallel %d' % i], stdout=subprocess.PIPE, stderr=subprocess.PIPE))
         for proc in procs:
             proc.wait(timeout=60)
+            err = proc.stderr.read()
+            proc.stdout.close()
+            proc.stderr.close()
             self.assertEqual(proc.returncode, 0)
-            self.assertEqual(proc.stderr.read(), b'')
+            self.assertEqual(err, b'')
         self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.repo.db), 'hook-errors.log')))
         store = self.repo.store()
         self.assertEqual(len([n for n in store.notes_for('src/b.mjs', with_ancestors=False) if n['text'].startswith('parallel')]), 4)
         self.assertEqual(store.con.execute("SELECT COUNT(*) FROM events WHERE kind = 'edit'").fetchone()[0], 4)
+        store.close()
+
+    def test_methods_spans_and_precise_staleness(self):
+        root = self.repo.root
+        self.repo.write('pkg/store.py', 'class Store:\n    """Notes live here."""\n\n    def add_note(self, text):\n        return text.strip()\n\n'
+                        '    async def get_note(self, i):\n        return i\n\n\ndef helper():\n    return 1\n')
+        self.repo.write('src/cart.mjs', 'export class Cart {\n  constructor() {\n    this.items = []\n  }\n\n  add(item) {\n    this.items.push(item)\n  }\n\n'
+                        '  static empty() { return new Cart() }\n\n  total = () => this.items.length\n}\n\nexport function helper() {\n  return 1\n}\n')
+        self.run_hook('SessionStart', {'cwd': root, 'source': 'startup'})
+        store = self.repo.store()
+        node = lambda p: store.node(root, p)
+        self.assertEqual((node('pkg/store.py#Store.add_note')['line'], node('pkg/store.py#Store.add_note')['end_line']), (4, 5))
+        self.assertEqual(node('pkg/store.py#Store.get_note')['parent'], 'pkg/store.py#Store')
+        self.assertEqual((node('pkg/store.py#Store')['line'], node('pkg/store.py#helper')['line']), (1, 11))
+        for member in ('constructor', 'add', 'empty', 'total'):
+            self.assertIsNotNone(node('src/cart.mjs#Cart.' + member), member)
+        self.assertIsNone(node('src/cart.mjs#Cart.push'), 'a call inside a method is not a member')
+        self.assertEqual((node('src/cart.mjs#Cart.add')['line'], node('src/cart.mjs#Cart.add')['end_line']), (6, 8))
+        self.assertEqual(store_mod.ancestors('pkg/store.py#Store.add_note')[:2], ['pkg/store.py#Store', 'pkg/store.py'])
+        on_add = store.add_note('pkg/store.py#Store.add_note', 'add_note strips text', kind='rule', root=root)
+        on_get = store.add_note('pkg/store.py#Store.get_note', 'get_note is async', root=root)
+        on_class = store.add_note('pkg/store.py#Store', 'Store is the only writer', kind='decision', root=root)
+        on_file = store.add_note('pkg/store.py', 'module of the store', root=root)
+        self.assertEqual([n['id'] for n in store.notes_for('pkg/store.py#Store.add_note')][:3], [on_add['id'], on_class['id'], on_file['id']])
+        self.assertIn(on_get['id'], [n['id'] for n in store.notes_for('pkg/store.py#Store')], 'a class shows its members\' notes')
+        claude_edit = {'cwd': root, 'session_id': 'm1', 'tool_name': 'Edit',
+                       'tool_input': {'file_path': os.path.join(root, 'pkg/store.py'), 'old_string': 'return text.strip()', 'new_string': 'return text.strip().lower()'}}
+        self.assertEqual(scan_mod.touched_symbols(store, root, 'pkg/store.py', claude_edit), ['pkg/store.py#Store.add_note'])
+        codex_patch = {'cwd': os.path.join(root, 'pkg'), 'tool_name': 'apply_patch', 'tool_input': {'command':
+                       '*** Begin Patch\n*** Update File: store.py\n@@ async def get_note(self, i):\n-        return i\n+        return i + 1\n*** End Patch\n'}}
+        self.assertEqual(scan_mod.touched_symbols(store, root, 'pkg/store.py', codex_patch), ['pkg/store.py#Store.get_note'])
+        store.close()
+        context = self.run_hook('PreToolUse', claude_edit)
+        self.assertIn('this edit touches Store.add_note', context)
+        self.assertLess(context.index(on_add['id']), context.index(on_get['id']), 'the touched method\'s note comes first')
+        with open(os.path.join(root, 'pkg/store.py'), encoding='utf-8') as handle:
+            before = handle.read()
+        self.repo.write('pkg/store.py', before.replace('return text.strip()', 'return text.strip().lower()'))
+        context = self.run_hook('PostToolUse', dict(claude_edit, tool_response={}))
+        self.assertIn(on_add['id'], context)
+        self.assertIn(on_file['id'], context)
+        self.assertNotIn(on_get['id'], context)
+        self.assertNotIn(on_class['id'], context, 'editing a method leaves the class note alone')
+        self.assertIn('changed: Store.add_note', context)
+        store = self.repo.store()
+        self.assertEqual([store.get_note(n['id'])['stale'] for n in (on_add, on_get, on_class, on_file)], [1, 0, 0, 1])
+        self.assertEqual(scan_mod.scan(store, root)['newly_stale'], 0, 'a later scan agrees with the hook')
         store.close()
 
     def test_target_paths(self):

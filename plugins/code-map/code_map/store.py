@@ -83,8 +83,8 @@ def norm_path(path):
         file_part = ''
     if any(part == '..' for part in file_part.split('/')):
         raise StoreError('path must stay inside the repository')
-    if sep and not re.match(r'^[A-Za-z_$][\w$]*$', symbol):
-        raise StoreError('symbol after # must be an identifier')
+    if sep and not re.match(r'^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$', symbol):
+        raise StoreError('symbol after # must be an identifier, or Class.method')
     return file_part + ('#' + symbol if sep else '')
 
 
@@ -105,10 +105,13 @@ def repo_relative(path, root):
 
 
 def ancestors(path):
-    """'a/b/c.py#f' -> ['a/b/c.py', 'a/b', 'a', '']: the file, its folders, then the repository."""
+    """'a/b/c.py#C.m' -> ['a/b/c.py#C', 'a/b/c.py', 'a/b', 'a', '']: the enclosing class, the file, its folders, the repository."""
     out = []
     current = file_of(path)
     if '#' in path:
+        parts = path.split('#', 1)[1].split('.')
+        for k in range(len(parts) - 1, 0, -1):
+            out.append(current + '#' + '.'.join(parts[:k]))
         out.append(current)
     while current:
         current = current.rsplit('/', 1)[0] if '/' in current else ''
@@ -130,6 +133,8 @@ def open_store(path):
     con.executescript(SCHEMA)
     if 'session' not in [r['name'] for r in con.execute('PRAGMA table_info(events)')]:
         con.execute('ALTER TABLE events ADD COLUMN session TEXT')
+    if 'end_line' not in [r['name'] for r in con.execute('PRAGMA table_info(nodes)')]:
+        con.execute('ALTER TABLE nodes ADD COLUMN end_line INTEGER')
     con.execute('CREATE INDEX IF NOT EXISTS events_session ON events (session, kind)')
     row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
     if row is None:
@@ -170,23 +175,31 @@ class Store:
         return blobs, symbols, edges
 
     def replace_structure(self, root, head, branch, nodes, edges, at=None):
-        """Swap in a new scan of one checkout; notes whose file changed since they were written become stale."""
+        """Bring one checkout's structure up to a new scan, writing only the rows that differ (round h2: deleting and re-inserting
+        every row grew the file by 4-6 MB per rescan, because the FTS5 index keeps delete markers until it merges).
+        Notes whose own lines changed since they were written become stale."""
         at = at or now_ms()
         con = self.con
+        fields = ('kind', 'name', 'parent', 'blob', 'lang', 'size', 'line', 'end_line', 'tracked')
+        before = {r['path']: tuple(r[f] for f in fields) for r in con.execute('SELECT * FROM nodes WHERE root = ?', (root,))}
+        after = {}
+        for n in nodes:
+            after[n['path']] = (n['kind'], n['name'], n['parent'], n.get('blob'), n.get('lang'), n.get('size'), n.get('line'), n.get('end_line'),
+                                1 if n.get('tracked', 1) else 0)
+        gone = [p for p in before if p not in after or before[p] != after[p]]
+        fresh = [n for n in nodes if n['path'] not in before or before[n['path']] != after[n['path']]]
+        old_edges = {(r['src'], r['dst'], r['kind']) for r in con.execute('SELECT src, dst, kind FROM edges WHERE root = ?', (root,))}
+        new_edges = {(e['src'], e['dst'], e['kind']) for e in edges}
         con.execute('BEGIN IMMEDIATE')
         try:
-            con.execute('DELETE FROM nodes WHERE root = ?', (root,))
-            con.execute('DELETE FROM edges WHERE root = ?', (root,))
-            con.execute("DELETE FROM search WHERE root = ? AND ref LIKE 'node:%'", (root,))
-            con.executemany(
-                'INSERT INTO nodes (root, path, kind, name, parent, blob, lang, size, line, tracked) VALUES (?,?,?,?,?,?,?,?,?,?)',
-                [(root, n['path'], n['kind'], n['name'], n['parent'], n.get('blob'), n.get('lang'), n.get('size'),
-                  n.get('line'), 1 if n.get('tracked', 1) else 0) for n in nodes])
-            con.executemany('INSERT OR IGNORE INTO edges (root, src, dst, kind) VALUES (?,?,?,?)',
-                            [(root, e['src'], e['dst'], e['kind']) for e in edges])
+            con.executemany('DELETE FROM nodes WHERE root = ? AND path = ?', [(root, p) for p in gone])
+            con.executemany('DELETE FROM search WHERE root = ? AND ref = ?', [(root, 'node:' + p) for p in gone])
+            self._insert_nodes(root, fresh)
             # A symbol is indexed by its name only: its file row already carries the path (indexing the full path per symbol tripled the file).
             con.executemany('INSERT INTO search (ref, root, path, body) VALUES (?,?,?,?)',
-                            [('node:' + n['path'], root, '' if n['kind'] == 'symbol' else n['path'], n['name']) for n in nodes if n['path']])
+                            [('node:' + n['path'], root, '' if n['kind'] == 'symbol' else n['path'], n['name']) for n in fresh if n['path']])
+            con.executemany('DELETE FROM edges WHERE root = ? AND src = ? AND dst = ? AND kind = ?', [(root,) + e for e in old_edges - new_edges])
+            con.executemany('INSERT OR IGNORE INTO edges (root, src, dst, kind) VALUES (?,?,?,?)', [(root,) + e for e in new_edges - old_edges])
             files = sum(1 for n in nodes if n['kind'] == 'file')
             symbols = sum(1 for n in nodes if n['kind'] == 'symbol')
             con.execute('INSERT INTO roots (root, head, branch, scanned_at, files, symbols) VALUES (?,?,?,?,?,?) '
@@ -202,13 +215,89 @@ class Store:
             raise
         return {'files': files, 'symbols': symbols, 'newly_stale': stale}
 
+    def _insert_nodes(self, root, nodes):
+        self.con.executemany(
+            'INSERT INTO nodes (root, path, kind, name, parent, blob, lang, size, line, end_line, tracked) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            [(root, n['path'], n['kind'], n['name'], n['parent'], n.get('blob'), n.get('lang'), n.get('size'),
+              n.get('line'), n.get('end_line'), 1 if n.get('tracked', 1) else 0) for n in nodes])
+
+    def anchor_of(self, root, path):
+        """What a note on this path is checked against: a symbol's own fingerprint, else its file's blob."""
+        if '#' in path:
+            node = self.node(root, path)
+            if node and node['kind'] == 'symbol' and node.get('blob'):
+                return node['blob']
+            return None
+        node = self.node(root, path)
+        return node['blob'] if node and node['kind'] == 'file' else None
+
+    def file_nodes(self, root, path):
+        rows = self.con.execute("SELECT * FROM nodes WHERE root = ? AND (path = ? OR path LIKE ? ESCAPE '\\')", (root, path, like_escape(path) + '#%'))
+        return {r['path']: dict(r) for r in rows}
+
+    def file_paths(self, root):
+        return {r['path'] for r in self.con.execute("SELECT path FROM nodes WHERE root = ? AND kind = 'file'", (root,))}
+
+    def replace_file_structure(self, root, path, nodes, edges, at=None):
+        """Swap in one file's nodes (the file and its symbols) and its imports, after an edit."""
+        con = self.con
+        fields = ('kind', 'name', 'parent', 'blob', 'lang', 'size', 'line', 'end_line', 'tracked')
+        before = {p: tuple(r[f] for f in fields) for p, r in self.file_nodes(root, path).items()}
+        after = {n['path']: (n['kind'], n['name'], n['parent'], n.get('blob'), n.get('lang'), n.get('size'), n.get('line'), n.get('end_line'),
+                             1 if n.get('tracked', 1) else 0) for n in nodes}
+        gone = [p for p in before if p not in after or before[p] != after[p]]
+        fresh = [n for n in nodes if n['path'] not in before or before[n['path']] != after[n['path']]]
+        con.execute('BEGIN IMMEDIATE')
+        try:
+            con.executemany('DELETE FROM nodes WHERE root = ? AND path = ?', [(root, p) for p in gone])
+            con.executemany('DELETE FROM search WHERE root = ? AND ref = ?', [(root, 'node:' + p) for p in gone])
+            self._insert_nodes(root, fresh)
+            con.executemany('INSERT INTO search (ref, root, path, body) VALUES (?,?,?,?)',
+                            [('node:' + n['path'], root, '' if n['kind'] == 'symbol' else n['path'], n['name']) for n in fresh])
+            con.execute("DELETE FROM edges WHERE root = ? AND src = ? AND kind = 'imports'", (root, path))
+            con.executemany('INSERT OR IGNORE INTO edges (root, src, dst, kind) VALUES (?,?,?,?)', [(root, e['src'], e['dst'], e['kind']) for e in edges])
+            con.execute('COMMIT')
+        except BaseException:
+            con.execute('ROLLBACK')
+            raise
+
+    def mark_paths_stale(self, root, paths, session=None, file_path=None, at=None):
+        """Mark the live notes on exactly these paths stale (a refreshed file: the file itself and the symbols that changed)."""
+        at = at or now_ms()
+        ids = []
+        for path in paths:
+            ids += [r['id'] for r in self.con.execute('SELECT id FROM notes WHERE replaced_by IS NULL AND stale = 0 AND path = ?', (path,))]
+        con = self.con
+        con.execute('BEGIN IMMEDIATE')
+        try:
+            if ids:
+                con.executemany('UPDATE notes SET stale = 1 WHERE id = ?', [(i,) for i in ids])
+            con.execute('INSERT INTO events (at, root, kind, path, detail, session) VALUES (?,?,?,?,?,?)',
+                        (at, root, 'edit', file_path or (paths[0] if paths else None), 'stale=%d changed=%s' % (len(ids), ','.join(p.split('#', 1)[1] for p in paths if '#' in p)[:300]), session))
+            con.execute('COMMIT')
+        except BaseException:
+            con.execute('ROLLBACK')
+            raise
+        return ids
+
     def _restale(self, root):
         blobs = {row['path']: row['blob'] for row in self.con.execute(
-            "SELECT path, blob FROM nodes WHERE root = ? AND kind = 'file'", (root,))}
+            "SELECT path, blob FROM nodes WHERE root = ? AND kind IN ('file', 'symbol')", (root,))}
+        files = {row['path'] for row in self.con.execute("SELECT path FROM nodes WHERE root = ? AND kind = 'file'", (root,))}
         newly = 0
         for row in self.con.execute('SELECT id, path, anchor_blob, stale FROM notes WHERE replaced_by IS NULL').fetchall():
-            current = blobs.get(file_of(row['path']))
+            if '#' in row['path']:
+                if file_of(row['path']) not in files:
+                    continue
+                current = blobs.get(row['path']) or 'gone'
+            else:
+                current = blobs.get(row['path']) if row['path'] in files else None
             if current is None:
+                continue
+            if current == 'gone':
+                if not row['stale']:
+                    self.con.execute('UPDATE notes SET stale = 1 WHERE id = ?', (row['id'],))
+                    newly += 1
                 continue
             if row['anchor_blob'] is None:
                 self.con.execute('UPDATE notes SET anchor_blob = ? WHERE id = ?', (current, row['id']))
@@ -250,10 +339,7 @@ class Store:
             raise StoreError('time_state must be one of ' + ', '.join(TIME_STATES))
         author = (author or 'person').strip()[:80] or 'person'
         at = at or now_ms()
-        anchor = None
-        if root is not None:
-            node = self.node(root, file_of(path))
-            anchor = node['blob'] if node and node['kind'] == 'file' else None
+        anchor = self.anchor_of(root, path) if root is not None else None
         note_id = 'n-' + secrets.token_hex(6)
         con = self.con
         con.execute('BEGIN IMMEDIATE')
@@ -301,9 +387,9 @@ class Store:
         if confirm:
             changes['stale'] = 0
             if root is not None:
-                node = self.node(root, file_of(row['path']))
-                if node and node['kind'] == 'file':
-                    changes['anchor_blob'] = node['blob']
+                anchor = self.anchor_of(root, row['path'])
+                if anchor:
+                    changes['anchor_blob'] = anchor
         if not changes:
             return note_dict(row)
         changes['updated_at'] = at or now_ms()
@@ -336,9 +422,10 @@ class Store:
                 if row['id'] not in seen:
                     seen.add(row['id'])
                     out.append(note_dict(row))
-            if target == path and with_symbols and '#' not in path:
+            if target == path and with_symbols:
+                members = like_escape(path) + ('.%' if '#' in path else '#%')
                 for row in self.con.execute("SELECT * FROM notes WHERE path LIKE ? ESCAPE '\\' AND replaced_by IS NULL ORDER BY path, created_at",
-                                            (like_escape(path) + '#%',)):
+                                            (members,)):
                     if row['id'] not in seen:
                         seen.add(row['id'])
                         out.append(note_dict(row))

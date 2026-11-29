@@ -6,6 +6,8 @@ Claude Code's docs warn that imperative, system-style text can trip prompt-injec
 import os
 import time
 
+from . import store as store_mod
+
 NOTE_TEXT_CHARS = 300
 
 
@@ -83,7 +85,7 @@ def node_view(store, root, path):
         if node.get('size') is not None:
             bits.append('%d bytes' % node['size'])
         if node.get('line'):
-            bits.append('line %d' % node['line'])
+            bits.append('lines %d-%d' % (node['line'], node.get('end_line') or node['line']) if node.get('end_line') and node['end_line'] != node['line'] else 'line %d' % node['line'])
         if not node.get('tracked', 1):
             bits.append('untracked')
         lines.append('%s (%s)' % (path, ', '.join(bits)))
@@ -95,11 +97,18 @@ def node_view(store, root, path):
         kids, more = store.children(root, path or '')
         if kids:
             lines.append('Children: ' + ', '.join(k['name'] + ('/' if k['kind'] == 'folder' else '') for k in kids) + (' …' if more else ''))
+    if node and node['kind'] == 'symbol':
+        kids, more = store.children(root, path, limit=80)
+        if kids:
+            lines.append('Members: ' + ', '.join('%s (L%d)' % (k['name'].split('.')[-1], k['line'] or 0) for k in kids) + (' …' if more else ''))
     if node and node['kind'] == 'file':
         kids, more = store.children(root, path, limit=80)
         symbols = [k for k in kids if k['kind'] == 'symbol']
         if symbols:
-            lines.append('Symbols: ' + ', '.join('%s (L%d)' % (s['name'], s['line'] or 0) for s in symbols) + (' …' if more else ''))
+            methods = store.con.execute("SELECT COUNT(*) FROM nodes WHERE root = ? AND kind = 'symbol' AND parent LIKE ? ESCAPE '\\'",
+                                        (root, store_mod.like_escape(path) + '#%')).fetchone()[0]
+            lines.append('Symbols: ' + ', '.join('%s (L%d)' % (s['name'], s['line'] or 0) for s in symbols) + (' …' if more else '') +
+                         (' (+%d methods; map_node on a class lists them)' % methods if methods else ''))
         out, inc = store.edges_of(root, path)
         for label, rows, kind in (('Imports', out, 'imports'), ('Imported by', inc, 'imports'), ('Tests', out, 'tests'), ('Tested by', inc, 'tests')):
             picked = [r['path'] for r in rows if r['kind'] == kind]

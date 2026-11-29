@@ -112,16 +112,27 @@ def handle(event, payload):
             for rel in paths:
                 if event == 'PreToolUse':
                     notes = store.notes_for(rel)
-                    store.record_event(root, 'hook:PreToolUse', rel, 'notes=%d' % len(notes))
+                    touched = scan_mod.touched_symbols(store, root, rel, payload)
+                    store.record_event(root, 'hook:PreToolUse', rel, 'notes=%d touched=%s' % (len(notes), ','.join(t.split('#', 1)[1] for t in touched)[:200]))
                     if notes:
                         new = '' if store.node(root, rel) else ' (a new file; the notes come from its folders)'
-                        parts.append(views.notes_block('code-map notes on %s%s:' % (rel, new), notes))
+                        head = 'code-map notes on %s%s' % (rel, new)
+                        if touched:
+                            near = set(touched)
+                            for path in touched:
+                                near.update(a for a in store_mod.ancestors(path) if '#' in a)
+                            notes = sorted(notes, key=lambda n: 0 if n['path'] in near else 1 if '#' not in n['path'] and n['path'] == rel else 2 if '#' in n['path'] else 3)
+                            head += ' (this edit touches %s; notes on it come first)' % ', '.join(t.split('#', 1)[1] for t in touched)
+                        parts.append(views.notes_block(head + ':', notes))
                 else:
-                    ids = store.mark_stale(root, rel, session=payload.get('session_id'))
+                    result = scan_mod.refresh_file(store, root, rel, session=payload.get('session_id'))
+                    ids = result['ids']
                     if ids:
-                        parts.append('code-map: %d note(s) on %s were written before this edit and are now marked stale: %s. '
-                                     'map_note_update with confirm=true keeps a note that still holds; map_note with replaces=<id> '
-                                     'supersedes one that does not.' % (len(ids), rel, ', '.join(ids)))
+                        what = ', '.join(c.split('#', 1)[1] for c in result['changed'][:8])
+                        parts.append('code-map: %d note(s) on %s were written before this edit and are now marked stale: %s%s. '
+                                     'Notes on parts this edit did not change stay as they were. map_note_update with confirm=true keeps a note '
+                                     'that still holds; map_note with replaces=<id> supersedes one that does not.'
+                                     % (len(ids), rel, ', '.join(ids), ' (changed: %s)' % what if what else ''))
             return output(event, '\n'.join(p for p in parts if p))
         if event == 'Stop':
             if not stop_check_on(store) or payload.get('stop_hook_active'):
