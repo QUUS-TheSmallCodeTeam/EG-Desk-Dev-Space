@@ -1,4 +1,5 @@
 import { candidatesFromOntologyGraph } from './egdesk-context-setup.mjs'
+import { boardSearchText } from './egdesk-desk-store.mjs'
 
 // Candidate collection for the pre-turn context setup (DECISION_MODEL_CONTEXT_SETUP.md §3.1).
 // Code only, no model: titles, short summaries and time slices of
@@ -98,4 +99,37 @@ export async function collectDecisionCandidates({ body = {}, clientThreadId = nu
     return candidatesFromOntologyGraph(await store.readGraph())
   })
   return { candidates: [...selected, ...board, ...messages, ...ontology], sources }
+}
+
+// Place layer (flag EGDESK_PLACE_CONTEXT, default off; DECISION_MODEL_CONTEXT_SETUP.md #context-layers). Code only widens the list to what the
+// Agent may see; the decision model picks among these with the same rel_i question as every other candidate. Nothing is chosen by code.
+// placeSource: { boardPath(id), visibleBoardsForAgent(profileId), board(id) } (the desk store). Text is Board path, card names and notes
+// (boardSearchText), never page text, login screens or conversation text. A DM turn has no origin Board but gets the same list.
+export const PLACE_CANDIDATE_LIMIT = 24
+export const PLACE_PATH_SEPARATOR = ' › '
+export function placeCandidates({ placeSource = null, profileId = null, originBoardId = null, limit = PLACE_CANDIDATE_LIMIT } = {}) {
+  try {
+    if (!placeSource || !text(profileId) || typeof placeSource.visibleBoardsForAgent !== 'function' || typeof placeSource.board !== 'function') return []
+    const visible = placeSource.visibleBoardsForAgent(profileId)
+    if (!Array.isArray(visible)) return []
+    const ids = [...new Set(visible.filter(id => typeof id === 'string' && id))]
+    // The turn's own Board (if the Agent may see it) comes first; the rest keep the store's order.
+    const origin = text(originBoardId)
+    if (origin && ids.includes(origin)) ids.splice(ids.indexOf(origin), 1), ids.unshift(origin)
+    const out = []
+    for (const id of ids.slice(0, Math.max(0, limit))) {
+      try {
+        const board = placeSource.board(id)
+        if (!record(board)) continue
+        let path = []
+        try { const p = placeSource.boardPath?.(id); if (Array.isArray(p)) path = p.map(item => text(item?.title)).filter(Boolean) } catch { path = [] }
+        const title = clip((path.length ? path.join(PLACE_PATH_SEPARATOR) : text(board.title)) || 'Board', 200)
+        const search = boardSearchText(record(board.head?.body) ? board.head.body : {})
+        const full = [search.cards && `카드: ${search.cards.replace(/\n/g, ' · ')}`, search.notes && `메모: ${search.notes.replace(/\n/g, ' / ')}`].filter(Boolean).join('\n')
+        out.push({ id: `place:${ID.test(id) ? id : out.length}`, kind: 'board', title, summary: clip((origin === id ? '이번 장소 · ' : '') + full.replace(/\s+/g, ' ').trim(), 300),
+          timeSlice: 'present', ...(full ? { loadText: () => full } : {}) })
+      } catch { /* one unreadable Board is only one candidate fewer */ }
+    }
+    return out
+  } catch { return [] }
 }

@@ -173,6 +173,7 @@ import { readNowWorkspaceFile, workspaceCandidates } from './egdesk-prefetch.mjs
 import { NUNCHI_KEY, beginNunchi, noteNunchi, nunchiReceiptFor, recentNunchi, settleNunchi, standingNunchi } from './egdesk-nunchi-runtime.mjs'
 import { CONTRADICTION_LIMITS, contradictionPairs, judgeContradictions, judgeRecordConflict, settledRecordText } from './egdesk-record-settled.mjs'
 import { engineContextConfig, spilledKeys, splitEngineContext } from './egdesk-engine-context.mjs'
+import { placeCandidates } from './egdesk-decision-candidates.mjs'
 import { DECISION_CONTEXT_KEY, decisionContextActivity, evidenceForSpeaker, prepareTurnContext } from './egdesk-context-setup.mjs'
 
 // Reviewed requests expire after two minutes; only canonical v4 UUID IDs are accepted.
@@ -4956,6 +4957,8 @@ export class CodexChatRuntime {
         : await setup.collect({ body, context, signal: controller.signal, memoryEvidenceFor, speech })
       const prefetch = !browserOnly && mode === 'on' ? await this.prefetchCandidates(context) : []
       if (prefetch.length) collected.push(...prefetch)
+      // Place layer (flag setup.placeContext, EGDESK_PLACE_CONTEXT, default off): Boards this turn's Agent may see, as candidates for the model to pick from.
+      if (!browserOnly && Array.isArray(collected)) { const place = this.placeLayerCandidates(setup, body, context); if (place.length) collected.push(...place) }
       // What code can rule out is not asked (egdesk-context-pruning.mjs): records the model already holds unchanged in this conversation. Only
       // under 'on' and where delivery receipts are trusted: a Codex thread (compaction is reported there and clears them). Advisory records only.
       // Internal flag turnMemory.pruneHeld (bridge EGDESK_TURN_MEMORY_PRUNE_HELD=on), off by default.
@@ -4985,6 +4988,18 @@ export class CodexChatRuntime {
       }
       return { mode, speech, generation, result: result || { status: 'fallback', reason: 'timeout', selected: [], extraContext: {}, receipt: null }, ...(late ? { late } : {}) }
     } catch { return null } finally { clearTimeout(timer); if (!late) clearTimeout(lateTimer) }
+  }
+
+  // The place layer's candidates (see placeCandidates): [] while the flag is off, without a place source, or when the Agent is on no Board.
+  placeLayerCandidates(setup, body, context) {
+    try {
+      const on = typeof setup.placeContext === 'function' ? setup.placeContext() : setup.placeContext
+      if (on !== true) return []
+      const source = typeof setup.placeSource === 'function' ? setup.placeSource() : setup.placeSource
+      const profileId = context?.profileRun?.binding?.profileId ?? context?.profileBinding?.profileId ?? (typeof body?.profileId === 'string' ? body.profileId : null)
+      const originBoardId = body?.boardId ?? context?.project?.boardId ?? context?.originBoardId ?? null
+      return placeCandidates({ placeSource: source, profileId, originBoardId })
+    } catch { return [] }
   }
 
   // Which budget this turn's context setup gets (TURN_CONTEXT_BUDGET_MS / TURN_CONTEXT_COLD_BUDGET_MS, passed by the bridge).
