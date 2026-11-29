@@ -57,7 +57,9 @@
 - 장소 층(라운드 i, 플래그 `EGDESK_PLACE_CONTEXT`, 기본 꺼짐):
   - 이번 턴 Agent(프로필)가 볼 수 있는 Board(`visibleBoardsForAgent`)마다 후보 하나를 만든다(`kind: board`, id `place:<boardId>`). 글은 경로 제목, 카드 이름 목록, 메모다. 출발 Board가 맨 앞이고 최대 24개다.
   - 고르는 것은 결정 모델이다. DM 턴에도 같다. Agent가 어느 Board에도 없으면 층이 비고 결과는 지금과 같다.
+  - 출발 Board('이번 장소')는 채팅 카드가 속한 Board(`placeBoardId`) → `body.boardId` → 실행 프로젝트의 Board 순으로 찾는다. Board Thread는 멤버 턴까지 전달한다. 위 6개 기능을 끄는 조건은 `body.boardId`만 보므로 `placeBoardId`는 그 조건에 영향을 주지 않는다.
   - 실제 창(격리 실행, Gemini 판정, 2026-11-30): Agent를 '전산'에 '상위까지'로 두고 DM에서 물었다. Board 후보 2개(전산, A사)가 들어갔고, 하나는 붙이고(0.817) 하나는 건너뛰었다(0.396).
+  - 같은 환경에서 채팅 카드를 '전산'에 넣고 "여기 Board에서 지금 하고 있는 일이 뭐지?"라고 물었다. 붙은 자료에 `place:<전산 id>`(제목 'A사 › 전산', 시점 현재)가 들어갔다. 같은 턴에 온톨로지의 제품 개념 문서 'Board'(`egdesk.agenda`)도 함께 붙었다. 제품 기능 설명과 실제 장소가 섞일 수 있는 예다.
   - 켜기 전에 정할 것: 카드 이름에는 로그인된 페이지 제목과 주소 단어가 들어갈 수 있고, 이 글이 결정 모델 제공자에게 간다(§5의 1번).
 - Board 대화와 DM의 차이(2026-11-30 확인):
   - Board 대화(Board Thread)에 붙는 Board 블록(`boardContextBlock`)은 멤버·받는 Agent·Lead·최근 메시지 12개까지다. Board의 카드·자료는 들어가지 않는다.

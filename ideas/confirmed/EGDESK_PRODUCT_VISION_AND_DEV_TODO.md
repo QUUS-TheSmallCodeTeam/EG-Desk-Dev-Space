@@ -188,6 +188,7 @@ Agent를 식별하는 질문은 ‘어느 창인가?’가 아니라 **‘누구
   - 영역 제목줄의 Agent 원을 눌러 볼 수 있는 범위(이 Board만·상위까지·하위까지·위아래 모두)를 고르거나 뺀다.
   - Agent 소유는 프로필에 한 줄로 저장한다. Agent 지침에는 넣지 않는다.
   - 장소 맥락(`EGDESK_PLACE_CONTEXT`): 턴 전 맥락 고르기가 그 Agent가 볼 수 있는 Board를 후보로 내고 결정 모델이 고른다. DM에서도 같다. [결정 모델 문서](../../apps/firefox-ui-demo/docs/DECISION_MODEL_CONTEXT_SETUP.md#context-layers)
+  - Board 대화와 DM의 구분(같은 플래그): 채팅 카드가 어느 Board에 속하면 그 Board가 그 대화의 '이번 장소'가 된다. 오른쪽 패널의 DM은 장소가 없고, 그 Agent가 볼 수 있는 Board가 후보로 들어간다.
   - 실제 마우스로 끌어 놓는 동작은 확인하지 못했다(자동 조작으로는 끌어놓기 이벤트만 보냄).
 
 `@A @B`로 같은 방에서 물으면 두 DM에 복사하는 것이 아니다. 두 Agent는 먼저 지목된 쪽이 답을 마칠 때까지 기다리지 않고 각자 생각을 진행한다. 이미 공개된 상대 발언이 자기 턴에 도착하면 하던 일을 이어가며 답할 수 있어야 한다. 접수는 읽음·동의가 아니며 자동 토론 횟수나 합의를 약속하지 않는다. [공개 발언과 진행 중인 턴의 계약](./EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-room-speech)
