@@ -70,6 +70,7 @@ name = "code-map"
 version = "0.1.0"
 dependencies = [
  "code-map-core",
+ "rusqlite",
  "serde_json",
 ]
 
