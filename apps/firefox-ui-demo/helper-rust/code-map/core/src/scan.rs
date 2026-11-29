@@ -21,6 +21,9 @@ pub struct RepoInfo {
     pub branch: Option<String>,
 }
 
+/// Python v0 gives every git call 60 s; a hung git must not hang the MCP server.
+pub const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub fn git(cwd: &str, args: &[&str], stdin: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
     let mut child = Command::new("git")
         .arg("-C")
@@ -31,18 +34,43 @@ pub fn git(cwd: &str, args: &[&str], stdin: Option<Vec<u8>>) -> Result<Vec<u8>, 
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("git: {e}"))?;
-    // Write stdin on its own thread so a large input and a large output cannot block each other.
+    // stdin, stdout and stderr each on their own thread, so large input and output cannot block each other
     let writer = stdin.map(|data| {
         let mut pipe = child.stdin.take().expect("stdin piped");
         std::thread::spawn(move || {
             let _ = pipe.write_all(&data);
         })
     });
-    let mut out = Vec::new();
-    child.stdout.take().expect("stdout piped").read_to_end(&mut out).map_err(|e| e.to_string())?;
-    let mut err = Vec::new();
-    child.stderr.take().expect("stderr piped").read_to_end(&mut err).map_err(|e| e.to_string())?;
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let mut out_pipe = child.stdout.take().expect("stdout piped");
+    let mut err_pipe = child.stderr.take().expect("stderr piped");
+    let out_reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = out_pipe.read_to_end(&mut out);
+        out
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut err = Vec::new();
+        let _ = err_pipe.read_to_end(&mut err);
+        err
+    });
+    let started = std::time::Instant::now();
+    let mut pause = std::time::Duration::from_micros(200);
+    let status = loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(status) => break status,
+            None if started.elapsed() > GIT_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("git {} timed out after {} s", args.first().unwrap_or(&""), GIT_TIMEOUT.as_secs()));
+            }
+            None => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(std::time::Duration::from_millis(5));
+            }
+        }
+    };
+    let out = out_reader.join().unwrap_or_default();
+    let err = err_reader.join().unwrap_or_default();
     if let Some(w) = writer {
         let _ = w.join();
     }
@@ -61,14 +89,31 @@ fn trimmed(bytes: Vec<u8>) -> String {
     String::from_utf8_lossy(&bytes).trim().to_string()
 }
 
-/// The checkout that contains cwd, or an error when it is not in one.
+/// The branch HEAD names, read from the HEAD file (saves a git call per hook); None when detached. Anything unusual
+/// (a ref outside refs/heads, the reftable placeholder) asks git, like the Python v0 always does.
+fn branch_of(root: &str, git_dir: &str) -> Option<String> {
+    let head = std::fs::read_to_string(format!("{git_dir}/HEAD")).ok();
+    match head.as_deref().map(str::trim) {
+        Some(h) if !h.starts_with("ref:") && h.len() >= 40 && h.chars().all(|c| c.is_ascii_hexdigit()) => None,
+        Some(h) => match h.strip_prefix("ref:").map(str::trim).and_then(|r| r.strip_prefix("refs/heads/")) {
+            Some(name) if !name.is_empty() && name != ".invalid" => Some(name.to_string()),
+            _ => git(root, &["symbolic-ref", "-q", "--short", "HEAD"], None).ok().map(trimmed).filter(|s| !s.is_empty()),
+        },
+        None => git(root, &["symbolic-ref", "-q", "--short", "HEAD"], None).ok().map(trimmed).filter(|s| !s.is_empty()),
+    }
+}
+
+/// The checkout that contains cwd, or an error when it is not in one. Two git calls (Python v0: four).
 pub fn repo_info(cwd: &str) -> Result<RepoInfo, String> {
     let cwd = if cwd.is_empty() { std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| ".".into()) } else { cwd.to_string() };
-    let root = trimmed(git(&cwd, &["rev-parse", "--show-toplevel"], None)?);
-    let common = trimmed(git(&cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"], None)?);
-    let head = git(&root, &["rev-parse", "--verify", "-q", "HEAD"], None).ok().map(trimmed).filter(|s| !s.is_empty());
-    let branch = git(&root, &["symbolic-ref", "-q", "--short", "HEAD"], None).ok().map(trimmed).filter(|s| !s.is_empty());
-    Ok(RepoInfo { root: real(&root), common: real(&common), head, branch })
+    let out = String::from_utf8_lossy(&git(&cwd, &["rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir", "--git-dir"], None)?).into_owned();
+    let mut lines = out.lines().map(str::trim);
+    let (Some(root), Some(common), Some(git_dir)) = (lines.next(), lines.next(), lines.next()) else {
+        return Err("git rev-parse gave no repository".into());
+    };
+    let head = git(root, &["rev-parse", "--verify", "-q", "HEAD"], None).ok().map(trimmed).filter(|s| !s.is_empty());
+    let branch = branch_of(root, git_dir);
+    Ok(RepoInfo { root: real(root), common: real(common), head, branch })
 }
 
 /// The map lives inside the shared git dir: never committed, invisible to git status, shared by the repo's worktrees.
@@ -649,6 +694,16 @@ pub fn scan(store: &mut Store, cwd: &str) -> Result<ScanResult, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repo_info_matches_git() {
+        let here = env!("CARGO_MANIFEST_DIR");
+        let info = repo_info(here).unwrap();
+        let ask = |args: &[&str]| git(here, args, None).ok().map(trimmed).filter(|s| !s.is_empty());
+        assert_eq!(info.branch, ask(&["symbolic-ref", "-q", "--short", "HEAD"]));
+        assert_eq!(info.head, ask(&["rev-parse", "--verify", "-q", "HEAD"]));
+        assert_eq!(info.root, real(&ask(&["rev-parse", "--show-toplevel"]).unwrap()));
+    }
 
     #[test]
     fn posix_helpers_match_python() {
