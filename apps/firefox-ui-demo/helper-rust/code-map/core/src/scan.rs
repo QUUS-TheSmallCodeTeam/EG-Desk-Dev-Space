@@ -1,0 +1,626 @@
+//! Deterministic structure of one git checkout: folders, files (with blob hashes), symbols, imports, tests.
+//! A port of the Python v0 (plugins/code-map/code_map/scan.py). Differences: JS/TS/Python/Rust symbols come from
+//! tree-sitter (exact spans) instead of regex plus indentation; Go and shell keep the regex rules.
+
+use crate::store::{Applied, Edge, NodeRow, Store, EXTRACTOR};
+use crate::symbols;
+use regex::Regex;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+
+pub const MAX_PARSE_BYTES: u64 = 1_000_000;
+pub const MAX_UNTRACKED: usize = 2000;
+const JS_EXTS: [&str; 8] = [".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".mts", ".cts"];
+
+pub struct RepoInfo {
+    pub root: String,
+    pub common: String,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+}
+
+pub fn git(cwd: &str, args: &[&str], stdin: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("git: {e}"))?;
+    // Write stdin on its own thread so a large input and a large output cannot block each other.
+    let writer = stdin.map(|data| {
+        let mut pipe = child.stdin.take().expect("stdin piped");
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(&data);
+        })
+    });
+    let mut out = Vec::new();
+    child.stdout.take().expect("stdout piped").read_to_end(&mut out).map_err(|e| e.to_string())?;
+    let mut err = Vec::new();
+    child.stderr.take().expect("stderr piped").read_to_end(&mut err).map_err(|e| e.to_string())?;
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
+    if !status.success() {
+        let msg: String = String::from_utf8_lossy(&err).trim().chars().take(300).collect();
+        return Err(msg);
+    }
+    Ok(out)
+}
+
+fn real(path: &str) -> String {
+    std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string())
+}
+
+fn trimmed(bytes: Vec<u8>) -> String {
+    String::from_utf8_lossy(&bytes).trim().to_string()
+}
+
+/// The checkout that contains cwd, or an error when it is not in one.
+pub fn repo_info(cwd: &str) -> Result<RepoInfo, String> {
+    let cwd = if cwd.is_empty() { std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| ".".into()) } else { cwd.to_string() };
+    let root = trimmed(git(&cwd, &["rev-parse", "--show-toplevel"], None)?);
+    let common = trimmed(git(&cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"], None)?);
+    let head = git(&root, &["rev-parse", "--verify", "-q", "HEAD"], None).ok().map(trimmed).filter(|s| !s.is_empty());
+    let branch = git(&root, &["symbolic-ref", "-q", "--short", "HEAD"], None).ok().map(trimmed).filter(|s| !s.is_empty());
+    Ok(RepoInfo { root: real(&root), common: real(&common), head, branch })
+}
+
+/// The map lives inside the shared git dir: never committed, invisible to git status, shared by the repo's worktrees.
+pub fn db_path(info: &RepoInfo) -> String {
+    match std::env::var("CODE_MAP_DB") {
+        Ok(v) if !v.is_empty() => v,
+        _ => format!("{}/code-map/map.sqlite", info.common),
+    }
+}
+
+fn split_z(data: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(data).split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect()
+}
+
+pub struct FileEntry {
+    pub path: String,
+    pub blob: Option<String>,
+    pub tracked: bool,
+    pub link: bool,
+    pub size: Option<i64>,
+}
+
+/// Tracked files with their index blob (working blob when changed), plus untracked files git does not ignore.
+pub fn list_files(root: &str) -> Result<Vec<FileEntry>, String> {
+    let mut entries: BTreeMap<String, FileEntry> = BTreeMap::new();
+    for item in split_z(&git(root, &["ls-files", "-s", "-z"], None)?) {
+        let Some((meta, path)) = item.split_once('\t') else { continue };
+        let parts: Vec<&str> = meta.split(' ').collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let (mode, blob) = (parts[0], parts[1]);
+        if mode == "160000" || entries.contains_key(path) {
+            continue;
+        }
+        entries.insert(path.to_string(), FileEntry { path: path.to_string(), blob: Some(blob.to_string()), tracked: true, link: mode == "120000", size: None });
+    }
+    let changed: HashSet<String> = split_z(&git(root, &["diff", "--name-only", "-z"], None)?).into_iter().collect();
+    let untracked = split_z(&git(root, &["ls-files", "-o", "--exclude-standard", "-z"], None)?);
+    for path in untracked.into_iter().take(MAX_UNTRACKED) {
+        entries.insert(path.clone(), FileEntry { path, blob: None, tracked: false, link: false, size: None });
+    }
+    let mut rehash: Vec<String> = Vec::new();
+    let mut drop_paths = Vec::new();
+    for (path, entry) in entries.iter_mut() {
+        let full = format!("{root}/{path}");
+        let lmeta = std::fs::symlink_metadata(&full);
+        let Ok(lmeta) = lmeta else {
+            drop_paths.push(path.clone());
+            continue;
+        };
+        let is_dir = std::fs::metadata(&full).map(|m| m.is_dir()).unwrap_or(false);
+        if is_dir && !lmeta.file_type().is_symlink() {
+            drop_paths.push(path.clone());
+            continue;
+        }
+        entry.size = Some(lmeta.len() as i64);
+        if (changed.contains(path) || !entry.tracked) && !entry.link {
+            rehash.push(path.clone());
+        }
+    }
+    for path in drop_paths {
+        entries.remove(&path);
+    }
+    if !rehash.is_empty() {
+        let mut input = rehash.join("\n");
+        input.push('\n');
+        let out = git(root, &["hash-object", "--stdin-paths"], Some(input.into_bytes()))?;
+        let text = String::from_utf8_lossy(&out).into_owned();
+        for (path, blob) in rehash.iter().zip(text.split_whitespace()) {
+            if let Some(entry) = entries.get_mut(path) {
+                entry.blob = Some(blob.to_string());
+            }
+        }
+    }
+    Ok(entries.into_values().collect())
+}
+
+// ---- small posixpath helpers (same results as Python's posixpath for the relative paths used here) ----
+
+pub fn dirname(path: &str) -> &str {
+    match path.rfind('/') {
+        Some(i) => {
+            let head = &path[..i];
+            let stripped = head.trim_end_matches('/');
+            if stripped.is_empty() && !head.is_empty() { "/" } else { stripped }
+        }
+        None => "",
+    }
+}
+
+pub fn basename(path: &str) -> &str {
+    match path.rfind('/') {
+        Some(i) => &path[i + 1..],
+        None => path,
+    }
+}
+
+fn join(a: &str, b: &str) -> String {
+    if b.starts_with('/') || a.is_empty() {
+        b.to_string()
+    } else if a.ends_with('/') {
+        format!("{a}{b}")
+    } else {
+        format!("{a}/{b}")
+    }
+}
+
+fn normpath(path: &str) -> String {
+    if path.is_empty() {
+        return ".".into();
+    }
+    let absolute = path.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for comp in path.split('/') {
+        if comp.is_empty() || comp == "." {
+            continue;
+        }
+        if comp == ".." {
+            if parts.last().map(|p| *p != "..").unwrap_or(false) {
+                parts.pop();
+            } else if !absolute {
+                parts.push("..");
+            }
+            continue;
+        }
+        parts.push(comp);
+    }
+    let body = parts.join("/");
+    if absolute {
+        format!("/{body}")
+    } else if body.is_empty() {
+        ".".into()
+    } else {
+        body
+    }
+}
+
+fn splitext_ext(path: &str) -> &str {
+    let name = basename(path);
+    let rest = name.trim_start_matches('.');
+    let offset = name.len() - rest.len();
+    match rest.rfind('.') {
+        Some(i) => &name[offset + i..],
+        None => "",
+    }
+}
+
+pub fn lang_of(path: &str) -> Option<&'static str> {
+    let ext = splitext_ext(path).to_lowercase();
+    Some(match ext.as_str() {
+        ".js" | ".mjs" | ".cjs" | ".jsx" => "js",
+        ".ts" | ".tsx" | ".mts" | ".cts" => "ts",
+        ".py" => "python",
+        ".go" => "go",
+        ".rs" => "rust",
+        ".sh" | ".bash" => "shell",
+        ".md" => "markdown",
+        ".json" => "json",
+        ".css" => "css",
+        ".html" => "html",
+        ".sql" => "sql",
+        ".toml" => "toml",
+        ".yaml" | ".yml" => "yaml",
+        _ => return None,
+    })
+}
+
+fn parsed_lang(lang: &str) -> bool {
+    matches!(lang, "js" | "ts" | "python" | "go" | "rust" | "shell")
+}
+
+pub fn read_text(root: &str, path: &str, size: Option<i64>) -> Option<String> {
+    let size = size?;
+    if size as u64 > MAX_PARSE_BYTES {
+        return None;
+    }
+    let file = std::fs::File::open(format!("{root}/{path}")).ok()?;
+    let mut data = Vec::new();
+    file.take(MAX_PARSE_BYTES + 1).read_to_end(&mut data).ok()?;
+    if data[..data.len().min(8192)].contains(&0) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&data).into_owned())
+}
+
+// ---- regex symbols for the languages tree-sitter does not cover here (go, shell): same rules as Python v0 ----
+
+fn regex_rules(lang: &str) -> &'static [Regex] {
+    static GO: OnceLock<Vec<Regex>> = OnceLock::new();
+    static SHELL: OnceLock<Vec<Regex>> = OnceLock::new();
+    match lang {
+        "go" => GO.get_or_init(|| {
+            vec![Regex::new(r"(?m)^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)").unwrap(), Regex::new(r"(?m)^type\s+([A-Za-z_]\w*)").unwrap()]
+        }),
+        "shell" => SHELL.get_or_init(|| vec![Regex::new(r"(?m)^(?:function\s+)?([A-Za-z_][\w]*)\s*\(\)\s*\{").unwrap()]),
+        _ => &[],
+    }
+}
+
+fn indent_of(line: &str) -> usize {
+    line.len() - line.trim_start_matches([' ', '\t']).len()
+}
+
+fn block_end(lines: &[&str], start: usize, indent: usize, lang: &str) -> usize {
+    let mut last = start;
+    for (i, line) in lines.iter().enumerate().skip(start + 1) {
+        let stripped = line.trim();
+        if stripped.is_empty() {
+            continue;
+        }
+        let ind = indent_of(line);
+        if lang == "python" && stripped.starts_with('#') && ind <= indent {
+            continue;
+        }
+        if ind <= indent {
+            if lang != "python" && ind == indent && stripped.starts_with('}') {
+                return i;
+            }
+            return last;
+        }
+        last = i;
+    }
+    last
+}
+
+fn regex_symbols(text: &str, lang: &str) -> Vec<symbols::Symbol> {
+    let mut found: Vec<(String, usize)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for pattern in regex_rules(lang) {
+        for caps in pattern.captures_iter(text) {
+            let m = caps.get(1).unwrap();
+            let name = m.as_str().to_string();
+            if !seen.contains(&name) {
+                let line = text[..caps.get(0).unwrap().start()].matches('\n').count();
+                seen.insert(name.clone());
+                found.push((name, line));
+            }
+            if found.len() >= symbols::MAX_SYMBOLS_PER_FILE {
+                break;
+            }
+        }
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    found.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+    let mut out: Vec<symbols::Symbol> = found
+        .into_iter()
+        .map(|(name, start)| {
+            let end = block_end(&lines, start, 0, lang);
+            symbols::Symbol { name, line: start + 1, end: end + 1, parent: None, hash: symbols::span_hash(&lines, start, end, &[]) }
+        })
+        .collect();
+    out.truncate(symbols::MAX_SYMBOLS_PER_FILE);
+    out
+}
+
+pub fn symbols_in(text: &str, lang: &str, path: &str) -> Vec<symbols::Symbol> {
+    if symbols::supported(lang) {
+        symbols::extract(text, lang, path).unwrap_or_default()
+    } else {
+        regex_symbols(text, lang)
+    }
+}
+
+pub fn symbol_nodes(path: &str, lang: &str, tracked: bool, text: &str) -> Vec<NodeRow> {
+    symbols_in(text, lang, path)
+        .into_iter()
+        .map(|s| NodeRow {
+            path: format!("{path}#{}", s.name),
+            kind: "symbol".into(),
+            name: s.name,
+            parent: match s.parent {
+                Some(p) => format!("{path}#{p}"),
+                None => path.to_string(),
+            },
+            blob: Some(s.hash),
+            lang: Some(lang.to_string()),
+            size: None,
+            line: Some(s.line as i64),
+            end_line: Some(s.end as i64),
+            tracked,
+        })
+        .collect()
+}
+
+// ---- imports and tests ----
+
+fn js_import_rules() -> &'static [Regex] {
+    static R: OnceLock<Vec<Regex>> = OnceLock::new();
+    R.get_or_init(|| {
+        vec![
+            Regex::new(r#"(?m)(?:^|[^\w$.])(?:import|export)\s[^'"`;]*?\sfrom\s*['"]([^'"\n]+)['"]"#).unwrap(),
+            Regex::new(r#"(?m)(?:^|[^\w$.])import\s*['"]([^'"\n]+)['"]"#).unwrap(),
+            Regex::new(r#"(?:^|[^\w$.])(?:require|import)\s*\(\s*['"]([^'"\n]+)['"]\s*\)"#).unwrap(),
+        ]
+    })
+}
+
+fn py_import_rules() -> &'static [Regex] {
+    static R: OnceLock<Vec<Regex>> = OnceLock::new();
+    R.get_or_init(|| vec![Regex::new(r"(?m)^\s*from\s+(\.*[\w.]*)\s+import\s").unwrap(), Regex::new(r"(?m)^\s*import\s+([\w.]+)").unwrap()])
+}
+
+fn resolve_js(spec: &str, src: &str, files: &HashSet<String>) -> Option<String> {
+    let spec = spec.split('?').next().unwrap_or("").split('#').next().unwrap_or("");
+    if !spec.starts_with("./") && !spec.starts_with("../") {
+        return None;
+    }
+    let base = normpath(&join(dirname(src), spec));
+    if base.starts_with("..") {
+        return None;
+    }
+    let mut candidates = vec![base.clone()];
+    for ext in JS_EXTS.iter().chain([".json"].iter()) {
+        candidates.push(format!("{base}{ext}"));
+    }
+    for ext in JS_EXTS {
+        candidates.push(format!("{base}/index{ext}"));
+    }
+    if let Some(stem) = base.strip_suffix(".js") {
+        candidates.push(format!("{stem}.ts"));
+        candidates.push(format!("{stem}.tsx"));
+    }
+    candidates.into_iter().find(|c| files.contains(c))
+}
+
+fn resolve_py(module: &str, src: &str, files: &HashSet<String>) -> Option<String> {
+    let stem = if module.starts_with('.') {
+        let rest = module.trim_start_matches('.');
+        let dots = module.len() - rest.len();
+        let mut base = dirname(src).to_string();
+        for _ in 0..dots.saturating_sub(1) {
+            base = dirname(&base).to_string();
+        }
+        if rest.is_empty() { base } else { join(&base, &rest.replace('.', "/")) }
+    } else {
+        module.replace('.', "/")
+    };
+    for candidate in [format!("{stem}.py"), join(&stem, "__init__.py")] {
+        let candidate = normpath(&candidate);
+        if files.contains(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub fn imports_in(text: &str, lang: &str, src: &str, files: &HashSet<String>) -> Vec<String> {
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    let (rules, resolve): (&[Regex], fn(&str, &str, &HashSet<String>) -> Option<String>) = match lang {
+        "js" | "ts" => (js_import_rules(), resolve_js),
+        "python" => (py_import_rules(), resolve_py),
+        _ => return vec![],
+    };
+    for pattern in rules {
+        for caps in pattern.captures_iter(text) {
+            if let Some(dst) = resolve(caps.get(1).unwrap().as_str(), src, files) {
+                if dst != src {
+                    out.insert(dst);
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn test_rules() -> &'static (Regex, Regex) {
+    static R: OnceLock<(Regex, Regex)> = OnceLock::new();
+    R.get_or_init(|| {
+        (
+            Regex::new(r"^(?P<stem>.+)\.(?:test|spec)(?P<ext>\.(?:m?[jt]sx?|cjs|cts|mts))$").unwrap(),
+            Regex::new(r"^(?:test_(?P<a>.+)|(?P<b>.+)_test)\.py$").unwrap(),
+        )
+    })
+}
+
+pub fn test_target(path: &str, files: &HashSet<String>) -> Option<String> {
+    let (folder, name) = (dirname(path), basename(path));
+    let (js, py) = test_rules();
+    if let Some(caps) = js.captures(name) {
+        let stem = &caps["stem"];
+        let mut places = vec![folder.to_string()];
+        if matches!(basename(folder), "__tests__" | "test" | "tests") {
+            places.push(dirname(folder).to_string());
+        }
+        for place in &places {
+            for ext in std::iter::once(&caps["ext"]).chain(JS_EXTS.iter().copied()) {
+                let candidate = join(place, &format!("{stem}{ext}"));
+                if candidate != path && files.contains(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+        return None;
+    }
+    if let Some(caps) = py.captures(name) {
+        let stem = caps.name("a").or_else(|| caps.name("b")).map(|m| m.as_str()).unwrap_or("");
+        for place in [folder, dirname(folder)] {
+            let candidate = join(place, &format!("{stem}.py"));
+            if candidate != path && files.contains(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+// ---- the scan ----
+
+#[derive(Debug)]
+pub struct ScanResult {
+    pub root: String,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub applied: Applied,
+    pub parsed: usize,
+    pub reused: usize,
+    pub reanchored: usize,
+    pub folders: usize,
+    pub edges: usize,
+}
+
+/// Rescan the checkout that contains cwd into the store.
+pub fn scan(store: &mut Store, cwd: &str) -> Result<ScanResult, String> {
+    let info = repo_info(cwd)?;
+    let root = info.root.clone();
+    let files = list_files(&root)?;
+    let names: HashSet<String> = files.iter().map(|f| f.path.clone()).collect();
+    let prev = store.previous_structure(&root)?;
+    // Reuse the last scan's symbols only when the same extractor wrote them (a Python v0 map is re-read once).
+    let same_extractor = store.meta("symbol_extractor").as_deref() == Some(EXTRACTOR);
+    let mut nodes: Vec<NodeRow> = Vec::with_capacity(files.len() * 4);
+    let mut edges: Vec<Edge> = Vec::new();
+    let mut folders: BTreeSet<String> = BTreeSet::new();
+    let mut reanchor: HashSet<String> = HashSet::new();
+    let (mut parsed, mut reused) = (0, 0);
+    for entry in &files {
+        let path = entry.path.as_str();
+        let parent = dirname(path);
+        let mut walk = parent.to_string();
+        while !walk.is_empty() && !folders.contains(&walk) {
+            folders.insert(walk.clone());
+            walk = dirname(&walk).to_string();
+        }
+        let lang = lang_of(path);
+        nodes.push(NodeRow {
+            path: path.to_string(),
+            kind: "file".into(),
+            name: basename(path).to_string(),
+            parent: parent.to_string(),
+            blob: entry.blob.clone(),
+            lang: lang.map(str::to_string),
+            size: entry.size,
+            line: None,
+            end_line: None,
+            tracked: entry.tracked,
+        });
+        if entry.link {
+            continue;
+        }
+        let unchanged = entry.blob.is_some() && prev.blobs.get(path).map(|b| *b == entry.blob).unwrap_or(false);
+        if unchanged && same_extractor && prev.symbols.get(path).map(|rows| rows.iter().all(|r| r.end_line.is_some())).unwrap_or(true) {
+            reused += 1;
+            if let Some(rows) = prev.symbols.get(path) {
+                nodes.extend(rows.iter().cloned());
+            }
+            if let Some(rows) = prev.edges.get(path) {
+                for e in rows {
+                    if e.kind == "imports" && names.contains(&e.dst) {
+                        edges.push(Edge { src: path.to_string(), dst: e.dst.clone(), kind: "imports".into() });
+                    }
+                }
+            }
+            continue;
+        }
+        let Some(lang) = lang.filter(|l| parsed_lang(l)) else { continue };
+        let Some(text) = read_text(&root, path, entry.size) else { continue };
+        parsed += 1;
+        if unchanged {
+            reanchor.insert(path.to_string());
+        }
+        nodes.extend(symbol_nodes(path, lang, entry.tracked, &text));
+        for dst in imports_in(&text, lang, path, &names) {
+            edges.push(Edge { src: path.to_string(), dst, kind: "imports".into() });
+        }
+    }
+    let mut sorted_names: Vec<&String> = names.iter().collect();
+    sorted_names.sort();
+    for path in sorted_names {
+        if let Some(target) = test_target(path, &names) {
+            edges.push(Edge { src: path.clone(), dst: target, kind: "tests".into() });
+        }
+    }
+    for folder in &folders {
+        nodes.push(NodeRow {
+            path: folder.clone(),
+            kind: "folder".into(),
+            name: basename(folder).to_string(),
+            parent: dirname(folder).to_string(),
+            blob: None,
+            lang: None,
+            size: None,
+            line: None,
+            end_line: None,
+            tracked: true,
+        });
+    }
+    nodes.sort_by(|a, b| a.path.cmp(&b.path));
+    edges.sort_by(|a, b| (&a.src, &a.kind, &a.dst).cmp(&(&b.src, &b.kind, &b.dst)));
+    let reanchored = reanchor.len();
+    let applied = store.replace_structure(&root, info.head.as_deref(), info.branch.as_deref(), &nodes, &edges, &reanchor)?;
+    store.set_meta("symbol_extractor", EXTRACTOR).map_err(|e| e.to_string())?;
+    Ok(ScanResult { root, head: info.head, branch: info.branch, applied, parsed, reused, reanchored, folders: folders.len(), edges: edges.len() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn posix_helpers_match_python() {
+        assert_eq!(dirname("a/b/c.js"), "a/b");
+        assert_eq!(dirname("c.js"), "");
+        assert_eq!(normpath("a/b/../c/./d.js"), "a/c/d.js");
+        assert_eq!(normpath("../x"), "../x");
+        assert_eq!(normpath(""), ".");
+        assert_eq!(splitext_ext("a/.bashrc"), "");
+        assert_eq!(splitext_ext("a/b.test.MJS"), ".MJS");
+        assert_eq!(lang_of("x/Y.TSX"), Some("ts"));
+        assert_eq!(lang_of("Makefile"), None);
+    }
+
+    #[test]
+    fn imports_and_tests_resolve_like_python() {
+        let files: HashSet<String> = ["src/a.mjs", "src/b.ts", "src/lib/index.js", "pkg/__init__.py", "pkg/store.py", "pkg/tests/test_store.py", "src/a.test.mjs"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let js = "import x from './b.js'\nconst y = require('./lib')\nimport './nope'\nexport { z } from \"../outside\"\n";
+        assert_eq!(imports_in(js, "js", "src/a.mjs", &files), vec!["src/b.ts", "src/lib/index.js"]);
+        let py = "from . import store\nfrom .store import Store\nimport pkg.store\n";
+        assert_eq!(imports_in(py, "python", "pkg/__init__.py", &files), vec!["pkg/store.py"]);
+        assert_eq!(test_target("src/a.test.mjs", &files).as_deref(), Some("src/a.mjs"));
+        assert_eq!(test_target("pkg/tests/test_store.py", &files).as_deref(), Some("pkg/store.py"));
+    }
+
+    #[test]
+    fn regex_symbols_for_go_and_shell() {
+        let go = "package x\n\nfunc (s *S) Run() {\n\treturn\n}\n\ntype S struct {\n\tn int\n}\n";
+        let got: Vec<(String, usize, usize)> = regex_symbols(go, "go").into_iter().map(|s| (s.name, s.line, s.end)).collect();
+        assert_eq!(got, vec![("Run".to_string(), 3, 5), ("S".to_string(), 7, 9)]);
+        let sh = "#!/bin/sh\nbuild() {\n  echo hi\n}\n";
+        assert_eq!(regex_symbols(sh, "shell")[0].name, "build");
+    }
+}
