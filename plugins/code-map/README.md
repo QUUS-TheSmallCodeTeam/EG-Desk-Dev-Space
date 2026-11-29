@@ -1,6 +1,7 @@
 # code-map (가칭)
 
 > 2026-11-29 결정: 백엔드는 러스트로 옮깁니다(owner). 여기 있는 Python 구현은 v0, 즉 기준 구현입니다. 온톨로지 연계와 러스트 이식 계획은 `apps/firefox-ui-demo/docs/AGENT_LLM_WIKI_DESIGN.md` §14에 있습니다.
+> 러스트 백엔드는 `apps/firefox-ui-demo/helper-rust/code-map/`에 있습니다(R0, 같은 지도 파일·명령·hook·MCP). 이 플러그인은 아직 Python v0를 부르고, 바이너리로 바꾸는 일은 R4입니다. `CODE_MAP_BIN=<바이너리>`를 주면 아래 시험이 러스트 바이너리로 돕니다.
 
 git 저장소 하나의 지도를 SQLite에 담습니다. 지도에는 폴더, 파일, 심볼, import, 시험 관계가 있고, 사람과 에이전트가 경로에 남긴 메모가 있습니다. Claude Code와 Codex에는 두 길로 붙습니다.
 
