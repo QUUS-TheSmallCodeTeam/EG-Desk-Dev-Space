@@ -1,5 +1,5 @@
 //! code-map CLI (R0, design §14.6). Same map file as the Python v0. Ported: scan, status, db-path, node, search,
-//! note, notes, confirm, refresh. Not ported yet: export/import, import-wm, hook, mcp (the Python v0 keeps serving those).
+//! note, notes, confirm, refresh, hook. Not ported yet: export/import, import-wm, mcp (the Python v0 keeps serving those).
 //! Output is JSON (one line) except for scan and status without --json.
 
 use code_map_core::{notes, scan, store};
@@ -16,7 +16,8 @@ const USAGE: &str = "usage: code-map [--cwd DIR] [--json] <command>
   note PATH TEXT [--kind K] [--time T] [--source S] [--replaces ID]
   notes PATH                   live notes on a path, its symbols and its folders
   confirm ID                   a stale note still holds: clear stale, re-anchor
-  refresh PATH [--session S]   after an edit: re-read one file, mark changed symbols' notes stale";
+  refresh PATH [--session S]   after an edit: re-read one file, mark changed symbols' notes stale
+  hook EVENT                   Claude Code / Codex hook (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop)";
 
 const VALUED: [&str; 7] = ["--cwd", "--limit", "--kind", "--time", "--source", "--replaces", "--session"];
 const FLAGS: [&str; 3] = ["--json", "--notes-only", "--specific"];
@@ -50,6 +51,15 @@ fn main() -> ExitCode {
     }
     let as_json = flags.contains(&"--json");
     let Some(command) = positional.first().cloned() else { return fail(USAGE, 2) };
+    // Claude Code and Codex hooks: one JSON object on stdin; never fails (errors go to hook-errors.log next to the map).
+    if command == "hook" {
+        let mut input = String::new();
+        let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
+        if let Some(text) = code_map_core::hooks::main(positional.get(1).map(String::as_str).unwrap_or(""), &input) {
+            println!("{text}");
+        }
+        return ExitCode::SUCCESS;
+    }
     let cwd = options.get("--cwd").cloned().unwrap_or_default();
     let info = match scan::repo_info(&cwd) {
         Ok(info) => info,
