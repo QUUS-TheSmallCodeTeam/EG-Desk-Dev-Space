@@ -38,7 +38,8 @@ export const AVATAR_PALETTE = [
   '#f5f0df', // --eg-note (light)
 ]
 const REASONING_EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
-const BODY_KEYS = ['name', 'avatar', 'role', 'personality', 'expertise', 'instructions', 'toolPreferences', 'model', 'toolCeiling']
+export const OWNER_MAX = 40
+const BODY_KEYS = ['name', 'avatar', 'role', 'personality', 'expertise', 'instructions', 'toolPreferences', 'model', 'toolCeiling', 'owner']
 // AGENT-04: the most an Agent may do per tool kind. Values run narrowest
 // first; `open` is today's behavior and fills an axis the input leaves out.
 // A profile without a ceiling (null) keeps today's behavior on every axis.
@@ -236,7 +237,11 @@ export function normalizeProfileBody(input) {
   // No ceiling keeps the bytes (and hash) a body had before AGENT-04, so an
   // older revision re-saved unchanged is still "unchanged".
   const toolCeiling = normalizeToolCeiling(input.toolCeiling)
-  return toolCeiling ? { ...body, toolCeiling } : body
+  const withCeiling = toolCeiling ? { ...body, toolCeiling } : body
+  // Round i (L65): who owns this Agent ('A사', '개인'), one line. Kept in the body JSON (no schema change) and left out when empty,
+  // so a body saved before this field keeps its bytes and hash. Ownership is separate from the Boards an Agent is in.
+  const owner = line(input.owner, 'owner', { max: OWNER_MAX })
+  return owner ? { ...withCeiling, owner } : withCeiling
 }
 export const profileHash = body => digest(JSON.stringify(normalizeProfileBody(body)))
 /** The same body with a photo avatar written as its initial: photos never leave this install (D-A3). */
@@ -309,6 +314,7 @@ const DIFF_FIELDS = [
   ['expertise', body => body.expertise],
   ['instructions', body => body.instructions], ['toolPreferences', body => body.toolPreferences], ['model', body => body.model],
   ['toolCeiling', body => body.toolCeiling ?? null],
+  ['owner', body => body.owner ?? ''],
 ]
 /** Field-level changes as an array of fixed-key records. */
 export function diffProfileBodies(fromBody, toBody) {

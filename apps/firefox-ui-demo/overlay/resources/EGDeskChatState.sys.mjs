@@ -1693,6 +1693,8 @@ export const PROFILE_TONE_OPTIONS = [
 export const PROFILE_FORM_LIMITS = { name: 40, role: 80, traits: 6, traitLength: 40, speechNotes: 500,
   examples: 3, exampleUser: 100, exampleReply: 280, avoid: 8, avoidItem: 80,
   expertise: 8, expertiseLength: 80, instructions: 8000, toolPreferences: 20, toolLength: 64 };
+// Round i (L65): Agent owner, one line (kept apart from PROFILE_FORM_LIMITS so those established limits stay exactly as they were).
+export const PROFILE_OWNER_LIMIT = 40;
 export const PROFILE_CONFLICT_TEXT = '다른 곳에서 바뀌었습니다. 최신 내용을 불러왔습니다.';
 const PROFILE_LIFECYCLE_LABELS = [['active', '사용 중'], ['draft', '초안'], ['disabled', '사용 중지'], ['archived', '보관됨'], ['deleted', '삭제됨']];
 const PROFILE_ORIGINS = ['user', 'template'];
@@ -1977,6 +1979,8 @@ export function profileFormFromBody(body = null) {
     // The picks stay when the switch is turned off and on again.
     toolCeilingOn: !!publicToolCeiling(body?.toolCeiling),
     toolCeiling: publicToolCeiling(body?.toolCeiling) || openToolCeiling(),
+    // Round i (L65): an Agent that already has an owner keeps it through every edit; a body without one adds no key.
+    ...(typeof body?.owner === 'string' && body.owner ? { owner: body.owner } : {}),
   };
 }
 
@@ -2043,6 +2047,9 @@ export function validateProfileForm(form = {}) {
   // Switch off sends null (no ceiling, today's behavior); on sends all five keys.
   const toolCeiling = form.toolCeilingOn === true ? publicToolCeiling(form.toolCeiling) : null;
   if (form.toolCeilingOn === true && !toolCeiling) add('toolCeiling', '쓸 수 있는 도구를 다시 골라 주세요.');
+  // Round i (L65): one-line owner. Absent or empty adds no key, so a body without an owner is unchanged.
+  const owner = formLine(form.owner);
+  if (owner && (SINGLE_LINE_BAD.test(owner) || textLength(owner) > PROFILE_OWNER_LIMIT)) add('owner', `소유는 한 줄, ${PROFILE_OWNER_LIMIT}자 이하로 적어 주세요.`);
   if (errors.length) return { ok: false, errors, body: null };
   return { ok: true, errors, body: {
     name, avatar: avatarValue ? { kind, value: avatarValue, color, ...(kind === 'image' ? { assetId: image.assetId } : {}) } : null, role,
@@ -2052,6 +2059,7 @@ export function validateProfileForm(form = {}) {
     }, expertise, instructions, toolPreferences,
     model: form.model && typeof form.model === 'object' ? copy(form.model) : null,
     toolCeiling,
+    ...(owner ? { owner } : {}),
   } };
 }
 
@@ -2244,7 +2252,7 @@ export function profileModelSummary(model, { includeInheritedAccount = true } = 
 const PROFILE_DIFF_LABELS = [['name', '담당자 이름'], ['avatar', '아바타'], ['role', '역할'], ['personality.tone', '말투'],
   ['personality.traits', '성격 특징'], ['personality.speechNotes', '말투 메모'],
   ['personality.examples', '말투 예시'], ['personality.avoid', '피할 표현'], ['expertise', '맡길 일'],
-  ['instructions', '지침'], ['toolPreferences', '선호 도구'], ['model', '실행 모델'], ['toolCeiling', '쓸 수 있는 도구']];
+  ['instructions', '지침'], ['toolPreferences', '선호 도구'], ['model', '실행 모델'], ['toolCeiling', '쓸 수 있는 도구'], ['owner', '소유']];
 function diffValueText(field, value) {
   if (field === 'toolCeiling') return toolCeilingFullText(value);
   if (value === null || value === undefined) return '없음';

@@ -50,6 +50,8 @@
   const AnnotationState = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAnnotationState.sys.mjs');
   const AgentIdentityView = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAgentIdentityView.sys.mjs');
   const CanvasLayout = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCanvasLayout.sys.mjs');
+  // Round i (L65, flag EGDESK_BOARD_AGENTS, default off): Agents placed on a Board. Rules in EGDeskBoardAgents.sys.mjs; the screen side is below (boardAgentsOn).
+  const BoardAgents = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBoardAgents.sys.mjs');
   const BROWSER_AGENT_ACTOR_NAME = 'EGDeskBrowserAgentRuntime';
   const BROWSER_AGENT_HISTORY_LIMIT = 100;
   // Time a Browser tool reply needs after a wait or settle, before the
@@ -6348,6 +6350,167 @@
     return true;
   }
 
+  // ── Round i (L65): Agents on a Board (flag EGDESK_BOARD_AGENTS; the bridge lists capabilities.boardAgents) ──
+  // Off: none of this runs, draws or listens. On: the right Chat rail lists the Agents to drag, a drop on a Board region puts the Agent
+  // there (body.agenda.agents), the region shows who is there, and a click on one sets how far it may see or takes it out.
+  function boardAgentsOn() { return state.codex?.boardAgentsUi === true; }
+  function boardAgentProfile(profileId) { return codexAgentProfileChoices().find(profile => profile.id === profileId) || null; }
+
+  // Saves through the same path as 저장: the saved Board body in the Board list, then the Desk store's Board version.
+  // Only agenda.agents changes; unsaved edits on the canvas are not saved by this.
+  function commitBoardAgents(projection, change) {
+    if (!boardAgentsOn() || !projection || projection.jointAccess || !projection.boardId) return { changed: false, reason: 'off' };
+    const id = projection.boardId;
+    const store = coerceAgendaStore();
+    const saved = store.agendas[id] || (projection.source?.agenda ? cloneJson(projection.source) : null);
+    if (!saved?.agenda) return { changed: false, reason: 'invalid' };
+    const result = change(saved);
+    if (!result.changed) return result;
+    const snapshot = { ...result.body, savedAt: Date.now() };
+    store.agendas[id] = snapshot;
+    const meta = ensureAgendaMeta(store, id, { title: projection.title });
+    meta.updatedAt = snapshot.savedAt;
+    if (!writeAgendaStoreAndSync(store)) return { changed: false, reason: 'save' };
+    if (projection.source) projection.source = { ...projection.source, agenda: { ...projection.source.agenda, agents: cloneJson(snapshot.agenda.agents) } };
+    void syncBoardToStore(id, snapshot, meta.title);
+    const region = document.getElementById(projection.id);
+    if (region) syncBoardRegionAgents(region, projection);
+    return result;
+  }
+
+  function boardAgentDropped(profileId, projectionId) {
+    const projection = state.boards.projections[projectionId];
+    if (!projection) return;
+    const result = commitBoardAgents(projection, saved => BoardAgents.addAgent(saved, profileId));
+    const text = BoardAgents.BOARD_AGENT_TEXT;
+    if (result.changed) boardDoneNotice(text.added);
+    else if (result.reason === 'duplicate') boardNotice(text.duplicate);
+    else boardNotice(text.saveFailed);
+  }
+
+  let boardAgentDropReady = false;
+  function installBoardAgentDrop() {
+    if (boardAgentDropReady) return;
+    boardAgentDropReady = true;
+    const ours = ev => Array.from(ev.dataTransfer?.types || []).includes(BoardAgents.BOARD_AGENT_DRAG_TYPE);
+    const regionAt = ev => {
+      const regions = [];
+      for (const node of document.querySelectorAll('.egd-board-region')) {
+        const projection = state.boards.projections[node.id];
+        if (!projection || projection.jointAccess) continue;
+        const r = node.getBoundingClientRect();
+        regions.push({ id: node.id, boardId: projection.boardId, x: r.left, y: r.top, width: r.width, height: r.height });
+      }
+      return BoardAgents.regionAtPoint({ x: ev.clientX, y: ev.clientY }, regions);
+    };
+    const mark = id => {
+      for (const node of document.querySelectorAll('.egd-board-region[data-agent-drop]')) if (node.id !== id) delete node.dataset.agentDrop;
+      if (id) { const node = document.getElementById(id); if (node && node.dataset.agentDrop !== 'true') node.dataset.agentDrop = 'true'; }
+    };
+    document.addEventListener('dragover', ev => {
+      if (!boardAgentsOn() || !ours(ev)) return;
+      const hit = regionAt(ev);
+      mark(hit?.id || null);
+      if (hit) { ev.preventDefault(); ev.dataTransfer.dropEffect = 'copy'; }
+    }, true);
+    document.addEventListener('drop', ev => {
+      if (!boardAgentsOn() || !ours(ev)) return;
+      const hit = regionAt(ev);
+      mark(null);
+      if (!hit) return;
+      ev.preventDefault();
+      const profileId = BoardAgents.readDragPayload(ev.dataTransfer.getData(BoardAgents.BOARD_AGENT_DRAG_TYPE));
+      if (profileId) boardAgentDropped(profileId, hit.id);
+    }, true);
+    document.addEventListener('dragend', () => mark(null), true);
+  }
+
+  // The right Chat rail: the Agents from the same profile list as the new Agent DM, each one draggable. Starting a DM is unchanged.
+  function buildBoardAgentRailStrip() {
+    if (!boardAgentsOn()) return null;
+    installBoardAgentDrop();
+    if (!boardAgentMarksSynced) { boardAgentMarksSynced = true; queueMicrotask(syncAllBoardRegionMarks); }
+    const text = BoardAgents.BOARD_AGENT_TEXT;
+    const chips = codexAgentProfileChoices().map(profile => {
+      const chip = el('div', { class: 'egd-board-agent-chip', draggable: 'true', title: text.dragHint, data: { testid: 'board-agent-drag', profileId: profile.id } },
+        codexProfileAvatar(profile.avatar, profile.name), el('span', { class: 'egd-board-agent-chip-name' }, profile.name || profile.label || 'Agent'));
+      chip.addEventListener('dragstart', ev => {
+        ev.dataTransfer.setData(BoardAgents.BOARD_AGENT_DRAG_TYPE, BoardAgents.dragPayload(profile.id));
+        ev.dataTransfer.effectAllowed = 'copy';
+      });
+      return chip;
+    });
+    if (!chips.length) return null;
+    return el('div', { class: 'egd-board-agent-strip', role: 'group', 'aria-label': text.railTitle, data: { testid: 'board-agent-strip' } },
+      el('div', { class: 'egd-board-agent-strip-title' }, text.railTitle), el('div', { class: 'egd-board-agent-strip-list' }, ...chips));
+  }
+  let boardAgentMarksSynced = false;
+
+  // The small circles on a Board region: one per Agent placed there. Nothing is drawn while the flag is off.
+  function syncBoardRegionAgents(region, projection) {
+    if (!boardAgentsOn()) return;
+    const agents = BoardAgents.agentsOf(projection.source);
+    const sig = JSON.stringify(agents.map(agent => [agent.profileId, agent.scope, boardAgentProfile(agent.profileId)?.name || '']));
+    if (region._egdAgentSig === sig) return;
+    region._egdAgentSig = sig;
+    region.querySelector('.egd-board-region-agents')?.remove();
+    if (!agents.length) return;
+    const text = BoardAgents.BOARD_AGENT_TEXT;
+    const strip = el('span', { class: 'egd-board-region-agents', role: 'group', 'aria-label': text.stripLabel, data: { testid: 'board-region-agents' } },
+      ...agents.map(agent => {
+        const profile = boardAgentProfile(agent.profileId);
+        const name = profile?.name || 'Agent';
+        const label = BoardAgents.BOARD_AGENT_TEXT.scopeLabels[agent.scope];
+        const button = el('button', { type: 'button', class: 'egd-board-region-agent', title: `${name} · ${label}`, 'aria-label': `${name}, ${label}`, 'aria-haspopup': 'menu', 'aria-expanded': 'false',
+          data: { testid: 'board-region-agent', profileId: agent.profileId, scope: agent.scope },
+          onclick: ev => { ev.stopPropagation(); toggleBoardAgentMenu(projection.id, agent.profileId, ev.currentTarget); } },
+          profile ? codexProfileAvatar(profile.avatar, profile.name) : el('span', { class: 'egd-profile-avatar egd-profile-avatar-tone-0', 'aria-hidden': 'true' }, BoardAgents.agentInitial(name)));
+        return button;
+      }));
+    const head = region.querySelector('.egd-board-region-head');
+    head?.insertBefore(strip, head.querySelector('.egd-board-region-menu-button'));
+  }
+
+  // Click on a placed Agent: pick how far it may see, or take it off this Board. Shares the Board menu's one open-menu slot.
+  function toggleBoardAgentMenu(projectionId, profileId, anchor) {
+    const sameMenu = boardRegionMenu?.dataset.projectionId === projectionId && boardRegionMenu?.dataset.agentId === profileId;
+    closeBoardRegionMenu();
+    const projection = state.boards.projections[projectionId];
+    if (sameMenu || !projection || !anchor?.isConnected || !boardAgentsOn()) return null;
+    const text = BoardAgents.BOARD_AGENT_TEXT;
+    const current = BoardAgents.agentsOf(projection.source).find(agent => agent.profileId === profileId)?.scope || BoardAgents.DEFAULT_SCOPE;
+    const act = (change) => { closeBoardRegionMenu(); const result = commitBoardAgents(projection, change); if (!result.changed && result.reason === 'save') boardNotice(text.saveFailed); };
+    const items = [
+      ...BoardAgents.BOARD_AGENT_SCOPES.map(scope => el('button', { type: 'button', class: 'egd-board-menu-item', role: 'menuitemradio', 'aria-checked': String(scope === current),
+        title: text.scopeLabels[scope], data: { testid: 'board-agent-scope', scope, projectionId },
+        onclick: ev => { ev.stopPropagation(); act(saved => BoardAgents.setAgentScope(saved, profileId, scope)); } },
+        `${scope === current ? '✓ ' : ''}${text.scopeLabels[scope]}`)),
+      el('button', { type: 'button', class: 'egd-board-menu-item', role: 'menuitem', title: text.remove, data: { testid: 'board-agent-remove', projectionId },
+        onclick: ev => { ev.stopPropagation(); act(saved => BoardAgents.removeAgent(saved, profileId)); } }, text.remove),
+    ];
+    const menuWidth = 168;
+    const pos = resolveFloatingMenuPlacement(anchor.getBoundingClientRect(), menuWidth, items.length * 36 + 4);
+    const menu = el('div', { class: 'egd-board-menu', role: 'menu', 'aria-label': text.scopeMenuTitle,
+      data: { projectionId, agentId: profileId }, style: { left: `${Math.round(pos.left)}px`, top: `${Math.round(pos.top)}px`, width: `${menuWidth}px` } }, ...items);
+    menu.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeBoardRegionMenu({ restoreFocus: true }); return; }
+      const at = items.indexOf(document.activeElement);
+      const next = ev.key === 'ArrowDown' ? (at + 1) % items.length : ev.key === 'ArrowUp' ? (at - 1 + items.length) % items.length : -1;
+      if (next < 0) return;
+      ev.preventDefault(); items[next].focus();
+    });
+    const onOutside = ev => { if (menu.contains(ev.target) || anchor.contains(ev.target)) return; closeBoardRegionMenu(); };
+    window.addEventListener('mousedown', onOutside, true);
+    window.addEventListener('wheel', onOutside, true);
+    menu._anchor = anchor;
+    menu._dispose = () => { window.removeEventListener('mousedown', onOutside, true); window.removeEventListener('wheel', onOutside, true); };
+    document.documentElement.appendChild(menu);
+    anchor.setAttribute('aria-expanded', 'true');
+    boardRegionMenu = menu;
+    items[0].focus();
+    return menu;
+  }
+
   function syncBoardRegionMarks(region, projection) {
     const active = projection.id === state.boards.activeProjectionId;
     const dirty = !!projection.dirty;
@@ -6357,6 +6520,7 @@
     if (current && current.hidden === active) current.hidden = !active;
     const unsaved = region.querySelector('.egd-board-region-unsaved');
     if (unsaved && unsaved.hidden === dirty) unsaved.hidden = !dirty;
+    if (typeof boardAgentsOn === 'function' && boardAgentsOn()) syncBoardRegionAgents(region, projection); // Round i (L65): nothing while EGDESK_BOARD_AGENTS is off
   }
 
   function syncAllBoardRegionMarks() {
@@ -13167,6 +13331,11 @@
     return { browserStepsUi: bridgeState?.capabilities?.browserSteps === true };
   }
 
+  // Round i (L65): Agents on a Board show only while the bridge reports capabilities.boardAgents (EGDESK_BOARD_AGENTS=on).
+  function bridgeBoardAgentsField(bridgeState) {
+    return { boardAgentsUi: BoardAgents.boardAgentsEnabled(bridgeState) };
+  }
+
   // Round g (L61): the procedure controls show only while the bridge reports capabilities.browserProcedures (EGDESK_BROWSER_PROCEDURES=on).
   function bridgeProceduresField(bridgeState) {
     return { proceduresUi: bridgeState?.capabilities?.browserProcedures === true };
@@ -14191,6 +14360,8 @@
       }
       threadTop.appendChild(filterRow);
       threadRail.appendChild(threadTop);
+      const boardAgentStrip = buildBoardAgentRailStrip(); // Round i (L65): null while EGDESK_BOARD_AGENTS is off
+      if (boardAgentStrip) threadRail.appendChild(boardAgentStrip);
       const typeScopedThreads = threadFilter === 'dm'
         ? dmThreads
         : (threadFilter === 'group' ? groupThreads : sortedMatchedThreads);
@@ -17407,6 +17578,7 @@
           ...bridgeBrowserStepsField(bridgeState),
           ...bridgeProceduresField(bridgeState),
           ...bridgeBoardDrawField(bridgeState),
+          ...bridgeBoardAgentsField(bridgeState),
         });
         portableBridgeObserved(bridgeState);
         void deskStoreBridgeObserved(bridgeState);
@@ -19874,6 +20046,7 @@
             ...bridgeBrowserStepsField(bridgeState),
             ...bridgeProceduresField(bridgeState),
             ...bridgeBoardDrawField(bridgeState),
+            ...bridgeBoardAgentsField(bridgeState),
           });
           portableBridgeObserved(bridgeState);
         } catch (error) {
@@ -24097,6 +24270,7 @@
           detailRow('맡길 일', (body.expertise || []).length ? el('ul', { class: 'egd-settings-plain-list' }, ...body.expertise.map((item) => el('li', {}, item))) : '없음'),
           detailRow('지침', body.instructions ? el('div', { class: 'egd-settings-instructions' }, body.instructions) : '없음'),
           detailRow('선호 도구 (표시용)', chipRow(body.toolPreferences || [], '없음')),
+          typeof boardAgentsOn === 'function' && boardAgentsOn() ? detailRow(BoardAgents.BOARD_AGENT_TEXT.ownerLabel, body.owner || '없음', { data: { testid: 'settings-agent-detail-owner' } }) : null,
           detailRow('실행 모델', ChatState.profileModelSummary(body.model), { data: { testid: 'settings-agent-detail-model' } }),
           detailRow('쓸 수 있는 도구', ChatState.publicToolCeiling(body.toolCeiling)
             ? el('span', { data: { testid: 'settings-agent-ceiling-summary' } }, ChatState.toolCeilingSummary(body.toolCeiling),
@@ -24428,6 +24602,8 @@
             avatarInput, swatches)), '비워 두면 이름의 첫 글자를 씁니다.'),
         errorFor('avatarColor') ? el('div', { class: 'egd-settings-field-error', role: 'alert' }, errorFor('avatarColor').message) : null,
         field('role', '역할 한 줄', textInput('role', limits.role, '예: 회의 자료를 읽고 요점을 정리합니다')),
+        // Round i (L65): who owns this Agent, one line (profile body.owner). Shown only while EGDESK_BOARD_AGENTS is on; an existing owner is kept either way.
+        typeof boardAgentsOn === 'function' && boardAgentsOn() ? (form.owner === undefined && (form.owner = ''), field('owner', BoardAgents.BOARD_AGENT_TEXT.ownerLabel, textInput('owner', ChatState.PROFILE_OWNER_LIMIT, BoardAgents.BOARD_AGENT_TEXT.ownerPlaceholder))) : null,
         field('tone', '말투', segmented('tone', ChatState.PROFILE_TONE_OPTIONS, '말투')),
         field('traits', `성격 특징 (최대 ${limits.traits}개)`, chipList('traits', limits.traits, limits.traitLength, '예: 꼼꼼함')),
         field('speechNotes', '말투 메모', textArea('speechNotes', limits.speechNotes, '예: 결론을 먼저 말하고 근거는 짧게', 2)),
