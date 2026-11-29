@@ -179,15 +179,16 @@ test('the top bar names a child Board from the top and a top Board by its own ti
     agendas: { a: { agenda: { id: 'a' } }, b: { agenda: { id: 'b', parentBoardId: 'a' } } },
     meta: { a: { title: 'A사' }, b: { title: '전산' } },
   };
-  const make = (codex, parentBoardId) => {
+  const make = (codex, parentBoardId, useStore = store) => {
     const projection = { id: 'p', boardId: 'b', title: '전산', source: { agenda: { id: 'b', ...(parentBoardId ? { parentBoardId } : {}) } }, members: [] };
     return compile(['viewportBoardLabel', 'boardDrawPathLabel', 'boardDrawBoardList'], 'viewportBoardLabel', {
       state: { codex, boards: { projections: { p: projection } } }, BoardDraw: Draw, BoardLifecycle: { isBoardTrashed: m => !!m?.deletedAt },
-      coerceAgendaStore: () => store, boardDrawListCache: { at: 0, boards: [] }, viewportBoardResolution: () => ({ primaryId: 'p', visibleIds: ['p'], extraCount: 0 }),
+      coerceAgendaStore: () => useStore, boardDrawListCache: { at: 0, boards: [] }, viewportBoardResolution: () => ({ primaryId: 'p', visibleIds: ['p'], extraCount: 0 }),
     });
   };
   assert.deepEqual(make({ boardDrawUi: true }, 'a')(), { text: 'A사 › 전산', title: 'A사 › 전산' });
-  assert.deepEqual(make({ boardDrawUi: true }, null)(), { text: '전산', title: '전산' });
+  const topStore = { agendas: { a: { agenda: { id: 'a' } }, b: { agenda: { id: 'b' } } }, meta: store.meta };
+  assert.deepEqual(make({ boardDrawUi: true }, null, topStore)(), { text: '전산', title: '전산' });
   assert.deepEqual(make({}, 'a')(), { text: '전산', title: '전산' });
   assert.deepEqual(make(undefined, 'a')(), { text: '전산', title: '전산' });
 });
@@ -195,7 +196,8 @@ test('the top bar names a child Board from the top and a top Board by its own ti
 // ------------------------------------------------------------------ wiring
 test('the flag reaches the screen only through the bridge capability and every hook is gated by it', () => {
   assert.match(server, /\.\.\.\(process\.env\.EGDESK_BOARD_DRAW === 'on' \? \{ boardDraw: true \} : \{\}\)/);
-  assert.match(source, /function bridgeBoardDrawField\(bridgeState\) \{\n    return \{ boardDrawUi: bridgeState\?\.capabilities\?\.boardDraw === true \};\n  \}/);
+  assert.match(source, /function bridgeBoardDrawField\(bridgeState\) \{\n    const on = bridgeState\?\.capabilities\?\.boardDraw === true;/);
+  assert.match(source, /return \{ boardDrawUi: on \};/);
   assert.equal(source.split('...bridgeBoardDrawField(bridgeState),').length - 1, 2, 'both state updates carry the field');
   const gated = [
     /if \(state\.codex\?\.boardDrawUi === true && boardDrawBegins\(ev\)\) return;/,
@@ -369,3 +371,49 @@ test('opening a Board opens its direct children, skipping Boards already open (t
   };
   assert.deepEqual(run({ boardDrawUi: true }), { opened: [['b', { focus: false, boardDrawChild: true }]], selected: ['x'] });
 }); 
+
+// ------------------------------------------------ path after a restart
+test('merged Board lists take the first title and the first parent found in any source', () => {
+  const merged = Draw.mergeBoardLists(
+    [{ id: 'b', title: '전산', parentBoardId: null }],
+    [{ id: 'a', title: 'A사', parentBoardId: null }, { id: 'b', title: '옛이름', parentBoardId: 'a' }],
+    [{ id: 'a', title: '다른', parentBoardId: 'zzz' }, null, { title: 'no id' }],
+  );
+  assert.deepEqual(merged, [{ id: 'b', title: '전산', parentBoardId: 'a' }, { id: 'a', title: 'A사', parentBoardId: 'zzz' }].map(b => b.id === 'a' ? { ...b, parentBoardId: 'zzz' } : b));
+  assert.deepEqual(Draw.mergeBoardLists(), []);
+  assert.deepEqual(Draw.mergeBoardLists(null, [{ id: 'x', title: ' ' }]), [{ id: 'x', title: null, parentBoardId: null }]);
+});
+
+test('a restored child names its path even when its saved body lacks the parent and the saved list lacks the parent Board', () => {
+  const make = (codex, projections, store) => compile(['viewportBoardLabel', 'boardDrawPathLabel', 'boardDrawBoardList'], 'viewportBoardLabel', {
+    state: { codex, boards: { projections } }, BoardDraw: Draw, BoardLifecycle: { isBoardTrashed: () => false },
+    coerceAgendaStore: () => store, boardDrawListCache: { at: 0, boards: [] }, viewportBoardResolution: () => ({ primaryId: 'p2', visibleIds: ['p1', 'p2'], extraCount: 1 }),
+  });
+  const restored = {
+    p1: { id: 'p1', boardId: 'a', title: 'A사', source: { agenda: { id: 'a' } }, members: [] },
+    p2: { id: 'p2', boardId: 'b', title: '전산', source: { agenda: { id: 'b' } }, members: [] },
+  };
+  // parent id known only from this PC's list, title from the open Board
+  const fromList = make({ boardDrawUi: true }, restored, { agendas: { b: { agenda: { id: 'b', parentBoardId: 'a' } } }, meta: {} })();
+  assert.equal(fromList.text, 'A사 › 전산 · +1');
+  // parent id on the open Board's body, parent absent from the saved list
+  const withSource = structuredClone(restored); withSource.p2.source.agenda.parentBoardId = 'a';
+  assert.equal(make({ boardDrawUi: true }, withSource, { agendas: {}, meta: {} })().text, 'A사 › 전산 · +1');
+  // flag off or unknown: today's text
+  assert.equal(make({}, withSource, { agendas: {}, meta: {} })().text, '전산 · +1');
+  assert.equal(make(undefined, withSource, { agendas: {}, meta: {} })().text, '전산 · +1');
+});
+
+test('a flag that arrives late asks the top bar to be worked out again, once; a flag already known or off does not', () => {
+  const run = (codex, capabilities) => {
+    const timers = [];
+    const field = compile(['bridgeBoardDrawField'], 'bridgeBoardDrawField', { state: { codex }, window: { setTimeout: fn => timers.push(fn) }, syncViewportBoardName: () => timers.push('synced') });
+    const out = field({ capabilities });
+    timers.filter(t => typeof t === 'function').forEach(t => t());
+    return { out, timers: timers.length };
+  };
+  assert.deepEqual(run({}, { boardDraw: true }), { out: { boardDrawUi: true }, timers: 2 });
+  assert.deepEqual(run({ boardDrawUi: true }, { boardDraw: true }), { out: { boardDrawUi: true }, timers: 0 });
+  assert.deepEqual(run({}, {}), { out: { boardDrawUi: false }, timers: 0 });
+  assert.deepEqual(run({}, undefined), { out: { boardDrawUi: false }, timers: 0 });
+});
