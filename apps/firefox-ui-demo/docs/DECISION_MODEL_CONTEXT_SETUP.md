@@ -49,6 +49,17 @@
 4. 원문 로드 → 자료마다 `[item id=… kind=… time=… status=… source=…]` 머리말 → `extraContext.egdesk_decision_context` 문자열.
 5. 추론 턴: 자료로 답하고 모자랄 때만 도구 사용.
 
+<a id="context-layers"></a>
+**컨텍스트 셋업의 층 (owner 2026-11-30).**
+- 실행할 때는 턴 전 한 단계다. 논리적으로는 장소(Board) → Agent 설정 → 대화 내역 순으로 준비한다.
+- EG-Desk 코드가 권한 안의 후보를 만들고, 결정 모델이 Agent 설정에 맞게 고른다. 답을 쓰는 엔진은 그 결과를 받는다.
+- 어느 장소까지 볼 수 있는지는 Agent 권한 설정, 무엇을 가져올지는 결정 모델이 정한다. 코드 규칙(예: '회사 Board가 하나면 그곳')으로 대신하지 않는다.
+- 지금은 장소 층이 없다. Board 대화와 DM의 차이(2026-11-30 확인):
+  - Board 대화(Board Thread)에 붙는 Board 블록(`boardContextBlock`)은 멤버·받는 Agent·Lead·최근 메시지 12개까지다. Board의 카드·자료는 들어가지 않는다.
+  - Board 대화에서 꺼지는 기능 6개: 눈치 브라우저 판정, 주제 답 재사용, 주제 저장, 지난 발언 재사용, 장부 근거 읽기, 결정 모델 빠른 경로(`decisionFirstTry`).
+  - 채팅 입력 단어와 맞는 저장 Board는 추천만 한다(CTX-03, 최대 3개).
+  - 턴 전 맥락 고르기(`prepareDecisionContext`)가 Board 대화에서도 도는지는 미확인이다.
+
 **현재 값 (2026-11-29 코드·기록 확인).**
 - **한도:** 붙이는 자료는 최대 8개, 합계 24,000자, 항목당 6,000자다(`prepareTurnContext` 기본값).
   - 항목이 6,000자를 넘으면 잘린다(`[…truncated]`).
