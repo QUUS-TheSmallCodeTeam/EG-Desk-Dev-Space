@@ -11,7 +11,7 @@
 
 ```sh
 cd apps/firefox-ui-demo/helper-rust/code-map
-cargo build --release      # target/release/code-map (macOS arm64에서 9.08MB)
+cargo build --release      # target/release/code-map (macOS arm64에서 9.09MB)
 cargo test --release       # 시험 31개(단위 17, 통합 9, 실행 파일 5: 대부분 Python v0 시험을 옮김)
 ```
 
