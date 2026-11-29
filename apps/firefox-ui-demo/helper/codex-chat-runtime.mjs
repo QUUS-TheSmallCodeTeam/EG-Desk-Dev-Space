@@ -4997,7 +4997,9 @@ export class CodexChatRuntime {
       if (on !== true) return []
       const source = typeof setup.placeSource === 'function' ? setup.placeSource() : setup.placeSource
       const profileId = context?.profileRun?.binding?.profileId ?? context?.profileBinding?.profileId ?? (typeof body?.profileId === 'string' ? body.profileId : null)
-      const originBoardId = body?.boardId ?? context?.project?.boardId ?? context?.originBoardId ?? null
+      // body.placeBoardId (the Board the chat card sits on) comes first; unlike body.boardId it switches nothing else off.
+      const placeBoardId = typeof body?.placeBoardId === 'string' && body.placeBoardId.trim() && body.placeBoardId.length <= 512 && !body.placeBoardId.includes('\0') ? body.placeBoardId : null
+      const originBoardId = placeBoardId ?? body?.boardId ?? context?.project?.boardId ?? context?.originBoardId ?? null
       return placeCandidates({ placeSource: source, profileId, originBoardId })
     } catch { return [] }
   }

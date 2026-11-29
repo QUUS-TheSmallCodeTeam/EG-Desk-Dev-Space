@@ -22,7 +22,7 @@ export const BOARD_ADDRESS_START = /[,;:\s([{"'“‘]/u;
 const AFTER_MENTION = /[\s.,!?;:)\]}"'”’·…]/u;
 // A new field on a DM request is private to that path until explicitly reviewed for Board use.
 // The engine, target, persona, revision and conversation are resolved separately.
-const BOARD_TURN_FIELDS = ['message', 'cwd', 'model', 'effort', 'projectTarget', 'expectedRoomProject', 'boardId', 'roomId', 'engineProfileId',
+const BOARD_TURN_FIELDS = ['message', 'cwd', 'model', 'effort', 'projectTarget', 'expectedRoomProject', 'boardId', 'placeBoardId', 'roomId', 'engineProfileId',
   'attachments', 'selectedSources', 'contextSnapshotIds', 'expectedContextScope', 'contextResolution', 'contextCapabilities'];
 export function boardTurnFields(input) {
   return Object.fromEntries(BOARD_TURN_FIELDS.filter(key => own(input, key)).map(key => [key, input[key]]));

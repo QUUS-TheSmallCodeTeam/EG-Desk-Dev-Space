@@ -831,6 +831,14 @@ export function chatDraftMatches(thread, text, revision, submitted) {
     && JSON.stringify(thread?.briefingInputs || []) === JSON.stringify(submitted.briefingInputs)
     && requestProjectTargetsMatch(thread?.requestProjectTarget, submitted.requestProjectTarget);
 }
+/** Round i (L67): the Board a chat card sits on, or null. Only a chat on the Desk (canvas dock) counts; the right panel and a card on no Board send none. */
+export function placeBoardIdForChat({ on = false, dockMode = null, view = null, projections = null } = {}) {
+  if (on !== true || dockMode !== 'canvas' || !view || view.isConnected === false) return null;
+  const projectionId = view.dataset?.projectionId;
+  const boardId = projectionId && projections ? projections[projectionId]?.boardId : null;
+  return typeof boardId === 'string' && boardId ? boardId : null;
+}
+
 export function buildChatRequest(thread, message, requestId, runtime = {}) {
   // The caller passes submittedDraft.requestProjectTarget, never a live Board
   // or the current thread draft after an await. Absence keeps the old wire shape.
@@ -843,6 +851,7 @@ export function buildChatRequest(thread, message, requestId, runtime = {}) {
     boardId: projectTarget.boardId, projectId: projectTarget.projectId, rootId: projectTarget.rootId,
   };
   for (const field of ['model', 'effort']) if (runtime[field]) body[field] = runtime[field];
+  if (typeof runtime.placeBoardId === 'string' && runtime.placeBoardId) body.placeBoardId = runtime.placeBoardId; // Round i (L67, flag EGDESK_PLACE_CONTEXT): where this chat card sits
   // The bridge binds a conversation to this engine and refuses a different one later.
   if (isEngineId(runtime.engineId)) body.engineId = runtime.engineId;
   if (typeof runtime.engineProfileId === 'string' && runtime.engineProfileId) body.engineProfileId = runtime.engineProfileId;

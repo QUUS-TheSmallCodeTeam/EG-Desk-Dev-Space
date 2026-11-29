@@ -13356,6 +13356,11 @@
     return { boardAgentsUi: BoardAgents.boardAgentsEnabled(bridgeState) };
   }
 
+  // Round i (L67): chat sends carry placeBoardId only while the bridge reports capabilities.placeContext (EGDESK_PLACE_CONTEXT=on).
+  function bridgePlaceContextField(bridgeState) {
+    return { placeContextUi: bridgeState?.capabilities?.placeContext === true };
+  }
+
   // Round g (L61): the procedure controls show only while the bridge reports capabilities.browserProcedures (EGDESK_BROWSER_PROCEDURES=on).
   function bridgeProceduresField(bridgeState) {
     return { proceduresUi: bridgeState?.capabilities?.browserProcedures === true };
@@ -17602,6 +17607,7 @@
           ...bridgeProceduresField(bridgeState),
           ...bridgeBoardDrawField(bridgeState),
           ...bridgeBoardAgentsField(bridgeState),
+          ...bridgePlaceContextField(bridgeState),
         });
         portableBridgeObserved(bridgeState);
         void deskStoreBridgeObserved(bridgeState);
@@ -20070,6 +20076,7 @@
             ...bridgeProceduresField(bridgeState),
             ...bridgeBoardDrawField(bridgeState),
             ...bridgeBoardAgentsField(bridgeState),
+          ...bridgePlaceContextField(bridgeState),
           });
           portableBridgeObserved(bridgeState);
         } catch (error) {
@@ -20553,6 +20560,11 @@
           }
           runtimeConfig.stateless = ChatState.chatStatelessStartView(activeThread, state.codex.chatCapabilities, state.codex).on;
           runtimeConfig.projectTarget = submittedDraft.requestProjectTarget;
+          if (state.codex.placeContextUi === true) { // flag off: nothing is read, the body is as before
+            const placeBoardId = ChatState.placeBoardIdForChat({ on: true, dockMode: state.codex.chatDockMode,
+              view: state.codex.chatCardEntityId ? document.getElementById(state.codex.chatCardEntityId) : null, projections: state.boards.projections });
+            if (placeBoardId) runtimeConfig.placeBoardId = placeBoardId;
+          }
           const chatRequest = ChatState.buildChatRequest(activeThread, content, requestId, runtimeConfig);
           if (expectedRoomProject) {
             if (!defaultSendCurrent() || chatRequest.projectTarget !== undefined) {
