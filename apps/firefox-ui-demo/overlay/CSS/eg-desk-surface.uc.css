@@ -989,6 +989,42 @@
   border-color: var(--egd-primary);
   background: var(--egd-region-fill);
 }
+/* Round i (L64, EGDESK_BOARD_DRAW): a drawn Board keeps a faint edge; the box is the rectangle being drawn and named. */
+.egd-board-region[data-drawn="true"] { border-color: var(--egd-region-line); }
+html[data-egd-board-draw] #egd-canvas-viewport { cursor: crosshair; }
+.egd-board-draw-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid var(--egd-primary);
+  border-radius: 14px;
+  background: var(--egd-region-fill);
+  pointer-events: none;
+}
+.egd-board-draw-head {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 36px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 13px;
+  pointer-events: none;
+}
+.egd-board-draw-name {
+  pointer-events: auto;
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  border-bottom: 1px solid var(--egd-region-line);
+  background: transparent;
+  color: var(--egd-on-surface);
+  font: 600 var(--egd-text-sm)/1.3 var(--egd-font);
+  outline: none;
+}
+.egd-board-draw-name[aria-invalid="true"] { border-bottom-color: var(--egd-error, currentColor); }
 .egd-board-region-head {
   position: absolute;
   top: 0;

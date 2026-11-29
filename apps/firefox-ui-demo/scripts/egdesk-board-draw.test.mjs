@@ -1,0 +1,208 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import * as Draw from '../overlay/resources/EGDeskBoardDraw.sys.mjs';
+
+const rect = (x, y, width, height) => ({ x, y, width, height });
+const source = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
+const server = readFileSync(new URL('../helper/codex-bridge-server.mjs', import.meta.url), 'utf8');
+const decl = name => {
+  const start = source.indexOf(`  function ${name}(`);
+  assert.ok(start >= 0, name);
+  return source.slice(start, source.indexOf('\n  }', start) + 4);
+};
+const compile = (names, result, deps) => new Function(...Object.keys(deps), `${names.map(decl).join('\n')}\nreturn ${result};`)(...Object.values(deps));
+
+// ---------------------------------------------------------------- rectangle
+test('drawRect orders the corners and refuses a drag that is too small', () => {
+  assert.deepEqual(Draw.drawRect({ x: 300, y: 200 }, { x: 100, y: 50 }), rect(100, 50, 200, 150));
+  assert.equal(Draw.drawRect({ x: 0, y: 0 }, { x: 47, y: 300 }), null);
+  assert.equal(Draw.drawRect({ x: 0, y: 0 }, { x: 300, y: 47 }), null);
+  assert.deepEqual(Draw.drawRect({ x: 0, y: 0 }, { x: 48, y: 48 }), rect(0, 0, 48, 48));
+  assert.equal(Draw.drawRect(null, { x: 1, y: 1 }), null);
+  assert.equal(Draw.drawRect({ x: NaN, y: 0 }, { x: 100, y: 100 }), null);
+});
+
+test('only Views completely inside the rectangle belong to the new Board', () => {
+  const drawn = rect(0, 0, 400, 300);
+  const views = [
+    { id: 'in', rect: rect(10, 10, 100, 100) },
+    { id: 'edge', rect: rect(300, 200, 100, 100) },
+    { id: 'sticks-out-right', rect: rect(350, 10, 100, 100) },
+    { id: 'sticks-out-top', rect: rect(10, -5, 100, 100) },
+    { id: 'outside', rect: rect(500, 500, 50, 50) },
+    { id: 'bad', rect: { x: 1 } },
+  ];
+  assert.deepEqual(Draw.containedViewIds(drawn, views), ['in', 'edge']);
+  assert.deepEqual(Draw.containedViewIds(null, views), []);
+  assert.deepEqual(Draw.containedViewIds(drawn, null), []);
+});
+
+// ------------------------------------------------------------------- parent
+test('the parent is the innermost Board region that holds the rectangle', () => {
+  const regions = [
+    { boardId: 'A사', rect: rect(0, 0, 1000, 800) },
+    { boardId: '전산', rect: rect(100, 100, 400, 300) },
+    { boardId: '다른곳', rect: rect(2000, 0, 300, 300) },
+  ];
+  assert.equal(Draw.parentBoardForRect(rect(120, 120, 100, 100), regions), '전산');
+  assert.equal(Draw.parentBoardForRect(rect(600, 500, 100, 100), regions), 'A사');
+  assert.equal(Draw.parentBoardForRect(rect(3000, 3000, 100, 100), regions), null);
+  // sticking out of the inner one: the next outer one holds it
+  assert.equal(Draw.parentBoardForRect(rect(450, 120, 100, 100), regions), 'A사');
+  // order in the list does not matter
+  assert.equal(Draw.parentBoardForRect(rect(120, 120, 100, 100), [...regions].reverse()), '전산');
+  assert.equal(Draw.parentBoardForRect(rect(120, 120, 100, 100), []), null);
+});
+
+// --------------------------------------------------------------------- name
+test('Enter confirms only a name, Esc cancels, composing keys do nothing', () => {
+  assert.deepEqual(Draw.nameKeyAction('Enter', '  전산  '), { action: 'confirm', name: '전산' });
+  assert.deepEqual(Draw.nameKeyAction('Enter', '   '), { action: 'invalid' });
+  assert.deepEqual(Draw.nameKeyAction('Enter', ''), { action: 'invalid' });
+  assert.deepEqual(Draw.nameKeyAction('Enter', 'x'.repeat(81)), { action: 'invalid' });
+  assert.deepEqual(Draw.nameKeyAction('Enter', 'x'.repeat(80)), { action: 'confirm', name: 'x'.repeat(80) });
+  assert.deepEqual(Draw.nameKeyAction('Escape', '전산'), { action: 'cancel' });
+  assert.deepEqual(Draw.nameKeyAction('Enter', '전산', { composing: true }), { action: 'none' });
+  assert.deepEqual(Draw.nameKeyAction('Escape', '전산', { composing: true }), { action: 'none' });
+  assert.deepEqual(Draw.nameKeyAction('a', '전산'), { action: 'none' });
+  assert.equal(Draw.confirmedBoardName(undefined), null);
+});
+
+// ------------------------------------------------------------------- region
+test('a drawn Board keeps its rectangle and widens to a member that moved out', () => {
+  assert.deepEqual(Draw.drawnRegionRect(rect(0, 0, 100, 100), []), rect(0, 0, 100, 100));
+  assert.deepEqual(Draw.drawnRegionRect(rect(0, 0, 100, 100), [rect(10, 10, 20, 20)]), rect(0, 0, 100, 100));
+  assert.deepEqual(Draw.drawnRegionRect(rect(0, 0, 100, 100), [rect(80, 80, 60, 40)]), rect(0, 0, 140, 120));
+  assert.equal(Draw.drawnRegionRect(null, []), null);
+  assert.deepEqual(Draw.savedRegion({ x: 1.4, y: 2, width: 30, height: 40 }), rect(1, 2, 30, 40));
+  assert.equal(Draw.savedRegion({ x: 1, y: 2, width: 0, height: 40 }), null);
+  assert.equal(Draw.savedRegion('x'), null);
+  assert.equal(Draw.savedRegion(undefined), null);
+});
+
+// --------------------------------------------------------------------- path
+test('the path reads from the top Board down and stops at a missing parent or a loop', () => {
+  const boards = [
+    { id: 'a', title: 'A사', parentBoardId: null },
+    { id: 'b', title: '전산', parentBoardId: 'a' },
+    { id: 'c', title: '서버', parentBoardId: 'b' },
+    { id: 'lost', title: '떨어진', parentBoardId: 'gone' },
+    { id: 'x', title: 'X', parentBoardId: 'y' }, { id: 'y', title: 'Y', parentBoardId: 'x' },
+  ];
+  assert.deepEqual(Draw.boardPathTitles(boards, 'b'), ['A사', '전산']);
+  assert.deepEqual(Draw.boardPathTitles(boards, 'c'), ['A사', '전산', '서버']);
+  assert.deepEqual(Draw.boardPathTitles(boards, 'a'), ['A사']);
+  assert.deepEqual(Draw.boardPathTitles(boards, 'lost'), ['떨어진']);
+  assert.equal(Draw.boardPathTitles(boards, 'x').length, 2);
+  assert.deepEqual(Draw.boardPathTitles(boards, 'nope'), []);
+  assert.deepEqual(Draw.boardPathTitles([{ id: 'n', title: '  ', parentBoardId: null }], 'n'), ['Board']);
+});
+
+test('a long path loses its top first and always keeps the last Board', () => {
+  assert.equal(Draw.boardPathText(['A사', '전산']), 'A사 › 전산');
+  assert.equal(Draw.boardPathText(['A사']), 'A사');
+  assert.equal(Draw.boardPathText([]), '');
+  assert.equal(Draw.boardPathText(['가나다라마바사', '아자차카타파하', '전산팀', '서버실'], { maxChars: 20 }), '… › 전산팀 › 서버실');
+  assert.equal(Draw.boardPathText(['가나다라마바사', '아자차카타파하', '전산팀', '서버실'], { maxChars: 26 }), '… › 아자차카타파하 › 전산팀 › 서버실');
+  assert.equal(Draw.boardPathText(['A사', '가'.repeat(40)], { maxChars: 10 }), `${'가'.repeat(9)}…`);
+  for (const max of [8, 12, 20, 28]) {
+    const text = Draw.boardPathText(['회사이름이길어요', '부서이름도길어요', '팀이름', '프로젝트'], { maxChars: max });
+    assert.ok(text.length <= max, `${max}: ${text}`);
+    assert.ok(text.endsWith('프로젝트') || text.endsWith('…'), text);
+  }
+});
+
+test('every new phrase is kept in one constant', () => {
+  assert.deepEqual(Object.keys(Draw.BOARD_DRAW_TEXT).sort(), ['nameInvalid', 'nameLabel', 'namePlaceholder', 'pathEllipsis', 'pathSeparator', 'saveFailed']);
+  assert.ok(Object.isFrozen(Draw.BOARD_DRAW_TEXT));
+});
+
+// ------------------------------------------------- flag off = today's screen
+test('with the flag off (or no flag) the new Board window opens exactly as before', () => {
+  for (const codex of [undefined, {}, { boardDrawUi: false }, { boardDrawUi: 'on' }]) {
+    const calls = [];
+    const createNewAgenda = compile(['createNewAgenda'], 'createNewAgenda', {
+      state: { codex }, startBoardDraw: () => calls.push('draw'), showBoardScopeChooser: () => (calls.push('form'), 'dialog'),
+      saveCurrentAgendaState: o => calls.push(['save', o]), newAgendaId: () => 'id',
+    });
+    assert.equal(createNewAgenda(), 'dialog');
+    assert.deepEqual(calls, ['form']);
+  }
+});
+
+test('with the flag on, "+" and "Board로 저장" start drawing instead of the form; explicit members still save directly', () => {
+  const calls = [];
+  const createNewAgenda = compile(['createNewAgenda'], 'createNewAgenda', {
+    state: { codex: { boardDrawUi: true } }, startBoardDraw: () => (calls.push('draw'), true), showBoardScopeChooser: () => calls.push('form'),
+    saveCurrentAgendaState: o => (calls.push(['save', o.agendaId]), 'saved'), newAgendaId: () => 'new-id',
+  });
+  assert.equal(createNewAgenda(), true);
+  assert.equal(createNewAgenda({ memberIds: ['v1'] }), 'saved');
+  assert.deepEqual(calls, ['draw', ['save', 'new-id']]);
+});
+
+test('a snapshot without the drawn options is the same as before; drawn options add region and parent only', () => {
+  const view = id => ({ id, isConnected: true });
+  const deps = { state: { boards: { projections: {} } }, document: { getElementById: id => view(id) }, canSaveLocalBoardView: () => true,
+    serializeCardState: v => ({ id: v.id }), boardGroupsForMembers: () => [], SurfaceState: {} };
+  const serialize = compile(['serializeAgendaSnapshot'], 'serializeAgendaSnapshot', deps);
+  const plain = serialize({ memberIds: ['a'], agendaId: 'n', title: '이름' });
+  assert.deepEqual(plain.agenda, { id: 'n', title: '이름', memberCardIds: ['a'], contextBindings: [] });
+  const drawn = serialize({ memberIds: ['a'], agendaId: 'n', title: '이름', region: rect(1, 2, 3, 4), parentBoardId: 'p' });
+  assert.deepEqual(drawn.agenda, { id: 'n', title: '이름', memberCardIds: ['a'], contextBindings: [], parentBoardId: 'p', region: rect(1, 2, 3, 4) });
+  const top = serialize({ memberIds: [], agendaId: 'n', title: '이름', region: rect(1, 2, 30, 40) });
+  assert.equal('parentBoardId' in top.agenda, false);
+});
+
+test('a confirmed name saves the contained Views in place under the innermost parent', () => {
+  const saves = [], notices = [];
+  const views = [{ id: 'in', r: rect(10, 10, 50, 50) }, { id: 'out', r: rect(500, 500, 50, 50) }];
+  const regionEl = { id: 'egd-board-1' };
+  const commit = compile(['boardDrawCommit', 'boardDrawRegions'], 'boardDrawCommit', {
+    BoardDraw: Draw, canSaveLocalBoardView: () => true, newAgendaId: () => 'new-board',
+    document: { querySelectorAll: () => views.map(v => ({ id: v.id, r: v.r })), getElementById: id => (id === 'egd-board-1' ? regionEl : null) },
+    persistentEntityGeometry: node => node === regionEl ? rect(0, 0, 1000, 800) : node.r,
+    state: { boards: { projections: { 'egd-board-1': { id: 'egd-board-1', boardId: 'company' } } } },
+    saveCurrentAgendaState: o => (saves.push(o), { cards: o.memberIds.map(() => ({})) }), boardDoneNotice: m => notices.push(m),
+  });
+  assert.equal(commit(rect(0, 0, 100, 100), '전산'), true);
+  assert.deepEqual(saves, [{ agendaId: 'new-board', title: '전산', memberIds: ['in'], region: rect(0, 0, 100, 100), parentBoardId: 'company' }]);
+  assert.deepEqual(notices, ['화면 1개를 Board로 저장했습니다.']);
+  assert.equal(commit(rect(2000, 2000, 100, 100), '새 곳'), true);
+  assert.deepEqual(saves[1], { agendaId: 'new-board', title: '새 곳', memberIds: [], region: rect(2000, 2000, 100, 100) });
+  assert.equal(notices[1], '빈 Board를 저장했습니다.');
+});
+
+test('the top bar names a child Board from the top and a top Board by its own title', () => {
+  const store = {
+    agendas: { a: { agenda: { id: 'a' } }, b: { agenda: { id: 'b', parentBoardId: 'a' } } },
+    meta: { a: { title: 'A사' }, b: { title: '전산' } },
+  };
+  const make = (codex, parentBoardId) => {
+    const projection = { id: 'p', boardId: 'b', title: '전산', source: { agenda: { id: 'b', ...(parentBoardId ? { parentBoardId } : {}) } }, members: [] };
+    return compile(['viewportBoardLabel', 'boardDrawPathLabel', 'boardDrawBoardList'], 'viewportBoardLabel', {
+      state: { codex, boards: { projections: { p: projection } } }, BoardDraw: Draw, BoardLifecycle: { isBoardTrashed: m => !!m?.deletedAt },
+      coerceAgendaStore: () => store, boardDrawListCache: { at: 0, boards: [] }, viewportBoardResolution: () => ({ primaryId: 'p', visibleIds: ['p'], extraCount: 0 }),
+    });
+  };
+  assert.deepEqual(make({ boardDrawUi: true }, 'a')(), { text: 'A사 › 전산', title: 'A사 › 전산' });
+  assert.deepEqual(make({ boardDrawUi: true }, null)(), { text: '전산', title: '전산' });
+  assert.deepEqual(make({}, 'a')(), { text: '전산', title: '전산' });
+  assert.deepEqual(make(undefined, 'a')(), { text: '전산', title: '전산' });
+});
+
+// ------------------------------------------------------------------ wiring
+test('the flag reaches the screen only through the bridge capability and every hook is gated by it', () => {
+  assert.match(server, /\.\.\.\(process\.env\.EGDESK_BOARD_DRAW === 'on' \? \{ boardDraw: true \} : \{\}\)/);
+  assert.match(source, /function bridgeBoardDrawField\(bridgeState\) \{\n    return \{ boardDrawUi: bridgeState\?\.capabilities\?\.boardDraw === true \};\n  \}/);
+  assert.equal(source.split('...bridgeBoardDrawField(bridgeState),').length - 1, 2, 'both state updates carry the field');
+  const gated = [
+    /if \(state\.codex\?\.boardDrawUi === true && boardDrawBegins\(ev\)\) return;/,
+    /\(state\.codex\?\.boardDrawUi === true && boardDrawnRegion\(projection, rects\)\)/,
+    /if \(state\.codex\?\.boardDrawUi === true\) boardDrawNestRegion\(region, projection\);/,
+    /state\.codex\?\.boardDrawUi === true \? boardDrawPathLabel\(projection\) : null/,
+    /state\.codex\?\.boardDrawUi === true \? startBoardDraw\(\) : showBoardScopeChooser\(\)/,
+  ];
+  for (const pattern of gated) assert.match(source, pattern);
+});
