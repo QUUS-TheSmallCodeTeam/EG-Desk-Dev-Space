@@ -385,6 +385,10 @@ owner 질문: "온톨로지는 따로 플러그인 같은 걸로 만들어서 �
   - **Claude Code:** 임시 `CLAUDE_CONFIG_DIR`에 설치했다. `plugin details` 결과는 스킬 1, hook 4, MCP 서버 1이고, 항상 붙는 비용은 약 106토큰이다.
   - **Codex:** 임시 `CODEX_HOME`에 `codex plugin add`로 설치했다. 실제 실행에서 hook 2개가 돌고, 모델이 `cwd`를 넘겨 `map_search`가 성공했다.
   - **로그인:** 임시 홈에는 로그인 파일을 복사하지 않고 링크만 걸었다가 실행 뒤 지웠다.
+- **GitHub 원격 설치(라운드 h2, 15:0x):** 저장소는 공개(PUBLIC, 65.5MB)이다. 임시 설정 폴더에서 쟰다.
+  - Claude Code: 전체 받기는 마켓플레이스 추가 7초·86MB, `--sparse .claude-plugin plugins`는 3초·1.1MB, 한 줄 설치(`plugin install code-map --marketplace owner/repo`)는 6초·87MB다.
+  - Codex: `--sparse`로 2초·160KB다.
+  - 두 쪽 모두 원격 설치본으로 실제 실행해 hook과 MCP가 동작했다. Codex는 모델이 `cwd`를 넘겼다.
 - **Codex에서 확인한 사실(0.171.0-alpha.13):**
   - 플러그인 MCP 인자의 `${CLAUDE_PLUGIN_ROOT}`를 풀지 않고, MCP 프로세스에 `CLAUDE_PLUGIN_ROOT`·`PLUGIN_ROOT`를 넣지 않는다. hook에는 넣는다.
   - 상대 명령은 `cwd` 기준으로 푼다. 그래서 기성 플러그인처럼 `cwd: "."`(플러그인 폴더)를 쓴다.

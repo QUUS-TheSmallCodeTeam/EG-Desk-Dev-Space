@@ -40,7 +40,18 @@ claude --plugin-dir /path/to/EG-Desk-Dev-Space/plugins/code-map
 /plugin install code-map@egdesk-dev
 ```
 
-GitHub에 접근할 수 있으면 한 줄로도 됩니다: `/plugin install code-map --marketplace QUUS-TheSmallCodeTeam/EG-Desk-Dev-Space`.
+저장소가 공개여서 GitHub 주소만으로도 설치됩니다. 아래 수치는 2026-11-29에 임시 설정 폴더에서 쟰 것입니다.
+
+```bash
+# 한 줄 (저장소 전체를 받음: 약 6초, 87MB)
+claude plugin install code-map --marketplace QUUS-TheSmallCodeTeam/EG-Desk-Dev-Space
+
+# 필요한 폴더만 받기 (약 3초, 1.1MB)
+claude plugin marketplace add QUUS-TheSmallCodeTeam/EG-Desk-Dev-Space --sparse .claude-plugin plugins
+claude plugin install code-map@egdesk-dev
+```
+
+세션 안에서는 `/plugin install code-map --marketplace QUUS-TheSmallCodeTeam/EG-Desk-Dev-Space`입니다.
 
 플러그인을 켜면 구성 요소가 다음처럼 들어옵니다.
 
@@ -61,7 +72,11 @@ GitHub에 접근할 수 있으면 한 줄로도 됩니다: `/plugin install code
 플러그인으로 설치합니다. Codex는 같은 `.claude-plugin/marketplace.json`을 읽습니다.
 
 ```bash
+# GitHub에서 필요한 폴더만 (약 2초)
+codex plugin marketplace add QUUS-TheSmallCodeTeam/EG-Desk-Dev-Space --sparse .claude-plugin --sparse plugins
+# 또는 로컬 checkout
 codex plugin marketplace add /path/to/EG-Desk-Dev-Space
+
 codex plugin add code-map@egdesk-dev
 ```
 
