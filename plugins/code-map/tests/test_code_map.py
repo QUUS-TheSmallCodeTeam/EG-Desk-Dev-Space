@@ -21,6 +21,13 @@ from code_map import store as store_mod  # noqa: E402
 from code_map import wm as wm_mod  # noqa: E402
 
 ENTRY = os.path.join(PLUGIN, 'bin', 'code_map.py')
+# CODE_MAP_BIN=<the Rust code-map binary> runs the process-level tests (hooks, MCP over stdio, parallel writes) against it
+# instead of this Python entry (design §14.6 R0: the same tests for both implementations).
+CODE_MAP_BIN = os.environ.get('CODE_MAP_BIN')
+
+
+def entry(*args):
+    return [CODE_MAP_BIN, *args] if CODE_MAP_BIN else [sys.executable, ENTRY, *args]
 GIT_ENV = dict(os.environ, GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example.com', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example.com')
 FILES = {
     'src/a.mjs': "import { bee } from './b.mjs'\nimport data from './data.json'\nexport function alpha() { return bee() }\nexport const BETA = 1\nclass Gamma {}\n",
@@ -327,7 +334,7 @@ class McpServer(unittest.TestCase):
             {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'map_search', 'arguments': {'query': 'bee'}}},
         ]
         stdin = '\n'.join(json.dumps(x) for x in lines) + '\nnot json\n'
-        out = subprocess.run([sys.executable, ENTRY, 'mcp'], input=stdin.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        out = subprocess.run(entry('mcp'), input=stdin.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              cwd=self.repo.root, timeout=60, env=dict(os.environ, CODE_MAP_ROOT=''))
         replies = [json.loads(x) for x in out.stdout.decode().splitlines()]
         self.assertEqual([r.get('id') for r in replies], [1, 2, None])
@@ -344,7 +351,7 @@ class Hooks(unittest.TestCase):
         self.repo.cleanup()
 
     def run_hook(self, event, payload, raw=None):
-        out = subprocess.run([sys.executable, ENTRY, 'hook', event], input=(raw if raw is not None else json.dumps(payload)).encode(),
+        out = subprocess.run(entry('hook', event), input=(raw if raw is not None else json.dumps(payload)).encode(),
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         self.assertEqual(out.returncode, 0)
         self.assertEqual(out.stderr, b'')
@@ -396,7 +403,7 @@ class Hooks(unittest.TestCase):
         self.assertIn('edit', kinds)
 
     def run_stop(self, payload, env=None):
-        out = subprocess.run([sys.executable, ENTRY, 'hook', 'Stop'], input=json.dumps(payload).encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        out = subprocess.run(entry('hook', 'Stop'), input=json.dumps(payload).encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              timeout=60, env=dict(os.environ, **(env or {})))
         self.assertEqual((out.returncode, out.stderr), (0, b''))
         text = out.stdout.decode().strip()
@@ -447,11 +454,11 @@ class Hooks(unittest.TestCase):
         procs = []
         for i in range(8):
             payload = {'cwd': root, 'session_id': 'p%d' % i, 'tool_name': 'Edit', 'tool_input': {'file_path': os.path.join(root, 'src', 'a.mjs' if i % 2 else 'b.mjs')}}
-            procs.append(subprocess.Popen([sys.executable, ENTRY, 'hook', 'PostToolUse' if i % 2 else 'PreToolUse'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+            procs.append(subprocess.Popen(entry('hook', 'PostToolUse' if i % 2 else 'PreToolUse'), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
             procs[-1].stdin.write(json.dumps(payload).encode())
             procs[-1].stdin.close()
         for i in range(4):
-            procs.append(subprocess.Popen([sys.executable, ENTRY, '--cwd', root, 'note', 'src/b.mjs', 'parallel %d' % i], stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+            procs.append(subprocess.Popen(entry('--cwd', root, 'note', 'src/b.mjs', 'parallel %d' % i), stdout=subprocess.PIPE, stderr=subprocess.PIPE))
         for proc in procs:
             proc.wait(timeout=60)
             err = proc.stderr.read()
