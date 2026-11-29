@@ -172,6 +172,31 @@ function importTitle(value, body) {
   const text = typeof value === 'string' ? Array.from(value.normalize('NFC').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim()).slice(0, MAX_TITLE_CHARS).join('').trim() : ''
   return text || 'Board'
 }
+// ── Board tree (round i): parent and Agent places live inside the Board body JSON, no table or column ──
+const BOARD_SCOPES = ['board', 'up', 'down', 'tree']
+const MAX_BOARD_DEPTH = 8
+// Checked shape of body.agenda.agents; a missing field is an empty list.
+function boardAgentsOf(body) {
+  const list = body?.agenda?.agents
+  if (list === undefined) return []
+  if (!Array.isArray(list)) fail('INVALID_BOARD_AGENTS', 'agenda.agents must be a list')
+  const seen = new Set()
+  return list.map(item => {
+    if (!plain(item) || typeof item.profileId !== 'string' || !item.profileId) fail('INVALID_BOARD_AGENTS', 'Each Board Agent needs a text profileId')
+    if (item.scope !== undefined && !BOARD_SCOPES.includes(item.scope)) fail('INVALID_BOARD_AGENTS', 'Board Agent scope must be board, up, down or tree')
+    if (seen.has(item.profileId)) fail('INVALID_BOARD_AGENTS', 'A Board lists the same Agent only once')
+    seen.add(item.profileId)
+    return { profileId: item.profileId, scope: item.scope ?? 'board' }
+  })
+}
+// Reading side never throws: unreadable or odd data counts as "no field".
+function parentOfBody(body) {
+  const value = body?.agenda?.parentBoardId
+  return typeof value === 'string' && value ? value : null
+}
+function agentsOfBodyLoose(body) {
+  try { return boardAgentsOf(body) } catch { return [] }
+}
 function page(limit, before, fallback, maximum, code) {
   const size = limit === undefined || limit === null ? fallback : limit
   if (!Number.isSafeInteger(size) || size < 1 || size > maximum) fail(code, `limit must be 1–${maximum}`)
@@ -752,6 +777,84 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
     return next
   }
 
+  // ── Board tree reads and checks (head body JSON only) ──
+  function headBody(row) {
+    const rev = q.revision.get(row.board_id, row.head_revision)
+    try { return rev ? JSON.parse(rev.body_json) : null } catch { return null }
+  }
+  function treeIndex() {
+    const map = new Map()
+    for (const row of q.boards.all(MAX_BOARDS)) {
+      const body = headBody(row)
+      map.set(row.board_id, { id: row.board_id, title: row.title, lifecycle: row.lifecycle, parent: parentOfBody(body), agents: agentsOfBodyLoose(body) })
+    }
+    return map
+  }
+  // A parent that is missing or not active is a broken link: that Board counts as a top.
+  const liveParent = (map, node) => {
+    const up = node.parent ? map.get(node.parent) : null
+    return up && up.lifecycle === 'active' ? up : null
+  }
+  function ancestorsOf(map, id) {
+    const out = []
+    const seen = new Set([id])
+    let node = map.get(id)
+    while (node) {
+      const up = liveParent(map, node)
+      if (!up || seen.has(up.id)) break
+      seen.add(up.id); out.push(up.id); node = up
+    }
+    return out
+  }
+  function descendantsOf(map, id) {
+    const kids = new Map()
+    for (const node of map.values()) {
+      const up = liveParent(map, node)
+      if (up) { if (!kids.has(up.id)) kids.set(up.id, []); kids.get(up.id).push(node.id) }
+    }
+    const out = []
+    const seen = new Set([id])
+    const stack = [id]
+    while (stack.length) for (const kid of kids.get(stack.pop()) ?? []) if (!seen.has(kid)) { seen.add(kid); out.push(kid); stack.push(kid) }
+    return out
+  }
+  // changes: Map(boardId -> parsed body about to be written). Throws before any write.
+  function checkBoardTree(changes) {
+    let touched = false
+    for (const [, value] of changes) { boardAgentsOf(value); if (parentOfBody(value)) touched = true }
+    if (!touched) return
+    const map = treeIndex()
+    for (const [id, value] of changes) {
+      const old = map.get(id)
+      map.set(id, { id, title: old?.title ?? '', lifecycle: old?.lifecycle ?? 'active', parent: parentOfBody(value), agents: [] })
+    }
+    for (const [id, value] of changes) {
+      const parent = parentOfBody(value)
+      if (!parent) continue
+      if (parent === id) fail('BOARD_PARENT_CYCLE', 'A Board cannot be its own parent', 409)
+      if (!map.has(parent)) fail('BOARD_PARENT_MISSING', 'The parent Board does not exist', 409)
+      // Walk the raw links from the parent: reaching id means the parent is a descendant.
+      const seen = new Set()
+      for (let at = parent; at && !seen.has(at); at = map.get(at)?.parent) {
+        if (at === id) fail('BOARD_PARENT_CYCLE', 'A Board cannot sit under its own descendant', 409)
+        seen.add(at)
+      }
+    }
+    for (const [id] of changes) {
+      if (!map.get(id).parent) continue
+      const levels = ancestorsOf(map, id).length + 1
+      let height = 0
+      for (const kid of descendantsOf(map, id)) height = Math.max(height, ancestorsOf(map, kid).length - ancestorsOf(map, id).length)
+      if (levels + height > MAX_BOARD_DEPTH) fail('BOARD_DEPTH_LIMIT', `Boards can be nested at most ${MAX_BOARD_DEPTH} levels`, 409)
+    }
+  }
+  const expandScope = (map, id, scope) => {
+    const out = new Set([id])
+    if (scope === 'up' || scope === 'tree') for (const up of ancestorsOf(map, id)) out.add(up)
+    if (scope === 'down' || scope === 'tree') for (const down of descendantsOf(map, id)) out.add(down)
+    return out
+  }
+
   // ── Import of the screen's earlier preference values ──
   function importItems({ deskSnapshot, boards } = {}) {
     let desk = null
@@ -852,7 +955,55 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
     },
     listBoards() {
       ensureOpen()
-      return { boards: q.boards.all(MAX_BOARDS).map(boardSummary) }
+      return { boards: q.boards.all(MAX_BOARDS).map(row => {
+        const body = headBody(row)
+        return { ...boardSummary(row), parentBoardId: parentOfBody(body), agents: agentsOfBodyLoose(body) }
+      }) }
+    },
+    // Board tree reads (round i). Read-only; a broken parent link is seen as a top.
+    boardParent(id) {
+      ensureOpen()
+      const map = treeIndex()
+      const node = map.get(boardId(id))
+      return node ? node.parent : null
+    },
+    boardChildren(id) {
+      ensureOpen()
+      const key = boardId(id)
+      const map = treeIndex()
+      return [...map.values()].filter(node => node.parent === key && node.id !== key).map(node => node.id)
+    },
+    boardPath(id) {
+      ensureOpen()
+      const key = boardId(id)
+      const map = treeIndex()
+      const self = map.get(key)
+      if (!self) return []
+      return [...ancestorsOf(map, key).reverse(), key].map(item => ({ boardId: item, title: map.get(item).title }))
+    },
+    boardAgents(id) {
+      ensureOpen()
+      return treeIndex().get(boardId(id))?.agents ?? []
+    },
+    boardsForAgent(profileId) {
+      ensureOpen()
+      const out = []
+      for (const node of treeIndex().values()) {
+        const hit = node.agents.find(agent => agent.profileId === profileId)
+        if (hit) out.push({ boardId: node.id, scope: hit.scope })
+      }
+      return out
+    },
+    visibleBoardsForAgent(profileId) {
+      ensureOpen()
+      const map = treeIndex()
+      const seen = new Set()
+      for (const node of map.values()) {
+        if (node.lifecycle !== 'active') continue
+        const hit = node.agents.find(agent => agent.profileId === profileId)
+        if (hit) for (const id of expandScope(map, node.id, hit.scope)) seen.add(id)
+      }
+      return [...seen].filter(id => map.get(id)?.lifecycle === 'active')
     },
     board(id) {
       ensureOpen()
@@ -939,6 +1090,7 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
       const name = givenTitle === undefined || givenTitle === null ? titleFromBody(body) : title(givenTitle)
       return tx(() => {
         const row = q.board.get(key)
+        checkBoardTree(new Map([[key, saved.value]]))
         if (!row) {
           if (expected !== null) revisionConflict(null)
           createBoard(key, name ?? 'Board', saved, 'user', clock())
@@ -989,6 +1141,7 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
       const head = revisionRecord(q.revision.get(row.board_id, row.head_revision))
       const merged = mergeBoardBodies({ base: base.body, mine: mine.value, theirs: head.body, prefer })
       const checked = payload(merged.body, 'board')
+      checkBoardTree(new Map([[row.board_id, checked.value]]))
       return {
         boardId: row.board_id, baseRevision: base.revision, headRevision: row.head_revision,
         body: merged.body, hash: checked.hash, conflicts: merged.conflicts, clean: merged.clean, unchanged: checked.hash === head.hash,
@@ -1044,6 +1197,7 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
       return tx(() => {
         const previous = q.importOf.get(importHash)
         if (previous) return { duplicate: true, ...parse(previous.result_json, 'import record') }
+        checkBoardTree(new Map(items.filter(item => !q.board.get(item.id)).map(item => [item.id, item.body.value])))
         const ts = clock()
         let deskResult = null
         if (desk) {
@@ -1092,6 +1246,7 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
       return tx(() => {
         if (q.boardCount.get().n + items.length > MAX_BOARDS) fail('BOARD_LIMIT', `At most ${MAX_BOARDS} Boards can be kept`, 409)
         for (const item of items) if (q.board.get(item.id)) fail('BOARD_EXISTS', 'A Board with this ID already exists; nothing was imported', 409)
+        checkBoardTree(new Map(items.map(item => [item.id, item.body.value])))
         const ts = clock()
         const boardResults = items.map(({ id, name, body }) => {
           createBoard(id, name, body, 'import', ts)

@@ -803,3 +803,129 @@ test('without FTS5 the same search runs on a plain index (substring match for ev
   store.saveBoard('agenda-weekly', { body: searchBoard('주간 회의', { labels: ['안건'] }), expectedRevision: 1 })
   assert.deepEqual([ids('회의록'), ids('안건')], [[], ['agenda-weekly']])
 })
+
+// ── Board tree (round i): parent and Agent places inside the Board body ──
+const placed = (title, parentBoardId, agents) => {
+  const value = board(title)
+  if (parentBoardId !== undefined) value.agenda.parentBoardId = parentBoardId
+  if (agents !== undefined) value.agenda.agents = agents
+  return value
+}
+const put = (store, id, value) => store.saveBoard(id, { body: value, expectedRevision: null })
+
+test('Board tree reads: path from the top, children, parent; a broken parent link is seen as a top', t => {
+  const store = fixture(t).open()
+  put(store, 'co', placed('OO회사'))
+  put(store, 'team', placed('전산', 'co'))
+  put(store, 'sub', placed('서버', 'team'))
+  assert.equal(store.boardParent('sub'), 'team')
+  assert.equal(store.boardParent('co'), null)
+  assert.deepEqual(store.boardChildren('co'), ['team'])
+  assert.deepEqual(store.boardPath('sub'), [{ boardId: 'co', title: 'OO회사' }, { boardId: 'team', title: '전산' }, { boardId: 'sub', title: '서버' }])
+  assert.deepEqual(store.boardPath('co'), [{ boardId: 'co', title: 'OO회사' }])
+  assert.deepEqual(store.boardPath('nope'), [])
+  const listed = store.listBoards().boards.find(item => item.boardId === 'sub')
+  assert.equal(listed.parentBoardId, 'team')
+  assert.deepEqual(listed.agents, [])
+})
+
+test('a parent that is archived or gone makes the child a top without rewriting the child', t => {
+  const fx = fixture(t)
+  const store = fx.open()
+  put(store, 'co', placed('회사'))
+  put(store, 'kid', placed('자식', 'co'))
+  const db = new DatabaseSync(fx.file(store))
+  db.prepare("UPDATE boards SET lifecycle='archived' WHERE board_id='co'").run()
+  db.close()
+  assert.deepEqual(store.boardPath('kid'), [{ boardId: 'kid', title: '자식' }])
+  assert.equal(store.boardParent('kid'), 'co') // stored value is kept as is
+  assert.equal(store.board('kid').headRevision, 1)
+})
+
+test('parent checks: self, descendant, missing parent and depth 8 are refused; old Boards without fields pass', t => {
+  const store = fixture(t).open()
+  put(store, 'plain', board('옛 Board')) // no fields at all
+  assert.deepEqual(store.boardAgents('plain'), [])
+  assert.equal(store.boardParent('plain'), null)
+  rejects(() => put(store, 'self', placed('자기', 'self')), 'BOARD_PARENT_CYCLE')
+  rejects(() => put(store, 'orphan', placed('고아', 'ghost')), 'BOARD_PARENT_MISSING')
+  assert.equal(store.board('orphan'), null)
+  put(store, 'a', placed('A'))
+  put(store, 'b', placed('B', 'a'))
+  put(store, 'c', placed('C', 'b'))
+  const aHead = store.board('a').headRevision
+  rejects(() => store.saveBoard('a', { body: placed('A', 'c'), expectedRevision: aHead }), 'BOARD_PARENT_CYCLE')
+  rejects(() => store.saveBoard('a', { body: placed('A', 'a'), expectedRevision: aHead }), 'BOARD_PARENT_CYCLE')
+  assert.equal(store.board('a').headRevision, aHead)
+  // Depth: a chain of 8 is fine, a 9th level is not.
+  let parent = 'c'
+  for (let level = 4; level <= 8; level++) { put(store, `d${level}`, placed(`L${level}`, parent)); parent = `d${level}` }
+  assert.equal(store.boardPath('d8').length, 8)
+  rejects(() => put(store, 'd9', placed('L9', 'd8')), 'BOARD_DEPTH_LIMIT')
+  // Moving a subtree under something deep also counts the subtree height.
+  put(store, 'x', placed('X'))
+  put(store, 'y', placed('Y', 'x'))
+  rejects(() => store.saveBoard('x', { body: placed('X', 'd8'), expectedRevision: 1 }), 'BOARD_DEPTH_LIMIT')
+  // Unchanged parent on an existing Board still saves.
+  store.saveBoard('b', { body: placed('B', 'a', [{ profileId: 'p1' }]), expectedRevision: 1 })
+})
+
+test('agents shape: not a list, bad profileId, bad scope and duplicates are INVALID_BOARD_AGENTS; scope defaults to board', t => {
+  const store = fixture(t).open()
+  for (const bad of ['x', {}, [null], [{ profileId: 3, scope: 'board' }], [{ profileId: '' }], [{ profileId: 'p', scope: 'all' }], [{ profileId: 'p' }, { profileId: 'p', scope: 'up' }]]) {
+    rejects(() => put(store, 'bad', placed('B', undefined, bad)), 'INVALID_BOARD_AGENTS')
+  }
+  assert.equal(store.board('bad'), null)
+  put(store, 'ok', placed('OK', undefined, [{ profileId: 'p1' }, { profileId: 'p2', scope: 'tree' }]))
+  assert.deepEqual(store.boardAgents('ok'), [{ profileId: 'p1', scope: 'board' }, { profileId: 'p2', scope: 'tree' }])
+  assert.deepEqual(store.listBoards().boards[0].agents, [{ profileId: 'p1', scope: 'board' }, { profileId: 'p2', scope: 'tree' }])
+})
+
+test('boardsForAgent and visibleBoardsForAgent widen by scope: board, up, down, tree', t => {
+  const store = fixture(t).open()
+  put(store, 'top', placed('회사'))
+  put(store, 'mid', placed('전산', 'top', [{ profileId: 'pb', scope: 'board' }, { profileId: 'pu', scope: 'up' }, { profileId: 'pd', scope: 'down' }, { profileId: 'pt', scope: 'tree' }]))
+  put(store, 'leaf', placed('서버', 'mid'))
+  put(store, 'other', placed('다른 회사'))
+  const seen = id => [...store.visibleBoardsForAgent(id)].sort()
+  assert.deepEqual(seen('pb'), ['mid'])
+  assert.deepEqual(seen('pu'), ['mid', 'top'])
+  assert.deepEqual(seen('pd'), ['leaf', 'mid'])
+  assert.deepEqual(seen('pt'), ['leaf', 'mid', 'top'])
+  assert.deepEqual(seen('nobody'), [])
+  assert.deepEqual(store.boardsForAgent('pu'), [{ boardId: 'mid', scope: 'up' }])
+  // The same Agent in two Boards: the union.
+  store.saveBoard('other', { body: placed('다른 회사', undefined, [{ profileId: 'pb' }]), expectedRevision: 1 })
+  assert.deepEqual(seen('pb'), ['mid', 'other'])
+})
+
+test('mergeBoard and importPortable run the same tree checks', t => {
+  const store = fixture(t).open()
+  put(store, 'a', placed('A'))
+  put(store, 'b', placed('B', 'a'))
+  rejects(() => store.mergeBoard('a', { body: placed('A', 'b'), baseRevision: 1 }), 'BOARD_PARENT_CYCLE')
+  rejects(() => store.mergeBoard('a', { body: placed('A', 'zzz'), baseRevision: 1 }), 'BOARD_PARENT_MISSING')
+  rejects(() => store.mergeBoard('a', { body: placed('A', undefined, 'no'), baseRevision: 1 }), 'INVALID_BOARD_AGENTS')
+  // Import: parent inside the same import is fine, a cycle inside it or a missing parent is not, and nothing is written.
+  const item = (boardId, body) => ({ boardId, title: boardId, body })
+  rejects(() => store.importPortable({ boards: [item('i1', placed('1', 'i2')), item('i2', placed('2', 'i1'))] }), 'BOARD_PARENT_CYCLE')
+  rejects(() => store.importPortable({ boards: [item('i3', placed('3', 'ghost'))] }), 'BOARD_PARENT_MISSING')
+  rejects(() => store.importPortable({ boards: [item('i4', placed('4', undefined, [{ profileId: 1 }]))] }), 'INVALID_BOARD_AGENTS')
+  assert.equal(store.board('i1'), null)
+  assert.equal(store.board('i3'), null)
+  store.importPortable({ boards: [item('i5', placed('5', 'i6')), item('i6', placed('6', 'a'))] })
+  assert.deepEqual(store.boardPath('i5').map(p => p.boardId), ['a', 'i6', 'i5'])
+  store.importPortable({ boards: [item('i7', board('옛'))] })
+})
+
+test('tree reads and checks add no table or column and keep user_version', t => {
+  const fx = fixture(t)
+  const store = fx.open()
+  put(store, 'a', placed('A', undefined, [{ profileId: 'p' }]))
+  store.visibleBoardsForAgent('p')
+  const db = new DatabaseSync(fx.file(store))
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 4)
+  const names = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name)
+  assert.ok(!names.some(name => /parent|agent_place|tree/i.test(name)))
+  db.close()
+})
