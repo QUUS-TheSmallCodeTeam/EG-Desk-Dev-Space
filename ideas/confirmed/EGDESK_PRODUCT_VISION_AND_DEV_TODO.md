@@ -130,7 +130,8 @@ Board is the reusable work pairing. It can contain browser cards, file cards, ch
   - 기존 Board 영역 안에서 그리면 자식 Board가 되고, 위쪽에 'A사 › 전산'처럼 경로가 보인다.
   - Board를 열면 바로 아래 자식 Board도 함께 열린다. 왼쪽 레일 '+'와 'Board로 저장'도 그리기로 들어간다.
   - 꺼져 있으면 지금의 '새 Board' 창 그대로다.
-  - 아직 없는 것: 왼쪽 레일의 계층 표시(지금은 평면 목록), 부모 영역을 끌어 옮길 때 자식이 따라가기(영역 끌기 자체가 없음).
+  - Board 제목을 끌면 그 Board와 열려 있는 자손 Board의 영역·카드가 함께 움직인다. 정렬 안내선은 없고, 되돌리기 한 단계로 기록되지 않는다.
+  - 아직 없는 것: 왼쪽 레일의 계층 표시(지금은 평면 목록).
 
 ### Card
 
