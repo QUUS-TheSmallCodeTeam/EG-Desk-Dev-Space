@@ -79,6 +79,18 @@ Board
 
 Board can be nested, but the product should treat this as a work decomposition graph, not a folder tree. Deep nesting can exist in the data model, while the Desk UI shows the active slice.
 
+<a id="board-tree"></a>
+### Board tree, drawn region, and Agents on a Board (round i, 2026-11-30)
+
+All three live in the Board body JSON; the Desk store file version is unchanged.
+
+- `agenda.parentBoardId`: the parent Board id or null. The store refuses a cycle (`BOARD_PARENT_CYCLE`), a parent that does not exist (`BOARD_PARENT_MISSING`), and nesting deeper than 8 (`BOARD_DEPTH_LIMIT`) in `saveBoard`, `mergeBoard`, and `importPortable`. An archived parent is a broken link: path reads treat the child as a top Board and the child's data is not rewritten.
+- `agenda.region`: the Desk rectangle of a Board drawn on the canvas. A Board with no cards is still drawn from it, also after a restart.
+- `agenda.agents`: `[{ profileId, scope }]` with scope `board` (this Board), `up` (and its ancestors), `down` (and its descendants), or `tree` (both). One entry per Agent (`INVALID_BOARD_AGENTS`).
+- Store reads: `boardParent`, `boardChildren`, `boardPath`, `boardAgents`, `boardsForAgent`, `visibleBoardsForAgent`. `GET /v1/boards` items carry `parentBoardId` and `agents`.
+- Screen (flags, default off): `EGDESK_BOARD_DRAW` draws a Board with Option+drag on the canvas, nests it inside the Board region it was drawn in, shows the path ('A사 › 전산') in the top bar, and opens the direct child Boards with their parent. `EGDESK_BOARD_AGENTS` places an Agent by dragging it from the Chat panel onto a Board region, sets its scope from the Agent mark, and stores the Agent's owner on its profile. When the store refuses a save, a new drawn Board is rolled back and an existing Board is marked unsaved.
+- Turn context (flag `EGDESK_PLACE_CONTEXT`, default off): see [DECISION_MODEL_CONTEXT_SETUP.md#context-layers](./DECISION_MODEL_CONTEXT_SETUP.md#context-layers).
+
 On an infinite canvas, a Board is distinguished by:
 
 ```text

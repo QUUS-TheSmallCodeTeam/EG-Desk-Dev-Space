@@ -117,13 +117,20 @@ Board is the reusable work pairing. It can contain browser cards, file cards, ch
 - Board는 대화가 일어나는 장소이자 그 장소를 보여 주는 화면이다.
 - Board 안에 Board를 둘 수 있어서 장소도 층을 이룬다. 맨 위는 'OO회사'처럼 가상 개념의 최상위다.
 - 장소는 물리적인 곳이 아니어도 된다. 회사 서버 스냅샷 같은 것은 장소가 아니라, 그 장소(회사)에서 이야기하는 대상이다.
-- 지금 코드에는 Board 안 Board가 없다. `boards` 표에 부모 칸이 없다(2026-11-29 확인). 카드 묶음(캔버스 그룹)은 그룹 안에 그룹이 되지만 Board가 아니다.
+- 라운드 i(2026-11-30)에서 Board 안 Board를 넣었다. 부모는 Board 본문의 `agenda.parentBoardId`에 두고, 저장 파일 버전은 그대로다. 깊이는 8까지이고 순환과 없는 부모는 저장소가 거절한다. [데이터 계약](../../apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md#board-tree)
+- 카드 묶음(캔버스 그룹)은 그룹 안에 그룹이 되지만 Board가 아니다.
 
 **Board 만들기는 시각적 흐름이다 (owner 2026-11-30).**
 - 캔버스에서 카드를 둘러 영역을 그리면 그 자리가 Board가 된다. 이름은 영역 위에서 바로 쓴다.
 - Board 영역 안에 영역을 그리면 Board 안 Board가 된다. 위쪽에는 지금 있는 장소가 'A사 › 전산'처럼 보인다.
 - 지금의 '새 Board' 창(이름 입력, 화면 체크 목록, 저장)은 폼이라 이 흐름으로 바꾼다. 그 창은 Board를 '저장할 화면 목록'으로 다루고 Chat 대화·방을 저장하지 않는다. [지금 흐름 AG-01](./EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-ag-01)
 - 화면에 들어갈 이름과 문구는 이름 규칙대로 구현 때 정한다.
+- 라운드 i 구현(플래그 `EGDESK_BOARD_DRAW`, 기본 꺼짐):
+  - 선택 도구에서 Option+드래그로 영역을 그리고 제목 자리에서 이름을 쓴다. Enter는 확정, Esc는 취소다.
+  - 기존 Board 영역 안에서 그리면 자식 Board가 되고, 위쪽에 'A사 › 전산'처럼 경로가 보인다.
+  - Board를 열면 바로 아래 자식 Board도 함께 열린다. 왼쪽 레일 '+'와 'Board로 저장'도 그리기로 들어간다.
+  - 꺼져 있으면 지금의 '새 Board' 창 그대로다.
+  - 아직 없는 것: 왼쪽 레일의 계층 표시(지금은 평면 목록), 부모 영역을 끌어 옮길 때 자식이 따라가기(영역 끌기 자체가 없음).
 
 ### Card
 
@@ -172,10 +179,16 @@ Agent를 식별하는 질문은 ‘어느 창인가?’가 아니라 **‘누구
 - DM에서도 Board를 일부러 막지 않는다. 결정 모델이 Agent 설정에 맞게 Board 맥락을 가져온다. 장소 이동은 대화 흐름으로 한다.
 - 장소의 주제(예: 회사 서버 스냅샷)는 그 Board 영역에 이어져 보인다.
 - 지금 코드와 다른 점(2026-11-30 확인):
-  - Board에 '있는 Agent' 목록이 없고, Agent에 소유 칸도 없다.
+  - Board Thread는 Board(장소)에 묶이지 않은 그룹 대화다. 만드는 길도 DM 메시지를 'Board Thread로 옮기기'로 옮기는 것뿐이다(채팅 목록에 만들기 버튼 없음).
   - Board 대화(Board Thread)에 붙는 Board 블록은 멤버와 최근 메시지 12개까지다. Board의 카드·자료는 들어가지 않는다.
   - Board 대화에서는 주제 기억 등 결정 모델 기능 6개가 꺼진다. [목록](../../apps/firefox-ui-demo/docs/DECISION_MODEL_CONTEXT_SETUP.md#context-layers)
   - 채팅 입력 단어와 맞는 저장 Board는 추천만 한다(최대 3개).
+- 라운드 i 구현(2026-11-30, 플래그 기본 꺼짐):
+  - Agent 두기(`EGDESK_BOARD_AGENTS`): 오른쪽 Chat 패널 맨 위 'Agent 두기' 칸에서 Agent를 Board 영역에 끌어다 놓는다. Board 본문 `agenda.agents`에 `{profileId, scope}`로 저장한다.
+  - 영역 제목줄의 Agent 원을 눌러 볼 수 있는 범위(이 Board만·상위까지·하위까지·위아래 모두)를 고르거나 뺀다.
+  - Agent 소유는 프로필에 한 줄로 저장한다. Agent 지침에는 넣지 않는다.
+  - 장소 맥락(`EGDESK_PLACE_CONTEXT`): 턴 전 맥락 고르기가 그 Agent가 볼 수 있는 Board를 후보로 내고 결정 모델이 고른다. DM에서도 같다. [결정 모델 문서](../../apps/firefox-ui-demo/docs/DECISION_MODEL_CONTEXT_SETUP.md#context-layers)
+  - 실제 마우스로 끌어 놓는 동작은 확인하지 못했다(자동 조작으로는 끌어놓기 이벤트만 보냄).
 
 `@A @B`로 같은 방에서 물으면 두 DM에 복사하는 것이 아니다. 두 Agent는 먼저 지목된 쪽이 답을 마칠 때까지 기다리지 않고 각자 생각을 진행한다. 이미 공개된 상대 발언이 자기 턴에 도착하면 하던 일을 이어가며 답할 수 있어야 한다. 접수는 읽음·동의가 아니며 자동 토론 횟수나 합의를 약속하지 않는다. [공개 발언과 진행 중인 턴의 계약](./EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-room-speech)
 
