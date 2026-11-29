@@ -199,8 +199,10 @@ test('the flag reaches the screen only through the bridge capability and every h
   assert.equal(source.split('...bridgeBoardDrawField(bridgeState),').length - 1, 2, 'both state updates carry the field');
   const gated = [
     /if \(state\.codex\?\.boardDrawUi === true && boardDrawBegins\(ev\)\) return;/,
-    /\(state\.codex\?\.boardDrawUi === true && boardDrawnRegion\(projection, rects\)\)/,
-    /if \(state\.codex\?\.boardDrawUi === true\) boardDrawNestRegion\(region, projection\);/,
+    /\(projection\.source\?\.agenda\?\.region && boardDrawnRegion\(projection, rects\)\)/,
+    /if \(projection\.source\?\.agenda\?\.parentBoardId\) boardDrawNestRegion\(region, projection\);/,
+    /if \(state\.codex\?\.boardDrawUi === true && !options\.boardDrawChild && !options\.jointAccess\) boardDrawOpenChildren\(projection\);/,
+    /if \(projection\.source\?\.agenda\?\.region && !projection\.jointAccess\) \{/,
     /state\.codex\?\.boardDrawUi === true \? boardDrawPathLabel\(projection\) : null/,
     /state\.codex\?\.boardDrawUi === true \? startBoardDraw\(\) : showBoardScopeChooser\(\)/,
   ];
@@ -317,3 +319,53 @@ test('with the flag off a pending entry is never read by the store answer (no ne
   });
   return sync('b1', {}, 't').then(result => { assert.equal(result.error, 'BOARD_DEPTH_LIMIT'); assert.deepEqual(calls, []); });
 });
+
+// ----------------------------------------- restart restore and opening a parent
+test('a drawn region is drawn from the saved body alone, so it also shows when a Desk is restored before the bridge reports the flag', () => {
+  const projection = { id: 'p', boardId: 'a', title: 'A사', offset: { x: 0, y: 0 }, source: { agenda: { id: 'a', region: rect(100, 50, 600, 400) } } };
+  const el = { dataset: {} };
+  const draw = compile(['boardDrawnRegion'], 'boardDrawnRegion', { BoardDraw: Draw, document: { getElementById: () => el } });
+  assert.deepEqual(draw(projection, []), rect(100, 50, 600, 400));
+  assert.equal(el.dataset.drawn, 'true');
+  assert.deepEqual(draw({ ...projection, offset: { x: 10, y: -5 } }, [rect(0, 0, 10, 10)]), rect(0, 0, 710, 445));
+  assert.equal(draw({ ...projection, source: { agenda: { id: 'a' } } }, []), null);
+});
+
+test('only the direct children open with a Board, once, in list order, never a grandchild or an open Board', () => {
+  const boards = [
+    { id: 'a', parentBoardId: null }, { id: 'b', parentBoardId: 'a' }, { id: 'c', parentBoardId: 'b' },
+    { id: 'd', parentBoardId: 'a' }, { id: 'e', parentBoardId: 'a' }, { id: 'e', parentBoardId: 'a' }, { id: 'a', parentBoardId: 'a' }, { id: 'z', parentBoardId: null },
+  ];
+  assert.deepEqual(Draw.directChildBoardIds(boards, 'a'), ['b', 'd', 'e']);
+  assert.deepEqual(Draw.directChildBoardIds(boards, 'a', { open: ['d'] }), ['b', 'e']);
+  assert.deepEqual(Draw.directChildBoardIds(boards, 'b'), ['c']);
+  assert.deepEqual(Draw.directChildBoardIds(boards, 'c'), []);
+  assert.deepEqual(Draw.directChildBoardIds(boards, null), []);
+  assert.deepEqual(Draw.directChildBoardIds(null, 'a'), []);
+});
+
+test('a drawn Board opens inside its open parent, else at its saved place when free, else by the ordinary rule', () => {
+  const region = rect(100, 100, 300, 200);
+  assert.deepEqual(Draw.drawnOpenOffset({ region, parentOffset: { x: 40, y: -20 }, occupied: [rect(0, 0, 9999, 9999)] }), { x: 40, y: -20 });
+  assert.deepEqual(Draw.drawnOpenOffset({ region, occupied: [rect(500, 500, 10, 10)] }), { x: 0, y: 0 });
+  assert.deepEqual(Draw.drawnOpenOffset({ region, occupied: [] }), { x: 0, y: 0 });
+  assert.equal(Draw.drawnOpenOffset({ region, occupied: [rect(350, 250, 100, 100)] }), null);
+  assert.deepEqual(Draw.drawnOpenOffset({ region, occupied: [rect(400, 100, 50, 50)] }), { x: 0, y: 0 }, 'touching is not overlapping');
+  assert.equal(Draw.drawnOpenOffset({ region: null }), null);
+  assert.equal(Draw.drawnOpenOffset({}), null);
+});
+
+test('opening a Board opens its direct children, skipping Boards already open (the caller gates it by the flag)', () => {
+  const run = codex => {
+    const opened = [], selected = [];
+    const store = { agendas: { b: { agenda: { id: 'b' } }, c: { agenda: { id: 'c' } }, d: { agenda: { id: 'd' } } } };
+    const fn = compile(['boardDrawOpenChildren'], 'boardDrawOpenChildren', {
+      BoardDraw: Draw, state: { codex, boards: { projections: { x: { boardId: 'a' }, y: { boardId: 'd' } } } }, boardDrawListCache: { at: 5 },
+      coerceAgendaStore: () => store, boardDrawBoardList: () => [{ id: 'b', parentBoardId: 'a' }, { id: 'c', parentBoardId: 'b' }, { id: 'd', parentBoardId: 'a' }],
+      openBoardSnapshot: (snap, o) => opened.push([snap.agenda.id, o]), selectBoardProjection: id => selected.push(id),
+    });
+    fn({ id: 'x', boardId: 'a' });
+    return { opened, selected };
+  };
+  assert.deepEqual(run({ boardDrawUi: true }), { opened: [['b', { focus: false, boardDrawChild: true }]], selected: ['x'] });
+}); 

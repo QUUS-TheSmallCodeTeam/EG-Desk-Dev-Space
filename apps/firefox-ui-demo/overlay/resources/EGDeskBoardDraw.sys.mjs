@@ -136,3 +136,34 @@ export function storeRejection(result) {
   const code = result && typeof result === 'object' ? result.error : null;
   return typeof code === 'string' && BOARD_STORE_REJECTIONS.includes(code) ? code : null;
 }
+
+/**
+ * Boards that open together with `parentId`: its direct children only, one step (no grandchildren), in list order,
+ * leaving out Boards already open. `boards` = [{ id, title, parentBoardId }] (live Boards: trashed and archived are not in it).
+ */
+export function directChildBoardIds(boards, parentId, { open = [] } = {}) {
+  if (!parentId) return [];
+  const skip = new Set(Array.isArray(open) ? open : []);
+  const seen = new Set();
+  const ids = [];
+  for (const board of Array.isArray(boards) ? boards : []) {
+    if (!board?.id || board.id === parentId || board.parentBoardId !== parentId || skip.has(board.id) || seen.has(board.id)) continue;
+    seen.add(board.id);
+    ids.push(board.id);
+  }
+  return ids;
+}
+
+const intersects = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+/**
+ * Where a Board with a drawn region opens, as the shift from its saved Desk position:
+ * with its parent open, the parent's shift (so it stays inside the parent); alone, its saved position when that
+ * place is free of what is open ({ x: 0, y: 0 }); otherwise null (the ordinary closest-empty-spot rule decides).
+ */
+export function drawnOpenOffset({ region, parentOffset = null, occupied = [] } = {}) {
+  const saved = savedRegion(region);
+  if (!saved) return null;
+  if (parentOffset && Number.isFinite(parentOffset.x) && Number.isFinite(parentOffset.y)) return { x: parentOffset.x, y: parentOffset.y };
+  return (Array.isArray(occupied) ? occupied : []).some(rect => finite(rect) && intersects(saved, rect)) ? null : { x: 0, y: 0 };
+}

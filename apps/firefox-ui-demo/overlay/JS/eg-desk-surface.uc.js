@@ -6768,7 +6768,7 @@
             toggleBoardRegionMenu(projection.id, ev.currentTarget);
           } }, deskIcon('menu'))));
       document.getElementById('egd-canvas-layer').prepend(region);
-      if (state.codex?.boardDrawUi === true) boardDrawNestRegion(region, projection);
+      if (projection.source?.agenda?.parentBoardId) boardDrawNestRegion(region, projection);
     }
     region.setAttribute('aria-label', `Board ${projection.title}`);
     const name = region.querySelector('.egd-board-region-name');
@@ -6778,7 +6778,7 @@
     syncBoardRegionMarks(region, projection);
     syncBoardRegionProject(region, projection);
     const rects = projection.members.map(m => document.getElementById(m.viewId)).filter(Boolean).map(persistentEntityGeometry);
-    const rect = (state.codex?.boardDrawUi === true && boardDrawnRegion(projection, rects)) || SurfaceState.boardRegionRect(rects, { fallback: projection.offset,...(projection.jointAccess&&jointDesk?.structure.is(projection)?{titleHeight:82}:{}) });
+    const rect = (projection.source?.agenda?.region && boardDrawnRegion(projection, rects)) || SurfaceState.boardRegionRect(rects, { fallback: projection.offset,...(projection.jointAccess&&jointDesk?.structure.is(projection)?{titleHeight:82}:{}) });
     Object.assign(region.style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` });
     if(projection.jointAccess&&jointDesk)jointDesk.structure.draw(projection);
     scheduleViewportBoardSync();
@@ -7377,6 +7377,12 @@
         || { x: 40, y: 80, width: 340, height: 180 }), { fallback: { x: 0, y: 0 } });
       const spot = SurfaceState.placeCanvasView({ size: saved, safe: safeViewportWorldRect(), occupied, gap: 24 });
       projection.offset = { x: spot.x - saved.x, y: spot.y - saved.y };
+      // Round i (L64): a drawn Board opens at its saved place (inside its parent when that is open), not at the closest empty spot.
+      if (projection.source?.agenda?.region && !projection.jointAccess) {
+        const drawn = BoardDraw.drawnOpenOffset({ region: projection.source.agenda.region, occupied,
+          parentOffset: Object.values(state.boards.projections).find(p => p.boardId === projection.source.agenda.parentBoardId)?.offset || null });
+        if (drawn) projection.offset = drawn;
+      }
       if (projection.jointAccess && options.offset && [options.offset.x,options.offset.y].every(Number.isFinite)) projection.offset={...options.offset};
       state.boards.projections[projection.id] = projection;
       state.agenda.suppressDirty = true;
@@ -7406,6 +7412,8 @@
       state.setCanvasPanTarget?.(SurfaceState.revealRectPan(persistentEntityGeometry(region), safeViewportRect(),
         { pan: state.panTarget, zoom: state.zoomTarget }), { immediate: true });
     }
+    // Round i (L64): opening a Board also opens its direct child Boards where they were drawn (one step; the view is a cut, not the whole tree).
+    if (state.codex?.boardDrawUi === true && !options.boardDrawChild && !options.jointAccess) boardDrawOpenChildren(projection);
     scheduleDeskSessionSave();
     return projection;
   }
@@ -9529,6 +9537,16 @@
   }
 
   const boardDrawPending = new Map(); // board id -> { prior, options } of the save now on its way to the Desk store (flag on only)
+  function boardDrawOpenChildren(parent) {
+    boardDrawListCache.at = 0;
+    const store = coerceAgendaStore();
+    const open = Object.values(state.boards.projections).map(p => p.boardId);
+    for (const id of BoardDraw.directChildBoardIds(boardDrawBoardList(), parent.boardId, { open })) {
+      if (store.agendas?.[id]) openBoardSnapshot(store.agendas[id], { focus: false, boardDrawChild: true });
+    }
+    selectBoardProjection(parent.id);
+  }
+
   function boardDrawPriorState(store, agendaId) {
     return { snapshot: store.agendas?.[agendaId] || null, meta: store.meta?.[agendaId] || null, activeAgendaId: store.activeAgendaId,
       activeProjectionId: state.boards.activeProjectionId };
