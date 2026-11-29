@@ -106,6 +106,24 @@ fn main() -> ExitCode {
         println!("{db}");
         return ExitCode::SUCCESS;
     }
+    // repo-id needs no map: it must not create one in a repository that never used code-map
+    if command == "repo-id" {
+        return match scan::repo_id(&info.root) {
+            Ok(r) if as_json => {
+                println!("{}", json!({"repo_id": r.id, "shallow": r.shallow, "root_commits": r.root_commits}));
+                ExitCode::SUCCESS
+            }
+            Ok(r) => {
+                match (&r.id, r.shallow) {
+                    (Some(id), _) => println!("{id}"),
+                    (None, true) => println!("none: a shallow clone does not know its first commit (git fetch --unshallow)"),
+                    (None, false) => println!("none: no commits yet"),
+                }
+                ExitCode::SUCCESS
+            }
+            Err(problem) => fail(&format!("refused: {problem}"), 1),
+        };
+    }
     let mut map = match store::Store::open(&db) {
         Ok(map) => map,
         Err(problem) => return fail(&format!("code-map: {problem}"), 1),
@@ -155,17 +173,6 @@ fn main() -> ExitCode {
                 hooks::overview(&map, &info, 5, 8).map(|text| format!("{text}\nstop-check: {}", if hooks::stop_check_on(&map) { "on" } else { "off" }))
             }
         }
-        "repo-id" => scan::repo_id(&root).map(|r| {
-            if as_json {
-                json!({"repo_id": r.id, "shallow": r.shallow, "root_commits": r.root_commits}).to_string()
-            } else {
-                match (&r.id, r.shallow) {
-                    (Some(id), _) => id.clone(),
-                    (None, true) => "none: a shallow clone does not know its first commit (git fetch --unshallow)".into(),
-                    (None, false) => "none: no commits yet".into(),
-                }
-            }
-        }),
         "config" => match (positional.get(1).map(String::as_str), positional.get(2).map(String::as_str)) {
             (Some("stop-check"), value) => match value {
                 None => Ok(format!("stop-check: {}", map.setting("stop-check").unwrap_or_else(|| "off".into()))),

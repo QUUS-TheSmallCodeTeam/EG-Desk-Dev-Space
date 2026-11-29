@@ -351,8 +351,9 @@ class Hooks(unittest.TestCase):
         self.repo.cleanup()
 
     def run_hook(self, event, payload, raw=None):
+        # cwd: a hook with unreadable input logs next to the map of the folder it runs in; keep that inside the fixture
         out = subprocess.run(entry('hook', event), input=(raw if raw is not None else json.dumps(payload)).encode(),
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, cwd=self.repo.root)
         self.assertEqual(out.returncode, 0)
         self.assertEqual(out.stderr, b'')
         text = out.stdout.decode().strip()
@@ -404,7 +405,7 @@ class Hooks(unittest.TestCase):
 
     def run_stop(self, payload, env=None):
         out = subprocess.run(entry('hook', 'Stop'), input=json.dumps(payload).encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             timeout=60, env=dict(os.environ, **(env or {})))
+                             timeout=60, env=dict(os.environ, **(env or {})), cwd=self.repo.root)
         self.assertEqual((out.returncode, out.stderr), (0, b''))
         text = out.stdout.decode().strip()
         return json.loads(text) if text else None
