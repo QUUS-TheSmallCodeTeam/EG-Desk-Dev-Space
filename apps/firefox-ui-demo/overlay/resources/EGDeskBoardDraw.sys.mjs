@@ -126,3 +126,13 @@ export function boardPathText(titles, { maxChars = PATH_MAX_CHARS } = {}) {
   const last = list[list.length - 1];
   return last.length <= maxChars ? last : `${last.slice(0, Math.max(1, maxChars - 1))}${dots}`;
 }
+
+// The Desk store's refusals of a Board body (helper/egdesk-desk-store.mjs). Any other failure keeps today's behaviour
+// (the Board stays in this PC's settings); only these mean the Board itself is not acceptable.
+export const BOARD_STORE_REJECTIONS = Object.freeze(['BOARD_PARENT_CYCLE', 'BOARD_PARENT_MISSING', 'BOARD_DEPTH_LIMIT', 'INVALID_BOARD_AGENTS']);
+
+/** The refusal code in a save result ({ stored, error }), or null when the save was not refused for the Board's content. */
+export function storeRejection(result) {
+  const code = result && typeof result === 'object' ? result.error : null;
+  return typeof code === 'string' && BOARD_STORE_REJECTIONS.includes(code) ? code : null;
+}

@@ -7,7 +7,7 @@ const rect = (x, y, width, height) => ({ x, y, width, height });
 const source = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
 const server = readFileSync(new URL('../helper/codex-bridge-server.mjs', import.meta.url), 'utf8');
 const decl = name => {
-  const start = source.indexOf(`  function ${name}(`);
+  const start = Math.max(source.indexOf(`  function ${name}(`), source.indexOf(`  async function ${name}(`) + 8 > 8 ? source.indexOf(`  async function ${name}(`) + 2 : -1);
   assert.ok(start >= 0, name);
   return source.slice(start, source.indexOf('\n  }', start) + 4);
 };
@@ -167,10 +167,10 @@ test('a confirmed name saves the contained Views in place under the innermost pa
     saveCurrentAgendaState: o => (saves.push(o), { cards: o.memberIds.map(() => ({})) }), boardDoneNotice: m => notices.push(m),
   });
   assert.equal(commit(rect(0, 0, 100, 100), '전산'), true);
-  assert.deepEqual(saves, [{ agendaId: 'new-board', title: '전산', memberIds: ['in'], region: rect(0, 0, 100, 100), parentBoardId: 'company' }]);
+  assert.deepEqual(saves, [{ agendaId: 'new-board', title: '전산', memberIds: ['in'], region: rect(0, 0, 100, 100), boardDrawOwners: { in: null }, parentBoardId: 'company' }]);
   assert.deepEqual(notices, ['화면 1개를 Board로 저장했습니다.']);
   assert.equal(commit(rect(2000, 2000, 100, 100), '새 곳'), true);
-  assert.deepEqual(saves[1], { agendaId: 'new-board', title: '새 곳', memberIds: [], region: rect(2000, 2000, 100, 100) });
+  assert.deepEqual(saves[1], { agendaId: 'new-board', title: '새 곳', memberIds: [], region: rect(2000, 2000, 100, 100), boardDrawOwners: {} });
   assert.equal(notices[1], '빈 Board를 저장했습니다.');
 });
 
@@ -205,4 +205,115 @@ test('the flag reaches the screen only through the bridge capability and every h
     /state\.codex\?\.boardDrawUi === true \? startBoardDraw\(\) : showBoardScopeChooser\(\)/,
   ];
   for (const pattern of gated) assert.match(source, pattern);
+});
+
+// ------------------------------------------- a refused save leaves no new Board
+test('only the Desk store content refusals count as a rejection', () => {
+  for (const code of ['BOARD_PARENT_CYCLE', 'BOARD_PARENT_MISSING', 'BOARD_DEPTH_LIMIT', 'INVALID_BOARD_AGENTS']) {
+    assert.equal(Draw.storeRejection({ stored: 'prefs', error: code }), code);
+  }
+  for (const result of [null, undefined, {}, { stored: 'both' }, { stored: 'prefs', offline: true }, { stored: 'prefs', conflict: true },
+    { stored: 'prefs', error: 'BOARD_BODY_UNREADABLE' }, { stored: 'prefs', skipped: 'board-id' }, 'BOARD_DEPTH_LIMIT']) {
+    assert.equal(Draw.storeRejection(result), null);
+  }
+});
+
+const rejectionWorld = ({ existing = false } = {}) => {
+  const log = { notices: [], writes: [], removed: [], added: [], selected: [], unbound: [] };
+  const parentView = { id: 'v1' };
+  const projections = {
+    'egd-board-company': { id: 'egd-board-company', boardId: 'company', members: [] },
+    'egd-board-new': { id: 'egd-board-new', boardId: 'new', title: '전산', members: [{ viewId: 'v1' }] },
+  };
+  const store = { activeAgendaId: 'new', agendas: { new: { agenda: { id: 'new' } }, company: { agenda: { id: 'company' } } }, meta: { new: { title: '전산' }, company: { title: 'A사' } } };
+  const prior = { snapshot: existing ? { agenda: { id: 'new', title: 'old' } } : null, meta: existing ? { title: 'old' } : null,
+    activeAgendaId: 'company', activeProjectionId: 'egd-board-company' };
+  const state = { codex: { boardDrawUi: true }, boards: { projections, activeProjectionId: 'egd-board-new' }, agenda: { dirty: true } };
+  const regionEls = { 'egd-board-new': { remove: () => log.removed.push('egd-board-new') } };
+  const handler = compile(['boardDrawStoreRejected'], 'boardDrawStoreRejected', {
+    BoardDraw: Draw, state, coerceAgendaStore: () => store, writeAgendaStoreAndSync: next => (log.writes.push(structuredClone(next)), Object.assign(store, next), true),
+    document: { getElementById: id => id === 'v1' ? parentView : regionEls[id] || null },
+    removeViewFromBoard: view => log.unbound.push(view.id), addViewToBoard: (view, owner) => log.added.push([view.id, owner]),
+    selectBoardProjection: id => (log.selected.push(id), (state.boards.activeProjectionId = id)),
+    refreshBoardRegion: p => log.refreshed = p.id, syncViewportAgendaRail() {}, scheduleDeskSessionSave() {}, boardNotice: m => log.notices.push(m),
+  });
+  return { handler, log, state, store, prior, projections };
+};
+
+test('each refusal code leaves no new Board: saved copy, region and Board are gone and the Views go back', () => {
+  for (const code of Draw.BOARD_STORE_REJECTIONS) {
+    const w = rejectionWorld();
+    assert.equal(w.handler('new', { stored: 'prefs', error: code }, w.prior, { boardDrawOwners: { v1: 'egd-board-company' } }), true, code);
+    assert.equal('new' in w.store.agendas, false, code);
+    assert.equal('new' in w.store.meta, false, code);
+    assert.equal(w.store.activeAgendaId, 'company');
+    assert.equal('egd-board-new' in w.projections, false, code);
+    assert.deepEqual(w.log.removed, ['egd-board-new']);
+    assert.deepEqual(w.log.unbound, ['v1']);
+    assert.deepEqual(w.log.added, [['v1', 'egd-board-company']]);
+    assert.deepEqual(w.log.selected, ['egd-board-company']);
+    assert.deepEqual(w.log.notices, ['저장하지 못했습니다. 다시 시도하세요.']);
+  }
+});
+
+test('a refused new Board whose Views had no Board before leaves them on the Desk', () => {
+  const w = rejectionWorld();
+  w.handler('new', { stored: 'prefs', error: 'BOARD_PARENT_MISSING' }, w.prior, { boardDrawOwners: { v1: null } });
+  assert.deepEqual(w.log.added, []);
+  assert.deepEqual(w.log.unbound, ['v1']);
+});
+
+test('a refused save of an existing Board returns its saved copy and shows it as unsaved, keeping the Views', () => {
+  const w = rejectionWorld({ existing: true });
+  assert.equal(w.handler('new', { stored: 'prefs', error: 'INVALID_BOARD_AGENTS' }, w.prior, {}), true);
+  assert.deepEqual(w.store.agendas.new, { agenda: { id: 'new', title: 'old' } });
+  assert.deepEqual(w.store.meta.new, { title: 'old' });
+  assert.equal('egd-board-new' in w.projections, true);
+  assert.equal(w.projections['egd-board-new'].dirty, true);
+  assert.equal(w.state.agenda.dirty, true);
+  assert.deepEqual(w.log.unbound, []);
+  assert.deepEqual(w.log.removed, []);
+  assert.deepEqual(w.log.notices, ['저장하지 못했습니다. 다시 시도하세요.']);
+});
+
+test('saves that were not refused for the Board content change nothing', () => {
+  for (const result of [{ stored: 'both' }, { stored: 'prefs', offline: true }, { stored: 'prefs', conflict: true }, { stored: 'prefs', error: 'BOARD_BODY_UNREADABLE' }]) {
+    const w = rejectionWorld();
+    assert.equal(w.handler('new', result, w.prior, {}), false);
+    assert.deepEqual(w.log, { notices: [], writes: [], removed: [], added: [], selected: [], unbound: [] });
+    assert.equal('egd-board-new' in w.projections, true);
+  }
+});
+
+test('with the flag off the save path keeps no prior state and the store answer is not looked at', () => {
+  assert.match(source, /if \(state\.codex\?\.boardDrawUi === true\) boardDrawPending\.set\(agendaId, \{ prior: boardDrawPriorState\(store, agendaId\), options \}\);/);
+  assert.match(source, /\n    void syncBoardToStore\(agendaId, snapshot, store\.meta\[agendaId\]\.title\);/);
+  assert.match(source, /if \(typeof boardDrawPending !== 'undefined' && boardDrawPending\.has\(boardId\)\) \{/);
+});
+
+test('the save result of a pending drawn Board reaches the rollback once, and nothing is pending without the flag', () => {
+  const calls = [];
+  const pending = new Map([['b1', { prior: { p: 1 }, options: { o: 1 } }]]);
+  const sync = compile(['syncBoardToStore'], 'syncBoardToStore', {
+    BoardAgentAsk: { trackBoardAskLifecycleSave: async (id, run) => run(), boardAskLifecycleBusy: () => false },
+    deskStoreSync: () => ({ saveBoard: async () => ({ stored: 'prefs', error: 'BOARD_DEPTH_LIMIT' }) }),
+    syncBoardCanvasExport() {}, showBoardConflict() {}, loadBoardHistory() {}, document: { getElementById: () => null },
+    boardDrawPending: pending, boardDrawStoreRejected: (...args) => calls.push(args),
+  });
+  return sync('b1', {}, 't').then(async () => {
+    assert.deepEqual(calls, [['b1', { stored: 'prefs', error: 'BOARD_DEPTH_LIMIT' }, { p: 1 }, { o: 1 }]]);
+    assert.equal(pending.size, 0);
+    await sync('b1', {}, 't');
+    assert.equal(calls.length, 1);
+  });
+});
+
+test('with the flag off a pending entry is never read by the store answer (no new name is needed there)', () => {
+  const calls = [];
+  const sync = compile(['syncBoardToStore'], 'syncBoardToStore', {
+    BoardAgentAsk: { trackBoardAskLifecycleSave: async (id, run) => run(), boardAskLifecycleBusy: () => false },
+    deskStoreSync: () => ({ saveBoard: async () => ({ stored: 'prefs', error: 'BOARD_DEPTH_LIMIT' }) }),
+    syncBoardCanvasExport() {}, showBoardConflict() {}, loadBoardHistory() {}, document: { getElementById: () => null },
+  });
+  return sync('b1', {}, 't').then(result => { assert.equal(result.error, 'BOARD_DEPTH_LIMIT'); assert.deepEqual(calls, []); });
 });

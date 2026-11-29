@@ -6798,6 +6798,8 @@
   // A conflict never overwrites the stored head; the person chooses what happens next.
   async function syncBoardToStore(boardId, snapshot, title) {
     const result = await BoardAgentAsk.trackBoardAskLifecycleSave(boardId, () => deskStoreSync().saveBoard(boardId, snapshot, { title }));
+    // Round i (L64): only a save started with the flag on is ever pending here.
+    if (typeof boardDrawPending !== 'undefined' && boardDrawPending.has(boardId)) { const pending = boardDrawPending.get(boardId); boardDrawPending.delete(boardId); boardDrawStoreRejected(boardId, result, pending.prior, pending.options); }
     syncBoardCanvasExport();
     if (result.conflict && !BoardAgentAsk.boardAskLifecycleBusy(boardId)) showBoardConflict({ boardId, snapshot, title, headRevision: result.headRevision });
     else if (result.stored === 'both' && document.getElementById('egd-board-history')?.dataset.boardId === boardId) void loadBoardHistory();
@@ -7520,6 +7522,8 @@
     if (!snapshot) { boardNotice('저장할 Board를 선택하거나 새 Board의 포함 범위를 지정하세요.'); return null; }
     const store = coerceAgendaStore();
     const agendaId = snapshot.agenda.id;
+    // Round i (L64): what this save replaces, kept only with the flag on so a refused save can be put back.
+    if (state.codex?.boardDrawUi === true) boardDrawPending.set(agendaId, { prior: boardDrawPriorState(store, agendaId), options });
     store.activeAgendaId = agendaId;
     store.agendas[agendaId] = snapshot;
     store.meta[agendaId] = {
@@ -9353,9 +9357,51 @@
       .map(view => ({ id: view.id, rect: persistentEntityGeometry(view) }));
     const memberIds = BoardDraw.containedViewIds(rect, views);
     const parentBoardId = BoardDraw.parentBoardForRect(rect, boardDrawRegions());
-    const saved = saveCurrentAgendaState({ agendaId: newAgendaId(), title, memberIds, region: rect, ...(parentBoardId ? { parentBoardId } : {}) });
+    const boardDrawOwners = Object.fromEntries(memberIds.map(id => [id, document.getElementById(id)?.dataset?.projectionId || null]));
+    const saved = saveCurrentAgendaState({ agendaId: newAgendaId(), title, memberIds, region: rect, boardDrawOwners, ...(parentBoardId ? { parentBoardId } : {}) });
     if (!saved) return false;
     boardDoneNotice(saved.cards?.length ? `화면 ${saved.cards.length}개를 Board로 저장했습니다.` : '빈 Board를 저장했습니다.');
+    return true;
+  }
+
+  const boardDrawPending = new Map(); // board id -> { prior, options } of the save now on its way to the Desk store (flag on only)
+  function boardDrawPriorState(store, agendaId) {
+    return { snapshot: store.agendas?.[agendaId] || null, meta: store.meta?.[agendaId] || null, activeAgendaId: store.activeAgendaId,
+      activeProjectionId: state.boards.activeProjectionId };
+  }
+
+  // The Desk store refused this Board (BOARD_PARENT_CYCLE / _MISSING / BOARD_DEPTH_LIMIT / INVALID_BOARD_AGENTS): put the screen back as before the save.
+  // A new Board leaves nothing behind (no saved copy, no region, its Views go back to the Board they were in).
+  // An existing Board keeps what was on screen but returns to its earlier saved copy and shows '저장 안 됨'.
+  function boardDrawStoreRejected(agendaId, result, prior, options = {}) {
+    if (!BoardDraw.storeRejection(result)) return false;
+    const store = coerceAgendaStore();
+    if (prior.snapshot) { store.agendas[agendaId] = prior.snapshot; store.meta[agendaId] = prior.meta; }
+    else { delete store.agendas[agendaId]; delete store.meta[agendaId]; }
+    store.activeAgendaId = prior.activeAgendaId;
+    writeAgendaStoreAndSync(store);
+    const projection = Object.values(state.boards.projections).find(item => item.boardId === agendaId);
+    if (!prior.snapshot) {
+      if (projection) {
+        for (const viewId of projection.members.map(member => member.viewId)) {
+          const view = document.getElementById(viewId);
+          if (!view) continue;
+          removeViewFromBoard(view);
+          const owner = options.boardDrawOwners?.[viewId];
+          if (owner && state.boards.projections[owner]) addViewToBoard(view, owner);
+        }
+        delete state.boards.projections[projection.id];
+        document.getElementById(projection.id)?.remove();
+      }
+      if (prior.activeProjectionId && state.boards.projections[prior.activeProjectionId]) selectBoardProjection(prior.activeProjectionId);
+      else { state.boards.activeProjectionId = null; state.agenda.dirty = false; }
+    } else if (projection) {
+      projection.dirty = true; state.agenda.dirty = true;
+      refreshBoardRegion(projection);
+    }
+    syncViewportAgendaRail();
+    scheduleDeskSessionSave();
+    boardNotice(BoardDraw.BOARD_DRAW_TEXT.saveFailed);
     return true;
   }
 
