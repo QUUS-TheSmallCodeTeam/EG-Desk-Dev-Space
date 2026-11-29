@@ -433,3 +433,133 @@ owner 질문: "온톨로지는 따로 플러그인 같은 걸로 만들어서 �
    - 단위 시험 17개를 경고까지 오류로 취급해 돌려 모두 통과했다.
    - Claude Code(Haiku)로 `Store.add_note` 안을 편집했다. 편집 직전 hook이 "this edit touches Store.add_note"를 내고 그 메모를 맨 앞에 두었다. 편집 뒤에는 add_note 메모만 stale이 됐고, 같은 파일의 update_note 메모는 그대로였다.
    - Codex(`-c` 방식)는 `Store.update_note` 안에 줄을 추가하는 패치를 썼다. 편집 직전에 `touched=Store.update_note`로 판정했고, 편집 뒤에는 update_note 메모만 stale이 됐다.
+
+## 14. 온톨로지 연계와 러스트 백엔드 (owner 방향 2026-11-29 15:2x, 세부는 제안)
+
+owner: "온톨로지 기능이랑 연계되어야 하는거잖아", "그리고 백엔드는 러스트로". §13의 code-map은 지금 온톨로지와 연결이 전혀 없다. 이 절은 그 둘을 잇는 방식과 러스트 이식을 정한다.
+
+### 14.1 기준 (먼저 정함)
+
+1. **원본 규약은 하나:** SQLite가 원본이고(§12.0), 다시 만들 수 없는 것(메모, 연결)만 내보낸다.
+2. **손으로 쓴 개념과 자동 생성물을 섞지 않는다:** 개념(지금 102개)은 온톨로지에, 코드 구조(EG-Desk만 심볼 9,832개)는 code-map에 둔다.
+3. **개념과 코드는 안정된 id로 잇는다:** 개념 id(`egdesk.desk`)와 코드 위치(저장소 id + `경로#심볼` + 지문)를 쓴다.
+4. **사용자 컴퓨터에 깔 것을 최소로:** 실행 파일 하나로 돌고 python·node가 필요 없어야 한다. 외부 규격(Claude Code·Codex)에 묶이는 부분은 얇은 어댑터로만 둔다.
+5. **EG-Desk 안에서는 hook 없이 EG-Desk가 직접 넣는다:** EG-Desk 자신이 하니스이기 때문이다. 바깥 Claude Code·Codex에는 같은 코어를 hook·MCP로 붙인다.
+6. **'위'·'아래' 규칙:** 바깥 도구에는 세계 쪽(코드 지도, 개념 연결)만 나가고, Agent 기억은 나가지 않는다.
+
+### 14.2 지금 사실 (2026-11-29 코드 확인)
+
+- **온톨로지:** `ontology.sqlite`(프로필별)이다.
+  - 개념 102개(`ontology_concepts`: id, type, layer, source_path, body, payload_json)
+  - 개념 관계 383개(`ontology_edges`). 관계는 uses 59, contains 46, defines 45, represented_by 29 등이다.
+  - 스냅샷 2개, 발생 14개, 참조 관계 8개, 원본 문서 58개
+  - **관계의 양 끝은 반드시 개념(외래 키)이다.** 그래서 코드 위치를 관계의 끝점으로 그대로 쓸 수 없다.
+  - HTTP는 `GET /ontology/graph`와 `/ontology/health`뿐이고 쓰기는 없다.
+- **code-map:** §13을 보라. 저장소별 SQLite, 구조와 메모, 메서드 단위 지문(h2)이 있다. 지금 구현은 Python v0다.
+- **EG-Desk 러스트:** `helper-rust/egdesk-helper`(3,745줄; tokio·serde·clap)가 있다.
+  - 하는 일은 터미널 PTY와 macOS 화면 관찰이다.
+  - Node가 stdio로 JSON 한 줄씩 주고받는다(`egdesk-host-agent.mjs`).
+  - SQLite는 아직 쓰지 않는다. Windows 빌드 여부는 미확인이다.
+- **EG-Desk에 붙일 자리:**
+  - 도구 목록: `codex-chat-runtime.mjs`의 목록을 Codex에는 dynamicTools로, Claude에는 프로세스 안 MCP(`egdesk-claude-mcp.mjs`)로 똑같이 준다.
+  - 턴 맥락: `egdesk-turn-memory-wiring.mjs`가 턴마다 `ontologyStore.readGraph()`를 읽는다. 사용자 설정에서는 꺼져 있다.
+  - 파일 감시: `egdesk-file-watch.mjs`가 `file.changed` 이벤트로 `{rootId, relativePath, change}`를 보낸다.
+
+### 14.3 잇는 방식 (추천)
+
+**연결 표는 온톨로지 쪽에 새로 둔다: `ontology_code_links`(가칭).**
+
+| 열 | 뜻 |
+|---|---|
+| id | 연결 id |
+| concept_id | `ontology_concepts.id`(외래 키) |
+| relation | implemented_in, documented_in, tested_by, configured_in (§10의 관계) |
+| repo_id | 저장소 id: 최초 커밋 해시. 복제하거나 폴더 이름을 바꿔도 같다 |
+| anchor | `경로` 또는 `경로#Class.method` |
+| anchor_fingerprint | 연결할 때의 지문(파일 blob 또는 심볼 지문) |
+| commit, declared_by, created_at, stale | 근거와 상태 |
+
+- **온톨로지 쪽에 두는 이유:** 개념의 주인은 EG-Desk 온톨로지이고, 한 개념이 여러 저장소에 구현될 수 있다(예: Grammar-ON은 서버 폴더 3개). 저장소 쪽(.git 안)에 두면 개념을 저장소마다 복사해야 한다.
+- **code-map 메모에는 개념 태그만 둔다:** 개념 id 목록을 달고, 개념 내용은 복사하지 않는다.
+- **연결의 낡음 판정:** EG-Desk가 연결을 읽을 때 code-map의 현재 지문과 비교한다. 메모와 같은 규칙이다.
+- **시간 축:** 개념 스냅샷의 past·present·future와 code-map 메모의 시간 상태를 같은 이름으로 쓴다. 그래서 '앞으로' 스냅샷의 개념이 future 메모나 구현 예정 위치와 이어진다(현황판의 '앞으로·후보 공간'과 같은 구조).
+- **합치는 안은 버린다:** 코드 심볼을 개념으로 넣는 방식이다. 손으로 쓴 개념 102개가 자동 생성물 1만 개에 묻히고, 지도 카드(중첩 사각형)가 감당하지 못한다.
+
+**실제 개념과 코드 위치로 본 예** (code-map 검색 결과이고, 확정은 사람이 한다):
+
+| 개념 | 관계 | 코드 위치 |
+|---|---|---|
+| `egdesk.desk` (Desk) | implemented_in | `apps/firefox-ui-demo/helper/egdesk-desk-store.mjs#openDeskStore` |
+| `entity.llm_chat_session` | implemented_in | `apps/firefox-ui-demo/helper/codex-chat-runtime.mjs#CodexChatRuntime` (메서드 closeSession 등까지 잡힘) |
+| `egdesk.agenda` (Board) | tested_by / documented_in | `apps/firefox-ui-demo/scripts/verify-firefox-mcp-agenda-lifecycle.mjs`, `ontology/concepts/egdesk-agenda.md` |
+| `egdesk.run_bubble` (Run Bubble) | (없음) | 짝을 못 찾았다. 이름이 비슷한 `ChatBubble` 아이콘이 잘못 걸렸다 |
+
+마지막 줄이 이름만 맞춰 자동으로 확정하면 안 되는 근거다. 동시에 '구현 위치가 없는 개념' 점검(§10의 층을 넘는 점검)의 예이기도 하다.
+
+### 14.4 누가 쓰나
+
+- **연결 만들기:**
+  - 사람이 확정한다. 지도 카드나 명령에서 개념을 고르고 코드 위치를 지정한다.
+  - 에이전트는 MCP 도구로 '제안'만 하고 사람이 확인한다. 이는 §9.2의 쓰기 정책(결정 대기)과 같은 원칙이다.
+  - 이름 일치로 만든 자동 후보는 제안 목록에만 둔다.
+- **쓰는 주체는 하나:** 온톨로지 쓰기는 EG-Desk 브리지만 한다(§12.2). 바깥 Claude Code·Codex는 연결을 읽고 제안만 한다. code-map 메모 쓰기는 지금처럼 code-map 코어가 한다.
+- **온톨로지 쓰기 API(새로):**
+  - 연결 추가·조회 경로를 만들고, 지금 `GET /ontology/graph`와 같은 가드(loopback, Firefox 프로필 확인)를 건다.
+  - 연결 내보내기를 JSONL로 만든다(§12.0). 이로써 지금 온톨로지가 '한 번 가져온 뒤 굳은' 문제도 같이 풀린다.
+
+### 14.5 러스트 백엔드 (owner 결정 15:2x)
+
+**구성(제안):** `helper-rust`를 cargo workspace로 바꾼다.
+
+| 크레이트 | 하는 일 |
+|---|---|
+| `code-map-core`(lib) | 저장, 훑기, 심볼 추출, 메모, 지문, 내보내기, WM 가져오기, 개념 연결 읽기 |
+| `code-map`(bin) | CLI, `hook <Event>`, `serve --stdio`(JSON-RPC: MCP의 tools/list·tools/call과 EG-Desk 내부용 `codemap/context`·`codemap/refresh`·`codemap/links`) |
+| `egdesk-helper`(지금 것) | 그대로(터미널, 화면 관찰). 같은 workspace에서 빌드한다 |
+
+- **SQLite:** `rusqlite`의 `bundled`를 쓴다. SQLite 3.54를 바이너리 안에 넣고, 빌드 설정에 `SQLITE_ENABLE_FTS5`가 있어 trigram 검색을 그대로 쓴다. 단, bundled 빌드는 외래 키가 기본으로 켜져 있다(`SQLITE_DEFAULT_FOREIGN_KEYS=1`).
+- **심볼:** tree-sitter(0.27)와 JS/TS/Python/Rust 문법을 쓴다. 정확한 줄 범위를 얻어 지금의 '들여쓰기 추정'을 대신한다. 다른 언어는 지금처럼 정규식으로 처리한다.
+- **EG-Desk 내장:**
+  - 브리지가 `code-map serve --stdio`를 하나 띄운다. `egdesk-host-agent.mjs`와 같은 stdio JSON 방식이다.
+  - 도구 목록에 code-map 도구를 넣으면 EG-Desk 안의 Codex와 Claude가 모두 쓴다.
+  - 턴 맥락에서는 `codemap/context`를, `file.changed`에서는 `codemap/refresh`를 부른다.
+  - hook과 PostToolUse가 하던 일을 EG-Desk가 직접 한다.
+- **바깥 플러그인:** hooks.json과 MCP 설정이 python3 대신 이 바이너리를 부른다.
+
+**의존성 비교:**
+
+| | Python v0 | 러스트 |
+|---|---|---|
+| 사용자 컴퓨터에 필요한 것 | python3 3.9 이상, git | git만 |
+| Windows | python3가 기본으로 없음 | 바이너리 하나 |
+| 빌드 때 받는 크레이트 | 없음 | rusqlite(bundled), tree-sitter와 문법들, serde_json, clap 등. 빌드에 들어가고 사용자는 설치하지 않음 |
+| 외부 규격 | Claude Code·Codex 플러그인, hook, MCP (같음) | 같음 |
+
+**옮기는 방법:**
+- Python v0를 기준 구현으로 삼는다. hook·MCP·CLI를 하위 프로세스로 부르는 시험을 실행 파일만 바꿔 러스트 바이너리에도 똑같이 돌린다.
+- 지도 파일 스키마는 그대로 둔다. 옮기는 동안 두 구현이 같은 파일을 읽고 써도 된다.
+
+**미확인:** tree-sitter 문법 4개와 SQLite를 넣은 바이너리 크기, Windows 빌드.
+
+### 14.6 단계 (라운드 단위 제안)
+
+| 단계 | 내용 | 수용 기준 |
+|---|---|---|
+| R0 | 러스트 코어 이식(같은 스키마), CLI·hook·MCP | 같은 시험 묶음이 러스트 바이너리로 통과. EG-Desk·Grammar-ON에서 시간과 크기가 Python 이하 |
+| R1 | 온톨로지 쓰기 API, `ontology_code_links`, 연결 내보내기 | 연결 추가·조회·stale 판정. 지금 GET 가드 유지 |
+| R2 | EG-Desk 내장(플래그, 기본 꺼짐): `serve` 띄우기, 도구 목록·턴 맥락·파일 감시 연결 | EG-Desk 안 Codex·Claude 턴에 메모와 개념 맥락이 들어가고, 편집 뒤 stale |
+| R3 | 지도 카드에서 개념을 누르면 코드와 메모 보기, 연결 제안 확인 화면(새 문구 승인 필요) | 실창 확인 |
+| R4 | 바깥 플러그인을 러스트 바이너리로 바꾸고 배포 | Claude Code·Codex 실제 실행 |
+
+### 14.7 정해 주셔야 할 것 (괄호는 추천)
+
+1. **연결 위치:** 온톨로지 쪽 `ontology_code_links`(추천) 또는 code-map 쪽.
+2. **저장소 id:** 최초 커밋 해시(추천), 원격 주소, 폴더 경로 중 하나.
+3. **연결 확정:** 사람만(추천) 또는 에이전트 자동.
+4. **심볼 추출:** tree-sitter(추천, 정확하지만 바이너리가 커짐) 또는 지금 방식.
+5. **바깥 플러그인 바이너리 배포:**
+   - (가) EG-Desk가 깔려 있으면 EG-Desk의 바이너리를 쓴다(추천, EG-Desk 사용자 대상).
+   - (나) 플랫폼별 바이너리를 GitHub Release에 두고 설치 때 받는다.
+   - (다) 저장소에 바이너리를 커밋한다(비추천).
+6. **Python v0:** R0 통과 뒤 지운다(추천) 또는 남긴다.
+7. **이름:** code-map, map_*, ontology_code_links. 전부 가칭이다.
