@@ -9453,11 +9453,13 @@
     return boards;
   }
 
+  // The parent is looked for in the Board itself, the open Boards (a restored Desk keeps them) and this PC's saved list.
   function boardDrawPathLabel(projection) {
-    const parentBoardId = projection.source?.agenda?.parentBoardId;
-    if (!parentBoardId) return null;
-    const boards = boardDrawBoardList().filter(board => board.id !== projection.boardId)
-      .concat([{ id: projection.boardId, title: projection.title, parentBoardId }]);
+    const open = Object.values(state.boards.projections).filter(item => item && !item.jointAccess && item.boardId)
+      .map(item => ({ id: item.boardId, title: item.title, parentBoardId: item.source?.agenda?.parentBoardId || null }));
+    const boards = BoardDraw.mergeBoardLists([{ id: projection.boardId, title: projection.title, parentBoardId: projection.source?.agenda?.parentBoardId || null }],
+      open, boardDrawBoardList());
+    if (!boards.find(board => board.id === projection.boardId)?.parentBoardId) return null;
     const titles = BoardDraw.boardPathTitles(boards, projection.boardId);
     if (titles.length < 2) return null;
     return { text: BoardDraw.boardPathText(titles), full: titles.join(BoardDraw.BOARD_DRAW_TEXT.pathSeparator) };
@@ -13192,7 +13194,10 @@
 
   // Round i (L64): drawing a Board on the canvas shows only while the bridge reports capabilities.boardDraw (EGDESK_BOARD_DRAW=on).
   function bridgeBoardDrawField(bridgeState) {
-    return { boardDrawUi: bridgeState?.capabilities?.boardDraw === true };
+    const on = bridgeState?.capabilities?.boardDraw === true;
+    // The flag can arrive after the Desk was restored: the top bar is worked out once more then.
+    if (on && state.codex?.boardDrawUi !== true) window.setTimeout(() => { try { syncViewportBoardName(); } catch {} }, 50);
+    return { boardDrawUi: on };
   }
 
   // RT-05: the helper build this overlay was installed with. The launcher

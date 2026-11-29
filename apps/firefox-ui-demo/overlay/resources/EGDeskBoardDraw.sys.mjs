@@ -167,3 +167,22 @@ export function drawnOpenOffset({ region, parentOffset = null, occupied = [] } =
   if (parentOffset && Number.isFinite(parentOffset.x) && Number.isFinite(parentOffset.y)) return { x: parentOffset.x, y: parentOffset.y };
   return (Array.isArray(occupied) ? occupied : []).some(rect => finite(rect) && intersects(saved, rect)) ? null : { x: 0, y: 0 };
 }
+
+/**
+ * One Board list from several sources (earlier lists first): for each id the first usable title and the first parent
+ * found win, so a Board whose parent is missing in one source (a restored Desk, this PC's saved list, the Board list
+ * from the bridge) still gets it from another.
+ */
+export function mergeBoardLists(...lists) {
+  const byId = new Map();
+  for (const list of lists) {
+    for (const board of Array.isArray(list) ? list : []) {
+      if (!board?.id) continue;
+      const have = byId.get(board.id) || { id: board.id, title: null, parentBoardId: null };
+      if (!have.title && typeof board.title === 'string' && board.title.trim()) have.title = board.title;
+      if (!have.parentBoardId && typeof board.parentBoardId === 'string' && board.parentBoardId) have.parentBoardId = board.parentBoardId;
+      byId.set(board.id, have);
+    }
+  }
+  return [...byId.values()];
+}
