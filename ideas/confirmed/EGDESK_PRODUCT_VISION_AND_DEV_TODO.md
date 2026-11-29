@@ -113,6 +113,12 @@ becoming a saved Board revision.
 
 Board is the reusable work pairing. It can contain browser cards, file cards, chat cards, terminal cards, agent context, outputs, and workflow state. Nested Board is allowed as a work decomposition graph, but the UI should show the active slice instead of an infinite tree.
 
+**Board는 장소다 (owner 2026-11-29).**
+- Board는 대화가 일어나는 장소이자 그 장소를 보여 주는 화면이다.
+- Board 안에 Board를 둘 수 있어서 장소도 층을 이룬다. 맨 위는 'OO회사'처럼 가상 개념의 최상위다.
+- 장소는 물리적인 곳이 아니어도 된다. 회사 서버 스냅샷 같은 것은 장소가 아니라, 그 장소(회사)에서 이야기하는 대상이다.
+- 지금 코드에는 Board 안 Board가 없다. `boards` 표에 부모 칸이 없다(2026-11-29 확인). 카드 묶음(캔버스 그룹)은 그룹 안에 그룹이 되지만 Board가 아니다.
+
 ### Card
 
 Card is a view/runtime form. "Show it as a card" should be a first-class output mode, similar to "show it as a sheet" or "show it as slides." Browser, terminal, chat, file, report, and annotation cards are all card forms.
@@ -143,6 +149,15 @@ Agent를 식별하는 질문은 ‘어느 창인가?’가 아니라 **‘누구
 3. **판단:** 그 환경에서 무엇을 알고 무엇이 필요한지 판단한다. 내부 판단이나 작업 메모는 대화 발언이 아니다.
 4. **행동:** 화면을 읽거나 변경할 때에는 그 대상에 실제로 위임된 권한을 쓴다. 결과는 해당 실행의 기록에 연결한다.
 5. **대화:** 답은 받는 사람이 있는 채널에 그 Agent의 이름으로 보낸다. 사용자에게는 질문에 필요한 결론을, 요청하면 확인할 수 있는 근거를 준다. 시험 표식이나 엔진 진단을 Agent의 말처럼 붙이지 않는다.
+
+**장소·DM·소유 (owner 2026-11-29).**
+- Board 대화는 그 Board(장소)에서 일어나고, 그 Board에 있는 Agent가 참여한다. 장소가 그곳에 어떤 Agent가 있는지를 정한다.
+- 한 Agent는 여러 Board에 동시에 있을 수 있다.
+- DM은 장소에 속하지 않고, Agent를 대상으로 하는 대화다.
+- Agent의 소유(누구의 Agent인가: 조직·개인)와 장소(어느 Board에 있는가)는 다른 관계다. 그래서 조합이 된다. 예: A사 소유 Agent 하나가 A사 Board와 B사 Board에 동시에 있고, 따로 그 Agent와 DM도 한다.
+- 지금 코드와 다른 점(2026-11-29 확인):
+  - 대화방 구성원은 사람이 화면에서 정한다(`threads`·`room_members`). 장소에서 나오지 않는다.
+  - DM 기억 범위는 DM 하나(`dm:<대화 id>`)라, 같은 Agent와 나눈 다른 DM과 이어지지 않는다.
 
 `@A @B`로 같은 방에서 물으면 두 DM에 복사하는 것이 아니다. 두 Agent는 먼저 지목된 쪽이 답을 마칠 때까지 기다리지 않고 각자 생각을 진행한다. 이미 공개된 상대 발언이 자기 턴에 도착하면 하던 일을 이어가며 답할 수 있어야 한다. 접수는 읽음·동의가 아니며 자동 토론 횟수나 합의를 약속하지 않는다. [공개 발언과 진행 중인 턴의 계약](./EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-room-speech)
 
@@ -184,10 +199,15 @@ constraints, actions, and evidence. The current Ontology Desk Window visualizes
 and helps inspect/co-design that model; it is not a primary workflow in which an
 agent or end user manually manages the ontology.
 
-<a id="vision-membrain"></a>
-### MemBrain: 기억을 지금 질문에 맞게 읽는 층
+**저장과 지금 쓰임 (2026-11-29 확인).**
+- 운영 원본은 프로필별 SQLite(`ontology.sqlite`)다. `ontology/**/*.md`와 `graph.json`은 처음 넣을 때 쓴 씨앗이고, 그 뒤로 서로 맞추지 않는다. [저장 경계](../../apps/firefox-ui-demo/docs/ONTOLOGY_SQLITE_STORAGE.md)
+- Desk의 온톨로지 창은 이 원본을 브리지로 읽어 그리는 보기다. 창과 온톨로지 자체는 다르다.
+- 지금 구현된 쓰임은 보관·검사와 읽기(창, 결정 모델의 맥락 후보)뿐이다. 대화로 온톨로지를 고치는 쓰기와 Agent별 적용은 없다.
 
-MemBrain은 온톨로지 전체의 새 이름이 아니다. Agent가 **언제의 일이고, 무엇에 관한 말이며, 어떻게 아는지** 구분해 답하기 위한 작업명이다. 기존 영업 CRM인 Membrain과 혼동될 수 있어 공개 명칭은 확정하지 않는다. 파일 전체를 ‘과거/현재/미래’ 한 칸에 넣지 않는다. 질문의 ‘지금’이 한 시간인지 한 해인지는 호출하는 쪽에서 정한다. 같은 기록에서도 물리적 대상, 그 대상을 나타내는 디지털 장부, 미래 계획과 가정은 다를 수 있다. 과거임은 알지만 날짜를 모르는 사건, 별도 공지까지 유효한 조건, 시기 미정인 미래 계획, 시점 자체가 미상인 정보도 구별한다.
+<a id="vision-membrain"></a>
+### MemBrain: Agent 기억을 구성하는 기술
+
+MemBrain은 Agent 기억을 구성하는 기술의 이름이다(owner 2026-11-29). 기억을 넣고, 고르고, 지금 질문에 맞게 다시 읽는 일을 포함한다. 온톨로지 전체의 새 이름은 아니다. 온톨로지의 시점·출처 축을 써서 Agent가 **언제의 일이고, 무엇에 관한 말이며, 어떻게 아는지** 구분해 답하게 한다. 화면 이름은 따로 둔다(지금은 '주제 기억'). 공개 명칭으로 쓸 때는 같은 이름의 영업 CRM `Membrain`과의 혼동을 다시 본다. 파일 전체를 ‘과거/현재/미래’ 한 칸에 넣지 않는다. 질문의 ‘지금’이 한 시간인지 한 해인지는 호출하는 쪽에서 정한다. 같은 기록에서도 물리적 대상, 그 대상을 나타내는 디지털 장부, 미래 계획과 가정은 다를 수 있다. 과거임은 알지만 날짜를 모르는 사건, 별도 공지까지 유효한 조건, 시기 미정인 미래 계획, 시점 자체가 미상인 정보도 구별한다.
 
 - **같은 대화에서 큰 주제로 돌아오기(로컬 Codex Agent DM):** 한 DM에서 다른 일을 잠시 다룬 뒤 돌아오면, 이번 요청을 원래 주제에 연결하고 답에 필요한 상위 목적과 하위 결정만 골라 붙일 수 있다. ‘어느 주제에 속하는가’와 ‘어느 앞선 대화가 지금 답에 필요한가’는 별개다. 무관한 곁가지를 이번 추가 입력에서 빼도 채팅 원문이나 기존 엔진 이력은 바뀌지 않는다. Decisions를 켜는 것과 이전 대화를 그 서비스로 보낼 수 있게 하는 것은 별도 동의다. [Decisions에 전달되는 내용](../../apps/firefox-ui-demo/docs/DECISION_MODEL_CONTEXT_SETUP.md#membrain-turn-wire) · [같은 세션 토픽 트리와 권한 계약](./EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-session-topic-tree)
 - **시간 범위(설계):** 먼저 원문과 연결된 대화에서 *무슨 일의 언제*를 묻는지 해석한다. 인용 속 ‘다다음 주’의 기준은 오늘이 아닐 수 있다. 기준 사건·표현·시간대가 정해진 뒤에만 코드가 달력을 계산한다. 월·일·시 재귀 문항은 기본 경로가 아니다. 시간 해석은 어느 기록을 찾아야 하는지도 정한다. 예전 사용량 보고를 인용해 ‘그때 빠른 모드를 썼어?’라고 물으면 인용의 원래 세션과 당시 실제 실행 기록을 찾는다. 현재 작업자 목록으로 과거를 추정하지 않으며, 원본을 볼 수 없거나 실제 모드 기록이 없으면 확인할 수 없다고 답한다. [과거 실행을 묻는 사용자 예](./EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-quoted-usage-time) · [시간 선별 예시](../../apps/firefox-ui-demo/docs/DECISION_MODEL_CONTEXT_SETUP.md#temporal-refinement)

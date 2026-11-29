@@ -451,10 +451,12 @@ owner: "온톨로지 기능이랑 연계되어야 하는거잖아", "그리고 �
 
 - **온톨로지:** `ontology.sqlite`(프로필별)이다.
   - 개념 102개(`ontology_concepts`: id, type, layer, source_path, body, payload_json)
-  - 개념 관계 383개(`ontology_edges`). 관계는 uses 59, contains 46, defines 45, represented_by 29 등이다.
+  - 개념 관계 383개(`ontology_edges`). 관계는 wiki_link 68, uses 59, contains 46, defines 45, represented_by 29 등이다.
   - 스냅샷 2개, 발생 14개, 참조 관계 8개, 원본 문서 58개
   - **관계의 양 끝은 반드시 개념(외래 키)이다.** 그래서 코드 위치를 관계의 끝점으로 그대로 쓸 수 없다.
   - HTTP는 `GET /ontology/graph`와 `/ontology/health`뿐이고 쓰기는 없다.
+  - 이 SQLite가 온톨로지의 운영 원본이다. `ontology/**/*.md` 58개와 `graph.json`은 처음 넣을 때 쓴 씨앗이고, 그 뒤로 서로 맞추지 않는다([저장 경계](./ONTOLOGY_SQLITE_STORAGE.md)).
+  - Desk의 온톨로지 창(카드)은 이 원본을 `/ontology/graph`로 읽어 그리는 보기다(`overlay/resources/surface/EGDeskSurfaceOntology.mjs`). 창과 온톨로지 자체는 다르다.
 - **code-map:** §13을 보라. 저장소별 SQLite, 구조와 메모, 메서드 단위 지문(h2)이 있다. 지금 구현은 Python v0다.
 - **EG-Desk 러스트:** `helper-rust/egdesk-helper`(3,745줄; tokio·serde·clap)가 있다.
   - 하는 일은 터미널 PTY와 macOS 화면 관찰이다.
@@ -643,7 +645,7 @@ owner: "온톨로지 기능이랑 연계되어야 하는거잖아", "그리고 �
   4. 질의 문자열이 없는 `GET /ontology/graph`와 `/ontology/health`만 받는다.
   - 연결 경로는 이 가드 뒤에 붙인다.
 - **시험:** `egdesk-ontology-store.test.mjs`, `egdesk-ontology-http.test.mjs`, `egdesk-ontology-migration.test.mjs`가 있다. R1은 이 시험들을 늘린다.
-- **먼저 정할 것:** 14.7의 7번(이름)이다. 2번(저장소 id)과 3번(발언 기록 보관)은 2026-11-29에 정해졌다.
+- **먼저 정할 것:** 14.7의 7번(이름)과 8번(R1이 붙을 대상)이다. 2번(저장소 id)과 3번(발언 기록 보관)은 2026-11-29에 정해졌다.
 
 ### 14.7 정해 주셔야 할 것 (괄호는 추천)
 
@@ -665,7 +667,7 @@ owner: "온톨로지 기능이랑 연계되어야 하는거잖아", "그리고 �
 - **배포:** (가)와 (나)를 함께 쓴다. EG-Desk 빌드가 있으면 그것을 쓰고, 없으면 GitHub Release에서 받는다.
 - **순서:** R4를 R2와 같이 하거나 먼저 한다. 그 뒤 Python v0를 지운다. 6번도 이것으로 정해졌다.
 
-**결정 근거와 남은 것:** 2·3·5·6번은 위에서 정해졌고, 아래는 그 근거다. 7번만 남았다.
+**결정 근거와 남은 것:** 2·3·5·6번은 위에서 정해졌고, 아래는 그 근거다. 7번과 8번이 남았다.
 
 2. **저장소 id(결정됨):** 최초 커밋 해시(추천), 원격 주소, 폴더 경로 중 하나였다.
    - 사실(2026-11-29 확인): EG-Desk와 Grammar-ON은 최초 커밋이 하나씩이다(`7453f0f3`, `05522aff7`).
@@ -693,3 +695,8 @@ owner: "온톨로지 기능이랑 연계되어야 하는거잖아", "그리고 �
    - **추천:** (가)와 (나)를 함께 쓴다. EG-Desk 빌드가 있으면 그것을 쓰고, 없으면 Release에서 받는다. Release 빌드를 만들 플랫폼(macOS arm64·x64, Windows, Linux)을 정해야 한다. Windows와 Linux 빌드는 아직 미확인이다.
 6. **Python v0(결정됨: R4 뒤 지움):** R0는 통과했지만 플러그인이 아직 Python v0를 쓴다. 그래서 R4에서 플러그인이 바이너리로 바뀐 뒤 지운다(추천). 또는 계속 남긴다.
 7. **이름:** code-map, map_*, ontology_code_links. 전부 가칭이다.
+8. **R1이 붙을 대상 (2026-11-29 밤 추가):**
+   - 선택지
+     - (가) 운영 중인 온톨로지(`ontology.sqlite`)의 개념에 붙인다. Desk의 온톨로지 창은 그 연결을 보여 줄 수 있을 뿐이다.
+     - (나) Agent에 적용된 온톨로지('아래')에 붙인다. 그 적용은 아직 없다.
+   - 장소 모델을 먼저 정한 뒤 고른다. 장소 모델은 [비전 문서 Board 절](../../../ideas/confirmed/EGDESK_PRODUCT_VISION_AND_DEV_TODO.md#agenda)에 있다. 요지는 Board = 장소 = 화면, Board 안 Board, DM은 Agent 대상, 소유와 장소는 별개다.
