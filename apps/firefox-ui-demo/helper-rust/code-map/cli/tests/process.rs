@@ -242,3 +242,22 @@ fn parallel_hooks_and_note_writes_share_the_map() {
     let edits: i64 = con.query_row("SELECT COUNT(*) FROM events WHERE kind = 'edit'", [], |r| r.get(0)).unwrap();
     assert_eq!((parallel, edits), (4, 4));
 }
+
+#[test]
+fn checks_leave_no_map_behind() {
+    let repo = Repo::new("notrace");
+    let (code, out, _) = repo.run(&["repo-id"], "", &[]);
+    assert_eq!(code, 0);
+    assert_eq!(out.trim().len(), 40, "the first commit");
+    assert_eq!(repo.run(&["db-path"], "", &[]).0, 0);
+    // an unreadable hook input from inside the repository logs nothing there when there is no map yet
+    let (code, out, err) = repo.run(&["hook", "UserPromptSubmit"], "{not json", &[]);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
+    let folder = format!("{}/.git/code-map", repo.root);
+    assert!(!std::path::Path::new(&folder).exists(), "repo-id, db-path and a bad hook input leave no code-map folder");
+    // once the repository uses code-map, a bad input is logged next to its map
+    repo.hook("SessionStart", &json!({"cwd": repo.root, "source": "startup"}));
+    let (code, _, _) = repo.run(&["hook", "UserPromptSubmit"], "{not json", &[]);
+    assert_eq!(code, 0);
+    assert!(std::path::Path::new(&format!("{folder}/hook-errors.log")).exists());
+}

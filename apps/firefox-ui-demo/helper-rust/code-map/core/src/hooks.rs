@@ -531,8 +531,8 @@ fn log_error(payload: Option<&Value>, error: &str) {
     let cwd = payload.and_then(|p| str_field(p, "cwd")).unwrap_or("").to_string();
     if let Ok(info) = scan::repo_info(&cwd) {
         let db = scan::db_path(&info);
-        if let Some(folder) = std::path::Path::new(&db).parent() {
-            let _ = std::fs::create_dir_all(folder);
+        // Only next to an existing map: a repository that never used code-map gets no code-map folder from a hook.
+        if let Some(folder) = std::path::Path::new(&db).parent().filter(|f| f.is_dir()) {
             use std::io::Write;
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("hook-errors.log")) {
                 let _ = writeln!(f, "{} {}", now_ms(), take_chars(error, 500));
