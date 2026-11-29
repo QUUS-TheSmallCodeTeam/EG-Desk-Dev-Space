@@ -476,6 +476,68 @@ pub fn test_target(path: &str, files: &HashSet<String>) -> Option<String> {
     None
 }
 
+// ---- one file after an edit ----
+
+#[derive(Debug)]
+pub struct Refreshed {
+    pub ids: Vec<String>,
+    pub changed: Vec<String>,
+    pub file_changed: bool,
+}
+
+/// After an edit: re-read one file, swap in its nodes, and mark stale only the notes whose own lines changed. Notes on
+/// the file itself go stale on any change; notes on a symbol go stale when its fingerprint changed or it is gone.
+pub fn refresh_file(store: &mut Store, root: &str, rel: &str, session: Option<&str>) -> Result<Refreshed, String> {
+    let old = store.file_nodes(root, rel)?;
+    let full = format!("{root}/{rel}");
+    let mut nodes: Vec<NodeRow> = Vec::new();
+    let mut edges: Vec<Edge> = Vec::new();
+    let old_file = old.get(rel);
+    let meta = std::fs::symlink_metadata(&full).ok().filter(|m| m.is_file());
+    let file_changed = match meta {
+        Some(meta) => {
+            let blob = git(root, &["hash-object", "--", rel], None).ok().map(trimmed).filter(|s| !s.is_empty());
+            let lang = lang_of(rel);
+            let size = meta.len() as i64;
+            let tracked = old_file.map(|f| f.tracked).unwrap_or(false);
+            nodes.push(NodeRow {
+                path: rel.to_string(),
+                kind: "file".into(),
+                name: basename(rel).to_string(),
+                parent: dirname(rel).to_string(),
+                blob: blob.clone(),
+                lang: lang.map(str::to_string),
+                size: Some(size),
+                line: None,
+                end_line: None,
+                tracked,
+            });
+            if let Some(lang) = lang.filter(|l| parsed_lang(l)) {
+                if let Some(text) = read_text(root, rel, Some(size)) {
+                    nodes.extend(symbol_nodes(rel, lang, tracked, &text));
+                    let mut names = store.file_paths(root)?;
+                    names.insert(rel.to_string());
+                    edges = imports_in(&text, lang, rel, &names).into_iter().map(|dst| Edge { src: rel.to_string(), dst, kind: "imports".into() }).collect();
+                }
+            }
+            old_file.map(|f| f.blob != blob).unwrap_or(true)
+        }
+        None => true,
+    };
+    let now: std::collections::HashMap<&str, &NodeRow> = nodes.iter().map(|n| (n.path.as_str(), n)).collect();
+    let mut changed: Vec<String> = old
+        .iter()
+        .filter(|(p, row)| row.kind == "symbol" && now.get(p.as_str()).map(|n| n.blob != row.blob).unwrap_or(true))
+        .map(|(p, _)| p.clone())
+        .collect();
+    changed.sort();
+    let mut paths: Vec<String> = if file_changed { vec![rel.to_string()] } else { vec![] };
+    paths.extend(changed.iter().cloned());
+    let ids = store.mark_paths_stale(root, &paths, session, Some(rel))?;
+    store.replace_file_structure(root, rel, &nodes, &edges)?;
+    Ok(Refreshed { ids, changed, file_changed })
+}
+
 // ---- the scan ----
 
 #[derive(Debug)]
