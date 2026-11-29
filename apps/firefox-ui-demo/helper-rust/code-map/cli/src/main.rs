@@ -19,6 +19,7 @@ const USAGE: &str = "usage: code-map [--cwd DIR] [--json] <command>
   export [--out FILE]          notes as deterministic JSONL
   import FILE                  notes from an export
   import-wm [FILE]             notes from a WM file map (default .claude/wm/file-map.json)
+  repo-id                      the repository id for concept-code links: its first commit (none in a shallow clone)
   config stop-check [on|off]   per-repository settings
   codex-config                 Codex config.toml and hooks.json snippets for this binary
   mcp                          MCP server over stdio
@@ -153,6 +154,17 @@ fn main() -> ExitCode {
                 hooks::overview(&map, &info, 5, 8).map(|text| format!("{text}\nstop-check: {}", if hooks::stop_check_on(&map) { "on" } else { "off" }))
             }
         }
+        "repo-id" => scan::repo_id(&root).map(|r| {
+            if as_json {
+                json!({"repo_id": r.id, "shallow": r.shallow, "root_commits": r.root_commits}).to_string()
+            } else {
+                match (&r.id, r.shallow) {
+                    (Some(id), _) => id.clone(),
+                    (None, true) => "none: a shallow clone does not know its first commit (git fetch --unshallow)".into(),
+                    (None, false) => "none: no commits yet".into(),
+                }
+            }
+        }),
         "config" => match (positional.get(1).map(String::as_str), positional.get(2).map(String::as_str)) {
             (Some("stop-check"), value) => match value {
                 None => Ok(format!("stop-check: {}", map.setting("stop-check").unwrap_or_else(|| "off".into()))),

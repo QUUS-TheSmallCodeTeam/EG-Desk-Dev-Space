@@ -285,3 +285,35 @@ fn wm_flat_and_nested_maps() {
     let long_map = json!({"key_files": {"README.md": "x".repeat(code_map_core::notes::MAX_NOTE_CHARS + 50)}});
     assert_eq!(import_wm(&mut store, &long_map, Some(&root), None).cut, 1);
 }
+
+#[test]
+fn repo_id_is_the_first_commit_and_unknown_in_a_shallow_clone() {
+    let repo = Repo::new("repoid");
+    let base = repo.base.to_string_lossy().into_owned();
+    let first = git(&repo.root, &["rev-list", "--max-parents=0", "HEAD"]).trim().to_string();
+    assert_eq!(scan::repo_id(&repo.root).unwrap(), scan::RepoId { id: Some(first.clone()), shallow: false, root_commits: 1 });
+    repo.write("later.txt", "x\n");
+    git(&repo.root, &["add", "-A"]);
+    git(&repo.root, &["commit", "-q", "-m", "later"]);
+    assert_eq!(scan::repo_id(&repo.root).unwrap().id.as_deref(), Some(first.as_str()), "later commits keep the id");
+    git(&base, &["clone", "-q", "--depth", "1", &format!("file://{}", repo.root), "shallow"]);
+    let shallow = scan::repo_id(&format!("{base}/shallow")).unwrap();
+    assert_eq!((shallow.id, shallow.shallow), (None, true), "a shallow clone's boundary is not the first commit");
+    git(&base, &["clone", "-q", &format!("file://{}", repo.root), "full"]);
+    assert_eq!(scan::repo_id(&format!("{base}/full")).unwrap().id.as_deref(), Some(first.as_str()), "a full clone has the same id");
+    // merged unrelated histories: two first commits, the smaller hash is the id
+    std::fs::create_dir_all(format!("{base}/other")).unwrap();
+    git(&format!("{base}/other"), &["init", "-q", "-b", "main"]);
+    std::fs::write(format!("{base}/other/o.txt"), "o\n").unwrap();
+    git(&format!("{base}/other"), &["add", "-A"]);
+    git(&format!("{base}/other"), &["commit", "-q", "-m", "other root"]);
+    git(&repo.root, &["fetch", "-q", &format!("{base}/other"), "main"]);
+    git(&repo.root, &["merge", "-q", "--allow-unrelated-histories", "-m", "merge", "FETCH_HEAD"]);
+    let other_root = git(&format!("{base}/other"), &["rev-parse", "HEAD"]).trim().to_string();
+    let merged = scan::repo_id(&repo.root).unwrap();
+    assert_eq!(merged.root_commits, 2);
+    assert_eq!(merged.id, Some(std::cmp::min(first, other_root)));
+    std::fs::create_dir_all(format!("{base}/empty")).unwrap();
+    git(&format!("{base}/empty"), &["init", "-q"]);
+    assert_eq!(scan::repo_id(&format!("{base}/empty")).unwrap(), scan::RepoId { id: None, shallow: false, root_commits: 0 });
+}

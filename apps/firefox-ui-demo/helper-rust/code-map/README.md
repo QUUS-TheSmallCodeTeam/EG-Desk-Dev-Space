@@ -12,7 +12,7 @@
 ```sh
 cd apps/firefox-ui-demo/helper-rust/code-map
 cargo build --release      # target/release/code-map (macOS arm64에서 9.08MB)
-cargo test --release       # 시험 29개(단위 16, 통합 8, 실행 파일 5: Python v0 시험을 옮김)
+cargo test --release       # 시험 31개(단위 17, 통합 9, 실행 파일 5: 대부분 Python v0 시험을 옮김)
 ```
 
 - egdesk-helper와 따로 빌드하는 독립 workspace입니다(core: 라이브러리, cli: 실행 파일).
@@ -26,11 +26,12 @@ cargo test --release       # 시험 29개(단위 16, 통합 8, 실행 파일 5: 
 ```
 code-map [--cwd DIR] [--json] scan | status | db-path | node [PATH] | search QUERY | note PATH TEXT
                               notes PATH | confirm ID | refresh PATH | export | import FILE | import-wm [FILE]
-                              config stop-check [on|off] | codex-config | mcp | hook EVENT
+                              repo-id | config stop-check [on|off] | codex-config | mcp | hook EVENT
 ```
 
 - `--json`을 붙이지 않으면 Python v0와 같은 글을 출력합니다.
 - `notes`, `confirm`, `refresh`는 새로 생긴 명령이고 JSON을 출력합니다.
+- `repo-id`는 개념·코드 연결에 쓸 저장소 id(첫 커밋)를 출력합니다. 얕은 복제에서는 id가 없습니다(설계 §14.7).
 
 ## Python v0와 같은지 확인하는 방법
 

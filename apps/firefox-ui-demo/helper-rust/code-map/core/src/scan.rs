@@ -116,6 +116,27 @@ pub fn repo_info(cwd: &str) -> Result<RepoInfo, String> {
     Ok(RepoInfo { root: real(root), common: real(common), head, branch })
 }
 
+/// The repository's stable id for concept-code links (design §14.7, owner decision 2026-11-29: the first commit).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoId {
+    /// The first commit; the smallest hash when merged histories have several. None in a shallow clone (its "first"
+    /// commit is only the clone boundary, so the same repository would get another id) or without commits.
+    pub id: Option<String>,
+    pub shallow: bool,
+    pub root_commits: usize,
+}
+
+pub fn repo_id(root: &str) -> Result<RepoId, String> {
+    let shallow = git(root, &["rev-parse", "--is-shallow-repository"], None)?;
+    let shallow = trimmed(shallow) == "true";
+    let roots: Vec<String> = match git(root, &["rev-list", "--max-parents=0", "HEAD"], None) {
+        Ok(out) => String::from_utf8_lossy(&out).split_whitespace().map(str::to_string).collect(),
+        Err(_) => vec![], // no commits yet
+    };
+    let id = if shallow { None } else { roots.iter().min().cloned() };
+    Ok(RepoId { id, shallow, root_commits: roots.len() })
+}
+
 /// The map lives inside the shared git dir: never committed, invisible to git status, shared by the repo's worktrees.
 pub fn db_path(info: &RepoInfo) -> String {
     match std::env::var("CODE_MAP_DB") {
