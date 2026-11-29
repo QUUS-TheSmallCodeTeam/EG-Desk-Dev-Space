@@ -35,6 +35,34 @@ pub fn contains_secret(text: &str) -> bool {
     secret_rules().iter().any(|r| r.is_match(text))
 }
 
+/// The text with every secret the note rules know replaced by `***`, and how many were replaced. For keeping a person's
+/// words as the basis of a link (design §14.7, owner decision 2026-11-29: outside tools' words kept masked, no time limit).
+pub fn mask_secrets(text: &str) -> (String, usize) {
+    static R: OnceLock<Vec<Regex>> = OnceLock::new();
+    // Same patterns as secret_rules; the sk- rule keeps the character before the key (the look-behind of the Python rule).
+    let rules = R.get_or_init(|| {
+        [
+            r"()AIza[0-9A-Za-z_\-]{30,}",
+            r"(^|[^A-Za-z0-9])sk-(?:proj-|ant-)?[A-Za-z0-9_\-]{20,}",
+            r"()gh[pousr]_[A-Za-z0-9]{30,}",
+            r"()github_pat_[A-Za-z0-9_]{30,}",
+            r"()xox[abprs]-[A-Za-z0-9\-]{10,}",
+            r"()-----BEGIN [A-Z ]*PRIVATE KEY-----",
+            r"()AKIA[0-9A-Z]{16}",
+        ]
+        .iter()
+        .map(|p| Regex::new(&format!("(?m){p}")).unwrap())
+        .collect()
+    });
+    let mut out = text.to_string();
+    let mut count = 0;
+    for rule in rules {
+        count += rule.find_iter(&out).count();
+        out = rule.replace_all(&out, "${1}***").into_owned();
+    }
+    (out, count)
+}
+
 /// A repository-relative POSIX path, '' for the repository itself; symbols keep '#name'.
 pub fn norm_path(path: &str) -> Result<String, String> {
     static IDENT: OnceLock<Regex> = OnceLock::new();
@@ -513,6 +541,20 @@ mod tests {
         assert_eq!(query_terms("please fix the openDeskStore in egdesk-desk-store.mjs", 12), vec!["egdesk-desk-store.mjs", "opendeskstore"]);
         assert_eq!(query_terms("데스크 저장소를 고쳐줘", 12), vec!["데스크", "저장소"]);
         assert_eq!(query_terms("a", 12), Vec::<String>::new());
+    }
+
+    #[test]
+    fn mask_secrets_keeps_the_words_and_hides_the_keys() {
+        let key = format!("sk-{}-{}", "ant", "abcdefghijklmnopqrstuvwxyz");
+        let gh = format!("ghp_{}", "a".repeat(36));
+        let said = format!("응, Desk는 openDeskStore가 맞아. 키는 {key} 이고 토큰은({gh})야");
+        let (masked, n) = mask_secrets(&said);
+        assert_eq!(masked, "응, Desk는 openDeskStore가 맞아. 키는 *** 이고 토큰은(***)야");
+        assert_eq!(n, 2);
+        assert!(!contains_secret(&masked));
+        assert_eq!(mask_secrets("task-abcdefghijklmnopqrstuvwxyz stays"), ("task-abcdefghijklmnopqrstuvwxyz stays".to_string(), 0));
+        let at_start = format!("{key} first");
+        assert_eq!(mask_secrets(&at_start).0, "*** first");
     }
 
     #[test]
