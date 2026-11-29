@@ -148,6 +148,7 @@ fn main() -> ExitCode {
                     "scanned_at": scanned.as_ref().map(|r| r.scanned_at), "files": scanned.as_ref().map(|r| r.files),
                     "symbols": scanned.as_ref().map(|r| r.symbols), "notes": live, "stale_notes": stale,
                     "symbol_extractor": map.meta("symbol_extractor"), "stop_check": hooks::stop_check_on(&map),
+                    "repo_id": scan::repo_id(&root).ok().and_then(|r| r.id), "shallow": scan::repo_id(&root).map(|r| r.shallow).unwrap_or(false),
                 })
                 .to_string())
             } else {

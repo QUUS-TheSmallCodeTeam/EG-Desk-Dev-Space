@@ -127,6 +127,11 @@ fn claude_and_codex_payloads() {
     assert!(repo.hook("PostToolUse", &claude_pre).is_none(), "already stale: nothing new to say");
     assert!(repo.hook("PreToolUse", &json!({"cwd": root, "tool_name": "Bash", "tool_input": {"command": "ls"}})).is_none());
     assert!(repo.hook("PreToolUse", &json!({"cwd": root, "tool_name": "Write", "tool_input": {"file_path": "/etc/hosts"}})).is_none());
+    let (code, status, _) = repo.run(&["--json", "status"], "", &[]);
+    let status: Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(status["repo_id"].as_str().map(str::len), Some(40), "status names the repository id (its first commit)");
+    assert_eq!(status["shallow"], false);
     let (code, out, err) = repo.run(&["hook", "UserPromptSubmit"], "{not json", &[]);
     assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""), "bad input: nothing, exit 0");
 }
