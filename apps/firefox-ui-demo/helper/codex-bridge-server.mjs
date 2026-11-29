@@ -652,6 +652,9 @@ const chat = new CodexChatRuntime({
     // c45: the briefing's fill turn starts while the answer is written (EGDESK_BRIEFING_PREFILL=on, default off: the key is absent and the runtime does nothing)
     ...(process.env.EGDESK_BRIEFING_PREFILL === 'on' && process.env.EGDESK_BRIEFING_FLOW === 'on' ? { briefingPrefill: args => handleBoardPresentationHttp.prefill?.(args) } : {}),
     get memoryEvidence() { return getMemoryEvidence() },
+    // Place layer (flag EGDESK_PLACE_CONTEXT=on, default off): the desk store is the place source (boardPath, visibleBoardsForAgent, board).
+    placeContext: () => process.env.EGDESK_PLACE_CONTEXT === 'on',
+    placeSource: () => deskStore,
     collect: async ({ body, context, memoryEvidenceFor, speech }) => (await collectDecisionCandidates({ body, memoryEvidenceFor, speech, clientThreadId: context.clientThreadId,
       excludeMessageId: context.localMessageId, chatStore, deskStore, ontologyStore: ensureOntologyStore })).candidates,
   },
