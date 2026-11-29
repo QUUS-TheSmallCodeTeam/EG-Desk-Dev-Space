@@ -618,6 +618,25 @@ owner: "온톨로지 기능이랑 연계되어야 하는거잖아", "그리고 �
     - 두 구현이 같은 스키마를 쓰는 동안은 바꾸지 않는다. Python v0를 지울 때 함께 바꾼다.
   - 참고: 실제 프로젝트 폴더(파일 2,701)를 러스트로 훑으면 첫 훑기 2.50s, 다시 훑기 0.19s다. git 상태와 색인 파일은 바뀌지 않는다.
 
+**R1 착수 정보 (2026-11-29 코드 확인):**
+
+- **저장소:** `helper/egdesk-ontology-store.mjs`(392줄)다. `node:sqlite`의 DatabaseSync를 쓰고, 패치한 SQLite 런타임인지 먼저 확인한다.
+- **스키마 버전:** `PRAGMA user_version`이 1이고 `application_id`도 함께 확인한다.
+  - 다른 버전이면 `UNSUPPORTED_ONTOLOGY_STORE`(409)로 열기를 거절하고 초기화하지 않는다.
+  - 마이그레이션 코드는 아직 없다. 그래서 R1이 첫 마이그레이션을 넣어야 한다. 버전 1에서 2로 올리며 `ontology_code_links`(가칭)를 만들고, 열 때의 같은 `BEGIN IMMEDIATE` 안에서 한다. 모르는 버전은 지금처럼 거절한다.
+  - (참고) `helper/egdesk-ontology-migration.mjs`는 md 문서에서 그래프를 처음 가져오는 코드다. 스키마 마이그레이션이 아니다.
+- **쓰기:** 지금 쓰기는 `importGraph` 하나뿐이다.
+  - 처음 한 번만 초기화한다. 이미 가져온 뒤 다른 그래프를 주면 `ONTOLOGY_ALREADY_INITIALIZED`로 거절한다.
+  - 그래서 연결이 첫 부분 쓰기가 된다. 개념은 가져온 뒤 바뀌지 않으므로, `concept_id`가 `ontology_concepts(id)`를 가리키는 외래 키가 깨지지 않는다.
+- **HTTP:** `helper/egdesk-ontology-http.mjs`의 `handleOntologyHttp`가 다음 순서로 거른다.
+  1. loopback(`guardBridgeRequest`)
+  2. 프로필 헤더 `x-egdesk-ontology-profile`
+  3. 토큰 헤더 `x-egdesk-ontology-token`(비교 시간이 일정)
+  4. 질의 문자열이 없는 `GET /ontology/graph`와 `/ontology/health`만 받는다.
+  - 연결 경로는 이 가드 뒤에 붙인다.
+- **시험:** `egdesk-ontology-store.test.mjs`, `egdesk-ontology-http.test.mjs`, `egdesk-ontology-migration.test.mjs`가 있다. R1은 이 시험들을 늘린다.
+- **먼저 정할 것:** 14.7의 2번(저장소 id), 3번(발언 기록 보관), 7번(이름)이다.
+
 ### 14.7 정해 주셔야 할 것 (괄호는 추천)
 
 **결정됨 (owner 2026-11-29 15:3x):**
