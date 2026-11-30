@@ -11789,7 +11789,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 
 /* Round j (L70, EGDESK_PLACE_TOPICS): topic cards under a Board name (title and time slice). Tokens only. */
 /* Round j (Main, iso): in the head row so member cards never cover them; a narrow region clips the last chips. */
-.egd-board-region-topics { display: flex; flex: 0 1 auto; min-width: 0; overflow: hidden; gap: 6px; pointer-events: none; }
+.egd-board-region-topics { display: flex; flex: 0 4 auto; min-width: 0; overflow: hidden; gap: 6px; padding: 2px; pointer-events: none; } /* shrinks before the Board name; room for the focus ring */
 .egd-board-region-topic { all: unset; box-sizing: border-box; pointer-events: auto; cursor: pointer; display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; padding: 4px 10px;
   border-radius: 999px; border: 1px solid var(--egd-region-line); background: var(--egd-surface, transparent); font: 500 var(--egd-text-base)/1.2 var(--egd-font); color: var(--egd-on-surface); }
 .egd-board-region-topic:focus-visible { outline: var(--egd-focus-outline); outline-offset: var(--egd-focus-outline-offset); }

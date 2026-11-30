@@ -6500,6 +6500,7 @@
         if (!result || result.error || result.unavailable) { retryPlaceTopicsSoon(entry); return; }
         entry.retries = 0;
         entry.topics = result.topics;
+        if (state.codex?.placeTopicsUi !== true) return; // second review: a read that was in flight when the flag went off draws nothing
         const current = document.getElementById(projection.id);
         if (current) renderBoardRegionTopics(current, projection, entry);
       }, () => { entry.pending = false; retryPlaceTopicsSoon(entry); });

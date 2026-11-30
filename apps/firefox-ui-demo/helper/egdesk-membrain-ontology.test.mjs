@@ -376,7 +376,23 @@ test('review: another member run answering the same person message is answered f
   const job = await waitJob(m, m.confirm({ proposalId: p.proposalId, turn: TURN }).jobId)
   assert.equal(job.status, 'done')
   const calls = client.calls.length
-  assert.deepEqual(await m.propose({ message: MSG, turn: { conversationId: 'c2', runId: 'r7', answerId: 'c2/r7' } }), { status: 'applied', changeId: job.changeId })
+  // a completed plan is no longer open, so another member's run of the same message proposes nothing and asks no decision model
+  assert.deepEqual(await m.propose({ message: MSG, turn: { conversationId: 'c2', runId: 'r7', answerId: 'c2/r7' } }), { status: 'skipped', reason: 'no_open_plans' })
   assert.equal(client.calls.length, calls)
   assert.notEqual((await m.propose({ message: '서버 이전 계획은 취소했어', turn: { conversationId: 'c2', runId: 'r8', answerId: 'c2/r8' } })).status, 'applied')
+})
+
+test('second review: the same short sentence about another plan still asks; the same message on the same plan is answered from the log', async t => {
+  const { store } = fixture(t)
+  const changed = decisionClient('changed')
+  const m = createMembrainOntology({ enabled: () => true, store: () => store, client: changed, writeText: async () => 'NAS로 옮길 계획이다. 아직 옮기지 않았다.' })
+  const p = await m.propose({ message: '끝났어', turn: TURN })
+  const job = await waitJob(m, m.confirm({ proposalId: p.proposalId, turn: TURN }).jobId)
+  assert.equal(job.status, 'done')
+  const sameOther = await m.propose({ message: '끝났어', turn: { conversationId: 'c2', runId: 'r7', answerId: 'c2/r7' } })
+  assert.deepEqual(sameOther, { status: 'applied', changeId: job.changeId }, 'same message, same plan (a second Board Thread member)')
+  const graph = store.readGraph()
+  const other = createMembrainOntology({ enabled: () => true, store: () => store, client: decisionClient('changed', '없는 계획'), writeText: async () => 'x' })
+  assert.notEqual((await other.propose({ message: '끝났어', turn: { conversationId: 'c3', runId: 'r1', answerId: 'c3/r1' } })).status, 'applied', 'not tied to that plan: asks as usual')
+  assert.equal(JSON.stringify(store.readGraph()), JSON.stringify(graph))
 })

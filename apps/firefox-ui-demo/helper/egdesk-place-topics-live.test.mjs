@@ -158,3 +158,12 @@ test('review: a read that raced a turn\'s write is followed by one more read; a 
   timers.forEach(fn => fn())
   assert.deepEqual(removed, ['cards']); assert.equal(cleared, 1); assert.equal(region._egdTopicSig, undefined)
 })
+
+test('second review: a topics read that lands after the flag went off draws nothing; the chips shrink before the Board name', () => {
+  const src = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
+  const at = src.indexOf('function syncBoardRegionTopics(region, projection) {')
+  const fn = src.slice(at, src.indexOf('function retryPlaceTopicsSoon(entry)', at))
+  assert.ok(fn.indexOf("if (state.codex?.placeTopicsUi !== true) return; // second review") < fn.indexOf('renderBoardRegionTopics(current, projection, entry)'))
+  const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8')
+  assert.match(css.match(/\.egd-board-region-topics \{[^}]*\}/)?.[0] || '', /flex: 0 4 auto/)
+})

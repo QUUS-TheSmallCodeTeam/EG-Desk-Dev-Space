@@ -102,13 +102,16 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     if (!graph) return { status: 'skipped', reason: 'no_ontology' }
     // Review (round j): the screen asks again for the last marked turn after every reload. A turn whose change is in the log and not
     // reverted is answered from the log: no decision call, no second confirmation of the same change (a 'change' leaves the plan open).
-    // The same person's message is one report even when several Board Thread members answered it (each member run asks once).
+    // The same person's message is one report even when several Board Thread members answered it (each member run asks once): after the
+    // decision model has named the plan, a kept change from that same message on that same plan is answered from the log as well. A short
+    // sentence said again about another plan ('끝났어') still asks (second review).
     const asked = turnOf(turn)
     const said = sha(text)
-    const applied = (Array.isArray(graph.membrainLog) ? graph.membrainLog : []).find(row => !row?.revertedAt
-      && ((asked.conversationId && asked.runId && row?.provenance?.turn?.conversationId === asked.conversationId && row?.provenance?.turn?.runId === asked.runId)
-        || row?.provenance?.messageHash === said)) || null
+    const log = (Array.isArray(graph.membrainLog) ? graph.membrainLog : []).filter(row => !row?.revertedAt)
+    const applied = asked.conversationId && asked.runId ? log.find(row => row?.provenance?.turn?.conversationId === asked.conversationId
+      && row?.provenance?.turn?.runId === asked.runId) : null
     if (applied) return { status: 'applied', changeId: applied.changeId }
+    const sameReport = snapshotId => log.find(row => row?.provenance?.messageHash === said && row?.snapshotId === snapshotId) || null
     // Round j (Main, iso run): with only its title and 'planned item' the decision model stayed unsure which plan a report was about.
     // Each open plan now also carries the labels its own snapshot holds, as the ontology wrote them (no rule picks anything here).
     const openItems = candidatesFromOntologyGraph(graph).filter(item => item.id.startsWith(SNAPSHOT_PREFIX) && item.timeSlice === 'planned')
@@ -116,6 +119,8 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     const plan = await planTimelineTransition({ message: text, openItems, client, thresholds })
     if (plan.status === 'needs_reasoning' && plan.item?.id?.startsWith(SNAPSHOT_PREFIX)) {
       // the decision model chose 'changed': same confirmation flow, the text is rewritten in place after the person confirms
+      const already = sameReport(plan.item.id.slice(SNAPSHOT_PREFIX.length))
+      if (already) return { status: 'applied', changeId: already.changeId }
       const proposalId = `prop-${randomUUID()}`
       pending.set(proposalId, { proposalId, kind: 'change', snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), title: plan.item.title, message: text,
         turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null })
@@ -124,6 +129,8 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     }
     if (plan.status !== 'proposal') return { status: plan.status, ...(plan.reason ? { reason: plan.reason } : {}), ...(plan.item ? { item: plan.item } : {}), ...(plan.receipt ? { receipt: plan.receipt } : {}) }
     const { proposal } = plan
+    const already = sameReport(proposal.itemId.slice(SNAPSHOT_PREFIX.length))
+    if (already) return { status: 'applied', changeId: already.changeId }
     const kind = proposal.to === 'present' ? 'complete' : 'cancel'
     const proposalId = `prop-${randomUUID()}`
     pending.set(proposalId, { proposalId, kind, snapshotId: proposal.itemId.slice(SNAPSHOT_PREFIX.length), title: proposal.title, message: text,
