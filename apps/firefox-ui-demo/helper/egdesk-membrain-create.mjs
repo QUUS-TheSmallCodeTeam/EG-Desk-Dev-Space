@@ -41,6 +41,14 @@ export const MEMBRAIN_REPLACE_TEXT = Object.freeze({
   newConcept: '새 개념',
   withParts: ' 그 아래 구성도 함께 뺍니다.',
 })
+// Round l 6th pass (L143, flag EGDESK_MEMBRAIN_SUBJECT_DETAIL, default off; needs the create flag): the subject question's option description also names what the subject holds now and its open plan.
+// Words for the decision model only (never shown to the person): `지금 구성: a, b; 계획: c`. The decision stays the model's, at the usual thresholds.
+export const SUBJECT_DETAIL_TEXT = Object.freeze({
+  now: names => `지금 구성: ${names.join(', ')}`,
+  plan: names => `계획: ${names.join(', ')}`,
+  join: '; ',
+})
+export const MAX_DETAIL_NAMES = 6
 export const REPLACE_NONE = '빠지는 것 없음'
 export const CREATE_NONE = '목록에 없음'
 export const STATEMENT_KINDS = Object.freeze({
@@ -63,25 +71,38 @@ export const MAX_LINKS = 24
 const labelOfOccurrence = (occurrence, nodes) => compactText(occurrence?.label || nodes.get(occurrence?.conceptId)?.label || occurrence?.conceptId || '', 80)
 
 /** The subjects of the graph (one per snapshot subject): { subjectId, label, hasPresent, hasPlan, description }. */
-export function subjectsOfGraph(graph) {
+export function subjectsOfGraph(graph, { detail = false } = {}) {
   const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
   const out = new Map()
   for (const snapshot of Array.isArray(graph?.snapshots) ? graph.snapshots : []) {
     if (!snapshot?.subjectId) continue
-    const entry = out.get(snapshot.subjectId) ?? { subjectId: snapshot.subjectId, label: '', hasPresent: false, hasPlan: false, parts: [] }
+    const entry = out.get(snapshot.subjectId) ?? { subjectId: snapshot.subjectId, label: '', hasPresent: false, hasPlan: false, parts: [], nowParts: [], planParts: [], planRoot: '' }
     const occurrences = (Array.isArray(graph.occurrences) ? graph.occurrences : []).filter(item => item?.snapshotId === snapshot.snapshotId)
     const root = occurrences.find(item => item.parentRef == null)
     if (root && (!entry.label || snapshot.timeSlice === 'present')) entry.label = labelOfOccurrence(root, nodes)
     if (snapshot.timeSlice === 'present') entry.hasPresent = true
     if (snapshot.timeSlice === 'future' && snapshot.status === 'planned') entry.hasPlan = true
+    const openPlan = snapshot.timeSlice === 'future' && snapshot.status === 'planned'
+    if (openPlan && root && !entry.planRoot) entry.planRoot = labelOfOccurrence(root, nodes)
     for (const occurrence of occurrences) {
       if (occurrence.parentRef == null) continue
       const text = labelOfOccurrence(occurrence, nodes)
       if (text && !entry.parts.includes(text)) entry.parts.push(text)
+      if (text && snapshot.timeSlice === 'present' && !entry.nowParts.includes(text)) entry.nowParts.push(text)
+      if (text && openPlan && !entry.planParts.includes(text)) entry.planParts.push(text)
     }
     out.set(snapshot.subjectId, entry)
   }
-  return [...out.values()].filter(entry => entry.label).map(({ parts, ...entry }) => ({ ...entry, description: parts.length ? compactText(`Holds: ${parts.join(', ')}`, 240) : 'A recorded subject' }))
+  return [...out.values()].filter(entry => entry.label).map(({ parts, nowParts, planParts, planRoot, ...entry }) => {
+    const base = parts.length ? compactText(`Holds: ${parts.join(', ')}`, 240) : 'A recorded subject'
+    if (!detail) return { ...entry, description: base }
+    // the plan's own names: its parts the present does not already hold (a plan repeats what stays); none left: the plan's root name
+    const fresh = planParts.filter(name => !nowParts.includes(name))
+    const planNames = fresh.length ? fresh : entry.hasPlan && planRoot ? [planRoot] : []
+    const pieces = [nowParts.length ? SUBJECT_DETAIL_TEXT.now(nowParts.slice(0, MAX_DETAIL_NAMES)) : '', planNames.length ? SUBJECT_DETAIL_TEXT.plan(planNames.slice(0, MAX_DETAIL_NAMES)) : ''].filter(Boolean)
+    // the detail comes first: the option description is cut at 240 characters later, the older 'Holds' list is the part that may be cut
+    return { ...entry, description: pieces.length ? `${compactText(pieces.join(SUBJECT_DETAIL_TEXT.join), 150)}. ${base}` : base }
+  })
 }
 
 /**
@@ -166,10 +187,10 @@ export function pastContinuationOf(graph, subjectId) {
 // so a sentence like "내년엔 서버 랙으로 바꿀 거야" can find the thing an earlier sentence named. They are never the statement's ground and never recorded. Empty: nothing changes.
 export { RECENT_MAX, RECENT_CHARS, cleanRecent, RECENT_HEADING, RECENT_ONLY_THIS, decisionInput }
 
-export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal, planTime = false, past = false, sentAt = Date.now(), recent = [], replace = false } = {}) {
+export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal, planTime = false, past = false, sentAt = Date.now(), recent = [], replace = false, subjectDetail = false } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
-  const subjects = subjectsOfGraph(graph).slice(0, MAX_SUBJECT_OPTIONS)
+  const subjects = subjectsOfGraph(graph, subjectDetail ? { detail: true } : undefined).slice(0, MAX_SUBJECT_OPTIONS)
   const earlier = cleanRecent(recent)
   const questions = [choiceQuestion('statement', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(past ? { present: STATEMENT_KINDS.present, plan: STATEMENT_KINDS.plan, past: PAST_STATEMENT, neither: STATEMENT_KINDS.neither } : STATEMENT_KINDS))]
   let subjectOptions = null
