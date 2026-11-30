@@ -52,6 +52,8 @@
   const CanvasLayout = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCanvasLayout.sys.mjs');
   // Round i (L65, flag EGDESK_BOARD_AGENTS, default off): Agents placed on a Board. Rules in EGDeskBoardAgents.sys.mjs; the screen side is below (boardAgentsOn).
   const BoardAgents = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBoardAgents.sys.mjs');
+  // Round k (L78, flag EGDESK_BOARD_CONSENT, default off): which decision-model features a Board's conversations may run. Rules and words in EGDeskBoardConsent.sys.mjs.
+  const BoardConsent = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBoardConsent.sys.mjs');
   // Round j (L69, flag EGDESK_PLACE_CONTEXT): a chip under an answer moves the screen to the Board the decision model attached. Rules in EGDeskPlaceNav.sys.mjs.
   const PlaceNav = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskPlaceNav.sys.mjs');
   // Round j (L70, flag EGDESK_PLACE_TOPICS, default off): topic cards on a Board region. Rules and words in EGDeskPlaceTopics.sys.mjs; the screen side is syncBoardRegionTopics.
@@ -6382,6 +6384,65 @@
     return result;
   }
 
+  // Round k (L78): the Board owner turns one decision feature on or off for this Board's conversations. Saves like commitBoardAgents; only agenda.consent changes.
+  function boardConsentOn() { return state.codex?.boardConsentUi === true; }
+  function commitBoardConsent(projection, feature, on) {
+    if (!boardConsentOn() || !projection || projection.jointAccess || !projection.boardId) return { changed: false, reason: 'off' };
+    const id = projection.boardId;
+    const store = coerceAgendaStore();
+    const saved = store.agendas[id] || (projection.source?.agenda ? cloneJson(projection.source) : null);
+    if (!saved?.agenda) return { changed: false, reason: 'invalid' };
+    const result = BoardConsent.setConsentFeature(saved, feature, on, Date.now());
+    if (!result.changed) return result;
+    const snapshot = { ...result.body, savedAt: Date.now() };
+    store.agendas[id] = snapshot;
+    const meta = ensureAgendaMeta(store, id, { title: projection.title });
+    meta.updatedAt = snapshot.savedAt;
+    if (!writeAgendaStoreAndSync(store)) return { changed: false, reason: 'save' };
+    if (projection.source) projection.source = { ...projection.source, agenda: { ...projection.source.agenda, consent: cloneJson(snapshot.agenda.consent) } };
+    void syncBoardToStore(id, snapshot, meta.title);
+    return result;
+  }
+
+  // A small list of check lines under the Board menu's chrome: one per feature that can be turned on, each toggles in place.
+  function openBoardConsentMenu(anchor, projection) {
+    closeBoardRegionMenu();
+    if (!boardConsentOn() || !anchor?.isConnected) return null;
+    const text = BoardConsent.BOARD_CONSENT_TEXT;
+    const stored = () => BoardConsent.consentFeaturesOf((coerceAgendaStore().agendas[projection.boardId] || projection.source || {}));
+    const lines = BoardConsent.BOARD_CONSENT_ENABLEABLE.map(feature => {
+      const line = el('button', {
+        type: 'button', class: 'egd-board-menu-item', role: 'menuitemcheckbox', title: text.titles[feature],
+        data: { testid: 'board-consent-' + feature, projectionId: projection.id },
+      });
+      const paint = () => { const on = stored().includes(feature); line.setAttribute('aria-checked', on ? 'true' : 'false'); line.textContent = (on ? '✓ ' : '　') + text.labels[feature]; };
+      line.onclick = (ev) => {
+        ev.stopPropagation();
+        const result = commitBoardConsent(projection, feature, !stored().includes(feature));
+        if (!result.changed && result.reason !== 'same') boardNotice(text.saveFailed);
+        paint();
+      };
+      paint();
+      return line;
+    });
+    const pos = resolveFloatingMenuPlacement(anchor.getBoundingClientRect(), 232, lines.length * 36 + 4);
+    const menu = el('div', {
+      class: 'egd-board-menu', role: 'menu', 'aria-label': text.heading,
+      data: { projectionId: projection.id }, style: { left: Math.round(pos.left) + 'px', top: Math.round(pos.top) + 'px', width: '232px' },
+    }, ...lines);
+    menu.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeBoardRegionMenu({ restoreFocus: true }); } });
+    const onOutside = (ev) => { if (menu.contains(ev.target) || anchor.contains(ev.target)) return; closeBoardRegionMenu(); };
+    window.addEventListener('mousedown', onOutside, true);
+    window.addEventListener('wheel', onOutside, true);
+    menu._anchor = anchor;
+    menu._dispose = () => { window.removeEventListener('mousedown', onOutside, true); window.removeEventListener('wheel', onOutside, true); };
+    document.documentElement.appendChild(menu);
+    anchor.setAttribute('aria-expanded', 'true');
+    boardRegionMenu = menu;
+    lines[0]?.focus();
+    return menu;
+  }
+
   function boardAgentDropped(profileId, projectionId) {
     const projection = state.boards.projections[projectionId];
     if (!projection) return;
@@ -6907,6 +6968,8 @@
         () => openPortableExport({ scope: 'board', boardId: projection.boardId, boardTitle: projection.title })) : null,
       boardVersionHistoryReady() ? item('저장본을 .canvas로 내보내기…', '저장된 Board를 .canvas 파일로 내보내기', 'board-export-json-canvas',
         () => openBoardCanvasExport(projectionId)) : null,
+      typeof boardConsentOn === 'function' && boardConsentOn() ? item(BoardConsent.BOARD_CONSENT_TEXT.menu, BoardConsent.BOARD_CONSENT_TEXT.menuTitle, 'board-consent',
+        () => openBoardConsentMenu(anchor, projection)) : null,
       boardAgentAskSupported && askBoard(projection) ? item('외부 질문에 쓸 Agent…', '이 Board의 외부 질문용 Agent 및 공개 발췌문 설정', 'board-agent-ask-policy',
         () => openBoardAgentPolicy(anchor, projection)) : null,
       reviewHandoffReady() ? item('검토 요청 파일 만들기…', '직접 입력한 검토 요청을 로컬 파일로 만들기', 'board-review-request',
@@ -13546,6 +13609,14 @@
     return { boardAgentsUi: on };
   }
 
+  // Round k (L78): the Board consent choice shows only while the bridge reports capabilities.boardConsent (EGDESK_BOARD_CONSENT=on). The menu is built when it opens,
+  // so a flag that arrives after the Desk was restored is read at the next open; one that goes off closes an open menu.
+  function bridgeBoardConsentField(bridgeState) {
+    const on = BoardConsent.boardConsentEnabled(bridgeState);
+    if (!on && state.codex?.boardConsentUi === true) window.setTimeout(() => { try { closeBoardRegionMenu(); } catch {} }, 0);
+    return { boardConsentUi: on };
+  }
+
   // Round j (L70): topic cards show only while the bridge reports capabilities.placeTopics (EGDESK_PLACE_TOPICS=on).
   function bridgePlaceTopicsField(bridgeState) {
     const on = PlaceTopics.placeTopicsEnabled(bridgeState);
@@ -17841,6 +17912,7 @@
           ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
           ...bridgePlaceTopicsField(bridgeState),
+          ...bridgeBoardConsentField(bridgeState),
           ...bridgeMembrainOntologyField(bridgeState),
         });
         portableBridgeObserved(bridgeState);
@@ -20312,6 +20384,7 @@
             ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
           ...bridgePlaceTopicsField(bridgeState),
+          ...bridgeBoardConsentField(bridgeState),
           ...bridgeMembrainOntologyField(bridgeState),
           });
           portableBridgeObserved(bridgeState);

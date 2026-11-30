@@ -1,4 +1,5 @@
 import { isChatWorkNote, chatWorkNoteActivity, chatSpeechOnly, separateChatWork } from '../overlay/resources/EGDeskChatState.sys.mjs'
+import { boardConsentAllows as boardBodyAllows } from '../overlay/resources/EGDeskBoardConsent.sys.mjs'
 import { boardAddresses, boardPeerReceipt, boardTurnFields, boardHasScopedResources, boardRosterIdentity, boardSendErrorText, classifyBoardDelivery } from '../overlay/resources/EGDeskBoardThread.sys.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
@@ -2726,7 +2727,7 @@ export class CodexChatRuntime {
     // thread preparation below. It is awaited once, capped, just before the turn is claimed. null when off, advisory or not eligible.
     const memoryTurn = !bounded && this.turnMemoryMode() === 'on' ? this.beginTurnMemory(body, context) : null
     // Nunchi (flag EGDESK_NUNCHI, default off; egdesk-nunchi.mjs): the person's reaction to the assistant's last message is read beside the memory loop
-    const browserJudgments = policy === BROWSER_BOUNDED && process.env.EGDESK_DRAFT_CHECK_BROWSER === 'on' && !context.stateless && !context.board && body.boardId == null && [null, undefined, 'direct'].includes(context.channelKind)
+    const browserJudgments = policy === BROWSER_BOUNDED && process.env.EGDESK_DRAFT_CHECK_BROWSER === 'on' && !context.stateless && ((!context.board && body.boardId == null) || this.boardConsentAllows(body, context, 'nunchiBrowser')) && [null, undefined, 'direct'].includes(context.channelKind)
     const skipJudgments = bounded && !browserJudgments
     const nunchiJob = beginNunchi(this, body, context, { bounded: skipJudgments })
     // Decision model context setup: 'on' attaches the selected items, 'advisory' only records them.
@@ -5007,6 +5008,19 @@ export class CodexChatRuntime {
       const topicsOf = this.placeTopicsOn(setup) && typeof source?.placeTopics === 'function' ? id => source.placeTopics(id) : null
       return placeCandidates({ placeSource: source, profileId, originBoardId, ...(topicsOf ? { topicsOf } : {}) })
     } catch { return [] }
+  }
+
+  // Round k (L78, flag EGDESK_BOARD_CONSENT, default off): does the saved Board of this Board conversation list the feature? Read from the Desk store per call,
+  // never from the message: a flag off, no Board id, an unknown Board, no saved consent or any error is false (the Board conversation is as before).
+  boardConsentAllows(body, context, feature) {
+    try {
+      if (process.env.EGDESK_BOARD_CONSENT !== 'on' || context?.stateless) return false
+      const boardId = typeof body?.boardId === 'string' && body.boardId.trim() && body.boardId.length <= 512 && !body.boardId.includes('\0') ? body.boardId : null
+      if (!boardId) return false
+      const setup = this.decisionContext
+      const source = typeof setup?.placeSource === 'function' ? setup.placeSource() : setup?.placeSource
+      return boardBodyAllows(source?.board?.(boardId)?.head?.body, feature) === true
+    } catch { return false }
   }
 
   // The Board a turn starts from: body.placeBoardId (the chat card sits on it) first, then body.boardId and the project Board.
@@ -7454,7 +7468,7 @@ export class CodexChatRuntime {
     const started = performance.now(), setup = this.decisionContext
     const diag = (path, reason, extra = {}) => ({ path, reason, option: null, confidence: null, margin: null, ms: Math.round(performance.now() - started), ...extra })
     try {
-      if (typeof body?.message !== 'string' || !body.message.trim() || context.board || context.peerDispatch || body.boardId != null) return null
+      if (typeof body?.message !== 'string' || !body.message.trim() || context.peerDispatch || ((context.board || body.boardId != null) && !this.boardConsentAllows(body, context, 'decisionFirst'))) return null
       if (!setup?.client || setup.mode?.() !== 'on' || setup.configured?.() !== true) return { diag: diag('engine', 'decisions_off') }
       if (this.decisionEgressFor({ toolCeiling: context.toolCeiling ?? null }).allows('run_text') !== true) return { diag: diag('engine', 'egress_closed') }
       // c32: a pending approval (the ledger waits on the reply to the engine's own question): the reply is settled here, before anything else
