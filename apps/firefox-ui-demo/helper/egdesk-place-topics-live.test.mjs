@@ -121,3 +121,20 @@ test('round j iso: a snapshot document node arriving as an ontology: item with i
   assert.match(P.topicSummaryLine(list), /회사 서버 \(현재\)/)
   assert.doesNotMatch(P.topicSummaryLine(list), /현재 \(현재\)/)
 })
+
+test('round j iso: the summary line folds like the screen, and the route leaves room for folding (12, the screen keeps 4)', () => {
+  const at = 1796027684334
+  const list = [
+    { id: 'ontology:server', title: '회사 서버', timeSlice: 'unknown', count: 8, lastAt: at, turns: [] },
+    { id: 'ontology:facet.time', title: 'Time Facet', timeSlice: 'unknown', count: 7, lastAt: at, turns: [] },
+    { id: 'ontology:axis.time', title: 'Time Axis', timeSlice: 'unknown', count: 5, lastAt: at, turns: [] },
+    { id: 'ontology:snapshot.company_server.future', title: '회사 서버 · 미래', timeSlice: 'planned', count: 4, lastAt: at, turns: [] },
+    { id: 'ontology:snapshot.company_server.present', title: '회사 서버 · 현재', timeSlice: 'present', count: 3, lastAt: at - 1, turns: [] },
+    { id: 'ontology-snapshot:company-server@present', title: '회사 서버 · 현재', timeSlice: 'present', count: 1, lastAt: at - 2, turns: [] },
+  ]
+  assert.equal(P.PLACE_TOPIC_ROUTE_LIMIT, 12)
+  assert.equal(P.topicSummaryLine(list), '이 장소의 주제: Time Facet (시점 불명), Time Axis (시점 불명), 회사 서버 (계획), 회사 서버 (현재)')
+  assert.deepEqual(Screen.topicChips(P.shownTopics(list, P.PLACE_TOPIC_ROUTE_LIMIT)).map(c => [c.title, c.label]), [['Time Facet', ''], ['Time Axis', ''], ['회사 서버', '계획'], ['회사 서버', '현재']])
+  const route = readFileSync(new URL('./egdesk-desk-http.mjs', import.meta.url), 'utf8')
+  assert.match(route, /topics: shownTopics\(desk\.placeTopics\(match\[1\]\), PLACE_TOPIC_ROUTE_LIMIT\)/)
+})

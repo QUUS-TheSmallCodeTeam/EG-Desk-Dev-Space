@@ -81,6 +81,26 @@ const byRecent = (a, b) => b.lastAt - a.lastAt || b.count - a.count || a.id.loca
 
 /** The topics to show: most recently talked about first. */
 export function shownTopics(topics, limit = PLACE_TOPIC_SHOWN) { return normalizeTopics({ topics }).sort(byRecent).slice(0, limit) }
+// Round j (Main, iso): the route gives more than the screen shows, so that same-name cards are folded before 4 are kept
+// (it returned the 4 newest, and folding '회사 서버' into '회사 서버 · 계획' left 3 cards).
+export const PLACE_TOPIC_ROUTE_LIMIT = 12
+const timedTopic = topic => isSnapshotTopic(topic) || (typeof topic?.timeSlice === 'string' && topic.timeSlice !== 'unknown' && Boolean(PLACE_TOPIC_TEXT.slices[topic.timeSlice]))
+/** The screen's folding (topicChips) for the summary line: a name shown with its time leaves out the same name without one; the same name and time once. */
+export function foldTopics(topics) {
+  const list = Array.isArray(topics) ? topics : []
+  const timedNames = new Set(list.filter(timedTopic).map(topicName))
+  const seen = new Set()
+  const out = []
+  for (const topic of list) {
+    const name = topicName(topic)
+    if (!timedTopic(topic) && timedNames.has(name)) continue
+    const key = `${name}\u0000${topic.timeSlice}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(topic)
+  }
+  return out
+}
 
 export const isSnapshotTopic = topic => text(topic?.id).startsWith(PLACE_TOPIC_SNAPSHOT_PREFIX)
 // A snapshot title already ends in its time (`회사 서버 · 현재`); the topic name is what stands before that tail. The same rule as the screen side.
@@ -96,7 +116,7 @@ export function topicLabel(topic) { return `${topicName(topic)} · ${PLACE_TOPIC
 
 /** The line added to a place candidate's summary: `이 장소의 주제: A (현재), B (계획)`. '' without topics. */
 export function topicSummaryLine(topics, limit = PLACE_TOPIC_SHOWN) {
-  const shown = shownTopics(topics, limit)
+  const shown = foldTopics(shownTopics(topics, PLACE_TOPIC_ROUTE_LIMIT)).slice(0, limit)
   if (!shown.length) return ''
   return `${PLACE_TOPIC_TEXT.summaryLabel}: ${shown.map(topic => `${topicName(topic)} (${PLACE_TOPIC_TEXT.slices[topic.timeSlice] || PLACE_TOPIC_TEXT.slices.unknown})`).join(', ')}`
 }

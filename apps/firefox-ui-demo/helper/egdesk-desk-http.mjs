@@ -2,7 +2,7 @@ import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.
 import { publicText } from './codex-chat-values.mjs'
 import { MAX_BOARD_BODY_BYTES, MAX_DESK_STATE_BYTES } from './egdesk-desk-store.mjs'
 import { boardToJsonCanvas } from './egdesk-json-canvas.mjs'
-import { placeTopicsEnabled, shownTopics } from './egdesk-place-topics.mjs'
+import { placeTopicsEnabled, shownTopics, PLACE_TOPIC_ROUTE_LIMIT } from './egdesk-place-topics.mjs'
 
 // RT-07 / CTX-01 / CTX-02 Desk and Board routes over the local Desk store.
 // Same contract as the profile routes: loopback/Origin guard, application/json
@@ -134,7 +134,7 @@ export async function handleDeskHttp(req, url, { store, readJson = readJsonBody,
       if (!result) throw httpError('BOARD_NOT_FOUND', 'Board does not exist', 404)
     } else if (action === 'placeTopics') {
       if (!desk.board(match[1])) throw httpError('BOARD_NOT_FOUND', 'Board does not exist', 404)
-      result = { boardId: match[1], topics: shownTopics(desk.placeTopics(match[1])) }
+      result = { boardId: match[1], topics: shownTopics(desk.placeTopics(match[1]), PLACE_TOPIC_ROUTE_LIMIT) } // the screen folds same names, then keeps 4
     } else if (action === 'exportBoard') {
       if (url.searchParams.get('format') !== 'json-canvas') throw httpError('DESK_HTTP_INPUT', 'format must be json-canvas')
       const saved = desk.board(match[1])
