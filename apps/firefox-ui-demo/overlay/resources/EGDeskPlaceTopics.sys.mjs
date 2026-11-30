@@ -37,11 +37,20 @@ export function topicChips(list, limit = PLACE_TOPIC_SHOWN) {
     const concept = id.startsWith('ontology:') && id.length > 9;
     if (!snapshot && !concept) continue;
     const raw = (typeof item.title === 'string' && item.title.trim()) || id.slice(snapshot ? SNAPSHOT_PREFIX.length : 9);
-    const title = snapshot ? (raw.replace(SNAPSHOT_TAIL, '').trim() || raw) : raw;
     const slice = PLACE_TOPIC_TEXT.slices[item.timeSlice] ? item.timeSlice : 'unknown';
+    // Round j (Main, iso): a snapshot's own document node also arrives as an `ontology:` item with its time ('회사 서버 · 현재', present); its tail is not said twice either.
+    const title = snapshot || slice !== 'unknown' ? (raw.replace(SNAPSHOT_TAIL, '').trim() || raw) : raw;
     all.push({ id, kind: snapshot ? 'snapshot' : 'concept', conceptId: snapshot ? '' : id.slice(9), snapshotId: snapshot ? id.slice(SNAPSHOT_PREFIX.length) : '',
       title, slice, label: slice === 'unknown' ? '' : sliceLabel(slice) });
   }
-  const snapshotNames = new Set(all.filter(chip => chip.kind === 'snapshot').map(chip => chip.title));
-  return all.filter(chip => chip.kind === 'snapshot' || !snapshotNames.has(chip.title)).slice(0, limit);
+  // A name already shown with its time leaves out the same name without one; the same name and time is one card (the snapshot item kept when both came).
+  const timedNames = new Set(all.filter(chip => chip.kind === 'snapshot' || chip.slice !== 'unknown').map(chip => chip.title));
+  const kept = new Map();
+  for (const chip of all) {
+    if (chip.kind !== 'snapshot' && chip.slice === 'unknown' && timedNames.has(chip.title)) continue;
+    const key = `${chip.title}\u0000${chip.slice}`;
+    const seen = kept.get(key);
+    if (!seen || (seen.kind !== 'snapshot' && chip.kind === 'snapshot')) kept.set(key, chip); // an existing key keeps its place in a Map
+  }
+  return [...kept.values()].slice(0, limit);
 }

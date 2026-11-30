@@ -105,3 +105,19 @@ test('round j iso restart: a topics read that could not run (store link not read
   assert.deepEqual(timers.map(([, ms]) => ms), [2000, 4000, 6000, 8000, 10000])
   timers.forEach(([f]) => f()); assert.equal(synced, 5)
 })
+
+test('round j iso: a snapshot document node arriving as an ontology: item with its time is shown once as name · time; same name and time is one card', () => {
+  const list = [
+    { id: 'ontology:server', title: '회사 서버', timeSlice: 'unknown' },
+    { id: 'ontology:server-rack', title: '서버랙', timeSlice: 'unknown' },
+    { id: 'ontology:snapshot.company_server.present', title: '회사 서버 · 현재', timeSlice: 'present' },
+    { id: 'ontology-snapshot:company-server@present', title: '회사 서버 · 현재', timeSlice: 'present' },
+    { id: 'ontology:snapshot.company_server.future', title: '회사 서버 · 미래', timeSlice: 'planned' },
+  ]
+  const chips = Screen.topicChips(list)
+  assert.deepEqual(chips.map(c => [c.title, c.label, c.kind]), [['서버랙', '', 'concept'], ['회사 서버', '현재', 'snapshot'], ['회사 서버', '계획', 'concept']])
+  assert.equal(P.topicName({ id: 'ontology:snapshot.company_server.present', title: '회사 서버 · 현재', timeSlice: 'present' }), '회사 서버')
+  assert.equal(P.topicName({ id: 'ontology:x', title: 'A · 현재', timeSlice: 'unknown' }), 'A · 현재')
+  assert.match(P.topicSummaryLine(list), /회사 서버 \(현재\)/)
+  assert.doesNotMatch(P.topicSummaryLine(list), /현재 \(현재\)/)
+})

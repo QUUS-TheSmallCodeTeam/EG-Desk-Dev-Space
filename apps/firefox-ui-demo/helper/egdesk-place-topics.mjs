@@ -87,7 +87,9 @@ export const isSnapshotTopic = topic => text(topic?.id).startsWith(PLACE_TOPIC_S
 const SNAPSHOT_TAIL = /\s*[·・]\s*(?:과거|현재|미래|계획|가정|시점 불명|past|present|future|planned|hypothetical)\s*$/i
 export function topicName(topic) {
   const title = text(topic?.title)
-  return isSnapshotTopic(topic) ? (title.replace(SNAPSHOT_TAIL, '').trim() || title) : title
+  // Round j (Main, iso): an `ontology:` item with a known time (a snapshot's own document node) drops its tail too, as on the screen.
+  const timed = typeof topic?.timeSlice === 'string' && topic.timeSlice !== 'unknown' && Boolean(PLACE_TOPIC_TEXT.slices[topic.timeSlice])
+  return isSnapshotTopic(topic) || timed ? (title.replace(SNAPSHOT_TAIL, '').trim() || title) : title
 }
 /** `회사 서버 · 현재` : the name and its time slice (the card text). A snapshot's own time tail is not said twice. */
 export function topicLabel(topic) { return `${topicName(topic)} · ${PLACE_TOPIC_TEXT.slices[topic.timeSlice] || PLACE_TOPIC_TEXT.slices.unknown}` }
