@@ -26,6 +26,7 @@
 //   presence.snapshot() -> [{ member: opaqueAlias, self: boolean, active: boolean, viewport: { x, y, width, height } (canvas coordinates),
 //                             focusCard: alias | null, lastInputAgeMs: number }]
 
+import { setSystemTimeout } from './EGDeskSystemTimer.sys.mjs';
 export const WORK_PLACEMENT_PREF = 'egdesk.workPlacement';
 /**
  * Default OFF. The same words as the bridge's EGDESK_WORK_PLACEMENT (advisory | on; anything else is off):
@@ -389,7 +390,7 @@ export function settle(build, pick) {
  * related: 'R#' } | null, bounded by deadlineMs), then re-checked against a freshly read scene. The caller opens the surface at rect without
  * activating it; there is nothing here that could move a camera or a focus.
  */
-export async function placeSurface({ scene, request, judge = null, deadlineMs = 6000, setTimer = (fn, ms) => setTimeout(fn, ms) } = {}) {
+export async function placeSurface({ scene, request, judge = null, deadlineMs = 6000, setTimer = setSystemTimeout } = {}) { // round j: the system scope has no setTimeout
   const read = () => placementRequest(enumerateWorkScene(scene()), request);
   const first = read();
   if (!first) return null;

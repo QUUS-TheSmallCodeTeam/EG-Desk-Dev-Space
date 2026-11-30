@@ -24,6 +24,7 @@
 // The pure functions run in node tests; the binders only take elements and use
 // standard DOM calls, so the surface (eg-desk-surface.uc.js) owns rendering.
 
+import { setSystemTimeout, clearSystemTimeout } from './EGDeskSystemTimer.sys.mjs';
 export const TOOLTIP_DELAY_MS = 1500;
 export const TOOLTIP_COOLDOWN_MS = 500;
 
@@ -132,7 +133,7 @@ export function createTooltipController({
   delay = TOOLTIP_DELAY_MS,
   closeDelay = TOOLTIP_COOLDOWN_MS,
   cooldown = TOOLTIP_COOLDOWN_MS,
-  timers = { setTimeout: (...a) => setTimeout(...a), clearTimeout: id => clearTimeout(id) },
+  timers = { setTimeout: (fn, ms) => setSystemTimeout(fn, ms), clearTimeout: id => clearSystemTimeout(id) }, // round j: the system scope has no setTimeout
   onChange = () => {},
 } = {}) {
   let openId = null;

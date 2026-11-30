@@ -2,6 +2,7 @@
 // backups, native engine threads, runs), so a burst of fire-and-forget requests left conversations stored. Here the ids go through one queue:
 // one request at a time (awaited), retried with backoff on a network error or a 5xx/408/429, kept in a small pref until the bridge answers (so a
 // restart resumes them), dropped on any other 4xx (the bridge says the id can never be forgotten). Forget is idempotent at the bridge. No UI, no text.
+import { setSystemTimeout, clearSystemTimeout } from './EGDeskSystemTimer.sys.mjs'
 export const FORGET_QUEUE_PREF = 'egdesk.pendingForgets.v1'
 export const FORGET_QUEUE_MAX = 2000
 export const FORGET_BACKOFF_MS = Object.freeze([1000, 2000, 4000, 8000, 15000, 30000])
@@ -20,7 +21,7 @@ export function parsePending(text) {
   } catch { return [] }
 }
 
-export function createForgetQueue({ send, load = () => [], save = () => {}, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id), backoff = FORGET_BACKOFF_MS } = {}) {
+export function createForgetQueue({ send, load = () => [], save = () => {}, setTimer = setSystemTimeout, clearTimer = clearSystemTimeout, backoff = FORGET_BACKOFF_MS } = {}) {
   if (typeof send !== 'function') throw new TypeError('send is required')
   let pending = []
   try { pending = parsePending(JSON.stringify(load())) } catch { pending = [] }
