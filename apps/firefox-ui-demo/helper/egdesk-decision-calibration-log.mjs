@@ -29,6 +29,7 @@ const MAX_JUDGMENTS = 64
 // work_placement: L1 cycle 12 (work-surface placement judgments had been recorded as board_arrangement, the same finding A4).
 const FEATURES = new Set(['turn_context', 'dm_chooser', 'board_arrangement', 'answer_briefing', 'board_reply', 'browser_reflex', 'terminal_state', 'terminal_gate', 'draft_check', 'turn_memory', 'conversation_flow', 'working_memory', 'work_placement', 'own_tools_shadow'])
 const MODES = new Set(['advisory', 'on'])
+const PROVIDERS = new Set(['gemini', 'openai'])
 // How the draft check asked (egdesk-draft-check.mjs design).
 const DRAFT_DESIGNS = new Set(['choice', 'predicates'])
 const QUESTIONS = new Set(['claim_supported', 'claim_tense', 'answer_type', 'time_intent', 'relevance', 'speech_axis', 'speech_predicate', 'recall', 'topic_route', 'choice', 'next_step', 'page_state', 'goal_met', 'terminal_state', 'terminal_risk', 'log_block', 'claim_support', 'claim_present', 'term_internal', 'triage_courtesy', 'triage_need', 'triage_recall', 'triage_record', 'write_target', 'write_about', 'wm_block', 'wm_role',
@@ -196,6 +197,8 @@ export function normalizeEntry(raw, now = Date.now()) {
   const entry = { feature, mode, day: dayOf(now) }
   const list = Array.isArray(raw.judgments) ? raw.judgments.slice(0, MAX_JUDGMENTS).map(judgment).filter(Boolean) : []
   entry.judgments = list
+  // Which decision provider answered (round l, EGDESK_DECISION_FALLBACK): a closed word, absent when the flag is off.
+  put(entry, 'provider', word(PROVIDERS, raw.provider))
   put(entry, 'candidates', count(raw.candidates, 1000)); put(entry, 'judgedTotal', count(raw.judgedTotal, 1000))
   // A turn_context answer that came after its budget (kept for the later steps of the turn, never attached): marked, with how late (ms).
   if (feature === 'turn_context' && raw.late === true) { entry.late = true; put(entry, 'lateMs', count(raw.lateMs, 60000)) }

@@ -63,7 +63,7 @@ const SPEND_LIMIT_CODES = new Set(['organization_spend_limit_exceeded', 'project
 const QUESTION_TYPES = new Set(['predicate', 'choice', 'score'])
 
 export class DecisionError extends Error {
-  constructor(code, message, { status = null, retryable = false, apiCode = null, dispatched = null } = {}) {
+  constructor(code, message, { status = null, retryable = false, apiCode = null, dispatched = null, retryAfterMs = null } = {}) {
     super(message)
     this.name = 'DecisionError'
     this.code = DECISION_ERROR_CODES.includes(code) ? code : 'bad_response'
@@ -72,6 +72,8 @@ export class DecisionError extends Error {
     // true: fetch was invoked for this error; false: failed before any POST was started; null: not recorded.
     this.dispatched = typeof dispatched === 'boolean' ? dispatched : null
     this.apiCode = typeof apiCode === 'string' && /^[a-z0-9_.-]{1,80}$/i.test(apiCode) ? apiCode : null
+    // Only when the provider named a retry delay (Gemini RetryInfo): milliseconds until the limit clears. Absent otherwise.
+    if (Number.isFinite(retryAfterMs) && retryAfterMs > 0) this.retryAfterMs = Math.round(retryAfterMs)
   }
 }
 
@@ -370,7 +372,7 @@ export function createDecisionClient({ getApiKey, fetchImpl = globalThis.fetch, 
     }
     if (!response.ok) {
       const failure = (gemini ? classifyGeminiFailure : classifyDecisionFailure)(response.status, parsed)
-      throw new DecisionError(failure.code, `Decision request failed (${failure.code})`, { status: response.status, retryable: failure.retryable, apiCode: failure.apiCode })
+      throw new DecisionError(failure.code, `Decision request failed (${failure.code})`, { status: response.status, retryable: failure.retryable, apiCode: failure.apiCode, retryAfterMs: failure.retryAfterMs })
     }
     if (gemini) {
       // A blocked prompt (safety, prohibited content, ...) returns no answers and nothing was evaluated: a closed failure.

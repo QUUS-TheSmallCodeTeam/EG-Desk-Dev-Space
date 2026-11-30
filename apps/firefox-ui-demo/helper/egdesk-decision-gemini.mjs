@@ -133,7 +133,11 @@ export function classifyGeminiFailure(status, body) {
   try { detailText = JSON.stringify(err.details ?? '') } catch {}
   if (status === 401 || (status === 400 && /API_KEY_INVALID|API key not valid/i.test(detailText + String(err.message ?? '')))) return { code: 'invalid_key', retryable: false, apiCode }
   if (status === 429) {
-    if (/PerDay|spend/i.test(detailText)) return { code: 'spend_limit_reached', retryable: false, apiCode }
+    if (/PerDay|spend/i.test(detailText)) {
+      // google.rpc.RetryInfo (details[].retryDelay, e.g. "3600s"): when the day's limit clears, if the response said so.
+      const delay = Array.isArray(err.details) ? err.details.map(d => /^(\d+(?:\.\d+)?)s$/.exec(String(d?.retryDelay ?? ''))).find(Boolean) : null
+      return { code: 'spend_limit_reached', retryable: false, apiCode, ...(delay && Number(delay[1]) > 0 ? { retryAfterMs: Math.round(Number(delay[1]) * 1000) } : {}) }
+    }
     return { code: 'rate_limited', retryable: true, apiCode }
   }
   if (status === 403 || status === 404) return { code: 'model_unavailable', retryable: false, apiCode }
