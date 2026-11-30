@@ -324,6 +324,25 @@ node --test apps/firefox-ui-demo/helper/egdesk-memory*.test.mjs
 - **비교 틀(L107, 개발 도구).** `helper/egdesk-decision-compare.mjs`와 `scripts/egdesk-decision-compare.mjs`는 실제 질문 만들기 함수(`planTimelineTransition`, `planStructureChange`, `prepareTurnContext`)를 시나리오 문장에 그대로 돌리고, 선택지 순서를 바꾼 변형도 보낸다. 제공자 사이 같은 답 비율, 순서 불변성, 기준값 초과율, 답 표와 일치율, 지연 p50·p90을 낸다. 호출 상한(기본 200)과 마른 실행이 있고, 보내는 자료는 합성 문장과 공개 씨앗 온톨로지 라벨뿐이며 송출 허가는 공용 관문(`guardClient`)을 거친다. 앱은 이 도구를 가져다 쓰지 않는다. 새 제공자는 `{ name, client: { decide } }` 모양이면 붙는다.
 - **설정 화면(L121, `EGDESK_DECISION_PROVIDER_UI`).** `GET /decision/status`가 `providers`(주 제공자와 모델, 대체 상태 `off | ready | active`와 닫힌 사유 코드, 제공자별 키 저장 여부와 출처)를 더 싣고, 키 저장·지우기 경로가 제공자 단어(`gemini | openai`, 기본은 주 제공자)를 받는다. 키 값이나 힌트는 싣지 않는다. 키 파일의 유효한 키가 있으면 그 키가 저장된 키보다 이기고, 덮어쓰거나 지우지 않는다. 화면 문구는 `DECISION_PROVIDER_UI_TEXT`(`EGDeskAccountSettingsView.sys.mjs`).
 - **MemBrain 시점 질문(L112·L117).** 결정 모델은 시점 표현이 있는지, 무엇을 기준으로 세는지, 어떤 단위로 세는지만 고른다. 기준이 보낸 시각이고 세는 법이 모두 정해진 때만 코드가 Asia/Seoul로 달력을 계산한다. 그 밖의 기준이나 불확실한 답은 말한 그대로만 기록하고 날짜는 비운다.
+- **그 뒤 레인(L126~L139, 모두 플래그 뒤).** 계획 변경 판단에 앞선 메시지를 맥락으로만 보이는 `EGDESK_MEMBRAIN_RECENT_CONTEXT`와 완료 대상 확인 `EGDESK_MEMBRAIN_COMPLETE_CHECK`(L129), 계획 노드 문장을 요약에 붙이는 `EGDESK_MEMBRAIN_PLAN_SUMMARY`(L130), 질문을 '무엇에 관한 메시지인가'로 묻는 `EGDESK_MEMBRAIN_PLAN_QUESTION`(L134), 사실 대상 후보를 사람의 기록으로 좁히는 `EGDESK_MEMBRAIN_FACT_TARGETS`(L138, L139), Board 주제 기억 `EGDESK_BOARD_TOPIC`(L126), Board 채팅 복원 `EGDESK_BOARD_CHAT_RESTORE`(L127), 살아 있는 Claude 프로세스 유지 `EGDESK_CLAUDE_STABLE_RESUME`(L137)가 더해졌다. 전체 20개 플래그와 실창 확인 결과, 사용자 기본 설정 권장은 [플래그 표](./ROUND_L_FLAGS.md)에 있다.
+
+### 라운드 l 결정 모델 실측 결과(2026-12-01 04:05 KST 기준, Main 정리)
+
+격리 창(사용자 프로필·데이터 복사본, 결정 모델 Gemini)에서 잰 값이다. 라이브 8문장은 합성 시험 문장 8개, 씨앗 S1~S6은 공개 씨앗 온톨로지 위의 시험 문장 6개다. 비교 틀(`scripts/egdesk-decision-compare.mjs`)로 쟀고, 같은 문장 수에서 아래 맞은 비율이다.
+
+| 제공자 | 시험 | 구성 | 맞은 비율 | 비고 |
+|---|---|---|---|---|
+| Gemini | 라이브 8문장 | 기본 | 63% | 기준값 그대로 |
+| Gemini | 라이브 8문장 | q(`EGDESK_MEMBRAIN_PLAN_QUESTION`) | 100% | L134 질문 |
+| Gemini | 라이브 8문장 | rich-ctx-q(계획 요약 + 앞선 메시지 + q) | 100% | 실창에서는 앞선 메시지·계획 요약이 도움이 되지 않아 q만 켬 권장 |
+| Gemini | 씨앗 S1~S6 | 기본 | 82% | q와 같은 항목에서 틀림 |
+| Gemini | 씨앗 S1~S6 | q | 82% | 기본과 같은 항목 |
+| Gemini | 사실 6문장(F1~F6) | 기본 | 67% | |
+| Gemini | 사실 6문장(F1~F6) | `EGDESK_MEMBRAIN_FACT_TARGETS` | 83% | F1(맥북 2021년)을 놓침. 실창 미확인이라 끔 |
+| OpenAI(대체) | 라이브 8문장 | 기본 | 65% | 기준값 0.90에서 대부분 쉼 |
+| OpenAI(대체) | 씨앗 S1~S6 | 기본 | 65% | 기준값 0.90에서 대부분 쉼 |
+
+읽는 법: OpenAI는 대체용이라 기준을 보수적으로 두어 대부분 답을 쉬고, 그래서 맞은 비율이 낮아도 틀린 제안은 적다. 실창과 문장 시험이 어긋난 항목은 실창을 따른다(`EGDESK_MEMBRAIN_RECENT_CONTEXT`는 시험에서 좋아졌으나 실창에서 S2 변경을 불확실 0.56으로 만들었고, `EGDESK_MEMBRAIN_PLAN_SUMMARY`는 같은 대상의 완료를 0.73으로 놓쳐 둘 다 끔).
 - 새 화면 문구는 [라운드 l 새 문구(승인 대기)](./ROUND_L_NEW_TEXTS.md)에 모았다.
 
 ## 라운드 k 새 문구(승인됨)
