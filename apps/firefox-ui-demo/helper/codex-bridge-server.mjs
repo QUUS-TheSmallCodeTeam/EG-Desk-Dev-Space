@@ -1447,6 +1447,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_PLACE_TOPICS === 'on' ? { placeTopics: true } : {}),
         // Round k (L77): the screen shows and sets a Board Thread's Board only while this is listed (EGDESK_BOARD_THREAD_BIND=on, default off).
         ...(process.env.EGDESK_BOARD_THREAD_BIND === 'on' ? { boardThreadBind: true } : {}),
+        // Round l (L127): a Board's chat card reopens its saved conversation only while this is listed (EGDESK_BOARD_CHAT_RESTORE=on, default off).
+        ...(process.env.EGDESK_BOARD_CHAT_RESTORE === 'on' ? { boardChatRestore: true } : {}),
         // Round k (L78): the screen offers the Board consent choice only while this is listed (EGDESK_BOARD_CONSENT=on, default off).
         ...(process.env.EGDESK_BOARD_CONSENT === 'on' ? { boardConsent: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
