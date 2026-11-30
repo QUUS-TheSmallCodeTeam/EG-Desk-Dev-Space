@@ -38,7 +38,7 @@ const PAGES = () => ({ '/home': { text: ['쇼핑몰'], elements: [{ ref: 'q', ro
  * world(t, { harness, pageTools, codexReady, oldReadiness }): the bridge's wiring in miniature. harness / pageTools: the two flags (EGDESK_CLAUDE_HARNESS, EGDESK_PAGE_TOOLS).
  * codexReady: the Codex slot's own answer (qaReady), false = no Codex app-server (the real-window case). oldReadiness: the Browser provider's readiness as u4 left it (the Codex slot's, for every engine).
  */
-export function world(t, { harness = true, pageTools = true, codexReady = false, oldReadiness = false, init = 'minimal', extraTools = [], host = H, pages = PAGES, start = '/home', hold = false, decisions = null, siteAnswer = null, realTransport = false, siteUnreflected = false, staleSwap = null, cardSites = null, taskDecide = null } = {}) {
+export function world(t, { harness = true, pageTools = true, codexReady = false, oldReadiness = false, init = 'minimal', extraTools = [], host = H, pages = PAGES, start = '/home', hold = false, decisions = null, siteAnswer = null, realTransport = false, siteUnreflected = false, staleSwap = null, cardSites = null, taskDecide = null, contexts = null } = {}) {
   const base = fs.realpathSync(createPrivateQaTempDirectory('egdesk-claude-route-')); t.after(() => fs.rmSync(base, { recursive: true, force: true }))
   const root = path.join(base, 'project'); fs.mkdirSync(root); const dataDir = path.join(base, 'data'); fs.mkdirSync(dataDir)
   const transports = [], events = [], ran = [], decisionBodies = [], receiveErrors = []
@@ -150,7 +150,7 @@ export function world(t, { harness = true, pageTools = true, codexReady = false,
     return Response.json({ model: 'gpt-6-luna', answers, usage: { input_tokens: 40 } })
   } }) : null
   const store = openChatStore({ dataDir: path.join(base, 'chat'), ownerScope: 'claude-route' }); t.after(() => store.close())
-  chat = new CodexChatRuntime({ engines: [codex, claude], store, requireStore: true, getOwnerKey: () => OWNER, toolProviders: [browser, ...(pageTools ? [page] : []), ...wiring.toolProviders], ownTools: wiring.ownTools, verifyFile: async () => null, emit: event => events.push(event), emitLegacy: () => {},
+  chat = new CodexChatRuntime({ engines: [codex, claude], store, requireStore: true, getOwnerKey: () => OWNER, ...(contexts ? { contexts: contexts(() => chat, base) } : {}), toolProviders: [browser, ...(pageTools ? [page] : []), ...wiring.toolProviders], ownTools: wiring.ownTools, verifyFile: async () => null, emit: event => events.push(event), emitLegacy: () => {},
     ...(decisions ? { decisionContext: { mode: () => 'on', configured: () => true, client: decisionClient, settingsGeneration: () => 0, budgetMs: 800, collect: async () => [], terminalGate: wiring.terminalGate(null), ...(decisions.openItems ? { openItems: true } : {}) } } : {}) })
   const unsubscribe = claude.subscribe({ notification: (_, m) => chat.handleNotification(m), serverRequest: (_, m) => chat.handleServerRequest(m), connection: (id, s) => chat.setConnection(id, s.ready, s) })
   claude.syncStatus(); chat.setConnection('claude', true, {})

@@ -20707,7 +20707,8 @@
         }
         // u4: with the bridge capability 'claude-browser' a Claude send may carry Browser Cards live (claudeBrowserSendPlan); otherwise this is the refusal it always was
         const claudeBrowserCapable = ChatState.claudeBrowserCapable(state.codex.chatCapabilities);
-        const claudeBrowserGate = ChatState.claudeBrowserSendPlan({ engineId, capable: claudeBrowserCapable, selectedInputs: activeThread?.inputSources, threadInputs: activeThread?.inputSources,
+        const claudeBrowserMixed = ChatState.claudeBrowserMixedCapable(state.codex.chatCapabilities); // round k (L85): EGDESK_CLAUDE_BROWSER_MIXED, listed by the bridge; read here at send time, so a late capability counts on the next send
+        const claudeBrowserGate = ChatState.claudeBrowserSendPlan({ engineId, capable: claudeBrowserCapable, mixed: claudeBrowserMixed, selectedInputs: activeThread?.inputSources, threadInputs: activeThread?.inputSources,
           contextPicked: state.contextSuggest?.byThread?.[activeThread?.id]?.picked?.length || 0, briefingInputs: activeThread?.briefingInputs?.length || 0 });
         if (activeThread && engineId === 'claude' && claudeBrowserGate.refuse) {
           updateThreadById(activeThread.id, thread => ({ ...thread, sendError: ChatState.claudeContextSendErrorText('CLAUDE_CONTEXT_UNSUPPORTED') }));
@@ -20818,7 +20819,7 @@
         };
         const selectedInputs = submittedDraft.inputSources;
         // u4: the same plan on what this send actually carries (the draft snapshot); a plan that would now refuse falls back to today's behaviour, which then stops at the interaction check below
-        const claudeBrowserPlan = ChatState.claudeBrowserSendPlan({ engineId, capable: claudeBrowserCapable, selectedInputs, threadInputs: selectedInputs, contextPicked: 0, briefingInputs: submittedDraft.briefingInputs.length });
+        const claudeBrowserPlan = ChatState.claudeBrowserSendPlan({ engineId, capable: claudeBrowserCapable, mixed: claudeBrowserMixed, selectedInputs, threadInputs: selectedInputs, contextPicked: 0, briefingInputs: submittedDraft.briefingInputs.length });
         const keptBrowserInputs = inputs => ChatState.claudeKeptInputs(engineId !== 'claude' || claudeBrowserPlan.live, inputs);
         let submittedWasCleared = false;
         let inputReferences;
@@ -20877,7 +20878,7 @@
         emit();
         try {
           if (!boardSendCurrent()) return stopStaleBoard();
-          if (engineId === 'claude' && !selectedInputs.length && submittedDraft.briefingInputs.length) await requireClaudeContext(activeThread, token);
+          if (engineId === 'claude' && (!selectedInputs.length || (claudeBrowserPlan.live && !claudeBrowserPlan.captureInputs.length)) && submittedDraft.briefingInputs.length) await requireClaudeContext(activeThread, token); // L85: a live send whose only captures are briefing inputs still needs the scope
           if (!boardSendCurrent()) return stopStaleBoard();
           inputReferences = [...await captureThreadInputs(activeThread, claudeBrowserPlan.captureInputs, token, prepareOwnerCurrent), ...submittedDraft.briefingInputs]; // u4: a live Claude Browser send captures nothing (no Reader)
           if (!boardSendCurrent()) return stopStaleBoard();
@@ -20981,7 +20982,8 @@
           runtimeConfig.effort = modelFields.effort;
           runtimeConfig.contextSnapshotIds = inputReferences.map(reference => reference.snapshotId);
           if (engineId === 'claude' && inputReferences.length) runtimeConfig.expectedContextScope = token.expectedContextScope;
-          runtimeConfig.contextCapabilities = engineId === 'claude' ? (inputReferences.length ? token.claudeContextCapabilities : null)
+          // L85: a live (bounded) Claude send reads its captures through the MCP read tools only, never through a native Reader process
+          runtimeConfig.contextCapabilities = engineId === 'claude' ? (inputReferences.length ? (claudeBrowserPlan.live ? { ...token.claudeContextCapabilities, reader: false } : token.claudeContextCapabilities) : null)
             : ChatState.contextCapabilitiesForRequest(activeThread, state.codex.authStatus, runtimeConfig.contextSnapshotIds, state.codex);
           // CTX-03: the suggestion list this turn answered and the refs taken from it ([] when none).
           runtimeConfig.contextResolution = engineId === 'claude' ? null : ChatState.contextResolutionForSend(state.contextSuggest?.byThread?.[activeThread.id], selectedInputs,
