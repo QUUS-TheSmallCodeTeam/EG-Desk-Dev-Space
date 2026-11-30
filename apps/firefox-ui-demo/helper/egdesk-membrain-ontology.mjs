@@ -169,7 +169,10 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
  *   enabled(): the flag. store(): the OntologyStore (or null). client: the decision-model client (decide()).
  *   writeText({ prompt, turn, signal }) → text | null: the subscription engine's one-off turn for the conversation named by turn.
  */
-export function createMembrainOntology({ enabled, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS } = {}) {
+export function createMembrainOntology({ enabled, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null } = {}) {
+  // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
+  // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
+  const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
   const on = () => { try { return (typeof enabled === 'function' ? enabled() : enabled) === true } catch { return false } }
   const pending = new Map()
   const jobs = new Map()
@@ -181,6 +184,7 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     if (!on()) return { status: 'disabled' }
     const text = typeof message === 'string' ? message.trim() : ''
     if (!text || text.length > 4000) return { status: 'skipped', reason: 'bad_message' }
+    if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
     const target = await activeStore()
     const graph = target ? target.readGraph() : null
     if (!graph) return { status: 'skipped', reason: 'no_ontology' }
@@ -201,6 +205,7 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     const openItems = candidatesFromOntologyGraph(graph).filter(item => item.id.startsWith(SNAPSHOT_PREFIX) && item.timeSlice === 'planned')
       .map(item => item.summary ? item : { ...item, summary: planDescription(graph, item.id.slice(SNAPSHOT_PREFIX.length)) })
     const plan = await planTimelineTransition({ message: text, openItems, client, thresholds })
+    if (resting()) return { status: 'skipped', reason: 'provider_fallback' } // the main provider failed during this very turn
     if (plan.status === 'needs_reasoning' && plan.item?.id?.startsWith(SNAPSHOT_PREFIX)) {
       // the decision model chose 'changed': same confirmation flow, the text is rewritten in place after the person confirms
       const already = sameReport(plan.item.id.slice(SNAPSHOT_PREFIX.length))

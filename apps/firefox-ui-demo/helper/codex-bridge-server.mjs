@@ -43,6 +43,7 @@ import { openDeskStore } from './egdesk-desk-store.mjs'
 import { openBridgeSettings } from './egdesk-bridge-settings.mjs'
 import { DECISION_PROVIDERS, createDecisionBudget, createDecisionClient, decisionProviderFromEnv, decisionTopicRecipient } from './egdesk-decision-client.mjs'
 import { decisionCallLogFromEnv, recordDecisionCalls } from './egdesk-decision-call-log.mjs' // u4
+import { createFallbackDecisionClient, decisionFallbackEnabled, stampCalibrationProvider } from './egdesk-decision-provider-fallback.mjs' // round l (L102)
 import { createDecisionTransport } from './egdesk-decision-transport.mjs'
 import { createDecisionActivity, createDecisionWarmup, warmupConfigFromEnv } from './egdesk-decision-warmup.mjs'
 import { openDecisionCredentialStore } from './egdesk-decision-credential.mjs'
@@ -289,7 +290,7 @@ const decisionCredentials = openDecisionCredentialStore({ dataDir: path.join(dat
 const decisionEndpoint = DECISION_PROVIDERS[decisionProvider].endpoint
 const decisionBudgetStore = openDecisionBudgetStore({ dataDir: path.join(dataDir, 'settings') })
 // Content-free threshold-calibration record (canon 5.3): numbers and closed words only, own 0600 file, never exported.
-const decisionCalibrationLog = openCalibrationLog({ dataDir: path.join(dataDir, 'settings') })
+const decisionCalibrationLogBase = openCalibrationLog({ dataDir: path.join(dataDir, 'settings') })
 const decisionBudget = createDecisionBudget({ monthlyInputTokenCap: decisionBudgetStore.state?.cap ?? null, initial: decisionBudgetStore.state,
   onChange: state => { decisionBudgetStore.save(state) } })
 const recipientForDecisionKey = (key, endpoint, model) => decisionTopicRecipient(key, decisionCredentials.savedAt(), endpoint ?? decisionEndpoint, model)
@@ -300,12 +301,28 @@ const decisionTransport = createDecisionTransport()
 // minutes ago" is known for any kind of request, and one fixed content-free request may be sent when a composer is used or a turn starts.
 const decisionWarmupConfig = warmupConfigFromEnv(process.env)
 const decisionActivity = decisionWarmupConfig.mode === 'off' ? null : createDecisionActivity({ idleMs: decisionWarmupConfig.idleMs })
-const decisionClientBase = createDecisionClient({ provider: decisionProvider, getApiKey: () => decisionCredentials.getApiKey(), budget: decisionBudget, recipientForKey: recipientForDecisionKey,
+const decisionMainClient = createDecisionClient({ provider: decisionProvider, getApiKey: () => decisionCredentials.getApiKey(), budget: decisionBudget, recipientForKey: recipientForDecisionKey,
   fetchImpl: decisionActivity ? decisionActivity.wrap(decisionTransport.fetch) : decisionTransport.fetch })
+// Round l (L102, flag EGDESK_DECISION_FALLBACK=on, default off): the other provider's key is read at the same time (its own file, unchanged format) and asked once
+// when the main provider cannot answer; its answer is judged with its own settings (egdesk-decision-provider-fallback.mjs). Off: none of this exists and decisionClientBase is the plain client.
+const decisionFallbackOn = decisionFallbackEnabled(process.env)
+const decisionOtherProvider = decisionProvider === 'gemini' ? 'openai' : 'gemini'
+const decisionOtherCredentials = decisionFallbackOn ? openDecisionCredentialStore({ dataDir: path.join(dataDir, 'settings'), provider: decisionOtherProvider,
+  keyFile: decisionOtherProvider === 'gemini' ? (process.env.EGDESK_GEMINI_DECISION_KEY_FILE || null) : null, keyFileName: 'gemini-decision-key.txt' }) : null
+const decisionConfigured = () => decisionCredentials.getApiKey() !== null || (decisionOtherCredentials !== null && decisionOtherCredentials.getApiKey() !== null)
+const decisionClientBase = !decisionFallbackOn ? decisionMainClient : createFallbackDecisionClient({
+  main: { provider: decisionProvider, client: decisionMainClient, hasKey: () => decisionCredentials.getApiKey() !== null },
+  other: { provider: decisionOtherProvider, hasKey: () => decisionOtherCredentials.getApiKey() !== null,
+    client: createDecisionClient({ provider: decisionOtherProvider, getApiKey: () => decisionOtherCredentials.getApiKey(), budget: decisionBudget,
+      recipientForKey: (key, endpoint, model) => decisionTopicRecipient(key, decisionOtherCredentials.savedAt(), endpoint ?? DECISION_PROVIDERS[decisionOtherProvider].endpoint, model),
+      fetchImpl: decisionTransport.fetch }) } })
 // u4: developer flag EGDESK_DECISION_CALL_LOG=on (default off): every decision call is noted as a closed row (kind, start/end ms, input and cached tokens, outcome) around THE client; off, this is the client itself
-const decisionClient = recordDecisionCalls(decisionClientBase, decisionCallLogFromEnv(process.env))
+const decisionCallLog = decisionCallLogFromEnv(process.env)
+const decisionClient = recordDecisionCalls(decisionClientBase, decisionCallLog)
+// the calibration log's entries name the provider that answered (closed word; the turn's own answer when the call log knows the turn, else the latest)
+const decisionCalibrationLog = decisionFallbackOn ? stampCalibrationProvider(decisionCalibrationLogBase, () => decisionClientBase.fallback.lastProvider()) : decisionCalibrationLogBase
 const decisionWarmup = decisionActivity ? createDecisionWarmup({ client: decisionClient, activity: decisionActivity, mode: () => decisionWarmupConfig.mode,
-  decisionsMode: () => bridgeSettings.decisionContext.mode, hasKey: () => decisionCredentials.getApiKey() !== null, idleMs: decisionWarmupConfig.idleMs, joinMs: decisionWarmupConfig.joinMs }) : null
+  decisionsMode: () => bridgeSettings.decisionContext.mode, hasKey: () => decisionConfigured(), idleMs: decisionWarmupConfig.idleMs, joinMs: decisionWarmupConfig.joinMs }) : null
 const recipientForCodexDecisions = ({ engineId, engineProfileId, ownerKey }) => {
   if (engineId !== 'codex') return null
   const auth = !engineProfileId || engineProfileId === CODEX_ENGINE_PROFILE_ID ? authState : codexProfileServers.snapshot(engineProfileId)?.auth
@@ -422,7 +439,7 @@ const procedureHttp = createProcedureHttp({ service: procedures, port: BRIDGE_PO
 const browserProvider = createCodexBrowserToolProvider({ transport: browserTransport, getOwnerKey: () => publicAuthIdentityKey(authState), ownerKeyFor: browserOwnerKeyFor, schemaReady: browserSchemaReady({ claudeLive: () => { try { return chat.claudeBrowserLive() === true } catch { return false } }, claudeReady: () => claudeEngine.isReady() && claudeEngine.capabilities().has('boundedQa'), codexReady: route => slotReadiness.qaReady(route?.engineProfileId) }), fixtureQa: fixtureBrowserQaFromEnv(process.env), service: browserToolService,
   watchPopupLoad: (cardId, url) => workflow?.watchPopupLoad(cardId, url),
   // DECISION_MODEL_CONTEXT_SETUP.md §3.3: egdesk_browser_reflex only with a key and mode 'on'.
-  decision: { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionCredentials.getApiKey() !== null,
+  decision: { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured(),
     recipient: () => recipientForDecisionKey(decisionCredentials.getApiKey(), undefined, decisionClient.model),
     generation: () => browserDecisionGeneration, client: decisionClient } })
 // egdesk_propose_plan on ordinary threads: plans wait for approval in the
@@ -619,9 +636,9 @@ const chat = new CodexChatRuntime({
   decisionContext: {
     settingsGeneration: () => browserDecisionGeneration,
     mode: () => bridgeSettings.decisionContext.mode,
-    configured: () => decisionCredentials.getApiKey() !== null,
+    configured: () => decisionConfigured(),
     // u1 (U9): every turn-judgment feature reaches the Decision model through this client, which refuses to send while the person's mode is 끔 or no key is saved, whatever flag is on
-    client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionCredentials.getApiKey() !== null }),
+    client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }),
     // turn_context budget (values in codex-chat-runtime.mjs TURN_CONTEXT_BUDGET_MS / TURN_CONTEXT_COLD_BUDGET_MS): cold = first turn of a
     // conversation or no warm Decisions socket (egdesk-decision-transport.mjs warm()).
     budgetMs: TURN_CONTEXT_BUDGET_MS, coldBudgetMs: TURN_CONTEXT_COLD_BUDGET_MS, warm: () => decisionTransport.warm(),
@@ -783,7 +800,8 @@ const handleDecisionHttp = createDecisionHttpHandler({ store: decisionCredential
 // (chat.internalText, no run or message); the store's write path applies it. Flag off: no object, no route, no capability.
 const membrainOntology = process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
   ? createMembrainOntology({ enabled: () => process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on', store: ensureOntologyStore,
-    client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionCredentials.getApiKey() !== null }),
+    client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }),
+    ...(decisionFallbackOn ? { fallbackActive: () => decisionClientBase.fallback.degraded() } : {}),
     writeText: async ({ prompt, turn, signal }) => {
       const run = chat.runFor(turn ?? {})
       return run ? chat.membrainText(run, prompt, { timeoutMs: 80_000, signal }) : null
@@ -1229,7 +1247,7 @@ const terminalRunWatch = createTerminalRunWatch({ bus: workflow?.bus ?? null, ow
 // so no terminal text is sent to the decision model from here; rules and process facts are recorded with zero requests.
 // terminalStateWatch.terminalFacts() is the read-only, content-free fact provider for other system parts (a live-session heartbeat may also call beat()).
 const terminalStateWatch = createTerminalStateWatch({ runWatch: terminalRunWatch, flag: () => process.env.EGDESK_TERMINAL_JUDGE,
-  decision: { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionCredentials.getApiKey() !== null, client: decisionClient, calibrationLog: decisionCalibrationLog },
+  decision: { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured(), client: decisionClient, calibrationLog: decisionCalibrationLog },
   egressFor: () => null, isAgentOwned: () => false, sendKey: (id, key) => terminalRegistry.write(id, key) })
 const terminalRegistry = new TerminalSessionRegistry({ onExit: receipt => { terminalStateWatch.noteExit(receipt); workflow?.publishTerminalExit(receipt) }, runWatch: terminalStateWatch })
 

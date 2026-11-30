@@ -13,6 +13,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 export const DECISION_CALL_LOG_FLAG = 'EGDESK_DECISION_CALL_LOG'
 export const DECISION_CALL_KINDS = Object.freeze(['context', 'pick', 'approval_reply', 'open_items', 'nunchi', 'check', 'command_gate', 'run_conditions', 'terminal_state', 'memory', 'working_memory', 'record', 'browser', 'placement', 'hud_routing', 'heartbeat', 'warmup', 'proposals', 'observe_pick', 'observe_app', 'check_local', 'recheck', 'revise', 'other'])
 export const DECISION_CALL_OUTCOMES = Object.freeze(['ok', 'refused', 'timeout', 'budget', 'unreachable', 'bad_response', 'aborted', 'error'])
+export const DECISION_CALL_PROVIDERS = Object.freeze(['gemini', 'openai'])
 export const DECISION_CALL_LIMITS = Object.freeze({ turns: 64, callsPerTurn: 48 })
 
 const CACHE_KEYS = new Map([['decision-first-commands', 'pick'], ['draft-check', 'check'], ['heartbeat-beat', 'heartbeat'], ['hud-routing', 'hud_routing'], ['work-placement', 'placement'], ['decision-first-observe', 'observe_pick'], ['decision-first-observe-app', 'observe_app']])
@@ -65,7 +66,7 @@ export function createDecisionCallLog({ now = Date.now, limits = {} } = {}) {
     }
     return turn
   }
-  const relative = (turn, call) => ({ kind: call.kind, startMs: Math.round(call.startAt - turn.t0), endMs: Math.round(call.endAt - turn.t0), inputTokens: call.inputTokens, cachedTokens: call.cachedTokens, outcome: call.outcome })
+  const relative = (turn, call) => ({ kind: call.kind, startMs: Math.round(call.startAt - turn.t0), endMs: Math.round(call.endAt - turn.t0), inputTokens: call.inputTokens, cachedTokens: call.cachedTokens, outcome: call.outcome, ...(call.provider ? { provider: call.provider } : {}) })
   return {
     /** Run fn with calls attributed to this turn's key (the request id). */
     now,
@@ -73,11 +74,11 @@ export function createDecisionCallLog({ now = Date.now, limits = {} } = {}) {
     currentKey() { return als.getStore()?.key ?? null },
     /** The start of a turn: the zero of every call's relative times (the first begin of a key wins). */
     beginTurn(key, at = now()) { if (typeof key !== 'string' || !key) return; const turn = turnOf(key); if (turn.t0 === null) turn.t0 = at },
-    record({ key, kind, startAt, endAt, usage = null, outcome = 'ok' }) {
+    record({ key, kind, startAt, endAt, usage = null, outcome = 'ok', provider = null }) {
       if (typeof key !== 'string' || !key) return null
       const turn = turnOf(key)
       if (turn.t0 === null) turn.t0 = startAt
-      const row = { kind: DECISION_CALL_KINDS.includes(kind) ? kind : 'other', startAt, endAt, inputTokens: count(usage?.inputTokens), cachedTokens: count(usage?.cachedTokens), outcome: DECISION_CALL_OUTCOMES.includes(outcome) ? outcome : 'error' }
+      const row = { kind: DECISION_CALL_KINDS.includes(kind) ? kind : 'other', startAt, endAt, inputTokens: count(usage?.inputTokens), cachedTokens: count(usage?.cachedTokens), outcome: DECISION_CALL_OUTCOMES.includes(outcome) ? outcome : 'error', ...(DECISION_CALL_PROVIDERS.includes(provider) ? { provider } : {}) }
       if (turn.calls.length < L.callsPerTurn) turn.calls.push(row)
       for (const fn of [...listeners]) { try { fn(key, relative(turn, row)) } catch { /* a listener never affects a call */ } }
       return relative(turn, row)
@@ -111,10 +112,10 @@ export function recordDecisionCalls(client, log) {
       if (!key) return client.decide(request)
       try {
         const out = await client.decide(request)
-        log.record({ key, kind, startAt, endAt: log.now(), usage: out?.usage, outcome: 'ok' })
+        log.record({ key, kind, startAt, endAt: log.now(), usage: out?.usage, outcome: 'ok', provider: out?.provider })
         return out
       } catch (error) {
-        log.record({ key, kind, startAt, endAt: log.now(), outcome: callOutcomeOf(error) })
+        log.record({ key, kind, startAt, endAt: log.now(), outcome: callOutcomeOf(error), provider: error?.provider })
         throw error
       }
     } },
