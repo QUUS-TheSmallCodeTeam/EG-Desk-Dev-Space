@@ -158,7 +158,7 @@
 ### 3.2 가정 분기와 시간선 전이 (분기는 도우미 설계·시험; 시간선 전이는 플래그 `EGDESK_MEMBRAIN_ONTOLOGY`가 켜졌을 때 답 아래 확인 줄과 MemBrain 작업으로 연결, 라운드 j)
 - 분기: 기준 상태 choice → (의존) 그 기준에 속한 사실 predicate → 기준·사실·가정(사용자 원문)을 묶어 추론 1회.
 - 전이: 열린 계획 항목 choice + 전이 종류 choice. 완료·취소는 고정 문구로 확인 제안(추론 없음), 변경은 추론 필요.
-- 전이 연결(라운드 j): 턴 전 결정이 `answer_type: timeline_update`로 본 턴만 화면이 `propose`를 부른다. 열린 계획 선택지에는 제목과 함께 그 계획 스냅샷이 담은 라벨('Planned snapshot holds: 회사 서버, 컴퓨터 / PC, 서버랙, …')을 준다. 판정이 기준(`transition` 0.85)에 못 미치면 제안하지 않고, 응답에는 내용 없는 영수증(고른 값과 확신)만 돌려준다. 변경(`changed`)도 같은 확인 흐름이고, 확인하면 구독 엔진이 계획 글을 다시 쓴다. [저장 경계](./ONTOLOGY_SQLITE_STORAGE.md#membrain-write-path)
+- 전이 연결(라운드 j): 턴 전 결정이 `answer_type: timeline_update`로 본 턴만 화면이 `propose`를 부른다. 열린 계획 선택지에는 제목과 함께 그 계획 스냅샷이 담은 라벨('Planned snapshot holds: 회사 서버, 컴퓨터 / PC, 서버랙, …')을 준다. 판정이 기준(`transition` 0.80)에 못 미치면 제안하지 않고, 응답에는 내용 없는 영수증(고른 값과 확신)만 돌려준다. 변경(`changed`)도 같은 확인 흐름이고, 확인하면 구독 엔진이 계획 글을 다시 쓴다. [저장 경계](./ONTOLOGY_SQLITE_STORAGE.md#membrain-write-path)
 - 실제 창(격리, Gemini, 라운드 j): "회사 서버를 서버 랙으로 옮겼어." 계획 0.91·완료 0.90 → 제안. "참고로 회사 서버는 오늘 서버 랙으로 옮겼어. 이제 서버 랙에서 Windows 가상 OS로 돌아가고 있어." 완료 0.843 → 제안 없음. "…서버 랙 말고 NAS로 가기로 했어." 변경 0.826 → 제안 없음. 같은 말에 "아직 옮기진 않았어."를 붙이면 변경 0.947 → 제안.
 
 ### 3.3 브라우저 반사 (`egdesk_browser_reflex`)

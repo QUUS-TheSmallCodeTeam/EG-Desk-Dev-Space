@@ -180,7 +180,7 @@ With the flag off the API above is all there is: no write route, no job, no chan
   place; its time, status, label and identity stay, and the present snapshot is untouched. The plan's structure (its occurrences, e.g. 서버랙) is not
   changed, so the text and the structure can disagree until a structural write exists.
 - The screen (round j): a confirmation line under the answer of a turn the decision model marked `answer_type: timeline_update`; the job is polled
-  until done, then '되돌리기' calls `revert` and an open ontology window reloads. An unsure judgment (below `transition` 0.85) proposes nothing and
+  until done, then '되돌리기' calls `revert` and an open ontology window reloads. An unsure judgment (below `transition` 0.80) proposes nothing and
   returns a content-free receipt.
 - After a reload the screen asks again for the last marked turn; `propose` answers `applied` (no decision call) when that turn's change is in
   `membrainLog` and not reverted; a change kept from the same person's message on the same plan (another Board Thread member's run) is

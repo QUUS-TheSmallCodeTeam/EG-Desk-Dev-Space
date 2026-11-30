@@ -16,7 +16,7 @@ export const DEFAULT_DECISION_THRESHOLDS = Object.freeze({
   margin: 0.2, // top-1 minus top-2 probability before acting
   done: 0.85, // the browsing goal is reached
   pageState: 0.7, // route on a page state
-  transition: 0.85, // propose a timeline transition
+  transition: 0.80, // propose a timeline transition
   saveBranch: 0.7, // offer to keep a what-if branch
 })
 

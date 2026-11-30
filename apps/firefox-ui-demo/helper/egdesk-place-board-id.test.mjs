@@ -22,7 +22,7 @@ const place = (chat, body, context = ctx) => chat.placeLayerCandidates(chat.deci
 test('placeBoardId becomes the origin Board: its candidate is first and starts with 이번 장소', () => {
   const c = place(runtime(true), { placeBoardId: 'it' })
   assert.deepEqual(c.map(x => x.id), ['place:it', 'place:co'])
-  assert.match(c[0].summary ?? c[0].loadText(), /^이번 장소 · |이번 장소 · /)
+  assert.match(c[0].summary ?? c[0].loadText(), /^이번 장소$/)
 })
 
 test('placeBoardId goes before body.boardId, the project and originBoardId', () => {

@@ -130,8 +130,8 @@ const topicsOf = id => ({ it: P.mergeTopics([], P.placeTopicPicks(SEL), { turnId
 test('placeCandidates: the origin Board and visible Boards above it carry the topic line, others and flag off do not', () => {
   const on = placeCandidates({ placeSource: source(), profileId: 'a', originBoardId: 'it', topicsOf })
   const byId = Object.fromEntries(on.map(c => [c.id, c.summary]))
-  assert.match(byId['place:it'], /^이번 장소 · 이 장소의 주제: 계획 랙 서버 \(계획\), 회사 서버 · 현재 MacBook \(현재\) · 카드: 서버 현황/)
-  assert.match(byId['place:co'], /^이 장소의 주제: 회사 \(현재\) · 카드: 매출 표/)
+  assert.match(byId['place:it'], /^이번 장소 · 이 장소의 주제: 계획 랙 서버 \(계획\), 회사 서버 · 현재 MacBook \(현재\)$/) // round k (decision 3): no card names in the summary
+  assert.match(byId['place:co'], /^이 장소의 주제: 회사 \(현재\)$/)
   assert.ok(!byId['place:zz'].includes('남의 주제'))
   const off = placeCandidates({ placeSource: source(), profileId: 'a', originBoardId: 'it' })
   assert.ok(off.every(c => !c.summary.includes('이 장소의 주제')))

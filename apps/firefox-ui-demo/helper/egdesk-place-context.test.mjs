@@ -39,8 +39,8 @@ test('flag on: visible Boards become candidates the model sees, origin first, no
   assert.ok(['ready', 'empty'].includes(out.result.status)) // nothing picked here (p=0.1); what the model sees is asserted below
   const lines = catalog(requests[0])
   assert.equal(lines.length, 2)
-  assert.match(lines[0], /\| board \| time=present \| A사 › 전산 \| 이번 장소 · 카드: 서버 현황/)
-  assert.match(lines[1], /\| board \| time=present \| A사 \| 카드: 매출 표/)
+  assert.match(lines[0], /\| board \| time=present \| A사 › 전산 \| 이번 장소$/) // round k (decision 3): no card names or notes in the summary
+  assert.match(lines[1], /\| board \| time=present \| A사$/)
   assert.ok(!requests[0].input[1].content[0].text.includes('token=1'))
   assert.ok(!requests[0].input[1].content[0].text.includes('숨김'))
 })

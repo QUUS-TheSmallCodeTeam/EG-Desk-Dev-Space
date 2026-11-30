@@ -84,7 +84,7 @@ function boardCandidates(deskStore, boardId) {
  * bridge opens it lazily).
  */
 export async function collectDecisionCandidates({ body = {}, clientThreadId = null, excludeMessageId = null, chatStore = null, deskStore = null, ontologyStore = null,
-  memoryEvidenceFor = null, speech = null } = {}) {
+  ontologySelfSkip = false, memoryEvidenceFor = null, speech = null } = {}) {
   const sources = { selected: 0, messages: 0, board: 0, ontology: 0 }
   const take = async (name, read) => {
     try { const list = await read(); sources[name] = list.length; return list }
@@ -97,7 +97,7 @@ export async function collectDecisionCandidates({ body = {}, clientThreadId = nu
   const ontology = await take('ontology', async () => {
     const store = typeof ontologyStore === 'function' ? ontologyStore() : ontologyStore
     if (!store || typeof store.readGraph !== 'function') return []
-    return candidatesFromOntologyGraph(await store.readGraph())
+    return candidatesFromOntologyGraph(await store.readGraph(), { selfSkip: ontologySelfSkip === true })
   })
   return { candidates: [...selected, ...board, ...messages, ...ontology], sources }
 }
@@ -138,7 +138,7 @@ export function placeCandidates({ placeSource = null, profileId = null, originBo
         const attached = [`${origin === id ? '이번 장소' : '장소'}: ${title}`, full].filter(Boolean).join('\n')
         let topicLine = ''
         if (topicBoards.has(id)) { try { topicLine = topicSummaryLine(topicsOf(id)) } catch { topicLine = '' } }
-        out.push({ id: `place:${ID.test(id) ? id : out.length}`, kind: 'board', title, summary: clip((origin === id ? '이번 장소 · ' : '') + (topicLine ? `${topicLine} · ` : '') + full.replace(/\s+/g, ' ').trim(), 300),
+        out.push({ id: `place:${ID.test(id) ? id : out.length}`, kind: 'board', title, summary: clip([origin === id ? '이번 장소' : '', topicLine].filter(Boolean).join(' · '), 300), // round k (decision 3): card names and notes stay out of what the decision provider sees; `attached` below still carries them to the engine
           timeSlice: 'present', loadText: () => attached })
       } catch { /* one unreadable Board is only one candidate fewer */ }
     }
