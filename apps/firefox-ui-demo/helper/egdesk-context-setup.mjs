@@ -672,8 +672,10 @@ const recordedDate = value => (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}(
 // view_model, view, primary_axis, schema, index, implementation_plan, reference, world) and layer 'projection'. Real targets (runtime, architecture, evidence,
 // operation, time, reality layers) and snapshots stay.
 export const ONTOLOGY_SELF_LAYERS = Object.freeze(['ontology', 'projection'])
+// Round k (Main, real window): a layer's own root page (its type is the layer's name: 'Architecture Runtime', 'Operation Layer', 'Reality') describes EG-Desk's world model,
+// not a target; it took Board topic chips in the real window, as the ontology layer's pages did before decision 5.
 export function isOntologySelfDescription(node) {
-  return record(node) && typeof node.layer === 'string' && ONTOLOGY_SELF_LAYERS.includes(node.layer)
+  return record(node) && typeof node.layer === 'string' && (ONTOLOGY_SELF_LAYERS.includes(node.layer) || (node.layer.length > 0 && node.type === node.layer))
 }
 export function candidatesFromOntologyGraph(graph, { selfSkip = false } = {}) {
   const out = []
