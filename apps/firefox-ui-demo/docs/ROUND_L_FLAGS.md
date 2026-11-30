@@ -35,16 +35,17 @@
 
 플래그 수: 20개(L125 문서의 13개 + 그 뒤 레인이 더한 7개: `EGDESK_MEMBRAIN_RECENT_CONTEXT`, `EGDESK_MEMBRAIN_COMPLETE_CHECK`, `EGDESK_MEMBRAIN_PLAN_SUMMARY`, `EGDESK_MEMBRAIN_PLAN_QUESTION`, `EGDESK_BOARD_TOPIC`, `EGDESK_BOARD_CHAT_RESTORE`, `EGDESK_CLAUDE_STABLE_RESUME`). 이전 판은 표에 13개가 있는데 '12개'로 적었다. 이번에 바로잡았다.
 
-- 켬 권장 15개: `EGDESK_MEMBRAIN_CREATE`, `EGDESK_MEMBRAIN_PLAN_TIME`, `EGDESK_MEMBRAIN_PAST`, `EGDESK_MEMBRAIN_FACTS`, `EGDESK_MEMBRAIN_PLAN_QUESTION`, `EGDESK_MEMBRAIN_STRUCTURE_QUESTION`, `EGDESK_ONTOLOGY_SNAPSHOT_PARTS`, `EGDESK_ONTOLOGY_AGENT_SCOPE`, `EGDESK_PLACE_TOPICS_GRAPH`, `EGDESK_ONTOLOGY_WINDOW_LOG`, `EGDESK_CLAUDE_BOARD_PEERS`, `EGDESK_DECISION_FALLBACK`, `EGDESK_DECISION_PROVIDER_UI`, `EGDESK_BOARD_CHAT_RESTORE`, `EGDESK_CLAUDE_STABLE_RESUME`.
-- 끔 권장 10개: `EGDESK_ONTOLOGY_SEED_SCOPE`(새 DB에만 의미), `EGDESK_MEMBRAIN_FACT_TARGETS`, `EGDESK_MEMBRAIN_RECENT_CONTEXT`, `EGDESK_MEMBRAIN_COMPLETE_CHECK`, `EGDESK_MEMBRAIN_PLAN_SUMMARY`, `EGDESK_MEMBRAIN_REPLACE`, `EGDESK_MEMBRAIN_SUBJECT_DETAIL`, `EGDESK_DECISION_PROVIDER_AUTO`, `EGDESK_BOARD_TOPIC`, `EGDESK_CLAUDE_READER`(개발자).
+- 켬 권장 18개: `EGDESK_MEMBRAIN_CREATE`, `EGDESK_MEMBRAIN_PLAN_TIME`, `EGDESK_MEMBRAIN_PAST`, `EGDESK_MEMBRAIN_FACTS`, `EGDESK_MEMBRAIN_PLAN_QUESTION`, `EGDESK_MEMBRAIN_STRUCTURE_QUESTION`, `EGDESK_MEMBRAIN_REPLACE`, `EGDESK_MEMBRAIN_SUBJECT_DETAIL`, `EGDESK_MEMBRAIN_PARTIAL_STEP`, `EGDESK_ONTOLOGY_SNAPSHOT_PARTS`, `EGDESK_ONTOLOGY_AGENT_SCOPE`, `EGDESK_PLACE_TOPICS_GRAPH`, `EGDESK_ONTOLOGY_WINDOW_LOG`, `EGDESK_CLAUDE_BOARD_PEERS`, `EGDESK_DECISION_FALLBACK`, `EGDESK_DECISION_PROVIDER_UI`, `EGDESK_BOARD_CHAT_RESTORE`, `EGDESK_CLAUDE_STABLE_RESUME`.
+- 끔 권장 8개: `EGDESK_ONTOLOGY_SEED_SCOPE`(새 DB에만 의미), `EGDESK_MEMBRAIN_FACT_TARGETS`, `EGDESK_MEMBRAIN_RECENT_CONTEXT`, `EGDESK_MEMBRAIN_COMPLETE_CHECK`, `EGDESK_MEMBRAIN_PLAN_SUMMARY`, `EGDESK_DECISION_PROVIDER_AUTO`, `EGDESK_BOARD_TOPIC`, `EGDESK_CLAUDE_READER`(개발자).
 
-### 뒤에 더한 플래그(Main, 12-01 04:50, 격리 창·Gemini)
+### 뒤에 더한 플래그(Main, 12-01 05:10, 격리 창·Gemini)
 | 플래그 | 하는 일 | 레인 | 확인 | 권장 |
 |---|---|---|---|---|
 | `EGDESK_MEMBRAIN_STRUCTURE_QUESTION` | 계획 변경의 '어느 부분이 무엇으로' 질문에 "X 말고 Y"의 뜻과 자리 설명, 가지 단위 선택지와 가지 안 두 번째 질문 | L142, L144 | OK: 업무 씨앗 S2 구조 '(서버랙 → 새 개념)', S4 취소, S3 완료 통과. 실측 part 0.58 → 0.77 | 켬 |
 | `EGDESK_ONTOLOGY_SNAPSHOT_PARTS` | 스냅숏 문서가 답 맥락에 붙을 때 그 스냅숏의 구성 줄을 덧붙임 | L145 | OK: 업무 씨앗 S6 답에 과거 구성 'MacBook (macOS)'이 나옴(끄면 '구성이 적혀 있지 않다') | 켬 |
-| `EGDESK_MEMBRAIN_REPLACE` | 지금 상태를 새로 기록할 때 '대신 바꾼' 옛 구성을 이어받지 않음 | L141, L146 | 실측: 평평한 선택지 R1·R2 100%. 실창: 대상 판정이 0.71로 먼저 막혀 미확인 | 끔 |
-| `EGDESK_MEMBRAIN_SUBJECT_DETAIL` | 만들기 대상 선택지에 지금 구성·계획을 붙임 | L143, L147 | 실측: C1 0.72 → 0.67(효과 없음) | 끔 |
+| `EGDESK_MEMBRAIN_REPLACE` | 지금 상태를 새로 기록할 때 '대신 바꾼' 옛 구성을 이어받지 않음 | L141, L146 | OK(05:00 실창): "우리 회사 서버는 이제 맥북 대신 NAS 한 대로 돌아가." → 확인 줄 '(MacBook → 새 개념) 그 아래 구성도 함께 뺍니다', 새 현재 [컴퓨터, NAS]. "UPS를 하나 달았어"는 빠짐 없이 [컴퓨터, NAS, UPS]. 실측 R1·R2 100% | 켬 |
+| `EGDESK_MEMBRAIN_SUBJECT_DETAIL` | 만들기 대상 질문을 '메시지가 대상 이름을 그대로 말하면 그 대상, 구성이 바뀌어도 같은 대상'으로 정의하고 대상 설명에 열린 계획을 붙임 | L143, L147 | OK: 실측 C1~C5 80% → 100%, 실창 문장 RW1 0/2 → 2/2(대상 '회사 서버' 0.71 → 기준 넘음). 위 REPLACE 실창 확인이 이 플래그와 함께 한 것 | 켬 |
+| `EGDESK_MEMBRAIN_PARTIAL_STEP` | 계획 전이 종류에 '계획의 일부만 이뤘다'를 더하고 완료는 '계획 전체가 이루어졌다'로 짝을 맞춤. 일부만이면 완료 제안 없이 사실·만들기 판정으로 넘어감 | L148 | OK(05:08 실창): "우리 회사 서버 메모리를 64GB로 늘렸어." → 완료 칩 없음(전에는 '"회사 서버 · 미래"를 현재 상태로 올릴까요?'), 대신 지금 상태 새 기록 제안. 업무 씨앗 S2·S4·S3·S6 통과(완료 문장 S3 그대로 완료). 실측 P1~P3 33% → 100%, 라이브 8문장 100% 그대로, 씨앗 91% 그대로 | 켬 |
 
 ## 플래그 없이 바뀐 것과 기존 플래그를 넓힌 것
 

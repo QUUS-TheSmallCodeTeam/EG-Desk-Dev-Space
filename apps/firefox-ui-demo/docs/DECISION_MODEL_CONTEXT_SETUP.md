@@ -326,7 +326,7 @@ node --test apps/firefox-ui-demo/helper/egdesk-memory*.test.mjs
 - **MemBrain 시점 질문(L112·L117).** 결정 모델은 시점 표현이 있는지, 무엇을 기준으로 세는지, 어떤 단위로 세는지만 고른다. 기준이 보낸 시각이고 세는 법이 모두 정해진 때만 코드가 Asia/Seoul로 달력을 계산한다. 그 밖의 기준이나 불확실한 답은 말한 그대로만 기록하고 날짜는 비운다.
 - **그 뒤 레인(L126~L139, 모두 플래그 뒤).** 계획 변경 판단에 앞선 메시지를 맥락으로만 보이는 `EGDESK_MEMBRAIN_RECENT_CONTEXT`와 완료 대상 확인 `EGDESK_MEMBRAIN_COMPLETE_CHECK`(L129), 계획 노드 문장을 요약에 붙이는 `EGDESK_MEMBRAIN_PLAN_SUMMARY`(L130), 질문을 '무엇에 관한 메시지인가'로 묻는 `EGDESK_MEMBRAIN_PLAN_QUESTION`(L134), 사실 대상 후보를 사람의 기록으로 좁히는 `EGDESK_MEMBRAIN_FACT_TARGETS`(L138, L139), Board 주제 기억 `EGDESK_BOARD_TOPIC`(L126), Board 채팅 복원 `EGDESK_BOARD_CHAT_RESTORE`(L127), 살아 있는 Claude 프로세스 유지 `EGDESK_CLAUDE_STABLE_RESUME`(L137)가 더해졌다. 전체 20개 플래그와 실창 확인 결과, 사용자 기본 설정 권장은 [플래그 표](./ROUND_L_FLAGS.md)에 있다.
 
-### 라운드 l 결정 모델 실측 결과(2026-12-01 04:05 KST 기준, Main 정리)
+### 라운드 l 결정 모델 실측 결과(2026-12-01 05:10 KST 기준, Main 정리)
 
 격리 창(사용자 프로필·데이터 복사본, 결정 모델 Gemini)에서 잰 값이다. 라이브 8문장은 합성 시험 문장 8개, 씨앗 S1~S6은 공개 씨앗 온톨로지 위의 시험 문장 6개다. 비교 틀(`scripts/egdesk-decision-compare.mjs`)로 쟀고, 같은 문장 수에서 아래 맞은 비율이다.
 
@@ -341,6 +341,13 @@ node --test apps/firefox-ui-demo/helper/egdesk-memory*.test.mjs
 | Gemini | 사실 6문장(F1~F6) | `EGDESK_MEMBRAIN_FACT_TARGETS` | 83% | F1(맥북 2021년)을 놓침. 실창 미확인이라 끔 |
 | OpenAI(대체) | 라이브 8문장 | 기본 | 65% | 기준값 0.90에서 대부분 쉼 |
 | OpenAI(대체) | 씨앗 S1~S6 | 기본 | 65% | 기준값 0.90에서 대부분 쉼 |
+| Gemini | 라이브 8문장 | q-sq(q + `EGDESK_MEMBRAIN_STRUCTURE_QUESTION`) | 100% | 구조 질문 part 0.58 → 0.77(L142·L144) |
+| Gemini | 만들기 5문장(C1~C5, 업무 씨앗) | 기본 | 80% | C1 대상 '회사 서버' 0.72로 쉼 |
+| Gemini | 만들기 5문장(C1~C5, 업무 씨앗) | `EGDESK_MEMBRAIN_SUBJECT_DETAIL`(L147 문구) | 100% | 실창 문장 RW1도 0/2 → 2/2 |
+| Gemini | 빠지는 구성 2문장(R1·R2) | `EGDESK_MEMBRAIN_REPLACE`(평평한 선택지) | 100% | R1 'MacBook', R2 빠짐 없음 |
+| Gemini | 일부만 이룬 말 3문장(P1~P3, 업무 씨앗) | q | 33% | P1 "메모리 64GB로 늘렸어"를 계획 완료로 제안(오판) |
+| Gemini | 일부만 이룬 말 3문장(P1~P3, 업무 씨앗) | q + `EGDESK_MEMBRAIN_PARTIAL_STEP` | 100% | 라이브 8문장 100%, 씨앗 91%(S6 맥락 2건) 모두 그대로 |
+| Gemini | 값이 바뀐 말 2문장(M1 메모리 64GB, M2 디스크 2TB) | facts, facts-targets | 0% | 사실 판정이 kind 0.54~0.63으로 쉼. 바뀐 값이 기록에 남지 않음(남은 과제) |
 
 읽는 법: OpenAI는 대체용이라 기준을 보수적으로 두어 대부분 답을 쉬고, 그래서 맞은 비율이 낮아도 틀린 제안은 적다. 실창과 문장 시험이 어긋난 항목은 실창을 따른다(`EGDESK_MEMBRAIN_RECENT_CONTEXT`는 시험에서 좋아졌으나 실창에서 S2 변경을 불확실 0.56으로 만들었고, `EGDESK_MEMBRAIN_PLAN_SUMMARY`는 같은 대상의 완료를 0.73으로 놓쳐 둘 다 끔).
 - 새 화면 문구는 [라운드 l 새 문구(승인 대기)](./ROUND_L_NEW_TEXTS.md)에 모았다.
