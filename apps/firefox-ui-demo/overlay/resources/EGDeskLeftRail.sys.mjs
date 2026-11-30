@@ -11,6 +11,8 @@
 //   top, the rail on the left, the Dock below). It never points right, never
 //   asks for a click, and is not an accessible control.
 
+import { withRo } from './EGDeskPlaceNav.sys.mjs';
+
 const nameOrder = new Intl.Collator('ko', { numeric: true, sensitivity: 'base' });
 const titleOf = entry => typeof entry?.title === 'string' && entry.title.trim() ? entry.title.trim() : 'Board';
 const countOf = value => Math.max(0, Math.round(Number(value) || 0));
@@ -34,7 +36,7 @@ export function boardRailRows(entries, { openBoardIds = [], activeBoardId = null
         open: isOpen,
         count,
         dirty: isOpen && !!entry.dirty,
-        ariaLabel: current ? `Board ${label}, 지금 작업 중` : isOpen ? `Board ${label}로 이동` : `Board ${label} 열기`,
+        ariaLabel: current ? `Board ${label}, 지금 작업 중` : isOpen ? `Board ${withRo(label)} 이동` : `Board ${label} 열기`,
         tooltip: [
           label,
           current ? '지금 작업 중' : isOpen ? 'Canvas에 열려 있음' : null,

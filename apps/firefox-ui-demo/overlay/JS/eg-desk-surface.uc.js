@@ -52,6 +52,8 @@
   const CanvasLayout = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCanvasLayout.sys.mjs');
   // Round i (L65, flag EGDESK_BOARD_AGENTS, default off): Agents placed on a Board. Rules in EGDeskBoardAgents.sys.mjs; the screen side is below (boardAgentsOn).
   const BoardAgents = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBoardAgents.sys.mjs');
+  // Round j (L69, flag EGDESK_PLACE_CONTEXT): a chip under an answer moves the screen to the Board the decision model attached. Rules in EGDeskPlaceNav.sys.mjs.
+  const PlaceNav = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskPlaceNav.sys.mjs');
   const BROWSER_AGENT_ACTOR_NAME = 'EGDeskBrowserAgentRuntime';
   const BROWSER_AGENT_HISTORY_LIMIT = 100;
   // Time a Browser tool reply needs after a wait or settle, before the
@@ -12869,6 +12871,41 @@
   let boardRailSignatureShown = null;
   let boardRailSyncTimer = 0;
 
+  // L69: Boards that can be opened (saved, not in the trash) → { boardId: title }; the chips only name those.
+  function placeNavBoardTitles() {
+    const titles = {};
+    for (const entry of agendaListEntries({ filter: 'all', query: '' })) if (entry?.id != null && entry.saved) titles[entry.id] = entry.title;
+    return titles;
+  }
+  function activeBoardIdNow() { return state.boards.projections[state.boards.activeProjectionId]?.boardId || null; }
+  // The row of chips under one answer. Moving goes through the same 'Board 열기' the rail uses (opens a closed Board, moves to an open one).
+  function placeNavRowFor(run, lastOfRun) {
+    const chips = PlaceNav.placeNavChips({ on: state.codex.placeContextUi === true, run, lastOfRun, activeBoardId: null, boardTitles: placeNavBoardTitles() });
+    if (!chips.length) return null;
+    const active = activeBoardIdNow();
+    const row = el('div', { class: 'egd-codex-result-chips', data: { testid: 'chat-place-nav-row' } }, ...chips.map(chip => el('button', {
+      class: 'egd-codex-result-chip', type: 'button', title: chip.title, 'aria-label': chip.ariaLabel,
+      hidden: chip.boardId === active ? '' : null,
+      data: { testid: 'chat-place-nav', boardId: chip.boardId },
+      onclick: (ev) => { ev.stopPropagation(); switchAgenda(chip.boardId); syncPlaceNavChips(); },
+    }, el('span', { class: 'egd-codex-result-label' }, chip.label))));
+    row.hidden = chips.every(chip => chip.boardId === active);
+    return row;
+  }
+  // The Board being looked at changes without the chat redrawing: hide the chip of the Board that is now in view.
+  function syncPlaceNavChips() {
+    const active = activeBoardIdNow();
+    for (const row of document.querySelectorAll('[data-testid="chat-place-nav-row"]')) {
+      let shown = 0;
+      for (const chip of row.querySelectorAll('[data-testid="chat-place-nav"]')) {
+        const here = chip.dataset.boardId === active;
+        chip.hidden = here;
+        if (!here) shown++;
+      }
+      row.hidden = shown === 0;
+    }
+  }
+
   function boardRailChip(row) {
     return el('button', {
       class: 'egd-bag-chip' + (row.current ? ' egd-bag-chip-active' : '') + ' egd-bag-board',
@@ -12910,6 +12947,7 @@
     boardRailSyncTimer = window.setTimeout(() => {
       boardRailSyncTimer = 0;
       syncBoardRail();
+      syncPlaceNavChips();
     }, BOARD_RAIL_SYNC_MS);
   }
 
@@ -15439,6 +15477,8 @@
             }, el('span', { class: 'egd-codex-result-label' }, '카드로 보기')) : null;
             const memoChip = memoChipForAnswer(message);   // CNV-06: the answer that joined a memo
             const annotationChips = (typeof surfaceZones === 'undefined' ? null : surfaceZones.annotation?.annotationChipsForAnswer(message, activeThread)) || [];   // CNV-05
+            // L69: the Board(s) the decision model attached to this run; flag off or none attached draws nothing.
+            const placeNavRow = message.role === 'assistant' && state.codex.placeContextUi === true ? placeNavRowFor(runsByKey.get(messageRunKey), lastAnswerOfRun.get(messageRunKey) === message.id) : null;
             const resultRow = resultChips || cardChip || memoChip || outputChips.length || annotationChips.length ? resultChips || el('div', { class: 'egd-codex-result-chips' }) : null;
             if (outputChips.length) resultRow.prepend(...outputChips);
             if (cardChip) resultRow.appendChild(cardChip);
@@ -15502,6 +15542,8 @@
             const computerLine = message.role === 'assistant' && messageRunKey && lastAnswerOfRun.get(messageRunKey) === message.id
               ? computerUseLine(runsByKey.get(messageRunKey)) : null;
             const messageStack = el('div', { class: 'egd-codex-message-stack' }, roleLabel, messageLine, answerFold, computerLine, resultRow, briefingControl, meta);
+            // L69: the place chips sit under the answer's result chips.
+            if (placeNavRow) messageStack.insertBefore(placeNavRow, resultRow?.parentNode === messageStack ? resultRow.nextSibling : briefingControl?.parentNode === messageStack ? briefingControl : meta?.parentNode === messageStack ? meta : null);
             if (briefingRequest) messageStack.insertBefore(briefingRequest, meta?.parentNode === messageStack ? meta : null);
             // CHAT-03: the @이름 chips sit right under the bubble, '스레드로 보냄' just above the time.
             if (mentionRow) messageStack.insertBefore(mentionRow, messageLine.nextSibling);
