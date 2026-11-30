@@ -77,7 +77,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
     'EGDESK_WORKING_MEMORY', 'EGDESK_CONTEXT_RELEVANCE', 'EGDESK_OWN_TOOLS', 'EGDESK_INRUN_MESSAGES', 'EGDESK_FLOW_STALLED_COPY', 'EGDESK_FLOW_NOTE_WORDING', 'EGDESK_UPPER', 'EGDESK_ROOM_ACCOUNT', 'EGDESK_DECISION_WARMUP', 'EGDESK_AGENT_RELOAD_REUSE', ...hookFlags(), ...registeredFlags()],
   // present in the bridge, deliberately not reproduced: each needs a window, the Desk, a store this check does not open, or another lane's module
   notReproduced: {
-    keys: ['browserEntry', 'reviewRevision', 'memoryEvidence', 'settingsGeneration', 'nunchi', 'browserSteps', 'placeContext', 'placeSource', 'placeTopics', 'ontologySelfSkip', 'membrainOntology'], // nunchi (u1, flag EGDESK_NUNCHI): its guidance record and route live in the bridge; the check's own scripts do not exercise it
+    keys: ['browserEntry', 'reviewRevision', 'memoryEvidence', 'settingsGeneration', 'nunchi', 'browserSteps', 'placeContext', 'placeSource', 'placeTopics', 'placeTopicsGraph', 'ontologySelfSkip', 'membrainOntology'], // nunchi (u1, flag EGDESK_NUNCHI): its guidance record and route live in the bridge; the check's own scripts do not exercise it
     // a1 (L1): browserSteps (flag EGDESK_BROWSER_STEPS_UI, read in egdesk-browser-steps-channel.mjs) only sends step lines to the screen; nothing in a turn changes
     // round g: procedures (flag EGDESK_BROWSER_PROCEDURES, default off) needs the workflow store and the act journal of the bridge's own browser tool service
     // round i (L66): placeContext/placeSource (flag EGDESK_PLACE_CONTEXT, default off) read the Desk store's Board tree; the check runs with no Boards, so the place layer is empty by design
@@ -96,6 +96,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_CLAUDE_BOARD', // round k (L80): Agent members in a Claude Board Thread (@Agent, Lead), default off
            'EGDESK_BOARD_THREAD_BIND', // round k (L77): a Board Thread's Board id (kept in the chat store, read as the place layer's first origin Board, shown on the screen), default off; the check has no Board Thread rooms
            'EGDESK_BOARD_CONSENT', // round k (L78): Board-level consent for decision features in Board conversations, default off
+           'EGDESK_PLACE_TOPICS_GRAPH', // round l (L103): a Board's topics also written to the ontology graph (observation edges), default off; needs EGDESK_PLACE_TOPICS
            'EGDESK_PLACE_TOPICS', // round j (L70): place topics (recorded after a turn, shown on the Board, summary line in the place layer), default off; needs the Desk store like placeContext
            'EGDESK_ONTOLOGY_SELF_SKIP', // round k (L75): ontology self-description documents left out of the turn candidates, default off; read by the bridge's collect
            'EGDESK_CLAUDE_PLAIN_DRAFT_CHECK', // round k 5th lane (L99): a plain Claude conversation left out of the draft check as Codex's is; the check's Codex path is unaffected, default off

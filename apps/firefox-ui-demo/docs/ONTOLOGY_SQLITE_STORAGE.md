@@ -197,3 +197,11 @@ With the flag off the API above is all there is: no write route, no job, no chan
   past/superseded, new text by the subscription engine); the screen's 되돌리기 left the graph equal to the original except `membrainLog`; a second
   revert of the same change is refused (`ontology_change_refused`); a second job proposed on the same graph was refused at write time with
   `ONTOLOGY_CHANGED_SINCE` after the first one wrote. A change ('…NAS로 가기로 했어. 아직 옮기진 않았어.') rewrote only the plan text and reverted the same way.
+
+## Place observations (round l, L103; flag EGDESK_PLACE_TOPICS_GRAPH, default off, needs EGDESK_PLACE_TOPICS)
+
+A Board is a runtime-layer `place` node `board:<boardId>` (label = Board title, `placeBoardId`, `observed: true`). A topic the decision model attached to a turn on that Board gets an edge
+`<topic> --discussed_at--> board:<id>` with `kind: 'observation'`, `count`, `firstAt`, `lastAt`, `turns` (last 5). It records "the conversation dealt with this topic here", not a fact about the topic, and no person confirmed it:
+the `membrainLog` entry (kind `place_topics` / `place_sync`) has `provenance.confirmedByPerson: false`. One transaction with the import-time checks; same Board and topic update one edge; a repeated turn id counts once.
+`revertChange` undoes an entry while its rows still hold what it wrote. A renamed Board renames the node; a trashed or deleted Board removes the node and its edges (an entry with `removed` rows, revertible);
+a restored Board is rebuilt from the Desk's `place_topics` record. The Desk record stays the source. The ontology window draws snapshots and occurrences only, so these nodes and edges are in the data but not yet drawn there. No schema or user_version change.

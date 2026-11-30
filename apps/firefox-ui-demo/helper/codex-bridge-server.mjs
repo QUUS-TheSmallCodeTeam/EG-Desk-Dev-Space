@@ -76,6 +76,7 @@ import { createMemoryEvidenceHttpHandler } from './egdesk-memory-http.mjs'
 import { MAX_ENGINE_PROFILES, openEngineProfiles } from './egdesk-engine-profiles.mjs'
 import { createEngineProfilesHttpHandler } from './egdesk-engine-profiles-http.mjs'
 import { createDeskHttpHandler } from './egdesk-desk-http.mjs'
+import { placeTopicsGraphEnabled, syncPlaceGraph } from './egdesk-place-topics-graph.mjs'
 import { createPortableHttpHandler } from './egdesk-portable-http.mjs'
 import { createBoardAgentAskService } from './egdesk-board-agent-ask.mjs'
 import { createBoardAgentAskHttpHandler } from './egdesk-board-agent-ask-http.mjs'
@@ -665,6 +666,8 @@ const chat = new CodexChatRuntime({
     placeSource: () => deskStore,
     // Place topics (round j, L70; flag EGDESK_PLACE_TOPICS=on, default off): the ontology items a Board's turns used are recorded in the Desk store and shown on the Board.
     placeTopics: () => process.env.EGDESK_PLACE_TOPICS === 'on',
+    // Round l (L103; flag EGDESK_PLACE_TOPICS_GRAPH=on, needs EGDESK_PLACE_TOPICS=on, default off: the key is absent): a Board's topics are also written to the ontology graph.
+    ...(process.env.EGDESK_PLACE_TOPICS_GRAPH === 'on' ? { placeTopicsGraph: { enabled: () => process.env.EGDESK_PLACE_TOPICS_GRAPH === 'on' && process.env.EGDESK_PLACE_TOPICS === 'on', ontology: ensureOntologyStore } } : {}),
     // Round k (L75, flag EGDESK_ONTOLOGY_SELF_SKIP=on, default off): ontology documents that describe the ontology itself are left out of the turn's candidates.
     ontologySelfSkip: () => process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on',
     collect: async ({ body, context, memoryEvidenceFor, speech }) => (await collectDecisionCandidates({ body, memoryEvidenceFor, speech, clientThreadId: context.clientThreadId,
@@ -799,6 +802,13 @@ const handleContextHttp = createContextHttpHandler(contexts, ensureChatAuth, { p
 const handleProfileHttp = createProfileHttpHandler({ store: () => profileStore, port: BRIDGE_PORT })
 // Desk and Board routes also work signed out (local data only).
 const handleDeskHttp = createDeskHttpHandler({ store: () => deskStore, port: BRIDGE_PORT })
+// Round l (L103, flag EGDESK_PLACE_TOPICS_GRAPH=on + EGDESK_PLACE_TOPICS=on, default off): after a Board write (rename, trash, delete, restore) the graph's place nodes are brought in step with the Desk.
+const placeGraphOn = () => placeTopicsGraphEnabled(process.env.EGDESK_PLACE_TOPICS_GRAPH, process.env.EGDESK_PLACE_TOPICS)
+function syncPlaceGraphSoon(req) {
+  if (req.method === 'GET' || !placeGraphOn() || !/\/boards\/|board-agent|ask/i.test(String(req.url ?? ''))) return
+  setImmediate(() => { syncPlaceGraph({ ontology: ensureOntologyStore, desk: () => deskStore }) })
+}
+if (placeGraphOn()) setImmediate(() => { syncPlaceGraph({ ontology: ensureOntologyStore, desk: () => deskStore }) })
 // RT-03 .egdesk export/inspect/import over the same local stores (signed out too).
 // Exports go to ~/Downloads/EG-Desk, or <app data>/exports without a Downloads folder.
 // RT-03 opt-in extras: captures of the signed-in account and local File drafts (off unless asked, D-R3).
@@ -1547,8 +1557,8 @@ const bridgeServer = createServer(async (req, res) => {
   if (await handleRunRequesterHttp(req, res, url)) return
   if (await handleEngineProfilesHttp(req, res, url)) return
   if (await handleProfileHttp(req, res, url)) return
-  if (await handleDeskHttp(req, res, url)) return
-  if (await handleBoardAgentAskHttp(req, res, url)) return
+  if (await handleDeskHttp(req, res, url)) { syncPlaceGraphSoon(req); return }
+  if (await handleBoardAgentAskHttp(req, res, url)) { syncPlaceGraphSoon(req); return }
   if (await handlePortableHttp(req, res, url)) return
   if (await handleContextHttp(req, res, url)) return
   if (await handleChatHttp(req, res, url)) return
