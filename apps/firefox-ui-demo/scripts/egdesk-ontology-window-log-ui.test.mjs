@@ -6,7 +6,7 @@ import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOn
 // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG): the window's MemBrain log, revert, 'new' mark and discussed places.
 const zoneSource = readFileSync(new URL('../overlay/resources/surface/EGDeskSurfaceOntology.mjs', import.meta.url), 'utf8')
 const block = zoneSource.split('// window-log:begin')[1].split('// window-log:end')[0]
-const L = new Function(`${block}\nreturn { ONTOLOGY_WINDOW_LOG_TEXT, windowLogRows, windowLogNewMarks, windowLogDiscussed, windowLogRefusal, windowLogAgo }`)()
+const L = new Function(`${block}\nreturn { ONTOLOGY_WINDOW_LOG_TEXT, windowLogRows, windowLogNewMarks, windowLogDiscussed, windowLogRefusal, windowLogAgo, windowLogPlanTime, windowLogFacts, windowLogScopeGraph, windowLogScopeAgents }`)()
 const T = L.ONTOLOGY_WINDOW_LOG_TEXT
 const NOW = Date.UTC(2026, 11, 1, 3, 0)
 const ago = ms => new Date(NOW - ms).toISOString()
@@ -199,4 +199,115 @@ test('timers: the module needs no timer of its own and the window code stays in 
   assert.equal(/(^|[^.\w$])(setTimeout|setInterval|requestAnimationFrame)\s*\(/m.test(block), false)
   const sys = readFileSync(new URL('../overlay/resources/EGDeskMembrainOntology.sys.mjs', import.meta.url), 'utf8')
   assert.equal(/EGDESK_ONTOLOGY_WINDOW_LOG|windowLog/.test(sys), false, 'the system-scope module is untouched by this feature')
+})
+
+// ---- Round l (L118): plan time, facts, scope view ----
+const pt = (expression, start, end, unit = 'year') => ({ plannedTime: { expression, basis: start ? 'sent_at' : 'unknown', unit: start ? unit : null, start, end } })
+test('plan time line: dated shapes (year, quarter, month, day, range) with the words in brackets; undated says it as said; none draws nothing', () => {
+  assert.equal(L.windowLogPlanTime(pt('내년', '2027-01-01', '2027-12-31')), '계획 시점: 2027년 (내년)')
+  assert.equal(L.windowLogPlanTime(pt('3분기', '2027-07-01', '2027-09-30', 'quarter')), '계획 시점: 2027년 3분기 (3분기)')
+  assert.equal(L.windowLogPlanTime(pt('다음 달', '2027-01-01', '2027-01-31', 'month')), '계획 시점: 2027년 1월 (다음 달)')
+  assert.equal(L.windowLogPlanTime(pt('내일', '2026-12-02', '2026-12-02', 'day')), '계획 시점: 2026-12-02 (내일)')
+  assert.equal(L.windowLogPlanTime(pt('12월 첫째 주', '2026-12-01', '2026-12-07', 'week')), '계획 시점: 2026-12-01 ~ 2026-12-07 (12월 첫째 주)')
+  assert.equal(L.windowLogPlanTime(pt('이사 끝나면', null, null)), '계획 시점: 이사 끝나면 (날짜 미정)')
+  assert.equal(L.windowLogPlanTime(pt(null, '2027-01-01', '2027-12-31')), '계획 시점: 2027년')
+  assert.equal(L.windowLogPlanTime(pt(null, null, null)), '')
+  assert.equal(L.windowLogPlanTime({}), ''); assert.equal(L.windowLogPlanTime(null), '')
+})
+
+const scoped = () => {
+  const g = graph()
+  g.nodes.push(
+    { id: 'fact-a', label: '사실 a', type: 'fact', about: 'company-server', value: '메모리를 64GB로 늘렸다', scope: { agentProfileId: 'p-cost', agentLabel: '비용담당' } },
+    { id: 'fact-c', label: '사실 c', type: 'fact', about: 'company-server', value: '맥북 한 대에서 돌린다' },
+    { id: 'fact-s', label: '사실 s', type: 'fact', about: 'company-server', value: '서버담당만 아는 것', scope: { agentProfileId: 'p-srv', agentLabel: '서버담당' } },
+    { id: 'fact-n', label: '사실 n', type: 'fact', about: 'nas', value: 'NAS 견적 120만 원' })
+  g.membrainLog.push(
+    { changeId: 'f1', at: ago(15 * MIN), kind: 'fact_note', subjectId: null, snapshotId: null, provenance: {}, changes: [], added: [{ collection: 'nodes', key: 'fact-c', record: { id: 'fact-c' } }] },
+    { changeId: 'f2', at: ago(14 * MIN), kind: 'fact_note', subjectId: null, snapshotId: null, provenance: { scope: 'agent', agentProfileId: 'p-cost' }, changes: [], added: [{ collection: 'nodes', key: 'fact-a', record: { id: 'fact-a', scope: { agentProfileId: 'p-cost', agentLabel: '비용담당' } } }] },
+    { changeId: 'f3', at: ago(13 * MIN), kind: 'fact_note', subjectId: null, snapshotId: null, provenance: { scope: 'agent', agentProfileId: 'p-srv' }, changes: [], added: [{ collection: 'nodes', key: 'fact-s', record: { id: 'fact-s', scope: { agentProfileId: 'p-srv', agentLabel: '서버담당' } } }] })
+  g.nodes.find(n => n.id === 'agent-note').scope = { agentProfileId: 'p-cost', agentLabel: '비용담당' }
+  g.membrainLog.find(e => e.changeId === 'c4').provenance.agentProfileId = 'p-cost'; g.membrainLog.find(e => e.changeId === 'c4').added[0].record.scope = { agentProfileId: 'p-cost', agentLabel: '비용담당' }
+  return g
+}
+test('facts of a concept: the person\'s words, when, common or Agent-only; other concepts\' facts do not appear; kind 사실', () => {
+  const rows = L.windowLogFacts(scoped(), 'company-server', NOW)
+  assert.deepEqual(rows.map(r => r.id), ['fact-s', 'fact-a', 'fact-c'])
+  assert.equal(rows[2].text, '맥북 한 대에서 돌린다 · 15분 전 · 공통')
+  assert.equal(rows[1].text, '메모리를 64GB로 늘렸다 · 14분 전 · 비용담당 전용')
+  assert.equal(L.windowLogFacts(scoped(), 'nas', NOW).length, 1)
+  assert.deepEqual(L.windowLogFacts(scoped(), 'rack', NOW), []); assert.deepEqual(L.windowLogFacts({}, 'x', NOW), []); assert.deepEqual(L.windowLogFacts(scoped(), undefined, NOW), [])
+  assert.equal(L.windowLogRows(scoped(), NOW).find(r => r.changeId === 'f1').kindLabel, '사실')
+  assert.equal(L.windowLogRows(scoped(), NOW).find(r => r.changeId === 'f2').source, '비용담당 전용')
+  const long = scoped(); long.nodes.find(n => n.id === 'fact-c').value = '가'.repeat(300)
+  const clipped = L.windowLogFacts(long, 'company-server', NOW).find(r => r.id === 'fact-c')
+  assert.equal(clipped.value.length, 300); assert.ok(clipped.text.length < 150)
+})
+test('scope view: all is the same graph object; common drops Agent-only nodes, edges and log rows; an Agent keeps common plus its own only', () => {
+  const g = scoped()
+  assert.equal(L.windowLogScopeGraph(g, 'all'), g); assert.equal(L.windowLogScopeGraph(g, undefined), g)
+  assert.deepEqual(L.windowLogScopeAgents(g), [{ key: 'p-cost', label: '비용담당' }, { key: 'p-srv', label: '서버담당' }])
+  const ids = view => L.windowLogScopeGraph(g, view).nodes.map(n => n.id)
+  assert.equal(ids('common').some(id => ['fact-a', 'fact-s', 'agent-note'].includes(id)), false); assert.ok(ids('common').includes('fact-c'))
+  assert.ok(ids('agent:p-cost').includes('fact-a') && ids('agent:p-cost').includes('agent-note') && ids('agent:p-cost').includes('fact-c')); assert.equal(ids('agent:p-cost').includes('fact-s'), false)
+  const logIds = view => L.windowLogScopeGraph(g, view).membrainLog.map(e => e.changeId)
+  assert.deepEqual(logIds('common'), ['c1', 'c2', 'c3', 'c5', 'c6', 'f1'])
+  assert.deepEqual(logIds('agent:p-cost'), ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'f1', 'f2'])
+  assert.equal(L.windowLogFacts(L.windowLogScopeGraph(g, 'agent:p-srv'), 'company-server', NOW).map(r => r.id).join(), 'fact-s,fact-c')
+  assert.equal(g.nodes.length, scoped().nodes.length, 'the input graph is not changed')
+})
+
+const planSnapshotGraph = () => {
+  const g = withLog(); const future = g.snapshots.find(s => s.timeSlice === 'future')
+  future.plannedTime = { expression: '내년', basis: 'sent_at', unit: 'year', start: '2027-01-01', end: '2027-12-31' }
+  return { g, future }
+}
+const pick = (card, occurrence) => { card._ontologyState.selectedRefId = occurrence.refId; card._ontologyState.selectedId = occurrence.refId; card._ontologyState.activePane = occurrence.timeSlice; card._ontologyRender() }
+test('window: selecting a plan snapshot shows the plan time line; a present snapshot does not; flag off shows none', async t => {
+  const { g, future } = planSnapshotGraph()
+  const { card, body } = windowFixture(t, serveGraph(() => g, () => { throw new Error('no') }))
+  await settled()
+  const find = id => body.find(e => e.props?.data?.testid === id)
+  const presentRoot = g.occurrences.find(o => o.refId === g.snapshots.find(x => x.timeSlice === 'present').rootRef)
+  pick(card, presentRoot)
+  assert.equal(find('ontology-plan-time').length, 0)
+  pick(card, g.occurrences.find(o => o.refId === future.rootRef))
+  assert.equal(find('ontology-plan-time').length, 1)
+  assert.equal(find('ontology-plan-time')[0].textContent, '계획 시점: 2027년 (내년)')
+  g.windowLog = undefined; card._ontologyGraph = { ...g }; card._ontologyRender()
+  assert.equal(find('ontology-plan-time').length, 0); assert.equal(find('ontology-facts').length, 0); assert.equal(find('ontology-scope-view').length, 0)
+})
+test('window: the selected concept lists its facts; the scope view switches all / common / Agent without changing the default', async t => {
+  const g = withLog(); const sc = scoped()
+  const root = g.occurrences.find(o => o.refId === g.snapshots.find(x => x.timeSlice === 'present').rootRef)
+  const concept = root.conceptId
+  const addFact = (id, value, scope) => g.nodes.push({ id, label: id, type: 'fact', about: concept, value, ...(scope ? { scope } : {}) })
+  addFact('fact-c', '맥북 한 대에서 돌린다'); addFact('fact-a', '메모리를 64GB로 늘렸다', { agentProfileId: 'p-cost', agentLabel: '비용담당' }); addFact('fact-s', '서버담당만 아는 것', { agentProfileId: 'p-srv', agentLabel: '서버담당' })
+  g.membrainLog = [{ changeId: 'f1', at: new Date(Date.now() - 15 * MIN).toISOString(), kind: 'fact_note', subjectId: null, snapshotId: null, provenance: {}, changes: [], added: [{ collection: 'nodes', key: 'fact-c', record: {} }] },
+    { changeId: 'f2', at: new Date(Date.now() - 14 * MIN).toISOString(), kind: 'fact_note', subjectId: null, snapshotId: null, provenance: { scope: 'agent', agentProfileId: 'p-cost' }, changes: [], added: [{ collection: 'nodes', key: 'fact-a', record: { scope: { agentProfileId: 'p-cost', agentLabel: '비용담당' } } }] }]
+  assert.ok(sc)
+  const { card, body } = windowFixture(t, serveGraph(() => g, () => { throw new Error('no') }))
+  await settled()
+  pick(card, root)
+  const find = id => body.find(e => e.props?.data?.testid === id)
+  const facts = () => find('ontology-facts')[0]?.find(e => e.props?.role === 'listitem').map(e => e.textContent) ?? []
+  assert.equal(find('ontology-scope-view')[0].find(e => e.tag === 'button').map(e => e.textContent).join('|'), '모두|공통만|비용담당|서버담당')
+  assert.equal(find('ontology-scope-view')[0].find(e => e.props?.['aria-pressed'] === 'true').map(e => e.props.data.scope).join(), 'all')
+  assert.equal(facts().length, 3, 'default view: everything, as before')
+  const click = value => { find('ontology-scope-view')[0].find(e => e.props?.data?.scope === value)[0].props.onclick({ stopPropagation() {} }) }
+  click('common')
+  assert.deepEqual(facts(), ['맥북 한 대에서 돌린다 · 15분 전 · 공통'])
+  assert.equal(body.find(e => e.props?.data?.testid === 'ontology-agent-records').length, 0)
+  click('agent:p-cost')
+  assert.deepEqual(facts(), ['메모리를 64GB로 늘렸다 · 14분 전 · 비용담당 전용', '맥북 한 대에서 돌린다 · 15분 전 · 공통'])
+  assert.equal(find('ontology-scope-view')[0].find(e => e.props?.['aria-pressed'] === 'true').map(e => e.props.data.scope).join(), 'agent:p-cost')
+  click('all')
+  assert.equal(facts().length, 3)
+})
+test('window: without any Agent-only record there is no scope selector and no empty panel', async t => {
+  const g = withLog()
+  const { body } = windowFixture(t, serveGraph(() => g, () => { throw new Error('no') }))
+  await settled()
+  assert.equal(body.find(e => e.props?.data?.testid === 'ontology-scope-view').length, 0)
+  assert.equal(body.find(e => e.props?.data?.testid === 'ontology-window-log').length, 0)
 })
