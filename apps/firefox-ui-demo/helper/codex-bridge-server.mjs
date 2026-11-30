@@ -287,7 +287,8 @@ const bridgeSettings = openBridgeSettings({ dataDir: path.join(dataDir, 'setting
 // Provider (temporary name EGDESK_DECISION_PROVIDER=gemini; default openai = unchanged behavior). The key store, client, send-target binding and
 // Board client all follow the same provider; each provider has its own key file. EGDESK_GEMINI_DECISION_KEY_FILE (temporary name) may point at a
 // file with a GEMINI_API_KEY=... line (default <data>/settings/gemini-decision-key.txt), used only while no Gemini key is saved in the store.
-const decisionProvider = decisionProviderFromEnv(process.env)
+const decisionProvider = decisionProviderFromEnv(process.env, { hasGeminiKey: () => openDecisionCredentialStore({ dataDir: path.join(dataDir, 'settings'), provider: 'gemini',
+  keyFile: process.env.EGDESK_GEMINI_DECISION_KEY_FILE || null, keyFileName: 'gemini-decision-key.txt' }).getApiKey() !== null }) // L110: the key is only tested for presence, and only with EGDESK_DECISION_PROVIDER_AUTO=on
 const decisionCredentials = openDecisionCredentialStore({ dataDir: path.join(dataDir, 'settings'), provider: decisionProvider,
   keyFile: process.env.EGDESK_GEMINI_DECISION_KEY_FILE || null, keyFileName: 'gemini-decision-key.txt' })
 const decisionEndpoint = DECISION_PROVIDERS[decisionProvider].endpoint

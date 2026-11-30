@@ -25,7 +25,8 @@ export const DECISION_PROVIDER_WORDS = Object.freeze(['gemini', 'openai'])
 
 // Judgment kinds that can be rested for a provider (closed words; judgmentKindOf names them from question names).
 export const JUDGMENT_KINDS = Object.freeze(['membrain_plan', 'membrain_structure', 'membrain_create'])
-const KIND_NAMES = Object.freeze([[/^(plan|transition_kind)$/, 'membrain_plan'], [/^(plan_part|replacement)$/, 'membrain_structure'], [/^membrain_create/, 'membrain_create']])
+// L110: planCreate (egdesk-membrain-create.mjs) asks `statement` and `subject`; no other question uses those two names (checked by test).
+const KIND_NAMES = Object.freeze([[/^(plan|transition_kind)$/, 'membrain_plan'], [/^(plan_part|replacement)$/, 'membrain_structure'], [/^(membrain_create|statement$|subject$)/, 'membrain_create']])
 export function judgmentKindOf(request) {
   const names = (Array.isArray(request?.questions) ? request.questions : []).map(q => (typeof q?.name === 'string' ? q.name : ''))
   for (const [pattern, kind] of KIND_NAMES) if (names.some(name => pattern.test(name))) return kind
