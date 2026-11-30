@@ -174,7 +174,7 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
  *   With both, a proposal from an Agent's conversation is written as that Agent's own record (the common layer stays as it is) unless the person
  *   confirms with scope 'common' (the 'promote' button). Without them (flag off) nothing below changes.
  */
-export function createMembrainOntology({ enabled, createEnabled = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -184,6 +184,8 @@ export function createMembrainOntology({ enabled, createEnabled = false, store, 
   const whoAsked = async turn => { if (!scopeOn()) return null; try { const who = await agentOf(turn); return who && typeof who.profileId === 'string' && who.profileId ? { profileId: who.profileId, label: typeof who.label === 'string' && who.label ? who.label : null } : null } catch { return null } }
   // Round l (L101, flag EGDESK_MEMBRAIN_CREATE, default off; only with the ontology flag): conversations may also create subjects and snapshots.
   const createOn = () => { try { return on() && (typeof createEnabled === 'function' ? createEnabled() : createEnabled) === true } catch { return false } }
+  // Round l (L112, flag EGDESK_MEMBRAIN_PLAN_TIME, default off; only with the create flag): a plan's time is recorded with the plan.
+  const planTimeOn = () => { try { return createOn() && (typeof planTime === 'function' ? planTime() : planTime) === true } catch { return false } }
   const pending = new Map()
   const jobs = new Map()
   const activeStore = async () => { try { return (typeof store === 'function' ? await store() : store) ?? null } catch { return null } }
@@ -236,14 +238,14 @@ export function createMembrainOntology({ enabled, createEnabled = false, store, 
       // Round l (L101): not a report on an open plan. Is it the present state or a plan of a real thing (a new subject, or a listed one)? Nothing is written here.
       const made = log.find(row => row?.provenance?.messageHash === said && String(row?.kind).startsWith('create'))
       if (made) return { status: 'applied', changeId: made.changeId }
-      const found = await planCreate({ graph, message: text, client, thresholds })
+      const found = await planCreate({ graph, message: text, client, thresholds, planTime: planTimeOn(), sentAt: now() })
       if (found.status === 'create') {
         const { create } = found
         const proposalId = `prop-${randomUUID()}`
-        pending.set(proposalId, { proposalId, kind: 'create', mode: create.mode, subjectId: create.subjectId, subjectLabel: create.subjectLabel, hasPresent: create.hasPresent, message: text,
+        pending.set(proposalId, { proposalId, kind: 'create', mode: create.mode, subjectId: create.subjectId, subjectLabel: create.subjectLabel, hasPresent: create.hasPresent, message: text, ...(create.plannedTime ? { plannedTime: create.plannedTime } : {}),
           turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null })
         trim(pending, MAX_PENDING)
-        return { status: 'proposal', proposalId, kind: 'create', title: create.subjectLabel ?? null, confirmText: createConfirmText(create), receipt: found.receipt }
+        return { status: 'proposal', proposalId, kind: 'create', title: create.subjectLabel ?? null, confirmText: createConfirmText(create), ...(create.plannedTime ? { plannedTime: create.plannedTime } : {}), receipt: found.receipt }
       }
       return { status: found.status, ...(found.reason ? { reason: found.reason } : {}), ...(found.receipt ? { receipt: found.receipt } : {}) }
     }
@@ -296,12 +298,13 @@ export function createMembrainOntology({ enabled, createEnabled = false, store, 
         const doc = old && graph.nodes.find(node => node.id === old.id)
         if (old && doc) base = { body: doc.body, parts: graph.occurrences.filter(item => item.snapshotId === old.snapshotId && item.parentRef != null).map(item => item.label || item.conceptId) }
       }
-      const written = await ask(createPrompt({ message: entry.message, mode: entry.mode, existing, pool, base }))
+      const withTime = planTimeOn() && entry.mode === 'plan' && Boolean(entry.plannedTime)
+      const written = await ask(createPrompt({ message: entry.message, mode: entry.mode, existing, pool, base, withTime: withTime }))
       if (!('raw' in written)) return fail(job, written.reason)
-      const checked = checkCreateDraft(written.raw, { existing: Boolean(existing), pool, takenSubjectLabels: subjectsOfGraph(graph).map(item => item.label) })
+      const checked = checkCreateDraft(written.raw, { existing: Boolean(existing), pool, takenSubjectLabels: subjectsOfGraph(graph).map(item => item.label), withTime, message: entry.message })
       if (!checked.draft) return fail(job, checked.reason)
       try {
-        const done = target.applySnapshotCreate({ ...createWrite({ mode: entry.mode, subjectId: entry.subjectId, subjectLabel: entry.subjectLabel, draft: checked.draft }), provenance, expectedGraphHash: entry.graphHash })
+        const done = target.applySnapshotCreate({ ...createWrite({ mode: entry.mode, subjectId: entry.subjectId, subjectLabel: entry.subjectLabel, draft: checked.draft, plannedTime: withTime ? entry.plannedTime : null }), provenance, expectedGraphHash: entry.graphHash })
         return finish(job, { status: 'done', changeId: done.changeId })
       } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
     }

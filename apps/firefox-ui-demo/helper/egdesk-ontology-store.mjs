@@ -585,8 +585,17 @@ export class OntologyStore {
   //   carrying the old composition over (inherit) with the new components added. mode 'plan': a future snapshot (status planned) that continues from the subject's present.
   // subject: { existingId } or { newConcept: { label, body } } (the new subject's concept node, also its subjectId slug).
   // components: [{ key, parentKey|null, relation, kind: 'hardware'|'software', conceptId } or { ..., newConcept: { label, body } }]. Everything added is recorded in the change's added list.
-  applySnapshotCreate({ mode, subject, components = [], body, provenance, expectedGraphHash } = {}) {
+  applySnapshotCreate({ mode, subject, components = [], body, provenance, expectedGraphHash, plannedTime } = {}) {
     this.#open();
+    // Round l (L112): a plan snapshot may carry plannedTime { expression, basis, unit, start, end } inside its own record (no new column, user_version unchanged).
+    if (plannedTime !== undefined) {
+      const day = value => value === null || (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value));
+      if (mode !== 'plan' || !plain(plannedTime) || Object.keys(plannedTime).sort().join() !== 'basis,end,expression,start,unit'
+        || !(plannedTime.expression === null || (typeof plannedTime.expression === 'string' && plannedTime.expression.length >= 1 && plannedTime.expression.length <= 80 && !/[\r\n\0]/.test(plannedTime.expression)))
+        || !['sent_at', 'other_event', 'unknown'].includes(plannedTime.basis) || !(plannedTime.unit === null || ['year', 'quarter', 'month', 'week', 'day'].includes(plannedTime.unit))
+        || !day(plannedTime.start) || !day(plannedTime.end) || (plannedTime.start === null) !== (plannedTime.end === null) || (plannedTime.start !== null && plannedTime.start > plannedTime.end)
+        || (plannedTime.start !== null && plannedTime.basis !== 'sent_at')) fail('INVALID_ONTOLOGY_CHANGE', 'plannedTime must be a plan\'s { expression, basis, unit, start, end }');
+    }
     if (!['present', 'plan'].includes(mode)) fail('INVALID_ONTOLOGY_CHANGE', 'Unknown create mode');
     if (!plain(provenance) || typeof provenance.confirmationId !== 'string' || !provenance.confirmationId) fail('INVALID_ONTOLOGY_CHANGE', 'A confirmation id is required as provenance');
     if (typeof body !== 'string' || !body.trim() || body.length > MAX_BODY_CHARS || body.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A snapshot text of 1..' + MAX_BODY_CHARS + ' characters is required');
@@ -691,7 +700,7 @@ export class OntologyStore {
       docRecord.summary = clip(docBody);
       added.push({ collection: 'nodes', key: docId, record: docRecord });
       added.push({ collection: 'snapshots', key: snapshotId, record: { id: docId, subjectId, snapshotId, timeSlice: slice, status, continuesFrom, rootRef, sourcePath: docRecord.path, label,
-        occurrences: occurrences.map(item => ({ ...item })), referenceEdges: [] } });
+        occurrences: occurrences.map(item => ({ ...item })), referenceEdges: [], ...(plannedTime !== undefined ? { plannedTime: JSON.parse(jsonText(plannedTime)) } : {}) } });
       for (const item of occurrences) added.push({ collection: 'occurrences', key: item.refId, record: { ...item, snapshotDocId: docId, snapshotId, subjectId, timeSlice: slice, status } });
       if (previous && mode === 'present') {
         const doc = graph.nodes.find(node => node.id === previous.id);
