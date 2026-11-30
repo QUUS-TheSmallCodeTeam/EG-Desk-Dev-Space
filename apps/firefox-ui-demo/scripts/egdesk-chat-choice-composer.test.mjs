@@ -742,3 +742,58 @@ test('flag off (default): the bridge lists the capability and serves the route o
   assert.ok(refuse > 0 && serve > refuse && server.indexOf('if (await handleChatHttp(req, res, url)) return') > serve, 'refused before any handler can serve it');
   assert.doesNotMatch(server, /'fork', 'choice'/, 'the capability is never listed unconditionally');
 });
+
+test('L83 a Claude Agent DM takes the same surface scope only with the claude-agent-dm capability, and never needs the ChatGPT sign-in', () => {
+  const profile = { id: 'review-verifier', origin: 'template', revision: 1 };
+  const room = { id: 'room', type: 'dm', engineId: 'claude', profileEnabled: true, agentProfileId: profile.id,
+    bindingState: 'server-verified', conversationId: 'native', agent: { profileId: profile.id, revision: 1 } };
+  const loggedOut = { isLoggedIn: false, authMode: null };
+  const state = { codex: { activeThreadId: room.id, hudView: 'conversation', chatCapabilities: ['choice', 'claude-agent-dm'], authStatus: loggedOut, connected: true,
+    engines: [{ id: 'codex' }, { id: 'claude', status: 'ready', profiles: [{ id: 'claude-default', active: true, auth: { status: 'signedIn' } }] }], threadDraftRevisions: { room: 0 }, activityRoomGeneration: 0 }, contextSuggest: { byThread: { room: { picked: [] } } } };
+  const protocol = ChatState.createChatProtocolState();
+  const { chatChoiceScope: scope } = vm.runInNewContext(`({${section('      chatChoiceScope(', '      readChatChoiceMode(')}})`, {
+    state, protocol, ChatState, choiceSettingsWriting: 0, choiceSettingsGeneration: 0,
+    getCodexThreadById: (_, id) => id === room.id ? room : null, getCodexThreadDraft: () => question,
+    codexThreadAgentProfile: () => profile, CODEX_AGENT_PROFILES: { [profile.id]: {} },
+    threadBusy: () => false, chatRoomProjectState: () => ({ status: 'ready', value: { status: 'none' } }), chatProjectDraftActions: new Map(),
+    manualOwnerIdentity: () => 'same-owner', document: { getElementById: () => ({ matches: () => true }) },
+  });
+  const on = scope('room', question);
+  assert.equal(on?.profileId, profile.id, 'with the capability a Claude Agent DM is admitted although ChatGPT is signed out');
+  state.codex.chatCapabilities = ['choice'];
+  assert.equal(scope('room', question), null, 'without the capability it stays hidden, as before');
+  state.codex.chatCapabilities = ['choice', 'claude-agent-dm'];
+  state.codex.engines = [{ id: 'codex' }, { id: 'claude', status: 'offline' }];
+  assert.equal(scope('room', question), null, 'an engine that is not ready is not admitted');
+});
+
+test('L83 the account chip tone of a non-Codex engine follows that engine readiness, not the ChatGPT sign-in', () => {
+  const line = section("      const accountChipTone = ", '      const indicatorState');
+  const tone = (activeEngine, authLoggedIn) => vm.runInNewContext(`${line}\naccountChipTone`, { activeEngine, codex: { authStatus: { isLoggedIn: authLoggedIn } }, access: { state: 'ok' } });
+  assert.equal(tone({ engineId: 'claude', ready: true }, false), 'ok', 'Claude ready, ChatGPT signed out');
+  assert.equal(tone({ engineId: 'claude', ready: false }, true), null, 'Claude not ready, ChatGPT signed in');
+  assert.equal(tone({ engineId: 'codex', ready: false }, false), 'ok', 'Codex keeps its own access row');
+});
+
+test('L83 EGDESK_REMEMBER_ENGINE: a person pick of an engine becomes the next new room default only with the capability', () => {
+  const run = caps => {
+    const room = { id: 'room', messages: [] };
+    const state = { codex: { recentEngineId: 'codex', chatCapabilities: caps, authStatus: { isLoggedIn: true }, engines: [{ id: 'codex' }, { id: 'claude', status: 'ready' }] } };
+    const { setThreadEngine } = vm.runInNewContext(`({${section('      setThreadEngine(', '      // Model and effort apply per turn')}})`, {
+      state, ChatState, getCodexThreadById: () => room, updateThreadById: (_, fn) => Object.assign(room, fn(room)), relabelRoomPatch: undefined, emit: () => {} });
+    setThreadEngine('room', 'claude');
+    return { room, state, next: ChatState.chatThreadEngineId({ id: 'next', messages: [] }, state.codex) };
+  };
+  const on = run(['remember-engine']);
+  assert.equal(on.room.engineId, 'claude'); assert.equal(on.state.codex.recentEngineId, 'claude'); assert.equal(on.next, 'claude');
+  const off = run([]);
+  assert.equal(off.room.engineId, 'claude'); assert.equal(off.state.codex.recentEngineId, 'codex', 'flag off: nothing is remembered before a send, as before');
+  assert.equal(off.next, 'codex');
+});
+
+test('L83 a refused Agent tool limit on another engine reads in Korean on the screen (one constant, no em dash)', () => {
+  const text = ChatState.profileSendErrorText('PROFILE_CEILING_UNSUPPORTED');
+  assert.equal(text, ChatState.PROFILE_CEILING_UNSUPPORTED_TEXT);
+  assert.ok(!text.includes('—') && /도구 한도를/.test(text));
+  assert.equal(ChatState.profileSendErrorText('SOMETHING_ELSE'), null);
+});

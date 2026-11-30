@@ -2303,8 +2303,11 @@ export function profileRequestErrorText(error) {
   }
   return '요청을 처리하지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
 }
+// Round k 2nd lane (L83): the bridge's PROFILE_CEILING_UNSUPPORTED reached the screen in English (a proposal awaiting approval).
+export const PROFILE_CEILING_UNSUPPORTED_TEXT = '이 AI 엔진은 이 Agent의 도구 한도를 걸 수 없어 보내지 않았습니다. Agent의 도구 한도를 바꾸거나 코덱스 엔진으로 보내 주세요.';
 /** Korean text for /chat/send profile failures (runtime runProfile codes). */
 export function profileSendErrorText(code) {
+  if (code === 'PROFILE_CEILING_UNSUPPORTED') return PROFILE_CEILING_UNSUPPORTED_TEXT;
   if (code === 'PROFILE_NOT_RUNNABLE') return '이 대화방의 Agent는 지금 사용 중이 아닙니다. 설정에서 사용을 시작하거나 다른 Agent를 골라 주세요.';
   if (code === 'PROFILE_NOT_FOUND') return '이 대화방의 Agent를 찾을 수 없습니다. 다른 Agent를 골라 주세요.';
   if (code === 'PROFILE_REVISION_NOT_FOUND') return '이 Agent의 해당 버전을 찾을 수 없습니다. 설정을 다시 불러온 뒤 보내 주세요.';

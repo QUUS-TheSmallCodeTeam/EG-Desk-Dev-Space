@@ -14520,7 +14520,7 @@
           : (codex.error ? 'Codex 점검 필요' : null);
       const access = codexAccessRow(codex);
       const statusAccount = activeEngine.engineId !== 'codex' ? (activeEngine.ready ? '사용 가능' : activeEngine.reason) : access.label;
-      const accountChipTone = activeEngine.engineId !== 'codex' ? (codex.authStatus.isLoggedIn ? 'ok' : null)
+      const accountChipTone = activeEngine.engineId !== 'codex' ? (activeEngine.ready ? 'ok' : null)
         : access.state === 'ok' ? 'ok' : access.state === 'loginInProgress' || access.resetPassed ? 'idle'
           : access.state === 'quotaExhausted' ? 'limit' : 'error';
       const indicatorState = bridgeNotice.state === 'reconnecting'
@@ -18893,8 +18893,10 @@
         const codex = state.codex, thread = getCodexThreadById(codex, threadId);
         // Hidden pending the owner's decision: the chooser exists only when the bridge lists the 'choice' capability (EGDESK_CHAT_CHOICE=on).
         if (!Array.isArray(codex.chatCapabilities) || !codex.chatCapabilities.includes('choice')) return null;
+        // Round k 2nd lane (L83, EGDESK_CLAUDE_AGENT_DM): a Claude Agent DM takes the same path; its account is the engine's own readiness, not the ChatGPT sign-in.
+        const claudeDm = thread?.engineId === 'claude' && codex.chatCapabilities.includes('claude-agent-dm');
         if (choiceSettingsWriting || !thread || codex.activeThreadId !== threadId || codex.hudView !== 'conversation'
-            || thread.type !== 'dm' || thread.engineId !== 'codex' || thread.profileEnabled !== true
+            || thread.type !== 'dm' || (thread.engineId !== 'codex' && !claudeDm) || thread.profileEnabled !== true
             || thread.stateless || thread.startStateless || thread.executionBounded || ChatState.nativeBindingHeld(thread)
             // A restored room keeps its retained pair after the owner check re-attaches it. Admit it only while that
             // pair still names exactly this live binding and account; anything else stays held like an ordinary send.
@@ -18902,7 +18904,7 @@
               || thread.retainedNativeBinding.clientThreadId !== ChatState.clientThreadBinding(thread)
               || thread.retainedNativeBinding.accountKey !== thread.bindingAccountKey)
             || !ChatState.chatThreadReadiness(thread, codex).ready || !ChatState.canResumeNativeThread(thread, codex.authStatus, codex)
-            || (ChatState.roomAccountScope(thread, codex).access != null && ChatState.roomAccountScope(thread, codex).access !== 'ok') // L1 c24: the room's own account state
+            || (!claudeDm && ChatState.roomAccountScope(thread, codex).access != null && ChatState.roomAccountScope(thread, codex).access !== 'ok') // L1 c24: the room's own account state
             || threadBusy(thread) || getCodexThreadDraft(codex, threadId) !== question) return null;
         const clientThreadId = ChatState.clientThreadBinding(thread), conversationId = thread.conversationId;
         const profileId = thread.agentProfileId, profile = codexThreadAgentProfile(thread);
@@ -18920,14 +18922,14 @@
             || project.value?.inheritance || project.value?.override || chatProjectDraftActions.has(threadId)
             || state.contextSuggest?.byThread?.[threadId]?.picked?.length
             || ChatState.runsForThread(protocol, thread).some(run => run.pendingApprovals?.length || ChatState.pendingUserInputCount(run))) return null;
-        const account = ChatState.roomAccountScope(thread, codex).accountKey; // L1 c24: the room's own account
+        const account = claudeDm ? `claude:${ChatState.chatThreadEngineProfileId(thread, codex) || 'default'}` : ChatState.roomAccountScope(thread, codex).accountKey; // L1 c24: the room's own account
         const owner = manualOwnerIdentity(threadId);
         if (!account || !owner) return null;
         // Unreviewed option edits can survive opening Settings, but approval
         // also observes canvas selection and the Decisions settings generation.
         const editKey = JSON.stringify([threadId, codex.activityRoomGeneration || 0, clientThreadId, conversationId, owner,
           profileId, profile.revision, codex.threadDraftRevisions[threadId] || 0, thread.agent?.revision ?? null,
-          thread.toolMode, thread.systemPrompt, ChatState.roomAccountScope(thread, codex).access ?? null]);
+          thread.toolMode, thread.systemPrompt, claudeDm ? null : ChatState.roomAccountScope(thread, codex).access ?? null]);
         return { clientThreadId, conversationId, profileId, question, editKey,
           key: JSON.stringify([editKey, state.canvasSelectionRevision || 0, choiceSettingsGeneration]) };
       },
@@ -19964,6 +19966,8 @@
         updateThreadById(threadId, (current) => ({ ...current, engineId,
           ...(ChatState.chatThreadEngineId(current, state.codex) !== engineId ? { engineProfileId: null } : {}),
           ...(typeof relabelRoomPatch === 'function' ? relabelRoomPatch(current, engineLabel) : {}) }));
+        // Round k 2nd lane (L83, EGDESK_REMEMBER_ENGINE): the person's own pick is also the next new room's default (kept in the Desk record's chat.recentEngineId).
+        if (Array.isArray(state.codex.chatCapabilities) && state.codex.chatCapabilities.includes('remember-engine')) state.codex.recentEngineId = engineId;
         emit();
       },
       // Model and effort apply per turn, so a started room can change them.

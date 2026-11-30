@@ -206,6 +206,8 @@ export async function loadCeilingThreadOverrides(request, ceiling, { bounded = f
 export function mergeCeilingOverrides(target, extra) {
   if (!extra) return target
   for (const [key, value] of Object.entries(extra)) {
+    // Round k 2nd lane (L83): a Claude thread's switched-off tool lists (the ceiling's and the harness's) add up; neither may drop the other.
+    if (key === 'egdeskDisallowedTools' && Array.isArray(value) && Array.isArray(target[key])) { target[key] = [...new Set([...target[key], ...value])]; continue }
     if (key !== 'config') { target[key] = value; continue }
     const config = { ...(target.config || {}) }
     for (const [name, part] of Object.entries(value)) {
