@@ -2902,7 +2902,8 @@ export class CodexChatRuntime {
       const computerReload = !bounded && engine.id === 'codex' && (computerOff ? !computerOffApplied : computerOffApplied)
       // L108: a loaded one-time Claude thread lives only in its process, so the detach-and-resume below would end it (the resume then finds no file: THREAD_NOT_FOUND).
       // It is never reloaded here; its instructions are the ones it started with, and only the person, a model/effort change, the app closing or an engine exit end it.
-      const oneTimeLoaded = engine.id === "claude" && this.threadSessions.get(cid)?.stateless === true && this.loadedThreads.has(cid) && !justRestored
+      // L131: also when the runtime lost its loaded mark (a connection blip) and just resumed it above: the detach would still end the process.
+      const oneTimeLoaded = engine.id === "claude" && this.threadSessions.get(cid)?.stateless === true && this.loadedThreads.has(cid)
       const mustReload = !oneTimeLoaded && ((bounded && !justRestored) || body.profileEnabled === true || body.profileEnabled === false || Boolean(context.profileRun) || computerReload)
       // The exact resume the reload below would send, and a key of it. A saved profile's ceiling overrides are read from the engine's current
       // configuration (sandbox mode, the MCP servers it lists), so they are computed each time, never remembered; only their result is compared.
