@@ -691,8 +691,8 @@
     };
   }
 
-  function defaultCodexThreads() {
-    return [createCodexThread('dm', 'Codex', '', { participants: [SELF_MEMBER, 'Codex'], pinned: true })];
+  function defaultCodexThreads(peer = 'Codex') {
+    return [createCodexThread('dm', peer, '', { participants: [SELF_MEMBER, peer], pinned: true })];
   }
 
   const state = {
@@ -16929,7 +16929,10 @@
 
     const normalizeThreads = () => {
       if (!Array.isArray(state.codex.threads) || state.codex.threads.length === 0) {
-        state.codex.threads = defaultCodexThreads();
+        // L92 (EGDESK_REMEMBER_ENGINE): a fresh starting room is named for the remembered engine ('Claude'); flag off or Codex: 'Codex' as before
+        const startPeer = typeof ChatState.rememberEngineListed === 'function' && typeof ChatState.newRoomPeerName === 'function' && ChatState.rememberEngineListed(state.codex.chatCapabilities)
+          ? ChatState.newRoomPeerName(state.codex, { remember: true }) : 'Codex';
+        state.codex.threads = defaultCodexThreads(startPeer);
       }
       if (typeof state.codex.threadQuery !== 'string') {
         state.codex.threadQuery = '';
@@ -20399,9 +20402,15 @@
         let peerName = 'Codex';
         if (normalizedType !== 'group' && options.engineId !== 'codex') {
           try {
-            const engineId = ChatState.chatThreadEngineId({}, state.codex);
-            const named = engineId === 'codex' ? null : ChatState.chatEngineChoices(state.codex.engines, state.codex.authStatus).find((choice) => choice.id === engineId)?.label;
-            if (named) peerName = named;
+            // L92 (EGDESK_REMEMBER_ENGINE): with the flag on the room's own engine (a stored Agent's saved one, else the remembered one) names it
+            const rememberOn = typeof ChatState.rememberEngineListed === 'function' && ChatState.rememberEngineListed(state.codex.chatCapabilities);
+            if (rememberOn && typeof ChatState.newRoomPeerName === 'function') {
+              peerName = ChatState.newRoomPeerName(state.codex, { agentProfileId: options.agentProfileId, profileEnabled: options.profileEnabled === true, remember: true });
+            } else {
+              const engineId = ChatState.chatThreadEngineId({}, state.codex);
+              const named = engineId === 'codex' ? null : ChatState.chatEngineChoices(state.codex.engines, state.codex.authStatus).find((choice) => choice.id === engineId)?.label;
+              if (named) peerName = named;
+            }
           } catch { peerName = 'Codex'; }
         }
         const label = normalizedType === 'group' ? `대화 ${nextNonce}` : `${peerName} ${nextNonce}`;
