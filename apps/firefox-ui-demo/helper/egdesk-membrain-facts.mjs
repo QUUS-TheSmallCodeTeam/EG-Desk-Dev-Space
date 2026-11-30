@@ -41,6 +41,8 @@ export const FACT_KINDS_CHANGE = Object.freeze({
   changed: 'The message says that the value of a listed thing, or of one of its parts, was changed to a new value (a size or an amount raised, lowered or swapped). The value after the change is now the fact about that thing.',
   other: FACT_KINDS.other,
 })
+// L151 (same flag): measured, 'the server memory is now 64GB' split the target between the whole thing (회사 서버) and its part (RAM). One sentence more in the target question, only with the flag.
+export const FACT_TARGET_MOST_SPECIFIC = ' If the message gives a changed value, choose the most specific listed thing that the value belongs to: a part the message names (memory, disk and the like), not the whole that contains it (a server and the like).'
 export const MAX_FACT_TARGETS = 200
 export const SAID_CHARS = 60
 
@@ -86,7 +88,7 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
     { label: FACT_NONE, description: focus ? FACT_NONE_FOCUSED : 'The message is about something none of the listed things is.', item: null }])
   const questions = [
     choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(changeFact === true ? { ...FACT_KINDS_CHANGE, ...(focus ? { fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : {}) } : focus ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS)),
-    choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}`, options),
+    choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}${changeFact === true ? FACT_TARGET_MOST_SPECIFIC : ''}`, options),
   ]
   let result
   try { result = await client.decide({ input: decisionInput(message, earlier), questions, timeoutMs, signal }) }
