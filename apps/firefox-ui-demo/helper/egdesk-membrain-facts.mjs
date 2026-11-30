@@ -82,12 +82,14 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
   const thresholds = decisionThresholds(overrides)
   const earlier = cleanRecent(recent)
   const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
-  const targets = factTargets(graph, { focus })
+  // L153: with the change-fact flag the candidates are the things of the person's own records (never the general concepts of the system layer), as with the L138 flag
+  const focused = focus === true || changeFact === true
+  const targets = factTargets(graph, { focus: focused })
   if (!targets.length) return { status: 'none', reason: 'no_target' }
-  const options = uniqueOptions([...targets.map(item => ({ label: item.label, description: focus ? focusedDescription(graph, nodes, item) : compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
-    { label: FACT_NONE, description: focus ? FACT_NONE_FOCUSED : 'The message is about something none of the listed things is.', item: null }])
+  const options = uniqueOptions([...targets.map(item => ({ label: item.label, description: focused ? focusedDescription(graph, nodes, item) : compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
+    { label: FACT_NONE, description: focused ? FACT_NONE_FOCUSED : 'The message is about something none of the listed things is.', item: null }])
   const questions = [
-    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(changeFact === true ? { ...FACT_KINDS_CHANGE, ...(focus ? { fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : {}) } : focus ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS)),
+    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(changeFact === true ? { ...FACT_KINDS_CHANGE, ...(focused ? { fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : {}) } : focused ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS)),
     choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}${changeFact === true ? FACT_TARGET_MOST_SPECIFIC : ''}`, options),
   ]
   let result

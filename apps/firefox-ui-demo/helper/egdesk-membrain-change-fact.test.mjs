@@ -12,7 +12,7 @@ import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { judgmentKindOf } from './egdesk-decision-provider-fallback.mjs'
 import { FACT_COMBO_NAMES, parseCombos, expandCombos, dryRun, runComparison, formatScenarioTable, oracleClient } from './egdesk-decision-compare.mjs'
-import { LIVE_CHANGE_SCENARIOS, LIVE_FACT_SCENARIOS } from './egdesk-decision-compare-scenarios.mjs'
+import { LIVE_CHANGE_SCENARIOS, LIVE_CHANGE_CONV_SCENARIOS, LIVE_FACT_SCENARIOS } from './egdesk-decision-compare-scenarios.mjs'
 import { parseArgs } from '../scripts/egdesk-decision-compare.mjs'
 
 const USAGE = Object.freeze({ inputTokens: 1, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 1 })
@@ -149,4 +149,27 @@ test('L151: target question gets the most-specific sentence only with changeFact
   const rec = run.records[0]
   assert.deepEqual(Object.keys(rec.top), ['membrain_fact_kind', 'membrain_fact_target']); assert.equal(rec.top.membrain_fact_kind.length, 2)
   assert.match(formatScenarioTable(run).join('\n'), /M1\/orig 선택지/)
+})
+
+test('L153: changeFact narrows fact targets to the things of the person\'s records (no general RAM); off bytes identical; M7 frame', async () => {
+  const conv = { nodes: ['RAM', '맥북', '회사 서버', '윈도우 가상머신'].map(l => node(l === 'RAM' ? 'ram' : l, l)), edges: [],
+    snapshots: [{ snapshotId: 'cs@present', id: 'cs@present', subjectId: 'cs', timeSlice: 'present', label: '회사 서버 · 현재' }],
+    occurrences: [occ('a', '회사 서버', '회사 서버', null, 'cs@present', 'present'), occ('b', '윈도우 가상머신', '윈도우 가상머신', 'a', 'cs@present', 'present'), occ('c', '맥북', '맥북', 'a', 'cs@present', 'present')] }
+  const labels = c => c.log[0].questions.find(q => q.name === 'membrain_fact_target').choices.map(x => x.value)
+  const off = fakeFact('fact', 'RAM'), on = fakeFact('fact', 'RAM'), explicit = fakeFact('fact', 'RAM')
+  await planFact({ graph: conv, message: 'm', client: off }); await planFact({ graph: conv, message: 'm', client: on, changeFact: true }); await planFact({ graph: conv, message: 'm', client: explicit, focus: true, changeFact: true })
+  assert.ok(labels(off).includes('RAM')); assert.ok(!labels(on).includes('RAM')); assert.deepEqual(labels(on), labels(explicit))
+  assert.equal(JSON.stringify(on.log), JSON.stringify(explicit.log))
+  const found = await planFact({ graph: conv, message: '사무실 서버 말인데, 메모리 늘렸어.', client: fakeFact('changed', 'RAM'), changeFact: true })
+  assert.notEqual(found.fact?.label, 'RAM')
+  // flag off bytes identical to the plain call
+  const plain = fakeFact('fact', '맥북'), flagOff = fakeFact('fact', '맥북')
+  await planFact({ graph: conv, message: 'm', client: plain }); await planFact({ graph: conv, message: 'm', client: flagOff, changeFact: false })
+  assert.equal(JSON.stringify(plain.log), JSON.stringify(flagOff.log))
+  assert.deepEqual(LIVE_CHANGE_CONV_SCENARIOS.map(s => [s.id, s.message]), [['M7', '사무실 서버 말인데, 메모리 늘렸어.']])
+  assert.equal(parseArgs(['--dry', '--live-change-conv']).liveChangeConv, true)
+  const run = await runComparison({ graph: conv, scenarios: LIVE_CHANGE_CONV_SCENARIOS, variants: ['orig'], providers: expandCombos([{ name: 'oracle', client: oracleClient(LIVE_CHANGE_CONV_SCENARIOS), thresholds: {} }], { combos: ['facts-change'] }), counter: { used: 0, max: 100, capped: false } })
+  assert.ok(run.records.every(r => r.correct === true), JSON.stringify(run.records.map(r => [r.decision, r.correct])))
+  const wrong = await runComparison({ graph: conv, scenarios: LIVE_CHANGE_CONV_SCENARIOS, variants: ['orig'], providers: [{ name: 'w', client: fakeFact('fact', 'RAM'), thresholds: {} }], counter: { used: 0, max: 100, capped: false } })
+  assert.ok(wrong.records.every(r => r.correct === false))
 })

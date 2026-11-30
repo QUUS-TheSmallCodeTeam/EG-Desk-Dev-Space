@@ -211,6 +211,7 @@ function matchFact(result, expect) {
   if (!expect) return null
   if (!expect.status.includes(result.status)) return false
   if (expect.label && result.fact?.label !== expect.label) return false
+  if (expect.notLabel && result.fact?.label === expect.notLabel) return false
   return true
 }
 
