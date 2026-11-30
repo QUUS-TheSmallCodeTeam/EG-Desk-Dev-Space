@@ -15545,7 +15545,7 @@
             const memoChip = memoChipForAnswer(message);   // CNV-06: the answer that joined a memo
             const annotationChips = (typeof surfaceZones === 'undefined' ? null : surfaceZones.annotation?.annotationChipsForAnswer(message, activeThread)) || [];   // CNV-05
             // L69: the Board(s) the decision model attached to this run; flag off or none attached draws nothing.
-            const placeNavRow = message.role === 'assistant' && state.codex.placeContextUi === true ? placeNavRowFor(runsByKey.get(messageRunKey), lastAnswerOfRun.get(messageRunKey) === message.id) : null;
+            const placeNavRow = message.role === 'assistant' && state.codex.placeContextUi === true ? placeNavRowFor(runsByKey.get(displayKey(message)), lastAnswerOfRun.get(displayKey(message)) === message.id) : null; // displayKey here: the run-key const of this block is declared further down (reading it here was a TDZ crash with the flag on)
             const resultRow = resultChips || cardChip || memoChip || outputChips.length || annotationChips.length ? resultChips || el('div', { class: 'egd-codex-result-chips' }) : null;
             if (outputChips.length) resultRow.prepend(...outputChips);
             if (cardChip) resultRow.appendChild(cardChip);

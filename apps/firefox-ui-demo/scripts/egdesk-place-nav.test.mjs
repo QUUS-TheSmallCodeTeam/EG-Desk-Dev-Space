@@ -150,3 +150,12 @@ test('screen: parentBoardId reaches the rail entries only while boardDrawUi is o
   assert.match(surface, /\.\.\.\(state\.codex\?\.boardDrawUi === true \? \{ parentBoardId: snapshot\?\.agenda\?\.parentBoardId/);
   assert.match(surface, /testid: 'rail-board-open', \.\.\.\(row\.indent !== undefined \?/);
 });
+
+test('the chip row reads no const declared later in the message block (iso run: TDZ ReferenceError blanked the chat with the flag on)', () => {
+  const at = surface.indexOf("message.role === 'assistant' && state.codex.placeContextUi === true ? placeNavRowFor(")
+  assert.ok(at > 0)
+  const line = surface.slice(at, surface.indexOf('\n', at))
+  const blockEnd = surface.indexOf('\n          });', at) > 0 ? surface.indexOf('\n          });', at) : surface.length
+  const later = [...surface.slice(at, blockEnd).matchAll(/\bconst ([A-Za-z_$][\w$]*) =/g)].map(m => m[1])
+  for (const name of later) assert.ok(!new RegExp('\\b' + name + '\\b').test(line), `${name} is used before its declaration`)
+})
