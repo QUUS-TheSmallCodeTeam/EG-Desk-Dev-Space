@@ -667,7 +667,15 @@ export function linkTypeForRelation(relation) {
  * text is the node body. Graph edges and snapshot continuations come along as typed `links`.
  */
 const recordedDate = value => (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))?$/.test(value) && !Number.isNaN(Date.parse(value)) ? value : null)
-export function candidatesFromOntologyGraph(graph) {
+// Round k (decision 5, flag EGDESK_ONTOLOGY_SELF_SKIP, default off): documents that describe the ontology itself (its meta model, facets, axes, views, schema, index,
+// plan, and the per-facet projections) are not turn candidates. Decided by the node's layer only, never by name: layer 'ontology' (every type: facet, meta_model,
+// view_model, view, primary_axis, schema, index, implementation_plan, reference, world) and layer 'projection'. Real targets (runtime, architecture, evidence,
+// operation, time, reality layers) and snapshots stay.
+export const ONTOLOGY_SELF_LAYERS = Object.freeze(['ontology', 'projection'])
+export function isOntologySelfDescription(node) {
+  return record(node) && typeof node.layer === 'string' && ONTOLOGY_SELF_LAYERS.includes(node.layer)
+}
+export function candidatesFromOntologyGraph(graph, { selfSkip = false } = {}) {
   const out = []
   // Edges are kept as typed links (they used to be dropped). They only point between candidates that exist.
   const linksOf = new Map()
@@ -684,6 +692,7 @@ export function candidatesFromOntologyGraph(graph) {
   }
   for (const node of Array.isArray(graph?.nodes) ? graph.nodes : []) {
     if (!record(node) || typeof node.id !== 'string') continue
+    if (selfSkip && isOntologySelfDescription(node)) continue
     if (typeof node.snapshotId === 'string') addLink(`ontology:${node.id}`, 'same_task', `ontology-snapshot:${node.snapshotId}`)
     const body = typeof node.body === 'string' && node.body.trim() ? node.body : null
     out.push({ id: `ontology:${node.id}`, kind: node.timeSlice ? 'timeline' : 'document', title: node.label || node.id,

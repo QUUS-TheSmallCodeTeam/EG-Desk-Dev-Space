@@ -660,8 +660,11 @@ const chat = new CodexChatRuntime({
     placeSource: () => deskStore,
     // Place topics (round j, L70; flag EGDESK_PLACE_TOPICS=on, default off): the ontology items a Board's turns used are recorded in the Desk store and shown on the Board.
     placeTopics: () => process.env.EGDESK_PLACE_TOPICS === 'on',
+    // Round k (L75, flag EGDESK_ONTOLOGY_SELF_SKIP=on, default off): ontology documents that describe the ontology itself are left out of the turn's candidates.
+    ontologySelfSkip: () => process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on',
     collect: async ({ body, context, memoryEvidenceFor, speech }) => (await collectDecisionCandidates({ body, memoryEvidenceFor, speech, clientThreadId: context.clientThreadId,
-      excludeMessageId: context.localMessageId, chatStore, deskStore, ontologyStore: ensureOntologyStore })).candidates,
+      excludeMessageId: context.localMessageId, chatStore, deskStore, ontologyStore: ensureOntologyStore,
+      ontologySelfSkip: process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on' })).candidates,
   },
 })
 // U1 B1: EG-Desk's own computer observe tools (flag EGDESK_COMPUTER_OBSERVE=on; otherwise null and nothing is added). Registered after the runtime is built, so the

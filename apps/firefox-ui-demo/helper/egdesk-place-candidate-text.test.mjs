@@ -26,6 +26,6 @@ test('an empty Board still attaches its path, not a bare id', () => {
 
 test('the catalog summary keeps its earlier form', () => {
   const out = placeCandidates({ placeSource: source, profileId: 'a1', originBoardId: 'it' })
-  assert.match(out[0].summary, /^이번 장소 · 카드: /)
+  assert.equal(out[0].summary, '이번 장소') // round k (decision 3): card names and notes are not in the summary
   assert.equal(out[1].summary, '')
 })
