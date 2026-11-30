@@ -126,6 +126,9 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
     else {
       print(`dry: nothing was sent. ${result.byGroup.length} (sentence, question kind, order) groups; requests built per provider: ${result.requestsBuiltPerProvider}`)
       print(`estimate for ${opts.providerNames.length} provider(s): expected ${e.total.expected} calls, worst case ${e.total.max}; cap ${opts.maxCalls}${e.total.max > opts.maxCalls ? ' (worst case passes the cap: a group is skipped rather than sent over it)' : ''}`)
+      // L147: the create subject question as sent, once per combination (first create group of each): the option list and descriptions
+      const seen = new Set()
+      for (const g of result.byGroup) if (g.subjectQuestion?.length && !seen.has(g.combo ?? '')) { seen.add(g.combo ?? ''); for (const q of g.subjectQuestion) { print(`[${g.combo ?? 'default'}] subject question: ${q.question}`); for (const o of q.options) print(`  - ${o.value}: ${o.description ?? ''}`) } }
     }
     return 0
   }

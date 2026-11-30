@@ -50,6 +50,14 @@ export const SUBJECT_DETAIL_TEXT = Object.freeze({
   join: '; ',
 })
 export const MAX_DETAIL_NAMES = 6
+// Round l 7th pass (L147, same flag EGDESK_MEMBRAIN_SUBJECT_DETAIL): the subject question and its none option, worded for the decision model only (never shown to the person).
+// A message that says a listed subject's name (or another name for the same thing) is that subject; the none option is only for a thing no listed subject is; a changed composition is not a new thing.
+// The detail option description then names only the open plan (the present parts repeat the 'Holds' list and cost probability in the L143 measurement).
+export const SUBJECT_QUESTION_TEXT = Object.freeze({
+  question: none => `Which listed subject is the message about? If the message says the name of a listed subject, or another name for the same thing, it is that subject. A subject whose parts or setup change is still the same subject. Choose "${none}" only if the message is about a thing that none of the listed subjects is.`,
+  earlier: ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.',
+  none: 'The message is about a thing that is none of the listed subjects. A listed subject whose parts or setup change is not a new thing.',
+})
 export const REPLACE_NONE = '빠지는 것 없음'
 export const CREATE_NONE = '목록에 없음'
 export const STATEMENT_KINDS = Object.freeze({
@@ -72,7 +80,7 @@ export const MAX_LINKS = 24
 const labelOfOccurrence = (occurrence, nodes) => compactText(occurrence?.label || nodes.get(occurrence?.conceptId)?.label || occurrence?.conceptId || '', 80)
 
 /** The subjects of the graph (one per snapshot subject): { subjectId, label, hasPresent, hasPlan, description }. */
-export function subjectsOfGraph(graph, { detail = false } = {}) {
+export function subjectsOfGraph(graph, { detail = false, planOnly = false } = {}) {
   const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
   const out = new Map()
   for (const snapshot of Array.isArray(graph?.snapshots) ? graph.snapshots : []) {
@@ -100,7 +108,7 @@ export function subjectsOfGraph(graph, { detail = false } = {}) {
     // the plan's own names: its parts the present does not already hold (a plan repeats what stays); none left: the plan's root name
     const fresh = planParts.filter(name => !nowParts.includes(name))
     const planNames = fresh.length ? fresh : entry.hasPlan && planRoot ? [planRoot] : []
-    const pieces = [nowParts.length ? SUBJECT_DETAIL_TEXT.now(nowParts.slice(0, MAX_DETAIL_NAMES)) : '', planNames.length ? SUBJECT_DETAIL_TEXT.plan(planNames.slice(0, MAX_DETAIL_NAMES)) : ''].filter(Boolean)
+    const pieces = [nowParts.length && !planOnly ? SUBJECT_DETAIL_TEXT.now(nowParts.slice(0, MAX_DETAIL_NAMES)) : '', planNames.length ? SUBJECT_DETAIL_TEXT.plan(planNames.slice(0, MAX_DETAIL_NAMES)) : ''].filter(Boolean)
     // the detail comes first: the option description is cut at 240 characters later, the older 'Holds' list is the part that may be cut
     return { ...entry, description: pieces.length ? `${compactText(pieces.join(SUBJECT_DETAIL_TEXT.join), 150)}. ${base}` : base }
   })
@@ -209,14 +217,15 @@ export { RECENT_MAX, RECENT_CHARS, cleanRecent, RECENT_HEADING, RECENT_ONLY_THIS
 export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal, planTime = false, past = false, sentAt = Date.now(), recent = [], replace = false, replaceBranch = false, subjectDetail = false } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
-  const subjects = subjectsOfGraph(graph, subjectDetail ? { detail: true } : undefined).slice(0, MAX_SUBJECT_OPTIONS)
+  const subjects = subjectsOfGraph(graph, subjectDetail ? { detail: true, planOnly: true } : undefined).slice(0, MAX_SUBJECT_OPTIONS)
   const earlier = cleanRecent(recent)
   const questions = [choiceQuestion('statement', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(past ? { present: STATEMENT_KINDS.present, plan: STATEMENT_KINDS.plan, past: PAST_STATEMENT, neither: STATEMENT_KINDS.neither } : STATEMENT_KINDS))]
   let subjectOptions = null
   if (subjects.length) {
     subjectOptions = uniqueOptions([...subjects.map(item => ({ label: item.label, description: item.description, item })),
-      { label: CREATE_NONE, description: 'The message is about something none of the listed subjects is.', item: null }])
-    questions.push(choiceQuestion('subject', `Which listed subject is the message about? Choose "${CREATE_NONE}" if it is about something else, a new thing. The same thing under another name is the listed subject.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}`, subjectOptions))
+      { label: CREATE_NONE, description: subjectDetail ? SUBJECT_QUESTION_TEXT.none : 'The message is about something none of the listed subjects is.', item: null }])
+    const asked = subjectDetail ? SUBJECT_QUESTION_TEXT.question(CREATE_NONE) : `Which listed subject is the message about? Choose "${CREATE_NONE}" if it is about something else, a new thing. The same thing under another name is the listed subject.`
+    questions.push(choiceQuestion('subject', `${asked}${earlier.length ? SUBJECT_QUESTION_TEXT.earlier : ''}`, subjectOptions))
   }
   let result
   try { result = await client.decide({ input: decisionInput(message, earlier), questions, timeoutMs, signal }) }

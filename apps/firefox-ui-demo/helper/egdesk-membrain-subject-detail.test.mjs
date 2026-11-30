@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { isOntologySelfDescription } from './egdesk-context-setup.mjs'
-import { CREATE_NONE, planCreate, subjectsOfGraph, SUBJECT_DETAIL_TEXT, MAX_DETAIL_NAMES } from './egdesk-membrain-create.mjs'
+import { CREATE_NONE, planCreate, subjectsOfGraph, SUBJECT_DETAIL_TEXT, SUBJECT_QUESTION_TEXT, MAX_DETAIL_NAMES } from './egdesk-membrain-create.mjs'
 import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
 import { dryRun, oracleClient, runComparison, parseCombos, formatScenarioTable } from './egdesk-decision-compare.mjs'
 import { LIVE_CREATE_SCENARIOS } from './egdesk-decision-compare-scenarios.mjs'
@@ -60,11 +60,22 @@ test('planCreate: flag off sends the same request bytes as before, on changes on
   await planCreate({ graph: graph(), message: '회사 서버는 지금 맥북이야.', client: fake(c), subjectDetail: true })
   assert.equal(JSON.stringify(a[0]), JSON.stringify(b[0]))
   assert.notEqual(JSON.stringify(a[0]), JSON.stringify(c[0]))
-  const strip = req => JSON.stringify({ ...req, questions: req.questions.map(q => (q.name === 'subject' ? { ...q, choices: q.choices.map(({ description, ...rest }) => rest) } : q)) })
+  // L147: the subject question text and the none option description change too (name said = that subject; none only when no listed subject; a changed composition is no new thing)
+  const strip = req => JSON.stringify({ ...req, questions: req.questions.map(q => (q.name === 'subject' ? { ...q, instructions: '', choices: q.choices.map(({ description, ...rest }) => rest) } : q)) })
   assert.equal(strip(a[0]), strip(c[0]))
   const desc = subjectChoices(c[0]).find(x => x.value === '회사 서버').description
-  assert.match(desc, /지금 구성: 컴퓨터, MacBook, CPU, Disk, macOS, RAM; 계획: 서버랙/)
-  assert.equal(subjectChoices(c[0]).at(-1).description, subjectChoices(a[0]).at(-1).description, 'the none option is unchanged')
+  assert.match(desc, /^계획: 서버랙\. Holds: /)
+  assert.doesNotMatch(desc, /지금 구성/, 'the present-parts line is out of the create question')
+  assert.equal(subjectChoices(c[0]).at(-1).description, SUBJECT_QUESTION_TEXT.none)
+  assert.notEqual(subjectChoices(c[0]).at(-1).description, subjectChoices(a[0]).at(-1).description)
+  const asked = req => req.questions.find(q => q.name === 'subject').instructions
+  assert.equal(asked(c[0]), SUBJECT_QUESTION_TEXT.question(CREATE_NONE))
+  assert.match(asked(c[0]), /name of a listed subject.*that subject/); assert.match(asked(c[0]), /only if/); assert.match(asked(c[0]), /still the same subject/)
+  assert.doesNotMatch(asked(c[0]), /a new thing\./)
+  const d = []
+  await planCreate({ graph: graph(), message: '회사 서버는 지금 맥북이야.', client: fake(d), subjectDetail: true, recent: ['앞 문장'] })
+  assert.ok(asked(d[0]).endsWith(SUBJECT_QUESTION_TEXT.earlier))
+  assert.ok(!asked(a[0]).includes('only if'), 'flag off keeps the old question text')
 })
 
 const DRAFT = JSON.stringify({ subject: '회사 서버', components: [{ name: '맥북', use: null, parent: null, relation: 'runs_on', kind: 'hardware' }], links: [], body: '# 회사 서버\n\n맥북에서 돈다.' })
@@ -87,9 +98,12 @@ test('ontology job: the subject options carry the detail only with the create fl
   const described = () => subjectChoices(calls.at(-1)).find(c => c.value === '회사 서버').description
   await m.propose({ message: '회사 서버는 지금 맥북 두 대야.', turn: { conversationId: 'c1', runId: 'r2', answerId: 'a2' } })
   assert.doesNotMatch(described(), /지금 구성/)
+  assert.doesNotMatch(calls.at(-1).questions.find(q => q.name === 'subject').instructions, /only if/)
   detail = true
   await m.propose({ message: '회사 서버는 지금 맥북 세 대야.', turn: { conversationId: 'c1', runId: 'r3', answerId: 'a3' } })
-  assert.match(described(), /^지금 구성: .*맥북/)
+  assert.doesNotMatch(described(), /지금 구성/) // a subject with no open plan has only the Holds list
+  assert.match(calls.at(-1).questions.find(q => q.name === 'subject').instructions, /only if/)
+  assert.equal(subjectChoices(calls.at(-1)).at(-1).description, SUBJECT_QUESTION_TEXT.none)
 })
 
 test('comparison frame: --live-create dry builds C1..C5, subject-detail combos, parse accepts the flag', async () => {
@@ -128,4 +142,15 @@ test('comparison CLI: --live-create --dry with a conversation graph file runs', 
   writeFileSync(file, JSON.stringify(graph())); t.after(() => rmSync(dir, { recursive: true, force: true }))
   const code = await compareMain(['--dry', '--live-create', '--graph', file, '--combos', 'default,subject-detail,ctx-subject-detail'], { print: l => lines.push(l) })
   assert.equal(code, 0); assert.match(lines.join('\n'), /nothing was sent/)
+})
+
+test('L147 comparison frame: create records carry the top 3 options per question, the 선택지 row prints them, dry lists the subject options', async () => {
+  const run = await runComparison({ providers: [{ name: 'oracle', client: oracleClient(LIVE_CREATE_SCENARIOS) }], graph: graph(), scenarios: LIVE_CREATE_SCENARIOS.slice(0, 1), variants: ['orig'] })
+  assert.ok(run.records[0].top.statement.length >= 1 && run.records[0].top.subject.length >= 1)
+  assert.match(formatScenarioTable(run).join('\n'), /C1\/orig 선택지 +statement: .*\| subject: 회사 서버 /)
+  const out = await dryRun({ graph: graph(), scenarios: LIVE_CREATE_SCENARIOS.slice(0, 1), combos: ['default', 'subject-detail'], variants: ['orig'] })
+  const [def, det] = out.byGroup.map(g => g.subjectQuestion[0])
+  assert.deepEqual(def.options.map(o => o.value), ['회사 서버', CREATE_NONE])
+  assert.match(det.question, /only if/); assert.doesNotMatch(def.question, /only if/)
+  assert.match(det.options[0].description, /^계획: /)
 })
