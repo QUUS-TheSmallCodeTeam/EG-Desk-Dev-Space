@@ -22,7 +22,7 @@ test('part question: on defines "X 말고 Y" and each option says where the part
   assert.ok(!JSON.stringify(off).includes('X 말고 Y'))
   const parts = q(on).choices.filter(c => c.value !== '해당 없음')
   assert.ok(parts.length > 0)
-  for (const c of parts) assert.match(c.description, /^Sits under .+ as ".+"; layer \S+; type \S+\.$/)
+  for (const c of parts) assert.match(c.description, /^Sits under .+ as ".+"; layer \S+; type \S+\./) // L144: a branch option text goes on after this sentence (names below, aliases)
   // the old description (relation of parent) is gone only when on
   assert.ok(q(off).choices.filter(c => c.value !== '해당 없음').every(c => !/^Sits under/.test(c.description ?? '')))
 })
@@ -65,10 +65,10 @@ test('combos: sq names parse; q-sq carries both; all/all-q unchanged', () => {
   assert.equal(out['q-sq'].name, 'gemini-q-sq')
 })
 
-test('dry run: sq changes the structure requests of S2 (not their count), q alone does not', async () => {
+test('dry run: sq changes the structure requests of S2 (L144: one more request, the inside question), q alone does not', async () => {
   const dry = await dryRun({ graph, only: ['S2'], combos: ['q', 'q-sq'], variants: ['orig'] })
   const by = Object.fromEntries(dry.byGroup.filter(g => g.task === 'transition').map(g => [g.combo, g]))
-  assert.equal(by.q.requests, 3); assert.equal(by['q-sq'].requests, 3)
+  assert.equal(by.q.requests, 3); assert.equal(by['q-sq'].requests, 4) // L144: the branch with parts below is asked once more (plan_part_inside)
   const sent = []
   const watch = { async decide(r) { sent.push(r); return oracleClient().decide(r) } }
   await runComparison({ providers: expandCombos([{ name: 'w', client: watch }], { combos: ['q', 'q-sq'] }), graph, only: ['S2'], variants: ['orig'] })

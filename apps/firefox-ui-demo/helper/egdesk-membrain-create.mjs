@@ -1,5 +1,6 @@
 import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions, uniqueOptions, RECENT_MAX, RECENT_CHARS, cleanRecent, RECENT_HEADING, RECENT_ONLY_THIS, decisionInput } from './egdesk-decision-questions.mjs'
 import { isOntologySelfDescription } from './egdesk-context-setup.mjs'
+import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_DROPPED } from './egdesk-membrain-branch.mjs'
 import { checkTimeExpression, pastTimeQuestions, planTimeQuestions, planTimeSuffix, plannedTimeRecord, readPlanTime } from './egdesk-membrain-plan-time.mjs'
 
 // MemBrain creates what the ontology does not have yet (round l, L101; flag EGDESK_MEMBRAIN_CREATE, default off, needs EGDESK_MEMBRAIN_ONTOLOGY).
@@ -131,21 +132,38 @@ export function partWithBelow(occurrences, refId) {
  * One decision call after a present state of a listed subject was found: which listed part of its present composition does the message say was swapped for something else
  * or taken away? Nothing unsure, unreadable or failing drops anything (the new present then carries everything over, as before).
  */
-export async function readReplaced({ graph, subjectId, message, client, thresholds: overrides, timeoutMs, signal, recent = [] } = {}) {
+export async function readReplaced({ graph, subjectId, message, client, thresholds: overrides, timeoutMs, signal, recent = [], branch = false } = {}) {
   const found = replaceCandidates(graph, subjectId)
   if (!client || !found) return { drop: null, receipt: { state: 'skipped' } }
   const thresholds = decisionThresholds(overrides)
   const earlier = cleanRecent(recent)
-  const options = uniqueOptions([{ label: REPLACE_NONE, description: 'The message only adds to the composition, or changes nothing in it: no listed part was swapped for something else or taken away.', item: null }, ...found.parts.slice(0, 200)])
-  const input = `${decisionInput(message, earlier)}\n\nParts now recorded: ${found.parts.slice(0, 200).map(item => item.label).join(', ')}`
+  // L144 (flag EGDESK_MEMBRAIN_REPLACE, branch): only the branches are options (names below and aliases in the option text); a branch with parts below is asked once more
+  const nodeMap = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
+  const labelOf = occurrence => labelOfOccurrence(occurrence, nodeMap)
+  const view = branch ? branchView(found.occurrences, nodeMap, labelOf) : null
+  const listed = view ? found.parts.filter(part => view.branches.some(entry => entry.occurrence === part.item)).map(part => { const entry = view.branches.find(item => item.occurrence === part.item); return { ...part, description: branchDescription(part.description, { below: entry.below, aliases: view.aliasesOf(part.item), labelOf }) } }) : found.parts
+  const options = uniqueOptions([{ label: REPLACE_NONE, description: 'The message only adds to the composition, or changes nothing in it: no listed part was swapped for something else or taken away.', item: null }, ...listed.slice(0, 200)])
+  const input = `${decisionInput(message, earlier)}\n\nParts now recorded: ${listed.slice(0, 200).map(item => item.label).join(', ')}`
   let result
   try { result = await client.decide({ input, questions: [choiceQuestion('membrain_create_dropped', `The Message says a recorded thing of the person changed. Which listed part does the Message say was replaced by something else, or is gone now? Choose "${REPLACE_NONE}" if the Message only adds something or none of them is replaced.` + (earlier.length ? RECENT_ONLY_THIS : ''), options)], timeoutMs, signal }) }
   catch { return { drop: null, receipt: { state: 'unreachable' } } }
   const pick = readChoice(result.answers, 'membrain_create_dropped', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { usage: result.usage, value: pick.value, confidence: pick.confidence, state: pick.state }
   if (pick.state !== 'accepted') return { drop: null, receipt }
-  const part = options.find(option => option.value === pick.value)?.item ?? null
+  let part = options.find(option => option.value === pick.value)?.item ?? null
   if (!part) return { drop: null, receipt }
+  const entry = view?.branches.find(item => item.occurrence === part)
+  if (entry && entry.below.length) {
+    const inside = insideOptions(entry, { labelOf, aliasesOf: view.aliasesOf })
+    let again
+    try { again = await client.decide({ input: `${input}\nBranch: ${labelOf(part)}`, questions: [choiceQuestion('membrain_create_dropped_inside', INSIDE_QUESTION_DROPPED(labelOf(part)) + (earlier.length ? RECENT_ONLY_THIS : ''), inside)], timeoutMs, signal }) }
+    catch { return { drop: null, receipt: { ...receipt, inside: { state: 'unreachable' } } } }
+    const second = readChoice(again.answers, 'membrain_create_dropped_inside', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+    receipt.inside = { value: second.value, confidence: second.confidence, state: second.state }
+    if (second.state !== 'accepted') return { drop: null, receipt }
+    part = inside.find(option => option.value === second.value)?.item ?? null
+    if (!part) return { drop: null, receipt }
+  }
   const refs = partWithBelow(found.occurrences, part.refId)
   return { drop: { refId: part.refId, label: labelOfOccurrence(part, new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))), below: refs.length - 1 }, receipt }
 }
@@ -199,7 +217,7 @@ export async function planCreate({ graph, message, client, thresholds: overrides
   const create = { mode: statement.value, subjectId: chosen?.subjectId ?? null, subjectLabel: chosen?.label ?? null, hasPresent: chosen?.hasPresent === true }
   // Round l 6th pass (L141, flag EGDESK_MEMBRAIN_REPLACE): a present over an existing present may leave out the part the message says was replaced; a failure or an unsure answer drops nothing.
   if (replace && statement.value === 'present' && chosen?.hasPresent) {
-    const replaced = await readReplaced({ graph, subjectId: chosen.subjectId, message, client, thresholds: overrides, timeoutMs, signal, recent: earlier })
+    const replaced = await readReplaced({ graph, subjectId: chosen.subjectId, message, client, thresholds: overrides, timeoutMs, signal, recent: earlier, branch: true })
     receipt.replace = replaced.receipt
     if (replaced.drop) create.drop = replaced.drop
   }
