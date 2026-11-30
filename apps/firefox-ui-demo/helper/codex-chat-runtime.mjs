@@ -3800,7 +3800,15 @@ export class CodexChatRuntime {
   }
 
   /** Round k (L80, EGDESK_CLAUDE_BOARD=on): a Claude Board member may run under a ceiling the built-in tool switches can carry. */
-  claudeBoardCeilingOk(engineId, ceiling, boardTurn) { return engineId === 'claude' && boardTurn === true && process.env.EGDESK_CLAUDE_BOARD === 'on' && claudeCeilingEnforceable(ceiling) }
+  claudeBoardCeilingOk(engineId, ceiling, boardTurn) {
+    if (engineId !== 'claude' || !claudeCeilingEnforceable(ceiling)) return false
+    // Round k 2nd lane (L83, EGDESK_CLAUDE_AGENT_DM): the same built-in tool switches carry an Agent DM's ceiling.
+    return boardTurn === true ? process.env.EGDESK_CLAUDE_BOARD === 'on' : this.claudeAgentDmOn()
+  }
+  /** Round k 2nd lane (L83): Claude Agent DM parity (ceiling carried, [보기 추천] choice). Default off. */
+  claudeAgentDmOn() { return process.env.EGDESK_CLAUDE_AGENT_DM === 'on' }
+  /** The engines whose Agent DM may use [보기 추천]: Codex always, Claude only with EGDESK_CLAUDE_AGENT_DM. */
+  choiceEngineOk(engineId) { return engineId === 'codex' || (engineId === 'claude' && this.claudeAgentDmOn()) }
 
   boardProfileCheck(body, requiredEngine, initial = this.resolveProfile(body)) {
     const identity = run => {
@@ -5347,7 +5355,7 @@ export class CodexChatRuntime {
     try {
       const store = this.assertStore()
       const thread = store.getConversation(clientThreadId)
-      if (thread?.conversationId !== conversationId || !thread.localConversationId || thread.engineId !== 'codex' ||
+      if (thread?.conversationId !== conversationId || !thread.localConversationId || !this.choiceEngineOk(thread.engineId) ||
           !thread.engineProfileId || thread.agent?.profileId !== profileId || thread.stateless || thread.forkedFrom ||
           this.isSavedBoardTarget(clientThreadId) || this.conversationBusy(conversationId) ||
           this.locks.has(`client:${clientThreadId}`) || this.threads.get(conversationId)?.executionPolicy ||
@@ -5363,16 +5371,16 @@ export class CodexChatRuntime {
           completed = { runId: event.runId, localRunId: event.localRunId }
         }
       })
-      if (binding.recordedEngine !== 'codex' || binding.recordedProfile !== thread.engineProfileId ||
+      if (binding.recordedEngine !== thread.engineId || binding.recordedProfile !== thread.engineProfileId ||
           binding.executionPolicy || binding.session?.stateless || binding.session?.forkedFrom ||
           this.directChatBindings.get(conversationId) !== clientThreadId || this.boardNativeSpeakers.has(conversationId)) deny()
-      this.assertNativeAccount(clientThreadId, conversationId, 'codex', binding)
+      this.assertNativeAccount(clientThreadId, conversationId, thread.engineId, binding)
       const profile = this.resolveProfile({ profileId, profileRevision: thread.agent.revision ?? undefined })
-      if (profile?.binding?.profileId !== profileId || (profile.model && profile.model.engine !== 'codex') ||
+      if (profile?.binding?.profileId !== profileId || (profile.model && profile.model.engine !== thread.engineId) ||
           (profile.model?.engineProfileId && profile.model.engineProfileId !== binding.recordedProfile)) deny()
       const run = store.getLatestRun(clientThreadId)
       if (!run?.requestId || !run.runId || !run.localRunId || run.status !== 'completed' || run.conversationId !== conversationId ||
-          run.board || run.stateless || run.forkedFrom || run.executionPolicy || run.engine?.id !== 'codex' ||
+          run.board || run.stateless || run.forkedFrom || run.executionPolicy || run.engine?.id !== thread.engineId ||
           run.engine.engineProfileId !== binding.recordedProfile || run.profileBinding?.profileId !== profileId ||
           run.profileBinding.revision !== profile.binding.revision || run.profileBinding.hash !== profile.binding.hash ||
           run.pendingApprovals?.some(item => ['pending', 'replySent'].includes(item.status)) ||
@@ -5386,7 +5394,7 @@ export class CodexChatRuntime {
           outcome?.accepted !== true || outcome.dispatchStatus !== 'confirmed' || outcome.conversationId !== conversationId ||
           outcome.runId !== run.runId || outcome.localRunId !== run.localRunId || outcome.accountIdentity?.status !== 'verified' ||
           outcome.accountIdentity.ownerHash !== binding.recorded || (audience !== null && audience !== profileId)) deny()
-      const authority = this.contextAuthority({ clientThreadId, conversationId }, { engineId: 'codex', engineProfileId: binding.recordedProfile })
+      const authority = this.contextAuthority({ clientThreadId, conversationId }, { engineId: thread.engineId, engineProfileId: binding.recordedProfile })
       if (ownerHash(authority.ownerKey) !== binding.recorded) deny()
       const revision = JSON.stringify([thread.localConversationId, thread.agent, profile.binding, binding.recorded, binding.recordedProfile,
         authority.epoch, lastSeq, run.runId, run.localRunId, accepted.localMessageId, audience])

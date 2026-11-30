@@ -312,6 +312,9 @@ const recipientForCodexDecisions = ({ engineId, engineProfileId, ownerKey }) => 
   if (auth?.isLoggedIn !== true || auth.authMode !== 'chatgpt' || publicAuthIdentityKey(auth) !== ownerKey) return null
   return recipientForDecisionKey(decisionCredentials.getApiKey(), undefined, decisionClient.model)
 }
+// Round k 2nd lane (L83, EGDESK_CLAUDE_AGENT_DM=on): [보기 추천] on a Claude Agent DM. The recipient is the same Decisions key fingerprint; the Claude owner identity is verified by the runtime's own scope check (the run's recorded account), so only its presence is checked here.
+const recipientForChatChoice = auth => (auth?.engineId === 'claude' && process.env.EGDESK_CLAUDE_AGENT_DM === 'on' && auth.ownerKey && decisionCredentials.getApiKey())
+  ? recipientForDecisionKey(decisionCredentials.getApiKey(), undefined, decisionClient.model) : recipientForCodexDecisions(auth)
 // SUB-11 Engine Profiles: the shared CLI logins plus EG-Desk-owned login
 // folders (<appData>/settings/engines/<id>, 0700). Claude runs the active
 // one (CLAUDE_CONFIG_DIR); an owned Codex account uses its own app-server.
@@ -650,7 +653,7 @@ const chat = new CodexChatRuntime({
     // Working-memory gate at the EG-Desk tool-result boundary: developer flag EGDESK_WORKING_MEMORY=advisory|on, default off (results unchanged).
     ...(['advisory', 'on'].includes(process.env.EGDESK_WORKING_MEMORY) ? { workingMemory: { mode: () => process.env.EGDESK_WORKING_MEMORY } } : {}),
     topicRecipient: recipientForCodexDecisions,
-    recipientForChatChoice: recipientForCodexDecisions,
+    recipientForChatChoice,
     reviewRevision: () => handleBoardPresentationHttp.settingsRevision(),
     // c45: the briefing's fill turn starts while the answer is written (EGDESK_BRIEFING_PREFILL=on, default off: the key is absent and the runtime does nothing)
     ...(process.env.EGDESK_BRIEFING_PREFILL === 'on' && process.env.EGDESK_BRIEFING_FLOW === 'on' ? { briefingPrefill: args => handleBoardPresentationHttp.prefill?.(args) } : {}),
@@ -1359,7 +1362,7 @@ const bridgeServer = createServer(async (req, res) => {
       chat: chat.snapshot(),
       capabilities: {
         auth: ['status', 'start', 'cancel', 'signout', 'usage', 'device-code'],
-        chat: chatStore && chat.storeHealthy ? ['send', 'stream', 'resume', 'interrupt', 'approvals', 'user-input', 'subagent-status', 'typed-activity', 'artifact-refs', 'local-history', 'legacy-import', 'stateless', 'fork', ...(CHAT_CHOICE_ENABLED ? ['choice'] : []), ...(IN_RUN_MESSAGES_ENABLED ? ['in-run-messages'] : []), ...(process.env.EGDESK_TERMINAL_OPEN_URL === 'on' ? ['terminal-open-url'] : []), ...(process.env.EGDESK_CLAUDE_BOARD === 'on' ? ['claude-board'] : []), ...(pageToolsWiring && ownToolsWiring?.ownTools?.claudeHarness?.() ? ['claude-browser'] : []), ...(hudRoutingCapability(process.env) ? [hudRoutingCapability(process.env)] : []), ...(nativeCapabilities.qaReadOnly ? ['read-only-qa'] : [])] : ['local-history-unavailable'],
+        chat: chatStore && chat.storeHealthy ? ['send', 'stream', 'resume', 'interrupt', 'approvals', 'user-input', 'subagent-status', 'typed-activity', 'artifact-refs', 'local-history', 'legacy-import', 'stateless', 'fork', ...(CHAT_CHOICE_ENABLED ? ['choice'] : []), ...(IN_RUN_MESSAGES_ENABLED ? ['in-run-messages'] : []), ...(process.env.EGDESK_TERMINAL_OPEN_URL === 'on' ? ['terminal-open-url'] : []), ...(process.env.EGDESK_CLAUDE_BOARD === 'on' ? ['claude-board'] : []), ...(process.env.EGDESK_CLAUDE_AGENT_DM === 'on' ? ['claude-agent-dm'] : []), ...(process.env.EGDESK_REMEMBER_ENGINE === 'on' ? ['remember-engine'] : []), ...(pageToolsWiring && ownToolsWiring?.ownTools?.claudeHarness?.() ? ['claude-browser'] : []), ...(hudRoutingCapability(process.env) ? [hudRoutingCapability(process.env)] : []), ...(nativeCapabilities.qaReadOnly ? ['read-only-qa'] : [])] : ['local-history-unavailable'],
         context: nativeCapabilities.schemaMatch ? ['capture', 'immutable-inspect', 'native-dynamic-tools', 'smart-read', 'read-only-reader', 'answer-briefing'] : ['capture', 'immutable-inspect'],
         files: ['native-picker', 'scoped-read', 'managed-drafts', 'create-only-save-as'],
         profiles: profileStore ? ['local-store', 'revisions', 'run-binding'] : ['local-store-unavailable'],
