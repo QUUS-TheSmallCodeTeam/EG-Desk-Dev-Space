@@ -3704,6 +3704,10 @@ export class CodexChatRuntime {
     const epoch = this.epochOf(engine.id, slot)
     // The branch carries the source's native tools, so it inherits their record.
     const toolManifest = this.threadToolManifests.get(conversationId) ?? null
+    // Round k (Main, real window): an engine that resumes by folder (Claude: `--resume` finds the session under the folder it ran in) continues the branch in the source's folder.
+    // Without this record the branch's first send and every state check stopped at NATIVE_CWD_UNVERIFIED. assertNativeAccount above loaded the source's record.
+    const resumeCwd = engine.id !== 'codex' ? (this.threadResumeCwds.get(conversationId) ?? null) : null
+    const ownFolder = this.ownFolders.get(conversationId) ?? null
     const browserToolsRegistered = this.browserRegisteredThreads.has(conversationId)
     // A fork has a different room and cannot carry a private audience. Serialize the
     // native copy with first-turn reservation as well as continued sends on its source.
@@ -3724,7 +3728,7 @@ export class CodexChatRuntime {
         local = target || store.createConversation({ clientThreadId, createdAt: this.now() })
         store.appendEvent({
           eventKey: `native-fork:${cid}`, clientThreadId, event: 'native.thread.bound', ts: this.now(),
-          details: { conversationId: cid, ownerHash: identityHash, executionPolicy: null, browserToolsRegistered, toolManifest, engine: engineRecord, forkedFrom, ...(sourceSpeaker ? { boardActor: sourceSpeaker.profileId } : {}) },
+          details: { conversationId: cid, ownerHash: identityHash, executionPolicy: null, browserToolsRegistered, toolManifest, engine: engineRecord, forkedFrom, ...(sourceSpeaker ? { boardActor: sourceSpeaker.profileId } : {}), ...(engine.id !== 'codex' ? { cwd: resumeCwd } : {}) },
         })
         store.bindNative({ clientThreadId, conversationId: cid, engineId: engineRecord.id, engineProfileId: engineRecord.engineProfileId })
       } catch {
@@ -3736,6 +3740,8 @@ export class CodexChatRuntime {
       if (sourceSpeaker) this.boardNativeSpeakers.set(cid, { clientThreadId, profileId: sourceSpeaker.profileId })
       this.threadSessions.set(cid, { stateless: false, forkedFrom })
       this.threadToolManifests.set(cid, toolManifest)
+      if (resumeCwd) this.threadResumeCwds.set(cid, resumeCwd)
+      if (ownFolder && !this.ownFolders.has(cid)) this.ownFolders.set(cid, ownFolder)
       if (browserToolsRegistered) this.browserRegisteredThreads.add(cid)
       const providerIds = new Set(Array.isArray(toolManifest) ? toolManifest.map(entry => entry?.providerId) : [])
       for (const provider of this.toolProviders) {

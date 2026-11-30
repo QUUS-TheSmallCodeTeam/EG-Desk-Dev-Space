@@ -1465,7 +1465,7 @@
   // request only goes into this room's composer draft (kept draft + new line,
   // like the top search request); it is never sent automatically.
   function buildBriefingRequestControl(thread, message) {
-    const offer = ChatState.nativeBindingHeld(thread) ? null : BriefingState.briefingRequestOffer(thread, message, { claudePublish: ChatState.claudePublishAvailable(state.codex) });
+    const offer = ChatState.nativeBindingHeld(thread) ? null : BriefingState.briefingRequestOffer(thread, message, { claudePublish: typeof ChatState.claudePublishAvailable === 'function' && ChatState.claudePublishAvailable(state.codex) }); // L84; the request-control harness passes a ChatState without it
     if (!offer) return null;
     return el('button', {
       class: 'egd-codex-result-chip', type: 'button', title: offer.title,
