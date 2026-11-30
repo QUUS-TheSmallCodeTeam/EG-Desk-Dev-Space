@@ -151,7 +151,7 @@
 
 **현재 경계:** [시간 분류 도우미](../helper/egdesk-context-setup.mjs)의 `time_intent`는 과거·현재·계획·가정·비교 등을 구별하는 분류이지 어떤 과거 세션을 열라는 조회가 아니다. [계정 사용량 표시](../helper/codex-account-usage.mjs)는 관찰한 사용 한도를 표시할 수 있으나 어느 실행이 몇 %를 썼는지 기록하는 장부가 아니다. 현재의 [같은 DM 주제 기억](#membrain-turn-wire)은 다른 세션을 열 권한도, 당시 실행 모드를 증명할 근거도 아니다. [기술 계약](../../../ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-temporal-evidence) · [사용자 예시](../../../ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-quoted-usage-time)
 
-### 3.2 가정 분기와 시간선 전이 (도우미 설계·시험, 사용자 흐름 미연결)
+### 3.2 가정 분기와 시간선 전이 (분기는 도우미 설계·시험; 시간선 전이는 플래그 `EGDESK_MEMBRAIN_ONTOLOGY`가 켜졌을 때만 `POST /ontology/transitions/propose`에 연결, 화면의 확인 버튼은 미구현)
 - 분기: 기준 상태 choice → (의존) 그 기준에 속한 사실 predicate → 기준·사실·가정(사용자 원문)을 묶어 추론 1회.
 - 전이: 열린 계획 항목 choice + 전이 종류 choice. 완료·취소는 고정 문구로 확인 제안(추론 없음), 변경은 추론 필요.
 

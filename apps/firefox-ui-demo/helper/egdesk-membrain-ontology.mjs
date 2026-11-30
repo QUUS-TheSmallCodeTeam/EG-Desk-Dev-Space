@@ -1,0 +1,142 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { candidatesFromOntologyGraph, planTimelineTransition } from './egdesk-context-setup.mjs'
+
+// MemBrain's background ontology upkeep (round j, L71; flag EGDESK_MEMBRAIN_ONTOLOGY, default off).
+//
+// The person never edits the ontology by hand. A message such as "서버 랙으로 옮겼어" is read by the decision model
+// (planTimelineTransition: which planned snapshot, and what happened to it); the person confirms the fixed sentence it proposes;
+// only then a background job runs: the subscription engine writes the new present text on a private one-off turn (no run, no
+// message, no activity; chat.internalText), the host checks that text, and the store's write path applies it in one transaction
+// with the previous values and the provenance kept. Any failure writes nothing and leaves a closed reason in the job record.
+// No paid generation API is involved: the text comes from the engine of the conversation the person confirmed in.
+
+export const PROPOSAL_TTL_MS = 30 * 60 * 1000
+export const JOB_TIMEOUT_MS = 90_000
+const MAX_PENDING = 20
+const MAX_JOBS = 50
+const SNAPSHOT_PREFIX = 'ontology-snapshot:'
+const MAX_BODY_CHARS = 8000
+
+const sha = value => createHash('sha256').update(String(value)).digest('hex')
+
+/** The engine's text, checked before anything is written: non-empty plain text of bounded size. → { text } | { reason } */
+export function checkNarrative(raw) {
+  if (typeof raw !== 'string') return { reason: 'engine_no_text' }
+  let text = raw.replace(/\r\n/g, '\n').trim()
+  const fenced = text.match(/^```[a-z]*\n([\s\S]*?)\n```$/i)
+  if (fenced) text = fenced[1].trim()
+  if (!text) return { reason: 'engine_empty' }
+  if (text.includes('\0') || text.length > MAX_BODY_CHARS) return { reason: 'engine_text_rejected' }
+  if (/^\s*(?:\{|\[)[\s\S]*(?:\}|\])\s*$/.test(text)) return { reason: 'engine_text_rejected' }
+  return { text }
+}
+
+export function narrativePrompt({ message, plannedTitle, plannedBody, currentTitle, currentBody }) {
+  return [
+    'You maintain a knowledge-base page for EG-Desk. The person just reported that a planned change has happened.',
+    'Rewrite the PLANNED page as the new PRESENT page: say what is now true, in the same language and Markdown style as the pages below.',
+    'Use only facts found in the pages and in the person\'s words. Do not invent details. Reply with only the page text.',
+    '', `[person's words]\n${String(message).slice(0, 2000)}`,
+    '', `[current page: ${currentTitle}]\n${String(currentBody).slice(0, 6000)}`,
+    '', `[planned page: ${plannedTitle}]\n${String(plannedBody).slice(0, 6000)}`,
+  ].join('\n')
+}
+
+/**
+ * createMembrainOntology({ enabled, store, client, writeText, now?, thresholds?, timeoutMs? })
+ *   enabled(): the flag. store(): the OntologyStore (or null). client: the decision-model client (decide()).
+ *   writeText({ prompt, turn, signal }) → text | null: the subscription engine's one-off turn for the conversation named by turn.
+ */
+export function createMembrainOntology({ enabled, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS } = {}) {
+  const on = () => { try { return (typeof enabled === 'function' ? enabled() : enabled) === true } catch { return false } }
+  const pending = new Map()
+  const jobs = new Map()
+  const activeStore = async () => { try { return (typeof store === 'function' ? await store() : store) ?? null } catch { return null } }
+  const trim = (map, max) => { while (map.size > max) map.delete(map.keys().next().value) }
+  const turnOf = turn => ({ conversationId: String(turn?.conversationId ?? ''), runId: String(turn?.runId ?? ''), answerId: String(turn?.answerId ?? '') })
+
+  async function propose({ message, turn } = {}) {
+    if (!on()) return { status: 'disabled' }
+    const text = typeof message === 'string' ? message.trim() : ''
+    if (!text || text.length > 4000) return { status: 'skipped', reason: 'bad_message' }
+    const target = await activeStore()
+    const graph = target ? target.readGraph() : null
+    if (!graph) return { status: 'skipped', reason: 'no_ontology' }
+    const openItems = candidatesFromOntologyGraph(graph).filter(item => item.id.startsWith(SNAPSHOT_PREFIX) && item.timeSlice === 'planned')
+    const plan = await planTimelineTransition({ message: text, openItems, client, thresholds })
+    if (plan.status !== 'proposal') return { status: plan.status, ...(plan.reason ? { reason: plan.reason } : {}), ...(plan.item ? { item: plan.item } : {}) }
+    const { proposal } = plan
+    const kind = proposal.to === 'present' ? 'complete' : 'cancel'
+    const proposalId = `prop-${randomUUID()}`
+    pending.set(proposalId, { proposalId, kind, snapshotId: proposal.itemId.slice(SNAPSHOT_PREFIX.length), title: proposal.title, message: text,
+      turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null })
+    trim(pending, MAX_PENDING)
+    return { status: 'proposal', proposalId, title: proposal.title, kind, confirmText: plan.confirmText, receipt: plan.receipt }
+  }
+
+  const finish = (job, patch) => { Object.assign(job, patch, { finishedAt: now() }); return job }
+  const fail = (job, reason) => finish(job, { status: 'failed', reason })
+
+  async function run(job, entry, turn) {
+    const target = await activeStore()
+    if (!target) return fail(job, 'store_unavailable')
+    let graph
+    try { graph = target.readGraph() } catch { return fail(job, 'store_unreadable') }
+    if (!graph) return fail(job, 'no_ontology')
+    if (sha(JSON.stringify(graph)) !== entry.graphHash) return fail(job, 'ontology_changed')
+    const provenance = { confirmationId: job.confirmationId, proposalId: entry.proposalId, confirmedAt: job.startedAt, turn, messageHash: entry.messageHash, source: 'membrain' }
+    let body
+    if (entry.kind === 'complete') {
+      const planned = graph.snapshots.find(item => item.snapshotId === entry.snapshotId)
+      const current = planned && graph.snapshots.find(item => item.subjectId === planned.subjectId && item.timeSlice === 'present')
+      const doc = id => graph.nodes.find(node => node.id === id)
+      if (!planned || !current || !doc(planned.id) || !doc(current.id)) return fail(job, 'snapshot_missing')
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), timeoutMs)
+      timer.unref?.()
+      let raw = null
+      try {
+        raw = await writeText({ prompt: narrativePrompt({ message: entry.message, plannedTitle: planned.label, plannedBody: doc(planned.id).body, currentTitle: current.label, currentBody: doc(current.id).body }), turn, signal: controller.signal })
+      } catch { return fail(job, controller.signal.aborted ? 'engine_timeout' : 'engine_failed') } finally { clearTimeout(timer) }
+      if (raw === null || raw === undefined) return fail(job, controller.signal.aborted ? 'engine_timeout' : 'engine_unavailable')
+      const checked = checkNarrative(raw)
+      if (!checked.text) return fail(job, checked.reason)
+      body = checked.text
+    }
+    try {
+      const done = target.applySnapshotTransition({ kind: entry.kind, snapshotId: entry.snapshotId, ...(body !== undefined ? { body } : {}), provenance, expectedGraphHash: entry.graphHash })
+      return finish(job, { status: 'done', changeId: done.changeId })
+    } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
+  }
+
+  /** The person confirmed the proposal. Returns at once; the work runs in the background and is read back with job(). */
+  function confirm({ proposalId, turn } = {}) {
+    if (!on()) return { status: 'disabled' }
+    const entry = pending.get(proposalId)
+    if (!entry) return { status: 'unknown_proposal' }
+    if (entry.confirmedJob) return { status: 'running', jobId: entry.confirmedJob }
+    if (now() - entry.createdAt > PROPOSAL_TTL_MS) { pending.delete(proposalId); return { status: 'expired' } }
+    const jobId = `job-${randomUUID()}`
+    const job = { jobId, status: 'running', proposalId, kind: entry.kind, confirmationId: `conf-${randomUUID()}`, startedAt: new Date(now()).toISOString() }
+    entry.confirmedJob = jobId
+    jobs.set(jobId, job); trim(jobs, MAX_JOBS)
+    // the confirming turn's identity wins; the proposal's own turn is the fallback
+    const given = turnOf(turn)
+    const useTurn = given.conversationId ? given : entry.turn
+    entry.turnUsed = useTurn
+    void run(job, entry, useTurn).catch(() => fail(job, 'job_crashed'))
+    return { status: 'running', jobId }
+  }
+
+  return {
+    propose, confirm,
+    job: jobId => { const job = jobs.get(jobId); return job ? { jobId: job.jobId, status: job.status, kind: job.kind, ...(job.reason ? { reason: job.reason } : {}), ...(job.changeId ? { changeId: job.changeId } : {}) } : null },
+    async revert({ changeId } = {}) {
+      if (!on()) return { status: 'disabled' }
+      const target = await activeStore()
+      if (!target) return { status: 'failed', reason: 'store_unavailable' }
+      try { return { status: 'reverted', ...target.revertChange(changeId, { provenance: { source: 'membrain-revert', revertedAt: new Date(now()).toISOString() } }) } }
+      catch (error) { return { status: 'failed', reason: typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'revert_failed' } }
+    },
+  }
+}

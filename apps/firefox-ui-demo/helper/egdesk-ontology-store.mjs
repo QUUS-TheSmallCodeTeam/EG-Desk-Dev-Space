@@ -14,6 +14,22 @@ const COLLECTIONS = {
   occurrences: ['ontology_occurrences', { ref_id: 'refId', concept_id: 'conceptId', snapshot_id: 'snapshotId', parent_ref: 'parentRef', layer: 'layer', relation: 'relation' }],
   referenceEdges: ['ontology_reference_edges', { id: 'id', source_ref: 'sourceRef', target_ref: 'targetRef', relation: 'relation', declared_by: 'declaredBy' }],
 };
+const MAX_BODY_CHARS = 20000;
+const MAX_LOG_ENTRIES = 200;
+const SLICE_WORD = { past: '과거', present: '현재', future: '미래' };
+// '회사 서버 · 미래' → '회사 서버 · 현재': only a label that carries the old slice word in this pattern is renamed; any other label is left alone.
+function relabel(label, from, to) {
+  const tail = ` · ${SLICE_WORD[from]}`;
+  return typeof label === 'string' && SLICE_WORD[from] && SLICE_WORD[to] && label.endsWith(tail) ? `${label.slice(0, -tail.length)} · ${SLICE_WORD[to]}` : label;
+}
+// The document's first heading follows its label. replaceAny: the new text's own first '# ' line (whatever it says) is replaced; otherwise only the old label's heading is.
+function retitle(text, oldLabel, newLabel, replaceAny = false) {
+  if (oldLabel === newLabel && !replaceAny) return text;
+  const lines = text.replace(/^\s+/, '').split('\n');
+  if (/^# /.test(lines[0]) && (replaceAny || lines[0] === `# ${oldLabel}`)) lines[0] = `# ${newLabel}`;
+  else if (replaceAny) lines.unshift(`# ${newLabel}`, '');
+  return lines.join('\n');
+}
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value)
   && [Object.prototype, null].includes(Object.getPrototypeOf(value));
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -385,6 +401,135 @@ export class OntologyStore {
       sourceDocuments,
     };
     });
+  }
+
+  // ---- Write path (round j, L71; used only by the MemBrain job behind EGDESK_MEMBRAIN_ONTOLOGY) ----
+  // One transaction: pre-write checks on a copy of the graph, a field-level patch of the existing rows (no new table, no schema or
+  // user_version change), the same validation/integrity as an import, and a change record (previous values + provenance) in the
+  // graph envelope's `membrainLog`. revertChange() puts the previous values back, but only while the rows still hold what this change wrote.
+  changeLog() {
+    this.#open();
+    return this.#read(() => {
+      const row = this.#db.prepare('SELECT envelope_json FROM ontology_meta WHERE id=1').get();
+      const log = row ? JSON.parse(row.envelope_json).membrainLog : null;
+      return Array.isArray(log) ? log : [];
+    });
+  }
+
+  // kind 'complete': the planned snapshot becomes the subject's present and the current present becomes past (its text is kept).
+  // kind 'cancel': the planned snapshot goes to past with status 'cancelled'. body (complete only) is the new present's text.
+  applySnapshotTransition({ kind, snapshotId, body, provenance, expectedGraphHash } = {}) {
+    this.#open();
+    if (!['complete', 'cancel'].includes(kind)) fail('INVALID_ONTOLOGY_CHANGE', 'Unknown transition kind');
+    textId(snapshotId, 'snapshotId');
+    if (!plain(provenance) || typeof provenance.confirmationId !== 'string' || !provenance.confirmationId) fail('INVALID_ONTOLOGY_CHANGE', 'A confirmation id is required as provenance');
+    if (kind === 'complete') {
+      if (typeof body !== 'string' || !body.trim() || body.length > MAX_BODY_CHARS || body.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A new present text of 1..' + MAX_BODY_CHARS + ' characters is required');
+    } else if (body !== undefined) fail('INVALID_ONTOLOGY_CHANGE', 'A cancelled plan takes no text');
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const check = this.integrity();
+      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+      const target = graph.snapshots.find(item => item.snapshotId === snapshotId);
+      if (!target) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown snapshot', 404);
+      if (target.timeSlice !== 'future' || target.status !== 'planned') fail('ONTOLOGY_CHANGE_REFUSED', 'Only a planned snapshot can change', 409);
+      const patches = [];
+      const slicePatch = (snap, timeSlice, status, newBody) => {
+        const label = relabel(snap.label, snap.timeSlice, timeSlice);
+        const doc = graph.nodes.find(node => node.id === snap.id);
+        const bodyFields = newBody === undefined ? {} : { body: newBody };
+        patches.push({ collection: 'snapshots', key: snap.snapshotId, fields: { timeSlice, status, ...(label !== snap.label ? { label } : {}) } });
+        patches.push({ collection: 'nodes', key: snap.id, fields: { timeSlice, snapshotStatus: status, ...(label !== doc.label ? { label } : {}), ...bodyFields } });
+        for (const occurrence of graph.occurrences) if (occurrence.snapshotId === snap.snapshotId) patches.push({ collection: 'occurrences', key: occurrence.refId, fields: { timeSlice, status } });
+      };
+      if (kind === 'complete') {
+        const presents = graph.snapshots.filter(item => item.subjectId === target.subjectId && item.timeSlice === 'present');
+        if (presents.length !== 1 || presents[0].status !== 'observed') fail('ONTOLOGY_CHANGE_REFUSED', 'The subject needs exactly one observed present snapshot', 409);
+        const old = presents[0];
+        const doc = graph.nodes.find(node => node.id === target.id);
+        const oldDoc = graph.nodes.find(node => node.id === old.id);
+        const promoted = relabel(target.label, 'future', 'present');
+        slicePatch(old, 'past', 'superseded', typeof oldDoc.body === 'string' ? retitle(oldDoc.body, old.label, relabel(old.label, 'present', 'past')) : undefined);
+        slicePatch(target, 'present', 'observed', retitle(body, doc.label, promoted, true));
+      } else slicePatch(target, 'past', 'cancelled');
+      const changes = patches.map(patch => {
+        const record = graph[patch.collection].find(item => item[Object.values(COLLECTIONS[patch.collection][1])[0]] === patch.key);
+        const before = {}, after = {};
+        for (const [field, value] of Object.entries(patch.fields)) {
+          if (!(field in record)) invalid(`Cannot change a field that does not exist: ${patch.collection}.${field}`);
+          if (record[field] === value) continue;
+          before[field] = record[field]; after[field] = value;
+        }
+        return { collection: patch.collection, key: patch.key, before, after };
+      }).filter(change => Object.keys(change.after).length);
+      const entry = {
+        changeId: `chg-${sha256(`${provenance.confirmationId}\0${snapshotId}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
+        at: new Date().toISOString(), kind, subjectId: target.subjectId, snapshotId,
+        provenance: JSON.parse(jsonText(provenance)), changes,
+      };
+      this.#writeChanges(graph, changes, 'after', entry);
+      this.#db.exec('COMMIT');
+      return { changeId: entry.changeId, kind, subjectId: entry.subjectId, snapshotId, changed: changes.length };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
+  revertChange(changeId, { provenance } = {}) {
+    this.#open();
+    textId(changeId, 'changeId');
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const graph = this.readGraph();
+      const entry = graph?.membrainLog?.find(item => item.changeId === changeId);
+      if (!entry) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown change', 404);
+      if (entry.revertedAt) fail('ONTOLOGY_CHANGE_REFUSED', 'This change was already reverted', 409);
+      for (const change of entry.changes) {
+        const record = graph[change.collection].find(item => item[Object.values(COLLECTIONS[change.collection][1])[0]] === change.key);
+        for (const [field, value] of Object.entries(change.after)) {
+          if (!record || JSON.stringify(record[field]) !== JSON.stringify(value)) fail('ONTOLOGY_CHANGED_SINCE', 'The rows changed after this change; it was not reverted', 409);
+        }
+      }
+      entry.revertedAt = new Date().toISOString();
+      if (provenance !== undefined) entry.revertedBy = JSON.parse(jsonText(provenance));
+      this.#writeChanges(graph, entry.changes, 'before', entry);
+      this.#db.exec('COMMIT');
+      return { changeId, reverted: true, changed: entry.changes.length };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
+  // Applies the 'after' (or 'before') side of every change to the rows named by key, then validates and records the log in the envelope.
+  #writeChanges(graph, changes, side, entry) {
+    const touched = new Map();
+    for (const change of changes) {
+      const [table, columns] = COLLECTIONS[change.collection];
+      const keyField = Object.values(columns)[0], keyColumn = Object.keys(columns)[0];
+      const record = graph[change.collection].find(item => item[keyField] === change.key);
+      Object.assign(record, change[side]);
+      // the snapshot's nested copies inside its document node are kept in agreement by the validator, so the patches carry them explicitly
+      touched.set(`${table}\0${change.key}`, { table, columns, keyColumn, record });
+    }
+    const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : [];
+    if (side === 'after') log.push(entry);
+    graph.membrainLog = log.slice(-MAX_LOG_ENTRIES);
+    validateOntologyGraph(graph);
+    for (const { table, columns, keyColumn, record } of touched.values()) {
+      const sets = [...Object.keys(columns).map(column => `${column}=?`), 'payload_json=?'];
+      this.#db.prepare(`UPDATE ${table} SET ${sets.join(',')} WHERE ${keyColumn}=?`)
+        .run(...Object.values(columns).map(field => record[field] ?? null), JSON.stringify(record), record[columns[keyColumn]]);
+    }
+    const envelope = { ...graph };
+    for (const name of Object.keys(COLLECTIONS)) envelope[name] = [];
+    this.#db.prepare('UPDATE ontology_meta SET envelope_json=? WHERE id=1').run(JSON.stringify(envelope));
+    const result = this.integrity();
+    if (!result.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change validation failed: ${result.issues.join('; ')}`, 500);
   }
   close() { if (!this.#closed) { this.#db.close(); this.#closed = true; } }
 }

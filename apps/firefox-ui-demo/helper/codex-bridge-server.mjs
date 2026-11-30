@@ -101,6 +101,7 @@ import { WORKFLOW_OWNER, openWorkflowRuntime } from './egdesk-workflow-runtime.m
 import { createPlanToolProvider } from './egdesk-plan-tool-provider.mjs'
 import { createAnnotationToolProvider } from './egdesk-annotation-tool-provider.mjs'
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
+import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
 import { createOntologyHttpHandler, ontologyHealth, openBoundOntologyStore, readOntologyProfileBinding } from './egdesk-ontology-http.mjs'
 import { inspectSqliteRuntime } from './egdesk-sqlite-runtime.mjs'
 import { createHostAgent, resolveHostAgentExecutable } from './egdesk-host-agent.mjs'
@@ -765,7 +766,18 @@ const handleRoomAccountHttp = createRoomAccountHttpHandler({ chat, enabled: () =
 const handleDecisionHttp = createDecisionHttpHandler({ store: decisionCredentials, verifyKey: key => decisionClient.verifyKey(key),
   budget: decisionBudget, model: decisionClient.model, mode: bridgeSettings.decisionContext, port: BRIDGE_PORT, boardPresentation: handleBoardPresentationHttp,
   warmup: decisionWarmup, onSettingsChanged: () => { browserDecisionGeneration++ } })
-const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT })
+// Round j (L71, flag EGDESK_MEMBRAIN_ONTOLOGY=on, default off): the person's confirmation of a proposed plan change starts MemBrain's background ontology
+// job. The decision model picks what changes; the subscription engine writes the new text on a private one-off turn of the confirming conversation
+// (chat.internalText, no run or message); the store's write path applies it. Flag off: no object, no route, no capability.
+const membrainOntology = process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
+  ? createMembrainOntology({ enabled: () => process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on', store: ensureOntologyStore,
+    client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionCredentials.getApiKey() !== null }),
+    writeText: async ({ prompt, turn, signal }) => {
+      const run = chat.runFor(turn ?? {})
+      return run ? chat.internalText(run, prompt, { timeoutMs: 80_000, signal, preamble: false }) : null
+    } })
+  : null
+const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology })
 const handleMemoryEvidenceHttp = createMemoryEvidenceHttpHandler({ port: BRIDGE_PORT,
   ensureAuth: hints => ensureChatAuth(hints, { allowIsolated: true, requireClientPair: true }),
   resolveDm: hints => chat.memoryDmAuthority(hints), captures: contextStore, getEvidence: getMemoryEvidence,
@@ -1354,6 +1366,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_BOARD_AGENTS === 'on' ? { boardAgents: true } : {}),
         // Round i (L67): the screen sends placeBoardId (the Board a chat card sits on) only while this is listed (EGDESK_PLACE_CONTEXT=on, default off).
         ...(process.env.EGDESK_PLACE_CONTEXT === 'on' ? { placeContext: true } : {}),
+        // Round j (L71): the screen may offer the plan-change confirmation (POST /ontology/transitions/*) only while this is listed (EGDESK_MEMBRAIN_ONTOLOGY=on, default off).
+        ...(membrainOntology ? { membrainOntology: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
