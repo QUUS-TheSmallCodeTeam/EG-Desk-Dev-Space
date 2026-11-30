@@ -17734,7 +17734,8 @@
             // Cycle 8 (state hooks, like noteChatAttention): an older result card of the same output key is marked superseded; the briefing observer is off unless egdesk.briefingFlow is "advisory".
             if (run && event.event === 'output.published') state.noteOutputSuperseded?.(event.details?.output);
             if (run && event.event === 'run.completed') state.observeBriefing?.(run);
-            if (PlaceTopics.shouldRefreshTopics(state.codex?.placeTopicsUi, event.event)) refreshPlaceTopicsNow(); // Round j (L73): flag off → never true
+            // Round j (L73): flag off → never true. The typeof guard keeps handlers lifted into test harnesses without the module (annotation-memo) working.
+            if (typeof PlaceTopics !== 'undefined' && PlaceTopics.shouldRefreshTopics(state.codex?.placeTopicsUi, event.event)) refreshPlaceTopicsNow();
             // L54: the run's terminal event (run.completed carries completed/failed/cancelled/interrupted; run.unavailable is a lost run) ends its lease on every card.
             if (event.event === 'run.completed' || event.event === 'run.unavailable') {
               const leaseThread = event.clientThreadId || run?.clientThreadId
