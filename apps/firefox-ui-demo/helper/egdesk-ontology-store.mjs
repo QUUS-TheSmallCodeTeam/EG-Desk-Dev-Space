@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isOwnedAndPrivate } from './egdesk-private-files.mjs';
 import { assertPatchedSqliteRuntime } from './egdesk-sqlite-runtime.mjs';
+import { planSeedImport } from './egdesk-ontology-seed-plan.mjs';
 
 export const ONTOLOGY_STORE_SCHEMA_VERSION = 1;
 const APPLICATION_ID = 0x45474f4e; // EGON; separate from the imported graph's schemaVersion.
@@ -809,6 +810,42 @@ export class OntologyStore {
     }
   }
 
+  // Round l (L122; development CLI scripts/egdesk-ontology-seed-import.mjs, no app caller): the live graph is made to match a graph read from the md seed folder,
+  // in one transaction, as one change record of kind 'seed_import' (changes + added + removed; removed rows carry the index they had, so revertChange() puts them back in place).
+  // seedGraph: the graph built from the md folder. expectedGraphHash is required (the hash the preview showed). Dangerous removals (rows a logged MemBrain/Agent change created or
+  // touched, or DB rows left pointing at a removed node) are refused unless allowRemove is true. Returns { changed: 0 } and writes nothing when the graph already matches.
+  applySeedImport({ seedGraph, provenance, expectedGraphHash, allowRemove = false } = {}) {
+    this.#open();
+    if (!plain(seedGraph) || !Array.isArray(seedGraph.nodes)) fail('INVALID_ONTOLOGY_CHANGE', 'A seed graph is required');
+    if (typeof expectedGraphHash !== 'string' || !expectedGraphHash) fail('INVALID_ONTOLOGY_CHANGE', 'The graph hash of the preview is required');
+    if (!plain(provenance) || typeof provenance.seedHash !== 'string' || !provenance.seedHash) fail('INVALID_ONTOLOGY_CHANGE', 'A seed folder hash is required as provenance');
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      this.#db.exec('PRAGMA defer_foreign_keys=ON');
+      const check = this.integrity();
+      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+      if (sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after the preview was made', 409);
+      const plan = planSeedImport(graph, seedGraph);
+      if (plan.unsupported.length) fail('ONTOLOGY_CHANGE_REFUSED', `The seed changes fields the stored rows do not have: ${plan.unsupported.slice(0, 5).join(', ')}`, 409);
+      if (plan.dangers.length && !allowRemove) fail('ONTOLOGY_CHANGE_REFUSED', `Dangerous removal refused: ${plan.dangers.slice(0, 3).join('; ')}`, 409);
+      if (!plan.changes.length && !plan.added.length && !plan.removed.length) { this.#db.exec('ROLLBACK'); return { changed: 0 }; }
+      const entry = {
+        changeId: `chg-${sha256(`seed_import\0${provenance.seedHash}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
+        at: new Date().toISOString(), kind: 'seed_import', subjectId: null, snapshotId: null,
+        provenance: JSON.parse(jsonText({ source: 'seed_import', confirmedByPerson: true, ...provenance })),
+        changes: plan.changes, ...(plan.added.length ? { added: plan.added } : {}), ...(plan.removed.length ? { removed: plan.removed } : {}),
+      };
+      this.#writeChanges(graph, plan.changes, 'after', entry);
+      this.#db.exec('COMMIT');
+      return { changeId: entry.changeId, kind: 'seed_import', changed: plan.changes.length + plan.added.length + plan.removed.length, counts: plan.counts };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
   revertChange(changeId, { provenance } = {}) {
     this.#open();
     textId(changeId, 'changeId');
@@ -868,7 +905,9 @@ export class OntologyStore {
     for (const item of orderedRemove) take(item);
     for (const item of orderedAdd) {
       const list = graph[item.collection];
-      list.push(item.record); addedRows.push({ collection: item.collection, record: item.record, position: list.length - 1 });
+      // Round l (L122): a removed row that carries its old index goes back there when reverted (the others are appended)
+      const at = side === 'before' && Number.isInteger(item.index) && item.index >= 0 && item.index <= list.length ? item.index : list.length;
+      list.splice(at, 0, item.record); addedRows.push({ collection: item.collection, record: item.record, position: at, appended: at === list.length - 1 });
       if (item.collection === 'nodes' && graph.nodeCount !== undefined) graph.nodeCount = list.length;
       if (item.collection === 'edges' && graph.edgeCount !== undefined) graph.edgeCount = list.length;
     }
@@ -884,11 +923,16 @@ export class OntologyStore {
     if (side === 'after') log.push(entry);
     graph.membrainLog = log.slice(-MAX_LOG_ENTRIES);
     validateOntologyGraph(graph);
+    // Round l (L122): a collection that both loses and gains rows in one write (a seed import), or gets a row back in the middle, is renumbered from the in-memory order afterwards;
+    // its new rows are inserted at positions far above the existing ones so the unique position never collides meanwhile.
+    const renumber = new Set();
+    for (const row of addedRows) if (!row.appended || removedRows.some(item => item.collection === row.collection)) renumber.add(row.collection);
+    let temporary = 0;
     for (const row of addedRows) {
       const [table, columns] = COLLECTIONS[row.collection];
       const names = [...Object.keys(columns), 'position', 'payload_json'];
       this.#db.prepare(`INSERT INTO ${table} (${names.join(',')}) VALUES (${names.map(() => '?').join(',')})`)
-        .run(...Object.values(columns).map(key => row.record[key] ?? null), row.position, JSON.stringify(row.record));
+        .run(...Object.values(columns).map(key => row.record[key] ?? null), renumber.has(row.collection) ? 2e9 + temporary++ : row.position, JSON.stringify(row.record));
     }
     for (const { table, columns, keyColumn, record } of touched.values()) {
       const sets = [...Object.keys(columns).map(column => `${column}=?`), 'payload_json=?'];
@@ -898,9 +942,16 @@ export class OntologyStore {
     for (const row of removedRows) {
       const [table, columns] = COLLECTIONS[row.collection];
       this.#db.prepare(`DELETE FROM ${table} WHERE ${Object.keys(columns)[0]}=?`).run(row.key);
+      if (renumber.has(row.collection)) continue;
       // close the gap one row at a time, in order, so the unique position never collides
       const later = this.#db.prepare(`SELECT position FROM ${table} WHERE position>? ORDER BY position`).all(row.index);
       for (const { position } of later) this.#db.prepare(`UPDATE ${table} SET position=? WHERE position=?`).run(position - 1, position);
+    }
+    for (const name of renumber) {
+      const [table, columns] = COLLECTIONS[name];
+      this.#db.prepare(`UPDATE ${table} SET position=position+3000000000`).run();
+      const setPosition = this.#db.prepare(`UPDATE ${table} SET position=? WHERE ${Object.keys(columns)[0]}=?`);
+      graph[name].forEach((record, position) => setPosition.run(position, record[Object.values(columns)[0]]));
     }
     const envelope = { ...graph };
     for (const name of Object.keys(COLLECTIONS)) envelope[name] = [];
