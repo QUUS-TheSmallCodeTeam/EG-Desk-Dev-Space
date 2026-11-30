@@ -8,6 +8,8 @@ const record = value => value !== null && typeof value === 'object' && !Array.is
 
 export const PLACE_TOPICS_FLAG = 'EGDESK_PLACE_TOPICS'
 export const PLACE_TOPIC_PREFIX = 'ontology:'
+export const PLACE_TOPIC_SNAPSHOT_PREFIX = 'ontology-snapshot:' // L74: an ontology snapshot (e.g. 회사 서버 · 현재) is a topic too
+const topicPrefixOf = id => (id.startsWith(PLACE_TOPIC_PREFIX) ? PLACE_TOPIC_PREFIX : id.startsWith(PLACE_TOPIC_SNAPSHOT_PREFIX) ? PLACE_TOPIC_SNAPSHOT_PREFIX : '')
 export const PLACE_TOPIC_LIMIT = 30 // topics kept per Board (least recently talked about leaves first)
 export const PLACE_TOPIC_TURNS_KEPT = 5 // turn ids kept per topic
 export const PLACE_TOPIC_SHOWN = 4 // topic cards on the Board region, and topics in the pre-turn summary
@@ -22,17 +24,18 @@ export const PLACE_TOPIC_TEXT = Object.freeze({
 
 export const placeTopicsEnabled = value => value === true || value === 'on'
 
-/** The ontology items among a turn's selected items (decision model result.selected): [{ id, title, timeSlice }] without repeats. */
+/** The ontology items (concepts `ontology:...` and snapshots `ontology-snapshot:...`) among a turn's selected items (decision model result.selected): [{ id, title, timeSlice }] without repeats. */
 export function placeTopicPicks(selected) {
   const out = []
   const seen = new Set()
   for (const item of Array.isArray(selected) ? selected : []) {
     if (!record(item)) continue
     const id = text(item.id)
-    if (!id.startsWith(PLACE_TOPIC_PREFIX) || id.length > 200 || id.length === PLACE_TOPIC_PREFIX.length || /[\0\n]/.test(id) || seen.has(id)) continue
+    const prefix = topicPrefixOf(id)
+    if (!prefix || id.length > 200 || id.length === prefix.length || /[\0\n]/.test(id) || seen.has(id)) continue
     seen.add(id)
     const slice = PLACE_TOPIC_SLICES.includes(item.timeSlice) ? item.timeSlice : 'unknown'
-    out.push({ id, title: text(item.title).slice(0, 200) || id.slice(PLACE_TOPIC_PREFIX.length), timeSlice: slice })
+    out.push({ id, title: text(item.title).slice(0, 200) || id.slice(prefix.length), timeSlice: slice })
   }
   return out
 }
@@ -46,10 +49,11 @@ export function normalizeTopics(raw) {
   for (const item of list) {
     if (!record(item)) continue
     const id = text(item.id)
-    if (!id.startsWith(PLACE_TOPIC_PREFIX) || id.length > 200) continue
+    const prefix = topicPrefixOf(id)
+    if (!prefix || id.length > 200) continue
     const turns = (Array.isArray(item.turns) ? item.turns : []).filter(turn => record(turn) && text(turn.turnId)).map(turn => ({
       turnId: text(turn.turnId).slice(0, 200), at: Number.isFinite(turn.at) ? turn.at : 0 })).slice(-PLACE_TOPIC_TURNS_KEPT)
-    out.push({ id, title: text(item.title).slice(0, 200) || id.slice(PLACE_TOPIC_PREFIX.length),
+    out.push({ id, title: text(item.title).slice(0, 200) || id.slice(prefix.length),
       timeSlice: PLACE_TOPIC_SLICES.includes(item.timeSlice) ? item.timeSlice : 'unknown',
       count: Number.isSafeInteger(item.count) && item.count > 0 ? item.count : 1,
       firstAt: Number.isFinite(item.firstAt) ? item.firstAt : 0, lastAt: Number.isFinite(item.lastAt) ? item.lastAt : 0, turns })
@@ -78,15 +82,24 @@ const byRecent = (a, b) => b.lastAt - a.lastAt || b.count - a.count || a.id.loca
 /** The topics to show: most recently talked about first. */
 export function shownTopics(topics, limit = PLACE_TOPIC_SHOWN) { return normalizeTopics({ topics }).sort(byRecent).slice(0, limit) }
 
-/** `회사 서버 · 현재` : the title and its time slice (the card text). */
-export function topicLabel(topic) { return `${topic.title} · ${PLACE_TOPIC_TEXT.slices[topic.timeSlice] || PLACE_TOPIC_TEXT.slices.unknown}` }
+export const isSnapshotTopic = topic => text(topic?.id).startsWith(PLACE_TOPIC_SNAPSHOT_PREFIX)
+// A snapshot title already ends in its time (`회사 서버 · 현재`); the topic name is what stands before that tail. The same rule as the screen side.
+const SNAPSHOT_TAIL = /\s*[·・]\s*(?:과거|현재|미래|계획|가정|시점 불명|past|present|future|planned|hypothetical)\s*$/i
+export function topicName(topic) {
+  const title = text(topic?.title)
+  return isSnapshotTopic(topic) ? (title.replace(SNAPSHOT_TAIL, '').trim() || title) : title
+}
+/** `회사 서버 · 현재` : the name and its time slice (the card text). A snapshot's own time tail is not said twice. */
+export function topicLabel(topic) { return `${topicName(topic)} · ${PLACE_TOPIC_TEXT.slices[topic.timeSlice] || PLACE_TOPIC_TEXT.slices.unknown}` }
 
 /** The line added to a place candidate's summary: `이 장소의 주제: A (현재), B (계획)`. '' without topics. */
 export function topicSummaryLine(topics, limit = PLACE_TOPIC_SHOWN) {
   const shown = shownTopics(topics, limit)
   if (!shown.length) return ''
-  return `${PLACE_TOPIC_TEXT.summaryLabel}: ${shown.map(topic => `${topic.title} (${PLACE_TOPIC_TEXT.slices[topic.timeSlice] || PLACE_TOPIC_TEXT.slices.unknown})`).join(', ')}`
+  return `${PLACE_TOPIC_TEXT.summaryLabel}: ${shown.map(topic => `${topicName(topic)} (${PLACE_TOPIC_TEXT.slices[topic.timeSlice] || PLACE_TOPIC_TEXT.slices.unknown})`).join(', ')}`
 }
 
-/** The concept id the ontology window knows (`ontology:server` → `server`). */
-export function conceptIdOfTopic(topic) { return text(topic?.id).slice(PLACE_TOPIC_PREFIX.length) }
+/** The concept id the ontology window knows (`ontology:server` → `server`). '' for a snapshot topic. */
+export function conceptIdOfTopic(topic) { const id = text(topic?.id); return id.startsWith(PLACE_TOPIC_PREFIX) ? id.slice(PLACE_TOPIC_PREFIX.length) : '' }
+/** The ontology snapshot id (`ontology-snapshot:company-server@present` → `company-server@present`). '' for a concept topic. */
+export function snapshotIdOfTopic(topic) { const id = text(topic?.id); return id.startsWith(PLACE_TOPIC_SNAPSHOT_PREFIX) ? id.slice(PLACE_TOPIC_SNAPSHOT_PREFIX.length) : '' }

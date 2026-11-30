@@ -18,15 +18,24 @@ export function markTopicsStale(cache) {
   return count;
 }
 export function sliceLabel(slice) { return PLACE_TOPIC_TEXT.slices[slice] || PLACE_TOPIC_TEXT.slices.unknown; }
-/** What the bridge sent, made safe to draw: [{ id, conceptId, title, slice, label }] */
+// Round j (L74): ontology snapshots (`ontology-snapshot:company-server@present`) are topics too; the same tail rule as helper/egdesk-place-topics.mjs (a test keeps them equal).
+const SNAPSHOT_PREFIX = 'ontology-snapshot:';
+const SNAPSHOT_TAIL = /\s*[·・]\s*(?:과거|현재|미래|계획|가정|시점 불명|past|present|future|planned|hypothetical)\s*$/i;
+/** What the bridge sent, made safe to draw: [{ id, kind, conceptId, snapshotId, title, slice, label }]. A snapshot is drawn once as `<name> · <time>` (its title's own time tail is dropped);
+ *  an unknown time draws no label. A concept card whose name a snapshot card already carries is left out (display only), so the room goes to the snapshot. Never more than `limit`. */
 export function topicChips(list, limit = PLACE_TOPIC_SHOWN) {
-  const out = [];
+  const all = [];
   for (const item of Array.isArray(list) ? list : []) {
     const id = typeof item?.id === 'string' ? item.id : '';
-    if (!id.startsWith('ontology:') || id.length <= 9 || out.length >= limit) continue;
-    const title = (typeof item.title === 'string' && item.title.trim()) || id.slice(9);
+    const snapshot = id.startsWith(SNAPSHOT_PREFIX) && id.length > SNAPSHOT_PREFIX.length;
+    const concept = id.startsWith('ontology:') && id.length > 9;
+    if (!snapshot && !concept) continue;
+    const raw = (typeof item.title === 'string' && item.title.trim()) || id.slice(snapshot ? SNAPSHOT_PREFIX.length : 9);
+    const title = snapshot ? (raw.replace(SNAPSHOT_TAIL, '').trim() || raw) : raw;
     const slice = PLACE_TOPIC_TEXT.slices[item.timeSlice] ? item.timeSlice : 'unknown';
-    out.push({ id, conceptId: id.slice(9), title, slice, label: sliceLabel(slice) });
+    all.push({ id, kind: snapshot ? 'snapshot' : 'concept', conceptId: snapshot ? '' : id.slice(9), snapshotId: snapshot ? id.slice(SNAPSHOT_PREFIX.length) : '',
+      title, slice, label: slice === 'unknown' ? '' : sliceLabel(slice) });
   }
-  return out;
+  const snapshotNames = new Set(all.filter(chip => chip.kind === 'snapshot').map(chip => chip.title));
+  return all.filter(chip => chip.kind === 'snapshot' || !snapshotNames.has(chip.title)).slice(0, limit);
 }
