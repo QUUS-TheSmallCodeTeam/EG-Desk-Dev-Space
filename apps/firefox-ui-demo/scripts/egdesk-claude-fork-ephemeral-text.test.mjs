@@ -30,3 +30,13 @@ test('fork error texts: the old ones stay, the two new codes have their own', ()
   assert.equal(chatForkErrorText({ code: 'FORK_POINT_UNSUPPORTED', status: 409 }), CLAUDE_FORK_EPHEMERAL_TEXTS.forkPoint)
   assert.equal(chatForkErrorText({ code: 'FORK_SOURCE_MOVED', status: 409 }), CLAUDE_FORK_EPHEMERAL_TEXTS.forkMoved)
 })
+test('L93: ended one-time Claude room says why in Korean; other rooms and codes are untouched', () => {
+  const { chatStatelessEndedText } = mod
+  const text = chatStatelessEndedText('THREAD_NOT_FOUND', { stateless: true })
+  assert.equal(text, CLAUDE_FORK_EPHEMERAL_TEXTS.ended)
+  assert.match(text, /프로세스가 끝나/)
+  assert.equal(/—/.test(text), false)
+  assert.equal(chatStatelessEndedText('THREAD_NOT_FOUND', { stateless: false }), null)
+  assert.equal(chatStatelessEndedText('THREAD_NOT_FOUND', null), null)
+  assert.equal(chatStatelessEndedText('OTHER', { stateless: true }), null)
+})

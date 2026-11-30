@@ -2851,7 +2851,13 @@ export const CLAUDE_FORK_EPHEMERAL_TEXTS = Object.freeze({
   statelessOff: '켜면 Claude에 기록을 남기지 않는 일회성 대화로 시작합니다.',
   forkPoint: '이 AI 엔진은 마지막 응답에서만 분기할 수 있습니다.',
   forkMoved: '원본 대화가 먼저 이어져 이 지점에서 분기하지 못했습니다. 다시 분기해 주세요.',
+  ended: '이 일회성 대화는 Claude 프로세스가 끝나 이어갈 수 없습니다. 앱을 닫았거나 모델·추론 강도를 바꿨거나 동시에 열 수 있는 수를 넘으면 끝납니다. 이 화면의 내용은 남아 있으니, 새 대화를 열어 이어서 질문해 주세요.',
 });
+
+/** L93: a Claude one-time (stateless) room whose process ended: THREAD_NOT_FOUND says why in Korean; any other room keeps its own text. */
+export function chatStatelessEndedText(code, thread) {
+  return code === 'THREAD_NOT_FOUND' && thread?.stateless === true ? CLAUDE_FORK_EPHEMERAL_TEXTS.ended : null;
+}
 export function chatStatelessStartView(thread, capabilities, codex = null) {
   let engineUnsupported = false;
   let claudeEngine = false;
