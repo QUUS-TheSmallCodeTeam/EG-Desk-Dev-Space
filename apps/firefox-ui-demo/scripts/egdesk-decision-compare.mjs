@@ -6,6 +6,7 @@
 //   --max-calls N (default 200)  --only S2,S5a (scenario ids)  --scenarios file.json (replaces the scenario list/answer table)
 //   --thresholds file.json ({ "gemini": { "transition": 0.7 } }; per-provider overrides of the thresholds). Without it each built-in provider uses
 //     its own table from egdesk-decision-provider-fallback.mjs (PROVIDER_SETTINGS; L110); with it the file's entries replace that table for the named provider
+//   --threshold <provider>=<v>[,<v>...] (L150: e.g. openai=0.9,0.8,0.7; one column per value named openai@0.80 whose every probability bar is that value, margin unchanged; columns share the model answers, so extra columns add few calls; a summary line per column follows the table: answered, right of answered, wrong suggestions)
 //   --timeout-ms N (default 10000, no retries)  --pause-ms N (wait between calls of a rate-limited free key)  --graph file.json (default: the shipped seed)
 //   --live-partial (L148: the three sentences P1 P2 P3 on --graph (the work seed graph); P1 memory 64GB and P3 rack-only must propose no completion, P2 must; --combos q,q-ps,q-sq-ps compares without / with EGDESK_MEMBRAIN_PARTIAL_STEP)
 //   --live (L130: the eight measured sentences L1..L8, L5..L8 are guards instead of S1..S6; use with --graph <the graph a conversation made>; --scenarios still replaces the list)
@@ -30,18 +31,18 @@ import { createDecisionClient, DECISION_PROVIDERS } from '../helper/egdesk-decis
 import { DECISION_CREDENTIAL_FILE, GEMINI_DECISION_CREDENTIAL_FILE, validDecisionApiKey } from '../helper/egdesk-decision-credential.mjs'
 import { PROVIDER_SETTINGS, providerThresholds } from '../helper/egdesk-decision-provider-fallback.mjs'
 import { COMPARE_SCENARIOS, LIVE_CREATE_SCENARIOS, LIVE_DROPPED_SCENARIOS, LIVE_FACT_SCENARIOS, LIVE_PARTIAL_SCENARIOS, LIVE_RECENT, LIVE_SCENARIOS } from '../helper/egdesk-decision-compare-scenarios.mjs'
-import { DEFAULT_COMPARE_TIMEOUT_MS, DEFAULT_MAX_CALLS, assertCompareProvider, assertNoSecrets, computeMetrics, dryRun, estimateCalls, expandCombos, formatMetricsTable, formatScenarioTable, parseCombos, parseVariants, runComparison } from '../helper/egdesk-decision-compare.mjs'
+import { DEFAULT_COMPARE_TIMEOUT_MS, DEFAULT_MAX_CALLS, assertCompareProvider, assertNoSecrets, computeMetrics, dryRun, estimateCalls, expandCombos, expandThresholds, formatMetricsTable, formatScenarioTable, parseCombos, parseThresholdOption, parseVariants, runComparison } from '../helper/egdesk-decision-compare.mjs'
 
 const KEY_ENV = Object.freeze({ openai: ['OPENAI_API_KEY'], gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] })
 const CREDENTIAL_FILES = Object.freeze({ openai: DECISION_CREDENTIAL_FILE, gemini: GEMINI_DECISION_CREDENTIAL_FILE })
 const SEED_GRAPH = new URL('../overlay/resources/ontology/graph.json', import.meta.url)
 const FLAGS = new Set(['--dry', '--json', '--live', '--live-facts', '--live-create', '--live-dropped', '--live-partial'])
-const VALUE_OPTIONS = new Set(['--providers', '--variants', '--max-calls', '--only', '--scenarios', '--thresholds', '--timeout-ms', '--pause-ms', '--graph', '--provider-module', '--recent', '--combos', '--key-file', '--data-dir', '--out'])
+const VALUE_OPTIONS = new Set(['--providers', '--variants', '--max-calls', '--only', '--scenarios', '--thresholds', '--threshold', '--timeout-ms', '--pause-ms', '--graph', '--provider-module', '--recent', '--combos', '--key-file', '--data-dir', '--out'])
 
 class Usage extends Error {}
 
 export function parseArgs(argv) {
-  const opts = { dry: false, json: false, keyFiles: {}, providerModules: [] }
+  const opts = { dry: false, json: false, keyFiles: {}, providerModules: [], thresholdTexts: [] }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (FLAGS.has(a)) { opts[a.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = true; continue }
@@ -49,6 +50,7 @@ export function parseArgs(argv) {
     const v = argv[++i]
     if (v === undefined || v.startsWith('--')) throw new Usage(`${a} needs a value`)
     if (a === '--key-file') { const m = /^([a-z][a-z0-9_-]*)=(.+)$/.exec(v); if (!m) throw new Usage('--key-file needs <provider>=<path>'); opts.keyFiles[m[1]] = m[2] }
+    else if (a === '--threshold') opts.thresholdTexts.push(v)
     else if (a === '--provider-module') opts.providerModules.push(v)
     else opts[a.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v
   }
@@ -63,6 +65,7 @@ export function parseArgs(argv) {
   opts.pauseMs = int('pauseMs', 0, 0)
   try { opts.variantList = parseVariants(opts.variants) } catch (e) { throw new Usage(e.message) }
   try { opts.comboList = opts.combos === undefined ? null : parseCombos(opts.combos) } catch (e) { throw new Usage(e.message) }
+  try { opts.thresholdMap = opts.thresholdTexts.length ? parseThresholdOption(opts.thresholdTexts) : null } catch (e) { throw new Usage(e.message) }
   opts.providerNames = String(opts.providers ?? 'openai,gemini').split(',').map(s => s.trim()).filter(Boolean)
   opts.onlyList = opts.only ? opts.only.split(',').map(s => s.trim()).filter(Boolean) : null
   return opts
@@ -120,7 +123,7 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
     return text
   }
   if (opts.dry) {
-    const result = await dryRun({ ...common, providerNames: opts.providerNames, combos: opts.comboList, recent })
+    const result = await dryRun({ ...common, providerNames: opts.providerNames, combos: opts.comboList, recent, thresholdColumns: Math.max(1, ...[...(opts.thresholdMap?.values() ?? [])].map(v => v.length)) })
     const text = emit(result, [])
     const e = result.estimate
     if (opts.json) print(text)
@@ -135,12 +138,15 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
   }
   const built = await buildProviders(opts, { env, fetchImpl, readFile, importModule })
   const { skipped, secrets } = built
-  const providers = opts.comboList ? expandCombos(built.providers, { combos: opts.comboList, recent })
-    : recent.length ? built.providers.map(p => ({ ...p, recent })) : built.providers // --recent alone: every provider sends the earlier messages
+  const barProviders = expandThresholds(built.providers, opts.thresholdMap)
+  const providers = opts.comboList ? expandCombos(barProviders, { combos: opts.comboList, recent })
+    : recent.length ? barProviders.map(p => ({ ...p, recent })) : barProviders // --recent alone: every provider sends the earlier messages
   for (const s of skipped) printError(`skipped ${s.name}: ${s.reason}`)
   if (!providers.length) { printError('no usable provider: nothing was sent'); return 3 }
   if (providers.length < 2 && !opts.comboList) printError('only one provider: agreement between providers cannot be computed')
-  const estimate = estimateCalls({ scenarios, variants: opts.variantList, providers: providers.length, only: opts.onlyList })
+  // columns that differ only by bar share answers: expected counts the providers without the bar columns; the worst case counts every column
+  const baseCount = opts.thresholdMap ? new Set(providers.map(p => p.name.replace(/@\d\.\d\d/, ''))).size : providers.length
+  const estimate = estimateCalls({ scenarios, variants: opts.variantList, providers: baseCount, columns: providers.length, only: opts.onlyList })
   printError(`sending: ${providers.map(p => p.name).join(', ')}; expected ${estimate.total.expected} calls, worst case ${estimate.total.max}, cap ${opts.maxCalls}`)
   const run = await runComparison({ providers, graph, scenarios, variants: opts.variantList, only: opts.onlyList, maxCalls: opts.maxCalls, timeoutMs: opts.timeoutMs, pauseMs: opts.pauseMs })
   const metrics = computeMetrics(run)
