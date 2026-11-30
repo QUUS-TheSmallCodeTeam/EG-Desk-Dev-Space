@@ -13,6 +13,8 @@
 //   --recent file.json (an array of the person's earlier messages, sent as context by the ctx combinations; with --live and none given: the two measured ones)
 //   --combos all|all-q|default,rich,ctx,rich-ctx,q,rich-q,ctx-q,rich-ctx-q (L134: q = EGDESK_MEMBRAIN_PLAN_QUESTION; all = the four L130 ones, all-q = all eight; L130: every provider asked once per flag combination, each a column named <provider>[-rich][-ctx]:
 //     rich = EGDESK_MEMBRAIN_PLAN_SUMMARY, ctx = EGDESK_MEMBRAIN_RECENT_CONTEXT; the estimate and the cap count all columns)
+//   (L142: sq = EGDESK_MEMBRAIN_STRUCTURE_QUESTION, the part/replacement questions of a plan change; --combos q,q-sq compares them; combos sq, q-sq, rich-q-sq, ctx-q-sq, rich-ctx-q-sq are not part of all/all-q;
+//     the sentence table then also shows a '<id>/<order> 구조' line with the part the model picked and its confidence)
 //   --provider-module file.mjs (repeatable; exports createCompareProvider({ env, readKey, fetchImpl }) → { name, client, thresholds? } | null)
 // Keys (values are never printed or written): env OPENAI_API_KEY / GEMINI_API_KEY (or GOOGLE_API_KEY); --key-file <provider>=<path> (a JSON with apiKey,
 //   or a line NAME=value); --data-dir <EG-Desk data dir> (reads its egdesk-decision-credential[-gemini].json, read only).

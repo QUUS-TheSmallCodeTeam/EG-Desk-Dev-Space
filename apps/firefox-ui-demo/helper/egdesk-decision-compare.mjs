@@ -13,7 +13,7 @@ import { DecisionError } from './egdesk-decision-client.mjs'
 import { createEgressGate, modelDataPermissions } from './egdesk-decision-egress.mjs'
 import { candidatesFromOntologyGraph, planTimelineTransition, prepareTurnContext } from './egdesk-context-setup.mjs'
 import { planFact } from './egdesk-membrain-facts.mjs'
-import { planItemSummary, planStructureChange, CONCEPT_NONE } from './egdesk-membrain-ontology.mjs'
+import { planItemSummary, planStructureChange, CONCEPT_NONE, CONCEPT_NONE_NEW } from './egdesk-membrain-ontology.mjs'
 import { decisionThresholds } from './egdesk-decision-questions.mjs'
 import { COMPARE_SCENARIOS } from './egdesk-decision-compare-scenarios.mjs'
 
@@ -104,7 +104,9 @@ const L134_COMBOS = Object.freeze(['default', 'rich', 'ctx', 'rich-ctx', 'q', 'r
 // Main merge (L134 + L138): COMBO_NAMES stays the eight plan combinations (the 'all-q' set the L134 tests pin); the fact combinations are their own list.
 export const COMBO_NAMES = Object.freeze([...L134_COMBOS])
 export const FACT_COMBO_NAMES = Object.freeze(['facts', 'facts-targets'])
-const KNOWN_COMBOS = Object.freeze([...COMBO_NAMES, ...FACT_COMBO_NAMES])
+// L142: the suffix -sq = EGDESK_MEMBRAIN_STRUCTURE_QUESTION (the part/replacement questions of a plan change); it goes after -q (q-sq); not part of 'all' or 'all-q'.
+export const STRUCTURE_COMBO_NAMES = Object.freeze(['sq', 'q-sq', 'rich-q-sq', 'ctx-q-sq', 'rich-ctx-q-sq'])
+const KNOWN_COMBOS = Object.freeze([...COMBO_NAMES, ...FACT_COMBO_NAMES, ...STRUCTURE_COMBO_NAMES])
 const L130_COMBOS = Object.freeze(['default', 'rich', 'ctx', 'rich-ctx'])
 export function parseCombos(text) {
   const names = String(text ?? '').split(',').map(s => s.trim()).filter(Boolean)
@@ -119,11 +121,12 @@ export function expandCombos(providers, { combos = null, recent = [] } = {}) {
   const out = []
   for (const provider of providers) for (const combo of combos) {
     out.push({ ...provider, name: combo === 'default' ? provider.name : `${provider.name}-${combo}`, combo,
-      richSummary: /(^|-)rich(-|$)/.test(combo), ...(planQuestion(combo) ? { planQuestion: true } : {}), ...(combo === 'facts-targets' ? { factTargets: true } : {}), ...(/(^|-)ctx(-|$)/.test(combo) ? { recent: cleanRecentList(recent) } : {}) })
+      richSummary: /(^|-)rich(-|$)/.test(combo), ...(planQuestion(combo) ? { planQuestion: true } : {}), ...(structureQuestion(combo) ? { structureQuestion: true } : {}), ...(combo === 'facts-targets' ? { factTargets: true } : {}), ...(/(^|-)ctx(-|$)/.test(combo) ? { recent: cleanRecentList(recent) } : {}) })
   }
   return out
 }
-const planQuestion = combo => /(^|-)q$/.test(combo)
+const planQuestion = combo => /(^|-)q(-sq)?$/.test(combo)
+const structureQuestion = combo => /(^|-)sq$/.test(combo)
 const cleanRecentList = list => (Array.isArray(list) ? list.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim()) : [])
 
 /** The (scenario, task, variant) groups of a run, in run order: all providers answer one group before the next one starts. */
@@ -220,7 +223,7 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
     }
     if (plan.status === 'needs_reasoning' && plan.item?.id?.startsWith(SNAPSHOT_PREFIX)) {
       const before = calls, latBefore = latencies.length
-      const changed = await planStructureChange({ graph, snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), planTitle: plan.item.title, message: scenario.message, client, thresholds, timeoutMs, ...recent })
+      const changed = await planStructureChange({ graph, snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), planTitle: plan.item.title, message: scenario.message, client, thresholds, timeoutMs, ...recent, ...(provider.structureQuestion === true ? { structureQuestion: true } : {}) })
       const expect = scenario.expect?.structure
       const r = changed.receipt
       const failed = changed.status === 'fallback'
@@ -361,6 +364,7 @@ export function formatScenarioTable(run) {
   const rows = [['문장', ...names]]
   const isRow = r => r.task === 'transition' || r.task === 'fact'
   const ids = [...new Set(run.records.filter(isRow).map(r => r.scenario))]
+  const confText = v => (Number.isFinite(v) ? v.toFixed(2) : '-')
   for (const id of ids) for (const variant of run.variants) {
     const cell = name => {
       const r = run.records.find(x => x.scenario === id && isRow(x) && x.variant === variant && x.provider === name)
@@ -369,6 +373,14 @@ export function formatScenarioTable(run) {
       return `${r.error ? `error:${r.error}` : r.decision}${c} ${r.correct === null ? '' : r.correct ? 'O' : 'X'}`.trim()
     }
     rows.push([`${id}/${variant}`, ...names.map(cell)])
+    // L142: the structure step of a change sentence (which part, with what confidence; the replacement when it was asked)
+    const structureOf = name => run.records.find(x => x.scenario === id && x.task === 'structure' && x.variant === variant && x.provider === name)
+    if (names.some(structureOf)) rows.push([`${id}/${variant} 구조`, ...names.map(name => {
+      const r = structureOf(name)
+      if (!r) return '-'
+      const repl = r.confidence?.replacement != null ? ` repl ${(r.outcome ?? '').split('|repl=')[1] ?? '-'} ${confText(r.confidence.replacement)}` : ''
+      return `${r.error ? `error:${r.error}` : r.decision} ${r.error ? '' : `part ${(r.outcome ?? '').split('|repl=')[0].replace('part=', '')} ${confText(r.confidence?.part)}${repl}`} ${r.correct === null ? '' : r.correct ? 'O' : 'X'}`.replace(/\s+/g, ' ').trim()
+    })])
   }
   const width = rows[0].map((_, c) => Math.max(...rows.map(r => [...r[c]].length)))
   const lines = rows.map(r => r.map((cell, c) => cell + ' '.repeat(width[c] - [...cell].length)).join('  ').trimEnd())
@@ -409,7 +421,7 @@ export function dryAnswerClient(scenario, log) {
         const planWanted = t?.itemId ? q.choices.find(x => x.value !== 'no listed plan')?.value : 'no listed plan'
         const f = scenario.expect?.fact
         const labelWanted = f?.label ? q.choices.find(x => x.value === f.label)?.value : undefined
-        const wanted = { membrain_fact_kind: f?.status?.includes('fact') ? 'fact' : 'other', membrain_fact_target: labelWanted ?? '목록에 없음', plan: planWanted, transition_kind: kindWanted, plan_part: s?.from, replacement: s?.to ?? CONCEPT_NONE, answer_type: c?.answerType?.[0], time_intent: c?.timeIntent?.[0] }[q.name]
+        const wanted = { membrain_fact_kind: f?.status?.includes('fact') ? 'fact' : 'other', membrain_fact_target: labelWanted ?? '목록에 없음', plan: planWanted, transition_kind: kindWanted, plan_part: s?.from, replacement: s?.to ?? (q.choices.some(x => x.value === CONCEPT_NONE_NEW) ? CONCEPT_NONE_NEW : CONCEPT_NONE), answer_type: c?.answerType?.[0], time_intent: c?.timeIntent?.[0] }[q.name]
         answers[q.name] = choiceOf(q, wanted)
       }
       return { answers, model: 'dry', usage: { inputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 0 }, latencyMs: 0 }
@@ -435,7 +447,7 @@ export async function dryRun({ graph, scenarios = COMPARE_SCENARIOS, variants = 
   const comboList = combos ? expandCombos([{ name: 'dry' }], { combos, recent }) : [null]
   for (const combo of comboList) for (const group of buildGroups({ scenarios, variants, only })) {
     const log = []
-    const provider = { name: 'dry', client: dryAnswerClient(group.scenario, log), thresholds: {}, ...(combo ? { combo: combo.combo, richSummary: combo.richSummary, ...(combo.planQuestion ? { planQuestion: true } : {}), ...(combo.factTargets ? { factTargets: true } : {}), ...(combo.recent ? { recent: combo.recent } : {}) } : {}) }
+    const provider = { name: 'dry', client: dryAnswerClient(group.scenario, log), thresholds: {}, ...(combo ? { combo: combo.combo, richSummary: combo.richSummary, ...(combo.planQuestion ? { planQuestion: true } : {}), ...(combo.structureQuestion ? { structureQuestion: true } : {}), ...(combo.factTargets ? { factTargets: true } : {}), ...(combo.recent ? { recent: combo.recent } : {}) } : {}) }
     const gate = createEgressGate(modelDataPermissions({ runActive: true, memoryScope: { allows: () => true } }))
     provider.guarded = gate.guardClient(provider.client, ['run_text', 'memory_page'])
     const counter = { used: 0, max: 1000, capped: false }
