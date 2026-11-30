@@ -5025,7 +5025,9 @@ export class CodexChatRuntime {
   boardConsentAllows(body, context, feature) {
     try {
       if (process.env.EGDESK_BOARD_CONSENT !== 'on' || context?.stateless) return false
-      const boardId = typeof body?.boardId === 'string' && body.boardId.trim() && body.boardId.length <= 512 && !body.boardId.includes('\0') ? body.boardId : null
+      // A Board chat names its Board in body.boardId; a Board Thread (context.board) has the Board it is bound to (round k, L77, EGDESK_BOARD_THREAD_BIND), read from the chat store, never from the message.
+      const boardId = typeof body?.boardId === 'string' && body.boardId.trim() && body.boardId.length <= 512 && !body.boardId.includes('\0') ? body.boardId
+        : context?.board ? this.boundBoardOf(context) : null
       if (!boardId) return false
       const setup = this.decisionContext
       const source = typeof setup?.placeSource === 'function' ? setup.placeSource() : setup?.placeSource
