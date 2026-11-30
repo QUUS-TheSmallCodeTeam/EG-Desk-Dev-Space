@@ -141,7 +141,7 @@ const stamp = (error, provider) => { try { if (error && typeof error === 'object
  * `provider` on a thrown error is the provider that was asked last. client.fallback.status() / degraded() read the state.
  */
 export function createFallbackDecisionClient({ main, other, now = Date.now } = {}) {
-  let pinnedUntil = 0, pinnedCode = null, lastProvider = null, lastAt = 0
+  let pinnedUntil = 0, pinnedCode = null, lastProvider = null, lastAt = 0, lastCode = null // lastCode: the main provider's closed error code behind the latest fallback answer (L121 status line)
   const answered = provider => { lastProvider = provider; lastAt = now() }
   const pinned = () => pinnedUntil > now()
   const degraded = () => pinned() || (lastProvider === other.provider && now() - lastAt < RECENT_FALLBACK_MS)
@@ -162,7 +162,7 @@ export function createFallbackDecisionClient({ main, other, now = Date.now } = {
       let primaryError = null
       if (providerRuns(main.provider, kind)) {
         if (!pinned()) {
-          try { const out = await ask(main, request); answered(main.provider); return { ...out, provider: main.provider } } catch (error) {
+          try { const out = await ask(main, request); answered(main.provider); lastCode = null; return { ...out, provider: main.provider } } catch (error) {
             if (!(error instanceof DecisionError) || !FALLBACK_CODES.has(error.code)) throw error
             primaryError = error; pin(error)
           }
@@ -172,13 +172,14 @@ export function createFallbackDecisionClient({ main, other, now = Date.now } = {
       if (!providerRuns(other.provider, kind)) throw stamp(new DecisionError('model_unavailable', `This judgment is rested while ${other.provider} answers`), other.provider)
       const out = await ask(other, request)
       answered(other.provider)
+      lastCode = DECISION_ERROR_CODES.includes(primaryError.code) ? primaryError.code : 'error'
       return { ...out, answers: calibrateAnswers(other.provider, out.answers), provider: other.provider, fellBackFrom: DECISION_ERROR_CODES.includes(primaryError.code) ? primaryError.code : 'error' }
     },
     verifyKey: (apiKey, options) => main.client.verifyKey(apiKey, options),
     fallback: Object.freeze({
       degraded,
       lastProvider: () => lastProvider,
-      status: () => Object.freeze({ main: main.provider, other: other.provider, pinned: pinned(), pinnedUntil: pinned() ? pinnedUntil : null, pinnedCode: pinned() ? pinnedCode : null, otherKey: other.hasKey() === true, lastProvider }),
+      status: () => Object.freeze({ main: main.provider, other: other.provider, pinned: pinned(), pinnedUntil: pinned() ? pinnedUntil : null, pinnedCode: pinned() ? pinnedCode : null, otherKey: other.hasKey() === true, lastProvider, lastCode, lastAt, degraded: degraded() }),
     }),
   })
 }

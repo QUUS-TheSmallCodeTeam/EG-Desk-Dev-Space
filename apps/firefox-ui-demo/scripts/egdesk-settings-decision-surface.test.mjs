@@ -83,7 +83,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const one = (parent, selector) => { const hits = parent.querySelectorAll(selector); assert.equal(hits.length, 1, selector); return hits[0]; };
 // Browsers move focus to the body when the focused element leaves the document; the fixture does not, so do it here.
 { const doc0 = null; }
-async function mount({ mode = 'on', configured = true, savedKey = true } = {}) {
+async function mount({ mode = 'on', configured = true, savedKey = true, providers = null } = {}) {
   const document = documentFixture();
   // browser behaviour: removing the focused element (or its ancestor) drops focus
   const origCreate = document.createElement;
@@ -99,8 +99,8 @@ async function mount({ mode = 'on', configured = true, savedKey = true } = {}) {
     bindingAccountKey: accountKey, bindingState: 'verified', conversationId: 'synthetic-dm', agent: { profileId: profile.id, revision: 1 } };
   const state = { sourceRefs: { cardsByKey: {} }, codex: { activeThreadId: room.id, hudView: 'conversation', chatCapabilities: ['choice'], authStatus: auth, connected: true,
     threadDraftRevisions: { room: 0 }, activityRoomGeneration: 1 }, contextSuggest: { byThread: {} } };
-  const server = { configured, mode, keyHint: savedKey ? '…WXYZ' : null, boardRevision: 'b'.repeat(64), posts: [], choicePosts: 0, scenario: 'verified', externalWriteWaits: 0 };
-  const statusBody = () => ({ configured: server.configured, mode: server.mode, store: server.configured ? 'configured' : 'missing', keyHint: server.keyHint, savedAt: 1, model: 'gpt-6-luna', boardRevision: server.boardRevision, budget: { month: '2026-11', inputTokens: 0, cap: null } });
+  const server = { configured, mode, keyHint: savedKey ? '…WXYZ' : null, boardRevision: 'b'.repeat(64), posts: [], choicePosts: 0, scenario: 'verified', externalWriteWaits: 0, providers: providers ? () => providers : null };
+  const statusBody = () => ({ configured: server.configured, mode: server.mode, store: server.configured ? 'configured' : 'missing', keyHint: server.keyHint, savedAt: 1, model: 'gpt-6-luna', boardRevision: server.boardRevision, budget: { month: '2026-11', inputTokens: 0, cap: null }, ...(server.providers ? { providers: server.providers() } : {}) });
   const listeners = new Set(); const notices = []; let choice = null;
   const ctx = {
     state, document, AccountSettingsView, ChatState, console, cardSeq: 0, cardZ: 0,
@@ -129,9 +129,9 @@ async function mount({ mode = 'on', configured = true, savedKey = true } = {}) {
       await settle();
       if (path === '/decision/status') return reply(200, statusBody());
       if (path === '/decision/mode' && init.method === 'POST') { server.mode = body.mode; server.posts.push(`mode:${body.mode}`); return reply(200, { mode: server.mode }); }
-      if (path === '/decision/credential' && init.method === 'DELETE') { server.configured = false; server.keyHint = null; server.posts.push('delete'); return reply(200, statusBody()); }
+      if (path === '/decision/credential' && init.method === 'DELETE') { server.configured = false; server.keyHint = null; server.posts.push(`delete${new URL(url).search}`); return reply(200, statusBody()); }
       if (path === '/decision/credential' && init.method === 'POST') {
-        server.posts.push(`save:${body.apiKey}`);
+        server.posts.push(`save:${body.apiKey}${body.provider ? `:${body.provider}` : ''}`);
         const sc = server.scenario;
         if (sc === 'verified') { server.configured = true; server.keyHint = `…${body.apiKey.slice(-4)}`; return reply(200, { ...statusBody(), verification: 'verified' }); }
         if (sc === 'rate_limited') { server.configured = true; server.keyHint = `…${body.apiKey.slice(-4)}`; return reply(200, { ...statusBody(), verification: 'rate_limited' }); }
@@ -227,3 +227,45 @@ test('a mode change in another window: [이유 묻기] re-checks and falls back 
   assert.equal(m.input.value, '어느 일정이 맞나요?');
   assert.equal(m.server.choicePosts, 1);
 });
+
+// L121 (flag EGDESK_DECISION_PROVIDER_UI): the provider line, per-provider key rows, and the Gemini key save/clear. Flag off: the panel has none of it.
+const providerBlock = (fallback, keys = { gemini: { saved: true, source: 'saved' }, openai: { saved: false, source: null } }) =>
+  ({ main: { provider: 'gemini', model: 'gemini-test' }, models: { gemini: 'gemini-test', openai: 'openai-test' }, fallback, keys });
+test('provider line: 꺼짐 / 준비됨 / 지금 대체 중, one line, no key value, nothing extra when the flag is off', async () => {
+  const off = await mount({ mode: 'on' }); off.openSettings('key'); await drain()
+  const offCard = settingsCard(off)
+  assert.equal(q(offCard, '[data-testid="settings-decision-provider-line"]'), null); assert.equal(q(offCard, '[data-testid="settings-decision-target"]'), null)
+  assert.equal(offCard.querySelectorAll('[data-testid="settings-decision-hint"]').length, 1, 'the old single key row')
+  for (const [fallback, expected] of [[{ state: 'off', reason: null, until: null }, '대체 꺼짐'], [{ state: 'ready', reason: null, until: null }, '대체 준비됨'],
+    [{ state: 'active', reason: 'rate_limited', until: Date.now() + 40_000 }, '대체 지금 대체 중 (요청 한도, ']]) {
+    const m = await mount({ mode: 'on', providers: providerBlock(fallback) }); m.openSettings('key'); await drain()
+    const card = settingsCard(m), line = q(card, '[data-testid="settings-decision-provider-line"]')
+    assert.equal(card.querySelectorAll('[data-testid="settings-decision-provider-line"]').length, 1)
+    assert.ok(text(line).startsWith('주력 Gemini gemini-test · ') && text(line).includes(expected), text(line))
+    assert.ok(text(line).includes('Gemini 키 저장됨') && text(line).includes('OpenAI 키 없음'))
+    assert.equal(card.querySelectorAll('[data-testid="settings-decision-provider-key"]').length, 2)
+    assert.ok(!text(card).includes('설정 파일'), 'no hint about changing the main provider')
+  }
+})
+test('Gemini key saved from the screen names its provider; deleting names it in the path; the field is emptied', async () => {
+  const m = await mount({ mode: 'on', configured: false, savedKey: false, providers: providerBlock({ state: 'off' }, { gemini: { saved: false, source: null }, openai: { saved: true, source: 'saved' } }) })
+  m.openSettings('key'); await drain(); const card = settingsCard(m); m.server.scenario = 'verified'
+  assert.equal(q(card, '[data-testid="settings-decision-key"]').getAttribute('aria-label'), 'Gemini API 키', 'defaults to the main provider')
+  const field = q(card, '[data-testid="settings-decision-key"]'); field.value = 'AIzaSyntheticGeminiKey-0123456789abcd'
+  q(card, '[data-testid="settings-decision-save"]').click(); await drain()
+  assert.deepEqual(m.server.posts, ['save:AIzaSyntheticGeminiKey-0123456789abcd:gemini']); assert.equal(q(card, '[data-testid="settings-decision-key"]').value ?? '', '')
+  assert.ok(!text(card).includes('AIzaSyntheticGeminiKey'), 'the typed key is not shown anywhere')
+  // pick OpenAI as the target, then delete its row
+  q(card, '[data-testid="settings-decision-target"][data-provider="openai"]').click(); await drain()
+  assert.equal(q(card, '[data-testid="settings-decision-key"]').getAttribute('aria-label'), 'OpenAI API 키')
+  q(card, '[data-testid="settings-decision-delete"][data-provider="openai"]').click(); await drain()
+  assert.deepEqual(m.server.posts.at(-1), 'delete?provider=openai'); assert.match(text(q(card, '[data-testid="settings-decision-result"]')), /OpenAI 키를 지웠습니다/)
+})
+test('a Gemini key file in use: no delete, Gemini is not a save target, the field goes to OpenAI', async () => {
+  const m = await mount({ mode: 'on', providers: providerBlock({ state: 'ready' }, { gemini: { saved: true, source: 'file' }, openai: { saved: false, source: null } }) })
+  m.openSettings('key'); await drain(); const card = settingsCard(m)
+  assert.ok(text(q(card, '[data-testid="settings-decision-provider-key"][data-provider="gemini"]')).includes('Gemini 키 저장됨 (키 파일)'))
+  assert.equal(q(card, '[data-testid="settings-decision-delete"][data-provider="gemini"]'), null)
+  assert.ok(q(card, '[data-testid="settings-decision-target"][data-provider="gemini"]').disabled)
+  assert.equal(q(card, '[data-testid="settings-decision-key"]').getAttribute('aria-label'), 'OpenAI API 키')
+})

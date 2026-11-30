@@ -260,7 +260,8 @@ test('flag off: no provider words anywhere and the plain client is unchanged', a
   assert.match(bridge, /const decisionClientBase = !decisionFallbackOn \? decisionMainClient : createFallbackDecisionClient/)
   assert.match(bridge, /decisionFallbackOn \? stampCalibrationProvider\(decisionCalibrationLogBase[^)]*\)[^:]*: decisionCalibrationLogBase/)
   assert.match(bridge, /\.\.\.\(decisionFallbackOn \? \{ fallbackActive:/)
-  assert.match(bridge, /decisionOtherCredentials = decisionFallbackOn \? openDecisionCredentialStore/)
+  // L121: the other store is opened for the settings screen too (flag EGDESK_DECISION_PROVIDER_UI); it is handed on as decisionOtherCredentials only with the fallback flag
+  assert.match(bridge, /decisionOtherCredentials = decisionFallbackOn \? decisionOtherStore : null/)
   // the flag is on the real-engine check's do-not-reproduce list
   assert.match(readFileSync(new URL('./egdesk-real-engine-check.mjs', import.meta.url), 'utf8'), /'EGDESK_DECISION_FALLBACK'/)
 })

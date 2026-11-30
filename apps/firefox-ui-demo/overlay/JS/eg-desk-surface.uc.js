@@ -18947,7 +18947,7 @@
       // Settings '결정 모델 · OpenAI Decisions': only the /decision/* routes.
       // A refusal carries its code and the provider's verification status.
       async decisionRequest(path, { method = 'GET', body } = {}) {
-        if (!/^\/decision\/(?:status|credential|mode)$/.test(path)) throw new Error('Invalid decision path');
+        if (!/^\/decision\/(?:status|credential(?:\?provider=(?:gemini|openai))?|mode)$/.test(path)) throw new Error('Invalid decision path');
         const changing = method !== 'GET';
         if (changing) { choiceSettingsGeneration++; choiceSettingsWriting++; emit(); }
         try {
@@ -24269,7 +24269,7 @@
     // --- 결정 모델 · OpenAI Decisions: key, verification and mode, apart from
     // the engine cards. The key field is emptied right after the POST; only
     // the bridge's hint is shown again. Read once per Settings visit.
-    const decision = { status: null, loaded: false, loading: false, busy: false, outcome: null };
+    const decision = { status: null, loaded: false, loading: false, busy: false, outcome: null, target: null }; // target: the provider word the key field saves for (L121, flag on only)
     const decisionApi = (path, init) => {
       const api = bridge();
       if (!api?.decisionRequest) return Promise.reject(Object.assign(new Error('Decision settings unavailable'), { status: 0 }));
@@ -24299,16 +24299,22 @@
         if (doc && hadFocus && (!active || active === doc.body || !active.isConnected)) keyField()?.focus?.({ preventScroll: true });
       }
     };
+    // The provider the key field is for: the person's pick, else the main provider; null while the provider block is absent (flag off).
+    const decisionTargetProvider = () => {
+      const block = AccountSettingsView.decisionSettingsView(decision.status, { connected: state.codex.connected }).providers;
+      return block ? (block.rows.some(row => row.provider === decision.target && row.canSave) ? decision.target : (block.rows.find(row => row.provider === block.main && row.canSave) || block.rows.find(row => row.canSave) || block.rows[0]).provider) : null;
+    };
     const saveDecisionKey = (input) => runDecision(async () => {
       const apiKey = input.value.trim();
       input.value = '';
       if (!apiKey) return;
-      try { const result = await decisionApi('/decision/credential', { method: 'POST', body: { apiKey } }); decision.status = result; decision.outcome = AccountSettingsView.decisionCredentialOutcome({ result }); }
-      catch (error) { decision.outcome = AccountSettingsView.decisionCredentialOutcome({ error }); }
+      const provider = decisionTargetProvider();
+      try { const result = await decisionApi('/decision/credential', { method: 'POST', body: provider ? { apiKey, provider } : { apiKey } }); decision.status = result; decision.outcome = AccountSettingsView.decisionCredentialOutcome({ result, provider }); }
+      catch (error) { decision.outcome = AccountSettingsView.decisionCredentialOutcome({ error, provider }); }
     });
-    const deleteDecisionKey = () => runDecision(async () => {
-      try { decision.status = await decisionApi('/decision/credential', { method: 'DELETE' }); decision.outcome = { phase: 'done', text: '키를 지웠습니다.' }; }
-      catch (error) { decision.outcome = AccountSettingsView.decisionCredentialOutcome({ error }); }
+    const deleteDecisionKey = (provider = null) => runDecision(async () => {
+      try { decision.status = await decisionApi(provider ? `/decision/credential?provider=${provider}` : '/decision/credential', { method: 'DELETE' }); decision.outcome = { phase: 'done', text: provider ? AccountSettingsView.DECISION_PROVIDER_UI_TEXT.deleted(AccountSettingsView.DECISION_PROVIDER_UI_TEXT.names[provider]) : '키를 지웠습니다.' }; }
+      catch (error) { decision.outcome = AccountSettingsView.decisionCredentialOutcome({ error, provider }); }
     });
     const setDecisionMode = (mode) => runDecision(async () => {
       try { const result = await decisionApi('/decision/mode', { method: 'POST', body: { mode } }); decision.status = { ...(decision.status || {}), mode: result.mode }; decision.outcome = null; }
@@ -24318,23 +24324,37 @@
       if (!decision.loaded && !decision.loading) void loadDecision();
       const view = AccountSettingsView.decisionSettingsView(decision.status, { connected: state.codex.connected });
       const busy = decision.busy;
+      // L121 (flag EGDESK_DECISION_PROVIDER_UI): with a provider block the key field names its provider; without one everything below is as before.
+      const PT = AccountSettingsView.DECISION_PROVIDER_UI_TEXT, pv = view.providers || null;
+      const target = pv ? pv.rows.find(row => row.provider === decisionTargetProvider()) : null;
+      const inputPlaceholder = target ? PT.placeholder[target.provider] : 'sk-proj-…', inputLabel = target ? PT.inputLabel(target.name) : 'OpenAI API 키';
+      const inputOff = !view.canSave || busy || (pv && !target?.canSave);
       const input = el('input', { type: 'password', class: 'egd-settings-decision-input', autocomplete: 'off', spellcheck: 'false',
-        placeholder: 'sk-proj-…', 'aria-label': 'OpenAI API 키', disabled: !view.canSave || busy ? 'true' : null, data: { testid: 'settings-decision-key' },
+        placeholder: inputPlaceholder, 'aria-label': inputLabel, disabled: inputOff ? 'true' : null, data: { testid: 'settings-decision-key' },
         'aria-describedby': decision.outcome?.phase === 'error' ? 'egd-settings-decision-result' : null,
         onkeydown: (event) => { if (event.key === 'Enter') { event.preventDefault(); void saveDecisionKey(input); } } });
       return el('section', { class: 'egd-settings-section egd-settings-decision', 'aria-label': AccountSettingsView.DECISION_SECTION_TITLE,
         data: { testid: 'settings-decision', state: view.status, mode: view.mode || 'unknown' } },
         el('div', { class: 'egd-settings-section-title' }, AccountSettingsView.DECISION_SECTION_TITLE),
         el('p', { class: 'egd-settings-section-sub' }, view.scopeNote),
+        pv ? el('div', { class: 'egd-settings-decision-note', role: 'status', data: { testid: 'settings-decision-provider-line' } }, pv.line) : null,
+        ...(pv ? pv.rows.map(row => el('div', { class: 'egd-settings-decision-key-row', data: { testid: 'settings-decision-provider-key', provider: row.provider, saved: String(row.saved) } },
+          el('span', { class: 'egd-settings-decision-hint' }, row.text),
+          row.canDelete ? el('button', { class: 'egd-settings-btn', type: 'button', disabled: busy ? 'true' : null, data: { testid: 'settings-decision-delete', provider: row.provider },
+            onclick: () => { void deleteDecisionKey(row.provider); } }, PT.deleteKey(row.name)) : null)) : [
         el('div', { class: 'egd-settings-decision-key-row' },
           el('span', { class: 'egd-settings-decision-hint', data: { testid: 'settings-decision-hint' } }, view.keyLine),
           view.canDelete ? el('button', { class: 'egd-settings-btn', type: 'button', disabled: busy ? 'true' : null, data: { testid: 'settings-decision-delete' },
-            onclick: () => { void deleteDecisionKey(); } }, '키 지우기') : null),
+            onclick: () => { void deleteDecisionKey(); } }, '키 지우기') : null)]),
+        pv ? el('div', { class: 'egd-settings-decision-modes', role: 'radiogroup', 'aria-label': PT.targetLabel },
+          ...pv.rows.map(row => el('button', { type: 'button', role: 'radio', 'aria-checked': String(row.provider === target?.provider),
+            class: `egd-settings-decision-mode${row.provider === target?.provider ? ' egd-settings-decision-mode-on' : ''}`, disabled: busy || !row.canSave ? 'true' : null,
+            data: { testid: 'settings-decision-target', provider: row.provider }, onclick: () => { decision.target = row.provider; redrawDecision(); } }, row.name))) : null,
         view.storeNote ? el('div', { class: 'egd-settings-decision-note', role: 'status' }, view.storeNote) : null,
         el('div', { class: 'egd-settings-decision-key-row' }, input,
           el('button', { class: 'egd-settings-btn egd-settings-btn-primary', type: 'button', disabled: !view.canSave || busy ? 'true' : null,
             data: { testid: 'settings-decision-save' }, onclick: () => { void saveDecisionKey(input); } }, busy ? '확인하는 중…' : '확인 후 저장')),
-        el('p', { class: 'egd-settings-section-sub' }, view.keyActionNote),
+        el('p', { class: 'egd-settings-section-sub' }, target ? PT.verifyNote(target.name) : view.keyActionNote),
         decision.outcome ? el('div', { id: 'egd-settings-decision-result', class: `egd-settings-decision-result egd-settings-decision-result-${decision.outcome.phase}`,
           role: decision.outcome.phase === 'error' ? 'alert' : 'status', data: { testid: 'settings-decision-result', phase: decision.outcome.phase } }, decision.outcome.text) : null,
         el('div', { class: 'egd-settings-decision-modes', role: 'radiogroup', 'aria-label': '저장된 결정 모델 모드' },

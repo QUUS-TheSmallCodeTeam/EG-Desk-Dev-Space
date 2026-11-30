@@ -73,7 +73,8 @@ test('the bridge applies the bundle before it reads any flag, gives every turn-j
   assert.match(bridge, /decisionContext: \{[^]*?client: modeGatedClient\(decisionClient, \{ mode: \(\) => bridgeSettings\.decisionContext\.mode, configured: \(\) => (decisionCredentials\.getApiKey\(\) !== null|decisionConfigured\(\)) \}\)/)
   // round l (L102): `configured` is the saved product keys only: the main provider's, plus the other provider's store, which exists only while EGDESK_DECISION_FALLBACK is on
   assert.match(bridge, /const decisionConfigured = \(\) => decisionCredentials\.getApiKey\(\) !== null \|\| \(decisionOtherCredentials !== null && decisionOtherCredentials\.getApiKey\(\) !== null\)/)
-  assert.match(bridge, /const decisionOtherCredentials = decisionFallbackOn \? openDecisionCredentialStore\(\{ dataDir: path\.join\(dataDir, 'settings'\), provider: decisionOtherProvider,[^]*?\}\) : null/)
+  // round l (L121): the other provider's store is also opened while EGDESK_DECISION_PROVIDER_UI is on (settings screen), but only the fallback flag hands it to `decisionOtherCredentials`
+  assert.match(bridge, /const decisionOtherStore = \(decisionFallbackOn \|\| decisionProviderUiOn\) \? openDecisionCredentialStore\(\{ dataDir: path\.join\(dataDir, 'settings'\), provider: decisionOtherProvider,[^]*?\}\) : null\nconst decisionOtherCredentials = decisionFallbackOn \? decisionOtherStore : null/)
   assert.ok(!/decisionContext: \{[^]*?\n\s+client: decisionClient,/.test(bridge.slice(bridge.indexOf('decisionContext: {'), bridge.indexOf('decisionContext: {') + 900)), 'the decisionContext does not take the bare client')
   assert.match(bridge, /openDecisionCredentialStore\(\{ dataDir: path\.join\(dataDir, 'settings'\)(, provider: decisionProvider[^]*?)? \}\)/); assert.equal(DECISION_CREDENTIAL_FILE, 'egdesk-decision-credential.json')
   assert.match(bridge, /getApiKey: \(\) => decisionCredentials\.getApiKey\(\)/)

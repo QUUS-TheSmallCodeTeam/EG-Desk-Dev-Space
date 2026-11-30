@@ -488,23 +488,86 @@ const DECISION_NOT_REPLACED_TEXT = Object.freeze({
   rate_limited: '새 키가 요청 한도에 걸렸습니다',
 });
 
+// L121 (flag EGDESK_DECISION_PROVIDER_UI): every new word of the provider status line and the per-provider key rows, in one place (awaiting approval).
+// Particles: 이/가 and 을/를 follow the last syllable of the name (Gemini, OpenAI end in a vowel sound).
+export const DECISION_PROVIDER_UI_TEXT = Object.freeze({
+  names: Object.freeze({ gemini: 'Gemini', openai: 'OpenAI' }),
+  main: provider => `주력 ${provider}`,
+  fallbackLabel: '대체',
+  fallbackOff: '꺼짐',
+  fallbackReady: '준비됨',
+  fallbackActive: detail => `지금 대체 중${detail ? ` (${detail})` : ''}`,
+  reasons: Object.freeze({ rate_limited: '요청 한도', spend_limit_reached: '사용 한도', no_credit: '크레딧 없음', server_error: '서버 오류', timeout: '응답 지연',
+    unreachable: '연결 안 됨', not_configured: '키 없음', invalid_key: '키 오류', model_unavailable: '모델 사용 불가', other: '오류' }),
+  untilToday: clock => `오늘 ${clock}까지`,
+  untilTomorrow: clock => `내일 ${clock}까지`,
+  untilSoon: '잠시 동안',
+  keyRow: (name, saved, fromFile) => `${name} 키 ${saved ? (fromFile ? '저장됨 (키 파일)' : '저장됨') : '없음'}`,
+  deleteKey: name => `${name} 키 지우기`,
+  targetLabel: '저장할 키',
+  placeholder: Object.freeze({ gemini: 'AIza…', openai: 'sk-proj-…' }),
+  inputLabel: name => `${name} API 키`,
+  fileInUse: '키 파일의 키를 쓰고 있어 덮어쓰지 않았습니다.',
+  keyInvalid: 'API 키 형식이 아닙니다.',
+  verifyNote: name => `확인 후 저장을 누르면 키 확인을 위해 ${name}에 요청을 보냅니다.`,
+  deleted: name => `${name} 키를 지웠습니다.`,
+});
+
+const KST_MS = 9 * 3600 * 1000, DAY_MS = 24 * 3600 * 1000;
+function untilText(until, now) {
+  const T = DECISION_PROVIDER_UI_TEXT;
+  if (!Number.isFinite(until)) return T.untilSoon;
+  const kst = until + KST_MS, today = Math.floor((now + KST_MS) / DAY_MS), day = Math.floor(kst / DAY_MS);
+  const h = Math.floor((kst % DAY_MS) / 3600000), m = Math.floor((kst % 3600000) / 60000);
+  const clock = m === 0 ? `${h}시` : `${h}시 ${m}분`;
+  return day > today ? T.untilTomorrow(clock) : T.untilToday(clock);
+}
+
+/**
+ * decisionProviderView(providers, { now }) → { line, rows } for the provider block of GET /decision/status (null when absent or malformed).
+ * line: one line, e.g. '주력 Gemini gemini-… · 대체 준비됨 · Gemini 키 저장됨 · OpenAI 키 없음'. rows: per provider, with the name and whether its key can be saved or removed.
+ */
+export function decisionProviderView(providers, { now = Date.now() } = {}) {
+  if (!object(providers) || !object(providers.main) || !object(providers.fallback) || !object(providers.keys)) return null;
+  const T = DECISION_PROVIDER_UI_TEXT, nameOf = word => T.names[word] || null;
+  const mainName = nameOf(providers.main.provider);
+  if (!mainName) return null;
+  const model = typeof providers.main.model === 'string' ? providers.main.model : '';
+  const fb = providers.fallback;
+  const fallback = fb.state === 'ready' ? T.fallbackReady
+    : fb.state === 'active' ? T.fallbackActive([T.reasons[fb.reason] || (fb.reason ? T.reasons.other : ''), untilText(fb.until, now)].filter(Boolean).join(', '))
+      : T.fallbackOff;
+  const rows = ['gemini', 'openai'].map(word => {
+    const key = object(providers.keys[word]) ? providers.keys[word] : {};
+    const saved = key.saved === true, fromFile = saved && key.source === 'file';
+    return { provider: word, name: T.names[word], model: object(providers.models) && typeof providers.models[word] === 'string' ? providers.models[word] : '',
+      saved, fromFile, text: T.keyRow(T.names[word], saved, fromFile), canDelete: saved && !fromFile, canSave: !fromFile };
+  });
+  return { main: providers.main.provider, line: [`${T.main(mainName)} ${model}`.trim(), `${T.fallbackLabel} ${fallback}`, ...rows.map(row => row.text.replace(/ \(키 파일\)$/, ''))].join(' · '), rows };
+}
+
 /** Korean line for a /decision/credential verification status. */
-export function decisionVerificationText(status) {
-  return DECISION_VERIFICATION_TEXT[status] || DECISION_VERIFICATION_TEXT.unreachable;
+export function decisionVerificationText(status, provider = null) {
+  const base = DECISION_VERIFICATION_TEXT[status] || DECISION_VERIFICATION_TEXT.unreachable;
+  // L121: with a provider named (flag on) the same sentences speak of that provider and its model; without one, exactly the old text
+  if (provider !== 'gemini') return base;
+  return base.replaceAll('OpenAI', DECISION_PROVIDER_UI_TEXT.names.gemini).replace('gpt-6-luna', 'Gemini 결정 모델');
 }
 
 /**
  * decisionSettingsView(status, { connected }) → what the section shows.
  * status: GET /decision/status (or null while unknown).
  */
-export function decisionSettingsView(status, { connected = false } = {}) {
+export function decisionSettingsView(status, { connected = false, now = Date.now() } = {}) {
   const known = connected && object(status);
   const configured = known && status.configured === true;
   const mode = known && DECISION_MODES.some(choice => choice.value === status.mode) ? status.mode : null;
   const storeBroken = known && ['unreadable', 'unsupported', 'unavailable'].includes(status.store);
   const hint = configured && typeof status.keyHint === 'string' ? status.keyHint : null;
   const budget = known && object(status.budget) && Number.isSafeInteger(status.budget.inputTokens) ? status.budget : null;
+  const providers = known ? decisionProviderView(status.providers, { now }) : null;
   return {
+    ...(providers ? { providers } : {}),
     scopeNote: '일반 대화나 Board에서 일부 자동 선별에 쓰는 별도 API입니다. 이 설정과 관계없이 자료를 직접 고르거나 로컬 기록을 볼 수 있습니다.',
     invocationNote: '저장된 모드와 키는 실행 기록이 아닙니다. 실제 선별 기록이 있으면 해당 실행의 활동 기록에서 볼 수 있습니다.',
     keyActionNote: '확인 후 저장을 누르면 키 확인을 위해 OpenAI에 요청을 보냅니다.',
@@ -531,23 +594,25 @@ export function decisionSettingsView(status, { connected = false } = {}) {
  * result: the 200 answer of POST /decision/credential; error: a failed request
  * ({ status, code, verification }).
  */
-export function decisionCredentialOutcome({ result = null, error = null } = {}) {
+export function decisionCredentialOutcome({ result = null, error = null, provider = null } = {}) {
   if (result && !error) {
     const verification = typeof result.verification === 'string' ? result.verification : 'verified';
     // A key alone does nothing while the mode is 끔: say so next to the switch the person has to use.
-    const base = decisionVerificationText(verification);
+    const base = decisionVerificationText(verification, provider);
     const modeHint = result.mode === 'off' ? `${/[.。]$/.test(base) ? ' ' : ' · '}모드가 ‘끔’이라 아직 쓰이지 않습니다. 아래에서 ‘사용’을 고르면 쓸 수 있습니다.` : '';
     return { phase: verification === 'verified' ? 'done' : 'warning', verification, text: base + modeHint };
   }
   if (error?.code === 'DECISION_KEY_NOT_REPLACED') {
     const verification = typeof error.verification === 'string' ? error.verification : 'unreachable';
-    const why = DECISION_NOT_REPLACED_TEXT[verification] || decisionVerificationText(verification);
+    const why = DECISION_NOT_REPLACED_TEXT[verification] || decisionVerificationText(verification, provider);
     return { phase: 'error', verification, text: `${why} · 새 키로 바꾸지 않았습니다. 지금 쓰는 키는 그대로입니다. 기존 키를 지운 뒤에는 이 키도 저장할 수 있습니다.` };
   }
   if (error?.code === 'DECISION_KEY_REJECTED') {
     const verification = typeof error.verification === 'string' ? error.verification : 'unreachable';
-    return { phase: 'error', verification, text: `${decisionVerificationText(verification)} · 키를 저장하지 않았습니다.` };
+    return { phase: 'error', verification, text: `${decisionVerificationText(verification, provider)} · 키를 저장하지 않았습니다.` };
   }
+  if (error?.code === 'DECISION_KEY_FILE_IN_USE') return { phase: 'error', verification: null, text: DECISION_PROVIDER_UI_TEXT.fileInUse };
+  if (error?.code === 'DECISION_KEY_INVALID' && provider) return { phase: 'error', verification: null, text: DECISION_PROVIDER_UI_TEXT.keyInvalid };
   if (error?.code === 'DECISION_KEY_INVALID') return { phase: 'error', verification: null, text: 'API 키 형식이 아닙니다. sk-로 시작하는 키를 붙여 넣어 주세요.' };
   if (error?.code === 'DECISION_STORE_UNAVAILABLE' || error?.code === 'DECISION_STORE_FAILED') return { phase: 'error', verification: null, text: '이 컴퓨터에서 키를 저장하지 못했습니다.' };
   return { phase: 'error', verification: null, text: '브리지에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.' };
