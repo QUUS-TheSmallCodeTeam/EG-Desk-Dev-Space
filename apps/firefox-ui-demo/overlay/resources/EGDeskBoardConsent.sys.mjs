@@ -13,7 +13,7 @@ export const BOARD_CONSENT_FEATURES = Object.freeze({
   decisionFirst: Object.freeze({ on: true, scope: 'turn', reason: null }), // the decision model's pick of a read-only command: that Agent's own folder, that turn only, stores nothing
   topicReuse: Object.freeze({ on: false, scope: 'dm-room', reason: 'topic memory is pinned to one native DM room and one person-to-Agent answer pair; a Board message is answered by several Agents' }),
   topicSave: Object.freeze({ on: false, scope: 'dm-room', reason: 'the topic graph needs one assistant answer per person message in order; Board answers of other Agents would enter one Agent\'s topics' }),
-  pastSpeech: Object.freeze({ on: false, scope: 'dm-thread', reason: 'saved utterances carry no speaker Agent, so another Agent\'s or person\'s words would be reused as this Agent\'s' }),
+  pastSpeech: Object.freeze({ on: true, scope: 'board-agent', reason: null }), // L87: each Agent's own earlier lines (and the person's lines to it) in one Board Thread of this Board, keyed (Board, room, Agent); every line is re-checked against the run that wrote it
   evidenceRead: Object.freeze({ on: false, scope: 'dm-row', reason: 'row grants are created only in a DM; a Board has no way for the person to grant a row, so enabling it would read nothing' }),
 });
 export const BOARD_CONSENT_ORDER = Object.freeze(Object.keys(BOARD_CONSENT_FEATURES));
@@ -24,11 +24,13 @@ export const BOARD_CONSENT_TEXT = Object.freeze({
   menu: '허락…',
   menuTitle: '이 Board 대화에서 켤 수 있는 기능 고르기',
   heading: '이 Board 대화에서 허락',
-  labels: Object.freeze({ nunchiBrowser: '브라우저 눈치 판정', decisionFirst: '결정 모델 빠른 경로' }),
+  labels: Object.freeze({ nunchiBrowser: '브라우저 눈치 판정', decisionFirst: '결정 모델 빠른 경로', pastSpeech: 'Agent별 지난 발언 재사용' }),
   titles: Object.freeze({
     nunchiBrowser: '브라우저 작업 대화에서 결정 모델이 내 말을 판정하게 합니다',
     decisionFirst: '결정 모델이 읽기 전용 명령을 먼저 골라 돌리게 합니다',
+    pastSpeech: '이 Board의 Board Thread에서 각 Agent가 자기 지난 발언과 내가 그 Agent에게 한 말만 다시 쓰게 합니다',
   }),
+  speechCandidateTitle: '이 Board에서 허용한 이 Agent의 최근 발언',
   saved: '허락을 저장했습니다.',
   saveFailed: '허락을 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
 });

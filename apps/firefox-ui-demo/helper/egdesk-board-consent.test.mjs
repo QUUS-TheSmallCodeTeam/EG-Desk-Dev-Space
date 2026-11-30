@@ -13,8 +13,8 @@ const withFlag = (value, fn) => { const old = process.env.EGDESK_BOARD_CONSENT; 
 
 test('six features are classified; only the ones whose meaning survives a Board can be turned on', () => {
   assert.deepEqual(BC.BOARD_CONSENT_ORDER, ['nunchiBrowser', 'decisionFirst', 'topicReuse', 'topicSave', 'pastSpeech', 'evidenceRead'])
-  assert.deepEqual(BC.BOARD_CONSENT_ENABLEABLE, ['nunchiBrowser', 'decisionFirst'])
-  for (const id of ['topicReuse', 'topicSave', 'pastSpeech', 'evidenceRead']) assert.ok(BC.BOARD_CONSENT_FEATURES[id].reason.length > 10)
+  assert.deepEqual(BC.BOARD_CONSENT_ENABLEABLE, ['nunchiBrowser', 'decisionFirst', 'pastSpeech']) // round l (L106): pastSpeech joined (Board+room+Agent scope, L87)
+  for (const id of ['topicReuse', 'topicSave', 'evidenceRead']) assert.ok(BC.BOARD_CONSENT_FEATURES[id].reason.length > 10)
   assert.deepEqual(Object.keys(BC.BOARD_CONSENT_TEXT.labels), BC.BOARD_CONSENT_ENABLEABLE)
 })
 
@@ -34,10 +34,11 @@ test('setConsentFeature stores agenda.consent, never mutates, removes an empty c
   assert.equal(BC.setConsentFeature(two.body, 'decisionFirst', true).reason, 'same')
   const off = BC.setConsentFeature(BC.setConsentFeature(two.body, 'decisionFirst', false).body, 'nunchiBrowser', false)
   assert.deepEqual(off.body, b)
-  for (const f of ['topicReuse', 'topicSave', 'pastSpeech', 'evidenceRead', 'nope']) assert.equal(BC.setConsentFeature(b, f, true).changed, false)
+  for (const f of ['topicReuse', 'topicSave', 'evidenceRead', 'nope']) assert.equal(BC.setConsentFeature(b, f, true).changed, false)
   assert.equal(BC.setConsentFeature({ cards: [] }, 'decisionFirst', true).reason, 'invalid')
   // a saved body that names a feature that stays off reads as not consented
-  assert.deepEqual(BC.consentFeaturesOf(body('x', { features: ['topicSave', 'pastSpeech', 'decisionFirst'], grantedAt: 1 })), ['decisionFirst'])
+  assert.deepEqual(BC.consentFeaturesOf(body('x', { features: ['topicSave', 'pastSpeech', 'decisionFirst'], grantedAt: 1 })), ['decisionFirst', 'pastSpeech'])
+  assert.deepEqual(BC.consentFeaturesOf(body('x', { features: ['topicSave', 'evidenceRead', 'decisionFirst'], grantedAt: 1 })), ['decisionFirst'])
 })
 
 test('Desk store keeps agenda.consent and the helper reads it per Board (flag, other Board, no consent, unknown Board)', t => {
@@ -67,7 +68,7 @@ test('Desk store keeps agenda.consent and the helper reads it per Board (flag, o
 test('the four features with a DM-only meaning keep their Board checks untouched; the two enabled ones check consent only for Board turns', () => {
   for (const frag of ['context.board || body.boardId != null ||\n          Object.hasOwn(context, \'boardActor\') || setup?.mode() !== \'on\'', 'context.board || body.boardId != null || Object.hasOwn(context,\'boardActor\') || typeof this.store?.speechSource', 'context.board || body.boardId != null || Object.hasOwn(context, \'boardActor\') || !context.profileRun?.binding?.profileId'])
     assert.ok(runtimeSrc.includes(frag), frag)
-  assert.ok(!/boardConsentAllows\(body, context, '(topic|pastSpeech|evidence)/.test(runtimeSrc))
+  assert.ok(!/boardConsentAllows\(body, context, '(topic|evidence)/.test(runtimeSrc))
   assert.match(runtimeSrc, /\(!context\.board && body\.boardId == null\) \|\| this\.boardConsentAllows\(body, context, 'nunchiBrowser'\)/)
   assert.match(runtimeSrc, /context\.peerDispatch \|\| \(\(context\.board \|\| body\.boardId != null\) && !this\.boardConsentAllows\(body, context, 'decisionFirst'\)\)/)
 })
