@@ -5,7 +5,7 @@ import { MEMBRAIN_FACT_TEXT, factConfirmText, planFact } from './egdesk-membrain
 import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { windowLogProvenance } from './egdesk-ontology-window-log.mjs'
-import { choiceQuestion, compactText, decisionThresholds, readChoice, uniqueOptions } from './egdesk-decision-questions.mjs'
+import { choiceQuestion, compactText, decisionInput, decisionThresholds, readChoice, RECENT_ONLY_THIS, uniqueOptions } from './egdesk-decision-questions.mjs'
 
 // MemBrain's background ontology upkeep (round j, L71; flag EGDESK_MEMBRAIN_ONTOLOGY, default off).
 //
@@ -31,6 +31,15 @@ export const MEMBRAIN_CHANGE_TEXT = Object.freeze({
   newConcept: '새 개념',
   conceptBody: ({ planTitle, from }) => `"${planTitle}" 계획에서 ${from} 대신 쓰기로 한 개념입니다.`,
 })
+
+// Round l (L129, flag EGDESK_MEMBRAIN_COMPLETE_CHECK; not approved yet): a completion report whose target differs from the plan's own parts. The confirmation says the plan
+// is recorded as completed WITH the change (structure in parentheses, same shape as MEMBRAIN_CHANGE_TEXT.confirm). Its words do not depend on a last syllable.
+export const MEMBRAIN_COMPLETE_TEXT = Object.freeze({
+  changed: structure => ` (${structure.from} → ${structure.to ?? MEMBRAIN_CHANGE_TEXT.newConcept}) 계획과 다른 대상으로 바뀐 채 완료한 것으로 기록합니다.`,
+})
+// The two options of the completion check (question name plan_target).
+export const TARGET_SAME = 'Same as the plan'
+export const TARGET_DIFFERENT = 'Different from the plan'
 
 // The two answers the decision model has besides a concept or occurrence of the graph (also the options' values).
 export const STRUCTURE_NONE = '해당 없음'
@@ -95,6 +104,7 @@ export function narrativePrompt({ message, plannedTitle, plannedBody, currentTit
     'You maintain a knowledge-base page for EG-Desk. The person just reported that a planned change has happened.',
     'Rewrite the PLANNED page as the new PRESENT page: say what is now true, in the same language and Markdown style as the pages below.',
     'Use only facts found in the pages and in the person\'s words. Do not invent details. Reply with only the page text.',
+    ...(structureChange ? ['', `[structure change recorded with this edit] The plan was carried out with "${structureChange.to}" in place of "${structureChange.from}"; the new present page must state "${structureChange.to}".`] : []),
     '', `[person's words]\n${String(message).slice(0, 2000)}`,
     '', `[current page: ${currentTitle}]\n${String(currentBody).slice(0, 6000)}`,
     '', `[planned page: ${plannedTitle}]\n${String(plannedBody).slice(0, 6000)}`,
@@ -125,7 +135,7 @@ export function planDescription(graph, snapshotId) {
  * → { status: 'none'|'uncertain'|'fallback'|'structure', structure?: { refId, fromConceptId, from, toConceptId: string|null, to: string|null }, receipt }
  * An answer that is unsure, unreadable or fails leaves the plan's text-only change (no structure).
  */
-export async function planStructureChange({ graph, snapshotId, planTitle, message, client, thresholds: overrides, timeoutMs, signal } = {}) {
+export async function planStructureChange({ graph, snapshotId, planTitle, message, client, thresholds: overrides, timeoutMs, signal, recent = [] } = {}) {
   const thresholds = decisionThresholds(overrides)
   const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
   const parts = []
@@ -137,12 +147,13 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
     parts.push({ label: labelOf(occurrence), description: `${occurrence.relation}${parent ? ` of ${labelOf(parent)}` : ''}`, item: occurrence })
   }
   if (!client || !parts.length) return { status: 'none', receipt: null }
-  const input = `Message:\n${String(message || '').trim()}\n\nPlan: ${compactText(planTitle, 120)}`
+  const input = `${decisionInput(message, recent)}\n\nPlan: ${compactText(planTitle, 120)}`
+  const only = cleanRecent(recent).length ? RECENT_ONLY_THIS : ''
   const options = uniqueOptions([{ label: STRUCTURE_NONE, description: 'The message changes the plan without replacing any listed part by another.', item: null }, ...parts])
   const receipt = { useCase: 'timeline.structure' }
   let first
   try {
-    first = await client.decide({ input, questions: [choiceQuestion('plan_part', 'The message changes a plan. Which listed part of the plan does it replace with something else?', options)], timeoutMs, signal })
+    first = await client.decide({ input, questions: [choiceQuestion('plan_part', 'The message changes a plan. Which listed part of the plan does it replace with something else?' + only, options)], timeoutMs, signal })
   } catch { return { status: 'fallback', receipt } }
   const pick = readChoice(first.answers, 'plan_part', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   Object.assign(receipt, { part: { value: pick.value, confidence: pick.confidence, state: pick.state }, usage: first.usage })
@@ -157,7 +168,7 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
   if (pool.length) {
     let second
     try {
-      second = await client.decide({ input: `${input}\nReplaced part: ${labelOf(part)}`, questions: [choiceQuestion('replacement', `What does the message replace "${labelOf(part)}" with? Choose ${CONCEPT_NONE} if the listed concepts do not include it.`, toOptions)], timeoutMs, signal })
+      second = await client.decide({ input: `${input}\nReplaced part: ${labelOf(part)}`, questions: [choiceQuestion('replacement', `What does the message replace "${labelOf(part)}" with? Choose ${CONCEPT_NONE} if the listed concepts do not include it.` + only, toOptions)], timeoutMs, signal })
     } catch { return { status: 'fallback', receipt } }
     const to = readChoice(second.answers, 'replacement', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
     receipt.replacement = { value: to.value, confidence: to.confidence, state: to.state }
@@ -170,6 +181,39 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
 }
 
 /**
+ * planCompleteTarget({ graph, snapshotId, planTitle, message, client, thresholds?, recent?, ... })
+ * Round l (L129, flag EGDESK_MEMBRAIN_COMPLETE_CHECK). A completion report is first asked whether it speaks of the plan's own parts or of something
+ * else (question plan_target). 'same' leaves the report as it is; a sure 'different' asks planStructureChange which part is replaced by what;
+ * anything unsure, unreadable, failing, or a different target that cannot be named is 'rest' (nothing is proposed). Nothing is written here.
+ * → { status: 'same'|'structure'|'rest', structure?, receipt }
+ */
+export async function planCompleteTarget({ graph, snapshotId, planTitle, message, client, thresholds: overrides, timeoutMs, signal, recent = [] } = {}) {
+  const thresholds = decisionThresholds(overrides)
+  const hasParts = (Array.isArray(graph?.occurrences) ? graph.occurrences : []).some(item => item?.snapshotId === snapshotId && item.parentRef != null)
+  if (!client || !hasParts) return { status: 'same', receipt: null }
+  const only = cleanRecent(recent).length ? RECENT_ONLY_THIS : ''
+  const held = planDescription(graph, snapshotId)
+  const options = uniqueOptions([
+    { label: TARGET_SAME, description: "The message speaks of the plan's own listed parts as they are.", item: 'same' },
+    { label: TARGET_DIFFERENT, description: "The message speaks of something other than the plan's listed parts (another thing instead of one of them).", item: 'different' }])
+  const receipt = { useCase: 'timeline.complete_target' }
+  let answered
+  try {
+    answered = await client.decide({ input: `${decisionInput(message, recent)}\n\nPlan: ${compactText(planTitle, 120)}${held ? `\n${held}` : ''}`,
+      questions: [choiceQuestion('plan_target', 'The message reports that a plan is done. Does it speak of the same things the plan lists, or of something different from them?' + only, options)], timeoutMs, signal })
+  } catch { return { status: 'rest', receipt } }
+  const pick = readChoice(answered.answers, 'plan_target', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  Object.assign(receipt, { target: { value: pick.value, confidence: pick.confidence, state: pick.state }, usage: answered.usage })
+  if (pick.state !== 'accepted') return { status: 'rest', receipt }
+  const chosen = options.find(option => option.value === pick.value)?.item
+  if (chosen === 'same') return { status: 'same', receipt }
+  if (chosen !== 'different') return { status: 'rest', receipt }
+  const named = await planStructureChange({ graph, snapshotId, planTitle, message, client, thresholds: overrides, timeoutMs, signal, recent })
+  receipt.structure = named.receipt
+  return named.status === 'structure' ? { status: 'structure', structure: named.structure, receipt } : { status: 'rest', receipt }
+}
+
+/**
  * createMembrainOntology({ enabled, store, client, writeText, now?, thresholds?, timeoutMs? })
  *   enabled(): the flag. store(): the OntologyStore (or null). client: the decision-model client (decide()).
  *   writeText({ prompt, turn, signal }) → text | null: the subscription engine's one-off turn for the conversation named by turn.
@@ -177,7 +221,7 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
  *   With both, a proposal from an Agent's conversation is written as that Agent's own record (the common layer stays as it is) unless the person
  *   confirms with scope 'common' (the 'promote' button). Without them (flag off) nothing below changes.
  */
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -196,6 +240,10 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   const screenProvenance = (message, turn) => { if (!windowLogOn()) return {}; let roomName = null; try { roomName = roomOf(turn) } catch { roomName = null } return windowLogProvenance({ roomName, message }) }
   // Round l (L114, flag EGDESK_MEMBRAIN_FACTS, default off; only with the ontology flag): a concrete fact about a listed thing is kept as a fact node.
   const factsOn = () => { try { return on() && (typeof factsEnabled === 'function' ? factsEnabled() : factsEnabled) === true } catch { return false } }
+  // Round l (L129, flag EGDESK_MEMBRAIN_RECENT_CONTEXT, default off): the plan-change judgments (which plan, what happened, which part) also see the earlier messages (context only).
+  const recentOn = () => { try { return on() && (typeof recentContext === 'function' ? recentContext() : recentContext) === true } catch { return false } }
+  // Round l (L129, flag EGDESK_MEMBRAIN_COMPLETE_CHECK, default off): a completion report is checked against the plan's own parts before it is proposed.
+  const completeCheckOn = () => { try { return on() && (typeof completeCheck === 'function' ? completeCheck() : completeCheck) === true } catch { return false } }
   const pending = new Map()
   const jobs = new Map()
   const activeStore = async () => { try { return (typeof store === 'function' ? await store() : store) ?? null } catch { return null } }
@@ -230,14 +278,15 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     // Each open plan now also carries the labels its own snapshot holds, as the ontology wrote them (no rule picks anything here).
     const openItems = candidatesFromOntologyGraph(graph).filter(item => item.id.startsWith(SNAPSHOT_PREFIX) && item.timeSlice === 'planned')
       .map(item => item.summary ? item : { ...item, summary: planDescription(graph, item.id.slice(SNAPSHOT_PREFIX.length)) })
-    const plan = await planTimelineTransition({ message: text, openItems, client, thresholds })
+    const planRecent = recentOn() ? await earlierOf(turn, text) : []
+    const plan = await planTimelineTransition({ message: text, openItems, client, thresholds, ...(planRecent.length ? { recent: planRecent } : {}) })
     if (resting()) return { status: 'skipped', reason: 'provider_fallback' } // the main provider failed during this very turn
     if (plan.status === 'needs_reasoning' && plan.item?.id?.startsWith(SNAPSHOT_PREFIX)) {
       // the decision model chose 'changed': same confirmation flow, the text is rewritten in place after the person confirms
       const already = sameReport(plan.item.id.slice(SNAPSHOT_PREFIX.length))
       if (already) return { status: 'applied', changeId: already.changeId }
       // Round k (L76): the decision model also says what the plan's structure loses and gains (nothing is written yet)
-      const changed = await planStructureChange({ graph, snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), planTitle: plan.item.title, message: text, client, thresholds })
+      const changed = await planStructureChange({ graph, snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), planTitle: plan.item.title, message: text, client, thresholds, ...(planRecent.length ? { recent: planRecent } : {}) })
       const structure = changed.status === 'structure' ? changed.structure : null
       // Round l (L117, flag EGDESK_MEMBRAIN_PLAN_TIME): a new time in the change message replaces the plan's time (only a dated answer; the Agent's private record changes no common plan)
       const timed = planTimeOn() && !agent ? await readChangeTime({ message: text, client, thresholds, sentAt: now() }) : null
@@ -284,11 +333,20 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     const already = sameReport(proposal.itemId.slice(SNAPSHOT_PREFIX.length))
     if (already) return { status: 'applied', changeId: already.changeId }
     const kind = proposal.to === 'present' ? 'complete' : 'cancel'
+    // Round l (L129): does the completion speak of the plan's own parts, or of something else? Different and named: proposed as completed WITH the change; different but unsure: rested.
+    let checked = null
+    if (kind === 'complete' && completeCheckOn()) {
+      checked = await planCompleteTarget({ graph, snapshotId: proposal.itemId.slice(SNAPSHOT_PREFIX.length), planTitle: proposal.title, message: text, client, thresholds, ...(planRecent.length ? { recent: planRecent } : {}) })
+      if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
+      if (checked.status === 'rest' || (checked.status === 'structure' && agent)) return { status: 'uncertain', reason: 'complete_target', receipt: { ...plan.receipt, completeTarget: checked.receipt } }
+    }
+    const completeStructure = checked?.status === 'structure' ? checked.structure : null
     const proposalId = `prop-${randomUUID()}`
-    pending.set(proposalId, { proposalId, kind, snapshotId: proposal.itemId.slice(SNAPSHOT_PREFIX.length), title: proposal.title, message: text,
+    pending.set(proposalId, { proposalId, kind, snapshotId: proposal.itemId.slice(SNAPSHOT_PREFIX.length), title: proposal.title, message: text, ...(completeStructure ? { structure: completeStructure } : {}),
       turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null, ...(agent ? { agent } : {}) })
     trim(pending, MAX_PENDING)
-    return { status: 'proposal', proposalId, title: proposal.title, kind, confirmText: scoped(fixParticle(plan.confirmText, proposal.title), agent), ...(agent ? { scope: 'agent' } : {}), receipt: plan.receipt }
+    return { status: 'proposal', proposalId, title: proposal.title, kind, confirmText: scoped(fixParticle(plan.confirmText, proposal.title) + (completeStructure ? MEMBRAIN_COMPLETE_TEXT.changed(completeStructure) : ''), agent), ...(agent ? { scope: 'agent' } : {}),
+      ...(completeStructure ? { structure: { from: completeStructure.from, to: completeStructure.to } } : {}), receipt: checked ? { ...plan.receipt, completeTarget: checked.receipt } : plan.receipt }
   }
 
   const scoped = (sentence, agent) => (agent ? `${sentence} ${AGENT_SCOPE_TEXT.privateNote}` : sentence)
@@ -357,7 +415,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       const change = entry.kind === 'change'
       const doc = id => graph.nodes.find(node => node.id === id)
       if (!planned || (!current && !change) || !doc(planned.id) || (!change && !doc(current.id))) return fail(job, 'snapshot_missing')
-      if (change && entry.structure && !privateTo) {
+      if ((change || entry.kind === 'complete') && entry.structure && !privateTo) {
         const { structure } = entry
         let toLabel = structure.to
         if (structure.toConceptId === null) {

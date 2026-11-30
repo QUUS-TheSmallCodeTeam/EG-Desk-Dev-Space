@@ -1,4 +1,4 @@
-import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
+import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions, uniqueOptions, RECENT_MAX, RECENT_CHARS, cleanRecent, RECENT_HEADING, RECENT_ONLY_THIS, decisionInput } from './egdesk-decision-questions.mjs'
 import { isOntologySelfDescription } from './egdesk-context-setup.mjs'
 import { checkTimeExpression, pastTimeQuestions, planTimeQuestions, planTimeSuffix, plannedTimeRecord, readPlanTime } from './egdesk-membrain-plan-time.mjs'
 
@@ -107,18 +107,7 @@ export function pastContinuationOf(graph, subjectId) {
  */
 // Round l (L128): the person's earlier messages of the same conversation (at most 3, 500 characters each, oldest first) are shown to the decision model as context only,
 // so a sentence like "내년엔 서버 랙으로 바꿀 거야" can find the thing an earlier sentence named. They are never the statement's ground and never recorded. Empty: nothing changes.
-export const RECENT_MAX = 3
-export const RECENT_CHARS = 500
-export function cleanRecent(recent) {
-  if (!Array.isArray(recent)) return []
-  return recent.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim().slice(0, RECENT_CHARS)).slice(-RECENT_MAX)
-}
-export const RECENT_HEADING = "Earlier messages of the person in this conversation (context only to tell which thing the Message is about; never the thing to record, never the ground for what the Message states; oldest first):"
-export const RECENT_ONLY_THIS = ' Judge only the Message itself; the earlier messages are no ground for this answer.'
-export const decisionInput = (message, recent) => {
-  const earlier = cleanRecent(recent)
-  return `Message:\n${String(message || '').trim()}` + (earlier.length ? `\n\n${RECENT_HEADING}\n${earlier.map(item => `- ${item}`).join('\n')}` : '')
-}
+export { RECENT_MAX, RECENT_CHARS, cleanRecent, RECENT_HEADING, RECENT_ONLY_THIS, decisionInput }
 
 export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal, planTime = false, past = false, sentAt = Date.now(), recent = [] } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }

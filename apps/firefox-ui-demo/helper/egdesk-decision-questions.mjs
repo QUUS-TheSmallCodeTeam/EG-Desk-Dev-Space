@@ -102,3 +102,17 @@ export function readChoice(answers, name, { minConfidence, minMargin = 0 } = {})
   const accepted = !tiedAtTop && answer.confidence >= minConfidence && margin >= minMargin
   return { state: accepted ? 'accepted' : 'uncertain', value: answer.choice, confidence: answer.confidence, margin, ranked }
 }
+
+// Moved here from egdesk-membrain-create.mjs (round l, L129) so the plan-change judgments can use it without an import cycle; create.mjs re-exports every name.
+export const RECENT_MAX = 3
+export const RECENT_CHARS = 500
+export function cleanRecent(recent) {
+  if (!Array.isArray(recent)) return []
+  return recent.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim().slice(0, RECENT_CHARS)).slice(-RECENT_MAX)
+}
+export const RECENT_HEADING = "Earlier messages of the person in this conversation (context only to tell which thing the Message is about; never the thing to record, never the ground for what the Message states; oldest first):"
+export const RECENT_ONLY_THIS = ' Judge only the Message itself; the earlier messages are no ground for this answer.'
+export const decisionInput = (message, recent) => {
+  const earlier = cleanRecent(recent)
+  return `Message:\n${String(message || '').trim()}` + (earlier.length ? `\n\n${RECENT_HEADING}\n${earlier.map(item => `- ${item}`).join('\n')}` : '')
+}
