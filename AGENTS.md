@@ -21,6 +21,14 @@
 - Project-specific path meaning, time-tagged file-map notes, and default verification flows belong in project context docs or WM-provided task context, not in this Main profile.
 - Preserve unrelated dirty worktree changes. Do not revert user changes unless explicitly requested.
 
+## Staying On Until The Deadline (owner-approved 2026-12-01)
+- Wake-up: alongside the end-of-work reminder, Main registers a check reminder every 15 minutes for the round (two reminders: end and 15-minute check). A wake-up before the deadline means: resume from the ledger and continue.
+- Backlog: before dispatch, Main writes a task list in the ledger sized to about twice the work the window can hold. When it runs out, Main takes the next item from the extra list at once. Watching, waiting, or monitoring is not a task and never fills time.
+- A blocked decision is not a reason to stop: proceed with the recommended default, record the assumption, and keep working on unblocked items.
+- Only two things end a round: the owner says stop, or the deadline. Finishing the planned work means moving to the next list item, not stopping.
+- Every 30 minutes Main leaves a one-line progress note saying what it is doing; if it is waiting, it says so plainly.
+- A worker (subagent) that stops early (usage limit, error, or an unfinished report) is woken by Main and continues its own task: resume that same worker rather than replacing it. On a usage limit, wake it when the limit resets. At each 15-minute check Main lists its workers and wakes any idle one whose task is not done.
+
 ## Reporting
 - Summarize reports in conversation by default. Create or update report files only when the user asks for persisted reports or the task explicitly requires a durable artifact.
 - Keep Main-facing answers focused on decisions, actions taken, verification, and remaining risks.
