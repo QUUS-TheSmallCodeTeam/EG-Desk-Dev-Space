@@ -6889,8 +6889,9 @@ export class CodexChatRuntime {
     report.outcome = 'writer_failed'
     try {
       const engine = this.engineOf(run.conversationId), slot = this.threadOperationSlot(run.conversationId)
-      if (!this.canPrivateFork(engine, slot) && !this.privateFreshOnly(run)) { report.outcome = 'no_fork'; return null }
-      const out = await this.internalTurns.run({ engine, slot, freshOnly: this.privateFreshOnly(run), parentThreadId: run.conversationId, timeoutMs, text: prompt, parentEphemeral: run.stateless === true, fresh: this.internalFresh(run) })
+      const claudePrivate = this.claudePrivateForkOn(run, engine)
+      if (!this.canPrivateFork(engine, slot) && !this.privateFreshOnly(run) && !claudePrivate) { report.outcome = 'no_fork'; return null }
+      const out = await this.internalTurns.run({ engine, slot, freshOnly: this.privateFreshOnly(run), ...(claudePrivate ? { privateFork: true } : {}), parentThreadId: run.conversationId, timeoutMs, text: prompt, parentEphemeral: run.stateless === true, fresh: this.internalFresh(run) })
       const text = cleanIntermediate(out.text)
       if (!text) { report.outcome = 'writer_empty'; return null }
       if (prior.includes(text)) { report.outcome = 'repeat'; return null }
@@ -7400,8 +7401,10 @@ export class CodexChatRuntime {
 
   canInternalTurn(run) {
     if (this.privateFreshOnly(run)) return true
-    try { const engine = this.engineOf(run.conversationId); return this.canPrivateFork(engine, this.threadOperationSlot(run.conversationId)) } catch { return false }
+    try { const engine = this.engineOf(run.conversationId); return this.canPrivateFork(engine, this.threadOperationSlot(run.conversationId)) || this.claudePrivateForkOn(run, engine) } catch { return false }
   }
+  /** L96: developer flag EGDESK_CLAUDE_PRIVATE_FORK (default off): a Claude run whose engine can branch (L81) runs its internal turns (briefing design / redesign / component text, heartbeat writer) on a private fork of the conversation (L82 privateFork), any refusal falls back to the fresh thread. MemBrain's body write is not among them. */
+  claudePrivateForkOn(run, engine = null) { try { const e = engine ?? this.engineOf(run.conversationId); return process.env.EGDESK_CLAUDE_PRIVATE_FORK === 'on' && this.runEngine(run) === 'claude' && this.canClaudeRevisionFork(e, this.threadOperationSlot(run.conversationId)) } catch { return false } }
   /** L81: an engine whose fork is for the person's branch only (Claude: forkUserOnly) does not run private turns on a fork. */
   /** L82: developer flag EGDESK_CLAUDE_DRAFT_REVISE (default off), for a Claude run only; Codex and every run with the flag off are exactly as before. */
   claudeDraftReviseOn(run) { try { return process.env.EGDESK_CLAUDE_DRAFT_REVISE === 'on' && this.runEngine(run) === 'claude' } catch { return false } }
@@ -7441,7 +7444,7 @@ export class CodexChatRuntime {
     try {
       if (!this.canInternalTurn(run)) return null
       // outputSchema (cycle 30, briefing flag): the turn's final message is constrained by it; absent, the turn is exactly what it was.
-      const out = await this.internalTurns.run({ freshOnly: this.privateFreshOnly(run), engine: this.engineOf(run.conversationId), slot: this.threadOperationSlot(run.conversationId), parentThreadId: run.conversationId, signal, timeoutMs, text, parentEphemeral: run.stateless === true, fresh: this.internalFresh(run, { preamble, effort, model }), ...(typeof onStart === 'function' ? { onStart } : {}), ...(outputSchema ? { outputSchema } : {}) })
+      const out = await this.internalTurns.run({ freshOnly: this.privateFreshOnly(run), ...(this.claudePrivateForkOn(run) ? { privateFork: true } : {}), engine: this.engineOf(run.conversationId), slot: this.threadOperationSlot(run.conversationId), parentThreadId: run.conversationId, signal, timeoutMs, text, parentEphemeral: run.stateless === true, fresh: this.internalFresh(run, { preamble, effort, model }), ...(typeof onStart === 'function' ? { onStart } : {}), ...(outputSchema ? { outputSchema } : {}) })
       return out.text || null
     } catch { return null }
   }
