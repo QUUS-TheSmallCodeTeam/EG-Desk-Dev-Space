@@ -182,8 +182,9 @@ With the flag off the API above is all there is: no write route, no job, no chan
 - The screen (round j): a confirmation line under the answer of a turn the decision model marked `answer_type: timeline_update`; the job is polled
   until done, then '되돌리기' calls `revert` and an open ontology window reloads. An unsure judgment (below `transition` 0.85) proposes nothing and
   returns a content-free receipt.
-- After a reload the screen asks again for the last marked turn; `propose` answers `applied` (no decision call) when that turn's change is in
-  `membrainLog` and not reverted, so an applied `change` is not offered twice. `confirm` refuses a turn from another conversation than the
+- After a reload the screen asks again for the last marked turn; `propose` answers `applied` (no decision call) when that turn's change, or a
+  change made from the same person's message (another Board Thread member's run), is in `membrainLog` and not reverted, so an applied
+  `change` is not offered twice. `confirm` refuses a turn from another conversation than the
   proposal's (`turn_mismatch`). A dismissed line is kept only in memory and comes back after a reload.
 - Round j isolated check (2026-11-30, a copy profile and temporary data): complete wrote 18 rows (future → present/observed, present →
   past/superseded, new text by the subscription engine); the screen's 되돌리기 left the graph equal to the original except `membrainLog`; a second
