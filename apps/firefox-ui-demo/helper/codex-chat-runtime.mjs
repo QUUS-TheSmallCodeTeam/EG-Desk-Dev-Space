@@ -5064,7 +5064,7 @@ export class CodexChatRuntime {
   // The Board the turn's Board Thread is bound to (members' turns carry the room in context.board.room); null while the flag is off.
   boundBoardOf(context) {
     if (process.env.EGDESK_BOARD_THREAD_BIND !== 'on') return null
-    const room = idText(context?.board?.room) ?? (context?.board ? idText(context?.clientThreadId) : null)
+    const room = idText(context?.board?.room) ?? idText(context?.board?.roomClientThreadId) ?? (context?.board ? idText(context?.clientThreadId) : null) // a live Board turn record names its room as roomClientThreadId (a member's own thread is board-member:..., not the room)
     if (!room || typeof this.store?.getRoomBoard !== 'function') return null
     try { return this.store.getRoomBoard(room) ?? null } catch { return null }
   }

@@ -199,3 +199,14 @@ test('bridge: capability listed only with the flag; the real-engine check does n
   assert.match(server, /process\.env\.EGDESK_BOARD_THREAD_BIND === 'on' \? \{ boardThreadBind: true \} : \{\}/)
   assert.match(read('egdesk-real-engine-check.mjs'), /'EGDESK_BOARD_THREAD_BIND',/)
 })
+
+test('L87: a live member turn (context.board = the run record, room named roomClientThreadId) reaches the bound Board', () => {
+  const chat = runtimeWith(fakeStore({ room: 'a' }))
+  const member = { board: { roomClientThreadId: 'room', profileId: 'p2', reason: 'mentioned' }, clientThreadId: 'board-member:abc' }
+  withFlag('on', () => {
+    assert.equal(chat.boundBoardOf(member), 'a')
+    assert.equal(chat.placeOriginOf({ placeBoardId: 'card' }, member), 'a')
+    assert.equal(chat.boundBoardOf({ board: { roomClientThreadId: 'room' }, clientThreadId: 'room' }), 'a')
+  })
+  withFlag(undefined, () => assert.equal(chat.boundBoardOf(member), null))
+})
