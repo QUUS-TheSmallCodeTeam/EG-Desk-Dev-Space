@@ -166,3 +166,9 @@ test('a boardDraw flag that arrives after the Desk was restored draws the rail o
   const body = surface.slice(at, surface.indexOf('\n  }\n', at))
   assert.match(body, /if \(on && state\.codex\?\.boardDrawUi !== true\) window\.setTimeout\(\(\) => \{[^\n]*try \{ scheduleBoardRailSync\(\); \} catch \{\}/)
 })
+
+test('review: the Board list is walked only for the answer that carries a place', () => {
+  const fn = surface.slice(surface.indexOf('function placeNavRowFor('), surface.indexOf('function syncPlaceNavChips('));
+  const early = fn.indexOf("if (lastOfRun !== true || !PlaceNav.attachedPlaces(run).length) return null;");
+  assert.ok(early > 0 && early < fn.indexOf('placeNavBoardTitles()'), 'the cheap checks come before the Board list');
+});

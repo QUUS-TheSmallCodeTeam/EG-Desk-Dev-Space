@@ -100,8 +100,10 @@ test('round j iso restart: a topics read that could not run (store link not read
   const timers = []; let synced = 0
   const run = retry(Screen, { setTimeout: (f, ms) => timers.push([f, ms]) }, () => { synced++ })
   const entry = { at: 123, retries: 0 }
-  for (let i = 0; i < 7; i++) run(entry)
+  for (let i = 0; i < 5; i++) run(entry)
   assert.equal(entry.at, 0)
+  for (let i = 0; i < 2; i++) run(entry)
+  assert.ok(entry.at > 0, 'tries used up: back to the 20 s mark, not a read on every sync (review)')
   assert.deepEqual(timers.map(([, ms]) => ms), [2000, 4000, 6000, 8000, 10000])
   timers.forEach(([f]) => f()); assert.equal(synced, 5)
 })
@@ -137,4 +139,22 @@ test('round j iso: the summary line folds like the screen, and the route leaves 
   assert.deepEqual(Screen.topicChips(P.shownTopics(list, P.PLACE_TOPIC_ROUTE_LIMIT)).map(c => [c.title, c.label]), [['Time Facet', ''], ['Time Axis', ''], ['회사 서버', '계획'], ['회사 서버', '현재']])
   const route = readFileSync(new URL('./egdesk-desk-http.mjs', import.meta.url), 'utf8')
   assert.match(route, /topics: shownTopics\(desk\.placeTopics\(match\[1\]\), PLACE_TOPIC_ROUTE_LIMIT\)/)
+})
+
+test('review: a read that raced a turn\'s write is followed by one more read; a flag turned off removes the cards already drawn', () => {
+  const src = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
+  assert.match(src, /if \(entry\.again\) \{ entry\.again = false; entry\.at = 0; window\.setTimeout\(\(\) => \{ try \{ syncAllBoardRegionMarks\(\); \} catch \{\} \}, 0\); \}/)
+  const at = src.indexOf('function bridgePlaceTopicsField(bridgeState) {')
+  const field = src.slice(at, src.indexOf('\n  }\n', at) + 4)
+  const cat = src.indexOf('function clearPlaceTopicCards() {')
+  const clear = src.slice(cat, src.indexOf('\n  }\n', cat) + 4)
+  const removed = []; let cleared = 0; const timers = []
+  const region = { _egdTopicSig: 'x' }
+  const node = { closest: () => region, remove: () => removed.push('cards') }
+  const make = new Function('state', 'window', 'PlaceTopics', 'syncAllBoardRegionMarks', 'document', 'placeTopicCache', `${clear}\n${field}; return bridgePlaceTopicsField;`)
+  const fieldFn = make({ codex: { placeTopicsUi: true } }, { setTimeout: fn => timers.push(fn) }, { placeTopicsEnabled: b => b?.capabilities?.placeTopics === true }, () => {},
+    { querySelectorAll: () => [node] }, { clear: () => { cleared++ } })
+  assert.deepEqual(fieldFn({ capabilities: {} }), { placeTopicsUi: false })
+  timers.forEach(fn => fn())
+  assert.deepEqual(removed, ['cards']); assert.equal(cleared, 1); assert.equal(region._egdTopicSig, undefined)
 })

@@ -6496,7 +6496,7 @@
       entry.pending = true; entry.at = Date.now();
       Promise.resolve().then(() => deskStoreSync().placeTopics(boardId)).then(result => {
         entry.pending = false;
-        if (entry.again) { entry.again = false; entry.at = 0; }
+        if (entry.again) { entry.again = false; entry.at = 0; window.setTimeout(() => { try { syncAllBoardRegionMarks(); } catch {} }, 0); } // review: the read that raced the write is followed by one more
         if (!result || result.error || result.unavailable) { retryPlaceTopicsSoon(entry); return; }
         entry.retries = 0;
         entry.topics = result.topics;
@@ -6508,14 +6508,23 @@
   }
   // Round j (Main, iso restart): a read that could not run is not held back for the 20 s mark; it is tried again a few times (PlaceTopics.topicRetryDelay).
   function retryPlaceTopicsSoon(entry) {
-    entry.at = 0;
     entry.retries = (entry.retries || 0) + 1;
     const delay = PlaceTopics.topicRetryDelay(entry.retries);
-    if (delay !== null) window.setTimeout(() => { try { syncAllBoardRegionMarks(); } catch {} }, delay);
+    if (delay === null) { entry.at = Date.now(); return; } // review: tries used up, so a read that keeps failing waits for the 20 s mark again
+    entry.at = 0;
+    window.setTimeout(() => { try { syncAllBoardRegionMarks(); } catch {} }, delay);
   }
   // Round j (L73): a finished turn has just written its topics; read every shown Board again now instead of at the next 20 s mark. No new timer: the run.completed chat event is the signal.
   function refreshPlaceTopicsNow() {
     try { PlaceTopics.markTopicsStale(placeTopicCache); syncAllBoardRegionMarks(); } catch {}
+  }
+  function clearPlaceTopicCards() {
+    placeTopicCache.clear();
+    for (const node of document.querySelectorAll('.egd-board-region-topics')) {
+      const region = node.closest('.egd-board-region');
+      if (region) region._egdTopicSig = undefined;
+      node.remove();
+    }
   }
   function renderBoardRegionTopics(region, projection, entry) {
     const chips = PlaceTopics.topicChips(entry.topics);
@@ -12943,6 +12952,7 @@
   function activeBoardIdNow() { return state.boards.projections[state.boards.activeProjectionId]?.boardId || null; }
   // The row of chips under one answer. Moving goes through the same 'Board 열기' the rail uses (opens a closed Board, moves to an open one).
   function placeNavRowFor(run, lastOfRun) {
+    if (lastOfRun !== true || !PlaceNav.attachedPlaces(run).length) return null; // review: the Board list is walked only for the answer that carries a place
     const chips = PlaceNav.placeNavChips({ on: state.codex.placeContextUi === true, run, lastOfRun, activeBoardId: null, boardTitles: placeNavBoardTitles() });
     if (!chips.length) return null;
     const active = activeBoardIdNow();
@@ -13532,6 +13542,8 @@
     const on = PlaceTopics.placeTopicsEnabled(bridgeState);
     // Round j (Main, iso restart): the flag can arrive after the Desk was restored, and nothing else reads the shown Boards' topics until the next region sync.
     if (on && state.codex?.placeTopicsUi !== true) window.setTimeout(() => { try { syncAllBoardRegionMarks(); } catch {} }, 50);
+    // review: the bridge came back with the flag off while this window stayed open; the cards already drawn go with it.
+    if (!on && state.codex?.placeTopicsUi === true) window.setTimeout(() => { try { clearPlaceTopicCards(); } catch {} }, 0);
     return { placeTopicsUi: on };
   }
 

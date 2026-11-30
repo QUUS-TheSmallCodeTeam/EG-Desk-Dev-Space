@@ -348,3 +348,22 @@ test('round j iso: the decision model reads each open plan with the labels its s
   assert.equal(out.receipt.plan.state !== 'accepted' || out.receipt.kind.state !== 'accepted', true)
   assert.equal(JSON.stringify(store.readGraph()), before)
 })
+
+test('review: a turn whose change is logged and not reverted is answered from the log (no decision call, no second confirmation); another conversation cannot confirm it', async t => {
+  const { store } = fixture(t)
+  const client = decisionClient()
+  const m = createMembrainOntology({ enabled: () => true, store: () => store, client, writeText: async () => '서버 랙에서 Windows 가상 OS로 돌아간다.' })
+  const p = await m.propose({ message: MSG, turn: TURN })
+  assert.equal(p.status, 'proposal')
+  assert.deepEqual(m.confirm({ proposalId: p.proposalId, turn: { conversationId: 'other', runId: 'r9', answerId: 'other/r9' } }), { status: 'turn_mismatch' })
+  const job = await waitJob(m, m.confirm({ proposalId: p.proposalId, turn: TURN }).jobId)
+  assert.equal(job.status, 'done')
+  const calls = client.calls.length
+  const again = await m.propose({ message: MSG, turn: TURN })
+  assert.deepEqual(again, { status: 'applied', changeId: job.changeId })
+  assert.equal(client.calls.length, calls, 'no decision call for a logged turn')
+  const other = await m.propose({ message: MSG, turn: { conversationId: 'c1', runId: 'r2', answerId: 'c1/r2' } })
+  assert.notEqual(other.status, 'applied')
+  assert.equal((await m.revert({ changeId: job.changeId })).status, 'reverted')
+  assert.equal((await m.propose({ message: MSG, turn: TURN })).status, 'proposal', 'a reverted change can be proposed again')
+})

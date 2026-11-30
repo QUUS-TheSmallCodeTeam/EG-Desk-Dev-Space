@@ -100,6 +100,12 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     const target = await activeStore()
     const graph = target ? target.readGraph() : null
     if (!graph) return { status: 'skipped', reason: 'no_ontology' }
+    // Review (round j): the screen asks again for the last marked turn after every reload. A turn whose change is in the log and not
+    // reverted is answered from the log: no decision call, no second confirmation of the same change (a 'change' leaves the plan open).
+    const asked = turnOf(turn)
+    const applied = asked.conversationId && asked.runId ? (Array.isArray(graph.membrainLog) ? graph.membrainLog : []).find(row => !row?.revertedAt
+      && row?.provenance?.turn?.conversationId === asked.conversationId && row?.provenance?.turn?.runId === asked.runId) : null
+    if (applied) return { status: 'applied', changeId: applied.changeId }
     // Round j (Main, iso run): with only its title and 'planned item' the decision model stayed unsure which plan a report was about.
     // Each open plan now also carries the labels its own snapshot holds, as the ontology wrote them (no rule picks anything here).
     const openItems = candidatesFromOntologyGraph(graph).filter(item => item.id.startsWith(SNAPSHOT_PREFIX) && item.timeSlice === 'planned')
@@ -166,12 +172,14 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     if (!entry) return { status: 'unknown_proposal' }
     if (entry.confirmedJob) return { status: 'running', jobId: entry.confirmedJob }
     if (now() - entry.createdAt > PROPOSAL_TTL_MS) { pending.delete(proposalId); return { status: 'expired' } }
+    // Review (round j): a confirmation for another conversation than the one the proposal came from does not run that conversation's engine.
+    const given = turnOf(turn)
+    if (given.conversationId && entry.turn.conversationId && given.conversationId !== entry.turn.conversationId) return { status: 'turn_mismatch' }
     const jobId = `job-${randomUUID()}`
     const job = { jobId, status: 'running', proposalId, kind: entry.kind, confirmationId: `conf-${randomUUID()}`, startedAt: new Date(now()).toISOString() }
     entry.confirmedJob = jobId
     jobs.set(jobId, job); trim(jobs, MAX_JOBS)
     // the confirming turn's identity wins; the proposal's own turn is the fallback
-    const given = turnOf(turn)
     const useTurn = given.conversationId ? given : entry.turn
     entry.turnUsed = useTurn
     void run(job, entry, useTurn).catch(() => fail(job, 'job_crashed'))
