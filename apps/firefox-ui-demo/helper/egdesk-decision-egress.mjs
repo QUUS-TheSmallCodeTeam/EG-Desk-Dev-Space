@@ -144,6 +144,9 @@ export const EGRESS_SITES = Object.freeze({
   'egdesk-browser-open-items.mjs': ['browser_task_record', 'page_text'], // L8 c37: the open task's goal and question, and the message, as yes/no predicates
   'egdesk-real-engine-browser-loop-hook.mjs': ['page_text'], // L8 c34: forwards the product's own browser-entry and step requests of a fixture turn (a logging wrapper; it declares nothing of its own)
   'egdesk-context-setup.mjs': ['speech_history', 'topic_history', 'memory_page'],
+  // Round k (L76): MemBrain's structure judgment for a plan change: the person's message (run_text) and the plan's parts and same-type concept labels from the ontology (memory_page), the same
+  // classes the plan-change proposal (planTimelineTransition, above) already sends for that proposal. Nothing is written by the call.
+  'egdesk-membrain-ontology.mjs': ['run_text', 'memory_page'],
   'egdesk-conversation-flow.mjs': ['run_facts'],
   // Work placement (L1 cycle 12): where a surface goes is a code rule; only content predicates are asked. "Same matter?" quotes the run's own
   // request (run_text) and a nearby card's label and excerpt, only for cards the host marked maySend (canvas_text); "does the result need the

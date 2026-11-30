@@ -15133,8 +15133,9 @@
                     }, '⋯'),
                   ),
                 ),
-                  profileLabel || showEngine || showSession || boardListTextOf(thread) ? el('div', { class: 'egd-codex-thread-meta-row' },
-                    boardListTextOf(thread) ? el('span', { class: 'egd-codex-thread-board', title: boardListTextOf(thread), data: { testid: 'chat-thread-board' } }, boardListTextOf(thread)) : null,
+                  // Round k (L77): the bound Board's name; the list harnesses compile this section without the helper, so it is called guardedly.
+                  profileLabel || showEngine || showSession || (typeof boardListTextOf === 'function' && boardListTextOf(thread)) ? el('div', { class: 'egd-codex-thread-meta-row' },
+                    typeof boardListTextOf === 'function' && boardListTextOf(thread) ? el('span', { class: 'egd-codex-thread-board', title: boardListTextOf(thread), data: { testid: 'chat-thread-board' } }, boardListTextOf(thread)) : null,
                     showSession ? buildCodexSessionBadge(thread, codexBridge) : null,
                     showEngine ? renderEngineBadge(thread) : null,
                     profileLabel ? el('span', { class: 'egd-codex-agent-profile-chip', title: profile.name }, profileLabel) : null,
