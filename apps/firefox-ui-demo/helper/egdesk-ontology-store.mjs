@@ -494,7 +494,7 @@ export class OntologyStore {
           let to;
           if (structure.toConceptId !== undefined) {
             to = graph.nodes.find(node => node.id === structure.toConceptId);
-            if (!to || to.snapshotId != null || to.timeSlice != null) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown target concept', 409);
+            if (!to || to.snapshotId != null || to.timeSlice != null || to.scope != null) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown target concept', 409); // round l: an Agent-only record is never a common plan's concept
             if (to.id === from.id) fail('ONTOLOGY_CHANGE_REFUSED', 'The occurrence already points at that concept', 409);
             if (to.layer !== from.layer || to.type !== from.type) fail('ONTOLOGY_CHANGE_REFUSED', 'The target concept is not of the same layer and type', 409);
           } else {
@@ -532,6 +532,48 @@ export class OntologyStore {
       this.#writeChanges(graph, changes, 'after', entry);
       this.#db.exec('COMMIT');
       return { changeId: entry.changeId, kind, subjectId: entry.subjectId, snapshotId, changed: changes.length + added.length };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
+  // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE): an Agent-only record about a planned snapshot. One new concept node (type 'agent_note', scope
+  // { agentProfileId, agentLabel }, about = the snapshot id) is added in one transaction; nothing common changes. The change record lists it in `added`,
+  // so revertChange() deletes exactly that node again. The planned snapshot itself stays as it is.
+  applyAgentNote({ agentProfileId, agentLabel = null, snapshotId, kind, label, body, summary, provenance, expectedGraphHash } = {}) {
+    this.#open();
+    textId(agentProfileId, 'agentProfileId');
+    textId(snapshotId, 'snapshotId');
+    if (!['complete', 'cancel', 'change'].includes(kind)) fail('INVALID_ONTOLOGY_CHANGE', 'Unknown transition kind');
+    if (typeof label !== 'string' || !label.trim() || label !== label.trim() || label.length > 120 || /[\r\n\0]/.test(label)) fail('INVALID_ONTOLOGY_CHANGE', 'An Agent record needs a one-line label');
+    if (typeof body !== 'string' || !body.trim() || body.length > MAX_BODY_CHARS || body.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'An Agent record needs a text of 1..' + MAX_BODY_CHARS + ' characters');
+    if (agentLabel !== null && (typeof agentLabel !== 'string' || agentLabel.length > 80 || /[\r\n\0]/.test(agentLabel))) fail('INVALID_ONTOLOGY_CHANGE', 'The Agent name must be one short line');
+    if (!plain(provenance) || typeof provenance.confirmationId !== 'string' || !provenance.confirmationId) fail('INVALID_ONTOLOGY_CHANGE', 'A confirmation id is required as provenance');
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const check = this.integrity();
+      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+      const target = graph.snapshots.find(item => item.snapshotId === snapshotId);
+      if (!target) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown snapshot', 404);
+      const doc = graph.nodes.find(node => node.id === target.id);
+      const id = conceptSlug(`agent-${label}`, new Set(graph.nodes.map(node => node.id)));
+      const firstLine = body.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? label;
+      const record = { id, label, type: 'agent_note', layer: doc?.layer ?? 'virtual', summary: summary ?? (firstLine.length > 160 ? `${firstLine.slice(0, 159)}…` : firstLine),
+        aliases: [], abbreviations: {}, path: `ontology/agent-notes/${id}.md`, ontologyPath: `agent-notes/${id}.md`, relations: {}, relationEdges: [], viewCells: [],
+        subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [],
+        body, scope: { agentProfileId, agentLabel }, about: snapshotId };
+      const entry = {
+        changeId: `chg-${sha256(`${provenance.confirmationId}\0${snapshotId}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
+        at: new Date().toISOString(), kind: 'agent_note', transition: kind, subjectId: target.subjectId, snapshotId,
+        provenance: JSON.parse(jsonText({ ...provenance, scope: 'agent', agentProfileId })), changes: [], added: [{ collection: 'nodes', key: id, record }],
+      };
+      this.#writeChanges(graph, [], 'after', entry);
+      this.#db.exec('COMMIT');
+      return { changeId: entry.changeId, kind: 'agent_note', subjectId: entry.subjectId, snapshotId, changed: 1, nodeId: id };
     } catch (cause) {
       try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
       throw cause;

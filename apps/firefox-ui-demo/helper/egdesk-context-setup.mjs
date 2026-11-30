@@ -2,6 +2,7 @@ import { SPEECH_AT_PAGE, SPEECH_RULES, SPEECH_THRESHOLDS, SPEECH_PREDICATE_BARS,
 import { DecisionError } from './egdesk-decision-client.mjs'
 import { previousReplyInput } from './egdesk-previous-reply.mjs'
 import { choiceQuestion, compactText, decisionThresholds, predicateQuestion, readChoice, readPredicate, sha256Hex, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
+import { graphForAgent } from './egdesk-ontology-agent-scope.mjs'
 
 // Pre-turn context setup with the decision model.
 //
@@ -677,7 +678,10 @@ export const ONTOLOGY_SELF_LAYERS = Object.freeze(['ontology', 'projection'])
 export function isOntologySelfDescription(node) {
   return record(node) && typeof node.layer === 'string' && (ONTOLOGY_SELF_LAYERS.includes(node.layer) || (node.layer.length > 0 && node.type === node.layer))
 }
-export function candidatesFromOntologyGraph(graph, { selfSkip = false } = {}) {
+// Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE): agentScope = { agentProfileId } names the turn's Agent. Agent-only records (nodes with a `scope`) of any other
+// Agent are never candidates, and with no Agent named only the common layer is. A graph without Agent-only records passes through untouched (flag off: no such record).
+export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentScope = null } = {}) {
+  const graph = graphForAgent(rawGraph, typeof agentScope?.agentProfileId === 'string' ? agentScope.agentProfileId : null)
   const out = []
   // Edges are kept as typed links (they used to be dropped). They only point between candidates that exist.
   const linksOf = new Map()

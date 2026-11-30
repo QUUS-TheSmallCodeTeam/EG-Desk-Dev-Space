@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { candidatesFromOntologyGraph, planTimelineTransition } from './egdesk-context-setup.mjs'
+import { AGENT_SCOPE_TEXT } from './egdesk-ontology-agent-scope.mjs'
 import { choiceQuestion, compactText, decisionThresholds, readChoice, uniqueOptions } from './egdesk-decision-questions.mjs'
 
 // MemBrain's background ontology upkeep (round j, L71; flag EGDESK_MEMBRAIN_ONTOLOGY, default off).
@@ -168,9 +169,15 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
  * createMembrainOntology({ enabled, store, client, writeText, now?, thresholds?, timeoutMs? })
  *   enabled(): the flag. store(): the OntologyStore (or null). client: the decision-model client (decide()).
  *   writeText({ prompt, turn, signal }) → text | null: the subscription engine's one-off turn for the conversation named by turn.
+ *   Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE): agentScope(): the flag. agentOf(turn) → { profileId, label } | null: the Agent whose conversation the turn belongs to.
+ *   With both, a proposal from an Agent's conversation is written as that Agent's own record (the common layer stays as it is) unless the person
+ *   confirms with scope 'common' (the 'promote' button). Without them (flag off) nothing below changes.
  */
-export function createMembrainOntology({ enabled, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS } = {}) {
+export function createMembrainOntology({ enabled, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, agentScope = false, agentOf = null } = {}) {
   const on = () => { try { return (typeof enabled === 'function' ? enabled() : enabled) === true } catch { return false } }
+  const scopeOn = () => { try { return (typeof agentScope === 'function' ? agentScope() : agentScope) === true && typeof agentOf === 'function' } catch { return false } }
+  // the Agent of this turn while the flag is on, else null (a failure to tell is 'no Agent': the report is then written as before, never to another Agent)
+  const whoAsked = async turn => { if (!scopeOn()) return null; try { const who = await agentOf(turn); return who && typeof who.profileId === 'string' && who.profileId ? { profileId: who.profileId, label: typeof who.label === 'string' && who.label ? who.label : null } : null } catch { return null } }
   const pending = new Map()
   const jobs = new Map()
   const activeStore = async () => { try { return (typeof store === 'function' ? await store() : store) ?? null } catch { return null } }
@@ -191,7 +198,9 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     // sentence said again about another plan ('끝났어') still asks (second review).
     const asked = turnOf(turn)
     const said = sha(text)
-    const log = (Array.isArray(graph.membrainLog) ? graph.membrainLog : []).filter(row => !row?.revertedAt)
+    const agent = await whoAsked(turn)
+    // an Agent-only record answers only that Agent's own repeat; it never stands in for a common change or another Agent's (round l)
+    const log = (Array.isArray(graph.membrainLog) ? graph.membrainLog : []).filter(row => !row?.revertedAt && (row?.provenance?.scope !== 'agent' || (agent !== null && row.provenance.agentProfileId === agent.profileId)))
     const applied = asked.conversationId && asked.runId ? log.find(row => row?.provenance?.turn?.conversationId === asked.conversationId
       && row?.provenance?.turn?.runId === asked.runId) : null
     if (applied) return { status: 'applied', changeId: applied.changeId }
@@ -210,9 +219,9 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
       const structure = changed.status === 'structure' ? changed.structure : null
       const proposalId = `prop-${randomUUID()}`
       pending.set(proposalId, { proposalId, kind: 'change', snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), title: plan.item.title, message: text, structure,
-        turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null })
+        turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null, ...(agent ? { agent } : {}) })
       trim(pending, MAX_PENDING)
-      return { status: 'proposal', proposalId, title: plan.item.title, kind: 'change', confirmText: MEMBRAIN_CHANGE_TEXT.confirm(plan.item.title, structure),
+      return { status: 'proposal', proposalId, title: plan.item.title, kind: 'change', confirmText: scoped(MEMBRAIN_CHANGE_TEXT.confirm(plan.item.title, structure), agent), ...(agent ? { scope: 'agent' } : {}),
         ...(structure ? { structure: { from: structure.from, to: structure.to } } : {}), receipt: changed.receipt ? { ...plan.receipt, structure: changed.receipt } : plan.receipt }
     }
     if (plan.status !== 'proposal') return { status: plan.status, ...(plan.reason ? { reason: plan.reason } : {}), ...(plan.item ? { item: plan.item } : {}), ...(plan.receipt ? { receipt: plan.receipt } : {}) }
@@ -222,11 +231,12 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     const kind = proposal.to === 'present' ? 'complete' : 'cancel'
     const proposalId = `prop-${randomUUID()}`
     pending.set(proposalId, { proposalId, kind, snapshotId: proposal.itemId.slice(SNAPSHOT_PREFIX.length), title: proposal.title, message: text,
-      turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null })
+      turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null, ...(agent ? { agent } : {}) })
     trim(pending, MAX_PENDING)
-    return { status: 'proposal', proposalId, title: proposal.title, kind, confirmText: fixParticle(plan.confirmText, proposal.title), receipt: plan.receipt }
+    return { status: 'proposal', proposalId, title: proposal.title, kind, confirmText: scoped(fixParticle(plan.confirmText, proposal.title), agent), ...(agent ? { scope: 'agent' } : {}), receipt: plan.receipt }
   }
 
+  const scoped = (sentence, agent) => (agent ? `${sentence} ${AGENT_SCOPE_TEXT.privateNote}` : sentence)
   const finish = (job, patch) => { Object.assign(job, patch, { finishedAt: now() }); return job }
   const fail = (job, reason) => finish(job, { status: 'failed', reason })
 
@@ -238,6 +248,8 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     if (!graph) return fail(job, 'no_ontology')
     if (sha(JSON.stringify(graph)) !== entry.graphHash) return fail(job, 'ontology_changed')
     const provenance = { confirmationId: job.confirmationId, proposalId: entry.proposalId, confirmedAt: job.startedAt, turn, messageHash: entry.messageHash, source: 'membrain' }
+    // Round l: an Agent's report is that Agent's own record unless the person chose 'common' (entry.writeScope)
+    const privateTo = entry.agent && entry.writeScope !== 'common' ? entry.agent : null
     let body, structureWrite = null, structureChange = null
     if (entry.kind === 'complete' || entry.kind === 'change') {
       const planned = graph.snapshots.find(item => item.snapshotId === entry.snapshotId)
@@ -255,7 +267,7 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
         catch { return { reason: controller.signal.aborted ? 'engine_timeout' : 'engine_failed' } } finally { clearTimeout(timer) }
         return raw === null || raw === undefined ? { reason: controller.signal.aborted ? 'engine_timeout' : 'engine_unavailable' } : { raw }
       }
-      if (change && entry.structure) {
+      if (change && entry.structure && !privateTo) {
         const { structure } = entry
         let toLabel = structure.to
         if (structure.toConceptId === null) {
@@ -276,13 +288,21 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
       body = checked.text
     }
     try {
+      if (privateTo) {
+        const plan = graph.snapshots.find(item => item.snapshotId === entry.snapshotId)
+        if (!plan) return fail(job, 'snapshot_missing')
+        const name = privateTo.label ?? AGENT_SCOPE_TEXT.unknownAgent
+        const noted = target.applyAgentNote({ agentProfileId: privateTo.profileId, agentLabel: privateTo.label, snapshotId: entry.snapshotId, kind: entry.kind,
+          label: AGENT_SCOPE_TEXT.noteLabel(entry.title, name), body: body ?? AGENT_SCOPE_TEXT.cancelBody(entry.title), provenance, expectedGraphHash: entry.graphHash })
+        return finish(job, { status: 'done', changeId: noted.changeId, scope: 'agent' })
+      }
       const done = target.applySnapshotTransition({ kind: entry.kind, snapshotId: entry.snapshotId, ...(structureWrite ? { structure: structureWrite } : {}), ...(body !== undefined ? { body } : {}), provenance, expectedGraphHash: entry.graphHash })
       return finish(job, { status: 'done', changeId: done.changeId })
     } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
   }
 
   /** The person confirmed the proposal. Returns at once; the work runs in the background and is read back with job(). */
-  function confirm({ proposalId, turn } = {}) {
+  function confirm({ proposalId, turn, scope } = {}) {
     if (!on()) return { status: 'disabled' }
     const entry = pending.get(proposalId)
     if (!entry) return { status: 'unknown_proposal' }
@@ -294,6 +314,8 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     const jobId = `job-${randomUUID()}`
     const job = { jobId, status: 'running', proposalId, kind: entry.kind, confirmationId: `conf-${randomUUID()}`, startedAt: new Date(now()).toISOString() }
     entry.confirmedJob = jobId
+    entry.writeScope = entry.agent && scope === 'common' ? 'common' : entry.agent ? 'agent' : 'common'
+    if (entry.agent) job.scope = entry.writeScope
     jobs.set(jobId, job); trim(jobs, MAX_JOBS)
     // the confirming turn's identity wins; the proposal's own turn is the fallback
     const useTurn = given.conversationId ? given : entry.turn
@@ -304,7 +326,7 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
 
   return {
     propose, confirm,
-    job: jobId => { const job = jobs.get(jobId); return job ? { jobId: job.jobId, status: job.status, kind: job.kind, ...(job.reason ? { reason: job.reason } : {}), ...(job.changeId ? { changeId: job.changeId } : {}) } : null },
+    job: jobId => { const job = jobs.get(jobId); return job ? { jobId: job.jobId, status: job.status, kind: job.kind, ...(job.reason ? { reason: job.reason } : {}), ...(job.changeId ? { changeId: job.changeId } : {}), ...(job.scope ? { scope: job.scope } : {}) } : null },
     async revert({ changeId } = {}) {
       if (!on()) return { status: 'disabled' }
       const target = await activeStore()

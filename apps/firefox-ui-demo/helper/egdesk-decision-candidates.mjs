@@ -80,11 +80,12 @@ function boardCandidates(deskStore, boardId) {
  * collectDecisionCandidates({ body, clientThreadId, excludeMessageId?, chatStore?, deskStore?, ontologyStore?, maxMessages? })
  * excludeMessageId: the message being sent (already saved), left out of the recent messages.
  * → { candidates, sources: { selected, messages, board, ontology } (counts; -1 when a store failed) }
+ * ontologyAgentScope (round l, L104; absent while the flag is off): { agentProfileId } of this turn's Agent; its Agent-only ontology records join the common ones.
  * Never throws. ontologyStore may be a function returning the store (the
  * bridge opens it lazily).
  */
 export async function collectDecisionCandidates({ body = {}, clientThreadId = null, excludeMessageId = null, chatStore = null, deskStore = null, ontologyStore = null,
-  ontologySelfSkip = false, memoryEvidenceFor = null, speech = null } = {}) {
+  ontologySelfSkip = false, ontologyAgentScope = null, memoryEvidenceFor = null, speech = null } = {}) {
   const sources = { selected: 0, messages: 0, board: 0, ontology: 0 }
   const take = async (name, read) => {
     try { const list = await read(); sources[name] = list.length; return list }
@@ -97,7 +98,7 @@ export async function collectDecisionCandidates({ body = {}, clientThreadId = nu
   const ontology = await take('ontology', async () => {
     const store = typeof ontologyStore === 'function' ? ontologyStore() : ontologyStore
     if (!store || typeof store.readGraph !== 'function') return []
-    return candidatesFromOntologyGraph(await store.readGraph(), { selfSkip: ontologySelfSkip === true })
+    return candidatesFromOntologyGraph(await store.readGraph(), { selfSkip: ontologySelfSkip === true, ...(ontologyAgentScope ? { agentScope: ontologyAgentScope } : {}) })
   })
   return { candidates: [...selected, ...board, ...messages, ...ontology], sources }
 }
