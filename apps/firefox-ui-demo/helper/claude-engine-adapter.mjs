@@ -195,7 +195,10 @@ export function createClaudeEngineAdapter(options = {}) {
     // Deleting a conversation also removes the session files Claude Code keeps for it (claude-session-files.mjs). Developer flag, default off.
     deleteSessionFiles = () => false, claudeHome = null,
     forkEphemeral = () => false,
+    // L137: developer flag EGDESK_CLAUDE_STABLE_RESUME (default off): flagsDiffer compares tools and the like by content, not by reference.
+    stableResume = () => false,
   } = options
+  const stableOn = () => { try { return stableResume() === true } catch { return false } }
   const forkOn = () => { try { return forkEphemeral() === true } catch { return false } }
   const capabilityList = () => forkOn() ? [...CLAUDE_CAPABILITIES, ...CLAUDE_FORK_EPHEMERAL_CAPABILITIES] : [...CLAUDE_CAPABILITIES]
   const limits = { ...CLAUDE_ADAPTER_DEFAULTS }
@@ -674,9 +677,11 @@ export function createClaudeEngineAdapter(options = {}) {
     return session.starting
   }
 
+  // L137: a stable serialization (object keys sorted, array order kept: the order of tools is meaningful) so equal content reads equal.
+  const stableKey = value => JSON.stringify(value, (_, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v) ?? 'undefined'
   // Process flags fixed at spawn; a turn that changes one restarts with --resume.
   const flagsDiffer = (flags, spec) => flags.cwd !== spec.cwd || flags.model !== spec.model || flags.effort !== spec.effort
-    || flags.appendPrompt !== spec.appendPrompt || flags.tools !== spec.tools || flags.bounded !== (spec.bounded || null) || flags.boundedRelaxed !== (spec.boundedRelaxed === true) || JSON.stringify(flags.disallowed ?? null) !== JSON.stringify(spec.disallowed ?? null) || JSON.stringify(flags.builtin ?? null) !== JSON.stringify(spec.builtin ?? null) || flags.alwaysLoad !== (spec.alwaysLoad === true)
+    || flags.appendPrompt !== spec.appendPrompt || (stableOn() ? stableKey(flags.tools) !== stableKey(spec.tools) : flags.tools !== spec.tools) || flags.bounded !== (spec.bounded || null) || flags.boundedRelaxed !== (spec.boundedRelaxed === true) || JSON.stringify(flags.disallowed ?? null) !== JSON.stringify(spec.disallowed ?? null) || JSON.stringify(flags.builtin ?? null) !== JSON.stringify(spec.builtin ?? null) || flags.alwaysLoad !== (spec.alwaysLoad === true)
 
   function syncStatus() {
     const ready = isReady()
