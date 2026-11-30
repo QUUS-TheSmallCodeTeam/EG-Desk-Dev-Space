@@ -580,6 +580,150 @@ export class OntologyStore {
     }
   }
 
+  // Round l (L101, flag EGDESK_MEMBRAIN_CREATE; the MemBrain job is the only caller): a conversation creates what the ontology does not have yet, in one transaction.
+  // mode 'present': a subject's present snapshot (status observed); if the subject already has one, it goes to past (superseded, text kept) and the new one continues from it,
+  //   carrying the old composition over (inherit) with the new components added. mode 'plan': a future snapshot (status planned) that continues from the subject's present.
+  // subject: { existingId } or { newConcept: { label, body } } (the new subject's concept node, also its subjectId slug).
+  // components: [{ key, parentKey|null, relation, kind: 'hardware'|'software', conceptId } or { ..., newConcept: { label, body } }]. Everything added is recorded in the change's added list.
+  applySnapshotCreate({ mode, subject, components = [], body, provenance, expectedGraphHash } = {}) {
+    this.#open();
+    if (!['present', 'plan'].includes(mode)) fail('INVALID_ONTOLOGY_CHANGE', 'Unknown create mode');
+    if (!plain(provenance) || typeof provenance.confirmationId !== 'string' || !provenance.confirmationId) fail('INVALID_ONTOLOGY_CHANGE', 'A confirmation id is required as provenance');
+    if (typeof body !== 'string' || !body.trim() || body.length > MAX_BODY_CHARS || body.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A snapshot text of 1..' + MAX_BODY_CHARS + ' characters is required');
+    if (!plain(subject) || (subject.existingId === undefined) === (subject.newConcept === undefined)) fail('INVALID_ONTOLOGY_CHANGE', 'subject needs exactly one of existingId or newConcept');
+    const checkNew = (item, what) => {
+      const { label, body: text } = item ?? {};
+      if (typeof label !== 'string' || !label.trim() || label !== label.trim() || label.length > MAX_CONCEPT_LABEL || /[\r\n\0]/.test(label)) fail('INVALID_ONTOLOGY_CHANGE', what + ' needs a one-line label of 1..' + MAX_CONCEPT_LABEL + ' characters');
+      if (typeof text !== 'string' || !text.trim() || text.length > MAX_BODY_CHARS || text.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', what + ' needs a short text');
+    };
+    if (subject.newConcept !== undefined) checkNew(subject.newConcept, 'A new subject'); else textId(subject.existingId, 'subject.existingId');
+    if (!Array.isArray(components) || components.length > 24) fail('INVALID_ONTOLOGY_CHANGE', 'components must be a list of at most 24');
+    const keys = new Set();
+    for (const component of components) {
+      if (!plain(component)) fail('INVALID_ONTOLOGY_CHANGE', 'component must be an object');
+      textId(component.key, 'component.key');
+      if (keys.has(component.key)) fail('INVALID_ONTOLOGY_CHANGE', 'Duplicate component key');
+      if (component.parentKey != null && !keys.has(component.parentKey)) fail('INVALID_ONTOLOGY_CHANGE', 'A component\'s parent must come before it');
+      keys.add(component.key);
+      if (!['contains', 'runs_on', 'runs', 'composed_of', 'instance_of'].includes(component.relation)) fail('INVALID_ONTOLOGY_CHANGE', 'Unknown component relation');
+      if (!['hardware', 'software'].includes(component.kind)) fail('INVALID_ONTOLOGY_CHANGE', 'Unknown component kind');
+      if ((component.conceptId === undefined) === (component.newConcept === undefined)) fail('INVALID_ONTOLOGY_CHANGE', 'component needs exactly one of conceptId or newConcept');
+      if (component.conceptId !== undefined) textId(component.conceptId, 'component.conceptId'); else checkNew(component.newConcept, 'A new component');
+    }
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const check = this.integrity();
+      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', 'Change refused: ' + check.issues.join('; '), 500);
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+      const takenNodes = new Set(graph.nodes.map(node => node.id));
+      const takenSubjects = new Set(graph.snapshots.map(item => item.subjectId));
+      const takenSnapshots = new Set(graph.snapshots.map(item => item.snapshotId));
+      const takenRefs = new Set(graph.occurrences.map(item => item.refId));
+      const uniqueIn = (taken, base) => { let id = base; for (let index = 2; taken.has(id); index++) id = base + '-' + index; taken.add(id); return id; };
+      const clip = text => { const first = text.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? text.trim(); return first.length > 160 ? first.slice(0, 159) + '…' : first; };
+      const conceptRecord = (id, label, type, layer, text) => ({ id, label, type, layer, summary: clip(text), aliases: [], abbreviations: {}, path: 'ontology/concepts/' + id + '.md', ontologyPath: 'concepts/' + id + '.md',
+        relations: {}, relationEdges: [], viewCells: [], subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [], body: text });
+      const added = [], patches = [];
+      let subjectId, subjectLabel, rootConceptId, previous = null, oldRoot = null;
+      if (subject.newConcept !== undefined) {
+        subjectLabel = subject.newConcept.label;
+        subjectId = conceptSlug(subjectLabel, new Set([...takenNodes, ...takenSubjects]));
+        takenNodes.add(subjectId); rootConceptId = subjectId;
+        added.push({ collection: 'nodes', key: subjectId, record: conceptRecord(subjectId, subjectLabel, 'concept_handle', 'runtime', subject.newConcept.body) });
+      } else {
+        subjectId = subject.existingId;
+        const own = graph.snapshots.filter(item => item.subjectId === subjectId);
+        if (!own.length) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown subject', 404);
+        const presents = own.filter(item => item.timeSlice === 'present');
+        if (presents.length > 1 || (presents[0] && presents[0].status !== 'observed')) fail('ONTOLOGY_CHANGE_REFUSED', 'The subject needs at most one observed present snapshot', 409);
+        previous = presents[0] ?? null;
+        if (mode === 'plan' && own.some(item => item.timeSlice === 'future' && item.status === 'planned')) fail('ONTOLOGY_CHANGE_REFUSED', 'The subject already has an open plan', 409);
+        oldRoot = graph.occurrences.find(item => item.snapshotId === (previous ?? own.at(-1)).snapshotId && item.parentRef == null);
+        if (!oldRoot || !graph.nodes.some(node => node.id === oldRoot.conceptId)) fail('ONTOLOGY_CHANGE_REFUSED', 'The subject has no root concept', 409);
+        rootConceptId = oldRoot.conceptId; subjectLabel = oldRoot.label ?? graph.nodes.find(node => node.id === rootConceptId).label;
+      }
+      const slice = mode === 'present' ? 'present' : 'future';
+      const status = mode === 'present' ? 'observed' : 'planned';
+      const sliceWord = SLICE_WORD[slice];
+      const label = subjectLabel + ' · ' + sliceWord;
+      const snapshotId = uniqueIn(takenSnapshots, subjectId + '@' + slice);
+      const docId = uniqueIn(takenNodes, 'snapshot.' + subjectId.replace(/[^\p{L}\p{N}]+/gu, '_') + '.' + slice);
+      const rootRef = uniqueIn(takenRefs, slice + '.' + subjectId);
+      const continuesFrom = previous?.snapshotId ?? null;
+      const occurrences = [];
+      const order = () => (occurrences.length + 1) * 10;
+      const occurrenceOf = (refId, conceptId, parentRef, relation, layer, text) => { const item = { refId, conceptId, parentRef, relation, layer, label: text, order: order() }; occurrences.push(item); return item; };
+      occurrenceOf(rootRef, rootConceptId, null, 'contains', 'virtual', subjectLabel);
+      if (mode === 'present' && previous) {
+        // the present carries the old composition over; only what the person added is new
+        const map = new Map();
+        for (const old of graph.occurrences.filter(item => item.snapshotId === previous.snapshotId)) {
+          const suffix = old.parentRef == null ? '' : old.refId.startsWith(oldRoot.refId) ? old.refId.slice(oldRoot.refId.length) : '.' + conceptSlug(old.conceptId, new Set());
+          if (old.parentRef == null) { map.set(old.refId, rootRef); continue; }
+          const ref = uniqueIn(takenRefs, rootRef + suffix);
+          map.set(old.refId, ref);
+          occurrenceOf(ref, old.conceptId, map.get(old.parentRef), old.relation, old.layer, old.label);
+        }
+      }
+      const byKey = new Map();
+      for (const component of components) {
+        let node;
+        if (component.conceptId !== undefined) {
+          node = graph.nodes.find(item => item.id === component.conceptId) ?? added.find(item => item.key === component.conceptId)?.record;
+          if (!node || node.snapshotId != null || node.timeSlice != null) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown component concept', 409);
+        } else {
+          const hardware = component.kind === 'hardware';
+          const id = conceptSlug(component.newConcept.label, takenNodes); takenNodes.add(id);
+          node = conceptRecord(id, component.newConcept.label, hardware ? 'hardware_resource' : 'software_resource', hardware ? 'architecture' : 'runtime', component.newConcept.body);
+          added.push({ collection: 'nodes', key: id, record: node });
+        }
+        const parentRef = component.parentKey == null ? rootRef : byKey.get(component.parentKey);
+        const layer = node.type === 'hardware_resource' ? 'physical' : node.type === 'software_resource' ? 'virtual' : component.kind === 'hardware' ? 'physical' : 'virtual';
+        const ref = uniqueIn(takenRefs, parentRef + '.' + conceptSlug(node.label || node.id, new Set()));
+        byKey.set(component.key, ref);
+        occurrenceOf(ref, node.id, parentRef, component.relation, layer, node.label || node.id);
+      }
+      const docBody = retitle(body, '', label, true);
+      const docRecord = { ...conceptRecord(docId, label, 'composite_snapshot', 'runtime', docBody), path: 'ontology/snapshots/' + subjectId + '.' + slice + '.md', ontologyPath: 'snapshots/' + subjectId + '.' + slice + '.md',
+        subjectId, snapshotId, timeSlice: slice, snapshotStatus: status, continuesFrom, rootRef, occurrences: occurrences.map(item => ({ ...item })), referenceEdges: [] };
+      docRecord.summary = clip(docBody);
+      added.push({ collection: 'nodes', key: docId, record: docRecord });
+      added.push({ collection: 'snapshots', key: snapshotId, record: { id: docId, subjectId, snapshotId, timeSlice: slice, status, continuesFrom, rootRef, sourcePath: docRecord.path, label,
+        occurrences: occurrences.map(item => ({ ...item })), referenceEdges: [] } });
+      for (const item of occurrences) added.push({ collection: 'occurrences', key: item.refId, record: { ...item, snapshotDocId: docId, snapshotId, subjectId, timeSlice: slice, status } });
+      if (previous && mode === 'present') {
+        const doc = graph.nodes.find(node => node.id === previous.id);
+        const pastLabel = relabel(previous.label, 'present', 'past');
+        patches.push({ collection: 'snapshots', key: previous.snapshotId, fields: { timeSlice: 'past', status: 'superseded', ...(pastLabel !== previous.label ? { label: pastLabel } : {}) } });
+        patches.push({ collection: 'nodes', key: previous.id, fields: { timeSlice: 'past', snapshotStatus: 'superseded', ...(pastLabel !== doc.label ? { label: pastLabel } : {}), ...(typeof doc.body === 'string' ? { body: retitle(doc.body, previous.label, pastLabel) } : {}) } });
+        for (const occurrence of graph.occurrences) if (occurrence.snapshotId === previous.snapshotId) patches.push({ collection: 'occurrences', key: occurrence.refId, fields: { timeSlice: 'past', status: 'superseded' } });
+      }
+      const changes = patches.map(patch => {
+        const record = graph[patch.collection].find(item => item[Object.values(COLLECTIONS[patch.collection][1])[0]] === patch.key);
+        const before = {}, after = {};
+        for (const [field, value] of Object.entries(patch.fields)) {
+          if (!(field in record)) invalid('Cannot change a field that does not exist: ' + patch.collection + '.' + field);
+          if (record[field] === value) continue;
+          before[field] = record[field]; after[field] = value;
+        }
+        return { collection: patch.collection, key: patch.key, before, after };
+      }).filter(change => Object.keys(change.after).length);
+      const entry = {
+        changeId: 'chg-' + sha256(provenance.confirmationId + '\0' + snapshotId + '\0' + Date.now() + '\0' + Math.random()).slice(0, 16),
+        at: new Date().toISOString(), kind: mode === 'present' ? 'create_present' : 'create_plan', subjectId, snapshotId,
+        provenance: JSON.parse(jsonText(provenance)), changes, added,
+      };
+      this.#writeChanges(graph, changes, 'after', entry);
+      this.#db.exec('COMMIT');
+      return { changeId: entry.changeId, kind: entry.kind, subjectId, snapshotId, changed: changes.length + added.length };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
   revertChange(changeId, { provenance } = {}) {
     this.#open();
     textId(changeId, 'changeId');
@@ -623,6 +767,11 @@ export class OntologyStore {
     const toAdd = side === 'after' ? added : [...removedList].reverse();
     const toRemove = side === 'after' ? removedList : [...added].reverse();
     const addedRows = [], removedRows = [];
+    // Round l (L101 + L103): adds go concepts → edges/snapshots → occurrences → reference edges, removals the other way round (foreign keys);
+    // the sort is stable, so each list keeps its own order within one table.
+    const rank = { nodes: 0, edges: 1, snapshots: 1, occurrences: 2, referenceEdges: 3 };
+    const orderedAdd = [...toAdd].sort((a, b) => (rank[a.collection] ?? 0) - (rank[b.collection] ?? 0));
+    const orderedRemove = [...toRemove].sort((a, b) => (rank[b.collection] ?? 0) - (rank[a.collection] ?? 0));
     const take = item => {
       const list = graph[item.collection];
       const index = list.findIndex(row => row[Object.values(COLLECTIONS[item.collection][1])[0]] === item.key);
@@ -631,8 +780,8 @@ export class OntologyStore {
       if (item.collection === 'nodes' && graph.nodeCount !== undefined) graph.nodeCount = list.length;
       if (item.collection === 'edges' && graph.edgeCount !== undefined) graph.edgeCount = list.length;
     };
-    for (const item of toRemove) take(item);
-    for (const item of toAdd) {
+    for (const item of orderedRemove) take(item);
+    for (const item of orderedAdd) {
       const list = graph[item.collection];
       list.push(item.record); addedRows.push({ collection: item.collection, record: item.record, position: list.length - 1 });
       if (item.collection === 'nodes' && graph.nodeCount !== undefined) graph.nodeCount = list.length;
