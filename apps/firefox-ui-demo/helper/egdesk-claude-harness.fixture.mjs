@@ -23,7 +23,7 @@ const PASS = 'ℹ tests 5\nℹ suites 0\nℹ pass 5\nℹ fail 0\nℹ cancelled 0
 const tick = () => new Promise(resolve => setImmediate(resolve))
 const until = async (predicate, ms = 4000) => { const end = Date.now() + ms; while (!predicate() && Date.now() < end) await new Promise(r => setTimeout(r, 5)); assert.ok(predicate(), 'condition not reached in time') }
 
-function harnessWorld(t, { env = {}, script, outputs = { 'npm test': { text: PASS, code: 0 } }, decisions = true, pick = () => ({ value: 'none', confidence: 0.97 }), predicates = {}, porcelain = '', project = {}, judge = null, candidates = [], agent = false, turnMemory = null } = {}) {
+function harnessWorld(t, { env = {}, script, outputs = { 'npm test': { text: PASS, code: 0 } }, decisions = true, pick = () => ({ value: 'none', confidence: 0.97 }), predicates = {}, porcelain = '', project = {}, judge = null, candidates = [], agent = false, turnMemory = null, claudeOptions = {}, claudeModel = 'claude-test' } = {}) {
   const base = tmp(t), dataDir = path.join(base, 'egdesk-data'); fs.mkdirSync(dataDir)
   const root = path.join(base, 'project'); fs.mkdirSync(root); fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'demo', scripts: { test: 'node --test' } })); for (const [name, text] of Object.entries(project)) fs.writeFileSync(path.join(root, name), text)
   const ran = [], transports = [], decisionBodies = [], events = [], serverRequests = []
@@ -40,6 +40,7 @@ function harnessWorld(t, { env = {}, script, outputs = { 'npm test': { text: PAS
         if (x.name === 'answer_type' || x.name === 'time_intent') return { type: 'choice', name: x.name, choice: x.choices[0].value, confidence: 0.9, probabilities: [{ value: x.choices[0].value, probability: 0.9 }] }
         if (/^claim_/.test(x.name)) { const verdict = judge.claim ?? 'supported'; return { type: 'choice', name: x.name, choice: verdict, confidence: 0.95, probabilities: [{ value: verdict, probability: 0.96 }, { value: verdict === 'supported' ? 'insufficient' : 'supported', probability: 0.02 }] } }
         if (/^present_/.test(x.name)) return { name: x.name, type: 'predicate', probability: 0.93 }
+        if (/^sup_/.test(x.name) && typeof judge.supFn === 'function') return { name: x.name, type: 'predicate', probability: judge.supFn(body, Number(x.name.slice(4))) }
         if (/^sup_/.test(x.name)) return { name: x.name, type: 'predicate', probability: judge.unsupported?.test(body.input.map(m => m.content).find(c => String(c).startsWith('Sentence S' + (Number(x.name.slice(4)) + 1) + ':')) ?? '') ? 0.04 : 0.95 }
         if (/^tense_/.test(x.name)) return { name: x.name, type: 'predicate', probability: 0.04 }
         if (x.name === 'rel_0') return { name: x.name, type: 'predicate', probability: 0.95 }
@@ -49,6 +50,7 @@ function harnessWorld(t, { env = {}, script, outputs = { 'npm test': { text: PAS
     return Response.json({ model: 'gpt-6-luna', answers, usage: { input_tokens: 40 } })
   } })
   const claude = createClaudeEngineAdapter({
+    ...claudeOptions,
     snapshot: () => ({ installed: true, version: '2.1.328', versionStatus: 'untested', auth: { status: 'signedIn', method: 'apiKey', account: 'synthetic', label: 'Claude API' } }),
     env: {}, defaultCwd: base, resolveExecutable: () => '/fake/claude',
     createTransport: options => {
@@ -60,7 +62,7 @@ function harnessWorld(t, { env = {}, script, outputs = { 'npm test': { text: PAS
         sendUserMessage(content) {
           this.sent.push(JSON.parse(JSON.stringify(content))); const n = this.sent.length, sid = options.sessionId || options.resume
           setImmediate(async () => {
-            if (!this.inited) { this.inited = true; options.onMessage({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-test', cwd: options.cwd, claude_code_version: '2.1.328', apiKeySource: 'ANTHROPIC_API_KEY' }) }
+            if (!this.inited) { this.inited = true; options.onMessage({ type: 'system', subtype: 'init', session_id: sid, model: claudeModel, cwd: options.cwd, claude_code_version: '2.1.328', apiKeySource: 'ANTHROPIC_API_KEY' }) }
             let toolN = 0
             for (const step of script(n, { transport: this, options, index: transports.indexOf(this) })) {
               if (step.msg) options.onMessage({ session_id: sid, ...step.msg })

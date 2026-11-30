@@ -693,7 +693,9 @@ export function createClaudeEngineAdapter(options = {}) {
     assertApiKeyEnv()
     const sourceId = typeof params?.threadId === 'string' ? params.threadId.toLowerCase() : ''
     if (!UUID.test(sourceId)) throw definite(chatError('THREAD_NOT_FOUND', 'This is not a Claude conversation id', 404))
-    if (params.ephemeral === true) throw definite(chatError('FORK_UNSUPPORTED', 'A Claude branch is saved with the conversation', 409))
+    // L82: a private revision fork (params.egdeskPrivateFork) is the one ephemeral branch: it has no tools, and its session file is deleted when it is released.
+    const privateFork = params.egdeskPrivateFork === true
+    if (params.ephemeral === true && !privateFork) throw definite(chatError('FORK_UNSUPPORTED', 'A Claude branch is saved with the conversation', 409))
     const source = sessions.get(sourceId)
     if (source?.activeTurn || source?.turnStarting) throw definite(chatError('RUN_IN_PROGRESS', 'This conversation already has an active turn', 409))
     if (!source || !source.hasHistory) throw definite(chatError('FORK_UNSUPPORTED', 'This Claude conversation has no turn in this run to branch from', 409))
@@ -701,8 +703,10 @@ export function createClaudeEngineAdapter(options = {}) {
     if (params.lastTurnId != null && params.lastTurnId !== source.lastTurnId) throw definite(chatError('FORK_POINT_UNSUPPORTED', 'Claude can only branch after the last turn', 409))
     const threadId = String(randomUUID()).toLowerCase()
     if (!UUID.test(threadId)) throw new TypeError('randomUUID must return a UUID')
-    const created = newSession(threadId, { ...source.spec }, false)
+    // The folder stays the source's (claude --resume finds a session by its project folder); what the fork can do does not: no EG-Desk tools, no built-in tool, no bounded Browser policy.
+    const created = newSession(threadId, privateFork ? { ...source.spec, tools: [], builtin: Object.freeze([]), bounded: null, boundedRelaxed: false, alwaysLoad: false } : { ...source.spec }, false)
     created.forkOf = { sourceId, sourceTurns: source.turnsStarted }
+    if (privateFork) created.privateFork = true
     return { thread: { id: threadId, ephemeral: false, forkedFromId: sourceId, cwd: source.spec.cwd }, cwd: source.spec.cwd, model: source.spec.model }
   }
 
@@ -785,6 +789,8 @@ export function createClaudeEngineAdapter(options = {}) {
       session.loaded = false
       session.dispatchEpoch++
       await closeProcess(session)
+      // L82: a private revision fork leaves no session behind (--fork-session cannot be combined with --no-session-persistence, so its file is removed here, by its own id only)
+      if (session.privateFork) { try { await removeSessionFiles(session.threadId, activeProfile()?.id ?? null, true) } catch { /* best effort */ } }
       return { status: 'unsubscribed' }
     },
 
