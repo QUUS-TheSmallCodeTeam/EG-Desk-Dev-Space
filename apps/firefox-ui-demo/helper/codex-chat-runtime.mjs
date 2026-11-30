@@ -1328,7 +1328,7 @@ export class CodexChatRuntime {
     if (typeof this.contexts?.getAuthority === 'function' && !nonempty(body.selectedSources)) {
       // Context preparation owns engine-specific Reader readiness and capacity.
       // Do not remove its preflight by routing this through the Codex Reader.
-      if (capabilities?.publishBriefing === true) throw chatError('CONTEXT_TOOL_UNSUPPORTED', 'Claude Context currently supports selected source reads only', 409)
+      if (capabilities?.publishBriefing === true && this.contexts.claudePublishOn?.() !== true) throw chatError('CONTEXT_TOOL_UNSUPPORTED', 'Claude Context currently supports selected source reads only', 409)
       return
     }
     if (['contextSnapshotIds', 'attachments', 'selectedSources'].some(key => nonempty(body[key])) ||
@@ -1397,7 +1397,7 @@ export class CodexChatRuntime {
       catch (error) { throw this.providerFailure(error, provider) }
       if (!Array.isArray(offered)) throw chatError('INVALID_TOOL_PROVIDER', 'Tool provider returned an invalid native catalog', 500)
       for (const spec of offered) {
-        if (engineId === 'claude' && provider === this.contexts && !['egdesk_list_context', 'egdesk_read_source'].includes(spec?.name)) continue
+        if (engineId === 'claude' && provider === this.contexts && !(provider.claudeToolNames?.() ?? new Set(['egdesk_list_context', 'egdesk_read_source'])).has(spec?.name)) continue
         const contextRead = provider === this.contexts && ['egdesk_list_context', 'egdesk_read_source'].includes(spec?.name)
         const browser = provider.providerId === 'egdesk-browser' && spec?.name?.startsWith('egdesk_browser_')
         const page = provider.providerId === PAGE_TOOLS_PROVIDER_ID && Boolean(pageToolBrowserEquivalent(spec?.name)) // u1

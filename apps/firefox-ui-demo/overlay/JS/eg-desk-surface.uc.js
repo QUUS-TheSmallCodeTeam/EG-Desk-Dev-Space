@@ -1465,7 +1465,7 @@
   // request only goes into this room's composer draft (kept draft + new line,
   // like the top search request); it is never sent automatically.
   function buildBriefingRequestControl(thread, message) {
-    const offer = ChatState.nativeBindingHeld(thread) ? null : BriefingState.briefingRequestOffer(thread, message);
+    const offer = ChatState.nativeBindingHeld(thread) ? null : BriefingState.briefingRequestOffer(thread, message, { claudePublish: ChatState.claudePublishAvailable(state.codex) });
     if (!offer) return null;
     return el('button', {
       class: 'egd-codex-result-chip', type: 'button', title: offer.title,
@@ -1487,7 +1487,7 @@
   }
 
   function buildCodexOutputChips(message, thread) {
-    if (message?.role !== 'assistant' || ChatState.nativeBindingHeld(thread) || thread?.engineId === 'claude') return [];
+    if (message?.role !== 'assistant' || ChatState.nativeBindingHeld(thread) || (thread?.engineId === 'claude' && !(typeof state !== 'undefined' && ChatState.claudePublishAvailable(state.codex)))) return [];
     return (message.outputs || []).map(ChatState.publishedOutputRecord).filter(Boolean).map(output => el('button', {
       class: 'egd-codex-result-chip egd-codex-result-chip-output', type: 'button',
       'aria-label': `게시한 결과 열기: ${output.title} · 버전 ${output.version}`,
@@ -4008,7 +4008,9 @@
       if (state.codex.briefingSession === session && typeof syncBriefingFocus === 'function') syncBriefingFocus();
     };
     panel._refreshBriefingEvidence();
-    const mountComments = () => { session.commentEditor = mountBriefingComments(session, body); };
+    // A room whose engine cannot save step comments (Claude without EGDESK_CLAUDE_PUBLISH) shows no comment editor, as it shows no briefing request.
+    const commentsOffered = () => { try { const room = getCodexThreadById(state.codex, session.threadId); return !room || ChatState.briefingCommentsSupported(ChatState.chatContextRequestScope(room, state.codex).engineId, state.codex); } catch { return true; } };
+    const mountComments = () => { session.commentEditor = commentsOffered() ? mountBriefingComments(session, body) : null; };
     body.appendChild(el('details', {}, el('summary', {}, '단계 목록'), ...session.briefing.steps.map((item, index) => el('button', {
       'aria-label': `${index + 1}단계로 이동`, onclick: () => go(index),
     }, `${index + 1}. ${item.text}`))));
@@ -4097,7 +4099,7 @@
   function createBriefingCommentScope(session, epochScope, fetchJson) {
     const thread = getCodexThreadById(state.codex, session.threadId);
     const route = ChatState.chatContextRequestScope(thread, state.codex);
-    if (route.engineId !== 'codex') throw new Error('이 엔진에서는 브리핑 의견 저장을 지원하지 않습니다.');
+    if (!ChatState.briefingCommentsSupported(route.engineId, state.codex)) throw new Error('이 엔진에서는 브리핑 의견 저장을 지원하지 않습니다.');
     // L1 c19: the room's own account (another engine profile's, or the default sign-in the window has cached)
     const account = ChatState.codexRoomAccountCurrent(thread, state.codex.authStatus, state.codex.codexAccountKey, state.codex);
     if (!thread || !account || !ChatState.canResumeNativeThread(thread, state.codex.authStatus, state.codex)
@@ -16656,7 +16658,7 @@
       attachMemoRepliesFromRun(run);   // CNV-06: a memo question's answer joins its memo (D-K5)
     }
 
-    async function requireClaudeContext(thread, token) {
+    async function requireClaudeContext(thread, token, { optional = false } = {}) {
       const scope = ChatState.chatContextRequestScope(thread, state.codex);
       if (scope.engineId !== 'claude') return;
       let descriptor;
@@ -16664,15 +16666,18 @@
         const query = Object.entries(scope).map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join('&');
         descriptor = await fetchJson(`/context/capabilities?${query}`, { signal: token.signal });
       } catch (error) {
-        if (error.status !== 404 && error.code !== 'CLAUDE_CONTEXT_UNSUPPORTED') throw error;
+        if (error.status !== 404 && error.code !== 'CLAUDE_CONTEXT_UNSUPPORTED' && !optional) throw error;
       }
       if (!epochScope.valid(token)) throw new Error('연결이 바뀌어 자료 준비를 중단했습니다.');
+      // optional (a send with no attached source that only wants the publication grant): an unsupported descriptor sends the plain message, as before
+      if (optional && !ChatState.supportsClaudeContext(descriptor, scope)) return;
       if (!ChatState.supportsClaudeContext(descriptor, scope)) throw Object.assign(
         new Error(ChatState.claudeContextSendErrorText('CLAUDE_CONTEXT_UNSUPPORTED')), { code: 'CLAUDE_CONTEXT_UNSUPPORTED' });
       // Request-local expectation, not ownership. Never refresh it after an
       // async source capture: SSE may not yet report a server account switch.
       token.expectedContextScope = descriptor.expectedContextScope;
-      token.claudeContextCapabilities = { read: true, reader: descriptor.nativeReader === true, publishBriefing: false };
+      token.claudeContextCapabilities = { read: true, reader: optional ? false : descriptor.nativeReader === true, publishBriefing: ChatState.claudePublishAvailable(state.codex) && descriptor.claudePublish === true };
+      if (optional) { if (token.claudeContextCapabilities.publishBriefing) token.claudePublishOnly = true; else { token.claudeContextCapabilities = null; token.expectedContextScope = undefined; } }
     }
 
     async function captureThreadInputs(thread, sources, token, ownerCurrent = () => true) {
@@ -20877,6 +20882,7 @@
         try {
           if (!boardSendCurrent()) return stopStaleBoard();
           if (engineId === 'claude' && !selectedInputs.length && submittedDraft.briefingInputs.length) await requireClaudeContext(activeThread, token);
+          else if (engineId === 'claude' && !selectedInputs.length && ChatState.claudePublishSendWanted(activeThread, state.codex)) await requireClaudeContext(activeThread, token, { optional: true }); // round k (L84)
           if (!boardSendCurrent()) return stopStaleBoard();
           inputReferences = [...await captureThreadInputs(activeThread, claudeBrowserPlan.captureInputs, token, prepareOwnerCurrent), ...submittedDraft.briefingInputs]; // u4: a live Claude Browser send captures nothing (no Reader)
           if (!boardSendCurrent()) return stopStaleBoard();
@@ -20979,8 +20985,8 @@
           runtimeConfig.model = modelFields.model;
           runtimeConfig.effort = modelFields.effort;
           runtimeConfig.contextSnapshotIds = inputReferences.map(reference => reference.snapshotId);
-          if (engineId === 'claude' && inputReferences.length) runtimeConfig.expectedContextScope = token.expectedContextScope;
-          runtimeConfig.contextCapabilities = engineId === 'claude' ? (inputReferences.length ? token.claudeContextCapabilities : null)
+          if (engineId === 'claude' && (inputReferences.length || token.claudePublishOnly === true)) runtimeConfig.expectedContextScope = token.expectedContextScope;
+          runtimeConfig.contextCapabilities = engineId === 'claude' ? (inputReferences.length || token.claudePublishOnly === true ? token.claudeContextCapabilities : null)
             : ChatState.contextCapabilitiesForRequest(activeThread, state.codex.authStatus, runtimeConfig.contextSnapshotIds, state.codex);
           // CTX-03: the suggestion list this turn answered and the refs taken from it ([] when none).
           runtimeConfig.contextResolution = engineId === 'claude' ? null : ChatState.contextResolutionForSend(state.contextSuggest?.byThread?.[activeThread.id], selectedInputs,
