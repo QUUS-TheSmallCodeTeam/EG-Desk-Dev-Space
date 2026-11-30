@@ -36,7 +36,7 @@ test('fact kind question: off = fact and other; on = fact, changed, other with t
   await planFact({ graph: graph(), message: 'm', client: on, changeFact: true })
   assert.deepEqual(kindQ(off.log[0]).choices.map(c => c.value), ['fact', 'other'])
   assert.deepEqual(kindQ(on.log[0]).choices.map(c => c.value), ['fact', 'changed', 'other'])
-  assert.match(kindQ(on.log[0]).choices[1].description, /value of a listed thing, or of one of its parts, was changed to a new value/)
+  assert.match(kindQ(on.log[0]).choices[1].description, /number or a setting.*changed to a new value.*not a value change/)
   assert.deepEqual(Object.keys(FACT_KINDS_CHANGE), ['fact', 'changed', 'other']); assert.deepEqual(Object.keys(FACT_KINDS), ['fact', 'other'])
 })
 
@@ -119,9 +119,9 @@ test('provider fallback: the added question rests with the create judgment, the 
 })
 
 test('compare frame: M1..M4, facts-change combo, dry requests, answer table; F1..F6 also run with facts-change', async () => {
-  assert.deepEqual(LIVE_CHANGE_SCENARIOS.map(s => s.id), ['M1', 'M2', 'M3', 'M4'])
-  assert.deepEqual(LIVE_CHANGE_SCENARIOS.map(s => s.message), ['우리 회사 서버 메모리를 64GB로 늘렸어.', '회사 서버 디스크를 2TB로 바꿨어.', '회사 서버 메모리를 늘릴까 고민 중이야.', 'B사 서버 메모리를 64GB로 늘렸대.'])
-  assert.deepEqual(LIVE_CHANGE_SCENARIOS.map(s => s.expect.fact.label ?? null), ['RAM', 'Disk', null, null])
+  assert.deepEqual(LIVE_CHANGE_SCENARIOS.map(s => s.id), ['M1', 'M2', 'M3', 'M4', 'M5', 'M6'])
+  assert.deepEqual(LIVE_CHANGE_SCENARIOS.map(s => s.message), ['우리 회사 서버 메모리를 64GB로 늘렸어.', '회사 서버 디스크를 2TB로 바꿨어.', '회사 서버 메모리를 늘릴까 고민 중이야.', 'B사 서버 메모리를 64GB로 늘렸대.', '우리 회사 서버는 이제 맥북 대신 NAS 한 대로 돌아가.', '우리 회사 서버에 UPS를 하나 달았어.'])
+  assert.deepEqual(LIVE_CHANGE_SCENARIOS.map(s => s.expect.fact.label ?? null), ['RAM', 'Disk', null, null, null, null])
   assert.ok(FACT_COMBO_NAMES.includes('facts-change')); assert.deepEqual(parseCombos('facts,facts-change'), ['facts', 'facts-change'])
   const parsed = parseArgs(['--dry', '--live-change', '--combos', 'facts,facts-change'])
   assert.equal(parsed.liveChange, true)

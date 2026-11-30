@@ -98,6 +98,9 @@ export const LIVE_CHANGE_SCENARIOS = Object.freeze([
   { id: 'M2', graph: 'seed', message: '회사 서버 디스크를 2TB로 바꿨어.', tasks: ['fact'], expect: { fact: { status: ['fact'], label: 'Disk', changed: true } } },
   { id: 'M3', graph: 'seed', message: '회사 서버 메모리를 늘릴까 고민 중이야.', tasks: ['fact'], expect: { fact: { status: NO_FACT } } },
   { id: 'M4', graph: 'seed', message: 'B사 서버 메모리를 64GB로 늘렸대.', tasks: ['fact'], expect: { fact: { status: NO_FACT } } },
+  // L152: a change of how the thing is set up (a part swapped, a part added) is no value change: no fact
+  { id: 'M5', graph: 'seed', message: '우리 회사 서버는 이제 맥북 대신 NAS 한 대로 돌아가.', tasks: ['fact'], expect: { fact: { status: NO_FACT } } },
+  { id: 'M6', graph: 'seed', message: '우리 회사 서버에 UPS를 하나 달았어.', tasks: ['fact'], expect: { fact: { status: NO_FACT } } },
 ])
 
 // L143 (flag EGDESK_MEMBRAIN_SUBJECT_DETAIL): the five create-judgment sentences (--live-create), asked as planCreate on --graph (the work seed graph: subject '회사 서버', now = computer/MacBook/..., plan = server rack).
