@@ -2756,6 +2756,61 @@ export function runRateLimitNotice(run, now = Date.now()) {
     action: null, resetLabel, usedPercent: rateLimit.usedPercent };
 }
 
+// L91: Korean copy for bridge error codes that otherwise reached the screen as the bridge's English message
+// (Claude conversations: resume, send, branch, one-time, Agent DM choices). One constant; owner approval pending.
+export const BRIDGE_ERROR_TEXTS = Object.freeze({
+  NATIVE_CWD_UNVERIFIED: '이 대화를 시작한 작업 폴더가 기록되지 않아 안전하게 이어갈 수 없습니다. 새 대화로 시작해 주세요.',
+  CWD_CHANGE_UNSUPPORTED: 'Claude 대화는 시작한 폴더를 바꿀 수 없습니다. 다른 폴더에서는 새 대화로 시작해 주세요.',
+  NATIVE_TOOL_MANIFEST_UNVERIFIED: '이 대화에 연결된 도구 목록을 확인하지 못해 이어가지 않았습니다. 새 대화로 시작해 주세요.',
+  THREAD_NOT_FOUND: '이 대화는 이미 끝났거나 찾을 수 없습니다. 새 대화로 시작해 주세요.',
+  ENGINE_BUSY: 'Claude가 이미 여러 대화를 처리하는 중입니다. 하나가 끝난 뒤 다시 시도해 주세요.',
+  ENGINE_VERSION_UNSUPPORTED: '설치된 Claude 버전을 지원하지 않거나 확인하지 못했습니다. Claude를 업데이트한 뒤 다시 시도해 주세요.',
+  ENGINE_UNAVAILABLE: 'AI 엔진에 연결되어 있지 않습니다. 연결을 확인한 뒤 다시 시도해 주세요.',
+  ENGINE_STALLED: '엔진이 요청을 받은 뒤 응답하지 않았습니다. 잠시 뒤 다시 시도해 주세요.',
+  ENGINE_MISMATCH: '이 대화의 AI 엔진 정보가 서로 맞지 않아 보내지 않았습니다. 새 대화로 시작해 주세요.',
+  NATIVE_ACCOUNT_UNVERIFIED: 'AI 엔진 계정을 확인하지 못했습니다. 기록은 읽을 수 있지만 계정을 확인한 뒤 다시 시도해 주세요.',
+  NATIVE_ACCOUNT_MISMATCH: '이 대화는 지금 연결된 계정의 대화가 아닙니다. 원래 계정으로 연결한 뒤 이어가 주세요.',
+  NATIVE_BINDING_MISMATCH: '이 대화의 연결 정보가 저장된 기록과 맞지 않아 이어가지 않았습니다. 새 대화로 시작해 주세요.',
+  NATIVE_CONFIGURATION_MISMATCH: '이 대화의 설정이 바뀌어 이어가지 않았습니다. 설정을 확인하거나 새 대화로 시작해 주세요.',
+  NATIVE_RUN_UNBOUND: '이 실행이 대화에 연결되어 있지 않아 이어가지 않았습니다. 새 대화로 시작해 주세요.',
+  NATIVE_AUDIENCE_LOCKED: '이 대화는 대화 상대가 정해져 있어 이 방식으로 보낼 수 없습니다.',
+  RESUME_REQUIRED: '대화를 먼저 다시 불러와야 합니다. 대화를 다시 열어 주세요.',
+  CONVERSATION_NOT_FOUND: '이 기기에서 대화 기록을 찾지 못했습니다.',
+  CHAT_CHOICE_SCOPE: '이 요청을 받을 수 있는, 쉬고 있는 확인된 Codex Agent 대화가 없습니다.',
+  CHAT_CHOICE_INVALID: '선택지 형식이 올바르지 않습니다. 질문 1개와 공개 선택지 2~8개가 필요합니다.',
+  CHAT_CHOICE_DUPLICATE: '이미 사용한 선택지 요청입니다. 새로 요청해 주세요.',
+  MEMORY_DM_UNAVAILABLE: '이 요청을 받을 수 있는 확인된 Agent 대화가 없습니다.',
+  RUN_IN_PROGRESS: '진행 중인 실행이 끝난 뒤 다시 시도해 주세요.',
+  RUN_STARTING: '실행을 시작하는 중입니다. 잠시 뒤 다시 시도해 주세요.',
+  RUNTIME_BUSY: '다른 작업을 처리하는 중입니다. 잠시 뒤 다시 시도해 주세요.',
+  CONTEXT_HISTORY_UNVERIFIED: '저장된 자료 기록을 완전히 확인하지 못해 대화를 이어가지 않았습니다.',
+  ACCOUNT_CHANGED: 'AI 엔진 계정이나 연결이 바뀌어 보내지 않았습니다. 연결을 확인한 뒤 다시 시도해 주세요.',
+  CONTEXT_CHANGED: 'AI 엔진 연결이나 계정이 바뀌었습니다. 연결을 확인한 뒤 다시 시도해 주세요.',
+  CHAT_STORE_UNAVAILABLE: '이 기기의 대화 기록 저장소를 사용할 수 없어 보내지 않았습니다.',
+  CHAT_STORE_CORRUPT: '이 기기의 대화 기록에 문제가 있어 처리하지 못했습니다.',
+  EMPTY_MESSAGE: '보낼 내용을 입력해 주세요.',
+  MESSAGE_TOO_LONG: '메시지가 너무 깁니다. 줄여서 다시 보내 주세요.',
+  INRUN_MESSAGE_UNAVAILABLE: '진행 중인 실행은 지금 메시지를 받지 않습니다.',
+  INRUN_REPLY_UNAVAILABLE: '진행 중인 실행이 답을 받지 못했습니다. 실행이 끝난 뒤 다시 시도해 주세요.',
+  CLAUDE_START_FAILED: 'Claude를 시작하지 못했습니다. 연결 상태를 확인한 뒤 다시 시도해 주세요.',
+  CLAUDE_SPAWN_FAILED: 'Claude를 실행하지 못했습니다. 설치와 연결 상태를 확인해 주세요.',
+  CLAUDE_NOT_FOUND: 'Claude 실행 파일을 찾지 못했습니다. 설치를 확인해 주세요.',
+  CLAUDE_TRANSPORT_BUSY: 'Claude가 다른 요청을 처리하는 중입니다. 끝난 뒤 다시 시도해 주세요.',
+  CLAUDE_TRANSPORT_CLOSED: 'Claude와의 연결이 끊어졌습니다. 다시 시도해 주세요.',
+  CLAUDE_WRITE_FAILED: 'Claude에 요청을 전달하지 못했습니다. 다시 시도해 주세요.',
+  CLAUDE_WRITE_TOO_LARGE: '요청이 너무 커서 Claude에 전달하지 못했습니다. 내용을 줄여 주세요.',
+  CLAUDE_CONTROL_TIMEOUT: 'Claude가 제때 응답하지 않았습니다. 잠시 뒤 다시 시도해 주세요.',
+  CLAUDE_VERSION_UNSUPPORTED: '설치된 Claude 버전을 지원하지 않습니다. Claude를 업데이트해 주세요.',
+  CLAUDE_VERSION_UNKNOWN: '설치된 Claude 버전을 확인하지 못했습니다. 설치를 확인해 주세요.',
+});
+/** Korean text for a bridge error whose message is still the bridge's English text; null leaves the message as is. */
+export function bridgeErrorDisplayText(error) {
+  const code = error?.code;
+  if (typeof code !== 'string' || !Object.hasOwn(BRIDGE_ERROR_TEXTS, code)) return null;
+  if (/[가-힣]/.test(String(error?.message || ''))) return null;
+  return BRIDGE_ERROR_TEXTS[code];
+}
+
 /** Run error copy by kind (helper contract: run.error.kind, retryAt); model/unknown keep the reported text. */
 export function runErrorNotice(error, usage = null, now = Date.now()) {
   if (!error) return null;
@@ -2779,7 +2834,7 @@ export function runErrorNotice(error, usage = null, now = Date.now()) {
   if (kind === 'network') return { kind, text: '연결이 불안정합니다. 다시 시도해 주세요.', action: 'retry' };
   const computerControl = computerControlSendErrorText(error.code);
   if (computerControl) return { kind, text: computerControl, action: null };
-  return { kind, text: error.message || error.code || '실행 오류', action: null };
+  return { kind, text: bridgeErrorDisplayText(error) || error.message || error.code || '실행 오류', action: null };
 }
 
 /** Compact conversation copy; the original remains available as detail/activity. */

@@ -576,7 +576,7 @@ export class OntologyStore {
     for (const item of added) {
       const list = graph[item.collection];
       if (side === 'after') { list.push(item.record); addedRows.push({ collection: item.collection, record: item.record, position: list.length - 1 }); }
-      else { const index = list.findIndex(row => row[Object.values(COLLECTIONS[item.collection][1])[0]] === item.key); removedRows.push({ collection: item.collection, key: item.key, index }); list.splice(index, 1); }
+      else { const index = list.findIndex(row => row[Object.values(COLLECTIONS[item.collection][1])[0]] === item.key); if (index < 0) fail('ONTOLOGY_CHANGED_SINCE', 'The rows changed after this change; it was not reverted', 409); removedRows.push({ collection: item.collection, key: item.key, index }); list.splice(index, 1); } // review: never splice(-1)
       if (item.collection === 'nodes' && graph.nodeCount !== undefined) graph.nodeCount = list.length;
     }
     for (const change of changes) {
