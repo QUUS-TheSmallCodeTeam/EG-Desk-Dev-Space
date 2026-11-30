@@ -191,6 +191,17 @@ Agent를 식별하는 질문은 ‘어느 창인가?’가 아니라 **‘누구
   - 장소 맥락(`EGDESK_PLACE_CONTEXT`): 턴 전 맥락 고르기가 그 Agent가 볼 수 있는 Board를 후보로 내고 결정 모델이 고른다. DM에서도 같다. [결정 모델 문서](../../apps/firefox-ui-demo/docs/DECISION_MODEL_CONTEXT_SETUP.md#context-layers)
   - Board 대화와 DM의 구분(같은 플래그): 채팅 카드가 어느 Board에 속하면 그 Board가 그 대화의 '이번 장소'가 된다. 오른쪽 패널의 DM은 장소가 없고, 그 Agent가 볼 수 있는 Board가 후보로 들어간다.
   - 실제 마우스로 끌어 놓는 동작은 라운드 j에 확인했다(Codebase Explorer를 A사에 놓음 → `agenda.agents`에 저장).
+- 라운드 i·j에서 사람에게 보이게 더한 새 문구는 승인됨(2026-11-30, 사용자 결정 1).
+- 라운드 k 구현(2026-11-30, 플래그 모두 기본 꺼짐. 새 문구는 승인 대기이고 [한곳에 모았다](../../apps/firefox-ui-demo/docs/DECISION_MODEL_CONTEXT_SETUP.md#라운드-k-새-문구승인-대기)):
+  - 결정 3: 결정 모델 제공자에게 가는 장소 글은 Board 이름(경로)과 '이 장소의 주제' 줄뿐이다. 카드 이름·메모는 뺐고, 엔진에 붙는 글은 그대로다.
+  - 결정 4: 계획 변경(시간선 전이) 확신 기준만 0.80으로 올렸다(다른 기준값은 그대로).
+  - 결정 5(`EGDESK_ONTOLOGY_SELF_SKIP`): 온톨로지 자기 설명 문서(ontology·projection 층, 각 층의 뿌리 문서 type = layer)는 턴 전 후보에서 뺀다.
+  - 결정 6: 계획 '변경'이면 MemBrain이 글뿐 아니라 구조 연결(occurrence)도 고친다. 되돌릴 수 있다.
+  - 결정 8(`EGDESK_BOARD_THREAD_BIND`): Board Thread에 Board id를 저장해 한 Board에 묶는다. 묶이면 그 Board가 이번 장소다.
+  - 결정 9(`EGDESK_BOARD_CONSENT`): Board 대화에서 꺼진 결정 모델 기능 6개 중 2개(브라우저 눈치 판정, 결정 모델 빠른 경로)를 Board 단위로 허락할 수 있다(`agenda.consent`).
+  - Claude 엔진 동등성(EG-Desk 안의 채팅 엔진을 Claude로 시험하고 틀리거나 빠진 것을 고쳤다): 분기와 기록 없이 시작(`EGDESK_CLAUDE_FORK_EPHEMERAL`), MemBrain 일회성 턴과 본문 쓰기(`EGDESK_REMEMBER_ENGINE`), Board Thread의 @Agent·Lead 라우팅(`EGDESK_CLAUDE_BOARD`), 결과 게시·브리핑(`EGDESK_CLAUDE_PUBLISH`), Browser 섞어 보내기(`EGDESK_CLAUDE_BROWSER_MIXED`), 턴 기억(pruneHeld·previousReply 엔진 무관화), Agent DM 도구 한도(`EGDESK_CLAUDE_AGENT_DM`, 걸 수 없으면 보내지 않고 안내), 초안 수정 턴(`EGDESK_CLAUDE_DRAFT_REVISE`).
+  - 새 플래그(모두 기본 꺼짐): `EGDESK_ONTOLOGY_SELF_SKIP`, `EGDESK_BOARD_THREAD_BIND`, `EGDESK_BOARD_CONSENT`, `EGDESK_CLAUDE_BOARD`, `EGDESK_CLAUDE_FORK_EPHEMERAL`, `EGDESK_CLAUDE_DRAFT_REVISE`, `EGDESK_CLAUDE_AGENT_DM`, `EGDESK_REMEMBER_ENGINE`, `EGDESK_CLAUDE_PUBLISH`, `EGDESK_CLAUDE_BROWSER_MIXED`.
+  - 남은 결정: Board 멤버 audience 규칙, P1 빈 답 규칙(검사에서 걸려 게시되지 않은 답이 화면에 아무 글도 남기지 않는 문제, 정책 유지 중), Board 허락 나머지 4기능(topicReuse·topicSave·pastSpeech·evidenceRead).
 - 라운드 j 구현(2026-11-30, 플래그 기본 꺼짐):
   - 대화 흐름으로 이동(`EGDESK_PLACE_CONTEXT`): 결정 모델이 그 턴에 Board(`place:<id>`)를 붙였고 그 Board가 지금 작업 중인 Board가 아니면, 답 아래에 'Board A사로 이동' 칩이 뜬다. 누르면 왼쪽 레일과 같은 동작으로 그 Board로 간다(닫혀 있으면 열고 간다). 화면을 저절로 옮기지는 않는다.
   - 격리 실창: A사 채팅 카드에서 "이 Board에 지금 어떤 카드와 Agent가 있는지" 물으니 place 항목이 0.961로 붙고 칩이 떴다. 누르니 A사로 이동하고 칩이 숨었다. "회사 서버 지금 뭐로 돌아가?"에서는 place 항목이 0.299로 붙지 않아 칩도 없었다.
