@@ -1,0 +1,372 @@
+// Round l (L107): decision-model comparison frame. A DEVELOPMENT TOOL: nothing in the app imports it and the app's behaviour is unchanged.
+// It sends the questions EG-Desk really builds (planTimelineTransition, planStructureChange, prepareTurnContext: called as they are, only with a
+// wrapped client) for the scenario sentences of egdesk-decision-compare-scenarios.mjs to the providers it is given, each question also with the
+// options in another order, and computes: same-answer rate between providers, order invariance, rate over the provider's bar, rate matching the
+// answer table, and latency p50/p90. The call log of the app holds no question text, so the questions are rebuilt from the scenario sentences.
+// Egress (EGRESS_SITES): what it sends is run_text (the scenario sentence) and memory_page (plan/concept labels and summaries of the public seed
+// ontology), each asked of the shared gate (guardClient) before any request. Synthetic data only. Keys never pass through this file: a provider
+// arrives as { name, client } and the CLI (scripts/egdesk-decision-compare.mjs) reads keys; secrets are checked out of the written result.
+// New provider (Liquid d1.3-ultra, Baseten, Bison 31B ...): any object { name, client: { decide(request) } , thresholds? } where decide takes the
+// OpenAI-shaped request of egdesk-decision-client.mjs and returns { answers, model, usage, latencyMs } or throws DecisionError. See assertCompareProvider.
+import { performance } from 'node:perf_hooks'
+import { DecisionError } from './egdesk-decision-client.mjs'
+import { createEgressGate, modelDataPermissions } from './egdesk-decision-egress.mjs'
+import { candidatesFromOntologyGraph, planTimelineTransition, prepareTurnContext } from './egdesk-context-setup.mjs'
+import { planDescription, planStructureChange, CONCEPT_NONE } from './egdesk-membrain-ontology.mjs'
+import { decisionThresholds } from './egdesk-decision-questions.mjs'
+import { COMPARE_SCENARIOS } from './egdesk-decision-compare-scenarios.mjs'
+
+const SNAPSHOT_PREFIX = 'ontology-snapshot:'
+export const DEFAULT_MAX_CALLS = 200
+export const DEFAULT_COMPARE_TIMEOUT_MS = 10_000
+const record = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+
+// ---- option order variants ------------------------------------------------------------------------------------------------------------------
+export const COMPARE_VARIANTS = Object.freeze({
+  orig: list => list.slice(),
+  rev: list => list.slice().reverse(),
+  rot: list => { const k = Math.ceil(list.length / 2); return [...list.slice(k), ...list.slice(0, k)] },
+})
+export const DEFAULT_VARIANTS = Object.freeze(['orig', 'rev', 'rot'])
+
+export function parseVariants(text) {
+  const names = String(text ?? DEFAULT_VARIANTS.join(',')).split(',').map(s => s.trim()).filter(Boolean)
+  const bad = names.filter(n => !Object.hasOwn(COMPARE_VARIANTS, n))
+  if (bad.length) throw new RangeError(`unknown order variant: ${bad.join(', ')}`)
+  const unique = [...new Set(names)]
+  if (unique.length < 2) throw new RangeError('at least 2 order variants are needed (the order-invariance rate compares them)')
+  return unique
+}
+
+/** The same request with every choice question's options in the variant's order. Predicates and scores are untouched. */
+export function permuteRequest(request, variant) {
+  const order = COMPARE_VARIANTS[variant]
+  if (!order) throw new RangeError(`unknown order variant: ${variant}`)
+  if (!record(request) || !Array.isArray(request.questions)) return request
+  return { ...request, questions: request.questions.map(q => (q?.type === 'choice' && Array.isArray(q.choices) ? { ...q, choices: order(q.choices) } : q)) }
+}
+
+// ---- seed graph states -----------------------------------------------------------------------------------------------------------------------
+const clone = value => JSON.parse(JSON.stringify(value))
+const FUTURE_ID = 'company-server@future', PRESENT_ID = 'company-server@present'
+
+/** afterS2: the planned snapshot uses a new concept NAS where the server rack was (the plan stays open). */
+export function graphAfterS2(seed) {
+  const graph = clone(seed)
+  const rack = graph.nodes.find(n => n.id === 'server-rack')
+  if (!graph.nodes.some(n => n.id === 'nas')) {
+    graph.nodes.push({ id: 'nas', label: 'NAS', layer: rack?.layer ?? 'architecture', type: rack?.type ?? 'hardware_resource', summary: 'Network-attached storage planned as the future company server host.', aliases: [], body: '# NAS\n\nNetwork-attached storage planned as the future company server host.' })
+  }
+  const swap = o => { if (o.snapshotId === FUTURE_ID && o.conceptId === 'server-rack') { o.conceptId = 'nas'; o.label = 'NAS' } }
+  graph.occurrences.forEach(swap)
+  for (const snap of graph.snapshots) if (snap.snapshotId === FUTURE_ID) (snap.occurrences ?? []).forEach(o => { if (o.conceptId === 'server-rack') { o.conceptId = 'nas'; o.label = 'NAS' } })
+  return graph
+}
+
+/** afterS3: planned -> present (observed), old present -> past (superseded). */
+export function graphAfterS3(seed) {
+  const graph = graphAfterS2(seed)
+  const relabel = (item, from, to) => { if (typeof item.label === 'string') item.label = item.label.replace(from, to) }
+  const move = (item, slice, status) => { item.timeSlice = slice; item.status = status }
+  for (const snap of graph.snapshots) {
+    if (snap.snapshotId === FUTURE_ID) { move(snap, 'present', 'observed'); snap.label = '회사 서버 · 현재'; snap.continuesFrom = PRESENT_ID }
+    else if (snap.snapshotId === PRESENT_ID) { move(snap, 'past', 'superseded'); snap.label = '회사 서버 · 과거'; delete snap.continuesFrom }
+  }
+  for (const o of graph.occurrences) {
+    if (o.snapshotId === FUTURE_ID) move(o, 'present', 'observed')
+    else if (o.snapshotId === PRESENT_ID) move(o, 'past', 'superseded')
+  }
+  for (const n of graph.nodes) {
+    if (n.snapshotId === FUTURE_ID) { n.timeSlice = 'present'; n.snapshotStatus = 'observed'; relabel(n, '미래', '현재') }
+    else if (n.snapshotId === PRESENT_ID) { n.timeSlice = 'past'; n.snapshotStatus = 'superseded'; relabel(n, '현재', '과거') }
+  }
+  return graph
+}
+
+export function graphStates(seed) {
+  return { seed, afterS2: graphAfterS2(seed), afterS3: graphAfterS3(seed) }
+}
+
+// ---- tasks -----------------------------------------------------------------------------------------------------------------------------------
+export function openPlansOf(graph) {
+  return candidatesFromOntologyGraph(graph).filter(item => item.id.startsWith(SNAPSHOT_PREFIX) && item.timeSlice === 'planned')
+    .map(item => (item.summary ? item : { ...item, summary: planDescription(graph, item.id.slice(SNAPSHOT_PREFIX.length)) }))
+}
+
+/** The (scenario, task, variant) groups of a run, in run order: all providers answer one group before the next one starts. */
+export function buildGroups({ scenarios = COMPARE_SCENARIOS, variants = DEFAULT_VARIANTS, only = null } = {}) {
+  const groups = []
+  for (const scenario of scenarios) {
+    if (only && !only.includes(scenario.id)) continue
+    for (const task of scenario.tasks) for (const variant of variants) groups.push({ scenario, task, variant })
+  }
+  return groups
+}
+
+// a change sentence asks the part question and then the replacement question (2 calls after the transition call)
+const expectedCalls = scenario => ({ transition: 1 + (scenario.expect?.structure ? 2 : 0), context: 1 })
+/** Calls to expect and the worst case (the model may say "changed" for any sentence: +2 each) for a run, per provider and in all. */
+export function estimateCalls({ scenarios = COMPARE_SCENARIOS, variants = DEFAULT_VARIANTS, providers = 1, only = null } = {}) {
+  let expected = 0, max = 0
+  for (const { scenario, task } of buildGroups({ scenarios, variants, only })) {
+    expected += expectedCalls(scenario)[task]
+    max += task === 'transition' ? 3 : 1
+  }
+  return { perProvider: { expected, max }, total: { expected: expected * providers, max: max * providers }, groups: buildGroups({ scenarios, variants, only }).length }
+}
+
+// ---- providers -------------------------------------------------------------------------------------------------------------------------------
+export function assertCompareProvider(provider) {
+  if (!record(provider) || !/^[a-z][a-z0-9_-]{0,30}$/.test(String(provider.name ?? ''))) throw new TypeError('a compare provider needs a name like "openai", "liquid-d1_3-ultra"')
+  if (!record(provider.client) || typeof provider.client.decide !== 'function') throw new TypeError(`provider ${provider.name} needs client.decide(request)`)
+  if (provider.thresholds !== undefined && !record(provider.thresholds)) throw new TypeError(`provider ${provider.name}: thresholds must be an object`)
+  return provider
+}
+
+const percentile = (sorted, p) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))] : null)
+export const latencySummary = values => {
+  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b)
+  return { n: sorted.length, p50: percentile(sorted, 0.5), p90: percentile(sorted, 0.9) }
+}
+
+// ---- one task for one provider ---------------------------------------------------------------------------------------------------------------
+const failureCode = error => (error instanceof DecisionError ? error.code : 'unreachable')
+
+function matchTransition(result, expect) {
+  if (!expect) return null
+  if (!expect.status.includes(result.status)) return false
+  if (expect.itemId && (result.proposal?.itemId ?? result.item?.id) !== expect.itemId) return false
+  if (expect.to && result.proposal?.to !== expect.to) return false
+  if (expect.cancelled && result.proposal?.status !== 'cancelled') return false
+  return true
+}
+
+/**
+ * runOne({ group, provider, graphs, gate, counter, now, timeoutMs }) → records[] (one per task step: transition, structure, context)
+ * A record: { scenario, task, variant, provider, outcome (the model's own answers, thresholds not applied), decision, correct|null, confident, error|null, latencies, calls }
+ */
+export async function runOne({ group, provider, graphs, counter, timeoutMs = DEFAULT_COMPARE_TIMEOUT_MS, clock = () => performance.now() }) {
+  const { scenario, task, variant } = group
+  const graph = graphs[scenario.graph]
+  const thresholds = decisionThresholds(provider.thresholds)
+  const latencies = []
+  let calls = 0, lastError = null
+  const client = {
+    async decide(request) {
+      if (counter.used >= counter.max) { counter.capped = true; throw new DecisionError('budget_exceeded', 'call cap of this comparison reached') }
+      counter.used += 1; calls += 1
+      const started = clock()
+      try {
+        const out = await provider.guarded.decide(permuteRequest(request, variant))
+        latencies.push(Number.isFinite(out?.latencyMs) ? out.latencyMs : Math.max(0, clock() - started))
+        return out
+      } catch (error) { lastError = failureCode(error); throw error }
+    },
+  }
+  const base = { scenario: scenario.id, variant, provider: provider.name }
+  const records = []
+  const order = COMPARE_VARIANTS[variant]
+  if (task === 'transition') {
+    const plan = await planTimelineTransition({ message: scenario.message, openItems: order(openPlansOf(graph)), client, thresholds, timeoutMs })
+    const callsAfterPlan = calls, latAfterPlan = latencies.slice()
+    if (plan.status === 'fallback' || plan.status === 'skipped') {
+      records.push({ ...base, task: 'transition', outcome: null, decision: plan.status, correct: null, confident: false, error: plan.reason ?? lastError ?? 'skipped', latencies: latAfterPlan, calls: callsAfterPlan })
+    } else {
+      const r = plan.receipt
+      records.push({ ...base, task: 'transition', outcome: `plan=${r?.plan?.value ?? '-'}|kind=${r?.kind?.value ?? '-'}`, decision: plan.status === 'proposal' ? `proposal:${plan.proposal.to}${plan.proposal.status ? `/${plan.proposal.status}` : ''}` : plan.status,
+        correct: matchTransition(plan, scenario.expect?.transition), confident: plan.status !== 'uncertain', error: null,
+        confidence: { plan: r?.plan?.confidence ?? null, kind: r?.kind?.confidence ?? null }, latencies: latAfterPlan, calls: callsAfterPlan })
+    }
+    if (plan.status === 'needs_reasoning' && plan.item?.id?.startsWith(SNAPSHOT_PREFIX)) {
+      const before = calls, latBefore = latencies.length
+      const changed = await planStructureChange({ graph, snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), planTitle: plan.item.title, message: scenario.message, client, thresholds, timeoutMs })
+      const expect = scenario.expect?.structure
+      const r = changed.receipt
+      const failed = changed.status === 'fallback'
+      records.push({ ...base, task: 'structure', outcome: failed ? null : `part=${r?.part?.value ?? '-'}|repl=${r?.replacement?.value ?? '-'}`,
+        decision: changed.status, correct: failed || !expect ? null : changed.status === 'structure' && changed.structure.from === expect.from && (changed.structure.to ?? null) === expect.to,
+        confident: changed.status !== 'uncertain', error: failed ? (lastError ?? 'fallback') : null,
+        confidence: { part: r?.part?.confidence ?? null, replacement: r?.replacement?.confidence ?? null }, latencies: latencies.slice(latBefore), calls: calls - before })
+    }
+  } else if (task === 'context') {
+    const candidates = order(candidatesFromOntologyGraph(graph, { selfSkip: true }))
+    const result = await prepareTurnContext({ message: scenario.message, candidates, client, thresholds, timeoutMs, cacheScope: 'cmp' })
+    if (result.status === 'fallback' || result.status === 'skipped') {
+      records.push({ ...base, task: 'context', outcome: null, decision: result.status, correct: null, confident: false, error: result.reason ?? lastError ?? 'skipped', latencies, calls })
+    } else {
+      const r = result.receipt
+      const keyIds = (scenario.expect?.context?.selects ?? []).filter(id => r.selected.some(s => s.id === id))
+      const expect = scenario.expect?.context
+      records.push({ ...base, task: 'context', outcome: `answer=${r.answerType.value ?? '-'}|time=${r.timeIntent.value ?? '-'}|key=${keyIds.slice().sort().join(',')}`,
+        decision: `${result.answerType ?? 'unsure'}/${result.timeIntent ?? 'unsure'}`,
+        correct: expect ? (!expect.answerType || expect.answerType.includes(result.answerType)) && (!expect.timeIntent || expect.timeIntent.includes(result.timeIntent)) && (expect.selects ?? []).every(id => r.selected.some(s => s.id === id)) : null,
+        confident: result.answerType !== null && result.timeIntent !== null, error: null,
+        confidence: { answerType: r.answerType.confidence, timeIntent: r.timeIntent.confidence }, latencies, calls })
+    }
+  }
+  return records
+}
+
+// ---- the run ---------------------------------------------------------------------------------------------------------------------------------
+/**
+ * runComparison({ providers, graph, scenarios?, variants?, only?, maxCalls?, timeoutMs?, pauseMs?, sleep?, onGroup? })
+ * providers: [{ name, client, thresholds? }]. graph: the seed graph (OntologyStore.readGraph() shape / graph.json).
+ * Stops before a group when its worst case would pass the cap; the client also refuses past the cap (counted as capped).
+ */
+export async function runComparison({ providers, graph, scenarios = COMPARE_SCENARIOS, variants = DEFAULT_VARIANTS, only = null, maxCalls = DEFAULT_MAX_CALLS,
+  timeoutMs = DEFAULT_COMPARE_TIMEOUT_MS, pauseMs = 0, sleep = ms => new Promise(r => setTimeout(r, ms)), onGroup = null, clock } = {}) {
+  if (!Array.isArray(providers) || !providers.length) throw new TypeError('at least one provider is needed')
+  if (!Number.isSafeInteger(maxCalls) || maxCalls < 1) throw new RangeError('maxCalls must be a positive integer')
+  const gate = createEgressGate(modelDataPermissions({ runActive: true, memoryScope: { allows: () => true } }))
+  const ready = providers.map(p => { assertCompareProvider(p); return { ...p, guarded: gate.guardClient(p.client, ['run_text', 'memory_page']) } })
+  const graphs = graphStates(graph)
+  const counter = { used: 0, max: maxCalls, capped: false }
+  const groups = buildGroups({ scenarios, variants, only })
+  const records = [], skippedGroups = []
+  for (const group of groups) {
+    const worst = (group.task === 'transition' ? 3 : 1) * ready.length
+    if (counter.used + worst > maxCalls) { skippedGroups.push({ scenario: group.scenario.id, task: group.task, variant: group.variant }); continue }
+    for (const provider of ready) {
+      records.push(...await runOne({ group, provider, graphs, counter, timeoutMs, ...(clock ? { clock } : {}) }))
+      if (pauseMs > 0) await sleep(pauseMs)
+    }
+    onGroup?.({ done: records.length, calls: counter.used })
+  }
+  const providerInfo = ready.map(p => ({ name: p.name, thresholds: decisionThresholds(p.thresholds) }))
+  return { providers: providerInfo, variants, calls: counter.used, maxCalls, capped: counter.capped || skippedGroups.length > 0, skippedGroups, records }
+}
+
+// ---- metrics ---------------------------------------------------------------------------------------------------------------------------------
+const rate = (hit, total) => (total > 0 ? { hit, total, rate: Math.round((hit / total) * 1000) / 1000 } : { hit: 0, total: 0, rate: null })
+
+export function computeMetrics(run) {
+  const names = run.providers.map(p => p.name)
+  const recs = run.records
+  const by = (list, keyFn) => { const m = new Map(); for (const r of list) { const k = keyFn(r); if (!m.has(k)) m.set(k, []); m.get(k).push(r) } return m }
+  const perProvider = {}
+  for (const name of names) {
+    const mine = recs.filter(r => r.provider === name)
+    const ok = mine.filter(r => !r.error)
+    const expectful = ok.filter(r => r.correct !== null)
+    const errorCodes = {}
+    for (const r of mine.filter(x => x.error)) errorCodes[r.error] = (errorCodes[r.error] ?? 0) + 1
+    // order invariance: per (scenario, task) the answers of all non-error variants are identical
+    const groups = [...by(ok, r => `${r.scenario}|${r.task}`).entries()].filter(([, rows]) => new Set(rows.map(r => r.variant)).size >= 2)
+    const invariant = groups.filter(([, rows]) => new Set(rows.map(r => r.outcome)).size === 1)
+    perProvider[name] = {
+      records: mine.length, errors: mine.length - ok.length, errorCodes,
+      overBar: rate(ok.filter(r => r.confident).length, ok.length),
+      correct: rate(expectful.filter(r => r.correct).length, expectful.length),
+      orderInvariant: { ...rate(invariant.length, groups.length), changed: groups.filter(g => !invariant.includes(g)).map(([k]) => k) },
+      latencyMs: latencySummary(mine.flatMap(r => r.latencies)), calls: mine.reduce((n, r) => n + r.calls, 0),
+      thresholds: run.providers.find(p => p.name === name).thresholds,
+    }
+  }
+  const agreement = { pairs: {}, all: rate(0, 0), allOrigOrderOnly: rate(0, 0) }
+  const cells = [...by(recs.filter(r => !r.error), r => `${r.scenario}|${r.task}|${r.variant}`).entries()]
+  for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) {
+    let hit = 0, total = 0
+    for (const [, rows] of cells) {
+      const a = rows.find(r => r.provider === names[i]), b = rows.find(r => r.provider === names[j])
+      if (a && b) { total += 1; if (a.outcome === b.outcome) hit += 1 }
+    }
+    agreement.pairs[`${names[i]}~${names[j]}`] = rate(hit, total)
+  }
+  if (names.length >= 2) {
+    const full = cells.filter(([, rows]) => names.every(n => rows.some(r => r.provider === n)))
+    agreement.all = rate(full.filter(([, rows]) => new Set(rows.map(r => r.outcome)).size === 1).length, full.length)
+    const orig = full.filter(([k]) => k.endsWith('|orig'))
+    agreement.allOrigOrderOnly = rate(orig.filter(([, rows]) => new Set(rows.map(r => r.outcome)).size === 1).length, orig.length)
+  }
+  return { providers: perProvider, agreement, calls: run.calls, maxCalls: run.maxCalls, capped: run.capped, variants: run.variants }
+}
+
+const pct = r => (r.rate === null ? '-' : `${Math.round(r.rate * 100)}% (${r.hit}/${r.total})`)
+const ms = v => (v === null ? '-' : `${Math.round(v)}ms`)
+export function formatMetricsTable(metrics) {
+  const names = Object.keys(metrics.providers)
+  const rows = [['지표', ...names]]
+  const add = (label, fn) => rows.push([label, ...names.map(n => fn(metrics.providers[n]))])
+  add('기록 수 / 오류', p => `${p.records} / ${p.errors}`)
+  add('기준값 넘는 비율', p => pct(p.overBar))
+  add('시나리오 정답 비율', p => pct(p.correct))
+  add('순서 불변 비율', p => pct(p.orderInvariant))
+  add('지연 p50 / p90', p => `${ms(p.latencyMs.p50)} / ${ms(p.latencyMs.p90)} (n=${p.latencyMs.n})`)
+  add('호출 수', p => String(p.calls))
+  const width = rows[0].map((_, c) => Math.max(...rows.map(r => [...r[c]].length)))
+  const lines = rows.map(r => r.map((cell, c) => cell + ' '.repeat(width[c] - [...cell].length)).join('  ').trimEnd())
+  lines.splice(1, 0, width.map(w => '-'.repeat(w)).join('  '))
+  for (const [pair, v] of Object.entries(metrics.agreement.pairs)) lines.push(`같은 답 ${pair}: ${pct(v)}`)
+  if (names.length >= 2) lines.push(`같은 답 전체 일치: ${pct(metrics.agreement.all)}; 원래 순서만: ${pct(metrics.agreement.allOrigOrderOnly)}`)
+  lines.push(`호출 ${metrics.calls}/${metrics.maxCalls}${metrics.capped ? ' (상한에 걸려 일부 건너뜀)' : ''}; 순서 판: ${metrics.variants.join(',')}`)
+  return lines
+}
+
+/** Throws when any secret value appears in the text about to be printed or written. Secrets shorter than 8 characters are ignored. */
+export function assertNoSecrets(text, secrets) {
+  const body = typeof text === 'string' ? text : JSON.stringify(text)
+  for (const secret of secrets) if (typeof secret === 'string' && secret.length >= 8 && body.includes(secret)) throw new Error('refusing to output: a credential value appears in the result')
+  return body
+}
+
+// ---- dry: build the requests, send nothing ----------------------------------------------------------------------------------------------------
+const catalogLines = request => {
+  const text = JSON.stringify(request.input ?? '')
+  const at = text.indexOf('Catalog:\\n')
+  if (at < 0) return []
+  return text.slice(at + 'Catalog:\\n'.length).split('\\nMessage:')[0].split('\\n').map(line => line.replace(/^#\d+ \| /, ''))
+}
+/** A client that answers from the scenario's answer table (never the network), so the whole chain (transition, structure) is built. */
+export function dryAnswerClient(scenario, log) {
+  const t = scenario.expect?.transition, s = scenario.expect?.structure, c = scenario.expect?.context
+  const choiceOf = (q, wanted) => {
+    const values = q.choices.map(x => x.value)
+    const value = values.includes(wanted) ? wanted : values[0]
+    return { type: 'choice', choice: value, confidence: 0.99, probabilities: [value, ...values.filter(v => v !== value)].map(v => ({ value: v, probability: v === value ? 0.99 : 0.01 / Math.max(1, values.length - 1) })) }
+  }
+  return {
+    async decide(request) {
+      log.push(request)
+      const answers = Object.create(null)
+      for (const q of request.questions) {
+        if (q.type === 'predicate') { const at = /^rel_(\d+)$/.exec(q.name); answers[q.name] = { type: 'predicate', probability: at && catalogLines(request)[Number(at[1])]?.includes('회사 서버 ·') ? 0.9 : 0.1 }; continue }
+        if (q.type === 'score') { answers[q.name] = { type: 'score', score: 0, confidence: 0.5, probabilities: [{ value: 0, probability: 0.5 }] }; continue }
+        const kindWanted = t?.status?.includes('needs_reasoning') ? 'changed' : t?.to === 'present' ? 'completed' : t?.cancelled ? 'cancelled' : 'none'
+        const planWanted = t?.itemId ? q.choices.find(x => x.value !== 'no listed plan')?.value : 'no listed plan'
+        const wanted = { plan: planWanted, transition_kind: kindWanted, plan_part: s?.from, replacement: s?.to ?? CONCEPT_NONE, answer_type: c?.answerType?.[0], time_intent: c?.timeIntent?.[0] }[q.name]
+        answers[q.name] = choiceOf(q, wanted)
+      }
+      return { answers, model: 'dry', usage: { inputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 0 }, latencyMs: 0 }
+    },
+  }
+}
+
+/** A client that answers every request from the answer table of the scenario whose sentence it carries (for tests and rehearsals; never the network). */
+export function oracleClient(scenarios = COMPARE_SCENARIOS, { latencyMs = () => 0, log = [] } = {}) {
+  return { async decide(request) {
+    const body = JSON.stringify(request.input)
+    const scenario = scenarios.find(s => body.includes(JSON.stringify(s.message).slice(1, -1)))
+    if (!scenario) throw new DecisionError('invalid_request', 'oracle: no scenario sentence in the request')
+    const out = await dryAnswerClient(scenario, log).decide(request)
+    return { ...out, latencyMs: latencyMs(request) }
+  } }
+}
+
+/** dryRun({ graph, scenarios?, variants?, only?, providers? }) → { groups, requests, byGroup[], estimate }; sends nothing and needs no key. */
+export async function dryRun({ graph, scenarios = COMPARE_SCENARIOS, variants = DEFAULT_VARIANTS, only = null, providerNames = ['provider'] } = {}) {
+  const graphs = graphStates(graph)
+  const out = []
+  for (const group of buildGroups({ scenarios, variants, only })) {
+    const log = []
+    const provider = { name: 'dry', client: dryAnswerClient(group.scenario, log), thresholds: {} }
+    const gate = createEgressGate(modelDataPermissions({ runActive: true, memoryScope: { allows: () => true } }))
+    provider.guarded = gate.guardClient(provider.client, ['run_text', 'memory_page'])
+    const counter = { used: 0, max: 1000, capped: false }
+    await runOne({ group, provider, graphs, counter })
+    out.push({ scenario: group.scenario.id, task: group.task, variant: group.variant, requests: log.length,
+      questions: log.map(r => r.questions.length), firstChoices: log.map(r => { const q = r.questions.find(x => x.type === 'choice'); return q ? q.choices.slice(0, 2).map(x => x.value) : [] }),
+      inputChars: log.map(r => JSON.stringify(r.input).length) })
+  }
+  const estimate = estimateCalls({ scenarios, variants, providers: providerNames.length, only })
+  return { dry: true, byGroup: out, requestsBuiltPerProvider: out.reduce((n, g) => n + g.requests, 0), estimate }
+}

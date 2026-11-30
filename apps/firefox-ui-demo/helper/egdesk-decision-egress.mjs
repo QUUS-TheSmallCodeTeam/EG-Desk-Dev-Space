@@ -149,6 +149,10 @@ export const EGRESS_SITES = Object.freeze({
   'egdesk-membrain-ontology.mjs': ['run_text', 'memory_page'],
   // Round l (L101): MemBrain's creation judgment (is the message the present state or a plan of a real thing, and which listed subject): the person's message (run_text) and the subjects' names and parts from the ontology (memory_page), the same classes as the proposals above. Nothing is written by the call.
   'egdesk-membrain-create.mjs': ['run_text', 'memory_page'],
+  // Round l (L107): DEVELOPMENT TOOL, not the app (nothing in the app imports it): the decision-model comparison frame. It rebuilds the questions EG-Desk makes for the round-l scenario
+  // sentences (planTimelineTransition, planStructureChange, prepareTurnContext) and sends them to the providers it is given, each with the options in other orders. What it sends is run_text (the
+  // public synthetic scenario sentence) and memory_page (plan and concept labels/summaries of the public seed ontology), each asked of the shared gate (guardClient) before any request. No user data.
+  'egdesk-decision-compare.mjs': ['run_text: development tool; the public synthetic scenario sentences', 'memory_page: development tool; labels and summaries of the public seed ontology only'],
   'egdesk-conversation-flow.mjs': ['run_facts'],
   // Work placement (L1 cycle 12): where a surface goes is a code rule; only content predicates are asked. "Same matter?" quotes the run's own
   // request (run_text) and a nearby card's label and excerpt, only for cards the host marked maySend (canvas_text); "does the result need the

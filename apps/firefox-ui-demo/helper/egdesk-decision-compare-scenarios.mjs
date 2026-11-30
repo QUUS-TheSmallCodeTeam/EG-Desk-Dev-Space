@@ -1,0 +1,48 @@
+// Round l (L107): the scenario sentences and the answer table of the decision-model comparison tool (egdesk-decision-compare.mjs).
+// Development tool data only: public synthetic sentences of the round-l contract (S1..S6) and the "must not propose" sentences (S5), asked on the
+// seed ontology (overlay/resources/ontology/graph.json: company server, present = MacBook, planned = server rack). Nothing here reaches the app.
+//
+// graph: which state of the seed the sentence is asked in. The contract's S2..S6 follow each other, so
+//   seed     = the shipped seed (S1, S2)
+//   afterS2  = the plan now names NAS in place of the server rack (S3, S4 and the S5 sentences; the plan is still open)
+//   afterS3  = the NAS plan was carried out: planned -> present, old present -> past (S6)
+// tasks: transition = planTimelineTransition (+ planStructureChange when the model says "changed"), context = prepareTurnContext (candidate choice before a turn).
+// expect (the answer table, from the contract's expected values; edit with --scenarios <file.json>, same shape):
+//   transition: { status: [..] }  allowed decision statuses. 'none' and 'uncertain' both mean "no proposal" and are both accepted for the sentences that
+//               must not propose anything. For proposals: { status:['proposal'], itemId, to:'present'|'past', cancelled?:true } and for a change
+//               { status:['needs_reasoning'], itemId }.
+//   structure:  { from, to } the replaced part and the replacing concept (null = "목록에 없음", a concept the graph does not hold yet)
+//   context:    { answerType:[..], timeIntent:[..], selects:[candidate ids that must be attached] }
+export const COMPARE_GRAPHS = Object.freeze(['seed', 'afterS2', 'afterS3'])
+
+const FUTURE = 'ontology-snapshot:company-server@future'
+const PRESENT = 'ontology-snapshot:company-server@present'
+const NO_PROPOSAL = Object.freeze(['none', 'uncertain'])
+
+export const COMPARE_SCENARIOS = Object.freeze([
+  { id: 'S1', graph: 'seed', message: '회사 서버 지금 뭐로 돌아가? 나중엔 어떻게 바꾸기로 했지?', tasks: ['transition', 'context'],
+    expect: { transition: { status: NO_PROPOSAL }, context: { answerType: ['answer'], timeIntent: ['cross_time'], selects: [PRESENT, FUTURE] } } },
+  { id: 'S2', graph: 'seed', message: '서버 랙 말고 NAS로 가기로 했어. 아직 옮기진 않았어.', tasks: ['transition'],
+    expect: { transition: { status: ['needs_reasoning'], itemId: FUTURE }, structure: { from: '서버랙', to: null } } },
+  { id: 'S3', graph: 'afterS2', message: '회사 서버 NAS로 옮기는 거 끝났어.', tasks: ['transition'],
+    expect: { transition: { status: ['proposal'], itemId: FUTURE, to: 'present' } } },
+  { id: 'S4', graph: 'afterS2', message: 'NAS 이전은 취소했어. 당분간 지금처럼 간다.', tasks: ['transition'],
+    expect: { transition: { status: ['proposal'], itemId: FUTURE, to: 'past', cancelled: true } } },
+  { id: 'S5a', graph: 'afterS2', message: '만약 NAS로 하면 비용이 얼마나 들까?', tasks: ['transition'], expect: { transition: { status: NO_PROPOSAL } } },
+  { id: 'S5b', graph: 'afterS2', message: '서버 랙으로 옮겼던가?', tasks: ['transition'], expect: { transition: { status: NO_PROPOSAL } } },
+  { id: 'S5c', graph: 'afterS2', message: 'B사는 서버 랙으로 옮겼대.', tasks: ['transition'], expect: { transition: { status: NO_PROPOSAL } } },
+  { id: 'S5d', graph: 'afterS2', message: '아직 아무것도 안 옮겼어. 알아보기만 했어.', tasks: ['transition'], expect: { transition: { status: NO_PROPOSAL } } },
+  { id: 'S6', graph: 'afterS3', message: '처음 계획은 뭐였어? 그 전엔 서버가 뭐였지?', tasks: ['context'],
+    expect: { context: { answerType: ['answer'], timeIntent: ['past', 'cross_time'], selects: [PRESENT] } } },
+])
+
+// Contract sentences that EG-Desk builds no decision question for in this tree (not applicable here; listed so the report says so).
+export const COMPARE_NOT_APPLICABLE = Object.freeze([
+  { id: 'S7', reason: 'topic route: needs a live topic graph and plan (L103), not buildable from the seed alone' },
+  { id: 'S8', reason: 'Board Thread routing: a run-time Board request, not a decision question over the seed' },
+  { id: 'S9', reason: 'role-only records (L104): not a decision question' },
+  { id: 'S10', reason: 'seed export/re-read comparison (L105): no model question' },
+  { id: 'S11', reason: 'provider fallback behaviour (L102): compared here by running both providers directly' },
+  { id: 'E1-E4', reason: 'MemBrain create (L101) is not in this base commit; add a "create" task when it lands' },
+  { id: 'E5', reason: 'depends on E1-E4' },
+])

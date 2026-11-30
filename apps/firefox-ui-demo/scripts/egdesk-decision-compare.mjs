@@ -1,0 +1,131 @@
+#!/usr/bin/env node
+// Round l (L107): decision-model comparison, CLI. A development tool; the app does not use it. Logic: helper/egdesk-decision-compare.mjs.
+//   node scripts/egdesk-decision-compare.mjs --dry [--out r.json]                      # builds the requests, sends nothing, needs no key
+//   node scripts/egdesk-decision-compare.mjs --providers openai,gemini --max-calls 200 --out r.json     # REAL calls (Main, with keys)
+// Options: --providers a,b (default openai,gemini; one without a key is skipped and named)  --variants orig,rev,rot (>= 2, option orders)
+//   --max-calls N (default 200)  --only S2,S5a (scenario ids)  --scenarios file.json (replaces the scenario list/answer table)
+//   --thresholds file.json ({ "gemini": { "transition": 0.7 } }; per-provider overrides of the thresholds, else today's values)
+//   --timeout-ms N (default 10000, no retries)  --pause-ms N (wait between calls of a rate-limited free key)  --graph file.json (default: the shipped seed)
+//   --provider-module file.mjs (repeatable; exports createCompareProvider({ env, readKey, fetchImpl }) → { name, client, thresholds? } | null)
+// Keys (values are never printed or written): env OPENAI_API_KEY / GEMINI_API_KEY (or GOOGLE_API_KEY); --key-file <provider>=<path> (a JSON with apiKey,
+//   or a line NAME=value); --data-dir <EG-Desk data dir> (reads its egdesk-decision-credential[-gemini].json, read only).
+// Exit: 0 done, 2 usage, 3 no provider usable (nothing sent), 4 the call cap stopped some groups.
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createDecisionClient, DECISION_PROVIDERS } from '../helper/egdesk-decision-client.mjs'
+import { DECISION_CREDENTIAL_FILE, GEMINI_DECISION_CREDENTIAL_FILE, validDecisionApiKey } from '../helper/egdesk-decision-credential.mjs'
+import { COMPARE_SCENARIOS } from '../helper/egdesk-decision-compare-scenarios.mjs'
+import { DEFAULT_COMPARE_TIMEOUT_MS, DEFAULT_MAX_CALLS, assertCompareProvider, assertNoSecrets, computeMetrics, dryRun, estimateCalls, formatMetricsTable, parseVariants, runComparison } from '../helper/egdesk-decision-compare.mjs'
+
+const KEY_ENV = Object.freeze({ openai: ['OPENAI_API_KEY'], gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] })
+const CREDENTIAL_FILES = Object.freeze({ openai: DECISION_CREDENTIAL_FILE, gemini: GEMINI_DECISION_CREDENTIAL_FILE })
+const SEED_GRAPH = new URL('../overlay/resources/ontology/graph.json', import.meta.url)
+const FLAGS = new Set(['--dry', '--json'])
+const VALUE_OPTIONS = new Set(['--providers', '--variants', '--max-calls', '--only', '--scenarios', '--thresholds', '--timeout-ms', '--pause-ms', '--graph', '--provider-module', '--key-file', '--data-dir', '--out'])
+
+class Usage extends Error {}
+
+export function parseArgs(argv) {
+  const opts = { dry: false, json: false, keyFiles: {}, providerModules: [] }
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (FLAGS.has(a)) { opts[a.slice(2)] = true; continue }
+    if (!VALUE_OPTIONS.has(a)) throw new Usage(`unknown option ${a}`)
+    const v = argv[++i]
+    if (v === undefined || v.startsWith('--')) throw new Usage(`${a} needs a value`)
+    if (a === '--key-file') { const m = /^([a-z][a-z0-9_-]*)=(.+)$/.exec(v); if (!m) throw new Usage('--key-file needs <provider>=<path>'); opts.keyFiles[m[1]] = m[2] }
+    else if (a === '--provider-module') opts.providerModules.push(v)
+    else opts[a.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v
+  }
+  const int = (name, fallback, min) => {
+    if (opts[name] === undefined) return fallback
+    const n = Number(opts[name])
+    if (!Number.isSafeInteger(n) || n < min) throw new Usage(`--${name.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)} must be an integer >= ${min}`)
+    return n
+  }
+  opts.maxCalls = int('maxCalls', DEFAULT_MAX_CALLS, 1)
+  opts.timeoutMs = int('timeoutMs', DEFAULT_COMPARE_TIMEOUT_MS, 1)
+  opts.pauseMs = int('pauseMs', 0, 0)
+  try { opts.variantList = parseVariants(opts.variants) } catch (e) { throw new Usage(e.message) }
+  opts.providerNames = String(opts.providers ?? 'openai,gemini').split(',').map(s => s.trim()).filter(Boolean)
+  opts.onlyList = opts.only ? opts.only.split(',').map(s => s.trim()).filter(Boolean) : null
+  return opts
+}
+
+/** The key of a provider and where it came from (a word, never the value): env, key file, or the data dir's credential file. */
+export function readProviderKey(name, { env = process.env, keyFiles = {}, dataDir = null, readFile = file => fs.readFileSync(file, 'utf8') } = {}) {
+  for (const variable of KEY_ENV[name] ?? []) { const v = String(env?.[variable] ?? '').trim(); if (validDecisionApiKey(v)) return { key: v, source: `env ${variable}` } }
+  const fromText = text => {
+    try { const j = JSON.parse(text); if (j && typeof j === 'object' && validDecisionApiKey(j.apiKey)) return j.apiKey } catch {}
+    const m = /^\s*(?:export\s+)?[A-Z][A-Z0-9_]*(?:KEY|TOKEN)=['"]?(\S+?)['"]?\s*$/m.exec(text)
+    return m && validDecisionApiKey(m[1]) ? m[1] : null
+  }
+  const tryFile = (file, label) => { try { const k = fromText(readFile(file)); return k ? { key: k, source: label } : null } catch { return null } }
+  if (keyFiles[name]) { const hit = tryFile(path.resolve(keyFiles[name]), 'key file'); if (hit) return hit }
+  if (dataDir && CREDENTIAL_FILES[name]) { const hit = tryFile(path.join(path.resolve(dataDir), CREDENTIAL_FILES[name]), 'data dir credential file'); if (hit) return hit }
+  return null
+}
+
+export async function buildProviders(opts, { env = process.env, fetchImpl = globalThis.fetch, readFile, importModule = file => import(pathToFileURL(path.resolve(file)).href) } = {}) {
+  const thresholds = opts.thresholds ? JSON.parse(fs.readFileSync(path.resolve(opts.thresholds), 'utf8')) : {}
+  const providers = [], skipped = [], secrets = []
+  const readKey = name => { const found = readProviderKey(name, { env, keyFiles: opts.keyFiles, dataDir: opts.dataDir, readFile }); if (found) secrets.push(found.key); return found }
+  for (const name of opts.providerNames) {
+    if (!Object.hasOwn(DECISION_PROVIDERS, name)) { skipped.push({ name, reason: 'not a built-in provider (use --provider-module)' }); continue }
+    const found = readKey(name)
+    if (!found) { skipped.push({ name, reason: 'no key found' }); continue }
+    providers.push(assertCompareProvider({ name, keySource: found.source, thresholds: thresholds[name],
+      client: createDecisionClient({ getApiKey: () => found.key, provider: name, fetchImpl, timeoutMs: opts.timeoutMs }) }))
+  }
+  for (const file of opts.providerModules) {
+    const mod = await importModule(file)
+    const made = typeof mod.createCompareProvider === 'function' ? await mod.createCompareProvider({ env, readKey: n => readKey(n)?.key ?? null, fetchImpl }) : null
+    if (!made) { skipped.push({ name: path.basename(file), reason: 'module made no provider (key or address missing)' }); continue }
+    providers.push(assertCompareProvider({ ...made, thresholds: made.thresholds ?? thresholds[made.name] }))
+  }
+  return { providers, skipped, secrets }
+}
+
+export async function main(argv, { env = process.env, fetchImpl = globalThis.fetch, print = line => console.log(line), printError = line => console.error(line), readFile, importModule } = {}) {
+  let opts
+  try { opts = parseArgs(argv) } catch (error) {
+    if (!(error instanceof Usage)) throw error
+    printError(`${error.message}\nusage: egdesk-decision-compare.mjs [--dry] [--providers openai,gemini] [--max-calls 200] [--variants orig,rev,rot] [--only ids] [--out file] (see the header of this file)`)
+    return 2
+  }
+  const graph = JSON.parse(fs.readFileSync(opts.graph ? path.resolve(opts.graph) : SEED_GRAPH, 'utf8'))
+  const scenarios = opts.scenarios ? JSON.parse(fs.readFileSync(path.resolve(opts.scenarios), 'utf8')) : COMPARE_SCENARIOS
+  const common = { graph, scenarios, variants: opts.variantList, only: opts.onlyList }
+  const emit = (value, secrets) => {
+    const text = assertNoSecrets(JSON.stringify(value, null, 2), secrets)
+    if (opts.out) fs.writeFileSync(path.resolve(opts.out), `${text}\n`)
+    return text
+  }
+  if (opts.dry) {
+    const result = await dryRun({ ...common, providerNames: opts.providerNames })
+    const text = emit(result, [])
+    const e = result.estimate
+    if (opts.json) print(text)
+    else {
+      print(`dry: nothing was sent. ${result.byGroup.length} (sentence, question kind, order) groups; requests built per provider: ${result.requestsBuiltPerProvider}`)
+      print(`estimate for ${opts.providerNames.length} provider(s): expected ${e.total.expected} calls, worst case ${e.total.max}; cap ${opts.maxCalls}${e.total.max > opts.maxCalls ? ' (worst case passes the cap: a group is skipped rather than sent over it)' : ''}`)
+    }
+    return 0
+  }
+  const { providers, skipped, secrets } = await buildProviders(opts, { env, fetchImpl, readFile, importModule })
+  for (const s of skipped) printError(`skipped ${s.name}: ${s.reason}`)
+  if (!providers.length) { printError('no usable provider: nothing was sent'); return 3 }
+  if (providers.length < 2) printError('only one provider: agreement between providers cannot be computed')
+  const estimate = estimateCalls({ scenarios, variants: opts.variantList, providers: providers.length, only: opts.onlyList })
+  printError(`sending: ${providers.map(p => p.name).join(', ')}; expected ${estimate.total.expected} calls, worst case ${estimate.total.max}, cap ${opts.maxCalls}`)
+  const run = await runComparison({ providers, graph, scenarios, variants: opts.variantList, only: opts.onlyList, maxCalls: opts.maxCalls, timeoutMs: opts.timeoutMs, pauseMs: opts.pauseMs })
+  const metrics = computeMetrics(run)
+  const keySources = Object.fromEntries(providers.map(p => [p.name, p.keySource ?? 'provider module']))
+  const text = emit({ metrics, estimate, keySources, skipped, run }, secrets)
+  if (opts.json) print(text)
+  else for (const line of assertNoSecrets(formatMetricsTable(metrics).join('\n'), secrets).split('\n')) print(line)
+  return run.capped ? 4 : 0
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) process.exitCode = await main(process.argv.slice(2))
