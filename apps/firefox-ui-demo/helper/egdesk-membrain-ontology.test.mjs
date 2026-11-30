@@ -96,7 +96,7 @@ test('job: confirmation runs the fake engine, checks its text and writes with pr
   const m = createMembrainOntology({ enabled: () => true, store: () => store, client: decisionClient(), writeText: async ({ prompt, turn }) => { prompts.push({ prompt, turn }); return '```md\n# x\n\n서버는 서버 랙에 있다.\n```' } })
   const p = await m.propose({ message: MSG, turn: TURN })
   assert.equal(p.status, 'proposal'); assert.equal(p.kind, 'complete')
-  assert.match(p.confirmText, /"회사 서버 · 미래"을\(를\) 현재 상태로 올릴까요/)
+  assert.match(p.confirmText, /"회사 서버 · 미래"를 현재 상태로 올릴까요/)
   assert.equal(snap(store.readGraph(), FUTURE).timeSlice, 'future', 'a proposal alone writes nothing')
   assert.equal(prompts.length, 0, 'and starts no engine')
   const c = m.confirm({ proposalId: p.proposalId, turn: TURN })

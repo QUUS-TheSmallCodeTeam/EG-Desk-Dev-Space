@@ -13522,6 +13522,11 @@
     return { placeContextUi: bridgeState?.capabilities?.placeContext === true };
   }
 
+  // Round j (L71): the plan-change confirmation line shows only while the bridge reports capabilities.membrainOntology (EGDESK_MEMBRAIN_ONTOLOGY=on, default off).
+  function bridgeMembrainOntologyField(bridgeState) {
+    return { membrainOntologyUi: bridgeState?.capabilities?.membrainOntology === true };
+  }
+
   // Round g (L61): the procedure controls show only while the bridge reports capabilities.browserProcedures (EGDESK_BROWSER_PROCEDURES=on).
   function bridgeProceduresField(bridgeState) {
     return { proceduresUi: bridgeState?.capabilities?.browserProcedures === true };
@@ -14191,6 +14196,9 @@
     let compositionInProgress = false;
     let finishBoardComposition = null;
     let deferredCodex = null;
+    // Round j (L71): the confirmation line under an answer that reported a finished or dropped plan (flag EGDESK_MEMBRAIN_ONTOLOGY; absent capability: never created).
+    let membrainChat = null;
+    let membrainLastCodex = null;
     let pendingMessageScroll = null;
     // A43: an answer arrived below while 대표님 reads further up ({ threadId, messageId }).
     let newMessageNotice = null;
@@ -14324,6 +14332,7 @@
     body.addEventListener('pointerdown', onComposerViewportGesture, true);
 
     const render = (codex) => {
+      membrainLastCodex = codex;
       choice.sync();
       if (compositionInProgress) {
         deferredCodex = codex;
@@ -15745,6 +15754,22 @@
         if (answerNotice?.detail?.text) conversation.appendChild(el('div', {
           class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-topic-answer-notice', runId: run.runId },
         }, el('strong', {}, answerNotice.title), el('span', {}, answerNotice.detail.text)));
+        if (codex.membrainOntologyUi === true && run) {
+          const Membrain = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMembrainOntology.sys.mjs');
+          membrainChat ||= Membrain.createMembrainController({ fetch: (...args) => fetch(...args), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); },
+            refreshOntology: () => { for (const card of document.querySelectorAll('.egd-ontology-card')) card._ontologyReload?.(); } });
+          const membrainKey = `${run.conversationId}/${run.runId}`;
+          const proposeBody = Membrain.proposeRequest({ run, messages: activeThread.messages });
+          if (proposeBody) void membrainChat.ensure(membrainKey, proposeBody);
+          const chip = Membrain.chipView(membrainChat.entry(membrainKey));
+          if (chip) conversation.appendChild(el('div', {
+            class: chip.tone === 'error' ? 'egd-codex-error egd-codex-run-error' : 'egd-codex-run-status', role: chip.tone === 'error' ? 'alert' : 'status',
+            data: { testid: 'chat-membrain-ontology', tone: chip.tone, runId: run.runId },
+          }, el('span', {}, chip.text), ...chip.buttons.map(button => el('button', {
+            class: button.id === 'confirm' ? 'egd-codex-chip egd-codex-chip-primary' : 'egd-codex-chip', data: { testid: `chat-membrain-ontology-${button.id}` },
+            onclick: () => { void membrainChat[button.id]?.(membrainKey, proposeBody?.turn ?? { conversationId: run.conversationId, runId: run.runId, answerId: run.answerId }); },
+          }, button.label))));
+        }
         // CHAT-06 Await: the task list line sits right under the run state.
         const taskBoard = renderChatTaskBoard(codex, codexBridge, connectedFolderName);
         if (taskBoard) conversation.appendChild(taskBoard);
@@ -17774,6 +17799,7 @@
           ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
           ...bridgePlaceTopicsField(bridgeState),
+          ...bridgeMembrainOntologyField(bridgeState),
         });
         portableBridgeObserved(bridgeState);
         void deskStoreBridgeObserved(bridgeState);
@@ -20244,6 +20270,7 @@
             ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
           ...bridgePlaceTopicsField(bridgeState),
+          ...bridgeMembrainOntologyField(bridgeState),
           });
           portableBridgeObserved(bridgeState);
         } catch (error) {

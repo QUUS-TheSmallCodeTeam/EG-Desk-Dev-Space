@@ -5525,6 +5525,9 @@ export class CodexChatRuntime {
     else if (mode === 'advisory') activity.title = `컨텍스트 세팅(기록만) · 고른 자료 ${(result.selected || []).length}개`
     activity.detail = { ...activity.detail, mode, outcome: result.status, attached, ...(result.reason ? { reason: result.reason } : {}),
       ...(result.receipt ? { receipt: (({ speech, ...shown }) => shown)(result.receipt) } : {}) }
+    // Round j (L71, flag decisionContext.membrainOntology = EGDESK_MEMBRAIN_ONTOLOGY): the decision model read this message as a report that a plan is done or dropped
+    // (answer_type 'timeline_update'); the screen then asks for the confirmation line. Flag off: the row is exactly as before.
+    try { if (this.decisionContext?.membrainOntology?.() === true && result.status !== 'fallback' && result.answerType === 'timeline_update') activity.detail.timelineUpdate = true } catch { /* the row stays as it was */ }
     run.decisionContextReceipt = result.receipt || null // internal: keeps the speech trace
     try { const calls = this.callLog()?.callsFor(run.requestId); if (calls?.length) activity.detail.calls = calls } catch { /* u4: the calls so far */ }
     this.put(run, 'activities', activity)

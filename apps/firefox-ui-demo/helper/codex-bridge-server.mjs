@@ -655,6 +655,8 @@ const chat = new CodexChatRuntime({
     get memoryEvidence() { return getMemoryEvidence() },
     // Place layer (flag EGDESK_PLACE_CONTEXT=on, default off): the desk store is the place source (boardPath, visibleBoardsForAgent, board).
     placeContext: () => process.env.EGDESK_PLACE_CONTEXT === 'on',
+    // Round j (L71): marks a plan-change report turn for the screen's confirmation line (EGDESK_MEMBRAIN_ONTOLOGY=on, default off: the key is absent).
+    ...(process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on' ? { membrainOntology: () => true } : {}),
     placeSource: () => deskStore,
     // Place topics (round j, L70; flag EGDESK_PLACE_TOPICS=on, default off): the ontology items a Board's turns used are recorded in the Desk store and shown on the Board.
     placeTopics: () => process.env.EGDESK_PLACE_TOPICS === 'on',
