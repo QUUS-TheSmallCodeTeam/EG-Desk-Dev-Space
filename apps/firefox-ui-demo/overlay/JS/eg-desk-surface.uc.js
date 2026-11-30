@@ -6497,13 +6497,21 @@
       Promise.resolve().then(() => deskStoreSync().placeTopics(boardId)).then(result => {
         entry.pending = false;
         if (entry.again) { entry.again = false; entry.at = 0; }
-        if (!result || result.error || result.unavailable) return;
+        if (!result || result.error || result.unavailable) { retryPlaceTopicsSoon(entry); return; }
+        entry.retries = 0;
         entry.topics = result.topics;
         const current = document.getElementById(projection.id);
         if (current) renderBoardRegionTopics(current, projection, entry);
-      }, () => { entry.pending = false; });
+      }, () => { entry.pending = false; retryPlaceTopicsSoon(entry); });
     }
     renderBoardRegionTopics(region, projection, entry);
+  }
+  // Round j (Main, iso restart): a read that could not run is not held back for the 20 s mark; it is tried again a few times (PlaceTopics.topicRetryDelay).
+  function retryPlaceTopicsSoon(entry) {
+    entry.at = 0;
+    entry.retries = (entry.retries || 0) + 1;
+    const delay = PlaceTopics.topicRetryDelay(entry.retries);
+    if (delay !== null) window.setTimeout(() => { try { syncAllBoardRegionMarks(); } catch {} }, delay);
   }
   // Round j (L73): a finished turn has just written its topics; read every shown Board again now instead of at the next 20 s mark. No new timer: the run.completed chat event is the signal.
   function refreshPlaceTopicsNow() {

@@ -87,3 +87,21 @@ test('round j iso restart: a topics flag that arrives after the Desk was restore
   assert.deepEqual(run({ placeTopicsUi: true }, { placeTopics: true }), { out: { placeTopicsUi: true }, synced: 0 })
   assert.deepEqual(run({}, {}), { out: { placeTopicsUi: false }, synced: 0 })
 })
+
+test('round j iso restart: a topics read that could not run (store link not ready) is tried again a few times, then left to the next sync', () => {
+  assert.deepEqual([1, 2, 3, 4, 5].map(Screen.topicRetryDelay), [2000, 4000, 6000, 8000, 10000])
+  for (const n of [0, 6, -1, 1.5, undefined, null, '1']) assert.equal(Screen.topicRetryDelay(n), null)
+  const src = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
+  const at = src.indexOf('function syncBoardRegionTopics(region, projection) {')
+  const fn = src.slice(at, src.indexOf('function refreshPlaceTopicsNow()', at))
+  assert.match(fn, /if \(!result \|\| result\.error \|\| result\.unavailable\) \{ retryPlaceTopicsSoon\(entry\); return; \}/)
+  assert.match(fn, /\}, \(\) => \{ entry\.pending = false; retryPlaceTopicsSoon\(entry\); \}\);/)
+  const retry = new Function('PlaceTopics', 'window', 'syncAllBoardRegionMarks', `${fn.slice(fn.indexOf('function retryPlaceTopicsSoon(entry) {'))}; return retryPlaceTopicsSoon;`)
+  const timers = []; let synced = 0
+  const run = retry(Screen, { setTimeout: (f, ms) => timers.push([f, ms]) }, () => { synced++ })
+  const entry = { at: 123, retries: 0 }
+  for (let i = 0; i < 7; i++) run(entry)
+  assert.equal(entry.at, 0)
+  assert.deepEqual(timers.map(([, ms]) => ms), [2000, 4000, 6000, 8000, 10000])
+  timers.forEach(([f]) => f()); assert.equal(synced, 5)
+})

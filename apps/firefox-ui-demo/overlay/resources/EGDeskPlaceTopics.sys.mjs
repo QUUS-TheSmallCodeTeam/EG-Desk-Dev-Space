@@ -9,6 +9,12 @@ export const PLACE_TOPIC_TEXT = Object.freeze({
 });
 export const PLACE_TOPIC_REFRESH_MS = 20000;
 export const PLACE_TOPIC_SHOWN = 4;
+/** Round j (Main, iso restart): in the first seconds after a restart the Desk store link is not ready and a read returns unavailable.
+ *  Such a read is tried again after 2 s, 4 s, … up to PLACE_TOPIC_RETRY_MAX times; then the next region sync reads it. Null: stop. */
+export const PLACE_TOPIC_RETRY_MAX = 5;
+export function topicRetryDelay(retries) {
+  return Number.isSafeInteger(retries) && retries >= 1 && retries <= PLACE_TOPIC_RETRY_MAX ? 2000 * retries : null;
+}
 /** A finished turn is the moment its topics were written (recordPlaceTopics runs before run.completed is sent): read again now, only while the flag is on. */
 export function shouldRefreshTopics(flagOn, eventName) { return flagOn === true && eventName === 'run.completed'; }
 /** Marks every cached Board entry stale; an entry whose read is already in flight reads once more when it lands (that read may predate the write). Returns how many. */
