@@ -435,6 +435,7 @@ const SEND_ERROR_TEXT = Object.freeze({
   BOARD_DELIVERY_CHANGED: 'Board 참여자나 전송 대상이 바뀌었습니다. 방을 다시 열고 전송 대상을 확인해 주세요.',
   BOARD_UNRESOLVED_ADDRESS: '확인할 수 없는 @대상이 있습니다. 방에 연결된 Agent를 다시 선택해 주세요. @all 또는 @everyone으로는 보낼 수 없습니다.',
   BOARD_ENGINE_UNSUPPORTED: '현재 Claude Board에서는 @로 Agent를 부르거나 방의 Lead Agent에게 보낼 수 없습니다. 기본 Claude를 선택해 @없이 보내거나 Codex Board에서 다시 확인해 주세요.',
+  BOARD_AGENT_ENGINE_MISMATCH: '이 Agent는 Codex 엔진으로 저장되어 있어 Claude Board에서 부를 수 없습니다. Agent의 답할 엔진을 Claude로 바꾸거나 Codex Board에서 불러 주세요.',
   BOARD_DELIVERY_UNAVAILABLE: '현재 연결은 Board 전송 대상을 검증할 수 없습니다. EG-Desk 연결을 업데이트하고 다시 열어 주세요.',
   BOARD_SPEAKER_CHANGED: '이전 답변과 같은 Agent인지 확인할 수 없어 대화를 이어가지 않았습니다. 다른 Agent는 @로 부르거나 새 Board 대화에서 시작해 주세요.',
   BOARD_STATELESS_UNSUPPORTED: '기록 없이 시작할 때는 Board Agent에게 따로 보낼 수 없습니다. 기록 없이 시작을 끄거나 방의 기본 엔진으로 보내 주세요.',

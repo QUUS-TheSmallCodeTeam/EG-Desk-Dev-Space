@@ -3863,7 +3863,7 @@ export class CodexChatRuntime {
   boardProfileCheck(body, requiredEngine, initial = this.resolveProfile(body)) {
     const identity = run => {
       if (!run || run.binding.profileId !== body.profileId) throw boardFailure()
-      if (requiredEngine && run.model?.engine && run.model.engine !== requiredEngine) throw boardFailure('BOARD_ENGINE_UNSUPPORTED')
+      if (requiredEngine && run.model?.engine && run.model.engine !== requiredEngine) throw boardFailure(requiredEngine === 'claude' && process.env.EGDESK_CLAUDE_BOARD === 'on' ? 'BOARD_AGENT_ENGINE_MISMATCH' : 'BOARD_ENGINE_UNSUPPORTED')
       const { engineId, engineProfileId } = this.requestEngineRoute(body, { verifyAccount: false, useAgent: true, profileRun: run })
       if (requiredEngine && engineId !== requiredEngine) throw boardFailure()
       return [run.binding.profileId, run.binding.revision, run.binding.hash, run.model?.engine ?? null,
