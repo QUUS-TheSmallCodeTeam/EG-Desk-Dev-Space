@@ -97,12 +97,14 @@ export function openPlansOf(graph, { rich = false } = {}) {
 // ---- flag combinations (L130) ------------------------------------------------------------------------------------------------------------------
 // A combination is a provider entry with a name suffix: default (nothing), rich (EGDESK_MEMBRAIN_PLAN_SUMMARY), ctx (earlier messages, EGDESK_MEMBRAIN_RECENT_CONTEXT),
 // rich-ctx (both). Its records carry the provider name 'gemini-rich', so the metrics tables and the agreement rates treat each as one column.
-export const COMBO_NAMES = Object.freeze(['default', 'rich', 'ctx', 'rich-ctx'])
+// L134: the suffix -q = EGDESK_MEMBRAIN_PLAN_QUESTION (the plan question asks what the message is about). 'all' = the four L130 combinations; all-q = all eight.
+export const COMBO_NAMES = Object.freeze(['default', 'rich', 'ctx', 'rich-ctx', 'q', 'rich-q', 'ctx-q', 'rich-ctx-q'])
+const L130_COMBOS = Object.freeze(['default', 'rich', 'ctx', 'rich-ctx'])
 export function parseCombos(text) {
   const names = String(text ?? '').split(',').map(s => s.trim()).filter(Boolean)
-  const list = names.length === 1 && names[0] === 'all' ? [...COMBO_NAMES] : names
+  const list = names.length === 1 && names[0] === 'all' ? [...L130_COMBOS] : names.length === 1 && names[0] === 'all-q' ? [...COMBO_NAMES] : names
   const bad = list.filter(n => !COMBO_NAMES.includes(n))
-  if (bad.length || !list.length) throw new RangeError(`unknown combination: ${bad.join(', ') || '(none)'}; use all or ${COMBO_NAMES.join(',')}`)
+  if (bad.length || !list.length) throw new RangeError(`unknown combination: ${bad.join(', ') || '(none)'}; use all, all-q or ${COMBO_NAMES.join(',')}`)
   return [...new Set(list)]
 }
 /** providers x combos → provider entries (richSummary, recent set per combo); recent: the earlier messages the ctx combos send. Without combos the providers are returned as they are. */
@@ -111,10 +113,11 @@ export function expandCombos(providers, { combos = null, recent = [] } = {}) {
   const out = []
   for (const provider of providers) for (const combo of combos) {
     out.push({ ...provider, name: combo === 'default' ? provider.name : `${provider.name}-${combo}`, combo,
-      richSummary: combo === 'rich' || combo === 'rich-ctx', ...(combo === 'ctx' || combo === 'rich-ctx' ? { recent: cleanRecentList(recent) } : {}) })
+      richSummary: /(^|-)rich(-|$)/.test(combo), ...(planQuestion(combo) ? { planQuestion: true } : {}), ...(/(^|-)ctx(-|$)/.test(combo) ? { recent: cleanRecentList(recent) } : {}) })
   }
   return out
 }
+const planQuestion = combo => /(^|-)q$/.test(combo)
 const cleanRecentList = list => (Array.isArray(list) ? list.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim()) : [])
 
 /** The (scenario, task, variant) groups of a run, in run order: all providers answer one group before the next one starts. */
@@ -192,7 +195,7 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
   const order = COMPARE_VARIANTS[variant]
   if (task === 'transition') {
     const recent = provider.recent?.length ? { recent: provider.recent } : {}
-    const plan = await planTimelineTransition({ message: scenario.message, openItems: order(openPlansOf(graph, { rich: provider.richSummary === true })), client, thresholds, timeoutMs, ...recent })
+    const plan = await planTimelineTransition({ message: scenario.message, openItems: order(openPlansOf(graph, { rich: provider.richSummary === true })), client, thresholds, timeoutMs, ...recent, ...(provider.planQuestion === true ? { planQuestion: true } : {}) })
     const callsAfterPlan = calls, latAfterPlan = latencies.slice()
     if (plan.status === 'fallback' || plan.status === 'skipped') {
       records.push({ ...base, task: 'transition', outcome: null, decision: plan.status, correct: null, confident: false, error: plan.reason ?? lastError ?? 'skipped', latencies: latAfterPlan, calls: callsAfterPlan })
@@ -404,7 +407,7 @@ export async function dryRun({ graph, scenarios = COMPARE_SCENARIOS, variants = 
   const comboList = combos ? expandCombos([{ name: 'dry' }], { combos, recent }) : [null]
   for (const combo of comboList) for (const group of buildGroups({ scenarios, variants, only })) {
     const log = []
-    const provider = { name: 'dry', client: dryAnswerClient(group.scenario, log), thresholds: {}, ...(combo ? { combo: combo.combo, richSummary: combo.richSummary, ...(combo.recent ? { recent: combo.recent } : {}) } : {}) }
+    const provider = { name: 'dry', client: dryAnswerClient(group.scenario, log), thresholds: {}, ...(combo ? { combo: combo.combo, richSummary: combo.richSummary, ...(combo.planQuestion ? { planQuestion: true } : {}), ...(combo.recent ? { recent: combo.recent } : {}) } : {}) }
     const gate = createEgressGate(modelDataPermissions({ runActive: true, memoryScope: { allows: () => true } }))
     provider.guarded = gate.guardClient(provider.client, ['run_text', 'memory_page'])
     const counter = { used: 0, max: 1000, capped: false }
