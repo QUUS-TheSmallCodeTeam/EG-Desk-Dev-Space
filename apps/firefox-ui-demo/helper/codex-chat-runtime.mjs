@@ -96,11 +96,16 @@ export const POSTED_ANSWER_KEY = 'egdesk_posted_answer'
 // (5.8-8.3 s in check-25pl), so 9 s still waits out every healthy fork seen in the planted runs, and the slowest fresh thread (13.8 s to its answer) now finishes at about 22.8 s.
 export const REVISE_FORK_HEDGE_MS = 9_000
 // c30: the text of a revision on a FRESH thread: it has not seen the conversation, so the draft, the check's note and the material (the check's readable evidence items) are all in it.
-export function reviseFreshText({ draft, note, evidence = [] }) {
+// L82 (EGDESK_CLAUDE_DRAFT_REVISE): userText = the person's message this answer is for (a fresh thread has not seen it); same bound and quoting as the fresh preamble (800 characters, one line, JSON string). Absent: exactly as before.
+export function reviseFreshText({ draft, note, evidence = [], userText = null }) {
   const items = (Array.isArray(evidence) ? evidence : []).filter(item => item && !item.opaque && typeof item.text === 'string' && item.text.trim()).slice(0, 8)
   const material = items.length ? items.map(item => `- ${String(item.text).replace(/\s+/g, ' ').trim().slice(0, 1200)}`).join('\n') : '- (none)'
-  return `The material you were given:\n${material}\n\nHere is your draft answer to the person's last message:\n\n${draft}\n\n${note}\n\nReply with only the revised answer text.`
+  const person = typeof userText === 'string' ? userText.replace(/\s+/g, ' ').trim().slice(0, 800) : ''
+  const asked = person ? `The person's last message to you, which your draft answers, was ${JSON.stringify(person)}.\n\n` : ''
+  return `${asked}The material you were given:\n${material}\n\nHere is your draft answer to the person's last message:\n\n${draft}\n\n${note}\n\nReply with only the revised answer text.`
 }
+// L82: the id of the one record of this run's own engine and model that EG-Desk adds to a Claude draft check's evidence (never carried to a later check).
+export const ENGINE_FACT_ID = 'engine_fact'
 import { APPROVALS_FAST_LIMITS, approvalOutcomeBlock } from './egdesk-decision-first-approvals.mjs' // c32 (U13): approvals decision-first
 import { ENGINE_STALL_LIMITS, eventTurnId, isProgressEvent, stallFact } from './egdesk-engine-stall.mjs' // c33: the first-event watchdog
 import { markStage, stagesOf } from './egdesk-upper-bundle.mjs' // u1: the order of a turn (memory/action, engine, check) as state
@@ -4400,6 +4405,7 @@ export class CodexChatRuntime {
 
   handleNotification(message, engineId, slot) {
     if (this.internalTurns.feed(message)) return Promise.resolve() // a private fork turn, not a run
+    this.noteClaudeReportedModel(message)
     this.noteEngineEvent(message)
     this.markEngineActivity(message)
     const inbound = this.inboundEventRoute(message, engineId, slot)
@@ -7123,9 +7129,11 @@ export class CodexChatRuntime {
     if (ready.skip) { clearTimeout(timer); controller.abort(); return null }
     let vocabulary = []
     try { vocabulary = (await dc?.internalVocabulary?.({})) ?? [] } catch { vocabulary = [] }
-    const guard = this.browserDraftGuard(run, ready.evidence)
-    const revise = ({ draft, note }) => !guard || guard() ? this.reviseOnFork(run, draft, note, controller.signal, ready.evidence) : null
-    const check = checkDraft({ draft: text, evidence: ready.evidence, evidenceIncomplete: ready.incomplete === true, userText: turn.userText, internalVocabulary: Array.isArray(vocabulary) ? vocabulary : [],
+    // L82 (EGDESK_CLAUDE_DRAFT_REVISE): for a Claude run, what EG-Desk itself knows of this run (the engine's name and the model id) is a current-time record the answer may state
+    const checkEvidence = this.engineFactEvidence(run, ready.evidence)
+    const guard = this.browserDraftGuard(run, checkEvidence)
+    const revise = ({ draft, note }) => !guard || guard() ? this.reviseOnFork(run, draft, note, controller.signal, checkEvidence) : null
+    const check = checkDraft({ draft: text, evidence: checkEvidence, evidenceIncomplete: ready.incomplete === true, userText: turn.userText, internalVocabulary: Array.isArray(vocabulary) ? vocabulary : [],
       mode: 'on', design: this.draftCheckDesign(), client: guard ? { decide: request => setup.client.decide({ ...request, authorizeDispatch: guard }) } : setup.client, revise, signal: controller.signal, egress: this.checkEgressFor(run), onStage: stage => this.noteDecisionStage?.(run, stage.stage, { startAt: stage.startAt, endAt: stage.endAt, outcome: stage.outcome }) })
     void check.catch(() => {})
     try {
@@ -7165,7 +7173,7 @@ export class CodexChatRuntime {
       if (!seen.length) return
       const base = id => String(id).replace(/^(?:prev_)+/, '')
       const seenIds = new Set()
-      entry.records = seen.filter(item => { const id = base(item.id); if (seenIds.has(id)) return false; seenIds.add(id); return true })
+      entry.records = seen.filter(item => { const id = base(item.id); if (id === ENGINE_FACT_ID || seenIds.has(id)) return false; seenIds.add(id); return true })
         .slice(0, EARLIER_WITHHELD_LIMIT).map(item => ({ ...item, id: `prev_${base(item.id)}`, source: 'earlier_turn' }))
     } catch { /* the next check keeps the records it had */ }
   }
@@ -7302,12 +7310,14 @@ export class CodexChatRuntime {
   async reviseOnFork(run, draft, note, signal, evidence = []) {
     try {
       const engine = this.engineOf(run.conversationId), slot = this.threadOperationSlot(run.conversationId)
-      if (!this.canPrivateFork(engine, slot) && !this.privateFreshOnly(run)) return null
+      // L82: a Claude run whose engine can branch (EGDESK_CLAUDE_FORK_EPHEMERAL) revises on a fork that has the conversation; otherwise the fresh thread, now told what the person asked
+      const claudeRevise = this.claudeDraftReviseOn(run), claudeFork = claudeRevise && this.canClaudeRevisionFork(engine, slot)
+      if (!this.canPrivateFork(engine, slot) && !this.privateFreshOnly(run) && !claudeFork) return null
       const text = `Here is your draft answer to the person's last message:\n\n${draft}\n\n${note}\n\nReply with only the revised answer text.`
       const reviseAt = Date.now()
       let revised = null
-      try { revised = await this.internalTurns.run({ engine, slot, freshOnly: this.privateFreshOnly(run), parentThreadId: run.conversationId, signal, timeoutMs: 25_000, hedgeMs: this.reviseHedgeMs ?? REVISE_FORK_HEDGE_MS, parentEphemeral: run.stateless === true, fresh: this.internalFresh(run),
-        text, freshText: reviseFreshText({ draft, note, evidence }) }) } catch (error) { this.noteDecisionStage?.(run, 'revise', { startAt: reviseAt, endAt: Date.now(), outcome: /timeout/i.test(String(error?.code)) ? 'timeout' : 'error' }); throw error }
+      try { revised = await this.internalTurns.run({ engine, slot, freshOnly: this.privateFreshOnly(run), ...(claudeFork ? { privateFork: true } : {}), parentThreadId: run.conversationId, signal, timeoutMs: 25_000, hedgeMs: this.reviseHedgeMs ?? REVISE_FORK_HEDGE_MS, parentEphemeral: run.stateless === true, fresh: this.internalFresh(run, claudeRevise ? { preamble: false } : {}),
+        text, freshText: reviseFreshText({ draft, note, evidence, ...(claudeRevise ? { userText: this.runUserText(run) } : {}) }) }) } catch (error) { this.noteDecisionStage?.(run, 'revise', { startAt: reviseAt, endAt: Date.now(), outcome: /timeout/i.test(String(error?.code)) ? 'timeout' : 'error' }); throw error }
       // u5: the private revision turn (a fork, or a fresh Claude thread) is a stage of the turn that no Decision call stands for: told to the call log by closed name (when it is on)
       this.noteDecisionStage?.(run, 'revise', { startAt: reviseAt, endAt: Date.now(), outcome: revised?.text ? 'ok' : 'bad_response' })
       return revised.text || null
@@ -7324,6 +7334,36 @@ export class CodexChatRuntime {
     try { const engine = this.engineOf(run.conversationId); return this.canPrivateFork(engine, this.threadOperationSlot(run.conversationId)) } catch { return false }
   }
   /** L81: an engine whose fork is for the person's branch only (Claude: forkUserOnly) does not run private turns on a fork. */
+  /** L82: developer flag EGDESK_CLAUDE_DRAFT_REVISE (default off), for a Claude run only; Codex and every run with the flag off are exactly as before. */
+  claudeDraftReviseOn(run) { try { return process.env.EGDESK_CLAUDE_DRAFT_REVISE === 'on' && this.runEngine(run) === 'claude' } catch { return false } }
+  /** L82: the Claude engine can branch (EGDESK_CLAUDE_FORK_EPHEMERAL: capability threadFork and a forkThread) */
+  canClaudeRevisionFork(engine, slot) { try { return typeof engine?.forkThread === 'function' && engine.capabilities?.(slot)?.has('threadFork') === true } catch { return false } }
+  /** L82 (EGDESK_CLAUDE_DRAFT_REVISE): the model id the Claude CLI itself reported when this conversation's process started (system/init, as thread/started). Memory only, closed id shape, a few dozen conversations. */
+  noteClaudeReportedModel(message) {
+    try {
+      if (process.env.EGDESK_CLAUDE_DRAFT_REVISE !== 'on' || message?.method !== 'thread/started' || message.params?.engine?.id !== 'claude') return
+      const id = message.params?.thread?.id, model = message.params?.thread?.model
+      if (!idText(id) || typeof model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:[\]-]{0,119}$/.test(model)) return
+      this.claudeReportedModels ??= new Map()
+      this.claudeReportedModels.delete(id); this.claudeReportedModels.set(id, model)
+      if (this.claudeReportedModels.size > 64) this.claudeReportedModels.delete(this.claudeReportedModels.keys().next().value)
+    } catch { /* recording only */ }
+  }
+  /** L82: EG-Desk's own knowledge of this run as one evidence record (kind run_state: class 'run', which the draft_text gate already needs): the engine's name and the model id the run used, nothing else. */
+  engineFactEvidence(run, evidence) {
+    try {
+      if (!this.claudeDraftReviseOn(run)) return evidence
+      const engineId = this.runEngine(run)
+      let label = null
+      try { label = this.engines.get(engineId)?.describe?.()?.label } catch { /* the id stands */ }
+      const name = idText(label) ? publicText(label, 40) : engineId
+      const picked = this.claudeReportedModels?.get(run.conversationId) ?? run.parentTurnConfiguration?.model ?? this.internalSelectionBase(run).model
+      const model = typeof picked === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:[\]-]{0,119}$/.test(picked) ? picked : null
+      const text = `EG-Desk's own record of this run: the engine that writes this reply is ${JSON.stringify(name)}${model ? ` and the model id it runs with is ${JSON.stringify(model)}` : ' (its model id is not known to EG-Desk)'}.`
+      const item = { id: ENGINE_FACT_ID, kind: 'run_state', time: 'present', source: 'run', pinned: true, text }
+      return [item, ...(Array.isArray(evidence) ? evidence : [])]
+    } catch { return evidence }
+  }
   canPrivateFork(engine, slot) { return engine?.capabilities?.(slot)?.has('threadFork') === true && engine.forkUserOnly !== true }
   // preamble: false = the fresh thread (an ephemeral room) gets the caller's text and nothing else: the briefing fill is guide + materials only on purpose (L4).
   // effort / model (c25, L4): an explicit pick of the caller for this turn (a word such as low, medium, high; anything else is ignored); it wins over the room's selection,
