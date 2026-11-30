@@ -31,7 +31,7 @@ export function createOntologyZone(deps) {
     kinds: Object.freeze({
       complete: '완료', cancel: '취소', change: '변경',
       create_present: '새로 만듦 · 현재', create_plan: '새로 만듦 · 계획',
-      agent_note: 'Agent 기록', place_topics: '논의 관측', place_sync: '장소 정리',
+      agent_note: 'Agent 기록', fact_note: '사실', place_topics: '논의 관측', place_sync: '장소 정리',
     }),
     unknownKind: '기록',
     arrow: (from, to) => `${from} → ${to}`,
@@ -56,7 +56,82 @@ export function createOntologyZone(deps) {
       already_reverted: '이미 되돌렸습니다.',
     }),
     failed: '되돌리지 못했습니다. 다시 시도하세요.',
+    // Round l (L118): plan time line, facts of a concept, scope view. Words: not approved yet.
+    planTime: (label) => `계획 시점: ${label}`,
+    planTimeDated: (dateLabel, expression) => (expression ? `${dateLabel} (${expression})` : dateLabel),
+    planTimeUndated: (expression) => `${expression} (날짜 미정)`,
+    dateYear: (y) => `${y}년`,
+    dateQuarter: (y, q) => `${y}년 ${q}분기`,
+    dateMonth: (y, m) => `${y}년 ${m}월`,
+    dateRange: (start, end) => `${start} ~ ${end}`,
+    factsTitle: '붙은 사실',
+    factRow: (value, when, tag) => [value, when, tag].filter(Boolean).join(' · '),
+    factCommon: '공통',
+    scopeTitle: '범위',
+    scopeAll: '모두',
+    scopeCommon: '공통만',
   });
+  const WINDOW_LOG_FACT_CLIP = 120;
+  const windowLogDaysIn = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+  // One line for a plan snapshot's plannedTime { expression, basis, unit, start, end }: dates first (as the person's words were read), the words in brackets; undated: the words as said.
+  function windowLogPlanTime(snapshot) {
+    const T = ONTOLOGY_WINDOW_LOG_TEXT;
+    const planned = snapshot?.plannedTime;
+    if (!planned || typeof planned !== 'object') return '';
+    const expression = typeof planned.expression === 'string' && planned.expression ? planned.expression : '';
+    const dated = typeof planned.start === 'string' && typeof planned.end === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(planned.start) && /^\d{4}-\d{2}-\d{2}$/.test(planned.end);
+    if (!dated) return expression ? T.planTime(T.planTimeUndated(expression)) : '';
+    const [sy, sm, sd] = planned.start.split('-').map(Number), [ey, em, ed] = planned.end.split('-').map(Number);
+    let label;
+    if (planned.start === planned.end) label = planned.start;
+    else if (sy === ey && sm === 1 && sd === 1 && em === 12 && ed === 31) label = T.dateYear(sy);
+    else if (sy === ey && sd === 1 && em - sm === 2 && (sm - 1) % 3 === 0 && ed === windowLogDaysIn(ey, em)) label = T.dateQuarter(sy, (sm - 1) / 3 + 1);
+    else if (sy === ey && sm === em && sd === 1 && ed === windowLogDaysIn(ey, em)) label = T.dateMonth(sy, sm);
+    else label = T.dateRange(planned.start, planned.end);
+    return T.planTime(T.planTimeDated(label, expression));
+  }
+  const windowLogScopeKey = (scope) => (scope && typeof scope === 'object' ? String(scope.agentProfileId || scope.agentLabel || '') : '');
+  // The Agents that have records of their own: [{ key, label }] in first-seen order.
+  function windowLogScopeAgents(graph) {
+    const seen = new Map();
+    for (const node of Array.isArray(graph?.nodes) ? graph.nodes : []) {
+      if (!node || typeof node !== 'object' || node.scope == null) continue;
+      const key = windowLogScopeKey(node.scope);
+      if (!seen.has(key)) seen.set(key, { key, label: typeof node.scope.agentLabel === 'string' && node.scope.agentLabel ? node.scope.agentLabel : ONTOLOGY_WINDOW_LOG_TEXT.unknownAgent });
+    }
+    return [...seen.values()];
+  }
+  // The graph as one scope view sees it: 'all' (as before), 'common' (no Agent-only record), 'agent:<key>' (common plus that Agent's own records).
+  function windowLogScopeGraph(graph, view) {
+    if (!graph || typeof view !== 'string' || view === 'all') return graph;
+    const keep = (scope) => scope == null || (view.startsWith('agent:') && windowLogScopeKey(scope) === view.slice(6));
+    const hidden = new Set((Array.isArray(graph.nodes) ? graph.nodes : []).filter((node) => node && node.scope != null && !keep(node.scope)).map((node) => node.id));
+    const entryHidden = (entry) => {
+      const added = Array.isArray(entry?.added) ? entry.added : [];
+      if (added.some((item) => item?.collection === 'nodes' && (hidden.has(item.key) || (item.record?.scope != null && !keep(item.record.scope))))) return true;
+      const provenance = entry?.provenance && typeof entry.provenance === 'object' ? entry.provenance : {};
+      return provenance.scope === 'agent' && !(view.startsWith('agent:') && String(provenance.agentProfileId || '') === view.slice(6));
+    };
+    return { ...graph,
+      nodes: (Array.isArray(graph.nodes) ? graph.nodes : []).filter((node) => !hidden.has(node?.id)),
+      edges: (Array.isArray(graph.edges) ? graph.edges : []).filter((edge) => !hidden.has(edge?.source) && !hidden.has(edge?.target)),
+      membrainLog: (Array.isArray(graph.membrainLog) ? graph.membrainLog : []).filter((entry) => !entryHidden(entry)) };
+  }
+  // The facts attached to a concept (type 'fact', about = the concept): the person's words, when (from the fact_note log entry), and common / Agent-only.
+  function windowLogFacts(graph, conceptId, now = Date.now()) {
+    if (typeof conceptId !== 'string' || !conceptId) return [];
+    const T = ONTOLOGY_WINDOW_LOG_TEXT;
+    const log = Array.isArray(graph?.membrainLog) ? graph.membrainLog : [];
+    return (Array.isArray(graph?.nodes) ? graph.nodes : []).filter((node) => node && node.type === 'fact' && node.about === conceptId).map((node) => {
+      const entry = log.find((item) => item?.kind === 'fact_note' && !item.revertedAt && (Array.isArray(item.added) ? item.added : []).some((added) => added?.collection === 'nodes' && added.key === node.id));
+      const at = entry ? Date.parse(entry.at) : NaN;
+      const value = String(node.value ?? node.label ?? '');
+      const shown = value.length > WINDOW_LOG_FACT_CLIP ? `${value.slice(0, WINDOW_LOG_FACT_CLIP - 1)}…` : value;
+      const tag = node.scope != null ? T.agentOnly(typeof node.scope.agentLabel === 'string' && node.scope.agentLabel ? node.scope.agentLabel : T.unknownAgent) : T.factCommon;
+      return { id: String(node.id), value, when: Number.isFinite(at) ? windowLogAgo(at, now) : '', tag, at: Number.isFinite(at) ? at : 0,
+        text: T.factRow(shown, Number.isFinite(at) ? windowLogAgo(at, now) : '', tag) };
+    }).sort((a, b) => b.at - a.at);
+  }
   const WINDOW_LOG_ROWS = 8;
   const WINDOW_LOG_NEW_MS = 24 * 60 * 60 * 1000;
   function windowLogAgo(ms, now) {
@@ -1736,7 +1811,8 @@ export function createOntologyZone(deps) {
     );
     stage.appendChild(tools);
     stage.appendChild(el('div', { class: 'egd-ontology-stage-zoom-label' }, `${Math.round(camera.zoom * 100)}%`));
-    const agentRows = agentRecordRows(graph);
+    const viewGraph = graph?.windowLog === true ? windowLogScopeGraph(graph, localState.scopeView) : graph;
+    const agentRows = agentRecordRows(viewGraph);
     if (agentRows.length) {
       stage.appendChild(el('div', { class: 'egd-ontology-agent-records', role: 'list', 'aria-label': AGENT_RECORD_TEXT.title, data: { testid: 'ontology-agent-records' },
         style: { position: 'absolute', left: '12px', bottom: '12px', maxWidth: '40%', maxHeight: '30%', overflow: 'auto', zIndex: '6' } },
@@ -1744,19 +1820,35 @@ export function createOntologyZone(deps) {
         ...agentRows.map((row) => el('div', { class: 'egd-ontology-agent-record', role: 'listitem', data: { recordId: row.id }, title: row.text },
           el('span', { class: 'egd-ontology-agent-record-tag' }, row.tag), ' ', el('span', {}, row.title)))));
     }
-    if (graph?.windowLog === true) appendWindowLog(stage, graph, model, localState, rerender);
+    if (graph?.windowLog === true) appendWindowLog(stage, viewGraph, model, localState, rerender, graph);
   }
 
   // Round l (L109): the small log panel (bottom right): the concept's discussed places, the toggle, and, opened, the newest changes with the newest one's revert.
-  function appendWindowLog(stage, graph, model, localState, rerender) {
+  function appendWindowLog(stage, graph, model, localState, rerender, fullGraph = graph) {
     const T = ONTOLOGY_WINDOW_LOG_TEXT;
     const rows = windowLogRows(graph);
     const selected = model.byRef.get(localState.selectedRefId || localState.selectedId);
     const snapshotDoc = selected ? (graph.snapshots || []).find((item) => item.snapshotId === selected.snapshotId) : null;
     const discussed = selected ? windowLogDiscussed(graph, [selected.conceptId, snapshotDoc?.id]) : [];
-    if (!rows.length && !discussed.length) return;
+    const planLine = windowLogPlanTime(snapshotDoc);
+    const facts = selected ? windowLogFacts(graph, selected.conceptId) : [];
+    const agents = windowLogScopeAgents(fullGraph);
+    if (!rows.length && !discussed.length && !planLine && !facts.length && !agents.length) return;
     const panel = el('div', { class: 'egd-ontology-window-log', data: { testid: 'ontology-window-log' },
       style: { position: 'absolute', right: '12px', bottom: '12px', maxWidth: '46%', maxHeight: '60%', overflow: 'auto', zIndex: '6', display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-end' } });
+    if (agents.length) {
+      const view = typeof localState.scopeView === 'string' ? localState.scopeView : 'all';
+      const options = [{ value: 'all', text: T.scopeAll }, { value: 'common', text: T.scopeCommon }, ...agents.map((agent) => ({ value: `agent:${agent.key}`, text: agent.label }))];
+      panel.appendChild(el('div', { class: 'egd-ontology-window-log-scope', role: 'group', 'aria-label': T.scopeTitle, data: { testid: 'ontology-scope-view' } },
+        ...options.map((option) => el('button', { type: 'button', class: 'egd-ontology-window-log-scope-option', data: { scope: option.value }, 'aria-pressed': view === option.value ? 'true' : 'false',
+          onclick: (ev) => { ev.stopPropagation(); localState.scopeView = option.value; rerender(); } }, option.text))));
+    }
+    if (planLine) panel.appendChild(el('div', { class: 'egd-ontology-window-log-plantime', data: { testid: 'ontology-plan-time' } }, planLine));
+    if (facts.length) {
+      panel.appendChild(el('div', { class: 'egd-ontology-window-log-facts', role: 'list', 'aria-label': T.factsTitle, data: { testid: 'ontology-facts' } },
+        el('strong', {}, T.factsTitle),
+        ...facts.slice(0, 5).map((fact) => el('div', { role: 'listitem', class: 'egd-ontology-window-log-fact', title: fact.value }, fact.text))));
+    }
     if (discussed.length) {
       panel.appendChild(el('div', { class: 'egd-ontology-window-log-discussed', role: 'list', 'aria-label': T.discussedTitle, data: { testid: 'ontology-discussed-places' } },
         el('strong', {}, T.discussedTitle),
