@@ -1,5 +1,5 @@
 import { isChatWorkNote, chatWorkNoteActivity, chatSpeechOnly, separateChatWork } from '../overlay/resources/EGDeskChatState.sys.mjs'
-import { boardConsentAllows as boardBodyAllows } from '../overlay/resources/EGDeskBoardConsent.sys.mjs'
+import { boardConsentAllows as boardBodyAllows, BOARD_CONSENT_TEXT } from '../overlay/resources/EGDeskBoardConsent.sys.mjs'
 import { boardAddresses, boardPeerReceipt, boardTurnFields, boardHasScopedResources, boardRosterIdentity, boardSendErrorText, classifyBoardDelivery } from '../overlay/resources/EGDeskBoardThread.sys.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
@@ -2025,8 +2025,12 @@ export class CodexChatRuntime {
     else if (storedThread?.conversationId) this.assertNativeAccount(clientThreadId, storedThread.conversationId, engineId)
     this.assertEngineContext(body, engineId)
     this.assertReady(engineId, engineProfileId)
+    // Round l (L106, flag EGDESK_BOARD_CONSENT, default off): a Board member's own turn pins its native history to (room, Agent) instead of locking it out; DM turns are unchanged.
+    const boardAudience = process.env.EGDESK_BOARD_CONSENT === 'on' && internal?.board?.record && body.stateless !== true && profileRun?.binding?.profileId &&
+      internal.board.record.profileId === profileRun.binding.profileId && idText(internal.board.record.roomClientThreadId)
+      ? { room: idText(internal.board.record.roomClientThreadId), profileId: profileRun.binding.profileId } : null
     const checkAudience = (cid, reserve = false) => this.checkNativeAudience(cid, clientThreadId,
-      channelKind === 'direct' && !boardTurn && body.boardId == null && body.stateless !== true ? profileRun.binding.profileId : null, reserve)
+      channelKind === 'direct' && !boardTurn && body.boardId == null && body.stateless !== true ? profileRun.binding.profileId : null, reserve, boardAudience)
     if (boundId) checkAudience(boundId) // before acceptRequest/recordRoomAgent or applying new native instructions
     const slot = this.operationSlot(engineId, engineProfileId)
     if (typeof body.message !== 'string' || !body.message.trim()) throw chatError('EMPTY_MESSAGE', 'Message is required')
@@ -2598,7 +2602,7 @@ export class CodexChatRuntime {
 
   // A committed reservation is sticky, including after an ambiguous native reply. Never
   // infer the audience from a selected source, today's Decision mode, or the current Agent alone.
-  checkNativeAudience(cid, clientThreadId, directProfileId, reserve = false) {
+  checkNativeAudience(cid, clientThreadId, directProfileId, reserve = false, boardAudience = null) {
     if (!this.store && !reserve) return
     const unavailable = () => Object.assign(chatError('CHAT_STORE_UNAVAILABLE', 'Could not verify the native conversation audience; no turn was started', 503), { definite: true })
     const store = this.assertStore()
@@ -2606,6 +2610,25 @@ export class CodexChatRuntime {
     try { pinned = store.getNativeAudience(cid) } catch { throw unavailable() }
     if (pinned === null && !reserve) return
     const thread = store.getConversation(clientThreadId)
+    if (boardAudience && !directProfileId) {
+      // Round l (L106): (room, Agent) audience of a Board member's native history. Allowed only for that Agent's own thread of that room, recorded with that same pair.
+      let scope
+      try { scope = store.getNativeAudienceScope(cid) } catch { throw unavailable() }
+      const own = clientThreadId === boardAudience.room || clientThreadId === boardMemberThreadId(boardAudience.room, boardAudience.profileId)
+      const speaker = this.boardNativeSpeakers.get(cid)
+      if (!own || thread?.conversationId !== cid || thread.stateless || (speaker && speaker.profileId !== boardAudience.profileId) ||
+          (scope !== null && (scope.profileId !== boardAudience.profileId || scope.room !== boardAudience.room))) {
+        throw Object.assign(chatError('NATIVE_AUDIENCE_LOCKED', 'Continue this native history in its original direct chat with the same Agent, or start a new chat', 409), { definite: true })
+      }
+      if (scope === null) {
+        try {
+          store.appendEvent({ clientThreadId, eventKey: 'native-dm-audience', event: 'native.audience.reserved', ts: this.now(), details: { profileId: boardAudience.profileId, roomClientThreadId: boardAudience.room } })
+          const after = store.getNativeAudienceScope(cid)
+          if (after?.profileId !== boardAudience.profileId || after.room !== boardAudience.room) throw unavailable()
+        } catch { throw unavailable() }
+      }
+      return
+    }
     if (!directProfileId || (pinned !== null && pinned !== directProfileId) || this.directChatBindings.get(cid) !== clientThreadId ||
         thread?.conversationId !== cid || thread.stateless || thread.agent?.profileId !== directProfileId || this.isSavedBoardTarget(clientThreadId) || this.boardNativeSpeakers.has(cid)) {
       throw Object.assign(chatError('NATIVE_AUDIENCE_LOCKED', 'Continue this native history in its original direct chat with the same Agent, or start a new chat', 409), { definite: true })
@@ -5283,11 +5306,16 @@ export class CodexChatRuntime {
   directSpeech(body, context, signal) {
     try {
       const cid = context.conversationId, thread = context.clientThreadId, profile = context.profileRun?.binding?.profileId
-      if (!cid || !profile || !context.localMessageId || !context.localRunId || !this.storeHealthy || context.channelKind !== 'direct' || context.stateless ||
-          context.board || body.boardId != null || Object.hasOwn(context,'boardActor') || typeof this.store?.speechSource !== 'function') return null
-      const dm = this.memoryDmAuthority({ clientThreadId: thread, conversationId: cid, expectedProfileId: profile })
+      // Round k (L87, flag EGDESK_BOARD_CONSENT, default off): a Board Thread turn whose Board consents to 'pastSpeech' reuses speech keyed (Board, room, Agent), never the DM record.
+      const boardAgent = context.board || body.boardId != null || Object.hasOwn(context, 'boardActor') ? this.boardSpeechAuthority(body, context) : null
+      if (!boardAgent && (!cid || !profile || !context.localMessageId || !context.localRunId || !this.storeHealthy || context.channelKind !== 'direct' || context.stateless ||
+          context.board || body.boardId != null || Object.hasOwn(context,'boardActor') || typeof this.store?.speechSource !== 'function')) return null
+      const dm = boardAgent ? boardAgent.dm : this.memoryDmAuthority({ clientThreadId: thread, conversationId: cid, expectedProfileId: profile })
       const setup = this.decisionContext, generation = setup.settingsGeneration?.()
-      const evidence = setup.memoryEvidence, gen = evidence?.speechGrant?.(dm.scope)
+      const evidence = setup.memoryEvidence
+      // The person's Board consent is the grant: made once here, erased in boardSpeechAuthority when the Board no longer lists it (the screen never reaches this store).
+      if (boardAgent && evidence && !evidence.speechGrant?.(dm.scope)) evidence.enableSpeech?.(dm.scope)
+      const gen = evidence?.speechGrant?.(dm.scope)
       if (!gen) return null
       const modeActive = () => { try {
         return this.decisionContext === setup && setup.settingsGeneration?.() === generation &&
@@ -5300,11 +5328,11 @@ export class CodexChatRuntime {
       } catch { return false } }
       if (!allowed()) return null
       const hash = s => createHash('sha256').update(s).digest('hex')
-      const source = (localMessageId, role, seq = null) => this.store.speechSource({ clientThreadId: thread, conversationId: cid, agentId: profile, ownerHash: context.ownerHash, localMessageId, role, seq })
+      const source = boardAgent ? boardAgent.source : (localMessageId, role, seq = null) => this.store.speechSource({ clientThreadId: thread, conversationId: cid, agentId: profile, ownerHash: context.ownerHash, localMessageId, role, seq })
       const materialize = r => {
         const s = source(r.localMessageId, r.role, r.seq)
         if (!s || s.seq !== r.seq || s.spokenAt !== r.spokenAt || hash(s.quote) !== r.hash || r.interpretations.some(k => k.end > s.quote.length)) return null
-        return { role: s.role, speaker: s.role === 'user' ? 'user-in-this-DM' : 'this-Agent', quote: s.quote,
+        return { role: s.role, speaker: s.role === 'user' ? (boardAgent ? 'user-in-this-Board-Thread' : 'user-in-this-DM') : 'this-Agent', quote: s.quote,
           spokenAt: new Date(s.spokenAt).toISOString(), offsetMinutes: r.offsetMinutes, sequence: s.seq,
           verification: 'utterance-only', interpretations: r.interpretations }
       }
@@ -5329,8 +5357,8 @@ export class CodexChatRuntime {
         if (!refs?.length) return null
         let sentRefs = []
         const active = () => { try { return allowed() && sentRefs.every(r => !!materialize(r)) } catch { return false } }
-        return { id: 'conversation:recent', kind: 'conversation', title: '이 DM에서 허용한 최근 발언',
-          summary: 'Current question refers to earlier remarks in this DM; select only for follow-up, comparison or recall.', timeSlice: 'unknown', mayRead: active,
+        return { id: 'conversation:recent', kind: 'conversation', title: boardAgent ? BOARD_CONSENT_TEXT.speechCandidateTitle : '이 DM에서 허용한 최근 발언',
+          summary: 'Current question refers to earlier remarks in ' + (boardAgent ? 'this Board Thread (this Agent and the person only)' : 'this DM') + '; select only for follow-up, comparison or recall.', timeSlice: 'unknown', mayRead: active,
           loadText: () => {
             if (!allowed()) return null
             const utterances = [], selected = []
@@ -5352,6 +5380,34 @@ export class CodexChatRuntime {
             offsetMinutes: -new Date(s.spokenAt).getTimezoneOffset(), hash: hash(s.quote), interpretations })
         } catch { /* Never change an accepted turn or persist unverified source text. */ }
       } }
+    } catch { return null }
+  }
+
+  // Round k (L87): the Board+Agent scope of the speech record. Null unless the flag is on, this is a Board Thread member's own turn, the room is bound to a Board
+  // and that saved Board lists 'pastSpeech'. Everything is read from the stores, never from the message. When a flag-on turn finds the Board no longer consenting,
+  // a record kept for that (Board, room, Agent) is erased, so a later re-consent starts from nothing.
+  boardSpeechAuthority(body, context) {
+    try {
+      if (process.env.EGDESK_BOARD_CONSENT !== 'on' || !context.board || context.stateless || !this.storeHealthy || typeof this.store?.boardSpeechSource !== 'function') return null
+      const profile = context.profileRun?.binding?.profileId, thread = idText(context.clientThreadId)
+      const room = idText(context.board.roomClientThreadId) ?? idText(context.board.room)
+      if (!profile || !thread || !room || context.board.profileId !== profile || !context.localMessageId || !context.localRunId || !context.ownerHash) return null
+      const boardId = this.boundBoardOf(context)
+      if (!boardId) return null
+      const base = this.engineOwnerKey(context.engine.id, context.route.engineProfileId)
+      if (!base || ownerHash(base) !== context.ownerHash) return null
+      const ownerKey = this.memoryOwnerKeyFor(room, base)
+      const scope = { ownerKey, agentId: profile, clientThreadId: 'egdesk-board-scope:' + JSON.stringify([boardId, room]) }
+      if (!this.boardConsentAllows({}, context, 'pastSpeech')) {
+        try { this.decisionContext?.memoryEvidence?.clearSpeech?.(scope) } catch { /* nothing to erase */ }
+        return null
+      }
+      const assertCurrent = () => {
+        if (this.boundBoardOf(context) !== boardId || !this.boardConsentAllows({}, context, 'pastSpeech') || !this.storeHealthy) throw chatError('BOARD_SPEECH_UNAVAILABLE', 'Board speech consent changed', 403)
+      }
+      assertCurrent()
+      const source = (localMessageId, role, seq = null) => this.store.boardSpeechSource({ clientThreadId: thread, roomClientThreadId: room, boardId, agentId: profile, ownerHash: context.ownerHash, localMessageId, role, seq })
+      return { dm: { scope, assertCurrent }, source }
     } catch { return null }
   }
 

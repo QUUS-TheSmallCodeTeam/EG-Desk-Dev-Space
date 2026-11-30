@@ -657,10 +657,11 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     fail('LOCAL_RUN_ID_REQUIRED', 'Checkpoint requires localRunId, native runId, or requestId')
   }
 
-  function verifiedUtterance(store, { clientThreadId, conversationId, agentId, ownerHash, localMessageId, role, seq = null }, maxChars) {
+  function verifiedUtterance(store, { clientThreadId, conversationId, agentId, ownerHash, localMessageId, role, seq = null }, maxChars, board = null) {
     ensureOpen(); const row = requireThread(clientThreadId), id = row.local_conversation_id
-    if (!conversationId || row.conversation_id !== conversationId || row.agent_profile_id !== agentId || !ownerHash ||
-        !['user','assistant'].includes(role) || !localMessageId || store.getNativeAudience(conversationId) !== agentId) return null
+    // Round k (L87): a Board Thread speaker's thread is not a one-Agent DM; board = { roomClientThreadId, boardId } swaps the DM check for a per-run one below.
+    if (!conversationId || row.conversation_id !== conversationId || (!board && row.agent_profile_id !== agentId) || !ownerHash ||
+        !['user','assistant'].includes(role) || !localMessageId || (!board && store.getNativeAudience(conversationId) !== agentId)) return null
     const message = q.message.get(id, localMessageId)
     if (!message?.request_id) return null
     const req = q.request.get(id, message.request_id), outcome = req && parse(req.outcome_json)
@@ -668,6 +669,12 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
         outcome.accountIdentity?.ownerHash !== ownerHash || outcome.accountIdentity?.status !== 'verified' || !outcome.runId || !outcome.localRunId) return null
     const native = db.prepare('SELECT run_id FROM native_runs WHERE local_conversation_id=? AND local_run_id=?').get(id, outcome.localRunId)
     if (native?.run_id !== outcome.runId) return null
+    if (board) {
+      // The run that took this request must be this Agent's own run for this room (reason lead|mentioned), completed or running, never a stateless or forked one.
+      const r = q.run.get(id, outcome.localRunId), run = r && parse(r.public_json)
+      if (!run || run.runId !== outcome.runId || run.stateless || run.forkedFrom || run.board?.roomClientThreadId !== board.roomClientThreadId || run.board?.profileId !== agentId ||
+          run.profileBinding?.profileId !== agentId || store.getRoomBoard(board.roomClientThreadId) !== board.boardId) return null
+    }
     const m = parse(message.public_json)
     if (m.role !== role || typeof m.text !== 'string' || !m.text.trim() || m.text.length > maxChars || !m.text.isWellFormed()) return null
     let event, original
@@ -761,6 +768,15 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
       const profileId = parse(row.details_json)?.profileId
       if (row.event !== 'native.audience.reserved' || typeof profileId !== 'string' || !PROFILE_ID.test(profileId)) fail('INVALID_CHAT_RECORD', 'Unverified native audience')
       return profileId
+    },
+    // Round l (L106): the audience pin with its room, when it is a Board member's (room, Agent) pin; room is null for a DM pin.
+    getNativeAudienceScope(conversationId) {
+      ensureOpen()
+      const profileId = this.getNativeAudience(conversationId)
+      if (profileId === null) return null
+      const rows = q.native.all(identifier(conversationId, 'conversationId'))
+      const room = parse(q.event.get(rows[0].local_conversation_id, 'native-dm-audience')?.details_json)?.roomClientThreadId
+      return { profileId, room: typeof room === 'string' && room ? room : null }
     },
     listConversations({ cursor = null, limit = 100 } = {}) {
       ensureOpen(); page(0, limit)
@@ -1097,6 +1113,21 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
       const rec = verifiedUtterance(this, args, 2048)
       if (!rec) return null
       const { role, quote, seq, spokenAt } = rec; return { role, quote, seq, spokenAt }
+    },
+    /**
+     * Round k (L87, flag EGDESK_BOARD_CONSENT, default off in the callers): the same exact-quote check as speechSource, for a Board Thread.
+     * The thread is the speaking Agent's own thread (the room for the Lead, a board-member thread otherwise); the run that took the request must be
+     * that Agent's run in this room, and the room must still be bound to boardId. Another Agent's line, a person's line addressed to someone else,
+     * or a line of another Board fails here, so it can never be stored or reused as this Agent's.
+     */
+    boardSpeechSource({ clientThreadId, roomClientThreadId, boardId, agentId, ownerHash, localMessageId, role, seq = null }) {
+      ensureOpen()
+      if (typeof boardId !== 'string' || !boardId || typeof roomClientThreadId !== 'string' || !roomClientThreadId || typeof agentId !== 'string' || !agentId) return null
+      const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
+      if (!row?.conversation_id) return null
+      const rec = verifiedUtterance(this, { clientThreadId, conversationId: row.conversation_id, agentId, ownerHash, localMessageId, role, seq }, 2048, { roomClientThreadId, boardId })
+      if (!rec) return null
+      const { role: r, quote, seq: s, spokenAt } = rec; return { role: r, quote, seq: s, spokenAt }
     },
     topicBoundary(clientThreadId) { ensureOpen(); return requireThread(clientThreadId).last_seq },
     topicHistoryAdjacent(clientThreadId, afterSeq, beforeUserId) {
