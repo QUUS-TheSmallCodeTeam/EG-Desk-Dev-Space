@@ -5163,7 +5163,7 @@ export class CodexChatRuntime {
       if (!boardId) return false
       const setup = this.decisionContext
       const source = typeof setup?.placeSource === 'function' ? setup.placeSource() : setup?.placeSource
-      return boardBodyAllows(source?.board?.(boardId)?.head?.body, feature) === true
+      return boardBodyAllows(source?.board?.(boardId)?.head?.body, feature, process.env.EGDESK_BOARD_TOPIC === 'on') === true
     } catch { return false }
   }
 
@@ -5288,37 +5288,64 @@ export class CodexChatRuntime {
     try {
       const setup = this.decisionContext, cid = context.conversationId, thread = context.clientThreadId
       const key = context.localMessageId, agentId = context.profileRun?.binding?.profileId
-      if (!cid || !agentId || !key || !context.localRunId || !this.storeHealthy || context.engine.id !== 'codex' ||
+      // Round l (L126, flag EGDESK_BOARD_TOPIC, default off): a Codex Board member's own turn with the Board's topic consent uses a (Board, room, thread, Agent) record instead of a DM's. Anything else on a Board is refused as before.
+      const boardMember = context.board || Object.hasOwn(context, 'boardActor')
+      const boardAuth = boardMember ? this.boardTopicAuthority(body, context) : null
+      if (boardMember && !boardAuth) return null
+      // A Board member's first turn has no native conversation yet: its record is keyed to the local thread, and each pair is checked against the native conversation it ran in.
+      const recordRoom = boardAuth ? thread : cid
+      if (boardAuth && (!recordRoom || !agentId || !key || !context.localRunId || !this.storeHealthy || context.engine.id !== 'codex' || context.channelKind !== 'board' ||
+          context.executionPolicy || context.stateless || setup?.mode() !== 'on' || setup.configured() !== true ||
+          typeof setup.topicRecipient !== 'function' || !this.store?.topicPairSource || this.store.getAcceptedText(thread, context.requestId) !== body.message)) return null
+      if (!boardAuth && (!cid || !agentId || !key || !context.localRunId || !this.storeHealthy || context.engine.id !== 'codex' ||
           context.channelKind !== 'direct' || context.executionPolicy || context.stateless || context.board || body.boardId != null ||
           Object.hasOwn(context, 'boardActor') || setup?.mode() !== 'on' || setup.configured() !== true ||
-          typeof setup.topicRecipient !== 'function' || !this.store?.topicPairSource || this.store.getAcceptedText(thread, context.requestId) !== body.message) return null
-      const dm = this.memoryDmAuthority({ clientThreadId: thread, conversationId: cid, expectedProfileId: agentId })
-      const evidence = setup.memoryEvidence, recipient = dm.topicRecipient(), first = evidence?.topicState(dm.scope)
-      if (!recipient || !first || first.recipient !== recipient || first.conversationId !== cid || first.turns.length >= SESSION_TOPIC_LIMITS.rows) return null
+          typeof setup.topicRecipient !== 'function' || !this.store?.topicPairSource || this.store.getAcceptedText(thread, context.requestId) !== body.message)) return null
+      const dm = boardAuth ? boardAuth.dm : this.memoryDmAuthority({ clientThreadId: thread, conversationId: cid, expectedProfileId: agentId })
+      const evidence = setup.memoryEvidence, recipient = dm.topicRecipient()
+      let first = evidence?.topicState(dm.scope)
+      if (boardAuth) {
+        // The decision provider's key, endpoint or model changed since the record began: stop (never re-key a record silently).
+        if (recipient && first && first.recipient !== recipient) return null
+        // A gap in this thread since the record (a line it could not index, a changed native thread) ends the record; the next turn starts a new one from here.
+        if (first && (first.conversationId !== recordRoom || !this.store.topicHistoryAdjacent(thread, first.turns.at(-1)?.assistant.seq ?? first.startSeq, key))) { if (evidence.clearTopic(dm.scope) !== true) return null; first = null }
+        if (!first && recipient) {
+          const start = this.store.topicBoundaryBefore(thread, key)
+          if (start !== null && evidence.enableTopic(dm.scope, recordRoom, recipient, start)) first = evidence.topicState(dm.scope)
+        }
+      }
+      if (!recipient || !first || first.recipient !== recipient || first.conversationId !== recordRoom || first.turns.length >= SESSION_TOPIC_LIMITS.rows) return null
       const { generation, revision } = first
       const settingsGeneration = setup.settingsGeneration?.()
-      const sourceScope = { clientThreadId: thread, conversationId: cid, agentId, ownerHash: context.ownerHash }
-      if (ownerHash(dm.scope.ownerKey) !== context.ownerHash) return null
+      const self = this
+      const sourceScope = { clientThreadId: thread, get conversationId() { return cid || context.conversationId || (boardAuth ? self.store.getConversation(thread)?.conversationId : null) || null }, agentId, ownerHash: context.ownerHash }
+      if (!boardAuth && ownerHash(dm.scope.ownerKey) !== context.ownerHash) return null
       const state = () => { try {
+        boardAuth?.dm.assertCurrent()
         if (!this.storeHealthy || this.decisionContext !== setup || setup.settingsGeneration?.() !== settingsGeneration ||
             setup.mode() !== 'on' || setup.configured() !== true || dm.topicRecipient() !== recipient ||
             this.store.getAcceptedText(thread, context.requestId) !== body.message) return null
         context.checkBoard?.()
         const x = evidence.topicState(dm.scope)
-        if (x?.generation !== generation || x.revision !== revision || x.recipient !== recipient || x.conversationId !== cid) return null
+        if (x?.generation !== generation || x.revision !== revision || x.recipient !== recipient || x.conversationId !== recordRoom) return null
         // A completed but unindexed intervening turn could contain a correction.
         // Never describe the old slice as complete or silently create a new root.
         return this.store.topicHistoryAdjacent(thread, x.turns.at(-1)?.assistant.seq ?? x.startSeq, key) ? x : null
       } catch { return null } }
       const hash = text => createHash('sha256').update(text).digest('hex')
-      const pair = r => this.store.topicPairSource({ ...sourceScope, user: r.user, assistant: r.assistant })
+      const pair = r => this.store.topicPairSource({ ...sourceScope, user: r.user, assistant: r.assistant, ...(boardAuth ? { board: boardAuth.board } : {}) })
+      // Board: topicReuse off means each saved turn is a fresh root and no earlier turn is shown or read (saving only); reads is false for the egress gate.
+      const reuse = !boardAuth || boardAuth.reuse === true
       const read = r => {
         const p = pair(r)
         return p && hash(p.user.quote) === r.user.hash && hash(p.assistant.quote) === r.assistant.hash ? p : null
       }
+      // Board: the last saved pair no longer verifies (the native conversation changed, or a line was altered): end the record; the next turn starts a new one.
+      if (boardAuth && first.turns.length && !read(first.turns.at(-1))) { evidence.clearTopic(dm.scope); return null }
       const current = () => Boolean(state())
       // The verified completed pairs (text, hashes and the topic graph) for the wiki adapter; null when anything fails to verify.
       const turns = (signal, inBudget) => { try {
+        if (!reuse) return null
         const x = !signal?.aborted && (!inBudget || inBudget()) && state(); if (!x) return null
         const out = []
         for (const r of x.turns) {
@@ -5328,10 +5355,10 @@ export class CodexChatRuntime {
         }
         return out
       } catch { return null } }
-      return { current, turns, prepare: (signal, inBudget) => { try {
+      return { current, turns, reads: reuse, prepare: (signal, inBudget) => { try {
         const x = !signal.aborted && inBudget() && state(); if (!x) return null
         const turns = []
-        for (const r of x.turns) {
+        for (const r of reuse ? x.turns : []) {
           if (!inBudget()) return null
           const p = read(r); if (!p) return null
           turns.push({ key: r.key, topic: r.topic, parent: r.parent, needs: r.needs, userText: p.user.quote, assistantText: p.assistant.quote })
@@ -5341,7 +5368,7 @@ export class CodexChatRuntime {
         // implementation refuses an incomplete window, even if a narrower experimental
         // planner could route a fully shown branch inside it.
         if (!plan || (turns.length && plan.questions.length !== turns.length + 1)) return null
-        const allowed = () => { try { return !signal.aborted && current() && x.turns.every(r => !!read(r)) } catch { return false } }
+        const allowed = () => { try { return !signal.aborted && current() && (!reuse || x.turns.every(r => !!read(r))) } catch { return false } }
         return { plan, allowed, authorizeDispatch: actualRecipient => actualRecipient === recipient && inBudget() && allowed() && inBudget() }
       } catch { return null } }, commit: (route, final) => { try {
         const x = state(); if (!x) return false
@@ -5461,6 +5488,64 @@ export class CodexChatRuntime {
       const source = (localMessageId, role, seq = null) => this.store.boardSpeechSource({ clientThreadId: thread, roomClientThreadId: room, boardId, agentId: profile, ownerHash: context.ownerHash, localMessageId, role, seq })
       return { dm: { scope, assertCurrent }, source }
     } catch { return null }
+  }
+
+  // Round l (L126, flag EGDESK_BOARD_TOPIC on top of EGDESK_BOARD_CONSENT, default off): the (Board, room, thread, Agent) scope of the topic record, built like boardSpeechAuthority.
+  // Null unless: a Codex member's own turn, the room bound to a Board whose saved body lists 'topicSave', and the person's message was for this Agent alone
+  // (one named Agent, or the Lead's turn with nobody named): a line shared with another Agent may lean on that Agent's answer and is skipped.
+  // Everything is read from the stores, never from the message. When the Board no longer lists 'topicSave', the record kept for this (Board, room, Agent) is erased.
+  boardTopicScope(boardId, room, thread, profile, base) {
+    return { ownerKey: this.memoryOwnerKeyFor(room, base), agentId: profile, clientThreadId: 'egdesk-board-scope:' + JSON.stringify([boardId, room, thread]) }
+  }
+  boardTopicAuthority(body, context) {
+    try {
+      if (process.env.EGDESK_BOARD_TOPIC !== 'on' || process.env.EGDESK_BOARD_CONSENT !== 'on' || !context.board || context.stateless || !this.storeHealthy ||
+          context.engine?.id !== 'codex' || typeof this.store?.topicPairSource !== 'function') return null
+      const profile = context.profileRun?.binding?.profileId, thread = idText(context.clientThreadId)
+      const room = idText(context.board.roomClientThreadId) ?? idText(context.board.room)
+      if (!profile || !thread || !room || context.board.profileId !== profile || !context.localMessageId || !context.localRunId || !context.ownerHash) return null
+      const boardId = this.boundBoardOf(context)
+      if (!boardId || (body.boardId != null && body.boardId !== boardId)) return null
+      const base = this.engineOwnerKey(context.engine.id, context.route.engineProfileId)
+      if (!base || ownerHash(base) !== context.ownerHash) return null
+      const scope = this.boardTopicScope(boardId, room, thread, profile, base)
+      if (!this.boardConsentAllows({}, context, 'topicSave')) {
+        try { this.eraseBoardTopics({ room, boardId, profileIds: [profile], ownerKeys: [base] }) } catch { /* nothing to erase */ }
+        return null
+      }
+      // Not for this Agent alone: skipped. Nothing is saved, and the next turn finds a gap in the thread and starts a new record.
+      const members = this.store.listRoomMembers?.(room)?.members ?? []
+      // Named by a link (agent://id) or, when the roster is saved, by plain @name; the saved roster may be absent, so a link alone also counts.
+      const named = new Set([...boardMentions(body.message, members), ...[...String(body.message).matchAll(/\]\(agent:\/\/([^)\s/?#]+)/g)].map(m => m[1])])
+      const solo = context.board.reason === 'lead' ? named.size === 0 : context.board.reason === 'mentioned' && named.size === 1 && named.has(profile)
+      if (!solo) return null
+      const engineProfileId = context.route.engineProfileId ?? null
+      const assertCurrent = () => {
+        if (this.boundBoardOf(context) !== boardId || !this.boardConsentAllows({}, context, 'topicSave') || !this.storeHealthy ||
+            this.engineOwnerKey(context.engine.id, context.route.engineProfileId) !== base) throw chatError('BOARD_TOPIC_UNAVAILABLE', 'Board topic consent changed', 403)
+      }
+      assertCurrent()
+      const dm = { scope, assertCurrent, topicRecipient: () => {
+        assertCurrent()
+        if (this.decisionContext?.configured() !== true) return null
+        const fp = this.decisionContext.topicRecipient?.({ engineId: 'codex', engineProfileId, ownerKey: base })
+        return typeof fp === 'string' && /^[0-9a-f]{64}$/.test(fp) ? fp : null
+      } }
+      return { dm, board: { roomClientThreadId: room, boardId }, reuse: this.boardConsentAllows({}, context, 'topicReuse') }
+    } catch { return null }
+  }
+
+  /** Erase the topic records of Agents in one Board room (their room thread and their member thread). Returns how many scopes were cleared. */
+  eraseBoardTopics({ room, boardId, profileIds, ownerKeys = null }) {
+    const evidence = this.decisionContext?.memoryEvidence
+    if (!evidence?.clearTopic || !room || !boardId || !Array.isArray(profileIds)) return 0
+    let n = 0
+    const keys = ownerKeys ?? [(() => { try { return this.engineOwnerKey('codex', null) } catch { return null } })()] // outside a turn only the default Codex account is known
+    for (const profile of profileIds) for (const engineKey of keys) {
+      if (!engineKey) continue
+      for (const thread of [room, boardMemberThreadId(room, profile)]) { try { if (evidence.clearTopic(this.boardTopicScope(boardId, room, thread, profile, engineKey)) === true) n++ } catch { /* erased or never kept */ } }
+    }
+    return n
   }
 
   // A client-selected row is not authority. Current account, validated Agent,
@@ -6422,6 +6507,17 @@ export class CodexChatRuntime {
         }
       } catch { state = 'remains'; reason = 'failed' }
       out.engineHistory.push({ conversationId: cid, engineId, state, ...(reason ? { reason } : {}), ...(files !== null ? { files } : {}) })
+    }
+    // Round l (L126, flag EGDESK_BOARD_TOPIC): a deleted Board room or Board member thread takes its topic records with it (read before the history goes).
+    if (process.env.EGDESK_BOARD_TOPIC === 'on') {
+      try {
+        const roomBoard = this.store?.getRoomBoard?.(key)
+        if (roomBoard) this.eraseBoardTopics({ room: key, boardId: roomBoard, profileIds: (this.store.listRoomMembers?.(key)?.members ?? []).map(m => m.profileId).filter(Boolean) })
+        else {
+          const run = this.store?.getLatestRun?.(key), room = run?.board?.roomClientThreadId, profile = run?.board?.profileId, boardId = room && this.store?.getRoomBoard?.(room)
+          if (boardId && profile) this.eraseBoardTopics({ room, boardId, profileIds: [profile] })
+        }
+      } catch { /* a record that cannot be erased here is erased by the next consent check */ }
     }
     // The stored history (messages, runs, events, requests, members, the room record) goes last, after the modules read what they need.
     try { out.history = this.store?.deleteConversation?.(key) ?? null } catch { out.history = { deleted: false, failed: true } }
@@ -8333,7 +8429,7 @@ export class CodexChatRuntime {
   turnMemoryEgress(baseScope, sources) {
     let speechConsent = false, topicConsent = false
     try { speechConsent = sources?.speech?.allowed?.() === true } catch { speechConsent = false }
-    try { topicConsent = sources?.topic?.current?.() === true } catch { topicConsent = false }
+    try { topicConsent = sources?.topic?.reads !== false && sources?.topic?.current?.() === true } catch { topicConsent = false }
     return createEgressGate(modelDataPermissions({ memoryScope: baseScope ?? {}, speechConsent, topicConsent }))
   }
 

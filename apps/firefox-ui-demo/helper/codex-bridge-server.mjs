@@ -1449,6 +1449,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_BOARD_THREAD_BIND === 'on' ? { boardThreadBind: true } : {}),
         // Round k (L78): the screen offers the Board consent choice only while this is listed (EGDESK_BOARD_CONSENT=on, default off).
         ...(process.env.EGDESK_BOARD_CONSENT === 'on' ? { boardConsent: true } : {}),
+        // Round l (L126): the consent menu lists the two topic choices only while this is listed (EGDESK_BOARD_TOPIC=on and EGDESK_BOARD_CONSENT=on, default off).
+        ...(process.env.EGDESK_BOARD_CONSENT === 'on' && process.env.EGDESK_BOARD_TOPIC === 'on' ? { boardTopic: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

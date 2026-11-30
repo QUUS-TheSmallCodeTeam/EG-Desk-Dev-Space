@@ -5,6 +5,10 @@
 
 export const BOARD_CONSENT_FLAG = 'EGDESK_BOARD_CONSENT';
 export function boardConsentEnabled(bridgeState) { return bridgeState?.capabilities?.boardConsent === true; }
+// Round l (L126, flag EGDESK_BOARD_TOPIC, default off, needs EGDESK_BOARD_CONSENT): the two topic features can be turned on only while this is listed.
+export const BOARD_TOPIC_FLAG = 'EGDESK_BOARD_TOPIC';
+export function boardTopicEnabled(bridgeState) { return bridgeState?.capabilities?.boardConsent === true && bridgeState?.capabilities?.boardTopic === true; }
+export const BOARD_TOPIC_FEATURES = Object.freeze(['topicSave', 'topicReuse']);
 
 // The six features that are off in a Board conversation, and what each one needs to mean the same thing on a Board.
 // scope = what the consent is keyed to; on = whether this round can turn it on; reason = why not (reported, never shown as a switch).
@@ -18,6 +22,8 @@ export const BOARD_CONSENT_FEATURES = Object.freeze({
 });
 export const BOARD_CONSENT_ORDER = Object.freeze(Object.keys(BOARD_CONSENT_FEATURES));
 export const BOARD_CONSENT_ENABLEABLE = Object.freeze(BOARD_CONSENT_ORDER.filter(id => BOARD_CONSENT_FEATURES[id].on));
+// With the topic flag on, topicReuse and topicSave join the list (same fixed order); without it the list is exactly as before.
+export function enableableFeatures(topic = false) { return topic === true ? BOARD_CONSENT_ORDER.filter(id => BOARD_CONSENT_FEATURES[id].on || BOARD_TOPIC_FEATURES.includes(id)) : BOARD_CONSENT_ENABLEABLE; }
 
 // New words people see (not approved yet): all of them live here, so the final report can list them.
 export const BOARD_CONSENT_TEXT = Object.freeze({
@@ -25,6 +31,12 @@ export const BOARD_CONSENT_TEXT = Object.freeze({
   menuTitle: '이 Board 대화에서 켤 수 있는 기능 고르기',
   heading: '이 Board 대화에서 허락',
   labels: Object.freeze({ nunchiBrowser: '브라우저 눈치 판정', decisionFirst: '결정 모델 빠른 경로', pastSpeech: 'Agent별 지난 발언 재사용' }),
+  // Round l (L126, flag EGDESK_BOARD_TOPIC): the two topic choices' words, kept apart so the three-feature text above is as before.
+  topicLabels: Object.freeze({ topicSave: '주제 기억 저장', topicReuse: '저장한 주제 기억 재사용' }),
+  topicTitles: Object.freeze({
+    topicSave: '이 Board의 Board Thread에서 한 Agent에게만 한 말과 그 답을 그 Agent의 주제 기억으로 저장합니다. 끄면 저장본을 지웁니다',
+    topicReuse: '저장한 주제 기억을 같은 Agent의 다음 답에 다시 씁니다. 저장을 켜야 쓸 것이 생깁니다',
+  }),
   titles: Object.freeze({
     nunchiBrowser: '브라우저 작업 대화에서 결정 모델이 내 말을 판정하게 합니다',
     decisionFirst: '결정 모델이 읽기 전용 명령을 먼저 골라 돌리게 합니다',
@@ -39,23 +51,23 @@ const isObject = value => !!value && typeof value === 'object' && !Array.isArray
 const hasAgenda = body => isObject(body) && isObject(body.agenda);
 
 /** The enabled features of a saved Board body, in a fixed order; unknown or not-enableable names are dropped. Nothing saved reads as []. */
-export function consentFeaturesOf(body) {
+export function consentFeaturesOf(body, topic = false) {
   const list = body?.agenda?.consent?.features;
   if (!Array.isArray(list)) return [];
-  return BOARD_CONSENT_ENABLEABLE.filter(id => list.includes(id));
+  return enableableFeatures(topic).filter(id => list.includes(id));
 }
 
 /** The helper's question: may this feature run in a conversation of this Board? Only a saved, exact feature name counts. */
-export function boardConsentAllows(body, feature) {
-  return BOARD_CONSENT_ENABLEABLE.includes(feature) && consentFeaturesOf(body).includes(feature);
+export function boardConsentAllows(body, feature, topic = false) {
+  return enableableFeatures(topic).includes(feature) && consentFeaturesOf(body, topic).includes(feature);
 }
 
 /** Turn one feature on or off. { changed, body, reason }; the input body is never modified. Empty consent is removed, so the body is as before. */
-export function setConsentFeature(body, feature, on, now = Date.now()) {
-  if (!hasAgenda(body) || !BOARD_CONSENT_ENABLEABLE.includes(feature) || typeof on !== 'boolean') return { changed: false, body, reason: 'invalid' };
-  const current = consentFeaturesOf(body);
+export function setConsentFeature(body, feature, on, now = Date.now(), topic = false) {
+  if (!hasAgenda(body) || !enableableFeatures(topic).includes(feature) || typeof on !== 'boolean') return { changed: false, body, reason: 'invalid' };
+  const current = consentFeaturesOf(body, topic);
   if (current.includes(feature) === on) return { changed: false, body, reason: 'same' };
-  const next = BOARD_CONSENT_ENABLEABLE.filter(id => (id === feature ? on : current.includes(id)));
+  const next = enableableFeatures(topic).filter(id => (id === feature ? on : current.includes(id)));
   const { consent: _old, ...agenda } = body.agenda;
   return { changed: true, reason: null, body: { ...body, agenda: next.length ? { ...agenda, consent: { features: next, grantedAt: now } } : agenda } };
 }

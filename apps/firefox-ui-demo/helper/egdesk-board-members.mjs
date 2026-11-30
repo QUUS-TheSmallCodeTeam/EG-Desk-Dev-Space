@@ -57,6 +57,22 @@ export function readBoardMembers(chat, clientThreadId) {
   } catch (error) { throw storeFailure(error, 'read') }
 }
 
+// Round l (L126, flag EGDESK_BOARD_TOPIC, default off): an Agent taken out of the roster, or a room moved to another Board, takes its topic records with it.
+// Returns null (nothing to do) while the flag is off; otherwise a function run after the roster is saved.
+function topicErasePlan(chat, store, room) {
+  if (process.env.EGDESK_BOARD_TOPIC !== 'on' || typeof chat?.eraseBoardTopics !== 'function') return null
+  let boardId = null, oldIds = []
+  try { boardId = store.getRoomBoard?.(room) ?? null; oldIds = (store.listRoomMembers(room)?.members ?? []).map(m => m.profileId).filter(Boolean) } catch { return null }
+  if (!boardId) return null
+  return (members, nextBoardId = boardId) => {
+    try {
+      const keep = new Set((members ?? []).map(m => m.profileId).filter(Boolean))
+      const gone = nextBoardId !== boardId ? oldIds : oldIds.filter(id => !keep.has(id))
+      if (gone.length) chat.eraseBoardTopics({ room, boardId, profileIds: gone })
+    } catch { /* the next consent check erases it */ }
+  }
+}
+
 /** Replace the room's members (in order) in one write; the room is created when new. */
 export function writeBoardMembers(chat, body) {
   const fields = bindOn() ? ROOM_FIELDS_BIND : ROOM_FIELDS
@@ -73,8 +89,10 @@ export function writeBoardMembers(chat, body) {
     const now = typeof chat.now === 'function' ? chat.now() : Date.now()
     try {
       if (!store.getConversation(id)) store.createConversation({ clientThreadId: id, createdAt: now })
+      const before = topicErasePlan(chat, store, id)
       const roster = Object.hasOwn(body, 'members') ? store.setRoomMembers({ clientThreadId: id, members: body.members, ts: now }) : store.listRoomMembers(id)
       store.setRoomBoard({ clientThreadId: id, boardId, ts: now })
+      before?.(roster.members, boardId)
       return { accepted: true, ...roster, boardId }
     } catch (error) { throw storeFailure(error, 'save') }
   }
@@ -83,6 +101,9 @@ export function writeBoardMembers(chat, body) {
   const now = typeof chat.now === 'function' ? chat.now() : Date.now()
   try {
     if (!store.getConversation(id)) store.createConversation({ clientThreadId: id, createdAt: now })
-    return { accepted: true, ...store.setRoomMembers({ clientThreadId: id, members: body.members, ts: now }) }
+    const before = topicErasePlan(chat, store, id)
+    const saved = store.setRoomMembers({ clientThreadId: id, members: body.members, ts: now })
+    before?.(saved.members)
+    return { accepted: true, ...saved }
   } catch (error) { throw storeFailure(error, 'save') }
 }
