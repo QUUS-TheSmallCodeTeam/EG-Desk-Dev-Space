@@ -17319,7 +17319,7 @@
       const clientThreadId = summary.clientThreadId;
       if (getCodexThreadById(state.codex, clientThreadId)) return;
       const type = detail.type === 'group' ? 'group' : 'dm';
-      const title = detail.title || summary.title || 'Codex';
+      const title = detail.title || summary.title || ChatState.defaultRoomEngineLabel(detail.engineId || summary.engineId, state.codex.engines);
       // CHAT-01: this room was not brought back by the Desk pref (no thread with
       // its ID), so it answers as the Agent the store recorded for it
       // (thread.agent) — by ID only; revision is carried, not applied. A pref

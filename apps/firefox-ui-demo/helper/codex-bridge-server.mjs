@@ -781,7 +781,7 @@ const membrainOntology = process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
     client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionCredentials.getApiKey() !== null }),
     writeText: async ({ prompt, turn, signal }) => {
       const run = chat.runFor(turn ?? {})
-      return run ? chat.internalText(run, prompt, { timeoutMs: 80_000, signal, preamble: false }) : null
+      return run ? chat.membrainText(run, prompt, { timeoutMs: 80_000, signal }) : null
     } })
   : null
 const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology })

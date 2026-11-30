@@ -2,7 +2,7 @@ import { isChatWorkNote, chatWorkNoteActivity, chatSpeechOnly, separateChatWork 
 import { boardAddresses, boardPeerReceipt, boardTurnFields, boardHasScopedResources, boardRosterIdentity, boardSendErrorText, classifyBoardDelivery } from '../overlay/resources/EGDeskBoardThread.sys.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { realpathSync } from 'node:fs'
+import { realpathSync, mkdtempSync, rmSync } from 'node:fs'
 import { chatError, explicitFileLinks, MAX_TEXT, publicError, publicNetworkContext, publicText, validateChatCwd, verifyLocalFile } from './codex-chat-values.mjs'
 import { READ_ONLY_QA, BROWSER_BOUNDED, FIXTURE_BROWSER_QA, requestedExecutionPolicy, loadQaThreadOverrides, verifyQaNativeThread, verifyQaMcpIsolation, QA_TURN_OVERRIDES } from './codex-chat-execution-policy.mjs'
 import { classifyPublicToolError } from './codex-tool-errors.mjs'
@@ -24,7 +24,7 @@ const OWN_TOOLS_TURN_OVERRIDES = Object.freeze({ approvalPolicy: 'never', sandbo
 const SHARED_CODEX_PROFILE = CODEX_ENGINE_PROFILE_ID // the shared app-server's slot (codex-engine-adapter.mjs)
 import { createEngineCommandWatch } from './egdesk-engine-command-watch.mjs'
 import { createSpillRereadCounter, gateRuntimeToolResult, toolResultConsumer, workingMemoryActivity } from './egdesk-working-memory-wiring.mjs'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { createInternalTurns } from './codex-internal-turn.mjs'
 import { attentionOf, audienceFacts, beatFlowFacts, browserTaskLines, cleanIntermediate, deriveFlowKind, enumerateOptions, FLOW_COPY, FLOW_LIMITS, flowPredicates, idleFlowFacts, messageEvidence, pointerDecision, pointerPredicates, pointerPrompt, pointerRoute, rideAlongPredicates, runContext, withoutRepeats, writerPrompt, personPredicates, personDecision } from './egdesk-conversation-flow.mjs'
 import { BEAT_JUDGE_TIMEOUT_MS, BEAT_PREDICATE_YES, createBeatJudge } from './egdesk-heartbeat-judge.mjs'
@@ -7298,6 +7298,43 @@ export class CodexChatRuntime {
       const out = await this.internalTurns.run({ freshOnly: this.privateFreshOnly(run), engine: this.engineOf(run.conversationId), slot: this.threadOperationSlot(run.conversationId), parentThreadId: run.conversationId, signal, timeoutMs, text, parentEphemeral: run.stateless === true, fresh: this.internalFresh(run, { preamble, effort, model }), ...(typeof onStart === 'function' ? { onStart } : {}), ...(outputSchema ? { outputSchema } : {}) })
       return out.text || null
     } catch { return null }
+  }
+
+  /**
+   * L79 (MemBrain's background text write, flag EGDESK_MEMBRAIN_ONTOLOGY on the caller's side): the text for a confirmed plan change, written on a private one-off turn.
+   * Codex (or any engine that is not Claude): exactly internalText, nothing changes. Claude (no fork, no ephemeral threads, and privateFreshOnly needs two more switches): a record-less
+   * one-off Claude turn, whatever the harness switches say: a fresh Claude thread with no built-in tool at all (egdeskBuiltinTools: []), no EG-Desk tool, in a NEW EMPTY temporary
+   * folder (never the conversation's or the project's folder: nothing it could edit), no EG-Desk run, message or activity. When the turn is over, whatever its outcome, the Claude CLI's session
+   * files for that thread are deleted (adapter.deleteEphemeralThread, independent of the person's "delete the records" switch: it was never a conversation) and the temporary folder is
+   * removed. A failed delete is not a failure of the job: it is noted in membrainCleanup (the last 20) and the text is still returned.
+   * Other private turns (draft revision, writer) keep their own privateFreshOnly rule untouched.
+   */
+  async membrainText(run, text, { timeoutMs = 80_000, signal = null } = {}) {
+    let engineId = null
+    try { engineId = this.runEngine(run) } catch { return null }
+    if (engineId !== 'claude') return this.internalText(run, text, { timeoutMs, signal, preamble: false })
+    const note = row => { try { (this.membrainCleanup ??= []).push({ at: this.now(), ...row }); if (this.membrainCleanup.length > 20) this.membrainCleanup.shift() } catch { /* record only */ } }
+    let folder = null, threadId = null, engine = null, slot = null
+    try {
+      engine = this.engineOf(run.conversationId); slot = this.threadOperationSlot(run.conversationId)
+      if (!engine || typeof engine.startThread !== 'function' || typeof engine.deleteEphemeralThread !== 'function') return null
+      folder = mkdtempSync(path.join(this.membrainTempRoot ?? tmpdir(), 'egdesk-membrain-'))
+      const base = this.internalFresh(run, { preamble: false })
+      const fresh = { ...base, overrides: async () => ({ ...(await base.overrides()), cwd: folder, egdeskBuiltinTools: [] }) }
+      // the thread id is learned where it is born, so even a turn that times out or fails is cleaned up
+      const watched = Object.create(engine)
+      watched.startThread = async (params, s) => { const started = await engine.startThread(params, s); const id = started?.thread?.id; if (typeof id === 'string') threadId = id; return started }
+      const out = await this.internalTurns.run({ freshOnly: true, engine: watched, slot, parentThreadId: run.conversationId, signal, timeoutMs, text, parentEphemeral: false, fresh })
+      return out.text || null
+    } catch { return null } finally {
+      if (threadId) {
+        try {
+          const result = await engine.deleteEphemeralThread(threadId, slot)
+          if (result?.state !== 'deleted') note({ ok: false, reason: String(result?.reason ?? 'remains').slice(0, 40) })
+        } catch (error) { note({ ok: false, reason: String(error?.code ?? 'failed').slice(0, 40) }) }
+      }
+      if (folder) { try { rmSync(folder, { recursive: true, force: true }) } catch (error) { note({ ok: false, reason: 'folder' }) } }
+    }
   }
 
   // ---- Advisory draft check (egdesk-draft-check.mjs). Record only: the posted answer is never held, changed or delayed. ----

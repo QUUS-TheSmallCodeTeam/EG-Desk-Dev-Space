@@ -332,6 +332,19 @@ export function createClaudeEngineAdapter(options = {}) {
     return spec
   }
 
+  // The files Claude Code kept for one session id: the process is closed first (see deleteThread, deleteEphemeralThread).
+  async function removeSessionFiles(threadId, profileId, recorded) {
+    const id = typeof threadId === 'string' ? threadId.toLowerCase() : ''
+    const slot = profileId && profileId !== 'claude-default' ? profileList().find(row => row.id === profileId) : null
+    if (profileId && profileId !== 'claude-default' && !(slot && typeof slot.configDir === 'string')) return { state: 'remains', files: 0, reason: 'profile_unavailable' }
+    const home = claudeHome ?? env.HOME ?? os.homedir()
+    const configured = typeof env.CLAUDE_CONFIG_DIR === 'string' && isAbsolute(env.CLAUDE_CONFIG_DIR) ? env.CLAUDE_CONFIG_DIR : null
+    const configDir = slot ? slot.configDir : configured ?? path.join(home, '.claude')
+    const session = sessions.get(id)
+    if (session) { session.loaded = false; session.dispatchEpoch++; await closeProcess(session); sessions.delete(id) }
+    return deleteClaudeSessionFiles({ configDir, sessionId: id, recorded, platform })
+  }
+
   function checkedModel(model) {
     try { buildClaudeArgs({ model, platform }) } catch { throw definite(chatError('INVALID_MODEL', 'Invalid model', 400)) }
     return model
@@ -699,15 +712,14 @@ export function createClaudeEngineAdapter(options = {}) {
       let allowed = false
       try { allowed = deleteSessionFiles() === true } catch { allowed = false }
       if (!allowed) throw chatError('THREAD_DELETE_UNSUPPORTED', 'Deleting Claude session files is not enabled', 409)
+      return removeSessionFiles(threadId, profileId, recorded === true)
+    },
+    // L79 (flag EGDESK_MEMBRAIN_ONTOLOGY, the caller's): the files of a one-off private thread EG-Desk itself started a moment ago (MemBrain's text write) go with it, whether or not
+    // the person's "delete the records" switch is on: nothing of it was ever a conversation. Only for an id this adapter generated and still knows (sessions map); anything else is 'remains'.
+    async deleteEphemeralThread(threadId, profileId) {
       const id = typeof threadId === 'string' ? threadId.toLowerCase() : ''
-      const slot = profileId && profileId !== 'claude-default' ? profileList().find(row => row.id === profileId) : null
-      if (profileId && profileId !== 'claude-default' && !(slot && typeof slot.configDir === 'string')) return { state: 'remains', files: 0, reason: 'profile_unavailable' }
-      const home = claudeHome ?? env.HOME ?? os.homedir()
-      const configured = typeof env.CLAUDE_CONFIG_DIR === 'string' && isAbsolute(env.CLAUDE_CONFIG_DIR) ? env.CLAUDE_CONFIG_DIR : null
-      const configDir = slot ? slot.configDir : configured ?? path.join(home, '.claude')
-      const session = sessions.get(id)
-      if (session) { session.loaded = false; session.dispatchEpoch++; await closeProcess(session); sessions.delete(id) }
-      return deleteClaudeSessionFiles({ configDir, sessionId: id, recorded: recorded === true, platform })
+      if (!sessions.has(id)) return { state: 'remains', files: 0, reason: 'unknown_thread' }
+      return removeSessionFiles(id, profileId, true)
     },
 
     async releaseThread(threadId) {
