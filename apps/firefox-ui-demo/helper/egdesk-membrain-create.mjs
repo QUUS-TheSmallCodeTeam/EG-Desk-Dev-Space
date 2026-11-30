@@ -12,13 +12,15 @@ import { checkTimeExpression, pastTimeQuestions, planTimeQuestions, planTimeSuff
 
 // Person-facing words of this flow (round l, L101; not approved yet). The confirmation names the subject only when the graph already has it:
 // a new subject has no name before the engine writes it (the decision model only chooses among options). The two body texts are written into the new concept pages.
+// Round l (Main, copy check): 은/는 by the last Hangul syllable's final consonant; a name ending in digits or Latin letters keeps '은(는)'.
+export const topicParticle = name => { const text = String(name ?? '').trim(); const code = text.charCodeAt(text.length - 1); if (!(code >= 0xac00 && code <= 0xd7a3)) return '은(는)'; return (code - 0xac00) % 28 ? '은' : '는' }
 export const MEMBRAIN_CREATE_TEXT = Object.freeze({
   presentNew: '이 대화에서 말한 대상의 지금 상태를 온톨로지에 새로 기록할까요?',
   planNew: '이 대화에서 말한 대상의 계획을 온톨로지에 새로 기록할까요?',
   present: title => `"${title}"의 지금 상태를 온톨로지에 새로 기록할까요?`,
   plan: title => `"${title}"의 계획을 온톨로지에 새로 기록할까요?`,
   keepsOld: ' 지금 기록은 과거로 보관합니다.',
-  subjectBody: name => `"${name}"은(는) 대화에서 처음 기록한 대상입니다.`,
+  subjectBody: name => `"${name}"${topicParticle(name)} 대화에서 처음 기록한 대상입니다.`,
   componentBody: (name, subject) => `"${subject}" 기록에서 쓰인 구성 요소 "${name}"입니다.`,
 })
 

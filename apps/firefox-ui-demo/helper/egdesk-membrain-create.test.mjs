@@ -347,3 +347,11 @@ test('the creation judgment: option lists are built by code; labels of one subje
   assert.match(prompt, /"subject"/); assert.match(prompt, /macbook \| MacBook/); assert.match(prompt, /ONE JSON object/)
   assert.match(createPrompt({ message: E3, mode: 'present', existing: subjects[0], pool, base: { body: '# x', parts: ['맥북'] } }), /"subject": null/)
 })
+
+// Round l (Main, copy check 02:50): the new subject's page text uses the particle its name needs.
+test('copy: the subject page text picks 은/는 by the name ending', async () => {
+  const { MEMBRAIN_CREATE_TEXT, topicParticle } = await import('./egdesk-membrain-create.mjs')
+  assert.equal(MEMBRAIN_CREATE_TEXT.subjectBody('회사 서버'), '"회사 서버"는 대화에서 처음 기록한 대상입니다.')
+  assert.equal(MEMBRAIN_CREATE_TEXT.subjectBody('사무실 랙'), '"사무실 랙"은 대화에서 처음 기록한 대상입니다.')
+  assert.equal(topicParticle('NAS'), '은(는)'); assert.equal(topicParticle('서버2'), '은(는)')
+})
