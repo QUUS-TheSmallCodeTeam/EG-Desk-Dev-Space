@@ -101,3 +101,52 @@ test('screen: the chip row is drawn only under the placeContextUi flag, from the
   assert.match(surface, /messageStack\.insertBefore\(placeNavRow, resultRow\?\.parentNode/);
   assert.match(surface, /syncBoardRail\(\);\n      syncPlaceNavChips\(\);/);
 });
+
+// -------------------------------------------------------------- rail Board tree (flag EGDESK_BOARD_DRAW)
+import { boardRailRows as treeRows, boardRailSignature, RAIL_INDENT_MAX } from '../overlay/resources/EGDeskLeftRail.sys.mjs';
+const ent = (id, title, parentBoardId, extra = {}) => ({ id, title, saved: true, count: 0, ...(parentBoardId !== undefined ? { parentBoardId } : {}), ...extra });
+
+test('rail tree: a child sits under its parent, indented, with the path in aria and tooltip', () => {
+  const rows = treeRows([ent('it', '전산', 'co'), ent('eg', 'EG-Desk Agenda', null), ent('co', 'A사', null)], { openBoardIds: ['it'], activeBoardId: 'it' });
+  assert.deepEqual(rows.map(r => [r.id, r.depth, r.indent]), [['co', 0, 0], ['it', 1, 1], ['eg', 0, 0]]);
+  const it = rows[1];
+  assert.equal(it.path, 'A사 › 전산');
+  assert.equal(it.ariaLabel, 'Board A사 › 전산, 지금 작업 중');
+  assert.match(it.tooltip, /^A사 › 전산 · 지금 작업 중/);
+  assert.equal(rows[0].ariaLabel, 'Board A사 열기');
+  const open = treeRows([ent('it', '전산', 'co'), ent('co', 'A사', null)], { openBoardIds: ['it', 'co'], activeBoardId: 'co' })[1];
+  assert.equal(open.ariaLabel, 'Board A사 › 전산으로 이동');
+});
+
+test('rail tree: equal names stay apart by path; children keep name order under one parent', () => {
+  const rows = treeRows([ent('a1', '전산', 'x'), ent('b1', '전산', 'y'), ent('x', 'X사', null), ent('y', 'Y사', null), ent('a0', '가', 'x')], {});
+  assert.deepEqual(rows.map(r => r.id), ['x', 'a0', 'a1', 'y', 'b1']);
+  assert.deepEqual(rows.filter(r => r.label === '전산').map(r => r.path), ['X사 › 전산', 'Y사 › 전산']);
+});
+
+test('rail tree: indent stops at the maximum, the path keeps every level', () => {
+  const rows = treeRows([ent('a', 'A', null), ent('b', 'B', 'a'), ent('c', 'C', 'b'), ent('d', 'D', 'c'), ent('e', 'E', 'd')], {});
+  assert.deepEqual(rows.map(r => r.indent), [0, 1, 2, 3, 3]);
+  assert.equal(RAIL_INDENT_MAX, 3);
+  assert.equal(rows[4].path, 'A › B › C › D › E');
+  assert.deepEqual(rows.map(r => r.depth), [0, 1, 2, 3, 4]);
+});
+
+test('rail tree: a missing, unsaved or looping parent makes the Board a top row; nothing is lost', () => {
+  const rows = treeRows([ent('o', '고아', 'gone'), ent('u', '자식', 'unsaved'), { id: 'unsaved', title: 'x', saved: false }, ent('p', 'P', 'q'), ent('q', 'Q', 'p'), ent('s', 'S', 's')], {});
+  assert.deepEqual(rows.map(r => r.id).sort(), ['o', 'p', 'q', 's', 'u']);
+  assert.equal(rows.every(r => r.depth === undefined || r.depth === 0), true);
+});
+
+test('rail tree off: entries without parent links give exactly the flat rows (no new keys, same signature)', () => {
+  const entries = [ent('b', '회의'), ent('a', '견적'), ent('c', '자료', null)];
+  const rows = treeRows(entries, { openBoardIds: ['a'], activeBoardId: 'a' });
+  assert.equal(rows.every(r => !('depth' in r) && !('path' in r) && !('indent' in r)), true);
+  assert.deepEqual(rows.map(r => r.id), ['a', 'c', 'b']);
+  assert.equal(boardRailSignature(rows), JSON.stringify(rows.map(r => [r.id, r.label, r.current, r.open, r.tooltip])));
+});
+
+test('screen: parentBoardId reaches the rail entries only while boardDrawUi is on, and the chip carries depth', () => {
+  assert.match(surface, /\.\.\.\(state\.codex\?\.boardDrawUi === true \? \{ parentBoardId: snapshot\?\.agenda\?\.parentBoardId/);
+  assert.match(surface, /testid: 'rail-board-open', \.\.\.\(row\.indent !== undefined \?/);
+});

@@ -20,7 +20,7 @@ const countOf = value => Math.max(0, Math.round(Number(value) || 0));
 // Rows of the rail's saved Board list.
 //   current — the Board being worked in (selected and open on the Canvas)
 //   open    — open on the Canvas; pressing the row moves to it
-export function boardRailRows(entries, { openBoardIds = [], activeBoardId = null } = {}) {
+function flatBoardRailRows(entries, { openBoardIds = [], activeBoardId = null } = {}) {
   const open = new Set(Array.isArray(openBoardIds) ? openBoardIds.filter(id => id != null) : []);
   return (Array.isArray(entries) ? entries : [])
     .filter(entry => entry && entry.id != null && entry.saved)
@@ -48,9 +48,54 @@ export function boardRailRows(entries, { openBoardIds = [], activeBoardId = null
     .sort((a, b) => nameOrder.compare(a.label, b.label) || String(a.id).localeCompare(String(b.id)));
 }
 
+// Board tree on the rail (flag EGDESK_BOARD_DRAW; the screen puts parentBoardId on the entries only while it is on).
+// Without a parent link between two listed rows the result is the flat list above, untouched. A child sits right under its
+// parent (names in the same order within one parent); a parent that is not listed (trashed, unsaved, unknown) or a loop makes the
+// Board a top row. Indent stops at RAIL_INDENT_MAX levels; deeper rows share the last one. Rows with a parent carry the path
+// ('A사 › 전산') in their aria label and tooltip so equal names stay apart.
+export const RAIL_INDENT_MAX = 3;
+const PATH_SEPARATOR = ' › ';
+
+export function boardRailRows(entries, options = {}) {
+  const rows = flatBoardRailRows(entries, options);
+  const list = Array.isArray(entries) ? entries : [];
+  const parentOf = new Map(list.filter(entry => entry && entry.id != null && typeof entry.parentBoardId === 'string' && entry.parentBoardId)
+    .map(entry => [entry.id, entry.parentBoardId]));
+  const byId = new Map(rows.map(row => [row.id, row]));
+  const parentRow = id => { const parent = parentOf.get(id); return parent != null && parent !== id && byId.has(parent) ? parent : null; };
+  if (!rows.some(row => parentRow(row.id) != null)) return rows;
+  // Loops: a Board whose climb returns to itself is a top row.
+  const climbs = id => { const seen = new Set([id]); let cursor = parentRow(id); while (cursor != null) { if (seen.has(cursor)) return false; seen.add(cursor); cursor = parentRow(cursor); } return true; };
+  const effectiveParent = id => (climbs(id) ? parentRow(id) : null);
+  const children = new Map();
+  for (const row of rows) { // rows are already in name order
+    const parent = effectiveParent(row.id);
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(row);
+  }
+  const out = [], placed = new Set();
+  const walk = (row, depth, titles) => {
+    if (placed.has(row.id)) return;
+    placed.add(row.id);
+    const path = [...titles, row.label];
+    const next = { ...row, depth, indent: Math.min(depth, RAIL_INDENT_MAX) };
+    if (depth > 0) {
+      const text = path.join(PATH_SEPARATOR);
+      next.path = text;
+      next.ariaLabel = row.current ? `Board ${text}, 지금 작업 중` : row.open ? `Board ${withRo(text)} 이동` : `Board ${text} 열기`;
+      next.tooltip = text + row.tooltip.slice(row.label.length);
+    }
+    out.push(next);
+    for (const child of children.get(row.id) || []) walk(child, depth + 1, path);
+  };
+  for (const row of children.get(null) || []) walk(row, 0, []);
+  for (const row of rows) if (!placed.has(row.id)) walk(row, 0, []);
+  return out;
+}
+
 // Everything the rail draws for its rows; equal signatures need no redraw.
 export function boardRailSignature(rows) {
-  return JSON.stringify((Array.isArray(rows) ? rows : []).map(row => [row.id, row.label, row.current, row.open, row.tooltip]));
+  return JSON.stringify((Array.isArray(rows) ? rows : []).map(row => (row.depth === undefined ? [row.id, row.label, row.current, row.open, row.tooltip] : [row.id, row.label, row.current, row.open, row.tooltip, row.depth, row.path ?? null])));
 }
 
 // ↑/↓ step through the rail's buttons and stop at the ends; Home/End jump.

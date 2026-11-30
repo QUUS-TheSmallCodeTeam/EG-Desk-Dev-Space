@@ -5080,6 +5080,16 @@ button.egd-bag-header.egd-bag-header-muted { color: var(--egd-on-surface-variant
   overflow-wrap: anywhere;
   text-align: center;
 }
+/* Board tree (flag EGDESK_BOARD_DRAW): a child sits under its parent, shifted in and joined by a thin line; levels past 3 share the last. */
+.egd-bag-board[data-nested="true"] {
+  margin-left: calc(var(--egd-rail-indent, 6px) * var(--egd-rail-depth, 1));
+  max-width: calc(100% - var(--egd-rail-indent, 6px) * var(--egd-rail-depth, 1));
+  border-left: 1px solid var(--egd-outline-variant);
+  border-radius: 0 8px 8px 0;
+}
+.egd-bag-board[data-depth="1"] { --egd-rail-depth: 1; }
+.egd-bag-board[data-depth="2"] { --egd-rail-depth: 2; }
+.egd-bag-board[data-depth="3"] { --egd-rail-depth: 3; }
 /* Open on the Canvas: a small dot beside the icon, also said in the tooltip. */
 .egd-bag-board[data-open="true"]::after {
   content: "";
