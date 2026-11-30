@@ -105,6 +105,7 @@ import { createAnnotationToolProvider } from './egdesk-annotation-tool-provider.
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
 import { seedScopeFromEnv } from './egdesk-ontology-seed-scope.mjs'
+import { agentScopeOn } from './egdesk-ontology-agent-scope.mjs'
 import { createOntologyHttpHandler, ontologyHealth, openBoundOntologyStore, readOntologyProfileBinding } from './egdesk-ontology-http.mjs'
 import { inspectSqliteRuntime } from './egdesk-sqlite-runtime.mjs'
 import { createHostAgent, resolveHostAgentExecutable } from './egdesk-host-agent.mjs'
@@ -690,7 +691,9 @@ const chat = new CodexChatRuntime({
     ontologySelfSkip: () => process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on',
     collect: async ({ body, context, memoryEvidenceFor, speech }) => (await collectDecisionCandidates({ body, memoryEvidenceFor, speech, clientThreadId: context.clientThreadId,
       excludeMessageId: context.localMessageId, chatStore, deskStore, ontologyStore: ensureOntologyStore,
-      ontologySelfSkip: process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on' })).candidates,
+      ontologySelfSkip: process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on',
+      // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE=on, default off: no key): this turn's Agent (a Board Thread member turn is that member's), read from the run's binding, never from the message.
+      ...(agentScopeOn() ? { ontologyAgentScope: { agentProfileId: context?.profileRun?.binding?.profileId ?? context?.profileBinding?.profileId ?? context?.board?.profileId ?? null } } : {}) })).candidates,
   },
 })
 // U1 B1: EG-Desk's own computer observe tools (flag EGDESK_COMPUTER_OBSERVE=on; otherwise null and nothing is added). Registered after the runtime is built, so the
@@ -804,6 +807,13 @@ const handleDecisionHttp = createDecisionHttpHandler({ store: decisionCredential
 // (chat.internalText, no run or message); the store's write path applies it. Flag off: no object, no route, no capability.
 const membrainOntology = process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
   ? createMembrainOntology({ enabled: () => process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on', store: ensureOntologyStore,
+    // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE): the Agent of the turn a proposal came from (its run's binding), so a DM report is written as that Agent's own record.
+    agentScope: () => agentScopeOn(),
+    agentOf: turn => { const run = chat.runFor(turn ?? {}); const profileId = run?.profileBinding?.profileId ?? run?.board?.profileId ?? null
+      if (!profileId) return null
+      let label = run?.board?.label ?? null
+      if (!label) { try { const p = chat.profiles?.runProfile?.(profileId); label = p?.name ?? p?.binding?.name ?? p?.label ?? null } catch { label = null } }
+      return { profileId, label: typeof label === 'string' && label.trim() ? label.trim().slice(0, 80) : null } },
     client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }),
     ...(decisionFallbackOn ? { fallbackActive: () => decisionClientBase.fallback.degraded() } : {}),
     writeText: async ({ prompt, turn, signal }) => {

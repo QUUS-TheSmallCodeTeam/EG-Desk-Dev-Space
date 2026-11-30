@@ -288,7 +288,7 @@ async function handleMembrainRoute(req, url, membrain, send) {
     const body = await readJsonBody(req, { maxBytes: 16 * 1024 })
     const turn = body?.turn && typeof body.turn === 'object' ? body.turn : {}
     const result = route === 'propose' ? await membrain.propose({ message: body?.message, turn })
-      : route === 'confirm' ? membrain.confirm({ proposalId: body?.proposalId, turn })
+      : route === 'confirm' ? membrain.confirm({ proposalId: body?.proposalId, turn, ...(body?.scope === 'common' ? { scope: 'common' } : {}) })
         : await membrain.revert({ changeId: body?.changeId })
     return send(result.status === 'running' ? 202 : 200, result)
   } catch { return send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }

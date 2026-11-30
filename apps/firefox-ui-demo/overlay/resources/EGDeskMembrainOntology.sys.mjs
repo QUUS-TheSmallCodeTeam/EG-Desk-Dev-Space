@@ -15,6 +15,7 @@ export const MEMBRAIN_TEXT = Object.freeze({
   running: '반영 중…',                                // [new] (pattern of '로그인 중…')
   done: '반영했습니다',                                // [new]
   failed: '저장하지 못했습니다. 다시 시도하세요.',      // existing wording
+  promote: '공통으로 올리기',                         // [new] round l (L104): shown only for an Agent-only proposal (flag EGDESK_ONTOLOGY_AGENT_SCOPE); same word as helper AGENT_SCOPE_TEXT.promote
 });
 
 export const BRIDGE_BASE = 'http://127.0.0.1:39218';
@@ -42,12 +43,12 @@ export function proposeRequest({ run, messages } = {}) {
 }
 
 export const entryFromPropose = result => (result?.status === 'proposal' && result.proposalId && typeof result.confirmText === 'string'
-  ? { status: 'proposal', proposalId: result.proposalId, text: result.confirmText } : { status: 'none' });
+  ? { status: 'proposal', proposalId: result.proposalId, text: result.confirmText, ...(result.scope === 'agent' ? { scope: 'agent' } : {}) } : { status: 'none' });
 
 /** The chip's content for an entry: { text, tone, buttons: [{ id, label }] } or null when nothing is shown. */
 export function chipView(entry) {
   switch (entry?.status) {
-    case 'proposal': return { text: entry.text, tone: 'ask', buttons: [{ id: 'confirm', label: MEMBRAIN_TEXT.confirm }, { id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] };
+    case 'proposal': return { text: entry.text, tone: 'ask', buttons: [{ id: 'confirm', label: MEMBRAIN_TEXT.confirm }, ...(entry.scope === 'agent' ? [{ id: 'promote', label: MEMBRAIN_TEXT.promote }] : []), { id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] };
     case 'running': return { text: MEMBRAIN_TEXT.running, tone: 'working', buttons: [] };
     case 'done': return { text: MEMBRAIN_TEXT.done, tone: 'done', buttons: entry.changeId ? [{ id: 'undo', label: MEMBRAIN_TEXT.undo }, { id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] : [{ id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] };
     case 'failed': return { text: MEMBRAIN_TEXT.failed, tone: 'error', buttons: [{ id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] };
@@ -97,12 +98,14 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
       try { const next = entryFromPropose(await call('POST', 'propose', request)); set(key, next); }
       catch { set(key, { status: 'none' }); }
     },
-    async confirm(key, turn) {
+    // scope 'common' (the promote button, Agent-only proposals only): write to the common layer instead of the Agent's own record
+    promote(key, turn) { return this.confirm(key, turn, 'common'); },
+    async confirm(key, turn, scope) {
       const entry = entries.get(key);
       if (entry?.status !== 'proposal') return;
       set(key, { status: 'running', proposalId: entry.proposalId });
       try {
-        const started = await call('POST', 'confirm', { proposalId: entry.proposalId, turn });
+        const started = await call('POST', 'confirm', { proposalId: entry.proposalId, turn, ...(scope === 'common' && entry.scope === 'agent' ? { scope: 'common' } : {}) });
         if (started?.status !== 'running' || !started.jobId) return set(key, { status: 'failed', reason: started?.status || 'bridge' });
         for (let i = 0; i < JOB_POLL_MAX; i++) {
           await sleep(JOB_POLL_MS);

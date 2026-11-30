@@ -2,6 +2,24 @@
 // Loaded once per window: ChromeUtils.importESModule(url, { global: 'current' }).
 // Never statically import a .sys.mjs here; shared modules arrive through deps.
 export function createOntologyZone(deps) {
+  // agent-records:begin
+  // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE): the Agent-only records (concept nodes whose `scope` names an Agent) are listed under the map with the Agent's name.
+  // The window is the person's own view, so it shows every Agent's records. A graph without such records draws nothing extra. Words: not approved yet; the same
+  // words are in helper/egdesk-ontology-agent-scope.mjs AGENT_SCOPE_TEXT (a test keeps them equal).
+  const AGENT_RECORD_TEXT = Object.freeze({
+    title: 'Agent 전용 기록',
+    tag: (label) => `${label} 전용`,
+    unknownAgent: '이름 없는 Agent',
+  });
+  function agentRecordRows(graph) {
+    return (Array.isArray(graph?.nodes) ? graph.nodes : []).filter((node) => node && typeof node === 'object' && node.scope != null).map((node) => {
+      const scope = node.scope && typeof node.scope === 'object' ? node.scope : {};
+      const agentLabel = typeof scope.agentLabel === 'string' && scope.agentLabel ? scope.agentLabel : AGENT_RECORD_TEXT.unknownAgent;
+      return { id: String(node.id ?? ''), title: String(node.label ?? node.id ?? ''), tag: AGENT_RECORD_TEXT.tag(agentLabel),
+        text: typeof node.summary === 'string' ? node.summary : '' };
+    });
+  }
+  // agent-records:end
   const {
     ONTOLOGY_GRAPH_URL,
     allocCardSeq,
@@ -1600,6 +1618,14 @@ export function createOntologyZone(deps) {
     );
     stage.appendChild(tools);
     stage.appendChild(el('div', { class: 'egd-ontology-stage-zoom-label' }, `${Math.round(camera.zoom * 100)}%`));
+    const agentRows = agentRecordRows(graph);
+    if (agentRows.length) {
+      stage.appendChild(el('div', { class: 'egd-ontology-agent-records', role: 'list', 'aria-label': AGENT_RECORD_TEXT.title, data: { testid: 'ontology-agent-records' },
+        style: { position: 'absolute', left: '12px', bottom: '12px', maxWidth: '40%', maxHeight: '30%', overflow: 'auto', zIndex: '6' } },
+        el('strong', {}, AGENT_RECORD_TEXT.title),
+        ...agentRows.map((row) => el('div', { class: 'egd-ontology-agent-record', role: 'listitem', data: { recordId: row.id }, title: row.text },
+          el('span', { class: 'egd-ontology-agent-record-tag' }, row.tag), ' ', el('span', {}, row.title)))));
+    }
   }
 
   async function loadOntologyGraph() {

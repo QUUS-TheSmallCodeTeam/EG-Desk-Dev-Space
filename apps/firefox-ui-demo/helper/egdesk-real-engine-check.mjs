@@ -87,6 +87,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
             'EGDESK_CONTEXT_ROOTS', 'EGDESK_FIREFOX_PROFILE', 'EGDESK_CLAUDE_READER', 'EGDESK_CLAUDE_DELETE_SESSION', 'EGDESK_CLAUDE_FORK_EPHEMERAL', 'EGDESK_CLAUDE_DRAFT_REVISE', 'EGDESK_CLAUDE_PRIVATE_FORK', 'EGDESK_CHAT_CHOICE', 'EGDESK_BROWSER_STEPS_UI',
            'EGDESK_BOARD_AGENTS', // round i (L65): a screen-only capability, no chat runtime effect
            'EGDESK_BOARD_DRAW', // round i (L64): a screen-only capability, no chat runtime effect
+           'EGDESK_ONTOLOGY_AGENT_SCOPE', // round l (L104): Agent-only ontology records (the check has no Agent profile bindings), default off
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)
            'EGDESK_ONTOLOGY_SEED_SCOPE', // round l (L100): first-import seed scope for the ontology store (system = no work subjects), read only at bridge start, default whole seed
            'EGDESK_MEMBRAIN_ONTOLOGY', // round j (L71): the plan-change confirmation route and MemBrain's ontology job; they live in the bridge's ontology HTTP handler, not in the turn's decisionContext, default off
