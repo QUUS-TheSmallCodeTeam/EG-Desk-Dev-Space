@@ -173,3 +173,16 @@ test('L153: changeFact narrows fact targets to the things of the person\'s recor
   const wrong = await runComparison({ graph: conv, scenarios: LIVE_CHANGE_CONV_SCENARIOS, variants: ['orig'], providers: [{ name: 'w', client: fakeFact('fact', 'RAM'), thresholds: {} }], counter: { used: 0, max: 100, capped: false } })
   assert.ok(wrong.records.every(r => r.correct === false))
 })
+
+test('L157: FACT_TARGETS alone adds the most-specific sentence once; off bytes identical; both flags together keep one sentence; kind question not changed to the changed kind', async () => {
+  const targetQ = c => c.log[0].questions.find(q => q.name === 'membrain_fact_target').instructions
+  const kindQ = c => c.log[0].questions.find(q => q.name === 'membrain_fact_kind')
+  const off = fakeFact('fact', 'RAM'), offAgain = fakeFact('fact', 'RAM'), focus = fakeFact('fact', 'RAM'), both = fakeFact('fact', 'RAM'), change = fakeFact('fact', 'RAM')
+  await planFact({ graph: graph(), message: 'm', client: off }); await planFact({ graph: graph(), message: 'm', client: offAgain, focus: false })
+  await planFact({ graph: graph(), message: 'm', client: focus, focus: true }); await planFact({ graph: graph(), message: 'm', client: both, focus: true, changeFact: true }); await planFact({ graph: graph(), message: 'm', client: change, changeFact: true })
+  assert.equal(JSON.stringify(off.log), JSON.stringify(offAgain.log)); assert.doesNotMatch(targetQ(off), /most specific/)
+  assert.equal(targetQ(focus).endsWith(FACT_TARGET_MOST_SPECIFIC), true); assert.equal(targetQ(focus).split(FACT_TARGET_MOST_SPECIFIC).length, 2)
+  assert.equal(targetQ(both), targetQ(change)); assert.equal(targetQ(both).split(FACT_TARGET_MOST_SPECIFIC).length, 2)
+  assert.equal(kindQ(focus).choices.some(c => c.value === 'changed'), false, 'no changed kind with FACT_TARGETS alone')
+  assert.equal(kindQ(both).choices.some(c => c.value === 'changed'), true)
+})
