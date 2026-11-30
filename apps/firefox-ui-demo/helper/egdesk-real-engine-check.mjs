@@ -116,6 +116,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_BOARD_TOPIC', // round l (L126): Board topic save/reuse choices (needs EGDESK_BOARD_CONSENT), default off
            'EGDESK_PLACE_TOPICS_GRAPH', // round l (L103): a Board's topics also written to the ontology graph (observation edges), default off; needs EGDESK_PLACE_TOPICS
            'EGDESK_PLACE_TOPICS', // round j (L70): place topics (recorded after a turn, shown on the Board, summary line in the place layer), default off; needs the Desk store like placeContext
+           'EGDESK_ONTOLOGY_SNAPSHOT_PARTS', // round l (L145): a snapshot's text and summary also list its parts, default off; read by the bridge's collect
            'EGDESK_ONTOLOGY_SELF_SKIP', // round k (L75): ontology self-description documents left out of the turn candidates, default off; read by the bridge's collect
            'EGDESK_CLAUDE_PLAIN_DRAFT_CHECK', // round k 5th lane (L99): a plain Claude conversation left out of the draft check as Codex's is; the check's Codex path is unaffected, default off
            'EGDESK_DECISION_PROVIDER', 'EGDESK_GEMINI_DECISION_KEY_FILE',

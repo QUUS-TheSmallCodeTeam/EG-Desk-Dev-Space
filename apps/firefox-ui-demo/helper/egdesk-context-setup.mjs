@@ -685,7 +685,41 @@ export function isOntologySelfDescription(node) {
 }
 // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE): agentScope = { agentProfileId } names the turn's Agent. Agent-only records (nodes with a `scope`) of any other
 // Agent are never candidates, and with no Agent named only the common layer is. A graph without Agent-only records passes through untouched (flag off: no such record).
-export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentScope = null } = {}) {
+// Round l (L145, flag EGDESK_ONTOLOGY_SNAPSHOT_PARTS, default off): a snapshot's parts live in the graph's occurrences, not in its document body (a seeded snapshot's body
+// is one general sentence), so a turn asking what the server was before found nothing. With the flag, a snapshot's text and decision summary also list its parts.
+export const SNAPSHOT_PARTS_HEADER = 'Parts of this snapshot (name, relation, under which part):'
+export const SNAPSHOT_PARTS_MAX_LINES = 24
+export const SNAPSHOT_PARTS_MAX_CHARS = 1200
+export const SNAPSHOT_PARTS_SUMMARY_MAX = 200
+const oneLine = (value, max) => { const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''; return text.length > max ? `${text.slice(0, max - 1)}…` : text }
+function snapshotPartsOf(graph, snapshotId) {
+  const nodeLabel = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).filter(record).map(node => [node.id, node.label]))
+  const items = (Array.isArray(graph?.occurrences) ? graph.occurrences : []).filter(item => record(item) && item.snapshotId === snapshotId)
+  const labelOf = item => oneLine(item.label || nodeLabel.get(item.conceptId) || item.conceptId, 60)
+  const byRef = new Map(items.map(item => [item.refId, item]))
+  return items.map(item => ({ label: labelOf(item), relation: oneLine(item.relation, 30), parent: item.parentRef != null && byRef.has(item.parentRef) ? labelOf(byRef.get(item.parentRef)) : '', root: item.parentRef == null })).filter(part => part.label)
+}
+export function snapshotPartsText(graph, snapshotId, body = '') {
+  const parts = snapshotPartsOf(graph, snapshotId)
+  if (!parts.length) return ''
+  const held = typeof body === 'string' ? body : ''
+  if (parts.every(part => held.includes(part.label))) return '' // the body already names every part (a snapshot written in conversation): same text as before
+  const lines = []
+  let size = SNAPSHOT_PARTS_HEADER.length
+  for (const part of parts) {
+    const line = `- ${part.label}${part.root ? ' (the snapshot subject)' : ` (${part.relation}${part.parent ? ` of ${part.parent}` : ''})`}`
+    if (lines.length >= SNAPSHOT_PARTS_MAX_LINES || size + line.length + 1 > SNAPSHOT_PARTS_MAX_CHARS) break
+    lines.push(line); size += line.length + 1
+  }
+  return lines.length ? `${SNAPSHOT_PARTS_HEADER}\n${lines.join('\n')}` : ''
+}
+export function snapshotPartsSummary(graph, snapshotId) {
+  const labels = []
+  for (const part of snapshotPartsOf(graph, snapshotId)) if (!labels.includes(part.label)) labels.push(part.label)
+  return labels.length ? oneLine(`Snapshot holds: ${labels.join(', ')}`, SNAPSHOT_PARTS_SUMMARY_MAX) : ''
+}
+const SNAPSHOT_DOC_TYPES = ['snapshot', 'composite_snapshot']
+export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentScope = null, snapshotParts = false } = {}) {
   const graph = graphForAgent(rawGraph, typeof agentScope?.agentProfileId === 'string' ? agentScope.agentProfileId : null)
   const out = []
   // Edges are kept as typed links (they used to be dropped). They only point between candidates that exist.
@@ -697,17 +731,30 @@ export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentS
   for (const snapshot of Array.isArray(graph?.snapshots) ? graph.snapshots : []) {
     if (!record(snapshot) || typeof snapshot.snapshotId !== 'string') continue
     if (typeof snapshot.continuesFrom === 'string') addLink(`ontology-snapshot:${snapshot.snapshotId}`, 'follows_from', `ontology-snapshot:${snapshot.continuesFrom}`)
+    const partsSummary = snapshotParts === true ? snapshotPartsSummary(graph, snapshot.snapshotId) : ''
+    const partsText = snapshotParts === true ? snapshotPartsText(graph, snapshot.snapshotId) : ''
     out.push({ id: `ontology-snapshot:${snapshot.snapshotId}`, kind: 'timeline', title: snapshot.label || snapshot.snapshotId,
+      ...(partsSummary ? { summary: partsSummary } : {}),
       timeSlice: ONTOLOGY_SLICES[snapshot.timeSlice] || 'unknown', status: typeof snapshot.status === 'string' ? snapshot.status : null,
-      branchId: snapshot.snapshotId, sourceRef: typeof snapshot.sourcePath === 'string' ? snapshot.sourcePath : null })
+      branchId: snapshot.snapshotId, sourceRef: typeof snapshot.sourcePath === 'string' ? snapshot.sourcePath : null,
+      ...(partsText ? { loadText: () => partsText } : {}) })
   }
   for (const node of Array.isArray(graph?.nodes) ? graph.nodes : []) {
     if (!record(node) || typeof node.id !== 'string') continue
     if (selfSkip && isOntologySelfDescription(node)) continue
     if (typeof node.snapshotId === 'string') addLink(`ontology:${node.id}`, 'same_task', `ontology-snapshot:${node.snapshotId}`)
-    const body = typeof node.body === 'string' && node.body.trim() ? node.body : null
+    let body = typeof node.body === 'string' && node.body.trim() ? node.body : null
+    let summary = typeof node.summary === 'string' ? node.summary : ''
+    if (snapshotParts === true && typeof node.snapshotId === 'string' && SNAPSHOT_DOC_TYPES.includes(node.type)) { // L145: this is a snapshot document
+      const partsText = snapshotPartsText(graph, node.snapshotId, body ?? '')
+      if (partsText) {
+        body = `${body ?? ''}${body ? '\n\n' : ''}${partsText}`
+        const partsSummary = snapshotPartsSummary(graph, node.snapshotId)
+        summary = [summary, partsSummary].filter(Boolean).join(' | ')
+      }
+    }
     out.push({ id: `ontology:${node.id}`, kind: node.timeSlice ? 'timeline' : 'document', title: node.label || node.id,
-      summary: typeof node.summary === 'string' ? node.summary : '',
+      summary,
       timeSlice: ONTOLOGY_SLICES[node.timeSlice] || 'unknown',
       // The status the record gives: its snapshot's, or (a node outside any snapshot) its own recorded status when it has one.
       status: typeof node.snapshotStatus === 'string' ? node.snapshotStatus : typeof node.status === 'string' ? node.status : null,
