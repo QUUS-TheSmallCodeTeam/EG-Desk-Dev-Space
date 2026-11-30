@@ -210,11 +210,16 @@ export const latencySummary = values => {
 // ---- one task for one provider ---------------------------------------------------------------------------------------------------------------
 const failureCode = error => (error instanceof DecisionError ? error.code : 'unreachable')
 
+// L154: an expected name may be a string or an array of strings (any one is right); the same graph is named differently by a conversation graph ('맥북') and the work seed graph ('MacBook').
+const namesOf = wanted => (Array.isArray(wanted) ? wanted : [wanted])
+const nameMatches = (wanted, got) => namesOf(wanted).includes(got)
+const wantedIn = (wanted, choices) => namesOf(wanted).find(w => choices.some(x => x.value === w))
+
 function matchFact(result, expect) {
   if (!expect) return null
   if (!expect.status.includes(result.status)) return false
-  if (expect.label && result.fact?.label !== expect.label) return false
-  if (expect.notLabel && result.fact?.label === expect.notLabel) return false
+  if (expect.label && !nameMatches(expect.label, result.fact?.label)) return false
+  if (expect.notLabel && nameMatches(expect.notLabel, result.fact?.label)) return false
   return true
 }
 
@@ -222,7 +227,7 @@ function matchCreate(result, expect) {
   if (!expect) return null
   if (!expect.status.includes(result.status)) return false
   if (expect.statement && result.receipt?.statement?.value !== expect.statement) return false
-  if (expect.subject && result.receipt?.subject?.value !== expect.subject) return false
+  if (expect.subject && !nameMatches(expect.subject, result.receipt?.subject?.value)) return false
   return true
 }
 
@@ -314,7 +319,7 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
     const status = found.drop ? 'drop' : r.state === 'skipped' ? 'skipped' : r.state === 'unreachable' || r.inside?.state === 'unreachable' ? 'fallback' : (r.state !== 'accepted' || (r.inside && r.inside.state !== 'accepted')) ? 'uncertain' : 'none'
     const failed = status === 'fallback' || status === 'skipped'
     records.push({ ...base, task: 'dropped', outcome: failed ? null : `drop=${r.value ?? '-'}${r.inside ? `|inside=${r.inside.value ?? '-'}` : ''}`, decision: found.drop ? `drop:${found.drop.label}` : status,
-      correct: failed || !expect ? null : (expect.label ?? null) === null ? !found.drop : found.drop?.label === expect.label, confident: status !== 'uncertain', error: failed ? (lastError ?? status) : null,
+      correct: failed || !expect ? null : (expect.label ?? null) === null ? !found.drop : nameMatches(expect.label, found.drop?.label), confident: status !== 'uncertain', error: failed ? (lastError ?? status) : null,
       confidence: { part: r.confidence ?? null, ...(r.inside ? { inside: r.inside.confidence ?? null } : {}) }, top: topOf(0), latencies, calls })
   } else if (task === 'fact') {
     // L138: the fact memo (planFact) on the graph; factTargets = the EGDESK_MEMBRAIN_FACT_TARGETS candidate list
@@ -520,9 +525,9 @@ export function dryAnswerClient(scenario, log) {
         const kindWanted = t?.partial ? 'partial' : t?.status?.includes('needs_reasoning') ? 'changed' : t?.to === 'present' ? 'completed' : t?.cancelled ? 'cancelled' : 'none'
         const planWanted = t?.itemId || t?.partial || t?.to ? q.choices.find(x => x.value !== 'no listed plan')?.value : 'no listed plan'
         const f = scenario.expect?.fact
-        const labelWanted = f?.label ? q.choices.find(x => x.value === f.label)?.value : undefined
+        const labelWanted = f?.label ? wantedIn(f.label, q.choices) : undefined
         const cr = scenario.expect?.create
-        const wanted = { statement: cr?.statement ?? 'neither', subject: cr?.subject ?? CREATE_NONE, membrain_fact_kind: f?.status?.includes('fact') ? (f.changed && q.choices.some(x => x.value === 'changed') ? 'changed' : 'fact') : 'other', membrain_fact_target: labelWanted ?? '목록에 없음', plan: planWanted, transition_kind: kindWanted, plan_part: s?.from, plan_part_inside: q.choices.find(x => x.value.startsWith('All of "'))?.value, membrain_create_dropped: scenario.expect?.dropped?.label ?? '빠지는 것 없음', membrain_create_dropped_inside: q.choices.find(x => x.value.startsWith('All of "'))?.value, replacement: s?.to ?? (q.choices.some(x => x.value === CONCEPT_NONE_NEW) ? CONCEPT_NONE_NEW : CONCEPT_NONE), answer_type: c?.answerType?.[0], time_intent: c?.timeIntent?.[0] }[q.name]
+        const wanted = { statement: cr?.statement ?? 'neither', subject: (cr?.subject ? wantedIn(cr.subject, q.choices) ?? namesOf(cr.subject)[0] : undefined) ?? CREATE_NONE, membrain_fact_kind: f?.status?.includes('fact') ? (f.changed && q.choices.some(x => x.value === 'changed') ? 'changed' : 'fact') : 'other', membrain_fact_target: labelWanted ?? '목록에 없음', plan: planWanted, transition_kind: kindWanted, plan_part: s?.from, plan_part_inside: q.choices.find(x => x.value.startsWith('All of "'))?.value, membrain_create_dropped: (scenario.expect?.dropped?.label ? wantedIn(scenario.expect.dropped.label, q.choices) ?? namesOf(scenario.expect.dropped.label)[0] : undefined) ?? '빠지는 것 없음', membrain_create_dropped_inside: q.choices.find(x => x.value.startsWith('All of "'))?.value, replacement: s?.to ?? (q.choices.some(x => x.value === CONCEPT_NONE_NEW) ? CONCEPT_NONE_NEW : CONCEPT_NONE), answer_type: c?.answerType?.[0], time_intent: c?.timeIntent?.[0] }[q.name]
         answers[q.name] = choiceOf(q, wanted)
       }
       return { answers, model: 'dry', usage: { inputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 0 }, latencyMs: 0 }
