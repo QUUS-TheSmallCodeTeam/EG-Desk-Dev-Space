@@ -15767,7 +15767,7 @@
         }, el('strong', {}, answerNotice.title), el('span', {}, answerNotice.detail.text)));
         if (codex.membrainOntologyUi === true && run) {
           const Membrain = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMembrainOntology.sys.mjs');
-          membrainChat ||= Membrain.createMembrainController({ fetch: (...args) => fetch(...args), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); },
+          membrainChat ||= Membrain.createMembrainController({ fetch: (...args) => fetch(...args), sleep: ms => new Promise(resolve => window.setTimeout(resolve, ms)), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); },
             refreshOntology: () => { for (const card of document.querySelectorAll('.egd-ontology-card')) card._ontologyReload?.(); } });
           const membrainKey = `${run.conversationId}/${run.runId}`;
           const proposeBody = Membrain.proposeRequest({ run, messages: activeThread.messages });

@@ -59,7 +59,20 @@ export function chipView(entry) {
  * createMembrainController({ fetch, invalidate, refreshOntology, sleep? })
  *   invalidate(): redraw the chat; refreshOntology(): reload the open ontology windows.
  */
-export function createMembrainController({ fetch: doFetch, invalidate = () => {}, refreshOntology = () => {}, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+/**
+ * makeSleep(scope?) → ms => Promise. A .sys.mjs has no window, and a bare setTimeout is undefined in Firefox's system scope
+ * (round j iso run: the first job poll threw, so every confirmation looked failed while the bridge job went on and wrote).
+ * Node and windows have scope.setTimeout; Firefox's system scope gets the timer from Timer.sys.mjs; with neither it resolves at once.
+ */
+export function makeSleep(scope = globalThis) {
+  return ms => new Promise(resolve => {
+    let timer = typeof scope?.setTimeout === 'function' ? scope.setTimeout.bind(scope) : null;
+    if (!timer) { try { timer = scope?.ChromeUtils?.importESModule?.('resource://gre/modules/Timer.sys.mjs')?.setTimeout ?? null; } catch { timer = null; } }
+    if (typeof timer === 'function') timer(resolve, ms); else resolve();
+  });
+}
+
+export function createMembrainController({ fetch: doFetch, invalidate = () => {}, refreshOntology = () => {}, sleep = makeSleep() } = {}) {
   const entries = new Map();
   let markerPromise = null;
   const set = (key, entry) => { entries.set(key, entry); try { invalidate(); } catch { /* drawing only */ } };

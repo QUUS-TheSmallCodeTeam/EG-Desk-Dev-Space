@@ -103,3 +103,25 @@ test('screen: the chip is behind the capability and uses only the module; the gr
   assert.equal(fn({ ...graph, membrainLog: [{ changeId: 'x', changes: [] }] }).membrainLog.length, 1);
   assert.equal(/membrainLog/.test(zone), false, 'the ontology window never reads the log');
 });
+
+test('round j iso: the job poll waits with a timer that exists where it runs (no bare setTimeout in the system module; the screen passes the window timer)', async () => {
+  const mod = readFileSync(new URL('../overlay/resources/EGDeskMembrainOntology.sys.mjs', import.meta.url), 'utf8');
+  assert.equal(/(^|[^.\w])setTimeout\(/m.test(mod.replace(/^\s*(\/\/|\*).*$/gm, '')), false, 'a bare setTimeout( call is undefined in a .sys.mjs scope');
+  const surface = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
+  assert.match(surface, /Membrain\.createMembrainController\(\{ fetch: \(\.\.\.args\) => fetch\(\.\.\.args\), sleep: ms => new Promise\(resolve => window\.setTimeout\(resolve, ms\)\)/);
+  const waited = [];
+  const systemScope = { ChromeUtils: { importESModule: url => (url === 'resource://gre/modules/Timer.sys.mjs' ? { setTimeout: (fn, ms) => { waited.push(ms); fn(); } } : null) } };
+  await M.makeSleep(systemScope)(600);
+  assert.deepEqual(waited, [600]);
+  await M.makeSleep({})(600); // neither timer: resolves at once instead of throwing
+  const flow = [];
+  const fetch = async url => { const u = String(url); flow.push(u.split('/').pop());
+    if (!u.includes('/ontology/transitions/')) return { ok: true, json: async () => ({ version: 1, profileId: 'a'.repeat(64), token: 'b'.repeat(64) }) };
+    if (u.endsWith('/propose')) return { ok: true, json: async () => ({ status: 'proposal', proposalId: 'p1', confirmText: 'T' }) };
+    if (u.endsWith('/confirm')) return { ok: true, json: async () => ({ status: 'running', jobId: 'j1' }) };
+    return { ok: true, json: async () => ({ status: 'done', jobId: 'j1', changeId: 'c1' }) }; };
+  const c = M.createMembrainController({ fetch, sleep: M.makeSleep(systemScope) });
+  await c.ensure('k', { message: 'm', turn: {} });
+  await c.confirm('k', {});
+  assert.deepEqual(c.entry('k'), { status: 'done', changeId: 'c1' });
+});
