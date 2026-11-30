@@ -121,8 +121,8 @@ test('comparison frame: the answer table judges the six sentences (facts, a stat
   assert.equal(run.records.length, 12)
   assert.ok(run.records.every(r => r.correct === true), JSON.stringify(run.records.filter(r => r.correct !== true)))
   assert.deepEqual(run.records.filter(r => r.variant === 'orig').map(r => r.decision), ['fact:맥북', 'fact:맥북', 'fact:서버 랙', 'none', 'none', 'none'])
-  // a wrong target is judged wrong
-  const wrong = { decide: async request => ({ answers: Object.fromEntries(request.questions.map(q => [q.name, choice(q.name === 'membrain_fact_kind' ? 'fact' : 'RAM')])), model: 'm', usage: USAGE, latencyMs: 1 }) }
+  // a wrong target is judged wrong (L154: F2 now accepts RAM too, so the wrong target for F2 is 서버 랙)
+  const wrong = { decide: async request => ({ answers: Object.fromEntries(request.questions.map(q => [q.name, choice(q.name === 'membrain_fact_kind' ? 'fact' : '서버 랙')])), model: 'm', usage: USAGE, latencyMs: 1 }) }
   const bad = await runComparison({ providers: [{ name: 'w', client: wrong }], graph: graph(), scenarios: LIVE_FACT_SCENARIOS.slice(1, 2), variants: ['orig', 'rev'] })
   assert.ok(bad.records.every(r => r.correct === false))
 })
