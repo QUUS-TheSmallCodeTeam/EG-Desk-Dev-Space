@@ -588,7 +588,16 @@ export async function judgeBranchSave({ message, answerText, client, thresholds:
 // made the model read 'we decided to change the plan' as less about the plan. planQuestion = true asks 'is the message about' with the meaning spelled out, and pairs the none option with it.
 export const PLAN_QUESTION_ABOUT = 'Which planned item is the message about? A message is about a plan when it says that the plan happened, that it was cancelled, or that it is changed (a part of it is replaced by something else, or its date is moved). A message that names something the plan does not hold is still about that plan when it changes that plan.'
 export const NO_PLAN_DESCRIPTION_ABOUT = 'The message does not say that any listed plan happened, was cancelled or is changed.'
-export async function planTimelineTransition({ message, openItems = [], client, thresholds: overrides, timeoutMs, signal, recent = [], planQuestion = false } = {}) {
+// Round l (L148, flag EGDESK_MEMBRAIN_PARTIAL_STEP, default off; English model instruction only): measured, 'we raised the server memory to 64GB' was read as the whole plan done.
+// partialStep = true adds a 'partial' kind (a part of the plan happened, the plan as a whole did not) and words 'completed' as the whole plan. The decision model chooses; 'partial' proposes no completion (status 'none').
+export const TRANSITION_KINDS_PARTIAL = Object.freeze({
+  completed: 'The whole plan was carried out and is now the current state.',
+  partial: 'Only a part of the plan was carried out; the plan as a whole is not finished.',
+  cancelled: TRANSITION_KINDS.cancelled,
+  changed: TRANSITION_KINDS.changed,
+  none: TRANSITION_KINDS.none,
+})
+export async function planTimelineTransition({ message, openItems = [], client, thresholds: overrides, timeoutMs, signal, recent = [], planQuestion = false, partialStep = false } = {}) {
   const thresholds = decisionThresholds(overrides)
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const items = normalizeAll(openItems).filter(item => item.timeSlice === 'planned').slice(0, MAX_CHOICE_ITEMS)
@@ -603,7 +612,7 @@ export async function planTimelineTransition({ message, openItems = [], client, 
       input: decisionInput(message, recent),
       questions: [
         choiceQuestion('plan', (planQuestion === true ? PLAN_QUESTION_ABOUT : 'Which planned item does the message report on?') + (cleanRecent(recent).length ? RECENT_ONLY_THIS : ''), options),
-        choiceQuestion('transition_kind', 'What does the message say happened to that plan?' + (cleanRecent(recent).length ? RECENT_ONLY_THIS : ''), tableOptions(TRANSITION_KINDS)),
+        choiceQuestion('transition_kind', 'What does the message say happened to that plan?' + (cleanRecent(recent).length ? RECENT_ONLY_THIS : ''), tableOptions(partialStep === true ? TRANSITION_KINDS_PARTIAL : TRANSITION_KINDS)),
       ],
       timeoutMs, signal,
     })
@@ -616,6 +625,7 @@ export async function planTimelineTransition({ message, openItems = [], client, 
     kind: { value: kind.value, confidence: kind.confidence, state: kind.state } }
   if (plan.state === 'accepted' && plan.value === NO_PLAN) return { status: 'none', receipt }
   if (kind.state === 'accepted' && kind.value === 'none') return { status: 'none', receipt }
+  if (partialStep === true && kind.state === 'accepted' && kind.value === 'partial') return { status: 'none', partial: true, receipt } // no completion is proposed; the fact and create judgments follow
   const item = plan.state === 'accepted' ? options.find(option => option.value === plan.value)?.item : null
   if (!item || kind.state !== 'accepted') return { status: 'uncertain', ranked: plan.ranked, receipt }
   if (kind.value === 'changed') return { status: 'needs_reasoning', item: { id: item.id, title: item.title }, receipt }

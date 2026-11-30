@@ -109,8 +109,10 @@ export const FACT_COMBO_NAMES = Object.freeze(['facts', 'facts-targets'])
 // L144: the suffix -replace = EGDESK_MEMBRAIN_REPLACE (the dropped question of a present state, task 'dropped': branch options plus the inside question); 'replace' and 'q-sq-replace' (with the plan-change frame as well).
 export const STRUCTURE_COMBO_NAMES = Object.freeze(['sq', 'q-sq', 'rich-q-sq', 'ctx-q-sq', 'rich-ctx-q-sq', 'replace', 'q-sq-replace'])
 // L143: 'subject-detail' / 'ctx-subject-detail' = the create subject question without / with the subject's present parts and open plan in the option description (EGDESK_MEMBRAIN_SUBJECT_DETAIL); ctx adds the earlier messages
+// L148: the suffix -ps = EGDESK_MEMBRAIN_PARTIAL_STEP (the 'partial' transition kind); goes last (q-ps, q-sq-ps); not part of 'all' or 'all-q'.
+export const PARTIAL_COMBO_NAMES = Object.freeze(['ps', 'q-ps', 'q-sq-ps', 'ctx-q-ps', 'rich-q-ps'])
 export const CREATE_COMBO_NAMES = Object.freeze(['subject-detail', 'ctx-subject-detail'])
-const KNOWN_COMBOS = Object.freeze([...COMBO_NAMES, ...FACT_COMBO_NAMES, ...STRUCTURE_COMBO_NAMES, ...CREATE_COMBO_NAMES])
+const KNOWN_COMBOS = Object.freeze([...COMBO_NAMES, ...FACT_COMBO_NAMES, ...STRUCTURE_COMBO_NAMES, ...PARTIAL_COMBO_NAMES, ...CREATE_COMBO_NAMES])
 const L130_COMBOS = Object.freeze(['default', 'rich', 'ctx', 'rich-ctx'])
 export function parseCombos(text) {
   const names = String(text ?? '').split(',').map(s => s.trim()).filter(Boolean)
@@ -125,13 +127,14 @@ export function expandCombos(providers, { combos = null, recent = [] } = {}) {
   const out = []
   for (const provider of providers) for (const combo of combos) {
     out.push({ ...provider, name: combo === 'default' ? provider.name : `${provider.name}-${combo}`, combo,
-      richSummary: /(^|-)rich(-|$)/.test(combo), ...(planQuestion(combo) ? { planQuestion: true } : {}), ...(structureQuestion(combo) ? { structureQuestion: true } : {}), ...(replaceFlag(combo) ? { replace: true } : {}), ...(combo === 'facts-targets' ? { factTargets: true } : {}), ...(/(^|-)subject-detail$/.test(combo) ? { subjectDetail: true } : {}), ...(/(^|-)ctx(-|$)/.test(combo) ? { recent: cleanRecentList(recent) } : {}) })
+      richSummary: /(^|-)rich(-|$)/.test(combo), ...(planQuestion(combo) ? { planQuestion: true } : {}), ...(structureQuestion(combo) ? { structureQuestion: true } : {}), ...(replaceFlag(combo) ? { replace: true } : {}), ...(partialFlag(combo) ? { partialStep: true } : {}), ...(combo === 'facts-targets' ? { factTargets: true } : {}), ...(/(^|-)subject-detail$/.test(combo) ? { subjectDetail: true } : {}), ...(/(^|-)ctx(-|$)/.test(combo) ? { recent: cleanRecentList(recent) } : {}) })
   }
   return out
 }
-const planQuestion = combo => /(^|-)q(-sq)?(-replace)?$/.test(combo)
-const structureQuestion = combo => /(^|-)sq(-replace)?$/.test(combo)
-const replaceFlag = combo => /(^|-)replace$/.test(combo)
+const planQuestion = combo => /(^|-)q(-sq)?(-replace)?(-ps)?$/.test(combo)
+const structureQuestion = combo => /(^|-)sq(-replace)?(-ps)?$/.test(combo)
+const replaceFlag = combo => /(^|-)replace(-ps)?$/.test(combo)
+const partialFlag = combo => /(^|-)ps$/.test(combo)
 const cleanRecentList = list => (Array.isArray(list) ? list.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim()) : [])
 
 /** The (scenario, task, variant) groups of a run, in run order: all providers answer one group before the next one starts. */
@@ -228,7 +231,7 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
   const order = COMPARE_VARIANTS[variant]
   if (task === 'transition') {
     const recent = provider.recent?.length ? { recent: provider.recent } : {}
-    const plan = await planTimelineTransition({ message: scenario.message, openItems: order(openPlansOf(graph, { rich: provider.richSummary === true })), client, thresholds, timeoutMs, ...recent, ...(provider.planQuestion === true ? { planQuestion: true } : {}) })
+    const plan = await planTimelineTransition({ message: scenario.message, openItems: order(openPlansOf(graph, { rich: provider.richSummary === true })), client, thresholds, timeoutMs, ...recent, ...(provider.planQuestion === true ? { planQuestion: true } : {}), ...(provider.partialStep === true ? { partialStep: true } : {}) })
     const callsAfterPlan = calls, latAfterPlan = latencies.slice()
     if (plan.status === 'fallback' || plan.status === 'skipped') {
       records.push({ ...base, task: 'transition', outcome: null, decision: plan.status, correct: null, confident: false, error: plan.reason ?? lastError ?? 'skipped', latencies: latAfterPlan, calls: callsAfterPlan })
@@ -460,8 +463,8 @@ export function dryAnswerClient(scenario, log) {
       for (const q of request.questions) {
         if (q.type === 'predicate') { const at = /^rel_(\d+)$/.exec(q.name); answers[q.name] = { type: 'predicate', probability: at && catalogLines(request)[Number(at[1])]?.includes('회사 서버 ·') ? 0.9 : 0.1 }; continue }
         if (q.type === 'score') { answers[q.name] = { type: 'score', score: 0, confidence: 0.5, probabilities: [{ value: 0, probability: 0.5 }] }; continue }
-        const kindWanted = t?.status?.includes('needs_reasoning') ? 'changed' : t?.to === 'present' ? 'completed' : t?.cancelled ? 'cancelled' : 'none'
-        const planWanted = t?.itemId ? q.choices.find(x => x.value !== 'no listed plan')?.value : 'no listed plan'
+        const kindWanted = t?.partial ? 'partial' : t?.status?.includes('needs_reasoning') ? 'changed' : t?.to === 'present' ? 'completed' : t?.cancelled ? 'cancelled' : 'none'
+        const planWanted = t?.itemId || t?.partial || t?.to ? q.choices.find(x => x.value !== 'no listed plan')?.value : 'no listed plan'
         const f = scenario.expect?.fact
         const labelWanted = f?.label ? q.choices.find(x => x.value === f.label)?.value : undefined
         const cr = scenario.expect?.create
@@ -491,7 +494,7 @@ export async function dryRun({ graph, scenarios = COMPARE_SCENARIOS, variants = 
   const comboList = combos ? expandCombos([{ name: 'dry' }], { combos, recent }) : [null]
   for (const combo of comboList) for (const group of buildGroups({ scenarios, variants, only })) {
     const log = []
-    const provider = { name: 'dry', client: dryAnswerClient(group.scenario, log), thresholds: {}, ...(combo ? { combo: combo.combo, richSummary: combo.richSummary, ...(combo.planQuestion ? { planQuestion: true } : {}), ...(combo.structureQuestion ? { structureQuestion: true } : {}), ...(combo.replace ? { replace: true } : {}), ...(combo.factTargets ? { factTargets: true } : {}), ...(combo.subjectDetail ? { subjectDetail: true } : {}), ...(combo.recent ? { recent: combo.recent } : {}) } : {}) }
+    const provider = { name: 'dry', client: dryAnswerClient(group.scenario, log), thresholds: {}, ...(combo ? { combo: combo.combo, richSummary: combo.richSummary, ...(combo.planQuestion ? { planQuestion: true } : {}), ...(combo.structureQuestion ? { structureQuestion: true } : {}), ...(combo.replace ? { replace: true } : {}), ...(combo.partialStep ? { partialStep: true } : {}), ...(combo.factTargets ? { factTargets: true } : {}), ...(combo.subjectDetail ? { subjectDetail: true } : {}), ...(combo.recent ? { recent: combo.recent } : {}) } : {}) }
     const gate = createEgressGate(modelDataPermissions({ runActive: true, memoryScope: { allows: () => true } }))
     provider.guarded = gate.guardClient(provider.client, ['run_text', 'memory_page'])
     const counter = { used: 0, max: 1000, capped: false }
