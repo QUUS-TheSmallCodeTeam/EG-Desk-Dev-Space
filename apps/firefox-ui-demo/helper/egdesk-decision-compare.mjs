@@ -121,6 +121,36 @@ export function parseCombos(text) {
   if (bad.length || !list.length) throw new RangeError(`unknown combination: ${bad.join(', ') || '(none)'}; use all, all-q or ${KNOWN_COMBOS.join(',')}`)
   return [...new Set(list)]
 }
+// ---- threshold columns (L150) ------------------------------------------------------------------------------------------------------------------
+// --threshold openai=0.9,0.8,0.7: one column per value, named openai@0.90. Assumption (simplest): the value replaces EVERY probability bar of that provider
+// (relevant, relevantStrict, choice, done, pageState, transition, saveBranch) for every question and use; the margin bar (top-1 minus top-2) is not a probability bar and
+// keeps the provider's own value. The columns of one provider share one model answer per identical request (shareAnswers), so more columns do not add calls
+// for the questions they have in common; only a chain that goes another way (e.g. a plan change asks the structure questions) asks more.
+export const THRESHOLD_BAR_KEYS = Object.freeze(['relevant', 'relevantStrict', 'choice', 'done', 'pageState', 'transition', 'saveBranch'])
+export function parseThresholdOption(texts) {
+  const out = new Map()
+  for (const text of [].concat(texts ?? [])) {
+    const m = /^([a-z][a-z0-9_-]*)=(.+)$/.exec(String(text).trim())
+    if (!m) throw new RangeError('--threshold needs <provider>=<value>[,<value>...] (e.g. openai=0.9,0.8,0.7)')
+    const values = m[2].split(',').map(v => v.trim()).filter(Boolean).map(v => (/^(0(\.\d+)?|1(\.0+)?)$/.test(v) ? Number(v) : NaN))
+    if (!values.length || values.some(v => !Number.isFinite(v))) throw new RangeError(`--threshold ${m[1]}: values must be numbers from 0 to 1`)
+    out.set(m[1], [...new Set([...(out.get(m[1]) ?? []), ...values])])
+  }
+  return out
+}
+/** providers → one entry per (provider, value) for the providers named in the map ({ name -> [values] }); others stay. Entries carry thresholdOverride (the value). */
+export function expandThresholds(providers, map) {
+  if (!map || !map.size) return providers
+  const out = []
+  for (const provider of providers) {
+    const values = map.get(provider.name)
+    if (!values) { out.push(provider); continue }
+    for (const value of values) out.push({ ...provider, name: `${provider.name}@${value.toFixed(2)}`, thresholdOverride: value, shareAnswers: true,
+      thresholds: { ...(provider.thresholds ?? {}), ...Object.fromEntries(THRESHOLD_BAR_KEYS.map(key => [key, value])) } })
+  }
+  return out
+}
+
 /** providers x combos → provider entries (richSummary, recent set per combo); recent: the earlier messages the ctx combos send. Without combos the providers are returned as they are. */
 export function expandCombos(providers, { combos = null, recent = [] } = {}) {
   if (!combos) return providers
@@ -150,18 +180,18 @@ export function buildGroups({ scenarios = COMPARE_SCENARIOS, variants = DEFAULT_
 // a change sentence asks the part question and then the replacement question (2 calls after the transition call)
 const expectedCalls = scenario => ({ transition: 1 + (scenario.expect?.structure ? 2 : 0), context: 1, fact: 1, create: 1, dropped: 1 })
 /** Calls to expect and the worst case (the model may say "changed" for any sentence: +2 each) for a run, per provider and in all. */
-export function estimateCalls({ scenarios = COMPARE_SCENARIOS, variants = DEFAULT_VARIANTS, providers = 1, only = null } = {}) {
+export function estimateCalls({ scenarios = COMPARE_SCENARIOS, variants = DEFAULT_VARIANTS, providers = 1, only = null, columns = providers } = {}) {
   let expected = 0, max = 0
   for (const { scenario, task } of buildGroups({ scenarios, variants, only })) {
     expected += expectedCalls(scenario)[task]
     max += task === 'transition' ? 3 : task === 'dropped' ? 2 : 1
   }
-  return { perProvider: { expected, max }, total: { expected: expected * providers, max: max * providers }, groups: buildGroups({ scenarios, variants, only }).length }
+  return { perProvider: { expected, max }, total: { expected: expected * providers, max: max * columns }, groups: buildGroups({ scenarios, variants, only }).length }
 }
 
 // ---- providers -------------------------------------------------------------------------------------------------------------------------------
 export function assertCompareProvider(provider) {
-  if (!record(provider) || !/^[a-z][a-z0-9_-]{0,30}$/.test(String(provider.name ?? ''))) throw new TypeError('a compare provider needs a name like "openai", "liquid-d1_3-ultra"')
+  if (!record(provider) || !/^[a-z][a-z0-9_@.-]{0,40}$/.test(String(provider.name ?? ''))) throw new TypeError('a compare provider needs a name like "openai", "liquid-d1_3-ultra"')
   if (!record(provider.client) || typeof provider.client.decide !== 'function') throw new TypeError(`provider ${provider.name} needs client.decide(request)`)
   if (provider.thresholds !== undefined && !record(provider.thresholds)) throw new TypeError(`provider ${provider.name}: thresholds must be an object`)
   return provider
@@ -215,11 +245,17 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
   const topOf = from => Object.fromEntries(tops.slice(from))
   const client = {
     async decide(request) {
+      const sent = permuteRequest(request, variant)
+      // L150: columns of one provider that differ only by bar share the answer to an identical request (no new call)
+      const shared = provider.shareAnswers === true ? ((counter.answers ??= new WeakMap()).get(provider.client) ?? (counter.answers.set(provider.client, new Map()), counter.answers.get(provider.client))) : null
+      const sharedKey = shared ? JSON.stringify(sent) : null
+      if (shared?.has(sharedKey)) return shared.get(sharedKey)
       if (counter.used >= counter.max) { counter.capped = true; throw new DecisionError('budget_exceeded', 'call cap of this comparison reached') }
       counter.used += 1; calls += 1
       const started = clock()
       try {
-        const out = await provider.guarded.decide(permuteRequest(request, variant))
+        const out = await provider.guarded.decide(sent)
+        shared?.set(sharedKey, out)
         latencies.push(Number.isFinite(out?.latencyMs) ? out.latencyMs : Math.max(0, clock() - started))
         for (const [name, answer] of Object.entries(out?.answers ?? {})) if (answer?.type === 'choice' && Array.isArray(answer.probabilities)) tops.push([name, answer.probabilities.slice(0, 3).map(row => `${row.value} ${Number(row.probability).toFixed(2)}`)])
         return out
@@ -331,12 +367,19 @@ export async function runComparison({ providers, graph, scenarios = COMPARE_SCEN
     }
     onGroup?.({ done: records.length, calls: counter.used })
   }
-  const providerInfo = ready.map(p => ({ name: p.name, thresholds: decisionThresholds(p.thresholds), ...(p.combo ? { combo: p.combo } : {}) }))
+  const providerInfo = ready.map(p => ({ name: p.name, thresholds: decisionThresholds(p.thresholds), ...(p.combo ? { combo: p.combo } : {}), ...(p.thresholdOverride !== undefined ? { thresholdOverride: p.thresholdOverride } : {}) }))
   return { providers: providerInfo, variants, calls: counter.used, maxCalls, capped: counter.capped || skippedGroups.length > 0, skippedGroups, records }
 }
 
 // ---- metrics ---------------------------------------------------------------------------------------------------------------------------------
 const rate = (hit, total) => (total > 0 ? { hit, total, rate: Math.round((hit / total) * 1000) / 1000 } : { hit: 0, total: 0, rate: null })
+
+/** L150: per bar column: answered = not resting (confident) of the records without error; right among answered (records with an answer table); wrong suggestions = answered, wrong, and not "none". */
+export function thresholdSummary(ok) {
+  const answered = ok.filter(r => r.confident)
+  const judged = answered.filter(r => r.correct !== null)
+  return { answered: rate(answered.length, ok.length), rightOfAnswered: rate(judged.filter(r => r.correct).length, judged.length), wrongSuggestions: judged.filter(r => !r.correct && r.decision !== 'none').length }
+}
 
 export function computeMetrics(run) {
   const names = run.providers.map(p => p.name)
@@ -359,6 +402,7 @@ export function computeMetrics(run) {
       orderInvariant: { ...rate(invariant.length, groups.length), changed: groups.filter(g => !invariant.includes(g)).map(([k]) => k) },
       latencyMs: latencySummary(mine.flatMap(r => r.latencies)), calls: mine.reduce((n, r) => n + r.calls, 0),
       thresholds: run.providers.find(p => p.name === name).thresholds,
+      ...(run.providers.find(p => p.name === name).thresholdOverride !== undefined ? { thresholdSummary: thresholdSummary(ok) } : {}),
     }
   }
   const agreement = { pairs: {}, all: rate(0, 0), allOrigOrderOnly: rate(0, 0) }
@@ -397,6 +441,11 @@ export function formatMetricsTable(metrics) {
   lines.splice(1, 0, width.map(w => '-'.repeat(w)).join('  '))
   for (const [pair, v] of Object.entries(metrics.agreement.pairs)) lines.push(`같은 답 ${pair}: ${pct(v)}`)
   if (names.length >= 2) lines.push(`같은 답 전체 일치: ${pct(metrics.agreement.all)}; 원래 순서만: ${pct(metrics.agreement.allOrigOrderOnly)}`)
+  const barNames = names.filter(n => metrics.providers[n].thresholdSummary)
+  if (barNames.length) {
+    lines.push('기준값별 요약 (답한 비율 = 쉬지 않은 비율; 틀린 제안 = 답했는데 정답표와 다르고 "제안 없음"이 아님):')
+    for (const n of barNames) { const t = metrics.providers[n].thresholdSummary; lines.push(`  ${n}: 답한 비율 ${pct(t.answered)}; 답한 것 중 맞은 비율 ${pct(t.rightOfAnswered)}; 틀린 제안 ${t.wrongSuggestions}건`) }
+  }
   lines.push(`호출 ${metrics.calls}/${metrics.maxCalls}${metrics.capped ? ' (상한에 걸려 일부 건너뜀)' : ''}; 순서 판: ${metrics.variants.join(',')}`)
   return lines
 }
@@ -488,7 +537,7 @@ export function oracleClient(scenarios = COMPARE_SCENARIOS, { latencyMs = () => 
 }
 
 /** dryRun({ graph, scenarios?, variants?, only?, providers? }) → { groups, requests, byGroup[], estimate }; sends nothing and needs no key. */
-export async function dryRun({ graph, scenarios = COMPARE_SCENARIOS, variants = DEFAULT_VARIANTS, only = null, providerNames = ['provider'], combos = null, recent = [] } = {}) {
+export async function dryRun({ graph, scenarios = COMPARE_SCENARIOS, variants = DEFAULT_VARIANTS, only = null, providerNames = ['provider'], combos = null, recent = [], thresholdColumns = 1 } = {}) {
   const graphs = graphStates(graph)
   const out = []
   const comboList = combos ? expandCombos([{ name: 'dry' }], { combos, recent }) : [null]
@@ -506,6 +555,6 @@ export async function dryRun({ graph, scenarios = COMPARE_SCENARIOS, variants = 
       ...(group.task === 'create' ? { subjectQuestion: log.flatMap(r => r.questions.filter(x => x.name === 'subject').map(x => ({ question: x.instructions ?? null, options: x.choices.map(o => ({ value: o.value, description: o.description ?? null })) }))) } : {}),
       ...(combo && group.task === 'transition' ? { planSummaries: openPlansOf(graphs[group.scenario.graph], { rich: combo.richSummary }).map(item => item.summary) } : {}) })
   }
-  const estimate = estimateCalls({ scenarios, variants, providers: providerNames.length * (combos ? combos.length : 1), only })
+  const estimate = estimateCalls({ scenarios, variants, providers: providerNames.length * (combos ? combos.length : 1), columns: providerNames.length * (combos ? combos.length : 1) * thresholdColumns, only })
   return { dry: true, byGroup: out, requestsBuiltPerProvider: out.reduce((n, g) => n + g.requests, 0) / (combos ? combos.length : 1), estimate }
 }
