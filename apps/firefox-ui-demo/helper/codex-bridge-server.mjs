@@ -809,6 +809,10 @@ function syncPlaceGraphSoon(req) {
   if (req.method === 'GET' || !placeGraphOn() || !/\/boards\/|board-agent|ask/i.test(String(req.url ?? ''))) return
   setImmediate(() => { syncPlaceGraph({ ontology: ensureOntologyStore, desk: () => deskStore }) })
 }
+function syncPlaceGraphAfter(req, res) {
+  if (req.method === 'GET' || !placeGraphOn() || !/\/boards\/|board-agent|ask/i.test(String(req.url ?? ''))) return
+  res.once('finish', () => { if (res.statusCode < 400) syncPlaceGraphSoon(req) })
+}
 if (placeGraphOn()) setImmediate(() => { syncPlaceGraph({ ontology: ensureOntologyStore, desk: () => deskStore }) })
 // RT-03 .egdesk export/inspect/import over the same local stores (signed out too).
 // Exports go to ~/Downloads/EG-Desk, or <app data>/exports without a Downloads folder.
@@ -1558,8 +1562,9 @@ const bridgeServer = createServer(async (req, res) => {
   if (await handleRunRequesterHttp(req, res, url)) return
   if (await handleEngineProfilesHttp(req, res, url)) return
   if (await handleProfileHttp(req, res, url)) return
-  if (await handleDeskHttp(req, res, url)) { syncPlaceGraphSoon(req); return }
-  if (await handleBoardAgentAskHttp(req, res, url)) { syncPlaceGraphSoon(req); return }
+  syncPlaceGraphAfter(req, res) // round l (L103): a Board write's place nodes follow once the response is done (flag-gated, no effect otherwise)
+  if (await handleDeskHttp(req, res, url)) return
+  if (await handleBoardAgentAskHttp(req, res, url)) return
   if (await handlePortableHttp(req, res, url)) return
   if (await handleContextHttp(req, res, url)) return
   if (await handleChatHttp(req, res, url)) return
