@@ -6,12 +6,12 @@ import fs from 'node:fs'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { planFact, FACT_KINDS, FACT_KINDS_CHANGE, factTargets } from './egdesk-membrain-facts.mjs'
+import { planFact, FACT_KINDS, FACT_KINDS_CHANGE, FACT_TARGET_MOST_SPECIFIC, factTargets } from './egdesk-membrain-facts.mjs'
 import { planCreate, SAME_COMPOSITION_TEXT, REPLACE_NONE, CREATE_NONE } from './egdesk-membrain-create.mjs'
 import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { judgmentKindOf } from './egdesk-decision-provider-fallback.mjs'
-import { FACT_COMBO_NAMES, parseCombos, expandCombos, dryRun, runComparison, oracleClient } from './egdesk-decision-compare.mjs'
+import { FACT_COMBO_NAMES, parseCombos, expandCombos, dryRun, runComparison, formatScenarioTable, oracleClient } from './egdesk-decision-compare.mjs'
 import { LIVE_CHANGE_SCENARIOS, LIVE_FACT_SCENARIOS } from './egdesk-decision-compare-scenarios.mjs'
 import { parseArgs } from '../scripts/egdesk-decision-compare.mjs'
 
@@ -136,4 +136,17 @@ test('compare frame: M1..M4, facts-change combo, dry requests, answer table; F1.
   assert.equal(byCombo('facts-change').length, all.length)
   // 'facts' without the flag cannot answer the changed kind: the dry oracle falls back to 'fact' there, so M1 and M2 still read as facts
   assert.deepEqual(bad.map(r => [r.scenario, r.provider]), [], JSON.stringify(bad.map(r => [r.scenario, r.provider, r.outcome, r.decision])))
+})
+
+test('L151: target question gets the most-specific sentence only with changeFact; off bytes identical; fact task records top and the table prints the options line', async () => {
+  const targetQ = c => c.log[0].questions.find(q => q.name === 'membrain_fact_target').instructions
+  const off = fakeFact('fact', 'RAM'), on = fakeFact('fact', 'RAM'), onFocus = fakeFact('fact', 'RAM')
+  await planFact({ graph: graph(), message: 'm', client: off }); await planFact({ graph: graph(), message: 'm', client: on, changeFact: true }); await planFact({ graph: graph(), message: 'm', client: onFocus, changeFact: true, focus: true })
+  assert.equal(targetQ(on), targetQ(off) + FACT_TARGET_MOST_SPECIFIC); assert.equal(targetQ(onFocus).endsWith(FACT_TARGET_MOST_SPECIFIC), true)
+  assert.doesNotMatch(targetQ(off), /most specific/)
+  const topClient = { decide: async r => ({ answers: Object.fromEntries(r.questions.map(q => [q.name, { type: 'choice', choice: q.choices[0].value, confidence: 0.9, probabilities: q.choices.slice(0, 4).map((c, i) => ({ value: c.value, probability: 0.9 - i * 0.2 })) }])), model: 'm', usage: USAGE, latencyMs: 1 }) }
+  const run = await runComparison({ graph: factGraph(), scenarios: [LIVE_CHANGE_SCENARIOS[0]], variants: ['orig'], providers: [{ name: 'p', client: topClient, thresholds: {} }], counter: { used: 0, max: 100, capped: false } })
+  const rec = run.records[0]
+  assert.deepEqual(Object.keys(rec.top), ['membrain_fact_kind', 'membrain_fact_target']); assert.equal(rec.top.membrain_fact_kind.length, 2)
+  assert.match(formatScenarioTable(run).join('\n'), /M1\/orig 선택지/)
 })

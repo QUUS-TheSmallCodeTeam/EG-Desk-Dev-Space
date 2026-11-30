@@ -322,7 +322,7 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
     } else {
       records.push({ ...base, task: 'fact', outcome: `kind=${r?.kind?.value ?? '-'}|target=${r?.target?.value ?? '-'}`, decision: found.status === 'fact' ? `fact:${found.fact.label}` : found.status,
         correct: matchFact(found, scenario.expect?.fact), confident: found.status !== 'uncertain', error: null,
-        confidence: { kind: r?.kind?.confidence ?? null, target: r?.target?.confidence ?? null }, latencies, calls })
+        confidence: { kind: r?.kind?.confidence ?? null, target: r?.target?.confidence ?? null }, top: topOf(0), latencies, calls })
     }
   } else if (task === 'context') {
     const candidates = order(candidatesFromOntologyGraph(graph, { selfSkip: true }))
@@ -467,7 +467,7 @@ export function formatScenarioTable(run) {
     }
     rows.push([`${id}/${variant}`, ...names.map(cell)])
     // L144: the top 3 options of every choice question of the part / dropped steps with their probabilities (where the probability splits)
-    const topOf = name => run.records.find(x => x.scenario === id && (x.task === 'structure' || x.task === 'dropped' || x.task === 'create') && x.variant === variant && x.provider === name && x.top && Object.keys(x.top).length)
+    const topOf = name => run.records.find(x => x.scenario === id && (x.task === 'structure' || x.task === 'dropped' || x.task === 'create' || x.task === 'fact') && x.variant === variant && x.provider === name && x.top && Object.keys(x.top).length)
     if (names.some(topOf)) rows.push([`${id}/${variant} 선택지`, ...names.map(name => { const r = topOf(name); return r ? Object.entries(r.top).map(([question, list]) => `${question}: ${list.join(', ')}`).join(' | ') : '-' })])
     // L142: the structure step of a change sentence (which part, with what confidence; the replacement when it was asked)
     const structureOf = name => run.records.find(x => x.scenario === id && x.task === 'structure' && x.variant === variant && x.provider === name)
