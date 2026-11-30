@@ -2,7 +2,7 @@
 
 라운드 l(2026-12-01)에서 사람에게 보이게 더한 문구를 코드의 상수에서 그대로 옮겼다. 함수형 문구는 예시 값으로 채운 결과다. 사용자 승인 전이다. 문구는 모두 해당 플래그 뒤에서만 보인다(플래그는 [라운드 l 플래그 표](./ROUND_L_FLAGS.md)). 이 표의 모든 문구는 승인 대기다. 코드의 상수에서 직접 읽어 옮겼고, 이번에 더한 것은 기존 표에서 해당 상수 줄 근처에 넣었다.
 
-- 화면 문구 상수 9개, 문구 121개(L125 때 8개·106개에서 L126, L129, L132, L133 레인이 상수 1개와 문구 15개를 더했다). 이 밖에 개발 도구(CLI) 출력 문구 상수 1개(SEED_IMPORT_TEXT, 14개)가 있다. 화면에 나오지 않으므로 승인 대상에서 따로 둔다.
+- 화면 문구 상수 10개, 문구 124개(L125 때 8개·106개에서 L126, L129, L132, L133 레인이 상수 1개와 문구 15개를 더했다). 이 밖에 개발 도구(CLI) 출력 문구 상수 1개(SEED_IMPORT_TEXT, 14개)가 있다. 화면에 나오지 않으므로 승인 대상에서 따로 둔다. 그 뒤 L141(`EGDESK_MEMBRAIN_REPLACE`)이 상수 1개와 문구 3개를 더했다(예: "\"회사 서버\"의 지금 상태를 온톨로지에 새로 기록할까요? (MacBook → 새 개념) 그 아래 구성도 함께 뺍니다. 지금 기록은 과거로 보관합니다.").
 - 이미 승인된 문구를 바꾸지 않았다. 라운드 k 문구는 [결정 모델 문서](./DECISION_MODEL_CONTEXT_SETUP.md#라운드-k-새-문구승인됨)에서 승인됨으로 표기했다.
 - 'Agent 전용 기록 올리기' 버튼의 '공통으로 올리기'는 AGENT_SCOPE_TEXT.promote와 overlay/resources/EGDeskMembrainOntology.sys.mjs의 MEMBRAIN_TEXT.promote에 같은 말로 두 번 있다(한 문구로 센다).
 - 사람에게 보이지 않는 문구: Claude Board 차례 청취(L111)가 다음 멤버에게 붙이는 앞선 답의 머리 줄은 모델에게만 가며(helper/codex-chat-runtime.mjs), 목록에 넣지 않았다. L124의 Board 접수·보류 안내는 라운드 k에서 있던 말('접수', '보류', '차례 대기')만 쓴다.
@@ -32,6 +32,9 @@
 | PLAN_TIME_TEXT | `undated` | (시점은 말한 그대로만 기록, 날짜는 비워 둠) | `helper/egdesk-membrain-plan-time.mjs` | L112 |
 | MEMBRAIN_FACT_TEXT | `confirm (함수형, 예시 값)` | "회사 서버"에 이 사실을 붙여 기록할까요? "메모리를 늘렸어" | `helper/egdesk-membrain-facts.mjs` | L114 |
 | MEMBRAIN_FACT_TEXT | `label (함수형, 예시 값)` | 회사 서버 · 사실 | `helper/egdesk-membrain-facts.mjs` | L114 |
+| MEMBRAIN_REPLACE_TEXT | `dropped (함수형, 예시 값)` |  (MacBook → 새 개념) | `helper/egdesk-membrain-create.mjs` | L141, L146 |
+| MEMBRAIN_REPLACE_TEXT | `newConcept` | 새 개념 | `helper/egdesk-membrain-create.mjs` | L141 |
+| MEMBRAIN_REPLACE_TEXT | `withParts` |  그 아래 구성도 함께 뺍니다. | `helper/egdesk-membrain-create.mjs` | L141 |
 | AGENT_SCOPE_TEXT | `privateNote` | 이 Agent에만 기록합니다. | `helper/egdesk-ontology-agent-scope.mjs` | L104 |
 | AGENT_SCOPE_TEXT | `promote` | 공통으로 올리기 | `helper/egdesk-ontology-agent-scope.mjs` | L104 |
 | AGENT_SCOPE_TEXT | `windowTitle` | Agent 전용 기록 | `helper/egdesk-ontology-agent-scope.mjs` | L104 |
