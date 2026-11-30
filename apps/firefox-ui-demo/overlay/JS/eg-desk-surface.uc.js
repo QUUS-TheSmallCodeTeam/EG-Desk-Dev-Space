@@ -6289,6 +6289,13 @@
       else if (record.type === 'settings') view = spawnSettingsCard({ openMode: 'new' });
       else if (record.type === 'file') view = spawnFileCard({ openMode: 'new', restore: true, record: record.runtimeState });
       else if (record.type === 'terminal' && options.newTerminal === true) view = spawnTerminalCard();
+      // Round l (L127, flag EGDESK_BOARD_CHAT_RESTORE): a Board member that is the chat card reopens its saved conversation. Only a record that names a conversation still in the store qualifies, and never while another chat card is open (the card is one per Desk), so a Board saved without a binding or a deleted conversation keeps the check card.
+      else if (record.type === 'chat' && state.codex?.boardChatRestoreUi === true && typeof getCodexThreadById === 'function'
+        && getCodexThreadById(state.codex, record.runtimeState?.threadBinding?.clientThreadId)
+        && !(state.codex.chatCardEntityId && document.getElementById(state.codex.chatCardEntityId)?.isConnected)) {
+        restoreChatCardThreadBinding(record.runtimeState.threadBinding);
+        view = spawnCodexChatCard();
+      }
     } catch (error) { reason = error.message || reason; }
     if (!view) {
       const terminal = record.type === 'terminal';
@@ -6299,10 +6306,18 @@
       }, el('strong', {}, record.sourceRef?.path || record.sourceRef?.uri || record.type || '구성원'),
       el('p', {}, reason),
       el('button', { 'aria-label': terminal ? '새 터미널 세션 열기' : '구성원 다시 확인', data: { testid: terminal ? 'board-new-terminal' : 'board-member-retry' }, onclick: () => {
+        // The card made while the Desk restored holds a stand-in projection (no id, no Board). Retry against the Board that now owns the card, and never draw a region for the stand-in.
+        let owner = projection, ownerMember = member;
+        if (!projection.id) {
+          for (const current of Object.values(state.boards.projections)) {
+            const row = Array.isArray(current?.members) ? current.members.find(item => item?.viewId === view.id) : null;
+            if (row) { owner = current; ownerMember = row; break; }
+          }
+        }
         view.remove();
         state.agenda.suppressDirty = true;
-        try { mountBoardMember(projection, member, { newTerminal: terminal }); } finally { state.agenda.suppressDirty = false; }
-        refreshBoardRegion(projection);
+        try { mountBoardMember(owner, ownerMember, { newTerminal: terminal }); } finally { state.agenda.suppressDirty = false; }
+        if (owner.id) refreshBoardRegion(owner);
       } }, terminal ? '새 터미널 세션 열기' : '다시 확인'),
       el('details', {}, el('summary', {}, '저장된 참조 보기'), el('pre', {}, JSON.stringify(record.sourceRef || { type: record.type, id: member.sourceId }, null, 2))));
       view._savedBoardMember = record;
@@ -6888,6 +6903,7 @@
   }
 
   function refreshBoardRegion(projection) {
+    if (!projection?.id || !projection.boardId || !Array.isArray(projection.members)) return null; // a stand-in projection has no Board to draw
     let region = document.getElementById(projection.id);
     if (!region) {
       region = el('section', {
@@ -13638,6 +13654,20 @@
     return { boardThreadBindUi: typeof BoardThread !== 'undefined' && BoardThread.boardThreadBindEnabled(bridgeState) };
   }
 
+  // Round l (L127): a Board's chat card reopens its conversation only while the bridge reports capabilities.boardChatRestore (EGDESK_BOARD_CHAT_RESTORE=on, default off).
+  // A flag that arrives after the Desk was restored heals the check cards left for chat members.
+  function bridgeBoardChatRestoreField(bridgeState) {
+    const on = bridgeState?.capabilities?.boardChatRestore === true;
+    if (on && state.codex?.boardChatRestoreUi !== true) window.setTimeout(() => {
+      try {
+        for (const card of document.querySelectorAll('.egd-board-missing')) {
+          if (card._savedBoardMember?.type === 'chat') card.querySelector('[data-testid="board-member-retry"]')?.click();
+        }
+      } catch {}
+    }, 50);
+    return { boardChatRestoreUi: on };
+  }
+
   // Round i (L67): chat sends carry placeBoardId only while the bridge reports capabilities.placeContext (EGDESK_PLACE_CONTEXT=on).
   function bridgePlaceContextField(bridgeState) {
     return { placeContextUi: bridgeState?.capabilities?.placeContext === true };
@@ -18020,6 +18050,7 @@
           ...bridgeBoardConsentField(bridgeState),
           ...bridgeMembrainOntologyField(bridgeState),
           ...bridgeBoardThreadBindField(bridgeState),
+          ...bridgeBoardChatRestoreField(bridgeState),
         });
         portableBridgeObserved(bridgeState);
         void deskStoreBridgeObserved(bridgeState);
@@ -20544,6 +20575,7 @@
           ...bridgeBoardConsentField(bridgeState),
           ...bridgeMembrainOntologyField(bridgeState),
           ...bridgeBoardThreadBindField(bridgeState),
+          ...bridgeBoardChatRestoreField(bridgeState),
           });
           portableBridgeObserved(bridgeState);
         } catch (error) {
