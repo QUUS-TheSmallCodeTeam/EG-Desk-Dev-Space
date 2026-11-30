@@ -153,12 +153,13 @@ export function partWithBelow(occurrences, refId) {
  * One decision call after a present state of a listed subject was found: which listed part of its present composition does the message say was swapped for something else
  * or taken away? Nothing unsure, unreadable or failing drops anything (the new present then carries everything over, as before).
  */
-export async function readReplaced({ graph, subjectId, message, client, thresholds: overrides, timeoutMs, signal, recent = [], branch = false } = {}) {
+export async function readReplaced({ graph, subjectId, message, client, thresholds: overrides, timeoutMs, signal, recent: _recent = [], branch = false } = {}) {
   const found = replaceCandidates(graph, subjectId)
   if (!client || !found) return { drop: null, receipt: { state: 'skipped' } }
   const thresholds = decisionThresholds(overrides)
-  const earlier = cleanRecent(recent)
-  // L144 (flag EGDESK_MEMBRAIN_REPLACE, branch): only the branches are options (names below and aliases in the option text); a branch with parts below is asked once more
+  // L146: the subject is already chosen, so the earlier messages of the person (they only tell WHICH thing a message is about) are NOT sent: the measured input is the Message and the parts alone (a real window with earlier lines did not drop the part the Message named)
+  const earlier = []
+  // L144 (branch, off unless asked: the flat list measured 100%, the branch list 50%): only the branches are options (names below and aliases in the option text); a branch with parts below is asked once more
   const nodeMap = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
   const labelOf = occurrence => labelOfOccurrence(occurrence, nodeMap)
   const view = branch ? branchView(found.occurrences, nodeMap, labelOf) : null
@@ -205,7 +206,7 @@ export function pastContinuationOf(graph, subjectId) {
 // so a sentence like "내년엔 서버 랙으로 바꿀 거야" can find the thing an earlier sentence named. They are never the statement's ground and never recorded. Empty: nothing changes.
 export { RECENT_MAX, RECENT_CHARS, cleanRecent, RECENT_HEADING, RECENT_ONLY_THIS, decisionInput }
 
-export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal, planTime = false, past = false, sentAt = Date.now(), recent = [], replace = false, subjectDetail = false } = {}) {
+export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal, planTime = false, past = false, sentAt = Date.now(), recent = [], replace = false, replaceBranch = false, subjectDetail = false } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   const subjects = subjectsOfGraph(graph, subjectDetail ? { detail: true } : undefined).slice(0, MAX_SUBJECT_OPTIONS)
@@ -238,7 +239,7 @@ export async function planCreate({ graph, message, client, thresholds: overrides
   const create = { mode: statement.value, subjectId: chosen?.subjectId ?? null, subjectLabel: chosen?.label ?? null, hasPresent: chosen?.hasPresent === true }
   // Round l 6th pass (L141, flag EGDESK_MEMBRAIN_REPLACE): a present over an existing present may leave out the part the message says was replaced; a failure or an unsure answer drops nothing.
   if (replace && statement.value === 'present' && chosen?.hasPresent) {
-    const replaced = await readReplaced({ graph, subjectId: chosen.subjectId, message, client, thresholds: overrides, timeoutMs, signal, recent: earlier, branch: true })
+    const replaced = await readReplaced({ graph, subjectId: chosen.subjectId, message, client, thresholds: overrides, timeoutMs, signal, recent: earlier, branch: replaceBranch })
     receipt.replace = replaced.receipt
     if (replaced.drop) create.drop = replaced.drop
   }

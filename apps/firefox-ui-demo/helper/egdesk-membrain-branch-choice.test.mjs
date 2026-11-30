@@ -152,3 +152,31 @@ test('compare: S2 structure under sq-replace is right through the inside questio
   const by = Object.fromEntries(dry.byGroup.filter(g => g.scenario === 'R1').map(g => [g.combo, g.requests]))
   assert.deepEqual(by, { default: 1, replace: 2 })
 })
+
+// L146: the real-window input (flat list, earlier messages given): the dropped call carries the Message and the parts only, as measured; planCreate is flat unless replaceBranch.
+import { planCreate } from './egdesk-membrain-create.mjs'
+test('L146 planCreate replace: flat dropped question without earlier lines; MacBook is proposed to drop, an add message drops nothing; replaceBranch opts into branches', async () => {
+  const recent = ['회사 서버 NAS로 옮기는 거 끝났어. 맥북은 이제 안 써.']
+  const run = async (message, dropped, extra = {}) => {
+    const log = []
+    const client = { async decide(request) {
+      log.push(request)
+      const out = Object.create(null)
+      for (const q of request.questions) {
+        const values = q.choices.map(c => c.value)
+        const top = q.name === 'statement' ? 'present' : q.name === 'subject' ? values.find(v => v.includes('회사 서버')) : q.name === 'membrain_create_dropped' ? dropped : values[0]
+        out[q.name] = { type: 'choice', choice: top, confidence: 0.9, probabilities: probs(values, top) }
+      }
+      return { answers: out, usage: {} } } }
+    return { found: await planCreate({ graph, message, client, recent, replace: true, ...extra }), log }
+  }
+  const a = await run('우리 회사 서버는 이제 맥북 대신 NAS 한 대로 돌아가.', 'MacBook')
+  assert.equal(a.found.status, 'create'); assert.equal(a.found.create.drop.label, 'MacBook'); assert.equal(a.found.create.drop.below, 3)
+  const dq = a.log.find(r => r.questions[0].name === 'membrain_create_dropped')
+  assert.equal(dq.questions[0].choices.length, 1 + 5); assert.doesNotMatch(dq.input, /Earlier messages/); assert.doesNotMatch(dq.questions[0].description ?? dq.questions[0].prompt ?? '', /earlier messages/)
+  assert.match(a.log[0].input, /Earlier messages/, 'the statement and subject call keep the earlier lines')
+  const b = await run('우리 회사 서버 메모리를 64GB로 늘렸어.', '빠지는 것 없음')
+  assert.equal(b.found.status, 'create'); assert.equal(b.found.create.drop, undefined)
+  const c = await run('우리 회사 서버는 이제 맥북 대신 NAS 한 대로 돌아가.', 'MacBook', { replaceBranch: true })
+  assert.deepEqual(c.log.find(r => r.questions[0].name === 'membrain_create_dropped').questions[0].choices.map(x => x.value), ['빠지는 것 없음', '컴퓨터', 'MacBook'])
+})
