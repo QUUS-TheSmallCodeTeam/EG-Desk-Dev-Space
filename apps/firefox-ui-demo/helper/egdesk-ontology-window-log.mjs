@@ -21,13 +21,16 @@ export function windowLogRoomName({ title, engineId } = {}) {
 }
 
 /** L135: the room name for a run. A Board member run (run.board.roomClientThreadId) uses the room conversation's title, because the member's own thread has none; without one it is windowLogRoomName of the run's own conversation, as before. → string ('' when unknown) */
-export function windowLogRunRoomName({ run, titleOf } = {}) {
+export function windowLogRunRoomName({ run, titleOf, boardTitleOf = null } = {}) {
   const id = run?.clientThreadId ?? null
   if (!id) return ''
   const safeTitle = key => { try { return titleOf(key) } catch { return null } }
   const roomId = run?.board?.roomClientThreadId
   const roomTitle = typeof roomId === 'string' && roomId ? oneLine(safeTitle(roomId), ROOM_MAX) : ''
-  return windowLogRoomName({ title: roomTitle || safeTitle(id), engineId: run?.engine?.id })
+  // Main (real window 03:43): a Board room's conversation has no stored title either (the screen builds 'A사 Board 대화'); the bound Board's own name is the place.
+  let boardTitle = ''
+  if (!roomTitle && typeof roomId === 'string' && roomId && typeof boardTitleOf === 'function') { try { boardTitle = oneLine(boardTitleOf(roomId), ROOM_MAX) } catch { boardTitle = '' } }
+  return windowLogRoomName({ title: roomTitle || boardTitle || safeTitle(id), engineId: run?.engine?.id })
 }
 
 const REASONS = Object.freeze({ ONTOLOGY_CHANGED_SINCE: 'changed_since', ONTOLOGY_CHANGE_REFUSED: 'refused' })

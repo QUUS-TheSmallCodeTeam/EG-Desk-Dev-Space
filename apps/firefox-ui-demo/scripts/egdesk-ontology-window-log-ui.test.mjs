@@ -383,8 +383,8 @@ test('L132 wiring: the bridge names a title-less room by its engine; flag-off pa
   assert.equal(windowLogRoomName({ title: '', engineId: 'claude' }), 'Claude')
   assert.equal(windowLogRoomName({ title: null, engineId: 'codex' }), 'Codex')
   assert.equal(windowLogRoomName({ title: '  ', engineId: 'x' }), '')
-  assert.match(readFileSync(new URL('../helper/codex-bridge-server.mjs', import.meta.url), 'utf8'), /windowLogRunRoomName\(\{ run, titleOf: id => chat\.store\?\.getConversation\?\.\(id\)\?\.title \}\)/)
-  assert.match(readFileSync(new URL('../helper/egdesk-ontology-window-log.mjs', import.meta.url), 'utf8'), /windowLogRoomName\(\{ title: roomTitle \|\| safeTitle\(id\), engineId: run\?\.engine\?\.id \}\)/) // L135: the same call, now inside the helper
+  assert.match(readFileSync(new URL('../helper/codex-bridge-server.mjs', import.meta.url), 'utf8'), /windowLogRunRoomName\(\{ run, titleOf: id => chat\.store\?\.getConversation\?\.\(id\)\?\.title,\s+boardTitleOf: room => /)
+  assert.match(readFileSync(new URL('../helper/egdesk-ontology-window-log.mjs', import.meta.url), 'utf8'), /windowLogRoomName\(\{ title: roomTitle \|\| boardTitle \|\| safeTitle\(id\), engineId: run\?\.engine\?\.id \}\)/) // L135: the same call, now inside the helper; Main 03:43: the bound Board's name comes before the member thread's own title
 })
 
 // Round l (Main, real window 03:20): a MemBrain-created past state (L117, kind create_past) had no kind name in the log and showed the generic '기록'.

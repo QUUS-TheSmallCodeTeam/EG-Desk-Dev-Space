@@ -138,3 +138,13 @@ test('L135: roomOf for a Board member run uses the room conversation title; fall
   assert.equal(windowLogRunRoomName({ run: null, titleOf }), '')
   assert.match(readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8'), /windowLogRunRoomName\(\{ run, titleOf/)
 })
+
+// Main (real window 03:43): a Board member's record names the bound Board when neither the member thread nor the room has a stored title.
+test('room name of a Board member run falls back to the bound Board name before the engine name', async () => {
+  const { windowLogRunRoomName } = await import('./egdesk-ontology-window-log.mjs')
+  const run = { clientThreadId: 'board-member:x', engine: { id: 'claude' }, board: { roomClientThreadId: 'room-1' } }
+  assert.equal(windowLogRunRoomName({ run, titleOf: () => null, boardTitleOf: room => room === 'room-1' ? 'A사' : null }), 'A사')
+  assert.equal(windowLogRunRoomName({ run, titleOf: id => id === 'room-1' ? 'A사 Board 대화' : null, boardTitleOf: () => 'A사' }), 'A사 Board 대화')
+  assert.equal(windowLogRunRoomName({ run, titleOf: () => null, boardTitleOf: () => { throw new Error('x') } }), 'Claude')
+  assert.equal(windowLogRunRoomName({ run, titleOf: () => null }), 'Claude')
+})
