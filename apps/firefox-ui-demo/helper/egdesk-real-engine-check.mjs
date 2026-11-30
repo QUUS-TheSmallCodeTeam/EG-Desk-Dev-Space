@@ -92,6 +92,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)
            'EGDESK_ONTOLOGY_SEED_SCOPE', // round l (L100): first-import seed scope for the ontology store (system = no work subjects), read only at bridge start, default whole seed
            'EGDESK_MEMBRAIN_CREATE', // round l (L101): MemBrain creates subjects and snapshots from a conversation; lives in the bridge's ontology job like the flag above, default off
+           'EGDESK_MEMBRAIN_PAST', // round l (L117): MemBrain records a past state of a real thing; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_PLAN_TIME', // round l (L112): the plan's time is recorded with a MemBrain-created plan; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_FACTS', // round l (L114): fact memo of the bridge's ontology job like the flag below, default off
            'EGDESK_MEMBRAIN_ONTOLOGY', // round j (L71): the plan-change confirmation route and MemBrain's ontology job; they live in the bridge's ontology HTTP handler, not in the turn's decisionContext, default off

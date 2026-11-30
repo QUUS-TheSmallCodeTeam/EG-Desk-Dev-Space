@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { candidatesFromOntologyGraph, planTimelineTransition } from './egdesk-context-setup.mjs'
 import { AGENT_SCOPE_TEXT, graphForAgent } from './egdesk-ontology-agent-scope.mjs'
 import { MEMBRAIN_FACT_TEXT, factConfirmText, planFact } from './egdesk-membrain-facts.mjs'
-import { checkCreateDraft, conceptPool, createConfirmText, createPrompt, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
+import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
+import { MEMBRAIN_PAST_TEXT, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { windowLogProvenance } from './egdesk-ontology-window-log.mjs'
 import { choiceQuestion, compactText, decisionThresholds, readChoice, uniqueOptions } from './egdesk-decision-questions.mjs'
 
@@ -176,7 +177,7 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
  *   With both, a proposal from an Agent's conversation is written as that Agent's own record (the common layer stays as it is) unless the person
  *   confirms with scope 'common' (the 'promote' button). Without them (flag off) nothing below changes.
  */
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -188,6 +189,8 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   const createOn = () => { try { return on() && (typeof createEnabled === 'function' ? createEnabled() : createEnabled) === true } catch { return false } }
   // Round l (L112, flag EGDESK_MEMBRAIN_PLAN_TIME, default off; only with the create flag): a plan's time is recorded with the plan.
   const planTimeOn = () => { try { return createOn() && (typeof planTime === 'function' ? planTime() : planTime) === true } catch { return false } }
+  // Round l (L117, flag EGDESK_MEMBRAIN_PAST, default off; only with the create flag): a past state of a real thing may be recorded too.
+  const pastOn = () => { try { return createOn() && (typeof past === 'function' ? past() : past) === true } catch { return false } }
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG, default off): the change record also keeps the room's name and a short piece of the message, for the ontology window. Off: provenance is as before.
   const windowLogOn = () => { try { return (typeof windowLog === 'function' ? windowLog() : windowLog) === true && typeof roomOf === 'function' } catch { return false } }
   const screenProvenance = (message, turn) => { if (!windowLogOn()) return {}; let roomName = null; try { roomName = roomOf(turn) } catch { roomName = null } return windowLogProvenance({ roomName, message }) }
@@ -234,12 +237,16 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       // Round k (L76): the decision model also says what the plan's structure loses and gains (nothing is written yet)
       const changed = await planStructureChange({ graph, snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), planTitle: plan.item.title, message: text, client, thresholds })
       const structure = changed.status === 'structure' ? changed.structure : null
+      // Round l (L117, flag EGDESK_MEMBRAIN_PLAN_TIME): a new time in the change message replaces the plan's time (only a dated answer; the Agent's private record changes no common plan)
+      const timed = planTimeOn() && !agent ? await readChangeTime({ message: text, client, thresholds, sentAt: now() }) : null
+      if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
+      const changeTime = timed?.found ? timed.plannedTime : null
       const proposalId = `prop-${randomUUID()}`
-      pending.set(proposalId, { proposalId, kind: 'change', snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), title: plan.item.title, message: text, structure,
+      pending.set(proposalId, { proposalId, kind: 'change', snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), title: plan.item.title, message: text, structure, ...(changeTime ? { plannedTime: changeTime } : {}),
         turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null, ...(agent ? { agent } : {}) })
       trim(pending, MAX_PENDING)
-      return { status: 'proposal', proposalId, title: plan.item.title, kind: 'change', confirmText: scoped(MEMBRAIN_CHANGE_TEXT.confirm(plan.item.title, structure), agent), ...(agent ? { scope: 'agent' } : {}),
-        ...(structure ? { structure: { from: structure.from, to: structure.to } } : {}), receipt: changed.receipt ? { ...plan.receipt, structure: changed.receipt } : plan.receipt }
+      return { status: 'proposal', proposalId, title: plan.item.title, kind: 'change', confirmText: scoped(MEMBRAIN_CHANGE_TEXT.confirm(plan.item.title, structure) + (changeTime ? MEMBRAIN_PAST_TEXT.planTimeChanged(planTimeSuffix(changeTime)) : ''), agent), ...(agent ? { scope: 'agent' } : {}), ...(changeTime ? { plannedTime: changeTime } : {}),
+        ...(structure ? { structure: { from: structure.from, to: structure.to } } : {}), receipt: { ...(changed.receipt ? { ...plan.receipt, structure: changed.receipt } : plan.receipt), ...(timed ? { planTime: timed.receipt } : {}) } }
     }
     if (plan.status !== 'proposal' && factsOn() && ['none', 'uncertain', 'skipped'].includes(plan.status)) {
       // Round l (L114): not a report on an open plan. Is it a concrete fact about a listed thing? The Agent's turn reads the common layer and its own records only. Nothing is written here.
@@ -259,14 +266,14 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       // Round l (L101): not a report on an open plan. Is it the present state or a plan of a real thing (a new subject, or a listed one)? Nothing is written here.
       const made = log.find(row => row?.provenance?.messageHash === said && String(row?.kind).startsWith('create'))
       if (made) return { status: 'applied', changeId: made.changeId }
-      const found = await planCreate({ graph, message: text, client, thresholds, planTime: planTimeOn(), sentAt: now() })
+      const found = await planCreate({ graph, message: text, client, thresholds, planTime: planTimeOn(), sentAt: now(), ...(pastOn() ? { past: true } : {}) })
       if (found.status === 'create') {
         const { create } = found
         const proposalId = `prop-${randomUUID()}`
-        pending.set(proposalId, { proposalId, kind: 'create', mode: create.mode, subjectId: create.subjectId, subjectLabel: create.subjectLabel, hasPresent: create.hasPresent, message: text, ...(create.plannedTime ? { plannedTime: create.plannedTime } : {}),
+        pending.set(proposalId, { proposalId, kind: 'create', mode: create.mode, subjectId: create.subjectId, subjectLabel: create.subjectLabel, hasPresent: create.hasPresent, message: text, ...(create.plannedTime ? { plannedTime: create.plannedTime } : {}), ...(create.pastTime ? { pastTime: create.pastTime } : {}), ...(create.continues ? { continues: create.continues } : {}),
           turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null })
         trim(pending, MAX_PENDING)
-        return { status: 'proposal', proposalId, kind: 'create', title: create.subjectLabel ?? null, confirmText: createConfirmText(create), ...(create.plannedTime ? { plannedTime: create.plannedTime } : {}), receipt: found.receipt }
+        return { status: 'proposal', proposalId, kind: 'create', title: create.subjectLabel ?? null, confirmText: createConfirmText(create), ...(create.plannedTime ? { plannedTime: create.plannedTime } : {}), ...(create.pastTime ? { pastTime: create.pastTime } : {}), receipt: found.receipt }
       }
       return { status: found.status, ...(found.reason ? { reason: found.reason } : {}), ...(found.receipt ? { receipt: found.receipt } : {}) }
     }
@@ -331,13 +338,14 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
         const doc = old && graph.nodes.find(node => node.id === old.id)
         if (old && doc) base = { body: doc.body, parts: graph.occurrences.filter(item => item.snapshotId === old.snapshotId && item.parentRef != null).map(item => item.label || item.conceptId) }
       }
-      const withTime = planTimeOn() && entry.mode === 'plan' && Boolean(entry.plannedTime)
+      if (entry.mode === 'past' && !pastOn()) return fail(job, 'disabled')
+      const withTime = (planTimeOn() && entry.mode === 'plan' && Boolean(entry.plannedTime)) || (entry.mode === 'past' && Boolean(entry.pastTime))
       const written = await ask(createPrompt({ message: entry.message, mode: entry.mode, existing, pool, base, withTime: withTime }))
       if (!('raw' in written)) return fail(job, written.reason)
-      const checked = checkCreateDraft(written.raw, { existing: Boolean(existing), pool, takenSubjectLabels: subjectsOfGraph(graph).map(item => item.label), withTime, message: entry.message })
+      const checked = checkCreateDraft(written.raw, { existing: Boolean(existing), pool, takenSubjectLabels: subjectsOfGraph(graph).map(item => item.label), withTime, message: entry.message, requireComponents: entry.mode === 'past' })
       if (!checked.draft) return fail(job, checked.reason)
       try {
-        const done = target.applySnapshotCreate({ ...createWrite({ mode: entry.mode, subjectId: entry.subjectId, subjectLabel: entry.subjectLabel, draft: checked.draft, plannedTime: withTime ? entry.plannedTime : null }), provenance, expectedGraphHash: entry.graphHash })
+        const done = target.applySnapshotCreate({ ...createWrite({ mode: entry.mode, subjectId: entry.subjectId, subjectLabel: entry.subjectLabel, draft: checked.draft, plannedTime: withTime && entry.mode === 'plan' ? entry.plannedTime : null, pastTime: withTime && entry.mode === 'past' ? entry.pastTime : null }), provenance, expectedGraphHash: entry.graphHash })
         return finish(job, { status: 'done', changeId: done.changeId })
       } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
     }
@@ -376,7 +384,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
           label: AGENT_SCOPE_TEXT.noteLabel(entry.title, name), body: body ?? AGENT_SCOPE_TEXT.cancelBody(entry.title), provenance, expectedGraphHash: entry.graphHash })
         return finish(job, { status: 'done', changeId: noted.changeId, scope: 'agent' })
       }
-      const done = target.applySnapshotTransition({ kind: entry.kind, snapshotId: entry.snapshotId, ...(structureWrite ? { structure: structureWrite } : {}), ...(body !== undefined ? { body } : {}), provenance, expectedGraphHash: entry.graphHash })
+      const done = target.applySnapshotTransition({ kind: entry.kind, snapshotId: entry.snapshotId, ...(structureWrite ? { structure: structureWrite } : {}), ...(planTimeOn() && entry.kind === 'change' && entry.plannedTime ? { plannedTime: entry.plannedTime } : {}), ...(body !== undefined ? { body } : {}), provenance, expectedGraphHash: entry.graphHash })
       return finish(job, { status: 'done', changeId: done.changeId })
     } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
   }

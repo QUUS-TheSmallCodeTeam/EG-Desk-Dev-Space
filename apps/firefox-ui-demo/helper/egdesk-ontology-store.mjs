@@ -24,6 +24,15 @@ function conceptSlug(label, taken) {
   for (let index = 2; taken.has(id); index++) id = `${base}-${index}`;
   return id;
 }
+// Round l (L112 + L117): the time record of a plan (plannedTime) or of a past state (pastTime): { expression, basis, unit, start, end }.
+function validTimeRecord(value) {
+  const day = text => text === null || (typeof text === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(text));
+  return plain(value) && Object.keys(value).sort().join() === 'basis,end,expression,start,unit'
+    && (value.expression === null || (typeof value.expression === 'string' && value.expression.length >= 1 && value.expression.length <= 80 && !/[\r\n\0]/.test(value.expression)))
+    && ['sent_at', 'other_event', 'unknown'].includes(value.basis) && (value.unit === null || ['year', 'quarter', 'month', 'week', 'day'].includes(value.unit))
+    && day(value.start) && day(value.end) && (value.start === null) === (value.end === null) && (value.start === null || value.start <= value.end)
+    && (value.start === null || value.basis === 'sent_at');
+}
 const SLICE_WORD = { past: '과거', present: '현재', future: '미래' };
 // '회사 서버 · 미래' → '회사 서버 · 현재': only a label that carries the old slice word in this pattern is renamed; any other label is left alone.
 function relabel(label, from, to) {
@@ -432,7 +441,7 @@ export class OntologyStore {
   // refId then points at another concept (an existing one of the same layer and type, or a new concept node this same transaction adds,
   // copying layer and type from the concept it replaces). The occurrence is patched in its three copies (flat list, snapshot, document node)
   // and the old and new values go into the change record; `added` records the new node so revertChange() can delete it again.
-  applySnapshotTransition({ kind, snapshotId, body, provenance, expectedGraphHash, structure } = {}) {
+  applySnapshotTransition({ kind, snapshotId, body, provenance, expectedGraphHash, structure, plannedTime } = {}) {
     this.#open();
     if (!['complete', 'cancel', 'change'].includes(kind)) fail('INVALID_ONTOLOGY_CHANGE', 'Unknown transition kind');
     textId(snapshotId, 'snapshotId');
@@ -440,6 +449,8 @@ export class OntologyStore {
     if (kind === 'complete' || kind === 'change') {
       if (typeof body !== 'string' || !body.trim() || body.length > MAX_BODY_CHARS || body.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A new present text of 1..' + MAX_BODY_CHARS + ' characters is required');
     } else if (body !== undefined) fail('INVALID_ONTOLOGY_CHANGE', 'A cancelled plan takes no text');
+    // Round l (L117): a plan CHANGE may carry a new plannedTime (replaces the plan's own; a plan that had none gets the field, and reverting takes it away again).
+    if (plannedTime !== undefined && (kind !== 'change' || !validTimeRecord(plannedTime))) fail('INVALID_ONTOLOGY_CHANGE', 'Only a plan change takes a plannedTime { expression, basis, unit, start, end }');
     if (structure !== undefined) {
       if (kind !== 'change') fail('INVALID_ONTOLOGY_CHANGE', 'Only a plan change takes a structure change');
       if (!plain(structure)) fail('INVALID_ONTOLOGY_CHANGE', 'structure must be an object');
@@ -512,16 +523,19 @@ export class OntologyStore {
           docFields.occurrences = doc.occurrences.map(move);
         }
         patches.push({ collection: 'nodes', key: target.id, fields: docFields });
+        if (plannedTime !== undefined) patches.push({ collection: 'snapshots', key: target.snapshotId, fields: { plannedTime: JSON.parse(jsonText(plannedTime)) } });
       } else slicePatch(target, 'past', 'cancelled');
       const changes = patches.map(patch => {
         const record = graph[patch.collection].find(item => item[Object.values(COLLECTIONS[patch.collection][1])[0]] === patch.key);
-        const before = {}, after = {};
+        const before = {}, after = {}, absentBefore = [];
         for (const [field, value] of Object.entries(patch.fields)) {
-          if (!(field in record)) invalid(`Cannot change a field that does not exist: ${patch.collection}.${field}`);
+          // plannedTime is the one field a plan may not have had yet: it is added, and the change remembers that it was absent
+          if (!(field in record) && !(field === 'plannedTime' && patch.collection === 'snapshots')) invalid(`Cannot change a field that does not exist: ${patch.collection}.${field}`);
+          if (!(field in record)) { absentBefore.push(field); after[field] = value; continue; }
           if (record[field] === value) continue;
           before[field] = record[field]; after[field] = value;
         }
-        return { collection: patch.collection, key: patch.key, before, after };
+        return { collection: patch.collection, key: patch.key, before, after, ...(absentBefore.length ? { absentBefore } : {}) };
       }).filter(change => Object.keys(change.after).length);
       const entry = {
         changeId: `chg-${sha256(`${provenance.confirmationId}\0${snapshotId}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
@@ -636,18 +650,16 @@ export class OntologyStore {
   //   same kinds the seed snapshots declare); a link follows containment (toKey's parent is fromKey). A present created over an old present carries the old present's reference edges over,
   //   and a snapshot that continues from a present declares continues_as (old root → new root). A new present also moves the subject's open plans' continues_from from the old present
   //   (now past) to itself; the move is a recorded change, so revertChange() puts it back.
-  applySnapshotCreate({ mode, subject, components = [], links = [], body, provenance, expectedGraphHash, plannedTime } = {}) {
+  // Round l (L117): mode 'past' writes a past snapshot (time_slice past, status superseded, like a replaced present) with only the components given (nothing is carried over). If the subject has
+  //   a present that continues from nothing, that present's continues_from now points at the new past (a recorded change); if the present already continues from another past the order cannot be
+  //   decided, so the new past continues nowhere and the entry's pastContinuation says why. A subject with no snapshot yet is created with only the past.
+  applySnapshotCreate({ mode, subject, components = [], links = [], body, provenance, expectedGraphHash, plannedTime, pastTime } = {}) {
     this.#open();
     // Round l (L112): a plan snapshot may carry plannedTime { expression, basis, unit, start, end } inside its own record (no new column, user_version unchanged).
-    if (plannedTime !== undefined) {
-      const day = value => value === null || (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value));
-      if (mode !== 'plan' || !plain(plannedTime) || Object.keys(plannedTime).sort().join() !== 'basis,end,expression,start,unit'
-        || !(plannedTime.expression === null || (typeof plannedTime.expression === 'string' && plannedTime.expression.length >= 1 && plannedTime.expression.length <= 80 && !/[\r\n\0]/.test(plannedTime.expression)))
-        || !['sent_at', 'other_event', 'unknown'].includes(plannedTime.basis) || !(plannedTime.unit === null || ['year', 'quarter', 'month', 'week', 'day'].includes(plannedTime.unit))
-        || !day(plannedTime.start) || !day(plannedTime.end) || (plannedTime.start === null) !== (plannedTime.end === null) || (plannedTime.start !== null && plannedTime.start > plannedTime.end)
-        || (plannedTime.start !== null && plannedTime.basis !== 'sent_at')) fail('INVALID_ONTOLOGY_CHANGE', 'plannedTime must be a plan\'s { expression, basis, unit, start, end }');
-    }
-    if (!['present', 'plan'].includes(mode)) fail('INVALID_ONTOLOGY_CHANGE', 'Unknown create mode');
+    if (plannedTime !== undefined && (mode !== 'plan' || !validTimeRecord(plannedTime))) fail('INVALID_ONTOLOGY_CHANGE', 'plannedTime must be a plan\'s { expression, basis, unit, start, end }');
+    // Round l (L117, flag EGDESK_MEMBRAIN_PAST): a past snapshot may carry pastTime of the same shape.
+    if (pastTime !== undefined && (mode !== 'past' || !validTimeRecord(pastTime))) fail('INVALID_ONTOLOGY_CHANGE', 'pastTime must be a past state\'s { expression, basis, unit, start, end }');
+    if (!['present', 'plan', 'past'].includes(mode)) fail('INVALID_ONTOLOGY_CHANGE', 'Unknown create mode');
     if (!plain(provenance) || typeof provenance.confirmationId !== 'string' || !provenance.confirmationId) fail('INVALID_ONTOLOGY_CHANGE', 'A confirmation id is required as provenance');
     if (typeof body !== 'string' || !body.trim() || body.length > MAX_BODY_CHARS || body.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A snapshot text of 1..' + MAX_BODY_CHARS + ' characters is required');
     if (!plain(subject) || (subject.existingId === undefined) === (subject.newConcept === undefined)) fail('INVALID_ONTOLOGY_CHANGE', 'subject needs exactly one of existingId or newConcept');
@@ -715,14 +727,15 @@ export class OntologyStore {
         if (!oldRoot || !graph.nodes.some(node => node.id === oldRoot.conceptId)) fail('ONTOLOGY_CHANGE_REFUSED', 'The subject has no root concept', 409);
         rootConceptId = oldRoot.conceptId; subjectLabel = oldRoot.label ?? graph.nodes.find(node => node.id === rootConceptId).label;
       }
-      const slice = mode === 'present' ? 'present' : 'future';
-      const status = mode === 'present' ? 'observed' : 'planned';
+      const slice = mode === 'present' ? 'present' : mode === 'past' ? 'past' : 'future';
+      const status = mode === 'present' ? 'observed' : mode === 'past' ? 'superseded' : 'planned';
       const sliceWord = SLICE_WORD[slice];
       const label = subjectLabel + ' · ' + sliceWord;
       const snapshotId = uniqueIn(takenSnapshots, subjectId + '@' + slice);
       const docId = uniqueIn(takenNodes, 'snapshot.' + subjectId.replace(/[^\p{L}\p{N}]+/gu, '_') + '.' + slice);
       const rootRef = uniqueIn(takenRefs, slice + '.' + subjectId);
-      const continuesFrom = previous?.snapshotId ?? null;
+      const follows = mode === 'past' ? null : previous; // a past snapshot continues from nothing; the present is the one that continues from it
+      const continuesFrom = follows?.snapshotId ?? null;
       const occurrences = [];
       const order = () => (occurrences.length + 1) * 10;
       const occurrenceOf = (refId, conceptId, parentRef, relation, layer, text) => { const item = { refId, conceptId, parentRef, relation, layer, label: text, order: order() }; occurrences.push(item); return item; };
@@ -762,7 +775,7 @@ export class OntologyStore {
       const addEdge = (sourceRef, relation, targetRef) => { const marker = JSON.stringify([sourceRef, relation, targetRef]); if (edgeSeen.has(marker)) return; edgeSeen.add(marker); referenceEdges.push({ sourceRef, relation, targetRef }); };
       if (mode === 'present' && previous) for (const edge of graph.referenceEdges) if (edge.declaredBy === previous.id && map.has(edge.sourceRef) && map.has(edge.targetRef)) addEdge(map.get(edge.sourceRef), edge.relation, map.get(edge.targetRef));
       for (const link of links) addEdge(link.fromKey === null ? rootRef : byKey.get(link.fromKey), link.relation, byKey.get(link.toKey));
-      if (previous) addEdge(oldRoot.refId, 'continues_as', rootRef);
+      if (follows) addEdge(oldRoot.refId, 'continues_as', rootRef);
       const edgeRows = referenceEdges.map((edge, index) => ({ id: docId + ':reference:' + index + ':' + edge.sourceRef + ':' + edge.relation + ':' + edge.targetRef, ...edge, declaredBy: docId }));
       const docBody = retitle(body, '', label, true);
       const docRecord = { ...conceptRecord(docId, label, 'composite_snapshot', 'runtime', docBody), path: 'ontology/snapshots/' + subjectId + '.' + slice + '.md', ontologyPath: 'snapshots/' + subjectId + '.' + slice + '.md',
@@ -770,7 +783,7 @@ export class OntologyStore {
       docRecord.summary = clip(docBody);
       added.push({ collection: 'nodes', key: docId, record: docRecord });
       added.push({ collection: 'snapshots', key: snapshotId, record: { id: docId, subjectId, snapshotId, timeSlice: slice, status, continuesFrom, rootRef, sourcePath: docRecord.path, label,
-        occurrences: occurrences.map(item => ({ ...item })), referenceEdges: referenceEdges.map(edge => ({ ...edge })), ...(plannedTime !== undefined ? { plannedTime: JSON.parse(jsonText(plannedTime)) } : {}) } });
+        occurrences: occurrences.map(item => ({ ...item })), referenceEdges: referenceEdges.map(edge => ({ ...edge })), ...(plannedTime !== undefined ? { plannedTime: JSON.parse(jsonText(plannedTime)) } : {}), ...(pastTime !== undefined ? { pastTime: JSON.parse(jsonText(pastTime)) } : {}) } });
       for (const item of occurrences) added.push({ collection: 'occurrences', key: item.refId, record: { ...item, snapshotDocId: docId, snapshotId, subjectId, timeSlice: slice, status } });
       for (const edge of edgeRows) added.push({ collection: 'referenceEdges', key: edge.id, record: edge });
       if (previous && mode === 'present') {
@@ -785,6 +798,15 @@ export class OntologyStore {
           patches.push({ collection: 'nodes', key: plan.id, fields: { continuesFrom: snapshotId } });
         }
       }
+      let pastContinuation = null;
+      if (mode === 'past') {
+        if (!previous) pastContinuation = 'none_no_present';
+        else if (previous.continuesFrom == null) {
+          pastContinuation = 'linked';
+          patches.push({ collection: 'snapshots', key: previous.snapshotId, fields: { continuesFrom: snapshotId } });
+          patches.push({ collection: 'nodes', key: previous.id, fields: { continuesFrom: snapshotId } });
+        } else pastContinuation = 'none_present_already_continues';
+      }
       const changes = patches.map(patch => {
         const record = graph[patch.collection].find(item => item[Object.values(COLLECTIONS[patch.collection][1])[0]] === patch.key);
         const before = {}, after = {};
@@ -797,8 +819,8 @@ export class OntologyStore {
       }).filter(change => Object.keys(change.after).length);
       const entry = {
         changeId: 'chg-' + sha256(provenance.confirmationId + '\0' + snapshotId + '\0' + Date.now() + '\0' + Math.random()).slice(0, 16),
-        at: new Date().toISOString(), kind: mode === 'present' ? 'create_present' : 'create_plan', subjectId, snapshotId,
-        provenance: JSON.parse(jsonText(provenance)), changes, added,
+        at: new Date().toISOString(), kind: mode === 'present' ? 'create_present' : mode === 'past' ? 'create_past' : 'create_plan', subjectId, snapshotId,
+        provenance: JSON.parse(jsonText(provenance)), changes, added, ...(pastContinuation ? { pastContinuation } : {}),
       };
       this.#writeChanges(graph, changes, 'after', entry);
       this.#db.exec('COMMIT');
@@ -877,6 +899,7 @@ export class OntologyStore {
       const keyField = Object.values(columns)[0], keyColumn = Object.keys(columns)[0];
       const record = graph[change.collection].find(item => item[keyField] === change.key);
       Object.assign(record, change[side]);
+      if (side === 'before' && Array.isArray(change.absentBefore)) for (const field of change.absentBefore) delete record[field]; // round l (L117): a field the row did not have before the change
       // the snapshot's nested copies inside its document node are kept in agreement by the validator, so the patches carry them explicitly
       touched.set(`${table}\0${change.key}`, { table, columns, keyColumn, record });
     }
