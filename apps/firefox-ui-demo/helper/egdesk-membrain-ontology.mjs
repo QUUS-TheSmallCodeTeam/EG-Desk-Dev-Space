@@ -3,7 +3,7 @@ import { candidatesFromOntologyGraph, planTimelineTransition } from './egdesk-co
 import { AGENT_SCOPE_TEXT, graphForAgent } from './egdesk-ontology-agent-scope.mjs'
 import { MEMBRAIN_FACT_TEXT, factConfirmText, planFact } from './egdesk-membrain-facts.mjs'
 import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
-import { MEMBRAIN_PAST_TEXT, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
+import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { windowLogProvenance } from './egdesk-ontology-window-log.mjs'
 import { choiceQuestion, compactText, decisionInput, decisionThresholds, readChoice, RECENT_ONLY_THIS, uniqueOptions } from './egdesk-decision-questions.mjs'
 
@@ -239,7 +239,7 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
  *   With both, a proposal from an Agent's conversation is written as that Agent's own record (the common layer stays as it is) unless the person
  *   confirms with scope 'common' (the 'promote' button). Without them (flag off) nothing below changes.
  */
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -253,6 +253,8 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   const planTimeOn = () => { try { return createOn() && (typeof planTime === 'function' ? planTime() : planTime) === true } catch { return false } }
   // Round l (L117, flag EGDESK_MEMBRAIN_PAST, default off; only with the create flag): a past state of a real thing may be recorded too.
   const pastOn = () => { try { return createOn() && (typeof past === 'function' ? past() : past) === true } catch { return false } }
+  // Round l 6th pass (L141, flag EGDESK_MEMBRAIN_REPLACE, default off; only with the create flag): a new present leaves out the part the message says was replaced.
+  const replaceOn = () => { try { return createOn() && (typeof replace === 'function' ? replace() : replace) === true } catch { return false } }
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG, default off): the change record also keeps the room's name and a short piece of the message, for the ontology window. Off: provenance is as before.
   const windowLogOn = () => { try { return (typeof windowLog === 'function' ? windowLog() : windowLog) === true && typeof roomOf === 'function' } catch { return false } }
   const screenProvenance = (message, turn) => { if (!windowLogOn()) return {}; let roomName = null; try { roomName = roomOf(turn) } catch { roomName = null } return windowLogProvenance({ roomName, message }) }
@@ -341,14 +343,15 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       // Round l (L101): not a report on an open plan. Is it the present state or a plan of a real thing (a new subject, or a listed one)? Nothing is written here.
       const made = log.find(row => row?.provenance?.messageHash === said && String(row?.kind).startsWith('create'))
       if (made) return { status: 'applied', changeId: made.changeId }
-      const found = await planCreate({ graph, message: text, client, thresholds, planTime: planTimeOn(), sentAt: now(), recent: await earlierOf(turn, text), ...(pastOn() ? { past: true } : {}) })
+      const found = await planCreate({ graph, message: text, client, thresholds, planTime: planTimeOn(), sentAt: now(), recent: await earlierOf(turn, text), ...(pastOn() ? { past: true } : {}), ...(replaceOn() ? { replace: true } : {}) })
       if (found.status === 'create') {
         const { create } = found
+        if (create.drop && resting()) delete create.drop // the other provider answers now: this judgment rests, everything is carried over as before
         const proposalId = `prop-${randomUUID()}`
-        pending.set(proposalId, { proposalId, kind: 'create', mode: create.mode, subjectId: create.subjectId, subjectLabel: create.subjectLabel, hasPresent: create.hasPresent, message: text, ...(create.plannedTime ? { plannedTime: create.plannedTime } : {}), ...(create.pastTime ? { pastTime: create.pastTime } : {}), ...(create.continues ? { continues: create.continues } : {}),
+        pending.set(proposalId, { proposalId, kind: 'create', mode: create.mode, subjectId: create.subjectId, subjectLabel: create.subjectLabel, hasPresent: create.hasPresent, message: text, ...(create.plannedTime ? { plannedTime: create.plannedTime } : {}), ...(create.pastTime ? { pastTime: create.pastTime } : {}), ...(create.continues ? { continues: create.continues } : {}), ...(create.drop ? { drop: create.drop } : {}),
           turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null })
         trim(pending, MAX_PENDING)
-        return { status: 'proposal', proposalId, kind: 'create', title: create.subjectLabel ?? null, confirmText: createConfirmText(create), ...(create.plannedTime ? { plannedTime: create.plannedTime } : {}), ...(create.pastTime ? { pastTime: create.pastTime } : {}), receipt: found.receipt }
+        return { status: 'proposal', proposalId, kind: 'create', title: create.subjectLabel ?? null, confirmText: createConfirmText(create), ...(create.drop ? { drop: { label: create.drop.label } } : {}), ...(create.plannedTime ? { plannedTime: create.plannedTime } : {}), ...(create.pastTime ? { pastTime: create.pastTime } : {}), receipt: found.receipt }
       }
       return { status: found.status, ...(found.reason ? { reason: found.reason } : {}), ...(found.receipt ? { receipt: found.receipt } : {}) }
     }
@@ -416,20 +419,29 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       const existing = entry.subjectId ? subjectsOfGraph(graph).find(item => item.subjectId === entry.subjectId) : null
       if (entry.subjectId && !existing) return fail(job, 'subject_missing')
       const pool = conceptPool(graph)
-      let base = null
+      let base = null, removed = []
       if (existing && entry.mode === 'present') {
         const old = graph.snapshots.find(item => item.subjectId === entry.subjectId && item.timeSlice === 'present')
         const doc = old && graph.nodes.find(node => node.id === old.id)
         if (old && doc) base = { body: doc.body, parts: graph.occurrences.filter(item => item.snapshotId === old.snapshotId && item.parentRef != null).map(item => item.label || item.conceptId) }
+        // Round l 6th pass (L141): the part the person said is gone (and what sits below it) is not offered to the engine as current
+        if (base && entry.drop && replaceOn()) {
+          const same = graph.occurrences.filter(item => item.snapshotId === old.snapshotId)
+          if (same.some(item => item.refId === entry.drop.refId && item.parentRef != null)) {
+            const gone = new Set(partWithBelow(same, entry.drop.refId))
+            removed = same.filter(item => gone.has(item.refId)).map(item => item.label || item.conceptId)
+            base = { ...base, parts: same.filter(item => item.parentRef != null && !gone.has(item.refId)).map(item => item.label || item.conceptId) }
+          }
+        }
       }
       if (entry.mode === 'past' && !pastOn()) return fail(job, 'disabled')
       const withTime = (planTimeOn() && entry.mode === 'plan' && Boolean(entry.plannedTime)) || (entry.mode === 'past' && Boolean(entry.pastTime))
-      const written = await ask(createPrompt({ message: entry.message, mode: entry.mode, existing, pool, base, withTime: withTime }))
+      const written = await ask(createPrompt({ message: entry.message, mode: entry.mode, existing, pool, base, withTime: withTime, ...(removed.length ? { removed } : {}) }))
       if (!('raw' in written)) return fail(job, written.reason)
       const checked = checkCreateDraft(written.raw, { existing: Boolean(existing), pool, takenSubjectLabels: subjectsOfGraph(graph).map(item => item.label), withTime, message: entry.message, requireComponents: entry.mode === 'past' })
       if (!checked.draft) return fail(job, checked.reason)
       try {
-        const done = target.applySnapshotCreate({ ...createWrite({ mode: entry.mode, subjectId: entry.subjectId, subjectLabel: entry.subjectLabel, draft: checked.draft, plannedTime: withTime && entry.mode === 'plan' ? entry.plannedTime : null, pastTime: withTime && entry.mode === 'past' ? entry.pastTime : null }), provenance, expectedGraphHash: entry.graphHash })
+        const done = target.applySnapshotCreate({ ...createWrite({ mode: entry.mode, subjectId: entry.subjectId, subjectLabel: entry.subjectLabel, draft: checked.draft, plannedTime: withTime && entry.mode === 'plan' ? entry.plannedTime : null, pastTime: withTime && entry.mode === 'past' ? entry.pastTime : null, ...(removed.length ? { drop: entry.drop } : {}) }), provenance, expectedGraphHash: entry.graphHash })
         return finish(job, { status: 'done', changeId: done.changeId })
       } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
     }

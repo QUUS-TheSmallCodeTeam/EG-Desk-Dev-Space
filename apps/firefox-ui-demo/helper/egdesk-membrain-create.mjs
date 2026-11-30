@@ -34,6 +34,14 @@ export const MEMBRAIN_PAST_TEXT = Object.freeze({
   standsAlone: ' 지금 기록은 이미 다른 지난 기록에서 이어지고 있어, 이 기록은 이어짐 없이 따로 둡니다.',
 })
 
+// Round l 6th pass (L141, flag EGDESK_MEMBRAIN_REPLACE, default off; needs the create flag; not approved yet): a new present over an old present may leave out the part the message
+// says was swapped for something else. The confirmation names it in the structure shape of MEMBRAIN_CHANGE_TEXT.confirm (from → new concept). Its words do not depend on a last syllable.
+export const MEMBRAIN_REPLACE_TEXT = Object.freeze({
+  dropped: (from, to) => ` (${from} → ${to})`,
+  newConcept: '새 개념',
+  withParts: ' 그 아래 구성도 함께 뺍니다.',
+})
+export const REPLACE_NONE = '빠지는 것 없음'
 export const CREATE_NONE = '목록에 없음'
 export const STATEMENT_KINDS = Object.freeze({
   present: 'The message states how a real thing of the person (their company, team, equipment or system) is right now.',
@@ -93,6 +101,55 @@ export async function readChangeTime({ message, client, sentAt = Date.now(), thr
   } catch { return { found: false, plannedTime: null, receipt: { found: false, reason: 'unreachable' } } }
 }
 
+/**
+ * Round l 6th pass (L141): the old present's parts (never its root) as the options of ONE choice question (name membrain_create_dropped) plus REPLACE_NONE. Code builds the list only;
+ * the decision model picks. → { parts: [{ label, description, item: occurrence }] } or null when the subject has no present or no part.
+ */
+export function replaceCandidates(graph, subjectId) {
+  const present = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).find(item => item.subjectId === subjectId && item.timeSlice === 'present')
+  if (!present) return null
+  const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
+  const occurrences = (Array.isArray(graph?.occurrences) ? graph.occurrences : []).filter(item => item?.snapshotId === present.snapshotId)
+  const parts = []
+  for (const occurrence of occurrences) {
+    if (occurrence.parentRef == null) continue
+    const parent = occurrences.find(item => item.refId === occurrence.parentRef)
+    parts.push({ label: labelOfOccurrence(occurrence, nodes), description: `${occurrence.relation}${parent ? ` of ${labelOfOccurrence(parent, nodes)}` : ''}`, item: occurrence })
+  }
+  return parts.length ? { parts, occurrences } : null
+}
+
+/** The part and everything below it (refIds, the part first). */
+export function partWithBelow(occurrences, refId) {
+  const out = [refId]
+  for (let index = 0; index < out.length; index++) for (const item of occurrences) if (item.parentRef === out[index] && !out.includes(item.refId)) out.push(item.refId)
+  return out
+}
+
+/**
+ * readReplaced({ graph, subjectId, message, client, thresholds?, timeoutMs?, signal?, recent? }) → { drop: { refId, label, below: number }|null, receipt }
+ * One decision call after a present state of a listed subject was found: which listed part of its present composition does the message say was swapped for something else
+ * or taken away? Nothing unsure, unreadable or failing drops anything (the new present then carries everything over, as before).
+ */
+export async function readReplaced({ graph, subjectId, message, client, thresholds: overrides, timeoutMs, signal, recent = [] } = {}) {
+  const found = replaceCandidates(graph, subjectId)
+  if (!client || !found) return { drop: null, receipt: { state: 'skipped' } }
+  const thresholds = decisionThresholds(overrides)
+  const earlier = cleanRecent(recent)
+  const options = uniqueOptions([{ label: REPLACE_NONE, description: 'The message only adds to the composition, or changes nothing in it: no listed part was swapped for something else or taken away.', item: null }, ...found.parts.slice(0, 200)])
+  const input = `${decisionInput(message, earlier)}\n\nParts now recorded: ${found.parts.slice(0, 200).map(item => item.label).join(', ')}`
+  let result
+  try { result = await client.decide({ input, questions: [choiceQuestion('membrain_create_dropped', `The Message says a recorded thing of the person changed. Which listed part does the Message say was replaced by something else, or is gone now? Choose "${REPLACE_NONE}" if the Message only adds something or none of them is replaced.` + (earlier.length ? RECENT_ONLY_THIS : ''), options)], timeoutMs, signal }) }
+  catch { return { drop: null, receipt: { state: 'unreachable' } } }
+  const pick = readChoice(result.answers, 'membrain_create_dropped', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  const receipt = { usage: result.usage, value: pick.value, confidence: pick.confidence, state: pick.state }
+  if (pick.state !== 'accepted') return { drop: null, receipt }
+  const part = options.find(option => option.value === pick.value)?.item ?? null
+  if (!part) return { drop: null, receipt }
+  const refs = partWithBelow(found.occurrences, part.refId)
+  return { drop: { refId: part.refId, label: labelOfOccurrence(part, new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))), below: refs.length - 1 }, receipt }
+}
+
 /** Round l (L117): what a new past state would do to the subject's present: 'links' (the present continues from nothing yet), 'alone' (it already continues from another past), null (no present). */
 export function pastContinuationOf(graph, subjectId) {
   const present = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).find(item => item.subjectId === subjectId && item.timeSlice === 'present')
@@ -109,7 +166,7 @@ export function pastContinuationOf(graph, subjectId) {
 // so a sentence like "내년엔 서버 랙으로 바꿀 거야" can find the thing an earlier sentence named. They are never the statement's ground and never recorded. Empty: nothing changes.
 export { RECENT_MAX, RECENT_CHARS, cleanRecent, RECENT_HEADING, RECENT_ONLY_THIS, decisionInput }
 
-export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal, planTime = false, past = false, sentAt = Date.now(), recent = [] } = {}) {
+export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal, planTime = false, past = false, sentAt = Date.now(), recent = [], replace = false } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   const subjects = subjectsOfGraph(graph).slice(0, MAX_SUBJECT_OPTIONS)
@@ -140,6 +197,12 @@ export async function planCreate({ graph, message, client, thresholds: overrides
   }
   if (chosen && statement.value === 'plan' && chosen.hasPlan) return { status: 'none', reason: 'plan_exists', receipt }
   const create = { mode: statement.value, subjectId: chosen?.subjectId ?? null, subjectLabel: chosen?.label ?? null, hasPresent: chosen?.hasPresent === true }
+  // Round l 6th pass (L141, flag EGDESK_MEMBRAIN_REPLACE): a present over an existing present may leave out the part the message says was replaced; a failure or an unsure answer drops nothing.
+  if (replace && statement.value === 'present' && chosen?.hasPresent) {
+    const replaced = await readReplaced({ graph, subjectId: chosen.subjectId, message, client, thresholds: overrides, timeoutMs, signal, recent: earlier })
+    receipt.replace = replaced.receipt
+    if (replaced.drop) create.drop = replaced.drop
+  }
   if (statement.value === 'past' && chosen) { const continues = pastContinuationOf(graph, chosen.subjectId); if (continues) create.continues = continues }
   // Round l (L117): a past state's time (`last year`, `in 2024`) is chosen by the decision model in its own call and counted back by code; a failure never blocks the past state.
   if (statement.value === 'past') {
@@ -163,7 +226,7 @@ export async function planCreate({ graph, message, client, thresholds: overrides
 }
 
 /** The confirmation sentence (the existing subject's name when the graph has it). */
-export function createConfirmText({ mode, subjectLabel, hasPresent, plannedTime, pastTime, continues }) {
+export function createConfirmText({ mode, subjectLabel, hasPresent, plannedTime, pastTime, continues, drop }) {
   if (mode === 'past') {
     const when = pastTime ? ` ${planTimeSuffix(pastTime)}` : ''
     const tail = continues === 'links' ? MEMBRAIN_PAST_TEXT.linksCurrent : continues === 'alone' ? MEMBRAIN_PAST_TEXT.standsAlone : ''
@@ -171,7 +234,7 @@ export function createConfirmText({ mode, subjectLabel, hasPresent, plannedTime,
   }
   const time = mode === 'plan' && plannedTime ? ` ${planTimeSuffix(plannedTime)}` : ''
   if (!subjectLabel) return (mode === 'present' ? MEMBRAIN_CREATE_TEXT.presentNew : MEMBRAIN_CREATE_TEXT.planNew) + time
-  return mode === 'present' ? MEMBRAIN_CREATE_TEXT.present(subjectLabel) + (hasPresent ? MEMBRAIN_CREATE_TEXT.keepsOld : '') : MEMBRAIN_CREATE_TEXT.plan(subjectLabel) + time
+  return mode === 'present' ? MEMBRAIN_CREATE_TEXT.present(subjectLabel) + (drop ? MEMBRAIN_REPLACE_TEXT.dropped(drop.label, MEMBRAIN_REPLACE_TEXT.newConcept) + (drop.below > 0 ? MEMBRAIN_REPLACE_TEXT.withParts : '') : '') + (hasPresent ? MEMBRAIN_CREATE_TEXT.keepsOld : '') : MEMBRAIN_CREATE_TEXT.plan(subjectLabel) + time
 }
 
 /** Concepts the engine may reuse: real targets only (never the ontology's own description pages, snapshots or subjects' own pages). */
@@ -181,7 +244,7 @@ export function conceptPool(graph, { limit = 160 } = {}) {
     && node.scope == null && node.type !== 'fact' && node.type !== 'agent_note').slice(0, limit).map(node => ({ id: node.id, label: compactText(node.label || node.id, MAX_NAME), type: node.type }))
 }
 
-export function createPrompt({ message, mode, existing = null, pool = [], base = null, withTime = false }) {
+export function createPrompt({ message, mode, existing = null, pool = [], base = null, withTime = false, removed = [] }) {
   const word = mode === 'present' ? 'the present state' : mode === 'past' ? 'an earlier state (it is not so any more)' : 'a plan (not done yet)'
   return [
     'You maintain a knowledge base for EG-Desk. The person described a real thing of theirs. Record it.',
@@ -194,6 +257,7 @@ export function createPrompt({ message, mode, existing = null, pool = [], base =
     'Use only what the person said. Do not invent details. Use "use" only when it is clearly the same thing as a listed concept.',
     '', `[person's words]\n${String(message).slice(0, 2000)}`,
     ...(base ? ['', `[current composition of ${existing.label}]\n${base.parts.join(', ') || '(none)'}`, '', `[current page]\n${String(base.body ?? '').slice(0, 3000)}`] : []),
+    ...(removed.length ? ['', `[parts the person says are gone from the composition, do not list them and do not describe them as present]\n${removed.join(', ')}`] : []),
     '', `[concept list: id | name]\n${pool.map(item => `${item.id} | ${item.label}`).join('\n').slice(0, 6000)}`,
   ].join('\n')
 }
@@ -257,12 +321,12 @@ export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjec
 }
 
 /** The store's input for a checked draft. */
-export function createWrite({ mode, subjectId, subjectLabel = null, draft, plannedTime = null, pastTime = null }) {
+export function createWrite({ mode, subjectId, subjectLabel = null, draft, plannedTime = null, pastTime = null, drop = null }) {
   const subject = subjectId ? { existingId: subjectId } : { newConcept: { label: draft.subject, body: `# ${draft.subject}\n\n${MEMBRAIN_CREATE_TEXT.subjectBody(draft.subject)}` } }
   const label = draft.subject ?? subjectLabel ?? ''
   const components = draft.components.map((item, index) => ({ key: `c${index}`, parentKey: item.parent === null ? null : `c${item.parent}`, relation: item.relation, kind: item.kind,
     ...(item.use ? { conceptId: item.use } : { newConcept: { label: item.name, body: `# ${item.name}\n\n${MEMBRAIN_CREATE_TEXT.componentBody(item.name, label || item.name)}` } }) }))
   const record = mode === 'plan' && plannedTime ? plannedTimeRecord(plannedTime, draft.timeExpression ?? null) : null
   const pastRecord = mode === 'past' && pastTime ? plannedTimeRecord(pastTime, draft.timeExpression ?? null) : null
-  return { mode, subject, components, links: (draft.links ?? []).map(item => ({ fromKey: item.from === null ? null : `c${item.from}`, toKey: `c${item.to}`, relation: item.relation })), body: draft.body, ...(record ? { plannedTime: record } : {}), ...(pastRecord ? { pastTime: pastRecord } : {}) }
+  return { mode, subject, components, links: (draft.links ?? []).map(item => ({ fromKey: item.from === null ? null : `c${item.from}`, toKey: `c${item.to}`, relation: item.relation })), body: draft.body, ...(record ? { plannedTime: record } : {}), ...(pastRecord ? { pastTime: pastRecord } : {}), ...(drop && mode === 'present' ? { drop: { refId: drop.refId } } : {}) }
 }
