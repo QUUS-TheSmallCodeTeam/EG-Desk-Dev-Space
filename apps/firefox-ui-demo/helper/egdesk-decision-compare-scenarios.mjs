@@ -79,4 +79,5 @@ export const LIVE_FACT_SCENARIOS = Object.freeze([
   { id: 'F3', graph: 'seed', message: '참고로 서버 랙 견적은 120만 원이었어.', tasks: ['fact'], expect: { fact: { status: ['fact'], label: '서버 랙' } } },
   { id: 'F4', graph: 'seed', message: 'NAS 견적이 얼마나 나올까?', tasks: ['fact'], expect: { fact: { status: NO_FACT } } },
   { id: 'F5', graph: 'seed', message: 'B사 맥북은 2023년에 샀대.', tasks: ['fact'], expect: { fact: { status: NO_FACT } } },
+  { id: 'F6', graph: 'seed', message: '옆 사무실 서버 랙은 200만 원이었대.', tasks: ['fact'], expect: { fact: { status: NO_FACT } } },
 ])

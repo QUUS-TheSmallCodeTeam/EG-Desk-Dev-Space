@@ -62,7 +62,15 @@ test('planFact with focus: target question lists used things + none option, with
   const labels = targetQuestion(on[0]).choices.map(c => c.value)
   assert.ok(labels.includes('맥북') && labels.includes(FACT_NONE) && !labels.includes('RAM') && !labels.includes('Meta Model'))
   assert.match(JSON.stringify(targetQuestion(on[0]).choices.find(c => c.value === '맥북')), /Used in: 회사 서버 · 현재의 구성\./)
-  assert.equal(JSON.stringify(kindQuestion(on[0])), JSON.stringify(kindQuestion(off[0])))
+  assert.notEqual(JSON.stringify(kindQuestion(on[0])), JSON.stringify(kindQuestion(off[0])), 'L139: the fact kind names a settled figure (quote, price) only when focused')
+  assert.match(JSON.stringify(kindQuestion(on[0])), /quote, a price/); assert.doesNotMatch(JSON.stringify(kindQuestion(off[0])), /quote, a price/)
+  assert.equal(JSON.stringify(kindQuestion(on[0]).choices.find(c => c.value === 'other')), JSON.stringify(kindQuestion(off[0]).choices.find(c => c.value === 'other')))
+  assert.match(JSON.stringify(targetQuestion(on[0]).choices.find(c => c.value === FACT_NONE)), /another company's or another person's thing/)
+  assert.doesNotMatch(JSON.stringify(targetQuestion(off[0])), /another company's/)
+  // narrowed list: the none choice is always there, also when only one candidate remains
+  const one = []
+  await planFact({ graph: { ...graph(), occurrences: [graph().occurrences[1]] }, message: 'x', client: fake(one), focus: true })
+  assert.ok(targetQuestion(one[0]).choices.some(c => c.value === FACT_NONE))
   assert.equal(on[0].input, off[0].input)
   assert.ok(targetQuestion(off[0]).choices.some(c => c.value === 'RAM'))
 })
@@ -106,13 +114,13 @@ test('comparison frame: --live-facts dry builds the fact requests, facts-targets
   assert.throws(() => parseArgs(['--combos', 'facts-targetz']))
 })
 
-test('comparison frame: the answer table judges the five sentences (facts, a stated fact on 서버 랙, two guards)', async () => {
+test('comparison frame: the answer table judges the six sentences (facts, a stated fact on 서버 랙, three guards)', async () => {
   const ids = LIVE_FACT_SCENARIOS.map(s => s.id)
-  assert.deepEqual(ids, ['F1', 'F2', 'F3', 'F4', 'F5'])
+  assert.deepEqual(ids, ['F1', 'F2', 'F3', 'F4', 'F5', 'F6'])
   const run = await runComparison({ providers: [{ name: 'oracle', client: oracleClient(LIVE_FACT_SCENARIOS) }], graph: graph(), scenarios: LIVE_FACT_SCENARIOS, variants: ['orig', 'rev'] })
-  assert.equal(run.records.length, 10)
+  assert.equal(run.records.length, 12)
   assert.ok(run.records.every(r => r.correct === true), JSON.stringify(run.records.filter(r => r.correct !== true)))
-  assert.deepEqual(run.records.filter(r => r.variant === 'orig').map(r => r.decision), ['fact:맥북', 'fact:맥북', 'fact:서버 랙', 'none', 'none'])
+  assert.deepEqual(run.records.filter(r => r.variant === 'orig').map(r => r.decision), ['fact:맥북', 'fact:맥북', 'fact:서버 랙', 'none', 'none', 'none'])
   // a wrong target is judged wrong
   const wrong = { decide: async request => ({ answers: Object.fromEntries(request.questions.map(q => [q.name, choice(q.name === 'membrain_fact_kind' ? 'fact' : 'RAM')])), model: 'm', usage: USAGE, latencyMs: 1 }) }
   const bad = await runComparison({ providers: [{ name: 'w', client: wrong }], graph: graph(), scenarios: LIVE_FACT_SCENARIOS.slice(1, 2), variants: ['orig', 'rev'] })
