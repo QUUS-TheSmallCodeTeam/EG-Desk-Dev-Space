@@ -24,9 +24,11 @@ export function createDecisionProviderUi({ main, stores, verifiers, fallback = n
     const other = main === 'gemini' ? 'openai' : 'gemini'
     if (!fallback || stores[other].getApiKey() === null) return { state: 'off', reason: null, until: null }
     const s = fallback.status()
-    if (!s.degraded) return { state: 'ready', reason: null, until: null }
+    // Round l (L135): the last decision call answered by the other provider keeps the line on 'active' whatever the time; one main-provider success ends it.
+    const ongoing = !s.degraded && s.lastProvider === s.other
+    if (!s.degraded && !ongoing) return { state: 'ready', reason: null, until: null }
     const until = s.pinned ? s.pinnedUntil : (Number.isFinite(s.lastAt) ? s.lastAt + 60_000 : null)
-    return { state: 'active', reason: s.pinned ? s.pinnedCode : s.lastCode, until: Number.isFinite(until) && until > now() ? until : null }
+    return { state: 'active', reason: s.pinned ? s.pinnedCode : s.lastCode, until: Number.isFinite(until) && until > now() ? until : null, ...(ongoing ? { ongoing: true } : {}) }
   }
   return Object.freeze({
     status: () => ({ main: { provider: main, model: DECISION_PROVIDERS[main].model },

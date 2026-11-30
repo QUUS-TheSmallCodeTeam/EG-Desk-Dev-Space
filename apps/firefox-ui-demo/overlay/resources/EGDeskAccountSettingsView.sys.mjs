@@ -543,7 +543,7 @@ export function decisionProviderView(providers, { now = Date.now() } = {}) {
   const model = typeof providers.main.model === 'string' ? providers.main.model : '';
   const fb = providers.fallback;
   const fallback = fb.state === 'ready' ? T.fallbackReady
-    : fb.state === 'active' ? T.fallbackActive([T.reasons[fb.reason] || (fb.reason ? T.reasons.other : ''), untilText(fb.until, now)].filter(Boolean).join(', '))
+    : fb.state === 'active' ? T.fallbackActive([T.reasons[fb.reason] || (fb.reason ? T.reasons.other : ''), fb.ongoing === true && !Number.isFinite(fb.until) ? '' : untilText(fb.until, now)].filter(Boolean).join(', '))
       : T.fallbackOff;
   const rows = ['gemini', 'openai'].map(word => {
     const key = object(providers.keys[word]) ? providers.keys[word] : {};

@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { handleOntologyHttp } from './egdesk-ontology-http.mjs'
 import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
-import { ontologyWindowLogEnabled, windowLogProvenance, windowLogRevert } from './egdesk-ontology-window-log.mjs'
+import { ontologyWindowLogEnabled, windowLogProvenance, windowLogRevert, windowLogRunRoomName } from './egdesk-ontology-window-log.mjs'
 
 // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG): provenance for the screen, the window's revert, the graph mark. The window's own rows are tested in scripts/egdesk-ontology-window-log-ui.test.mjs.
 const rawGraph = readFileSync(new URL('../overlay/resources/ontology/graph.json', import.meta.url))
@@ -124,4 +124,17 @@ test('wiring: bridge passes the flag to http and the membrain job; real-engine c
   assert.match(server, /windowLog: \(\) => process\.env\.EGDESK_ONTOLOGY_WINDOW_LOG === 'on'/)
   assert.match(server, /roomOf: turn => \{ const run = chat\.runFor/)
   assert.match(readFileSync(new URL('./egdesk-real-engine-check.mjs', import.meta.url), 'utf8'), /'EGDESK_ONTOLOGY_WINDOW_LOG'/)
+})
+
+test('L135: roomOf for a Board member run uses the room conversation title; falls back to the old name', () => {
+  const titles = { room1: 'A사 Board 대화', 'board-member:x': '', c1: 'DM 방' }
+  const titleOf = id => titles[id]
+  const member = { clientThreadId: 'board-member:x', engine: { id: 'claude' }, board: { roomClientThreadId: 'room1' } }
+  assert.equal(windowLogRunRoomName({ run: member, titleOf }), 'A사 Board 대화')
+  assert.equal(windowLogRunRoomName({ run: { ...member, board: { roomClientThreadId: 'gone' } }, titleOf }), 'Claude', 'room title unknown: as before')
+  assert.equal(windowLogRunRoomName({ run: { ...member, board: undefined }, titleOf }), 'Claude')
+  assert.equal(windowLogRunRoomName({ run: { clientThreadId: 'c1', engine: { id: 'codex' } }, titleOf }), 'DM 방')
+  assert.equal(windowLogRunRoomName({ run: member, titleOf: () => { throw new Error('x') } }), 'Claude')
+  assert.equal(windowLogRunRoomName({ run: null, titleOf }), '')
+  assert.match(readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8'), /windowLogRunRoomName\(\{ run, titleOf/)
 })
