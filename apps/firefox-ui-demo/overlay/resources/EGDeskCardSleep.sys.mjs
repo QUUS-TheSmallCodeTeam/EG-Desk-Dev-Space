@@ -111,7 +111,17 @@ export async function sleepBrowserWithFrame(browser, opts = {}) {
   browser._egdSleepError = frame.error || 'unknown';
   return { framed: false, error: browser._egdSleepError };
 }
-export function wakeBrowserWithFrame(browser, { setTimer = (fn, ms) => setTimeout(fn, ms), delay = FRAME_REMOVE_DELAY_MS } = {}) {
+/**
+ * systemTimer(scope?) → setTimeout-like function or null. A .sys.mjs loaded by ChromeUtils.importESModule has no window, and a bare setTimeout
+ * is undefined in Firefox's system scope (round j audit, Marionette: the wake frame was dropped at once, the repaint wait never ran).
+ * Node and windows have scope.setTimeout; the system scope gets it from Timer.sys.mjs.
+ */
+export function systemTimer(scope = globalThis) {
+  if (typeof scope?.setTimeout === 'function') return scope.setTimeout.bind(scope);
+  try { return scope?.ChromeUtils?.importESModule?.('resource://gre/modules/Timer.sys.mjs')?.setTimeout ?? null; } catch { return null; }
+}
+const defaultSetTimer = (fn, ms) => { const timer = systemTimer(); if (!timer) throw new Error('no timer'); return timer(fn, ms); };
+export function wakeBrowserWithFrame(browser, { setTimer = defaultSetTimer, delay = FRAME_REMOVE_DELAY_MS } = {}) {
   const canvas = browser?._egdSleepFrame;
   if (!canvas) return;
   try { setTimer(() => { if (browser._egdSleepFrame === canvas) removeSleepFrame(browser); }, delay); } catch { removeSleepFrame(browser); }

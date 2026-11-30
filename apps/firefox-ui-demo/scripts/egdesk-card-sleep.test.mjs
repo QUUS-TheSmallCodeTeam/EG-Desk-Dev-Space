@@ -239,3 +239,14 @@ test('capture is skipped while the document is loading (retry later)', async () 
   const b = fakeBrowser({ drawSnapshot: async () => ({ width: 1, height: 1, close() {} }) }); b.webProgress = { isLoadingDocument: true }
   assert.equal((await Sleep.captureSleepFrame(b)).error, 'loading')
 })
+
+test('round j audit: the wake frame waits with a timer that exists in Firefox\'s system scope (no bare setTimeout in the module)', () => {
+  const src = readFileSync(new URL('../overlay/resources/EGDeskCardSleep.sys.mjs', import.meta.url), 'utf8').replace(/^\s*(\/\/|\*).*$/gm, '')
+  assert.equal(/(^|[^.\w$])setTimeout\(/m.test(src), false, 'a bare setTimeout( is undefined in a .sys.mjs scope')
+  const waited = []
+  const systemScope = { ChromeUtils: { importESModule: url => (url === 'resource://gre/modules/Timer.sys.mjs' ? { setTimeout: (fn, ms) => { waited.push(ms); return 7 } } : null) } }
+  assert.equal(Sleep.systemTimer(systemScope)(() => {}, 150), 7)
+  assert.deepEqual(waited, [150])
+  assert.equal(Sleep.systemTimer({}), null)
+  assert.equal(typeof Sleep.systemTimer(), 'function') // node: the global one
+})
