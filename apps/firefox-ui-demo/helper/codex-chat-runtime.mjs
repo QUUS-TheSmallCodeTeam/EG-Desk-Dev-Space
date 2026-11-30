@@ -6779,7 +6779,7 @@ export class CodexChatRuntime {
     report.outcome = 'writer_failed'
     try {
       const engine = this.engineOf(run.conversationId), slot = this.threadOperationSlot(run.conversationId)
-      if (!engine?.capabilities?.(slot)?.has('threadFork') && !this.privateFreshOnly(run)) { report.outcome = 'no_fork'; return null }
+      if (!this.canPrivateFork(engine, slot) && !this.privateFreshOnly(run)) { report.outcome = 'no_fork'; return null }
       const out = await this.internalTurns.run({ engine, slot, freshOnly: this.privateFreshOnly(run), parentThreadId: run.conversationId, timeoutMs, text: prompt, parentEphemeral: run.stateless === true, fresh: this.internalFresh(run) })
       const text = cleanIntermediate(out.text)
       if (!text) { report.outcome = 'writer_empty'; return null }
@@ -7267,7 +7267,7 @@ export class CodexChatRuntime {
   async reviseOnFork(run, draft, note, signal, evidence = []) {
     try {
       const engine = this.engineOf(run.conversationId), slot = this.threadOperationSlot(run.conversationId)
-      if (!engine?.capabilities?.(slot)?.has('threadFork') && !this.privateFreshOnly(run)) return null
+      if (!this.canPrivateFork(engine, slot) && !this.privateFreshOnly(run)) return null
       const text = `Here is your draft answer to the person's last message:\n\n${draft}\n\n${note}\n\nReply with only the revised answer text.`
       const reviseAt = Date.now()
       let revised = null
@@ -7286,8 +7286,10 @@ export class CodexChatRuntime {
 
   canInternalTurn(run) {
     if (this.privateFreshOnly(run)) return true
-    try { const engine = this.engineOf(run.conversationId); return engine?.capabilities?.(this.threadOperationSlot(run.conversationId))?.has('threadFork') === true } catch { return false }
+    try { const engine = this.engineOf(run.conversationId); return this.canPrivateFork(engine, this.threadOperationSlot(run.conversationId)) } catch { return false }
   }
+  /** L81: an engine whose fork is for the person's branch only (Claude: forkUserOnly) does not run private turns on a fork. */
+  canPrivateFork(engine, slot) { return engine?.capabilities?.(slot)?.has('threadFork') === true && engine.forkUserOnly !== true }
   // preamble: false = the fresh thread (an ephemeral room) gets the caller's text and nothing else: the briefing fill is guide + materials only on purpose (L4).
   // effort / model (c25, L4): an explicit pick of the caller for this turn (a word such as low, medium, high; anything else is ignored); it wins over the room's selection,
   // EG-Desk's own setting and the thread's. onStart({ via, model, effort, source }): what the turn runs with, for the caller's trace; the result of internalTurns.run carries the same.

@@ -161,6 +161,7 @@ export const CLAUDE_FLAG_SOURCES = Object.freeze({
   '--system-prompt-snapshot': 'claude 2.1.300 --help (on|off; off renders the prompt fresh every request)',
   '--system-prompt': 'official SDK python @ 0e89b298e771259378a6cd3734e00d323dff5703 subprocess_cli.py _build_command; https://code.claude.com/docs/en/cli-reference (2026-10-25)',
   '--max-turns': 'same pinned SDK _build_command; official CLI reference (2026-10-25): per-message agentic turn ceiling in stream-json mode',
+  '--fork-session': 'claude 2.1.332 --help ("When resuming, create a new session ID instead of reusing the original (use with --resume or --continue)")',
   '--no-session-persistence': 'https://code.claude.com/docs/en/cli-reference (2026-10-25): print-only, no saved/resumable session',
   '--restricted': 'official CLI reference (2026-10-25): >=2.1.248; no command tools or user/project settings; NOT an OS sandbox',
   '--safe-mode': 'official CLI reference (2026-10-25): customizations off, auth retained; managed hooks can still apply',
@@ -347,7 +348,7 @@ export function buildClaudeArgs({
   model = null, effort = null, permissionMode = null, appendPrompt = null,
   sessionId = null, resume = null, allowedTools = null, disallowedTools = null, addDirs = null,
   tools = null, systemPromptSnapshot = null, readerIsolation = false, systemPrompt = null,
-  bounded = false, platform = process.platform,
+  bounded = false, forkSession = false, noSessionPersistence = false, platform = process.platform,
 } = {}) {
   const inheritance = plainObject(inherit) || {}
   const instructions = inheritance.instructions === true
@@ -422,7 +423,10 @@ export function buildClaudeArgs({
     // Equals form: a value starting with '-' can never be read as a flag.
     args.push(`--append-system-prompt=${appendPrompt}`)
   }
-  if (sessionId != null && resume != null) throw optionError('sessionId and resume cannot both be set')
+  // L81 (EGDESK_CLAUDE_FORK_EPHEMERAL): --resume <source> --fork-session --session-id <new> branches a session; --no-session-persistence keeps no file.
+  if (forkSession && (resume == null || sessionId == null)) throw optionError('forkSession needs resume and sessionId')
+  if (sessionId != null && resume != null && !forkSession) throw optionError('sessionId and resume cannot both be set')
+  if (forkSession && noSessionPersistence) throw optionError('forkSession and noSessionPersistence cannot both be set')
   if (sessionId != null) {
     if (typeof sessionId !== 'string' || !UUID.test(sessionId)) throw optionError('sessionId must be a UUID')
     args.push(`--session-id=${sessionId}`)
@@ -430,7 +434,9 @@ export function buildClaudeArgs({
   if (resume != null) {
     if (typeof resume !== 'string' || !UUID.test(resume)) throw optionError('resume must be a session UUID')
     args.push(`--resume=${resume}`)
+    if (forkSession) args.push('--fork-session')
   }
+  if (noSessionPersistence) args.push('--no-session-persistence')
   const allowed = toolRules(allowedTools, 'allowedTools')
   if (allowed.length) args.push('--allowedTools', allowed.join(','))
   const disallowed = toolRules(disallowedTools, 'disallowedTools')

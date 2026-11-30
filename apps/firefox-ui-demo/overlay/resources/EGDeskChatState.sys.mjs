@@ -2835,13 +2835,22 @@ export function defaultRoomEngineLabel(engineId, engines = null) {
 // (available/on false) and the note below, which is the first sentence of the existing STATELESS_UNSUPPORTED text (a proposal awaiting approval, see the report). Unknown engine or no
 // capability list: as before.
 export const STATELESS_ENGINE_UNSUPPORTED_NOTE = '이 AI 엔진은 기록 없이 시작을 지원하지 않습니다.';
+// L81 (EGDESK_CLAUDE_FORK_EPHEMERAL), new texts awaiting approval; all new Claude-only wording lives in this one object.
+export const CLAUDE_FORK_EPHEMERAL_TEXTS = Object.freeze({
+  statelessOn: 'Claude에 대화 기록을 남기지 않습니다. 앱을 닫거나 모델·추론 강도를 바꾸면 이어서 대화하지 못하고, 분기할 수 없습니다. 이 화면의 대화 내용은 이 기기에 남습니다.',
+  statelessOff: '켜면 Claude에 기록을 남기지 않는 일회성 대화로 시작합니다.',
+  forkPoint: '이 AI 엔진은 마지막 응답에서만 분기할 수 있습니다.',
+  forkMoved: '원본 대화가 먼저 이어져 이 지점에서 분기하지 못했습니다. 다시 분기해 주세요.',
+});
 export function chatStatelessStartView(thread, capabilities, codex = null) {
   let engineUnsupported = false;
+  let claudeEngine = false;
   if (thread && codex && typeof codex === 'object') {
     try {
       const engineId = chatThreadEngineId(thread, codex);
       const choice = chatEngineChoices(codex.engines, codex.authStatus).find(row => row.id === engineId);
       engineUnsupported = !!choice && choice.capabilities.length > 0 && !choice.capabilities.includes('ephemeralThreads');
+      claudeEngine = engineId === 'claude' && !engineUnsupported;
     } catch { engineUnsupported = false; }
   }
   const supported = capabilityListed(capabilities, 'stateless') && !engineUnsupported;
@@ -2849,8 +2858,8 @@ export function chatStatelessStartView(thread, capabilities, codex = null) {
   const on = supported && open && thread.startStateless === true;
   const note = engineUnsupported ? STATELESS_ENGINE_UNSUPPORTED_NOTE : !Array.isArray(capabilities) ? '코덱스 연결을 확인한 뒤 고를 수 있습니다.'
     : !supported ? '지금 연결된 브리지는 기록 없이 시작을 지원하지 않습니다.'
-      : on ? '코덱스에 대화 기록을 남기지 않습니다. 나중에 이어서 대화하지 못할 수 있고, 분기할 수 없습니다. 이 화면의 대화 내용은 이 기기에 남습니다.'
-        : '켜면 코덱스에 기록을 남기지 않는 일회성 대화로 시작합니다.';
+      : on ? (claudeEngine ? CLAUDE_FORK_EPHEMERAL_TEXTS.statelessOn : '코덱스에 대화 기록을 남기지 않습니다. 나중에 이어서 대화하지 못할 수 있고, 분기할 수 없습니다. 이 화면의 대화 내용은 이 기기에 남습니다.')
+        : (claudeEngine ? CLAUDE_FORK_EPHEMERAL_TEXTS.statelessOff : '켜면 코덱스에 기록을 남기지 않는 일회성 대화로 시작합니다.');
   return { available: supported && open, on, note };
 }
 
@@ -2968,6 +2977,8 @@ export function chatForkErrorText(error) {
   if (code === 'FORK_TARGET_EXISTS') return '분기할 새 대화방이 이미 쓰이고 있습니다. 다시 분기해 주세요.';
   if (code === 'FORK_BOUNDED_FORBIDDEN') return '점검이나 Browser 조작으로 제한해 실행한 대화는 분기할 수 없습니다.';
   if (code === 'FORK_STATELESS_FORBIDDEN') return '일회성 대화는 코덱스에 기록이 남지 않아 분기할 수 없습니다.';
+  if (code === 'FORK_POINT_UNSUPPORTED') return CLAUDE_FORK_EPHEMERAL_TEXTS.forkPoint;
+  if (code === 'FORK_SOURCE_MOVED') return CLAUDE_FORK_EPHEMERAL_TEXTS.forkMoved;
   if (code === 'FORK_UNSUPPORTED') return FORK_ENGINE_UNSUPPORTED_NOTE;
   if (code === 'RUN_IN_PROGRESS') return '진행 중인 실행이 끝난 뒤 분기할 수 있습니다.';
   if (code === 'CONVERSATION_NOT_FOUND') return '원본 대화의 기록을 이 기기에서 찾지 못해 분기하지 못했습니다.';
