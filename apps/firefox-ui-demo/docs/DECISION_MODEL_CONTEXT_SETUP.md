@@ -55,18 +55,20 @@
 - EG-Desk 코드가 권한 안의 후보를 만들고, 결정 모델이 Agent 설정에 맞게 고른다. 답을 쓰는 엔진은 그 결과를 받는다.
 - 어느 장소까지 볼 수 있는지는 Agent 권한 설정, 무엇을 가져올지는 결정 모델이 정한다. 코드 규칙(예: '회사 Board가 하나면 그곳')으로 대신하지 않는다.
 - 장소 층(라운드 i, 플래그 `EGDESK_PLACE_CONTEXT`, 기본 꺼짐):
-  - 이번 턴 Agent(프로필)가 볼 수 있는 Board(`visibleBoardsForAgent`)마다 후보 하나를 만든다(`kind: board`, id `place:<boardId>`). 글은 경로 제목, 카드 이름 목록, 메모다. 출발 Board가 맨 앞이고 최대 24개다.
+  - 이번 턴 Agent(프로필)가 볼 수 있는 Board(`visibleBoardsForAgent`)마다 후보 하나를 만든다(`kind: board`, id `place:<boardId>`). 결정 모델 제공자에게 가는 글(제목·요약)은 Board 이름(경로)과 '이 장소의 주제' 줄뿐이다(라운드 k 결정 3). 카드 이름과 메모는 제공자 글에서 뺐다. 엔진(구독)에 붙는 글(`loadText`)에는 카드 이름·메모가 그대로 들어간다. 출발 Board가 맨 앞이고 최대 24개다.
   - 고르는 것은 결정 모델이다. DM 턴에도 같다. Agent가 어느 Board에도 없으면 층이 비고 결과는 지금과 같다.
   - 출발 Board('이번 장소')는 채팅 카드가 속한 Board(`placeBoardId`) → `body.boardId` → 실행 프로젝트의 Board 순으로 찾는다. Board Thread는 멤버 턴까지 전달한다. 위 6개 기능을 끄는 조건은 `body.boardId`만 보므로 `placeBoardId`는 그 조건에 영향을 주지 않는다.
   - 붙는 글은 늘 '이번 장소: A사 › 전산' 또는 '장소: A사'로 시작한다(라운드 j). 카드·메모가 없는 Board가 id만으로 엔진에 가서 Agent가 'place:agenda-…'로 답하던 일이 있었다.
   - 라운드 j, 플래그 `EGDESK_PLACE_TOPICS`: 출발 Board와 Agent가 볼 수 있는 상위 Board의 후보 요약 앞에 '이 장소의 주제: 회사 서버 (현재), 서버랙 (시점 불명)' 줄이 붙는다. 주제는 그 Board에서 끝난 턴에 결정 모델이 붙인 온톨로지 항목의 기록이다.
   - 라운드 j, 같은 플래그 `EGDESK_PLACE_CONTEXT`: 결정 모델이 붙인 Board가 지금 작업 중인 Board가 아니면 답 아래에 그 Board로 가는 칩이 뜬다. 칩은 붙인 결과만 보고 정하며, 코드가 Board를 새로 고르지 않는다.
   - 실제 창(격리, Gemini, 라운드 j): A사 채팅 카드에서 "회사 서버 지금 뭐로 돌아가?"는 place 항목 0.299(안 붙음), "이 Board에 지금 어떤 카드와 Agent가 있는지"는 0.961(붙음)이었다. 다른 한 턴에서는 place 항목이 붙을 판정을 받고도 붙일 자료 8개 한도(`over_item_limit`)에 밀려 빠졌다. 밀리는 순서는 결정 모델 확률 순이라 코드 규칙이 아니다. 같은 턴에 온톨로지의 자기 설명 문서(Time Facet, Time Axis)가 함께 붙었다.
+  - 라운드 k, 플래그 `EGDESK_ONTOLOGY_SELF_SKIP`(기본 꺼짐, 결정 5): 온톨로지 자체를 설명하는 문서는 턴 전 후보에서 뺀다. 이름이 아니라 노드의 층만 본다. `ontology` 층(모든 type)과 `projection` 층이 빠지고, 층의 이름이 곧 type인 각 층의 뿌리 문서(type = layer: Architecture Runtime, Operation Layer, Reality)도 뺀다. 실제 대상 문서(runtime·architecture·evidence·operation·time·reality 층)와 스냅샷은 남는다. 실제 창에서 뿌리 문서가 Board 주제 칩에 섞이던 것을 보고 뿌리 문서까지 넓혔다(2026-11-30).
   - 실제 창(격리 실행, Gemini 판정, 2026-11-30): Agent를 '전산'에 '상위까지'로 두고 DM에서 물었다. Board 후보 2개(전산, A사)가 들어갔고, 하나는 붙이고(0.817) 하나는 건너뛰었다(0.396).
   - 같은 환경에서 채팅 카드를 '전산'에 넣고 "여기 Board에서 지금 하고 있는 일이 뭐지?"라고 물었다. 붙은 자료에 `place:<전산 id>`(제목 'A사 › 전산', 시점 현재)가 들어갔다. 같은 턴에 온톨로지의 제품 개념 문서 'Board'(`egdesk.agenda`)도 함께 붙었다. 제품 기능 설명과 실제 장소가 섞일 수 있는 예다.
-  - 켜기 전에 정할 것: 카드 이름에는 로그인된 페이지 제목과 주소 단어가 들어갈 수 있고, 이 글이 결정 모델 제공자에게 간다(§5의 1번).
+  - 켜기 전에 정할 것(라운드 k 결정 3 이후): 카드 이름·메모는 결정 모델 제공자에게 가지 않는다. 다만 엔진에 붙는 글에는 들어가므로 로그인된 페이지 제목과 주소 단어가 구독 엔진에는 간다.
 - Board 대화와 DM의 차이(2026-11-30 확인):
-  - Board 대화(Board Thread)에 붙는 Board 블록(`boardContextBlock`)은 멤버·받는 Agent·Lead·최근 메시지 12개까지다. Board의 카드·자료는 들어가지 않는다.
+  - 라운드 k(플래그 `EGDESK_BOARD_THREAD_BIND`, 결정 8): Board Thread 기록에 Board id를 저장해 한 Board에 묶으면 그 Board가 '이번 장소'가 된다. 순서는 묶인 Board → 채팅 카드가 속한 Board → `body.boardId` → 실행 프로젝트의 Board다. Board 허락(`EGDESK_BOARD_CONSENT`)은 묶인 Board Thread에도 적용된다.
+- Board 대화(Board Thread)에 붙는 Board 블록(`boardContextBlock`)은 멤버·받는 Agent·Lead·최근 메시지 12개까지다. Board의 카드·자료는 들어가지 않는다.
   - Board 대화에서 꺼지는 기능 6개: 눈치 브라우저 판정, 주제 답 재사용, 주제 저장, 지난 발언 재사용, 장부 근거 읽기, 결정 모델 빠른 경로(`decisionFirstTry`).
   - 채팅 입력 단어와 맞는 저장 Board는 추천만 한다(CTX-03, 최대 3개).
   - 턴 전 맥락 고르기(`prepareDecisionContext`)는 Board 대화에서도 돈다. Board 전송은 멤버마다 일반 전송 경로를 타고, QA·브라우저 한정 정책일 때만 건너뛴다. 2026-11-30 실제 창 시뮬에서 DM과 Board Thread에 같은 질문을 보냈더니 둘 다 판정 64개(시점 항목 4, 문서 58)가 같았고, Board라서 더해진 후보는 없었다.
@@ -158,7 +160,7 @@
 ### 3.2 가정 분기와 시간선 전이 (분기는 도우미 설계·시험; 시간선 전이는 플래그 `EGDESK_MEMBRAIN_ONTOLOGY`가 켜졌을 때 답 아래 확인 줄과 MemBrain 작업으로 연결, 라운드 j)
 - 분기: 기준 상태 choice → (의존) 그 기준에 속한 사실 predicate → 기준·사실·가정(사용자 원문)을 묶어 추론 1회.
 - 전이: 열린 계획 항목 choice + 전이 종류 choice. 완료·취소는 고정 문구로 확인 제안(추론 없음), 변경은 추론 필요.
-- 전이 연결(라운드 j): 턴 전 결정이 `answer_type: timeline_update`로 본 턴만 화면이 `propose`를 부른다. 열린 계획 선택지에는 제목과 함께 그 계획 스냅샷이 담은 라벨('Planned snapshot holds: 회사 서버, 컴퓨터 / PC, 서버랙, …')을 준다. 판정이 기준(`transition` 0.80)에 못 미치면 제안하지 않고, 응답에는 내용 없는 영수증(고른 값과 확신)만 돌려준다. 변경(`changed`)도 같은 확인 흐름이고, 확인하면 구독 엔진이 계획 글을 다시 쓴다. [저장 경계](./ONTOLOGY_SQLITE_STORAGE.md#membrain-write-path)
+- 전이 연결(라운드 j): 턴 전 결정이 `answer_type: timeline_update`로 본 턴만 화면이 `propose`를 부른다. 열린 계획 선택지에는 제목과 함께 그 계획 스냅샷이 담은 라벨('Planned snapshot holds: 회사 서버, 컴퓨터 / PC, 서버랙, …')을 준다. 판정이 기준(`transition` 0.80, 라운드 k 결정 4로 올림. 다른 기준값은 그대로)에 못 미치면 제안하지 않고, 응답에는 내용 없는 영수증(고른 값과 확신)만 돌려준다. 변경(`changed`)도 같은 확인 흐름이고, 확인하면 구독 엔진이 계획 글을 다시 쓴다. [저장 경계](./ONTOLOGY_SQLITE_STORAGE.md#membrain-write-path)
 - 실제 창(격리, Gemini, 라운드 j): "회사 서버를 서버 랙으로 옮겼어." 계획 0.91·완료 0.90 → 제안. "참고로 회사 서버는 오늘 서버 랙으로 옮겼어. 이제 서버 랙에서 Windows 가상 OS로 돌아가고 있어." 완료 0.843 → 제안 없음. "…서버 랙 말고 NAS로 가기로 했어." 변경 0.826 → 제안 없음. 같은 말에 "아직 옮기진 않았어."를 붙이면 변경 0.947 → 제안.
 
 ### 3.3 브라우저 반사 (`egdesk_browser_reflex`)
@@ -310,3 +312,44 @@ node --test apps/firefox-ui-demo/helper/egdesk-memory*.test.mjs
 **이전 문항에서 실제 화면으로 확장:** 위 JSON은 본문·사진을 보내지 않는 원래의 축소 입력 예다. 현재 [빠른 책상 정리](./JOINT_BOARD_RUNTIME.md#빠른-책상-정리)는 별도 허용된 작업면 사진 + 목적 + 측정값을 한 번의 choice로 묶는다. 제목·본문 일부는 승인 사진의 픽셀에 실리며 구조 데이터에 원시 ID·좌표·파일 경로·원본 DOM을 넣지 않는다. 정돈/인계/주 작업 중심 배치를 포함하고 로컬 미리보기/적용/되돌리기를 지원한다. 불확실한 답이나 권한 변경은 수동 선택으로 남긴다. 일반 발표 슬라이드/자동 재생은 별개다. 실제 외부 응답·지연에 관한 단일 Desk 사례와 미확인 범위는 위 §6을 따른다.
 
 [공식 Decisions 이미지 입력 계약](https://developers.openai.com/api/docs/guides/decisions): 현재 허용된 작업면의 PNG는 `input_image`, 사진에 관한 가독성(창 크기의 근사)·여백·밀도·명시 관계·분포·이동 부담은 `input_json`으로 보낸다.
+
+
+## 라운드 k 새 문구(승인 대기)
+
+라운드 k에서 사람에게 보이게 더한 문구를 상수 한 곳씩에서 그대로 옮겼다(2026-11-30). 사용자 승인 전이다. 라운드 i·j 문구는 2026-11-30 사용자 결정 1로 승인됐다.
+
+출처 파일: helper/egdesk-membrain-ontology.mjs, overlay/resources/EGDeskBoardThread.sys.mjs, overlay/resources/EGDeskBoardConsent.sys.mjs, overlay/resources/EGDeskChatState.sys.mjs. 함수형 문구는 예시 값으로 채운 결과다. 총 31개.
+
+| 상수 | 키 | 문구 |
+|---|---|---|
+| MEMBRAIN_CHANGE_TEXT | `confirm (구조 없음)` | "회사 서버 · 미래" 계획을 이번 대화 내용으로 고칠까요? 지금 계획은 되돌릴 수 있게 기록해 둡니다. |
+| MEMBRAIN_CHANGE_TEXT | `confirm (구조 있음)` | "회사 서버 · 미래" 계획을 이번 대화 내용으로 고칠까요? (서버랙 → 새 개념) 지금 계획은 되돌릴 수 있게 기록해 둡니다. |
+| MEMBRAIN_CHANGE_TEXT | `newConcept` | 새 개념 |
+| MEMBRAIN_CHANGE_TEXT | `conceptBody (예: 회사 서버 · 미래, 서버랙)` | "회사 서버 · 미래" 계획에서 서버랙 대신 쓰기로 한 개념입니다. |
+| BOARD_BIND_TEXT | `BOARD_BIND_TEXT.chipNone` | Board 묶기 |
+| BOARD_BIND_TEXT | `BOARD_BIND_TEXT.chipUnknown` | 묶인 Board |
+| BOARD_BIND_TEXT | `BOARD_BIND_TEXT.chipTitleNone` | 이 Board Thread를 한 Board에 묶으면 그 Board가 이번 장소가 됩니다 |
+| BOARD_BIND_TEXT | `BOARD_BIND_TEXT.chipTitleBound (예: "A사 › 전산")` | A사 › 전산에 묶인 Board Thread입니다. 눌러서 다른 Board로 바꾸거나 풀 수 있습니다 |
+| BOARD_BIND_TEXT | `BOARD_BIND_TEXT.pickTitle` | 어느 Board에 묶을까요? |
+| BOARD_BIND_TEXT | `BOARD_BIND_TEXT.clear` | Board 묶기 풀기 |
+| BOARD_BIND_TEXT | `BOARD_BIND_TEXT.none` | 고를 수 있는 저장된 Board가 없습니다 |
+| BOARD_BIND_TEXT | `BOARD_BIND_TEXT.menuOpen` | Board 대화 |
+| BOARD_BIND_TEXT | `BOARD_BIND_TEXT.menuOpenTitle` | 이 Board에 묶인 Board 대화를 엽니다. 없으면 새로 만듭니다 |
+| BOARD_BIND_TEXT | `BOARD_BIND_TEXT.newThreadTitle (예: "A사 › 전산")` | A사 › 전산 Board 대화 |
+| BOARD_BIND_TEXT | `BOARD_BIND_TEXT.listBoard (예: "A사 › 전산")` | Board · A사 › 전산 |
+| BOARD_BIND_TEXT | `BOARD_BIND_TEXT.saveFailed` | Board 묶기를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요. |
+| BOARD_BIND_TEXT | `BOARD_BIND_TEXT.close` | 닫기 |
+| BOARD_CONSENT_TEXT | `BOARD_CONSENT_TEXT.menu` | 허락… |
+| BOARD_CONSENT_TEXT | `BOARD_CONSENT_TEXT.menuTitle` | 이 Board 대화에서 켤 수 있는 기능 고르기 |
+| BOARD_CONSENT_TEXT | `BOARD_CONSENT_TEXT.heading` | 이 Board 대화에서 허락 |
+| BOARD_CONSENT_TEXT | `BOARD_CONSENT_TEXT.labels.nunchiBrowser` | 브라우저 눈치 판정 |
+| BOARD_CONSENT_TEXT | `BOARD_CONSENT_TEXT.labels.decisionFirst` | 결정 모델 빠른 경로 |
+| BOARD_CONSENT_TEXT | `BOARD_CONSENT_TEXT.titles.nunchiBrowser` | 브라우저 작업 대화에서 결정 모델이 내 말을 판정하게 합니다 |
+| BOARD_CONSENT_TEXT | `BOARD_CONSENT_TEXT.titles.decisionFirst` | 결정 모델이 읽기 전용 명령을 먼저 골라 돌리게 합니다 |
+| BOARD_CONSENT_TEXT | `BOARD_CONSENT_TEXT.saved` | 허락을 저장했습니다. |
+| BOARD_CONSENT_TEXT | `BOARD_CONSENT_TEXT.saveFailed` | 허락을 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요. |
+| CLAUDE_FORK_EPHEMERAL_TEXTS | `CLAUDE_FORK_EPHEMERAL_TEXTS.statelessOn` | Claude에 대화 기록을 남기지 않습니다. 앱을 닫거나 모델·추론 강도를 바꾸면 이어서 대화하지 못하고, 분기할 수 없습니다. 이 화면의 대화 내용은 이 기기에 남습니다. |
+| CLAUDE_FORK_EPHEMERAL_TEXTS | `CLAUDE_FORK_EPHEMERAL_TEXTS.statelessOff` | 켜면 Claude에 기록을 남기지 않는 일회성 대화로 시작합니다. |
+| CLAUDE_FORK_EPHEMERAL_TEXTS | `CLAUDE_FORK_EPHEMERAL_TEXTS.forkPoint` | 이 AI 엔진은 마지막 응답에서만 분기할 수 있습니다. |
+| CLAUDE_FORK_EPHEMERAL_TEXTS | `CLAUDE_FORK_EPHEMERAL_TEXTS.forkMoved` | 원본 대화가 먼저 이어져 이 지점에서 분기하지 못했습니다. 다시 분기해 주세요. |
+| PROFILE_CEILING_UNSUPPORTED_TEXT | `PROFILE_CEILING_UNSUPPORTED_TEXT` | 이 AI 엔진은 이 Agent의 도구 한도를 걸 수 없어 보내지 않았습니다. Agent의 도구 한도를 바꾸거나 코덱스 엔진으로 보내 주세요. |
