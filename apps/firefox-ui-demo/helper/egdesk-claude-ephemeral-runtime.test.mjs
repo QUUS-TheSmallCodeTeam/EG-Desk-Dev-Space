@@ -138,3 +138,23 @@ test('L93 runtime: after its process ended a one-time Claude conversation refuse
   await assert.rejects(h.send({ conversationId: first.conversationId, requestId: 'req-2' }), error => error.code === 'THREAD_NOT_FOUND' && error.definite === true)
   assert.equal(h.transports.length, 1)
 })
+
+// L108 (Main's real-window finding): the per-turn profile reload (profileEnabled true/false) detached the one-time thread (releaseThread closed its process), so the second turn
+// found it ended. A loaded one-time Claude thread is never detached by that reload.
+for (const profileEnabled of [true, false]) {
+  test(`L108 runtime: a one-time Claude conversation keeps its process on a second turn that carries profileEnabled=${profileEnabled}`, async t => {
+    const h = harness(t, { store: withStore(t), forkEphemeral: () => true })
+    const first = await h.send({ stateless: true, profileEnabled, systemPrompt: "Be brief" })
+    await h.complete(h.transports[0])
+    const second = await h.send({ conversationId: first.conversationId, requestId: 'req-2', message: 'second', profileEnabled, systemPrompt: "Be brief" })
+    assert.equal(second.conversationId, first.conversationId)
+    assert.equal(h.transports.length, 1, 'no new process')
+    assert.equal(h.transports[0].closed, false)
+    assert.equal(h.transports[0].sent.length, 2)
+    await h.complete(h.transports[0])
+    const third = await h.send({ conversationId: first.conversationId, requestId: 'req-3', message: 'third', profileEnabled, systemPrompt: "Be brief" })
+    assert.equal(h.transports.length, 1)
+    assert.equal(h.transports[0].sent.length, 3)
+    await h.complete(h.transports[0])
+  })
+}

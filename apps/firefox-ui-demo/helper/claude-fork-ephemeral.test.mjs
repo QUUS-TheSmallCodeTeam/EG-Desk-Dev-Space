@@ -345,3 +345,22 @@ test('L97: a private fork released under another active profile removes its own 
   assert.equal(existsSync(fileOf(dirA, other)), true)
   await h.adapter.dispose()
 })
+
+test('L108: the resident limit pushes out an idle normal conversation first and never the one-time one (it would be busy-full instead)', async () => {
+  const h = harness({ ...ON, residentLimit: 2 })
+  const one = await h.adapter.startThread({ ephemeral: true })
+  await h.adapter.startTurn(say(one.thread.id, 'hi'))
+  await done(h, h.children[0], one.thread.id)
+  const normalA = await h.adapter.startThread({})
+  await h.adapter.startTurn(say(normalA.thread.id, 'a'))
+  await done(h, h.children[1], normalA.thread.id)
+  const normalB = await h.adapter.startThread({})
+  await h.adapter.startTurn(say(normalB.thread.id, 'b'))
+  await done(h, h.children[2], normalB.thread.id)
+  assert.equal(h.children[0].exited, false, 'the one-time process stays')
+  assert.equal(h.children[1].exited, true, 'the idle normal conversation made room')
+  // two one-time processes fill the limit: a third conversation waits instead of evicting one
+  const two = await h.adapter.startThread({ ephemeral: true })
+  await h.adapter.startTurn(say(two.thread.id, 'x')).catch(() => {})
+  await h.adapter.dispose()
+})

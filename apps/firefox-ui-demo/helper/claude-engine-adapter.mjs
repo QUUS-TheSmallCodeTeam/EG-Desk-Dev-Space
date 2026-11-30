@@ -73,7 +73,7 @@ export const CLAUDE_CAPABILITIES = Object.freeze([
 //                     The CLI has no documented "branch at message N" option, so only the source's LAST turn can be a branch point (the whole session is copied),
 //                     and the source must not take another turn before the branch's first turn (the copy happens then). Private (internal) turns never fork on Claude.
 //   ephemeralThreads  `--no-session-persistence` (print-mode only, so the stream-json process is the only holder of the conversation): it ends when its process
-//                     ends (idle is not timed for it; a model or effort change, a release, eviction by the resident limit, or a CLI exit end it), with no file to delete.
+//                     ends (idle is not timed for it; a model or effort change, a release, or a CLI exit end it; L108: the resident limit never evicts it, and the runtime's per-turn profile reload never detaches it), with no file to delete.
 export const CLAUDE_FORK_EPHEMERAL_CAPABILITIES = Object.freeze(['ephemeralThreads', 'threadFork'])
 
 export const CLAUDE_ADAPTER_DEFAULTS = Object.freeze({
@@ -430,7 +430,7 @@ export function createClaudeEngineAdapter(options = {}) {
   async function makeRoom(session) {
     const live = [...sessions.values()].filter(entry => entry !== session && (entry.proc || entry.starting))
     if (live.length < limits.residentLimit) return
-    const idle = live.filter(entry => entry.proc && !entry.starting && !entry.activeTurn && !entry.turnStarting && !pendingOf(entry.proc))
+    const idle = live.filter(entry => entry.proc && !entry.starting && !entry.activeTurn && !entry.turnStarting && !pendingOf(entry.proc) && !entry.ephemeral) // L108: a one-time conversation is never pushed out to make room (it cannot be resumed): it counts as occupied
       .sort((a, b) => a.lastUsedAt - b.lastUsedAt)
     if (live.length - idle.length >= limits.residentLimit) {
       throw definite(engineError('ENGINE_BUSY', `${limits.residentLimit} Claude conversations are already working; wait for one to finish`))
@@ -443,7 +443,7 @@ export function createClaudeEngineAdapter(options = {}) {
   async function leaseProcess(session) {
     let lease = processBudget.tryAcquire('parent')
     if (lease) return lease
-    const idle = [...sessions.values()].filter(entry => entry !== session && entry.proc && !entry.starting && !entry.activeTurn && !entry.turnStarting && !pendingOf(entry.proc))
+    const idle = [...sessions.values()].filter(entry => entry !== session && entry.proc && !entry.starting && !entry.activeTurn && !entry.turnStarting && !pendingOf(entry.proc) && !entry.ephemeral)
       .sort((a, b) => a.lastUsedAt - b.lastUsedAt)
     if (idle.length) {
       await closeProcess(idle[0], { graceMs: 2000 })
