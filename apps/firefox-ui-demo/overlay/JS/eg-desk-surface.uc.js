@@ -13967,7 +13967,7 @@
       '', `질문: ${question}`, ...options.map((option, i) => `${i + 1}. ${option}`)].join('\n');
   }
 
-  function openChatChoiceSettings(reason) {
+  function openChatChoiceSettings(reason, provider = null) {
     try {
       const card = spawnSettingsCard({ tab: 'account' });
       const section = card?.isConnected && card.querySelector('[data-testid="settings-tab-account"][aria-selected="true"]')
@@ -13984,7 +13984,9 @@
         return;
       }
     } catch { /* Do not route to another card or create an input. */ }
-    boardNotice('설정의 계정 화면에서 OpenAI Decisions를 열 수 없습니다. 설정에서 직접 확인해 주세요. 채팅에는 API 키를 입력하지 마세요.');
+    // L133 (flag EGDESK_DECISION_PROVIDER_UI): with a provider word the notice names it; without one, exactly the old text
+    boardNotice(provider === 'gemini' || provider === 'openai' ? AccountSettingsView.DECISION_PROVIDER_UI_TEXT.settingsOpenFailed(AccountSettingsView.DECISION_PROVIDER_UI_TEXT.destinations[provider])
+      : '설정의 계정 화면에서 OpenAI Decisions를 열 수 없습니다. 설정에서 직접 확인해 주세요. 채팅에는 API 키를 입력하지 마세요.');
   }
 
   // `enabled` is the product flag (default off in the HUD: the bridge must list the 'choice' capability). While it is off the
@@ -14046,7 +14048,15 @@
       server_error: { text: 'OpenAI 서버 오류로 추천을 받지 못했습니다. 잠시 뒤 다시 시도할 수 있습니다.', retry: true },
       model_unavailable: { text: '이 키로 결정 모델을 쓸 수 없습니다. 설정과 OpenAI 계정의 모델 접근 권한을 확인해 주세요.', settings: true },
     });
-    const outcomeOf = reason => typeof reason === 'string' && Object.hasOwn(outcomes, reason) ? outcomes[reason] : null;
+    // L133 (flag on only: the status carried a provider word): the destination words follow the main provider; any failure here gives the old text.
+    const destinationOf = item => {
+      try { const word = item?.provider; return word === 'gemini' || word === 'openai' ? AccountSettingsView.DECISION_PROVIDER_UI_TEXT : null; } catch { return null; }
+    };
+    const outcomeOf = (reason, item = null) => {
+      if (typeof reason !== 'string' || !Object.hasOwn(outcomes, reason)) return null;
+      const T = reason === 'unreachable' ? destinationOf(item) : null;
+      return T ? { ...outcomes[reason], text: T.unreachable(T.destinations[item.provider]) } : outcomes[reason];
+    };
     let binding = null, entry = null, savedEdits = null, listEdits = null;
     const panel = el('section', { 'aria-label': '보기 추천', data: { testid: 'chat-choice-panel' },
       tabindex: '-1', style: 'max-height:40vh;overflow:auto;overflow-wrap:anywhere;padding:6px;' });
@@ -14146,7 +14156,7 @@
       reset(); // Drop approval and its signal before navigation; keep only the raw options.
       if (editKey) savedEdits = { key: editKey, question, options };
       sync();
-      openSettings('key');
+      if (item.provider) openSettings('key', item.provider); else openSettings('key');
     };
     const readStatus = async item => {
       try { return await readMode(item.controller.signal); } catch { return null; }
@@ -14164,6 +14174,8 @@
       // metadata only, without sending the question, options or key to any API.
       const status = await readStatus(item);
       if (!current(item)) return sync();
+      const mainWord = status?.providers?.main?.provider; // L133: only a status with the provider block (flag on) names one
+      if (mainWord === 'gemini' || mainWord === 'openai') item.provider = mainWord;
       const proof = modeProof(status);
       if (!proof) {
         const reason = setupReason(status);
@@ -14296,7 +14308,7 @@
         return;
       }
       if (item.phase === 'manual' || item.phase === 'statusUnavailable') {
-        const known = item.phase === 'manual' ? outcomeOf(item.reason) : null;
+        const known = item.phase === 'manual' ? outcomeOf(item.reason, item) : null;
         if (known) {
           panel.replaceChildren(...[plain('p', known.text, { role: 'status', data: { testid: 'chat-choice-outcome' } }),
             plain('p', '[질문·보기 수정]으로 입력한 보기를 그대로 이어서 고칠 수 있습니다. Agent 대화로는 아무것도 보내지 않았고, 작성 중인 메시지도 그대로입니다.'),
@@ -14317,7 +14329,9 @@
       const exactText = { style: 'white-space:pre-wrap;' };
       const content = [plain('p', `질문: ${question}`, exactText), el('ol', {}, ...options.map(option => plain('li', option, exactText)))];
       if (['checking', 'review', 'checkingConfirm'].includes(item.phase)) {
-        content.push(plain('p', '수신처: OpenAI Decisions · 저장한 API 키 사용. 사용량에 따라 API 비용이 청구됩니다. 위 질문과 보기만 보내며, 채팅 기록이나 자료는 보내지 않습니다.'));
+        const destT = destinationOf(item);
+        content.push(plain('p', destT ? destT.destinationLine(destT.destinations[item.provider])
+          : '수신처: OpenAI Decisions · 저장한 API 키 사용. 사용량에 따라 API 비용이 청구됩니다. 위 질문과 보기만 보내며, 채팅 기록이나 자료는 보내지 않습니다.'));
         if (item.phase === 'review') content.push(button('confirm', '질문과 보기만 보내기', () => { void confirm(item); }));
         else content.push(plain('p', '저장된 모드와 키 확인 중…', { role: 'status' }));
       } else if (item.phase === 'pending') {
@@ -24384,9 +24398,9 @@
         placeholder: inputPlaceholder, 'aria-label': inputLabel, disabled: inputOff ? 'true' : null, data: { testid: 'settings-decision-key' },
         'aria-describedby': decision.outcome?.phase === 'error' ? 'egd-settings-decision-result' : null,
         onkeydown: (event) => { if (event.key === 'Enter') { event.preventDefault(); void saveDecisionKey(input); } } });
-      return el('section', { class: 'egd-settings-section egd-settings-decision', 'aria-label': AccountSettingsView.DECISION_SECTION_TITLE,
+      return el('section', { class: 'egd-settings-section egd-settings-decision', 'aria-label': view.title || AccountSettingsView.DECISION_SECTION_TITLE,
         data: { testid: 'settings-decision', state: view.status, mode: view.mode || 'unknown' } },
-        el('div', { class: 'egd-settings-section-title' }, AccountSettingsView.DECISION_SECTION_TITLE),
+        el('div', { class: 'egd-settings-section-title' }, view.title || AccountSettingsView.DECISION_SECTION_TITLE),
         el('p', { class: 'egd-settings-section-sub' }, view.scopeNote),
         pv ? el('div', { class: 'egd-settings-decision-note', role: 'status', data: { testid: 'settings-decision-provider-line' } }, pv.line) : null,
         ...(pv ? pv.rows.map(row => el('div', { class: 'egd-settings-decision-key-row', data: { testid: 'settings-decision-provider-key', provider: row.provider, saved: String(row.saved) } },
@@ -24416,7 +24430,7 @@
         el('p', { class: 'egd-settings-section-sub', data: { testid: 'settings-decision-mode-note' } }, view.modeNote),
         el('p', { class: 'egd-settings-section-sub', data: { testid: 'settings-decision-invocation-note' } }, view.invocationNote),
         view.budgetLine ? el('p', { class: 'egd-settings-section-sub', data: { testid: 'settings-decision-budget' } }, view.budgetLine) : null,
-        el('p', { class: 'egd-settings-section-sub egd-settings-decision-note', data: { testid: 'settings-decision-credit-note' } }, view.creditNote));
+        view.creditNote ? el('p', { class: 'egd-settings-section-sub egd-settings-decision-note', data: { testid: 'settings-decision-credit-note' } }, view.creditNote) : null);
     };
 
     // --- 연결된 도구 (CU-07): external tools ordinary Codex chats inherit from

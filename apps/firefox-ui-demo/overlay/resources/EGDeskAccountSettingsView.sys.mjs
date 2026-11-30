@@ -511,6 +511,14 @@ export const DECISION_PROVIDER_UI_TEXT = Object.freeze({
   keyInvalid: 'API 키 형식이 아닙니다.',
   verifyNote: name => `확인 후 저장을 누르면 키 확인을 위해 ${name}에 요청을 보냅니다.`,
   deleted: name => `${name} 키를 지웠습니다.`,
+  // L133: the panel and the choice panel name the main provider (OpenAI keeps its old words exactly). destinations: how the screen calls where a request goes.
+  destinations: Object.freeze({ gemini: 'Gemini', openai: 'OpenAI Decisions' }),
+  sectionTitle: dest => `결정 모델 · ${dest}`,
+  modeOffNote: dest => `자동 선별에 ${dest}를 사용하지 않습니다.`,
+  modeSendNote: name => `지원되는 요청에서 메시지와 후보 설명을 ${name}에 보낼 수 있습니다. API 비용이 들 수 있으며, `,
+  settingsOpenFailed: dest => `설정의 계정 화면에서 ${dest}를 열 수 없습니다. 설정에서 직접 확인해 주세요. 채팅에는 API 키를 입력하지 마세요.`,
+  unreachable: dest => `${dest}에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도할 수 있습니다.`,
+  destinationLine: dest => `수신처: ${dest} · 저장한 API 키 사용. 사용량에 따라 API 비용이 청구됩니다. 위 질문과 보기만 보내며, 채팅 기록이나 자료는 보내지 않습니다.`,
 });
 
 const KST_MS = 9 * 3600 * 1000, DAY_MS = 24 * 3600 * 1000;
@@ -566,8 +574,14 @@ export function decisionSettingsView(status, { connected = false, now = Date.now
   const hint = configured && typeof status.keyHint === 'string' ? status.keyHint : null;
   const budget = known && object(status.budget) && Number.isSafeInteger(status.budget.inputTokens) ? status.budget : null;
   const providers = known ? decisionProviderView(status.providers, { now }) : null;
+  // L133 (flag on only: `providers` exists): title and mode notes name the main provider; the OpenAI credit note does not apply to a Gemini key
+  const T = DECISION_PROVIDER_UI_TEXT, mainWord = providers ? providers.main : null, gemini = mainWord === 'gemini';
+  const modeChoices = !providers ? DECISION_MODES : DECISION_MODES.map(choice => {
+    if (choice.value === 'off') return { ...choice, note: T.modeOffNote(T.destinations[mainWord]) };
+    return { ...choice, note: choice.note.replace(/^지원되는 요청에서 메시지와 후보 설명을 OpenAI에 보낼 수 있습니다\. API 비용이 들 수 있으며, /, T.modeSendNote(T.names[mainWord])) };
+  });
   return {
-    ...(providers ? { providers } : {}),
+    ...(providers ? { providers, title: T.sectionTitle(T.destinations[mainWord]) } : {}),
     scopeNote: '일반 대화나 Board에서 일부 자동 선별에 쓰는 별도 API입니다. 이 설정과 관계없이 자료를 직접 고르거나 로컬 기록을 볼 수 있습니다.',
     invocationNote: '저장된 모드와 키는 실행 기록이 아닙니다. 실제 선별 기록이 있으면 해당 실행의 활동 기록에서 볼 수 있습니다.',
     keyActionNote: '확인 후 저장을 누르면 키 확인을 위해 OpenAI에 요청을 보냅니다.',
@@ -580,12 +594,12 @@ export function decisionSettingsView(status, { connected = false, now = Date.now
     mode,
     // Without a key only '끔' applies; the choice is kept for when one is saved.
     modeEnabled: known && status.mode !== null && status.mode !== undefined,
-    modes: DECISION_MODES.map(choice => ({ ...choice, selected: choice.value === mode })),
-    modeNote: !mode ? '저장된 모드를 확인할 수 없습니다.' : DECISION_MODES.find(choice => choice.value === mode).note
+    modes: modeChoices.map(choice => ({ ...choice, selected: choice.value === mode })),
+    modeNote: !mode ? '저장된 모드를 확인할 수 없습니다.' : modeChoices.find(choice => choice.value === mode).note
       + (mode !== 'off' && !configured ? ' 저장된 키가 없어 지금은 요청하지 않습니다.'
         : mode !== 'off' && budget?.cap != null && budget.inputTokens + (Number.isSafeInteger(budget.estimatedInputTokens) ? budget.estimatedInputTokens : 0) >= budget.cap ? ' 이번 달 설정한 한도에 도달해 새 선별 요청을 보내지 않습니다.' : ''),
     budgetLine: budget ? `이번 달 집계된 입력 ${budget.inputTokens.toLocaleString('en-US')} 토큰${budget.estimatedInputTokens > 0 ? ` + 응답 없이 보낸 요청 ${budget.unmeteredRequests}건 추정 ${budget.estimatedInputTokens.toLocaleString('en-US')}` : ''}${Number.isSafeInteger(budget.cap) ? ` / 상한 ${budget.cap.toLocaleString('en-US')}` : ''}` : null,
-    creditNote: DECISION_CREDIT_NOTE,
+    creditNote: gemini ? null : DECISION_CREDIT_NOTE,
   };
 }
 
