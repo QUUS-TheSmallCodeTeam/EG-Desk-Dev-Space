@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { guardBridgeRequest, sendJson } from './codex-bridge-http.mjs'
+import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
 import { appDataDirectory } from './egdesk-context-store.mjs'
 import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
 import { computeBridgeBuildHash } from './egdesk-bridge-build.mjs'
@@ -274,7 +274,24 @@ function tokenMatches(actual, expected) {
     && timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'))
 }
 
-export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218 } = {}) {
+async function handleMembrainRoute(req, url, membrain, send) {
+  try {
+    const route = url.pathname.slice('/ontology/transitions/'.length)
+    if (req.method === 'GET' && route.startsWith('jobs/') && !url.search) {
+      const job = membrain.job(route.slice(5))
+      return job ? send(200, job) : send(404, { code: 'ONTOLOGY_JOB_NOT_FOUND', error: 'Unknown job' })
+    }
+    if (req.method !== 'POST' || url.search || !['propose', 'confirm', 'revert'].includes(route)) return send(404, { code: 'ONTOLOGY_ROUTE_NOT_FOUND', error: 'Unknown ontology endpoint' })
+    const body = await readJsonBody(req, { maxBytes: 16 * 1024 })
+    const turn = body?.turn && typeof body.turn === 'object' ? body.turn : {}
+    const result = route === 'propose' ? await membrain.propose({ message: body?.message, turn })
+      : route === 'confirm' ? membrain.confirm({ proposalId: body?.proposalId, turn })
+        : await membrain.revert({ changeId: body?.changeId })
+    return send(result.status === 'running' ? 202 : 200, result)
+  } catch { return send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
+}
+
+export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218, membrain = null } = {}) {
   if (url.pathname !== '/ontology' && !url.pathname.startsWith('/ontology/')) return false
   if (typeof send !== 'function') throw new TypeError('send is required')
   if (!guardBridgeRequest(req, port)) {
@@ -288,6 +305,9 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
     send(409, { code: 'ONTOLOGY_PROFILE_MISMATCH', error: 'The bridge belongs to a different Firefox profile' })
   } else if (!tokenMatches(req.headers['x-egdesk-ontology-token'], activeBinding.token)) {
     send(403, { code: 'ONTOLOGY_TOKEN_REQUIRED', error: 'The ontology profile token is invalid' })
+  } else if (membrain && url.pathname.startsWith('/ontology/transitions/')) {
+    // Round j (L71, flag EGDESK_MEMBRAIN_ONTOLOGY): the person's confirmation of a proposed plan change, and its background job. Absent flag: no route.
+    await handleMembrainRoute(req, url, membrain, send)
   } else if (req.method !== 'GET' || !['/ontology/graph', '/ontology/health'].includes(url.pathname) || url.search) {
     send(404, { code: 'ONTOLOGY_ROUTE_NOT_FOUND', error: 'Unknown ontology endpoint' })
   } else {
@@ -305,8 +325,8 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
   return true
 }
 
-export function createOntologyHttpHandler({ binding, store, runtime, port = 39218 } = {}) {
-  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, send: (status, data, headers) => {
+export function createOntologyHttpHandler({ binding, store, runtime, port = 39218, membrain = null } = {}) {
+  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, membrain, send: (status, data, headers) => {
     if (headers) {
       for (const [name, value] of Object.entries(headers)) res.setHeader(name, value)
       res.setHeader('Access-Control-Expose-Headers', 'X-EGDesk-Ontology-Profile')

@@ -160,3 +160,18 @@ backup. Coordinate shutdown with active Terminal PTYs and other work; do not
 delete journals, reset a DB, replay Chat messages, or install an older database
 version to make a check pass. On failure, retain the original files and report
 the bounded error code/integrity result before deciding on recovery.
+
+## MemBrain write path (flag `EGDESK_MEMBRAIN_ONTOLOGY`, default off)
+
+With the flag off the API above is all there is: no write route, no job, no change to the file. With it on, the bridge adds
+`POST /ontology/transitions/propose|confirm|revert` and `GET /ontology/transitions/jobs/<id>` behind the same profile/token headers.
+
+- `propose` runs `planTimelineTransition` (decision model) over the planned snapshots; it only returns a fixed confirm sentence and writes nothing.
+- `confirm` (the person's yes) returns `202` and starts MemBrain's background job: the subscription engine writes the new present text on a private
+  one-off turn of the confirming conversation (`chat.internalText`, no run/message; no paid generation API), the host checks it, then
+  `OntologyStore.applySnapshotTransition` writes in one transaction. Any failure writes nothing; the job record keeps a closed reason.
+- `applySnapshotTransition({ kind: 'complete'|'cancel', snapshotId, body?, provenance, expectedGraphHash })` relabels the planned snapshot
+  `future/planned → present/observed` (complete) and the subject's present `→ past/superseded` (text kept), or `→ past/cancelled` (cancel). Snapshot,
+  document-node and occurrence rows are patched in place; identities (`company-server@future` etc.) do not change; `PRAGMA user_version` stays 1.
+- Each change is recorded in the graph envelope's `membrainLog` (previous and new values, provenance: confirmation id, turn, proposal id, message hash;
+  last 200 kept). `revertChange(changeId)` restores the previous values while the rows still hold what the change wrote.
