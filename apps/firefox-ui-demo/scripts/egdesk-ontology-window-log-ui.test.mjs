@@ -385,3 +385,9 @@ test('L132 wiring: the bridge names a title-less room by its engine; flag-off pa
   assert.equal(windowLogRoomName({ title: '  ', engineId: 'x' }), '')
   assert.match(readFileSync(new URL('../helper/codex-bridge-server.mjs', import.meta.url), 'utf8'), /windowLogRoomName\(\{ title: chat\.store\?\.getConversation\?\.\(id\)\?\.title, engineId: run\?\.engine\?\.id \}\)/)
 })
+
+// Round l (Main, real window 03:20): a MemBrain-created past state (L117, kind create_past) had no kind name in the log and showed the generic '기록'.
+test('window log: a created past state is named like the other creations', () => {
+  const src = readFileSync(new URL('../overlay/resources/surface/EGDeskSurfaceOntology.mjs', import.meta.url), 'utf8')
+  assert.match(src, /create_present: '새로 만듦 · 현재', create_plan: '새로 만듦 · 계획', create_past: '새로 만듦 · 과거'/)
+})

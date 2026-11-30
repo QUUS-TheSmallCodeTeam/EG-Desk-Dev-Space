@@ -30,7 +30,7 @@ export function createOntologyZone(deps) {
     empty: '아직 기록이 없습니다.',
     kinds: Object.freeze({
       complete: '완료', cancel: '취소', change: '변경',
-      create_present: '새로 만듦 · 현재', create_plan: '새로 만듦 · 계획',
+      create_present: '새로 만듦 · 현재', create_plan: '새로 만듦 · 계획', create_past: '새로 만듦 · 과거', // create_past: round l L117 (Main, real window)
       agent_note: 'Agent 기록', fact_note: '사실', place_topics: '논의 관측', place_sync: '장소 정리',
     }),
     unknownKind: '기록',
