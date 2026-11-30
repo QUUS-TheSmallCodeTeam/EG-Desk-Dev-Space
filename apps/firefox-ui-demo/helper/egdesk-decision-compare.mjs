@@ -101,13 +101,16 @@ export function openPlansOf(graph, { rich = false } = {}) {
 // L134: the suffix -q = EGDESK_MEMBRAIN_PLAN_QUESTION (the plan question asks what the message is about). 'all' = the four L130 combinations; all-q = all eight.
 // L138: 'facts' / 'facts-targets' = the fact memo question without / with EGDESK_MEMBRAIN_FACT_TARGETS (only the 'fact' task reads it); not part of 'all' or 'all-q'.
 const L134_COMBOS = Object.freeze(['default', 'rich', 'ctx', 'rich-ctx', 'q', 'rich-q', 'ctx-q', 'rich-ctx-q'])
-export const COMBO_NAMES = Object.freeze([...L134_COMBOS, 'facts', 'facts-targets'])
+// Main merge (L134 + L138): COMBO_NAMES stays the eight plan combinations (the 'all-q' set the L134 tests pin); the fact combinations are their own list.
+export const COMBO_NAMES = Object.freeze([...L134_COMBOS])
+export const FACT_COMBO_NAMES = Object.freeze(['facts', 'facts-targets'])
+const KNOWN_COMBOS = Object.freeze([...COMBO_NAMES, ...FACT_COMBO_NAMES])
 const L130_COMBOS = Object.freeze(['default', 'rich', 'ctx', 'rich-ctx'])
 export function parseCombos(text) {
   const names = String(text ?? '').split(',').map(s => s.trim()).filter(Boolean)
   const list = names.length === 1 && names[0] === 'all' ? [...L130_COMBOS] : names.length === 1 && names[0] === 'all-q' ? [...L134_COMBOS] : names
-  const bad = list.filter(n => !COMBO_NAMES.includes(n))
-  if (bad.length || !list.length) throw new RangeError(`unknown combination: ${bad.join(', ') || '(none)'}; use all, all-q or ${COMBO_NAMES.join(',')}`)
+  const bad = list.filter(n => !KNOWN_COMBOS.includes(n))
+  if (bad.length || !list.length) throw new RangeError(`unknown combination: ${bad.join(', ') || '(none)'}; use all, all-q or ${KNOWN_COMBOS.join(',')}`)
   return [...new Set(list)]
 }
 /** providers x combos → provider entries (richSummary, recent set per combo); recent: the earlier messages the ctx combos send. Without combos the providers are returned as they are. */
