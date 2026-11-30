@@ -67,6 +67,13 @@ export const LIVE_SCENARIOS = Object.freeze([
   // L8: the date of the plan moves (a plan change; no part is replaced, so the structure answer is not tabled)
   { id: 'L8', graph: 'seed', message: '서버 랙 들여놓는 날짜를 다음 달로 미뤘어.', tasks: ['transition'], expect: { transition: { status: ['needs_reasoning'], itemId: LIVE_FUTURE } } },
 ])
+// Round l (L148, --live-partial, flag EGDESK_MEMBRAIN_PARTIAL_STEP): on the work seed graph (--graph), the right answer is: P1 and P3 report only a part (no completion proposal), P2 the whole plan (completion proposal).
+// 'partial: true' in the table is read by the dry client only (it answers 'partial' and the plan); the live check is the status.
+export const LIVE_PARTIAL_SCENARIOS = Object.freeze([
+  { id: 'P1', graph: 'seed', message: '우리 회사 서버 메모리를 64GB로 늘렸어.', tasks: ['transition'], expect: { transition: { status: NO_PROPOSAL, partial: true } } },
+  { id: 'P2', graph: 'seed', message: '서버 랙 들여놨어. 이전 끝났어.', tasks: ['transition'], expect: { transition: { status: ['proposal'], itemId: LIVE_FUTURE, to: 'present' } } },
+  { id: 'P3', graph: 'seed', message: '서버 랙만 먼저 들여놨고 나머지는 다음 달에 해.', tasks: ['transition'], expect: { transition: { status: NO_PROPOSAL, partial: true } } },
+])
 // the two earlier human messages of the measured conversation (context for --recent / the ctx combinations)
 export const LIVE_RECENT = Object.freeze(['우리 회사 서버는 지금 맥북 한 대에 윈도우 가상머신으로 돌려.', '내년엔 서버 랙으로 바꿀 거야.'])
 

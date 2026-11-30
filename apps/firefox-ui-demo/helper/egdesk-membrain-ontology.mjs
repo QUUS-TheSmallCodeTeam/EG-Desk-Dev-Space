@@ -266,7 +266,7 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
  *   With both, a proposal from an Agent's conversation is written as that Agent's own record (the common layer stays as it is) unless the person
  *   confirms with scope 'common' (the 'promote' button). Without them (flag off) nothing below changes.
  */
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -296,6 +296,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   // Round l (L134, flag EGDESK_MEMBRAIN_PLAN_QUESTION, default off): the plan question asks what the message is about (a change counts), not what it reports on.
   // Round l 5th pass (L138, flag EGDESK_MEMBRAIN_FACT_TARGETS, default off; only with the facts flag): the fact target question lists the things the person's records use, with where each sits.
   const factTargetsOn = () => { try { return factsOn() && (typeof factTargets === 'function' ? factTargets() : factTargets) === true } catch { return false } }
+  const partialStepOn = () => { try { return on() && (typeof partialStep === 'function' ? partialStep() : partialStep) === true } catch { return false } }
   const planQuestionOn = () => { try { return on() && (typeof planQuestion === 'function' ? planQuestion() : planQuestion) === true } catch { return false } }
   // Round l 6th pass (L142, flag EGDESK_MEMBRAIN_STRUCTURE_QUESTION, default off): the part and replacement questions spell out which part a "X 말고 Y" message changes and where each part sits.
   const structureQuestionOn = () => { try { return on() && (typeof structureQuestion === 'function' ? structureQuestion() : structureQuestion) === true } catch { return false } }
@@ -335,7 +336,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     const openItems = candidatesFromOntologyGraph(graph).filter(item => item.id.startsWith(SNAPSHOT_PREFIX) && item.timeSlice === 'planned')
       .map(item => item.summary ? item : { ...item, summary: planItemSummary(graph, item.id.slice(SNAPSHOT_PREFIX.length), { rich: planSummaryOn() }) })
     const planRecent = recentOn() ? await earlierOf(turn, text) : []
-    const plan = await planTimelineTransition({ message: text, openItems, client, thresholds, ...(planRecent.length ? { recent: planRecent } : {}), ...(planQuestionOn() ? { planQuestion: true } : {}) })
+    const plan = await planTimelineTransition({ message: text, openItems, client, thresholds, ...(planRecent.length ? { recent: planRecent } : {}), ...(planQuestionOn() ? { planQuestion: true } : {}), ...(partialStepOn() ? { partialStep: true } : {}) })
     if (resting()) return { status: 'skipped', reason: 'provider_fallback' } // the main provider failed during this very turn
     if (plan.status === 'needs_reasoning' && plan.item?.id?.startsWith(SNAPSHOT_PREFIX)) {
       // the decision model chose 'changed': same confirmation flow, the text is rewritten in place after the person confirms
