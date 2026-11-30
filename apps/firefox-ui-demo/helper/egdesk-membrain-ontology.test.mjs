@@ -362,8 +362,21 @@ test('review: a turn whose change is logged and not reverted is answered from th
   const again = await m.propose({ message: MSG, turn: TURN })
   assert.deepEqual(again, { status: 'applied', changeId: job.changeId })
   assert.equal(client.calls.length, calls, 'no decision call for a logged turn')
-  const other = await m.propose({ message: MSG, turn: { conversationId: 'c1', runId: 'r2', answerId: 'c1/r2' } })
+  const other = await m.propose({ message: '서버 이전 계획은 취소했어', turn: { conversationId: 'c1', runId: 'r2', answerId: 'c1/r2' } }) // a different report still asks
   assert.notEqual(other.status, 'applied')
   assert.equal((await m.revert({ changeId: job.changeId })).status, 'reverted')
   assert.equal((await m.propose({ message: MSG, turn: TURN })).status, 'proposal', 'a reverted change can be proposed again')
+})
+
+test('review: another member run answering the same person message is answered from the log too; a different message still asks', async t => {
+  const { store } = fixture(t)
+  const client = decisionClient()
+  const m = createMembrainOntology({ enabled: () => true, store: () => store, client, writeText: async () => '서버 랙에서 Windows 가상 OS로 돌아간다.' })
+  const p = await m.propose({ message: MSG, turn: TURN })
+  const job = await waitJob(m, m.confirm({ proposalId: p.proposalId, turn: TURN }).jobId)
+  assert.equal(job.status, 'done')
+  const calls = client.calls.length
+  assert.deepEqual(await m.propose({ message: MSG, turn: { conversationId: 'c2', runId: 'r7', answerId: 'c2/r7' } }), { status: 'applied', changeId: job.changeId })
+  assert.equal(client.calls.length, calls)
+  assert.notEqual((await m.propose({ message: '서버 이전 계획은 취소했어', turn: { conversationId: 'c2', runId: 'r8', answerId: 'c2/r8' } })).status, 'applied')
 })

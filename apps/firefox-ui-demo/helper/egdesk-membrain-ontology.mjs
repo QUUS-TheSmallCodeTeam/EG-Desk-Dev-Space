@@ -102,9 +102,12 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     if (!graph) return { status: 'skipped', reason: 'no_ontology' }
     // Review (round j): the screen asks again for the last marked turn after every reload. A turn whose change is in the log and not
     // reverted is answered from the log: no decision call, no second confirmation of the same change (a 'change' leaves the plan open).
+    // The same person's message is one report even when several Board Thread members answered it (each member run asks once).
     const asked = turnOf(turn)
-    const applied = asked.conversationId && asked.runId ? (Array.isArray(graph.membrainLog) ? graph.membrainLog : []).find(row => !row?.revertedAt
-      && row?.provenance?.turn?.conversationId === asked.conversationId && row?.provenance?.turn?.runId === asked.runId) : null
+    const said = sha(text)
+    const applied = (Array.isArray(graph.membrainLog) ? graph.membrainLog : []).find(row => !row?.revertedAt
+      && ((asked.conversationId && asked.runId && row?.provenance?.turn?.conversationId === asked.conversationId && row?.provenance?.turn?.runId === asked.runId)
+        || row?.provenance?.messageHash === said)) || null
     if (applied) return { status: 'applied', changeId: applied.changeId }
     // Round j (Main, iso run): with only its title and 'planned item' the decision model stayed unsure which plan a report was about.
     // Each open plan now also carries the labels its own snapshot holds, as the ontology wrote them (no rule picks anything here).
