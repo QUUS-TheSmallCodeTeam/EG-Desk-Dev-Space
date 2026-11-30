@@ -105,19 +105,35 @@ export function pastContinuationOf(graph, subjectId) {
  * → { status: 'create', create: { mode: 'present'|'plan'|'past', subjectId: string|null, subjectLabel: string|null, hasPresent }, receipt }
  *   | { status: 'none'|'uncertain'|'fallback'|'skipped', reason?, receipt? }
  */
-export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal, planTime = false, past = false, sentAt = Date.now() } = {}) {
+// Round l (L128): the person's earlier messages of the same conversation (at most 3, 500 characters each, oldest first) are shown to the decision model as context only,
+// so a sentence like "내년엔 서버 랙으로 바꿀 거야" can find the thing an earlier sentence named. They are never the statement's ground and never recorded. Empty: nothing changes.
+export const RECENT_MAX = 3
+export const RECENT_CHARS = 500
+export function cleanRecent(recent) {
+  if (!Array.isArray(recent)) return []
+  return recent.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim().slice(0, RECENT_CHARS)).slice(-RECENT_MAX)
+}
+export const RECENT_HEADING = "Earlier messages of the person in this conversation (context only to tell which thing the Message is about; never the thing to record, never the ground for what the Message states; oldest first):"
+export const RECENT_ONLY_THIS = ' Judge only the Message itself; the earlier messages are no ground for this answer.'
+export const decisionInput = (message, recent) => {
+  const earlier = cleanRecent(recent)
+  return `Message:\n${String(message || '').trim()}` + (earlier.length ? `\n\n${RECENT_HEADING}\n${earlier.map(item => `- ${item}`).join('\n')}` : '')
+}
+
+export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal, planTime = false, past = false, sentAt = Date.now(), recent = [] } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   const subjects = subjectsOfGraph(graph).slice(0, MAX_SUBJECT_OPTIONS)
-  const questions = [choiceQuestion('statement', 'What does the message tell about a real thing of the person?', tableOptions(past ? { present: STATEMENT_KINDS.present, plan: STATEMENT_KINDS.plan, past: PAST_STATEMENT, neither: STATEMENT_KINDS.neither } : STATEMENT_KINDS))]
+  const earlier = cleanRecent(recent)
+  const questions = [choiceQuestion('statement', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(past ? { present: STATEMENT_KINDS.present, plan: STATEMENT_KINDS.plan, past: PAST_STATEMENT, neither: STATEMENT_KINDS.neither } : STATEMENT_KINDS))]
   let subjectOptions = null
   if (subjects.length) {
     subjectOptions = uniqueOptions([...subjects.map(item => ({ label: item.label, description: item.description, item })),
       { label: CREATE_NONE, description: 'The message is about something none of the listed subjects is.', item: null }])
-    questions.push(choiceQuestion('subject', `Which listed subject is the message about? Choose "${CREATE_NONE}" if it is about something else, a new thing. The same thing under another name is the listed subject.`, subjectOptions))
+    questions.push(choiceQuestion('subject', `Which listed subject is the message about? Choose "${CREATE_NONE}" if it is about something else, a new thing. The same thing under another name is the listed subject.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}`, subjectOptions))
   }
   let result
-  try { result = await client.decide({ input: `Message:\n${String(message || '').trim()}`, questions, timeoutMs, signal }) }
+  try { result = await client.decide({ input: decisionInput(message, earlier), questions, timeoutMs, signal }) }
   catch { return { status: 'fallback', reason: 'unreachable' } }
   const statement = readChoice(result.answers, 'statement', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { useCase: 'membrain.create', usage: result.usage, statement: { value: statement.value, confidence: statement.confidence, state: statement.state } }

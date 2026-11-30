@@ -823,6 +823,13 @@ const membrainOntology = process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
     // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG): the conversation's title (the room's name) goes into the change record for the ontology window.
     windowLog: () => process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on',
     roomOf: turn => { const run = chat.runFor(turn ?? {}); const id = run?.clientThreadId ?? null; return id ? (chat.store?.getConversation?.(id)?.title ?? null) : null },
+    // Round l (L128): the person's own messages just before this turn's message, in this turn's own conversation (the Board member's thread when it is one): at most 3, 500 characters each, oldest first.
+    recentOf: turn => { const run = chat.runFor(turn ?? {}); const id = run?.clientThreadId ?? null; if (!id || typeof chat.store?.listMessages !== 'function') return []
+      let rows = []; let after = 0
+      for (let i = 0; i < 30; i++) { const page = chat.store.listMessages(id, { afterSeq: after, limit: 100 }); rows = rows.concat(page?.messages ?? []); if (!page?.hasMore || page.nextCursor == null) break; after = page.nextCursor }
+      const own = rows.findIndex(m => m?.role === 'user' && ((run.localRunId && m.localRunId === run.localRunId) || (run.requestId && m.requestId === run.requestId)))
+      const before = (own >= 0 ? rows.slice(0, own) : rows).filter(m => m?.role === 'user' && typeof m.text === 'string' && m.text.trim())
+      return before.slice(-3).map(m => m.text.trim().slice(0, 500)) },
     agentOf: turn => { const run = chat.runFor(turn ?? {}); const profileId = run?.profileBinding?.profileId ?? run?.board?.profileId ?? null
       if (!profileId) return null
       let label = run?.board?.label ?? null
