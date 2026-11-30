@@ -36,3 +36,11 @@ test('a Board Thread bound to a Board with consent gets that consent; unbound or
     assert.equal(chat.boardConsentAllows({}, thread('room-a'), 'decisionFirst'), false)
   })
 })
+
+// Round l (Main, real window 02:05): with EGDESK_CLAUDE_PUBLISH on, a Claude send without inputs asked for a publish-only context scope. On a Board
+// send that scope counted as a scoped resource, so every multi-member Claude Board send was refused with BOARD_CONTEXT_SCOPE. Board sends never ask for it.
+test('a Claude Board send never asks for the publish-only context scope', async () => {
+  const { readFileSync } = await import('node:fs')
+  const surface = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
+  assert.match(surface, /engineId === 'claude' && !submittedBoard && !selectedInputs\.length && ChatState\.claudePublishSendWanted\(activeThread, state\.codex\)/)
+})

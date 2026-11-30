@@ -20897,7 +20897,7 @@
         try {
           if (!boardSendCurrent()) return stopStaleBoard();
           if (engineId === 'claude' && (!selectedInputs.length || (claudeBrowserPlan.live && !claudeBrowserPlan.captureInputs.length)) && submittedDraft.briefingInputs.length) await requireClaudeContext(activeThread, token); // L85: a live send whose only captures are briefing inputs still needs the scope
-          else if (engineId === 'claude' && !selectedInputs.length && ChatState.claudePublishSendWanted(activeThread, state.codex)) await requireClaudeContext(activeThread, token, { optional: true }); // round k (L84)
+          else if (engineId === 'claude' && !submittedBoard && !selectedInputs.length && ChatState.claudePublishSendWanted(activeThread, state.codex)) await requireClaudeContext(activeThread, token, { optional: true }); // round k (L84); round l (Main, real window): never on a Board send, whose publish-only scope made every multi-member Claude Board send fail BOARD_CONTEXT_SCOPE
           if (!boardSendCurrent()) return stopStaleBoard();
           inputReferences = [...await captureThreadInputs(activeThread, claudeBrowserPlan.captureInputs, token, prepareOwnerCurrent), ...submittedDraft.briefingInputs]; // u4: a live Claude Browser send captures nothing (no Reader)
           if (!boardSendCurrent()) return stopStaleBoard();
