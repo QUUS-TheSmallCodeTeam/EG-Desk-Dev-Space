@@ -214,7 +214,14 @@ export function pastContinuationOf(graph, subjectId) {
 // so a sentence like "내년엔 서버 랙으로 바꿀 거야" can find the thing an earlier sentence named. They are never the statement's ground and never recorded. Empty: nothing changes.
 export { RECENT_MAX, RECENT_CHARS, cleanRecent, RECENT_HEADING, RECENT_ONLY_THIS, decisionInput }
 
-export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal, planTime = false, past = false, sentAt = Date.now(), recent = [], replace = false, replaceBranch = false, subjectDetail = false } = {}) {
+// Round l 8th pass (L149, flag EGDESK_MEMBRAIN_CHANGE_FACT, default off; needs the replace flag; model instruction only): a new present that drops nothing and adds no part would be the same composition
+// as the old present ('we raised the memory to 64GB'), so it is not proposed. The decision model answers the question below; unsure or failing proposes as before.
+export const SAME_COMPOSITION_TEXT = Object.freeze({
+  question: 'Does the Message name a part that the composition now has and that is not among the parts now recorded? Only a changed value, size or amount of a recorded part is not a new part.',
+  adds: 'The Message names a part (a component or a replacement) that is not among the parts now recorded.',
+  same: 'The Message names no part beyond the recorded ones: it only changes a value, size or amount of a recorded part, or says nothing about the parts.',
+})
+export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal, planTime = false, past = false, sentAt = Date.now(), recent = [], replace = false, replaceBranch = false, subjectDetail = false, changeFact = false } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   const subjects = subjectsOfGraph(graph, subjectDetail ? { detail: true, planOnly: true } : undefined).slice(0, MAX_SUBJECT_OPTIONS)
@@ -251,6 +258,16 @@ export async function planCreate({ graph, message, client, thresholds: overrides
     const replaced = await readReplaced({ graph, subjectId: chosen.subjectId, message, client, thresholds: overrides, timeoutMs, signal, recent: earlier, branch: replaceBranch })
     receipt.replace = replaced.receipt
     if (replaced.drop) create.drop = replaced.drop
+    if (changeFact === true && !replaced.drop && replaced.receipt?.state === 'accepted') {
+      const parts = replaceCandidates(graph, chosen.subjectId)?.parts ?? []
+      let asked = null
+      try { asked = await client.decide({ input: `${decisionInput(message, [])}\n\nParts now recorded: ${parts.slice(0, 200).map(item => item.label).join(', ')}`, questions: [choiceQuestion('membrain_create_added', SAME_COMPOSITION_TEXT.question, tableOptions({ adds: SAME_COMPOSITION_TEXT.adds, same: SAME_COMPOSITION_TEXT.same }))], timeoutMs, signal }) } catch { receipt.added = { state: 'unreachable' } }
+      if (asked) {
+        const read = readChoice(asked.answers, 'membrain_create_added', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+        receipt.added = { usage: asked.usage, value: read.value, confidence: read.confidence, state: read.state }
+        if (read.state === 'accepted' && read.value === 'same') return { status: 'none', reason: 'no_structure_change', receipt }
+      }
+    }
   }
   if (statement.value === 'past' && chosen) { const continues = pastContinuationOf(graph, chosen.subjectId); if (continues) create.continues = continues }
   // Round l (L117): a past state's time (`last year`, `in 2024`) is chosen by the decision model in its own call and counted back by code; a failure never blocks the past state.

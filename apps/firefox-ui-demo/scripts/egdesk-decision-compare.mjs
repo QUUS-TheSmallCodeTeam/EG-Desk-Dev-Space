@@ -9,6 +9,7 @@
 //   --threshold <provider>=<v>[,<v>...] (L150: e.g. openai=0.9,0.8,0.7; one column per value named openai@0.80 whose every probability bar is that value, margin unchanged; columns share the model answers, so extra columns add few calls; a summary line per column follows the table: answered, right of answered, wrong suggestions)
 //   --timeout-ms N (default 10000, no retries)  --pause-ms N (wait between calls of a rate-limited free key)  --graph file.json (default: the shipped seed)
 //   --live-partial (L148: the three sentences P1 P2 P3 on --graph (the work seed graph); P1 memory 64GB and P3 rack-only must propose no completion, P2 must; --combos q,q-ps,q-sq-ps compares without / with EGDESK_MEMBRAIN_PARTIAL_STEP)
+//   --live-change (L149: the four sentences M1..M4 asked as planFact on --graph (the work seed graph); M1 memory 64GB must be a fact about RAM, M2 disk 2TB about Disk, M3/M4 no fact; --combos facts,facts-change compares without / with EGDESK_MEMBRAIN_CHANGE_FACT)
 //   --live (L130: the eight measured sentences L1..L8, L5..L8 are guards instead of S1..S6; use with --graph <the graph a conversation made>; --scenarios still replaces the list)
 //   --live-facts (L138: the five fact-memo sentences F1..F5 asked as planFact on --graph; F3 'server rack 120만' must be a fact, F4/F5 guards; combine with --live for both lists;
 //     --combos facts,facts-targets compares the target candidate list without / with EGDESK_MEMBRAIN_FACT_TARGETS)
@@ -30,13 +31,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createDecisionClient, DECISION_PROVIDERS } from '../helper/egdesk-decision-client.mjs'
 import { DECISION_CREDENTIAL_FILE, GEMINI_DECISION_CREDENTIAL_FILE, validDecisionApiKey } from '../helper/egdesk-decision-credential.mjs'
 import { PROVIDER_SETTINGS, providerThresholds } from '../helper/egdesk-decision-provider-fallback.mjs'
-import { COMPARE_SCENARIOS, LIVE_CREATE_SCENARIOS, LIVE_DROPPED_SCENARIOS, LIVE_FACT_SCENARIOS, LIVE_PARTIAL_SCENARIOS, LIVE_RECENT, LIVE_SCENARIOS } from '../helper/egdesk-decision-compare-scenarios.mjs'
+import { COMPARE_SCENARIOS, LIVE_CREATE_SCENARIOS, LIVE_DROPPED_SCENARIOS, LIVE_CHANGE_SCENARIOS, LIVE_FACT_SCENARIOS, LIVE_PARTIAL_SCENARIOS, LIVE_RECENT, LIVE_SCENARIOS } from '../helper/egdesk-decision-compare-scenarios.mjs'
 import { DEFAULT_COMPARE_TIMEOUT_MS, DEFAULT_MAX_CALLS, assertCompareProvider, assertNoSecrets, computeMetrics, dryRun, estimateCalls, expandCombos, expandThresholds, formatMetricsTable, formatScenarioTable, parseCombos, parseThresholdOption, parseVariants, runComparison } from '../helper/egdesk-decision-compare.mjs'
 
 const KEY_ENV = Object.freeze({ openai: ['OPENAI_API_KEY'], gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] })
 const CREDENTIAL_FILES = Object.freeze({ openai: DECISION_CREDENTIAL_FILE, gemini: GEMINI_DECISION_CREDENTIAL_FILE })
 const SEED_GRAPH = new URL('../overlay/resources/ontology/graph.json', import.meta.url)
-const FLAGS = new Set(['--dry', '--json', '--live', '--live-facts', '--live-create', '--live-dropped', '--live-partial'])
+const FLAGS = new Set(['--dry', '--json', '--live', '--live-facts', '--live-create', '--live-dropped', '--live-partial', '--live-change'])
 const VALUE_OPTIONS = new Set(['--providers', '--variants', '--max-calls', '--only', '--scenarios', '--thresholds', '--threshold', '--timeout-ms', '--pause-ms', '--graph', '--provider-module', '--recent', '--combos', '--key-file', '--data-dir', '--out'])
 
 class Usage extends Error {}
@@ -113,7 +114,7 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
     return 2
   }
   const graph = JSON.parse(fs.readFileSync(opts.graph ? path.resolve(opts.graph) : SEED_GRAPH, 'utf8'))
-  const scenarios = opts.scenarios ? JSON.parse(fs.readFileSync(path.resolve(opts.scenarios), 'utf8')) : opts.live || opts.liveFacts || opts.liveCreate || opts.liveDropped || opts.livePartial ? [...(opts.live ? LIVE_SCENARIOS : []), ...(opts.liveFacts ? LIVE_FACT_SCENARIOS : []), ...(opts.liveCreate ? LIVE_CREATE_SCENARIOS : []), ...(opts.liveDropped ? LIVE_DROPPED_SCENARIOS : []), ...(opts.livePartial ? LIVE_PARTIAL_SCENARIOS : [])] : COMPARE_SCENARIOS
+  const scenarios = opts.scenarios ? JSON.parse(fs.readFileSync(path.resolve(opts.scenarios), 'utf8')) : opts.live || opts.liveFacts || opts.liveCreate || opts.liveDropped || opts.livePartial || opts.liveChange ? [...(opts.live ? LIVE_SCENARIOS : []), ...(opts.liveFacts ? LIVE_FACT_SCENARIOS : []), ...(opts.liveCreate ? LIVE_CREATE_SCENARIOS : []), ...(opts.liveDropped ? LIVE_DROPPED_SCENARIOS : []), ...(opts.livePartial ? LIVE_PARTIAL_SCENARIOS : []), ...(opts.liveChange ? LIVE_CHANGE_SCENARIOS : [])] : COMPARE_SCENARIOS
   const recent = opts.recent ? JSON.parse(fs.readFileSync(path.resolve(opts.recent), 'utf8')) : (opts.live || opts.liveCreate || opts.livePartial) && opts.comboList ? [...LIVE_RECENT] : []
   if (!Array.isArray(recent)) { printError('--recent file must hold a JSON array of strings'); return 2 }
   const common = { graph, scenarios, variants: opts.variantList, only: opts.onlyList }
@@ -155,7 +156,7 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
   if (opts.json) print(text)
   else {
     for (const line of assertNoSecrets(formatMetricsTable(metrics).join('\n'), secrets).split('\n')) print(line)
-    if (opts.live || opts.liveFacts || opts.liveCreate || opts.liveDropped || opts.livePartial || opts.comboList) { print(''); for (const line of assertNoSecrets(formatScenarioTable(run).join('\n'), secrets).split('\n')) print(line) }
+    if (opts.live || opts.liveFacts || opts.liveCreate || opts.liveDropped || opts.livePartial || opts.liveChange || opts.comboList) { print(''); for (const line of assertNoSecrets(formatScenarioTable(run).join('\n'), secrets).split('\n')) print(line) }
   }
   return run.capped ? 4 : 0
 }
