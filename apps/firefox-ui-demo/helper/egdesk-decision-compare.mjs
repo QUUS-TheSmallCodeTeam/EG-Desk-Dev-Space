@@ -12,6 +12,7 @@ import { performance } from 'node:perf_hooks'
 import { DecisionError } from './egdesk-decision-client.mjs'
 import { createEgressGate, modelDataPermissions } from './egdesk-decision-egress.mjs'
 import { candidatesFromOntologyGraph, planTimelineTransition, prepareTurnContext } from './egdesk-context-setup.mjs'
+import { planFact } from './egdesk-membrain-facts.mjs'
 import { planItemSummary, planStructureChange, CONCEPT_NONE } from './egdesk-membrain-ontology.mjs'
 import { decisionThresholds } from './egdesk-decision-questions.mjs'
 import { COMPARE_SCENARIOS } from './egdesk-decision-compare-scenarios.mjs'
@@ -98,11 +99,13 @@ export function openPlansOf(graph, { rich = false } = {}) {
 // A combination is a provider entry with a name suffix: default (nothing), rich (EGDESK_MEMBRAIN_PLAN_SUMMARY), ctx (earlier messages, EGDESK_MEMBRAIN_RECENT_CONTEXT),
 // rich-ctx (both). Its records carry the provider name 'gemini-rich', so the metrics tables and the agreement rates treat each as one column.
 // L134: the suffix -q = EGDESK_MEMBRAIN_PLAN_QUESTION (the plan question asks what the message is about). 'all' = the four L130 combinations; all-q = all eight.
-export const COMBO_NAMES = Object.freeze(['default', 'rich', 'ctx', 'rich-ctx', 'q', 'rich-q', 'ctx-q', 'rich-ctx-q'])
+// L138: 'facts' / 'facts-targets' = the fact memo question without / with EGDESK_MEMBRAIN_FACT_TARGETS (only the 'fact' task reads it); not part of 'all' or 'all-q'.
+const L134_COMBOS = Object.freeze(['default', 'rich', 'ctx', 'rich-ctx', 'q', 'rich-q', 'ctx-q', 'rich-ctx-q'])
+export const COMBO_NAMES = Object.freeze([...L134_COMBOS, 'facts', 'facts-targets'])
 const L130_COMBOS = Object.freeze(['default', 'rich', 'ctx', 'rich-ctx'])
 export function parseCombos(text) {
   const names = String(text ?? '').split(',').map(s => s.trim()).filter(Boolean)
-  const list = names.length === 1 && names[0] === 'all' ? [...L130_COMBOS] : names.length === 1 && names[0] === 'all-q' ? [...COMBO_NAMES] : names
+  const list = names.length === 1 && names[0] === 'all' ? [...L130_COMBOS] : names.length === 1 && names[0] === 'all-q' ? [...L134_COMBOS] : names
   const bad = list.filter(n => !COMBO_NAMES.includes(n))
   if (bad.length || !list.length) throw new RangeError(`unknown combination: ${bad.join(', ') || '(none)'}; use all, all-q or ${COMBO_NAMES.join(',')}`)
   return [...new Set(list)]
@@ -113,7 +116,7 @@ export function expandCombos(providers, { combos = null, recent = [] } = {}) {
   const out = []
   for (const provider of providers) for (const combo of combos) {
     out.push({ ...provider, name: combo === 'default' ? provider.name : `${provider.name}-${combo}`, combo,
-      richSummary: /(^|-)rich(-|$)/.test(combo), ...(planQuestion(combo) ? { planQuestion: true } : {}), ...(/(^|-)ctx(-|$)/.test(combo) ? { recent: cleanRecentList(recent) } : {}) })
+      richSummary: /(^|-)rich(-|$)/.test(combo), ...(planQuestion(combo) ? { planQuestion: true } : {}), ...(combo === 'facts-targets' ? { factTargets: true } : {}), ...(/(^|-)ctx(-|$)/.test(combo) ? { recent: cleanRecentList(recent) } : {}) })
   }
   return out
 }
@@ -131,7 +134,7 @@ export function buildGroups({ scenarios = COMPARE_SCENARIOS, variants = DEFAULT_
 }
 
 // a change sentence asks the part question and then the replacement question (2 calls after the transition call)
-const expectedCalls = scenario => ({ transition: 1 + (scenario.expect?.structure ? 2 : 0), context: 1 })
+const expectedCalls = scenario => ({ transition: 1 + (scenario.expect?.structure ? 2 : 0), context: 1, fact: 1 })
 /** Calls to expect and the worst case (the model may say "changed" for any sentence: +2 each) for a run, per provider and in all. */
 export function estimateCalls({ scenarios = COMPARE_SCENARIOS, variants = DEFAULT_VARIANTS, providers = 1, only = null } = {}) {
   let expected = 0, max = 0
@@ -158,6 +161,13 @@ export const latencySummary = values => {
 
 // ---- one task for one provider ---------------------------------------------------------------------------------------------------------------
 const failureCode = error => (error instanceof DecisionError ? error.code : 'unreachable')
+
+function matchFact(result, expect) {
+  if (!expect) return null
+  if (!expect.status.includes(result.status)) return false
+  if (expect.label && result.fact?.label !== expect.label) return false
+  return true
+}
 
 function matchTransition(result, expect) {
   if (!expect) return null
@@ -215,6 +225,18 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
         decision: changed.status, correct: failed || !expect ? null : changed.status === 'structure' && changed.structure.from === expect.from && (changed.structure.to ?? null) === expect.to,
         confident: changed.status !== 'uncertain', error: failed ? (lastError ?? 'fallback') : null,
         confidence: { part: r?.part?.confidence ?? null, replacement: r?.replacement?.confidence ?? null }, latencies: latencies.slice(latBefore), calls: calls - before })
+    }
+  } else if (task === 'fact') {
+    // L138: the fact memo (planFact) on the graph; factTargets = the EGDESK_MEMBRAIN_FACT_TARGETS candidate list
+    const recent = provider.recent?.length ? { recent: provider.recent } : {}
+    const found = await planFact({ graph, message: scenario.message, client, thresholds, timeoutMs, ...recent, ...(provider.factTargets === true ? { focus: true } : {}) })
+    const r = found.receipt
+    if (found.status === 'fallback' || found.status === 'skipped') {
+      records.push({ ...base, task: 'fact', outcome: null, decision: found.status, correct: null, confident: false, error: found.reason ?? lastError ?? 'skipped', latencies, calls })
+    } else {
+      records.push({ ...base, task: 'fact', outcome: `kind=${r?.kind?.value ?? '-'}|target=${r?.target?.value ?? '-'}`, decision: found.status === 'fact' ? `fact:${found.fact.label}` : found.status,
+        correct: matchFact(found, scenario.expect?.fact), confident: found.status !== 'uncertain', error: null,
+        confidence: { kind: r?.kind?.confidence ?? null, target: r?.target?.confidence ?? null }, latencies, calls })
     }
   } else if (task === 'context') {
     const candidates = order(candidatesFromOntologyGraph(graph, { selfSkip: true }))
@@ -334,12 +356,13 @@ export function formatMetricsTable(metrics) {
 export function formatScenarioTable(run) {
   const names = run.providers.map(p => p.name)
   const rows = [['문장', ...names]]
-  const ids = [...new Set(run.records.filter(r => r.task === 'transition').map(r => r.scenario))]
+  const isRow = r => r.task === 'transition' || r.task === 'fact'
+  const ids = [...new Set(run.records.filter(isRow).map(r => r.scenario))]
   for (const id of ids) for (const variant of run.variants) {
     const cell = name => {
-      const r = run.records.find(x => x.scenario === id && x.task === 'transition' && x.variant === variant && x.provider === name)
+      const r = run.records.find(x => x.scenario === id && isRow(x) && x.variant === variant && x.provider === name)
       if (!r) return '-'
-      const c = r.confidence?.plan != null ? ` plan ${r.confidence.plan.toFixed(2)}` : ''
+      const c = r.task === 'fact' ? ` kind ${r.confidence?.kind?.toFixed?.(2) ?? '-'}${r.confidence?.target != null ? ` target ${r.confidence.target.toFixed(2)}` : ''}` : r.confidence?.plan != null ? ` plan ${r.confidence.plan.toFixed(2)}` : ''
       return `${r.error ? `error:${r.error}` : r.decision}${c} ${r.correct === null ? '' : r.correct ? 'O' : 'X'}`.trim()
     }
     rows.push([`${id}/${variant}`, ...names.map(cell)])
@@ -381,7 +404,9 @@ export function dryAnswerClient(scenario, log) {
         if (q.type === 'score') { answers[q.name] = { type: 'score', score: 0, confidence: 0.5, probabilities: [{ value: 0, probability: 0.5 }] }; continue }
         const kindWanted = t?.status?.includes('needs_reasoning') ? 'changed' : t?.to === 'present' ? 'completed' : t?.cancelled ? 'cancelled' : 'none'
         const planWanted = t?.itemId ? q.choices.find(x => x.value !== 'no listed plan')?.value : 'no listed plan'
-        const wanted = { plan: planWanted, transition_kind: kindWanted, plan_part: s?.from, replacement: s?.to ?? CONCEPT_NONE, answer_type: c?.answerType?.[0], time_intent: c?.timeIntent?.[0] }[q.name]
+        const f = scenario.expect?.fact
+        const labelWanted = f?.label ? q.choices.find(x => x.value === f.label)?.value : undefined
+        const wanted = { membrain_fact_kind: f?.status?.includes('fact') ? 'fact' : 'other', membrain_fact_target: labelWanted ?? '목록에 없음', plan: planWanted, transition_kind: kindWanted, plan_part: s?.from, replacement: s?.to ?? CONCEPT_NONE, answer_type: c?.answerType?.[0], time_intent: c?.timeIntent?.[0] }[q.name]
         answers[q.name] = choiceOf(q, wanted)
       }
       return { answers, model: 'dry', usage: { inputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 0 }, latencyMs: 0 }
@@ -407,7 +432,7 @@ export async function dryRun({ graph, scenarios = COMPARE_SCENARIOS, variants = 
   const comboList = combos ? expandCombos([{ name: 'dry' }], { combos, recent }) : [null]
   for (const combo of comboList) for (const group of buildGroups({ scenarios, variants, only })) {
     const log = []
-    const provider = { name: 'dry', client: dryAnswerClient(group.scenario, log), thresholds: {}, ...(combo ? { combo: combo.combo, richSummary: combo.richSummary, ...(combo.planQuestion ? { planQuestion: true } : {}), ...(combo.recent ? { recent: combo.recent } : {}) } : {}) }
+    const provider = { name: 'dry', client: dryAnswerClient(group.scenario, log), thresholds: {}, ...(combo ? { combo: combo.combo, richSummary: combo.richSummary, ...(combo.planQuestion ? { planQuestion: true } : {}), ...(combo.factTargets ? { factTargets: true } : {}), ...(combo.recent ? { recent: combo.recent } : {}) } : {}) }
     const gate = createEgressGate(modelDataPermissions({ runActive: true, memoryScope: { allows: () => true } }))
     provider.guarded = gate.guardClient(provider.client, ['run_text', 'memory_page'])
     const counter = { used: 0, max: 1000, capped: false }

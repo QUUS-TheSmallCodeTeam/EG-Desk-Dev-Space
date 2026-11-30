@@ -11,6 +11,7 @@
 | `EGDESK_MEMBRAIN_PLAN_TIME` | 꺼짐 | 결정 모델이 계획의 시점 표현과 기준을 고르고, 보낸 시각 기준일 때만 코드가 Asia/Seoul 기간을 계산해 계획과 함께 기록한다. 계획 변경의 새 시점도 반영한다. | `EGDESK_MEMBRAIN_CREATE` | L112, L117 | 미확인 |
 | `EGDESK_MEMBRAIN_PAST` | 꺼짐 | 실제 대상의 지난 상태를 만들고 지금 기록이 거기서 이어지게 연결한다. | `EGDESK_MEMBRAIN_CREATE` | L117 | 미확인 |
 | `EGDESK_MEMBRAIN_FACTS` | 꺼짐 | 목록에 있는 대상에 대한 구체적 사실 한 줄을 사실 메모(`type: fact` 개념)로 붙이자고 묻는다. | `EGDESK_MEMBRAIN_ONTOLOGY` | L114 | 미확인 |
+| `EGDESK_MEMBRAIN_FACT_TARGETS` | 꺼짐 | 사실의 대상 후보를 사람의 기록(스냅숏)에 쓰인 개념으로 좁히고, 후보마다 어느 구성에 있는지 한 줄을 붙인다. 씨앗의 일반 개념은 후보에서 뺀다. kind 질문은 그대로. | `EGDESK_MEMBRAIN_FACTS` | L138 | 미확인 |
 | `EGDESK_ONTOLOGY_AGENT_SCOPE` | 꺼짐 | 공통 개념층과 Agent 전용 기록을 나눈다. 읽기는 공통층과 그 턴의 Agent 기록만, MemBrain 쓰기는 그 Agent 전용으로, '공통으로 올리기'로 올린다. | `EGDESK_MEMBRAIN_ONTOLOGY`(쓰기 쪽) | L104 | 미확인 |
 | `EGDESK_PLACE_TOPICS_GRAPH` | 꺼짐 | Board 주제를 `board:<id>` 장소 노드와 `discussed_at` 관측 연결로 온톨로지 그래프에도 쓴다. Board 이름 바꿈·휴지통·복원에 맞춰 정리한다. | `EGDESK_PLACE_TOPICS` | L103 | 미확인 |
 | `EGDESK_ONTOLOGY_WINDOW_LOG` | 꺼짐 | 온톨로지 창에 MemBrain 기록 목록, 가장 최근 변경 되돌리기, 새로 만든 노드 표시, 논의된 장소, 계획 시점·사실·범위 보기를 그린다. | 온톨로지 창, 기록이 생기려면 MemBrain 쓰기 플래그 | L109, L118 | 미확인 |

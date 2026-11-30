@@ -16,6 +16,15 @@ export const MEMBRAIN_FACT_TEXT = Object.freeze({
   label: title => `${title} · 사실`,
 })
 
+// Round l 5th pass (L138, flag EGDESK_MEMBRAIN_FACT_TARGETS, default off): the candidate list of the target question narrows to the things the person's own records use
+// (a concept with an occurrence in some snapshot: a subject, its parts), each with a line saying where it sits. The seed's general concepts (system layers, meta models,
+// schemas: no occurrence) are left out, so "메모리는 32GB야" is no longer torn between the general RAM page and the person's 맥북. Words below go to the decision model only.
+export const FACT_TARGET_TEXT = Object.freeze({
+  usedIn: places => `Used in: ${places.join(', ')}.`,
+  placeOf: label => `${label}의 구성`,
+})
+export const MAX_FACT_PLACES = 3
+
 export const FACT_NONE = '목록에 없음'
 export const FACT_KINDS = Object.freeze({
   fact: 'The message states a concrete fact (a value, number, amount, date or specification) as true about one real thing of the person that is listed in the knowledge base.',
@@ -24,25 +33,45 @@ export const FACT_KINDS = Object.freeze({
 export const MAX_FACT_TARGETS = 200
 export const SAID_CHARS = 60
 
-/** The listed things a fact may attach to: real targets (never description pages, facts or another Agent's records); things used in a snapshot come first. */
-export function factTargets(graph, { limit = MAX_FACT_TARGETS } = {}) {
+/** The listed things a fact may attach to: real targets (never description pages, facts or another Agent's records); things used in a snapshot come first.
+ *  focus (L138): only the things used in a snapshot (when there is at least one; otherwise the full list, as before). */
+export function factTargets(graph, { limit = MAX_FACT_TARGETS, focus = false } = {}) {
   const used = new Set((Array.isArray(graph?.occurrences) ? graph.occurrences : []).map(item => item?.conceptId))
   const pool = conceptPool(graph, { limit: 100000 })
-  return [...pool.filter(item => used.has(item.id)), ...pool.filter(item => !used.has(item.id))].slice(0, limit)
+  const first = pool.filter(item => used.has(item.id))
+  if (focus && first.length) return first.slice(0, limit)
+  return [...first, ...pool.filter(item => !used.has(item.id))].slice(0, limit)
+}
+
+/** Where a concept sits in the person's records: ['회사 서버 · 현재의 구성', ...] (snapshot labels, in graph order, at most MAX_FACT_PLACES). */
+export function factPlacesOf(graph, conceptId) {
+  const labels = new Map((Array.isArray(graph?.snapshots) ? graph.snapshots : []).map(item => [item?.snapshotId ?? item?.id, item?.label]))
+  const places = []
+  for (const occurrence of Array.isArray(graph?.occurrences) ? graph.occurrences : []) {
+    if (occurrence?.conceptId !== conceptId) continue
+    const text = FACT_TARGET_TEXT.placeOf(compactText(labels.get(occurrence.snapshotId) || occurrence.label || occurrence.subjectId || '', 60))
+    if (text && !places.includes(text)) places.push(text)
+  }
+  return places.slice(0, MAX_FACT_PLACES)
+}
+
+const focusedDescription = (graph, nodes, item) => {
+  const places = factPlacesOf(graph, item.id)
+  return compactText([places.length ? FACT_TARGET_TEXT.usedIn(places) : '', nodes.get(item.id)?.summary || item.type || ''].filter(Boolean).join(' '), 200)
 }
 
 /**
  * planFact({ graph, message, client, thresholds?, timeoutMs?, signal? })
  * → { status: 'fact', fact: { conceptId, label }, receipt } | { status: 'none'|'uncertain'|'fallback'|'skipped', reason?, receipt? }
  */
-export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [] } = {}) {
+export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   const earlier = cleanRecent(recent)
   const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
-  const targets = factTargets(graph)
+  const targets = factTargets(graph, { focus })
   if (!targets.length) return { status: 'none', reason: 'no_target' }
-  const options = uniqueOptions([...targets.map(item => ({ label: item.label, description: compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
+  const options = uniqueOptions([...targets.map(item => ({ label: item.label, description: focus ? focusedDescription(graph, nodes, item) : compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
     { label: FACT_NONE, description: 'The message is about something none of the listed things is.', item: null }])
   const questions = [
     choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(FACT_KINDS)),
