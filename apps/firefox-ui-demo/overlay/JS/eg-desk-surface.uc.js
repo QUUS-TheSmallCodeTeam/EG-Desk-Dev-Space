@@ -13538,7 +13538,11 @@
 
   // Round i (L65): Agents on a Board show only while the bridge reports capabilities.boardAgents (EGDESK_BOARD_AGENTS=on).
   function bridgeBoardAgentsField(bridgeState) {
-    return { boardAgentsUi: BoardAgents.boardAgentsEnabled(bridgeState) };
+    const on = BoardAgents.boardAgentsEnabled(bridgeState);
+    // Round j (Main, review of round i): a flag that arrives after the Desk was restored draws the Agents on the open regions once more
+    // (otherwise only a Chat rail being built did it).
+    if (on && state.codex?.boardAgentsUi !== true) window.setTimeout(() => { try { syncAllBoardRegionMarks(); } catch {} }, 50);
+    return { boardAgentsUi: on };
   }
 
   // Round j (L70): topic cards show only while the bridge reports capabilities.placeTopics (EGDESK_PLACE_TOPICS=on).

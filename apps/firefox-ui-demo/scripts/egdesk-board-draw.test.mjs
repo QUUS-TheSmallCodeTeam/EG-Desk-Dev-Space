@@ -468,3 +468,22 @@ test('surface: title drag of a Board moves descendants only with the flag on (of
   run({ button: 0, target: { closest: () => ({ dataset: { projectionId: 'p' } }) } });
   assert.equal(started, null);
 });
+
+test('round j review of round i: a drawn region stands its head above the drawn edge at near zoom; a late boardAgents flag draws the Agents once more', () => {
+  const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8')
+  const rule = css.match(/#egd-canvas-layer:not\(\[data-egd-board-label="far"\]\) \.egd-board-region\[data-drawn="true"\] \.egd-board-region-head \{[^}]*\}/)?.[0] || ''
+  assert.match(rule, /bottom: 100%/); assert.match(rule, /top: auto/); assert.match(rule, /z-index: 2147480000/)
+  const src = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
+  const at = src.indexOf('function bridgeBoardAgentsField(bridgeState) {')
+  const fnSrc = src.slice(at, src.indexOf('\n  }\n', at) + 4)
+  const run = (codex, capabilities) => {
+    const timers = []; let synced = 0
+    const field = new Function('state', 'window', 'BoardAgents', 'syncAllBoardRegionMarks', `${fnSrc}; return bridgeBoardAgentsField;`)(
+      { codex }, { setTimeout: fn => timers.push(fn) }, { boardAgentsEnabled: b => b?.capabilities?.boardAgents === true }, () => { synced++ })
+    const out = field({ capabilities }); timers.forEach(fn => fn())
+    return { out, synced }
+  }
+  assert.deepEqual(run({}, { boardAgents: true }), { out: { boardAgentsUi: true }, synced: 1 })
+  assert.deepEqual(run({ boardAgentsUi: true }, { boardAgents: true }), { out: { boardAgentsUi: true }, synced: 0 })
+  assert.deepEqual(run({}, {}), { out: { boardAgentsUi: false }, synced: 0 })
+})

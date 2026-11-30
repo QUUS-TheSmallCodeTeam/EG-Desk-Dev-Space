@@ -1137,6 +1137,15 @@ html[data-egd-board-draw] #egd-canvas-viewport { cursor: crosshair; }
 .egd-board-region-menu-button:focus-visible { outline: var(--egd-focus-outline); outline-offset: var(--egd-focus-outline-offset); }
 /* Zoomed far out the title row is too small to read: the name sits just above
    the region edge as a chip held at its normal screen size. */
+/* Round j (Main, review of round i): a drawn region keeps no head band of its own, so a member card at its top edge covered the name, the Agents,
+   the topics, the menu and the title drag. At near zoom its head stands just above the drawn edge, as every head does with the far label. */
+#egd-canvas-layer:not([data-egd-board-label="far"]) .egd-board-region[data-drawn="true"] .egd-board-region-head {
+  top: auto;
+  bottom: 100%;
+  height: auto;
+  padding: 0 0 4px;
+  z-index: 2147480000;
+}
 #egd-canvas-layer[data-egd-board-label="far"] .egd-board-region-head {
   top: auto;
   right: auto;
