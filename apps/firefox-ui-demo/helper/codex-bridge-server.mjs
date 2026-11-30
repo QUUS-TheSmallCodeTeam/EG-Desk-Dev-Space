@@ -806,7 +806,7 @@ const handleDecisionHttp = createDecisionHttpHandler({ store: decisionCredential
 // job. The decision model picks what changes; the subscription engine writes the new text on a private one-off turn of the confirming conversation
 // (chat.internalText, no run or message); the store's write path applies it. Flag off: no object, no route, no capability.
 const membrainOntology = process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
-  ? createMembrainOntology({ enabled: () => process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on', createEnabled: () => process.env.EGDESK_MEMBRAIN_CREATE === 'on', store: ensureOntologyStore,
+  ? createMembrainOntology({ enabled: () => process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on', createEnabled: () => process.env.EGDESK_MEMBRAIN_CREATE === 'on', planTime: () => process.env.EGDESK_MEMBRAIN_PLAN_TIME === 'on', store: ensureOntologyStore,
     // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE): the Agent of the turn a proposal came from (its run's binding), so a DM report is written as that Agent's own record.
     agentScope: () => agentScopeOn(),
     agentOf: turn => { const run = chat.runFor(turn ?? {}); const profileId = run?.profileBinding?.profileId ?? run?.board?.profileId ?? null

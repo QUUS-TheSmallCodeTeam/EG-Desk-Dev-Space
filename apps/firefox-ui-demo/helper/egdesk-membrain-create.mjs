@@ -1,5 +1,6 @@
 import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
 import { isOntologySelfDescription } from './egdesk-context-setup.mjs'
+import { checkTimeExpression, planTimeQuestions, planTimeSuffix, plannedTimeRecord, readPlanTime } from './egdesk-membrain-plan-time.mjs'
 
 // MemBrain creates what the ontology does not have yet (round l, L101; flag EGDESK_MEMBRAIN_CREATE, default off, needs EGDESK_MEMBRAIN_ONTOLOGY).
 //
@@ -63,7 +64,7 @@ export function subjectsOfGraph(graph) {
  * → { status: 'create', create: { mode: 'present'|'plan', subjectId: string|null, subjectLabel: string|null, hasPresent }, receipt }
  *   | { status: 'none'|'uncertain'|'fallback'|'skipped', reason?, receipt? }
  */
-export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal } = {}) {
+export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal, planTime = false, sentAt = Date.now() } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   const subjects = subjectsOfGraph(graph).slice(0, MAX_SUBJECT_OPTIONS)
@@ -92,13 +93,24 @@ export async function planCreate({ graph, message, client, thresholds: overrides
     chosen = option.item
   }
   if (chosen && statement.value === 'plan' && chosen.hasPlan) return { status: 'none', reason: 'plan_exists', receipt }
-  return { status: 'create', create: { mode: statement.value, subjectId: chosen?.subjectId ?? null, subjectLabel: chosen?.label ?? null, hasPresent: chosen?.hasPresent === true }, receipt }
+  const create = { mode: statement.value, subjectId: chosen?.subjectId ?? null, subjectLabel: chosen?.label ?? null, hasPresent: chosen?.hasPresent === true }
+  // Round l (L112, flag EGDESK_MEMBRAIN_PLAN_TIME): a plan's time is chosen by the decision model in its own call; a failure here never blocks the plan.
+  if (planTime && statement.value === 'plan') {
+    try {
+      const timed = await client.decide({ input: `Message:\n${String(message || '').trim()}`, questions: planTimeQuestions(), timeoutMs, signal })
+      const read = readPlanTime(timed.answers, { sentAt, thresholds: overrides })
+      receipt.planTime = { usage: timed.usage, found: read !== null, basis: read?.basis ?? null, unit: read?.unit ?? null, dated: Boolean(read?.start) }
+      if (read) create.plannedTime = read
+    } catch { receipt.planTime = { found: false, reason: 'unreachable' } }
+  }
+  return { status: 'create', create, receipt }
 }
 
 /** The confirmation sentence (the existing subject's name when the graph has it). */
-export function createConfirmText({ mode, subjectLabel, hasPresent }) {
-  if (!subjectLabel) return mode === 'present' ? MEMBRAIN_CREATE_TEXT.presentNew : MEMBRAIN_CREATE_TEXT.planNew
-  return mode === 'present' ? MEMBRAIN_CREATE_TEXT.present(subjectLabel) + (hasPresent ? MEMBRAIN_CREATE_TEXT.keepsOld : '') : MEMBRAIN_CREATE_TEXT.plan(subjectLabel)
+export function createConfirmText({ mode, subjectLabel, hasPresent, plannedTime }) {
+  const time = mode === 'plan' && plannedTime ? ` ${planTimeSuffix(plannedTime)}` : ''
+  if (!subjectLabel) return (mode === 'present' ? MEMBRAIN_CREATE_TEXT.presentNew : MEMBRAIN_CREATE_TEXT.planNew) + time
+  return mode === 'present' ? MEMBRAIN_CREATE_TEXT.present(subjectLabel) + (hasPresent ? MEMBRAIN_CREATE_TEXT.keepsOld : '') : MEMBRAIN_CREATE_TEXT.plan(subjectLabel) + time
 }
 
 /** Concepts the engine may reuse: real targets only (never the ontology's own description pages, snapshots or subjects' own pages). */
@@ -107,7 +119,7 @@ export function conceptPool(graph, { limit = 160 } = {}) {
     && !isOntologySelfDescription(node)).slice(0, limit).map(node => ({ id: node.id, label: compactText(node.label || node.id, MAX_NAME), type: node.type }))
 }
 
-export function createPrompt({ message, mode, existing = null, pool = [], base = null }) {
+export function createPrompt({ message, mode, existing = null, pool = [], base = null, withTime = false }) {
   const word = mode === 'present' ? 'the present state' : 'a plan (not done yet)'
   return [
     'You maintain a knowledge base for EG-Desk. The person described a real thing of theirs. Record it.',
@@ -115,6 +127,7 @@ export function createPrompt({ message, mode, existing = null, pool = [], base =
     existing ? '"subject": null' : `"subject": the subject's short name (one line, 1 to ${MAX_NAME} characters, in the language of the person's words)`,
     `"components": a list of at most ${MAX_COMPONENTS} parts ${existing && base ? 'that are NOT yet in the current composition below (an empty list if the person added none)' : 'that the person said it is made of or runs on'}, each {"name": one line of 1 to ${MAX_NAME} characters, "use": the id of the same thing from the concept list below or null, "parent": the 0-based index of an earlier part it belongs to or null for the subject itself, "relation": one of ${RELATIONS.join(', ')}, "kind": "hardware" or "software"}`,
     '"body": the page text in Markdown, a short description of the subject',
+    ...(withTime ? ['"time_expression": the words of the person that say WHEN the plan happens, copied exactly from the person\'s words (one line), or null'] : []),
     'Use only what the person said. Do not invent details. Use "use" only when it is clearly the same thing as a listed concept.',
     '', `[person's words]\n${String(message).slice(0, 2000)}`,
     ...(base ? ['', `[current composition of ${existing.label}]\n${base.parts.join(', ') || '(none)'}`, '', `[current page]\n${String(base.body ?? '').slice(0, 3000)}`] : []),
@@ -128,7 +141,7 @@ const isLine = text => typeof text === 'string' && text.trim() === text && text.
  * checkCreateDraft(raw, { existing, pool, takenSubjectLabels }) → { draft: { subject: string|null, components, body } } | { reason }
  * The engine's answer, checked before anything is written. Anything off writes nothing.
  */
-export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjectLabels = [] } = {}) {
+export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjectLabels = [], withTime = false, message = '' } = {}) {
   if (typeof raw !== 'string') return { reason: 'engine_no_text' }
   let text = raw.replace(/\r\n/g, '\n').trim()
   const fenced = text.match(/^```[a-z]*\n([\s\S]*?)\n```$/i)
@@ -138,7 +151,7 @@ export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjec
   try { value = JSON.parse(text) } catch { return { reason: 'engine_draft_rejected' } }
   const rejected = { reason: 'engine_draft_rejected' }
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return rejected
-  if (Object.keys(value).sort().join() !== 'body,components,subject') return rejected
+  if (Object.keys(value).sort().join() !== (withTime ? 'body,components,subject,time_expression' : 'body,components,subject')) return rejected
   let subject = null
   if (existing) { if (value.subject !== null) return rejected }
   else {
@@ -162,14 +175,16 @@ export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjec
   if (typeof value.body !== 'string') return rejected
   const body = value.body.replace(/\r\n/g, '\n').trim()
   if (!body || body.includes('\0') || body.length > MAX_BODY_CHARS) return { reason: 'engine_text_rejected' }
-  return { draft: { subject, components, body } }
+  // the quoted time words must be a piece of the message; anything else is dropped (the plan itself is still written)
+  return { draft: { subject, components, body, ...(withTime ? { timeExpression: checkTimeExpression(value.time_expression, message) } : {}) } }
 }
 
 /** The store's input for a checked draft. */
-export function createWrite({ mode, subjectId, subjectLabel = null, draft }) {
+export function createWrite({ mode, subjectId, subjectLabel = null, draft, plannedTime = null }) {
   const subject = subjectId ? { existingId: subjectId } : { newConcept: { label: draft.subject, body: `# ${draft.subject}\n\n${MEMBRAIN_CREATE_TEXT.subjectBody(draft.subject)}` } }
   const label = draft.subject ?? subjectLabel ?? ''
   const components = draft.components.map((item, index) => ({ key: `c${index}`, parentKey: item.parent === null ? null : `c${item.parent}`, relation: item.relation, kind: item.kind,
     ...(item.use ? { conceptId: item.use } : { newConcept: { label: item.name, body: `# ${item.name}\n\n${MEMBRAIN_CREATE_TEXT.componentBody(item.name, label || item.name)}` } }) }))
-  return { mode, subject, components, body: draft.body }
+  const record = mode === 'plan' && plannedTime ? plannedTimeRecord(plannedTime, draft.timeExpression ?? null) : null
+  return { mode, subject, components, body: draft.body, ...(record ? { plannedTime: record } : {}) }
 }
