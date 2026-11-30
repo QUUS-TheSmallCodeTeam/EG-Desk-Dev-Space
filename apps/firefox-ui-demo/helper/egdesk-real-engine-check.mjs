@@ -105,6 +105,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_BOARD_CHAT_RESTORE', // round l (L127): a Board's chat card reopens its saved conversation (screen only), default off
            'EGDESK_BOARD_THREAD_BIND', // round k (L77): a Board Thread's Board id (kept in the chat store, read as the place layer's first origin Board, shown on the screen), default off; the check has no Board Thread rooms
            'EGDESK_BOARD_CONSENT', // round k (L78): Board-level consent for decision features in Board conversations, default off
+           'EGDESK_BOARD_TOPIC', // round l (L126): Board topic save/reuse choices (needs EGDESK_BOARD_CONSENT), default off
            'EGDESK_PLACE_TOPICS_GRAPH', // round l (L103): a Board's topics also written to the ontology graph (observation edges), default off; needs EGDESK_PLACE_TOPICS
            'EGDESK_PLACE_TOPICS', // round j (L70): place topics (recorded after a turn, shown on the Board, summary line in the place layer), default off; needs the Desk store like placeContext
            'EGDESK_ONTOLOGY_SELF_SKIP', // round k (L75): ontology self-description documents left out of the turn candidates, default off; read by the bridge's collect

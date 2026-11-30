@@ -6403,13 +6403,14 @@
 
   // Round k (L78): the Board owner turns one decision feature on or off for this Board's conversations. Saves like commitBoardAgents; only agenda.consent changes.
   function boardConsentOn() { return state.codex?.boardConsentUi === true; }
+  function boardTopicOn() { return state.codex?.boardConsentUi === true && state.codex?.boardTopicUi === true; }
   function commitBoardConsent(projection, feature, on) {
     if (!boardConsentOn() || !projection || projection.jointAccess || !projection.boardId) return { changed: false, reason: 'off' };
     const id = projection.boardId;
     const store = coerceAgendaStore();
     const saved = store.agendas[id] || (projection.source?.agenda ? cloneJson(projection.source) : null);
     if (!saved?.agenda) return { changed: false, reason: 'invalid' };
-    const result = BoardConsent.setConsentFeature(saved, feature, on, Date.now());
+    const result = BoardConsent.setConsentFeature(saved, feature, on, Date.now(), boardTopicOn());
     if (!result.changed) return result;
     const snapshot = { ...result.body, savedAt: Date.now() };
     store.agendas[id] = snapshot;
@@ -6426,13 +6427,13 @@
     closeBoardRegionMenu();
     if (!boardConsentOn() || !anchor?.isConnected) return null;
     const text = BoardConsent.BOARD_CONSENT_TEXT;
-    const stored = () => BoardConsent.consentFeaturesOf((coerceAgendaStore().agendas[projection.boardId] || projection.source || {}));
-    const lines = BoardConsent.BOARD_CONSENT_ENABLEABLE.map(feature => {
+    const stored = () => BoardConsent.consentFeaturesOf((coerceAgendaStore().agendas[projection.boardId] || projection.source || {}), boardTopicOn());
+    const lines = BoardConsent.enableableFeatures(boardTopicOn()).map(feature => {
       const line = el('button', {
-        type: 'button', class: 'egd-board-menu-item', role: 'menuitemcheckbox', title: text.titles[feature],
+        type: 'button', class: 'egd-board-menu-item', role: 'menuitemcheckbox', title: text.titles[feature] || text.topicTitles[feature],
         data: { testid: 'board-consent-' + feature, projectionId: projection.id },
       });
-      const paint = () => { const on = stored().includes(feature); line.setAttribute('aria-checked', on ? 'true' : 'false'); line.textContent = (on ? '✓ ' : '　') + text.labels[feature]; };
+      const paint = () => { const on = stored().includes(feature); line.setAttribute('aria-checked', on ? 'true' : 'false'); line.textContent = (on ? '✓ ' : '　') + (text.labels[feature] || text.topicLabels[feature]); };
       line.onclick = (ev) => {
         ev.stopPropagation();
         const result = commitBoardConsent(projection, feature, !stored().includes(feature));
@@ -13635,7 +13636,7 @@
   function bridgeBoardConsentField(bridgeState) {
     const on = BoardConsent.boardConsentEnabled(bridgeState);
     if (!on && state.codex?.boardConsentUi === true) window.setTimeout(() => { try { closeBoardRegionMenu(); } catch {} }, 0);
-    return { boardConsentUi: on };
+    return { boardConsentUi: on, boardTopicUi: on && bridgeState?.capabilities?.boardTopic === true };
   }
 
   // Round j (L70): topic cards show only while the bridge reports capabilities.placeTopics (EGDESK_PLACE_TOPICS=on).

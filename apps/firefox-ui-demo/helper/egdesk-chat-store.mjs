@@ -1130,6 +1130,11 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
       const { role: r, quote, seq: s, spokenAt } = rec; return { role: r, quote, seq: s, spokenAt }
     },
     topicBoundary(clientThreadId) { ensureOpen(); return requireThread(clientThreadId).last_seq },
+    // Round l (L126): the seq just before one accepted message, so a topic record that starts at that message still sees it as the next turn. null when unknown.
+    topicBoundaryBefore(clientThreadId, localMessageId) {
+      ensureOpen(); const row = requireThread(clientThreadId), found = q.message.get(row.local_conversation_id, identifier(localMessageId, 'localMessageId'))
+      return found && Number.isSafeInteger(found.first_seq) && found.first_seq > 0 ? found.first_seq - 1 : null
+    },
     topicHistoryAdjacent(clientThreadId, afterSeq, beforeUserId) {
       ensureOpen(); const room = requireThread(clientThreadId), id = room.local_conversation_id
       const current = beforeUserId === null ? { first_seq: room.last_seq + 1 } : q.message.get(id, beforeUserId)
@@ -1151,16 +1156,19 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     },
     // A pair is one accepted request and its ONE live, confirmed final in a durably
     // completed native run. A terminal snapshot, imported row or commentary alone is not proof.
-    topicPairSource({ clientThreadId, conversationId, agentId, ownerHash, user, assistant }) {
+    // Round l (L126, flag EGDESK_BOARD_TOPIC, default off in the callers): board = { roomClientThreadId, boardId } asks for the pair of one Agent's own
+    // Board Thread (the same per-run check as boardSpeechSource, 20000 characters, one requestId and runId). Without board, a Board run is still refused.
+    topicPairSource({ clientThreadId, conversationId, agentId, ownerHash, user, assistant, board = null }) {
       ensureOpen()
       const scope = { clientThreadId, conversationId, agentId, ownerHash }
+      if (board && (typeof board.boardId !== 'string' || !board.boardId || typeof board.roomClientThreadId !== 'string' || !board.roomClientThreadId)) return null
       if (!user?.localMessageId || !assistant?.localMessageId || !Number.isSafeInteger(assistant.seq)) return null
-      const u = verifiedUtterance(this, { ...scope, localMessageId: user.localMessageId, role: 'user', seq: user.seq ?? null }, 20000)
-      const a = u && verifiedUtterance(this, { ...scope, localMessageId: assistant.localMessageId, role: 'assistant', seq: assistant.seq }, 20000)
+      const u = verifiedUtterance(this, { ...scope, localMessageId: user.localMessageId, role: 'user', seq: user.seq ?? null }, 20000, board)
+      const a = u && verifiedUtterance(this, { ...scope, localMessageId: assistant.localMessageId, role: 'assistant', seq: assistant.seq }, 20000, board)
       if (!a || a.requestId !== u.requestId || a.localRunId !== u.localRunId || a.runId !== u.runId || a.seq <= u.seq) return null
       const id = requireThread(clientThreadId).local_conversation_id, r = q.run.get(id, a.localRunId), run = r && parse(r.public_json)
       if (!run || run.status !== 'completed' || run.engine?.id !== 'codex' || run.runId !== a.runId || run.requestId !== u.requestId ||
-          run.conversationId !== conversationId || run.profileBinding?.profileId !== agentId || run.board || run.stateless || run.truncated || run.error) return null
+          run.conversationId !== conversationId || run.profileBinding?.profileId !== agentId || (board ? (run.board?.roomClientThreadId !== board.roomClientThreadId || run.board?.profileId !== agentId) : run.board) || run.stateless || run.truncated || run.error) return null
       const finals = run.messages?.filter(m => m.role === 'assistant' && m.phase === 'final_answer')
       if (finals?.length !== 1 || finals[0].localMessageId !== assistant.localMessageId || finals[0].completionConfirmed !== true || finals[0].text !== a.quote) return null
       const terminal = db.prepare("SELECT seq,json_extract(details_json,'$.status') AS status FROM events WHERE local_conversation_id=? AND event='run.completed' AND local_run_id=? AND run_id=? AND request_id=? ORDER BY seq DESC LIMIT 1").get(id, u.localRunId, a.runId, u.requestId)
