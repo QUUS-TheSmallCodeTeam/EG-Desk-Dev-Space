@@ -128,6 +128,24 @@ export function planDescription(graph, snapshotId) {
 }
 
 /**
+ * planSnapshotSummary(graph, snapshotId) → the plan snapshot node's own summary sentence as one line (at most PLAN_SUMMARY_MAX characters), or ''.
+ * Round l (L130, flag EGDESK_MEMBRAIN_PLAN_SUMMARY): a plan made in conversation carries a sentence of its own ('회사 서버를 서버 랙으로 바꿀 계획이다.').
+ * planItemSummary(graph, snapshotId, { rich }) → what the decision model reads beside the plan's title: rich off = planDescription (as before);
+ * rich on = 'node summary | planDescription' (either part alone when the other is empty). Never decides anything.
+ */
+export const PLAN_SUMMARY_MAX = 200
+export function planSnapshotSummary(graph, snapshotId) {
+  const nodes = (Array.isArray(graph?.nodes) ? graph.nodes : []).filter(node => node && node.snapshotId === snapshotId && typeof node.summary === 'string' && node.summary.trim())
+  const node = nodes.find(item => item.type === 'composite_snapshot') ?? nodes[0]
+  return node ? compactText(node.summary, PLAN_SUMMARY_MAX) : ''
+}
+export function planItemSummary(graph, snapshotId, { rich = false } = {}) {
+  const held = planDescription(graph, snapshotId)
+  if (!rich) return held
+  return [planSnapshotSummary(graph, snapshotId), held].filter(Boolean).join(' | ')
+}
+
+/**
  * planStructureChange({ graph, snapshotId, planTitle, message, client, thresholds?, timeoutMs?, signal? })
  * Round k (L76). After the decision model said 'changed', it also picks, in two choices, (a) which occurrence of that plan is replaced (or none) and
  * (b) by which concept of the graph (same layer and type as the replaced one) or none of them. The choices are the model's; code only builds the
@@ -187,12 +205,12 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
  * anything unsure, unreadable, failing, or a different target that cannot be named is 'rest' (nothing is proposed). Nothing is written here.
  * → { status: 'same'|'structure'|'rest', structure?, receipt }
  */
-export async function planCompleteTarget({ graph, snapshotId, planTitle, message, client, thresholds: overrides, timeoutMs, signal, recent = [] } = {}) {
+export async function planCompleteTarget({ graph, snapshotId, planTitle, message, client, thresholds: overrides, timeoutMs, signal, recent = [], richSummary = false } = {}) {
   const thresholds = decisionThresholds(overrides)
   const hasParts = (Array.isArray(graph?.occurrences) ? graph.occurrences : []).some(item => item?.snapshotId === snapshotId && item.parentRef != null)
   if (!client || !hasParts) return { status: 'same', receipt: null }
   const only = cleanRecent(recent).length ? RECENT_ONLY_THIS : ''
-  const held = planDescription(graph, snapshotId)
+  const held = richSummary ? planItemSummary(graph, snapshotId, { rich: true }) : planDescription(graph, snapshotId) // L130: flag EGDESK_MEMBRAIN_PLAN_SUMMARY adds the plan node's own sentence
   const options = uniqueOptions([
     { label: TARGET_SAME, description: "The message speaks of the plan's own listed parts as they are.", item: 'same' },
     { label: TARGET_DIFFERENT, description: "The message speaks of something other than the plan's listed parts (another thing instead of one of them).", item: 'different' }])
@@ -221,7 +239,7 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
  *   With both, a proposal from an Agent's conversation is written as that Agent's own record (the common layer stays as it is) unless the person
  *   confirms with scope 'common' (the 'promote' button). Without them (flag off) nothing below changes.
  */
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -244,6 +262,8 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   const recentOn = () => { try { return on() && (typeof recentContext === 'function' ? recentContext() : recentContext) === true } catch { return false } }
   // Round l (L129, flag EGDESK_MEMBRAIN_COMPLETE_CHECK, default off): a completion report is checked against the plan's own parts before it is proposed.
   const completeCheckOn = () => { try { return on() && (typeof completeCheck === 'function' ? completeCheck() : completeCheck) === true } catch { return false } }
+  // Round l (L130, flag EGDESK_MEMBRAIN_PLAN_SUMMARY, default off): an open plan's summary for the decision model also carries the plan node's own sentence.
+  const planSummaryOn = () => { try { return on() && (typeof planSummary === 'function' ? planSummary() : planSummary) === true } catch { return false } }
   const pending = new Map()
   const jobs = new Map()
   const activeStore = async () => { try { return (typeof store === 'function' ? await store() : store) ?? null } catch { return null } }
@@ -277,7 +297,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     // Round j (Main, iso run): with only its title and 'planned item' the decision model stayed unsure which plan a report was about.
     // Each open plan now also carries the labels its own snapshot holds, as the ontology wrote them (no rule picks anything here).
     const openItems = candidatesFromOntologyGraph(graph).filter(item => item.id.startsWith(SNAPSHOT_PREFIX) && item.timeSlice === 'planned')
-      .map(item => item.summary ? item : { ...item, summary: planDescription(graph, item.id.slice(SNAPSHOT_PREFIX.length)) })
+      .map(item => item.summary ? item : { ...item, summary: planItemSummary(graph, item.id.slice(SNAPSHOT_PREFIX.length), { rich: planSummaryOn() }) })
     const planRecent = recentOn() ? await earlierOf(turn, text) : []
     const plan = await planTimelineTransition({ message: text, openItems, client, thresholds, ...(planRecent.length ? { recent: planRecent } : {}) })
     if (resting()) return { status: 'skipped', reason: 'provider_fallback' } // the main provider failed during this very turn
@@ -336,7 +356,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     // Round l (L129): does the completion speak of the plan's own parts, or of something else? Different and named: proposed as completed WITH the change; different but unsure: rested.
     let checked = null
     if (kind === 'complete' && completeCheckOn()) {
-      checked = await planCompleteTarget({ graph, snapshotId: proposal.itemId.slice(SNAPSHOT_PREFIX.length), planTitle: proposal.title, message: text, client, thresholds, ...(planRecent.length ? { recent: planRecent } : {}) })
+      checked = await planCompleteTarget({ graph, snapshotId: proposal.itemId.slice(SNAPSHOT_PREFIX.length), planTitle: proposal.title, message: text, client, thresholds, ...(planRecent.length ? { recent: planRecent } : {}), ...(planSummaryOn() ? { richSummary: true } : {}) })
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
       if (checked.status === 'rest' || (checked.status === 'structure' && agent)) return { status: 'uncertain', reason: 'complete_target', receipt: { ...plan.receipt, completeTarget: checked.receipt } }
     }

@@ -12,7 +12,7 @@ import { performance } from 'node:perf_hooks'
 import { DecisionError } from './egdesk-decision-client.mjs'
 import { createEgressGate, modelDataPermissions } from './egdesk-decision-egress.mjs'
 import { candidatesFromOntologyGraph, planTimelineTransition, prepareTurnContext } from './egdesk-context-setup.mjs'
-import { planDescription, planStructureChange, CONCEPT_NONE } from './egdesk-membrain-ontology.mjs'
+import { planItemSummary, planStructureChange, CONCEPT_NONE } from './egdesk-membrain-ontology.mjs'
 import { decisionThresholds } from './egdesk-decision-questions.mjs'
 import { COMPARE_SCENARIOS } from './egdesk-decision-compare-scenarios.mjs'
 
@@ -88,10 +88,34 @@ export function graphStates(seed) {
 }
 
 // ---- tasks -----------------------------------------------------------------------------------------------------------------------------------
-export function openPlansOf(graph) {
+// rich (L130, flag EGDESK_MEMBRAIN_PLAN_SUMMARY): the plan node's own sentence in front, as the app builds it; off = as before
+export function openPlansOf(graph, { rich = false } = {}) {
   return candidatesFromOntologyGraph(graph).filter(item => item.id.startsWith(SNAPSHOT_PREFIX) && item.timeSlice === 'planned')
-    .map(item => (item.summary ? item : { ...item, summary: planDescription(graph, item.id.slice(SNAPSHOT_PREFIX.length)) }))
+    .map(item => (item.summary ? item : { ...item, summary: planItemSummary(graph, item.id.slice(SNAPSHOT_PREFIX.length), { rich }) }))
 }
+
+// ---- flag combinations (L130) ------------------------------------------------------------------------------------------------------------------
+// A combination is a provider entry with a name suffix: default (nothing), rich (EGDESK_MEMBRAIN_PLAN_SUMMARY), ctx (earlier messages, EGDESK_MEMBRAIN_RECENT_CONTEXT),
+// rich-ctx (both). Its records carry the provider name 'gemini-rich', so the metrics tables and the agreement rates treat each as one column.
+export const COMBO_NAMES = Object.freeze(['default', 'rich', 'ctx', 'rich-ctx'])
+export function parseCombos(text) {
+  const names = String(text ?? '').split(',').map(s => s.trim()).filter(Boolean)
+  const list = names.length === 1 && names[0] === 'all' ? [...COMBO_NAMES] : names
+  const bad = list.filter(n => !COMBO_NAMES.includes(n))
+  if (bad.length || !list.length) throw new RangeError(`unknown combination: ${bad.join(', ') || '(none)'}; use all or ${COMBO_NAMES.join(',')}`)
+  return [...new Set(list)]
+}
+/** providers x combos → provider entries (richSummary, recent set per combo); recent: the earlier messages the ctx combos send. Without combos the providers are returned as they are. */
+export function expandCombos(providers, { combos = null, recent = [] } = {}) {
+  if (!combos) return providers
+  const out = []
+  for (const provider of providers) for (const combo of combos) {
+    out.push({ ...provider, name: combo === 'default' ? provider.name : `${provider.name}-${combo}`, combo,
+      richSummary: combo === 'rich' || combo === 'rich-ctx', ...(combo === 'ctx' || combo === 'rich-ctx' ? { recent: cleanRecentList(recent) } : {}) })
+  }
+  return out
+}
+const cleanRecentList = list => (Array.isArray(list) ? list.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim()) : [])
 
 /** The (scenario, task, variant) groups of a run, in run order: all providers answer one group before the next one starts. */
 export function buildGroups({ scenarios = COMPARE_SCENARIOS, variants = DEFAULT_VARIANTS, only = null } = {}) {
@@ -167,7 +191,8 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
   const records = []
   const order = COMPARE_VARIANTS[variant]
   if (task === 'transition') {
-    const plan = await planTimelineTransition({ message: scenario.message, openItems: order(openPlansOf(graph)), client, thresholds, timeoutMs })
+    const recent = provider.recent?.length ? { recent: provider.recent } : {}
+    const plan = await planTimelineTransition({ message: scenario.message, openItems: order(openPlansOf(graph, { rich: provider.richSummary === true })), client, thresholds, timeoutMs, ...recent })
     const callsAfterPlan = calls, latAfterPlan = latencies.slice()
     if (plan.status === 'fallback' || plan.status === 'skipped') {
       records.push({ ...base, task: 'transition', outcome: null, decision: plan.status, correct: null, confident: false, error: plan.reason ?? lastError ?? 'skipped', latencies: latAfterPlan, calls: callsAfterPlan })
@@ -179,7 +204,7 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
     }
     if (plan.status === 'needs_reasoning' && plan.item?.id?.startsWith(SNAPSHOT_PREFIX)) {
       const before = calls, latBefore = latencies.length
-      const changed = await planStructureChange({ graph, snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), planTitle: plan.item.title, message: scenario.message, client, thresholds, timeoutMs })
+      const changed = await planStructureChange({ graph, snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), planTitle: plan.item.title, message: scenario.message, client, thresholds, timeoutMs, ...recent })
       const expect = scenario.expect?.structure
       const r = changed.receipt
       const failed = changed.status === 'fallback'
@@ -232,7 +257,7 @@ export async function runComparison({ providers, graph, scenarios = COMPARE_SCEN
     }
     onGroup?.({ done: records.length, calls: counter.used })
   }
-  const providerInfo = ready.map(p => ({ name: p.name, thresholds: decisionThresholds(p.thresholds) }))
+  const providerInfo = ready.map(p => ({ name: p.name, thresholds: decisionThresholds(p.thresholds), ...(p.combo ? { combo: p.combo } : {}) }))
   return { providers: providerInfo, variants, calls: counter.used, maxCalls, capped: counter.capped || skippedGroups.length > 0, skippedGroups, records }
 }
 
@@ -302,6 +327,26 @@ export function formatMetricsTable(metrics) {
   return lines
 }
 
+/** L130: one line per (sentence, order) with each column's decision and whether it matched the answer table; for the measured-sentence run (--live). */
+export function formatScenarioTable(run) {
+  const names = run.providers.map(p => p.name)
+  const rows = [['문장', ...names]]
+  const ids = [...new Set(run.records.filter(r => r.task === 'transition').map(r => r.scenario))]
+  for (const id of ids) for (const variant of run.variants) {
+    const cell = name => {
+      const r = run.records.find(x => x.scenario === id && x.task === 'transition' && x.variant === variant && x.provider === name)
+      if (!r) return '-'
+      const c = r.confidence?.plan != null ? ` plan ${r.confidence.plan.toFixed(2)}` : ''
+      return `${r.error ? `error:${r.error}` : r.decision}${c} ${r.correct === null ? '' : r.correct ? 'O' : 'X'}`.trim()
+    }
+    rows.push([`${id}/${variant}`, ...names.map(cell)])
+  }
+  const width = rows[0].map((_, c) => Math.max(...rows.map(r => [...r[c]].length)))
+  const lines = rows.map(r => r.map((cell, c) => cell + ' '.repeat(width[c] - [...cell].length)).join('  ').trimEnd())
+  lines.splice(1, 0, width.map(w => '-'.repeat(w)).join('  '))
+  return lines
+}
+
 /** Throws when any secret value appears in the text about to be printed or written. Secrets shorter than 8 characters are ignored. */
 export function assertNoSecrets(text, secrets) {
   const body = typeof text === 'string' ? text : JSON.stringify(text)
@@ -353,20 +398,22 @@ export function oracleClient(scenarios = COMPARE_SCENARIOS, { latencyMs = () => 
 }
 
 /** dryRun({ graph, scenarios?, variants?, only?, providers? }) → { groups, requests, byGroup[], estimate }; sends nothing and needs no key. */
-export async function dryRun({ graph, scenarios = COMPARE_SCENARIOS, variants = DEFAULT_VARIANTS, only = null, providerNames = ['provider'] } = {}) {
+export async function dryRun({ graph, scenarios = COMPARE_SCENARIOS, variants = DEFAULT_VARIANTS, only = null, providerNames = ['provider'], combos = null, recent = [] } = {}) {
   const graphs = graphStates(graph)
   const out = []
-  for (const group of buildGroups({ scenarios, variants, only })) {
+  const comboList = combos ? expandCombos([{ name: 'dry' }], { combos, recent }) : [null]
+  for (const combo of comboList) for (const group of buildGroups({ scenarios, variants, only })) {
     const log = []
-    const provider = { name: 'dry', client: dryAnswerClient(group.scenario, log), thresholds: {} }
+    const provider = { name: 'dry', client: dryAnswerClient(group.scenario, log), thresholds: {}, ...(combo ? { combo: combo.combo, richSummary: combo.richSummary, ...(combo.recent ? { recent: combo.recent } : {}) } : {}) }
     const gate = createEgressGate(modelDataPermissions({ runActive: true, memoryScope: { allows: () => true } }))
     provider.guarded = gate.guardClient(provider.client, ['run_text', 'memory_page'])
     const counter = { used: 0, max: 1000, capped: false }
     await runOne({ group, provider, graphs, counter })
-    out.push({ scenario: group.scenario.id, task: group.task, variant: group.variant, requests: log.length,
+    out.push({ scenario: group.scenario.id, task: group.task, variant: group.variant, ...(combo ? { combo: combo.combo } : {}), requests: log.length,
       questions: log.map(r => r.questions.length), firstChoices: log.map(r => { const q = r.questions.find(x => x.type === 'choice'); return q ? q.choices.slice(0, 2).map(x => x.value) : [] }),
-      inputChars: log.map(r => JSON.stringify(r.input).length) })
+      inputChars: log.map(r => JSON.stringify(r.input).length),
+      ...(combo && group.task === 'transition' ? { planSummaries: openPlansOf(graphs[group.scenario.graph], { rich: combo.richSummary }).map(item => item.summary) } : {}) })
   }
-  const estimate = estimateCalls({ scenarios, variants, providers: providerNames.length, only })
-  return { dry: true, byGroup: out, requestsBuiltPerProvider: out.reduce((n, g) => n + g.requests, 0), estimate }
+  const estimate = estimateCalls({ scenarios, variants, providers: providerNames.length * (combos ? combos.length : 1), only })
+  return { dry: true, byGroup: out, requestsBuiltPerProvider: out.reduce((n, g) => n + g.requests, 0) / (combos ? combos.length : 1), estimate }
 }
