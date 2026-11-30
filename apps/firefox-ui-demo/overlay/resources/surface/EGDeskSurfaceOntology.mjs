@@ -424,6 +424,13 @@ export function createOntologyZone(deps) {
     if (!ONTOLOGY_TIME_PANE_ORDER.includes(localState.activePane)) localState.activePane = 'present';
     if (!ONTOLOGY_LAYER_ORDER.includes(localState.activeLayer)) setOntologyLayer(localState, 'virtual');
     // Round j (L70): a place topic asked for this concept (card._ontologyState.pendingConceptId, set by the Board topic card). Prefer the pane already shown, then present, then the first one.
+    // Round j (L74): a snapshot topic asks for that snapshot's root (pendingSnapshotId = the graph's snapshotId, e.g. company-server@present); no such snapshot → the concept path below.
+    if (localState.pendingSnapshotId) {
+      const snapshot = model.snapshots.find((item) => item.snapshotId === localState.pendingSnapshotId);
+      const root = snapshot ? model.byRef.get(snapshot.rootRef) : null;
+      localState.pendingSnapshotId = null;
+      if (root) { localState.pendingConceptId = null; localState.selectedRefId = root.refId; localState.selectedId = root.refId; localState.activePane = root.timeSlice; setOntologyLayer(localState, root.layer); }
+    }
     if (localState.pendingConceptId) {
       const wanted = model.occurrences.filter((occurrence) => occurrence.conceptId === localState.pendingConceptId);
       const hit = wanted.find((occurrence) => occurrence.timeSlice === localState.activePane) || wanted.find((occurrence) => occurrence.timeSlice === 'present') || wanted[0];

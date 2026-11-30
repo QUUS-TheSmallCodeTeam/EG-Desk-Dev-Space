@@ -16,14 +16,15 @@ const SEL = [
   { id: 'ontology:server', title: '회사 서버 · 현재 MacBook', timeSlice: 'present' },
   { id: 'ontology:rack', title: '계획 랙 서버', timeSlice: 'planned' },
   { id: 'place:it', title: 'A사 › 전산', timeSlice: 'present' },
-  { id: 'ontology-snapshot:s1', title: 'snap', timeSlice: 'present' },
+  { id: 'selected:s1', title: 'snap', timeSlice: 'present' }, // L74: was ontology-snapshot:s1 (not a topic then); a non-topic stand-in keeps every old expectation as it was
   { id: 'ontology:server', title: 'dup', timeSlice: 'present' },
 ]
 
-test('placeTopicPicks: only ontology: items, once each, slice kept, bad slice becomes unknown', () => {
+test('placeTopicPicks: only ontology: and ontology-snapshot: items, once each, slice kept, bad slice becomes unknown', () => {
   const picks = P.placeTopicPicks([...SEL, { id: 'ontology:x', timeSlice: 'weird' }, null, { id: 'ontology:' }])
   assert.deepEqual(picks.map(p => [p.id, p.timeSlice]), [['ontology:server', 'present'], ['ontology:rack', 'planned'], ['ontology:x', 'unknown']])
   assert.equal(picks[2].title, 'x')
+  assert.deepEqual(P.placeTopicPicks([{ id: 'ontology-snapshot:' }, { id: 'place:it' }, { id: 'ontology-snapshot:a@b', title: '회사 서버 · 계획', timeSlice: 'planned' }]).map(p => [p.id, p.title, p.timeSlice]), [['ontology-snapshot:a@b', '회사 서버 · 계획', 'planned']])
   assert.deepEqual(P.placeTopicPicks(undefined), [])
 })
 
@@ -237,4 +238,57 @@ test('bridge wiring: flag read once per place, listed as capability and in the r
   assert.match(runtime, /this\.startTurnMemoryWrite\(run\)[^\n]*\n\s*this\.recordPlaceTopics\(run\)/)
   const surface = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
   assert.match(surface, /if \(state\.codex\?\.placeTopicsUi === true\) syncBoardRegionTopics\(region, projection\)/)
+})
+
+const SNAP = { id: 'ontology-snapshot:company-server@present', title: '회사 서버 · 현재', timeSlice: 'present' }
+const SNAP_F = { id: 'ontology-snapshot:company-server@future', title: '회사 서버 · 미래', timeSlice: 'planned' }
+
+test('L74 snapshot topics: recorded with their slice, merged, old concept-only records read unchanged', () => {
+  const list = P.mergeTopics([], P.placeTopicPicks([SNAP, SNAP_F, { id: 'ontology:server', title: '회사 서버', timeSlice: 'unknown' }]), { turnId: 't', at: 1 })
+  assert.deepEqual(list.map(t => [t.id, t.timeSlice, t.count]).sort(), [['ontology-snapshot:company-server@future', 'planned', 1], ['ontology-snapshot:company-server@present', 'present', 1], ['ontology:server', 'unknown', 1]])
+  const again = P.mergeTopics(list, P.placeTopicPicks([SNAP]), { turnId: 't2', at: 5 })
+  assert.equal(again.find(t => t.id === SNAP.id).count, 2)
+  const old = JSON.stringify({ topics: [{ id: 'ontology:server', title: '회사 서버', timeSlice: 'unknown', count: 2, firstAt: 1, lastAt: 2, turns: [{ turnId: 'a', at: 1 }] }] })
+  assert.deepEqual(P.normalizeTopics(old).map(t => [t.id, t.title, t.count]), [['ontology:server', '회사 서버', 2]])
+  assert.equal(P.snapshotIdOfTopic(SNAP), 'company-server@present')
+  assert.equal(P.conceptIdOfTopic(SNAP), '')
+  assert.equal(P.snapshotIdOfTopic({ id: 'ontology:server' }), '')
+})
+
+test('L74 labels: the snapshot time tail is said once; the summary line too', () => {
+  assert.equal(P.topicLabel(SNAP), '회사 서버 · 현재')
+  assert.equal(P.topicLabel(SNAP_F), '회사 서버 · 계획')
+  assert.equal(P.topicLabel({ id: 'ontology-snapshot:x', title: '배포', timeSlice: 'unknown' }), '배포 · 시점 불명')
+  assert.equal(P.topicLabel({ id: 'ontology:server', title: '회사 서버 · 현재 MacBook', timeSlice: 'present' }), '회사 서버 · 현재 MacBook · 현재')
+  assert.equal(P.topicSummaryLine([{ ...SNAP, count: 1, lastAt: 1 }]), '이 장소의 주제: 회사 서버 (현재)')
+})
+
+test('L74 chips: snapshot as name · time once, unknown time shows only the name, snapshot wins over the same-name concept, at most 4, same tail rule as the helper', () => {
+  const concept = { id: 'ontology:server', title: '회사 서버', timeSlice: 'unknown' }
+  const chips = Screen.topicChips([concept, SNAP, SNAP_F, { id: 'ontology:macbook', title: 'MacBook', timeSlice: 'unknown' }])
+  assert.deepEqual(chips.map(c => [c.kind, c.title, c.label, c.snapshotId, c.conceptId]), [
+    ['snapshot', '회사 서버', '현재', 'company-server@present', ''], ['snapshot', '회사 서버', '계획', 'company-server@future', ''], ['concept', 'MacBook', '', '', 'macbook']])
+  assert.equal(Screen.topicChips([concept]).length, 1)
+  assert.equal(Screen.topicChips([concept])[0].label, '')
+  assert.equal(Screen.topicChips(Array.from({ length: 9 }, (_, i) => ({ id: `ontology-snapshot:s${i}@present`, title: `s${i} · 현재`, timeSlice: 'present' }))).length, 4)
+  for (const t of [SNAP, SNAP_F, { id: 'ontology-snapshot:q', title: 'Q · future', timeSlice: 'past' }, { id: 'ontology-snapshot:r', title: 'R', timeSlice: 'present' }])
+    assert.equal(Screen.topicChips([t])[0].title, P.topicName(t))
+  assert.deepEqual(Screen.topicChips([{ id: 'ontology:server', title: '서버', timeSlice: 'planned' }, { id: 'ontology-snapshot:', title: 'x' }]).map(c => [c.conceptId, c.label]), [['server', '계획']])
+})
+
+test('L74 snapshot ids line up with the ontology graph and the candidate ids; the window knows pendingSnapshotId', async () => {
+  const { candidatesFromOntologyGraph } = await import('./egdesk-context-setup.mjs')
+  const graph = JSON.parse(readFileSync(new URL('../overlay/resources/ontology/graph.json', import.meta.url), 'utf8'))
+  const cands = candidatesFromOntologyGraph(graph).filter(c => c.id.startsWith('ontology-snapshot:'))
+  assert.ok(cands.length >= 2)
+  for (const c of cands) {
+    const snap = graph.snapshots.find(x => x.snapshotId === P.snapshotIdOfTopic(c))
+    assert.ok(snap, c.id)
+    assert.ok(graph.snapshots.find(x => x.rootRef === snap.rootRef && x.snapshotId === snap.snapshotId))
+    const chip = Screen.topicChips(P.placeTopicPicks([c]))[0]
+    assert.equal(chip.snapshotId, snap.snapshotId)
+    assert.ok(chip.label === '' || chip.label === P.PLACE_TOPIC_TEXT.slices[c.timeSlice])
+  }
+  const win = readFileSync(new URL('../overlay/resources/surface/EGDeskSurfaceOntology.mjs', import.meta.url), 'utf8')
+  assert.match(win, /pendingSnapshotId[\s\S]{0,200}snapshotId === localState\.pendingSnapshotId/)
 })

@@ -6476,10 +6476,12 @@
   }
 
   // Round j (L70): open the ontology window (or bring the open one forward) on one concept; the concept is found when the graph is drawn (pendingConceptId).
-  function openOntologyConcept(conceptId) {
-    if (typeof conceptId !== 'string' || !conceptId) return null;
-    const card = spawnOntologyMapCard({ selectedConceptId: conceptId });
-    if (card?._ontologyState) { card._ontologyState.pendingConceptId = conceptId; card._ontologyRender?.(); }
+  // Round j (L74): snapshotId (`company-server@present`) asks for that snapshot's root; the window falls back to the concept when it has no such snapshot.
+  function openOntologyConcept(conceptId, snapshotId) {
+    const snapshot = typeof snapshotId === 'string' ? snapshotId : '';
+    if ((typeof conceptId !== 'string' || !conceptId) && !snapshot) return null;
+    const card = spawnOntologyMapCard(conceptId ? { selectedConceptId: conceptId } : {});
+    if (card?._ontologyState) { card._ontologyState.pendingConceptId = conceptId || null; card._ontologyState.pendingSnapshotId = snapshot || null; card._ontologyRender?.(); }
     return card;
   }
   // Round j (L70): the topics of a Board (ontology items its turns used), as a few cards under the Board name: title and time slice. A click opens the concept in the
@@ -6509,17 +6511,17 @@
   }
   function renderBoardRegionTopics(region, projection, entry) {
     const chips = PlaceTopics.topicChips(entry.topics);
-    const sig = JSON.stringify(chips.map(chip => [chip.id, chip.title, chip.slice]));
+    const sig = JSON.stringify(chips.map(chip => [chip.id, chip.title, chip.slice, chip.label]));
     if (region._egdTopicSig === sig) return;
     region._egdTopicSig = sig;
     region.querySelector('.egd-board-region-topics')?.remove();
     if (!chips.length) return;
     const text = PlaceTopics.PLACE_TOPIC_TEXT;
     region.appendChild(el('div', { class: 'egd-board-region-topics', role: 'group', 'aria-label': text.groupLabel, data: { testid: 'board-region-topics' } },
-      ...chips.map(chip => el('button', { type: 'button', class: 'egd-board-region-topic', title: `${chip.title} · ${chip.label} (${text.chipHint})`,
-        'aria-label': `${chip.title}, ${chip.label}, ${text.chipHint}`, data: { testid: 'board-region-topic', conceptId: chip.conceptId, slice: chip.slice },
-        onclick: ev => { ev.stopPropagation(); try { openOntologyConcept(chip.conceptId); } catch {} } },
-        el('span', { class: 'egd-board-region-topic-title' }, chip.title), el('span', { class: 'egd-board-region-topic-slice' }, chip.label)))));
+      ...chips.map(chip => el('button', { type: 'button', class: 'egd-board-region-topic', title: `${chip.label ? `${chip.title} · ${chip.label}` : chip.title} (${text.chipHint})`,
+        'aria-label': `${[chip.title, chip.label].filter(Boolean).join(', ')}, ${text.chipHint}`, data: { testid: 'board-region-topic', conceptId: chip.conceptId, snapshotId: chip.snapshotId, slice: chip.slice },
+        onclick: ev => { ev.stopPropagation(); try { openOntologyConcept(chip.conceptId, chip.snapshotId); } catch {} } },
+        el('span', { class: 'egd-board-region-topic-title' }, chip.title), ...(chip.label ? [el('span', { class: 'egd-board-region-topic-slice' }, chip.label)] : [])))));
   }
 
   // Click on a placed Agent: pick how far it may see, or take it off this Board. Shares the Board menu's one open-menu slot.
