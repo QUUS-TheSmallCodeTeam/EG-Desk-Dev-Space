@@ -1000,6 +1000,7 @@ export class CodexChatRuntime {
     this.browserRunJobs = new Set() // in-run resumes of the objective loop (never awaited by a request)
     this.turnAliases = new Map() // runKey(thread, later native turn) -> the run id that turn continues (a held-open browser-task run)
     this.foreignThreads = new Set() // native threads that hold a turn EG-Desk did not run, or whose history could not be compared (L7 c25); bounded
+    this.resumeGapThreads = new Set() // L86: Claude threads whose CLI process ended since their last turn; not live until the next turn starts; bounded
     this.compactedThreads = new Set() // native threads whose context the engine said was compacted (see compactionSignal); bounded
     this.topicAnswerGuards = new WeakMap() // private, bounded proof; never checkpointed
     this.topicIntakes = new WeakMap() // accepted local request -> prospective generation, never copied to checkpoints
@@ -1677,7 +1678,7 @@ export class CodexChatRuntime {
     for (const map of [this.directChatBindings, this.threads, this.threadResumeCwds, this.threadToolOwners, this.threadToolManifests, this.threadToolManifestStatus, this.threadSessions, this.pendingStarts, this.pendingResumes]) {
       for (const conversationId of [...map.keys()]) if (ownThread(conversationId)) map.delete(conversationId)
     }
-    for (const set of [this.browserRegisteredThreads, this.loadedThreads, this.uncertainThreads, this.incompleteHistory]) {
+    for (const set of [this.browserRegisteredThreads, this.loadedThreads, this.uncertainThreads, this.incompleteHistory, this.resumeGapThreads]) {
       for (const conversationId of [...set]) if (ownThread(conversationId)) set.delete(conversationId)
     }
     if (engineId === 'codex') {
@@ -4407,6 +4408,10 @@ export class CodexChatRuntime {
     // Read before the public-event filter below, which drops item types it does not show.
     const compacted = compactionSignal(message)
     if (compacted) this.markContextCompacted(compacted)
+    // L86: a Claude CLI process that held this conversation ended (idle exit, model change, eviction, crash); the next turn resumes it from the
+    // session file and a compaction in between cannot be known, so the thread stops being live until that turn starts.
+    if (message?.method === 'thread/processEnded' && idText(message.params?.threadId)) { this.markProcessGap(message.params.threadId); return Promise.resolve() }
+    if (message?.method === 'turn/started' && idText(message.params?.threadId)) this.resumeGapThreads.delete(message.params.threadId)
     const event = cleanNotification(message.method, message.params, engineId || this.threadEngine(idText(message.params?.threadId)))
     if (!event) return Promise.resolve()
     event.inbound = inbound
@@ -4976,7 +4981,7 @@ export class CodexChatRuntime {
       // under 'on' and where delivery receipts are trusted: a Codex thread (compaction is reported there and clears them). Advisory records only.
       // Internal flag turnMemory.pruneHeld (bridge EGDESK_TURN_MEMORY_PRUNE_HELD=on), off by default.
       // Receipts count only while the thread is live in this process (L7 c24): a resumed or forked thread may have been compacted unseen.
-      const thread = mode === 'on' && this.pruneHeldFlag() && context.engine?.id === 'codex' && typeof context.conversationId === 'string' && context.conversationId &&
+      const thread = mode === 'on' && this.pruneHeldFlag() && this.compactionReported(context) && typeof context.conversationId === 'string' && context.conversationId &&
         this.turnPosition(context).reason === 'live_thread' ? context.conversationId : null
       const { kept: candidates, pruned } = thread ? await pruneContextCandidates(Array.isArray(collected) ? collected : [], {
         sent: this.contextDelivered.get(thread) ?? null, memoryReceipts: this.turnMemoryDelivered.get(thread)?.pages ?? null }) : { kept: Array.isArray(collected) ? collected : [], pruned: [] }
@@ -5093,7 +5098,7 @@ export class CodexChatRuntime {
       try { speechConsent = speechSource?.allowed?.() === true } catch { speechConsent = false }
       // Only a LIVE thread (loaded by this process and followed since): after a bridge restart or on a thread this process has not loaded
       // (resume, a fork's first turn) a compaction may have happened unseen, so the gate stays closed (L7 c24).
-      const threadReply = context.engine?.id === 'codex' && this.turnPosition(context).reason === 'live_thread'
+      const threadReply = this.compactionReported(context) && this.turnPosition(context).reason === 'live_thread'
       const gate = createEgressGate(modelDataPermissions({ speechConsent, threadReply }))
       if (!gate.allows('previous_reply') && !gate.allows('speech_history')) return null
       const last = (this.store?.listMessages?.(context.clientThreadId)?.messages ?? []).filter(m => m.role === 'assistant' && m.status !== 'streaming' && m.status !== 'error').at(-1)
@@ -5534,7 +5539,7 @@ export class CodexChatRuntime {
   noteContextDelivered(run, context, result) {
     try {
       const cid = run.conversationId
-      if (!this.pruneHeldFlag() || context.engine?.id !== 'codex' || typeof cid !== 'string' || !cid || !(result?.deliveredKeys instanceof Map) || !result.deliveredKeys.size) return
+      if (!this.pruneHeldFlag() || !this.compactionReported(context) || typeof cid !== 'string' || !cid || !(result?.deliveredKeys instanceof Map) || !result.deliveredKeys.size) return
       const map = new Map([...(this.contextDelivered.get(cid) ?? []), ...result.deliveredKeys])
       this.contextDelivered.delete(cid); this.contextDelivered.set(cid, map)
       while (this.contextDelivered.size > 50) this.contextDelivered.delete(this.contextDelivered.keys().next().value)
@@ -5577,8 +5582,20 @@ export class CodexChatRuntime {
       const cid = context?.conversationId
       if (!cid) return deriveTurnPosition({ threadId: null })
       const prior = this.completedEngineTurns(cid, context.clientThreadId)
-      return deriveTurnPosition({ threadId: cid, priorCompletedTurns: prior, compacted: this.compactedThreads.has(cid), foreign: this.foreignThreads.has(cid), resumed: !this.loadedThreads.has(cid) })
+      return deriveTurnPosition({ threadId: cid, priorCompletedTurns: prior, compacted: this.compactedThreads.has(cid), foreign: this.foreignThreads.has(cid), resumed: !this.loadedThreads.has(cid) || this.resumeGapThreads.has(cid) })
     } catch { return { kind: 'first', reason: 'unknown_state' } }
+  }
+
+  // L86: the engines whose compaction is reported to the host (Codex: contextCompaction / thread/compacted; Claude: system/compact_boundary
+  // translated to thread/compacted). Only there are delivery receipts and the previous reply trusted, and only on a live thread (turnPosition).
+  compactionReported(context) { return context?.engine?.id === 'codex' || context?.engine?.id === 'claude' }
+
+  /** The Claude process that held this thread ended: a compaction before the resume cannot be seen, so nothing delivered counts any more. */
+  markProcessGap(cid) {
+    if (typeof cid !== 'string' || !cid) return
+    this.resumeGapThreads.delete(cid); this.resumeGapThreads.add(cid)
+    while (this.resumeGapThreads.size > 200) this.resumeGapThreads.delete(this.resumeGapThreads.values().next().value)
+    this.turnMemoryDelivered.delete(cid); this.turnMemoryShadow.delete(cid); this.contextDelivered.delete(cid)
   }
 
   // Completed ENGINE turns of this conversation in EG-Desk's own record (runs whose status is completed), not posted messages: a turn whose answer
@@ -8156,7 +8173,7 @@ export class CodexChatRuntime {
     } }
     const threadKey = context.conversationId ?? null
     // Receipts are trusted only where the engine reports compaction (Codex). Elsewhere a held page may be gone unnoticed, so nothing counts as held.
-    const delivered = context.engine?.id === 'codex' && threadKey ? this.turnMemoryDelivered.get(threadKey) ?? null : null
+    const delivered = this.compactionReported(context) && threadKey ? this.turnMemoryDelivered.get(threadKey) ?? null : null
     const scope = egress.memoryScope(baseScope ?? {})
     // Before the loop reads the wiki: does this message confirm or refuse a note the previous reply stated? (flag, default off)
     if (this.turnMemoryConfirmOn() && this.openItemRoute(context.requestId, 'memory') !== 'skip') await this.confirmNotedRecords(turn, body, context, { wiki, baseScope, scope, egress, threadKey })
@@ -8578,7 +8595,7 @@ export class CodexChatRuntime {
       }
       const memory = result.memory
       const selectionHeld = turn.selectionHeld && typeof turn.selectionHeld === 'object' ? turn.selectionHeld : null
-      if ((attached || selectionHeld) && context.engine?.id === 'codex' && typeof cid === 'string' && cid) {
+      if ((attached || selectionHeld) && this.compactionReported(context) && typeof cid === 'string' && cid) {
         const base = attached ? result.nextDelivered() : (this.turnMemoryDelivered.get(cid) ?? { usable: true, pages: {} })
         // the memory packet's own entries win; the selection's pages are added where the memory side has none
         const pages = { ...(selectionHeld ?? {}), ...(base.pages ?? {}) }

@@ -382,6 +382,13 @@ export function createClaudeEngineAdapter(options = {}) {
   // (egdesk-claude-mcp has no size(), so the adapter counts the ids it handed out).
   const pendingOf = proc => proc ? proc.broker.size() + proc.mcpPending.size : 0
 
+  // L86: the process that held a conversation with history is gone; a compaction before the next --resume is invisible to the runtime.
+  function reportProcessGap(session, proc) {
+    if (!session.hasHistory || session.ephemeral || proc.gapReported) return
+    proc.gapReported = true
+    deliver('notification', { method: 'thread/processEnded', params: { threadId: session.threadId } })
+  }
+
   function scheduleIdle(session) {
     clearIdle(session)
     if (!session.proc || session.activeTurn || pendingOf(session.proc) || session.ephemeral) return // a one-time conversation lives in its process only: never timed out
@@ -398,6 +405,7 @@ export function createClaudeEngineAdapter(options = {}) {
     if (!proc) return
     await proc.transport.close(closeOptions).catch(() => {})
     if (session.proc === proc) session.proc = null
+    reportProcessGap(session, proc)
     if (proc.transport.state?.() === 'exited') proc.lease?.release()
   }
 
@@ -447,6 +455,7 @@ export function createClaudeEngineAdapter(options = {}) {
 
   function onProcessExit(session, proc) {
     proc.exited = true
+    reportProcessGap(session, proc)
     proc.lease?.release()
     for (const notification of proc.broker.abortAll()) deliver('notification', notification)
     proc.mcp.abortAll()

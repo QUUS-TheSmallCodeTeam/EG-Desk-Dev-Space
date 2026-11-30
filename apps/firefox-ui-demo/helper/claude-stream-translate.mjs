@@ -243,6 +243,12 @@ export function createClaudeTranslator({ threadId, turnId = null, egdeskMcpServe
     })]
   }
 
+  // ── system/compact_boundary → thread/compacted (the Codex notification the runtime reads as "the model may no longer hold what was delivered")
+  function onCompactBoundary(msg) {
+    if (isSubagent(msg)) return skip('system/compact_boundary')
+    return [n('thread/compacted', {})]
+  }
+
   // ── stream_event → agentMessage started/delta (text only)
   function onStreamEvent(msg) {
     if (msg.parent_tool_use_id != null) { stats.withheld.subagentMessages++; return [] }
@@ -565,6 +571,7 @@ export function createClaudeTranslator({ threadId, turnId = null, egdeskMcpServe
           case 'init': return onInit(msg)
           case 'api_retry': return onApiRetry(msg)
           case 'permission_denied': return onPermissionDenied(msg)
+          case 'compact_boundary': return onCompactBoundary(msg)
           case 'task_started': return onTaskStarted(msg)
           case 'task_notification': return onTaskNotification(msg)
           default: return skip(`system/${msg.subtype}`)
