@@ -16,6 +16,7 @@ import { planFact } from './egdesk-membrain-facts.mjs'
 import { planCreate, CREATE_NONE, readReplaced } from './egdesk-membrain-create.mjs'
 import { planItemSummary, planStructureChange, CONCEPT_NONE, CONCEPT_NONE_NEW } from './egdesk-membrain-ontology.mjs'
 import { decisionThresholds } from './egdesk-decision-questions.mjs'
+import { PROVIDER_SETTINGS, providerThresholds } from './egdesk-decision-provider-fallback.mjs'
 import { COMPARE_SCENARIOS } from './egdesk-decision-compare-scenarios.mjs'
 
 const SNAPSHOT_PREFIX = 'ontology-snapshot:'
@@ -133,8 +134,9 @@ export function parseThresholdOption(texts) {
   for (const text of [].concat(texts ?? [])) {
     const m = /^([a-z][a-z0-9_-]*)=(.+)$/.exec(String(text).trim())
     if (!m) throw new RangeError('--threshold needs <provider>=<value>[,<value>...] (e.g. openai=0.9,0.8,0.7)')
-    const values = m[2].split(',').map(v => v.trim()).filter(Boolean).map(v => (/^(0(\.\d+)?|1(\.0+)?)$/.test(v) ? Number(v) : NaN))
-    if (!values.length || values.some(v => !Number.isFinite(v))) throw new RangeError(`--threshold ${m[1]}: values must be numbers from 0 to 1`)
+    // a value is a number from 0 to 1 or a provider name (L155: that provider's whole question-by-question table, margin included)
+    const values = m[2].split(',').map(v => v.trim()).filter(Boolean).map(v => (/^(0(\.\d+)?|1(\.0+)?)$/.test(v) ? Number(v) : Object.hasOwn(PROVIDER_SETTINGS, v) ? v : NaN))
+    if (!values.length || values.some(v => typeof v === 'number' && !Number.isFinite(v))) throw new RangeError(`--threshold ${m[1]}: values must be numbers from 0 to 1 or a provider name (${Object.keys(PROVIDER_SETTINGS).join(', ')})`)
     out.set(m[1], [...new Set([...(out.get(m[1]) ?? []), ...values])])
   }
   return out
@@ -146,8 +148,9 @@ export function expandThresholds(providers, map) {
   for (const provider of providers) {
     const values = map.get(provider.name)
     if (!values) { out.push(provider); continue }
-    for (const value of values) out.push({ ...provider, name: `${provider.name}@${value.toFixed(2)}`, thresholdOverride: value, shareAnswers: true,
-      thresholds: { ...(provider.thresholds ?? {}), ...Object.fromEntries(THRESHOLD_BAR_KEYS.map(key => [key, value])) } })
+    for (const value of values) out.push({ ...provider, name: `${provider.name}@${typeof value === 'string' ? value : value.toFixed(2)}`, thresholdOverride: value, shareAnswers: true,
+      thresholds: typeof value === 'string' ? { ...(provider.thresholds ?? {}), ...providerThresholds(value) }
+        : { ...(provider.thresholds ?? {}), ...Object.fromEntries(THRESHOLD_BAR_KEYS.map(key => [key, value])) } })
   }
   return out
 }
