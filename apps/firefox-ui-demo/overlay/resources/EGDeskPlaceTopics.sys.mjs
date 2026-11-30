@@ -9,6 +9,14 @@ export const PLACE_TOPIC_TEXT = Object.freeze({
 });
 export const PLACE_TOPIC_REFRESH_MS = 20000;
 export const PLACE_TOPIC_SHOWN = 4;
+/** A finished turn is the moment its topics were written (recordPlaceTopics runs before run.completed is sent): read again now, only while the flag is on. */
+export function shouldRefreshTopics(flagOn, eventName) { return flagOn === true && eventName === 'run.completed'; }
+/** Marks every cached Board entry stale; an entry whose read is already in flight reads once more when it lands (that read may predate the write). Returns how many. */
+export function markTopicsStale(cache) {
+  let count = 0;
+  for (const entry of cache?.values?.() ?? []) { entry.at = 0; if (entry.pending) entry.again = true; count++; }
+  return count;
+}
 export function sliceLabel(slice) { return PLACE_TOPIC_TEXT.slices[slice] || PLACE_TOPIC_TEXT.slices.unknown; }
 /** What the bridge sent, made safe to draw: [{ id, conceptId, title, slice, label }] */
 export function topicChips(list, limit = PLACE_TOPIC_SHOWN) {
