@@ -21179,6 +21179,8 @@
             ? ChatState.claudeContextSendErrorText(error.code, engineId) : null;
           const claudeReadText = engineId === 'claude' ? ChatState.claudeContextReadErrorText(error.code) : null;
           if (claudeContextText || claudeReadText) error.message = claudeContextText || claudeReadText;
+          const endedText = engineId === 'claude' && typeof ChatState.chatStatelessEndedText === 'function' ? ChatState.chatStatelessEndedText(error.code, activeThread) : null;
+          if (endedText) error.message = endedText;
           if (error.code === 'RESOLUTION_EXPIRED') expireContextSuggestions(activeThread.id);
           if (error.conversationId) {
             request.conversationId = error.conversationId;
