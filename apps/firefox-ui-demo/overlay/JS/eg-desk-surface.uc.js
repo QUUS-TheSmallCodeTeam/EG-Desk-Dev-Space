@@ -16911,7 +16911,7 @@
         return snapshot;
       } catch (error) {
         if (!epochScope.valid(token) || ChatState.clientThreadBinding(getCodexThreadById(state.codex, thread.id)) !== ChatState.clientThreadBinding(thread)) return null;
-        updateThreadById(thread.id, current => ({ ...current, sendError: `상태를 확인하지 못했습니다: ${error.message}` }));
+        updateThreadById(thread.id, current => ({ ...current, sendError: `상태를 확인하지 못했습니다: ${ChatState.bridgeErrorDisplayText(error) || error.message}` }));
         emit();
         return null;
       } finally {
@@ -18402,7 +18402,7 @@
           emit();
           return snapshot;
         } catch (error) {
-          if (epochScope.valid(token)) { updateThreadById(threadId, current => ({ ...current, sendError: error.message })); emit(); }
+          if (epochScope.valid(token)) { updateThreadById(threadId, current => ({ ...current, sendError: ChatState.bridgeErrorDisplayText(error) || error.message })); emit(); }
           return null;
         } finally { epochScope.finish(token); }
       },
@@ -18523,7 +18523,7 @@
         } catch (error) {
           if (!epochScope.valid(token)) return false;
           if (ChatState.isRunBusy(run)) run.stopUnconfirmed = true;
-          updateThreadById(threadId, current => ({ ...current, sendError: `중지 여부를 확인하지 못했습니다: ${error.message}` }));
+          updateThreadById(threadId, current => ({ ...current, sendError: `중지 여부를 확인하지 못했습니다: ${ChatState.bridgeErrorDisplayText(error) || error.message}` }));
           return false;
         } finally { epochScope.finish(token); if (epochScope.valid(token)) { run.stopPending = false; emit(); } }
       },
@@ -21170,6 +21170,7 @@
             ? ChatState.claudeContextSendErrorText(error.code, engineId) : null;
           const claudeReadText = engineId === 'claude' ? ChatState.claudeContextReadErrorText(error.code) : null;
           if (claudeContextText || claudeReadText) error.message = claudeContextText || claudeReadText;
+          else { const bridgeText = ChatState.bridgeErrorDisplayText(error); if (bridgeText) error.message = bridgeText; }
           if (error.code === 'RESOLUTION_EXPIRED') expireContextSuggestions(activeThread.id);
           if (error.conversationId) {
             request.conversationId = error.conversationId;
