@@ -177,8 +177,14 @@ With the flag off the API above is all there is: no write route, no job, no chan
 - Each change is recorded in the graph envelope's `membrainLog` (previous and new values, provenance: confirmation id, turn, proposal id, message hash;
   last 200 kept). `revertChange(changeId)` restores the previous values while the rows still hold what the change wrote.
 - `kind: 'change'` (round j, L72): when the decision model answers `changed`, the confirmed job rewrites only the planned snapshot's document text in
-  place; its time, status, label and identity stay, and the present snapshot is untouched. The plan's structure (its occurrences, e.g. 서버랙) is not
-  changed, so the text and the structure can disagree until a structural write exists.
+  place; its time, status, label and identity stay, and the present snapshot is untouched.
+- Round k (L76): a `change` also fixes the plan's structure. After `changed`, propose asks the decision model two more choices (nothing is written): which
+  occurrence of that plan is replaced (or `해당 없음`, then text only as before) and by which concept of the graph with the same layer and type (or `목록에 없음`).
+  Unsure or failing answers also fall back to text only. For `목록에 없음` the confirmed job first lets the conversation's engine name the new concept (1..40 chars,
+  one line, no JSON/code fence, not the old name), then the text. `applySnapshotTransition({ kind: 'change', structure: { refId, toConceptId } | { refId, newConcept: { label, body } } })`
+  patches the occurrence in its three copies (flat list, snapshot, document node; label follows) and, for a new concept, inserts the node (slug id, layer/type
+  copied, `nodeCount` kept in step) in the same transaction. `membrainLog` keeps before/after values and the added node (`added`); `revertChange` restores
+  the occurrence and deletes the node (refused with `ONTOLOGY_CHANGED_SINCE` while rows differ), byte-equal to the original except the log.
 - The screen (round j): a confirmation line under the answer of a turn the decision model marked `answer_type: timeline_update`; the job is polled
   until done, then '되돌리기' calls `revert` and an open ontology window reloads. An unsure judgment (below `transition` 0.85) proposes nothing and
   returns a content-free receipt.

@@ -16,6 +16,14 @@ const COLLECTIONS = {
 };
 const MAX_BODY_CHARS = 20000;
 const MAX_LOG_ENTRIES = 200;
+const MAX_CONCEPT_LABEL = 40;
+// A new concept's id: the label as a slug (letters and digits of any script, '-' between), made unique among the existing concept ids.
+function conceptSlug(label, taken) {
+  const base = label.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '') || 'concept';
+  let id = base;
+  for (let index = 2; taken.has(id); index++) id = `${base}-${index}`;
+  return id;
+}
 const SLICE_WORD = { past: '과거', present: '현재', future: '미래' };
 // '회사 서버 · 미래' → '회사 서버 · 현재': only a label that carries the old slice word in this pattern is renamed; any other label is left alone.
 function relabel(label, from, to) {
@@ -420,7 +428,11 @@ export class OntologyStore {
   // kind 'cancel': the planned snapshot goes to past with status 'cancelled'. body (complete only) is the new present's text.
   // kind 'change' (round j, L72): the plan stays planned (same id, same time slice, same label); only its document text is replaced by body.
   // The current present is not touched; the previous text lives in the change record and revertChange() restores it.
-  applySnapshotTransition({ kind, snapshotId, body, provenance, expectedGraphHash } = {}) {
+  // Round k (L76): kind 'change' may also carry structure = { refId, toConceptId } or { refId, newConcept: { label, body } }. The plan's occurrence
+  // refId then points at another concept (an existing one of the same layer and type, or a new concept node this same transaction adds,
+  // copying layer and type from the concept it replaces). The occurrence is patched in its three copies (flat list, snapshot, document node)
+  // and the old and new values go into the change record; `added` records the new node so revertChange() can delete it again.
+  applySnapshotTransition({ kind, snapshotId, body, provenance, expectedGraphHash, structure } = {}) {
     this.#open();
     if (!['complete', 'cancel', 'change'].includes(kind)) fail('INVALID_ONTOLOGY_CHANGE', 'Unknown transition kind');
     textId(snapshotId, 'snapshotId');
@@ -428,6 +440,20 @@ export class OntologyStore {
     if (kind === 'complete' || kind === 'change') {
       if (typeof body !== 'string' || !body.trim() || body.length > MAX_BODY_CHARS || body.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A new present text of 1..' + MAX_BODY_CHARS + ' characters is required');
     } else if (body !== undefined) fail('INVALID_ONTOLOGY_CHANGE', 'A cancelled plan takes no text');
+    if (structure !== undefined) {
+      if (kind !== 'change') fail('INVALID_ONTOLOGY_CHANGE', 'Only a plan change takes a structure change');
+      if (!plain(structure)) fail('INVALID_ONTOLOGY_CHANGE', 'structure must be an object');
+      textId(structure.refId, 'structure.refId');
+      const existing = structure.toConceptId !== undefined, created = structure.newConcept !== undefined;
+      if (existing === created) fail('INVALID_ONTOLOGY_CHANGE', 'structure needs exactly one of toConceptId or newConcept');
+      if (existing) textId(structure.toConceptId, 'structure.toConceptId');
+      else {
+        const { label, body: conceptBody, summary } = structure.newConcept ?? {};
+        if (typeof label !== 'string' || !label.trim() || label !== label.trim() || label.length > MAX_CONCEPT_LABEL || /[\r\n\0]/.test(label)) fail('INVALID_ONTOLOGY_CHANGE', 'A new concept needs a one-line label of 1..' + MAX_CONCEPT_LABEL + ' characters');
+        if (typeof conceptBody !== 'string' || !conceptBody.trim() || conceptBody.length > MAX_BODY_CHARS || conceptBody.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A new concept needs a short text');
+        if (summary !== undefined && (typeof summary !== 'string' || summary.length > 400)) fail('INVALID_ONTOLOGY_CHANGE', 'A new concept summary must be short text');
+      }
+    }
     this.#db.exec('BEGIN IMMEDIATE');
     try {
       const check = this.integrity();
@@ -438,7 +464,7 @@ export class OntologyStore {
       const target = graph.snapshots.find(item => item.snapshotId === snapshotId);
       if (!target) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown snapshot', 404);
       if (target.timeSlice !== 'future' || target.status !== 'planned') fail('ONTOLOGY_CHANGE_REFUSED', 'Only a planned snapshot can change', 409);
-      const patches = [];
+      const patches = [], added = [];
       const slicePatch = (snap, timeSlice, status, newBody) => {
         const label = relabel(snap.label, snap.timeSlice, timeSlice);
         const doc = graph.nodes.find(node => node.id === snap.id);
@@ -459,7 +485,33 @@ export class OntologyStore {
       } else if (kind === 'change') {
         const doc = graph.nodes.find(node => node.id === target.id);
         if (!doc || typeof doc.body !== 'string') fail('ONTOLOGY_CHANGE_REFUSED', 'The planned snapshot has no document text', 409);
-        patches.push({ collection: 'nodes', key: target.id, fields: { body: retitle(body, doc.label, doc.label, true) } });
+        const docFields = { body: retitle(body, doc.label, doc.label, true) };
+        if (structure !== undefined) {
+          const occurrence = graph.occurrences.find(item => item.refId === structure.refId && item.snapshotId === snapshotId);
+          if (!occurrence) fail('ONTOLOGY_CHANGE_REFUSED', 'The occurrence is not in this plan', 409);
+          const from = graph.nodes.find(node => node.id === occurrence.conceptId);
+          if (!from) fail('ONTOLOGY_CHANGE_REFUSED', 'The occurrence concept is missing', 409);
+          let to;
+          if (structure.toConceptId !== undefined) {
+            to = graph.nodes.find(node => node.id === structure.toConceptId);
+            if (!to || to.snapshotId != null || to.timeSlice != null) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown target concept', 409);
+            if (to.id === from.id) fail('ONTOLOGY_CHANGE_REFUSED', 'The occurrence already points at that concept', 409);
+            if (to.layer !== from.layer || to.type !== from.type) fail('ONTOLOGY_CHANGE_REFUSED', 'The target concept is not of the same layer and type', 409);
+          } else {
+            const { label, body: conceptBody, summary } = structure.newConcept;
+            const id = conceptSlug(label, new Set(graph.nodes.map(node => node.id)));
+            const firstLine = conceptBody.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? label;
+            to = { id, label, type: from.type, layer: from.layer, summary: summary ?? (firstLine.length > 160 ? `${firstLine.slice(0, 159)}…` : firstLine),
+              aliases: [], abbreviations: {}, path: `ontology/concepts/${id}.md`, ontologyPath: `concepts/${id}.md`, relations: {}, relationEdges: [], viewCells: [],
+              subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [], body: conceptBody };
+            added.push({ collection: 'nodes', key: id, record: to });
+          }
+          const move = item => (item.refId === structure.refId ? { ...item, conceptId: to.id, ...('label' in item ? { label: to.label } : {}) } : item);
+          patches.push({ collection: 'occurrences', key: structure.refId, fields: { conceptId: to.id, ...('label' in occurrence ? { label: to.label } : {}) } });
+          patches.push({ collection: 'snapshots', key: target.snapshotId, fields: { occurrences: target.occurrences.map(move) } });
+          docFields.occurrences = doc.occurrences.map(move);
+        }
+        patches.push({ collection: 'nodes', key: target.id, fields: docFields });
       } else slicePatch(target, 'past', 'cancelled');
       const changes = patches.map(patch => {
         const record = graph[patch.collection].find(item => item[Object.values(COLLECTIONS[patch.collection][1])[0]] === patch.key);
@@ -475,10 +527,11 @@ export class OntologyStore {
         changeId: `chg-${sha256(`${provenance.confirmationId}\0${snapshotId}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
         at: new Date().toISOString(), kind, subjectId: target.subjectId, snapshotId,
         provenance: JSON.parse(jsonText(provenance)), changes,
+        ...(added.length ? { added } : {}),
       };
       this.#writeChanges(graph, changes, 'after', entry);
       this.#db.exec('COMMIT');
-      return { changeId: entry.changeId, kind, subjectId: entry.subjectId, snapshotId, changed: changes.length };
+      return { changeId: entry.changeId, kind, subjectId: entry.subjectId, snapshotId, changed: changes.length + added.length };
     } catch (cause) {
       try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
       throw cause;
@@ -500,11 +553,15 @@ export class OntologyStore {
           if (!record || JSON.stringify(record[field]) !== JSON.stringify(value)) fail('ONTOLOGY_CHANGED_SINCE', 'The rows changed after this change; it was not reverted', 409);
         }
       }
+      for (const added of entry.added ?? []) {
+        const record = graph[added.collection].find(item => item[Object.values(COLLECTIONS[added.collection][1])[0]] === added.key);
+        if (!record || JSON.stringify(record) !== JSON.stringify(added.record)) fail('ONTOLOGY_CHANGED_SINCE', 'The rows changed after this change; it was not reverted', 409);
+      }
       entry.revertedAt = new Date().toISOString();
       if (provenance !== undefined) entry.revertedBy = JSON.parse(jsonText(provenance));
       this.#writeChanges(graph, entry.changes, 'before', entry);
       this.#db.exec('COMMIT');
-      return { changeId, reverted: true, changed: entry.changes.length };
+      return { changeId, reverted: true, changed: entry.changes.length + (entry.added?.length ?? 0) };
     } catch (cause) {
       try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
       throw cause;
@@ -514,6 +571,14 @@ export class OntologyStore {
   // Applies the 'after' (or 'before') side of every change to the rows named by key, then validates and records the log in the envelope.
   #writeChanges(graph, changes, side, entry) {
     const touched = new Map();
+    const added = Array.isArray(entry.added) ? entry.added : [];
+    const addedRows = [], removedRows = [];
+    for (const item of added) {
+      const list = graph[item.collection];
+      if (side === 'after') { list.push(item.record); addedRows.push({ collection: item.collection, record: item.record, position: list.length - 1 }); }
+      else { const index = list.findIndex(row => row[Object.values(COLLECTIONS[item.collection][1])[0]] === item.key); removedRows.push({ collection: item.collection, key: item.key, index }); list.splice(index, 1); }
+      if (item.collection === 'nodes' && graph.nodeCount !== undefined) graph.nodeCount = list.length;
+    }
     for (const change of changes) {
       const [table, columns] = COLLECTIONS[change.collection];
       const keyField = Object.values(columns)[0], keyColumn = Object.keys(columns)[0];
@@ -526,10 +591,23 @@ export class OntologyStore {
     if (side === 'after') log.push(entry);
     graph.membrainLog = log.slice(-MAX_LOG_ENTRIES);
     validateOntologyGraph(graph);
+    for (const row of addedRows) {
+      const [table, columns] = COLLECTIONS[row.collection];
+      const names = [...Object.keys(columns), 'position', 'payload_json'];
+      this.#db.prepare(`INSERT INTO ${table} (${names.join(',')}) VALUES (${names.map(() => '?').join(',')})`)
+        .run(...Object.values(columns).map(key => row.record[key] ?? null), row.position, JSON.stringify(row.record));
+    }
     for (const { table, columns, keyColumn, record } of touched.values()) {
       const sets = [...Object.keys(columns).map(column => `${column}=?`), 'payload_json=?'];
       this.#db.prepare(`UPDATE ${table} SET ${sets.join(',')} WHERE ${keyColumn}=?`)
         .run(...Object.values(columns).map(field => record[field] ?? null), JSON.stringify(record), record[columns[keyColumn]]);
+    }
+    for (const row of removedRows) {
+      const [table, columns] = COLLECTIONS[row.collection];
+      this.#db.prepare(`DELETE FROM ${table} WHERE ${Object.keys(columns)[0]}=?`).run(row.key);
+      // close the gap one row at a time, in order, so the unique position never collides
+      const later = this.#db.prepare(`SELECT position FROM ${table} WHERE position>? ORDER BY position`).all(row.index);
+      for (const { position } of later) this.#db.prepare(`UPDATE ${table} SET position=? WHERE position=?`).run(position - 1, position);
     }
     const envelope = { ...graph };
     for (const name of Object.keys(COLLECTIONS)) envelope[name] = [];
