@@ -396,6 +396,32 @@ export function noteBoardRun(run, board, { member = false } = {}) {
   return run;
 }
 
+// L124 (EGDESK_CLAUDE_BOARD_PEERS): a member held for the earlier member's turn (code BOARD_PEER_TURN_WAIT) starts after the send answer.
+// Its run.started names the room and the member's own request; it is that held route's start, not a stranger's event.
+export const BOARD_PEER_TURN_WAIT = 'BOARD_PEER_TURN_WAIT';
+const peerWait = route => route?.status === 'deferred' && route.code === BOARD_PEER_TURN_WAIT;
+/** { room, row } when this run.started is a held peer-turn member beginning (row = a boardSendOutcome member row), else null. */
+export function lateBoardMemberStart(event, threads, bindingOf) {
+  const board = event?.details?.board;
+  if (event?.event !== 'run.started' || !board || !isProfileId(board.profileId) || typeof board.roomClientThreadId !== 'string'
+      || typeof event.requestId !== 'string' || typeof event.conversationId !== 'string' || typeof event.runId !== 'string'
+      || !isBoardMemberThreadId(event.clientThreadId)) return null;
+  const room = (Array.isArray(threads) ? threads : []).find(thread => thread?.type === 'group' && bindingOf(thread) === board.roomClientThreadId);
+  const route = room && own(room.boardRoutes || {}, board.profileId) ? room.boardRoutes[board.profileId] : null;
+  if (!peerWait(route) || route.requestId !== event.requestId) return null;
+  return { room, row: { profileId: board.profileId, label: label(board.label) || null, reason: 'mentioned', clientThreadId: event.clientThreadId,
+    requestId: event.requestId, conversationId: event.conversationId, runId: event.runId, status: 'started' } };
+}
+/** The room's submit notice after one held member started: its name leaves the '보류' group (the notice goes away when only '접수' is left). */
+export function boardNoticeAfterLateStart(notice, memberRequestId, name) {
+  if (!notice || !Array.isArray(notice.groups) || !memberRequestOf(memberRequestId, notice.requestId)) return notice;
+  const groups = notice.groups.map(([groupLabel, names]) => [groupLabel, groupLabel === '보류' ? names.filter(n => n !== name) : [...names]]).filter(([, names]) => names.length);
+  const started = groups.find(([groupLabel]) => groupLabel === '접수');
+  if (!started) groups.unshift(['접수', [name]]); else started[1].push(name);
+  if (groups.length === 1 && groups[0][0] === '접수') return null;
+  return { ...notice, groups, text: groups.map(([groupLabel, names]) => groupLabel + ': ' + names.join(', ')).join(' · ') };
+}
+
 /** An answer of a member other than the Lead: it never rebinds the room's own conversation. */
 export const isBoardMemberRun = run => run?.boardMember === true;
 

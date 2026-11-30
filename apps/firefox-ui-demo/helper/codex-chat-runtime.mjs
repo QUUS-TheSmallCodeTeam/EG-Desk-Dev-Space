@@ -4106,7 +4106,7 @@ export class CodexChatRuntime {
       for (let i = from; i < recipients.length; i++) {
         if (late) slots = MAX_BOARD_CONCURRENT - this.boardOccupancy(room) // a turn that ended frees its place; the cap is for live turns
         const row = await startRecipient(recipients[i], chain && quotes.length ? boardPeerBlock(quotes) : null)
-        if (late) this.recordBoardRoute(room, requestId, [row]); else results.push(row)
+        if (late) this.recordBoardRoute(room, requestId, [row], `~late:${String(row.requestId).slice(-16)}`); else results.push(row)
         if (!chain || row.status !== 'started' || i + 1 >= recipients.length) continue
         // The next member waits for this run; a member that did not start never holds the others.
         if (!late) for (let j = i + 1; j < recipients.length; j++) results.push({ ...rowFor(recipients[j]), status: 'deferred', code: 'BOARD_PEER_TURN_WAIT' })
@@ -4130,12 +4130,13 @@ export class CodexChatRuntime {
 
   // The room's own history gets one 'board.routed' line: who was asked and
   // where each answer lives (no message text). Failures never undo a send.
-  recordBoardRoute(room, requestId, results) {
+  recordBoardRoute(room, requestId, results, keySuffix = '') {
+    // L124: a member that starts later is its own line; the first line's key is taken, and a replay with other content is a conflict (the line was lost).
     if (!this.store || !this.storeHealthy) return false
     try {
       if (!this.store.getConversation(room)) this.store.createConversation({ clientThreadId: room, createdAt: this.now() })
       this.store.appendEvent({
-        clientThreadId: room, eventKey: `board-route:${requestId}`, event: 'board.routed', ts: this.now(),
+        clientThreadId: room, eventKey: `board-route:${requestId}${keySuffix}`, event: 'board.routed', ts: this.now(),
         details: { requestId, recipients: results.map(({ profileId, memberKey, label, reason, clientThreadId, status, conversationId = null, runId = null, code = null, dispatchStatus, resumeRequired }) => ({ profileId, memberKey, label, reason, clientThreadId, status, conversationId, runId, code, ...(dispatchStatus === 'unknown' ? { dispatchStatus, resumeRequired: resumeRequired === true } : {}) })) },
       })
       return true

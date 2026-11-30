@@ -17395,6 +17395,8 @@
         : { unknown: uncertain, requestId, text: [...statusGroups].map(([label, names]) => `${label}: ${names.join(', ')}`).join(' · ')
           + (hostDeferred ? ' · 자동으로 시작하지 않습니다. CPU 사용량이 줄면 미실행 Agent만 다시 @로 불러 주세요.' : '')
           + (uncertain ? ' · 같은 요청을 다시 보내기 전에 활동 기록을 확인하세요.' : '') };
+      const peerGroups = plannedRecipients.some(r => outcome.routes[r.profileId]?.code === BoardThread.BOARD_PEER_TURN_WAIT);
+      if (boardSubmitNotice && peerGroups) boardSubmitNotice.groups = [...statusGroups];
       updateThreadById(threadId, current => ({ ...current, boardSubmitNotice, boardRoutes: { ...(current.boardRoutes || {}), ...outcome.routes } }));
       const recipients = responseRows;
       const boardOf = row => ({ profileId: row.profileId, label: row.label, reason: row.reason, roomClientThreadId: answer?.clientThreadId });
@@ -17420,6 +17422,21 @@
       return { accepted: false, code, error: BoardThread.boardSendErrorText(code) || outcome.failure?.error || '보내지 못했습니다.',
         ...(typeof outcome.failure?.dispatchStatus === 'string' ? { dispatchStatus: outcome.failure.dispatchStatus } : {}),
         ...(typeof outcome.failure?.resumeRequired === 'boolean' ? { resumeRequired: outcome.failure.resumeRequired } : {}) };
+    }
+
+    // L124: a member held for the earlier member's turn started after the send answer. Same shape as the first member: request, run, route, notice.
+    function acceptLateBoardMember(event) {
+      const late = BoardThread.lateBoardMemberStart(event, state.codex.threads, ChatState.clientThreadBinding);
+      if (!late) return false;
+      const { room, row } = late;
+      ChatState.registerChatRequest(protocol, BoardThread.boardMemberRequest(row, room, { profiles: codexProfileCatalog.profiles }), state.codex.authStatus);
+      const run = ChatState.acceptChatRequest(protocol, { accepted: true, requestId: row.requestId, clientThreadId: row.clientThreadId, conversationId: row.conversationId, runId: row.runId }, row.requestId);
+      BoardThread.noteBoardRun(run, { ...event.details.board, label: row.label || event.details.board.label }, { member: true });
+      updateThreadById(room.id, current => ({ ...current,
+        boardRoutes: { ...(current.boardRoutes || {}), [row.profileId]: { ...current.boardRoutes[row.profileId], status: 'started', code: null, at: Date.now() } },
+        boardSubmitNotice: BoardThread.boardNoticeAfterLateStart(current.boardSubmitNotice, row.requestId, row.label || event.details.board.label || 'Agent') }));
+      syncProtocolRun(run);
+      return true;
     }
 
     // One catalog read at a time; a bridge without the profile store leaves
@@ -17911,6 +17928,7 @@
           return;
         case 'chat.event': {
           if (event.v === 2) {
+            if (event.event === 'run.started' && event.details?.board && !ChatState.canAdmitChatEvent(protocol, state.codex.threads, event)) acceptLateBoardMember(event); // L124: a held peer-turn member starts later
             if (!ChatState.canAdmitChatEvent(protocol, state.codex.threads, event)) { boardEarlyEvents.hold(event); return; }
             const run = ChatState.reduceChatEvent(protocol, event, ChatState.knownChatEngineIds(state.codex.engines));
             if (run && event.event === 'run.started' && event.details?.board) BoardThread.noteBoardRun(run, event.details.board);  // CHAT-10: who answered
