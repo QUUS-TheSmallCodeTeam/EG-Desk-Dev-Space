@@ -1,5 +1,6 @@
 import { candidatesFromOntologyGraph } from './egdesk-context-setup.mjs'
 import { boardSearchText } from './egdesk-desk-store.mjs'
+import { topicSummaryLine } from './egdesk-place-topics.mjs'
 
 // Candidate collection for the pre-turn context setup (DECISION_MODEL_CONTEXT_SETUP.md §3.1).
 // Code only, no model: titles, short summaries and time slices of
@@ -107,7 +108,9 @@ export async function collectDecisionCandidates({ body = {}, clientThreadId = nu
 // (boardSearchText), never page text, login screens or conversation text. A DM turn has no origin Board but gets the same list.
 export const PLACE_CANDIDATE_LIMIT = 24
 export const PLACE_PATH_SEPARATOR = ' › '
-export function placeCandidates({ placeSource = null, profileId = null, originBoardId = null, limit = PLACE_CANDIDATE_LIMIT } = {}) {
+// topicsOf (round j, L70, flag EGDESK_PLACE_TOPICS; absent while off, then nothing changes): boardId → recorded topics. The origin Board and the visible Boards above it
+// get an `이 장소의 주제: …` line first in their summary; the decision model still decides what to attach.
+export function placeCandidates({ placeSource = null, profileId = null, originBoardId = null, limit = PLACE_CANDIDATE_LIMIT, topicsOf = null } = {}) {
   try {
     if (!placeSource || !text(profileId) || typeof placeSource.visibleBoardsForAgent !== 'function' || typeof placeSource.board !== 'function') return []
     const visible = placeSource.visibleBoardsForAgent(profileId)
@@ -116,6 +119,11 @@ export function placeCandidates({ placeSource = null, profileId = null, originBo
     // The turn's own Board (if the Agent may see it) comes first; the rest keep the store's order.
     const origin = text(originBoardId)
     if (origin && ids.includes(origin)) ids.splice(ids.indexOf(origin), 1), ids.unshift(origin)
+    let topicBoards = new Set()
+    if (typeof topicsOf === 'function' && origin) {
+      try { const p = placeSource.boardPath?.(origin); if (Array.isArray(p)) topicBoards = new Set(p.map(item => item?.boardId).filter(item => typeof item === 'string')) } catch { topicBoards = new Set() }
+      if (!topicBoards.size) topicBoards = new Set([origin])
+    }
     const out = []
     for (const id of ids.slice(0, Math.max(0, limit))) {
       try {
@@ -128,7 +136,9 @@ export function placeCandidates({ placeSource = null, profileId = null, originBo
         const full = [search.cards && `카드: ${search.cards.replace(/\n/g, ' · ')}`, search.notes && `메모: ${search.notes.replace(/\n/g, ' / ')}`].filter(Boolean).join('\n')
         // The attached text always names the place: an empty Board would otherwise reach the engine as a bare id (round j, Main).
         const attached = [`${origin === id ? '이번 장소' : '장소'}: ${title}`, full].filter(Boolean).join('\n')
-        out.push({ id: `place:${ID.test(id) ? id : out.length}`, kind: 'board', title, summary: clip((origin === id ? '이번 장소 · ' : '') + full.replace(/\s+/g, ' ').trim(), 300),
+        let topicLine = ''
+        if (topicBoards.has(id)) { try { topicLine = topicSummaryLine(topicsOf(id)) } catch { topicLine = '' } }
+        out.push({ id: `place:${ID.test(id) ? id : out.length}`, kind: 'board', title, summary: clip((origin === id ? '이번 장소 · ' : '') + (topicLine ? `${topicLine} · ` : '') + full.replace(/\s+/g, ' ').trim(), 300),
           timeSlice: 'present', loadText: () => attached })
       } catch { /* one unreadable Board is only one candidate fewer */ }
     }

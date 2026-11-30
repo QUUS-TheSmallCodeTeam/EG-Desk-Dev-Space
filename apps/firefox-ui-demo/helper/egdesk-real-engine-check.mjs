@@ -77,7 +77,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
     'EGDESK_WORKING_MEMORY', 'EGDESK_CONTEXT_RELEVANCE', 'EGDESK_OWN_TOOLS', 'EGDESK_INRUN_MESSAGES', 'EGDESK_FLOW_STALLED_COPY', 'EGDESK_FLOW_NOTE_WORDING', 'EGDESK_UPPER', 'EGDESK_ROOM_ACCOUNT', 'EGDESK_DECISION_WARMUP', 'EGDESK_AGENT_RELOAD_REUSE', ...hookFlags(), ...registeredFlags()],
   // present in the bridge, deliberately not reproduced: each needs a window, the Desk, a store this check does not open, or another lane's module
   notReproduced: {
-    keys: ['browserEntry', 'reviewRevision', 'memoryEvidence', 'settingsGeneration', 'nunchi', 'browserSteps', 'placeContext', 'placeSource'], // nunchi (u1, flag EGDESK_NUNCHI): its guidance record and route live in the bridge; the check's own scripts do not exercise it
+    keys: ['browserEntry', 'reviewRevision', 'memoryEvidence', 'settingsGeneration', 'nunchi', 'browserSteps', 'placeContext', 'placeSource', 'placeTopics'], // nunchi (u1, flag EGDESK_NUNCHI): its guidance record and route live in the bridge; the check's own scripts do not exercise it
     // a1 (L1): browserSteps (flag EGDESK_BROWSER_STEPS_UI, read in egdesk-browser-steps-channel.mjs) only sends step lines to the screen; nothing in a turn changes
     // round g: procedures (flag EGDESK_BROWSER_PROCEDURES, default off) needs the workflow store and the act journal of the bridge's own browser tool service
     // round i (L66): placeContext/placeSource (flag EGDESK_PLACE_CONTEXT, default off) read the Desk store's Board tree; the check runs with no Boards, so the place layer is empty by design
@@ -89,6 +89,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_BOARD_DRAW', // round i (L64): a screen-only capability, no chat runtime effect
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)
            'EGDESK_MEMBRAIN_ONTOLOGY', // round j (L71): the plan-change confirmation route and MemBrain's ontology job; they live in the bridge's ontology HTTP handler, not in the turn's decisionContext, default off
+           'EGDESK_PLACE_TOPICS', // round j (L70): place topics (recorded after a turn, shown on the Board, summary line in the place layer), default off; needs the Desk store like placeContext
            'EGDESK_DECISION_PROVIDER', 'EGDESK_GEMINI_DECISION_KEY_FILE'], // L41: which decision provider and its key file; the check runs the OpenAI client
   },
 })

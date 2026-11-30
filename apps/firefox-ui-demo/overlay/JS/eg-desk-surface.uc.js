@@ -54,6 +54,8 @@
   const BoardAgents = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBoardAgents.sys.mjs');
   // Round j (L69, flag EGDESK_PLACE_CONTEXT): a chip under an answer moves the screen to the Board the decision model attached. Rules in EGDeskPlaceNav.sys.mjs.
   const PlaceNav = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskPlaceNav.sys.mjs');
+  // Round j (L70, flag EGDESK_PLACE_TOPICS, default off): topic cards on a Board region. Rules and words in EGDeskPlaceTopics.sys.mjs; the screen side is syncBoardRegionTopics.
+  const PlaceTopics = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskPlaceTopics.sys.mjs');
   const BROWSER_AGENT_ACTOR_NAME = 'EGDeskBrowserAgentRuntime';
   const BROWSER_AGENT_HISTORY_LIMIT = 100;
   // Time a Browser tool reply needs after a wait or settle, before the
@@ -6473,6 +6475,48 @@
     head?.insertBefore(strip, head.querySelector('.egd-board-region-menu-button'));
   }
 
+  // Round j (L70): open the ontology window (or bring the open one forward) on one concept; the concept is found when the graph is drawn (pendingConceptId).
+  function openOntologyConcept(conceptId) {
+    if (typeof conceptId !== 'string' || !conceptId) return null;
+    const card = spawnOntologyMapCard({ selectedConceptId: conceptId });
+    if (card?._ontologyState) { card._ontologyState.pendingConceptId = conceptId; card._ontologyRender?.(); }
+    return card;
+  }
+  // Round j (L70): the topics of a Board (ontology items its turns used), as a few cards under the Board name: title and time slice. A click opens the concept in the
+  // ontology window. Read from the bridge at most every PLACE_TOPIC_REFRESH_MS per Board; a failed read keeps what is shown. Nothing is read or drawn while the flag is off.
+  const placeTopicCache = new Map();
+  function syncBoardRegionTopics(region, projection) {
+    if (state.codex?.placeTopicsUi !== true || projection.jointAccess || !projection.boardId) return;
+    const boardId = projection.boardId;
+    let entry = placeTopicCache.get(boardId);
+    if (!entry) { entry = { at: 0, pending: false, topics: [] }; placeTopicCache.set(boardId, entry); }
+    if (!entry.pending && Date.now() - entry.at > PlaceTopics.PLACE_TOPIC_REFRESH_MS) {
+      entry.pending = true; entry.at = Date.now();
+      Promise.resolve().then(() => deskStoreSync().placeTopics(boardId)).then(result => {
+        entry.pending = false;
+        if (!result || result.error || result.unavailable) return;
+        entry.topics = result.topics;
+        const current = document.getElementById(projection.id);
+        if (current) renderBoardRegionTopics(current, projection, entry);
+      }, () => { entry.pending = false; });
+    }
+    renderBoardRegionTopics(region, projection, entry);
+  }
+  function renderBoardRegionTopics(region, projection, entry) {
+    const chips = PlaceTopics.topicChips(entry.topics);
+    const sig = JSON.stringify(chips.map(chip => [chip.id, chip.title, chip.slice]));
+    if (region._egdTopicSig === sig) return;
+    region._egdTopicSig = sig;
+    region.querySelector('.egd-board-region-topics')?.remove();
+    if (!chips.length) return;
+    const text = PlaceTopics.PLACE_TOPIC_TEXT;
+    region.appendChild(el('div', { class: 'egd-board-region-topics', role: 'group', 'aria-label': text.groupLabel, data: { testid: 'board-region-topics' } },
+      ...chips.map(chip => el('button', { type: 'button', class: 'egd-board-region-topic', title: `${chip.title} · ${chip.label} (${text.chipHint})`,
+        'aria-label': `${chip.title}, ${chip.label}, ${text.chipHint}`, data: { testid: 'board-region-topic', conceptId: chip.conceptId, slice: chip.slice },
+        onclick: ev => { ev.stopPropagation(); try { openOntologyConcept(chip.conceptId); } catch {} } },
+        el('span', { class: 'egd-board-region-topic-title' }, chip.title), el('span', { class: 'egd-board-region-topic-slice' }, chip.label)))));
+  }
+
   // Click on a placed Agent: pick how far it may see, or take it off this Board. Shares the Board menu's one open-menu slot.
   function toggleBoardAgentMenu(projectionId, profileId, anchor) {
     const sameMenu = boardRegionMenu?.dataset.projectionId === projectionId && boardRegionMenu?.dataset.agentId === profileId;
@@ -6523,6 +6567,7 @@
     const unsaved = region.querySelector('.egd-board-region-unsaved');
     if (unsaved && unsaved.hidden === dirty) unsaved.hidden = !dirty;
     if (typeof boardAgentsOn === 'function' && boardAgentsOn()) syncBoardRegionAgents(region, projection); // Round i (L65): nothing while EGDESK_BOARD_AGENTS is off
+    if (state.codex?.placeTopicsUi === true) syncBoardRegionTopics(region, projection); // Round j (L70): nothing while EGDESK_PLACE_TOPICS is off
   }
 
   function syncAllBoardRegionMarks() {
@@ -13464,6 +13509,11 @@
     return { boardAgentsUi: BoardAgents.boardAgentsEnabled(bridgeState) };
   }
 
+  // Round j (L70): topic cards show only while the bridge reports capabilities.placeTopics (EGDESK_PLACE_TOPICS=on).
+  function bridgePlaceTopicsField(bridgeState) {
+    return { placeTopicsUi: PlaceTopics.placeTopicsEnabled(bridgeState) };
+  }
+
   // Round i (L67): chat sends carry placeBoardId only while the bridge reports capabilities.placeContext (EGDESK_PLACE_CONTEXT=on).
   function bridgePlaceContextField(bridgeState) {
     return { placeContextUi: bridgeState?.capabilities?.placeContext === true };
@@ -17720,6 +17770,7 @@
           ...bridgeBoardDrawField(bridgeState),
           ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
+          ...bridgePlaceTopicsField(bridgeState),
         });
         portableBridgeObserved(bridgeState);
         void deskStoreBridgeObserved(bridgeState);
@@ -20189,6 +20240,7 @@
             ...bridgeBoardDrawField(bridgeState),
             ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
+          ...bridgePlaceTopicsField(bridgeState),
           });
           portableBridgeObserved(bridgeState);
         } catch (error) {

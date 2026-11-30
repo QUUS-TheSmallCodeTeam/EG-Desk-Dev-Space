@@ -174,6 +174,7 @@ import { NUNCHI_KEY, beginNunchi, noteNunchi, nunchiReceiptFor, recentNunchi, se
 import { CONTRADICTION_LIMITS, contradictionPairs, judgeContradictions, judgeRecordConflict, settledRecordText } from './egdesk-record-settled.mjs'
 import { engineContextConfig, spilledKeys, splitEngineContext } from './egdesk-engine-context.mjs'
 import { placeCandidates } from './egdesk-decision-candidates.mjs'
+import { placeTopicPicks, placeTopicsEnabled } from './egdesk-place-topics.mjs'
 import { DECISION_CONTEXT_KEY, decisionContextActivity, evidenceForSpeaker, prepareTurnContext } from './egdesk-context-setup.mjs'
 
 // Reviewed requests expire after two minutes; only canonical v4 UUID IDs are accepted.
@@ -907,6 +908,7 @@ export class CodexChatRuntime {
     this.contexts = contexts
     // Decision model context setup (DECISION_MODEL_CONTEXT_SETUP.md §3.1):
     // { mode(): 'off'|'advisory'|'on', configured(): boolean, client, collect({ body, context }) → candidates, budgetMs? } or null.
+    this.placeTopicPending = new WeakMap() // round j (L70): run → { boardId, selected }, set only while EGDESK_PLACE_TOPICS=on
     this.speechRuns = new WeakMap() // private runtime-only grants; never projected onto public runs
     this.speechDeferred = new WeakMap() // speech design 'at-page': run -> the person's utterance, recorded once after the answer with the labels installed then
     this.calibrationRuns = new WeakMap() // run -> content-free calibration entry id; process-local
@@ -4986,7 +4988,9 @@ export class CodexChatRuntime {
         late = work.then(out => (out?.status === 'ready' && !controller.signal.aborted ? Object.assign(out, { lateMs: Math.round(performance.now() - missedAt) }) : null), () => null)
           .finally(() => clearTimeout(lateTimer))
       }
-      return { mode, speech, generation, result: result || { status: 'fallback', reason: 'timeout', selected: [], extraContext: {}, receipt: null }, ...(late ? { late } : {}) }
+      let placeOrigin = null
+      if (this.placeTopicsOn(setup) && !browserOnly) { try { placeOrigin = this.placeOriginOf(body, context) } catch { placeOrigin = null } }
+      return { mode, speech, generation, result: result || { status: 'fallback', reason: 'timeout', selected: [], extraContext: {}, receipt: null }, ...(placeOrigin ? { placeOrigin } : {}), ...(late ? { late } : {}) }
     } catch { return null } finally { clearTimeout(timer); if (!late) clearTimeout(lateTimer) }
   }
 
@@ -4998,10 +5002,36 @@ export class CodexChatRuntime {
       const source = typeof setup.placeSource === 'function' ? setup.placeSource() : setup.placeSource
       const profileId = context?.profileRun?.binding?.profileId ?? context?.profileBinding?.profileId ?? (typeof body?.profileId === 'string' ? body.profileId : null)
       // body.placeBoardId (the Board the chat card sits on) comes first; unlike body.boardId it switches nothing else off.
-      const placeBoardId = typeof body?.placeBoardId === 'string' && body.placeBoardId.trim() && body.placeBoardId.length <= 512 && !body.placeBoardId.includes('\0') ? body.placeBoardId : null
-      const originBoardId = placeBoardId ?? body?.boardId ?? context?.project?.boardId ?? context?.originBoardId ?? null
-      return placeCandidates({ placeSource: source, profileId, originBoardId })
+      const originBoardId = this.placeOriginOf(body, context)
+      // Round j (L70, flag setup.placeTopics, EGDESK_PLACE_TOPICS, default off): the recorded topics of the origin Board and the visible Boards above it ride in the summaries.
+      const topicsOf = this.placeTopicsOn(setup) && typeof source?.placeTopics === 'function' ? id => source.placeTopics(id) : null
+      return placeCandidates({ placeSource: source, profileId, originBoardId, ...(topicsOf ? { topicsOf } : {}) })
     } catch { return [] }
+  }
+
+  // The Board a turn starts from: body.placeBoardId (the chat card sits on it) first, then body.boardId and the project Board.
+  placeOriginOf(body, context) {
+    const placeBoardId = typeof body?.placeBoardId === 'string' && body.placeBoardId.trim() && body.placeBoardId.length <= 512 && !body.placeBoardId.includes('\0') ? body.placeBoardId : null
+    return placeBoardId ?? body?.boardId ?? context?.project?.boardId ?? context?.originBoardId ?? null
+  }
+
+  placeTopicsOn(setup = this.decisionContext) {
+    try { return placeTopicsEnabled(typeof setup?.placeTopics === 'function' ? setup.placeTopics() : setup?.placeTopics) } catch { return false }
+  }
+
+  // Place topics (round j, L70): once a turn that started on a Board has completed, the ontology items the decision model attached to it are written down as that Board's topics
+  // (turn id, time, count). The model chose them; nothing here picks. Never throws and never touches the turn.
+  recordPlaceTopics(run) {
+    try {
+      const pending = this.placeTopicPending.get(run)
+      this.placeTopicPending.delete(run)
+      if (!pending || run.status !== 'completed' || !this.placeTopicsOn()) return
+      const source = typeof this.decisionContext?.placeSource === 'function' ? this.decisionContext.placeSource() : this.decisionContext?.placeSource
+      if (typeof source?.recordPlaceTopics !== 'function') return
+      const picks = placeTopicPicks(pending.selected)
+      if (!picks.length) return
+      source.recordPlaceTopics(pending.boardId, picks, { turnId: run.runId, at: this.now() })
+    } catch { /* a topic note is never worth a failed turn */ }
   }
 
   // Which budget this turn's context setup gets (TURN_CONTEXT_BUDGET_MS / TURN_CONTEXT_COLD_BUDGET_MS, passed by the bridge).
@@ -5484,7 +5514,8 @@ export class CodexChatRuntime {
     try { return this.decisionContext?.turnMemory?.pruneHeld === true } catch { return false }
   }
 
-  noteDecisionContext(run, { mode, result }) {
+  noteDecisionContext(run, { mode, result, placeOrigin = null }) {
+    if (placeOrigin && result?.status === 'ready' && mode === 'on' && this.placeTopicsOn()) this.placeTopicPending.set(run, { boardId: placeOrigin, selected: result.selected || [] })
     if (!result || result.status === 'skipped' || result.privateTopicBatch) return
     this.recordCalibration(run, mode, result)
     const activity = decisionContextActivity({ answerId: run.answerId, selected: result.selected || [], latencyMs: result.latencyMs ?? null, model: result.model ?? null,
@@ -9474,6 +9505,7 @@ export class CodexChatRuntime {
     this.carryInRunMessages(run)
     this.completeCalibration(run)
     this.startTurnMemoryWrite(run) // 'on': the write judgment runs after the answer, in the background
+    this.recordPlaceTopics(run) // round j (L70, flag EGDESK_PLACE_TOPICS, default off): the turn's ontology items become its Board's topics
     this.startProposalRegistration(run) // c33 (flag, default off): what the answer left open to the person, as defined items
     for (const provider of this.toolProviders) provider.cancelRun?.(run)
     run.stopConfirmed = turn.status === 'interrupted'

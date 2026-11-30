@@ -656,6 +656,8 @@ const chat = new CodexChatRuntime({
     // Place layer (flag EGDESK_PLACE_CONTEXT=on, default off): the desk store is the place source (boardPath, visibleBoardsForAgent, board).
     placeContext: () => process.env.EGDESK_PLACE_CONTEXT === 'on',
     placeSource: () => deskStore,
+    // Place topics (round j, L70; flag EGDESK_PLACE_TOPICS=on, default off): the ontology items a Board's turns used are recorded in the Desk store and shown on the Board.
+    placeTopics: () => process.env.EGDESK_PLACE_TOPICS === 'on',
     collect: async ({ body, context, memoryEvidenceFor, speech }) => (await collectDecisionCandidates({ body, memoryEvidenceFor, speech, clientThreadId: context.clientThreadId,
       excludeMessageId: context.localMessageId, chatStore, deskStore, ontologyStore: ensureOntologyStore })).candidates,
   },
@@ -1368,6 +1370,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_PLACE_CONTEXT === 'on' ? { placeContext: true } : {}),
         // Round j (L71): the screen may offer the plan-change confirmation (POST /ontology/transitions/*) only while this is listed (EGDESK_MEMBRAIN_ONTOLOGY=on, default off).
         ...(membrainOntology ? { membrainOntology: true } : {}),
+        // Round j (L70): the screen shows a Board's topic cards only while this is listed (EGDESK_PLACE_TOPICS=on, default off).
+        ...(process.env.EGDESK_PLACE_TOPICS === 'on' ? { placeTopics: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
