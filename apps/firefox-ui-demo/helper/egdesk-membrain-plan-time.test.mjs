@@ -45,7 +45,8 @@ function decisionClient(script, calls) {
     }
     return { answers, model: 'fake', usage: USAGE, latencyMs: 1 } } }
 }
-const draft = (extra = {}) => JSON.stringify({ subject: '새 서버', components: [{ name: '서버랙', use: null, parent: null, relation: 'runs_on', kind: 'hardware' }], body: '# 새 서버\n\n계획입니다.', ...extra })
+// Main merge: L114 made `links` a required draft key, so the fixture draft carries an empty list (as the L101 test does).
+const draft = (extra = {}) => JSON.stringify({ subject: '새 서버', components: [{ name: '서버랙', use: null, parent: null, relation: 'runs_on', kind: 'hardware' }], links: [], body: '# 새 서버\n\n계획입니다.', ...extra })
 function fixture(t) {
   const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'egdesk-membrain-plan-time-')))
   const dbPath = path.join(dir, 'ontology.sqlite')
