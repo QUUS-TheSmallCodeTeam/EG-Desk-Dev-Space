@@ -148,9 +148,9 @@ export const EGRESS_SITES = Object.freeze({
   // classes the plan-change proposal (planTimelineTransition, above) already sends for that proposal. Nothing is written by the call.
   'egdesk-membrain-ontology.mjs': ['run_text', 'memory_page'],
   // Round l (L101): MemBrain's creation judgment (is the message the present state or a plan of a real thing, and which listed subject): the person's message (run_text) and the subjects' names and parts from the ontology (memory_page), the same classes as the proposals above. Nothing is written by the call.
-  'egdesk-membrain-create.mjs': ['run_text', 'memory_page'],
+  'egdesk-membrain-create.mjs': ['run_text: the person\'s message and, as context only, up to 3 earlier human messages of the same conversation (500 characters each, never an Agent\'s words, never another conversation)', 'memory_page'],
   // Round l (L114): MemBrain's fact judgment (is the message a concrete fact about a listed thing, and which): the person's message (run_text) and the listed things' names and one-line summaries from the ontology (memory_page), the same classes as the creation judgment above. An Agent's turn lists the common layer and its own records only. Nothing is written by the call.
-  'egdesk-membrain-facts.mjs': ['run_text', 'memory_page'],
+  'egdesk-membrain-facts.mjs': ['run_text: the person\'s message and, as context only, up to 3 earlier human messages of the same conversation (500 characters each, never an Agent\'s words, never another conversation)', 'memory_page'],
   // Round l (L107): DEVELOPMENT TOOL, not the app (nothing in the app imports it): the decision-model comparison frame. It rebuilds the questions EG-Desk makes for the round-l scenario
   // sentences (planTimelineTransition, planStructureChange, prepareTurnContext) and sends them to the providers it is given, each with the options in other orders. What it sends is run_text (the
   // public synthetic scenario sentence) and memory_page (plan and concept labels/summaries of the public seed ontology), each asked of the shared gate (guardClient) before any request. No user data.

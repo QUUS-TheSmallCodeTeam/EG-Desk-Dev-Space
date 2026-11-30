@@ -1,5 +1,5 @@
 import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
-import { conceptPool } from './egdesk-membrain-create.mjs'
+import { RECENT_ONLY_THIS, cleanRecent, conceptPool, decisionInput } from './egdesk-membrain-create.mjs'
 
 // MemBrain's fact memo (round l, L114; flag EGDESK_MEMBRAIN_FACTS, default off, needs EGDESK_MEMBRAIN_ONTOLOGY).
 //
@@ -35,20 +35,21 @@ export function factTargets(graph, { limit = MAX_FACT_TARGETS } = {}) {
  * planFact({ graph, message, client, thresholds?, timeoutMs?, signal? })
  * → { status: 'fact', fact: { conceptId, label }, receipt } | { status: 'none'|'uncertain'|'fallback'|'skipped', reason?, receipt? }
  */
-export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal } = {}) {
+export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [] } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
+  const earlier = cleanRecent(recent)
   const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
   const targets = factTargets(graph)
   if (!targets.length) return { status: 'none', reason: 'no_target' }
   const options = uniqueOptions([...targets.map(item => ({ label: item.label, description: compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
     { label: FACT_NONE, description: 'The message is about something none of the listed things is.', item: null }])
   const questions = [
-    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?', tableOptions(FACT_KINDS)),
-    choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.`, options),
+    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(FACT_KINDS)),
+    choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}`, options),
   ]
   let result
-  try { result = await client.decide({ input: `Message:\n${String(message || '').trim()}`, questions, timeoutMs, signal }) }
+  try { result = await client.decide({ input: decisionInput(message, earlier), questions, timeoutMs, signal }) }
   catch { return { status: 'fallback', reason: 'unreachable' } }
   const kind = readChoice(result.answers, 'membrain_fact_kind', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { useCase: 'membrain.fact', usage: result.usage, kind: { value: kind.value, confidence: kind.confidence, state: kind.state } }

@@ -3,7 +3,7 @@ import { candidatesFromOntologyGraph, planTimelineTransition } from './egdesk-co
 import { AGENT_SCOPE_TEXT, graphForAgent } from './egdesk-ontology-agent-scope.mjs'
 import { MEMBRAIN_FACT_TEXT, factConfirmText, planFact } from './egdesk-membrain-facts.mjs'
 import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
-import { MEMBRAIN_PAST_TEXT, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
+import { MEMBRAIN_PAST_TEXT, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { windowLogProvenance } from './egdesk-ontology-window-log.mjs'
 import { choiceQuestion, compactText, decisionThresholds, readChoice, uniqueOptions } from './egdesk-decision-questions.mjs'
 
@@ -177,7 +177,7 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
  *   With both, a proposal from an Agent's conversation is written as that Agent's own record (the common layer stays as it is) unless the person
  *   confirms with scope 'common' (the 'promote' button). Without them (flag off) nothing below changes.
  */
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -200,6 +200,8 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   const jobs = new Map()
   const activeStore = async () => { try { return (typeof store === 'function' ? await store() : store) ?? null } catch { return null } }
   const trim = (map, max) => { while (map.size > max) map.delete(map.keys().next().value) }
+  // Round l (L128): the person's earlier messages of the turn's own conversation (context for the subject/target judgment only); any failure is an empty list
+  const earlierOf = async (turn, self = '') => { if (typeof recentOf !== 'function') return []; try { return cleanRecent((await recentOf(turn) ?? []).filter(item => typeof item !== 'string' || item.trim() !== self)) } catch { return [] } }
   const turnOf = turn => ({ conversationId: String(turn?.conversationId ?? ''), runId: String(turn?.runId ?? ''), answerId: String(turn?.answerId ?? '') })
 
   async function propose({ message, turn } = {}) {
@@ -252,7 +254,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       // Round l (L114): not a report on an open plan. Is it a concrete fact about a listed thing? The Agent's turn reads the common layer and its own records only. Nothing is written here.
       const noted = log.find(row => row?.provenance?.messageHash === said && row?.kind === 'fact_note')
       if (noted) return { status: 'applied', changeId: noted.changeId }
-      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: text, client, thresholds })
+      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: text, client, thresholds, recent: await earlierOf(turn, text) })
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
       if (found.status === 'fact') {
         const proposalId = `prop-${randomUUID()}`
@@ -266,7 +268,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       // Round l (L101): not a report on an open plan. Is it the present state or a plan of a real thing (a new subject, or a listed one)? Nothing is written here.
       const made = log.find(row => row?.provenance?.messageHash === said && String(row?.kind).startsWith('create'))
       if (made) return { status: 'applied', changeId: made.changeId }
-      const found = await planCreate({ graph, message: text, client, thresholds, planTime: planTimeOn(), sentAt: now(), ...(pastOn() ? { past: true } : {}) })
+      const found = await planCreate({ graph, message: text, client, thresholds, planTime: planTimeOn(), sentAt: now(), recent: await earlierOf(turn, text), ...(pastOn() ? { past: true } : {}) })
       if (found.status === 'create') {
         const { create } = found
         const proposalId = `prop-${randomUUID()}`
