@@ -347,7 +347,9 @@ node --test apps/firefox-ui-demo/helper/egdesk-memory*.test.mjs
 | Gemini | 빠지는 구성 2문장(R1·R2) | `EGDESK_MEMBRAIN_REPLACE`(평평한 선택지) | 100% | R1 'MacBook', R2 빠짐 없음 |
 | Gemini | 일부만 이룬 말 3문장(P1~P3, 업무 씨앗) | q | 33% | P1 "메모리 64GB로 늘렸어"를 계획 완료로 제안(오판) |
 | Gemini | 일부만 이룬 말 3문장(P1~P3, 업무 씨앗) | q + `EGDESK_MEMBRAIN_PARTIAL_STEP` | 100% | 라이브 8문장 100%, 씨앗 91%(S6 맥락 2건) 모두 그대로 |
-| Gemini | 값이 바뀐 말 2문장(M1 메모리 64GB, M2 디스크 2TB) | facts, facts-targets | 0% | 사실 판정이 kind 0.54~0.63으로 쉼. 바뀐 값이 기록에 남지 않음(남은 과제) |
+| Gemini | 값이 바뀐 말 2문장(M1 메모리 64GB, M2 디스크 2TB) | facts, facts-targets | 0% | 사실 판정이 kind 0.54~0.63으로 쉼. 이때 값은 만들기 경로가 새 현재 기록 본문에 남긴다(실창: '메모리(RAM): 64GB로 증설됨'). 처음에 '값이 남지 않는다'고 적은 것은 구성 목록만 보고 본문을 안 본 잘못이었다 |
+| Gemini | 값이 바뀐 말 M1~M6(업무 씨앗) | `EGDESK_MEMBRAIN_CHANGE_FACT`(L149~L153) | 67% → 100% | 실창에서 빈 온톨로지 E3가 아무 제안도 못 해 끔 |
+| Gemini | 대화 그래프 M7·F1~F6 | `EGDESK_MEMBRAIN_CHANGE_FACT`(L153) | 71% → 100% | 후보를 사람 기록에 쓰인 것으로 좁혀 F2·F3도 맞음 |
 
 읽는 법: OpenAI는 대체용이라 기준을 보수적으로 두어 대부분 답을 쉬고, 그래서 맞은 비율이 낮아도 틀린 제안은 적다. 실창과 문장 시험이 어긋난 항목은 실창을 따른다(`EGDESK_MEMBRAIN_RECENT_CONTEXT`는 시험에서 좋아졌으나 실창에서 S2 변경을 불확실 0.56으로 만들었고, `EGDESK_MEMBRAIN_PLAN_SUMMARY`는 같은 대상의 완료를 0.73으로 놓쳐 둘 다 끔).
 ### OpenAI(대체) 기준값별 실측(2026-12-01 05:15 KST, Main, L150 `--threshold`)
