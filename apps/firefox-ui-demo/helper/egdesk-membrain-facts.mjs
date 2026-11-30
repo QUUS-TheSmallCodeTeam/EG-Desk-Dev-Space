@@ -38,7 +38,7 @@ export const FACT_KINDS = Object.freeze({
 // a plain fact. This kind says so; with it the value after the change is kept as the fact about that thing (same write as a fact). The decision model chooses.
 export const FACT_KINDS_CHANGE = Object.freeze({
   fact: FACT_KINDS.fact,
-  changed: 'The message says that the value of a listed thing, or of one of its parts, was changed to a new value (a size or an amount raised, lowered or swapped). The value after the change is now the fact about that thing.',
+  changed: 'The message says that a number or a setting (a size, an amount, a count, a version) of a listed thing, or of one of its parts, was changed to a new value. The value after the change is now the fact about that thing. Replacing one thing with another, or adding or removing a thing (for example "NAS instead of the MacBook", "a UPS was attached"), is not a value change: it is a change of how the thing is set up.',
   other: FACT_KINDS.other,
 })
 // L151 (same flag): measured, 'the server memory is now 64GB' split the target between the whole thing (회사 서버) and its part (RAM). One sentence more in the target question, only with the flag.
