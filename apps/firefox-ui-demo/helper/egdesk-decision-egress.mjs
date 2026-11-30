@@ -147,6 +147,8 @@ export const EGRESS_SITES = Object.freeze({
   // Round k (L76): MemBrain's structure judgment for a plan change: the person's message (run_text) and the plan's parts and same-type concept labels from the ontology (memory_page), the same
   // classes the plan-change proposal (planTimelineTransition, above) already sends for that proposal. Nothing is written by the call.
   'egdesk-membrain-ontology.mjs': ['run_text', 'memory_page'],
+  // Round l (L101): MemBrain's creation judgment (is the message the present state or a plan of a real thing, and which listed subject): the person's message (run_text) and the subjects' names and parts from the ontology (memory_page), the same classes as the proposals above. Nothing is written by the call.
+  'egdesk-membrain-create.mjs': ['run_text', 'memory_page'],
   'egdesk-conversation-flow.mjs': ['run_facts'],
   // Work placement (L1 cycle 12): where a surface goes is a code rule; only content predicates are asked. "Same matter?" quotes the run's own
   // request (run_text) and a nearby card's label and excerpt, only for cards the host marked maySend (canvas_text); "does the result need the

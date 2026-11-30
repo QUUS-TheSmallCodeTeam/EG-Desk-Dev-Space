@@ -1,0 +1,175 @@
+import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
+import { isOntologySelfDescription } from './egdesk-context-setup.mjs'
+
+// MemBrain creates what the ontology does not have yet (round l, L101; flag EGDESK_MEMBRAIN_CREATE, default off, needs EGDESK_MEMBRAIN_ONTOLOGY).
+//
+// planCreate (propose step, writes nothing): the decision model reads one message and chooses (a) whether it describes the present state of a real thing of the
+// person's, a plan for such a thing, or neither (a question, an assumption, someone else's thing, a negation, research only), and (b) which subject of the graph it is
+// about, or CREATE_NONE for a new one. Code builds the option lists and applies the usual choice thresholds; it never decides by words.
+// After the person confirms, the conversation's own subscription engine writes the subject's name, the components with their relations and a short page in one
+// fixed JSON schema (checkCreateDraft); the store's applySnapshotCreate writes everything in one transaction.
+
+// Person-facing words of this flow (round l, L101; not approved yet). The confirmation names the subject only when the graph already has it:
+// a new subject has no name before the engine writes it (the decision model only chooses among options). The two body texts are written into the new concept pages.
+export const MEMBRAIN_CREATE_TEXT = Object.freeze({
+  presentNew: '이 대화에서 말한 대상의 지금 상태를 온톨로지에 새로 기록할까요?',
+  planNew: '이 대화에서 말한 대상의 계획을 온톨로지에 새로 기록할까요?',
+  present: title => `"${title}"의 지금 상태를 온톨로지에 새로 기록할까요?`,
+  plan: title => `"${title}"의 계획을 온톨로지에 새로 기록할까요?`,
+  keepsOld: ' 지금 기록은 과거로 보관합니다.',
+  subjectBody: name => `"${name}"은(는) 대화에서 처음 기록한 대상입니다.`,
+  componentBody: (name, subject) => `"${subject}" 기록에서 쓰인 구성 요소 "${name}"입니다.`,
+})
+
+export const CREATE_NONE = '목록에 없음'
+export const STATEMENT_KINDS = Object.freeze({
+  present: 'The message states how a real thing of the person (their company, team, equipment or system) is right now.',
+  plan: 'The message states a decided plan for a real thing of the person that is not done yet.',
+  neither: 'None of these: a question, an assumption or what-if, a request, something about another person or company, a denial, or only looking into options.',
+})
+export const MAX_SUBJECT_OPTIONS = 200
+export const MAX_COMPONENTS = 12
+export const MAX_NAME = 40
+const MAX_BODY_CHARS = 8000
+export const RELATIONS = Object.freeze(['contains', 'runs_on', 'runs', 'composed_of', 'instance_of'])
+const KINDS = Object.freeze(['hardware', 'software'])
+
+const labelOfOccurrence = (occurrence, nodes) => compactText(occurrence?.label || nodes.get(occurrence?.conceptId)?.label || occurrence?.conceptId || '', 80)
+
+/** The subjects of the graph (one per snapshot subject): { subjectId, label, hasPresent, hasPlan, description }. */
+export function subjectsOfGraph(graph) {
+  const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
+  const out = new Map()
+  for (const snapshot of Array.isArray(graph?.snapshots) ? graph.snapshots : []) {
+    if (!snapshot?.subjectId) continue
+    const entry = out.get(snapshot.subjectId) ?? { subjectId: snapshot.subjectId, label: '', hasPresent: false, hasPlan: false, parts: [] }
+    const occurrences = (Array.isArray(graph.occurrences) ? graph.occurrences : []).filter(item => item?.snapshotId === snapshot.snapshotId)
+    const root = occurrences.find(item => item.parentRef == null)
+    if (root && (!entry.label || snapshot.timeSlice === 'present')) entry.label = labelOfOccurrence(root, nodes)
+    if (snapshot.timeSlice === 'present') entry.hasPresent = true
+    if (snapshot.timeSlice === 'future' && snapshot.status === 'planned') entry.hasPlan = true
+    for (const occurrence of occurrences) {
+      if (occurrence.parentRef == null) continue
+      const text = labelOfOccurrence(occurrence, nodes)
+      if (text && !entry.parts.includes(text)) entry.parts.push(text)
+    }
+    out.set(snapshot.subjectId, entry)
+  }
+  return [...out.values()].filter(entry => entry.label).map(({ parts, ...entry }) => ({ ...entry, description: parts.length ? compactText(`Holds: ${parts.join(', ')}`, 240) : 'A recorded subject' }))
+}
+
+/**
+ * planCreate({ graph, message, client, thresholds?, timeoutMs?, signal? })
+ * → { status: 'create', create: { mode: 'present'|'plan', subjectId: string|null, subjectLabel: string|null, hasPresent }, receipt }
+ *   | { status: 'none'|'uncertain'|'fallback'|'skipped', reason?, receipt? }
+ */
+export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal } = {}) {
+  if (!client) return { status: 'skipped', reason: 'not_configured' }
+  const thresholds = decisionThresholds(overrides)
+  const subjects = subjectsOfGraph(graph).slice(0, MAX_SUBJECT_OPTIONS)
+  const questions = [choiceQuestion('statement', 'What does the message tell about a real thing of the person?', tableOptions(STATEMENT_KINDS))]
+  let subjectOptions = null
+  if (subjects.length) {
+    subjectOptions = uniqueOptions([...subjects.map(item => ({ label: item.label, description: item.description, item })),
+      { label: CREATE_NONE, description: 'The message is about something none of the listed subjects is.', item: null }])
+    questions.push(choiceQuestion('subject', `Which listed subject is the message about? Choose "${CREATE_NONE}" if it is about something else, a new thing. The same thing under another name is the listed subject.`, subjectOptions))
+  }
+  let result
+  try { result = await client.decide({ input: `Message:\n${String(message || '').trim()}`, questions, timeoutMs, signal }) }
+  catch { return { status: 'fallback', reason: 'unreachable' } }
+  const statement = readChoice(result.answers, 'statement', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  const receipt = { useCase: 'membrain.create', usage: result.usage, statement: { value: statement.value, confidence: statement.confidence, state: statement.state } }
+  if (statement.state !== 'accepted') return { status: 'uncertain', receipt }
+  if (statement.value === 'neither') return { status: 'none', receipt }
+  if (!['present', 'plan'].includes(statement.value)) return { status: 'uncertain', receipt }
+  let chosen = null
+  if (subjectOptions) {
+    const pick = readChoice(result.answers, 'subject', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+    receipt.subject = { value: pick.value, confidence: pick.confidence, state: pick.state }
+    if (pick.state !== 'accepted') return { status: 'uncertain', receipt }
+    const option = subjectOptions.find(item => item.value === pick.value)
+    if (!option) return { status: 'uncertain', receipt }
+    chosen = option.item
+  }
+  if (chosen && statement.value === 'plan' && chosen.hasPlan) return { status: 'none', reason: 'plan_exists', receipt }
+  return { status: 'create', create: { mode: statement.value, subjectId: chosen?.subjectId ?? null, subjectLabel: chosen?.label ?? null, hasPresent: chosen?.hasPresent === true }, receipt }
+}
+
+/** The confirmation sentence (the existing subject's name when the graph has it). */
+export function createConfirmText({ mode, subjectLabel, hasPresent }) {
+  if (!subjectLabel) return mode === 'present' ? MEMBRAIN_CREATE_TEXT.presentNew : MEMBRAIN_CREATE_TEXT.planNew
+  return mode === 'present' ? MEMBRAIN_CREATE_TEXT.present(subjectLabel) + (hasPresent ? MEMBRAIN_CREATE_TEXT.keepsOld : '') : MEMBRAIN_CREATE_TEXT.plan(subjectLabel)
+}
+
+/** Concepts the engine may reuse: real targets only (never the ontology's own description pages, snapshots or subjects' own pages). */
+export function conceptPool(graph, { limit = 160 } = {}) {
+  return (Array.isArray(graph?.nodes) ? graph.nodes : []).filter(node => node && typeof node.id === 'string' && node.snapshotId == null && node.timeSlice == null
+    && !isOntologySelfDescription(node)).slice(0, limit).map(node => ({ id: node.id, label: compactText(node.label || node.id, MAX_NAME), type: node.type }))
+}
+
+export function createPrompt({ message, mode, existing = null, pool = [], base = null }) {
+  const word = mode === 'present' ? 'the present state' : 'a plan (not done yet)'
+  return [
+    'You maintain a knowledge base for EG-Desk. The person described a real thing of theirs. Record it.',
+    `Write ${word} of ${existing ? `the subject "${existing.label}"` : 'a subject that is not in the knowledge base yet'} as ONE JSON object and nothing else, with exactly these keys:`,
+    existing ? '"subject": null' : `"subject": the subject's short name (one line, 1 to ${MAX_NAME} characters, in the language of the person's words)`,
+    `"components": a list of at most ${MAX_COMPONENTS} parts ${existing && base ? 'that are NOT yet in the current composition below (an empty list if the person added none)' : 'that the person said it is made of or runs on'}, each {"name": one line of 1 to ${MAX_NAME} characters, "use": the id of the same thing from the concept list below or null, "parent": the 0-based index of an earlier part it belongs to or null for the subject itself, "relation": one of ${RELATIONS.join(', ')}, "kind": "hardware" or "software"}`,
+    '"body": the page text in Markdown, a short description of the subject',
+    'Use only what the person said. Do not invent details. Use "use" only when it is clearly the same thing as a listed concept.',
+    '', `[person's words]\n${String(message).slice(0, 2000)}`,
+    ...(base ? ['', `[current composition of ${existing.label}]\n${base.parts.join(', ') || '(none)'}`, '', `[current page]\n${String(base.body ?? '').slice(0, 3000)}`] : []),
+    '', `[concept list: id | name]\n${pool.map(item => `${item.id} | ${item.label}`).join('\n').slice(0, 6000)}`,
+  ].join('\n')
+}
+
+const isLine = text => typeof text === 'string' && text.trim() === text && text.length >= 1 && text.length <= MAX_NAME && !/[\r\n\0]/.test(text) && !text.includes('```') && !/^[{[]/.test(text)
+
+/**
+ * checkCreateDraft(raw, { existing, pool, takenSubjectLabels }) → { draft: { subject: string|null, components, body } } | { reason }
+ * The engine's answer, checked before anything is written. Anything off writes nothing.
+ */
+export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjectLabels = [] } = {}) {
+  if (typeof raw !== 'string') return { reason: 'engine_no_text' }
+  let text = raw.replace(/\r\n/g, '\n').trim()
+  const fenced = text.match(/^```[a-z]*\n([\s\S]*?)\n```$/i)
+  if (fenced) text = fenced[1].trim()
+  if (!text) return { reason: 'engine_empty' }
+  let value
+  try { value = JSON.parse(text) } catch { return { reason: 'engine_draft_rejected' } }
+  const rejected = { reason: 'engine_draft_rejected' }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return rejected
+  if (Object.keys(value).sort().join() !== 'body,components,subject') return rejected
+  let subject = null
+  if (existing) { if (value.subject !== null) return rejected }
+  else {
+    const named = typeof value.subject === 'string' ? value.subject.trim().replace(/^(["'“‘「])(.*)(["'”’」])$/s, '$2').trim() : null
+    if (!isLine(named)) return { reason: 'engine_name_rejected' }
+    if (takenSubjectLabels.some(label => String(label).trim().toLowerCase() === named.toLowerCase())) return { reason: 'engine_name_rejected' }
+    subject = named
+  }
+  if (!Array.isArray(value.components) || value.components.length > MAX_COMPONENTS) return rejected
+  if (!existing && value.components.length < 1) return rejected
+  const ids = new Set(pool.map(item => item.id))
+  const components = []
+  for (const [index, item] of value.components.entries()) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).sort().join() !== 'kind,name,parent,relation,use') return rejected
+    if (!isLine(item.name)) return { reason: 'engine_name_rejected' }
+    if (item.use !== null && !(typeof item.use === 'string' && ids.has(item.use))) return rejected
+    if (item.parent !== null && !(Number.isInteger(item.parent) && item.parent >= 0 && item.parent < index)) return rejected
+    if (!RELATIONS.includes(item.relation) || !KINDS.includes(item.kind)) return rejected
+    components.push({ name: item.name, use: item.use, parent: item.parent, relation: item.relation, kind: item.kind })
+  }
+  if (typeof value.body !== 'string') return rejected
+  const body = value.body.replace(/\r\n/g, '\n').trim()
+  if (!body || body.includes('\0') || body.length > MAX_BODY_CHARS) return { reason: 'engine_text_rejected' }
+  return { draft: { subject, components, body } }
+}
+
+/** The store's input for a checked draft. */
+export function createWrite({ mode, subjectId, subjectLabel = null, draft }) {
+  const subject = subjectId ? { existingId: subjectId } : { newConcept: { label: draft.subject, body: `# ${draft.subject}\n\n${MEMBRAIN_CREATE_TEXT.subjectBody(draft.subject)}` } }
+  const label = draft.subject ?? subjectLabel ?? ''
+  const components = draft.components.map((item, index) => ({ key: `c${index}`, parentKey: item.parent === null ? null : `c${item.parent}`, relation: item.relation, kind: item.kind,
+    ...(item.use ? { conceptId: item.use } : { newConcept: { label: item.name, body: `# ${item.name}\n\n${MEMBRAIN_CREATE_TEXT.componentBody(item.name, label || item.name)}` } }) }))
+  return { mode, subject, components, body: draft.body }
+}

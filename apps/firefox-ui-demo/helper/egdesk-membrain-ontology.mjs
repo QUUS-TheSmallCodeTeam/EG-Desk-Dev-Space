@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { candidatesFromOntologyGraph, planTimelineTransition } from './egdesk-context-setup.mjs'
+import { checkCreateDraft, conceptPool, createConfirmText, createPrompt, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { choiceQuestion, compactText, decisionThresholds, readChoice, uniqueOptions } from './egdesk-decision-questions.mjs'
 
 // MemBrain's background ontology upkeep (round j, L71; flag EGDESK_MEMBRAIN_ONTOLOGY, default off).
@@ -169,8 +170,10 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
  *   enabled(): the flag. store(): the OntologyStore (or null). client: the decision-model client (decide()).
  *   writeText({ prompt, turn, signal }) → text | null: the subscription engine's one-off turn for the conversation named by turn.
  */
-export function createMembrainOntology({ enabled, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS } = {}) {
   const on = () => { try { return (typeof enabled === 'function' ? enabled() : enabled) === true } catch { return false } }
+  // Round l (L101, flag EGDESK_MEMBRAIN_CREATE, default off; only with the ontology flag): conversations may also create subjects and snapshots.
+  const createOn = () => { try { return on() && (typeof createEnabled === 'function' ? createEnabled() : createEnabled) === true } catch { return false } }
   const pending = new Map()
   const jobs = new Map()
   const activeStore = async () => { try { return (typeof store === 'function' ? await store() : store) ?? null } catch { return null } }
@@ -215,6 +218,21 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
       return { status: 'proposal', proposalId, title: plan.item.title, kind: 'change', confirmText: MEMBRAIN_CHANGE_TEXT.confirm(plan.item.title, structure),
         ...(structure ? { structure: { from: structure.from, to: structure.to } } : {}), receipt: changed.receipt ? { ...plan.receipt, structure: changed.receipt } : plan.receipt }
     }
+    if (plan.status !== 'proposal' && createOn() && ['none', 'uncertain', 'skipped'].includes(plan.status)) {
+      // Round l (L101): not a report on an open plan. Is it the present state or a plan of a real thing (a new subject, or a listed one)? Nothing is written here.
+      const made = log.find(row => row?.provenance?.messageHash === said && String(row?.kind).startsWith('create'))
+      if (made) return { status: 'applied', changeId: made.changeId }
+      const found = await planCreate({ graph, message: text, client, thresholds })
+      if (found.status === 'create') {
+        const { create } = found
+        const proposalId = `prop-${randomUUID()}`
+        pending.set(proposalId, { proposalId, kind: 'create', mode: create.mode, subjectId: create.subjectId, subjectLabel: create.subjectLabel, hasPresent: create.hasPresent, message: text,
+          turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null })
+        trim(pending, MAX_PENDING)
+        return { status: 'proposal', proposalId, kind: 'create', title: create.subjectLabel ?? null, confirmText: createConfirmText(create), receipt: found.receipt }
+      }
+      return { status: found.status, ...(found.reason ? { reason: found.reason } : {}), ...(found.receipt ? { receipt: found.receipt } : {}) }
+    }
     if (plan.status !== 'proposal') return { status: plan.status, ...(plan.reason ? { reason: plan.reason } : {}), ...(plan.item ? { item: plan.item } : {}), ...(plan.receipt ? { receipt: plan.receipt } : {}) }
     const { proposal } = plan
     const already = sameReport(proposal.itemId.slice(SNAPSHOT_PREFIX.length))
@@ -239,22 +257,43 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     if (sha(JSON.stringify(graph)) !== entry.graphHash) return fail(job, 'ontology_changed')
     const provenance = { confirmationId: job.confirmationId, proposalId: entry.proposalId, confirmedAt: job.startedAt, turn, messageHash: entry.messageHash, source: 'membrain' }
     let body, structureWrite = null, structureChange = null
+    // one private engine turn with its own deadline → { raw } | { reason }
+    const ask = async prompt => {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), timeoutMs)
+      timer.unref?.()
+      let raw = null
+      try { raw = await writeText({ prompt, turn, signal: controller.signal }) }
+      catch { return { reason: controller.signal.aborted ? 'engine_timeout' : 'engine_failed' } } finally { clearTimeout(timer) }
+      return raw === null || raw === undefined ? { reason: controller.signal.aborted ? 'engine_timeout' : 'engine_unavailable' } : { raw }
+    }
+    if (entry.kind === 'create') {
+      // Round l (L101): the engine names the subject and the parts and writes a short page; the host checks the fixed JSON; the store writes one transaction.
+      if (!createOn()) return fail(job, 'disabled')
+      const existing = entry.subjectId ? subjectsOfGraph(graph).find(item => item.subjectId === entry.subjectId) : null
+      if (entry.subjectId && !existing) return fail(job, 'subject_missing')
+      const pool = conceptPool(graph)
+      let base = null
+      if (existing && entry.mode === 'present') {
+        const old = graph.snapshots.find(item => item.subjectId === entry.subjectId && item.timeSlice === 'present')
+        const doc = old && graph.nodes.find(node => node.id === old.id)
+        if (old && doc) base = { body: doc.body, parts: graph.occurrences.filter(item => item.snapshotId === old.snapshotId && item.parentRef != null).map(item => item.label || item.conceptId) }
+      }
+      const written = await ask(createPrompt({ message: entry.message, mode: entry.mode, existing, pool, base }))
+      if (!('raw' in written)) return fail(job, written.reason)
+      const checked = checkCreateDraft(written.raw, { existing: Boolean(existing), pool, takenSubjectLabels: subjectsOfGraph(graph).map(item => item.label) })
+      if (!checked.draft) return fail(job, checked.reason)
+      try {
+        const done = target.applySnapshotCreate({ ...createWrite({ mode: entry.mode, subjectId: entry.subjectId, subjectLabel: entry.subjectLabel, draft: checked.draft }), provenance, expectedGraphHash: entry.graphHash })
+        return finish(job, { status: 'done', changeId: done.changeId })
+      } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
+    }
     if (entry.kind === 'complete' || entry.kind === 'change') {
       const planned = graph.snapshots.find(item => item.snapshotId === entry.snapshotId)
       const current = planned && graph.snapshots.find(item => item.subjectId === planned.subjectId && item.timeSlice === 'present')
       const change = entry.kind === 'change'
       const doc = id => graph.nodes.find(node => node.id === id)
       if (!planned || (!current && !change) || !doc(planned.id) || (!change && !doc(current.id))) return fail(job, 'snapshot_missing')
-      // one private engine turn with its own deadline → { raw } | { reason }
-      const ask = async prompt => {
-        const controller = new AbortController()
-        const timer = setTimeout(() => controller.abort(), timeoutMs)
-        timer.unref?.()
-        let raw = null
-        try { raw = await writeText({ prompt, turn, signal: controller.signal }) }
-        catch { return { reason: controller.signal.aborted ? 'engine_timeout' : 'engine_failed' } } finally { clearTimeout(timer) }
-        return raw === null || raw === undefined ? { reason: controller.signal.aborted ? 'engine_timeout' : 'engine_unavailable' } : { raw }
-      }
       if (change && entry.structure) {
         const { structure } = entry
         let toLabel = structure.to

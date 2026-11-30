@@ -125,3 +125,19 @@ test('round j iso: the job poll waits with a timer that exists where it runs (no
   await c.confirm('k', {});
   assert.deepEqual(c.entry('k'), { status: 'done', changeId: 'c1' });
 });
+
+test('L101 create: the screen asks for a proposal on every finished turn only while the bridge lists membrainCreate; default stays marked-only', () => {
+  const unmarked = run({ activities: [{ kind: 'decisionContext', detail: {} }] });
+  assert.equal(M.proposeRequest({ run: unmarked, messages }), null);
+  assert.equal(M.proposeRequest({ run: unmarked, messages, create: false }), null);
+  assert.deepEqual(M.proposeRequest({ run: unmarked, messages, create: true }), { message: '회사 서버를 서버 랙으로 옮겼어', turn: { conversationId: 'c', runId: 'r', answerId: 'a' } });
+  assert.equal(M.proposeRequest({ run: run({ status: 'running' }), messages, create: true }), null);
+  assert.equal(M.proposeRequest({ run: run({ answerId: null }), messages, create: true }), null);
+  assert.equal(M.membrainCreateEnabled({ capabilities: {} }), false);
+  assert.equal(M.membrainCreateEnabled({ capabilities: { membrainOntology: true } }), false);
+  assert.equal(M.membrainCreateEnabled({ capabilities: { membrainCreate: true } }), true);
+  assert.match(source, /membrainCreateUi: bridgeState\?\.capabilities\?\.membrainCreate === true/);
+  assert.match(source, /Membrain\.proposeRequest\(\{ run, messages: activeThread\.messages, create: codex\.membrainCreateUi === true \}\)/);
+  assert.match(server, /createEnabled: \(\) => process\.env\.EGDESK_MEMBRAIN_CREATE === 'on'/);
+  assert.match(server, /membrainOntology && process\.env\.EGDESK_MEMBRAIN_CREATE === 'on' \? \{ membrainCreate: true \} : \{\}/);
+});

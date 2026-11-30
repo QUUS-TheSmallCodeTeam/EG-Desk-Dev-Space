@@ -13645,7 +13645,7 @@
 
   // Round j (L71): the plan-change confirmation line shows only while the bridge reports capabilities.membrainOntology (EGDESK_MEMBRAIN_ONTOLOGY=on, default off).
   function bridgeMembrainOntologyField(bridgeState) {
-    return { membrainOntologyUi: bridgeState?.capabilities?.membrainOntology === true };
+    return { membrainOntologyUi: bridgeState?.capabilities?.membrainOntology === true, membrainCreateUi: bridgeState?.capabilities?.membrainCreate === true };
   }
 
   // Round g (L61): the procedure controls show only while the bridge reports capabilities.browserProcedures (EGDESK_BROWSER_PROCEDURES=on).
@@ -15924,7 +15924,7 @@
           membrainChat ||= Membrain.createMembrainController({ fetch: (...args) => fetch(...args), sleep: ms => new Promise(resolve => window.setTimeout(resolve, ms)), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); },
             refreshOntology: () => { for (const card of document.querySelectorAll('.egd-ontology-card')) card._ontologyReload?.(); } });
           const membrainKey = `${run.conversationId}/${run.runId}`;
-          const proposeBody = Membrain.proposeRequest({ run, messages: activeThread.messages });
+          const proposeBody = Membrain.proposeRequest({ run, messages: activeThread.messages, create: codex.membrainCreateUi === true });
           if (proposeBody) void membrainChat.ensure(membrainKey, proposeBody);
           const chip = Membrain.chipView(membrainChat.entry(membrainKey));
           if (chip) conversation.appendChild(el('div', {

@@ -782,7 +782,7 @@ const handleDecisionHttp = createDecisionHttpHandler({ store: decisionCredential
 // job. The decision model picks what changes; the subscription engine writes the new text on a private one-off turn of the confirming conversation
 // (chat.internalText, no run or message); the store's write path applies it. Flag off: no object, no route, no capability.
 const membrainOntology = process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
-  ? createMembrainOntology({ enabled: () => process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on', store: ensureOntologyStore,
+  ? createMembrainOntology({ enabled: () => process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on', createEnabled: () => process.env.EGDESK_MEMBRAIN_CREATE === 'on', store: ensureOntologyStore,
     client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionCredentials.getApiKey() !== null }),
     writeText: async ({ prompt, turn, signal }) => {
       const run = chat.runFor(turn ?? {})
@@ -1380,6 +1380,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_PLACE_CONTEXT === 'on' ? { placeContext: true } : {}),
         // Round j (L71): the screen may offer the plan-change confirmation (POST /ontology/transitions/*) only while this is listed (EGDESK_MEMBRAIN_ONTOLOGY=on, default off).
         ...(membrainOntology ? { membrainOntology: true } : {}),
+        // Round l (L101): the screen asks for the creation proposal on every finished turn only while this is listed (EGDESK_MEMBRAIN_CREATE=on and EGDESK_MEMBRAIN_ONTOLOGY=on, default off).
+        ...(membrainOntology && process.env.EGDESK_MEMBRAIN_CREATE === 'on' ? { membrainCreate: true } : {}),
         // Round j (L70): the screen shows a Board's topic cards only while this is listed (EGDESK_PLACE_TOPICS=on, default off).
         ...(process.env.EGDESK_PLACE_TOPICS === 'on' ? { placeTopics: true } : {}),
         // Round k (L77): the screen shows and sets a Board Thread's Board only while this is listed (EGDESK_BOARD_THREAD_BIND=on, default off).

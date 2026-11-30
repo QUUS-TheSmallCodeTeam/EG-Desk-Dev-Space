@@ -24,6 +24,9 @@ const MARKER_URL = 'chrome://userchrome/content/egdesk-ontology-binding.json';
 const HEX = /^[a-f0-9]{64}$/;
 
 /** True only while the bridge lists the capability (EGDESK_MEMBRAIN_ONTOLOGY=on). */
+/** True only while the bridge lists the creation capability (EGDESK_MEMBRAIN_CREATE=on besides the ontology flag). */
+export const membrainCreateEnabled = bridgeState => bridgeState?.capabilities?.membrainCreate === true;
+
 export const membrainUiEnabled = bridgeState => bridgeState?.capabilities?.membrainOntology === true;
 
 /** The decisionContext activity the bridge marked for a plan-change report, or null. */
@@ -32,8 +35,9 @@ export function timelineUpdateActivity(run) {
 }
 
 /** What to send to propose for this run: the person's last message and the turn identity. Null unless the finished run was marked. */
-export function proposeRequest({ run, messages } = {}) {
-  if (!run || run.status !== 'completed' || !timelineUpdateActivity(run)) return null;
+// Round l (L101, create: the bridge lists capabilities.membrainCreate): every finished turn may be a creation report, so the mark is not needed; the decision model still decides there.
+export function proposeRequest({ run, messages, create = false } = {}) {
+  if (!run || run.status !== 'completed' || (create !== true && !timelineUpdateActivity(run))) return null;
   if (!run.conversationId || !run.runId || !run.answerId) return null;
   const user = (messages || []).filter(m => m?.role === 'user').at(-1);
   const message = String(user?.text ?? user?.content ?? '').trim();
