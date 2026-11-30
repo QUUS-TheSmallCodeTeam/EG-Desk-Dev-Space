@@ -34,6 +34,9 @@ export const MAX_NAME = 40
 const MAX_BODY_CHARS = 8000
 export const RELATIONS = Object.freeze(['contains', 'runs_on', 'runs', 'composed_of', 'instance_of'])
 const KINDS = Object.freeze(['hardware', 'software'])
+// Round l (L114): the kinds of reference edge the seed snapshots declare between a part and the part it sits on / is an instance of.
+export const LINK_RELATIONS = Object.freeze(['implemented_by', 'refers_to'])
+export const MAX_LINKS = 24
 
 const labelOfOccurrence = (occurrence, nodes) => compactText(occurrence?.label || nodes.get(occurrence?.conceptId)?.label || occurrence?.conceptId || '', 80)
 
@@ -116,7 +119,8 @@ export function createConfirmText({ mode, subjectLabel, hasPresent, plannedTime 
 /** Concepts the engine may reuse: real targets only (never the ontology's own description pages, snapshots or subjects' own pages). */
 export function conceptPool(graph, { limit = 160 } = {}) {
   return (Array.isArray(graph?.nodes) ? graph.nodes : []).filter(node => node && typeof node.id === 'string' && node.snapshotId == null && node.timeSlice == null
-    && !isOntologySelfDescription(node)).slice(0, limit).map(node => ({ id: node.id, label: compactText(node.label || node.id, MAX_NAME), type: node.type }))
+    && !isOntologySelfDescription(node)
+    && node.scope == null && node.type !== 'fact' && node.type !== 'agent_note').slice(0, limit).map(node => ({ id: node.id, label: compactText(node.label || node.id, MAX_NAME), type: node.type }))
 }
 
 export function createPrompt({ message, mode, existing = null, pool = [], base = null, withTime = false }) {
@@ -126,6 +130,7 @@ export function createPrompt({ message, mode, existing = null, pool = [], base =
     `Write ${word} of ${existing ? `the subject "${existing.label}"` : 'a subject that is not in the knowledge base yet'} as ONE JSON object and nothing else, with exactly these keys:`,
     existing ? '"subject": null' : `"subject": the subject's short name (one line, 1 to ${MAX_NAME} characters, in the language of the person's words)`,
     `"components": a list of at most ${MAX_COMPONENTS} parts ${existing && base ? 'that are NOT yet in the current composition below (an empty list if the person added none)' : 'that the person said it is made of or runs on'}, each {"name": one line of 1 to ${MAX_NAME} characters, "use": the id of the same thing from the concept list below or null, "parent": the 0-based index of an earlier part it belongs to or null for the subject itself, "relation": one of ${RELATIONS.join(', ')}, "kind": "hardware" or "software"}`,
+    `"links": a list of at most ${MAX_LINKS} reference links between a part and the part it belongs to, each {"from": the 0-based index of the part it is a link from, or null for the subject itself, "to": the 0-based index of a part whose "parent" is exactly that "from", "relation": "implemented_by" (the thing is carried out by that part, for example the subject by the computer it runs on) or "refers_to" (the part points at one specific model or instance of it)}. Use [] if there is none`,
     '"body": the page text in Markdown, a short description of the subject',
     ...(withTime ? ['"time_expression": the words of the person that say WHEN the plan happens, copied exactly from the person\'s words (one line), or null'] : []),
     'Use only what the person said. Do not invent details. Use "use" only when it is clearly the same thing as a listed concept.',
@@ -151,7 +156,7 @@ export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjec
   try { value = JSON.parse(text) } catch { return { reason: 'engine_draft_rejected' } }
   const rejected = { reason: 'engine_draft_rejected' }
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return rejected
-  if (Object.keys(value).sort().join() !== (withTime ? 'body,components,subject,time_expression' : 'body,components,subject')) return rejected
+  if (Object.keys(value).sort().join() !== (withTime ? 'body,components,links,subject,time_expression' : 'body,components,links,subject')) return rejected
   let subject = null
   if (existing) { if (value.subject !== null) return rejected }
   else {
@@ -172,11 +177,25 @@ export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjec
     if (!RELATIONS.includes(item.relation) || !KINDS.includes(item.kind)) return rejected
     components.push({ name: item.name, use: item.use, parent: item.parent, relation: item.relation, kind: item.kind })
   }
+  // Round l (L114): reference links between the parts; each follows containment, no duplicates, closed relation names
+  if (!Array.isArray(value.links) || value.links.length > MAX_LINKS) return rejected
+  const links = []
+  const seen = new Set()
+  for (const item of value.links) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).sort().join() !== 'from,relation,to') return rejected
+    if (!Number.isInteger(item.to) || item.to < 0 || item.to >= components.length) return rejected
+    if (item.from !== null && !(Number.isInteger(item.from) && item.from >= 0 && item.from < components.length)) return rejected
+    if (!LINK_RELATIONS.includes(item.relation) || components[item.to].parent !== item.from) return rejected
+    const marker = `${item.from}|${item.relation}|${item.to}`
+    if (seen.has(marker)) return rejected
+    seen.add(marker)
+    links.push({ from: item.from, relation: item.relation, to: item.to })
+  }
   if (typeof value.body !== 'string') return rejected
   const body = value.body.replace(/\r\n/g, '\n').trim()
   if (!body || body.includes('\0') || body.length > MAX_BODY_CHARS) return { reason: 'engine_text_rejected' }
   // the quoted time words must be a piece of the message; anything else is dropped (the plan itself is still written)
-  return { draft: { subject, components, body, ...(withTime ? { timeExpression: checkTimeExpression(value.time_expression, message) } : {}) } }
+  return { draft: { subject, components, links, body, ...(withTime ? { timeExpression: checkTimeExpression(value.time_expression, message) } : {}) } }
 }
 
 /** The store's input for a checked draft. */
@@ -186,5 +205,5 @@ export function createWrite({ mode, subjectId, subjectLabel = null, draft, plann
   const components = draft.components.map((item, index) => ({ key: `c${index}`, parentKey: item.parent === null ? null : `c${item.parent}`, relation: item.relation, kind: item.kind,
     ...(item.use ? { conceptId: item.use } : { newConcept: { label: item.name, body: `# ${item.name}\n\n${MEMBRAIN_CREATE_TEXT.componentBody(item.name, label || item.name)}` } }) }))
   const record = mode === 'plan' && plannedTime ? plannedTimeRecord(plannedTime, draft.timeExpression ?? null) : null
-  return { mode, subject, components, body: draft.body, ...(record ? { plannedTime: record } : {}) }
+  return { mode, subject, components, links: (draft.links ?? []).map(item => ({ fromKey: item.from === null ? null : `c${item.from}`, toKey: `c${item.to}`, relation: item.relation })), body: draft.body, ...(record ? { plannedTime: record } : {}) }
 }

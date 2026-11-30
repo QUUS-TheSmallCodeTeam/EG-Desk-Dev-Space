@@ -580,12 +580,63 @@ export class OntologyStore {
     }
   }
 
+  // Round l (L114, flag EGDESK_MEMBRAIN_FACTS): a concrete fact the person said about a concept the graph already has. One new concept node (type 'fact', about = the concept's id,
+  // value = the person's words verbatim) and one edge fact --about--> concept are added in one transaction; nothing else changes. With scope { agentProfileId, agentLabel } the
+  // node is that Agent's own record (L104), else common. The change record lists both rows in `added`, so revertChange() deletes exactly them again.
+  applyFactNote({ aboutConceptId, label, text, scope = null, provenance, expectedGraphHash } = {}) {
+    this.#open();
+    textId(aboutConceptId, 'aboutConceptId');
+    if (typeof label !== 'string' || !label.trim() || label !== label.trim() || label.length > 120 || /[\r\n\0]/.test(label)) fail('INVALID_ONTOLOGY_CHANGE', 'A fact needs a one-line label');
+    if (typeof text !== 'string' || !text.trim() || text.length > MAX_BODY_CHARS || text.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A fact needs a text of 1..' + MAX_BODY_CHARS + ' characters');
+    if (scope !== null) {
+      if (!plain(scope)) fail('INVALID_ONTOLOGY_CHANGE', 'scope must be an object');
+      textId(scope.agentProfileId, 'scope.agentProfileId');
+      if (scope.agentLabel !== null && scope.agentLabel !== undefined && (typeof scope.agentLabel !== 'string' || scope.agentLabel.length > 80 || /[\r\n\0]/.test(scope.agentLabel))) fail('INVALID_ONTOLOGY_CHANGE', 'The Agent name must be one short line');
+    }
+    if (!plain(provenance) || typeof provenance.confirmationId !== 'string' || !provenance.confirmationId) fail('INVALID_ONTOLOGY_CHANGE', 'A confirmation id is required as provenance');
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const check = this.integrity();
+      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', 'Change refused: ' + check.issues.join('; '), 500);
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+      const target = graph.nodes.find(node => node.id === aboutConceptId);
+      if (!target || target.snapshotId != null || target.timeSlice != null || target.type === 'fact' || target.type === 'agent_note') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
+      if (target.scope != null && !(scope && target.scope.agentProfileId === scope.agentProfileId)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
+      const id = conceptSlug('fact-' + label, new Set(graph.nodes.map(node => node.id)));
+      const firstLine = text.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? label;
+      const record = { id, label, type: 'fact', layer: target.layer ?? 'virtual', summary: firstLine.length > 160 ? firstLine.slice(0, 159) + '…' : firstLine,
+        aliases: [], abbreviations: {}, path: 'ontology/facts/' + id + '.md', ontologyPath: 'facts/' + id + '.md', relations: {}, relationEdges: [], viewCells: [],
+        subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [],
+        body: '# ' + label + '\n\n' + text.trim(), about: aboutConceptId, value: text.trim(),
+        ...(scope ? { scope: { agentProfileId: scope.agentProfileId, agentLabel: scope.agentLabel ?? null } } : {}) };
+      const edge = { id: id + ':about:' + aboutConceptId, source: id, target: aboutConceptId, relation: 'about', declaredBy: null, kind: 'fact' };
+      const entry = {
+        changeId: 'chg-' + sha256(provenance.confirmationId + '\0' + aboutConceptId + '\0' + Date.now() + '\0' + Math.random()).slice(0, 16),
+        at: new Date().toISOString(), kind: 'fact_note', subjectId: null, snapshotId: null, aboutConceptId,
+        provenance: JSON.parse(jsonText(scope ? { ...provenance, scope: 'agent', agentProfileId: scope.agentProfileId } : provenance)), changes: [],
+        added: [{ collection: 'nodes', key: id, record }, { collection: 'edges', key: edge.id, record: edge }],
+      };
+      this.#writeChanges(graph, [], 'after', entry);
+      this.#db.exec('COMMIT');
+      return { changeId: entry.changeId, kind: 'fact_note', aboutConceptId, changed: 2, nodeId: id };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
   // Round l (L101, flag EGDESK_MEMBRAIN_CREATE; the MemBrain job is the only caller): a conversation creates what the ontology does not have yet, in one transaction.
   // mode 'present': a subject's present snapshot (status observed); if the subject already has one, it goes to past (superseded, text kept) and the new one continues from it,
   //   carrying the old composition over (inherit) with the new components added. mode 'plan': a future snapshot (status planned) that continues from the subject's present.
   // subject: { existingId } or { newConcept: { label, body } } (the new subject's concept node, also its subjectId slug).
   // components: [{ key, parentKey|null, relation, kind: 'hardware'|'software', conceptId } or { ..., newConcept: { label, body } }]. Everything added is recorded in the change's added list.
-  applySnapshotCreate({ mode, subject, components = [], body, provenance, expectedGraphHash, plannedTime } = {}) {
+  // Round l (L114): links: [{ fromKey|null (null = the subject itself), toKey, relation: 'implemented_by'|'refers_to' }] become reference edges between the snapshot's occurrences (the
+  //   same kinds the seed snapshots declare); a link follows containment (toKey's parent is fromKey). A present created over an old present carries the old present's reference edges over,
+  //   and a snapshot that continues from a present declares continues_as (old root → new root). A new present also moves the subject's open plans' continues_from from the old present
+  //   (now past) to itself; the move is a recorded change, so revertChange() puts it back.
+  applySnapshotCreate({ mode, subject, components = [], links = [], body, provenance, expectedGraphHash, plannedTime } = {}) {
     this.#open();
     // Round l (L112): a plan snapshot may carry plannedTime { expression, basis, unit, start, end } inside its own record (no new column, user_version unchanged).
     if (plannedTime !== undefined) {
@@ -607,6 +658,7 @@ export class OntologyStore {
     };
     if (subject.newConcept !== undefined) checkNew(subject.newConcept, 'A new subject'); else textId(subject.existingId, 'subject.existingId');
     if (!Array.isArray(components) || components.length > 24) fail('INVALID_ONTOLOGY_CHANGE', 'components must be a list of at most 24');
+    if (!Array.isArray(links) || links.length > 48) fail('INVALID_ONTOLOGY_CHANGE', 'links must be a list of at most 48');
     const keys = new Set();
     for (const component of components) {
       if (!plain(component)) fail('INVALID_ONTOLOGY_CHANGE', 'component must be an object');
@@ -618,6 +670,16 @@ export class OntologyStore {
       if (!['hardware', 'software'].includes(component.kind)) fail('INVALID_ONTOLOGY_CHANGE', 'Unknown component kind');
       if ((component.conceptId === undefined) === (component.newConcept === undefined)) fail('INVALID_ONTOLOGY_CHANGE', 'component needs exactly one of conceptId or newConcept');
       if (component.conceptId !== undefined) textId(component.conceptId, 'component.conceptId'); else checkNew(component.newConcept, 'A new component');
+    }
+    const linkSeen = new Set();
+    for (const link of links) {
+      if (!plain(link) || (link.fromKey !== null && !keys.has(link.fromKey)) || !keys.has(link.toKey) || link.fromKey === link.toKey) fail('INVALID_ONTOLOGY_CHANGE', 'A link needs known component keys');
+      if (!['implemented_by', 'refers_to'].includes(link.relation)) fail('INVALID_ONTOLOGY_CHANGE', 'Unknown link relation');
+      const parentKey = components.find(item => item.key === link.toKey).parentKey ?? null;
+      if (parentKey !== link.fromKey) fail('INVALID_ONTOLOGY_CHANGE', 'A link must follow containment');
+      const marker = JSON.stringify([link.fromKey, link.relation, link.toKey]);
+      if (linkSeen.has(marker)) fail('INVALID_ONTOLOGY_CHANGE', 'Duplicate link');
+      linkSeen.add(marker);
     }
     this.#db.exec('BEGIN IMMEDIATE');
     try {
@@ -665,9 +727,9 @@ export class OntologyStore {
       const order = () => (occurrences.length + 1) * 10;
       const occurrenceOf = (refId, conceptId, parentRef, relation, layer, text) => { const item = { refId, conceptId, parentRef, relation, layer, label: text, order: order() }; occurrences.push(item); return item; };
       occurrenceOf(rootRef, rootConceptId, null, 'contains', 'virtual', subjectLabel);
+      const map = new Map(); // old ref → new ref (a present over an old present)
       if (mode === 'present' && previous) {
         // the present carries the old composition over; only what the person added is new
-        const map = new Map();
         for (const old of graph.occurrences.filter(item => item.snapshotId === previous.snapshotId)) {
           const suffix = old.parentRef == null ? '' : old.refId.startsWith(oldRoot.refId) ? old.refId.slice(oldRoot.refId.length) : '.' + conceptSlug(old.conceptId, new Set());
           if (old.parentRef == null) { map.set(old.refId, rootRef); continue; }
@@ -694,20 +756,34 @@ export class OntologyStore {
         byKey.set(component.key, ref);
         occurrenceOf(ref, node.id, parentRef, component.relation, layer, node.label || node.id);
       }
+      // Round l (L114): reference edges of the new snapshot, declared by its document (same shape as the seed's)
+      const referenceEdges = [];
+      const edgeSeen = new Set();
+      const addEdge = (sourceRef, relation, targetRef) => { const marker = JSON.stringify([sourceRef, relation, targetRef]); if (edgeSeen.has(marker)) return; edgeSeen.add(marker); referenceEdges.push({ sourceRef, relation, targetRef }); };
+      if (mode === 'present' && previous) for (const edge of graph.referenceEdges) if (edge.declaredBy === previous.id && map.has(edge.sourceRef) && map.has(edge.targetRef)) addEdge(map.get(edge.sourceRef), edge.relation, map.get(edge.targetRef));
+      for (const link of links) addEdge(link.fromKey === null ? rootRef : byKey.get(link.fromKey), link.relation, byKey.get(link.toKey));
+      if (previous) addEdge(oldRoot.refId, 'continues_as', rootRef);
+      const edgeRows = referenceEdges.map((edge, index) => ({ id: docId + ':reference:' + index + ':' + edge.sourceRef + ':' + edge.relation + ':' + edge.targetRef, ...edge, declaredBy: docId }));
       const docBody = retitle(body, '', label, true);
       const docRecord = { ...conceptRecord(docId, label, 'composite_snapshot', 'runtime', docBody), path: 'ontology/snapshots/' + subjectId + '.' + slice + '.md', ontologyPath: 'snapshots/' + subjectId + '.' + slice + '.md',
-        subjectId, snapshotId, timeSlice: slice, snapshotStatus: status, continuesFrom, rootRef, occurrences: occurrences.map(item => ({ ...item })), referenceEdges: [] };
+        subjectId, snapshotId, timeSlice: slice, snapshotStatus: status, continuesFrom, rootRef, occurrences: occurrences.map(item => ({ ...item })), referenceEdges: referenceEdges.map(edge => ({ ...edge })) };
       docRecord.summary = clip(docBody);
       added.push({ collection: 'nodes', key: docId, record: docRecord });
       added.push({ collection: 'snapshots', key: snapshotId, record: { id: docId, subjectId, snapshotId, timeSlice: slice, status, continuesFrom, rootRef, sourcePath: docRecord.path, label,
-        occurrences: occurrences.map(item => ({ ...item })), referenceEdges: [], ...(plannedTime !== undefined ? { plannedTime: JSON.parse(jsonText(plannedTime)) } : {}) } });
+        occurrences: occurrences.map(item => ({ ...item })), referenceEdges: referenceEdges.map(edge => ({ ...edge })), ...(plannedTime !== undefined ? { plannedTime: JSON.parse(jsonText(plannedTime)) } : {}) } });
       for (const item of occurrences) added.push({ collection: 'occurrences', key: item.refId, record: { ...item, snapshotDocId: docId, snapshotId, subjectId, timeSlice: slice, status } });
+      for (const edge of edgeRows) added.push({ collection: 'referenceEdges', key: edge.id, record: edge });
       if (previous && mode === 'present') {
         const doc = graph.nodes.find(node => node.id === previous.id);
         const pastLabel = relabel(previous.label, 'present', 'past');
         patches.push({ collection: 'snapshots', key: previous.snapshotId, fields: { timeSlice: 'past', status: 'superseded', ...(pastLabel !== previous.label ? { label: pastLabel } : {}) } });
         patches.push({ collection: 'nodes', key: previous.id, fields: { timeSlice: 'past', snapshotStatus: 'superseded', ...(pastLabel !== doc.label ? { label: pastLabel } : {}), ...(typeof doc.body === 'string' ? { body: retitle(doc.body, previous.label, pastLabel) } : {}) } });
         for (const occurrence of graph.occurrences) if (occurrence.snapshotId === previous.snapshotId) patches.push({ collection: 'occurrences', key: occurrence.refId, fields: { timeSlice: 'past', status: 'superseded' } });
+        // Round l (L114): the subject's open plans continued from the old present, which is past now; they continue from the new present instead
+        for (const plan of graph.snapshots) if (plan.subjectId === subjectId && plan.timeSlice === 'future' && plan.status === 'planned' && plan.continuesFrom === previous.snapshotId) {
+          patches.push({ collection: 'snapshots', key: plan.snapshotId, fields: { continuesFrom: snapshotId } });
+          patches.push({ collection: 'nodes', key: plan.id, fields: { continuesFrom: snapshotId } });
+        }
       }
       const changes = patches.map(patch => {
         const record = graph[patch.collection].find(item => item[Object.values(COLLECTIONS[patch.collection][1])[0]] === patch.key);

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { candidatesFromOntologyGraph, planTimelineTransition } from './egdesk-context-setup.mjs'
-import { AGENT_SCOPE_TEXT } from './egdesk-ontology-agent-scope.mjs'
+import { AGENT_SCOPE_TEXT, graphForAgent } from './egdesk-ontology-agent-scope.mjs'
+import { MEMBRAIN_FACT_TEXT, factConfirmText, planFact } from './egdesk-membrain-facts.mjs'
 import { checkCreateDraft, conceptPool, createConfirmText, createPrompt, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { windowLogProvenance } from './egdesk-ontology-window-log.mjs'
 import { choiceQuestion, compactText, decisionThresholds, readChoice, uniqueOptions } from './egdesk-decision-questions.mjs'
@@ -175,7 +176,7 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
  *   With both, a proposal from an Agent's conversation is written as that Agent's own record (the common layer stays as it is) unless the person
  *   confirms with scope 'common' (the 'promote' button). Without them (flag off) nothing below changes.
  */
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -190,6 +191,8 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG, default off): the change record also keeps the room's name and a short piece of the message, for the ontology window. Off: provenance is as before.
   const windowLogOn = () => { try { return (typeof windowLog === 'function' ? windowLog() : windowLog) === true && typeof roomOf === 'function' } catch { return false } }
   const screenProvenance = (message, turn) => { if (!windowLogOn()) return {}; let roomName = null; try { roomName = roomOf(turn) } catch { roomName = null } return windowLogProvenance({ roomName, message }) }
+  // Round l (L114, flag EGDESK_MEMBRAIN_FACTS, default off; only with the ontology flag): a concrete fact about a listed thing is kept as a fact node.
+  const factsOn = () => { try { return on() && (typeof factsEnabled === 'function' ? factsEnabled() : factsEnabled) === true } catch { return false } }
   const pending = new Map()
   const jobs = new Map()
   const activeStore = async () => { try { return (typeof store === 'function' ? await store() : store) ?? null } catch { return null } }
@@ -237,6 +240,20 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       trim(pending, MAX_PENDING)
       return { status: 'proposal', proposalId, title: plan.item.title, kind: 'change', confirmText: scoped(MEMBRAIN_CHANGE_TEXT.confirm(plan.item.title, structure), agent), ...(agent ? { scope: 'agent' } : {}),
         ...(structure ? { structure: { from: structure.from, to: structure.to } } : {}), receipt: changed.receipt ? { ...plan.receipt, structure: changed.receipt } : plan.receipt }
+    }
+    if (plan.status !== 'proposal' && factsOn() && ['none', 'uncertain', 'skipped'].includes(plan.status)) {
+      // Round l (L114): not a report on an open plan. Is it a concrete fact about a listed thing? The Agent's turn reads the common layer and its own records only. Nothing is written here.
+      const noted = log.find(row => row?.provenance?.messageHash === said && row?.kind === 'fact_note')
+      if (noted) return { status: 'applied', changeId: noted.changeId }
+      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: text, client, thresholds })
+      if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
+      if (found.status === 'fact') {
+        const proposalId = `prop-${randomUUID()}`
+        pending.set(proposalId, { proposalId, kind: 'fact', aboutConceptId: found.fact.conceptId, title: found.fact.label, message: text,
+          turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null, ...(agent ? { agent } : {}) })
+        trim(pending, MAX_PENDING)
+        return { status: 'proposal', proposalId, kind: 'fact', title: found.fact.label, confirmText: scoped(factConfirmText({ label: found.fact.label, message: text }), agent), ...(agent ? { scope: 'agent' } : {}), receipt: found.receipt }
+      }
     }
     if (plan.status !== 'proposal' && createOn() && ['none', 'uncertain', 'skipped'].includes(plan.status)) {
       // Round l (L101): not a report on an open plan. Is it the present state or a plan of a real thing (a new subject, or a listed one)? Nothing is written here.
@@ -289,6 +306,18 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       try { raw = await writeText({ prompt, turn, signal: controller.signal }) }
       catch { return { reason: controller.signal.aborted ? 'engine_timeout' : 'engine_failed' } } finally { clearTimeout(timer) }
       return raw === null || raw === undefined ? { reason: controller.signal.aborted ? 'engine_timeout' : 'engine_unavailable' } : { raw }
+    }
+    if (entry.kind === 'fact') {
+      // Round l (L114): no engine turn; the person's words are kept verbatim as a fact node about the listed thing (the Agent's own record unless 'common' was chosen)
+      if (!factsOn()) return fail(job, 'disabled')
+      const about = graph.nodes.find(node => node.id === entry.aboutConceptId)
+      if (!about) return fail(job, 'concept_missing')
+      const name = privateTo ? (privateTo.label ?? AGENT_SCOPE_TEXT.unknownAgent) : null
+      const label = privateTo ? AGENT_SCOPE_TEXT.noteLabel(MEMBRAIN_FACT_TEXT.label(about.label || about.id), name) : MEMBRAIN_FACT_TEXT.label(about.label || about.id)
+      try {
+        const done = target.applyFactNote({ aboutConceptId: entry.aboutConceptId, label, text: entry.message, ...(privateTo ? { scope: { agentProfileId: privateTo.profileId, agentLabel: privateTo.label } } : {}), provenance, expectedGraphHash: entry.graphHash })
+        return finish(job, { status: 'done', changeId: done.changeId, ...(privateTo ? { scope: 'agent' } : {}) })
+      } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
     }
     if (entry.kind === 'create') {
       // Round l (L101): the engine names the subject and the parts and writes a short page; the host checks the fixed JSON; the store writes one transaction.

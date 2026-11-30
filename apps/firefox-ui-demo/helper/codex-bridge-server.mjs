@@ -807,7 +807,7 @@ const handleDecisionHttp = createDecisionHttpHandler({ store: decisionCredential
 // job. The decision model picks what changes; the subscription engine writes the new text on a private one-off turn of the confirming conversation
 // (chat.internalText, no run or message); the store's write path applies it. Flag off: no object, no route, no capability.
 const membrainOntology = process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
-  ? createMembrainOntology({ enabled: () => process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on', createEnabled: () => process.env.EGDESK_MEMBRAIN_CREATE === 'on', planTime: () => process.env.EGDESK_MEMBRAIN_PLAN_TIME === 'on', store: ensureOntologyStore,
+  ? createMembrainOntology({ enabled: () => process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on', createEnabled: () => process.env.EGDESK_MEMBRAIN_CREATE === 'on', planTime: () => process.env.EGDESK_MEMBRAIN_PLAN_TIME === 'on', factsEnabled: () => process.env.EGDESK_MEMBRAIN_FACTS === 'on', store: ensureOntologyStore,
     // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE): the Agent of the turn a proposal came from (its run's binding), so a DM report is written as that Agent's own record.
     agentScope: () => agentScopeOn(),
     // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG): the conversation's title (the room's name) goes into the change record for the ontology window.
@@ -1431,6 +1431,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(membrainOntology ? { membrainOntology: true } : {}),
         // Round l (L101): the screen asks for the creation proposal on every finished turn only while this is listed (EGDESK_MEMBRAIN_CREATE=on and EGDESK_MEMBRAIN_ONTOLOGY=on, default off).
         ...(membrainOntology && process.env.EGDESK_MEMBRAIN_CREATE === 'on' ? { membrainCreate: true } : {}),
+        // Round l (L114): the fact memo also asks on every finished turn (the screen's same 'ask every turn' capability)
+        ...(membrainOntology && process.env.EGDESK_MEMBRAIN_FACTS === 'on' ? { membrainCreate: true } : {}),
         // Round j (L70): the screen shows a Board's topic cards only while this is listed (EGDESK_PLACE_TOPICS=on, default off).
         ...(process.env.EGDESK_PLACE_TOPICS === 'on' ? { placeTopics: true } : {}),
         // Round k (L77): the screen shows and sets a Board Thread's Board only while this is listed (EGDESK_BOARD_THREAD_BIND=on, default off).

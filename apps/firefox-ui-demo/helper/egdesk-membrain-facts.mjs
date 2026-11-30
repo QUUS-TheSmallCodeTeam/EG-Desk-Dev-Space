@@ -1,0 +1,66 @@
+import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
+import { conceptPool } from './egdesk-membrain-create.mjs'
+
+// MemBrain's fact memo (round l, L114; flag EGDESK_MEMBRAIN_FACTS, default off, needs EGDESK_MEMBRAIN_ONTOLOGY).
+//
+// A plain fact the person said about a thing the ontology already has ("NAS 견적 120만 원이었어") is not a plan change and not a new subject, so MemBrain used to record nothing.
+// planFact (propose step, writes nothing): the decision model reads one message and chooses (a) whether it states a concrete fact (a value, number, amount, date) about one
+// listed real thing, or is something else (a question, an assumption, a request, someone else's thing, a plan or a change of how a thing is set up), and (b) which listed
+// target it is about. Code builds the option lists and applies the usual choice thresholds; it never decides by words. After the person confirms, the store's applyFactNote
+// writes one fact node (about = the target, the person's words verbatim) and its 'about' edge. No engine turn is needed: the words are not rewritten.
+// Question names start with 'membrain_fact' (egdesk-decision-provider-fallback.mjs rests this judgment while the other decision provider answers).
+
+// Person-facing words of this flow (round l, L114; not approved yet). Collected here only.
+export const MEMBRAIN_FACT_TEXT = Object.freeze({
+  confirm: (title, said) => `"${title}"에 이 사실을 붙여 기록할까요? "${said}"`,
+  label: title => `${title} · 사실`,
+})
+
+export const FACT_NONE = '목록에 없음'
+export const FACT_KINDS = Object.freeze({
+  fact: 'The message states a concrete fact (a value, number, amount, date or specification) as true about one real thing of the person that is listed in the knowledge base.',
+  other: 'Anything else: a question, an assumption or what-if, a request, something about another person or company, how a thing is set up now or will be (a state or a plan), or general talk.',
+})
+export const MAX_FACT_TARGETS = 200
+export const SAID_CHARS = 60
+
+/** The listed things a fact may attach to: real targets (never description pages, facts or another Agent's records); things used in a snapshot come first. */
+export function factTargets(graph, { limit = MAX_FACT_TARGETS } = {}) {
+  const used = new Set((Array.isArray(graph?.occurrences) ? graph.occurrences : []).map(item => item?.conceptId))
+  const pool = conceptPool(graph, { limit: 100000 })
+  return [...pool.filter(item => used.has(item.id)), ...pool.filter(item => !used.has(item.id))].slice(0, limit)
+}
+
+/**
+ * planFact({ graph, message, client, thresholds?, timeoutMs?, signal? })
+ * → { status: 'fact', fact: { conceptId, label }, receipt } | { status: 'none'|'uncertain'|'fallback'|'skipped', reason?, receipt? }
+ */
+export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal } = {}) {
+  if (!client) return { status: 'skipped', reason: 'not_configured' }
+  const thresholds = decisionThresholds(overrides)
+  const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
+  const targets = factTargets(graph)
+  if (!targets.length) return { status: 'none', reason: 'no_target' }
+  const options = uniqueOptions([...targets.map(item => ({ label: item.label, description: compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
+    { label: FACT_NONE, description: 'The message is about something none of the listed things is.', item: null }])
+  const questions = [
+    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?', tableOptions(FACT_KINDS)),
+    choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.`, options),
+  ]
+  let result
+  try { result = await client.decide({ input: `Message:\n${String(message || '').trim()}`, questions, timeoutMs, signal }) }
+  catch { return { status: 'fallback', reason: 'unreachable' } }
+  const kind = readChoice(result.answers, 'membrain_fact_kind', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  const receipt = { useCase: 'membrain.fact', usage: result.usage, kind: { value: kind.value, confidence: kind.confidence, state: kind.state } }
+  if (kind.state !== 'accepted') return { status: 'uncertain', receipt }
+  if (kind.value !== 'fact') return { status: 'none', receipt }
+  const pick = readChoice(result.answers, 'membrain_fact_target', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  receipt.target = { value: pick.value, confidence: pick.confidence, state: pick.state }
+  if (pick.state !== 'accepted') return { status: 'uncertain', receipt }
+  const chosen = options.find(item => item.value === pick.value)?.item ?? null
+  if (!chosen) return { status: 'none', reason: 'no_listed_target', receipt }
+  return { status: 'fact', fact: { conceptId: chosen.id, label: chosen.label }, receipt }
+}
+
+/** The confirmation sentence: the target's name and the person's own words, clipped. */
+export const factConfirmText = ({ label, message }) => MEMBRAIN_FACT_TEXT.confirm(label, compactText(String(message ?? '').replace(/\s+/g, ' ').trim(), SAID_CHARS))

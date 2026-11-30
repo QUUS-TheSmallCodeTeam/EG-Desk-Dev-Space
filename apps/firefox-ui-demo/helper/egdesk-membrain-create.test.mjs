@@ -44,7 +44,7 @@ function decisionClient(script, { calls = [] } = {}) {
     }
     return { answers, model: 'fake', usage: USAGE, latencyMs: 1 } } }
 }
-const draft = (subject, components, body = '# x\n\n본문입니다.') => JSON.stringify({ subject, components, body })
+const draft = (subject, components, body = '# x\n\n본문입니다.', links = []) => JSON.stringify({ subject, components, links, body })
 const comp = (name, extra = {}) => ({ name, use: null, parent: null, relation: 'runs_on', kind: 'hardware', ...extra })
 function fixture(t, graph = systemOnlyGraph()) {
   const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'egdesk-membrain-create-')))
@@ -215,7 +215,7 @@ test('the engine\'s draft is checked: names, JSON schema, reuse ids, parents; an
   const pool = [{ id: 'macbook', label: 'MacBook', type: 'hardware_resource' }]
   const bad = [
     ['engine_empty', '   '], ['engine_draft_rejected', 'not json'], ['engine_draft_rejected', '[]'], ['engine_draft_rejected', JSON.stringify({ subject: '서버', components: [comp('a')] })],
-    ['engine_draft_rejected', JSON.stringify({ subject: '서버', components: [comp('a')], body: 'x', extra: 1 })],
+    ['engine_draft_rejected', JSON.stringify({ subject: '서버', components: [comp('a')], links: [], body: 'x', extra: 1 })],
     ['engine_name_rejected', draft('x'.repeat(41), [comp('a')])], ['engine_name_rejected', draft('두\n줄', [comp('a')])],
     ['engine_name_rejected', draft('{서버}', [comp('a')])], ['engine_name_rejected', draft(null, [comp('a')])],
     ['engine_name_rejected', draft('서버', [comp('')])], ['engine_name_rejected', draft('서버', [comp('y'.repeat(41))])],

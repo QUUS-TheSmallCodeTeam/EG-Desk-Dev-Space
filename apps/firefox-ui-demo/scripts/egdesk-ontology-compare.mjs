@@ -7,7 +7,10 @@
 // A semantics verdict is 'unverified' (never 'pass') when nothing could be judged, or when the caller asked for structure only.
 import { createHash } from 'node:crypto';
 
-export const SEMANTIC_SCOPE = '대상별 시점 배정(현재·계획·과거·취소), 스냅숏 상태, continues_from 사슬, occurrence가 가리키는 개념의 동일성(id·별칭)';
+export const SEMANTIC_SCOPE = '대상별 시점 배정(현재·계획·과거·취소), 스냅숏 상태, continues_from 사슬, occurrence가 가리키는 개념의 동일성(id·별칭), 구성 reference edge(implemented_by·refers_to)가 잇는 개념 쌍';
+// Round l (L114): the reference edges that describe a composition (what a thing is carried out by, which instance it points at). The seed's other cross-snapshot edges
+// (continues_as, reconfigured_as, replaced_by, migrates_to) are history links, already judged by the continues_from chain.
+export const COMPOSITION_EDGE_RELATIONS = Object.freeze(['implemented_by', 'refers_to']);
 export const SEMANTIC_OUT_OF_SCOPE = '본문 요지(문서 글의 뜻)는 판정하지 않음. 본문이 달라진 문서는 bodyChanged로만 알림';
 export const VERDICT_TEXT = {
   bothPass: '구조 통과, 의미 통과(범위: 시점 배정·상태·사슬·개념 동일성; 본문 요지 제외)',
@@ -121,6 +124,7 @@ function snapshotModel(graph, side, classes, subjectMap) {
   const bySnapshot = new Map(graph.snapshots.map(s => [s.snapshotId, s]));
   const occByRef = new Map();
   for (const snapshot of graph.snapshots) occByRef.set(snapshot.snapshotId, new Map(snapshot.occurrences.map(o => [o.refId, o])));
+  const occByRefAll = new Map(graph.occurrences.map(o => [o.refId, o]));
   const anomalies = [], dangling = [];
   const subjects = new Map();
   for (const snapshot of graph.snapshots) {
@@ -144,7 +148,13 @@ function snapshotModel(graph, side, classes, subjectMap) {
       const parent = occurrence.parentRef ? occByRef.get(snapshot.snapshotId).get(occurrence.parentRef) : null;
       occSig.push(stableJson({ concept: classes.of(side, occurrence.conceptId), layer: occurrence.layer, relation: occurrence.relation ?? 'contains', parent: parent ? classes.of(side, parent.conceptId) : null }));
     }
-    const unit = { snapshotId: snapshot.snapshotId, assignment, status: snapshot.status, chain, occurrences: sorted(occSig), body: body(graph.nodes.find(n => n.id === snapshot.id)?.body) };
+    const refSig = [];
+    for (const edge of graph.referenceEdges.filter(item => item.declaredBy === snapshot.id && COMPOSITION_EDGE_RELATIONS.includes(item.relation))) {
+      const from = occByRefAll.get(edge.sourceRef), to = occByRefAll.get(edge.targetRef);
+      if (!from || !to || !classes.known(side, from.conceptId) || !classes.known(side, to.conceptId)) { dangling.push(`${side}:${snapshot.snapshotId} reference edge ${edge.sourceRef} -> ${edge.targetRef}`); continue; }
+      refSig.push(stableJson({ relation: edge.relation, from: classes.of(side, from.conceptId), to: classes.of(side, to.conceptId) }));
+    }
+    const unit = { snapshotId: snapshot.snapshotId, assignment, status: snapshot.status, chain, occurrences: sorted(occSig), references: sorted(refSig), body: body(graph.nodes.find(n => n.id === snapshot.id)?.body) };
     if (!subjects.has(subject)) subjects.set(subject, new Map());
     const slots = subjects.get(subject);
     if (!slots.has(assignment)) slots.set(assignment, []);
@@ -168,7 +178,7 @@ export function compareSemantics(a, b, { subjectMap = {} } = {}) {
       units += Math.max(ua.length, ub.length);
       if (ua.length !== ub.length) { diffs.push({ kind: 'timeAssignment.count', subject, slot, A: ua.map(u => u.snapshotId), B: ub.map(u => u.snapshotId) }); continue; }
       // Same slot, same count: pair up by identical signature first, then report leftovers.
-      const sig = unit => stableJson({ status: unit.status, chain: unit.chain, occurrences: unit.occurrences });
+      const sig = unit => stableJson({ status: unit.status, chain: unit.chain, occurrences: unit.occurrences, references: unit.references });
       const poolB = ub.map(unit => ({ unit, sig: sig(unit), used: false }));
       const left = [];
       for (const unit of ua) {
@@ -178,6 +188,10 @@ export function compareSemantics(a, b, { subjectMap = {} } = {}) {
       const rest = poolB.filter(item => !item.used).map(item => item.unit);
       left.forEach((unit, index) => {
         const other = rest[index];
+        if (stableJson(unit.references) !== stableJson(other.references)) {
+          const ra = new Set(unit.references), rb = new Set(other.references);
+          diffs.push({ kind: 'referenceEdge.concept', subject, slot, onlyA: unit.references.filter(x => !rb.has(x)).slice(0, 10), onlyB: other.references.filter(x => !ra.has(x)).slice(0, 10) });
+        }
         if (unit.status !== other.status) diffs.push({ kind: 'snapshotStatus', subject, slot, A: unit.status, B: other.status });
         if (stableJson(unit.chain) !== stableJson(other.chain)) diffs.push({ kind: 'continuesFrom.chain', subject, slot, A: unit.chain, B: other.chain });
         if (stableJson(unit.occurrences) !== stableJson(other.occurrences)) {

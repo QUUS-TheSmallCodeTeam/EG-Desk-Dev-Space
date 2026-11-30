@@ -24,9 +24,12 @@ export const decisionFallbackEnabled = (env = process.env) => env?.[DECISION_FAL
 export const DECISION_PROVIDER_WORDS = Object.freeze(['gemini', 'openai'])
 
 // Judgment kinds that can be rested for a provider (closed words; judgmentKindOf names them from question names).
-export const JUDGMENT_KINDS = Object.freeze(['membrain_plan', 'membrain_structure', 'membrain_create'])
+export const JUDGMENT_KINDS = Object.freeze(['membrain_plan', 'membrain_structure', 'membrain_create', 'membrain_facts'])
 // L110: planCreate (egdesk-membrain-create.mjs) asks `statement` and `subject`; no other question uses those two names (checked by test).
-const KIND_NAMES = Object.freeze([[/^(plan|transition_kind)$/, 'membrain_plan'], [/^(plan_part|replacement)$/, 'membrain_structure'], [/^(membrain_create|statement$|subject$)/, 'membrain_create']])
+// L112 (merged by Main): the plan-time questions of a created plan (egdesk-membrain-plan-time.mjs, time_presence..time_day) are part of creating; exact names, since
+// the turn-context judgment has its own time_intent. L114: the fact memo asks membrain_fact_*.
+const KIND_NAMES = Object.freeze([[/^(plan|transition_kind)$/, 'membrain_plan'], [/^(plan_part|replacement)$/, 'membrain_structure'],
+  [/^(membrain_create|statement$|subject$|time_(presence|basis|unit|offset|month|part|day)$)/, 'membrain_create'], [/^membrain_fact/, 'membrain_facts']])
 export function judgmentKindOf(request) {
   const names = (Array.isArray(request?.questions) ? request.questions : []).map(q => (typeof q?.name === 'string' ? q.name : ''))
   for (const [pattern, kind] of KIND_NAMES) if (names.some(name => pattern.test(name))) return kind

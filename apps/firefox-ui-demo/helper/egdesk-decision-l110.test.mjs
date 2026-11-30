@@ -66,3 +66,10 @@ test('L110: provider auto flag: off = as before; explicit wins; on = gemini only
   assert.equal(decisionProviderFromEnv({ ...on, EGDESK_DECISION_PROVIDER: 'openai' }, { hasGeminiKey: probe(true) }), 'openai'); assert.equal(probed, 0, 'explicit: no probe')
   assert.equal(decisionProviderFromEnv({ ...on, EGDESK_DECISION_PROVIDER: ' Gemini ' }, { hasGeminiKey: probe(false) }), 'gemini')
 })
+
+// Main merge (L110 + L112 + L114): the plan-time questions of a created plan and the fact memo are rested kinds too; the turn-context time_intent is not.
+test('merge: plan-time questions are part of creating, fact questions are their own kind, time_intent is no MemBrain kind', () => {
+  for (const name of ['time_presence', 'time_basis', 'time_unit', 'time_offset', 'time_month', 'time_part', 'time_day']) assert.equal(judgmentKindOf({ questions: [{ name }] }), 'membrain_create', name)
+  assert.equal(judgmentKindOf({ questions: [{ name: 'membrain_fact_kind' }] }), 'membrain_facts')
+  for (const name of ['time_intent', 'time_presence_x', 'time']) assert.notEqual(judgmentKindOf({ questions: [{ name }] }), 'membrain_create', name)
+})
