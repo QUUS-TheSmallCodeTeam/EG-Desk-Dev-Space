@@ -9329,6 +9329,8 @@ export class CodexChatRuntime {
     if (context.stateless || context.board || body?.boardId != null) return false
     if (context.channelKind === 'direct') return true
     if (context.channelKind == null && context.executionPolicy === BROWSER_BOUNDED && process.env.EGDESK_DRAFT_CHECK_BROWSER === 'on') return true
+    // round k 5th lane (L99, open owner decision P1): EGDESK_CLAUDE_PLAIN_DRAFT_CHECK=codex leaves a plain Claude conversation out of the check, as Codex's is; default off (unchanged)
+    if (context.channelKind == null && process.env.EGDESK_CLAUDE_PLAIN_DRAFT_CHECK === 'codex') return false
     return context.channelKind == null && context.engine?.id === 'claude' && this.claudeHarness() !== null
   }
 

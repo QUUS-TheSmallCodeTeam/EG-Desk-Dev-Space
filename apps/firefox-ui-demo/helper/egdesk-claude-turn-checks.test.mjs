@@ -112,6 +112,18 @@ test('two texts in a row without a tool between (u8): the LAST one is the answer
   assert.deepEqual(ok.posted().map(p => p[1]), ['아직 배포하지 않았습니다.'], 'only the last text is the answer: an earlier text is not judged and not posted'); assert.ok(noteTexts(ok, b).includes(FALSE_DEPLOY))
 })
 
+test('L99: EGDESK_CLAUDE_PLAIN_DRAFT_CHECK=codex leaves a plain Claude conversation out of the draft check; Agent DM, Codex and the off state unchanged', t => {
+  const w = harnessWorld(t, { script: n => [...text(n, 'x'), ...result()] }), chat = w.chat, claude = { engine: { id: 'claude' } }, codex = { engine: { id: 'codex' } }
+  const ok = (context, body = {}) => chat.draftCheckEligibleFor(body, context), prior = process.env.EGDESK_CLAUDE_PLAIN_DRAFT_CHECK
+  t.after(() => { if (prior === undefined) delete process.env.EGDESK_CLAUDE_PLAIN_DRAFT_CHECK; else process.env.EGDESK_CLAUDE_PLAIN_DRAFT_CHECK = prior })
+  delete process.env.EGDESK_CLAUDE_PLAIN_DRAFT_CHECK
+  assert.deepEqual([ok({ channelKind: null, ...claude }), ok({ channelKind: 'direct', ...claude }), ok({ channelKind: null, ...codex })], [true, true, false])
+  for (const v of ['on', '1', 'Codex']) { process.env.EGDESK_CLAUDE_PLAIN_DRAFT_CHECK = v; assert.equal(ok({ channelKind: null, ...claude }), true, v) }
+  process.env.EGDESK_CLAUDE_PLAIN_DRAFT_CHECK = 'codex'
+  assert.deepEqual([ok({ channelKind: null, ...claude }), ok({ channelKind: 'direct', ...claude }), ok({ channelKind: 'direct', ...codex }), ok({ channelKind: null, ...codex })], [false, true, true, false])
+  assert.equal(chat.claudeHarnessHold({}, { channelKind: null, ...claude }), true, 'the hold stays')
+})
+
 test('which sends the draft check applies to (draftCheckEligibleFor): an Agent room\'s direct send; a Claude thread under the harness; never a Board send, a stateless one, an unverified binding, a Claude thread outside the harness; a configured `eligible` decides alone', t => {
   const w = harnessWorld(t, { script: n => [...text(n, 'x'), ...result()] }), chat = w.chat, claude = { engine: { id: 'claude' } }, codex = { engine: { id: 'codex' } }
   const ok = (context, body = {}) => chat.draftCheckEligibleFor(body, context)
