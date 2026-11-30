@@ -59,6 +59,10 @@ const engineOf = authority => ({ engineId: authority.engineId, ...(authority.eng
 const sameEngine = (a, b) => (a?.engineId || 'codex') === (b?.engineId || 'codex') && (a?.engineProfileId || null) === (b?.engineProfileId || null)
 const sameAuthority = (a, b) => sameEngine(a, b) && a.ownerKey === b.ownerKey && a.epoch === b.epoch
 const CLAUDE_CONTEXT_NAMES = new Set(['egdesk_list_context', 'egdesk_read_source'])
+// Round k (L84, flag EGDESK_CLAUDE_PUBLISH=on, default off): the result and briefing publication tools Codex has, offered to Claude with the same meaning.
+// egdesk_capture_output stays Codex-only: it pins run file artifacts, which a Claude run does not list (list_context outputs stay []).
+export const CLAUDE_PUBLISH_NAMES = Object.freeze(['egdesk_publish_output', 'egdesk_publish_briefing', 'egdesk_publish_briefing_multi', 'egdesk_publish_briefing_regions'])
+export const claudePublishOn = (env = process.env) => env?.EGDESK_CLAUDE_PUBLISH === 'on'
 const trackingKey = (ownerKey, conversationId) => `${ownerKey}\0${conversationId}`
 
 function webLocation(value) {
@@ -147,8 +151,8 @@ export function createEngineReaderFactory({ codex = null, claude = null, forProf
 }
 
 export class ContextRuntime {
-  constructor({ store, reader, readers = {}, profileReaders = null, getReadCapacity, getOwnerKey, getAuthority, schemaReady = () => true, now = Date.now }) {
-    Object.assign(this, { store, reader, getReadCapacity, getOwnerKey, getAuthority, schemaReady, now })
+  constructor({ store, reader, readers = {}, profileReaders = null, getReadCapacity, getOwnerKey, getAuthority, schemaReady = () => true, now = Date.now, claudePublish = claudePublishOn }) {
+    Object.assign(this, { store, reader, getReadCapacity, getOwnerKey, getAuthority, schemaReady, now, claudePublish })
     this.readerForEngine = createEngineReaderFactory({ codex: reader, ...readers, forProfile: profileReaders ? id => profileReaders.forProfile(id) : null })
     this.smartRead = new SmartReadEngine({ store, getReader: this.readerForEngine, now })
     this.runtime = null
@@ -221,7 +225,7 @@ export class ContextRuntime {
     const reader = this.readerReadiness(authority)
     return { contract: 'egdesk-context-b2', ...engineOf(authority), selectedAttachments: specs.length > 0, immutableRead: specs.some(spec => spec.name === 'egdesk_read_source'),
       nativeReader: specs.length > 0 && reader.ready, largeReader: specs.length > 0 && reader.ready, reader,
-      tools: specs.map(spec => spec.name), ...(authority.engineId === 'claude' ? { expectedContextScope: this.expectedContextScope(authority) } : {}) }
+      tools: specs.map(spec => spec.name), ...(authority.engineId === 'claude' ? { expectedContextScope: this.expectedContextScope(authority), ...(this.claudePublishOn() && specs.some(spec => spec.name === 'egdesk_publish_output') ? { claudePublish: true } : {}) } : {}) }
   }
 
   readEnvironment(authority, run, configuration) {
@@ -532,9 +536,13 @@ export class ContextRuntime {
     return key
   }
 
+  /** Round k (L84): the tool names a Claude run may use; the publication tools only with EGDESK_CLAUDE_PUBLISH=on. */
+  claudePublishOn() { try { return this.claudePublish() === true } catch { return false } }
+  claudeToolNames() { return this.claudePublishOn() ? new Set([...CLAUDE_CONTEXT_NAMES, ...CLAUDE_PUBLISH_NAMES]) : CLAUDE_CONTEXT_NAMES }
+
   specs(authority) {
     if (!this.schemaReady(authority)) return []
-    if (authority?.engineId === 'claude') return CONTEXT_TOOL_SPECS.filter(spec => CLAUDE_CONTEXT_NAMES.has(spec.name))
+    if (authority?.engineId === 'claude') { const names = this.claudeToolNames(); return CONTEXT_TOOL_SPECS.filter(spec => names.has(spec.name)) }
     return CONTEXT_TOOL_SPECS
   }
 
@@ -606,7 +614,7 @@ export class ContextRuntime {
     if (!this.specs(authority).length) reject('NATIVE_SCHEMA_MISMATCH', 'Context tools require the verified native app-server schema')
     const readerReadiness = this.readerReadiness(authority, null, readerConfiguration)
     if (authority.engineId === 'claude' && caps.reader && !readerReadiness.ready) reject(readerReadiness.code, 'The selected Claude Reader is not verified ready; the draft was not sent', 409)
-    if (authority.engineId === 'claude' && (caps.publishBriefing || choice)) reject('CONTEXT_TOOL_UNSUPPORTED', 'Claude B2 supports explicit selected immutable sources only', 409)
+    if (authority.engineId === 'claude' && ((caps.publishBriefing && !this.claudePublishOn()) || choice)) reject('CONTEXT_TOOL_UNSUPPORTED', 'Claude B2 supports explicit selected immutable sources only', 409)
     const ownerKey = this.owner(authority)
     const resolution = choice ? this.resolution(choice, ownerKey, authority, { ...body, clientThreadId: body.clientThreadId || body.thread?.id }) : null
     const allowRead = authority.engineId === 'claude' ? Boolean(ids.length || body.attachments?.length) : caps.read === true
@@ -1048,11 +1056,14 @@ export class ContextRuntime {
     const ownerKey = authority ? this.owner(authority) : this.owner(), epoch = this.runtime?.epoch
     const value = await this.store.readOutput(ownerKey, id)
     if (authority) this.assertAuthority(authority); else this.assertSameAuthority(ownerKey, epoch)
+    // Round k (L84): a Claude room reads only the results of its own conversation (Codex keeps reading by account, as before).
+    if (authority?.engineId === 'claude' && (!authority.conversationId || (value?.output ?? value)?.conversationId !== authority.conversationId)) reject('CONTEXT_THREAD_MISMATCH', 'This result belongs to another conversation', 403)
     return value
   }
 
   async listOutputVersions({ conversationId, outputKey } = {}, authority = null) {
     if (typeof conversationId !== 'string' || !conversationId || conversationId.length > 512) reject('INVALID_OUTPUT_QUERY', 'conversationId is required', 400)
+    if (authority?.engineId === 'claude' && conversationId !== authority.conversationId) reject('CONTEXT_THREAD_MISMATCH', 'Results of another conversation are not listed', 403)
     if (outputKey !== undefined && (typeof outputKey !== 'string' || !OUTPUT_KEY_PATTERN.test(outputKey))) reject('INVALID_OUTPUT_QUERY', 'Invalid outputKey', 400)
     const ownerKey = authority ? this.owner(authority) : this.owner(), epoch = this.runtime?.epoch
     const outputs = (await this.store.listOutputs(ownerKey, record => record.conversationId === conversationId && (outputKey === undefined || record.outputKey === outputKey)))
@@ -1069,12 +1080,13 @@ export class ContextRuntime {
     // Unlike legacy account-only reads, comments require a server-verified
     // native/local pair. The shared Chat authority rechecks its durable owner
     // and profile checkpoint; neither UI owner/epoch nor a guessed CID grants it.
-    if (!this.getAuthority || authority?.engineId !== 'codex' || !conversationOf(authority.engineProfileId) || !conversationOf(authority.clientThreadId) || !conversationOf(authority.conversationId)) reject('CONTEXT_THREAD_REQUIRED', 'Briefing comments require a verified conversation route', 403)
+    if (!this.getAuthority || !(authority?.engineId === 'codex' || authority?.engineId === 'claude' && this.claudePublishOn()) || !conversationOf(authority.engineProfileId) || !conversationOf(authority.clientThreadId) || !conversationOf(authority.conversationId)) reject('CONTEXT_THREAD_REQUIRED', 'Briefing comments require a verified conversation route', 403)
     let current
     try { current = this.authority(authority) } catch { reject('ACCOUNT_CHANGED', 'Briefing comment account or conversation binding changed', 403) }
     if (!sameAuthority(current, authority) || current.clientThreadId !== authority.clientThreadId || current.conversationId !== authority.conversationId) reject('ACCOUNT_CHANGED', 'Briefing comment account or conversation binding changed', 403)
     if (briefing && (!briefing.conversationId || briefing.conversationId !== authority.conversationId)) reject('CONTEXT_THREAD_MISMATCH', 'This briefing belongs to another conversation', 403)
-    return authority.ownerKey
+    // Claude's records live under its own scoped owner (the one the briefing was stored under), Codex's under the account key, as before.
+    return authority.engineId === 'claude' ? this.owner(authority) : authority.ownerKey
   }
 
   async addBriefingComment(briefingId, body, authority) {
@@ -1231,7 +1243,7 @@ export class ContextRuntime {
         assertActive()
         const args = argumentsFor(event.tool, event.arguments)
         const binding = this.assertBound(run)
-        if (binding.authority.engineId === 'claude' && !CLAUDE_CONTEXT_NAMES.has(event.tool)) reject('CONTEXT_TOOL_UNSUPPORTED', 'Claude B2 only permits immutable context list/read', 403)
+        if (binding.authority.engineId === 'claude' && !this.claudeToolNames().has(event.tool)) reject('CONTEXT_TOOL_UNSUPPORTED', 'Claude B2 only permits immutable context list/read', 403)
         binding.controllers.add(controller)
         let result
         if (event.tool === 'egdesk_list_context') result = { captures: binding.captures, outputs: binding.authority.engineId === 'claude' ? [] : this.outputCandidates(run).map(({ id, label, sourceItemId }) => ({ artifactId: id, label, sourceItemId })), capabilities: binding.capabilities }

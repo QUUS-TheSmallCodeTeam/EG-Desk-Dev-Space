@@ -860,7 +860,7 @@ export function buildChatRequest(thread, message, requestId, runtime = {}) {
   if (Array.isArray(runtime.contextSnapshotIds)) body.contextSnapshotIds = [...new Set(runtime.contextSnapshotIds)];
   if (runtime.engineId === 'claude' && runtime.expectedContextScope) body.expectedContextScope = runtime.expectedContextScope;
   if (runtime.contextCapabilities) body.contextCapabilities = runtime.engineId === 'claude'
-    ? { read: true, reader: runtime.contextCapabilities.reader === true, publishBriefing: false } : { read: true, reader: true, publishBriefing: true };
+    ? { read: true, reader: runtime.contextCapabilities.reader === true, publishBriefing: runtime.contextCapabilities.publishBriefing === true } : { read: true, reader: true, publishBriefing: true };
   // CTX-03: which suggestion list this turn answered, and the refs taken from it.
   if (typeof runtime.contextResolution?.resolutionId === 'string' && Array.isArray(runtime.contextResolution.chosen)) {
     body.contextResolution = { resolutionId: runtime.contextResolution.resolutionId, chosen: [...runtime.contextResolution.chosen] };
@@ -2436,6 +2436,12 @@ export function chatContextRequestScope(thread, context = {}) {
   if (!scope.engineProfileId || !scope.clientThreadId) throw new Error('자료를 사용할 대화 연결을 확인하지 못했습니다. 초안은 유지됩니다.');
   return scope;
 }
+// Round k (L84, bridge EGDESK_CLAUDE_PUBLISH=on lists 'claude-publish'): a Claude room publishes results and briefings like a Codex room; off, none of it shows.
+export const CLAUDE_PUBLISH_TOOLS = Object.freeze(['egdesk_publish_output', 'egdesk_publish_briefing', 'egdesk_publish_briefing_multi', 'egdesk_publish_briefing_regions']);
+export function claudePublishAvailable(codex) { return Array.isArray(codex?.chatCapabilities) && codex.chatCapabilities.includes('claude-publish'); }
+export function briefingCommentsSupported(engineId, codex) { return engineId === 'codex' || (engineId === 'claude' && claudePublishAvailable(codex)); }
+// A Claude send with no attached source still asks for the publication grant, as a Codex send does (never on a legacy room whose tools predate it).
+export function claudePublishSendWanted(thread, codex) { return claudePublishAvailable(codex) && (!thread?.conversationId || thread.contextToolsAvailable === true); }
 export function supportsClaudeContext(descriptor, scope) {
   return descriptor?.contract === 'egdesk-context-b2' && descriptor.engineId === 'claude'
     && typeof descriptor.expectedContextScope === 'string' && descriptor.expectedContextScope.trim().length > 0 && descriptor.expectedContextScope.length <= 512
@@ -2443,7 +2449,8 @@ export function supportsClaudeContext(descriptor, scope) {
     && descriptor.selectedAttachments === true && descriptor.immutableRead === true
     && (descriptor.nativeReader === false || descriptor.nativeReader === true && descriptor.largeReader === true
       && descriptor.reader?.ready === true && descriptor.reader.engineId === 'claude' && descriptor.reader.code === null)
-    && Array.isArray(descriptor.tools) && descriptor.tools.length === 2
+    && Array.isArray(descriptor.tools)
+    && (descriptor.tools.length === 2 || (descriptor.claudePublish === true && descriptor.tools.length === 2 + CLAUDE_PUBLISH_TOOLS.length && CLAUDE_PUBLISH_TOOLS.every(tool => descriptor.tools.includes(tool))))
     && ['egdesk_list_context', 'egdesk_read_source'].every(tool => descriptor.tools.includes(tool));
 }
 // Public identity is sufficient to invalidate local async work, not to confer

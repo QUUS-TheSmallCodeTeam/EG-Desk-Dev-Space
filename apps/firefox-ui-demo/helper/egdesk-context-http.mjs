@@ -82,7 +82,9 @@ export function createContextHttpHandler(context, ensureAuth, { port = 39218 } =
         sendJson(res, 200, context.sourceStatus({ conversationId: url.searchParams.get('conversationId') ?? undefined }, authority))
         return true
       }
-      if (authority.engineId === 'claude' && !/^\/context\/(captures|packets)\/[^/]+$/.test(url.pathname)) throw Object.assign(new Error('Claude B2 exposes immutable captures and read receipts only'), { code: 'CONTEXT_TOOL_UNSUPPORTED', httpStatus: 409 })
+      // Round k (L84, EGDESK_CLAUDE_PUBLISH=on): a Claude room also reads its published results, briefings and step comments, like a Codex room.
+      const claudePublish = authority.engineId === 'claude' && context.claudePublishOn?.() === true
+      if (authority.engineId === 'claude' && !(claudePublish ? /^\/context\/(captures|packets|briefings|outputs|briefing-comments)(\/[^/]+(\/(comments|edit|delete))?)?$/ : /^\/context\/(captures|packets)\/[^/]+$/).test(url.pathname)) throw Object.assign(new Error('Claude B2 exposes immutable captures and read receipts only'), { code: 'CONTEXT_TOOL_UNSUPPORTED', httpStatus: 409 })
       // CHAT-08: Agent-published Canvas results. The list carries metadata only;
       // one result's markdown (at most 20,000 characters) comes from its own GET.
       if (url.pathname === '/context/outputs') {
@@ -144,7 +146,9 @@ export function createContextHttpHandler(context, ensureAuth, { port = 39218 } =
         sendJson(res, 200, value)
       } else {
         const { ownerScope, ...record } = await context.store.getRecord(owner, match[1], match[2])
-        if (authority.engineId === 'claude') {
+        if (authority.engineId === 'claude' && match[1] === 'briefings') {
+          if (!authority.conversationId || record.conversationId !== authority.conversationId) throw Object.assign(new Error('This briefing belongs to another conversation'), { code: 'CONTEXT_THREAD_MISMATCH', httpStatus: 403 })
+        } else if (authority.engineId === 'claude') {
           const capture = await context.store.getCapture(owner, record.packet?.sourceId)
           await context.validateCaptures(authority, [capture], hints)
           if (!authority.conversationId || record.binding?.conversationId !== authority.conversationId) throw Object.assign(new Error('Read receipt belongs to another conversation'), { code: 'CONTEXT_THREAD_MISMATCH', httpStatus: 403 })

@@ -85,8 +85,8 @@ function answerExcerpt(text) {
   }
   return '';
 }
-export function briefingRequestOffer(thread, message) {
-  if (!thread || thread.engineId === 'claude' || thread.contextToolsAvailable !== true || message?.role !== 'assistant'
+export function briefingRequestOffer(thread, message, { claudePublish = false } = {}) {
+  if (!thread || (thread.engineId === 'claude' && claudePublish !== true) || thread.contextToolsAvailable !== true || message?.role !== 'assistant'
       || ['streaming', 'error', 'failed'].includes(message.status) || validBriefing(message.briefing)) return null;
   const excerpt = answerExcerpt(message.content);
   if (!excerpt) return null;

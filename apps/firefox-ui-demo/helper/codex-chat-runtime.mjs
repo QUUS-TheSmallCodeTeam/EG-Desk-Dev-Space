@@ -1334,7 +1334,7 @@ export class CodexChatRuntime {
     if (typeof this.contexts?.getAuthority === 'function' && !nonempty(body.selectedSources)) {
       // Context preparation owns engine-specific Reader readiness and capacity.
       // Do not remove its preflight by routing this through the Codex Reader.
-      if (capabilities?.publishBriefing === true) throw chatError('CONTEXT_TOOL_UNSUPPORTED', 'Claude Context currently supports selected source reads only', 409)
+      if (capabilities?.publishBriefing === true && this.contexts.claudePublishOn?.() !== true) throw chatError('CONTEXT_TOOL_UNSUPPORTED', 'Claude Context currently supports selected source reads only', 409)
       return
     }
     if (['contextSnapshotIds', 'attachments', 'selectedSources'].some(key => nonempty(body[key])) ||
@@ -1403,7 +1403,7 @@ export class CodexChatRuntime {
       catch (error) { throw this.providerFailure(error, provider) }
       if (!Array.isArray(offered)) throw chatError('INVALID_TOOL_PROVIDER', 'Tool provider returned an invalid native catalog', 500)
       for (const spec of offered) {
-        if (engineId === 'claude' && provider === this.contexts && !['egdesk_list_context', 'egdesk_read_source'].includes(spec?.name)) continue
+        if (engineId === 'claude' && provider === this.contexts && !(provider.claudeToolNames?.() ?? new Set(['egdesk_list_context', 'egdesk_read_source'])).has(spec?.name)) continue
         const contextRead = provider === this.contexts && ['egdesk_list_context', 'egdesk_read_source'].includes(spec?.name)
         const browser = provider.providerId === 'egdesk-browser' && spec?.name?.startsWith('egdesk_browser_')
         const page = provider.providerId === PAGE_TOOLS_PROVIDER_ID && Boolean(pageToolBrowserEquivalent(spec?.name)) // u1
@@ -7420,9 +7420,13 @@ export class CodexChatRuntime {
     try {
       engine = this.engineOf(run.conversationId); slot = this.threadOperationSlot(run.conversationId)
       if (!engine || typeof engine.startThread !== 'function' || typeof engine.deleteEphemeralThread !== 'function') return null
-      folder = mkdtempSync(path.join(this.membrainTempRoot ?? tmpdir(), 'egdesk-membrain-'))
+      // Round k (Main, real window): EG-Desk's own empty engine folder when there is one (own tools on), so the CLI's per-folder project entry is the one EG-Desk's Claude turns already use;
+      // a new temporary folder per write left one empty project folder per write in the CLI's data. Otherwise (no engine folder) a new empty temporary folder, removed afterwards.
+      let neutral = null
+      try { neutral = typeof this.ownNeutralFolder === 'function' ? this.ownNeutralFolder() : null } catch { neutral = null }
+      const cwd = typeof neutral === 'string' && path.isAbsolute(neutral) ? neutral : (folder = mkdtempSync(path.join(this.membrainTempRoot ?? tmpdir(), 'egdesk-membrain-')))
       const base = this.internalFresh(run, { preamble: false })
-      const fresh = { ...base, overrides: async () => ({ ...(await base.overrides()), cwd: folder, egdeskBuiltinTools: [] }) }
+      const fresh = { ...base, overrides: async () => ({ ...(await base.overrides()), cwd, egdeskBuiltinTools: [] }) }
       // the thread id is learned where it is born, so even a turn that times out or fails is cleaned up
       const watched = Object.create(engine)
       watched.startThread = async (params, s) => { const started = await engine.startThread(params, s); const id = started?.thread?.id; if (typeof id === 'string') threadId = id; return started }

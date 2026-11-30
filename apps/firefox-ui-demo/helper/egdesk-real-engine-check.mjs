@@ -92,6 +92,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_CLAUDE_BROWSER_MIXED', // round k (L85): Claude Browser Card + selected sources in one send, default off
            'EGDESK_CLAUDE_AGENT_DM', // round k 2nd lane (L83): Claude Agent DM tool ceiling carried and [보기 추천] choice, default off
            'EGDESK_REMEMBER_ENGINE', // round k 2nd lane (L83): a person's engine pick is the next new conversation's default; a capability for the screen only, no chat runtime effect, default off
+           'EGDESK_CLAUDE_PUBLISH', // round k (L84): result and briefing publication tools for Claude, default off; the check's Codex path does not use them
            'EGDESK_CLAUDE_BOARD', // round k (L80): Agent members in a Claude Board Thread (@Agent, Lead), default off
            'EGDESK_BOARD_THREAD_BIND', // round k (L77): a Board Thread's Board id (kept in the chat store, read as the place layer's first origin Board, shown on the screen), default off; the check has no Board Thread rooms
            'EGDESK_BOARD_CONSENT', // round k (L78): Board-level consent for decision features in Board conversations, default off

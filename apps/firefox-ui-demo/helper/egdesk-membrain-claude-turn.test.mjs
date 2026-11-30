@@ -83,6 +83,20 @@ test('Claude conversation: a one-off Claude turn in a new empty temporary folder
   assert.equal(w.runtime.membrainCleanup, undefined, 'nothing to record when the delete worked')
 })
 
+test('Claude conversation with EG-Desk\'s own engine folder (own tools on): the one-off turn runs there, the folder stays, no new temporary folder; the session file is still deleted', async t => {
+  const w = world(t)
+  const neutral = path.join(w.base, 'engine-folders', 'empty'); fs.mkdirSync(neutral, { recursive: true })
+  w.runtime.ownNeutralFolder = () => neutral
+  const text = await w.runtime.membrainText(w.run, '새 문장을 써 주세요', { timeoutMs: 5000 })
+  assert.equal(text, '서버는 서버 랙으로 옮겼습니다.')
+  const options = w.transports[0].options
+  assert.equal(options.cwd, neutral, 'the engine folder EG-Desk\'s Claude turns already use')
+  assert.deepEqual(options.tools, [], 'no built-in tool at all')
+  assert.equal(fs.existsSync(neutral), true, 'the engine folder is never removed')
+  assert.deepEqual(fs.readdirSync(w.base).filter(name => name.startsWith('egdesk-membrain-')), [], 'no temporary folder was made')
+  assert.deepEqual(w.sessionFiles(), [], 'the session file and its folder were deleted')
+})
+
 test('Claude conversation: the delete switch of the person (EGDESK_CLAUDE_DELETE_SESSION) is off by default and does not matter for this one-off turn; other session files stay', async t => {
   const w = world(t)
   const other = '11111111-2222-4333-8444-555555555555'
