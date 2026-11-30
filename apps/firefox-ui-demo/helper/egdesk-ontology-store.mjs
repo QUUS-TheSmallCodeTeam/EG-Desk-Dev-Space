@@ -658,8 +658,11 @@ export class OntologyStore {
   // Round l (L117): mode 'past' writes a past snapshot (time_slice past, status superseded, like a replaced present) with only the components given (nothing is carried over). If the subject has
   //   a present that continues from nothing, that present's continues_from now points at the new past (a recorded change); if the present already continues from another past the order cannot be
   //   decided, so the new past continues nowhere and the entry's pastContinuation says why. A subject with no snapshot yet is created with only the past.
-  applySnapshotCreate({ mode, subject, components = [], links = [], body, provenance, expectedGraphHash, plannedTime, pastTime } = {}) {
+  applySnapshotCreate({ mode, subject, components = [], links = [], body, provenance, expectedGraphHash, plannedTime, pastTime, drop } = {}) {
     this.#open();
+    // Round l 6th pass (L141, flag EGDESK_MEMBRAIN_REPLACE): drop { refId } leaves that occurrence of the old present, and everything below it, out of the composition a new present carries over
+    // (its reference edges go with them). Only a present over an existing present has something to drop; the old present itself keeps every part.
+    if (drop !== undefined && (mode !== 'present' || !plain(drop) || typeof drop.refId !== 'string' || !drop.refId)) fail('INVALID_ONTOLOGY_CHANGE', 'drop must be { refId } of a present over an existing present');
     // Round l (L112): a plan snapshot may carry plannedTime { expression, basis, unit, start, end } inside its own record (no new column, user_version unchanged).
     if (plannedTime !== undefined && (mode !== 'plan' || !validTimeRecord(plannedTime))) fail('INVALID_ONTOLOGY_CHANGE', 'plannedTime must be a plan\'s { expression, basis, unit, start, end }');
     // Round l (L117, flag EGDESK_MEMBRAIN_PAST): a past snapshot may carry pastTime of the same shape.
@@ -746,9 +749,16 @@ export class OntologyStore {
       const occurrenceOf = (refId, conceptId, parentRef, relation, layer, text) => { const item = { refId, conceptId, parentRef, relation, layer, label: text, order: order() }; occurrences.push(item); return item; };
       occurrenceOf(rootRef, rootConceptId, null, 'contains', 'virtual', subjectLabel);
       const map = new Map(); // old ref → new ref (a present over an old present)
+      const dropped = new Set();
+      if (drop !== undefined) {
+        const below = graph.occurrences.filter(item => previous && item.snapshotId === previous.snapshotId);
+        if (!previous || !below.some(item => item.refId === drop.refId && item.parentRef != null)) fail('ONTOLOGY_CHANGE_REFUSED', 'The part to leave out is not in the subject\'s present', 409);
+        dropped.add(drop.refId);
+        for (let grew = true; grew;) { grew = false; for (const item of below) if (!dropped.has(item.refId) && dropped.has(item.parentRef)) { dropped.add(item.refId); grew = true; } }
+      }
       if (mode === 'present' && previous) {
         // the present carries the old composition over; only what the person added is new
-        for (const old of graph.occurrences.filter(item => item.snapshotId === previous.snapshotId)) {
+        for (const old of graph.occurrences.filter(item => item.snapshotId === previous.snapshotId && !dropped.has(item.refId))) {
           const suffix = old.parentRef == null ? '' : old.refId.startsWith(oldRoot.refId) ? old.refId.slice(oldRoot.refId.length) : '.' + conceptSlug(old.conceptId, new Set());
           if (old.parentRef == null) { map.set(old.refId, rootRef); continue; }
           const ref = uniqueIn(takenRefs, rootRef + suffix);
@@ -830,7 +840,7 @@ export class OntologyStore {
       const entry = {
         changeId: 'chg-' + sha256(provenance.confirmationId + '\0' + snapshotId + '\0' + Date.now() + '\0' + Math.random()).slice(0, 16),
         at: new Date().toISOString(), kind: mode === 'present' ? 'create_present' : mode === 'past' ? 'create_past' : 'create_plan', subjectId, snapshotId,
-        provenance: JSON.parse(jsonText(provenance)), changes, added, ...(pastContinuation ? { pastContinuation } : {}),
+        provenance: JSON.parse(jsonText(provenance)), changes, added, ...(pastContinuation ? { pastContinuation } : {}), ...(dropped.size ? { dropped: [...dropped] } : {}),
       };
       this.#writeChanges(graph, changes, 'after', entry);
       this.#db.exec('COMMIT');
