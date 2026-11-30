@@ -2,6 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { readFile } from 'node:fs/promises'
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import {
   CLAUDE_ADAPTER_DEFAULTS, CLAUDE_CAPABILITIES, CLAUDE_FORK_EPHEMERAL_CAPABILITIES, claudeRpcThreadId, claudeStartError, claudeTurnContent, createClaudeEngineAdapter,
@@ -311,4 +314,34 @@ test('wired but flag off: forkThread refuses and capabilities stay the old list'
   assert.deepEqual([...h.adapter.capabilities()].sort(), [...CLAUDE_CAPABILITIES].sort())
   await assert.rejects(h.adapter.forkThread({ threadId: '00000000-0000-4000-8000-000000000001' }), error => error.code === 'FORK_UNSUPPORTED')
   await assert.rejects(h.adapter.startThread({ ephemeral: true }), error => error.code === 'STATELESS_UNSUPPORTED')
+})
+
+test('L97: a private fork released under another active profile removes its own file from the profile it was bound to; source and others stay', async t => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'l97-'))); t.after(() => rmSync(root, { recursive: true, force: true }))
+  const dirA = path.join(root, 'a'), dirB = path.join(root, 'b')
+  for (const d of [dirA, dirB]) mkdirSync(path.join(d, 'projects/-p'), { recursive: true })
+  let active = 'claude-a'
+  const profiles = () => [{ id: 'claude-a', owned: true, active: active === 'claude-a', configDir: dirA }, { id: 'claude-b', owned: true, active: active === 'claude-b', configDir: dirB }]
+  const h = harness({ forkEphemeral: () => true, profiles, claudeHome: root })
+  const first = await firstTurn(h)
+  await done(h, first.child, first.threadId)
+  const forked = await h.adapter.forkThread({ threadId: first.threadId, lastTurnId: first.turnId, excludeTurns: true, ephemeral: true, egdeskPrivateFork: true })
+  const fileOf = (dir, id) => path.join(dir, 'projects/-p', id + '.jsonl')
+  const other = '99999999-9999-4999-8999-999999999999'
+  writeFileSync(fileOf(dirA, forked.thread.id), 'fork'); writeFileSync(fileOf(dirA, first.threadId), 'source'); writeFileSync(fileOf(dirA, other), 'other'); writeFileSync(fileOf(dirB, forked.thread.id), 'same id elsewhere')
+  active = 'claude-b' // the person switched profile before the release
+  assert.equal((await h.adapter.releaseThread(forked.thread.id)).status, 'notLoaded') // never loaded: the file still goes
+  assert.equal(existsSync(fileOf(dirA, forked.thread.id)), false, 'the fork file under its own profile is gone')
+  assert.equal(existsSync(fileOf(dirA, first.threadId)), true); assert.equal(existsSync(fileOf(dirA, other)), true)
+  assert.equal(existsSync(fileOf(dirB, forked.thread.id)), true, 'the active profile is not the one cleaned')
+  // a fork that already is not loaded still gets its file removed (a start that failed right away)
+  const second = await h.adapter.forkThread({ threadId: first.threadId, lastTurnId: first.turnId, excludeTurns: true, ephemeral: true, egdeskPrivateFork: true })
+  writeFileSync(fileOf(dirB, second.thread.id), 'fork2')
+  const session = [...[second.thread.id]].map(id => id)[0]
+  await h.adapter.resumeThread({ threadId: session }).catch(() => {})
+  await h.adapter.releaseThread(session)
+  assert.equal(existsSync(fileOf(dirB, second.thread.id)), false)
+  assert.equal((await h.adapter.releaseThread(other)).status, 'notLoaded')
+  assert.equal(existsSync(fileOf(dirA, other)), true)
+  await h.adapter.dispose()
 })

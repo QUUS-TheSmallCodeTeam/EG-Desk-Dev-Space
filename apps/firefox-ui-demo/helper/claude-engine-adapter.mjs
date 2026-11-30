@@ -571,6 +571,7 @@ export function createClaudeEngineAdapter(options = {}) {
       const profile = activeProfile()
       if (!profile) { lease.release(); throw definite(chatError('ENGINE_PROFILE_UNAVAILABLE', 'Selected Claude account unavailable', 409)) }
       const profileDir = profile.configDir
+      session.profileId = profile.id
       proc.transport = createTransport({
         ...transportOptions,
         ...(typeof profileDir === 'string' && profileDir ? { claudeConfigDir: profileDir } : {}),
@@ -706,7 +707,7 @@ export function createClaudeEngineAdapter(options = {}) {
     // The folder stays the source's (claude --resume finds a session by its project folder); what the fork can do does not: no EG-Desk tools, no built-in tool, no bounded Browser policy.
     const created = newSession(threadId, privateFork ? { ...source.spec, tools: [], builtin: Object.freeze([]), bounded: null, boundedRelaxed: false, alwaysLoad: false } : { ...source.spec }, false)
     created.forkOf = { sourceId, sourceTurns: source.turnsStarted }
-    if (privateFork) created.privateFork = true
+    if (privateFork) { created.privateFork = true; created.profileId = activeProfile()?.id ?? null }
     return { thread: { id: threadId, ephemeral: false, forkedFromId: sourceId, cwd: source.spec.cwd }, cwd: source.spec.cwd, model: source.spec.model }
   }
 
@@ -785,12 +786,17 @@ export function createClaudeEngineAdapter(options = {}) {
     // without history, a one-time or running source, params.ephemeral (private turns do not fork on Claude).
     async releaseThread(threadId) {
       const session = typeof threadId === 'string' ? sessions.get(threadId.toLowerCase()) : null
+      // L97: a private revision fork leaves no session behind (--fork-session cannot be combined with --no-session-persistence, so its file is removed here, by its own id only),
+      // even when its start failed and it is no longer loaded, under the profile recorded on the session (not whichever is active now).
+      if (session?.privateFork) {
+        const profileId = session.profileId ?? activeProfile()?.id ?? null
+        try { await removeSessionFiles(session.threadId, profileId, true) } catch { /* best effort */ }
+        return session.loaded ? { status: 'unsubscribed' } : { status: 'notLoaded' }
+      }
       if (!session || !session.loaded) return { status: 'notLoaded' }
       session.loaded = false
       session.dispatchEpoch++
       await closeProcess(session)
-      // L82: a private revision fork leaves no session behind (--fork-session cannot be combined with --no-session-persistence, so its file is removed here, by its own id only)
-      if (session.privateFork) { try { await removeSessionFiles(session.threadId, activeProfile()?.id ?? null, true) } catch { /* best effort */ } }
       return { status: 'unsubscribed' }
     },
 
