@@ -342,7 +342,6 @@ test('unknown, malformed and untranslated input is ignored and counted, never tu
     'not json', '[1,2]', '42', '{"foo":1}', '', '   \n',
     line({ type: 'control_request', request_id: 'r1', request: { subtype: 'can_use_tool' } }),
     line({ type: 'system', subtype: 'brand_new_thing', ...meta() }),
-    line({ type: 'system', subtype: 'compact_boundary', ...meta(), compact_metadata: { trigger: 'auto', pre_tokens: 9000 } }),
     line({ type: 'tool_progress', ...meta(), tool_use_id: 't', tool_name: 'Bash', parent_tool_use_id: null, elapsed_time_seconds: 3 }),
     line({ type: 'user', ...meta(), parent_tool_use_id: null, isReplay: true, message: { role: 'user', content: 'REPLAY_SENTINEL' } }),
     line(toolResult('toolu_never_started')),
@@ -365,7 +364,6 @@ test('unknown, malformed and untranslated input is ignored and counted, never tu
   // Control lines belong to the stdio control channel (claude-engine-permissions.mjs); counted as ignored, not drift.
   assert.equal(stats.ignored.control_request, 1)
   assert.equal(stats.unrecognized['system/brand_new_thing'], 1)
-  assert.equal(stats.ignored['system/compact_boundary'], 1)
   assert.equal(stats.ignored.tool_progress, 1)
   assert.equal(stats.ignored['user/replay'], 1)
   assert.equal(stats.ignored['stream_event/input_json_delta'], 1)
@@ -527,4 +525,15 @@ test('applyClaudeRateLimit keeps one row per window and clears a rejection when 
   assert.equal(applyClaudeRateLimit(null, null), null)
   const credits = applyClaudeRateLimit(null, params({ status: 'rejected', errorCode: 'credits_required' }))
   assert.deepEqual(credits, { windows: [], rejected: { window: null, resetsAt: null }, creditsRequired: true, observedAt: null })
+})
+
+test('system/compact_boundary becomes the Codex thread/compacted notification (L86); a subagent boundary and a repeat of the shape stay quiet', () => {
+  const t = translator()
+  t.translate(line({ type: 'system', subtype: 'init', ...meta(), model: 'm', tools: [], mcp_servers: [] }))
+  t.beginTurn('turn-1')
+  const events = t.translate(line({ type: 'system', subtype: 'compact_boundary', ...meta(), compact_metadata: { trigger: 'auto', pre_tokens: 9000 } }))
+  assert.deepEqual(events, [{ method: 'thread/compacted', params: { threadId: THREAD, turnId: 'turn-1' } }])
+  assert.deepEqual(t.translate(line({ type: 'system', subtype: 'compact_boundary', ...meta(), parent_tool_use_id: 'toolu_a', compact_metadata: { trigger: 'auto' } })), [])
+  assert.equal(t.stats().ignored['system/compact_boundary'], 1)
+  assert.equal(t.stats().unrecognized['system/compact_boundary'] ?? 0, 0)
 })
