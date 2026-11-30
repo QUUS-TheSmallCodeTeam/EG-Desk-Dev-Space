@@ -13541,7 +13541,8 @@
   function bridgeBoardDrawField(bridgeState) {
     const on = bridgeState?.capabilities?.boardDraw === true;
     // The flag can arrive after the Desk was restored: the top bar is worked out once more then.
-    if (on && state.codex?.boardDrawUi !== true) window.setTimeout(() => { try { syncViewportBoardName(); } catch {} }, 50);
+    // Round j (L69): the left rail's Board tree also needs the flag (parent links are read only while it is on), so the rail is drawn once more too.
+    if (on && state.codex?.boardDrawUi !== true) window.setTimeout(() => { try { syncViewportBoardName(); } catch {} try { scheduleBoardRailSync(); } catch {} }, 50);
     return { boardDrawUi: on };
   }
 

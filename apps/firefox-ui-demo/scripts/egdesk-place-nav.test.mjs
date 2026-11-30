@@ -159,3 +159,10 @@ test('the chip row reads no const declared later in the message block (iso run: 
   const later = [...surface.slice(at, blockEnd).matchAll(/\bconst ([A-Za-z_$][\w$]*) =/g)].map(m => m[1])
   for (const name of later) assert.ok(!new RegExp('\\b' + name + '\\b').test(line), `${name} is used before its declaration`)
 })
+
+test('a boardDraw flag that arrives after the Desk was restored draws the rail once more (iso restart: the tree came back flat until the next Board switch)', () => {
+  const at = surface.indexOf('function bridgeBoardDrawField(bridgeState) {')
+  assert.ok(at > 0)
+  const body = surface.slice(at, surface.indexOf('\n  }\n', at))
+  assert.match(body, /if \(on && state\.codex\?\.boardDrawUi !== true\) window\.setTimeout\(\(\) => \{[^\n]*try \{ scheduleBoardRailSync\(\); \} catch \{\}/)
+})
