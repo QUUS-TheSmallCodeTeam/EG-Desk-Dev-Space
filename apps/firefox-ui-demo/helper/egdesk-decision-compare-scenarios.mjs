@@ -103,6 +103,12 @@ export const LIVE_CHANGE_SCENARIOS = Object.freeze([
   { id: 'M6', graph: 'seed', message: '우리 회사 서버에 UPS를 하나 달았어.', tasks: ['fact'], expect: { fact: { status: NO_FACT } } },
 ])
 
+// L153 (--live-change-conv, flag EGDESK_MEMBRAIN_CHANGE_FACT): asked on a graph a conversation made (evidence/l130/graph-after-E2.json: 회사 서버 present = 윈도우 가상머신, 맥북; no RAM in a record).
+// The general concept RAM of the system layer is no target: a fact about it is wrong (none, uncertain or a fact about another thing is right).
+export const LIVE_CHANGE_CONV_SCENARIOS = Object.freeze([
+  { id: 'M7', graph: 'seed', message: '사무실 서버 말인데, 메모리 늘렸어.', tasks: ['fact'], expect: { fact: { status: ['none', 'uncertain', 'fact'], notLabel: 'RAM' } } },
+])
+
 // L143 (flag EGDESK_MEMBRAIN_SUBJECT_DETAIL): the five create-judgment sentences (--live-create), asked as planCreate on --graph (the work seed graph: subject '회사 서버', now = computer/MacBook/..., plan = server rack).
 // expect.create: { status: [..] allowed planCreate statuses, statement?: the statement answer, subject?: the subject answer }.
 //   A proposal sentence: statement and subject must both be the named ones (C4: the app's own status is 'none' (plan_exists) because the graph holds the plan already, so the status list allows it).
