@@ -20,6 +20,116 @@ export function createOntologyZone(deps) {
     });
   }
   // agent-records:end
+  // window-log:begin
+  // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG; the bridge marks the graph with windowLog: true only while it is on): the MemBrain log under the map, the newest
+  // change's revert, a 'new' mark on what a conversation just created, and the Boards where the selected concept was discussed. A graph without windowLog draws nothing extra.
+  // Words: not approved yet; every new word of this feature is in this one constant.
+  const ONTOLOGY_WINDOW_LOG_TEXT = Object.freeze({
+    title: 'MemBrain 기록',
+    toggle: (count) => `기록 ${count}`,
+    empty: '아직 기록이 없습니다.',
+    kinds: Object.freeze({
+      complete: '완료', cancel: '취소', change: '변경',
+      create_present: '새로 만듦 · 현재', create_plan: '새로 만듦 · 계획',
+      agent_note: 'Agent 기록', place_topics: '논의 관측', place_sync: '장소 정리',
+    }),
+    unknownKind: '기록',
+    arrow: (from, to) => `${from} → ${to}`,
+    created: (names) => `새로: ${names}`,
+    unconfirmed: '확인 없는 관측',
+    noSource: '출처 기록 없음',
+    agentOnly: (label) => `${label} 전용`,
+    unknownAgent: '이름 없는 Agent',
+    reverted: '되돌림',
+    revert: '되돌리기',
+    reverting: '되돌리는 중…',
+    newMark: '새로',
+    discussedTitle: '논의된 장소',
+    discussedRow: (name, count, ago) => `${name} · ${count}회 · ${ago}`,
+    justNow: '방금',
+    minutesAgo: (n) => `${n}분 전`,
+    hoursAgo: (n) => `${n}시간 전`,
+    daysAgo: (n) => `${n}일 전`,
+    refused: Object.freeze({
+      changed_since: '이후에 바뀐 내용이 있어 되돌릴 수 없습니다.',
+      not_latest: '가장 최근 기록부터 되돌릴 수 있습니다.',
+      already_reverted: '이미 되돌렸습니다.',
+    }),
+    failed: '되돌리지 못했습니다. 다시 시도하세요.',
+  });
+  const WINDOW_LOG_ROWS = 8;
+  const WINDOW_LOG_NEW_MS = 24 * 60 * 60 * 1000;
+  function windowLogAgo(ms, now) {
+    const diff = Number.isFinite(ms) ? Math.max(0, now - ms) : 0;
+    const minutes = Math.floor(diff / 60000);
+    if (minutes < 1) return ONTOLOGY_WINDOW_LOG_TEXT.justNow;
+    if (minutes < 60) return ONTOLOGY_WINDOW_LOG_TEXT.minutesAgo(minutes);
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return ONTOLOGY_WINDOW_LOG_TEXT.hoursAgo(hours);
+    return ONTOLOGY_WINDOW_LOG_TEXT.daysAgo(Math.floor(hours / 24));
+  }
+  function windowLogNodeLabel(graph, entry, id) {
+    if (typeof id !== 'string' || !id) return '';
+    const live = (Array.isArray(graph?.nodes) ? graph.nodes : []).find((node) => node?.id === id);
+    if (live && live.label) return String(live.label);
+    const kept = (Array.isArray(entry?.added) ? entry.added : []).find((item) => item?.collection === 'nodes' && item.key === id);
+    return kept?.record?.label ? String(kept.record.label) : id;
+  }
+  function windowLogRows(graph, now = Date.now()) {
+    const log = Array.isArray(graph?.membrainLog) ? graph.membrainLog.filter((item) => item && typeof item === 'object') : [];
+    const newest = [...log].reverse().find((item) => !item.revertedAt);
+    return log.slice(-WINDOW_LOG_ROWS).reverse().map((entry) => {
+      const T = ONTOLOGY_WINDOW_LOG_TEXT;
+      const snapshot = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).find((item) => item?.snapshotId === entry.snapshotId);
+      const snapshotNode = (Array.isArray(entry.added) ? entry.added : []).find((item) => item?.collection === 'nodes' && item.record?.snapshotId === entry.snapshotId && entry.snapshotId);
+      const target = (snapshot ? windowLogNodeLabel(graph, entry, snapshot.id) : '') || snapshotNode?.record?.label || windowLogNodeLabel(graph, entry, entry.subjectId) || '';
+      let detail = '';
+      const moved = (Array.isArray(entry.changes) ? entry.changes : []).find((change) => change?.collection === 'occurrences' && change.before?.conceptId && change.after?.conceptId);
+      if (moved) detail = T.arrow(windowLogNodeLabel(graph, entry, moved.before.conceptId), windowLogNodeLabel(graph, entry, moved.after.conceptId));
+      else if (String(entry.kind).startsWith('create')) {
+        const names = (Array.isArray(entry.added) ? entry.added : []).filter((item) => item?.collection === 'nodes' && item.record?.type !== 'snapshot' && !item.record?.snapshotId).map((item) => String(item.record?.label ?? item.key)).slice(0, 3);
+        if (names.length) detail = T.created(names.join(', '));
+      }
+      const provenance = entry.provenance && typeof entry.provenance === 'object' ? entry.provenance : {};
+      let source;
+      if (provenance.scope === 'agent') {
+        const note = (Array.isArray(entry.added) ? entry.added : []).find((item) => item?.record?.scope?.agentLabel);
+        source = T.agentOnly(note?.record?.scope?.agentLabel || T.unknownAgent);
+      } else if (provenance.confirmedByPerson === false) source = T.unconfirmed;
+      else source = typeof provenance.roomName === 'string' && provenance.roomName ? provenance.roomName : T.noSource;
+      const at = Date.parse(entry.at);
+      return {
+        changeId: String(entry.changeId ?? ''), kind: String(entry.kind ?? ''), kindLabel: T.kinds[entry.kind] ?? T.unknownKind,
+        target: String(target), detail, source, snippet: typeof provenance.messageSnippet === 'string' ? provenance.messageSnippet : '',
+        when: windowLogAgo(at, now), reverted: Boolean(entry.revertedAt), canRevert: graph?.windowLog === true && !entry.revertedAt && newest === entry,
+      };
+    });
+  }
+  // What a conversation just made (a create or a structure change, not reverted, within a day): the occurrences and the new concept nodes the map marks as new.
+  function windowLogNewMarks(graph, now = Date.now()) {
+    const refIds = new Set(), conceptIds = new Set();
+    const nodeIds = new Set((Array.isArray(graph?.nodes) ? graph.nodes : []).map((node) => node?.id));
+    for (const entry of Array.isArray(graph?.membrainLog) ? graph.membrainLog : []) {
+      if (!entry || entry.revertedAt || !Array.isArray(entry.added) || !['create_present', 'create_plan', 'change'].includes(entry.kind)) continue;
+      const at = Date.parse(entry.at);
+      if (!Number.isFinite(at) || now - at > WINDOW_LOG_NEW_MS) continue;
+      for (const item of entry.added) {
+        if (item?.collection === 'occurrences' && item.record?.refId) refIds.add(String(item.record.refId));
+        if (item?.collection === 'nodes' && item.record && !item.record.snapshotId && item.record.type !== 'place' && !item.record.scope && nodeIds.has(item.key)) conceptIds.add(String(item.key));
+      }
+    }
+    return { refIds, conceptIds };
+  }
+  // The Boards a concept (or one of its snapshot documents) was discussed in: the graph's discussed_at observation edges, most recent first.
+  function windowLogDiscussed(graph, sourceIds, now = Date.now()) {
+    const ids = new Set((Array.isArray(sourceIds) ? sourceIds : []).filter(Boolean));
+    const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+    return (Array.isArray(graph?.edges) ? graph.edges : []).filter((edge) => edge?.relation === 'discussed_at' && ids.has(edge.source))
+      .map((edge) => ({ name: String(nodes.find((node) => node?.id === edge.target)?.label ?? edge.target), count: Number.isFinite(edge.count) ? edge.count : 1, lastAt: Number(edge.lastAt) || 0 }))
+      .sort((a, b) => b.lastAt - a.lastAt).map((item) => ({ ...item, ago: windowLogAgo(item.lastAt, now), text: ONTOLOGY_WINDOW_LOG_TEXT.discussedRow(item.name, item.count, windowLogAgo(item.lastAt, now)) }));
+  }
+  function windowLogRefusal(reason) { return ONTOLOGY_WINDOW_LOG_TEXT.refused[reason] ?? ONTOLOGY_WINDOW_LOG_TEXT.failed; }
+  // window-log:end
   const {
     ONTOLOGY_GRAPH_URL,
     allocCardSeq,
@@ -48,6 +158,8 @@ export function createOntologyZone(deps) {
   const ONTOLOGY_CAMERA_ZOOM_MAX = 2.2;
   const ONTOLOGY_CAMERA_ZOOM_STEP = 0.12;
   const ontologyModelCache = new WeakMap();
+  // the one bridge address of this window (the QA copy rewrites exactly this literal); the log revert lives next to the graph
+  const ONTOLOGY_BRIDGE_GRAPH = 'http://127.0.0.1:39218/ontology/graph';
 
   function ontologyTitleCase(value) {
     return String(value || '')
@@ -214,6 +326,7 @@ export function createOntologyZone(deps) {
       planeRootsFor: (phase, layer) => planeRootsByCell.get(`${phase}:${layer}`) || [],
       labelFor,
       referenceEdges: graph?.referenceEdges || [],
+      newMarks: graph?.windowLog === true ? windowLogNewMarks(graph) : null,
     };
     ontologyModelCache.set(graph, model);
     return model;
@@ -425,6 +538,11 @@ export function createOntologyZone(deps) {
     }
     if (childCount && !options.root && !options.side && (!options.context || options.contextRole === 'child')) {
       drawOntologyChildPips(group, geometry, spec, childCount, occurrence.layer);
+    }
+    if (model.newMarks && !options.side && !options.overview && (model.newMarks.refIds.has(occurrence.refId) || model.newMarks.conceptIds.has(occurrence.conceptId))) {
+      drawOntologyText(group, geometry, spec.u + 0.03, spec.v + 0.035, ONTOLOGY_WINDOW_LOG_TEXT.newMark, {
+        class: 'egd-ontology-v2-new', anchor: 'start', 'font-size': '9', 'font-weight': '900', fill: '#B3261E', data: { newMark: occurrence.refId },
+      });
     }
     parent.appendChild(group);
     return group;
@@ -1626,6 +1744,64 @@ export function createOntologyZone(deps) {
         ...agentRows.map((row) => el('div', { class: 'egd-ontology-agent-record', role: 'listitem', data: { recordId: row.id }, title: row.text },
           el('span', { class: 'egd-ontology-agent-record-tag' }, row.tag), ' ', el('span', {}, row.title)))));
     }
+    if (graph?.windowLog === true) appendWindowLog(stage, graph, model, localState, rerender);
+  }
+
+  // Round l (L109): the small log panel (bottom right): the concept's discussed places, the toggle, and, opened, the newest changes with the newest one's revert.
+  function appendWindowLog(stage, graph, model, localState, rerender) {
+    const T = ONTOLOGY_WINDOW_LOG_TEXT;
+    const rows = windowLogRows(graph);
+    const selected = model.byRef.get(localState.selectedRefId || localState.selectedId);
+    const snapshotDoc = selected ? (graph.snapshots || []).find((item) => item.snapshotId === selected.snapshotId) : null;
+    const discussed = selected ? windowLogDiscussed(graph, [selected.conceptId, snapshotDoc?.id]) : [];
+    if (!rows.length && !discussed.length) return;
+    const panel = el('div', { class: 'egd-ontology-window-log', data: { testid: 'ontology-window-log' },
+      style: { position: 'absolute', right: '12px', bottom: '12px', maxWidth: '46%', maxHeight: '60%', overflow: 'auto', zIndex: '6', display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-end' } });
+    if (discussed.length) {
+      panel.appendChild(el('div', { class: 'egd-ontology-window-log-discussed', role: 'list', 'aria-label': T.discussedTitle, data: { testid: 'ontology-discussed-places' } },
+        el('strong', {}, T.discussedTitle),
+        ...discussed.slice(0, 5).map((item) => el('div', { role: 'listitem', class: 'egd-ontology-window-log-place' }, item.text))));
+    }
+    if (rows.length) {
+      panel.appendChild(el('button', { type: 'button', class: 'egd-ontology-window-log-toggle', data: { testid: 'ontology-log-toggle' }, 'aria-expanded': localState.logOpen === true ? 'true' : 'false',
+        onclick: (ev) => { ev.stopPropagation(); localState.logOpen = localState.logOpen !== true; rerender(); } }, `${T.title} · ${T.toggle(rows.length)}`));
+    }
+    if (localState.logOpen === true && rows.length) {
+      const list = el('div', { class: 'egd-ontology-window-log-list', role: 'list', 'aria-label': T.title, data: { testid: 'ontology-log-list' } });
+      for (const row of rows) {
+        const line = el('div', { role: 'listitem', class: `egd-ontology-window-log-row${row.reverted ? ' egd-ontology-window-log-row-reverted' : ''}`, data: { changeId: row.changeId, kind: row.kind }, title: row.snippet },
+          el('strong', {}, row.kindLabel), ' ', el('span', {}, [row.target, row.detail].filter(Boolean).join(' · ')), ' ',
+          el('small', {}, `${row.when} · ${row.source}`));
+        if (row.reverted) line.appendChild(el('em', {}, ` ${T.reverted}`));
+        else if (row.canRevert) {
+          line.appendChild(el('button', { type: 'button', class: 'egd-ontology-window-log-revert', data: { testid: 'ontology-log-revert' }, ...(localState.logBusy === row.changeId ? { disabled: true } : {}),
+            onclick: (ev) => { ev.stopPropagation(); void revertWindowLogEntry(stage, localState, row.changeId, rerender); } }, localState.logBusy === row.changeId ? T.reverting : T.revert));
+        }
+        if (localState.logNote?.changeId === row.changeId) line.appendChild(el('div', { class: 'egd-ontology-window-log-note', role: 'status' }, localState.logNote.text));
+        list.appendChild(line);
+      }
+      panel.appendChild(list);
+    }
+    stage.appendChild(panel);
+  }
+
+  async function revertWindowLogEntry(stage, localState, changeId, rerender) {
+    if (localState.logBusy) return;
+    localState.logBusy = changeId; localState.logNote = null; rerender();
+    let note = null, done = false;
+    try {
+      const markerResponse = await fetch('chrome://userchrome/content/egdesk-ontology-binding.json', { cache: 'no-store' });
+      const marker = markerResponse.ok ? await markerResponse.json() : null;
+      if (marker?.version !== 1 || !/^[a-f0-9]{64}$/.test(marker.profileId || '') || !/^[a-f0-9]{64}$/.test(marker.token || '')) throw new Error('marker');
+      const response = await fetch(ONTOLOGY_BRIDGE_GRAPH.replace(/graph$/, 'log/revert'), { method: 'POST', cache: 'no-store', credentials: 'omit',
+        headers: { 'Content-Type': 'application/json', 'X-EGDesk-Ontology-Profile': marker.profileId, 'X-EGDesk-Ontology-Token': marker.token }, body: JSON.stringify({ changeId }) });
+      const result = response.ok ? await response.json() : null;
+      if (result?.status === 'reverted') done = true; else note = windowLogRefusal(result?.reason);
+    } catch { note = ONTOLOGY_WINDOW_LOG_TEXT.failed; }
+    localState.logBusy = null;
+    if (done) { localState.logNote = null; try { await stage._ontologyReloadLog?.(); } catch { /* the next open reloads */ } return; }
+    localState.logNote = { changeId, text: note };
+    rerender();
   }
 
   async function loadOntologyGraph() {
@@ -1642,7 +1818,7 @@ export function createOntologyZone(deps) {
       if (marker?.version !== 1 || !/^[a-f0-9]{64}$/.test(marker.profileId || '') || !/^[a-f0-9]{64}$/.test(marker.token || '')) {
         throw Object.assign(new Error('Invalid profile binding'), { code: 'ONTOLOGY_PROFILE_UNAVAILABLE' });
       }
-      const response = await fetch('http://127.0.0.1:39218/ontology/graph', {
+      const response = await fetch(ONTOLOGY_BRIDGE_GRAPH, {
         cache: 'no-store', credentials: 'omit', signal: controller.signal,
         headers: { 'X-EGDesk-Ontology-Profile': marker.profileId, 'X-EGDesk-Ontology-Token': marker.token },
       });
@@ -1893,6 +2069,7 @@ export function createOntologyZone(deps) {
       }
     };
     card._ontologyReload = loadGraph;
+    stage._ontologyReloadLog = loadGraph;
     deskWindow.registerCleanup(() => { disposed = true; loadGeneration += 1; });
     void loadGraph();
 

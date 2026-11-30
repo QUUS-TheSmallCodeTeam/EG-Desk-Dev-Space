@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
+import { windowLogRevert } from './egdesk-ontology-window-log.mjs'
 import { appDataDirectory } from './egdesk-context-store.mjs'
 import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
 import { computeBridgeBuildHash } from './egdesk-bridge-build.mjs'
@@ -277,6 +278,8 @@ function tokenMatches(actual, expected) {
     && timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'))
 }
 
+const windowLogOn = flag => { try { return (typeof flag === 'function' ? flag() : flag) === true } catch { return false } }
+
 async function handleMembrainRoute(req, url, membrain, send) {
   try {
     const route = url.pathname.slice('/ontology/transitions/'.length)
@@ -294,7 +297,7 @@ async function handleMembrainRoute(req, url, membrain, send) {
   } catch { return send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
 }
 
-export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218, membrain = null } = {}) {
+export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218, membrain = null, windowLog = null } = {}) {
   if (url.pathname !== '/ontology' && !url.pathname.startsWith('/ontology/')) return false
   if (typeof send !== 'function') throw new TypeError('send is required')
   if (!guardBridgeRequest(req, port)) {
@@ -311,6 +314,13 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
   } else if (membrain && url.pathname.startsWith('/ontology/transitions/')) {
     // Round j (L71, flag EGDESK_MEMBRAIN_ONTOLOGY): the person's confirmation of a proposed plan change, and its background job. Absent flag: no route.
     await handleMembrainRoute(req, url, membrain, send)
+  } else if (windowLogOn(windowLog) && req.method === 'POST' && url.pathname === '/ontology/log/revert' && !url.search) {
+    // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG): the window's revert of the newest MemBrain log entry. Absent flag: this path is an unknown route.
+    try {
+      const body = await readJsonBody(req, { maxBytes: 4 * 1024 })
+      const activeStore = typeof store === 'function' ? await store() : store
+      send(200, windowLogRevert({ store: activeStore, changeId: body?.changeId }))
+    } catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
   } else if (req.method !== 'GET' || !['/ontology/graph', '/ontology/health'].includes(url.pathname) || url.search) {
     send(404, { code: 'ONTOLOGY_ROUTE_NOT_FOUND', error: 'Unknown ontology endpoint' })
   } else {
@@ -321,15 +331,15 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       else {
         const graph = await activeStore.readGraph()
         if (!graph) throw new Error('Ontology is not initialized')
-        send(200, graph, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
+        send(200, windowLogOn(windowLog) ? { ...graph, windowLog: true } : graph, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
       }
     } catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }) }
   }
   return true
 }
 
-export function createOntologyHttpHandler({ binding, store, runtime, port = 39218, membrain = null } = {}) {
-  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, membrain, send: (status, data, headers) => {
+export function createOntologyHttpHandler({ binding, store, runtime, port = 39218, membrain = null, windowLog = null } = {}) {
+  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, membrain, windowLog, send: (status, data, headers) => {
     if (headers) {
       for (const [name, value] of Object.entries(headers)) res.setHeader(name, value)
       res.setHeader('Access-Control-Expose-Headers', 'X-EGDesk-Ontology-Profile')
