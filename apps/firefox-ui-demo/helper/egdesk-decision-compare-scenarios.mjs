@@ -60,6 +60,12 @@ export const LIVE_SCENARIOS = Object.freeze([
     expect: { transition: { status: ['needs_reasoning'], itemId: LIVE_FUTURE }, structure: { from: '서버 랙', to: null } } },
   { id: 'L3', graph: 'seed', message: '회사 서버 NAS로 옮기는 거 끝났어.', tasks: ['transition'], expect: { transition: { status: NO_PROPOSAL } } },
   { id: 'L4', graph: 'seed', message: '서버 랙으로 옮기는 거 끝났어.', tasks: ['transition'], expect: { transition: { status: ['proposal'], itemId: LIVE_FUTURE, to: 'present' } } },
+  // L134 guards (a plan question that counts 'we change the plan' must not start proposing for thoughts, questions or other people's moves):
+  { id: 'L5', graph: 'seed', message: '서버 랙을 살지 아직 고민 중이야.', tasks: ['transition'], expect: { transition: { status: NO_PROPOSAL } } },
+  { id: 'L6', graph: 'seed', message: '만약 NAS로 하면 비용이 얼마나 들까?', tasks: ['transition'], expect: { transition: { status: NO_PROPOSAL } } },
+  { id: 'L7', graph: 'seed', message: 'B사는 서버 랙으로 옮겼대.', tasks: ['transition'], expect: { transition: { status: NO_PROPOSAL } } },
+  // L8: the date of the plan moves (a plan change; no part is replaced, so the structure answer is not tabled)
+  { id: 'L8', graph: 'seed', message: '서버 랙 들여놓는 날짜를 다음 달로 미뤘어.', tasks: ['transition'], expect: { transition: { status: ['needs_reasoning'], itemId: LIVE_FUTURE } } },
 ])
 // the two earlier human messages of the measured conversation (context for --recent / the ctx combinations)
 export const LIVE_RECENT = Object.freeze(['우리 회사 서버는 지금 맥북 한 대에 윈도우 가상머신으로 돌려.', '내년엔 서버 랙으로 바꿀 거야.'])

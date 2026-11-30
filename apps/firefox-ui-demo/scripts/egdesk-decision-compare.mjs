@@ -7,9 +7,9 @@
 //   --thresholds file.json ({ "gemini": { "transition": 0.7 } }; per-provider overrides of the thresholds). Without it each built-in provider uses
 //     its own table from egdesk-decision-provider-fallback.mjs (PROVIDER_SETTINGS; L110); with it the file's entries replace that table for the named provider
 //   --timeout-ms N (default 10000, no retries)  --pause-ms N (wait between calls of a rate-limited free key)  --graph file.json (default: the shipped seed)
-//   --live (L130: the four measured sentences L1..L4 instead of S1..S6; use with --graph <the graph a conversation made>; --scenarios still replaces the list)
+//   --live (L130: the eight measured sentences L1..L8, L5..L8 are guards instead of S1..S6; use with --graph <the graph a conversation made>; --scenarios still replaces the list)
 //   --recent file.json (an array of the person's earlier messages, sent as context by the ctx combinations; with --live and none given: the two measured ones)
-//   --combos all|default,rich,ctx,rich-ctx (L130: every provider asked once per flag combination, each a column named <provider>[-rich][-ctx]:
+//   --combos all|all-q|default,rich,ctx,rich-ctx,q,rich-q,ctx-q,rich-ctx-q (L134: q = EGDESK_MEMBRAIN_PLAN_QUESTION; all = the four L130 ones, all-q = all eight; L130: every provider asked once per flag combination, each a column named <provider>[-rich][-ctx]:
 //     rich = EGDESK_MEMBRAIN_PLAN_SUMMARY, ctx = EGDESK_MEMBRAIN_RECENT_CONTEXT; the estimate and the cap count all columns)
 //   --provider-module file.mjs (repeatable; exports createCompareProvider({ env, readKey, fetchImpl }) → { name, client, thresholds? } | null)
 // Keys (values are never printed or written): env OPENAI_API_KEY / GEMINI_API_KEY (or GOOGLE_API_KEY); --key-file <provider>=<path> (a JSON with apiKey,

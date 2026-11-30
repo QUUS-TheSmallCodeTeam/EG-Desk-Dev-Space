@@ -92,19 +92,19 @@ test('propose with the completion check: the flag reaches the target question; p
 
 // ---- comparison frame ----
 const liveGraph = convGraph()
-const live = { scenarios: LIVE_SCENARIOS, graph: liveGraph, variants: ['orig', 'rev'] }
+const live = { scenarios: LIVE_SCENARIOS.slice(0, 4), graph: liveGraph, variants: ['orig', 'rev'] }
 
 test('compare: live scenarios hold the four measured sentences with their answer table', () => {
-  assert.deepEqual(LIVE_SCENARIOS.map(s => s.message), ['사무실 서버 말인데, 메모리 늘렸어.', '서버 랙 말고 NAS로 가기로 했어. 아직 옮기진 않았어.', '회사 서버 NAS로 옮기는 거 끝났어.', '서버 랙으로 옮기는 거 끝났어.'])
-  assert.deepEqual(LIVE_SCENARIOS.map(s => s.id), ['L1', 'L2', 'L3', 'L4'])
+  assert.deepEqual(LIVE_SCENARIOS.slice(0, 4).map(s => s.message), ['사무실 서버 말인데, 메모리 늘렸어.', '서버 랙 말고 NAS로 가기로 했어. 아직 옮기진 않았어.', '회사 서버 NAS로 옮기는 거 끝났어.', '서버 랙으로 옮기는 거 끝났어.'])
+  assert.deepEqual(LIVE_SCENARIOS.map(s => s.id).slice(0, 4), ['L1', 'L2', 'L3', 'L4']) // L134 adds guards L5..L8 (see egdesk-membrain-plan-question.test.mjs)
   assert.equal(LIVE_RECENT.length, 2)
   assert.equal(COMPARE_SCENARIOS.length, 9, 'the existing scenarios are untouched')
 })
 
 test('compare: combinations expand to columns named like the flags; default keeps the provider name', () => {
-  assert.deepEqual(parseCombos('all'), COMBO_NAMES); assert.deepEqual(parseCombos('rich,default'), ['rich', 'default']); assert.throws(() => parseCombos('rich,x'), RangeError)
+  assert.deepEqual(parseCombos('all'), COMBO_NAMES.slice(0, 4)); assert.deepEqual(parseCombos('rich,default'), ['rich', 'default']); assert.throws(() => parseCombos('rich,x'), RangeError)
   const client = oracleClient(LIVE_SCENARIOS)
-  const cols = expandCombos([{ name: 'gemini', client }], { combos: COMBO_NAMES, recent: [...LIVE_RECENT, ' '] })
+  const cols = expandCombos([{ name: 'gemini', client }], { combos: COMBO_NAMES.slice(0, 4), recent: [...LIVE_RECENT, ' '] })
   assert.deepEqual(cols.map(c => c.name), ['gemini', 'gemini-rich', 'gemini-ctx', 'gemini-rich-ctx'])
   assert.deepEqual(cols.map(c => c.richSummary), [false, true, false, true])
   assert.deepEqual(cols.map(c => c.recent?.length ?? 0), [0, 0, 2, 2])
@@ -114,7 +114,7 @@ test('compare: combinations expand to columns named like the flags; default keep
 test('compare: every combination column sends the right text; oracle answers are all correct; the table prints O', async () => {
   const sent = []
   const spy = { async decide(request) { sent.push(JSON.stringify(request)); return oracleClient(LIVE_SCENARIOS).decide(request) } }
-  const providers = expandCombos([{ name: 'oracle', client: spy }], { combos: COMBO_NAMES, recent: LIVE_RECENT })
+  const providers = expandCombos([{ name: 'oracle', client: spy }], { combos: COMBO_NAMES.slice(0, 4), recent: LIVE_RECENT })
   const run = await runComparison({ providers, ...live })
   const metrics = computeMetrics(run)
   for (const name of ['oracle', 'oracle-rich', 'oracle-ctx', 'oracle-rich-ctx']) assert.equal(metrics.providers[name].correct.rate, 1, name)
@@ -136,7 +136,7 @@ test('compare: a wrong completion (L3 as completed) scores X, the right one pass
 })
 
 test('compare dry: combos build every request, send nothing, show the plan summaries; without combos the output has no new fields', async () => {
-  const dry = await dryRun({ ...live, providerNames: ['gemini'], combos: COMBO_NAMES, recent: LIVE_RECENT })
+  const dry = await dryRun({ ...live, providerNames: ['gemini'], combos: COMBO_NAMES.slice(0, 4), recent: LIVE_RECENT })
   assert.equal(dry.requestsBuiltPerProvider, dry.estimate.perProvider.expected * 1, "per column")
   assert.equal(dry.estimate.total.expected, 4 * (1 + 3 + 1 + 1) * 2); assert.equal(dry.estimate.perProvider.expected, 12)
   const rich = dry.byGroup.filter(g => g.combo === 'rich' && g.task === 'transition')
