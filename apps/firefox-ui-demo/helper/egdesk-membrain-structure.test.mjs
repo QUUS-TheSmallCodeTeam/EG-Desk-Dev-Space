@@ -209,5 +209,7 @@ test('L76 prompt: the structure line appears only for a change that carries a st
   const base = { message: 'm', plannedTitle: 'P', plannedBody: 'b', currentTitle: 'C', currentBody: 'c' }
   assert.doesNotMatch(narrativePrompt({ ...base, kind: 'change' }), /structure change/)
   assert.match(narrativePrompt({ ...base, kind: 'change', structureChange: { from: 'A', to: 'B' } }), /"B" in place of "A"/)
-  assert.doesNotMatch(narrativePrompt({ ...base, kind: 'complete', structureChange: { from: 'A', to: 'B' } }), /structure change/)
+  // L129: a completion may now carry a structure change too (EGDESK_MEMBRAIN_COMPLETE_CHECK); without one the prompt is as before
+  assert.doesNotMatch(narrativePrompt({ ...base, kind: 'complete' }), /structure change/)
+  assert.match(narrativePrompt({ ...base, kind: 'complete', structureChange: { from: 'A', to: 'B' } }), /"B" in place of "A"/)
 })

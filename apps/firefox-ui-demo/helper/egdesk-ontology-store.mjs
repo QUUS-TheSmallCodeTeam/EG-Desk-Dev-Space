@@ -453,7 +453,7 @@ export class OntologyStore {
     // Round l (L117): a plan CHANGE may carry a new plannedTime (replaces the plan's own; a plan that had none gets the field, and reverting takes it away again).
     if (plannedTime !== undefined && (kind !== 'change' || !validTimeRecord(plannedTime))) fail('INVALID_ONTOLOGY_CHANGE', 'Only a plan change takes a plannedTime { expression, basis, unit, start, end }');
     if (structure !== undefined) {
-      if (kind !== 'change') fail('INVALID_ONTOLOGY_CHANGE', 'Only a plan change takes a structure change');
+      if (kind !== 'change' && kind !== 'complete') fail('INVALID_ONTOLOGY_CHANGE', 'Only a plan change or a completion takes a structure change');
       if (!plain(structure)) fail('INVALID_ONTOLOGY_CHANGE', 'structure must be an object');
       textId(structure.refId, 'structure.refId');
       const existing = structure.toConceptId !== undefined, created = structure.newConcept !== undefined;
@@ -485,6 +485,33 @@ export class OntologyStore {
         patches.push({ collection: 'nodes', key: snap.id, fields: { timeSlice, snapshotStatus: status, ...(label !== doc.label ? { label } : {}), ...bodyFields } });
         for (const occurrence of graph.occurrences) if (occurrence.snapshotId === snap.snapshotId) patches.push({ collection: 'occurrences', key: occurrence.refId, fields: { timeSlice, status } });
       };
+      // Round l (L129): a structure change may also ride with a completion; each patch merges into the one already made for the same record
+      const pushPatch = (collection, key, fields) => { const same = patches.find(item => item.collection === collection && item.key === key); if (same) Object.assign(same.fields, fields); else patches.push({ collection, key, fields }); };
+      const moveStructure = (doc, docFields, pushPatch) => {
+        const occurrence = graph.occurrences.find(item => item.refId === structure.refId && item.snapshotId === snapshotId);
+        if (!occurrence) fail('ONTOLOGY_CHANGE_REFUSED', 'The occurrence is not in this plan', 409);
+        const from = graph.nodes.find(node => node.id === occurrence.conceptId);
+        if (!from) fail('ONTOLOGY_CHANGE_REFUSED', 'The occurrence concept is missing', 409);
+        let to;
+        if (structure.toConceptId !== undefined) {
+          to = graph.nodes.find(node => node.id === structure.toConceptId);
+          if (!to || to.snapshotId != null || to.timeSlice != null || to.scope != null) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown target concept', 409); // round l: an Agent-only record is never a common plan's concept
+          if (to.id === from.id) fail('ONTOLOGY_CHANGE_REFUSED', 'The occurrence already points at that concept', 409);
+          if (to.layer !== from.layer || to.type !== from.type) fail('ONTOLOGY_CHANGE_REFUSED', 'The target concept is not of the same layer and type', 409);
+        } else {
+          const { label, body: conceptBody, summary } = structure.newConcept;
+          const id = conceptSlug(label, new Set(graph.nodes.map(node => node.id)));
+          const firstLine = conceptBody.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? label;
+          to = { id, label, type: from.type, layer: from.layer, summary: summary ?? (firstLine.length > 160 ? `${firstLine.slice(0, 159)}…` : firstLine),
+            aliases: [], abbreviations: {}, path: `ontology/concepts/${id}.md`, ontologyPath: `concepts/${id}.md`, relations: {}, relationEdges: [], viewCells: [],
+            subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [], body: conceptBody };
+          added.push({ collection: 'nodes', key: id, record: to });
+        }
+        const move = item => (item.refId === structure.refId ? { ...item, conceptId: to.id, ...('label' in item ? { label: to.label } : {}) } : item);
+        pushPatch('occurrences', structure.refId, { conceptId: to.id, ...('label' in occurrence ? { label: to.label } : {}) });
+        pushPatch('snapshots', target.snapshotId, { occurrences: target.occurrences.map(move) });
+        docFields.occurrences = doc.occurrences.map(move);
+      };
       if (kind === 'complete') {
         const presents = graph.snapshots.filter(item => item.subjectId === target.subjectId && item.timeSlice === 'present');
         if (presents.length !== 1 || presents[0].status !== 'observed') fail('ONTOLOGY_CHANGE_REFUSED', 'The subject needs exactly one observed present snapshot', 409);
@@ -494,35 +521,12 @@ export class OntologyStore {
         const promoted = relabel(target.label, 'future', 'present');
         slicePatch(old, 'past', 'superseded', typeof oldDoc.body === 'string' ? retitle(oldDoc.body, old.label, relabel(old.label, 'present', 'past')) : undefined);
         slicePatch(target, 'present', 'observed', retitle(body, doc.label, promoted, true));
+        if (structure !== undefined) { const docFields = {}; moveStructure(doc, docFields, pushPatch); pushPatch('nodes', target.id, docFields); }
       } else if (kind === 'change') {
         const doc = graph.nodes.find(node => node.id === target.id);
         if (!doc || typeof doc.body !== 'string') fail('ONTOLOGY_CHANGE_REFUSED', 'The planned snapshot has no document text', 409);
         const docFields = { body: retitle(body, doc.label, doc.label, true) };
-        if (structure !== undefined) {
-          const occurrence = graph.occurrences.find(item => item.refId === structure.refId && item.snapshotId === snapshotId);
-          if (!occurrence) fail('ONTOLOGY_CHANGE_REFUSED', 'The occurrence is not in this plan', 409);
-          const from = graph.nodes.find(node => node.id === occurrence.conceptId);
-          if (!from) fail('ONTOLOGY_CHANGE_REFUSED', 'The occurrence concept is missing', 409);
-          let to;
-          if (structure.toConceptId !== undefined) {
-            to = graph.nodes.find(node => node.id === structure.toConceptId);
-            if (!to || to.snapshotId != null || to.timeSlice != null || to.scope != null) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown target concept', 409); // round l: an Agent-only record is never a common plan's concept
-            if (to.id === from.id) fail('ONTOLOGY_CHANGE_REFUSED', 'The occurrence already points at that concept', 409);
-            if (to.layer !== from.layer || to.type !== from.type) fail('ONTOLOGY_CHANGE_REFUSED', 'The target concept is not of the same layer and type', 409);
-          } else {
-            const { label, body: conceptBody, summary } = structure.newConcept;
-            const id = conceptSlug(label, new Set(graph.nodes.map(node => node.id)));
-            const firstLine = conceptBody.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? label;
-            to = { id, label, type: from.type, layer: from.layer, summary: summary ?? (firstLine.length > 160 ? `${firstLine.slice(0, 159)}…` : firstLine),
-              aliases: [], abbreviations: {}, path: `ontology/concepts/${id}.md`, ontologyPath: `concepts/${id}.md`, relations: {}, relationEdges: [], viewCells: [],
-              subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [], body: conceptBody };
-            added.push({ collection: 'nodes', key: id, record: to });
-          }
-          const move = item => (item.refId === structure.refId ? { ...item, conceptId: to.id, ...('label' in item ? { label: to.label } : {}) } : item);
-          patches.push({ collection: 'occurrences', key: structure.refId, fields: { conceptId: to.id, ...('label' in occurrence ? { label: to.label } : {}) } });
-          patches.push({ collection: 'snapshots', key: target.snapshotId, fields: { occurrences: target.occurrences.map(move) } });
-          docFields.occurrences = doc.occurrences.map(move);
-        }
+        if (structure !== undefined) moveStructure(doc, docFields, pushPatch);
         patches.push({ collection: 'nodes', key: target.id, fields: docFields });
         if (plannedTime !== undefined) patches.push({ collection: 'snapshots', key: target.snapshotId, fields: { plannedTime: JSON.parse(jsonText(plannedTime)) } });
       } else slicePatch(target, 'past', 'cancelled');

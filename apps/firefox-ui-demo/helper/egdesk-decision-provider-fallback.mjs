@@ -28,7 +28,7 @@ export const JUDGMENT_KINDS = Object.freeze(['membrain_plan', 'membrain_structur
 // L110: planCreate (egdesk-membrain-create.mjs) asks `statement` and `subject`; no other question uses those two names (checked by test).
 // L112 (merged by Main): the plan-time questions of a created plan (egdesk-membrain-plan-time.mjs, time_presence..time_day) are part of creating; exact names, since
 // the turn-context judgment has its own time_intent. L114: the fact memo asks membrain_fact_*.
-const KIND_NAMES = Object.freeze([[/^(plan|transition_kind)$/, 'membrain_plan'], [/^(plan_part|replacement)$/, 'membrain_structure'],
+const KIND_NAMES = Object.freeze([[/^(plan|transition_kind)$/, 'membrain_plan'], [/^(plan_part|replacement|plan_target)$/, 'membrain_structure'],
   [/^(membrain_create|statement$|subject$|time_(presence|basis|unit|offset|month|part|day)$)/, 'membrain_create'], [/^membrain_fact/, 'membrain_facts']])
 export function judgmentKindOf(request) {
   const names = (Array.isArray(request?.questions) ? request.questions : []).map(q => (typeof q?.name === 'string' ? q.name : ''))

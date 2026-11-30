@@ -1,7 +1,7 @@
 import { SPEECH_AT_PAGE, SPEECH_RULES, SPEECH_THRESHOLDS, SPEECH_PREDICATE_BARS, SPEECH_PREDICATE_KEYS, speechDesignQuestions, speechDesignInterpretations, speechDesignFamily } from './egdesk-speech-grounding.mjs'
 import { DecisionError } from './egdesk-decision-client.mjs'
 import { previousReplyInput } from './egdesk-previous-reply.mjs'
-import { choiceQuestion, compactText, decisionThresholds, predicateQuestion, readChoice, readPredicate, sha256Hex, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
+import { choiceQuestion, cleanRecent, compactText, decisionInput, decisionThresholds, predicateQuestion, readChoice, readPredicate, RECENT_ONLY_THIS, sha256Hex, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
 import { graphForAgent } from './egdesk-ontology-agent-scope.mjs'
 
 // Pre-turn context setup with the decision model.
@@ -583,7 +583,8 @@ export async function judgeBranchSave({ message, answerText, client, thresholds:
  * Nothing changes until the person confirms; confirmText is a fixed template,
  * so no reasoning call is needed. A 'changed' plan needs words → needs_reasoning.
  */
-export async function planTimelineTransition({ message, openItems = [], client, thresholds: overrides, timeoutMs, signal } = {}) {
+// Round l (L129, flag EGDESK_MEMBRAIN_RECENT_CONTEXT): recent = the person's earlier messages of the same conversation, context only (same as L128's); empty: the request is unchanged.
+export async function planTimelineTransition({ message, openItems = [], client, thresholds: overrides, timeoutMs, signal, recent = [] } = {}) {
   const thresholds = decisionThresholds(overrides)
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const items = normalizeAll(openItems).filter(item => item.timeSlice === 'planned').slice(0, MAX_CHOICE_ITEMS)
@@ -595,10 +596,10 @@ export async function planTimelineTransition({ message, openItems = [], client, 
   let result
   try {
     result = await client.decide({
-      input: `Message:\n${String(message || '').trim()}`,
+      input: decisionInput(message, recent),
       questions: [
-        choiceQuestion('plan', 'Which planned item does the message report on?', options),
-        choiceQuestion('transition_kind', 'What does the message say happened to that plan?', tableOptions(TRANSITION_KINDS)),
+        choiceQuestion('plan', 'Which planned item does the message report on?' + (cleanRecent(recent).length ? RECENT_ONLY_THIS : ''), options),
+        choiceQuestion('transition_kind', 'What does the message say happened to that plan?' + (cleanRecent(recent).length ? RECENT_ONLY_THIS : ''), tableOptions(TRANSITION_KINDS)),
       ],
       timeoutMs, signal,
     })
