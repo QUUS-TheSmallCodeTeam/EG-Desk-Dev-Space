@@ -4,6 +4,7 @@ import { AGENT_SCOPE_TEXT, graphForAgent } from './egdesk-ontology-agent-scope.m
 import { MEMBRAIN_FACT_TEXT, factConfirmText, planFact } from './egdesk-membrain-facts.mjs'
 import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
+import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_PART } from './egdesk-membrain-branch.mjs'
 import { windowLogProvenance } from './egdesk-ontology-window-log.mjs'
 import { choiceQuestion, compactText, decisionInput, decisionThresholds, readChoice, RECENT_ONLY_THIS, uniqueOptions } from './egdesk-decision-questions.mjs'
 
@@ -166,11 +167,16 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
   const parts = []
   const labelOf = occurrence => compactText(occurrence.label || nodes.get(occurrence.conceptId)?.label || occurrence.conceptId, 80)
   const occurrences = (Array.isArray(graph?.occurrences) ? graph.occurrences : []).filter(item => item?.snapshotId === snapshotId)
+  // L144 (same flag): only the branches are options (see egdesk-membrain-branch.mjs); the names below a branch and the concept's aliases go into its option text
+  const view = asked ? branchView(occurrences, nodes, labelOf) : null
+  const branchOf = occurrence => view?.branches.find(entry => entry.occurrence === occurrence)
   for (const occurrence of occurrences) {
     if (occurrence.parentRef == null || !nodes.has(occurrence.conceptId)) continue // the root is the plan's subject itself
+    if (view && !branchOf(occurrence)) continue
     const parent = occurrences.find(item => item.refId === occurrence.parentRef)
     const held = nodes.get(occurrence.conceptId)
-    parts.push({ label: labelOf(occurrence), description: asked ? structurePartDescription({ relation: occurrence.relation, parent: parent ? labelOf(parent) : '', layer: held?.layer, type: held?.type }) : `${occurrence.relation}${parent ? ` of ${labelOf(parent)}` : ''}`, item: occurrence })
+    const base = asked ? structurePartDescription({ relation: occurrence.relation, parent: parent ? labelOf(parent) : '', layer: held?.layer, type: held?.type }) : `${occurrence.relation}${parent ? ` of ${labelOf(parent)}` : ''}`
+    parts.push({ label: labelOf(occurrence), description: view ? branchDescription(base, { below: branchOf(occurrence).below, aliases: view.aliasesOf(occurrence), labelOf }) : base, item: occurrence })
   }
   if (!client || !parts.length) return { status: 'none', receipt: null }
   const input = `${decisionInput(message, recent)}\n\nPlan: ${compactText(planTitle, 120)}`
@@ -184,9 +190,22 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
   const pick = readChoice(first.answers, 'plan_part', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   Object.assign(receipt, { part: { value: pick.value, confidence: pick.confidence, state: pick.state }, usage: first.usage })
   if (pick.state !== 'accepted') return { status: 'uncertain', receipt }
-  const part = options.find(option => option.value === pick.value)?.item ?? null
+  let part = options.find(option => option.value === pick.value)?.item ?? null
   if (!part) return { status: 'none', receipt }
+  // L144: a branch with parts below is asked once more: all of it, or one part inside it (unsure: nothing is proposed)
+  const entry = branchOf(part)
+  if (entry && entry.below.length) {
+    const inside = insideOptions(entry, { labelOf, aliasesOf: view.aliasesOf })
+    let again
+    try { again = await client.decide({ input: `${input}\nBranch: ${labelOf(part)}`, questions: [choiceQuestion('plan_part_inside', INSIDE_QUESTION_PART(labelOf(part)) + only, inside)], timeoutMs, signal }) } catch { return { status: 'fallback', receipt } }
+    const second = readChoice(again.answers, 'plan_part_inside', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+    receipt.inside = { value: second.value, confidence: second.confidence, state: second.state }
+    if (second.state !== 'accepted') return { status: 'uncertain', receipt }
+    part = inside.find(option => option.value === second.value)?.item ?? null
+    if (!part) return { status: 'uncertain', receipt }
+  }
   const from = nodes.get(part.conceptId)
+  if (!from) return { status: 'uncertain', receipt }
   const pool = [...nodes.values()].filter(node => node.id !== from.id && node.layer === from.layer && node.type === from.type && node.snapshotId == null && node.timeSlice == null).slice(0, 253)
   const toOptions = uniqueOptions([...pool.map(node => ({ label: node.label || node.id, description: node.summary, item: node })),
     { label: asked ? CONCEPT_NONE_NEW : CONCEPT_NONE, description: asked ? 'What replaces it is not among the listed concepts: a new concept.' : 'None of the listed concepts is what replaces it.', item: null }])

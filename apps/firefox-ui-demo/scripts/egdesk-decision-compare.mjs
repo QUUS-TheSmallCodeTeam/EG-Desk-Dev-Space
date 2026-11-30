@@ -15,6 +15,7 @@
 //   --recent file.json (an array of the person's earlier messages, sent as context by the ctx combinations; with --live and none given: the two measured ones)
 //   --combos all|all-q|default,rich,ctx,rich-ctx,q,rich-q,ctx-q,rich-ctx-q (L134: q = EGDESK_MEMBRAIN_PLAN_QUESTION; all = the four L130 ones, all-q = all eight; L130: every provider asked once per flag combination, each a column named <provider>[-rich][-ctx]:
 //     rich = EGDESK_MEMBRAIN_PLAN_SUMMARY, ctx = EGDESK_MEMBRAIN_RECENT_CONTEXT; the estimate and the cap count all columns)
+//   (L144: --live-dropped = the dropped-question sentences R1 R2 of a present state (asked on --graph, subject company-server); combos replace, q-sq-replace = EGDESK_MEMBRAIN_REPLACE (branch options + inside question; default = the flat list); the judgment table also shows each part/dropped question top 3 options with probabilities (선택지 줄)
 //   (L142: sq = EGDESK_MEMBRAIN_STRUCTURE_QUESTION, the part/replacement questions of a plan change; --combos q,q-sq compares them; combos sq, q-sq, rich-q-sq, ctx-q-sq, rich-ctx-q-sq are not part of all/all-q;
 //     the sentence table then also shows a '<id>/<order> 구조' line with the part the model picked and its confidence)
 //   --provider-module file.mjs (repeatable; exports createCompareProvider({ env, readKey, fetchImpl }) → { name, client, thresholds? } | null)
@@ -27,13 +28,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createDecisionClient, DECISION_PROVIDERS } from '../helper/egdesk-decision-client.mjs'
 import { DECISION_CREDENTIAL_FILE, GEMINI_DECISION_CREDENTIAL_FILE, validDecisionApiKey } from '../helper/egdesk-decision-credential.mjs'
 import { PROVIDER_SETTINGS, providerThresholds } from '../helper/egdesk-decision-provider-fallback.mjs'
-import { COMPARE_SCENARIOS, LIVE_CREATE_SCENARIOS, LIVE_FACT_SCENARIOS, LIVE_RECENT, LIVE_SCENARIOS } from '../helper/egdesk-decision-compare-scenarios.mjs'
+import { COMPARE_SCENARIOS, LIVE_CREATE_SCENARIOS, LIVE_DROPPED_SCENARIOS, LIVE_FACT_SCENARIOS, LIVE_RECENT, LIVE_SCENARIOS } from '../helper/egdesk-decision-compare-scenarios.mjs'
 import { DEFAULT_COMPARE_TIMEOUT_MS, DEFAULT_MAX_CALLS, assertCompareProvider, assertNoSecrets, computeMetrics, dryRun, estimateCalls, expandCombos, formatMetricsTable, formatScenarioTable, parseCombos, parseVariants, runComparison } from '../helper/egdesk-decision-compare.mjs'
 
 const KEY_ENV = Object.freeze({ openai: ['OPENAI_API_KEY'], gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] })
 const CREDENTIAL_FILES = Object.freeze({ openai: DECISION_CREDENTIAL_FILE, gemini: GEMINI_DECISION_CREDENTIAL_FILE })
 const SEED_GRAPH = new URL('../overlay/resources/ontology/graph.json', import.meta.url)
-const FLAGS = new Set(['--dry', '--json', '--live', '--live-facts', '--live-create'])
+const FLAGS = new Set(['--dry', '--json', '--live', '--live-facts', '--live-create', '--live-dropped'])
 const VALUE_OPTIONS = new Set(['--providers', '--variants', '--max-calls', '--only', '--scenarios', '--thresholds', '--timeout-ms', '--pause-ms', '--graph', '--provider-module', '--recent', '--combos', '--key-file', '--data-dir', '--out'])
 
 class Usage extends Error {}
@@ -108,7 +109,7 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
     return 2
   }
   const graph = JSON.parse(fs.readFileSync(opts.graph ? path.resolve(opts.graph) : SEED_GRAPH, 'utf8'))
-  const scenarios = opts.scenarios ? JSON.parse(fs.readFileSync(path.resolve(opts.scenarios), 'utf8')) : opts.live || opts.liveFacts || opts.liveCreate ? [...(opts.live ? LIVE_SCENARIOS : []), ...(opts.liveFacts ? LIVE_FACT_SCENARIOS : []), ...(opts.liveCreate ? LIVE_CREATE_SCENARIOS : [])] : COMPARE_SCENARIOS
+  const scenarios = opts.scenarios ? JSON.parse(fs.readFileSync(path.resolve(opts.scenarios), 'utf8')) : opts.live || opts.liveFacts || opts.liveCreate || opts.liveDropped ? [...(opts.live ? LIVE_SCENARIOS : []), ...(opts.liveFacts ? LIVE_FACT_SCENARIOS : []), ...(opts.liveCreate ? LIVE_CREATE_SCENARIOS : []), ...(opts.liveDropped ? LIVE_DROPPED_SCENARIOS : [])] : COMPARE_SCENARIOS
   const recent = opts.recent ? JSON.parse(fs.readFileSync(path.resolve(opts.recent), 'utf8')) : (opts.live || opts.liveCreate) && opts.comboList ? [...LIVE_RECENT] : []
   if (!Array.isArray(recent)) { printError('--recent file must hold a JSON array of strings'); return 2 }
   const common = { graph, scenarios, variants: opts.variantList, only: opts.onlyList }
@@ -144,7 +145,7 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
   if (opts.json) print(text)
   else {
     for (const line of assertNoSecrets(formatMetricsTable(metrics).join('\n'), secrets).split('\n')) print(line)
-    if (opts.live || opts.liveFacts || opts.liveCreate || opts.comboList) { print(''); for (const line of assertNoSecrets(formatScenarioTable(run).join('\n'), secrets).split('\n')) print(line) }
+    if (opts.live || opts.liveFacts || opts.liveCreate || opts.liveDropped || opts.comboList) { print(''); for (const line of assertNoSecrets(formatScenarioTable(run).join('\n'), secrets).split('\n')) print(line) }
   }
   return run.capped ? 4 : 0
 }

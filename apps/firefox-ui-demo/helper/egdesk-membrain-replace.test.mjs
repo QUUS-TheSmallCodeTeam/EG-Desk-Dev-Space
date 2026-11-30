@@ -91,9 +91,9 @@ test('R1 the model says the MacBook was replaced: the new present drops it and w
   const p = await m.propose({ message: MOVE, turn: turnN(2) })
   assert.equal(p.status, 'proposal'); assert.equal(p.kind, 'create')
   assert.equal(p.confirmText, MEMBRAIN_CREATE_TEXT.present('회사 서버') + ' (맥북 → 새 개념) 그 아래 구성도 함께 뺍니다.' + MEMBRAIN_CREATE_TEXT.keepsOld)
-  const dq = calls.map(c => c.questions.map(q => q.name)); assert.deepEqual(dq, [['statement', 'subject'], ['membrain_create_dropped']])
+  const dq = calls.map(c => c.questions.map(q => q.name)); assert.deepEqual(dq, [['statement', 'subject'], ['membrain_create_dropped'], ['membrain_create_dropped_inside']]) // L144: a branch with parts below is asked once more (all of it / one part inside)
   const q = calls[1].questions[0]
-  assert.equal(q.choices[0].value, REPLACE_NONE); assert.deepEqual(q.choices.map(c => c.value).slice(1), ['맥북', 'Windows 가상머신', 'RAM'])
+  assert.equal(q.choices[0].value, REPLACE_NONE); assert.deepEqual(q.choices.map(c => c.value).slice(1), ['맥북', 'RAM']) // L144: only branches are options; the leaf Windows 가상머신 is named in the 맥북 option text
   assert.equal(judgmentKindOf(calls[1]), 'membrain_create')
   assert.equal(JSON.stringify(fx.store.readGraph()), JSON.stringify(mid), 'a proposal alone writes nothing')
   const job = await waitJob(m, m.confirm({ proposalId: p.proposalId, turn: turnN(2) }).jobId)

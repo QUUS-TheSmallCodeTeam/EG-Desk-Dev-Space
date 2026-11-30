@@ -13,7 +13,7 @@ import { DecisionError } from './egdesk-decision-client.mjs'
 import { createEgressGate, modelDataPermissions } from './egdesk-decision-egress.mjs'
 import { candidatesFromOntologyGraph, planTimelineTransition, prepareTurnContext } from './egdesk-context-setup.mjs'
 import { planFact } from './egdesk-membrain-facts.mjs'
-import { planCreate, CREATE_NONE } from './egdesk-membrain-create.mjs'
+import { planCreate, CREATE_NONE, readReplaced } from './egdesk-membrain-create.mjs'
 import { planItemSummary, planStructureChange, CONCEPT_NONE, CONCEPT_NONE_NEW } from './egdesk-membrain-ontology.mjs'
 import { decisionThresholds } from './egdesk-decision-questions.mjs'
 import { COMPARE_SCENARIOS } from './egdesk-decision-compare-scenarios.mjs'
@@ -106,7 +106,8 @@ const L134_COMBOS = Object.freeze(['default', 'rich', 'ctx', 'rich-ctx', 'q', 'r
 export const COMBO_NAMES = Object.freeze([...L134_COMBOS])
 export const FACT_COMBO_NAMES = Object.freeze(['facts', 'facts-targets'])
 // L142: the suffix -sq = EGDESK_MEMBRAIN_STRUCTURE_QUESTION (the part/replacement questions of a plan change); it goes after -q (q-sq); not part of 'all' or 'all-q'.
-export const STRUCTURE_COMBO_NAMES = Object.freeze(['sq', 'q-sq', 'rich-q-sq', 'ctx-q-sq', 'rich-ctx-q-sq'])
+// L144: the suffix -replace = EGDESK_MEMBRAIN_REPLACE (the dropped question of a present state, task 'dropped': branch options plus the inside question); 'replace' and 'q-sq-replace' (with the plan-change frame as well).
+export const STRUCTURE_COMBO_NAMES = Object.freeze(['sq', 'q-sq', 'rich-q-sq', 'ctx-q-sq', 'rich-ctx-q-sq', 'replace', 'q-sq-replace'])
 // L143: 'subject-detail' / 'ctx-subject-detail' = the create subject question without / with the subject's present parts and open plan in the option description (EGDESK_MEMBRAIN_SUBJECT_DETAIL); ctx adds the earlier messages
 export const CREATE_COMBO_NAMES = Object.freeze(['subject-detail', 'ctx-subject-detail'])
 const KNOWN_COMBOS = Object.freeze([...COMBO_NAMES, ...FACT_COMBO_NAMES, ...STRUCTURE_COMBO_NAMES, ...CREATE_COMBO_NAMES])
@@ -124,12 +125,13 @@ export function expandCombos(providers, { combos = null, recent = [] } = {}) {
   const out = []
   for (const provider of providers) for (const combo of combos) {
     out.push({ ...provider, name: combo === 'default' ? provider.name : `${provider.name}-${combo}`, combo,
-      richSummary: /(^|-)rich(-|$)/.test(combo), ...(planQuestion(combo) ? { planQuestion: true } : {}), ...(structureQuestion(combo) ? { structureQuestion: true } : {}), ...(combo === 'facts-targets' ? { factTargets: true } : {}), ...(/(^|-)subject-detail$/.test(combo) ? { subjectDetail: true } : {}), ...(/(^|-)ctx(-|$)/.test(combo) ? { recent: cleanRecentList(recent) } : {}) })
+      richSummary: /(^|-)rich(-|$)/.test(combo), ...(planQuestion(combo) ? { planQuestion: true } : {}), ...(structureQuestion(combo) ? { structureQuestion: true } : {}), ...(replaceFlag(combo) ? { replace: true } : {}), ...(combo === 'facts-targets' ? { factTargets: true } : {}), ...(/(^|-)subject-detail$/.test(combo) ? { subjectDetail: true } : {}), ...(/(^|-)ctx(-|$)/.test(combo) ? { recent: cleanRecentList(recent) } : {}) })
   }
   return out
 }
-const planQuestion = combo => /(^|-)q(-sq)?$/.test(combo)
-const structureQuestion = combo => /(^|-)sq$/.test(combo)
+const planQuestion = combo => /(^|-)q(-sq)?(-replace)?$/.test(combo)
+const structureQuestion = combo => /(^|-)sq(-replace)?$/.test(combo)
+const replaceFlag = combo => /(^|-)replace$/.test(combo)
 const cleanRecentList = list => (Array.isArray(list) ? list.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim()) : [])
 
 /** The (scenario, task, variant) groups of a run, in run order: all providers answer one group before the next one starts. */
@@ -143,13 +145,13 @@ export function buildGroups({ scenarios = COMPARE_SCENARIOS, variants = DEFAULT_
 }
 
 // a change sentence asks the part question and then the replacement question (2 calls after the transition call)
-const expectedCalls = scenario => ({ transition: 1 + (scenario.expect?.structure ? 2 : 0), context: 1, fact: 1, create: 1 })
+const expectedCalls = scenario => ({ transition: 1 + (scenario.expect?.structure ? 2 : 0), context: 1, fact: 1, create: 1, dropped: 1 })
 /** Calls to expect and the worst case (the model may say "changed" for any sentence: +2 each) for a run, per provider and in all. */
 export function estimateCalls({ scenarios = COMPARE_SCENARIOS, variants = DEFAULT_VARIANTS, providers = 1, only = null } = {}) {
   let expected = 0, max = 0
   for (const { scenario, task } of buildGroups({ scenarios, variants, only })) {
     expected += expectedCalls(scenario)[task]
-    max += task === 'transition' ? 3 : 1
+    max += task === 'transition' ? 3 : task === 'dropped' ? 2 : 1
   }
   return { perProvider: { expected, max }, total: { expected: expected * providers, max: max * providers }, groups: buildGroups({ scenarios, variants, only }).length }
 }
@@ -205,6 +207,9 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
   const thresholds = decisionThresholds(provider.thresholds)
   const latencies = []
   let calls = 0, lastError = null
+  // L144: each choice answer's top 3 options with their probabilities, in call order (the cause view: where the probability splits)
+  const tops = []
+  const topOf = from => Object.fromEntries(tops.slice(from))
   const client = {
     async decide(request) {
       if (counter.used >= counter.max) { counter.capped = true; throw new DecisionError('budget_exceeded', 'call cap of this comparison reached') }
@@ -213,6 +218,7 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
       try {
         const out = await provider.guarded.decide(permuteRequest(request, variant))
         latencies.push(Number.isFinite(out?.latencyMs) ? out.latencyMs : Math.max(0, clock() - started))
+        for (const [name, answer] of Object.entries(out?.answers ?? {})) if (answer?.type === 'choice' && Array.isArray(answer.probabilities)) tops.push([name, answer.probabilities.slice(0, 3).map(row => `${row.value} ${Number(row.probability).toFixed(2)}`)])
         return out
       } catch (error) { lastError = failureCode(error); throw error }
     },
@@ -233,7 +239,7 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
         confidence: { plan: r?.plan?.confidence ?? null, kind: r?.kind?.confidence ?? null }, latencies: latAfterPlan, calls: callsAfterPlan })
     }
     if (plan.status === 'needs_reasoning' && plan.item?.id?.startsWith(SNAPSHOT_PREFIX)) {
-      const before = calls, latBefore = latencies.length
+      const before = calls, latBefore = latencies.length, topBefore = tops.length
       const changed = await planStructureChange({ graph, snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), planTitle: plan.item.title, message: scenario.message, client, thresholds, timeoutMs, ...recent, ...(provider.structureQuestion === true ? { structureQuestion: true } : {}) })
       const expect = scenario.expect?.structure
       const r = changed.receipt
@@ -241,7 +247,7 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
       records.push({ ...base, task: 'structure', outcome: failed ? null : `part=${r?.part?.value ?? '-'}|repl=${r?.replacement?.value ?? '-'}`,
         decision: changed.status, correct: failed || !expect ? null : changed.status === 'structure' && changed.structure.from === expect.from && (changed.structure.to ?? null) === expect.to,
         confident: changed.status !== 'uncertain', error: failed ? (lastError ?? 'fallback') : null,
-        confidence: { part: r?.part?.confidence ?? null, replacement: r?.replacement?.confidence ?? null }, latencies: latencies.slice(latBefore), calls: calls - before })
+        confidence: { part: r?.part?.confidence ?? null, replacement: r?.replacement?.confidence ?? null, ...(r?.inside ? { inside: r.inside.confidence ?? null } : {}) }, ...(r?.inside ? { inside: r.inside.value ?? null } : {}), top: topOf(topBefore), latencies: latencies.slice(latBefore), calls: calls - before })
     }
   } else if (task === 'create') {
     // L143: the create judgment (planCreate: statement + subject questions) on the graph; subjectDetail = the EGDESK_MEMBRAIN_SUBJECT_DETAIL option descriptions
@@ -255,6 +261,17 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
         correct: matchCreate(found, scenario.expect?.create), confident: found.status !== 'uncertain', error: null,
         confidence: { statement: r?.statement?.confidence ?? null, subject: r?.subject?.confidence ?? null }, values: { statement: r?.statement?.value ?? null, subject: r?.subject?.value ?? null }, latencies, calls })
     }
+  } else if (task === 'dropped') {
+    // L144: the dropped question of a present state (readReplaced) on the subject's present composition; replace = EGDESK_MEMBRAIN_REPLACE (branch options + the inside question)
+    const recent = provider.recent?.length ? { recent: provider.recent } : {}
+    const found = await readReplaced({ graph, subjectId: scenario.subject ?? 'company-server', message: scenario.message, client, thresholds, timeoutMs, ...recent, ...(provider.replace === true ? { branch: true } : {}) })
+    const r = found.receipt ?? {}
+    const expect = scenario.expect?.dropped
+    const status = found.drop ? 'drop' : r.state === 'skipped' ? 'skipped' : r.state === 'unreachable' || r.inside?.state === 'unreachable' ? 'fallback' : (r.state !== 'accepted' || (r.inside && r.inside.state !== 'accepted')) ? 'uncertain' : 'none'
+    const failed = status === 'fallback' || status === 'skipped'
+    records.push({ ...base, task: 'dropped', outcome: failed ? null : `drop=${r.value ?? '-'}${r.inside ? `|inside=${r.inside.value ?? '-'}` : ''}`, decision: found.drop ? `drop:${found.drop.label}` : status,
+      correct: failed || !expect ? null : (expect.label ?? null) === null ? !found.drop : found.drop?.label === expect.label, confident: status !== 'uncertain', error: failed ? (lastError ?? status) : null,
+      confidence: { part: r.confidence ?? null, ...(r.inside ? { inside: r.inside.confidence ?? null } : {}) }, top: topOf(0), latencies, calls })
   } else if (task === 'fact') {
     // L138: the fact memo (planFact) on the graph; factTargets = the EGDESK_MEMBRAIN_FACT_TARGETS candidate list
     const recent = provider.recent?.length ? { recent: provider.recent } : {}
@@ -303,7 +320,7 @@ export async function runComparison({ providers, graph, scenarios = COMPARE_SCEN
   const groups = buildGroups({ scenarios, variants, only })
   const records = [], skippedGroups = []
   for (const group of groups) {
-    const worst = (group.task === 'transition' ? 3 : 1) * ready.length
+    const worst = (group.task === 'transition' ? 3 : group.task === 'dropped' ? 2 : 1) * ready.length
     if (counter.used + worst > maxCalls) { skippedGroups.push({ scenario: group.scenario.id, task: group.task, variant: group.variant }); continue }
     for (const provider of ready) {
       records.push(...await runOne({ group, provider, graphs, counter, timeoutMs, ...(clock ? { clock } : {}) }))
@@ -385,24 +402,27 @@ export function formatMetricsTable(metrics) {
 export function formatScenarioTable(run) {
   const names = run.providers.map(p => p.name)
   const rows = [['문장', ...names]]
-  const isRow = r => r.task === 'transition' || r.task === 'fact' || r.task === 'create'
+  const isRow = r => r.task === 'transition' || r.task === 'fact' || r.task === 'create' || r.task === 'dropped'
   const ids = [...new Set(run.records.filter(isRow).map(r => r.scenario))]
   const confText = v => (Number.isFinite(v) ? v.toFixed(2) : '-')
   for (const id of ids) for (const variant of run.variants) {
     const cell = name => {
       const r = run.records.find(x => x.scenario === id && isRow(x) && x.variant === variant && x.provider === name)
       if (!r) return '-'
-      const c = r.task === 'create' ? ` st ${r.values?.statement ?? '-'} ${r.confidence?.statement?.toFixed?.(2) ?? '-'} sub ${r.values?.subject ?? '-'} ${r.confidence?.subject?.toFixed?.(2) ?? '-'}` : r.task === 'fact' ? ` kind ${r.confidence?.kind?.toFixed?.(2) ?? '-'}${r.confidence?.target != null ? ` target ${r.confidence.target.toFixed(2)}` : ''}` : r.confidence?.plan != null ? ` plan ${r.confidence.plan.toFixed(2)}` : ''
+      const c = r.task === 'dropped' ? ` part ${confText(r.confidence?.part)}${r.confidence?.inside != null ? ` inside ${confText(r.confidence.inside)}` : ''}` : r.task === 'create' ? ` st ${r.values?.statement ?? '-'} ${r.confidence?.statement?.toFixed?.(2) ?? '-'} sub ${r.values?.subject ?? '-'} ${r.confidence?.subject?.toFixed?.(2) ?? '-'}` : r.task === 'fact' ? ` kind ${r.confidence?.kind?.toFixed?.(2) ?? '-'}${r.confidence?.target != null ? ` target ${r.confidence.target.toFixed(2)}` : ''}` : r.confidence?.plan != null ? ` plan ${r.confidence.plan.toFixed(2)}` : ''
       return `${r.error ? `error:${r.error}` : r.decision}${c} ${r.correct === null ? '' : r.correct ? 'O' : 'X'}`.trim()
     }
     rows.push([`${id}/${variant}`, ...names.map(cell)])
+    // L144: the top 3 options of every choice question of the part / dropped steps with their probabilities (where the probability splits)
+    const topOf = name => run.records.find(x => x.scenario === id && (x.task === 'structure' || x.task === 'dropped') && x.variant === variant && x.provider === name && x.top && Object.keys(x.top).length)
+    if (names.some(topOf)) rows.push([`${id}/${variant} 선택지`, ...names.map(name => { const r = topOf(name); return r ? Object.entries(r.top).map(([question, list]) => `${question}: ${list.join(', ')}`).join(' | ') : '-' })])
     // L142: the structure step of a change sentence (which part, with what confidence; the replacement when it was asked)
     const structureOf = name => run.records.find(x => x.scenario === id && x.task === 'structure' && x.variant === variant && x.provider === name)
     if (names.some(structureOf)) rows.push([`${id}/${variant} 구조`, ...names.map(name => {
       const r = structureOf(name)
       if (!r) return '-'
       const repl = r.confidence?.replacement != null ? ` repl ${(r.outcome ?? '').split('|repl=')[1] ?? '-'} ${confText(r.confidence.replacement)}` : ''
-      return `${r.error ? `error:${r.error}` : r.decision} ${r.error ? '' : `part ${(r.outcome ?? '').split('|repl=')[0].replace('part=', '')} ${confText(r.confidence?.part)}${repl}`} ${r.correct === null ? '' : r.correct ? 'O' : 'X'}`.replace(/\s+/g, ' ').trim()
+      return `${r.error ? `error:${r.error}` : r.decision} ${r.error ? '' : `part ${(r.outcome ?? '').split('|repl=')[0].replace('part=', '')} ${confText(r.confidence?.part)}${r.confidence?.inside != null ? ` inside ${r.inside ?? '-'} ${confText(r.confidence.inside)}` : ''}${repl}`} ${r.correct === null ? '' : r.correct ? 'O' : 'X'}`.replace(/\s+/g, ' ').trim()
     })])
   }
   const width = rows[0].map((_, c) => Math.max(...rows.map(r => [...r[c]].length)))
@@ -445,7 +465,7 @@ export function dryAnswerClient(scenario, log) {
         const f = scenario.expect?.fact
         const labelWanted = f?.label ? q.choices.find(x => x.value === f.label)?.value : undefined
         const cr = scenario.expect?.create
-        const wanted = { statement: cr?.statement ?? 'neither', subject: cr?.subject ?? CREATE_NONE, membrain_fact_kind: f?.status?.includes('fact') ? 'fact' : 'other', membrain_fact_target: labelWanted ?? '목록에 없음', plan: planWanted, transition_kind: kindWanted, plan_part: s?.from, replacement: s?.to ?? (q.choices.some(x => x.value === CONCEPT_NONE_NEW) ? CONCEPT_NONE_NEW : CONCEPT_NONE), answer_type: c?.answerType?.[0], time_intent: c?.timeIntent?.[0] }[q.name]
+        const wanted = { statement: cr?.statement ?? 'neither', subject: cr?.subject ?? CREATE_NONE, membrain_fact_kind: f?.status?.includes('fact') ? 'fact' : 'other', membrain_fact_target: labelWanted ?? '목록에 없음', plan: planWanted, transition_kind: kindWanted, plan_part: s?.from, plan_part_inside: q.choices.find(x => x.value.startsWith('All of "'))?.value, membrain_create_dropped: scenario.expect?.dropped?.label ?? '빠지는 것 없음', membrain_create_dropped_inside: q.choices.find(x => x.value.startsWith('All of "'))?.value, replacement: s?.to ?? (q.choices.some(x => x.value === CONCEPT_NONE_NEW) ? CONCEPT_NONE_NEW : CONCEPT_NONE), answer_type: c?.answerType?.[0], time_intent: c?.timeIntent?.[0] }[q.name]
         answers[q.name] = choiceOf(q, wanted)
       }
       return { answers, model: 'dry', usage: { inputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 0 }, latencyMs: 0 }
@@ -471,7 +491,7 @@ export async function dryRun({ graph, scenarios = COMPARE_SCENARIOS, variants = 
   const comboList = combos ? expandCombos([{ name: 'dry' }], { combos, recent }) : [null]
   for (const combo of comboList) for (const group of buildGroups({ scenarios, variants, only })) {
     const log = []
-    const provider = { name: 'dry', client: dryAnswerClient(group.scenario, log), thresholds: {}, ...(combo ? { combo: combo.combo, richSummary: combo.richSummary, ...(combo.planQuestion ? { planQuestion: true } : {}), ...(combo.structureQuestion ? { structureQuestion: true } : {}), ...(combo.factTargets ? { factTargets: true } : {}), ...(combo.subjectDetail ? { subjectDetail: true } : {}), ...(combo.recent ? { recent: combo.recent } : {}) } : {}) }
+    const provider = { name: 'dry', client: dryAnswerClient(group.scenario, log), thresholds: {}, ...(combo ? { combo: combo.combo, richSummary: combo.richSummary, ...(combo.planQuestion ? { planQuestion: true } : {}), ...(combo.structureQuestion ? { structureQuestion: true } : {}), ...(combo.replace ? { replace: true } : {}), ...(combo.factTargets ? { factTargets: true } : {}), ...(combo.subjectDetail ? { subjectDetail: true } : {}), ...(combo.recent ? { recent: combo.recent } : {}) } : {}) }
     const gate = createEgressGate(modelDataPermissions({ runActive: true, memoryScope: { allows: () => true } }))
     provider.guarded = gate.guardClient(provider.client, ['run_text', 'memory_page'])
     const counter = { used: 0, max: 1000, capped: false }

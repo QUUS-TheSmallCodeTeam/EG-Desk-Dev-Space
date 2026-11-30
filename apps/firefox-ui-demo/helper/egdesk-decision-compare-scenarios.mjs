@@ -94,3 +94,10 @@ export const LIVE_CREATE_SCENARIOS = Object.freeze([
   { id: 'C4', graph: 'seed', message: '회사 서버를 내년에 서버 랙으로 바꿀 거야.', tasks: ['create'], expect: { create: { status: ['create', 'none'], statement: 'plan', subject: '회사 서버' } } },
   { id: 'C5', graph: 'seed', message: '서버 NAS로 바꿀지 아직 고민 중이야.', tasks: ['create'], expect: { create: { status: NO_CREATE } } },
 ])
+// L144 (--live-dropped, flag EGDESK_MEMBRAIN_REPLACE): the dropped question of a present state, task 'dropped' = readReplaced on the present composition of scenario.subject
+// (default 'company-server'), asked on the graph of a conversation (--graph; the work seed: present = 컴퓨터, MacBook, CPU, Disk, macOS, RAM).
+// expect.dropped: { label } the branch the message says is replaced (the part name as the graph shows it); { label: null } nothing is dropped.
+export const LIVE_DROPPED_SCENARIOS = Object.freeze([
+  { id: 'R1', graph: 'seed', subject: 'company-server', message: '우리 회사 서버는 이제 맥북 대신 NAS 한 대로 돌아가.', tasks: ['dropped'], expect: { dropped: { label: 'MacBook' } } },
+  { id: 'R2', graph: 'seed', subject: 'company-server', message: '우리 회사 서버 메모리를 64GB로 늘렸어.', tasks: ['dropped'], expect: { dropped: { label: null } } },
+])
