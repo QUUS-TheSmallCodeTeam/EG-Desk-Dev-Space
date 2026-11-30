@@ -486,6 +486,14 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
       body: head?.body ?? null, createdAt: head?.createdAt ?? null, preview: boardBodyPreview(head?.body) };
   }
 
+  // Round j (L70, flag EGDESK_PLACE_TOPICS): the topics recorded for a Board. The route does not exist while the flag is off (404 → no topics).
+  async function placeTopics(boardId) {
+    if (!ready()) return { unavailable: true, topics: [] };
+    const response = await call('GET', `/v1/boards/${encodeURIComponent(boardId)}/place-topics`);
+    if (!ok(response)) return { error: codeOf(response), topics: [] };
+    return { topics: Array.isArray(response.body?.topics) ? response.body.topics : [] };
+  }
+
   async function boardRevisions(boardId, { before } = {}) {
     if (!ready()) return { unavailable: true, rows: [] };
     const query = `limit=50${Number.isSafeInteger(before) ? `&before=${before}` : ''}`;
@@ -546,7 +554,7 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
 
   return {
     observeBridge, markOffline, saveDesk, generations, generation, restoreGeneration, reloadAfterImport,
-    saveBoard, pendingBoardSave, saveBoardAsNewVersion, latestBoard, boardRevisions, boardRevision, revertBoard,
+    saveBoard, pendingBoardSave, saveBoardAsNewVersion, latestBoard, placeTopics, boardRevisions, boardRevision, revertBoard,
     status: snapshot, knownHead: boardId => heads.get(boardId) ?? null,
   };
 }

@@ -11766,6 +11766,14 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   will-change: auto;
 }
 
+/* Round j (L70, EGDESK_PLACE_TOPICS): topic cards under a Board name (title and time slice). Tokens only. */
+.egd-board-region-topics { position: absolute; top: 40px; left: 13px; right: 13px; display: flex; flex-wrap: wrap; gap: 6px; pointer-events: none; }
+.egd-board-region-topic { all: unset; box-sizing: border-box; pointer-events: auto; cursor: pointer; display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; padding: 4px 10px;
+  border-radius: 999px; border: 1px solid var(--egd-region-line); background: var(--egd-surface, transparent); font: 500 var(--egd-text-base)/1.2 var(--egd-font); color: var(--egd-on-surface); }
+.egd-board-region-topic:focus-visible { outline: var(--egd-focus-outline); outline-offset: var(--egd-focus-outline-offset); }
+.egd-board-region-topic-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.egd-board-region-topic-slice { color: var(--egd-muted); font-size: var(--egd-text-sm); white-space: nowrap; }
+
 /* Round i (L65, EGDESK_BOARD_AGENTS): Agents to drag in the right Chat rail, and the small circles on a Board region. Tokens only. */
 .egd-board-agent-strip { padding: 6px 10px 8px; border-bottom: 1px solid var(--egd-region-line); }
 .egd-board-agent-strip-title { font: 600 var(--egd-text-sm)/1.4 var(--egd-font); color: var(--egd-muted); margin-bottom: 4px; }

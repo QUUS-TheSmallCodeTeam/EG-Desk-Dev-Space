@@ -2,6 +2,7 @@ import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.
 import { publicText } from './codex-chat-values.mjs'
 import { MAX_BOARD_BODY_BYTES, MAX_DESK_STATE_BYTES } from './egdesk-desk-store.mjs'
 import { boardToJsonCanvas } from './egdesk-json-canvas.mjs'
+import { placeTopicsEnabled, shownTopics } from './egdesk-place-topics.mjs'
 
 // RT-07 / CTX-01 / CTX-02 Desk and Board routes over the local Desk store.
 // Same contract as the profile routes: loopback/Origin guard, application/json
@@ -31,6 +32,7 @@ const ROUTES = [
   ['GET', /^\/v1\/boards$/, 'boards'],
   ['GET', new RegExp(`^/v1/boards/${BOARD}$`), 'board'],
   ['GET', new RegExp(`^/v1/boards/${BOARD}/export$`), 'exportBoard'],
+  ['GET', new RegExp(`^/v1/boards/${BOARD}/place-topics$`), 'placeTopics'], // round j (L70): only while placeTopics() is true, else the route does not exist
   ['PUT', new RegExp(`^/v1/boards/${BOARD}$`), 'saveBoard'],
   ['GET', new RegExp(`^/v1/boards/${BOARD}/revisions$`), 'revisions'],
   ['GET', new RegExp(`^/v1/boards/${BOARD}/revisions/${NUMBER}$`), 'revision'],
@@ -73,6 +75,7 @@ const isDeskPath = pathname => pathname === '/v1/desk' || pathname.startsWith('/
  *                                               → 201 imported | 200 {duplicate: true}
  * GET  /v1/boards                               → {boards}
  * GET  /v1/boards/:id                           → Board with head revision body
+ * GET  /v1/boards/:id/place-topics             → {boardId, topics} (round j; flag EGDESK_PLACE_TOPICS, 404 route while off)
  * GET  /v1/boards/:id/export?format=json-canvas → {canvas, report} from the saved head; attachment records excluded
  * PUT  /v1/boards/:id {body, expectedRevision, title?}
  *                                               → 201 new revision | 200 unchanged; 409 BOARD_REVISION_CONFLICT {headRevision}
@@ -86,7 +89,8 @@ const isDeskPath = pathname => pathname === '/v1/desk' || pathname.startsWith('/
  *                                                 writes nothing (CTX-01: save the merged body with
  *                                                 expectedRevision = headRevision)
  */
-export async function handleDeskHttp(req, url, { store, readJson = readJsonBody, send, port = 39218 } = {}) {
+export async function handleDeskHttp(req, url, { store, readJson = readJsonBody, send, port = 39218, placeTopics: placeTopicsFlag = false } = {}) {
+  const placeTopicsOn = () => { try { return placeTopicsEnabled(typeof placeTopicsFlag === 'function' ? placeTopicsFlag() : placeTopicsFlag) } catch { return false } }
   if (!isDeskPath(url.pathname)) return false
   if (typeof send !== 'function') throw new TypeError('send is required')
   if (!guardBridgeRequest(req, port)) {
@@ -101,6 +105,7 @@ export async function handleDeskHttp(req, url, { store, readJson = readJsonBody,
       pathMatched = true
       if (req.method === method) { match = found; action = name; break }
     }
+    if (action === 'placeTopics' && !placeTopicsOn()) { action = null; pathMatched = false }
     if (!action) throw pathMatched ? httpError('METHOD_NOT_ALLOWED', 'Method not allowed for this Desk endpoint', 405) : httpError('DESK_ROUTE_NOT_FOUND', 'Unknown Desk endpoint', 404)
     const body = BODY_LIMIT[action] ? await readJson(req, { maxBytes: DESK_BODY_LIMITS[BODY_LIMIT[action]] }) : null
     // Resolve after the await so a reopened store is the one written.
@@ -127,6 +132,9 @@ export async function handleDeskHttp(req, url, { store, readJson = readJsonBody,
     else if (action === 'board') {
       result = desk.board(match[1])
       if (!result) throw httpError('BOARD_NOT_FOUND', 'Board does not exist', 404)
+    } else if (action === 'placeTopics') {
+      if (!desk.board(match[1])) throw httpError('BOARD_NOT_FOUND', 'Board does not exist', 404)
+      result = { boardId: match[1], topics: shownTopics(desk.placeTopics(match[1])) }
     } else if (action === 'exportBoard') {
       if (url.searchParams.get('format') !== 'json-canvas') throw httpError('DESK_HTTP_INPUT', 'format must be json-canvas')
       const saved = desk.board(match[1])
@@ -169,6 +177,7 @@ export async function handleDeskHttp(req, url, { store, readJson = readJsonBody,
 }
 
 /** Bridge mount: `if (await handleDeskHttp(req, res, url)) return`. */
-export function createDeskHttpHandler({ store, port = 39218 } = {}) {
-  return (req, res, url) => handleDeskHttp(req, url, { store, port, send: (status, data) => sendJson(res, status, data) })
+// placeTopics (round j, L70): the flag EGDESK_PLACE_TOPICS=on, read per request; default off.
+export function createDeskHttpHandler({ store, port = 39218, placeTopics = () => process.env.EGDESK_PLACE_TOPICS === 'on' } = {}) {
+  return (req, res, url) => handleDeskHttp(req, url, { store, port, placeTopics, send: (status, data) => sendJson(res, status, data) })
 }

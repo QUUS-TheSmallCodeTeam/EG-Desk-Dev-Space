@@ -423,6 +423,13 @@ export function createOntologyZone(deps) {
     syncOntologyPresentationState();
     if (!ONTOLOGY_TIME_PANE_ORDER.includes(localState.activePane)) localState.activePane = 'present';
     if (!ONTOLOGY_LAYER_ORDER.includes(localState.activeLayer)) setOntologyLayer(localState, 'virtual');
+    // Round j (L70): a place topic asked for this concept (card._ontologyState.pendingConceptId, set by the Board topic card). Prefer the pane already shown, then present, then the first one.
+    if (localState.pendingConceptId) {
+      const wanted = model.occurrences.filter((occurrence) => occurrence.conceptId === localState.pendingConceptId);
+      const hit = wanted.find((occurrence) => occurrence.timeSlice === localState.activePane) || wanted.find((occurrence) => occurrence.timeSlice === 'present') || wanted[0];
+      localState.pendingConceptId = null;
+      if (hit) { localState.selectedRefId = hit.refId; localState.selectedId = hit.refId; localState.activePane = hit.timeSlice; setOntologyLayer(localState, hit.layer); }
+    }
     let selected = model.byRef.get(localState.selectedRefId || localState.selectedId);
     if (!selected || selected.timeSlice !== localState.activePane) {
       selected = model.rootsByPhase.get(localState.activePane) || null;

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants, closeSync, lstatSync, mkdirSync, openSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { PLACE_TOPIC_LIMIT, mergeTopics, normalizeTopics } from "./egdesk-place-topics.mjs"
 import { PRIVATE_KEYS } from './egdesk-chat-store.mjs'
 import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
 import { DAY_MS, DESK_AUTOSAVE_MERGE_MS, DESK_RETENTION, autosaveWindowMerges, planDeskRetention } from './egdesk-recovery-journal.mjs'
@@ -606,6 +607,8 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
     askLifecycle: db.prepare('SELECT lifecycle,version FROM board_agent_ask_lifecycle WHERE board_id=?'),
     putAskLifecycle: db.prepare(`INSERT INTO board_agent_ask_lifecycle VALUES (?, ?, ?)
       ON CONFLICT(board_id) DO UPDATE SET lifecycle=excluded.lifecycle,version=excluded.version`),
+    placeTopics: db.prepare("SELECT value FROM store_meta WHERE name=?"),
+    putPlaceTopics: db.prepare("INSERT INTO store_meta (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value"),
     boards: db.prepare('SELECT * FROM boards ORDER BY updated DESC, board_id LIMIT ?'),
     boardCount: db.prepare('SELECT COUNT(*) AS n FROM boards'),
     insertBoard: db.prepare('INSERT INTO boards VALUES (?, ?, ?, 1, ?, ?, ?)'),
@@ -1004,6 +1007,23 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
         if (hit) for (const id of expandScope(map, node.id, hit.scope)) seen.add(id)
       }
       return [...seen].filter(id => map.get(id)?.lifecycle === 'active')
+    },
+    // Place topics (round j, L70): ontology items that came up in turns on this Board. They live in store_meta (name `place_topics:<boardId>`), not in the
+    // Board body, so a turn never adds a Board revision, and no table or user_version changes. Not part of any export or Board history.
+    placeTopics(id) {
+      ensureOpen()
+      const key = boardId(id)
+      return normalizeTopics(q.placeTopics.get(`place_topics:${key}`)?.value ?? null)
+    },
+    recordPlaceTopics(id, picks, { turnId, at = now() } = {}) {
+      ensureOpen()
+      return tx(() => {
+        const key = requireBoard(id).board_id
+        const name = `place_topics:${key}`
+        const next = mergeTopics(normalizeTopics(q.placeTopics.get(name)?.value ?? null), picks, { turnId, at, limit: PLACE_TOPIC_LIMIT })
+        q.putPlaceTopics.run(name, JSON.stringify({ topics: next }))
+        return next
+      })
     },
     board(id) {
       ensureOpen()
