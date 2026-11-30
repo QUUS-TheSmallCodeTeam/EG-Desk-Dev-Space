@@ -24327,8 +24327,10 @@
       // L121 (flag EGDESK_DECISION_PROVIDER_UI): with a provider block the key field names its provider; without one everything below is as before.
       const PT = AccountSettingsView.DECISION_PROVIDER_UI_TEXT, pv = view.providers || null;
       const target = pv ? pv.rows.find(row => row.provider === decisionTargetProvider()) : null;
+      const inputPlaceholder = target ? PT.placeholder[target.provider] : 'sk-proj-…', inputLabel = target ? PT.inputLabel(target.name) : 'OpenAI API 키';
+      const inputOff = !view.canSave || busy || (pv && !target?.canSave);
       const input = el('input', { type: 'password', class: 'egd-settings-decision-input', autocomplete: 'off', spellcheck: 'false',
-        placeholder: target ? PT.placeholder[target.provider] : 'sk-proj-…', 'aria-label': target ? PT.inputLabel(target.name) : 'OpenAI API 키', disabled: !view.canSave || busy || (pv && !target?.canSave) ? 'true' : null, data: { testid: 'settings-decision-key' },
+        placeholder: inputPlaceholder, 'aria-label': inputLabel, disabled: inputOff ? 'true' : null, data: { testid: 'settings-decision-key' },
         'aria-describedby': decision.outcome?.phase === 'error' ? 'egd-settings-decision-result' : null,
         onkeydown: (event) => { if (event.key === 'Enter') { event.preventDefault(); void saveDecisionKey(input); } } });
       return el('section', { class: 'egd-settings-section egd-settings-decision', 'aria-label': AccountSettingsView.DECISION_SECTION_TITLE,
