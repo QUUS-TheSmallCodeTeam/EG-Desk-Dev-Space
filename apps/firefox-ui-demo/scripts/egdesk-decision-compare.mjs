@@ -7,6 +7,10 @@
 //   --thresholds file.json ({ "gemini": { "transition": 0.7 } }; per-provider overrides of the thresholds). Without it each built-in provider uses
 //     its own table from egdesk-decision-provider-fallback.mjs (PROVIDER_SETTINGS; L110); with it the file's entries replace that table for the named provider
 //   --timeout-ms N (default 10000, no retries)  --pause-ms N (wait between calls of a rate-limited free key)  --graph file.json (default: the shipped seed)
+//   --live (L130: the four measured sentences L1..L4 instead of S1..S6; use with --graph <the graph a conversation made>; --scenarios still replaces the list)
+//   --recent file.json (an array of the person's earlier messages, sent as context by the ctx combinations; with --live and none given: the two measured ones)
+//   --combos all|default,rich,ctx,rich-ctx (L130: every provider asked once per flag combination, each a column named <provider>[-rich][-ctx]:
+//     rich = EGDESK_MEMBRAIN_PLAN_SUMMARY, ctx = EGDESK_MEMBRAIN_RECENT_CONTEXT; the estimate and the cap count all columns)
 //   --provider-module file.mjs (repeatable; exports createCompareProvider({ env, readKey, fetchImpl }) → { name, client, thresholds? } | null)
 // Keys (values are never printed or written): env OPENAI_API_KEY / GEMINI_API_KEY (or GOOGLE_API_KEY); --key-file <provider>=<path> (a JSON with apiKey,
 //   or a line NAME=value); --data-dir <EG-Desk data dir> (reads its egdesk-decision-credential[-gemini].json, read only).
@@ -17,14 +21,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createDecisionClient, DECISION_PROVIDERS } from '../helper/egdesk-decision-client.mjs'
 import { DECISION_CREDENTIAL_FILE, GEMINI_DECISION_CREDENTIAL_FILE, validDecisionApiKey } from '../helper/egdesk-decision-credential.mjs'
 import { PROVIDER_SETTINGS, providerThresholds } from '../helper/egdesk-decision-provider-fallback.mjs'
-import { COMPARE_SCENARIOS } from '../helper/egdesk-decision-compare-scenarios.mjs'
-import { DEFAULT_COMPARE_TIMEOUT_MS, DEFAULT_MAX_CALLS, assertCompareProvider, assertNoSecrets, computeMetrics, dryRun, estimateCalls, formatMetricsTable, parseVariants, runComparison } from '../helper/egdesk-decision-compare.mjs'
+import { COMPARE_SCENARIOS, LIVE_RECENT, LIVE_SCENARIOS } from '../helper/egdesk-decision-compare-scenarios.mjs'
+import { DEFAULT_COMPARE_TIMEOUT_MS, DEFAULT_MAX_CALLS, assertCompareProvider, assertNoSecrets, computeMetrics, dryRun, estimateCalls, expandCombos, formatMetricsTable, formatScenarioTable, parseCombos, parseVariants, runComparison } from '../helper/egdesk-decision-compare.mjs'
 
 const KEY_ENV = Object.freeze({ openai: ['OPENAI_API_KEY'], gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] })
 const CREDENTIAL_FILES = Object.freeze({ openai: DECISION_CREDENTIAL_FILE, gemini: GEMINI_DECISION_CREDENTIAL_FILE })
 const SEED_GRAPH = new URL('../overlay/resources/ontology/graph.json', import.meta.url)
-const FLAGS = new Set(['--dry', '--json'])
-const VALUE_OPTIONS = new Set(['--providers', '--variants', '--max-calls', '--only', '--scenarios', '--thresholds', '--timeout-ms', '--pause-ms', '--graph', '--provider-module', '--key-file', '--data-dir', '--out'])
+const FLAGS = new Set(['--dry', '--json', '--live'])
+const VALUE_OPTIONS = new Set(['--providers', '--variants', '--max-calls', '--only', '--scenarios', '--thresholds', '--timeout-ms', '--pause-ms', '--graph', '--provider-module', '--recent', '--combos', '--key-file', '--data-dir', '--out'])
 
 class Usage extends Error {}
 
@@ -50,6 +54,7 @@ export function parseArgs(argv) {
   opts.timeoutMs = int('timeoutMs', DEFAULT_COMPARE_TIMEOUT_MS, 1)
   opts.pauseMs = int('pauseMs', 0, 0)
   try { opts.variantList = parseVariants(opts.variants) } catch (e) { throw new Usage(e.message) }
+  try { opts.comboList = opts.combos === undefined ? null : parseCombos(opts.combos) } catch (e) { throw new Usage(e.message) }
   opts.providerNames = String(opts.providers ?? 'openai,gemini').split(',').map(s => s.trim()).filter(Boolean)
   opts.onlyList = opts.only ? opts.only.split(',').map(s => s.trim()).filter(Boolean) : null
   return opts
@@ -97,7 +102,9 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
     return 2
   }
   const graph = JSON.parse(fs.readFileSync(opts.graph ? path.resolve(opts.graph) : SEED_GRAPH, 'utf8'))
-  const scenarios = opts.scenarios ? JSON.parse(fs.readFileSync(path.resolve(opts.scenarios), 'utf8')) : COMPARE_SCENARIOS
+  const scenarios = opts.scenarios ? JSON.parse(fs.readFileSync(path.resolve(opts.scenarios), 'utf8')) : opts.live ? LIVE_SCENARIOS : COMPARE_SCENARIOS
+  const recent = opts.recent ? JSON.parse(fs.readFileSync(path.resolve(opts.recent), 'utf8')) : opts.live && opts.comboList ? [...LIVE_RECENT] : []
+  if (!Array.isArray(recent)) { printError('--recent file must hold a JSON array of strings'); return 2 }
   const common = { graph, scenarios, variants: opts.variantList, only: opts.onlyList }
   const emit = (value, secrets) => {
     const text = assertNoSecrets(JSON.stringify(value, null, 2), secrets)
@@ -105,7 +112,7 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
     return text
   }
   if (opts.dry) {
-    const result = await dryRun({ ...common, providerNames: opts.providerNames })
+    const result = await dryRun({ ...common, providerNames: opts.providerNames, combos: opts.comboList, recent })
     const text = emit(result, [])
     const e = result.estimate
     if (opts.json) print(text)
@@ -115,10 +122,13 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
     }
     return 0
   }
-  const { providers, skipped, secrets } = await buildProviders(opts, { env, fetchImpl, readFile, importModule })
+  const built = await buildProviders(opts, { env, fetchImpl, readFile, importModule })
+  const { skipped, secrets } = built
+  const providers = opts.comboList ? expandCombos(built.providers, { combos: opts.comboList, recent })
+    : recent.length ? built.providers.map(p => ({ ...p, recent })) : built.providers // --recent alone: every provider sends the earlier messages
   for (const s of skipped) printError(`skipped ${s.name}: ${s.reason}`)
   if (!providers.length) { printError('no usable provider: nothing was sent'); return 3 }
-  if (providers.length < 2) printError('only one provider: agreement between providers cannot be computed')
+  if (providers.length < 2 && !opts.comboList) printError('only one provider: agreement between providers cannot be computed')
   const estimate = estimateCalls({ scenarios, variants: opts.variantList, providers: providers.length, only: opts.onlyList })
   printError(`sending: ${providers.map(p => p.name).join(', ')}; expected ${estimate.total.expected} calls, worst case ${estimate.total.max}, cap ${opts.maxCalls}`)
   const run = await runComparison({ providers, graph, scenarios, variants: opts.variantList, only: opts.onlyList, maxCalls: opts.maxCalls, timeoutMs: opts.timeoutMs, pauseMs: opts.pauseMs })
@@ -126,7 +136,10 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
   const keySources = Object.fromEntries(providers.map(p => [p.name, p.keySource ?? 'provider module']))
   const text = emit({ metrics, estimate, keySources, skipped, run }, secrets)
   if (opts.json) print(text)
-  else for (const line of assertNoSecrets(formatMetricsTable(metrics).join('\n'), secrets).split('\n')) print(line)
+  else {
+    for (const line of assertNoSecrets(formatMetricsTable(metrics).join('\n'), secrets).split('\n')) print(line)
+    if (opts.live || opts.comboList) { print(''); for (const line of assertNoSecrets(formatScenarioTable(run).join('\n'), secrets).split('\n')) print(line) }
+  }
   return run.capped ? 4 : 0
 }
 

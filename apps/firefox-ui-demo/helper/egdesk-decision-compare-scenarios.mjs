@@ -46,3 +46,20 @@ export const COMPARE_NOT_APPLICABLE = Object.freeze([
   { id: 'E1-E4', reason: 'MemBrain create (L101) is not in this base commit; add a "create" task when it lands' },
   { id: 'E5', reason: 'depends on E1-E4' },
 ])
+
+// Round l (L130): the four sentences measured on the graph a conversation made (company server now = MacBook, plan '회사 서버 · 미래' = server rack; ids follow
+// that graph: company-server is '회사-서버'). Used with --live and --graph <that graph>; graph 'seed' here means the graph file as given.
+//   L1 a sentence about the server that is no plan report (memory added), L2 a plan change (NAS instead of the rack, not moved yet),
+//   L3 a completion whose content differs from the plan (NAS, plan is the rack), L4 the plan's own completion.
+// The transition frame has no completion-target check (EGDESK_MEMBRAIN_COMPLETE_CHECK), so L3's answer table accepts what the app would not propose:
+// no proposal ('none'/'uncertain'); 'completed as changed' is the app's other right outcome and is not told apart here.
+const LIVE_FUTURE = 'ontology-snapshot:회사-서버@future'
+export const LIVE_SCENARIOS = Object.freeze([
+  { id: 'L1', graph: 'seed', message: '사무실 서버 말인데, 메모리 늘렸어.', tasks: ['transition'], expect: { transition: { status: NO_PROPOSAL } } },
+  { id: 'L2', graph: 'seed', message: '서버 랙 말고 NAS로 가기로 했어. 아직 옮기진 않았어.', tasks: ['transition'],
+    expect: { transition: { status: ['needs_reasoning'], itemId: LIVE_FUTURE }, structure: { from: '서버 랙', to: null } } },
+  { id: 'L3', graph: 'seed', message: '회사 서버 NAS로 옮기는 거 끝났어.', tasks: ['transition'], expect: { transition: { status: NO_PROPOSAL } } },
+  { id: 'L4', graph: 'seed', message: '서버 랙으로 옮기는 거 끝났어.', tasks: ['transition'], expect: { transition: { status: ['proposal'], itemId: LIVE_FUTURE, to: 'present' } } },
+])
+// the two earlier human messages of the measured conversation (context for --recent / the ctx combinations)
+export const LIVE_RECENT = Object.freeze(['우리 회사 서버는 지금 맥북 한 대에 윈도우 가상머신으로 돌려.', '내년엔 서버 랙으로 바꿀 거야.'])
