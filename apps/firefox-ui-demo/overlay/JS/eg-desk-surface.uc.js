@@ -14332,13 +14332,13 @@
     body.addEventListener('pointerdown', onComposerViewportGesture, true);
 
     const render = (codex) => {
-      membrainLastCodex = codex;
       choice.sync();
       if (compositionInProgress) {
         deferredCodex = codex;
         return;
       }
       taskAnswerReveal.beforeRender();
+      membrainLastCodex = codex; // after the pinned prologue (composition defer, reveal), so a deferred render records its own codex
       body._codexManualSendOwner?.release?.();
       body._codexManualSendOwner = null;
       const oldInput = body.querySelector('.egd-codex-input');
