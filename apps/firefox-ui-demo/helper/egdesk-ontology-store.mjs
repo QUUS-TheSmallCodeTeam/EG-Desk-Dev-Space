@@ -557,11 +557,14 @@ export class OntologyStore {
         const record = graph[added.collection].find(item => item[Object.values(COLLECTIONS[added.collection][1])[0]] === added.key);
         if (!record || JSON.stringify(record) !== JSON.stringify(added.record)) fail('ONTOLOGY_CHANGED_SINCE', 'The rows changed after this change; it was not reverted', 409);
       }
+      for (const removed of entry.removed ?? []) {
+        if (graph[removed.collection].some(item => item[Object.values(COLLECTIONS[removed.collection][1])[0]] === removed.key)) fail('ONTOLOGY_CHANGED_SINCE', 'The rows changed after this change; it was not reverted', 409);
+      }
       entry.revertedAt = new Date().toISOString();
       if (provenance !== undefined) entry.revertedBy = JSON.parse(jsonText(provenance));
       this.#writeChanges(graph, entry.changes, 'before', entry);
       this.#db.exec('COMMIT');
-      return { changeId, reverted: true, changed: entry.changes.length + (entry.added?.length ?? 0) };
+      return { changeId, reverted: true, changed: entry.changes.length + (entry.added?.length ?? 0) + (entry.removed?.length ?? 0) };
     } catch (cause) {
       try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
       throw cause;
@@ -572,12 +575,26 @@ export class OntologyStore {
   #writeChanges(graph, changes, side, entry) {
     const touched = new Map();
     const added = Array.isArray(entry.added) ? entry.added : [];
+    // Round l (L103): an entry may also carry `removed` rows (a Board's place node and its edges, listed edges first). Applying it removes them; reverting puts them back
+    // (nodes before edges, foreign keys are on). `added` rows list the node first: reverting removes the edges first.
+    const removedList = Array.isArray(entry.removed) ? entry.removed : [];
+    const toAdd = side === 'after' ? added : [...removedList].reverse();
+    const toRemove = side === 'after' ? removedList : [...added].reverse();
     const addedRows = [], removedRows = [];
-    for (const item of added) {
+    const take = item => {
       const list = graph[item.collection];
-      if (side === 'after') { list.push(item.record); addedRows.push({ collection: item.collection, record: item.record, position: list.length - 1 }); }
-      else { const index = list.findIndex(row => row[Object.values(COLLECTIONS[item.collection][1])[0]] === item.key); if (index < 0) fail('ONTOLOGY_CHANGED_SINCE', 'The rows changed after this change; it was not reverted', 409); removedRows.push({ collection: item.collection, key: item.key, index }); list.splice(index, 1); } // review: never splice(-1)
+      const index = list.findIndex(row => row[Object.values(COLLECTIONS[item.collection][1])[0]] === item.key);
+      if (index < 0) fail('ONTOLOGY_CHANGED_SINCE', 'The rows changed after this change; it was not reverted', 409);
+      removedRows.push({ collection: item.collection, key: item.key, index }); list.splice(index, 1); // review: never splice(-1)
       if (item.collection === 'nodes' && graph.nodeCount !== undefined) graph.nodeCount = list.length;
+      if (item.collection === 'edges' && graph.edgeCount !== undefined) graph.edgeCount = list.length;
+    };
+    for (const item of toRemove) take(item);
+    for (const item of toAdd) {
+      const list = graph[item.collection];
+      list.push(item.record); addedRows.push({ collection: item.collection, record: item.record, position: list.length - 1 });
+      if (item.collection === 'nodes' && graph.nodeCount !== undefined) graph.nodeCount = list.length;
+      if (item.collection === 'edges' && graph.edgeCount !== undefined) graph.edgeCount = list.length;
     }
     for (const change of changes) {
       const [table, columns] = COLLECTIONS[change.collection];
@@ -614,6 +631,114 @@ export class OntologyStore {
     this.#db.prepare('UPDATE ontology_meta SET envelope_json=? WHERE id=1').run(JSON.stringify(envelope));
     const result = this.integrity();
     if (!result.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change validation failed: ${result.issues.join('; ')}`, 500);
+  }
+  // ---- Place observations (round l, L103; flag EGDESK_PLACE_TOPICS_GRAPH) ----
+  // A Board is a runtime-layer 'place' node `board:<boardId>` (label = the Board title). A topic the decision model attached to a turn on that Board gets an edge
+  // topic --discussed_at--> place, `kind: 'observation'`: "the conversation dealt with this topic here", never a fact about the topic. It carries count, firstAt, lastAt and the
+  // last turn ids; the same Board and topic update that one edge. Every write is one transaction with the same checks as an import, and lands in membrainLog as an
+  // entry of kind 'place_topics' / 'place_sync' (nothing is confirmed by a person, so provenance.source says so); revertChange() undoes it while the rows still hold what it wrote.
+  // topics: [{ conceptId } | { snapshotId }, title?, count?, firstAt?, lastAt?, turns? }]. fromDesk: true seeds a new edge from the Desk record (count and times as given).
+  applyPlaceObservations({ boardId, boardTitle, topics, turnId, at, fromDesk = false } = {}) {
+    this.#open();
+    textId(boardId, 'boardId');
+    if (typeof boardTitle !== 'string' || !boardTitle.trim()) fail('INVALID_ONTOLOGY_CHANGE', 'A Board title is required');
+    if (!Array.isArray(topics)) fail('INVALID_ONTOLOGY_CHANGE', 'topics must be a list');
+    if (!fromDesk) textId(turnId, 'turnId');
+    const when = Number.isFinite(at) ? at : Date.now();
+    const label = boardTitle.trim().replace(/[\r\n\0]+/g, ' ').slice(0, 200);
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const check = this.integrity();
+      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+      const placeId = `board:${boardId}`;
+      const changes = [], added = [];
+      const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+      const place = nodes.get(placeId);
+      if (place && place.type !== 'place') fail('ONTOLOGY_CHANGE_REFUSED', 'That id is not a place', 409);
+      const edgeNew = [];
+      const seen = new Set();
+      for (const topic of topics) {
+        if (!plain(topic)) continue;
+        let nodeId = typeof topic.conceptId === 'string' ? topic.conceptId : null;
+        if (!nodeId && typeof topic.snapshotId === 'string') nodeId = graph.snapshots.find(item => item.snapshotId === topic.snapshotId)?.id ?? null;
+        const target = nodeId ? nodes.get(nodeId) : null;
+        if (!target || target.type === 'place' || seen.has(nodeId)) continue; // a topic the ontology does not hold (or a place) is not linked
+        seen.add(nodeId);
+        const edgeId = `${nodeId}:discussed_at:${placeId}`;
+        const existing = graph.edges.find(edge => edge.id === edgeId);
+        if (existing) {
+          if (fromDesk || (Array.isArray(existing.turns) && existing.turns.some(item => item?.turnId === turnId))) continue;
+          const turns = [...(Array.isArray(existing.turns) ? existing.turns : []), { turnId, at: when }].slice(-5);
+          changes.push({ collection: 'edges', key: edgeId, before: { count: existing.count, lastAt: existing.lastAt, turns: existing.turns }, after: { count: (Number.isSafeInteger(existing.count) ? existing.count : 0) + 1, lastAt: when, turns } });
+        } else {
+          const turns = fromDesk ? (Array.isArray(topic.turns) ? topic.turns.filter(item => plain(item) && typeof item.turnId === 'string').map(item => ({ turnId: item.turnId, at: Number.isFinite(item.at) ? item.at : when })).slice(-5) : [])
+            : [{ turnId, at: when }];
+          edgeNew.push({ collection: 'edges', key: edgeId, record: { id: edgeId, source: nodeId, target: placeId, relation: 'discussed_at', declaredBy: null, kind: 'observation',
+            count: fromDesk && Number.isSafeInteger(topic.count) && topic.count > 0 ? topic.count : 1, firstAt: fromDesk && Number.isFinite(topic.firstAt) ? topic.firstAt : when,
+            lastAt: fromDesk && Number.isFinite(topic.lastAt) ? topic.lastAt : when, turns } });
+        }
+      }
+      if (!place && edgeNew.length) {
+        added.push({ collection: 'nodes', key: placeId, record: { id: placeId, label, type: 'place', layer: 'runtime', summary: 'A Board: the place a conversation happened in.', aliases: [], abbreviations: {},
+          path: null, ontologyPath: null, relations: {}, relationEdges: [], viewCells: [], subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null,
+          rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [], body: '', placeBoardId: boardId, observed: true } });
+      } else if (place && place.label !== label && (changes.length || edgeNew.length)) changes.push({ collection: 'nodes', key: placeId, before: { label: place.label }, after: { label } });
+      added.push(...edgeNew);
+      if (!changes.length && !added.length) { this.#db.exec('ROLLBACK'); return { changed: 0 }; }
+      const entry = { changeId: `chg-${sha256(`place\0${boardId}\0${turnId ?? ''}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`, at: new Date().toISOString(), kind: 'place_topics',
+        subjectId: placeId, snapshotId: null, provenance: { source: 'place_topics', confirmedByPerson: false, boardId, ...(turnId ? { turnId } : {}) }, changes, ...(added.length ? { added } : {}) };
+      this.#writeChanges(graph, changes, 'after', entry);
+      this.#db.exec('COMMIT');
+      return { changeId: entry.changeId, changed: changes.length + added.length, placeId };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
+  // Keeps the place nodes in step with the Desk: boards = Map boardId -> title for the Boards that are alive (active, not in the trash). A place node of any other Board is removed
+  // with its edges (a restore brings it back through applyPlaceObservations({ fromDesk })); a node whose Board was renamed gets the new label. One entry per call, none when nothing differs.
+  syncPlaces({ boards } = {}) {
+    this.#open();
+    if (!(boards instanceof Map)) fail('INVALID_ONTOLOGY_CHANGE', 'boards must be a Map');
+    // cheap exit (this runs after Board writes): no place node, nothing to keep in step
+    if (!this.#read(() => this.#db.prepare("SELECT 1 FROM ontology_concepts WHERE type='place' LIMIT 1").get())) return { changed: 0 };
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) { this.#db.exec('ROLLBACK'); return { changed: 0 }; }
+      const changes = [], removed = [];
+      for (const node of graph.nodes) {
+        if (node.type !== 'place' || typeof node.placeBoardId !== 'string') continue;
+        const title = boards.get(node.placeBoardId);
+        if (typeof title !== 'string') {
+          for (const edge of graph.edges) if (edge.target === node.id || edge.source === node.id) removed.push({ collection: 'edges', key: edge.id, record: edge });
+          removed.push({ collection: 'nodes', key: node.id, record: node });
+        } else {
+          const label = title.trim().replace(/[\r\n\0]+/g, ' ').slice(0, 200) || node.label;
+          if (label !== node.label) changes.push({ collection: 'nodes', key: node.id, before: { label: node.label }, after: { label } });
+        }
+      }
+      if (!changes.length && !removed.length) { this.#db.exec('ROLLBACK'); return { changed: 0 }; }
+      removed.sort((a, b) => (a.collection === b.collection ? 0 : a.collection === 'edges' ? -1 : 1)); // edges first
+      const entry = { changeId: `chg-${sha256(`place_sync\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`, at: new Date().toISOString(), kind: 'place_sync', subjectId: 'place', snapshotId: null,
+        provenance: { source: 'place_sync', confirmedByPerson: false }, changes, ...(removed.length ? { removed } : {}) };
+      this.#writeChanges(graph, changes, 'after', entry);
+      this.#db.exec('COMMIT');
+      return { changeId: entry.changeId, changed: changes.length + removed.length };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
+  /** Place nodes the graph holds: [{ id, boardId, label }]. */
+  placeNodes() {
+    this.#open();
+    const graph = this.readGraph();
+    return (graph?.nodes ?? []).filter(node => node.type === 'place' && typeof node.placeBoardId === 'string').map(node => ({ id: node.id, boardId: node.placeBoardId, label: node.label }));
   }
   close() { if (!this.#closed) { this.#db.close(); this.#closed = true; } }
 }

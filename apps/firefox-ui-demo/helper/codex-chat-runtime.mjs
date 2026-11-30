@@ -181,6 +181,7 @@ import { CONTRADICTION_LIMITS, contradictionPairs, judgeContradictions, judgeRec
 import { engineContextConfig, spilledKeys, splitEngineContext } from './egdesk-engine-context.mjs'
 import { placeCandidates } from './egdesk-decision-candidates.mjs'
 import { placeTopicPicks, placeTopicsEnabled } from './egdesk-place-topics.mjs'
+import { recordPlaceTopicsGraph } from './egdesk-place-topics-graph.mjs'
 import { DECISION_CONTEXT_KEY, decisionContextActivity, evidenceForSpeaker, prepareTurnContext } from './egdesk-context-setup.mjs'
 
 // Reviewed requests expire after two minutes; only canonical v4 UUID IDs are accepted.
@@ -5151,7 +5152,13 @@ export class CodexChatRuntime {
       if (typeof source?.recordPlaceTopics !== 'function') return
       const picks = placeTopicPicks(pending.selected)
       if (!picks.length) return
-      source.recordPlaceTopics(pending.boardId, picks, { turnId: run.runId, at: this.now() })
+      const at = this.now()
+      source.recordPlaceTopics(pending.boardId, picks, { turnId: run.runId, at })
+      // Round l (L103, flag EGDESK_PLACE_TOPICS_GRAPH, default off: the key is absent): the same topics also go to the ontology graph as observation edges.
+      const graph = this.decisionContext?.placeTopicsGraph
+      let graphOn = false
+      try { graphOn = graph && (typeof graph.enabled === 'function' ? graph.enabled() : graph.enabled) === true } catch { graphOn = false }
+      if (graphOn) recordPlaceTopicsGraph({ ontology: graph.ontology, desk: source, boardId: pending.boardId, picks, turnId: run.runId, at })
     } catch { /* a topic note is never worth a failed turn */ }
   }
 
