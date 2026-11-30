@@ -229,3 +229,25 @@ are exported as an optional `label:` frontmatter key, which the generator honour
 - **Reference edges between the parts.** The engine's fixed JSON now also carries `links` (`{from: index|null, to: index, relation: implemented_by|refers_to}`; each link follows containment: `to`'s parent is `from`, `null` is the subject). `applySnapshotCreate({ links })` writes them as `ontology_reference_edges` declared by the new snapshot's document (same id shape and nested copies as the seed's), carries the old present's edges over for a new present, and declares `continues_as` (old root → new root) when the snapshot continues from a present. `scripts/egdesk-ontology-compare.mjs` now also compares the composition edges (`implemented_by`, `refers_to`) by concept class, so a graph made by conversation and a seed-started one are judged on the same ground (the seed's `reconfigured_as`, `replaced_by`, `migrates_to` history edges stay outside; the `continues_from` chain covers them).
 - **`continues_from` of open plans.** A new present over an old present moves the subject's open (future, planned) snapshots' `continues_from` from the old present (now past) to the new one, in the snapshot row and its document node; the move is a recorded change, so `revertChange` restores it byte for byte. Closed plans are left alone.
 - **Fact memo (flag `EGDESK_MEMBRAIN_FACTS`, default off, needs `EGDESK_MEMBRAIN_ONTOLOGY`).** When the message is neither a plan report nor (if `EGDESK_MEMBRAIN_CREATE` is on) tried first by the fact judgment: the decision model chooses `fact` or `other` and the listed thing it is about (`membrain_fact_kind`, `membrain_fact_target`; judgment kind `membrain_facts`, rested while the other provider answers). After the confirmation `applyFactNote` adds one `type: fact` concept node (`about` = the concept id, `value` = the person's words verbatim) and one `about` edge in one transaction; no engine turn. With `EGDESK_ONTOLOGY_AGENT_SCOPE` on, an Agent's turn writes it as that Agent's own record (`scope`) unless the person picks 'promote'.
+
+## Seed import into a live database (round l, L122; development tool)
+
+The other direction of the seed round trip: an md seed folder (made by `egdesk-ontology-seed-export.mjs`, then edited by a person) is brought back into a database that already has history.
+Not app behaviour; use a copy of the database. The database is never created by this tool.
+
+```sh
+# preview (default, writes nothing)
+node scripts/egdesk-ontology-seed-import.mjs --db <copy>/ontology.sqlite --from <md seed folder> [--json]
+# write the differences as one recorded change
+node scripts/egdesk-ontology-seed-import.mjs --db <copy>/ontology.sqlite --from <md seed folder> --apply [--allow-remove] [--expect-hash <graph hash of an earlier preview>]
+```
+
+The folder is read with `loadGraph` and compared with the stored graph by `planSeedImport` (`helper/egdesk-ontology-seed-plan.mjs`): body, name, summary, aliases, relations, view cells, time assignment
+(time slice, status, `continues_from`), nodes, edges, snapshots, occurrences and reference edges that were added, removed or changed. DB-only records the seed cannot carry (place nodes, Agent notes, facts, anything with a scope) are left alone.
+`store.applySeedImport({ seedGraph, expectedGraphHash, provenance: { seedHash, ... }, allowRemove })` applies the plan in one transaction as a `membrainLog` entry of kind `seed_import`
+(`changes`, `added`, `removed`; provenance has `seedHash`, the sha256 of the folder's md files). `revertChange` undoes it: changed fields and added rows as for every other entry, removed rows come back at the index they had
+(the entry's `removed` items carry `index`), so the tables read back byte for byte as before (the log entry itself stays, marked reverted). It is refused (409) when the graph hash differs from the preview's.
+A removal is dangerous, and refused without `--allow-remove`, when a logged change (MemBrain, Agent, plan change; not an earlier seed import) created or touched the row, or when a kept DB row still points at a removed node
+(typical case: a folder exported before MemBrain created something). Overwriting a row a logged change touched is only a warning. No schema or user_version change; `#writeChanges` renumbers a collection's positions from memory when one write both removes and adds rows in it or puts a row back in the middle.
+
+Exit codes: 0 no difference / applied, 1 preview shows differences (nothing written), 2 input error (missing database or folder, unreadable md, database without a graph), 3 refused (database changed since the preview, dangerous removal).
