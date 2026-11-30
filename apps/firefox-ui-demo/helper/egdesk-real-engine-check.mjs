@@ -88,6 +88,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_BOARD_AGENTS', // round i (L65): a screen-only capability, no chat runtime effect
            'EGDESK_BOARD_DRAW', // round i (L64): a screen-only capability, no chat runtime effect
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)
+           'EGDESK_ONTOLOGY_SEED_SCOPE', // round l (L100): first-import seed scope for the ontology store (system = no work subjects), read only at bridge start, default whole seed
            'EGDESK_MEMBRAIN_ONTOLOGY', // round j (L71): the plan-change confirmation route and MemBrain's ontology job; they live in the bridge's ontology HTTP handler, not in the turn's decisionContext, default off
            'EGDESK_CLAUDE_BROWSER_MIXED', // round k (L85): Claude Browser Card + selected sources in one send, default off
            'EGDESK_CLAUDE_AGENT_DM', // round k 2nd lane (L83): Claude Agent DM tool ceiling carried and [보기 추천] choice, default off

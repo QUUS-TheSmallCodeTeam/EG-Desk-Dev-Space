@@ -102,6 +102,7 @@ import { createPlanToolProvider } from './egdesk-plan-tool-provider.mjs'
 import { createAnnotationToolProvider } from './egdesk-annotation-tool-provider.mjs'
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
+import { seedScopeFromEnv } from './egdesk-ontology-seed-scope.mjs'
 import { createOntologyHttpHandler, ontologyHealth, openBoundOntologyStore, readOntologyProfileBinding } from './egdesk-ontology-http.mjs'
 import { inspectSqliteRuntime } from './egdesk-sqlite-runtime.mjs'
 import { createHostAgent, resolveHostAgentExecutable } from './egdesk-host-agent.mjs'
@@ -230,7 +231,7 @@ catch { console.error('[egdesk-codex-bridge] ontology profile binding unavailabl
 function ensureOntologyStore() {
   if (!ontologyBinding || ontologyStore) return ontologyStore
   try {
-    ontologyStore = openBoundOntologyStore({ binding: ontologyBinding, dataDir, openStore: openOntologyStore })
+    ontologyStore = openBoundOntologyStore({ binding: ontologyBinding, dataDir, openStore: openOntologyStore, seedScope: seedScopeFromEnv() })
   } catch {
     console.error('[egdesk-codex-bridge] ontology storage unavailable; original data retained')
   }
