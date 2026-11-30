@@ -1,0 +1,72 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync, rmSync } from 'node:fs'
+import { createPrivateQaTempDirectory } from '../scripts/egdesk-qa-platform.mjs'
+import { openDeskStore } from './egdesk-desk-store.mjs'
+import * as P from './egdesk-place-topics.mjs'
+import * as Screen from '../overlay/resources/EGDeskPlaceTopics.sys.mjs'
+
+const T0 = Date.UTC(2026, 10, 30, 9)
+const PICKS = P.placeTopicPicks([{ id: 'ontology:server', title: '서버', timeSlice: 'present' }])
+const body = title => ({ schema: 'egdesk.board.v1', agenda: { title, topics: [] }, cards: [], notes: '' })
+
+function rig() {
+  const dataDir = createPrivateQaTempDirectory('egdesk-place-topics-live-')
+  const store = openDeskStore({ dataDir, ownerScope: 'local-desktop-v1', now: () => T0, utcOffsetMinutes: 0 })
+  return { store, done() { try { store.close() } catch {} rmSync(dataDir, { recursive: true, force: true }) } }
+}
+
+test('refresh signal: only run.completed with the flag on; stale marks every entry and flags in-flight reads', () => {
+  assert.equal(Screen.shouldRefreshTopics(true, 'run.completed'), true)
+  for (const [flag, name] of [[false, 'run.completed'], [undefined, 'run.completed'], ['on', 'run.completed'], [true, 'run.started'], [true, 'run.updated'], [true, undefined]]) assert.equal(Screen.shouldRefreshTopics(flag, name), false)
+  const cache = new Map([['a', { at: 5, pending: false, topics: [] }], ['b', { at: 9, pending: true, topics: [] }]])
+  assert.equal(Screen.markTopicsStale(cache), 2)
+  assert.deepEqual([cache.get('a').at, cache.get('a').again, cache.get('b').at, cache.get('b').again], [0, undefined, 0, true])
+  assert.equal(Screen.markTopicsStale(null), 0)
+})
+
+test('purge removes the Board topics in the same transaction; trash and restore keep them; unrelated Boards stay', () => {
+  const { store, done } = rig()
+  try {
+    for (const id of ['it', 'other']) { store.saveBoard(id, { body: body(id), expectedRevision: null }); store.recordPlaceTopics(id, PICKS, { turnId: 't1', at: T0 }) }
+    const trash = store.boardAgentAskLifecycle('it', 'trash', null)
+    assert.equal(store.placeTopics('it').length, 1)
+    const restore = store.boardAgentAskLifecycle('it', 'restore', trash.version)
+    assert.equal(store.placeTopics('it').length, 1)
+    const trash2 = store.boardAgentAskLifecycle('it', 'trash', restore.version)
+    store.boardAgentAskLifecycle('it', 'purge', trash2.version)
+    assert.deepEqual(store.placeTopics('it'), [])
+    assert.equal(store.placeTopics('other').length, 1)
+  } finally { done() }
+})
+
+test('a failed purge (stale version) leaves the topics', () => {
+  const { store, done } = rig()
+  try {
+    store.saveBoard('it', { body: body('it'), expectedRevision: null }); store.recordPlaceTopics('it', PICKS, { turnId: 't1', at: T0 })
+    store.boardAgentAskLifecycle('it', 'trash', null)
+    assert.throws(() => store.boardAgentAskLifecycle('it', 'purge', 'wrong'), { code: 'BOARD_AGENT_ASK_LIFECYCLE_CONFLICT' })
+    assert.equal(store.placeTopics('it').length, 1)
+  } finally { done() }
+})
+
+test('flag off writes no topics, so purge changes nothing beyond what it did before (no place_topics row at all)', () => {
+  const { store, done } = rig()
+  try {
+    store.saveBoard('it', { body: body('it'), expectedRevision: null })
+    const trash = store.boardAgentAskLifecycle('it', 'trash', null)
+    const purged = store.boardAgentAskLifecycle('it', 'purge', trash.version)
+    assert.equal(purged.lifecycle, 'purge'); assert.equal(purged.changed, true)
+    assert.deepEqual(store.placeTopics('it'), [])
+  } finally { done() }
+})
+
+test('topic chips sit below the Board head: top offset is not above the 36px head, tokens only, and the far label moves the head out of the region', () => {
+  const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8')
+  const head = Number(/\.egd-board-region-head \{[^}]*?height: (\d+)px/s.exec(css)?.[1])
+  const topics = css.match(/\.egd-board-region-topics \{[^}]*\}/)?.[0] ?? ''
+  const top = Number(/top: (\d+)px/.exec(topics)?.[1])
+  assert.ok(head > 0 && top >= head + 2, `topics top ${top} vs head ${head}`)
+  assert.match(css, /data-egd-board-label="far"\] \.egd-board-region-head \{[^}]*bottom: 100%/s)
+  assert.doesNotMatch(css.match(/\.egd-board-region-topic[^{]*\{[^}]*\}/g).join('\n'), /#[0-9a-fA-F]{3,8}\b|rgba?\(/)
+})

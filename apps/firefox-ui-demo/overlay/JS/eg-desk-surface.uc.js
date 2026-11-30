@@ -6494,6 +6494,7 @@
       entry.pending = true; entry.at = Date.now();
       Promise.resolve().then(() => deskStoreSync().placeTopics(boardId)).then(result => {
         entry.pending = false;
+        if (entry.again) { entry.again = false; entry.at = 0; }
         if (!result || result.error || result.unavailable) return;
         entry.topics = result.topics;
         const current = document.getElementById(projection.id);
@@ -6501,6 +6502,10 @@
       }, () => { entry.pending = false; });
     }
     renderBoardRegionTopics(region, projection, entry);
+  }
+  // Round j (L73): a finished turn has just written its topics; read every shown Board again now instead of at the next 20 s mark. No new timer: the run.completed chat event is the signal.
+  function refreshPlaceTopicsNow() {
+    try { PlaceTopics.markTopicsStale(placeTopicCache); syncAllBoardRegionMarks(); } catch {}
   }
   function renderBoardRegionTopics(region, projection, entry) {
     const chips = PlaceTopics.topicChips(entry.topics);
@@ -17729,6 +17734,7 @@
             // Cycle 8 (state hooks, like noteChatAttention): an older result card of the same output key is marked superseded; the briefing observer is off unless egdesk.briefingFlow is "advisory".
             if (run && event.event === 'output.published') state.noteOutputSuperseded?.(event.details?.output);
             if (run && event.event === 'run.completed') state.observeBriefing?.(run);
+            if (PlaceTopics.shouldRefreshTopics(state.codex?.placeTopicsUi, event.event)) refreshPlaceTopicsNow(); // Round j (L73): flag off → never true
             // L54: the run's terminal event (run.completed carries completed/failed/cancelled/interrupted; run.unavailable is a lost run) ends its lease on every card.
             if (event.event === 'run.completed' || event.event === 'run.unavailable') {
               const leaseThread = event.clientThreadId || run?.clientThreadId

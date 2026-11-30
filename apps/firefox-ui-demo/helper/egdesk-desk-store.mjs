@@ -608,6 +608,7 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
     putAskLifecycle: db.prepare(`INSERT INTO board_agent_ask_lifecycle VALUES (?, ?, ?)
       ON CONFLICT(board_id) DO UPDATE SET lifecycle=excluded.lifecycle,version=excluded.version`),
     placeTopics: db.prepare("SELECT value FROM store_meta WHERE name=?"),
+    dropPlaceTopics: db.prepare('DELETE FROM store_meta WHERE name=?'),
     putPlaceTopics: db.prepare("INSERT INTO store_meta (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value"),
     boards: db.prepare('SELECT * FROM boards ORDER BY updated DESC, board_id LIMIT ?'),
     boardCount: db.prepare('SELECT COUNT(*) AS n FROM boards'),
@@ -1078,6 +1079,8 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
         const version = randomUUID()
         q.putAskLifecycle.run(row.board_id, lifecycle, version)
         q.dropAskPolicy.run(row.board_id)
+        // Round j (L73): 'purge' is the permanent delete; the recorded topics go with it in this transaction. 'trash' keeps them (a restore brings the Board back). No-op when none were ever written (flag off).
+        if (lifecycle === 'purge') q.dropPlaceTopics.run(`place_topics:${row.board_id}`)
         return { lifecycle, version, changed: true }
       })
     },
