@@ -6897,6 +6897,9 @@
       item('저장', '이 Board 저장', 'board-save', () => saveBoardWithNotice({ projectionId })),
       item('다른 이름으로 저장…', '지금 구성을 새 이름의 Board로 저장', 'board-save-as', () => openBoardSaveAs(projectionId)),
       // CTX-01: only while the bridge's Desk store keeps Board versions.
+      // Round k (L77, flag EGDESK_BOARD_THREAD_BIND): the Board Thread bound to this Board.
+      state.codex?.boardThreadBindUi === true && projection.boardId ? item(BoardThread.BOARD_BIND_TEXT.menuOpen, BoardThread.BOARD_BIND_TEXT.menuOpenTitle, 'board-thread-open',
+        () => { void state.codexBridge?.openBoardThreadFor?.(projection.boardId, projection.title); }) : null,
       boardVersionHistoryReady() ? item('버전 기록', '이 Board의 버전 기록', 'board-history', () => openBoardHistoryPanel(projection.boardId)) : null,
       ...boardProjectMenuItems(projection, item),
       typeof jointUI === 'function' ? item('공용 Board 제안…', '개인 원본을 옮기지 않고 새 공용 Board 제안', 'joint-propose-from-board', () => jointUI().propose(projection.title)) : null,
@@ -13556,6 +13559,12 @@
     return { placeTopicsUi: on };
   }
 
+  // Round k (L77): a Board Thread's Board (chip, list name, Board menu item) shows only while the bridge reports capabilities.boardThreadBind (EGDESK_BOARD_THREAD_BIND=on, default off).
+  function bridgeBoardThreadBindField(bridgeState) {
+    // The update() that merges this field draws the chat again, so a flag that arrives after the Desk was restored is shown too.
+    return { boardThreadBindUi: typeof BoardThread !== 'undefined' && BoardThread.boardThreadBindEnabled(bridgeState) };
+  }
+
   // Round i (L67): chat sends carry placeBoardId only while the bridge reports capabilities.placeContext (EGDESK_PLACE_CONTEXT=on).
   function bridgePlaceContextField(bridgeState) {
     return { placeContextUi: bridgeState?.capabilities?.placeContext === true };
@@ -14684,6 +14693,42 @@
           },
         }, el('span', { class: 'egd-codex-engine-chip-text' }, thread.type === 'dm' ? 'AI 설정' : view.text), deskIcon('chevron', 'egd-codex-engine-chip-icon'));
       };
+      // Round k (L77, flag EGDESK_BOARD_THREAD_BIND): the Board a Board Thread is bound to, in its head and in the room list.
+      const bindOn = codex.boardThreadBindUi === true;
+      const bindTitles = bindOn ? placeNavBoardTitles() : {};
+      const boardListTextOf = (thread) => BoardThread.boardListLabel(thread, bindTitles, bindOn); // the Board name beside a Board Thread in the list
+      const renderBoardBindChip = (thread) => {
+        const chip = BoardThread.boardBindChip(thread, bindTitles, bindOn);
+        if (!chip) return null;
+        return el('button', {
+          class: `egd-codex-result-chip egd-codex-board-bind-chip${chip.bound ? ' egd-codex-board-bind-chip-bound' : ''}`, type: 'button',
+          title: chip.title, 'aria-label': `${chip.label} · ${chip.title}`, 'aria-haspopup': 'menu',
+          data: { testid: 'chat-board-bind-chip', boardId: chip.boardId || '', focusKey: 'board-bind-chip' },
+          onclick: (ev) => { ev.stopPropagation(); codexBridge.toggleBoardBindMenu(thread.id, ev.currentTarget); },
+        }, el('span', { class: 'egd-codex-result-label' }, chip.label));
+      };
+      const renderBoardBindMenu = (thread) => {
+        const menu = codex.boardBindMenu;
+        const choices = BoardThread.boardBindChoices(thread, bindTitles);
+        return el('div', {
+          class: 'egd-codex-thread-menu egd-codex-board-bind-menu', role: 'menu', 'aria-label': BoardThread.BOARD_BIND_TEXT.pickTitle,
+          data: { testid: 'chat-board-bind-menu' },
+          style: { left: `${Math.round(menu?.left ?? 12)}px`, top: `${Math.round(menu?.top ?? 12)}px` },
+          onclick: (ev) => ev.stopPropagation(),
+        },
+        el('div', { class: 'egd-codex-thread-menu-label' }, BoardThread.BOARD_BIND_TEXT.pickTitle),
+        ...choices.map(choice => el('button', {
+          class: `egd-codex-thread-menu-item${choice.current ? ' egd-codex-thread-menu-item-active' : ''}`, role: 'menuitem',
+          data: { testid: 'chat-board-bind-choice', boardId: choice.id },
+          onclick: () => { void codexBridge.bindBoard(thread.id, choice.id); },
+        }, choice.title)),
+        !choices.length ? el('div', { class: 'egd-codex-thread-menu-note', role: 'note' }, BoardThread.BOARD_BIND_TEXT.none) : null,
+        BoardThread.boundBoardId(thread) ? el('button', {
+          class: 'egd-codex-thread-menu-item', role: 'menuitem', data: { testid: 'chat-board-bind-clear' },
+          onclick: () => { void codexBridge.bindBoard(thread.id, null); },
+        }, BoardThread.BOARD_BIND_TEXT.clear) : null,
+        el('button', { class: 'egd-codex-thread-menu-item', role: 'menuitem', onclick: () => codexBridge.closeBoardBindMenu() }, BoardThread.BOARD_BIND_TEXT.close));
+      };
       const renderEngineChoices = (thread) => {
         const current = ChatState.chatThreadEngineId(thread, engineContext);
         return el('div', { class: 'egd-codex-engine-choices', role: 'radiogroup', 'aria-label': 'AI 엔진' },
@@ -15017,7 +15062,8 @@
                     }, '⋯'),
                   ),
                 ),
-                  profileLabel || showEngine || showSession ? el('div', { class: 'egd-codex-thread-meta-row' },
+                  profileLabel || showEngine || showSession || boardListTextOf(thread) ? el('div', { class: 'egd-codex-thread-meta-row' },
+                    boardListTextOf(thread) ? el('span', { class: 'egd-codex-thread-board', title: boardListTextOf(thread), data: { testid: 'chat-thread-board' } }, boardListTextOf(thread)) : null,
                     showSession ? buildCodexSessionBadge(thread, codexBridge) : null,
                     showEngine ? renderEngineBadge(thread) : null,
                     profileLabel ? el('span', { class: 'egd-codex-agent-profile-chip', title: profile.name }, profileLabel) : null,
@@ -15115,6 +15161,7 @@
                 codexBridge.canOpenMemoryEvidence?.(activeThread) ? el('button', { type: 'button', 'aria-haspopup': 'dialog',
                   data: { egMemory: 'open' }, onclick: ev => { if (ev.currentTarget.isConnected) codexBridge.openMemoryEvidence(activeThread.id, body); } }, '기억 근거') : null),
             ),
+            renderBoardBindChip(activeThread),
             renderEngineChip(activeThread),
             chatHeadUsageRing(activeEngine, codex, activeThread.type === 'dm' ? 'warning' : 'all'),
             el('button', {
@@ -15130,6 +15177,7 @@
           if (threadMenuOpen) {
             conversation.appendChild(renderThreadMenu(activeThread));
           }
+          if (bindOn && codex.boardBindMenu?.threadId === activeThread.id) conversation.appendChild(renderBoardBindMenu(activeThread));
         } else {
           // CHAT-10: who is in this Board Thread — each member as a face and a
           // name, with a status dot only when a run of that Agent in this room
@@ -15300,6 +15348,7 @@
               buildCodexThreadKindBadge(activeThread),
               buildCodexSessionBadge(activeThread, codexBridge)),
             renderReturnToDm(activeThread),
+            renderBoardBindChip(activeThread),
             renderEngineChip(activeThread),
             chatHeadUsageRing(activeEngine, codex),
             el('button', {
@@ -15313,6 +15362,7 @@
             memberRowWrap,
           ));
           if (codex.threadMenu?.threadId === activeThread.id) conversation.appendChild(renderThreadMenu(activeThread));
+          if (bindOn && codex.boardBindMenu?.threadId === activeThread.id) conversation.appendChild(renderBoardBindMenu(activeThread));
           if (memberMenuPanel) conversation.appendChild(memberMenuPanel);
         }
         if (codex.engineMenu?.threadId === activeThread.id) conversation.appendChild(renderEnginePanel(activeThread));
@@ -17192,6 +17242,24 @@
         return true;
       } catch { boardMembersUnsaved.add(clientThreadId); return false; }
     }
+    // Round k (L77): bind a Board Thread to a Board (null unbinds). The screen shows it at once; the store keeps it (POST /chat/board/members {clientThreadId, boardId}).
+    const boardBindUnsaved = new Set();
+    async function bindBoardToThread(threadId, boardId, { quiet = false } = {}) {
+      const thread = getCodexThreadById(state.codex, threadId);
+      const clientThreadId = ChatState.localClientThreadId(thread);
+      if (state.codex.boardThreadBindUi !== true || !BoardThread.isBoardRoom(thread) || !clientThreadId) return false;
+      const next = BoardThread.boardBindRequest(clientThreadId, boardId).boardId;
+      if (!quiet) { updateThreadById(threadId, item => ({ ...item, boundBoardId: next })); emit(); }
+      try {
+        await fetchJson(BoardThread.BOARD_MEMBERS_PATH, { method: 'POST', body: JSON.stringify(BoardThread.boardBindRequest(clientThreadId, next)) });
+        boardBindUnsaved.delete(clientThreadId);
+        return true;
+      } catch {
+        boardBindUnsaved.add(clientThreadId);
+        if (!quiet) boardNotice(BoardThread.BOARD_BIND_TEXT.saveFailed);
+        return false;
+      }
+    }
     async function syncBoardMembers(threadId) {
       const thread = getCodexThreadById(state.codex, threadId);
       const clientThreadId = ChatState.localClientThreadId(thread);
@@ -17200,6 +17268,15 @@
       if (boardMembersUnsaved.has(clientThreadId)) { await saveBoardMembers(threadId); return; }
       try {
         const answer = await fetchJson(`${BoardThread.BOARD_MEMBERS_PATH}?clientThreadId=${encodeURIComponent(clientThreadId)}`);
+        // Round k (L77): the store's Board for this room is the record; a bind that did not reach it is sent again instead.
+        if (state.codex.boardThreadBindUi === true) {
+          const storedBoard = BoardThread.boardIdFromAnswer(answer);
+          if (storedBoard !== undefined) {
+            const current = getCodexThreadById(state.codex, threadId);
+            if (boardBindUnsaved.has(clientThreadId)) await bindBoardToThread(threadId, current?.boundBoardId ?? null, { quiet: true });
+            else if ((current?.boundBoardId ?? null) !== storedBoard) { updateThreadById(threadId, item => ({ ...item, boundBoardId: storedBoard })); emit(); }
+          }
+        }
         const plan = BoardThread.boardMembersSync(getCodexThreadById(state.codex, threadId), answer, {
           selfName: SELF_MEMBER, legacySavedIsThreadExistence: state.codex.boardDeliverySupported !== true,
         });
@@ -17843,6 +17920,7 @@
           ...bridgePlaceContextField(bridgeState),
           ...bridgePlaceTopicsField(bridgeState),
           ...bridgeMembrainOntologyField(bridgeState),
+          ...bridgeBoardThreadBindField(bridgeState),
         });
         portableBridgeObserved(bridgeState);
         void deskStoreBridgeObserved(bridgeState);
@@ -19975,6 +20053,40 @@
         state.codex.threadMenu = null;
         emit();
       },
+      // Round k (L77, flag EGDESK_BOARD_THREAD_BIND): the Board chip of a Board Thread's head.
+      toggleBoardBindMenu(threadId, anchorEl = null) {
+        if (state.codex.boardThreadBindUi !== true) return;
+        if (state.codex.boardBindMenu?.threadId === threadId) { state.codex.boardBindMenu = null; emit(); return; }
+        const rect = anchorEl?.getBoundingClientRect?.();
+        state.codex.boardBindMenu = { threadId, ...(rect ? resolveFloatingMenuPlacement(rect, 220, 200) : { left: 12, top: 12 }) };
+        state.codex.threadMenu = null;
+        state.codex.memberMenu = null;
+        emit();
+      },
+      closeBoardBindMenu() {
+        if (!state.codex.boardBindMenu) return;
+        state.codex.boardBindMenu = null;
+        emit();
+      },
+      async bindBoard(threadId, boardId) {
+        state.codex.boardBindMenu = null;
+        return bindBoardToThread(threadId, boardId);
+      },
+      // The Board menu item that opens the room: the Board Thread bound to this Board opens; with none, a new one is made and bound.
+      async openBoardThreadFor(boardId, boardTitle = '') {
+        if (state.codex.boardThreadBindUi !== true || !boardId) return false;
+        let thread = BoardThread.boardThreadForBoard(state.codex.threads, boardId, true);
+        if (!thread) {
+          this.createThread('group', { openConversation: true });
+          thread = getActiveCodexThread(state.codex);
+          if (!thread || thread.type !== 'group') return false;
+          const title = String(boardTitle || '').trim();
+          if (title) updateThreadById(thread.id, current => ({ ...current, title: BoardThread.BOARD_BIND_TEXT.newThreadTitle(title) }));
+          await bindBoardToThread(thread.id, boardId);
+        }
+        this.selectThread(thread.id, { openConversation: true });
+        return true;
+      },
       closeBoardMove() {
         if (!state.codex.boardMove) return;
         state.codex.boardMove = null;
@@ -20007,6 +20119,13 @@
             this.createThread('group', { openConversation: false, profileEnabled: from.profileEnabled === true, agentProfileId: from.agentProfileId });
             target = getActiveCodexThread(state.codex);
             this.selectThread(from.id, { openConversation: true });
+            // Round k (L77, flag EGDESK_BOARD_THREAD_BIND): the new Board Thread is bound to the Board the DM card sits on, else the Board being worked on.
+            if (state.codex.boardThreadBindUi === true && target?.type === 'group') {
+              const cardBoardId = ChatState.placeBoardIdForChat({ on: true, dockMode: state.codex.chatDockMode,
+                view: state.codex.chatCardEntityId ? document.getElementById(state.codex.chatCardEntityId) : null, projections: state.boards.projections });
+              const bindTo = BoardThread.boardForNewThread({ on: true, cardBoardId, workingBoardId: activeBoardIdNow() });
+              if (bindTo) await bindBoardToThread(target.id, bindTo);
+            }
           }
           if (!target || target.type !== 'group') return fail(ThreadRouting.shareErrorText('CONVERSATION_NOT_FOUND'));
           const result = await fetchJson('/chat/share', { method: 'POST', body: JSON.stringify(ThreadRouting.buildShareRequest(from, target, picked.localMessageIds)) });
@@ -20314,6 +20433,7 @@
           ...bridgePlaceContextField(bridgeState),
           ...bridgePlaceTopicsField(bridgeState),
           ...bridgeMembrainOntologyField(bridgeState),
+          ...bridgeBoardThreadBindField(bridgeState),
           });
           portableBridgeObserved(bridgeState);
         } catch (error) {

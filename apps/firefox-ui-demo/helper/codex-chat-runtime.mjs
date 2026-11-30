@@ -801,6 +801,12 @@ function cleanNotification(method, p, engineId = 'codex') {
 
 export const STOP_RECORD_WAIT_MS = 2500 // c27: how long the next send waits for a stopped command's record (the runner's kill grace is 2 s)
 const INTERNAL_WORD = /^[A-Za-z][A-Za-z0-9._:-]{0,63}$/ // an effort or a model name a caller may pick for an internal turn (the engine rejects what it does not know)
+/** Round k (L77): the order a turn's starting Board is chosen in. Pure. */
+export function placeOriginChoice({ boundBoardId = null, cardBoardId = null, boardId, projectBoardId, originBoardId } = {}) {
+  const bound = typeof boundBoardId === 'string' && boundBoardId.trim() && boundBoardId.length <= 512 && !boundBoardId.includes('\0') ? boundBoardId : null
+  return bound ?? cardBoardId ?? boardId ?? projectBoardId ?? originBoardId ?? null
+}
+
 export class CodexChatRuntime {
   constructor({ request, respond, engines = null, localCapacity = null, emit = () => {}, emitLegacy = () => {}, verifyFile = verifyLocalFile, now = Date.now, contexts = null, toolProviders = [], agentReloadReuse = false, expectedProcessConfiguration = null, store = null, requireStore = false, getOwnerKey = () => null, qaReady = () => true, getNativeContractFingerprint = () => null, getBoardPeerContract = () => null, getSteerContract = () => null, getThreadDelete = () => false, profiles = null, resolveProjectWorkspace = null, resolveRunProjectOrigin = null, mcpServerKind = null, computerControlPolicy = null, computerControlStore = null, onComputerControlChange = () => {}, hostLease = null, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = handle => clearTimeout(handle), decisionContext = null, monotonicNow = () => performance.now(), ownTools = null, roomAccount = null, engineStall = null, procedures = null }) {
     Object.assign(this, { emitEvent: emit, emitLegacy, verifyFile, now, setTimer, clearTimer, monotonicNow })
@@ -5013,10 +5019,19 @@ export class CodexChatRuntime {
     } catch { return [] }
   }
 
-  // The Board a turn starts from: body.placeBoardId (the chat card sits on it) first, then body.boardId and the project Board.
+  // The Board a turn starts from: a Board Thread's own Board first (round k, L77, flag EGDESK_BOARD_THREAD_BIND, default off),
+  // then body.placeBoardId (the chat card sits on it), then body.boardId and the project Board.
   placeOriginOf(body, context) {
     const placeBoardId = typeof body?.placeBoardId === 'string' && body.placeBoardId.trim() && body.placeBoardId.length <= 512 && !body.placeBoardId.includes('\0') ? body.placeBoardId : null
-    return placeBoardId ?? body?.boardId ?? context?.project?.boardId ?? context?.originBoardId ?? null
+    return placeOriginChoice({ boundBoardId: this.boundBoardOf(context), cardBoardId: placeBoardId ?? null, boardId: body?.boardId, projectBoardId: context?.project?.boardId, originBoardId: context?.originBoardId })
+  }
+
+  // The Board the turn's Board Thread is bound to (members' turns carry the room in context.board.room); null while the flag is off.
+  boundBoardOf(context) {
+    if (process.env.EGDESK_BOARD_THREAD_BIND !== 'on') return null
+    const room = idText(context?.board?.room) ?? (context?.board ? idText(context?.clientThreadId) : null)
+    if (!room || typeof this.store?.getRoomBoard !== 'function') return null
+    try { return this.store.getRoomBoard(room) ?? null } catch { return null }
   }
 
   placeTopicsOn(setup = this.decisionContext) {
