@@ -6,7 +6,7 @@
 //   --max-calls N (default 200)  --only S2,S5a (scenario ids)  --scenarios file.json (replaces the scenario list/answer table)
 //   --thresholds file.json ({ "gemini": { "transition": 0.7 } }; per-provider overrides of the thresholds). Without it each built-in provider uses
 //     its own table from egdesk-decision-provider-fallback.mjs (PROVIDER_SETTINGS; L110); with it the file's entries replace that table for the named provider
-//   --threshold <provider>=<v>[,<v>...] (L150: e.g. openai=0.9,0.8,0.7; one column per value named openai@0.80 whose every probability bar is that value, margin unchanged; columns share the model answers, so extra columns add few calls; a summary line per column follows the table: answered, right of answered, wrong suggestions)
+//   --threshold <provider>=<v>[,<v>...] (L150: e.g. openai=0.9,0.8,0.7; one column per value named openai@0.80 whose every probability bar is that value, margin unchanged; columns share the model answers, so extra columns add few calls; a value may be a provider name: openai=gemini,openai,0.8 gives openai@gemini (Gemini's whole table, margin included), openai@openai (the app's own table), openai@0.80 (L155); a summary line per column follows the table: answered, right of answered, wrong suggestions)
 //   --timeout-ms N (default 10000, no retries)  --pause-ms N (wait between calls of a rate-limited free key)  --graph file.json (default: the shipped seed)
 //   --live-partial (L148: the three sentences P1 P2 P3 on --graph (the work seed graph); P1 memory 64GB and P3 rack-only must propose no completion, P2 must; --combos q,q-ps,q-sq-ps compares without / with EGDESK_MEMBRAIN_PARTIAL_STEP)
 //   --live-change (L149: the four sentences M1..M4 asked as planFact on --graph (the work seed graph); M1 memory 64GB must be a fact about RAM, M2 disk 2TB about Disk, M3/M4 no fact; --combos facts,facts-change compares without / with EGDESK_MEMBRAIN_CHANGE_FACT)
@@ -146,7 +146,7 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
   if (!providers.length) { printError('no usable provider: nothing was sent'); return 3 }
   if (providers.length < 2 && !opts.comboList) printError('only one provider: agreement between providers cannot be computed')
   // columns that differ only by bar share answers: expected counts the providers without the bar columns; the worst case counts every column
-  const baseCount = opts.thresholdMap ? new Set(providers.map(p => p.name.replace(/@\d\.\d\d/, ''))).size : providers.length
+  const baseCount = opts.thresholdMap ? new Set(providers.map(p => p.name.replace(new RegExp(`@(\\d\\.\\d\\d|${Object.keys(PROVIDER_SETTINGS).join('|')})`), ''))).size : providers.length
   const estimate = estimateCalls({ scenarios, variants: opts.variantList, providers: baseCount, columns: providers.length, only: opts.onlyList })
   printError(`sending: ${providers.map(p => p.name).join(', ')}; expected ${estimate.total.expected} calls, worst case ${estimate.total.max}, cap ${opts.maxCalls}`)
   const run = await runComparison({ providers, graph, scenarios, variants: opts.variantList, only: opts.onlyList, maxCalls: opts.maxCalls, timeoutMs: opts.timeoutMs, pauseMs: opts.pauseMs })
