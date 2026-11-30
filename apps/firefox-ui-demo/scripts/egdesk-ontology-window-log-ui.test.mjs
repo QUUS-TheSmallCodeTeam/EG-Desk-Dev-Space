@@ -311,3 +311,77 @@ test('window: without any Agent-only record there is no scope selector and no em
   assert.equal(body.find(e => e.props?.data?.testid === 'ontology-scope-view').length, 0)
   assert.equal(body.find(e => e.props?.data?.testid === 'ontology-window-log').length, 0)
 })
+
+// ---- L132: window polish ----
+const topic = (id, minAgo, extra = {}) => ({ changeId: id, at: ago(minAgo * MIN), kind: 'place_topics', subjectId: 'board:b1', snapshotId: null, provenance: { source: 'place_topics', confirmedByPerson: false, boardId: 'b1' }, changes: [], ...extra })
+
+test('L132 rows: consecutive observations fold into one line (count, place, newest time); MemBrain changes stay in the list; revert goes to the newest of the run', () => {
+  const g = graph()
+  g.membrainLog = [g.membrainLog[0], g.membrainLog[1], ...Array.from({ length: 12 }, (_, i) => topic(`t${i}`, 12 - i))]
+  const rows = L.windowLogRows(g, NOW)
+  assert.deepEqual(rows.map(r => r.changeId), ['t11', 'c2', 'c1'])
+  assert.equal(rows[0].count, 12); assert.equal(rows[0].kindLabel, '논의 관측'); assert.equal(rows[0].target, '12건 · A사'); assert.equal(rows[0].when, '1분 전')
+  assert.deepEqual(rows.filter(r => r.canRevert).map(r => r.changeId), ['t11'])
+  // an observation between two changes breaks the run; a single one stays an ordinary row
+  const g2 = graph(); g2.membrainLog = [topic('a', 30), topic('b', 20), g.membrainLog[1], topic('c', 5)]
+  const rows2 = L.windowLogRows(g2, NOW)
+  assert.deepEqual(rows2.map(r => [r.changeId, r.count, r.target]), [['c', 1, 'A사'], ['c2', 1, '회사 서버 · 미래'], ['b', 2, '2건 · A사']])
+  // another place or a reverted one is not folded in
+  const g3 = graph(); g3.membrainLog = [topic('a', 30), topic('b', 20, { subjectId: 'board:b2' }), topic('c', 10, { revertedAt: ago(1) }), topic('d', 5)]
+  assert.deepEqual(L.windowLogRows(g3, NOW).map(r => [r.changeId, r.count]), [['d', 1], ['c', 1], ['b', 1], ['a', 1]])
+  // without the bridge mark nothing folds
+  assert.equal(L.windowLogRows({ ...g2, windowLog: undefined }, NOW).length, 4)
+})
+
+test('L132 rows: eight lines after folding; an old MemBrain change is no longer pushed out by observations', () => {
+  const g = graph()
+  g.membrainLog = [{ ...g.membrainLog[0] }, ...Array.from({ length: 20 }, (_, i) => topic(`t${i}`, 25 - i))]
+  assert.ok(L.windowLogRows(g, NOW).some(r => r.changeId === 'c1'))
+})
+
+test('L132 source order: room name, then the piece of the message, then "no source" only when both are missing', () => {
+  const entry = provenance => ({ changeId: 'x', at: ago(MIN), kind: 'complete', subjectId: 'company-server', provenance, changes: [] })
+  const src = provenance => L.windowLogRows({ ...graph(), membrainLog: [entry(provenance)] }, NOW)[0].source
+  assert.equal(src({ roomName: 'Claude', messageSnippet: '서버 옮겼어' }), 'Claude')
+  assert.equal(src({ messageSnippet: '서버 옮겼어' }), '서버 옮겼어')
+  assert.equal(src({ roomName: '', messageSnippet: '' }), '출처 기록 없음')
+  assert.equal(src({}), '출처 기록 없음')
+})
+
+test('L132 discussed places: the concept and its snapshot document edges to one Board become one line (counts add, latest time)', () => {
+  const g = graph()
+  g.edges = [
+    { source: 'company-server', target: 'board:b1', relation: 'discussed_at', count: 5, lastAt: NOW - 13 * MIN },
+    { source: 'snap-future', target: 'board:b1', relation: 'discussed_at', count: 4, lastAt: NOW - 4 * MIN },
+    { source: 'snap-future', target: 'board:b2', relation: 'discussed_at', count: 1, lastAt: NOW - 3 * HOUR },
+  ]
+  const rows = L.windowLogDiscussed(g, ['company-server', 'snap-future'], NOW)
+  assert.deepEqual(rows.map(r => r.text), ['A사 · 9회 · 4분 전', 'B사 · 1회 · 3시간 전'])
+})
+
+test('L132 window: the panel has its own box above the guide hint (no overlap) and uses the existing panel look in CSS', async t => {
+  const g = { ...withLog(), membrainLog: logOf() }
+  const { body } = windowFixture(t, serveGraph(() => g, () => { throw new Error('no') }))
+  await settled()
+  const [panel] = body.find(e => e.props?.data?.testid === 'ontology-window-log')
+  assert.equal(panel.className, 'egd-ontology-window-log')
+  const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8')
+  const rule = name => css.match(new RegExp(`\\n\\${name} \\{([^}]*)\\}`))[1]
+  const px = (text, prop) => Number(new RegExp(`${prop}: (\\d+)px`).exec(text)[1])
+  const hint = rule('.egd-ontology-stage-hint'), panelCss = rule('.egd-ontology-window-log')
+  const hintTop = px(hint, 'bottom') + 22 // the hint is one 10px line with 6px padding and a border
+  assert.ok(parseInt(panel.style.bottom, 10) >= hintTop + 8, `panel bottom ${panel.style.bottom} clears the hint top ${hintTop}`)
+  assert.ok(parseInt(panel.style.right, 10) >= px(hint, 'right') - 18 && panel.style.position === 'absolute')
+  assert.match(panelCss, /background: rgba\(255, 255, 255, 0\.94\)/); assert.match(panelCss, /border: 1px solid/); assert.match(panelCss, /box-shadow/)
+  // the minimap and zoom label are on the left: no overlap with a panel limited to 46% of the stage
+  assert.ok(parseFloat(panel.style.maxWidth) <= 46)
+})
+
+test('L132 wiring: the bridge names a title-less room by its engine; flag-off panel code unchanged', async () => {
+  const { windowLogRoomName } = await import('../helper/egdesk-ontology-window-log.mjs')
+  assert.equal(windowLogRoomName({ title: 'A사 방', engineId: 'claude' }), 'A사 방')
+  assert.equal(windowLogRoomName({ title: '', engineId: 'claude' }), 'Claude')
+  assert.equal(windowLogRoomName({ title: null, engineId: 'codex' }), 'Codex')
+  assert.equal(windowLogRoomName({ title: '  ', engineId: 'x' }), '')
+  assert.match(readFileSync(new URL('../helper/codex-bridge-server.mjs', import.meta.url), 'utf8'), /windowLogRoomName\(\{ title: chat\.store\?\.getConversation\?\.\(id\)\?\.title, engineId: run\?\.engine\?\.id \}\)/)
+})

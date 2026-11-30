@@ -37,6 +37,8 @@ export function createOntologyZone(deps) {
     arrow: (from, to) => `${from} → ${to}`,
     created: (names) => `새로: ${names}`,
     unconfirmed: '확인 없는 관측',
+    // L132 (awaiting approval): a run of consecutive observations in one line, 'N건'
+    observedCount: (count) => `${count}건`,
     noSource: '출처 기록 없음',
     agentOnly: (label) => `${label} 전용`,
     unknownAgent: '이름 없는 Agent',
@@ -153,7 +155,7 @@ export function createOntologyZone(deps) {
   function windowLogRows(graph, now = Date.now()) {
     const log = Array.isArray(graph?.membrainLog) ? graph.membrainLog.filter((item) => item && typeof item === 'object') : [];
     const newest = [...log].reverse().find((item) => !item.revertedAt);
-    return log.slice(-WINDOW_LOG_ROWS).reverse().map((entry) => {
+    const mapped = log.slice().reverse().map((entry) => {
       const T = ONTOLOGY_WINDOW_LOG_TEXT;
       const snapshot = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).find((item) => item?.snapshotId === entry.snapshotId);
       const snapshotNode = (Array.isArray(entry.added) ? entry.added : []).find((item) => item?.collection === 'nodes' && item.record?.snapshotId === entry.snapshotId && entry.snapshotId);
@@ -171,14 +173,28 @@ export function createOntologyZone(deps) {
         const note = (Array.isArray(entry.added) ? entry.added : []).find((item) => item?.record?.scope?.agentLabel);
         source = T.agentOnly(note?.record?.scope?.agentLabel || T.unknownAgent);
       } else if (provenance.confirmedByPerson === false) source = T.unconfirmed;
-      else source = typeof provenance.roomName === 'string' && provenance.roomName ? provenance.roomName : T.noSource;
+      // L132: the room's name, else the piece of the message, else 'no source' (only when both are missing)
+      else source = (typeof provenance.roomName === 'string' && provenance.roomName) || (typeof provenance.messageSnippet === 'string' && provenance.messageSnippet) || T.noSource;
       const at = Date.parse(entry.at);
       return {
         changeId: String(entry.changeId ?? ''), kind: String(entry.kind ?? ''), kindLabel: T.kinds[entry.kind] ?? T.unknownKind,
         target: String(target), detail, source, snippet: typeof provenance.messageSnippet === 'string' ? provenance.messageSnippet : '',
         when: windowLogAgo(at, now), reverted: Boolean(entry.revertedAt), canRevert: graph?.windowLog === true && !entry.revertedAt && newest === entry,
+        subjectId: String(entry.subjectId ?? ''),
       };
     });
+    // L132: consecutive observations (place_topics) of one place and one state fold into one line: the newest one's id, time and revert; 'N건' in the target. The log keeps every entry.
+    const rows = [];
+    for (const row of mapped) {
+      const last = rows[rows.length - 1];
+      if (graph?.windowLog === true && last && row.kind === 'place_topics' && last.kind === 'place_topics' && last.subjectId === row.subjectId && last.reverted === row.reverted) {
+        last.count += 1;
+        last.target = [ONTOLOGY_WINDOW_LOG_TEXT.observedCount(last.count), row.target].filter(Boolean).join(' · ');
+        continue;
+      }
+      rows.push({ ...row, count: 1 });
+    }
+    return rows.slice(0, WINDOW_LOG_ROWS);
   }
   // What a conversation just made (a create or a structure change, not reverted, within a day): the occurrences and the new concept nodes the map marks as new.
   function windowLogNewMarks(graph, now = Date.now()) {
@@ -199,8 +215,15 @@ export function createOntologyZone(deps) {
   function windowLogDiscussed(graph, sourceIds, now = Date.now()) {
     const ids = new Set((Array.isArray(sourceIds) ? sourceIds : []).filter(Boolean));
     const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
-    return (Array.isArray(graph?.edges) ? graph.edges : []).filter((edge) => edge?.relation === 'discussed_at' && ids.has(edge.source))
-      .map((edge) => ({ name: String(nodes.find((node) => node?.id === edge.target)?.label ?? edge.target), count: Number.isFinite(edge.count) ? edge.count : 1, lastAt: Number(edge.lastAt) || 0 }))
+    // L132: one line per Board (the concept and its snapshot documents each have their own edge to the same place): counts add up, the latest time wins.
+    const byPlace = new Map();
+    for (const edge of (Array.isArray(graph?.edges) ? graph.edges : []).filter((edge) => edge?.relation === 'discussed_at' && ids.has(edge.source))) {
+      const count = Number.isFinite(edge.count) ? edge.count : 1, lastAt = Number(edge.lastAt) || 0;
+      const held = byPlace.get(edge.target);
+      if (held) { held.count += count; held.lastAt = Math.max(held.lastAt, lastAt); }
+      else byPlace.set(edge.target, { name: String(nodes.find((node) => node?.id === edge.target)?.label ?? edge.target), count, lastAt });
+    }
+    return [...byPlace.values()]
       .sort((a, b) => b.lastAt - a.lastAt).map((item) => ({ ...item, ago: windowLogAgo(item.lastAt, now), text: ONTOLOGY_WINDOW_LOG_TEXT.discussedRow(item.name, item.count, windowLogAgo(item.lastAt, now)) }));
   }
   function windowLogRefusal(reason) { return ONTOLOGY_WINDOW_LOG_TEXT.refused[reason] ?? ONTOLOGY_WINDOW_LOG_TEXT.failed; }
@@ -1835,7 +1858,7 @@ export function createOntologyZone(deps) {
     const agents = windowLogScopeAgents(fullGraph);
     if (!rows.length && !discussed.length && !planLine && !facts.length && !agents.length) return;
     const panel = el('div', { class: 'egd-ontology-window-log', data: { testid: 'ontology-window-log' },
-      style: { position: 'absolute', right: '12px', bottom: '12px', maxWidth: '46%', maxHeight: '60%', overflow: 'auto', zIndex: '6', display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-end' } });
+      style: { position: 'absolute', right: '18px', bottom: '48px', maxWidth: '46%', maxHeight: 'calc(100% - 110px)', overflow: 'auto', zIndex: '6', display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-end' } });
     if (agents.length) {
       const view = typeof localState.scopeView === 'string' ? localState.scopeView : 'all';
       const options = [{ value: 'all', text: T.scopeAll }, { value: 'common', text: T.scopeCommon }, ...agents.map((agent) => ({ value: `agent:${agent.key}`, text: agent.label }))];

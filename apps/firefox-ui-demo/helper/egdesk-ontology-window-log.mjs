@@ -13,6 +13,13 @@ export function windowLogProvenance({ roomName, message } = {}) {
   return { ...(room ? { roomName: room } : {}), ...(snippet ? { messageSnippet: snippet } : {}) }
 }
 
+/** L132: the name a room shows on screen. A room with no stored title (an Agent DM the surface named 'Claude 134' itself) takes its engine's name, the words a restored untitled room gets in the surface (defaultRoomEngineLabel). → string ('' when neither is known) */
+export function windowLogRoomName({ title, engineId } = {}) {
+  const own = oneLine(title, ROOM_MAX)
+  if (own) return own
+  return engineId === 'claude' ? 'Claude' : engineId === 'codex' ? 'Codex' : ''
+}
+
 const REASONS = Object.freeze({ ONTOLOGY_CHANGED_SINCE: 'changed_since', ONTOLOGY_CHANGE_REFUSED: 'refused' })
 
 /** Reverts one change from the window. Only the newest change that is not reverted yet goes; the store's own rule (rows changed since → refused) still applies. → { status: 'reverted', ... } | { status: 'refused', reason } */
