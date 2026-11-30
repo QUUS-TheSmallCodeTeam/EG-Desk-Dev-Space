@@ -2819,6 +2819,16 @@ export function relabelDefaultRoom(thread, engineLabel, selfName = '나', { thre
   return { title, from, to: from ? label : null };
 }
 
+/** L79: the name a restored room without a stored title gets: its own engine's label ('Claude' for a Claude room), 'Codex' when the engine is unknown. Same words relabelDefaultRoom writes. */
+export function defaultRoomEngineLabel(engineId, engines = null) {
+  try {
+    const id = isEngineId(engineId) ? engineId : DEFAULT_CHAT_ENGINE_ID;
+    const row = chatEngineChoices(engines).find(choice => choice.id === id);
+    const label = typeof row?.label === 'string' ? row.label.trim().slice(0, 40) : '';
+    return label || (id === 'claude' ? 'Claude' : 'Codex');
+  } catch { return 'Codex'; }
+}
+
 /** The '기록 없이 시작' switch on a new room: shown until the first send; on only when the bridge supports it. */
 // u1: the switch is a Codex thing (its words name Codex) and an engine without the ephemeralThreads capability (Claude: the CLI keeps its own sessions) cannot start one: the send would be refused
 // (STATELESS_UNSUPPORTED). With `codex` (the window's codex state) the room's engine is read from the engines list; an engine that lists capabilities without ephemeralThreads gets no switch
@@ -2869,6 +2879,17 @@ export function chatMessageForkPoint(thread, message) {
   return message.runId;
 }
 
+// L79: the one wording of "this room's engine cannot branch" (also the bridge's FORK_UNSUPPORTED text below).
+export const FORK_ENGINE_UNSUPPORTED_NOTE = '이 AI 엔진은 대화 분기를 지원하지 않습니다.';
+/** True only when the engine row of this room is listed WITH capabilities and threadFork is not among them (by capability, never by engine name; an unknown or empty row is not judged). */
+function engineLacksFork(thread, engines) {
+  if (!thread || !Array.isArray(engines)) return false;
+  try {
+    const choice = chatEngineChoices(engines, null).find(row => row.id === chatThreadEngineId(thread, { engines }));
+    return !!choice && choice.capabilities.length > 0 && !choice.capabilities.includes('threadFork');
+  } catch { return false; }
+}
+
 /**
  * Whether '대화 분기' / '이 지점에서 분기' can run now, and the reason shown
  * when it cannot. A one-time or bounded room never can; others wait for the
@@ -2883,6 +2904,7 @@ export function chatForkAvailability(thread, { connected = false, auth = null, c
   if (chatSessionKind(thread) === 'stateless') return no('일회성 대화는 코덱스에 기록이 남지 않아 분기할 수 없습니다.');
   if (chatThreadBounded(thread, runs)) return no('점검이나 Browser 조작으로 제한해 실행한 대화는 분기할 수 없습니다.');
   if (!thread.conversationId) return no(nativeBindingHeld(thread) ? '이전 대화의 계정 소유를 확인한 뒤 분기할 수 있습니다.' : '아직 시작하지 않은 대화는 분기할 수 없습니다.');
+  if (engineLacksFork(thread, engines)) return no(FORK_ENGINE_UNSUPPORTED_NOTE);
   if (!connected || !signedIn) return no('코덱스에 연결해 로그인하면 분기할 수 있습니다.');
   if (!capabilityListed(capabilities, 'fork')) return no('지금 연결된 브리지는 대화 분기를 지원하지 않습니다.');
   if (!canResumeNativeThread(thread, auth, context)) return no('지금 로그인한 계정의 대화인지 확인한 뒤 분기할 수 있습니다.');
@@ -2946,7 +2968,7 @@ export function chatForkErrorText(error) {
   if (code === 'FORK_TARGET_EXISTS') return '분기할 새 대화방이 이미 쓰이고 있습니다. 다시 분기해 주세요.';
   if (code === 'FORK_BOUNDED_FORBIDDEN') return '점검이나 Browser 조작으로 제한해 실행한 대화는 분기할 수 없습니다.';
   if (code === 'FORK_STATELESS_FORBIDDEN') return '일회성 대화는 코덱스에 기록이 남지 않아 분기할 수 없습니다.';
-  if (code === 'FORK_UNSUPPORTED') return '이 AI 엔진은 대화 분기를 지원하지 않습니다.';
+  if (code === 'FORK_UNSUPPORTED') return FORK_ENGINE_UNSUPPORTED_NOTE;
   if (code === 'RUN_IN_PROGRESS') return '진행 중인 실행이 끝난 뒤 분기할 수 있습니다.';
   if (code === 'CONVERSATION_NOT_FOUND') return '원본 대화의 기록을 이 기기에서 찾지 못해 분기하지 못했습니다.';
   if (code === 'NATIVE_ACCOUNT_MISMATCH') return '지금 로그인한 계정의 대화가 아니어서 분기할 수 없습니다.';
