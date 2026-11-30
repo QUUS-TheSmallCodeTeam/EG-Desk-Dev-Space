@@ -34,7 +34,16 @@ export const DECISION_PROVIDERS = Object.freeze({
   openai: Object.freeze({ endpoint: DECISIONS_ENDPOINT, model: DECISION_MODEL }),
   gemini: Object.freeze({ endpoint: GEMINI_DECISIONS_ENDPOINT, model: GEMINI_DECISION_MODEL }),
 })
-export const decisionProviderFromEnv = (env = process.env) => (String(env?.EGDESK_DECISION_PROVIDER ?? '').trim().toLowerCase() === 'gemini' ? 'gemini' : 'openai')
+// Round l (L110, flag EGDESK_DECISION_PROVIDER_AUTO=on, default off): with no EGDESK_DECISION_PROVIDER given, the provider is gemini while a Gemini key
+// exists (`hasGeminiKey()` is only asked for a yes/no, the value is never read here), else openai. An explicit EGDESK_DECISION_PROVIDER always wins.
+export const DECISION_PROVIDER_AUTO_FLAG = 'EGDESK_DECISION_PROVIDER_AUTO'
+export const decisionProviderAutoEnabled = (env = process.env) => env?.[DECISION_PROVIDER_AUTO_FLAG] === 'on'
+export function decisionProviderFromEnv(env = process.env, { hasGeminiKey = null } = {}) {
+  const word = String(env?.EGDESK_DECISION_PROVIDER ?? '').trim().toLowerCase()
+  if (word !== '') return word === 'gemini' ? 'gemini' : 'openai'
+  if (decisionProviderAutoEnabled(env) && typeof hasGeminiKey === 'function') { try { return hasGeminiKey() === true ? 'gemini' : 'openai' } catch { return 'openai' } }
+  return 'openai'
+}
 // Published request limits (create decision reference, 2026-11).
 export const DECISION_LIMITS = Object.freeze({
   questions: 400, choicesMin: 2, choicesMax: 255, levelsMin: 2, levelsMax: 10,

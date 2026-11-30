@@ -4,7 +4,8 @@
 //   node scripts/egdesk-decision-compare.mjs --providers openai,gemini --max-calls 200 --out r.json     # REAL calls (Main, with keys)
 // Options: --providers a,b (default openai,gemini; one without a key is skipped and named)  --variants orig,rev,rot (>= 2, option orders)
 //   --max-calls N (default 200)  --only S2,S5a (scenario ids)  --scenarios file.json (replaces the scenario list/answer table)
-//   --thresholds file.json ({ "gemini": { "transition": 0.7 } }; per-provider overrides of the thresholds, else today's values)
+//   --thresholds file.json ({ "gemini": { "transition": 0.7 } }; per-provider overrides of the thresholds). Without it each built-in provider uses
+//     its own table from egdesk-decision-provider-fallback.mjs (PROVIDER_SETTINGS; L110); with it the file's entries replace that table for the named provider
 //   --timeout-ms N (default 10000, no retries)  --pause-ms N (wait between calls of a rate-limited free key)  --graph file.json (default: the shipped seed)
 //   --provider-module file.mjs (repeatable; exports createCompareProvider({ env, readKey, fetchImpl }) → { name, client, thresholds? } | null)
 // Keys (values are never printed or written): env OPENAI_API_KEY / GEMINI_API_KEY (or GOOGLE_API_KEY); --key-file <provider>=<path> (a JSON with apiKey,
@@ -15,6 +16,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createDecisionClient, DECISION_PROVIDERS } from '../helper/egdesk-decision-client.mjs'
 import { DECISION_CREDENTIAL_FILE, GEMINI_DECISION_CREDENTIAL_FILE, validDecisionApiKey } from '../helper/egdesk-decision-credential.mjs'
+import { PROVIDER_SETTINGS, providerThresholds } from '../helper/egdesk-decision-provider-fallback.mjs'
 import { COMPARE_SCENARIOS } from '../helper/egdesk-decision-compare-scenarios.mjs'
 import { DEFAULT_COMPARE_TIMEOUT_MS, DEFAULT_MAX_CALLS, assertCompareProvider, assertNoSecrets, computeMetrics, dryRun, estimateCalls, formatMetricsTable, parseVariants, runComparison } from '../helper/egdesk-decision-compare.mjs'
 
@@ -68,7 +70,7 @@ export function readProviderKey(name, { env = process.env, keyFiles = {}, dataDi
 }
 
 export async function buildProviders(opts, { env = process.env, fetchImpl = globalThis.fetch, readFile, importModule = file => import(pathToFileURL(path.resolve(file)).href) } = {}) {
-  const thresholds = opts.thresholds ? JSON.parse(fs.readFileSync(path.resolve(opts.thresholds), 'utf8')) : {}
+  const thresholds = opts.thresholds ? JSON.parse(fs.readFileSync(path.resolve(opts.thresholds), 'utf8')) : Object.fromEntries(Object.keys(PROVIDER_SETTINGS).map(name => [name, providerThresholds(name)]))
   const providers = [], skipped = [], secrets = []
   const readKey = name => { const found = readProviderKey(name, { env, keyFiles: opts.keyFiles, dataDir: opts.dataDir, readFile }); if (found) secrets.push(found.key); return found }
   for (const name of opts.providerNames) {

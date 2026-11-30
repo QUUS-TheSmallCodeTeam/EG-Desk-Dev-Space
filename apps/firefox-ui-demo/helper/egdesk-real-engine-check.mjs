@@ -104,7 +104,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_ONTOLOGY_SELF_SKIP', // round k (L75): ontology self-description documents left out of the turn candidates, default off; read by the bridge's collect
            'EGDESK_CLAUDE_PLAIN_DRAFT_CHECK', // round k 5th lane (L99): a plain Claude conversation left out of the draft check as Codex's is; the check's Codex path is unaffected, default off
            'EGDESK_DECISION_PROVIDER', 'EGDESK_GEMINI_DECISION_KEY_FILE',
-           'EGDESK_DECISION_FALLBACK'], // round l (L102): per-provider settings and the other provider as fallback, default off; the check runs the OpenAI client alone; // L41: which decision provider and its key file; the check runs the OpenAI client
+           'EGDESK_DECISION_FALLBACK', 'EGDESK_DECISION_PROVIDER_AUTO'], // round l (L102): per-provider settings and the other provider as fallback, default off; the check runs the OpenAI client alone; // L41: which decision provider and its key file; the check runs the OpenAI client
   },
 })
 
