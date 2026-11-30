@@ -531,6 +531,8 @@ const claudeEngine = createClaudeEngineAdapter({
   // L81: Claude branching (--fork-session) and one-time conversations (--no-session-persistence). Developer flag, default off.
   forkEphemeral: () => process.env.EGDESK_CLAUDE_FORK_EPHEMERAL === 'on',
   profiles: claudeProfileRows,
+  // L131: with EGDESK_CLAUDE_FORK_EPHEMERAL on, one line when a Claude conversation's process ends (kind and a closed reason word only)
+  onProcessEnd: info => process.env.EGDESK_CLAUDE_FORK_EPHEMERAL === 'on' && console.log(`[egdesk-codex-bridge] claude process ended kind=${info.kind} reason=${info.reason} code=${info.code ?? 'none'} turnActive=${info.turnActive === true}`),
 })
 if (process.env.EGDESK_CLAUDE_READER === 'live') claudeReaderEvidence = createClaudeReaderEvidence({ adapter: claudeEngine, snapshot: () => claudeEngineStatus.snapshot() })
 const engineRegistry = new EngineRegistry({ defaultEngineId: PROVIDER_ID })

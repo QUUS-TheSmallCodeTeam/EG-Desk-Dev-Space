@@ -352,7 +352,7 @@ export function createClaudeEngineAdapter(options = {}) {
     const configured = typeof env.CLAUDE_CONFIG_DIR === 'string' && isAbsolute(env.CLAUDE_CONFIG_DIR) ? env.CLAUDE_CONFIG_DIR : null
     const configDir = slot ? slot.configDir : configured ?? path.join(home, '.claude')
     const session = sessions.get(id)
-    if (session) { session.loaded = false; session.dispatchEpoch++; await closeProcess(session); sessions.delete(id) }
+    if (session) { session.loaded = false; session.dispatchEpoch++; await closeProcess(session, undefined, 'delete'); sessions.delete(id) }
     return deleteClaudeSessionFiles({ configDir, sessionId: id, recorded, platform })
   }
 
@@ -394,15 +394,16 @@ export function createClaudeEngineAdapter(options = {}) {
     if (!session.proc || session.activeTurn || pendingOf(session.proc) || session.ephemeral) return // a one-time conversation lives in its process only: never timed out
     session.idleTimer = setTimer(() => {
       session.idleTimer = null
-      if (session.proc && !session.activeTurn && !pendingOf(session.proc)) void closeProcess(session)
+      if (session.proc && !session.activeTurn && !pendingOf(session.proc)) void closeProcess(session, undefined, 'idle')
     }, limits.idleTimeoutMs)
   }
 
-  async function closeProcess(session, closeOptions) {
+  async function closeProcess(session, closeOptions, why = 'close') {
     clearIdle(session)
     clearSettle(session)
     const proc = session.proc
     if (!proc) return
+    if (!proc.endWhy) proc.endWhy = why // L131: the first reason wins; onProcessExit reports it (closed words only)
     await proc.transport.close(closeOptions).catch(() => {})
     if (session.proc === proc) session.proc = null
     reportProcessGap(session, proc)
@@ -435,7 +436,7 @@ export function createClaudeEngineAdapter(options = {}) {
     if (live.length - idle.length >= limits.residentLimit) {
       throw definite(engineError('ENGINE_BUSY', `${limits.residentLimit} Claude conversations are already working; wait for one to finish`))
     }
-    for (const entry of idle.slice(0, live.length - limits.residentLimit + 1)) await closeProcess(entry, { graceMs: 2000 })
+    for (const entry of idle.slice(0, live.length - limits.residentLimit + 1)) await closeProcess(entry, { graceMs: 2000 }, 'resident_limit')
   }
 
   // SUB-09: the process budget shared with source Readers. An idle parent
@@ -446,15 +447,28 @@ export function createClaudeEngineAdapter(options = {}) {
     const idle = [...sessions.values()].filter(entry => entry !== session && entry.proc && !entry.starting && !entry.activeTurn && !entry.turnStarting && !pendingOf(entry.proc) && !entry.ephemeral)
       .sort((a, b) => a.lastUsedAt - b.lastUsedAt)
     if (idle.length) {
-      await closeProcess(idle[0], { graceMs: 2000 })
+      await closeProcess(idle[0], { graceMs: 2000 }, 'process_budget')
       lease = processBudget.tryAcquire('parent')
     }
     if (!lease) throw definite(engineError('ENGINE_BUSY', 'Every Claude process slot (conversations and source Readers) is in use; wait for one to finish'))
     return lease
   }
 
-  function onProcessExit(session, proc) {
+  // L131: one line for the bridge record when a conversation's process ends: the kind of conversation and a closed reason word (never text of the person, never an id).
+  // kind: one_time | private_fork | ordinary. reason: the first closeProcess reason (release, resume_flags, turn_flags, idle, resident_limit, process_budget, delete, dispose, close),
+  // else gate (a fatal check of the CLI) or cli_exit (the process ended by itself). code: the exit code or signal name, or null.
+  function reportProcessEnd(session, proc, info) {
+    if (typeof options.onProcessEnd !== 'function') return
+    try {
+      const reason = proc.endWhy ?? (proc.gateCode ? 'gate' : info?.reason === 'exited' ? 'cli_exit' : 'close')
+      const code = Number.isInteger(info?.code) ? info.code : typeof info?.signal === 'string' && /^SIG[A-Z0-9]{2,12}$/.test(info.signal) ? info.signal : null
+      options.onProcessEnd({ kind: session.ephemeral ? 'one_time' : session.privateFork ? 'private_fork' : 'ordinary', reason, code, turnActive: Boolean(session.activeTurn) })
+    } catch { /* record only */ }
+  }
+
+  function onProcessExit(session, proc, info = null) {
     proc.exited = true
+    reportProcessEnd(session, proc, info)
     reportProcessGap(session, proc)
     proc.lease?.release()
     for (const notification of proc.broker.abortAll()) deliver('notification', notification)
@@ -640,7 +654,7 @@ export function createClaudeEngineAdapter(options = {}) {
           gateFailure = { code: notice.code, version: status().version ?? null }
           syncStatus()
         },
-        onExit: () => onProcessExit(session, proc),
+        onExit: info => onProcessExit(session, proc, info),
       })
       session.proc = proc
       try {
@@ -752,8 +766,14 @@ export function createClaudeEngineAdapter(options = {}) {
         if (session.hasHistory && params.cwd != null && params.cwd !== session.spec.cwd) {
           throw definite(chatError('CWD_CHANGE_UNSUPPORTED', 'A Claude conversation keeps the folder it started in; start a new conversation for another folder', 409))
         }
-        const spec = specFrom(params, session.spec)
-        if (session.proc && flagsDiffer(session.proc.flags, spec)) await closeProcess(session)
+        let spec = specFrom(params, session.spec)
+        // L131: a one-time conversation with its process alive: what only a new process could change (instructions, the tool list, the bounded policy and the like) stays as the process started with it,
+        // so a resume that rebuilds those (the tool array is a new object each time) does not read as a change and end the process (no file to resume from). Model, effort and folder still do.
+        if (session.ephemeral && session.hasHistory && session.proc && !session.proc.exited) {
+          const keep = session.spec
+          spec = { ...spec, appendPrompt: keep.appendPrompt, tools: keep.tools, bounded: keep.bounded, boundedRelaxed: keep.boundedRelaxed, disallowed: keep.disallowed, builtin: keep.builtin, alwaysLoad: keep.alwaysLoad }
+        }
+        if (session.proc && flagsDiffer(session.proc.flags, spec)) await closeProcess(session, undefined, 'resume_flags')
         session.spec = spec
         session.loaded = true
       } else {
@@ -796,7 +816,7 @@ export function createClaudeEngineAdapter(options = {}) {
       if (!session || !session.loaded) return { status: 'notLoaded' }
       session.loaded = false
       session.dispatchEpoch++
-      await closeProcess(session)
+      await closeProcess(session, undefined, 'release')
       return { status: 'unsubscribed' }
     },
 
@@ -864,7 +884,7 @@ export function createClaudeEngineAdapter(options = {}) {
       }
       try {
         clearIdle(session)
-        if (session.proc && flagsDiffer(session.proc.flags, next)) await closeProcess(session)
+        if (session.proc && flagsDiffer(session.proc.flags, next)) await closeProcess(session, undefined, 'turn_flags')
         assertDispatch()
         session.spec = next
         const proc = await ensureProcess(session, assertDispatch)
@@ -948,7 +968,7 @@ export function createClaudeEngineAdapter(options = {}) {
     async dispose() {
       if (disposed) return
       disposed = true
-      await Promise.all([...sessions.values()].map(session => closeProcess(session, { graceMs: 0 })))
+      await Promise.all([...sessions.values()].map(session => closeProcess(session, { graceMs: 0 }, 'dispose')))
       if (lastReady) deliver('connection', { ready: false })
       lastReady = false
       sinks.clear()
