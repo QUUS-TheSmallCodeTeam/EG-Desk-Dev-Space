@@ -8496,6 +8496,9 @@
         lastOpenedAt,
         closedAt,
         activityAt: Math.max(updatedAt || 0, lastOpenedAt || 0, closedAt || 0),
+        // Round j (flag EGDESK_BOARD_DRAW): the parent, for the rail's Board tree. The Board's own body first, then the open Board that remembers it.
+        ...(state.codex?.boardDrawUi === true ? { parentBoardId: snapshot?.agenda?.parentBoardId
+          || Object.values(state.boards.projections).find(item => item?.boardId === id)?.source?.agenda?.parentBoardId || null } : {}),
       };
     }).concat(typeof jointDesk !== 'undefined' && jointDesk ? jointDesk.rows() : []).filter((entry) => (
       agendaEntryMatchesFilter(entry, filter) && agendaEntryMatchesQuery(entry, query)
@@ -12958,7 +12961,7 @@
       title: row.tooltip,
       'aria-label': row.ariaLabel,
       'aria-current': row.current ? 'true' : null,
-      data: { boardId: row.id, open: String(row.open), testid: 'rail-board-open' },
+      data: { boardId: row.id, open: String(row.open), testid: 'rail-board-open', ...(row.indent !== undefined ? { depth: String(row.indent), nested: String(row.depth > 0) } : {}) },
       // The same 'Board 열기' the Board list uses: opens it, or moves to it when open.
       onclick: () => switchAgenda(row.id),
     }, deskIcon('board'), el('span', { class: 'egd-bag-label' }, row.label));
