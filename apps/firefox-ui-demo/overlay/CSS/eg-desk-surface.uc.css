@@ -8589,6 +8589,24 @@ button.egd-codex-message-activity:focus-visible { outline: var(--egd-focus-outli
   color: color-mix(in srgb, var(--egd-on-surface) 72%, transparent);
 }
 
+/* L132: the MemBrain log panel (flag EGDESK_ONTOLOGY_WINDOW_LOG) sits above the hint with the minimap's look */
+.egd-ontology-window-log {
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid rgba(191, 187, 180, 0.84);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 12px 32px rgba(30, 38, 45, 0.11);
+  color: var(--egd-on-surface);
+  font: 600 11px/1.4 var(--egd-font);
+  text-align: left;
+  pointer-events: auto;
+}
+
+.egd-ontology-window-log > * { align-self: stretch; }
+.egd-ontology-window-log-row, .egd-ontology-window-log-place, .egd-ontology-window-log-fact { padding: 2px 0; }
+.egd-ontology-window-log-row small { color: var(--egd-on-surface-variant); }
+
 .egd-ontology-stage-zoom-label {
   position: absolute;
   left: 18px;
