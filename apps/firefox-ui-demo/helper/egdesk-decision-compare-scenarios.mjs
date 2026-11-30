@@ -91,6 +91,15 @@ export const LIVE_FACT_SCENARIOS = Object.freeze([
   { id: 'F6', graph: 'seed', message: '옆 사무실 서버 랙은 200만 원이었대.', tasks: ['fact'], expect: { fact: { status: NO_FACT } } },
 ])
 
+// L149 (--live-change, flag EGDESK_MEMBRAIN_CHANGE_FACT, combination facts-change): sentences that change the value of a thing of the work seed graph (--graph). M1 and M2 are a fact about the part (RAM, Disk),
+// M3 (only thinking about it) and M4 (another company's server) are no fact. 'changed: true' is read by the dry client only (it answers the 'changed' kind).
+export const LIVE_CHANGE_SCENARIOS = Object.freeze([
+  { id: 'M1', graph: 'seed', message: '우리 회사 서버 메모리를 64GB로 늘렸어.', tasks: ['fact'], expect: { fact: { status: ['fact'], label: 'RAM', changed: true } } },
+  { id: 'M2', graph: 'seed', message: '회사 서버 디스크를 2TB로 바꿨어.', tasks: ['fact'], expect: { fact: { status: ['fact'], label: 'Disk', changed: true } } },
+  { id: 'M3', graph: 'seed', message: '회사 서버 메모리를 늘릴까 고민 중이야.', tasks: ['fact'], expect: { fact: { status: NO_FACT } } },
+  { id: 'M4', graph: 'seed', message: 'B사 서버 메모리를 64GB로 늘렸대.', tasks: ['fact'], expect: { fact: { status: NO_FACT } } },
+])
+
 // L143 (flag EGDESK_MEMBRAIN_SUBJECT_DETAIL): the five create-judgment sentences (--live-create), asked as planCreate on --graph (the work seed graph: subject '회사 서버', now = computer/MacBook/..., plan = server rack).
 // expect.create: { status: [..] allowed planCreate statuses, statement?: the statement answer, subject?: the subject answer }.
 //   A proposal sentence: statement and subject must both be the named ones (C4: the app's own status is 'none' (plan_exists) because the graph holds the plan already, so the status list allows it).

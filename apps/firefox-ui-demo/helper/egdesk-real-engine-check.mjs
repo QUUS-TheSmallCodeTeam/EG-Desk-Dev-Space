@@ -102,6 +102,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_MEMBRAIN_REPLACE', // round l 6th pass (L141): a new present leaves out the part the message says was replaced; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_PAST', // round l (L117): MemBrain records a past state of a real thing; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_PLAN_TIME', // round l (L112): the plan's time is recorded with a MemBrain-created plan; lives in the bridge's ontology job, default off
+           'EGDESK_MEMBRAIN_CHANGE_FACT', // round l 8th pass (L149): a changed value is kept as a fact; a present with the same composition is not proposed; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_FACT_TARGETS', // round l (L138): the fact target question lists only the things the person's records use; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_FACTS', // round l (L114): fact memo of the bridge's ontology job like the flag below, default off
            'EGDESK_MEMBRAIN_ONTOLOGY', // round j (L71): the plan-change confirmation route and MemBrain's ontology job; they live in the bridge's ontology HTTP handler, not in the turn's decisionContext, default off

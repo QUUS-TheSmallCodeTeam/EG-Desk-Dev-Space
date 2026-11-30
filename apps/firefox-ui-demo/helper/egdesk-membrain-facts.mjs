@@ -34,6 +34,13 @@ export const FACT_KINDS = Object.freeze({
   fact: 'The message states a concrete fact (a value, number, amount, date or specification) as true about one real thing of the person that is listed in the knowledge base.',
   other: 'Anything else: a question, an assumption or what-if, a request, something about another person or company, how a thing is set up now or will be (a state or a plan), or general talk.',
 })
+// Round l 8th pass (L149, flag EGDESK_MEMBRAIN_CHANGE_FACT, default off; model instruction only): 'we raised the server memory to 64GB' is a change of a listed thing's value, not a plan and not
+// a plain fact. This kind says so; with it the value after the change is kept as the fact about that thing (same write as a fact). The decision model chooses.
+export const FACT_KINDS_CHANGE = Object.freeze({
+  fact: FACT_KINDS.fact,
+  changed: 'The message says that the value of a listed thing, or of one of its parts, was changed to a new value (a size or an amount raised, lowered or swapped). The value after the change is now the fact about that thing.',
+  other: FACT_KINDS.other,
+})
 export const MAX_FACT_TARGETS = 200
 export const SAID_CHARS = 60
 
@@ -68,7 +75,7 @@ const focusedDescription = (graph, nodes, item) => {
  * planFact({ graph, message, client, thresholds?, timeoutMs?, signal? })
  * → { status: 'fact', fact: { conceptId, label }, receipt } | { status: 'none'|'uncertain'|'fallback'|'skipped', reason?, receipt? }
  */
-export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false } = {}) {
+export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false, changeFact = false } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   const earlier = cleanRecent(recent)
@@ -78,7 +85,7 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
   const options = uniqueOptions([...targets.map(item => ({ label: item.label, description: focus ? focusedDescription(graph, nodes, item) : compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
     { label: FACT_NONE, description: focus ? FACT_NONE_FOCUSED : 'The message is about something none of the listed things is.', item: null }])
   const questions = [
-    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(focus ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS)),
+    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(changeFact === true ? { ...FACT_KINDS_CHANGE, ...(focus ? { fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : {}) } : focus ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS)),
     choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}`, options),
   ]
   let result
@@ -87,7 +94,7 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
   const kind = readChoice(result.answers, 'membrain_fact_kind', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { useCase: 'membrain.fact', usage: result.usage, kind: { value: kind.value, confidence: kind.confidence, state: kind.state } }
   if (kind.state !== 'accepted') return { status: 'uncertain', receipt }
-  if (kind.value !== 'fact') return { status: 'none', receipt }
+  if (kind.value !== 'fact' && !(changeFact === true && kind.value === 'changed')) return { status: 'none', receipt }
   const pick = readChoice(result.answers, 'membrain_fact_target', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   receipt.target = { value: pick.value, confidence: pick.confidence, state: pick.state }
   if (pick.state !== 'accepted') return { status: 'uncertain', receipt }
