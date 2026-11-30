@@ -249,7 +249,7 @@ function parseFrontmatter(markdown) {
   return { data, body };
 }
 
-function titleFromBody(body, fallback) {
+export function titleFromBody(body, fallback) {
   const heading = body.match(/^#\s+(.+)$/m);
   if (heading) return heading[1].trim();
   return fallback;
@@ -292,7 +292,7 @@ function syntheticSummaryForId(id) {
   return 'Referenced concept without a dedicated Markdown page yet.';
 }
 
-function labelForId(id) {
+export function labelForId(id) {
   return id
     .split(/[./_-]+/)
     .filter(Boolean)
@@ -319,22 +319,22 @@ function normalizeAbbreviations(value) {
     .filter(([, entries]) => entries.length));
 }
 
-async function main() {
-  const files = await walkMarkdownFiles(ONTOLOGY_ROOT);
+// Pure: markdown entries [{ ontologyRelativePath, markdown }] (sorted by caller) -> graph.
+// extraSnapshotStatuses: statuses the operational store may write (superseded, cancelled) that the seed vocabulary lacks.
+export function buildGraphFromMarkdown(entries, { extraSnapshotStatuses = [] } = {}) {
   const nodes = [];
   const pathToId = new Map();
   const sourceParts = [];
 
-  for (const filePath of files) {
-    const markdown = await readFile(filePath, 'utf8');
+  for (const { ontologyRelativePath, markdown } of entries) {
     sourceParts.push(markdown);
     const { data, body } = parseFrontmatter(markdown);
-    const relativePath = path.relative(REPO_ROOT, filePath);
-    const ontologyRelativePath = path.relative(ONTOLOGY_ROOT, filePath);
+    const relativePath = path.posix.join('ontology', ontologyRelativePath.split(path.sep).join('/'));
     const id = data.id || ontologyRelativePath.replace(/\.md$/, '').replace(/[\\/]/g, '.');
     const node = {
       id,
-      label: titleFromBody(body, labelForId(id)),
+      // Optional `label:` frontmatter (only written by the operational-store export when a label drifted from the body heading, e.g. a cancelled plan).
+      label: typeof data.label === 'string' && data.label ? data.label : titleFromBody(body, labelForId(id)),
       type: data.type || 'concept',
       layer: data.layer || layerForId(id),
       summary: data.summary || '',
@@ -489,7 +489,7 @@ async function main() {
       occurrences: node.occurrences,
       referenceEdges: node.referenceEdges,
     }));
-  const allowedSnapshotStatuses = new Set(['observed', 'planned', 'historical']);
+  const allowedSnapshotStatuses = new Set(['observed', 'planned', 'historical', ...extraSnapshotStatuses]);
   const snapshotIds = new Set();
   const allOccurrences = [];
   for (const snapshot of snapshots) {
@@ -568,6 +568,14 @@ async function main() {
     referenceEdges: referenceEdges.sort((a, b) => a.id.localeCompare(b.id)),
   };
 
+  return graph;
+}
+
+async function main() {
+  const files = await walkMarkdownFiles(ONTOLOGY_ROOT);
+  const entries = [];
+  for (const filePath of files) entries.push({ ontologyRelativePath: path.relative(ONTOLOGY_ROOT, filePath), markdown: await readFile(filePath, 'utf8') });
+  const graph = buildGraphFromMarkdown(entries);
   const serialized = `${JSON.stringify(graph, null, 2)}\n`;
   if (process.argv.includes('--check')) {
     const existing = await readFile(OUTPUT_PATH, 'utf8').catch(() => '');
@@ -583,7 +591,9 @@ async function main() {
   console.log(`Wrote ${path.relative(REPO_ROOT, OUTPUT_PATH)} (${graph.nodeCount} nodes, ${graph.edgeCount} edges)`);
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}

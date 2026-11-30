@@ -205,3 +205,18 @@ A Board is a runtime-layer `place` node `board:<boardId>` (label = Board title, 
 the `membrainLog` entry (kind `place_topics` / `place_sync`) has `provenance.confirmedByPerson: false`. One transaction with the import-time checks; same Board and topic update one edge; a repeated turn id counts once.
 `revertChange` undoes an entry while its rows still hold what it wrote. A renamed Board renames the node; a trashed or deleted Board removes the node and its edges (an entry with `removed` rows, revertible);
 a restored Board is rebuilt from the Desk's `place_topics` record. The Desk record stays the source. The ontology window draws snapshots and occurrences only, so these nodes and edges are in the data but not yet drawn there. No schema or user_version change.
+## Seed export and semantic comparison (development tools)
+
+Not app behaviour; they never touch the live store or the repository `ontology/`. Use a copy of the database.
+
+```sh
+# export the store's current graph in seed form (md + graph.json) into a NEW or EMPTY folder
+node scripts/egdesk-ontology-seed-export.mjs --db <copy>/ontology.sqlite --out <dir>
+# compare two graphs (each: .sqlite copy, graph.json, or a seed folder); structure and semantics are reported separately
+node scripts/egdesk-ontology-compare-cli.mjs <A> <B> [--subject-map a=b] [--structure-only] [--json]
+```
+
+Exit codes: 0 both pass, 1 any fail, 3 structure passes but semantics unverified, 2 usage/load error. Semantic scope: per-subject time assignment
+(현재/계획/과거/취소), snapshot status, `continues_from` chain, occurrence concept identity (id/alias). Body gist is not judged
+(RWS-0027: structure/hash/link PASS is not semantic preservation). Operational labels that drifted from the body heading (cancelled plans)
+are exported as an optional `label:` frontmatter key, which the generator honours.
