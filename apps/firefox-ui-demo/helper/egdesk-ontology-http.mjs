@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { scopeSeed } from './egdesk-ontology-seed-scope.mjs'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { request as httpRequest } from 'node:http'
 import fs from 'node:fs'
@@ -211,7 +212,7 @@ export function verifyOntologyBaseline(baselinePath) {
   privateFile(baselinePath, MAX_SEED_BYTES)
 }
 
-export function openBoundOntologyStore({ binding, dataDir, openStore }) {
+export function openBoundOntologyStore({ binding, dataDir, openStore, seedScope = 'full' }) {
   if (!binding || !HEX.test(binding.profileId || '') || typeof openStore !== 'function') throw new Error('Ontology store binding unavailable')
   const { dbPath, baselinePath } = ontologyStoragePaths({ dataDir, profileId: binding.profileId })
   let opened = null
@@ -223,7 +224,9 @@ export function openBoundOntologyStore({ binding, dataDir, openStore }) {
       // Markdown. Preserve its exact bytes without claiming any match.
       const rawGraphJson = privateFile(baselinePath, MAX_SEED_BYTES)
       const graph = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(rawGraphJson).replace(/^\uFEFF/, ''))
-      opened.importGraph(graph, { rawGraphJson, sourceDocuments: [], sourceLabel: 'legacy-graph-baseline' })
+      // Round l (L100): 'system' leaves the work subjects out of the FIRST import only; any other value is the unchanged whole seed.
+      const seed = seedScope === 'system' ? scopeSeed({ graph, rawGraphJson, sourceDocuments: [] }, 'system') : { graph, rawGraphJson, sourceDocuments: [] }
+      opened.importGraph(seed.graph, { rawGraphJson: seed.rawGraphJson, sourceDocuments: seed.sourceDocuments, sourceLabel: seedScope === 'system' ? 'legacy-graph-baseline:system-scope' : 'legacy-graph-baseline' })
     }
     if (!opened.integrity().ok) throw new Error('Ontology integrity check failed')
     return opened
