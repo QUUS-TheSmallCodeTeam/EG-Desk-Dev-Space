@@ -55,6 +55,22 @@ export function ceilingNarrows(ceiling) {
     || ceiling.terminal === 'none' || ceiling.network === 'off' || ceiling.mcp === 'none')
 }
 
+/**
+ * Round k (L80, EGDESK_CLAUDE_BOARD): a Claude member's ceiling is carried by switching off the Claude Code built-in tools the narrowed axes name
+ * (--disallowedTools, names only); EG-Desk's own browser tools are already filtered by ceilingAllowsBrowserTool. The 'mcp: none' axis has no
+ * Claude equivalent (EG-Desk's own tools are MCP too), so it stays refused. null = nothing to switch off.
+ */
+export function claudeCeilingEnforceable(ceiling) { return !ceilingNarrows(ceiling) || ceiling.mcp !== 'none' }
+export function claudeCeilingOverrides(ceiling) {
+  if (!ceilingNarrows(ceiling)) return null
+  const off = []
+  if (ceiling.terminal === 'none') off.push('Bash', 'BashOutput', 'KillShell', 'Monitor')
+  if (ceiling.files !== 'write') off.push('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
+  if (ceiling.network === 'off') off.push('WebFetch', 'WebSearch')
+  if (ceiling.browser !== 'interact') off.push('mcp__computer-use', 'mcp__computer_use')
+  return off.length ? { egdeskDisallowedTools: [...new Set(off)] } : null
+}
+
 export function ceilingAllowsBrowserTool(ceiling, tool) {
   if (!ceiling || ceiling.browser === 'interact') return true
   return ceiling.browser === 'observe' && BROWSER_OBSERVE_TOOLS.has(tool)

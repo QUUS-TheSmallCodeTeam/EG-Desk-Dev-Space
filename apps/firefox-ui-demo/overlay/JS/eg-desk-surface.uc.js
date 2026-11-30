@@ -13704,6 +13704,7 @@
       profiles: codexProfileCatalog.profiles, contextResolution,
       attachments: [...inputSources, ...briefingInputs], selectedResources: [...inputSources, ...briefingInputs],
       supportsBoardDelivery: codex.boardDeliverySupported === true, selfName: SELF_MEMBER,
+      claudeBoard: Array.isArray(codex.chatCapabilities) && codex.chatCapabilities.includes('claude-board'), // round k (L80): EGDESK_CLAUDE_BOARD
       ...(wire && { ...wire, browserScope: inheritedBounded || !!wire.executionPolicy }),
     };
     const content = message.trim();
@@ -13768,7 +13769,7 @@
   }
 
   function mountComposerMention(input, thread, memory, { onChange } = {}) {
-    const names = ChatComposer.mentionNames(thread, SELF_MEMBER, codexProfileCatalog.status === 'ready' ? { profiles: codexProfileCatalog.profiles } : {});
+    const names = ChatComposer.mentionNames(thread, SELF_MEMBER, { ...(codexProfileCatalog.status === 'ready' ? { profiles: codexProfileCatalog.profiles } : {}), claudeBoard: typeof state !== 'undefined' && Array.isArray(state.codex?.chatCapabilities) && state.codex.chatCapabilities.includes('claude-board') });
     if (!names.length) return null;
     if (memory.threadId !== thread.id) Object.assign(memory, { threadId: thread.id, state: ChatComposer.emptyMention() });
     mountComposerMention.lists = (mountComposerMention.lists || 0) + 1;
@@ -15357,7 +15358,7 @@
             el('div', { class: 'egd-codex-empty-title' }, canStart ? '어떤 일을 함께할까요?' : activeEngine.engineId === 'claude' ? activeEngine.reason : '로그인 필요'),
           ];
           if (canStart) {
-            emptyChildren.push(el('div', { class: 'egd-codex-empty-sub' }, activeEngine.engineId === 'claude' || !codex.boardDeliverySupported
+            emptyChildren.push(el('div', { class: 'egd-codex-empty-sub' }, (activeEngine.engineId === 'claude' && !(Array.isArray(codex.chatCapabilities) && codex.chatCapabilities.includes('claude-board'))) || !codex.boardDeliverySupported
               ? '질문을 입력하고 아래에서 답변 대상을 확인하세요.' : '그냥 쓰면 기본 답변 대상으로 요청합니다. 다른 Agent는 @ 목록에서 고르세요.'));
           }
           if (activeEngine.engineId === 'codex' && !codex.authStatus.isLoggedIn) {
