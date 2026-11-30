@@ -2829,6 +2829,22 @@ export function relabelDefaultRoom(thread, engineLabel, selfName = '나', { thre
   return { title, from, to: from ? label : null };
 }
 
+/** L92 (EGDESK_REMEMBER_ENGINE): true when the bridge lists 'remember-engine'. */
+export const rememberEngineListed = capabilities => Array.isArray(capabilities) && capabilities.includes('remember-engine');
+/**
+ * L92: the peer name ('Codex', 'Claude') of a room being created. Flag off (`remember` false): the recent engine's label, read as before for a room with no Agent.
+ * Flag on: the room's own engine as chatThreadEngineId resolves it (a stored Agent's saved engine, else the remembered recent engine), so a new default room or Agent DM is
+ * named for the engine that will answer it. Codex (or an unknown, unavailable engine) is always 'Codex'. Pure: `codex` is the window's codex state.
+ */
+export function newRoomPeerName(codex, { agentProfileId = null, profileEnabled = false, remember = false } = {}) {
+  try {
+    const thread = remember ? { agentProfileId, profileEnabled: profileEnabled === true } : {};
+    const engineId = chatThreadEngineId(thread, codex || {});
+    if (engineId === DEFAULT_CHAT_ENGINE_ID) return 'Codex';
+    return chatEngineChoices(codex?.engines, codex?.authStatus).find(choice => choice.id === engineId)?.label || 'Codex';
+  } catch { return 'Codex'; }
+}
+
 /** L79: the name a restored room without a stored title gets: its own engine's label ('Claude' for a Claude room), 'Codex' when the engine is unknown. Same words relabelDefaultRoom writes. */
 export function defaultRoomEngineLabel(engineId, engines = null) {
   try {
