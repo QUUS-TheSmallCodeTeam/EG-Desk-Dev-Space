@@ -783,7 +783,12 @@ export class OntologyStore {
       if (follows) addEdge(oldRoot.refId, 'continues_as', rootRef);
       const edgeRows = referenceEdges.map((edge, index) => ({ id: docId + ':reference:' + index + ':' + edge.sourceRef + ':' + edge.relation + ':' + edge.targetRef, ...edge, declaredBy: docId }));
       const docBody = retitle(body, '', label, true);
-      const docRecord = { ...conceptRecord(docId, label, 'composite_snapshot', 'runtime', docBody), path: 'ontology/snapshots/' + subjectId + '.' + slice + '.md', ontologyPath: 'snapshots/' + subjectId + '.' + slice + '.md',
+      // Main (real window 04:10): a subject that already had a snapshot of this slice (the old present now past keeps its file name) gets the snapshot id in the
+      // file name, so the seed export never sees two documents on one path (EXPORT_DUPLICATE_PATH). A first snapshot of a slice keeps the plain name.
+      const takenPaths = new Set(graph.nodes.map(node => node.ontologyPath).filter(Boolean));
+      const plainPath = 'snapshots/' + subjectId + '.' + slice + '.md';
+      const docPath = takenPaths.has(plainPath) ? 'snapshots/' + snapshotId.replace(/[^\p{L}\p{N}._-]+/gu, '-') + '.md' : plainPath;
+      const docRecord = { ...conceptRecord(docId, label, 'composite_snapshot', 'runtime', docBody), path: 'ontology/' + docPath, ontologyPath: docPath,
         subjectId, snapshotId, timeSlice: slice, snapshotStatus: status, continuesFrom, rootRef, occurrences: occurrences.map(item => ({ ...item })), referenceEdges: referenceEdges.map(edge => ({ ...edge })) };
       docRecord.summary = clip(docBody);
       added.push({ collection: 'nodes', key: docId, record: docRecord });

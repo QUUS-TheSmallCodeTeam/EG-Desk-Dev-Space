@@ -209,3 +209,17 @@ test('independently built graphs: subject map lines up different subject ids; bo
 });
 
 // The CLI test (it spawns node) lives in egdesk-ontology-roundtrip-cli.test.mjs, so this file runs under the no-spawn test guard.
+
+// Main (real window 04:10, work seed): a present created over the seed's present kept the seed's file name, so the export failed with EXPORT_DUPLICATE_PATH.
+test('a MemBrain-created present over the seed present gets its own seed path; the export and its self check run', async t => {
+  const { store } = storeWithSeed(t);
+  store.applySnapshotCreate({ mode: 'present', subject: { existingId: 'company-server' }, components: [{ key: 'c0', parentKey: null, relation: 'runs_on', kind: 'hardware',
+    newConcept: { label: 'NAS 장비', body: '# NAS 장비\n\n본문' } }], body: '# 새 현재\n\n본문', provenance: { confirmationId: 'path-check' } });
+  const graph = store.readGraph();
+  const paths = graph.nodes.map(n => n.ontologyPath).filter(Boolean);
+  assert.equal(new Set(paths).size, paths.length, 'no two nodes share a seed path');
+  const present = graph.snapshots.find(s => s.timeSlice === 'present');
+  assert.notEqual(graph.nodes.find(n => n.id === present.id).ontologyPath, 'snapshots/company-server.present.md');
+  const { exported } = await roundTrip(t, graph);
+  assert.ok(exported.check, 'the export ran its self check');
+});
