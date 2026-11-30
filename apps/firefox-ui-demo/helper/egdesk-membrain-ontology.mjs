@@ -239,7 +239,7 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
  *   With both, a proposal from an Agent's conversation is written as that Agent's own record (the common layer stays as it is) unless the person
  *   confirms with scope 'common' (the 'promote' button). Without them (flag off) nothing below changes.
  */
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, subjectDetail = false } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -254,6 +254,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   // Round l (L117, flag EGDESK_MEMBRAIN_PAST, default off; only with the create flag): a past state of a real thing may be recorded too.
   const pastOn = () => { try { return createOn() && (typeof past === 'function' ? past() : past) === true } catch { return false } }
   // Round l 6th pass (L141, flag EGDESK_MEMBRAIN_REPLACE, default off; only with the create flag): a new present leaves out the part the message says was replaced.
+  const subjectDetailOn = () => { try { return createOn() && (typeof subjectDetail === 'function' ? subjectDetail() : subjectDetail) === true } catch { return false } }
   const replaceOn = () => { try { return createOn() && (typeof replace === 'function' ? replace() : replace) === true } catch { return false } }
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG, default off): the change record also keeps the room's name and a short piece of the message, for the ontology window. Off: provenance is as before.
   const windowLogOn = () => { try { return (typeof windowLog === 'function' ? windowLog() : windowLog) === true && typeof roomOf === 'function' } catch { return false } }
@@ -343,7 +344,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       // Round l (L101): not a report on an open plan. Is it the present state or a plan of a real thing (a new subject, or a listed one)? Nothing is written here.
       const made = log.find(row => row?.provenance?.messageHash === said && String(row?.kind).startsWith('create'))
       if (made) return { status: 'applied', changeId: made.changeId }
-      const found = await planCreate({ graph, message: text, client, thresholds, planTime: planTimeOn(), sentAt: now(), recent: await earlierOf(turn, text), ...(pastOn() ? { past: true } : {}), ...(replaceOn() ? { replace: true } : {}) })
+      const found = await planCreate({ graph, message: text, client, thresholds, planTime: planTimeOn(), sentAt: now(), recent: await earlierOf(turn, text), ...(pastOn() ? { past: true } : {}), ...(replaceOn() ? { replace: true } : {}), ...(subjectDetailOn() ? { subjectDetail: true } : {}) })
       if (found.status === 'create') {
         const { create } = found
         if (create.drop && resting()) delete create.drop // the other provider answers now: this judgment rests, everything is carried over as before

@@ -81,3 +81,16 @@ export const LIVE_FACT_SCENARIOS = Object.freeze([
   { id: 'F5', graph: 'seed', message: 'B사 맥북은 2023년에 샀대.', tasks: ['fact'], expect: { fact: { status: NO_FACT } } },
   { id: 'F6', graph: 'seed', message: '옆 사무실 서버 랙은 200만 원이었대.', tasks: ['fact'], expect: { fact: { status: NO_FACT } } },
 ])
+
+// L143 (flag EGDESK_MEMBRAIN_SUBJECT_DETAIL): the five create-judgment sentences (--live-create), asked as planCreate on --graph (the work seed graph: subject '회사 서버', now = computer/MacBook/..., plan = server rack).
+// expect.create: { status: [..] allowed planCreate statuses, statement?: the statement answer, subject?: the subject answer }.
+//   A proposal sentence: statement and subject must both be the named ones (C4: the app's own status is 'none' (plan_exists) because the graph holds the plan already, so the status list allows it).
+//   A no-proposal sentence: status 'none' or 'uncertain' (a new-subject proposal would be a wrong answer).
+const NO_CREATE = Object.freeze(['none', 'uncertain'])
+export const LIVE_CREATE_SCENARIOS = Object.freeze([
+  { id: 'C1', graph: 'seed', message: '회사 서버 NAS로 옮기는 거 끝났어. 맥북은 이제 안 써.', tasks: ['create'], expect: { create: { status: ['create'], statement: 'present', subject: '회사 서버' } } },
+  { id: 'C2', graph: 'seed', message: '우리 회사 서버는 지금 맥북 한 대로 돌아가.', tasks: ['create'], expect: { create: { status: ['create'], statement: 'present', subject: '회사 서버' } } },
+  { id: 'C3', graph: 'seed', message: 'B사 서버는 NAS로 옮겼대.', tasks: ['create'], expect: { create: { status: NO_CREATE } } },
+  { id: 'C4', graph: 'seed', message: '회사 서버를 내년에 서버 랙으로 바꿀 거야.', tasks: ['create'], expect: { create: { status: ['create', 'none'], statement: 'plan', subject: '회사 서버' } } },
+  { id: 'C5', graph: 'seed', message: '서버 NAS로 바꿀지 아직 고민 중이야.', tasks: ['create'], expect: { create: { status: NO_CREATE } } },
+])
