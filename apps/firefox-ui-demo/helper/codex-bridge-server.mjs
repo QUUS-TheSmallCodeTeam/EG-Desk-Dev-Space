@@ -47,6 +47,7 @@ import { createFallbackDecisionClient, decisionFallbackEnabled, stampCalibration
 import { createDecisionTransport } from './egdesk-decision-transport.mjs'
 import { createDecisionActivity, createDecisionWarmup, warmupConfigFromEnv } from './egdesk-decision-warmup.mjs'
 import { openDecisionCredentialStore } from './egdesk-decision-credential.mjs'
+import { createDecisionProviderUi, decisionProviderUiEnabled } from './egdesk-decision-provider-ui.mjs'
 import { applyUpperBundle, describeUpperBundle, hudRoutingCapability, modeGatedClient } from './egdesk-upper-bundle.mjs'
 import { createScreenRecordingService } from './egdesk-screen-recording.mjs'
 import { createBrowserToolService } from './egdesk-browser-tool-runtime.mjs'
@@ -289,8 +290,9 @@ const bridgeSettings = openBridgeSettings({ dataDir: path.join(dataDir, 'setting
 // file with a GEMINI_API_KEY=... line (default <data>/settings/gemini-decision-key.txt), used only while no Gemini key is saved in the store.
 const decisionProvider = decisionProviderFromEnv(process.env, { hasGeminiKey: () => openDecisionCredentialStore({ dataDir: path.join(dataDir, 'settings'), provider: 'gemini',
   keyFile: process.env.EGDESK_GEMINI_DECISION_KEY_FILE || null, keyFileName: 'gemini-decision-key.txt' }).getApiKey() !== null }) // L110: the key is only tested for presence, and only with EGDESK_DECISION_PROVIDER_AUTO=on
+const decisionProviderUiOn = decisionProviderUiEnabled(process.env) // round l (L121, flag EGDESK_DECISION_PROVIDER_UI=on, default off): provider status line and per-provider key save/clear; a Gemini key file then wins and is never overwritten
 const decisionCredentials = openDecisionCredentialStore({ dataDir: path.join(dataDir, 'settings'), provider: decisionProvider,
-  keyFile: process.env.EGDESK_GEMINI_DECISION_KEY_FILE || null, keyFileName: 'gemini-decision-key.txt' })
+  keyFile: process.env.EGDESK_GEMINI_DECISION_KEY_FILE || null, keyFileName: 'gemini-decision-key.txt', keyFilePriority: decisionProviderUiOn })
 const decisionEndpoint = DECISION_PROVIDERS[decisionProvider].endpoint
 const decisionBudgetStore = openDecisionBudgetStore({ dataDir: path.join(dataDir, 'settings') })
 // Content-free threshold-calibration record (canon 5.3): numbers and closed words only, own 0600 file, never exported.
@@ -311,8 +313,9 @@ const decisionMainClient = createDecisionClient({ provider: decisionProvider, ge
 // when the main provider cannot answer; its answer is judged with its own settings (egdesk-decision-provider-fallback.mjs). Off: none of this exists and decisionClientBase is the plain client.
 const decisionFallbackOn = decisionFallbackEnabled(process.env)
 const decisionOtherProvider = decisionProvider === 'gemini' ? 'openai' : 'gemini'
-const decisionOtherCredentials = decisionFallbackOn ? openDecisionCredentialStore({ dataDir: path.join(dataDir, 'settings'), provider: decisionOtherProvider,
-  keyFile: decisionOtherProvider === 'gemini' ? (process.env.EGDESK_GEMINI_DECISION_KEY_FILE || null) : null, keyFileName: 'gemini-decision-key.txt' }) : null
+const decisionOtherStore = (decisionFallbackOn || decisionProviderUiOn) ? openDecisionCredentialStore({ dataDir: path.join(dataDir, 'settings'), provider: decisionOtherProvider,
+  keyFile: decisionOtherProvider === 'gemini' ? (process.env.EGDESK_GEMINI_DECISION_KEY_FILE || null) : null, keyFileName: 'gemini-decision-key.txt', keyFilePriority: decisionProviderUiOn }) : null
+const decisionOtherCredentials = decisionFallbackOn ? decisionOtherStore : null
 const decisionConfigured = () => decisionCredentials.getApiKey() !== null || (decisionOtherCredentials !== null && decisionOtherCredentials.getApiKey() !== null)
 const decisionClientBase = !decisionFallbackOn ? decisionMainClient : createFallbackDecisionClient({
   main: { provider: decisionProvider, client: decisionMainClient, hasKey: () => decisionCredentials.getApiKey() !== null },
@@ -323,6 +326,13 @@ const decisionClientBase = !decisionFallbackOn ? decisionMainClient : createFall
 // u4: developer flag EGDESK_DECISION_CALL_LOG=on (default off): every decision call is noted as a closed row (kind, start/end ms, input and cached tokens, outcome) around THE client; off, this is the client itself
 const decisionCallLog = decisionCallLogFromEnv(process.env)
 const decisionClient = recordDecisionCalls(decisionClientBase, decisionCallLog)
+// L121: the settings screen's provider block; each provider's key is checked by that provider's own client (the key is passed in, never read from a store here)
+const decisionProviderUi = !decisionProviderUiOn ? null : (() => {
+  const checker = provider => createDecisionClient({ provider, getApiKey: () => null, budget: decisionBudget, fetchImpl: decisionTransport.fetch })
+  const stores = { [decisionProvider]: decisionCredentials, [decisionOtherProvider]: decisionOtherStore }
+  return createDecisionProviderUi({ main: decisionProvider, stores, fallback: decisionFallbackOn ? decisionClientBase.fallback : null,
+    verifiers: { [decisionProvider]: key => decisionClient.verifyKey(key), [decisionOtherProvider]: key => checker(decisionOtherProvider).verifyKey(key) } })
+})()
 // the calibration log's entries name the provider that answered (closed word; the turn's own answer when the call log knows the turn, else the latest)
 const decisionCalibrationLog = decisionFallbackOn ? stampCalibrationProvider(decisionCalibrationLogBase, () => decisionClientBase.fallback.lastProvider()) : decisionCalibrationLogBase
 const decisionWarmup = decisionActivity ? createDecisionWarmup({ client: decisionClient, activity: decisionActivity, mode: () => decisionWarmupConfig.mode,
@@ -802,7 +812,7 @@ const handleRoomAccountHttp = createRoomAccountHttpHandler({ chat, enabled: () =
 // Settings → 결정 모델 · OpenAI Decisions: key status/save/remove and the mode (works signed out).
 const handleDecisionHttp = createDecisionHttpHandler({ store: decisionCredentials, verifyKey: key => decisionClient.verifyKey(key),
   budget: decisionBudget, model: decisionClient.model, mode: bridgeSettings.decisionContext, port: BRIDGE_PORT, boardPresentation: handleBoardPresentationHttp,
-  warmup: decisionWarmup, onSettingsChanged: () => { browserDecisionGeneration++ } })
+  providerUi: decisionProviderUi, warmup: decisionWarmup, onSettingsChanged: () => { browserDecisionGeneration++ } })
 // Round j (L71, flag EGDESK_MEMBRAIN_ONTOLOGY=on, default off): the person's confirmation of a proposed plan change starts MemBrain's background ontology
 // job. The decision model picks what changes; the subscription engine writes the new text on a private one-off turn of the confirming conversation
 // (chat.internalText, no run or message); the store's write path applies it. Flag off: no object, no route, no capability.

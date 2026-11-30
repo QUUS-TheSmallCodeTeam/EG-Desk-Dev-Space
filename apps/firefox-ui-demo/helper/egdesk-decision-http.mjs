@@ -24,13 +24,14 @@ const ROUTES = new Set(['/decision/status', '/decision/credential', '/decision/m
 // mode: the bridge-settings adapter { mode, saved, persisted, save(mode) } (optional).
 // Revoke Board grants synchronously after each successful save, before returning status.
 // onSettingsChanged is the existing notifier for the other Decisions surfaces.
-export function createDecisionHttpHandler({ store, verifyKey, budget = null, model = null, mode = null, modes = ['off', 'advisory', 'on'], port = 39218, onSettingsChanged = () => {}, boardPresentation = null, warmup = null } = {}) {
+export function createDecisionHttpHandler({ store, verifyKey, budget = null, model = null, mode = null, modes = ['off', 'advisory', 'on'], port = 39218, onSettingsChanged = () => {}, boardPresentation = null, warmup = null, providerUi = null } = {}) {
   if (!store || typeof verifyKey !== 'function') throw new TypeError('store and verifyKey are required')
   const modeStatus = () => (mode ? { mode: mode.mode, saved: mode.saved, persisted: mode.persisted, modes: [...modes] } : null)
   const status = () => ({ configured: store.getApiKey() !== null, store: store.status, keyHint: store.hint(), savedAt: store.savedAt(),
     model,
     ...(boardPresentation ? { boardRevision: boardPresentation.settingsRevision() } : {}),
     ...(warmup ? { warmup: warmup.stats() } : {}),
+    ...(providerUi ? { providers: providerUi.status() } : {}), // L121 (flag EGDESK_DECISION_PROVIDER_UI): absent while off
     budget: budget ? budget.snapshot() : null, mode: mode ? mode.mode : null })
   return async (req, res, url) => {
     if (!ROUTES.has(url.pathname)) return false
@@ -65,11 +66,21 @@ export function createDecisionHttpHandler({ store, verifyKey, budget = null, mod
         else sendJson(res, 200, status())
         return true
       }
+      // L121: with providerUi the credential routes name a provider (body.provider on POST, ?provider= on DELETE); without it, `store` and `verifyKey` as before.
+      const body0 = req.method === 'POST' ? await readJsonBody(req, { maxBytes: BODY_LIMIT }) : null
+      let target = { store, verifyKey }
+      if (providerUi) {
+        const word = req.method === 'POST' ? (body0?.provider ?? providerUi.main) : (url.searchParams.get('provider') ?? providerUi.main)
+        const picked = providerUi.store(word)
+        if (!picked) { sendJson(res, 400, { error: 'provider must be gemini or openai', code: 'DECISION_PROVIDER_INVALID' }); return true }
+        target = { store: picked, verifyKey: providerUi.verify(word) }
+        if (picked.source === 'file' && (req.method === 'POST' || req.method === 'DELETE')) { sendJson(res, 409, { error: 'The key file is in use and is not overwritten', code: 'DECISION_KEY_FILE_IN_USE' }); return true }
+      }
       if (req.method === 'POST') {
-        const body = await readJsonBody(req, { maxBytes: BODY_LIMIT })
+        const body = body0
         if (!validDecisionApiKey(body.apiKey)) { sendJson(res, 400, { error: 'This does not look like an API key', code: 'DECISION_KEY_INVALID' }); return true }
-        if (!store.writable) { sendJson(res, 409, { error: 'The key cannot be saved on this computer', code: 'DECISION_STORE_UNAVAILABLE', store: store.status }); return true }
-        const verified = await verifyKey(body.apiKey)
+        if (!target.store.writable) { sendJson(res, 409, { error: 'The key cannot be saved on this computer', code: 'DECISION_STORE_UNAVAILABLE', store: target.store.status }); return true }
+        const verified = await target.verifyKey(body.apiKey)
         if (!SAVE_ON.has(verified?.status)) {
           sendJson(res, 422, { error: 'The provider did not accept this key', code: 'DECISION_KEY_REJECTED', verification: verified?.status || 'unreachable' })
           return true
@@ -77,11 +88,11 @@ export function createDecisionHttpHandler({ store, verifyKey, budget = null, mod
         // A saved key stays unless the new one verifies. An authenticated key that cannot
         // be used right now (no credit, limit, rate limit) is only worth saving when there is
         // nothing saved yet; replacing a working key with it would silently stop decisions.
-        if (verified.status !== 'verified' && store.getApiKey() !== null && body.apiKey !== store.getApiKey()) {
+        if (verified.status !== 'verified' && target.store.getApiKey() !== null && body.apiKey !== target.store.getApiKey()) {
           sendJson(res, 422, { error: 'The saved key was kept', code: 'DECISION_KEY_NOT_REPLACED', verification: verified.status })
           return true
         }
-        if (!store.save(body.apiKey)) { sendJson(res, 500, { error: 'The key could not be saved', code: 'DECISION_STORE_FAILED' }); return true }
+        if (!target.store.save(body.apiKey)) { sendJson(res, 500, { error: 'The key could not be saved', code: 'DECISION_STORE_FAILED' }); return true }
         // A successful save is a fresh credential even when key and savedAt match.
         boardPresentation?.invalidate()
         onSettingsChanged()
@@ -89,7 +100,7 @@ export function createDecisionHttpHandler({ store, verifyKey, budget = null, mod
         return true
       }
       if (req.method === 'DELETE') {
-        if (store.clear()) {
+        if (target.store.clear()) {
           boardPresentation?.invalidate()
           onSettingsChanged()
           sendJson(res, 200, status())

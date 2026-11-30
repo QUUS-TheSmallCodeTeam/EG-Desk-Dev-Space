@@ -91,12 +91,12 @@ function readKeyFileLine(keyFile) {
   } catch { return null }
 }
 
-export function openDecisionCredentialStore({ dataDir, log = defaultLog, now = Date.now, provider = 'openai', keyFile = null, keyFileName = null } = {}) {
+export function openDecisionCredentialStore({ dataDir, log = defaultLog, now = Date.now, provider = 'openai', keyFile = null, keyFileName = null, keyFilePriority = false } = {}) {
   if (provider !== 'openai' && provider !== 'gemini') throw new TypeError('provider must be openai or gemini')
   const DECISION_CREDENTIAL_FILE = provider === 'gemini' ? GEMINI_DECISION_CREDENTIAL_FILE : DEFAULT_FILE
   const say = message => { try { log(message) } catch {} }
   let status = 'unavailable', writable = false, dir = null, file = null
-  let apiKey = null, savedAt = null
+  let apiKey = null, savedAt = null, source = null // source: 'saved' (the store's own file) | 'file' (the Gemini key file) | null
   try {
     if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir)) throw Object.assign(new Error('dataDir must be absolute'), { code: 'INVALID_DATA_DIR' })
     mkdirSync(dataDir, { recursive: true, mode: 0o700 })
@@ -119,7 +119,7 @@ export function openDecisionCredentialStore({ dataDir, log = defaultLog, now = D
           say(`${DECISION_CREDENTIAL_FILE} is from a newer EG-Desk; it is left as is and the decision model stays off`)
         } else {
           ({ apiKey, savedAt } = parsed)
-          status = 'configured'; writable = true
+          status = 'configured'; writable = true; source = 'saved'
         }
       }
     } catch (error) {
@@ -142,9 +142,10 @@ export function openDecisionCredentialStore({ dataDir, log = defaultLog, now = D
 
   // keyFileName: default key file inside the canonical (realpath) store dir, so a dataDir spelled with different case still passes the canonical-path check.
   if (keyFile === null && dir && typeof keyFileName === 'string' && /^[A-Za-z0-9._-]+$/.test(keyFileName)) keyFile = path.join(dir, keyFileName)
-  if (apiKey === null && provider === 'gemini' && typeof keyFile === 'string' && path.isAbsolute(keyFile)) {
+  // keyFilePriority (round l, L121, flag EGDESK_DECISION_PROVIDER_UI): a valid key file wins over a saved key and is never overwritten or removed; save() and clear() then refuse (source 'file').
+  if ((apiKey === null || keyFilePriority === true) && provider === 'gemini' && typeof keyFile === 'string' && path.isAbsolute(keyFile)) {
     const fromFile = readKeyFileLine(keyFile)
-    if (fromFile) { ({ apiKey, savedAt } = fromFile); status = 'configured' }
+    if (fromFile) { ({ apiKey, savedAt } = fromFile); status = 'configured'; source = 'file' }
   }
 
   function write(next) {
@@ -170,28 +171,29 @@ export function openDecisionCredentialStore({ dataDir, log = defaultLog, now = D
   return Object.freeze({
     get status() { return status },
     get writable() { return writable },
+    get source() { return source },
     hint() { return decisionKeyHint(apiKey) },
     savedAt() { return savedAt },
     getApiKey() { return apiKey },
     save(value) {
       if (!validDecisionApiKey(value)) throw new TypeError('Not a plausible decision model API key')
-      if (!writable || !file) return false
+      if (!writable || !file || (keyFilePriority === true && source === 'file')) return false
       const next = { apiKey: value, savedAt: now() }
       try { write(next) }
       catch (error) {
         say(`${DECISION_CREDENTIAL_FILE} could not be saved (${errorCode(error)})`)
         return false
       }
-      apiKey = next.apiKey; savedAt = next.savedAt; status = 'configured'
+      apiKey = next.apiKey; savedAt = next.savedAt; status = 'configured'; source = 'saved'
       return true
     },
     clear() {
-      if (!file) return false
+      if (!file || (keyFilePriority === true && source === 'file')) return false
       try { unlinkSync(file) }
       catch (error) {
         if (error.code !== 'ENOENT') { say(`${DECISION_CREDENTIAL_FILE} could not be removed (${errorCode(error)})`); return false }
       }
-      apiKey = null; savedAt = null
+      apiKey = null; savedAt = null; source = null
       if (writable) status = 'missing'
       return true
     },
