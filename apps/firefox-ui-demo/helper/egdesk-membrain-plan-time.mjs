@@ -79,18 +79,24 @@ export function seoulDate(instantMs) {
 const fromUtcMs = ms => { const d = new Date(ms); return iso(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate()) }
 const dayMs = ({ year, month, day }) => Date.UTC(year, month - 1, day)
 const OFFSET_COUNT = Object.freeze({ this: 0, next: 1, after_next: 2 })
+// Round l (L117): the same arithmetic looking back, for a past state ('작년' = last year). A named month / quarter / day means its most recent occurrence not after the sending day.
+const PAST_OFFSET_COUNT = Object.freeze({ this: 0, last: -1, before_last: -2 })
+const mod = (value, size) => ((value % size) + size) % size
 
 /**
  * planPeriod({ sentAt, unit, offset, month, part, day }) → { start: 'YYYY-MM-DD', end: 'YYYY-MM-DD' } | null (when the choices do not fit together)
  * sentAt: epoch ms of the message. month/day: number | null. A named month before the sending month means that month of next year.
  */
-export function planPeriod({ sentAt, unit, offset, month = null, part = 'whole', day = null } = {}) {
+export function planPeriod({ sentAt, unit, offset, month = null, part = 'whole', day = null, direction = 'future' } = {}) {
+  const back = direction === 'past'
+  if (direction !== 'future' && !back) return null
   if (!Number.isFinite(sentAt) || !Object.hasOwn(TIME_UNITS, unit)) return null
   const today = seoulDate(sentAt)
-  const count = Object.hasOwn(OFFSET_COUNT, offset) ? OFFSET_COUNT[offset] : null
+  const counts = back ? PAST_OFFSET_COUNT : OFFSET_COUNT
+  const count = Object.hasOwn(counts, offset) ? counts[offset] : null
   const named = offset === 'named'
   if (count === null && !named) return null
-  const yearOfMonth = monthNumber => (monthNumber >= today.month ? today.year : today.year + 1)
+  const yearOfMonth = monthNumber => (back ? (monthNumber <= today.month ? today.year : today.year - 1) : (monthNumber >= today.month ? today.year : today.year + 1))
   if (unit === 'year') {
     if (count === null || part !== 'whole' || month !== null || day !== null) return null
     const year = today.year + count
@@ -102,12 +108,12 @@ export function planPeriod({ sentAt, unit, offset, month = null, part = 'whole',
     if (count !== null) {
       if (part !== 'whole') return null
       const index = Math.floor((today.month - 1) / 3) + count
-      year = today.year + Math.floor(index / 4); quarter = (index % 4) + 1
+      year = today.year + Math.floor(index / 4); quarter = mod(index, 4) + 1
     } else {
       if (!/^q[1-4]$/.test(part)) return null
       quarter = Number(part.slice(1))
       const current = Math.floor((today.month - 1) / 3) + 1
-      year = quarter >= current ? today.year : today.year + 1
+      year = back ? (quarter <= current ? today.year : today.year - 1) : (quarter >= current ? today.year : today.year + 1)
     }
     const first = (quarter - 1) * 3 + 1
     return { start: iso(year, first, 1), end: iso(year, first + 2, daysIn(year, first + 2)) }
@@ -118,7 +124,7 @@ export function planPeriod({ sentAt, unit, offset, month = null, part = 'whole',
     if (count !== null) {
       if (month !== null) return null
       const index = today.month - 1 + count
-      year = today.year + Math.floor(index / 12); monthNumber = (index % 12) + 1
+      year = today.year + Math.floor(index / 12); monthNumber = mod(index, 12) + 1
     } else {
       if (month === null) return null
       monthNumber = month; year = yearOfMonth(month)
@@ -148,7 +154,11 @@ export function planPeriod({ sentAt, unit, offset, month = null, part = 'whole',
   }
   if (day === null) return null
   let year = today.year, monthNumber = month
-  if (month === null) { monthNumber = today.month; if (day < today.day) { monthNumber += 1; if (monthNumber > 12) { monthNumber = 1; year += 1 } } }
+  if (month === null) {
+    monthNumber = today.month
+    if (back) { if (day > today.day) { monthNumber -= 1; if (monthNumber < 1) { monthNumber = 12; year -= 1 } } }
+    else if (day < today.day) { monthNumber += 1; if (monthNumber > 12) { monthNumber = 1; year += 1 } }
+  }
   else year = yearOfMonth(month)
   if (day > daysIn(year, monthNumber)) return null
   const date = iso(year, monthNumber, day)
@@ -160,7 +170,7 @@ export function planPeriod({ sentAt, unit, offset, month = null, part = 'whole',
  *   | { basis, unit, start, end }  (start/end null unless the base is the sending moment and every counting answer is accepted)
  * The decision model's answers only; a failed or unsure counting answer leaves the dates empty and never blocks the plan.
  */
-export function readPlanTime(answers, { sentAt, thresholds: overrides } = {}) {
+export function readPlanTime(answers, { sentAt, thresholds: overrides, direction = 'future' } = {}) {
   const thresholds = decisionThresholds(overrides)
   const read = name => readChoice(answers, name, { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const presence = read('time_presence')
@@ -173,7 +183,7 @@ export function readPlanTime(answers, { sentAt, thresholds: overrides } = {}) {
   if (base !== 'sent_at' || !unit) return result
   const offset = read('time_offset'), month = read('time_month'), part = read('time_part'), day = read('time_day')
   if (![offset, month, part, day].every(answer => answer.state === 'accepted')) return result
-  const period = planPeriod({ sentAt, unit, offset: offset.value, month: month.value === MONTH_NONE ? null : Number(month.value), part: part.value, day: day.value === MONTH_NONE ? null : Number(day.value) })
+  const period = planPeriod({ sentAt, unit, offset: offset.value, month: month.value === MONTH_NONE ? null : Number(month.value), part: part.value, day: day.value === MONTH_NONE ? null : Number(day.value), ...(direction === 'past' ? { direction } : {}) })
   return period ? { ...result, ...period } : result
 }
 
@@ -202,4 +212,33 @@ export function plannedTimeRecord(readTime, expression) {
   if (!readTime) return null
   if (readTime.basis !== 'sent_at' && !expression) return null
   return { expression: expression ?? null, basis: readTime.basis, unit: readTime.unit ?? null, start: readTime.start ?? null, end: readTime.end ?? null }
+}
+
+// ---- Round l (L117): the time of a plan CHANGE, and of a past state (flag EGDESK_MEMBRAIN_PAST) ----
+const PAST_TIME_PRESENCE = Object.freeze({
+  has: 'The message says WHEN the past state was so (a year, a month, a season, or an event it lasted until).',
+  none: 'The message does not say when the past state was so.',
+})
+const PAST_TIME_BASES = Object.freeze({
+  sent_at: 'The time is counted back from the moment the message was sent (last year, two years ago, last month, in March).',
+  other_event: 'The time is counted from another event or date named in the message (before the move, until the launch).',
+  unknown: 'It is not possible to tell what the time is counted from.',
+})
+const PAST_TIME_OFFSETS = Object.freeze({
+  this: 'The period that contains the sending moment (this year, this month).',
+  last: 'The period right before it (last year, last month, last week, yesterday).',
+  before_last: 'Two periods back (the year before last, two months ago).',
+  named: 'The period is named in the words themselves (March, the 2nd quarter, the 5th), not counted from now.',
+})
+/** The same seven questions as planTimeQuestions (same names, so the same judgment kind and the same rest list), worded for the past. */
+export function pastTimeQuestions() {
+  return [
+    choiceQuestion('time_presence', 'Does the message say when the past state was so?', tableOptions(PAST_TIME_PRESENCE)),
+    choiceQuestion('time_basis', 'What is that time counted from? (Answer "unknown" if there is no time.)', tableOptions(PAST_TIME_BASES)),
+    choiceQuestion('time_unit', 'In which unit is the time given? (Choose the most fitting one.)', tableOptions(TIME_UNITS)),
+    choiceQuestion('time_offset', 'How is the period picked? (Choose "this" if unsure.)', tableOptions(PAST_TIME_OFFSETS)),
+    choiceQuestion('time_month', 'Which month of the year does the person name? Choose "none" when no month is named.', asOptions(MONTHS, 'Month')),
+    choiceQuestion('time_part', 'Which part of the period is meant?', tableOptions(TIME_PARTS)),
+    choiceQuestion('time_day', 'Which day of the month does the person name? Choose "none" when no day is named.', asOptions(DAYS, 'Day')),
+  ]
 }

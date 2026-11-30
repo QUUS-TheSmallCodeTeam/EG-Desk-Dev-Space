@@ -1,6 +1,6 @@
 import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
 import { isOntologySelfDescription } from './egdesk-context-setup.mjs'
-import { checkTimeExpression, planTimeQuestions, planTimeSuffix, plannedTimeRecord, readPlanTime } from './egdesk-membrain-plan-time.mjs'
+import { checkTimeExpression, pastTimeQuestions, planTimeQuestions, planTimeSuffix, plannedTimeRecord, readPlanTime } from './egdesk-membrain-plan-time.mjs'
 
 // MemBrain creates what the ontology does not have yet (round l, L101; flag EGDESK_MEMBRAIN_CREATE, default off, needs EGDESK_MEMBRAIN_ONTOLOGY).
 //
@@ -22,12 +22,24 @@ export const MEMBRAIN_CREATE_TEXT = Object.freeze({
   componentBody: (name, subject) => `"${subject}" 기록에서 쓰인 구성 요소 "${name}"입니다.`,
 })
 
+// Round l (L117, flag EGDESK_MEMBRAIN_PAST; not approved yet): words of the past-state flow. The confirmation line otherwise reuses the creation words above.
+// A past state is only ever about the same subject's earlier composition, so the new-subject line says so too.
+export const MEMBRAIN_PAST_TEXT = Object.freeze({
+  pastNew: '이 대화에서 말한 대상의 지난 상태를 온톨로지에 새로 기록할까요?',
+  past: title => `"${title}"의 지난 상태를 온톨로지에 새로 기록할까요?`,
+  linksCurrent: ' 지금 기록이 이 지난 상태에서 이어지도록 연결합니다.',
+  planTimeChanged: when => ` 계획 시점: ${when}`, // added to a plan-change confirmation line when the message names a new time (EGDESK_MEMBRAIN_PLAN_TIME)
+  standsAlone: ' 지금 기록은 이미 다른 지난 기록에서 이어지고 있어, 이 기록은 이어짐 없이 따로 둡니다.',
+})
+
 export const CREATE_NONE = '목록에 없음'
 export const STATEMENT_KINDS = Object.freeze({
   present: 'The message states how a real thing of the person (their company, team, equipment or system) is right now.',
   plan: 'The message states a decided plan for a real thing of the person that is not done yet.',
   neither: 'None of these: a question, an assumption or what-if, a request, something about another person or company, a denial, or only looking into options.',
 })
+// the extra option while EGDESK_MEMBRAIN_PAST is on (the question's options are unchanged while it is off)
+export const PAST_STATEMENT = 'The message states how a real thing of the person (their company, team, equipment or system) used to be earlier, and that it is not so any more (for example "until last year", "at first").'
 export const MAX_SUBJECT_OPTIONS = 200
 export const MAX_COMPONENTS = 12
 export const MAX_NAME = 40
@@ -63,15 +75,39 @@ export function subjectsOfGraph(graph) {
 }
 
 /**
- * planCreate({ graph, message, client, thresholds?, timeoutMs?, signal? })
- * → { status: 'create', create: { mode: 'present'|'plan', subjectId: string|null, subjectLabel: string|null, hasPresent }, receipt }
+ * readChangeTime({ message, client, sentAt, thresholds, timeoutMs, signal }) → { found: boolean, plannedTime: record|null, receipt }
+ * A plan CHANGE message that states a new time: one decision call, the same questions and arithmetic as a new plan. A failure or an unsure answer finds nothing
+ * and the plan keeps the time it had. A base other than the sending moment has no quoted words here, so nothing is recorded for it.
+ */
+export async function readChangeTime({ message, client, sentAt = Date.now(), thresholds: overrides, timeoutMs, signal } = {}) {
+  if (!client) return { found: false, plannedTime: null, receipt: { found: false, reason: 'not_configured' } }
+  try {
+    const timed = await client.decide({ input: `Message:\n${String(message || '').trim()}`, questions: planTimeQuestions(), timeoutMs, signal })
+    const read = readPlanTime(timed.answers, { sentAt, thresholds: overrides })
+    // only a dated answer replaces what the plan had: with no quoted words, an undated record would erase a known time for nothing
+    const record = plannedTimeRecord(read, null)
+    const plannedTime = record && record.start ? record : null
+    return { found: plannedTime !== null, plannedTime, receipt: { usage: timed.usage, found: plannedTime !== null, basis: read?.basis ?? null, unit: read?.unit ?? null, dated: Boolean(read?.start) } }
+  } catch { return { found: false, plannedTime: null, receipt: { found: false, reason: 'unreachable' } } }
+}
+
+/** Round l (L117): what a new past state would do to the subject's present: 'links' (the present continues from nothing yet), 'alone' (it already continues from another past), null (no present). */
+export function pastContinuationOf(graph, subjectId) {
+  const present = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).find(item => item.subjectId === subjectId && item.timeSlice === 'present')
+  if (!present) return null
+  return present.continuesFrom == null ? 'links' : 'alone'
+}
+
+/**
+ * planCreate({ graph, message, client, thresholds?, timeoutMs?, signal?, planTime?, past?, sentAt? })
+ * → { status: 'create', create: { mode: 'present'|'plan'|'past', subjectId: string|null, subjectLabel: string|null, hasPresent }, receipt }
  *   | { status: 'none'|'uncertain'|'fallback'|'skipped', reason?, receipt? }
  */
-export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal, planTime = false, sentAt = Date.now() } = {}) {
+export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal, planTime = false, past = false, sentAt = Date.now() } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   const subjects = subjectsOfGraph(graph).slice(0, MAX_SUBJECT_OPTIONS)
-  const questions = [choiceQuestion('statement', 'What does the message tell about a real thing of the person?', tableOptions(STATEMENT_KINDS))]
+  const questions = [choiceQuestion('statement', 'What does the message tell about a real thing of the person?', tableOptions(past ? { present: STATEMENT_KINDS.present, plan: STATEMENT_KINDS.plan, past: PAST_STATEMENT, neither: STATEMENT_KINDS.neither } : STATEMENT_KINDS))]
   let subjectOptions = null
   if (subjects.length) {
     subjectOptions = uniqueOptions([...subjects.map(item => ({ label: item.label, description: item.description, item })),
@@ -85,7 +121,7 @@ export async function planCreate({ graph, message, client, thresholds: overrides
   const receipt = { useCase: 'membrain.create', usage: result.usage, statement: { value: statement.value, confidence: statement.confidence, state: statement.state } }
   if (statement.state !== 'accepted') return { status: 'uncertain', receipt }
   if (statement.value === 'neither') return { status: 'none', receipt }
-  if (!['present', 'plan'].includes(statement.value)) return { status: 'uncertain', receipt }
+  if (!['present', 'plan', ...(past ? ['past'] : [])].includes(statement.value)) return { status: 'uncertain', receipt }
   let chosen = null
   if (subjectOptions) {
     const pick = readChoice(result.answers, 'subject', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
@@ -97,6 +133,16 @@ export async function planCreate({ graph, message, client, thresholds: overrides
   }
   if (chosen && statement.value === 'plan' && chosen.hasPlan) return { status: 'none', reason: 'plan_exists', receipt }
   const create = { mode: statement.value, subjectId: chosen?.subjectId ?? null, subjectLabel: chosen?.label ?? null, hasPresent: chosen?.hasPresent === true }
+  if (statement.value === 'past' && chosen) { const continues = pastContinuationOf(graph, chosen.subjectId); if (continues) create.continues = continues }
+  // Round l (L117): a past state's time (`last year`, `in 2024`) is chosen by the decision model in its own call and counted back by code; a failure never blocks the past state.
+  if (statement.value === 'past') {
+    try {
+      const timed = await client.decide({ input: `Message:\n${String(message || '').trim()}`, questions: pastTimeQuestions(), timeoutMs, signal })
+      const read = readPlanTime(timed.answers, { sentAt, thresholds: overrides, direction: 'past' })
+      receipt.pastTime = { usage: timed.usage, found: read !== null, basis: read?.basis ?? null, unit: read?.unit ?? null, dated: Boolean(read?.start) }
+      if (read) create.pastTime = read
+    } catch { receipt.pastTime = { found: false, reason: 'unreachable' } }
+  }
   // Round l (L112, flag EGDESK_MEMBRAIN_PLAN_TIME): a plan's time is chosen by the decision model in its own call; a failure here never blocks the plan.
   if (planTime && statement.value === 'plan') {
     try {
@@ -110,7 +156,12 @@ export async function planCreate({ graph, message, client, thresholds: overrides
 }
 
 /** The confirmation sentence (the existing subject's name when the graph has it). */
-export function createConfirmText({ mode, subjectLabel, hasPresent, plannedTime }) {
+export function createConfirmText({ mode, subjectLabel, hasPresent, plannedTime, pastTime, continues }) {
+  if (mode === 'past') {
+    const when = pastTime ? ` ${planTimeSuffix(pastTime)}` : ''
+    const tail = continues === 'links' ? MEMBRAIN_PAST_TEXT.linksCurrent : continues === 'alone' ? MEMBRAIN_PAST_TEXT.standsAlone : ''
+    return (subjectLabel ? MEMBRAIN_PAST_TEXT.past(subjectLabel) : MEMBRAIN_PAST_TEXT.pastNew) + when + tail
+  }
   const time = mode === 'plan' && plannedTime ? ` ${planTimeSuffix(plannedTime)}` : ''
   if (!subjectLabel) return (mode === 'present' ? MEMBRAIN_CREATE_TEXT.presentNew : MEMBRAIN_CREATE_TEXT.planNew) + time
   return mode === 'present' ? MEMBRAIN_CREATE_TEXT.present(subjectLabel) + (hasPresent ? MEMBRAIN_CREATE_TEXT.keepsOld : '') : MEMBRAIN_CREATE_TEXT.plan(subjectLabel) + time
@@ -124,7 +175,7 @@ export function conceptPool(graph, { limit = 160 } = {}) {
 }
 
 export function createPrompt({ message, mode, existing = null, pool = [], base = null, withTime = false }) {
-  const word = mode === 'present' ? 'the present state' : 'a plan (not done yet)'
+  const word = mode === 'present' ? 'the present state' : mode === 'past' ? 'an earlier state (it is not so any more)' : 'a plan (not done yet)'
   return [
     'You maintain a knowledge base for EG-Desk. The person described a real thing of theirs. Record it.',
     `Write ${word} of ${existing ? `the subject "${existing.label}"` : 'a subject that is not in the knowledge base yet'} as ONE JSON object and nothing else, with exactly these keys:`,
@@ -132,7 +183,7 @@ export function createPrompt({ message, mode, existing = null, pool = [], base =
     `"components": a list of at most ${MAX_COMPONENTS} parts ${existing && base ? 'that are NOT yet in the current composition below (an empty list if the person added none)' : 'that the person said it is made of or runs on'}, each {"name": one line of 1 to ${MAX_NAME} characters, "use": the id of the same thing from the concept list below or null, "parent": the 0-based index of an earlier part it belongs to or null for the subject itself, "relation": one of ${RELATIONS.join(', ')}, "kind": "hardware" or "software"}`,
     `"links": a list of at most ${MAX_LINKS} reference links between a part and the part it belongs to, each {"from": the 0-based index of the part it is a link from, or null for the subject itself, "to": the 0-based index of a part whose "parent" is exactly that "from", "relation": "implemented_by" (the thing is carried out by that part, for example the subject by the computer it runs on) or "refers_to" (the part points at one specific model or instance of it)}. Use [] if there is none`,
     '"body": the page text in Markdown, a short description of the subject',
-    ...(withTime ? ['"time_expression": the words of the person that say WHEN the plan happens, copied exactly from the person\'s words (one line), or null'] : []),
+    ...(withTime ? [`"time_expression": the words of the person that say WHEN the ${mode === 'past' ? 'earlier state was so' : 'plan happens'}, copied exactly from the person\'s words (one line), or null`] : []),
     'Use only what the person said. Do not invent details. Use "use" only when it is clearly the same thing as a listed concept.',
     '', `[person's words]\n${String(message).slice(0, 2000)}`,
     ...(base ? ['', `[current composition of ${existing.label}]\n${base.parts.join(', ') || '(none)'}`, '', `[current page]\n${String(base.body ?? '').slice(0, 3000)}`] : []),
@@ -146,7 +197,7 @@ const isLine = text => typeof text === 'string' && text.trim() === text && text.
  * checkCreateDraft(raw, { existing, pool, takenSubjectLabels }) → { draft: { subject: string|null, components, body } } | { reason }
  * The engine's answer, checked before anything is written. Anything off writes nothing.
  */
-export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjectLabels = [], withTime = false, message = '' } = {}) {
+export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjectLabels = [], withTime = false, message = '', requireComponents = false } = {}) {
   if (typeof raw !== 'string') return { reason: 'engine_no_text' }
   let text = raw.replace(/\r\n/g, '\n').trim()
   const fenced = text.match(/^```[a-z]*\n([\s\S]*?)\n```$/i)
@@ -166,7 +217,7 @@ export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjec
     subject = named
   }
   if (!Array.isArray(value.components) || value.components.length > MAX_COMPONENTS) return rejected
-  if (!existing && value.components.length < 1) return rejected
+  if ((!existing || requireComponents) && value.components.length < 1) return rejected
   const ids = new Set(pool.map(item => item.id))
   const components = []
   for (const [index, item] of value.components.entries()) {
@@ -199,11 +250,12 @@ export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjec
 }
 
 /** The store's input for a checked draft. */
-export function createWrite({ mode, subjectId, subjectLabel = null, draft, plannedTime = null }) {
+export function createWrite({ mode, subjectId, subjectLabel = null, draft, plannedTime = null, pastTime = null }) {
   const subject = subjectId ? { existingId: subjectId } : { newConcept: { label: draft.subject, body: `# ${draft.subject}\n\n${MEMBRAIN_CREATE_TEXT.subjectBody(draft.subject)}` } }
   const label = draft.subject ?? subjectLabel ?? ''
   const components = draft.components.map((item, index) => ({ key: `c${index}`, parentKey: item.parent === null ? null : `c${item.parent}`, relation: item.relation, kind: item.kind,
     ...(item.use ? { conceptId: item.use } : { newConcept: { label: item.name, body: `# ${item.name}\n\n${MEMBRAIN_CREATE_TEXT.componentBody(item.name, label || item.name)}` } }) }))
   const record = mode === 'plan' && plannedTime ? plannedTimeRecord(plannedTime, draft.timeExpression ?? null) : null
-  return { mode, subject, components, links: (draft.links ?? []).map(item => ({ fromKey: item.from === null ? null : `c${item.from}`, toKey: `c${item.to}`, relation: item.relation })), body: draft.body, ...(record ? { plannedTime: record } : {}) }
+  const pastRecord = mode === 'past' && pastTime ? plannedTimeRecord(pastTime, draft.timeExpression ?? null) : null
+  return { mode, subject, components, links: (draft.links ?? []).map(item => ({ fromKey: item.from === null ? null : `c${item.from}`, toKey: `c${item.to}`, relation: item.relation })), body: draft.body, ...(record ? { plannedTime: record } : {}), ...(pastRecord ? { pastTime: pastRecord } : {}) }
 }
