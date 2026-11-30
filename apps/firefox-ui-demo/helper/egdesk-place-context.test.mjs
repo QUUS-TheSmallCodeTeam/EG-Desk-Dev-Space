@@ -73,5 +73,5 @@ test('placeCandidates: no source, no profile, or a broken source gives []', () =
   assert.deepEqual(placeCandidates({ placeSource: { visibleBoardsForAgent() { throw new Error('x') }, board() {} }, profileId: 'a1' }), [])
   const c = placeCandidates({ placeSource: fakeSource(), profileId: 'a1', originBoardId: 'other' })
   assert.deepEqual(c.map(x => x.id), ['place:co', 'place:it'])
-  assert.equal(c[1].loadText(), '카드: 서버 현황')
+  assert.equal(c[1].loadText(), '장소: A사 › 전산\n카드: 서버 현황') // round j: the attached text names the place
 })

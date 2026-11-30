@@ -126,8 +126,10 @@ export function placeCandidates({ placeSource = null, profileId = null, originBo
         const title = clip((path.length ? path.join(PLACE_PATH_SEPARATOR) : text(board.title)) || 'Board', 200)
         const search = boardSearchText(record(board.head?.body) ? board.head.body : {})
         const full = [search.cards && `카드: ${search.cards.replace(/\n/g, ' · ')}`, search.notes && `메모: ${search.notes.replace(/\n/g, ' / ')}`].filter(Boolean).join('\n')
+        // The attached text always names the place: an empty Board would otherwise reach the engine as a bare id (round j, Main).
+        const attached = [`${origin === id ? '이번 장소' : '장소'}: ${title}`, full].filter(Boolean).join('\n')
         out.push({ id: `place:${ID.test(id) ? id : out.length}`, kind: 'board', title, summary: clip((origin === id ? '이번 장소 · ' : '') + full.replace(/\s+/g, ' ').trim(), 300),
-          timeSlice: 'present', ...(full ? { loadText: () => full } : {}) })
+          timeSlice: 'present', loadText: () => attached })
       } catch { /* one unreadable Board is only one candidate fewer */ }
     }
     return out
