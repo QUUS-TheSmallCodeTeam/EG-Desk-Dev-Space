@@ -3735,6 +3735,9 @@ export class CodexChatRuntime {
         this.storeHealthy = false
         throw chatError('CHAT_STORE_UNAVAILABLE', 'Local chat history could not save the branch', 503)
       }
+      // Round k (L89): an engine that cannot hand back past turns (Claude: no nativeHistory) shows the branch only what EG-Desk kept locally, so the source's
+      // saved messages up to the branch point are copied into the branch's own record. Codex (nativeHistory) is untouched. A failed copy never fails the branch.
+      if (engine.id !== 'codex' && !engine.capabilities(slot).has('nativeHistory')) this.copyForkHistory(store, source.clientThreadId, clientThreadId, fromTurnId)
       this.threadEngines.set(cid, engine.id)
       this.threadEngineProfiles.set(cid, engineRecord.engineProfileId)
       if (sourceSpeaker) this.boardNativeSpeakers.set(cid, { clientThreadId, profileId: sourceSpeaker.profileId })
@@ -3749,6 +3752,41 @@ export class CodexChatRuntime {
       }
       return { accepted: true, durable: this.storeHealthy, conversationId: cid, clientThreadId, localConversationId: local.localConversationId, forkedFrom, engineId: engine.id }
     } finally { this.locks.delete(lock); this.locks.delete(conversationId) }
+  }
+
+  // Copy the source room's saved messages through the branch point (the message of run fromTurnId; the last one when none is given) into the branch.
+  // Native ids stay with the source; each copy is marked forkCopy (the room's forkedFrom already says where it came from).
+  copyForkHistory(store, sourceThreadId, branchThreadId, fromTurnId) {
+    try {
+      if (typeof store.listMessages !== 'function' || typeof store.appendMessage !== 'function') return 0
+      const all = []
+      for (let cursor = 0, pages = 0; pages < 50; pages++) {
+        const page = store.listMessages(sourceThreadId, { afterSeq: cursor, limit: 100 })
+        all.push(...page.messages)
+        if (!page.hasMore || !Number.isSafeInteger(page.nextCursor) || page.nextCursor <= cursor) break
+        cursor = page.nextCursor
+      }
+      let end = all.length
+      if (fromTurnId && typeof store.listRuns === 'function') {
+        const pointRuns = new Set()
+        for (let cursor = 0, pages = 0; pages < 50; pages++) {
+          const page = store.listRuns(sourceThreadId, { afterSeq: cursor, limit: 100 })
+          for (const run of page.runs) if (run.runId === fromTurnId && run.localRunId) pointRuns.add(run.localRunId)
+          if (!page.hasMore || !Number.isSafeInteger(page.nextCursor) || page.nextCursor <= cursor) break
+          cursor = page.nextCursor
+        }
+        // The point's answer is the cut; messages saved after it (a later turn) are not copied. An unknown point copies everything saved.
+        for (let index = all.length - 1; index >= 0; index--) if (pointRuns.has(all[index].localRunId)) { end = index + 1; break }
+      }
+      let copied = 0
+      for (const message of all.slice(0, end)) {
+        if (!message.localMessageId) continue
+        const { messageId, seq, localRunId, requestId, ...rest } = message
+        store.appendMessage({ clientThreadId: branchThreadId, eventKey: `fork-copy:${message.localMessageId}`, ts: message.createdAt ?? this.now(), localMessageId: message.localMessageId, message: { ...rest, forkCopy: true } })
+        copied++
+      }
+      return copied
+    } catch { return 0 }
   }
 
   findRun(body) {
