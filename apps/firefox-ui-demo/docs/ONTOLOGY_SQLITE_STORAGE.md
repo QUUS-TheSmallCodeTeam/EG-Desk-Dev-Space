@@ -197,3 +197,19 @@ With the flag off the API above is all there is: no write route, no job, no chan
   past/superseded, new text by the subscription engine); the screen's 되돌리기 left the graph equal to the original except `membrainLog`; a second
   revert of the same change is refused (`ontology_change_refused`); a second job proposed on the same graph was refused at write time with
   `ONTOLOGY_CHANGED_SINCE` after the first one wrote. A change ('…NAS로 가기로 했어. 아직 옮기진 않았어.') rewrote only the plan text and reverted the same way.
+
+## Seed export and semantic comparison (development tools)
+
+Not app behaviour; they never touch the live store or the repository `ontology/`. Use a copy of the database.
+
+```sh
+# export the store's current graph in seed form (md + graph.json) into a NEW or EMPTY folder
+node scripts/egdesk-ontology-seed-export.mjs --db <copy>/ontology.sqlite --out <dir>
+# compare two graphs (each: .sqlite copy, graph.json, or a seed folder); structure and semantics are reported separately
+node scripts/egdesk-ontology-compare-cli.mjs <A> <B> [--subject-map a=b] [--structure-only] [--json]
+```
+
+Exit codes: 0 both pass, 1 any fail, 3 structure passes but semantics unverified, 2 usage/load error. Semantic scope: per-subject time assignment
+(현재/계획/과거/취소), snapshot status, `continues_from` chain, occurrence concept identity (id/alias). Body gist is not judged
+(RWS-0027: structure/hash/link PASS is not semantic preservation). Operational labels that drifted from the body heading (cancelled plans)
+are exported as an optional `label:` frontmatter key, which the generator honours.
