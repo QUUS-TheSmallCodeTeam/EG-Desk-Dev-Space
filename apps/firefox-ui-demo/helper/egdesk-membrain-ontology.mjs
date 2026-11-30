@@ -17,6 +17,11 @@ const MAX_JOBS = 50
 const SNAPSHOT_PREFIX = 'ontology-snapshot:'
 const MAX_BODY_CHARS = 8000
 
+// The only new person-facing sentence of the plan-change flow (round j, L72; not approved yet). Its words do not depend on the title's last syllable.
+export const MEMBRAIN_CHANGE_TEXT = Object.freeze({
+  confirm: title => `"${title}" 계획을 이번 대화 내용으로 고칠까요? 지금 계획은 되돌릴 수 있게 기록해 둡니다.`,
+})
+
 const sha = value => createHash('sha256').update(String(value)).digest('hex')
 
 /** The engine's text, checked before anything is written: non-empty plain text of bounded size. → { text } | { reason } */
@@ -40,7 +45,15 @@ export function checkNarrative(raw) {
   return { text }
 }
 
-export function narrativePrompt({ message, plannedTitle, plannedBody, currentTitle, currentBody }) {
+export function narrativePrompt({ message, plannedTitle, plannedBody, currentTitle, currentBody, kind = 'complete' }) {
+  if (kind === 'change') return [
+    'You maintain a knowledge-base page for EG-Desk. The person just said that a PLANNED item is still a plan but its content has changed.',
+    'Rewrite the PLANNED page so it states the revised plan, in the same language and Markdown style as the pages below. It stays a plan, not a fact that already happened.',
+    'Use only facts found in the pages and in the person\'s words. Do not invent details. Reply with only the page text.',
+    '', `[person's words]\n${String(message).slice(0, 2000)}`,
+    '', `[current page: ${currentTitle}]\n${String(currentBody).slice(0, 6000)}`,
+    '', `[planned page: ${plannedTitle}]\n${String(plannedBody).slice(0, 6000)}`,
+  ].join('\n')
   return [
     'You maintain a knowledge-base page for EG-Desk. The person just reported that a planned change has happened.',
     'Rewrite the PLANNED page as the new PRESENT page: say what is now true, in the same language and Markdown style as the pages below.',
@@ -73,6 +86,14 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     if (!graph) return { status: 'skipped', reason: 'no_ontology' }
     const openItems = candidatesFromOntologyGraph(graph).filter(item => item.id.startsWith(SNAPSHOT_PREFIX) && item.timeSlice === 'planned')
     const plan = await planTimelineTransition({ message: text, openItems, client, thresholds })
+    if (plan.status === 'needs_reasoning' && plan.item?.id?.startsWith(SNAPSHOT_PREFIX)) {
+      // the decision model chose 'changed': same confirmation flow, the text is rewritten in place after the person confirms
+      const proposalId = `prop-${randomUUID()}`
+      pending.set(proposalId, { proposalId, kind: 'change', snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), title: plan.item.title, message: text,
+        turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null })
+      trim(pending, MAX_PENDING)
+      return { status: 'proposal', proposalId, title: plan.item.title, kind: 'change', confirmText: MEMBRAIN_CHANGE_TEXT.confirm(plan.item.title), receipt: plan.receipt }
+    }
     if (plan.status !== 'proposal') return { status: plan.status, ...(plan.reason ? { reason: plan.reason } : {}), ...(plan.item ? { item: plan.item } : {}) }
     const { proposal } = plan
     const kind = proposal.to === 'present' ? 'complete' : 'cancel'
@@ -95,17 +116,18 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     if (sha(JSON.stringify(graph)) !== entry.graphHash) return fail(job, 'ontology_changed')
     const provenance = { confirmationId: job.confirmationId, proposalId: entry.proposalId, confirmedAt: job.startedAt, turn, messageHash: entry.messageHash, source: 'membrain' }
     let body
-    if (entry.kind === 'complete') {
+    if (entry.kind === 'complete' || entry.kind === 'change') {
       const planned = graph.snapshots.find(item => item.snapshotId === entry.snapshotId)
       const current = planned && graph.snapshots.find(item => item.subjectId === planned.subjectId && item.timeSlice === 'present')
+      const change = entry.kind === 'change'
       const doc = id => graph.nodes.find(node => node.id === id)
-      if (!planned || !current || !doc(planned.id) || !doc(current.id)) return fail(job, 'snapshot_missing')
+      if (!planned || (!current && !change) || !doc(planned.id) || (!change && !doc(current.id))) return fail(job, 'snapshot_missing')
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), timeoutMs)
       timer.unref?.()
       let raw = null
       try {
-        raw = await writeText({ prompt: narrativePrompt({ message: entry.message, plannedTitle: planned.label, plannedBody: doc(planned.id).body, currentTitle: current.label, currentBody: doc(current.id).body }), turn, signal: controller.signal })
+        raw = await writeText({ prompt: narrativePrompt({ message: entry.message, plannedTitle: planned.label, plannedBody: doc(planned.id).body, currentTitle: current?.label ?? '', currentBody: current && doc(current.id) ? doc(current.id).body : '', kind: entry.kind }), turn, signal: controller.signal })
       } catch { return fail(job, controller.signal.aborted ? 'engine_timeout' : 'engine_failed') } finally { clearTimeout(timer) }
       if (raw === null || raw === undefined) return fail(job, controller.signal.aborted ? 'engine_timeout' : 'engine_unavailable')
       const checked = checkNarrative(raw)

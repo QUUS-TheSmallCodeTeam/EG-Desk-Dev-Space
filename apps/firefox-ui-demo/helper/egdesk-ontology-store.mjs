@@ -418,12 +418,14 @@ export class OntologyStore {
 
   // kind 'complete': the planned snapshot becomes the subject's present and the current present becomes past (its text is kept).
   // kind 'cancel': the planned snapshot goes to past with status 'cancelled'. body (complete only) is the new present's text.
+  // kind 'change' (round j, L72): the plan stays planned (same id, same time slice, same label); only its document text is replaced by body.
+  // The current present is not touched; the previous text lives in the change record and revertChange() restores it.
   applySnapshotTransition({ kind, snapshotId, body, provenance, expectedGraphHash } = {}) {
     this.#open();
-    if (!['complete', 'cancel'].includes(kind)) fail('INVALID_ONTOLOGY_CHANGE', 'Unknown transition kind');
+    if (!['complete', 'cancel', 'change'].includes(kind)) fail('INVALID_ONTOLOGY_CHANGE', 'Unknown transition kind');
     textId(snapshotId, 'snapshotId');
     if (!plain(provenance) || typeof provenance.confirmationId !== 'string' || !provenance.confirmationId) fail('INVALID_ONTOLOGY_CHANGE', 'A confirmation id is required as provenance');
-    if (kind === 'complete') {
+    if (kind === 'complete' || kind === 'change') {
       if (typeof body !== 'string' || !body.trim() || body.length > MAX_BODY_CHARS || body.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A new present text of 1..' + MAX_BODY_CHARS + ' characters is required');
     } else if (body !== undefined) fail('INVALID_ONTOLOGY_CHANGE', 'A cancelled plan takes no text');
     this.#db.exec('BEGIN IMMEDIATE');
@@ -454,6 +456,10 @@ export class OntologyStore {
         const promoted = relabel(target.label, 'future', 'present');
         slicePatch(old, 'past', 'superseded', typeof oldDoc.body === 'string' ? retitle(oldDoc.body, old.label, relabel(old.label, 'present', 'past')) : undefined);
         slicePatch(target, 'present', 'observed', retitle(body, doc.label, promoted, true));
+      } else if (kind === 'change') {
+        const doc = graph.nodes.find(node => node.id === target.id);
+        if (!doc || typeof doc.body !== 'string') fail('ONTOLOGY_CHANGE_REFUSED', 'The planned snapshot has no document text', 409);
+        patches.push({ collection: 'nodes', key: target.id, fields: { body: retitle(body, doc.label, doc.label, true) } });
       } else slicePatch(target, 'past', 'cancelled');
       const changes = patches.map(patch => {
         const record = graph[patch.collection].find(item => item[Object.values(COLLECTIONS[patch.collection][1])[0]] === patch.key);

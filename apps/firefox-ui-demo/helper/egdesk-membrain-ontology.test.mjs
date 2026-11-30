@@ -6,7 +6,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { openOntologyStore, ONTOLOGY_STORE_SCHEMA_VERSION } from './egdesk-ontology-store.mjs'
-import { createMembrainOntology, checkNarrative, narrativePrompt } from './egdesk-membrain-ontology.mjs'
+import { createMembrainOntology, checkNarrative, narrativePrompt, MEMBRAIN_CHANGE_TEXT } from './egdesk-membrain-ontology.mjs'
 import { handleOntologyHttp } from './egdesk-ontology-http.mjs'
 
 const rawGraph = readFileSync(new URL('../overlay/resources/ontology/graph.json', import.meta.url))
@@ -161,7 +161,8 @@ test('decision model: which plan and what happened is its answer; cancel needs n
   const fresh = fixture(t).store
   const make2 = client => createMembrainOntology({ enabled: () => true, store: () => fresh, client, writeText })
   assert.equal((await make2(decisionClient('completed', 'no listed plan')).propose({ message: '점심 뭐 먹지', turn: TURN })).status, 'none')
-  assert.equal((await make2(decisionClient('changed')).propose({ message: '서버 계획이 바뀌었어', turn: TURN })).status, 'needs_reasoning')
+  const changed = await make2(decisionClient('changed')).propose({ message: '서버 계획이 바뀌었어', turn: TURN })
+  assert.deepEqual([changed.status, changed.kind], ['proposal', 'change'])
 })
 
 test('flag off: no proposal, no engine, no decision call, no write, no route; the file is unchanged', async t => {
@@ -213,4 +214,114 @@ test('helpers: narrative check and prompt', () => {
   assert.deepEqual(checkNarrative('  hi  '), { text: 'hi' })
   assert.equal(checkNarrative(5).reason, 'engine_no_text')
   assert.match(narrativePrompt({ message: 'm', plannedTitle: 'P', plannedBody: 'pb', currentTitle: 'C', currentBody: 'cb' }), /\[planned page: P\]\npb/)
+})
+
+const CHANGE_MSG = '서버 랙 말고 NAS로 가기로 했어'
+const futureText = g => body(g, FUTURE)
+
+test('L72 store: change rewrites only the planned text in place, keeps the old text in the log, reverts exactly', t => {
+  const { store, dbPath } = fixture(t)
+  const g0 = store.readGraph(), before = JSON.stringify(g0)
+  const c = store.applySnapshotTransition({ kind: 'change', snapshotId: FUTURE, body: '# whatever\n\nNAS로 간다.', provenance: { confirmationId: 'c' }, expectedGraphHash: store.status().graphHash })
+  const g = store.readGraph()
+  assert.equal(c.kind, 'change')
+  assert.equal(futureText(g), `# ${g0.nodes.find(n => n.id === snap(g0, FUTURE).id).label}\n\nNAS로 간다.`)
+  assert.deepEqual(snap(g, FUTURE), snap(g0, FUTURE), 'snapshot record (id, slice, status, label) is untouched')
+  assert.equal(JSON.stringify(g.snapshots.find(s => s.snapshotId === PRESENT)), JSON.stringify(g0.snapshots.find(s => s.snapshotId === PRESENT)))
+  assert.equal(body(g, PRESENT), body(g0, PRESENT), 'the present is untouched')
+  assert.equal(g.membrainLog[0].changes.length, 1)
+  assert.equal(g.membrainLog[0].changes[0].before.body, body(g0, FUTURE), 'the previous text is kept')
+  assert.deepEqual(store.integrity(), { ok: true, issues: [] })
+  assert.equal(userVersion(dbPath), ONTOLOGY_STORE_SCHEMA_VERSION)
+  store.revertChange(c.changeId)
+  const back = store.readGraph(); delete back.membrainLog
+  const orig = JSON.parse(before); delete orig.membrainLog
+  assert.equal(JSON.stringify(back), JSON.stringify(orig))
+  assert.throws(() => store.revertChange(c.changeId), e => e.code === 'ONTOLOGY_CHANGE_REFUSED')
+})
+
+test('L72 store: change refuses bad text, a non-plan target, a missing id and a stale hash, and writes nothing', t => {
+  const { store } = fixture(t)
+  const before = JSON.stringify(store.readGraph())
+  const ok = { kind: 'change', snapshotId: FUTURE, body: 'x', provenance: { confirmationId: 'c' } }
+  for (const bad of [{ body: '' }, { body: '  ' }, { body: undefined }, { body: 'x'.repeat(20001) }, { body: 'a\0b' }, { provenance: {} }, { provenance: undefined }])
+    assert.throws(() => store.applySnapshotTransition({ ...ok, ...bad }), e => e.code === 'INVALID_ONTOLOGY_CHANGE')
+  assert.throws(() => store.applySnapshotTransition({ ...ok, snapshotId: PRESENT }), e => e.code === 'ONTOLOGY_CHANGE_REFUSED')
+  assert.throws(() => store.applySnapshotTransition({ ...ok, snapshotId: 'nope' }), e => e.code === 'ONTOLOGY_CHANGE_REFUSED')
+  assert.throws(() => store.applySnapshotTransition({ ...ok, expectedGraphHash: 'f'.repeat(64) }), e => e.code === 'ONTOLOGY_CHANGED_SINCE')
+  assert.equal(JSON.stringify(store.readGraph()), before)
+  // revert refuses when the text was changed after (rows no longer hold what the change wrote)
+  const c = store.applySnapshotTransition(ok)
+  store.applySnapshotTransition({ ...ok, body: 'y', provenance: { confirmationId: 'c2' } })
+  assert.throws(() => store.revertChange(c.changeId), e => e.code === 'ONTOLOGY_CHANGED_SINCE')
+})
+
+test('L72 job: a changed plan is proposed with the fixed sentence, writes nothing until confirmed, then the fake engine rewrites it', async t => {
+  const { store } = fixture(t)
+  const prompts = []
+  const m = createMembrainOntology({ enabled: () => true, store: () => store, client: decisionClient('changed'), writeText: async ({ prompt, turn }) => { prompts.push({ prompt, turn }); return '# x\n\n서버 대신 NAS를 도입한다.' } })
+  const before = JSON.stringify(store.readGraph())
+  const p = await m.propose({ message: CHANGE_MSG, turn: TURN })
+  assert.deepEqual([p.status, p.kind], ['proposal', 'change'])
+  assert.equal(p.confirmText, MEMBRAIN_CHANGE_TEXT.confirm('회사 서버 · 미래'))
+  assert.equal(p.confirmText, '"회사 서버 · 미래" 계획을 이번 대화 내용으로 고칠까요? 지금 계획은 되돌릴 수 있게 기록해 둡니다.')
+  assert.equal(JSON.stringify(store.readGraph()), before); assert.equal(prompts.length, 0)
+  const job = await waitJob(m, m.confirm({ proposalId: p.proposalId, turn: TURN }).jobId)
+  assert.equal(job.status, 'done'); assert.equal(job.kind, 'change')
+  assert.match(prompts[0].prompt, /still a plan/); assert.match(prompts[0].prompt, /NAS로 가기로/)
+  const g = store.readGraph()
+  assert.equal(snap(g, FUTURE).timeSlice, 'future'); assert.equal(snap(g, FUTURE).status, 'planned')
+  assert.equal(futureText(g), '# 회사 서버 · 미래\n\n서버 대신 NAS를 도입한다.')
+  assert.equal(g.membrainLog[0].provenance.proposalId, p.proposalId)
+  assert.equal(JSON.stringify(g).includes(CHANGE_MSG), false)
+  assert.equal((await m.revert({ changeId: job.changeId })).status, 'reverted')
+  assert.equal(JSON.stringify(store.readGraph().nodes), JSON.stringify(JSON.parse(before).nodes))
+})
+
+test('L72 job: engine failures, bad text and a changed ontology write nothing for a change', async t => {
+  const cases = [['engine_unavailable', async () => null], ['engine_failed', async () => { throw new Error('boom') }], ['engine_empty', async () => '  '],
+    ['engine_text_rejected', async () => '[1]'], ['engine_text_rejected', async () => 'x'.repeat(9000)]]
+  for (const [reason, writeText] of cases) {
+    const { store } = fixture(t)
+    const before = JSON.stringify(store.readGraph())
+    const m = createMembrainOntology({ enabled: () => true, store: () => store, client: decisionClient('changed'), writeText })
+    const p = await m.propose({ message: CHANGE_MSG, turn: TURN })
+    const job = await waitJob(m, m.confirm({ proposalId: p.proposalId, turn: TURN }).jobId)
+    assert.deepEqual([job.status, job.reason], ['failed', reason]); assert.equal(JSON.stringify(store.readGraph()), before)
+  }
+  const { store } = fixture(t)
+  const m = createMembrainOntology({ enabled: () => true, store: () => store, client: decisionClient('changed'), writeText: async () => '# t\n\ntext' })
+  const p = await m.propose({ message: CHANGE_MSG, turn: TURN })
+  store.applySnapshotTransition({ kind: 'cancel', snapshotId: FUTURE, provenance: { confirmationId: 'other' } })
+  assert.equal((await waitJob(m, m.confirm({ proposalId: p.proposalId, turn: TURN }).jobId)).reason, 'ontology_changed')
+})
+
+test('L72 flag off: a changed report makes no proposal, engine call or write', async t => {
+  const { store } = fixture(t)
+  const before = JSON.stringify(store.readGraph()); const client = decisionClient('changed'); let engine = 0
+  const m = createMembrainOntology({ enabled: () => false, store: () => store, client, writeText: async () => { engine++; return 'x' } })
+  assert.deepEqual(await m.propose({ message: CHANGE_MSG, turn: TURN }), { status: 'disabled' })
+  assert.equal(client.calls.length, 0); assert.equal(engine, 0); assert.equal(JSON.stringify(store.readGraph()), before)
+})
+
+test('L72 http: changed plan goes propose → confirm → job → revert through the same routes', async t => {
+  const { store } = fixture(t)
+  const binding = { profileId: 'a'.repeat(64), token: 'b'.repeat(64) }
+  const membrain = createMembrainOntology({ enabled: () => true, store: () => store, client: decisionClient('changed'), writeText: async () => '# t\n\nNAS로 변경' })
+  const call = async (method, url, json) => {
+    const sent = []
+    const req = Readable.from(json ? [Buffer.from(JSON.stringify(json))] : []); Object.assign(req, { method, url, socket: { remoteAddress: '127.0.0.1' },
+      headers: { host: '127.0.0.1:39218', 'content-type': 'application/json', 'x-egdesk-ontology-profile': binding.profileId, 'x-egdesk-ontology-token': binding.token } })
+    await handleOntologyHttp(req, new URL(`http://127.0.0.1:39218${url}`), { binding, store, membrain, send: (status, data) => sent.push({ status, data }) })
+    return sent[0]
+  }
+  const p = await call('POST', '/ontology/transitions/propose', { message: CHANGE_MSG, turn: TURN })
+  assert.deepEqual([p.status, p.data.status, p.data.kind], [200, 'proposal', 'change'])
+  const c = await call('POST', '/ontology/transitions/confirm', { proposalId: p.data.proposalId, turn: TURN })
+  assert.equal(c.status, 202); await waitJob(membrain, c.data.jobId)
+  const j = await call('GET', `/ontology/transitions/jobs/${c.data.jobId}`)
+  assert.equal(j.data.status, 'done')
+  assert.match((await call('GET', '/ontology/graph')).data.nodes.find(n => n.id === snap(store.readGraph(), FUTURE).id).body, /NAS로 변경/)
+  assert.equal((await call('POST', '/ontology/transitions/revert', { changeId: j.data.changeId })).data.status, 'reverted')
+  assert.doesNotMatch(futureText(store.readGraph()), /NAS로 변경/)
 })
