@@ -24,6 +24,10 @@ export const FACT_TARGET_TEXT = Object.freeze({
   placeOf: label => `${label}의 구성`,
 })
 export const MAX_FACT_PLACES = 3
+// L139 (same flag): the "not one of ours" choice is always kept and says so (another company's or person's thing, general talk, or a thing not listed); the 'fact' kind
+// also names an already-set figure such as a quote or a price. Decided by the decision model; words go to the decision model only.
+export const FACT_NONE_FOCUSED = 'The message is about a thing that is not the person\'s own or is not in the list: another company\'s or another person\'s thing, general talk, or a thing none of the listed ones is.'
+export const FACT_KIND_FACT_EXTRA = ' This includes an already settled figure such as a quote, a price or a cost.'
 
 export const FACT_NONE = '목록에 없음'
 export const FACT_KINDS = Object.freeze({
@@ -72,9 +76,9 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
   const targets = factTargets(graph, { focus })
   if (!targets.length) return { status: 'none', reason: 'no_target' }
   const options = uniqueOptions([...targets.map(item => ({ label: item.label, description: focus ? focusedDescription(graph, nodes, item) : compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
-    { label: FACT_NONE, description: 'The message is about something none of the listed things is.', item: null }])
+    { label: FACT_NONE, description: focus ? FACT_NONE_FOCUSED : 'The message is about something none of the listed things is.', item: null }])
   const questions = [
-    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(FACT_KINDS)),
+    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(focus ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS)),
     choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}`, options),
   ]
   let result
