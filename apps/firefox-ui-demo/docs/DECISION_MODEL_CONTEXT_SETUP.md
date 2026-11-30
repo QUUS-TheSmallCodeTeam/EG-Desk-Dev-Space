@@ -58,6 +58,10 @@
   - 이번 턴 Agent(프로필)가 볼 수 있는 Board(`visibleBoardsForAgent`)마다 후보 하나를 만든다(`kind: board`, id `place:<boardId>`). 글은 경로 제목, 카드 이름 목록, 메모다. 출발 Board가 맨 앞이고 최대 24개다.
   - 고르는 것은 결정 모델이다. DM 턴에도 같다. Agent가 어느 Board에도 없으면 층이 비고 결과는 지금과 같다.
   - 출발 Board('이번 장소')는 채팅 카드가 속한 Board(`placeBoardId`) → `body.boardId` → 실행 프로젝트의 Board 순으로 찾는다. Board Thread는 멤버 턴까지 전달한다. 위 6개 기능을 끄는 조건은 `body.boardId`만 보므로 `placeBoardId`는 그 조건에 영향을 주지 않는다.
+  - 붙는 글은 늘 '이번 장소: A사 › 전산' 또는 '장소: A사'로 시작한다(라운드 j). 카드·메모가 없는 Board가 id만으로 엔진에 가서 Agent가 'place:agenda-…'로 답하던 일이 있었다.
+  - 라운드 j, 플래그 `EGDESK_PLACE_TOPICS`: 출발 Board와 Agent가 볼 수 있는 상위 Board의 후보 요약 앞에 '이 장소의 주제: 회사 서버 (현재), 서버랙 (시점 불명)' 줄이 붙는다. 주제는 그 Board에서 끝난 턴에 결정 모델이 붙인 온톨로지 항목의 기록이다.
+  - 라운드 j, 같은 플래그 `EGDESK_PLACE_CONTEXT`: 결정 모델이 붙인 Board가 지금 작업 중인 Board가 아니면 답 아래에 그 Board로 가는 칩이 뜬다. 칩은 붙인 결과만 보고 정하며, 코드가 Board를 새로 고르지 않는다.
+  - 실제 창(격리, Gemini, 라운드 j): A사 채팅 카드에서 "회사 서버 지금 뭐로 돌아가?"는 place 항목 0.299(안 붙음), "이 Board에 지금 어떤 카드와 Agent가 있는지"는 0.961(붙음)이었다. 다른 한 턴에서는 place 항목이 붙을 판정을 받고도 붙일 자료 8개 한도(`over_item_limit`)에 밀려 빠졌다. 밀리는 순서는 결정 모델 확률 순이라 코드 규칙이 아니다. 같은 턴에 온톨로지의 자기 설명 문서(Time Facet, Time Axis)가 함께 붙었다.
   - 실제 창(격리 실행, Gemini 판정, 2026-11-30): Agent를 '전산'에 '상위까지'로 두고 DM에서 물었다. Board 후보 2개(전산, A사)가 들어갔고, 하나는 붙이고(0.817) 하나는 건너뛰었다(0.396).
   - 같은 환경에서 채팅 카드를 '전산'에 넣고 "여기 Board에서 지금 하고 있는 일이 뭐지?"라고 물었다. 붙은 자료에 `place:<전산 id>`(제목 'A사 › 전산', 시점 현재)가 들어갔다. 같은 턴에 온톨로지의 제품 개념 문서 'Board'(`egdesk.agenda`)도 함께 붙었다. 제품 기능 설명과 실제 장소가 섞일 수 있는 예다.
   - 켜기 전에 정할 것: 카드 이름에는 로그인된 페이지 제목과 주소 단어가 들어갈 수 있고, 이 글이 결정 모델 제공자에게 간다(§5의 1번).
@@ -151,9 +155,11 @@
 
 **현재 경계:** [시간 분류 도우미](../helper/egdesk-context-setup.mjs)의 `time_intent`는 과거·현재·계획·가정·비교 등을 구별하는 분류이지 어떤 과거 세션을 열라는 조회가 아니다. [계정 사용량 표시](../helper/codex-account-usage.mjs)는 관찰한 사용 한도를 표시할 수 있으나 어느 실행이 몇 %를 썼는지 기록하는 장부가 아니다. 현재의 [같은 DM 주제 기억](#membrain-turn-wire)은 다른 세션을 열 권한도, 당시 실행 모드를 증명할 근거도 아니다. [기술 계약](../../../ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-temporal-evidence) · [사용자 예시](../../../ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-quoted-usage-time)
 
-### 3.2 가정 분기와 시간선 전이 (분기는 도우미 설계·시험; 시간선 전이는 플래그 `EGDESK_MEMBRAIN_ONTOLOGY`가 켜졌을 때만 `POST /ontology/transitions/propose`에 연결, 화면의 확인 버튼은 미구현)
+### 3.2 가정 분기와 시간선 전이 (분기는 도우미 설계·시험; 시간선 전이는 플래그 `EGDESK_MEMBRAIN_ONTOLOGY`가 켜졌을 때 답 아래 확인 줄과 MemBrain 작업으로 연결, 라운드 j)
 - 분기: 기준 상태 choice → (의존) 그 기준에 속한 사실 predicate → 기준·사실·가정(사용자 원문)을 묶어 추론 1회.
 - 전이: 열린 계획 항목 choice + 전이 종류 choice. 완료·취소는 고정 문구로 확인 제안(추론 없음), 변경은 추론 필요.
+- 전이 연결(라운드 j): 턴 전 결정이 `answer_type: timeline_update`로 본 턴만 화면이 `propose`를 부른다. 열린 계획 선택지에는 제목과 함께 그 계획 스냅샷이 담은 라벨('Planned snapshot holds: 회사 서버, 컴퓨터 / PC, 서버랙, …')을 준다. 판정이 기준(`transition` 0.85)에 못 미치면 제안하지 않고, 응답에는 내용 없는 영수증(고른 값과 확신)만 돌려준다. 변경(`changed`)도 같은 확인 흐름이고, 확인하면 구독 엔진이 계획 글을 다시 쓴다. [저장 경계](./ONTOLOGY_SQLITE_STORAGE.md#membrain-write-path)
+- 실제 창(격리, Gemini, 라운드 j): "회사 서버를 서버 랙으로 옮겼어." 계획 0.91·완료 0.90 → 제안. "참고로 회사 서버는 오늘 서버 랙으로 옮겼어. 이제 서버 랙에서 Windows 가상 OS로 돌아가고 있어." 완료 0.843 → 제안 없음. "…서버 랙 말고 NAS로 가기로 했어." 변경 0.826 → 제안 없음. 같은 말에 "아직 옮기진 않았어."를 붙이면 변경 0.947 → 제안.
 
 ### 3.3 브라우저 반사 (`egdesk_browser_reflex`)
 - 추론 모델이 자기 run 안에서 한 번 부르는 추가 도구. 매 단계는 기존 `egdesk_browser_*` 도구를 그대로 거쳐 카드 권한·행동 분류·같은 사이트 정책·revision·receipt가 모두 적용된다. run 밖 helper 단독 루프는 카드 binding이 없어 지원하지 않는다.

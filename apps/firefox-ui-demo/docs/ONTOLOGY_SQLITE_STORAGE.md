@@ -161,6 +161,7 @@ delete journals, reset a DB, replay Chat messages, or install an older database
 version to make a check pass. On failure, retain the original files and report
 the bounded error code/integrity result before deciding on recovery.
 
+<a id="membrain-write-path"></a>
 ## MemBrain write path (flag `EGDESK_MEMBRAIN_ONTOLOGY`, default off)
 
 With the flag off the API above is all there is: no write route, no job, no change to the file. With it on, the bridge adds
@@ -175,3 +176,13 @@ With the flag off the API above is all there is: no write route, no job, no chan
   document-node and occurrence rows are patched in place; identities (`company-server@future` etc.) do not change; `PRAGMA user_version` stays 1.
 - Each change is recorded in the graph envelope's `membrainLog` (previous and new values, provenance: confirmation id, turn, proposal id, message hash;
   last 200 kept). `revertChange(changeId)` restores the previous values while the rows still hold what the change wrote.
+- `kind: 'change'` (round j, L72): when the decision model answers `changed`, the confirmed job rewrites only the planned snapshot's document text in
+  place; its time, status, label and identity stay, and the present snapshot is untouched. The plan's structure (its occurrences, e.g. 서버랙) is not
+  changed, so the text and the structure can disagree until a structural write exists.
+- The screen (round j): a confirmation line under the answer of a turn the decision model marked `answer_type: timeline_update`; the job is polled
+  until done, then '되돌리기' calls `revert` and an open ontology window reloads. An unsure judgment (below `transition` 0.85) proposes nothing and
+  returns a content-free receipt.
+- Round j isolated check (2026-11-30, a copy profile and temporary data): complete wrote 18 rows (future → present/observed, present →
+  past/superseded, new text by the subscription engine); the screen's 되돌리기 left the graph equal to the original except `membrainLog`; a second
+  revert of the same change is refused (`ontology_change_refused`); a second job proposed on the same graph was refused at write time with
+  `ONTOLOGY_CHANGED_SINCE` after the first one wrote. A change ('…NAS로 가기로 했어. 아직 옮기진 않았어.') rewrote only the plan text and reverted the same way.
