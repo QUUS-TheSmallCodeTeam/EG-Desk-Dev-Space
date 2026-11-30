@@ -52,9 +52,10 @@ test('version is read from the CLI banner only, and the range marks every instal
   assert.equal(parseClaudeVersion('2.2.0-beta.1 (Claude Code)\nextra line'), '2.2.0-beta.1')
   for (const stdout of ['', 'claude 2.1.300', '2.1 (Claude Code)', '/Users/me/.local/bin/claude', 'v2.1.300', null, 7]) assert.equal(parseClaudeVersion(stdout), null, String(stdout))
   // 2-E: the display minimum is the transport's run gate, so the row and the run agree.
-  assert.deepEqual(CLAUDE_VERSION_POLICY, { verified: [], minimum: CLAUDE_TRANSPORT_MIN_VERSION })
+  assert.deepEqual(CLAUDE_VERSION_POLICY, { verified: ['2.1.332'], minimum: CLAUDE_TRANSPORT_MIN_VERSION })
   assert.equal(CLAUDE_TRANSPORT_MIN_VERSION, '2.1.205')
   assert.equal(engineVersionStatus('2.1.300', CLAUDE_VERSION_POLICY), 'untested')
+  assert.equal(engineVersionStatus('2.1.332', CLAUDE_VERSION_POLICY), 'supported') // L90 real check 2026-11-30
   assert.equal(engineVersionStatus('2.1.205', CLAUDE_VERSION_POLICY), 'untested')
   assert.equal(engineVersionStatus('2.1.204', CLAUDE_VERSION_POLICY), 'unsupported')
   assert.equal(engineVersionStatus('2.1.111', CLAUDE_VERSION_POLICY), 'unsupported')

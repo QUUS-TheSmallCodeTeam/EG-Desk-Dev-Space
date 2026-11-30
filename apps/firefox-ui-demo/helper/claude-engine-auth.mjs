@@ -33,12 +33,16 @@ export const CLAUDE_STATUS_MAX_AGE_MS = 60_000
 // An explicit 'check again' is coalesced inside this window.
 export const CLAUDE_STATUS_MIN_INTERVAL_MS = 2000
 
-// No Claude turn has been run against EG-Desk yet (2-E: the CLI on this Mac
-// was signed out, so the live round trip was not attempted), so every
-// installed version is 'untested'. The minimum is the transport's run gate:
+// 2.1.332 verified 2026-11-30 (lane L90, round k3): the real-engine check
+// (--engine claude, real-engine-claude-smoke-v1, subscription login with
+// --allow-subscription-smoke, no Decision key) ran 2 conversations (3 turns),
+// 2 passed, 0 failed; the third smoke conversation (claude-own-command) was NOT
+// run because its scripted 'yes' approval needs --decisions. Records: tmp
+// claude-real-check/summary.json + records/real-engine-claude-smoke-v1/
+// {claude-plain,claude-two-turns}.json. Every other version is 'untested'. The minimum is the transport's run gate:
 // init.capabilities first appears in 2.1.205 (claude-agent-sdk-python
 // types.py:1509-1512); below it the adapter refuses to run, and the row says so.
-export const CLAUDE_VERSION_POLICY = Object.freeze({ verified: Object.freeze([]), minimum: CLAUDE_TRANSPORT_MIN_VERSION })
+export const CLAUDE_VERSION_POLICY = Object.freeze({ verified: Object.freeze(['2.1.332']), minimum: CLAUDE_TRANSPORT_MIN_VERSION })
 
 export const CLAUDE_AUTH_STATUSES = Object.freeze(['signedIn', 'signedOut', 'unknown'])
 export const CLAUDE_AUTH_METHODS = Object.freeze(['claudeai', 'apiKey', 'gateway', 'external'])
