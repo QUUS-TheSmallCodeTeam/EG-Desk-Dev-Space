@@ -6534,11 +6534,15 @@
     region.querySelector('.egd-board-region-topics')?.remove();
     if (!chips.length) return;
     const text = PlaceTopics.PLACE_TOPIC_TEXT;
-    region.appendChild(el('div', { class: 'egd-board-region-topics', role: 'group', 'aria-label': text.groupLabel, data: { testid: 'board-region-topics' } },
+    // Round j (Main, iso): the cards sit in the region right under its head and covered chips drawn 40px down; the chips live in the head row
+    // (inside at near zoom, above the region with the far label), before the Board menu.
+    const head = region.querySelector('.egd-board-region-head') || region;
+    head.insertBefore(el('div', { class: 'egd-board-region-topics', role: 'group', 'aria-label': text.groupLabel, data: { testid: 'board-region-topics' } },
       ...chips.map(chip => el('button', { type: 'button', class: 'egd-board-region-topic', title: `${chip.label ? `${chip.title} · ${chip.label}` : chip.title} (${text.chipHint})`,
         'aria-label': `${[chip.title, chip.label].filter(Boolean).join(', ')}, ${text.chipHint}`, data: { testid: 'board-region-topic', conceptId: chip.conceptId, snapshotId: chip.snapshotId, slice: chip.slice },
         onclick: ev => { ev.stopPropagation(); try { openOntologyConcept(chip.conceptId, chip.snapshotId); } catch {} } },
-        el('span', { class: 'egd-board-region-topic-title' }, chip.title), ...(chip.label ? [el('span', { class: 'egd-board-region-topic-slice' }, chip.label)] : [])))));
+        el('span', { class: 'egd-board-region-topic-title' }, chip.title), ...(chip.label ? [el('span', { class: 'egd-board-region-topic-slice' }, chip.label)] : [])))),
+      head.querySelector(':scope > .egd-board-region-menu-button') || null);
   }
 
   // Click on a placed Agent: pick how far it may see, or take it off this Board. Shares the Board menu's one open-menu slot.

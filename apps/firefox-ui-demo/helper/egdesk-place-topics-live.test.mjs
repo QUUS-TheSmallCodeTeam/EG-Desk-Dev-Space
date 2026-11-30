@@ -61,12 +61,12 @@ test('flag off writes no topics, so purge changes nothing beyond what it did bef
   } finally { done() }
 })
 
-test('topic chips sit below the Board head: top offset is not above the 36px head, tokens only, and the far label moves the head out of the region', () => {
+test('topic chips live in the Board head row (round j iso: cards right under the head covered chips drawn 40px down), tokens only, and the far label moves the head out of the region', () => {
   const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8')
-  const head = Number(/\.egd-board-region-head \{[^}]*?height: (\d+)px/s.exec(css)?.[1])
   const topics = css.match(/\.egd-board-region-topics \{[^}]*\}/)?.[0] ?? ''
-  const top = Number(/top: (\d+)px/.exec(topics)?.[1])
-  assert.ok(head > 0 && top >= head + 2, `topics top ${top} vs head ${head}`)
+  assert.doesNotMatch(topics, /position: absolute|top: \d+px/, 'not drawn at an offset inside the region, where member cards sit')
+  const src = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
+  assert.match(src, /const head = region\.querySelector\('\.egd-board-region-head'\) \|\| region;\n    head\.insertBefore\(el\('div', \{ class: 'egd-board-region-topics'/)
   assert.match(css, /data-egd-board-label="far"\] \.egd-board-region-head \{[^}]*bottom: 100%/s)
   assert.doesNotMatch(css.match(/\.egd-board-region-topic[^{]*\{[^}]*\}/g).join('\n'), /#[0-9a-fA-F]{3,8}\b|rgba?\(/)
 })
