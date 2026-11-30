@@ -136,6 +136,11 @@ const ENDPOINT_RULES = Object.freeze({
     "'http://127.0.0.1:39218/system/resources'",
     '`http://127.0.0.1:39218${path}`',
     "'http://127.0.0.1:39218/events?chatProtocol=2'",
+    // Screen recording (e727ff83, flag EGDESK_SCREEN_RECORDING, default off): the
+    // recorder/locate/start-failure reports are POSTed to the bridge. An isolated QA
+    // copy must send them to the fixture port, never to the live bridge on 39218.
+    // Three call sites (recorder report, locate, start failure) share this literal.
+    "'http://127.0.0.1:39218/v1/recording/report'",
   ],
   'resources/surface/EGDeskSurfaceFileCard.mjs': ['`http://127.0.0.1:39218${path}`'],
   'resources/surface/EGDeskSurfaceOntology.mjs': ["'http://127.0.0.1:39218/ontology/graph'"],
