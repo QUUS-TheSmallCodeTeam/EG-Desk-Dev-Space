@@ -101,7 +101,9 @@ test('screen: the chip is behind the capability and uses only the module; the gr
   const start = zone.indexOf('function validateOntologyGraph'); const fn = new Function(`const ONTOLOGY_GRAPH_SCHEMA_VERSION = 3; ${zone.slice(start, zone.indexOf('\n  }', start) + 4)}; return validateOntologyGraph;`)();
   const graph = JSON.parse(readFileSync(new URL('../overlay/resources/ontology/graph.json', import.meta.url), 'utf8'));
   assert.equal(fn({ ...graph, membrainLog: [{ changeId: 'x', changes: [] }] }).membrainLog.length, 1);
-  assert.equal(/membrainLog/.test(zone), false, 'the ontology window never reads the log');
+  // round l (L109): the window reads the log only behind the bridge's windowLog mark (flag EGDESK_ONTOLOGY_WINDOW_LOG); every read sits in the marked block or the panel it feeds
+  assert.equal(zone.split('\n').filter(line => /membrainLog/.test(line) && !/^\s*\/\//.test(line)).every(line => /graph\??\.membrainLog/.test(line)), true);
+  assert.match(zone, /if \(graph\?\.windowLog === true\) appendWindowLog\(/);
 });
 
 test('round j iso: the job poll waits with a timer that exists where it runs (no bare setTimeout in the system module; the screen passes the window timer)', async () => {

@@ -809,6 +809,9 @@ const membrainOntology = process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
   ? createMembrainOntology({ enabled: () => process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on', createEnabled: () => process.env.EGDESK_MEMBRAIN_CREATE === 'on', store: ensureOntologyStore,
     // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE): the Agent of the turn a proposal came from (its run's binding), so a DM report is written as that Agent's own record.
     agentScope: () => agentScopeOn(),
+    // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG): the conversation's title (the room's name) goes into the change record for the ontology window.
+    windowLog: () => process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on',
+    roomOf: turn => { const run = chat.runFor(turn ?? {}); const id = run?.clientThreadId ?? null; return id ? (chat.store?.getConversation?.(id)?.title ?? null) : null },
     agentOf: turn => { const run = chat.runFor(turn ?? {}); const profileId = run?.profileBinding?.profileId ?? run?.board?.profileId ?? null
       if (!profileId) return null
       let label = run?.board?.label ?? null
@@ -821,7 +824,9 @@ const membrainOntology = process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
       return run ? chat.membrainText(run, prompt, { timeoutMs: 80_000, signal }) : null
     } })
   : null
-const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology })
+const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology,
+  // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG=on, default off): the window's MemBrain log and its revert path.
+  windowLog: () => process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on' })
 const handleMemoryEvidenceHttp = createMemoryEvidenceHttpHandler({ port: BRIDGE_PORT,
   ensureAuth: hints => ensureChatAuth(hints, { allowIsolated: true, requireClientPair: true }),
   resolveDm: hints => chat.memoryDmAuthority(hints), captures: contextStore, getEvidence: getMemoryEvidence,
