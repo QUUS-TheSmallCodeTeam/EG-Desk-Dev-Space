@@ -15,8 +15,9 @@ const fold = value => String(value).toLocaleLowerCase();
 
 // Offer only selections that produce a single explicit profile address. The
 // room-engine fallback is not a person to call; nor are self or legacy names.
-export function mentionNames(thread, selfMember = '나', { profiles } = {}) {
-  if (thread?.type !== 'group' || thread.engineId === 'claude') return [];
+export function mentionNames(thread, selfMember = '나', { profiles, claudeBoard = false } = {}) {
+  // Round k (L80, EGDESK_CLAUDE_BOARD): a Claude room offers its Agents like a Codex room; off, it offers none.
+  if (thread?.type !== 'group' || (thread.engineId === 'claude' && claudeBoard !== true)) return [];
   const members = boardStoreMembers(thread, { selfName: selfMember });
   const runnable = Array.isArray(profiles) ? new Set(profiles.filter(profileRunnable).map(profile => profile.id)) : null;
   return members.flatMap(({ profileId, label: name }) => {

@@ -273,7 +273,7 @@ export function boardHasScopedResources(input) {
 }
 
 /** Shared route classification from concrete room inputs, not authentication. */
-export function classifyBoardDelivery({ message, members, leadProfileId = null, engine = 'codex', browserBounded = false, stateless = false }) {
+export function classifyBoardDelivery({ message, members, leadProfileId = null, engine = 'codex', browserBounded = false, stateless = false, claudeBoard = false }) {
   const roomEngine = engine === 'claude' ? 'Claude' : 'Codex';
   const candidates = members.some(member => member.label === roomEngine) ? members : [...members, { kind: 'agent', label: roomEngine }];
   const { mentioned, invalid } = boardAddresses(message, candidates);
@@ -282,7 +282,8 @@ export function classifyBoardDelivery({ message, members, leadProfileId = null, 
   const explicitEngine = !leadProfileId && unlinked.length === 1 && !named.length && unlinked[0].name === roomEngine;
   if (invalid || (unlinked.length && !explicitEngine)) return { code: 'BOARD_UNRESOLVED_ADDRESS' };
   if (named.length && browserBounded) return { code: 'BOARD_BROWSER_BOUNDED' };
-  if ((named.length || leadProfileId) && engine !== 'codex') return { code: 'BOARD_ENGINE_UNSUPPORTED' };
+  // Round k (L80, flag EGDESK_CLAUDE_BOARD, bridge capability 'claude-board'): a Claude room routes @Agent and its Lead like a Codex room; off, only Codex does.
+  if ((named.length || leadProfileId) && engine !== 'codex' && !(engine === 'claude' && claudeBoard === true)) return { code: 'BOARD_ENGINE_UNSUPPORTED' };
   const route = !browserBounded && (named.length || leadProfileId) ? 'board' : 'room';
   if (route === 'board' && stateless) return { code: 'BOARD_STATELESS_UNSUPPORTED' };
   return { route, reason: named.length ? 'mentions' : leadProfileId ? 'lead' : 'room-engine', explicitEngine,
@@ -301,7 +302,7 @@ export function boardDeliveryIntent(thread, message, options = {}) {
   const members = boardStoreMembers(thread, { selfName });
   const browserBounded = !!(options.browserScope || options.executionPolicy);
   const stateless = options.stateless === true;
-  const plan = classifyBoardDelivery({ message, members, leadProfileId, engine, browserBounded, stateless });
+  const plan = classifyBoardDelivery({ message, members, leadProfileId, engine, browserBounded, stateless, claudeBoard: options.claudeBoard === true });
   const selected = options.selectedResources ?? options.acceptedContextResources ?? [];
   const selectedResources = (Array.isArray(selected) ? selected : []).flatMap(resource => {
     const name = label(resource?.label ?? resource?.title ?? resource?.name ?? resource);

@@ -30,7 +30,7 @@ import { attentionOf, audienceFacts, beatFlowFacts, browserTaskLines, cleanInter
 import { BEAT_JUDGE_TIMEOUT_MS, BEAT_PREDICATE_YES, createBeatJudge } from './egdesk-heartbeat-judge.mjs'
 import { createHeartbeats } from './egdesk-heartbeat.mjs'
 import { feedBrowserTask } from './egdesk-heartbeat-providers.mjs'
-import { browserRefusal, ceilingAllowsBrowserTool, ceilingAllowsComputerTool, ceilingApprovalRefusal, ceilingBrowserSelection, ceilingNarrows, ceilingReportNotices, CEILING_MESSAGES, computerRefusal, effectiveToolCeiling, liveBrowserSelected, loadCeilingThreadOverrides, mergeCeilingOverrides, recordedToolCeiling, verifyCeilingNativeThread } from './codex-chat-tool-ceiling.mjs'
+import { browserRefusal, ceilingAllowsBrowserTool, ceilingAllowsComputerTool, ceilingApprovalRefusal, ceilingBrowserSelection, ceilingNarrows, ceilingReportNotices, CEILING_MESSAGES, computerRefusal, effectiveToolCeiling, liveBrowserSelected, claudeCeilingEnforceable, claudeCeilingOverrides, loadCeilingThreadOverrides, mergeCeilingOverrides, recordedToolCeiling, verifyCeilingNativeThread } from './codex-chat-tool-ceiling.mjs'
 import { HOST_CONTROL_POLICIES, HOST_LEASE_CODES, requiresHostControl } from './egdesk-host-lease.mjs'
 import { COMPUTER_ADAPTER_CODES, refusedResult } from './egdesk-computer-adapter.mjs'
 import { engineError } from './engine-adapter.mjs'
@@ -2019,7 +2019,7 @@ export class CodexChatRuntime {
     if (typeof body.message !== 'string' || !body.message.trim()) throw chatError('EMPTY_MESSAGE', 'Message is required')
     if (body.message.length > MAX_TEXT) throw chatError('MESSAGE_TOO_LONG', `Message exceeds ${MAX_TEXT} characters`)
     // Ceilings are applied through Codex thread settings; refuse rather than run an unlimited Agent elsewhere.
-    if (ceilingNarrows(profileRun?.toolCeiling) && engineId !== 'codex') throw chatError('PROFILE_CEILING_UNSUPPORTED', 'This AI engine cannot enforce the Agent tool limits yet', 409)
+    if (ceilingNarrows(profileRun?.toolCeiling) && engineId !== 'codex' && !this.claudeBoardCeilingOk(engineId, profileRun.toolCeiling, boardTurn)) throw chatError('PROFILE_CEILING_UNSUPPORTED', 'This AI engine cannot enforce the Agent tool limits yet', 409)
     const instructions = this.threadOverrides(body, profileRun).developerInstructions || ''
     const requestedPolicy = requestedExecutionPolicy(body.executionPolicy)
     const legacyQaNonce = validateQaCommandNonce(body.qaCommandNonce)
@@ -2689,7 +2689,8 @@ export class CodexChatRuntime {
     }
     // AGENT-04: the Agent's tool ceiling narrows this run; it never widens it.
     const ceiling = context.profileRun?.toolCeiling || null
-    if (ceilingNarrows(ceiling) && engine.id !== 'codex') throw chatError('PROFILE_CEILING_UNSUPPORTED', 'This AI engine cannot enforce the Agent tool limits yet', 409)
+    const claudeCeiling = engine.id === 'claude' && ceilingNarrows(ceiling) && this.claudeBoardCeilingOk('claude', ceiling, Boolean(context.board))
+    if (ceilingNarrows(ceiling) && engine.id !== 'codex' && !claudeCeiling) throw chatError('PROFILE_CEILING_UNSUPPORTED', 'This AI engine cannot enforce the Agent tool limits yet', 409)
     // CU-01: 'off' applies to ordinary Codex threads; bounded threads already disable it all.
     const computerPolicy = this.computerControl.policy
     const computerOff = !bounded && engine.id === 'codex' && computerPolicy === 'off'
@@ -2769,7 +2770,7 @@ export class CodexChatRuntime {
     }) : null
     if (epoch !== this.epochOf(engine.id, slot)) throw chatError('ACCOUNT_CHANGED', 'Codex account or connection changed', 409)
     // A continued thread reads its settings after its history (and cwd) is restored.
-    const ceilingOverrides = () => loadCeilingThreadOverrides(request, ceiling, {
+    const ceilingOverrides = () => claudeCeiling ? Promise.resolve(claudeCeilingOverrides(ceiling)) : loadCeilingThreadOverrides(request, ceiling, {
       bounded, cwd: overrides.cwd || this.threads.get(context.conversationId)?.cwd || null,
     })
     const effort = selection.effort
@@ -2867,7 +2868,7 @@ export class CodexChatRuntime {
         if (epoch !== this.epochOf(engine.id, slot)) throw chatError('CONTEXT_CHANGED', 'Codex connection or account changed', 409)
         const merged = mergeCeilingOverrides(mergeCeilingOverrides(mergeCeilingOverrides({ ...overrides, ...(qaOverrides || {}) }, extra), computerExtra?.overrides), ownTools ? await this.ownToolsOverridesFor(engine, request, neutralFolder, overrides, context) : null)
         if (epoch !== this.epochOf(engine.id, slot)) throw chatError('CONTEXT_CHANGED', 'Codex connection or account changed', 409) // the own-tools overrides above are read from the engine
-        const shellOff = Boolean(extra) && ceiling?.terminal === 'none'
+        const shellOff = Boolean(extra) && !claudeCeiling && ceiling?.terminal === 'none'
         return { extra, computerExtra, merged, shellOff, key: resumeKey({ merged, policy, shellOff, computerOff, ceiling }) }
       }
       // L7 c27 (flag agentReloadReuse): the thread is loaded, the reload is only the per-turn profile reload (never QA, never after a restart: those
@@ -2907,7 +2908,7 @@ export class CodexChatRuntime {
           const { computerExtra, merged, shellOff, key } = prepared ?? await prepareResume()
           // A bounded thread resumed with the ceiling's shell_tool false must read it back off.
           const resumed = await this.restoreThread(cid, context.clientThreadId, merged, { policy, shellOff, beforeResume })
-          if (!bounded) context.ceilingNotices.push(...ceilingReportNotices(ceiling, await verifyCeilingNativeThread(request, ceiling, resumed, cid)))
+          if (!bounded && !claudeCeiling) context.ceilingNotices.push(...ceilingReportNotices(ceiling, await verifyCeilingNativeThread(request, ceiling, resumed, cid)))
           if (computerExtra) {
             await this.verifyComputerControl(cid, computerExtra, request)
             this.threads.get(cid).computerControl = 'off'
@@ -2964,7 +2965,7 @@ export class CodexChatRuntime {
           // A terminal 'none' ceiling sent shell_tool false (loadCeilingThreadOverrides); confirm it.
           qaReceipt = await verifyQaMcpIsolation(request, cid, qaReceipt, { shellOff: ceilingNarrows(ceiling) && ceiling.terminal === 'none' })
         }
-      } else context.ceilingNotices.push(...ceilingReportNotices(ceiling, await verifyCeilingNativeThread(request, ceiling, result, cid)))
+      } else if (!claudeCeiling) context.ceilingNotices.push(...ceilingReportNotices(ceiling, await verifyCeilingNativeThread(request, ceiling, result, cid)))
       if (computerExtra) await this.verifyComputerControl(cid, computerExtra, request)
       if (epoch !== this.epochOf(engine.id, slot)) throw chatError('ACCOUNT_CHANGED', 'Codex account changed', 409)
       this.rememberThread(cid, result, context.clientThreadId)
@@ -3791,6 +3792,9 @@ export class CodexChatRuntime {
     return { members, rosterSaved, lead, engine: stored?.engineId ?? null }
   }
 
+  /** Round k (L80, EGDESK_CLAUDE_BOARD=on): a Claude Board member may run under a ceiling the built-in tool switches can carry. */
+  claudeBoardCeilingOk(engineId, ceiling, boardTurn) { return engineId === 'claude' && boardTurn === true && process.env.EGDESK_CLAUDE_BOARD === 'on' && claudeCeilingEnforceable(ceiling) }
+
   boardProfileCheck(body, requiredEngine, initial = this.resolveProfile(body)) {
     const identity = run => {
       if (!run || run.binding.profileId !== body.profileId) throw boardFailure()
@@ -3828,7 +3832,7 @@ export class CodexChatRuntime {
       const members = hasRoster ? current.members || [] : submitted
       if (!boardSame(expected.roster, boardRosterIdentity(members))) throw boardFailure()
       const plan = classifyBoardDelivery({ message: body.message, members, leadProfileId, engine: engineId,
-        browserBounded: !!(body.executionPolicy || boundPolicy || roomPolicy?.()), stateless: body.stateless === true })
+        browserBounded: !!(body.executionPolicy || boundPolicy || roomPolicy?.()), stateless: body.stateless === true, claudeBoard: process.env.EGDESK_CLAUDE_BOARD === 'on' })
       if (plan.code) throw boardFailure(plan.code)
       if (plan.route !== route || plan.reason !== expected.reason || !boardSame(plan.recipientIds, expected.recipientIds)) throw boardFailure()
       return members
