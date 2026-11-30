@@ -192,7 +192,17 @@ Agent를 식별하는 질문은 ‘어느 창인가?’가 아니라 **‘누구
   - Board 대화와 DM의 구분(같은 플래그): 채팅 카드가 어느 Board에 속하면 그 Board가 그 대화의 '이번 장소'가 된다. 오른쪽 패널의 DM은 장소가 없고, 그 Agent가 볼 수 있는 Board가 후보로 들어간다.
   - 실제 마우스로 끌어 놓는 동작은 라운드 j에 확인했다(Codebase Explorer를 A사에 놓음 → `agenda.agents`에 저장).
 - 라운드 i·j에서 사람에게 보이게 더한 새 문구는 승인됨(2026-11-30, 사용자 결정 1).
-- 라운드 k 구현(2026-11-30, 플래그 모두 기본 꺼짐. 새 문구는 승인 대기이고 [한곳에 모았다](../../apps/firefox-ui-demo/docs/DECISION_MODEL_CONTEXT_SETUP.md#라운드-k-새-문구승인-대기)):
+- 라운드 l 구현(2026-12-01, 플래그 12개 모두 기본 꺼짐. 표는 [라운드 l 플래그 표](../../apps/firefox-ui-demo/docs/ROUND_L_FLAGS.md), 새 문구는 승인 대기이고 [한곳에 모았다](../../apps/firefox-ui-demo/docs/ROUND_L_NEW_TEXTS.md)). 실창 확인은 모두 미확인이다:
+  - 온톨로지를 대화로 만들어 가기: 시스템 설명층만 씨앗으로 들이는 범위(L100, `EGDESK_ONTOLOGY_SEED_SCOPE=system`), MemBrain이 대화에서 대상과 지금 상태·계획 스냅숏을 만든다(L101, `EGDESK_MEMBRAIN_CREATE`). 같은 대상이면 새로 만들지 않고 기존에 잇고, 가정·질문·남의 일은 제안하지 않는다. 구성 요소 사이 참조 연결, 열린 계획의 `continues_from` 이동, 사실 메모(L114, `EGDESK_MEMBRAIN_FACTS`), 지난 상태 만들기(L117, `EGDESK_MEMBRAIN_PAST`).
+  - 계획 시점(L112·L117, `EGDESK_MEMBRAIN_PLAN_TIME`): 결정 모델이 시점 표현과 기준을 고르고, 보낸 시각 기준일 때만 코드가 Asia/Seoul 달력을 계산한다. 계획 변경의 새 시점도 반영한다.
+  - Board 주제 그래프(L103, `EGDESK_PLACE_TOPICS_GRAPH`): Board 주제를 장소 노드와 `discussed_at` 관측 연결로 온톨로지에도 쓴다.
+  - Agent별 범위(L104, `EGDESK_ONTOLOGY_AGENT_SCOPE`): 공통 개념층과 Agent 전용 기록을 나눈다. 읽기는 공통층과 그 턴의 Agent 기록만이고, '공통으로 올리기'로 올린다.
+  - 씨앗 왕복 도구(개발 도구): 내보내기·구조/의미 비교(L105), md → 살아 있는 DB 가져오기는 미리보기가 기본이고 적용은 되돌릴 수 있는 변경 하나다(L122).
+  - 온톨로지 창(L109·L118, `EGDESK_ONTOLOGY_WINDOW_LOG`): MemBrain 기록과 되돌리기, 출처, 새로 만든 노드 표시, 논의된 장소, 계획 시점·사실·범위 보기.
+  - 결정 모델: 제공자별 기준값과 대체 호출(L102, `EGDESK_DECISION_FALLBACK`), 비교 틀(L107)과 기준값·기본 제공자 자동(L110, `EGDESK_DECISION_PROVIDER_AUTO`), 설정 화면 제공자 상태와 키(L121, `EGDESK_DECISION_PROVIDER_UI`). 자세한 내용은 [결정 모델 문서](../../apps/firefox-ui-demo/docs/DECISION_MODEL_CONTEXT_SETUP.md#라운드-l-제공자별-기준값-대체-호출-비교-틀-설정-화면-플래그-모두-기본-꺼짐-2026-12-01).
+  - Board와 Claude: 멤버 대화 상대를 (방, Agent) 단위로 묶고 지난 발언 재사용을 Board 허락으로 켠다(L106, `EGDESK_BOARD_CONSENT`). Claude Board 멤버가 지목 순서로 답하며 앞 답을 읽는다(L111, `EGDESK_CLAUDE_BOARD_PEERS`). 늦게 시작하는 멤버가 방 화면에 나온다(L124). 일회성 Claude 대화가 턴 사이에 유지된다(L108, 라운드 k 플래그 `EGDESK_CLAUDE_FORK_EPHEMERAL`의 고침).
+  - 라운드 k에서 남았던 결정은 권장값으로 닫았다(2026-12-01): 새 문구 승인, 자료 없는 일반 Claude 대화 답 숨김은 Codex와 같게(`EGDESK_CLAUDE_PLAIN_DRAFT_CHECK=codex`), Board 멤버 대화 상대는 (방, Agent) 단위 허용, 바깥 MCP는 이번 범위 밖.
+- 라운드 k 구현(2026-11-30, 플래그 모두 기본 꺼짐. 새 문구는 승인됨(2026-12-01, 사용자 기본값 승인)이고 [한곳에 모았다](../../apps/firefox-ui-demo/docs/DECISION_MODEL_CONTEXT_SETUP.md#라운드-k-새-문구승인됨)):
   - 결정 3: 결정 모델 제공자에게 가는 장소 글은 Board 이름(경로)과 '이 장소의 주제' 줄뿐이다. 카드 이름·메모는 뺐고, 엔진에 붙는 글은 그대로다.
   - 결정 4: 계획 변경(시간선 전이) 확신 기준만 0.80으로 올렸다(다른 기준값은 그대로).
   - 결정 5(`EGDESK_ONTOLOGY_SELF_SKIP`): 온톨로지 자기 설명 문서(ontology·projection 층, 각 층의 뿌리 문서 type = layer)는 턴 전 후보에서 뺀다.
