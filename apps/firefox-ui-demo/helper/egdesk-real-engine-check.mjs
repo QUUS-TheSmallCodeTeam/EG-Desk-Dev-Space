@@ -95,7 +95,8 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_MEMBRAIN_RECENT_CONTEXT', // round l (L129): the plan-change judgments see earlier messages as context; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_COMPLETE_CHECK', // round l (L129): a completion report is checked against the plan's own parts; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_PLAN_SUMMARY', // round l (L130): an open plan's summary for the plan-change judgments also carries the plan node's own sentence; lives in the bridge's ontology job, default off
-           'EGDESK_MEMBRAIN_PLAN_QUESTION', // round l (L134): the plan question asks what the message is about (a plan change counts); lives in the bridge's ontology job, default off
+           'EGDESK_MEMBRAIN_STRUCTURE_QUESTION', // round l 6th pass (L142): the part/replacement questions of a plan change spell out the "X 말고 Y" meaning and where each part sits; lives in the bridge's ontology job, default off
+          'EGDESK_MEMBRAIN_PLAN_QUESTION', // round l (L134): the plan question asks what the message is about (a plan change counts); lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_REPLACE', // round l 6th pass (L141): a new present leaves out the part the message says was replaced; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_PAST', // round l (L117): MemBrain records a past state of a real thing; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_PLAN_TIME', // round l (L112): the plan's time is recorded with a MemBrain-created plan; lives in the bridge's ontology job, default off
