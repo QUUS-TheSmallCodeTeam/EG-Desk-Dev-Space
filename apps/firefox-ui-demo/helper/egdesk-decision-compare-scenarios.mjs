@@ -69,3 +69,14 @@ export const LIVE_SCENARIOS = Object.freeze([
 ])
 // the two earlier human messages of the measured conversation (context for --recent / the ctx combinations)
 export const LIVE_RECENT = Object.freeze(['우리 회사 서버는 지금 맥북 한 대에 윈도우 가상머신으로 돌려.', '내년엔 서버 랙으로 바꿀 거야.'])
+
+// L138 (flag EGDESK_MEMBRAIN_FACT_TARGETS): the fact-memo sentences (--live-facts), asked with task 'fact' = planFact on the graph of a conversation (--graph).
+// expect.fact: { status: ['fact'] , label } a fact about the listed thing named label; { status: ['none','uncertain'] } no proposal (guards).
+const NO_FACT = Object.freeze(['none', 'uncertain'])
+export const LIVE_FACT_SCENARIOS = Object.freeze([
+  { id: 'F1', graph: 'seed', message: '맥북은 2021년에 샀어.', tasks: ['fact'], expect: { fact: { status: ['fact'], label: '맥북' } } },
+  { id: 'F2', graph: 'seed', message: '참고로 지금 맥북 메모리는 32GB야.', tasks: ['fact'], expect: { fact: { status: ['fact'], label: '맥북' } } },
+  { id: 'F3', graph: 'seed', message: '참고로 서버 랙 견적은 120만 원이었어.', tasks: ['fact'], expect: { fact: { status: ['fact'], label: '서버 랙' } } },
+  { id: 'F4', graph: 'seed', message: 'NAS 견적이 얼마나 나올까?', tasks: ['fact'], expect: { fact: { status: NO_FACT } } },
+  { id: 'F5', graph: 'seed', message: 'B사 맥북은 2023년에 샀대.', tasks: ['fact'], expect: { fact: { status: NO_FACT } } },
+])

@@ -239,7 +239,7 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
  *   With both, a proposal from an Agent's conversation is written as that Agent's own record (the common layer stays as it is) unless the person
  *   confirms with scope 'common' (the 'promote' button). Without them (flag off) nothing below changes.
  */
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -264,6 +264,8 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   const completeCheckOn = () => { try { return on() && (typeof completeCheck === 'function' ? completeCheck() : completeCheck) === true } catch { return false } }
   // Round l (L130, flag EGDESK_MEMBRAIN_PLAN_SUMMARY, default off): an open plan's summary for the decision model also carries the plan node's own sentence.
   // Round l (L134, flag EGDESK_MEMBRAIN_PLAN_QUESTION, default off): the plan question asks what the message is about (a change counts), not what it reports on.
+  // Round l 5th pass (L138, flag EGDESK_MEMBRAIN_FACT_TARGETS, default off; only with the facts flag): the fact target question lists the things the person's records use, with where each sits.
+  const factTargetsOn = () => { try { return factsOn() && (typeof factTargets === 'function' ? factTargets() : factTargets) === true } catch { return false } }
   const planQuestionOn = () => { try { return on() && (typeof planQuestion === 'function' ? planQuestion() : planQuestion) === true } catch { return false } }
   const planSummaryOn = () => { try { return on() && (typeof planSummary === 'function' ? planSummary() : planSummary) === true } catch { return false } }
   const pending = new Map()
@@ -325,7 +327,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       // Round l (L114): not a report on an open plan. Is it a concrete fact about a listed thing? The Agent's turn reads the common layer and its own records only. Nothing is written here.
       const noted = log.find(row => row?.provenance?.messageHash === said && row?.kind === 'fact_note')
       if (noted) return { status: 'applied', changeId: noted.changeId }
-      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: text, client, thresholds, recent: await earlierOf(turn, text) })
+      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: text, client, thresholds, recent: await earlierOf(turn, text), ...(factTargetsOn() ? { focus: true } : {}) })
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
       if (found.status === 'fact') {
         const proposalId = `prop-${randomUUID()}`
