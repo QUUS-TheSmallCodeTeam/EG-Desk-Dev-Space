@@ -708,6 +708,8 @@ const chat = new CodexChatRuntime({
     collect: async ({ body, context, memoryEvidenceFor, speech }) => (await collectDecisionCandidates({ body, memoryEvidenceFor, speech, clientThreadId: context.clientThreadId,
       excludeMessageId: context.localMessageId, chatStore, deskStore, ontologyStore: ensureOntologyStore,
       ontologySelfSkip: process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on',
+      // Round l (L145, flag EGDESK_ONTOLOGY_SNAPSHOT_PARTS=on, default off): a snapshot's text and summary also list its parts (what the server was, not only that it was).
+      ontologySnapshotParts: process.env.EGDESK_ONTOLOGY_SNAPSHOT_PARTS === 'on',
       // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE=on, default off: no key): this turn's Agent (a Board Thread member turn is that member's), read from the run's binding, never from the message.
       ...(agentScopeOn() ? { ontologyAgentScope: { agentProfileId: context?.profileRun?.binding?.profileId ?? context?.profileBinding?.profileId ?? context?.board?.profileId ?? null } } : {}) })).candidates,
   },
