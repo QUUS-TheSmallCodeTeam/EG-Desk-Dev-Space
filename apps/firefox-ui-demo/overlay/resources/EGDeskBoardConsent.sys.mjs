@@ -1,0 +1,59 @@
+// Round k (L78, flag EGDESK_BOARD_CONSENT, default off): a Board-level consent for decision-model features in that Board's conversations.
+// Choosing an Agent is not a public consent. The Board owner says, per Board, which of the features that are off in Board conversations may run there.
+// Stored in the Board body: body.agenda.consent = { features: [...], grantedAt }. Pure rules only (no DOM, no storage): the screen saves the body through its
+// normal Board save path; the helper reads the saved Board and asks boardConsentAllows. Nothing here reads or writes memory, grants or other Boards' data.
+
+export const BOARD_CONSENT_FLAG = 'EGDESK_BOARD_CONSENT';
+export function boardConsentEnabled(bridgeState) { return bridgeState?.capabilities?.boardConsent === true; }
+
+// The six features that are off in a Board conversation, and what each one needs to mean the same thing on a Board.
+// scope = what the consent is keyed to; on = whether this round can turn it on; reason = why not (reported, never shown as a switch).
+export const BOARD_CONSENT_FEATURES = Object.freeze({
+  nunchiBrowser: Object.freeze({ on: true, scope: 'turn', reason: null }), // the browser-bounded turn's judgment of the person's message: reads that turn only, stores nothing
+  decisionFirst: Object.freeze({ on: true, scope: 'turn', reason: null }), // the decision model's pick of a read-only command: that Agent's own folder, that turn only, stores nothing
+  topicReuse: Object.freeze({ on: false, scope: 'dm-room', reason: 'topic memory is pinned to one native DM room and one person-to-Agent answer pair; a Board message is answered by several Agents' }),
+  topicSave: Object.freeze({ on: false, scope: 'dm-room', reason: 'the topic graph needs one assistant answer per person message in order; Board answers of other Agents would enter one Agent\'s topics' }),
+  pastSpeech: Object.freeze({ on: false, scope: 'dm-thread', reason: 'saved utterances carry no speaker Agent, so another Agent\'s or person\'s words would be reused as this Agent\'s' }),
+  evidenceRead: Object.freeze({ on: false, scope: 'dm-row', reason: 'row grants are created only in a DM; a Board has no way for the person to grant a row, so enabling it would read nothing' }),
+});
+export const BOARD_CONSENT_ORDER = Object.freeze(Object.keys(BOARD_CONSENT_FEATURES));
+export const BOARD_CONSENT_ENABLEABLE = Object.freeze(BOARD_CONSENT_ORDER.filter(id => BOARD_CONSENT_FEATURES[id].on));
+
+// New words people see (not approved yet): all of them live here, so the final report can list them.
+export const BOARD_CONSENT_TEXT = Object.freeze({
+  menu: '허락…',
+  menuTitle: '이 Board 대화에서 켤 수 있는 기능 고르기',
+  heading: '이 Board 대화에서 허락',
+  labels: Object.freeze({ nunchiBrowser: '브라우저 눈치 판정', decisionFirst: '결정 모델 빠른 경로' }),
+  titles: Object.freeze({
+    nunchiBrowser: '브라우저 작업 대화에서 결정 모델이 내 말을 판정하게 합니다',
+    decisionFirst: '결정 모델이 읽기 전용 명령을 먼저 골라 돌리게 합니다',
+  }),
+  saved: '허락을 저장했습니다.',
+  saveFailed: '허락을 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
+});
+
+const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
+const hasAgenda = body => isObject(body) && isObject(body.agenda);
+
+/** The enabled features of a saved Board body, in a fixed order; unknown or not-enableable names are dropped. Nothing saved reads as []. */
+export function consentFeaturesOf(body) {
+  const list = body?.agenda?.consent?.features;
+  if (!Array.isArray(list)) return [];
+  return BOARD_CONSENT_ENABLEABLE.filter(id => list.includes(id));
+}
+
+/** The helper's question: may this feature run in a conversation of this Board? Only a saved, exact feature name counts. */
+export function boardConsentAllows(body, feature) {
+  return BOARD_CONSENT_ENABLEABLE.includes(feature) && consentFeaturesOf(body).includes(feature);
+}
+
+/** Turn one feature on or off. { changed, body, reason }; the input body is never modified. Empty consent is removed, so the body is as before. */
+export function setConsentFeature(body, feature, on, now = Date.now()) {
+  if (!hasAgenda(body) || !BOARD_CONSENT_ENABLEABLE.includes(feature) || typeof on !== 'boolean') return { changed: false, body, reason: 'invalid' };
+  const current = consentFeaturesOf(body);
+  if (current.includes(feature) === on) return { changed: false, body, reason: 'same' };
+  const next = BOARD_CONSENT_ENABLEABLE.filter(id => (id === feature ? on : current.includes(id)));
+  const { consent: _old, ...agenda } = body.agenda;
+  return { changed: true, reason: null, body: { ...body, agenda: next.length ? { ...agenda, consent: { features: next, grantedAt: now } } : agenda } };
+}
