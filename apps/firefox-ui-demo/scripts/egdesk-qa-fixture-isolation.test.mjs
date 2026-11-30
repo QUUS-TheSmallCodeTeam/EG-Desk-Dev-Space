@@ -223,6 +223,13 @@ test('Origin missing or linked QA source refuses materialization before changing
   }
 });
 
+test('screen recording report endpoint (3 call sites) is rewritten to the fixture port, never left on the live bridge', () => {
+  const site = "fetch('http://127.0.0.1:39218/v1/recording/report', { method: 'POST' });\n";
+  const transformed = transformQaFixtureSource('JS/eg-desk-surface.uc.js', site.repeat(3), 39220);
+  assert.deepEqual(transformed.replacements, { endpointUrls: 3, helperPortConstants: 0 });
+  assert.equal(transformed.text, site.repeat(3).split('39218').join('39220'));
+});
+
 test('only approved endpoint literals and named constants change, not numbers or log text', () => {
   const original = "const untouched = 39218; // a log :39218\n"
     + "fetch('http://127.0.0.1:39218/system/resources');\n"
