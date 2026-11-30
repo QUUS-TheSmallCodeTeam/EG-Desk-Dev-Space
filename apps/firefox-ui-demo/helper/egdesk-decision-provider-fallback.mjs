@@ -24,8 +24,8 @@ export const decisionFallbackEnabled = (env = process.env) => env?.[DECISION_FAL
 export const DECISION_PROVIDER_WORDS = Object.freeze(['gemini', 'openai'])
 
 // Judgment kinds that can be rested for a provider (closed words; judgmentKindOf names them from question names).
-export const JUDGMENT_KINDS = Object.freeze(['membrain_plan', 'membrain_structure', 'membrain_create'])
-const KIND_NAMES = Object.freeze([[/^(plan|transition_kind)$/, 'membrain_plan'], [/^(plan_part|replacement)$/, 'membrain_structure'], [/^membrain_create/, 'membrain_create']])
+export const JUDGMENT_KINDS = Object.freeze(['membrain_plan', 'membrain_structure', 'membrain_create', 'membrain_facts'])
+const KIND_NAMES = Object.freeze([[/^(plan|transition_kind)$/, 'membrain_plan'], [/^(plan_part|replacement)$/, 'membrain_structure'], [/^membrain_create/, 'membrain_create'], [/^membrain_fact/, 'membrain_facts']])
 export function judgmentKindOf(request) {
   const names = (Array.isArray(request?.questions) ? request.questions : []).map(q => (typeof q?.name === 'string' ? q.name : ''))
   for (const [pattern, kind] of KIND_NAMES) if (names.some(name => pattern.test(name))) return kind
