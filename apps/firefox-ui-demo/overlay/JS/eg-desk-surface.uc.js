@@ -25389,7 +25389,18 @@
     let lastCodexSignature = '';
     let lastProfileAccount = settingsProfileAccountKey();
     let lastProfileApi = bridge(), lastProfileRequest = bridge()?.profileRequest;
+    // L135 (flag EGDESK_DECISION_PROVIDER_UI): a turn that ends while the account tab shows the provider status line reads the status again (no timer).
+    let lastBusyRuns = -1;
+    const refreshDecisionOnTurnEnd = () => {
+      try {
+        const runs = state.codex.chatProtocol?.runs;
+        const busy = runs && typeof runs === 'object' ? Object.values(runs).filter(run => ChatState.isRunBusy(run)).length : 0;
+        const ended = lastBusyRuns > busy; lastBusyRuns = busy;
+        if (ended && activeTab === 'account' && decision.loaded && decision.status?.providers && !decision.loading && !decision.busy) void loadDecision();
+      } catch {}
+    };
     const onCodexChange = () => {
+      refreshDecisionOnTurnEnd();
       const duplicateInvalidated = syncProfileDuplicate();
       const codex = state.codex;
       const auth = codex.authStatus || {};

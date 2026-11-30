@@ -113,7 +113,7 @@ import { createHostAgent, resolveHostAgentExecutable } from './egdesk-host-agent
 import { createHostControl, createHostControlHttpHandler } from './egdesk-host-control.mjs'
 import { createComputerObserveWiring } from './egdesk-computer-observe-wiring.mjs'
 import { BROWSER_STEP_FRAME_TYPE, browserStepsUiMode, createBrowserStepsChannel } from './egdesk-browser-steps-channel.mjs'
-import { windowLogRoomName } from './egdesk-ontology-window-log.mjs'
+import { windowLogRoomName, windowLogRunRoomName } from './egdesk-ontology-window-log.mjs'
 
 // Ignore prerelease variables; do not pass them on in direct bridge launches.
 for (const name of Object.keys(process.env)) {
@@ -825,7 +825,7 @@ const membrainOntology = process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
     agentScope: () => agentScopeOn(),
     // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG): the conversation's title (the room's name) goes into the change record for the ontology window.
     windowLog: () => process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on',
-    roomOf: turn => { const run = chat.runFor(turn ?? {}); const id = run?.clientThreadId ?? null; return id ? (windowLogRoomName({ title: chat.store?.getConversation?.(id)?.title, engineId: run?.engine?.id }) || null) : null },
+    roomOf: turn => { const run = chat.runFor(turn ?? {}); return windowLogRunRoomName({ run, titleOf: id => chat.store?.getConversation?.(id)?.title }) || null },
     // Round l (L128): the person's own messages just before this turn's message, in this turn's own conversation (the Board member's thread when it is one): at most 3, 500 characters each, oldest first.
     recentOf: turn => { const run = chat.runFor(turn ?? {}); const id = run?.clientThreadId ?? null; if (!id || typeof chat.store?.listMessages !== 'function') return []
       let rows = []; let after = 0

@@ -59,7 +59,9 @@ test('status block: fallback off (no key) / ready / active with reason and day p
   s = (await w.call('GET', '/decision/status')).data.providers
   assert.equal(s.fallback.state, 'active'); assert.equal(s.fallback.reason, 'spend_limit_reached'); assert.equal(s.fallback.until, nextKstMidnight(w.now()))
   w.tick(26 * 3600 * 1000)
-  assert.equal((await w.call('GET', '/decision/status')).data.providers.fallback.state, 'ready', 'after the pin ends and the answer is old')
+  assert.equal((await w.call('GET', '/decision/status')).data.providers.fallback.state, 'active', 'L135: the pin ended but the main provider has not answered since (was ready by the 60 second rule)')
+  w.setMainFail(null); await w.fb.decide({ questions: [] })
+  assert.equal((await w.call('GET', '/decision/status')).data.providers.fallback.state, 'ready', 'after the main provider answers')
   const w2 = world(t, { fallbackFlag: false }); await w2.call('POST', '/decision/credential', { apiKey: OKEY, provider: 'openai' })
   assert.equal((await w2.call('GET', '/decision/status')).data.providers.fallback.state, 'off', 'fallback flag off: 꺼짐 even with a key')
 })
@@ -166,4 +168,33 @@ test('the bridge wires the flag; the real-engine check lists it; no new bare tim
   assert.match(readFileSync(new URL('./egdesk-real-engine-check.mjs', import.meta.url), 'utf8'), /'EGDESK_DECISION_PROVIDER_UI'/)
   const mod = readFileSync(new URL('./egdesk-decision-provider-ui.mjs', import.meta.url), 'utf8')
   assert.ok(!/getApiKey\(\)\s*[^!=\s]/.test(mod.replace(/getApiKey\(\) (!==|===) null/g, '')), 'the module only asks whether a key exists')
+})
+
+test('L135: while the other provider keeps answering the line stays active whatever the time; one main success makes it ready; a pin still shows its own until', async t => {
+  const w = world(t); await w.call('POST', '/decision/credential', { apiKey: OKEY, provider: 'openai' })
+  w.setMainFail(() => new DecisionError('invalid_key', 'x'))
+  await w.fb.decide({ questions: [] })
+  let f = (await w.call('GET', '/decision/status')).data.providers.fallback
+  assert.equal(f.state, 'active'); assert.equal(f.reason, 'invalid_key'); assert.ok(f.until)
+  w.tick(10 * 60_000)
+  f = (await w.call('GET', '/decision/status')).data.providers.fallback
+  assert.equal(f.state, 'active', 'minutes later, no main success since'); assert.equal(f.reason, 'invalid_key'); assert.equal(f.until, null); assert.equal(f.ongoing, true)
+  await w.fb.decide({ questions: [] }); w.tick(10 * 60_000)
+  assert.equal((await w.call('GET', '/decision/status')).data.providers.fallback.state, 'active', 'the latest call was answered by the other provider again')
+  w.setMainFail(null); await w.fb.decide({ questions: [] }); w.tick(10 * 60_000)
+  assert.equal((await w.call('GET', '/decision/status')).data.providers.fallback.state, 'ready', 'the main provider answered')
+  // a day pin keeps its own until
+  w.setMainFail(() => new DecisionError('spend_limit_reached', 'x')); await w.fb.decide({ questions: [] }); w.tick(3 * 60_000)
+  f = (await w.call('GET', '/decision/status')).data.providers.fallback
+  assert.equal(f.state, 'active'); assert.equal(f.until, nextKstMidnight(w.now() - 3 * 60_000)); assert.equal(f.ongoing, undefined)
+  // the line: ongoing shows the reason without a time word
+  const T = Date.UTC(2026, 11, 1, 1)
+  const line = decisionProviderView({ main: { provider: 'gemini', model: 'm' }, models: {}, keys: { gemini: { saved: true, source: 'saved' }, openai: { saved: true, source: 'saved' } }, fallback: { state: 'active', reason: 'invalid_key', until: null, ongoing: true } }, { now: T }).line
+  assert.match(line, /대체 지금 대체 중 \(키 오류\)/); assert.doesNotMatch(line, /잠시 동안/)
+})
+
+test('L135: the surface reads the status again when a turn ends on the account tab (no timer)', () => {
+  const src = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
+  assert.match(src, /const refreshDecisionOnTurnEnd = \(\) => \{[\s\S]{0,500}ended && activeTab === 'account' && decision\.loaded && decision\.status\?\.providers[\s\S]{0,80}void loadDecision\(\)/)
+  assert.match(src, /const onCodexChange = \(\) => \{\n      refreshDecisionOnTurnEnd\(\);/)
 })
