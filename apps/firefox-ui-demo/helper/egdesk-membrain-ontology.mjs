@@ -65,6 +65,22 @@ export function narrativePrompt({ message, plannedTitle, plannedBody, currentTit
 }
 
 /**
+ * planDescription(graph, snapshotId) → 'Planned snapshot holds: A, B, …' or ''
+ * The labels of the occurrences recorded in that snapshot, in their order, once each, clipped; what the decision model reads beside the plan's title.
+ */
+export function planDescription(graph, snapshotId) {
+  const labels = []
+  for (const occurrence of Array.isArray(graph?.occurrences) ? graph.occurrences : []) {
+    if (occurrence?.snapshotId !== snapshotId) continue
+    const label = typeof occurrence.label === 'string' ? occurrence.label.replace(/\s+/g, ' ').trim() : ''
+    if (label && !labels.includes(label)) labels.push(label)
+  }
+  if (!labels.length) return ''
+  const text = `Planned snapshot holds: ${labels.join(', ')}`
+  return text.length > 280 ? `${text.slice(0, 279)}…` : text
+}
+
+/**
  * createMembrainOntology({ enabled, store, client, writeText, now?, thresholds?, timeoutMs? })
  *   enabled(): the flag. store(): the OntologyStore (or null). client: the decision-model client (decide()).
  *   writeText({ prompt, turn, signal }) → text | null: the subscription engine's one-off turn for the conversation named by turn.
@@ -84,7 +100,10 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     const target = await activeStore()
     const graph = target ? target.readGraph() : null
     if (!graph) return { status: 'skipped', reason: 'no_ontology' }
+    // Round j (Main, iso run): with only its title and 'planned item' the decision model stayed unsure which plan a report was about.
+    // Each open plan now also carries the labels its own snapshot holds, as the ontology wrote them (no rule picks anything here).
     const openItems = candidatesFromOntologyGraph(graph).filter(item => item.id.startsWith(SNAPSHOT_PREFIX) && item.timeSlice === 'planned')
+      .map(item => item.summary ? item : { ...item, summary: planDescription(graph, item.id.slice(SNAPSHOT_PREFIX.length)) })
     const plan = await planTimelineTransition({ message: text, openItems, client, thresholds })
     if (plan.status === 'needs_reasoning' && plan.item?.id?.startsWith(SNAPSHOT_PREFIX)) {
       // the decision model chose 'changed': same confirmation flow, the text is rewritten in place after the person confirms
@@ -94,7 +113,7 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
       trim(pending, MAX_PENDING)
       return { status: 'proposal', proposalId, title: plan.item.title, kind: 'change', confirmText: MEMBRAIN_CHANGE_TEXT.confirm(plan.item.title), receipt: plan.receipt }
     }
-    if (plan.status !== 'proposal') return { status: plan.status, ...(plan.reason ? { reason: plan.reason } : {}), ...(plan.item ? { item: plan.item } : {}) }
+    if (plan.status !== 'proposal') return { status: plan.status, ...(plan.reason ? { reason: plan.reason } : {}), ...(plan.item ? { item: plan.item } : {}), ...(plan.receipt ? { receipt: plan.receipt } : {}) }
     const { proposal } = plan
     const kind = proposal.to === 'present' ? 'complete' : 'cancel'
     const proposalId = `prop-${randomUUID()}`

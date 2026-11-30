@@ -6,7 +6,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { openOntologyStore, ONTOLOGY_STORE_SCHEMA_VERSION } from './egdesk-ontology-store.mjs'
-import { createMembrainOntology, checkNarrative, narrativePrompt, MEMBRAIN_CHANGE_TEXT } from './egdesk-membrain-ontology.mjs'
+import { createMembrainOntology, checkNarrative, narrativePrompt, MEMBRAIN_CHANGE_TEXT, planDescription } from './egdesk-membrain-ontology.mjs'
 import { handleOntologyHttp } from './egdesk-ontology-http.mjs'
 
 const rawGraph = readFileSync(new URL('../overlay/resources/ontology/graph.json', import.meta.url))
@@ -324,4 +324,27 @@ test('L72 http: changed plan goes propose → confirm → job → revert through
   assert.match((await call('GET', '/ontology/graph')).data.nodes.find(n => n.id === snap(store.readGraph(), FUTURE).id).body, /NAS로 변경/)
   assert.equal((await call('POST', '/ontology/transitions/revert', { changeId: j.data.changeId })).data.status, 'reverted')
   assert.doesNotMatch(futureText(store.readGraph()), /NAS로 변경/)
+})
+
+test('round j iso: the decision model reads each open plan with the labels its snapshot holds; an unsure answer returns its receipt and writes nothing', async t => {
+  const { store } = fixture(t)
+  const graph = store.readGraph()
+  assert.match(planDescription(graph, FUTURE), /^Planned snapshot holds: 회사 서버, .*서버랙.*Windows OS/)
+  assert.equal(planDescription(graph, 'nope@future'), '')
+  assert.equal(planDescription(null, FUTURE), '')
+  const client = decisionClient()
+  const m = createMembrainOntology({ enabled: () => true, store: () => store, client, writeText: async () => 'x' })
+  await m.propose({ message: MSG, turn: TURN })
+  const planQ = client.calls[0].questions.find(q => q.name === 'plan')
+  const option = planQ.choices.find(c => c.value === '회사 서버 · 미래')
+  assert.match(option.description, /서버랙/)
+  const before = JSON.stringify(store.readGraph())
+  const unsure = { decide: async request => { const answers = Object.create(null)
+    for (const q of request.questions) answers[q.name] = q.name === 'plan' ? choice('회사 서버 · 미래', 0.5) : choice('completed')
+    return { answers, model: 'fake', usage: USAGE, latencyMs: 1 } } }
+  const out = await createMembrainOntology({ enabled: () => true, store: () => store, client: unsure, writeText: async () => 'x' }).propose({ message: MSG, turn: TURN })
+  assert.equal(out.status, 'uncertain')
+  assert.equal(out.receipt.useCase, 'timeline.transition')
+  assert.equal(out.receipt.plan.state !== 'accepted' || out.receipt.kind.state !== 'accepted', true)
+  assert.equal(JSON.stringify(store.readGraph()), before)
 })
