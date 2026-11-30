@@ -8604,6 +8604,18 @@ button.egd-codex-message-activity:focus-visible { outline: var(--egd-focus-outli
 }
 
 .egd-ontology-window-log > * { align-self: stretch; }
+/* Round l (Main, real window 03:42): the Agent-only record list (L104) gets the same panel as the MemBrain log so it reads over the map. */
+.egd-ontology-agent-records {
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid rgba(191, 187, 180, 0.84);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 12px 32px rgba(30, 38, 45, 0.11);
+  color: var(--egd-on-surface);
+  font: 600 11px/1.4 var(--egd-font);
+  pointer-events: auto;
+}
 .egd-ontology-window-log-row, .egd-ontology-window-log-place, .egd-ontology-window-log-fact { padding: 2px 0; }
 .egd-ontology-window-log-row small { color: var(--egd-on-surface-variant); }
 

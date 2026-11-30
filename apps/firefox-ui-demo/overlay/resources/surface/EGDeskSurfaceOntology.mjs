@@ -15,8 +15,11 @@ export function createOntologyZone(deps) {
     return (Array.isArray(graph?.nodes) ? graph.nodes : []).filter((node) => node && typeof node === 'object' && node.scope != null).map((node) => {
       const scope = node.scope && typeof node.scope === 'object' ? node.scope : {};
       const agentLabel = typeof scope.agentLabel === 'string' && scope.agentLabel ? scope.agentLabel : AGENT_RECORD_TEXT.unknownAgent;
-      return { id: String(node.id ?? ''), title: String(node.label ?? node.id ?? ''), tag: AGENT_RECORD_TEXT.tag(agentLabel),
-        text: typeof node.summary === 'string' ? node.summary : '' };
+      const tag = AGENT_RECORD_TEXT.tag(agentLabel);
+      // Main (real window 03:42): the stored label already ends with ' · {Agent} 전용'; the row shows the tag once.
+      const label = String(node.label ?? node.id ?? '');
+      const title = label.endsWith(` · ${tag}`) ? label.slice(0, -(` · ${tag}`).length) : label;
+      return { id: String(node.id ?? ''), title, tag, text: typeof node.summary === 'string' ? node.summary : '' };
     });
   }
   // agent-records:end
@@ -1838,7 +1841,7 @@ export function createOntologyZone(deps) {
     const agentRows = agentRecordRows(viewGraph);
     if (agentRows.length) {
       stage.appendChild(el('div', { class: 'egd-ontology-agent-records', role: 'list', 'aria-label': AGENT_RECORD_TEXT.title, data: { testid: 'ontology-agent-records' },
-        style: { position: 'absolute', left: '12px', bottom: '12px', maxWidth: '40%', maxHeight: '30%', overflow: 'auto', zIndex: '6' } },
+        style: { position: 'absolute', left: '18px', bottom: '172px', maxWidth: '40%', maxHeight: '30%', overflow: 'auto', zIndex: '6' } }, // Main 03:42: above the minimap (bottom 52 + 110) and the zoom label, not over them
         el('strong', {}, AGENT_RECORD_TEXT.title),
         ...agentRows.map((row) => el('div', { class: 'egd-ontology-agent-record', role: 'listitem', data: { recordId: row.id }, title: row.text },
           el('span', { class: 'egd-ontology-agent-record-tag' }, row.tag), ' ', el('span', {}, row.title)))));

@@ -392,3 +392,12 @@ test('window log: a created past state is named like the other creations', () =>
   const src = readFileSync(new URL('../overlay/resources/surface/EGDeskSurfaceOntology.mjs', import.meta.url), 'utf8')
   assert.match(src, /create_present: '새로 만듦 · 현재', create_plan: '새로 만듦 · 계획', create_past: '새로 만듦 · 과거'/)
 })
+
+// Round l (Main, real window 03:42): the Agent-only record list sat over the zoom label and named the Agent twice per row.
+test('agent records: placed above the minimap with a panel, the Agent named once per row', () => {
+  const src = readFileSync(new URL('../overlay/resources/surface/EGDeskSurfaceOntology.mjs', import.meta.url), 'utf8')
+  assert.match(src, /position: 'absolute', left: '18px', bottom: '172px'/)
+  assert.match(src, /label\.endsWith\(` · \$\{tag\}`\) \? label\.slice\(0, -\(` · \$\{tag\}`\)\.length\) : label/)
+  const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8')
+  assert.match(css, /\.egd-ontology-agent-records \{[^}]*background: rgba\(255, 255, 255, 0\.94\)/)
+})
