@@ -70,3 +70,20 @@ test('topic chips sit below the Board head: top offset is not above the 36px hea
   assert.match(css, /data-egd-board-label="far"\] \.egd-board-region-head \{[^}]*bottom: 100%/s)
   assert.doesNotMatch(css.match(/\.egd-board-region-topic[^{]*\{[^}]*\}/g).join('\n'), /#[0-9a-fA-F]{3,8}\b|rgba?\(/)
 })
+
+test('round j iso restart: a topics flag that arrives after the Desk was restored reads the shown Boards once more; a known or absent flag does not', () => {
+  const src = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
+  const at = src.indexOf('function bridgePlaceTopicsField(bridgeState) {')
+  const fnSrc = src.slice(at, src.indexOf('\n  }\n', at) + 4)
+  const run = (codex, capabilities) => {
+    const timers = []; let synced = 0
+    const field = new Function('state', 'window', 'PlaceTopics', 'syncAllBoardRegionMarks', `${fnSrc}; return bridgePlaceTopicsField;`)(
+      { codex }, { setTimeout: fn => timers.push(fn) }, { placeTopicsEnabled: b => b?.capabilities?.placeTopics === true }, () => { synced++ })
+    const out = field({ capabilities })
+    timers.forEach(fn => fn())
+    return { out, synced }
+  }
+  assert.deepEqual(run({}, { placeTopics: true }), { out: { placeTopicsUi: true }, synced: 1 })
+  assert.deepEqual(run({ placeTopicsUi: true }, { placeTopics: true }), { out: { placeTopicsUi: true }, synced: 0 })
+  assert.deepEqual(run({}, {}), { out: { placeTopicsUi: false }, synced: 0 })
+})

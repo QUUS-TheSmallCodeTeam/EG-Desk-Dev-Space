@@ -13521,7 +13521,10 @@
 
   // Round j (L70): topic cards show only while the bridge reports capabilities.placeTopics (EGDESK_PLACE_TOPICS=on).
   function bridgePlaceTopicsField(bridgeState) {
-    return { placeTopicsUi: PlaceTopics.placeTopicsEnabled(bridgeState) };
+    const on = PlaceTopics.placeTopicsEnabled(bridgeState);
+    // Round j (Main, iso restart): the flag can arrive after the Desk was restored, and nothing else reads the shown Boards' topics until the next region sync.
+    if (on && state.codex?.placeTopicsUi !== true) window.setTimeout(() => { try { syncAllBoardRegionMarks(); } catch {} }, 50);
+    return { placeTopicsUi: on };
   }
 
   // Round i (L67): chat sends carry placeBoardId only while the bridge reports capabilities.placeContext (EGDESK_PLACE_CONTEXT=on).
