@@ -531,6 +531,8 @@ const claudeEngine = createClaudeEngineAdapter({
   deleteSessionFiles: () => process.env.EGDESK_CLAUDE_DELETE_SESSION === 'on',
   // L81: Claude branching (--fork-session) and one-time conversations (--no-session-persistence). Developer flag, default off.
   forkEphemeral: () => process.env.EGDESK_CLAUDE_FORK_EPHEMERAL === 'on',
+  // L137: a resume that rebuilds equal tools does not end the live process (content comparison). Developer flag, default off.
+  stableResume: () => process.env.EGDESK_CLAUDE_STABLE_RESUME === 'on',
   // L131: with EGDESK_CLAUDE_FORK_EPHEMERAL on, one line when a Claude conversation's process ends (kind and a closed reason word only)
   onProcessEnd: info => process.env.EGDESK_CLAUDE_FORK_EPHEMERAL === 'on' && console.log(`[egdesk-codex-bridge] claude process ended kind=${info.kind} reason=${info.reason} code=${info.code ?? 'none'} turnActive=${info.turnActive === true}`),
   profiles: claudeProfileRows,
