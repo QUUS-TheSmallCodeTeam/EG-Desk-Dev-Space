@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { candidatesFromOntologyGraph, planTimelineTransition } from './egdesk-context-setup.mjs'
+import { choiceQuestion, compactText, decisionThresholds, readChoice, uniqueOptions } from './egdesk-decision-questions.mjs'
 
 // MemBrain's background ontology upkeep (round j, L71; flag EGDESK_MEMBRAIN_ONTOLOGY, default off).
 //
@@ -18,9 +19,18 @@ const SNAPSHOT_PREFIX = 'ontology-snapshot:'
 const MAX_BODY_CHARS = 8000
 
 // The only new person-facing sentence of the plan-change flow (round j, L72; not approved yet). Its words do not depend on the title's last syllable.
+// Round k (L76, not approved yet): when the plan's connection changes too, the confirmation names it in parentheses (from → to).
+// A concept that does not exist yet is shown as newConcept until the engine has named it. conceptBody is the short text of such a new concept's page.
 export const MEMBRAIN_CHANGE_TEXT = Object.freeze({
-  confirm: title => `"${title}" 계획을 이번 대화 내용으로 고칠까요? 지금 계획은 되돌릴 수 있게 기록해 둡니다.`,
+  confirm: (title, structure) => `"${title}" 계획을 이번 대화 내용으로 고칠까요?${structure ? ` (${structure.from} → ${structure.to ?? MEMBRAIN_CHANGE_TEXT.newConcept})` : ''} 지금 계획은 되돌릴 수 있게 기록해 둡니다.`,
+  newConcept: '새 개념',
+  conceptBody: ({ planTitle, from }) => `"${planTitle}" 계획에서 ${from} 대신 쓰기로 한 개념입니다.`,
 })
+
+// The two answers the decision model has besides a concept or occurrence of the graph (also the options' values).
+export const STRUCTURE_NONE = '해당 없음'
+export const CONCEPT_NONE = '목록에 없음'
+export const MAX_CONCEPT_NAME = 40
 
 const sha = value => createHash('sha256').update(String(value)).digest('hex')
 
@@ -45,11 +55,33 @@ export function checkNarrative(raw) {
   return { text }
 }
 
-export function narrativePrompt({ message, plannedTitle, plannedBody, currentTitle, currentBody, kind = 'complete' }) {
+/** The engine's new concept name, checked before anything is written: one short plain line. → { name } | { reason } */
+export function checkConceptName(raw, { notName } = {}) {
+  if (typeof raw !== 'string') return { reason: 'engine_no_text' }
+  let name = raw.trim()
+  const quoted = name.match(/^(["'“‘「])(.*)(["'”’」])$/s)
+  if (quoted) name = quoted[2].trim()
+  if (!name) return { reason: 'engine_empty' }
+  if (/[\r\n\0]/.test(name) || name.includes('```') || name.length > MAX_CONCEPT_NAME || /^[{\[]/.test(name)) return { reason: 'engine_name_rejected' }
+  if (notName && name === notName) return { reason: 'engine_name_rejected' }
+  return { name }
+}
+
+export function conceptNamePrompt({ message, planTitle, planBody, from }) {
+  return [
+    'You maintain a knowledge base for EG-Desk. The person said that, in a plan, one part is replaced by something that is not in the knowledge base yet.',
+    `Reply with only the short name of what replaces "${from}": one line, 1 to ${MAX_CONCEPT_NAME} characters, in the language of the person's words. No quotes, no code, no explanation.`,
+    '', `[person's words]\n${String(message).slice(0, 2000)}`,
+    '', `[plan page: ${planTitle}]\n${String(planBody).slice(0, 4000)}`,
+  ].join('\n')
+}
+
+export function narrativePrompt({ message, plannedTitle, plannedBody, currentTitle, currentBody, kind = 'complete', structureChange = null }) {
   if (kind === 'change') return [
     'You maintain a knowledge-base page for EG-Desk. The person just said that a PLANNED item is still a plan but its content has changed.',
     'Rewrite the PLANNED page so it states the revised plan, in the same language and Markdown style as the pages below. It stays a plan, not a fact that already happened.',
     'Use only facts found in the pages and in the person\'s words. Do not invent details. Reply with only the page text.',
+    ...(structureChange ? ['', `[structure change recorded with this edit] The plan now uses "${structureChange.to}" in place of "${structureChange.from}".`] : []),
     '', `[person's words]\n${String(message).slice(0, 2000)}`,
     '', `[current page: ${currentTitle}]\n${String(currentBody).slice(0, 6000)}`,
     '', `[planned page: ${plannedTitle}]\n${String(plannedBody).slice(0, 6000)}`,
@@ -78,6 +110,58 @@ export function planDescription(graph, snapshotId) {
   if (!labels.length) return ''
   const text = `Planned snapshot holds: ${labels.join(', ')}`
   return text.length > 280 ? `${text.slice(0, 279)}…` : text
+}
+
+/**
+ * planStructureChange({ graph, snapshotId, planTitle, message, client, thresholds?, timeoutMs?, signal? })
+ * Round k (L76). After the decision model said 'changed', it also picks, in two choices, (a) which occurrence of that plan is replaced (or none) and
+ * (b) by which concept of the graph (same layer and type as the replaced one) or none of them. The choices are the model's; code only builds the
+ * option lists and reads the answers with the usual choice thresholds. Nothing is written here.
+ * → { status: 'none'|'uncertain'|'fallback'|'structure', structure?: { refId, fromConceptId, from, toConceptId: string|null, to: string|null }, receipt }
+ * An answer that is unsure, unreadable or fails leaves the plan's text-only change (no structure).
+ */
+export async function planStructureChange({ graph, snapshotId, planTitle, message, client, thresholds: overrides, timeoutMs, signal } = {}) {
+  const thresholds = decisionThresholds(overrides)
+  const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
+  const parts = []
+  const labelOf = occurrence => compactText(occurrence.label || nodes.get(occurrence.conceptId)?.label || occurrence.conceptId, 80)
+  const occurrences = (Array.isArray(graph?.occurrences) ? graph.occurrences : []).filter(item => item?.snapshotId === snapshotId)
+  for (const occurrence of occurrences) {
+    if (occurrence.parentRef == null || !nodes.has(occurrence.conceptId)) continue // the root is the plan's subject itself
+    const parent = occurrences.find(item => item.refId === occurrence.parentRef)
+    parts.push({ label: labelOf(occurrence), description: `${occurrence.relation}${parent ? ` of ${labelOf(parent)}` : ''}`, item: occurrence })
+  }
+  if (!client || !parts.length) return { status: 'none', receipt: null }
+  const input = `Message:\n${String(message || '').trim()}\n\nPlan: ${compactText(planTitle, 120)}`
+  const options = uniqueOptions([{ label: STRUCTURE_NONE, description: 'The message changes the plan without replacing any listed part by another.', item: null }, ...parts])
+  const receipt = { useCase: 'timeline.structure' }
+  let first
+  try {
+    first = await client.decide({ input, questions: [choiceQuestion('plan_part', 'The message changes a plan. Which listed part of the plan does it replace with something else?', options)], timeoutMs, signal })
+  } catch { return { status: 'fallback', receipt } }
+  const pick = readChoice(first.answers, 'plan_part', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  Object.assign(receipt, { part: { value: pick.value, confidence: pick.confidence, state: pick.state }, usage: first.usage })
+  if (pick.state !== 'accepted') return { status: 'uncertain', receipt }
+  const part = options.find(option => option.value === pick.value)?.item ?? null
+  if (!part) return { status: 'none', receipt }
+  const from = nodes.get(part.conceptId)
+  const pool = [...nodes.values()].filter(node => node.id !== from.id && node.layer === from.layer && node.type === from.type && node.snapshotId == null && node.timeSlice == null).slice(0, 253)
+  const toOptions = uniqueOptions([...pool.map(node => ({ label: node.label || node.id, description: node.summary, item: node })),
+    { label: CONCEPT_NONE, description: 'None of the listed concepts is what replaces it.', item: null }])
+  let toId = null, toLabel = null
+  if (pool.length) {
+    let second
+    try {
+      second = await client.decide({ input: `${input}\nReplaced part: ${labelOf(part)}`, questions: [choiceQuestion('replacement', `What does the message replace "${labelOf(part)}" with? Choose ${CONCEPT_NONE} if the listed concepts do not include it.`, toOptions)], timeoutMs, signal })
+    } catch { return { status: 'fallback', receipt } }
+    const to = readChoice(second.answers, 'replacement', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+    receipt.replacement = { value: to.value, confidence: to.confidence, state: to.state }
+    if (to.state !== 'accepted') return { status: 'uncertain', receipt }
+    if (!toOptions.some(option => option.value === to.value)) return { status: 'uncertain', receipt }
+    const chosen = toOptions.find(option => option.value === to.value)?.item ?? null
+    if (chosen) { toId = chosen.id; toLabel = chosen.label || chosen.id }
+  }
+  return { status: 'structure', structure: { refId: part.refId, fromConceptId: from.id, from: from.label || from.id, toConceptId: toId, to: toLabel }, receipt }
 }
 
 /**
@@ -121,11 +205,15 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
       // the decision model chose 'changed': same confirmation flow, the text is rewritten in place after the person confirms
       const already = sameReport(plan.item.id.slice(SNAPSHOT_PREFIX.length))
       if (already) return { status: 'applied', changeId: already.changeId }
+      // Round k (L76): the decision model also says what the plan's structure loses and gains (nothing is written yet)
+      const changed = await planStructureChange({ graph, snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), planTitle: plan.item.title, message: text, client, thresholds })
+      const structure = changed.status === 'structure' ? changed.structure : null
       const proposalId = `prop-${randomUUID()}`
-      pending.set(proposalId, { proposalId, kind: 'change', snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), title: plan.item.title, message: text,
+      pending.set(proposalId, { proposalId, kind: 'change', snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), title: plan.item.title, message: text, structure,
         turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null })
       trim(pending, MAX_PENDING)
-      return { status: 'proposal', proposalId, title: plan.item.title, kind: 'change', confirmText: MEMBRAIN_CHANGE_TEXT.confirm(plan.item.title), receipt: plan.receipt }
+      return { status: 'proposal', proposalId, title: plan.item.title, kind: 'change', confirmText: MEMBRAIN_CHANGE_TEXT.confirm(plan.item.title, structure),
+        ...(structure ? { structure: { from: structure.from, to: structure.to } } : {}), receipt: changed.receipt ? { ...plan.receipt, structure: changed.receipt } : plan.receipt }
     }
     if (plan.status !== 'proposal') return { status: plan.status, ...(plan.reason ? { reason: plan.reason } : {}), ...(plan.item ? { item: plan.item } : {}), ...(plan.receipt ? { receipt: plan.receipt } : {}) }
     const { proposal } = plan
@@ -150,27 +238,45 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     if (!graph) return fail(job, 'no_ontology')
     if (sha(JSON.stringify(graph)) !== entry.graphHash) return fail(job, 'ontology_changed')
     const provenance = { confirmationId: job.confirmationId, proposalId: entry.proposalId, confirmedAt: job.startedAt, turn, messageHash: entry.messageHash, source: 'membrain' }
-    let body
+    let body, structureWrite = null, structureChange = null
     if (entry.kind === 'complete' || entry.kind === 'change') {
       const planned = graph.snapshots.find(item => item.snapshotId === entry.snapshotId)
       const current = planned && graph.snapshots.find(item => item.subjectId === planned.subjectId && item.timeSlice === 'present')
       const change = entry.kind === 'change'
       const doc = id => graph.nodes.find(node => node.id === id)
       if (!planned || (!current && !change) || !doc(planned.id) || (!change && !doc(current.id))) return fail(job, 'snapshot_missing')
-      const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), timeoutMs)
-      timer.unref?.()
-      let raw = null
-      try {
-        raw = await writeText({ prompt: narrativePrompt({ message: entry.message, plannedTitle: planned.label, plannedBody: doc(planned.id).body, currentTitle: current?.label ?? '', currentBody: current && doc(current.id) ? doc(current.id).body : '', kind: entry.kind }), turn, signal: controller.signal })
-      } catch { return fail(job, controller.signal.aborted ? 'engine_timeout' : 'engine_failed') } finally { clearTimeout(timer) }
-      if (raw === null || raw === undefined) return fail(job, controller.signal.aborted ? 'engine_timeout' : 'engine_unavailable')
-      const checked = checkNarrative(raw)
+      // one private engine turn with its own deadline → { raw } | { reason }
+      const ask = async prompt => {
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), timeoutMs)
+        timer.unref?.()
+        let raw = null
+        try { raw = await writeText({ prompt, turn, signal: controller.signal }) }
+        catch { return { reason: controller.signal.aborted ? 'engine_timeout' : 'engine_failed' } } finally { clearTimeout(timer) }
+        return raw === null || raw === undefined ? { reason: controller.signal.aborted ? 'engine_timeout' : 'engine_unavailable' } : { raw }
+      }
+      if (change && entry.structure) {
+        const { structure } = entry
+        let toLabel = structure.to
+        if (structure.toConceptId === null) {
+          // a concept the graph does not have yet: the engine names it first (short, one line), the store creates the node with the text
+          const named = await ask(conceptNamePrompt({ message: entry.message, planTitle: planned.label, planBody: doc(planned.id).body, from: structure.from }))
+          if (!('raw' in named)) return fail(job, named.reason)
+          const name = checkConceptName(named.raw, { notName: structure.from })
+          if (!name.name) return fail(job, name.reason)
+          toLabel = name.name
+          structureWrite = { refId: structure.refId, newConcept: { label: name.name, body: `# ${name.name}\n\n${MEMBRAIN_CHANGE_TEXT.conceptBody({ planTitle: planned.label, from: structure.from })}` } }
+        } else structureWrite = { refId: structure.refId, toConceptId: structure.toConceptId }
+        structureChange = { from: structure.from, to: toLabel }
+      }
+      const written = await ask(narrativePrompt({ message: entry.message, plannedTitle: planned.label, plannedBody: doc(planned.id).body, currentTitle: current?.label ?? '', currentBody: current && doc(current.id) ? doc(current.id).body : '', kind: entry.kind, structureChange }))
+      if (!('raw' in written)) return fail(job, written.reason)
+      const checked = checkNarrative(written.raw)
       if (!checked.text) return fail(job, checked.reason)
       body = checked.text
     }
     try {
-      const done = target.applySnapshotTransition({ kind: entry.kind, snapshotId: entry.snapshotId, ...(body !== undefined ? { body } : {}), provenance, expectedGraphHash: entry.graphHash })
+      const done = target.applySnapshotTransition({ kind: entry.kind, snapshotId: entry.snapshotId, ...(structureWrite ? { structure: structureWrite } : {}), ...(body !== undefined ? { body } : {}), provenance, expectedGraphHash: entry.graphHash })
       return finish(job, { status: 'done', changeId: done.changeId })
     } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
   }
