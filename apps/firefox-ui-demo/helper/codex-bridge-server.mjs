@@ -494,6 +494,8 @@ const claudeEngine = createClaudeEngineAdapter({
   processBudget: claudeProcessBudget,
   // Deleting a conversation also removes the session files Claude Code keeps for it (helper/claude-session-files.mjs). Developer flag, default off.
   deleteSessionFiles: () => process.env.EGDESK_CLAUDE_DELETE_SESSION === 'on',
+  // L81: Claude branching (--fork-session) and one-time conversations (--no-session-persistence). Developer flag, default off.
+  forkEphemeral: () => process.env.EGDESK_CLAUDE_FORK_EPHEMERAL === 'on',
   profiles: claudeProfileRows,
 })
 if (process.env.EGDESK_CLAUDE_READER === 'live') claudeReaderEvidence = createClaudeReaderEvidence({ adapter: claudeEngine, snapshot: () => claudeEngineStatus.snapshot() })

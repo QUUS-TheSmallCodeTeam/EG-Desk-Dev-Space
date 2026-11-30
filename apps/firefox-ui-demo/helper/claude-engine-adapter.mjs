@@ -68,6 +68,14 @@ export const CLAUDE_CAPABILITIES = Object.freeze([
   'modelSelect.perTurn', 'effortSelect.perTurn', 'usage.rateLimits', 'boundedQa',
 ])
 
+// L81, developer flag EGDESK_CLAUDE_FORK_EPHEMERAL (default off; the bridge passes it as forkEphemeral). With it the adapter also offers:
+//   threadFork        forkThread(): the next first turn of the new conversation runs `--resume <source> --fork-session --session-id <new>` (claude 2.1.332 --help).
+//                     The CLI has no documented "branch at message N" option, so only the source's LAST turn can be a branch point (the whole session is copied),
+//                     and the source must not take another turn before the branch's first turn (the copy happens then). Private (internal) turns never fork on Claude.
+//   ephemeralThreads  `--no-session-persistence` (print-mode only, so the stream-json process is the only holder of the conversation): it ends when its process
+//                     ends (idle is not timed for it; a model or effort change, a release, eviction by the resident limit, or a CLI exit end it), with no file to delete.
+export const CLAUDE_FORK_EPHEMERAL_CAPABILITIES = Object.freeze(['ephemeralThreads', 'threadFork'])
+
 export const CLAUDE_ADAPTER_DEFAULTS = Object.freeze({
   residentLimit: 2, // design §9
   idleTimeoutMs: 300_000, // design §9: quit 5 min after the last turn
@@ -186,7 +194,10 @@ export function createClaudeEngineAdapter(options = {}) {
     profiles = null,
     // Deleting a conversation also removes the session files Claude Code keeps for it (claude-session-files.mjs). Developer flag, default off.
     deleteSessionFiles = () => false, claudeHome = null,
+    forkEphemeral = () => false,
   } = options
+  const forkOn = () => { try { return forkEphemeral() === true } catch { return false } }
+  const capabilityList = () => forkOn() ? [...CLAUDE_CAPABILITIES, ...CLAUDE_FORK_EPHEMERAL_CAPABILITIES] : [...CLAUDE_CAPABILITIES]
   const limits = { ...CLAUDE_ADAPTER_DEFAULTS }
   for (const key of Object.keys(limits)) if (Number.isSafeInteger(options[key]) && options[key] > 0) limits[key] = options[key]
   const processBudget = options.processBudget || createClaudeProcessBudget({ total: Math.max(3, limits.residentLimit), parent: limits.residentLimit })
@@ -261,7 +272,7 @@ export function createClaudeEngineAdapter(options = {}) {
     if (gateFailure && gateFailure.version !== (check.version ?? null)) gateFailure = null
     const choices = profileList()
     const row = describeClaudeEngine(choices.length ? check : { ...check, auth: null }, {
-      minVersion, capabilities: [...CLAUDE_CAPABILITIES],
+      minVersion, capabilities: capabilityList(),
       residentProcesses: liveCount(), residentLimit: limits.residentLimit, idleTimeoutMs: limits.idleTimeoutMs,
       gateFailure: gateFailure?.code ?? null, apiKeyEnv: apiKeyEnv(), usage: usageRow(), disposed,
       profiles: choices.map(({ id, label, owned, active }) => ({ id, label, owned: owned === true, active: active === true })),
@@ -344,6 +355,7 @@ export function createClaudeEngineAdapter(options = {}) {
     }
     const session = {
       threadId, spec, hasHistory, loaded: true, proc: null, starting: null, activeTurn: null, turnStarting: false,
+      ephemeral: false, forkOf: null, turnsStarted: 0, lastTurnId: null,
       lastUsedAt: now(), idleTimer: null, settleTimer: null, dispatchEpoch: 0,
       translator: createClaudeTranslator({ threadId, egdeskMcpServer: EGDESK_MCP_SERVER_NAME }),
     }
@@ -359,7 +371,7 @@ export function createClaudeEngineAdapter(options = {}) {
 
   function scheduleIdle(session) {
     clearIdle(session)
-    if (!session.proc || session.activeTurn || pendingOf(session.proc)) return
+    if (!session.proc || session.activeTurn || pendingOf(session.proc) || session.ephemeral) return // a one-time conversation lives in its process only: never timed out
     session.idleTimer = setTimer(() => {
       session.idleTimer = null
       if (session.proc && !session.activeTurn && !pendingOf(session.proc)) void closeProcess(session)
@@ -514,6 +526,14 @@ export function createClaudeEngineAdapter(options = {}) {
         throw definite(chatError('QA_POLICY_UNAVAILABLE', `A bounded Browser conversation needs Claude ${CLAUDE_BOUNDED_MIN_VERSION} or newer`, 503))
       }
       const threadId = session.threadId
+      // L81: a one-time conversation has no file to resume from; once its process is gone it is over (never restarted empty).
+      if (session.ephemeral && session.hasHistory) { lease.release(); throw definite(chatError('THREAD_NOT_FOUND', 'This one-time conversation has ended', 404)) }
+      let forkSource = null
+      if (session.forkOf && !session.hasHistory) {
+        const source = sessions.get(session.forkOf.sourceId)
+        if (!source || source.turnsStarted !== session.forkOf.sourceTurns || source.activeTurn || source.turnStarting) { lease.release(); throw definite(chatError('FORK_SOURCE_MOVED', 'The source conversation moved on before the branch started', 409)) }
+        forkSource = source.threadId
+      }
       const proc = {
         transport: null, exited: false, gateCode: null, owner: ownerKey(), ownerEpoch, mcpPending: new Map(), // rpc id → control request id
         lease, engineBuild: typeof check.version === 'string' ? check.version : null,
@@ -538,7 +558,9 @@ export function createClaudeEngineAdapter(options = {}) {
         model: spec.model, effort: spec.effort, appendPrompt: spec.appendPrompt,
         ...(helpChecked ? { permissionMode: 'manual', systemPromptSnapshot: 'off' } : {}),
         ...(spec.bounded ? claudeBoundedLaunch() : {}),
-        ...(session.hasHistory ? { resume: threadId } : { sessionId: threadId }),
+        ...(forkSource ? { resume: forkSource, forkSession: true, sessionId: threadId }
+          : session.ephemeral ? { sessionId: threadId, noSessionPersistence: true }
+            : session.hasHistory ? { resume: threadId } : { sessionId: threadId }),
         mcpConfig: hasTools ? egdeskMcpConfig(EGDESK_MCP_SERVER_NAME, { alwaysLoad: spec.alwaysLoad === true }) : null,
         allowedTools: hasTools ? [egdeskAllowedToolsRule(EGDESK_MCP_SERVER_NAME)] : null,
         ...(spec.disallowed?.length && !spec.bounded ? { disallowedTools: [...spec.disallowed] } : {}),
@@ -643,6 +665,25 @@ export function createClaudeEngineAdapter(options = {}) {
     return threadId ? sessions.get(threadId) || null : null
   }
 
+  async function forkThread(params = {}) {
+    assertUsable()
+    if (!forkOn()) throw definite(chatError('FORK_UNSUPPORTED', 'Claude branching is not enabled', 409))
+    assertApiKeyEnv()
+    const sourceId = typeof params?.threadId === 'string' ? params.threadId.toLowerCase() : ''
+    if (!UUID.test(sourceId)) throw definite(chatError('THREAD_NOT_FOUND', 'This is not a Claude conversation id', 404))
+    if (params.ephemeral === true) throw definite(chatError('FORK_UNSUPPORTED', 'A Claude branch is saved with the conversation', 409))
+    const source = sessions.get(sourceId)
+    if (source?.activeTurn || source?.turnStarting) throw definite(chatError('RUN_IN_PROGRESS', 'This conversation already has an active turn', 409))
+    if (!source || !source.hasHistory) throw definite(chatError('FORK_UNSUPPORTED', 'This Claude conversation has no turn in this run to branch from', 409))
+    if (source.ephemeral) throw definite(chatError('FORK_STATELESS_FORBIDDEN', 'A one-time conversation has no saved history to branch', 409))
+    if (params.lastTurnId != null && params.lastTurnId !== source.lastTurnId) throw definite(chatError('FORK_POINT_UNSUPPORTED', 'Claude can only branch after the last turn', 409))
+    const threadId = String(randomUUID()).toLowerCase()
+    if (!UUID.test(threadId)) throw new TypeError('randomUUID must return a UUID')
+    const created = newSession(threadId, { ...source.spec }, false)
+    created.forkOf = { sourceId, sourceTurns: source.turnsStarted }
+    return { thread: { id: threadId, ephemeral: false, forkedFromId: sourceId, cwd: source.spec.cwd }, cwd: source.spec.cwd, model: source.spec.model }
+  }
+
   return {
     id: CLAUDE_ENGINE_ID,
     describe,
@@ -651,7 +692,9 @@ export function createClaudeEngineAdapter(options = {}) {
       syncStatus()
       return describe()
     },
-    capabilities: () => new Set(CLAUDE_CAPABILITIES),
+    capabilities: () => new Set(capabilityList()),
+    // L81: present only when the bridge wires the flag (forkEphemeral given); capability 'threadFork' still decides. Private (internal) turns never use it: the Claude branch is a whole-session copy that costs a model turn.
+    ...(typeof options.forkEphemeral === 'function' ? { forkUserOnly: true, forkThread: params => forkThread(params) } : {}),
     ownerKey,
     isReady,
     // No model list is read from the CLI yet; null means "unknown, not checked".
@@ -659,14 +702,16 @@ export function createClaudeEngineAdapter(options = {}) {
 
     async startThread(params = {}) {
       assertUsable()
-      if (params?.ephemeral === true) throw definite(chatError('STATELESS_UNSUPPORTED', 'Claude cannot start a conversation without saved history here', 409))
+      const oneTime = params?.ephemeral === true && forkOn()
+      if (params?.ephemeral === true && !oneTime) throw definite(chatError('STATELESS_UNSUPPORTED', 'Claude cannot start a conversation without saved history here', 409))
       assertApiKeyEnv()
       const spec = specFrom(params)
       const threadId = String(randomUUID()).toLowerCase()
       if (!UUID.test(threadId)) throw new TypeError('randomUUID must return a UUID')
       // The process starts with the first turn, which also carries the effort.
-      newSession(threadId, spec, false)
-      return { thread: { id: threadId, ephemeral: false, cwd: spec.cwd }, cwd: spec.cwd, model: spec.model, ...boundedDescriptor(spec) }
+      const created = newSession(threadId, spec, false)
+      if (oneTime) created.ephemeral = true
+      return { thread: { id: threadId, ephemeral: oneTime, cwd: spec.cwd }, cwd: spec.cwd, model: spec.model, ...boundedDescriptor(spec) }
     },
 
     async resumeThread(params = {}) {
@@ -710,6 +755,9 @@ export function createClaudeEngineAdapter(options = {}) {
       return deleteClaudeSessionFiles({ configDir, sessionId: id, recorded: recorded === true, platform })
     },
 
+    // L81: a new conversation that continues this one up to its last turn. Nothing runs now (a model call is never made for a branch alone):
+    // the branch's first turn starts `--resume <source> --fork-session --session-id <new>`. Rejected: a point other than the last turn, a source
+    // without history, a one-time or running source, params.ephemeral (private turns do not fork on Claude).
     async releaseThread(threadId) {
       const session = typeof threadId === 'string' ? sessions.get(threadId.toLowerCase()) : null
       if (!session || !session.loaded) return { status: 'notLoaded' }
@@ -765,7 +813,7 @@ export function createClaudeEngineAdapter(options = {}) {
         next.effort = params.effort
       }
       if (params.cwd !== undefined && params.cwd !== null && params.cwd !== session.spec.cwd) {
-        if (session.hasHistory) throw definite(chatError('CWD_CHANGE_UNSUPPORTED', 'A Claude conversation keeps the folder it started in; start a new conversation for another folder', 409))
+        if (session.hasHistory || session.forkOf) throw definite(chatError('CWD_CHANGE_UNSUPPORTED', 'A Claude conversation keeps the folder it started in; start a new conversation for another folder', 409))
         if (!isAbsolute(params.cwd)) throw definite(chatError('INVALID_CWD', 'The working folder must be an absolute path', 400))
         next.cwd = params.cwd
       }
@@ -792,6 +840,8 @@ export function createClaudeEngineAdapter(options = {}) {
         // Synchronous from here: no stdout line can arrive between these steps.
         const started = session.translator.beginTurn(turnId)
         session.activeTurn = { turnId, interruptRequested: false }
+        session.turnsStarted++
+        session.lastTurnId = turnId
         try {
           proc.transport.sendUserMessage(content)
         } catch (error) {

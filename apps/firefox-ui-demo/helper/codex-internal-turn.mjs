@@ -53,7 +53,7 @@ export function createInternalTurns({ setTimer = (fn, ms) => setTimeout(fn, ms),
      *              events and no completion. */
     async run({ engine, slot, parentThreadId, text, timeoutMs = 20000, signal = null, outputSchema = null, parentEphemeral = false, fresh = null, onStart = null, hedgeMs = null, freshText = null, freshOnly = false }) {
       // u1: freshOnly (an engine with no fork and no ephemeral threads, Claude under the harness): the turn runs on a fresh, saved thread that is released at once; no fork, no hedge
-      if ((!engine?.forkThread && !(freshOnly && fresh)) || !engine.startTurn) throw fail('INTERNAL_TURN_UNSUPPORTED', 'Engine cannot run an internal turn')
+      if (((!engine?.forkThread || engine.forkUserOnly === true) && !(freshOnly && fresh)) || !engine.startTurn) throw fail('INTERNAL_TURN_UNSUPPORTED', 'Engine cannot run an internal turn')
       let timer = null, hedgeTimer = null, over = false, settle = null, winner = null
       const t0 = Date.now(), attempts = []
       const done = new Promise((resolve, reject) => { settle = { resolve, reject } })
