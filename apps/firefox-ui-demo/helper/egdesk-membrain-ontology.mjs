@@ -20,6 +20,15 @@ const MAX_BODY_CHARS = 8000
 const sha = value => createHash('sha256').update(String(value)).digest('hex')
 
 /** The engine's text, checked before anything is written: non-empty plain text of bounded size. → { text } | { reason } */
+/** 을/를 by the last Hangul syllable's final consonant; other endings (digits, Latin) keep the existing '을(를)'. */
+export function objectParticle(word) {
+  const last = [...String(word ?? '').trim()].at(-1)
+  const code = last ? last.charCodeAt(0) : 0
+  if (code < 0xac00 || code > 0xd7a3) return '을(를)'
+  return (code - 0xac00) % 28 === 0 ? '를' : '을'
+}
+const fixParticle = (text, title) => (typeof text === 'string' ? text.replace(`"${title}"을(를)`, `"${title}"${objectParticle(title)}`) : text)
+
 export function checkNarrative(raw) {
   if (typeof raw !== 'string') return { reason: 'engine_no_text' }
   let text = raw.replace(/\r\n/g, '\n').trim()
@@ -71,7 +80,7 @@ export function createMembrainOntology({ enabled, store, client, writeText, now 
     pending.set(proposalId, { proposalId, kind, snapshotId: proposal.itemId.slice(SNAPSHOT_PREFIX.length), title: proposal.title, message: text,
       turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null })
     trim(pending, MAX_PENDING)
-    return { status: 'proposal', proposalId, title: proposal.title, kind, confirmText: plan.confirmText, receipt: plan.receipt }
+    return { status: 'proposal', proposalId, title: proposal.title, kind, confirmText: fixParticle(plan.confirmText, proposal.title), receipt: plan.receipt }
   }
 
   const finish = (job, patch) => { Object.assign(job, patch, { finishedAt: now() }); return job }

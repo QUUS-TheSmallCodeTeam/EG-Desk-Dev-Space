@@ -1,0 +1,114 @@
+// Round j (L71, flag EGDESK_MEMBRAIN_ONTOLOGY, default off): the small confirmation line under an answer when the person reported that
+// a plan is done or dropped ("회사 서버를 서버 랙으로 옮겼어"). Pure rules and a controller with injected fetch; the screen
+// (eg-desk-surface.uc.js) only draws the chip and passes plain values in.
+//
+// When the line appears is the decision model's call: the bridge marks the turn's decisionContext activity with detail.timelineUpdate
+// only when the turn-context answer_type was 'timeline_update'. No word matching here. The line's sentence is the bridge's fixed
+// planTimelineTransition sentence; this module adds only the words below.
+
+// Every new person-facing word of this flow. '확인' '닫기' '되돌리기' and the failure sentence are existing words;
+// the two marked [new] have no earlier use (not approved yet).
+export const MEMBRAIN_TEXT = Object.freeze({
+  confirm: '확인',
+  dismiss: '닫기',
+  undo: '되돌리기',
+  running: '반영 중…',                                // [new] (pattern of '로그인 중…')
+  done: '반영했습니다',                                // [new]
+  failed: '저장하지 못했습니다. 다시 시도하세요.',      // existing wording
+});
+
+export const BRIDGE_BASE = 'http://127.0.0.1:39218';
+export const JOB_POLL_MS = 600;
+export const JOB_POLL_MAX = 200;
+const MARKER_URL = 'chrome://userchrome/content/egdesk-ontology-binding.json';
+const HEX = /^[a-f0-9]{64}$/;
+
+/** True only while the bridge lists the capability (EGDESK_MEMBRAIN_ONTOLOGY=on). */
+export const membrainUiEnabled = bridgeState => bridgeState?.capabilities?.membrainOntology === true;
+
+/** The decisionContext activity the bridge marked for a plan-change report, or null. */
+export function timelineUpdateActivity(run) {
+  return (run?.activities || []).find(a => a?.kind === 'decisionContext' && a.detail?.timelineUpdate === true) || null;
+}
+
+/** What to send to propose for this run: the person's last message and the turn identity. Null unless the finished run was marked. */
+export function proposeRequest({ run, messages } = {}) {
+  if (!run || run.status !== 'completed' || !timelineUpdateActivity(run)) return null;
+  if (!run.conversationId || !run.runId || !run.answerId) return null;
+  const user = (messages || []).filter(m => m?.role === 'user').at(-1);
+  const message = String(user?.text ?? user?.content ?? '').trim();
+  if (!message || message.length > 4000) return null;
+  return { message, turn: { conversationId: run.conversationId, runId: run.runId, answerId: run.answerId } };
+}
+
+export const entryFromPropose = result => (result?.status === 'proposal' && result.proposalId && typeof result.confirmText === 'string'
+  ? { status: 'proposal', proposalId: result.proposalId, text: result.confirmText } : { status: 'none' });
+
+/** The chip's content for an entry: { text, tone, buttons: [{ id, label }] } or null when nothing is shown. */
+export function chipView(entry) {
+  switch (entry?.status) {
+    case 'proposal': return { text: entry.text, tone: 'ask', buttons: [{ id: 'confirm', label: MEMBRAIN_TEXT.confirm }, { id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] };
+    case 'running': return { text: MEMBRAIN_TEXT.running, tone: 'working', buttons: [] };
+    case 'done': return { text: MEMBRAIN_TEXT.done, tone: 'done', buttons: entry.changeId ? [{ id: 'undo', label: MEMBRAIN_TEXT.undo }, { id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] : [{ id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] };
+    case 'failed': return { text: MEMBRAIN_TEXT.failed, tone: 'error', buttons: [{ id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] };
+    default: return null;
+  }
+}
+
+/**
+ * createMembrainController({ fetch, invalidate, refreshOntology, sleep? })
+ *   invalidate(): redraw the chat; refreshOntology(): reload the open ontology windows.
+ */
+export function createMembrainController({ fetch: doFetch, invalidate = () => {}, refreshOntology = () => {}, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+  const entries = new Map();
+  let markerPromise = null;
+  const set = (key, entry) => { entries.set(key, entry); try { invalidate(); } catch { /* drawing only */ } };
+  async function headers() {
+    markerPromise ||= doFetch(MARKER_URL, { cache: 'no-store' }).then(r => (r.ok ? r.json() : Promise.reject(new Error('marker')))).then(m => {
+      if (m?.version !== 1 || !HEX.test(m.profileId || '') || !HEX.test(m.token || '')) throw new Error('marker');
+      return { 'Content-Type': 'application/json', 'X-EGDesk-Ontology-Profile': m.profileId, 'X-EGDesk-Ontology-Token': m.token };
+    });
+    try { return await markerPromise; } catch (error) { markerPromise = null; throw error; }
+  }
+  async function call(method, path, body) {
+    const response = await doFetch(`${BRIDGE_BASE}/ontology/transitions/${path}`, { method, cache: 'no-store', credentials: 'omit', headers: await headers(), ...(body ? { body: JSON.stringify(body) } : {}) });
+    if (!response.ok) throw new Error('bridge');
+    return response.json();
+  }
+  return {
+    entry: key => entries.get(key) || null,
+    /** Asks the bridge once per run (the decision model picks the plan there). Nothing is shown unless it proposes. */
+    async ensure(key, request) {
+      if (entries.has(key) || !request) return;
+      entries.set(key, { status: 'proposing' });
+      try { const next = entryFromPropose(await call('POST', 'propose', request)); set(key, next); }
+      catch { set(key, { status: 'none' }); }
+    },
+    async confirm(key, turn) {
+      const entry = entries.get(key);
+      if (entry?.status !== 'proposal') return;
+      set(key, { status: 'running', proposalId: entry.proposalId });
+      try {
+        const started = await call('POST', 'confirm', { proposalId: entry.proposalId, turn });
+        if (started?.status !== 'running' || !started.jobId) return set(key, { status: 'failed', reason: started?.status || 'bridge' });
+        for (let i = 0; i < JOB_POLL_MAX; i++) {
+          await sleep(JOB_POLL_MS);
+          const job = await call('GET', `jobs/${encodeURIComponent(started.jobId)}`);
+          if (job?.status === 'done') { set(key, { status: 'done', changeId: job.changeId || null }); try { refreshOntology(); } catch { /* the window reloads itself later */ } return; }
+          if (job?.status === 'failed') return set(key, { status: 'failed', reason: job.reason || 'failed' });
+        }
+        set(key, { status: 'failed', reason: 'timeout' });
+      } catch { set(key, { status: 'failed', reason: 'bridge' }); }
+    },
+    async undo(key) {
+      const entry = entries.get(key);
+      if (entry?.status !== 'done' || !entry.changeId) return;
+      try {
+        const result = await call('POST', 'revert', { changeId: entry.changeId });
+        if (result?.status !== 'reverted') return set(key, { status: 'failed', reason: result?.reason || 'revert' });
+        set(key, { status: 'dismissed' }); try { refreshOntology(); } catch { /* later */ }
+      } catch { set(key, { status: 'failed', reason: 'bridge' }); }
+    },
+    dismiss(key) { set(key, { status: 'dismissed' }); },
+  };
+}
