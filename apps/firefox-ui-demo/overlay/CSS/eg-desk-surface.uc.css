@@ -9956,6 +9956,10 @@ button.egd-codex-engine-chip:hover,
 button.egd-codex-engine-chip-open { border-color: var(--egd-outline); background: var(--egd-hover); color: var(--egd-on-surface); }
 .egd-codex-engine-chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .egd-codex-engine-chip-icon { flex: none; width: 12px; height: 12px; }
+/* Round k (L77, flag EGDESK_BOARD_THREAD_BIND): the Board a Board Thread is bound to, in its head and in the room list. */
+.egd-codex-board-bind-chip { flex: 0 1 auto; max-width: 112px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.egd-codex-board-bind-chip .egd-codex-result-label { display: block; overflow: hidden; text-overflow: ellipsis; }
+.egd-codex-thread-board { display: inline-block; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; font-weight: 650; line-height: 1; color: var(--egd-on-surface); }
 .egd-codex-engine-badge {
   display: inline-flex;
   align-items: center;

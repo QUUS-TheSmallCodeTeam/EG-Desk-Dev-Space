@@ -1374,6 +1374,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(membrainOntology ? { membrainOntology: true } : {}),
         // Round j (L70): the screen shows a Board's topic cards only while this is listed (EGDESK_PLACE_TOPICS=on, default off).
         ...(process.env.EGDESK_PLACE_TOPICS === 'on' ? { placeTopics: true } : {}),
+        // Round k (L77): the screen shows and sets a Board Thread's Board only while this is listed (EGDESK_BOARD_THREAD_BIND=on, default off).
+        ...(process.env.EGDESK_BOARD_THREAD_BIND === 'on' ? { boardThreadBind: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

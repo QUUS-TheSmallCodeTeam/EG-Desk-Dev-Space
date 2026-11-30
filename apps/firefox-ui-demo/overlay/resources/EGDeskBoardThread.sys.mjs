@@ -590,3 +590,79 @@ export function foldBoardMemberAnswers(roomThread, memberMessages, member, { pro
   }
   return messages;
 }
+
+// ── Round k (L77): a Board Thread bound to a Board (flag EGDESK_BOARD_THREAD_BIND, default off) ──
+// The bridge's chat store keeps the Board id (GET/POST /chat/board/members, field boardId); the screen mirrors it on the
+// thread as `boundBoardId`. Every new phrase of this feature is in BOARD_BIND_TEXT.
+export const BOARD_BIND_TEXT = Object.freeze({
+  chipNone: 'Board 묶기',
+  chipUnknown: '묶인 Board',
+  chipTitleNone: '이 Board Thread를 한 Board에 묶으면 그 Board가 이번 장소가 됩니다',
+  chipTitleBound: title => `${title}에 묶인 Board Thread입니다. 눌러서 다른 Board로 바꾸거나 풀 수 있습니다`,
+  pickTitle: '어느 Board에 묶을까요?',
+  clear: 'Board 묶기 풀기',
+  none: '고를 수 있는 저장된 Board가 없습니다',
+  menuOpen: 'Board 대화',
+  menuOpenTitle: '이 Board에 묶인 Board 대화를 엽니다. 없으면 새로 만듭니다',
+  newThreadTitle: title => `${title} Board 대화`,
+  listBoard: title => `Board · ${title}`,
+  saveFailed: 'Board 묶기를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
+  close: '닫기',
+});
+
+export const boardThreadBindEnabled = bridgeState => bridgeState?.capabilities?.boardThreadBind === true;
+
+const boardIdText = value => (typeof value === 'string' && value.trim() && value.length <= 512 && !value.includes('\0') ? value : null);
+
+/** The Board a Board Thread is bound to, or null (a DM never is). */
+export const boundBoardId = (thread, on = true) => (on === true && isBoardRoom(thread) ? boardIdText(thread.boundBoardId) : null);
+
+/** Where a turn starts: the room's own Board first (also from the right panel), then the Board the chat card sits on. */
+export function turnOriginBoard({ on = false, thread = null, cardBoardId = null } = {}) {
+  return boundBoardId(thread, on) ?? boardIdText(cardBoardId);
+}
+
+/** The Board a new Board Thread is bound to: the DM card's Board, else the Board being worked on. */
+export function boardForNewThread({ on = false, cardBoardId = null, workingBoardId = null } = {}) {
+  return on === true ? (boardIdText(cardBoardId) ?? boardIdText(workingBoardId)) : null;
+}
+
+/** The Board Thread bound to a Board (the most recently updated one), or null. */
+export function boardThreadForBoard(threads, boardId, on = true) {
+  const id = boardIdText(boardId);
+  if (!on || !id) return null;
+  return (Array.isArray(threads) ? threads : []).filter(thread => boundBoardId(thread) === id)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] ?? null;
+}
+
+/** The chip in a Board Thread's head: { label, title, bound }, or null for a DM or while the flag is off. */
+export function boardBindChip(thread, boardTitles, on = true) {
+  if (on !== true || !isBoardRoom(thread)) return null;
+  const id = boundBoardId(thread);
+  if (!id) return { label: BOARD_BIND_TEXT.chipNone, title: BOARD_BIND_TEXT.chipTitleNone, bound: false, boardId: null };
+  const title = text(boardTitles?.[id]);
+  return { label: title || BOARD_BIND_TEXT.chipUnknown, title: BOARD_BIND_TEXT.chipTitleBound(title || BOARD_BIND_TEXT.chipUnknown), bound: true, boardId: id };
+}
+
+/** The Board's name beside a Board Thread in the chat list, or null. */
+export function boardListLabel(thread, boardTitles, on = true) {
+  const id = boundBoardId(thread, on);
+  const title = id ? text(boardTitles?.[id]) : '';
+  return title ? BOARD_BIND_TEXT.listBoard(title) : null;
+}
+
+/** Boards to choose from: the saved ones, the bound one marked. */
+export function boardBindChoices(thread, boardTitles) {
+  const current = boundBoardId(thread);
+  return Object.entries(boardTitles || {}).filter(([id, title]) => boardIdText(id) && text(title))
+    .map(([id, title]) => ({ id, title: text(title), current: id === current }));
+}
+
+/** POST /chat/board/members body that binds (or, with null, unbinds) the room's Board. */
+export const boardBindRequest = (clientThreadId, boardId) => ({ clientThreadId, boardId: boardIdText(boardId) });
+
+/** What the store says about the room's Board: undefined (no field, flag off or an older bridge), null (unbound) or the id. */
+export function boardIdFromAnswer(answer) {
+  if (!answer || typeof answer !== 'object' || !Object.hasOwn(answer, 'boardId')) return undefined;
+  return boardIdText(answer.boardId);
+}

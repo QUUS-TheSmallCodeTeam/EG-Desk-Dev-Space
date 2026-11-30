@@ -1002,6 +1002,31 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
       const row = requireThread(clientThreadId)
       return !!q.event.get(row.local_conversation_id, emptyRosterKey)
     },
+    /**
+     * Round k (L77, flag EGDESK_BOARD_THREAD_BIND, default off in the callers): the Board a Board Thread is bound to.
+     * Kept as 'board.bound' events (details.boardId, null = unbound) in the room's own history, newest wins; no new table or column.
+     */
+    getRoomBoard(clientThreadId) {
+      ensureOpen()
+      const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
+      if (!row) return null
+      const found = db.prepare("SELECT details_json FROM events WHERE local_conversation_id=? AND event='board.bound' ORDER BY seq DESC LIMIT 1").get(row.local_conversation_id)
+      const boardId = found ? parse(found.details_json)?.boardId : null
+      return typeof boardId === 'string' && boardId ? boardId : null
+    },
+    setRoomBoard(input) {
+      ensureOpen(); shape(input, ['clientThreadId', 'boardId', 'ts'])
+      const row = requireThread(input.clientThreadId)
+      const boardId = input.boardId === null || input.boardId === undefined ? null : identifier(input.boardId, 'boardId')
+      const ts = stamp(input.ts)
+      return tx(() => {
+        const found = db.prepare("SELECT details_json FROM events WHERE local_conversation_id=? AND event='board.bound' ORDER BY seq DESC LIMIT 1").get(row.local_conversation_id)
+        const current = found ? parse(found.details_json)?.boardId ?? null : null
+        if (current === boardId) return { clientThreadId: row.client_thread_id, boardId, changed: false }
+        appendCore(row, { eventKey: `board-bind:${randomUUID()}`, ts, event: 'board.bound', details: { boardId } })
+        return { clientThreadId: row.client_thread_id, boardId, changed: true }
+      })
+    },
     /** CHAT-10: the room's members in order: [{memberKey, kind, profileId, role, addedAt, label}]. */
     listRoomMembers(clientThreadId) { ensureOpen(); return roomAnswer(requireThread(clientThreadId)) },
     /**
