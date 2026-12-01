@@ -55,7 +55,7 @@ export function chipView(entry) {
   switch (entry?.status) {
     case 'proposal': return { text: entry.text, tone: 'ask', buttons: [{ id: 'confirm', label: MEMBRAIN_TEXT.confirm }, ...(entry.scope === 'agent' ? [{ id: 'promote', label: MEMBRAIN_TEXT.promote }] : []), { id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] };
     case 'running': return { text: MEMBRAIN_TEXT.running, tone: 'working', buttons: [] };
-    case 'done': return { text: MEMBRAIN_TEXT.done, tone: 'done', buttons: entry.changeId ? [{ id: 'undo', label: MEMBRAIN_TEXT.undo }, { id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] : [{ id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] };
+    case 'done': return { text: typeof entry.doneText === 'string' && entry.doneText ? entry.doneText : MEMBRAIN_TEXT.done, tone: 'done', buttons: entry.changeId ? [{ id: 'undo', label: MEMBRAIN_TEXT.undo }, { id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] : [{ id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] };
     case 'failed': return { text: MEMBRAIN_TEXT.failed, tone: 'error', buttons: [{ id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] };
     default: return null;
   }
@@ -115,7 +115,7 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
         for (let i = 0; i < JOB_POLL_MAX; i++) {
           await sleep(JOB_POLL_MS);
           const job = await call('GET', `jobs/${encodeURIComponent(started.jobId)}`);
-          if (job?.status === 'done') { set(key, { status: 'done', changeId: job.changeId || null }); try { refreshOntology(); } catch { /* the window reloads itself later */ } return; }
+          if (job?.status === 'done') { set(key, { status: 'done', changeId: job.changeId || null, ...(typeof job.doneText === 'string' && job.doneText ? { doneText: job.doneText } : {}) }); try { refreshOntology(); } catch { /* the window reloads itself later */ } return; }
           if (job?.status === 'failed') return set(key, { status: 'failed', reason: job.reason || 'failed' });
         }
         set(key, { status: 'failed', reason: 'timeout' });
