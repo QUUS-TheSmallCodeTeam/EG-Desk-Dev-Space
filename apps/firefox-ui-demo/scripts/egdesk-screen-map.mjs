@@ -202,6 +202,84 @@ export function scanValue(lines, li, col, { stopComma = true, maxLines = 40 } = 
   }
   return { text: out, endLine: Math.min(lines.length, li + maxLines) - 1 }
 }
+// L181: top-level arguments of the call whose '(' ends just before (li, col): [{ text, a, b }] (line range, 0-based)
+export function scanArgs(lines, li, col, { maxLines = 25 } = {}) {
+  const args = []
+  let depth = 0, quote = null, cur = '', a = li
+  const flush = (l) => { args.push({ text: cur, a, b: l }); cur = '' }
+  for (let l = li; l < Math.min(lines.length, li + maxLines); l++) {
+    const line = l === li ? lines[l].slice(col) : lines[l]
+    if (!cur.trim()) a = l
+    for (let k = 0; k < line.length; k++) {
+      const c = line[k]
+      if (quote) {
+        cur += c
+        if (c === '\\') { cur += line[k + 1] ?? ''; k++ } else if (c === quote) quote = null
+        continue
+      }
+      if (c === "'" || c === '"' || c === '`') { quote = c; cur += c; continue }
+      if (c === '/' && line[k + 1] === '/') break
+      if (c === '(' || c === '[' || c === '{') depth++
+      else if (c === ')' || c === ']' || c === '}') { if (depth === 0) { if (cur.trim()) flush(l); return args }; depth-- }
+      else if (depth === 0 && c === ',') { flush(l); a = l; continue }
+      cur += c
+    }
+    if (quote === "'" || quote === '"') quote = null
+    cur += '\n'
+  }
+  return args
+}
+// L181: top-level parameter names of the function starting at span line `start` (plain identifiers only; a pattern or default is kept as its text)
+export function paramList(lines, start, end) {
+  const sig = lines.slice(start, Math.min(start + 4, end + 1)).join(' ')
+  const open = sig.indexOf('(')
+  if (open < 0) return []
+  const parts = []
+  let depth = 0, cur = ''
+  for (let k = open + 1; k < sig.length; k++) {
+    const c = sig[k]
+    if (c === '(' || c === '[' || c === '{') depth++
+    else if (c === ')' || c === ']' || c === '}') { if (depth === 0) break; depth-- }
+    else if (c === ',' && depth === 0) { parts.push(cur.trim()); cur = ''; continue }
+    cur += c
+  }
+  if (cur.trim()) parts.push(cur.trim())
+  return parts.map(t => t.replace(/\s*=[\s\S]*$/, '').trim())
+}
+const LIT_ONLY = /^(?:'([^'\\\n$]*)'|"([^"\\\n$]*)"|`([^`\\$]*)`)$/
+const litValue = t => { const m = LIT_ONLY.exec(t.trim()); return m ? (m[1] ?? m[2] ?? m[3]) : null }
+// L181: a name whose every assignment inside the enclosing function is a string literal or `cond ? 'a' : 'b'` -> the sorted distinct values; a parameter or anything else -> null
+export function localConstValues(lines, fn, name, upto) {
+  if (!fn) return null
+  if (paramList(lines, fn.start, fn.end).some(t => t === name || new RegExp('[{,\\s]' + name.replace(/\$/g, '\\$') + '\\s*[,}:=]|[{,\\s]' + name.replace(/\$/g, '\\$') + '$').test(t))) return null
+  const n = name.replace(/\$/g, '\\$')
+  const re = new RegExp('(?:^|[^\\w$.])' + n + '\\s*(=(?!=)|[-+*/|&?]=)')
+  const values = new Set()
+  let any = false
+  for (let l = fn.start; l <= Math.min(fn.end, upto); l++) {
+    const line = lines[l]
+    if (line.trimStart().startsWith('//')) continue
+    const m = re.exec(line.replace(STR_RE, q => q.replace(/[^'"`]/g, 'x')))
+    if (!m) continue
+    if (m[1] !== '=') return null
+    const col = m.index + m[0].length
+    // no `;` needed: a statement ends at the line end unless that line ends with an operator or the next one starts with ? / :
+    let l2 = l
+    while (l2 < Math.min(fn.end, l + 5) && (/[?:+,(&|]\s*$/.test(lines[l2].replace(/\/\/.*$/, '')) || /^\s*[?:]/.test(lines[l2 + 1] ?? ''))) l2++
+    const rhs = scanValue(lines.slice(0, l2 + 1), l, col, { stopComma: false, maxLines: 6 }).text.trim()
+    let vs = null
+    const one = litValue(rhs)
+    if (one != null) vs = [one]
+    else {
+      const t = /^[^'"`?:]*\?\s*((?:'[^'\\\n$]*'|"[^"\\\n$]*"|`[^`\\$]*`))\s*:\s*((?:'[^'\\\n$]*'|"[^"\\\n$]*"|`[^`\\$]*`))$/.exec(rhs)
+      if (t) vs = [litValue(t[1]), litValue(t[2])]
+    }
+    if (!vs) return null
+    any = true
+    for (const v of vs) values.add(v)
+  }
+  return any ? [...values].sort() : null
+}
 function nameFromArg(text, ctx) {
   const t = text.trim()
   const lit = /^(?:'([^'\\\n]*)'|"([^"\\\n]*)"|`([^`\\]*)`)$/.exec(t)
@@ -212,7 +290,7 @@ function nameFromArg(text, ctx) {
   }
   return null
 }
-export function extractMessages(file, lines, spans, byName, global) {
+export function extractMessages(file, lines, spans, byName, global, opts = {}) {
   const sends = [], handlers = []
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
@@ -224,7 +302,10 @@ export function extractMessages(file, lines, spans, byName, global) {
       const before = line.slice(0, m.index)
       if (/typeof\s+[\w$.?]*$/.test(before) || /super\.$/.test(before)) continue
       const arg = scanValue(lines, i, m.index + m[0].length).text
-      const name = nameFromArg(arg, ctx)
+      // L181 (rule 2): an identifier that is a constant only inside this very function (never a parameter); all its literal values, not just the first definition
+      const local = opts.eventLinks && /^[A-Za-z_$][\w$]*$/.test(arg.trim()) ? localConstValues(lines, ctx.chain[0], arg.trim(), i) : null
+      const name = local ? null : nameFromArg(arg, ctx)
+      if (local) { for (const v of local) sends.push({ file, line: i + 1, kind: 'message', name: v, expr: null, via: 'local-const' }); continue }
       sends.push({ file, line: i + 1, kind: 'message', name, expr: name == null ? arg.trim().slice(0, 40) : null })
     }
     const ce = /new\s+CustomEvent\(\s*/.exec(line)
@@ -449,7 +530,9 @@ export function repoRelative(root) {
   return '.'
 }
 
-export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper' } = {}) {
+// eventLinks (L181, default off: the map is byte-identical to before): bridge SSE events -> overlay handler -> screen elements,
+// constant JSActor method names resolved inside one function, positional handler arguments at a direct same-file call.
+export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper', eventLinks = false } = {}) {
   const uiFiles = uiDirs.flatMap(d => walk(path.join(root, d), root, n => /\.(uc\.js|sys\.mjs|mjs|js)$/.test(n) && !isTest(n)))
     .filter(f => !/\/vendor\//.test(f)).sort()
   const helperFiles = walk(path.join(root, helperDir), root, n => /\.mjs$/.test(n) && !isTest(n)).sort()
@@ -503,7 +586,7 @@ export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper
       }
       for (const k of [...found].sort()) { const [p, how] = k.split('|'); pushHit(f, { line: i + 1, kind: 'endpoint', path: p, how }) }
     }
-    const { sends, handlers } = extractMessages(f, lines, spans, byName, globalConsts)
+    const { sends, handlers } = extractMessages(f, lines, spans, byName, globalConsts, { eventLinks })
     for (const s of sends) { msgSends.push(s); if (s.name) pushHit(f, { line: s.line, kind: 'message', msgKind: s.kind, name: s.name }) }
     msgHandlers.push(...handlers)
   }
@@ -649,6 +732,15 @@ export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper
           if (site.file === file && site.line === par.start) continue
           if (info.lines[site.line].slice(0, site.col).match(/(?:function|=>)\s*\*?\s*$/)) continue
           const call = scanValue(info.lines, site.line, site.col + par.name.length + 1, { stopComma: false, maxLines: 25 })
+          if (eventLinks && site.file === file) {
+            // L181 (rule 3): fn(arg, handler): the handler is the call's argument at the parameter's position (same file, direct call, one level)
+            const k = paramList(lines, par.start, par.end).indexOf(name)
+            const pa = k >= 0 ? scanArgs(info.lines, site.line, site.col + par.name.length + 1)[k] : null
+            if (pa) {
+              const sub = analyzeValueSimple(site.file, pa.text, pa.a, pa.b, enclosing(info.spans, site.line, 6))
+              if (sub.resolved || sub.hits.length) { if (sub.resolved) resolved = true; hits.push(...sub.hits) }
+            }
+          }
           const km = new RegExp('(?:^|[{,\\s])' + name.replace(/\$/g, '\\$') + '\\s*(?::\\s*([\\s\\S]*?))?\\s*(?=,\\s*[A-Za-z_$][\\w$\'"-]*\\s*[:,}]|,?\\s*\\}|$)').exec(call.text)
           if (!km) continue
           const val = km[1] ?? name
@@ -795,15 +887,246 @@ export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper
   }
 
   const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+  let sseEvents = null
+  if (eventLinks) {
+    sseEvents = buildSseLinks({ uiFiles, helperFiles, fileInfo, read, outElements, resolveFnRaw })
+    for (const ev of sseEvents) {
+      const seenEmit = new Set()
+      for (const e of ev.emitters) if (!seenEmit.has(e.file)) { seenEmit.add(e.file); addEdge(e.file, ev.id, 'emits', { callLine: e.line, how: e.how }) }
+      for (const h of ev.handlers) {
+        addEdge(ev.id, `${h.file}:${h.line}`, 'sse-handled-by', { fn: h.fn })
+        for (const c of h.updates) for (const el of c.elements) addEdge(ev.id, el, 'updates', { via: c.fn, confidence: c.depth === 1 ? 'arg' : c.depth === 2 ? 'callee' : 'state', callLine: c.line })
+      }
+    }
+  }
   edges.sort((a, b) => cmp(a.type + a.from + a.to + (a.callLine ?? ''), b.type + b.from + b.to + (b.callLine ?? '')))
   // L173: where the map was made (a path relative to the repository, never an absolute one) and a fingerprint of every source file it read,
   // so a reader can tell that a function's recorded place still holds before it quotes the code.
   const sources = {}
   for (const f of [...uiFiles, ...helperFiles]) sources[f] = { sha1: createHash('sha1').update(read(f)).digest('hex') }
   const res = { root: { rel: repoRelative(root) }, sources, elements: outElements, endpoints, messages, modules, stores, tables, edges }
+  if (sseEvents) res.sseEvents = sseEvents
   res.summary = summarize(res, { unresolvedSends: msgSends.filter(s => !s.name).length })
   return res
 }
+
+// ---------- bridge SSE events -> overlay handler -> screen elements (L181) ----------
+const EVENT_NAME = /^[a-z][\w]*(?:[.-][\w]+)*$/
+const EMIT_CALL = /\b(?:broadcast|emitLegacy|emit|broadcastEvent)\s*\(/g
+export function buildSseLinks({ uiFiles, helperFiles, fileInfo, read, outElements, resolveFnRaw }) {
+  const events = new Map()
+  const rec = name => events.get(name) ?? events.set(name, { id: 'sse:' + name, name, emitters: [], handlers: [] }).get(name)
+  // 1. who emits: type: 'x' inside a broadcast/emit call; <NAME>_SSE_EVENT = 'x'
+  const helperLines = new Map()
+  const typeConsts = new Map()
+  for (const f of helperFiles) {
+    const lines = read(f).split('\n')
+    helperLines.set(f, lines)
+    const tc = new Map()
+    for (const ln of lines) { const m = /^(?:export\s+)?const\s+([A-Z][A-Z0-9_]*(?:TYPE|EVENT)[A-Z0-9_]*)\s*=\s*(?:'([^'\n]*)'|"([^"\n]*)")/.exec(ln); if (m && EVENT_NAME.test(m[2] ?? m[3])) tc.set(m[1], m[2] ?? m[3]) }
+    typeConsts.set(f, tc)
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]
+      if (line.trimStart().startsWith('//')) continue
+      EMIT_CALL.lastIndex = 0
+      let m
+      while ((m = EMIT_CALL.exec(line))) {
+        if (/(?:function|=>)\s*$|\.\s*$/.test(line.slice(0, m.index)) && !/\.\s*$/.test(line.slice(0, m.index))) continue
+        const text = scanValue(lines, i, m.index + m[0].length, { stopComma: false, maxLines: 25 }).text
+        const t = /\btype\s*:\s*(?:'([^'\n]*)'|"([^"\n]*)")/.exec(text)
+        const name = t && (t[1] ?? t[2])
+        if (name && EVENT_NAME.test(name)) rec(name).emitters.push({ file: f, line: i + 1, how: 'call' })
+      }
+      const ct = /\btype\s*:\s*([A-Z][A-Z0-9_]*)\b/.exec(line)
+      if (ct && typeConsts.get(f)?.has(ct[1])) rec(typeConsts.get(f).get(ct[1])).emitters.push({ file: f, line: i + 1, how: 'const-type' })
+      const c = /\b[A-Z][A-Z0-9_]*SSE_EVENT\s*=\s*(?:'([^'\n]*)'|"([^"\n]*)")/.exec(line)
+      if (c && EVENT_NAME.test(c[1] ?? c[2])) rec(c[1] ?? c[2]).emitters.push({ file: f, line: i + 1, how: 'const' })
+    }
+  }
+  // 2. who handles: switch (x.type) { case 'name': ... } in the overlay; a switch counts when one of its cases is a name something emits
+  const dispatchers = []
+  for (const f of uiFiles) {
+    const { lines, spans } = fileInfo.get(f)
+    for (let i = 0; i < lines.length; i++) {
+      const sw = /\bswitch\s*\(\s*[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*\??\.type\s*\)\s*\{/.exec(lines[i])
+      if (!sw || lines[i].trimStart().startsWith('//')) continue
+      let depth = 0, end = i, started = false
+      const cases = [] // { line, names: [], bodyStart }
+      for (let l = i; l < lines.length && l < i + 400; l++) {
+        const code = lines[l].replace(STR_RE, '""').replace(/\/\/.*$/, '')
+        const startDepth = depth
+        if (l === i) { depth = 1; started = true }
+        else {
+          if (depth === 1) {
+            const cm = /^\s*(?:case\s+(?:'([^']*)'|"([^"]*)")\s*:|default\s*:)/.exec(lines[l])
+            if (cm) {
+              const nm = cm[1] ?? cm[2]
+              const last = cases[cases.length - 1]
+              if (last && last.bodyStart === null) { if (nm != null) last.names.push(nm) }
+              else cases.push({ line: l, names: nm != null ? [nm] : [], bodyStart: null })
+              // text after the label on this line, or a following line, is the body
+              const rest = lines[l].replace(/^\s*(?:case\s+(?:'[^']*'|"[^"]*")\s*:|default\s*:)/, '').trim()
+              if (rest) cases[cases.length - 1].bodyStart = l
+            } else if (/\S/.test(code) && cases.length && cases[cases.length - 1].bodyStart === null) cases[cases.length - 1].bodyStart = l
+          } else if (cases.length && cases[cases.length - 1].bodyStart === null && /\S/.test(code)) cases[cases.length - 1].bodyStart = l
+          for (const ch of code) { if (ch === '{') depth++; else if (ch === '}') depth-- }
+        }
+        if (l === i) for (const ch of code.slice(sw.index + sw[0].length)) { if (ch === '{') depth++; else if (ch === '}') depth-- }
+        end = l
+        if (started && depth <= 0) break
+        void startDepth
+      }
+      for (let k = 0; k < cases.length; k++) {
+        const c = cases[k]
+        c.bodyStart ??= c.line
+        c.bodyEnd = (k + 1 < cases.length ? cases[k + 1].line : end) - (k + 1 < cases.length ? 1 : 0)
+        if (c.bodyEnd < c.bodyStart) c.bodyEnd = c.bodyStart
+      }
+      dispatchers.push({ file: f, spans, lines, cases, fn: enclosingName(spans, i) })
+    }
+  }
+  // `x.type === 'name'` guards (statement body: the rest of the line, or the block it opens), for names something emits
+  const emittedNow = new Set(events.keys())
+  for (const f of uiFiles) {
+    const { lines, spans } = fileInfo.get(f)
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].trimStart().startsWith('//')) continue
+      const m = /\b[A-Za-z_$][\w$]*\??\.type\s*===\s*(?:'([^']*)'|"([^"]*)")/.exec(lines[i])
+      const name = m && (m[1] ?? m[2])
+      if (!name || !emittedNow.has(name)) continue
+      const rest = lines[i].slice(m.index + m[0].length)
+      let depth = 0, end = i
+      for (let l = i; l < Math.min(lines.length, i + 30); l++) {
+        for (const ch of (l === i ? rest : lines[l]).replace(STR_RE, '""')) { if (ch === '{') depth++; else if (ch === '}') depth-- }
+        end = l
+        if (depth <= 0) break
+      }
+      dispatchers.push({ file: f, spans, lines, cases: [{ line: i, names: [name], bodyStart: i, bodyEnd: end }], fn: enclosingName(spans, i), guard: true })
+    }
+  }
+  const emitted = new Set(events.keys())
+  for (const d of dispatchers) {
+    if (d.guard) { d.live = true; continue }
+    if (!d.cases.some(c => c.names.some(n => emitted.has(n)))) continue
+    d.live = true
+    for (const c of d.cases) for (const n of c.names) if (EVENT_NAME.test(n)) rec(n)
+  }
+  // 3. a handled name that is only a literal `type: 'x'` in a bridge file (frames built elsewhere and passed on)
+  for (const [name, ev] of events) {
+    if (ev.emitters.length || !dispatchers.some(d => d.live && d.cases.some(c => c.names.includes(name)))) continue
+    for (const f of helperFiles) {
+      const lines = helperLines.get(f)
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].trimStart().startsWith('//')) continue
+        if (new RegExp('\\btype\\s*:\\s*[\'"]' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[\'"]').test(lines[i])) ev.emitters.push({ file: f, line: i + 1, how: 'literal' })
+      }
+    }
+  }
+  // 4. each handled case: the functions it calls (same file, one level) and the screen elements those functions build
+  const elsByFile = new Map()
+  for (const el of outElements) (elsByFile.get(el.file) ?? elsByFile.set(el.file, []).get(el.file)).push(el)
+  const STATE_NOISE = new Set(['codex', 'status', 'config', 'detail', 'details', 'result', 'before', 'after', 'value', 'values', 'event', 'events', 'items', 'thread', 'threads'])
+  const spanKeys = new Map() // file:start -> Set of .names read in that function
+  const readIndex = new Map() // key -> [element ids]
+  for (const el of outElements) {
+    const chain = el.fnChain.length ? fileInfo.get(el.file).spans.filter(sp => sp.name === el.fn && sp.start <= el.line - 1 && sp.end >= el.line - 1).sort((a, b) => b.start - a.start)[0] : null
+    if (!chain || chain.end - chain.start > 200) continue
+    const ck = el.file + ':' + chain.start
+    if (!spanKeys.has(ck)) spanKeys.set(ck, stateReads(fileInfo.get(el.file).lines.slice(chain.start, chain.end + 1).join('\n').replace(STR_RE, '""')))
+    for (const k of spanKeys.get(ck)) (readIndex.get(k) ?? readIndex.set(k, []).get(k)).push(el.id)
+  }
+  const readersOf = k => [...new Set(readIndex.get(k) ?? [])].sort()
+  const NOT_CALL = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'await', 'async', 'new', 'void', 'delete', 'update', 'emit', 'Boolean', 'String', 'Number', 'Array', 'Object', 'Promise', 'Math', 'JSON', 'Date', 'Error', 'Set', 'Map', 'setTimeout', 'clearTimeout', 'fetch'])
+  for (const d of dispatchers) {
+    if (!d.live) continue
+    for (const c of d.cases) {
+      const body = d.lines.slice(c.bodyStart, c.bodyEnd + 1).join('\n').replace(/\/\/.*$/gm, '')
+      const calls = new Map() // fn name -> first line
+      body.split('\n').forEach((ln, off) => {
+        for (const m of ln.replace(STR_RE, '""').matchAll(/(^|[^\w$.])([A-Za-z_$][\w$]*)\s*\(/g)) if (!NOT_CALL.has(m[2]) && !calls.has(m[2])) calls.set(m[2], c.bodyStart + off + 1)
+      })
+      const updates = []
+      for (const [fnName, line] of [...calls].sort((a, b) => cmpStr(a[0], b[0]))) {
+        const target = resolveFnRaw(fnName, d.file, c.bodyStart, false)
+        if (!target || target.span.end - target.span.start > 400) continue
+        const inSpan = (sp, file) => (elsByFile.get(file) ?? []).filter(e => e.line - 1 >= sp.start && e.line - 1 <= sp.end).map(e => e.id).sort()
+        let els = inSpan(target.span, target.file), depth = 1
+        if (!els.length) {
+          // one more step: the same-file functions this function calls
+          const tl = fileInfo.get(target.file).lines
+          const tbody = tl.slice(target.span.start, target.span.end + 1).join('\n').replace(/\/\/.*$/gm, '').replace(STR_RE, '""')
+          const seen = new Set([fnName])
+          for (const m of tbody.matchAll(/(^|[^\w$.])([A-Za-z_$][\w$]*)\s*\(/g)) {
+            if (NOT_CALL.has(m[2]) || seen.has(m[2])) continue
+            seen.add(m[2])
+            const t2 = resolveFnRaw(m[2], target.file, target.span.start, false)
+            if (!t2 || t2.file !== target.file || t2.span.end - t2.span.start > 400 || t2.span.start === target.span.start) continue
+            els.push(...inSpan(t2.span, t2.file))
+          }
+          els = [...new Set(els)].sort()
+          depth = 2
+        }
+        updates.push({ fn: fnName, line, depth, target: { file: target.file, line: target.span.start + 1 }, elements: els.slice(0, 20) })
+      }
+      // state keys this case (and the functions it calls, one level) writes: state.codex.K = ..., update({ K, ... }); elements whose function reads .K are what the screen redraws
+      const writeTexts = [body]
+      for (const [fnName] of calls) {
+        const t = resolveFnRaw(fnName, d.file, c.bodyStart, false)
+        if (t && t.span.end - t.span.start <= 150) writeTexts.push(fileInfo.get(t.file).lines.slice(t.span.start, t.span.end + 1).join('\n').replace(/\/\/.*$/gm, ''))
+      }
+      const keys = new Set()
+      for (const txt of writeTexts) {
+        for (const m of txt.matchAll(/\bstate\.codex\.([A-Za-z_$][\w$]*)\s*=(?!=)/g)) keys.add(m[1])
+        for (const m of txt.matchAll(/(?:^|[^\w$.])update\(\s*\{/g)) {
+          const li = txt.slice(0, m.index).split('\n').length - 1
+          for (const k of objectKeys(txt.split('\n'), li, m.index - txt.lastIndexOf('\n', m.index - 1) - 1 + m[0].length - 1)) keys.add(k)
+        }
+      }
+      const stateUpdates = []
+      for (const k of [...keys].sort()) {
+        if (k.length < 6 || STATE_NOISE.has(k)) continue
+        const els = readersOf(k)
+        if (els.length) stateUpdates.push({ fn: 'state:' + k, line: c.bodyStart + 1, depth: 3, total: els.length, elements: els.slice(0, 25) })
+      }
+      for (const n of c.names) {
+        if (!EVENT_NAME.test(n)) continue
+        rec(n).handlers.push({ file: d.file, line: c.line + 1, fn: d.fn, calls: [...calls.keys()].sort(), rerender: /\b(?:update|emit)\s*\(/.test(body), updates: [...updates.filter(u => u.elements.length), ...stateUpdates] })
+      }
+    }
+  }
+  const out = [...events.values()].sort((a, b) => cmpStr(a.id, b.id))
+  for (const ev of out) {
+    ev.emitters.sort((a, b) => cmpStr(a.file, b.file) || a.line - b.line)
+    ev.handlers.sort((a, b) => cmpStr(a.file, b.file) || a.line - b.line)
+  }
+  return out
+}
+// top-level keys of the object literal whose '{' is at (li, col)
+function objectKeys(lines, li, col) {
+  const text = scanValue(lines, li, col + 1, { stopComma: false, maxLines: 25 }).text
+  const keys = []
+  let depth = 0, cur = '', quote = null
+  const flush = () => { const m = /^\s*([A-Za-z_$][\w$]*)\s*(?::|$)/.exec(cur); if (m) keys.push(m[1]); cur = '' }
+  for (const c of text) {
+    if (quote) { cur += c; if (c === quote) quote = null; continue }
+    if (c === "'" || c === '"' || c === '`') { quote = c; cur += c; continue }
+    if (c === '(' || c === '[' || c === '{') depth++
+    else if (c === ')' || c === ']' || c === '}') depth--
+    else if (c === ',' && depth === 0) { flush(); continue }
+    cur += c
+  }
+  flush()
+  return keys
+}
+// names read from the UI state object: state.codex.K, codex.K, state.K, or { K } = state.codex
+function stateReads(text) {
+  const out = new Set()
+  for (const m of text.matchAll(/\b(?:state\.codex|codex|state)\??\.([A-Za-z_$][\w$]*)/g)) out.add(m[1])
+  for (const m of text.matchAll(/\{([^{}]*)\}\s*=\s*(?:state\.)?codex\b/g)) for (const k of m[1].split(',')) { const n = /^\s*([A-Za-z_$][\w$]*)/.exec(k)?.[1]; if (n) out.add(n) }
+  return out
+}
+const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+const enclosingName = (spans, i) => { let best = null; for (const sp of spans) if (sp.start <= i && sp.end >= i && (!best || sp.start >= best.start)) best = sp; return best?.name ?? null }
 
 export function summarize(r, extra = {}) {
   const calls = r.edges.filter(e => e.type === 'calls')
@@ -863,18 +1186,38 @@ export function summarize(r, extra = {}) {
     messageSendsUnresolvedName: extra.unresolvedSends ?? 0,
     elementToMessageEdges: sends.length,
     elementToMessageEdgesByConfidence: sends.reduce((a, e) => (a[e.confidence] = (a[e.confidence] ?? 0) + 1, a), {}),
+    ...(r.sseEvents ? sseSummary(r) : {}),
+  }
+}
+
+function sseSummary(r) {
+  const ev = r.sseEvents
+  const up = r.edges.filter(e => e.type === 'updates')
+  return {
+    sseEvents: ev.length,
+    sseEventsWithEmitter: ev.filter(e => e.emitters.length).length,
+    sseEventsWithHandler: ev.filter(e => e.handlers.length).length,
+    sseEventsWithEmitterAndHandler: ev.filter(e => e.emitters.length && e.handlers.length).length,
+    sseEventsWithElement: new Set(up.map(e => e.from)).size,
+    sseEmitEdges: r.edges.filter(e => e.type === 'emits').length,
+    sseHandlerEdges: r.edges.filter(e => e.type === 'sse-handled-by').length,
+    sseUpdateEdges: up.length,
+    sseEventLinks: r.edges.filter(e => e.type === 'emits' || e.type === 'sse-handled-by' || e.type === 'updates').length,
+    sseElementsReached: new Set(up.map(e => e.to)).size,
   }
 }
 
 function main(argv) {
   let root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
   let out = null
+  let eventLinks = true // CLI: the L181 links are on; buildScreenMap() itself stays off unless asked
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--root') root = path.resolve(argv[++i])
     else if (argv[i] === '--out') out = path.resolve(argv[++i])
+    else if (argv[i] === '--no-event-links') eventLinks = false
     else { console.error(`unknown argument: ${argv[i]}`); process.exit(2) }
   }
-  const map = buildScreenMap({ root })
+  const map = buildScreenMap({ root, eventLinks })
   const json = JSON.stringify(map, null, 2) + '\n'
   if (out) { fs.mkdirSync(path.dirname(out), { recursive: true }); fs.writeFileSync(out, json) }
   else process.stdout.write(json)
