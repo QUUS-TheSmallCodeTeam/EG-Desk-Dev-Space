@@ -14,6 +14,7 @@ import * as A from '../overlay/resources/EGDeskAgentOn.sys.mjs';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE_COMMIT = '2ccedf6e';
+const LANE_COMMIT = 'ad09e70f';
 const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css', JS_REL = 'overlay/JS/eg-desk-surface.uc.js', MOD_REL = 'overlay/resources/EGDeskAgentOn.sys.mjs';
 const read = rel => readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n');
 const css = read(CSS_REL), js = read(JS_REL), mod = read(MOD_REL);
@@ -217,7 +218,10 @@ test('the surface: one section, two one-line guarded hooks at the places that al
 
 test('outside the marked ranges and the two hook lines the surface files equal the base commit', t => {
   const baseCss = gitFile(BASE_COMMIT, CSS_REL), baseJs = gitFile(BASE_COMMIT, JS_REL);
-  if (baseCss === null || baseJs === null) { t.skip('base commit not reachable'); return; }
+  // Round n (Main, after merging): compare the lane's own commit with its base, not the moving tree (other lanes change these files too)
+  const laneCss = gitFile(LANE_COMMIT, CSS_REL), laneJs = gitFile(LANE_COMMIT, JS_REL);
+  if (baseCss === null || baseJs === null || laneCss === null || laneJs === null) { t.skip('base or lane commit not reachable'); return; }
+  const css = laneCss, js = laneJs, begin = css.indexOf(BEGIN), end = css.indexOf(END);
   assert.equal(css.slice(0, begin) + css.slice(end + END.length), baseCss);
   const b = js.indexOf(JS_BEGIN), e = js.indexOf(JS_END);
   let rest = js.slice(0, b) + js.slice(e + JS_END.length);
