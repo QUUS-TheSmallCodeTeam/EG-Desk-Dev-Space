@@ -786,7 +786,7 @@ function memoDispatchHarness({ active = 'dm-rio', existing = true, conversation 
     browserToolUserSelections: new Map(), browserToolGrantFor: () => false,
     captureChatInputs: async sources => { effects.captures.push(memoJson(sources)); throw new Error('Unrelated synthetic inputs must not be captured'); },
     captureManagedFileInput: async source => { effects.captures.push(memoJson(source)); throw new Error('Unrelated synthetic file must not be captured'); },
-    console: { warn: (...args) => effects.warnings.push(args.map(String)) }, TAG: 'memo-dispatch-fixture',
+    console: { warn: (...args) => effects.warnings.push(args.map(String)) }, TAG: 'memo-dispatch-fixture', bridgeUrl: url => url,
   };
   const api = Function(...Object.keys(scope), memoDispatchBridgeSource())(...Object.values(scope));
   const { bridge } = api;

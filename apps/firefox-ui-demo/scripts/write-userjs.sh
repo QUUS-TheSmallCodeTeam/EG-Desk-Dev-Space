@@ -35,6 +35,14 @@ const remoteAgentPort = port('EGDESK_FIREFOX_REMOTE_AGENT_PORT', 6000);
 if (marionettePort === remoteAgentPort) {
   throw new Error('Firefox automation ports must differ');
 }
+// EGDESK_BRIDGE_PORT moves the bridge; the overlay reads it from pref egdesk.bridge.port. Unset or invalid: no pref line, so
+// the window uses 39218 (a line from an earlier isolated launch is removed below).
+const bridgeRaw = process.env.EGDESK_BRIDGE_PORT;
+let bridgePort = null;
+if (bridgeRaw !== undefined && bridgeRaw !== '') {
+  if (/^[0-9]{1,5}$/.test(bridgeRaw.trim()) && Number(bridgeRaw) >= 1024 && Number(bridgeRaw) <= 65535) bridgePort = Number(bridgeRaw);
+  else console.error(`[warn] EGDESK_BRIDGE_PORT must be an integer from 1024 to 65535; the window keeps 39218`);
+}
 const target = path.join(profile, 'user.js');
 const exists = fs.existsSync(target);
 if (exists && fs.lstatSync(target).isSymbolicLink()) {
@@ -55,12 +63,15 @@ const managed = new Map([
   ['browser.shell.skipDefaultBrowserCheckOnFirstRun', true],
   ['browser.startup.upgradeDialog.enabled', false],
 ]);
+const bridgePortPref = 'egdesk.bridge.port';
+const strip = new Set([...managed.keys(), bridgePortPref]);
+if (bridgePort !== null) managed.set(bridgePortPref, bridgePort);
 const marker = '// EG-Desk remote automation (managed by write-userjs.sh).';
 const original = exists ? fs.readFileSync(target, 'utf8') : '';
 const retained = original.split(/\r?\n/).filter(line => {
   if (line === marker) return false;
   const match = line.match(/^\s*user_pref\(\s*["']([^"']+)["']\s*,[^;]*\);\s*(?:\/\/.*)?$/);
-  return !match || !managed.has(match[1]);
+  return !match || !strip.has(match[1]);
 }).join('\n').replace(/\n*$/, '');
 const settings = [...managed].map(([key, value]) =>
   `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});`).join('\n');

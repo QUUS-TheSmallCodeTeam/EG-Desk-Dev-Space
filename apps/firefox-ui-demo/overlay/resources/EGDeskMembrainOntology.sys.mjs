@@ -1,3 +1,4 @@
+import { explicitBridgePort, rebaseBridgeUrl } from './EGDeskBridgePort.sys.mjs';
 // Round j (L71, flag EGDESK_MEMBRAIN_ONTOLOGY, default off): the small confirmation line under an answer when the person reported that
 // a plan is done or dropped ("회사 서버를 서버 랙으로 옮겼어"). Pure rules and a controller with injected fetch; the screen
 // (eg-desk-surface.uc.js) only draws the chip and passes plain values in.
@@ -18,7 +19,7 @@ export const MEMBRAIN_TEXT = Object.freeze({
   promote: '공통으로 올리기',                         // [new] round l (L104): shown only for an Agent-only proposal (flag EGDESK_ONTOLOGY_AGENT_SCOPE); same word as helper AGENT_SCOPE_TEXT.promote
 });
 
-export const BRIDGE_BASE = 'http://127.0.0.1:39218';
+export const BRIDGE_BASE = rebaseBridgeUrl('http://127.0.0.1:39218', explicitBridgePort(globalThis.Services?.prefs)); // pref egdesk.bridge.port, default 39218
 export const JOB_POLL_MS = 600;
 export const JOB_POLL_MAX = 200;
 const MARKER_URL = 'chrome://userchrome/content/egdesk-ontology-binding.json';

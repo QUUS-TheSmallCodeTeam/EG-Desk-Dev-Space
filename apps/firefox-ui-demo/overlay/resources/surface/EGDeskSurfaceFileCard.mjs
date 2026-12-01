@@ -6,6 +6,7 @@ export function createFileCardZone(deps) {
     FileCardState,
     allocCardSeq,
     boardNotice,
+    bridgeUrl,
     chatBindingNonce,
     chatInputSourceForView,
     cloneJson,
@@ -66,7 +67,7 @@ export function createFileCardZone(deps) {
     const controller = new window.AbortController();
     const timer = window.setTimeout(() => controller.abort(), 15000);
     try {
-      const response = await fetch(`http://127.0.0.1:39218${path}`, { method: 'POST', signal: controller.signal,
+      const response = await fetch((typeof bridgeUrl === 'function' && bridgeUrl(`http://127.0.0.1:39218${path}`)) || `http://127.0.0.1:39218${path}`, { method: 'POST', signal: controller.signal,
         headers, body: JSON.stringify(body) });
       const packet = await response.json();
       if (!response.ok || packet?.ok !== true) {

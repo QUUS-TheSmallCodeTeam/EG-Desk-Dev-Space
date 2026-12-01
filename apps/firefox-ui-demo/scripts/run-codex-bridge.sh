@@ -31,7 +31,8 @@ fi
 
 # Starts the bridge and starts it again when it dies unexpectedly.
 # - Exit 0 is the bridge's own clean stop (SIGINT/SIGTERM shutdown, or another
-#   bridge already owns :39218), so the loop ends there.
+#   bridge already owns the bridge port: 39218, or EGDESK_BRIDGE_PORT; the app server port is 39219,
+#   or EGDESK_APP_SERVER_PORT), so the loop ends there.
 # - Any other exit waits 1s, 2s, 4s … (at most 30s, jittered) and starts it
 #   again. A run of STABLE_SECONDS or longer clears the count; more than
 #   MAX_RESTARTS failures in a row stops trying.

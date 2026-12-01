@@ -7,6 +7,10 @@
 (function eg_desk_surface() {
   'use strict';
   const TAG = '[eg-desk-surface]';
+  // Pref egdesk.bridge.port (set by write-userjs.sh from EGDESK_BRIDGE_PORT) moves this window to another bridge; unset changes nothing.
+  const BRIDGE_PORT_MODULE = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBridgePort.sys.mjs');
+  const bridgePortOverride = BRIDGE_PORT_MODULE.explicitBridgePort(globalThis.Services?.prefs);
+  const bridgeUrl = (url) => BRIDGE_PORT_MODULE.rebaseBridgeUrl(url, bridgePortOverride);
   const SurfaceState = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskSurfaceState.sys.mjs');
   const RecoveryState = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRecoveryState.sys.mjs');
   const MemoryEvidence = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMemoryEvidence.sys.mjs');
@@ -95,7 +99,7 @@
         return out;
       },
       chromeCovers: () => Array.from(document.querySelectorAll('input[type="password"], [data-sensitive], [data-private]'), rectOf).filter(inWindow),
-      report: (body) => fetch('http://127.0.0.1:39218/v1/recording/report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+      report: (body) => fetch(bridgeUrl('http://127.0.0.1:39218/v1/recording/report'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
       runtime: () => {
         const info = globalThis.Services?.appinfo;
         return { app: 'EG-Desk', appVersion: info?.version ?? null, platform: info?.OS ?? null, pid: info?.processID ?? null,
@@ -114,12 +118,12 @@
         // Window-set capture (the bridge runs the ScreenCaptureKit tool): the bridge needs this Firefox process id; only windows of this process are recorded. The geometry is informational.
         const g = { screenX: window.screenX, screenY: window.screenY, outerWidth: window.outerWidth, outerHeight: window.outerHeight, dpr: window.devicePixelRatio,
           screen: { left: window.screen.left, top: window.screen.top, width: window.screen.width, height: window.screen.height } };
-        await fetch('http://127.0.0.1:39218/v1/recording/report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: event.id, state: 'located', geometry: g, pid: globalThis.Services?.appinfo?.processID ?? null }) });
+        await fetch(bridgeUrl('http://127.0.0.1:39218/v1/recording/report'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: event.id, state: 'located', geometry: g, pid: globalThis.Services?.appinfo?.processID ?? null }) });
       } else if (event.command === 'indicator') {
         ChromeUtils.importESModule('chrome://userchrome/content/EGDeskScreenRecorder.sys.mjs').setRecordingDot(document, event.on === true);
       } else if (event.command === 'start') {
         const result = await screenRecording().start(event);
-        if (!result.ok && result.reason !== 'exists') await fetch('http://127.0.0.1:39218/v1/recording/report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: event.id, state: 'failed', reason: result.reason }) });
+        if (!result.ok && result.reason !== 'exists') await fetch(bridgeUrl('http://127.0.0.1:39218/v1/recording/report'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: event.id, state: 'failed', reason: result.reason }) });
       } else if (event.command === 'stop' && screenRecorder?.status()?.id === event.id) await screenRecorder.stop(event.reason || 'requested');
     } catch (error) { console.warn(TAG, 'screen recording command failed', error); }
   }
@@ -2254,7 +2258,7 @@
       const controller = new window.AbortController();
       const timer = window.setTimeout(() => controller.abort(), 15000);
       try {
-        const response = await fetch(`http://127.0.0.1:39218${path}`, { method: 'POST', signal: controller.signal, headers, body: JSON.stringify(body) });
+        const response = await fetch(bridgeUrl(`http://127.0.0.1:39218${path}`), { method: 'POST', signal: controller.signal, headers, body: JSON.stringify(body) });
         const packet = await response.json().catch(() => null);
         if (!current()) throw new Error('Board의 프로젝트 폴더 연결 결과를 다시 확인하세요.');
         if (!response.ok || packet?.ok !== true) {
@@ -12458,7 +12462,7 @@
       pending = controller;
       const timeout = window.setTimeout(() => controller.abort(), requestTimeoutMs);
       try {
-        const response = await fetch('http://127.0.0.1:39218/system/resources', {
+        const response = await fetch(bridgeUrl('http://127.0.0.1:39218/system/resources'), {
           method: 'GET', cache: 'no-store', signal: controller.signal,
         });
         if (!response.ok) throw new Error(`resource status ${response.status}`);
@@ -17293,7 +17297,7 @@
     let procedureToken = 0;
     const fetchJson = async (path, options = {}) => {
       if (!path.startsWith('/') || path.startsWith('//')) throw new Error('Invalid bridge path');
-      const response = await fetch(`http://127.0.0.1:39218${path}`, {
+      const response = await fetch(bridgeUrl(`http://127.0.0.1:39218${path}`), {
         ...options,
         headers: {
           'Content-Type': 'application/json',
@@ -18096,7 +18100,7 @@
       if (state.codex.connected) void loadProfileCatalog();
       const streamEpoch = epochScope.current();
       try {
-        source = new EventSource('http://127.0.0.1:39218/events?chatProtocol=2');
+        source = new EventSource(bridgeUrl('http://127.0.0.1:39218/events?chatProtocol=2'));
       } catch (error) {
         scheduleReconnect();
         return;
@@ -19015,7 +19019,7 @@
         const changing = method !== 'GET';
         if (changing) { choiceSettingsGeneration++; choiceSettingsWriting++; emit(); }
         try {
-          const response = await fetch(`http://127.0.0.1:39218${path}`, { method, headers: { 'Content-Type': 'application/json' },
+          const response = await fetch(bridgeUrl(`http://127.0.0.1:39218${path}`), { method, headers: { 'Content-Type': 'application/json' },
             ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
           let payload = null;
           try { payload = await response.json(); } catch {}
@@ -33314,7 +33318,7 @@
     signal?.addEventListener('abort', abort, { once: true });
     const timer = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const response = await fetch(`http://127.0.0.1:39218${path}`, {
+      const response = await fetch(bridgeUrl(`http://127.0.0.1:39218${path}`), {
         method, signal: controller.signal, headers: { 'Content-Type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
@@ -35031,6 +35035,8 @@
       allocCardSeq,
       boardCloseRequests,
       boardNotice,
+      bridgePortOverride,
+      bridgeUrl,
       chatBindingNonce,
       chatInputSourceForView,
       cloneJson,

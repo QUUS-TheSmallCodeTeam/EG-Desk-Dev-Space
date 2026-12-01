@@ -61,6 +61,7 @@ import { openCalibrationLog } from './egdesk-decision-calibration-log.mjs'
 import { openBriefingBindings } from './egdesk-briefing-bindings.mjs'
 import { createWikiAdapter, openWikiWrites } from './egdesk-wiki-adapter.mjs'
 import { createNunchiConfig } from './egdesk-nunchi-runtime.mjs'
+import { resolveBridgePorts, appServerWsUrl } from './egdesk-bridge-ports.mjs'
 import { createUserGuidanceHttpHandler } from './egdesk-user-guidance.mjs'
 import { createTurnMemoryConfig, turnMemoryFlagsFromEnv } from './egdesk-turn-memory-wiring.mjs'
 import { createBrowserEntryConfig } from './egdesk-browser-entry-wiring.mjs'
@@ -130,9 +131,9 @@ const upperBundle = applyUpperBundle(process.env)
 if (upperBundle.on) console.log(`[egdesk-codex-bridge] ${describeUpperBundle(upperBundle)}`)
 const nodeRuntime = requireEGDeskNodeRuntime()
 
-const BRIDGE_PORT = 39218
-const APP_SERVER_PORT = 39219
-const APP_SERVER_WS_URL = `ws://127.0.0.1:${APP_SERVER_PORT}`
+// EGDESK_BRIDGE_PORT / EGDESK_APP_SERVER_PORT (1024-65535) move the two ports; unset keeps 39218 / 39219 (helper/egdesk-bridge-ports.mjs).
+const { bridge: BRIDGE_PORT, appServer: APP_SERVER_PORT } = resolveBridgePorts(process.env)
+const APP_SERVER_WS_URL = appServerWsUrl(APP_SERVER_PORT)
 const appServerLaunch = buildCodexAppServerLaunch({ env: process.env, listen: APP_SERVER_WS_URL })
 const BRIDGE_PROTOCOL_VERSION = 1
 const PROVIDER_ID = 'codex'

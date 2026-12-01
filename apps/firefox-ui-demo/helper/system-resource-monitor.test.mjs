@@ -143,7 +143,7 @@ test('gadget renders measured read/write rates and retains storage detail when I
     diskIo: { status: 'ok', readBytesPerSecond: 1024, writeBytesPerSecond: 2048, intervalMs: 1000 },
     network: { status: 'ok', rxBytesPerSecond: 3072, txBytesPerSecond: 4096 },
   }
-  const context = { document, window, performance: { now: () => clock }, AbortController,
+  const context = { bridgeUrl: url => url, document, window, performance: { now: () => clock }, AbortController,
     ChromeUtils: { importESModule: () => ResourceReadout },
     el: (tag, attrs, ...children) => new Element(tag, attrs, ...children),
     fetch: async (_url, { signal }) => {

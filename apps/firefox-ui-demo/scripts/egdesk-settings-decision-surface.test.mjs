@@ -103,7 +103,7 @@ async function mount({ mode = 'on', configured = true, savedKey = true, provider
   const statusBody = () => ({ configured: server.configured, mode: server.mode, store: server.configured ? 'configured' : 'missing', keyHint: server.keyHint, savedAt: 1, model: 'gpt-6-luna', boardRevision: server.boardRevision, budget: { month: '2026-11', inputTokens: 0, cap: null }, ...(server.providers ? { providers: server.providers() } : {}) });
   const listeners = new Set(); const notices = []; let choice = null;
   const ctx = {
-    state, document, AccountSettingsView, ChatState, console, cardSeq: 0, cardZ: 0,
+    bridgeUrl: url => url, state, document, AccountSettingsView, ChatState, console, cardSeq: 0, cardZ: 0,
     protocol: ChatState.createChatProtocolState(), choiceSettingsWriting: 0, choiceSettingsGeneration: 0,
     getCodexThreadById: (_, id) => id === room.id ? room : null, getCodexThreadDraft: () => ctx.draft,
     codexThreadAgentProfile: () => profile, CODEX_AGENT_PROFILES: { [profile.id]: {} },

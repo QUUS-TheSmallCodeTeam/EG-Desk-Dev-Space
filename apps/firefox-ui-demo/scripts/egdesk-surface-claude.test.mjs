@@ -58,6 +58,7 @@ function between(start, end, from = 0) {
   return source.slice(a, b);
 }
 function compile(body, bindings) {
+  bindings = { bridgeUrl: url => url, ...bindings }; // the bridge address helper of the production script (pref egdesk.bridge.port; unset leaves it as written)
   return compileFunction(body, Object.keys(bindings), { filename: 'egdesk-surface-production.js' })(...Object.values(bindings));
 }
 // Extract the real controller and give each fixture its own animation-frame

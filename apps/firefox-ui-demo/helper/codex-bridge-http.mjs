@@ -1,3 +1,4 @@
+import { configuredBridgePort } from './egdesk-bridge-ports.mjs'
 import { chatError, publicErrorKind, publicText, validateChatCwd } from './codex-chat-values.mjs'
 import { applyRateLimitsUpdate, normalizeRateLimits } from './codex-account-usage.mjs'
 import { ACCESS_FAILURE_KINDS, accessCause, accessFailureScope, publicAccessFailure, publicAuthIdentityKey } from './codex-auth-state.mjs'
@@ -5,7 +6,7 @@ import { BOARD_MEMBERS_PATH, readBoardMembers, writeBoardMembers } from './egdes
 
 // Verified Firefox chrome and local CLI callers can omit Origin.
 // Ordinary web origins must match this loopback service; never echo arbitrary origins.
-export function guardBridgeRequest(req, port = 39218) {
+export function guardBridgeRequest(req, port = configuredBridgePort()) {
   if (typeof req.url !== 'string' || !req.url.startsWith('/') || req.url.startsWith('//')) return false
   const local = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
   if (req.socket?.remoteAddress && !local.has(req.socket.remoteAddress)) return false

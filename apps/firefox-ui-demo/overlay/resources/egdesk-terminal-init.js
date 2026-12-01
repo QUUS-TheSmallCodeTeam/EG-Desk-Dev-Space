@@ -2,7 +2,9 @@
 (async () => {
   const { createTerminalCloseController, createTerminalWriteQueue, createTerminalKeyEventGuard, createTerminalCompositionGate, createTerminalScriptRun, terminalExitEvidence, terminalResponsePacket } = await import('chrome://userchrome/content/EGDeskTerminalState.sys.mjs');
   const HELPER_PORT = 39218;
-  const HELPER_ORIGIN = `http://127.0.0.1:${HELPER_PORT}`;
+  // the card passes pref egdesk.bridge.port as ?bridgePort= (1024-65535) only when set; absent or invalid keeps HELPER_PORT
+  const bridgePortParam = Number(new URLSearchParams(window.location.search).get('bridgePort'));
+  const HELPER_ORIGIN = `http://127.0.0.1:${Number.isInteger(bridgePortParam) && bridgePortParam >= 1024 && bridgePortParam <= 65535 ? bridgePortParam : HELPER_PORT}`;
   const statusEl = document.getElementById('status-overlay');
   const containerEl = document.getElementById('terminal-container');
   const shellSelect = document.getElementById('terminal-shell-select');
