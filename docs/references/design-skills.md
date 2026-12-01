@@ -1,5 +1,22 @@
 # 디자인 스킬 색인과 디자인 레인 운영법
 
+**먼저 `apps/firefox-ui-demo/docs/design/EGDESK_UIUX_PHILOSOPHY.md`(EG-Desk UI/UX 철학)를 읽는다.** 아래 스킬들은 랜딩과 SaaS 화면 기준이고 설정을 사용자에게 주는 전제가 많아, 우리 철학(사용자는 대화로 품질을 말하고 직접 설정하지 않는다, Agent가 먼저 하고 영수증과 대화 정정, 내용 층 유리 금지)과 다르다. 그러므로 스킬은 철학에 맞는 부분만 입력으로 쓰고, 어떤 부분을 쓰고 버리는지는 철학 문서 5절에 있다. 아래 표는 2026-12-01 웹조사의 핵심 출처다.
+
+| 출처 | 날짜 | URL | 우리에게 주는 것 |
+|---|---|---|---|
+| Apple HIG Materials | 날짜 미표기 | https://developer.apple.com/design/human-interface-guidelines/materials | 콘텐츠 레이어에 Liquid Glass 금지, 컨트롤 층에만 |
+| NN/g, Liquid Glass | 2025-10-10 | https://www.nngroup.com/articles/liquid-glass | 투명은 가독성을 깎음. 카드 본문은 불투명 |
+| Linear, A calmer interface | 2026-03-12 | https://linear.app/now/behind-the-latest-design-refresh | 구조는 느껴지게, 크롬이 주목을 다투지 않게 |
+| Figma, UI3 재설계 | 2024-06-26 | https://www.figma.com/blog/behind-our-redesign-ui3 | hover 전용 UI는 불안정해 폐기. 자리 고정 |
+| The Browser Company, Dia 디자인 전략 | 2025-06-17 | https://browsercompany.substack.com/p/the-strategy-behind-dias-design | 의도가 보일 때만 노출, 한 작업에 한 길 |
+| LangChain, Ambient agents | 2025-01-14 | https://www.langchain.com/blog/introducing-ambient-agents | 알림, 질문, 검토 3종만 사람을 부름 |
+| LangChain, Agent Builder 메모리 | 2026-02-22 | https://www.langchain.com/blog/how-we-built-agent-builders-memory-system | 대화 한마디가 설정이 됨 |
+| Microsoft, Agent in Settings | 2025-06-24 (문서 2026-03-17) | https://learn.microsoft.com/en-us/windows/configuration/settings/agent | 말하면 제안, 허락 후 변경, 되돌리기 |
+| Anthropic, How we contain Claude | 2026-05-25 | https://www.anthropic.com/engineering/how-we-contain-claude | 승인 피로(권한 프롬프트 약 93% 승인, 벤더 수치) |
+| ChatGPT agent, Claude in Chrome | 2025-07-17, 2025-08-25 | https://openai.com/index/introducing-chatgpt-agent , https://www.anthropic.com/news/claude-for-chrome | 구매, 발송, 게시 같은 결과적 행동에만 확인 |
+
+한계: 업계 블로그형 2차 자료는 근거이지 표준이 아니고, 벤더 수치는 자체 연구다. 전체 정리와 한계는 철학 문서 본문에 있다.
+
 조사 시점: 2026-12-01. 별, 갱신일, 라이선스는 GitHub API와 README 기준이며 "미확인"은 직접 열어보지 못한 부분이다.
 복제본은 `references/design-skills/<이름>`에 있다(Main이 얕게 복제). 이 문서는 요약과 링크만 담고 원문은 옮기지 않는다.
 
