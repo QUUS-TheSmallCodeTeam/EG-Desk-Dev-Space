@@ -133,6 +133,9 @@ test('off identity: every line of the surface outside this lane\'s marked sectio
   if (!base) return t.skip('base commit not in this checkout');
   const strip = text => text.split('\n').filter(line => !/showByTalk|ShowByTalk|kind === 'show'/.test(line));
   const baseLines = base.split('\n');
+  // Round o (Main, after merging): the lane's own commit, not the merged tree (other lanes change this file too)
+  const source = git('5ff47cec');
+  if (!source) return t.skip('lane commit not in this checkout');
   const mine = strip(source.slice(0, source.indexOf(BEGIN)) + source.slice(source.indexOf(END) + END.length));
   // the lane commit may sit on a moving base: every base line that is gone must be absent only because of another lane; here the base IS bd306cdd, so none is removed
   const have = new Set(mine);

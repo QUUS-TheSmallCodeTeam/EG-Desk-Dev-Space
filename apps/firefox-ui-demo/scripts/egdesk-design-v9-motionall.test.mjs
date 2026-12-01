@@ -213,6 +213,11 @@ test('the V9-MOTIONALL block: one marked block inside the look, before REVEAL, r
 test('static off-identity: the audited blocks, the base reduced-motion rules and the helper sections equal the base commit', t => {
   const baseCss = gitFile(CSS_REL), baseJs = gitFile(JS_REL);
   if (!baseCss || !baseJs) return t.skip('base commit not in this checkout');
+  // Round o (Main, after merging): the lane's own commit against its base, not the merged tree (later lanes touch audited sections)
+  const laneFile = rel => { try { return execFileSync('git', ['show', `8eb77bee:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); } catch { return null; } };
+  const css = laneFile(CSS_REL), js = laneFile(JS_REL);
+  if (!css || !js) return t.skip('lane commit not in this checkout');
+  const blocks = Object.fromEntries([...AUDITED, 'MOTIONALL', 'CONFLICTVIS'].map(name => [name, blockOf(css, name)]));
   assert.equal(baseCss.includes('MOTIONALL'), false); assert.equal(js.includes('MOTIONALL'), false, 'no script of this lane');
   for (const name of AUDITED) { const was = blockOf(baseCss, name); assert.ok(was && was.length > 100, name); assert.equal(blocks[name], was, `block ${name} is the base text`); }
   const tail = text => text.slice(text.indexOf(REVEAL), text.indexOf(LOOK_END) + LOOK_END.length);
