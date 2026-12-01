@@ -899,6 +899,8 @@ export const CONTEXT_CONSENT_TEXT = '로그인된 페이지·Browser 내용이�
 export const CONTEXT_EXCLUSION_TEXT = Object.freeze({ otherAccount: '다른 계정의 자료라 붙일 수 없어요', noPermission: '읽을 권한이 없는 자료예요' });
 export const CONTEXT_BOARD_MATCH_TEXT = Object.freeze({ active: '지금 Board', focused: '보고 있는 카드의 Board', visibleArea: '화면에 가장 많이 보이는 Board' });
 export const CONTEXT_SUGGEST_TITLE = '이것도 붙일까요?';
+// Lane n-v9-composer (canonical look on only): the head of the suggestion area says one short fact instead of a question plus a count. Nothing is attached by it (CTX-03 unchanged).
+export const contextSuggestRestTitle = count => `자료 ${Math.max(0, Math.trunc(Number(count)) || 0)}개 추천`;
 export const CONTEXT_RESOLVER_RECORD_TITLE = '이번에 Agent가 볼 자료 · 고른 이유';
 // The helper keeps a resolution for 15 minutes; an unchosen one is sent only while clearly fresh.
 export const CONTEXT_RESOLUTION_FRESH_MS = 14 * 60 * 1000;

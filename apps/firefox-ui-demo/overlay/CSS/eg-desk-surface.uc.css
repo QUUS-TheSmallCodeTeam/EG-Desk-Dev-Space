@@ -13672,4 +13672,46 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V8-END */
 
+/* EGD-DESIGN-V9-COMPOSER-BEGIN */
+/* v9 composer (critique #4a, #5; philosophy P1, P2, P5, P3). Around the input of a chat card:
+   (1) the folded suggestion row rests as one short fact. Its Board words and its close button keep their place but are
+   not drawn until the card is pointed at or the row holds keyboard focus. An open row shows everything.
+   (2) 'attach' and the run project are words, not pills: no face, no edge; size and hit area are unchanged. A run project
+   that needs the person (chosen for this request, unavailable, error) keeps its pill. Paint only. */
+:root.egd-design-virtual .egd-chat-card .egd-context-suggest[data-collapsed="true"] :is(.egd-context-suggest-board, .egd-context-suggest-close) {
+  transition: opacity var(--egdv-dur) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-chat-card:not(:hover) .egd-context-suggest[data-collapsed="true"]:not(:focus-within) :is(.egd-context-suggest-board, .egd-context-suggest-close) {
+  opacity: 0;
+}
+:root.egd-design-virtual .egd-chat-card .egd-context-suggest[data-collapsed="true"] .egd-context-suggest-toggle {
+  font-weight: 500;
+}
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-tray > button[data-testid="chat-attach-open"]:not(:hover, :focus-visible, :active) {
+  border-color: transparent;
+  background: transparent;
+}
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-chip:is([data-testid="chat-project-origin"], .egd-chat-project-target:is([data-source="none"], [data-source="board"], [data-source="room"], [data-source="loading"], [data-source="saving"]):not(:has(.egd-chat-project-remove))) {
+  border-color: transparent;
+  background: transparent;
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-chat-card .egd-context-suggest[data-collapsed="true"] :is(.egd-context-suggest-board, .egd-context-suggest-close) {
+  transition: none;
+}
+/* No pointer to rest away from, more contrast or forced colours: nothing is held back and the two controls keep an edge. */
+@media (hover: none), (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-chat-card:not(:hover) .egd-context-suggest[data-collapsed="true"]:not(:focus-within) :is(.egd-context-suggest-board, .egd-context-suggest-close) {
+    opacity: 1;
+  }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-codex-footer .egd-chat-input-tray > button[data-testid="chat-attach-open"]:not(:hover, :focus-visible, :active) {
+    border-color: var(--egd-outline);
+  }
+  :root.egd-design-virtual .egd-codex-footer .egd-chat-input-chip:is([data-testid="chat-project-origin"], .egd-chat-project-target:is([data-source="none"], [data-source="board"], [data-source="room"], [data-source="loading"], [data-source="saving"]):not(:has(.egd-chat-project-remove))) {
+    border-color: var(--egd-outline);
+  }
+}
+/* EGD-DESIGN-V9-COMPOSER-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
