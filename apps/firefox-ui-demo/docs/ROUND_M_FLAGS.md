@@ -28,12 +28,12 @@
 
 ## 디자인(가상 겉모습)
 
-새 화면 문구는 없다(겉모습만 바뀜). 켜면 창 루트에 클래스 `egd-design-virtual`이 붙고 규칙은 CSS 맨 끝 구간에서 그 클래스 아래로만 적용된다. 꺼짐이 기본이고 꺼짐이면 이전과 같다. 설명은 `docs/design/VIRTUAL_DESIGN.md`.
+새 화면 문구는 없다(겉모습만 바뀜). 켜면 창 루트에 클래스 `egd-design-virtual`이 붙고 규칙은 CSS 맨 끝 구간에서 그 클래스 아래로만 적용된다. 12-01 16:00 사용자 결정으로 켬이 기본(정본)이다. 끄려면 pref false 또는 `EGDESK_DESIGN_VIRTUAL=off`이고, 꺼짐이면 이전과 같다. 설명은 `docs/design/VIRTUAL_DESIGN.md`.
 
 | 설정 | 기본값 | 하는 일 | 레인 | 실창 확인 | 권장 |
 |---|---|---|---|---|---|
-| pref `egdesk.design.virtual` | false | 가상 겉모습 1차를 켠다(1차). | L184 | 1차(L184) 끔/켬 실창 비교(Main): 차이 작음. | 3차 이후 기준으로 켬 권장(개인 플래그 `EGDESK_DESIGN_VIRTUAL=on` 또는 이 pref). |
-| `EGDESK_DESIGN_VIRTUAL`(개인 플래그 파일 `settings/egdesk-personal-flags.json`에 `"on"`) | 꺼짐 | 브리지가 capability `designVirtual`을 알리면 같은 겉모습이 켜진다. pref 또는 capability 중 하나만 켜져도 켜진다. | L187 | 아래 2~4차 비교와 같은 겉모습(Main 실창). | 켬 권장. 개인 플래그로 켠다. |
+| pref `egdesk.design.virtual` | 켬(12-01부터; 명시 false만 끔) | 가상 겉모습. 명시 false면 끈다. | L184 | 1차(L184) 끔/켬 실창 비교(Main): 차이 작음. | 3차 이후 기준으로 켬 권장(개인 플래그 `EGDESK_DESIGN_VIRTUAL=on` 또는 이 pref). |
+| `EGDESK_DESIGN_VIRTUAL`(개인 플래그 파일 `settings/egdesk-personal-flags.json`) | 켬(12-01부터; 값 없음=켬) | `"off"`면 브리지가 capability `designVirtual:false`를 알려 겉모습을 끈다. `"on"`은 true. 값이 없으면 키를 넣지 않고 화면은 켬. pref 명시 true는 capability false보다 우선, pref 명시 false는 항상 끔. | L187 | 아래 2~4차 비교와 같은 겉모습(Main 실창). | 켬 권장. 개인 플래그로 켠다. |
 | 2차 A, B, C | 같은 겉모습 안 | A: 카드 높이(어느 줌에서든), 조용한 브라우저 머리, 대화 안쪽(L189). B: 도구 카드 머리와 글자 위계(L190). C: 앱 크롬을 뜬 캡슐로, 거의 불투명한 유리, 아이콘 순서(L191). | L189, L190, L191 | 2차(Main 실창): 크롬만 보이고 카드 그림자는 안 보임. 웹 위 유리 비침은 backdrop-filter가 원격 웹 내용을 못 흐려서 생김. | 3차로 보완(아래 행). |
 | 3차 T, A1, A2, 4차, 5차 | 같은 겉모습 안 | 3차: T(L197), A1(L198), A2(L199). 4차(L203): 쉬는 주소 글자 대비 3.6:1, 터미널 셸 줄 알약. 5차(L213). | L197, L198, L199, L203, L213 | 3차(Main 실창): 24%·15%에서 차이 분명(요약 타일 둥근 모서리·그림자·아이콘 원, 쉬는 카드 크롬 옅게, 톤 알약, 불투명 크롬). 4차는 위 두 가지 확인. 1~5차 모두 실창 끔/켬 비교 완료(Main). | 켬 권장(개인 플래그 `EGDESK_DESIGN_VIRTUAL=on` 또는 pref). 사람 앱 적용 예정(Main 결정). 적용 여부: 라운드 m 끝(12-01) 사람 앱 개인 플래그에 적용. |
 

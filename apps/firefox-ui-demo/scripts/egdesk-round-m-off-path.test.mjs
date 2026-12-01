@@ -180,15 +180,21 @@ test('screen off: the stylesheet before the look marker is byte-identical to the
   assert.doesNotMatch(curCss.slice(0, begin), /egd-design-virtual|egdv-/)
 })
 
-test('screen off: no pref and no capability leaves the root without the class and untouched', async () => {
+// User decision 12-01 16:00: the look is the default. Neither pref nor capability: on. Off only for pref false or capability false.
+test('screen: default on (12-01); explicit pref false or capability false is off and leaves the root untouched', async () => {
   const { watchDesignVirtual, designVirtualOn, DESIGN_VIRTUAL_CLASS } = await import(pathToFileURL(path.join(appDir, 'overlay/resources/EGDeskDesignVirtual.sys.mjs')))
+  for (const prefs of [undefined, { getBoolPref: (_n, d) => d }, { getBoolPref: () => { throw new Error('x') } }]) {
+    assert.equal(designVirtualOn(prefs, undefined), true)
+    assert.equal(designVirtualOn(prefs, false), false)
+    assert.equal(designVirtualOn(prefs, true), true)
+  }
+  assert.equal(designVirtualOn({ getBoolPref: () => false }, undefined), false)
+  assert.equal(designVirtualOn({ getBoolPref: () => false }, true), false)
+  assert.equal(designVirtualOn({ getBoolPref: () => true }, false), true)
   const touched = []
   const root = { classList: { add: c => touched.push(['add', c]), remove: c => touched.push(['remove', c]), contains: () => false } }
-  for (const prefs of [undefined, { getBoolPref: (_n, d) => d }, { getBoolPref: () => false }, { getBoolPref: () => { throw new Error('x') } }]) {
-    const stop = watchDesignVirtual({ prefs, rootEl: root })
-    stop.setCapability(false); stop.setCapability(undefined); stop.setCapability('on')
-    assert.equal(designVirtualOn(prefs, false), false)
-  }
+  const stop = watchDesignVirtual({ prefs: { getBoolPref: () => false }, rootEl: root })
+  stop.setCapability(true); stop.setCapability(undefined); stop.setCapability(false)
   assert.deepEqual(touched, [])
   assert.equal(DESIGN_VIRTUAL_CLASS, 'egd-design-virtual')
 })
@@ -210,11 +216,14 @@ test('bridge: every capability key added after the base sits behind its own cond
   const added = capabilityBlock(curText).split('\n').map(line => line.trim()).filter(line => line && !baseLines.has(line))
   const code = added.filter(line => !line.startsWith('//'))
   assert.ok(code.length >= 2, `new capability lines found (${code.length})`)
-  for (const line of code) assert.match(line, /^\.\.\.\(.+\? \{ [A-Za-z]+: true \} : \{\}\),?$/, `conditional spread only: ${line}`)
-  assert.deepEqual(code.map(line => line.match(/\{ ([A-Za-z]+): true \}/)[1]).sort(), ['designVirtual', 'screenMap'])
+  // 12-01: designVirtual is the one default-on key; it reports false for 'off', true for 'on', and no key when unset.
+  const lookLine = /^\.\.\.\(process\.env\.EGDESK_DESIGN_VIRTUAL === 'off' \? \{ designVirtual: false \} : process\.env\.EGDESK_DESIGN_VIRTUAL === 'on' \? \{ designVirtual: true \} : \{\}\),?$/
+  for (const line of code) if (!lookLine.test(line)) assert.match(line, /^\.\.\.\(.+\? \{ [A-Za-z]+: true \} : \{\}\),?$/, `conditional spread only: ${line}`)
+  assert.ok(code.some(line => lookLine.test(line)))
+  assert.deepEqual(code.filter(line => !lookLine.test(line)).map(line => line.match(/\{ ([A-Za-z]+): true \}/)[1]).sort(), ['screenMap'])
 })
 
-test('bridge: the conditions are false with the flags unset (EGDESK_SCREEN_MAP, EGDESK_DESIGN_VIRTUAL)', async () => {
+test('bridge: the conditions are false with the flags unset (EGDESK_SCREEN_MAP); EGDESK_DESIGN_VIRTUAL unset adds no key (screen defaults on)', async () => {
   const saved = { map: process.env.EGDESK_SCREEN_MAP, look: process.env.EGDESK_DESIGN_VIRTUAL }
   delete process.env.EGDESK_SCREEN_MAP; delete process.env.EGDESK_DESIGN_VIRTUAL
   try {

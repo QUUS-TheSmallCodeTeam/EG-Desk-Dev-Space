@@ -13636,10 +13636,10 @@
     return { browserStepsUi: bridgeState?.capabilities?.browserSteps === true };
   }
 
-  // Round m (L187): the look also turns on while the bridge reports capabilities.designVirtual (EGDESK_DESIGN_VIRTUAL=on, default off); the pref still counts.
+  // Round m (L187): the look also turns on while the bridge reports capabilities.designVirtual (EGDESK_DESIGN_VIRTUAL=on) or false (=off); since 12-01 the default is on.
   // Called on every state read (first and later), so a late capability is applied. Adds no state field.
   function bridgeDesignVirtualField(bridgeState) {
-    try { designVirtualWatch?.setCapability?.(bridgeState?.capabilities?.designVirtual === true); } catch {}
+    try { designVirtualWatch?.setCapability?.(bridgeState?.capabilities?.designVirtual); } catch {}
     return {};
   }
 

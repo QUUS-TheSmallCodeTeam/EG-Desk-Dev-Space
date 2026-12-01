@@ -1,17 +1,31 @@
-// Round m (L184, pref egdesk.design.virtual, boolean, default off): the 'virtual' look of the Desk. On puts one class on the window
+// Round m (L184, pref egdesk.design.virtual, boolean): the 'virtual' look of the Desk. On puts one class on the window
 // root; every rule of the look lives under that class at the end of eg-desk-surface.uc.css (docs/design/VIRTUAL_DESIGN.md). Off leaves
-// the root and every existing rule untouched. Pure: takes a prefs-like object and a root element; no DOM lookups, no timers, no words.
+// the root and every existing rule untouched.
+// User decision 12-01 16:00: the look is the canonical default (on). Off only when the pref is explicitly false, or the bridge
+// reports capabilities.designVirtual === false (EGDESK_DESIGN_VIRTUAL=off). An explicit pref true wins over a capability false. Pure: takes a prefs-like object and a root element; no DOM lookups, no timers, no words.
 export const DESIGN_VIRTUAL_PREF = 'egdesk.design.virtual';
 export const DESIGN_VIRTUAL_CLASS = 'egd-design-virtual';
 
-/** true only for an explicit boolean true; unset, unreadable or any other type is off. */
-export function readDesignVirtual(prefs) {
-  try { return prefs?.getBoolPref?.(DESIGN_VIRTUAL_PREF, false) === true; } catch { return false; }
+/** The pref as a tri-state: true / false when explicitly set to that boolean, null when unset, unreadable, or another type. */
+function prefState(prefs) {
+  try {
+    const marker = {};
+    const value = prefs?.getBoolPref?.(DESIGN_VIRTUAL_PREF, marker);
+    return value === true ? true : value === false ? false : null;
+  } catch { return null; }
 }
 
-/** Round m (L187): on when the pref is true or the bridge reports capabilities.designVirtual === true (EGDESK_DESIGN_VIRTUAL=on). Neither: off. */
+/** On unless the pref is explicitly false (12-01 default on). Unset, unreadable or any other type reads as on. */
+export function readDesignVirtual(prefs) {
+  return prefState(prefs) !== false;
+}
+
+/** On by default. Off when the pref is explicitly false, or the capability is false (EGDESK_DESIGN_VIRTUAL=off) and the pref is not explicitly true. */
 export function designVirtualOn(prefs, capability) {
-  return readDesignVirtual(prefs) || capability === true;
+  const pref = prefState(prefs);
+  if (pref === true) return true;
+  if (pref === false) return false;
+  return capability !== false;
 }
 
 /** Puts or removes the one class. Returns whether the look is on. Never touches anything else on the root. */
@@ -29,10 +43,10 @@ export function applyDesignVirtual(rootEl, on) {
  * prefs without addObserver still get the start value. onUnload(fn) lets the host register stop for window unload.
  */
 export function watchDesignVirtual({ prefs, rootEl, onUnload } = {}) {
-  let capability = false;
+  let capability = null; // null = not reported
   const sync = () => applyDesignVirtual(rootEl, designVirtualOn(prefs, capability));
   // Round m (L187): the bridge capability may arrive after the start; each report re-applies (the pref still counts). Returns whether the look is on.
-  const setCapability = value => { capability = value === true; return sync(); };
+  const setCapability = value => { capability = value === true ? true : value === false ? false : null; return sync(); };
   sync();
   if (typeof prefs?.addObserver !== 'function' || typeof prefs?.removeObserver !== 'function') return Object.assign(() => {}, { setCapability });
   const observer = { observe(_subject, topic, name) { if (topic === 'nsPref:changed' && name === DESIGN_VIRTUAL_PREF) sync(); } };
