@@ -5539,6 +5539,19 @@
     } catch { return false; }
   }
   // EGD-DESIGN-V9-TITLEDUP-JS-END
+  // EGD-DESIGN-V9-SHOWNOTTELL-JS-BEGIN (lane SHOWNOTTELL, user 12-01 23:05): with the look on, the first-message state of an Agent DM
+  // that draws no fact (login, engine reason, connection, project) carries data-egd-show; the V9-SHOWNOTTELL CSS block then paints one faint
+  // shape instead of the two explaining lines (their words stay in the document). Look off: nothing is written.
+  let ShowNotTell = null;
+  try { ShowNotTell = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskShowNotTell.sys.mjs'); } catch (error) { console.warn(TAG, 'design.showNotTell', error); }
+  function syncShowNotTell(node, facts) {
+    try {
+      if (!ShowNotTell || !node) return false;
+      const designOn = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+      return ShowNotTell.applyShow(node, ShowNotTell.dmEmptyExplains({ ...facts, designOn }));
+    } catch { return false; }
+  }
+  // EGD-DESIGN-V9-SHOWNOTTELL-JS-END
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
@@ -15854,6 +15867,8 @@
               el('button', { class: 'egd-codex-chip egd-codex-chip-subtle', type: 'button', onclick: () => codexBridge.refreshAuthStatus() }, '상태 새로고침'))
               : !authCard && !activeEngine.ready && activeEngine.engineId === 'claude' ? el('div', { class: 'egd-codex-empty-actions' },
                 el('button', { class: 'egd-codex-chip egd-codex-chip-primary', type: 'button', onclick: () => spawnSettingsCard({ tab: 'account' }) }, '계정 설정')) : null));
+          // V9-SHOWNOTTELL: with the look on, the state that only explains is marked. Look off: a read, no write.
+          if (typeof syncShowNotTell === 'function') syncShowNotTell(messages.lastElementChild, { authCard, needsLogin, engineReady: activeEngine.ready, bindingBlocked, projectBlock });
         } else if (!hasConversation) {
           const canStart = activeEngine.engineId === 'codex' ? codex.authStatus.isLoggedIn : activeEngine.ready;
           const emptyChildren = [
