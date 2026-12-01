@@ -128,7 +128,8 @@ export async function runScreenTask({ opts, screen, env, fetchImpl, readFile, im
     const result = await dryScreenEval(screen)
     const text = emit(result, [])
     if (opts.json) print(text)
-    else { print(`dry: nothing was sent. ${result.cases} cases, ${result.requests} requests built (one per step); expected ${result.estimate.expected} calls per provider, worst case ${result.estimate.max}; cap ${opts.maxCalls}`) }
+    else { print(`dry: nothing was sent. ${result.cases} cases, ${result.requests} requests built (one per step); expected ${result.estimate.expected} calls per provider, worst case ${result.estimate.max}; cap ${opts.maxCalls}`)
+      for (const c of result.byCase) print(`  ${c.case}: ${c.status}; choices offered per step: area ${c.options.area ?? '-'}, element ${c.options.element ?? '-'}, code/data ${c.options.code_data ?? '-'}`) }
     return 0
   }
   const built = await buildProviders(opts, { env, fetchImpl, readFile, importModule })

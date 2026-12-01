@@ -26,7 +26,7 @@ export const SCREEN_CONTEXT_KEY = 'egdesk_screen_context' // extraContext key: ^
 export const screenContextEnabled = (env = process.env) => env?.[SCREEN_CONTEXT_FLAG] === 'on' && env?.EGDESK_SCREEN_MAP === 'on'
 
 export const SCREEN_CONTEXT_LIMITS = Object.freeze({
-  windows: 30, panels: 12, areas: 150, elements: 40, codeCandidates: 40, dataCandidates: 40, branches: 2,
+  windows: 30, panels: 12, areas: 150, areaOptions: 40, areaLabels: 3, elements: 40, codeCandidates: 40, dataCandidates: 40, branches: 2,
   pickedElements: 2, packetChars: 6000, recentRows: 5, columns: 8,
   excerptLines: 60, excerptChars: 2400, excerptLineChars: 200, handlers: 2, excerptMinChars: 240,
 })
@@ -95,49 +95,93 @@ function indexOf(map) {
     const area = areas.get(key) ?? areas.set(key, { key, file: el.file, root, elements: [] }).get(key)
     area.elements.push(el)
   }
-  const out = { elementsById, endpointsById, modulesByFile, callsByElement, storesByModule, servedBy, tablesByStore, areas }
+  const elementsByLabel = new Map()
+  for (const el of elementsById.values()) { const l = normLabel(el.ariaLabel) || normLabel(el.title); if (l) { const list = elementsByLabel.get(l); if (list) { if (list.length < 3) list.push(el) } else elementsByLabel.set(l, [el]) } }
+  const out = { elementsById, elementsByLabel, endpointsById, modulesByFile, callsByElement, storesByModule, servedBy, tablesByStore, areas }
   indexCache.set(map, out)
   return out
 }
 
-const elementLabel = el => str(el.testid) || str(el.ariaLabel) || compactText(el.text, 40) || compactText(el.title, 40)
+// L174: an element is named by what a person sees (aria-label, title, shown text), then its testid, then where it is drawn.
+const elementLabel = el => compactText(el.ariaLabel, 60) || compactText(el.title, 60) || compactText(el.text, 40) || str(el.testid)
   || `${str(el.kind) || 'element'}${el.class ? ` .${compactText(String(el.class).split(/\s+/)[0], 30)}` : ''}${el.role ? ` [${el.role}]` : ''} in ${str(el.fn) || 'top level'}`
-const elementDescription = el => compactText(`${el.file}:${el.line}${el.fn ? ` in ${el.fn}` : ''}${el.testid ? '' : el.ariaLabel ? `, aria-label ${el.ariaLabel}` : ''}${el.text ? `, text "${compactText(el.text, 40)}"` : ''}`, 200)
+const elementDescription = (el, control = null) => compactText(`${el.file}:${el.line}${el.fn ? ` in ${el.fn}` : ''}${el.testid ? `, testid ${el.testid}` : ''}${el.text && !el.ariaLabel ? `, text "${compactText(el.text, 40)}"` : ''}${control ? `, on the screen now in window ${control.windowId || '(outside windows)'}${control.rect ? ` at ${control.rect.x},${control.rect.y}` : ''}` : ''}`, 200)
 
 const visibleTestids = snapshot => new Set((Array.isArray(snapshot?.testids) ? snapshot.testids : []).map(t => str(t?.testid)).filter(Boolean))
+const normLabel = value => str(value).replace(/\s+/g, ' ').trim().toLowerCase()
+// The snapshot's labelled controls (L174), by normalized label; each has { label, kind, windowId, rect }.
+const snapshotControls = snapshot => (Array.isArray(snapshot?.controls) ? snapshot.controls : []).filter(c => c && normLabel(c.label))
+const controlLabels = snapshot => new Set(snapshotControls(snapshot).map(c => normLabel(c.label)))
+// The visible label a map element answers to when linked with a snapshot control (aria-label or title: what the snapshot reads).
+const linkLabel = el => normLabel(el.ariaLabel) || normLabel(el.title)
+const isShown = (el, testids, labels) => (!!el.testid && testids.has(el.testid)) || (!!linkLabel(el) && labels.has(linkLabel(el)))
+
+// Words of the message and of labels, only to put candidates in an order (a search, not a judgment): equal words, one a prefix of the other (a Korean ending), or a shared 3-letter start.
+const wordsOf = text => [...new Set(String(text ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length >= 2))]
+const wordsMatch = (a, b) => a === b || ((a.startsWith(b) || b.startsWith(a)) && Math.min(a.length, b.length) >= 2) || (a.length >= 3 && b.length >= 3 && a.slice(0, 3) === b.slice(0, 3))
+const overlapOf = (messageWords, labelWords) => messageWords.reduce((n, w) => n + (labelWords.some(l => wordsMatch(w, l)) ? 1 : 0), 0)
+const elementWords = el => wordsOf([el.ariaLabel, el.title, el.text].filter(Boolean).join(' '))
 
 // ---- step 1 options -----------------------------------------------------------------------------------------------------------------------------
-function areaOptions({ snapshot, index, limits }) {
-  const visible = visibleTestids(snapshot)
+// L174: names a person would use. A visible window or panel first, then the map's screen areas (named by their elements' labels, not by the function that draws them).
+export const SCREEN_AREA_NAMES = Object.freeze({
+  window: (kind, title, mark) => `${kind || 'window'} window${title ? ` "${title}"` : ''}${mark}`,
+  panel: id => `panel "${id}"`,
+  area: (labels, seen) => `screen area: ${labels.map(l => `"${l}"`).join(', ')}${seen ? ' (visible now)' : ''}`,
+})
+function areaLabelsOf(area, messageWords, limits) {
+  const rows = []
+  for (const el of area.elements) {
+    const label = compactText(el.ariaLabel, 40) || compactText(el.title, 40) || compactText(el.text, 40)
+    if (label && !rows.some(r => r.label === label)) rows.push({ label, hit: overlapOf(messageWords, wordsOf(label)) })
+  }
+  if (!rows.length) for (const el of area.elements) { const t = str(el.testid); if (t && !rows.some(r => r.label === t)) rows.push({ label: t, hit: 0 }) }
+  if (!rows.length) return [area.root]
+  return rows.map((r, i) => ({ ...r, i })).sort((a, b) => b.hit - a.hit || a.i - b.i).slice(0, limits.areaLabels).map(r => r.label)
+}
+function areaOptions({ snapshot, index, limits, messageWords = [] }) {
+  const testids = visibleTestids(snapshot), labels = controlLabels(snapshot)
   const entries = [{ label: SCREEN_NONE.area, description: 'The message does not point at anything on the screen.', item: null }]
+  const room = () => limits.areaOptions - entries.length
   for (const w of (Array.isArray(snapshot?.windows) ? snapshot.windows : []).slice(0, limits.windows)) {
-    entries.push({ label: `visible window: ${str(w.kind) || 'window'}${w.title ? ` "${compactText(w.title, 50)}"` : ''}${w.focused ? ' (focused)' : w.selected ? ' (selected)' : ''}`,
+    if (room() <= 0) break
+    entries.push({ label: SCREEN_AREA_NAMES.window(str(w.kind), w.title ? compactText(w.title, 50) : '', w.focused ? ' (focused)' : w.selected ? ' (selected)' : ''),
       description: w.board ? `on Board "${compactText(w.board, 50)}"` : undefined, item: { type: 'window', window: w } })
   }
   for (const id of (Array.isArray(snapshot?.panels) ? snapshot.panels : []).slice(0, limits.panels)) {
+    if (room() <= 0) break
     const panelId = typeof id === 'string' ? id : str(id?.id)
-    if (panelId) entries.push({ label: `visible panel: ${panelId}`, description: 'a panel that is open now', item: { type: 'panel', id: panelId } })
+    if (panelId) entries.push({ label: SCREEN_AREA_NAMES.panel(panelId), description: 'a panel that is open now', item: { type: 'panel', id: panelId } })
   }
   const areas = [...index.areas.values()].map(area => {
-    const seen = area.elements.filter(el => el.testid && visible.has(el.testid)).length
-    return { area, seen }
-  }).sort((a, b) => (b.seen > 0) - (a.seen > 0) || b.area.elements.length - a.area.elements.length || (a.area.key < b.area.key ? -1 : 1)).slice(0, limits.areas)
+    const seen = area.elements.filter(el => isShown(el, testids, labels)).length
+    const overlap = messageWords.length ? overlapOf(messageWords, area.words ??= [...new Set(area.elements.flatMap(elementWords))]) : 0
+    return { area, seen, overlap }
+  }).sort((a, b) => b.overlap - a.overlap || (b.seen > 0) - (a.seen > 0) || b.area.elements.length - a.area.elements.length || (a.area.key < b.area.key ? -1 : 1)).slice(0, limits.areas)
   for (const { area, seen } of areas) {
+    if (room() <= 0) break
     const ids = area.elements.map(el => el.testid).filter(Boolean)
-    entries.push({ label: `screen area: ${area.root}${seen ? ' (visible now)' : ''}`,
-      description: compactText(`${area.elements.length} elements in ${area.file}${ids.length ? `; e.g. ${ids.slice(0, 3).join(', ')}` : ''}`, 200), item: { type: 'area', area } })
+    entries.push({ label: SCREEN_AREA_NAMES.area(areaLabelsOf(area, messageWords, limits), seen), description: compactText(`${area.elements.length} elements in ${area.file}${ids.length ? `; e.g. ${ids.slice(0, 3).join(', ')}` : ''}`, 200), item: { type: 'area', area } })
   }
   return uniqueOptions(entries)
 }
 
-// What branch (a picked step 1 option) offers as element candidates. A window or panel: the elements whose testid the snapshot shows now. An area: its own elements.
-function elementCandidates(branch, { snapshot, index, limits }) {
-  const visible = visibleTestids(snapshot)
-  let list
-  if (branch.type === 'area') list = branch.area.elements
-  else list = [...index.elementsById.values()].filter(el => el.testid && visible.has(el.testid))
-  const rank = el => (el.testid && visible.has(el.testid) ? 0 : 1) + (el.testid ? 0 : 2)
-  return list.map((el, i) => ({ el, i })).sort((a, b) => rank(a.el) - rank(b.el) || a.i - b.i).map(x => x.el).slice(0, limits.elements)
+// What branch (a picked step 1 option) offers as element candidates. An area: its own elements. A window: the snapshot's labelled controls of that window linked to the map's elements of the same label, then the elements whose testid the snapshot shows.
+// A panel: the controls outside any window, then those testid elements. Each candidate carries its snapshot control when linked. Shown ones come first, then those sharing words with the message (an order only).
+function elementCandidates(branch, { snapshot, index, limits, messageWords = [] }) {
+  const testids = visibleTestids(snapshot), labels = controlLabels(snapshot)
+  const controls = snapshotControls(snapshot)
+  const controlOf = el => { const l = linkLabel(el); return l ? controls.find(c => normLabel(c.label) === l) ?? null : null }
+  const out = [], seen = new Set()
+  const add = (el, control, rank) => { if (!seen.has(el.id)) { seen.add(el.id); out.push({ el, control, rank, i: out.length }) } }
+  if (branch.type === 'area') for (const el of branch.area.elements) { const c = controlOf(el); add(el, c, (c || (el.testid && testids.has(el.testid)) ? 0 : 1) + (linkLabel(el) || el.testid || el.text ? 0 : 2)) }
+  else {
+    const mine = branch.type === 'window' ? controls.filter(c => str(c.windowId) === str(branch.window?.id)) : controls.filter(c => !str(c.windowId))
+    for (const c of mine) for (const el of index.elementsByLabel.get(normLabel(c.label)) ?? []) add(el, c, 0)
+    for (const el of index.elementsById.values()) if (el.testid && testids.has(el.testid)) add(el, controlOf(el), 1)
+  }
+  const hit = x => (messageWords.length ? overlapOf(messageWords, elementWords(x.el)) : 0)
+  return out.map(x => ({ ...x, hit: hit(x) })).sort((a, b) => a.rank - b.rank || b.hit - a.hit || a.i - b.i).slice(0, limits.elements).map(x => ({ el: x.el, control: x.control }))
 }
 
 // ---- step 3 candidates from the map's edges -----------------------------------------------------------------------------------------------------
@@ -224,7 +268,8 @@ export async function planScreenContext({ message, snapshot = null, map, db = nu
   }
 
   // 1 area
-  const areaChoices = areaOptions({ snapshot, index, limits })
+  const messageWords = wordsOf(message)
+  const areaChoices = areaOptions({ snapshot, index, limits, messageWords })
   const noneArea = areaChoices[0].value
   const answers1 = await step('area', [choiceQuestion('screen_area', SCREEN_QUESTIONS.area, areaChoices)], { options: areaChoices.length })
   if (!answers1) return finish({ status: 'fallback', reason: stopped ? 'budget' : failure ?? 'unreachable' })
@@ -235,10 +280,10 @@ export async function planScreenContext({ message, snapshot = null, map, db = nu
   chosen.area = area.picks.map(p => ({ ...p.option.item, label: p.option.value, probability: p.probability }))
 
   // 2 element: one request, one question per branch
-  const branches = chosen.area.map(branch => ({ branch, candidates: elementCandidates(branch, { snapshot, index, limits }) })).filter(b => b.candidates.length)
+  const branches = chosen.area.map(branch => ({ branch, candidates: elementCandidates(branch, { snapshot, index, limits, messageWords }) })).filter(b => b.candidates.length)
   if (branches.length) {
-    const asked = branches.map(b => ({ ...b, options: uniqueOptions([{ label: SCREEN_NONE.element, item: null }, ...b.candidates.map(el => ({ label: elementLabel(el), description: elementDescription(el), item: el }))]) }))
-    const answers2 = await step('element', asked.map((b, i) => choiceQuestion(`element_${i}`, `${SCREEN_QUESTIONS.element} Screen area: ${b.branch.label}`, b.options)), { branches: asked.length })
+    const asked = branches.map(b => ({ ...b, options: uniqueOptions([{ label: SCREEN_NONE.element, item: null }, ...b.candidates.map(({ el, control }) => ({ label: elementLabel(el), description: elementDescription(el, control), item: el }))]) }))
+    const answers2 = await step('element', asked.map((b, i) => choiceQuestion(`element_${i}`, `${SCREEN_QUESTIONS.element} Screen area: ${b.branch.label}`, b.options)), { branches: asked.length, options: asked.map(b => b.options.length) })
     if (answers2) {
       const found = []
       asked.forEach((b, i) => {
@@ -267,7 +312,7 @@ export async function planScreenContext({ message, snapshot = null, map, db = nu
       }
     })
     if (questions.length) {
-      const answers3 = await step('code_data', questions, { elements: wanted.length })
+      const answers3 = await step('code_data', questions, { elements: wanted.length, options: plan.map(p => p.options.length) })
       if (answers3) {
         let any = false
         for (const p of plan) {
@@ -285,7 +330,7 @@ export async function planScreenContext({ message, snapshot = null, map, db = nu
     const receipt = { useCase: 'screen.context', outcome: base.status, steps: steps.map(s => ({ step: s.step, ms: s.ms, ...(s.error ? { error: s.error } : {}) })), stepCount: steps.length, elapsedMs, stopped, usage, thresholds: { choice: thresholds.choice, margin: thresholds.margin } }
     if (base.status !== 'ready') return { ...base, picked: null, extraContext: {}, steps, elapsedMs, stopped, receipt }
     const packet = screenContextPacket({ chosen, snapshot, db, index, limits, snapshotAgeMs: Number.isFinite(snapshot?.receivedAt) ? Math.max(0, Date.now() - snapshot.receivedAt) : null, map, source })
-    const picked = { area: chosen.area.map(a => ({ type: a.type, label: a.label, probability: a.probability })),
+    const picked = { area: chosen.area.map(a => ({ type: a.type, label: a.label, probability: a.probability, ...(a.type === 'area' ? { root: a.area.root, file: a.area.file } : {}) })),
       elements: chosen.elements.map(f => ({ id: f.el.id, testid: f.el.testid ?? null, label: elementLabel(f.el), probability: f.probability })),
       code: chosen.code.map(c => ({ file: c.file, symbol: c.symbol, element: c.element })),
       data: chosen.data.map(d => ({ kind: d.kind, id: d.id, element: d.element })) }
@@ -396,7 +441,7 @@ function pkRecentIds(table, limits) {
 
 export function screenContextPacket({ chosen, snapshot, db, index, limits = SCREEN_CONTEXT_LIMITS, snapshotAgeMs = null, map = null, source = null }) {
   const lines = [SCREEN_PACKET_HEADER]
-  const visible = visibleTestids(snapshot)
+  const visible = visibleTestids(snapshot), labels = controlLabels(snapshot)
   const windowsOf = snapshot && Array.isArray(snapshot.windows) ? snapshot.windows : []
   lines.push('', '[screen part]')
   for (const a of chosen.area) lines.push(`- ${a.label}${a.type === 'window' && a.window ? ` (window id ${str(a.window.id)}${a.window.focused ? ', focused' : ''})` : ''}`)
@@ -406,8 +451,8 @@ export function screenContextPacket({ chosen, snapshot, db, index, limits = SCRE
     lines.push('', '[element and its state now]')
     chosen.elements.forEach((f, i) => {
       const el = f.el
-      const state = !snapshot ? 'unknown (no snapshot)' : el.testid ? (visible.has(el.testid) ? 'its testid is on the screen now' : 'its testid is NOT in the latest snapshot (not drawn, hidden, or past the summary limit)') : 'no testid, so the snapshot cannot say'
-      lines.push(`- #${i} ${elementLabel(el)} [${el.file}:${el.line}${el.fn ? ` in ${el.fn}` : ''}]: ${state}`)
+      const state = !snapshot ? 'unknown (no snapshot)' : el.testid ? (visible.has(el.testid) ? 'its testid is on the screen now' : 'its testid is NOT in the latest snapshot (not drawn, hidden, or past the summary limit)') : linkLabel(el) ? (labels.has(linkLabel(el)) ? 'a control with this label is on the screen now' : 'no control with this label is in the latest snapshot (not drawn, hidden, or past the summary limit)') : 'no testid or label, so the snapshot cannot say'
+      lines.push(`- #${i} ${elementLabel(el)}${el.testid && elementLabel(el) !== el.testid ? ` (testid ${el.testid})` : ''} [${el.file}:${el.line}${el.fn ? ` in ${el.fn}` : ''}]: ${state}`)
     })
   }
   // code lines: the picked locations, then the picked elements' own handler functions (not already listed); an excerpt slot follows each line
