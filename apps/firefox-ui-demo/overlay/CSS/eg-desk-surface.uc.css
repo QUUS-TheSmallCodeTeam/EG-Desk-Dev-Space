@@ -13953,4 +13953,15 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-FOCUSHEAD-END */
 
+/* EGD-DESIGN-V9-TITLEDUP-BEGIN */
+/* Ninth pass, lane TITLEDUP (critique n #3; philosophy P5, P7). A Chat card on an Agent DM said its name in the window bar
+   and again, larger, in the conversation head under it. While both say the same name the surface marks the bar
+   (data-egd-title-dup, written only with the look on: EGDeskTitleDup.sys.mjs) and the bar's name and kind picture are not
+   painted. They keep their box, text and title, and take no press of their own, so the bar is the same handle for moving
+   the window and for the double press. A folded window shows no conversation head, so there the name is painted. */
+:root.egd-design-virtual .egd-chat-card:not(.egd-card-collapsed) .egd-chat-card-header[data-egd-title-dup] > .egd-chat-card-title-group > :is(.egd-window-kind-icon, .egd-chat-card-title) {
+  opacity: 0;
+}
+/* EGD-DESIGN-V9-TITLEDUP-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
