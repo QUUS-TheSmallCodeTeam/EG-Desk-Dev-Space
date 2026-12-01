@@ -14968,6 +14968,146 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-MEMUSED-END */
 
+/* EGD-DESIGN-V9-CAPSULE-BEGIN */
+/* Round o, lane CAPSULE (person: the canonical look must not feel like an ERP screen; rules adopted 12-02 from the
+   gemini-frontend-design review). (1) A capsule or bordered box is for what can be pressed (button, link, menu trigger,
+   input) and for a real state (selected, error, connection problem). A label that cannot be pressed (kind tags such as
+   "Agent DM", "이어진 대화", engine names, counts, the browser's environment word, the memo's anchor word and waiting row) is
+   told apart by type weight and colour only: its edge is transparent (the 1px stays, so nothing moves) and its fill is
+   gone. (2) Inside one card no second bordered or rounded box: a note, a plan step, the context slip, a reply keep their
+   surface tone but lose the edge and the corner. Paint only (colour, weight, border colour, fill, shadow, corner); no
+   rule here names a button, a link, a menu trigger or an input. Left on purpose: the pressable ones (buttons, role=button
+   chips, the omnibox, the composer), the real states (selected room, forked room button, failed ask, missing memo anchor,
+   connection error and limit chips, error banners and bubbles, the marked answer ring), menus and floating panels over the
+   ontology stage (minimap, change log, agent records, record notice, mini tools). Held by
+   scripts/egdesk-design-v9-capsule.test.mjs. */
+
+/* ---- Chat: tags and counts are words, not boxes ---- */
+:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) :is(span.egd-codex-thread-kind-dm, span.egd-codex-thread-kind-group) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--egd-primary);
+  font-weight: 600;
+}
+:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) span.egd-codex-session-badge {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--egd-on-surface-variant);
+  font-weight: 500;
+}
+:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) span.egd-codex-session-badge-resumed {
+  color: var(--egd-success-ink);
+}
+:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) span.egd-codex-session-badge-stateless {
+  color: var(--egd-warning-ink);
+}
+:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) span.egd-codex-session-badge-forked {
+  color: var(--egd-primary);
+}
+:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) span.egd-codex-engine-badge {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--egd-on-surface-variant);
+  font-weight: 600;
+}
+:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) span.egd-codex-agent-profile-chip {
+  border-color: transparent;
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  font-weight: 500;
+}
+:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) span.egd-codex-agent-profile-chip-strong {
+  color: var(--egd-primary);
+  font-weight: 600;
+}
+:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) span.egd-codex-tool-mode-chip {
+  border-color: transparent;
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  font-weight: 500;
+}
+:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) span.egd-codex-system-chip:is(.egd-codex-system-chip-ok, .egd-codex-system-chip-idle) {
+  border-color: transparent;
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  font-weight: 600;
+}
+:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) span.egd-codex-system-chip-ok {
+  color: var(--egd-success-ink);
+}
+:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) span.egd-codex-mention-chip {
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  font-weight: 600;
+}
+:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) span.egd-codex-mention-chip-user {
+  color: var(--egd-primary);
+}
+:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) span.egd-codex-thread-unread {
+  background: transparent;
+  color: var(--egd-primary);
+  font-weight: 700;
+}
+
+/* ---- Chat: no second box inside the card ---- */
+:root.egd-design-virtual :is(.egd-chat-card, #egd-hud) :is(.egd-codex-bubble-assistant, .egd-codex-bubble-system) {
+  border-color: transparent;
+}
+:root.egd-design-virtual .egd-chat-card :is(div.egd-plan-step-instructions, div.egd-plan-confirm) {
+  border-color: transparent;
+  border-radius: 0;
+}
+:root.egd-design-virtual .egd-chat-card section.egd-context-suggest {
+  border-color: transparent;
+  border-radius: 0;
+}
+
+/* ---- Browser card header: environment word and the resource group ---- */
+:root.egd-design-virtual .egd-browser-card span.egd-browser-environment {
+  background: transparent;
+  color: var(--egd-primary);
+  font-weight: 600;
+}
+:root.egd-design-virtual .egd-browser-card .egd-desk-window-toolbar div.egd-resource-gadget {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* ---- Memo card: anchor word, waiting row, replies ---- */
+:root.egd-design-virtual .egd-memo-card:not([data-memo-anchor="missing"]) span.egd-memo-anchor {
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  font-weight: 600;
+}
+:root.egd-design-virtual .egd-memo-card span.egd-memo-ask-pending:not(.egd-memo-ask-failed) {
+  border-color: transparent;
+  background: transparent;
+}
+:root.egd-design-virtual .egd-memo-card div.egd-memo-reply {
+  border-color: transparent;
+  border-radius: 0;
+  background: transparent;
+}
+:root.egd-design-virtual .egd-memo-card div.egd-memo-reply[data-author="agent"] {
+  background: var(--egd-note-soft);
+}
+
+/* ---- Ontology window: hint and zoom word on the stage ---- */
+:root.egd-design-virtual .egd-ontology-card div.egd-ontology-stage-hint {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+:root.egd-design-virtual .egd-ontology-card div.egd-ontology-stage-zoom-label {
+  background: transparent;
+  box-shadow: none;
+}
+/* EGD-DESIGN-V9-CAPSULE-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
