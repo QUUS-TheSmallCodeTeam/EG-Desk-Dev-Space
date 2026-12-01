@@ -13464,4 +13464,23 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V7-END */
 
+/* EGD-DESIGN-V8-BEGIN v8: conversation first (plan #4). The room list says the engine as one quiet word, not a pill;
+   the chat head's engine chip already carries the same fact. The title attribute keeps the engine's full name. */
+:root.egd-design-virtual .egd-codex-thread-meta-row .egd-codex-engine-badge {
+  min-height: 0;
+  padding: 0;
+  border-width: 0;
+  border-radius: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--egd-on-surface-variant);
+  font-weight: 500;
+}
+/* More contrast or forced colours: still a word, in the body ink. */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-codex-thread-meta-row .egd-codex-engine-badge { color: var(--egd-on-surface); }
+}
+/* EGD-DESIGN-V8-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
