@@ -1903,6 +1903,19 @@ export function createOntologyZone(deps) {
     }
   }
 
+  // Round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT; the bridge puts graph.lint on the graph only while it is on): open structure findings listed in the log like its entries.
+  // Words: awaiting approval; the only new words of this feature are in this one constant (one short word per finding kind).
+  const ONTOLOGY_LINT_TEXT = Object.freeze({ kinds: Object.freeze({ missing_ref: '없는 참조', orphan: '이어지지 않음', shared_name: '이름 겹침', self_relation: '자기 연결', duplicate_relation: '중복 연결', parent_cycle: '순환' }) });
+  // Open findings as log rows: { id, kindLabel, text }. A graph without lint (flag off) gives none.
+  function ontologyLintRows(graph) {
+    if (!Array.isArray(graph?.lint)) return [];
+    const labels = new Map((graph.nodes || []).map((node) => [node.id, node.label || node.id]));
+    const name = (id) => labels.get(id) ?? String(id);
+    return graph.lint.filter((item) => item && typeof item.id === 'string' && ONTOLOGY_LINT_TEXT.kinds[item.kind]).map((item) => ({
+      id: item.id, kind: item.kind, kindLabel: ONTOLOGY_LINT_TEXT.kinds[item.kind],
+      text: [name(item.subject), ...(Array.isArray(item.refs) ? item.refs.filter((ref) => ref !== item.subject).map(name) : [])].join(' · '),
+    }));
+  }
   // Round l (L109): the small log panel (bottom right): the concept's discussed places, the toggle, and, opened, the newest changes with the newest one's revert.
   function appendWindowLog(stage, graph, model, localState, rerender, fullGraph = graph) {
     const T = ONTOLOGY_WINDOW_LOG_TEXT;
@@ -1913,7 +1926,8 @@ export function createOntologyZone(deps) {
     const planLine = windowLogPlanTime(snapshotDoc);
     const facts = selected ? windowLogFacts(graph, selected.conceptId) : [];
     const agents = windowLogScopeAgents(fullGraph);
-    if (!rows.length && !discussed.length && !planLine && !facts.length && !agents.length) return;
+    const lintRows = ontologyLintRows(fullGraph);
+    if (!rows.length && !discussed.length && !planLine && !facts.length && !agents.length && !lintRows.length) return;
     // Lane ONTOLINK: the record a receipt asked for is shown in the list without a press (the toggle still closes it); without such a record the list is as before
     const focusRecord = localState.recordFocus || null;
     const logForced = Boolean(focusRecord?.changeId && focusRecord.logClosed !== true && localState.logOpen !== true && rows.some((row) => row.changeId === focusRecord.changeId));
@@ -1939,11 +1953,11 @@ export function createOntologyZone(deps) {
         el('strong', {}, T.discussedTitle),
         ...discussed.slice(0, 5).map((item) => el('div', { role: 'listitem', class: 'egd-ontology-window-log-place' }, item.text))));
     }
-    if (rows.length) {
+    if (rows.length || lintRows.length) {
       panel.appendChild(el('button', { type: 'button', class: 'egd-ontology-window-log-toggle', data: { testid: 'ontology-log-toggle' }, 'aria-expanded': logShown ? 'true' : 'false',
-        onclick: (ev) => { ev.stopPropagation(); if (logForced) { focusRecord.logClosed = true; localState.logOpen = false; } else localState.logOpen = localState.logOpen !== true; rerender(); } }, `${T.title} · ${T.toggle(rows.length)}`));
+        onclick: (ev) => { ev.stopPropagation(); if (logForced) { focusRecord.logClosed = true; localState.logOpen = false; } else localState.logOpen = localState.logOpen !== true; rerender(); } }, `${T.title} · ${T.toggle(rows.length + lintRows.length)}`));
     }
-    if (logShown && rows.length) {
+    if (logShown && (rows.length || lintRows.length)) {
       const list = el('div', { class: 'egd-ontology-window-log-list', role: 'list', 'aria-label': T.title, data: { testid: 'ontology-log-list' } });
       for (const row of rows) {
         const line = el('div', { role: 'listitem', class: `egd-ontology-window-log-row${row.reverted ? ' egd-ontology-window-log-row-reverted' : ''}`, data: { changeId: row.changeId, kind: row.kind }, title: row.snippet },
@@ -1960,6 +1974,10 @@ export function createOntologyZone(deps) {
         }
         if (localState.logNote?.changeId === row.changeId) line.appendChild(el('div', { class: 'egd-ontology-window-log-note', role: 'status' }, localState.logNote.text));
         list.appendChild(line);
+      }
+      for (const item of lintRows) {
+        list.appendChild(el('div', { role: 'listitem', class: 'egd-ontology-window-log-row', data: { kind: 'lint', findingId: item.id, lintKind: item.kind }, title: item.text },
+          el('strong', {}, item.kindLabel), ' ', el('span', {}, item.text)));
       }
       panel.appendChild(list);
     }

@@ -9,6 +9,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
 import { windowLogRevert } from './egdesk-ontology-window-log.mjs'
+import { lintOntologyGraph, lintOntologyStore } from './egdesk-ontology-lint.mjs' // round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT)
 import { appDataDirectory } from './egdesk-context-store.mjs'
 import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
 import { computeBridgeBuildHash } from './egdesk-bridge-build.mjs'
@@ -303,7 +304,7 @@ async function handleMembrainRoute(req, url, membrain, send) {
   } catch { return send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
 }
 
-export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null } = {}) {
+export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null } = {}) {
   if (url.pathname !== '/ontology' && !url.pathname.startsWith('/ontology/')) return false
   if (typeof send !== 'function') throw new TypeError('send is required')
   if (!guardBridgeRequest(req, port)) {
@@ -363,6 +364,14 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       const activeStore = typeof store === 'function' ? await store() : store
       send(200, windowLogRevert({ store: activeStore, changeId: body?.changeId }))
     } catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
+  } else if (windowLogOn(lint) && req.method === 'GET' && url.pathname === '/ontology/lint' && !url.search) {
+    // Round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT): read-only structure findings of the store's current graph. Absent flag: this path is an unknown route.
+    try {
+      const activeStore = typeof store === 'function' ? await store() : store
+      const result = await lintOntologyStore(activeStore)
+      if (result.status === 'ok') send(200, result, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
+      else send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' })
+    } catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }) }
   } else if (req.method !== 'GET' || !['/ontology/graph', '/ontology/health'].includes(url.pathname) || url.search) {
     send(404, { code: 'ONTOLOGY_ROUTE_NOT_FOUND', error: 'Unknown ontology endpoint' })
   } else {
@@ -377,15 +386,17 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
         let recordLinks = false
         try { recordLinks = membrain?.recordLinks?.() === true } catch { recordLinks = false }
         const marked = windowLogOn(windowLog) ? { ...graph, windowLog: true } : graph
-        send(200, recordLinks ? { ...marked, recordLinks: true } : marked, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
+        // Round o (ONTOLINT): with the lint flag on, the findings ride on the graph so the window log can list them; off, the body is what it was
+        const linted = windowLogOn(lint) ? { ...marked, lint: lintOntologyGraph(graph).findings } : marked
+        send(200, recordLinks ? { ...linted, recordLinks: true } : linted, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
       }
     } catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }) }
   }
   return true
 }
 
-export function createOntologyHttpHandler({ binding, store, runtime, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null } = {}) {
-  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, membrain, windowLog, settingsTalk, boardBindTalk, runProjectTalk, boardMembershipTalk, send: (status, data, headers) => {
+export function createOntologyHttpHandler({ binding, store, runtime, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null } = {}) {
+  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, membrain, windowLog, settingsTalk, boardBindTalk, runProjectTalk, boardMembershipTalk, lint, send: (status, data, headers) => {
     if (headers) {
       for (const [name, value] of Object.entries(headers)) res.setHeader(name, value)
       res.setHeader('Access-Control-Expose-Headers', 'X-EGDesk-Ontology-Profile')
