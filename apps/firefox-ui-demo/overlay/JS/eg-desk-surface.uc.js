@@ -7141,6 +7141,7 @@
       view.addEventListener('mousedown', () => { if (view.dataset.projectionId) selectBoardProjection(view.dataset.projectionId); }, true);
     }
     syncDeskWindowBoardMetadata(view);
+    if (typeof memoAnchorScopeFollowsCard === 'function') memoAnchorScopeFollowsCard(view); // lane DESKCHECK (EGDESK_BOARD_MEMBERSHIP_BY_TALK on only)
     syncRestoredMemoReferences(memoCards().filter(root => root === view || root._memoRecord.anchor?.cardId === view.id));
   }
 
@@ -7149,6 +7150,25 @@
     delete view.dataset.projectionId;
     delete view.dataset.memberId;
     syncDeskWindowBoardMetadata(view);
+    if (typeof memoAnchorScopeFollowsCard === 'function') memoAnchorScopeFollowsCard(view); // lane DESKCHECK (EGDESK_BOARD_MEMBERSHIP_BY_TALK on only)
+  }
+
+  // Lane DESKCHECK (round n; behind EGDESK_BOARD_MEMBERSHIP_BY_TALK, off: returns at once): a memo sitting on a card is a fact of place, a Board is a fact
+  // of belonging. A restored memo looks for its card only inside one Board (_memoAnchorProjectionId), so a Board change of the card or of the memo
+  // made the memo say its card was gone and stop following it. With the flag on, a memo that sits on its card now keeps looking where that card is.
+  // Nothing is moved here and nothing new is saved (the scope is this window's memory only).
+  function memoAnchorScopeFollowsCard(view) {
+    if (state.codex?.boardMembershipTalkUi !== true || !view?.id) return;
+    if (state.agenda?.restoreInProgress || state.surface?.restoring) return; // opening a saved Board keeps its own rule
+    for (const memo of memoCards()) {
+      const anchor = memo._memoRecord.anchor;
+      if (anchor?.kind !== 'card' || !(memo === view || anchor.cardId === view.id)) continue;
+      if (!memo._memoAnchorProjectionId || memo.dataset.memoAnchor !== 'attached') continue;
+      const card = document.getElementById(anchor.cardId);
+      if (!card?.isConnected) continue;
+      if (card.dataset.projectionId) memo._memoAnchorProjectionId = card.dataset.projectionId;
+      else delete memo._memoAnchorProjectionId;
+    }
   }
 
   // A membership edit is a Board change: the Board shows '저장 안 됨' until it
