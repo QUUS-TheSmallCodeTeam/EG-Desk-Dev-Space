@@ -17,6 +17,8 @@
 //             offline placeholder, so replay shows STRUCTURE changes, not prose
 // Client  --key-file gemini=<env file> [--key-file openai=<file>]   --data-dir <EG-Desk data dir> (OpenAI credential file, read only; for the fallback)
 //         --provider gemini|openai (default: gemini when it has a key, else openai)   --bars app|gemini|openai (default app: the bridge passes no bars)
+//         --user-words   (off by default; off = output bytes unchanged) turns' text becomes what a person would type into the EG-Desk chat: tool wrappers cut out, only what follows "## My request ..." kept;
+//             a turn left empty is not judged (status wrapper_only); summary.md says how many turns changed / were skipped. Same strip on prev text and the earlier-turn context.
 //         --timeout-ms N (default 10000; the app's own default is shorter)   --pause-ms N   --limit N (turns)   --max-calls N   --only id,id   --dry (build and check the requests, send nothing)
 // Limits  --rpm N (default 20): at most N real sends in any 60 s, retries included. A rate_limited / 429 / RESOURCE_EXHAUSTED call is sent again after 5 s, 15 s, 45 s (the provider's retryAfterMs wins);
 //         still failing = the turn is status 'not_judged' (listed first in summary.md, left out of the right/wrong counts, never counted as 'no proposal').
@@ -31,7 +33,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createDecisionClient, DECISION_PROVIDERS } from '../helper/egdesk-decision-client.mjs'
 import { createFallbackDecisionClient, providerThresholds } from '../helper/egdesk-decision-provider-fallback.mjs'
 import { assertNoSecrets } from '../helper/egdesk-decision-compare.mjs'
-import { assertOutsideRepos, humanGraph, judgeRows, ontologySummary, membrainOptionsFromFlags, MEMBRAIN_FLAGS_NOT_MODELED, mergeRerun, needsRerun, openWorkingStore, parseFlagFile, parseFlagWords, readLabels, readTurns, recordingClient, runBatch, stubTextWriter, summarize } from '../helper/egdesk-membrain-batch.mjs'
+import { applyUserWords, assertOutsideRepos, humanGraph, judgeRows, ontologySummary, membrainOptionsFromFlags, MEMBRAIN_FLAGS_NOT_MODELED, mergeRerun, needsRerun, openWorkingStore, parseFlagFile, parseFlagWords, readLabels, readTurns, recordingClient, runBatch, stubTextWriter, summarize } from '../helper/egdesk-membrain-batch.mjs'
 import { readProviderKey } from './egdesk-decision-compare.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -44,6 +46,7 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--dry') { opts.dry = true; continue }
+    if (a === '--user-words') { opts.userWords = true; continue }
     if (a === '--no-final-summary') { opts.finalSummary = false; continue }
     if (!VALUE_OPTIONS.has(a)) throw new Usage(`unknown option ${a}`)
     const v = argv[++i]
@@ -112,6 +115,7 @@ export function renderOntologySection(found, { stub = false } = {}) {
 export function renderSummary({ rows, summary, meta }) {
   const lines = [`# MemBrain 일괄 실행 결과`, '',
     `- 판정 못함 ${summary.notJudged}턴 / 전체 ${summary.turns}턴 (결정 호출이 재시도 후에도 실패한 턴. 종류별 수와 맞음/틀림 집계에서 뺌)${summary.retries ? `; 재시도 ${summary.retries}회` : ''}`,
+    ...(meta.userWords ? [`- --user-words 사용: 도구가 사람 말에 붙인 포장(Files mentioned, IDE 맥락, Diff comments, Response annotations, Selected text, 요청 절 머리)을 지우고 사람이 친 글만 남김. 글이 바뀐 턴 ${meta.userWords.changed}개`, `- --user-words로 포장만 있어 판정하지 않은 턴 ${meta.userWords.skipped}개 (status wrapper_only, 판정 못함과 다름, 종류별 집계에서 뺌)`] : []),
     ...(meta.rerun ? [`- 재실행: ${meta.rerun.again}턴을 다시 돌렸고 ${meta.rerun.kept}턴은 이전 결과를 그대로 가져옴`] : []),
     `- 시작: ${meta.start} / 모드: ${meta.mode}${meta.mode === 'replay' ? ` (적용: ${meta.apply})` : ''} / 결정 client: ${meta.provider}${meta.fallback ? ` + 대체 ${meta.fallback}` : ''} / 글쓰기: ${meta.writer}`,
     `- 켠 플래그: ${meta.flags.length ? meta.flags.join(', ') : '(없음)'}${meta.notModeled.length ? ` (이 도구가 흉내 내지 않음: ${meta.notModeled.join(', ')})` : ''}`,
@@ -165,6 +169,8 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
   } catch (error) { printError(String(error.message ?? error)); return 2 }
   if (opts.only) { const ids = new Set(opts.only.split(',').map(s => s.trim())); turns = turns.filter(t => ids.has(t.id)) }
   if (opts.limit) turns = turns.slice(0, opts.limit)
+  let userWords = null
+  if (opts.userWords) { const applied = applyUserWords(turns); turns = applied.turns; userWords = { changed: applied.changed, skipped: applied.skipped } }
   const maxCalls = opts.maxCalls ?? Infinity
   const allTurns = turns
   if (previousRows) { const redo = new Set(previousRows.filter(needsRerun).map(row => String(row.id))); const have = new Set(previousRows.map(row => String(row.id))); turns = turns.filter(turn => redo.has(turn.id) || !have.has(turn.id)) }
@@ -194,7 +200,7 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
       onRow: () => { done++; if (turns.length > 20 && done % 20 === 0) printError(`... ${done}/${turns.length}`) } })
     let rows = ran.rows, summary = ran.summary
     if (previousRows) { rows = mergeRerun(allTurns, previousRows, ran.rows); judgeRows(rows, labels); summary = summarize(rows) }
-    const meta = { rerun: previousRows ? { again: ran.rows.length, kept: rows.length - ran.rows.length } : null, start: working.label, mode: opts.mode, apply: opts.apply.startsWith('labels:') ? 'labels' : opts.apply, provider: built.provider, fallback: built.fallback, writer: opts.mode === 'replay' ? writerName : '(single: 쓰지 않음)', dry: opts.dry,
+    const meta = { userWords, rerun: previousRows ? { again: ran.rows.length, kept: rows.length - ran.rows.length } : null, start: working.label, mode: opts.mode, apply: opts.apply.startsWith('labels:') ? 'labels' : opts.apply, provider: built.provider, fallback: built.fallback, writer: opts.mode === 'replay' ? writerName : '(single: 쓰지 않음)', dry: opts.dry,
       flags: Object.entries({ EGDESK_MEMBRAIN_ONTOLOGY: 'on', ...flags }).filter(([, v]) => v === 'on').map(([k]) => k.replace(/^EGDESK_/, '')), notModeled: Object.keys(flags).filter(k => MEMBRAIN_FLAGS_NOT_MODELED.includes(k) && flags[k] === 'on') }
     fs.mkdirSync(outDir, { recursive: true })
     const jsonl = rows.map(row => { const { calls, ...rest } = row; return JSON.stringify({ ...rest, calls: (calls ?? []).map(({ request, ...call }) => call) }) }).join('\n')

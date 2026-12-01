@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { main, parseArgs, buildClient, renderOntologySection } from './egdesk-membrain-batch.mjs'
-import { ontologySummary, humanGraph, MEMBRAIN_FLAG_OPTIONS, MEMBRAIN_FLAGS_NOT_MODELED, BATCH_CLIENT_FLAGS, appLabel, graphChange, judgeAgainstLabel, membrainOptionsFromFlags, normalizeFlagName, openWorkingStore, parseFlagFile, parseFlagWords, readLabels, readTurns, recordingClient, repoRootOf, assertOutsideRepos, isRateLimited } from '../helper/egdesk-membrain-batch.mjs'
+import { ontologySummary, humanGraph, MEMBRAIN_FLAG_OPTIONS, MEMBRAIN_FLAGS_NOT_MODELED, BATCH_CLIENT_FLAGS, appLabel, graphChange, judgeAgainstLabel, membrainOptionsFromFlags, normalizeFlagName, openWorkingStore, parseFlagFile, parseFlagWords, readLabels, readTurns, recordingClient, repoRootOf, assertOutsideRepos, isRateLimited, stripUserWords, applyUserWords } from '../helper/egdesk-membrain-batch.mjs'
 import { openOntologyStore } from '../helper/egdesk-ontology-store.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -373,4 +373,73 @@ test('ontologySummary: new things with their first turn and fact count, facts wi
   assert.ok([...text.split('\n').find(l => l.includes('렉에 들어 있다'))].length < 260) // the fact text is cut at 120 characters
   assert.equal(humanGraph(before, work.store.readGraph()).membrainLog.find(r => r.changeId === undone.changeId).revertedAt !== undefined, true)
   assert.doesNotMatch(renderOntologySection(found, { stub: false }), /대용/)
+})
+
+// ---- --user-words (round m L192): invented texts only ----
+const W_FILES = '# Files mentioned by the user:\n\n## 가짜.pdf: /tmp/fake/가짜.pdf\n(2 pages)\n\n## 두번째.png: /tmp/fake/b.png\n\n'
+const W_IDE = '# Context from my IDE setup:\n\n## Active file: a.js\n\n## Open tabs:\n- a.js\n- b.js\n\n'
+const W_DIFF = '# Diff comments:\n\n## User Comment 1: x.js:3\n지어낸 코멘트\n\n'
+const W_ANNO = '# Response annotations:\n\n지어낸 안내 줄.\n<annotations>\n[{"a":"b"}]\n</annotations>\n\n'
+const W_SEL = '# Selected text:\n\n## Selection 1\n선택 글\n\n'
+test('user-words: each wrapper shape is cut and only the request part stays', () => {
+  for (const head of [W_FILES, W_IDE, W_DIFF, W_ANNO, W_SEL, W_IDE + W_FILES, W_ANNO + W_FILES]) {
+    assert.deepEqual(stripUserWords(head + '## My request for Codex:\n서버를 옮겼어\n둘째 줄'), { text: '서버를 옮겼어\n둘째 줄', changed: true, empty: false })
+  }
+  assert.equal(stripUserWords(W_FILES + '## My request:\n옮겼어').text, '옮겼어')
+  assert.equal(stripUserWords('## My request for Codex: 한 줄로').text, '한 줄로')
+  assert.equal(stripUserWords(W_ANNO + '## My request…').empty, true)
+  // no request line: the wrapper sections are cut, a non-wrapper "# " part stays
+  assert.deepEqual(stripUserWords(W_FILES + '# 단건 작업\n내 글'), { text: '# 단건 작업\n내 글', changed: true, empty: false })
+})
+test('user-words: a text with no wrapper is returned as it is (not even trimmed)', () => {
+  const plain = '  서버를 옮겼어\n\n# 내 제목\n끝  '
+  assert.deepEqual(stripUserWords(plain), { text: plain, changed: false, empty: false })
+})
+test('user-words: wrapper-only turns are marked, counted apart; prev text and the earlier-turn context get the same strip', () => {
+  const turns = [
+    { id: 'a', text: W_FILES + '## My request for Codex:\n서버를 옮겼어', conversation: 'c', prevText: W_IDE + '## My request for Codex:\n앞말' },
+    { id: 'b', text: W_ANNO, conversation: 'c', prevText: null },
+    { id: 'c', text: '그냥 글', conversation: 'c', prevText: null },
+  ]
+  const out = applyUserWords(turns)
+  assert.equal(out.changed, 1); assert.equal(out.skipped, 1)
+  assert.equal(out.turns[0].text, '서버를 옮겼어'); assert.equal(out.turns[0].prevText, '앞말')
+  assert.equal(out.turns[1].wrapperOnly, true); assert.equal(out.turns[2].wrapperOnly, undefined)
+  assert.equal(turns[0].text.startsWith('# Files'), true) // input not mutated
+})
+test('user-words CLI: skipped turn is wrapper_only (no call, not not_judged), summary says it, recent context holds the stripped text; off = identical bytes', async t => {
+  const dir = tmp(t)
+  const rows = [
+    { id: 'u1', text: W_FILES + '## My request for Codex:\n서버를 옮겼어', conversation: 'c' },
+    { id: 'u2', text: W_ANNO, conversation: 'c' },
+    { id: 'u3', text: '서버 랙에 메모리 64GB를 달았어', conversation: 'c' },
+  ]
+  const turns = writeTurns(dir, rows)
+  const seen = []
+  const client = fakeClient(NOT_A_PLAN)
+  const spy = { decide: async request => { seen.push(String(request.input ?? '')); return client.decide(request) } }
+  const on = path.join(dir, 'on')
+  const { code } = await run(['--turns', turns, '--seed', 'full', '--flags', 'RECENT_CONTEXT=on', '--user-words', '--out', on], { clientOverride: spy })
+  assert.equal(code, 0)
+  const got = rowsOf(on)
+  assert.equal(got.find(r => r.id === 'u2').status, 'wrapper_only'); assert.deepEqual(got.find(r => r.id === 'u2').calls, [])
+  assert.equal(got.find(r => r.id === 'u1').text, '서버를 옮겼어')
+  const summary = fs.readFileSync(path.join(on, 'summary.md'), 'utf8')
+  assert.match(summary, /--user-words 사용.*글이 바뀐 턴 1개/); assert.match(summary, /포장만 있어 판정하지 않은 턴 1개/); assert.match(summary, /wrapper_only 1/)
+  assert.doesNotMatch(summary, /판정 못함 [1-9]/)
+  assert.equal(seen.some(text => text.includes('Files mentioned') || text.includes('annotations')), false)
+  // off: the same output as a run without the option (and no mention of it)
+  const off1 = path.join(dir, 'off1'), off2 = path.join(dir, 'off2')
+  const clean = writeTurns(dir, [{ id: 'k1', text: '서버를 옮겼어' }, { id: 'k2', text: W_ANNO + '## My request for Codex:\n안녕' }])
+  await run(['--turns', clean, '--seed', 'full', '--out', off1], { clientOverride: fakeClient(NOT_A_PLAN) })
+  await run(['--turns', clean, '--seed', 'full', '--out', off2], { clientOverride: fakeClient(NOT_A_PLAN) })
+  for (const name of ['results.jsonl', 'summary.md']) {
+    const a = fs.readFileSync(path.join(off1, name), 'utf8').replace(/"ms":\d+/g, '"ms":0'), b = fs.readFileSync(path.join(off2, name), 'utf8').replace(/"ms":\d+/g, '"ms":0')
+    assert.equal(a, b)
+  }
+  assert.doesNotMatch(fs.readFileSync(path.join(off1, 'summary.md'), 'utf8'), /user-words|wrapper_only/)
+  assert.equal(rowsOf(off1).find(r => r.id === 'k2').text.startsWith('# Response annotations'), true)
+  assert.throws(() => parseArgs([]), /./)
+  assert.equal(parseArgs(['--turns', 'x', '--out', 'y', '--seed', 'full']).userWords, undefined)
+  assert.equal(parseArgs(['--turns', 'x', '--out', 'y', '--seed', 'full', '--user-words']).userWords, true)
 })
