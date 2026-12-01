@@ -23,7 +23,11 @@ const decl = (name, text = source) => {
 const compile = (names, result, deps, text = source) => new Function(...Object.keys(deps), `${names.map(name => decl(name, text)).join('\n')}\nreturn ${result};`)(...Object.values(deps));
 // The surface as it stood before this lane (int/n 2c078b4f), for the flag-off comparison.
 const BASE = '2c078b4f';
-const baseSource = () => execFileSync('git', ['show', `${BASE}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+// Round n (MERGE6): later lanes change the same file, so the flag-off comparison reads this lane's own commit, not the moving tree.
+const LANE = 'edec5df8';
+const gitSource = commit => { try { return execFileSync('git', ['show', `${commit}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
+// One clock for every world: a change note carries a time (ts), and two worlds compared whole must not differ by a millisecond.
+class FixedDate extends Date { static now() { return 1796134718000; } }
 const WORLD_NAMES = [
   'parsePxNumber', 'persistentEntityGeometry', 'applyBoardMembershipPatches', 'bindViewToBoard', 'unbindViewFromBoard', 'markBoardMembershipDirty',
   'viewBoardRecord', 'addViewToBoard', 'removeViewFromBoard', 'dismissBoardMembershipSuggestion', 'markAgendaDirty', 'refreshBoardRegion',
@@ -78,7 +82,7 @@ function world({ talk = undefined, text = source, names = [...WORLD_NAMES, 'memo
     querySelectorAll: selector => selector === '.egd-memo-card' ? [cards.m1] : selector === '.egd-desk-window' ? all : [],
   };
   const api = compile(names, '{ addViewToBoard, removeViewFromBoard, applyBoardMembershipTalk, syncMemoCardPosition }', {
-    BoardMembership, SurfaceState, MemoState, state, document, jointDesk: null,
+    BoardMembership, SurfaceState, MemoState, state, document, jointDesk: null, Date: FixedDate,
     serializeCardState: card => ({ id: card.id, type: 'browser', geometry: api.geometry(card) }), serializeShapeState: () => null,
     syncDeskWindowBoardMetadata() {}, syncAllDeskWindowBoardMetadata() {}, refreshDeskMinimap() {}, syncBoardRegionMarks() {}, syncBoardRegionProject() {},
     boardDrawnRegion: () => null, scheduleViewportBoardSync() {}, scheduleDeskSessionSave: () => { calls.saves += 1; }, observeFileProjectAssociation() {},
@@ -266,11 +270,13 @@ test('flag on: a memo that already lost its card, or a free memo, is left as it 
   assert.deepEqual(free.snapshot(), before);
 });
 
-test('flag off or absent: every step leaves the same world as the surface before this lane', () => {
-  const base = baseSource();
+test('flag off or absent: every step leaves the same world as the surface before this lane', t => {
+  const base = gitSource(BASE), lane = gitSource(LANE);
+  if (!base || !lane) return t.skip('base or lane commit not in this checkout');
+  assert.equal(lane.includes('memoAnchorScopeFollowsCard'), true);
   assert.equal(base.includes('memoAnchorScopeFollowsCard'), false, 'the base has no such function');
   for (const talk of [undefined, false]) {
-    const now = world({ talk }), old = world({ talk, text: base, names: WORLD_NAMES });
+    const now = world({ talk, text: lane }), old = world({ talk, text: base, names: WORLD_NAMES });
     assert.equal(now.dump(), old.dump(), 'start');
     steps.forEach((step, index) => {
       assert.equal(step(now), step(old), `step ${index} result (talk ${talk})`);

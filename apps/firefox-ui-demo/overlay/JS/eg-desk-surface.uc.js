@@ -5618,7 +5618,6 @@
   // A receipt line made in this window: comes in the first time it is drawn. Returns the element.
   function talkFxEnter(element, id) { try { if (element) talkFx()?.enter(element, id); } catch {} return element; }
   // EGD-DESIGN-V9-TALKFX-JS-END
-
   // EGD-DESIGN-V9-SHOWNOTTELL-JS-BEGIN (lane SHOWNOTTELL, user 12-01 23:05): with the look on, the first-message state of an Agent DM
   // that draws no fact (login, engine reason, connection, project) carries data-egd-show; the V9-SHOWNOTTELL CSS block then paints one faint
   // shape instead of the two explaining lines (their words stay in the document). Look off: nothing is written.
