@@ -122,11 +122,85 @@ export function createOntologyZone(deps) {
       edges: (Array.isArray(graph.edges) ? graph.edges : []).filter((edge) => !hidden.has(edge?.source) && !hidden.has(edge?.target)),
       membrainLog: (Array.isArray(graph.membrainLog) ? graph.membrainLog : []).filter((entry) => !entryHidden(entry)) };
   }
+  // EGD-DESIGN-V9-CONFLICTVIS-JS-BEGIN
+  // Lane CONFLICTVIS (philosophy P17: the result is shown, not explained; lane ONTOCONFLICT writes the marks, flag EGDESK_MEMBRAIN_CONFLICT). A fact the graph says was replaced
+  // (supersededBy) is drawn faded behind the one that replaced it; two facts joined by a 'contradicts' edge are drawn side by side with a dashed line between them. The marks
+  // come only from graph facts (node.supersededBy, edges whose relation is supersedes / contradicts); a graph without them gives the old rows. No new words. Nothing moves.
+  const CONFLICT_MARK_MS = 1300; // the TALKFX pulse time (EGDeskTalkFx TALKFX_PULSE_MS)
+  const CONFLICT_RELATIONS = Object.freeze(['supersedes', 'contradicts']);
+  const conflictVisSeen = new WeakMap();
+  function conflictVisLinks(graph) {
+    const out = [];
+    for (const edge of Array.isArray(graph?.edges) ? graph.edges : []) {
+      const relation = edge?.relation ?? edge?.kind;
+      if (CONFLICT_RELATIONS.includes(relation) && typeof edge?.source === 'string' && typeof edge?.target === 'string') out.push({ id: String(edge.id ?? `${edge.source}>${edge.target}`), relation, source: edge.source, target: edge.target });
+    }
+    return out;
+  }
+  function conflictVisMarks(node, links) {
+    const marks = {};
+    if (typeof node?.supersededBy === 'string' && node.supersededBy) marks.supersededBy = node.supersededBy;
+    const peers = [];
+    for (const link of links) if (link.relation === 'contradicts') { if (link.source === node?.id) peers.push(link.target); else if (link.target === node?.id) peers.push(link.source); }
+    if (peers.length) marks.contradicts = peers;
+    return marks;
+  }
+  // The rows in drawing order: a replaced fact right behind the one that replaced it; facts that contradict each other as one group (a side-by-side pair). [{ facts: [fact...], pair }]
+  function conflictVisLayout(facts) {
+    const byId = new Map(facts.map((fact) => [fact.id, fact]));
+    const placed = new Set(), out = [];
+    const add = (fact) => {
+      if (placed.has(fact.id)) return;
+      const group = [fact]; placed.add(fact.id);
+      for (let i = 0; i < group.length; i++) for (const id of group[i].contradicts || []) { const peer = byId.get(id); if (peer && !placed.has(id)) { placed.add(id); group.push(peer); } }
+      out.push({ facts: group, pair: group.length > 1 });
+      for (const member of group) for (const old of facts) if (old.supersededBy === member.id && !placed.has(old.id)) { placed.add(old.id); out.push({ facts: [old], pair: false }); }
+    };
+    for (const fact of facts) if (!(fact.supersededBy && byId.has(fact.supersededBy))) add(fact);
+    for (const fact of facts) add(fact);
+    return out;
+  }
+  // New supersede / contradict links since this window last looked: the first look only remembers (nothing is marked for what was already there).
+  function conflictVisFresh(localState, graph, now = Date.now()) {
+    const links = conflictVisLinks(graph);
+    let seen = conflictVisSeen.get(localState);
+    if (!seen) { conflictVisSeen.set(localState, { ids: new Set(links.map((link) => link.id)), facts: new Set(), until: 0, timer: false }); return { facts: new Set(), until: 0 }; }
+    for (const link of links) if (!seen.ids.has(link.id)) { seen.ids.add(link.id); seen.facts.add(link.source); seen.facts.add(link.target); seen.until = now + CONFLICT_MARK_MS; }
+    return now < seen.until ? { facts: seen.facts, until: seen.until } : { facts: new Set(), until: 0 };
+  }
+  function conflictVisTimer(stage, localState) {
+    const seen = conflictVisSeen.get(localState);
+    if (!seen || seen.timer || !(seen.until > Date.now())) return;
+    seen.timer = true;
+    setTimeout(() => { seen.timer = false; if (seen.until > Date.now()) { conflictVisTimer(stage, localState); return; } seen.facts = new Set(); try { for (const marked of stage.querySelectorAll('.egd-ontology-conflict-change')) marked.classList.remove('egd-ontology-conflict-change'); } catch { /* the stage is gone */ } }, Math.max(0, seen.until - Date.now()));
+  }
+  function conflictVisRows(factsShown, fresh, rowFor) {
+    const nodes = [];
+    for (const group of conflictVisLayout(factsShown)) {
+      const rows = group.facts.map((fact) => {
+        const row = rowFor(fact);
+        const kind = group.pair ? 'contradicts' : fact.supersededBy ? 'superseded' : null;
+        if (fact.supersededBy) { row.dataset.conflict = 'superseded'; row.className += ' egd-ontology-fact-superseded'; row.tabIndex = 0; try { row.setAttribute?.('tabindex', '0'); } catch { /* a plain element */ } }
+        else if (kind) row.dataset.conflict = kind;
+        if (kind === 'contradicts') row.className += ' egd-ontology-fact-disagree';
+        if (fresh.facts.has(fact.id)) row.className += ' egd-ontology-conflict-change';
+        return row;
+      });
+      if (!group.pair) { nodes.push(...rows); continue; }
+      const kids = [];
+      rows.forEach((row, i) => { if (i) kids.push(el('span', { class: 'egd-ontology-fact-contradicts', 'aria-hidden': 'true', data: { testid: 'ontology-fact-contradicts' } })); kids.push(row); });
+      const changed = group.facts.some((fact) => fresh.facts.has(fact.id));
+      nodes.push(el('div', { role: 'presentation', class: `egd-ontology-fact-pair${changed ? ' egd-ontology-conflict-change' : ''}`, data: { testid: 'ontology-fact-pair' } }, ...kids));
+    }
+    return nodes;
+  }
+  // EGD-DESIGN-V9-CONFLICTVIS-JS-END
   // The facts attached to a concept (type 'fact', about = the concept): the person's words, when (from the fact_note log entry), and common / Agent-only.
   function windowLogFacts(graph, conceptId, now = Date.now()) {
     if (typeof conceptId !== 'string' || !conceptId) return [];
     const T = ONTOLOGY_WINDOW_LOG_TEXT;
     const log = Array.isArray(graph?.membrainLog) ? graph.membrainLog : [];
+    const conflictLinks = conflictVisLinks(graph);
     return (Array.isArray(graph?.nodes) ? graph.nodes : []).filter((node) => node && node.type === 'fact' && node.about === conceptId).map((node) => {
       const holdsFact = (item) => item?.kind === 'fact_note' && !item.revertedAt && (Array.isArray(item.added) ? item.added : []).some((added) => added?.collection === 'nodes' && added.key === node.id);
       // Lane FACTASOF (flag EGDESK_MEMBRAIN_AUTO, the bridge marks the graph): the newest record of a fact is the one that counts (an older one stays in the log); off: the first, as before
@@ -139,6 +213,7 @@ export function createOntologyZone(deps) {
       return { id: String(node.id), value, when: Number.isFinite(at) ? windowLogAgo(at, now) : '', tag, at: Number.isFinite(at) ? at : 0,
         text: T.factRow(shown, Number.isFinite(at) ? windowLogAgo(at, now) : '', tag),
         // Lane FACTASOF: the record's own time (only with a record) and the turn it came from (only with conversation and answer ids)
+        ...conflictVisMarks(node, conflictLinks),
         ...(factAsOf && entry && Number.isFinite(at) ? { asOfAt: at } : {}),
         ...(factAsOf && entry && typeof recordLinks !== 'undefined' && typeof recordLinks?.sourceOf === 'function' ? (() => { let from = null; try { from = recordLinks.sourceOf(entry); } catch { from = null; } return from ? { from } : {}; })() : {}) };
     }).sort((a, b) => b.at - a.at);
@@ -1944,6 +2019,7 @@ export function createOntologyZone(deps) {
     const discussed = selected ? windowLogDiscussed(graph, [selected.conceptId, snapshotDoc?.id]) : [];
     const planLine = windowLogPlanTime(snapshotDoc);
     const facts = selected ? windowLogFacts(graph, selected.conceptId) : [];
+    const conflictFresh = conflictVisFresh(localState, fullGraph);
     const agents = windowLogScopeAgents(fullGraph);
     const lintRows = ontologyLintRows(fullGraph);
     if (!rows.length && !discussed.length && !planLine && !facts.length && !agents.length && !lintRows.length) return;
@@ -1965,12 +2041,18 @@ export function createOntologyZone(deps) {
     if (facts.length) {
       panel.appendChild(el('div', { class: 'egd-ontology-window-log-facts', role: 'list', 'aria-label': T.factsTitle, data: { testid: 'ontology-facts' } },
         el('strong', {}, T.factsTitle),
-        ...facts.slice(0, 5).map((fact) => {
-          const row = el('div', { role: 'listitem', class: 'egd-ontology-window-log-fact', title: fact.value }, fact.text);
-          const asOf = factAsOfNode(fact, linkText);
-          if (asOf) row.appendChild(asOf);
-          return row;
-        })));
+        ...(() => {
+          const rowFor = (fact) => {
+            const row = el('div', { role: 'listitem', class: 'egd-ontology-window-log-fact', title: fact.value }, fact.text);
+            const asOf = factAsOfNode(fact, linkText);
+            if (asOf) row.appendChild(asOf);
+            return row;
+          };
+          const shown = facts.slice(0, 5);
+          if (!shown.some((fact) => fact.supersededBy || fact.contradicts)) return shown.map(rowFor);
+          return conflictVisRows(shown, conflictFresh, rowFor);
+        })()));
+    conflictVisTimer(stage, localState);
     }
     if (discussed.length) {
       panel.appendChild(el('div', { class: 'egd-ontology-window-log-discussed', role: 'list', 'aria-label': T.discussedTitle, data: { testid: 'ontology-discussed-places' } },

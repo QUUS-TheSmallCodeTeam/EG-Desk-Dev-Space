@@ -64,7 +64,8 @@ function rulesOf(text, name = '') {
   walk(strip(text), []);
   return rules;
 }
-const blocks = Object.fromEntries([...AUDITED, 'MOTIONALL'].map(name => [name, blockOf(css, name)]));
+// Round o lane CONFLICTVIS: its animated rules are classified here too (its block is not base text, so it is not in AUDITED)
+const blocks = Object.fromEntries([...AUDITED, 'MOTIONALL', 'CONFLICTVIS'].map(name => [name, blockOf(css, name)]));
 const all = Object.entries(blocks).flatMap(([name, text]) => rulesOf(text || '', name));
 const motionOnly = rule => rule.media.some(m => m === '(prefers-reduced-motion: no-preference)') || rule.selectors.every(s => s.includes(':not([data-egd-motion="reduce"])'));
 const SYSTEM_REDUCED = 'not (prefers-reduced-motion: no-preference)';
@@ -87,7 +88,10 @@ const DOTS = ['.egd-ontology-stage > .egd-ontology-loading::before', '.egd-chat-
   '.egd-chat-card [data-testid="chat-command-result"][data-state="loading"] > .egd-codex-activity-note::before',
   '.egd-chat-card .egdesk-chat-change-review[data-state="loading"] .egdesk-chat-change-content > .egdesk-chat-change-note::before',
   '#egd-memory-evidence [data-eg-memory="status"][data-egd-load="loading"]::before'].map(s => `${ROOT} ${s}`);
+const CV_PAIR = `${ROOT} .egd-ontology-fact-pair.egd-ontology-conflict-change`, CV_ROW = `${ROOT} .egd-ontology-window-log-fact.egd-ontology-fact-superseded.egd-ontology-conflict-change`;
 const MARKS = new Map([
+  [CV_PAIR, { still: ['CONFLICTVIS', CV_PAIR, 'outline'] }],
+  [CV_ROW, { still: ['CONFLICTVIS', CV_ROW, 'outline'] }],
   [BOX, { still: ['ONTOLINK', BOX, 'stroke'] }],
   [ROW, { still: ['ONTOLINK', ROW, 'box-shadow'] }],
   [PULSE, { still: ['FXSTRONG', PULSE, 'box-shadow'] }],

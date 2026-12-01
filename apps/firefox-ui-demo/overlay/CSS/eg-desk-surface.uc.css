@@ -15127,6 +15127,63 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-CAPSULE-END */
 
+/* EGD-DESIGN-V9-CONFLICTVIS-BEGIN */
+/* Ninth pass, lane CONFLICTVIS (philosophy P17: show the result, do not explain it; the marks come from lane ONTOCONFLICT, flag EGDESK_MEMBRAIN_CONFLICT).
+   In the ontology window's fact list a fact the graph says was replaced is drawn faded right behind the current one (still there, fully readable on hover or
+   focus), and facts that contradict each other stand side by side joined by a dashed line in the warning tone. Nothing is drawn for a graph without these
+   marks. A new mark made while the window is open rings the pair once for the TALKFX pulse time (1300ms, surface helper); with reduced motion the ring stands
+   still until the surface takes it off. Paint only: no size, no place, no camera. No words. Tokens only. */
+@keyframes egdv-conflictvis-pulse {
+  0%, 45% { outline-color: var(--egd-warning-ink); }
+  100% { outline-color: transparent; }
+}
+:root.egd-design-virtual .egd-ontology-window-log-fact.egd-ontology-fact-superseded {
+  opacity: 0.5;
+}
+:root.egd-design-virtual .egd-ontology-window-log-fact.egd-ontology-fact-superseded:is(:hover, :focus, :focus-within) {
+  opacity: 1;
+}
+:root.egd-design-virtual .egd-ontology-fact-pair {
+  display: flex;
+  align-items: center;
+  gap: 0;
+}
+:root.egd-design-virtual .egd-ontology-fact-pair > .egd-ontology-window-log-fact {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-inline: 6px;
+  outline: 1px dashed var(--egd-warning-ink);
+  outline-offset: -1px;
+  border-radius: 6px;
+}
+:root.egd-design-virtual .egd-ontology-fact-pair > .egd-ontology-fact-contradicts {
+  flex: 0 0 18px;
+  align-self: center;
+  border-top: 2px dashed var(--egd-warning-ink);
+}
+:root.egd-design-virtual .egd-ontology-fact-pair.egd-ontology-conflict-change {
+  outline: 2px solid var(--egd-warning-ink);
+  outline-offset: 2px;
+  border-radius: 8px;
+  animation-name: egdv-conflictvis-pulse;
+  animation-duration: 1300ms;
+  animation-timing-function: ease-out;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+:root.egd-design-virtual .egd-ontology-window-log-fact.egd-ontology-fact-superseded.egd-ontology-conflict-change {
+  outline: 2px solid var(--egd-warning-ink);
+  outline-offset: 2px;
+  opacity: 1;
+  animation-name: egdv-conflictvis-pulse;
+  animation-duration: 1300ms;
+  animation-timing-function: ease-out;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-ontology-conflict-change { animation: none !important; }
+/* EGD-DESIGN-V9-CONFLICTVIS-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
