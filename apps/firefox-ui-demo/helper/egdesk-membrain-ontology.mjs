@@ -19,6 +19,12 @@ import { choiceQuestion, compactText, decisionInput, decisionThresholds, readCho
 
 export const PROPOSAL_TTL_MS = 30 * 60 * 1000
 export const JOB_TIMEOUT_MS = 90_000
+// Round m (L194, flag EGDESK_MEMBRAIN_SPLIT, default off): sentence pieces of a mixed message (structure only; the decision model judges each piece).
+export const SPLIT_MIN_CHARS = 8
+export const SPLIT_MAX_PIECES = 3
+export function splitSentences(message) {
+  return String(message ?? '').split(/(?<=[.!?。！？])\s+|\n+/).map(piece => piece.trim()).filter(piece => piece.length >= SPLIT_MIN_CHARS).slice(0, SPLIT_MAX_PIECES)
+}
 const MAX_PENDING = 20
 const MAX_JOBS = 50
 const SNAPSHOT_PREFIX = 'ontology-snapshot:'
@@ -266,7 +272,7 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
  *   With both, a proposal from an Agent's conversation is written as that Agent's own record (the common layer stays as it is) unless the person
  *   confirms with scope 'common' (the 'promote' button). Without them (flag off) nothing below changes.
  */
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -311,15 +317,39 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   // Round l 6th pass (L142, flag EGDESK_MEMBRAIN_STRUCTURE_QUESTION, default off): the part and replacement questions spell out which part a "X 말고 Y" message changes and where each part sits.
   const structureQuestionOn = () => { try { return on() && (typeof structureQuestion === 'function' ? structureQuestion() : structureQuestion) === true } catch { return false } }
   const planSummaryOn = () => { try { return on() && (typeof planSummary === 'function' ? planSummary() : planSummary) === true } catch { return false } }
+  // Round m (L194, flag EGDESK_MEMBRAIN_SPLIT, default off; only with the ontology flag): see propose()
+  const splitOn = () => { try { return on() && (typeof split === 'function' ? split() : split) === true } catch { return false } }
   const pending = new Map()
   const jobs = new Map()
   const activeStore = async () => { try { return (typeof store === 'function' ? await store() : store) ?? null } catch { return null } }
   const trim = (map, max) => { while (map.size > max) map.delete(map.keys().next().value) }
   // Round l (L128): the person's earlier messages of the turn's own conversation (context for the subject/target judgment only); any failure is an empty list
   const earlierOf = async (turn, self = '') => { if (typeof recentOf !== 'function') return []; try { return cleanRecent((await recentOf(turn) ?? []).filter(item => typeof item !== 'string' || item.trim() !== self)) } catch { return [] } }
+  // a sentence piece is judged with the whole message as the last piece of context (L194); without a whole message this is exactly earlierOf
+  const earlierWith = async (turn, self, whole) => { const base = await earlierOf(turn, self); if (!whole) return base; return cleanRecent([...base.filter(item => typeof item !== 'string' || item.trim() !== whole), whole]) }
   const turnOf = turn => ({ conversationId: String(turn?.conversationId ?? ''), runId: String(turn?.runId ?? ''), answerId: String(turn?.answerId ?? '') })
 
-  async function propose({ message, turn } = {}) {
+  // Round m (L194, EGDESK_MEMBRAIN_SPLIT): when the whole message is judged as no proposal and it has two or more sentences, each sentence (at most 3) is judged by the same flow, the whole message
+  // only as context. The first proposal wins; its target is that sentence. One sentence, or a whole message already proposed: no extra call. Off: exactly proposeOne.
+  const NO_SPLIT_REASONS = ['provider_fallback', 'bad_message', 'no_ontology']
+  async function propose(args = {}) {
+    const first = await proposeOne(args)
+    if (!splitOn() || ['disabled', 'applied', 'proposal'].includes(first.status) || (first.status === 'skipped' && NO_SPLIT_REASONS.includes(first.reason))) return first
+    const text = typeof args.message === 'string' ? args.message.trim() : ''
+    const pieces = splitSentences(text)
+    if (pieces.length < 2) return first
+    let judged = 0
+    for (const piece of pieces) {
+      if (resting()) break
+      const found = await proposeOne({ message: piece, turn: args.turn, whole: text })
+      judged += 1
+      if (found.status === 'proposal' || found.status === 'applied') return { ...found, receipt: { ...(found.receipt ?? {}), split: { pieces: pieces.length, judged, proposed: found.status === 'proposal' } } }
+      if (found.status === 'skipped' && found.reason === 'provider_fallback') break
+    }
+    return { ...first, receipt: { ...(first.receipt ?? {}), split: { pieces: pieces.length, judged, proposed: false } } }
+  }
+
+  async function proposeOne({ message, turn, whole = null } = {}) {
     if (!on()) return { status: 'disabled' }
     const text = typeof message === 'string' ? message.trim() : ''
     if (!text || text.length > 4000) return { status: 'skipped', reason: 'bad_message' }
@@ -345,7 +375,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     // Each open plan now also carries the labels its own snapshot holds, as the ontology wrote them (no rule picks anything here).
     const openItems = candidatesFromOntologyGraph(graph).filter(item => item.id.startsWith(SNAPSHOT_PREFIX) && item.timeSlice === 'planned')
       .map(item => item.summary ? item : { ...item, summary: planItemSummary(graph, item.id.slice(SNAPSHOT_PREFIX.length), { rich: planSummaryOn() }) })
-    const planRecent = recentOn() ? await earlierOf(turn, text) : []
+    const planRecent = recentOn() || whole ? await earlierWith(turn, text, whole) : []
     const plan = await planTimelineTransition({ message: text, openItems, client, thresholds, ...(planRecent.length ? { recent: planRecent } : {}), ...(planQuestionOn() ? { planQuestion: true } : {}), ...(partialStepOn() ? { partialStep: true } : {}) })
     if (resting()) return { status: 'skipped', reason: 'provider_fallback' } // the main provider failed during this very turn
     if (plan.status === 'needs_reasoning' && plan.item?.id?.startsWith(SNAPSHOT_PREFIX)) {
@@ -383,13 +413,13 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       // Round l (L114): not a report on an open plan. Is it a concrete fact about a listed thing? The Agent's turn reads the common layer and its own records only. Nothing is written here.
       const noted = log.find(row => row?.provenance?.messageHash === said && row?.kind === 'fact_note')
       if (noted) return { status: 'applied', changeId: noted.changeId }
-      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: content, client, thresholds, recent: await earlierOf(turn, text), ...(factTargetsOn() ? { focus: true } : {}), ...(changeFactOn() ? { changeFact: true } : {}), ...(newThingOn() ? { newThing: true } : {}), ...(factRecentOn() ? { factRecent: true } : {}), ...(multiThingOn() ? { multiThing: true } : {}) })
+      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: content, client, thresholds, recent: await earlierWith(turn, text, whole), ...(factTargetsOn() ? { focus: true } : {}), ...(changeFactOn() ? { changeFact: true } : {}), ...(newThingOn() ? { newThing: true } : {}), ...(factRecentOn() ? { factRecent: true } : {}), ...(multiThingOn() ? { multiThing: true } : {}) })
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
       if (found.status === 'fact' || found.status === 'new_fact' || found.status === 'new_facts') {
         const isMulti = found.status === 'new_facts'
         const isNew = found.status === 'new_fact' || isMulti
         const proposalId = `prop-${randomUUID()}`
-        pending.set(proposalId, { proposalId, kind: 'fact', aboutConceptId: isNew ? null : found.fact.conceptId, title: isNew ? null : found.fact.label, message: content, ...(isNew ? { newThing: true } : {}), ...(isMulti ? { multi: { count: found.count, plus: found.plus === true, ...(factRecentOn() ? { recent: cleanFactRecent(await earlierOf(turn, text)) } : {}) } } : {}), ...(fromAnswer ? { fromAnswer: true } : {}),
+        pending.set(proposalId, { proposalId, kind: 'fact', aboutConceptId: isNew ? null : found.fact.conceptId, title: isNew ? null : found.fact.label, message: content, ...(isNew ? { newThing: true } : {}), ...(isMulti ? { multi: { count: found.count, plus: found.plus === true, ...(factRecentOn() ? { recent: cleanFactRecent(await earlierWith(turn, text, whole)) } : {}) } } : {}), ...(fromAnswer ? { fromAnswer: true } : {}),
           turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null, ...(agent ? { agent } : {}) })
         trim(pending, MAX_PENDING)
         const sentence = isMulti ? multiFactConfirmText({ message: content, count: found.count, plus: found.plus === true, fromAnswer }) : isNew ? newFactConfirmText({ message: content, fromAnswer }) : fromAnswer ? prevFactConfirmText({ label: found.fact.label, message: content }) : factConfirmText({ label: found.fact.label, message: content })
@@ -400,7 +430,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       // Round l (L101): not a report on an open plan. Is it the present state or a plan of a real thing (a new subject, or a listed one)? Nothing is written here.
       const made = log.find(row => row?.provenance?.messageHash === said && String(row?.kind).startsWith('create'))
       if (made) return { status: 'applied', changeId: made.changeId }
-      const found = await planCreate({ graph, message: content, client, thresholds, planTime: planTimeOn(), sentAt: now(), recent: await earlierOf(turn, text), ...(pastOn() ? { past: true } : {}), ...(replaceOn() ? { replace: true } : {}), ...(subjectDetailOn() ? { subjectDetail: true } : {}), ...(changeFactOn() && replaceOn() ? { changeFact: true } : {}) })
+      const found = await planCreate({ graph, message: content, client, thresholds, planTime: planTimeOn(), sentAt: now(), recent: await earlierWith(turn, text, whole), ...(pastOn() ? { past: true } : {}), ...(replaceOn() ? { replace: true } : {}), ...(subjectDetailOn() ? { subjectDetail: true } : {}), ...(changeFactOn() && replaceOn() ? { changeFact: true } : {}) })
       if (found.status === 'create') {
         const { create } = found
         if (create.drop && resting()) delete create.drop // the other provider answers now: this judgment rests, everything is carried over as before
