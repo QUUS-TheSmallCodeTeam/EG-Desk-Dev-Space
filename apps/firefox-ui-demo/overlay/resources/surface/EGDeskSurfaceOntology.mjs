@@ -2015,7 +2015,9 @@ export function createOntologyZone(deps) {
     } finally { clearTimeout(timer); }
   }
 
-  function spawnOntologyMapCard(initialState = {}) {
+  // Lane ONTOLINK2: options ({ placement, reveal }) come only from a receipt link (flag EGDESK_MEMBRAIN_AUTO): a spot beside the Chat it was opened from, framed with that Chat.
+  // Every other caller passes none: the placement and the reveal are the ones below, as before.
+  function spawnOntologyMapCard(initialState = {}, options = null) {
     const sourceRef = singletonSourceRef('ontology-map', {
       kind: 'ontology-map',
       path: 'ontology/index.md',
@@ -2025,7 +2027,7 @@ export function createOntologyZone(deps) {
     if (existing) return existing;
 
     const id = `egd-ontology-card-${allocCardSeq()}`;
-    const placement = resolveCanvasCardPlacement('ontology', { avoidHud: false, margin: 12 });
+    const placement = options?.placement || resolveCanvasCardPlacement('ontology', { avoidHud: false, margin: 12 });
     const deskWindow = spawnDeskWindowShell({
       id,
       kind: 'ontology',
@@ -2048,7 +2050,7 @@ export function createOntologyZone(deps) {
       },
     });
     const card = deskWindow.root;
-    revealPlacedCanvasCard(card, placement);
+    if (options?.reveal) revealPlacedCanvasCard(card, placement, options.reveal); else revealPlacedCanvasCard(card, placement);
     deskWindow.slots.identity.classList.add('egd-ontology-titlebar-identity');
     deskWindow.slots.identity.append(
       el('div', { class: 'egd-ontology-title' }, '온톨로지'),

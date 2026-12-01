@@ -329,3 +329,122 @@ test('look: every rule of the lane sits inside the canonical design; a link has 
   assert.equal(css.slice(0, start).includes('egd-ontology-record-') || css.slice(0, start).includes('egd-codex-receipt-link'), false, 'nothing of the lane outside its block')
   assert.doesNotMatch(Object.values(RECORD_LINK_TEXT).join(''), /\u2014/)
 })
+
+// ---- Lane ONTOLINK2: the Desk stays as the person left it ----
+const { recordCardShown, recordWindowPlacement, RECORD_ANSWER_FLASH_MS } = await import('../overlay/resources/EGDeskMembrainOntology.sys.mjs')
+const DeskRules = await import('../overlay/resources/EGDeskSurfaceState.sys.mjs')
+const SAFE_SCREEN = { left: 96, top: 72, right: 1380, bottom: 720 }
+const hit = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+const onScreen = (rect, view, safe = SAFE_SCREEN) => rect.x * view.zoom + view.pan.x >= safe.left && rect.y * view.zoom + view.pan.y >= safe.top
+  && (rect.x + rect.width) * view.zoom + view.pan.x <= safe.right && (rect.y + rect.height) * view.zoom + view.pan.y <= safe.bottom
+const ONTO_BASE = DeskRules.canvasViewSize('ontology', { width: 1284, height: 648 })
+
+test('back to the conversation: a Chat card on screen leaves the camera as it is; one off screen is brought in by a pan, zoom and card place untouched', () => {
+  const chat = Object.freeze({ x: 300, y: 80, width: 440, height: 560 })
+  const view = { pan: { x: 0, y: 0 }, zoom: 1.03 }
+  assert.equal(onScreen(chat, view), true)
+  assert.deepEqual(DeskRules.revealRectPan(chat, SAFE_SCREEN, view), { x: 0, y: 0 }, 'shown: the same pan, so the surface asks for no move')
+  // the camera the review saw: the Chat card pushed out to the right
+  const away = { pan: { x: 1240, y: -40 }, zoom: 1.03 }
+  assert.equal(onScreen(chat, away), false)
+  const pan = DeskRules.revealRectPan(chat, SAFE_SCREEN, away)
+  assert.notDeepEqual(pan, away.pan); assert.equal(onScreen(chat, { pan, zoom: away.zoom }), true, 'the camera holds the whole card')
+  assert.deepEqual(DeskRules.revealRectPan(chat, SAFE_SCREEN, { pan, zoom: away.zoom }), pan, 'a second press moves nothing')
+  assert.deepEqual(chat, { x: 300, y: 80, width: 440, height: 560 })
+  const back = surface.slice(surface.indexOf('function revealRecordChatCard()'), surface.indexOf('const ontologyRecordLinks = Object.freeze'))
+  assert.match(back, /SurfaceState\.revealRectPan\(persistentEntityGeometry\(card\), safeViewportRect\(\), \{ pan: state\.panTarget, zoom: state\.zoomTarget \}\)/)
+  assert.match(back, /if \(!pan \|\| \(pan\.x === state\.panTarget\.x && pan\.y === state\.panTarget\.y\)\) return false;\n\s+state\.setCanvasPanTarget\?\.\(pan\);/, 'no move when the pan is the same; a pan only (smooth), never a zoom')
+  assert.doesNotMatch(back, /setCanvasViewportTarget|style\.(left|top|width|height)\s*=/, 'no zoom, no card geometry written')
+  // order: the conversation, then the camera, then (after the camera has arrived) the scroll and the ring
+  assert.ok(back.indexOf('openCodexThreadFromRailSearch(thread.id)') < back.indexOf('if (revealRecordChatCard())') && back.indexOf('if (revealRecordChatCard())') < back.indexOf('applyChatAnswerReveal();'))
+  assert.match(back, /revealChatAnswer\.pending\.notBefore = Date\.now\(\) \+ recordCameraSettleMs\(\)/); assert.match(back, /if \(revealChatAnswer\.pending && !\(now < revealChatAnswer\.pending\.notBefore\)\)/)
+})
+
+test('answer ring: 1.2 s, drawn inside the canonical design with tokens only, stronger than the edge of a log row', () => {
+  assert.equal(RECORD_ANSWER_FLASH_MS, 1200)
+  assert.match(surface, /const now = Date\.now\(\), flashMs = ontologyRecordLinks\.answerFlashMs\(\);/)
+  const start = css.indexOf('/* EGD-DESIGN-V9-ONTOLINK-BEGIN */'), end = css.indexOf('/* EGD-DESIGN-V9-ONTOLINK-END */')
+  assert.match(css.slice(start, end), /:root\.egd-design-virtual \.egd-codex-message-stack\.egd-codex-answer-from-record\[data-from-record="true"\] \{\n  box-shadow: 0 0 0 3px var\(--egd-mark-stroke\), 0 0 0 8px var\(--egd-mark-fill\);\n\}/)
+})
+
+test('open window: shown enough keeps the camera; off screen asks for the reveal; unusable input never moves it', () => {
+  const safe = { left: 0, top: 0, right: 1200, bottom: 700 }
+  assert.equal(recordCardShown({ x: 100, y: 50, width: 700, height: 460 }, safe), true)
+  assert.equal(recordCardShown({ x: -400, y: -100, width: 1760, height: 900 }, safe), true, 'a window larger than the screen that fills it')
+  assert.equal(recordCardShown({ x: 1100, y: 50, width: 700, height: 460 }, safe), false, 'a sliver at the edge')
+  assert.equal(recordCardShown({ x: 3000, y: 50, width: 700, height: 460 }, safe), false)
+  assert.equal(recordCardShown(null, safe), true); assert.equal(recordCardShown({ x: 0, y: 0, width: 10, height: 10 }, null), true)
+  const open = surface.slice(surface.indexOf('function openOntologyRecord(request)'), surface.indexOf('function recordChatCard()'))
+  assert.match(open, /if \(card && wasOpen\.has\(card\) && ontologyRecordLinks\.module\(\)\.recordCardShown\(persistentEntityGeometry\(card\), safeViewportWorldRect\(\)\) === false\) revealOpenCanvasCard\(/)
+  assert.doesNotMatch(open, /style\.(left|top|width|height)\s*=|setCanvasPanTarget|setCanvasViewportTarget/, 'this function writes no place and no camera itself')
+})
+
+test('new window from a receipt: beside the Chat card, never over it or any other card; the others are only read', () => {
+  const safe = { left: 100, top: 80, right: 1380, bottom: 720 }
+  const cases = [
+    { name: 'room at the right', chat: { x: 140, y: 100, width: 440, height: 560 }, others: [] },
+    { name: 'room at the left', chat: { x: 900, y: 100, width: 440, height: 560 }, others: [] },
+    { name: 'the review Desk: a browser at the right, a memo at the lower left', chat: { x: 390, y: 90, width: 440, height: 560 }, others: [{ x: 900, y: 90, width: 520, height: 400 }, { x: 110, y: 380, width: 300, height: 220 }] },
+    { name: 'a Chat that fills the view', chat: { x: 110, y: 90, width: 1250, height: 620 }, others: [{ x: 1500, y: 0, width: 400, height: 400 }] },
+  ]
+  for (const item of cases) {
+    const before = JSON.stringify(item.others), chatBefore = JSON.stringify(item.chat)
+    const placed = recordWindowPlacement({ opener: item.chat, safe, occupied: item.others, gap: 24, base: ONTO_BASE, placeBeside: DeskRules.placeBesideOpener })
+    assert.ok(placed, item.name)
+    assert.equal(hit(placed, item.chat), false, `${item.name}: not over the Chat`)
+    for (const other of item.others) assert.equal(hit(placed, other), false, `${item.name}: not over another card`)
+    assert.ok(placed.width >= ONTO_BASE.minWidth && placed.height >= ONTO_BASE.minHeight && placed.width <= ONTO_BASE.width && placed.height <= ONTO_BASE.height, `${item.name}: a size the window allows`)
+    assert.equal(JSON.stringify(item.others), before, `${item.name}: other cards untouched`); assert.equal(JSON.stringify(item.chat), chatBefore)
+  }
+  // with room beside the Chat the window is on screen as placed: the reveal rule then leaves the camera alone (placement.inView)
+  const roomy = recordWindowPlacement({ opener: cases[0].chat, safe, occupied: [], gap: 24, base: ONTO_BASE, placeBeside: DeskRules.placeBesideOpener })
+  assert.equal(roomy.inView, true); assert.equal(roomy.x, 140 + 440 + 24); assert.ok(roomy.x + roomy.width <= safe.right)
+  // without room on screen the two are framed together by the Desk's own paired camera (the Chat stays in view)
+  const tight = recordWindowPlacement({ opener: cases[2].chat, safe, occupied: cases[2].others, gap: 24, base: ONTO_BASE, placeBeside: DeskRules.placeBesideOpener })
+  if (!tight.inView) {
+    const paired = DeskRules.pairedRevealCamera([tight, cases[2].chat], { left: 100, top: 80, right: 1380, bottom: 720 }, { pan: { x: 0, y: 0 }, zoom: 1, minZoom: 0 })
+    assert.ok(paired); assert.equal(onScreen(cases[2].chat, paired, safe), true); assert.equal(onScreen(tight, paired, safe), true)
+  }
+  assert.equal(recordWindowPlacement({ opener: null, safe, base: ONTO_BASE, placeBeside: DeskRules.placeBesideOpener }), null)
+  assert.equal(recordWindowPlacement({ opener: cases[0].chat, safe, base: ONTO_BASE }), null, 'no rule to place with: the usual way')
+})
+
+test('surface: the placement and the paired reveal are asked for only from a receipt in a Chat card; every other way of opening the window is as before', () => {
+  const zone = readFileSync(here('../overlay/resources/surface/EGDeskSurfaceOntology.mjs'), 'utf8')
+  assert.match(zone, /function spawnOntologyMapCard\(initialState = \{\}, options = null\) \{/)
+  assert.match(zone, /const placement = options\?\.placement \|\| resolveCanvasCardPlacement\('ontology', \{ avoidHud: false, margin: 12 \}\);/)
+  assert.match(zone, /if \(options\?\.reveal\) revealPlacedCanvasCard\(card, placement, options\.reveal\); else revealPlacedCanvasCard\(card, placement\);/)
+  // one caller passes options: the receipt's open (reached only through a receipt link, which exists only with AUTO on)
+  assert.deepEqual(surface.match(/spawnOntologyMapCard\([^\n]*?\)[;\s]/g).filter(call => /reveal|placement/.test(call)).length, 1)
+  const open = surface.slice(surface.indexOf('function openOntologyRecord(request)'), surface.indexOf('function recordChatCard()'))
+  assert.match(open, /const placement = chatCard && !wasOpen\.size \? recordWindowPlacement\(chatCard\) : null;/)
+  assert.match(open, /chatCard \? \{ \.\.\.\(placement \? \{ placement \} : \{\}\), reveal: \{ opener: chatCard, kind: 'ontology' \} \} : null\)/)
+  const place = surface.slice(surface.indexOf('function recordWindowPlacement(opener)'), surface.indexOf('function revealRecordChatCard()'))
+  assert.match(place, /\.filter\(node => node !== opener\)\.map\(persistentEntityGeometry\)/); assert.match(place, /placeBeside: SurfaceState\.placeBesideOpener/)
+  assert.doesNotMatch(place, /style\./, 'cards are read, never written')
+  // the receipt link (and so all of the above) exists only for an automatic record
+  assert.equal(surface.split('openOntologyRecord(').length, 3, 'the declaration and the one receipt handler')
+})
+
+test('new window on a crowded Desk (the reviewed one): no empty spot shares the screen with the Chat, so the window opens beside the Chat in front of the neighbour; the Chat stays in view', () => {
+  const z = 1.03, screen = { left: 96, top: 72, right: 1328, bottom: 720 }
+  const safe = { left: screen.left / z, top: screen.top / z, right: screen.right / z, bottom: screen.bottom / z }
+  const base = DeskRules.canvasViewSize('ontology', { width: safe.right - safe.left, height: safe.bottom - safe.top })
+  const chat = { x: 398 / z, y: 150 / z, width: 440, height: 480 }
+  const others = [{ x: 960 / z, y: 160 / z, width: 600, height: 420 }, { x: 120 / z, y: 360 / z, width: 300, height: 230 }], before = JSON.stringify(others)
+  const view = { pan: { x: 0, y: 0 }, zoom: z }
+  const frames = spot => !!DeskRules.pairedRevealCamera([spot, chat], screen, { ...view, minZoom: DeskRules.semanticDetailZoomFloor([{ ...spot, kind: 'ontology' }, { ...chat, kind: 'chat', fontPx: 14 }]) })
+  const placed = recordWindowPlacement({ opener: chat, safe, occupied: others, gap: 24, base, placeBeside: DeskRules.placeBesideOpener, frames })
+  assert.equal(hit(placed, chat), false, 'never over the Chat'); assert.equal(JSON.stringify(others), before, 'the neighbours keep their place')
+  const camera = placed.inView ? view : DeskRules.pairedRevealCamera([placed, chat], screen, { ...view, minZoom: DeskRules.semanticDetailZoomFloor([{ ...placed, kind: 'ontology' }, { ...chat, kind: 'chat', fontPx: 14 }]) })
+  assert.ok(camera, 'the camera can hold both'); assert.equal(camera.zoom, z, 'by a pan, the zoom stays')
+  assert.equal(onScreen(chat, camera, screen), true, 'the Chat is still on screen'); assert.equal(onScreen(placed, camera, screen), true, 'and so is the new window')
+  // an empty Desk at the same camera: an empty spot is taken (nothing is covered), framed with the Chat
+  const alone = recordWindowPlacement({ opener: chat, safe, occupied: [], gap: 24, base, placeBeside: DeskRules.placeBesideOpener, frames })
+  assert.equal(hit(alone, chat), false); assert.equal(frames(alone), true)
+  // an empty spot the camera can frame wins over a covered one
+  const far = [{ x: chat.x + chat.width + 24 + 700, y: chat.y, width: 300, height: 300 }]
+  const spot = recordWindowPlacement({ opener: chat, safe, occupied: far, gap: 24, base, placeBeside: DeskRules.placeBesideOpener, frames })
+  assert.equal(far.some(other => hit(spot, other)), false)
+  assert.match(surface, /frames: spot => \{ const chat = chatOpenerView\(opener\); return !!SurfaceState\.pairedRevealCamera\(\[spot, chat\], safeViewportRect\(\), \{ pan: state\.panTarget, zoom: state\.zoomTarget, minZoom: SurfaceState\.semanticDetailZoomFloor\(\[\{ \.\.\.spot, kind: 'ontology' \}, chat\]\) \}\); \} \}\)/)
+})

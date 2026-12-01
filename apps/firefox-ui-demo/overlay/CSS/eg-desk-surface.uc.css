@@ -14169,6 +14169,10 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   border-radius: 6px;
   box-shadow: 0 0 0 2px var(--egd-mark-stroke);
 }
+/* Lane ONTOLINK2: the answer a record came from is found at a glance: a ring with a soft outer band, for as long as the class is on (1.2 s) */
+:root.egd-design-virtual .egd-codex-message-stack.egd-codex-answer-from-record[data-from-record="true"] {
+  box-shadow: 0 0 0 3px var(--egd-mark-stroke), 0 0 0 8px var(--egd-mark-fill);
+}
 @keyframes egdv-record-mark-box { 0% { stroke-width: 7px; } }
 @keyframes egdv-record-mark-row { 0% { background-color: color-mix(in srgb, var(--egd-primary) 20%, transparent); box-shadow: 0 0 0 5px var(--egd-mark-fill); } }
 @media (prefers-reduced-motion: no-preference) {
