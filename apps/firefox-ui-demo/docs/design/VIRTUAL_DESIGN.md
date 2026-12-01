@@ -773,3 +773,7 @@ CSS는 `EGD-DESIGN-V6-BEGIN`~`END`(VIRTUAL-END 바로 앞), 시험은 `scripts/e
 - 유지: 단추 자체, 높이(20px, 24px), `title`과 `aria-label`("소속 없음 · Board에 넣기", "저장한 절차 보기"), 누르면 열리는 메뉴. 너비는 글자만큼 줄지만 24px, 28px 밑으로는 줄지 않는다.
 - 방식: 켬일 때만 단추에 `data-egd-head-glyph`와 그림 자식(`.egd-head-glyph`, 인라인 `display: none`) 하나를 넣고 CSS 블록이 그림을 보이고 글자를 뺀다. 끔이면 단추에 아무것도 쓰지 않는다. 켬에서 끔으로 바뀌면 그림은 다음 동기화 전에도 보이지 않는다.
 - 다른 규칙과: 쉬는 카드에서는 7차(옅게), `EGDESK_DESIGN_QUIET_EMPTY`(안 보임), `EGDESK_DESIGN_HEADER_ONE`(브라우저, 터미널의 값 없는 소속 단추 옅게)이 단추 전체에 그대로 걸린다. 이 블록은 opacity, visibility를 쓰지 않는다.
+
+## 9차 INSECURE: "보안되지 않음"은 잘리지 않는다 (라운드 n)
+
+근거는 CRIT2-n 8번과 철학 P7, P9다. 낮은 배율의 Browser 타일 머리에서 "보안되지 않음"이 "보안…"으로 잘려 반대 뜻으로 읽혔다. 겉모습이 켜져 있고 다 불러온 http 페이지면 제목 옆 상태 요소가 표식 `data-egd-insecure-head`와 두 자식(경고 그림, 전체 글자)을 갖는다. 그림은 항상 보이고, 글자는 한 줄에 다 들어갈 때만 보인다(줄바꿈되는 한 줄 높이 상자라 말줄임이 없다. 제목이 폭을 먼저 갖는다). 타일 머리가 한 줄일 때(V9-TILES, 50% 이하)는 표식 값이 `icon`이고 글자는 화면에서만 빠진다. title과 aria-label은 어느 경우에도 "보안되지 않음"이다. CSS는 `EGD-DESIGN-V9-INSECURE-BEGIN` ~ `END`(겉모습 구간의 마지막 블록), 규칙은 `overlay/resources/EGDeskInsecureHead.sys.mjs`, 시험은 `scripts/egdesk-design-v9-insecure.test.mjs`다. 새 화면 문구 없음(글자는 `EGDeskBrowserChrome.sys.mjs`의 기존 값).
