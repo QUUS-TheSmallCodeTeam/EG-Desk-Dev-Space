@@ -24069,6 +24069,27 @@
     } catch { return [words]; }
   }
 
+  // EGD-DESIGN-V9-MEMOWAIT-JS-BEGIN canonical look only (critique 2 n #7; P5, P1): a memo that waits for an answer says so in one
+  // place. Look on and somebody waited for: the card carries data-egd-memo-wait ("only" = no answer yet, "more" = answers) and
+  // the " · " between the answer count and the waiting words of the status word becomes its own part, so the stylesheet can
+  // take the second mention out of an open card. Same words. Look off, nobody waited for, or anything missing: nothing is
+  // added (a mark left by an earlier render is taken off).
+  function markMemoWaitOnce(root, status, waitingCount, replyCount) {
+    try {
+      const data = root?.dataset;
+      if (!data) return;
+      const on = waitingCount > 0 && typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+      if (!on) { if ('egdMemoWait' in data) delete data.egdMemoWait; return; }
+      data.egdMemoWait = replyCount > 0 ? 'more' : 'only';
+      const first = status?.firstChild;
+      if (first?.nodeType === 3 && typeof first.data === 'string' && first.data.endsWith(' · ') && first.nextSibling?.classList?.contains('egd-memo-ask-who')) {
+        first.data = first.data.slice(0, -3);
+        first.after(el('span', { class: 'egd-memo-status-sep' }, ' · '));
+      }
+    } catch { /* the memo is drawn as before */ }
+  }
+  // EGD-DESIGN-V9-MEMOWAIT-JS-END
+
   // Everything but the body textarea is rebuilt from the record.
   function renderMemoCard(root) {
     const memo = root?._memoRecord;
@@ -24101,6 +24122,7 @@
       thread.replaceChildren(...(memo.replies.length ? memo.replies.map(reply => memoReplyRow(reply, memo))
         : [el('p', { class: 'egd-memo-thread-empty' }, '아직 답글이 없습니다.')]));
     }
+    if (typeof markMemoWaitOnce === 'function') markMemoWaitOnce(root, status, pending.length, memo.replies.length); // EGD-DESIGN-V9-MEMOWAIT
     const askStatus = root.querySelector('.egd-memo-ask-status');
     if (askStatus) {
       const sending = root.dataset.memoAsking === 'true';
