@@ -14003,4 +14003,32 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-INSECURE-END */
 
+/* EGD-DESIGN-V9-RCPTGAP-BEGIN */
+/* Ninth pass, lane RCPTGAP (critique 2 #1, philosophy P2 quiet receipt, P5). Under an answer each receipt line kept the
+   tall state row (36px and more), so three lines made a block bigger than the bubble. With the look on the block under the
+   answer is one quiet group: lines sit 3px apart, in the small secondary ink of the time line, their words under the words
+   of the bubble; the block keeps the bubble-to-suggestions distance above and below (stack gap 5px + 8px). Only lines inside
+   the block (data-testid="chat-receipts") change. Every other state row (running, failed, the row above the input) is as before. */
+:root.egd-design-virtual .egd-codex-message-stack > .egd-codex-receipts[data-testid="chat-receipts"] {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  margin: 8px 0 0;
+  padding: 0;
+}
+:root.egd-design-virtual .egd-codex-message-stack > .egd-codex-receipts[data-testid="chat-receipts"] > .egd-codex-run-status {
+  min-height: 0;
+  padding: 0 11px;
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  font-size: 11px;
+  line-height: 1.5;
+}
+/* More contrast or forced colours: the words are in the body ink. */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-codex-message-stack > .egd-codex-receipts[data-testid="chat-receipts"] > .egd-codex-run-status { color: var(--egd-on-surface); }
+}
+/* EGD-DESIGN-V9-RCPTGAP-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
