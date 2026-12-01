@@ -6,7 +6,7 @@ import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_PART } from './egdesk-membrain-branch.mjs'
 import { buildSplitBatch, createProbeClient, createReplayClient } from './egdesk-membrain-split-batch.mjs'
-import { AUTO_CANCEL, AUTO_CORRECT, AUTO_CORRECTION_TURNS, MEMBRAIN_AUTO_TEXT, askCorrection, autoSummary } from './egdesk-membrain-auto.mjs'
+import { AUTO_CANCEL, AUTO_CORRECT, AUTO_CORRECTION_TURNS, MEMBRAIN_AUTO_TEXT, askCorrection, autoSummary, recordSummary } from './egdesk-membrain-auto.mjs'
 import { windowLogProvenance } from './egdesk-ontology-window-log.mjs'
 import { choiceQuestion, compactText, decisionInput, decisionThresholds, readChoice, RECENT_ONLY_THIS, uniqueOptions } from './egdesk-decision-questions.mjs'
 
@@ -503,12 +503,19 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   }
 
   const scoped = (sentence, agent) => (agent ? `${sentence} ${AGENT_SCOPE_TEXT.privateNote}` : sentence)
-  const finish = (job, patch) => { Object.assign(job, patch, { finishedAt: now() }); return job }
-  const fail = (job, reason) => finish(job, { status: 'failed', reason })
+  const finishJob = (job, patch) => { Object.assign(job, patch, { finishedAt: now() }); return job }
+  const fail = (job, reason) => finishJob(job, { status: 'failed', reason })
 
   async function run(job, entry, turn) {
     const target = await activeStore()
     if (!target) return fail(job, 'store_unavailable')
+    // Round n (flag EGDESK_MEMBRAIN_AUTO only): a finished automatic record carries its receipt line, made of what the change-log row stored
+    const finish = (doneJob, patch) => {
+      if (entry.auto !== true || patch?.status !== 'done' || !patch.changeId) return finishJob(doneJob, patch)
+      let line = null
+      try { const row = target.changeLog().find(item => item?.changeId === patch.changeId); if (row) line = MEMBRAIN_AUTO_TEXT.recorded(summaryOfRow(row, target.readGraph())) } catch { line = null }
+      return finishJob(doneJob, line ? { ...patch, receiptText: line } : patch)
+    }
     let graph
     try { graph = target.readGraph() } catch { return fail(job, 'store_unreadable') }
     if (!graph) return fail(job, 'no_ontology')
@@ -735,6 +742,8 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   // Flag EGDESK_MEMBRAIN_AUTO: the automatic records of one conversation, read from the change log, so a receipt line can be drawn again under its own answer after a redraw or restart.
   // null when AUTO is off (the route then does not exist). A reverted record stays listed with state 'reverted'.
   const MAX_RECEIPTS = 200
+  // Round n: the line says what was recorded (names and values the change-log row stored); a row without such values keeps the line saved at record time.
+  const summaryOfRow = (row, graph) => recordSummary(row, { graph, hash: sha }) || (typeof row?.provenance?.autoSummary === 'string' && row.provenance.autoSummary ? row.provenance.autoSummary : autoSummary({}))
   async function receipts({ conversationId } = {}) {
     if (!autoOn()) return null
     const wanted = typeof conversationId === 'string' ? conversationId.trim() : ''
@@ -743,9 +752,11 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     if (!target) return { status: 'ok', receipts: [] }
     let log
     try { log = target.changeLog() } catch { return { status: 'ok', receipts: [] } }
+    let graph = null
+    try { graph = target.readGraph() } catch { graph = null }
     const rows = (Array.isArray(log) ? log : []).filter(row => row?.provenance?.auto === true && row.provenance.turn?.conversationId === wanted && row.provenance.turn.answerId && row.changeId).slice(-MAX_RECEIPTS)
     return { status: 'ok', receipts: rows.map(row => {
-      const summary = typeof row.provenance.autoSummary === 'string' && row.provenance.autoSummary ? row.provenance.autoSummary : autoSummary({})
+      const summary = summaryOfRow(row, graph)
       const reverted = !!row.revertedAt
       return { changeId: row.changeId, answerId: String(row.provenance.turn.answerId), runId: String(row.provenance.turn.runId ?? ''), state: reverted ? 'reverted' : 'recorded', text: reverted ? MEMBRAIN_AUTO_TEXT.undone(summary) : MEMBRAIN_AUTO_TEXT.recorded(summary) }
     }) }
@@ -753,7 +764,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
 
   return {
     propose, confirm, receipts,
-    job: jobId => { const job = jobs.get(jobId); return job ? { jobId: job.jobId, status: job.status, kind: job.kind, ...(job.reason ? { reason: job.reason } : {}), ...(job.changeId ? { changeId: job.changeId } : {}), ...(job.doneText ? { doneText: job.doneText } : {}), ...(job.scope ? { scope: job.scope } : {}) } : null },
+    job: jobId => { const job = jobs.get(jobId); return job ? { jobId: job.jobId, status: job.status, kind: job.kind, ...(job.reason ? { reason: job.reason } : {}), ...(job.changeId ? { changeId: job.changeId } : {}), ...(job.doneText ? { doneText: job.doneText } : {}), ...(job.scope ? { scope: job.scope } : {}), ...(job.receiptText ? { receiptText: job.receiptText } : {}) } : null },
     async revert({ changeId } = {}) {
       if (!on()) return { status: 'disabled' }
       const target = await activeStore()

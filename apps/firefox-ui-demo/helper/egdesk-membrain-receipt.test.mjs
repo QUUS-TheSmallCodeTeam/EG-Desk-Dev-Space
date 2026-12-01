@@ -60,7 +60,9 @@ test('1: after an automatic record, reading again gives the receipt on the same 
   const viaHttp = await httpGet(store, m, '/ontology/transitions/receipts?conversationId=c1')
   assert.equal(viaHttp.status, 200); assert.deepEqual(viaHttp.data, got, 'the guarded route returns the same lines')
   assert.equal(row.answerId, 'a1'); assert.equal(row.runId, 'r1'); assert.equal(row.state, 'recorded')
-  assert.equal(row.text, p.receiptText, 'the same words as the live receipt')
+  // Round n: the line is made of what the change log stored (known only after the write), so the finished job carries it; the propose-time line is only the stand-in before that
+  assert.equal(row.text, m.job(p.jobId).receiptText, 'the same words as the live receipt of the finished job')
+  assert.equal(row.text, MEMBRAIN_AUTO_TEXT.recorded(`${p.title} · 사실`))
 })
 
 test('2: after a revert the state is reverted, with the 되돌림 wording and no buttons field', async t => {
@@ -70,7 +72,9 @@ test('2: after a revert the state is reverted, with the 되돌림 wording and no
   const [row] = (await m.receipts({ conversationId: 'c1' })).receipts
   assert.equal(row.changeId, job.changeId); assert.equal(row.state, 'reverted'); assert.equal(row.answerId, 'a1')
   assert.match(row.text, /^기록을 되돌렸어요: /)
-  assert.equal(row.text, MEMBRAIN_AUTO_TEXT.undone(autoSummary({ title: p.title, kind: 'fact', message: RECORD })))
+  // Round n: the reverted line names the stored record, not the person's sentence (was autoSummary({ title, kind, message }))
+  assert.equal(row.text, MEMBRAIN_AUTO_TEXT.undone(`${p.title} · 사실`)); assert.equal(row.text.includes(RECORD), false)
+  assert.equal(typeof autoSummary, 'function')
   assert.equal('buttons' in row, false)
 })
 

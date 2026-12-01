@@ -10,6 +10,14 @@ export const MEMBRAIN_AUTO_TEXT = Object.freeze({
   recorded: summary => `온톨로지에 기록했어요: ${summary}`,
   reverted: '방금 기록을 되돌렸어요',
   undone: summary => `기록을 되돌렸어요: ${summary}`, // the receipt of an earlier record that was reverted (shown again under its own answer)
+  // Round n (receipt summary made of the recorded values): the joiners and the three plan states. None depends on a last syllable.
+  pair: (name, value) => `${name}: ${value}`,
+  list: ', ',
+  more: count => `외 ${count}개`,
+  moved: (from, to) => `${from} → ${to}`,
+  complete: '완료',
+  cancel: '취소',
+  change: '변경',
 })
 
 export const AUTO_CORRECTION_TURNS = 3
@@ -31,6 +39,73 @@ export function autoSummary({ title, kind, message } = {}) {
   if (name && kind !== 'fact') return name
   if (name) return clip ? `${name} (${clip})` : name
   return clip || '새 기록'
+}
+
+export const RECEIPT_NAME_CHARS = 40
+export const RECEIPT_VALUE_CHARS = 40
+export const RECEIPT_LIST_MAX = 3
+export const RECEIPT_CHARS = 90
+
+/**
+ * recordSummary(row, { graph?, hash? }) → the short receipt line made only of what the change-log row stored (names, parts, the from/to of a moved part), or ''.
+ * row is one entry of the ontology store's change log. graph (optional) only resolves the label of a thing the row names by id. hash (optional) is the hash function of
+ * provenance.messageHash: a stored value that is byte for byte the person's own message is not repeated (the name alone is the line).
+ * Nothing here reads meaning out of words: stored values are joined and clipped. '' means the row holds no such value and the caller falls back to the earlier line.
+ */
+export function recordSummary(row, { graph = null, hash = null } = {}) {
+  if (!row || typeof row !== 'object') return ''
+  const T = MEMBRAIN_AUTO_TEXT
+  const name = value => compactText(value, RECEIPT_NAME_CHARS)
+  const added = (Array.isArray(row.added) ? row.added : []).filter(item => item && item.record && typeof item.record === 'object')
+  const nodeLabel = id => {
+    const made = added.find(item => item.collection === 'nodes' && item.key === id)?.record
+    const node = made ?? (Array.isArray(graph?.nodes) ? graph.nodes.find(item => item?.id === id) : null)
+    return typeof node?.label === 'string' ? node.label : ''
+  }
+  const listed = parts => {
+    const shown = parts.slice(0, RECEIPT_LIST_MAX).join(T.list)
+    return parts.length > RECEIPT_LIST_MAX ? `${shown} ${T.more(parts.length - RECEIPT_LIST_MAX)}` : shown
+  }
+  const clip = text => compactText(text, RECEIPT_CHARS)
+  if (row.kind === 'fact_note') {
+    const said = typeof row.provenance?.messageHash === 'string' ? row.provenance.messageHash : null
+    const parts = []
+    for (const item of added) {
+      if (item.collection !== 'nodes' || item.record.type !== 'fact') continue
+      const about = name(nodeLabel(item.record.about))
+      if (!about) continue
+      const value = typeof item.record.value === 'string' ? item.record.value.trim() : ''
+      const own = !value || (said && typeof hash === 'function' && hash(value) === said)
+      // the person's own words are not repeated: the stored label of the record (thing and kind of record) is the line
+      parts.push(own ? (name(item.record.label) || about) : T.pair(about, compactText(value, RECEIPT_VALUE_CHARS)))
+    }
+    return parts.length ? clip(listed(parts)) : ''
+  }
+  if (row.kind === 'create_present' || row.kind === 'create_plan' || row.kind === 'create_past') {
+    const snapshot = added.find(item => item.collection === 'snapshots')?.record
+    const title = name(snapshot?.label)
+    if (!title) return ''
+    const parts = added.filter(item => item.collection === 'occurrences' && item.record.parentRef != null).map(item => name(item.record.label || nodeLabel(item.record.conceptId))).filter(Boolean)
+    return clip(parts.length ? T.pair(title, listed(parts)) : title)
+  }
+  if (row.kind === 'agent_note') {
+    const note = name(added.find(item => item.collection === 'nodes')?.record.label)
+    const state = T[row.transition]
+    return note ? clip(typeof state === 'string' ? T.pair(note, state) : note) : ''
+  }
+  if (row.kind === 'complete' || row.kind === 'cancel' || row.kind === 'change') {
+    const changes = Array.isArray(row.changes) ? row.changes : []
+    const stored = changes.find(item => item?.collection === 'snapshots' && item.key === row.snapshotId)
+    const live = Array.isArray(graph?.snapshots) ? graph.snapshots.find(item => item?.snapshotId === row.snapshotId) : null
+    const title = name(stored?.before?.label ?? live?.label)
+    if (!title) return ''
+    const moved = changes.find(item => item?.collection === 'occurrences' && typeof item.before?.conceptId === 'string' && typeof item.after?.conceptId === 'string')
+    const from = moved ? name(moved.before.label || nodeLabel(moved.before.conceptId)) : ''
+    const to = moved ? name(moved.after.label || nodeLabel(moved.after.conceptId)) : ''
+    const tail = [T[row.kind], from && to ? T.moved(from, to) : ''].filter(Boolean).join(T.list)
+    return clip(T.pair(title, tail))
+  }
+  return ''
 }
 
 /** The record as the decision model reads it: the subject's name and the first 200 characters of the recorded text. */

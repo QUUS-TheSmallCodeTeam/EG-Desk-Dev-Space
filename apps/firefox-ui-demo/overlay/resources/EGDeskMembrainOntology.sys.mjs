@@ -85,6 +85,27 @@ export function makeSleep(scope = globalThis) {
 
 export const RECEIPT_RETRY_MS = 5000;
 
+// Round n: every quiet receipt of one answer (automatic record, talk-made setting) sits in ONE block right under the answer bubble, above the suggestion buttons.
+/** receiptLines({ membrain, talk, liveMembrain, liveTalk }) → [{ testid, text, state }]: the stored line wins over the live one of the same kind; no text, no line. */
+export function receiptLines({ membrain = null, talk = null, liveMembrain = null, liveTalk = null } = {}) {
+  const line = (testid, found, state) => (found && typeof found.text === 'string' && found.text ? { testid, text: found.text, state } : null);
+  return [
+    line('chat-membrain-receipt', membrain, membrain?.state || 'recorded') || line('chat-membrain-receipt', liveMembrain, 'live'),
+    line('chat-settings-talk-receipt', talk, 'stored') || line('chat-settings-talk-receipt', liveTalk, 'live'),
+  ].filter(Boolean);
+}
+/**
+ * placeReceipts(stack, lines, { el, after, answerId }) → the block element or null. The block goes right after `after` (the last row that belongs to the bubble itself);
+ * rows added to the stack later that must sit directly under the bubble are inserted before the block by their own code. No lines: nothing is added.
+ */
+export function placeReceipts(stack, lines, { el, after = null, answerId = '' } = {}) {
+  if (!stack || typeof el !== 'function' || !Array.isArray(lines) || !lines.length) return null;
+  const block = el('div', { class: 'egd-codex-receipts', data: { testid: 'chat-receipts', answerId, count: String(lines.length) } },
+    ...lines.map(item => el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: item.testid, answerId, state: item.state } }, el('span', {}, item.text))));
+  stack.insertBefore(block, after && after.parentNode === stack ? after.nextSibling : stack.firstChild);
+  return block;
+}
+
 export function createMembrainController({ fetch: doFetch, invalidate = () => {}, refreshOntology = () => {}, sleep = makeSleep(), now = Date.now } = {}) {
   const entries = new Map();
   const receiptSlots = new Map(); // conversationId → { loading, failedAt, byAnswer: Map(answerId → { state, text, changeId }) }
@@ -121,7 +142,7 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
         for (let i = 0; i < JOB_POLL_MAX; i++) {
           await sleep(JOB_POLL_MS);
           const job = await call('GET', `jobs/${encodeURIComponent(entry.jobId)}`);
-          if (job?.status === 'done') { set(key, { status: 'receipt', text: entry.text }); try { refreshOntology(); } catch { /* later */ } void this.loadReceipts(conversationId); return; }
+          if (job?.status === 'done') { set(key, { status: 'receipt', text: typeof job.receiptText === 'string' && job.receiptText ? job.receiptText : entry.text }); try { refreshOntology(); } catch { /* later */ } void this.loadReceipts(conversationId); return; }
           if (job?.status === 'failed') return set(key, { status: 'none' });
         }
       } catch { /* silent */ }
