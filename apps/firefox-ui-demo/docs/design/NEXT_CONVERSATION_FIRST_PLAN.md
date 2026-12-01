@@ -8,14 +8,16 @@
 
 기준: 통합 브랜치 int/n의 60d3f81b, 범위는 63ab6b48 이후 커밋이다. "실창 확인"은 Main이 실제 창에서 본 것만 적는다. 시험 통과는 실창 확인이 아니다.
 
+갱신(12-02 00:20 KST): 기준을 int/n의 37c9b657로 옮겼다. 12-01 23:30부터 12-02 00:20까지 Main이 실제 창에서 본 것을 아래 표와 "12-02 갱신분" 절에 더했다. 그 밖은 모두 "실창 확인 전"이다.
+
 | 항목 | 상태 | 실창 확인 | 남은 일 | 사람 결정 필요 |
 |---|---|---|---|---|
-| #2 카드 소속을 말로 | 완료, 플래그 뒤(`EGDESK_BOARD_MEMBERSHIP_BY_TALK`, 기본 꺼짐). DM에서 넣기, 빼기, 3턴 안 되돌리기 | 넣기, 되돌리기 확인. 빼기는 미확인 | 빼기 실창 확인. Board 제안 칩 자체를 없앨지는 손대지 않음 | 기본 켬, 영수증 문구 승인 |
+| #2 카드 소속을 말로 | 완료, 플래그 뒤(`EGDESK_BOARD_MEMBERSHIP_BY_TALK`, 기본 꺼짐). DM에서 넣기, 빼기, 3턴 안 되돌리기 | 넣기, 되돌리기, 빼기 실창 확인. 빼기 영수증이 Board 이름을 한 번만 말함(2ccedf6e) | Board 제안 칩 자체를 없앨지는 손대지 않음 | 기본 켬, 영수증 문구 승인 |
 | #5 실행 프로젝트를 말로 | 완료, 플래그 뒤(`EGDESK_RUN_PROJECT_BY_TALK`, 기본 꺼짐). 보내기 직전 판단, 판단 중에는 "요청 보내는 중"으로 보임, 보내지 못한 요청은 그 사실을 한 줄로 남김 | 미확인(프로젝트가 연결된 Board 2개가 준비되지 않음) | 프로젝트 연결 Board 2개를 만든 뒤 실창 확인 | 기본 켬, 문구 승인 |
-| #11 절차를 말로 고치기 | 완료, 플래그 뒤(`EGDESK_PROCEDURE_BY_TALK`, 기본 꺼짐, `EGDESK_BROWSER_PROCEDURES` 필요). 질문 문구를 다시 쓴 뒤 실제 모델로 7문장 확인, "N단계 전에/앞에서"를 N단계로 읽게 고침(06222234) | 7/7 확인, 추가 문장도 확인 | 편집기는 "고급" 뒤에 남아 있음(없애지 않음) | 기본 켬, 문구 승인 |
-| #21 대화의 Board 연결을 말로 | 완료, 플래그 뒤(`EGDESK_BOARD_BIND_BY_TALK`, 기본 꺼짐, `EGDESK_BOARD_THREAD_BIND` 필요). 연결, 끊기, 3턴 안 되돌리기. Board 칩과 메뉴는 숨김 | 7/7 확인 | 없음(기본값 결정만 남음) | 기본 켬, 문구 승인 |
+| #11 절차를 말로 고치기 | 완료, 플래그 뒤(`EGDESK_PROCEDURE_BY_TALK`, 기본 꺼짐, `EGDESK_BROWSER_PROCEDURES` 필요). 질문 문구를 다시 쓴 뒤 실제 모델로 7문장 확인, "N단계 전에/앞에서"를 N단계로 읽게 고침(06222234) | 7/7 실창 확인(사람의 플래그 60개 구성에서 다시 확인), 추가 문장도 확인 | 편집기는 "고급" 뒤에 남아 있음(없애지 않음) | 기본 켬, 문구 승인 |
+| #21 대화의 Board 연결을 말로 | 완료, 플래그 뒤(`EGDESK_BOARD_BIND_BY_TALK`, 기본 꺼짐, `EGDESK_BOARD_THREAD_BIND` 필요). 연결, 끊기, 3턴 안 되돌리기. Board 칩과 메뉴는 숨김 | 7/7 실창 확인(사람의 플래그 60개 구성에서 다시 확인) | 없음(기본값 결정만 남음) | 기본 켬, 문구 승인 |
 | #27 메모 질문을 @이름으로 | 완료, 플래그 뒤(`EGDESK_MEMO_ASK_BY_TALK`, 기본 꺼짐). 켬 경로 버그 수정(dc9e1a03: 숨긴 선택기와 비교하던 것 제거, 277be116: 기록 객체가 아니라 질문을 비교) | 보내기, 영수증 확인 | 없음(기본값 결정만 남음) | 기본 켬, 문구 승인 |
-| #12 MemBrain 확인 칩 | AUTO로 완료, 플래그 뒤(`EGDESK_MEMBRAIN_AUTO`, 기본 꺼짐). 이번 라운드: 영수증이 기록된 값을 요약해 말하고, 두 영수증이 답 말풍선 아래 한 묶음에 놓임(750ff2f6) | 영수증 자리 확인 | "공통으로 올리기" 질문 처리 | 기본 켬, 이음말 문구 승인 |
+| #12 MemBrain 확인 칩 | AUTO로 완료, 플래그 뒤(`EGDESK_MEMBRAIN_AUTO`, 기본 꺼짐). 이번 라운드: 영수증이 기록된 값을 요약해 말하고, 두 영수증이 답 말풍선 아래 한 묶음에 놓임(750ff2f6). 영수증에서 온톨로지 창으로 가고 돌아오는 길(f0d04a13, 0007a882) | 영수증 자리 실창 확인. 영수증이 온톨로지 창을 Chat 옆에 열어 둘 다 보임, 돌아오는 길이 답에 고리를 그림: 실창 확인 | "공통으로 올리기" 질문 처리 | 기본 켬, 이음말 문구 승인 |
 | 설정을 말로(#3 일부) | 라운드 m 완료분, 플래그 뒤(`EGDESK_CHAT_SETTINGS_BY_TALK`, 기본 꺼짐) | "더 빠르게", 최고 단계에서의 동작 확인 | AI 설정 칩과 패널 정리 | 기본 켬, 칩과 패널 제거 여부 |
 | #4 엔진 배지 | 이 표를 갱신하며 코드 상태를 다시 확인하지 않음 | 미확인 | 실창 확인 | 배지 제거 여부 |
 | B1 머리 한 줄 | 일부 완료, 플래그 뒤(`EGDESK_DESIGN_HEADER_ONE`, 기본 꺼짐). 브라우저 머리 한 줄, 터미널 머리 선 제거까지. 채팅 창은 두 번 시도(HDR, HDR2) 뒤 뺌(a0793e89) | 확인 기록 없음 | 채팅 창 머리는 다른 방식이 필요 | 채팅 창 머리를 다시 시도할지 |
@@ -23,28 +25,80 @@
 | B3 격자 풀기 | 완료, 플래그 뒤. 요약 타일을 카드 상자 안쪽에 그림(`EGDESK_DESIGN_LOOSE_GRID`, 타일 사이 최소 16px), 정리 동작의 간격을 넓힘(`EGDESK_DESIGN_ARRANGE_GAP`, on은 24px, 16~48 정수는 그 값). 저장 좌표는 둘 다 건드리지 않음 | 확인 기록 없음 | 실창 확인 | 화면 px 값을 어떻게 해석하고 얼마로 둘지, 기본 켬 |
 | 나머지(#8 등) | 미착수 | 해당 없음 | 전부 | 5절 참조 |
 
+### 12-02 갱신분 (레인별)
+
+커밋은 int/n 기준이다. "실창 확인"은 Main이 12-01 23:30부터 12-02 00:20 KST 사이 실제 창에서 본 것이다.
+
+실창 확인:
+
+| 레인 | 본 것 | 커밋 |
+|---|---|---|
+| FXSTRONG | 말로 카드를 Board에 넣으면 창 머리의 Board 이름이 바뀌고(옛 이름 위로, 새 이름 아래에서) 옅은 바탕과 고리가 보임 | 9b4131a1 |
+| ONTOLINK2 | 영수증을 누르면 온톨로지 창이 Chat 옆에 열리고 둘 다 보임 | 0007a882 |
+| 돌아오는 길('이 대화에서 기록') | 그 답에 고리가 그려짐. Chat이 화면 밖일 때만 화면이 옮겨 가고, 배율과 모든 카드의 좌표는 그대로. 고친 것: 표시가 메시지 줄 위에서 묶음을 찾았는데 묶음은 그 줄의 자식임 | 9558609d |
+| 다시 열지 않기 | Chat이 이미 그 대화를 보여 주면 다시 열지 않음. '대화 상태 확인 중'이 번쩍이지 않고 답의 y 위치가 같음 | e80fd458 |
+| ONTOFX | 사실이 기록되면 '기억 근거' 단추에 고리가 한 번 그려짐. Agent 프로필 DM에서만 | fc5d0979 |
+| 겉모습 끄기 | `EGDESK_DESIGN_VIRTUAL=off`가 다시 겉모습을 끔. 고친 것: 값이 없는 설정을 기본값과 함께 읽으면 실제 설정 서비스에서 명시로 켠 것처럼 보였음 | fefee9e6 |
+| 말로 빼기 | 말로 카드를 Board에서 뺌. 영수증이 Board 이름을 한 번만 말함('카드 Codex 149를 물류 Board에서 뺐어요') | 2ccedf6e |
+| 말로 Board 연결, 말로 절차 | 각 7/7. 사람의 플래그 60개 구성에서 | 해당 없음(확인만) |
+| 겉모습 끔에서 메뉴로 소속 변경 | 표시가 하나도 없고 스크립트 오류 0건 | 해당 없음(확인만) |
+
+합쳐짐, 실창 확인 전:
+
+| 레인 | 하는 일 | 커밋 |
+|---|---|---|
+| GLIDE | 사람이 청한 정리, 이동, 되돌리기에서 카드가 240ms 동안 미끄러져 감. 끌기, 복원, 크기 변경, 새 카드, 카메라에는 없음 | d71ab501 |
+| FOCUSALL | 쉴 때 가린 것이 키보드 초점과 열린 메뉴에서도 돌아옴(14곳) | 71e56d1c |
+| AGENTON | 일하는 동안 Browser 카드와 File 카드에 Agent 표시 | ad09e70f |
+| TALKFACTS | 엔진이 최근 3턴의 영수증을 받음. 새 플래그 `EGDESK_TALK_RESULTS_TO_ENGINE`(기본 꺼짐) | ee088e76 |
+| LOADSHAPE | 불러오는 중은 점 세 개, 빈 값은 옅은 줄표, 실패는 한 가지 모양(4곳: Chat, 온톨로지, 기억 근거, 메모 대화). 새 문구 없음 | f417312b |
+| FLY | 점 하나가 카드에서 그 Board의 레일 칩으로, 또는 영수증에서 '기억 근거' 단추로 날아감 | c83c4237 |
+
+합쳐지지 않음:
+
+| 레인 | 까닭 | 다음 |
+|---|---|---|
+| MEMSOURCE | 기억 근거의 줄에 대화 id와 답 id가 없어 이을 곳이 없음 | 줄이 변경 id를 갖게 한 뒤 다시 |
+
+진행 중, 라운드 끝에 Main이 갱신:
+
+| 레인 | 목표 |
+|---|---|
+| STEADYLOG | 상태 줄이 로그를 밀지 않음(빈 곳 V9) |
+| RCPTNOW | 영수증 줄이 제때에 하나씩 나타남 |
+| LOCALMARK | '이 PC에 있는 대화만 보여요'를 글 대신 작은 표시로. Board Thread 제목이 Board를 한 번만 말함 |
+| MOTIONALL | 동작 줄이기에서 남는 정적 표시(빈 곳 V4) |
+| MEMUSED | 답에 쓰인 기억 표시(빈 곳 V14). 새 플래그 `EGDESK_MEMORY_USED_MARK` |
+| TALKNOTE2 | 화면이 하는 일을 엔진이 약속하지 않음 |
+| COMPOSER2 | 더 가벼운 입력 칸 |
+
 ### 라운드 n 새 플래그
 
 모두 기본 꺼짐이고, 끔이면 전과 같다. "결정 호출 추가"는 결정 모델에 보내는 요청 수다.
 
 | 이름 | 기본 | 하는 일 | 결정 호출 추가 | 실창 확인 |
 |---|---|---|---|---|
-| `EGDESK_BOARD_MEMBERSHIP_BY_TALK` | 꺼짐 | DM에서 말로 초점 카드나 그 대화의 채팅 카드를 열린 Board에 넣기, 빼기, 3턴 안 되돌리기. 카드 이름은 기기 밖으로 나가지 않음(번호와 종류만) | 1회. DM의 답이 끝난 뒤(`board_membership_intent`와 카드, Board 부분을 한 요청으로) | 넣기, 되돌리기 확인. 빼기 미확인 |
+| `EGDESK_BOARD_MEMBERSHIP_BY_TALK` | 꺼짐 | DM에서 말로 초점 카드나 그 대화의 채팅 카드를 열린 Board에 넣기, 빼기, 3턴 안 되돌리기. 카드 이름은 기기 밖으로 나가지 않음(번호와 종류만) | 1회. DM의 답이 끝난 뒤(`board_membership_intent`와 카드, Board 부분을 한 요청으로) | 넣기, 되돌리기, 빼기 실창 확인 |
 | `EGDESK_RUN_PROJECT_BY_TALK` | 꺼짐 | 실행 프로젝트 칩 대신 출처 한 줄. 말로 이번 요청의 실행 프로젝트를 바꿈(후보 최대 3개, 이름만 보냄) | 1회. 보내기 직전(`run_project_pick`) | 미확인 |
-| `EGDESK_PROCEDURE_BY_TALK` | 꺼짐 | 저장된 절차를 말로 고침(단계 삭제, 단계 앞에서 묻기 켜고 끄기, 3턴 안 되돌리기). 확인 단계를 건드리는 변경은 한 번 물음. 편집기는 "고급" 뒤 | 1회. 절차를 실행했거나 저장한 대화의 턴이 끝난 뒤(`procedure_edit_confirm`과 `procedure_edit_step` 두 질문을 한 요청으로) | 7/7과 추가 문장 확인 |
-| `EGDESK_BOARD_BIND_BY_TALK` | 꺼짐 | Board Thread의 Board 연결을 말로 연결, 끊기, 3턴 안 되돌리기. Board 칩과 메뉴 숨김. `EGDESK_BOARD_THREAD_BIND`가 켜져 있어야 함 | 1회. 답이 끝난 뒤(`thread_board_bind`) | 7/7 확인 |
+| `EGDESK_PROCEDURE_BY_TALK` | 꺼짐 | 저장된 절차를 말로 고침(단계 삭제, 단계 앞에서 묻기 켜고 끄기, 3턴 안 되돌리기). 확인 단계를 건드리는 변경은 한 번 물음. 편집기는 "고급" 뒤 | 1회. 절차를 실행했거나 저장한 대화의 턴이 끝난 뒤(`procedure_edit_confirm`과 `procedure_edit_step` 두 질문을 한 요청으로) | 7/7과 추가 문장 실창 확인(60개 구성에서 다시 확인) |
+| `EGDESK_BOARD_BIND_BY_TALK` | 꺼짐 | Board Thread의 Board 연결을 말로 연결, 끊기, 3턴 안 되돌리기. Board 칩과 메뉴 숨김. `EGDESK_BOARD_THREAD_BIND`가 켜져 있어야 함 | 1회. 답이 끝난 뒤(`thread_board_bind`) | 7/7 실창 확인(60개 구성에서 다시 확인) |
 | `EGDESK_DESIGN_HEADER_ONE` | 꺼짐 | 카드 머리 두 줄을 한 줄로(브라우저), 터미널 머리 선 제거. 채팅 창은 대상에서 뺌 | 없음(화면만) | 확인 기록 없음 |
 | `EGDESK_DESIGN_QUIET_EMPTY` | 꺼짐 | 값이 없는 머리 칸을 쉴 때 보이지 않게 | 없음(화면만) | 터미널 미확인 |
 | `EGDESK_DESIGN_LOOSE_GRID` | 꺼짐 | 먼 배율의 요약 타일을 카드 상자 안쪽에 그려 이웃 타일과 화면 16px 이상 띄움, Board 틀은 여백으로 | 없음(화면만) | 확인 기록 없음 |
 | `EGDESK_DESIGN_ARRANGE_GAP` | 꺼짐 | 정리 동작이 더 넓은 빈 간격을 지킴. `on`은 화면 24px, 16~48 정수는 그 값, 그 밖은 꺼짐 | 없음(화면만) | 확인 기록 없음 |
+| `EGDESK_TALK_RESULTS_TO_ENGINE` | 꺼짐 | 엔진이 그 대화의 최근 3턴 영수증(사람이 본 것, 한 것과 되돌린 것)을 턴 맥락으로 받음. 화면은 바뀌지 않음(ee088e76) | 없음 | 실창 확인 전 |
+| `EGDESK_MEMORY_USED_MARK` | 꺼짐(예정) | 답에 쓰인 기억 표시(레인 MEMUSED) | 진행 중, 라운드 끝에 Main이 갱신 | 실창 확인 전 |
+
+사람의 앱에 이번 라운드에 켤 개인 플래그(56개에서 60개로): `EGDESK_BOARD_BIND_BY_TALK`, `EGDESK_PROCEDURE_BY_TALK`, `EGDESK_MEMO_ASK_BY_TALK`, `EGDESK_BOARD_MEMBERSHIP_BY_TALK`. 이 가운데 소속(`EGDESK_BOARD_MEMBERSHIP_BY_TALK`)은 DM 턴마다 답이 끝난 뒤 결정 호출 1회가 든다. 답을 늦추지 않는다. 저장소 기본값은 그대로 꺼짐이다.
 
 이번 라운드에 고친 기존 플래그(라운드 m에 생김, 기본 꺼짐):
 
 | 이름 | 이번 라운드에 바뀐 것 | 결정 호출 | 실창 확인 |
 |---|---|---|---|
 | `EGDESK_MEMO_ASK_BY_TALK` | 켬 경로 버그 수정 두 건, 정본 겉모습에서 메모 질문 말풍선이 "메모 #N"으로 보임 | 없음(화면만) | 보내기, 영수증 확인 |
-| `EGDESK_MEMBRAIN_AUTO` | 영수증이 기록된 값을 요약, 두 영수증을 한 묶음으로 | 변동 없음(자동 기록 뒤 사람 메시지 3개 안에서 1회) | 영수증 자리 확인 |
+| `EGDESK_MEMBRAIN_AUTO` | 영수증이 기록된 값을 요약, 두 영수증을 한 묶음으로. 영수증이 온톨로지 창을 Chat 옆에 열고(0007a882), 돌아오는 길이 답을 표시하며(9558609d) 이미 보이는 대화는 다시 열지 않음(e80fd458) | 변동 없음(자동 기록 뒤 사람 메시지 3개 안에서 1회) | 영수증 자리, 옆에 열림, 돌아오는 길 실창 확인 |
 | `EGDESK_CHAT_SETTINGS_BY_TALK` | 코드 변경 없음, 실창 확인만 | 변동 없음(답이 끝난 뒤 1회) | "더 빠르게", 최고 단계 확인 |
+| `EGDESK_DESIGN_VIRTUAL` | `off`가 다시 겉모습을 끔(fefee9e6). 기본 켜짐은 그대로 | 없음(화면만) | 끔 실창 확인. 끔에서 메뉴로 소속을 바꾸면 표시 없음, 스크립트 오류 0건 |
 
 ### 승인 대기 화면 문구
 
@@ -65,7 +119,7 @@
 | `CHAT_SETTINGS_TALK_TEXT` | more | 이 대화는 더 꼼꼼하게 답하도록 바꿨어요 |
 | | faster | 이 대화는 더 빠르게 답하도록 바꿨어요 |
 | `MEMO_ASK_TALK_TEXT` | (함수) | ${name}에게 물었어요 |
-| `BOARD_BIND_TALK_TEXT` | bound | 이 대화를 Board ${title}에 연결했어요 |
+| `BOARD_BIND_TALK_TEXT` | bound | 이 대화를 Board ${title}에 연결했어요 (이름이 Board로 끝나면 앞의 Board를 붙이지 않음) |
 | | cleared | 이 대화의 Board 연결을 끊었어요 |
 | | undoneTo | 이 대화의 Board 연결을 되돌렸어요: ${title} |
 | | undoneNone | 이 대화의 Board 연결을 되돌렸어요: 연결 없음 |
@@ -82,11 +136,15 @@
 | | askConfirmOff | 절차 ${name}의 ${n}단계(${종류})를 앞으로 묻지 않고 진행할까요? |
 | | askYes | 그렇게 하기 |
 | | askNo | 그대로 두기 |
-| `BOARD_MEMBERSHIP_TALK_TEXT` | added | 카드 ${card}(을/를) Board ${board}에 넣었어요 |
+| `BOARD_MEMBERSHIP_TALK_TEXT` | added | 카드 ${card}(을/를) Board ${board}에 넣었어요 (이름이 Board로 끝나면 앞의 Board를 붙이지 않음. 아래 세 줄도 같음, 2ccedf6e) |
 | | removed | 카드 ${card}(을/를) Board ${board}에서 뺐어요 |
 | | undoneTo | 카드 ${card}의 소속을 되돌렸어요: Board ${board} |
 | | undoneNone | 카드 ${card}의 소속을 되돌렸어요: 소속 없음 |
-| `LOCAL_HISTORY_ONLY_TEXT` | (값) | 이 PC에 있는 대화만 보여요 |
+| `RECORD_LINK_TEXT` | openHint | 온톨로지에서 보기 |
+| | fromTalk | 이 대화에서 기록 |
+| | fromTalkHint | 기록한 답으로 이동 |
+| | reverted | 되돌린 기록 |
+| `LOCAL_HISTORY_ONLY_TEXT` | (값) | 이 PC에 있는 대화만 보여요 (레인 LOCALMARK가 작은 표시로 바꾸는 중. 진행 중, 라운드 끝에 Main이 갱신) |
 | `contextSuggestRestTitle` | (함수) | 자료 ${count}개 추천 |
 | `DESIGN_V9_TERM_WORDS` | idleHint | 새 터미널을 열 수 있습니다. |
 | `RESTORE_CARD_TEXT` | identityMissing | 원래 로그인 공간을 찾지 못해, 다른 공간으로 대신 열지 않았습니다. |
@@ -98,6 +156,8 @@
 | | untitled | 이름 없는 카드 |
 | | detailAddress | 주소 |
 | | detailReason | 사유 |
+
+덧붙임(12-02): 실제 창에서 본 영수증 예는 '카드 Codex 149를 물류 Board에서 뺐어요'다. `RECORD_LINK_TEXT`는 `EGDeskMembrainOntology.sys.mjs`에 있다. GLIDE, FOCUSALL, AGENTON, LOADSHAPE, FLY는 새 문구가 없고(코드 기준), TALKFACTS는 화면에 보이는 문구가 없다.
 
 덧붙임: 절차 질문의 ${종류}는 `CONFIRM_KIND_WORDS`의 제출, 결제, 삭제 가운데 하나다(모르는 값이면 제출). 소속 영수증의 (을/를)은 카드 이름의 받침에 따라 코드가 고른다(`objectParticle`). 상수가 있는 파일: `helper/egdesk-membrain-auto.mjs`, `helper/egdesk-chat-settings-talk.mjs`, `helper/egdesk-board-bind-talk.mjs`, `helper/egdesk-board-membership-talk.mjs`, `overlay/resources/EGDeskThreadRouting.sys.mjs`, `EGDeskMembrainOntology.sys.mjs`, `EGDeskProcedureView.sys.mjs`, `EGDeskChatStatusView.sys.mjs`, `EGDeskChatState.sys.mjs`, `EGDeskRestoreCard.sys.mjs`, `overlay/resources/egdesk-terminal-init.js`.
 
