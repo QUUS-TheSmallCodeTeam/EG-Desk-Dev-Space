@@ -6,7 +6,7 @@ import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_PART } from './egdesk-membrain-branch.mjs'
 import { buildSplitBatch, createProbeClient, createReplayClient } from './egdesk-membrain-split-batch.mjs'
-import { AUTO_CANCEL, AUTO_CORRECT, AUTO_CORRECTION_TURNS, MEMBRAIN_AUTO_TEXT, askCorrection, autoSummary, recordSummary } from './egdesk-membrain-auto.mjs'
+import { AUTO_CANCEL, AUTO_CORRECT, AUTO_CORRECTION_TURNS, MEMBRAIN_AUTO_TEXT, askCorrection, autoSummary, judgedOf, recordDetail, recordSummary } from './egdesk-membrain-auto.mjs'
 import { windowLogProvenance } from './egdesk-ontology-window-log.mjs'
 import { choiceQuestion, compactText, decisionInput, decisionThresholds, readChoice, RECENT_ONLY_THIS, uniqueOptions } from './egdesk-decision-questions.mjs'
 
@@ -513,8 +513,9 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     const finish = (doneJob, patch) => {
       if (entry.auto !== true || patch?.status !== 'done' || !patch.changeId) return finishJob(doneJob, patch)
       let line = null
-      try { const row = target.changeLog().find(item => item?.changeId === patch.changeId); if (row) line = MEMBRAIN_AUTO_TEXT.recorded(summaryOfRow(row, target.readGraph())) } catch { line = null }
-      return finishJob(doneJob, line ? { ...patch, receiptText: line } : patch)
+      let detail = ''
+      try { const row = target.changeLog().find(item => item?.changeId === patch.changeId); if (row) { const liveGraph = target.readGraph(); line = MEMBRAIN_AUTO_TEXT.recorded(summaryOfRow(row, liveGraph)); detail = recordDetail(row, { graph: liveGraph }) } } catch { line = null }
+      return finishJob(doneJob, line ? { ...patch, receiptText: line, ...(detail ? { receiptDetail: detail } : {}) } : patch)
     }
     let graph
     try { graph = target.readGraph() } catch { return fail(job, 'store_unreadable') }
@@ -579,7 +580,9 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       const factLabelText = entry.guide ? MEMBRAIN_GUIDE_TEXT.label : MEMBRAIN_FACT_TEXT.label
       const label = privateTo ? AGENT_SCOPE_TEXT.noteLabel(factLabelText(about.label || about.id), name) : factLabelText(about.label || about.id)
       try {
-        const done = target.applyFactNote({ ...(newConcept ? { newConcept } : { aboutConceptId: aboutId }), label, text: entry.message, ...(privateTo ? { scope: { agentProfileId: privateTo.profileId, agentLabel: privateTo.label } } : {}), provenance, expectedGraphHash: entry.graphHash })
+        // lane ONTOLABEL (automatic records only): the closed values of this record's judgment go into the row's provenance: the kind the decision model chose and whether this write makes the thing
+        const judged = entry.auto === true ? judgedOf({ kind: entry.judgedKind, thing: newConcept ? 'new' : 'listed' }) : null
+        const done = target.applyFactNote({ ...(newConcept ? { newConcept } : { aboutConceptId: aboutId }), label, text: entry.message, ...(privateTo ? { scope: { agentProfileId: privateTo.profileId, agentLabel: privateTo.label } } : {}), provenance: judged ? { ...provenance, judged } : provenance, expectedGraphHash: entry.graphHash })
         return finish(job, { status: 'done', changeId: done.changeId, ...(privateTo ? { scope: 'agent' } : {}) })
       } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
     }
@@ -724,6 +727,8 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     let out = result
     if (result?.status === 'proposal' && result.proposalId) {
       const entry = pending.get(result.proposalId)
+      // lane ONTOLABEL: the kind the decision model chose for this fact (a closed value of the judgment already made; no further call)
+      if (entry && entry.kind === 'fact' && !entry.multi) entry.judgedKind = entry.guide ? 'guide' : result.receipt?.kind?.state === 'accepted' && result.receipt.kind.value === 'changed' ? 'changed' : 'fact'
       if (entry) { entry.auto = true; entry.autoSummary = autoSummary({ title: entry.title ?? null, kind: entry.kind, message: entry.message ?? String(args.message).trim() }) }
       const started = confirm({ proposalId: result.proposalId, turn: args.turn })
       if (started.status === 'running' && started.jobId) {
@@ -758,13 +763,14 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     return { status: 'ok', receipts: rows.map(row => {
       const summary = summaryOfRow(row, graph)
       const reverted = !!row.revertedAt
-      return { changeId: row.changeId, answerId: String(row.provenance.turn.answerId), runId: String(row.provenance.turn.runId ?? ''), state: reverted ? 'reverted' : 'recorded', text: reverted ? MEMBRAIN_AUTO_TEXT.undone(summary) : MEMBRAIN_AUTO_TEXT.recorded(summary) }
+      const detail = recordDetail(row, { graph })
+      return { changeId: row.changeId, answerId: String(row.provenance.turn.answerId), runId: String(row.provenance.turn.runId ?? ''), state: reverted ? 'reverted' : 'recorded', text: reverted ? MEMBRAIN_AUTO_TEXT.undone(summary) : MEMBRAIN_AUTO_TEXT.recorded(summary), ...(detail ? { detail } : {}) }
     }) }
   }
 
   return {
     propose, confirm, receipts,
-    job: jobId => { const job = jobs.get(jobId); return job ? { jobId: job.jobId, status: job.status, kind: job.kind, ...(job.reason ? { reason: job.reason } : {}), ...(job.changeId ? { changeId: job.changeId } : {}), ...(job.doneText ? { doneText: job.doneText } : {}), ...(job.scope ? { scope: job.scope } : {}), ...(job.receiptText ? { receiptText: job.receiptText } : {}) } : null },
+    job: jobId => { const job = jobs.get(jobId); return job ? { jobId: job.jobId, status: job.status, kind: job.kind, ...(job.reason ? { reason: job.reason } : {}), ...(job.changeId ? { changeId: job.changeId } : {}), ...(job.doneText ? { doneText: job.doneText } : {}), ...(job.scope ? { scope: job.scope } : {}), ...(job.receiptText ? { receiptText: job.receiptText } : {}), ...(job.receiptDetail ? { receiptDetail: job.receiptDetail } : {}) } : null },
     async revert({ changeId } = {}) {
       if (!on()) return { status: 'disabled' }
       const target = await activeStore()

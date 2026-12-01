@@ -18,7 +18,24 @@ export const MEMBRAIN_AUTO_TEXT = Object.freeze({
   complete: '완료',
   cancel: '취소',
   change: '변경',
+  // Round n (lane ONTOLABEL; not approved yet): the name tag of a single fact whose value is the person's own words. Made of closed values only: the kind the decision
+  // model chose (provenance.judged.kind) and whether the write made the thing (provenance.judged.thing). None depends on a last syllable.
+  mark: ' · ',
+  newThing: '새 대상',
+  judged: Object.freeze({ fact: '사실', changed: '바뀐 값', guide: '지침' }),
 })
+
+// Lane ONTOLABEL: the closed values a record's judgment chose, kept in the change-log row's provenance (automatic records only). No table, no column: provenance is free JSON.
+export const JUDGED_KINDS = Object.freeze(['fact', 'changed', 'guide'])
+export const JUDGED_THINGS = Object.freeze(['new', 'listed'])
+/** judgedOf({ kind, thing }) → { kind, thing } with closed values only, or null. */
+export function judgedOf({ kind, thing } = {}) {
+  return JUDGED_KINDS.includes(kind) && JUDGED_THINGS.includes(thing) ? { kind, thing } : null
+}
+// 0 = the person's own words are never repeated in the line (the name tag is used). A positive number shows own words of at most that many characters as "name: words".
+// Kept at 0 until the owner chooses (see the lane report); the tooltip always carries the whole text.
+export const RECEIPT_OWN_WORDS_CHARS = 0
+export const RECEIPT_DETAIL_CHARS = 2000
 
 export const AUTO_CORRECTION_TURNS = 3
 export const AUTO_TEXT_CHARS = 200
@@ -52,7 +69,7 @@ export const RECEIPT_CHARS = 90
  * provenance.messageHash: a stored value that is byte for byte the person's own message is not repeated (the name alone is the line).
  * Nothing here reads meaning out of words: stored values are joined and clipped. '' means the row holds no such value and the caller falls back to the earlier line.
  */
-export function recordSummary(row, { graph = null, hash = null } = {}) {
+export function recordSummary(row, { graph = null, hash = null, ownWordsChars = RECEIPT_OWN_WORDS_CHARS } = {}) {
   if (!row || typeof row !== 'object') return ''
   const T = MEMBRAIN_AUTO_TEXT
   const name = value => compactText(value, RECEIPT_NAME_CHARS)
@@ -70,6 +87,8 @@ export function recordSummary(row, { graph = null, hash = null } = {}) {
   if (row.kind === 'fact_note') {
     const said = typeof row.provenance?.messageHash === 'string' ? row.provenance.messageHash : null
     const parts = []
+    // lane ONTOLABEL: closed judgment values stored with the record (common records only; an Agent's own record keeps its stored label, which names the Agent)
+    const judged = row.provenance?.scope === 'agent' ? null : judgedOf(row.provenance?.judged ?? {})
     for (const item of added) {
       if (item.collection !== 'nodes' || item.record.type !== 'fact') continue
       const about = name(nodeLabel(item.record.about))
@@ -77,7 +96,9 @@ export function recordSummary(row, { graph = null, hash = null } = {}) {
       const value = typeof item.record.value === 'string' ? item.record.value.trim() : ''
       const own = !value || (said && typeof hash === 'function' && hash(value) === said)
       // the person's own words are not repeated: the stored label of the record (thing and kind of record) is the line
-      parts.push(own ? (name(item.record.label) || about) : T.pair(about, compactText(value, RECEIPT_VALUE_CHARS)))
+      if (own && value && ownWordsChars > 0 && value.length <= ownWordsChars) parts.push(T.pair(judged?.thing === 'new' ? about + T.mark + T.newThing : about, value))
+      else if (own && judged) parts.push([about, ...(judged.thing === 'new' ? [T.newThing] : []), T.judged[judged.kind]].join(T.mark))
+      else parts.push(own ? (name(item.record.label) || about) : T.pair(about, compactText(value, RECEIPT_VALUE_CHARS)))
     }
     return parts.length ? clip(listed(parts)) : ''
   }
@@ -106,6 +127,29 @@ export function recordSummary(row, { graph = null, hash = null } = {}) {
     return clip(T.pair(title, tail))
   }
   return ''
+}
+
+/**
+ * recordDetail(row, { graph? }) → the whole stored text of a fact record for the receipt's tooltip ("name: value" per fact, one per line), or ''.
+ * Only stored values are joined; other kinds of record have no longer text than their line.
+ */
+export function recordDetail(row, { graph = null } = {}) {
+  if (!row || typeof row !== 'object' || row.kind !== 'fact_note') return ''
+  const added = (Array.isArray(row.added) ? row.added : []).filter(item => item && item.record && typeof item.record === 'object')
+  const labelOf = id => {
+    const node = added.find(item => item.collection === 'nodes' && item.key === id)?.record ?? (Array.isArray(graph?.nodes) ? graph.nodes.find(item => item?.id === id) : null)
+    return typeof node?.label === 'string' ? node.label.trim() : ''
+  }
+  const lines = []
+  for (const item of added) {
+    if (item.collection !== 'nodes' || item.record.type !== 'fact') continue
+    const value = typeof item.record.value === 'string' ? item.record.value.trim() : ''
+    if (!value) continue
+    const about = labelOf(item.record.about)
+    lines.push(about ? MEMBRAIN_AUTO_TEXT.pair(about, value) : value)
+  }
+  const text = lines.join('\n')
+  return text.length > RECEIPT_DETAIL_CHARS ? text.slice(0, RECEIPT_DETAIL_CHARS - 1) + '…' : text
 }
 
 /** The record as the decision model reads it: the subject's name and the first 200 characters of the recorded text. */
