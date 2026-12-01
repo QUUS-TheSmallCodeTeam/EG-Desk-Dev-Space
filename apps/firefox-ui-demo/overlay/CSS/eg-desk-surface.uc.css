@@ -14489,6 +14489,50 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual[data-egd-motion="reduce"] button[data-eg-memory="open"]:is(.egd-memfx-gain, .egd-memfx-fade) { animation: none !important; }
 /* EGD-DESIGN-V9-ONTOFX-END */
 
+/* EGD-DESIGN-V9-AGENTON-BEGIN */
+/* Ninth pass, lane AGENTON (philosophy P16, gap V15: on a desk you see who is touching which object). While an Agent works on a
+   card, the surface puts that Agent's face at the card's head corner, only with the look on (EGDeskAgentOn.sys.mjs): the same
+   circle the chat draws beside the Agent's answers. It breathes while the work goes on; when the work stops it gives one ring
+   in the accent colour and is taken away. Its name is the Agent's name, nothing else. Paint only: the mark hangs on the corner
+   outside the flow of the head, so no size and no position of the card or of anything in it changes. With reduced motion
+   nothing moves: the face stands still, and the ring stands still until the surface takes the mark off (the system setting is
+   already met by the look's one reduced-motion rule, which stops every animation; the Desk setting is met here). */
+@keyframes egdv-agenton-breathe {
+  0%, 100% { box-shadow: 0 0 0 2px var(--egd-surface-elevated), 0 0 0 3px var(--egd-primary); }
+  50% { box-shadow: 0 0 0 2px var(--egd-surface-elevated), 0 0 0 6px transparent; }
+}
+@keyframes egdv-agenton-ring {
+  0% { opacity: 1; box-shadow: 0 0 0 2px var(--egd-surface-elevated), 0 0 0 3px var(--egd-primary); }
+  70% { opacity: 1; box-shadow: 0 0 0 2px var(--egd-surface-elevated), 0 0 0 10px transparent; }
+  100% { opacity: 0; box-shadow: 0 0 0 2px var(--egd-surface-elevated), 0 0 0 10px transparent; }
+}
+:root.egd-design-virtual .egd-canvas-card > .egd-codex-message-avatar.egd-agent-on {
+  display: inline-flex !important;
+  position: absolute;
+  top: -9px;
+  left: -9px;
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  margin: 0;
+  z-index: 3;
+  cursor: default;
+  box-shadow: 0 0 0 2px var(--egd-surface-elevated), 0 0 0 3px var(--egd-primary);
+  animation-name: egdv-agenton-breathe;
+  animation-duration: 2400ms;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+:root.egd-design-virtual .egd-canvas-card > .egd-codex-message-avatar.egd-agent-on[data-egd-agent-on="done"] {
+  animation-name: egdv-agenton-ring;
+  animation-duration: 1200ms;
+  animation-timing-function: ease-out;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-canvas-card > .egd-codex-message-avatar.egd-agent-on { animation: none !important; }
+/* EGD-DESIGN-V9-AGENTON-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This

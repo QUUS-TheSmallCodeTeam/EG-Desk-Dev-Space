@@ -434,6 +434,7 @@
   function codexCardAgentIdentityRender(chip, badgeView, control, cardId) {
     const view = AgentIdentityView.cardAgentIdentityView(badgeView, codexCardAgentIdentity(cardId), control.agentIdentity || null);
     control.agentIdentity = view.remember;
+    if (typeof agentOnBrowser === 'function') agentOnBrowser(cardId, badgeView, view);
     const face = view.shown ? codexMessageAvatarFace(view.avatar, view.name) : null;
     const signature = view.shown ? [view.name, face.photo || face.text, face.toneClass].join('\u0000') : '';
     if (chip.dataset.agentSignature === signature) return;
@@ -469,6 +470,7 @@
       .map(badge => [badge.cardId, badge]));
     for (const card of fileCards) {
       const badge = badges.get(card.id) || null;
+      if (typeof agentOnFile === 'function') agentOnFile(card, badge);
       let chip = card.querySelector('.egd-file-agent-chip');
       if (!badge && !chip) continue;
       if (!chip) {
@@ -5675,6 +5677,33 @@
     } catch { return false; }
   }
   // EGD-DESIGN-V9-SHOWNOTTELL-JS-END
+  // EGD-DESIGN-V9-AGENTON-JS-BEGIN (lane AGENTON; philosophy P16, gap V15): with the look on, a card an Agent is working on carries the
+  // Agent's face at its head corner (the chat's own avatar), from the facts the surface already holds: the BRW-13 badge and run bindings of
+  // a Browser card, the busy AGENT-05 badge of a File card. The V9-AGENTON CSS block paints it (the mark's own style keeps it out of sight
+  // wherever that block does not apply). Look off: nothing is written.
+  let AgentOn = null;
+  try { AgentOn = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAgentOn.sys.mjs'); } catch (error) { console.warn(TAG, 'design.agentOn', error); }
+  let agentOnOne = null;
+  function agentOn() {
+    try {
+      if (!AgentOn) return null;
+      agentOnOne ||= AgentOn.createAgentOn({
+        isOn: () => typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true,
+        setTimer: (fn, ms) => window.setTimeout(fn, ms), clearTimer: id => window.clearTimeout(id),
+        face: (avatar, name) => codexMessageAvatarFace(avatar, name),
+        make: spec => el('span', { class: spec.className, role: 'img', 'aria-label': spec.name, title: spec.name, style: 'display: none', data: { testid: 'card-agent-on' } },
+          spec.photo ? el('img', { class: 'egd-profile-avatar-image', src: spec.photo, alt: '', draggable: 'false' }) : spec.text),
+      });
+      return agentOnOne;
+    } catch { return null; }
+  }
+  function agentOnBrowser(cardId, badgeView, identityView) {
+    try { return agentOn()?.sync(document.getElementById(cardId), AgentOn.browserFact(badgeView, identityView)) === true; } catch { return false; }
+  }
+  function agentOnFile(card, badge) {
+    try { return agentOn()?.sync(card, AgentOn.fileFact(badge)) === true; } catch { return false; }
+  }
+  // EGD-DESIGN-V9-AGENTON-JS-END
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
