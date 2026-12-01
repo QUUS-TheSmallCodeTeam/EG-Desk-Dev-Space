@@ -108,6 +108,7 @@ import { createAnnotationToolProvider } from './egdesk-annotation-tool-provider.
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
 import { createSettingsTalk } from './egdesk-chat-settings-talk.mjs'
+import { createRunProjectTalk } from './egdesk-run-project-talk.mjs'
 import { seedScopeFromEnv } from './egdesk-ontology-seed-scope.mjs'
 import { agentScopeOn } from './egdesk-ontology-agent-scope.mjs'
 import { createOntologyHttpHandler, ontologyHealth, openBoundOntologyStore, ontologyStoragePaths, readOntologyProfileBinding } from './egdesk-ontology-http.mjs'
@@ -875,7 +876,11 @@ const membrainOntology = process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
 const chatSettingsTalk = process.env.EGDESK_CHAT_SETTINGS_BY_TALK === 'on'
   ? createSettingsTalk({ enabled: () => process.env.EGDESK_CHAT_SETTINGS_BY_TALK === 'on', store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
   : null
-const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk,
+// Flag EGDESK_RUN_PROJECT_BY_TALK (default off): a person's words that ask to do this request in another project set that request's run project (one decision question before the send).
+const runProjectTalk = process.env.EGDESK_RUN_PROJECT_BY_TALK === 'on'
+  ? createRunProjectTalk({ enabled: () => process.env.EGDESK_RUN_PROJECT_BY_TALK === 'on', store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
+  : null
+const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, runProjectTalk,
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG=on, default off): the window's MemBrain log and its revert path.
   windowLog: () => process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on' })
 const handleMemoryEvidenceHttp = createMemoryEvidenceHttpHandler({ port: BRIDGE_PORT,
@@ -1500,6 +1505,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(membrainOntology && process.env.EGDESK_MEMBRAIN_FACTS === 'on' ? { membrainCreate: true } : {}),
         // Flag EGDESK_CHAT_SETTINGS_BY_TALK (default off): the screen asks whether a finished turn's message changes the answering effort.
         ...(chatSettingsTalk ? { chatSettingsTalk: true } : {}),
+        // Flag EGDESK_RUN_PROJECT_BY_TALK (default off): the screen hides the run project chip behind one origin line and asks before a send whether the message names another project.
+        ...(runProjectTalk ? { runProjectTalk: true } : {}),
         // Flag EGDESK_MEMO_ASK_BY_TALK (default off): a memo question names its Agent with @이름 and the picker hides.
         ...(process.env.EGDESK_MEMO_ASK_BY_TALK === 'on' ? { memoAskByTalk: true } : {}),
         // Round j (L70): the screen shows a Board's topic cards only while this is listed (EGDESK_PLACE_TOPICS=on, default off).

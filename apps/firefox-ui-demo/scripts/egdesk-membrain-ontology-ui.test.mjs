@@ -97,7 +97,8 @@ test('screen: the chip is behind the capability and uses only the module; the gr
   assert.match(source, /if \(codex\.membrainOntologyUi === true && run\) \{/);
   assert.match(source, /membrainOntologyUi: bridgeState\?\.capabilities\?\.membrainOntology === true/);
   // EGDESK_CHAT_SETTINGS_BY_TALK adds a second (flag-gated) import of the same module; the membrain chip itself still imports it once.
-  assert.equal((source.match(/EGDeskMembrainOntology\.sys\.mjs/g) || []).length, 2);
+  // EGDESK_RUN_PROJECT_BY_TALK (round n) adds a third (flag-gated) import of the same module: its pure rules are read outside the render block (the input tray and the send).
+  assert.equal((source.match(/EGDeskMembrainOntology\.sys\.mjs/g) || []).length, 3);
   const zone = readFileSync(new URL('../overlay/resources/surface/EGDeskSurfaceOntology.mjs', import.meta.url), 'utf8');
   const start = zone.indexOf('function validateOntologyGraph'); const fn = new Function(`const ONTOLOGY_GRAPH_SCHEMA_VERSION = 3; ${zone.slice(start, zone.indexOf('\n  }', start) + 4)}; return validateOntologyGraph;`)();
   const graph = JSON.parse(readFileSync(new URL('../overlay/resources/ontology/graph.json', import.meta.url), 'utf8'));

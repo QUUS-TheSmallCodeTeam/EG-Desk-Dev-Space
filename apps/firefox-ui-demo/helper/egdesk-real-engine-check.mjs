@@ -110,6 +110,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_MEMBRAIN_RESEARCH', // round m (L215): what the person researched or was told for work about other companies or the market counts as a thing of their work in the fact and new-thing questions (wording only); lives in the bridge's ontology job, default off
            'EGDESK_MEMO_ASK_BY_TALK', // round m: a memo question names its receiving Agent with @이름 (screen only; capability memoAskByTalk), default off
            'EGDESK_CHAT_SETTINGS_BY_TALK', // round m: a message that asks for more careful or faster answers moves the conversation's effort one step (one decision question); lives in the bridge's ontology route, default off
+           'EGDESK_RUN_PROJECT_BY_TALK', // round n: a message that asks to do this request in another project sets that request's run project (one decision question, run_project_pick, before the send); lives in the bridge's ontology route and the screen, default off
            'EGDESK_MEMBRAIN_AUTO', // round m follow-up: MemBrain records without a click and the next message may cancel or correct it (one decision question); lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_GUIDE', // round m (L200): a guideline the person leaves ("응대 매뉴얼로 기억해둬") is kept under its own name; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_REMEMBER_PREV', // round m (L169): "그렇게 알아둬" records the assistant's answer before; lives in the bridge's ontology job, default off

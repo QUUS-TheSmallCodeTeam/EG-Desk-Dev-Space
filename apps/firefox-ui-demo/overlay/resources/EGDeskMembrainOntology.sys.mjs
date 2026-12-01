@@ -247,3 +247,155 @@ export function createSettingsTalkController({ fetch: doFetch, apply = () => {},
     },
   };
 }
+
+// Flag EGDESK_RUN_PROJECT_BY_TALK (bridge capability runProjectTalk, default off): the person does not configure the run project, they say it.
+// (1) While a Board's or the room's default decides the run project, the project chip and its panel are replaced by one quiet origin line.
+// (2) Right before a send, the bridge asks the decision model once (run_project_pick: at most 3 other projects, or none) whether the message asks to do
+//     this request in one of them. A pick becomes this request's run project through the same verified per-request target the panel sets, and one
+//     receipt line stays under that answer (no buttons). The run folder is a permission scope: it changes only on the person's own words.
+// (3) Nothing here opens the existing send block: a room whose project cannot be confirmed stays blocked exactly as before.
+// Every new person-facing sentence of this flow (one place; not approved yet). The bridge helper (helper/egdesk-run-project-talk.mjs) reads the same constant.
+export const RUN_PROJECT_TALK_TEXT = Object.freeze({
+  /** The one quiet line in place of the project chip while a Board or room default decides the run project. */
+  origin: name => `${name} 폴더에서 실행`,
+  /** The receipt under the answer of a request whose run project was changed by talk. */
+  receipt: name => `이 요청은 ${name}에서 실행해요`,
+});
+export const RUN_PROJECT_MAX_CANDIDATES = 3;
+/** How many Boards' project links are read (local reads) to find the candidates. */
+export const RUN_PROJECT_READ_MAX = 6;
+export const runProjectTalkEnabled = bridgeState => bridgeState?.capabilities?.runProjectTalk === true;
+const runProjectName = value => (typeof value === 'string' && value.trim() && value.length <= 120 && !/[\0\n\r]/.test(value) ? value.trim() : null);
+
+/**
+ * The origin line: { source: 'board'|'room', name, text, path } while the run project is decided by Board inheritance or the room default and this draft has
+ * no per-request choice; otherwise null (the chip and panel stay: nothing decided, loading, reconnect needed, or a per-request choice the person can remove).
+ */
+export function runProjectOriginView({ on, requestSelected, room } = {}) {
+  if (on !== true || requestSelected || room?.status !== 'ready') return null;
+  const value = room.value;
+  if (value?.status !== 'connected' || (value.source !== 'board' && value.source !== 'room')) return null;
+  const name = runProjectName(value.project?.title);
+  if (!name) return null;
+  return { source: value.source, name, text: RUN_PROJECT_TALK_TEXT.origin(name), path: typeof value.project.displayPath === 'string' ? value.project.displayPath : '' };
+}
+
+/**
+ * Whether this send is asked at all, from facts only: an ordinary DM send with text, no per-request choice yet, a room whose default is confirmed
+ * (connected or none; a loading or unconfirmed room keeps today's block and is not asked) and at least one other Board. → { message, current,
+ * currentProjectId, boards: [{ boardId, title }] (at most RUN_PROJECT_READ_MAX) } or null. Boards whose title appears in the message as written come first
+ * (a comparison with the person's own data, not a word list); the rest keep their order. Which one is meant is the decision model's call.
+ */
+export function runProjectAskPlan({ on, threadType, content, requestSelected, requestInvalid, room, boards, busy, reserved } = {}) {
+  if (on !== true || threadType !== 'dm' || busy || reserved || requestSelected || requestInvalid) return null;
+  const message = String(content ?? '').trim();
+  if (!message || message.length > 4000) return null;
+  if (room?.status !== 'ready' || !['connected', 'none'].includes(room.value?.status)) return null;
+  const currentBoard = room.value.source === 'board' ? room.value.inheritance?.boardId ?? null : null;
+  const seen = new Set();
+  const list = [];
+  for (const board of Array.isArray(boards) ? boards : []) {
+    const title = runProjectName(board?.title);
+    if (typeof board?.boardId !== 'string' || !board.boardId || board.boardId === currentBoard || seen.has(board.boardId) || !title) continue;
+    seen.add(board.boardId); list.push({ boardId: board.boardId, title });
+  }
+  if (!list.length) return null;
+  const lower = message.toLowerCase();
+  const named = list.filter(board => lower.includes(board.title.toLowerCase()));
+  const ordered = [...named, ...list.filter(board => !named.includes(board))].slice(0, RUN_PROJECT_READ_MAX);
+  return { message, current: runProjectName(room.value.project?.title), currentProjectId: room.value.project?.projectId ?? null, boards: ordered };
+}
+
+/**
+ * The candidates the question lists: the plan's Boards whose project link was just read as connected (targets[i] is the verified per-request target of
+ * plan.boards[i], or null), without the current project and without the same project twice; at most 3. → [{ board, project, target }].
+ */
+export function runProjectCandidates(plan, targets) {
+  const out = [];
+  const seen = new Set();
+  (plan?.boards || []).forEach((board, index) => {
+    const target = targets?.[index];
+    if (out.length >= RUN_PROJECT_MAX_CANDIDATES || !target || target.boardId !== board.boardId || typeof target.projectId !== 'string' || !target.projectId
+      || target.projectId === plan.currentProjectId || seen.has(target.projectId)) return;
+    seen.add(target.projectId);
+    out.push({ board: board.title, project: runProjectName(target.title), target });
+  });
+  return out;
+}
+
+/**
+ * The screen's side of the flow. One question per press (asking); a pick waits with its thread until the send is accepted (hold/held/drop), then follows
+ * the request (attach/liveFor) and is recorded once under the turn the request became (record); receiptFor reads the persisted lines of a conversation.
+ */
+export function createRunProjectTalkController({ fetch: doFetch, invalidate = () => {} } = {}) {
+  const asking = new Set();
+  const held = new Map();
+  const byRequest = new Map();
+  const slots = new Map();
+  let markerPromise = null;
+  const headers = async () => {
+    markerPromise ||= doFetch(MARKER_URL, { cache: 'no-store' }).then(r => (r.ok ? r.json() : Promise.reject(new Error('marker')))).then(m => {
+      if (m?.version !== 1 || !HEX.test(m.profileId || '') || !HEX.test(m.token || '')) throw new Error('marker');
+      return { 'Content-Type': 'application/json', 'X-EGDesk-Ontology-Profile': m.profileId, 'X-EGDesk-Ontology-Token': m.token };
+    });
+    try { return await markerPromise; } catch (error) { markerPromise = null; throw error; }
+  };
+  const redraw = () => { try { invalidate(); } catch { /* drawing only */ } };
+  return {
+    asking: threadId => asking.has(threadId),
+    begin(threadId) { asking.add(threadId); },
+    end(threadId) { asking.delete(threadId); },
+    hold(threadId, entry) { held.set(threadId, entry); },
+    held: threadId => held.get(threadId) || null,
+    drop(threadId) { held.delete(threadId); },
+    /** → { index, pickId, text } for an accepted pick of one of the listed candidates, otherwise null (not asked, none, unsure, failed). */
+    async pick({ message, current, candidates } = {}) {
+      if (!Array.isArray(candidates) || !candidates.length || candidates.length > RUN_PROJECT_MAX_CANDIDATES) return null;
+      try {
+        const response = await doFetch(`${BRIDGE_BASE}/ontology/run-project-pick`, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: await headers(),
+          body: JSON.stringify({ message, current: current ?? null, candidates: candidates.map(c => ({ board: c.board, project: c.project ?? null })) }) });
+        if (!response.ok) return null;
+        const result = await response.json();
+        return result?.status === 'pick' && Number.isInteger(result.index) && result.index >= 0 && result.index < candidates.length
+          && typeof result.pickId === 'string' && result.pickId && typeof result.receiptText === 'string' && result.receiptText
+          ? { index: result.index, pickId: result.pickId, text: result.receiptText } : null;
+      } catch { return null; }
+    },
+    attach(requestId, entry) {
+      if (typeof requestId !== 'string' || !requestId || !entry) return;
+      byRequest.set(requestId, { pickId: entry.pickId, text: entry.text, recorded: false });
+      if (byRequest.size > 50) byRequest.delete(byRequest.keys().next().value);
+      redraw();
+    },
+    liveFor: requestId => (typeof requestId === 'string' ? byRequest.get(requestId) || null : null),
+    async record(requestId, turn) {
+      const entry = byRequest.get(requestId);
+      if (!entry || entry.recorded || !turn?.conversationId || !turn.runId || !turn.answerId) return;
+      entry.recorded = true;
+      try {
+        const response = await doFetch(`${BRIDGE_BASE}/ontology/run-project-receipt`, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: await headers(),
+          body: JSON.stringify({ pickId: entry.pickId, turn: { conversationId: turn.conversationId, runId: turn.runId, answerId: turn.answerId } }) });
+        if (!response.ok) throw new Error('bridge');
+        if ((await response.json())?.status === 'recorded') { slots.delete(turn.conversationId); redraw(); }
+      } catch { /* the live line still shows until the window closes */ }
+    },
+    receiptFor(conversationId, answerId) {
+      if (!conversationId || !answerId) return null;
+      const slot = slots.get(conversationId);
+      if (!slot) { void this.loadReceipts(conversationId); return null; }
+      return slot.byAnswer.get(answerId) || null;
+    },
+    async loadReceipts(conversationId) {
+      if (!conversationId || slots.has(conversationId)) return;
+      const slot = { byAnswer: new Map() };
+      slots.set(conversationId, slot);
+      try {
+        const response = await doFetch(`${BRIDGE_BASE}/ontology/run-project-receipts?conversationId=${encodeURIComponent(conversationId)}`, { cache: 'no-store', credentials: 'omit', headers: await headers() });
+        if (!response.ok) throw new Error('bridge');
+        const found = await response.json();
+        for (const row of Array.isArray(found?.receipts) ? found.receipts : []) if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text) slot.byAnswer.set(row.answerId, { text: row.text });
+        if (slot.byAnswer.size) redraw();
+      } catch { slots.delete(conversationId); }
+    },
+  };
+}
