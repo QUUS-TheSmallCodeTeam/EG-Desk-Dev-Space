@@ -343,3 +343,141 @@ test('15: declared: the egress line, the real-engine list and the capability spr
   for (const text of [RUN_PROJECT_TALK_TEXT.origin('가'), RUN_PROJECT_TALK_TEXT.receipt('가')]) assert.doesNotMatch(text, /\u2014/)
   assert.equal(surface.split('폴더에서 실행').length, baseSurface.split('폴더에서 실행').length); assert.equal(surface.includes('에서 실행해요'), false)
 })
+
+// ---- lane PROJ2: the press shows at once as a request on its way (existing screen states only) ----
+function cut(text, from, to) {
+  const a = text.indexOf(from); assert.ok(a >= 0, `found: ${from}`); assert.equal(text.indexOf(from, a + 1), -1, `once: ${from}`)
+  const b = text.indexOf(to, a + from.length); assert.ok(b > a, `end: ${to}`)
+  return text.slice(a, b + to.length)
+}
+// The status line's three statements and the composer's block line, cut from the surface and run with plain stand-ins.
+function statusLine(text, { asking, requests = [], run = null }) {
+  const source = cut(text, '        const pending = threadRequests.find(', ': codexRunLabel(run);')
+  const args = ['threadRequests', 'activeThread', 'run', 'codex', 'bindingHeld', 'codexRunLabel']
+  const values = [requests, { id: 'th1' }, run, { chatProtocol: {} }, false, r => (r ? '응답 중' : '준비됨')]
+  if (asking !== undefined) { args.push('runProjectTalkAsking'); values.push(id => asking === true && id === 'th1') }
+  return new Function(...args, `${source}\nreturn { status, statusText, pending: pending ? pending.status : null };`)(...values)
+}
+function sendBlocked(text, { asking, isSending = false, replyNow = false }) {
+  const source = cut(text, '              const sendingBlocked = ', '&& !replyNow;')
+  const args = ['codex', 'replyNow', 'activeThread'], values = [{ isSending }, replyNow, { id: 'th1' }]
+  if (asking !== undefined) { args.push('runProjectTalkAsking'); values.push(id => asking === true && id === 'th1') }
+  return !!new Function(...args, `${source}\nreturn sendingBlocked;`)(...values)
+}
+const askingFact = chat => new Function('runProjectTalkChat', `${cut(surface, '  function runProjectTalkAsking(threadId) {', '\n')}\nreturn runProjectTalkAsking;`)(chat)
+
+test('16: on: right after the press (before the judgment) the room shows the existing "being sent" state; after the judgment exactly one send and the state is gone', async () => {
+  let release
+  const w = sendWorld({ answer: () => new Promise(resolve => { release = () => resolve({ status: 'pick', index: 0, pickId: 'pick-1', receiptText: '이 요청은 logistics-app에서 실행해요' }) }) })
+  const frames = []
+  const asking = askingFact(w.controller)
+  w.bridge.redrawForRunProjectTalk = () => { frames.push({ asking: asking('th1'), line: statusLine(surface, { asking: asking('th1') }), blocked: sendBlocked(surface, { asking: asking('th1') }), sends: w.log.sends.length }) }
+  assert.equal(asking('th1'), false)
+  const first = w.bridge.runProjectTalkSend({})
+  // synchronously after the press: nothing was read or asked yet, and the screen was already drawn again as 'being sent'
+  assert.equal(w.log.asked.length, 0); assert.equal(w.log.sends.length, 0)
+  assert.deepEqual(frames, [{ asking: true, line: { status: 'submitting', statusText: '요청 보내는 중', pending: 'submitting' }, blocked: true, sends: 0 }])
+  assert.equal(asking('th2'), false) // the other room is not marked
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(await w.bridge.runProjectTalkSend({}), undefined) // a second press joins nothing new: one question, and the composer says why (the existing block)
+  assert.equal(w.log.asked.length, 1); assert.equal(w.log.sends.length, 0)
+  release(); assert.deepEqual(await first, { requestId: 'req-1', accepted: true })
+  assert.equal(w.log.asked.length, 1); assert.equal(w.log.sends.length, 1); assert.equal(w.log.sends[0].target.projectId, 'p1')
+  assert.equal(frames.length, 2) // one redraw when the question opened, one when it closed (before the send draws its own bubble)
+  assert.deepEqual(frames[1], { asking: false, line: { status: 'ready', statusText: '준비됨', pending: null }, blocked: false, sends: 0 })
+  assert.equal(asking('th1'), false)
+  // no question (nothing to name): no 'being sent' frame of this flow at all, the send is the ordinary one
+  const lonely = sendWorld({ projects: {} }); const lonelyFrames = []
+  lonely.bridge.redrawForRunProjectTalk = () => lonelyFrames.push(lonely.controller.asking('th1'))
+  await lonely.bridge.runProjectTalkSend({})
+  assert.deepEqual(lonelyFrames, [true, false]); assert.equal(lonely.log.asked.length, 0); assert.equal(lonely.log.sends.length, 1)
+  const blocked = sendWorld({ room: { status: 'loading', value: null }, block: 'blocked' }); const blockedFrames = []
+  blocked.bridge.redrawForRunProjectTalk = () => blockedFrames.push(1)
+  await blocked.bridge.runProjectTalkSend({}); assert.deepEqual(blockedFrames, []) // not asked: nothing claims 'being sent'
+})
+
+test('17: a failed, refused or timed-out judgment: one send in the project the room had, and the "being sent" state ends', async () => {
+  const refused = async () => { throw new Error('bridge down') }
+  for (const answer of [{ status: 'none' }, { status: 'none', reason: 'timeout' }, { status: 'error' }, refused]) {
+    const w = sendWorld({ answer }); const frames = []
+    w.bridge.redrawForRunProjectTalk = () => frames.push(w.controller.asking('th1'))
+    assert.deepEqual(await w.bridge.runProjectTalkSend({}), { requestId: 'req-1', accepted: true })
+    assert.deepEqual(w.log.sends, [{ threadId: 'th1', target: null, done: true, owner: false }])
+    assert.deepEqual(frames, [true, false]); assert.equal(w.log.asked.length, 1); assert.equal(w.threads.th1.requestProjectTarget, null)
+  }
+  // the bridge answers with an HTTP failure after its own time limit
+  const w = sendWorld({})
+  const realPick = w.controller.pick.bind(w.controller); let picks = 0
+  w.controller.pick = async input => { picks++; await realPick(input); return null }
+  await w.bridge.runProjectTalkSend({}); assert.equal(picks, 1); assert.equal(w.log.sends.length, 1); assert.equal(w.log.sends[0].target, null)
+})
+
+test('18: the draft or the room moved while the judgment was open: nothing is sent and the person is told with the existing lines', async () => {
+  // the real notice method, with the surface's own helpers as stand-ins
+  const noticeWorld = w => {
+    const shown = []
+    const method = block(surface, '      runProjectTalkUnsent(threadId, binding) {')
+    const make = new Function('state', 'ChatState', 'getCodexThreadById', 'showMemoManualSendNotice', 'runProjectTalkModule', 'updateThreadById', 'emit', `return ({ ${method} });`)
+    const part = make(w.state, { clientThreadBinding: thread => thread?.id }, (s, id) => w.threads[id], (thread, kind) => shown.push([thread.id, kind]), () => Talk,
+      (id, change) => { w.threads[id] = change(w.threads[id]) }, () => shown.push(['emit']))
+    w.bridge.runProjectTalkUnsent = part.runProjectTalkUnsent
+    return shown
+  }
+  const pick = { status: 'pick', index: 0, pickId: 'pick-1', receiptText: 'x' }
+  const moved = sendWorld({ answer: state => { state.codex.threadDrafts.th1 = '고쳐 쓴 초안'; return pick } })
+  const movedShown = noticeWorld(moved)
+  assert.equal(await moved.bridge.runProjectTalkSend({}), undefined)
+  assert.equal(moved.log.sends.length, 0); assert.equal(moved.threads.th1.requestProjectTarget, null); assert.equal(moved.controller.asking('th1'), false)
+  assert.deepEqual(movedShown, [['th1', 'draft-edited']]) // the existing 'input changed' line, in the room in front
+  assert.equal(moved.threads.th1.sendError, undefined); assert.equal(moved.state.codex.threadDrafts.th1, '고쳐 쓴 초안')
+  assert.equal(surface.split("data: { testid: 'chat-edited-draft-notice' },\n        }, '입력이 바뀌어 확인 중이던 요청은 보내지 않았습니다. 내용을 확인한 뒤 직접 다시 보내세요.'));").length, 2) // that line's words are the base's
+  // the person set this request's project by hand meanwhile: the same line, nothing replaced
+  const chosen = sendWorld({ answer: (state, threads) => { threads.th1 = { ...threads.th1, requestProjectTarget: { boardId: 'b2', projectId: 'p2' } }; return pick } })
+  const chosenShown = noticeWorld(chosen)
+  assert.equal(await chosen.bridge.runProjectTalkSend({}), undefined)
+  assert.equal(chosen.log.sends.length, 0); assert.deepEqual(chosen.threads.th1.requestProjectTarget, { boardId: 'b2', projectId: 'p2' }); assert.deepEqual(chosenShown, [['th1', 'draft-edited']])
+  // the person left the room: its draft stays, one line waits there, the room in front is untouched
+  const left = sendWorld({ answer: state => { state.codex.activeThreadId = 'th2'; return pick } })
+  const leftShown = noticeWorld(left)
+  assert.equal(await left.bridge.runProjectTalkSend({}), undefined)
+  assert.equal(left.log.sends.length, 0); assert.equal(left.threads.th1.requestProjectTarget, null); assert.equal(left.threads.th2.requestProjectTarget, null)
+  assert.equal(left.threads.th1.sendError, Talk.RUN_PROJECT_TALK_TEXT.unsent); assert.equal(left.threads.th2.sendError, undefined); assert.deepEqual(leftShown, [['emit']])
+  assert.equal(left.state.codex.threadDrafts.th1, '이번엔 logistics-app에서 해줘')
+  // the room is gone: nothing to say, nothing thrown
+  const gone = sendWorld({ answer: (state, threads) => { delete threads.th1; return pick } })
+  const goneShown = noticeWorld(gone)
+  assert.equal(await gone.bridge.runProjectTalkSend({}), undefined); assert.equal(gone.log.sends.length, 0); assert.deepEqual(goneShown, [])
+  // the draft moved while the folders were still being read: the same
+  const early = sendWorld({ answer: pick }); const earlyShown = noticeWorld(early)
+  const read = early.bridge.readRequestProject
+  early.bridge.readRequestProject = async boardId => { early.state.codex.threadDrafts.th1 = '읽는 사이 바뀜'; return read(boardId) }
+  assert.equal(await early.bridge.runProjectTalkSend({}), undefined)
+  assert.equal(early.log.asked.length, 0); assert.equal(early.log.sends.length, 0); assert.deepEqual(earlyShown, [['th1', 'draft-edited']])
+  // a pick that was sent says nothing of the kind
+  const fine = sendWorld({ answer: { ...pick, receiptText: '이 요청은 logistics-app에서 실행해요' } }); const fineShown = noticeWorld(fine)
+  await fine.bridge.runProjectTalkSend({}); assert.equal(fine.log.sends.length, 1); assert.deepEqual(fineShown, [])
+})
+
+test('19: off: the status line and the composer block give exactly what the base gives; the new words live in the one constant', () => {
+  const baseStatus = ({ requests = [], run = null }) => {
+    const source = cut(baseSurface, '        const pending = threadRequests.find(', ': codexRunLabel(run);')
+    return new Function('threadRequests', 'activeThread', 'run', 'codex', 'bindingHeld', 'codexRunLabel', `${source}\nreturn { status, statusText, pending: pending ? pending.status : null };`)(
+      requests, { id: 'th1' }, run, { chatProtocol: {} }, false, r => (r ? '응답 중' : '준비됨'))
+  }
+  const baseBlocked = ({ isSending = false, replyNow = false }) => !!new Function('codex', 'replyNow', `${cut(baseSurface, '              const sendingBlocked = ', '&& !replyNow;')}\nreturn sendingBlocked;`)({ isSending }, replyNow)
+  for (const requests of [[], [{ status: 'submitting' }], [{ status: 'unconfirmed' }], [{ status: 'accepted' }]]) for (const run of [null, { status: 'running' }]) {
+    // no controller (flag off: runProjectTalkChat stays null), and a harness that cuts the fragment without the module function
+    for (const asking of [false, undefined]) assert.deepEqual(statusLine(surface, { asking, requests, run }), baseStatus({ requests, run }))
+  }
+  for (const isSending of [false, true]) for (const replyNow of [false, true]) for (const asking of [false, undefined]) assert.equal(sendBlocked(surface, { asking, isSending, replyNow }), baseBlocked({ isSending, replyNow }))
+  assert.equal(askingFact(null)('th1'), false); assert.equal(askingFact({ asking() { throw new Error('x') } })('th1'), false)
+  // an open reply of the working run still sends at once (the question is not asked for a busy room either)
+  assert.equal(sendBlocked(surface, { asking: true, replyNow: true }), false)
+  // a real request state wins over the question's stand-in
+  assert.deepEqual(statusLine(surface, { asking: true, requests: [{ status: 'unconfirmed' }] }), { status: 'unconfirmed', statusText: '접수 상태 확인 필요', pending: 'unconfirmed' })
+  // words: nothing new in the surface; one new sentence in the constant
+  for (const words of ['요청 보내는 중', '요청을 보내는 중입니다.', '입력이 바뀌어 확인 중이던 요청은 보내지 않았습니다.']) assert.equal(surface.split(words).length, baseSurface.split(words).length)
+  assert.deepEqual(Object.keys(Talk.RUN_PROJECT_TALK_TEXT), ['origin', 'receipt', 'unsent'])
+  assert.equal(Talk.RUN_PROJECT_TALK_TEXT.unsent, '확인하던 요청은 보내지 않았습니다. 초안은 그대로입니다.'); assert.doesNotMatch(Talk.RUN_PROJECT_TALK_TEXT.unsent, /\u2014/)
+  assert.equal(surface.includes('확인하던 요청은'), false)
+})

@@ -337,6 +337,8 @@ export const RUN_PROJECT_TALK_TEXT = Object.freeze({
   origin: name => `${name} 폴더에서 실행`,
   /** The receipt under the answer of a request whose run project was changed by talk. */
   receipt: name => `이 요청은 ${name}에서 실행해요`,
+  /** The line a room keeps when the request whose question was open was not sent because the person had left the room (same room: the existing 'input changed' line). */
+  unsent: '확인하던 요청은 보내지 않았습니다. 초안은 그대로입니다.',
 });
 export const RUN_PROJECT_MAX_CANDIDATES = 3;
 /** How many Boards' project links are read (local reads) to find the candidates. */
