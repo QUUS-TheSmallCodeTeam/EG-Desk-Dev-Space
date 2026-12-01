@@ -167,7 +167,8 @@ test('on: a new card and a card beside its opener keep the wider clear space; gr
 test('surface: the flag is read only by arranging actions, and each of them falls back to the old arguments when off', () => {
   // Every reader of the value, by the function it sits in.
   const uses = script.split('\n').map((line, i) => [i + 1, line]).filter(([, line]) => /arrangeGapUi|arrangeGapWorldNow|ArrangeGap\b/.test(line));
-  assert.equal(uses.length, 13, uses.map(([n, line]) => `${n}: ${line.trim().slice(0, 80)}`).join('\n'));
+  // Round n (Main): ONTOLINK2's beside-the-chat placement for a memory window opened from a receipt is a new-window placement too, so it reads the gap (14).
+  assert.equal(uses.length, 14, uses.map(([n, line]) => `${n}: ${line.trim().slice(0, 80)}`).join('\n'));
   const tidy = cut('    const arrangeSelection = () => {', '    // --- [그룹으로 묶기]');
   assert.match(tidy, /visible: safeWorldBox\(\), obstacles,\n\s+\.\.\.\(typeof arrangeGapUi !== 'undefined' && arrangeGapUi != null \? \{ gap: arrangeGapWorldNow\(\) \} : \{\}\) \}\);/);
   const fresh = cut('  function resolveCanvasCardPlacement(kind, options = {}) {', '  // Cycle 12 (EGDeskWorkPlacement.sys.mjs).');

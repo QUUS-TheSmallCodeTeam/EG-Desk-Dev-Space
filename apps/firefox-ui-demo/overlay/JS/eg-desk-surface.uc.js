@@ -5643,6 +5643,20 @@
       return false;
     } catch { return false; }
   }
+  // Lane FXSTRONG: the Board name in a window head is about to change (called by addViewToBoard and removeViewFromBoard right before the heads are
+  // written again, so a change by talking and one through the Board menu show the same result). The name element still holds the old name: it is
+  // handed to the V9-FXSTRONG CSS block, which lets it leave upward while the new one comes up, on a ground that fades. Classes and one attribute
+  // on the head only: no camera, no scroll, no focus, no place (a head that is off screen stays off screen). Look off: returns before any write.
+  function talkFxBoardName(view) {
+    try {
+      const fx = talkFx();
+      const shell = view?._deskWindowShell;
+      if (!fx || !shell?.boardMetadata) return false;
+      const was = shell.boardMetadata.hidden ? '' : String(shell.boardMetadata.textContent || '');
+      const shown = fx.name(shell.boardMetadata, was);
+      return (shell.boardMenu ? fx.name(shell.boardMenu) : false) || shown;
+    } catch { return false; }
+  }
   // A target drawn again by the chat: continues (or starts) the mark of its id. Returns the element, so a draw can wrap what it returns.
   function talkFxPaint(element, id) { try { if (element) talkFx()?.paint(element, id); } catch {} return element; }
   // A receipt line made in this window: comes in the first time it is drawn. Returns the element.
@@ -7271,6 +7285,7 @@
     if (change.from) markBoardMembershipDirty(state.boards.projections[change.from], 'board-member-move', view);
     bindViewToBoard(view, target, change.member);
     markBoardMembershipDirty(target, 'board-member-add', view);
+    if (typeof talkFxBoardName === 'function') talkFxBoardName(view); // V9-FXSTRONG: the head shows the name change (look on only)
     syncAllDeskWindowBoardMetadata();
     refreshDeskMinimap();
     return true;
@@ -7287,6 +7302,7 @@
     if (change.changed) applyBoardMembershipPatches(change);
     markBoardMembershipDirty(owner, 'board-member-remove', view);
     unbindViewFromBoard(view);
+    if (typeof talkFxBoardName === 'function') talkFxBoardName(view); // V9-FXSTRONG: the head shows the name change (look on only)
     syncAllDeskWindowBoardMetadata();
     refreshDeskMinimap();
     return true;

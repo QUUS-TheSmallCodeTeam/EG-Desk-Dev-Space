@@ -5,13 +5,19 @@
 // returns false before any write. Pure: no DOM lookups, no words; timers are handed in by the window (none of this scope's own).
 export const TALKFX_PULSE_CLASS = 'egd-talkfx-pulse';
 export const TALKFX_IN_CLASS = 'egd-talkfx-in';
+// Lane FXSTRONG: a Board name in a window head that changed. The class is on for the pulse time; the old name (if one was shown)
+// rides in the attribute so the V9-FXSTRONG CSS block can let it leave upward while the new one comes up. Both are taken off together.
+export const TALKFX_NAME_CLASS = 'egd-talkfx-name';
+export const TALKFX_NAME_WAS_ATTR = 'data-egd-fx-was';
+export const TALKFX_NAME_SWAP_MS = 240; // the CSS block's swap time
+export const TALKFX_FADE_MS = 1200; // the CSS block's ring and ground fade time (the class stays for TALKFX_PULSE_MS)
 export const TALKFX_PULSE_MS = 1300; // the CSS block's pulse time (kept equal by the lane test)
 export const TALKFX_IN_MS = 320; // the CSS block's fade time
 export const TALKFX_WAIT_MS = 5000; // how long a mark waits for the redraw that shows its target
 const SEEN_MAX = 400;
 
 /**
- * createTalkFx({ isOn, setTimer, clearTimer, now }) → { mark, paint, pulse, enter, once }.
+ * createTalkFx({ isOn, setTimer, clearTimer, now }) → { mark, paint, pulse, name, enter, once }.
  * - mark(id): the change named id was applied now; the next paint(element, id) starts the pulse there.
  * - paint(element, id): called by every draw of the target. Starts the pulse on the first draw after mark and continues it
  *   (same point in time, by a negative animation delay) on an element drawn again while it runs. Nothing marked: a read, no write.
@@ -27,7 +33,7 @@ export function createTalkFx({ isOn, setTimer, clearTimer, now = () => Date.now(
   const asked = new Set();
   const running = new WeakMap(); // element → timer id
   const cap = (store) => { while (store.size > SEEN_MAX) store.delete(store.keys().next().value); };
-  function show(element, className, elapsed, total) {
+  function show(element, className, elapsed, total, attribute = null) {
     if (!element?.classList || !canTime) return false; // without a timer the mark could never be taken off again
     const left = Math.max(0, total - elapsed);
     if (left <= 0) return false;
@@ -38,7 +44,7 @@ export function createTalkFx({ isOn, setTimer, clearTimer, now = () => Date.now(
       if (elapsed > 0) element.style?.setProperty?.('animation-delay', `-${Math.round(elapsed)}ms`);
       else element.style?.removeProperty?.('animation-delay');
       running.set(element, setTimer(() => {
-        try { running.delete(element); element.classList.remove(className); element.style?.removeProperty?.('animation-delay'); } catch { /* the element is gone */ }
+        try { running.delete(element); element.classList.remove(className); element.style?.removeProperty?.('animation-delay'); if (attribute) element.removeAttribute?.(attribute); } catch { /* the element is gone */ }
       }, left));
       return true;
     } catch { return false; }
@@ -66,6 +72,15 @@ export function createTalkFx({ isOn, setTimer, clearTimer, now = () => Date.now(
     pulse(element) {
       if (!on()) return false;
       return show(element, TALKFX_PULSE_CLASS, 0, TALKFX_PULSE_MS);
+    },
+    // name(element, was): the Board name element of a window head is about to show another name; was is the name shown until now ('': none).
+    name(element, was = '') {
+      if (!on() || !element?.classList || !canTime) return false;
+      try {
+        if (typeof was === 'string' && was) element.setAttribute?.(TALKFX_NAME_WAS_ATTR, was);
+        else element.removeAttribute?.(TALKFX_NAME_WAS_ATTR);
+      } catch { return false; }
+      return show(element, TALKFX_NAME_CLASS, 0, TALKFX_PULSE_MS, TALKFX_NAME_WAS_ATTR);
     },
     enter(element, id) {
       if (!id) return false;
