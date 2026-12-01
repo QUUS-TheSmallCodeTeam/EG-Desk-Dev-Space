@@ -1,7 +1,7 @@
 # 2026-12-02 사용자가 준 링크. ~/.claude/eg-library.tsv에 사람이 붙여 넣을 줄(에이전트는 ~/.claude를 바꾸지 않음)
 # 형식: url<TAB>name<TAB>type<TAB>tags<TAB>description (검토 결과는 docs/references/reference-adoption-map.md에 이어 적음)
 https://github.com/anthropics/claude-quickstarts/tree/main/managed-agents/knowledge-wiki	claude-knowledge-wiki	git	ontology,wiki,managed-agents,memory	Anthropic quickstart(MIT): Managed Agents가 문서 묶음에서 md 위키를 만듦. 판정 일부만 가져옴: 구조 lint, 충돌·대체 표기 규칙, 사실 단위 출처+as-of. 클라우드 memory store는 도입 안 함
-https://github.com/makepad/relax	makepad-relax	git	rust,jit,live-patch,agent-tooling	Rust JIT와 실행 중 패치 컴파일러(MIT, 실험 단계). 제품 도입 대상 아님. 실행 중인 앱에 묻고 조작하는 inspect 통로와 반영 지연 측정 습관만 참고
+https://github.com/makepad/relax	makepad-relax	git	rust,jit,live-patch,agent-tooling	Rust JIT와 실행 중 패치 컴파일러(MIT, 실험 단계, macOS arm64 시험됨). 백엔드는 러스트로(owner 11-29, AGENT_LLM_WIKI_DESIGN §14.5). 판정 개발 도구로 시험 가치 있음: helper-rust의 고치고 돌리는 시간 단축. 출시 빌드는 cargo 그대로. C 의존(rusqlite bundled, tree-sitter)은 그대로 안 돌 수 있음(미확인)
 https://github.com/google-gemini/demolab/tree/main/skills/gemini-frontend-design	gemini-frontend-design	git	design,skill,frontend	Gemini 프런트엔드 디자인 스킬(Apache-2.0). 판정 일부만 가져옴: 캡슐 모양은 누를 수 있는 것·실제 상태에만, 가짜 LIVE 점 금지, 카드 안 상자 중첩 금지, 캡처 전 코드 자가 감사
 https://github.com/trina-app/community-humanizer	community-humanizer	git	copy,voice	Reddit·클리앙 댓글을 단골처럼 쓰는 Claude Code 스킬(MIT, 한국어 지원). 판정 일부만 가져옴: 의도적 오타는 효과 없음(사람 흉내 QA 근거), ADDED 점검 틀. AI가 안 쓴 척하는 페르소나는 도입 안 함
 https://github.com/fzakaria/tabernetes	tabernetes	git	kubernetes,wasm,tabs-as-nodes	브라우저 탭을 k8s 노드로 쓰는 실험(MIT). 판정 관련 없음

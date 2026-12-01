@@ -900,7 +900,7 @@ README, 핵심 파일, 모델 카드 기준이다. 코드를 받아 실행해 �
 | 링크 | 판정 | 가져올 것 | 가져오지 않을 것 |
 |---|---|---|---|
 | anthropics/claude-quickstarts managed-agents/knowledge-wiki | 일부만 | 온톨로지 구조 lint(끊긴 참조, 고아 노드, 별칭 중복, 읽기 전용), 충돌·대체 표기(새 관측이 이기되 옛 값은 날짜·출처와 남김, 판단 불가면 둘 다 두고 충돌 표시, 사람 결정 우선), 사실 단위 출처+as-of 표시(V13, V14) | Managed Agents memory store(클라우드 반출), md 원본, 병렬 직접 쓰기(README가 약 5% 유실을 적음) |
-| makepad/relax | 아이디어만 | 실행 중인 앱에 묻고 조작하는 inspect 통로, 반영 지연을 재는 습관 | 코드(Rust JIT, 스택 다름) |
+| makepad/relax | 개발 도구로 시험 가치 있음(정정: 첫 검토는 우리 백엔드를 Node로만 보고 낸 잘못된 판정이었다. 백엔드는 러스트로가 owner 결정이다, AGENT_LLM_WIKI_DESIGN §14.5) | helper-rust(egdesk-helper, terminal-worker, code-map)의 고치고 돌리는 시간 단축(저장 뒤 함수 단위 패치, 저장 시 시험 재실행, 실행 중 질의). 먼저 code-map 시험 묶음을 relax test로 돌려 cargo test와 시간 비교 | 출시 빌드(README도 cargo build --release로 하라고 함), C 코드를 빌드하는 의존(rusqlite bundled, tree-sitter 문법)은 relax_api 경계가 필요할 수 있음(미확인, KNOWN_GAPS.md 안 읽음) |
 | google-gemini/demolab gemini-frontend-design | 일부만 | 캡슐·테두리 모양은 누를 수 있는 것과 실제 상태에만, 가짜 LIVE 점·장식 번호 금지, 카드 안 상자 중첩 금지, 카드 한 장 글자 크기 3단계 후보(V5 사람 결정), 캡처 전 코드 자가 감사와 두 창 크기 캡처 | hero, 대담한 일회성 미감, 스크롤 연출, 13px 하한, 모바일 캡처, 마케팅 문구 |
 | trina-app/community-humanizer | 일부만 | 의도적 오타는 효과가 없었다는 측정(사람 흉내 검토는 오타보다 망설임과 되돌아가기 비중), 원문에 없는 주장을 찾는 ADDED 틀(영수증이 기록보다 더 말하는지 점검) | AI가 쓰지 않은 척하는 페르소나(P7, P16과 충돌), 설치와 실행 파이프라인 |
 | fzakaria/tabernetes | 관련 없음 | 없음(탭을 연산 노드로 쓰는 실험) | 전부 |
