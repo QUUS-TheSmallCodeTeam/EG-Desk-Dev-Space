@@ -116,7 +116,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_BOARD_THREAD_BIND', // round k (L77): a Board Thread's Board id (kept in the chat store, read as the place layer's first origin Board, shown on the screen), default off; the check has no Board Thread rooms
            'EGDESK_SCREEN_MAP', // round m (L162): the screen's summary kept in the bridge for GET /v1/screen/snapshot, default off
            'EGDESK_BOARD_CONSENT', // round k (L78): Board-level consent for decision features in Board conversations, default off
-           'EGDESK_SCREEN_MAP', // round m (L161): GET /v1/introspect/db, a read-only description of the bridge's own stores; no chat runtime effect, default off
+           // round m (L161): GET /v1/introspect/db, a read-only description of the bridge's own stores; no chat runtime effect, default off
            'EGDESK_BOARD_TOPIC', // round l (L126): Board topic save/reuse choices (needs EGDESK_BOARD_CONSENT), default off
            'EGDESK_PLACE_TOPICS_GRAPH', // round l (L103): a Board's topics also written to the ontology graph (observation edges), default off; needs EGDESK_PLACE_TOPICS
            'EGDESK_PLACE_TOPICS', // round j (L70): place topics (recorded after a turn, shown on the Board, summary line in the place layer), default off; needs the Desk store like placeContext
