@@ -5,6 +5,7 @@
 import fs from 'node:fs'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
+import { addScreenLinks } from './egdesk-screen-links.mjs'
 import { fileURLToPath } from 'node:url'
 
 const SKIP_DIRS = new Set(['node_modules', 'vendor', '.git'])
@@ -532,7 +533,7 @@ export function repoRelative(root) {
 
 // eventLinks (L181, default off: the map is byte-identical to before): bridge SSE events -> overlay handler -> screen elements,
 // constant JSActor method names resolved inside one function, positional handler arguments at a direct same-file call.
-export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper', eventLinks = false } = {}) {
+export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper', eventLinks = false, fileLinks = false } = {}) {
   const uiFiles = uiDirs.flatMap(d => walk(path.join(root, d), root, n => /\.(uc\.js|sys\.mjs|mjs|js)$/.test(n) && !isTest(n)))
     .filter(f => !/\/vendor\//.test(f)).sort()
   const helperFiles = walk(path.join(root, helperDir), root, n => /\.mjs$/.test(n) && !isTest(n)).sort()
@@ -904,9 +905,16 @@ export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper
   // so a reader can tell that a function's recorded place still holds before it quotes the code.
   const sources = {}
   for (const f of [...uiFiles, ...helperFiles]) sources[f] = { sha1: createHash('sha1').update(read(f)).digest('hex') }
+  // L202: element -> other files (handlers, constants, imports, shared class/id strings); off unless asked, so a map without it is byte for byte as before.
+  let linkStats = null
+  if (fileLinks) {
+    const cssFiles = uiDirs.flatMap(d => walk(path.join(root, d), root, n => n.endsWith('.css'))).filter(f => !/\/vendor\//.test(f)).sort()
+    linkStats = addScreenLinks({ files: uiFiles, cssFiles, fileInfo, read, elements: outElements, statementText })
+  }
   const res = { root: { rel: repoRelative(root) }, sources, elements: outElements, endpoints, messages, modules, stores, tables, edges }
   if (sseEvents) res.sseEvents = sseEvents
   res.summary = summarize(res, { unresolvedSends: msgSends.filter(s => !s.name).length })
+  if (linkStats) res.summary.fileLinks = linkStats
   return res
 }
 
@@ -1210,14 +1218,16 @@ function sseSummary(r) {
 function main(argv) {
   let root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
   let out = null
+  let fileLinks = true // CLI: the L202 file links are on too (--no-file-links)
   let eventLinks = true // CLI: the L181 links are on; buildScreenMap() itself stays off unless asked
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--root') root = path.resolve(argv[++i])
     else if (argv[i] === '--out') out = path.resolve(argv[++i])
     else if (argv[i] === '--no-event-links') eventLinks = false
+    else if (argv[i] === '--no-file-links') fileLinks = false
     else { console.error(`unknown argument: ${argv[i]}`); process.exit(2) }
   }
-  const map = buildScreenMap({ root, eventLinks })
+  const map = buildScreenMap({ root, eventLinks, fileLinks })
   const json = JSON.stringify(map, null, 2) + '\n'
   if (out) { fs.mkdirSync(path.dirname(out), { recursive: true }); fs.writeFileSync(out, json) }
   else process.stdout.write(json)

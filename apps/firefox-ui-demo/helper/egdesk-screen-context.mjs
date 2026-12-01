@@ -189,12 +189,14 @@ function elementCandidates(branch, { snapshot, index, limits, messageWords = [] 
 }
 
 // ---- step 3 candidates from the map's edges -----------------------------------------------------------------------------------------------------
+export const screenIndexOf = indexOf // L202: the reach measure (scripts/egdesk-screen-reach.mjs) reads the same index
 export function codeAndDataFor(el, index, limits = SCREEN_CONTEXT_LIMITS) {
   const code = [], data = []
   const seenCode = new Set(), seenData = new Set()
   const addCode = (file, symbol, line, via) => { const key = `${file}#${symbol}`; if (file && symbol && !seenCode.has(key)) { seenCode.add(key); code.push({ file, symbol, line: line ?? null, via }) } }
   const addData = entry => { const key = `${entry.kind}:${entry.id}`; if (!seenData.has(key)) { seenData.add(key); data.push(entry) } }
   for (const fn of Array.isArray(el.fnChain) && el.fnChain.length ? el.fnChain : [el.fn]) addCode(el.file, fn, el.line, 'draws this element')
+  for (const l of Array.isArray(el.links) ? el.links : []) addCode(l.file, l.symbol, null, l.via) // L202: files the map links to this element (absent without the map's file links)
   for (const edge of index.callsByElement.get(el.id) ?? []) {
     const ep = index.endpointsById.get(edge.to)
     if (!ep) continue
