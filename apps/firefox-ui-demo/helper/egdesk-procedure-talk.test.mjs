@@ -343,6 +343,7 @@ test('screen controller: one request per finished turn, a receipt entry, a quest
   const answers = { '/v1/procedures/talk': { status: 'ask', text: '정말 뺄까요?', yes: '그렇게 하기', no: '그대로 두기', pendingId: 'p1' }, '/v1/procedures/talk/answer': { status: 'changed', receiptText: '절차 P v2: 4단계 삭제' },
     '/v1/procedures/talk/receipts?conversationId=c1': { receipts: [{ runId: 'r0', answerId: 'a0', text: '절차 P v2: 3단계 삭제' }] } }
   const c = createProcedureTalkController({ request: async (path, init) => { calls.push([path, init.method, init.body ? JSON.parse(init.body) : null]); return answers[path] }, invalidate: () => { draws += 1 } })
+  c.watch('k') // a turn seen running in this window
   await c.ensure('k', body); await c.ensure('k', body)
   assert.equal(calls.length, 1); assert.equal(c.entry('k').status, 'ask'); assert.equal(c.entry('k').text, '정말 뺄까요?')
   await c.answer('k', 'yes')
@@ -351,5 +352,5 @@ test('screen controller: one request per finished turn, a receipt entry, a quest
   assert.equal(c.receiptFor('c1', 'a0'), null); await new Promise(r => setTimeout(r, 0)); await new Promise(r => setTimeout(r, 0))
   assert.deepEqual(c.receiptFor('c1', 'a0'), { text: '절차 P v2: 3단계 삭제' })
   const failing = createProcedureTalkController({ request: async () => { throw new Error('down') } })
-  await failing.ensure('k', body); assert.deepEqual(failing.entry('k'), { status: 'none' })
+  failing.watch('k'); await failing.ensure('k', body); assert.deepEqual(failing.entry('k'), { status: 'none' })
 })

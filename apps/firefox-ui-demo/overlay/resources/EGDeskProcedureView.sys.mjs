@@ -338,6 +338,7 @@ export function procedureTalkRequest({ run, messages, clientThreadId } = {}) {
 export function createProcedureTalkController({ request, invalidate = () => {} } = {}) {
   const entries = new Map();
   const slots = new Map();
+  const watched = new Set(); // turns this window saw running: only those are asked once finished (an old turn found after a restart is never judged)
   const redraw = () => { try { invalidate(); } catch { /* drawing only */ } };
   const read = (result) => {
     if (result?.status === 'changed' && typeof result.receiptText === 'string' && result.receiptText) return { status: 'receipt', text: result.receiptText };
@@ -346,6 +347,10 @@ export function createProcedureTalkController({ request, invalidate = () => {} }
   };
   return {
     entry: (key) => entries.get(key) || null,
+    watch(key) { if (key && !watched.has(key)) { watched.add(key); if (watched.size > 400) watched.delete(watched.values().next().value); } },
+    /** May this finished turn be asked now: seen running in this window and not asked yet. */
+    due: (key) => watched.has(key) && !entries.has(key),
+    skip(key) { if (key && !entries.has(key)) entries.set(key, { status: 'none' }); },
     receiptFor(conversationId, answerId) {
       if (!conversationId || !answerId) return null;
       const slot = slots.get(conversationId);
@@ -363,7 +368,7 @@ export function createProcedureTalkController({ request, invalidate = () => {} }
       } catch { slots.delete(conversationId); }
     },
     async ensure(key, body) {
-      if (entries.has(key) || !body) return;
+      if (!watched.has(key) || entries.has(key) || !body) return;
       entries.set(key, { status: 'asking' });
       try {
         const entry = read(await request('/v1/procedures/talk', { method: 'POST', body: JSON.stringify(body) }));
