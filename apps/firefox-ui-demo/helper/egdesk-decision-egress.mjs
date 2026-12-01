@@ -186,6 +186,7 @@ export const EGRESS_SITES = Object.freeze({
   'egdesk-run-conditions-plan.mjs': ['command_output: plan builder; a capturing fetch that answers locally, nothing is sent'],
   'egdesk-terminal-judge.mjs': ['terminal_output', 'command_output'],
   'egdesk-memory-live-runner.mjs': ['memory_page: measurement tool; the public synthetic wiki only, through guardClient'],
+  'egdesk-membrain-batch.mjs': ['run_text: development tool (round m, L158); the MemBrain proposal flow (transition, fact, create) run over the turns Main passes: the masked conversation examples (owner-approved 2026-11-24, kept outside the repository) or synthetic test turns; with EGDESK_MEMBRAIN_REMEMBER_PREV on, the masked assistant excerpt before the turn (the example\'s prev text, up to 1500 characters) as the remembered content'],
   'egdesk-conversation-scenarios.mjs': ['run_text: scenario tool (L3 c21); rebuilds the beat\'s in-run person questions as the wire body through a recording fetch that never sends; the masked conversation examples are owner-approved and guarded by helper/egdesk-scenario-seed-guard.mjs'],
   // Measurement tool: drives the real runtime, whose own gates ask every kind before each request; synthetic pages in a temporary directory only.
   'egdesk-memory-journey.mjs': ['memory_page', 'speech_history: measurement tool over the real runtime and its own gates; public synthetic data only'],
