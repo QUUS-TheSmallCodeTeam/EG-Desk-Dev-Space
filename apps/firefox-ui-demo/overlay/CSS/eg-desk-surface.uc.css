@@ -14931,6 +14931,43 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-COMPOSER2-END */
 
+/* EGD-DESIGN-V9-MEMUSED-BEGIN */
+/* Ninth pass, lane MEMUSED (philosophy gap V14; flag EGDESK_MEMORY_USED_MARK). The newest answer that received memory rows carries
+   a small mark at the end of its time line: a glyph and the number of rows. It is as quiet as the time beside it and opens the
+   '기억 근거' panel. Paint only: the surface draws the button itself (also with the look off, as a plain button). */
+:root.egd-design-virtual .egd-codex-message-meta > button.egd-codex-message-memused {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--egdv-radius-pill);
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-codex-message-meta > button.egd-codex-message-memused > span[aria-hidden="true"] {
+  font-size: 0.7em;
+  opacity: 0.7;
+}
+:root.egd-design-virtual .egd-codex-message-meta > button.egd-codex-message-memused:hover {
+  background: var(--egd-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-codex-message-meta > button.egd-codex-message-memused:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-codex-message-meta > button.egd-codex-message-memused {
+  transition: none;
+}
+/* EGD-DESIGN-V9-MEMUSED-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
