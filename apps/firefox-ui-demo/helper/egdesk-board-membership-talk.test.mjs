@@ -262,7 +262,8 @@ test('10: off path in the code: asker, capability and screen pieces sit behind t
   assert.match(surface, /if \(codex\.boardMembershipTalkUi === true && run && run\.runId && typeof boardMembershipTalkChat !== 'undefined' && !BoardThread\.isBoardRoom\(activeThread\)\) \{/)
   assert.ok(surface.indexOf('let boardMembershipTalkChat = null;') > 0 && surface.indexOf('let boardMembershipTalkChat = null;') < surface.indexOf('boardMembershipTalkChat.receiptFor('))
   assert.match(surface, /if \(receiptBlock\) receiptBlock\.appendChild\(memberTalkLine\);\n\s+else messageStack\.insertBefore\(memberTalkLine, memberTalkAfter \? memberTalkAfter\.nextSibling : /)
-  assert.match(surface, /return target\.action === 'remove' \? removeViewFromBoard\(view\) : addViewToBoard\(view, target\.projectionId\); \/\/ \(EGDESK_BOARD_MEMBERSHIP_BY_TALK\)/) // the menu's own functions
+  // MERGE5: lane TALKFX keeps the same call and holds its result in 'applied' so the look can mark the card; either form is the menu's own functions.
+  assert.match(surface, /(?:return|const applied =) target\.action === 'remove' \? removeViewFromBoard\(view\) : addViewToBoard\(view, target\.projectionId\); \/\/ \(EGDESK_BOARD_MEMBERSHIP_BY_TALK\)/) // the menu's own functions
   assert.equal((surface.match(/boardMembershipTalkUi/g) || []).length, 4)
   const sites = EGRESS_SITES['egdesk-board-membership-talk.mjs']
   assert.equal(sites.length, 3); assert.match(sites[0], /^run_text:/); assert.match(sites[1], /^board_names:/); assert.match(sites[2], /^card_facts:.*never a card name, a memo/)
