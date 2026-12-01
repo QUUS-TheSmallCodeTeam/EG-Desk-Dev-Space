@@ -243,11 +243,28 @@ export function newThingNamePrompt({ message, maxChars = 40 }) {
 }
 
 /** The engine's one-off prompt for 'several things + the facts' (reply: one JSON object). count is the decision model's count (a hint, not a rule). */
-export function multiThingPrompt({ message, count, maxChars = 40, max = MAX_MULTI_THINGS }) {
+// Round m (L185, needs EGDESK_MEMBRAIN_MULTI_THING and EGDESK_MEMBRAIN_FACT_RECENT; words not approved yet, collected here only): "그리고 이 업체들은 모두 방문했고" points at the things earlier messages named. The writing
+// instruction then also shows the earlier messages and the names of the person's recorded things, only to resolve the pointing word.
+export const MAX_MULTI_KNOWN = 20
+export const MULTI_RECENT_RULE = 'The message may point at things named before ("these companies", "all of them"). Use the earlier messages and the list of known things below only to resolve such a pointing word. Every "name" must be a name that really appears in the message, in an earlier message or in the list; never invent a name. When a name equals a name in the list, write it exactly as in the list.'
+export const MULTI_RECENT_HEADING = 'Earlier messages of the person in this conversation (oldest first):'
+export const MULTI_KNOWN_HEADING = 'Known things of the person (names only):'
+/** The names of the things that already carry a fact (the person's recorded things), at most MAX_MULTI_KNOWN. */
+export function recordedFactNames(graph, { limit = MAX_MULTI_KNOWN } = {}) {
+  const recorded = new Set((Array.isArray(graph?.edges) ? graph.edges : []).filter(edge => (edge?.type ?? edge?.kind) === 'fact').map(edge => edge?.to ?? edge?.target))
+  const names = []
+  for (const item of conceptPool(graph, { limit: 100000 })) { if (recorded.has(item.id) && item.label && !names.includes(item.label)) names.push(item.label); if (names.length >= limit) break }
+  return names
+}
+export function multiThingPrompt({ message, count, maxChars = 40, max = MAX_MULTI_THINGS, earlier = [], known = [] }) {
+  const context = earlier.length || known.length
   return [
     'You maintain a knowledge base for EG-Desk. The person told facts about several real things of theirs (companies, people, equipment, accounts, documents) in one message.',
     `Number of things the person's message is about: ${count}.`,
     `Reply with only one JSON object: {"things":[{"name":"...","fact":"..."}]}. One entry per different thing the message states a fact about, at most ${max}, in the order of the message. "name" is the short name of the thing, 1 to ${maxChars} characters, in the language of the person's words; the same thing is never listed twice. "fact" is one line, in the language of the person's words, that says what the message states about that thing (stay with the person's words; add nothing). No code fence, no explanation.`,
+    ...(context ? ['', MULTI_RECENT_RULE] : []),
+    ...(earlier.length ? ['', `${MULTI_RECENT_HEADING}\n${earlier.map(item => `- ${item}`).join('\n')}`] : []),
+    ...(known.length ? ['', `${MULTI_KNOWN_HEADING}\n${known.map(item => `- ${item}`).join('\n')}`] : []),
     '', `[the message]\n${String(message).slice(0, 2000)}`,
   ].join('\n')
 }
