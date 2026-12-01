@@ -414,7 +414,7 @@ export function createLayoutHistory({ limit = LAYOUT_HISTORY_LIMIT, tolerance = 
 const snapDown = (value, grid) => Math.floor(value / (grid > 0 ? grid : 1)) * (grid > 0 ? grid : 1);
 
 export function arrangeWithoutOverlap({
-  items = [], gap = CANVAS_GAP_PX, grid = CANVAS_GRID_PX, wrapWidth = null, aspect = 16 / 9, obstacles = [], start = null,
+  items = [], gap = CANVAS_GAP_PX, grid = CANVAS_GRID_PX, wrapWidth = null, aspect = 16 / 9, obstacles = [], start = null, bounds: searchBounds = null,
 } = {}) {
   const seen = new Set();
   const list = [];
@@ -452,8 +452,12 @@ export function arrangeWithoutOverlap({
   const blockers = (Array.isArray(obstacles) ? obstacles : []).filter(item => !(item?.id != null && seen.has(item.id)))
     .map(toWorldRect).filter(rect => rect && rect.width > 0 && rect.height > 0);
   const grownBlock = { left: block.x - safeGap, top: block.y - safeGap, right: right(block) + safeGap, bottom: bottom(block) + safeGap };
+  let unplaced = false;
   if (blockers.some(rect => intersectsBox(rect, grownBlock))) {
-    const spot = nearestFreeCanvasSpot({ width: block.width, height: block.height, target: { x: block.x, y: block.y }, occupied: blockers, gap: safeGap });
+    // With `bounds` the search stays inside them; a null result then means no free spot there.
+    const spot = nearestFreeCanvasSpot({ width: block.width, height: block.height, target: { x: block.x, y: block.y }, occupied: blockers, gap: safeGap,
+      ...(searchBounds ? { bounds: searchBounds } : {}) });
+    if (!spot) unplaced = true;
     if (spot) {
       const moveX = spot.x - block.x;
       const moveY = spot.y - block.y;
@@ -462,7 +466,7 @@ export function arrangeWithoutOverlap({
     }
   }
   const original = new Map(list.map(item => [item.id, item.rect]));
-  return { placements: placed, bounds: block, changed: placed.some(item => !sameRect(item, original.get(item.id), 0)) };
+  return { placements: placed, bounds: block, unplaced, changed: placed.some(item => !sameRect(item, original.get(item.id), 0)) };
 }
 
 // [선택 N개 겹침 없이 정리] inside the visible area (world box of the safe
@@ -518,9 +522,44 @@ export function arrangeInVisibleArea({
   const packed = arrangeWithoutOverlap({
     items: blocks.map((block, index) => ({ id: `b${index}`, rect: block.rect })),
     gap, grid, obstacles, start: { x, y }, wrapWidth,
+    bounds: box ? { left: box.left + pad, top: box.top + pad, right: box.right - pad, bottom: box.bottom - pad } : null,
   });
+  // A chosen View never leaves the visible area: when no free spot inside it
+  // exists the blocks may overlap Views that are not chosen. A single block
+  // already fully inside stays where it is; the rest move together the least
+  // that puts the whole set inside (a set larger than the area in one
+  // direction keeps its start and its gaps there; it is never squeezed).
+  const placedById = new Map(packed.placements.map(item => [item.id, { ...item }]));
+  if (box) {
+    const clampInto = item => {
+      const maxX = Math.max(box.left, box.right - item.width);
+      const maxY = Math.max(box.top, box.bottom - item.height);
+      item.x = Math.min(maxX, Math.max(box.left, item.x));
+      item.y = Math.min(maxY, Math.max(box.top, item.y));
+    };
+    const inside = rect => rect.x >= box.left && rect.y >= box.top && right(rect) <= box.right && bottom(rect) <= box.bottom;
+    if (blocks.length === 1 && packed.unplaced && inside(blocks[0].rect)) {
+      Object.assign(placedById.get('b0'), plainRect(blocks[0].rect));
+    } else {
+      const all = unionRect([...placedById.values()]);
+      if (!inside(all)) {
+        const shift = { x: all.x, y: all.y, width: all.width, height: all.height };
+        clampInto(shift);
+        // Whole px toward the inside keep the gaps between the blocks exact; the
+        // exact amount is used only when whole px would pass the opposite edge.
+        const whole = (delta, floor, ceil) => {
+          const px = delta > 0 ? Math.ceil(delta) : Math.floor(delta);
+          return px < 0 ? Math.max(px, floor) : Math.min(px, ceil);
+        };
+        const dx = all.width > box.right - box.left ? 0 : whole(shift.x - all.x, box.left - all.x, box.right - right(all) > 0 ? box.right - right(all) : Infinity);
+        const dy = all.height > box.bottom - box.top ? 0 : whole(shift.y - all.y, box.top - all.y, box.bottom - bottom(all) > 0 ? box.bottom - bottom(all) : Infinity);
+        for (const item of placedById.values()) { item.x += dx; item.y += dy; }
+      }
+    }
+  }
   const placements = [];
-  packed.placements.forEach(placed => {
+  packed.placements.forEach(source => {
+    const placed = placedById.get(source.id);
     const block = blocks[Number(placed.id.slice(1))];
     if (!block) return;
     const dx = placed.x - block.rect.x;
