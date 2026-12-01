@@ -623,6 +623,7 @@ export async function dryRun({ graph, scenarios = COMPARE_SCENARIOS, variants = 
 // The walk is asked as the app asks it (planScreenContext) with the map (a file made by scripts/egdesk-screen-map.mjs), an optional screen snapshot and database description.
 // Scoring is mechanical and rough (an expected element is a human description, not a map id): see scoreScreenCase.
 export const SCREEN_MAX_CALLS_PER_CASE = 3 // one request per step: area, element, code_data
+export const SCREEN_MAX_CALLS_PER_CASE_TWO_STEP = 4 // L217: file, area, element, code_data
 
 const lower = value => String(value ?? '').toLowerCase()
 const fileMatches = (expected, got) => { const a = String(expected ?? ''), b = String(got ?? ''); return !!a && !!b && (a === b || a.endsWith('/' + b) || b.endsWith('/' + a)) }
@@ -692,7 +693,7 @@ const meanOf = values => { const v = values.filter(Number.isFinite); return v.le
  * runScreenEval({ providers, cases, map, snapshot?, db?, maxCalls?, timeoutMs?, budgetMs?, clock? }) → { providers, calls, maxCalls, capped, skippedCases, records }
  * One record per (case, provider): { case, provider, status, stopped, error, picked, score }. Each provider asks through the shared gate (run_text). A case that could pass the call cap is skipped, not sent.
  */
-export async function runScreenEval({ providers, cases, map, snapshot = null, db = null, maxCalls = DEFAULT_MAX_CALLS, timeoutMs = DEFAULT_COMPARE_TIMEOUT_MS, budgetMs, clock, rpm = Infinity, retryWaits = RETRY_WAITS_MS, now = Date.now, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+export async function runScreenEval({ providers, cases, map, snapshot = null, db = null, maxCalls = DEFAULT_MAX_CALLS, timeoutMs = DEFAULT_COMPARE_TIMEOUT_MS, budgetMs, clock, twoStep = false, rpm = Infinity, retryWaits = RETRY_WAITS_MS, now = Date.now, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
   if (!Array.isArray(providers) || !providers.length) throw new TypeError('at least one provider is needed')
   if (!Array.isArray(cases) || !cases.length) throw new TypeError('at least one case is needed')
   if (!Number.isSafeInteger(maxCalls) || maxCalls < 1) throw new RangeError('maxCalls must be a positive integer')
@@ -701,10 +702,10 @@ export async function runScreenEval({ providers, cases, map, snapshot = null, db
   let used = 0
   const records = [], skippedCases = []
   for (const c of cases) {
-    if (used + SCREEN_MAX_CALLS_PER_CASE * ready.length > maxCalls) { skippedCases.push(c.id); continue }
+    if (used + (twoStep ? SCREEN_MAX_CALLS_PER_CASE_TWO_STEP : SCREEN_MAX_CALLS_PER_CASE) * ready.length > maxCalls) { skippedCases.push(c.id); continue }
     for (const provider of ready) {
       const counting = { async decide(request) { used++; return provider.guarded.decide(request) } }
-      const result = await planScreenContext({ message: c.text, snapshot, map, db, client: counting, thresholds: provider.thresholds, timeoutMs, ...(budgetMs ? { budgetMs } : {}), ...(clock ? { clock } : {}) })
+      const result = await planScreenContext({ message: c.text, snapshot, map, db, client: counting, thresholds: provider.thresholds, timeoutMs, ...(budgetMs ? { budgetMs } : {}), ...(clock ? { clock } : {}), ...(twoStep ? { twoStep: true } : {}) })
       const error = result.reason && result.status !== 'none' ? result.reason : null
       // L175: a walk that fell back on a rate limit (even after the retries) was not judged
       const notJudged = error !== null && result.status === 'fallback' && (error === 'rate_limited' || provider.guarded.lastFailureRateLimited)
@@ -765,14 +766,14 @@ export function dryScreenClient(log = []) {
 }
 
 /** dryScreenEval({ cases, map, snapshot?, db? }) → { cases, requests, byCase[{ case, steps, requests, questions }], estimate }; sends nothing and needs no key. */
-export async function dryScreenEval({ cases, map, snapshot = null, db = null } = {}) {
+export async function dryScreenEval({ cases, map, snapshot = null, db = null, twoStep = false } = {}) {
   const byCase = []
   let requests = 0
   for (const c of cases) {
     const log = []
-    const result = await planScreenContext({ message: c.text, snapshot, map, db, client: dryScreenClient(log) })
+    const result = await planScreenContext({ message: c.text, snapshot, map, db, client: dryScreenClient(log), ...(twoStep ? { twoStep: true } : {}) })
     requests += log.length
     byCase.push({ case: c.id, status: result.status, steps: result.steps.map(s => s.step), requests: log.length, questions: log.map(r => r.questions.length), options: optionCounts(result.steps) })
   }
-  return { cases: cases.length, requests, byCase, estimate: { expected: cases.length * 3, max: cases.length * SCREEN_MAX_CALLS_PER_CASE } }
+  return { cases: cases.length, requests, byCase, estimate: twoStep ? { expected: cases.length * 4, max: cases.length * SCREEN_MAX_CALLS_PER_CASE_TWO_STEP } : { expected: cases.length * 3, max: cases.length * SCREEN_MAX_CALLS_PER_CASE } }
 }

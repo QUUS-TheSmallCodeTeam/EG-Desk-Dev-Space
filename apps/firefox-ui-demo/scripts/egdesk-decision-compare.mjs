@@ -24,6 +24,7 @@
 //     the sentence table then also shows a '<id>/<order> 구조' line with the part the model picked and its confidence)
 //   --live-screen --screen-eval <jsonl> --screen-map <json> [--snapshot <json>] [--db <json>] (L171: the screen -> code -> data walk of planScreenContext on an evaluation set: one JSON per line {id, text, area, elements[], code[{file,symbol}], data[{endpoint,module,table}], needsRuntime};
 //     --screen-map = the file of scripts/egdesk-screen-map.mjs --out; --snapshot = a GET /v1/screen/snapshot body or its .snapshot; --db = a GET /v1/introspect/db body; the table shows area hit, element/file/table recall and precision, steps and time; --only picks case ids; --dry sends nothing)
+//   --screen-two-step (L217, with --live-screen: the walk's first step picks a source file, a second step the screen area inside it; one more request per case, worst case 4)
 //   --provider-module file.mjs (repeatable; exports createCompareProvider({ env, readKey, fetchImpl }) → { name, client, thresholds? } | null)
 // Keys (values are never printed or written): env OPENAI_API_KEY / GEMINI_API_KEY (or GOOGLE_API_KEY); --key-file <provider>=<path> (a JSON with apiKey,
 //   or a line NAME=value); --data-dir <EG-Desk data dir> (reads its egdesk-decision-credential[-gemini].json, read only).
@@ -40,7 +41,7 @@ import { DEFAULT_COMPARE_TIMEOUT_MS, DEFAULT_MAX_CALLS, assertCompareProvider, a
 const KEY_ENV = Object.freeze({ openai: ['OPENAI_API_KEY'], gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] })
 const CREDENTIAL_FILES = Object.freeze({ openai: DECISION_CREDENTIAL_FILE, gemini: GEMINI_DECISION_CREDENTIAL_FILE })
 const SEED_GRAPH = new URL('../overlay/resources/ontology/graph.json', import.meta.url)
-const FLAGS = new Set(['--dry', '--json', '--live', '--live-facts', '--live-create', '--live-dropped', '--live-partial', '--live-change', '--live-change-conv', '--live-screen'])
+const FLAGS = new Set(['--dry', '--json', '--live', '--live-facts', '--live-create', '--live-dropped', '--live-partial', '--live-change', '--live-change-conv', '--live-screen', '--screen-two-step'])
 const VALUE_OPTIONS = new Set(['--providers', '--variants', '--max-calls', '--only', '--scenarios', '--thresholds', '--threshold', '--timeout-ms', '--pause-ms', '--rpm', '--graph', '--provider-module', '--recent', '--combos', '--key-file', '--data-dir', '--out', '--screen-eval', '--screen-map', '--snapshot', '--db'])
 
 class Usage extends Error {}
@@ -127,7 +128,7 @@ export function loadScreenInputs(opts, { read = file => fs.readFileSync(file, 'u
 export async function runScreenTask({ opts, screen, env, fetchImpl, readFile, importModule, print, printError }) {
   const emit = (value, secrets) => { const text = assertNoSecrets(JSON.stringify(value, null, 2), secrets); if (opts.out) fs.writeFileSync(path.resolve(opts.out), `${text}\n`); return text }
   if (opts.dry) {
-    const result = await dryScreenEval(screen)
+    const result = await dryScreenEval(opts.screenTwoStep ? { ...screen, twoStep: true } : screen)
     const text = emit(result, [])
     if (opts.json) print(text)
     else { print(`dry: nothing was sent. ${result.cases} cases, ${result.requests} requests built (one per step); expected ${result.estimate.expected} calls per provider, worst case ${result.estimate.max}; cap ${opts.maxCalls}`)
@@ -137,8 +138,8 @@ export async function runScreenTask({ opts, screen, env, fetchImpl, readFile, im
   const built = await buildProviders(opts, { env, fetchImpl, readFile, importModule })
   for (const s of built.skipped) printError(`skipped ${s.name}: ${s.reason}`)
   if (!built.providers.length) { printError('no usable provider: nothing was sent'); return 3 }
-  printError(`sending: ${built.providers.map(p => p.name).join(', ')}; ${screen.cases.length} cases, worst case ${screen.cases.length * 3 * built.providers.length} calls, cap ${opts.maxCalls}`)
-  const run = await runScreenEval({ providers: built.providers, cases: screen.cases, map: screen.map, snapshot: screen.snapshot, db: screen.db, maxCalls: opts.maxCalls, timeoutMs: opts.timeoutMs, ...(opts.rpm ? { rpm: opts.rpm } : {}) })
+  printError(`sending: ${built.providers.map(p => p.name).join(', ')}; ${screen.cases.length} cases, worst case ${screen.cases.length * (opts.screenTwoStep ? 4 : 3) * built.providers.length} calls, cap ${opts.maxCalls}`)
+  const run = await runScreenEval({ providers: built.providers, cases: screen.cases, map: screen.map, snapshot: screen.snapshot, db: screen.db, maxCalls: opts.maxCalls, timeoutMs: opts.timeoutMs, ...(opts.screenTwoStep ? { twoStep: true } : {}), ...(opts.rpm ? { rpm: opts.rpm } : {}) })
   const metrics = metricsScreen(run)
   const text = emit({ metrics, skipped: built.skipped, run }, built.secrets)
   if (opts.json) print(text)
