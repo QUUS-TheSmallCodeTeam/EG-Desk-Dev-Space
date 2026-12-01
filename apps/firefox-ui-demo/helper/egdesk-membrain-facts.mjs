@@ -92,6 +92,8 @@ export const MULTI_THING_TEXT = Object.freeze({
   count: (n, plus) => `${n}개${plus ? ' 이상' : ''}`,
   confirm: (count, said) => `이 대화에서 말한 새 대상 ${count}${objectParticle(count)} 온톨로지에 만들고 각각에 사실을 붙여 기록할까요? 이미 있는 이름은 그 대상에 붙입니다. "${said}"`,
   confirmPrev: (count, said) => `앞 답에서 말한 새 대상 ${count}${objectParticle(count)} 온톨로지에 만들고 각각에 내용을 붙여 기록할까요? 이미 있는 이름은 그 대상에 붙입니다. "${said}"`,
+  // L204: the names are only known when the engine writes them (after the confirmation), so the real numbers are shown in the result line
+  done: (created, attached) => `반영했습니다 (새로 만든 대상 ${created}개, 이미 있는 대상에 붙인 것 ${attached}개)`,
 })
 export const MULTI_THING_QUESTION = 'How many different real things does the message state a fact about (a company, a person, a piece of equipment, an account, a document)? Count the things the fact is about, not the sentences. A list of names that share one statement counts each name.'
 export const MULTI_THING_KINDS = Object.freeze({
