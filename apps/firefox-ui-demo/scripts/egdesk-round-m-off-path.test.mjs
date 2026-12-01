@@ -1,0 +1,229 @@
+// Round m (L209): with every round m flag off, the MemBrain decision path is the round l one (end of round l = 2b6d0efb).
+// The base code is taken out of git (`git archive`) into a temp folder and run on the same inputs as the current code:
+// the decision requests (questions, choices, input), the proposal / job results, the store graph after a confirm and the
+// engine prompts must be the same. Also: the stylesheet before the look's marker, the root class, and the bridge capabilities.
+// Fake decision client, fake engine, throwaway stores only. No real model or engine. Skipped (not failed) without git or the base commit.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { pathToFileURL, fileURLToPath } from 'node:url'
+
+export const BASE_COMMIT = '2b6d0efb'
+const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const TMP_ROOT = process.env.TMPDIR || '/Users/minsoocha/.aside/runtime/tmp'
+
+// ---- base checkout ----
+let repoRoot = null, baseDir = null, skipReason = null
+try {
+  repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim()
+  execFileSync('git', ['cat-file', '-e', `${BASE_COMMIT}^{commit}`], { cwd: repoRoot })
+  const rel = path.relative(repoRoot, appDir)
+  baseDir = fs.mkdtempSync(path.join(TMP_ROOT, 'm-off-base.'))
+  const archive = execFileSync('git', ['archive', BASE_COMMIT, path.join(rel, 'helper'), path.join(rel, 'overlay')], { cwd: repoRoot, maxBuffer: 1 << 29 })
+  execFileSync('tar', ['-x', '-C', baseDir], { input: archive })
+  baseDir = path.join(baseDir, rel)
+} catch (error) { skipReason = `git or base commit ${BASE_COMMIT} not available: ${String(error?.message ?? error).split('\n')[0]}` }
+process.on('exit', () => { try { if (baseDir) fs.rmSync(path.resolve(baseDir, '..', '..', '..'), { recursive: true, force: true }) } catch {} })
+const opts = { skip: skipReason ?? false }
+
+const load = async dir => ({
+  ontology: await import(pathToFileURL(path.join(dir, 'helper/egdesk-membrain-ontology.mjs'))),
+  store: await import(pathToFileURL(path.join(dir, 'helper/egdesk-ontology-store.mjs'))),
+  graphPath: path.join(dir, 'overlay/resources/ontology/graph.json'),
+})
+
+// ---- fake decision client: deterministic, scripted per message, records every request ----
+const USAGE = Object.freeze({ inputTokens: 1, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 1 })
+const choice = (value, confidence = 0.95) => ({ type: 'choice', choice: value, confidence, probabilities: [{ value, probability: confidence }, { value: '__other', probability: 0.02 }] })
+const hash = text => [...text].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7)
+const firstLine = request => String(request.input).replace(/^Message:\n/, '').split('\n')[0]
+const NONE = /^(no listed|none|__none|no |목록에 없음)/i
+function pick(q, want, seed) {
+  const values = (q.choices ?? []).map(c => c.value)
+  if (want === 'none') return values.find(v => NONE.test(v)) ?? values.at(-1)
+  if (want === 'first') return values.find(v => !NONE.test(v)) ?? values[0]
+  if (want === 'last') return values.at(-1)
+  if (typeof want === 'string' && values.includes(want)) return want
+  if (Array.isArray(want)) { const hit = want.find(v => values.includes(v)); if (hit) return hit }
+  return values[(hash(q.name + seed)) % values.length]
+}
+function fakeClient(script) {
+  const log = []
+  return { log, decide: async request => {
+    log.push(JSON.parse(JSON.stringify(request)))
+    const plan = script[firstLine(request)] ?? {}
+    const answers = Object.create(null)
+    for (const q of request.questions) {
+      const want = plan[q.name] ?? plan.default ?? 'last'
+      answers[q.name] = choice(pick(q, want, firstLine(request)), plan.confidence ?? 0.95)
+    }
+    return { answers, model: 'fake', usage: USAGE, latencyMs: 1 }
+  } }
+}
+
+// Invented messages: facts, plans, new vendors, several vendors, pointing words, mixed sentences, guidelines, general questions.
+const MESSAGES = [
+  { id: 'fact-ram', text: '맥북 메모리를 32GB로 올렸어.', plan: { plan: 'none', membrain_fact_kind: ['fact', 'changed'], membrain_fact_target: ['RAM', 'MacBook'] } },
+  { id: 'plan-done', text: '회사 서버를 서버 랙으로 옮겼어.', plan: { plan: 'first', default: 'first' } },
+  { id: 'new-vendor', text: '가나다 상사는 납기가 2주이고 결제는 월말이야.', plan: { membrain_fact_kind: 'fact', membrain_fact_target: 'none', default: 'none' } },
+  { id: 'many-vendors', text: '가나다 상사, 라마바 물산, 사아자 철강은 모두 이번 주에 방문했어.', plan: { membrain_fact_kind: 'fact', membrain_fact_target: 'none', default: 'last' } },
+  { id: 'pointing', text: '그렇게 알아둬.', plan: { membrain_fact_kind: ['other', 'fact'], default: 'last' } },
+  { id: 'pointing-company', text: '이 회사는 담당자가 박 부장이야.', plan: { membrain_fact_kind: 'fact', membrain_fact_target: 'none', default: 'last' } },
+  { id: 'mixed', text: '회사 서버를 서버 랙으로 옮겼어. 맥북 메모리는 32GB야. 내일 점심은 뭘 먹을지 모르겠다.', plan: { plan: 'none', membrain_fact_kind: 'other', statement: 'present', subject: '회사 서버', default: 'none' } },
+  { id: 'guideline', text: '네 생각을 고객대응 가이드라인으로 기억해둬.', plan: { membrain_fact_kind: ['other', 'fact'], membrain_fact_target: 'none', default: 'last' } },
+  { id: 'general-q', text: '파이썬에서 리스트를 정렬하는 방법이 뭐야?', plan: { default: 'last' } },
+  { id: 'create-future', text: '우리 회사 서버를 NAS 한 대로 바꿀 계획이야.', plan: { plan: 'none', membrain_fact_kind: 'other', statement: 'plan', subject: '회사 서버', default: 'none' } },
+  { id: 'changed-disk', text: '회사 서버 디스크를 2TB로 바꿨어.', plan: { plan: 'none', membrain_fact_kind: ['changed', 'fact'], membrain_fact_target: ['Disk', 'RAM'], default: 'last' } },
+  { id: 'short', text: '응', plan: { default: 'last' } },
+  { id: 'low-confidence', text: '메모리 좀 올렸던 것 같아.', plan: { plan: 'first', membrain_fact_kind: 'fact', membrain_fact_target: 'first', confidence: 0.4 } },
+]
+
+// All round l flag combinations that matter, every round m flag false (explicitly, or left out). ROUND_M_FLAGS.md list.
+const M_OFF = { newThing: () => false, factTargets: () => false, multiThing: () => false, factRecent: () => false, rememberPrev: () => false, split: () => false, splitBatch: () => false, guide: () => false }
+const L_ON = { factsEnabled: () => true, createEnabled: () => true, past: () => true, replace: () => true, recentContext: () => true, completeCheck: () => true, planSummary: () => true,
+  planQuestion: () => true, structureQuestion: () => true, subjectDetail: () => true, partialStep: () => true, changeFact: () => true, planTime: () => true }
+const CONFIGS = [
+  ['ontology only', {}],
+  ['facts', { factsEnabled: () => true }],
+  ['facts+create', { factsEnabled: () => true, createEnabled: () => true }],
+  ['all round l', L_ON],
+]
+
+const UUID = /(prop|job|conf)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g
+const norm = value => JSON.parse(JSON.stringify(value ?? null, (_k, v) => (v === undefined ? null : v)).replace(UUID, '$1-ID').replace(/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z/g, 'TIME').replace(/(changeId|confirmationId)":"[^"]+"/g, '$1":"ID"'))
+const turnN = n => ({ conversationId: 'c-off', runId: `r${n}`, answerId: `a${n}` })
+
+async function runSide(mod, flags, message, n) {
+  const dir = fs.mkdtempSync(path.join(TMP_ROOT, 'm-off-run.'))
+  const store = mod.store.openOntologyStore({ dbPath: path.join(dir, 'o.sqlite') })
+  store.importGraph(JSON.parse(fs.readFileSync(mod.graphPath, 'utf8')))
+  const client = fakeClient({ [message.text]: message.plan })
+  const prompts = []
+  const m = mod.ontology.createMembrainOntology({ enabled: () => true, store: () => store, client, now: () => 1_700_000_000_000,
+    writeText: async ({ prompt }) => { prompts.push(String(prompt)); return /short name/i.test(prompt) ? '가나다 상사' : '# 회사 서버\n\n새 내용입니다.' },
+    prevOf: async () => '앞 답: 가나다 상사는 납기가 2주입니다.', recentOf: async () => ['지난 메시지: 가나다 상사와 통화했어.'], ...flags })
+  const out = { proposeA: null, requests: null, job: null, graph: null, prompts: null }
+  try {
+    const proposed = await m.propose({ message: message.text, turn: turnN(n) })
+    out.proposeA = norm(proposed)
+    if (proposed?.status === 'proposal') {
+      const started = m.confirm({ proposalId: proposed.proposalId, turn: turnN(n) })
+      out.job0 = norm(started)
+      for (let i = 0; i < 200 && m.job(started.jobId)?.status === 'running'; i++) await new Promise(resolve => setTimeout(resolve, 5))
+      out.job = norm(m.job(started.jobId))
+      out.graph = norm(store.readGraph())
+    }
+    out.requests = norm(client.log)
+    out.prompts = norm(prompts)
+  } finally { store.close(); fs.rmSync(dir, { recursive: true, force: true }) }
+  return out
+}
+
+let sides = null
+const sidesOnce = async () => (sides ??= { base: await load(baseDir), cur: await load(appDir) })
+
+for (const [configName, config] of CONFIGS) {
+  for (const [offStyle, offFlags] of [['m flags false', M_OFF], ['m flags left out', {}]]) {
+    test(`off path (${configName}; ${offStyle}): ${MESSAGES.length} messages give the same requests, proposals, jobs, graph and prompts as ${BASE_COMMIT}`, opts, async () => {
+      const { base, cur } = await sidesOnce()
+      let proposals = 0, requests = 0; const kinds = new Set(), names = new Set()
+      for (const [index, message] of MESSAGES.entries()) {
+        const before = await runSide(base, config, message, index)
+        const after = await runSide(cur, { ...config, ...offFlags }, message, index)
+        assert.deepEqual(after.requests, before.requests, `${message.id}: decision requests`)
+        assert.deepEqual(after.proposeA, before.proposeA, `${message.id}: propose result`)
+        assert.deepEqual(after.job0, before.job0, `${message.id}: confirm result`)
+        assert.deepEqual(after.job, before.job, `${message.id}: job result`)
+        assert.deepEqual(after.graph, before.graph, `${message.id}: graph after confirm`)
+        assert.deepEqual(after.prompts, before.prompts, `${message.id}: engine prompts`)
+        requests += before.requests.length; if (before.proposeA?.status === 'proposal') { proposals += 1; kinds.add(before.proposeA.kind) }
+        for (const r of before.requests) for (const q of r.questions) names.add(q.name)
+      }
+      assert.ok(requests >= MESSAGES.length, `the fakes did reach the decision model (${requests} requests)`)
+      if (config === L_ON) { assert.ok(kinds.has('fact') && kinds.has('create'), `fact and create proposals both covered (${[...kinds]})`); assert.ok(names.has('membrain_fact_kind') && names.has('membrain_fact_target'), [...names].join()) }
+      if (config.factsEnabled || config.createEnabled) assert.ok(proposals >= 1, `at least one message was proposed in this config (${proposals})`)
+    })
+  }
+}
+
+test('off path: a round m flag that is not exactly true (function returning "on", 1, undefined) is still off', opts, async () => {
+  const { base, cur } = await sidesOnce()
+  const message = MESSAGES.find(item => item.id === 'new-vendor')
+  const before = await runSide(base, L_ON, message, 1)
+  for (const value of ['on', 1, undefined, null, 'true']) {
+    const flags = Object.fromEntries(Object.keys(M_OFF).map(key => [key, () => value]))
+    const after = await runSide(cur, { ...L_ON, ...flags }, message, 1)
+    assert.deepEqual(after.requests, before.requests, `value ${String(value)}`)
+    assert.deepEqual(after.proposeA, before.proposeA, `value ${String(value)}`)
+  }
+})
+
+test('off path sanity: turning NEW_THING on does change the new-vendor request (the cross test can tell the difference)', opts, async () => {
+  const { base, cur } = await sidesOnce()
+  const message = MESSAGES.find(item => item.id === 'new-vendor')
+  const before = await runSide(base, { ...L_ON }, message, 1)
+  const after = await runSide(cur, { ...L_ON, newThing: () => true }, message, 1)
+  assert.notDeepEqual(after.requests, before.requests)
+})
+
+// ---- screen: stylesheet and root class ----
+test('screen off: the stylesheet before the look marker is byte-identical to the base', opts, () => {
+  const rel = path.relative(repoRoot, path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css'))
+  const baseCss = execFileSync('git', ['show', `${BASE_COMMIT}:${rel}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 }).replace(/\r\n/g, '\n')
+  const curCss = fs.readFileSync(path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8').replace(/\r\n/g, '\n')
+  const begin = curCss.indexOf('/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====')
+  assert.ok(begin > 0)
+  assert.equal(curCss.slice(0, begin).replace(/\n+$/, ''), baseCss.replace(/\n+$/, ''), 'everything before the marker is the base stylesheet')
+  assert.doesNotMatch(curCss.slice(0, begin), /egd-design-virtual|egdv-/)
+})
+
+test('screen off: no pref and no capability leaves the root without the class and untouched', async () => {
+  const { watchDesignVirtual, designVirtualOn, DESIGN_VIRTUAL_CLASS } = await import(pathToFileURL(path.join(appDir, 'overlay/resources/EGDeskDesignVirtual.sys.mjs')))
+  const touched = []
+  const root = { classList: { add: c => touched.push(['add', c]), remove: c => touched.push(['remove', c]), contains: () => false } }
+  for (const prefs of [undefined, { getBoolPref: (_n, d) => d }, { getBoolPref: () => false }, { getBoolPref: () => { throw new Error('x') } }]) {
+    const stop = watchDesignVirtual({ prefs, rootEl: root })
+    stop.setCapability(false); stop.setCapability(undefined); stop.setCapability('on')
+    assert.equal(designVirtualOn(prefs, false), false)
+  }
+  assert.deepEqual(touched, [])
+  assert.equal(DESIGN_VIRTUAL_CLASS, 'egd-design-virtual')
+})
+
+// ---- bridge: capabilities ----
+const capabilityBlock = text => {
+  const start = text.indexOf('capabilities: {\n        auth:')
+  assert.ok(start > 0)
+  let depth = 0, i = text.indexOf('{', start)
+  const from = i
+  for (; i < text.length; i++) { if (text[i] === '{') depth++; else if (text[i] === '}' && --depth === 0) break }
+  return text.slice(from, i + 1)
+}
+test('bridge: every capability key added after the base sits behind its own condition (the new keys are absent when the flags are off)', opts, () => {
+  const rel = path.relative(repoRoot, path.join(appDir, 'helper/codex-bridge-server.mjs'))
+  const baseText = execFileSync('git', ['show', `${BASE_COMMIT}:${rel}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 })
+  const curText = fs.readFileSync(path.join(appDir, 'helper/codex-bridge-server.mjs'), 'utf8')
+  const baseLines = new Set(capabilityBlock(baseText).split('\n').map(line => line.trim()))
+  const added = capabilityBlock(curText).split('\n').map(line => line.trim()).filter(line => line && !baseLines.has(line))
+  const code = added.filter(line => !line.startsWith('//'))
+  assert.ok(code.length >= 2, `new capability lines found (${code.length})`)
+  for (const line of code) assert.match(line, /^\.\.\.\(.+\? \{ [A-Za-z]+: true \} : \{\}\),?$/, `conditional spread only: ${line}`)
+  assert.deepEqual(code.map(line => line.match(/\{ ([A-Za-z]+): true \}/)[1]).sort(), ['designVirtual', 'screenMap'])
+})
+
+test('bridge: the conditions are false with the flags unset (EGDESK_SCREEN_MAP, EGDESK_DESIGN_VIRTUAL)', async () => {
+  const saved = { map: process.env.EGDESK_SCREEN_MAP, look: process.env.EGDESK_DESIGN_VIRTUAL }
+  delete process.env.EGDESK_SCREEN_MAP; delete process.env.EGDESK_DESIGN_VIRTUAL
+  try {
+    const { createScreenSnapshotStore } = await import(pathToFileURL(path.join(appDir, 'helper/egdesk-screen-snapshot.mjs')))
+    assert.equal(createScreenSnapshotStore().enabled(), false)
+    for (const value of ['', 'off', '1', 'true', 'ON']) { process.env.EGDESK_SCREEN_MAP = value; assert.equal(createScreenSnapshotStore().enabled(), false, `value ${value}`) }
+    assert.equal(process.env.EGDESK_DESIGN_VIRTUAL === 'on', false)
+  } finally {
+    if (saved.map === undefined) delete process.env.EGDESK_SCREEN_MAP; else process.env.EGDESK_SCREEN_MAP = saved.map
+    if (saved.look === undefined) delete process.env.EGDESK_DESIGN_VIRTUAL; else process.env.EGDESK_DESIGN_VIRTUAL = saved.look
+  }
+})
