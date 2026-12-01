@@ -273,6 +273,9 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
  *   With both, a proposal from an Agent's conversation is written as that Agent's own record (the common layer stays as it is) unless the person
  *   confirms with scope 'common' (the 'promote' button). Without them (flag off) nothing below changes.
  */
+/** Round m (L222): how long after a log row another conversation's identical message still counts as the same Board report. */
+export const BOARD_REPORT_WINDOW_MS = 10 * 60 * 1000
+
 export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false, research = false } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
@@ -393,7 +396,18 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     const applied = asked.conversationId && asked.runId ? log.find(row => row?.provenance?.turn?.conversationId === asked.conversationId
       && row?.provenance?.turn?.runId === asked.runId) : null
     if (applied) return { status: 'applied', changeId: applied.changeId }
-    const sameReport = snapshotId => log.find(row => row?.provenance?.messageHash === said && row?.snapshotId === snapshotId) || null
+    // Round m (L222): 'the same message' = same text AND (same conversation, or the row was logged within BOARD_REPORT_WINDOW_MS). No id is shared by
+    // Board Thread member runs (each has its own conversationId/runId/answerId; boardId/roomId are the room, shared by every day), so the time window stands in:
+    // member answers arrive within minutes, an accidental same sentence on another day/conversation is judged anew. A row with no turn or no time, or a call with no turn, matches by text alone as before.
+    const nowMs = (() => { try { const value = Number(now()); return Number.isFinite(value) ? value : Date.now() } catch { return Date.now() } })()
+    const sameSay = row => {
+      if (row?.provenance?.messageHash !== said) return false
+      const rowConv = row?.provenance?.turn?.conversationId
+      if (!asked.conversationId || !rowConv || String(rowConv) === asked.conversationId) return true
+      const at = Date.parse(row?.at)
+      return !Number.isFinite(at) || Math.abs(nowMs - at) <= BOARD_REPORT_WINDOW_MS
+    }
+    const sameReport = snapshotId => log.find(row => sameSay(row) && row?.snapshotId === snapshotId) || null
     // Round j (Main, iso run): with only its title and 'planned item' the decision model stayed unsure which plan a report was about.
     // Each open plan now also carries the labels its own snapshot holds, as the ontology wrote them (no rule picks anything here).
     const openItems = candidatesFromOntologyGraph(graph).filter(item => item.id.startsWith(SNAPSHOT_PREFIX) && item.timeSlice === 'planned')
@@ -434,7 +448,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     const withPrev = receipt => (rememberReceipt && receipt ? { ...receipt, rememberPrev: rememberReceipt } : receipt)
     if (plan.status !== 'proposal' && factsOn() && ['none', 'uncertain', 'skipped'].includes(plan.status)) {
       // Round l (L114): not a report on an open plan. Is it a concrete fact about a listed thing? The Agent's turn reads the common layer and its own records only. Nothing is written here.
-      const noted = log.find(row => row?.provenance?.messageHash === said && row?.kind === 'fact_note')
+      const noted = log.find(row => sameSay(row) && row?.kind === 'fact_note')
       if (noted) return { status: 'applied', changeId: noted.changeId }
       const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: judged, client: askClient, thresholds, recent: await factEarlierWith(turn, text, whole), ...(whole && factRecentOn() ? { whole } : {}), ...(factTargetsOn() ? { focus: true } : {}), ...(changeFactOn() ? { changeFact: true } : {}), ...(newThingOn() ? { newThing: true } : {}), ...(factRecentOn() ? { factRecent: true } : {}), ...(multiThingOn() ? { multiThing: true } : {}), ...(guideOn() ? { guide: true } : {}), ...(researchOn() ? { research: true } : {}) })
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
@@ -452,7 +466,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     }
     if (plan.status !== 'proposal' && createOn() && ['none', 'uncertain', 'skipped'].includes(plan.status)) {
       // Round l (L101): not a report on an open plan. Is it the present state or a plan of a real thing (a new subject, or a listed one)? Nothing is written here.
-      const made = log.find(row => row?.provenance?.messageHash === said && String(row?.kind).startsWith('create'))
+      const made = log.find(row => sameSay(row) && String(row?.kind).startsWith('create'))
       if (made) return { status: 'applied', changeId: made.changeId }
       const found = await planCreate({ graph, message: judged, client: askClient, thresholds, planTime: planTimeOn(), sentAt: now(), recent: await earlierWith(turn, text, whole), ...(pastOn() ? { past: true } : {}), ...(replaceOn() ? { replace: true } : {}), ...(subjectDetailOn() ? { subjectDetail: true } : {}), ...(changeFactOn() && replaceOn() ? { changeFact: true } : {}) })
       if (found.status === 'create') {
