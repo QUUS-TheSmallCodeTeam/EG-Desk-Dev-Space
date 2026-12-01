@@ -14506,6 +14506,39 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual[data-egd-motion="reduce"] .egd-canvas-card.egd-glide { transition: none !important; }
 /* EGD-DESIGN-V9-GLIDE-END */
 
+/* EGD-DESIGN-V9-FOCUSALL-BEGIN */
+/* Ninth pass, lane FOCUSALL (philosophy P13, gap V8). What the look lets rest unseen or faint comes back for the keyboard
+   and for an open menu the way it comes back for the pointer, and nothing takes the focus while it stays unseen. The
+   ninth pass blocks were read one by one: where the pointer wakes a wider place than the focus did (the whole Chat card
+   for the suggestion row and the Agent DM tags, the whole top bar for the record time and the unmeasured rings), the
+   focus inside that place now wakes it too; where a place could rest while a menu of its own was open, the open menu
+   keeps it awake. Each selector below is the resting selector of its lane with one waking condition added to the same
+   place, so it weighs more than the rule it answers; only opacity changes, at once (the wait of V9-REVEAL is zero).
+   Words that the look replaced by a shape (V9-SHOWNOTTELL) and things that are not drawn at all (display none) cannot
+   take the focus and are not named here. Held by scripts/egdesk-design-v9-focusall.test.mjs. */
+:root.egd-design-virtual .egd-chat-card:focus-within:not(:hover) .egd-context-suggest[data-collapsed="true"]:not(:focus-within) :is(.egd-context-suggest-board, .egd-context-suggest-close),
+:root.egd-design-virtual .egd-chat-card:has([aria-haspopup][aria-expanded="true"]):not(:hover) .egd-context-suggest[data-collapsed="true"]:not(:focus-within) :is(.egd-context-suggest-board, .egd-context-suggest-close),
+:root.egd-design-virtual .egd-codex-message-row-assistant:has(~ .egd-codex-message-row-assistant):has([aria-haspopup][aria-expanded="true"]):not(:hover, :focus-within) .egd-codex-message-stack > .egd-codex-result-chips:not([data-testid]) > :is(.egd-codex-result-chip-card, [data-testid="briefing-request"]),
+:root.egd-design-virtual #egd-desk-rail:focus-within:not(:hover) .egd-rail-left:not(:focus-within) > .egd-rail-record-status[data-state="saved"],
+:root.egd-design-virtual #egd-desk-rail:has([aria-haspopup][aria-expanded="true"]):not(:hover) .egd-rail-left:not(:focus-within) > .egd-rail-record-status[data-state="saved"],
+:root.egd-design-virtual #egd-desk-rail:focus-within:not(:hover) .egd-resource-gadget:not(:focus-within) > .egd-resource-button:has(> .egd-resource-unmeasured:is(.egd-resource-cpu, .egd-resource-memory)):not([aria-expanded="true"]),
+:root.egd-design-virtual #egd-desk-rail:has([aria-haspopup][aria-expanded="true"]):not(:hover) .egd-resource-gadget:not(:focus-within) > .egd-resource-button:has(> .egd-resource-unmeasured:is(.egd-resource-cpu, .egd-resource-memory)):not([aria-expanded="true"]),
+:root.egd-design-virtual .egd-memo-card:has([aria-haspopup][aria-expanded="true"]):not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-memo-ask-pending[data-testid="memo-ask-pending"] > :is(button.egd-memo-ask-open, button.egd-memo-ask-cancel),
+:root.egd-design-virtual .egd-memo-card:has([aria-haspopup][aria-expanded="true"]):not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-desk-window-actions :is(button.egd-memo-resolve:not([aria-pressed="true"]), button.egd-memo-links:not([aria-expanded="true"]), button.egd-memo-toggle),
+:root.egd-design-virtual .egd-ontology-card:has([aria-haspopup][aria-expanded="true"]):not(:is(.egd-entity-active, :hover, :focus-within)) :is(.egd-ontology-stage-hint, .egd-ontology-minimap-legend),
+:root.egd-design-virtual .egd-ontology-card:has([aria-haspopup][aria-expanded="true"]):not(:is(:hover, :focus-within)) .egd-ontology-window-log-scope:not(:has(> [aria-pressed="true"]:not([data-scope="all"]))),
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-window-log-row:has([aria-haspopup][aria-expanded="true"]):not(:is(:hover, :focus-within)) > .egd-ontology-window-log-revert:enabled {
+  --egdv-reveal-wait: 0s;
+  opacity: 1;
+}
+/* The Agent DM tags come back faint, as they do under the pointer. */
+:root.egd-design-virtual .egd-chat-card:focus-within .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-resumed, span.egd-codex-session-badge-fresh, span.egd-codex-conversation-recipient),
+:root.egd-design-virtual .egd-chat-card:has([aria-haspopup][aria-expanded="true"]) .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-resumed, span.egd-codex-session-badge-fresh, span.egd-codex-conversation-recipient) {
+  --egdv-reveal-wait: 0s;
+  opacity: 0.7;
+}
+/* EGD-DESIGN-V9-FOCUSALL-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
