@@ -1,6 +1,8 @@
 # Virtual 디자인 (라운드 m, L184)
 
-pref `egdesk.design.virtual`(불리언, 기본 false) 뒤에 있는 Desk의 새 겉모습이다. 켜면 창 루트에 클래스 `egd-design-virtual` 하나가 붙고, 이 겉모습의 모든 규칙은 `overlay/CSS/eg-desk-surface.uc.css` 맨 끝의 `EGD-DESIGN-VIRTUAL-BEGIN` ~ `END` 구간에서 그 클래스 아래로만 적용된다. 꺼져 있으면 루트를 건드리지 않고, 구간 앞의 기존 규칙은 한 글자도 바뀌지 않았다.
+12-01부터 기본 겉모습(정본). 끄려면 pref false 또는 EGDESK_DESIGN_VIRTUAL=off.
+
+pref `egdesk.design.virtual`(불리언, 12-01부터 기본 켬) 뒤에 있는 Desk의 새 겉모습이다. 켜면 창 루트에 클래스 `egd-design-virtual` 하나가 붙고, 이 겉모습의 모든 규칙은 `overlay/CSS/eg-desk-surface.uc.css` 맨 끝의 `EGD-DESIGN-VIRTUAL-BEGIN` ~ `END` 구간에서 그 클래스 아래로만 적용된다. 꺼져 있으면 루트를 건드리지 않고, 구간 앞의 기존 규칙은 한 글자도 바뀌지 않았다.
 
 - 켜는 법 1(pref): 프로필 `user.js`에 `user_pref("egdesk.design.virtual", true);`. 실행 중에 `about:config`에서 바꿔도 바로 반영된다(pref 관찰).
 - 켜는 법 2(개인 플래그 파일): `settings/egdesk-personal-flags.json`에 `"EGDESK_DESIGN_VIRTUAL": "on"`을 넣고 브리지를 다시 시작한다. 브리지가 capabilities.designVirtual을 알리면 켜지고, 늦게 알려도 반영된다. pref 또는 capability 중 하나만 켜져도 켜지며 둘 다 없으면 꺼진다(기본).

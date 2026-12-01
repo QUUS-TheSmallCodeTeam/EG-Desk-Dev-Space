@@ -164,15 +164,16 @@ function fakePrefs(initial) {
     set(name, value) { if (value === undefined) store.delete(name); else store.set(name, value); for (const [n, o] of [...observers]) if (n === name) o.observe(null, 'nsPref:changed', name); } };
 }
 
-test('readDesignVirtual: on only for an explicit boolean true', () => {
+// User decision 12-01 16:00: the look is the canonical default. Off only for an explicit boolean false (pref) or capability false.
+test('readDesignVirtual: on unless the pref is an explicit boolean false (12-01 default on)', () => {
   assert.equal(DESIGN_VIRTUAL_PREF, 'egdesk.design.virtual');
-  assert.equal(readDesignVirtual(fakePrefs()), false);
+  assert.equal(readDesignVirtual(fakePrefs()), true);
   assert.equal(readDesignVirtual(fakePrefs(false)), false);
   assert.equal(readDesignVirtual(fakePrefs(true)), true);
-  assert.equal(readDesignVirtual(fakePrefs('true')), false, 'a string pref throws in getBoolPref and reads as off');
-  assert.equal(readDesignVirtual(null), false);
-  assert.equal(readDesignVirtual({}), false);
-  assert.equal(readDesignVirtual({ getBoolPref: () => 1 }), false);
+  assert.equal(readDesignVirtual(fakePrefs('true')), true, 'a string pref throws in getBoolPref and reads as unset (on)');
+  assert.equal(readDesignVirtual(null), true);
+  assert.equal(readDesignVirtual({}), true);
+  assert.equal(readDesignVirtual({ getBoolPref: () => 1 }), true);
 });
 
 test('applyDesignVirtual: one class, nothing else on the root', () => {
@@ -191,10 +192,12 @@ test('watchDesignVirtual: start value, live changes, stop', () => {
   const prefs = fakePrefs(), root = fakeRoot();
   let unload = null;
   const stop = watchDesignVirtual({ prefs, rootEl: root, onUnload: fn => { unload = fn; } });
-  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), false, 'default off: no class');
+  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), true, 'default on (12-01): class present');
   assert.equal(prefs.observers.length, 1);
   assert.equal(prefs.observers[0][0], DESIGN_VIRTUAL_PREF);
   assert.equal(unload, stop, 'the host can register stop for unload');
+  prefs.set(DESIGN_VIRTUAL_PREF, false);
+  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), false, 'turning the pref off applies without a restart');
   prefs.set(DESIGN_VIRTUAL_PREF, true);
   assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), true, 'turning the pref on applies without a restart');
   prefs.observers[0][1].observe(null, 'nsPref:changed', 'egdesk.other');
@@ -203,11 +206,11 @@ test('watchDesignVirtual: start value, live changes, stop', () => {
   prefs.set(DESIGN_VIRTUAL_PREF, false);
   assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), false);
   prefs.set(DESIGN_VIRTUAL_PREF, undefined);
-  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), false, 'cleared pref is off');
+  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), true, 'cleared pref is on (default)');
   stop(); stop();
   assert.equal(prefs.observers.length, 0);
-  prefs.store.set(DESIGN_VIRTUAL_PREF, true);
-  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), false, 'after stop nothing follows');
+  prefs.store.set(DESIGN_VIRTUAL_PREF, false);
+  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), true, 'after stop nothing follows (the class stays)');
 });
 
 test('watchDesignVirtual: starts on, and works without an observer service', () => {
@@ -233,29 +236,36 @@ test('the surface only toggles the class through the module', () => {
   assert.doesNotMatch(moduleText.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ''), /\b(?:setTimeout|clearTimeout|fetch|window|document)\b/, 'system scope: no window globals');
 });
 
-// Round m (L187): the bridge capability (EGDESK_DESIGN_VIRTUAL=on) is a second way on; the pref still works; neither is off.
+// Round m (L187), changed 12-01 (user decision 16:00): default on; only pref false or capability false turns it off.
 const l187Root = () => { const set = new Set(); return { set, classList: { add: c => set.add(c), remove: c => set.delete(c), contains: c => set.has(c) } }; };
 const l187Prefs = value => ({ getBoolPref: (_n, d) => value === undefined ? d : value });
-test('L187 neither pref nor capability: off, root untouched', () => {
+test('12-01 neither pref nor capability: on', () => {
   const root = l187Root();
   const stop = watchDesignVirtual({ prefs: l187Prefs(undefined), rootEl: root });
-  assert.equal(root.set.size, 0);
-  assert.equal(stop.setCapability(false), false);
-  assert.equal(stop.setCapability(undefined), false);
-  assert.equal(root.set.size, 0);
-  assert.equal(designVirtualOn(l187Prefs(false), false), false);
-});
-test('L187 capability alone turns it on, also when it arrives later, and off again when withdrawn', () => {
-  const root = l187Root();
-  const stop = watchDesignVirtual({ prefs: l187Prefs(undefined), rootEl: root });
-  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), false);
-  assert.equal(stop.setCapability(true), true);
   assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), true);
-  stop.setCapability(false);
-  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), false);
-  assert.equal(stop.setCapability('true'), false, 'only boolean true counts');
+  assert.equal(stop.setCapability(undefined), true);
+  assert.equal(designVirtualOn(l187Prefs(undefined), undefined), true);
+  assert.equal(designVirtualOn(l187Prefs(undefined), true), true);
 });
-test('L187 pref alone turns it on and a capability report does not turn it off', () => {
+test('12-01 explicit pref false: off, also against capability true', () => {
+  const root = l187Root();
+  const stop = watchDesignVirtual({ prefs: l187Prefs(false), rootEl: root });
+  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), false);
+  assert.equal(stop.setCapability(true), false);
+  assert.equal(designVirtualOn(l187Prefs(false), undefined), false);
+  assert.equal(designVirtualOn(l187Prefs(false), true), false);
+});
+test('12-01 capability false (EGDESK_DESIGN_VIRTUAL=off): off, also when it arrives later, on again when withdrawn', () => {
+  const root = l187Root();
+  const stop = watchDesignVirtual({ prefs: l187Prefs(undefined), rootEl: root });
+  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), true);
+  assert.equal(stop.setCapability(false), false);
+  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), false);
+  assert.equal(stop.setCapability(undefined), true, 'a report without the key is on again');
+  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), true);
+  assert.equal(stop.setCapability('false'), true, 'only boolean false turns it off');
+});
+test('12-01 pref true: on, and a capability false does not turn it off', () => {
   const root = l187Root();
   const stop = watchDesignVirtual({ prefs: l187Prefs(true), rootEl: root });
   assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), true);
@@ -263,10 +273,10 @@ test('L187 pref alone turns it on and a capability report does not turn it off',
   assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), true);
   assert.equal(designVirtualOn(l187Prefs(true), false), true);
 });
-test('L187 the screen and the bridge wire the capability, default off', () => {
+test('L187 the screen and the bridge wire the capability, default on', () => {
   const bridge = readFileSync(new URL('../helper/codex-bridge-server.mjs', import.meta.url), 'utf8');
-  assert.match(bridge, /process\.env\.EGDESK_DESIGN_VIRTUAL === 'on' \? \{ designVirtual: true \} : \{\}/);
+  assert.match(bridge, /process\.env\.EGDESK_DESIGN_VIRTUAL === 'off' \? \{ designVirtual: false \} : process\.env\.EGDESK_DESIGN_VIRTUAL === 'on' \? \{ designVirtual: true \} : \{\}/);
   assert.equal((script.match(/\.\.\.bridgeDesignVirtualField\(bridgeState\),/g) || []).length, 2, 'every state read applies the capability');
-  assert.match(script, /capabilities\?\.designVirtual === true/);
+  assert.match(script, /setCapability\?\.\(bridgeState\?\.capabilities\?\.designVirtual\)/);
   assert.match(readFileSync(new URL('../helper/egdesk-real-engine-check.mjs', import.meta.url), 'utf8'), /'EGDESK_DESIGN_VIRTUAL'/);
 });
