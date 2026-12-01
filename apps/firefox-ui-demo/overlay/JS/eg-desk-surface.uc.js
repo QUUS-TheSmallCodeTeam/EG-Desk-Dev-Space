@@ -5354,6 +5354,14 @@
   const DESK_SESSION_PREF = 'egdesk.deskSession.v1';
   const ONTOLOGY_GRAPH_URL = 'chrome://userchrome/content/ontology/graph.json';
 
+  // Round m (L184, pref egdesk.design.virtual, default off): the 'virtual' look is one class on the window root; all of its rules sit under that
+  // class in the stylesheet. Read at start and followed while the window lives. Off: the root is not touched.
+  try {
+    const DesignVirtual = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskDesignVirtual.sys.mjs');
+    DesignVirtual.watchDesignVirtual({ prefs: globalThis.Services?.prefs, rootEl: document.documentElement,
+      onUnload: stop => window.addEventListener('unload', stop, { once: true }) });
+  } catch (error) { console.warn(TAG, 'design.virtual', error); }
+
   // DSN-01 화면·입력: the chosen screen mode and motion live on the window root
   // (data-egd-theme / data-egd-motion) so the stylesheet can force them. They
   // are applied here, before any EG-Desk surface is built.

@@ -11843,3 +11843,272 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 .egd-board-region-agent .egd-profile-avatar { width: 18px; height: 18px; font-size: var(--egd-text-2xs); }
 .egd-board-region-agent:focus-visible { outline: var(--egd-focus-outline); outline-offset: var(--egd-focus-outline-offset); }
 .egd-board-region[data-agent-drop="true"] { border-color: var(--egd-primary); background: var(--egd-region-fill); }
+
+/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
+   Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
+   over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is
+   scoped to the root class .egd-design-virtual, set by EGDeskDesignVirtual.sys.mjs; without the class nothing below applies.
+   Nothing above this marker was changed. Layout (sizes, rows, hit areas) is untouched: only paint, corners, shadow and timing.
+   Spec and before/after intent: docs/design/VIRTUAL_DESIGN.md. Held by scripts/egdesk-design-virtual.test.mjs. */
+
+/* ---- tokens ----
+   No colour literal here: every value is mixed from the approved tokens, so light, dark and forced themes follow by
+   themselves. Shadows add a tight contact layer and a wide ambient layer on top of the scheme's own shadow token. */
+:root.egd-design-virtual {
+  --egdv-radius-card: 14px;
+  --egdv-radius-card-inner: 13px; /* card radius minus its 1px edge */
+  --egdv-radius-chrome: 18px;
+  --egdv-radius-control: 10px;
+  --egdv-radius-chip: 16px; /* half the 32px chip: a pill on one line, a soft box on two */
+  --egdv-radius-pill: 999px;
+  --egdv-ease: cubic-bezier(.2, .8, .2, 1);
+  --egdv-dur-fast: 150ms;
+  --egdv-dur: 190ms;
+  --egdv-edge: color-mix(in srgb, var(--egd-wood-line) 28%, transparent);
+  --egdv-edge-soft: color-mix(in srgb, var(--egd-on-surface) 8%, transparent);
+  --egdv-rim: color-mix(in srgb, color-mix(in srgb, var(--egd-surface-elevated) 75%, var(--egd-avatar-paper)) 55%, transparent);
+  --egdv-sheen: inset 0 1px 0 var(--egdv-rim);
+  --egdv-well: color-mix(in srgb, var(--egd-on-surface) 5%, var(--egd-surface-elevated));
+  --egdv-well-hover: color-mix(in srgb, var(--egd-on-surface) 8%, var(--egd-surface-elevated));
+  --egdv-glass: color-mix(in srgb, var(--egd-surface-elevated) 82%, transparent);
+  --egdv-header-tint: color-mix(in srgb, var(--egd-primary) 7%, var(--egd-surface-elevated));
+  --egdv-glow: color-mix(in srgb, var(--egd-primary) 34%, transparent);
+  --egdv-glow-soft: color-mix(in srgb, var(--egd-primary) 14%, transparent);
+  --egdv-focus-line: color-mix(in srgb, var(--egd-card-selection) 78%, transparent);
+  --egdv-desk-light: color-mix(in srgb, var(--egd-surface-elevated) 50%, transparent);
+  --egdv-ink-contact: color-mix(in srgb, var(--egd-avatar-ink) 12%, transparent);
+  --egdv-ink-ambient: color-mix(in srgb, var(--egd-avatar-ink) 20%, transparent);
+  --egdv-ink-lift: color-mix(in srgb, var(--egd-avatar-ink) 30%, transparent);
+  --egdv-shadow-rest: 0 1px 2px var(--egdv-ink-contact), 0 14px 32px -10px var(--egdv-ink-ambient), var(--egd-card-shadow);
+  --egdv-shadow-hover: 0 2px 5px var(--egdv-ink-contact), 0 20px 44px -12px var(--egdv-ink-lift), var(--egd-card-shadow);
+  --egdv-shadow-lift: 0 4px 8px var(--egdv-ink-contact), 0 32px 64px -16px var(--egdv-ink-lift), var(--egd-card-shadow-active);
+  --egdv-shadow-chrome: 0 1px 2px var(--egdv-ink-contact), 0 12px 30px -10px var(--egdv-ink-ambient), var(--egd-chrome-shadow);
+}
+
+/* ---- desk: light falls from above, so the surface has a direction. Only lightens (dark ink keeps its contrast). ---- */
+:root.egd-design-virtual #egd-canvas-viewport::before {
+  background-image:
+    radial-gradient(120% 85% at 50% -12%, var(--egdv-desk-light), transparent 62%),
+    linear-gradient(var(--egd-wood-veil), var(--egd-wood-veil)),
+    url("chrome://userchrome/content/egdesk-desk-woodgrain.jpg");
+  background-repeat: no-repeat, no-repeat, repeat;
+  background-position: 0 0, 0 0, var(--egd-camera-pan-x, 0px) var(--egd-camera-pan-y, 0px);
+  background-size: 100% 100%, 100% 100%,
+    calc(1254px * var(--egd-camera-zoom, 1)) calc(1254px * var(--egd-camera-zoom, 1));
+}
+
+/* ---- cards: a soft warm edge, rounder corners, two-layer shadow. :where() keeps these at the base rule's weight, so
+   every existing state rule (selected, working, memo, fullscreen, compact) still wins exactly as before. ---- */
+:where(:root.egd-design-virtual) .egd-canvas-card {
+  border-radius: var(--egdv-radius-card);
+  box-shadow: var(--egdv-shadow-rest);
+  transition: border-color var(--egdv-dur) var(--egdv-ease), box-shadow var(--egdv-dur) var(--egdv-ease),
+    outline-color var(--egdv-dur) var(--egdv-ease), transform 0.14s ease;
+}
+:where(:root.egd-design-virtual) .egd-canvas-card:where(:not(.egd-memo-card)) { border-color: var(--egdv-edge); }
+:where(:root.egd-design-virtual) .egd-card-header { border-radius: var(--egdv-radius-card-inner) var(--egdv-radius-card-inner) 0 0; }
+:where(:root.egd-design-virtual) .egd-chat-card-header { border-radius: var(--egdv-radius-card-inner) var(--egdv-radius-card-inner) 0 0; }
+:where(:root.egd-design-virtual) .egd-card-body { border-radius: 0 0 var(--egdv-radius-card-inner) var(--egdv-radius-card-inner); }
+:where(:root.egd-design-virtual) .egd-chat-card-body { border-radius: 0 0 var(--egdv-radius-card-inner) var(--egdv-radius-card-inner); }
+:where(:root.egd-design-virtual) .egd-terminal-body { border-radius: 0 0 var(--egdv-radius-card-inner) var(--egdv-radius-card-inner); }
+:root.egd-design-virtual .egd-canvas-card.egd-card-collapsed:not(.egd-card-fullscreen) > .egd-card-header,
+:root.egd-design-virtual .egd-canvas-card.egd-card-collapsed:not(.egd-card-fullscreen) > .egd-chat-card-head > .egd-chat-card-header:last-child {
+  border-radius: var(--egdv-radius-card-inner);
+}
+/* Several selected cards keep their existing 2px selection edge and rest at the same height as the others. */
+:root.egd-design-virtual .egd-canvas-card.egd-entity-selected:not(.egd-entity-active, .egd-card-fullscreen) { box-shadow: var(--egdv-shadow-rest); }
+/* A card under the pointer rises a little; the focused card is handled below. */
+:root.egd-design-virtual .egd-canvas-card:hover:not(.egd-entity-active, .egd-entity-selected, .egd-card-fullscreen) {
+  box-shadow: var(--egdv-shadow-hover);
+}
+
+/* ---- focus: the one active card is the highest object. A thin line of light and a soft glow replace the thick ring and the
+   hard halo; both keep their on-screen size at any zoom. With 'more contrast' the original solid ring stays. ---- */
+@media (prefers-contrast: no-preference) {
+  :root.egd-design-virtual .egd-canvas-card.egd-entity-active {
+    border-color: color-mix(in srgb, var(--egd-card-selection) 55%, var(--egd-surface-elevated));
+    outline: calc(1.5px / var(--egd-camera-zoom, 1)) solid var(--egdv-focus-line);
+    outline-offset: 0;
+  }
+  :root.egd-design-virtual .egd-canvas-card.egd-entity-active:not(.egd-card-fullscreen) {
+    box-shadow: 0 0 0 calc(4px / var(--egd-camera-zoom, 1)) var(--egdv-glow-soft),
+      0 0 calc(22px / var(--egd-camera-zoom, 1)) calc(1px / var(--egd-camera-zoom, 1)) var(--egdv-glow),
+      var(--egdv-shadow-lift);
+  }
+  :root.egd-design-virtual .egd-canvas-card.egd-card-hum:not(.egd-card-fullscreen) { animation-name: egdv-card-hum; }
+}
+@keyframes egdv-card-hum {
+  0%, 100% {
+    box-shadow: 0 0 0 calc(4px / var(--egd-camera-zoom, 1)) var(--egdv-glow-soft),
+      0 0 calc(22px / var(--egd-camera-zoom, 1)) calc(1px / var(--egd-camera-zoom, 1)) var(--egdv-glow), var(--egdv-shadow-lift);
+  }
+  50% {
+    box-shadow: 0 0 0 calc(6px / var(--egd-camera-zoom, 1)) var(--egdv-glow),
+      0 0 calc(26px / var(--egd-camera-zoom, 1)) calc(2px / var(--egd-camera-zoom, 1)) var(--egdv-glow), var(--egdv-shadow-lift);
+  }
+}
+
+/* ---- card head: one continuous surface with a top sheen instead of stacked bands and rules ---- */
+:root.egd-design-virtual .egd-browser-card > .egd-card-header {
+  border-bottom-color: var(--egdv-edge-soft);
+  background: var(--egd-surface-elevated);
+  box-shadow: var(--egdv-sheen);
+}
+:root.egd-design-virtual .egd-browser-card > .egd-card-header > .egd-desk-window-titlebar {
+  border-bottom-color: transparent;
+  background: transparent;
+}
+:root.egd-design-virtual .egd-browser-card > .egd-card-header > .egd-desk-window-toolbar { background: transparent; }
+:root.egd-design-virtual .egd-browser-card.egd-entity-active > .egd-card-header {
+  background: linear-gradient(180deg, var(--egdv-header-tint), var(--egd-surface-elevated));
+}
+:root.egd-design-virtual .egd-chat-card .egd-chat-card-header {
+  border-bottom-color: var(--egdv-edge-soft);
+  box-shadow: var(--egdv-sheen);
+  transition: background-color var(--egdv-dur) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-chat-card.egd-entity-active .egd-chat-card-header {
+  background: linear-gradient(180deg, var(--egdv-header-tint), var(--egd-chat-paper));
+}
+
+/* ---- window dots: quiet colour at rest (they are this object's handles, not grey form bullets); full colour on the
+   focused card and on hover, as before ---- */
+:root.egd-design-virtual .egd-card-dot {
+  background-color: color-mix(in srgb, var(--egd-window-dot-live, var(--egd-on-surface-variant)) 38%, var(--egd-outline));
+  transition: background-color var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-canvas-card.egd-entity-active .egd-card-dot,
+:root.egd-design-virtual :is(.egd-card-header, .egd-chat-card-header, .egd-window-dots-host):is(:hover, :has(:is(.egd-card-dot, button):focus-visible)) .egd-card-dot,
+:root.egd-design-virtual .egd-card-dots:hover > .egd-card-dot,
+:root.egd-design-virtual .egd-card-dot:focus-visible {
+  background-color: var(--egd-window-dot-live, var(--egd-on-surface-variant));
+}
+
+/* ---- address row: a pill well set into the head, no boxed field; focus keeps its line and ring ---- */
+:root.egd-design-virtual .egd-canvas-card .egd-card-omnibox {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-well);
+  transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease),
+    box-shadow var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-canvas-card .egd-card-omnibox:hover { background: var(--egdv-well-hover); }
+:root.egd-design-virtual .egd-canvas-card .egd-card-omnibox:focus-within {
+  border-color: var(--egd-focus-border);
+  background: var(--egd-surface-elevated);
+  box-shadow: 0 0 0 3px var(--egd-card-focus-ring);
+}
+:root.egd-design-virtual .egd-canvas-card :is(.egd-card-nav-btn, .egd-card-menu) {
+  border-radius: var(--egdv-radius-pill);
+  transition: background-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease);
+}
+
+/* ---- chat card: buttons and chips as soft pills, the composer as a raised tray ---- */
+:root.egd-design-virtual .egd-codex-chip {
+  border-radius: var(--egdv-radius-chip);
+  transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-codex-input-row {
+  border-color: var(--egdv-edge-soft);
+  border-radius: var(--egdv-radius-card);
+  background: var(--egdv-well);
+  transition: border-color var(--egdv-dur-fast) var(--egdv-ease), background-color var(--egdv-dur-fast) var(--egdv-ease),
+    box-shadow var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-codex-input-row:focus-within {
+  border-color: var(--egd-focus-border);
+  background: var(--egd-surface-elevated);
+  box-shadow: 0 0 0 3px var(--egd-card-focus-ring);
+}
+:root.egd-design-virtual .egd-codex-send {
+  border-radius: var(--egdv-radius-pill);
+  box-shadow: 0 1px 2px var(--egdv-ink-contact), 0 4px 10px -4px var(--egdv-glow);
+}
+:root.egd-design-virtual .egd-codex-bubble { border-radius: var(--egdv-radius-card); }
+:root.egd-design-virtual .egd-codex-bubble-user { border-radius: var(--egdv-radius-card) var(--egdv-radius-card) 4px var(--egdv-radius-card); }
+:root.egd-design-virtual .egd-codex-bubble-system { border-radius: var(--egdv-radius-card) var(--egdv-radius-card) var(--egdv-radius-card) 4px; }
+
+/* ---- floating chrome: tool bar, left rail, zoom group. Rounder, a light rim, and a restrained glass (these are small
+   areas; no card body is ever blurred). Words on glass use the full ink so they hold 4.5:1 over any page behind. ---- */
+:root.egd-design-virtual :is(#egd-dock, #egd-preset-bag, #egd-zoom-indicator) {
+  border-color: var(--egdv-edge);
+  background: var(--egdv-glass);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: var(--egdv-sheen), var(--egdv-shadow-chrome);
+}
+:root.egd-design-virtual #egd-dock { border-radius: var(--egdv-radius-chrome); }
+:root.egd-design-virtual #egd-preset-bag { border-radius: var(--egdv-radius-chrome); }
+:root.egd-design-virtual #egd-zoom-indicator { border-radius: var(--egdv-radius-card); color: var(--egd-on-surface); }
+:root.egd-design-virtual .egd-dock-btn {
+  border-radius: var(--egdv-radius-control);
+  transition: background-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease),
+    box-shadow var(--egdv-dur-fast) var(--egdv-ease);
+}
+/* The chosen tool keeps its underline mark (not colour alone); it now sits on a lit key. */
+:root.egd-design-virtual .egd-dock-btn-active {
+  box-shadow: inset 0 -2px 0 var(--egd-primary), 0 0 0 1px var(--egdv-glow-soft), 0 4px 10px -4px var(--egdv-glow);
+}
+:root.egd-design-virtual .egd-dock-divider { background: var(--egdv-edge-soft); }
+:root.egd-design-virtual .egd-zoom-button { border-radius: var(--egdv-radius-control); }
+:root.egd-design-virtual .egd-zoom-value { border-radius: var(--egdv-radius-control); }
+:root.egd-design-virtual .egd-bag-chip {
+  border-radius: var(--egdv-radius-control);
+  color: var(--egd-on-surface);
+  transition: background-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease),
+    box-shadow var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual button.egd-bag-header { border-radius: var(--egdv-radius-control); }
+:root.egd-design-virtual button.egd-bag-header.egd-bag-header-muted { color: var(--egd-on-surface); }
+:root.egd-design-virtual .egd-bag-chip.egd-bag-chip-active { box-shadow: 0 0 0 1px var(--egdv-glow-soft), 0 4px 10px -4px var(--egdv-glow); }
+:root.egd-design-virtual .egd-bag-divider { background: var(--egdv-edge-soft); }
+
+/* ---- top bar: the hard rule under it becomes a soft falling shadow; search is a pill well ---- */
+:root.egd-design-virtual #egd-desk-rail {
+  border-bottom-color: var(--egdv-edge-soft);
+  box-shadow: 0 8px 22px -14px var(--egdv-ink-lift);
+}
+:root.egd-design-virtual .egd-rail-search {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-well);
+  transition: border-color var(--egdv-dur-fast) var(--egdv-ease), background-color var(--egdv-dur-fast) var(--egdv-ease),
+    box-shadow var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-rail-search:is(:focus-within, .egd-rail-search-open) {
+  border-color: var(--egd-primary);
+  background: var(--egd-surface-elevated);
+  box-shadow: 0 0 0 3px var(--egd-card-focus-ring);
+}
+:root.egd-design-virtual .egd-rail-icon { border-radius: var(--egdv-radius-control); }
+:root.egd-design-virtual .egd-rail-switcher { border-radius: var(--egdv-radius-control); }
+
+/* ---- panels and menus: the same corner family and the same layered shadow as the floating chrome ---- */
+:root.egd-design-virtual :is(#egd-hud, #egd-hud[data-app="chat"], #egd-agenda-switcher, #egd-rail-search-results, .egd-dock-menu) {
+  border-color: var(--egdv-edge);
+  border-radius: var(--egdv-radius-card);
+  box-shadow: var(--egdv-shadow-chrome);
+}
+
+/* ---- respect the person's settings ---- */
+@media (prefers-reduced-motion: reduce) {
+  :root.egd-design-virtual :is([id^="egd-"], [class*="egd-"]) { transition: none !important; animation: none !important; }
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] :is(.egd-canvas-card, .egd-card-dot, .egd-card-omnibox, .egd-card-nav-btn, .egd-card-menu, .egd-chat-card-header, .egd-codex-chip, .egd-codex-input-row, .egd-dock-btn, .egd-bag-chip, .egd-rail-search) {
+  transition: none;
+}
+/* More contrast, forced colours or reduced transparency: solid chrome, solid edges, no glass. */
+@media (prefers-contrast: more), (forced-colors: active), (prefers-reduced-transparency: reduce) {
+  :root.egd-design-virtual {
+    --egdv-edge: var(--egd-outline);
+    --egdv-edge-soft: var(--egd-outline);
+    --egdv-glass: var(--egd-surface-elevated);
+  }
+  :root.egd-design-virtual :is(#egd-dock, #egd-preset-bag, #egd-zoom-indicator) {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  :root.egd-design-virtual .egd-canvas-card .egd-card-omnibox:not(:focus-within) { border-color: var(--egd-outline); }
+  :root.egd-design-virtual .egd-rail-search:not(:focus-within, .egd-rail-search-open) { border-color: var(--egd-outline); }
+}
+/* ==== EGD-DESIGN-VIRTUAL-END ==== */
