@@ -332,6 +332,8 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   const earlierOf = async (turn, self = '') => { if (typeof recentOf !== 'function') return []; try { return cleanRecent((await recentOf(turn) ?? []).filter(item => typeof item !== 'string' || item.trim() !== self)) } catch { return [] } }
   // a sentence piece is judged with the whole message as the last piece of context (L194); without a whole message this is exactly earlierOf
   const earlierWith = async (turn, self, whole) => { const base = await earlierOf(turn, self); if (!whole) return base; return cleanRecent([...base.filter(item => typeof item !== 'string' || item.trim() !== whole), whole]) }
+  // Round m (L216, only with the split and FACT_RECENT flags): a sentence piece's fact judgment gets the whole message and, after it, the last 2 earlier messages (the same ones a whole-message judgment gets). Otherwise exactly earlierWith.
+  const factEarlierWith = async (turn, self, whole) => (whole && factRecentOn() ? (await earlierOf(turn, self)).filter(item => typeof item !== 'string' || item.trim() !== whole) : earlierWith(turn, self, whole))
   const turnOf = turn => ({ conversationId: String(turn?.conversationId ?? ''), runId: String(turn?.runId ?? ''), answerId: String(turn?.answerId ?? '') })
 
   // Round m (L194, EGDESK_MEMBRAIN_SPLIT): when the whole message is judged as no proposal and it has two or more sentences, each sentence (at most 3) is judged by the same flow, the whole message
@@ -433,14 +435,14 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       // Round l (L114): not a report on an open plan. Is it a concrete fact about a listed thing? The Agent's turn reads the common layer and its own records only. Nothing is written here.
       const noted = log.find(row => row?.provenance?.messageHash === said && row?.kind === 'fact_note')
       if (noted) return { status: 'applied', changeId: noted.changeId }
-      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: judged, client: askClient, thresholds, recent: await earlierWith(turn, text, whole), ...(factTargetsOn() ? { focus: true } : {}), ...(changeFactOn() ? { changeFact: true } : {}), ...(newThingOn() ? { newThing: true } : {}), ...(factRecentOn() ? { factRecent: true } : {}), ...(multiThingOn() ? { multiThing: true } : {}), ...(guideOn() ? { guide: true } : {}) })
+      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: judged, client: askClient, thresholds, recent: await factEarlierWith(turn, text, whole), ...(whole && factRecentOn() ? { whole } : {}), ...(factTargetsOn() ? { focus: true } : {}), ...(changeFactOn() ? { changeFact: true } : {}), ...(newThingOn() ? { newThing: true } : {}), ...(factRecentOn() ? { factRecent: true } : {}), ...(multiThingOn() ? { multiThing: true } : {}), ...(guideOn() ? { guide: true } : {}) })
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
       if (found.status === 'fact' || found.status === 'new_fact' || found.status === 'new_facts') {
         const isMulti = found.status === 'new_facts'
         const isNew = found.status === 'new_fact' || isMulti
         const isGuide = found.guide === true
         const proposalId = `prop-${randomUUID()}`
-        pending.set(proposalId, { proposalId, kind: 'fact', aboutConceptId: isNew ? null : found.fact.conceptId, title: isNew ? null : found.fact.label, message: content, ...(isNew ? { newThing: true } : {}), ...(isGuide ? { guide: true } : {}), ...(isMulti ? { multi: { count: found.count, plus: found.plus === true, ...(factRecentOn() ? { recent: cleanFactRecent(await earlierWith(turn, text, whole)) } : {}) } } : {}), ...(fromAnswer ? { fromAnswer: true } : {}),
+        pending.set(proposalId, { proposalId, kind: 'fact', aboutConceptId: isNew ? null : found.fact.conceptId, title: isNew ? null : found.fact.label, message: content, ...(isNew ? { newThing: true } : {}), ...(isGuide ? { guide: true } : {}), ...(isMulti ? { multi: { count: found.count, plus: found.plus === true, ...(factRecentOn() ? { recent: cleanFactRecent(await factEarlierWith(turn, text, whole)) } : {}) } } : {}), ...(fromAnswer ? { fromAnswer: true } : {}),
           turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null, ...(agent ? { agent } : {}) })
         trim(pending, MAX_PENDING)
         const sentence = isGuide ? guideConfirmText({ label: isNew ? null : found.fact.label, message: content, fromAnswer }) : isMulti ? multiFactConfirmText({ message: content, count: found.count, plus: found.plus === true, fromAnswer }) : isNew ? newFactConfirmText({ message: content, fromAnswer }) : fromAnswer ? prevFactConfirmText({ label: found.fact.label, message: content }) : factConfirmText({ label: found.fact.label, message: content })
