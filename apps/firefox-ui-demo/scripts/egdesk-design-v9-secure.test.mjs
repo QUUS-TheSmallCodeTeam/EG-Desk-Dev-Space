@@ -1,0 +1,118 @@
+// Round n canonical design, lane SECURE (CRIT-n #8; philosophy P5, P7, P9). Holds: (1) the block is one marked V9 block
+// after v8 inside the look, scoped to the root class; (2) with the look on, a loaded https page hides the words
+// "보안 연결" beside the title from the screen only (clipped, still in the accessibility tree) and the lock keeps its
+// name; (3) loading, "보안되지 않음", local, internal and other pages match nothing and show as before; (4) with the
+// look off nothing changed: the look up to v8, the rules that name the two elements, the code that writes them and the
+// Browser chrome view model are the base commit's.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
+import { BROWSER_LOADING_LABEL, browserSecurityIconName, browserSecurityKind, browserSecurityLabel, browserStatusText } from '../overlay/resources/EGDeskBrowserChrome.sys.mjs';
+
+const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const BASE_COMMIT = 'f31e58a9';
+const css = readFileSync(path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8').replace(/\r\n/g, '\n');
+const js = readFileSync(path.join(appDir, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+const LOOK_BEGIN = '/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====', LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
+const BEGIN = '/* EGD-DESIGN-V9-SECURE-BEGIN */', END = '/* EGD-DESIGN-V9-SECURE-END */', V8_END = '/* EGD-DESIGN-V8-END */';
+const lookBegin = css.indexOf(LOOK_BEGIN), lookEnd = css.indexOf(LOOK_END);
+const begin = css.indexOf(BEGIN), end = css.indexOf(END);
+const block = css.slice(begin, end + END.length);
+const noComments = block.replace(/\/\*[\s\S]*?\*\//g, '');
+const rules = readCssRules(block);
+const SELECTOR = ':root.egd-design-virtual .egd-browser-card[data-browser-loading="false"]:has(.egd-card-security[title="보안 연결"]) .egd-card-page-status';
+const baseFile = rel => {
+  try { return execFileSync('git', ['show', `${BASE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); }
+  catch { return null; }
+};
+// What the surface puts in the DOM for one Browser card (syncBrowserChrome), as the two facts the selector reads.
+const cardFacts = (url, loading) => {
+  const security = browserSecurityKind(url);
+  return { loadingAttr: loading ? 'true' : 'false', lockTitle: browserSecurityLabel(security), words: browserStatusText({ loading, security }), icon: browserSecurityIconName(security) };
+};
+// The selector's two conditions, read out of the rule itself.
+const selectorMatches = (selector, facts) => {
+  const loading = selector.match(/\.egd-browser-card\[data-browser-loading="([^"]*)"\]/), title = selector.match(/:has\(\.egd-card-security\[title="([^"]*)"\]\)/);
+  assert.ok(loading && title, 'the selector reads the loading state and the lock title');
+  return facts.loadingAttr === loading[1] && facts.lockTitle === title[1];
+};
+
+test('v9 secure is one marked block after v8, inside the look', () => {
+  assert.ok(lookBegin > 0 && begin > css.indexOf(V8_END) && end > begin && lookEnd > end, 'markers exist, in order');
+  assert.equal(css.indexOf(BEGIN, begin + 1), -1, 'one begin marker');
+  assert.equal(css.indexOf(END, end + 1), -1, 'one end marker');
+  const between = css.slice(css.indexOf(V8_END) + V8_END.length, begin).replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '');
+  assert.equal(between.trim(), '', 'only other marked V9 blocks sit between v8 and this block');
+  assert.doesNotMatch(css.slice(0, begin) + css.slice(end + END.length), /EGD-DESIGN-V9-SECURE/);
+});
+
+test('one rule, scoped to the root class, that touches only the words beside the title', () => {
+  assert.equal(rules.length, 1);
+  assert.deepEqual(rules[0].selectors, [SELECTOR]);
+  assert.deepEqual(rules[0].media, []);
+  assert.doesNotMatch(noComments, /!important|--egdv-|#[0-9a-f]{3,8}\b|rgba?\(/i);
+  assert.doesNotMatch(noComments, /egd-card-security\s*\{|egd-card-omnibox|egd-card-url|egd-card-page-title/, 'the lock, the address and the title have no rule here');
+});
+
+test('look on, loaded https page: the words leave the screen but stay for assistive technology', () => {
+  assert.deepEqual(Object.fromEntries(rules[0].declarations), {
+    position: 'absolute', width: '1px', height: '1px', margin: '-1px', padding: '0', overflow: 'hidden', 'clip-path': 'inset(50%)', 'white-space': 'nowrap',
+  });
+  assert.doesNotMatch(noComments, /(?<![\w-])(?:display|visibility|content|opacity)\s*:/, 'clipped, not removed from the accessibility tree');
+  const facts = cardFacts('https://duckduckgo.com/?q=cat', false);
+  assert.deepEqual(facts, { loadingAttr: 'false', lockTitle: '보안 연결', words: '보안 연결', icon: 'lock' });
+  assert.equal(selectorMatches(SELECTOR, facts), true);
+  // The same rule covers the fit-all tiles: they are the same cards scaled down, so the "보…" fragment goes with it.
+  assert.doesNotMatch(SELECTOR, /zoom|tile|scale/);
+});
+
+test('the accessible name stays: the lock keeps "보안 연결" in title, the words keep their text', () => {
+  assert.ok(SELECTOR.includes(`[title="${browserSecurityLabel('secure')}"]`), 'the selector and the view model use the same label');
+  assert.ok(js.includes("class: 'egd-card-omnibox-icon egd-card-security',\n      title: BrowserChrome.browserSecurityLabel(browserState.security),"));
+  assert.ok(js.includes("securityIcon.title = isStartPage ? '' : BrowserChrome.browserSecurityLabel(browserState.security);"));
+  assert.ok(js.includes("pageStatus.textContent = isStartPage ? '' : BrowserChrome.browserStatusText(browserState);"));
+  assert.ok(js.includes("card.dataset.browserLoading = browserState.loading ? 'true' : 'false';"));
+  assert.ok(js.includes("const pageStatus = el('div', { class: 'egd-card-page-status' }, BrowserChrome.browserStatusText(browserState));"));
+});
+
+test('facts stay visible: not secure, local, internal, other pages and loading match nothing', () => {
+  const shown = [
+    ['http://example.com/', false, '보안되지 않음', 'alert'],
+    ['file:///tmp/a.html', false, '이 PC', 'file'],
+    ['about:neterror?e=nssFailure2&u=https%3A//expired.badssl.com/', false, 'Firefox', 'browser'],
+    ['about:certerror?u=https%3A//self-signed.badssl.com/', false, 'Firefox', 'browser'],
+    ['view-source:https://example.com/', false, '사이트', 'browser'],
+    ['https://example.com/', true, BROWSER_LOADING_LABEL, 'lock'],
+    ['http://example.com/', true, BROWSER_LOADING_LABEL, 'alert'],
+  ];
+  for (const [url, loading, words, icon] of shown) {
+    const facts = cardFacts(url, loading);
+    assert.equal(facts.words, words, url);
+    assert.equal(facts.icon, icon, url);
+    assert.equal(selectorMatches(SELECTOR, facts), false, `${url} loading=${loading} keeps its words`);
+  }
+  // A card that has not synced yet has no loading attribute and says "불러오는 중": no match either.
+  assert.equal(selectorMatches(SELECTOR, { loadingAttr: undefined, lockTitle: '보안 연결' }), false);
+  // No other security label contains the secure one (the selector is an exact match anyway).
+  for (const kind of ['insecure', 'local', 'internal', 'site']) assert.notEqual(browserSecurityLabel(kind), browserSecurityLabel('secure'));
+});
+
+test('look off: nothing outside the block changed (stylesheet before the block, Browser card chrome code, view model)', () => {
+  assert.doesNotMatch(css.slice(0, lookBegin), /EGD-DESIGN-V9-SECURE|egd-design-virtual/);
+  assert.doesNotMatch(js, /V9-SECURE/, 'no script part: the rule is CSS only, so off leaves the DOM as it was');
+  const baseCss = baseFile('overlay/CSS/eg-desk-surface.uc.css')?.replace(/\r\n/g, '\n') ?? null;
+  if (baseCss === null) return;
+  // Other lanes may add their own rules before the look or their own V9 blocks; this lane leaves the look up to the end of v8
+  // and every rule that names the two elements untouched.
+  assert.equal(css.slice(lookBegin, css.indexOf(V8_END)), baseCss.slice(baseCss.indexOf(LOOK_BEGIN), baseCss.indexOf(V8_END)), 'the look up to the end of v8 is the base look');
+  const named = src => readCssRules(src).filter(rule => /egd-card-page-status|egd-card-security/.test(rule.selectors.join(','))).map(rule => JSON.stringify(rule));
+  assert.deepEqual(named(css.slice(0, begin) + css.slice(end + END.length)), named(baseCss), 'rules that name the words or the lock are the base ones');
+  const chrome = src => { const s = src.replace(/\r\n/g, '\n'), a = s.indexOf('const syncBrowserChrome = () => {'), b = s.indexOf('securityIcon.title = isStartPage', a); return a < 0 || b < 0 ? null : s.slice(a, s.indexOf('\n', b)); };
+  assert.ok(chrome(js), 'syncBrowserChrome is present');
+  assert.equal(chrome(js), chrome(baseFile('overlay/JS/eg-desk-surface.uc.js')), 'the code that writes the words and the lock is the base code');
+  assert.equal(readFileSync(path.join(appDir, 'overlay/resources/EGDeskBrowserChrome.sys.mjs'), 'utf8'), baseFile('overlay/resources/EGDeskBrowserChrome.sys.mjs'), 'the view model is the base file');
+});

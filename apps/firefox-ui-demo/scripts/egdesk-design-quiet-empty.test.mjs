@@ -177,7 +177,9 @@ test('off is the base: stylesheet and terminal.html minus this flag\'s blocks ar
   const strip = text => quietBlocks(text).reduceRight((out, b) => out.slice(0, b.index) + out.slice(b.index + b[0].length), text)
   // Round n (Main): other default-off flags keep their own EGD-FLAG blocks too; with every flag block removed on both sides, the rest is the base.
   const allBlocks = /^[ \t]*(?:\/\*|<!--) EGD-FLAG-BEGIN (EGDESK_[A-Z0-9_]+) (?:\*\/|-->)\n[\s\S]*?^[ \t]*(?:\/\*|<!--) EGD-FLAG-END \1 (?:\*\/|-->)\n?/gm
-  const stripAll = text => strip(text).replace(allBlocks, '')
+  // Round n (canonical design): marked V9 blocks inside the look (after v8) belong to the look, not to this flag.
+  const v9Blocks = /\n\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\/\n/g
+  const stripAll = text => strip(text).replace(allBlocks, '').replace(v9Blocks, '')
   assert.equal(stripAll(css), baseFile('overlay/CSS/eg-desk-surface.uc.css').replace(allBlocks, ''))
   assert.equal(stripAll(terminalHtml), baseFile('overlay/resources/terminal.html').replace(allBlocks, ''))
 })
