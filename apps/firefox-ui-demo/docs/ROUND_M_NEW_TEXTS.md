@@ -2,7 +2,7 @@
 
 라운드 m(2026-12-01)에서 사람에게 보이게 더한 문구를 코드의 상수에서 그대로 옮겼다. 함수형 문구는 예시 값으로 채운 결과이며 코드를 실제로 불러 확인했다. 모두 해당 플래그 뒤에서만 보이고(플래그는 [라운드 m 플래그 표](./ROUND_M_FLAGS.md)), 모두 승인 대기다.
 
-- 앱 화면 문구 상수 4개, 문구 14개(`helper/egdesk-membrain-facts.mjs`: `MEMBRAIN_NEW_THING_TEXT`, `MEMBRAIN_PREV_TEXT`, `MULTI_THING_TEXT`, `MEMBRAIN_GUIDE_TEXT`). 모두 코드에 '승인 전' 주석이 있다. 배치 도구 출력 문구는 아래에 따로 적었다(앱 화면 아님).
+- 앱 화면 문구 상수 4개, 문구 15개(`helper/egdesk-membrain-facts.mjs`: `MEMBRAIN_NEW_THING_TEXT`, `MEMBRAIN_PREV_TEXT`, `MULTI_THING_TEXT`, `MEMBRAIN_GUIDE_TEXT`). 모두 코드에 '승인 전' 주석이 있다. 배치 도구 출력 문구는 아래에 따로 적었다(앱 화면 아님).
 - 플래그 없이 바뀌어 화면에 보이는 문구는 없다. `EGDESK_BOARD_TOPIC_CLAUDE`(L168)는 허락 항목이 Codex와 같아 새 문구가 없다. `EGDESK_SCREEN_MAP`(L162)과 `EGDESK_SCREEN_CONTEXT`(L171, L173)는 사람이 볼 화면이 없다(요약은 화면에 보이지 않고 꾸러미는 엔진에게만 간다). 개발 도구 출력과 포트 설정도 앱 화면 문구가 아니다.
 
 ## 사람에게 보이는 문구(승인 대상)
@@ -16,6 +16,7 @@
 | MEMBRAIN_PREV_TEXT | `confirm (함수형, 예시 값)` | "회사 서버"에 앞 답의 이 내용을 붙여 기록할까요? "그렇게 알아둬" | `helper/egdesk-membrain-facts.mjs` | L169 |
 | MULTI_THING_TEXT | `confirm (함수형, 예시 값)` | 이 대화에서 말한 새 대상 3개를 온톨로지에 만들고 각각에 사실을 붙여 기록할까요? 이미 있는 이름은 그 대상에 붙입니다. "A사, B사, C사는 모두 방문한 적이 있어." | `helper/egdesk-membrain-facts.mjs` | L182 |
 | MULTI_THING_TEXT | `confirmPrev (함수형, 예시 값)` | 앞 답에서 말한 새 대상 4개 이상을 온톨로지에 만들고 각각에 내용을 붙여 기록할까요? 이미 있는 이름은 그 대상에 붙입니다. "그렇게 알아둬" | `helper/egdesk-membrain-facts.mjs` | L182 |
+| MULTI_THING_TEXT | `done (함수형, 예시 값)` | 반영했습니다 (새로 만든 대상 3개, 이미 있는 대상에 붙인 것 0개) | `helper/egdesk-membrain-facts.mjs` | L204 |
 | MEMBRAIN_GUIDE_TEXT | `confirm (함수형, 예시 값)` | 이 대화에서 남긴 지침을 온톨로지에 새 대상으로 만들어 기록할까요? "네 정리를 응대 매뉴얼로 기억해둬" | `helper/egdesk-membrain-facts.mjs` | L200 |
 | MEMBRAIN_GUIDE_TEXT | `confirmPrev (함수형, 예시 값)` | 앞 답의 이 내용을 지침으로 온톨로지에 새 대상으로 만들어 기록할까요? "그렇게 알아둬" | `helper/egdesk-membrain-facts.mjs` | L200 |
 | MEMBRAIN_GUIDE_TEXT | `confirmAbout (함수형, 예시 값)` | "응대 매뉴얼"에 이 지침을 붙여 기록할까요? "이것도 지침으로 기억해둬" | `helper/egdesk-membrain-facts.mjs` | L200 |
@@ -23,6 +24,10 @@
 | MEMBRAIN_GUIDE_TEXT | `label (함수형, 예시 값)` | 응대 매뉴얼 · 지침 | `helper/egdesk-membrain-facts.mjs` | L200 |
 | MEMBRAIN_GUIDE_TEXT | `thingBody (함수형, 예시 값)` | "응대 매뉴얼"은 대화에서 남긴 지침으로 처음 기록한 대상입니다. | `helper/egdesk-membrain-facts.mjs` | L200 |
 | MULTI_THING_TEXT | `count (함수형)` | 3개 / 4개 이상(조사는 받침에 맞춰 을/를) | `helper/egdesk-membrain-facts.mjs` | L182 |
+
+`MULTI_THING_TEXT.done`(L204)은 확인 뒤 결과 줄이다. 확인 전에는 대상 이름을 모르므로(확인하면 엔진이 짓는다) 실제 만든 수와 붙인 수를 결과 줄에 보인다. 실창 확인(Main): 숫자가 일치했다. 조사는 쓰지 않아 받침 점검 대상 없음.
+
+승인 기록: 위 문구는 모두 승인 대기이며 사람 앱 적용 여부는 Main이 라운드 끝에 기록한다. 사람 앱에 켤 예정인 플래그(NEW_THING, MULTI_THING)에 딸린 문구는 `MEMBRAIN_NEW_THING_TEXT`의 `confirm`, `label`, `thingBody`와 `MULTI_THING_TEXT`의 `count`, `confirm`, `done`이다. 앞 답을 가리키는 `confirmPrev` 줄과 `MEMBRAIN_PREV_TEXT`는 `REMEMBER_PREV`를 끈 채라, `MEMBRAIN_GUIDE_TEXT`는 `GUIDE`를 끈 채라 보이지 않는다.
 
 ## 개발 도구 출력 문구(앱 화면 아님, 승인 대상 아님)
 
