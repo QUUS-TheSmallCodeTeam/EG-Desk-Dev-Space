@@ -1510,6 +1510,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_BOARD_CHAT_RESTORE === 'on' ? { boardChatRestore: true } : {}),
         // Round m (L162): the screen sends its summary only while this is listed (EGDESK_SCREEN_MAP=on, default off).
         ...(screenSnapshotStore.enabled() ? { screenMap: true } : {}),
+        // Flag EGDESK_DESIGN_QUIET_EMPTY (default off): head cells that hold no value rest unseen only while this is listed.
+        ...(process.env.EGDESK_DESIGN_QUIET_EMPTY === 'on' ? { designQuietEmpty: true } : {}),
         // Round k (L78): the screen offers the Board consent choice only while this is listed (EGDESK_BOARD_CONSENT=on, default off).
         ...(process.env.EGDESK_BOARD_CONSENT === 'on' ? { boardConsent: true } : {}),
         // Round l (L126): the consent menu lists the two topic choices only while this is listed (EGDESK_BOARD_TOPIC=on and EGDESK_BOARD_CONSENT=on, default off).
