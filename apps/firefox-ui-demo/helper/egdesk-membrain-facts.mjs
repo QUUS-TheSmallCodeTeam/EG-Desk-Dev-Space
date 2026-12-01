@@ -1,5 +1,6 @@
 import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
-import { RECENT_ONLY_THIS, cleanRecent, conceptPool, decisionInput } from './egdesk-membrain-create.mjs'
+import { RECENT_ONLY_THIS, cleanRecent, conceptPool, decisionInput, topicParticle } from './egdesk-membrain-create.mjs'
+import { maskSecrets } from './egdesk-secret-mask.mjs'
 
 // MemBrain's fact memo (round l, L114; flag EGDESK_MEMBRAIN_FACTS, default off, needs EGDESK_MEMBRAIN_ONTOLOGY).
 //
@@ -29,6 +30,24 @@ export const MAX_FACT_PLACES = 3
 export const FACT_NONE_FOCUSED = 'The message is about a thing that is not the person\'s own or is not in the list: another company\'s or another person\'s thing, general talk, or a thing none of the listed ones is.'
 export const FACT_KIND_FACT_EXTRA = ' This includes an already settled figure such as a quote, a price or a cost.'
 
+// Round m (L169, flag EGDESK_MEMBRAIN_NEW_THING, default off; needs the facts flag; words not approved yet, collected here only): a fact whose target is none of the listed things is asked once more:
+// is it about a thing that really exists in the person's own work (a company, a person, a piece of equipment, an account, a document), or general knowledge, someone else's thing or a what-if?
+// A real thing is proposed as 'a new thing + the fact'. The target has no name before the engine writes it, so the lines name nothing and need no particle; the decision stays the model's.
+export const MEMBRAIN_NEW_THING_TEXT = Object.freeze({
+  confirm: said => `이 대화에서 말한 새 대상을 온톨로지에 만들고 이 사실을 붙여 기록할까요? "${said}"`,
+  confirmPrev: said => `앞 답에서 말한 새 대상을 온톨로지에 만들고 이 내용을 붙여 기록할까요? "${said}"`,
+  label: title => `${title} · 사실`,
+  thingBody: name => `"${name}"${topicParticle(name)} 대화에서 말한 사실로 처음 기록한 대상입니다.`,
+})
+// Words of the flag EGDESK_MEMBRAIN_REMEMBER_PREV (round m, L169; not approved yet): the same fact lines when the content comes from the answer before.
+export const MEMBRAIN_PREV_TEXT = Object.freeze({
+  confirm: (title, said) => `"${title}"에 앞 답의 이 내용을 붙여 기록할까요? "${said}"`,
+})
+export const NEW_THING_QUESTION = 'Is the stated fact about a thing that really exists in the person\'s own work or life (their company\'s customer or supplier, a person they deal with, a piece of equipment, an account, a document), or is it general knowledge, a thing of someone else, or only a what-if? Judge the thing the fact is about, not the wording.'
+export const NEW_THING_KINDS = Object.freeze({
+  real: 'The fact is about one specific thing that exists in the person\'s own work or life: a company they deal with, a person, a piece of equipment, an account, a document and the like.',
+  other: 'The fact is general knowledge or about the world in general, about a thing of someone else that is no part of the person\'s own work, or it is an assumption or a what-if.',
+})
 export const FACT_NONE = '목록에 없음'
 export const FACT_KINDS = Object.freeze({
   fact: 'The message states a concrete fact (a value, number, amount, date or specification) as true about one real thing of the person that is listed in the knowledge base.',
@@ -77,7 +96,7 @@ const focusedDescription = (graph, nodes, item) => {
  * planFact({ graph, message, client, thresholds?, timeoutMs?, signal? })
  * → { status: 'fact', fact: { conceptId, label }, receipt } | { status: 'none'|'uncertain'|'fallback'|'skipped', reason?, receipt? }
  */
-export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false, changeFact = false } = {}) {
+export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false, changeFact = false, newThing = false } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   const earlier = cleanRecent(recent)
@@ -85,12 +104,13 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
   // L153: with the change-fact flag the candidates are the things of the person's own records (never the general concepts of the system layer), as with the L138 flag
   const focused = focus === true || changeFact === true
   const targets = factTargets(graph, { focus: focused })
-  if (!targets.length) return { status: 'none', reason: 'no_target' }
-  const options = uniqueOptions([...targets.map(item => ({ label: item.label, description: focused ? focusedDescription(graph, nodes, item) : compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
+  // L169 (flag EGDESK_MEMBRAIN_NEW_THING): with nothing listed, the kind is still asked (a fact about a new thing); without the flag nothing changes
+  if (!targets.length && newThing !== true) return { status: 'none', reason: 'no_target' }
+  const options = !targets.length ? null : uniqueOptions([...targets.map(item => ({ label: item.label, description: focused ? focusedDescription(graph, nodes, item) : compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
     { label: FACT_NONE, description: focused ? FACT_NONE_FOCUSED : 'The message is about something none of the listed things is.', item: null }])
   const questions = [
     choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(changeFact === true ? { ...FACT_KINDS_CHANGE, ...(focused ? { fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : {}) } : focused ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS)),
-    choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}${focused ? FACT_TARGET_MOST_SPECIFIC : ''}`, options),
+    ...(!options ? [] : [choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}${focused ? FACT_TARGET_MOST_SPECIFIC : ''}`, options)]),
   ]
   let result
   try { result = await client.decide({ input: decisionInput(message, earlier), questions, timeoutMs, signal }) }
@@ -99,13 +119,71 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
   const receipt = { useCase: 'membrain.fact', usage: result.usage, kind: { value: kind.value, confidence: kind.confidence, state: kind.state } }
   if (kind.state !== 'accepted') return { status: 'uncertain', receipt }
   if (kind.value !== 'fact' && !(changeFact === true && kind.value === 'changed')) return { status: 'none', receipt }
-  const pick = readChoice(result.answers, 'membrain_fact_target', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
-  receipt.target = { value: pick.value, confidence: pick.confidence, state: pick.state }
-  if (pick.state !== 'accepted') return { status: 'uncertain', receipt }
-  const chosen = options.find(item => item.value === pick.value)?.item ?? null
-  if (!chosen) return { status: 'none', reason: 'no_listed_target', receipt }
+  let chosen = null
+  if (options) {
+    const pick = readChoice(result.answers, 'membrain_fact_target', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+    receipt.target = { value: pick.value, confidence: pick.confidence, state: pick.state }
+    if (pick.state !== 'accepted') return { status: 'uncertain', receipt }
+    chosen = options.find(item => item.value === pick.value)?.item ?? null
+  }
+  if (!chosen) {
+    if (newThing !== true) return { status: 'none', reason: 'no_listed_target', receipt }
+    // L169: the kind is sure and the target is none of the listed things: is it a real thing of the person's own work? One more decision call.
+    let asked
+    try { asked = await client.decide({ input: decisionInput(message, earlier), questions: [choiceQuestion('membrain_fact_new_thing', NEW_THING_QUESTION + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(NEW_THING_KINDS))], timeoutMs, signal }) }
+    catch { receipt.newThing = { state: 'unreachable' }; return { status: 'fallback', reason: 'unreachable', receipt } }
+    const real = readChoice(asked.answers, 'membrain_fact_new_thing', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+    receipt.newThing = { usage: asked.usage, value: real.value, confidence: real.confidence, state: real.state }
+    if (real.state !== 'accepted') return { status: 'uncertain', receipt }
+    if (real.value !== 'real') return { status: 'none', reason: 'not_a_real_thing', receipt }
+    return { status: 'new_fact', receipt }
+  }
   return { status: 'fact', fact: { conceptId: chosen.id, label: chosen.label }, receipt }
 }
 
 /** The confirmation sentence: the target's name and the person's own words, clipped. */
 export const factConfirmText = ({ label, message }) => MEMBRAIN_FACT_TEXT.confirm(label, compactText(String(message ?? '').replace(/\s+/g, ' ').trim(), SAID_CHARS))
+
+/** The confirmation sentence of 'a new thing + the fact' (fromAnswer: the content is the answer before). */
+export const newFactConfirmText = ({ message, fromAnswer = false }) => {
+  const said = compactText(String(message ?? '').replace(/\s+/g, ' ').trim(), SAID_CHARS)
+  return fromAnswer ? MEMBRAIN_NEW_THING_TEXT.confirmPrev(said) : MEMBRAIN_NEW_THING_TEXT.confirm(said)
+}
+/** A fact line whose content came from the answer before. */
+export const prevFactConfirmText = ({ label, message }) => MEMBRAIN_PREV_TEXT.confirm(label, compactText(String(message ?? '').replace(/\s+/g, ' ').trim(), SAID_CHARS))
+
+// Round m (L169, flag EGDESK_MEMBRAIN_REMEMBER_PREV, default off; needs the facts or create flag): "그렇게 알아둬" / "네 생각을 기록해둬" point at the answer before. One decision call: does the message ask to
+// remember what the assistant just said (the content is in that answer, not in the message)? Names start with 'membrain_remember' (egdesk-decision-provider-fallback.mjs rests them with the fact memo).
+export const PREV_MAX_CHARS = 1500
+export const REMEMBER_PREV_QUESTION = 'Does the Message ask to remember or record what the assistant said just before, so that the content to keep is in the assistant\'s previous answer and not in the Message itself?'
+export const REMEMBER_PREV_KINDS = Object.freeze({
+  prev: 'The Message asks to remember, note or record what the assistant said in its previous answer (for example "remember that", "note it down that way", "keep your idea as the guideline"); the Message carries no content of its own to keep.',
+  other: 'Anything else: the Message states its own content, asks a question, or asks for something other than remembering the previous answer.',
+})
+/** The assistant's previous answer as the content source: masked, one string, at most PREV_MAX_CHARS; '' when there is none. */
+export const cleanPrev = text => (typeof text === 'string' ? maskSecrets(text).replace(/\0/g, '').trim().slice(0, PREV_MAX_CHARS) : '')
+/**
+ * askRememberPrev({ message, prev, client, thresholds?, timeoutMs?, signal? }) → { status: 'prev'|'other'|'uncertain'|'fallback'|'skipped', receipt? }
+ * The previous answer is shown as context only; the question is about the Message's own words.
+ */
+export async function askRememberPrev({ message, prev, client, thresholds: overrides, timeoutMs, signal } = {}) {
+  const source = cleanPrev(prev)
+  if (!client || !source) return { status: 'skipped', reason: client ? 'no_previous_answer' : 'not_configured' }
+  const thresholds = decisionThresholds(overrides)
+  let result
+  try { result = await client.decide({ input: `Message:\n${String(message || '').trim()}\n\nThe assistant's previous answer (context only):\n${source.slice(0, 600)}`, questions: [choiceQuestion('membrain_remember_prev', REMEMBER_PREV_QUESTION, tableOptions(REMEMBER_PREV_KINDS))], timeoutMs, signal }) }
+  catch { return { status: 'fallback', reason: 'unreachable' } }
+  const read = readChoice(result.answers, 'membrain_remember_prev', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  const receipt = { useCase: 'membrain.remember_prev', usage: result.usage, value: read.value, confidence: read.confidence, state: read.state }
+  if (read.state !== 'accepted') return { status: 'uncertain', receipt }
+  return { status: read.value === 'prev' ? 'prev' : 'other', receipt }
+}
+
+/** The engine's one-off prompt that names the new thing a fact is about (reply: one short line). */
+export function newThingNamePrompt({ message, maxChars = 40 }) {
+  return [
+    'You maintain a knowledge base for EG-Desk. The person told a fact about a real thing of theirs that is not in the knowledge base yet.',
+    `Reply with only the short name of the thing the fact is about (a company, a person, a piece of equipment, an account, a document): one line, 1 to ${maxChars} characters, in the language of the person's words. No quotes, no code, no explanation.`,
+    '', `[the fact]\n${String(message).slice(0, 2000)}`,
+  ].join('\n')
+}

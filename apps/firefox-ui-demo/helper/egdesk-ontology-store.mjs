@@ -602,9 +602,15 @@ export class OntologyStore {
   // Round l (L114, flag EGDESK_MEMBRAIN_FACTS): a concrete fact the person said about a concept the graph already has. One new concept node (type 'fact', about = the concept's id,
   // value = the person's words verbatim) and one edge fact --about--> concept are added in one transaction; nothing else changes. With scope { agentProfileId, agentLabel } the
   // node is that Agent's own record (L104), else common. The change record lists both rows in `added`, so revertChange() deletes exactly them again.
-  applyFactNote({ aboutConceptId, label, text, scope = null, provenance, expectedGraphHash } = {}) {
+  // Round m (L169, flag EGDESK_MEMBRAIN_NEW_THING): instead of aboutConceptId, newConcept { label, body } creates the thing the fact is about (a concept_handle node, layer runtime, scope as the fact's) in the
+  // same transaction; the change record's `added` then lists the concept, the fact and the edge, so revertChange() removes all three.
+  applyFactNote({ aboutConceptId, newConcept, label, text, scope = null, provenance, expectedGraphHash } = {}) {
     this.#open();
-    textId(aboutConceptId, 'aboutConceptId');
+    if (newConcept !== undefined) {
+      if (aboutConceptId !== undefined) fail('INVALID_ONTOLOGY_CHANGE', 'give aboutConceptId or newConcept, not both');
+      if (!plain(newConcept) || typeof newConcept.label !== 'string' || !newConcept.label.trim() || newConcept.label !== newConcept.label.trim() || newConcept.label.length > MAX_CONCEPT_LABEL || /[\r\n\0]/.test(newConcept.label)) fail('INVALID_ONTOLOGY_CHANGE', 'A new thing needs a one-line label of 1..' + MAX_CONCEPT_LABEL + ' characters');
+      if (typeof newConcept.body !== 'string' || !newConcept.body.trim() || newConcept.body.length > MAX_BODY_CHARS || newConcept.body.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A new thing needs a short text');
+    } else textId(aboutConceptId, 'aboutConceptId');
     if (typeof label !== 'string' || !label.trim() || label !== label.trim() || label.length > 120 || /[\r\n\0]/.test(label)) fail('INVALID_ONTOLOGY_CHANGE', 'A fact needs a one-line label');
     if (typeof text !== 'string' || !text.trim() || text.length > MAX_BODY_CHARS || text.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A fact needs a text of 1..' + MAX_BODY_CHARS + ' characters');
     if (scope !== null) {
@@ -620,10 +626,21 @@ export class OntologyStore {
       const graph = this.readGraph();
       if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
       if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
-      const target = graph.nodes.find(node => node.id === aboutConceptId);
-      if (!target || target.snapshotId != null || target.timeSlice != null || target.type === 'fact' || target.type === 'agent_note') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
-      if (target.scope != null && !(scope && target.scope.agentProfileId === scope.agentProfileId)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
-      const id = conceptSlug('fact-' + label, new Set(graph.nodes.map(node => node.id)));
+      const taken = new Set(graph.nodes.map(node => node.id));
+      let target, createdThing = null;
+      if (newConcept !== undefined) {
+        const thingId = conceptSlug(newConcept.label, taken); taken.add(thingId);
+        const thingLine = newConcept.body.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? newConcept.label;
+        createdThing = { id: thingId, label: newConcept.label, type: 'concept_handle', layer: 'runtime', summary: thingLine.length > 160 ? thingLine.slice(0, 159) + '…' : thingLine, aliases: [], abbreviations: {},
+          path: 'ontology/concepts/' + thingId + '.md', ontologyPath: 'concepts/' + thingId + '.md', relations: {}, relationEdges: [], viewCells: [], subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null,
+          continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [], body: newConcept.body.trim(), ...(scope ? { scope: { agentProfileId: scope.agentProfileId, agentLabel: scope.agentLabel ?? null } } : {}) };
+        target = createdThing; aboutConceptId = thingId;
+      } else {
+        target = graph.nodes.find(node => node.id === aboutConceptId);
+        if (!target || target.snapshotId != null || target.timeSlice != null || target.type === 'fact' || target.type === 'agent_note') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
+        if (target.scope != null && !(scope && target.scope.agentProfileId === scope.agentProfileId)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
+      }
+      const id = conceptSlug('fact-' + label, taken);
       const firstLine = text.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? label;
       const record = { id, label, type: 'fact', layer: target.layer ?? 'virtual', summary: firstLine.length > 160 ? firstLine.slice(0, 159) + '…' : firstLine,
         aliases: [], abbreviations: {}, path: 'ontology/facts/' + id + '.md', ontologyPath: 'facts/' + id + '.md', relations: {}, relationEdges: [], viewCells: [],
@@ -635,11 +652,11 @@ export class OntologyStore {
         changeId: 'chg-' + sha256(provenance.confirmationId + '\0' + aboutConceptId + '\0' + Date.now() + '\0' + Math.random()).slice(0, 16),
         at: new Date().toISOString(), kind: 'fact_note', subjectId: null, snapshotId: null, aboutConceptId,
         provenance: JSON.parse(jsonText(scope ? { ...provenance, scope: 'agent', agentProfileId: scope.agentProfileId } : provenance)), changes: [],
-        added: [{ collection: 'nodes', key: id, record }, { collection: 'edges', key: edge.id, record: edge }],
+        added: [...(createdThing ? [{ collection: 'nodes', key: createdThing.id, record: createdThing }] : []), { collection: 'nodes', key: id, record }, { collection: 'edges', key: edge.id, record: edge }],
       };
       this.#writeChanges(graph, [], 'after', entry);
       this.#db.exec('COMMIT');
-      return { changeId: entry.changeId, kind: 'fact_note', aboutConceptId, changed: 2, nodeId: id };
+      return { changeId: entry.changeId, kind: 'fact_note', aboutConceptId, changed: createdThing ? 3 : 2, nodeId: id, ...(createdThing ? { thingId: createdThing.id } : {}) };
     } catch (cause) {
       try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
       throw cause;
