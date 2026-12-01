@@ -81,6 +81,21 @@ test('Board menu: the Board Thread already bound is opened (newest first), none 
   assert.equal(BT.BOARD_BIND_TEXT.newThreadTitle('A사'), 'A사 Board 대화')
 })
 
+test('new Board Thread title: a Board whose name already ends in the word Board is named once (the rule of boardWord)', async () => {
+  const title = BT.BOARD_BIND_TEXT.newThreadTitle
+  assert.equal(title('물류 Board'), '물류 Board 대화')
+  assert.equal(title('물류 board'), '물류 board 대화')
+  assert.equal(title('물류 BOARD  '), '물류 BOARD 대화')
+  assert.equal(title('Dashboard'), 'Dashboard 대화', 'the same rule as boardWord: the name ends in the word')
+  assert.equal(title('Board 물류'), 'Board 물류 Board 대화', 'only the end of the name counts')
+  assert.equal(title('물류'), '물류 Board 대화')
+  assert.equal(title('A사'), 'A사 Board 대화')
+  const { boardWord } = await import('./egdesk-board-membership-talk.mjs')
+  for (const name of ['물류 Board', '물류 board', 'Dashboard', 'Board 물류', '물류', 'A사', '보드']) {
+    assert.equal(title(name) === `${name} 대화`, boardWord(name) === name, name)
+  }
+})
+
 test('store: the room Board is saved as a history event, the newest wins, null unbinds, nothing else changes', t => {
   const { store, dataDir } = storeChat(t)
   store.createConversation({ clientThreadId: 'room-1', createdAt: T })

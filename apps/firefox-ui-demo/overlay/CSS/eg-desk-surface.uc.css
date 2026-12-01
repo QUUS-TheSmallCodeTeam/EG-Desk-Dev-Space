@@ -14823,6 +14823,52 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-MOTIONALL-END */
 
+/* EGD-DESIGN-V9-LOCALMARK-BEGIN */
+/* Ninth pass, lane LOCALMARK (philosophy P17: show, do not explain). The 'this PC only' line of a local history (STATUS) was a
+   sentence under every Chat log. Here it rests as one small device outline at the same place: the words stay in the node (so
+   the accessible name and the tooltip still say them) and only their ink steps aside. Pointer or keyboard focus on the line
+   brings the words back beside the outline with the look's reveal timing (in at once, out after --egdv-reveal-out). Nothing
+   moves: the line keeps its size. Reduced motion: no fade. More contrast, forced colours or no pointer: the words stay
+   drawn. The line is matched only after the surface marked it (data-localmark, set on the rested line alone). Held by scripts/egdesk-design-v9-localmark.test.mjs. */
+:root.egd-design-virtual p[data-testid="chat-local-history-coverage"][data-localmark="device"] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  align-self: flex-start;
+  --egdv-reveal-wait: 0s;
+  transition: color var(--egdv-reveal-dur, var(--egdv-dur-fast)) var(--egdv-ease) var(--egdv-reveal-wait, 0s);
+}
+:root.egd-design-virtual p[data-testid="chat-local-history-coverage"][data-localmark="device"]::before {
+  content: "";
+  flex: none;
+  box-sizing: border-box;
+  width: 13px;
+  height: 10px;
+  border: 1.5px solid var(--egd-on-surface-variant);
+  border-bottom-width: 3px;
+  border-radius: 2px;
+}
+:root.egd-design-virtual p[data-testid="chat-local-history-coverage"][data-localmark="device"]:not(:hover, :focus, :focus-within) {
+  --egdv-reveal-wait: var(--egdv-reveal-out, 0s);
+  color: transparent;
+}
+:root.egd-design-virtual p[data-testid="chat-local-history-coverage"][data-localmark="device"]:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] p[data-testid="chat-local-history-coverage"][data-localmark="device"] {
+  transition: none;
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual p[data-testid="chat-local-history-coverage"][data-localmark="device"]:not(:hover, :focus, :focus-within) { color: var(--egd-on-surface); }
+  :root.egd-design-virtual p[data-testid="chat-local-history-coverage"][data-localmark="device"]::before { border-color: var(--egd-on-surface); }
+}
+@media (hover: none) {
+  :root.egd-design-virtual p[data-testid="chat-local-history-coverage"][data-localmark="device"]:not(:hover, :focus, :focus-within) { color: var(--egd-on-surface-variant); }
+}
+/* EGD-DESIGN-V9-LOCALMARK-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This

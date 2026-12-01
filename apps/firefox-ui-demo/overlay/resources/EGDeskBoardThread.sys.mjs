@@ -632,7 +632,8 @@ export const BOARD_BIND_TEXT = Object.freeze({
   none: '고를 수 있는 저장된 Board가 없습니다',
   menuOpen: 'Board 대화',
   menuOpenTitle: '이 Board에 묶인 Board 대화를 엽니다. 없으면 새로 만듭니다',
-  newThreadTitle: title => `${title} Board 대화`,
+  // A Board whose name already ends in the word Board is named once (the rule of boardWord in the membership talk helper). New titles only.
+  newThreadTitle: title => (/board$/iu.test(String(title ?? '').trim()) ? `${String(title).trim()} 대화` : `${title} Board 대화`),
   listBoard: title => `Board · ${title}`,
   saveFailed: 'Board 묶기를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
   close: '닫기',

@@ -5851,6 +5851,22 @@
     } catch { return false; }
   }
   // EGD-DESIGN-V9-FLY-JS-END
+  // EGD-DESIGN-V9-LOCALMARK-JS-BEGIN (lane LOCALMARK; philosophy P17): with the look on, the 'this PC only' line of a local history (already
+  // rested by restLocalHistoryCoverage) is marked so the look draws it as one device outline; it can take keyboard focus, and its tooltip
+  // says the same words as its accessible name. No new words. Look off, or no such line: only reads (no attribute, no class, no timer).
+  function localMarkApply(conversation) {
+    try {
+      if (typeof designLookOn !== 'function' || !designLookOn()) return false;
+      const row = conversation?.querySelector?.('p.egd-codex-run-status[data-testid="chat-local-history-coverage"][data-rest="local-only"]');
+      if (!row) return false;
+      const name = row.getAttribute('aria-label');
+      if (name) row.title = name;
+      row.setAttribute('tabindex', '0');
+      row.dataset.localmark = 'device';
+      return true;
+    } catch { return false; }
+  }
+  // EGD-DESIGN-V9-LOCALMARK-JS-END
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
@@ -16752,6 +16768,7 @@
         if (codex.localHistoryStatus === 'error' && codex.localHistoryError && !connectionNotice) conversation.appendChild(el('p', {
           class: 'egd-codex-error', role: 'status', data: { testid: 'chat-local-history-error' },
         }, codex.localHistoryError)); // A74: while the connection line is up it holds this under '자세히'.
+        if (typeof localMarkApply === 'function') localMarkApply(conversation); // V9-LOCALMARK: the 'this PC only' line rests as one device outline (look on only)
         if (codex.boardMemberHistoryPartialRooms?.has(activeThread.id)) conversation.appendChild(el('p', {
           class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-board-member-history-partial' },
         }, '이 방의 멤버 답변 기록을 모두 불러오지 못했습니다. 표시된 대화는 유지됩니다.'));
