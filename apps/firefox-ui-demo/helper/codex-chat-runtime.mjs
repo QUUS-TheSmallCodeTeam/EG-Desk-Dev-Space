@@ -183,6 +183,7 @@ import { placeCandidates } from './egdesk-decision-candidates.mjs'
 import { placeTopicPicks, placeTopicsEnabled } from './egdesk-place-topics.mjs'
 import { recordPlaceTopicsGraph } from './egdesk-place-topics-graph.mjs'
 import { DECISION_CONTEXT_KEY, decisionContextActivity, evidenceForSpeaker, prepareTurnContext } from './egdesk-context-setup.mjs'
+import { planScreenContext } from './egdesk-screen-context.mjs'
 
 // Reviewed requests expire after two minutes; only canonical v4 UUID IDs are accepted.
 const CHOICE_REQUEST_WINDOW_MS = 120_000
@@ -5091,6 +5092,8 @@ export class CodexChatRuntime {
     const expired = new Promise(resolve => { timer = setTimeout(() => { if (!keepLate) controller.abort(); resolve(null) }, budgetMs) })
     if (keepLate) lateTimer = setTimeout(() => controller.abort(), budgetMs + LATE_CONTEXT_MS)
     let speech = null
+    // Round m (L171, flag EGDESK_SCREEN_CONTEXT, default off: setup.screenContext is then absent and nothing below runs): the screen walk starts with the context request, inside the same budget and signal.
+    const screenWalk = !browserOnly && mode === 'on' && setup.screenContext ? this.startScreenContext(setup, body, context, controller.signal, deadline) : null
     const work = (async () => {
       speech = !browserOnly && mode === 'on' ? this.directSpeech(body, context, controller.signal) : null
       const memoryEvidenceFor = !browserOnly && mode === 'on' ? this.directEvidenceReader(body, context, controller.signal) : null
@@ -5120,6 +5123,10 @@ export class CodexChatRuntime {
         timeoutMs: Math.max(1, Math.ceil(deadline + (keepLate ? LATE_CONTEXT_MS : 0) - performance.now())), signal: controller.signal, cacheScope: 'ctx',
         ...(this.draftFilesOn() ? { draftFileText: true } : {}), ...(setup.relevanceRules === 'action' || setup.relevanceRules === 'action+status' ? { ruleSet: setup.relevanceRules } : {}) })
       if (out?.receipt && pruned.length) out.receipt = { ...out.receipt, pruned: { held: pruned.length } } // a count only, never ids
+      if (screenWalk && out && typeof out === 'object') {
+        const screen = await screenWalk
+        if (screen) { out.screen = screen.receipt; if (screen.extraContext && Object.keys(screen.extraContext).length) out.extraContext = { ...(out.extraContext || {}), ...screen.extraContext } }
+      }
       return out
     })().catch(() => ({ status: 'fallback', reason: 'unreachable', selected: [], extraContext: {}, receipt: null }))
     let late = null
@@ -5136,6 +5143,21 @@ export class CodexChatRuntime {
       if (this.placeTopicsOn(setup) && !browserOnly) { try { placeOrigin = this.placeOriginOf(body, context) } catch { placeOrigin = null } }
       return { mode, speech, generation, result: result || { status: 'fallback', reason: 'timeout', selected: [], extraContext: {}, receipt: null }, ...(placeOrigin ? { placeOrigin } : {}), ...(late ? { late } : {}) }
     } catch { return null } finally { clearTimeout(timer); if (!late) clearTimeout(lateTimer) }
+  }
+
+  // Round m (L171): the screen -> code -> data walk of the decision model (egdesk-screen-context.mjs), started beside the turn's context request. Absent setup.screenContext
+  // (flag off), no snapshot or no map: null. Never throws; the walk stops at the turn's own deadline and what it picked by then is used.
+  startScreenContext(setup, body, context, signal, deadline) {
+    const sc = setup.screenContext
+    if (!sc || typeof sc.enabled !== 'function') return null
+    try {
+      if (sc.enabled() !== true || typeof body?.message !== 'string') return null
+      const map = typeof sc.map === 'function' ? sc.map() : null
+      if (!map) return null
+      const snapshot = typeof sc.snapshot === 'function' ? sc.snapshot() : null
+      const db = typeof sc.db === 'function' ? sc.db() : null
+      return planScreenContext({ message: body.message, snapshot, map, db, client: setup.client, signal, budgetMs: Math.max(1, Math.floor(deadline - performance.now())) }).catch(() => null)
+    } catch { return null }
   }
 
   // The place layer's candidates (see placeCandidates): [] while the flag is off, without a place source, or when the Agent is on no Board.

@@ -1,0 +1,335 @@
+// Round m (L171, flag EGDESK_SCREEN_CONTEXT, default off; it means something only while EGDESK_SCREEN_MAP is on).
+// When a person points at the screen ("why does this button not work", "the card is not visible"), the decision model picks, in nested
+// calls, only the part of the screen -> code -> data map this message needs, and that part rides in the turn's context.
+//   The map is a fact (the code builds it: scripts/egdesk-screen-map.mjs, GET /v1/introspect/db, GET /v1/screen/snapshot).
+//   Picking is a judgment: the decision model does it; no code rule decides what matters (principle U21).
+// Steps (each step's questions go in one request; each question has a "none of these" exit; an unsure answer goes down its top two branches, at most 2):
+//   1 area:    what part of the screen is the message about (a visible window or panel, a screen area of the map, or nothing on the screen)
+//   2 element: which element of that area (candidates: that area's elements only, capped)
+//   3 code and data: which code location (file#function) and which data (endpoint, store, table) the element's problem needs (candidates: the map's edges, capped)
+// The edges from an element to an endpoint are mostly 'callee' guesses, so every code and data line is "possibly related", never a proven cause.
+// Nothing here throws on a decision failure. A step that runs out of the time budget stops the walk: what was picked so far is used.
+// Egress: the person's message (run_text, plus up to 3 earlier human messages as context when passed) and code/screen LABELS of the map. No database row value is ever sent to the model: recent rows are read only to write the packet afterwards.
+import { readFileSync, statSync } from 'node:fs'
+import { performance } from 'node:perf_hooks'
+import { DecisionError } from './egdesk-decision-client.mjs'
+import { choiceQuestion, compactText, decisionInput, decisionThresholds, readChoice, uniqueOptions } from './egdesk-decision-questions.mjs'
+
+export const SCREEN_CONTEXT_FLAG = 'EGDESK_SCREEN_CONTEXT'
+export const SCREEN_CONTEXT_KEY = 'egdesk_screen_context' // extraContext key: ^[A-Za-z][A-Za-z0-9_]{0,63}$
+export const screenContextEnabled = (env = process.env) => env?.[SCREEN_CONTEXT_FLAG] === 'on' && env?.EGDESK_SCREEN_MAP === 'on'
+
+export const SCREEN_CONTEXT_LIMITS = Object.freeze({
+  windows: 30, panels: 12, areas: 150, elements: 40, codeCandidates: 40, dataCandidates: 40, branches: 2,
+  pickedElements: 2, packetChars: 6000, recentRows: 5, columns: 8,
+})
+
+// Model-facing wording (English, like the other decision questions); the person sees none of it.
+export const SCREEN_NONE = Object.freeze({
+  area: 'not about anything on the screen',
+  element: 'none of these elements',
+  code: 'none of these code locations',
+  data: 'none of these data',
+})
+export const SCREEN_RULES = 'The person is talking about EG-Desk, an app with an infinite canvas of windows, panels and cards. Pick only what the message is about; answer the "none" option when the message is not about the screen or none of the listed things is what it points at. Judge only the Message itself; the earlier messages (if any) are no ground for this answer.'
+export const SCREEN_QUESTIONS = Object.freeze({
+  area: 'Which part of the screen is the message about? A visible window or panel is what the person sees now; a screen area is a group of elements one piece of code draws.',
+  element: 'Which element of this screen area is the message about (what the person points at or describes)?',
+  code: 'Which code location does the answer need to read to explain this element (the code that draws it or the code behind it)? These are possibilities from a static map, not proven causes.',
+  data: 'Which data does the answer need to look at to explain this element (a bridge endpoint, a store or a table)? These are possibilities from a static map, not proven causes.',
+})
+export const SCREEN_PACKET_HEADER = 'EG-Desk picked these parts of its screen map for this message with a decision model. The map is built from the code (a fact); the picking is a judgment; every code and data line is a possibly related location from static analysis, not a proven cause. Open the code to confirm before you state a cause.'
+
+// The static map file (scripts/egdesk-screen-map.mjs --out), read again only when the file changes. Missing or unreadable: null (the walk is skipped).
+let mapFileCache = { file: null, mtimeMs: null, map: null }
+export function loadScreenMapFile(file, { read = readFileSync, stat = statSync } = {}) {
+  if (typeof file !== 'string' || !file) return null
+  try {
+    const mtimeMs = stat(file).mtimeMs
+    if (mapFileCache.file === file && mapFileCache.mtimeMs === mtimeMs) return mapFileCache.map
+    const map = JSON.parse(read(file, 'utf8'))
+    mapFileCache = { file, mtimeMs, map: map && Array.isArray(map.elements) ? map : null }
+    return mapFileCache.map
+  } catch { return null }
+}
+
+const str = value => (typeof value === 'string' ? value : '')
+const skipped = reason => ({ status: 'skipped', reason, picked: null, extraContext: {}, steps: [], receipt: null })
+const failureCode = error => (error instanceof DecisionError ? error.code : 'unreachable')
+
+// ---- the map's facts as indexes (built once per map) --------------------------------------------------------------------------------------------
+const indexCache = new WeakMap()
+function indexOf(map) {
+  if (indexCache.has(map)) return indexCache.get(map)
+  const elementsById = new Map(), endpointsById = new Map(), modulesByFile = new Map(), tablesByStore = new Map()
+  for (const e of Array.isArray(map.elements) ? map.elements : []) if (e?.id) elementsById.set(e.id, e)
+  for (const e of Array.isArray(map.endpoints) ? map.endpoints : []) if (e?.id) endpointsById.set(e.id, e)
+  for (const m of Array.isArray(map.modules) ? map.modules : []) if (m?.file) modulesByFile.set(m.file, m)
+  const callsByElement = new Map(), storesByModule = new Map(), servedBy = new Map()
+  const push = (m, k, v) => { const l = m.get(k); if (l) l.push(v); else m.set(k, [v]) }
+  for (const edge of Array.isArray(map.edges) ? map.edges : []) {
+    if (edge.type === 'calls') push(callsByElement, edge.from, edge)
+    else if (edge.type === 'uses-store') push(storesByModule, edge.from, edge.to)
+    else if (edge.type === 'has-table') push(tablesByStore, edge.from, edge.to)
+    else if (edge.type === 'served-by') servedBy.set(edge.from, edge.to)
+  }
+  const areas = new Map() // area key (file::root function) -> { key, file, root, elements[] }
+  for (const el of elementsById.values()) {
+    const root = (Array.isArray(el.fnChain) && el.fnChain.length ? el.fnChain[el.fnChain.length - 1] : null) || el.fn || '(top level)'
+    const key = `${el.file}::${root}`
+    const area = areas.get(key) ?? areas.set(key, { key, file: el.file, root, elements: [] }).get(key)
+    area.elements.push(el)
+  }
+  const out = { elementsById, endpointsById, modulesByFile, callsByElement, storesByModule, servedBy, tablesByStore, areas }
+  indexCache.set(map, out)
+  return out
+}
+
+const elementLabel = el => str(el.testid) || str(el.ariaLabel) || compactText(el.text, 40) || compactText(el.title, 40)
+  || `${str(el.kind) || 'element'}${el.class ? ` .${compactText(String(el.class).split(/\s+/)[0], 30)}` : ''}${el.role ? ` [${el.role}]` : ''} in ${str(el.fn) || 'top level'}`
+const elementDescription = el => compactText(`${el.file}:${el.line}${el.fn ? ` in ${el.fn}` : ''}${el.testid ? '' : el.ariaLabel ? `, aria-label ${el.ariaLabel}` : ''}${el.text ? `, text "${compactText(el.text, 40)}"` : ''}`, 200)
+
+const visibleTestids = snapshot => new Set((Array.isArray(snapshot?.testids) ? snapshot.testids : []).map(t => str(t?.testid)).filter(Boolean))
+
+// ---- step 1 options -----------------------------------------------------------------------------------------------------------------------------
+function areaOptions({ snapshot, index, limits }) {
+  const visible = visibleTestids(snapshot)
+  const entries = [{ label: SCREEN_NONE.area, description: 'The message does not point at anything on the screen.', item: null }]
+  for (const w of (Array.isArray(snapshot?.windows) ? snapshot.windows : []).slice(0, limits.windows)) {
+    entries.push({ label: `visible window: ${str(w.kind) || 'window'}${w.title ? ` "${compactText(w.title, 50)}"` : ''}${w.focused ? ' (focused)' : w.selected ? ' (selected)' : ''}`,
+      description: w.board ? `on Board "${compactText(w.board, 50)}"` : undefined, item: { type: 'window', window: w } })
+  }
+  for (const id of (Array.isArray(snapshot?.panels) ? snapshot.panels : []).slice(0, limits.panels)) {
+    const panelId = typeof id === 'string' ? id : str(id?.id)
+    if (panelId) entries.push({ label: `visible panel: ${panelId}`, description: 'a panel that is open now', item: { type: 'panel', id: panelId } })
+  }
+  const areas = [...index.areas.values()].map(area => {
+    const seen = area.elements.filter(el => el.testid && visible.has(el.testid)).length
+    return { area, seen }
+  }).sort((a, b) => (b.seen > 0) - (a.seen > 0) || b.area.elements.length - a.area.elements.length || (a.area.key < b.area.key ? -1 : 1)).slice(0, limits.areas)
+  for (const { area, seen } of areas) {
+    const ids = area.elements.map(el => el.testid).filter(Boolean)
+    entries.push({ label: `screen area: ${area.root}${seen ? ' (visible now)' : ''}`,
+      description: compactText(`${area.elements.length} elements in ${area.file}${ids.length ? `; e.g. ${ids.slice(0, 3).join(', ')}` : ''}`, 200), item: { type: 'area', area } })
+  }
+  return uniqueOptions(entries)
+}
+
+// What branch (a picked step 1 option) offers as element candidates. A window or panel: the elements whose testid the snapshot shows now. An area: its own elements.
+function elementCandidates(branch, { snapshot, index, limits }) {
+  const visible = visibleTestids(snapshot)
+  let list
+  if (branch.type === 'area') list = branch.area.elements
+  else list = [...index.elementsById.values()].filter(el => el.testid && visible.has(el.testid))
+  const rank = el => (el.testid && visible.has(el.testid) ? 0 : 1) + (el.testid ? 0 : 2)
+  return list.map((el, i) => ({ el, i })).sort((a, b) => rank(a.el) - rank(b.el) || a.i - b.i).map(x => x.el).slice(0, limits.elements)
+}
+
+// ---- step 3 candidates from the map's edges -----------------------------------------------------------------------------------------------------
+export function codeAndDataFor(el, index, limits = SCREEN_CONTEXT_LIMITS) {
+  const code = [], data = []
+  const seenCode = new Set(), seenData = new Set()
+  const addCode = (file, symbol, line, via) => { const key = `${file}#${symbol}`; if (file && symbol && !seenCode.has(key)) { seenCode.add(key); code.push({ file, symbol, line: line ?? null, via }) } }
+  const addData = entry => { const key = `${entry.kind}:${entry.id}`; if (!seenData.has(key)) { seenData.add(key); data.push(entry) } }
+  for (const fn of Array.isArray(el.fnChain) && el.fnChain.length ? el.fnChain : [el.fn]) addCode(el.file, fn, el.line, 'draws this element')
+  for (const edge of index.callsByElement.get(el.id) ?? []) {
+    const ep = index.endpointsById.get(edge.to)
+    if (!ep) continue
+    addCode(ep.file, ep.handler || `${ep.method} ${ep.path}`, ep.line, `serves ${ep.method} ${ep.path}`)
+    addData({ kind: 'endpoint', id: ep.id, label: `endpoint ${ep.method} ${ep.path}`, endpoint: ep.path, module: ep.file })
+    const moduleFile = index.servedBy.get(ep.id) ?? ep.file
+    for (const store of index.storesByModule.get(moduleFile) ?? []) {
+      addData({ kind: 'store', id: store, label: `store ${store}`, module: store })
+      for (const table of index.tablesByStore.get(store) ?? []) addData({ kind: 'table', id: table, label: `table ${table}`, module: store, table: table.split('#').pop() })
+    }
+  }
+  return { code: code.slice(0, limits.codeCandidates), data: data.slice(0, limits.dataCandidates) }
+}
+
+// ---- reading an answer (the existing choice bars) ---------------------------------------------------------------------------------------------
+// accepted: that option. uncertain: the top two options that are not the "none" exit, unless "none" leads (then the walk stops there). unknown: nothing.
+function descend(answers, name, options, noneValue, thresholds, maxBranches = SCREEN_CONTEXT_LIMITS.branches) {
+  const read = readChoice(answers, name, { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  const byValue = new Map(options.map(o => [o.value, o]))
+  if (read.state === 'unknown') return { state: 'unknown', picks: [], read }
+  if (read.state === 'accepted') {
+    if (read.value === noneValue || !byValue.has(read.value)) return { state: 'none', picks: [], read }
+    return { state: 'accepted', picks: [{ option: byValue.get(read.value), probability: read.confidence }], read }
+  }
+  const ranked = read.ranked
+  if (!ranked.length || ranked[0].value === noneValue) return { state: 'none', picks: [], read }
+  const picks = ranked.filter(r => r.value !== noneValue && byValue.has(r.value) && r.probability > 0).slice(0, maxBranches).map(r => ({ option: byValue.get(r.value), probability: r.probability }))
+  return { state: 'uncertain', picks, read }
+}
+
+async function ask({ client, message, recent, questions, timeoutMs, signal }) {
+  return client.decide({
+    input: [{ role: 'developer', content: SCREEN_RULES }, { role: 'user', content: decisionInput(message, recent) }],
+    questions, timeoutMs, signal,
+  })
+}
+
+/**
+ * planScreenContext({ message, snapshot, map, db, client, thresholds?, timeoutMs?, budgetMs?, recent?, signal?, clock?, limits? })
+ *   → { status: 'ready'|'none'|'uncertain'|'fallback'|'skipped', picked, extraContext, steps, elapsedMs, stopped, receipt }
+ * budgetMs: the time this walk may use in all (a first turn's remaining context budget); at it the walk stops and what is picked is used.
+ * steps: [{ step, branches, ms, ... }]: one entry per decision request (step count = steps.length).
+ */
+export async function planScreenContext({ message, snapshot = null, map, db = null, client, thresholds: overrides, timeoutMs, budgetMs, recent = [], signal, clock = () => performance.now(), limits: limitOverrides } = {}) {
+  const thresholds = decisionThresholds(overrides)
+  const limits = { ...SCREEN_CONTEXT_LIMITS, ...(limitOverrides || {}) }
+  if (!client) return skipped('not_configured')
+  if (typeof message !== 'string' || !message.trim()) return skipped('no_message')
+  if (!map || typeof map !== 'object' || !Array.isArray(map.elements) || !map.elements.length) return skipped('no_map')
+  const index = indexOf(map)
+  const started = clock()
+  const deadline = Number.isFinite(budgetMs) && budgetMs > 0 ? started + budgetMs : Infinity
+  const steps = []
+  const usage = []
+  const chosen = { area: [], elements: [], code: [], data: [] }
+  let stopped = null, failure = null
+  const left = () => deadline - clock()
+  const callTimeout = () => { const rest = Math.ceil(left()); return Number.isFinite(rest) ? Math.max(1, timeoutMs ? Math.min(timeoutMs, rest) : rest) : timeoutMs }
+  // One decision request for a step; returns the answers, or null with stopped/failure set (a budget stop is not a failure).
+  const step = async (name, questions, extra = {}) => {
+    if (left() <= 0) { stopped = 'budget'; return null }
+    const at = clock()
+    try {
+      const result = await ask({ client, message, recent, questions, timeoutMs: callTimeout(), signal })
+      usage.push(result.usage)
+      steps.push({ step: name, questions: questions.length, ms: Math.round(clock() - at), ...extra })
+      return result.answers
+    } catch (error) {
+      steps.push({ step: name, questions: questions.length, ms: Math.round(clock() - at), error: failureCode(error), ...extra })
+      if (left() <= 0 || failureCode(error) === 'timeout' || signal?.aborted) stopped = 'budget'
+      else failure = failureCode(error)
+      return null
+    }
+  }
+
+  // 1 area
+  const areaChoices = areaOptions({ snapshot, index, limits })
+  const noneArea = areaChoices[0].value
+  const answers1 = await step('area', [choiceQuestion('screen_area', SCREEN_QUESTIONS.area, areaChoices)], { options: areaChoices.length })
+  if (!answers1) return finish({ status: 'fallback', reason: stopped ? 'budget' : failure ?? 'unreachable' })
+  const area = descend(answers1, 'screen_area', areaChoices, noneArea, thresholds, limits.branches)
+  steps[steps.length - 1].outcome = area.state
+  if (area.state === 'none') return finish({ status: 'none' })
+  if (!area.picks.length) return finish({ status: 'uncertain' })
+  chosen.area = area.picks.map(p => ({ ...p.option.item, label: p.option.value, probability: p.probability }))
+
+  // 2 element: one request, one question per branch
+  const branches = chosen.area.map(branch => ({ branch, candidates: elementCandidates(branch, { snapshot, index, limits }) })).filter(b => b.candidates.length)
+  if (branches.length) {
+    const asked = branches.map(b => ({ ...b, options: uniqueOptions([{ label: SCREEN_NONE.element, item: null }, ...b.candidates.map(el => ({ label: elementLabel(el), description: elementDescription(el), item: el }))]) }))
+    const answers2 = await step('element', asked.map((b, i) => choiceQuestion(`element_${i}`, `${SCREEN_QUESTIONS.element} Screen area: ${b.branch.label}`, b.options)), { branches: asked.length })
+    if (answers2) {
+      const found = []
+      asked.forEach((b, i) => {
+        const r = descend(answers2, `element_${i}`, b.options, b.options[0].value, thresholds, limits.branches)
+        for (const p of r.picks) found.push({ el: p.option.item, probability: p.probability, accepted: r.state === 'accepted' })
+      })
+      steps[steps.length - 1].outcome = found.length ? (found.every(f => f.accepted) ? 'accepted' : 'uncertain') : 'none'
+      found.sort((a, b) => (b.accepted - a.accepted) || b.probability - a.probability)
+      chosen.elements = found.slice(0, limits.pickedElements)
+    }
+  }
+
+  // 3 code and data of the picked elements: one request, a code question and a data question per element
+  if (!stopped && !failure && chosen.elements.length) {
+    const wanted = chosen.elements.map(f => ({ f, ...codeAndDataFor(f.el, index, limits) }))
+    const questions = [], plan = []
+    wanted.forEach((w, i) => {
+      const label = elementLabel(w.f.el)
+      if (w.code.length) {
+        const options = uniqueOptions([{ label: SCREEN_NONE.code, item: null }, ...w.code.map(c => ({ label: `${c.file}#${c.symbol}`, description: c.via, item: c }))])
+        questions.push(choiceQuestion(`code_${i}`, `${SCREEN_QUESTIONS.code} Element: ${label}`, options)); plan.push({ kind: 'code', i, options })
+      }
+      if (w.data.length) {
+        const options = uniqueOptions([{ label: SCREEN_NONE.data, item: null }, ...w.data.map(d => ({ label: d.label, description: d.kind === 'table' ? `table of ${d.module}` : d.kind === 'store' ? 'a store file' : `served by ${d.module}`, item: d }))])
+        questions.push(choiceQuestion(`data_${i}`, `${SCREEN_QUESTIONS.data} Element: ${label}`, options)); plan.push({ kind: 'data', i, options })
+      }
+    })
+    if (questions.length) {
+      const answers3 = await step('code_data', questions, { elements: wanted.length })
+      if (answers3) {
+        let any = false
+        for (const p of plan) {
+          const r = descend(answers3, `${p.kind}_${p.i}`, p.options, p.options[0].value, thresholds, limits.branches)
+          for (const pick of r.picks) { any = true; chosen[p.kind].push({ ...pick.option.item, element: p.i, probability: pick.probability }) }
+        }
+        steps[steps.length - 1].outcome = any ? 'picked' : 'none'
+      }
+    }
+  }
+  return finish({ status: 'ready' })
+
+  function finish(base) {
+    const elapsedMs = Math.round(clock() - started)
+    const receipt = { useCase: 'screen.context', outcome: base.status, steps: steps.map(s => ({ step: s.step, ms: s.ms, ...(s.error ? { error: s.error } : {}) })), stepCount: steps.length, elapsedMs, stopped, usage, thresholds: { choice: thresholds.choice, margin: thresholds.margin } }
+    if (base.status !== 'ready') return { ...base, picked: null, extraContext: {}, steps, elapsedMs, stopped, receipt }
+    const packet = screenContextPacket({ chosen, snapshot, db, index, limits, snapshotAgeMs: Number.isFinite(snapshot?.receivedAt) ? Math.max(0, Date.now() - snapshot.receivedAt) : null })
+    const picked = { area: chosen.area.map(a => ({ type: a.type, label: a.label, probability: a.probability })),
+      elements: chosen.elements.map(f => ({ id: f.el.id, testid: f.el.testid ?? null, label: elementLabel(f.el), probability: f.probability })),
+      code: chosen.code.map(c => ({ file: c.file, symbol: c.symbol, element: c.element })),
+      data: chosen.data.map(d => ({ kind: d.kind, id: d.id, element: d.element })) }
+    return { ...base, picked, extraContext: packet ? { [SCREEN_CONTEXT_KEY]: packet } : {}, steps, elapsedMs, stopped, receipt }
+  }
+}
+
+// ---- the packet (facts only; sizes capped) ----------------------------------------------------------------------------------------------------------
+function tableFacts(dataItem, db, index, limits) {
+  if (!db || !Array.isArray(db.stores)) return null
+  const tableName = dataItem.table || String(dataItem.id).split('#').pop()
+  const storeFile = dataItem.module || ''
+  const hits = []
+  for (const store of db.stores) for (const table of store.tables ?? []) if (table.name === tableName) hits.push({ store, table })
+  if (!hits.length) return null
+  const kindIn = hit => storeFile.includes(String(hit.store.kind || '\u0000'))
+  return hits.find(kindIn) ?? hits[0]
+}
+
+function pkRecentIds(table, limits) {
+  const pk = (table.columns ?? []).filter(c => c.primaryKey).map(c => c.name)
+  const idColumn = pk.length ? pk : (table.columns ?? []).filter(c => /^id$/i.test(c.name)).map(c => c.name)
+  if (!idColumn.length) return []
+  return (table.recent ?? []).slice(0, limits.recentRows).map(row => idColumn.map(c => row?.[c]).filter(v => v !== undefined && v !== null).join('/')).filter(Boolean)
+}
+
+export function screenContextPacket({ chosen, snapshot, db, index, limits = SCREEN_CONTEXT_LIMITS, snapshotAgeMs = null }) {
+  const lines = [SCREEN_PACKET_HEADER]
+  const visible = visibleTestids(snapshot)
+  const windowsOf = snapshot && Array.isArray(snapshot.windows) ? snapshot.windows : []
+  lines.push('', '[screen part]')
+  for (const a of chosen.area) lines.push(`- ${a.label}${a.type === 'window' && a.window ? ` (window id ${str(a.window.id)}${a.window.focused ? ', focused' : ''})` : ''}`)
+  if (snapshot) lines.push(`- latest screen snapshot: ${windowsOf.length} windows, ${Array.isArray(snapshot.panels) ? snapshot.panels.length : 0} panels${snapshotAgeMs !== null ? `, ${Math.round(snapshotAgeMs / 1000)} s old` : ''}`)
+  else lines.push('- no screen snapshot yet: the state of the elements below is unknown')
+  if (chosen.elements.length) {
+    lines.push('', '[element and its state now]')
+    chosen.elements.forEach((f, i) => {
+      const el = f.el
+      const state = !snapshot ? 'unknown (no snapshot)' : el.testid ? (visible.has(el.testid) ? 'its testid is on the screen now' : 'its testid is NOT in the latest snapshot (not drawn, hidden, or past the summary limit)') : 'no testid, so the snapshot cannot say'
+      lines.push(`- #${i} ${elementLabel(el)} [${el.file}:${el.line}${el.fn ? ` in ${el.fn}` : ''}]: ${state}`)
+    })
+  }
+  if (chosen.code.length) {
+    lines.push('', '[code, possibly related]')
+    for (const c of chosen.code) lines.push(`- ${c.file}#${c.symbol}${c.line ? ` (line ${c.line})` : ''}${c.element !== undefined ? ` for #${c.element}` : ''}`)
+  }
+  if (chosen.data.length) {
+    lines.push('', '[data, possibly related]')
+    for (const d of chosen.data) {
+      if (d.kind === 'table') {
+        const hit = tableFacts(d, db, index, limits)
+        if (hit) {
+          const cols = hit.table.columns.slice(0, limits.columns).map(c => `${c.name}${c.primaryKey ? '*' : ''} ${c.type || ''}`.trim()).join(', ')
+          const ids = pkRecentIds(hit.table, limits)
+          lines.push(`- table ${hit.table.name} (store ${hit.store.name}): ${hit.table.rows ?? '?'} rows; columns ${cols}${hit.table.columns.length > limits.columns ? ', ...' : ''}${ids.length ? `; latest ids ${ids.join(', ')}` : ''}`)
+        } else lines.push(`- ${d.label} (no live database description available)`)
+      } else lines.push(`- ${d.label}${d.module && d.kind === 'endpoint' ? ` (served by ${d.module})` : ''}`)
+    }
+  }
+  let text = lines.join('\n')
+  if (text.length > limits.packetChars) text = `${text.slice(0, limits.packetChars - 1).trimEnd()}…`
+  return text
+}

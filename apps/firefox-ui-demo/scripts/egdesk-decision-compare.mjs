@@ -21,6 +21,8 @@
 //   (L144: --live-dropped = the dropped-question sentences R1 R2 of a present state (asked on --graph, subject company-server); combos replace, q-sq-replace = EGDESK_MEMBRAIN_REPLACE (branch options + inside question; default = the flat list); the judgment table also shows each part/dropped question top 3 options with probabilities (선택지 줄)
 //   (L142: sq = EGDESK_MEMBRAIN_STRUCTURE_QUESTION, the part/replacement questions of a plan change; --combos q,q-sq compares them; combos sq, q-sq, rich-q-sq, ctx-q-sq, rich-ctx-q-sq are not part of all/all-q;
 //     the sentence table then also shows a '<id>/<order> 구조' line with the part the model picked and its confidence)
+//   --live-screen --screen-eval <jsonl> --screen-map <json> [--snapshot <json>] [--db <json>] (L171: the screen -> code -> data walk of planScreenContext on an evaluation set: one JSON per line {id, text, area, elements[], code[{file,symbol}], data[{endpoint,module,table}], needsRuntime};
+//     --screen-map = the file of scripts/egdesk-screen-map.mjs --out; --snapshot = a GET /v1/screen/snapshot body or its .snapshot; --db = a GET /v1/introspect/db body; the table shows area hit, element/file/table recall and precision, steps and time; --only picks case ids; --dry sends nothing)
 //   --provider-module file.mjs (repeatable; exports createCompareProvider({ env, readKey, fetchImpl }) → { name, client, thresholds? } | null)
 // Keys (values are never printed or written): env OPENAI_API_KEY / GEMINI_API_KEY (or GOOGLE_API_KEY); --key-file <provider>=<path> (a JSON with apiKey,
 //   or a line NAME=value); --data-dir <EG-Desk data dir> (reads its egdesk-decision-credential[-gemini].json, read only).
@@ -32,13 +34,13 @@ import { createDecisionClient, DECISION_PROVIDERS } from '../helper/egdesk-decis
 import { DECISION_CREDENTIAL_FILE, GEMINI_DECISION_CREDENTIAL_FILE, validDecisionApiKey } from '../helper/egdesk-decision-credential.mjs'
 import { PROVIDER_SETTINGS, providerThresholds } from '../helper/egdesk-decision-provider-fallback.mjs'
 import { COMPARE_SCENARIOS, LIVE_CREATE_SCENARIOS, LIVE_DROPPED_SCENARIOS, LIVE_CHANGE_CONV_SCENARIOS, LIVE_CHANGE_SCENARIOS, LIVE_FACT_SCENARIOS, LIVE_PARTIAL_SCENARIOS, LIVE_RECENT, LIVE_SCENARIOS } from '../helper/egdesk-decision-compare-scenarios.mjs'
-import { DEFAULT_COMPARE_TIMEOUT_MS, DEFAULT_MAX_CALLS, assertCompareProvider, assertNoSecrets, computeMetrics, dryRun, estimateCalls, expandCombos, expandThresholds, formatMetricsTable, formatScenarioTable, parseCombos, parseThresholdOption, parseVariants, runComparison } from '../helper/egdesk-decision-compare.mjs'
+import { DEFAULT_COMPARE_TIMEOUT_MS, DEFAULT_MAX_CALLS, assertCompareProvider, assertNoSecrets, computeMetrics, dryRun, dryScreenEval, estimateCalls, expandCombos, expandThresholds, formatMetricsTable, formatScenarioTable, formatScreenTable, metricsScreen, parseCombos, parseThresholdOption, parseVariants, runComparison, runScreenEval } from '../helper/egdesk-decision-compare.mjs'
 
 const KEY_ENV = Object.freeze({ openai: ['OPENAI_API_KEY'], gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] })
 const CREDENTIAL_FILES = Object.freeze({ openai: DECISION_CREDENTIAL_FILE, gemini: GEMINI_DECISION_CREDENTIAL_FILE })
 const SEED_GRAPH = new URL('../overlay/resources/ontology/graph.json', import.meta.url)
-const FLAGS = new Set(['--dry', '--json', '--live', '--live-facts', '--live-create', '--live-dropped', '--live-partial', '--live-change', '--live-change-conv'])
-const VALUE_OPTIONS = new Set(['--providers', '--variants', '--max-calls', '--only', '--scenarios', '--thresholds', '--threshold', '--timeout-ms', '--pause-ms', '--graph', '--provider-module', '--recent', '--combos', '--key-file', '--data-dir', '--out'])
+const FLAGS = new Set(['--dry', '--json', '--live', '--live-facts', '--live-create', '--live-dropped', '--live-partial', '--live-change', '--live-change-conv', '--live-screen'])
+const VALUE_OPTIONS = new Set(['--providers', '--variants', '--max-calls', '--only', '--scenarios', '--thresholds', '--threshold', '--timeout-ms', '--pause-ms', '--graph', '--provider-module', '--recent', '--combos', '--key-file', '--data-dir', '--out', '--screen-eval', '--screen-map', '--snapshot', '--db'])
 
 class Usage extends Error {}
 
@@ -106,6 +108,41 @@ export async function buildProviders(opts, { env = process.env, fetchImpl = glob
   return { providers, skipped, secrets }
 }
 
+/** The inputs of --live-screen: cases (jsonl, --only filters ids), the static map, an optional snapshot (a body or its .snapshot) and database description. Throws a plain Error naming the file. */
+export function loadScreenInputs(opts, { read = file => fs.readFileSync(file, 'utf8') } = {}) {
+  const json = (file, what) => { try { return JSON.parse(read(path.resolve(file))) } catch { throw new Error(`${what} is not readable JSON (${file})`) } }
+  let cases
+  try { cases = read(path.resolve(opts.screenEval)).split('\n').filter(l => l.trim()).map(l => JSON.parse(l)) } catch { throw new Error(`--screen-eval is not readable JSON lines (${opts.screenEval})`) }
+  cases = cases.filter(c => c && typeof c.id === 'string' && typeof c.text === 'string' && (!opts.onlyList || opts.onlyList.includes(c.id)))
+  if (!cases.length) throw new Error('no usable case (each line needs id and text)')
+  const map = json(opts.screenMap, '--screen-map')
+  if (!Array.isArray(map.elements)) throw new Error('--screen-map has no elements (use scripts/egdesk-screen-map.mjs --out)')
+  const snap = opts.snapshot ? json(opts.snapshot, '--snapshot') : null
+  const db = opts.db ? json(opts.db, '--db') : null
+  return { cases, map, snapshot: snap?.snapshot ?? snap, db }
+}
+
+export async function runScreenTask({ opts, screen, env, fetchImpl, readFile, importModule, print, printError }) {
+  const emit = (value, secrets) => { const text = assertNoSecrets(JSON.stringify(value, null, 2), secrets); if (opts.out) fs.writeFileSync(path.resolve(opts.out), `${text}\n`); return text }
+  if (opts.dry) {
+    const result = await dryScreenEval(screen)
+    const text = emit(result, [])
+    if (opts.json) print(text)
+    else { print(`dry: nothing was sent. ${result.cases} cases, ${result.requests} requests built (one per step); expected ${result.estimate.expected} calls per provider, worst case ${result.estimate.max}; cap ${opts.maxCalls}`) }
+    return 0
+  }
+  const built = await buildProviders(opts, { env, fetchImpl, readFile, importModule })
+  for (const s of built.skipped) printError(`skipped ${s.name}: ${s.reason}`)
+  if (!built.providers.length) { printError('no usable provider: nothing was sent'); return 3 }
+  printError(`sending: ${built.providers.map(p => p.name).join(', ')}; ${screen.cases.length} cases, worst case ${screen.cases.length * 3 * built.providers.length} calls, cap ${opts.maxCalls}`)
+  const run = await runScreenEval({ providers: built.providers, cases: screen.cases, map: screen.map, snapshot: screen.snapshot, db: screen.db, maxCalls: opts.maxCalls, timeoutMs: opts.timeoutMs })
+  const metrics = metricsScreen(run)
+  const text = emit({ metrics, skipped: built.skipped, run }, built.secrets)
+  if (opts.json) print(text)
+  else for (const line of assertNoSecrets(formatScreenTable(metrics).join('\n'), built.secrets).split('\n')) print(line)
+  return run.capped ? 4 : 0
+}
+
 export async function main(argv, { env = process.env, fetchImpl = globalThis.fetch, print = line => console.log(line), printError = line => console.error(line), readFile, importModule } = {}) {
   let opts
   try { opts = parseArgs(argv) } catch (error) {
@@ -113,10 +150,16 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
     printError(`${error.message}\nusage: egdesk-decision-compare.mjs [--dry] [--providers openai,gemini] [--max-calls 200] [--variants orig,rev,rot] [--only ids] [--out file] (see the header of this file)`)
     return 2
   }
+  let screen = null
+  if (opts.liveScreen) {
+    if (!opts.screenEval || !opts.screenMap) { printError('--live-screen needs --screen-eval <jsonl> and --screen-map <json>'); return 2 }
+    try { screen = loadScreenInputs(opts) } catch (error) { printError(`--live-screen: ${error.message}`); return 2 }
+  }
   const graph = JSON.parse(fs.readFileSync(opts.graph ? path.resolve(opts.graph) : SEED_GRAPH, 'utf8'))
   const scenarios = opts.scenarios ? JSON.parse(fs.readFileSync(path.resolve(opts.scenarios), 'utf8')) : opts.live || opts.liveFacts || opts.liveCreate || opts.liveDropped || opts.livePartial || opts.liveChange || opts.liveChangeConv ? [...(opts.live ? LIVE_SCENARIOS : []), ...(opts.liveFacts ? LIVE_FACT_SCENARIOS : []), ...(opts.liveCreate ? LIVE_CREATE_SCENARIOS : []), ...(opts.liveDropped ? LIVE_DROPPED_SCENARIOS : []), ...(opts.livePartial ? LIVE_PARTIAL_SCENARIOS : []), ...(opts.liveChange ? LIVE_CHANGE_SCENARIOS : []), ...(opts.liveChangeConv ? LIVE_CHANGE_CONV_SCENARIOS : [])] : COMPARE_SCENARIOS
   const recent = opts.recent ? JSON.parse(fs.readFileSync(path.resolve(opts.recent), 'utf8')) : (opts.live || opts.liveCreate || opts.livePartial) && opts.comboList ? [...LIVE_RECENT] : []
   if (!Array.isArray(recent)) { printError('--recent file must hold a JSON array of strings'); return 2 }
+  if (screen) return runScreenTask({ opts, screen, env, fetchImpl, readFile, importModule, print, printError })
   const common = { graph, scenarios, variants: opts.variantList, only: opts.onlyList }
   const emit = (value, secrets) => {
     const text = assertNoSecrets(JSON.stringify(value, null, 2), secrets)

@@ -111,6 +111,7 @@ import { seedScopeFromEnv } from './egdesk-ontology-seed-scope.mjs'
 import { agentScopeOn } from './egdesk-ontology-agent-scope.mjs'
 import { createOntologyHttpHandler, ontologyHealth, openBoundOntologyStore, ontologyStoragePaths, readOntologyProfileBinding } from './egdesk-ontology-http.mjs'
 import { introspectDatabases, storeFilesIn } from './egdesk-db-introspect.mjs'
+import { loadScreenMapFile, screenContextEnabled } from './egdesk-screen-context.mjs'
 import { inspectSqliteRuntime } from './egdesk-sqlite-runtime.mjs'
 import { createHostAgent, resolveHostAgentExecutable } from './egdesk-host-agent.mjs'
 import { createHostControl, createHostControlHttpHandler } from './egdesk-host-control.mjs'
@@ -667,6 +668,10 @@ const chat = new CodexChatRuntime({
     // turn_context budget (values in codex-chat-runtime.mjs TURN_CONTEXT_BUDGET_MS / TURN_CONTEXT_COLD_BUDGET_MS): cold = first turn of a
     // conversation or no warm Decisions socket (egdesk-decision-transport.mjs warm()).
     budgetMs: TURN_CONTEXT_BUDGET_MS, coldBudgetMs: TURN_CONTEXT_COLD_BUDGET_MS, warm: () => decisionTransport.warm(),
+    // Round m (L171, EGDESK_SCREEN_CONTEXT=on with EGDESK_SCREEN_MAP=on, default off: the key is absent): the decision model picks the screen -> code -> data parts a message needs.
+    // The static map is a file made by scripts/egdesk-screen-map.mjs (EGDESK_SCREEN_MAP_FILE); the snapshot is the overlay's latest summary; the database description is read per turn (read only).
+    ...(screenContextEnabled(process.env) ? { screenContext: { enabled: () => screenContextEnabled(process.env), map: () => loadScreenMapFile(process.env.EGDESK_SCREEN_MAP_FILE), snapshot: () => screenSnapshotStore.get(),
+      db: () => { try { const extra = ontologyBinding ? [{ name: 'ontology', kind: 'ontology', file: ontologyStoragePaths({ dataDir, profileId: ontologyBinding.profileId }).dbPath }] : []; return introspectDatabases({ stores: storeFilesIn(dataDir, extra), recent: 5 }) } catch { return null } } } } : {}),
     // Idle warm-up (EGDESK_DECISION_WARMUP, default off): a turn tells it before its first Decisions request; null when off.
     ...(decisionWarmup ? { warmup: decisionWarmup } : {}),
     // The selection's 'action' rule set (egdesk-context-setup.mjs CONTEXT_RULE_SETS): developer flag EGDESK_CONTEXT_RELEVANCE=action, default off.
@@ -1341,6 +1346,7 @@ const handleTerminalHttp = createTerminalHttpHandler({ registry: terminalRegistr
 
 // Round m (L162): latest screen summary, memory only; routes and capability exist only while EGDESK_SCREEN_MAP=on (default off).
 const screenSnapshotStore = createScreenSnapshotStore()
+
 const handleScreenSnapshotHttp = createScreenSnapshotHttp({ store: screenSnapshotStore, send: sendJson, readBody: readJsonBody, broadcast: event => broadcast(event) })
 
 const bridgeServer = createServer(async (req, res) => {

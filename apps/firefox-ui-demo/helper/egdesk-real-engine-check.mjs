@@ -77,7 +77,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
     'EGDESK_WORKING_MEMORY', 'EGDESK_CONTEXT_RELEVANCE', 'EGDESK_OWN_TOOLS', 'EGDESK_INRUN_MESSAGES', 'EGDESK_FLOW_STALLED_COPY', 'EGDESK_FLOW_NOTE_WORDING', 'EGDESK_UPPER', 'EGDESK_ROOM_ACCOUNT', 'EGDESK_DECISION_WARMUP', 'EGDESK_AGENT_RELOAD_REUSE', ...hookFlags(), ...registeredFlags()],
   // present in the bridge, deliberately not reproduced: each needs a window, the Desk, a store this check does not open, or another lane's module
   notReproduced: {
-    keys: ['browserEntry', 'reviewRevision', 'memoryEvidence', 'settingsGeneration', 'nunchi', 'browserSteps', 'placeContext', 'placeSource', 'placeTopics', 'placeTopicsGraph', 'ontologySelfSkip', 'membrainOntology'], // nunchi (u1, flag EGDESK_NUNCHI): its guidance record and route live in the bridge; the check's own scripts do not exercise it
+    keys: ['browserEntry', 'reviewRevision', 'memoryEvidence', 'settingsGeneration', 'nunchi', 'browserSteps', 'placeContext', 'placeSource', 'placeTopics', 'placeTopicsGraph', 'ontologySelfSkip', 'membrainOntology', 'screenContext'], // screenContext (round m, L171, flag EGDESK_SCREEN_CONTEXT): needs the screen map file and the overlay's snapshot, which the check has not; default off; nunchi (u1, flag EGDESK_NUNCHI): its guidance record and route live in the bridge; the check's own scripts do not exercise it
     // a1 (L1): browserSteps (flag EGDESK_BROWSER_STEPS_UI, read in egdesk-browser-steps-channel.mjs) only sends step lines to the screen; nothing in a turn changes
     // round g: procedures (flag EGDESK_BROWSER_PROCEDURES, default off) needs the workflow store and the act journal of the bridge's own browser tool service
     // round i (L66): placeContext/placeSource (flag EGDESK_PLACE_CONTEXT, default off) read the Desk store's Board tree; the check runs with no Boards, so the place layer is empty by design
@@ -116,6 +116,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_CLAUDE_BOARD_PEERS', // round l (L111): Claude Board members answer in mention order and read earlier answers, default off
            'EGDESK_BOARD_CHAT_RESTORE', // round l (L127): a Board's chat card reopens its saved conversation (screen only), default off
            'EGDESK_BOARD_THREAD_BIND', // round k (L77): a Board Thread's Board id (kept in the chat store, read as the place layer's first origin Board, shown on the screen), default off; the check has no Board Thread rooms
+           'EGDESK_SCREEN_CONTEXT', 'EGDESK_SCREEN_MAP_FILE', // round m (L171): the screen -> code -> data walk of the decision model and its map file, default off
            'EGDESK_SCREEN_MAP', // round m (L162): the screen's summary kept in the bridge for GET /v1/screen/snapshot, default off
            'EGDESK_BOARD_CONSENT', // round k (L78): Board-level consent for decision features in Board conversations, default off
            // round m (L161): GET /v1/introspect/db, a read-only description of the bridge's own stores; no chat runtime effect, default off
