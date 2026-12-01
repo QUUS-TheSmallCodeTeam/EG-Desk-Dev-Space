@@ -27,7 +27,7 @@ export const SCREEN_CONTEXT_KEY = 'egdesk_screen_context' // extraContext key: ^
 export const screenContextEnabled = (env = process.env) => env?.[SCREEN_CONTEXT_FLAG] === 'on' && env?.EGDESK_SCREEN_MAP === 'on'
 
 export const SCREEN_CONTEXT_LIMITS = Object.freeze({
-  windows: 30, panels: 12, areas: 150, areaOptions: 40, areaLabels: 3, elements: 40, codeCandidates: 40, dataCandidates: 40, branches: 2,
+  windows: 30, panels: 12, areas: 150, areaOptions: 40, areaPerFile: 14, areaLabels: 3, elements: 40, codeCandidates: 40, dataCandidates: 40, branches: 2,
   pickedElements: 2, codeAsked: 6, dataAsked: 4, drawsAsked: 3, packetChars: 6000, recentRows: 5, columns: 8,
   excerptLines: 60, excerptChars: 2400, excerptLineChars: 200, handlers: 2, excerptMinChars: 240,
 })
@@ -41,7 +41,7 @@ export const SCREEN_NONE = Object.freeze({
 })
 export const SCREEN_RULES = 'The person is talking about EG-Desk, an app with an infinite canvas of windows, panels and cards. Pick only what the message is about; answer the "none" option when the message is not about the screen or none of the listed things is what it points at. Judge only the Message itself; the earlier messages (if any) are no ground for this answer.'
 export const SCREEN_QUESTIONS = Object.freeze({
-  area: 'Which part of the screen is the message about? A visible window or panel is what the person sees now; a screen area is a group of elements one piece of code draws.',
+  area: 'Which part of the screen is the message about? A visible window or panel is what the person sees now; a screen area is a group of elements one piece of code draws. A message about how EG-Desk looks or behaves (a design, a layout, an icon, a setting, something broken) points at the screen area that draws it; choose the none option only when the message has nothing to do with the EG-Desk app.',
   element: 'Which element of this screen area is the message about (what the person points at or describes)?',
   code: 'Which code location does the answer need to read to explain this element (the code that draws it or the code behind it)? These are possibilities from a static map, not proven causes.',
   data: 'Which data does the answer need to look at to explain this element (a bridge endpoint, a store or a table)? These are possibilities from a static map, not proven causes.',
@@ -133,6 +133,8 @@ export const SCREEN_AREA_NAMES = Object.freeze({
   panel: id => `panel "${id}"`,
   area: (labels, seen) => `screen area: ${labels.map(l => `"${l}"`).join(', ')}${seen ? ' (visible now)' : ''}`,
 })
+// A drawing function name as words for a person (createTerminalZone -> "create terminal zone").
+const rootWords = root => compactText(str(root).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_$#]+/g, ' ').toLowerCase(), 50)
 function areaLabelsOf(area, messageWords, limits) {
   const rows = []
   for (const el of area.elements) {
@@ -162,11 +164,20 @@ function areaOptions({ snapshot, index, limits, messageWords = [] }) {
     const overlap = messageWords.length ? overlapOf(messageWords, area.words ??= [...new Set(area.elements.flatMap(elementWords))]) : 0
     return { area, seen, overlap }
   }).sort((a, b) => b.overlap - a.overlap || (b.seen > 0) - (a.seen > 0) || b.area.elements.length - a.area.elements.length || (a.area.key < b.area.key ? -1 : 1)).slice(0, limits.areas)
-  for (const { area, seen } of areas) {
-    if (room() <= 0) break
+  // L211: one big file must not fill the list (a few hundred areas can sit in one overlay file): at most areaPerFile per file in the first pass, the rest fill any room left (the order stays).
+  const perFile = new Map(), later = []
+  const take = ({ area, seen }) => {
     const ids = area.elements.map(el => el.testid).filter(Boolean)
-    entries.push({ label: SCREEN_AREA_NAMES.area(areaLabelsOf(area, messageWords, limits), seen), description: compactText(`${area.elements.length} elements in ${area.file}${ids.length ? `; e.g. ${ids.slice(0, 3).join(', ')}` : ''}`, 200), item: { type: 'area', area } })
+    entries.push({ label: SCREEN_AREA_NAMES.area(areaLabelsOf(area, messageWords, limits), seen), description: compactText(`${area.elements.length} elements in ${area.file}, drawn by ${rootWords(area.root)}${ids.length ? `; e.g. ${ids.slice(0, 3).join(', ')}` : ''}`, 200), item: { type: 'area', area } })
   }
+  for (const a of areas) {
+    if (room() <= 0) break
+    const n = perFile.get(a.area.file) ?? 0
+    if (n >= limits.areaPerFile) { later.push(a); continue }
+    perFile.set(a.area.file, n + 1)
+    take(a)
+  }
+  for (const a of later) { if (room() <= 0) break; take(a) }
   return uniqueOptions(entries)
 }
 
@@ -189,6 +200,7 @@ function elementCandidates(branch, { snapshot, index, limits, messageWords = [] 
 }
 
 // ---- step 3 candidates from the map's edges -----------------------------------------------------------------------------------------------------
+export const screenAreaOptions = (args) => areaOptions(args) // L211: offline area-candidate measure (scripts/egdesk-screen-area-reach.mjs)
 export const screenIndexOf = indexOf // L202: the reach measure (scripts/egdesk-screen-reach.mjs) reads the same index
 export function codeAndDataFor(el, index, limits = SCREEN_CONTEXT_LIMITS) {
   const code = [], data = []
