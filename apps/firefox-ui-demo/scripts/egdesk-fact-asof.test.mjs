@@ -130,7 +130,7 @@ test('off identity (static vs 7434b26f): the old lines stay; only the guarded ad
   assert.ok(missing.length <= 3, `only the replaced lines may be missing: ${missing.join(' | ')}`)
   const row = "...facts.slice(0, 5).map((fact) => el('div', { role: 'listitem', class: 'egd-ontology-window-log-fact', title: fact.value }, fact.text))));"
   assert.ok(zoneOld.includes(row))
-  const cssNow = css.replace(/\/\* EGD-DESIGN-V9-FACTASOF-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-FACTASOF-END \*\/\n/, '')
+  const cssNow = css.replace(/\/\* EGD-DESIGN-V9-FACTASOF-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-FACTASOF-END \*\/\n\n/, '')
   assert.equal(cssNow, baseOf('overlay/CSS/eg-desk-surface.uc.css'))
   const surfOld = baseOf('overlay/JS/eg-desk-surface.uc.js')
   assert.equal(surface.split('\n').filter(l => !/lane FACTASOF/.test(l)).join('\n'), surfOld)
