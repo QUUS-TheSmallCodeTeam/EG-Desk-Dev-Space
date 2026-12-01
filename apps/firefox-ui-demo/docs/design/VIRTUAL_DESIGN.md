@@ -788,3 +788,17 @@ CSS는 `EGD-DESIGN-V6-BEGIN`~`END`(VIRTUAL-END 바로 앞), 시험은 `scripts/e
 - 글자가 남는 곳: 상단 바가 화면에서 빠지는 세 상태(`egd-initial-browser-focus`, `egd-browser-fullscreen-active`, `egd-card-focus-active`), 창 폭 520px 이하, 상단 바 배지가 숨겨진 때, 쓰는 Board가 아닌 다른 Board의 저장 안 됨은 이름 줄 글자가 그대로다.
 - 손대지 않은 것: 레일 점, 저장 단추, 기록 실패와 [다시 기록].
 - 겉모습 끔: surface는 표시를 읽기만 하고 쓰지 않는다. 표식 구간과 호출 한 줄을 빼면 두 파일은 기준 커밋과 같다.
+
+## 9차 REVEAL: 쉬는 것이 드러나고 숨는 방식은 하나 (라운드 n)
+
+근거는 사용자 지시 "시각적인 interaction이 중요"와 철학 P5, P7이다. 6, 7, 9차가 넣은 '쉴 때 안 보임'은 곳마다 시간이 달랐다(150ms, 180ms, 190ms, 전환 없음). CSS는 `EGD-DESIGN-V9-REVEAL-BEGIN` ~ `END`(겉모습 구간의 마지막 블록), 시험은 `scripts/egdesk-design-v9-reveal.test.mjs`다. 앞 블록은 고치지 않았고 JS도 바꾸지 않았다. 새 화면 문구 없음.
+
+- 드러날 때: 바로 시작하는 짧은 페이드 하나(`--egdv-reveal-dur` = `--egdv-dur-fast` 150ms, 곡선 `--egdv-ease`).
+- 숨을 때: 80ms(`--egdv-reveal-out`) 기다린 뒤 같은 페이드. 포인터가 카드 가장자리를 잠깐 벗어나거나 스쳐 갈 때 깜빡이지 않는다. 기다림은 쉬는 선택자가 요소에 주는 사용자 속성 `--egdv-reveal-wait`라서 앞 블록의 규칙을 다시 쓰지 않는다.
+- 자리: opacity와 visibility만 바뀐다. Board 이름 줄의 주제 꼬리표, 연결된 폴더, "현재 Board"(visibility로 숨던 것)는 쉴 때 opacity 0도 받아 제자리에서 페이드하고, visibility는 페이드가 끝난 뒤 바뀐다. 먼 타일의 주소 줄은 배경과 함께 페이드한다(타일 표식 `data-egd-tile-head`는 TILES 블록만 쓸 수 있어서 이 블록은 같은 줄을 표식 없이 가리킨다).
+- 키보드 초점: 대상 단추는 모두 같은 링(`--egd-focus-outline`, `--egd-focus-outline-offset`)이고 초점이 있으면 다 보인다.
+- 동작 줄이기: 전환 없음(시스템 설정은 1차의 공통 규칙, 앱 설정 `data-egd-motion="reduce"`는 이 블록의 규칙).
+- 고대비, 강제 색, 포인터 없음: 쉬는 것이 없다. 앞 블록에 이 규칙이 없던 곳(상단 바의 기록 시각과 재지 않은 고리, Board 이름 줄, 가장자리 점, 예전 답의 제안)은 이 블록이 더한다.
+- 대상: 가장자리 점, 윤곽 타일의 종류 꼬리표(6차), 카드 머리의 빈 Board 단추, 채팅의 엔진 칩과 절차, 브라우저 카드의 이동 단추와 메뉴(7차), CHATHEAD, COMPOSER, CHIPS, TILES(주소 줄), TOPBAR, MEMOCARD, BOARDROW, UNSAVED. 표는 시험 파일의 `TABLE`이고, 겉모습 구간에 새 '쉴 때 숨김' 규칙이 표 밖에 생기면 시험이 실패한다.
+- 손대지 않은 것: 상태로 숨는 것(TITLEDUP, TERM, STATUS, MEMOWAIT, SECURE), 흐리게만 하는 것(손잡이 .35, 도구 카드 머리 .68). 먼 타일의 창 점과 손잡이는 TILES가 `display: none`으로 빼서 포인터가 오면 제목이 옆으로 밀린다. 자리를 남기면 쉬는 제목의 폭이 줄어서 이 블록에서 덮지 않았다.
+- 겉모습 끔: 규칙이 모두 `:root.egd-design-virtual` 아래라 적용되지 않는다. V9 블록을 빼면 스타일시트는 기준 커밋과 같다.
