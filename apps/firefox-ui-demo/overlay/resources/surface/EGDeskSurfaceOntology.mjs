@@ -28,24 +28,6 @@ export function createOntologyZone(deps) {
   // (supersededBy) is drawn faded behind the one that replaced it; two facts joined by a 'contradicts' edge are drawn side by side with a dashed line between them. The marks
   // come only from graph facts (node.supersededBy, edges whose relation is supersedes / contradicts); a graph without them gives the old rows. No new words. Nothing moves.
   const CONFLICT_MARK_MS = 1300; // the TALKFX pulse time (EGDeskTalkFx TALKFX_PULSE_MS)
-  const CONFLICT_RELATIONS = Object.freeze(['supersedes', 'contradicts']);
-  const conflictVisSeen = new WeakMap();
-  function conflictVisLinks(graph) {
-    const out = [];
-    for (const edge of Array.isArray(graph?.edges) ? graph.edges : []) {
-      const relation = edge?.relation ?? edge?.kind;
-      if (CONFLICT_RELATIONS.includes(relation) && typeof edge?.source === 'string' && typeof edge?.target === 'string') out.push({ id: String(edge.id ?? `${edge.source}>${edge.target}`), relation, source: edge.source, target: edge.target });
-    }
-    return out;
-  }
-  function conflictVisMarks(node, links) {
-    const marks = {};
-    if (typeof node?.supersededBy === 'string' && node.supersededBy) marks.supersededBy = node.supersededBy;
-    const peers = [];
-    for (const link of links) if (link.relation === 'contradicts') { if (link.source === node?.id) peers.push(link.target); else if (link.target === node?.id) peers.push(link.source); }
-    if (peers.length) marks.contradicts = peers;
-    return marks;
-  }
   // The rows in drawing order: a replaced fact right behind the one that replaced it; facts that contradict each other as one group (a side-by-side pair). [{ facts: [fact...], pair }]
   function conflictVisLayout(facts) {
     const byId = new Map(facts.map((fact) => [fact.id, fact]));
@@ -195,6 +177,26 @@ export function createOntologyZone(deps) {
       edges: (Array.isArray(graph.edges) ? graph.edges : []).filter((edge) => !hidden.has(edge?.source) && !hidden.has(edge?.target)),
       membrainLog: (Array.isArray(graph.membrainLog) ? graph.membrainLog : []).filter((entry) => !entryHidden(entry)) };
   }
+  // EGD-DESIGN-V9-CONFLICTVIS-JS-BEGIN (the marks of a fact, read from the graph; no timer)
+  const CONFLICT_RELATIONS = Object.freeze(['supersedes', 'contradicts']);
+  const conflictVisSeen = new WeakMap();
+  function conflictVisLinks(graph) {
+    const out = [];
+    for (const edge of Array.isArray(graph?.edges) ? graph.edges : []) {
+      const relation = edge?.relation ?? edge?.kind;
+      if (CONFLICT_RELATIONS.includes(relation) && typeof edge?.source === 'string' && typeof edge?.target === 'string') out.push({ id: String(edge.id ?? `${edge.source}>${edge.target}`), relation, source: edge.source, target: edge.target });
+    }
+    return out;
+  }
+  function conflictVisMarks(node, links) {
+    const marks = {};
+    if (typeof node?.supersededBy === 'string' && node.supersededBy) marks.supersededBy = node.supersededBy;
+    const peers = [];
+    for (const link of links) if (link.relation === 'contradicts') { if (link.source === node?.id) peers.push(link.target); else if (link.target === node?.id) peers.push(link.source); }
+    if (peers.length) marks.contradicts = peers;
+    return marks;
+  }
+  // EGD-DESIGN-V9-CONFLICTVIS-JS-END
   // The facts attached to a concept (type 'fact', about = the concept): the person's words, when (from the fact_note log entry), and common / Agent-only.
   function windowLogFacts(graph, conceptId, now = Date.now()) {
     if (typeof conceptId !== 'string' || !conceptId) return [];

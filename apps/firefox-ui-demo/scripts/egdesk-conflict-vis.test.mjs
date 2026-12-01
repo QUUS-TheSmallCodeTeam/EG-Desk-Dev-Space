@@ -178,7 +178,7 @@ test('off identity (static, lane commit vs base bd306cdd): only the marked secti
   const git = args => execFileSync('git', args, { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n')
   let base, lane
   try { base = git(['show', `bd306cdd:./${ONT_REL}`]); lane = git(['show', `lane/o-conflictvis:./${ONT_REL}`]) } catch { return t.skip('base commit or lane commit not in this checkout') }
-  const cut = text => text.replace(/  \/\/ EGD-DESIGN-V9-CONFLICTVIS-JS-BEGIN[\s\S]*?  \/\/ EGD-DESIGN-V9-CONFLICTVIS-JS-END\n/, '')
+  const cut = text => text.replace(/  \/\/ EGD-DESIGN-V9-CONFLICTVIS-JS-BEGIN[\s\S]*?  \/\/ EGD-DESIGN-V9-CONFLICTVIS-JS-END\n/g, '')
   const was = cut(base).split('\n'), now = cut(lane).split('\n')
   const kept = []; let from = 0
   for (const line of was) { const at = now.indexOf(line, from); if (at >= 0) { kept.push(line); from = at + 1 } }
