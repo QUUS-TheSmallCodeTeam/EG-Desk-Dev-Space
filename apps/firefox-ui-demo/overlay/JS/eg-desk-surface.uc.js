@@ -5522,6 +5522,23 @@
     } catch {}
   }
   // EGD-DESIGN-V9-UNSAVED-JS-END
+  // EGD-DESIGN-V9-TITLEDUP-JS-BEGIN (lane TITLEDUP, critique n #3): with the look on, while the conversation head of an Agent DM is drawn
+  // with the same name as the Chat window bar, the bar carries data-egd-title-dup; the V9-TITLEDUP CSS block then leaves the bar's name and
+  // kind picture unpainted (box, text and title stay; the bar still moves the window). Look off: a bar that never had the attribute is only read.
+  let TitleDup = null;
+  try { TitleDup = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskTitleDup.sys.mjs'); } catch (error) { console.warn(TAG, 'design.titleDup', error); }
+  function syncTitleDup(bar, body, name) {
+    try {
+      if (!TitleDup || !bar) return false;
+      const designOn = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+      const head = designOn && name?.conversation === true ? body?.querySelector?.('.egd-codex-conversation-hud-head') : null;
+      return TitleDup.applyTitleDup(bar, TitleDup.titleDupWanted({
+        designOn, conversation: name?.conversation === true, frameTitle: name?.text,
+        headTitle: head?.querySelector?.('.egd-codex-conversation-hud-title')?.textContent ?? null, headKind: head?.dataset?.kind ?? null,
+      }));
+    } catch { return false; }
+  }
+  // EGD-DESIGN-V9-TITLEDUP-JS-END
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
@@ -22174,6 +22191,8 @@
       const name = ChatFrame.chatFrameTitle({ thread: open, view: normalizeHudView(codex.hudView) });
       if (titleLabel.textContent !== name.text) titleLabel.textContent = name.text;
       if (titleLabel.title !== name.text) titleLabel.title = name.text;
+      // V9-TITLEDUP: with the look on, a bar that says what the conversation head under it says is marked. Look off: a read, no write.
+      if (typeof syncTitleDup === 'function') syncTitleDup(header, body, name);
     };
     let unsubscribeFrameTitle = null;
 
