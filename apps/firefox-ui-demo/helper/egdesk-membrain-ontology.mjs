@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { candidatesFromOntologyGraph, planTimelineTransition } from './egdesk-context-setup.mjs'
 import { AGENT_SCOPE_TEXT, graphForAgent } from './egdesk-ontology-agent-scope.mjs'
-import { MEMBRAIN_FACT_TEXT, MEMBRAIN_NEW_THING_TEXT, askRememberPrev, cleanPrev, factConfirmText, multiFactConfirmText, multiThingPrompt, recordedFactNames, cleanFactRecent, newFactConfirmText, newThingNamePrompt, planFact, prevFactConfirmText, readMultiThings } from './egdesk-membrain-facts.mjs'
+import { MEMBRAIN_FACT_TEXT, MEMBRAIN_NEW_THING_TEXT, askRememberPrev, cleanPrev, factConfirmText, multiFactConfirmText, multiThingPrompt, recordedFactNames, cleanFactRecent, newFactConfirmText, newThingNamePrompt, planFact, prevFactConfirmText, readMultiThings, withPreviousAnswer } from './egdesk-membrain-facts.mjs'
 import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_PART } from './egdesk-membrain-branch.mjs'
@@ -367,7 +367,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
         ...(structure ? { structure: { from: structure.from, to: structure.to } } : {}), receipt: { ...(changed.receipt ? { ...plan.receipt, structure: changed.receipt } : plan.receipt), ...(timed ? { planTime: timed.receipt } : {}) } }
     }
     // Round m (L169): does the message only point at the answer before? Then that answer (masked, clipped) is what the fact / creation judgments read and what is recorded.
-    let content = text, fromAnswer = false, rememberReceipt = null
+    let content = text, judged = text, fromAnswer = false, rememberReceipt = null
     if (plan.status !== 'proposal' && rememberPrevOn() && ['none', 'uncertain', 'skipped'].includes(plan.status)) {
       let previous = ''
       try { previous = cleanPrev(await prevOf(turn)) } catch { previous = '' }
@@ -375,7 +375,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
         const pointed = await askRememberPrev({ message: text, prev: previous, client, thresholds })
         if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
         rememberReceipt = pointed.receipt ?? null
-        if (pointed.status === 'prev') { content = previous; fromAnswer = true }
+        if (pointed.status === 'prev') { content = previous; judged = withPreviousAnswer(text, previous); fromAnswer = true }
       }
     }
     const withPrev = receipt => (rememberReceipt && receipt ? { ...receipt, rememberPrev: rememberReceipt } : receipt)
@@ -383,7 +383,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       // Round l (L114): not a report on an open plan. Is it a concrete fact about a listed thing? The Agent's turn reads the common layer and its own records only. Nothing is written here.
       const noted = log.find(row => row?.provenance?.messageHash === said && row?.kind === 'fact_note')
       if (noted) return { status: 'applied', changeId: noted.changeId }
-      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: content, client, thresholds, recent: await earlierOf(turn, text), ...(factTargetsOn() ? { focus: true } : {}), ...(changeFactOn() ? { changeFact: true } : {}), ...(newThingOn() ? { newThing: true } : {}), ...(factRecentOn() ? { factRecent: true } : {}), ...(multiThingOn() ? { multiThing: true } : {}) })
+      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: judged, client, thresholds, recent: await earlierOf(turn, text), ...(factTargetsOn() ? { focus: true } : {}), ...(changeFactOn() ? { changeFact: true } : {}), ...(newThingOn() ? { newThing: true } : {}), ...(factRecentOn() ? { factRecent: true } : {}), ...(multiThingOn() ? { multiThing: true } : {}) })
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
       if (found.status === 'fact' || found.status === 'new_fact' || found.status === 'new_facts') {
         const isMulti = found.status === 'new_facts'
@@ -400,7 +400,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       // Round l (L101): not a report on an open plan. Is it the present state or a plan of a real thing (a new subject, or a listed one)? Nothing is written here.
       const made = log.find(row => row?.provenance?.messageHash === said && String(row?.kind).startsWith('create'))
       if (made) return { status: 'applied', changeId: made.changeId }
-      const found = await planCreate({ graph, message: content, client, thresholds, planTime: planTimeOn(), sentAt: now(), recent: await earlierOf(turn, text), ...(pastOn() ? { past: true } : {}), ...(replaceOn() ? { replace: true } : {}), ...(subjectDetailOn() ? { subjectDetail: true } : {}), ...(changeFactOn() && replaceOn() ? { changeFact: true } : {}) })
+      const found = await planCreate({ graph, message: judged, client, thresholds, planTime: planTimeOn(), sentAt: now(), recent: await earlierOf(turn, text), ...(pastOn() ? { past: true } : {}), ...(replaceOn() ? { replace: true } : {}), ...(subjectDetailOn() ? { subjectDetail: true } : {}), ...(changeFactOn() && replaceOn() ? { changeFact: true } : {}) })
       if (found.status === 'create') {
         const { create } = found
         if (create.drop && resting()) delete create.drop // the other provider answers now: this judgment rests, everything is carried over as before
