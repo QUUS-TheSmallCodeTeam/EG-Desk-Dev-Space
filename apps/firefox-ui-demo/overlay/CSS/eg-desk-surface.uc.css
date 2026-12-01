@@ -14738,7 +14738,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row > .egd-chat-input-tray) > .egd-context-suggest-head {
   position: absolute;
   inset-block-start: 11px;
-  inset-inline: 190px 10px;
+  inset-inline: 196px 10px;
   pointer-events: none;
 }
 :root.egd-design-virtual .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row > .egd-chat-input-tray) > .egd-context-suggest-head > :is(.egd-context-suggest-toggle, .egd-context-suggest-close) {
