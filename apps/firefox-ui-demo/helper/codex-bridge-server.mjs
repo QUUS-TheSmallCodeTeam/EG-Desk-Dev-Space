@@ -112,6 +112,7 @@ import { createTalkResults, talkResultsOn } from './egdesk-talk-results.mjs'
 import { createSettingsTalk } from './egdesk-chat-settings-talk.mjs'
 import { createBoardBindTalk } from './egdesk-board-bind-talk.mjs'
 import { createBoardMembershipTalk } from './egdesk-board-membership-talk.mjs'
+import { createShowByTalk } from './egdesk-show-by-talk.mjs'
 import { createRunProjectTalk } from './egdesk-run-project-talk.mjs'
 import { seedScopeFromEnv } from './egdesk-ontology-seed-scope.mjs'
 import { agentScopeOn } from './egdesk-ontology-agent-scope.mjs'
@@ -906,7 +907,12 @@ const boardMembershipOn = () => process.env.EGDESK_BOARD_MEMBERSHIP_BY_TALK === 
 const boardMembershipTalk = boardMembershipOn()
   ? createBoardMembershipTalk({ enabled: boardMembershipOn, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
   : null
-const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, boardBindTalk, runProjectTalk, ...(boardMembershipTalk ? { boardMembershipTalk } : {}),
+// Flag EGDESK_SHOW_BY_TALK (default off, round o lane SHOWBYTALK): a person's words in a DM that ask to see a card on the Desk; the screen brings it into view and rings it (no receipt, nothing stored).
+const showByTalkOn = () => process.env.EGDESK_SHOW_BY_TALK === 'on'
+const showByTalk = showByTalkOn()
+  ? createShowByTalk({ enabled: showByTalkOn, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
+  : null
+const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, boardBindTalk, runProjectTalk, ...(boardMembershipTalk ? { boardMembershipTalk } : {}), ...(showByTalk ? { showTalk: showByTalk } : {}),
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG=on, default off): the window's MemBrain log and its revert path.
   windowLog: () => process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on',
   // Round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT=on, default off): GET /ontology/lint and the findings on the graph for the window log.
@@ -1541,6 +1547,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(boardBindTalk ? { boardBindByTalk: true } : {}),
         // Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK (default off): a finished DM turn's message may change which Board the focused card or the conversation's own chat card belongs to.
         ...(boardMembershipTalk ? { boardMembershipByTalk: true } : {}),
+        // Flag EGDESK_SHOW_BY_TALK (default off): a finished DM turn's message may ask to see a card on the Desk; the screen brings it into view and rings it.
+        ...(showByTalk ? { showByTalk: true } : {}),
         // Flag EGDESK_TALK_RESULTS_TO_ENGINE (default off): each turn tells the engine the talk receipts of the conversation's last turns (nothing changes on the screen).
         ...(talkResultsOn() ? { talkResultsToEngine: true } : {}),
         // Flag EGDESK_ONTOLOGY_LINT (default off): the ontology window log lists the store's structure findings (read-only; GET /ontology/lint).
