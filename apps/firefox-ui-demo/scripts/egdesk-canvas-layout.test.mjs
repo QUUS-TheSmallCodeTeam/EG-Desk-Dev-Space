@@ -246,7 +246,33 @@ test('arrange in view: the block starts inside the visible area, wraps at its ri
   assert.deepEqual(arrangeInVisibleArea({ items: [] }).placements, []);
   const blocked = arrangeInVisibleArea({ items: [rect(0, 0, 100, 100, 'x')], visible: { left: 0, top: 0, right: 500, bottom: 500 },
     obstacles: [rect(0, 0, 400, 400, 'wall')] });
-  assert.equal(overlaps(blocked.placements[0], rect(0, 0, 400, 400), 23.999), false, 'a View not chosen is an obstacle');
+  assert.ok(blocked.placements[0].x >= 0 && blocked.placements[0].x + 100 <= 500 && blocked.placements[0].y + 100 <= 500, 'no free spot inside the area: it stays inside and may overlap');
+  const roomy = arrangeInVisibleArea({ items: [rect(0, 0, 100, 100, 'x')], visible: { left: 0, top: 0, right: 900, bottom: 500 },
+    obstacles: [rect(0, 0, 400, 400, 'wall')] });
+  assert.equal(overlaps(roomy.placements[0], rect(0, 0, 400, 400), 23.999), false, 'a View not chosen is an obstacle when there is room');
+});
+
+test('arrange in view: a crowded desk never pushes a chosen View out of the visible area (zoom 103%)', () => {
+  const z = 1.03;
+  const w = (sx, sy, sw, sh, id) => rect(sx / z, sy / z, sw / z, sh / z, id);
+  const visible = { left: 56 / z, top: 56 / z, right: 1272 / z, bottom: 700 / z };
+  const inBox = item => item.x >= visible.left - 0.001 && item.y >= visible.top - 0.001
+    && item.x + item.width <= visible.right + 0.001 && item.y + item.height <= visible.bottom + 0.001;
+  const obstacles = [w(102, 122, 431, 469, 'chat'), w(619, 122, 988, 601, 'browser'), w(140, 600, 300, 100, 'memo1'),
+    w(1100, 600, 300, 100, 'memo2'), w(560, 580, 300, 120, 'memo3')];
+  const ontology = w(558, 122, 700, 454, 'onto');
+  const crowded = arrangeInVisibleArea({ items: [ontology], visible, obstacles });
+  assert.equal(crowded.placements.length, 1);
+  assert.ok(inBox(crowded.placements[0]), 'no free spot inside: the View stays in view and may overlap');
+  const stuck = arrangeInVisibleArea({ items: [ontology], visible, obstacles: [rect(-5000, -5000, 10000, 10000, 'sea')] });
+  assert.deepEqual([stuck.placements[0].x, stuck.placements[0].y], [ontology.x, ontology.y], 'a single View already in view with no free spot stays put');
+  const wall = [rect(-5000, -5000, 10000, 10000, 'wall')];
+  const out = arrangeInVisibleArea({ items: [rect(-900, -300, 400, 300, 'a'), rect(-400, -300, 400, 300, 'b')], visible, obstacles: wall });
+  assert.ok(out.placements.every(inBox), 'chosen Views from outside are pulled inside even with nothing free');
+  const big = arrangeInVisibleArea({ items: [rect(0, 0, 500, 250, 'a'), rect(0, 600, 500, 250, 'b'), rect(600, 900, 500, 250, 'c')], visible, obstacles: [] });
+  assert.ok(big.placements.every(inBox), 'rows that would pass the bottom edge are brought back inside');
+  const free = arrangeInVisibleArea({ items: [ontology], visible, obstacles: [obstacles[0]] });
+  assert.ok(inBox(free.placements[0]));
 });
 
 // ---------------------------------------------------------------- beside opener
