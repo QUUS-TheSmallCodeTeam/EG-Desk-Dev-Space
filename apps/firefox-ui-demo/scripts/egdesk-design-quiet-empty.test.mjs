@@ -178,7 +178,9 @@ test('off is the base: stylesheet and terminal.html minus this flag\'s blocks ar
   // Round n (Main): other default-off flags keep their own EGD-FLAG blocks too; with every flag block removed on both sides, the rest is the base.
   const allBlocks = /^[ \t]*(?:\/\*|<!--) EGD-FLAG-BEGIN (EGDESK_[A-Z0-9_]+) (?:\*\/|-->)\n[\s\S]*?^[ \t]*(?:\/\*|<!--) EGD-FLAG-END \1 (?:\*\/|-->)\n?/gm
   const stripAll = text => strip(text).replace(allBlocks, '')
-  assert.equal(stripAll(css), baseFile('overlay/CSS/eg-desk-surface.uc.css').replace(allBlocks, ''))
+  // Round n canonical design: marked V9 blocks (always-on look, after v8 inside the look) are not flag blocks; they are taken out here and held by their own tests.
+  const v9Blocks = /\n\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\/\n/g
+  assert.equal(stripAll(css).replace(v9Blocks, ''), baseFile('overlay/CSS/eg-desk-surface.uc.css').replace(allBlocks, ''))
   assert.equal(stripAll(terminalHtml), baseFile('overlay/resources/terminal.html').replace(allBlocks, ''))
 })
 

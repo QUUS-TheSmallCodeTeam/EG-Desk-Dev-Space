@@ -29,7 +29,7 @@ test('v7 is one marked block, the last one inside the look', () => {
   assert.equal(css.indexOf(BEGIN, begin + 1), -1, 'one begin marker');
   assert.equal(css.indexOf(END, end + 1), -1, 'one end marker');
   assert.equal(css.slice(css.indexOf(V6_END) + V6_END.length, begin).trim(), '', 'right after v6');
-  assert.equal(css.slice(end + END.length, lookEnd).replace(/\/\* EGD-DESIGN-V8-BEGIN[\s\S]*?\/\* EGD-DESIGN-V8-END \*\//, '').trim(), '', 'nothing but the v8 block sits between v7 and the end of the look');
+  assert.equal(css.slice(end + END.length, lookEnd).replace(/\/\* EGD-DESIGN-V8-BEGIN[\s\S]*?\/\* EGD-DESIGN-V8-END \*\//, '').replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '').trim(), '', 'nothing but the v8 block and marked V9 blocks (round n canonical changes) sit between v7 and the end of the look');
   assert.ok(rules.length >= 9, `the block has rules (${rules.length})`);
 });
 
