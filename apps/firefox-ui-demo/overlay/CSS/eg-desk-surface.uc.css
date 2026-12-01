@@ -13603,4 +13603,22 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-CHATHEAD-END */
 
+/* EGD-DESIGN-V9-SECURE-BEGIN */
+/* v9 secure (CRIT-n #8; P5, P7, P9): on a loaded https page the lock in the address row already says the connection is
+   secure, so the words beside the title leave the screen. They stay in the accessibility tree (clipped, not removed) and
+   the lock keeps its name in title. Loading, "보안되지 않음", local and internal pages match nothing here and show as
+   before. The title value is SECURITY_LABELS.secure of EGDeskBrowserChrome; scripts/egdesk-design-v9-secure.test.mjs
+   holds the two together. */
+:root.egd-design-virtual .egd-browser-card[data-browser-loading="false"]:has(.egd-card-security[title="보안 연결"]) .egd-card-page-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* EGD-DESIGN-V9-SECURE-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

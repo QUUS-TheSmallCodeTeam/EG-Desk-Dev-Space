@@ -652,3 +652,12 @@ CSS는 `EGD-DESIGN-V6-BEGIN`~`END`(VIRTUAL-END 바로 앞), 시험은 `scripts/e
 - 카드를 끄는 동안의 전용 클래스가 없어 끌기는 포인터 높이(hover)로만 뜬다.
 - 새로고침 단추가 숨으면 쉬는 브라우저 카드의 읽는 중 표시도 같이 숨는다.
 - 새 화면 문구 없음.
+
+## 9차 SECURE: 안전한 연결은 자물쇠만 (라운드 n)
+
+근거는 CRIT-n 8번과 철학 P5, P7, P9다. CSS는 `EGD-DESIGN-V9-SECURE-BEGIN` ~ `END`(8차 뒤)에 규칙 하나, 시험은 `scripts/egdesk-design-v9-secure.test.mjs`다. JS는 바꾸지 않았다. 새 화면 문구 없음.
+
+- 다 불러온 https 페이지: 제목 옆 "보안 연결" 글자를 화면에서만 뺀다(1px로 잘라 둠, 보조 기술에는 그대로 읽힘). 주소 앞 자물쇠와 그 `title`("보안 연결")은 그대로다. 전체 보기 타일도 같은 카드라 "보…" 조각이 같이 사라진다.
+- 그대로 보이는 것: "보안되지 않음"과 경고 아이콘, "이 PC", "Firefox"(인증서 오류 같은 내부 오류 페이지 포함), "사이트", "불러오는 중".
+- 조건은 카드의 `data-browser-loading="false"`와 자물쇠의 `title` 값(EGDeskBrowserChrome의 secure 문구)이다. 문구를 바꾸면 시험이 선택자와 어긋남을 잡는다.
+- 끔: 루트 클래스가 없어 규칙이 걸리지 않는다. DOM은 켬과 끔이 같다.
