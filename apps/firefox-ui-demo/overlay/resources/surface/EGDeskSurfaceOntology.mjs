@@ -1910,6 +1910,7 @@ export function createOntologyZone(deps) {
           el('span', { class: 'egd-ontology-agent-record-tag' }, row.tag), ' ', el('span', {}, row.title)))));
     }
     if (graph?.windowLog === true) appendWindowLog(stage, viewGraph, model, localState, rerender, graph);
+    if (localState.lintMark) markLintEnds(stage, model, localState); // round o LINTGO: only after a lint link set it
     // Lane ONTOLINK: nothing here runs unless a receipt link set recordFocus (flag EGDESK_MEMBRAIN_AUTO)
     if (localState.recordFocus) {
       const focus = localState.recordFocus;
@@ -1933,7 +1934,37 @@ export function createOntologyZone(deps) {
     return graph.lint.filter((item) => item && typeof item.id === 'string' && ONTOLOGY_LINT_TEXT.kinds[item.kind]).map((item) => ({
       id: item.id, kind: item.kind, kindLabel: ONTOLOGY_LINT_TEXT.kinds[item.kind],
       text: [name(item.subject), ...(Array.isArray(item.refs) ? item.refs.filter((ref) => ref !== item.subject).map(name) : [])].join(' · '),
+      subject: item.subject, subjectName: name(item.subject), subjectIsConcept: labels.has(item.subject),
+      ends: [item.subject, ...(Array.isArray(item.refs) ? item.refs : [])].filter((id) => labels.has(id)),
     }));
+  }
+  // Round o (LINTGO, same flag): a finding about a concept that exists (and has a place in the window) opens that concept inside this window, through the window's own selection (explicit navigation here;
+  // the Desk camera and the cards stay). Shared-name and duplicate-relation findings mark both ends for the record-mark moment. No new words.
+  function lintGoOccurrence(model, localState, conceptId) {
+    const wanted = (model.occurrences || []).filter((occurrence) => occurrence.conceptId === conceptId);
+    return wanted.find((occurrence) => occurrence.timeSlice === localState.activePane) || wanted.find((occurrence) => occurrence.timeSlice === 'present') || wanted[0] || null;
+  }
+  function lintGoSelect(model, localState, item, rerender) {
+    const target = lintGoOccurrence(model, localState, item.subject);
+    if (!target) return false;
+    selectOntologyOccurrence(localState, model, target.refId);
+    const both = (item.kind === 'shared_name' || item.kind === 'duplicate_relation');
+    let flashMs = 1600;
+    try { const ms = recordLinks?.flashMs?.(); if (Number.isFinite(ms)) flashMs = ms; } catch { /* the default moment */ }
+    localState.lintMark = both ? { conceptIds: new Set(item.ends), flashUntil: Date.now() + flashMs, markTimer: false } : null;
+    rerender();
+    return true;
+  }
+  function markLintEnds(stage, model, localState) {
+    const mark = localState.lintMark;
+    if (!mark) return;
+    if (!(Date.now() < mark.flashUntil)) { localState.lintMark = null; return; }
+    try {
+      for (const node of Array.from(stage.querySelectorAll('.egd-ontology-v2-box'))) {
+        const occurrence = model.byRef.get(node.dataset?.refId);
+        if (occurrence && mark.conceptIds.has(occurrence.conceptId)) markRecordItem(stage, node, mark);
+      }
+    } catch { /* marking is display only */ }
   }
   // Round l (L109): the small log panel (bottom right): the concept's discussed places, the toggle, and, opened, the newest changes with the newest one's revert.
   function appendWindowLog(stage, graph, model, localState, rerender, fullGraph = graph) {
@@ -2000,8 +2031,13 @@ export function createOntologyZone(deps) {
         list.appendChild(line);
       }
       for (const item of lintRows) {
+        const goable = item.subjectIsConcept && Boolean(lintGoOccurrence(model, localState, item.subject));
+        const restText = item.text.slice(item.subjectName.length);
         list.appendChild(el('div', { role: 'listitem', class: 'egd-ontology-window-log-row', data: { kind: 'lint', findingId: item.id, lintKind: item.kind }, title: item.text },
-          el('strong', {}, item.kindLabel), ' ', el('span', {}, item.text)));
+          el('strong', {}, item.kindLabel), ' ',
+          ...(goable
+            ? [recordQuietLink(item.subjectName, item.text, 'ontology-lint-go', { conceptId: item.subject, findingId: item.id }, () => lintGoSelect(model, localState, item, rerender)), ...(restText ? [el('span', {}, restText)] : [])]
+            : [el('span', {}, item.text)])));
       }
       panel.appendChild(list);
     }
