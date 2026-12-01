@@ -59,6 +59,11 @@ export function createProcedureHttp({ service, enabled = () => procedureFlagOn()
       if (req.method !== 'GET') return allow('GET')
       return reply(200, { status: 'ok', receipts: talking.receipts(url.searchParams.get('conversationId') || '') })
     }
+    // GET /v1/procedures/talk/judgments -> { judgments: [{ at, value, confidence, state, step, stepConfidence, stepState, status, result }] }: the last judgments, no message text.
+    if (talking && sub === 'talk/judgments' && typeof talking.judgments === 'function') {
+      if (req.method !== 'GET') return allow('GET')
+      return reply(200, { status: 'ok', judgments: talking.judgments() })
+    }
     if (!ID.test(sub)) return reply(404, { status: 'not-found' })
     if (req.method === 'GET') { const procedure = svc.get(sub); return procedure ? reply(200, { procedure }) : reply(404, { status: 'not-found' }) }
     if (req.method === 'PUT') {
