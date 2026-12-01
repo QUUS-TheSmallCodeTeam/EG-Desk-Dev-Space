@@ -30,6 +30,7 @@ function oracle() {
     const text = JSON.stringify(request.input)
     const answers = Object.create(null)
     for (const q of request.questions) {
+      if (q.type === 'predicate') { answers[q.name] = { type: 'predicate', probability: text.includes('Run button') && ['jobs-http.mjs#listJobs', 'renderPanel', 'table helper/jobs-store.mjs#jobs'].some(k => q.instructions.includes(k)) ? 0.95 : 0.05 }; continue }
       const values = q.choices.map(c => c.value)
       const want = !text.includes('Run button') ? values.find(v => Object.values(SCREEN_NONE).includes(v))
         : ['jobs-http.mjs#listJobs', 'table helper/jobs-store.mjs#jobs', 'jobs-run-btn', 'renderPanel'].map(k => values.find(v => v.includes(k))).find(Boolean) ?? values[0]
@@ -45,14 +46,17 @@ test('scoreScreenCase: area hit, recall and precision of elements, files and tab
   const [a, b] = run.records
   assert.equal(a.score.areaHit, true)
   assert.deepEqual(a.score.elements, { recall: 1, precision: 1, expected: 1, picked: 1 })
-  assert.deepEqual(a.score.files, { recall: 0.5, precision: 1, expected: 2, picked: 1 }) // one choice per element: one code location unless the answer is split
+  assert.deepEqual(a.score.files, { recall: 1, precision: 1, expected: 2, picked: 2 }) // L179: step 3 asks yes/no per candidate, so both expected files are picked (before: one choice per element, recall 0.5)
+  assert.equal(a.score.areaFile, true); assert.deepEqual(a.score.elementCode, { recall: 0.5, precision: 1 }) // the element's own file and function (panel.js renderPanel) is one of the 2 expected code entries
   assert.deepEqual(a.score.tables, { recall: 1, precision: 1, expected: 1, picked: 1 })
   assert.equal(a.score.steps, 3)
-  assert.equal(b.status, 'none'); assert.equal(b.score.areaHit, true); assert.equal(b.score.steps, 1) // expects nothing, picked nothing
+  assert.equal(b.score.areaFile, true); assert.equal(b.status, 'none'); assert.equal(b.score.areaHit, true); assert.equal(b.score.steps, 1) // expects nothing, picked nothing
   assert.equal(run.calls, 4)
   const metrics = metricsScreen(run)
   assert.equal(metrics.fake.areaHit.hit, 2); assert.equal(metrics.fake.steps, 2)
-  assert.match(formatScreenTable(metrics)[1], /^fake \| 2 \(answered 2\) \| 2\/2 \| 1\/1 \| 0\.5\/1 \| 1\/1 \| 2 \|/)
+  assert.equal(metrics.fake.areaFile.hit, 2); assert.deepEqual(metrics.fake.elementCode, { recall: 0.5, precision: 1 })
+  assert.match(formatScreenTable(metrics)[0], /area hit \| area file hit \| elem R\/P \| elem code R\/P \|/)
+  assert.match(formatScreenTable(metrics)[1], /^fake \| 2 \(answered 2\) \| 2\/2 \| 2\/2 \| 1\/1 \| 0\.5\/1 \| 1\/1 \| 1\/1 \| 2 \|/)
 })
 
 test('scoreScreenCase on made-up picks: partial recall, wrong precision, null denominators', () => {
@@ -65,6 +69,14 @@ test('scoreScreenCase on made-up picks: partial recall, wrong precision, null de
   assert.deepEqual([s.tables.recall, s.tables.precision], [0, null])
   assert.equal(s.ms, 40)
   assert.equal(scoreScreenCase({ picked: null, steps: [] }, { elements: ['x'] }).areaHit, false)
+})
+
+test('L179 scoreScreenCase new columns on made-up picks', () => {
+  const result = { picked: { area: [{ label: 'screen area: x', files: ['overlay/card.js'] }], elements: [{ id: 'overlay/card.js:5', testid: null, label: 'zz', file: 'overlay/card.js', fn: 'renderCard', fnChain: ['renderCard'] }, { id: 'overlay/other.js:1', label: 'q', file: 'overlay/other.js', fn: 'renderPanel', fnChain: [] }], code: [], data: [] }, steps: [] }
+  const s = scoreScreenCase(result, { elements: ['n'], code: [{ file: 'apps/x/overlay/card.js', symbol: 'renderCard(opts)' }, { file: 'overlay/panel.js', symbol: 'renderPanel' }], data: [] })
+  assert.equal(s.areaFile, true) // area elements sit in an expected file (path suffix)
+  assert.deepEqual(s.elementCode, { recall: 0.5, precision: 0.5 }) // same file and function counts; a function name alone in another file does not
+  assert.equal(scoreScreenCase({ picked: { area: [{ label: 'a', files: ['z.js'] }], elements: [], code: [], data: [] }, steps: [] }, { elements: ['n'], code: [{ file: 'a.js', symbol: 'f' }] }).areaFile, false)
 })
 
 test('runScreenEval keeps the call cap: a case that could pass it is skipped, not sent', async () => {

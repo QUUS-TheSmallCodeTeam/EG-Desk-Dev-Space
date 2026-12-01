@@ -38,6 +38,12 @@ function fake(script, { onCall = () => {} } = {}) {
     requests.push(request); onCall(request)
     const answers = Object.create(null)
     for (const q of request.questions) {
+      if (q.type === 'predicate') { // L179: script key 'code_0' / 'data_0' lists [substring of the question, probability]; any other candidate gets 0.05
+        const rows = script[q.name.replace(/_\d+$/, '')] ?? []
+        const hit = rows.find(([sub]) => q.instructions.includes(sub))
+        answers[q.name] = { type: 'predicate', probability: hit ? hit[1] : 0.05 }
+        continue
+      }
       const values = q.choices.map(c => c.value)
       const want = script[q.name] ?? [[values[0], 0.95]]
       const rows = want.map(([sub, p]) => ({ value: values.find(v => v.includes(sub)), probability: p })).filter(r => r.value)
@@ -59,7 +65,7 @@ test('three steps: area, element, then code and data; one request per step; the 
   assert.equal(client.requests.length, 3)
   assert.deepEqual(client.requests[0].questions.map(q => q.name), ['screen_area'])
   // each step carries a "none" exit
-  for (const r of client.requests) for (const q of r.questions) assert.ok(q.choices.some(c => Object.values(SCREEN_NONE).includes(c.value)), q.name)
+  for (const r of client.requests) for (const q of r.questions.filter(q => q.type === 'choice')) assert.ok(q.choices.some(c => Object.values(SCREEN_NONE).includes(c.value)), q.name)
   // step 2 offers only that area's elements (not renderCard's)
   assert.ok(!client.requests[1].questions[0].choices.some(c => c.value.includes('card-body')))
   const packet = out.extraContext[SCREEN_CONTEXT_KEY]
@@ -322,4 +328,50 @@ test('L173 runtime: sourceRoot of the setup reaches the packet; without it the p
     const without = await mk(false).prepareDecisionContext({ message: 'why does the Run button do nothing' }, { clientThreadId: 't1' })
     assert.doesNotMatch(without.result.extraContext[SCREEN_CONTEXT_KEY], /MARKER_/)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+// ---- L179: step 3 asks one yes/no question per candidate ---------------------------------------------------------------------------------------
+const manyMap = () => {
+  const m = JSON.parse(JSON.stringify(MAP))
+  m.elements[0].fnChain = ['a1', 'a2', 'a3', 'a4', 'renderPanel']
+  for (let i = 0; i < 6; i++) { m.endpoints.push({ id: `GET /x${i} @helper/e${i}.mjs`, method: 'GET', path: `/x${i}`, file: `helper/e${i}.mjs`, line: 3, handler: `h${i}` }); m.edges.push({ from: 'overlay/panel.js:10', to: `GET /x${i} @helper/e${i}.mjs`, type: 'calls', via: 'function', callLine: 11, literal: `/x${i}` }) }
+  return m
+}
+const PICK_ELEMENT = { screen_area: [['screen area: "Run"', 0.95]], element_0: [['Run', 0.95]] }
+test('L179 step 3: several yes answers pick several code locations and data; still 3 requests', async () => {
+  const client = fake({ ...PICK_ELEMENT, code_0: [['jobs-http.mjs#listJobs', 0.9], ['panel.js#renderPanel', 0.8]], data_0: [['table helper/jobs-store.mjs#jobs', 0.9], ['endpoint GET /jobs', 0.7]] })
+  const out = await walk(client)
+  assert.equal(client.requests.length, 3)
+  const q3 = client.requests[2].questions
+  assert.ok(q3.length > 2 && q3.every(q => q.type === 'predicate'))
+  assert.deepEqual(out.picked.code.map(c => c.symbol).sort(), ['listJobs', 'renderPanel'])
+  assert.deepEqual(out.picked.data.map(d => d.kind).sort(), ['endpoint', 'table'])
+  const packet = out.extraContext[SCREEN_CONTEXT_KEY]
+  assert.match(packet, /panel\.js#renderPanel/); assert.match(packet, /jobs-http\.mjs#listJobs/)
+})
+test('L179 step 3: below the relevant bar or unanswered is not picked; at most 6 code and 4 data candidates are asked', async () => {
+  const client = fake({ ...PICK_ELEMENT, code_0: [['helper/e0.mjs#h0', 0.49], ['helper/e1.mjs#h1', 0.5]] })
+  const out = await walk(client, { map: manyMap() })
+  const names = client.requests[2].questions.map(q => q.name)
+  assert.equal(names.filter(n => n.startsWith('code_0_')).length, 6)
+  assert.ok(names.filter(n => n.startsWith('data_0_')).length <= 4)
+  assert.equal(client.requests.length, 3)
+  assert.deepEqual(out.picked.code.map(c => c.symbol), ['h1']) // 0.49 is under the relevant bar 0.5, 0.5 meets it
+  // the drawing functions are at most 3 of the 6 so the endpoints behind the element stay in
+  const asked = client.requests[2].questions.filter(q => q.name.startsWith('code_0_')).map(q => q.instructions)
+  assert.ok(asked.filter(t => t.includes('draws this element')).length <= 3)
+  assert.ok(asked.some(t => t.includes('helper/e0.mjs#h0')))
+  // a client answering nothing for step 3 picks nothing and does not throw
+  const none = await walk({ async decide(r) { if (r.questions[0].type === 'predicate') return { answers: Object.create(null), model: 'f', usage: USAGE, latencyMs: 1 }; return fake(PICK_ELEMENT).decide(r) } })
+  assert.equal(none.status, 'ready'); assert.deepEqual(none.picked.code, []); assert.deepEqual(none.picked.data, [])
+})
+test('L179 step 3 asks the same number of requests as before for one element, with only names in the question text', async () => {
+  const client = fake(PICK_ELEMENT)
+  await walk(client)
+  assert.equal(client.requests.length, 3)
+  assert.ok(!JSON.stringify(client.requests).includes('j7'))
+})
+test('L179 off: without either flag no request is made', async () => {
+  assert.equal(screenContextEnabled({ EGDESK_SCREEN_CONTEXT: 'on' }), false)
+  assert.equal(screenContextEnabled({}), false)
 })
