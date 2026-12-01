@@ -209,23 +209,29 @@ export const prevFactConfirmText = ({ label, message }) => MEMBRAIN_PREV_TEXT.co
 // Round m (L169, flag EGDESK_MEMBRAIN_REMEMBER_PREV, default off; needs the facts or create flag): "그렇게 알아둬" / "네 생각을 기록해둬" point at the answer before. One decision call: does the message ask to
 // remember what the assistant just said (the content is in that answer, not in the message)? Names start with 'membrain_remember' (egdesk-decision-provider-fallback.mjs rests them with the fact memo).
 export const PREV_MAX_CHARS = 1500
-export const REMEMBER_PREV_QUESTION = 'Does the Message ask to remember or record what the assistant said just before, so that the content to keep is in the assistant\'s previous answer and not in the Message itself?'
+// L193: the first measurement (76 turns) showed the old wording too narrow ("the Message carries no content of its own": a message that also says what the thing is, e.g. its purpose, got prev 0.62 / 0.68 = uncertain), and,
+// when it did say prev (0.97), the fact / statement judgments read only the answer's tail and no longer the person's words, so they said other. Now the question allows a message with some words of its own, and the judgments
+// read the message AND the answer together (REMEMBER_PREV_HEADING). What the thing is stays the decision model's reading; nothing here looks at words.
+export const REMEMBER_PREV_QUESTION = 'Does the Message point at what the assistant said just before and ask to remember, note, learn or record it, in whole or in part, so that something to keep is in the assistant\'s previous answer?'
 export const REMEMBER_PREV_KINDS = Object.freeze({
-  prev: 'The Message asks to remember, note or record what the assistant said in its previous answer (for example "remember that", "note it down that way", "keep your idea as the guideline"); the Message carries no content of its own to keep.',
-  other: 'Anything else: the Message states its own content, asks a question, or asks for something other than remembering the previous answer.',
+  prev: 'The Message asks to remember, note, learn or record "that", "it", "this", "your idea" or the like, and what is meant is, wholly or partly, in the assistant\'s previous answer. The Message may also say in its own words what the thing is or what it is for; that does not make it other.',
+  other: 'The Message does not point at the previous answer: it states its own content only, asks a question, gives an instruction for something else, or asks for something other than remembering.',
 })
+export const REMEMBER_PREV_HEADING = 'The assistant\'s previous answer, which the Message points at (what the Message asks to keep may be in it; judge the Message together with this answer):'
+/** The text the fact / statement judgments read when the Message points at the answer before: the person's words first, then the answer (already masked and clipped by cleanPrev). */
+export const withPreviousAnswer = (message, previous) => (previous ? `${String(message ?? '').trim()}\n\n${REMEMBER_PREV_HEADING}\n${previous}` : String(message ?? ''))
 /** The assistant's previous answer as the content source: masked, one string, at most PREV_MAX_CHARS; '' when there is none. */
 export const cleanPrev = text => (typeof text === 'string' ? maskSecrets(text).replace(/\0/g, '').trim().slice(0, PREV_MAX_CHARS) : '')
 /**
  * askRememberPrev({ message, prev, client, thresholds?, timeoutMs?, signal? }) → { status: 'prev'|'other'|'uncertain'|'fallback'|'skipped', receipt? }
- * The previous answer is shown as context only; the question is about the Message's own words.
+ * The question is whether the Message points at the previous answer (shown in full, up to PREV_MAX_CHARS).
  */
 export async function askRememberPrev({ message, prev, client, thresholds: overrides, timeoutMs, signal } = {}) {
   const source = cleanPrev(prev)
   if (!client || !source) return { status: 'skipped', reason: client ? 'no_previous_answer' : 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   let result
-  try { result = await client.decide({ input: `Message:\n${String(message || '').trim()}\n\nThe assistant's previous answer (context only):\n${source.slice(0, 600)}`, questions: [choiceQuestion('membrain_remember_prev', REMEMBER_PREV_QUESTION, tableOptions(REMEMBER_PREV_KINDS))], timeoutMs, signal }) }
+  try { result = await client.decide({ input: `Message:\n${String(message || '').trim()}\n\nThe assistant's previous answer:\n${source}`, questions: [choiceQuestion('membrain_remember_prev', REMEMBER_PREV_QUESTION, tableOptions(REMEMBER_PREV_KINDS))], timeoutMs, signal }) }
   catch { return { status: 'fallback', reason: 'unreachable' } }
   const read = readChoice(result.answers, 'membrain_remember_prev', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { useCase: 'membrain.remember_prev', usage: result.usage, value: read.value, confidence: read.confidence, state: read.state }

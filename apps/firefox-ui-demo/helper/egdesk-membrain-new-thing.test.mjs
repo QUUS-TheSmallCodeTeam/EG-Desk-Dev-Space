@@ -6,7 +6,7 @@ import os from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
-import { FACT_NONE, MEMBRAIN_NEW_THING_TEXT, MEMBRAIN_PREV_TEXT, NEW_THING_KINDS, PREV_MAX_CHARS, askRememberPrev, cleanPrev, newFactConfirmText, planFact, prevFactConfirmText } from './egdesk-membrain-facts.mjs'
+import { FACT_NONE, MEMBRAIN_NEW_THING_TEXT, MEMBRAIN_PREV_TEXT, NEW_THING_KINDS, PREV_MAX_CHARS, REMEMBER_PREV_HEADING, askRememberPrev, cleanPrev, newFactConfirmText, planFact, prevFactConfirmText } from './egdesk-membrain-facts.mjs'
 import { judgmentKindOf, providerRuns } from './egdesk-decision-provider-fallback.mjs'
 import { MEMBRAIN_FLAG_OPTIONS, membrainOptionsFromFlags, readTurns, recordingClient, runBatch, stubTextWriter } from './egdesk-membrain-batch.mjs'
 
@@ -175,9 +175,8 @@ const PREV = '네 생각을 정리하면, B사 담당자 연락 창구는 구매
 const ASK = '그렇게 알아둬'
 test('remember prev: a pointing message takes the answer before (masked, clipped) as the content of a new-thing fact; the sentence says so', async t => {
   const fx = fixture(t)
-  const sc = { ...script, [ASK]: { remember: 'prev' }, [PREV.replace(/abc123secret/, '[token]').replace('token: [token]', '[token]')]: { fact: 'fact', newThing: 'real' } }
-  const key = cleanPrev(PREV).split('\n')[0]
-  sc[key] = { fact: 'fact', newThing: 'real' }
+  // L193: the judgments read the message first, then the answer (the answer's words are in the same input)
+  const sc = { ...script, [ASK]: { remember: 'prev', fact: 'fact', newThing: 'real' } }
   const { m, calls } = make(fx, sc, { flags: { newThing: true, rememberPrev: true }, prev: PREV })
   const p = await m.propose({ message: ASK, turn: turnN(1) })
   assert.equal(p.status, 'proposal'); assert.equal(p.newThing, true)
@@ -186,7 +185,8 @@ test('remember prev: a pointing message takes the answer before (masked, clipped
   const remember = calls.find(c => c.questions.some(q => q.name === 'membrain_remember_prev'))
   assert.ok(remember); assert.doesNotMatch(JSON.stringify(calls), /abc123secret/)
   const factCall = calls.find(c => c.questions.some(q => q.name === 'membrain_fact_kind'))
-  assert.equal(firstLine(factCall), key)
+  assert.equal(firstLine(factCall), ASK)
+  assert.ok(factCall.input.includes(REMEMBER_PREV_HEADING) && factCall.input.includes(cleanPrev(PREV)), 'the fact judgment reads the message and the masked answer together')
   const job = await waitJob(m, m.confirm({ proposalId: p.proposalId, turn: turnN(1) }).jobId)
   assert.equal(job.status, 'done')
   const fact = fx.store.readGraph().nodes.find(n => n.type === 'fact')
@@ -196,7 +196,7 @@ test('remember prev: a pointing message takes the answer before (masked, clipped
 test('remember prev: a fact about a listed thing uses the "앞 답" line; "other" or no previous answer leaves the message itself; clip and mask', async t => {
   const fx = fixture(t)
   const lis = cleanPrev('MacBook 메모리는 32GB입니다.')
-  const { m } = make(fx, { [ASK]: { remember: 'prev' }, [lis]: { fact: 'fact', target: 'MacBook' } }, { flags: { rememberPrev: true }, prev: 'MacBook 메모리는 32GB입니다.' })
+  const { m } = make(fx, { [ASK]: { remember: 'prev', fact: 'fact', target: 'MacBook' } }, { flags: { rememberPrev: true }, prev: 'MacBook 메모리는 32GB입니다.' })
   const p = await m.propose({ message: ASK, turn: turnN(1) })
   assert.equal(p.kind, 'fact'); assert.equal(p.confirmText, prevFactConfirmText({ label: p.title, message: lis })); assert.match(p.confirmText, /^"[^"]+"에 앞 답의 이 내용을/)
   // the message itself says something else: the answer before is not used
@@ -242,7 +242,7 @@ test('batch tool: flag table, offline writer and prev text from the real-case ro
   assert.equal(options.newThing(), true); assert.equal(options.rememberPrev(), false)
   const fx = fixture(t)
   const turns = readTurns([JSON.stringify({ id: 'x1', user: { text: ASK }, prev: { text: PREV } }), JSON.stringify({ id: 'x2', user: { text: S_NEW }, prev: null })].join('\n'))
-  const sc = { ...script, [ASK]: { remember: 'prev' }, [cleanPrev(PREV).split('\n')[0]]: { fact: 'fact', newThing: 'real' } }
+  const sc = { ...script, [ASK]: { remember: 'prev', fact: 'fact', newThing: 'real' } }
   const inner = client(sc)
   const result = await runBatch({ turns, store: fx.store, client: recordingClient(inner), writeText: stubTextWriter(), flags: { EGDESK_MEMBRAIN_FACTS: 'on', EGDESK_MEMBRAIN_NEW_THING: 'on', EGDESK_MEMBRAIN_REMEMBER_PREV: 'on' }, mode: 'replay', apply: 'all' })
   assert.deepEqual(result.rows.map(r => [r.label, r.newThing === true, r.job?.status]), [['fact', true, 'done'], ['fact', true, 'done']])
@@ -309,4 +309,54 @@ test('flag off: the kind question is byte-identical to the old wording (focus on
   await planFact({ graph: conceptsOnly(), message: S_SUPPLIER, client: wordingClient(both), newThing: true, changeFact: true })
   assert.deepEqual(kindOf(both[0]).choices.map(c => c.value).sort(), ['changed', 'fact', 'other'])
   assert.match(JSON.stringify(kindOf(both[0])), /may or may not be listed/)
+})
+
+// L193: scene-shaped turns (made-up text). A fake decision model that, like the real one, judges from what its input holds: it finds a recordable fact only where the input holds the fact's words.
+const FACT_WORDS = 'C사 납품 단가는 개당 120원'
+const PREV_FACT = `정리하면 ${FACT_WORDS}이고 월 3000개를 납품합니다.`
+const SCENE_6 = '내가 지식을 학습시키는 것이니, 앞에서 말한 내용을 참고용으로 알아둬'
+const SCENE_7 = '알았어. 네 생각을 고객대응 가이드라인으로 기억해둬'
+function readingClient(calls = [], { gate = 'prev', gateConfidence = 0.95 } = {}) {
+  return { calls, decide: async request => {
+    calls.push(request)
+    const holds = request.input.includes(FACT_WORDS)
+    const answers = Object.create(null)
+    for (const q of request.questions) {
+      if (q.name === 'membrain_remember_prev') answers[q.name] = choice(gate, gateConfidence)
+      else if (q.name === 'membrain_fact_kind') answers[q.name] = choice(holds ? 'fact' : 'other')
+      else if (q.name === 'membrain_fact_target') answers[q.name] = choice(FACT_NONE)
+      else if (q.name === 'membrain_fact_new_thing') answers[q.name] = choice('real')
+      else if (q.name === 'statement') answers.statement = choice('neither')
+      else answers[q.name] = choice(q.choices[0].value)
+    }
+    return { answers, model: 'fake', usage: USAGE, latencyMs: 1 } } }
+}
+function makeReading(fx, { on, prev = PREV_FACT, calls = [], ...clientOpts } = {}) {
+  return { calls, m: createMembrainOntology({ enabled: () => true, factsEnabled: () => true, newThing: () => true, store: () => fx.store, client: readingClient(calls, clientOpts),
+    ...(on ? { rememberPrev: () => true } : {}), prevOf: async () => prev, writeText: async () => 'C사 납품 단가' }) }
+}
+test('remember prev (L193): scene 6 and 7 shaped messages (the fact is only in the answer before, the person adds some words) propose the answer\'s fact; flag off proposes nothing', async t => {
+  for (const [i, said] of [SCENE_6, SCENE_7].entries()) {
+    const { m, calls } = makeReading(fixture(t), { on: true })
+    const p = await m.propose({ message: said, turn: turnN(10 + i) })
+    assert.equal(p.status, 'proposal', said); assert.equal(p.newThing, true)
+    assert.equal(p.receipt.rememberPrev.value, 'prev')
+    const factCall = calls.find(c => c.questions.some(q => q.name === 'membrain_fact_kind'))
+    assert.equal(firstLine(factCall), said, 'the person\'s own words stay first in the judged text')
+    assert.ok(factCall.input.includes(FACT_WORDS))
+    assert.match(p.confirmText, /^앞 답에서 말한 새 대상을/)
+    const gate = calls.find(c => c.questions.some(q => q.name === 'membrain_remember_prev'))
+    assert.ok(gate.input.includes(FACT_WORDS) && gate.input.endsWith(PREV_FACT), 'the pointing question shows the whole answer')
+    assert.match(gate.questions[0].prompt ?? gate.questions[0].question ?? JSON.stringify(gate.questions[0]), /in whole or in part/)
+    // flag off: no pointing question, the message alone is judged, nothing is proposed
+    const off = makeReading(fixture(t), { on: false })
+    const none = await off.m.propose({ message: said, turn: turnN(20 + i) })
+    assert.notEqual(none.status, 'proposal')
+    assert.equal(off.calls.some(c => c.input.includes(FACT_WORDS)), false)
+    assert.equal(off.calls.some(c => c.questions.some(q => q.name === 'membrain_remember_prev')), false)
+  }
+  // the decision model says the message does not point at the answer: the answer is not read at all
+  const other = makeReading(fixture(t), { on: true, gate: 'other' })
+  assert.notEqual((await other.m.propose({ message: SCENE_7, turn: turnN(30) })).status, 'proposal')
+  assert.equal(other.calls.filter(c => c.input.includes(FACT_WORDS)).length, 1, 'only the pointing question shows the answer')
 })
