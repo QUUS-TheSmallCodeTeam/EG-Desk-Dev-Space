@@ -16090,6 +16090,8 @@
               receiptBlock = Receipts.placeReceipts(messageStack, Receipts.receiptLines({ membrain: autoReceipt, talk: talkReceipt, liveMembrain, liveTalk }),
                 { el, after: answerFold?.parentNode === messageStack ? answerFold : messageLine, answerId: message.answerId });
               if (receiptBlock && liveKey && typeof membrainLiveDrawn !== 'undefined') { if (liveMembrain) membrainLiveDrawn.add(`membrain/${liveKey}`); if (liveTalk) membrainLiveDrawn.add(`talk/${liveKey}`); }
+              // the stored line of this answer is in the block: the end-of-conversation chip of the same answer is not drawn again
+              if (receiptBlock && autoReceipt?.text && typeof membrainLiveDrawn !== 'undefined') membrainLiveDrawn.add(Receipts.storedReceiptKey(message.conversationId, message.answerId));
             }
             // Flag EGDESK_BOARD_BIND_BY_TALK: the quiet receipt of a talk-made Board change stays under its own answer, also after a redraw or restart.
             const bindTalkRoom = message.role === 'assistant' && message.answerId && codex.boardBindTalkUi === true && typeof boardBindTalkChat !== 'undefined' && boardBindTalkChat && BoardThread.isBoardRoom(activeThread)
@@ -16293,8 +16295,9 @@
           const proposeBody = Membrain.proposeRequest({ run, messages: activeThread.messages, create: codex.membrainCreateUi === true });
           if (proposeBody) void membrainChat.ensure(membrainKey, proposeBody);
           const chipEntry = membrainChat.entry(membrainKey);
-          // the persisted receipt line under this very answer replaces the live one (the same words); a cancelling message's receipt has no row of its own and stays
-          const chip = (codex.membrainAutoUi === true && chipEntry?.status === 'receipt' && membrainChat.receiptFor(run.conversationId, run.answerId)) || (chipEntry?.status === 'receipt' && membrainLiveDrawn.has(`membrain/${membrainKey}`)) ? null : Membrain.chipView(chipEntry);
+          // a receipt already drawn in the block under this very answer in this draw (the stored line or the live one) is not drawn again here; a receipt without a row of its own
+          // (a cancelling message's) stays. What decides is what this draw really placed (membrainLiveDrawn), not a bridge capability (the old condition read a membrainAuto value that nothing ever set, so the chip was always drawn twice).
+          const chip = Membrain.receiptAlreadyDrawn(chipEntry, membrainLiveDrawn, { key: membrainKey, conversationId: run.conversationId, answerId: run.answerId }) ? null : Membrain.chipView(chipEntry);
           if (chip) conversation.appendChild(el('div', {
             class: chip.tone === 'error' ? 'egd-codex-error egd-codex-run-error' : 'egd-codex-run-status', role: chip.tone === 'error' ? 'alert' : 'status',
             data: { testid: 'chat-membrain-ontology', tone: chip.tone, runId: run.runId },
