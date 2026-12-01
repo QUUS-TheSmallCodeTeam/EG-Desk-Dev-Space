@@ -13693,4 +13693,39 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-COMPOSER-END */
 
+/* EGD-DESIGN-V9-CHIPS-BEGIN v9 lane CHIPS (critique #10, philosophy P5): the buttons under an answer are one quiet line of
+   words, not pills. The suggestions ("카드로 보기", "브리핑 요청") rest visible only under the last answer of the room; under an
+   older answer they keep their place and show while that answer is pointed at or holds the focus. Result links (a
+   published result, a file, a memo, an opened briefing) always show. Boxes, padding and Tab order stay as they are. */
+:root.egd-design-virtual .egd-codex-message-row-assistant .egd-codex-message-stack > .egd-codex-result-chips:not([data-testid]) {
+  flex-direction: row;
+  align-items: center;
+  gap: 2px 4px;
+}
+:root.egd-design-virtual .egd-codex-message-row-assistant .egd-codex-message-stack > .egd-codex-result-chips:not([data-testid]) > .egd-codex-result-chip {
+  border-color: transparent !important;
+  background: transparent !important;
+  box-shadow: none;
+  color: var(--egd-on-surface-variant) !important;
+  font-weight: 500 !important;
+  transition: background-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease), opacity var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-codex-message-row-assistant .egd-codex-message-stack > .egd-codex-result-chips:not([data-testid]) > .egd-codex-result-chip:not(:disabled):is(:hover, :focus-visible) {
+  border-color: transparent !important;
+  background: var(--egd-hover) !important;
+  color: var(--egd-on-surface) !important;
+}
+/* An older answer (another answer follows it in the room): its suggestions rest unseen, in place. */
+:root.egd-design-virtual .egd-codex-message-row-assistant:has(~ .egd-codex-message-row-assistant):not(:hover, :focus-within) .egd-codex-message-stack > .egd-codex-result-chips:not([data-testid]) > :is(.egd-codex-result-chip-card, [data-testid="briefing-request"]) {
+  opacity: 0;
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-codex-message-row-assistant .egd-codex-message-stack > .egd-codex-result-chips:not([data-testid]) > .egd-codex-result-chip { transition: none; }
+/* The system's reduced motion is already covered by the look's own rule for every egd- element. */
+/* More contrast or forced colours: nothing rests unseen, and the words are in the body ink. */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-codex-message-row-assistant .egd-codex-message-stack > .egd-codex-result-chips:not([data-testid]) > .egd-codex-result-chip { color: var(--egd-on-surface) !important; }
+  :root.egd-design-virtual .egd-codex-message-row-assistant:has(~ .egd-codex-message-row-assistant):not(:hover, :focus-within) .egd-codex-message-stack > .egd-codex-result-chips:not([data-testid]) > :is(.egd-codex-result-chip-card, [data-testid="briefing-request"]) { opacity: 1; }
+}
+/* EGD-DESIGN-V9-CHIPS-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

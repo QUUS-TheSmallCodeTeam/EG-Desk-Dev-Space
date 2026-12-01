@@ -1482,6 +1482,18 @@
     return openChatFileReference(link, options);
   }
 
+  // Lane n-v9-chips: with the canonical look on, the briefing button of an answer ('브리핑 보기' or '브리핑 요청') joins the answer's
+  // chip row, so the buttons under an answer are one line (a row is made at the button's place when the answer has none).
+  // Look off: nothing moves and the row is returned as it is.
+  function joinAnswerChipRow(messageStack, resultRow, button) {
+    try {
+      if (!button || !messageStack || typeof designVirtualWatch === 'undefined' || designVirtualWatch?.isOn?.() !== true) return resultRow;
+      const row = resultRow || messageStack.insertBefore(el('div', { class: 'egd-codex-result-chips' }), button.parentNode === messageStack ? button : null);
+      row.appendChild(button);
+      return row;
+    } catch { return resultRow; }
+  }
+
   function buildCodexResultChips(message, thread, links) {
     if (ChatState.nativeBindingHeld(thread)) return null;
     const artifacts = (links || []).filter(ChatState.usableArtifact);
@@ -16071,6 +16083,7 @@
               else messageStack.insertBefore(memberTalkLine, memberTalkAfter ? memberTalkAfter.nextSibling : (meta?.parentNode === messageStack ? meta : null));
             } // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
             if (briefingRequest) messageStack.insertBefore(briefingRequest, meta?.parentNode === messageStack ? meta : null);
+            if (typeof joinAnswerChipRow === 'function') joinAnswerChipRow(messageStack, resultRow, briefingControl || briefingRequest); // lane n-v9-chips: look on only
             // CHAT-03: the @이름 chips sit right under the bubble, '스레드로 보냄' just above the time.
             if (mentionRow) messageStack.insertBefore(mentionRow, messageLine.nextSibling);
             if (sentChip) messageStack.insertBefore(sentChip, meta);
