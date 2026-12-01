@@ -41,6 +41,43 @@
     return found;
   })();
 
+  // ---- Virtual look (design v4) ----
+  // Only while the host root carries egd-design-virtual: this page mirrors the class on its own root (terminal.html keys
+  // its pill shapes on it) and takes the three opaque shell-row values the host Terminal window prepared
+  // (--egdv-a2-frame-*) as line / control / control-line. Without the class nothing is written, so the page is exactly
+  // what it was. The host can gain or lose the class after this page loaded (pref change, bridge capability reported
+  // late), so the host root's class is watched; turning the look off puts the host's own three values back.
+  const DESIGN_VIRTUAL_CLASS = 'egd-design-virtual';
+  const DESIGN_VIRTUAL_FRAME_TOKENS = [['frame-line', 'line'], ['frame-control', 'control'], ['frame-control-line', 'control-line']];
+  let designVirtualApplied = false;
+  function syncDesignVirtual() {
+    try {
+      const frame = window.frameElement;
+      const hostRoot = frame?.ownerDocument?.documentElement || null;
+      const on = hostRoot?.classList?.contains(DESIGN_VIRTUAL_CLASS) === true;
+      if (on === designVirtualApplied) return hostRoot;
+      const root = document.documentElement;
+      const hostStyle = on ? window.parent.getComputedStyle(frame) : null;
+      for (const [from, to] of DESIGN_VIRTUAL_FRAME_TOKENS) {
+        const value = on ? hostStyle.getPropertyValue('--egdv-a2-' + from).trim() : '';
+        if (value) root.style.setProperty('--egd-terminal-' + to, value);
+        else if (hostTokens[to]) root.style.setProperty('--egd-terminal-' + to, hostTokens[to]);
+        else root.style.removeProperty('--egd-terminal-' + to);
+      }
+      root.classList.toggle(DESIGN_VIRTUAL_CLASS, on);
+      designVirtualApplied = on;
+      return hostRoot;
+    } catch { return null; }
+  }
+  const designVirtualHostRoot = syncDesignVirtual();
+  try {
+    if (designVirtualHostRoot && typeof window.MutationObserver === 'function') {
+      const designVirtualObserver = new window.MutationObserver(() => { syncDesignVirtual(); });
+      designVirtualObserver.observe(designVirtualHostRoot, { attributes: true, attributeFilter: ['class'] });
+      window.addEventListener('pagehide', () => designVirtualObserver.disconnect(), { once: true });
+    }
+  } catch {}
+
   // ---- xterm.js setup ----
   const term = new Terminal({
     cursorBlink: true,
