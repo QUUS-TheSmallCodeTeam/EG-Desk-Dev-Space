@@ -3,6 +3,7 @@
 // element (overlay) -> endpoint (bridge route) -> module (helper file serving it) -> store (file with CREATE TABLE) -> table.
 // Usage: node scripts/egdesk-screen-map.mjs [--root <dir>] [--out <file>]
 import fs from 'node:fs'
+import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -436,6 +437,18 @@ const CONF_OF = { inline: 'direct', function: 'direct', ancestor: 'direct', arg:
 const NOT_HANDLER = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'else', 'typeof', 'await', 'async', 'new', 'void', 'delete', 'super', 'this', 'Boolean', 'String', 'Number', 'Array', 'Object', 'Promise', 'Math', 'JSON', 'Date', 'Error', 'Set', 'Map', 'setTimeout', 'clearTimeout', 'requestAnimationFrame', 'queueMicrotask', 'fetch', 'parseInt', 'parseFloat', 'encodeURIComponent', 'stopPropagation', 'preventDefault'])
 const HANDLER_KEY = /\b(on[a-z]+)\s*:\s*/g
 
+// The map root as a path relative to the repository root (the nearest parent holding .git), '.' when there is none. Never absolute.
+export function repoRelative(root) {
+  let dir = path.resolve(root)
+  for (let i = 0; i < 12; i++) {
+    if (fs.existsSync(path.join(dir, '.git'))) return path.relative(dir, path.resolve(root)).split(path.sep).join('/') || '.'
+    const up = path.dirname(dir)
+    if (up === dir) break
+    dir = up
+  }
+  return '.'
+}
+
 export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper' } = {}) {
   const uiFiles = uiDirs.flatMap(d => walk(path.join(root, d), root, n => /\.(uc\.js|sys\.mjs|mjs|js)$/.test(n) && !isTest(n)))
     .filter(f => !/\/vendor\//.test(f)).sort()
@@ -573,7 +586,13 @@ export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper
     }
   }
   const hitsIn = (file, a, b) => (allHits.get(file) ?? []).filter(h => h.line - 1 >= a && h.line - 1 <= b)
+  let handlerTargets = null // L173: while set, the named functions resolveFn finds for an element's handler values
   const resolveFn = (name, file, line, member) => {
+    const found = resolveFnRaw(name, file, line, member)
+    if (found && handlerTargets) handlerTargets.push(found)
+    return found
+  }
+  const resolveFnRaw = (name, file, line, member) => {
     const cands = fnByName.get(name)
     if (!cands) return null
     if (member) return cands.length === 1 && name.length >= 5 ? cands[0] : null
@@ -709,11 +728,16 @@ export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper
     let hits = []
     let handlerResolved = false
     const hvs = handlerValues(file, el, chain)
+    handlerTargets = []
     for (const hv of hvs) {
       const r = analyzeHandler(file, hv.text, hv.a, hv.b, chain)
       if (r.resolved || r.hits.length) handlerResolved = true
       hits.push(...r.hits)
     }
+    // L173: the element's own handler functions (file, name, start line), at most 2, for the screen context's code excerpt
+    const handlers = []
+    for (const t of handlerTargets) if (!handlers.some(h => h.file === t.file && h.symbol === t.span.name)) handlers.push({ file: t.file, symbol: t.span.name, line: t.span.start + 1 })
+    handlerTargets = null
     if (!hits.length && !handlerResolved) {
       const { lines: fl } = fileInfo.get(file)
       for (let depth = 0; depth < chain.length; depth++) {
@@ -742,6 +766,7 @@ export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper
       }
     }
     const { _spans, _lines, ...clean } = el
+    if (handlers.length) clean.handlers = handlers.slice(0, 2)
     clean.handlerTrace = hvs.length === 0 ? 'none' : (handlerResolved ? 'resolved' : 'unresolved')
     clean.calls = hits.filter(h => h.kind === 'endpoint').map(h => h.path).filter((v, i, a) => a.indexOf(v) === i).sort()
     clean.linked = [...targets.keys()].some(k => k.startsWith('calls>') || k.startsWith('sends>'))
@@ -771,7 +796,11 @@ export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper
 
   const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
   edges.sort((a, b) => cmp(a.type + a.from + a.to + (a.callLine ?? ''), b.type + b.from + b.to + (b.callLine ?? '')))
-  const res = { elements: outElements, endpoints, messages, modules, stores, tables, edges }
+  // L173: where the map was made (a path relative to the repository, never an absolute one) and a fingerprint of every source file it read,
+  // so a reader can tell that a function's recorded place still holds before it quotes the code.
+  const sources = {}
+  for (const f of [...uiFiles, ...helperFiles]) sources[f] = { sha1: createHash('sha1').update(read(f)).digest('hex') }
+  const res = { root: { rel: repoRelative(root) }, sources, elements: outElements, endpoints, messages, modules, stores, tables, edges }
   res.summary = summarize(res, { unresolvedSends: msgSends.filter(s => !s.name).length })
   return res
 }

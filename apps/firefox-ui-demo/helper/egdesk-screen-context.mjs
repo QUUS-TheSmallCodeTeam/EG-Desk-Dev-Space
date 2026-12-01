@@ -9,9 +9,15 @@
 //   3 code and data: which code location (file#function) and which data (endpoint, store, table) the element's problem needs (candidates: the map's edges, capped)
 // The edges from an element to an endpoint are mostly 'callee' guesses, so every code and data line is "possibly related", never a proven cause.
 // Nothing here throws on a decision failure. A step that runs out of the time budget stops the walk: what was picked so far is used.
+// L173 (same flag): the packet's code lines carry a piece of the source the map was made from (the picked function: from its first line, at most 60 lines, with line
+// numbers; plus the element's own handler functions, at most 2), read from the map's root and masked by maskSecrets. A missing file, a missing root or a function that is
+// no longer where the map says (the file's fingerprint differs) shows the location only. The excerpt rides in the packet for the engine; it is never part of a decision request.
 // Egress: the person's message (run_text, plus up to 3 earlier human messages as context when passed) and code/screen LABELS of the map. No database row value is ever sent to the model: recent rows are read only to write the packet afterwards.
+import { createHash } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
+import path from 'node:path'
 import { performance } from 'node:perf_hooks'
+import { maskSecrets } from './egdesk-briefing-ledger-materials.mjs'
 import { DecisionError } from './egdesk-decision-client.mjs'
 import { choiceQuestion, compactText, decisionInput, decisionThresholds, readChoice, uniqueOptions } from './egdesk-decision-questions.mjs'
 
@@ -22,6 +28,7 @@ export const screenContextEnabled = (env = process.env) => env?.[SCREEN_CONTEXT_
 export const SCREEN_CONTEXT_LIMITS = Object.freeze({
   windows: 30, panels: 12, areas: 150, elements: 40, codeCandidates: 40, dataCandidates: 40, branches: 2,
   pickedElements: 2, packetChars: 6000, recentRows: 5, columns: 8,
+  excerptLines: 60, excerptChars: 2400, excerptLineChars: 200, handlers: 2, excerptMinChars: 240,
 })
 
 // Model-facing wording (English, like the other decision questions); the person sees none of it.
@@ -37,6 +44,14 @@ export const SCREEN_QUESTIONS = Object.freeze({
   element: 'Which element of this screen area is the message about (what the person points at or describes)?',
   code: 'Which code location does the answer need to read to explain this element (the code that draws it or the code behind it)? These are possibilities from a static map, not proven causes.',
   data: 'Which data does the answer need to look at to explain this element (a bridge endpoint, a store or a table)? These are possibilities from a static map, not proven causes.',
+})
+// Packet wording the engine reads (English like the header; the person sees none of it).
+export const SCREEN_EXCERPT_NOTES = Object.freeze({
+  locationOnly: 'source not shown: location only',
+  changed: 'source not shown: the file changed since the map was made, so the recorded place may be wrong',
+  cut: '... (cut to fit the packet)',
+  noRoom: 'source not shown: no room left in the packet',
+  handlerOf: 'event handler',
 })
 export const SCREEN_PACKET_HEADER = 'EG-Desk picked these parts of its screen map for this message with a decision model. The map is built from the code (a fact); the picking is a judgment; every code and data line is a possibly related location from static analysis, not a proven cause. Open the code to confirm before you state a cause.'
 
@@ -172,10 +187,11 @@ async function ask({ client, message, recent, questions, timeoutMs, signal }) {
 /**
  * planScreenContext({ message, snapshot, map, db, client, thresholds?, timeoutMs?, budgetMs?, recent?, signal?, clock?, limits? })
  *   → { status: 'ready'|'none'|'uncertain'|'fallback'|'skipped', picked, extraContext, steps, elapsedMs, stopped, receipt }
+ * source: { root, read? } where the map's files are read for the packet's code excerpts (null: locations only, as before L173).
  * budgetMs: the time this walk may use in all (a first turn's remaining context budget); at it the walk stops and what is picked is used.
  * steps: [{ step, branches, ms, ... }]: one entry per decision request (step count = steps.length).
  */
-export async function planScreenContext({ message, snapshot = null, map, db = null, client, thresholds: overrides, timeoutMs, budgetMs, recent = [], signal, clock = () => performance.now(), limits: limitOverrides } = {}) {
+export async function planScreenContext({ message, snapshot = null, map, db = null, client, thresholds: overrides, timeoutMs, budgetMs, recent = [], signal, clock = () => performance.now(), limits: limitOverrides, source = null } = {}) {
   const thresholds = decisionThresholds(overrides)
   const limits = { ...SCREEN_CONTEXT_LIMITS, ...(limitOverrides || {}) }
   if (!client) return skipped('not_configured')
@@ -268,13 +284,95 @@ export async function planScreenContext({ message, snapshot = null, map, db = nu
     const elapsedMs = Math.round(clock() - started)
     const receipt = { useCase: 'screen.context', outcome: base.status, steps: steps.map(s => ({ step: s.step, ms: s.ms, ...(s.error ? { error: s.error } : {}) })), stepCount: steps.length, elapsedMs, stopped, usage, thresholds: { choice: thresholds.choice, margin: thresholds.margin } }
     if (base.status !== 'ready') return { ...base, picked: null, extraContext: {}, steps, elapsedMs, stopped, receipt }
-    const packet = screenContextPacket({ chosen, snapshot, db, index, limits, snapshotAgeMs: Number.isFinite(snapshot?.receivedAt) ? Math.max(0, Date.now() - snapshot.receivedAt) : null })
+    const packet = screenContextPacket({ chosen, snapshot, db, index, limits, snapshotAgeMs: Number.isFinite(snapshot?.receivedAt) ? Math.max(0, Date.now() - snapshot.receivedAt) : null, map, source })
     const picked = { area: chosen.area.map(a => ({ type: a.type, label: a.label, probability: a.probability })),
       elements: chosen.elements.map(f => ({ id: f.el.id, testid: f.el.testid ?? null, label: elementLabel(f.el), probability: f.probability })),
       code: chosen.code.map(c => ({ file: c.file, symbol: c.symbol, element: c.element })),
       data: chosen.data.map(d => ({ kind: d.kind, id: d.id, element: d.element })) }
     return { ...base, picked, extraContext: packet ? { [SCREEN_CONTEXT_KEY]: packet } : {}, steps, elapsedMs, stopped, receipt }
   }
+}
+
+
+// ---- source excerpts (L173) -------------------------------------------------------------------------------------------------------------------------
+/** Where the map's files live now: EGDESK_SCREEN_MAP_ROOT (the repository root) joined with the map's recorded relative root; without it the folder holding the map file is taken as the repository root. null: no usable root. */
+export function resolveSourceRoot(map, mapFile, env = process.env) {
+  const rel = typeof map?.root?.rel === 'string' && !path.isAbsolute(map.root.rel) && !map.root.rel.split(/[\\/]/).includes('..') ? map.root.rel : null
+  if (rel === null) return null
+  const base = typeof env?.EGDESK_SCREEN_MAP_ROOT === 'string' && env.EGDESK_SCREEN_MAP_ROOT ? env.EGDESK_SCREEN_MAP_ROOT : typeof mapFile === 'string' && mapFile ? path.dirname(path.resolve(mapFile)) : null
+  return base ? path.resolve(base, rel) : null
+}
+
+const DEF_RES = [
+  name => new RegExp(`^\\s*(?:export\\s+)?(?:async\\s+)?function\\s*\\*?\\s*${name}\\s*\\(`),
+  name => new RegExp(`^\\s*(?:export\\s+)?(?:const|let|var)\\s+${name}\\s*=\\s*(?:async\\s*)?(?:function\\b|\\([^)]*\\)\\s*=>|[A-Za-z_$][\\w$]*\\s*=>)`),
+  name => new RegExp(`^\\s*(?:async\\s+)?${name}\\s*\\([^()]*\\)\\s*\\{\\s*$`),
+  name => new RegExp(`^\\s*${name}\\s*:\\s*(?:async\\s*)?(?:function\\b|\\([^)]*\\)\\s*=>)`),
+]
+const indentOf = s => s.length - s.trimStart().length
+/** The 0-based start and end line of the function `symbol` in `lines` nearest to `hint` (1-based line), or null. Without a name (an endpoint "GET /path") the span starts at the hint line. */
+export function findFunctionSpan(lines, symbol, hint) {
+  const named = /^[A-Za-z_$][\w$]*$/.test(symbol || '')
+  const starts = []
+  if (named) {
+    const esc = symbol.replace(/\$/g, '\\$')
+    const res = DEF_RES.map(f => f(esc))
+    for (let i = 0; i < lines.length; i++) if (res.some(re => re.test(lines[i]))) starts.push(i)
+    if (!starts.length) return null
+  } else if (Number.isInteger(hint) && hint >= 1 && hint <= lines.length) starts.push(hint - 1)
+  else return null
+  const h = Number.isInteger(hint) ? hint - 1 : 0
+  const start = starts.sort((a, b) => Math.abs(a - h) - Math.abs(b - h) || a - b)[0]
+  const ind = indentOf(lines[start])
+  let end = lines.length - 1
+  for (let j = start + 1; j < lines.length; j++) {
+    const t = lines[j].trim()
+    if (!t) continue
+    if (indentOf(lines[j]) <= ind) { end = /^[})\]]/.test(t) ? j : j - 1; break }
+  }
+  return { start, end }
+}
+
+/**
+ * excerptOf(entry, { map, source }) -> { lines: ['  12| text', ...], total, shown } | { reason: 'location'|'changed' }
+ * entry: { file, symbol, line, kind: 'draws'|'endpoint'|'handler' }. source: { root, read? }. Nothing throws.
+ */
+export function excerptOf(entry, { map, source, limits = SCREEN_CONTEXT_LIMITS } = {}) {
+  try {
+    if (!source?.root || typeof entry?.file !== 'string' || !entry.file || path.isAbsolute(entry.file) || entry.file.split(/[\\/]/).includes('..')) return { reason: 'location' }
+    const read = source.read ?? readFileSync
+    let text
+    try { text = String(read(path.join(source.root, entry.file), 'utf8')) } catch { return { reason: 'location' } }
+    const print = map?.sources?.[entry.file]?.sha1
+    if (typeof print === 'string' && print !== createHash('sha1').update(text).digest('hex')) return { reason: 'changed' }
+    const lines = text.split('\n')
+    const span = findFunctionSpan(lines, entry.symbol, entry.line)
+    if (!span) return { reason: 'changed' }
+    if (typeof print !== 'string') { // an old map without fingerprints: the place must still look like what the map says
+      const h = Number.isInteger(entry.line) ? entry.line - 1 : null
+      if (entry.kind === 'handler' && span.start !== h) return { reason: 'changed' }
+      if (entry.kind === 'draws' && h !== null && !(h >= span.start && h <= span.end)) return { reason: 'changed' }
+    }
+    const last = Math.min(span.end, span.start + limits.excerptLines - 1)
+    const masked = maskSecrets(lines.slice(span.start, last + 1).join('\n')).split('\n')
+    const width = String(last + 1).length
+    const out = masked.map((t, i) => `  ${String(span.start + 1 + i).padStart(width)}| ${t.length > limits.excerptLineChars ? `${t.slice(0, limits.excerptLineChars - 1)}…` : t.replace(/\s+$/, '')}`)
+    return { lines: out, total: span.end - span.start + 1, shown: last - span.start + 1 }
+  } catch { return { reason: 'location' } }
+}
+
+// Lines of one excerpt that fit `room` characters; null when not even the minimum fits.
+function fitExcerpt(ex, room, limits) {
+  const cap = Math.min(room, limits.excerptChars)
+  if (cap < limits.excerptMinChars) return null
+  const out = []
+  let used = 0
+  for (const line of ex.lines) {
+    if (used + line.length + 1 > cap - SCREEN_EXCERPT_NOTES.cut.length - 4) { out.push(`  ${SCREEN_EXCERPT_NOTES.cut}`); return { lines: out, used: used + SCREEN_EXCERPT_NOTES.cut.length + 3 } }
+    out.push(line); used += line.length + 1
+  }
+  if (ex.shown < ex.total) { out.push(`  ... (${ex.total - ex.shown} more lines of the function not shown)`); used += out[out.length - 1].length + 1 }
+  return { lines: out, used }
 }
 
 // ---- the packet (facts only; sizes capped) ----------------------------------------------------------------------------------------------------------
@@ -296,7 +394,7 @@ function pkRecentIds(table, limits) {
   return (table.recent ?? []).slice(0, limits.recentRows).map(row => idColumn.map(c => row?.[c]).filter(v => v !== undefined && v !== null).join('/')).filter(Boolean)
 }
 
-export function screenContextPacket({ chosen, snapshot, db, index, limits = SCREEN_CONTEXT_LIMITS, snapshotAgeMs = null }) {
+export function screenContextPacket({ chosen, snapshot, db, index, limits = SCREEN_CONTEXT_LIMITS, snapshotAgeMs = null, map = null, source = null }) {
   const lines = [SCREEN_PACKET_HEADER]
   const visible = visibleTestids(snapshot)
   const windowsOf = snapshot && Array.isArray(snapshot.windows) ? snapshot.windows : []
@@ -312,9 +410,21 @@ export function screenContextPacket({ chosen, snapshot, db, index, limits = SCRE
       lines.push(`- #${i} ${elementLabel(el)} [${el.file}:${el.line}${el.fn ? ` in ${el.fn}` : ''}]: ${state}`)
     })
   }
-  if (chosen.code.length) {
+  // code lines: the picked locations, then the picked elements' own handler functions (not already listed); an excerpt slot follows each line
+  const codeRows = chosen.code.map(c => ({ c, entry: { file: c.file, symbol: c.symbol, line: c.line, kind: c.via === 'draws this element' ? 'draws' : 'endpoint' }, text: `- ${c.file}#${c.symbol}${c.line ? ` (line ${c.line})` : ''}${c.element !== undefined ? ` for #${c.element}` : ''}` }))
+  const listed = new Set(chosen.code.map(c => `${c.file}#${c.symbol}`))
+  chosen.elements.forEach((f, i) => {
+    for (const h of (Array.isArray(f.el.handlers) ? f.el.handlers : []).slice(0, limits.handlers)) {
+      const key = `${h.file}#${h.symbol}`
+      if (!h?.file || !h?.symbol || listed.has(key)) continue
+      listed.add(key)
+      codeRows.push({ entry: { file: h.file, symbol: h.symbol, line: h.line, kind: 'handler' }, text: `- ${key}${h.line ? ` (line ${h.line})` : ''} for #${i}: ${SCREEN_EXCERPT_NOTES.handlerOf} of the element` })
+    }
+  })
+  const codeAt = []
+  if (codeRows.length) {
     lines.push('', '[code, possibly related]')
-    for (const c of chosen.code) lines.push(`- ${c.file}#${c.symbol}${c.line ? ` (line ${c.line})` : ''}${c.element !== undefined ? ` for #${c.element}` : ''}`)
+    for (const row of codeRows) { lines.push(row.text); codeAt.push(lines.length) } // index just after the row's line
   }
   if (chosen.data.length) {
     lines.push('', '[data, possibly related]')
@@ -328,6 +438,20 @@ export function screenContextPacket({ chosen, snapshot, db, index, limits = SCRE
         } else lines.push(`- ${d.label} (no live database description available)`)
       } else lines.push(`- ${d.label}${d.module && d.kind === 'endpoint' ? ` (served by ${d.module})` : ''}`)
     }
+  }
+  // excerpts: the packet's room left after every other line (data lines included) is shared in order; a source that cannot be shown says so on its line
+  if (source && codeRows.length) {
+    let room = limits.packetChars - lines.join('\n').length - 90 * codeRows.length
+    const inserts = []
+    codeRows.forEach((row, k) => {
+      const ex = excerptOf(row.entry, { map, source, limits })
+      if (!ex.lines) { inserts.push({ at: codeAt[k], lines: [`  (${ex.reason === 'changed' ? SCREEN_EXCERPT_NOTES.changed : SCREEN_EXCERPT_NOTES.locationOnly})`] }); return }
+      const fit = fitExcerpt(ex, room, limits)
+      if (!fit) { inserts.push({ at: codeAt[k], lines: [`  (${SCREEN_EXCERPT_NOTES.noRoom})`] }); return }
+      room -= fit.used
+      inserts.push({ at: codeAt[k], lines: fit.lines })
+    })
+    for (const ins of inserts.reverse()) lines.splice(ins.at, 0, ...ins.lines)
   }
   let text = lines.join('\n')
   if (text.length > limits.packetChars) text = `${text.slice(0, limits.packetChars - 1).trimEnd()}…`

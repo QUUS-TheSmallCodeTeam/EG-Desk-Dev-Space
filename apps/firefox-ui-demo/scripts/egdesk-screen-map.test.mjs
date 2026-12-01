@@ -51,3 +51,14 @@ test('deterministic and root-relative', () => {
   assert.ok(map.elements.every(e => !path.isAbsolute(e.file)))
   assert.deepEqual(extractEndpoints('x.mjs', ''), [])
 })
+
+test('L173: the map records a relative root, a fingerprint per source file, and each element\'s resolved handler functions (at most 2)', () => {
+  assert.ok(map.root && typeof map.root.rel === 'string' && !path.isAbsolute(map.root.rel), 'relative root')
+  assert.ok(!JSON.stringify(map).includes(root), 'no absolute path of this machine in the map')
+  const files = Object.keys(map.sources)
+  assert.ok(files.includes('overlay/JS/fake-surface.uc.js') && files.every(f => /^[0-9a-f]{40}$/.test(map.sources[f].sha1)))
+  const save = map.elements.find(e => e.title === '저장')
+  assert.deepEqual(save.handlers, [{ file: 'overlay/JS/fake-surface.uc.js', symbol: 'saveNotes', line: save.handlers[0].line }])
+  assert.ok(Number.isInteger(save.handlers[0].line) && save.handlers[0].line >= 1)
+  assert.ok(map.elements.every(e => !e.handlers || e.handlers.length <= 2))
+})
