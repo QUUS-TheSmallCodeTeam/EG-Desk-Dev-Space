@@ -664,8 +664,15 @@ export function scoreScreenCase(result, expected = {}) {
   const pickedTables = [...new Set((picked?.data ?? []).filter(d => d.kind === 'table').map(d => lower(String(d.id).split('#').pop())))]
   const tablesRight = pickedTables.filter(t => expTables.includes(t))
   const tablesFound = expTables.filter(t => pickedTables.includes(t))
+  // L179 (columns added beside the old ones): areaFile = a picked area's elements sit in an expected code file; elementCode = a picked element's file and function overlap an expected code entry.
+  const symName = v => lower(v).replace(/[^\w$].*$/, '')
+  const codeMatchesEl = (c, el) => fileMatches(c?.file, el.file) && !!symName(c?.symbol) && [el.fn, ...(el.fnChain ?? [])].some(fn => lower(fn) === symName(c.symbol))
+  const areaFile = nothingExpected ? none : !!picked && picked.area.some(a => (a.files ?? []).some(file => expFiles.some(e => fileMatches(e, file))))
+  const elCodeRight = els.filter(el => expCode.some(c => codeMatchesEl(c, el)))
+  const elCodeFound = expCode.filter(c => els.some(el => codeMatchesEl(c, el)))
   return {
-    areaHit, none,
+    areaHit, none, areaFile,
+    elementCode: { recall: ratio(elCodeFound.length, expCode.length), precision: ratio(elCodeRight.length, els.length) },
     elements: { recall: ratio(elementFound.length, expEls.length), precision: ratio(elementRight.length, els.length), expected: expEls.length, picked: els.length },
     files: { recall: ratio(filesFound.length, expFiles.length), precision: ratio(filesRight.length, pickedFiles.length), expected: expFiles.length, picked: pickedFiles.length },
     tables: { recall: ratio(tablesFound.length, expTables.length), precision: ratio(tablesRight.length, pickedTables.length), expected: expTables.length, picked: pickedTables.length },
@@ -720,6 +727,8 @@ export function metricsScreen(run) {
       cases: mine.length, answered: ok.length, status,
       ...(mine.some(r => r.notJudged) ? { notJudged: mine.filter(r => r.notJudged).length } : {}),
       areaHit: rate(ok.filter(r => r.score.areaHit).length, ok.length),
+      areaFile: rate(ok.filter(r => r.score.areaFile).length, ok.length),
+      elementCode: { recall: meanOf(ok.map(r => r.score.elementCode?.recall)), precision: meanOf(ok.map(r => r.score.elementCode?.precision)) },
       elements: { recall: meanOf(ok.map(r => r.score.elements.recall)), precision: meanOf(ok.map(r => r.score.elements.precision)) },
       files: { recall: meanOf(ok.map(r => r.score.files.recall)), precision: meanOf(ok.map(r => r.score.files.precision)) },
       tables: { recall: meanOf(ok.map(r => r.score.tables.recall)), precision: meanOf(ok.map(r => r.score.tables.precision)) },
@@ -732,9 +741,9 @@ export function metricsScreen(run) {
 
 export function formatScreenTable(metrics) {
   const f = v => (v === null || v === undefined ? '-' : String(v))
-  const lines = ['provider | cases | area hit | elem R/P | file R/P | table R/P | steps | options area/elem/code | ms mean / p50 / p90']
+  const lines = ['provider | cases | area hit | area file hit | elem R/P | elem code R/P | file R/P | table R/P | steps | options area/elem/code | ms mean / p50 / p90']
   for (const [name, m] of Object.entries(metrics)) {
-    lines.push(`${name} | ${m.cases} (answered ${m.answered}${m.notJudged ? `, not_judged ${m.notJudged}` : ''}) | ${m.areaHit.hit}/${m.areaHit.total} | ${f(m.elements.recall)}/${f(m.elements.precision)} | ${f(m.files.recall)}/${f(m.files.precision)} | ${f(m.tables.recall)}/${f(m.tables.precision)} | ${f(m.steps)} | ${f(m.options?.area)}/${f(m.options?.element)}/${f(m.options?.code_data)} | ${f(m.ms.mean)} / ${f(m.ms.p50)} / ${f(m.ms.p90)}`)
+    lines.push(`${name} | ${m.cases} (answered ${m.answered}${m.notJudged ? `, not_judged ${m.notJudged}` : ''}) | ${m.areaHit.hit}/${m.areaHit.total} | ${m.areaFile.hit}/${m.areaFile.total} | ${f(m.elements.recall)}/${f(m.elements.precision)} | ${f(m.elementCode.recall)}/${f(m.elementCode.precision)} | ${f(m.files.recall)}/${f(m.files.precision)} | ${f(m.tables.recall)}/${f(m.tables.precision)} | ${f(m.steps)} | ${f(m.options?.area)}/${f(m.options?.element)}/${f(m.options?.code_data)} | ${f(m.ms.mean)} / ${f(m.ms.p50)} / ${f(m.ms.p90)}`)
   }
   const nj = Object.entries(metrics).filter(([, m]) => m.notJudged)
   if (nj.length) lines.push(`판정 못함 ${nj.map(([name, m]) => `${name} ${m.notJudged}건`).join(', ')} (재시도 후에도 rate limit; not_judged: area hit·recall·precision 평균의 분모에서 뺌)`)

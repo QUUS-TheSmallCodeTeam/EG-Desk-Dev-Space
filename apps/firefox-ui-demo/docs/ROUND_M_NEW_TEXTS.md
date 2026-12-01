@@ -37,3 +37,4 @@
 | `FACT_TARGET_MOST_SPECIFIC` | `helper/egdesk-membrain-facts.mjs` | `EGDESK_MEMBRAIN_FACT_TARGETS`가 켜졌을 때 대상 질문에 붙는 한 문장 | L157(기존 상수 L151) |
 | `SCREEN_NONE`(area, element, code, data) 및 단계별 질문과 선택지 | `helper/egdesk-screen-context.mjs` | 화면 걷기의 '해당 없음' 선택지와 3단계 질문 | L171 |
 | `egdesk_screen_context` 꾸러미(코드·데이터 줄과 원본 발췌) | `helper/egdesk-screen-context.mjs` | 엔진 맥락. 모든 줄은 '관련 있을 수 있음'. 발췌는 결정 모델 요청에 들어가지 않음 | L171, L173 |
+| `SCREEN_QUESTIONS.codeNeeded`, `dataNeeded` | `helper/egdesk-screen-context.mjs` | 3단 예/아니오 질문(결정 모델용 영어, 사람에게 안 보임) | L179 |

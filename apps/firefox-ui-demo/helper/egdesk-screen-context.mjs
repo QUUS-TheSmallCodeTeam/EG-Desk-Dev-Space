@@ -6,7 +6,8 @@
 // Steps (each step's questions go in one request; each question has a "none of these" exit; an unsure answer goes down its top two branches, at most 2):
 //   1 area:    what part of the screen is the message about (a visible window or panel, a screen area of the map, or nothing on the screen)
 //   2 element: which element of that area (candidates: that area's elements only, capped)
-//   3 code and data: which code location (file#function) and which data (endpoint, store, table) the element's problem needs (candidates: the map's edges, capped)
+//   3 code and data: which code locations (file#function, at most 6 asked) and which data (endpoint, store, table, at most 4 asked) the element's problem needs (candidates: the map's edges, capped).
+//     L179: one yes/no question per candidate in the same request (the 'relevant' bar), so several can be picked; the request count stays 3.
 // The edges from an element to an endpoint are mostly 'callee' guesses, so every code and data line is "possibly related", never a proven cause.
 // Nothing here throws on a decision failure. A step that runs out of the time budget stops the walk: what was picked so far is used.
 // L173 (same flag): the packet's code lines carry a piece of the source the map was made from (the picked function: from its first line, at most 60 lines, with line
@@ -19,7 +20,7 @@ import path from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { maskSecrets } from './egdesk-briefing-ledger-materials.mjs'
 import { DecisionError } from './egdesk-decision-client.mjs'
-import { choiceQuestion, compactText, decisionInput, decisionThresholds, readChoice, uniqueOptions } from './egdesk-decision-questions.mjs'
+import { choiceQuestion, compactText, decisionInput, decisionThresholds, predicateQuestion, readChoice, readPredicate, uniqueOptions } from './egdesk-decision-questions.mjs'
 
 export const SCREEN_CONTEXT_FLAG = 'EGDESK_SCREEN_CONTEXT'
 export const SCREEN_CONTEXT_KEY = 'egdesk_screen_context' // extraContext key: ^[A-Za-z][A-Za-z0-9_]{0,63}$
@@ -27,7 +28,7 @@ export const screenContextEnabled = (env = process.env) => env?.[SCREEN_CONTEXT_
 
 export const SCREEN_CONTEXT_LIMITS = Object.freeze({
   windows: 30, panels: 12, areas: 150, areaOptions: 40, areaLabels: 3, elements: 40, codeCandidates: 40, dataCandidates: 40, branches: 2,
-  pickedElements: 2, packetChars: 6000, recentRows: 5, columns: 8,
+  pickedElements: 2, codeAsked: 6, dataAsked: 4, drawsAsked: 3, packetChars: 6000, recentRows: 5, columns: 8,
   excerptLines: 60, excerptChars: 2400, excerptLineChars: 200, handlers: 2, excerptMinChars: 240,
 })
 
@@ -44,6 +45,9 @@ export const SCREEN_QUESTIONS = Object.freeze({
   element: 'Which element of this screen area is the message about (what the person points at or describes)?',
   code: 'Which code location does the answer need to read to explain this element (the code that draws it or the code behind it)? These are possibilities from a static map, not proven causes.',
   data: 'Which data does the answer need to look at to explain this element (a bridge endpoint, a store or a table)? These are possibilities from a static map, not proven causes.',
+  // L179: step 3 asks one yes/no question per candidate (several can be needed), instead of one choice per element.
+  codeNeeded: 'Is this code location needed to explain this element for the Message (the code that draws it or the code behind it)? It is a possibility from a static map, not a proven cause.',
+  dataNeeded: 'Is this data needed to explain this element for the Message (a bridge endpoint, a store or a table)? It is a possibility from a static map, not a proven cause.',
 })
 // Packet wording the engine reads (English like the header; the person sees none of it).
 export const SCREEN_EXCERPT_NOTES = Object.freeze({
@@ -205,6 +209,15 @@ export function codeAndDataFor(el, index, limits = SCREEN_CONTEXT_LIMITS) {
   return { code: code.slice(0, limits.codeCandidates), data: data.slice(0, limits.dataCandidates) }
 }
 
+// L179: the code candidates asked in step 3: at most codeAsked, the drawing functions at most drawsAsked of them so the code behind the element (endpoint handlers) is not crowded out (an order only).
+export function askedCode(code, limits = SCREEN_CONTEXT_LIMITS) {
+  const draws = code.filter(c => c.via === 'draws this element'), behind = code.filter(c => c.via !== 'draws this element')
+  const keep = new Set([...draws.slice(0, limits.drawsAsked), ...behind].slice(0, limits.codeAsked))
+  const rest = draws.slice(limits.drawsAsked)
+  for (const c of rest) if (keep.size < limits.codeAsked) keep.add(c)
+  return code.filter(c => keep.has(c))
+}
+
 // ---- reading an answer (the existing choice bars) ---------------------------------------------------------------------------------------------
 // accepted: that option. uncertain: the top two options that are not the "none" exit, unless "none" leads (then the walk stops there). unknown: nothing.
 function descend(answers, name, options, noneValue, thresholds, maxBranches = SCREEN_CONTEXT_LIMITS.branches) {
@@ -296,29 +309,27 @@ export async function planScreenContext({ message, snapshot = null, map, db = nu
     }
   }
 
-  // 3 code and data of the picked elements: one request, a code question and a data question per element
+  // 3 code and data of the picked elements: one request, a yes/no question per code candidate and per data candidate of each picked element
   if (!stopped && !failure && chosen.elements.length) {
     const wanted = chosen.elements.map(f => ({ f, ...codeAndDataFor(f.el, index, limits) }))
     const questions = [], plan = []
     wanted.forEach((w, i) => {
       const label = elementLabel(w.f.el)
-      if (w.code.length) {
-        const options = uniqueOptions([{ label: SCREEN_NONE.code, item: null }, ...w.code.map(c => ({ label: `${c.file}#${c.symbol}`, description: c.via, item: c }))])
-        questions.push(choiceQuestion(`code_${i}`, `${SCREEN_QUESTIONS.code} Element: ${label}`, options)); plan.push({ kind: 'code', i, options })
-      }
-      if (w.data.length) {
-        const options = uniqueOptions([{ label: SCREEN_NONE.data, item: null }, ...w.data.map(d => ({ label: d.label, description: d.kind === 'table' ? `table of ${d.module}` : d.kind === 'store' ? 'a store file' : `served by ${d.module}`, item: d }))])
-        questions.push(choiceQuestion(`data_${i}`, `${SCREEN_QUESTIONS.data} Element: ${label}`, options)); plan.push({ kind: 'data', i, options })
-      }
+      askedCode(w.code, limits).forEach((c, j) => {
+        questions.push(predicateQuestion(`code_${i}_${j}`, `${SCREEN_QUESTIONS.codeNeeded} Element: ${label}. Code: ${c.file}#${c.symbol} (${c.via})`)); plan.push({ kind: 'code', i, item: c })
+      })
+      w.data.slice(0, limits.dataAsked).forEach((d, j) => {
+        questions.push(predicateQuestion(`data_${i}_${j}`, `${SCREEN_QUESTIONS.dataNeeded} Element: ${label}. Data: ${d.label} (${d.kind === 'table' ? `table of ${d.module}` : d.kind === 'store' ? 'a store file' : `served by ${d.module}`})`)); plan.push({ kind: 'data', i, item: d })
+      })
     })
     if (questions.length) {
-      const answers3 = await step('code_data', questions, { elements: wanted.length, options: plan.map(p => p.options.length) })
+      const answers3 = await step('code_data', questions, { elements: wanted.length, options: wanted.flatMap((w, i) => [plan.filter(p => p.i === i && p.kind === 'code').length, plan.filter(p => p.i === i && p.kind === 'data').length]).filter(n => n > 0) })
       if (answers3) {
         let any = false
-        for (const p of plan) {
-          const r = descend(answers3, `${p.kind}_${p.i}`, p.options, p.options[0].value, thresholds, limits.branches)
-          for (const pick of r.picks) { any = true; chosen[p.kind].push({ ...pick.option.item, element: p.i, probability: pick.probability }) }
-        }
+        plan.forEach((p, k) => {
+          const r = readPredicate(answers3, questions[k].name, thresholds.relevant)
+          if (r.state === 'yes') { any = true; chosen[p.kind].push({ ...p.item, element: p.i, probability: r.probability }) }
+        })
         steps[steps.length - 1].outcome = any ? 'picked' : 'none'
       }
     }
@@ -330,8 +341,8 @@ export async function planScreenContext({ message, snapshot = null, map, db = nu
     const receipt = { useCase: 'screen.context', outcome: base.status, steps: steps.map(s => ({ step: s.step, ms: s.ms, ...(s.error ? { error: s.error } : {}) })), stepCount: steps.length, elapsedMs, stopped, usage, thresholds: { choice: thresholds.choice, margin: thresholds.margin } }
     if (base.status !== 'ready') return { ...base, picked: null, extraContext: {}, steps, elapsedMs, stopped, receipt }
     const packet = screenContextPacket({ chosen, snapshot, db, index, limits, snapshotAgeMs: Number.isFinite(snapshot?.receivedAt) ? Math.max(0, Date.now() - snapshot.receivedAt) : null, map, source })
-    const picked = { area: chosen.area.map(a => ({ type: a.type, label: a.label, probability: a.probability, ...(a.type === 'area' ? { root: a.area.root, file: a.area.file } : {}) })),
-      elements: chosen.elements.map(f => ({ id: f.el.id, testid: f.el.testid ?? null, label: elementLabel(f.el), probability: f.probability })),
+    const picked = { area: chosen.area.map(a => ({ type: a.type, label: a.label, probability: a.probability, ...(a.type === 'area' ? { root: a.area.root, file: a.area.file } : {}), files: [...new Set((a.type === 'area' ? a.area.elements : elementCandidates(a, { snapshot, index, limits, messageWords }).map(x => x.el)).map(e => e.file).filter(Boolean))].slice(0, 20) })),
+      elements: chosen.elements.map(f => ({ id: f.el.id, testid: f.el.testid ?? null, label: elementLabel(f.el), file: f.el.file, fn: f.el.fn ?? null, fnChain: Array.isArray(f.el.fnChain) ? f.el.fnChain.slice(0, 6) : [], probability: f.probability })),
       code: chosen.code.map(c => ({ file: c.file, symbol: c.symbol, element: c.element })),
       data: chosen.data.map(d => ({ kind: d.kind, id: d.id, element: d.element })) }
     return { ...base, picked, extraContext: packet ? { [SCREEN_CONTEXT_KEY]: packet } : {}, steps, elapsedMs, stopped, receipt }
