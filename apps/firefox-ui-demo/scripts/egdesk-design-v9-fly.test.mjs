@@ -251,7 +251,7 @@ test('off identity (static): outside the marked ranges and hook lines the lane e
   const cut = css.slice(0, begin) + css.slice(end + END.length).replace(/^\n\n/, '');
   const tail = src => src.slice(src.indexOf(REVEAL), src.indexOf(LOOK_END) + LOOK_END.length);
   assert.ok(cut.includes(REVEAL));
-  assert.equal(css.slice(end + END.length, end + END.length + 2 + REVEAL.length), '\n\n' + REVEAL, 'this checkout: the block stands right before REVEAL');
+  assert.ok(end > begin && end < css.indexOf(REVEAL), 'the block stands inside the look, before REVEAL (other lanes add their blocks there too)');
   assert.equal(tail(cut), tail(baseCss), 'REVEAL to the end of the look is the base text');
 });
 

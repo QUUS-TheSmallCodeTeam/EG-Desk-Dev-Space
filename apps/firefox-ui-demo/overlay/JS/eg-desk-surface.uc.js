@@ -5851,6 +5851,55 @@
     } catch { return false; }
   }
   // EGD-DESIGN-V9-FLY-JS-END
+  // EGD-DESIGN-V9-MEMUSED-JS-BEGIN (lane MEMUSED; philosophy gap V14; flag EGDESK_MEMORY_USED_MARK, capability memoryUsedMark, default off):
+  // under the newest answer of an Agent DM that has the '기억 근거' button, a quiet mark (a glyph and a number) says that memory rows were
+  // delivered to that answer; it opens the same '기억 근거' panel. The state is read once per finished answer, through the panel's own
+  // request function, only while the panel's route is allowed. Flag off: nothing is read, written or drawn. The look only paints it.
+  let MemoryUsed = null;
+  try { MemoryUsed = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMemoryUsed.sys.mjs'); } catch (error) { console.warn(TAG, 'memoryUsed', error); }
+  let memUsedOne = null;
+  // Without the capability no key is added (the state object stays as it was); once it was on, a later off is written as false.
+  function bridgeMemoryUsedField(bridgeState) {
+    const on = !!MemoryUsed && MemoryUsed.memoryUsedEnabled(bridgeState);
+    return on || state.codex?.memoryUsedUi !== undefined ? { memoryUsedUi: on } : {};
+  }
+  const memUsedRoute = threadId => MemoryEvidence.evidenceRoute(getCodexThreadById(state.codex, threadId), state.codex);
+  const memUsedLatest = (threadId, answerId) => {
+    const thread = getCodexThreadById(state.codex, threadId);
+    return !!thread && MemoryUsed.latestFinishedAnswer(thread, state.codex.isSending === true)?.answerId === answerId;
+  };
+  // Called by the bridge with its own fetch and redraw: the one read of a finished answer. A reply that arrives after the conversation
+  // moved on (a newer message, another conversation, the route no longer allowed) is dropped by the request itself or by the fact store.
+  function memUsedRead(threadId, answerId, fetchJson, redraw) {
+    try {
+      const route = MemoryUsed && state.codex?.memoryUsedUi === true ? memUsedRoute(threadId) : null;
+      if (!route || !memUsedLatest(threadId, answerId)) return false;
+      memUsedOne ||= MemoryUsed.createMemoryUsed();
+      if (!memUsedOne.claim(route.conversationId, answerId)) return false;
+      const gate = new AbortController();
+      const current = () => memUsedRoute(threadId)?.conversationId === route.conversationId && memUsedLatest(threadId, answerId);
+      const request = MemoryEvidence.scopedEvidenceRequest({ fetchJson, route, signal: gate.signal, current });
+      request('state').then(found => { if (memUsedOne.settle(route.conversationId, answerId, MemoryUsed.recentRowCount(found))) redraw(); }, () => {});
+      return true;
+    } catch { return false; }
+  }
+  // Called by the draw of each message: only the conversation's last message, a finished answer, can carry the mark.
+  function memUsedMark(meta, message, thread, body) {
+    try {
+      if (!MemoryUsed || state.codex?.memoryUsedUi !== true || !meta || !thread || message?.role !== 'assistant') return false;
+      if (MemoryUsed.latestFinishedAnswer(thread, state.codex.isSending === true)?.id !== message.id || !codexBridge.canOpenMemoryEvidence?.(thread)) return false;
+      codexBridge.readMemoryUsed?.(thread.id, message.answerId);
+      const count = memUsedOne?.count(thread.conversationId, message.answerId) || 0;
+      if (!count) return false;
+      const name = MemoryUsed.memoryUsedName(count);
+      meta.appendChild(el('button', { class: MemoryUsed.MEMORY_USED_CLASS, type: 'button', title: name, 'aria-label': name, 'aria-haspopup': 'dialog',
+        data: { testid: 'chat-answer-memory-used', answerId: message.answerId },
+        onclick: ev => { ev.stopPropagation(); if (ev.currentTarget.isConnected) codexBridge.openMemoryEvidence(thread.id, body); } },
+        el('span', { 'aria-hidden': 'true' }, MemoryUsed.MEMORY_USED_GLYPH), el('span', {}, String(count))));
+      return true;
+    } catch { return false; }
+  }
+  // EGD-DESIGN-V9-MEMUSED-JS-END
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
@@ -16579,6 +16628,7 @@
             const meta = codexMessageTimeMeta(message, activeThread,
               ChatStatusView.answerActivityShown(message, lastAnswerOfRun.get(messageRunKey))
                 ? () => codexBridge.openActivity(activeThread.id, { conversationId: message.conversationId, runId: message.runId }) : null);
+            if (typeof memUsedMark === 'function') memUsedMark(meta, message, activeThread, body); // EGDESK_MEMORY_USED_MARK (default off): the newest answer that received memory rows says so at the end of its time line
             // CHAT-03: a bubble already copied to a Board Thread says so and opens it.
             const sentMark = ThreadRouting.sharedOutMark(activeThread.routing, message);
             const sentChip = sentMark ? el('button', {
@@ -19013,6 +19063,7 @@
           ...bridgeProceduresField(bridgeState),
           ...bridgeProcedureTalkField(bridgeState),
           ...bridgeBoardMembershipTalkField(bridgeState),
+          ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
           ...bridgeBoardDrawField(bridgeState),
           ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
@@ -19468,6 +19519,7 @@
           close: session.close, agentName: codexThreadAgentProfile(thread).name || '선택한' }); } catch { session.close(); }
       },
       closeMemoryEvidence(body) { if (memoryEvidence?.body === body) memoryEvidence.close(); },
+      readMemoryUsed(threadId, answerId) { return typeof memUsedRead === 'function' ? memUsedRead(threadId, answerId, fetchJson, emit) : false; }, // EGDESK_MEMORY_USED_MARK (default off): one state read per finished answer
       createActivityReadScope(threadId, onInvalidate) {
         return createCodexActivityReadScope(threadId, epochScope, fetchJson, onInvalidate);
       },
@@ -21552,6 +21604,7 @@
             ...bridgeProceduresField(bridgeState),
           ...bridgeProcedureTalkField(bridgeState),
           ...bridgeBoardMembershipTalkField(bridgeState),
+          ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
             ...bridgeBoardDrawField(bridgeState),
             ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
