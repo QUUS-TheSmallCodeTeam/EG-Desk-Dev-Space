@@ -369,7 +369,7 @@ export function settingsTalkRequest({ run, messages, engine, effort, levels } = 
   return { message, engine, effort, levels, turn: { conversationId: run.conversationId, runId: run.runId, ...(run.answerId ? { answerId: run.answerId } : {}) } };
 }
 /** controller: ask once per turn; apply(effort) is called only for a fresh change; entry(key) is { text } for the receipt line. */
-export function createSettingsTalkController({ fetch: doFetch, apply = () => {}, invalidate = () => {} } = {}) {
+export function createSettingsTalkController({ fetch: doFetch, apply = () => {}, invalidate = () => {}, now = Date.now } = {}) {
   const entries = new Map();
   const slots = new Map();
   let markerPromise = null;
@@ -386,12 +386,13 @@ export function createSettingsTalkController({ fetch: doFetch, apply = () => {},
     receiptFor(conversationId, answerId) {
       if (!conversationId || !answerId) return null;
       const slot = slots.get(conversationId);
-      if (!slot) { void this.loadReceipts(conversationId); return null; }
+      if (!slot || (slot.failedAt && now() - slot.failedAt >= RECEIPT_RETRY_MS)) { void this.loadReceipts(conversationId); return slot?.byAnswer.get(answerId) || null; } // after a failure: the same 5 s wait as createMembrainController
       return slot.byAnswer.get(answerId) || null;
     },
     async loadReceipts(conversationId) {
-      if (!conversationId || slots.has(conversationId)) return;
-      const slot = { byAnswer: new Map() };
+      const prior = slots.get(conversationId);
+      if (!conversationId || (prior && !(prior.failedAt && now() - prior.failedAt >= RECEIPT_RETRY_MS))) return;
+      const slot = { byAnswer: new Map(), failedAt: 0 };
       slots.set(conversationId, slot);
       try {
         const response = await doFetch(`${BRIDGE_BASE}/ontology/chat-settings-receipts?conversationId=${encodeURIComponent(conversationId)}`, { cache: 'no-store', credentials: 'omit', headers: await headers() });
@@ -399,7 +400,7 @@ export function createSettingsTalkController({ fetch: doFetch, apply = () => {},
         const found = await response.json();
         for (const row of Array.isArray(found?.receipts) ? found.receipts : []) if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text) slot.byAnswer.set(row.answerId, { text: row.text, effort: row.effort || null });
         if (slot.byAnswer.size) { try { invalidate(); } catch { /* drawing only */ } }
-      } catch { slots.delete(conversationId); }
+      } catch { slot.failedAt = now() || 1; }
     },
     async ensure(key, request, threadId) {
       if (entries.has(key) || !request) return;
@@ -424,7 +425,7 @@ export function createSettingsTalkController({ fetch: doFetch, apply = () => {},
 // disconnect it or take that back. The bridge asks the decision model once per turn and answers { status: 'bind'|'clear'|'undo', boardId, receiptText, apply };
 // the screen saves the Board through the same path the Board menu used and shows the receipt as one quiet line (no buttons).
 /** controller: ask once per turn; apply(boardId, threadId) is called only for a fresh change; entry(key) is { text } for the receipt line. */
-export function createBoardBindTalkController({ fetch: doFetch, apply = () => {}, invalidate = () => {} } = {}) {
+export function createBoardBindTalkController({ fetch: doFetch, apply = () => {}, invalidate = () => {}, now = Date.now } = {}) {
   const entries = new Map();
   const slots = new Map();
   const watched = new Set(); // turns this window saw running: only those are asked once finished (an old turn found after a restart is never judged)
@@ -447,12 +448,13 @@ export function createBoardBindTalkController({ fetch: doFetch, apply = () => {}
     receiptFor(clientThreadId, answerId) {
       if (!clientThreadId || !answerId) return null;
       const slot = slots.get(clientThreadId);
-      if (!slot) { void this.loadReceipts(clientThreadId); return null; }
+      if (!slot || (slot.failedAt && now() - slot.failedAt >= RECEIPT_RETRY_MS)) { void this.loadReceipts(clientThreadId); return slot?.byAnswer.get(answerId) || null; } // after a failure: the same 5 s wait as createMembrainController
       return slot.byAnswer.get(answerId) || null;
     },
     async loadReceipts(clientThreadId) {
-      if (!clientThreadId || slots.has(clientThreadId)) return;
-      const slot = { byAnswer: new Map() };
+      const prior = slots.get(clientThreadId);
+      if (!clientThreadId || (prior && !(prior.failedAt && now() - prior.failedAt >= RECEIPT_RETRY_MS))) return;
+      const slot = { byAnswer: new Map(), failedAt: 0 };
       slots.set(clientThreadId, slot);
       try {
         const response = await doFetch(`${BRIDGE_BASE}/ontology/board-bind-receipts?clientThreadId=${encodeURIComponent(clientThreadId)}`, { cache: 'no-store', credentials: 'omit', headers: await headers() });
@@ -460,7 +462,7 @@ export function createBoardBindTalkController({ fetch: doFetch, apply = () => {}
         const found = await response.json();
         for (const row of Array.isArray(found?.receipts) ? found.receipts : []) if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text) slot.byAnswer.set(row.answerId, { text: row.text, action: row.action || null });
         if (slot.byAnswer.size) { try { invalidate(); } catch { /* drawing only */ } }
-      } catch { slots.delete(clientThreadId); }
+      } catch { slot.failedAt = now() || 1; }
     },
     async ensure(key, request, threadId) {
       if (!watched.has(key) || entries.has(key) || !request) return;
@@ -562,7 +564,7 @@ export function runProjectCandidates(plan, targets) {
  * The screen's side of the flow. One question per press (asking); a pick waits with its thread until the send is accepted (hold/held/drop), then follows
  * the request (attach/liveFor) and is recorded once under the turn the request became (record); receiptFor reads the persisted lines of a conversation.
  */
-export function createRunProjectTalkController({ fetch: doFetch, invalidate = () => {} } = {}) {
+export function createRunProjectTalkController({ fetch: doFetch, invalidate = () => {}, now = Date.now } = {}) {
   const asking = new Set();
   const held = new Map();
   const byRequest = new Map();
@@ -617,12 +619,13 @@ export function createRunProjectTalkController({ fetch: doFetch, invalidate = ()
     receiptFor(conversationId, answerId) {
       if (!conversationId || !answerId) return null;
       const slot = slots.get(conversationId);
-      if (!slot) { void this.loadReceipts(conversationId); return null; }
+      if (!slot || (slot.failedAt && now() - slot.failedAt >= RECEIPT_RETRY_MS)) { void this.loadReceipts(conversationId); return slot?.byAnswer.get(answerId) || null; } // after a failure: the same 5 s wait as createMembrainController
       return slot.byAnswer.get(answerId) || null;
     },
     async loadReceipts(conversationId) {
-      if (!conversationId || slots.has(conversationId)) return;
-      const slot = { byAnswer: new Map() };
+      const prior = slots.get(conversationId);
+      if (!conversationId || (prior && !(prior.failedAt && now() - prior.failedAt >= RECEIPT_RETRY_MS))) return;
+      const slot = { byAnswer: new Map(), failedAt: 0 };
       slots.set(conversationId, slot);
       try {
         const response = await doFetch(`${BRIDGE_BASE}/ontology/run-project-receipts?conversationId=${encodeURIComponent(conversationId)}`, { cache: 'no-store', credentials: 'omit', headers: await headers() });
@@ -630,7 +633,7 @@ export function createRunProjectTalkController({ fetch: doFetch, invalidate = ()
         const found = await response.json();
         for (const row of Array.isArray(found?.receipts) ? found.receipts : []) if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text) slot.byAnswer.set(row.answerId, { text: row.text });
         if (slot.byAnswer.size) redraw();
-      } catch { slots.delete(conversationId); }
+      } catch { slot.failedAt = now() || 1; }
     },
   };
 }
@@ -641,7 +644,7 @@ export function createRunProjectTalkController({ fetch: doFetch, invalidate = ()
 // the receipt as one quiet line (no buttons). Only a turn this window saw running is asked: an old turn found finished (restart, reopened conversation)
 // is never judged against today's focus.
 /** controller: watch(key) while the turn runs, ensure(key, request) once it is finished; apply(result) is called only for a fresh change. */
-export function createBoardMembershipTalkController({ fetch: doFetch, apply = () => {}, invalidate = () => {} } = {}) {
+export function createBoardMembershipTalkController({ fetch: doFetch, apply = () => {}, invalidate = () => {}, now = Date.now } = {}) {
   const entries = new Map();
   const slots = new Map();
   const watched = new Set();
@@ -664,12 +667,13 @@ export function createBoardMembershipTalkController({ fetch: doFetch, apply = ()
     receiptFor(clientThreadId, answerId) {
       if (!clientThreadId || !answerId) return null;
       const slot = slots.get(clientThreadId);
-      if (!slot) { void this.loadReceipts(clientThreadId); return null; }
+      if (!slot || (slot.failedAt && now() - slot.failedAt >= RECEIPT_RETRY_MS)) { void this.loadReceipts(clientThreadId); return slot?.byAnswer.get(answerId) || null; } // after a failure: the same 5 s wait as createMembrainController
       return slot.byAnswer.get(answerId) || null;
     },
     async loadReceipts(clientThreadId) {
-      if (!clientThreadId || slots.has(clientThreadId)) return;
-      const slot = { byAnswer: new Map() };
+      const prior = slots.get(clientThreadId);
+      if (!clientThreadId || (prior && !(prior.failedAt && now() - prior.failedAt >= RECEIPT_RETRY_MS))) return;
+      const slot = { byAnswer: new Map(), failedAt: 0 };
       slots.set(clientThreadId, slot);
       try {
         const response = await doFetch(`${BRIDGE_BASE}/ontology/board-membership-receipts?clientThreadId=${encodeURIComponent(clientThreadId)}`, { cache: 'no-store', credentials: 'omit', headers: await headers() });
@@ -677,7 +681,7 @@ export function createBoardMembershipTalkController({ fetch: doFetch, apply = ()
         const found = await response.json();
         for (const row of Array.isArray(found?.receipts) ? found.receipts : []) if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text) slot.byAnswer.set(row.answerId, { text: row.text, action: row.action || null });
         if (slot.byAnswer.size) { try { invalidate(); } catch { /* drawing only */ } }
-      } catch { slots.delete(clientThreadId); }
+      } catch { slot.failedAt = now() || 1; }
     },
     async ensure(key, request) {
       if (!watched.has(key) || entries.has(key) || !request) return;

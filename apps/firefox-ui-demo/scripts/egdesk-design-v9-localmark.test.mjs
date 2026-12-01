@@ -124,10 +124,18 @@ test('surface, look on: the rested line is marked, takes keyboard focus, and kee
   assert.deepEqual(conversation.asked, ['p.egd-codex-run-status[data-testid="chat-local-history-coverage"][data-rest="local-only"]']);
   assert.equal(row.dataset.localmark, 'device');
   assert.equal(row.attrs.tabindex, '0');
+  assert.equal(row.attrs.role, 'note', 'a focus stop on a <p> reads its name only with a role (round o FIXP2-3)');
+  assert.equal(row.attrs['aria-label'], row.title, 'the name is the words of the tooltip');
   assert.equal(row.textContent, ChatStatusView.LOCAL_HISTORY_ONLY_TEXT, 'the words stay in the node');
   assert.equal(row.attrs['aria-label'], `${ChatStatusView.LOCAL_HISTORY_ONLY_TEXT} · ${FULL}`, 'accessible name unchanged');
   assert.equal(row.title, row.attrs['aria-label'], 'the tooltip says the same words (and still the full fact)');
   assert.ok(row.title.startsWith(ChatStatusView.LOCAL_HISTORY_ONLY_TEXT));
+});
+
+test('surface, look on, a rested line without a name: no role is given (a role without a name would announce nothing)', () => {
+  const { row, conversation } = line(); delete row.attrs['aria-label'];
+  assert.equal(helper(true)(conversation), true);
+  assert.equal(row.attrs.role, undefined);
 });
 
 test('surface: a line that is not the rested one (partial, failed) is not found, nothing is written', () => {
@@ -142,7 +150,7 @@ test('surface, look off or unknown: read only (no query, no attribute, no class,
     const { row, log, conversation } = line();
     assert.equal(helper(on)(conversation), false);
     assert.deepEqual(conversation.asked, []); assert.deepEqual(log, []);
-    assert.deepEqual(row.dataset, { rest: 'local-only' }); assert.equal(row.title, FULL); assert.equal(row.attrs.tabindex, undefined);
+    assert.deepEqual(row.dataset, { rest: 'local-only' }); assert.equal(row.title, FULL); assert.equal(row.attrs.tabindex, undefined); assert.equal(row.attrs.role, undefined);
   }
   const code = section.replace(/^\s*\/\/.*$/gm, '');
   assert.doesNotMatch(code, /setTimeout|setInterval|requestAnimationFrame|classList|addEventListener|[가-힣]/, 'no timer, no class, no listener, no words');

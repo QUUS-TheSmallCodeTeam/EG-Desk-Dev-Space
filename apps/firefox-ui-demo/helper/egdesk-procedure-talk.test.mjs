@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import { createProcedureService } from './egdesk-browser-procedure-service.mjs'
-import { createProcedureHttp } from './egdesk-browser-procedure-http.mjs'
+import { PROCEDURE_HTTP, createProcedureHttp } from './egdesk-browser-procedure-http.mjs'
 import { createProcedureTools, PROCEDURE_TOOL_NAMES } from './egdesk-browser-procedure-tools.mjs'
 import { normalizeProcedure } from './egdesk-browser-procedure.mjs'
 import { EGRESS_SITES } from './egdesk-decision-egress.mjs'
@@ -353,4 +353,23 @@ test('screen controller: one request per finished turn, a receipt entry, a quest
   assert.deepEqual(c.receiptFor('c1', 'a0'), { text: '절차 P v2: 3단계 삭제' })
   const failing = createProcedureTalkController({ request: async () => { throw new Error('down') } })
   failing.watch('k'); await failing.ensure('k', body); assert.deepEqual(failing.entry('k'), { status: 'none' })
+})
+
+test('http (round o FIXP2-2): the talk routes take at most 64 KB; a bigger body is refused before the talk is asked, other routes keep their larger limit', async () => {
+  const s = setup({ '3단계 빼줘': { kind: 'remove_step', step: 3 } })
+  const asked = []
+  const talk = { intent: async d => { asked.push(['intent', d]); return { status: 'none' } }, answer: async d => { asked.push(['answer', d]); return { status: 'none' } }, receipts: () => [] }
+  const http = createProcedureHttp({ service: () => s.service, enabled: () => true, talk: () => talk })
+  assert.equal(PROCEDURE_HTTP.talkBodyBytes, 64 * 1024)
+  const small = { message: 'x'.repeat(4000), clientThreadId: 't1', turn: { conversationId: 'c1', runId: 'h1' } }
+  assert.equal((await httpCall(http, 'POST', '/v1/procedures/talk', small)).status, 200)
+  assert.equal(asked.length, 1)
+  const big = { ...small, pad: 'y'.repeat(70 * 1024) }
+  for (const path of ['/v1/procedures/talk', '/v1/procedures/talk/answer']) {
+    const out = await httpCall(http, 'POST', path, big)
+    assert.deepEqual([out.status, out.body], [413, { status: 'invalid' }])
+  }
+  assert.equal(asked.length, 1, 'the talk was never asked for an oversized body')
+  // the generic limit stays for the other routes: the same body is not refused for size there
+  assert.notEqual((await httpCall(http, 'POST', '/v1/procedures/capture', { clientThreadId: 't1', cardId: 'c', pad: 'y'.repeat(70 * 1024) })).status, 413)
 })

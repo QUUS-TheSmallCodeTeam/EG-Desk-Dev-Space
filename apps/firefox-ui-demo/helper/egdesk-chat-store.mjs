@@ -1175,35 +1175,6 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
         .filter(d => typeof d.runId === 'string' && typeof d.text === 'string' && typeof d.cardId === 'string').reverse()
     },
     /**
-     * Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK (default off in the callers): the receipt of a card's Board change made by talk, kept as 'chat.card.board.talk'
-     * events in the conversation's own history (one per run: answerId, action, the card, its Board after and before, the card's name then, receipt text);
-     * no new table or column. A repeat of the same run returns the first record. Listed oldest first with turnsSince: how many human messages the
-     * conversation accepted after the record.
-     */
-    recordCardBoardTalk(input) {
-      ensureOpen(); shape(input, ['clientThreadId', 'runId', 'answerId', 'action', 'cardId', 'boardId', 'prevBoardId', 'cardTitle', 'text', 'ts'])
-      const row = requireThread(input.clientThreadId)
-      const optional = (value, name) => (value === null || value === undefined ? null : identifier(value, name))
-      if (!['add', 'remove', 'undo'].includes(input.action)) fail('INVALID_CHAT_RECORD', 'action must be add, remove or undo')
-      const details = { runId: identifier(input.runId, 'runId'), answerId: optional(input.answerId, 'answerId'), action: input.action, cardId: identifier(input.cardId, 'cardId'), boardId: optional(input.boardId, 'boardId'), prevBoardId: optional(input.prevBoardId, 'prevBoardId'), cardTitle: identifier(input.cardTitle, 'cardTitle'), text: identifier(input.text, 'text') }
-      const ts = stamp(input.ts)
-      return tx(() => {
-        const prior = q.event.get(row.local_conversation_id, `card-board-talk:${details.runId}`)
-        if (prior) return { ...parse(prior.details_json), inserted: false }
-        appendCore(row, { eventKey: `card-board-talk:${details.runId}`, ts, event: 'chat.card.board.talk', details })
-        return { ...details, inserted: true }
-      })
-    },
-    listCardBoardTalk(clientThreadId) {
-      ensureOpen()
-      const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
-      if (!row) return []
-      const later = db.prepare("SELECT COUNT(*) AS n FROM events WHERE local_conversation_id=? AND event='message.accepted' AND seq>?")
-      return db.prepare("SELECT seq, details_json FROM events WHERE local_conversation_id=? AND event='chat.card.board.talk' ORDER BY seq DESC LIMIT 200").all(row.local_conversation_id)
-        .map(r => ({ ...parse(r.details_json), turnsSince: Number(later.get(row.local_conversation_id, r.seq).n) }))
-        .filter(d => typeof d.runId === 'string' && typeof d.text === 'string' && typeof d.cardId === 'string').reverse()
-    },
-    /**
      * Flag EGDESK_TALK_RESULTS_TO_ENGINE (default off in the callers): the talk receipts of the conversation's last `turns` human messages, read only.
      * The window opens at the oldest of the last `turns` human messages before the request `requestId` (before now when that request is not accepted here).
      * → { fromTs, rows: [{ kind, seq, ts, runId, action, text }] } oldest first; kind is the stored event name. Nothing is written.

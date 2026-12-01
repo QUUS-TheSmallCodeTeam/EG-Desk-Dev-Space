@@ -6,7 +6,7 @@ import { procedureFlagOn } from './egdesk-browser-procedure.mjs'
 //   POST /v1/procedures {procedure} or the procedure itself -> 201 { procedure }     PUT /v1/procedures/:id -> { procedure }
 //   DELETE /v1/procedures/:id -> { status: 'deleted' }  POST /v1/procedures/capture {clientThreadId, cardId, runId?, name?} -> { draft } (409 {status:'empty'} when that run has no act)
 //   round g2: GET /v1/procedures/runs?days=14[&clientThreadId=..&cardId=..] -> { runs: [{ runId, clientThreadId, cardId, startedAt, endedAt, stepCount, host, title, labels }] } newest first
-export const PROCEDURE_HTTP = Object.freeze({ base: '/v1/procedures', bodyBytes: 1024 * 1024 + 4096 })
+export const PROCEDURE_HTTP = Object.freeze({ base: '/v1/procedures', bodyBytes: 1024 * 1024 + 4096, talkBodyBytes: 64 * 1024 })
 const ID = /^proc-[0-9a-f]{12,32}$/
 
 export function createProcedureHttp({ service, enabled = () => procedureFlagOn(), port = 39218, talk = null } = {}) {
@@ -20,8 +20,8 @@ export function createProcedureHttp({ service, enabled = () => procedureFlagOn()
     if (!svc) return reply(503, { status: 'unavailable' })
     const sub = url.pathname.slice(base.length).replace(/^\/|\/$/g, '')
     const allow = methods => { res.setHeader('Allow', methods); return reply(405, { status: 'refused', reason: 'method' }) }
-    const body = async () => {
-      try { return await readJsonBody(req, { maxBytes: PROCEDURE_HTTP.bodyBytes }) } catch (error) { reply(error?.httpStatus === 413 ? 413 : error?.httpStatus === 415 ? 415 : 400, { status: 'invalid' }); return null }
+    const body = async (maxBytes = PROCEDURE_HTTP.bodyBytes) => {
+      try { return await readJsonBody(req, { maxBytes }) } catch (error) { reply(error?.httpStatus === 413 ? 413 : error?.httpStatus === 415 ? 415 : 400, { status: 'invalid' }); return null }
     }
     const result = (parsed, okCode) => parsed.notFound ? reply(404, { status: 'not-found' })
       : parsed.ok ? reply(okCode, { procedure: parsed.procedure }) : reply(400, { status: 'invalid', errors: parsed.errors })
@@ -52,7 +52,7 @@ export function createProcedureHttp({ service, enabled = () => procedureFlagOn()
     const talking = sub.startsWith('talk') ? (typeof talk === 'function' ? talk() : talk) : null
     if (talking && (sub === 'talk' || sub === 'talk/answer')) {
       if (req.method !== 'POST') return allow('POST')
-      const data = await body(); if (!data) return true
+      const data = await body(PROCEDURE_HTTP.talkBodyBytes); if (!data) return true // messages are capped at 4000 characters
       try { return reply(200, await (sub === 'talk' ? talking.intent(data) : talking.answer(data))) } catch { return reply(200, { status: 'none' }) }
     }
     if (talking && sub === 'talk/receipts') {
