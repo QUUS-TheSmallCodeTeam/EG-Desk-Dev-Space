@@ -27,7 +27,8 @@ test('v6 is one marked block, the last one inside the look', () => {
   assert.ok(lookBegin > 0 && begin > css.indexOf(V4_END) && end > begin && lookEnd > end, 'markers exist, in order');
   assert.equal(css.indexOf(BEGIN, begin + 1), -1, 'one begin marker');
   assert.equal(css.indexOf(END, end + 1), -1, 'one end marker');
-  assert.equal(css.slice(end + END.length, lookEnd).trim(), '', 'the block sits right before the end of the look');
+  // Changed for the seventh pass (lane V7): v7 is now the last block, so only the v7 block may sit between v6 and the end of the look.
+  assert.equal(css.slice(end + END.length, lookEnd).replace(/\/\* EGD-DESIGN-V7-BEGIN[\s\S]*?\/\* EGD-DESIGN-V7-END \*\//, '').trim(), '', 'nothing but the v7 block sits between v6 and the end of the look');
   assert.ok(rules.length >= 25, `the block has rules (${rules.length})`);
 });
 
