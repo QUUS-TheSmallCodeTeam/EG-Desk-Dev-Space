@@ -13868,4 +13868,61 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-MEMOCARD-END */
 
+/* EGD-DESIGN-V9-BOARDROW-BEGIN */
+/* v9 lane BOARDROW (person: "ERP스럽다"; philosophy P5, P7): the row of big pills along a Board's top edge becomes one quiet
+   name. Over a far Board the name is plain letters, not a pill; '현재 Board' is faint letters beside it; '저장 안 됨' is a
+   fact and always shows, small; a project folder that needs attention is a fact and always shows. The topic tags and the
+   connected folder tag rest unseen in their own places (nothing moves) and return while the pointer or the focus is on the
+   name row or one of its menus is open; the [...] door stays, faint. Every button keeps its place, its press and its drag. */
+:root.egd-design-virtual .egd-board-region-head:not(:hover, :focus-within, :has([aria-expanded="true"])) > :is(.egd-board-region-topics, .egd-board-region-project[data-status="connected"]) {
+  visibility: hidden;
+}
+:root.egd-design-virtual .egd-board-region-head:not(:hover, :focus-within, :has([aria-expanded="true"])) > .egd-board-region-menu-button {
+  opacity: 0.55;
+}
+:root.egd-design-virtual .egd-board-region-head > :is(.egd-board-region-title, .egd-board-region-current, .egd-board-region-unsaved, .egd-board-region-project, .egd-board-region-agents, .egd-board-region-menu-button) {
+  position: relative;
+}
+:root.egd-design-virtual .egd-board-region-head > :is(.egd-board-region-title, .egd-board-region-current, .egd-board-region-unsaved, .egd-board-region-project, .egd-board-region-agents, .egd-board-region-menu-button)::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 100%;
+  width: 6px;
+}
+:root.egd-design-virtual .egd-board-region-current {
+  padding: 0;
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  font-weight: 500;
+}
+:root.egd-design-virtual .egd-board-region-unsaved {
+  flex: none;
+}
+:root.egd-design-virtual .egd-board-region-topic {
+  padding: 2px 7px;
+  font: 500 var(--egd-text-xs)/1.3 var(--egd-font);
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-board-region-topic-slice {
+  font-size: var(--egd-text-2xs);
+}
+:root.egd-design-virtual #egd-canvas-layer[data-egd-board-label="far"] .egd-board-region-topics {
+  order: 1;
+}
+@media (prefers-contrast: no-preference) {
+  :root.egd-design-virtual #egd-canvas-layer[data-egd-board-label="far"] .egd-board-region-title,
+  :root.egd-design-virtual #egd-canvas-layer[data-egd-board-label="far"] .egd-board-region[data-active="true"] .egd-board-region-title {
+    padding: 3px 0;
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+  }
+  :root.egd-design-virtual #egd-canvas-layer[data-egd-board-label="far"] .egd-board-region-title > .egd-ui-icon {
+    display: none;
+  }
+}
+/* EGD-DESIGN-V9-BOARDROW-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
