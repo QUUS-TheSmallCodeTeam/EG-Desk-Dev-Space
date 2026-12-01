@@ -94,6 +94,39 @@ export const RECORD_LINK_TEXT = Object.freeze({
   reverted: '되돌린 기록',            // state shown when the opened record was reverted
 });
 export const RECORD_FLASH_MS = 1600;
+// Lane ONTOLINK2: how long the answer a record came from keeps its ring
+export const RECORD_ANSWER_FLASH_MS = 1200;
+const recordBox = rect => !!rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) && rect.width > 0 && rect.height > 0;
+const recordSafe = safe => !!safe && [safe.left, safe.top, safe.right, safe.bottom].every(Number.isFinite) && safe.right > safe.left && safe.bottom > safe.top;
+// Lane ONTOLINK2: is an open window (world px) on screen enough that the camera should stay? Wholly inside the visible area, or at least half of it shown, or (a window
+// larger than the screen) covering at least half of the visible area. Unusable input counts as shown: the camera never moves on a guess.
+export function recordCardShown(rect, safe) {
+  if (!recordBox(rect) || !recordSafe(safe)) return true;
+  const w = Math.min(rect.x + rect.width, safe.right) - Math.max(rect.x, safe.left), h = Math.min(rect.y + rect.height, safe.bottom) - Math.max(rect.y, safe.top);
+  if (!(w > 0 && h > 0)) return false;
+  const seen = w * h;
+  return seen >= rect.width * rect.height * 0.5 || seen >= (safe.right - safe.left) * (safe.bottom - safe.top) * 0.5;
+}
+// Lane ONTOLINK2: where the ontology window opens when a receipt in a Chat card asks for it and no such window is open. It never covers the Chat: its size is the room beside the
+// Chat (never under the window's minimum, never over its usual size; as high as the Chat), and the spot is the Desk's own 'beside the opener' rule (placeBeside =
+// SurfaceState.placeBesideOpener: right, left, below, above, free of every occupied rect). A spot on screen is preferred, at the minimum size when the first size has none.
+// Nothing that exists is moved: occupied rects are only read. Null for unusable input (the caller then opens the window the usual way).
+// The order, first that holds: an empty spot on screen (the room's size, then the minimum); an empty spot off screen that the camera can frame together with the Chat
+// (frames(placed) === true, the Desk's paired camera); on a crowded Desk a spot beside the Chat that lies over another card (the new window is simply in front of it, as any
+// window a person opens; that card keeps its place) on screen, then one the camera can frame with the Chat; last the first empty spot (the usual reveal then applies).
+export function recordWindowPlacement({ opener, safe, occupied = [], gap = 24, base, placeBeside, frames = null } = {}) {
+  if (!recordBox(opener) || !recordSafe(safe) || typeof placeBeside !== 'function' || !(base?.width > 0 && base?.height > 0) || !Number.isFinite(gap)) return null;
+  const minWidth = base.minWidth > 0 ? Math.min(base.minWidth, base.width) : base.width, minHeight = base.minHeight > 0 ? Math.min(base.minHeight, base.height) : base.height;
+  const room = Math.max(safe.right - (opener.x + opener.width) - gap, opener.x - safe.left - gap);
+  const size = { width: Math.round(Math.max(minWidth, Math.min(base.width, room))), height: Math.round(Math.max(minHeight, Math.min(base.height, safe.bottom - safe.top, opener.height))) };
+  const others = (Array.isArray(occupied) ? occupied : []).filter(recordBox);
+  const place = (at, around) => { try { const spot = placeBeside({ size: at, opener, safe, occupied: around, gap }); return recordBox(spot) ? spot : null; } catch { return null; } };
+  const framed = spot => { try { return typeof frames === 'function' && frames({ x: spot.x, y: spot.y, width: spot.width, height: spot.height }) === true; } catch { return false; } };
+  const small = { width: minWidth, height: minHeight };
+  const free = [place(size, others), place(small, others)].filter(Boolean), over = others.length ? [place(small, [])].filter(Boolean) : [];
+  const placed = free.find(spot => spot.inView) || free.find(framed) || over.find(spot => spot.inView) || over.find(framed) || free[0] || null;
+  return placed ? { x: placed.x, y: placed.y, width: placed.width, height: placed.height, inView: placed.inView === true } : null;
+}
 const RECORD_ID_CHARS = 200;
 const recordId = value => (typeof value === 'string' && value && value.length <= RECORD_ID_CHARS ? value : '');
 /** recordLink(stored) → { changeId, conceptId, snapshotId, reverted } for a stored receipt whose bridge row names a target, else null. */

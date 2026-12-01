@@ -6911,7 +6911,14 @@
   // window which record this is (its state, the answer it came from) so it marks the item for a moment and offers the way back. request: Membrain.recordOpenRequest().
   function openOntologyRecord(request) {
     if (!request || (!request.conceptId && !request.snapshotId)) return null;
-    const card = spawnOntologyMapCard(request.conceptId ? { selectedConceptId: request.conceptId } : {});
+    // Lane ONTOLINK2: the receipt sits in the Chat card, and the person stays with it. An open window comes to the front and the camera moves only when that window is off
+    // screen; a new window opens beside the Chat (never over it) and the two are framed together (the reveal rule of a View opened from a Chat). No other card is touched.
+    const chatCard = recordChatCard(), wasOpen = new Set(document.querySelectorAll('.egd-ontology-card'));
+    const placement = chatCard && !wasOpen.size ? recordWindowPlacement(chatCard) : null;
+    const card = spawnOntologyMapCard(request.conceptId ? { selectedConceptId: request.conceptId } : {}, chatCard ? { ...(placement ? { placement } : {}), reveal: { opener: chatCard, kind: 'ontology' } } : null);
+    try {
+      if (card && wasOpen.has(card) && ontologyRecordLinks.module().recordCardShown(persistentEntityGeometry(card), safeViewportWorldRect()) === false) revealOpenCanvasCard(card, chatCard ? { opener: chatCard, kind: 'ontology' } : {});
+    } catch { /* the window is in front either way */ }
     if (card?._ontologyState) {
       card._ontologyState.pendingConceptId = request.conceptId || null; card._ontologyState.pendingSnapshotId = request.snapshotId || null;
       // not enumerable: the window's saved state (a copy of the enumerable fields, kept with the Desk) never holds it, so nothing new is stored and a restart opens the window plainly
@@ -6920,6 +6927,32 @@
       card._ontologyRender?.();
     }
     return card;
+  }
+  // Lane ONTOLINK2: the Chat card on the Canvas (null while the Chat is docked or closed: then nothing of this lane places or moves anything)
+  function recordChatCard() {
+    try { const card = state.codex?.chatCardEntityId ? document.getElementById(state.codex.chatCardEntityId) : null; return card?.isConnected && !isCardFullscreen(card) ? card : null; } catch { return null; }
+  }
+  function recordWindowPlacement(opener) {
+    try {
+      const options = { avoidHud: false, margin: 12 }, safe = safeViewportWorldRect(options);
+      const occupied = Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape, .egd-board-region')).filter(node => node !== opener).map(persistentEntityGeometry);
+      return ontologyRecordLinks.module().recordWindowPlacement({ opener: persistentEntityGeometry(opener), safe, occupied, gap: typeof arrangeGapWorldNow === 'function' ? arrangeGapWorldNow() : 24,
+        base: SurfaceState.canvasViewSize('ontology', { width: safe.right - safe.left, height: safe.bottom - safe.top }), placeBeside: SurfaceState.placeBesideOpener,
+        // can the camera hold this spot and the Chat together? The same question, with the same inputs, revealPlacedCanvasCard asks for a View opened from a Chat.
+        frames: spot => { const chat = chatOpenerView(opener); return !!SurfaceState.pairedRevealCamera([spot, chat], safeViewportRect(), { pan: state.panTarget, zoom: state.zoomTarget, minZoom: SurfaceState.semanticDetailZoomFloor([{ ...spot, kind: 'ontology' }, chat]) }); } }) || null;
+    } catch { return null; }
+  }
+  // Lane ONTOLINK2: 'from this conversation' is a move the person asked for. A Chat card that is wholly on screen leaves the camera alone; one that is not is brought in by
+  // the smallest pan (the zoom and every card's place stay). True when the camera was asked to move.
+  function revealRecordChatCard() {
+    try {
+      const card = recordChatCard();
+      if (!card || state.panModifier) return false;
+      const pan = SurfaceState.revealRectPan(persistentEntityGeometry(card), safeViewportRect(), { pan: state.panTarget, zoom: state.zoomTarget });
+      if (!pan || (pan.x === state.panTarget.x && pan.y === state.panTarget.y)) return false;
+      state.setCanvasPanTarget?.(pan);
+      return true;
+    } catch { return false; }
   }
   // Lane ONTOLINK: the way back from the ontology window to the answer that recorded an item ({ conversationId, answerId } of the change record's own turn).
   // The conversation is opened the way the search opens one; the answer is scrolled into view and marked for a moment (the mark is drawn only with the canonical design on).
@@ -6931,11 +6964,14 @@
     if (!thread) return false;
     revealChatAnswer.pending = { threadId: thread.id, conversationId, answerId, until: Date.now() + 8000 };
     try { openCodexThreadFromRailSearch(thread.id); } catch { /* the pending request is still answered by the next draw */ }
+    // Lane ONTOLINK2: the Chat card is brought on screen first; the ring starts when the camera has had time to arrive, so the person sees it
+    if (revealRecordChatCard()) { revealChatAnswer.pending.notBefore = Date.now() + recordCameraSettleMs(); window.setTimeout(() => { try { applyChatAnswerReveal(); } catch {} }, recordCameraSettleMs() + 10); }
     applyChatAnswerReveal();
     return true;
   }
+  function recordCameraSettleMs() { return 420; } // a hoisted declaration (no const here: the chat draw may run before this line)
   function applyChatAnswerReveal() {
-    const now = Date.now(), flashMs = ontologyRecordLinks.flashMs();
+    const now = Date.now(), flashMs = ontologyRecordLinks.answerFlashMs();
     const pending = revealChatAnswer.pending;
     if (pending && now > pending.until) revealChatAnswer.pending = null;
     const find = want => {
@@ -6944,7 +6980,7 @@
       if (!message) return null;
       return Array.from(document.querySelectorAll('[data-testid="chat-message"]')).find(node => node.dataset.messageId === String(message.id))?.closest('.egd-codex-message-stack') || null;
     };
-    if (revealChatAnswer.pending) {
+    if (revealChatAnswer.pending && !(now < revealChatAnswer.pending.notBefore)) {
       const node = find(revealChatAnswer.pending);
       if (node) {
         revealChatAnswer.shown = { ...revealChatAnswer.pending, until: now + flashMs };
@@ -6964,6 +7000,7 @@
     module: () => runProjectTalkModule() || {},
     text: () => { try { return ontologyRecordLinks.module().RECORD_LINK_TEXT; } catch { return null; } },
     flashMs: () => { try { return ontologyRecordLinks.module().RECORD_FLASH_MS || 1600; } catch { return 1600; } },
+    answerFlashMs: () => { try { return ontologyRecordLinks.module().RECORD_ANSWER_FLASH_MS || 1200; } catch { return 1200; } },
     sourceOf: entry => { try { return ontologyRecordLinks.module().recordSource(entry); } catch { return null; } },
     openSource: source => { try { return revealChatAnswer(source); } catch { return false; } },
   });
