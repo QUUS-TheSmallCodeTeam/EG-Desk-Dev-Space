@@ -190,6 +190,56 @@ export function placeReceipts(stack, lines, { el, after = null, answerId = '' } 
   return block;
 }
 
+// EGD-RCPTNOW-BEGIN (round n, lane RCPTNOW): each receipt line of an answer is shown when its own fact is known. A card Board change made by talk
+// used to be drawn at the end of the conversation first and joined the block under its answer only later; with both receipts on it now goes
+// straight into that block, and the block grows by one line when a later fact (the automatic record) arrives. Lines keep the order in which this
+// window first saw them, so a line already on screen never moves down for a newer one. Facts only: no new words, no stored format.
+export const MEMBERSHIP_RECEIPT_TESTID = 'chat-board-membership-talk-receipt';
+/** createReceiptArrival() → { order(key, kinds) }: the kinds of one answer sorted by when this window first saw each; kinds first seen together keep the given order. */
+export function createReceiptArrival({ cap = 400 } = {}) {
+  const seen = new Map(); // answer key → Map(kind → rank)
+  return {
+    order(key, kinds) {
+      const list = Array.from(new Set(Array.isArray(kinds) ? kinds : []));
+      if (!key) return list;
+      let ranks = seen.get(key);
+      if (!ranks) { if (seen.size >= cap) seen.delete(seen.keys().next().value); seen.set(key, ranks = new Map()); }
+      for (const kind of list) if (!ranks.has(kind)) ranks.set(kind, ranks.size);
+      return list.sort((a, b) => ranks.get(a) - ranks.get(b));
+    },
+  };
+}
+/**
+ * joinReceiptNow(stack, block, { el, after, answerId, live, arrival, key }) → { block, liveDrawn }.
+ * The membership line of this answer joins the receipt block: a stored line drawn loose in the stack moves into it, and a line known only in this
+ * window (live: { text }) is added when no stored one is there. Without a block one is made where the loose line is, else right after `after` (the last row that belongs to the bubble).
+ * Then the lines are put in arrival order. Nothing to show: nothing is added and the given block is returned as it was.
+ */
+export function joinReceiptNow(stack, block = null, { el, after = null, answerId = '', live = null, arrival = null, key = '' } = {}) {
+  if (!stack || typeof el !== 'function') return { block: block || null, liveDrawn: false };
+  const kids = node => Array.from(node?.children || []);
+  const own = node => node?.dataset?.testid === MEMBERSHIP_RECEIPT_TESTID;
+  const loose = kids(stack).find(own) || null;
+  const inBlock = block ? kids(block).some(own) : false;
+  const liveText = !loose && !inBlock && typeof live?.text === 'string' && live.text ? live.text : '';
+  if (!block && !loose && !liveText) return { block: null, liveDrawn: false };
+  if (!block) {
+    block = el('div', { class: 'egd-codex-receipts', data: { testid: 'chat-receipts', answerId, count: '0' } });
+    stack.insertBefore(block, loose || (after && after.parentNode === stack ? after.nextSibling : stack.firstChild));
+  }
+  if (loose) { stack.removeChild(loose); block.appendChild(loose); }
+  if (liveText) block.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: MEMBERSHIP_RECEIPT_TESTID, answerId, state: 'live' } }, el('span', {}, liveText)));
+  const lines = kids(block);
+  if (arrival && typeof arrival.order === 'function') {
+    const order = arrival.order(key, lines.map(line => line?.dataset?.testid || ''));
+    const sorted = lines.map((line, at) => ({ line, at })).sort((a, b) => (order.indexOf(a.line?.dataset?.testid || '') - order.indexOf(b.line?.dataset?.testid || '')) || (a.at - b.at)).map(item => item.line);
+    if (sorted.some((line, at) => line !== lines[at])) for (const line of sorted) block.appendChild(line);
+  }
+  if (block.dataset) block.dataset.count = String(lines.length);
+  return { block, liveDrawn: Boolean(liveText) };
+}
+// EGD-RCPTNOW-END
+
 // Round n (lane RCPT4): what one draw already placed under its own answer. The end-of-conversation chip asks this instead of a capability.
 export const storedReceiptKey = (conversationId, answerId) => `stored/${conversationId}/${answerId}`;
 /** receiptAlreadyDrawn(entry, drawn, { key, conversationId, answerId }) → true when the entry is a receipt and this draw's block under its answer already shows it (live or stored). */
@@ -252,6 +302,8 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
       if (!slot || (!slot.loading && slot.failedAt && now() - slot.failedAt >= RECEIPT_RETRY_MS)) { void this.loadReceipts(conversationId); return slot?.byAnswer.get(answerId) || null; }
       return slot.byAnswer.get(answerId) || null;
     },
+    /** Lane RCPTNOW: true once the bridge has listed this conversation's automatic records (EGDESK_MEMBRAIN_AUTO is on there); asks nothing. */
+    receiptsOn: conversationId => receiptSlots.get(conversationId)?.on === true,
     async loadReceipts(conversationId) {
       if (!conversationId) return;
       const slot = receiptSlots.get(conversationId) || { loading: false, failedAt: 0, byAnswer: new Map() };
@@ -268,7 +320,7 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
           }
         }
         const changed = JSON.stringify([...next]) !== JSON.stringify([...slot.byAnswer]);
-        slot.byAnswer = next; slot.failedAt = 0;
+        slot.byAnswer = next; slot.failedAt = 0; slot.on = true; // lane RCPTNOW: the bridge lists automatic records for this conversation
         if (changed) { try { invalidate(); } catch { /* drawing only */ } }
       } catch (error) { if (error?.status === 404) slot.off = true; else slot.failedAt = now(); } finally { slot.loading = false; }
     },

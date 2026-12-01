@@ -264,7 +264,7 @@ test('10: off path in the code: asker, capability and screen pieces sit behind t
   assert.match(surface, /if \(receiptBlock\) receiptBlock\.appendChild\(memberTalkLine\);\n\s+else messageStack\.insertBefore\(memberTalkLine, memberTalkAfter \? memberTalkAfter\.nextSibling : /)
   // MERGE5: lane TALKFX keeps the same call and holds its result in 'applied' so the look can mark the card; either form is the menu's own functions.
   assert.match(surface, /(?:return|const applied =) target\.action === 'remove' \? removeViewFromBoard\(view\) : addViewToBoard\(view, target\.projectionId\); \/\/ \(EGDESK_BOARD_MEMBERSHIP_BY_TALK\)/) // the menu's own functions
-  assert.equal((surface.match(/boardMembershipTalkUi/g) || []).length, 5) // lane DESKCHECK: +1, memoAnchorScopeFollowsCard reads the same flag (a memo keeps its card through a Board change)
+  assert.equal((surface.match(/boardMembershipTalkUi/g) || []).length, 6) // lane DESKCHECK: +1, memoAnchorScopeFollowsCard reads the same flag (a memo keeps its card through a Board change); lane RCPTNOW: +1, receiptNowJoin returns at once without it
   const sites = EGRESS_SITES['egdesk-board-membership-talk.mjs']
   assert.equal(sites.length, 3); assert.match(sites[0], /^run_text:/); assert.match(sites[1], /^board_names:/); assert.match(sites[2], /^card_facts:.*never a card name, a memo/)
   const check = readFileSync(new URL('./egdesk-real-engine-check.mjs', import.meta.url), 'utf8')
