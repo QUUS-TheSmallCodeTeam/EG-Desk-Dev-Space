@@ -688,3 +688,78 @@ CSS는 `EGD-DESIGN-V6-BEGIN`~`END`(VIRTUAL-END 바로 앞), 시험은 `scripts/e
 - 누르기, 끌기, 놓기: 이름 단추(선택, 끌기), 주제 꼬리표(온톨로지 창), 폴더 꼬리표, Agent 원, [⋯]의 동작과 Agent 놓기 대상(Board 영역)은 그대로다.
 - 끔: 루트 클래스가 없어 규칙이 걸리지 않는다. DOM은 켬과 끔이 같다.
 - 한계: 먼 배율의 이름은 면이 없어서 Board 위쪽에 다른 카드가 겹쳐 있으면 그 카드 위에 글자만 놓인다(P6에 따라 글자에 그림자를 주지 않았다).
+
+## 9차 CHATHEAD: Agent DM 머리는 평범한 꼬리표를 쉬게 한다 (라운드 n)
+
+근거는 CRIT-n 6번과 철학 P5, P7다. CSS는 `EGD-DESIGN-V9-CHATHEAD-BEGIN` ~ `END`, 시험은 `scripts/egdesk-design-v9-chathead.test.mjs`다.
+
+- Agent DM 머리에서 평범한 경우를 말하는 꼬리표("Agent DM", "이어진 대화", "새 대화", 받는 이 이름)는 쉴 때 보이지 않고, 카드에 포인터가 오거나 머리에 초점이 오면 흐리게 돌아온다. 상자는 그대로이고 다른 꼬리표 뒤에 놓여 아무것도 움직이지 않는다.
+- 평범하지 않은 것을 말하는 꼬리표("로컬 기록", "분기됨", "일회성")는 건드리지 않는다. "기억 근거"는 꼬리표 크기로 읽힌다.
+- CSS만 바꿨다. 새 화면 문구 없음.
+- 끔: 루트 클래스가 없어 규칙이 걸리지 않는다.
+
+## 9차 STATUS: 끝난 실행은 끝났다고 말하지 않는다 (라운드 n)
+
+근거는 CRIT-n 2번, 3번과 철학 P5, P7, P8다. CSS는 `EGD-DESIGN-V9-STATUS-BEGIN` ~ `END`, 시험은 `scripts/egdesk-design-v9-status.test.mjs`다.
+
+- 입력창 위: 기다리는 것이 없는 끝난 실행은 "응답 완료"를 말하지 않고, 그 기록으로 들어가는 조용한 길만 남긴다.
+- 로컬 기록만 보인다는 사실은 보조 글자색의 짧고 작은 한 줄이다(`LOCAL_HISTORY_ONLY_TEXT`). 불투명도를 쓰지 않아 대비 4.5:1을 지킨다.
+- 실패, 멈춤, 대기, 실행 중인 줄은 대상이 아니다.
+- 끔: 루트 클래스가 없어 규칙이 걸리지 않는다.
+
+## 9차 COMPOSER: 입력창 둘레는 글자로 (라운드 n)
+
+근거는 CRIT-n 4a번, 5번과 철학 P1, P2, P3, P5다. CSS는 `EGD-DESIGN-V9-COMPOSER-BEGIN` ~ `END`, 시험은 `scripts/egdesk-design-v9-composer.test.mjs`다.
+
+- 접힌 추천 줄은 짧은 사실 하나로 쉰다(`contextSuggestRestTitle`). Board 낱말과 닫기 단추는 자리를 지키되 카드에 포인터가 오거나 줄에 키보드 초점이 올 때까지 그리지 않는다. 펼친 줄은 전부 보인다.
+- 첨부와 실행 프로젝트는 알약이 아니라 글자다(면과 테두리 없음). 크기와 누르는 범위는 그대로다.
+- 사람이 봐야 하는 실행 프로젝트(이번 요청에 고른 것, 쓸 수 없음, 오류)는 알약을 유지한다.
+- 끔: 루트 클래스가 없어 규칙이 걸리지 않는다.
+
+## 9차 CHIPS: 답 아래 단추는 조용한 한 줄 (라운드 n)
+
+근거는 CRIT-n 10번과 철학 P5다. CSS는 `EGD-DESIGN-V9-CHIPS-BEGIN` ~ `END`, 시험은 `scripts/egdesk-design-v9-chips.test.mjs`다.
+
+- 답 아래 단추는 알약이 아니라 글자 한 줄이다.
+- 제안("카드로 보기", "브리핑 요청")은 방의 마지막 답 아래에서만 쉴 때 보인다. 이전 답 아래에서는 자리를 지키고, 그 답에 포인터가 오거나 초점이 있을 때 보인다.
+- 결과 링크(게시된 결과, 파일, 메모, 열린 브리핑)는 늘 보인다. 상자, 안쪽 여백, 탭 순서는 그대로다.
+- 끔: 루트 클래스가 없어 규칙이 걸리지 않는다.
+
+## 9차 TOPBAR: 상단 바는 쉴 때 필요한 것만 (라운드 n)
+
+근거는 CRIT-n 11번과 철학 P5, P7다. CSS는 `EGD-DESIGN-V9-TOPBAR-BEGIN` ~ `END`, 시험은 `scripts/egdesk-design-v9-topbar.test.mjs`다.
+
+- 마지막 자동 기록의 시각은 바에 포인터가 오거나 키보드가 왼쪽 부분에 올 때까지 물러난다. 자리는 그대로라 아무것도 움직이지 않는다. 실패한 기록, [다시 기록], "저장 안 됨" 표시는 대상이 아니라 늘 보인다.
+- "복구 기록"과 "저장된 Board 열기"가 같은 도는 화살표였던 것을, 기록 쪽에 시곗바늘을 넣어 구분했다.
+- 아직 재지 않은 CPU, 메모리 고리는 바에 포인터나 초점이 오거나 그 팝업이 열릴 때까지 보이지 않는다. 잰 고리는 그대로 보인다.
+- CSS만 바꿨다.
+- 끔: 루트 클래스가 없어 규칙이 걸리지 않는다.
+
+## 9차 TERM: 세션 없는 터미널 창은 조용하다 (라운드 n)
+
+근거는 CRIT-n 12번과 철학 P5, P7다. CSS는 `EGD-DESIGN-V9-TERM-BEGIN` ~ `END`, 시험은 `scripts/egdesk-design-v9-term.test.mjs`다.
+
+- 세션이 없는 터미널 창은 없는 것을 알리지 않는다. 아무것도 잡고 있지 않다고만 말하는 상자는(창이 표시한 것만) 쉴 때 그리지 않는다.
+- 잡고 있는 세션, 다시 연결 중, 모든 실패 줄은 표시하지 않으므로 늘 보인다. 대비 높임이나 강제 색에서는 아무것도 쉬지 않는다.
+- 빈 창 안내는 겉모습이 켜져 있을 때 `DESIGN_V9_TERM_WORDS.idleHint`를 쓴다. 표식은 `egdesk-terminal-init.js`, `surface/EGDeskSurfaceTerminal.mjs`, `terminal.html`(`EGD-DESIGN-V9-TERM-FRAME-BEGIN` ~ `END`)에도 있다.
+- 끔: 루트 클래스가 없어 규칙이 걸리지 않는다.
+
+## 9차 RESTORE: Board 구성원 확인 카드는 사람의 말로 (라운드 n)
+
+근거는 CRIT-n 13번과 철학 P5, P7다. CSS는 `EGD-DESIGN-V9-RESTORE-BEGIN` ~ `END`, 시험은 `scripts/egdesk-design-v9-restore.test.mjs`다.
+
+- 낱말은 `overlay/resources/EGDeskRestoreCard.sys.mjs`에서 온다(읽을 수 있는 제목, 짧은 한 줄, `RESTORE_CARD_TEXT`). 화면이 원래 쓰던 문장은 자세히(detail)에 그대로 남는다.
+- 동작 단추는 카드를 가로지르는 띠가 아니라 글자 크기의 단추다. 한 줄과 접힌 부분은 조용한 색이고, 접힌 부분의 주소는 줄바꿈된다.
+- 끔: 루트 클래스가 없어 규칙이 걸리지 않는다.
+
+## 9차 MEMOCARD: 답을 기다리는 메모는 조용한 글자로 (라운드 n)
+
+근거는 CRIT-n 14번과 철학 P5, P7다. CSS는 `EGD-DESIGN-V9-MEMOCARD-BEGIN` ~ `END`, 시험은 `scripts/egdesk-design-v9-memocard.test.mjs`다.
+
+- 답을 기다리는 메모 카드는 알약이 아니라 조용한 글자로 말한다. 긴 Agent 이름은 자르고, "답 기다리는 중"과 지난 시간은 자르거나 숨기지 않는다.
+- "Chat에서 보기"와 "기다리지 않기"는 자리를 지키되 카드에 포인터가 오거나, 초점이 오거나, 최대화하거나, Tab으로 들어올 때까지 보이지 않는다(7차의 쉬는 규칙). 머리 단추 셋(해결, 연결, 펼치기/접기)도 같다.
+- "다시 열기"(해결된 메모)와 열린 연결 메뉴는 사실이라 그대로 그린다. 실패한 질문과 그 단추, 영수증 줄, 답은 건드리지 않는다.
+- 쉬는 것은 불투명도만 바꾼다. 상자, 누르는 범위, 탭 순서는 그대로다.
+- 끔: 루트 클래스가 없어 규칙이 걸리지 않는다.
+
+9차 블록 목록(CSS의 `EGD-DESIGN-V9-*` 표식 순서): CHATHEAD, SECURE, STATUS, COMPOSER, CHIPS, TILES, TOPBAR, TERM, RESTORE, MEMOCARD, BOARDROW. 이 문서의 절은 쓴 순서라 CSS 순서와 다르다.
