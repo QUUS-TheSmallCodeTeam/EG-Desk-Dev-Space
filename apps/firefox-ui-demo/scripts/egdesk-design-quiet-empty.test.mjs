@@ -178,7 +178,8 @@ test('off is the base: stylesheet and terminal.html minus this flag\'s blocks ar
   // Round n (Main): other default-off flags keep their own EGD-FLAG blocks too; with every flag block removed on both sides, the rest is the base.
   const allBlocks = /^[ \t]*(?:\/\*|<!--) EGD-FLAG-BEGIN (EGDESK_[A-Z0-9_]+) (?:\*\/|-->)\n[\s\S]*?^[ \t]*(?:\/\*|<!--) EGD-FLAG-END \1 (?:\*\/|-->)\n?/gm
   // Round n: marked V9 design blocks (canonical look, after v8) are not this flag's business either; each goes with the blank line before it (same pattern as egdesk-design-v8.test.mjs).
-  const v9Blocks = /\n\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\/\n/g
+  // Lane TERM: the frame page's V9 block is indented inside <style>, so leading spaces are allowed.
+  const v9Blocks = /\n[ \t]*\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\/\n/g
   const stripAll = text => strip(text).replace(allBlocks, '').replace(v9Blocks, '')
   assert.equal(stripAll(css), baseFile('overlay/CSS/eg-desk-surface.uc.css').replace(allBlocks, ''))
   assert.equal(stripAll(terminalHtml), baseFile('overlay/resources/terminal.html').replace(allBlocks, ''))

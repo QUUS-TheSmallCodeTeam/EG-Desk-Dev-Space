@@ -188,7 +188,8 @@ const frameRules = readCssRules(frameBlock);
 test('terminal.html: the look is one marked block of rules that match only under the mirrored root class', () => {
   assert.ok(frameBegin > html.indexOf('<style>') && frameEnd > frameBegin && html.indexOf('</style>') > frameEnd);
   assert.equal(html.indexOf(FRAME_BEGIN, frameBegin + 1), -1);
-  const outside = html.slice(0, frameBegin) + html.slice(frameEnd + FRAME_END.length);
+  // Round n (lane TERM): the later marked frame blocks of the canonical look (EGD-DESIGN-V9-*-FRAME, each with the blank line before it) are held by their own tests.
+  const outside = (html.slice(0, frameBegin) + html.slice(frameEnd + FRAME_END.length)).replace(/\n[ \t]*\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-FRAME-BEGIN[\s\S]*?\/\* EGD-DESIGN-V9-\1-FRAME-END \*\/\n/g, '');
   assert.doesNotMatch(outside, /egd-design-virtual|egdv-|EGD-DESIGN/, 'the page outside the block does not know the look');
   assert.equal(frameRules.length, 3);
   for (const rule of frameRules) {

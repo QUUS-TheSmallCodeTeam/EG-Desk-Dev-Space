@@ -254,6 +254,19 @@ export function createTerminalZone(deps) {
       style: { maxHeight: '35%', overflow: 'auto' } },
       el('strong', {}, '유지 중인 Terminal'), heldStatus, heldRows) : null;
     if (heldPanel) card.insertBefore(heldPanel, body);
+    // EGD-DESIGN-V9-TERM-BEGIN canonical look only (critique n #12, P5): a held box that only says "nothing is held" rests unseen.
+    // The mark is put only while the root carries the look's class and only for that one idle line; a held session, a
+    // reconnect in progress and every failure line are facts and are never marked. Look off: nothing is written.
+    const HELD_NONE_TEXT = '이 Desk 창에 유지 요청이 없습니다.';
+    const markHeldRest = () => {
+      try {
+        if (!heldPanel) return;
+        const on = typeof document !== 'undefined' && document.documentElement?.classList?.contains('egd-design-virtual') === true;
+        if (on && heldSessions.size === 0 && heldStatus.textContent === HELD_NONE_TEXT) heldPanel.dataset.egdHeldRest = 'true';
+        else if (heldPanel.dataset.egdHeldRest !== undefined) delete heldPanel.dataset.egdHeldRest;
+      } catch {}
+    };
+    // EGD-DESIGN-V9-TERM-END
     const renderHeld = () => {
       if (!heldPanel) return;
       let index = 0;
@@ -265,6 +278,7 @@ export function createTerminalZone(deps) {
           } }, label + ' · 다시 연결');
       }));
       heldStatus.textContent = heldSessions.size ? '원래 실행에 연결합니다. 이전 화면 전체는 복원되지 않습니다.' : '이 Desk 창에 유지 요청이 없습니다.';
+      markHeldRest(); // EGD-DESIGN-V9-TERM
     };
     let attaching = false;
     async function reconnectHeld(ref) {
@@ -273,6 +287,7 @@ export function createTerminalZone(deps) {
       if (!api?.attachLocal || api.ptyId) return;
       attaching = true;
       heldStatus.textContent = '같은 터미널에 다시 연결 중…';
+      markHeldRest(); // EGD-DESIGN-V9-TERM
       try {
         const result = await api.attachLocal(ref);
         if (result.ok) { heldSessions.delete(ref.sessionId); heldPanel.hidden = true; return; }
@@ -281,7 +296,7 @@ export function createTerminalZone(deps) {
         renderHeld();
         heldStatus.textContent = reentryMessages[result.code] || '원래 터미널에 다시 연결하지 못했습니다.';
       } catch { heldStatus.textContent = reentryMessages.TERMINAL_REENTRY_UNCONFIRMED; }
-      finally { attaching = false; }
+      finally { attaching = false; markHeldRest(); } // EGD-DESIGN-V9-TERM-FINALLY
     }
     renderHeld();
     // Desk iframes cannot start an unowned PTY. Wait for the current frame's
