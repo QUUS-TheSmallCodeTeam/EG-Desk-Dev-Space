@@ -12568,6 +12568,208 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 /* EGD-DESIGN-V3-T-END */
 
 /* EGD-DESIGN-V3-A1-BEGIN v3 lane A1: browser and chat card internals, reveal-on-intent chrome, tonal controls */
+/* Seen in the real window (second pass, 110% chat card and 137% / 29% browser cards): on and off still looked alike. The chat
+   card was a white sheet crowded with 1px-outlined controls and the resting browser head read as a browser window inside a
+   window. Lane A1: (1) chrome of a card nobody points at or focuses steps back and wakes in 180ms; (2) controls are tonal
+   pills without outlines; (3) inputs are wells without outlines, with a primary ring only while typing; (4) bubbles are two
+   flat tones; (5) dividers nearly vanish. Paint only. Held by scripts/egdesk-design-v3-a1.test.mjs. */
+:root.egd-design-virtual {
+  --egdv-a1-dur: 180ms;
+  --egdv-a1-icon-rest: color-mix(in srgb, var(--egd-on-surface-variant) 50%, var(--egd-surface-elevated));
+  --egdv-a1-text-rest: color-mix(in srgb, var(--egd-on-surface-variant) 66%, var(--egd-surface-elevated));
+  --egdv-a1-dot-rest: color-mix(in srgb, var(--egd-on-surface-variant) 20%, var(--egd-surface-elevated));
+  --egdv-a1-grip-rest: .35;
+  --egdv-a1-tone: color-mix(in srgb, var(--egd-on-surface) 5%, transparent);
+  --egdv-a1-tone-hover: color-mix(in srgb, var(--egd-on-surface) 9%, transparent);
+  --egdv-a1-tone-press: color-mix(in srgb, var(--egd-on-surface) 12%, transparent);
+  --egdv-a1-pill-rest: transparent;
+  --egdv-a1-line: color-mix(in srgb, var(--egd-on-surface) 5%, transparent);
+  --egdv-a1-edge: transparent;
+  --egdv-a1-well: color-mix(in srgb, var(--egd-on-surface) 4%, var(--egd-surface-elevated));
+  --egdv-a1-well-shade: inset 0 1px 2px color-mix(in srgb, var(--egd-avatar-ink) 12%, transparent);
+  --egdv-a1-mine: color-mix(in srgb, var(--egd-primary) 12%, var(--egd-surface-elevated));
+  --egdv-a1-theirs: color-mix(in srgb, var(--egd-on-surface) 5%, var(--egd-surface-elevated));
+  --egdv-a1-slip: color-mix(in srgb, var(--egd-on-surface) 3%, var(--egd-surface-elevated));
+}
+
+/* ---- reveal on intent: a browser or chat card that is not pointed at, not the focused card and has no keyboard focus
+   inside is 'resting'. Its head chrome is drawn in the resting inks (they may fall under 3:1, like an inactive window).
+   Pointing at the card, focusing it or tabbing into it removes these rules, so the base inks return (icons 3:1, words
+   4.5:1). A control that is itself hovered or keyboard-focused is never dimmed. ---- */
+:root.egd-design-virtual .egd-browser-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) :is(.egd-card-nav-btn, .egd-card-menu):not(:hover, :focus-visible) {
+  color: var(--egdv-a1-icon-rest);
+}
+:root.egd-design-virtual :is(.egd-browser-card, .egd-chat-card):not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) :is(.egd-window-kind-icon, .egd-card-omnibox-icon) {
+  color: var(--egdv-a1-icon-rest);
+}
+:root.egd-design-virtual :is(.egd-browser-card, .egd-chat-card):not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) :is(.egd-desk-window-board, .egd-desk-window-board-menu:not(:focus-visible), .egd-card-url:not(:focus)) {
+  color: var(--egdv-a1-text-rest);
+}
+:root.egd-design-virtual :is(.egd-browser-card, .egd-chat-card):not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-window-grip {
+  opacity: var(--egdv-a1-grip-rest);
+}
+:root.egd-design-virtual :is(.egd-browser-card, .egd-chat-card):not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-card-dot:not(:focus-visible) {
+  background-color: var(--egdv-a1-dot-rest);
+}
+/* The address pill of a resting card is not drawn at all: only the address stays, quiet. */
+:root.egd-design-virtual .egd-browser-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-card-omnibox:not(:hover, :focus-within) {
+  background: var(--egdv-a1-pill-rest);
+}
+:root.egd-design-virtual .egd-chat-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) :is(.egd-chat-card-action, .egd-codex-conversation-back, .egd-codex-conversation-menu-trigger):not(:hover, :focus-visible) {
+  color: var(--egdv-a1-icon-rest);
+}
+:root.egd-design-virtual .egd-chat-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) button.egd-codex-engine-chip:not(:hover, :focus-visible, .egd-codex-engine-chip-open) {
+  background: var(--egdv-a1-pill-rest);
+  color: var(--egdv-a1-text-rest);
+}
+:root.egd-design-virtual .egd-chat-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-codex-footer .egd-chat-input-tray > button:not(:hover, :focus-visible) {
+  background: var(--egdv-a1-pill-rest);
+  color: var(--egdv-a1-text-rest);
+}
+:root.egd-design-virtual :is(.egd-browser-card, .egd-chat-card) :is(.egd-card-nav-btn, .egd-card-menu, .egd-window-kind-icon, .egd-card-omnibox-icon, .egd-desk-window-board, .egd-desk-window-board-menu, .egd-card-url, .egd-window-grip, .egd-chat-card-action, .egd-codex-conversation-back, .egd-codex-conversation-menu-trigger) {
+  transition: color var(--egdv-a1-dur) var(--egdv-ease), background-color var(--egdv-a1-dur) var(--egdv-ease), opacity var(--egdv-a1-dur) var(--egdv-ease);
+}
+:root.egd-design-virtual :is(.egd-browser-card, .egd-chat-card) :is(.egd-card-dot, .egd-card-omnibox) {
+  transition: background-color var(--egdv-a1-dur) var(--egdv-ease), border-color var(--egdv-a1-dur) var(--egdv-ease), box-shadow var(--egdv-a1-dur) var(--egdv-ease);
+}
+
+/* ---- head controls: tonal pills. Rest shows no face; pointing adds tone, pressing adds more. ---- */
+:root.egd-design-virtual :is(.egd-browser-card, .egd-chat-card) :is(.egd-card-nav-btn, .egd-card-menu):not(:disabled, [aria-disabled="true"]):hover { background: var(--egdv-a1-tone-hover); }
+:root.egd-design-virtual :is(.egd-browser-card, .egd-chat-card) :is(.egd-card-nav-btn, .egd-card-menu):not(:disabled, [aria-disabled="true"]):active { background: var(--egdv-a1-tone-press); }
+:root.egd-design-virtual :is(.egd-browser-card, .egd-chat-card) .egd-desk-window-board-menu { border-radius: var(--egdv-radius-pill); }
+:root.egd-design-virtual :is(.egd-browser-card, .egd-chat-card) .egd-desk-window-board-menu:is(:hover, [aria-expanded="true"]) { background: var(--egdv-a1-tone-hover); }
+:root.egd-design-virtual :is(.egd-browser-card, .egd-chat-card) .egd-desk-window-board-menu:active { background: var(--egdv-a1-tone-press); }
+:root.egd-design-virtual .egd-chat-card-action { border-radius: var(--egdv-radius-pill); }
+:root.egd-design-virtual .egd-chat-card-action:hover { border-color: var(--egdv-a1-edge); background: var(--egdv-a1-tone-hover); }
+:root.egd-design-virtual .egd-chat-card-action:active { background: var(--egdv-a1-tone-press); }
+
+/* ---- conversation head: one face with the window head above it; its lower rule nearly vanishes ---- */
+:root.egd-design-virtual :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head) { border-bottom-color: var(--egdv-a1-line); }
+:root.egd-design-virtual :is(.egd-codex-conversation-back, .egd-codex-conversation-menu-trigger) { border-radius: var(--egdv-radius-pill); }
+:root.egd-design-virtual :is(.egd-codex-conversation-back, .egd-codex-conversation-menu-trigger):hover,
+:root.egd-design-virtual .egd-codex-conversation-menu-trigger-active { background: var(--egdv-a1-tone-hover); }
+:root.egd-design-virtual :is(.egd-codex-conversation-back, .egd-codex-conversation-menu-trigger):active { background: var(--egdv-a1-tone-press); }
+/* The kind and session marks keep their tints and lose their outlines. */
+:root.egd-design-virtual :is(.egd-codex-thread-kind-dm, .egd-codex-thread-kind-group, .egd-codex-session-badge) { border-color: var(--egdv-a1-edge); }
+/* The settings dropdown: a pill and its chevron. */
+:root.egd-design-virtual button.egd-codex-engine-chip {
+  border-color: var(--egdv-a1-edge);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-a1-tone);
+  transition: background-color var(--egdv-a1-dur) var(--egdv-ease), color var(--egdv-a1-dur) var(--egdv-ease), border-color var(--egdv-a1-dur) var(--egdv-ease);
+}
+:root.egd-design-virtual button.egd-codex-engine-chip:hover { border-color: var(--egdv-a1-edge); background: var(--egdv-a1-tone-hover); }
+:root.egd-design-virtual button.egd-codex-engine-chip:is(:active, .egd-codex-engine-chip-open) { border-color: var(--egdv-a1-edge); background: var(--egdv-a1-tone-press); }
+
+/* ---- bubbles: two flat tones, no outline. Mine is a light primary tone, the other side a light ink tone. ---- */
+:root.egd-design-virtual .egd-codex-bubble-user { background: var(--egdv-a1-mine); box-shadow: none; }
+:root.egd-design-virtual :is(.egd-codex-bubble-assistant, .egd-codex-bubble-system) { border-color: var(--egdv-a1-edge); background: var(--egdv-a1-theirs); }
+:root.egd-design-virtual .egd-codex-message-menu-trigger { transition: opacity var(--egdv-a1-dur) var(--egdv-ease), background-color var(--egdv-a1-dur) var(--egdv-ease), border-color var(--egdv-a1-dur) var(--egdv-ease); }
+:root.egd-design-virtual .egd-codex-message-menu-trigger:is(:hover, .egd-codex-message-menu-trigger-active) { border-color: var(--egdv-a1-edge); background: var(--egdv-a1-tone-hover); }
+
+/* ---- chips: tonal pills. Only the main action keeps the primary fill. ---- */
+:root.egd-design-virtual .egd-codex-chip:not(.egd-codex-chip-primary) { border-color: var(--egdv-a1-edge); background: var(--egdv-a1-tone); }
+:root.egd-design-virtual .egd-codex-chip:not(.egd-codex-chip-primary, :disabled):hover { border-color: var(--egdv-a1-edge); background: var(--egdv-a1-tone-hover); }
+:root.egd-design-virtual .egd-codex-chip:not(.egd-codex-chip-primary, :disabled):active { background: var(--egdv-a1-tone-press); }
+:root.egd-design-virtual .egd-codex-chip { transition: background-color var(--egdv-a1-dur) var(--egdv-ease), border-color var(--egdv-a1-dur) var(--egdv-ease), box-shadow var(--egdv-a1-dur) var(--egdv-ease); }
+/* Result chips: the base rule is !important, so these are too. Pressing keeps the base's pressed veil. */
+:root.egd-design-virtual .egd-codex-result-chip {
+  border-color: var(--egdv-a1-edge) !important;
+  border-radius: var(--egdv-radius-pill) !important;
+  background: var(--egdv-a1-tone) !important;
+  transition: background-color var(--egdv-a1-dur) var(--egdv-ease), box-shadow var(--egdv-a1-dur) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-codex-result-chip:not(:disabled):hover {
+  border-color: var(--egdv-a1-edge) !important;
+  background: var(--egdv-a1-tone-hover) !important;
+  box-shadow: none;
+}
+:root.egd-design-virtual .egd-codex-result-kind { border-color: var(--egdv-a1-edge); background: var(--egdv-a1-tone-hover); }
+:root.egd-design-virtual .egd-codex-stop { border-color: var(--egdv-a1-edge); border-radius: var(--egdv-radius-pill); background: var(--egdv-a1-tone); }
+:root.egd-design-virtual .egd-codex-stop:not(:disabled):hover { background: var(--egdv-a1-tone-hover); }
+:root.egd-design-virtual .egd-codex-stop:not(:disabled):active { background: var(--egdv-a1-tone-press); }
+
+/* ---- ontology suggestion: the tinted slip of the second pass stays; its buttons become pills on it. The slip is already
+   tinted, so pointing widens the pill with a tone ring instead of darkening it (primary words keep 4.5:1). ---- */
+:root.egd-design-virtual .egd-codex-run-status[data-testid="chat-membrain-ontology"] button {
+  border-color: var(--egdv-a1-edge);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-a1-tone);
+  transition: box-shadow var(--egdv-a1-dur) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-codex-run-status[data-testid="chat-membrain-ontology"] button:hover { box-shadow: 0 0 0 2px var(--egdv-a1-tone); }
+:root.egd-design-virtual .egd-codex-run-status[data-testid="chat-membrain-ontology"] button:active { box-shadow: 0 0 0 3px var(--egdv-a1-tone-hover); }
+
+/* ---- 'attach these too?' row: a soft ink slip, no outline; its buttons are pills. The slip is already toned, so pointing
+   adds the rest tone and pressing the pointer tone (muted words keep 4.5:1). ---- */
+:root.egd-design-virtual .egd-context-suggest { border-color: var(--egdv-a1-edge); border-radius: var(--egdv-radius-card); background: var(--egdv-a1-slip); }
+:root.egd-design-virtual :is(.egd-context-suggest-toggle, .egd-context-suggest-close, .egd-context-suggest-never) {
+  border-color: var(--egdv-a1-edge);
+  border-radius: var(--egdv-radius-pill);
+  transition: background-color var(--egdv-a1-dur) var(--egdv-ease);
+}
+:root.egd-design-virtual :is(.egd-context-suggest-toggle, .egd-context-suggest-close, .egd-context-suggest-never):hover { background: var(--egdv-a1-tone); }
+:root.egd-design-virtual :is(.egd-context-suggest-toggle, .egd-context-suggest-close, .egd-context-suggest-never):active { background: var(--egdv-a1-tone-hover); }
+:root.egd-design-virtual .egd-context-suggest-row { border-radius: var(--egdv-radius-control); }
+:root.egd-design-virtual .egd-context-suggest-row:not(.egd-context-suggest-row-excluded):hover { background: var(--egdv-a1-tone); }
+
+/* ---- permission and question rows: no outline; fields inside are wells with a ring only while typing ---- */
+:root.egd-design-virtual .egd-codex-approval-pending { border-color: var(--egdv-a1-edge); }
+:root.egd-design-virtual .egd-codex-user-input { border-color: var(--egdv-a1-edge); background: var(--egdv-a1-slip); }
+:root.egd-design-virtual .egd-codex-user-input-question { border-top-color: var(--egdv-a1-line); }
+:root.egd-design-virtual .egd-codex-user-input :is(input[type="text"], input[type="password"]) {
+  border-radius: var(--egdv-radius-control);
+  box-shadow: var(--egdv-a1-well-shade);
+  transition: border-color var(--egdv-a1-dur) var(--egdv-ease), box-shadow var(--egdv-a1-dur) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-codex-user-input :is(input[type="text"], input[type="password"]):not(:focus) { border-color: var(--egdv-a1-edge); }
+:root.egd-design-virtual .egd-codex-user-input :is(input[type="text"], input[type="password"]):focus {
+  border-color: var(--egd-focus-border);
+  box-shadow: 0 0 0 3px var(--egd-card-focus-ring);
+}
+
+/* ---- composer: the rule above it nearly vanishes, the tray buttons are pills, the field is a well ---- */
+:root.egd-design-virtual .egd-codex-footer { border-top-color: var(--egdv-a1-line); }
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-tray { border-bottom-color: var(--egdv-a1-line); }
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-tray > button {
+  border-color: var(--egdv-a1-edge);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-a1-tone);
+  transition: background-color var(--egdv-a1-dur) var(--egdv-ease), color var(--egdv-a1-dur) var(--egdv-ease), border-color var(--egdv-a1-dur) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-tray > button:hover { border-color: var(--egdv-a1-edge); background: var(--egdv-a1-tone-hover); }
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-tray > button:active { background: var(--egdv-a1-tone-press); }
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-chip {
+  border-color: var(--egdv-a1-edge);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-a1-tone);
+  transition: background-color var(--egdv-a1-dur) var(--egdv-ease), border-color var(--egdv-a1-dur) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-chip button { border-radius: var(--egdv-radius-pill); }
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-chip button:hover { border-color: var(--egdv-a1-edge); background: var(--egdv-a1-tone-hover); }
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-chip button:active { background: var(--egdv-a1-tone-press); }
+:root.egd-design-virtual .egd-codex-input-row:not(:focus-within) {
+  border-color: var(--egdv-a1-edge);
+  background: var(--egdv-a1-well);
+  box-shadow: var(--egdv-a1-well-shade);
+}
+
+/* ---- respect the person's settings. The system 'reduce motion' is covered by the first pass's catch-all. ---- */
+:root.egd-design-virtual[data-egd-motion="reduce"] :is(.egd-card-nav-btn, .egd-card-menu, .egd-window-kind-icon, .egd-card-omnibox-icon, .egd-desk-window-board, .egd-desk-window-board-menu, .egd-card-url, .egd-window-grip, .egd-card-dot, .egd-card-omnibox, .egd-chat-card-action, .egd-codex-conversation-back, .egd-codex-conversation-menu-trigger, .egd-codex-engine-chip, .egd-codex-message-menu-trigger, .egd-codex-chip, .egd-codex-result-chip, .egd-codex-run-status button, .egd-context-suggest-toggle, .egd-context-suggest-close, .egd-context-suggest-never, .egd-codex-user-input input, .egd-chat-input-tray > button, .egd-chat-input-chip) {
+  transition: none;
+}
+/* More contrast or forced colours: nothing rests faint, pills and wells get their outlines and rules back. */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual {
+    --egdv-a1-icon-rest: var(--egd-on-surface-variant);
+    --egdv-a1-text-rest: var(--egd-on-surface-variant);
+    --egdv-a1-dot-rest: var(--egd-on-surface-variant);
+    --egdv-a1-grip-rest: .7;
+    --egdv-a1-pill-rest: var(--egdv-well);
+    --egdv-a1-line: var(--egd-outline);
+    --egdv-a1-edge: var(--egd-outline);
+  }
+}
 /* EGD-DESIGN-V3-A1-END */
 
 /* EGD-DESIGN-V3-A2-BEGIN v3 lane A2: terminal, memo, files, ontology card internals */
