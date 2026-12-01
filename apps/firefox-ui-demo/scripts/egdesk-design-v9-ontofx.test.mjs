@@ -14,7 +14,7 @@ import * as F from '../overlay/resources/EGDeskMemoryFx.sys.mjs';
 import * as M from '../overlay/resources/EGDeskMembrainOntology.sys.mjs';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const BASE_COMMIT = '2c078b4f', LANE_COMMIT = 'fc5d0979';
+const BASE_COMMIT = '2c078b4f', LANE_COMMIT = '58e39cb0';
 const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css', JS_REL = 'overlay/JS/eg-desk-surface.uc.js';
 const FX_REL = 'overlay/resources/EGDeskMemoryFx.sys.mjs', CTRL_REL = 'overlay/resources/EGDeskMembrainOntology.sys.mjs';
 const read = rel => readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n');
