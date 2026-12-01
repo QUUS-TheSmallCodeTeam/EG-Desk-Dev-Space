@@ -16,12 +16,12 @@
 | MEMBRAIN_PREV_TEXT | `confirm (함수형, 예시 값)` | "회사 서버"에 앞 답의 이 내용을 붙여 기록할까요? "그렇게 알아둬" | `helper/egdesk-membrain-facts.mjs` | L169 |
 | MULTI_THING_TEXT | `confirm (함수형, 예시 값)` | 이 대화에서 말한 새 대상 3개를 온톨로지에 만들고 각각에 사실을 붙여 기록할까요? 이미 있는 이름은 그 대상에 붙입니다. "A사, B사, C사는 모두 방문한 적이 있어." | `helper/egdesk-membrain-facts.mjs` | L182 |
 | MULTI_THING_TEXT | `confirmPrev (함수형, 예시 값)` | 앞 답에서 말한 새 대상 4개 이상을 온톨로지에 만들고 각각에 내용을 붙여 기록할까요? 이미 있는 이름은 그 대상에 붙입니다. "그렇게 알아둬" | `helper/egdesk-membrain-facts.mjs` | L182 |
-| MEMBRAIN_GUIDE_TEXT | `confirm (함수형, 예시 값)` | 이 대화에서 남긴 지침을 온톨로지에 새 대상으로 만들어 기록할까요? "네 생각을 고객대응 가이드라인으로 기억해둬" | `helper/egdesk-membrain-facts.mjs` | L200 |
+| MEMBRAIN_GUIDE_TEXT | `confirm (함수형, 예시 값)` | 이 대화에서 남긴 지침을 온톨로지에 새 대상으로 만들어 기록할까요? "네 정리를 응대 매뉴얼로 기억해둬" | `helper/egdesk-membrain-facts.mjs` | L200 |
 | MEMBRAIN_GUIDE_TEXT | `confirmPrev (함수형, 예시 값)` | 앞 답의 이 내용을 지침으로 온톨로지에 새 대상으로 만들어 기록할까요? "그렇게 알아둬" | `helper/egdesk-membrain-facts.mjs` | L200 |
-| MEMBRAIN_GUIDE_TEXT | `confirmAbout (함수형, 예시 값)` | "고객대응 가이드라인"에 이 지침을 붙여 기록할까요? "이것도 지침으로 기억해둬" | `helper/egdesk-membrain-facts.mjs` | L200 |
-| MEMBRAIN_GUIDE_TEXT | `confirmAboutPrev (함수형, 예시 값)` | "고객대응 가이드라인"에 앞 답의 이 내용을 지침으로 붙여 기록할까요? "그렇게 알아둬" | `helper/egdesk-membrain-facts.mjs` | L200 |
-| MEMBRAIN_GUIDE_TEXT | `label (함수형, 예시 값)` | 고객대응 가이드라인 · 지침 | `helper/egdesk-membrain-facts.mjs` | L200 |
-| MEMBRAIN_GUIDE_TEXT | `thingBody (함수형, 예시 값)` | "고객대응 가이드라인"은 대화에서 남긴 지침으로 처음 기록한 대상입니다. | `helper/egdesk-membrain-facts.mjs` | L200 |
+| MEMBRAIN_GUIDE_TEXT | `confirmAbout (함수형, 예시 값)` | "응대 매뉴얼"에 이 지침을 붙여 기록할까요? "이것도 지침으로 기억해둬" | `helper/egdesk-membrain-facts.mjs` | L200 |
+| MEMBRAIN_GUIDE_TEXT | `confirmAboutPrev (함수형, 예시 값)` | "응대 매뉴얼"에 앞 답의 이 내용을 지침으로 붙여 기록할까요? "그렇게 알아둬" | `helper/egdesk-membrain-facts.mjs` | L200 |
+| MEMBRAIN_GUIDE_TEXT | `label (함수형, 예시 값)` | 응대 매뉴얼 · 지침 | `helper/egdesk-membrain-facts.mjs` | L200 |
+| MEMBRAIN_GUIDE_TEXT | `thingBody (함수형, 예시 값)` | "응대 매뉴얼"은 대화에서 남긴 지침으로 처음 기록한 대상입니다. | `helper/egdesk-membrain-facts.mjs` | L200 |
 | MULTI_THING_TEXT | `count (함수형)` | 3개 / 4개 이상(조사는 받침에 맞춰 을/를) | `helper/egdesk-membrain-facts.mjs` | L182 |
 
 ## 개발 도구 출력 문구(앱 화면 아님, 승인 대상 아님)
@@ -44,7 +44,7 @@
 
 ## 조사 받침 점검
 
-- `MEMBRAIN_GUIDE_TEXT.thingBody`: 같은 `topicParticle`을 쓴다(코드로 점검한 결과: 받침으로 끝나는 "고객대응 가이드라인", "응대 규칙"은 '은', 라틴 글자와 숫자로 끝나는 "NAS2"는 '은(는)'을 그대로 둔다). `confirmAbout`, `confirmAboutPrev`의 `"${title}"에`는 받침과 무관한 '에'다. `label`, `confirm`, `confirmPrev`는 조사가 없다.
+- `MEMBRAIN_GUIDE_TEXT.thingBody`: 같은 `topicParticle`을 쓴다(코드로 점검한 결과: 받침으로 끝나는 "응대 매뉴얼", "응대 규칙"은 '은', 라틴 글자와 숫자로 끝나는 "NAS2"는 '은(는)'을 그대로 둔다). `confirmAbout`, `confirmAboutPrev`의 `"${title}"에`는 받침과 무관한 '에'다. `label`, `confirm`, `confirmPrev`는 조사가 없다.
 - `thingBody`: 이름 끝소리에 따라 은/는을 고른다(`topicParticle`, 라운드 l의 `subjectBody`와 같은 함수). 코드로 점검한 결과: 모음으로 끝나는 "공급사"는 '는', 받침으로 끝나는 "공급사 목록"은 '은', 숫자나 라틴 글자로 끝나는 "NAS2", "Acme"는 '은(는)'을 그대로 둔다.
 - `confirm`, `confirmPrev`: 이름 변수가 없다(새 대상은 이름이 아직 없다). 따옴표 안 사람의 말 뒤에는 조사가 오지 않는다. 문제 없음.
 - `MEMBRAIN_PREV_TEXT.confirm`: `"${title}"에`의 '에'는 받침과 무관한 조사다. 문제 없음.
@@ -61,7 +61,7 @@
 | `NEW_THING_FACT_KINDS`(fact, other) | `helper/egdesk-membrain-facts.mjs` | `EGDESK_MEMBRAIN_NEW_THING`이 켜졌을 때 사실 kind 설명을 넓힘 | L169b |
 | `REMEMBER_PREV_QUESTION`, `REMEMBER_PREV_KINDS`(prev, other) | `helper/egdesk-membrain-facts.mjs` | 앞 답 기억 요청 판정(`membrain_remember_prev`). L193에서 가리킴 질문을 넓힘 | L169, L193 |
 | `REMEMBER_PREV_HEADING` | `helper/egdesk-membrain-facts.mjs` | 가리킴이 맞을 때 사실·진술 판정 입력에서 사람 말 뒤에 직전 답을 붙이는 머리말 | L193 |
-| `GUIDE_FACT_KIND`, `GUIDE_TARGET_NOTE` | `helper/egdesk-membrain-facts.mjs` | `EGDESK_MEMBRAIN_GUIDE`가 켜졌을 때 사실 kind에 guide를 더하고 대상 질문에 한 문장을 붙임 | L200 |
+| `GUIDE_QUESTION`, `GUIDE_KINDS`, `GUIDE_TARGET_NOTE` | `helper/egdesk-membrain-facts.mjs` | `EGDESK_MEMBRAIN_GUIDE`가 켜졌을 때 사실 kind가 other인 턴에만 뒤따르는 질문(지침인가/아님, 대상 이름) | L200, L208 |
 | `MULTI_RECENT_RULE`, `MULTI_RECENT_HEADING`, `MULTI_KNOWN_HEADING` | `helper/egdesk-membrain-facts.mjs` | `MULTI_THING`과 `FACT_RECENT`가 함께 켜졌을 때 여러 대상 글쓰기 지시에 앞 메시지와 기록 대상 이름을 보임 | L185 |
 | `MULTI_THING_QUESTION`, `MULTI_THING_KINDS`(one, two, three, many), `multiThingPrompt`(엔진 지시) | `helper/egdesk-membrain-facts.mjs` | `EGDESK_MEMBRAIN_MULTI_THING` 대상 수 판정(`membrain_fact_things`)과 대상 이름·사실 뽑기 | L182 |
 | `FACT_TARGET_MOST_SPECIFIC` | `helper/egdesk-membrain-facts.mjs` | `EGDESK_MEMBRAIN_FACT_TARGETS`가 켜졌을 때 대상 질문에 붙는 한 문장 | L157(기존 상수 L151) |

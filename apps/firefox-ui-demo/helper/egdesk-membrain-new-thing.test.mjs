@@ -315,7 +315,7 @@ test('flag off: the kind question is byte-identical to the old wording (focus on
 const FACT_WORDS = 'C사 납품 단가는 개당 120원'
 const PREV_FACT = `정리하면 ${FACT_WORDS}이고 월 3000개를 납품합니다.`
 const SCENE_6 = '내가 지식을 학습시키는 것이니, 앞에서 말한 내용을 참고용으로 알아둬'
-const SCENE_7 = '알았어. 네 생각을 고객대응 가이드라인으로 기억해둬'
+const SCENE_7 = '알았어. 네 정리를 응대 매뉴얼로 기억해둬'
 function readingClient(calls = [], { gate = 'prev', gateConfidence = 0.95 } = {}) {
   return { calls, decide: async request => {
     calls.push(request)

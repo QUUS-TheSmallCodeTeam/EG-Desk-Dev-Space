@@ -107,7 +107,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_MEMBRAIN_NEW_THING', // round m (L169): a fact about a real thing the ontology does not have yet is proposed as a new thing + the fact; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_SPLIT', // round m (L194): a mixed message judged as no proposal is judged again sentence by sentence (at most 3); lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_SPLIT_BATCH', // round m (L206): with the split flag, the pieces' first-stage questions go in one request (names carry the piece number); lives in the bridge's ontology job, default off
-           'EGDESK_MEMBRAIN_GUIDE', // round m (L200): a guideline the person leaves ("고객대응 가이드라인으로 기억해둬") is kept under its own name; lives in the bridge's ontology job, default off
+           'EGDESK_MEMBRAIN_GUIDE', // round m (L200): a guideline the person leaves ("응대 매뉴얼로 기억해둬") is kept under its own name; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_REMEMBER_PREV', // round m (L169): "그렇게 알아둬" records the assistant's answer before; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_CHANGE_FACT', // round l 8th pass (L149): a changed value is kept as a fact; a present with the same composition is not proposed; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_FACT_TARGETS', // round l (L138): the fact target question lists only the things the person's records use; lives in the bridge's ontology job, default off
