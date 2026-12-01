@@ -1,0 +1,32 @@
+# ~/.claude/eg-library.tsv에 사람이 붙여 넣을 줄(에이전트는 ~/.claude를 바꾸지 않음)
+# 형식: url<TAB>name<TAB>type<TAB>tags<TAB>description
+https://github.com/pbakaus/impeccable	impeccable	git	design,skill,critique,audit,polish,anti-slop	디자인 어휘 24명령(bolder/polish/critique/audit)과 62개 AI-slop 탐지 규칙, PRODUCT/DESIGN.md 기반 UI 개선 스킬
+https://github.com/anthropics/skills.git	anthropic-skills	git	claude,skills,design,frontend	Anthropic 공식 스킬 모음(frontend-design, theme-factory, canvas-design 등), 스킬별 Apache-2.0
+https://github.com/ibelick/ui-skills	ui-skills	git	design,skill,motion,accessibility,registry	디자인 엔지니어용 스킬 레지스트리(baseline-ui, 모션 성능, 접근성, DESIGN.md 생성, CLI/MCP)
+https://github.com/vercel-labs/agent-skills.git	vercel-agent-skills	git	vercel,skills,design,ui-review,motion	Vercel 공식 스킬(web-design-guidelines UI 감사, react-view-transitions 움직임 등)
+https://github.com/vercel-labs/web-interface-guidelines.git	vercel-web-interface-guidelines	git	vercel,guidelines,ui,accessibility	Vercel Web Interface Guidelines 원본 규칙(접근성, 포커스, 애니메이션, 타이포 체크리스트)
+https://github.com/google-labs-code/design.md.git	google-design-md	git	google,design-system,design-tokens,spec	Google DESIGN.md 명세(토큰 YAML과 근거 산문을 한 파일로 코딩 에이전트에 전달), Apache-2.0
+https://github.com/VoltAgent/awesome-design-md	awesome-design-md	git	design,design-md,reference,tokens	유명 서비스 84종의 DESIGN.md 분석 모음, 에이전트가 "이 느낌"을 재현하게 하는 레퍼런스
+https://github.com/AgentsORG/design-engineering	design-engineering	git	design,skill,motion,easing,anti-slop	이징, 모션, 타이포, OKLCH 색, AI 기본값 감사와 "왜 평평해 보이나" 진단을 담은 단일 스킬
+https://github.com/nextlevelbuilder/ui-ux-pro-max-skill	ui-ux-pro-max-skill	git	design,skill,style-catalog,design-system	UI 스타일 80종과 추론 규칙 194개를 검색해 팔레트, 타이포, 효과를 추천하는 스킬(Python 도구 동반)
+https://github.com/google-labs-code/stitch-skills.git	google-stitch-skills	git	google,stitch,skills,design	Google Stitch 에이전트 스킬(design-md, extract-design-md 등), Apache-2.0, Stitch MCP 전제
+https://github.com/figma/mcp-server-guide.git	figma-mcp-server-guide	git	figma,skills,mcp,design-system	Figma 공식 MCP 스킬(figma-use, generate-design 등), Figma 파일 작업 전제
+https://github.com/openai/skills.git	openai-skills	git	openai,codex,skills	OpenAI Codex 스킬 카탈로그, 전용 CSS 디자인 스킬은 없고 figma 계열과 imagegen 정도
+https://github.com/Leonxlnx/taste-skill	taste-skill	git	design,skill,landing,anti-slop	회사/랜딩 사이트용 취향 스킬(팔레트와 폰트 딜, lit 카드 CSS, 브라우저 체커), 앱 UI에는 부분 참고만
+https://github.com/plugin87/ux-ui-agent-skills	ux-ui-agent-skills	git	design,skill,tokens,motion,review	DTCG 토큰, 모션 토큰, WCAG, 6축 디자인 리뷰 등 26개 스킬과 52개 게이트 모음
+https://github.com/Vanszs/AntiSlopUI	antislopui	git	design,skill,anti-slop	결정론적 금지 필터와 패턴 라이브러리, CSV 디자인시스템 생성기를 갖춘 anti-slop UI 스킬
+https://github.com/agshinrajabov/no-slop-design	no-slop-design	git	design,skill,moodboard,tokens	리서치, 실제 무드보드, 토큰, 자기 점수화로 AI 티를 줄이는 디자인 스킬
+https://github.com/ComposioHQ/awesome-claude-skills	awesome-claude-skills-composio	docs	skills,list,design	Claude 스킬 큐레이션 목록(디자인: brand-guidelines, canvas-design, theme-factory 등 링크)
+https://developer.apple.com/design/human-interface-guidelines/windows	apple-hig-windows	docs	design,spatial,visionos,window	유리 배경 창, 닫기와 창 막대, 비활성 창은 vibrancy를 끄고 멀어 보임, 하이라이트와 그림자로 깊이
+https://developer.apple.com/design/human-interface-guidelines/ornaments	apple-hig-ornaments	docs	design,spatial,visionos,ornament,chrome	창 밖 앞쪽 평면에 떠서 창과 함께 움직이는 컨트롤 묶음
+https://developer.apple.com/design/human-interface-guidelines/materials	apple-hig-materials	docs	design,material,liquid-glass,visionos	기능 층과 내용 층, 유리는 절제, 표준 재질 4단, vibrancy
+https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass	apple-adopting-liquid-glass	docs	design,liquid-glass,apple	바, 시트, 컨트롤이 겹침과 포커스에 따라 동적으로 변하는 재질 도입 가이드
+https://developer.apple.com/videos/play/wwdc2023/10076/	wwdc23-design-for-spatial-ui	docs	design,spatial,visionos,glass	WWDC23 영상: 유리 재질, 스페큘러 하이라이트와 그림자로 크기와 위치 전달
+https://m3.material.io/styles/elevation/applying-elevation	material3-elevation	docs	design,elevation,material3,shadow	높이 0~+5, 안정 0~+3과 상호작용 +4/+5, 그림자 또는 톤 표면으로 표현
+https://m3.material.io/styles/color/roles	material3-color-roles	docs	design,color,material3,surface	surface-container 톤 단계로 표면 구분
+https://fluent2.microsoft.design/elevation	fluent2-elevation	docs	design,elevation,shadow,fluent	key와 ambient 두 겹 그림자, blur 램프 2~64, 광원 방향 일관
+https://fluent2.microsoft.design/material	fluent2-material	docs	design,material,acrylic,mica,fluent	solid, mica, acrylic, smoke 4종, 용도별 재질
+https://www.inkandswitch.com/muse	inkandswitch-muse	docs	design,canvas,cards,spatial	Muse 글: 보드 위 카드의 물리 은유(이동, 리사이즈, 던져 삭제)
+https://allume.com/memos/2020-12-infinite-canvas	allume-infinite-canvas-memo	docs	design,canvas,infinite-canvas	Muse 메모: 무한 캔버스의 경계와 방향 감각 설계
+https://wiki.heptabase.com/fundamental-elements	heptabase-fundamental-elements	docs	design,canvas,cards	카드는 지식 컨테이너, 화이트보드 구성 요소 설명
+https://tldraw.dev/	tldraw-sdk	docs	canvas,infinite-canvas,tldraw	무한 캔버스 SDK, 커스텀 shape, UI, theme

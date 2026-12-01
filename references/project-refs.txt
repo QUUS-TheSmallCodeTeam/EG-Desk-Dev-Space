@@ -94,3 +94,15 @@ lemonade
 
 # ─── Memory & Knowledge ───
 neuronfs
+
+# ─── Design skills ───
+design-skills/
+  impeccable
+  anthropic-skills
+  ui-skills
+  vercel-agent-skills
+  vercel-web-interface-guidelines
+  google-design-md
+  awesome-design-md
+  design-engineering
+  ui-ux-pro-max-skill
