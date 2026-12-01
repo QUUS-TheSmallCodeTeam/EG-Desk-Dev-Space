@@ -16,7 +16,7 @@ import * as RecordStatus from '../overlay/resources/EGDeskRecordStatus.sys.mjs';
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE_COMMIT = 'b16780b5';
 // Other lanes change the same files after the merge, so "outside the block equals the base" is proved from this lane's own commit.
-const LANE_COMMIT = 'LANE_COMMIT_PENDING';
+const LANE_COMMIT = '92f98090';
 const read = rel => readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n');
 const css = read('overlay/CSS/eg-desk-surface.uc.css'), js = read('overlay/JS/eg-desk-surface.uc.js');
 const BEGIN = '/* EGD-DESIGN-V9-TOPBAR-BEGIN', END = '/* EGD-DESIGN-V9-TOPBAR-END */', LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
