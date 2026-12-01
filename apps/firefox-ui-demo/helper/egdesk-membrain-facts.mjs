@@ -48,6 +48,19 @@ export const NEW_THING_KINDS = Object.freeze({
   real: 'The fact is about one specific thing that exists in the person\'s own work or life: a company they deal with, a person, a piece of equipment, an account, a document and the like.',
   other: 'The fact is general knowledge or about the world in general, about a thing of someone else that is no part of the person\'s own work, or it is an assumption or a what-if.',
 })
+// Round m (L200, flag EGDESK_MEMBRAIN_GUIDE, default off; needs the facts flag; words not approved yet, collected here only): a person also leaves a guideline (a rule, a way of working, a guide, background
+// knowledge to keep or refer to from now on): "네 생각을 고객대응 가이드라인으로 기억해둬". Not a fact about a thing and not a one-off work instruction. It is kept under the guideline's own name
+// (a listed thing of that name, else a new thing), content verbatim (or the answer before when the message points at it). Whether a message is a guideline or a one-off instruction is the decision model's reading only.
+export const MEMBRAIN_GUIDE_TEXT = Object.freeze({
+  confirm: said => `이 대화에서 남긴 지침을 온톨로지에 새 대상으로 만들어 기록할까요? "${said}"`,
+  confirmPrev: said => `앞 답의 이 내용을 지침으로 온톨로지에 새 대상으로 만들어 기록할까요? "${said}"`,
+  confirmAbout: (title, said) => `"${title}"에 이 지침을 붙여 기록할까요? "${said}"`,
+  confirmAboutPrev: (title, said) => `"${title}"에 앞 답의 이 내용을 지침으로 붙여 기록할까요? "${said}"`,
+  label: title => `${title} · 지침`,
+  thingBody: name => `"${name}"${topicParticle(name)} 대화에서 남긴 지침으로 처음 기록한 대상입니다.`,
+})
+export const GUIDE_FACT_KIND = 'The message leaves a guideline: a rule, a way of working, a guide, or background knowledge that the person wants to be kept and followed or consulted from now on (for example "remember this as the customer-support guideline", "learn this context"). It is not a fact about one thing, and it is not an instruction for one piece of work to do now.'
+export const GUIDE_TARGET_NOTE = ' If the Message is a guideline, choose a listed thing only when it carries the same name as the guideline the Message names; otherwise choose the none choice.'
 export const FACT_NONE = '목록에 없음'
 export const FACT_KINDS = Object.freeze({
   fact: 'The message states a concrete fact (a value, number, amount, date or specification) as true about one real thing of the person that is listed in the knowledge base.',
@@ -135,7 +148,7 @@ export function cleanFactRecent(recent) {
   return recent.filter(item => typeof item === 'string' && item.trim()).map(item => maskSecrets(item).replace(/\0/g, '').trim().slice(0, FACT_RECENT_CHARS)).filter(Boolean).slice(-FACT_RECENT_MAX)
 }
 export const factRecentInput = (message, earlier) => `Message:\n${String(message || '').trim()}` + (earlier.length ? `\n\n${FACT_RECENT_HEADING}\n${earlier.map(item => `- ${item}`).join('\n')}` : '')
-export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false, changeFact = false, newThing = false, factRecent = false, multiThing = false } = {}) {
+export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, guide = false } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   const earlier = factRecent === true ? cleanFactRecent(recent) : cleanRecent(recent)
@@ -145,13 +158,14 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
   const focused = focus === true || changeFact === true
   const targets = factTargets(graph, { focus: focused })
   // L169 (flag EGDESK_MEMBRAIN_NEW_THING): with nothing listed, the kind is still asked (a fact about a new thing); without the flag nothing changes
-  if (!targets.length && newThing !== true) return { status: 'none', reason: 'no_target' }
+  if (!targets.length && newThing !== true && guide !== true) return { status: 'none', reason: 'no_target' }
   const options = !targets.length ? null : uniqueOptions([...targets.map(item => ({ label: item.label, description: focused ? focusedDescription(graph, nodes, item) : compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
     { label: FACT_NONE, description: focused ? FACT_NONE_FOCUSED : 'The message is about something none of the listed things is.', item: null }])
   const multiOn = newThing === true && multiThing === true
+  const withGuide = table => { if (guide !== true) return table; const { other, ...rest } = table; return { ...rest, guide: GUIDE_FACT_KIND, other } }
   const questions = [
-    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(newThing === true ? (changeFact === true ? { ...FACT_KINDS_CHANGE, ...NEW_THING_FACT_KINDS, changed: FACT_KINDS_CHANGE.changed } : NEW_THING_FACT_KINDS) : changeFact === true ? { ...FACT_KINDS_CHANGE, ...(focused ? { fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : {}) } : focused ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS)),
-    ...(!options ? [] : [choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}${focused ? FACT_TARGET_MOST_SPECIFIC : ''}`, options)]),
+    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(withGuide(newThing === true ? (changeFact === true ? { ...FACT_KINDS_CHANGE, ...NEW_THING_FACT_KINDS, changed: FACT_KINDS_CHANGE.changed } : NEW_THING_FACT_KINDS) : changeFact === true ? { ...FACT_KINDS_CHANGE, ...(focused ? { fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : {}) } : focused ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS))),
+    ...(!options ? [] : [choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}${focused ? FACT_TARGET_MOST_SPECIFIC : ''}${guide === true ? GUIDE_TARGET_NOTE : ''}`, options)]),
     ...(multiOn ? [choiceQuestion('membrain_fact_things', MULTI_THING_QUESTION + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(MULTI_THING_KINDS))] : []),
   ]
   let result
@@ -160,7 +174,8 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
   const kind = readChoice(result.answers, 'membrain_fact_kind', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { useCase: 'membrain.fact', usage: result.usage, kind: { value: kind.value, confidence: kind.confidence, state: kind.state } }
   if (kind.state !== 'accepted') return { status: 'uncertain', receipt }
-  if (kind.value !== 'fact' && !(changeFact === true && kind.value === 'changed')) return { status: 'none', receipt }
+  const isGuide = guide === true && kind.value === 'guide'
+  if (kind.value !== 'fact' && !isGuide && !(changeFact === true && kind.value === 'changed')) return { status: 'none', receipt }
   // L182: the kind is sure and the message is about two or more real things: one 'several new things + the facts' proposal (the target question is not needed)
   if (multiOn && kind.value === 'fact') {
     const things = readChoice(result.answers, 'membrain_fact_things', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
@@ -174,6 +189,8 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
     if (pick.state !== 'accepted') return { status: 'uncertain', receipt }
     chosen = options.find(item => item.value === pick.value)?.item ?? null
   }
+  // L200: a guideline with no listed thing of its name is a new thing (also without the new-thing flag; no 'real thing' question: a guideline is not a thing of the world)
+  if (!chosen && isGuide) return { status: 'new_fact', guide: true, receipt }
   if (!chosen) {
     if (newThing !== true) return { status: 'none', reason: 'no_listed_target', receipt }
     // L169: the kind is sure and the target is none of the listed things: is it a real thing of the person's own work? One more decision call.
@@ -186,7 +203,7 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
     if (real.value !== 'real') return { status: 'none', reason: 'not_a_real_thing', receipt }
     return { status: 'new_fact', receipt }
   }
-  return { status: 'fact', fact: { conceptId: chosen.id, label: chosen.label }, receipt }
+  return { status: 'fact', fact: { conceptId: chosen.id, label: chosen.label }, ...(isGuide ? { guide: true } : {}), receipt }
 }
 
 /** The confirmation sentence: the target's name and the person's own words, clipped. */
@@ -196,6 +213,12 @@ export const factConfirmText = ({ label, message }) => MEMBRAIN_FACT_TEXT.confir
 export const newFactConfirmText = ({ message, fromAnswer = false }) => {
   const said = compactText(String(message ?? '').replace(/\s+/g, ' ').trim(), SAID_CHARS)
   return fromAnswer ? MEMBRAIN_NEW_THING_TEXT.confirmPrev(said) : MEMBRAIN_NEW_THING_TEXT.confirm(said)
+}
+/** The confirmation sentence of a guideline (L200): about a listed thing (label) or as a new thing; fromAnswer: the content is the answer before. */
+export const guideConfirmText = ({ label = null, message, fromAnswer = false }) => {
+  const said = compactText(String(message ?? '').replace(/\s+/g, ' ').trim(), SAID_CHARS)
+  if (label) return fromAnswer ? MEMBRAIN_GUIDE_TEXT.confirmAboutPrev(label, said) : MEMBRAIN_GUIDE_TEXT.confirmAbout(label, said)
+  return fromAnswer ? MEMBRAIN_GUIDE_TEXT.confirmPrev(said) : MEMBRAIN_GUIDE_TEXT.confirm(said)
 }
 /** The confirmation sentence of 'several new things + the facts': the count as a number. */
 export const multiFactConfirmText = ({ message, count, plus = false, fromAnswer = false }) => {
@@ -245,6 +268,15 @@ export function newThingNamePrompt({ message, maxChars = 40 }) {
     'You maintain a knowledge base for EG-Desk. The person told a fact about a real thing of theirs that is not in the knowledge base yet.',
     `Reply with only the short name of the thing the fact is about (a company, a person, a piece of equipment, an account, a document): one line, 1 to ${maxChars} characters, in the language of the person's words. No quotes, no code, no explanation.`,
     '', `[the fact]\n${String(message).slice(0, 2000)}`,
+  ].join('\n')
+}
+
+/** The engine's one-off prompt that names the guideline (L200; reply: one short line): the name the message gives, else a short name for it. */
+export function guideNamePrompt({ message, maxChars = 40 }) {
+  return [
+    'You maintain a knowledge base for EG-Desk. The person left a guideline (a rule, a way of working, a guide or background knowledge to keep) that is not in the knowledge base yet.',
+    `Reply with only the name of the guideline: the name the person gives it (for example "customer-support guideline") if there is one, otherwise a short name that says what it is for. One line, 1 to ${maxChars} characters, in the language of the person's words. No quotes, no code, no explanation.`,
+    '', `[the guideline]\n${String(message).slice(0, 2000)}`,
   ].join('\n')
 }
 
