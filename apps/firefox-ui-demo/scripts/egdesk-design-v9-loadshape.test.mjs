@@ -209,6 +209,11 @@ test('the surface section reads the look and wraps the panel request in one guar
 });
 
 test('with the look off nothing applies: outside the marked ranges the narrowed places equal the base commit', t => {
+  // Round n (Main, after merging): the lane's own commit against its base, not the merged tree (other lanes change these files too)
+  const laneFile = rel => { try { return execFileSync('git', ['show', `f417312b:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); } catch { return null; } };
+  const css = laneFile(CSS_REL), js = laneFile(JS_REL);
+  if (!css || !js) return t.skip('lane commit not in this checkout');
+  const begin = css.indexOf(BEGIN), end = css.indexOf(END), block = css.slice(begin, end + END.length);
   const baseCss = gitFile(CSS_REL), baseJs = gitFile(JS_REL);
   if (!baseCss || !baseJs) return t.skip('base commit not in this checkout');
   assert.equal(baseCss.includes('LOADSHAPE'), false); assert.equal(baseJs.includes('LOADSHAPE'), false);
