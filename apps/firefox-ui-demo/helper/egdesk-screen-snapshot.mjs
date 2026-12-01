@@ -1,0 +1,85 @@
+// Round m (L162, flag EGDESK_SCREEN_MAP, default off): the latest summary of what the overlay shows, kept in memory only (no disk).
+// The overlay sends it (chat turn start, or when the bridge asks); GET /v1/screen/snapshot reads it. The bridge clamps again, so a
+// careless sender cannot grow it. Flag off: both routes answer 404 and nothing is kept.
+export const SCREEN_MAP_FLAG = 'EGDESK_SCREEN_MAP'
+export const SCREEN_SNAPSHOT_LIMITS = Object.freeze({ windows: 60, panels: 16, testids: 120, text: 120, id: 160, bodyBytes: 96 * 1024 })
+
+export const screenMapEnabled = (env = process.env) => env?.[SCREEN_MAP_FLAG] === 'on'
+
+const str = (value, max) => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : ''
+const num = value => Number.isFinite(value) && Math.abs(value) <= 1e7 ? Math.round(value * 10) / 10 : null
+const list = (value, max) => Array.isArray(value) ? value.slice(0, max) : []
+
+/** Clamp an untrusted summary to the limits. Returns null when it is not an object. */
+export function clampScreenSnapshot(input, limits = SCREEN_SNAPSHOT_LIMITS) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null
+  const rect = r => r && typeof r === 'object' ? { x: num(r.x), y: num(r.y), width: num(r.width), height: num(r.height) } : null
+  const windows = list(input.windows, limits.windows).filter(w => w && typeof w === 'object').map(w => ({
+    id: str(w.id, limits.id), kind: str(w.kind, 40), title: str(w.title, limits.text), board: str(w.board, limits.text),
+    rect: rect(w.rect), z: num(w.z), selected: w.selected === true, focused: w.focused === true,
+  }))
+  const panels = list(input.panels, limits.panels).map(p => typeof p === 'string' ? p : p?.id).map(p => str(p, limits.id)).filter(Boolean)
+  const testids = list(input.testids, limits.testids).map(t => t && typeof t === 'object'
+    ? { testid: str(t.testid, limits.id), label: str(t.label, limits.text) } : { testid: str(t, limits.id), label: '' }).filter(t => t.testid)
+  return {
+    reason: str(input.reason, 24), capturedAt: num(input.capturedAt),
+    viewport: rect({ x: 0, y: 0, width: input.viewport?.width, height: input.viewport?.height }),
+    activeBoard: str(input.activeBoard, limits.text), windows, panels, testids,
+    truncated: input.truncated === true || (Array.isArray(input.windows) && input.windows.length > limits.windows) ||
+      (Array.isArray(input.testids) && input.testids.length > limits.testids),
+  }
+}
+
+export function createScreenSnapshotStore({ enabled = screenMapEnabled, now = Date.now, limits = SCREEN_SNAPSHOT_LIMITS } = {}) {
+  let latest = null
+  let waiters = []
+  return {
+    enabled: () => enabled() === true,
+    put(input) {
+      if (enabled() !== true) return { ok: false, status: 404 }
+      const clamped = clampScreenSnapshot(input, limits)
+      if (!clamped) return { ok: false, status: 400 }
+      latest = { ...clamped, receivedAt: now() }
+      const ready = waiters; waiters = []
+      for (const resolve of ready) resolve(latest)
+      return { ok: true, status: 200 }
+    },
+    get() { return enabled() === true ? latest : null },
+    /** Resolve with the next snapshot, or the current one after timeoutMs. */
+    next(timeoutMs, setTimer = setTimeout, clearTimer = clearTimeout) {
+      return new Promise(resolve => {
+        const timer = setTimer(() => { waiters = waiters.filter(w => w !== done); resolve(latest) }, timeoutMs)
+        const done = value => { clearTimer(timer); resolve(value) }
+        waiters.push(done)
+      })
+    },
+  }
+}
+
+/** Route handler: returns true when it answered. send(res, status, body) is the bridge's sendJson. */
+export function createScreenSnapshotHttp({ store, send, readBody, broadcast, waitMs = 1500 }) {
+  return async function handle(req, res, url) {
+    if (url.pathname !== '/v1/screen/snapshot') return false
+    if (!store.enabled()) { send(res, 404, { error: 'Not found' }); return true }
+    if (req.method === 'POST') {
+      let body
+      try { body = await readBody(req, { maxBytes: SCREEN_SNAPSHOT_LIMITS.bodyBytes }) } catch (error) {
+        send(res, error?.httpStatus || 400, { error: 'Invalid screen snapshot' }); return true
+      }
+      const out = store.put(body)
+      send(res, out.status, out.ok ? { accepted: true } : { error: 'Invalid screen snapshot' })
+      return true
+    }
+    if (req.method === 'GET') {
+      let snapshot = store.get()
+      if (url.searchParams.get('refresh') === '1') {
+        const pending = store.next(waitMs)
+        try { broadcast({ type: 'screen.snapshot.request', ts: Date.now() }) } catch {}
+        snapshot = await pending
+      }
+      if (!snapshot) { send(res, 404, { error: 'No screen snapshot yet' }); return true }
+      send(res, 200, { snapshot }); return true
+    }
+    send(res, 405, { error: 'Method not allowed' }); return true
+  }
+}
