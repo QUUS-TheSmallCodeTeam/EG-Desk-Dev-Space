@@ -14489,6 +14489,23 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual[data-egd-motion="reduce"] button[data-eg-memory="open"]:is(.egd-memfx-gain, .egd-memfx-fade) { animation: none !important; }
 /* EGD-DESIGN-V9-ONTOFX-END */
 
+/* EGD-DESIGN-V9-GLIDE-BEGIN */
+/* Ninth pass, lane GLIDE (philosophy V12: the desk is physical objects). When the person asks for a move ('겹침 없이 정리',
+   '이동…', '배치 되돌리기' / '배치 다시 실행'), each moved card travels from its old place to its new place instead of
+   jumping, so the person sees where each card went. The surface puts .egd-glide on those cards for that one move only
+   (V9-GLIDE-JS); a drag, a restored Desk or Board, a window resize, a new card and the camera never carry it. The time is
+   the look's own token stretched by a quarter (about 240ms), on the look's ease-out curve. The other transitions of a
+   card are repeated so they keep working during the move. Reduced motion: the surface does not set the class; if the setting changes
+   mid-move the rule below (the Desk setting) and the look's one reduced-motion rule (the system setting) hold the card still. */
+:root.egd-design-virtual .egd-canvas-card.egd-glide {
+  --egdv-glide-dur: calc(var(--egdv-dur) * 1.25);
+  transition: left var(--egdv-glide-dur) var(--egdv-ease), top var(--egdv-glide-dur) var(--egdv-ease),
+    border-color var(--egdv-dur) var(--egdv-ease), box-shadow var(--egdv-dur) var(--egdv-ease),
+    outline-color var(--egdv-dur) var(--egdv-ease), transform 0.14s ease;
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-canvas-card.egd-glide { transition: none !important; }
+/* EGD-DESIGN-V9-GLIDE-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
