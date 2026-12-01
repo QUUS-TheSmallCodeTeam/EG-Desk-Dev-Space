@@ -95,8 +95,11 @@ export const SAID_CHARS = 60
  *  focus (L138): only the things used in a snapshot (when there is at least one; otherwise the full list, as before). */
 export function factTargets(graph, { limit = MAX_FACT_TARGETS, focus = false } = {}) {
   const used = new Set((Array.isArray(graph?.occurrences) ? graph.occurrences : []).map(item => item?.conceptId))
+  // focus: a thing the person already recorded a fact about (e.g. one made by EGDESK_MEMBRAIN_NEW_THING) is part of their records too, though no
+  // snapshot uses it; without it a later fact about the same thing could never attach to it (found in the real window, round m)
+  const recorded = focus ? new Set((Array.isArray(graph?.edges) ? graph.edges : []).filter(edge => (edge?.type ?? edge?.kind) === 'fact').map(edge => edge?.to ?? edge?.target)) : new Set()
   const pool = conceptPool(graph, { limit: 100000 })
-  const first = pool.filter(item => used.has(item.id))
+  const first = pool.filter(item => used.has(item.id) || recorded.has(item.id))
   if (focus && first.length) return first.slice(0, limit)
   return [...first, ...pool.filter(item => !used.has(item.id))].slice(0, limit)
 }
