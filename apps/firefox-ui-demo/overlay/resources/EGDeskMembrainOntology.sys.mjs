@@ -154,3 +154,47 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
     dismiss(key) { set(key, { status: 'dismissed' }); },
   };
 }
+
+// Flag EGDESK_CHAT_SETTINGS_BY_TALK (bridge capability chatSettingsTalk): a finished turn's message may ask this conversation to answer more carefully
+// or faster. The bridge asks the decision model once per turn and answers { status: 'raise'|'lower', effort, receiptText, apply }; the screen applies
+// the effort through the same setter the AI settings panel uses and shows the receipt as one quiet line (no buttons).
+export const chatSettingsTalkEnabled = bridgeState => bridgeState?.capabilities?.chatSettingsTalk === true;
+/** The request for a finished turn: the person's message and the current setting (engine name, effort, offered efforts low to high); null when there is nothing to ask. */
+export function settingsTalkRequest({ run, messages, engine, effort, levels } = {}) {
+  if (!run || run.status !== 'completed' || !run.conversationId || !run.runId) return null;
+  if (typeof engine !== 'string' || typeof effort !== 'string' || !Array.isArray(levels) || levels.length < 2 || !levels.includes(effort)) return null;
+  const user = (messages || []).filter(m => m?.role === 'user').at(-1);
+  const message = String(user?.text ?? user?.content ?? '').trim();
+  if (!message || message.length > 4000) return null;
+  return { message, engine, effort, levels, turn: { conversationId: run.conversationId, runId: run.runId } };
+}
+/** controller: ask once per turn; apply(effort) is called only for a fresh change; entry(key) is { text } for the receipt line. */
+export function createSettingsTalkController({ fetch: doFetch, apply = () => {}, invalidate = () => {} } = {}) {
+  const entries = new Map();
+  let markerPromise = null;
+  const headers = async () => {
+    markerPromise ||= doFetch(MARKER_URL, { cache: 'no-store' }).then(r => (r.ok ? r.json() : Promise.reject(new Error('marker')))).then(m => {
+      if (m?.version !== 1 || !HEX.test(m.profileId || '') || !HEX.test(m.token || '')) throw new Error('marker');
+      return { 'Content-Type': 'application/json', 'X-EGDesk-Ontology-Profile': m.profileId, 'X-EGDesk-Ontology-Token': m.token };
+    });
+    try { return await markerPromise; } catch (error) { markerPromise = null; throw error; }
+  };
+  return {
+    entry: key => entries.get(key) || null,
+    async ensure(key, request) {
+      if (entries.has(key) || !request) return;
+      entries.set(key, { status: 'asking' });
+      try {
+        const response = await doFetch(`${BRIDGE_BASE}/ontology/chat-settings-intent`, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: await headers(), body: JSON.stringify(request) });
+        if (!response.ok) throw new Error('bridge');
+        const result = await response.json();
+        const changed = (result?.status === 'raise' || result?.status === 'lower') && typeof result.effort === 'string' && typeof result.receiptText === 'string' && result.receiptText;
+        if (changed) {
+          if (result.apply === true) apply(result.effort);
+          entries.set(key, { status: 'receipt', text: result.receiptText });
+        } else entries.set(key, { status: 'none' });
+      } catch { entries.set(key, { status: 'none' }); }
+      try { invalidate(); } catch { /* drawing only */ }
+    },
+  };
+}

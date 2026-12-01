@@ -13700,7 +13700,7 @@
 
   // Round j (L71): the plan-change confirmation line shows only while the bridge reports capabilities.membrainOntology (EGDESK_MEMBRAIN_ONTOLOGY=on, default off).
   function bridgeMembrainOntologyField(bridgeState) {
-    return { membrainOntologyUi: bridgeState?.capabilities?.membrainOntology === true, membrainCreateUi: bridgeState?.capabilities?.membrainCreate === true };
+    return { membrainOntologyUi: bridgeState?.capabilities?.membrainOntology === true, membrainCreateUi: bridgeState?.capabilities?.membrainCreate === true, chatSettingsTalkUi: bridgeState?.capabilities?.chatSettingsTalk === true };
   }
 
   // Round g (L61): the procedure controls show only while the bridge reports capabilities.browserProcedures (EGDESK_BROWSER_PROCEDURES=on).
@@ -14390,6 +14390,7 @@
     let deferredCodex = null;
     // Round j (L71): the confirmation line under an answer that reported a finished or dropped plan (flag EGDESK_MEMBRAIN_ONTOLOGY; absent capability: never created).
     let membrainChat = null;
+    let settingsTalkChat = null; // flag EGDESK_CHAT_SETTINGS_BY_TALK: the once-per-turn asker of 'answer more carefully / faster'
     let membrainLastCodex = null;
     let pendingMessageScroll = null;
     // A43: an answer arrived below while 대표님 reads further up ({ threadId, messageId }).
@@ -16003,6 +16004,19 @@
             class: button.id === 'confirm' ? 'egd-codex-chip egd-codex-chip-primary' : 'egd-codex-chip', data: { testid: `chat-membrain-ontology-${button.id}` },
             onclick: () => { void membrainChat[button.id]?.(membrainKey, proposeBody?.turn ?? { conversationId: run.conversationId, runId: run.runId, answerId: run.answerId }); },
           }, button.label))));
+        }
+        if (codex.chatSettingsTalkUi === true && run) {
+          // Flag EGDESK_CHAT_SETTINGS_BY_TALK: words that ask for more careful or faster answers move this conversation's effort one step; one quiet receipt line, no buttons.
+          const Talk = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMembrainOntology.sys.mjs');
+          const talkThreadId = activeThread.id;
+          settingsTalkChat ||= Talk.createSettingsTalkController({ fetch: (...args) => fetch(...args), apply: effort => codexBridge.setThreadEffort(talkThreadId, effort), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); } });
+          const talkEngineId = ChatState.chatThreadEngineId(activeThread, engineContext);
+          const talkView = ChatState.chatModelView(activeThread, { ...engineContext, engineId: talkEngineId });
+          const talkKey = `${run.conversationId}/${run.runId}`;
+          const talkBody = Talk.settingsTalkRequest({ run, messages: activeThread.messages, engine: talkEngineId, effort: talkView.effort, levels: talkView.effortChoices.map(choice => choice.value).filter(Boolean) });
+          if (talkBody) void settingsTalkChat.ensure(talkKey, talkBody);
+          const talkEntry = settingsTalkChat.entry(talkKey);
+          if (talkEntry?.status === 'receipt') conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-settings-talk-receipt', runId: run.runId } }, el('span', {}, talkEntry.text)));
         }
         // CHAT-06 Await: the task list line sits right under the run state.
         const taskBoard = renderChatTaskBoard(codex, codexBridge, connectedFolderName);
