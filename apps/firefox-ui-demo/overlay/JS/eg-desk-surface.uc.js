@@ -15320,7 +15320,10 @@
       if (!log || !body.contains(log)) return;
       if (ev.type === 'keydown' && !['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ', 'Spacebar'].includes(ev.key)) return;
       if (ev.type === 'wheel' && (!ev.deltaY || ev.ctrlKey)) return;
-      // A deliberate log interaction wins over an unpainted automatic restore.
+      // A deliberate log interaction wins over an unpainted automatic restore, but
+      // the new log starts at 0: put it where the person was first, so the gesture
+      // (and the next redraw's sample) begins from their place, not from the top.
+      if (pendingMessageScroll?.element === log) pendingMessageScroll.place?.();
       pendingMessageScroll = null;
     };
     const onComposerViewportGesture = (ev) => {
@@ -15386,7 +15389,8 @@
       } : null;
       // Repeated SSE renders can replace this log before its rAF restore runs.
       // Carry the intended viewport instead of sampling its temporary scrollTop=0.
-      const messageState = pendingMessageScroll?.element === oldMessages
+      // A draw that ended before it scheduled its restore leaves an orphan intent: the next render carries it too.
+      const messageState = pendingMessageScroll?.element === oldMessages || pendingMessageScroll?.orphan
         ? pendingMessageScroll.state
         : oldMessages ? {
         threadId: oldMessages.dataset.threadId,
@@ -15401,7 +15405,8 @@
           return row ? { id: row.dataset.messageId, offset: row.getBoundingClientRect().top - top.top } : null;
         })(),
       } : null;
-      pendingMessageScroll = null;
+      // Until this draw sets its own intent, the carried state stays pending (a draw that stops half way must not leave a fresh log at 0 with nothing to restore it).
+      pendingMessageScroll = messageState ? { element: null, orphan: true, state: messageState } : null;
       composerObserver?.disconnect();
       composerObserver = null;
       const focusState = chatFocusSnapshot(body, document.activeElement);
@@ -17422,9 +17427,8 @@
             anchor: preserveAnchor ? messageState.anchor : null,
           },
         };
-        pendingMessageScroll = scrollIntent;
-        requestAnimationFrame(() => {
-          if (!msgEl.isConnected || pendingMessageScroll !== scrollIntent) return;
+        // The intended viewport, put on the log now: the rAF below and a gesture before it share this.
+        scrollIntent.place = () => {
           const target = scrollIntent.state;
           if (!target.atBottom) {
             const anchor = target.anchor && Array.from(msgEl.querySelectorAll('[data-testid="chat-message"]'))
@@ -17433,11 +17437,17 @@
               ? msgEl.scrollTop + anchor.getBoundingClientRect().top - msgEl.getBoundingClientRect().top - target.anchor.offset
               : target.top;
           } else msgEl.scrollTop = msgEl.scrollHeight;
+        };
+        pendingMessageScroll = scrollIntent;
+        requestAnimationFrame(() => {
+          if (!msgEl.isConnected || pendingMessageScroll !== scrollIntent) return;
+          scrollIntent.place();
           pendingMessageScroll = null;
           // Lane ONTOLINK: an answer asked for from the ontology window is shown after the log has taken its place (nothing is waiting: one cheap check)
           try { if (typeof applyChatAnswerReveal === 'function' && (revealChatAnswer.pending || revealChatAnswer.shown)) applyChatAnswerReveal(); } catch {}
         });
       }
+      else pendingMessageScroll = null; // no log drawn: nothing to carry
       const newTaskList = body.querySelector('[data-testid="chat-task-list"]');
       if (newTaskList && taskScroll?.threadId === newTaskList.dataset.threadId) newTaskList.scrollTop = taskScroll.top;
       const newInput = body.querySelector('.egd-codex-input');
