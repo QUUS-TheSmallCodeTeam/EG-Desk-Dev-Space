@@ -164,8 +164,8 @@ function gadgetHarness() {
   };
   const fetch = async () => ({ ok: true, json: async () => responses.shift() });
   const ChromeUtils = { importESModule: () => readoutModule };
-  const build = new Function('el', 'document', 'window', 'fetch', 'performance', 'ChromeUtils', 'AbortController',
-    `${block}\nreturn buildResourceGadget;`)(el, document, window, fetch, { now: () => 0 }, ChromeUtils, AbortController);
+  const build = new Function('el', 'document', 'window', 'fetch', 'performance', 'ChromeUtils', 'AbortController', 'bridgeUrl',
+    `${block}\nreturn buildResourceGadget;`)(el, document, window, fetch, { now: () => 0 }, ChromeUtils, AbortController, url => url);
   return { build, responses, timers, made };
 }
 import * as readoutModule from '../overlay/resources/EGDeskResourceReadout.sys.mjs';

@@ -234,6 +234,7 @@ export function createOntologyZone(deps) {
   const {
     ONTOLOGY_GRAPH_URL,
     allocCardSeq,
+    bridgeUrl,
     el,
     focusCanvasCard,
     focusOpenSourceCard,
@@ -260,7 +261,9 @@ export function createOntologyZone(deps) {
   const ONTOLOGY_CAMERA_ZOOM_STEP = 0.12;
   const ontologyModelCache = new WeakMap();
   // the one bridge address of this window (the QA copy rewrites exactly this literal); the log revert lives next to the graph
+  // Resolved on use (pref egdesk.bridge.port moves it through deps.bridgeUrl); a missing or non-answering bridgeUrl keeps the built-in address.
   const ONTOLOGY_BRIDGE_GRAPH = 'http://127.0.0.1:39218/ontology/graph';
+  const ontologyBridgeGraph = () => (typeof bridgeUrl === 'function' && bridgeUrl(ONTOLOGY_BRIDGE_GRAPH)) || ONTOLOGY_BRIDGE_GRAPH;
 
   function ontologyTitleCase(value) {
     return String(value || '')
@@ -1911,7 +1914,7 @@ export function createOntologyZone(deps) {
       const markerResponse = await fetch('chrome://userchrome/content/egdesk-ontology-binding.json', { cache: 'no-store' });
       const marker = markerResponse.ok ? await markerResponse.json() : null;
       if (marker?.version !== 1 || !/^[a-f0-9]{64}$/.test(marker.profileId || '') || !/^[a-f0-9]{64}$/.test(marker.token || '')) throw new Error('marker');
-      const response = await fetch(ONTOLOGY_BRIDGE_GRAPH.replace(/graph$/, 'log/revert'), { method: 'POST', cache: 'no-store', credentials: 'omit',
+      const response = await fetch(ontologyBridgeGraph().replace(/graph$/, 'log/revert'), { method: 'POST', cache: 'no-store', credentials: 'omit',
         headers: { 'Content-Type': 'application/json', 'X-EGDesk-Ontology-Profile': marker.profileId, 'X-EGDesk-Ontology-Token': marker.token }, body: JSON.stringify({ changeId }) });
       const result = response.ok ? await response.json() : null;
       if (result?.status === 'reverted') done = true; else note = windowLogRefusal(result?.reason);
@@ -1936,7 +1939,7 @@ export function createOntologyZone(deps) {
       if (marker?.version !== 1 || !/^[a-f0-9]{64}$/.test(marker.profileId || '') || !/^[a-f0-9]{64}$/.test(marker.token || '')) {
         throw Object.assign(new Error('Invalid profile binding'), { code: 'ONTOLOGY_PROFILE_UNAVAILABLE' });
       }
-      const response = await fetch(ONTOLOGY_BRIDGE_GRAPH, {
+      const response = await fetch(ontologyBridgeGraph(), {
         cache: 'no-store', credentials: 'omit', signal: controller.signal,
         headers: { 'X-EGDesk-Ontology-Profile': marker.profileId, 'X-EGDesk-Ontology-Token': marker.token },
       });

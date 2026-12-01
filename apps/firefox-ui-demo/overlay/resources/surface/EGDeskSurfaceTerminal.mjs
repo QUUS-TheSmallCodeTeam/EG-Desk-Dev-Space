@@ -8,6 +8,7 @@ export function createTerminalZone(deps) {
     allocCardSeq,
     boardCloseRequests,
     boardNotice,
+    bridgePortOverride,
     completeAgendaClose,
     el,
     focusCanvasCard,
@@ -59,7 +60,7 @@ export function createTerminalZone(deps) {
   // ============ Terminal Canvas Card ============
   const EGDESK_HELPER_PORT = 39218;
   const TERMINAL_HTML_URL = 'chrome://userchrome/content/terminal.html';
-  const bridgeOrigin = 'http://127.0.0.1:' + EGDESK_HELPER_PORT;
+  const bridgeOrigin = 'http://127.0.0.1:' + (Number.isInteger(bridgePortOverride) && bridgePortOverride > 0 ? bridgePortOverride : EGDESK_HELPER_PORT); // bridgePortOverride: pref egdesk.bridge.port, only when set
   const heldSessions = new Map(); // Window memory only. Not a Desk restore record.
   let scope = null, scopeClosed = false;
   const reentryMessages = {
@@ -286,6 +287,7 @@ export function createTerminalZone(deps) {
     // Desk iframes cannot start an unowned PTY. Wait for the current frame's
     // authenticated API before allocating this window's transport scope.
     const query = ['managed=1'];
+    if (bridgeOrigin !== 'http://127.0.0.1:' + EGDESK_HELPER_PORT) query.push('bridgePort=' + bridgeOrigin.slice(bridgeOrigin.lastIndexOf(':') + 1));
     if (requestedShellId) query.push('shellId=' + encodeURIComponent(requestedShellId));
     if (!activate) query.push('autofocus=0');
     const terminalUrl = TERMINAL_HTML_URL + (query.length ? '?' + query.join('&') : '');

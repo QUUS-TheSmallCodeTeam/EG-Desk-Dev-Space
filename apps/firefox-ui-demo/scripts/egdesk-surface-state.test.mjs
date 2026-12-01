@@ -16857,7 +16857,7 @@ test('bridge build marker: /v1/state carries the installed build, and a missing 
   const fetchBody = surfaceSource.match(/    const fetchJson = async \(path, options = \{\}\) => \{([\s\S]*?)\n    \};/)?.[1];
   assert.ok(fetchBody);
   const sent = [];
-  const fetchJson = compileFunction(`return async (path, options = {}) => {${fetchBody}\n    };`, ['fetch'])(async (url, init) => { sent.push([url, init.headers]); return { ok: true, json: async () => ({}) }; });
+  const fetchJson = compileFunction(`return async (path, options = {}) => {${fetchBody}\n    };`, ['fetch', 'bridgeUrl'])(async (url, init) => { sent.push([url, init.headers]); return { ok: true, json: async () => ({}) }; }, url => url);
   await fetchJson('/v1/state', { headers: api.overlayBuildHeaders(hash) });
   await fetchJson('/v1/state', { headers: api.overlayBuildHeaders(null) });
   assert.deepEqual(sent, [

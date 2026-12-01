@@ -110,7 +110,7 @@ if [[ "${HOME:-}" == /* && "$PROFILE" == "$FIREFOX_PROFILES_ROOT"?* \
   fi
 fi
 
-# codex-bridge(:39218 — 터미널 PTY + codex chat/auth 백엔드) 미기동 시 자동 기동.
+# codex-bridge(:${EGDESK_BRIDGE_PORT:-39218} — 터미널 PTY + codex chat/auth 백엔드) 미기동 시 자동 기동.
 # 브리지가 없으면 overlay의 터미널 카드와 채팅 로그인이 전부 "오프라인"이 된다.
 BRIDGE_STATE="$(node "$REPO_ROOT/helper/egdesk-ontology-http.mjs" --check-existing-bridge "$PROFILE")"
 if [[ "$BRIDGE_STATE" == absent ]]; then
@@ -118,7 +118,7 @@ if [[ "$BRIDGE_STATE" == absent ]]; then
   echo "[info] codex-bridge not running — starting in background (log: $BRIDGE_LOG)"
   EGDESK_FIREFOX_PROFILE="$PROFILE" nohup "$SCRIPT_DIR/run-codex-bridge.sh" >> "$BRIDGE_LOG" 2>&1 &
 elif [[ "$BRIDGE_STATE" == compatible ]]; then
-  echo "[info] codex-bridge already running on :39218"
+  echo "[info] codex-bridge already running on :${EGDESK_BRIDGE_PORT:-39218}"
 else
   echo "[ERROR] Existing bridge status could not be verified; no process was stopped" >&2
   exit 1

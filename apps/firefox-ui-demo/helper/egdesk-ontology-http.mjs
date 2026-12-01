@@ -1,3 +1,4 @@
+import { configuredBridgePort } from './egdesk-bridge-ports.mjs'
 import { spawnSync } from 'node:child_process'
 import { scopeSeed } from './egdesk-ontology-seed-scope.mjs'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -99,7 +100,7 @@ function bridgeHealth(port, timeoutMs) {
 
 // Read-only reuse check; no profile files, store or process is changed. A
 // stopped bridge is distinct from an occupied port with unverifiable health.
-export async function checkExistingOntologyBridge({ profilePath, port = 39218, timeoutMs = 3000, expectedBuild } = {}) {
+export async function checkExistingOntologyBridge({ profilePath, port = configuredBridgePort(), timeoutMs = 3000, expectedBuild } = {}) {
   const profileId = ontologyProfileId(verifiedProfile(profilePath))
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 10000) throw new TypeError('Invalid bridge probe bounds')
   const health = await bridgeHealth(port, timeoutMs)

@@ -83,6 +83,7 @@ function loadScope(state, protocol, profiles, chatRoomProjectDefaults, sendHarne
     section('      async sendMessage(options', '    };\n  }\n\n  function toggleHUD'),
   ].join('\n') : scope
   const sandbox = {
+    bridgeUrl: url => url,
     state, protocol, ChatState, catalog: { status: 'ready', profiles }, chatRoomProjectDefaults,
     chatProjectDraftActions: new Map(), choiceSettingsWriting: 0, choiceSettingsGeneration: 0,
     document: { getElementById: () => assert.fail('no canvas entity is selected in the fixture') },
