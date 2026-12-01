@@ -5603,6 +5603,56 @@
     } catch { return false; }
   }
   // EGD-DESIGN-V9-ONTOCARD-JS-END
+  // EGD-DESIGN-V9-GLIDE-JS-BEGIN (lane GLIDE; philosophy V12, the desk is physical objects): with the look on, the cards an explicit
+  // arranging action moves ('겹침 없이 정리', '이동…' 적용, '배치 되돌리기' / '배치 다시 실행') carry the class egd-glide for the length of
+  // that one move, so the V9-GLIDE CSS block lets left/top travel instead of jump. glideBegin is called right before the coordinates are
+  // written and only from those actions: a drag, a key nudge, opening or restoring a Desk or Board, a window resize, a new card and the
+  // camera never call it. The class leaves when the move ends, after GLIDE_HOLD_MS at the latest, and at once on the next pointer press
+  // (so a drag that starts mid-glide follows the hand). Reduced motion or look off: returns before any write (no class, no timer, no listener).
+  const GLIDE_CLASS = 'egd-glide';
+  const GLIDE_HOLD_MS = 420;
+  const glideNodes = new Set();
+  let glideTimer = 0;
+  function glideDone(event) {
+    const node = event?.currentTarget;
+    if (!node || event.target !== node || (event.propertyName !== 'left' && event.propertyName !== 'top')) return;
+    glideRelease(node);
+    if (!glideNodes.size) glideEnd();
+  }
+  function glideRelease(node) {
+    try {
+      node.classList?.remove(GLIDE_CLASS);
+      node.removeEventListener?.('transitionend', glideDone);
+      node.removeEventListener?.('transitioncancel', glideDone);
+    } catch {}
+    glideNodes.delete(node);
+  }
+  function glideEnd() {
+    if (glideTimer) window.clearTimeout(glideTimer);
+    glideTimer = 0;
+    for (const node of [...glideNodes]) glideRelease(node);
+    window.removeEventListener('pointerdown', glideEnd, true);
+  }
+  function glideBegin(nodes) {
+    try {
+      if (typeof designVirtualWatch === 'undefined' || designVirtualWatch?.isOn?.() !== true) return false;
+      if (prefersReducedMotion()) return false;
+      const moving = (Array.isArray(nodes) ? nodes : []).filter(node => node?.isConnected && node.classList?.contains('egd-canvas-card'));
+      if (!moving.length) return false;
+      for (const node of moving) {
+        if (glideNodes.has(node)) continue;
+        glideNodes.add(node);
+        node.classList.add(GLIDE_CLASS);
+        node.addEventListener('transitionend', glideDone);
+        node.addEventListener('transitioncancel', glideDone);
+      }
+      if (glideTimer) window.clearTimeout(glideTimer);
+      glideTimer = window.setTimeout(glideEnd, GLIDE_HOLD_MS);
+      window.addEventListener('pointerdown', glideEnd, true);
+      return true;
+    } catch { return false; }
+  }
+  // EGD-DESIGN-V9-GLIDE-JS-END
   // EGD-DESIGN-V9-TALKFX-JS-BEGIN (lane TALKFX, user 12-01 22:33): with the look on, a change made by talking marks the thing that changed
   // once for a short time (the card and the new Board's name row, the Board name in the chat head, the 'AI 설정' chip, the '절차' opener) and
   // a receipt line made in this window comes in softly; the V9-TALKFX CSS block paints both. Look off: every helper returns before any write.
@@ -33835,6 +33885,7 @@
         boardNotice(`${verb} 배치가 그 뒤에 바뀌어서 건너뛰었습니다.`);
         return true;
       }
+      if (typeof glideBegin === 'function') glideBegin(result.rects.map(item => document.getElementById(item.id)).filter(node => node && !isCardFullscreen(node)));
       for (const item of result.rects) {
         const node = document.getElementById(item.id);
         if (!node?.isConnected || isCardFullscreen(node)) continue;
@@ -33885,6 +33936,7 @@
       }
       const before = new Map(items.map(item => [item.id, item.rect]));
       history.record({ label: 'arrange', items: result.placements.map(item => ({ id: item.id, before: before.get(item.id), after: item })) });
+      if (typeof glideBegin === 'function') glideBegin(result.placements.map(item => document.getElementById(item.id)));
       for (const item of result.placements) {
         const node = document.getElementById(item.id);
         if (!node?.isConnected) continue;
@@ -34103,6 +34155,7 @@
         }
         if (!history.record({ label: move ? 'move' : 'resize', items })) { closePlacementDialog({ restoreFocus: true }); return; }
         nudgeOrigin = null;
+        if (move && typeof glideBegin === 'function') glideBegin(items.map(item => document.getElementById(item.id)));
         for (const item of items) {
           const node = document.getElementById(item.id);
           if (!node?.isConnected) continue;

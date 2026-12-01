@@ -1,0 +1,263 @@
+// Round n design ninth pass (lane GLIDE; philosophy V12, the desk is physical objects). Holds: (1) the V9-GLIDE CSS block is one marked
+// block inside the look, before REVEAL, every selector under the root class and the class the surface writes; only left/top are added to
+// what a card already eases, on the look's own time and curve; (2) the surface helper: on -> the class on the moving cards for that one
+// move, taken off when the move ends, by the fallback timer, or on the next pointer press; reduced motion or look off -> no write at all;
+// (3) only the explicit arranging actions call it, right before they write coordinates: a drag, a key nudge, opening or restoring a Desk
+// or Board, a window resize, a new card and the camera do not; (4) outside the marked section and the three call lines the touched
+// functions equal the base commit.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const BASE_COMMIT = '2ccedf6e';
+const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css', JS_REL = 'overlay/JS/eg-desk-surface.uc.js';
+const read = rel => readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n');
+const css = read(CSS_REL), js = read(JS_REL);
+const gitFile = (commit, rel) => {
+  try { return execFileSync('git', ['show', `${commit}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
+  catch { return null; }
+};
+const LOOK_BEGIN = '/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====', LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
+const BEGIN = '/* EGD-DESIGN-V9-GLIDE-BEGIN */', END = '/* EGD-DESIGN-V9-GLIDE-END */';
+const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */', REVEAL_END = '/* EGD-DESIGN-V9-REVEAL-END */';
+const JS_BEGIN = '  // EGD-DESIGN-V9-GLIDE-JS-BEGIN', JS_END = '  // EGD-DESIGN-V9-GLIDE-JS-END\n';
+const begin = css.indexOf(BEGIN), end = css.indexOf(END);
+const block = css.slice(begin, end + END.length);
+const bare = block.replace(/\/\*[\s\S]*?\*\//g, '');
+const media = [...bare.matchAll(/@media\s*([^{]+)\{((?:[^{}]*\{[^{}]*\})*)\s*\}/g)].map(m => ({ query: m[1].trim(), body: m[2] }));
+const plain = bare.replace(/@media\s*[^{]+\{(?:[^{}]*\{[^{}]*\})*\s*\}/g, '');
+const rulesOf = text => [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(m => ({ selector: m[1].trim(), body: m[2].trim().replace(/\s+/g, ' ') }));
+const rules = rulesOf(plain), mediaRules = media.flatMap(m => rulesOf(m.body));
+const jsFrom = js.indexOf(JS_BEGIN), jsTo = js.indexOf(JS_END);
+const section = js.slice(jsFrom, jsTo + JS_END.length);
+const outside = js.slice(0, jsFrom) + js.slice(jsTo + JS_END.length);
+const cutOf = (text, start, endMark) => {
+  const from = text.indexOf(start);
+  assert.ok(from > 0, `found: ${start}`);
+  const to = text.indexOf(endMark, from + start.length);
+  assert.ok(to > from, `found end of: ${start}`);
+  return text.slice(from, to);
+};
+const HOOKS = {
+  arrange: "      if (typeof glideBegin === 'function') glideBegin(result.placements.map(item => document.getElementById(item.id)));\n",
+  move: "        if (move && typeof glideBegin === 'function') glideBegin(items.map(item => document.getElementById(item.id)));\n",
+  history: "      if (typeof glideBegin === 'function') glideBegin(result.rects.map(item => document.getElementById(item.id)).filter(node => node && !isCardFullscreen(node)));\n",
+};
+// The three places an explicit move is applied, by the text that starts and ends each one.
+const SITES = {
+  arrange: ['    const arrangeSelection = () => {', '    // --- [그룹으로 묶기]'],
+  move: ['    const openPlacementDialog = ', '    registerEscapeLayer({ id: \'placement-menu\''],
+  history: ['    const applyHistoryStep = (result, verb) => {', '    const readLiveRect = '],
+};
+
+// A card as the helper sees it: a class list, listeners, and a log of every write.
+function card(name = 'egd-canvas-card', connected = true) {
+  const n = { isConnected: connected, classes: new Set([name]), writes: [], listeners: new Map() };
+  n.classList = { add: c => { n.writes.push(`add ${c}`); n.classes.add(c); }, remove: c => { n.writes.push(`remove ${c}`); n.classes.delete(c); }, contains: c => n.classes.has(c) };
+  n.addEventListener = (type, fn) => { n.writes.push(`listen ${type}`); n.listeners.set(type, fn); };
+  n.removeEventListener = (type, fn) => { if (n.listeners.get(type) === fn) n.listeners.delete(type); };
+  n.fire = (type, propertyName, target = n) => n.listeners.get(type)?.({ type, propertyName, target, currentTarget: n });
+  return n;
+}
+// A window with timers the test moves by hand, and the surface's own section text run inside it.
+function world({ on = true, reduce = false, watch = true } = {}) {
+  const w = { t: 0, on, reduce, timers: new Map(), next: 1, calls: [], listeners: new Map() };
+  const window = {
+    setTimeout: (fn, ms) => { const id = w.next++; w.calls.push(`timer ${ms}`); w.timers.set(id, { fn, at: w.t + ms }); return id; },
+    clearTimeout: id => { w.timers.delete(id); },
+    addEventListener: (type, fn, capture) => { w.calls.push(`listen ${type} ${capture}`); w.listeners.set(type, fn); },
+    removeEventListener: (type, fn) => { if (w.listeners.get(type) === fn) w.listeners.delete(type); },
+  };
+  const make = new Function('window', 'designVirtualWatch', 'prefersReducedMotion', `${section}\n return { glideBegin, glideEnd, GLIDE_CLASS, GLIDE_HOLD_MS };`);
+  Object.assign(w, make(window, watch ? { isOn: () => w.on } : null, () => w.reduce));
+  w.pass = ms => { w.t += ms; for (const [id, timer] of [...w.timers]) if (timer.at <= w.t) { w.timers.delete(id); timer.fn(); } };
+  return w;
+}
+
+test('v9 glide is one marked block inside the look, before REVEAL', () => {
+  assert.ok(begin > css.indexOf(LOOK_BEGIN) && end > begin && end < css.indexOf(LOOK_END));
+  assert.equal(css.split(BEGIN).length, 2);
+  assert.equal(css.split(END).length, 2);
+  assert.ok(end < css.indexOf(REVEAL_BEGIN), 'before REVEAL');
+  assert.equal(css.split('egd-glide').length - 1, block.split('egd-glide').length - 1, 'the class is styled nowhere else');
+  assert.equal(css.split('--egdv-glide-dur').length - 1, block.split('--egdv-glide-dur').length - 1);
+});
+
+test('every rule is under the look and the class the surface writes; only left/top are added, on the look\'s time and curve', () => {
+  assert.equal(rules.length, 2);
+  assert.equal(mediaRules.length, 0);
+  for (const rule of [...rules, ...mediaRules]) {
+    assert.ok(rule.selector.startsWith(':root.egd-design-virtual'), rule.selector);
+    assert.ok(rule.selector.endsWith('.egd-canvas-card.egd-glide'), rule.selector);
+  }
+  const main = rules[0];
+  assert.equal(main.selector, ':root.egd-design-virtual .egd-canvas-card.egd-glide');
+  assert.match(main.body, /--egdv-glide-dur: calc\(var\(--egdv-dur\) \* 1\.25\);/);
+  assert.match(css, /^\s*--egdv-dur: 190ms;$/m, 'the token it stretches: 190ms * 1.25 is about 240ms');
+  assert.match(css, /^\s*--egdv-ease: cubic-bezier\(\.2, \.8, \.2, 1\);$/m, 'an ease-out curve');
+  const props = main.body.match(/transition: ([^;]+);/)[1].split(',').map(part => part.trim());
+  assert.deepEqual(props, ['left var(--egdv-glide-dur) var(--egdv-ease)', 'top var(--egdv-glide-dur) var(--egdv-ease)',
+    'border-color var(--egdv-dur) var(--egdv-ease)', 'box-shadow var(--egdv-dur) var(--egdv-ease)', 'outline-color var(--egdv-dur) var(--egdv-ease)', 'transform 0.14s ease']);
+  // What a card eases at rest in the look is kept as it is during the move.
+  const rest = css.match(/:where\(:root\.egd-design-virtual\) \.egd-canvas-card \{[^}]*transition: ([^;]+);/)[1].split(',').map(part => part.trim());
+  assert.deepEqual(props.slice(2), rest);
+  assert.doesNotMatch(bare, /width|height|transform:|#[0-9a-f]{3,8}\b|rgb|\d+ms/i, 'no size, no camera, no raw colour or time');
+  assert.doesNotMatch(bare, /egd-canvas-layer|egd-board-region|egd-canvas-viewport/, 'the canvas, the camera and Board regions are not eased');
+});
+
+test('reduced motion: the Desk setting and the system setting both hold the card still', () => {
+  assert.deepEqual(rules[1], { selector: ':root.egd-design-virtual[data-egd-motion="reduce"] .egd-canvas-card.egd-glide', body: 'transition: none !important;' });
+  // The system setting: the look keeps its one rule, which stops every transition of an egd- class; this block adds no second one.
+  assert.equal(media.length, 0);
+  const look = css.slice(css.indexOf(LOOK_BEGIN), css.indexOf(LOOK_END));
+  assert.equal(look.split('@media (prefers-reduced-motion: reduce)').length - 1, 1);
+  assert.match(look, /@media \(prefers-reduced-motion: reduce\) \{\n  :root\.egd-design-virtual :is\(\[id\^="egd-"\], \[class\*="egd-"\]\) \{ transition: none !important; animation: none !important; \}/);
+  const w = world({ reduce: true });
+  const a = card();
+  assert.equal(w.glideBegin([a]), false);
+  assert.deepEqual(a.writes, []);
+  assert.deepEqual(w.calls, []);
+  assert.match(section, /if \(prefersReducedMotion\(\)\) return false;/);
+  assert.match(js, /function prefersReducedMotion\(\) \{\n\s+try \{\n\s+return window\.document\?\.documentElement\?\.getAttribute\('data-egd-motion'\) === 'reduce'\n\s+\|\| window\.matchMedia\?\.\('\(prefers-reduced-motion: reduce\)'\)\?\.matches === true;/);
+});
+
+test('look off: no class, no timer, no listener', () => {
+  for (const w of [world({ on: false }), world({ watch: false })]) {
+    const a = card(), b = card();
+    assert.equal(w.glideBegin([a, b]), false);
+    assert.deepEqual([...a.writes, ...b.writes], []);
+    assert.deepEqual(w.calls, []);
+    assert.equal(w.timers.size, 0);
+    assert.equal(w.listeners.size, 0);
+  }
+  const first = section.slice(section.indexOf('function glideBegin(nodes) {'));
+  assert.match(first, /^function glideBegin\(nodes\) \{\n\s+try \{\n\s+if \(typeof designVirtualWatch === 'undefined' \|\| designVirtualWatch\?\.isOn\?\.\(\) !== true\) return false;\n\s+if \(prefersReducedMotion\(\)\) return false;/, 'the two checks come before anything else');
+});
+
+test('look on: the moving cards carry the class for that one move and lose it when the move ends', () => {
+  const w = world();
+  const a = card(), b = card(), region = card('egd-board-region'), gone = card('egd-canvas-card', false);
+  assert.equal(w.glideBegin([a, b, region, gone, null, undefined]), true);
+  assert.ok(a.classes.has('egd-glide') && b.classes.has('egd-glide'));
+  assert.deepEqual(region.writes, [], 'only cards');
+  assert.deepEqual(gone.writes, [], 'only cards in the page');
+  assert.deepEqual(w.calls, [`timer ${w.GLIDE_HOLD_MS}`, 'listen pointerdown true']);
+  assert.ok(w.GLIDE_HOLD_MS >= 300 && w.GLIDE_HOLD_MS <= 600, 'the fallback outlasts the 240ms move and is still short');
+  // A paint transition of the card itself, or a move of something inside it, does not end the glide.
+  a.fire('transitionend', 'box-shadow');
+  a.fire('transitionend', 'left', {});
+  assert.ok(a.classes.has('egd-glide'));
+  a.fire('transitionend', 'left');
+  assert.equal(a.classes.has('egd-glide'), false);
+  assert.equal(a.listeners.size, 0);
+  assert.ok(b.classes.has('egd-glide'), 'the other card is still on its way');
+  assert.equal(w.timers.size, 1);
+  b.fire('transitionend', 'top');
+  assert.equal(b.classes.has('egd-glide'), false);
+  assert.equal(w.timers.size, 0, 'the last card to arrive clears the timer');
+  assert.equal(w.listeners.size, 0, 'and the pointer listener');
+});
+
+test('the fallback timer and the next pointer press both end it; a second action restarts one timer', () => {
+  const w = world();
+  const a = card(), b = card();
+  w.glideBegin([a]);
+  w.pass(100);
+  w.glideBegin([a, b]);
+  assert.equal(w.timers.size, 1, 'one timer');
+  assert.equal(a.writes.filter(x => x === 'add egd-glide').length, 1);
+  w.pass(w.GLIDE_HOLD_MS - 1);
+  assert.ok(a.classes.has('egd-glide') && b.classes.has('egd-glide'));
+  w.pass(1);
+  assert.equal(a.classes.has('egd-glide') || b.classes.has('egd-glide'), false);
+  assert.equal(w.timers.size + w.listeners.size + a.listeners.size + b.listeners.size, 0);
+  // A drag that starts while cards are still on their way: the press takes the class off before any coordinate of the drag is written.
+  w.glideBegin([a, b]);
+  w.listeners.get('pointerdown')({ type: 'pointerdown' });
+  assert.equal(a.classes.has('egd-glide') || b.classes.has('egd-glide'), false);
+  assert.equal(w.timers.size + w.listeners.size, 0);
+  // A card with nothing to travel (same place) gets no transitionend: the timer takes its class off.
+  const still = card();
+  w.glideBegin([still]);
+  w.pass(w.GLIDE_HOLD_MS);
+  assert.equal(still.classes.has('egd-glide'), false);
+  // Nothing to move: nothing is started.
+  const calls = w.calls.length;
+  assert.equal(w.glideBegin([]), false);
+  assert.equal(w.glideBegin(null), false);
+  assert.equal(w.calls.length, calls);
+});
+
+test('only the explicit arranging actions call it, each right before it writes the coordinates', () => {
+  assert.ok(jsFrom > 0 && jsTo > jsFrom);
+  assert.equal(js.split(JS_BEGIN).length, 2);
+  const lines = outside.split('\n').filter(line => /glideBegin|glideEnd|glideDone|glideRelease|egd-glide|GLIDE_/.test(line));
+  assert.deepEqual(lines.map(line => line + '\n').sort(), Object.values(HOOKS).sort(), 'three call lines, nothing else outside the section');
+  assert.equal(outside.includes('egd-glide'), false, 'nobody else writes the class');
+  for (const [name, [start, endMark]] of Object.entries(SITES)) {
+    const body = cutOf(js, start, endMark);
+    assert.equal(body.split(HOOKS[name]).length, 2, `${name}: one call`);
+    const rest = body.slice(body.indexOf(HOOKS[name]) + HOOKS[name].length);
+    assert.match(rest, /^\s+for \(const item of (items|result\.placements|result\.rects)\) \{\n\s+const node = document\.getElementById\(item\.id\);\n[^\n]*\n\s+applyPersistentEntityGeometry\(node, /, `${name}: the write follows the call`);
+  }
+  // '겹침 없이 정리' in the placement menu is that action; '그룹으로 묶기' and '그룹 해제' change no coordinate, so nothing moves and nothing is marked.
+  assert.match(js, /'placement-arrange', arrangeSelection, count < 1\),/);
+  const groups = cutOf(js, '    const saveGroupEdit = (before, result, label) => {', '    const openGroupEditor = ');
+  assert.doesNotMatch(groups, /applyPersistentEntityGeometry|glide/);
+  // The size dialog changes width/height: only the move mode glides.
+  assert.match(HOOKS.move, /^\s+if \(move && /);
+});
+
+test('a drag, a key nudge, a restored Desk or Board, a window resize, a new card and the camera never glide', () => {
+  const quiet = {
+    'the drag gesture': ['    const applyGestureSnap = () => {', '    // --- undo / redo'],
+    'opening a saved Board': ['  function openBoardSnapshot(snapshot, options = {}) {', '\n  function '],
+    'a new card': ['  function resolveCanvasCardPlacement(kind, options = {}) {', '  // Cycle 12 (EGDeskWorkPlacement.sys.mjs).'],
+    'a card beside its opener': ['  function resolveBesideOpenerPlacement(kind, opener, options = {}) {', '  function resolveCanvasCardPlacement('],
+    'the one writer of coordinates': ['  function applyPersistentEntityGeometry(entity, geometry = {}) {', '\n  function '],
+  };
+  for (const [name, [start, endMark]] of Object.entries(quiet)) assert.doesNotMatch(cutOf(js, start, endMark), /glide/i, name);
+  // Every other line that writes a card's place (restore, load, resize, layout passes) is outside the three sites, and no line outside them names the helper.
+  const calls = outside.split('\n').filter(line => line.includes('glideBegin('));
+  assert.equal(calls.length, 3);
+  for (const line of outside.split('\n')) if (/addEventListener\('resize'|\bonresize\b|restoreDesk|loadDesk|setCanvasViewportTarget\(/.test(line)) assert.doesNotMatch(line, /glide/i);
+  // The section itself reads no coordinate, moves nothing and never touches the camera or the saved state.
+  const code = section.replace(/^\s*\/\/.*$/gm, '');
+  assert.doesNotMatch(code, /style\.|applyPersistentEntityGeometry|state\.|setCanvasViewportTarget|markAgendaDirty|schedule|arrangeGap|ArrangeGap|localStorage|fetch\(/);
+  assert.match(code, /window\.setTimeout\(glideEnd, GLIDE_HOLD_MS\)/);
+  assert.equal(code.split('setTimeout').length, 2, 'one timer, the window\'s own');
+  // The CSS eases left/top only on a card that carries the class: without it a card's place has no transition in the look.
+  const rest = css.match(/:where\(:root\.egd-design-virtual\) \.egd-canvas-card \{[^}]*\}/)[0];
+  assert.doesNotMatch(rest, /\b(left|top|all)\b/);
+});
+
+test('off-identity: without the section and the three call lines the touched functions equal the base commit', t => {
+  const baseJs = gitFile(BASE_COMMIT, JS_REL), baseCss = gitFile(BASE_COMMIT, CSS_REL);
+  if (baseJs == null || baseCss == null) return t.skip('the base commit is not in this checkout');
+  assert.equal(baseJs.includes('glideBegin') || baseCss.includes('egd-glide'), false, 'the base has none of it');
+  for (const [name, [start, endMark]] of Object.entries(SITES)) {
+    assert.equal(cutOf(js, start, endMark).replace(HOOKS[name], ''), cutOf(baseJs, start, endMark), name);
+  }
+  for (const [start, endMark] of [['  function applyPersistentEntityGeometry(entity, geometry = {}) {', '\n  function '], ['  function prefersReducedMotion() {', '\n  function '],
+    ['    const applyGestureSnap = () => {', '    // --- undo / redo']]) assert.equal(cutOf(js, start, endMark), cutOf(baseJs, start, endMark), start);
+  // The section stands alone on its own lines: taking it out leaves the lines around it as they were.
+  assert.ok(js.slice(0, jsFrom).endsWith('\n'));
+  assert.ok(baseJs.includes(js.slice(jsTo + JS_END.length, jsTo + JS_END.length + 200)), 'the text after the section is the base text');
+  // CSS: the REVEAL block and the card's rest rule are the base's.
+  const reveal = text => text.slice(text.indexOf(REVEAL_BEGIN), text.indexOf(REVEAL_END));
+  assert.equal(reveal(css), reveal(baseCss));
+  assert.ok(css.slice(end + END.length).startsWith('\n\n' + REVEAL_BEGIN) || css.indexOf(REVEAL_BEGIN) > end);
+  const restRule = /:where\(:root\.egd-design-virtual\) \.egd-canvas-card \{[^}]*\}/;
+  assert.equal(css.match(restRule)[0], baseCss.match(restRule)[0]);
+});
+
+test('added lines: no em dash, no home path', () => {
+  for (const text of [block, section, ...Object.values(HOOKS)]) {
+    assert.doesNotMatch(text, /\u2014/);
+    assert.doesNotMatch(text, /\/Users\//);
+  }
+});
