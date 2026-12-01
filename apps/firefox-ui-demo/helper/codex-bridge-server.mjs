@@ -108,6 +108,7 @@ import { createPlanToolProvider } from './egdesk-plan-tool-provider.mjs'
 import { createAnnotationToolProvider } from './egdesk-annotation-tool-provider.mjs'
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
+import { createTalkResults, talkResultsOn } from './egdesk-talk-results.mjs'
 import { createSettingsTalk } from './egdesk-chat-settings-talk.mjs'
 import { createBoardBindTalk } from './egdesk-board-bind-talk.mjs'
 import { createBoardMembershipTalk } from './egdesk-board-membership-talk.mjs'
@@ -635,6 +636,8 @@ const IN_RUN_MESSAGES_ENABLED = process.env.EGDESK_INRUN_MESSAGES === 'on'
 const engineStall = stallConfigFromEnv(process.env) // developer flag EGDESK_ENGINE_STALL_FIRST_EVENT_MS, default off (L5 c33): { firstEventMs } or null
 const agentReloadReuse = process.env.EGDESK_AGENT_RELOAD_REUSE === 'on' // developer flag, default off (L7 c27)
 const chat = new CodexChatRuntime({
+  // Flag EGDESK_TALK_RESULTS_TO_ENGINE (default off): the engine is told what EG-Desk did in the conversation's last turns (the receipts the person saw). Off: no reader.
+  ...(talkResultsOn() ? { talkResults: input => talkResultsReader(input) } : {}),
   localCapacity,
   engines: engineRegistry,
   contexts,
@@ -894,6 +897,10 @@ const runProjectTalk = process.env.EGDESK_RUN_PROJECT_BY_TALK === 'on'
   : null
 if (procedureTalkOn()) pageToolsWiring?.setProcedureTalk?.({ on: () => procedureTalkOn() && procedureTalk !== null, note: args => procedureTalk?.note(args), toolNote: PROCEDURE_TALK_TOOL_NOTE })
 if (procedureTalkOn()) procedureTalk = createProcedureTalk({ enabled: () => procedureTalkOn(), procedures, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
+// Flag EGDESK_TALK_RESULTS_TO_ENGINE (default off): reads the receipts of the flows that are on now (a flow that is off showed the person nothing); MemBrain's automatic records come with their times.
+const talkResultsReader = createTalkResults({ enabled: () => talkResultsOn(), store: () => chatStore,
+  shown: () => ({ membership: boardMembershipTalk !== null, bind: boardBindTalk !== null, procedure: procedureTalkOn() && procedureTalk !== null, settings: chatSettingsTalk !== null, membrain: membrainOntology !== null }),
+  records: async conversationId => (await membrainOntology?.receipts?.({ conversationId, times: true }))?.receipts ?? null })
 // Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK (default off): a person's words in a DM that ask to put the focused card or the conversation's own chat card into a Board, take it out or take that back.
 const boardMembershipOn = () => process.env.EGDESK_BOARD_MEMBERSHIP_BY_TALK === 'on'
 const boardMembershipTalk = boardMembershipOn()
@@ -1530,6 +1537,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(boardBindTalk ? { boardBindByTalk: true } : {}),
         // Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK (default off): a finished DM turn's message may change which Board the focused card or the conversation's own chat card belongs to.
         ...(boardMembershipTalk ? { boardMembershipByTalk: true } : {}),
+        // Flag EGDESK_TALK_RESULTS_TO_ENGINE (default off): each turn tells the engine the talk receipts of the conversation's last turns (nothing changes on the screen).
+        ...(talkResultsOn() ? { talkResultsToEngine: true } : {}),
         // Flag EGDESK_RUN_PROJECT_BY_TALK (default off): the screen hides the run project chip behind one origin line and asks before a send whether the message names another project.
         ...(runProjectTalk ? { runProjectTalk: true } : {}),
         // Flag EGDESK_MEMO_ASK_BY_TALK (default off): a memo question names its Agent with @이름 and the picker hides.

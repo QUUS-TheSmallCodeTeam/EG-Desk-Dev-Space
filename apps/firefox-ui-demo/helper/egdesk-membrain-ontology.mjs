@@ -749,7 +749,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   const MAX_RECEIPTS = 200
   // Round n: the line says what was recorded (names and values the change-log row stored); a row without such values keeps the line saved at record time.
   const summaryOfRow = (row, graph) => recordSummary(row, { graph, hash: sha }) || (typeof row?.provenance?.autoSummary === 'string' && row.provenance.autoSummary ? row.provenance.autoSummary : autoSummary({}))
-  async function receipts({ conversationId } = {}) {
+  async function receipts({ conversationId, times = false } = {}) {
     if (!autoOn()) return null
     const wanted = typeof conversationId === 'string' ? conversationId.trim() : ''
     if (!wanted || wanted.length > 200) return { status: 'ok', receipts: [] }
@@ -766,7 +766,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       const detail = recordDetail(row, { graph })
       // Lane ONTOLINK: what the line opens in the ontology window, read from the same row (nothing new is stored)
       const target = recordTarget(row)
-      return { changeId: row.changeId, answerId: String(row.provenance.turn.answerId), runId: String(row.provenance.turn.runId ?? ''), state: reverted ? 'reverted' : 'recorded', text: reverted ? MEMBRAIN_AUTO_TEXT.undone(summary) : MEMBRAIN_AUTO_TEXT.recorded(summary), ...(detail ? { detail } : {}), ...(target ? { target } : {}) }
+      return { changeId: row.changeId, answerId: String(row.provenance.turn.answerId), runId: String(row.provenance.turn.runId ?? ''), state: reverted ? 'reverted' : 'recorded', text: reverted ? MEMBRAIN_AUTO_TEXT.undone(summary) : MEMBRAIN_AUTO_TEXT.recorded(summary), ...(detail ? { detail } : {}), ...(target ? { target } : {}), ...(times === true ? { at: row.at ?? null } : {}) } // times: only the engine's talk results ask (flag EGDESK_TALK_RESULTS_TO_ENGINE)
     }) }
   }
 

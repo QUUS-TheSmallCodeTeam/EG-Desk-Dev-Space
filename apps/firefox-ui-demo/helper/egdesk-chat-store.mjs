@@ -1203,6 +1203,25 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
         .map(r => ({ ...parse(r.details_json), turnsSince: Number(later.get(row.local_conversation_id, r.seq).n) }))
         .filter(d => typeof d.runId === 'string' && typeof d.text === 'string' && typeof d.cardId === 'string').reverse()
     },
+    /**
+     * Flag EGDESK_TALK_RESULTS_TO_ENGINE (default off in the callers): the talk receipts of the conversation's last `turns` human messages, read only.
+     * The window opens at the oldest of the last `turns` human messages before the request `requestId` (before now when that request is not accepted here).
+     * → { fromTs, rows: [{ kind, seq, ts, runId, action, text }] } oldest first; kind is the stored event name. Nothing is written.
+     */
+    listTalkReceiptWindow(clientThreadId, { turns = 3, requestId = null } = {}) {
+      ensureOpen()
+      const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
+      if (!row) return { fromTs: null, rows: [] }
+      const count = Number.isInteger(turns) && turns >= 1 && turns <= 20 ? turns : 3
+      const id = row.local_conversation_id
+      const own = typeof requestId === 'string' && requestId ? q.event.get(id, `request:${requestId}:accepted`) : null
+      const upper = own ? own.seq : Number.MAX_SAFE_INTEGER
+      const marks = db.prepare("SELECT seq, ts FROM events WHERE local_conversation_id=? AND event='message.accepted' AND seq<? ORDER BY seq DESC LIMIT ?").all(id, upper, count)
+      const from = marks.length === count ? marks[count - 1] : { seq: 0, ts: 0 }
+      const rows = db.prepare("SELECT seq, ts, event, details_json FROM events WHERE local_conversation_id=? AND seq>? AND seq<? AND event IN ('chat.card.board.talk','chat.board.talk','chat.procedure.talk','chat.settings.talk') ORDER BY seq ASC LIMIT 200").all(id, from.seq, upper)
+        .map(r => { const d = parse(r.details_json); return d && typeof d.runId === 'string' && typeof d.text === 'string' ? { kind: r.event, seq: r.seq, ts: r.ts, runId: d.runId, action: typeof d.action === 'string' ? d.action : null, text: d.text } : null }).filter(Boolean)
+      return { fromTs: from.ts, rows }
+    },
     /** CHAT-10: the room's members in order: [{memberKey, kind, profileId, role, addedAt, label}]. */
     listRoomMembers(clientThreadId) { ensureOpen(); return roomAnswer(requireThread(clientThreadId)) },
     /**

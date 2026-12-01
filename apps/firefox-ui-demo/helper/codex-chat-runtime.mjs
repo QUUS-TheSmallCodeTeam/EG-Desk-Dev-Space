@@ -176,6 +176,7 @@ import { NO as MEMORY_NO, REAL_CLOCK as MEMORY_CLOCK, YES as MEMORY_YES, allowsP
 import { safeId as memoryPageId } from './egdesk-wiki-adapter.mjs'
 import { predicateQuestion, sha256Hex } from './egdesk-decision-questions.mjs'
 import { readNowWorkspaceFile, workspaceCandidates } from './egdesk-prefetch.mjs'
+import { TALK_RESULTS_KEY } from './egdesk-talk-results.mjs' // round n: what EG-Desk did in this conversation after the recent answers (flag EGDESK_TALK_RESULTS_TO_ENGINE; absent when off)
 import { TALK_NOTE_KEY, talkRequestsNote } from './egdesk-talk-note.mjs' // round n: requests EG-Desk handles itself after the answer (by-talk flags; absent with all of them off)
 import { NUNCHI_KEY, beginNunchi, noteNunchi, nunchiReceiptFor, recentNunchi, settleNunchi, standingNunchi } from './egdesk-nunchi-runtime.mjs'
 import { CONTRADICTION_LIMITS, contradictionPairs, judgeContradictions, judgeRecordConflict, settledRecordText } from './egdesk-record-settled.mjs'
@@ -820,7 +821,8 @@ export function placeOriginChoice({ boundBoardId = null, cardBoardId = null, boa
 }
 
 export class CodexChatRuntime {
-  constructor({ request, respond, engines = null, localCapacity = null, emit = () => {}, emitLegacy = () => {}, verifyFile = verifyLocalFile, now = Date.now, contexts = null, toolProviders = [], agentReloadReuse = false, expectedProcessConfiguration = null, store = null, requireStore = false, getOwnerKey = () => null, qaReady = () => true, getNativeContractFingerprint = () => null, getBoardPeerContract = () => null, getSteerContract = () => null, getThreadDelete = () => false, profiles = null, resolveProjectWorkspace = null, resolveRunProjectOrigin = null, mcpServerKind = null, computerControlPolicy = null, computerControlStore = null, onComputerControlChange = () => {}, hostLease = null, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = handle => clearTimeout(handle), decisionContext = null, monotonicNow = () => performance.now(), ownTools = null, roomAccount = null, engineStall = null, procedures = null }) {
+  constructor({ request, respond, engines = null, localCapacity = null, emit = () => {}, emitLegacy = () => {}, verifyFile = verifyLocalFile, now = Date.now, contexts = null, toolProviders = [], agentReloadReuse = false, expectedProcessConfiguration = null, store = null, requireStore = false, getOwnerKey = () => null, qaReady = () => true, getNativeContractFingerprint = () => null, getBoardPeerContract = () => null, getSteerContract = () => null, getThreadDelete = () => false, profiles = null, resolveProjectWorkspace = null, resolveRunProjectOrigin = null, mcpServerKind = null, computerControlPolicy = null, computerControlStore = null, onComputerControlChange = () => {}, hostLease = null, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = handle => clearTimeout(handle), decisionContext = null, monotonicNow = () => performance.now(), ownTools = null, roomAccount = null, engineStall = null, procedures = null, talkResults = null }) {
+    this.talkResults = typeof talkResults === 'function' ? talkResults : null // flag EGDESK_TALK_RESULTS_TO_ENGINE: the bridge gives the reader only while the flag is on
     Object.assign(this, { emitEvent: emit, emitLegacy, verifyFile, now, setTimer, clearTimer, monotonicNow })
     if (resolveProjectWorkspace !== null && typeof resolveProjectWorkspace !== 'function') throw new TypeError('resolveProjectWorkspace must be a server-owned callback')
     this.resolveProjectWorkspace = resolveProjectWorkspace
@@ -2796,8 +2798,11 @@ export class CodexChatRuntime {
     if (stoppedCommand) { this.stoppedCommands.delete(context.clientThreadId); context.stoppedCommand = stoppedCommand }
     // Round n (talknote): the engine is told, in fixed words, which requests EG-Desk handles itself after this answer. null with every by-talk flag off, and then nothing is added.
     const talkNote = bounded || context.stateless ? null : talkRequestsNote({ boardRoom: Boolean(context.board) || body.boardId != null || Object.hasOwn(context, 'boardActor') })
+    // Round n (talkfacts, flag EGDESK_TALK_RESULTS_TO_ENGINE): the receipt lines the person saw in this conversation's last turns (what EG-Desk did, done or taken back). No reader (flag off): nothing is read, nothing is awaited, nothing is added.
+    let talkResults = null
+    if (!bounded && !context.stateless && this.talkResults) { try { const block = await this.talkResults({ clientThreadId: context.clientThreadId, conversationId: context.conversationId ?? null, requestId: context.requestId ?? null }); talkResults = typeof block === 'string' && block ? block : null } catch { talkResults = null } }
     const extraContext = bounded ? {} : { ...(context.extraContext || {}), ...decisionExtra, ...channel, ...(shares.length ? { egdesk_shared_messages: sharedMessagesBlock(shares) } : {}),
-      ...(postedInstead ? { [POSTED_ANSWER_KEY]: postedAnswerBlock(postedInstead) } : {}), ...(stoppedCommand ? { [STOPPED_COMMAND_KEY]: stoppedCommandBlock(stoppedCommand) } : {}), ...(talkNote ? { [TALK_NOTE_KEY]: talkNote } : {}) }
+      ...(postedInstead ? { [POSTED_ANSWER_KEY]: postedAnswerBlock(postedInstead) } : {}), ...(stoppedCommand ? { [STOPPED_COMMAND_KEY]: stoppedCommandBlock(stoppedCommand) } : {}), ...(talkNote ? { [TALK_NOTE_KEY]: talkNote } : {}), ...(talkResults ? { [TALK_RESULTS_KEY]: talkResults } : {}) }
     const toolContext = this.additionalToolContext(preparedProviders)
     if (Object.keys(extraContext).some(key => toolContext && Object.hasOwn(toolContext, key))) throw chatError('INVALID_TOOL_PROVIDER', 'Tool providers returned conflicting native context keys', 500)
     const additionalContext = Object.keys(extraContext).length
