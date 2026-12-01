@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { candidatesFromOntologyGraph, planTimelineTransition } from './egdesk-context-setup.mjs'
 import { AGENT_SCOPE_TEXT, graphForAgent } from './egdesk-ontology-agent-scope.mjs'
-import { MEMBRAIN_FACT_TEXT, MEMBRAIN_NEW_THING_TEXT, askRememberPrev, cleanPrev, factConfirmText, multiFactConfirmText, multiThingPrompt, newFactConfirmText, newThingNamePrompt, planFact, prevFactConfirmText, readMultiThings } from './egdesk-membrain-facts.mjs'
+import { MEMBRAIN_FACT_TEXT, MEMBRAIN_NEW_THING_TEXT, askRememberPrev, cleanPrev, factConfirmText, multiFactConfirmText, multiThingPrompt, recordedFactNames, cleanFactRecent, newFactConfirmText, newThingNamePrompt, planFact, prevFactConfirmText, readMultiThings } from './egdesk-membrain-facts.mjs'
 import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_PART } from './egdesk-membrain-branch.mjs'
@@ -389,7 +389,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
         const isMulti = found.status === 'new_facts'
         const isNew = found.status === 'new_fact' || isMulti
         const proposalId = `prop-${randomUUID()}`
-        pending.set(proposalId, { proposalId, kind: 'fact', aboutConceptId: isNew ? null : found.fact.conceptId, title: isNew ? null : found.fact.label, message: content, ...(isNew ? { newThing: true } : {}), ...(isMulti ? { multi: { count: found.count, plus: found.plus === true } } : {}), ...(fromAnswer ? { fromAnswer: true } : {}),
+        pending.set(proposalId, { proposalId, kind: 'fact', aboutConceptId: isNew ? null : found.fact.conceptId, title: isNew ? null : found.fact.label, message: content, ...(isNew ? { newThing: true } : {}), ...(isMulti ? { multi: { count: found.count, plus: found.plus === true, ...(factRecentOn() ? { recent: cleanFactRecent(await earlierOf(turn, text)) } : {}) } } : {}), ...(fromAnswer ? { fromAnswer: true } : {}),
           turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null, ...(agent ? { agent } : {}) })
         trim(pending, MAX_PENDING)
         const sentence = isMulti ? multiFactConfirmText({ message: content, count: found.count, plus: found.plus === true, fromAnswer }) : isNew ? newFactConfirmText({ message: content, fromAnswer }) : fromAnswer ? prevFactConfirmText({ label: found.fact.label, message: content }) : factConfirmText({ label: found.fact.label, message: content })
@@ -464,7 +464,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       if (entry.multi) {
         // Round m (L182): the engine names the things and one fact line each; a name the graph already has is that thing; everything is one change (one revert removes it all)
         if (!newThingOn() || !multiThingOn()) return fail(job, 'disabled')
-        const named = await ask(multiThingPrompt({ message: entry.message, count: entry.multi.count, maxChars: MAX_CONCEPT_NAME }))
+        const named = await ask(multiThingPrompt({ message: entry.message, count: entry.multi.count, maxChars: MAX_CONCEPT_NAME, ...(factRecentOn() ? { earlier: entry.multi.recent ?? [], known: recordedFactNames(graphForAgent(graph, entry.agent?.profileId ?? null)) } : {}) }))
         if (!('raw' in named)) return fail(job, named.reason)
         const read = readMultiThings(named.raw, { checkName: raw => checkConceptName(raw) })
         if (!read.things) return fail(job, read.reason)
