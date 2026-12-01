@@ -11855,8 +11855,8 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
    No colour literal here: every value is mixed from the approved tokens, so light, dark and forced themes follow by
    themselves. Shadows add a tight contact layer and a wide ambient layer on top of the scheme's own shadow token. */
 :root.egd-design-virtual {
-  --egdv-radius-card: 14px;
-  --egdv-radius-card-inner: 13px; /* card radius minus its 1px edge */
+  --egdv-radius-card: 18px; /* v3 T: was 14px */
+  --egdv-radius-card-inner: 17px; /* card radius minus its 1px edge */
   --egdv-radius-chrome: 18px;
   --egdv-radius-control: 10px;
   --egdv-radius-chip: 16px; /* half the 32px chip: a pill on one line, a soft box on two */
@@ -11870,7 +11870,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   --egdv-sheen: inset 0 1px 0 var(--egdv-rim);
   --egdv-well: color-mix(in srgb, var(--egd-on-surface) 5%, var(--egd-surface-elevated));
   --egdv-well-hover: color-mix(in srgb, var(--egd-on-surface) 8%, var(--egd-surface-elevated));
-  --egdv-glass: color-mix(in srgb, var(--egd-surface-elevated) 94%, transparent); /* v2 C: 82% let page text read through the tool bar */
+  --egdv-glass: var(--egd-surface-elevated); /* v3 T: solid. A blur cannot soften remote page content, so 82% and 94% let page text read through */
   --egdv-header-tint: color-mix(in srgb, var(--egd-primary) 7%, var(--egd-surface-elevated));
   --egdv-glow: color-mix(in srgb, var(--egd-primary) 34%, transparent);
   --egdv-glow-soft: color-mix(in srgb, var(--egd-primary) 14%, transparent);
@@ -12565,6 +12565,161 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 /* EGD-DESIGN-V2-C-END */
 
 /* EGD-DESIGN-V3-T-BEGIN v3 lane T: elevation, radius, edges, floating chrome surfaces, low-zoom tiles */
+/* Seen in the real window after v2: at 29% on and off still looked the same. Two reasons. (1) A far-out card is not drawn
+   as the card at all but as its summary tile (.egd-semantic-proxy, already in screen pixels), which the look never styled:
+   a white box with three lines of text. (2) The shadow of a full card was soft enough to vanish in the narrow gaps between
+   cards. Lane T: the tile becomes the same object as the card (warm solid face, round corner, hairline, top light, two-layer
+   height, icon in a tinted disc, kind as a small pill); card shadows get a screen-pixel hairline and a firmer near layer;
+   floating chrome is solid (a blur cannot soften remote page content, so glass let page text read through); the Board frame
+   and its tags are quieter. Round-1 token values changed by this lane: --egdv-radius-card 14 to 18px, -inner 13 to 17px,
+   --egdv-glass 94% to solid. Paint only. Held by scripts/egdesk-design-v3-t.test.mjs. */
+:root.egd-design-virtual {
+  --egdv-t-radius-tile: 16px;
+  --egdv-t-radius-marker: 11px;
+  --egdv-t-dur: 180ms;
+  --egdv-t-surface: var(--egd-surface-elevated);
+  --egdv-t-hairline: color-mix(in srgb, var(--egd-on-surface) 7%, transparent);
+  --egdv-t-hairline-live: color-mix(in srgb, var(--egd-on-surface) 13%, transparent);
+  --egdv-t-ink-near: color-mix(in srgb, var(--egd-avatar-ink) 20%, transparent);
+  --egdv-t-ink-far: color-mix(in srgb, color-mix(in srgb, var(--egd-wood-line) 30%, var(--egd-avatar-ink)) 38%, transparent);
+  --egdv-t-ink-deep: color-mix(in srgb, color-mix(in srgb, var(--egd-wood-line) 20%, var(--egd-avatar-ink)) 44%, transparent);
+  --egdv-t-disc: color-mix(in srgb, var(--egd-primary) 10%, var(--egd-surface-elevated));
+  --egdv-t-disc-ink: color-mix(in srgb, var(--egd-primary) 55%, var(--egd-on-surface-variant));
+  --egdv-t-pill: var(--egdv-well);
+  --egdv-t-tile-bar: transparent;
+  --egdv-t-region-line: color-mix(in srgb, var(--egd-primary) 40%, transparent);
+  --egdv-t-shadow-tile: 0 1px 2px var(--egdv-t-ink-near), 0 12px 26px -8px var(--egdv-t-ink-far);
+  --egdv-t-shadow-tile-hover: 0 3px 8px -1px var(--egdv-t-ink-near), 0 20px 40px -10px var(--egdv-t-ink-deep);
+  --egdv-t-shadow-tile-lift: 0 4px 10px -1px var(--egdv-t-ink-near), 0 26px 52px -12px var(--egdv-t-ink-deep);
+  --egdv-t-shadow-float: 0 1px 2px var(--egdv-t-ink-near), 0 6px 14px -6px var(--egdv-t-ink-near), 0 22px 48px -14px var(--egdv-t-ink-deep);
+}
+
+/* ---- card height (every card kind). --egdv-t-k is 1 at 100% and above and 1/zoom below it, so lengths are screen pixels
+   when zoomed out. Four layers: a hairline that only exists below 100% (there the 1px card edge is thinner than a screen
+   pixel), a firm near shadow that still reads in a narrow gap, a wide soft one, and the scheme's own shadow token. The
+   hover and focus rules of the first pass read these tokens. ---- */
+:root.egd-design-virtual #egd-canvas-viewport {
+  --egdv-t-k: max(1, 1 / var(--egd-camera-zoom, 1));
+  --egdv-t-hair: min(calc(1px * var(--egdv-t-k)), calc((var(--egdv-t-k) - 1) * 999px));
+  --egdv-shadow-rest: 0 0 0 var(--egdv-t-hair) var(--egdv-t-hairline-live),
+    0 calc(2px * var(--egdv-t-k)) calc(7px * var(--egdv-t-k)) var(--egdv-t-ink-near),
+    0 calc(18px * var(--egdv-t-k)) calc(40px * var(--egdv-t-k)) calc(-10px * var(--egdv-t-k)) var(--egdv-t-ink-far),
+    var(--egd-card-shadow);
+  --egdv-shadow-hover: 0 0 0 var(--egdv-t-hair) var(--egdv-t-hairline-live),
+    0 calc(4px * var(--egdv-t-k)) calc(12px * var(--egdv-t-k)) var(--egdv-t-ink-near),
+    0 calc(28px * var(--egdv-t-k)) calc(56px * var(--egdv-t-k)) calc(-12px * var(--egdv-t-k)) var(--egdv-t-ink-deep),
+    var(--egd-card-shadow);
+  --egdv-shadow-lift: 0 0 0 var(--egdv-t-hair) var(--egdv-t-hairline-live),
+    0 calc(6px * var(--egdv-t-k)) calc(16px * var(--egdv-t-k)) var(--egdv-t-ink-near),
+    0 calc(38px * var(--egdv-t-k)) calc(76px * var(--egdv-t-k)) calc(-16px * var(--egdv-t-k)) var(--egdv-t-ink-deep),
+    var(--egd-card-shadow-active);
+}
+
+/* ---- low-zoom tile: the same object as the card. The tile cancels the camera scale, so every length here is a screen
+   pixel. Its box, its text sizes and its hiding rules for small frames stay with the base rules. ---- */
+:root.egd-design-virtual .egd-canvas-card > .egd-semantic-proxy,
+:root.egd-design-virtual #egd-canvas-layer > .egd-semantic-cluster {
+  border-color: var(--egdv-t-hairline-live);
+  background: var(--egdv-t-surface);
+  box-shadow: var(--egdv-sheen), var(--egdv-t-shadow-tile);
+  transition: box-shadow var(--egdv-t-dur) var(--egdv-ease), border-color var(--egdv-t-dur) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-canvas-card > .egd-semantic-proxy[data-lod="outline"]:not([data-briefing-active="true"]),
+:root.egd-design-virtual #egd-canvas-layer > .egd-semantic-cluster {
+  border-radius: var(--egdv-t-radius-tile);
+}
+:root.egd-design-virtual .egd-canvas-card > .egd-semantic-proxy[data-lod="marker"]:not([data-briefing-active="true"]) {
+  border-radius: var(--egdv-t-radius-marker);
+}
+/* Pointing at a tile lifts it; the face stays the same warm white (the base swapped in a grey fill and a hard line). */
+:root.egd-design-virtual .egd-canvas-card > .egd-semantic-proxy:hover,
+:root.egd-design-virtual #egd-canvas-layer > .egd-semantic-cluster:hover {
+  border-color: var(--egdv-edge);
+  background: var(--egdv-t-surface);
+  box-shadow: var(--egdv-sheen), var(--egdv-t-shadow-tile-hover);
+}
+/* The focused or selected tile keeps the base 2px selection edge and gains the light and the highest shadow. */
+:root.egd-design-virtual .egd-canvas-card:is(.egd-entity-active, .egd-entity-selected) > .egd-semantic-proxy {
+  border-color: var(--egd-card-selection);
+}
+:root.egd-design-virtual .egd-canvas-card.egd-entity-active > .egd-semantic-proxy {
+  box-shadow: var(--egdv-sheen), 0 0 0 4px var(--egdv-glow-soft), 0 0 22px 1px var(--egdv-glow), var(--egdv-t-shadow-tile-lift);
+}
+/* The 2px colour bar across the top gives way to the top light (it returns with 'more contrast'). */
+:root.egd-design-virtual .egd-canvas-card > .egd-semantic-proxy[data-lod="outline"]::before { background: var(--egdv-t-tile-bar); }
+/* Icon in a tinted disc: the icon box (32px, the drawing inside is 18px) keeps its size and place and becomes the disc. */
+:root.egd-design-virtual .egd-semantic-proxy[data-lod="outline"]:not([data-briefing-active="true"]) .egd-semantic-icon {
+  border-radius: 50%;
+  background: var(--egdv-t-disc);
+  color: var(--egdv-t-disc-ink);
+}
+/* Kind word as a small pill: the fill is widened by two side shadows, so the word's box does not change. */
+:root.egd-design-virtual .egd-semantic-proxy[data-lod="outline"]:not([data-briefing-active="true"]) .egd-semantic-type {
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-t-pill);
+  box-shadow: -7px 0 0 var(--egdv-t-pill), 7px 0 0 var(--egdv-t-pill);
+}
+/* Title first, source last: the title takes the full ink, the source stays in the quiet ink (both pinned at 4.5:1). */
+:root.egd-design-virtual .egd-semantic-proxy .egd-semantic-label { color: var(--egd-on-surface); }
+:root.egd-design-virtual .egd-semantic-proxy .egd-semantic-source { color: var(--egd-on-surface-variant); }
+
+/* ---- floating chrome: solid warm white, one height family. The round-1 blur is switched off: with a solid face it
+   paints nothing, and over remote page content it never blurred. ---- */
+:root.egd-design-virtual :is(#egd-dock, #egd-preset-bag, #egd-zoom-indicator) {
+  border-color: var(--egdv-t-hairline-live);
+  background: var(--egdv-t-surface);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: var(--egdv-sheen), var(--egdv-t-shadow-float);
+}
+:root.egd-design-virtual #egd-desk-minimap {
+  border-color: var(--egdv-t-hairline-live);
+  background: var(--egdv-t-surface);
+  box-shadow: var(--egdv-sheen), var(--egdv-t-shadow-float);
+}
+:root.egd-design-virtual :is(#egd-hud, #egd-hud[data-app="chat"], #egd-agenda-switcher, #egd-rail-search-results, .egd-dock-menu, .egd-resource-detail) {
+  border-color: var(--egdv-t-hairline-live);
+  box-shadow: var(--egdv-sheen), var(--egdv-t-shadow-float);
+}
+/* The top bar is a solid shelf already; its falling shadow joins the same ink family. */
+:root.egd-design-virtual #egd-desk-rail {
+  box-shadow: inset 0 1px 0 var(--egdv-rim), 0 1px 2px var(--egdv-t-ink-near), 0 14px 30px -14px var(--egdv-t-ink-far);
+}
+
+/* ---- Board frame and tags: the v2 frame read as a thick grey-green band at 29%. Now a thin tinted line with light inside
+   only; the name tag over a far Board and the topic tags are small solid chips of the same family. With 'more contrast'
+   the base lines stay. ---- */
+@media (prefers-contrast: no-preference) {
+  :root.egd-design-virtual .egd-board-region[data-active="true"] {
+    border-color: var(--egdv-t-region-line);
+    box-shadow: inset 0 0 calc(48px * var(--egd-board-label-scale, 1)) calc(-18px * var(--egd-board-label-scale, 1)) var(--egdv-glow-soft);
+  }
+  :root.egd-design-virtual #egd-canvas-layer[data-egd-board-label="far"] .egd-board-region-title {
+    border-color: var(--egdv-t-hairline-live);
+    background: var(--egdv-t-surface);
+    box-shadow: var(--egdv-sheen), 0 1px 2px var(--egdv-t-ink-near), 0 8px 18px -8px var(--egdv-t-ink-far);
+  }
+  :root.egd-design-virtual #egd-canvas-layer[data-egd-board-label="far"] .egd-board-region[data-active="true"] .egd-board-region-title {
+    border-color: var(--egdv-glow);
+  }
+  :root.egd-design-virtual .egd-board-region-topic {
+    border-color: var(--egdv-t-hairline);
+    box-shadow: 0 1px 2px var(--egdv-ink-contact);
+  }
+}
+
+/* ---- respect the person's settings (the shared reduced-motion rule of the first pass covers every egd- element) ---- */
+:root.egd-design-virtual[data-egd-motion="reduce"] :is(.egd-semantic-proxy, .egd-semantic-cluster) { transition: none; }
+@media (prefers-contrast: more), (forced-colors: active), (prefers-reduced-transparency: reduce) {
+  :root.egd-design-virtual {
+    --egdv-t-hairline: var(--egd-outline);
+    --egdv-t-hairline-live: var(--egd-outline);
+    --egdv-t-disc: transparent;
+    --egdv-t-disc-ink: var(--egd-on-surface-variant);
+    --egdv-t-pill: transparent;
+    --egdv-t-tile-bar: color-mix(in srgb, var(--egd-primary) 35%, var(--egd-surface-elevated));
+  }
+}
 /* EGD-DESIGN-V3-T-END */
 
 /* EGD-DESIGN-V3-A1-BEGIN v3 lane A1: browser and chat card internals, reveal-on-intent chrome, tonal controls */
