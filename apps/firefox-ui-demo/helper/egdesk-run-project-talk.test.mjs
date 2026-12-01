@@ -163,7 +163,10 @@ test('7: when a send is asked: facts only; a blocked or unconfirmed room is neve
 // ---- the surface's own code, cut out and run with plain stand-ins ----
 const surfacePath = path.join(appDir, 'overlay/JS/eg-desk-surface.uc.js')
 const surface = fs.readFileSync(surfacePath, 'utf8')
-const baseSurface = execFileSync('git', ['show', `${BASE}:${path.relative(repoRoot, surfacePath)}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 })
+// Without git (the full gate's environment) the base commit cannot be read: the comparisons with it are skipped with this reason, the rest of the file runs.
+let baseSurface = null, baseSkip = false
+try { baseSurface = execFileSync('git', ['show', `${BASE}:${path.relative(repoRoot, surfacePath)}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) }
+catch (error) { baseSkip = `base commit ${BASE} cannot be read with git here (${error.code || error.status || 'failed'}): the comparison with the base surface is skipped` }
 function block(text, head) {
   const start = text.indexOf(head)
   assert.ok(start >= 0, `found: ${head}`)
@@ -184,7 +187,7 @@ function projectControl(text, { runProjectTalkUi, room, target = null }) {
 }
 const testids = node => [node.attrs?.data?.testid, ...(node.children || []).filter(child => typeof child === 'object').flatMap(testids)].filter(Boolean)
 
-test('8: screen: with an inherited project the chip and its panel button are gone and one origin line stands; off draws exactly what the base draws', () => {
+test('8: screen: with an inherited project the chip and its panel button are gone and one origin line stands; off draws exactly what the base draws', { skip: baseSkip }, () => {
   const on = projectControl(surface, { runProjectTalkUi: true, room: connected('board') })
   assert.deepEqual(testids(on), ['chat-project-origin'])
   assert.equal(on.attrs.data.source, 'board'); assert.equal(on.attrs.role, 'status'); assert.equal(on.attrs.title, '/Users/someone/EG-Desk Agenda')
@@ -204,7 +207,7 @@ test('8: screen: with an inherited project the chip and its panel button are gon
   }
 })
 
-test('9: screen: the send block is the base commit\'s code, byte for byte; sendMessage only gained its one guarded first line', () => {
+test('9: screen: the send block is the base commit\'s code, byte for byte; sendMessage only gained its one guarded first line', { skip: baseSkip }, () => {
   for (const head of ['  function chatRoomProjectSendBlock(thread) {', '  function chatRequestProjectCandidates() {']) assert.equal(block(surface, head), block(baseSurface, head))
   const guard = "        if (state.codex.runProjectTalkUi === true && options.runProjectTalkDone !== true && typeof this?.runProjectTalkSend === 'function') return this.runProjectTalkSend(options);\n"
   assert.equal(block(surface, '      async sendMessage(options = {}) {').replace(guard, ''), block(baseSurface, '      async sendMessage(options = {}) {'))
@@ -341,7 +344,8 @@ test('15: declared: the egress line, the real-engine list and the capability spr
   // one place for the sentences: the helper re-exports the screen module's constant; no em dash
   assert.equal(RUN_PROJECT_TALK_TEXT, Talk.RUN_PROJECT_TALK_TEXT)
   for (const text of [RUN_PROJECT_TALK_TEXT.origin('가'), RUN_PROJECT_TALK_TEXT.receipt('가')]) assert.doesNotMatch(text, /\u2014/)
-  assert.equal(surface.split('폴더에서 실행').length, baseSurface.split('폴더에서 실행').length); assert.equal(surface.includes('에서 실행해요'), false)
+  if (baseSurface != null) assert.equal(surface.split('폴더에서 실행').length, baseSurface.split('폴더에서 실행').length)
+  assert.equal(surface.includes('에서 실행해요'), false)
 })
 
 // ---- lane PROJ2: the press shows at once as a request on its way (existing screen states only) ----
@@ -458,7 +462,7 @@ test('18: the draft or the room moved while the judgment was open: nothing is se
   await fine.bridge.runProjectTalkSend({}); assert.equal(fine.log.sends.length, 1); assert.deepEqual(fineShown, [])
 })
 
-test('19: off: the status line and the composer block give exactly what the base gives; the new words live in the one constant', () => {
+test('19: off: the status line and the composer block give exactly what the base gives; the new words live in the one constant', { skip: baseSkip }, () => {
   const baseStatus = ({ requests = [], run = null }) => {
     const source = cut(baseSurface, '        const pending = threadRequests.find(', ': codexRunLabel(run);')
     return new Function('threadRequests', 'activeThread', 'run', 'codex', 'bindingHeld', 'codexRunLabel', `${source}\nreturn { status, statusText, pending: pending ? pending.status : null };`)(
