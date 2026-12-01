@@ -47,12 +47,14 @@ export function watchDesignVirtual({ prefs, rootEl, onUnload } = {}) {
   const sync = () => applyDesignVirtual(rootEl, designVirtualOn(prefs, capability));
   // Round m (L187): the bridge capability may arrive after the start; each report re-applies (the pref still counts). Returns whether the look is on.
   const setCapability = value => { capability = value === true ? true : value === false ? false : null; return sync(); };
+  // Lane n-memo2: what the root shows now, for words that differ with the look (the memo question bubble). Reads only.
+  const isOn = () => { try { return rootEl?.classList?.contains(DESIGN_VIRTUAL_CLASS) === true; } catch { return false; } };
   sync();
-  if (typeof prefs?.addObserver !== 'function' || typeof prefs?.removeObserver !== 'function') return Object.assign(() => {}, { setCapability });
+  if (typeof prefs?.addObserver !== 'function' || typeof prefs?.removeObserver !== 'function') return Object.assign(() => {}, { setCapability, isOn });
   const observer = { observe(_subject, topic, name) { if (topic === 'nsPref:changed' && name === DESIGN_VIRTUAL_PREF) sync(); } };
   let attached = false;
   try { prefs.addObserver(DESIGN_VIRTUAL_PREF, observer); attached = true; } catch {}
   const stop = () => { if (!attached) return; attached = false; try { prefs.removeObserver(DESIGN_VIRTUAL_PREF, observer); } catch {} };
   if (attached) { try { onUnload?.(stop); } catch {} }
-  return Object.assign(stop, { setCapability });
+  return Object.assign(stop, { setCapability, isOn });
 }

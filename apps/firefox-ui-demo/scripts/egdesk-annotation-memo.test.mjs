@@ -628,6 +628,7 @@ function memoDispatchBridgeSource() {
     'codexThreadAgentProfile', 'codexThreadToolMode', 'codexThreadSystemPrompt', 'codexThreadRuntimeConfig',
     'createAcceptedReceiptWatch', 'rememberAcceptedInputReceipt',
     'browserToolRefreshSelection', 'browserToolSelectedSources', 'browserToolSameUrl', 'browserToolRoomKeyFor',
+    'cardLabelForViewportRail', // lane n-memo2: a memo on the Chat window is named by that window's title
   ].map(memoSurfaceFunction).join('\n');
   return `let cardSeq = 0;\n${memoSurfaceSource.slice(projectStart, projectEnd)}\n${functions}\n${bridge}\n${memoSurfaceSource.slice(memoStart, memoEnd)}\nreturn { bridge: installCodexBridge(), askMemoAgent, attachMemoRepliesFromRun, renderMemoCard, spawnMemoCard };`;
 }
@@ -751,7 +752,8 @@ function memoDispatchHarness({ active = 'dm-rio', existing = true, conversation 
     querySelectorAll: selector => selector === '.egd-memo-card' ? roots : [] };
   const chatFocus = { kind: 'synthetic-chat-composer', isConnected: true };
   const chatFocusOwners = new Set([chatFocus]);
-  const chatCard = { id: 'synthetic-chat-card', isConnected: true,
+  const chatTitle = { textContent: 'Chat' };
+  const chatCard = { id: 'synthetic-chat-card', isConnected: true, querySelector: selector => selector === '.egd-chat-card-title' ? chatTitle : null,
     classList: { contains: name => name === 'egd-chat-card' }, contains: node => chatFocusOwners.has(node) };
   focusEntities.set(chatCard.id, chatCard);
   // In-memory focus surrogate only. If requested, model compact Chat taking
@@ -836,6 +838,7 @@ function memoDispatchHarness({ active = 'dm-rio', existing = true, conversation 
     target: () => state.codex.threads.find(thread => thread.profileEnabled && thread.agentProfileId === 'rio'),
     other: () => state.codex.threads.find(thread => thread.id === 'unrelated-room'),
     sends: () => effects.requests.filter(request => request.path === '/chat/send'),
+    chatCardId: chatCard.id, setChatTitle: text => { chatTitle.textContent = text; },
     projectReads: () => effects.requests.filter(request => request.path === '/v1/files/projects/room-default'),
     setProject: value => { project = value; },
     hold(path, skip = 0) {
@@ -2045,4 +2048,135 @@ test('memo ask by talk (flag off): the picker decides, a picker that no longer s
   await memo.click();
   assert.equal(h.sends().length, 0);
   assert.match(h.notices.join(' '), /상태가 바뀌었거나 준비되지 않아 질문을 보내지 않았습니다/);
+});
+
+// Lane n-memo2 (1): the Chat bubble of a memo question shows "메모 #1", not the record id. Display only, canonical look only.
+test('memo2 display: the bubble head reads 메모 #N; any other text is unchanged', () => {
+  const draft = Memo.memoAskDraft(Memo.createMemoRecord({ id: 'memo-mx4kqyt4-0ae219', seq: 1, point: { x: 1, y: 2 }, text: '회의 메모: 화요일', now: 1 }),
+    { agentId: 'rio', question: '요약해줘.', target: 'Codex 132' });
+  assert.equal(draft.text, '[메모 #1 · memo-mx4kqyt4-0ae219]\n\n회의 메모: 화요일\n\n대상: Codex 132\n\n질문: 요약해줘.', 'the engine text keeps the id');
+  assert.equal(Memo.memoAskDisplayText(draft.text), '메모 #1\n\n회의 메모: 화요일\n\n대상: Codex 132\n\n질문: 요약해줘.');
+  assert.equal(Memo.memoAskDisplayText('[메모 · memo-a]\n\n본문'), '메모\n\n본문', 'a memo without a number');
+  for (const same of ['', '안녕하세요', '앞 글 [메모 #1 · memo-a]\n뒤', '[메모 #1 · memo-a] 같은 줄 글', '[메모 #1]\n본문', '[메모 #x · memo-a]\n본문', '[메모 #1 · memo a]\n본문'])
+    assert.equal(Memo.memoAskDisplayText(same), same);
+  assert.equal(Memo.memoAskDisplayText(undefined), undefined);
+  assert.doesNotMatch(Memo.memoAskDisplayText(draft.text), /—/);
+});
+
+test('memo2 display: the surface shows it only while the canonical look is on; off is the stored text byte for byte', () => {
+  const text = '[메모 #1 · memo-mx4kqyt4-0ae219]\n\n본문\n\n질문: 요약해줘.';
+  const shown = watch => Function('designVirtualWatch', 'MemoState', `${memoSurfaceFunction('memoAskShownText')}\nreturn memoAskShownText;`)(watch, Memo)(text);
+  assert.equal(shown({ isOn: () => true }), '메모 #1\n\n본문\n\n질문: 요약해줘.');
+  assert.equal(shown({ isOn: () => false }), text);
+  assert.equal(shown(null), text, 'the look module did not load');
+  assert.equal(shown({ isOn() { throw new Error('x'); } }), text);
+  // Not yet declared (temporal dead zone) or absent from a test slice: the text as it is.
+  assert.equal(Function(`${memoSurfaceFunction('memoAskShownText')}\nconst out = memoAskShownText('${'[메모 #1 · memo-a]'}'); let designVirtualWatch = { isOn: () => true }; return out;`)(), '[메모 #1 · memo-a]');
+  // Wiring: user bubbles and the room-list preview only; the message object and the request are never rewritten.
+  assert.equal(memoSurfaceSource.split('memoAskShownText(').length - 1, 3, 'definition, bubble, preview');
+  assert.ok(memoSurfaceSource.includes("if (message.role === 'user') parts.text = memoAskShownText(parts.text);"));
+  assert.ok(memoSurfaceSource.includes("lastMessage.role === 'user' && typeof memoAskShownText === 'function' ? memoAskShownText(lastMessage.content) : lastMessage.content"));
+  assert.equal(memoSurfaceSource.split('memoAskDisplayText').length - 1, 1, 'one use, inside memoAskShownText');
+});
+
+test('memo2 display: the request body and the stored message keep the id (unchanged by the look)', async () => {
+  const r = await memoTalkSend({ talk: false, question: '요약해줘.', pick: true });
+  assert.equal(r.sends.length, 1);
+  assert.equal(r.sends[0].body.message, '[메모 #2 · memo-talk]\n\n요약할 메모 본문\n\n질문: 요약해줘.');
+  const stored = r.h.target().messages.find(message => message.role === 'user');
+  assert.equal(stored.content, r.sends[0].body.message, 'the room keeps what was sent');
+  assert.equal(Memo.memoAskDisplayText(stored.content), '메모 #2\n\n요약할 메모 본문\n\n질문: 요약해줘.');
+});
+
+// Lane n-memo2 (2): "the memo changed" is judged by the question it makes, not by the record object.
+async function memo2DuringSelection(change, { record } = {}) {
+  const h = memoDispatchHarness(record ? { record } : {});
+  h.setProject('a'); await h.warmProject();
+  const gate = h.hold('/v1/files/projects/room-default'), asking = trackedMemoPromise(h.ask());
+  try {
+    await waitForMemoFixture(() => gate.started, 'the room read is pending');
+    assert.equal(asking.settled, false);
+    change(h);
+    gate.release();
+    await waitForMemoFixture(() => asking.settled, 'the ask settles');
+    assert.ifError(asking.error);
+  } finally { gate.release(); }
+  return { h, sent: asking.value };
+}
+
+test('memo2 send: a record replaced while the room opens, with the same words, still sends exactly once', async t => {
+  const cases = {
+    'a copy of the same record (a staged body that saved the same words)': h => { h.root._memoRecord = { ...h.root._memoRecord }; },
+    'folded or unfolded': h => { h.root._memoRecord = Memo.setMemoExpanded(h.root._memoRecord, !h.root._memoRecord.expanded); },
+    'marked resolved': h => { h.root._memoRecord = Memo.setMemoResolved(h.root._memoRecord, true, { now: 2 }); },
+    'read again from its saved form': h => { h.root._memoRecord = Memo.normalizeMemoRecord(memoJson(h.root._memoRecord), { now: 1 }); },
+  };
+  for (const [name, change] of Object.entries(cases)) await t.test(name, async () => {
+    const before = revisionDraft(revisionMemo()).text;
+    const { h, sent } = await memo2DuringSelection(change);
+    assert.deepEqual(h.notices, []);
+    assert.equal(sent, true);
+    assert.equal(h.sends().length, 1);
+    assert.equal(h.sends()[0].body.message, before);
+    assert.equal(h.root._memoRecord.asks.length, 1, 'the ask is recorded on the record that is there now');
+  });
+});
+
+test('memo2 send: a real change while the room opens is still refused, nothing is sent', async t => {
+  const cases = {
+    'the body was edited': h => h.edit('본문 B'),
+    'the body was edited and typed back (another version)': h => { h.edit('본문 B'); h.edit('본문 A'); },
+    'a reply joined the memo': h => h.set(Memo.appendMemoReply(h.root._memoRecord, { author: { kind: 'user' }, text: '새 답글' }).memo),
+    'the question field changed': h => { h.root.querySelector('.egd-memo-ask-question').value = '다른 질문'; },
+    'another memo took its place': h => { h.root._memoRecord = { ...h.root._memoRecord, id: 'memo-other' }; },
+    'the memo window closed': h => { h.root.isConnected = false; },
+  };
+  for (const [name, change] of Object.entries(cases)) await t.test(name, async () => {
+    const { h, sent } = await memo2DuringSelection(change);
+    assert.equal(sent, false);
+    assert.equal(h.sends().length, 0);
+    assert.match(h.notices.join(' '), /상태가 바뀌었거나 준비되지 않아 질문을 보내지 않았습니다/);
+    assert.equal(h.root._memoRecord.asks.length, 0);
+  });
+});
+
+test('memo2 send: typing the body and pressing ask at once sends the typed words once', async () => {
+  const h = memoDispatchHarness({ conversation: true });
+  const memo = h.spawnMemo(Memo.createMemoRecord({ id: 'memo-fast', seq: 4, point: { x: 400, y: 500 }, text: '', now: 1 }), '요약해줘.');
+  const textarea = memo.root.querySelector('.egd-memo-text');
+  textarea.value = '방금 적은 본문';
+  textarea.oninput({ target: textarea }); // staged; the save timer has not fired
+  await memo.click();
+  assert.deepEqual(h.notices, []);
+  assert.equal(h.sends().length, 1);
+  assert.equal(h.sends()[0].body.message, '[메모 #4 · memo-fast]\n\n방금 적은 본문\n\n질문: 요약해줘.');
+  assert.equal(memo.root._memoRecord.asks.length, 1);
+});
+
+test('memo2 send: a memo on the Chat window is not refused because opening the Agent room renamed that window', async () => {
+  const onChat = () => Memo.createMemoRecord({ id: 'memo-chat', seq: 5, point: { x: 700, y: 100 }, text: '본문', now: 1,
+    target: { id: 'synthetic-chat-card', rect: { x: 100, y: 100, width: 500, height: 600 }, label: 'Chat' } });
+  assert.equal(onChat().anchor.cardId, 'synthetic-chat-card');
+  const renamed = await memo2DuringSelection(h => h.setChatTitle('Rio'), { record: onChat() });
+  assert.deepEqual(renamed.h.notices, []);
+  assert.equal(renamed.sent, true);
+  assert.equal(renamed.h.sends().length, 1);
+  assert.equal(renamed.h.sends()[0].body.message, '[메모 #5 · memo-chat]\n\n본문\n\n대상: Rio\n\n질문: 맞아?', 'the title shown at send time');
+  // The rename does not hide a real edit made in the same wait.
+  const edited = await memo2DuringSelection(h => { h.setChatTitle('Rio'); h.edit('다른 본문'); }, { record: onChat() });
+  assert.equal(edited.sent, false);
+  assert.equal(edited.h.sends().length, 0);
+  // A rename drawn only after the question was handed over (while the send is in flight) does not cancel it either.
+  const late = memoDispatchHarness({ record: onChat(), holdSend: true });
+  const lateAsk = late.ask();
+  await late.started;
+  late.setChatTitle('Rio');
+  late.completeSend();
+  assert.equal(await lateAsk, true);
+  assert.deepEqual(late.notices, []);
+  assert.equal(late.sends()[0].body.message, '[메모 #5 · memo-chat]\n\n본문\n\n대상: Chat\n\n질문: 맞아?');
+  assert.equal(late.root._memoRecord.asks.length, 1);
+  // No rename: the title it started with.
+  const still = await memo2DuringSelection(() => {}, { record: onChat() });
+  assert.equal(still.h.sends()[0].body.message, '[메모 #5 · memo-chat]\n\n본문\n\n대상: Chat\n\n질문: 맞아?');
 });

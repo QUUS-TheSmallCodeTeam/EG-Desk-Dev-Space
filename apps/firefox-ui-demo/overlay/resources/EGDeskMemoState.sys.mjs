@@ -400,6 +400,22 @@ export function memoAskDraft(memo, { agentId, agentName, question = '', target =
   return draft;
 }
 
+// Lane n-memo2: the Chat bubble of a memo question, as a person reads it. The first line of memoAskDraft
+// ("[메모 #1 · memo-…]") carries the record id, which means nothing on screen; shown as "메모 #1". Display only:
+// the stored message and the text sent to the engine keep the id. Any other text comes back unchanged.
+const MEMO_ASK_HEAD = /^\[(메모(?: #\d+)?) · [A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\](?=\n|$)/;
+export function memoAskDisplayText(text) {
+  return typeof text === 'string' ? text.replace(MEMO_ASK_HEAD, '$1') : text;
+}
+
+// Lane n-memo2: two drafts ask the same thing (same memo, same ask slot, same words, same body version, same cards).
+// askMemoAgent compares the draft it would build now with the one it started with, instead of the record object:
+// a record replaced without a change the Agent would see (fold, frame, a re-read) must not refuse the send.
+export function sameMemoAskDraft(a, b) {
+  return !!a && !!b && a.memoId === b.memoId && a.askId === b.askId && a.agentId === b.agentId && a.text === b.text
+    && a.basedOnMemoRevision === b.basedOnMemoRevision && JSON.stringify(a.contextCardIds) === JSON.stringify(b.contextCardIds);
+}
+
 // The ask message was sent: the memo now waits for that Agent's answer.
 // requestId/threadId name the Chat request so the answer is routed back.
 export function recordMemoAsk(memo, draft, { now = Date.now(), requestId, threadId } = {}) {
