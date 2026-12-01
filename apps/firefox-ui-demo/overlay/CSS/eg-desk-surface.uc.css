@@ -2400,8 +2400,7 @@ html[data-egd-board-draw] #egd-canvas-viewport { cursor: crosshair; }
 /* Round n (lane HDR, plan B1; EGDESK_DESIGN_HEADER_ONE, default off): a card head is one line.
    Every rule sits under :root.egd-struct-header-one (EGDeskStructHeaderOne.sys.mjs); without the class nothing here matches.
    A folded or maximized window keeps the rules above (each layout rule here excludes both classes). No element is removed
-   from the page, so the Tab order is the one above; the drag selectors in the surface script are not changed.
-   The reserved widths (--egd-h1-*) are fixed, so nothing moves on hover or focus. */
+   from the page, so the Tab order is the one above; the drag selectors in the surface script keep every part they had. */
 /* (1) A value-less Board control ('소속 없음') shows no words in the line: its chevron keeps the same place, faint until it is
    pointed at, focused or open. A recorded Board is a value and stays. */
 :root.egd-struct-header-one :is(.egd-chat-card, .egd-browser-card, .egd-terminal-card) .egd-desk-window-board-menu[data-owned="none"] > .egd-desk-window-board-menu-text { display: none; }
@@ -2427,10 +2426,27 @@ html[data-egd-board-draw] #egd-canvas-viewport { cursor: crosshair; }
 :root.egd-struct-header-one .egd-browser-card:not(.egd-card-collapsed, .egd-card-fullscreen) > .egd-card-header > .egd-desk-window-progress { flex: 0 0 100%; }
 /* (3) Terminal: the title row has no rule under it, so it and the frame read as one surface. */
 :root.egd-struct-header-one .egd-terminal-card:not(.egd-card-collapsed, .egd-card-fullscreen) > .egd-card-header.egd-terminal-header { border-bottom-color: transparent; }
-/* (4) Chat, an Agent conversation whose own head is the first row of the body: the window bar lies over that row instead of
-   above it, and the row keeps fixed room for the bar's two ends (dots, grip and kind icon on the left; Board, 절차 and the
-   panel button on the right). The bar's name repeats the conversation's, so it takes no room (it stays in the page for
-   assistive technology). The bar itself lets presses through to the row under it; its own parts take them as before.
+/* (4) Chat, an Agent conversation whose own head is the first row of the body (lane HDR2 layout). The line reads
+   [dots][grip][back][conversation name] ...free room... [AI 설정][usage][menu] [Board][절차][panel].
+   The window bar lies over that row and keeps only its two ends: dots and grip on the left; Board, 절차 and the panel button on
+   the right. Its kind icon and its name leave the line (the row's name is the same words; the bar's name stays in the page for
+   assistive technology). The row keeps room for the two ends with --egd-h1-start / --egd-h1-end, which the screen measures from
+   the bar's real parts (EGDeskStructHeaderOne.applyHeadEnds); the fallbacks only serve until the first measure.
+   The row is a flex line: the controls keep their size and the name takes all the room between them (never under 4em), so the
+   free room is the row's own, where a press drags the window (EGDeskStructHeaderOne.headOneDragRow; the bar lets presses
+   through). The row's 32px controls lean 3px into its 5px padding on each side, so the line is 36px high and the bar over it is 36px.
+   The faint words (kind, session, recipient, '기억 근거'):
+   - a wide window (not .egd-chat-card-compact): on the name's line, right after the name, and they take the free room (never
+     under 5em, which holds the '기억 근거' button). The name takes at most 55% of the row and gives way before they do. The ordinary session words ('이어진 대화', '새 대화') show only while the row is pointed at
+     or holds the focus; the ones that say something is different ('일회성', '로컬 기록', '분기됨') always show.
+   - a compact window (the 420px a Chat window opens with): the controls alone nearly fill the line, so the words go on one small
+     line under the name (indented by the back button: 32px and the 4px gap), as wide as the row, and none is taken away.
+     They are drawn after the controls ('order'), which is where the two-row head already had them for the eye: the Tab order
+     (back, the buttons among the words, the controls) is the one of the page and is not changed.
+   When the words do not fit their line, the recipient gives way first, then the session word (both end in an ellipsis), then
+   the kind (the two tags are 16px high, which is the line height given here); the buttons among them ('기억 근거', the link to a fork's source) keep their size.
+   In a window too narrow for name and controls on one line, the controls wrap to a line of their own under the name (right
+   side), above the words; nothing overlaps.
    Not while the '○○에 넣을까요?' chip is under the bar (the bar then sits above the body as it does without the flag). */
 :root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child) > .egd-chat-card-head {
   position: absolute;
@@ -2440,7 +2456,8 @@ html[data-egd-board-draw] #egd-canvas-viewport { cursor: crosshair; }
   pointer-events: none;
 }
 :root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child) > .egd-chat-card-head > .egd-chat-card-header {
-  min-height: 48px;
+  min-height: 36px;
+  gap: 8px;
   border-bottom-color: transparent;
   background: transparent;
   box-shadow: none;
@@ -2448,18 +2465,75 @@ html[data-egd-board-draw] #egd-canvas-viewport { cursor: crosshair; }
 :root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child) > .egd-chat-card-head > .egd-chat-card-header > * { pointer-events: auto; }
 :root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child) > .egd-chat-card-head > .egd-chat-card-header > .egd-chat-card-title-group {
   flex: 0 0 auto;
+  gap: 0;
   margin-inline-end: auto;
 }
 :root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child) > .egd-chat-card-head > .egd-chat-card-header > .egd-chat-card-title-group > .egd-chat-card-title {
   max-width: 0;
   opacity: 0;
 }
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child) > .egd-chat-card-head > .egd-chat-card-header > .egd-chat-card-title-group > .egd-window-kind-icon { display: none; }
 :root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child) > .egd-chat-card-head > .egd-chat-card-header > .egd-desk-window-board { max-width: 96px; }
-:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child):has(> .egd-chat-card-head .egd-desk-window-board:not([hidden])) { --egd-h1-board: 106px; }
-:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child):has(> .egd-chat-card-head .egd-proc-toolbar) { --egd-h1-proc: 52px; }
 :root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child {
-  padding-inline: 120px calc(76px + var(--egd-h1-board, 0px) + var(--egd-h1-proc, 0px));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0;
+  min-height: 0;
+  padding-inline: var(--egd-h1-start, 96px) calc(var(--egd-h1-end, 150px) + 8px);
+  cursor: move;
+  user-select: none;
 }
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child > * {
+  flex: none;
+  margin-block: -3px;
+}
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child > :not(.egd-codex-conversation-back, .egd-codex-conversation-hud-center) { margin-inline-start: 4px; }
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child > .egd-codex-conversation-hud-center { display: contents; }
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child > .egd-codex-conversation-hud-center > * {
+  width: auto;
+  min-width: 0;
+  margin-inline-start: 4px;
+}
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child > .egd-codex-conversation-hud-center > .egd-codex-conversation-hud-title {
+  flex: 1 1 0;
+  min-width: 4em;
+}
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child > .egd-codex-conversation-hud-center > :is(.egd-codex-conversation-hud-sub, .egd-codex-conversation-hud-badges) {
+  order: 1;
+  flex: 0 1 100%;
+  margin-inline-start: 36px;
+}
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child > .egd-codex-conversation-hud-center > .egd-codex-conversation-hud-badges {
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child > .egd-codex-conversation-hud-center > .egd-codex-conversation-hud-badges > :is(.egd-codex-thread-kind, span.egd-codex-session-badge, span.egd-codex-conversation-recipient) {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  line-height: 16px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child > .egd-codex-conversation-hud-center > .egd-codex-conversation-hud-badges > .egd-codex-thread-kind { text-overflow: clip; }
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child > .egd-codex-conversation-hud-center > .egd-codex-conversation-hud-badges > span.egd-codex-session-badge { flex-shrink: 100; }
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child > .egd-codex-conversation-hud-center > .egd-codex-conversation-hud-badges > span.egd-codex-conversation-recipient { flex-shrink: 10000; }
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child > .egd-codex-conversation-hud-center > .egd-codex-conversation-hud-badges > button { flex: none; }
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):not(.egd-chat-card-compact) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child { flex-wrap: nowrap; }
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):not(.egd-chat-card-compact) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child > .egd-codex-conversation-hud-center > .egd-codex-conversation-hud-title {
+  flex: 0 1 auto;
+  max-width: 55%;
+}
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):not(.egd-chat-card-compact) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child > .egd-codex-conversation-hud-center > :is(.egd-codex-conversation-hud-sub, .egd-codex-conversation-hud-badges) {
+  order: 0;
+  margin-inline-start: 8px;
+}
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):not(.egd-chat-card-compact) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child > .egd-codex-conversation-hud-center > .egd-codex-conversation-hud-sub { flex: 0 1000 auto; }
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):not(.egd-chat-card-compact) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child > .egd-codex-conversation-hud-center > .egd-codex-conversation-hud-badges { flex: 1 0 5em; }
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):not(.egd-chat-card-compact) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child:not(:hover, :focus-within) > .egd-codex-conversation-hud-center > .egd-codex-conversation-hud-badges > span:is(.egd-codex-session-badge-resumed, .egd-codex-session-badge-fresh) { display: none; }
 /* EGD-FLAG-END EGDESK_DESIGN_HEADER_ONE */
 .egd-desk-window-control-disabled {
   opacity: var(--egd-opacity-disabled);
