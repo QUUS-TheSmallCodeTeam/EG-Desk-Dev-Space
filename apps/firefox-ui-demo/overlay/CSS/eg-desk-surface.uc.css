@@ -14718,8 +14718,8 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
    to talk. (1) A folded suggestion row that sits right above the field takes no row of its own: its band is not drawn
    and its head lies in the field's tool row, after the tool buttons, as one small chip with its own words. The tool row
    keeps a fixed room for the tools, so the chip never covers them. (2) The chip's Board words and its close button keep
-   their place and are drawn only while the pointer or the keyboard focus is in the composer (opacity only: nothing
-   moves, the input and the send button stay where they are). (3) The line between the tool row and the input is not
+   their place and rest exactly as V9-COMPOSER, V9-FOCUSALL and V9-REVEAL already say (opacity only: nothing moves, the
+   input and the send button stay where they are); this block adds no resting rule of its own. (3) The line between the tool row and the input is not
    drawn: one rounded field. An open suggestion, an error row, or a row with something between it and the field is not
    matched and stays as it was. Paint and placement by CSS only; the DOM, the order for the keyboard and every name are
    unchanged. Held by scripts/egdesk-design-v9-composer2.test.mjs. */
@@ -14746,15 +14746,14 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 :root.egd-design-virtual .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row > .egd-chat-input-tray) > .egd-context-suggest-head > .egd-context-suggest-toggle {
   min-width: 0;
-  border: 1px solid var(--egdv-a1-edge);
+  border: 1px solid var(--egdv-edge-soft);
   border-radius: var(--egdv-radius-pill);
-  background: var(--egdv-a1-tone);
+  background: transparent;
   font-size: 11px;
   color: var(--egd-on-surface-variant);
   white-space: nowrap;
 }
 :root.egd-design-virtual .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row > .egd-chat-input-tray) > .egd-context-suggest-head > .egd-context-suggest-toggle:is(:hover, :focus-visible) {
-  background: var(--egdv-a1-tone-hover);
   color: var(--egd-on-surface);
 }
 :root.egd-design-virtual .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row > .egd-chat-input-tray) > .egd-context-suggest-head > .egd-context-suggest-board {
@@ -14764,18 +14763,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual .egd-codex-footer > .egd-context-suggest[data-collapsed="true"] + .egd-codex-input-row > .egd-chat-input-tray {
   padding-inline-end: calc(100% - 180px);
 }
-/* Rest: outside the composer the Board words and the close button are not drawn (the card alone does not wake them). */
-:root.egd-design-virtual .egd-chat-card .egd-codex-footer:not(:hover, :focus-within) > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row > .egd-chat-input-tray) > .egd-context-suggest-head > :is(.egd-context-suggest-board, .egd-context-suggest-close) {
-  --egdv-reveal-wait: var(--egdv-reveal-out);
-  opacity: 0;
-}
-/* No pointer to rest away from, more contrast or forced colours: nothing is held back and the chip keeps a full edge. */
-@media (hover: none), (prefers-contrast: more), (forced-colors: active) {
-  :root.egd-design-virtual .egd-chat-card .egd-codex-footer:not(:hover, :focus-within) > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row > .egd-chat-input-tray) > .egd-context-suggest-head > :is(.egd-context-suggest-board, .egd-context-suggest-close) {
-    --egdv-reveal-wait: 0s;
-    opacity: 1;
-  }
-}
+/* More contrast or forced colours: the chip keeps a full edge and the line in the field is drawn again. */
 @media (prefers-contrast: more), (forced-colors: active) {
   :root.egd-design-virtual .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row > .egd-chat-input-tray) > .egd-context-suggest-head > .egd-context-suggest-toggle {
     border-color: var(--egd-outline);
@@ -14786,6 +14774,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   }
 }
 /* EGD-DESIGN-V9-COMPOSER2-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
