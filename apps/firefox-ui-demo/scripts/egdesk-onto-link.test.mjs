@@ -448,3 +448,21 @@ test('new window on a crowded Desk (the reviewed one): no empty spot shares the 
   assert.equal(far.some(other => hit(spot, other)), false)
   assert.match(surface, /frames: spot => \{ const chat = chatOpenerView\(opener\); return !!SurfaceState\.pairedRevealCamera\(\[spot, chat\], safeViewportRect\(\), \{ pan: state\.panTarget, zoom: state\.zoomTarget, minZoom: SurfaceState\.semanticDetailZoomFloor\(\[\{ \.\.\.spot, kind: 'ontology' \}, chat\]\) \}\); \} \}\)/)
 })
+
+test('round n: the answer mark lands on the stack inside the message row (the row carries the id, the stack is its child)', () => {
+  const from = surface.indexOf('  function applyChatAnswerReveal() {'), to = surface.indexOf('  // What the ontology window gets for this lane');
+  assert.ok(from > 0 && to > from);
+  const make = new Function('state', 'revealChatAnswer', 'ontologyRecordLinks', 'document', 'window', `${surface.slice(from, to)} return applyChatAnswerReveal;`);
+  const marks = [], scrolled = [];
+  const stack = { dataset: {}, classList: { add: c => marks.push(c) }, scrollIntoView: o => scrolled.push(o) };
+  const row = { dataset: { messageId: 'm1' }, closest: () => null, querySelector: sel => (sel === ':scope > .egd-codex-message-stack' ? stack : null) };
+  const doc = { querySelectorAll: sel => (sel === '[data-testid="chat-message"]' ? [row] : []) };
+  const reveal = { pending: { threadId: 't', conversationId: 'c', answerId: 'c/a', until: Date.now() + 8000 } };
+  const st = { codex: { threads: [{ id: 't', messages: [{ role: 'assistant', id: 'm1', answerId: 'c/a', conversationId: 'c' }] }] } };
+  make(st, reveal, { answerFlashMs: () => 1200 }, doc, { setTimeout: () => 0 })();
+  assert.deepEqual(marks, ['egd-codex-answer-from-record']);
+  assert.equal(stack.dataset.fromRecord, 'true');
+  assert.equal(scrolled.length, 1);
+  assert.equal(reveal.pending, null);
+  assert.ok(reveal.shown && reveal.shown.answerId === 'c/a');
+});

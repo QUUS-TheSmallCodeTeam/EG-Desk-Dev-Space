@@ -6992,7 +6992,9 @@
       const thread = (state.codex?.threads || []).find(item => item?.id === want.threadId);
       const message = (thread?.messages || []).filter(item => item?.role === 'assistant' && item.answerId === want.answerId && item.conversationId === want.conversationId).at(-1);
       if (!message) return null;
-      return Array.from(document.querySelectorAll('[data-testid="chat-message"]')).find(node => node.dataset.messageId === String(message.id))?.closest('.egd-codex-message-stack') || null;
+      const row = Array.from(document.querySelectorAll('[data-testid="chat-message"]')).find(node => node.dataset.messageId === String(message.id));
+      // Round n (Main): the row carries the id and holds the bubble stack as its child (the row is not inside a stack), so the stack is looked up below it first
+      return row?.querySelector?.(':scope > .egd-codex-message-stack') || row?.closest?.('.egd-codex-message-stack') || null;
     };
     if (revealChatAnswer.pending && !(now < revealChatAnswer.pending.notBefore)) {
       const node = find(revealChatAnswer.pending);
