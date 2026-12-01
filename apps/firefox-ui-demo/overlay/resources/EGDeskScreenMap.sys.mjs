@@ -4,7 +4,7 @@
 
 export const SCREEN_MAP_FLAG = 'EGDESK_SCREEN_MAP';
 export function screenMapEnabled(bridgeState) { return bridgeState?.capabilities?.screenMap === true; }
-export const SCREEN_MAP_LIMITS = Object.freeze({ windows: 60, panels: 16, testids: 120, controls: 80, text: 120, id: 160 });
+export const SCREEN_MAP_LIMITS = Object.freeze({ windows: 60, panels: 16, testids: 120, controls: 80, text: 120, id: 160, perWindowControls: 30 });
 // L174: controls a person can press or type in, named by aria-label or title (they often have no testid).
 const CONTROL_SELECTOR = 'button, a[href], input, select, textarea, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="switch"], [role="option"]';
 
@@ -45,7 +45,10 @@ export function buildScreenSummary(raw, limits = SCREEN_MAP_LIMITS) {
     if (panel && !panels.includes(panel) && panels.length < limits.panels) panels.push(panel);
     if (testids.length < limits.testids) testids.push({ testid, label }); else truncated = true;
   }
-  const controls = [];
+  // L178: pick controls by what a person is looking at: (1) focused/selected windows, (2) other visible windows (front first), (3) outside any
+  // window (toolbar, rail, top bar). Each bucket is in screen order (y, then x). A window keeps at most perWindowControls in the first pass so one
+  // window cannot take all of the cap; leftover room is then filled from what was skipped, in the same priority order.
+  const cands = [];
   const seenControls = new Set();
   for (const c of Array.isArray(input.controls) ? input.controls : []) {
     const label = clip(c?.label, limits.text);
@@ -55,8 +58,25 @@ export function buildScreenSummary(raw, limits = SCREEN_MAP_LIMITS) {
     const key = `${label}\u0000${windowId}\u0000${rect.x},${rect.y}`;
     if (seenControls.has(key)) continue;
     seenControls.add(key);
-    if (controls.length < limits.controls) controls.push({ label, kind: clip(c?.kind, 20), windowId, rect }); else truncated = true;
+    cands.push({ label, kind: clip(c?.kind, 20), windowId, rect });
   }
+  const rank = new Map();
+  windows.forEach((w, i) => { if (w.id && !rank.has(w.id)) rank.set(w.id, { tier: (w.focused || w.selected) ? 0 : 1, focused: w.focused ? 0 : 1, front: -i }); });
+  const bucketOf = c => { const r = rank.get(c.windowId); return r ? [r.tier, r.focused, r.front] : [2, 0, 0]; };
+  const ordered = cands.map((c, i) => ({ c, i, b: bucketOf(c) })).sort((x, y) => (x.b[0] - y.b[0]) || (x.b[1] - y.b[1]) || (x.b[2] - y.b[2]) || (x.c.rect.y - y.c.rect.y) || (x.c.rect.x - y.c.rect.x) || (x.i - y.i));
+  const perWindow = limits.perWindowControls > 0 ? limits.perWindowControls : limits.controls;
+  const taken = new Map();
+  const picked = new Set();
+  for (const e of ordered) {
+    if (picked.size >= limits.controls) break;
+    const bucketKey = e.b[0] === 2 ? '' : e.c.windowId;
+    if (e.b[0] !== 2 && (taken.get(bucketKey) || 0) >= perWindow) continue;
+    taken.set(bucketKey, (taken.get(bucketKey) || 0) + 1);
+    picked.add(e);
+  }
+  for (const e of ordered) { if (picked.size >= limits.controls) break; picked.add(e); }
+  const controls = ordered.filter(e => picked.has(e)).map(e => e.c);
+  if (cands.length > controls.length) truncated = true;
   return {
     reason: clip(input.reason, 24), capturedAt: Number.isFinite(input.now) ? new Date(input.now).toISOString() : null,
     viewport: { width: Math.round(px(input.viewport?.width)), height: Math.round(px(input.viewport?.height)) },
@@ -114,7 +134,7 @@ export function readScreenSummary(root, ctx = {}, limits = SCREEN_MAP_LIMITS) {
   let lookedControls = 0;
   for (const node of Array.from(root.querySelectorAll(CONTROL_SELECTOR))) {
     if (++lookedControls > limits.controls * 10) break;
-    if (controls.length >= limits.controls * 2) break;
+    if (controls.length >= limits.controls * 5) break;
     const label = node.getAttribute?.('aria-label') || node.getAttribute?.('title') || '';
     if (!clip(label, 1)) continue;
     if (!visible(node, view) || !onScreen(node, viewport)) continue;
