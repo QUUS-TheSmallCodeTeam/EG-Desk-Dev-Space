@@ -14089,4 +14089,34 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-MEMOWAIT-END */
 
+/* EGD-DESIGN-V9-ANSROW-BEGIN */
+/* Ninth pass, lane ANSROW (critique 2 n #4; philosophy P5). Under an answer the suggestion line ("카드로 보기  브리핑 요청") and
+   the time line ("오후 10:01  기록") were two lines of small words. When the answer's button line holds suggestions only and
+   the time line comes right after it, the two share one line: time and record on the left, the suggestions after them.
+   Under an older answer the suggestions rest unseen (lane CHIPS), so only the time line shows, and they appear in place
+   when the answer is pointed at. Placement only: the elements, their order in the document and the Tab order are the
+   base ones (Tab still goes suggestions, then record). A line with a result link, or with anything between it and the
+   time line, stays as it was. Everything above (bubble, fold, receipts) keeps its own full line in document order. */
+:root.egd-design-virtual .egd-codex-message-row-assistant .egd-codex-message-stack:has(> .egd-codex-result-chips:not([data-testid]) + .egd-codex-message-meta):not(:has(> .egd-codex-result-chips:not([data-testid]) > :not(.egd-codex-result-chip-card, [data-testid="briefing-request"]))) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-auto-flow: row dense;
+  justify-items: start;
+  align-items: start;
+  column-gap: 6px;
+}
+:root.egd-design-virtual .egd-codex-message-row-assistant .egd-codex-message-stack:has(> .egd-codex-result-chips:not([data-testid]) + .egd-codex-message-meta):not(:has(> .egd-codex-result-chips:not([data-testid]) > :not(.egd-codex-result-chip-card, [data-testid="briefing-request"]))) > * {
+  grid-column: 1 / -1;
+}
+:root.egd-design-virtual .egd-codex-message-row-assistant .egd-codex-message-stack:has(> .egd-codex-result-chips:not([data-testid]) + .egd-codex-message-meta):not(:has(> .egd-codex-result-chips:not([data-testid]) > :not(.egd-codex-result-chip-card, [data-testid="briefing-request"]))) > .egd-codex-result-chips:not([data-testid]) {
+  grid-column: 2;
+  align-self: center;
+  margin-top: 0;
+}
+:root.egd-design-virtual .egd-codex-message-row-assistant .egd-codex-message-stack:has(> .egd-codex-result-chips:not([data-testid]) + .egd-codex-message-meta):not(:has(> .egd-codex-result-chips:not([data-testid]) > :not(.egd-codex-result-chip-card, [data-testid="briefing-request"]))) > .egd-codex-result-chips:not([data-testid]) + .egd-codex-message-meta {
+  grid-column: 1;
+  align-self: center;
+}
+/* EGD-DESIGN-V9-ANSROW-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
