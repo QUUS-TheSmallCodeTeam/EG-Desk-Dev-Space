@@ -280,3 +280,19 @@ test('L187 the screen and the bridge wire the capability, default on', () => {
   assert.match(script, /setCapability\?\.\(bridgeState\?\.capabilities\?\.designVirtual\)/);
   assert.match(readFileSync(new URL('../helper/egdesk-real-engine-check.mjs', import.meta.url), 'utf8'), /'EGDESK_DESIGN_VIRTUAL'/);
 });
+
+// Lane n-memo2: isOn() reads what the root shows now (used for words that differ with the look). It never changes the root.
+test('watchDesignVirtual: isOn follows the pref and the capability, and only reads', () => {
+  const root = l187Root();
+  const stop = watchDesignVirtual({ prefs: l187Prefs(undefined), rootEl: root });
+  assert.equal(stop.isOn(), true, 'default on');
+  stop.setCapability(false);
+  assert.equal(stop.isOn(), false, 'EGDESK_DESIGN_VIRTUAL=off');
+  assert.equal(root.set.size, 0, 'reading adds nothing');
+  stop.setCapability(undefined);
+  assert.equal(stop.isOn(), true);
+  assert.equal(watchDesignVirtual({ prefs: l187Prefs(false), rootEl: l187Root() }).isOn(), false, 'pref false');
+  assert.equal(watchDesignVirtual({ prefs: { getBoolPref: () => true }, rootEl: l187Root() }).isOn(), true, 'no observer service');
+  assert.equal(watchDesignVirtual().isOn(), false, 'no root: nothing shows the look');
+  assert.equal(watchDesignVirtual({ rootEl: { classList: { add() {}, contains() { throw new Error('x'); } } } }).isOn(), false);
+});

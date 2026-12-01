@@ -895,7 +895,7 @@
     const resumed = ChatState.awaitResumeMessageView(lastMessage);
     if (resumed) return resumed.line.slice(0, 70);
     const prefix = lastMessage.role === 'user' ? '나: ' : '';
-    return `${prefix}${lastMessage.content}`.slice(0, 70);
+    return `${prefix}${lastMessage.role === 'user' && typeof memoAskShownText === 'function' ? memoAskShownText(lastMessage.content) : lastMessage.content}`.slice(0, 70);
   }
 
   // What a screen reader says for a room row: its name, unread count and last line.
@@ -1421,6 +1421,15 @@
 
   function extractCodexResultLinks(message) {
     return { text: String(message?.content || ''), links: (message?.artifacts || []).filter(ChatState.usableArtifact) };
+  }
+
+  // Lane n-memo2: with the canonical look on, a memo question reads "메모 #1" in the bubble and the room list instead of
+  // "[메모 #1 · memo-…]". Display only (the message, the saved room and the engine text keep the id). Look off: the text as it is.
+  function memoAskShownText(text) {
+    try {
+      if (typeof designVirtualWatch === 'undefined' || designVirtualWatch?.isOn?.() !== true || typeof MemoState === 'undefined') return text;
+      return MemoState.memoAskDisplayText(text);
+    } catch { return text; }
   }
 
   // `opener` is the Chat card whose artifact was pressed; a new Browser keeps
@@ -15840,6 +15849,7 @@
             const groupedWithPrevious = groupRole(previous) === message.role && codexMessageAuthorLabel(previous) === author && previous?.boardMemberProfileId === message.boardMemberProfileId && previousDelta < 120000;
             const groupedWithNext = groupRole(next) === message.role && codexMessageAuthorLabel(next) === author && next?.boardMemberProfileId === message.boardMemberProfileId && nextDelta < 120000;
             const parts = extractCodexResultLinks(message);
+            if (message.role === 'user') parts.text = memoAskShownText(parts.text);
             const content = el('div', { class: 'egd-codex-bubble-content egd-codex-richtext',
               data: activeThread.type === 'dm' && message.role === 'assistant' && parts.text?.length > 320 ? { roomy: 'true' } : null });
             // CHAT-08: a very long finished answer reads as a folded preview; the whole
@@ -23601,13 +23611,14 @@
       boardNotice('이 메모의 질문 기록이 가득 차 새 질문을 보내지 않았습니다.');
       return false;
     }
-    const target = memoTargetLabel(memo);
+    let target = memoTargetLabel(memo);
     let draft;
-    try { draft = MemoState.memoAskDraft(memo, { agentId, agentName, question, target }); }
+    const draftFor = (record, label) => MemoState.memoAskDraft(record, { agentId, agentName, question, target: label });
+    try { draft = draftFor(memo, target); }
     catch (error) { boardNotice(error.message); return false; }
     root.dataset.memoAsking = 'true';
     renderMemoCard(root);
-    let scope, reservation, thread, submittedDraft, refreshTimer, roomGeneration;
+    let scope, reservation, thread, submittedDraft, refreshTimer, roomGeneration, askChatCard;
     const talkAsk = state.codex?.memoAskTalkUi === true;
     try {
       thread = memoAgentThread(agentId);
@@ -23639,9 +23650,19 @@
       const identity = JSON.stringify(memoAskRuntimeIdentity(thread));
       // EGDESK_MEMO_ASK_BY_TALK: the picker is hidden and holds no choice, so the receiver is the one this send was started with
       // (read from the question, which is compared below). Off: the picker must still show this Agent.
-      const memoCurrent = () => root.isConnected && root._memoRecord === memo && memoTargetLabel(memo) === target
-        && (talkAsk || root.querySelector('.egd-memo-ask-agent')?.value === agentId)
-        && root.querySelector('.egd-memo-ask-question')?.value === question;
+      // Lane n-memo2: "the memo is the same" means the question built from it now is the one this send started with.
+      // The record object itself is replaced by changes no Agent sees (fold, frame, a staged body that saved the same words).
+      // A memo on the Chat window names that window by its title, and opening the Agent's room for this very send
+      // renames it (at once or on a later draw). That title is not the memo's state: it is fixed once, right before the send.
+      const onAskChat = record => !!askChatCard?.id && record?.anchor?.kind === 'card' && record.anchor.cardId === askChatCard.id;
+      const memoCurrent = () => {
+        const live = root._memoRecord;
+        if (!root.isConnected || !live) return false;
+        try { if (!MemoState.sameMemoAskDraft(draftFor(live, onAskChat(live) ? target : memoTargetLabel(live)), draft)) return false; }
+        catch { return false; }
+        return (talkAsk || root.querySelector('.egd-memo-ask-agent')?.value === agentId)
+          && root.querySelector('.egd-memo-ask-question')?.value === question;
+      };
       const threadCurrent = () => {
         const current = getCodexThreadById(state.codex, thread.id);
         return scope.current() && current?.type === 'dm' && current.profileEnabled === true && current.agentProfileId === agentId
@@ -23653,7 +23674,7 @@
         && ChatState.chatDraftMatches(getCodexThreadById(state.codex, thread.id), getCodexThreadDraft(state.codex, thread.id),
           state.codex.threadDraftRevisions[thread.id] || 0, submittedDraft) };
       memoAskSendReservations.set(thread.id, reservation);
-      spawnCodexChatCard();
+      askChatCard = spawnCodexChatCard();
       dismissChatReturnCue();
       state.codex.hudView = 'conversation';
       const selection = bridge.selectThread(thread.id, { openConversation: true, memoAsk: true });
@@ -23661,6 +23682,15 @@
       // A slow resume/read must not leave this explicit action pending forever.
       const selected = await Promise.race([selection, new Promise(resolve => { refreshTimer = window.setTimeout(() => resolve(null), 15000); })]);
       window.clearTimeout(refreshTimer); refreshTimer = null;
+      // Lane n-memo2: only for a memo on that Chat window, and only when nothing else in the question changed, take the
+      // title shown now: the message says where the memo sits at the moment it is sent.
+      try {
+        const live = root._memoRecord;
+        if (onAskChat(live) && memoTargetLabel(live) !== target && MemoState.sameMemoAskDraft(draftFor(live, target), draft)) {
+          target = memoTargetLabel(live);
+          draft = draftFor(live, target);
+        }
+      } catch {}
       const current = getCodexThreadById(state.codex, thread.id);
       if (!selected?.[1] || thread.conversationId && !selected[0] || !threadCurrent() || !memoCurrent() || state.codex.activeThreadId !== thread.id
           || state.codex.activityRoomGeneration !== roomGeneration || hasPickedContext()
