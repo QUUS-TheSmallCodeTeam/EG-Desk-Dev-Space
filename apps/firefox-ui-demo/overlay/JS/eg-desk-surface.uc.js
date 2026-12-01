@@ -5356,9 +5356,10 @@
 
   // Round m (L184, pref egdesk.design.virtual, default off): the 'virtual' look is one class on the window root; all of its rules sit under that
   // class in the stylesheet. Read at start and followed while the window lives. Off: the root is not touched.
+  let designVirtualWatch = null; // Round m (L187): the bridge capability designVirtual reaches it through bridgeDesignVirtualField
   try {
     const DesignVirtual = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskDesignVirtual.sys.mjs');
-    DesignVirtual.watchDesignVirtual({ prefs: globalThis.Services?.prefs, rootEl: document.documentElement,
+    designVirtualWatch = DesignVirtual.watchDesignVirtual({ prefs: globalThis.Services?.prefs, rootEl: document.documentElement,
       onUnload: stop => window.addEventListener('unload', stop, { once: true }) });
   } catch (error) { console.warn(TAG, 'design.virtual', error); }
 
@@ -13635,6 +13636,13 @@
     return { browserStepsUi: bridgeState?.capabilities?.browserSteps === true };
   }
 
+  // Round m (L187): the look also turns on while the bridge reports capabilities.designVirtual (EGDESK_DESIGN_VIRTUAL=on, default off); the pref still counts.
+  // Called on every state read (first and later), so a late capability is applied. Adds no state field.
+  function bridgeDesignVirtualField(bridgeState) {
+    try { designVirtualWatch?.setCapability?.(bridgeState?.capabilities?.designVirtual === true); } catch {}
+    return {};
+  }
+
   // Round i (L65): Agents on a Board show only while the bridge reports capabilities.boardAgents (EGDESK_BOARD_AGENTS=on).
   function bridgeBoardAgentsField(bridgeState) {
     const on = BoardAgents.boardAgentsEnabled(bridgeState);
@@ -18098,6 +18106,7 @@
           ...bridgeMembrainOntologyField(bridgeState),
           ...bridgeBoardThreadBindField(bridgeState),
           ...bridgeBoardChatRestoreField(bridgeState),
+          ...bridgeDesignVirtualField(bridgeState),
         });
         portableBridgeObserved(bridgeState);
         void deskStoreBridgeObserved(bridgeState);
@@ -20625,6 +20634,7 @@
           ...bridgeMembrainOntologyField(bridgeState),
           ...bridgeBoardThreadBindField(bridgeState),
           ...bridgeBoardChatRestoreField(bridgeState),
+          ...bridgeDesignVirtualField(bridgeState),
           });
           portableBridgeObserved(bridgeState);
         } catch (error) {
