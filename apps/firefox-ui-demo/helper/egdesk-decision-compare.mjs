@@ -19,11 +19,51 @@ import { decisionThresholds } from './egdesk-decision-questions.mjs'
 import { PROVIDER_SETTINGS, providerThresholds } from './egdesk-decision-provider-fallback.mjs'
 import { COMPARE_SCENARIOS } from './egdesk-decision-compare-scenarios.mjs'
 import { planScreenContext } from './egdesk-screen-context.mjs'
+import { RETRY_WAITS_MS, isRateLimited } from './egdesk-membrain-batch.mjs'
 
 const SNAPSHOT_PREFIX = 'ontology-snapshot:'
 export const DEFAULT_MAX_CALLS = 200
 export const DEFAULT_COMPARE_TIMEOUT_MS = 10_000
 const record = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+
+// ---- round m (L175): retry and --rpm for every real call of the frame ----------------------------------------------------------------------------
+/**
+ * retryingClient(inner, { rpm, retryWaits, now, sleep }) -> { decide(request), retries, lastFailureRateLimited }
+ * Same way as the batch tool (L158b): a rate_limited / 429 / RESOURCE_EXHAUSTED failure is waited out (5 s, 15 s, 45 s; the error's own retryAfterMs wins) and sent again; any other failure passes through at once.
+ * rpm (default Infinity = no limit, as before): at most this many real sends of this client in any 60 seconds, retries included. A call that succeeds the first time goes through untouched
+ * (no wait, no extra field), so a run without failures is byte for byte what it was. After the last retry the failure is thrown as it came; lastFailureRateLimited tells the caller it was a rate limit.
+ */
+export function retryingClient(inner, { rpm = Infinity, retryWaits = RETRY_WAITS_MS, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  const sentAt = []
+  const self = {
+    retries: 0, lastFailureRateLimited: false,
+    async decide(request) {
+      for (let attempt = 0; ; attempt++) {
+        if (Number.isFinite(rpm)) {
+          while (sentAt.length && now() - sentAt[0] >= 60_000) sentAt.shift()
+          if (sentAt.length >= rpm) { const wait = sentAt[0] + 60_000 - now(); if (wait > 0) await sleep(wait); while (sentAt.length && now() - sentAt[0] >= 60_000) sentAt.shift() }
+          sentAt.push(now())
+        }
+        try {
+          const out = await inner.decide(request)
+          self.lastFailureRateLimited = false
+          return out
+        } catch (error) {
+          const limited = isRateLimited(error)
+          if (limited && attempt < retryWaits.length) {
+            const given = Number.isFinite(error?.retryAfterMs) && error.retryAfterMs > 0 ? Math.round(error.retryAfterMs) : null
+            self.retries += 1
+            await sleep(given ?? retryWaits[attempt])
+            continue
+          }
+          self.lastFailureRateLimited = limited
+          throw error
+        }
+      }
+    },
+  }
+  return self
+}
 
 // ---- option order variants ------------------------------------------------------------------------------------------------------------------
 export const COMPARE_VARIANTS = Object.freeze({
@@ -250,7 +290,7 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
   const graph = graphs[scenario.graph]
   const thresholds = decisionThresholds(provider.thresholds)
   const latencies = []
-  let calls = 0, lastError = null
+  let calls = 0, lastError = null, lastRateLimited = false
   // L144: each choice answer's top 3 options with their probabilities, in call order (the cause view: where the probability splits)
   const tops = []
   const topOf = from => Object.fromEntries(tops.slice(from))
@@ -270,7 +310,7 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
         latencies.push(Number.isFinite(out?.latencyMs) ? out.latencyMs : Math.max(0, clock() - started))
         for (const [name, answer] of Object.entries(out?.answers ?? {})) if (answer?.type === 'choice' && Array.isArray(answer.probabilities)) tops.push([name, answer.probabilities.slice(0, 3).map(row => `${row.value} ${Number(row.probability).toFixed(2)}`)])
         return out
-      } catch (error) { lastError = failureCode(error); throw error }
+      } catch (error) { lastError = failureCode(error); lastRateLimited = isRateLimited(error); throw error }
     },
   }
   const base = { scenario: scenario.id, variant, provider: provider.name }
@@ -350,6 +390,8 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
         confidence: { answerType: r.answerType.confidence, timeIntent: r.timeIntent.confidence }, latencies, calls })
     }
   }
+  // L175: a step that failed on a rate limit even after the retries was not judged (it says nothing about the model's answer)
+  for (const r of records) if (r.error && (lastRateLimited || r.error === 'rate_limited')) r.notJudged = true
   return records
 }
 
@@ -360,11 +402,12 @@ export async function runOne({ group, provider, graphs, counter, timeoutMs = DEF
  * Stops before a group when its worst case would pass the cap; the client also refuses past the cap (counted as capped).
  */
 export async function runComparison({ providers, graph, scenarios = COMPARE_SCENARIOS, variants = DEFAULT_VARIANTS, only = null, maxCalls = DEFAULT_MAX_CALLS,
-  timeoutMs = DEFAULT_COMPARE_TIMEOUT_MS, pauseMs = 0, sleep = ms => new Promise(r => setTimeout(r, ms)), onGroup = null, clock } = {}) {
+  timeoutMs = DEFAULT_COMPARE_TIMEOUT_MS, pauseMs = 0, sleep = ms => new Promise(r => setTimeout(r, ms)), onGroup = null, clock, rpm = Infinity, retryWaits = RETRY_WAITS_MS, now = Date.now } = {}) {
   if (!Array.isArray(providers) || !providers.length) throw new TypeError('at least one provider is needed')
   if (!Number.isSafeInteger(maxCalls) || maxCalls < 1) throw new RangeError('maxCalls must be a positive integer')
   const gate = createEgressGate(modelDataPermissions({ runActive: true, memoryScope: { allows: () => true } }))
-  const ready = providers.map(p => { assertCompareProvider(p); return { ...p, guarded: gate.guardClient(p.client, ['run_text', 'memory_page']) } })
+  const retrying = []
+  const ready = providers.map(p => { assertCompareProvider(p); const guarded = retryingClient(gate.guardClient(p.client, ['run_text', 'memory_page']), { rpm, retryWaits, now, sleep }); retrying.push(guarded); return { ...p, guarded } })
   const graphs = graphStates(graph)
   const counter = { used: 0, max: maxCalls, capped: false }
   const groups = buildGroups({ scenarios, variants, only })
@@ -379,7 +422,8 @@ export async function runComparison({ providers, graph, scenarios = COMPARE_SCEN
     onGroup?.({ done: records.length, calls: counter.used })
   }
   const providerInfo = ready.map(p => ({ name: p.name, thresholds: decisionThresholds(p.thresholds), ...(p.combo ? { combo: p.combo } : {}), ...(p.thresholdOverride !== undefined ? { thresholdOverride: p.thresholdOverride } : {}) }))
-  return { providers: providerInfo, variants, calls: counter.used, maxCalls, capped: counter.capped || skippedGroups.length > 0, skippedGroups, records }
+  const retries = retrying.reduce((n, c) => n + c.retries, 0)
+  return { providers: providerInfo, variants, calls: counter.used, maxCalls, capped: counter.capped || skippedGroups.length > 0, skippedGroups, records, ...(retries ? { retries } : {}) }
 }
 
 // ---- metrics ---------------------------------------------------------------------------------------------------------------------------------
@@ -408,6 +452,7 @@ export function computeMetrics(run) {
     const invariant = groups.filter(([, rows]) => new Set(rows.map(r => r.outcome)).size === 1)
     perProvider[name] = {
       records: mine.length, errors: mine.length - ok.length, errorCodes,
+      ...(mine.some(r => r.notJudged) ? { notJudged: mine.filter(r => r.notJudged).length } : {}),
       overBar: rate(ok.filter(r => r.confident).length, ok.length),
       correct: rate(expectful.filter(r => r.correct).length, expectful.length),
       orderInvariant: { ...rate(invariant.length, groups.length), changed: groups.filter(g => !invariant.includes(g)).map(([k]) => k) },
@@ -432,7 +477,7 @@ export function computeMetrics(run) {
     const orig = full.filter(([k]) => k.endsWith('|orig'))
     agreement.allOrigOrderOnly = rate(orig.filter(([, rows]) => new Set(rows.map(r => r.outcome)).size === 1).length, orig.length)
   }
-  return { providers: perProvider, agreement, calls: run.calls, maxCalls: run.maxCalls, capped: run.capped, variants: run.variants }
+  return { providers: perProvider, agreement, calls: run.calls, maxCalls: run.maxCalls, capped: run.capped, variants: run.variants, ...(run.retries ? { retries: run.retries } : {}) }
 }
 
 const pct = r => (r.rate === null ? '-' : `${Math.round(r.rate * 100)}% (${r.hit}/${r.total})`)
@@ -442,6 +487,8 @@ export function formatMetricsTable(metrics) {
   const rows = [['지표', ...names]]
   const add = (label, fn) => rows.push([label, ...names.map(n => fn(metrics.providers[n]))])
   add('기록 수 / 오류', p => `${p.records} / ${p.errors}`)
+  const anyNotJudged = names.some(n => metrics.providers[n].notJudged)
+  if (anyNotJudged) add('판정 못함 (rate limit)', p => String(p.notJudged ?? 0))
   add('기준값 넘는 비율', p => pct(p.overBar))
   add('시나리오 정답 비율', p => pct(p.correct))
   add('순서 불변 비율', p => pct(p.orderInvariant))
@@ -457,7 +504,8 @@ export function formatMetricsTable(metrics) {
     lines.push('기준값별 요약 (답한 비율 = 쉬지 않은 비율; 틀린 제안 = 답했는데 정답표와 다르고 "제안 없음"이 아님):')
     for (const n of barNames) { const t = metrics.providers[n].thresholdSummary; lines.push(`  ${n}: 답한 비율 ${pct(t.answered)}; 답한 것 중 맞은 비율 ${pct(t.rightOfAnswered)}; 틀린 제안 ${t.wrongSuggestions}건`) }
   }
-  lines.push(`호출 ${metrics.calls}/${metrics.maxCalls}${metrics.capped ? ' (상한에 걸려 일부 건너뜀)' : ''}; 순서 판: ${metrics.variants.join(',')}`)
+  if (anyNotJudged) lines.push(`판정 못함 ${names.map(n => `${n} ${metrics.providers[n].notJudged ?? 0}건`).join(', ')} (재시도 후에도 rate limit; not_judged: 정답률·기준값 비율의 분모에서 뺌)`)
+  lines.push(`호출 ${metrics.calls}/${metrics.maxCalls}${metrics.retries ? ` (재시도 ${metrics.retries}회 별도)` : ''}${metrics.capped ? ' (상한에 걸려 일부 건너뜀)' : ''}; 순서 판: ${metrics.variants.join(',')}`)
   return lines
 }
 
@@ -473,7 +521,7 @@ export function formatScenarioTable(run) {
       const r = run.records.find(x => x.scenario === id && isRow(x) && x.variant === variant && x.provider === name)
       if (!r) return '-'
       const c = r.task === 'dropped' ? ` part ${confText(r.confidence?.part)}${r.confidence?.inside != null ? ` inside ${confText(r.confidence.inside)}` : ''}` : r.task === 'create' ? ` st ${r.values?.statement ?? '-'} ${r.confidence?.statement?.toFixed?.(2) ?? '-'} sub ${r.values?.subject ?? '-'} ${r.confidence?.subject?.toFixed?.(2) ?? '-'}` : r.task === 'fact' ? ` kind ${r.confidence?.kind?.toFixed?.(2) ?? '-'}${r.confidence?.target != null ? ` target ${r.confidence.target.toFixed(2)}` : ''}` : r.confidence?.plan != null ? ` plan ${r.confidence.plan.toFixed(2)}` : ''
-      return `${r.error ? `error:${r.error}` : r.decision}${c} ${r.correct === null ? '' : r.correct ? 'O' : 'X'}`.trim()
+      return `${r.notJudged ? 'not_judged' : r.error ? `error:${r.error}` : r.decision}${c} ${r.correct === null ? '' : r.correct ? 'O' : 'X'}`.trim()
     }
     rows.push([`${id}/${variant}`, ...names.map(cell)])
     // L144: the top 3 options of every choice question of the part / dropped steps with their probabilities (where the probability splits)
@@ -637,12 +685,12 @@ const meanOf = values => { const v = values.filter(Number.isFinite); return v.le
  * runScreenEval({ providers, cases, map, snapshot?, db?, maxCalls?, timeoutMs?, budgetMs?, clock? }) → { providers, calls, maxCalls, capped, skippedCases, records }
  * One record per (case, provider): { case, provider, status, stopped, error, picked, score }. Each provider asks through the shared gate (run_text). A case that could pass the call cap is skipped, not sent.
  */
-export async function runScreenEval({ providers, cases, map, snapshot = null, db = null, maxCalls = DEFAULT_MAX_CALLS, timeoutMs = DEFAULT_COMPARE_TIMEOUT_MS, budgetMs, clock } = {}) {
+export async function runScreenEval({ providers, cases, map, snapshot = null, db = null, maxCalls = DEFAULT_MAX_CALLS, timeoutMs = DEFAULT_COMPARE_TIMEOUT_MS, budgetMs, clock, rpm = Infinity, retryWaits = RETRY_WAITS_MS, now = Date.now, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
   if (!Array.isArray(providers) || !providers.length) throw new TypeError('at least one provider is needed')
   if (!Array.isArray(cases) || !cases.length) throw new TypeError('at least one case is needed')
   if (!Number.isSafeInteger(maxCalls) || maxCalls < 1) throw new RangeError('maxCalls must be a positive integer')
   const gate = createEgressGate(modelDataPermissions({ runActive: true, memoryScope: { allows: () => true } }))
-  const ready = providers.map(p => { assertCompareProvider(p); return { ...p, guarded: gate.guardClient(p.client, ['run_text']) } })
+  const ready = providers.map(p => { assertCompareProvider(p); return { ...p, guarded: retryingClient(gate.guardClient(p.client, ['run_text']), { rpm, retryWaits, now, sleep }) } })
   let used = 0
   const records = [], skippedCases = []
   for (const c of cases) {
@@ -650,10 +698,14 @@ export async function runScreenEval({ providers, cases, map, snapshot = null, db
     for (const provider of ready) {
       const counting = { async decide(request) { used++; return provider.guarded.decide(request) } }
       const result = await planScreenContext({ message: c.text, snapshot, map, db, client: counting, thresholds: provider.thresholds, timeoutMs, ...(budgetMs ? { budgetMs } : {}), ...(clock ? { clock } : {}) })
-      records.push({ case: c.id, provider: provider.name, status: result.status, stopped: result.stopped ?? null, error: result.reason && result.status !== 'none' ? result.reason : null, picked: result.picked, score: scoreScreenCase(result, c), needsRuntime: c.needsRuntime === true })
+      const error = result.reason && result.status !== 'none' ? result.reason : null
+      // L175: a walk that fell back on a rate limit (even after the retries) was not judged
+      const notJudged = error !== null && result.status === 'fallback' && (error === 'rate_limited' || provider.guarded.lastFailureRateLimited)
+      records.push({ case: c.id, provider: provider.name, status: result.status, stopped: result.stopped ?? null, error, picked: result.picked, score: scoreScreenCase(result, c), needsRuntime: c.needsRuntime === true, ...(notJudged ? { notJudged: true } : {}) })
     }
   }
-  return { providers: ready.map(p => ({ name: p.name, thresholds: decisionThresholds(p.thresholds) })), calls: used, maxCalls, capped: skippedCases.length > 0, skippedCases, records }
+  const retries = ready.reduce((n, p) => n + p.guarded.retries, 0)
+  return { providers: ready.map(p => ({ name: p.name, thresholds: decisionThresholds(p.thresholds) })), calls: used, maxCalls, capped: skippedCases.length > 0, skippedCases, records, ...(retries ? { retries } : {}) }
 }
 
 /** metricsScreen(run) → per provider: cases, areaHit rate, mean recall and precision of elements, code files and tables, mean steps, mean and p90 ms, status counts. */
@@ -666,6 +718,7 @@ export function metricsScreen(run) {
     for (const r of mine) status[r.status] = (status[r.status] ?? 0) + 1
     out[p.name] = {
       cases: mine.length, answered: ok.length, status,
+      ...(mine.some(r => r.notJudged) ? { notJudged: mine.filter(r => r.notJudged).length } : {}),
       areaHit: rate(ok.filter(r => r.score.areaHit).length, ok.length),
       elements: { recall: meanOf(ok.map(r => r.score.elements.recall)), precision: meanOf(ok.map(r => r.score.elements.precision)) },
       files: { recall: meanOf(ok.map(r => r.score.files.recall)), precision: meanOf(ok.map(r => r.score.files.precision)) },
@@ -681,8 +734,10 @@ export function formatScreenTable(metrics) {
   const f = v => (v === null || v === undefined ? '-' : String(v))
   const lines = ['provider | cases | area hit | elem R/P | file R/P | table R/P | steps | options area/elem/code | ms mean / p50 / p90']
   for (const [name, m] of Object.entries(metrics)) {
-    lines.push(`${name} | ${m.cases} (answered ${m.answered}) | ${m.areaHit.hit}/${m.areaHit.total} | ${f(m.elements.recall)}/${f(m.elements.precision)} | ${f(m.files.recall)}/${f(m.files.precision)} | ${f(m.tables.recall)}/${f(m.tables.precision)} | ${f(m.steps)} | ${f(m.options?.area)}/${f(m.options?.element)}/${f(m.options?.code_data)} | ${f(m.ms.mean)} / ${f(m.ms.p50)} / ${f(m.ms.p90)}`)
+    lines.push(`${name} | ${m.cases} (answered ${m.answered}${m.notJudged ? `, not_judged ${m.notJudged}` : ''}) | ${m.areaHit.hit}/${m.areaHit.total} | ${f(m.elements.recall)}/${f(m.elements.precision)} | ${f(m.files.recall)}/${f(m.files.precision)} | ${f(m.tables.recall)}/${f(m.tables.precision)} | ${f(m.steps)} | ${f(m.options?.area)}/${f(m.options?.element)}/${f(m.options?.code_data)} | ${f(m.ms.mean)} / ${f(m.ms.p50)} / ${f(m.ms.p90)}`)
   }
+  const nj = Object.entries(metrics).filter(([, m]) => m.notJudged)
+  if (nj.length) lines.push(`판정 못함 ${nj.map(([name, m]) => `${name} ${m.notJudged}건`).join(', ')} (재시도 후에도 rate limit; not_judged: area hit·recall·precision 평균의 분모에서 뺌)`)
   return lines
 }
 

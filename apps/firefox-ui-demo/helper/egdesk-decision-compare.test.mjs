@@ -103,7 +103,7 @@ test('thresholds: the provider\'s own bar decides "over the bar"; today\'s value
 test('errors are counted by closed code and left out of agreement and invariance', async () => {
   let n = 0
   const flaky = { async decide(request) { n += 1; if (n % 2) throw new DecisionError('rate_limited', 'x', { retryable: true }); return oracleClient().decide(request) } }
-  const m = computeMetrics(await runComparison({ providers: [{ name: 'flaky', client: flaky }, { name: 'ok', client: oracleClient() }], graph, only: ['S5a'] }))
+  const m = computeMetrics(await runComparison({ providers: [{ name: 'flaky', client: flaky }, { name: 'ok', client: oracleClient() }], graph, only: ['S5a'], retryWaits: [] })) // L175: retries off here, the error counting is what is pinned
   assert.ok(m.providers.flaky.errors > 0 && m.providers.flaky.errorCodes.rate_limited === m.providers.flaky.errors)
   assert.equal(m.providers.ok.errors, 0)
   assert.equal(m.providers.flaky.correct.total, m.providers.flaky.records - m.providers.flaky.errors)
@@ -180,7 +180,8 @@ test('keys: found by env, key file or data dir; the CLI prints and writes the re
     const everything = [out.join('\n'), err.join('\n'), fs.readFileSync(outFile, 'utf8')].join('\n')
     assert.equal(everything.includes(SECRET_A) || everything.includes(SECRET_B), false)
     assert.match(out.join('\n'), /같은 답 openai~gemini/)
-    assert.match(fs.readFileSync(outFile, 'utf8'), /"rate_limited"/, 'the rate-limit error is kept as its closed code')
+    // L175: the one rate-limited call of the fake is waited out (5 s) and sent again: the run records the retry, not an error
+    assert.equal(JSON.parse(fs.readFileSync(outFile, 'utf8')).run.retries, 1, 'the rate-limited call was sent again')
     assert.throws(() => assertNoSecrets({ x: `a ${SECRET_A} b` }, [SECRET_A]), /credential value/)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
