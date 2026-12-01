@@ -78,6 +78,49 @@ export function readTurns(text) {
   return turns
 }
 
+// ---- --user-words (round m L192) -----------------------------------------------------------------------------------------------------------------
+// The real-case sources are Codex / Claude Code logs: the tool wraps what a person typed ("# Files mentioned by the user:" + "## name: path" lines, "# Context from my IDE setup:" + its "## ..." parts,
+// "# Diff comments", "# Response annotations", "# Selected text", and the real request under "## My request for Codex:"). The EG-Desk app never makes these, so with the option each turn's
+// text becomes "what a person would have typed into the EG-Desk chat". Off by default (the turns are then untouched).
+const WRAPPER_HEADS = /^#\s+(?:Files mentioned by the user|Context from my IDE setup|Diff comments|Response annotations|Selected text)\b/i
+const REQUEST_HEAD = /^##\s+My request(?:\s+for\s+[^:\n]*)?\s*[:：]?[ \t]*/i
+const isTopHead = line => /^#\s/.test(line)
+/** text → { text, changed, empty }. With a "## My request ..." line: only what follows it. Else the wrapper sections (a known "# ..." head up to the next other "# " head or the end) are cut out.
+ *  A text with no wrapper is returned as it is. empty = the text was only wrapper (nothing a person typed was left). */
+export function stripUserWords(raw) {
+  const text = String(raw ?? '')
+  const lines = text.split(/\r?\n/)
+  const at = lines.findIndex(line => REQUEST_HEAD.test(line))
+  let kept
+  if (at >= 0) {
+    const rest = lines[at].replace(REQUEST_HEAD, '').replace(/^…$/, '')
+    kept = [rest, ...lines.slice(at + 1)]
+  } else {
+    if (!lines.some(line => WRAPPER_HEADS.test(line))) return { text, changed: false, empty: false }
+    kept = []
+    let skipping = false
+    for (const line of lines) {
+      if (WRAPPER_HEADS.test(line)) { skipping = true; continue }
+      if (skipping && isTopHead(line)) skipping = false
+      if (!skipping) kept.push(line)
+    }
+  }
+  const out = kept.join('\n').trim()
+  return { text: out, changed: out !== text, empty: out === '' }
+}
+/** turns → { turns, changed, skipped }: every turn's text is stripped (an empty one gets wrapperOnly: true and is not judged); prevText gets the same strip. changed = turns whose text differs and is not empty. */
+export function applyUserWords(turns) {
+  let changed = 0, skipped = 0
+  const out = turns.map(turn => {
+    const said = stripUserWords(turn.text)
+    const next = { ...turn, text: said.text }
+    if (typeof turn.prevText === 'string') next.prevText = stripUserWords(turn.prevText).text
+    if (said.empty) { next.wrapperOnly = true; skipped++ } else if (said.changed) changed++
+    return next
+  })
+  return { turns: out, changed, skipped }
+}
+
 /** labels jsonl → Map id → { label, subject, apply? }. Accepts { id, label, subject } or the two columns { id, A: { label, subject }, B: { ... } } (column picked by `column`). */
 export function readLabels(text, { column = 'A' } = {}) {
   const map = new Map()
@@ -352,6 +395,7 @@ export async function runBatch({ turns, store, client, writeText = stubTextWrite
   const rows = []
   const startHash = sha(JSON.stringify(store.readGraph()))
   for (const turn of turns) {
+    if (turn.wrapperOnly) { const skippedRow = { id: turn.id, text: '', mode, status: 'wrapper_only', label: 'none', calls: [], ms: 0 }; rows.push(skippedRow); if (onRow) onRow(skippedRow); continue }
     const parsed = turn.at ? Date.parse(turn.at) : NaN
     clock = Number.isFinite(parsed) ? parsed : null
     currentTurn = turn
@@ -428,12 +472,13 @@ export function judgeRows(rows, labels) {
 
 export function summarize(rows) {
   const byLabel = {}, byStatus = {}
-  for (const row of rows) { byStatus[row.status] = (byStatus[row.status] ?? 0) + 1; if (row.status !== 'not_judged') byLabel[row.label ?? 'none'] = (byLabel[row.label ?? 'none'] ?? 0) + 1 }
+  for (const row of rows) { byStatus[row.status] = (byStatus[row.status] ?? 0) + 1; if (row.status !== 'not_judged' && row.status !== 'wrapper_only') byLabel[row.label ?? 'none'] = (byLabel[row.label ?? 'none'] ?? 0) + 1 }
   const notJudged = rows.filter(row => row.status === 'not_judged').length
+  const wrapperOnly = rows.filter(row => row.status === 'wrapper_only').length
   const retries = rows.reduce((sum, row) => sum + (row.retries ?? 0), 0)
   const judged = rows.filter(row => row.expected && row.status !== 'not_judged')
   const right = judged.filter(row => row.expected.verdict === 'right').length
   const calls = rows.reduce((sum, row) => sum + (row.calls?.filter(call => !call.error || call.error !== 'dry').length ?? 0), 0)
-  return { turns: rows.length, notJudged, retries, byLabel, byStatus, calls, judged: judged.length, right, wrong: judged.length - right,
+  return { turns: rows.length, notJudged, ...(wrapperOnly ? { wrapperOnly } : {}), retries, byLabel, byStatus, calls, judged: judged.length, right, wrong: judged.length - right,
     labelOnlyWrong: judged.filter(row => row.expected.label === 'wrong').length, subjectWrong: judged.filter(row => row.expected.subject === 'wrong').length }
 }
