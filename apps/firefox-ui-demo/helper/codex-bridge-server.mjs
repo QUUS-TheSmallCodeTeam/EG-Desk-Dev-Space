@@ -107,7 +107,8 @@ import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
 import { seedScopeFromEnv } from './egdesk-ontology-seed-scope.mjs'
 import { agentScopeOn } from './egdesk-ontology-agent-scope.mjs'
-import { createOntologyHttpHandler, ontologyHealth, openBoundOntologyStore, readOntologyProfileBinding } from './egdesk-ontology-http.mjs'
+import { createOntologyHttpHandler, ontologyHealth, openBoundOntologyStore, ontologyStoragePaths, readOntologyProfileBinding } from './egdesk-ontology-http.mjs'
+import { introspectDatabases, storeFilesIn } from './egdesk-db-introspect.mjs'
 import { inspectSqliteRuntime } from './egdesk-sqlite-runtime.mjs'
 import { createHostAgent, resolveHostAgentExecutable } from './egdesk-host-agent.mjs'
 import { createHostControl, createHostControlHttpHandler } from './egdesk-host-control.mjs'
@@ -1413,6 +1414,15 @@ const bridgeServer = createServer(async (req, res) => {
     } catch (error) {
       sendJson(res, 503, { code: 'RESOURCE_MONITOR_UNAVAILABLE', error: 'System resource monitor unavailable' })
     }
+    return
+  }
+
+  // Round m (L161, flag EGDESK_SCREEN_MAP, default off): a read-only description of the bridge's own stores. Off: the route does not exist (404 below).
+  if (req.method === 'GET' && route === '/v1/introspect/db' && process.env.EGDESK_SCREEN_MAP === 'on') {
+    try {
+      const extra = ontologyBinding ? [{ name: 'ontology', kind: 'ontology', file: ontologyStoragePaths({ dataDir, profileId: ontologyBinding.profileId }).dbPath }] : []
+      sendJson(res, 200, introspectDatabases({ stores: storeFilesIn(dataDir, extra), recent: url.searchParams.get('recent') ?? undefined }))
+    } catch { sendJson(res, 500, { error: 'Introspection failed' }) }
     return
   }
 
