@@ -14713,6 +14713,94 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual[data-egd-motion="reduce"] .egd-flyfx-arrive { animation: none !important; }
 /* EGD-DESIGN-V9-FLY-END */
 
+/* EGD-DESIGN-V9-STEADYLOG-BEGIN */
+/* v9 steadylog (philosophy P13, P14: a thing keeps its place and size while something loads; P17). The state row above the
+   input came and went for about a second ('대화 상태 확인 중' on reopening a conversation, '요청 보내는 중', the capture line),
+   and each time the log grew or shrank by the row's height, so the answer being read jumped. With the look on, the row of
+   those three short states takes no room in the pane when it follows the log: it keeps a fixed height and pulls itself up by
+   the same amount, so it lies over the bottom edge of the log on the room's own background. The log keeps that much bottom
+   space at rest, so at the end of the log nothing is covered. A row that follows a notice line stays in the flow (a fact is
+   never covered). Running, waiting, failed, stopped and resting rows are not matched and sit as before.
+   The row is named by its test id alone (the one row above the input; receipt and notice lines share its class).
+   While a conversation is being checked the words leave the screen for a thin line that sweeps along the edge, wherever the
+   row sits: they stay in the accessibility tree (clipped, not removed), the row is clear and only the way into the record
+   keeps a ground. With reduced motion (system or Desk setting) the words are shown, still. */
+@keyframes egdv-steadylog-sweep {
+  from { background-position: -70% 0; }
+  to { background-position: 170% 0; }
+}
+:root.egd-design-virtual .egd-codex-conversation-pane:not([data-task-answer-space="true"]) > .egd-codex-messages {
+  padding-block-end: 28px;
+}
+:root.egd-design-virtual .egd-codex-conversation-pane > .egd-codex-messages + [data-testid="chat-run-status"]:is([data-status="restoring"], [data-status="submitting"], [data-status="preparing-input"]) {
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  flex-wrap: nowrap;
+  height: 28px;
+  min-height: 28px;
+  margin-block: -28px 0;
+  padding-block: 0;
+  overflow: hidden;
+  background: var(--egd-chat-room);
+}
+:root.egd-design-virtual .egd-codex-conversation-pane > .egd-codex-messages + [data-testid="chat-run-status"]:is([data-status="restoring"], [data-status="submitting"], [data-status="preparing-input"]) > span {
+  overflow: hidden;
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-codex-conversation-pane > .egd-codex-messages + [data-testid="chat-run-status"]:is([data-status="restoring"], [data-status="submitting"], [data-status="preparing-input"]) > button {
+  min-height: 24px;
+  padding-block: 1px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-codex-conversation-pane > [data-testid="chat-run-status"][data-status="restoring"] {
+    position: relative;
+    z-index: 1;
+    box-sizing: border-box;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    height: 28px;
+    min-height: 28px;
+    margin-block: -28px 0;
+    padding-block: 0;
+    overflow: hidden;
+    background: transparent;
+    pointer-events: none;
+  }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-codex-conversation-pane > [data-testid="chat-run-status"][data-status="restoring"] > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-codex-conversation-pane > [data-testid="chat-run-status"][data-status="restoring"] > button {
+    min-height: 24px;
+    padding-block: 1px;
+    background: var(--egd-chat-room);
+    pointer-events: auto;
+  }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-codex-conversation-pane > [data-testid="chat-run-status"][data-status="restoring"]::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0 0;
+    height: 2px;
+    background-image: linear-gradient(90deg, transparent, var(--egd-primary), transparent);
+    background-repeat: no-repeat;
+    background-size: 40% 100%;
+    animation-name: egdv-steadylog-sweep;
+    animation-duration: calc(var(--egdv-dur) * 6);
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+  }
+}
+/* EGD-DESIGN-V9-STEADYLOG-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
