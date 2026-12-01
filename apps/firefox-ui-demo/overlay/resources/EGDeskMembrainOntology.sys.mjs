@@ -106,6 +106,14 @@ export function placeReceipts(stack, lines, { el, after = null, answerId = '' } 
   return block;
 }
 
+// Round n (lane RCPT4): what one draw already placed under its own answer. The end-of-conversation chip asks this instead of a capability.
+export const storedReceiptKey = (conversationId, answerId) => `stored/${conversationId}/${answerId}`;
+/** receiptAlreadyDrawn(entry, drawn, { key, conversationId, answerId }) → true when the entry is a receipt and this draw's block under its answer already shows it (live or stored). */
+export function receiptAlreadyDrawn(entry, drawn, { key = '', conversationId = '', answerId = '' } = {}) {
+  if (entry?.status !== 'receipt' || !drawn || typeof drawn.has !== 'function') return false;
+  return Boolean((key && drawn.has(`membrain/${key}`)) || (conversationId && answerId && drawn.has(storedReceiptKey(conversationId, answerId))));
+}
+
 export function createMembrainController({ fetch: doFetch, invalidate = () => {}, refreshOntology = () => {}, sleep = makeSleep(), now = Date.now } = {}) {
   const entries = new Map();
   const receiptSlots = new Map(); // conversationId → { loading, failedAt, byAnswer: Map(answerId → { state, text, changeId }) }
