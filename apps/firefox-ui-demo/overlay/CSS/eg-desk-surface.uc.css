@@ -991,6 +991,24 @@
   border-color: var(--egd-primary);
   background: var(--egd-region-fill);
 }
+/* Plan B3 (EGDESK_DESIGN_LOOSE_GRID, root class egd-design-loose-grid, default off): a Board reads as space, not as a ruled
+   frame. The current Board keeps its soft face and loses the line and the edge light; a drawn Board trades its faint line
+   for a fainter face. Pointing at the name tag still shows the extent line, and dropping an Agent still shows the primary
+   line. With 'more contrast' the lines stay. Geometry is unchanged (the line keeps its width, only its colour goes). */
+@media (prefers-contrast: no-preference) {
+  :root.egd-design-loose-grid #egd-canvas-layer .egd-board-region[data-active="true"] {
+    border-color: transparent;
+    box-shadow: none;
+  }
+  :root.egd-design-loose-grid #egd-canvas-layer .egd-board-region[data-drawn="true"]:not([data-active="true"]) {
+    border-color: transparent;
+    background: var(--egd-region-fill);
+  }
+  :root.egd-design-loose-grid #egd-canvas-layer .egd-board-region:has(.egd-board-region-head:hover, .egd-board-region-head:focus-within, .egd-board-region-menu-button[aria-expanded="true"]) {
+    border-color: var(--egd-region-line);
+  }
+  :root.egd-design-loose-grid #egd-canvas-layer .egd-board-region[data-agent-drop="true"] { border-color: var(--egd-primary); }
+}
 /* Round i (L64, EGDESK_BOARD_DRAW): a drawn Board keeps a faint edge; the box is the rectangle being drawn and named. */
 .egd-board-region[data-drawn="true"] { border-color: var(--egd-region-line); }
 html[data-egd-board-draw] #egd-canvas-viewport { cursor: crosshair; }

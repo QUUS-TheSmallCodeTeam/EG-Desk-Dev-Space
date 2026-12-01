@@ -170,13 +170,30 @@ test('off path sanity: turning NEW_THING on does change the new-vendor request (
 })
 
 // ---- screen: stylesheet and root class ----
+const FLAG_BLOCKS_BEFORE_LOOK = [
+  { begin: '/* Plan B3 (EGDESK_DESIGN_LOOSE_GRID', next: '/* Round i (L64, EGDESK_BOARD_DRAW)', scope: ':root.egd-design-loose-grid' },
+]
 test('screen off: the stylesheet before the look marker is byte-identical to the base', opts, () => {
   const rel = path.relative(repoRoot, path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css'))
   const baseCss = execFileSync('git', ['show', `${BASE_COMMIT}:${rel}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 }).replace(/\r\n/g, '\n')
   const curCss = fs.readFileSync(path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8').replace(/\r\n/g, '\n')
   const begin = curCss.indexOf('/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====')
   assert.ok(begin > 0)
-  assert.equal(curCss.slice(0, begin).replace(/\n+$/, ''), baseCss.replace(/\n+$/, ''), 'everything before the marker is the base stylesheet')
+  // Plan B3 (12-01): a default-off flag may keep its rules next to the rules they change, before the marker, as one comment-led block
+  // whose every selector starts with that flag's root class (the class is absent while the flag is off, so no rule applies).
+  // Such a block is cut out here after that check; everything else must still be the base, byte for byte.
+  let beforeMarker = curCss.slice(0, begin)
+  for (const block of FLAG_BLOCKS_BEFORE_LOOK) {
+    const from = beforeMarker.indexOf(block.begin), to = beforeMarker.indexOf(block.next)
+    assert.ok(from > 0 && to > from, `flag block found: ${block.begin}`)
+    const text = beforeMarker.slice(from, to).replace(/\/\*[\s\S]*?\*\//g, '')
+    const selectors = [...text.matchAll(/(?:^|[{}])\s*([^{}@]+?)\s*\{/g)].map(match => match[1])
+    assert.ok(selectors.length > 0)
+    for (const selector of selectors) for (const part of selector.split(/,(?![^(]*\))/)) assert.ok(part.trim().startsWith(block.scope + ' '), `scoped to the flag: ${part.trim()}`)
+    beforeMarker = beforeMarker.slice(0, from) + beforeMarker.slice(to)
+    assert.equal(beforeMarker.includes(block.scope.replace(':root.', '')), false, 'the flag class is named nowhere else before the marker')
+  }
+  assert.equal(beforeMarker.replace(/\n+$/, ''), baseCss.replace(/\n+$/, ''), 'everything before the marker is the base stylesheet')
   assert.doesNotMatch(curCss.slice(0, begin), /egd-design-virtual|egdv-/)
 })
 
@@ -220,7 +237,7 @@ test('bridge: every capability key added after the base sits behind its own cond
   const lookLine = /^\.\.\.\(process\.env\.EGDESK_DESIGN_VIRTUAL === 'off' \? \{ designVirtual: false \} : process\.env\.EGDESK_DESIGN_VIRTUAL === 'on' \? \{ designVirtual: true \} : \{\}\),?$/
   for (const line of code) if (!lookLine.test(line)) assert.match(line, /^\.\.\.\(.+\? \{ [A-Za-z]+: true \} : \{\}\),?$/, `conditional spread only: ${line}`)
   assert.ok(code.some(line => lookLine.test(line)))
-  assert.deepEqual(code.filter(line => !lookLine.test(line)).map(line => line.match(/\{ ([A-Za-z]+): true \}/)[1]).sort(), ['chatSettingsTalk', 'memoAskByTalk', 'screenMap']) // 12-01: chatSettingsTalk (EGDESK_CHAT_SETTINGS_BY_TALK, default off) is a conditional spread like screenMap
+  assert.deepEqual(code.filter(line => !lookLine.test(line)).map(line => line.match(/\{ ([A-Za-z]+): true \}/)[1]).sort(), ['chatSettingsTalk', 'designLooseGrid', 'memoAskByTalk', 'screenMap']) // plan B3: designLooseGrid (EGDESK_DESIGN_LOOSE_GRID, default off); 12-01: chatSettingsTalk (EGDESK_CHAT_SETTINGS_BY_TALK, default off) is a conditional spread like screenMap
 })
 
 test('bridge: the conditions are false with the flags unset (EGDESK_SCREEN_MAP); EGDESK_DESIGN_VIRTUAL unset adds no key (screen defaults on)', async () => {
