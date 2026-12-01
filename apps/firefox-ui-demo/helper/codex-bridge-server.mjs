@@ -18,6 +18,7 @@ import { BrowserToolTransport } from './codex-browser-tool-transport.mjs'
 import { createCodexBrowserToolProvider } from './codex-browser-tool-provider.mjs'
 import { fixtureBrowserQaFromEnv } from './codex-browser-fixture-qa.mjs'
 import { classifyPublicToolError } from './codex-tool-errors.mjs'
+import { createScreenSnapshotHttp, createScreenSnapshotStore } from './egdesk-screen-snapshot.mjs'
 import { createAccountAccessTracker, createChatHttpHandler, createComputerControlHttpHandler, createRateLimitSync, createReconnectBackoff, guardBridgeRequest, readJsonBody, sendJson, setBridgeCors } from './codex-bridge-http.mjs'
 import { bridgeBuildState, expectedOverlayBuild, startBridgeBuild } from './egdesk-bridge-build.mjs'
 import { createInheritedMcpSync } from './codex-inherited-mcp.mjs'
@@ -1327,6 +1328,10 @@ if (terminalOpenUrl) { try { terminalOpenUrl.install(); terminalRegistry.urlOpen
 const terminalFactory = createTerminalSessionFactory({ registry: terminalRegistry, ...(terminalRegistry.urlOpen ? { openUrl: terminalOpenUrl } : {}) })
 const handleTerminalHttp = createTerminalHttpHandler({ registry: terminalRegistry, factory: terminalFactory, port: BRIDGE_PORT, ...(terminalRegistry.urlOpen ? { urlOpen: terminalOpenUrl } : {}) })
 
+// Round m (L162): latest screen summary, memory only; routes and capability exist only while EGDESK_SCREEN_MAP=on (default off).
+const screenSnapshotStore = createScreenSnapshotStore()
+const handleScreenSnapshotHttp = createScreenSnapshotHttp({ store: screenSnapshotStore, send: sendJson, readBody: readJsonBody, broadcast: event => broadcast(event) })
+
 const bridgeServer = createServer(async (req, res) => {
   if (!req.url) {
     sendJson(res, 404, { error: 'Not found' })
@@ -1425,6 +1430,7 @@ const bridgeServer = createServer(async (req, res) => {
     } catch { sendJson(res, 500, { error: 'Introspection failed' }) }
     return
   }
+  if (await handleScreenSnapshotHttp(req, res, url)) return
 
   if (req.method === 'GET' && route === '/v1/state') {
     try {
@@ -1474,6 +1480,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_BOARD_THREAD_BIND === 'on' ? { boardThreadBind: true } : {}),
         // Round l (L127): a Board's chat card reopens its saved conversation only while this is listed (EGDESK_BOARD_CHAT_RESTORE=on, default off).
         ...(process.env.EGDESK_BOARD_CHAT_RESTORE === 'on' ? { boardChatRestore: true } : {}),
+        // Round m (L162): the screen sends its summary only while this is listed (EGDESK_SCREEN_MAP=on, default off).
+        ...(screenSnapshotStore.enabled() ? { screenMap: true } : {}),
         // Round k (L78): the screen offers the Board consent choice only while this is listed (EGDESK_BOARD_CONSENT=on, default off).
         ...(process.env.EGDESK_BOARD_CONSENT === 'on' ? { boardConsent: true } : {}),
         // Round l (L126): the consent menu lists the two topic choices only while this is listed (EGDESK_BOARD_TOPIC=on and EGDESK_BOARD_CONSENT=on, default off).

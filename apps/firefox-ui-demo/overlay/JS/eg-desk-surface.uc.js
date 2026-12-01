@@ -54,6 +54,7 @@
   const BoardAgents = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBoardAgents.sys.mjs');
   // Round k (L78, flag EGDESK_BOARD_CONSENT, default off): which decision-model features a Board's conversations may run. Rules and words in EGDeskBoardConsent.sys.mjs.
   const BoardConsent = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBoardConsent.sys.mjs');
+  const ScreenMap = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskScreenMap.sys.mjs'); // Round m (L162): bounded summary of the visible screen for the bridge (EGDESK_SCREEN_MAP)
   // Round j (L69, flag EGDESK_PLACE_CONTEXT): a chip under an answer moves the screen to the Board the decision model attached. Rules in EGDeskPlaceNav.sys.mjs.
   const PlaceNav = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskPlaceNav.sys.mjs');
   // Round j (L70, flag EGDESK_PLACE_TOPICS, default off): topic cards on a Board region. Rules and words in EGDeskPlaceTopics.sys.mjs; the screen side is syncBoardRegionTopics.
@@ -13631,6 +13632,9 @@
     return { boardAgentsUi: on };
   }
 
+  // Round m (L162): the screen summary goes to the bridge only while it reports capabilities.screenMap (EGDESK_SCREEN_MAP=on). Nothing on screen changes.
+  function bridgeScreenMapField(bridgeState) { return { screenMapUi: ScreenMap.screenMapEnabled(bridgeState) }; }
+
   // Round k (L78): the Board consent choice shows only while the bridge reports capabilities.boardConsent (EGDESK_BOARD_CONSENT=on). The menu is built when it opens,
   // so a flag that arrives after the Desk was restored is read at the next open; one that goes off closes an open menu.
   function bridgeBoardConsentField(bridgeState) {
@@ -17318,6 +17322,21 @@
       return response.json();
     };
 
+    // Round m (L162): flag on only. Sends the bounded summary of what is visible; never awaited by a turn, never shown, failures are silent.
+    const postScreenSnapshot = (reason) => {
+      if (state.codex?.screenMapUi !== true) return;
+      try {
+        const index = typeof deskWindowBoardIndex === 'function' ? deskWindowBoardIndex() : null;
+        const projection = typeof activeBoardProjection === 'function' ? activeBoardProjection() : null;
+        const summary = ScreenMap.readScreenSummary(document, { view: window, reason, now: Date.now(),
+          activeBoard: projection?.title || '', focusedId: state.activeEntityId || '',
+          selectedIds: Array.from(document.querySelectorAll('.egd-canvas-card.egd-entity-selected')).map(node => node.id),
+          titleOf: node => node.querySelector?.('.egd-desk-window-identity')?.textContent || '',
+          boardOf: node => { const owner = index?.owners?.get(node.id); return owner == null ? '' : index.projections.get(owner)?.title || ''; } });
+        void fetchJson('/v1/screen/snapshot', { method: 'POST', body: JSON.stringify(summary) }).catch(() => {});
+      } catch (error) { console.warn(TAG, 'screen snapshot failed', error); }
+    };
+
     // L49: a deleted room's forget goes through one queue (one request at a time, retried, kept in a pref until the bridge answers; resumed on
     // every bridge connection, which includes the first one after a start; nothing runs at load). See EGDeskForgetQueue.sys.mjs.
     let forgetQueueModule = null, forgetQueueInstance = null;
@@ -18063,6 +18082,7 @@
           ...bridgePlaceContextField(bridgeState),
           ...bridgePlaceTopicsField(bridgeState),
           ...bridgeBoardConsentField(bridgeState),
+          ...bridgeScreenMapField(bridgeState),
           ...bridgeMembrainOntologyField(bridgeState),
           ...bridgeBoardThreadBindField(bridgeState),
           ...bridgeBoardChatRestoreField(bridgeState),
@@ -18150,6 +18170,7 @@
         if (!epochScope.valid(streamEpoch) || source !== connectionSource) return;
         try {
           const event = JSON.parse(message.data);
+          if (event?.type === 'screen.snapshot.request') { if (typeof postScreenSnapshot === 'function') postScreenSnapshot('request'); return; }
           if (event?.type === 'workflow.event') {
             const pending = surfaceZones.fileCard?.onWorkflowEvent?.(event, fileEventStreamCurrent);
             pending?.catch?.(error => console.warn(TAG, 'file watcher dispatch failed', error));
@@ -20588,6 +20609,7 @@
           ...bridgePlaceContextField(bridgeState),
           ...bridgePlaceTopicsField(bridgeState),
           ...bridgeBoardConsentField(bridgeState),
+          ...bridgeScreenMapField(bridgeState),
           ...bridgeMembrainOntologyField(bridgeState),
           ...bridgeBoardThreadBindField(bridgeState),
           ...bridgeBoardChatRestoreField(bridgeState),
@@ -21126,6 +21148,7 @@
             registerPending();
             if (boardPlan) boardEarlyEvents.open(requestId);
           }
+          if (typeof postScreenSnapshot === 'function') postScreenSnapshot('turn');
           const pendingSend = boardPlan
             ? fetchJson(boardPlan.path, { method: 'POST', signal: token.signal, body: JSON.stringify(boardPlan.body) })
               .then(answer => epochScope.valid(token) ? acceptBoardSend(activeThread.id, answer, requestId, boardRecipients) : answer)
