@@ -478,3 +478,66 @@ export function createRunProjectTalkController({ fetch: doFetch, invalidate = ()
     },
   };
 }
+
+// Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK (bridge capability boardMembershipByTalk): a finished DM turn's message may ask to put the focused card or the
+// conversation's own chat card into a Board, take it out or take that back. The bridge asks the decision model once per turn and answers
+// { status: 'add'|'remove'|'undo', cardId, boardId, receiptText, apply }; the screen changes the membership through the View bar menu's path and shows
+// the receipt as one quiet line (no buttons). Only a turn this window saw running is asked: an old turn found finished (restart, reopened conversation)
+// is never judged against today's focus.
+/** controller: watch(key) while the turn runs, ensure(key, request) once it is finished; apply(result) is called only for a fresh change. */
+export function createBoardMembershipTalkController({ fetch: doFetch, apply = () => {}, invalidate = () => {} } = {}) {
+  const entries = new Map();
+  const slots = new Map();
+  const watched = new Set();
+  let markerPromise = null;
+  const headers = async () => {
+    markerPromise ||= doFetch(MARKER_URL, { cache: 'no-store' }).then(r => (r.ok ? r.json() : Promise.reject(new Error('marker')))).then(m => {
+      if (m?.version !== 1 || !HEX.test(m.profileId || '') || !HEX.test(m.token || '')) throw new Error('marker');
+      return { 'Content-Type': 'application/json', 'X-EGDesk-Ontology-Profile': m.profileId, 'X-EGDesk-Ontology-Token': m.token };
+    });
+    try { return await markerPromise; } catch (error) { markerPromise = null; throw error; }
+  };
+  const CHANGES = ['add', 'remove', 'undo'];
+  return {
+    entry: key => entries.get(key) || null,
+    watch(key) { if (key && !watched.has(key)) { watched.add(key); if (watched.size > 400) watched.delete(watched.values().next().value); } },
+    /** May this finished turn be asked now: seen running in this window and not asked yet. */
+    due: key => watched.has(key) && !entries.has(key),
+    skip(key) { if (key && !entries.has(key)) entries.set(key, { status: 'none' }); },
+    // The persisted receipt of an answer (read once per conversation), or null; asking never blocks drawing.
+    receiptFor(clientThreadId, answerId) {
+      if (!clientThreadId || !answerId) return null;
+      const slot = slots.get(clientThreadId);
+      if (!slot) { void this.loadReceipts(clientThreadId); return null; }
+      return slot.byAnswer.get(answerId) || null;
+    },
+    async loadReceipts(clientThreadId) {
+      if (!clientThreadId || slots.has(clientThreadId)) return;
+      const slot = { byAnswer: new Map() };
+      slots.set(clientThreadId, slot);
+      try {
+        const response = await doFetch(`${BRIDGE_BASE}/ontology/board-membership-receipts?clientThreadId=${encodeURIComponent(clientThreadId)}`, { cache: 'no-store', credentials: 'omit', headers: await headers() });
+        if (!response.ok) throw new Error('bridge');
+        const found = await response.json();
+        for (const row of Array.isArray(found?.receipts) ? found.receipts : []) if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text) slot.byAnswer.set(row.answerId, { text: row.text, action: row.action || null });
+        if (slot.byAnswer.size) { try { invalidate(); } catch { /* drawing only */ } }
+      } catch { slots.delete(clientThreadId); }
+    },
+    async ensure(key, request) {
+      if (!watched.has(key) || entries.has(key) || !request) return;
+      entries.set(key, { status: 'asking' });
+      try {
+        const response = await doFetch(`${BRIDGE_BASE}/ontology/board-membership-intent`, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: await headers(), body: JSON.stringify(request) });
+        if (!response.ok) throw new Error('bridge');
+        const result = await response.json();
+        const changed = CHANGES.includes(result?.status) && typeof result.cardId === 'string' && result.cardId && (result.boardId === null || typeof result.boardId === 'string') && typeof result.receiptText === 'string' && result.receiptText;
+        if (changed) {
+          if (result.apply === true) { try { apply({ status: result.status, cardId: result.cardId, boardId: result.boardId }); } catch { /* the receipt still tells what was asked for */ } }
+          entries.set(key, { status: 'receipt', text: result.receiptText });
+          slots.delete(request?.clientThreadId);
+        } else entries.set(key, { status: 'none' });
+      } catch { entries.set(key, { status: 'none' }); }
+      try { invalidate(); } catch { /* drawing only */ }
+    },
+  };
+}

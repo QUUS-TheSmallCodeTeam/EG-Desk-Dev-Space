@@ -49,10 +49,14 @@ test('off: with the lane\'s lines taken out the surface script is the base scrip
     base = execFileSync('git', ['show', `${BASE_COMMIT}:${rel}/overlay/JS/eg-desk-surface.uc.js`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
     baseCss = execFileSync('git', ['show', `${BASE_COMMIT}:${rel}/overlay/CSS/eg-desk-surface.uc.css`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
   } catch { t.skip('git or the base commit is not available'); return }
-  const added = js.split('\n').filter(line => /[pP]rocedureTalk|procTalk|talkRest|procReceipt|EGDESK_PROCEDURE_BY_TALK|TALK_COPY|Without the capability no key is added|Removing a confirmed step \(submit, payment, delete\)/.test(line))
+  // 12-01: the lines of a later default-off lane on the same file (EGDESK_BOARD_MEMBERSHIP_BY_TALK, every line of it carries one of these names) are taken out first;
+  // helper/egdesk-board-membership-talk.test.mjs proves that lane's own off identity against its base.
+  const laterLane = /EGDESK_BOARD_MEMBERSHIP_BY_TALK|[bB]oardMembershipTalk|memberTalk|membershipTalk/
+  const jsLines = js.split('\n').filter(line => !laterLane.test(line))
+  const added = jsLines.filter(line => /[pP]rocedureTalk|procTalk|talkRest|procReceipt|EGDESK_PROCEDURE_BY_TALK|TALK_COPY|Without the capability no key is added|Removing a confirmed step \(submit, payment, delete\)/.test(line))
   // the four lines that were changed in place (a condition put in front) are compared with the condition taken out
   const undo = line => line.replace('talkRest ? null : el(', 'el(').replace('talkRest && ui.isNew ? null : el(', 'el(')
-  const kept = js.split('\n').filter(line => !added.includes(line) || /^\s+talkRest (&& ui\.isNew )?\? null : el\('(button|div|ol)'/.test(line)).map(undo)
+  const kept = jsLines.filter(line => !added.includes(line) || /^\s+talkRest (&& ui\.isNew )?\? null : el\('(button|div|ol)'/.test(line)).map(undo)
   const cancel = "onclick: () => (ui.isNew ? close() : void bridge.procedureOpenList()) }, C.cancel)"
   const now = kept.join('\n').replace(`${cancel},`, `${cancel}));`)
   assert.equal(now, base)
