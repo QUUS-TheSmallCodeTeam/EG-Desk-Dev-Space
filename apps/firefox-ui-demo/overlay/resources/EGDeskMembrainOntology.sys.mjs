@@ -88,7 +88,8 @@ export const RECEIPT_RETRY_MS = 5000;
 // Round n: every quiet receipt of one answer (automatic record, talk-made setting) sits in ONE block right under the answer bubble, above the suggestion buttons.
 /** receiptLines({ membrain, talk, liveMembrain, liveTalk }) → [{ testid, text, state }]: the stored line wins over the live one of the same kind; no text, no line. */
 export function receiptLines({ membrain = null, talk = null, liveMembrain = null, liveTalk = null } = {}) {
-  const line = (testid, found, state) => (found && typeof found.text === 'string' && found.text ? { testid, text: found.text, state } : null);
+  // lane ONTOLABEL: a line may carry the whole recorded text (detail) for its tooltip; without it the line is exactly as before
+  const line = (testid, found, state) => (found && typeof found.text === 'string' && found.text ? { testid, text: found.text, state, ...(typeof found.detail === 'string' && found.detail ? { detail: found.detail } : {}) } : null);
   return [
     line('chat-membrain-receipt', membrain, membrain?.state || 'recorded') || line('chat-membrain-receipt', liveMembrain, 'live'),
     line('chat-settings-talk-receipt', talk, 'stored') || line('chat-settings-talk-receipt', liveTalk, 'live'),
@@ -101,7 +102,7 @@ export function receiptLines({ membrain = null, talk = null, liveMembrain = null
 export function placeReceipts(stack, lines, { el, after = null, answerId = '' } = {}) {
   if (!stack || typeof el !== 'function' || !Array.isArray(lines) || !lines.length) return null;
   const block = el('div', { class: 'egd-codex-receipts', data: { testid: 'chat-receipts', answerId, count: String(lines.length) } },
-    ...lines.map(item => el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: item.testid, answerId, state: item.state } }, el('span', {}, item.text))));
+    ...lines.map(item => el('div', { class: 'egd-codex-run-status', role: 'status', ...(item.detail ? { title: item.detail } : {}), data: { testid: item.testid, answerId, state: item.state } }, el('span', {}, item.text))));
   stack.insertBefore(block, after && after.parentNode === stack ? after.nextSibling : stack.firstChild);
   return block;
 }
@@ -150,7 +151,7 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
         for (let i = 0; i < JOB_POLL_MAX; i++) {
           await sleep(JOB_POLL_MS);
           const job = await call('GET', `jobs/${encodeURIComponent(entry.jobId)}`);
-          if (job?.status === 'done') { set(key, { status: 'receipt', text: typeof job.receiptText === 'string' && job.receiptText ? job.receiptText : entry.text }); try { refreshOntology(); } catch { /* later */ } void this.loadReceipts(conversationId); return; }
+          if (job?.status === 'done') { set(key, { status: 'receipt', text: typeof job.receiptText === 'string' && job.receiptText ? job.receiptText : entry.text, ...(typeof job.receiptDetail === 'string' && job.receiptDetail ? { detail: job.receiptDetail } : {}) }); try { refreshOntology(); } catch { /* later */ } void this.loadReceipts(conversationId); return; }
           if (job?.status === 'failed') return set(key, { status: 'none' });
         }
       } catch { /* silent */ }
@@ -174,7 +175,7 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
         const found = await call('GET', `receipts?conversationId=${encodeURIComponent(conversationId)}`);
         const next = new Map();
         for (const row of Array.isArray(found?.receipts) ? found.receipts : []) {
-          if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text && (row.state === 'recorded' || row.state === 'reverted')) next.set(row.answerId, { state: row.state, text: row.text, changeId: row.changeId || null });
+          if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text && (row.state === 'recorded' || row.state === 'reverted')) next.set(row.answerId, { state: row.state, text: row.text, changeId: row.changeId || null, ...(typeof row.detail === 'string' && row.detail ? { detail: row.detail } : {}) });
         }
         const changed = JSON.stringify([...next]) !== JSON.stringify([...slot.byAnswer]);
         slot.byAnswer = next; slot.failedAt = 0;
