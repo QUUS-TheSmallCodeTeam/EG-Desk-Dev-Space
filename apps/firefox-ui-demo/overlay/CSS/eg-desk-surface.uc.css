@@ -13791,4 +13791,14 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-TOPBAR-END */
 
+/* EGD-DESIGN-V9-TERM-BEGIN v9 lane TERM (critique n #12, philosophy P5, P7): a Terminal window with no session does not
+   announce what is absent. The held box that only says nothing is held (marked by the window, look on only) rests
+   unseen; a held session, a reconnect in progress and every failure line are never marked, so they always show. */
+:root.egd-design-virtual .egd-terminal-card > .egd-terminal-held[data-egd-held-rest="true"] { display: none; }
+/* More contrast or forced colours: nothing rests unseen. */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-terminal-card > .egd-terminal-held[data-egd-held-rest="true"]:not([hidden]) { display: block; }
+}
+/* EGD-DESIGN-V9-TERM-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

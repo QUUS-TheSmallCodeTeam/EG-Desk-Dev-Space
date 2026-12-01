@@ -50,6 +50,20 @@
   const DESIGN_VIRTUAL_CLASS = 'egd-design-virtual';
   const DESIGN_VIRTUAL_FRAME_TOKENS = [['frame-line', 'line'], ['frame-control', 'control'], ['frame-control-line', 'control-line']];
   let designVirtualApplied = false;
+  // EGD-DESIGN-V9-TERM-BEGIN canonical look only (critique n #12): the middle line of a window with no session is one short
+  // sentence. Look off: the earlier sentence, written exactly as before. New words live here only (awaiting approval).
+  const TERMINAL_IDLE_HINT = '유지 중인 Terminal에 다시 연결하거나 새 터미널을 열 수 있습니다.';
+  const DESIGN_V9_TERM_WORDS = Object.freeze({ idleHint: '새 터미널을 열 수 있습니다.' });
+  const idleHintText = () => designVirtualApplied ? DESIGN_V9_TERM_WORDS.idleHint : TERMINAL_IDLE_HINT;
+  // The look can change after the page loaded: only the idle sentence is swapped, any other status text is left alone.
+  function syncIdleHint() {
+    try {
+      const node = document.getElementById('status-overlay');
+      if (node && (node.textContent === TERMINAL_IDLE_HINT || node.textContent === DESIGN_V9_TERM_WORDS.idleHint)
+          && node.textContent !== idleHintText()) node.textContent = idleHintText();
+    } catch {}
+  }
+  // EGD-DESIGN-V9-TERM-END
   function syncDesignVirtual() {
     try {
       const frame = window.frameElement;
@@ -66,6 +80,7 @@
       }
       root.classList.toggle(DESIGN_VIRTUAL_CLASS, on);
       designVirtualApplied = on;
+      syncIdleHint(); // EGD-DESIGN-V9-TERM
       return hostRoot;
     } catch { return null; }
   }
@@ -517,7 +532,7 @@
         if (!managed || scopedFetch || typeof transport !== 'function') return;
         scopedFetch = transport;
         if (!idle) { void connectBridge(); return; }
-        statusEl.textContent = '유지 중인 Terminal에 다시 연결하거나 새 터미널을 열 수 있습니다.';
+        statusEl.textContent = idleHintText();
         shellButton.textContent = '새 터미널 열기';
         shellButton.disabled = true;
         void loadShellCatalog().catch(error => showStatusDetail(error.message));
