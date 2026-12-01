@@ -5539,6 +5539,40 @@
     } catch { return false; }
   }
   // EGD-DESIGN-V9-TITLEDUP-JS-END
+  // EGD-DESIGN-V9-ONTOCARD-JS-BEGIN (lane ONTOCARD; philosophy P5, P7): with the look on, after the ontology window drew itself, machine
+  // words read as a person's words, a newly opened concept and a newly opened record list carry a mark for one short transition
+  // (EGDeskOntoCard.sys.mjs; the V9-ONTOCARD CSS block reads the marks). Look off: nothing is scheduled, read or written.
+  let OntoCard = null;
+  try { OntoCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskOntoCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.ontoCard', error); }
+  const ontoCardPressWatched = new WeakSet();
+  function syncOntoCards() {
+    try {
+      if (!OntoCard) return false;
+      const lookOn = () => typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+      if (!lookOn()) return false;
+      // The window calls this when it starts drawing; the marks go on what it has drawn, so they wait for the end of this turn.
+      Promise.resolve().then(() => {
+        try {
+          if (!lookOn()) return;
+          for (const card of document.querySelectorAll('.egd-ontology-card')) {
+            const stage = card.querySelector('.egd-ontology-stage');
+            if (stage && !ontoCardPressWatched.has(stage)) {
+              ontoCardPressWatched.add(stage);
+              stage.addEventListener('click', ev => {
+                try {
+                  if (!lookOn() || !(ev.target instanceof Element) || !ev.target.closest('.egd-ontology-v2-box, .egd-ontology-v2-breadcrumb')) return;
+                  OntoCard.noteOntoPress(card, true, { x: ev.clientX, y: ev.clientY }, stage.getBoundingClientRect());
+                } catch {}
+              }, true);
+            }
+            OntoCard.applyOntoCard(card, true);
+          }
+        } catch (error) { console.warn(TAG, 'design.ontoCard', error); }
+      });
+      return true;
+    } catch { return false; }
+  }
+  // EGD-DESIGN-V9-ONTOCARD-JS-END
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
@@ -22824,6 +22858,8 @@
   function syncOntologyPresentationState() {
     document.documentElement.classList.remove('egd-ontology-focus-active', 'egd-ontology-object-focus-active');
     syncViewportAgendaRail();
+    // V9-ONTOCARD: with the look on, the ontology window that is being drawn is gone over once it is drawn. Look off: a read, no write.
+    if (typeof syncOntoCards === 'function') syncOntoCards();
   }
 
   function closeCanvasCard(card, cleanup) {

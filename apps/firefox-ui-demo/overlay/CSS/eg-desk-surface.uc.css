@@ -14186,4 +14186,60 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual[data-egd-motion="reduce"] :is(.egd-ontology-record-mark > .egd-ontology-v2-box-path, .egd-ontology-window-log-row.egd-ontology-record-mark, .egd-codex-message-stack.egd-codex-answer-from-record) { animation: none; }
 /* EGD-DESIGN-V9-ONTOLINK-END */
 
+/* EGD-DESIGN-V9-ONTOCARD-BEGIN */
+/* Ninth pass, lane ONTOCARD (philosophy P1, P2, P5, P7). The ontology window, one concept opened on the map.
+   Rest: the how-to-move hint and the small map's colour key are not painted until the pointer or the focus is in the
+   window; the scope choice steps back while it says 'all'; the newest record's 'take back' is faint until its line is
+   pointed at. Every one keeps its box and its place (opacity only), and a scope that hides something is never faded.
+   Lists: the facts, the places and the records read as plain lines on one quiet panel; headings are small labels; the
+   scope choice, the record count and 'take back' are words, not boxes. Facts (plan time, attached facts, where it was
+   discussed, the records and that a record was taken back) are always painted.
+   Motion: a newly opened concept (data-egd-onto-open, EGDeskOntoCard.sys.mjs) grows from where the press was, and a
+   newly opened record list (data-egd-onto-log-open) rises from its count line. Both are short, opacity and transform
+   only, and absent with 'reduce motion' (system or Settings). */
+:root.egd-design-virtual .egd-ontology-card :is(.egd-ontology-window-log, .egd-ontology-agent-records) {
+  border-color: color-mix(in srgb, var(--egd-outline) 55%, transparent);
+  background: var(--egd-surface-elevated);
+  box-shadow: 0 1px 2px var(--egdv-ink-contact), 0 8px 20px -10px var(--egdv-ink-ambient);
+  font-weight: 500;
+  line-height: 1.5;
+}
+:root.egd-design-virtual .egd-ontology-card :is(.egd-ontology-window-log-facts, .egd-ontology-window-log-discussed, .egd-ontology-agent-records) > strong {
+  display: block;
+  color: var(--egd-on-surface-variant);
+  font-size: 10px;
+  font-weight: 600;
+}
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-window-log-plantime { color: var(--egd-on-surface); font-weight: 600; }
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-window-log-row > strong { font-weight: 600; }
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-window-log-row-reverted > :is(strong, span) { color: var(--egd-on-surface-variant); text-decoration: line-through; }
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-agent-record-tag { color: var(--egd-on-surface-variant); }
+:root.egd-design-virtual .egd-ontology-card :is(.egd-ontology-window-log-scope-option, .egd-ontology-window-log-toggle, .egd-ontology-window-log-revert) {
+  appearance: none;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  font: inherit;
+  cursor: pointer;
+}
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-window-log-toggle { text-align: end; }
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-window-log-scope-option[aria-pressed="true"] { color: var(--egd-on-surface); font-weight: 700; }
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-window-log-revert { color: var(--egd-primary); }
+:root.egd-design-virtual .egd-ontology-card :is(.egd-ontology-window-log-scope-option, .egd-ontology-window-log-toggle, .egd-ontology-window-log-revert):enabled:hover { color: var(--egd-on-surface); background: color-mix(in srgb, var(--egd-primary) 10%, transparent); }
+:root.egd-design-virtual .egd-ontology-card :is(.egd-ontology-window-log-scope-option, .egd-ontology-window-log-toggle, .egd-ontology-window-log-revert):focus-visible { outline: var(--egd-focus-outline); outline-offset: var(--egd-focus-outline-offset); }
+@media (prefers-contrast: no-preference) {
+  :root.egd-design-virtual .egd-ontology-card:not(:is(.egd-entity-active, :hover, :focus-within)) :is(.egd-ontology-stage-hint, .egd-ontology-minimap-legend) { opacity: 0; }
+  :root.egd-design-virtual .egd-ontology-card:not(:is(:hover, :focus-within)) .egd-ontology-window-log-scope:not(:has(> [aria-pressed="true"]:not([data-scope="all"]))) { opacity: 0.4; }
+  :root.egd-design-virtual .egd-ontology-card .egd-ontology-window-log-row:not(:is(:hover, :focus-within)) > .egd-ontology-window-log-revert:enabled { opacity: 0.6; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-ontology-card :is(.egd-ontology-stage-hint, .egd-ontology-minimap-legend, .egd-ontology-window-log-scope, .egd-ontology-window-log-revert) { transition: opacity 120ms ease; }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-ontology-card .egd-ontology-svg[data-egd-onto-open] { animation-name: egdv-onto-open; animation-duration: 160ms; animation-timing-function: var(--egdv-ease); }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-ontology-card .egd-ontology-window-log-list[data-egd-onto-log-open] { animation-name: egdv-onto-log; animation-duration: 140ms; animation-timing-function: var(--egdv-ease); }
+  @keyframes egdv-onto-open { from { opacity: 0.5; transform: scale(0.965); } }
+  @keyframes egdv-onto-log { from { opacity: 0; transform: translateY(6px); } }
+}
+/* EGD-DESIGN-V9-ONTOCARD-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
