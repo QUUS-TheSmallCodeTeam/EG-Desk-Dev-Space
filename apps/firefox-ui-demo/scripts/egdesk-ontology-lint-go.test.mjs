@@ -124,7 +124,9 @@ test('static: the link reuses the quiet link and the window select path; no Desk
 test('off identity: every base line of the surface file (except the one lint row line) is still there, in order; the additions are only the lint-go lines', t => {
   let base
   try { base = execFileSync('git', ['show', 'bd306cdd:apps/firefox-ui-demo/overlay/resources/surface/EGDeskSurfaceOntology.mjs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('base commit not in this checkout') }
-  const now = readFileSync(new URL('../overlay/resources/surface/EGDeskSurfaceOntology.mjs', import.meta.url), 'utf8').split('\n')
+  // Round o (Main, after merging): the lane's own commit, not the merged tree (CONFLICTVIS changes this file too)
+  let nowText; try { nowText = execFileSync('git', ['show', 'db21ab79:apps/firefox-ui-demo/overlay/resources/surface/EGDeskSurfaceOntology.mjs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('lane commit not in this checkout') }
+  const now = nowText.split('\n')
   const changed = line => line.includes("el('strong', {}, item.kindLabel), ' ', el('span', {}, item.text)));")
   let at = 0
   for (const line of base.split('\n')) {

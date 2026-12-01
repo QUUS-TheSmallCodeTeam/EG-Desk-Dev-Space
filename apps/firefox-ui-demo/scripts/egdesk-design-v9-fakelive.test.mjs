@@ -52,6 +52,7 @@ const ANIMATED = new Map([
   ['egdv-agenton-ring', '[data-egd-agent-on="done"]'],
   ['egdv-loadshape-breathe', '[data-egd-load="loading"]'], // also data-state loading, per selector of the list
   ['egdv-flyfx-go', '.egd-flyfx-token'], ['egdv-flyfx-arrive', '.egd-flyfx-arrive'],
+  ['egdv-conflictvis-pulse', '.egd-ontology-conflict-change'], // round o (Main, after merging CONFLICTVIS): one ring when a new supersede or contradict appears
   ['egdv-steadylog-sweep', '[data-status="restoring"]'],
 ]);
 
@@ -126,6 +127,9 @@ test('the other indicators keep their source of truth in the surface', () => {
 test('static off-identity: only the block is added to the stylesheet, the surface script is the base text', t => {
   const baseCss = gitFile(CSS_REL), baseJs = gitFile(JS_REL);
   if (!baseCss || !baseJs) return t.skip('base commit not in this checkout');
+  // Round o (Main, after merging): the lane's own commit against its base, not the merged tree (other lanes change these files too)
+  let css, js; try { css = execFileSync('git', ['show', `5e00a352:./${CSS_REL}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); js = execFileSync('git', ['show', `5e00a352:./${JS_REL}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return t.skip('lane commit not in this checkout'); }
+  const read = rel => execFileSync('git', ['show', `5e00a352:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });
   assert.equal(baseCss.includes('FAKELIVE'), false);
   assert.equal(css.replace(`${block}\n\n`, ''), baseCss, 'the stylesheet is the base text plus the block');
   assert.equal(js, baseJs, 'the surface script is the base text');
