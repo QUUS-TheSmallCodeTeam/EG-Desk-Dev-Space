@@ -5522,6 +5522,36 @@
     } catch {}
   }
   // EGD-DESIGN-V9-UNSAVED-JS-END
+  // EGD-DESIGN-V9-ONTOFX-JS-BEGIN (lane ONTOFX, user 12-01): with the look on, an automatic MemBrain record (EGDESK_MEMBRAIN_AUTO) marks the
+  // '기억 근거' button in the head of its conversation once, and a record taken back dims that button once; the V9-ONTOFX CSS block paints both.
+  // A room that shows no such button: nothing is written. Look off: every helper returns before any lookup or write.
+  let MemoryFx = null;
+  try { MemoryFx = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMemoryFx.sys.mjs'); } catch (error) { console.warn(TAG, 'design.memoryFx', error); }
+  let memoryFxOne = null;
+  function memoryFx() {
+    try {
+      if (!MemoryFx) return null;
+      memoryFxOne ||= MemoryFx.createMemoryFx({
+        isOn: () => typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true,
+        setTimer: (fn, ms) => window.setTimeout(fn, ms), clearTimer: id => window.clearTimeout(id),
+      });
+      return memoryFxOne;
+    } catch { return null; }
+  }
+  // Called by the MemBrain controller right before the redraw that shows the receipt: kind 'recorded' | 'reverted', facts { conversationId }.
+  function memoryFxApplied(kind, facts = {}) {
+    try { return memoryFx()?.mark(MemoryFx.memoryFxId(facts.conversationId), kind) === true; } catch { return false; }
+  }
+  // Called by the draw of a conversation head: continues (or starts) the mark on that conversation's '기억 근거' button, if it is drawn.
+  function memoryFxPaint(conversation, conversationId) {
+    try {
+      const fx = memoryFx(), id = fx ? MemoryFx.memoryFxId(conversationId) : '';
+      if (!id || !fx.waiting(id)) return false;
+      const button = conversation?.querySelector?.('.egd-codex-conversation-hud-head [data-eg-memory="open"]');
+      return button ? fx.paint(button, id) : false;
+    } catch { return false; }
+  }
+  // EGD-DESIGN-V9-ONTOFX-JS-END
   // EGD-DESIGN-V9-TITLEDUP-JS-BEGIN (lane TITLEDUP, critique n #3): with the look on, while the conversation head of an Agent DM is drawn
   // with the same name as the Chat window bar, the bar carries data-egd-title-dup; the V9-TITLEDUP CSS block then leaves the bar's name and
   // kind picture unpainted (box, text and title stay; the bar still moves the window). Look off: a bar that never had the attribute is only read.
@@ -14696,7 +14726,8 @@
     function membrainController() {
       const Membrain = membrainModule();
       membrainChat ||= Membrain.createMembrainController({ fetch: (...args) => fetch(...args), sleep: ms => new Promise(resolve => window.setTimeout(resolve, ms)), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); },
-        refreshOntology: () => { for (const card of document.querySelectorAll('.egd-ontology-card')) card._ontologyReload?.(); } });
+        refreshOntology: () => { for (const card of document.querySelectorAll('.egd-ontology-card')) card._ontologyReload?.(); },
+        changed: (kind, facts) => { if (typeof memoryFxApplied === 'function') memoryFxApplied(kind, facts); } }); // V9-ONTOFX: look on only
       return membrainChat;
     }
     let pendingMessageScroll = null;
@@ -15631,6 +15662,7 @@
               },
             }, deskIcon('menu')),
           ));
+          if (typeof memoryFxPaint === 'function') memoryFxPaint(conversation, activeThread.conversationId); // V9-ONTOFX: the '기억 근거' button is marked once after an automatic record or its taking back (look on only)
           if (threadMenuOpen) {
             conversation.appendChild(renderThreadMenu(activeThread));
           }

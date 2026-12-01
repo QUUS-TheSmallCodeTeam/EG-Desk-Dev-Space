@@ -14130,4 +14130,51 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-TITLEDUP-END */
 
+/* EGD-DESIGN-V9-ONTOFX-BEGIN */
+/* Ninth pass, lane ONTOFX (user 12-01: ontology and UI/UX go on together; the result is shown by a mark and its movement, not by a
+   sentence; philosophy P5). An automatic MemBrain record left one receipt line under the answer and nothing on the place where
+   the memory is read. The surface marks the '기억 근거' button of that conversation once, only with the look on
+   (EGDeskMemoryFx.sys.mjs): a record written is an edge in the accent colour that fades within 1.3s (the edge of a thing changed
+   by talking); a record taken back dims the same button once within 0.9s. Paint only: no size, no position, and a button that
+   holds keyboard focus keeps its focus ring. With reduced motion nothing moves: the edge stands still (solid for a record,
+   dashed for a record taken back) until the surface takes the mark off. */
+@keyframes egdv-memfx-gain {
+  0%, 45% { outline-color: var(--egd-primary); }
+  100% { outline-color: transparent; }
+}
+@keyframes egdv-memfx-fade {
+  0% { opacity: 1; }
+  35% { opacity: 0.25; }
+  100% { opacity: 1; }
+}
+:root.egd-design-virtual button[data-eg-memory="open"].egd-memfx-gain:not(:focus-visible) {
+  outline: 2px solid var(--egd-primary);
+  outline-offset: 1px;
+  animation-name: egdv-memfx-gain;
+  animation-duration: 1300ms;
+  animation-timing-function: ease-out;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+:root.egd-design-virtual button[data-eg-memory="open"].egd-memfx-fade {
+  animation-name: egdv-memfx-fade;
+  animation-duration: 900ms;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] button[data-eg-memory="open"]:is(.egd-memfx-gain, .egd-memfx-fade) { animation: none !important; }
+:root.egd-design-virtual[data-egd-motion="reduce"] button[data-eg-memory="open"].egd-memfx-fade:not(:focus-visible) {
+  outline: 2px dashed var(--egd-on-surface-variant);
+  outline-offset: 1px;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root.egd-design-virtual button[data-eg-memory="open"]:is(.egd-memfx-gain, .egd-memfx-fade) { animation: none !important; }
+  :root.egd-design-virtual button[data-eg-memory="open"].egd-memfx-fade:not(:focus-visible) {
+    outline: 2px dashed var(--egd-on-surface-variant);
+    outline-offset: 1px;
+  }
+}
+/* EGD-DESIGN-V9-ONTOFX-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
