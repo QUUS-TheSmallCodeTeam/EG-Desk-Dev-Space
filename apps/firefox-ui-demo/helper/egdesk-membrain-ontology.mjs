@@ -5,6 +5,7 @@ import { MEMBRAIN_FACT_TEXT, MEMBRAIN_GUIDE_TEXT, MEMBRAIN_NEW_THING_TEXT, guide
 import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_PART } from './egdesk-membrain-branch.mjs'
+import { buildSplitBatch, createProbeClient, createReplayClient } from './egdesk-membrain-split-batch.mjs'
 import { windowLogProvenance } from './egdesk-ontology-window-log.mjs'
 import { choiceQuestion, compactText, decisionInput, decisionThresholds, readChoice, RECENT_ONLY_THIS, uniqueOptions } from './egdesk-decision-questions.mjs'
 
@@ -272,7 +273,7 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
  *   With both, a proposal from an Agent's conversation is written as that Agent's own record (the common layer stays as it is) unless the person
  *   confirms with scope 'common' (the 'promote' button). Without them (flag off) nothing below changes.
  */
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -321,6 +322,8 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   const planSummaryOn = () => { try { return on() && (typeof planSummary === 'function' ? planSummary() : planSummary) === true } catch { return false } }
   // Round m (L194, flag EGDESK_MEMBRAIN_SPLIT, default off; only with the ontology flag): see propose()
   const splitOn = () => { try { return on() && (typeof split === 'function' ? split() : split) === true } catch { return false } }
+  // Round m (L206, flag EGDESK_MEMBRAIN_SPLIT_BATCH, default off; only with the split flag): the first-stage questions of all pieces go in ONE request (names carry the piece number, e.g. membrain_fact_kind#2); the flow of every piece is unchanged.
+  const splitBatchOn = () => { try { return splitOn() && (typeof splitBatch === "function" ? splitBatch() : splitBatch) === true } catch { return false } }
   const pending = new Map()
   const jobs = new Map()
   const activeStore = async () => { try { return (typeof store === 'function' ? await store() : store) ?? null } catch { return null } }
@@ -341,17 +344,32 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     const pieces = splitSentences(text)
     if (pieces.length < 2) return first
     let judged = 0
-    for (const piece of pieces) {
+    // L206: with the batch flag the pieces' first-stage questions are asked together once; each piece then runs its own flow and takes its answers from that one response
+    const batch = splitBatchOn() ? await prefetchPieces(args, text, pieces) : null
+    const counts = extra => ({ pieces: pieces.length, judged, ...extra, ...(batch ? { batched: batch.receipt } : {}) })
+    for (const [index, piece] of pieces.entries()) {
       if (resting()) break
-      const found = await proposeOne({ message: piece, turn: args.turn, whole: text })
+      const found = await proposeOne({ message: piece, turn: args.turn, whole: text, ...(batch ? { via: batch.clientFor(index) } : {}) })
       judged += 1
-      if (found.status === 'proposal' || found.status === 'applied') return { ...found, receipt: { ...(found.receipt ?? {}), split: { pieces: pieces.length, judged, proposed: found.status === 'proposal' } } }
+      if (found.status === 'proposal' || found.status === 'applied') return { ...found, receipt: { ...(found.receipt ?? {}), split: counts({ proposed: found.status === 'proposal' }) } }
       if (found.status === 'skipped' && found.reason === 'provider_fallback') break
     }
-    return { ...first, receipt: { ...(first.receipt ?? {}), split: { pieces: pieces.length, judged, proposed: false } } }
+    return { ...first, receipt: { ...(first.receipt ?? {}), split: counts({ proposed: false }) } }
   }
 
-  async function proposeOne({ message, turn, whole = null } = {}) {
+  // L206: a dry run of every piece with a client that records its questions and answers nothing (so no stage is passed and no proposal is made), then one real request holding them all.
+  async function prefetchPieces(args, text, pieces) {
+    const recorded = pieces.map(() => [])
+    for (const [index, piece] of pieces.entries()) await proposeOne({ message: piece, turn: args.turn, whole: text, via: createProbeClient(recorded[index]) })
+    const built = buildSplitBatch(recorded)
+    if (!built) return { receipt: { calls: 0, questions: 0 }, clientFor: () => client }
+    let result = null
+    try { result = await client.decide({ input: built.request.input, questions: built.request.questions }) } catch { result = null }
+    return { receipt: { calls: 1, questions: built.request.questions.length, ...(result ? {} : { failed: true }) }, clientFor: index => createReplayClient({ client, built, result, index }) }
+  }
+
+  async function proposeOne({ message, turn, whole = null, via = null } = {}) {
+    const askClient = via ?? client // L206: a piece may be judged through a client that answers from one batched request; otherwise exactly the client
     if (!on()) return { status: 'disabled' }
     const text = typeof message === 'string' ? message.trim() : ''
     if (!text || text.length > 4000) return { status: 'skipped', reason: 'bad_message' }
@@ -378,17 +396,17 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     const openItems = candidatesFromOntologyGraph(graph).filter(item => item.id.startsWith(SNAPSHOT_PREFIX) && item.timeSlice === 'planned')
       .map(item => item.summary ? item : { ...item, summary: planItemSummary(graph, item.id.slice(SNAPSHOT_PREFIX.length), { rich: planSummaryOn() }) })
     const planRecent = recentOn() || whole ? await earlierWith(turn, text, whole) : []
-    const plan = await planTimelineTransition({ message: text, openItems, client, thresholds, ...(planRecent.length ? { recent: planRecent } : {}), ...(planQuestionOn() ? { planQuestion: true } : {}), ...(partialStepOn() ? { partialStep: true } : {}) })
+    const plan = await planTimelineTransition({ message: text, openItems, client: askClient, thresholds, ...(planRecent.length ? { recent: planRecent } : {}), ...(planQuestionOn() ? { planQuestion: true } : {}), ...(partialStepOn() ? { partialStep: true } : {}) })
     if (resting()) return { status: 'skipped', reason: 'provider_fallback' } // the main provider failed during this very turn
     if (plan.status === 'needs_reasoning' && plan.item?.id?.startsWith(SNAPSHOT_PREFIX)) {
       // the decision model chose 'changed': same confirmation flow, the text is rewritten in place after the person confirms
       const already = sameReport(plan.item.id.slice(SNAPSHOT_PREFIX.length))
       if (already) return { status: 'applied', changeId: already.changeId }
       // Round k (L76): the decision model also says what the plan's structure loses and gains (nothing is written yet)
-      const changed = await planStructureChange({ graph, snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), planTitle: plan.item.title, message: text, client, thresholds, ...(planRecent.length ? { recent: planRecent } : {}), ...(structureQuestionOn() ? { structureQuestion: true } : {}) })
+      const changed = await planStructureChange({ graph, snapshotId: plan.item.id.slice(SNAPSHOT_PREFIX.length), planTitle: plan.item.title, message: text, client: askClient, thresholds, ...(planRecent.length ? { recent: planRecent } : {}), ...(structureQuestionOn() ? { structureQuestion: true } : {}) })
       const structure = changed.status === 'structure' ? changed.structure : null
       // Round l (L117, flag EGDESK_MEMBRAIN_PLAN_TIME): a new time in the change message replaces the plan's time (only a dated answer; the Agent's private record changes no common plan)
-      const timed = planTimeOn() && !agent ? await readChangeTime({ message: text, client, thresholds, sentAt: now() }) : null
+      const timed = planTimeOn() && !agent ? await readChangeTime({ message: text, client: askClient, thresholds, sentAt: now() }) : null
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
       const changeTime = timed?.found ? timed.plannedTime : null
       const proposalId = `prop-${randomUUID()}`
@@ -404,7 +422,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       let previous = ''
       try { previous = cleanPrev(await prevOf(turn)) } catch { previous = '' }
       if (previous) {
-        const pointed = await askRememberPrev({ message: text, prev: previous, client, thresholds })
+        const pointed = await askRememberPrev({ message: text, prev: previous, client: askClient, thresholds })
         if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
         rememberReceipt = pointed.receipt ?? null
         if (pointed.status === 'prev') { content = previous; judged = withPreviousAnswer(text, previous); fromAnswer = true }
@@ -415,7 +433,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       // Round l (L114): not a report on an open plan. Is it a concrete fact about a listed thing? The Agent's turn reads the common layer and its own records only. Nothing is written here.
       const noted = log.find(row => row?.provenance?.messageHash === said && row?.kind === 'fact_note')
       if (noted) return { status: 'applied', changeId: noted.changeId }
-      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: judged, client, thresholds, recent: await earlierWith(turn, text, whole), ...(factTargetsOn() ? { focus: true } : {}), ...(changeFactOn() ? { changeFact: true } : {}), ...(newThingOn() ? { newThing: true } : {}), ...(factRecentOn() ? { factRecent: true } : {}), ...(multiThingOn() ? { multiThing: true } : {}), ...(guideOn() ? { guide: true } : {}) })
+      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: judged, client: askClient, thresholds, recent: await earlierWith(turn, text, whole), ...(factTargetsOn() ? { focus: true } : {}), ...(changeFactOn() ? { changeFact: true } : {}), ...(newThingOn() ? { newThing: true } : {}), ...(factRecentOn() ? { factRecent: true } : {}), ...(multiThingOn() ? { multiThing: true } : {}), ...(guideOn() ? { guide: true } : {}) })
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
       if (found.status === 'fact' || found.status === 'new_fact' || found.status === 'new_facts') {
         const isMulti = found.status === 'new_facts'
@@ -433,7 +451,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       // Round l (L101): not a report on an open plan. Is it the present state or a plan of a real thing (a new subject, or a listed one)? Nothing is written here.
       const made = log.find(row => row?.provenance?.messageHash === said && String(row?.kind).startsWith('create'))
       if (made) return { status: 'applied', changeId: made.changeId }
-      const found = await planCreate({ graph, message: judged, client, thresholds, planTime: planTimeOn(), sentAt: now(), recent: await earlierWith(turn, text, whole), ...(pastOn() ? { past: true } : {}), ...(replaceOn() ? { replace: true } : {}), ...(subjectDetailOn() ? { subjectDetail: true } : {}), ...(changeFactOn() && replaceOn() ? { changeFact: true } : {}) })
+      const found = await planCreate({ graph, message: judged, client: askClient, thresholds, planTime: planTimeOn(), sentAt: now(), recent: await earlierWith(turn, text, whole), ...(pastOn() ? { past: true } : {}), ...(replaceOn() ? { replace: true } : {}), ...(subjectDetailOn() ? { subjectDetail: true } : {}), ...(changeFactOn() && replaceOn() ? { changeFact: true } : {}) })
       if (found.status === 'create') {
         const { create } = found
         if (create.drop && resting()) delete create.drop // the other provider answers now: this judgment rests, everything is carried over as before
@@ -453,7 +471,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     // Round l (L129): does the completion speak of the plan's own parts, or of something else? Different and named: proposed as completed WITH the change; different but unsure: rested.
     let checked = null
     if (kind === 'complete' && completeCheckOn()) {
-      checked = await planCompleteTarget({ graph, snapshotId: proposal.itemId.slice(SNAPSHOT_PREFIX.length), planTitle: proposal.title, message: text, client, thresholds, ...(planRecent.length ? { recent: planRecent } : {}), ...(planSummaryOn() ? { richSummary: true } : {}) })
+      checked = await planCompleteTarget({ graph, snapshotId: proposal.itemId.slice(SNAPSHOT_PREFIX.length), planTitle: proposal.title, message: text, client: askClient, thresholds, ...(planRecent.length ? { recent: planRecent } : {}), ...(planSummaryOn() ? { richSummary: true } : {}) })
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
       if (checked.status === 'rest' || (checked.status === 'structure' && agent)) return { status: 'uncertain', reason: 'complete_target', receipt: { ...plan.receipt, completeTarget: checked.receipt } }
     }
