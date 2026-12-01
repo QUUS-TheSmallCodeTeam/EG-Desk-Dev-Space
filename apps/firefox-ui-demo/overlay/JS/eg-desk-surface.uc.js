@@ -5362,6 +5362,9 @@
     designVirtualWatch = DesignVirtual.watchDesignVirtual({ prefs: globalThis.Services?.prefs, rootEl: document.documentElement,
       onUnload: stop => window.addEventListener('unload', stop, { once: true }) });
   } catch (error) { console.warn(TAG, 'design.virtual', error); }
+  // Plan B3 (EGDESK_DESIGN_LOOSE_GRID, default off): looser overview, view layer only. The class and the tile inset turn on in bridgeLooseGridField.
+  let LooseGrid = null, looseGridUi = false;
+  try { LooseGrid = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskLooseGrid.sys.mjs'); } catch (error) { console.warn(TAG, 'design.looseGrid', error); }
 
   // DSN-01 화면·입력: the chosen screen mode and motion live on the window root
   // (data-egd-theme / data-egd-motion) so the stylesheet can force them. They
@@ -13687,6 +13690,19 @@
     return { boardThreadBindUi: typeof BoardThread !== 'undefined' && BoardThread.boardThreadBindEnabled(bridgeState) };
   }
 
+  // Plan B3: the looser overview shows only while the bridge reports capabilities.designLooseGrid (EGDESK_DESIGN_LOOSE_GRID=on, default off).
+  // Called on every state read, so a capability that arrives after the Desk was restored puts the class on and draws the tiles once more. Adds no state field.
+  function bridgeLooseGridField(bridgeState) {
+    try {
+      const on = LooseGrid?.looseGridOn(bridgeState) === true;
+      if (on !== looseGridUi) {
+        looseGridUi = LooseGrid.applyLooseGrid(document.documentElement, on);
+        state.refreshSemanticProjections?.();
+      }
+    } catch {}
+    return {};
+  }
+
   // Round l (L127): a Board's chat card reopens its conversation only while the bridge reports capabilities.boardChatRestore (EGDESK_BOARD_CHAT_RESTORE=on, default off).
   // A flag that arrives after the Desk was restored heals the check cards left for chat members.
   function bridgeBoardChatRestoreField(bridgeState) {
@@ -18162,6 +18178,7 @@
           ...bridgeMemoAskTalkField(bridgeState),
           ...bridgeBoardChatRestoreField(bridgeState),
           ...bridgeDesignVirtualField(bridgeState),
+          ...bridgeLooseGridField(bridgeState),
         });
         portableBridgeObserved(bridgeState);
         void deskStoreBridgeObserved(bridgeState);
@@ -20691,6 +20708,7 @@
           ...bridgeMemoAskTalkField(bridgeState),
           ...bridgeBoardChatRestoreField(bridgeState),
           ...bridgeDesignVirtualField(bridgeState),
+          ...bridgeLooseGridField(bridgeState),
           });
           portableBridgeObserved(bridgeState);
         } catch (error) {
@@ -31773,7 +31791,12 @@
         entry.inView = inView;
         if (level !== 'marker' && proxy.hidden === inView) proxy.hidden = !inView;
         if (!inView) continue;
-        place(proxy, px, py, pw, ph, rect.x, rect.y, zoom);
+        // Plan B3 (looseGridUi): an ordinary summary tile is drawn inside its card's screen box; the card's own geometry is not read back from it.
+        // (typeof: test harnesses evaluate this render without the surface's outer scope.)
+        if (typeof looseGridUi !== 'undefined' && looseGridUi && level === 'outline' && !marker?.identity) {
+          const tile = LooseGrid.looseTileRect({ x: px, y: py, width: pw, height: ph });
+          place(proxy, tile.x, tile.y, tile.width, tile.height, rect.x, rect.y, zoom);
+        } else place(proxy, px, py, pw, ph, rect.x, rect.y, zoom);
         if (level === 'marker') visibleMarkers.push({ id: card.id, cx, cy, width: markerSize, height: markerSize });
       }
       const clustered = new Set();
