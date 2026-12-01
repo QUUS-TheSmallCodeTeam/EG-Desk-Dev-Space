@@ -180,7 +180,8 @@ test('keys: found by env, key file or data dir; the CLI prints and writes the re
     const everything = [out.join('\n'), err.join('\n'), fs.readFileSync(outFile, 'utf8')].join('\n')
     assert.equal(everything.includes(SECRET_A) || everything.includes(SECRET_B), false)
     assert.match(out.join('\n'), /같은 답 openai~gemini/)
-    assert.match(fs.readFileSync(outFile, 'utf8'), /"rate_limited"/, 'the rate-limit error is kept as its closed code')
+    // L175: the one rate-limited call of the fake is waited out (5 s) and sent again: the run records the retry, not an error
+    assert.equal(JSON.parse(fs.readFileSync(outFile, 'utf8')).run.retries, 1, 'the rate-limited call was sent again')
     assert.throws(() => assertNoSecrets({ x: `a ${SECRET_A} b` }, [SECRET_A]), /credential value/)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })

@@ -8,6 +8,7 @@
 //     its own table from egdesk-decision-provider-fallback.mjs (PROVIDER_SETTINGS; L110); with it the file's entries replace that table for the named provider
 //   --threshold <provider>=<v>[,<v>...] (L150: e.g. openai=0.9,0.8,0.7; one column per value named openai@0.80 whose every probability bar is that value, margin unchanged; columns share the model answers, so extra columns add few calls; a value may be a provider name: openai=gemini,openai,0.8 gives openai@gemini (Gemini's whole table, margin included), openai@openai (the app's own table), openai@0.80 (L155); a summary line per column follows the table: answered, right of answered, wrong suggestions)
 //   --timeout-ms N (default 10000, no retries)  --pause-ms N (wait between calls of a rate-limited free key)  --graph file.json (default: the shipped seed)
+//   --rpm N (L175: at most N real sends per provider in any 60 s, retries included; without it no limit, as before). Every real call of the frame (all tasks and --live-screen) waits out rate_limited / 429 / RESOURCE_EXHAUSTED (5 s, 15 s, 45 s; Retry-After wins) and is sent again; a case still failing after that is 'not_judged': counted apart, left out of the right-answer / recall denominators, and shown in the table and summary line
 //   --live-partial (L148: the three sentences P1 P2 P3 on --graph (the work seed graph); P1 memory 64GB and P3 rack-only must propose no completion, P2 must; --combos q,q-ps,q-sq-ps compares without / with EGDESK_MEMBRAIN_PARTIAL_STEP)
 //   --live-change (L149: the four sentences M1..M4 asked as planFact on --graph (the work seed graph); M1 memory 64GB must be a fact about RAM, M2 disk 2TB about Disk, M3/M4 no fact; --combos facts,facts-change compares without / with EGDESK_MEMBRAIN_CHANGE_FACT)
 //   --live (L130: the eight measured sentences L1..L8, L5..L8 are guards instead of S1..S6; use with --graph <the graph a conversation made>; --scenarios still replaces the list)
@@ -40,7 +41,7 @@ const KEY_ENV = Object.freeze({ openai: ['OPENAI_API_KEY'], gemini: ['GEMINI_API
 const CREDENTIAL_FILES = Object.freeze({ openai: DECISION_CREDENTIAL_FILE, gemini: GEMINI_DECISION_CREDENTIAL_FILE })
 const SEED_GRAPH = new URL('../overlay/resources/ontology/graph.json', import.meta.url)
 const FLAGS = new Set(['--dry', '--json', '--live', '--live-facts', '--live-create', '--live-dropped', '--live-partial', '--live-change', '--live-change-conv', '--live-screen'])
-const VALUE_OPTIONS = new Set(['--providers', '--variants', '--max-calls', '--only', '--scenarios', '--thresholds', '--threshold', '--timeout-ms', '--pause-ms', '--graph', '--provider-module', '--recent', '--combos', '--key-file', '--data-dir', '--out', '--screen-eval', '--screen-map', '--snapshot', '--db'])
+const VALUE_OPTIONS = new Set(['--providers', '--variants', '--max-calls', '--only', '--scenarios', '--thresholds', '--threshold', '--timeout-ms', '--pause-ms', '--rpm', '--graph', '--provider-module', '--recent', '--combos', '--key-file', '--data-dir', '--out', '--screen-eval', '--screen-map', '--snapshot', '--db'])
 
 class Usage extends Error {}
 
@@ -66,6 +67,7 @@ export function parseArgs(argv) {
   opts.maxCalls = int('maxCalls', DEFAULT_MAX_CALLS, 1)
   opts.timeoutMs = int('timeoutMs', DEFAULT_COMPARE_TIMEOUT_MS, 1)
   opts.pauseMs = int('pauseMs', 0, 0)
+  opts.rpm = int('rpm', undefined, 1)
   try { opts.variantList = parseVariants(opts.variants) } catch (e) { throw new Usage(e.message) }
   try { opts.comboList = opts.combos === undefined ? null : parseCombos(opts.combos) } catch (e) { throw new Usage(e.message) }
   try { opts.thresholdMap = opts.thresholdTexts.length ? parseThresholdOption(opts.thresholdTexts) : null } catch (e) { throw new Usage(e.message) }
@@ -135,7 +137,7 @@ export async function runScreenTask({ opts, screen, env, fetchImpl, readFile, im
   for (const s of built.skipped) printError(`skipped ${s.name}: ${s.reason}`)
   if (!built.providers.length) { printError('no usable provider: nothing was sent'); return 3 }
   printError(`sending: ${built.providers.map(p => p.name).join(', ')}; ${screen.cases.length} cases, worst case ${screen.cases.length * 3 * built.providers.length} calls, cap ${opts.maxCalls}`)
-  const run = await runScreenEval({ providers: built.providers, cases: screen.cases, map: screen.map, snapshot: screen.snapshot, db: screen.db, maxCalls: opts.maxCalls, timeoutMs: opts.timeoutMs })
+  const run = await runScreenEval({ providers: built.providers, cases: screen.cases, map: screen.map, snapshot: screen.snapshot, db: screen.db, maxCalls: opts.maxCalls, timeoutMs: opts.timeoutMs, ...(opts.rpm ? { rpm: opts.rpm } : {}) })
   const metrics = metricsScreen(run)
   const text = emit({ metrics, skipped: built.skipped, run }, built.secrets)
   if (opts.json) print(text)
@@ -192,7 +194,7 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
   const baseCount = opts.thresholdMap ? new Set(providers.map(p => p.name.replace(new RegExp(`@(\\d\\.\\d\\d|${Object.keys(PROVIDER_SETTINGS).join('|')})`), ''))).size : providers.length
   const estimate = estimateCalls({ scenarios, variants: opts.variantList, providers: baseCount, columns: providers.length, only: opts.onlyList })
   printError(`sending: ${providers.map(p => p.name).join(', ')}; expected ${estimate.total.expected} calls, worst case ${estimate.total.max}, cap ${opts.maxCalls}`)
-  const run = await runComparison({ providers, graph, scenarios, variants: opts.variantList, only: opts.onlyList, maxCalls: opts.maxCalls, timeoutMs: opts.timeoutMs, pauseMs: opts.pauseMs })
+  const run = await runComparison({ providers, graph, scenarios, variants: opts.variantList, only: opts.onlyList, maxCalls: opts.maxCalls, timeoutMs: opts.timeoutMs, pauseMs: opts.pauseMs, ...(opts.rpm ? { rpm: opts.rpm } : {}) })
   const metrics = computeMetrics(run)
   const keySources = Object.fromEntries(providers.map(p => [p.name, p.keySource ?? 'provider module']))
   const text = emit({ metrics, estimate, keySources, skipped, run }, secrets)
