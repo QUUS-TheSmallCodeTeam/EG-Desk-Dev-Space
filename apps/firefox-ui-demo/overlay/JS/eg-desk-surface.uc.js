@@ -5539,6 +5539,51 @@
     } catch { return false; }
   }
   // EGD-DESIGN-V9-TITLEDUP-JS-END
+  // EGD-DESIGN-V9-TALKFX-JS-BEGIN (lane TALKFX, user 12-01 22:33): with the look on, a change made by talking marks the thing that changed
+  // once for a short time (the card and the new Board's name row, the Board name in the chat head, the 'AI 설정' chip, the '절차' opener) and
+  // a receipt line made in this window comes in softly; the V9-TALKFX CSS block paints both. Look off: every helper returns before any write.
+  let TalkFx = null;
+  try { TalkFx = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskTalkFx.sys.mjs'); } catch (error) { console.warn(TAG, 'design.talkFx', error); }
+  let talkFxOne = null;
+  function talkFx() {
+    try {
+      if (!TalkFx) return null;
+      talkFxOne ||= TalkFx.createTalkFx({
+        isOn: () => typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true,
+        setTimer: (fn, ms) => window.setTimeout(fn, ms), clearTimer: id => window.clearTimeout(id),
+      });
+      return talkFxOne;
+    } catch { return null; }
+  }
+  // The one helper every talk flow calls where its change is applied: talkFxApplied(kind, facts).
+  //   'membership' { view, projectionId }: the card now, and the name row of the Board it went into.
+  //   'bind' { threadId, boardId } / 'settings' { threadId }: the chat is drawn again, so the mark waits for talkFxPaint in that draw.
+  //   'procedure' { key }: seen through a draw (the bridge applies it), so once per key; the opener stays in the page and is marked now.
+  function talkFxApplied(kind, facts = {}) {
+    try {
+      const fx = talkFx();
+      if (!fx) return false;
+      if (kind === 'membership') {
+        const shown = fx.pulse(facts.view);
+        const row = facts.projectionId ? document.getElementById(facts.projectionId)?.querySelector('.egd-board-region-title') : null;
+        return (row ? fx.pulse(row) : false) || shown;
+      }
+      if (kind === 'bind') return fx.mark(`bind/${facts.threadId}/${facts.boardId || ''}`);
+      if (kind === 'settings') return fx.mark(`settings/${facts.threadId}`);
+      if (kind === 'procedure') {
+        if (!fx.once(`procedure/${facts.key}`)) return false;
+        let shown = false;
+        for (const opener of document.querySelectorAll('.egd-chat-card [data-testid="chat-procedures"]')) shown = fx.pulse(opener) || shown;
+        return shown;
+      }
+      return false;
+    } catch { return false; }
+  }
+  // A target drawn again by the chat: continues (or starts) the mark of its id. Returns the element, so a draw can wrap what it returns.
+  function talkFxPaint(element, id) { try { if (element) talkFx()?.paint(element, id); } catch {} return element; }
+  // A receipt line made in this window: comes in the first time it is drawn. Returns the element.
+  function talkFxEnter(element, id) { try { if (element) talkFx()?.enter(element, id); } catch {} return element; }
+  // EGD-DESIGN-V9-TALKFX-JS-END
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
@@ -14000,7 +14045,9 @@
     const target = BoardMembership.membershipTalkTarget(result, state.boards.projections);
     const view = target ? document.getElementById(target.viewId) : null; // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
     if (!view?.isConnected || !view.classList.contains('egd-desk-window') || view.classList.contains('egd-canvas-shape')) return false; // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
-    return target.action === 'remove' ? removeViewFromBoard(view) : addViewToBoard(view, target.projectionId); // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+    const applied = target.action === 'remove' ? removeViewFromBoard(view) : addViewToBoard(view, target.projectionId); // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+    if (applied && typeof talkFxApplied === 'function') talkFxApplied('membership', { view, projectionId: target.action === 'remove' ? null : target.projectionId }); // V9-TALKFX: look on only
+    return applied; // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
   } // (end of the EGDESK_BOARD_MEMBERSHIP_BY_TALK field)
 
   // Round i (L64): drawing a Board on the canvas shows only while the bridge reports capabilities.boardDraw (EGDESK_BOARD_DRAW=on).
@@ -15133,7 +15180,7 @@
       const renderEngineChip = (thread) => {
         const view = ChatState.chatEngineChipView(thread, engineContext);
         const open = codex.engineMenu?.threadId === thread.id;
-        return el('button', {
+        const engineChip = el('button', {
           class: `egd-codex-engine-chip${open ? ' egd-codex-engine-chip-open' : ''}`,
           title: view.title, 'aria-label': `${view.title} · AI 엔진과 추론 강도 선택`,
           'aria-haspopup': 'dialog', 'aria-expanded': open ? 'true' : 'false',
@@ -15143,6 +15190,7 @@
             codexBridge.toggleEngineMenu(thread.id, ev.currentTarget);
           },
         }, el('span', { class: 'egd-codex-engine-chip-text' }, thread.type === 'dm' ? 'AI 설정' : view.text), deskIcon('chevron', 'egd-codex-engine-chip-icon'));
+        return typeof talkFxPaint === 'function' ? talkFxPaint(engineChip, `settings/${thread.id}`) : engineChip; // V9-TALKFX: marked once after a talk-made change (look on only)
       };
       // Round k (L77, flag EGDESK_BOARD_THREAD_BIND): the Board a Board Thread is bound to, in its head and in the room list.
       const bindOn = codex.boardThreadBindUi === true;
@@ -15152,7 +15200,8 @@
       const renderBoardBindChip = (thread) => {
         if (bindTalkOn) {
           const named = BoardThread.boardBindHeadName(thread, bindTitles, bindOn);
-          return named ? el('span', { class: 'egd-codex-conversation-recipient', title: named.title, data: { testid: 'chat-board-bind-name', boardId: named.boardId } }, named.title) : null;
+          const nameEl = named ? el('span', { class: 'egd-codex-conversation-recipient', title: named.title, data: { testid: 'chat-board-bind-name', boardId: named.boardId } }, named.title) : null;
+          return nameEl && typeof talkFxPaint === 'function' ? talkFxPaint(nameEl, `bind/${thread.id}/${named.boardId || ''}`) : nameEl; // V9-TALKFX: marked once after a talk-made change (look on only)
         }
         const chip = BoardThread.boardBindChip(thread, bindTitles, bindOn);
         if (!chip) return null;
@@ -16393,7 +16442,7 @@
         if (codex.boardBindTalkUi === true && run && BoardThread.isBoardRoom(activeThread)) {
           // Flag EGDESK_BOARD_BIND_BY_TALK: words that ask to connect this Board Thread to a Board, disconnect it or take that back change its Board; one quiet receipt line, no buttons.
           const bindRoomId = ChatState.localClientThreadId(activeThread);
-          boardBindTalkChat ||= BoardThread.createBoardBindTalkController({ fetch: (...args) => fetch(...args), apply: (boardId, threadId) => { void codexBridge.bindBoard(threadId, boardId); }, invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); } });
+          boardBindTalkChat ||= BoardThread.createBoardBindTalkController({ fetch: (...args) => fetch(...args), apply: (boardId, threadId) => { void codexBridge.bindBoard(threadId, boardId); if (typeof talkFxApplied === 'function') talkFxApplied('bind', { threadId, boardId }); /* V9-TALKFX: look on only */ }, invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); } });
           if (bindRoomId) {
             void boardBindTalkChat.loadReceipts(bindRoomId);
             const bindKey = `${bindRoomId}/${run.runId}`;
@@ -16401,7 +16450,7 @@
             if (bindBody) void boardBindTalkChat.ensure(bindKey, bindBody, activeThread.id);
             const bindEntry = boardBindTalkChat.entry(bindKey);
             // the persisted line under its own answer (message loop) replaces the live one below once the bridge lists it
-            if (bindEntry?.status === 'receipt' && !boardBindTalkChat.receiptFor(bindRoomId, run.answerId)) conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-board-bind-talk-receipt', runId: run.runId } }, el('span', {}, bindEntry.text)));
+            if (bindEntry?.status === 'receipt' && !boardBindTalkChat.receiptFor(bindRoomId, run.answerId)) conversation.appendChild((typeof talkFxEnter === 'function' ? talkFxEnter : (line => line))(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-board-bind-talk-receipt', runId: run.runId } }, el('span', {}, bindEntry.text)), `bind-receipt/${bindKey}`));
           }
         }
         if (codex.boardMembershipTalkUi === true && run && run.runId && typeof boardMembershipTalkChat !== 'undefined' && !BoardThread.isBoardRoom(activeThread)) {
@@ -16419,7 +16468,7 @@
             } // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
             const memberTalkEntry = boardMembershipTalkChat.entry(memberTalkKey);
             // the persisted line under its own answer (message loop) replaces the live one below once the bridge lists it (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
-            if (memberTalkEntry?.status === 'receipt' && !boardMembershipTalkChat.receiptFor(memberTalkRoomId, run.answerId)) conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-board-membership-talk-receipt', runId: run.runId } }, el('span', {}, memberTalkEntry.text)));
+            if (memberTalkEntry?.status === 'receipt' && !boardMembershipTalkChat.receiptFor(memberTalkRoomId, run.answerId)) conversation.appendChild((typeof talkFxEnter === 'function' ? talkFxEnter : (line => line))(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-board-membership-talk-receipt', runId: run.runId } }, el('span', {}, memberTalkEntry.text)), `membership-receipt/${memberTalkKey}`));
           } // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
         } // (end of the EGDESK_BOARD_MEMBERSHIP_BY_TALK block)
         if (codex.runProjectTalkUi === true && run) {
@@ -16436,7 +16485,7 @@
           // Flag EGDESK_CHAT_SETTINGS_BY_TALK: words that ask for more careful or faster answers move this conversation's effort one step; one quiet receipt line, no buttons.
           const Talk = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMembrainOntology.sys.mjs');
           const talkThreadId = activeThread.id;
-          settingsTalkChat ||= Talk.createSettingsTalkController({ fetch: (...args) => fetch(...args), apply: (effort, threadId) => codexBridge.setThreadEffort(threadId, effort), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); } });
+          settingsTalkChat ||= Talk.createSettingsTalkController({ fetch: (...args) => fetch(...args), apply: (effort, threadId) => { if (typeof talkFxApplied === 'function') talkFxApplied('settings', { threadId }); /* V9-TALKFX: look on only */ return codexBridge.setThreadEffort(threadId, effort); }, invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); } });
           void settingsTalkChat.loadReceipts(run.conversationId);
           const talkEngineId = ChatState.chatThreadEngineId(activeThread, engineContext);
           const talkView = ChatState.chatModelView(activeThread, { ...engineContext, engineId: talkEngineId });
@@ -16445,7 +16494,7 @@
           if (talkBody) void settingsTalkChat.ensure(talkKey, talkBody, talkThreadId);
           const talkEntry = settingsTalkChat.entry(talkKey);
           // the persisted line under its own answer (message loop) replaces the live one below once the bridge lists it
-          if (talkEntry?.status === 'receipt' && !settingsTalkChat.receiptFor(run.conversationId, run.answerId) && !membrainLiveDrawn.has(`talk/${talkKey}`)) conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-settings-talk-receipt', runId: run.runId } }, el('span', {}, talkEntry.text)));
+          if (talkEntry?.status === 'receipt' && !settingsTalkChat.receiptFor(run.conversationId, run.answerId) && !membrainLiveDrawn.has(`talk/${talkKey}`)) conversation.appendChild((typeof talkFxEnter === 'function' ? talkFxEnter : (line => line))(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-settings-talk-receipt', runId: run.runId } }, el('span', {}, talkEntry.text)), `settings-receipt/${talkKey}`));
         }
         if (codex.procedureTalkUi === true && run && typeof procedureTalkChat !== 'undefined') {
           // Flag EGDESK_PROCEDURE_BY_TALK: words that correct this conversation's saved procedure make its next version; one quiet receipt line without buttons.
@@ -16456,11 +16505,14 @@
           const procTalkBody = ProcedureView.procedureTalkRequest({ run, messages: activeThread.messages, clientThreadId: ChatState.clientThreadBinding(activeThread) || activeThread.id });
           if (procTalkBody) void procedureTalkChat.ensure(procTalkKey, procTalkBody);
           const procTalkEntry = procedureTalkChat.entry(procTalkKey);
-          if (procTalkEntry?.status === 'receipt' && !procedureTalkChat.receiptFor(run.conversationId, run.answerId)) conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-procedure-talk-receipt', runId: run.runId } }, el('span', {}, procTalkEntry.text)));
+          if (procTalkEntry?.status === 'receipt' && typeof talkFxApplied === 'function') talkFxApplied('procedure', { key: procTalkKey }); // V9-TALKFX: the opener is marked once (look on only)
+          if (procTalkEntry?.status === 'receipt' && !procedureTalkChat.receiptFor(run.conversationId, run.answerId)) conversation.appendChild((typeof talkFxEnter === 'function' ? talkFxEnter : (line => line))(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-procedure-talk-receipt', runId: run.runId } }, el('span', {}, procTalkEntry.text)), `procedure-receipt/${procTalkKey}`));
           if (procTalkEntry?.status === 'ask') conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-procedure-talk-ask', runId: run.runId } }, el('span', {}, procTalkEntry.text),
             el('button', { class: 'egd-codex-chip', data: { testid: 'chat-procedure-talk-no' }, onclick: () => { void procedureTalkChat.answer(procTalkKey, 'no'); } }, procTalkEntry.no),
             el('button', { class: 'egd-codex-chip', data: { testid: 'chat-procedure-talk-yes' }, onclick: () => { void procedureTalkChat.answer(procTalkKey, 'yes'); } }, procTalkEntry.yes)));
         } // (end of the EGDESK_PROCEDURE_BY_TALK block)
+        // V9-TALKFX: a receipt line made in this window (state live, in the block under its answer: MemBrain, answer effort) comes in once. Look off: a read, no write.
+        if (typeof talkFxEnter === 'function' && typeof conversation?.querySelectorAll === 'function') for (const liveLine of conversation.querySelectorAll('.egd-codex-receipts [data-state="live"]')) talkFxEnter(liveLine, `${liveLine.dataset.testid}/${liveLine.dataset.answerId}`);
         // CHAT-06 Await: the task list line sits right under the run state.
         const taskBoard = renderChatTaskBoard(codex, codexBridge, connectedFolderName);
         if (taskBoard) conversation.appendChild(taskBoard);

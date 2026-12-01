@@ -14130,4 +14130,45 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-TITLEDUP-END */
 
+/* EGD-DESIGN-V9-TALKFX-BEGIN */
+/* Ninth pass, lane TALKFX (user 12-01 22:33: the visual interaction matters; philosophy P5). A change made by talking left one
+   receipt line under the answer and nothing on the thing that changed. The surface marks that thing once, only with the look
+   on (EGDeskTalkFx.sys.mjs): the card whose Board changed and the new Board's name row, the Board name in the chat head, the
+   'AI 설정' chip, the '절차' opener. The mark is an edge in the existing accent colour that fades within 1.3s, once. A head
+   control that rests dimmed is fully shown while marked. A receipt line made in this window comes in over 320ms. Paint only:
+   no size, no position. With reduced motion nothing moves: the edge stands still until the surface takes the mark off (the
+   system setting is already met by the look's one reduced-motion rule, which stops every animation; the Desk setting is met here). */
+@keyframes egdv-talkfx-pulse {
+  0%, 45% { outline-color: var(--egd-primary); }
+  100% { outline-color: transparent; }
+}
+@keyframes egdv-talkfx-in {
+  0% { opacity: 0; }
+  100% { opacity: 1; }
+}
+:root.egd-design-virtual .egd-talkfx-pulse {
+  outline: 2px solid var(--egd-primary);
+  outline-offset: 2px;
+  animation-name: egdv-talkfx-pulse;
+  animation-duration: 1300ms;
+  animation-timing-function: ease-out;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+:root.egd-design-virtual .egd-desk-window.egd-talkfx-pulse {
+  outline-offset: 0;
+}
+:root.egd-design-virtual .egd-chat-card :is(button.egd-codex-engine-chip, .egd-proc-toolbar, .egd-codex-conversation-recipient).egd-talkfx-pulse {
+  opacity: 1 !important;
+}
+:root.egd-design-virtual .egd-talkfx-in {
+  animation-name: egdv-talkfx-in;
+  animation-duration: 320ms;
+  animation-timing-function: ease-out;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] :is(.egd-talkfx-pulse, .egd-talkfx-in) { animation: none !important; }
+/* EGD-DESIGN-V9-TALKFX-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
