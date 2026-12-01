@@ -62,7 +62,9 @@ export function buildScreenSummary(raw, limits = SCREEN_MAP_LIMITS) {
   }
   const rank = new Map();
   windows.forEach((w, i) => { if (w.id && !rank.has(w.id)) rank.set(w.id, { tier: (w.focused || w.selected) ? 0 : 1, focused: w.focused ? 0 : 1, front: -i }); });
-  const bucketOf = c => { const r = rank.get(c.windowId); return r ? [r.tier, r.focused, r.front] : [2, 0, 0]; };
+  // a control inside a window that is not in the window list (not read, or past the window cap) still belongs to a window: after the listed
+  // windows, before the controls outside any window
+  const bucketOf = c => { const r = rank.get(c.windowId); return r ? [r.tier, r.focused, r.front] : c.windowId ? [1, 1, -Infinity] : [2, 0, 0]; };
   const ordered = cands.map((c, i) => ({ c, i, b: bucketOf(c) })).sort((x, y) => (x.b[0] - y.b[0]) || (x.b[1] - y.b[1]) || (x.b[2] - y.b[2]) || (x.c.rect.y - y.c.rect.y) || (x.c.rect.x - y.c.rect.x) || (x.i - y.i));
   const perWindow = limits.perWindowControls > 0 ? limits.perWindowControls : limits.controls;
   const taken = new Map();
