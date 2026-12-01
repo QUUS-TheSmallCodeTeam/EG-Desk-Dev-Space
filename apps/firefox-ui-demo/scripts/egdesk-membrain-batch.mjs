@@ -17,6 +17,8 @@
 //             offline placeholder, so replay shows STRUCTURE changes, not prose
 // Client  --key-file gemini=<env file> [--key-file openai=<file>]   --data-dir <EG-Desk data dir> (OpenAI credential file, read only; for the fallback)
 //         --provider gemini|openai (default: gemini when it has a key, else openai)   --bars app|gemini|openai (default app: the bridge passes no bars)
+//         --stub-names numbered (default) | message   (stub writer only) message = new names are taken from the message by a fixed rule (@domain, quoted text, Latin capitalised words, in order; none found = '새 대상 N'),
+//             so the graph does not fill with meaningless '새 대상 1' names; numbered = the earlier behaviour, output unchanged. summary.md says so when message is on.
 //         --user-words   (off by default; off = output bytes unchanged) turns' text becomes what a person would type into the EG-Desk chat: tool wrappers cut out, only what follows "## My request ..." kept;
 //             a turn left empty is not judged (status wrapper_only); summary.md says how many turns changed / were skipped. Same strip on prev text and the earlier-turn context.
 //         --timeout-ms N (default 10000; the app's own default is shorter)   --pause-ms N   --limit N (turns)   --max-calls N   --only id,id   --dry (build and check the requests, send nothing)
@@ -33,12 +35,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createDecisionClient, DECISION_PROVIDERS } from '../helper/egdesk-decision-client.mjs'
 import { createFallbackDecisionClient, providerThresholds } from '../helper/egdesk-decision-provider-fallback.mjs'
 import { assertNoSecrets } from '../helper/egdesk-decision-compare.mjs'
-import { applyUserWords, assertOutsideRepos, humanGraph, judgeRows, ontologySummary, membrainOptionsFromFlags, MEMBRAIN_FLAGS_NOT_MODELED, mergeRerun, needsRerun, openWorkingStore, parseFlagFile, parseFlagWords, readLabels, readTurns, recordingClient, runBatch, stubTextWriter, summarize } from '../helper/egdesk-membrain-batch.mjs'
+import { applyUserWords, assertOutsideRepos, humanGraph, judgeRows, ontologySummary, membrainOptionsFromFlags, MEMBRAIN_FLAGS_NOT_MODELED, mergeRerun, needsRerun, openWorkingStore, parseFlagFile, parseFlagWords, readLabels, readTurns, recordingClient, runBatch, stubTextWriter, STUB_NAME_MODES, summarize } from '../helper/egdesk-membrain-batch.mjs'
 import { readProviderKey } from './egdesk-decision-compare.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const SEED_GRAPH = path.join(HERE, '../overlay/resources/ontology/graph.json')
-const VALUE_OPTIONS = new Set(['--turns', '--graph', '--ontology-db', '--seed', '--flags', '--flags-file', '--mode', '--apply', '--writer', '--key-file', '--data-dir', '--provider', '--bars', '--timeout-ms', '--pause-ms', '--limit', '--max-calls', '--only', '--out', '--labels', '--label-column', '--rpm', '--rerun'])
+const VALUE_OPTIONS = new Set(['--turns', '--graph', '--ontology-db', '--seed', '--flags', '--flags-file', '--mode', '--apply', '--writer', '--key-file', '--data-dir', '--provider', '--bars', '--timeout-ms', '--pause-ms', '--limit', '--max-calls', '--only', '--out', '--labels', '--label-column', '--rpm', '--rerun', '--stub-names'])
 class Usage extends Error {}
 
 export function parseArgs(argv) {
@@ -62,6 +64,8 @@ export function parseArgs(argv) {
   if (!['app', 'gemini', 'openai'].includes(opts.bars)) throw new Usage('--bars must be app, gemini or openai')
   if (opts.provider && !['gemini', 'openai'].includes(opts.provider)) throw new Usage('--provider must be gemini or openai')
   if (!['A', 'B'].includes(opts.labelColumn)) throw new Usage('--label-column must be A or B')
+  if (opts.stubNames && !STUB_NAME_MODES.includes(opts.stubNames)) throw new Usage('--stub-names must be numbered or message')
+  if (opts.stubNames && opts.writer !== 'stub') throw new Usage('--stub-names needs the stub writer')
   if (opts.seed && !['system', 'full'].includes(opts.seed)) throw new Usage('--seed must be system or full')
   if ([opts.seed, opts.graph, opts.ontologyDb].filter(Boolean).length !== 1) throw new Usage('give exactly one of --seed, --graph, --ontology-db')
   if (opts.rerun && opts.mode !== 'single') throw new Usage('--rerun needs --mode single (a replay depends on the order of the turns)')
@@ -93,6 +97,7 @@ const didWhat = row => (row.status === 'not_judged' ? `판정 못함(호출 실�
 export const ONTOLOGY_TEXT = Object.freeze({
   title: '## 쌓인 온톨로지',
   intro: '확인을 누른 제안이 끝난 그래프에 남긴 것입니다(시스템 설명층 제외).',
+  stubNames: '대용 이름은 메시지에서 딴 것입니다(@도메인, 따옴표 안 글, 라틴 대문자 낱말 묶음 순. 못 찾으면 새 대상 N).',
   stub: '주의: 글쓰기가 오프라인 대용 글이라 새 대상 이름, 구성 이름, 페이지 본문은 대용 글입니다. 사실 글은 사용자가 한 말 그대로입니다.',
   subjects: '### 새로 생긴 대상', facts: '### 사실', snapshots: '### 스냅숏', reverted: '### 되돌린 것',
   none: '(없음)',
@@ -102,10 +107,10 @@ export const ONTOLOGY_TEXT = Object.freeze({
 
 const shortFactName = f => { const head = `${f.aboutLabel} · `; return f.aboutLabel && String(f.name).startsWith(head) ? String(f.name).slice(head.length) : f.name }
 /** summary.md's last section from ontologySummary(); stub = the offline writer was used. */
-export function renderOntologySection(found, { stub = false } = {}) {
+export function renderOntologySection(found, { stub = false, stubNames = false } = {}) {
   const T = ONTOLOGY_TEXT, table = (head, body) => body.length ? [`| ${head.join(' | ')} |`, `| ${head.map(() => '---').join(' | ')} |`, ...body.map(r => `| ${r.map(cell).join(' | ')} |`), ''] : [T.none, '']
   const mark = stub ? T.stubMark : ''
-  return [T.title, '', T.intro, ...(stub ? ['', `- ${T.stub}`] : []), '', T.subjects, '',
+  return [T.title, '', T.intro, ...(stub ? ['', `- ${T.stub}`, ...(stubNames ? [`- ${T.stubNames}`] : [])] : []), '', T.subjects, '',
     ...table(T.subjectHead, found.subjects.map(s => [`${s.label}${mark}`, s.turn ?? '', s.factCount])), T.facts, '',
     ...table(T.factHead, found.facts.map(f => [`${f.aboutLabel ?? ''}${stub && found.subjects.some(s => s.id === f.about) ? mark : ''} · ${shortFactName(f)}`, first(f.text, 120), f.turn ?? ''])), T.snapshots, '',
     ...table(T.snapshotHead, found.snapshots.map(s => [`${s.subjectLabel}${s.isNew ? mark : ''}${s.isNew ? ` ${T.newMark}` : ''}`, s.state, `${s.components.join(', ')}${s.components.length && stub && s.isNew ? mark : ''}`, s.turns.join(', ')])),
@@ -121,6 +126,7 @@ export function renderSummary({ rows, summary, meta }) {
     `- 켠 플래그: ${meta.flags.length ? meta.flags.join(', ') : '(없음)'}${meta.notModeled.length ? ` (이 도구가 흉내 내지 않음: ${meta.notModeled.join(', ')})` : ''}`,
     `- 턴 ${summary.turns}개, 결정 호출 ${summary.calls}회. 종류별: ${Object.entries(summary.byLabel).map(([k, v]) => `${k} ${v}`).join(', ')}. 상태별: ${Object.entries(summary.byStatus).map(([k, v]) => `${k} ${v}`).join(', ')}`]
   if (meta.mode === 'replay' && meta.writer === 'stub') lines.push('- 주의: 본문 글쓰기는 오프라인 대용 글이라 그래프 구조 변화만 의미가 있습니다.')
+  if (meta.mode === 'replay' && meta.stubNames === 'message') lines.push('- 대용 이름은 메시지에서 딴 것입니다(--stub-names message).')
   if (meta.dry) lines.push('- dry: 요청만 만들고 보내지 않았습니다(턴마다 첫 질문까지만 만들어짐).')
   if (summary.judged) lines.push(`- 기대 라벨 ${summary.judged}개(판정한 턴만) 중 맞음 ${summary.right}, 틀림 ${summary.wrong} (종류 틀림 ${summary.labelOnlyWrong}, 대상 틀림 ${summary.subjectWrong})`)
   lines.push('')
@@ -180,7 +186,7 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
     built = clientOverride ? { client: clientOverride, provider: 'override', fallback: null, fallbackActive: null, secrets: [] } : buildClient(opts, flags, { env, fetchImpl })
     if (built.error) { printError(built.error); return 3 }
   }
-  let writeText = stubTextWriter(), writerName = 'stub(오프라인 대용 글)'
+  let writeText = stubTextWriter({ names: opts.stubNames ?? 'numbered' }), writerName = 'stub(오프라인 대용 글)'
   if (opts.writer !== 'stub') {
     const mod = await import(pathToFileURL(path.resolve(opts.writer)).href)
     if (typeof mod.createWriter !== 'function') { printError('--writer module must export createWriter()'); return 2 }
@@ -200,12 +206,12 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
       onRow: () => { done++; if (turns.length > 20 && done % 20 === 0) printError(`... ${done}/${turns.length}`) } })
     let rows = ran.rows, summary = ran.summary
     if (previousRows) { rows = mergeRerun(allTurns, previousRows, ran.rows); judgeRows(rows, labels); summary = summarize(rows) }
-    const meta = { userWords, rerun: previousRows ? { again: ran.rows.length, kept: rows.length - ran.rows.length } : null, start: working.label, mode: opts.mode, apply: opts.apply.startsWith('labels:') ? 'labels' : opts.apply, provider: built.provider, fallback: built.fallback, writer: opts.mode === 'replay' ? writerName : '(single: 쓰지 않음)', dry: opts.dry,
+    const meta = { userWords, rerun: previousRows ? { again: ran.rows.length, kept: rows.length - ran.rows.length } : null, start: working.label, mode: opts.mode, apply: opts.apply.startsWith('labels:') ? 'labels' : opts.apply, provider: built.provider, fallback: built.fallback, stubNames: opts.stubNames === 'message' && opts.writer === 'stub' ? 'message' : null, writer: opts.mode === 'replay' ? writerName : '(single: 쓰지 않음)', dry: opts.dry,
       flags: Object.entries({ EGDESK_MEMBRAIN_ONTOLOGY: 'on', ...flags }).filter(([, v]) => v === 'on').map(([k]) => k.replace(/^EGDESK_/, '')), notModeled: Object.keys(flags).filter(k => MEMBRAIN_FLAGS_NOT_MODELED.includes(k) && flags[k] === 'on') }
     fs.mkdirSync(outDir, { recursive: true })
     const jsonl = rows.map(row => { const { calls, ...rest } = row; return JSON.stringify({ ...rest, calls: (calls ?? []).map(({ request, ...call }) => call) }) }).join('\n')
     let summaryText = renderSummary({ rows, summary, meta }), finalGraph = null
-    if (startGraph) { const endGraph = working.store.readGraph(); summaryText = `${summaryText}\n${renderOntologySection(ontologySummary(startGraph, endGraph), { stub: writerName.startsWith('stub') })}\n`; finalGraph = humanGraph(startGraph, endGraph) }
+    if (startGraph) { const endGraph = working.store.readGraph(); summaryText = `${summaryText}\n${renderOntologySection(ontologySummary(startGraph, endGraph), { stub: writerName.startsWith('stub'), stubNames: meta.stubNames === 'message' })}\n`; finalGraph = humanGraph(startGraph, endGraph) }
     fs.writeFileSync(path.join(outDir, 'results.jsonl'), assertNoSecrets(`${jsonl}\n`, built.secrets))
     fs.writeFileSync(path.join(outDir, 'summary.md'), assertNoSecrets(summaryText, built.secrets))
     if (finalGraph) fs.writeFileSync(path.join(outDir, 'final-graph.json'), assertNoSecrets(`${JSON.stringify(finalGraph, null, 2)}\n`, built.secrets))

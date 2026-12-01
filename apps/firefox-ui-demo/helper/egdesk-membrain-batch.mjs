@@ -352,18 +352,58 @@ export function recordingClient(inner, { pauseMs = 0, limit = Infinity, dry = fa
  * The default text writer for replay: the app asks the conversation's engine for a page text; this tool never calls an engine. This writer returns a plain, valid, deterministic
  * answer for each of the three prompt kinds so that the app's checks and its apply path run. Its texts are placeholders, so the replay shows the graph's STRUCTURE changes, not the prose.
  */
-export function stubTextWriter() {
+// L196: --stub-names message. The real engine names a new thing from the person's words ("Omega Sensors"); the numbered stub names ('새 대상 1') pollute the next turn's candidate list. This
+// pulls names out of the message by a fixed rule, in order of appearance: @domain, quoted text, runs of Latin capitalised words. It imitates the engine's naming, so it lives in this tool only.
+export const STUB_NAME_MODES = Object.freeze(['numbered', 'message'])
+const STUB_NAME_MAX = 40
+const LATIN_STOP = new Set(['I', 'A', 'An', 'The', 'It', 'We', 'He', 'She', 'They', 'This', 'That', 'These', 'Those', 'And', 'Or', 'But', 'If', 'OK', 'Ok'])
+/** The part of the prompt after a '[the fact]' / '[the message]' / "[person's words]" heading, up to the next '[...]' heading. */
+export function stubMessageOf(prompt) {
+  const m = /\[(?:the fact|the message|person's words)\]\n([\s\S]*?)(?:\n\n\[[^\]\n]*\]\n|$)/.exec(String(prompt))
+  return m ? m[1] : ''
+}
+/** Names found in a message, in order of appearance, without repeats (case-insensitive), at most STUB_NAME_MAX characters each. */
+export function namesFromMessage(message) {
+  const text = String(message ?? '')
+  const found = []
+  const claimed = []
+  const take = (start, end, name) => {
+    if (claimed.some(([s, e]) => start < e && end > s)) return
+    const clean = name.replace(/\s+/g, ' ').trim()
+    if (!clean || clean.length > STUB_NAME_MAX) return
+    claimed.push([start, end]); found.push({ start, name: clean })
+  }
+  for (const m of text.matchAll(/@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)/g)) take(m.index, m.index + m[0].length, m[0])
+  for (const m of text.matchAll(/"([^"\n]{1,40})"|\u201c([^\u201d\n]{1,40})\u201d|\u300c([^\u300d\n]{1,40})\u300d|\u300e([^\u300f\n]{1,40})\u300f|(?<![A-Za-z0-9])'([^'\n]{1,40})'(?![A-Za-z0-9])|\u2018([^\u2019\n]{1,40})\u2019/gu)) take(m.index, m.index + m[0].length, m.slice(1).find(Boolean) ?? '')
+  for (const m of text.matchAll(/(?<![A-Za-z0-9])[A-Z][A-Za-z0-9&.-]*(?:[ \t]+[A-Z][A-Za-z0-9&.-]*)*/g)) {
+    const name = m[0].replace(/[.-]+$/, '')
+    if (!name.includes(' ') && (name.length < 2 || LATIN_STOP.has(name))) continue
+    take(m.index, m.index + name.length, name)
+  }
+  const seen = new Set()
+  return found.sort((a, b) => a.start - b.start).map(f => f.name).filter(n => { const k = n.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true })
+}
+
+export function stubTextWriter({ names = 'numbered' } = {}) {
+  if (!STUB_NAME_MODES.includes(names)) throw new Error('stub names must be numbered or message')
   let n = 0
+  const byMessage = names === 'message'
   return async ({ prompt }) => {
     const text = String(prompt)
+    const fromMessage = () => (byMessage ? namesFromMessage(stubMessageOf(text)) : [])
     if (text.includes('Reply with only the short name of what replaces')) return `새 개념 ${++n}`
-    if (text.includes('Reply with only the short name of the thing the fact is about')) return `새 대상 ${++n}`
-    // L182: several things in one message: surrogate names '대상 1..N' (N = the count the decision model gave), one placeholder fact line each
-    if (text.includes('"things":[{"name"')) { const count = Math.min(6, Math.max(1, Number(/message is about: (\d+)/.exec(text)?.[1]) || 2)); return JSON.stringify({ things: Array.from({ length: count }, (_, i) => ({ name: `대상 ${i + 1}`, fact: `대상 ${i + 1}에 대한 사실 (offline stub)` })) }) }
+    if (text.includes('Reply with only the short name of the thing the fact is about')) { const found = fromMessage(); return found.length ? found[0] : `새 대상 ${++n}` }
+    // L182: several things in one message: surrogate names '대상 1..N' (N = the count the decision model gave), one placeholder fact line each. L196 message mode: found names first, '대상 i' for the rest
+    if (text.includes('"things":[{"name"')) {
+      const count = Math.min(6, Math.max(1, Number(/message is about: (\d+)/.exec(text)?.[1]) || 2)); const found = fromMessage()
+      return JSON.stringify({ things: Array.from({ length: count }, (_, i) => { const name = found[i] ?? `대상 ${i + 1}`; return { name, fact: `${name}에 대한 사실 (offline stub)` } }) })
+    }
     if (text.includes('Record it.')) {
       const existing = /the subject "([^"]+)"/.exec(text)
       const body = '# 기록\n\n(offline stub text)'
-      return JSON.stringify(existing ? { subject: null, components: [], links: [], body } : { subject: `새 대상 ${++n}`, components: [{ name: `부분 ${n}`, use: null, parent: null, relation: 'contains', kind: 'component' }], links: [], body, ...(text.includes('"time_expression"') ? { time_expression: null } : {}) })
+      if (existing) return JSON.stringify({ subject: null, components: [], links: [], body })
+      const found = fromMessage(); n++
+      return JSON.stringify({ subject: found.length ? found[0] : `새 대상 ${n}`, components: [{ name: `부분 ${n}`, use: null, parent: null, relation: 'contains', kind: 'component' }], links: [], body, ...(text.includes('"time_expression"') ? { time_expression: null } : {}) })
     }
     const planned = /\[planned page: ([^\]]*)\]\n([\s\S]*)$/.exec(text)
     return planned ? `# ${planned[1]}\n\n(offline stub text)` : '(offline stub text)'
