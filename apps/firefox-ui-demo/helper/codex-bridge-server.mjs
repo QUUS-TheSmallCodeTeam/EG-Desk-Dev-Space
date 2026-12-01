@@ -1535,6 +1535,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_DESIGN_VIRTUAL === 'off' ? { designVirtual: false } : process.env.EGDESK_DESIGN_VIRTUAL === 'on' ? { designVirtual: true } : {}),
         // Plan B3: the screen loosens the overview (tile gaps, Board frame as space) only while this is listed (EGDESK_DESIGN_LOOSE_GRID=on, default off).
         ...(process.env.EGDESK_DESIGN_LOOSE_GRID === 'on' ? { designLooseGrid: true } : {}),
+        // Round n (lane HDR, plan B1): the screen merges a card's two head rows into one line only while this is listed (EGDESK_DESIGN_HEADER_ONE=on, default off).
+        ...(process.env.EGDESK_DESIGN_HEADER_ONE === 'on' ? { designHeaderOne: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
