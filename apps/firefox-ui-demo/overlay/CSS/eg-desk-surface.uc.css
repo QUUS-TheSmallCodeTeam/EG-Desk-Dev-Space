@@ -11844,6 +11844,10 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 .egd-board-region-agent:focus-visible { outline: var(--egd-focus-outline); outline-offset: var(--egd-focus-outline-offset); }
 .egd-board-region[data-agent-drop="true"] { border-color: var(--egd-primary); background: var(--egd-region-fill); }
 
+/* EGDESK_MEMO_ASK_BY_TALK: one-line receipt under the ask row (no buttons). */
+.egd-memo-ask-receipt { font-size: 11px; opacity: 0.7; padding: 2px 0; }
+.egd-memo-ask-receipt[hidden] { display: none; }
+
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
    over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is
@@ -13484,7 +13488,3 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 /* EGD-DESIGN-V8-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
-
-/* EGDESK_MEMO_ASK_BY_TALK: one-line receipt under the ask row (no buttons). */
-.egd-memo-ask-receipt { font-size: 11px; opacity: 0.7; padding: 2px 0; }
-.egd-memo-ask-receipt[hidden] { display: none; }

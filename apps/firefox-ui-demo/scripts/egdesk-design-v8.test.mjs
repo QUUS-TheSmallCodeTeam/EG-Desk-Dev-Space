@@ -79,8 +79,10 @@ test('look off: the base badge rule is unchanged and nothing before the look kno
   const baseCss = baseFile('overlay/CSS/eg-desk-surface.uc.css');
   if (baseCss !== null) {
     const baseBegin = baseCss.indexOf(LOOK_BEGIN);
-    assert.equal(before, baseCss.slice(0, baseBegin), 'everything before the look is the base stylesheet');
-    assert.equal(css.slice(0, begin).replace(/\s+$/, ''), baseCss.slice(0, baseCss.indexOf(LOOK_END)).replace(/\s+$/, ''), 'the look before v8 is the base look');
+    // 12-01 Main: other flagged lanes may add their own rules before the look; v8 leaves the base badge rules and the look before v8 untouched.
+    const badgeRules = src => readCssRules(src).filter(rule => JSON.stringify(rule).includes('egd-codex-engine-badge')).map(rule => JSON.stringify(rule));
+    assert.deepEqual(badgeRules(before), badgeRules(baseCss.slice(0, baseBegin)), 'the badge rules before the look are the base ones');
+    assert.equal(css.slice(lookBegin, begin).replace(/\s+$/, ''), baseCss.slice(baseBegin, baseCss.indexOf(LOOK_END)).replace(/\s+$/, ''), 'the look before v8 is the base look');
   }
 });
 
