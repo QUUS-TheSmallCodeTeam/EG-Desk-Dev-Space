@@ -385,7 +385,7 @@ node --test apps/firefox-ui-demo/helper/egdesk-memory*.test.mjs
 
 라운드 k에서 사람에게 보이게 더한 문구를 상수 한 곳씩에서 그대로 옮겼다(2026-11-30). 승인됨(2026-12-01, 사용자 기본값 승인: 권장값으로 진행하고 이의가 없었다). 라운드 i·j 문구는 2026-11-30 사용자 결정 1로 승인됐다. 아래 표는 이 문서에 옮겨 둔 31개이고, 계약서가 적은 78개 전체의 목록은 이 저장소에서 찾지 못했다. 나머지 47개도 2026-12-01 사용자 승인("일단 다 승인")으로 승인됨이며, 목록은 코드 상수에서 뽑아 아래에 채웠다(라운드 m L167, 2026-12-01).
 
-출처 파일: helper/egdesk-membrain-ontology.mjs, overlay/resources/EGDeskBoardThread.sys.mjs, overlay/resources/EGDeskBoardConsent.sys.mjs, overlay/resources/EGDeskChatState.sys.mjs. 함수형 문구는 예시 값으로 채운 결과다. 위 31개에 아래 "라운드 m에서 코드 상수로 더 찾은 문구" 48개를 더해 총 79개다.
+출처 파일: helper/egdesk-membrain-ontology.mjs, overlay/resources/EGDeskBoardThread.sys.mjs, overlay/resources/EGDeskBoardConsent.sys.mjs, overlay/resources/EGDeskChatState.sys.mjs. 함수형 문구는 예시 값으로 채운 결과다. 위 31개에 아래 "라운드 m에서 코드 상수로 더 찾은 문구" 45개를 더해 총 76개다.
 
 | 상수 | 키 | 문구 |
 |---|---|---|
@@ -421,20 +421,18 @@ node --test apps/firefox-ui-demo/helper/egdesk-memory*.test.mjs
 | CLAUDE_FORK_EPHEMERAL_TEXTS | `CLAUDE_FORK_EPHEMERAL_TEXTS.forkMoved` | 원본 대화가 먼저 이어져 이 지점에서 분기하지 못했습니다. 다시 분기해 주세요. |
 | PROFILE_CEILING_UNSUPPORTED_TEXT | `PROFILE_CEILING_UNSUPPORTED_TEXT` | 이 AI 엔진은 이 Agent의 도구 한도를 걸 수 없어 보내지 않았습니다. Agent의 도구 한도를 바꾸거나 코덱스 엔진으로 보내 주세요. |
 
-### 라운드 m에서 코드 상수로 더 찾은 문구 (48개, 2026-12-01 L167)
+### 라운드 m에서 코드 상수로 더 찾은 문구 (45개, 2026-12-01 L167)
 
 int/j 이후 int/k까지(라운드 k 레인 L75~L99 커밋)가 더한 *_TEXT, *_TEXTS 상수와 화면 문구 상수를 git diff로 찾아 코드에서 그대로 옮겼다. 라운드 l 문구(docs/ROUND_L_NEW_TEXTS.md의 topicLabels, topicTitles 등)는 넣지 않았다. 승인 상태는 위와 같다(2026-12-01 "일단 다 승인").
 
-- 총수: 표 31개 + 이 48개 = 79개. 계약서가 적은 78개와 1개 다르다. 계약서의 78개 목록이 이 저장소에 없어서 어느 1개가 다른지 대조하지 못했고, 79는 상수 기준으로 센 수다.
-- 세는 기준에서 뺀 것: FORK_ENGINE_UNSUPPORTED_NOTE('이 AI 엔진은 대화 분기를 지원하지 않습니다.')는 상수만 새로 만들었고 문구는 라운드 k 이전 FORK_UNSUPPORTED 문구와 같아 새 문구로 세지 않았다(넣으면 80개). 모델에게만 가는 STRUCTURE_NONE('해당 없음'), CONCEPT_NONE('목록에 없음')은 사람에게 보이지 않아 뺐다.
-- 파일: SEND_ERROR_TEXT는 overlay/resources/EGDeskBoardThread.sys.mjs, 나머지는 overlay/resources/EGDeskChatState.sys.mjs, EGDeskBoardConsent.sys.mjs. BRIDGE_ERROR_TEXTS 43개는 L91, 나머지는 L87, L93, L97.
+- 총수: 표 31개 + 이 45개 = 76개. 계약서가 적은 78개와 2개 다르다. 계약서의 78개 목록이 이 저장소에 없어서 어느 2개가 다른지 대조하지 못했고, 76은 상수 기준으로 센 수다.
+- 겹침으로 뺀 것: 라운드 k(L87)가 더한 BOARD_CONSENT_TEXT.labels.pastSpeech, titles.pastSpeech, speechCandidateTitle 3개는 ROUND_L_NEW_TEXTS.md(L106)에 이미 있어 여기에 넣지 않았다. 둘 중 한 곳에서 세면 79개, 이 문서만 세면 76개다.
+- 세는 기준에서 뺀 것: FORK_ENGINE_UNSUPPORTED_NOTE('이 AI 엔진은 대화 분기를 지원하지 않습니다.')는 상수만 새로 만들었고 문구는 라운드 k 이전 FORK_UNSUPPORTED 문구와 같아 새 문구로 세지 않았다(넣으면 77개). 모델에게만 가는 STRUCTURE_NONE('해당 없음'), CONCEPT_NONE('목록에 없음')은 사람에게 보이지 않아 뺐다.
+- 파일: SEND_ERROR_TEXT는 overlay/resources/EGDeskBoardThread.sys.mjs, 나머지는 overlay/resources/EGDeskChatState.sys.mjs, EGDeskBoardConsent.sys.mjs. BRIDGE_ERROR_TEXTS 43개는 L91, 나머지는 L93, L97.
 - 조사 점검: 이 48개와 위 31개에서 받침과 안 맞는 조사는 찾지 못했다(Claude를, Board가, Thread를, Agent는처럼 외래어는 끝소리 기준으로 맞다).
 
 | 상수 | 키 | 문구 |
 |---|---|---|
-| BOARD_CONSENT_TEXT | `BOARD_CONSENT_TEXT.labels.pastSpeech` | Agent별 지난 발언 재사용 |
-| BOARD_CONSENT_TEXT | `BOARD_CONSENT_TEXT.titles.pastSpeech` | 이 Board의 Board Thread에서 각 Agent가 자기 지난 발언과 내가 그 Agent에게 한 말만 다시 쓰게 합니다 |
-| BOARD_CONSENT_TEXT | `BOARD_CONSENT_TEXT.speechCandidateTitle` | 이 Board에서 허용한 이 Agent의 최근 발언 |
 | CLAUDE_FORK_EPHEMERAL_TEXTS | `CLAUDE_FORK_EPHEMERAL_TEXTS.ended` | 이 일회성 대화는 Claude 프로세스가 끝나 이어갈 수 없습니다. 앱을 닫았거나 모델·추론 강도를 바꿨거나 동시에 열 수 있는 수를 넘으면 끝납니다. 이 화면의 내용은 남아 있으니, 새 대화를 열어 이어서 질문해 주세요. |
 | SEND_ERROR_TEXT | `SEND_ERROR_TEXT.BOARD_AGENT_ENGINE_MISMATCH` | 이 Agent는 Codex 엔진으로 저장되어 있어 Claude Board에서 부를 수 없습니다. Agent의 답할 엔진을 Claude로 바꾸거나 Codex Board에서 불러 주세요. |
 | BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.NATIVE_CWD_UNVERIFIED` | 이 대화를 시작한 작업 폴더가 기록되지 않아 안전하게 이어갈 수 없습니다. 새 대화로 시작해 주세요. |
