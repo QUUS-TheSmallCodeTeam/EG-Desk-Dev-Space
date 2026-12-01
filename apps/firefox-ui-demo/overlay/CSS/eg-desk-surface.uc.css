@@ -12112,6 +12112,119 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   :root.egd-design-virtual .egd-rail-search:not(:focus-within, .egd-rail-search-open) { border-color: var(--egd-outline); }
 }
 /* EGD-DESIGN-V2-A-BEGIN v2 lane A: overall polish and chat card internals */
+/* Seen in the real window (33% whole desk): on and off looked the same, because card shadows are drawn in canvas pixels and
+   shrink with the camera. Lane A: (1) card shadows keep a floor in screen pixels, so height reads at any zoom; (2) the browser
+   head loses its seam and rests quiet (single-tone dots, lighter icons) until the card is pointed at or focused; (3) the desk
+   gets a soft falloff toward its edges; (4) chat internals follow the same slip / well / pill grammar. Paint only: no box
+   size, position or display changes. Held by scripts/egdesk-design-v2-a.test.mjs. */
+:root.egd-design-virtual {
+  --egdv-a-ink-near: color-mix(in srgb, var(--egd-avatar-ink) 16%, transparent);
+  --egdv-a-ink-far: color-mix(in srgb, color-mix(in srgb, var(--egd-wood-line) 35%, var(--egd-avatar-ink)) 30%, transparent);
+  --egdv-a-ink-deep: color-mix(in srgb, color-mix(in srgb, var(--egd-wood-line) 25%, var(--egd-avatar-ink)) 34%, transparent);
+  --egdv-a-desk-shade: color-mix(in srgb, var(--egd-avatar-ink) 5%, transparent);
+  --egdv-a-seam: transparent;
+  --egdv-a-icon-rest: color-mix(in srgb, var(--egd-on-surface-variant) 72%, var(--egd-surface-elevated));
+  --egdv-a-dot-rest: color-mix(in srgb, var(--egd-on-surface-variant) 30%, var(--egd-surface-elevated));
+  --egdv-a-slip: color-mix(in srgb, var(--egd-primary) 6%, var(--egd-surface-elevated));
+}
+
+/* ---- height: the three card shadows are re-declared where the camera zoom is known. --egdv-a-k is 1 at 100% and above
+   and 1/zoom below it, so a far-out card still casts a shadow a person can see (same three layers, no filter). The focus
+   rule and its keyframes above read these tokens, so the focused card follows without a second rule. ---- */
+:root.egd-design-virtual #egd-canvas-viewport {
+  --egdv-a-k: max(1, 1 / var(--egd-camera-zoom, 1));
+  --egdv-shadow-rest: 0 calc(1px * var(--egdv-a-k)) calc(2px * var(--egdv-a-k)) var(--egdv-a-ink-near),
+    0 calc(16px * var(--egdv-a-k)) calc(36px * var(--egdv-a-k)) calc(-10px * var(--egdv-a-k)) var(--egdv-a-ink-far),
+    var(--egd-card-shadow);
+  --egdv-shadow-hover: 0 calc(2px * var(--egdv-a-k)) calc(6px * var(--egdv-a-k)) var(--egdv-a-ink-near),
+    0 calc(24px * var(--egdv-a-k)) calc(50px * var(--egdv-a-k)) calc(-12px * var(--egdv-a-k)) var(--egdv-a-ink-deep),
+    var(--egd-card-shadow);
+  --egdv-shadow-lift: 0 calc(4px * var(--egdv-a-k)) calc(10px * var(--egdv-a-k)) var(--egdv-a-ink-near),
+    0 calc(30px * var(--egdv-a-k)) calc(64px * var(--egdv-a-k)) calc(-16px * var(--egdv-a-k)) var(--egdv-a-ink-deep),
+    var(--egd-card-shadow-active);
+}
+
+/* ---- desk: the light from above stays; the far edges fall off a little, so the middle of the desk reads as lit ---- */
+:root.egd-design-virtual #egd-canvas-viewport::before {
+  background-image:
+    radial-gradient(120% 85% at 50% -12%, var(--egdv-desk-light), transparent 62%),
+    radial-gradient(130% 115% at 50% 32%, transparent 58%, var(--egdv-a-desk-shade)),
+    linear-gradient(var(--egd-wood-veil), var(--egd-wood-veil)),
+    url("chrome://userchrome/content/egdesk-desk-woodgrain.jpg");
+  background-repeat: no-repeat, no-repeat, no-repeat, repeat;
+  background-position: 0 0, 0 0, 0 0, var(--egd-camera-pan-x, 0px) var(--egd-camera-pan-y, 0px);
+  background-size: 100% 100%, 100% 100%, 100% 100%,
+    calc(1254px * var(--egd-camera-zoom, 1)) calc(1254px * var(--egd-camera-zoom, 1));
+}
+
+/* ---- browser head: one face with the body. The seam under the head is not drawn (it returns with 'more contrast');
+   the address pill is what gives the head its shape. ---- */
+:root.egd-design-virtual .egd-browser-card > .egd-card-header { border-bottom-color: var(--egdv-a-seam); }
+:root.egd-design-virtual .egd-chat-card .egd-chat-card-header { border-bottom-color: var(--egdv-a-seam); }
+/* Icons of a card nobody is pointing at step back (still 3:1); pointing at the card, focusing it or tabbing into it
+   brings back the base ink. A pressed or focused button is never dimmed. */
+:root.egd-design-virtual .egd-browser-card:not(:hover, .egd-entity-active, :focus-within) :is(.egd-card-nav-btn, .egd-card-menu):not(:hover, :focus-visible) {
+  color: var(--egdv-a-icon-rest);
+}
+/* The pill of a resting card is shallower; hover and focus keep the wells of the first pass. */
+:root.egd-design-virtual .egd-browser-card:not(:hover, .egd-entity-active, :focus-within) .egd-card-omnibox:not(:hover, :focus-within) {
+  background: color-mix(in srgb, var(--egdv-well) 60%, var(--egd-surface-elevated));
+}
+
+/* ---- window dots: one quiet tone at rest, like an inactive window; their own colours when the card is pointed at.
+   The focused card and a hovered or focused head keep their colours through the rules of the first pass. ---- */
+:root.egd-design-virtual .egd-card-dot { background-color: var(--egdv-a-dot-rest); }
+:root.egd-design-virtual .egd-canvas-card:hover .egd-card-dot { background-color: var(--egd-window-dot-live, var(--egd-on-surface-variant)); }
+
+/* ---- chat internals ---- */
+/* My words are a slip resting on the paper: a top light and a contact shadow, no outline. */
+:root.egd-design-virtual .egd-codex-bubble-user { box-shadow: var(--egdv-sheen), 0 1px 2px var(--egdv-a-ink-near); }
+/* The composer is pressed in; the focus line and ring of the first pass still win while typing. */
+:root.egd-design-virtual .egd-codex-input-row { box-shadow: inset 0 1px 2px var(--egdv-a-ink-near); }
+/* A send button that cannot send does not glow. */
+:root.egd-design-virtual .egd-codex-send:disabled { box-shadow: none; }
+:root.egd-design-virtual .egd-codex-chip { border-color: var(--egdv-edge-soft); }
+:root.egd-design-virtual .egd-codex-chip:not(.egd-codex-chip-primary, :disabled):hover { border-color: var(--egdv-edge); background: var(--egdv-well-hover); }
+:root.egd-design-virtual .egd-codex-chip-primary:not(:disabled) { box-shadow: 0 1px 2px var(--egdv-a-ink-near), 0 4px 10px -4px var(--egdv-glow); }
+/* Result links: the base keeps them as text (its rule is !important). Pointing at one lays a soft pill behind it; the
+   pill is a ring of shadow, so the link's box does not grow. The underline of the base rule stays. */
+:root.egd-design-virtual .egd-codex-result-chip {
+  border-radius: var(--egdv-radius-control) !important;
+  transition: background-color var(--egdv-dur-fast) var(--egdv-ease), box-shadow var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-codex-result-chip:not(:disabled):hover {
+  background: var(--egdv-glow-soft) !important;
+  box-shadow: 0 0 0 3px var(--egdv-glow-soft);
+}
+:root.egd-design-virtual .egd-codex-result-kind { border-color: var(--egdv-edge); background: var(--egdv-well); }
+/* The ontology suggestion is a tinted slip inside its row instead of a bare status line. The row keeps its box; only
+   the painted area is inset and rounded. The error tone keeps its own alert style. */
+:root.egd-design-virtual .egd-codex-run-status[data-testid="chat-membrain-ontology"] {
+  background: var(--egdv-a-slip);
+  clip-path: inset(3px 8px round var(--egdv-radius-card));
+}
+/* Permission and question rows: raised slips with the card's corner family. */
+:root.egd-design-virtual .egd-codex-approval-pending {
+  border-radius: var(--egdv-radius-card);
+  box-shadow: var(--egdv-sheen), 0 1px 2px var(--egdv-a-ink-near), 0 8px 18px -10px var(--egdv-a-ink-far);
+}
+:root.egd-design-virtual .egd-codex-user-input {
+  border-color: var(--egdv-edge-soft);
+  border-radius: var(--egdv-radius-card);
+  background: var(--egdv-well);
+}
+
+/* ---- respect the person's settings ---- */
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-codex-result-chip { transition: none; }
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual {
+    --egdv-a-seam: var(--egd-outline);
+    --egdv-a-icon-rest: var(--egd-on-surface-variant);
+    --egdv-a-dot-rest: var(--egd-on-surface-variant);
+    --egdv-a-desk-shade: transparent;
+  }
+  :root.egd-design-virtual .egd-codex-run-status[data-testid="chat-membrain-ontology"] { clip-path: none; }
+}
 /* EGD-DESIGN-V2-A-END */
 
 /* EGD-DESIGN-V2-B-BEGIN v2 lane B: tool card headers and type hierarchy */
