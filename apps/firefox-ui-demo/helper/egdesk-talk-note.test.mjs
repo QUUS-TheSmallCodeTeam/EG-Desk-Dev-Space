@@ -50,7 +50,7 @@ test('the block: one sentence per flag that is on, in the kind of conversation w
   for (const text of [TALK_NOTE_HEAD, TALK_NOTE_MEMBERSHIP, TALK_NOTE_BIND, TALK_NOTE_PROCEDURE, TALK_NOTE_SETTINGS, TALK_NOTE_MEMORY, TALK_NOTE_TAIL]) assert.doesNotMatch(text, /\u2014/)
 })
 
-async function turnStart(env, body = {}) {
+async function turnStart(env, body = {}, decision = { mode: 'on', configured: true }) {
   const saved = Object.fromEntries(FLAGS.map(f => [f, process.env[f]]))
   for (const f of FLAGS) delete process.env[f]
   Object.assign(process.env, env)
@@ -60,6 +60,7 @@ async function turnStart(env, body = {}) {
       request: async (method, params) => { calls.push([method, params]); if (method === 'thread/start') return { thread: { id: 'conv-1' }, cwd: params.cwd }
         if (method === 'turn/start') return { turn: { id: 'turn-1', status: 'inProgress', items: [] } }; return {} },
       respond: () => {}, emit: () => {}, emitLegacy: () => {}, verifyFile: async () => null, getOwnerKey: () => 'codex:talknote',
+      ...(decision ? { decisionContext: { mode: () => decision.mode, configured: () => decision.configured } } : {}),
     })
     chat.setConnection(true)
     await chat.send({ message: MESSAGE, clientThreadId: 'ui', requestId: 'r1', ...body })
@@ -111,11 +112,11 @@ test('static: outside the words of the note and its two new flow lines the modul
   const { execFileSync } = await import('node:child_process'); const { readFileSync } = await import('node:fs')
   // Round n (Main): a checkout without the base commit (the gate's copy) skips this static check, as the other lanes' checks do
   try { execFileSync('git', ['cat-file', '-e', '37c9b657^{commit}'], { cwd: new URL('.', import.meta.url), stdio: 'ignore' }) } catch { t.skip('base commit not in this checkout'); return }
-  const cut = text => text.split('\n').filter(line => !/^\/\/|^export const TALK_NOTE_(HEAD|TAIL|PROCEDURE|MEMORY|SHOW) = |lines\.push\(TALK_NOTE_(PROCEDURE|MEMORY|SHOW)\)$/.test(line)).join('\n')
+  const cut = text => text.split('\n').filter(line => !/^\/\/|^export const TALK_NOTE_(HEAD|TAIL|PROCEDURE|MEMORY|SHOW) = |lines\.push\(TALK_NOTE_(PROCEDURE|MEMORY|SHOW)\)$|^\s*\/\/ Round o \(fixready\)|if \(usable !== true\) return null|^ \* usable:/.test(line)).join('\n').replace(', usable = true', '')
   const base = execFileSync('git', ['show', '37c9b657:apps/firefox-ui-demo/helper/egdesk-talk-note.mjs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8' })
   assert.equal(cut(readFileSync(new URL('./egdesk-talk-note.mjs', import.meta.url), 'utf8')), cut(base))
   // the runtime's call is untouched: same line as the base
-  const line = text => text.split('\n').filter(l => /talkRequestsNote|TALK_NOTE_KEY/.test(l)).join('\n')
+  const line = text => text.split('\n').filter(l => /talkRequestsNote|TALK_NOTE_KEY/.test(l)).join('\n').replace('usable: this.talkFlowsUsable(), ', '')
   assert.equal(line(readFileSync(new URL('./codex-chat-runtime.mjs', import.meta.url), 'utf8')), line(execFileSync('git', ['show', '37c9b657:apps/firefox-ui-demo/helper/codex-chat-runtime.mjs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8', maxBuffer: 1 << 28 })))
 })
 
@@ -126,4 +127,29 @@ test('round o SHOWBYTALK: EGDESK_SHOW_BY_TALK adds one line in a DM only; the ta
   assert.equal(talkRequestsNote({ env: { EGDESK_SHOW_BY_TALK: 'on', EGDESK_BOARD_MEMBERSHIP_BY_TALK: 'on' } }), [TALK_NOTE_HEAD, TALK_NOTE_MEMBERSHIP, TALK_NOTE_SHOW, TALK_NOTE_TAIL].join('\n'))
   assert.match(TALK_NOTE_SHOW, /Showing a card that is on the Desk/)
   assert.equal(TALK_NOTE_SHOW.includes('\u2014'), false)
+})
+
+test('round o FIXREADY: the note is attached only while the Decision model is usable (mode on or advisory, and a saved key); otherwise the request is the one with every flag off', async () => {
+  const all = { EGDESK_BOARD_MEMBERSHIP_BY_TALK: 'on', EGDESK_CHAT_SETTINGS_BY_TALK: 'on', EGDESK_PROCEDURE_BY_TALK: 'on', EGDESK_BROWSER_PROCEDURES: 'on' }
+  assert.equal(talkRequestsNote({ env: all, usable: false }), null)
+  assert.ok(talkRequestsNote({ env: all, usable: true })); assert.equal(talkRequestsNote({ env: all }), talkRequestsNote({ env: all, usable: true }))
+  const off = await turnStart({}), offBytes = JSON.stringify(off.calls)
+  for (const mode of ['on', 'advisory']) assert.ok(noteOf((await turnStart(all, {}, { mode, configured: true })).start), mode)
+  for (const decision of [{ mode: 'off', configured: true }, { mode: 'on', configured: false }, { mode: 'advisory', configured: false }, { mode: 'off', configured: false }, null]) {
+    const run = await turnStart(all, {}, decision)
+    assert.equal(noteOf(run.start), null, JSON.stringify(decision)); assert.equal(JSON.stringify(run.calls), offBytes, JSON.stringify(decision))
+  }
+})
+
+test('round o FIXREADY: the runtime reads mode and key per turn, and a throwing reader counts as not usable', () => {
+  const chat = new CodexChatRuntime({ request: async () => ({}), respond: () => {}, emit: () => {}, emitLegacy: () => {}, verifyFile: async () => null, getOwnerKey: () => 'k',
+    decisionContext: { mode: () => { throw new Error('x') }, configured: () => true } })
+  assert.equal(chat.talkFlowsUsable(), false)
+})
+
+test('round o FIXREADY: bridge wiring, the procedure talk host and the bind capability use the same fact', async () => {
+  const { readFileSync } = await import('node:fs'); const server = readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
+  assert.match(server, /const decisionUsable = \(\) => \{/)
+  assert.match(server, /on: \(\) => procedureTalkOn\(\) && procedureTalk !== null && decisionUsable\(\)/)
+  assert.match(server, /\.\.\.\(boardBindTalk && decisionUsable\(\) \? \{ boardBindByTalk: true \} : \{\}\),/)
 })

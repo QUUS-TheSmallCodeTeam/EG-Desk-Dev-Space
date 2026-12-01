@@ -340,6 +340,8 @@ const decisionClientBase = !decisionFallbackOn ? decisionMainClient : createFall
 // u4: developer flag EGDESK_DECISION_CALL_LOG=on (default off): every decision call is noted as a closed row (kind, start/end ms, input and cached tokens, outcome) around THE client; off, this is the client itself
 const decisionCallLog = decisionCallLogFromEnv(process.env)
 const decisionClient = recordDecisionCalls(decisionClientBase, decisionCallLog)
+// Round o (fixready): the same two facts modeGatedClient checks; the by-talk flows apply nothing while this is false.
+const decisionUsable = () => { try { const mode = bridgeSettings.decisionContext.mode; return (mode === 'on' || mode === 'advisory') && decisionConfigured() === true } catch { return false } }
 // L121: the settings screen's provider block; each provider's key is checked by that provider's own client (the key is passed in, never read from a store here)
 const decisionProviderUi = !decisionProviderUiOn ? null : (() => {
   const checker = provider => createDecisionClient({ provider, getApiKey: () => null, budget: decisionBudget, fetchImpl: decisionTransport.fetch })
@@ -897,7 +899,7 @@ const boardBindTalk = boardBindOn()
 const runProjectTalk = process.env.EGDESK_RUN_PROJECT_BY_TALK === 'on'
   ? createRunProjectTalk({ enabled: () => process.env.EGDESK_RUN_PROJECT_BY_TALK === 'on', store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
   : null
-if (procedureTalkOn()) pageToolsWiring?.setProcedureTalk?.({ on: () => procedureTalkOn() && procedureTalk !== null, note: args => procedureTalk?.note(args), toolNote: PROCEDURE_TALK_TOOL_NOTE })
+if (procedureTalkOn()) pageToolsWiring?.setProcedureTalk?.({ on: () => procedureTalkOn() && procedureTalk !== null && decisionUsable(), note: args => procedureTalk?.note(args), toolNote: PROCEDURE_TALK_TOOL_NOTE })
 if (procedureTalkOn()) procedureTalk = createProcedureTalk({ enabled: () => procedureTalkOn(), procedures, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
 // Flag EGDESK_TALK_RESULTS_TO_ENGINE (default off): reads the receipts of the flows that are on now (a flow that is off showed the person nothing); MemBrain's automatic records come with their times.
 const talkResultsReader = createTalkResults({ enabled: () => talkResultsOn(), store: () => chatStore,
@@ -1545,7 +1547,7 @@ const bridgeServer = createServer(async (req, res) => {
         // Flag EGDESK_CHAT_SETTINGS_BY_TALK (default off): the screen asks whether a finished turn's message changes the answering effort.
         ...(chatSettingsTalk ? { chatSettingsTalk: true } : {}),
         // Flag EGDESK_BOARD_BIND_BY_TALK (default off; only with EGDESK_BOARD_THREAD_BIND): the Board chip and menu hide and a finished turn's message may change the Board Thread's Board.
-        ...(boardBindTalk ? { boardBindByTalk: true } : {}),
+        ...(boardBindTalk && decisionUsable() ? { boardBindByTalk: true } : {}),
         // Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK (default off): a finished DM turn's message may change which Board the focused card or the conversation's own chat card belongs to.
         ...(boardMembershipTalk ? { boardMembershipByTalk: true } : {}),
         // Flag EGDESK_SHOW_BY_TALK (default off): a finished DM turn's message may ask to see a card on the Desk; the screen brings it into view and rings it.

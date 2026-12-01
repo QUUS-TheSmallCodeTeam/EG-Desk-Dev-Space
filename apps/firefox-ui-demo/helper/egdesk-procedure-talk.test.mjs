@@ -353,3 +353,19 @@ test('screen controller: one request per finished turn, a receipt entry, a quest
   const failing = createProcedureTalkController({ request: async () => { throw new Error('down') } })
   await failing.ensure('k', body); assert.deepEqual(failing.entry('k'), { status: 'none' })
 })
+
+test('round o FIXREADY: while the Decision model is not usable (talk host reports on() false) the update tool does not refuse; step removal and confirm changes are applied by the tool', async () => {
+  const s = setup({})
+  const env = { EGDESK_BROWSER_PROCEDURES: 'on' }
+  const browser = { reflexScope: () => ({}) }
+  const run = { clientThreadId: 't9', browserBinding: { cards: [] } }
+  const parse = out => JSON.parse(out.contentItems[0].text)
+  let usable = false
+  const notes = []
+  const tools = createProcedureTools({ procedures: s.service, browser, env, talk: { on: () => usable, note: n => notes.push(n), toolNote: PROCEDURE_TALK_TOOL_NOTE } })
+  assert.equal(parse(await tools.handle(run, { tool: PROCEDURE_TOOL_NAMES.update, arguments: { procedureId: s.id, setConfirm: { s4: null } } })).status, 'updated')
+  assert.equal(s.service.get(s.id).steps[3].confirm ?? null, null); assert.equal(notes.length, 0)
+  usable = true
+  assert.equal(parse(await tools.handle(run, { tool: PROCEDURE_TOOL_NAMES.update, arguments: { procedureId: s.id, removeSteps: ['s4'] } })).status, 'left_to_eg_desk')
+  assert.equal(s.service.get(s.id).steps.length, 4)
+})
