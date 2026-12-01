@@ -383,9 +383,9 @@ node --test apps/firefox-ui-demo/helper/egdesk-memory*.test.mjs
 
 ## 라운드 k 새 문구(승인됨)
 
-라운드 k에서 사람에게 보이게 더한 문구를 상수 한 곳씩에서 그대로 옮겼다(2026-11-30). 승인됨(2026-12-01, 사용자 기본값 승인: 권장값으로 진행하고 이의가 없었다). 라운드 i·j 문구는 2026-11-30 사용자 결정 1로 승인됐다. 아래 표는 이 문서에 옮겨 둔 31개이고, 계약서가 적은 78개 전체의 목록은 이 저장소에서 찾지 못했다. 나머지 47개도 2026-12-01 사용자 승인("일단 다 승인")으로 승인됨이며, 목록은 코드 상수에서 뽑아 채운다(라운드 m 할 일).
+라운드 k에서 사람에게 보이게 더한 문구를 상수 한 곳씩에서 그대로 옮겼다(2026-11-30). 승인됨(2026-12-01, 사용자 기본값 승인: 권장값으로 진행하고 이의가 없었다). 라운드 i·j 문구는 2026-11-30 사용자 결정 1로 승인됐다. 아래 표는 이 문서에 옮겨 둔 31개이고, 계약서가 적은 78개 전체의 목록은 이 저장소에서 찾지 못했다. 나머지 47개도 2026-12-01 사용자 승인("일단 다 승인")으로 승인됨이며, 목록은 코드 상수에서 뽑아 아래에 채웠다(라운드 m L167, 2026-12-01).
 
-출처 파일: helper/egdesk-membrain-ontology.mjs, overlay/resources/EGDeskBoardThread.sys.mjs, overlay/resources/EGDeskBoardConsent.sys.mjs, overlay/resources/EGDeskChatState.sys.mjs. 함수형 문구는 예시 값으로 채운 결과다. 총 31개.
+출처 파일: helper/egdesk-membrain-ontology.mjs, overlay/resources/EGDeskBoardThread.sys.mjs, overlay/resources/EGDeskBoardConsent.sys.mjs, overlay/resources/EGDeskChatState.sys.mjs. 함수형 문구는 예시 값으로 채운 결과다. 위 31개에 아래 "라운드 m에서 코드 상수로 더 찾은 문구" 48개를 더해 총 79개다.
 
 | 상수 | 키 | 문구 |
 |---|---|---|
@@ -420,3 +420,63 @@ node --test apps/firefox-ui-demo/helper/egdesk-memory*.test.mjs
 | CLAUDE_FORK_EPHEMERAL_TEXTS | `CLAUDE_FORK_EPHEMERAL_TEXTS.forkPoint` | 이 AI 엔진은 마지막 응답에서만 분기할 수 있습니다. |
 | CLAUDE_FORK_EPHEMERAL_TEXTS | `CLAUDE_FORK_EPHEMERAL_TEXTS.forkMoved` | 원본 대화가 먼저 이어져 이 지점에서 분기하지 못했습니다. 다시 분기해 주세요. |
 | PROFILE_CEILING_UNSUPPORTED_TEXT | `PROFILE_CEILING_UNSUPPORTED_TEXT` | 이 AI 엔진은 이 Agent의 도구 한도를 걸 수 없어 보내지 않았습니다. Agent의 도구 한도를 바꾸거나 코덱스 엔진으로 보내 주세요. |
+
+### 라운드 m에서 코드 상수로 더 찾은 문구 (48개, 2026-12-01 L167)
+
+int/j 이후 int/k까지(라운드 k 레인 L75~L99 커밋)가 더한 *_TEXT, *_TEXTS 상수와 화면 문구 상수를 git diff로 찾아 코드에서 그대로 옮겼다. 라운드 l 문구(docs/ROUND_L_NEW_TEXTS.md의 topicLabels, topicTitles 등)는 넣지 않았다. 승인 상태는 위와 같다(2026-12-01 "일단 다 승인").
+
+- 총수: 표 31개 + 이 48개 = 79개. 계약서가 적은 78개와 1개 다르다. 계약서의 78개 목록이 이 저장소에 없어서 어느 1개가 다른지 대조하지 못했고, 79는 상수 기준으로 센 수다.
+- 세는 기준에서 뺀 것: FORK_ENGINE_UNSUPPORTED_NOTE('이 AI 엔진은 대화 분기를 지원하지 않습니다.')는 상수만 새로 만들었고 문구는 라운드 k 이전 FORK_UNSUPPORTED 문구와 같아 새 문구로 세지 않았다(넣으면 80개). 모델에게만 가는 STRUCTURE_NONE('해당 없음'), CONCEPT_NONE('목록에 없음')은 사람에게 보이지 않아 뺐다.
+- 파일: SEND_ERROR_TEXT는 overlay/resources/EGDeskBoardThread.sys.mjs, 나머지는 overlay/resources/EGDeskChatState.sys.mjs, EGDeskBoardConsent.sys.mjs. BRIDGE_ERROR_TEXTS 43개는 L91, 나머지는 L87, L93, L97.
+- 조사 점검: 이 48개와 위 31개에서 받침과 안 맞는 조사는 찾지 못했다(Claude를, Board가, Thread를, Agent는처럼 외래어는 끝소리 기준으로 맞다).
+
+| 상수 | 키 | 문구 |
+|---|---|---|
+| BOARD_CONSENT_TEXT | `BOARD_CONSENT_TEXT.labels.pastSpeech` | Agent별 지난 발언 재사용 |
+| BOARD_CONSENT_TEXT | `BOARD_CONSENT_TEXT.titles.pastSpeech` | 이 Board의 Board Thread에서 각 Agent가 자기 지난 발언과 내가 그 Agent에게 한 말만 다시 쓰게 합니다 |
+| BOARD_CONSENT_TEXT | `BOARD_CONSENT_TEXT.speechCandidateTitle` | 이 Board에서 허용한 이 Agent의 최근 발언 |
+| CLAUDE_FORK_EPHEMERAL_TEXTS | `CLAUDE_FORK_EPHEMERAL_TEXTS.ended` | 이 일회성 대화는 Claude 프로세스가 끝나 이어갈 수 없습니다. 앱을 닫았거나 모델·추론 강도를 바꿨거나 동시에 열 수 있는 수를 넘으면 끝납니다. 이 화면의 내용은 남아 있으니, 새 대화를 열어 이어서 질문해 주세요. |
+| SEND_ERROR_TEXT | `SEND_ERROR_TEXT.BOARD_AGENT_ENGINE_MISMATCH` | 이 Agent는 Codex 엔진으로 저장되어 있어 Claude Board에서 부를 수 없습니다. Agent의 답할 엔진을 Claude로 바꾸거나 Codex Board에서 불러 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.NATIVE_CWD_UNVERIFIED` | 이 대화를 시작한 작업 폴더가 기록되지 않아 안전하게 이어갈 수 없습니다. 새 대화로 시작해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CWD_CHANGE_UNSUPPORTED` | Claude 대화는 시작한 폴더를 바꿀 수 없습니다. 다른 폴더에서는 새 대화로 시작해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.NATIVE_TOOL_MANIFEST_UNVERIFIED` | 이 대화에 연결된 도구 목록을 확인하지 못해 이어가지 않았습니다. 새 대화로 시작해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.THREAD_NOT_FOUND` | 이 대화는 이미 끝났거나 찾을 수 없습니다. 새 대화로 시작해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.ENGINE_BUSY` | Claude가 이미 여러 대화를 처리하는 중입니다. 하나가 끝난 뒤 다시 시도해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.ENGINE_VERSION_UNSUPPORTED` | 설치된 Claude 버전을 지원하지 않거나 확인하지 못했습니다. Claude를 업데이트한 뒤 다시 시도해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.ENGINE_UNAVAILABLE` | AI 엔진에 연결되어 있지 않습니다. 연결을 확인한 뒤 다시 시도해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.ENGINE_STALLED` | 엔진이 요청을 받은 뒤 응답하지 않았습니다. 잠시 뒤 다시 시도해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.ENGINE_MISMATCH` | 이 대화의 AI 엔진 정보가 서로 맞지 않아 보내지 않았습니다. 새 대화로 시작해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.NATIVE_ACCOUNT_UNVERIFIED` | AI 엔진 계정을 확인하지 못했습니다. 기록은 읽을 수 있지만 계정을 확인한 뒤 다시 시도해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.NATIVE_ACCOUNT_MISMATCH` | 이 대화는 지금 연결된 계정의 대화가 아닙니다. 원래 계정으로 연결한 뒤 이어가 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.NATIVE_BINDING_MISMATCH` | 이 대화의 연결 정보가 저장된 기록과 맞지 않아 이어가지 않았습니다. 새 대화로 시작해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.NATIVE_CONFIGURATION_MISMATCH` | 이 대화의 설정이 바뀌어 이어가지 않았습니다. 설정을 확인하거나 새 대화로 시작해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.NATIVE_RUN_UNBOUND` | 이 실행이 대화에 연결되어 있지 않아 이어가지 않았습니다. 새 대화로 시작해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.NATIVE_AUDIENCE_LOCKED` | 이 대화는 대화 상대가 정해져 있어 이 방식으로 보낼 수 없습니다. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.RESUME_REQUIRED` | 대화를 먼저 다시 불러와야 합니다. 대화를 다시 열어 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CONVERSATION_NOT_FOUND` | 이 기기에서 대화 기록을 찾지 못했습니다. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CHAT_CHOICE_SCOPE` | 이 요청을 받을 수 있는, 쉬고 있는 확인된 Codex Agent 대화가 없습니다. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CHAT_CHOICE_INVALID` | 선택지 형식이 올바르지 않습니다. 질문 1개와 공개 선택지 2~8개가 필요합니다. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CHAT_CHOICE_DUPLICATE` | 이미 사용한 선택지 요청입니다. 새로 요청해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.MEMORY_DM_UNAVAILABLE` | 이 요청을 받을 수 있는 확인된 Agent 대화가 없습니다. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.RUN_IN_PROGRESS` | 진행 중인 실행이 끝난 뒤 다시 시도해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.RUN_STARTING` | 실행을 시작하는 중입니다. 잠시 뒤 다시 시도해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.RUNTIME_BUSY` | 다른 작업을 처리하는 중입니다. 잠시 뒤 다시 시도해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CONTEXT_HISTORY_UNVERIFIED` | 저장된 자료 기록을 완전히 확인하지 못해 대화를 이어가지 않았습니다. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.ACCOUNT_CHANGED` | AI 엔진 계정이나 연결이 바뀌어 보내지 않았습니다. 연결을 확인한 뒤 다시 시도해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CONTEXT_CHANGED` | AI 엔진 연결이나 계정이 바뀌었습니다. 연결을 확인한 뒤 다시 시도해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CHAT_STORE_UNAVAILABLE` | 이 기기의 대화 기록 저장소를 사용할 수 없어 보내지 않았습니다. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CHAT_STORE_CORRUPT` | 이 기기의 대화 기록에 문제가 있어 처리하지 못했습니다. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.EMPTY_MESSAGE` | 보낼 내용을 입력해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.MESSAGE_TOO_LONG` | 메시지가 너무 깁니다. 줄여서 다시 보내 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.INRUN_MESSAGE_UNAVAILABLE` | 진행 중인 실행은 지금 메시지를 받지 않습니다. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.INRUN_REPLY_UNAVAILABLE` | 진행 중인 실행이 답을 받지 못했습니다. 실행이 끝난 뒤 다시 시도해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CLAUDE_START_FAILED` | Claude를 시작하지 못했습니다. 연결 상태를 확인한 뒤 다시 시도해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CLAUDE_SPAWN_FAILED` | Claude를 실행하지 못했습니다. 설치와 연결 상태를 확인해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CLAUDE_NOT_FOUND` | Claude 실행 파일을 찾지 못했습니다. 설치를 확인해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CLAUDE_TRANSPORT_BUSY` | Claude가 다른 요청을 처리하는 중입니다. 끝난 뒤 다시 시도해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CLAUDE_TRANSPORT_CLOSED` | Claude와의 연결이 끊어졌습니다. 다시 시도해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CLAUDE_WRITE_FAILED` | Claude에 요청을 전달하지 못했습니다. 다시 시도해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CLAUDE_WRITE_TOO_LARGE` | 요청이 너무 커서 Claude에 전달하지 못했습니다. 내용을 줄여 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CLAUDE_CONTROL_TIMEOUT` | Claude가 제때 응답하지 않았습니다. 잠시 뒤 다시 시도해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CLAUDE_VERSION_UNSUPPORTED` | 설치된 Claude 버전을 지원하지 않습니다. Claude를 업데이트해 주세요. |
+| BRIDGE_ERROR_TEXTS | `BRIDGE_ERROR_TEXTS.CLAUDE_VERSION_UNKNOWN` | 설치된 Claude 버전을 확인하지 못했습니다. 설치를 확인해 주세요. |
