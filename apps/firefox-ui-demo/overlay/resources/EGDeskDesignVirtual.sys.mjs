@@ -9,6 +9,9 @@ export const DESIGN_VIRTUAL_CLASS = 'egd-design-virtual';
 /** The pref as a tri-state: true / false when explicitly set to that boolean, null when unset, unreadable, or another type. */
 function prefState(prefs) {
   try {
+    // Round n (Main): the real pref service turns a second argument into a boolean (an object reads as true), so an unset pref read with a
+    // fallback looked explicitly on and EGDESK_DESIGN_VIRTUAL=off could never turn the look off. Where the service can say the type, ask it first.
+    if (typeof prefs?.getPrefType === 'function' && prefs.getPrefType(DESIGN_VIRTUAL_PREF) !== (Number.isInteger(prefs.PREF_BOOL) ? prefs.PREF_BOOL : 128)) return null;
     const marker = {};
     const value = prefs?.getBoolPref?.(DESIGN_VIRTUAL_PREF, marker);
     return value === true ? true : value === false ? false : null;

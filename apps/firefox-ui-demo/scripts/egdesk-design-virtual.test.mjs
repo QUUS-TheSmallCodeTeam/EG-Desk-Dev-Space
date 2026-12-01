@@ -296,3 +296,22 @@ test('watchDesignVirtual: isOn follows the pref and the capability, and only rea
   assert.equal(watchDesignVirtual().isOn(), false, 'no root: nothing shows the look');
   assert.equal(watchDesignVirtual({ rootEl: { classList: { add() {}, contains() { throw new Error('x'); } } } }).isOn(), false);
 });
+
+test('round n: with the real pref service (a fallback is turned into a boolean), an unset pref does not count as explicitly on, so the capability decides', async () => {
+  const mod = await import(new URL('../overlay/resources/EGDeskDesignVirtual.sys.mjs', import.meta.url));
+  // what the XPCOM service does: getBoolPref(name, fallback) returns Boolean(fallback) when the pref is missing; getPrefType says 0 (missing), 32 (string), 128 (bool)
+  const xpcom = value => ({ PREF_BOOL: 128, getPrefType: () => (value === undefined ? 0 : typeof value === 'boolean' ? 128 : 32),
+    getBoolPref: (_n, d) => { if (value === undefined) return Boolean(d); if (typeof value !== 'boolean') throw new Error('NS_ERROR_UNEXPECTED'); return value; } });
+  assert.equal(mod.designVirtualOn(xpcom(undefined), false), false, 'EGDESK_DESIGN_VIRTUAL=off turns the look off when the pref is not set');
+  assert.equal(mod.designVirtualOn(xpcom(undefined), null), true, 'nothing reported: on (the default)');
+  assert.equal(mod.designVirtualOn(xpcom(undefined), true), true);
+  assert.equal(mod.designVirtualOn(xpcom(true), false), true, 'an explicit pref true still wins');
+  assert.equal(mod.designVirtualOn(xpcom(false), true), false, 'an explicit pref false still wins');
+  assert.equal(mod.designVirtualOn(xpcom('true'), false), false, 'a string pref reads as unset');
+  assert.equal(mod.readDesignVirtual(xpcom(undefined)), true);
+  const root = { classList: new Set(), }; root.classList.contains = root.classList.has; root.classList.remove = root.classList.delete;
+  const watch = mod.watchDesignVirtual({ prefs: xpcom(undefined), rootEl: root });
+  assert.equal(watch.isOn(), true);
+  watch.setCapability(false);
+  assert.equal(watch.isOn(), false, 'a late capability false takes the class off');
+});
