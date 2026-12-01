@@ -5012,6 +5012,8 @@
     // A re-render must not cut typing: keep the panel while a field inside has focus and only structure changed elsewhere.
     if (existing && existing._mode === ui.mode && existing._ui === ui && existing.contains(document.activeElement)) return;
     const C = ProcedureView.COPY;
+    // Flag EGDESK_PROCEDURE_BY_TALK: the step editor rests (list: no "편집"; a new save: name only) until the person presses "고급". Off: always false.
+    const talkRest = state.codex?.procedureTalkUi === true && ui.advanced !== true;
     const close = () => bridge.procedureClose();
     const head = (title) => el('div', { class: 'egd-proc-head' }, el('span', { class: 'egd-proc-title' }, title),
       el('button', { type: 'button', class: 'egd-proc-btn', 'aria-label': C.close, data: { testid: 'procedure-close' }, onclick: close }, C.close));
@@ -5034,8 +5036,9 @@
               el('button', { type: 'button', class: 'egd-proc-btn', onclick: () => { bridge.procedureSet({ ...ui, confirmDeleteId: '' }); } }, C.deleteNo))
             : el('div', { class: 'egd-proc-row-actions' },
               el('button', { type: 'button', class: 'egd-proc-btn egd-proc-primary', data: { testid: 'procedure-run' }, onclick: () => void bridge.procedureLoad(row.id, 'run') }, C.actionRun),
-              el('button', { type: 'button', class: 'egd-proc-btn', data: { testid: 'procedure-edit' }, onclick: () => void bridge.procedureLoad(row.id, 'edit') }, C.actionEdit),
+              talkRest ? null : el('button', { type: 'button', class: 'egd-proc-btn', data: { testid: 'procedure-edit' }, onclick: () => void bridge.procedureLoad(row.id, 'edit') }, C.actionEdit),
               el('button', { type: 'button', class: 'egd-proc-btn', data: { testid: 'procedure-delete' }, onclick: () => { bridge.procedureSet({ ...ui, confirmDeleteId: row.id }); } }, C.actionDelete)))),
+        talkRest && ui.rows.length ? el('div', { class: 'egd-proc-actions' }, el('button', { type: 'button', class: 'egd-proc-btn', title: ProcedureView.TALK_COPY.advancedTitle, data: { testid: 'procedure-advanced' }, onclick: () => { bridge.procedureSet({ ...ui, advanced: true }); } }, ProcedureView.TALK_COPY.advanced)) : null,
         el('div', { class: 'egd-proc-section', data: { testid: 'procedure-recent-title' } }, C.recentTitle),
         !ui.loading && !(ui.runs || []).length ? el('div', { class: 'egd-proc-note', data: { testid: 'procedure-recent-empty' } }, C.recentEmpty) : null,
         ...(ui.runs || []).map((run) => el('div', { class: 'egd-proc-row', data: { testid: 'procedure-run-row', runId: run.runId } },
@@ -5087,11 +5090,12 @@
         el('label', { class: 'egd-proc-field' }, el('span', { class: 'egd-proc-field-label' }, C.nameLabel),
           el('input', { type: 'text', class: 'egd-proc-input', value: model.name, data: { testid: 'procedure-name' }, oninput: (ev) => { const r = ProcedureView.renameProcedure(working, ev.target.value); working = r.procedure; apply(r, false); } })),
         el('div', { class: 'egd-proc-field' }, el('span', { class: 'egd-proc-field-label' }, C.startLabel), el('span', { class: 'egd-proc-readonly', data: { testid: 'procedure-start' } }, model.startUrl)),
-        el('div', { class: 'egd-proc-field-label' }, C.stepsLabel),
-        el('ol', { class: 'egd-proc-steps' }, ...model.steps.map(step)),
+        talkRest && ui.isNew ? null : el('div', { class: 'egd-proc-field-label' }, C.stepsLabel),
+        talkRest && ui.isNew ? null : el('ol', { class: 'egd-proc-steps' }, ...model.steps.map(step)),
         messages, error(ui.error),
         el('div', { class: 'egd-proc-actions' }, saveButton,
-          el('button', { type: 'button', class: 'egd-proc-btn', data: { testid: 'procedure-cancel' }, onclick: () => (ui.isNew ? close() : void bridge.procedureOpenList()) }, C.cancel)));
+          el('button', { type: 'button', class: 'egd-proc-btn', data: { testid: 'procedure-cancel' }, onclick: () => (ui.isNew ? close() : void bridge.procedureOpenList()) }, C.cancel),
+          talkRest && ui.isNew ? el('button', { type: 'button', class: 'egd-proc-btn', title: ProcedureView.TALK_COPY.advancedTitle, data: { testid: 'procedure-advanced' }, onclick: () => { bridge.procedureSet({ ...bridge.procedureUi(), advanced: true }); } }, ProcedureView.TALK_COPY.advanced) : null));
     }
     const panel = el('div', { id: 'egd-proc-panel', class: 'egd-proc-panel', role: 'dialog', 'aria-label': C.listTitle, data: { testid: 'procedure-panel', mode: ui.mode } }, body);
     panel._mode = ui.mode; panel._ui = ui;
@@ -13715,6 +13719,12 @@
   function bridgeProceduresField(bridgeState) {
     return { proceduresUi: bridgeState?.capabilities?.browserProcedures === true };
   }
+  // Flag EGDESK_PROCEDURE_BY_TALK (capability procedureByTalk, default off): the editor rests behind "고급" and a finished turn may correct the conversation's procedure by talk.
+  // Without the capability no key is added (the state object stays as it was); once it was on, a later off is written as false.
+  function bridgeProcedureTalkField(bridgeState) {
+    const on = ProcedureView.procedureTalkEnabled(bridgeState);
+    return on || state.codex?.procedureTalkUi !== undefined ? { procedureTalkUi: on } : {};
+  } // (end of the EGDESK_PROCEDURE_BY_TALK field)
 
   // Round i (L64): drawing a Board on the canvas shows only while the bridge reports capabilities.boardDraw (EGDESK_BOARD_DRAW=on).
   function bridgeBoardDrawField(bridgeState) {
@@ -14399,6 +14409,7 @@
     // Round j (L71): the confirmation line under an answer that reported a finished or dropped plan (flag EGDESK_MEMBRAIN_ONTOLOGY; absent capability: never created).
     let membrainChat = null;
     let settingsTalkChat = null; // flag EGDESK_CHAT_SETTINGS_BY_TALK: the once-per-turn asker of 'answer more carefully / faster'
+    let procedureTalkChat = null; // flag EGDESK_PROCEDURE_BY_TALK: the once-per-turn asker of 'does this message correct the conversation's procedure'
     let membrainLastCodex = null;
     // The one MemBrain controller of this window (the live chip under the newest answer and the persisted receipt lines share it).
     function membrainModule() { return ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMembrainOntology.sys.mjs'); }
@@ -15867,6 +15878,11 @@
               ? settingsTalkChat.receiptFor(message.conversationId, message.answerId) : null;
             if (talkReceipt) messageStack.insertBefore(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-settings-talk-receipt', answerId: message.answerId } },
               el('span', {}, talkReceipt.text)), meta?.parentNode === messageStack ? meta : null);
+            // Flag EGDESK_PROCEDURE_BY_TALK: the quiet receipt of a talk-made procedure change stays under its own answer, also after a redraw or restart.
+            const procReceipt = message.role === 'assistant' && message.answerId && message.conversationId && codex.procedureTalkUi === true && typeof procedureTalkChat !== 'undefined' && procedureTalkChat
+              ? procedureTalkChat.receiptFor(message.conversationId, message.answerId) : null;
+            if (procReceipt) messageStack.insertBefore(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-procedure-talk-receipt', answerId: message.answerId } },
+              el('span', {}, procReceipt.text)), meta?.parentNode === messageStack ? meta : null);
             if (briefingRequest) messageStack.insertBefore(briefingRequest, meta?.parentNode === messageStack ? meta : null);
             // CHAT-03: the @이름 chips sit right under the bubble, '스레드로 보냄' just above the time.
             if (mentionRow) messageStack.insertBefore(mentionRow, messageLine.nextSibling);
@@ -16047,6 +16063,20 @@
           // the persisted line under its own answer (message loop) replaces the live one below once the bridge lists it
           if (talkEntry?.status === 'receipt' && !settingsTalkChat.receiptFor(run.conversationId, run.answerId)) conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-settings-talk-receipt', runId: run.runId } }, el('span', {}, talkEntry.text)));
         }
+        if (codex.procedureTalkUi === true && run && typeof procedureTalkChat !== 'undefined') {
+          // Flag EGDESK_PROCEDURE_BY_TALK: words that correct this conversation's saved procedure make its next version; one quiet receipt line without buttons.
+          // Removing a confirmed step (submit, payment, delete) or its confirmation is asked once, with the same chip buttons the MemBrain line uses.
+          procedureTalkChat ||= ProcedureView.createProcedureTalkController({ request: (path, init) => codexBridge.procedureTalkRequest(path, init), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); } });
+          void procedureTalkChat.loadReceipts(run.conversationId);
+          const procTalkKey = `${run.conversationId}/${run.runId}`;
+          const procTalkBody = ProcedureView.procedureTalkRequest({ run, messages: activeThread.messages, clientThreadId: ChatState.clientThreadBinding(activeThread) || activeThread.id });
+          if (procTalkBody) void procedureTalkChat.ensure(procTalkKey, procTalkBody);
+          const procTalkEntry = procedureTalkChat.entry(procTalkKey);
+          if (procTalkEntry?.status === 'receipt' && !procedureTalkChat.receiptFor(run.conversationId, run.answerId)) conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-procedure-talk-receipt', runId: run.runId } }, el('span', {}, procTalkEntry.text)));
+          if (procTalkEntry?.status === 'ask') conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-procedure-talk-ask', runId: run.runId } }, el('span', {}, procTalkEntry.text),
+            el('button', { class: 'egd-codex-chip', data: { testid: 'chat-procedure-talk-no' }, onclick: () => { void procedureTalkChat.answer(procTalkKey, 'no'); } }, procTalkEntry.no),
+            el('button', { class: 'egd-codex-chip', data: { testid: 'chat-procedure-talk-yes' }, onclick: () => { void procedureTalkChat.answer(procTalkKey, 'yes'); } }, procTalkEntry.yes)));
+        } // (end of the EGDESK_PROCEDURE_BY_TALK block)
         // CHAT-06 Await: the task list line sits right under the run state.
         const taskBoard = renderChatTaskBoard(codex, codexBridge, connectedFolderName);
         if (taskBoard) conversation.appendChild(taskBoard);
@@ -18140,6 +18170,7 @@
           ...bridgeSessionFields(bridgeState),
           ...bridgeBrowserStepsField(bridgeState),
           ...bridgeProceduresField(bridgeState),
+          ...bridgeProcedureTalkField(bridgeState),
           ...bridgeBoardDrawField(bridgeState),
           ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
@@ -19135,6 +19166,8 @@
       },
       // Round g (L61): Browser procedures. The panel state lives here (this screen only); every call is flag-gated.
       procedureUi() { return state.codex.proceduresUi === true ? procedureUiState : null; },
+      // Flag EGDESK_PROCEDURE_BY_TALK: the talk flow's requests (only /v1/procedures/talk*), refused while the capability is absent.
+      procedureTalkRequest(path, options) { return state.codex.procedureTalkUi === true && typeof path === 'string' && path.startsWith('/v1/procedures/talk') ? fetchJson(path, options) : Promise.reject(new Error('off')); },
       procedureSet(next) { procedureUiState = state.codex.proceduresUi === true ? next : null; procedureToken += 1; emit(); },
       procedureClose() { this.procedureSet(null); },
       async procedureOpenList(filter) {
@@ -20669,6 +20702,7 @@
             ...bridgeSessionFields(bridgeState),
             ...bridgeBrowserStepsField(bridgeState),
             ...bridgeProceduresField(bridgeState),
+          ...bridgeProcedureTalkField(bridgeState),
             ...bridgeBoardDrawField(bridgeState),
             ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
