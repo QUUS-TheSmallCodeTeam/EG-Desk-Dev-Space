@@ -14283,4 +14283,135 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual[data-egd-motion="reduce"] :is(.egd-talkfx-pulse, .egd-talkfx-in) { animation: none !important; }
 /* EGD-DESIGN-V9-TALKFX-END */
 
+/* EGD-DESIGN-V9-REVEAL-BEGIN */
+/* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
+   unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
+   block is the one rule for all of them and changes nothing else. (1) Coming back is one short fade (--egdv-dur-fast, the
+   look's curve). (2) Going to rest waits a moment first (--egdv-reveal-out), so a pointer that only crosses a card or slips
+   off an edge for an instant does not make things blink. The wait is a custom property the resting selector sets on the
+   element itself, so no lane's rule is rewritten. (3) Nothing moves: only opacity and visibility change; the Board name
+   row's tags (visibility in BOARDROW and UNSAVED) also get opacity 0 at rest so they can fade, and visibility flips
+   after the fade. A far tile's address row (TILES) fades with its face; the row is named without the tile mark, which only TILES may style. (4) Keyboard focus on any of them is the
+   one shared ring (the surface's --egd-focus-outline pair), fully drawn. (5) Reduced motion: no transition (the first
+   pass's rule for the system setting, the rule below for the app setting). More contrast, forced colours or no pointer
+   to hover with: nothing here rests unseen. Held by scripts/egdesk-design-v9-reveal.test.mjs. */
+:root.egd-design-virtual {
+  --egdv-reveal-dur: var(--egdv-dur-fast);
+  --egdv-reveal-out: 80ms;
+}
+
+/* ---- (1) shown: fade in at once ---- */
+:root.egd-design-virtual .egd-canvas-card :is(.egd-desk-window-board-menu, button.egd-codex-engine-chip),
+:root.egd-design-virtual .egd-chat-card .egd-proc-toolbar,
+:root.egd-design-virtual .egd-browser-card :is(.egd-card-nav-btn, .egd-card-menu),
+:root.egd-design-virtual .egd-chat-card .egd-context-suggest[data-collapsed="true"] :is(.egd-context-suggest-board, .egd-context-suggest-close),
+:root.egd-design-virtual .egd-codex-message-row-assistant .egd-codex-message-stack > .egd-codex-result-chips:not([data-testid]) > .egd-codex-result-chip,
+:root.egd-design-virtual #egd-desk-rail .egd-rail-record-status[data-state="saved"],
+:root.egd-design-virtual #egd-desk-rail .egd-resource-button:has(> .egd-resource-unmeasured:is(.egd-resource-cpu, .egd-resource-memory)),
+:root.egd-design-virtual .egd-memo-card :is(button.egd-memo-ask-open, button.egd-memo-ask-cancel, button.egd-memo-resolve, button.egd-memo-links, button.egd-memo-toggle),
+:root.egd-design-virtual .egd-board-region-head > :is(.egd-board-region-topics, .egd-board-region-project[data-status="connected"], .egd-board-region-menu-button, .egd-board-region-current) {
+  --egdv-reveal-wait: 0s;
+  transition: opacity var(--egdv-reveal-dur) var(--egdv-ease) var(--egdv-reveal-wait, 0s), visibility var(--egdv-reveal-dur) var(--egdv-ease) var(--egdv-reveal-wait, 0s), color var(--egdv-reveal-dur) var(--egdv-ease) var(--egdv-reveal-wait, 0s), background-color var(--egdv-reveal-dur) var(--egdv-ease) var(--egdv-reveal-wait, 0s), border-color var(--egdv-reveal-dur) var(--egdv-ease) var(--egdv-reveal-wait, 0s);
+}
+
+/* ---- (2) resting: the same fade, after the wait ---- */
+:root.egd-design-virtual .egd-canvas-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-desk-window-board-menu[data-owned="none"]:not(:hover, :focus-visible, :active, [aria-expanded="true"]),
+:root.egd-design-virtual .egd-chat-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) :is(button.egd-codex-engine-chip, .egd-proc-toolbar):not(:hover, :focus-visible, :active, .egd-codex-engine-chip-open, [aria-expanded="true"]),
+:root.egd-design-virtual .egd-browser-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) :is(.egd-card-nav-btn, .egd-card-menu):not(:hover, :focus-visible, :active, [aria-expanded="true"]),
+:root.egd-design-virtual .egd-chat-card:not(:hover) .egd-context-suggest[data-collapsed="true"]:not(:focus-within) :is(.egd-context-suggest-board, .egd-context-suggest-close),
+:root.egd-design-virtual .egd-codex-message-row-assistant:has(~ .egd-codex-message-row-assistant):not(:hover, :focus-within) .egd-codex-message-stack > .egd-codex-result-chips:not([data-testid]) > :is(.egd-codex-result-chip-card, [data-testid="briefing-request"]),
+:root.egd-design-virtual #egd-desk-rail:not(:hover) .egd-rail-left:not(:focus-within) > .egd-rail-record-status[data-state="saved"],
+:root.egd-design-virtual #egd-desk-rail:not(:hover) .egd-resource-gadget:not(:focus-within) > .egd-resource-button:has(> .egd-resource-unmeasured:is(.egd-resource-cpu, .egd-resource-memory)):not([aria-expanded="true"]),
+:root.egd-design-virtual .egd-memo-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-memo-ask-pending[data-testid="memo-ask-pending"] > :is(button.egd-memo-ask-open, button.egd-memo-ask-cancel),
+:root.egd-design-virtual .egd-memo-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-desk-window-actions :is(button.egd-memo-resolve:not([aria-pressed="true"]), button.egd-memo-links:not([aria-expanded="true"]), button.egd-memo-toggle),
+:root.egd-design-virtual .egd-board-region-head:not(:hover, :focus-within, :has([aria-expanded="true"])) > :is(.egd-board-region-topics, .egd-board-region-project[data-status="connected"]),
+:root.egd-design-virtual .egd-board-region-head:not(:hover, :focus-within, :has([aria-expanded="true"])) > .egd-board-region-menu-button,
+:root.egd-design-virtual .egd-board-region-head:not(:hover, :focus-within, :has([aria-expanded="true"])) > .egd-board-region-current {
+  --egdv-reveal-wait: var(--egdv-reveal-out);
+}
+/* The Board name row hid these with visibility alone; opacity lets them fade, in place. */
+:root.egd-design-virtual .egd-board-region-head:not(:hover, :focus-within, :has([aria-expanded="true"])) > :is(.egd-board-region-topics, .egd-board-region-project[data-status="connected"]),
+:root.egd-design-virtual .egd-board-region-head:not(:hover, :focus-within, :has([aria-expanded="true"])) > .egd-board-region-current {
+  opacity: 0;
+}
+
+/* ---- (3) things that rest by default: the base waits, the waking selectors do not ---- */
+:root.egd-design-virtual .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-resumed, span.egd-codex-session-badge-fresh, span.egd-codex-conversation-recipient),
+:root.egd-design-virtual .egd-browser-card > .egd-card-header > .egd-desk-window-toolbar,
+:root.egd-design-virtual .egd-edge-dot,
+:root.egd-design-virtual .egd-semantic-proxy[data-lod="outline"]:not([data-briefing-active="true"]) .egd-semantic-type {
+  --egdv-reveal-wait: var(--egdv-reveal-out);
+  transition: opacity var(--egdv-reveal-dur) var(--egdv-ease) var(--egdv-reveal-wait, 0s), visibility var(--egdv-reveal-dur) var(--egdv-ease) var(--egdv-reveal-wait, 0s), color var(--egdv-reveal-dur) var(--egdv-ease) var(--egdv-reveal-wait, 0s), background-color var(--egdv-reveal-dur) var(--egdv-ease) var(--egdv-reveal-wait, 0s), border-color var(--egdv-reveal-dur) var(--egdv-ease) var(--egdv-reveal-wait, 0s);
+}
+:root.egd-design-virtual .egd-chat-card:hover .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-resumed, span.egd-codex-session-badge-fresh, span.egd-codex-conversation-recipient),
+:root.egd-design-virtual .egd-codex-conversation-hud-head[data-kind="dm"]:is(:hover, :focus-within) .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-resumed, span.egd-codex-session-badge-fresh, span.egd-codex-conversation-recipient),
+:root.egd-design-virtual .egd-browser-card:hover > .egd-card-header > .egd-desk-window-toolbar,
+:root.egd-design-virtual .egd-edge-dot:is(:hover, :focus-visible, :active),
+:root.egd-design-virtual #egd-edge-dots:focus-within .egd-edge-dot,
+:root.egd-design-virtual:has(.egd-canvas-card:hover) .egd-edge-dot,
+:root.egd-design-virtual .egd-canvas-card:is(:hover, :focus-within, .egd-entity-active) > .egd-semantic-proxy[data-lod="outline"]:not([data-briefing-active="true"]) .egd-semantic-type {
+  --egdv-reveal-wait: 0s;
+}
+/* ---- (4) keyboard focus: one ring, fully drawn ---- */
+:root.egd-design-virtual .egd-canvas-card :is(.egd-desk-window-board-menu, button.egd-codex-engine-chip, .egd-proc-toolbar):focus-visible,
+:root.egd-design-virtual .egd-browser-card :is(.egd-card-nav-btn, .egd-card-menu):focus-visible,
+:root.egd-design-virtual .egd-chat-card .egd-context-suggest[data-collapsed="true"] :is(.egd-context-suggest-board, .egd-context-suggest-close):focus-visible,
+:root.egd-design-virtual .egd-codex-message-row-assistant .egd-codex-message-stack > .egd-codex-result-chips:not([data-testid]) > .egd-codex-result-chip:focus-visible,
+:root.egd-design-virtual #egd-desk-rail .egd-resource-button:has(> .egd-resource-unmeasured:is(.egd-resource-cpu, .egd-resource-memory)):focus-visible,
+:root.egd-design-virtual .egd-memo-card :is(button.egd-memo-ask-open, button.egd-memo-ask-cancel, button.egd-memo-resolve, button.egd-memo-links, button.egd-memo-toggle):focus-visible,
+:root.egd-design-virtual .egd-board-region-head > :is(.egd-board-region-project, .egd-board-region-menu-button):focus-visible,
+:root.egd-design-virtual .egd-board-region-head > .egd-board-region-topics .egd-board-region-topic:focus-visible,
+:root.egd-design-virtual .egd-edge-dot:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+  opacity: 1;
+  visibility: visible;
+}
+
+/* ---- (5) respect the person's settings. The system 'reduce motion' is covered by the first pass's catch-all. ---- */
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-canvas-card :is(.egd-desk-window-board-menu, button.egd-codex-engine-chip),
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-chat-card .egd-proc-toolbar,
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-browser-card :is(.egd-card-nav-btn, .egd-card-menu),
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-chat-card .egd-context-suggest[data-collapsed="true"] :is(.egd-context-suggest-board, .egd-context-suggest-close),
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-codex-message-row-assistant .egd-codex-message-stack > .egd-codex-result-chips:not([data-testid]) > .egd-codex-result-chip,
+:root.egd-design-virtual[data-egd-motion="reduce"] #egd-desk-rail .egd-rail-record-status[data-state="saved"],
+:root.egd-design-virtual[data-egd-motion="reduce"] #egd-desk-rail .egd-resource-button:has(> .egd-resource-unmeasured:is(.egd-resource-cpu, .egd-resource-memory)),
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-memo-card :is(button.egd-memo-ask-open, button.egd-memo-ask-cancel, button.egd-memo-resolve, button.egd-memo-links, button.egd-memo-toggle),
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-board-region-head > :is(.egd-board-region-topics, .egd-board-region-project[data-status="connected"], .egd-board-region-menu-button, .egd-board-region-current),
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-resumed, span.egd-codex-session-badge-fresh, span.egd-codex-conversation-recipient),
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-browser-card > .egd-card-header > .egd-desk-window-toolbar,
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-edge-dot,
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-semantic-proxy[data-lod="outline"]:not([data-briefing-active="true"]) .egd-semantic-type {
+  transition: none;
+}
+/* More contrast or forced colours: nothing rests unseen (the top bar and the Board name row had no such rule). */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual #egd-desk-rail:not(:hover) .egd-rail-left:not(:focus-within) > .egd-rail-record-status[data-state="saved"],
+  :root.egd-design-virtual #egd-desk-rail:not(:hover) .egd-resource-gadget:not(:focus-within) > .egd-resource-button:has(> .egd-resource-unmeasured:is(.egd-resource-cpu, .egd-resource-memory)):not([aria-expanded="true"]),
+  :root.egd-design-virtual .egd-board-region-head:not(:hover, :focus-within, :has([aria-expanded="true"])) > .egd-board-region-menu-button {
+    opacity: 1;
+  }
+  :root.egd-design-virtual .egd-board-region-head:not(:hover, :focus-within, :has([aria-expanded="true"])) > :is(.egd-board-region-topics, .egd-board-region-project[data-status="connected"]),
+  :root.egd-design-virtual .egd-board-region-head:not(:hover, :focus-within, :has([aria-expanded="true"])) > .egd-board-region-current {
+    visibility: visible;
+    opacity: 1;
+  }
+}
+/* No pointer to wake them with: they stay drawn (the lanes that had no such rule). */
+@media (hover: none) {
+  :root.egd-design-virtual .egd-codex-message-row-assistant:has(~ .egd-codex-message-row-assistant):not(:hover, :focus-within) .egd-codex-message-stack > .egd-codex-result-chips:not([data-testid]) > :is(.egd-codex-result-chip-card, [data-testid="briefing-request"]),
+  :root.egd-design-virtual #egd-desk-rail:not(:hover) .egd-rail-left:not(:focus-within) > .egd-rail-record-status[data-state="saved"],
+  :root.egd-design-virtual #egd-desk-rail:not(:hover) .egd-resource-gadget:not(:focus-within) > .egd-resource-button:has(> .egd-resource-unmeasured:is(.egd-resource-cpu, .egd-resource-memory)):not([aria-expanded="true"]),
+  :root.egd-design-virtual .egd-board-region-head:not(:hover, :focus-within, :has([aria-expanded="true"])) > .egd-board-region-menu-button,
+  :root.egd-design-virtual .egd-edge-dot {
+    opacity: 1;
+  }
+  :root.egd-design-virtual .egd-board-region-head:not(:hover, :focus-within, :has([aria-expanded="true"])) > :is(.egd-board-region-topics, .egd-board-region-project[data-status="connected"]),
+  :root.egd-design-virtual .egd-board-region-head:not(:hover, :focus-within, :has([aria-expanded="true"])) > .egd-board-region-current {
+    visibility: visible;
+    opacity: 1;
+  }
+}
+/* EGD-DESIGN-V9-REVEAL-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
