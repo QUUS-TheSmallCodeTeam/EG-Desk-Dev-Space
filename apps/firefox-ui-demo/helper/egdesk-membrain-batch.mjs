@@ -201,8 +201,20 @@ const answerWord = (name, answer) => {
  * Each call is noted as { question names, option counts, answers (value + confidence), usage, ms, error }. dry: the request is validated (the same check the real client runs)
  * and kept, nothing is sent, and the call fails with a closed code so the flow ends at the first question. limit: at most this many calls overall, then the call fails.
  */
-export function recordingClient(inner, { pauseMs = 0, limit = Infinity, dry = false, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), keepRequests = false } = {}) {
+export const RETRY_WAITS_MS = Object.freeze([5000, 15000, 45000])
+/** A failure that waiting can cure: the closed code rate_limited, HTTP 429, or the provider's RESOURCE_EXHAUSTED / rate limit wording. */
+export function isRateLimited(error) {
+  if (!error) return false
+  if (error.code === 'rate_limited' || error.status === 429 || error.apiCode === 429 || error.apiCode === 'RESOURCE_EXHAUSTED') return true
+  return /RESOURCE_EXHAUSTED|rate.?limit|\b429\b/i.test(`${error.code ?? ''} ${error.apiCode ?? ''} ${error.message ?? ''}`)
+}
+/**
+ * Round m (L158b): a rate-limited call is waited out and sent again (RETRY_WAITS_MS: 5 s, 15 s, 45 s; the provider's own retryAfterMs wins when the error carries it); every send counts for rpm
+ * (at most `rpm` real sends in any 60 seconds, retries included) and for pauseMs. `now` and `sleep` are injectable (a fake clock in tests). call.retries = how many times it was sent again.
+ */
+export function recordingClient(inner, { pauseMs = 0, limit = Infinity, dry = false, rpm = Infinity, retryWaits = RETRY_WAITS_MS, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), keepRequests = false } = {}) {
   let calls = [], total = 0, last = 0
+  const sentAt = []
   return {
     model: inner?.model ?? null,
     get total() { return total },
@@ -218,16 +230,35 @@ export function recordingClient(inner, { pauseMs = 0, limit = Infinity, dry = fa
       }
       if (total >= limit) { call.error = 'call_limit'; throw new DecisionError('not_configured', 'call limit reached') }
       total++
-      if (pauseMs > 0) { const wait = last + pauseMs - Date.now(); if (wait > 0) await sleep(wait); last = Date.now() }
-      const started = Date.now()
-      try {
-        const out = await inner.decide(request)
-        call.ms = Date.now() - started
-        call.provider = out?.provider ?? null
-        call.answers = Object.entries(out?.answers ?? {}).map(([name, answer]) => answerWord(name, answer))
-        call.usage = out?.usage ? { input: out.usage.inputTokens ?? null, cached: out.usage.cachedTokens ?? null, output: out.usage.outputTokens ?? null } : null
-        return out
-      } catch (error) { call.ms = Date.now() - started; call.error = String(error?.code ?? error?.name ?? 'error'); throw error }
+      const started = now()
+      for (let attempt = 0; ; attempt++) {
+        // wait for the pause and for the per-minute allowance, then count this send
+        if (pauseMs > 0) { const wait = last + pauseMs - now(); if (wait > 0) await sleep(wait) }
+        while (sentAt.length && now() - sentAt[0] >= 60_000) sentAt.shift()
+        if (sentAt.length >= rpm) { const wait = sentAt[0] + 60_000 - now(); if (wait > 0) await sleep(wait); while (sentAt.length && now() - sentAt[0] >= 60_000) sentAt.shift() }
+        sentAt.push(now()); last = now()
+        try {
+          const out = await inner.decide(request)
+          call.ms = now() - started
+          call.provider = out?.provider ?? null
+          call.answers = Object.entries(out?.answers ?? {}).map(([name, answer]) => answerWord(name, answer))
+          call.usage = out?.usage ? { input: out.usage.inputTokens ?? null, cached: out.usage.cachedTokens ?? null, output: out.usage.outputTokens ?? null } : null
+          if (attempt) call.retries = attempt
+          return out
+        } catch (error) {
+          if (isRateLimited(error) && attempt < retryWaits.length) {
+            const given = Number.isFinite(error?.retryAfterMs) && error.retryAfterMs > 0 ? Math.round(error.retryAfterMs) : null
+            const wait = given ?? retryWaits[attempt]
+            ;(call.retryWaitsMs ??= []).push(wait)
+            await sleep(wait)
+            continue
+          }
+          call.ms = now() - started; call.error = String(error?.code ?? error?.name ?? 'error')
+          if (attempt) call.retries = attempt
+          if (isRateLimited(error)) call.rateLimited = true
+          throw error
+        }
+      }
     },
   }
 }
@@ -306,7 +337,8 @@ export async function runBatch({ turns, store, client, writeText = stubTextWrite
       if (mode === 'single') row.startUnchanged = sha(JSON.stringify(store.readGraph())) === startHash
     } catch (error) { row.status = 'error'; row.reason = String(error?.code ?? error?.message ?? 'error').slice(0, 120); row.calls = client.take(); row.label = 'none' }
     row.ms = Date.now() - started
-    if (labels?.has(turn.id)) row.expected = { ...labels.get(turn.id), ...judgeAgainstLabel(row, labels.get(turn.id)) }
+    markNotJudged(row)
+    if (labels?.has(turn.id) && row.status !== 'not_judged') row.expected = { ...labels.get(turn.id), ...judgeAgainstLabel(row, labels.get(turn.id)) }
     if (turn.conversation !== undefined) { const list = earlier.get(turn.conversation ?? '') ?? []; list.push(turn.text); earlier.set(turn.conversation ?? '', list) }
     rows.push(row)
     if (onRow) onRow(row)
@@ -314,12 +346,49 @@ export async function runBatch({ turns, store, client, writeText = stubTextWrite
   return { rows, summary: summarize(rows) }
 }
 
+/**
+ * Round m (L158b): a turn whose decision call failed (after the retries) was not judged by the model. It is status 'not_judged' (the first failed call's closed code in `reason`; the status the flow
+ * ended with in `originalStatus`), never counted as 'no proposal', and left out of every right/wrong count. dry calls are not failures. Returns the row.
+ */
+export function markNotJudged(row) {
+  const calls = Array.isArray(row.calls) ? row.calls : []
+  const retries = calls.reduce((sum, call) => sum + (call.retries ?? 0), 0)
+  if (retries) row.retries = retries
+  const failed = calls.find(call => call.error && call.error !== 'dry')
+  if (!failed) return row
+  row.originalStatus = row.status
+  row.status = 'not_judged'
+  row.reason = failed.rateLimited ? 'rate_limited' : failed.error
+  row.label = 'none'
+  for (const key of ['kind', 'title', 'confirmText', 'structure', 'plannedTime', 'pastTime', 'expected']) delete row[key]
+  return row
+}
+/** The old rows a rerun does again: not judged, or ended by a failed call (older results.jsonl files call that 'fallback'), or errored. */
+export const needsRerun = row => ['not_judged', 'fallback', 'error'].includes(row?.status)
+/**
+ * mergeRerun(turns, previousRows, rerunRows) → rows in the turn order: a turn that was re-run takes its new row, any other turn keeps its previous row unchanged; a turn with neither is dropped.
+ */
+export function mergeRerun(turns, previousRows, rerunRows) {
+  const old = new Map(previousRows.map(row => [String(row.id), row])), again = new Map(rerunRows.map(row => [String(row.id), row]))
+  return turns.map(turn => again.get(turn.id) ?? old.get(turn.id)).filter(Boolean)
+}
+/** Judge every row that was judged against the labels (rows carried over from an older result may have an expectation that counted a failed call as 'none'; it is recomputed). */
+export function judgeRows(rows, labels) {
+  for (const row of rows) {
+    if (row.status === 'not_judged' || needsRerun(row)) delete row.expected
+    else if (labels?.has(row.id)) row.expected = { ...labels.get(row.id), ...judgeAgainstLabel(row, labels.get(row.id)) }
+  }
+  return rows
+}
+
 export function summarize(rows) {
   const byLabel = {}, byStatus = {}
-  for (const row of rows) { byLabel[row.label ?? 'none'] = (byLabel[row.label ?? 'none'] ?? 0) + 1; byStatus[row.status] = (byStatus[row.status] ?? 0) + 1 }
-  const judged = rows.filter(row => row.expected)
+  for (const row of rows) { byStatus[row.status] = (byStatus[row.status] ?? 0) + 1; if (row.status !== 'not_judged') byLabel[row.label ?? 'none'] = (byLabel[row.label ?? 'none'] ?? 0) + 1 }
+  const notJudged = rows.filter(row => row.status === 'not_judged').length
+  const retries = rows.reduce((sum, row) => sum + (row.retries ?? 0), 0)
+  const judged = rows.filter(row => row.expected && row.status !== 'not_judged')
   const right = judged.filter(row => row.expected.verdict === 'right').length
   const calls = rows.reduce((sum, row) => sum + (row.calls?.filter(call => !call.error || call.error !== 'dry').length ?? 0), 0)
-  return { turns: rows.length, byLabel, byStatus, calls, judged: judged.length, right, wrong: judged.length - right,
+  return { turns: rows.length, notJudged, retries, byLabel, byStatus, calls, judged: judged.length, right, wrong: judged.length - right,
     labelOnlyWrong: judged.filter(row => row.expected.label === 'wrong').length, subjectWrong: judged.filter(row => row.expected.subject === 'wrong').length }
 }
