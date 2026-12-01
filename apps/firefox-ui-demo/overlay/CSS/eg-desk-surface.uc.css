@@ -12571,6 +12571,186 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 /* EGD-DESIGN-V3-A1-END */
 
 /* EGD-DESIGN-V3-A2-BEGIN v3 lane A2: terminal, memo, files, ontology card internals */
+/* Terminal, Memo, File and Ontology cards and the Board member check card (.egd-board-missing), inside only. Three moves:
+   (1) the head's secondary chrome rests quiet and comes back under the pointer, with focus inside, and on the focused
+   card; (2) controls are borderless tonal pills (ink 5% on paper, light ink 8% on the Terminal; pointer +4%, press +7%),
+   only a main action is filled with primary; (3) fields are wells without a box, with a primary ring only while focused,
+   and bands under the head become a tone of the same surface. Tokens sit on the card, as in v2 lane B, so the Terminal
+   and the Ontology card mix against their own palettes. Paint only: no size, no position, nothing hidden; the card box,
+   its corners and its shadow stay with lane T. Keyboard focus outlines are never touched. Held by
+   scripts/egdesk-design-v3-a2.test.mjs. */
+:root.egd-design-virtual .egd-terminal-card {
+  --egdv-a2-ink: var(--egd-terminal-ink);
+  --egdv-a2-face: var(--egd-terminal-bg);
+  --egdv-a2-pill: color-mix(in srgb, var(--egd-terminal-ink) 8%, transparent);
+  --egdv-a2-pill-hover: color-mix(in srgb, var(--egd-terminal-ink) 12%, transparent);
+  --egdv-a2-pill-press: color-mix(in srgb, var(--egd-terminal-ink) 15%, transparent);
+  --egdv-a2-pill-strong: color-mix(in srgb, var(--egd-terminal-ink) 18%, transparent);
+  --egdv-a2-band: color-mix(in srgb, var(--egd-terminal-ink) 4%, var(--egd-terminal-bg));
+  --egdv-a2-hair: color-mix(in srgb, var(--egd-terminal-ink) 6%, transparent);
+  --egdv-a2-rest: .68;
+  --egdv-a2-frame-line: color-mix(in srgb, var(--egd-terminal-ink) 6%, var(--egd-terminal-bg));
+  --egdv-a2-frame-control: color-mix(in srgb, var(--egd-terminal-ink) 8%, var(--egd-terminal-bg));
+  --egdv-a2-frame-control-line: color-mix(in srgb, var(--egd-terminal-ink) 8%, var(--egd-terminal-bg));
+}
+:root.egd-design-virtual :is(.egd-ontology-card, .egd-file-card, .egd-memo-card, .egd-board-missing) {
+  --egdv-a2-ink: var(--egd-on-surface);
+  --egdv-a2-pill: color-mix(in srgb, var(--egd-on-surface) 5%, transparent);
+  --egdv-a2-pill-hover: color-mix(in srgb, var(--egd-on-surface) 9%, transparent);
+  --egdv-a2-pill-press: color-mix(in srgb, var(--egd-on-surface) 12%, transparent);
+  --egdv-a2-hair: color-mix(in srgb, var(--egd-on-surface) 6%, transparent);
+  --egdv-a2-ring: color-mix(in srgb, var(--egd-primary) 24%, transparent);
+  --egdv-a2-rest: .68;
+}
+:root.egd-design-virtual .egd-ontology-card { --egdv-a2-face: var(--egd-surface-elevated); --egdv-a2-well: color-mix(in srgb, var(--egd-on-surface) 4%, var(--egd-surface-elevated)); }
+:root.egd-design-virtual .egd-file-card { --egdv-a2-face: var(--egd-surface-elevated); --egdv-a2-well: color-mix(in srgb, var(--egd-on-surface) 4%, var(--egd-surface-elevated)); }
+/* Note paper leaves the quiet ink little room (4.6:1 on the bare sheet), so the Memo's well is the lighter field tone of v2
+   lane B rather than a darker one. */
+:root.egd-design-virtual .egd-memo-card { --egdv-a2-face: var(--egd-note); --egdv-a2-well: var(--egdv-b-note-field); }
+:root.egd-design-virtual .egd-board-missing { --egdv-a2-face: var(--egd-note-soft); --egdv-a2-well: color-mix(in srgb, var(--egd-on-surface) 4%, var(--egd-note-soft)); }
+
+/* ---- rest and reveal: the head's secondary chrome (state words, the Board control, small actions) steps back on a card
+   that is neither focused, under the pointer, nor holding keyboard focus. Titles and window dots are not faded here.
+   With 'more contrast' or forced colours nothing fades. ---- */
+@media (prefers-contrast: no-preference) {
+  :root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card):not(:is(.egd-entity-active, :hover, :focus-within)) .egd-card-header :is(.egd-desk-window-board, .egd-desk-window-board-menu, .egd-terminal-session, .egd-file-card-state, .egd-file-chat-attach:not(:disabled), .egd-ontology-header-lens) {
+    opacity: var(--egdv-a2-rest);
+  }
+  :root.egd-design-virtual .egd-memo-card:not(:is(.egd-entity-active, :hover, :focus-within)) .egd-desk-window-actions button:not(:disabled) { opacity: var(--egdv-a2-rest); }
+  :root.egd-design-virtual .egd-ontology-card:not(:is(.egd-entity-active, :hover, :focus-within)) :is(.egd-ontology-stage-mini-tools, .egd-ontology-stage-zoom-label) { opacity: var(--egdv-a2-rest); }
+}
+
+/* ---- the Board control in the head is a pill with its chevron; the state word next to it stays plain text. A pill
+   always carries the card's full ink: the quiet ink has too little room over a tone on note paper or a tinted head. ---- */
+:root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card) .egd-desk-window-board-menu {
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-a2-pill);
+  color: var(--egdv-a2-ink);
+}
+:root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card) .egd-desk-window-board-menu:is(:hover, [aria-expanded="true"]) { background: var(--egdv-a2-pill-hover); }
+:root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card) .egd-desk-window-board-menu:active { background: var(--egdv-a2-pill-press); }
+
+/* ---- Terminal: dark glass in one piece. The band under the head is a tone of the same face, not a second bar; its
+   buttons are light-ink pills, the one that goes ahead a stronger pill (the dark face is fixed while primary follows the
+   Desk scheme, so it is not filled with primary). On this dark face a pill carries the full light ink. The shell row
+   (picker, open button, state) is painted by the page inside the frame (terminal.html), which this sheet cannot reach;
+   --egdv-a2-frame-* above are the opaque values that page should take once it reads them from its host. ---- */
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-close-confirm {
+  border-bottom-color: transparent;
+  background: linear-gradient(180deg, var(--egdv-a2-band), var(--egdv-a2-face));
+}
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-close-confirm button {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-a2-pill);
+}
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-close-confirm button:hover { background: var(--egdv-a2-pill-hover); }
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-close-confirm button:active { background: var(--egdv-a2-pill-press); }
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-close-confirm .egd-terminal-close-confirm-go { border-color: transparent; background: var(--egdv-a2-pill-strong); }
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-close-confirm .egd-terminal-close-confirm-go:hover { background: color-mix(in srgb, var(--egd-terminal-ink) 22%, transparent); }
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-close-confirm .egd-terminal-close-confirm-go:active { background: color-mix(in srgb, var(--egd-terminal-ink) 25%, transparent); }
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-run-chip:not([data-outcome="failed"], [data-outcome="passed"]) { border-color: transparent; background: var(--egdv-a2-pill); }
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-run-chip:not([data-outcome="failed"], [data-outcome="passed"]):hover { background: var(--egdv-a2-pill-hover); }
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-run-result { border-bottom-color: var(--egdv-edge-soft); }
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-run-result-close { border-color: transparent; border-radius: var(--egdv-radius-pill); background: color-mix(in srgb, var(--egd-on-surface) 5%, transparent); }
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-run-result-close:hover { background: color-mix(in srgb, var(--egd-on-surface) 9%, transparent); }
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-run-result-close:active { background: color-mix(in srgb, var(--egd-on-surface) 12%, transparent); }
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-run-chip:not([data-outcome="failed"], [data-outcome="passed"]) { color: var(--egd-terminal-ink); }
+
+/* ---- File: the head's right side gets an order (plain state word, pill Board control, pill action); tool bar buttons
+   are pills; the empty state keeps its one filled main action, with the look's control corner. ---- */
+:root.egd-design-virtual .egd-file-card .egd-file-card-state { font-weight: 500; }
+:root.egd-design-virtual .egd-file-card .egd-file-chat-attach { border-color: transparent; border-radius: var(--egdv-radius-pill); background: var(--egdv-a2-pill); color: var(--egdv-a2-ink); }
+:root.egd-design-virtual .egd-file-card .egd-file-chat-attach:hover:not(:disabled) { background: var(--egdv-a2-pill-hover); }
+:root.egd-design-virtual .egd-file-card .egd-file-chat-attach:active:not(:disabled) { background: var(--egdv-a2-pill-press); }
+:root.egd-design-virtual .egd-file-card .egd-file-agent-chip { border-color: transparent; background: var(--egdv-a2-pill); }
+:root.egd-design-virtual .egd-file-card .egdesk-file-view:not([data-file-state="empty"]) .egdesk-file-toolbar button { border-color: transparent; border-radius: var(--egdv-radius-pill); background: var(--egdv-a2-pill); }
+:root.egd-design-virtual .egd-file-card .egdesk-file-view:not([data-file-state="empty"]) .egdesk-file-toolbar button:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--egdv-a2-pill-hover); }
+:root.egd-design-virtual .egd-file-card .egdesk-file-view:not([data-file-state="empty"]) .egdesk-file-toolbar button:active:not(:disabled):not([aria-disabled="true"]) { background: var(--egdv-a2-pill-press); }
+:root.egd-design-virtual .egd-file-card .egdesk-file-view:not([data-file-state="empty"]) .egdesk-file-toolbar { border-bottom-color: var(--egdv-a2-hair); }
+:root.egd-design-virtual .egd-file-card .egdesk-file-view[data-file-state="empty"] :is(.egdesk-file-connect, .egdesk-file-project-connect) { border-radius: var(--egdv-radius-control); }
+:root.egd-design-virtual .egd-file-card .egdesk-file-view[data-file-state="empty"] .egdesk-file-connect:not(:disabled) { box-shadow: 0 1px 2px var(--egdv-ink-contact), 0 6px 14px -6px var(--egdv-glow); }
+:root.egd-design-virtual .egd-file-card .egdesk-file-search-input:focus-visible { box-shadow: 0 0 0 3px var(--egdv-a2-ring); }
+
+/* ---- Memo: a sheet you write on. The field is a shallow well in the paper (no box); the row of small actions are
+   pills; sending a question is the row's main action. ---- */
+:root.egd-design-virtual .egd-memo-card :is(.egd-memo-text, .egd-memo-reply-input, .egd-memo-ask-question, .egd-memo-ask-agent):not(:focus-visible) {
+  border-color: transparent;
+  background: var(--egdv-a2-well);
+  box-shadow: inset 0 1px 2px var(--egdv-a2-hair);
+}
+:root.egd-design-virtual .egd-memo-card :is(.egd-memo-text, .egd-memo-reply-input, .egd-memo-ask-question, .egd-memo-ask-agent):focus-visible {
+  border-color: var(--egd-primary);
+  box-shadow: 0 0 0 3px var(--egdv-a2-ring);
+}
+/* :is(:not(:hover), :hover) matches every button at the weight of v2 lane B's :not(:hover) rule, which this replaces. */
+:root.egd-design-virtual .egd-memo-card .egd-desk-window-actions button:is(:not(:hover), :hover) { border-color: transparent; background: var(--egdv-a2-pill); }
+:root.egd-design-virtual .egd-memo-card .egd-desk-window-actions button:hover:not(:disabled) { background: var(--egdv-a2-pill-hover); }
+:root.egd-design-virtual .egd-memo-card .egd-desk-window-actions button:active:not(:disabled) { background: var(--egdv-a2-pill-press); }
+:root.egd-design-virtual .egd-memo-card .egd-memo-missing button { border-radius: var(--egdv-radius-pill); }
+:root.egd-design-virtual .egd-memo-card .egd-memo-missing button:not([aria-pressed="true"]) { border-color: transparent; background: var(--egdv-a2-pill); }
+:root.egd-design-virtual .egd-memo-card .egd-memo-missing button:not([aria-pressed="true"]):hover:not(:disabled) { background: var(--egdv-a2-pill-hover); }
+:root.egd-design-virtual .egd-memo-card button.egd-memo-ask-send { border-color: transparent; border-radius: var(--egdv-radius-pill); background: var(--egd-primary); color: var(--egd-on-primary); }
+:root.egd-design-virtual .egd-memo-card button.egd-memo-ask-send:hover:not(:disabled) { border-color: transparent; background: var(--egd-primary-strong); }
+:root.egd-design-virtual .egd-memo-card .egd-memo-thread { border-top-color: var(--egdv-a2-hair); }
+:root.egd-design-virtual .egd-memo-card .egd-memo-reply { border-color: transparent; }
+
+/* ---- Ontology: the stage's own tools lose their boxes and sit on the graph as light; pointer and focus use primary ---- */
+:root.egd-design-virtual .egd-ontology-card :is(.egd-ontology-stage-mini-tools, .egd-ontology-stage-zoom-label) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--egd-surface-elevated) 86%, transparent);
+  box-shadow: 0 1px 2px var(--egdv-ink-contact), 0 8px 20px -8px var(--egdv-ink-ambient);
+}
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-stage-zoom-label { color: var(--egd-on-surface); }
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-stage-mini-tool { color: var(--egd-on-surface); }
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-stage-mini-tool:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--egd-primary) 10%, transparent); color: var(--egd-primary); }
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-stage-mini-tool:active { background: color-mix(in srgb, var(--egd-primary) 17%, transparent); }
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-stage-mini-tool + .egd-ontology-stage-mini-tool { border-top-color: var(--egdv-a2-hair); }
+
+/* ---- Board member check card: note paper with one filled main action; its detail text sits in a well ---- */
+:root.egd-design-virtual .egd-board-missing button { border-color: transparent; border-radius: var(--egdv-radius-pill); background: var(--egd-primary); color: var(--egd-on-primary); }
+:root.egd-design-virtual .egd-board-missing button:hover { background: var(--egd-primary-strong); }
+:root.egd-design-virtual .egd-board-missing button:active { background: color-mix(in srgb, var(--egd-primary) 60%, var(--egd-on-surface)); }
+:root.egd-design-virtual .egd-board-missing pre { border-radius: var(--egdv-radius-control); background: var(--egdv-a2-well); }
+
+/* ---- motion: only paint moves (opacity, background, edge colour, ring), 190ms; off with reduced motion ---- */
+@media (prefers-reduced-motion: no-preference) {
+  :root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card) :is(.egd-desk-window-board, .egd-desk-window-board-menu, .egd-terminal-session, .egd-file-card-state, .egd-file-chat-attach, .egd-ontology-header-lens, .egd-ontology-stage-mini-tools, .egd-ontology-stage-zoom-label, .egd-desk-window-actions button, .egd-terminal-close-confirm button, .egd-memo-text, .egd-memo-reply-input, .egd-memo-ask-question, .egd-memo-ask-send),
+  :root.egd-design-virtual .egd-board-missing button {
+    transition: opacity var(--egdv-dur) var(--egdv-ease), background-color var(--egdv-dur) var(--egdv-ease), border-color var(--egdv-dur) var(--egdv-ease), box-shadow var(--egdv-dur) var(--egdv-ease);
+  }
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card, .egd-board-missing) :is(.egd-desk-window-board, .egd-desk-window-board-menu, .egd-terminal-session, .egd-file-card-state, .egd-file-chat-attach, .egd-ontology-header-lens, .egd-ontology-stage-mini-tools, .egd-ontology-stage-zoom-label, .egd-desk-window-actions button, .egd-terminal-close-confirm button, .egd-memo-text, .egd-memo-reply-input, .egd-memo-ask-question, .egd-memo-ask-send, button) {
+  transition: none;
+}
+
+/* ---- more contrast or forced colours: the boxes come back (solid edges), nothing rests faded (see the media query
+   on the rest rules), the Terminal frame tokens go back to the base line and control values ---- */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-terminal-card {
+    --egdv-a2-frame-line: var(--egd-terminal-line);
+    --egdv-a2-frame-control: var(--egd-terminal-control);
+    --egdv-a2-frame-control-line: var(--egd-terminal-control-line);
+  }
+  :root.egd-design-virtual .egd-terminal-card .egd-terminal-close-confirm { border-bottom-color: var(--egd-terminal-line); background: var(--egd-terminal-control); }
+  :root.egd-design-virtual .egd-terminal-card .egd-terminal-close-confirm button { border-color: var(--egd-terminal-control-line); }
+  :root.egd-design-virtual .egd-terminal-card .egd-terminal-close-confirm .egd-terminal-close-confirm-go { border-color: var(--egd-terminal-muted); }
+  :root.egd-design-virtual .egd-terminal-card .egd-terminal-run-chip:not([data-outcome="failed"], [data-outcome="passed"]) { border-color: var(--egd-terminal-muted); }
+  :root.egd-design-virtual .egd-terminal-card .egd-terminal-run-result { border-bottom-color: var(--egd-outline); }
+  :root.egd-design-virtual .egd-terminal-card .egd-terminal-run-result-close { border-color: var(--egd-outline); }
+  :root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card) .egd-desk-window-board-menu { background: transparent; }
+  :root.egd-design-virtual .egd-file-card :is(.egd-file-chat-attach, .egd-file-agent-chip) { border-color: var(--egd-outline); }
+  :root.egd-design-virtual .egd-file-card .egdesk-file-view:not([data-file-state="empty"]) .egdesk-file-toolbar button { border-color: var(--egd-outline); }
+  :root.egd-design-virtual .egd-file-card .egdesk-file-view:not([data-file-state="empty"]) .egdesk-file-toolbar { border-bottom-color: var(--egd-outline-variant); }
+  :root.egd-design-virtual .egd-memo-card :is(.egd-memo-text, .egd-memo-reply-input, .egd-memo-ask-question, .egd-memo-ask-agent):not(:focus-visible) { border-color: var(--egd-note-line); background: var(--egd-surface-elevated); box-shadow: none; }
+  :root.egd-design-virtual .egd-memo-card .egd-desk-window-actions button:is(:not(:hover), :hover) { border-color: var(--egd-note-line); }
+  :root.egd-design-virtual .egd-memo-card .egd-memo-missing button:not([aria-pressed="true"]) { border-color: var(--egd-note-line); }
+  :root.egd-design-virtual .egd-memo-card .egd-memo-thread { border-top-color: var(--egd-note-line); }
+  :root.egd-design-virtual .egd-memo-card .egd-memo-reply { border-color: var(--egd-note-line); }
+  :root.egd-design-virtual .egd-ontology-card :is(.egd-ontology-stage-mini-tools, .egd-ontology-stage-zoom-label) { border-color: var(--egd-outline); background: var(--egd-surface-elevated); }
+  :root.egd-design-virtual .egd-ontology-card .egd-ontology-stage-mini-tool + .egd-ontology-stage-mini-tool { border-top-color: var(--egd-outline); }
+  :root.egd-design-virtual .egd-board-missing button { border-color: var(--egd-on-surface); }
+}
 /* EGD-DESIGN-V3-A2-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
