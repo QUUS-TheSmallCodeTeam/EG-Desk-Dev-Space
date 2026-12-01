@@ -2368,6 +2368,72 @@ html[data-egd-board-draw] #egd-canvas-viewport { cursor: crosshair; }
   border-radius: 8px;
 }
 
+/* EGD-FLAG-BEGIN EGDESK_DESIGN_HEADER_ONE */
+/* Round n (lane HDR, plan B1; EGDESK_DESIGN_HEADER_ONE, default off): a card head is one line.
+   Every rule sits under :root.egd-struct-header-one (EGDeskStructHeaderOne.sys.mjs); without the class nothing here matches.
+   A folded or maximized window keeps the rules above (each layout rule here excludes both classes). No element is removed
+   from the page, so the Tab order is the one above; the drag selectors in the surface script are not changed.
+   The reserved widths (--egd-h1-*) are fixed, so nothing moves on hover or focus. */
+/* (1) A value-less Board control ('소속 없음') shows no words in the line: its chevron keeps the same place, faint until it is
+   pointed at, focused or open. A recorded Board is a value and stays. */
+:root.egd-struct-header-one :is(.egd-chat-card, .egd-browser-card, .egd-terminal-card) .egd-desk-window-board-menu[data-owned="none"] > .egd-desk-window-board-menu-text { display: none; }
+:root.egd-struct-header-one :is(.egd-chat-card, .egd-browser-card, .egd-terminal-card) .egd-desk-window-board-menu[data-owned="none"]:not(:hover, :focus-visible, :active, [aria-expanded="true"]) { opacity: .45; }
+/* (2) Browser: the title row and the address row share one line (the progress line stays under it). When the two do not fit
+   (a narrow window, or controls grown at a far zoom) the address row wraps back under the title row by itself. */
+:root.egd-struct-header-one .egd-browser-card:not(.egd-card-collapsed, .egd-card-fullscreen) > .egd-card-header {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  min-height: 0;
+}
+:root.egd-struct-header-one .egd-browser-card:not(.egd-card-collapsed, .egd-card-fullscreen) > .egd-card-header > .egd-desk-window-titlebar {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-bottom-color: transparent;
+}
+:root.egd-struct-header-one .egd-browser-card:not(.egd-card-collapsed, .egd-card-fullscreen) > .egd-card-header > .egd-desk-window-titlebar .egd-card-page-title { max-width: 12em; }
+:root.egd-struct-header-one .egd-browser-card:not(.egd-card-collapsed, .egd-card-fullscreen) > .egd-card-header > .egd-desk-window-toolbar {
+  flex: 1000 1 calc(280px * var(--egd-browser-ui-scale, 1));
+  min-width: 0;
+}
+:root.egd-struct-header-one .egd-browser-card:not(.egd-card-collapsed, .egd-card-fullscreen) > .egd-card-header > .egd-desk-window-progress { flex: 0 0 100%; }
+/* (3) Terminal: the title row has no rule under it, so it and the frame read as one surface. */
+:root.egd-struct-header-one .egd-terminal-card:not(.egd-card-collapsed, .egd-card-fullscreen) > .egd-card-header.egd-terminal-header { border-bottom-color: transparent; }
+/* (4) Chat, an Agent conversation whose own head is the first row of the body: the window bar lies over that row instead of
+   above it, and the row keeps fixed room for the bar's two ends (dots, grip and kind icon on the left; Board, 절차 and the
+   panel button on the right). The bar's name repeats the conversation's, so it takes no room (it stays in the page for
+   assistive technology). The bar itself lets presses through to the row under it; its own parts take them as before.
+   Not while the '○○에 넣을까요?' chip is under the bar (the bar then sits above the body as it does without the flag). */
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child) > .egd-chat-card-head {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+}
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child) > .egd-chat-card-head > .egd-chat-card-header {
+  min-height: 48px;
+  border-bottom-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child) > .egd-chat-card-head > .egd-chat-card-header > * { pointer-events: auto; }
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child) > .egd-chat-card-head > .egd-chat-card-header > .egd-chat-card-title-group {
+  flex: 0 0 auto;
+  margin-inline-end: auto;
+}
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child) > .egd-chat-card-head > .egd-chat-card-header > .egd-chat-card-title-group > .egd-chat-card-title {
+  max-width: 0;
+  opacity: 0;
+}
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child) > .egd-chat-card-head > .egd-chat-card-header > .egd-desk-window-board { max-width: 96px; }
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child):has(> .egd-chat-card-head .egd-desk-window-board:not([hidden])) { --egd-h1-board: 106px; }
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child):has(> .egd-chat-card-head .egd-proc-toolbar) { --egd-h1-proc: 52px; }
+:root.egd-struct-header-one .egd-chat-card:not(.egd-card-collapsed, .egd-card-fullscreen):not(:has(> .egd-chat-card-head > .egd-board-suggest)) > .egd-chat-card-body .egd-codex-chat-main-conversation > .egd-codex-conversation-pane:first-child > .egd-codex-conversation-hud-head:first-child {
+  padding-inline: 120px calc(76px + var(--egd-h1-board, 0px) + var(--egd-h1-proc, 0px));
+}
+/* EGD-FLAG-END EGDESK_DESIGN_HEADER_ONE */
+
 .egd-desk-window-control-disabled {
   opacity: var(--egd-opacity-disabled);
   filter: saturate(0.4);

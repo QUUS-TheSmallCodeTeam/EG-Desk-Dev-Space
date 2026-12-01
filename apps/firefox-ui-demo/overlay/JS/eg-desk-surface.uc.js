@@ -5362,6 +5362,10 @@
     designVirtualWatch = DesignVirtual.watchDesignVirtual({ prefs: globalThis.Services?.prefs, rootEl: document.documentElement,
       onUnload: stop => window.addEventListener('unload', stop, { once: true }) });
   } catch (error) { console.warn(TAG, 'design.virtual', error); }
+  // Round n (lane HDR, plan B1; EGDESK_DESIGN_HEADER_ONE, default off): the one-line card head is one more class on the window root,
+  // put there by bridgeStructHeaderOneField only while the bridge lists capabilities.designHeaderOne. Off: the root is not touched.
+  let StructHeaderOne = null;
+  try { StructHeaderOne = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskStructHeaderOne.sys.mjs'); } catch (error) { console.warn(TAG, 'struct.headerOne', error); }
 
   // DSN-01 화면·입력: the chosen screen mode and motion live on the window root
   // (data-egd-theme / data-egd-motion) so the stylesheet can force them. They
@@ -13643,6 +13647,20 @@
     return {};
   }
 
+  // Round n (lane HDR): the one-line card head (root class) follows capabilities.designHeaderOne (EGDESK_DESIGN_HEADER_ONE=on) on every state
+  // read, so a capability that arrives after the Desk was restored still applies. When the class changes, open Browser cards measure their
+  // head once more (the page fit was taken with the other head height). Adds no state field.
+  function bridgeStructHeaderOneField(bridgeState) {
+    try {
+      if (StructHeaderOne?.applyHeaderOne?.(document.documentElement, bridgeState?.capabilities?.designHeaderOne) === true) {
+        window.setTimeout(() => {
+          try { for (const card of document.querySelectorAll('.egd-browser-card')) card._browserPresentation?.remeasureHead?.(); } catch {}
+        }, 0);
+      }
+    } catch {}
+    return {};
+  }
+
   // Round i (L65): Agents on a Board show only while the bridge reports capabilities.boardAgents (EGDESK_BOARD_AGENTS=on).
   function bridgeBoardAgentsField(bridgeState) {
     const on = BoardAgents.boardAgentsEnabled(bridgeState);
@@ -18151,6 +18169,7 @@
           ...bridgeMemoAskTalkField(bridgeState),
           ...bridgeBoardChatRestoreField(bridgeState),
           ...bridgeDesignVirtualField(bridgeState),
+          ...bridgeStructHeaderOneField(bridgeState),
         });
         portableBridgeObserved(bridgeState);
         void deskStoreBridgeObserved(bridgeState);
@@ -20680,6 +20699,7 @@
           ...bridgeMemoAskTalkField(bridgeState),
           ...bridgeBoardChatRestoreField(bridgeState),
           ...bridgeDesignVirtualField(bridgeState),
+          ...bridgeStructHeaderOneField(bridgeState),
           });
           portableBridgeObserved(bridgeState);
         } catch (error) {
@@ -30578,6 +30598,8 @@
         title: pageTitle, badge: agentBadge, hand: agentHandButton, zoom });
     };
     presentation.layout = updateFitScale;
+    // Round n (lane HDR): called only when the one-line head class changes on the root; the head height is read again and the page fit follows.
+    presentation.remeasureHead = () => { nominalHeaderHeight = 0; lastCardSize = ''; updateFitScale(); };
     // Explicit focus must not treat the compact toolbar's extra height as the
     // page's nominal fit. Reuse real metrics and the uninflated Card body;
     // this read-only projection never resizes the page or changes browser zoom.

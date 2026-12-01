@@ -1516,6 +1516,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_BOARD_CONSENT === 'on' && process.env.EGDESK_BOARD_TOPIC === 'on' ? { boardTopic: true } : {}),
         // Round m (L187): the screen turns the 'virtual' look on while this is listed (EGDESK_DESIGN_VIRTUAL=on); since 12-01 the look is on by default, so 'off' reports false and an unset env adds no key.
         ...(process.env.EGDESK_DESIGN_VIRTUAL === 'off' ? { designVirtual: false } : process.env.EGDESK_DESIGN_VIRTUAL === 'on' ? { designVirtual: true } : {}),
+        // Round n (lane HDR, plan B1): the screen merges a card's two head rows into one line only while this is listed (EGDESK_DESIGN_HEADER_ONE=on, default off).
+        ...(process.env.EGDESK_DESIGN_HEADER_ONE === 'on' ? { designHeaderOne: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
