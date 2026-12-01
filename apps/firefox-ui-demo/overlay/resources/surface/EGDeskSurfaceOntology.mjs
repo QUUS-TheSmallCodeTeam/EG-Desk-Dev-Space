@@ -23,6 +23,79 @@ export function createOntologyZone(deps) {
     });
   }
   // agent-records:end
+  // EGD-DESIGN-V9-CONFLICTVIS-JS-BEGIN
+  // Lane CONFLICTVIS (philosophy P17: the result is shown, not explained; lane ONTOCONFLICT writes the marks, flag EGDESK_MEMBRAIN_CONFLICT). A fact the graph says was replaced
+  // (supersededBy) is drawn faded behind the one that replaced it; two facts joined by a 'contradicts' edge are drawn side by side with a dashed line between them. The marks
+  // come only from graph facts (node.supersededBy, edges whose relation is supersedes / contradicts); a graph without them gives the old rows. No new words. Nothing moves.
+  const CONFLICT_MARK_MS = 1300; // the TALKFX pulse time (EGDeskTalkFx TALKFX_PULSE_MS)
+  const CONFLICT_RELATIONS = Object.freeze(['supersedes', 'contradicts']);
+  const conflictVisSeen = new WeakMap();
+  function conflictVisLinks(graph) {
+    const out = [];
+    for (const edge of Array.isArray(graph?.edges) ? graph.edges : []) {
+      const relation = edge?.relation ?? edge?.kind;
+      if (CONFLICT_RELATIONS.includes(relation) && typeof edge?.source === 'string' && typeof edge?.target === 'string') out.push({ id: String(edge.id ?? `${edge.source}>${edge.target}`), relation, source: edge.source, target: edge.target });
+    }
+    return out;
+  }
+  function conflictVisMarks(node, links) {
+    const marks = {};
+    if (typeof node?.supersededBy === 'string' && node.supersededBy) marks.supersededBy = node.supersededBy;
+    const peers = [];
+    for (const link of links) if (link.relation === 'contradicts') { if (link.source === node?.id) peers.push(link.target); else if (link.target === node?.id) peers.push(link.source); }
+    if (peers.length) marks.contradicts = peers;
+    return marks;
+  }
+  // The rows in drawing order: a replaced fact right behind the one that replaced it; facts that contradict each other as one group (a side-by-side pair). [{ facts: [fact...], pair }]
+  function conflictVisLayout(facts) {
+    const byId = new Map(facts.map((fact) => [fact.id, fact]));
+    const placed = new Set(), out = [];
+    const add = (fact) => {
+      if (placed.has(fact.id)) return;
+      const group = [fact]; placed.add(fact.id);
+      for (let i = 0; i < group.length; i++) for (const id of group[i].contradicts || []) { const peer = byId.get(id); if (peer && !placed.has(id)) { placed.add(id); group.push(peer); } }
+      out.push({ facts: group, pair: group.length > 1 });
+      for (const member of group) for (const old of facts) if (old.supersededBy === member.id && !placed.has(old.id)) { placed.add(old.id); out.push({ facts: [old], pair: false }); }
+    };
+    for (const fact of facts) if (!(fact.supersededBy && byId.has(fact.supersededBy))) add(fact);
+    for (const fact of facts) add(fact);
+    return out;
+  }
+  // New supersede / contradict links since this window last looked: the first look only remembers (nothing is marked for what was already there).
+  function conflictVisFresh(localState, graph, now = Date.now()) {
+    const links = conflictVisLinks(graph);
+    let seen = conflictVisSeen.get(localState);
+    if (!seen) { conflictVisSeen.set(localState, { ids: new Set(links.map((link) => link.id)), facts: new Set(), until: 0, timer: false }); return { facts: new Set(), until: 0 }; }
+    for (const link of links) if (!seen.ids.has(link.id)) { seen.ids.add(link.id); seen.facts.add(link.source); seen.facts.add(link.target); seen.until = now + CONFLICT_MARK_MS; }
+    return now < seen.until ? { facts: seen.facts, until: seen.until } : { facts: new Set(), until: 0 };
+  }
+  function conflictVisTimer(stage, localState) {
+    const seen = conflictVisSeen.get(localState);
+    if (!seen || seen.timer || !(seen.until > Date.now())) return;
+    seen.timer = true;
+    setTimeout(() => { seen.timer = false; if (seen.until > Date.now()) { conflictVisTimer(stage, localState); return; } seen.facts = new Set(); try { for (const marked of stage.querySelectorAll('.egd-ontology-conflict-change')) marked.classList.remove('egd-ontology-conflict-change'); } catch { /* the stage is gone */ } }, Math.max(0, seen.until - Date.now()));
+  }
+  function conflictVisRows(factsShown, fresh, rowFor) {
+    const nodes = [];
+    for (const group of conflictVisLayout(factsShown)) {
+      const rows = group.facts.map((fact) => {
+        const row = rowFor(fact);
+        const kind = group.pair ? 'contradicts' : fact.supersededBy ? 'superseded' : null;
+        if (fact.supersededBy) { row.dataset.conflict = 'superseded'; row.className += ' egd-ontology-fact-superseded'; row.tabIndex = 0; try { row.setAttribute?.('tabindex', '0'); } catch { /* a plain element */ } }
+        else if (kind) row.dataset.conflict = kind;
+        if (kind === 'contradicts') row.className += ' egd-ontology-fact-disagree';
+        if (fresh.facts.has(fact.id)) row.className += ' egd-ontology-conflict-change';
+        return row;
+      });
+      if (!group.pair) { nodes.push(...rows); continue; }
+      const kids = [];
+      rows.forEach((row, i) => { if (i) kids.push(el('span', { class: 'egd-ontology-fact-contradicts', 'aria-hidden': 'true', data: { testid: 'ontology-fact-contradicts' } })); kids.push(row); });
+      const changed = group.facts.some((fact) => fresh.facts.has(fact.id));
+      nodes.push(el('div', { role: 'presentation', class: `egd-ontology-fact-pair${changed ? ' egd-ontology-conflict-change' : ''}`, data: { testid: 'ontology-fact-pair' } }, ...kids));
+    }
+    return nodes;
+  }
+  // EGD-DESIGN-V9-CONFLICTVIS-JS-END
   // window-log:begin
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG; the bridge marks the graph with windowLog: true only while it is on): the MemBrain log under the map, the newest
   // change's revert, a 'new' mark on what a conversation just created, and the Boards where the selected concept was discussed. A graph without windowLog draws nothing extra.
@@ -122,79 +195,6 @@ export function createOntologyZone(deps) {
       edges: (Array.isArray(graph.edges) ? graph.edges : []).filter((edge) => !hidden.has(edge?.source) && !hidden.has(edge?.target)),
       membrainLog: (Array.isArray(graph.membrainLog) ? graph.membrainLog : []).filter((entry) => !entryHidden(entry)) };
   }
-  // EGD-DESIGN-V9-CONFLICTVIS-JS-BEGIN
-  // Lane CONFLICTVIS (philosophy P17: the result is shown, not explained; lane ONTOCONFLICT writes the marks, flag EGDESK_MEMBRAIN_CONFLICT). A fact the graph says was replaced
-  // (supersededBy) is drawn faded behind the one that replaced it; two facts joined by a 'contradicts' edge are drawn side by side with a dashed line between them. The marks
-  // come only from graph facts (node.supersededBy, edges whose relation is supersedes / contradicts); a graph without them gives the old rows. No new words. Nothing moves.
-  const CONFLICT_MARK_MS = 1300; // the TALKFX pulse time (EGDeskTalkFx TALKFX_PULSE_MS)
-  const CONFLICT_RELATIONS = Object.freeze(['supersedes', 'contradicts']);
-  const conflictVisSeen = new WeakMap();
-  function conflictVisLinks(graph) {
-    const out = [];
-    for (const edge of Array.isArray(graph?.edges) ? graph.edges : []) {
-      const relation = edge?.relation ?? edge?.kind;
-      if (CONFLICT_RELATIONS.includes(relation) && typeof edge?.source === 'string' && typeof edge?.target === 'string') out.push({ id: String(edge.id ?? `${edge.source}>${edge.target}`), relation, source: edge.source, target: edge.target });
-    }
-    return out;
-  }
-  function conflictVisMarks(node, links) {
-    const marks = {};
-    if (typeof node?.supersededBy === 'string' && node.supersededBy) marks.supersededBy = node.supersededBy;
-    const peers = [];
-    for (const link of links) if (link.relation === 'contradicts') { if (link.source === node?.id) peers.push(link.target); else if (link.target === node?.id) peers.push(link.source); }
-    if (peers.length) marks.contradicts = peers;
-    return marks;
-  }
-  // The rows in drawing order: a replaced fact right behind the one that replaced it; facts that contradict each other as one group (a side-by-side pair). [{ facts: [fact...], pair }]
-  function conflictVisLayout(facts) {
-    const byId = new Map(facts.map((fact) => [fact.id, fact]));
-    const placed = new Set(), out = [];
-    const add = (fact) => {
-      if (placed.has(fact.id)) return;
-      const group = [fact]; placed.add(fact.id);
-      for (let i = 0; i < group.length; i++) for (const id of group[i].contradicts || []) { const peer = byId.get(id); if (peer && !placed.has(id)) { placed.add(id); group.push(peer); } }
-      out.push({ facts: group, pair: group.length > 1 });
-      for (const member of group) for (const old of facts) if (old.supersededBy === member.id && !placed.has(old.id)) { placed.add(old.id); out.push({ facts: [old], pair: false }); }
-    };
-    for (const fact of facts) if (!(fact.supersededBy && byId.has(fact.supersededBy))) add(fact);
-    for (const fact of facts) add(fact);
-    return out;
-  }
-  // New supersede / contradict links since this window last looked: the first look only remembers (nothing is marked for what was already there).
-  function conflictVisFresh(localState, graph, now = Date.now()) {
-    const links = conflictVisLinks(graph);
-    let seen = conflictVisSeen.get(localState);
-    if (!seen) { conflictVisSeen.set(localState, { ids: new Set(links.map((link) => link.id)), facts: new Set(), until: 0, timer: false }); return { facts: new Set(), until: 0 }; }
-    for (const link of links) if (!seen.ids.has(link.id)) { seen.ids.add(link.id); seen.facts.add(link.source); seen.facts.add(link.target); seen.until = now + CONFLICT_MARK_MS; }
-    return now < seen.until ? { facts: seen.facts, until: seen.until } : { facts: new Set(), until: 0 };
-  }
-  function conflictVisTimer(stage, localState) {
-    const seen = conflictVisSeen.get(localState);
-    if (!seen || seen.timer || !(seen.until > Date.now())) return;
-    seen.timer = true;
-    setTimeout(() => { seen.timer = false; if (seen.until > Date.now()) { conflictVisTimer(stage, localState); return; } seen.facts = new Set(); try { for (const marked of stage.querySelectorAll('.egd-ontology-conflict-change')) marked.classList.remove('egd-ontology-conflict-change'); } catch { /* the stage is gone */ } }, Math.max(0, seen.until - Date.now()));
-  }
-  function conflictVisRows(factsShown, fresh, rowFor) {
-    const nodes = [];
-    for (const group of conflictVisLayout(factsShown)) {
-      const rows = group.facts.map((fact) => {
-        const row = rowFor(fact);
-        const kind = group.pair ? 'contradicts' : fact.supersededBy ? 'superseded' : null;
-        if (fact.supersededBy) { row.dataset.conflict = 'superseded'; row.className += ' egd-ontology-fact-superseded'; row.tabIndex = 0; try { row.setAttribute?.('tabindex', '0'); } catch { /* a plain element */ } }
-        else if (kind) row.dataset.conflict = kind;
-        if (kind === 'contradicts') row.className += ' egd-ontology-fact-disagree';
-        if (fresh.facts.has(fact.id)) row.className += ' egd-ontology-conflict-change';
-        return row;
-      });
-      if (!group.pair) { nodes.push(...rows); continue; }
-      const kids = [];
-      rows.forEach((row, i) => { if (i) kids.push(el('span', { class: 'egd-ontology-fact-contradicts', 'aria-hidden': 'true', data: { testid: 'ontology-fact-contradicts' } })); kids.push(row); });
-      const changed = group.facts.some((fact) => fresh.facts.has(fact.id));
-      nodes.push(el('div', { role: 'presentation', class: `egd-ontology-fact-pair${changed ? ' egd-ontology-conflict-change' : ''}`, data: { testid: 'ontology-fact-pair' } }, ...kids));
-    }
-    return nodes;
-  }
-  // EGD-DESIGN-V9-CONFLICTVIS-JS-END
   // The facts attached to a concept (type 'fact', about = the concept): the person's words, when (from the fact_note log entry), and common / Agent-only.
   function windowLogFacts(graph, conceptId, now = Date.now()) {
     if (typeof conceptId !== 'string' || !conceptId) return [];
