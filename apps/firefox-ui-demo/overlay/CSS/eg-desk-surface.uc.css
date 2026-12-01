@@ -15127,6 +15127,29 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-CAPSULE-END */
 
+/* EGD-DESIGN-V9-FAKELIVE-BEGIN */
+/* Ninth pass, lane FAKELIVE (philosophy P7: no live dot, progress, pulse or number that is not bound to a real state). Every
+   animated or pulsing mark of the look was traced to what sets it. The card selection hum (a class the input handler takes
+   off after a short idle), the browser progress line (the loading class, written with data-browser-loading), the typing dots
+   (they exist only inside a streaming or working bubble), the loading dots (the loading state of each place), the sweep of
+   the state row (data-status restoring), the resource and usage rings (measured fill, or the plain grey ring marked
+   unmeasured), the badge, status and subagent dots (a state class each), the window buttons and the edge dots (real
+   controls) already end when their state ends and are left as they are. Two marks were not bound:
+   1. The Agent face on a card breathed for as long as it carried the class. Its state attribute (data-egd-agent-on, written
+      'working' when the mark is made and 'done' when the work stops) now decides: no state, no breathing.
+   2. The dot before the Board name in the top bar glowed in the accent colour with a halo and said nothing about any state
+      (it is the same on every Board, saved or not; the unsaved badge beside it carries that fact). It is now a still, quiet
+      dot in the outline colour, with no halo.
+   Paint only; no size, no place. Held by scripts/egdesk-design-v9-fakelive.test.mjs. */
+:root.egd-design-virtual .egd-canvas-card > .egd-codex-message-avatar.egd-agent-on:not([data-egd-agent-on="working"], [data-egd-agent-on="done"]) {
+  animation-name: none;
+}
+:root.egd-design-virtual .egd-rail-desk-dot {
+  background: var(--egd-outline);
+  box-shadow: none;
+}
+/* EGD-DESIGN-V9-FAKELIVE-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
