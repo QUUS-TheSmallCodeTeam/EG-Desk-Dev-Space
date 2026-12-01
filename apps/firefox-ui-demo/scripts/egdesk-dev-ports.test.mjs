@@ -101,7 +101,9 @@ test('every overlay bridge address goes through the rebase; the server has no fi
   assert.match(bridge, /resolveBridgePorts\(process\.env\)/)
 })
 
-test('write-userjs.sh writes egdesk.bridge.port only when EGDESK_BRIDGE_PORT is valid, and clears it otherwise', () => {
+test('write-userjs.sh writes egdesk.bridge.port only when EGDESK_BRIDGE_PORT is valid, and clears it otherwise', t => {
+  // the gate runs every test under a guard that blocks child processes (EGUARD); this end-to-end check of the shell script then has nothing to run
+  try { spawnSync('true') } catch (error) { if (error?.code === 'EGUARD') { t.skip('child processes are blocked by the gate guard'); return } throw error }
   const dir = mkdtempSync(path.join(tmpdir(), 'egdp.'))
   try {
     const profile = path.join(dir, 'abcd1234.egdesk-test'); mkdirSync(profile)
