@@ -12228,6 +12228,175 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 /* EGD-DESIGN-V2-A-END */
 
 /* EGD-DESIGN-V2-B-BEGIN v2 lane B: tool card headers and type hierarchy */
+/* Terminal, Ontology, File and Memo cards. One recipe for the head (it continues the body's surface: top tone fading into
+   the body tone, a light rim, a faint line), fed by per-card tokens so each keeps its own character: dark glass, graph
+   light, plain paper, note paper. The tokens are declared on the card, not on the root, because the Terminal and the
+   Ontology card carry their own palettes and a root token would resolve against the Desk's. Paint only: no size, no
+   position, nothing hidden. Card edge, corners, shadow and focus stay with the first block. Held by
+   scripts/egdesk-design-v2-b.test.mjs. */
+:root.egd-design-virtual .egd-terminal-card {
+  --egdv-b-head-top: color-mix(in srgb, var(--egd-terminal-ink) 9%, var(--egd-terminal-bg));
+  --egdv-b-head-top-active: color-mix(in srgb, var(--egd-primary) 8%, color-mix(in srgb, var(--egd-terminal-ink) 9%, var(--egd-terminal-bg)));
+  --egdv-b-head-base: var(--egd-terminal-bg);
+  --egdv-b-head-glow: transparent;
+  --egdv-b-head-line: color-mix(in srgb, var(--egd-terminal-ink) 7%, transparent);
+  --egdv-b-head-rim: color-mix(in srgb, var(--egd-terminal-ink) 16%, transparent);
+  --egdv-b-title-rest: color-mix(in srgb, var(--egd-terminal-ink) 78%, var(--egd-terminal-muted));
+  --egdv-b-icon-rest: color-mix(in srgb, var(--egd-terminal-muted) 70%, transparent);
+  --egdv-b-icon-live: var(--egd-terminal-ink);
+}
+:root.egd-design-virtual .egd-ontology-card {
+  --egdv-b-head-top: var(--egd-surface-elevated);
+  --egdv-b-head-top-active: color-mix(in srgb, var(--egd-primary) 4%, var(--egd-surface-elevated));
+  --egdv-b-head-base: var(--egd-surface);
+  --egdv-b-head-glow: color-mix(in srgb, var(--egd-primary) 7%, transparent);
+  --egdv-b-head-line: color-mix(in srgb, var(--egd-on-surface) 7%, transparent);
+  --egdv-b-head-rim: color-mix(in srgb, var(--egd-surface-elevated) 80%, transparent);
+  --egdv-b-title-rest: color-mix(in srgb, var(--egd-on-surface) 78%, var(--egd-on-surface-variant));
+  --egdv-b-icon-rest: color-mix(in srgb, var(--egd-on-surface-variant) 86%, transparent);
+  --egdv-b-icon-live: var(--egd-primary);
+}
+:root.egd-design-virtual .egd-file-card {
+  --egdv-b-head-top: var(--egd-surface-elevated);
+  --egdv-b-head-top-active: var(--egdv-header-tint);
+  --egdv-b-head-base: var(--egd-surface-elevated);
+  --egdv-b-head-glow: transparent;
+  --egdv-b-head-line: var(--egdv-edge-soft);
+  --egdv-b-head-rim: var(--egdv-rim);
+  --egdv-b-title-rest: color-mix(in srgb, var(--egd-on-surface) 78%, var(--egd-on-surface-variant));
+  --egdv-b-icon-rest: color-mix(in srgb, var(--egd-on-surface-variant) 78%, transparent);
+  --egdv-b-icon-live: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-memo-card {
+  --egdv-b-head-top: var(--egd-note-soft);
+  --egdv-b-head-top-active: color-mix(in srgb, var(--egd-primary) 7%, var(--egd-note-soft));
+  --egdv-b-head-base: var(--egd-note);
+  --egdv-b-head-glow: transparent;
+  --egdv-b-head-line: color-mix(in srgb, var(--egd-note-line) 45%, transparent);
+  --egdv-b-head-rim: var(--egdv-rim);
+  --egdv-b-title-rest: color-mix(in srgb, var(--egd-on-surface) 78%, var(--egd-on-surface-variant));
+  --egdv-b-icon-rest: color-mix(in srgb, var(--egd-on-surface-variant) 78%, transparent);
+  --egdv-b-icon-live: var(--egd-on-surface);
+  --egdv-b-note-deep: color-mix(in srgb, var(--egd-on-surface) 2%, var(--egd-note));
+  --egdv-b-note-field: color-mix(in srgb, var(--egd-surface-elevated) 62%, var(--egd-note));
+  --egdv-b-note-chip: color-mix(in srgb, var(--egd-on-surface) 4%, var(--egd-note-soft));
+  --egdv-b-note-line: color-mix(in srgb, var(--egd-note-line) 55%, transparent);
+}
+
+/* ---- head: one surface with the body. The title row and the Memo's target row lose their own band. ---- */
+:root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card) .egd-card-header {
+  border-bottom-color: var(--egdv-b-head-line);
+  background: radial-gradient(70% 180% at 50% 0%, var(--egdv-b-head-glow), transparent 70%),
+    linear-gradient(180deg, var(--egdv-b-head-top), var(--egdv-b-head-base));
+  box-shadow: inset 0 1px 0 var(--egdv-b-head-rim);
+}
+:root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card).egd-entity-active .egd-card-header {
+  background: radial-gradient(70% 180% at 50% 0%, var(--egdv-b-head-glow), transparent 70%),
+    linear-gradient(180deg, var(--egdv-b-head-top-active), var(--egdv-b-head-base));
+}
+:root.egd-design-virtual :is(.egd-ontology-card, .egd-file-card, .egd-memo-card) .egd-card-header > .egd-desk-window-titlebar { background: transparent; }
+:root.egd-design-virtual .egd-memo-card .egd-card-header > .egd-memo-targetbar { background: transparent; }
+
+/* ---- type: three steps by colour, not size. 1 the title (full ink on the focused card, a step back on the others),
+   2 state words (quiet ink, even digits), 3 hints (quiet ink, lighter weight). All stay at 4.5:1 or more. ---- */
+:root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card):not(.egd-entity-active) :is(.egd-terminal-title, .egd-ontology-title, .egd-file-card-title, .egd-memo-title) {
+  color: var(--egdv-b-title-rest);
+}
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-session { font-variant-numeric: tabular-nums; }
+:root.egd-design-virtual .egd-file-card .egd-file-card-state { opacity: 1; color: var(--egd-on-surface-variant); font-variant-numeric: tabular-nums; }
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-header-lens { color: var(--egd-on-surface-variant); }
+:root.egd-design-virtual .egd-memo-card :is(.egd-memo-title, .egd-memo-reply-time) { font-variant-numeric: tabular-nums; }
+:root.egd-design-virtual .egd-memo-card .egd-memo-reply-name { font-weight: 600; }
+:root.egd-design-virtual .egd-file-card .egdesk-file-change-counts { font-variant-numeric: tabular-nums; }
+
+/* ---- icons: quiet at rest, clear under the pointer, with keyboard focus inside, and on the focused card ---- */
+:root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card) .egd-card-header .egd-window-kind-icon { color: var(--egdv-b-icon-rest); }
+:root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card) .egd-card-header .egd-window-grip { opacity: .45; }
+:root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card):is(.egd-entity-active, :hover, :focus-within) .egd-card-header .egd-window-kind-icon { color: var(--egdv-b-icon-live); }
+:root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card):is(.egd-entity-active, :hover, :focus-within) .egd-card-header .egd-window-grip { opacity: .85; }
+
+/* ---- Terminal: the 'close it?' bar under the head belongs to the same dark glass ---- */
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-close-confirm { border-bottom-color: var(--egdv-b-head-line); }
+
+/* ---- Ontology: the stage hint is a small light chip; its words use the quiet ink at full strength ---- */
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-stage-hint {
+  border-color: var(--egdv-b-head-line);
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-stage:hover .egd-ontology-stage-hint { color: var(--egd-on-surface); }
+
+/* ---- File: the inner rules step down to hairlines, the tree column is a shallow well, search is a pill well ---- */
+:root.egd-design-virtual .egd-file-card .egdesk-file-toolbar { border-bottom-color: var(--egdv-edge-soft); }
+:root.egd-design-virtual .egd-file-card .egdesk-file-tabs { border-bottom-color: var(--egdv-edge-soft); }
+:root.egd-design-virtual .egd-file-card .egdesk-file-status { border-top-color: var(--egdv-edge-soft); }
+:root.egd-design-virtual .egd-file-card .egdesk-file-search-results:not(:empty) { border-top-color: var(--egdv-edge-soft); }
+:root.egd-design-virtual .egd-file-card .egdesk-file-tree-panel { border-right-color: var(--egdv-edge-soft); background: var(--egdv-well); }
+:root.egd-design-virtual .egd-file-card .egdesk-file-search-input { border-radius: var(--egdv-radius-pill); }
+:root.egd-design-virtual .egd-file-card .egdesk-file-search-input:not(:focus-visible) { border-color: transparent; background: var(--egdv-well); }
+:root.egd-design-virtual .egd-file-card .egdesk-file-search-input:hover:not(:focus-visible) { background: var(--egdv-well-hover); }
+
+/* ---- Memo: note paper. Light falls on the top of the sheet; the fields are set into the paper, not boxed on it. ---- */
+:root.egd-design-virtual .egd-memo-card .egd-card-body { background: linear-gradient(180deg, var(--egd-note), var(--egdv-b-note-deep)); }
+:root.egd-design-virtual .egd-memo-card .egd-memo-text:not(:focus-visible) { border-color: var(--egdv-b-note-line); background: var(--egdv-b-note-field); }
+:root.egd-design-virtual .egd-memo-card:not([data-memo-anchor="missing"]) .egd-memo-anchor { border-color: transparent; background: var(--egdv-b-note-chip); }
+:root.egd-design-virtual .egd-memo-card .egd-desk-window-actions button { border-radius: var(--egdv-radius-pill); }
+:root.egd-design-virtual .egd-memo-card .egd-desk-window-actions button:not(:hover) { border-color: transparent; background: var(--egdv-b-note-chip); }
+:root.egd-design-virtual .egd-memo-card .egd-memo-thread { border-top-color: var(--egdv-b-note-line); }
+:root.egd-design-virtual .egd-memo-card .egd-memo-reply { border-color: var(--egdv-b-note-line); }
+
+/* ---- motion: only the icon and title colour move; off with reduced motion (system or Settings) ---- */
+@media (prefers-reduced-motion: no-preference) {
+  :root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card) .egd-card-header :is(.egd-window-kind-icon, .egd-terminal-title, .egd-ontology-title, .egd-file-card-title, .egd-memo-title) {
+    transition: color var(--egdv-dur-fast) var(--egdv-ease);
+  }
+  :root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card) .egd-card-header .egd-window-grip {
+    transition: opacity var(--egdv-dur-fast) var(--egdv-ease);
+  }
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card) .egd-card-header :is(.egd-window-kind-icon, .egd-window-grip, .egd-terminal-title, .egd-ontology-title, .egd-file-card-title, .egd-memo-title) {
+  transition: none;
+}
+
+/* ---- more contrast or forced colours: flat heads, the original solid lines, full-strength icons and titles ---- */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-terminal-card {
+    --egdv-b-head-top: var(--egd-terminal-bg);
+    --egdv-b-head-top-active: var(--egd-terminal-bg);
+    --egdv-b-head-line: var(--egd-terminal-line);
+    --egdv-b-title-rest: var(--egd-terminal-ink);
+    --egdv-b-icon-rest: var(--egd-terminal-ink);
+  }
+  :root.egd-design-virtual .egd-ontology-card {
+    --egdv-b-head-top: var(--egd-surface-elevated);
+    --egdv-b-head-top-active: var(--egd-surface-elevated);
+    --egdv-b-head-base: var(--egd-surface-elevated);
+    --egdv-b-head-glow: transparent;
+    --egdv-b-head-line: var(--egd-outline);
+    --egdv-b-title-rest: var(--egd-on-surface);
+    --egdv-b-icon-rest: var(--egd-on-surface);
+    --egdv-b-icon-live: var(--egd-on-surface);
+  }
+  :root.egd-design-virtual .egd-file-card {
+    --egdv-b-head-top-active: var(--egd-surface-elevated);
+    --egdv-b-title-rest: var(--egd-on-surface);
+    --egdv-b-icon-rest: var(--egd-on-surface);
+  }
+  :root.egd-design-virtual .egd-memo-card {
+    --egdv-b-head-top: var(--egd-note-soft);
+    --egdv-b-head-top-active: var(--egd-note-soft);
+    --egdv-b-head-base: var(--egd-note-soft);
+    --egdv-b-head-line: var(--egd-note-line);
+    --egdv-b-title-rest: var(--egd-on-surface);
+    --egdv-b-icon-rest: var(--egd-on-surface);
+    --egdv-b-note-deep: var(--egd-note);
+    --egdv-b-note-field: var(--egd-surface-elevated);
+    --egdv-b-note-line: var(--egd-note-line);
+  }
+  :root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card) .egd-card-header .egd-window-grip { opacity: .85; }
+  :root.egd-design-virtual .egd-file-card .egdesk-file-search-input:not(:focus-visible) { border-color: var(--egd-outline); }
+  :root.egd-design-virtual .egd-memo-card:not([data-memo-anchor="missing"]) .egd-memo-anchor { border-color: var(--egd-note-line); }
+  :root.egd-design-virtual .egd-memo-card .egd-desk-window-actions button:not(:hover) { border-color: var(--egd-note-line); }
+}
 /* EGD-DESIGN-V2-B-END */
 
 /* EGD-DESIGN-V2-C-BEGIN v2 lane C: top bar buttons, Board, minimap, settings, menus */
