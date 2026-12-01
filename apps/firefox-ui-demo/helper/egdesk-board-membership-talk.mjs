@@ -19,11 +19,17 @@ export function objectParticle(name) {
   return '을(를)'
 }
 
+/** 'Board <name>', or the name alone when it already ends in the word Board (round n review: no 'Board 물류 Board'). */
+export function boardWord(name) {
+  const text = String(name ?? '')
+  return /board$/iu.test(text.trim()) ? text : `Board ${text}`
+}
+
 // Every new person-facing sentence of this flow (one place; not approved yet).
 export const BOARD_MEMBERSHIP_TALK_TEXT = Object.freeze({
-  added: (card, board) => `카드 ${card}${objectParticle(card)} Board ${board}에 넣었어요`,
-  removed: (card, board) => `카드 ${card}${objectParticle(card)} Board ${board}에서 뺐어요`,
-  undoneTo: (card, board) => `카드 ${card}의 소속을 되돌렸어요: Board ${board}`,
+  added: (card, board) => `카드 ${card}${objectParticle(card)} ${boardWord(board)}에 넣었어요`,
+  removed: (card, board) => `카드 ${card}${objectParticle(card)} ${boardWord(board)}에서 뺐어요`,
+  undoneTo: (card, board) => `카드 ${card}의 소속을 되돌렸어요: ${boardWord(board)}`,
   undoneNone: card => `카드 ${card}의 소속을 되돌렸어요: 소속 없음`,
 })
 

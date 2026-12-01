@@ -291,3 +291,11 @@ test('11: off: with the lane\'s lines taken out the surface script is the base s
   assert.ok(read('overlay/resources/EGDeskBoardMembership.sys.mjs').startsWith(base.membership)) // appended only
   assert.ok(read('overlay/resources/EGDeskMembrainOntology.sys.mjs').startsWith(base.membrain))
 })
+
+test('round n: a Board whose name already ends in Board is named once', () => {
+  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.added('Codex 149', '물류 Board'), '카드 Codex 149를 물류 Board에 넣었어요')
+  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.removed('메모', 'Sales board'), '카드 메모를 Sales board에서 뺐어요')
+  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.undoneTo('메모', '물류 Board'), '카드 메모의 소속을 되돌렸어요: 물류 Board')
+  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.added('책', '나'), '카드 책을 Board 나에 넣었어요')
+  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.added('책', 'Boardroom'), '카드 책을 Board Boardroom에 넣었어요')
+})

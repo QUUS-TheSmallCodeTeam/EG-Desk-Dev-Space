@@ -8,7 +8,7 @@ import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decisio
 
 // Every new person-facing sentence of this flow (one place; not approved yet). None depends on a last syllable.
 export const BOARD_BIND_TALK_TEXT = Object.freeze({
-  bound: title => `이 대화를 Board ${title}에 연결했어요`,
+  bound: title => `이 대화를 ${/board$/iu.test(String(title ?? '').trim()) ? title : `Board ${title}`}에 연결했어요`, // round n: no 'Board 물류 Board'
   cleared: '이 대화의 Board 연결을 끊었어요',
   undoneTo: title => `이 대화의 Board 연결을 되돌렸어요: ${title}`,
   undoneNone: '이 대화의 Board 연결을 되돌렸어요: 연결 없음',
