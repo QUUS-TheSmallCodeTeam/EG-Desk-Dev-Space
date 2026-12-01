@@ -3017,13 +3017,16 @@
           data: { testid: 'chat-context-never-suggest', ref: row.ref, focusKey: `ctx-never:${thread.id}:${row.ref}` },
           onclick: () => { void bridge.neverSuggestContext(thread.id, never); } }, ContextSuggestSettings.neverSuggestActionLabel(never)));
     });
+    // Lane n-v9-composer: with the canonical look on, the head is one short fact ('자료 N개 추천'); look off keeps the question and the count as they were.
+    let quietTitle = null;
+    try { if (typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true && typeof ChatState.contextSuggestRestTitle === 'function') quietTitle = ChatState.contextSuggestRestTitle(view.rows.length); } catch { quietTitle = null; }
     const head = el('div', { class: 'egd-context-suggest-head' },
       el('button', { type: 'button', class: 'egd-context-suggest-toggle', 'aria-expanded': String(!collapsed),
         'aria-controls': collapsed ? null : listId, title: collapsed ? '추천 펼치기' : '추천 접기',
         data: { testid: 'chat-context-suggest-toggle', focusKey: `ctx-toggle:${thread.id}` },
         onclick: () => bridge.toggleContextSuggestions(thread.id) },
-      el('span', { class: 'egd-context-suggest-title' }, ChatState.CONTEXT_SUGGEST_TITLE),
-      el('span', { class: 'egd-context-suggest-count' }, `${view.rows.length}개`)),
+      ...(quietTitle ? [el('span', { class: 'egd-context-suggest-title' }, quietTitle)]
+        : [el('span', { class: 'egd-context-suggest-title' }, ChatState.CONTEXT_SUGGEST_TITLE), el('span', { class: 'egd-context-suggest-count' }, `${view.rows.length}개`)])),
       view.boardText ? el('span', { class: 'egd-context-suggest-board', data: { testid: 'chat-context-suggest-board' } }, view.boardText) : null,
       close);
     const body = collapsed ? null : el('div', { class: 'egd-context-suggest-body', id: listId },
