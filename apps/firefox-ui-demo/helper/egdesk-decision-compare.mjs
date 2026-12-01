@@ -18,6 +18,7 @@ import { planItemSummary, planStructureChange, CONCEPT_NONE, CONCEPT_NONE_NEW } 
 import { decisionThresholds } from './egdesk-decision-questions.mjs'
 import { PROVIDER_SETTINGS, providerThresholds } from './egdesk-decision-provider-fallback.mjs'
 import { COMPARE_SCENARIOS } from './egdesk-decision-compare-scenarios.mjs'
+import { planScreenContext } from './egdesk-screen-context.mjs'
 
 const SNAPSHOT_PREFIX = 'ontology-snapshot:'
 export const DEFAULT_MAX_CALLS = 200
@@ -567,4 +568,139 @@ export async function dryRun({ graph, scenarios = COMPARE_SCENARIOS, variants = 
   }
   const estimate = estimateCalls({ scenarios, variants, providers: providerNames.length * (combos ? combos.length : 1), columns: providerNames.length * (combos ? combos.length : 1) * thresholdColumns, only })
   return { dry: true, byGroup: out, requestsBuiltPerProvider: out.reduce((n, g) => n + g.requests, 0) / (combos ? combos.length : 1), estimate }
+}
+
+// ---- round m (L171): --live-screen, the screen -> code -> data walk (planScreenContext) on an evaluation set -------------------------------------
+// A case: { id, text, area, elements[], code[{ file, symbol }], data[{ endpoint, module, table }], needsRuntime } (the evaluation set stays outside the repository; Main passes the file).
+// The walk is asked as the app asks it (planScreenContext) with the map (a file made by scripts/egdesk-screen-map.mjs), an optional screen snapshot and database description.
+// Scoring is mechanical and rough (an expected element is a human description, not a map id): see scoreScreenCase.
+export const SCREEN_MAX_CALLS_PER_CASE = 3 // one request per step: area, element, code_data
+
+const lower = value => String(value ?? '').toLowerCase()
+const fileMatches = (expected, got) => { const a = String(expected ?? ''), b = String(got ?? ''); return !!a && !!b && (a === b || a.endsWith('/' + b) || b.endsWith('/' + a)) }
+const ratio = (hit, total) => (total > 0 ? Math.round((hit / total) * 1000) / 1000 : null)
+
+/**
+ * scoreScreenCase(result, expected, { map? }) → { areaHit, none, elements: { recall, precision }, files: {...}, tables: {...}, steps, ms }
+ * - areaHit: a picked screen area (a) is drawn by a function an expected code entry names, or (b) holds an element file that an expected code entry names with that function, or a picked window/panel
+ *   is named inside an expected element text. A case that expects nothing (no elements, code or data) is a hit when the walk picked nothing (none: true).
+ * - elements: a picked element is right when an expected element text names its testid or label, or its function; an expected element is found when a picked one names it. recall = found / expected; precision = right / picked.
+ * - files: unique picked code files against the expected code files (path suffix match); tables: picked table names against the expected data tables.
+ * recall and precision are null when their denominator is 0.
+ */
+export function scoreScreenCase(result, expected = {}) {
+  const picked = result?.picked ?? null
+  const expEls = (Array.isArray(expected.elements) ? expected.elements : []).map(lower)
+  const expCode = Array.isArray(expected.code) ? expected.code : []
+  const expTables = [...new Set((Array.isArray(expected.data) ? expected.data : []).map(d => lower(d?.table)).filter(Boolean))]
+  const expFiles = [...new Set(expCode.map(c => c?.file).filter(Boolean))]
+  const none = !picked || (!picked.area.length)
+  const nothingExpected = !expEls.length && !expCode.length && !(Array.isArray(expected.data) && expected.data.length)
+  const symbols = expCode.map(c => lower(c?.symbol))
+  const areaNames = picked ? picked.area.map(a => lower(a.label)) : []
+  let areaHit = nothingExpected ? none : false
+  if (picked && !nothingExpected) {
+    const root = label => lower(label.replace(/^screen area: /, '').replace(/ \(visible now\)$/, ''))
+    const viaCode = areaNames.some(label => label.startsWith('screen area: ') && symbols.some(sym => { const name = sym.replace(/[^\w$].*$/, ''); return name.length > 2 && root(label) === name }))
+    const viaWindow = areaNames.some(label => label.startsWith('visible ') && expEls.some(e => e.includes(label.replace(/^visible (window|panel): /, '').replace(/ \(.*$/, '').replace(/"/g, ''))))
+    const viaElement = picked.elements.some(el => expEls.some(e => (el.testid && e.includes(lower(el.testid))) || (el.label && el.label.length > 3 && e.includes(lower(el.label)))))
+    areaHit = viaCode || viaWindow || viaElement
+  }
+  const els = picked?.elements ?? []
+  const elementRight = els.filter(el => expEls.some(e => (el.testid && e.includes(lower(el.testid))) || (el.label && el.label.length > 3 && e.includes(lower(el.label)))))
+  const elementFound = expEls.filter(e => els.some(el => (el.testid && e.includes(lower(el.testid))) || (el.label && el.label.length > 3 && e.includes(lower(el.label)))))
+  const pickedFiles = [...new Set((picked?.code ?? []).map(c => c.file))]
+  const filesRight = pickedFiles.filter(file => expFiles.some(e => fileMatches(e, file)))
+  const filesFound = expFiles.filter(e => pickedFiles.some(file => fileMatches(e, file)))
+  const pickedTables = [...new Set((picked?.data ?? []).filter(d => d.kind === 'table').map(d => lower(String(d.id).split('#').pop())))]
+  const tablesRight = pickedTables.filter(t => expTables.includes(t))
+  const tablesFound = expTables.filter(t => pickedTables.includes(t))
+  return {
+    areaHit, none,
+    elements: { recall: ratio(elementFound.length, expEls.length), precision: ratio(elementRight.length, els.length), expected: expEls.length, picked: els.length },
+    files: { recall: ratio(filesFound.length, expFiles.length), precision: ratio(filesRight.length, pickedFiles.length), expected: expFiles.length, picked: pickedFiles.length },
+    tables: { recall: ratio(tablesFound.length, expTables.length), precision: ratio(tablesRight.length, pickedTables.length), expected: expTables.length, picked: pickedTables.length },
+    steps: result?.steps?.length ?? 0, ms: result?.elapsedMs ?? null,
+  }
+}
+
+const meanOf = values => { const v = values.filter(Number.isFinite); return v.length ? Math.round((v.reduce((a, b) => a + b, 0) / v.length) * 1000) / 1000 : null }
+
+/**
+ * runScreenEval({ providers, cases, map, snapshot?, db?, maxCalls?, timeoutMs?, budgetMs?, clock? }) → { providers, calls, maxCalls, capped, skippedCases, records }
+ * One record per (case, provider): { case, provider, status, stopped, error, picked, score }. Each provider asks through the shared gate (run_text). A case that could pass the call cap is skipped, not sent.
+ */
+export async function runScreenEval({ providers, cases, map, snapshot = null, db = null, maxCalls = DEFAULT_MAX_CALLS, timeoutMs = DEFAULT_COMPARE_TIMEOUT_MS, budgetMs, clock } = {}) {
+  if (!Array.isArray(providers) || !providers.length) throw new TypeError('at least one provider is needed')
+  if (!Array.isArray(cases) || !cases.length) throw new TypeError('at least one case is needed')
+  if (!Number.isSafeInteger(maxCalls) || maxCalls < 1) throw new RangeError('maxCalls must be a positive integer')
+  const gate = createEgressGate(modelDataPermissions({ runActive: true, memoryScope: { allows: () => true } }))
+  const ready = providers.map(p => { assertCompareProvider(p); return { ...p, guarded: gate.guardClient(p.client, ['run_text']) } })
+  let used = 0
+  const records = [], skippedCases = []
+  for (const c of cases) {
+    if (used + SCREEN_MAX_CALLS_PER_CASE * ready.length > maxCalls) { skippedCases.push(c.id); continue }
+    for (const provider of ready) {
+      const counting = { async decide(request) { used++; return provider.guarded.decide(request) } }
+      const result = await planScreenContext({ message: c.text, snapshot, map, db, client: counting, thresholds: provider.thresholds, timeoutMs, ...(budgetMs ? { budgetMs } : {}), ...(clock ? { clock } : {}) })
+      records.push({ case: c.id, provider: provider.name, status: result.status, stopped: result.stopped ?? null, error: result.reason && result.status !== 'none' ? result.reason : null, picked: result.picked, score: scoreScreenCase(result, c), needsRuntime: c.needsRuntime === true })
+    }
+  }
+  return { providers: ready.map(p => ({ name: p.name, thresholds: decisionThresholds(p.thresholds) })), calls: used, maxCalls, capped: skippedCases.length > 0, skippedCases, records }
+}
+
+/** metricsScreen(run) → per provider: cases, areaHit rate, mean recall and precision of elements, code files and tables, mean steps, mean and p90 ms, status counts. */
+export function metricsScreen(run) {
+  const out = {}
+  for (const p of run.providers) {
+    const mine = run.records.filter(r => r.provider === p.name)
+    const ok = mine.filter(r => !r.error)
+    const status = {}
+    for (const r of mine) status[r.status] = (status[r.status] ?? 0) + 1
+    out[p.name] = {
+      cases: mine.length, answered: ok.length, status,
+      areaHit: rate(ok.filter(r => r.score.areaHit).length, ok.length),
+      elements: { recall: meanOf(ok.map(r => r.score.elements.recall)), precision: meanOf(ok.map(r => r.score.elements.precision)) },
+      files: { recall: meanOf(ok.map(r => r.score.files.recall)), precision: meanOf(ok.map(r => r.score.files.precision)) },
+      tables: { recall: meanOf(ok.map(r => r.score.tables.recall)), precision: meanOf(ok.map(r => r.score.tables.precision)) },
+      steps: meanOf(ok.map(r => r.score.steps)), ms: { mean: meanOf(ok.map(r => r.score.ms)), ...latencySummary(ok.map(r => r.score.ms)) },
+    }
+  }
+  return out
+}
+
+export function formatScreenTable(metrics) {
+  const f = v => (v === null || v === undefined ? '-' : String(v))
+  const lines = ['provider | cases | area hit | elem R/P | file R/P | table R/P | steps | ms mean / p50 / p90']
+  for (const [name, m] of Object.entries(metrics)) {
+    lines.push(`${name} | ${m.cases} (answered ${m.answered}) | ${m.areaHit.hit}/${m.areaHit.total} | ${f(m.elements.recall)}/${f(m.elements.precision)} | ${f(m.files.recall)}/${f(m.files.precision)} | ${f(m.tables.recall)}/${f(m.tables.precision)} | ${f(m.steps)} | ${f(m.ms.mean)} / ${f(m.ms.p50)} / ${f(m.ms.p90)}`)
+  }
+  return lines
+}
+
+/** A client that builds every request and answers each choice with its first option that is not the 'none' exit (nothing is sent). */
+export function dryScreenClient(log = []) {
+  return { async decide(request) {
+    log.push(request)
+    const answers = Object.create(null)
+    for (const q of request.questions) {
+      const values = q.choices.map(c => c.value)
+      const value = values[1] ?? values[0]
+      answers[q.name] = { type: 'choice', choice: value, confidence: 0.99, probabilities: [value, ...values.filter(v => v !== value)].slice(0, 3).map(v => ({ value: v, probability: v === value ? 0.99 : 0.005 })) }
+    }
+    return { answers, model: 'dry', usage: { inputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 0 }, latencyMs: 0 }
+  } }
+}
+
+/** dryScreenEval({ cases, map, snapshot?, db? }) → { cases, requests, byCase[{ case, steps, requests, questions }], estimate }; sends nothing and needs no key. */
+export async function dryScreenEval({ cases, map, snapshot = null, db = null } = {}) {
+  const byCase = []
+  let requests = 0
+  for (const c of cases) {
+    const log = []
+    const result = await planScreenContext({ message: c.text, snapshot, map, db, client: dryScreenClient(log) })
+    requests += log.length
+    byCase.push({ case: c.id, status: result.status, steps: result.steps.map(s => s.step), requests: log.length, questions: log.map(r => r.questions.length) })
+  }
+  return { cases: cases.length, requests, byCase, estimate: { expected: cases.length * 3, max: cases.length * SCREEN_MAX_CALLS_PER_CASE } }
 }
