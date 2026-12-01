@@ -5461,6 +5461,9 @@
     try { registerCleanup?.(() => { try { observer.disconnect(); } catch {} }); } catch {}
   }
   // EGD-DESIGN-V9-TILES-JS-END
+  // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
+  let RestoreCard = null;
+  try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
   // Plan B3 (EGDESK_DESIGN_LOOSE_GRID, default off): looser overview, view layer only. The class and the tile inset turn on in bridgeLooseGridField.
   let LooseGrid = null, looseGridUi = false;
   try { LooseGrid = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskLooseGrid.sys.mjs'); } catch (error) { console.warn(TAG, 'design.looseGrid', error); }
@@ -6425,11 +6428,17 @@
     if (!view) {
       const terminal = record.type === 'terminal';
       if (terminal) reason = '저장된 터미널 배치입니다. 이전 PTY 연결은 확인되지 않았습니다. 새 세션을 직접 열 수 있으며 이전 명령은 재실행하지 않습니다.';
+      // Lane n-v9-restore (CRIT-n #13, P7): with the look on the title is readable and the sentence is one short line; the original sentence and the full
+      // address stay in the tooltips and in the fold. Off (plain === null): the nodes below are exactly the ones made before.
+      let plain = null;
+      try {
+        if (typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true && typeof RestoreCard !== 'undefined' && RestoreCard) plain = RestoreCard.restoreCardView(record, reason);
+      } catch { plain = null; }
       view = el('div', {
         id: allocateRestoredEntityId(options.reservedIds), class: 'egd-canvas-card egd-board-missing', role: 'region',
         'aria-label': 'Board 구성원 연결 확인', data: { testid: 'board-missing-member' },
-      }, el('strong', {}, record.sourceRef?.path || record.sourceRef?.uri || record.type || '구성원'),
-      el('p', {}, reason),
+      }, el('strong', plain ? { title: plain.titleHint || null } : {}, plain ? plain.title : record.sourceRef?.path || record.sourceRef?.uri || record.type || '구성원'),
+      el('p', plain ? { title: plain.detail || null } : {}, plain ? plain.line : reason),
       el('button', { 'aria-label': terminal ? '새 터미널 세션 열기' : '구성원 다시 확인', data: { testid: terminal ? 'board-new-terminal' : 'board-member-retry' }, onclick: () => {
         // The card made while the Desk restored holds a stand-in projection (no id, no Board). Retry against the Board that now owns the card, and never draw a region for the stand-in.
         let owner = projection, ownerMember = member;
@@ -6444,7 +6453,7 @@
         try { mountBoardMember(owner, ownerMember, { newTerminal: terminal }); } finally { state.agenda.suppressDirty = false; }
         if (owner.id) refreshBoardRegion(owner);
       } }, terminal ? '새 터미널 세션 열기' : '다시 확인'),
-      el('details', {}, el('summary', {}, '저장된 참조 보기'), el('pre', {}, JSON.stringify(record.sourceRef || { type: record.type, id: member.sourceId }, null, 2))));
+      el('details', {}, el('summary', {}, '저장된 참조 보기'), ...(plain ? plain.detailLines.map(line => el('p', {}, line)) : []), el('pre', {}, JSON.stringify(record.sourceRef || { type: record.type, id: member.sourceId }, null, 2))));
       view._savedBoardMember = record;
       document.getElementById('egd-canvas-layer').appendChild(view);
     }

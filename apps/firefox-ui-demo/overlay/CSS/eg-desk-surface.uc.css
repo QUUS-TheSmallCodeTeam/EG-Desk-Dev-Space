@@ -13801,4 +13801,15 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-TERM-END */
 
+/* EGD-DESIGN-V9-RESTORE-BEGIN */
+/* v9 lane RESTORE (critique n #13; philosophy P5, P7): the Board member check card. The words come from
+   EGDeskRestoreCard.sys.mjs (readable title, one short line). Here: the action is a button the size of its words,
+   not a band across the card, the line and the fold are quiet, and the address in the fold wraps. */
+:root.egd-design-virtual .egd-board-missing > button { align-self: flex-start; }
+:root.egd-design-virtual .egd-board-missing > p { margin: 4px 0 12px; color: var(--egd-on-surface-variant); }
+:root.egd-design-virtual .egd-board-missing > details { margin-top: 12px; }
+:root.egd-design-virtual .egd-board-missing > details > summary { color: var(--egd-on-surface-variant); font-size: 12px; }
+:root.egd-design-virtual .egd-board-missing > details > p { margin: 6px 0 0; color: var(--egd-on-surface-variant); font-size: 12px; overflow-wrap: anywhere; }
+/* EGD-DESIGN-V9-RESTORE-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

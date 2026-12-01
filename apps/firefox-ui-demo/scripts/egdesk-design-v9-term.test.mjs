@@ -40,7 +40,8 @@ const NEW_HINT = '새 터미널을 열 수 있습니다.';
 test('V9-TERM is one marked block, the last one before the end of the look, every selector under the root class', () => {
   assert.ok(begin > css.indexOf('/* EGD-DESIGN-V9-CHIPS-END */') && end > begin, 'after the earlier v9 blocks');
   assert.equal(css.indexOf(BEGIN, begin + 1), -1); assert.equal(css.indexOf(END, end + 1), -1);
-  assert.equal(css.slice(end + END.length).trim().startsWith(LOOK_END), true, 'right before the end mark of the look');
+  // Merge int/n: later lanes append their own marked V9 blocks after this one; only marked V9 blocks sit between it and the end mark (same pattern as egdesk-design-v8.test.mjs).
+  assert.equal(css.slice(end + END.length).replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '').trim().startsWith(LOOK_END), true, 'only marked V9 blocks before the end mark of the look');
   assert.doesNotMatch(css.slice(0, begin) + css.slice(end + END.length), /EGD-DESIGN-V9-TERM/);
   assert.equal(rules.length, 2);
   for (const rule of rules) for (const selector of rule.selectors) {
