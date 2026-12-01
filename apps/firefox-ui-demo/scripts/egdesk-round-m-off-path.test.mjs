@@ -13,7 +13,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url'
 
 export const BASE_COMMIT = '2b6d0efb'
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const TMP_ROOT = process.env.TMPDIR || '/Users/minsoocha/.aside/runtime/tmp'
+const TMP_ROOT = process.env.TMPDIR || os.tmpdir()
 
 // ---- base checkout ----
 let repoRoot = null, baseDir = null, skipReason = null
@@ -73,7 +73,7 @@ const MESSAGES = [
   { id: 'pointing', text: '그렇게 알아둬.', plan: { membrain_fact_kind: ['other', 'fact'], default: 'last' } },
   { id: 'pointing-company', text: '이 회사는 담당자가 박 부장이야.', plan: { membrain_fact_kind: 'fact', membrain_fact_target: 'none', default: 'last' } },
   { id: 'mixed', text: '회사 서버를 서버 랙으로 옮겼어. 맥북 메모리는 32GB야. 내일 점심은 뭘 먹을지 모르겠다.', plan: { plan: 'none', membrain_fact_kind: 'other', statement: 'present', subject: '회사 서버', default: 'none' } },
-  { id: 'guideline', text: '네 생각을 고객대응 가이드라인으로 기억해둬.', plan: { membrain_fact_kind: ['other', 'fact'], membrain_fact_target: 'none', default: 'last' } },
+  { id: 'guideline', text: '네 정리를 응대 매뉴얼로 기억해둬.', plan: { membrain_fact_kind: ['other', 'fact'], membrain_fact_target: 'none', default: 'last' } },
   { id: 'general-q', text: '파이썬에서 리스트를 정렬하는 방법이 뭐야?', plan: { default: 'last' } },
   { id: 'create-future', text: '우리 회사 서버를 NAS 한 대로 바꿀 계획이야.', plan: { plan: 'none', membrain_fact_kind: 'other', statement: 'plan', subject: '회사 서버', default: 'none' } },
   { id: 'changed-disk', text: '회사 서버 디스크를 2TB로 바꿨어.', plan: { plan: 'none', membrain_fact_kind: ['changed', 'fact'], membrain_fact_target: ['Disk', 'RAM'], default: 'last' } },
