@@ -14400,6 +14400,7 @@
     let membrainChat = null;
     let settingsTalkChat = null; // flag EGDESK_CHAT_SETTINGS_BY_TALK: the once-per-turn asker of 'answer more carefully / faster'
     let membrainLastCodex = null;
+    let membrainLiveDrawn = new Set(); // round n: the receipts of this draw already shown under their own answer ('membrain/<conversation>/<run>', 'talk/…'); renewed at every draw
     // The one MemBrain controller of this window (the live chip under the newest answer and the persisted receipt lines share it).
     function membrainModule() { return ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMembrainOntology.sys.mjs'); }
     function membrainController() {
@@ -14548,6 +14549,7 @@
       }
       taskAnswerReveal.beforeRender();
       membrainLastCodex = codex; // after the pinned prologue (composition defer, reveal), so a deferred render records its own codex
+      membrainLiveDrawn = new Set();
       body._codexManualSendOwner?.release?.();
       body._codexManualSendOwner = null;
       const oldInput = body.querySelector('.egd-codex-input');
@@ -15860,13 +15862,22 @@
             // Flag EGDESK_MEMBRAIN_AUTO: the quiet receipt of an automatic record stays under its own answer (no buttons), also after a redraw or restart.
             const autoReceipt = message.role === 'assistant' && message.answerId && message.conversationId && codex.membrainOntologyUi === true
               ? membrainController().receiptFor(message.conversationId, message.answerId) : null;
-            if (autoReceipt) messageStack.insertBefore(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-membrain-receipt', answerId: message.answerId, state: autoReceipt.state } },
-              el('span', {}, autoReceipt.text)), meta?.parentNode === messageStack ? meta : null);
             // Flag EGDESK_CHAT_SETTINGS_BY_TALK: the quiet receipt of a talk-made effort change stays under its own answer, also after a redraw or restart.
             const talkReceipt = message.role === 'assistant' && message.answerId && message.conversationId && codex.chatSettingsTalkUi === true && typeof settingsTalkChat !== 'undefined' && settingsTalkChat
               ? settingsTalkChat.receiptFor(message.conversationId, message.answerId) : null;
-            if (talkReceipt) messageStack.insertBefore(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-settings-talk-receipt', answerId: message.answerId } },
-              el('span', {}, talkReceipt.text)), meta?.parentNode === messageStack ? meta : null);
+            // Round n: both receipts are one block right under the answer bubble (after the fold row that belongs to the bubble), above the suggestion buttons. A receipt not listed by the
+            // bridge yet (just made in this window) is drawn here too, under the last answer of its run, instead of at the end of the conversation.
+            if (message.role === 'assistant' && message.answerId && (codex.membrainOntologyUi === true || codex.chatSettingsTalkUi === true)) {
+              const receiptRun = messageRunKey && lastAnswerOfRun.get(messageRunKey) === message.id ? runsByKey.get(messageRunKey) : null;
+              const liveKey = receiptRun?.conversationId && receiptRun.runId && receiptRun.answerId === message.answerId ? `${receiptRun.conversationId}/${receiptRun.runId}` : null;
+              const liveOf = controller => { const entry = liveKey && controller ? controller.entry(liveKey) : null; return entry?.status === 'receipt' ? entry : null; };
+              const liveMembrain = codex.membrainOntologyUi === true && !autoReceipt ? liveOf(membrainController()) : null;
+              const liveTalk = codex.chatSettingsTalkUi === true && !talkReceipt && typeof settingsTalkChat !== 'undefined' ? liveOf(settingsTalkChat) : null;
+              const Receipts = membrainModule();
+              const receiptBlock = Receipts.placeReceipts(messageStack, Receipts.receiptLines({ membrain: autoReceipt, talk: talkReceipt, liveMembrain, liveTalk }),
+                { el, after: answerFold?.parentNode === messageStack ? answerFold : messageLine, answerId: message.answerId });
+              if (receiptBlock && liveKey && typeof membrainLiveDrawn !== 'undefined') { if (liveMembrain) membrainLiveDrawn.add(`membrain/${liveKey}`); if (liveTalk) membrainLiveDrawn.add(`talk/${liveKey}`); }
+            }
             if (briefingRequest) messageStack.insertBefore(briefingRequest, meta?.parentNode === messageStack ? meta : null);
             // CHAT-03: the @이름 chips sit right under the bubble, '스레드로 보냄' just above the time.
             if (mentionRow) messageStack.insertBefore(mentionRow, messageLine.nextSibling);
@@ -16023,7 +16034,7 @@
           if (proposeBody) void membrainChat.ensure(membrainKey, proposeBody);
           const chipEntry = membrainChat.entry(membrainKey);
           // the persisted receipt line under this very answer replaces the live one (the same words); a cancelling message's receipt has no row of its own and stays
-          const chip = codex.membrainAutoUi === true && chipEntry?.status === 'receipt' && membrainChat.receiptFor(run.conversationId, run.answerId) ? null : Membrain.chipView(chipEntry);
+          const chip = (codex.membrainAutoUi === true && chipEntry?.status === 'receipt' && membrainChat.receiptFor(run.conversationId, run.answerId)) || (chipEntry?.status === 'receipt' && membrainLiveDrawn.has(`membrain/${membrainKey}`)) ? null : Membrain.chipView(chipEntry);
           if (chip) conversation.appendChild(el('div', {
             class: chip.tone === 'error' ? 'egd-codex-error egd-codex-run-error' : 'egd-codex-run-status', role: chip.tone === 'error' ? 'alert' : 'status',
             data: { testid: 'chat-membrain-ontology', tone: chip.tone, runId: run.runId },
@@ -16045,7 +16056,7 @@
           if (talkBody) void settingsTalkChat.ensure(talkKey, talkBody, talkThreadId);
           const talkEntry = settingsTalkChat.entry(talkKey);
           // the persisted line under its own answer (message loop) replaces the live one below once the bridge lists it
-          if (talkEntry?.status === 'receipt' && !settingsTalkChat.receiptFor(run.conversationId, run.answerId)) conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-settings-talk-receipt', runId: run.runId } }, el('span', {}, talkEntry.text)));
+          if (talkEntry?.status === 'receipt' && !settingsTalkChat.receiptFor(run.conversationId, run.answerId) && !membrainLiveDrawn.has(`talk/${talkKey}`)) conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-settings-talk-receipt', runId: run.runId } }, el('span', {}, talkEntry.text)));
         }
         // CHAT-06 Await: the task list line sits right under the run state.
         const taskBoard = renderChatTaskBoard(codex, codexBridge, connectedFolderName);
