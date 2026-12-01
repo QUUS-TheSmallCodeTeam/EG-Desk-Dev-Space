@@ -263,7 +263,7 @@ test('10: off path in the code: asker, capability and screen pieces sit behind t
   assert.ok(surface.indexOf('let boardMembershipTalkChat = null;') > 0 && surface.indexOf('let boardMembershipTalkChat = null;') < surface.indexOf('boardMembershipTalkChat.receiptFor('))
   assert.match(surface, /if \(receiptBlock\) receiptBlock\.appendChild\(memberTalkLine\);\n\s+else messageStack\.insertBefore\(memberTalkLine, memberTalkAfter \? memberTalkAfter\.nextSibling : /)
   assert.match(surface, /return target\.action === 'remove' \? removeViewFromBoard\(view\) : addViewToBoard\(view, target\.projectionId\); \/\/ \(EGDESK_BOARD_MEMBERSHIP_BY_TALK\)/) // the menu's own functions
-  assert.equal((surface.match(/boardMembershipTalkUi/g) || []).length, 4)
+  assert.equal((surface.match(/boardMembershipTalkUi/g) || []).length, 5) // lane DESKCHECK: +1, memoAnchorScopeFollowsCard reads the same flag (a memo keeps its card through a Board change)
   const sites = EGRESS_SITES['egdesk-board-membership-talk.mjs']
   assert.equal(sites.length, 3); assert.match(sites[0], /^run_text:/); assert.match(sites[1], /^board_names:/); assert.match(sites[2], /^card_facts:.*never a card name, a memo/)
   const check = readFileSync(new URL('./egdesk-real-engine-check.mjs', import.meta.url), 'utf8')
