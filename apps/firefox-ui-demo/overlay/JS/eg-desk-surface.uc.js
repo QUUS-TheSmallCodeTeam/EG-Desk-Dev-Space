@@ -6977,7 +6977,11 @@
     const thread = (state.codex?.threads || []).find(item => item?.conversationId === conversationId);
     if (!thread) return false;
     revealChatAnswer.pending = { threadId: thread.id, conversationId, answerId, until: Date.now() + 8000 };
-    try { openCodexThreadFromRailSearch(thread.id); } catch { /* the pending request is still answered by the next draw */ }
+    // Round n (Main): a Chat that already shows this conversation only comes to the front. Opening it again re-reads it ('대화 상태 확인 중' for a moment), and the
+    // line coming and going moves the log under the ring the person is looking at.
+    const showing = state.codex?.activeThreadId === thread.id && state.codex?.hudView === 'conversation' && (!!recordChatCard() || (state.hudOpen && state.hudApp === 'chat'));
+    if (showing) { try { if (recordChatCard()) spawnCodexChatCard(); } catch { /* it is on screen either way */ } }
+    else { try { openCodexThreadFromRailSearch(thread.id); } catch { /* the pending request is still answered by the next draw */ } }
     // Lane ONTOLINK2: the Chat card is brought on screen first; the ring starts when the camera has had time to arrive, so the person sees it
     if (revealRecordChatCard()) { revealChatAnswer.pending.notBefore = Date.now() + recordCameraSettleMs(); window.setTimeout(() => { try { applyChatAnswerReveal(); } catch {} }, recordCameraSettleMs() + 10); }
     applyChatAnswerReveal();

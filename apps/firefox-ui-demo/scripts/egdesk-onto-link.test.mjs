@@ -466,3 +466,21 @@ test('round n: the answer mark lands on the stack inside the message row (the ro
   assert.equal(reveal.pending, null);
   assert.ok(reveal.shown && reveal.shown.answerId === 'c/a');
 });
+
+test('round n: a Chat that already shows the conversation is not opened again (no re-read line under the ring); any other state opens it as before', () => {
+  const from = surface.indexOf('  function revealChatAnswer(source) {'), to = surface.indexOf('  function recordCameraSettleMs()');
+  assert.ok(from > 0 && to > from);
+  const run = (codex, extra = {}) => {
+    const calls = [];
+    const make = new Function('state', 'recordChatCard', 'spawnCodexChatCard', 'openCodexThreadFromRailSearch', 'revealRecordChatCard', 'applyChatAnswerReveal', 'recordCameraSettleMs', 'window',
+      `${surface.slice(from, to)} return revealChatAnswer;`);
+    const st = { codex: { threads: [{ id: 't', conversationId: 'c' }], ...codex }, ...extra };
+    const fn = make(st, () => (extra.card === false ? null : { id: 'chat' }), () => calls.push('front'), () => calls.push('open'), () => false, () => calls.push('apply'), () => 420, { setTimeout: () => 0 });
+    assert.equal(fn({ conversationId: 'c', answerId: 'c/a' }), true);
+    return calls;
+  };
+  assert.deepEqual(run({ activeThreadId: 't', hudView: 'conversation' }), ['front', 'apply']);
+  assert.deepEqual(run({ activeThreadId: 't', hudView: 'list' }), ['open', 'apply']);
+  assert.deepEqual(run({ activeThreadId: 'other', hudView: 'conversation' }), ['open', 'apply']);
+  assert.deepEqual(run({ activeThreadId: 't', hudView: 'conversation' }, { card: false }), ['open', 'apply'], 'a closed Chat is opened');
+});
