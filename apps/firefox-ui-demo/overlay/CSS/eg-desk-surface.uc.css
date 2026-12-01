@@ -13110,4 +13110,46 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V3-A2-END */
 
+/* EGD-DESIGN-V4-BEGIN v4: the resting address is readable; the Terminal shell row is finished inside its frame */
+/* Seen in the real window (third pass). (1) The address of a resting browser card was drawn in the 66% resting ink of lane
+   A1 (2.75:1 on light): too faint to read at a glance. Only the address words go up to 80% (3:1 or more in both schemes);
+   the icons, the window dots and the other resting words keep lane A1's values. The rule has the weight of lane A1's
+   resting rule and comes later, so it wins without touching that block. (2) The Terminal shell row is painted by the page
+   inside the frame (overlay/resources/terminal.html). That page now mirrors the root class and takes the frame values
+   lane A2 prepared on the Terminal window through egdesk-terminal-init.js, so this sheet needs no rule for it. (3) The top
+   search panel still had outlined controls (the scope chips, 'more', the empty-state action) next to the tonal pills of
+   every other surface: they become borderless tonal pills (ink 5%, pointer 9%); the chosen scope keeps its primary mark
+   and every keyboard outline stays. Paint only. Held by scripts/egdesk-design-v4.test.mjs. */
+:root.egd-design-virtual {
+  --egdv-v4-url-rest: color-mix(in srgb, var(--egd-on-surface-variant) 80%, var(--egd-surface-elevated));
+  --egdv-v4-tone: color-mix(in srgb, var(--egd-on-surface) 5%, transparent);
+  --egdv-v4-tone-hover: color-mix(in srgb, var(--egd-on-surface) 9%, transparent);
+  --egdv-v4-edge: transparent;
+}
+:root.egd-design-virtual .egd-browser-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-card-url:not(:focus) {
+  color: var(--egdv-v4-url-rest);
+}
+/* ---- top search panel: scope chips, 'more' and the empty-state action are tonal pills. The chosen scope
+   ([aria-pressed="true"]) is not matched, so it keeps its primary fill and edge; :focus-visible outlines are untouched. ---- */
+:root.egd-design-virtual #egd-rail-search-results .egd-rail-search-scope:not([aria-pressed="true"]) {
+  border-color: var(--egdv-v4-edge);
+  background: var(--egdv-v4-tone);
+}
+:root.egd-design-virtual #egd-rail-search-results .egd-rail-search-scope:not([aria-pressed="true"]):hover { background: var(--egdv-v4-tone-hover); }
+:root.egd-design-virtual #egd-rail-search-results :is(.egd-rail-search-more, .egd-rail-search-empty-action) {
+  border-color: var(--egdv-v4-edge);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-v4-tone);
+}
+:root.egd-design-virtual #egd-rail-search-results :is(.egd-rail-search-more, .egd-rail-search-empty-action):hover { background: var(--egdv-v4-tone-hover); }
+/* ---- more contrast or forced colours: the address rests in the full quiet ink, as in lane A1; the search panel's
+   outlines come back ---- */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual {
+    --egdv-v4-url-rest: var(--egd-on-surface-variant);
+    --egdv-v4-edge: var(--egd-outline);
+  }
+}
+/* EGD-DESIGN-V4-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
