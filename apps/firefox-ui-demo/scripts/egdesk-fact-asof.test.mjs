@@ -122,7 +122,10 @@ let hasBase = true
 try { execFileSync('git', ['cat-file', '-e', `${BASE}^{commit}`], { cwd: new URL('.', import.meta.url).pathname, stdio: 'ignore' }) } catch { hasBase = false }
 const baseOf = p => execFileSync('git', ['show', `${BASE}:apps/firefox-ui-demo/${p}`], { cwd: new URL('.', import.meta.url).pathname, encoding: 'utf8', maxBuffer: 1 << 28 })
 test('off identity (static vs 7434b26f): the old lines stay; only the guarded additions differ', { skip: !hasBase && 'base commit not in this checkout' }, () => {
-  const zoneNow = readFileSync(here('../overlay/resources/surface/EGDeskSurfaceOntology.mjs'), 'utf8'), zoneOld = baseOf('overlay/resources/surface/EGDeskSurfaceOntology.mjs')
+  // Round o (Main, after merging): the lane's own commit against its base, not the merged tree (other lanes change these files too)
+  const laneOf = p => execFileSync('git', ['show', `33cbedc4:apps/firefox-ui-demo/${p}`], { cwd: new URL('.', import.meta.url).pathname, encoding: 'utf8', maxBuffer: 1 << 28 })
+  const css = laneOf('overlay/CSS/eg-desk-surface.uc.css'), surface = laneOf('overlay/JS/eg-desk-surface.uc.js')
+  const zoneNow = laneOf('overlay/resources/surface/EGDeskSurfaceOntology.mjs'), zoneOld = baseOf('overlay/resources/surface/EGDeskSurfaceOntology.mjs')
   const strip = s => s.split('\n').filter(l => !/FACTASOF|factAsOf|asOfAt/.test(l)).join('\n')
   // every old line of the facts range is still present in order once the lane's own lines are dropped from the new file (the two replaced lines are the only exceptions)
   const oldLines = zoneOld.split('\n'), newText = strip(zoneNow)

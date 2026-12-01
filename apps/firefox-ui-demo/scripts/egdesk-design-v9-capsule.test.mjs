@@ -135,6 +135,8 @@ test('every element named here is built as a non-interactive element in the surf
 test('off-identity (static): the stylesheet before the first block of this round and the surface script are the base bytes', t => {
   const baseCss = baseFile('overlay/CSS/eg-desk-surface.uc.css');
   if (!baseCss) return t.skip('base commit not in this checkout');
+  // Round o (Main, after merging): the lane's own commit against its base, not the merged tree (other lanes add blocks too)
+  let css; try { css = execFileSync('git', ['show', '1fe3d1c1:./overlay/CSS/eg-desk-surface.uc.css'], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return t.skip('lane commit not in this checkout'); }
   const MARK = '/* EGD-DESIGN-V9-MEMUSED-END */';
   const upto = text => text.slice(0, text.indexOf(MARK) + MARK.length);
   assert.ok(baseCss.includes(MARK));

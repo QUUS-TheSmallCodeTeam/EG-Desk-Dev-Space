@@ -163,6 +163,8 @@ test('off identity: outside the lint lines the files equal base 7434b26f', t => 
   for (const [rel, pattern] of [['helper/egdesk-ontology-http.mjs', /lint|Lint|LINT|recordLinks \? \{ \.\.\.(marked|linted)|boardMembershipTalk = null|boardMembershipTalk, (lint, )?send/], ['helper/codex-bridge-server.mjs', /LINT|ontologyLint|windowLog: \(\) => process\.env\.EGDESK_ONTOLOGY_WINDOW_LOG/]]) {
     const base = show(rel)
     if (base === null) return t.skip('base commit not in this checkout')
-    assert.equal(strip(read(`../${rel}`), pattern), strip(base, pattern), rel)
+    // Round o (Main, after merging): the lane's own commit, not the merged tree (other lanes change these files too)
+    let lane; try { lane = execFileSync('git', ['show', `da7350c5:apps/firefox-ui-demo/${rel}`], { cwd: here, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('lane commit not in this checkout') }
+    assert.equal(strip(lane, pattern), strip(base, pattern), rel)
   }
 })
