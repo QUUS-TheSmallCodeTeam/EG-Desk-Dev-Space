@@ -1045,6 +1045,30 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
         return { clientThreadId: row.client_thread_id, boardId, changed: true }
       })
     },
+    /**
+     * Round m (flag EGDESK_CHAT_SETTINGS_BY_TALK, default off in the callers): the receipt of an effort change made by talk, kept as 'chat.settings.talk' events
+     * in the room's own history (one per run, answerId + effort + receipt text); no new table or column. A repeat of the same run returns the first record.
+     */
+    recordSettingsTalk(input) {
+      ensureOpen(); shape(input, ['conversationId', 'runId', 'answerId', 'effort', 'text', 'ts'])
+      const rows = q.native.all(identifier(input.conversationId, 'conversationId'))
+      if (rows.length !== 1) return null
+      const row = rows[0]
+      const details = { runId: identifier(input.runId, 'runId'), answerId: input.answerId === null || input.answerId === undefined ? null : identifier(input.answerId, 'answerId'), effort: identifier(input.effort, 'effort'), text: identifier(input.text, 'text') }
+      const ts = stamp(input.ts)
+      return tx(() => {
+        const prior = q.event.get(row.local_conversation_id, `settings-talk:${details.runId}`)
+        if (prior) return { ...parse(prior.details_json), inserted: false }
+        appendCore(row, { eventKey: `settings-talk:${details.runId}`, ts, event: 'chat.settings.talk', details })
+        return { ...details, inserted: true }
+      })
+    },
+    listSettingsTalk(conversationId) {
+      ensureOpen()
+      const rows = q.native.all(identifier(conversationId, 'conversationId'))
+      if (rows.length !== 1) return []
+      return db.prepare("SELECT details_json FROM events WHERE local_conversation_id=? AND event='chat.settings.talk' ORDER BY seq DESC LIMIT 200").all(rows[0].local_conversation_id).map(r => parse(r.details_json)).filter(d => d && typeof d.runId === 'string' && typeof d.text === 'string').reverse()
+    },
     /** CHAT-10: the room's members in order: [{memberKey, kind, profileId, role, addedAt, label}]. */
     listRoomMembers(clientThreadId) { ensureOpen(); return roomAnswer(requireThread(clientThreadId)) },
     /**

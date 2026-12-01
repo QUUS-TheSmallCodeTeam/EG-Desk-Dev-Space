@@ -194,11 +194,12 @@ export function settingsTalkRequest({ run, messages, engine, effort, levels } = 
   const user = (messages || []).filter(m => m?.role === 'user').at(-1);
   const message = String(user?.text ?? user?.content ?? '').trim();
   if (!message || message.length > 4000) return null;
-  return { message, engine, effort, levels, turn: { conversationId: run.conversationId, runId: run.runId } };
+  return { message, engine, effort, levels, turn: { conversationId: run.conversationId, runId: run.runId, ...(run.answerId ? { answerId: run.answerId } : {}) } };
 }
 /** controller: ask once per turn; apply(effort) is called only for a fresh change; entry(key) is { text } for the receipt line. */
 export function createSettingsTalkController({ fetch: doFetch, apply = () => {}, invalidate = () => {} } = {}) {
   const entries = new Map();
+  const slots = new Map();
   let markerPromise = null;
   const headers = async () => {
     markerPromise ||= doFetch(MARKER_URL, { cache: 'no-store' }).then(r => (r.ok ? r.json() : Promise.reject(new Error('marker')))).then(m => {
@@ -209,7 +210,26 @@ export function createSettingsTalkController({ fetch: doFetch, apply = () => {},
   };
   return {
     entry: key => entries.get(key) || null,
-    async ensure(key, request) {
+    // The persisted receipt of an answer (read once per conversation), or null; asking never blocks drawing.
+    receiptFor(conversationId, answerId) {
+      if (!conversationId || !answerId) return null;
+      const slot = slots.get(conversationId);
+      if (!slot) { void this.loadReceipts(conversationId); return null; }
+      return slot.byAnswer.get(answerId) || null;
+    },
+    async loadReceipts(conversationId) {
+      if (!conversationId || slots.has(conversationId)) return;
+      const slot = { byAnswer: new Map() };
+      slots.set(conversationId, slot);
+      try {
+        const response = await doFetch(`${BRIDGE_BASE}/ontology/chat-settings-receipts?conversationId=${encodeURIComponent(conversationId)}`, { cache: 'no-store', credentials: 'omit', headers: await headers() });
+        if (!response.ok) throw new Error('bridge');
+        const found = await response.json();
+        for (const row of Array.isArray(found?.receipts) ? found.receipts : []) if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text) slot.byAnswer.set(row.answerId, { text: row.text, effort: row.effort || null });
+        if (slot.byAnswer.size) { try { invalidate(); } catch { /* drawing only */ } }
+      } catch { slots.delete(conversationId); }
+    },
+    async ensure(key, request, threadId) {
       if (entries.has(key) || !request) return;
       entries.set(key, { status: 'asking' });
       try {
@@ -218,8 +238,9 @@ export function createSettingsTalkController({ fetch: doFetch, apply = () => {},
         const result = await response.json();
         const changed = (result?.status === 'raise' || result?.status === 'lower') && typeof result.effort === 'string' && typeof result.receiptText === 'string' && result.receiptText;
         if (changed) {
-          if (result.apply === true) apply(result.effort);
+          if (result.apply === true) apply(result.effort, threadId);
           entries.set(key, { status: 'receipt', text: result.receiptText });
+          slots.delete(request?.turn?.conversationId);
         } else entries.set(key, { status: 'none' });
       } catch { entries.set(key, { status: 'none' }); }
       try { invalidate(); } catch { /* drawing only */ }

@@ -61,20 +61,31 @@ export async function askSettingsIntent({ message, engine, effort, levels, clien
   return { status: up ? 'raise' : 'lower', effort: step.effort, receiptText: up ? CHAT_SETTINGS_TALK_TEXT.more : CHAT_SETTINGS_TALK_TEXT.faster, receipt }
 }
 
+/** The persisted receipts of one conversation: [{ runId, answerId, effort, text }] (empty without a store). */
+export function listSettingsReceipts({ store, conversationId } = {}) {
+  try { const s = typeof store === 'function' ? store() : store; const rows = s?.listSettingsTalk?.(conversationId); return Array.isArray(rows) ? rows.map(r => ({ runId: r.runId, answerId: r.answerId ?? null, effort: r.effort, text: r.text })) : [] } catch { return [] }
+}
+
 /** Once per turn: the first answer is applied, a repeat (reload) only shows the same receipt. */
-export function createSettingsTalk({ enabled = () => false, client, thresholds, log } = {}) {
+export function createSettingsTalk({ enabled = () => false, client, thresholds, log, store = null, now = Date.now } = {}) {
   const seen = new Map()
+  const target = () => { try { return typeof store === 'function' ? store() : store } catch { return null } }
   return {
+    receipts: conversationId => (enabled() ? listSettingsReceipts({ store: target, conversationId }) : []),
     async intent(body) {
       if (!enabled()) return { status: 'none', reason: 'off' }
       const key = typeof body?.turn?.conversationId === 'string' && typeof body?.turn?.runId === 'string' ? `${body.turn.conversationId}/${body.turn.runId}` : null
       if (!key) return { status: 'none', reason: 'invalid_input' }
       if (seen.has(key)) { const old = seen.get(key); return { ...old, apply: false } }
+      // The same record outlives a reload and a bridge restart: a turn that already changed the effort is never changed twice.
+      const kept = (() => { try { return target()?.listSettingsTalk?.(body.turn.conversationId)?.find(row => row.runId === body.turn.runId) ?? null } catch { return null } })()
+      if (kept) return { status: kept.text === CHAT_SETTINGS_TALK_TEXT.faster ? 'lower' : 'raise', effort: kept.effort, receiptText: kept.text, apply: false }
       const result = await askSettingsIntent({ ...body, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds })
       const { receipt, ...pub } = result
       if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
       if (pub.status === 'fallback' || pub.status === 'uncertain') return { status: 'none' }
       const out = { status: pub.status, ...(pub.effort ? { effort: pub.effort } : {}), ...(pub.receiptText ? { receiptText: pub.receiptText } : {}) }
+      if (out.status === 'raise' || out.status === 'lower') { try { target()?.recordSettingsTalk?.({ conversationId: body.turn.conversationId, runId: body.turn.runId, answerId: typeof body.turn.answerId === 'string' ? body.turn.answerId : null, effort: out.effort, text: out.receiptText, ts: now() }) } catch { /* the line still shows live */ } }
       seen.set(key, out); if (seen.size > 200) seen.delete(seen.keys().next().value)
       return { ...out, apply: out.status === 'raise' || out.status === 'lower' }
     },
