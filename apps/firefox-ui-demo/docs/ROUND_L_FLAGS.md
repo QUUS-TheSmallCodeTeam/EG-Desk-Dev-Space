@@ -73,6 +73,7 @@
 | `EGDESK_CLAUDE_PUBLISH` (5f4ff08f) | 도구 열림과 브리핑 요청 흐름만 OK, 게시 자체는 자료가 없어 미발생 | 켬 |
 | `EGDESK_CLAUDE_BROWSER_MIXED` | 끄고 둠: Claude Reader 용량 근거가 없어(`ENGINE_CAPACITY_UNKNOWN`) 확인할 수 없었다 | 끔 |
 | `EGDESK_CLAUDE_PRIVATE_FORK` | 끄고 둠: 내부 턴을 직접 확인하지 못했다 | 끔 |
+| `EGDESK_DECISION_OPENAI_TABLE` (L156, 값 `gemini`일 때만 켜짐) | OpenAI 기준값 표를 Gemini 표(margin 포함)로 쓴다. 실측(Main): OpenAI 표 답한 비율 29%(15/52), Gemini 표 42%(22/53), 틀린 답 둘 다 0. 실창 미확인 | 끔(사용자 결정) |
 
 ## 의존 관계 요약
 

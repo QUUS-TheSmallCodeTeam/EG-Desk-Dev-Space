@@ -63,7 +63,11 @@ export const PROVIDER_SETTINGS = Object.freeze({
     rest: Object.freeze([...JUDGMENT_KINDS]),
   }),
 })
-export const providerThresholds = provider => (PROVIDER_SETTINGS[provider] ?? PROVIDER_SETTINGS.gemini).thresholds
+// Round l (L156, EGDESK_DECISION_OPENAI_TABLE='gemini', default off; any other value is off): OpenAI's threshold table is the Gemini table (margin included),
+// for the fallback call and for OpenAI as main alike. The rest list and the Gemini table are untouched. Read from the environment at call time like the other flags.
+export const DECISION_OPENAI_TABLE_FLAG = 'EGDESK_DECISION_OPENAI_TABLE'
+export const decisionOpenAiTableIsGemini = (env = process.env) => env?.[DECISION_OPENAI_TABLE_FLAG] === 'gemini'
+export const providerThresholds = (provider, env = process.env) => (provider === 'openai' && decisionOpenAiTableIsGemini(env) ? PROVIDER_SETTINGS.gemini : (PROVIDER_SETTINGS[provider] ?? PROVIDER_SETTINGS.gemini)).thresholds
 export const providerRuns = (provider, kind) => !kind || !(PROVIDER_SETTINGS[provider]?.rest ?? []).includes(kind)
 
 // ---- re-expressing a provider's answer for the shared bars ----
