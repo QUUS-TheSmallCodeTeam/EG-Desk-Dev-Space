@@ -89,7 +89,7 @@ test('DOM unchanged, on and off: the badge keeps its class, the engine name in t
   assert.ok(js.includes('showEngine ? renderEngineBadge(thread) : null,'));
   const baseJs = baseFile('overlay/JS/eg-desk-surface.uc.js');
   // 12-01 Main: compare only the badge's own render function with the base (other lanes change the rest of the surface script).
-  const badgeFn = src => { const s = src.replace(/\r\n/g, '\n'), i = s.indexOf('function renderEngineBadge('); if (i < 0) return null; const j = s.indexOf('view.label);', i); return j < 0 ? null : s.slice(i, j + 'view.label);'.length); };
+  const badgeFn = src => { const s = src.replace(/\r\n/g, '\n'), i = s.indexOf('const renderEngineBadge = ('); if (i < 0) return null; const j = s.indexOf('view.label);', i); return j < 0 ? null : s.slice(i, j + 'view.label);'.length); };
   assert.ok(badgeFn(js), 'renderEngineBadge is present');
   if (baseJs !== null) assert.equal(badgeFn(js), badgeFn(baseJs), 'renderEngineBadge is the base function');
 });
