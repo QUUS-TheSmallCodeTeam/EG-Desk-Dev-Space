@@ -45,7 +45,7 @@ export function machineIndex(graph) {
   if (!graph || typeof graph !== 'object') return null;
   const held = indexCache.get(graph);
   if (held) return held;
-  const ids = new Set(), labels = new Set(), namedConcepts = new Set(), namedRefs = new Set();
+  const ids = new Set(), labels = new Set(), namedConcepts = new Set(), namedRefs = new Set(), conceptByRef = new Map();
   const id = value => { const v = word(value); if (v) ids.add(v); };
   const node = (key, record) => {
     id(key);
@@ -58,6 +58,7 @@ export function machineIndex(graph) {
   for (const item of list(graph.snapshots)) { id(item?.id); id(item?.snapshotId); id(item?.rootRef); }
   for (const item of list(graph.occurrences)) {
     id(item?.refId); id(item?.conceptId);
+    if (word(item?.refId) && word(item?.conceptId)) conceptByRef.set(item.refId, item.conceptId);
     const label = word(item?.label);
     if (label) { labels.add(label); if (word(item?.refId)) namedRefs.add(item.refId); }
   }
@@ -68,7 +69,7 @@ export function machineIndex(graph) {
     for (const added of list(entry.added)) if (added?.collection === 'nodes') node(added.key, added.record);
     for (const change of list(entry.changes)) { id(change?.before?.conceptId); id(change?.after?.conceptId); }
   }
-  const index = { ids, labels, namedConcepts, namedRefs };
+  const index = { ids, labels, namedConcepts, namedRefs, conceptByRef };
   indexCache.set(graph, index);
   return index;
 }
@@ -94,9 +95,10 @@ export function humanLabel(index, { text, conceptId, refId, before = '', after =
   if (!text.startsWith(before) || !text.endsWith(after) || text.length < before.length + after.length) return text;
   const label = text.slice(before.length, text.length - after.length);
   if (label === '' || index.labels.has(label)) return text;
+  const concept = word(conceptId) ?? index.conceptByRef.get(refId) ?? null; // the way back names only its occurrence
   if (word(refId) && index.namedRefs.has(refId)) return text;
-  if (word(conceptId) && index.namedConcepts.has(conceptId)) return text;
-  if (label !== titleCaseId(conceptId || refId || 'concept')) return text;
+  if (concept && index.namedConcepts.has(concept)) return text;
+  if (label !== titleCaseId(concept || refId || 'concept')) return text;
   return `${before}${ONTO_CARD_TEXT.unnamed}${after}`;
 }
 
