@@ -7264,6 +7264,7 @@
     answerFlashMs: () => { try { return ontologyRecordLinks.module().RECORD_ANSWER_FLASH_MS || 1200; } catch { return 1200; } },
     sourceOf: entry => { try { return ontologyRecordLinks.module().recordSource(entry); } catch { return null; } },
     openSource: source => { try { return revealChatAnswer(source); } catch { return false; } },
+    formatTime: ts => { try { return typeof formatMessageTime === 'function' ? formatMessageTime(ts) : ''; } catch { return ''; } }, // lane FACTASOF: the chat's own time format
   });
   // Round j (L70): the topics of a Board (ontology items its turns used), as a few cards under the Board name: title and time slice. A click opens the concept in the
   // ontology window. Read from the bridge at most every PLACE_TOPIC_REFRESH_MS per Board; a failed read keeps what is shown. Nothing is read or drawn while the flag is off.

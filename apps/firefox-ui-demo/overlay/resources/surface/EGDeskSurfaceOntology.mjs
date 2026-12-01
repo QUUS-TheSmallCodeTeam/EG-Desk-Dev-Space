@@ -128,13 +128,19 @@ export function createOntologyZone(deps) {
     const T = ONTOLOGY_WINDOW_LOG_TEXT;
     const log = Array.isArray(graph?.membrainLog) ? graph.membrainLog : [];
     return (Array.isArray(graph?.nodes) ? graph.nodes : []).filter((node) => node && node.type === 'fact' && node.about === conceptId).map((node) => {
-      const entry = log.find((item) => item?.kind === 'fact_note' && !item.revertedAt && (Array.isArray(item.added) ? item.added : []).some((added) => added?.collection === 'nodes' && added.key === node.id));
+      const holdsFact = (item) => item?.kind === 'fact_note' && !item.revertedAt && (Array.isArray(item.added) ? item.added : []).some((added) => added?.collection === 'nodes' && added.key === node.id);
+      // Lane FACTASOF (flag EGDESK_MEMBRAIN_AUTO, the bridge marks the graph): the newest record of a fact is the one that counts (an older one stays in the log); off: the first, as before
+      const factAsOf = graph?.recordLinks === true;
+      const entry = factAsOf ? [...log].reverse().find(holdsFact) : log.find(holdsFact);
       const at = entry ? Date.parse(entry.at) : NaN;
       const value = String(node.value ?? node.label ?? '');
       const shown = value.length > WINDOW_LOG_FACT_CLIP ? `${value.slice(0, WINDOW_LOG_FACT_CLIP - 1)}…` : value;
       const tag = node.scope != null ? T.agentOnly(typeof node.scope.agentLabel === 'string' && node.scope.agentLabel ? node.scope.agentLabel : T.unknownAgent) : T.factCommon;
       return { id: String(node.id), value, when: Number.isFinite(at) ? windowLogAgo(at, now) : '', tag, at: Number.isFinite(at) ? at : 0,
-        text: T.factRow(shown, Number.isFinite(at) ? windowLogAgo(at, now) : '', tag) };
+        text: T.factRow(shown, Number.isFinite(at) ? windowLogAgo(at, now) : '', tag),
+        // Lane FACTASOF: the record's own time (only with a record) and the turn it came from (only with conversation and answer ids)
+        ...(factAsOf && entry && Number.isFinite(at) ? { asOfAt: at } : {}),
+        ...(factAsOf && entry && typeof recordLinks !== 'undefined' && typeof recordLinks?.sourceOf === 'function' ? (() => { let from = null; try { from = recordLinks.sourceOf(entry); } catch { from = null; } return from ? { from } : {}; })() : {}) };
     }).sort((a, b) => b.at - a.at);
   }
   const WINDOW_LOG_ROWS = 8;
@@ -258,6 +264,19 @@ export function createOntologyZone(deps) {
       onclick: go, onkeydown: (ev) => { if (ev?.key === 'Enter' || ev?.key === ' ') go(ev); } }, text);
   }
   const recordLinkText = () => { try { return (typeof recordLinks?.text === 'function' && recordLinks.text()) || null; } catch { return null; } };
+  // Lane FACTASOF (flag EGDESK_MEMBRAIN_AUTO): a fact with a record shows when it was recorded (the chat's own time format) and, from a conversation answer, the same quiet link back.
+  // Nothing without the record; no new words (RECORD_LINK_TEXT is reused).
+  function factAsOfNode(fact, linkText) {
+    if (!Number.isFinite(fact?.asOfAt)) return null;
+    let time = '';
+    try { time = typeof recordLinks?.formatTime === 'function' ? String(recordLinks.formatTime(fact.asOfAt) || '') : ''; } catch { time = ''; }
+    if (!time) return null;
+    const children = [el('time', { class: 'egd-ontology-fact-asof-time', datetime: new Date(fact.asOfAt).toISOString(), data: { testid: 'ontology-fact-asof' } }, time)];
+    if (fact.from && linkText && typeof recordLinks?.openSource === 'function') {
+      children.push(' ', recordQuietLink(linkText.fromTalk, linkText.fromTalkHint, 'ontology-fact-source', { conversationId: fact.from.conversationId, answerId: fact.from.answerId }, () => recordLinks.openSource(fact.from)));
+    }
+    return el('span', { class: 'egd-ontology-fact-asof' }, ' ', ...children);
+  }
   const RECORD_MARK_CLASS = 'egd-ontology-record-mark';
   // The item a receipt asked for is marked for a moment (class + data-record-mark); the class is taken off again when the moment is over.
   function markRecordItem(stage, node, focus) {
@@ -1932,7 +1951,12 @@ export function createOntologyZone(deps) {
     if (facts.length) {
       panel.appendChild(el('div', { class: 'egd-ontology-window-log-facts', role: 'list', 'aria-label': T.factsTitle, data: { testid: 'ontology-facts' } },
         el('strong', {}, T.factsTitle),
-        ...facts.slice(0, 5).map((fact) => el('div', { role: 'listitem', class: 'egd-ontology-window-log-fact', title: fact.value }, fact.text))));
+        ...facts.slice(0, 5).map((fact) => {
+          const row = el('div', { role: 'listitem', class: 'egd-ontology-window-log-fact', title: fact.value }, fact.text);
+          const asOf = factAsOfNode(fact, linkText);
+          if (asOf) row.appendChild(asOf);
+          return row;
+        })));
     }
     if (discussed.length) {
       panel.appendChild(el('div', { class: 'egd-ontology-window-log-discussed', role: 'list', 'aria-label': T.discussedTitle, data: { testid: 'ontology-discussed-places' } },

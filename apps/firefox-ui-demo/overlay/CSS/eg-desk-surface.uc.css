@@ -14974,6 +14974,19 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-MEMUSED-END */
 
+/* EGD-DESIGN-V9-FACTASOF-BEGIN */
+/* Ninth pass, lane FACTASOF (flag EGDESK_MEMBRAIN_AUTO; philosophy P15: a remembered fact shows when it was true and where it came from). The time of a
+   fact's record trails its row as quiet small text and, from a conversation answer, the existing quiet link. Nothing is drawn without a record. Tokens only. */
+:root.egd-design-virtual .egd-ontology-fact-asof {
+  margin-inline-start: 6px;
+  color: var(--egd-on-surface-variant);
+  font-size: 11px;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-ontology-fact-asof .egd-ontology-fact-asof-time { color: inherit; font-variant-numeric: tabular-nums; }
+:root.egd-design-virtual .egd-ontology-fact-asof .egd-ontology-record-link { color: inherit; }
+/* EGD-DESIGN-V9-FACTASOF-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
