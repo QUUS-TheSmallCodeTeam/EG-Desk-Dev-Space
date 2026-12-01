@@ -23936,6 +23936,16 @@
     return row;
   }
 
+  // Lane n-v9-memocard: with the canonical look on, "○○ 답 기다리는 중" is two parts, so a long Agent name is cut (the full name
+  // stays in the title and in the text) and the fact is never cut. Same words. Look off (or anything missing): the one string, as before.
+  function memoWaitingWords(names) {
+    const words = `${names} 답 기다리는 중`;
+    try {
+      if (typeof designVirtualWatch === 'undefined' || designVirtualWatch?.isOn?.() !== true) return [words];
+      return [el('span', { class: 'egd-memo-ask-who', title: names }, names), ' ', el('span', { class: 'egd-memo-ask-fact' }, '답 기다리는 중')];
+    } catch { return [words]; }
+  }
+
   // Everything but the body textarea is rebuilt from the record.
   function renderMemoCard(root) {
     const memo = root?._memoRecord;
@@ -23959,6 +23969,8 @@
       if (memo.replies.length) parts.push(`답글 ${memo.replies.length}${agentReplies ? ` · Agent ${agentReplies}` : ''}`);
       if (pending.length) parts.push(`${pendingNames.join(', ')} 답 기다리는 중`);
       status.textContent = parts.join(' · ');
+      const waiting = pending.length && typeof memoWaitingWords === 'function' ? memoWaitingWords(pendingNames.join(', ')) : [];
+      if (waiting.length > 1) status.replaceChildren(...(parts.length > 1 ? [`${parts[0]} · `] : []), ...waiting);
       status.hidden = !parts.length;
     }
     const thread = root.querySelector('.egd-memo-thread');
@@ -23971,7 +23983,7 @@
       const sending = root.dataset.memoAsking === 'true';
       const now = Date.now();
       const rows = pending.map((ask, index) => el('span', { class: 'egd-memo-ask-pending', data: { testid: 'memo-ask-pending', askId: ask.askId, agentId: ask.agentId } },
-        `${pendingNames[index]} 답 기다리는 중`,
+        ...(typeof memoWaitingWords === 'function' ? memoWaitingWords(pendingNames[index]) : [`${pendingNames[index]} 답 기다리는 중`]),
         ...(ask.askedAt ? [el('time', { class: 'egd-memo-ask-elapsed', datetime: new Date(ask.askedAt).toISOString(), title: `${formatMessageTime(ask.askedAt)}에 물었습니다`,
           data: { testid: 'memo-ask-elapsed', askedAt: String(ask.askedAt) } }, MemoState.memoWaitLabel(ask.askedAt, now))] : []),
         el('button', { type: 'button', class: 'egd-memo-ask-open', title: '이 질문을 보낸 Chat 대화를 엽니다.', data: { testid: 'memo-ask-open' },
