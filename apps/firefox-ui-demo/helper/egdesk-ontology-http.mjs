@@ -373,7 +373,11 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       else {
         const graph = await activeStore.readGraph()
         if (!graph) throw new Error('Ontology is not initialized')
-        send(200, windowLogOn(windowLog) ? { ...graph, windowLog: true } : graph, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
+        // Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO): recordLinks marks the graph only while AUTO is on; off, the body is what it was
+        let recordLinks = false
+        try { recordLinks = membrain?.recordLinks?.() === true } catch { recordLinks = false }
+        const marked = windowLogOn(windowLog) ? { ...graph, windowLog: true } : graph
+        send(200, recordLinks ? { ...marked, recordLinks: true } : marked, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
       }
     } catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }) }
   }

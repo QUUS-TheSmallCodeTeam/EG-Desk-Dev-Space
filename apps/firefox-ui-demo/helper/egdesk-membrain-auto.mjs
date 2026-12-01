@@ -58,6 +58,24 @@ export function autoSummary({ title, kind, message } = {}) {
   return clip || '새 기록'
 }
 
+/**
+ * Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO): what the receipt of a record opens in the ontology window. Read only from what the change-log row already stores
+ * (no new field is written): the thing a fact is about, the snapshot a plan change touched or a create made, else the row's subject.
+ * recordTarget(row) → { conceptId?, snapshotId? } or null when the row names nothing that can be opened.
+ */
+export const RECORD_TARGET_ID_CHARS = 200
+export function recordTarget(row) {
+  if (!row || typeof row !== 'object') return null
+  const id = value => (typeof value === 'string' && value && value.length <= RECORD_TARGET_ID_CHARS ? value : '')
+  const added = (Array.isArray(row.added) ? row.added : []).filter(item => item && item.record && typeof item.record === 'object')
+  let conceptId = '', snapshotId = ''
+  if (row.kind === 'fact_note') conceptId = id(added.find(item => item.collection === 'nodes' && item.record.type === 'fact')?.record.about)
+  else if (row.kind === 'agent_note') conceptId = id(added.find(item => item.collection === 'nodes')?.key)
+  else snapshotId = id(row.snapshotId) || id(added.find(item => item.collection === 'snapshots')?.record.snapshotId)
+  conceptId ||= id(row.subjectId)
+  return conceptId || snapshotId ? { ...(conceptId ? { conceptId } : {}), ...(snapshotId ? { snapshotId } : {}) } : null
+}
+
 export const RECEIPT_NAME_CHARS = 40
 export const RECEIPT_VALUE_CHARS = 40
 export const RECEIPT_LIST_MAX = 3
