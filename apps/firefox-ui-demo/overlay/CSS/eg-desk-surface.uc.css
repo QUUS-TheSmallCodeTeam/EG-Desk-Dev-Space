@@ -14414,4 +14414,57 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-REVEAL-END */
 
+/* EGD-DESIGN-V9-SHOWNOTTELL-BEGIN */
+/* Ninth pass, lane SHOWNOTTELL (user 12-01 23:05; philosophy P5, P7). A line that only explains what a place is or how to
+   use it is not painted while the look is on: the empty place itself, or one faint shape, stands there. The words stay in
+   the document at no size, so the accessible name is the same sentence. Facts (connection, permission, error, waiting) are
+   not reached: every selector is a class only an explaining line carries, or the mark the surface writes on the
+   first-message state of an Agent DM when no fact is drawn there (data-egd-show, EGDeskShowNotTell.sys.mjs). */
+:root.egd-design-virtual .egd-codex-empty-state-dm[data-egd-show] > :is(.egd-codex-empty-title, .egd-codex-empty-sub) {
+  margin: 0;
+  font-size: 0;
+  line-height: 0;
+}
+:root.egd-design-virtual .egd-codex-empty-state-dm[data-egd-show]::before {
+  content: "";
+  display: block;
+  width: 44px;
+  height: 28px;
+  border: 1.5px dashed var(--egdv-edge);
+  border-radius: 14px 14px 14px 4px;
+}
+:root.egd-design-virtual .egd-codex-empty-state:not(.egd-codex-empty-state-dm) > .egd-codex-empty-sub {
+  margin: 0;
+  font-size: 0;
+  line-height: 0;
+}
+:root.egd-design-virtual .egd-memo-thread > .egd-memo-thread-empty {
+  font-size: 0;
+  line-height: 0;
+}
+:root.egd-design-virtual .egd-context-suggest-actions > .egd-context-suggest-hint {
+  font-size: 0;
+  line-height: 0;
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-empty > .egdesk-file-empty-hint {
+  font-size: 0;
+  line-height: 0;
+}
+:root.egd-design-virtual .egd-agenda-switch-trash-list > .egd-agenda-switch-empty {
+  padding-block: 12px;
+  font-size: 0;
+  line-height: 0;
+}
+:root.egd-design-virtual .egd-browser-agent-row-empty {
+  font-size: 0;
+  line-height: 0;
+}
+:root.egd-design-virtual :is(.egd-agenda-switch-trash-list > .egd-agenda-switch-empty, .egd-browser-agent-row-empty)::before {
+  content: "";
+  display: block;
+  width: 36px;
+  border-top: 1.5px dashed var(--egdv-edge);
+}
+/* EGD-DESIGN-V9-SHOWNOTTELL-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
