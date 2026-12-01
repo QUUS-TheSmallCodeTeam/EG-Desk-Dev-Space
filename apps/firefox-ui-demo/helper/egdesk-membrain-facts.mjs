@@ -62,6 +62,13 @@ export const FACT_KINDS_CHANGE = Object.freeze({
 })
 // L151 (same flag): measured, 'the server memory is now 64GB' split the target between the whole thing (회사 서버) and its part (RAM). One sentence more in the target question, only with the flag.
 export const FACT_TARGET_MOST_SPECIFIC = ' If the message gives a changed value, choose the most specific listed thing that the value belongs to: a part the message names (memory, disk and the like), not the whole that contains it (a server and the like).'
+// Round m (L169b, flag EGDESK_MEMBRAIN_NEW_THING only; model instruction, words not approved yet): measured, a fact about a real thing that is NOT listed (a supplier company, a person, a piece of
+// equipment, an account) went to 'other' because the 'fact' kind spoke of listed things only, so the new-thing question was never reached. With the flag the kind names the person's real things
+// whether listed or not, and the 'other' kind is its pair. The target question then still says which listed thing (or none); a none target goes on to the new-thing question (L169). Off: unchanged.
+export const NEW_THING_FACT_KINDS = Object.freeze({
+  fact: 'The message states a lasting fact (a state, a result, a relation, a name, a value, number, amount, date or specification) as true about one real thing of the person\'s own work or life: a company they deal with, a person, a piece of equipment, an account, a document and the like. The thing may or may not be listed in the knowledge base.',
+  other: 'Anything else: general knowledge about the world, something about a thing of someone else that is no part of the person\'s own work, an assumption or what-if, a question, a request or an instruction for work to do, how a thing is set up or composed now or will be (a state or a plan of its parts), or general talk.',
+})
 export const MAX_FACT_TARGETS = 200
 export const SAID_CHARS = 60
 
@@ -109,7 +116,7 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
   const options = !targets.length ? null : uniqueOptions([...targets.map(item => ({ label: item.label, description: focused ? focusedDescription(graph, nodes, item) : compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
     { label: FACT_NONE, description: focused ? FACT_NONE_FOCUSED : 'The message is about something none of the listed things is.', item: null }])
   const questions = [
-    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(changeFact === true ? { ...FACT_KINDS_CHANGE, ...(focused ? { fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : {}) } : focused ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS)),
+    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(newThing === true ? (changeFact === true ? { ...FACT_KINDS_CHANGE, ...NEW_THING_FACT_KINDS, changed: FACT_KINDS_CHANGE.changed } : NEW_THING_FACT_KINDS) : changeFact === true ? { ...FACT_KINDS_CHANGE, ...(focused ? { fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : {}) } : focused ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS)),
     ...(!options ? [] : [choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}${focused ? FACT_TARGET_MOST_SPECIFIC : ''}`, options)]),
   ]
   let result
