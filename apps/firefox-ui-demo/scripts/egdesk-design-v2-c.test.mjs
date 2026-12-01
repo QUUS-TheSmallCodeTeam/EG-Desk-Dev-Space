@@ -54,8 +54,8 @@ test('no new blur: lane C adds no backdrop-filter and no filter; the glass of th
   assert.equal(blurred.length, 1);
   const base = lookRules.find(r => r.selectors.length === 1 && r.selectors[0] === ':root.egd-design-virtual' && !r.media.length);
   const glass = Object.fromEntries(base.declarations)['--egdv-glass'];
-  const percent = Number(/var\(--egd-surface-elevated\) (\d+)%, transparent\)/.exec(glass)?.[1]);
-  assert.ok(percent >= 92 && percent < 100, `glass ${glass}`);
+  // v3 lane T (L197): the chrome face is solid. In the real window a blur did not soften remote page content, so 94% still let page text read through.
+  assert.equal(glass, "var(--egd-surface-elevated)", `glass ${glass}`);
 });
 
 test('focus marks are kept: no outline is touched; the search pill only gains its shade away from focus', () => {
