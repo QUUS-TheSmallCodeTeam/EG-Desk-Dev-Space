@@ -13925,4 +13925,32 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-BOARDROW-END */
 
+/* EGD-DESIGN-V9-FOCUSHEAD-BEGIN */
+/* Ninth pass, lane FOCUSHEAD (person: feedback is given by talking, not by configuring; philosophy P1, P5, P7). On the card in
+   use the head still read '소속 없음 ⌄  절차' in words. A control that holds no value is one small picture: the surface puts
+   data-egd-head-glyph and a picture child (display none inline) on the button only while the look is on (EGDeskFocusHead.sys.mjs). The words
+   leave the line, the button keeps its height, its title, its aria-label and its press. A Board name and a known saved
+   procedure stay words (no attribute). Resting rules of earlier passes still apply to the whole button. */
+:root.egd-design-virtual .egd-canvas-card :is(.egd-desk-window-board-menu, .egd-proc-toolbar)[data-egd-head-glyph] > .egd-head-glyph {
+  display: inline-flex !important; /* the child says display none inline, so with the look off it is never seen */
+  align-items: center;
+  justify-content: center;
+}
+:root.egd-design-virtual .egd-canvas-card :is(.egd-desk-window-board-menu, .egd-proc-toolbar)[data-egd-head-glyph] > .egd-head-glyph > .egd-ui-icon {
+  width: 13px;
+  height: 13px;
+}
+:root.egd-design-virtual .egd-canvas-card .egd-desk-window-board-menu[data-egd-head-glyph] > :is(.egd-desk-window-board-menu-text, .egd-desk-window-board-menu-icon) {
+  display: none;
+}
+:root.egd-design-virtual .egd-canvas-card .egd-desk-window-board-menu[data-egd-head-glyph] {
+  justify-content: center;
+  min-width: 24px;
+}
+:root.egd-design-virtual .egd-canvas-card .egd-proc-toolbar[data-egd-head-glyph] {
+  min-width: 28px;
+  font-size: 0;
+}
+/* EGD-DESIGN-V9-FOCUSHEAD-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

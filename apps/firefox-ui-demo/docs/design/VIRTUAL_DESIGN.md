@@ -763,3 +763,13 @@ CSS는 `EGD-DESIGN-V6-BEGIN`~`END`(VIRTUAL-END 바로 앞), 시험은 `scripts/e
 - 끔: 루트 클래스가 없어 규칙이 걸리지 않는다.
 
 9차 블록 목록(CSS의 `EGD-DESIGN-V9-*` 표식 순서): CHATHEAD, SECURE, STATUS, COMPOSER, CHIPS, TILES, TOPBAR, TERM, RESTORE, MEMOCARD, BOARDROW. 이 문서의 절은 쓴 순서라 CSS 순서와 다르다.
+
+## 9차 FOCUSHEAD: 쓰는 카드의 머리줄도 값 없는 단추는 그림 하나 (라운드 n)
+
+근거는 사용자 방향 "사용자는 대화로 퀄리티 피드백을 하는 것이지 직접 configure는 안 하는 방향"과 철학 P1, P5, P7이다. 7차는 쉬는 카드에서만 설정 단추를 쉬게 해서, 사람이 쓰는 카드의 머리줄 오른쪽에는 "소속 없음 ⌄", "절차" 글자가 그대로 있었다. CSS는 `EGD-DESIGN-V9-FOCUSHEAD-BEGIN` ~ `END`(겉모습 구간의 마지막 블록), 규칙은 `overlay/resources/EGDeskFocusHead.sys.mjs`, 시험은 `scripts/egdesk-design-v9-focushead.test.mjs`다. 새 화면 문구 없음.
+
+- 소속 단추: 소속이 없으면(`data-owned="none"`) 글자와 화살표 대신 Board 그림(`deskIcon('board')`) 하나. 소속이 있으면 Board 이름 글자 그대로, 확인 중(`unknown`)이면 화살표 그대로. 채팅, 브라우저, 터미널, 메모, 파일, 온톨로지 창 공통(같은 단추).
+- 절차 단추(채팅 카드): 저장한 절차가 한 개 이상 읽힌 뒤에만 "절차" 글자. 아직 읽지 않았거나 0개면 목록 그림(`deskIcon('result')`) 하나.
+- 유지: 단추 자체, 높이(20px, 24px), `title`과 `aria-label`("소속 없음 · Board에 넣기", "저장한 절차 보기"), 누르면 열리는 메뉴. 너비는 글자만큼 줄지만 24px, 28px 밑으로는 줄지 않는다.
+- 방식: 켬일 때만 단추에 `data-egd-head-glyph`와 그림 자식(`.egd-head-glyph`, 인라인 `display: none`) 하나를 넣고 CSS 블록이 그림을 보이고 글자를 뺀다. 끔이면 단추에 아무것도 쓰지 않는다. 켬에서 끔으로 바뀌면 그림은 다음 동기화 전에도 보이지 않는다.
+- 다른 규칙과: 쉬는 카드에서는 7차(옅게), `EGDESK_DESIGN_QUIET_EMPTY`(안 보임), `EGDESK_DESIGN_HEADER_ONE`(브라우저, 터미널의 값 없는 소속 단추 옅게)이 단추 전체에 그대로 걸린다. 이 블록은 opacity, visibility를 쓰지 않는다.

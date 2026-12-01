@@ -5461,6 +5461,20 @@
     try { registerCleanup?.(() => { try { observer.disconnect(); } catch {} }); } catch {}
   }
   // EGD-DESIGN-V9-TILES-JS-END
+  // EGD-DESIGN-V9-FOCUSHEAD-JS-BEGIN (lane FOCUSHEAD): with the look on, a head control that holds no value ('소속 없음', the '절차' opener
+  // with no known saved procedure) carries one picture child (display none inline) and data-egd-head-glyph; the V9-FOCUSHEAD CSS block shows it in place
+  // of the words. Title, aria-label and the press handler stay. Look off: nothing is written to a button that never had the picture.
+  let FocusHead = null;
+  try { FocusHead = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskFocusHead.sys.mjs'); } catch (error) { console.warn(TAG, 'design.focusHead', error); }
+  function syncHeadGlyph(button, which, value) {
+    try {
+      if (!FocusHead || !button) return false;
+      const designOn = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+      const want = which === 'board' ? FocusHead.boardGlyphWanted({ designOn, owned: value }) : FocusHead.procedureGlyphWanted({ designOn, knownCount: value });
+      return FocusHead.applyHeadGlyph(button, want, () => el('span', { class: FocusHead.HEAD_GLYPH_CLASS, style: 'display: none', 'aria-hidden': 'true' }, deskIcon(FocusHead.HEAD_GLYPH_ICONS[which])));
+    } catch { return false; }
+  }
+  // EGD-DESIGN-V9-FOCUSHEAD-JS-END
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
@@ -6865,6 +6879,7 @@
       if (control._text && control._text.textContent !== text) control._text.textContent = text;
       if (control.title !== name) control.title = name;
       if (control.getAttribute('aria-label') !== name) control.setAttribute('aria-label', name);
+      if (typeof syncHeadGlyph === 'function') syncHeadGlyph(control, 'board', kind); // V9-FOCUSHEAD: look on and no Board -> one picture, no words
     }
     view._browserPresentation?.layout?.();
   }
@@ -13770,7 +13785,11 @@
   // Round m (L187): the look also turns on while the bridge reports capabilities.designVirtual (EGDESK_DESIGN_VIRTUAL=on) or false (=off); since 12-01 the default is on.
   // Called on every state read (first and later), so a late capability is applied. Adds no state field.
   function bridgeDesignVirtualField(bridgeState) {
+    let lookBefore = null;
+    try { lookBefore = designVirtualWatch?.isOn?.() === true; } catch {}
     try { designVirtualWatch?.setCapability?.(bridgeState?.capabilities?.designVirtual); } catch {}
+    // V9-FOCUSHEAD: a capability that flips the look re-marks the Board control of every window (the chat head re-marks on its state read).
+    try { if (lookBefore !== null && (designVirtualWatch?.isOn?.() === true) !== lookBefore) syncAllDeskWindowBoardMetadata(); } catch {}
     return {};
   }
 
@@ -22100,6 +22119,8 @@
           const opener = actions.querySelector('[data-testid="chat-procedures"]');
           if (opener) QuietEmpty.markEmpty(opener, QuietEmpty.proceduresEmpty(typeof quietEmptyProcedureCount === 'undefined' ? null : quietEmptyProcedureCount), codex.quietEmptyUi === true);
         }
+        // V9-FOCUSHEAD: with the look on the opener is one picture until a saved procedure is known. Look off: a read, no write.
+        if (typeof syncHeadGlyph === 'function') syncHeadGlyph(actions.querySelector('[data-testid="chat-procedures"]'), 'procedure', typeof quietEmptyProcedureCount === 'undefined' ? null : quietEmptyProcedureCount);
       }
       const open = codex.activeThreadId ? getCodexThreadById(codex, codex.activeThreadId) : null;
       const name = ChatFrame.chatFrameTitle({ thread: open, view: normalizeHudView(codex.hudView) });
