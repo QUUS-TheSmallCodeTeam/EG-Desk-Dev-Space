@@ -662,6 +662,7 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     // Round k (L87): a Board Thread speaker's thread is not a one-Agent DM; board = { roomClientThreadId, boardId } swaps the DM check for a per-run one below.
     if (!conversationId || row.conversation_id !== conversationId || (!board && row.agent_profile_id !== agentId) || !ownerHash ||
         !['user','assistant'].includes(role) || !localMessageId || (!board && store.getNativeAudience(conversationId) !== agentId)) return null
+    let claudeRun = false // Round m (L168): a Claude run's answer carries no phase (its one text item is the final answer)
     const message = q.message.get(id, localMessageId)
     if (!message?.request_id) return null
     const req = q.request.get(id, message.request_id), outcome = req && parse(req.outcome_json)
@@ -674,6 +675,7 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
       const r = q.run.get(id, outcome.localRunId), run = r && parse(r.public_json)
       if (!run || run.runId !== outcome.runId || run.stateless || run.forkedFrom || run.board?.roomClientThreadId !== board.roomClientThreadId || run.board?.profileId !== agentId ||
           run.profileBinding?.profileId !== agentId || store.getRoomBoard(board.roomClientThreadId) !== board.boardId) return null
+      claudeRun = board.claude === true && run.engine?.id === 'claude'
     }
     const m = parse(message.public_json)
     if (m.role !== role || typeof m.text !== 'string' || !m.text.trim() || m.text.length > maxChars || !m.text.isWellFormed()) return null
@@ -684,13 +686,13 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
       if (event?.event !== 'message.accepted' || event.local_message_id !== localMessageId || event.ts !== req.accepted_at) return null
       original = parse(event.message_json)
     } else {
-      if (message.local_run_id !== outcome.localRunId || m.phase !== 'final_answer' || m.status !== 'complete' || m.completionConfirmed !== true || m.projectionTruncated) return null
+      if (message.local_run_id !== outcome.localRunId || (m.phase !== 'final_answer' && !(claudeRun && m.phase == null)) || m.status !== 'complete' || m.completionConfirmed !== true || m.projectionTruncated) return null
       if (!Number.isSafeInteger(seq) || seq <= 0) return null
       event = q.eventSeq.get(id, seq)
       if (!event || event.event !== 'message.completed' || event.local_run_id !== outcome.localRunId || event.run_id !== outcome.runId ||
           event.request_id !== req.request_id || event.local_message_id !== localMessageId) return null
       original = parse(event.details_json)
-      if (original.phase !== 'final_answer' || original.status !== 'complete' || original.completionConfirmed !== true || original.projectionTruncated) return null
+      if ((original.phase !== 'final_answer' && !(claudeRun && original.phase == null)) || original.status !== 'complete' || original.completionConfirmed !== true || original.projectionTruncated) return null
     }
     if ((seq !== null && seq !== event.seq) || original?.role !== role || original.text !== m.text || !Number.isSafeInteger(event.ts) || event.ts < 0) return null
     return { role, quote: original.text, seq: event.seq, spokenAt: event.ts, requestId: req.request_id, localRunId: outcome.localRunId, runId: outcome.runId }
@@ -1167,9 +1169,10 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
       const a = u && verifiedUtterance(this, { ...scope, localMessageId: assistant.localMessageId, role: 'assistant', seq: assistant.seq }, 20000, board)
       if (!a || a.requestId !== u.requestId || a.localRunId !== u.localRunId || a.runId !== u.runId || a.seq <= u.seq) return null
       const id = requireThread(clientThreadId).local_conversation_id, r = q.run.get(id, a.localRunId), run = r && parse(r.public_json)
-      if (!run || run.status !== 'completed' || run.engine?.id !== 'codex' || run.runId !== a.runId || run.requestId !== u.requestId ||
+      if (!run || run.status !== 'completed' || !(run.engine?.id === 'codex' || (board?.claude === true && run.engine?.id === 'claude')) || run.runId !== a.runId || run.requestId !== u.requestId ||
           run.conversationId !== conversationId || run.profileBinding?.profileId !== agentId || (board ? (run.board?.roomClientThreadId !== board.roomClientThreadId || run.board?.profileId !== agentId) : run.board) || run.stateless || run.truncated || run.error) return null
-      const finals = run.messages?.filter(m => m.role === 'assistant' && m.phase === 'final_answer')
+      const claude = run.engine?.id === 'claude'
+      const finals = run.messages?.filter(m => m.role === 'assistant' && (claude ? m.phase == null || m.phase === 'final_answer' : m.phase === 'final_answer'))
       if (finals?.length !== 1 || finals[0].localMessageId !== assistant.localMessageId || finals[0].completionConfirmed !== true || finals[0].text !== a.quote) return null
       const terminal = db.prepare("SELECT seq,json_extract(details_json,'$.status') AS status FROM events WHERE local_conversation_id=? AND event='run.completed' AND local_run_id=? AND run_id=? AND request_id=? ORDER BY seq DESC LIMIT 1").get(id, u.localRunId, a.runId, u.requestId)
       return terminal?.status === 'completed' && terminal.seq > a.seq ? { user: u, assistant: a } : null

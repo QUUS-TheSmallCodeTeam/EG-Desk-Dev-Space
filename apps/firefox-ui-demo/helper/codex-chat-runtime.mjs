@@ -1658,7 +1658,7 @@ export class CodexChatRuntime {
     if (publicEvent.durable && event === 'message.completed' && details.role === 'assistant' && localMessageId)
       this.speechRuns.get(run)?.record(localMessageId, 'assistant', details.text, [], speechEventSeq)
     const topic = this.topicRuns.get(run)
-    if (topic && publicEvent.durable && event === 'message.completed' && details.role === 'assistant' && details.phase === 'final_answer' && details.completionConfirmed === true)
+    if (topic && publicEvent.durable && event === 'message.completed' && details.role === 'assistant' && (details.phase === 'final_answer' || (details.phase == null && this.runEngine(run) === 'claude' && process.env.EGDESK_BOARD_TOPIC_CLAUDE === 'on')) && details.completionConfirmed === true)
       topic.final = { localMessageId, seq: speechEventSeq }
     if (topic && event === 'run.completed') {
       this.topicRuns.delete(run)
@@ -5295,7 +5295,7 @@ export class CodexChatRuntime {
       if (boardMember && !boardAuth) return null
       // A Board member's first turn has no native conversation yet: its record is keyed to the local thread, and each pair is checked against the native conversation it ran in.
       const recordRoom = boardAuth ? thread : cid
-      if (boardAuth && (!recordRoom || !agentId || !key || !context.localRunId || !this.storeHealthy || context.engine.id !== 'codex' || context.channelKind !== 'board' ||
+      if (boardAuth && (!recordRoom || !agentId || !key || !context.localRunId || !this.storeHealthy || !this.boardTopicEngineOk(context.engine.id) || context.channelKind !== 'board' ||
           context.executionPolicy || context.stateless || setup?.mode() !== 'on' || setup.configured() !== true ||
           typeof setup.topicRecipient !== 'function' || !this.store?.topicPairSource || this.store.getAcceptedText(thread, context.requestId) !== body.message)) return null
       if (!boardAuth && (!cid || !agentId || !key || !context.localRunId || !this.storeHealthy || context.engine.id !== 'codex' ||
@@ -5498,10 +5498,12 @@ export class CodexChatRuntime {
   boardTopicScope(boardId, room, thread, profile, base) {
     return { ownerKey: this.memoryOwnerKeyFor(room, base), agentId: profile, clientThreadId: 'egdesk-board-scope:' + JSON.stringify([boardId, room, thread]) }
   }
+  // Round m (L168, flag EGDESK_BOARD_TOPIC_CLAUDE, default off): a Claude Board member may keep and reuse a topic record by the same rules as a Codex member (needs EGDESK_BOARD_TOPIC and EGDESK_BOARD_CONSENT).
+  boardTopicEngineOk(engineId) { return engineId === 'codex' || (engineId === 'claude' && process.env.EGDESK_BOARD_TOPIC_CLAUDE === 'on') }
   boardTopicAuthority(body, context) {
     try {
       if (process.env.EGDESK_BOARD_TOPIC !== 'on' || process.env.EGDESK_BOARD_CONSENT !== 'on' || !context.board || context.stateless || !this.storeHealthy ||
-          context.engine?.id !== 'codex' || typeof this.store?.topicPairSource !== 'function') return null
+          !this.boardTopicEngineOk(context.engine?.id) || typeof this.store?.topicPairSource !== 'function') return null
       const profile = context.profileRun?.binding?.profileId, thread = idText(context.clientThreadId)
       const room = idText(context.board.roomClientThreadId) ?? idText(context.board.room)
       if (!profile || !thread || !room || context.board.profileId !== profile || !context.localMessageId || !context.localRunId || !context.ownerHash) return null
@@ -5529,10 +5531,10 @@ export class CodexChatRuntime {
       const dm = { scope, assertCurrent, topicRecipient: () => {
         assertCurrent()
         if (this.decisionContext?.configured() !== true) return null
-        const fp = this.decisionContext.topicRecipient?.({ engineId: 'codex', engineProfileId, ownerKey: base })
+        const fp = this.decisionContext.topicRecipient?.({ engineId: context.engine.id, engineProfileId, ownerKey: base })
         return typeof fp === 'string' && /^[0-9a-f]{64}$/.test(fp) ? fp : null
       } }
-      return { dm, board: { roomClientThreadId: room, boardId }, reuse: this.boardConsentAllows({}, context, 'topicReuse') }
+      return { dm, board: { roomClientThreadId: room, boardId, ...(context.engine.id === 'claude' ? { claude: true } : {}) }, reuse: this.boardConsentAllows({}, context, 'topicReuse') }
     } catch { return null }
   }
 
@@ -5541,7 +5543,8 @@ export class CodexChatRuntime {
     const evidence = this.decisionContext?.memoryEvidence
     if (!evidence?.clearTopic || !room || !boardId || !Array.isArray(profileIds)) return 0
     let n = 0
-    const keys = ownerKeys ?? [(() => { try { return this.engineOwnerKey('codex', null) } catch { return null } })()] // outside a turn only the default Codex account is known
+    const keys = ownerKeys ?? [(() => { try { return this.engineOwnerKey('codex', null) } catch { return null } })(),
+      ...(process.env.EGDESK_BOARD_TOPIC_CLAUDE === 'on' ? [(() => { try { return this.engineOwnerKey('claude', null) } catch { return null } })()] : [])] // outside a turn only the default Codex (and with the Claude flag, Claude) account is known
     for (const profile of profileIds) for (const engineKey of keys) {
       if (!engineKey) continue
       for (const thread of [room, boardMemberThreadId(room, profile)]) { try { if (evidence.clearTopic(this.boardTopicScope(boardId, room, thread, profile, engineKey)) === true) n++ } catch { /* erased or never kept */ } }

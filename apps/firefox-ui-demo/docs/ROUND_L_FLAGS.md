@@ -30,6 +30,7 @@
 | `EGDESK_DECISION_PROVIDER_AUTO` | 꺼짐 | `EGDESK_DECISION_PROVIDER`가 없을 때 Gemini 키가 있으면 Gemini, 없으면 OpenAI로 정한다. 명시한 `EGDESK_DECISION_PROVIDER`가 늘 이긴다. | 없음 | L110 | 끄고 둠: 필요 없다(제공자를 명시함) | 끔 |
 | `EGDESK_DECISION_PROVIDER_UI` | 꺼짐 | 설정 화면에 결정 모델 제공자 상태 줄과 제공자별 키 저장·지우기를 보인다. 키 파일의 키가 있으면 그 키가 이기고 덮어쓰지 않는다. 주 제공자 이름을 패널 제목과 선택 패널에 쓴다(L133). | 없음 | L121, L133 | OK: '결정 모델 · Gemini', 상태 줄 | 켬 |
 | `EGDESK_BOARD_TOPIC` | 꺼짐 | Board 동의 메뉴에 '주제 기억 저장'과 '저장한 주제 기억 재사용' 두 선택지를 더한다. (Board, 방, 스레드, Agent)별로 저장·재사용하며 Codex 멤버만 해당한다. Agent를 명단에서 빼거나 방을 다른 Board로 옮기면 저장본이 함께 간다. | `EGDESK_BOARD_CONSENT` | L126 | 끄고 둠: 시험만 했다 | 끔 |
+| `EGDESK_BOARD_TOPIC_CLAUDE` | 꺼짐 | Claude Board 멤버도 Codex 멤버와 같은 규칙으로 주제 기억을 저장·재사용한다(허락 항목은 같음, 새 문구 없음). Claude 답은 phase 없는 한 건짜리 최종 답으로 쌍 검증한다. 결정 모델 recipient는 Claude 계정이 있으면 같은 Decisions 키 지문. | `EGDESK_BOARD_TOPIC`, `EGDESK_BOARD_CONSENT` | L168 | 끄고 둠: 시험만 했다 | 끔 |
 | `EGDESK_BOARD_CHAT_RESTORE` | 꺼짐 | 다시 시작한 뒤 Board 안의 채팅 카드가 저장된 같은 대화로 다시 열린다. 저장된 대화가 없거나 다른 채팅 카드가 열려 있으면 이전 확인 카드가 그대로 남는다. 화면만 바뀐다. | 없음 | L127 | OK: 재시작 뒤 Board 안 채팅 카드가 같은 대화로 복원 | 켬 |
 | `EGDESK_CLAUDE_STABLE_RESUME` | 꺼짐(개발자 플래그) | 살아 있는 일반 Claude 프로세스가, 같은 내용인데 새로 만든 도구 배열 때문에 끝나지 않게 한다. 도구 등을 참조가 아닌 내용으로 비교한다. 일회성 대화의 프로세스 종료는 종류와 이유를 남긴다(L131). | 없음 | L131, L137 | OK(약한 근거): 켠 뒤 resume_flags 재시작 0회 | 켬 |
 
