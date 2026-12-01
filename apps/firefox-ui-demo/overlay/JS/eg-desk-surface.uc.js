@@ -21930,6 +21930,22 @@
     const chatCardResizeObserver = new ResizeObserver(syncChatCardLayoutMode);
     chatCardResizeObserver.observe(card);
     queueMicrotask(syncChatCardLayoutMode);
+    // Lane HDR2 (EGDESK_DESIGN_HEADER_ONE): while the one-line head is on, the conversation head row keeps room for the bar's two ends.
+    // The room is measured from the bar's parts (never guessed) whenever one of them changes size. Off: a class read, no write.
+    const headOneTitleGroup = header.querySelector('.egd-chat-card-title-group');
+    const headOneActions = header.querySelector('.egd-chat-card-actions');
+    const syncHeadOneEnds = () => {
+      if (typeof StructHeaderOne === 'undefined' || !StructHeaderOne?.applyHeadEnds) return;
+      StructHeaderOne.applyHeadEnds(card, document.documentElement, () => {
+        const bar = header.getBoundingClientRect();
+        const endPart = [boardMetadata, boardMenu, headOneActions].find(part => part && !part.hidden && part.getClientRects().length > 0);
+        if (!headOneTitleGroup || !endPart) return null;
+        return { barLeft: bar.left, barRight: bar.right, barWidth: header.offsetWidth,
+          startRight: headOneTitleGroup.getBoundingClientRect().right, endLeft: endPart.getBoundingClientRect().left };
+      });
+    };
+    const headOneResizeObserver = new ResizeObserver(syncHeadOneEnds);
+    for (const part of [header, headOneTitleGroup, boardMetadata, boardMenu, headOneActions]) if (part) headOneResizeObserver.observe(part);
 
     if (state.codexBridge) {
       mountCodexHUD(body, state.codexBridge, {
@@ -21972,6 +21988,24 @@
       ev.preventDefault();
     });
     installCardHeaderFullscreenToggle(card, header);
+    // Lane HDR2 (EGDESK_DESIGN_HEADER_ONE): the conversation head row is part of the one line, so its free room drags and
+    // maximizes the window as the bar does. Off (no root class): headOneDragRow is null and both listeners return at once.
+    const headOneRow = (ev) => (typeof StructHeaderOne !== 'undefined' && StructHeaderOne?.headOneDragRow?.(ev.target, document.documentElement)) || null;
+    body.addEventListener('mousedown', (ev) => {
+      if (!headOneRow(ev)) return;
+      if (startPanIfNeeded(ev)) return;
+      if (ev.button !== 0 || isCardFullscreen(card)) return;
+      focusCard();
+      drag = { x: ev.clientX, y: ev.clientY, left: card.offsetLeft, top: card.offsetTop };
+      ev.preventDefault();
+    });
+    body.addEventListener('dblclick', (ev) => {
+      if (ev.button !== 0 || !headOneRow(ev)) return;
+      focusCanvasCard(card);
+      toggleCardFullscreen(card);
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
     // Eight edges resize the window down to its CSS minimum, as on other Desk Windows.
     let resize = null;
     for (const hit of resizeHits) {
@@ -22037,6 +22071,7 @@
       unsubscribeFrameTitle = null;
       dismissBoardMembershipSuggestion(card);
       try { chatCardResizeObserver.disconnect(); } catch {}
+      try { headOneResizeObserver.disconnect(); } catch {}
       try { controlObserver?.disconnect(); } catch {}
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
@@ -33106,7 +33141,10 @@
         if (edges && typeof edges === 'object') beginGesture(card, 'resize', { edges, free: ev.altKey });
         return;
       }
-      const header = ev.target.closest(HEADER_SELECTOR);
+      // Lane HDR2 (EGDESK_DESIGN_HEADER_ONE): while the one-line head is on, a Chat window's conversation head row starts the move
+      // gesture too (HEADER_SELECTOR keeps every part it had). Off: headOneDragRow is null.
+      const header = ev.target.closest(HEADER_SELECTOR)
+        || (typeof StructHeaderOne !== 'undefined' && StructHeaderOne?.headOneDragRow?.(ev.target, document.documentElement)) || null;
       if (header && card.contains(header)) {
         if (!ev.target.closest(NO_DRAG_SELECTOR)) {
           if (shiftSelect) {
