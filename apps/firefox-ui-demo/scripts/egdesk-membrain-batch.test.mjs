@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { main, parseArgs, buildClient } from './egdesk-membrain-batch.mjs'
-import { MEMBRAIN_FLAG_OPTIONS, MEMBRAIN_FLAGS_NOT_MODELED, BATCH_CLIENT_FLAGS, appLabel, graphChange, judgeAgainstLabel, membrainOptionsFromFlags, normalizeFlagName, openWorkingStore, parseFlagFile, parseFlagWords, readLabels, readTurns, recordingClient, repoRootOf, assertOutsideRepos } from '../helper/egdesk-membrain-batch.mjs'
+import { MEMBRAIN_FLAG_OPTIONS, MEMBRAIN_FLAGS_NOT_MODELED, BATCH_CLIENT_FLAGS, appLabel, graphChange, judgeAgainstLabel, membrainOptionsFromFlags, normalizeFlagName, openWorkingStore, parseFlagFile, parseFlagWords, readLabels, readTurns, recordingClient, repoRootOf, assertOutsideRepos, isRateLimited } from '../helper/egdesk-membrain-batch.mjs'
 import { openOntologyStore } from '../helper/egdesk-ontology-store.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -123,7 +123,7 @@ test('replay with labels: confirms only where the expected label equals the prop
   assert.equal(rows[0].confirmed, true); assert.equal(rows[0].expected.verdict, 'right')
   assert.equal(rows[1].expected.label, 'wrong') // the app did not propose a fact (facts flag off)
   const summary = fs.readFileSync(path.join(out, 'summary.md'), 'utf8')
-  assert.match(summary, /기대 라벨 2개 중 맞음 1, 틀림 1 \(종류 틀림 1, 대상 틀림 0\)/)
+  assert.match(summary, /기대 라벨 2개\(판정한 턴만\) 중 맞음 1, 틀림 1 \(종류 틀림 1, 대상 틀림 0\)/)
   assert.match(summary, /\| r1 .* \| 맞음 \|/)
   assert.match(summary, /틀림\(종류\)/)
 })
@@ -177,7 +177,7 @@ test('limit, only, max-calls, pause; keys: missing key is exit 3, a key file wor
   assert.equal(limited.code, 0); assert.equal(rowsOf(path.join(dir, 'o1')).length, 1)
   const capped = await run(['--turns', turns, '--seed', 'full', '--max-calls', '1', '--out', path.join(dir, 'o2')], { clientOverride: fakeClient() })
   assert.equal(capped.code, 0)
-  assert.ok(rowsOf(path.join(dir, 'o2')).some(row => row.status === 'fallback'))
+  assert.ok(rowsOf(path.join(dir, 'o2')).some(row => row.status === 'not_judged' && row.reason === 'call_limit')) // L158b: a failed call is not 'no proposal'
   const noKey = await run(['--turns', turns, '--seed', 'full', '--out', path.join(dir, 'o3')], { env: {} })
   assert.equal(noKey.code, 3); assert.match(noKey.err.join('\n'), /no gemini|no openai/)
   const secret = 'AIzaSyFAKEKEYVALUE0123456789abcdef'
@@ -211,6 +211,102 @@ test('recordingClient: pause between calls and the closed limit', async () => {
   await assert.rejects(() => rec.decide({ input: 'x', questions: [] }), e => e.code === 'not_configured')
   assert.equal(waits.length, 1); assert.ok(waits[0] > 0 && waits[0] <= 50)
   assert.deepEqual(rec.take().map(c => c.error ?? null), [null, null, 'call_limit'])
+})
+
+// ---- L158b: rate limits, rpm, not_judged, rerun ----
+const rateLimited = () => Object.assign(new Error('limit'), { code: 'rate_limited' })
+const okAnswer = { answers: {}, usage: null }
+
+test('retry: rate_limited twice then ok = retries 2 with waits 5s and 15s; retryAfterMs wins; a non-limit error is not retried', async () => {
+  const waits = []; let n = 0
+  const inner = { decide: async () => { if (++n <= 2) throw rateLimited(); return okAnswer } }
+  const rec = recordingClient(inner, { sleep: async ms => { waits.push(ms) }, now: () => 0 })
+  await rec.decide({ input: 'x', questions: [] })
+  assert.deepEqual(waits, [5000, 15000]); assert.equal(n, 3)
+  const [call] = rec.take(); assert.equal(call.retries, 2); assert.equal(call.error, undefined)
+  const waits2 = []; let m = 0
+  const given = { decide: async () => { if (++m === 1) throw Object.assign(rateLimited(), { retryAfterMs: 7300 }); return okAnswer } }
+  await recordingClient(given, { sleep: async ms => { waits2.push(ms) }, now: () => 0 }).decide({ input: 'x', questions: [] })
+  assert.deepEqual(waits2, [7300])
+  let k = 0
+  const other = recordingClient({ decide: async () => { k++; throw Object.assign(new Error('bad'), { code: 'invalid_key' }) } }, { sleep: async () => {}, now: () => 0 })
+  await assert.rejects(() => other.decide({ input: 'x', questions: [] }))
+  assert.equal(k, 1)
+})
+
+test('retry: three waits all failing leaves the call failed (rateLimited) after 4 sends; 429 / RESOURCE_EXHAUSTED wording counts too', async () => {
+  const waits = []; let n = 0
+  const rec = recordingClient({ decide: async () => { n++; throw Object.assign(new Error('RESOURCE_EXHAUSTED: quota'), { status: 429 }) } }, { sleep: async ms => { waits.push(ms) }, now: () => 0 })
+  await assert.rejects(() => rec.decide({ input: 'x', questions: [] }))
+  assert.equal(n, 4); assert.deepEqual(waits, [5000, 15000, 45000])
+  const [call] = rec.take(); assert.equal(call.rateLimited, true); assert.equal(call.retries, 3)
+  assert.equal(isRateLimited(new Error('Quota exceeded: RESOURCE_EXHAUSTED')), true); assert.equal(isRateLimited(Object.assign(new Error('x'), { code: 'timeout' })), false)
+})
+
+test('rpm: no more than n real sends in any 60 s (fake clock; retries count too); pause-ms still applies', async () => {
+  let clock = 1_000_000; const sends = []
+  const sleep = async ms => { clock += ms }
+  const rec = recordingClient({ decide: async () => { sends.push(clock); return okAnswer } }, { rpm: 3, now: () => clock, sleep })
+  for (let i = 0; i < 7; i++) await rec.decide({ input: 'x', questions: [] })
+  for (const at of sends) assert.ok(sends.filter(other => other >= at && other < at + 60_000).length <= 3)
+  assert.ok(sends[3] - sends[0] >= 60_000)
+  const spaced = []; clock = 5_000_000
+  const paused = recordingClient({ decide: async () => { spaced.push(clock); return okAnswer } }, { pauseMs: 500, rpm: 100, now: () => clock, sleep })
+  await paused.decide({ input: 'x', questions: [] }); await paused.decide({ input: 'x', questions: [] })
+  assert.ok(spaced[1] - spaced[0] >= 500)
+})
+
+test('not_judged: a turn whose call failed after the retries is left out of every count; judged turns keep theirs', async t => {
+  const dir = tmp(t), out = path.join(dir, 'out')
+  const turns = writeTurns(dir, [TURNS[0], { id: 'r6', text: '실패하는 문장' }])
+  const labels = path.join(dir, 'labels.jsonl')
+  fs.writeFileSync(labels, ['{"id":"r1","label":"complete","subject":"회사 서버"}', '{"id":"r6","label":"none"}'].join('\n') + '\n')
+  const good = fakeClient()
+  const client = { decide: async request => { if (String(request.input).includes('실패하는')) throw rateLimited(); return good.decide(request) } }
+  const rec = out // the CLI wraps the client in recordingClient with the real 5/15/45 s waits; shorten them through the helper's constant
+  const { runBatch, stubTextWriter } = await import('../helper/egdesk-membrain-batch.mjs')
+  const working = openWorkingStore({ seed: 'full', seedGraph: JSON.parse(fs.readFileSync(path.join(HERE, '../overlay/resources/ontology/graph.json'), 'utf8')) })
+  t.after(() => working.cleanup())
+  const recorder = recordingClient(client, { sleep: async () => {}, now: () => 0 })
+  const result = await runBatch({ turns: readTurns(fs.readFileSync(turns, 'utf8')), store: working.store, client: recorder, writeText: stubTextWriter(), labels: readLabels(fs.readFileSync(labels, 'utf8')) })
+  const [a, b] = result.rows
+  assert.equal(a.status, 'proposal'); assert.equal(b.status, 'not_judged'); assert.equal(b.reason, 'rate_limited'); assert.equal(b.label, 'none'); assert.equal(b.retries, 3); assert.equal(b.expected, undefined)
+  assert.equal(result.summary.notJudged, 1); assert.equal(result.summary.judged, 1); assert.equal(result.summary.right, 1); assert.equal(result.summary.wrong, 0)
+  assert.deepEqual(result.summary.byLabel, { complete: 1 })
+  assert.equal(rec, out)
+})
+
+test('rerun: only not_judged / fallback / error turns are asked again; the rest is carried over unchanged; counts are recomputed; summary starts with the not-judged count', async t => {
+  const dir = tmp(t)
+  const turnsFile = writeTurns(dir, [TURNS[0], TURNS[1], { id: 'r7', text: '세 번째 문장' }])
+  const labels = path.join(dir, 'labels.jsonl')
+  fs.writeFileSync(labels, ['{"id":"r1","label":"complete","subject":"회사 서버"}', '{"id":"r2","label":"none"}', '{"id":"r7","label":"none"}'].join('\n') + '\n')
+  const previous = path.join(dir, 'previous.jsonl')
+  const kept = { id: 'r1', text: TURNS[0].user.text, mode: 'single', status: 'proposal', label: 'complete', kind: 'complete', title: '회사 서버 · 미래', confirmText: 'KEPT-AS-IS', calls: [] }
+  const oldFallback = { id: 'r2', text: TURNS[1].text, mode: 'single', status: 'fallback', label: 'none', calls: [{ error: 'rate_limited' }], expected: { label: 'right', verdict: 'right' } }
+  const oldNotJudged = { id: 'r7', text: '세 번째 문장', mode: 'single', status: 'not_judged', label: 'none', reason: 'rate_limited', calls: [] }
+  fs.writeFileSync(previous, [kept, oldFallback, oldNotJudged].map(r => JSON.stringify(r)).join('\n') + '\n')
+  const client = fakeClient(NOT_A_PLAN); const out = path.join(dir, 'out')
+  const { code } = await run(['--turns', turnsFile, '--seed', 'full', '--labels', labels, '--rerun', previous, '--out', out], { clientOverride: client })
+  assert.equal(code, 0)
+  assert.equal(client.calls.length >= 2, true)
+  assert.ok(client.calls.every(call => !String(call.input).includes('회사 서버를 서버 랙으로')))
+  const rows = rowsOf(out)
+  assert.deepEqual(rows.map(r => r.id), ['r1', 'r2', 'r7'])
+  assert.equal(rows[0].confirmText, 'KEPT-AS-IS'); assert.equal(rows[0].expected.verdict, 'right')
+  assert.equal(rows[1].status, 'none'); assert.equal(rows[2].status, 'none')
+  const summary = fs.readFileSync(path.join(out, 'summary.md'), 'utf8')
+  assert.match(summary.split('\n')[2], /^- 판정 못함 0턴 \/ 전체 3턴/)
+  assert.match(summary, /재실행: 2턴을 다시 돌렸고 1턴은 이전 결과를 그대로 가져옴/)
+  assert.match(summary, /기대 라벨 3개\(판정한 턴만\) 중 맞음 3, 틀림 0/)
+  const bad = await run(['--turns', turnsFile, '--seed', 'full', '--mode', 'replay', '--rerun', previous, '--out', path.join(dir, 'o2')], { clientOverride: client })
+  assert.equal(bad.code, 2)
+})
+
+test('rpm option: default 20, parsed as a positive integer', () => {
+  assert.equal(parseArgs(['--turns', 't', '--seed', 'full', '--out', 'o']).rpm, 20)
+  assert.equal(parseArgs(['--turns', 't', '--seed', 'full', '--out', 'o', '--rpm', '5']).rpm, 5)
+  assert.throws(() => parseArgs(['--turns', 't', '--seed', 'full', '--out', 'o', '--rpm', '0']), /positive integer/)
 })
 
 test('graphChange: added, removed, changed and new log rows', () => {

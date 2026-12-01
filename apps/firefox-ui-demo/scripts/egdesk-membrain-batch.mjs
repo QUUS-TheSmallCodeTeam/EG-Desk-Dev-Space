@@ -18,6 +18,9 @@
 // Client  --key-file gemini=<env file> [--key-file openai=<file>]   --data-dir <EG-Desk data dir> (OpenAI credential file, read only; for the fallback)
 //         --provider gemini|openai (default: gemini when it has a key, else openai)   --bars app|gemini|openai (default app: the bridge passes no bars)
 //         --timeout-ms N (default 10000; the app's own default is shorter)   --pause-ms N   --limit N (turns)   --max-calls N   --only id,id   --dry (build and check the requests, send nothing)
+// Limits  --rpm N (default 20): at most N real sends in any 60 s, retries included. A rate_limited / 429 / RESOURCE_EXHAUSTED call is sent again after 5 s, 15 s, 45 s (the provider's retryAfterMs wins);
+//         still failing = the turn is status 'not_judged' (listed first in summary.md, left out of the right/wrong counts, never counted as 'no proposal').
+//         --rerun <earlier results.jsonl> (single mode): only its not_judged / fallback / error turns are asked again; the other turns are carried over unchanged into the new results.jsonl and summary.md.
 // Output  --out <folder> (refused inside any git repository)   results.jsonl, summary.md (+ requests.jsonl with --dry)
 //         --labels <jsonl> [--label-column A|B]   expected labels ({ id, label, subject } or columns A/B) → right/wrong counts
 // Keys are never printed or written. Exit: 0 done, 2 usage, 3 no usable decision client (nothing sent).
@@ -27,12 +30,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createDecisionClient, DECISION_PROVIDERS } from '../helper/egdesk-decision-client.mjs'
 import { createFallbackDecisionClient, providerThresholds } from '../helper/egdesk-decision-provider-fallback.mjs'
 import { assertNoSecrets } from '../helper/egdesk-decision-compare.mjs'
-import { assertOutsideRepos, membrainOptionsFromFlags, MEMBRAIN_FLAGS_NOT_MODELED, openWorkingStore, parseFlagFile, parseFlagWords, readLabels, readTurns, recordingClient, runBatch, stubTextWriter } from '../helper/egdesk-membrain-batch.mjs'
+import { assertOutsideRepos, judgeRows, membrainOptionsFromFlags, MEMBRAIN_FLAGS_NOT_MODELED, mergeRerun, needsRerun, openWorkingStore, parseFlagFile, parseFlagWords, readLabels, readTurns, recordingClient, runBatch, stubTextWriter, summarize } from '../helper/egdesk-membrain-batch.mjs'
 import { readProviderKey } from './egdesk-decision-compare.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const SEED_GRAPH = path.join(HERE, '../overlay/resources/ontology/graph.json')
-const VALUE_OPTIONS = new Set(['--turns', '--graph', '--ontology-db', '--seed', '--flags', '--flags-file', '--mode', '--apply', '--writer', '--key-file', '--data-dir', '--provider', '--bars', '--timeout-ms', '--pause-ms', '--limit', '--max-calls', '--only', '--out', '--labels', '--label-column'])
+const VALUE_OPTIONS = new Set(['--turns', '--graph', '--ontology-db', '--seed', '--flags', '--flags-file', '--mode', '--apply', '--writer', '--key-file', '--data-dir', '--provider', '--bars', '--timeout-ms', '--pause-ms', '--limit', '--max-calls', '--only', '--out', '--labels', '--label-column', '--rpm', '--rerun'])
 class Usage extends Error {}
 
 export function parseArgs(argv) {
@@ -56,7 +59,8 @@ export function parseArgs(argv) {
   if (!['A', 'B'].includes(opts.labelColumn)) throw new Usage('--label-column must be A or B')
   if (opts.seed && !['system', 'full'].includes(opts.seed)) throw new Usage('--seed must be system or full')
   if ([opts.seed, opts.graph, opts.ontologyDb].filter(Boolean).length !== 1) throw new Usage('give exactly one of --seed, --graph, --ontology-db')
-  for (const name of ['timeoutMs', 'pauseMs', 'limit', 'maxCalls']) {
+  if (opts.rerun && opts.mode !== 'single') throw new Usage('--rerun needs --mode single (a replay depends on the order of the turns)')
+  for (const name of ['timeoutMs', 'pauseMs', 'limit', 'maxCalls', 'rpm']) {
     if (opts[name] === undefined) continue
     const n = Number(opts[name])
     if (!Number.isSafeInteger(n) || n < (name === 'pauseMs' ? 0 : 1)) throw new Usage(`--${name.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)} must be a positive integer`)
@@ -64,6 +68,7 @@ export function parseArgs(argv) {
   }
   opts.timeoutMs ??= 10000
   opts.pauseMs ??= 0
+  opts.rpm ??= 20
   return opts
 }
 
@@ -73,19 +78,22 @@ const first = (text, n) => { const chars = [...cell(text)]; return chars.length 
 /** What the judgments said, short: each call's answers ("question:value 0.95"), or the reason nothing was asked. */
 export function judgmentSummary(row) {
   const answers = (row.calls ?? []).flatMap(call => call.answers ?? (call.error ? [`(${call.error})`] : []))
-  if (!answers.length) return row.reason ? `(${row.reason})` : '(질문 없음)'
-  return answers.join('; ')
+  const retried = row.retries ? ` [재시도 ${row.retries}]` : ''
+  if (!answers.length) return (row.reason ? `(${row.reason})` : '(질문 없음)') + retried
+  return answers.join('; ') + retried
 }
-const didWhat = row => (row.status === 'proposal' ? row.confirmText : row.status === 'applied' ? '이미 기록됨(제안 없음)' : row.status === 'error' ? `오류: ${row.reason}` : '제안 없음')
+const didWhat = row => (row.status === 'not_judged' ? `판정 못함(호출 실패: ${row.reason})` : row.status === 'proposal' ? row.confirmText : row.status === 'applied' ? '이미 기록됨(제안 없음)' : row.status === 'error' ? `오류: ${row.reason}` : '제안 없음')
 
 export function renderSummary({ rows, summary, meta }) {
   const lines = [`# MemBrain 일괄 실행 결과`, '',
+    `- 판정 못함 ${summary.notJudged}턴 / 전체 ${summary.turns}턴 (결정 호출이 재시도 후에도 실패한 턴. 종류별 수와 맞음/틀림 집계에서 뺌)${summary.retries ? `; 재시도 ${summary.retries}회` : ''}`,
+    ...(meta.rerun ? [`- 재실행: ${meta.rerun.again}턴을 다시 돌렸고 ${meta.rerun.kept}턴은 이전 결과를 그대로 가져옴`] : []),
     `- 시작: ${meta.start} / 모드: ${meta.mode}${meta.mode === 'replay' ? ` (적용: ${meta.apply})` : ''} / 결정 client: ${meta.provider}${meta.fallback ? ` + 대체 ${meta.fallback}` : ''} / 글쓰기: ${meta.writer}`,
     `- 켠 플래그: ${meta.flags.length ? meta.flags.join(', ') : '(없음)'}${meta.notModeled.length ? ` (이 도구가 흉내 내지 않음: ${meta.notModeled.join(', ')})` : ''}`,
     `- 턴 ${summary.turns}개, 결정 호출 ${summary.calls}회. 종류별: ${Object.entries(summary.byLabel).map(([k, v]) => `${k} ${v}`).join(', ')}. 상태별: ${Object.entries(summary.byStatus).map(([k, v]) => `${k} ${v}`).join(', ')}`]
   if (meta.mode === 'replay' && meta.writer === 'stub') lines.push('- 주의: 본문 글쓰기는 오프라인 대용 글이라 그래프 구조 변화만 의미가 있습니다.')
   if (meta.dry) lines.push('- dry: 요청만 만들고 보내지 않았습니다(턴마다 첫 질문까지만 만들어짐).')
-  if (summary.judged) lines.push(`- 기대 라벨 ${summary.judged}개 중 맞음 ${summary.right}, 틀림 ${summary.wrong} (종류 틀림 ${summary.labelOnlyWrong}, 대상 틀림 ${summary.subjectWrong})`)
+  if (summary.judged) lines.push(`- 기대 라벨 ${summary.judged}개(판정한 턴만) 중 맞음 ${summary.right}, 틀림 ${summary.wrong} (종류 틀림 ${summary.labelOnlyWrong}, 대상 틀림 ${summary.subjectWrong})`)
   lines.push('')
   const head = ['id', '문장(앞 60자)', '앱이 한 일', '판정 요약', ...(meta.mode === 'replay' ? ['그래프 변화'] : []), ...(summary.judged ? ['기대 라벨', '맞음/틀림'] : [])]
   lines.push(`| ${head.join(' | ')} |`, `| ${head.map(() => '---').join(' | ')} |`)
@@ -121,8 +129,9 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
   }
   let outDir
   try { outDir = assertOutsideRepos(opts.out, [HERE, cwd]) } catch (error) { printError(error.message); return 2 }
-  let flags = {}, turns, labels = null, applyLabels = null
+  let flags = {}, turns, labels = null, applyLabels = null, previousRows = null
   try {
+    if (opts.rerun) previousRows = fs.readFileSync(path.resolve(opts.rerun), 'utf8').split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line))
     if (opts.flagsFile) flags = { ...flags, ...parseFlagFile(fs.readFileSync(path.resolve(opts.flagsFile), 'utf8')) }
     if (opts.flags) flags = { ...flags, ...parseFlagWords(opts.flags) }
     turns = readTurns(fs.readFileSync(path.resolve(opts.turns), 'utf8'))
@@ -132,6 +141,8 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
   if (opts.only) { const ids = new Set(opts.only.split(',').map(s => s.trim())); turns = turns.filter(t => ids.has(t.id)) }
   if (opts.limit) turns = turns.slice(0, opts.limit)
   const maxCalls = opts.maxCalls ?? Infinity
+  const allTurns = turns
+  if (previousRows) { const redo = new Set(previousRows.filter(needsRerun).map(row => String(row.id))); const have = new Set(previousRows.map(row => String(row.id))); turns = turns.filter(turn => redo.has(turn.id) || !have.has(turn.id)) }
   // client: dry builds nothing that sends; otherwise keys are needed
   let built = { secrets: [], provider: 'dry', fallback: null, fallbackActive: null }
   if (!opts.dry) {
@@ -150,12 +161,14 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
   try { working = openWorkingStore({ ...(opts.seed ? { seed: opts.seed, seedGraph } : opts.graph ? { graph: JSON.parse(fs.readFileSync(path.resolve(opts.graph), 'utf8')) } : { dbFile: opts.ontologyDb }) }) } catch (error) { printError(String(error.message ?? error)); return 2 }
   try {
     let done = 0
-    const recorder = recordingClient(built.client ?? { decide: async () => { throw new Error('no client') } }, { pauseMs: opts.pauseMs, limit: maxCalls, dry: opts.dry })
+    const recorder = recordingClient(built.client ?? { decide: async () => { throw new Error('no client') } }, { pauseMs: opts.pauseMs, limit: maxCalls, dry: opts.dry, rpm: opts.rpm })
     const thresholds = opts.bars === 'app' ? undefined : providerThresholds(opts.bars)
     printError(`${opts.dry ? 'dry: ' : ''}${turns.length} turns, start ${working.label}, mode ${opts.mode}${opts.dry ? '' : `, client ${built.provider}${built.fallback ? `+${built.fallback}` : ''}`}`)
-    const { rows, summary } = await runBatch({ turns, store: working.store, client: recorder, writeText, flags, mode: opts.mode, apply: opts.apply.startsWith('labels:') ? 'labels' : opts.apply, labels, applyLabels, fallbackActive: built.fallbackActive, thresholds, timeoutMs: opts.timeoutMs,
+    const ran = await runBatch({ turns, store: working.store, client: recorder, writeText, flags, mode: opts.mode, apply: opts.apply.startsWith('labels:') ? 'labels' : opts.apply, labels, applyLabels, fallbackActive: built.fallbackActive, thresholds, timeoutMs: opts.timeoutMs,
       onRow: () => { done++; if (turns.length > 20 && done % 20 === 0) printError(`... ${done}/${turns.length}`) } })
-    const meta = { start: working.label, mode: opts.mode, apply: opts.apply.startsWith('labels:') ? 'labels' : opts.apply, provider: built.provider, fallback: built.fallback, writer: opts.mode === 'replay' ? writerName : '(single: 쓰지 않음)', dry: opts.dry,
+    let rows = ran.rows, summary = ran.summary
+    if (previousRows) { rows = mergeRerun(allTurns, previousRows, ran.rows); judgeRows(rows, labels); summary = summarize(rows) }
+    const meta = { rerun: previousRows ? { again: ran.rows.length, kept: rows.length - ran.rows.length } : null, start: working.label, mode: opts.mode, apply: opts.apply.startsWith('labels:') ? 'labels' : opts.apply, provider: built.provider, fallback: built.fallback, writer: opts.mode === 'replay' ? writerName : '(single: 쓰지 않음)', dry: opts.dry,
       flags: Object.entries({ EGDESK_MEMBRAIN_ONTOLOGY: 'on', ...flags }).filter(([, v]) => v === 'on').map(([k]) => k.replace(/^EGDESK_/, '')), notModeled: Object.keys(flags).filter(k => MEMBRAIN_FLAGS_NOT_MODELED.includes(k) && flags[k] === 'on') }
     fs.mkdirSync(outDir, { recursive: true })
     const jsonl = rows.map(row => { const { calls, ...rest } = row; return JSON.stringify({ ...rest, calls: (calls ?? []).map(({ request, ...call }) => call) }) }).join('\n')
