@@ -5862,6 +5862,8 @@
       if (!row) return false;
       const name = row.getAttribute('aria-label');
       if (name) row.title = name;
+      // a <p> has no role that takes a name: role=note lets the focus stop read the name (the same words as the tooltip)
+      if (name) row.setAttribute('role', 'note');
       row.setAttribute('tabindex', '0');
       row.dataset.localmark = 'device';
       return true;
