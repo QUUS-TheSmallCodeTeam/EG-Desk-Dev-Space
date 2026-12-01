@@ -13812,4 +13812,60 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual .egd-board-missing > details > p { margin: 6px 0 0; color: var(--egd-on-surface-variant); font-size: 12px; overflow-wrap: anywhere; }
 /* EGD-DESIGN-V9-RESTORE-END */
 
+/* EGD-DESIGN-V9-MEMOCARD-BEGIN v9 lane MEMOCARD (critique n #14; philosophy P5, P7). A memo card that waits for an answer says
+   so in quiet words, not in a pill: a long Agent name is cut, "답 기다리는 중" and the elapsed time are never cut or hidden.
+   "Chat에서 보기" and "기다리지 않기" keep their place and rest unseen until the card is pointed at, focused, maximised or
+   tabbed into (the seventh pass's resting rule). The three head buttons (해결, 연결, 펼치기/접기) rest the same way; "다시 열기"
+   (the memo is resolved) and an open 연결 menu are facts and stay drawn. A failed question, its buttons, the receipt line
+   and the answers are not touched. Opacity only for what rests: boxes, press areas and Tab order stay. */
+:root.egd-design-virtual {
+  --egdv-v9-memo-rest: 0;
+  --egdv-v9-memo-pill: transparent;
+  --egdv-v9-memo-who: 9em;
+}
+:root.egd-design-virtual .egd-memo-card .egd-memo-ask-pending[data-testid="memo-ask-pending"] {
+  border-color: var(--egdv-v9-memo-pill);
+  background: transparent;
+}
+:root.egd-design-virtual .egd-memo-card .egd-memo-ask-who {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: var(--egdv-v9-memo-who);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-memo-card .egd-memo-ask-fact {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-memo-card button.egd-memo-status:not([hidden]):has(> .egd-memo-ask-fact) {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0 .3em;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-memo-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-memo-ask-pending[data-testid="memo-ask-pending"] > :is(button.egd-memo-ask-open, button.egd-memo-ask-cancel) {
+  opacity: var(--egdv-v9-memo-rest);
+}
+:root.egd-design-virtual .egd-memo-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-desk-window-actions :is(button.egd-memo-resolve:not([aria-pressed="true"]), button.egd-memo-links:not([aria-expanded="true"]), button.egd-memo-toggle) {
+  opacity: var(--egdv-v9-memo-rest);
+}
+:root.egd-design-virtual .egd-memo-card :is(button.egd-memo-ask-open, button.egd-memo-ask-cancel, button.egd-memo-resolve, button.egd-memo-links, button.egd-memo-toggle) {
+  transition: opacity var(--egdv-dur-fast) var(--egdv-ease), background-color var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-memo-card :is(button.egd-memo-ask-open, button.egd-memo-ask-cancel, button.egd-memo-resolve, button.egd-memo-links, button.egd-memo-toggle) { transition: none; }
+/* More contrast or forced colours: nothing rests unseen and the waiting row keeps its edge. */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual {
+    --egdv-v9-memo-rest: 1;
+    --egdv-v9-memo-pill: var(--egd-note-line);
+  }
+}
+/* No pointer to wake them with: the buttons stay drawn. */
+@media (hover: none) {
+  :root.egd-design-virtual { --egdv-v9-memo-rest: 1; }
+}
+/* EGD-DESIGN-V9-MEMOCARD-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
