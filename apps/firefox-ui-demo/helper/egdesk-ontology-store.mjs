@@ -604,7 +604,10 @@ export class OntologyStore {
   // node is that Agent's own record (L104), else common. The change record lists both rows in `added`, so revertChange() deletes exactly them again.
   // Round m (L169, flag EGDESK_MEMBRAIN_NEW_THING): instead of aboutConceptId, newConcept { label, body } creates the thing the fact is about (a concept_handle node, layer runtime, scope as the fact's) in the
   // same transaction; the change record's `added` then lists the concept, the fact and the edge, so revertChange() removes all three.
-  applyFactNote({ aboutConceptId, newConcept, label, text, scope = null, provenance, expectedGraphHash } = {}) {
+  // Round o (lane ONTOCONFLICT, flag EGDESK_MEMBRAIN_CONFLICT): conflict { mode: 'replace'|'conflict', priors: [{ id, source }] } (aboutConceptId only, at most 3 earlier facts of the same thing and scope) adds, in the SAME change record,
+  // one edge new fact --supersedes--> earlier fact (mode replace: the earlier node also gets supersededBy / supersededAt; its value and text stay) or --contradicts--> (mode conflict: both stay, nothing else changes).
+  // The edge carries the date and both sources. Existing formats only (edge payload and node payload are free JSON); revertChange() puts the earlier node back byte for byte (absentBefore) and removes the edges.
+  applyFactNote({ aboutConceptId, newConcept, label, text, scope = null, provenance, expectedGraphHash, conflict = null } = {}) {
     this.#open();
     if (newConcept !== undefined) {
       if (aboutConceptId !== undefined) fail('INVALID_ONTOLOGY_CHANGE', 'give aboutConceptId or newConcept, not both');
@@ -654,7 +657,21 @@ export class OntologyStore {
         provenance: JSON.parse(jsonText(scope ? { ...provenance, scope: 'agent', agentProfileId: scope.agentProfileId } : provenance)), changes: [],
         added: [...(createdThing ? [{ collection: 'nodes', key: createdThing.id, record: createdThing }] : []), { collection: 'nodes', key: id, record }, { collection: 'edges', key: edge.id, record: edge }],
       };
-      this.#writeChanges(graph, [], 'after', entry);
+      if (conflict !== null) {
+        if (!plain(conflict) || (conflict.mode !== 'replace' && conflict.mode !== 'conflict') || newConcept !== undefined || !Array.isArray(conflict.priors) || conflict.priors.length < 1 || conflict.priors.length > 3) fail('INVALID_ONTOLOGY_CHANGE', 'conflict needs a mode and 1..3 earlier facts of an existing thing');
+        const relation = conflict.mode === 'replace' ? 'supersedes' : 'contradicts';
+        for (const prior of conflict.priors) {
+          textId(prior?.id, 'conflict.priors.id');
+          const old = graph.nodes.find(node => node.id === prior.id);
+          if (!old || old.type !== 'fact' || old.about !== aboutConceptId || old.supersededBy) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown earlier fact', 404);
+          if ((old.scope?.agentProfileId ?? null) !== (scope?.agentProfileId ?? null)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown earlier fact', 404);
+          const link = { id: id + ':' + relation + ':' + old.id, source: id, target: old.id, relation, declaredBy: null, kind: relation, at: entry.at,
+            newSource: { changeId: entry.changeId }, oldSource: plain(prior.source) ? JSON.parse(jsonText(prior.source)) : null };
+          entry.added.push({ collection: 'edges', key: link.id, record: link });
+          if (conflict.mode === 'replace') entry.changes.push({ collection: 'nodes', key: old.id, before: {}, after: { supersededBy: id, supersededAt: entry.at }, absentBefore: ['supersededBy', 'supersededAt'] });
+        }
+      }
+      this.#writeChanges(graph, entry.changes, 'after', entry);
       this.#db.exec('COMMIT');
       return { changeId: entry.changeId, kind: 'fact_note', aboutConceptId, changed: createdThing ? 3 : 2, nodeId: id, ...(createdThing ? { thingId: createdThing.id } : {}) };
     } catch (cause) {

@@ -7,6 +7,7 @@ import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, co
 import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_PART } from './egdesk-membrain-branch.mjs'
 import { buildSplitBatch, createProbeClient, createReplayClient } from './egdesk-membrain-split-batch.mjs'
 import { AUTO_CANCEL, AUTO_CORRECT, AUTO_CORRECTION_TURNS, MEMBRAIN_AUTO_TEXT, askCorrection, autoSummary, judgedOf, recordDetail, recordSummary, recordTarget } from './egdesk-membrain-auto.mjs'
+import { CONFLICT_MODES, conflictReceiptText, planConflict } from './egdesk-membrain-conflict.mjs'
 import { windowLogProvenance } from './egdesk-ontology-window-log.mjs'
 import { choiceQuestion, compactText, decisionInput, decisionThresholds, readChoice, RECENT_ONLY_THIS, uniqueOptions } from './egdesk-decision-questions.mjs'
 
@@ -277,7 +278,7 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
 /** Round m (L222): how long after a log row another conversation's identical message still counts as the same Board report. */
 export const BOARD_REPORT_WINDOW_MS = 10 * 60 * 1000
 
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false, research = false, auto = false } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false, research = false, auto = false, conflict = false } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -514,7 +515,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       if (entry.auto !== true || patch?.status !== 'done' || !patch.changeId) return finishJob(doneJob, patch)
       let line = null
       let detail = ''
-      try { const row = target.changeLog().find(item => item?.changeId === patch.changeId); if (row) { const liveGraph = target.readGraph(); line = MEMBRAIN_AUTO_TEXT.recorded(summaryOfRow(row, liveGraph)); detail = recordDetail(row, { graph: liveGraph }) } } catch { line = null }
+      try { const row = target.changeLog().find(item => item?.changeId === patch.changeId); if (row) { const liveGraph = target.readGraph(); line = conflictReceiptText(row, summaryOfRow(row, liveGraph)) ?? MEMBRAIN_AUTO_TEXT.recorded(summaryOfRow(row, liveGraph)); detail = recordDetail(row, { graph: liveGraph }) } } catch { line = null }
       return finishJob(doneJob, line ? { ...patch, receiptText: line, ...(detail ? { receiptDetail: detail } : {}) } : patch)
     }
     let graph
@@ -582,7 +583,12 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       try {
         // lane ONTOLABEL (automatic records only): the closed values of this record's judgment go into the row's provenance: the kind the decision model chose and whether this write makes the thing
         const judged = entry.auto === true ? judgedOf({ kind: entry.judgedKind, thing: newConcept ? 'new' : 'listed' }) : null
-        const done = target.applyFactNote({ ...(newConcept ? { newConcept } : { aboutConceptId: aboutId }), label, text: entry.message, ...(privateTo ? { scope: { agentProfileId: privateTo.profileId, agentLabel: privateTo.label } } : {}), provenance: judged ? { ...provenance, judged } : provenance, expectedGraphHash: entry.graphHash })
+        // Round o (lane ONTOCONFLICT): only an automatic write about a listed thing that already has a current recorded value asks (one decision call); 'add' writes exactly as before
+        const planned = conflictOn() && entry.auto === true && !newConcept && aboutId ? await planConflict({ graph, aboutId, scope: privateTo, message: entry.message, client, thresholds, timeoutMs }) : null
+        const marked = planned && CONFLICT_MODES.includes(planned.mode)
+        const written = judged ? { ...provenance, judged } : provenance
+        const done = target.applyFactNote({ ...(newConcept ? { newConcept } : { aboutConceptId: aboutId }), label, text: entry.message, ...(privateTo ? { scope: { agentProfileId: privateTo.profileId, agentLabel: privateTo.label } } : {}), provenance: marked ? { ...written, conflict: planned.mode } : written, expectedGraphHash: entry.graphHash,
+          ...(marked ? { conflict: { mode: planned.mode, priors: planned.priors.map(item => ({ id: item.id, source: item.source })) } } : {}) })
         return finish(job, { status: 'done', changeId: done.changeId, ...(privateTo ? { scope: 'agent' } : {}) })
       } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
     }
@@ -684,6 +690,8 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   // Flag EGDESK_MEMBRAIN_AUTO (default off: propose is exactly proposeBase). A proposal is confirmed at once through confirm() (same job, hash check, log, revert; provenance.auto = true);
   // the answer carries the receipt line. For the next AUTO_CORRECTION_TURNS human messages of that conversation one decision question asks whether the message cancels or corrects the record.
   const autoOn = () => { try { return on() && (typeof auto === 'function' ? auto() : auto) === true } catch { return false } }
+  // Round o (lane ONTOCONFLICT, flag EGDESK_MEMBRAIN_CONFLICT, default off; only with the AUTO flag): an automatic fact about a thing that already has a recorded value asks one question (replace / add / conflict).
+  const conflictOn = () => { try { return autoOn() && (typeof conflict === 'function' ? conflict() : conflict) === true } catch { return false } }
   const autoLog = new Map() // conversationId → { jobId, title, kind, message, hash, seen: Set, turns }
   const autoAnswers = new Map() // `${conversationId}/${hash}` → the answer already given to a cancelling message (a reload asks again)
   async function revertById(changeId) {
@@ -766,7 +774,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       const detail = recordDetail(row, { graph })
       // Lane ONTOLINK: what the line opens in the ontology window, read from the same row (nothing new is stored)
       const target = recordTarget(row)
-      return { changeId: row.changeId, answerId: String(row.provenance.turn.answerId), runId: String(row.provenance.turn.runId ?? ''), state: reverted ? 'reverted' : 'recorded', text: reverted ? MEMBRAIN_AUTO_TEXT.undone(summary) : MEMBRAIN_AUTO_TEXT.recorded(summary), ...(detail ? { detail } : {}), ...(target ? { target } : {}), ...(times === true ? { at: row.at ?? null } : {}) } // times: only the engine's talk results ask (flag EGDESK_TALK_RESULTS_TO_ENGINE)
+      return { changeId: row.changeId, answerId: String(row.provenance.turn.answerId), runId: String(row.provenance.turn.runId ?? ''), state: reverted ? 'reverted' : 'recorded', text: reverted ? MEMBRAIN_AUTO_TEXT.undone(summary) : (conflictReceiptText(row, summary) ?? MEMBRAIN_AUTO_TEXT.recorded(summary)), ...(detail ? { detail } : {}), ...(target ? { target } : {}), ...(times === true ? { at: row.at ?? null } : {}) } // times: only the engine's talk results ask (flag EGDESK_TALK_RESULTS_TO_ENGINE)
     }) }
   }
 
