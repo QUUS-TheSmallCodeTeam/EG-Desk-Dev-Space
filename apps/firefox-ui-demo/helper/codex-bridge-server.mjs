@@ -349,6 +349,9 @@ const recipientForCodexDecisions = ({ engineId, engineProfileId, ownerKey }) => 
 // Round k 2nd lane (L83, EGDESK_CLAUDE_AGENT_DM=on): [보기 추천] on a Claude Agent DM. The recipient is the same Decisions key fingerprint; the Claude owner identity is verified by the runtime's own scope check (the run's recorded account), so only its presence is checked here.
 const recipientForChatChoice = auth => (auth?.engineId === 'claude' && process.env.EGDESK_CLAUDE_AGENT_DM === 'on' && auth.ownerKey && decisionCredentials.getApiKey())
   ? recipientForDecisionKey(decisionCredentials.getApiKey(), undefined, decisionClient.model) : recipientForCodexDecisions(auth)
+// Round m (L168, EGDESK_BOARD_TOPIC_CLAUDE=on): a Claude Board member's topic record names the same Decisions key fingerprint (the runtime checks the Claude account itself); off, only Codex has a recipient.
+const recipientForBoardTopic = auth => (auth?.engineId === 'claude' && process.env.EGDESK_BOARD_TOPIC_CLAUDE === 'on' && auth.ownerKey && decisionCredentials.getApiKey())
+  ? recipientForDecisionKey(decisionCredentials.getApiKey(), undefined, decisionClient.model) : recipientForCodexDecisions(auth)
 // SUB-11 Engine Profiles: the shared CLI logins plus EG-Desk-owned login
 // folders (<appData>/settings/engines/<id>, 0700). Claude runs the active
 // one (CLAUDE_CONFIG_DIR); an owned Codex account uses its own app-server.
@@ -690,7 +693,7 @@ const chat = new CodexChatRuntime({
     ...(ownToolsWiring && !ownToolsWiring.shadow ? { terminalGate: ownToolsWiring.terminalGate(terminalGateConfig) } : terminalGateConfig ? { terminalGate: terminalGateConfig } : {}),
     // Working-memory gate at the EG-Desk tool-result boundary: developer flag EGDESK_WORKING_MEMORY=advisory|on, default off (results unchanged).
     ...(['advisory', 'on'].includes(process.env.EGDESK_WORKING_MEMORY) ? { workingMemory: { mode: () => process.env.EGDESK_WORKING_MEMORY } } : {}),
-    topicRecipient: recipientForCodexDecisions,
+    topicRecipient: recipientForBoardTopic,
     recipientForChatChoice,
     reviewRevision: () => handleBoardPresentationHttp.settingsRevision(),
     // c45: the briefing's fill turn starts while the answer is written (EGDESK_BRIEFING_PREFILL=on, default off: the key is absent and the runtime does nothing)
