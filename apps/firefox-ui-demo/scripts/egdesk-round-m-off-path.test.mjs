@@ -176,8 +176,16 @@ test('screen off: the stylesheet before the look marker is byte-identical to the
   const curCss = fs.readFileSync(path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8').replace(/\r\n/g, '\n')
   const begin = curCss.indexOf('/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====')
   assert.ok(begin > 0)
-  assert.equal(curCss.slice(0, begin).replace(/\n+$/, ''), baseCss.replace(/\n+$/, ''), 'everything before the marker is the base stylesheet')
-  assert.doesNotMatch(curCss.slice(0, begin), /egd-design-virtual|egdv-/)
+  // 12-01 round n: flagged CSS outside the look sits in whole-line marked blocks `/* EGD-FLAG-BEGIN EGDESK_NAME */` ... `/* EGD-FLAG-END EGDESK_NAME */`.
+  // With those blocks removed (and blank-line runs folded), everything before the look is the base stylesheet.
+  const pre = curCss.slice(0, begin)
+  const names = [...pre.matchAll(/^\/\* EGD-FLAG-BEGIN (\S+) \*\/$/gm)].map(m => m[1])
+  for (const name of names) assert.match(name, /^EGDESK_[A-Z0-9_]+$/, 'a flag block names its EGDESK_ flag')
+  assert.equal([...pre.matchAll(/^\/\* EGD-FLAG-END (\S+) \*\/$/gm)].length, names.length, 'every flag block is closed')
+  const stripped = pre.replace(/^\/\* EGD-FLAG-BEGIN (EGDESK_[A-Z0-9_]+) \*\/\n[\s\S]*?^\/\* EGD-FLAG-END \1 \*\/\n?/gm, '')
+  const fold = text => text.replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '')
+  assert.equal(fold(stripped), fold(baseCss), 'everything before the marker, flag blocks aside, is the base stylesheet')
+  assert.doesNotMatch(stripped, /egd-design-virtual|egdv-/)
 })
 
 // User decision 12-01 16:00: the look is the default. Neither pref nor capability: on. Off only for pref false or capability false.
