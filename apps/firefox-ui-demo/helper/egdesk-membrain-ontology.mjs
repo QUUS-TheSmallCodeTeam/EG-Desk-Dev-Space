@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { candidatesFromOntologyGraph, planTimelineTransition } from './egdesk-context-setup.mjs'
 import { AGENT_SCOPE_TEXT, graphForAgent } from './egdesk-ontology-agent-scope.mjs'
-import { MEMBRAIN_FACT_TEXT, factConfirmText, planFact } from './egdesk-membrain-facts.mjs'
+import { MEMBRAIN_FACT_TEXT, MEMBRAIN_NEW_THING_TEXT, askRememberPrev, cleanPrev, factConfirmText, newFactConfirmText, newThingNamePrompt, planFact, prevFactConfirmText } from './egdesk-membrain-facts.mjs'
 import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_PART } from './egdesk-membrain-branch.mjs'
@@ -266,7 +266,7 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
  *   With both, a proposal from an Agent's conversation is written as that Agent's own record (the common layer stays as it is) unless the person
  *   confirms with scope 'common' (the 'promote' button). Without them (flag off) nothing below changes.
  */
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, rememberPrev = false, prevOf = null } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -298,6 +298,10 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   const factTargetsOn = () => { try { return factsOn() && (typeof factTargets === 'function' ? factTargets() : factTargets) === true } catch { return false } }
   // Round l 8th pass (L149, flag EGDESK_MEMBRAIN_CHANGE_FACT, default off; only with the facts flag, and for the create side also the replace flag): a changed value is kept as a fact; a same-composition present is not proposed.
   const changeFactOn = () => { try { return (typeof changeFact === 'function' ? changeFact() : changeFact) === true } catch { return false } }
+  // Round m (L169, flag EGDESK_MEMBRAIN_NEW_THING, default off; only with the facts flag): a fact about a real thing the ontology does not have yet is proposed as 'a new thing + the fact'.
+  const newThingOn = () => { try { return factsOn() && (typeof newThing === 'function' ? newThing() : newThing) === true } catch { return false } }
+  // Round m (L169, flag EGDESK_MEMBRAIN_REMEMBER_PREV, default off; only with the facts or the create flag, and prevOf): "그렇게 알아둬" points at the answer before; its content is the source of the fact or the creation.
+  const rememberPrevOn = () => { try { return on() && (factsOn() || createOn()) && typeof prevOf === 'function' && (typeof rememberPrev === 'function' ? rememberPrev() : rememberPrev) === true } catch { return false } }
   const partialStepOn = () => { try { return on() && (typeof partialStep === 'function' ? partialStep() : partialStep) === true } catch { return false } }
   const planQuestionOn = () => { try { return on() && (typeof planQuestion === 'function' ? planQuestion() : planQuestion) === true } catch { return false } }
   // Round l 6th pass (L142, flag EGDESK_MEMBRAIN_STRUCTURE_QUESTION, default off): the part and replacement questions spell out which part a "X 말고 Y" message changes and where each part sits.
@@ -358,35 +362,50 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       return { status: 'proposal', proposalId, title: plan.item.title, kind: 'change', confirmText: scoped(MEMBRAIN_CHANGE_TEXT.confirm(plan.item.title, structure) + (changeTime ? MEMBRAIN_PAST_TEXT.planTimeChanged(planTimeSuffix(changeTime)) : ''), agent), ...(agent ? { scope: 'agent' } : {}), ...(changeTime ? { plannedTime: changeTime } : {}),
         ...(structure ? { structure: { from: structure.from, to: structure.to } } : {}), receipt: { ...(changed.receipt ? { ...plan.receipt, structure: changed.receipt } : plan.receipt), ...(timed ? { planTime: timed.receipt } : {}) } }
     }
+    // Round m (L169): does the message only point at the answer before? Then that answer (masked, clipped) is what the fact / creation judgments read and what is recorded.
+    let content = text, fromAnswer = false, rememberReceipt = null
+    if (plan.status !== 'proposal' && rememberPrevOn() && ['none', 'uncertain', 'skipped'].includes(plan.status)) {
+      let previous = ''
+      try { previous = cleanPrev(await prevOf(turn)) } catch { previous = '' }
+      if (previous) {
+        const pointed = await askRememberPrev({ message: text, prev: previous, client, thresholds })
+        if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
+        rememberReceipt = pointed.receipt ?? null
+        if (pointed.status === 'prev') { content = previous; fromAnswer = true }
+      }
+    }
+    const withPrev = receipt => (rememberReceipt && receipt ? { ...receipt, rememberPrev: rememberReceipt } : receipt)
     if (plan.status !== 'proposal' && factsOn() && ['none', 'uncertain', 'skipped'].includes(plan.status)) {
       // Round l (L114): not a report on an open plan. Is it a concrete fact about a listed thing? The Agent's turn reads the common layer and its own records only. Nothing is written here.
       const noted = log.find(row => row?.provenance?.messageHash === said && row?.kind === 'fact_note')
       if (noted) return { status: 'applied', changeId: noted.changeId }
-      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: text, client, thresholds, recent: await earlierOf(turn, text), ...(factTargetsOn() ? { focus: true } : {}), ...(changeFactOn() ? { changeFact: true } : {}) })
+      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: content, client, thresholds, recent: await earlierOf(turn, text), ...(factTargetsOn() ? { focus: true } : {}), ...(changeFactOn() ? { changeFact: true } : {}), ...(newThingOn() ? { newThing: true } : {}) })
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
-      if (found.status === 'fact') {
+      if (found.status === 'fact' || found.status === 'new_fact') {
+        const isNew = found.status === 'new_fact'
         const proposalId = `prop-${randomUUID()}`
-        pending.set(proposalId, { proposalId, kind: 'fact', aboutConceptId: found.fact.conceptId, title: found.fact.label, message: text,
+        pending.set(proposalId, { proposalId, kind: 'fact', aboutConceptId: isNew ? null : found.fact.conceptId, title: isNew ? null : found.fact.label, message: content, ...(isNew ? { newThing: true } : {}), ...(fromAnswer ? { fromAnswer: true } : {}),
           turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null, ...(agent ? { agent } : {}) })
         trim(pending, MAX_PENDING)
-        return { status: 'proposal', proposalId, kind: 'fact', title: found.fact.label, confirmText: scoped(factConfirmText({ label: found.fact.label, message: text }), agent), ...(agent ? { scope: 'agent' } : {}), receipt: found.receipt }
+        const sentence = isNew ? newFactConfirmText({ message: content, fromAnswer }) : fromAnswer ? prevFactConfirmText({ label: found.fact.label, message: content }) : factConfirmText({ label: found.fact.label, message: content })
+        return { status: 'proposal', proposalId, kind: 'fact', title: isNew ? null : found.fact.label, ...(isNew ? { newThing: true } : {}), confirmText: scoped(sentence, agent), ...(agent ? { scope: 'agent' } : {}), receipt: withPrev(found.receipt) }
       }
     }
     if (plan.status !== 'proposal' && createOn() && ['none', 'uncertain', 'skipped'].includes(plan.status)) {
       // Round l (L101): not a report on an open plan. Is it the present state or a plan of a real thing (a new subject, or a listed one)? Nothing is written here.
       const made = log.find(row => row?.provenance?.messageHash === said && String(row?.kind).startsWith('create'))
       if (made) return { status: 'applied', changeId: made.changeId }
-      const found = await planCreate({ graph, message: text, client, thresholds, planTime: planTimeOn(), sentAt: now(), recent: await earlierOf(turn, text), ...(pastOn() ? { past: true } : {}), ...(replaceOn() ? { replace: true } : {}), ...(subjectDetailOn() ? { subjectDetail: true } : {}), ...(changeFactOn() && replaceOn() ? { changeFact: true } : {}) })
+      const found = await planCreate({ graph, message: content, client, thresholds, planTime: planTimeOn(), sentAt: now(), recent: await earlierOf(turn, text), ...(pastOn() ? { past: true } : {}), ...(replaceOn() ? { replace: true } : {}), ...(subjectDetailOn() ? { subjectDetail: true } : {}), ...(changeFactOn() && replaceOn() ? { changeFact: true } : {}) })
       if (found.status === 'create') {
         const { create } = found
         if (create.drop && resting()) delete create.drop // the other provider answers now: this judgment rests, everything is carried over as before
         const proposalId = `prop-${randomUUID()}`
-        pending.set(proposalId, { proposalId, kind: 'create', mode: create.mode, subjectId: create.subjectId, subjectLabel: create.subjectLabel, hasPresent: create.hasPresent, message: text, ...(create.plannedTime ? { plannedTime: create.plannedTime } : {}), ...(create.pastTime ? { pastTime: create.pastTime } : {}), ...(create.continues ? { continues: create.continues } : {}), ...(create.drop ? { drop: create.drop } : {}),
+        pending.set(proposalId, { proposalId, kind: 'create', mode: create.mode, subjectId: create.subjectId, subjectLabel: create.subjectLabel, hasPresent: create.hasPresent, message: content, ...(create.plannedTime ? { plannedTime: create.plannedTime } : {}), ...(create.pastTime ? { pastTime: create.pastTime } : {}), ...(create.continues ? { continues: create.continues } : {}), ...(create.drop ? { drop: create.drop } : {}),
           turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null })
         trim(pending, MAX_PENDING)
-        return { status: 'proposal', proposalId, kind: 'create', title: create.subjectLabel ?? null, confirmText: createConfirmText(create), ...(create.drop ? { drop: { label: create.drop.label } } : {}), ...(create.plannedTime ? { plannedTime: create.plannedTime } : {}), ...(create.pastTime ? { pastTime: create.pastTime } : {}), receipt: found.receipt }
+        return { status: 'proposal', proposalId, kind: 'create', title: create.subjectLabel ?? null, confirmText: createConfirmText(create), ...(create.drop ? { drop: { label: create.drop.label } } : {}), ...(create.plannedTime ? { plannedTime: create.plannedTime } : {}), ...(create.pastTime ? { pastTime: create.pastTime } : {}), receipt: withPrev(found.receipt) }
       }
-      return { status: found.status, ...(found.reason ? { reason: found.reason } : {}), ...(found.receipt ? { receipt: found.receipt } : {}) }
+      return { status: found.status, ...(found.reason ? { reason: found.reason } : {}), ...(found.receipt ? { receipt: withPrev(found.receipt) } : {}) }
     }
     if (plan.status !== 'proposal') return { status: plan.status, ...(plan.reason ? { reason: plan.reason } : {}), ...(plan.item ? { item: plan.item } : {}), ...(plan.receipt ? { receipt: plan.receipt } : {}) }
     const { proposal } = plan
@@ -437,12 +456,24 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     if (entry.kind === 'fact') {
       // Round l (L114): no engine turn; the person's words are kept verbatim as a fact node about the listed thing (the Agent's own record unless 'common' was chosen)
       if (!factsOn()) return fail(job, 'disabled')
-      const about = graph.nodes.find(node => node.id === entry.aboutConceptId)
+      let aboutId = entry.aboutConceptId, newConcept
+      let about = entry.newThing ? null : graph.nodes.find(node => node.id === aboutId)
+      if (entry.newThing) {
+        // Round m (L169): the engine names the thing (one short line); a name the graph already has is that thing (the fact is attached to it, nothing new is made)
+        if (!newThingOn()) return fail(job, 'disabled')
+        const named = await ask(newThingNamePrompt({ message: entry.message, maxChars: MAX_CONCEPT_NAME }))
+        if (!('raw' in named)) return fail(job, named.reason)
+        const checkedName = checkConceptName(named.raw)
+        if (!checkedName.name) return fail(job, checkedName.reason)
+        const same = conceptPool(graph, { limit: 100000 }).find(item => item.label.trim().toLowerCase() === checkedName.name.toLowerCase())
+        if (same) { aboutId = same.id; about = graph.nodes.find(node => node.id === same.id) }
+        else { about = { id: null, label: checkedName.name }; newConcept = { label: checkedName.name, body: `# ${checkedName.name}\n\n${MEMBRAIN_NEW_THING_TEXT.thingBody(checkedName.name)}` } }
+      }
       if (!about) return fail(job, 'concept_missing')
       const name = privateTo ? (privateTo.label ?? AGENT_SCOPE_TEXT.unknownAgent) : null
       const label = privateTo ? AGENT_SCOPE_TEXT.noteLabel(MEMBRAIN_FACT_TEXT.label(about.label || about.id), name) : MEMBRAIN_FACT_TEXT.label(about.label || about.id)
       try {
-        const done = target.applyFactNote({ aboutConceptId: entry.aboutConceptId, label, text: entry.message, ...(privateTo ? { scope: { agentProfileId: privateTo.profileId, agentLabel: privateTo.label } } : {}), provenance, expectedGraphHash: entry.graphHash })
+        const done = target.applyFactNote({ ...(newConcept ? { newConcept } : { aboutConceptId: aboutId }), label, text: entry.message, ...(privateTo ? { scope: { agentProfileId: privateTo.profileId, agentLabel: privateTo.label } } : {}), provenance, expectedGraphHash: entry.graphHash })
         return finish(job, { status: 'done', changeId: done.changeId, ...(privateTo ? { scope: 'agent' } : {}) })
       } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
     }

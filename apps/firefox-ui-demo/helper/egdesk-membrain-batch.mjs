@@ -18,7 +18,7 @@ export const MEMBRAIN_FLAG_OPTIONS = Object.freeze({
   EGDESK_MEMBRAIN_PAST: 'past', EGDESK_MEMBRAIN_REPLACE: 'replace', EGDESK_MEMBRAIN_RECENT_CONTEXT: 'recentContext', EGDESK_MEMBRAIN_COMPLETE_CHECK: 'completeCheck',
   EGDESK_MEMBRAIN_PLAN_SUMMARY: 'planSummary', EGDESK_MEMBRAIN_PLAN_QUESTION: 'planQuestion', EGDESK_MEMBRAIN_PARTIAL_STEP: 'partialStep',
   EGDESK_MEMBRAIN_STRUCTURE_QUESTION: 'structureQuestion', EGDESK_MEMBRAIN_SUBJECT_DETAIL: 'subjectDetail', EGDESK_MEMBRAIN_FACT_TARGETS: 'factTargets',
-  EGDESK_MEMBRAIN_CHANGE_FACT: 'changeFact',
+  EGDESK_MEMBRAIN_CHANGE_FACT: 'changeFact', EGDESK_MEMBRAIN_NEW_THING: 'newThing', EGDESK_MEMBRAIN_REMEMBER_PREV: 'rememberPrev',
 })
 // Flags that matter to the flow but need a running app (Agent profiles, room names): accepted, named in the report as not modeled.
 export const MEMBRAIN_FLAGS_NOT_MODELED = Object.freeze(['EGDESK_ONTOLOGY_AGENT_SCOPE', 'EGDESK_ONTOLOGY_WINDOW_LOG'])
@@ -242,6 +242,7 @@ export function stubTextWriter() {
   return async ({ prompt }) => {
     const text = String(prompt)
     if (text.includes('Reply with only the short name of what replaces')) return `새 개념 ${++n}`
+    if (text.includes('Reply with only the short name of the thing the fact is about')) return `새 대상 ${++n}`
     if (text.includes('Record it.')) {
       const existing = /the subject "([^"]+)"/.exec(text)
       const body = '# 기록\n\n(offline stub text)'
@@ -272,6 +273,7 @@ export async function runBatch({ turns, store, client, writeText = stubTextWrite
   const earlier = new Map() // conversation → the person's earlier texts, for the recent-context flag
   let currentTurn = null
   const membrain = createMembrainOntology({ ...options, store: () => store, client, writeText, now: () => clock ?? now(), ...(thresholds ? { thresholds } : {}), ...(timeoutMs ? { timeoutMs } : {}), ...(fallbackActive ? { fallbackActive } : {}),
+    prevOf: () => (typeof currentTurn?.prevText === 'string' ? currentTurn.prevText : ''),
     recentOf: () => (currentTurn ? (earlier.get(currentTurn.conversation ?? '') ?? []).slice(-3).map(text => text.slice(0, 500)) : []) })
   const rows = []
   const startHash = sha(JSON.stringify(store.readGraph()))
@@ -287,7 +289,7 @@ export async function runBatch({ turns, store, client, writeText = stubTextWrite
       const outcome = await membrain.propose({ message: turn.text, turn: turnRef })
       row.status = outcome.status
       row.label = appLabel(outcome)
-      if (outcome.status === 'proposal') { row.kind = row.label; row.title = outcome.title ?? null; row.confirmText = outcome.confirmText; if (outcome.structure) row.structure = outcome.structure; if (outcome.plannedTime) row.plannedTime = outcome.plannedTime; if (outcome.pastTime) row.pastTime = outcome.pastTime }
+      if (outcome.status === 'proposal') { row.kind = row.label; row.title = outcome.title ?? null; if (outcome.newThing) row.newThing = true; row.confirmText = outcome.confirmText; if (outcome.structure) row.structure = outcome.structure; if (outcome.plannedTime) row.plannedTime = outcome.plannedTime; if (outcome.pastTime) row.pastTime = outcome.pastTime }
       else { if (outcome.reason) row.reason = outcome.reason; if (outcome.item?.title) row.item = outcome.item.title }
       if (outcome.receipt) row.receipt = outcome.receipt
       row.calls = client.take()
