@@ -2,7 +2,7 @@
 // The overlay sends it (chat turn start, or when the bridge asks); GET /v1/screen/snapshot reads it. The bridge clamps again, so a
 // careless sender cannot grow it. Flag off: both routes answer 404 and nothing is kept.
 export const SCREEN_MAP_FLAG = 'EGDESK_SCREEN_MAP'
-export const SCREEN_SNAPSHOT_LIMITS = Object.freeze({ windows: 60, panels: 16, testids: 120, text: 120, id: 160, bodyBytes: 96 * 1024 })
+export const SCREEN_SNAPSHOT_LIMITS = Object.freeze({ windows: 60, panels: 16, testids: 120, controls: 80, text: 120, id: 160, bodyBytes: 96 * 1024 })
 
 export const screenMapEnabled = (env = process.env) => env?.[SCREEN_MAP_FLAG] === 'on'
 
@@ -21,12 +21,14 @@ export function clampScreenSnapshot(input, limits = SCREEN_SNAPSHOT_LIMITS) {
   const panels = list(input.panels, limits.panels).map(p => typeof p === 'string' ? p : p?.id).map(p => str(p, limits.id)).filter(Boolean)
   const testids = list(input.testids, limits.testids).map(t => t && typeof t === 'object'
     ? { testid: str(t.testid, limits.id), label: str(t.label, limits.text) } : { testid: str(t, limits.id), label: '' }).filter(t => t.testid)
+  const controls = list(input.controls, limits.controls).filter(c => c && typeof c === 'object').map(c => ({
+    label: str(c.label, limits.text), kind: str(c.kind, 20), windowId: str(c.windowId, limits.id), rect: rect(c.rect) })).filter(c => c.label)
   return {
     reason: str(input.reason, 24), capturedAt: num(input.capturedAt),
     viewport: rect({ x: 0, y: 0, width: input.viewport?.width, height: input.viewport?.height }),
-    activeBoard: str(input.activeBoard, limits.text), windows, panels, testids,
+    activeBoard: str(input.activeBoard, limits.text), windows, panels, testids, controls,
     truncated: input.truncated === true || (Array.isArray(input.windows) && input.windows.length > limits.windows) ||
-      (Array.isArray(input.testids) && input.testids.length > limits.testids),
+      (Array.isArray(input.testids) && input.testids.length > limits.testids) || (Array.isArray(input.controls) && input.controls.length > limits.controls),
   }
 }
 

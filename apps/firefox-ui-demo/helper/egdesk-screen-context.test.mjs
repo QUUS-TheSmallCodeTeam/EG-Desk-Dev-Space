@@ -52,7 +52,7 @@ function fake(script, { onCall = () => {} } = {}) {
 const walk = (client, extra = {}) => planScreenContext({ message: 'why does the Run button do nothing', snapshot: SNAPSHOT, map: MAP, db: DB, client, ...extra })
 
 test('three steps: area, element, then code and data; one request per step; the packet holds state, code lines and table facts', async () => {
-  const client = fake({ screen_area: [['screen area: renderPanel', 0.95]], element_0: [['jobs-run-btn', 0.95]], code_0: [['jobs-http.mjs#listJobs', 0.95]], data_0: [['table helper/jobs-store.mjs#jobs', 0.95]] })
+  const client = fake({ screen_area: [['screen area: "Run"', 0.95]], element_0: [['Run', 0.95]], code_0: [['jobs-http.mjs#listJobs', 0.95]], data_0: [['table helper/jobs-store.mjs#jobs', 0.95]] })
   const out = await walk(client)
   assert.equal(out.status, 'ready')
   assert.deepEqual(out.steps.map(s => s.step), ['area', 'element', 'code_data'])
@@ -75,7 +75,7 @@ test('three steps: area, element, then code and data; one request per step; the 
 })
 
 test('split answer: the top two branches go down together, still one request per step', async () => {
-  const client = fake({ screen_area: [['screen area: renderPanel', 0.45], ['screen area: renderCard', 0.4]], element_0: [['jobs-run-btn', 0.9]], element_1: [['card-body', 0.9]] })
+  const client = fake({ screen_area: [['screen area: "Run"', 0.45], ['screen area: "card-body"', 0.4]], element_0: [['Run', 0.9]], element_1: [['card-body', 0.9]] })
   const out = await walk(client)
   assert.equal(out.status, 'ready')
   assert.equal(out.picked.area.length, 2)
@@ -86,7 +86,7 @@ test('split answer: the top two branches go down together, still one request per
 })
 
 test('an unsure element answer keeps the top two elements of the branch (at most 2 in all)', async () => {
-  const client = fake({ screen_area: [['screen area: renderPanel', 0.95]], element_0: [['jobs-run-btn', 0.45], ['jobs-stop-btn', 0.4]] })
+  const client = fake({ screen_area: [['screen area: "Run"', 0.95]], element_0: [['Run', 0.45], ['Stop', 0.4]] })
   const out = await walk(client)
   assert.deepEqual(out.picked.elements.map(e => e.testid).sort(), ['jobs-run-btn', 'jobs-stop-btn'])
 })
@@ -98,12 +98,12 @@ test('exit "not about the screen": the walk stops after step 1 and nothing is at
   assert.equal(client.requests.length, 1)
   assert.deepEqual(out.extraContext, {})
   // an unsure answer that leads with the exit also stops there
-  const unsure = fake({ screen_area: [[SCREEN_NONE.area, 0.5], ['screen area: renderPanel', 0.45]] })
+  const unsure = fake({ screen_area: [[SCREEN_NONE.area, 0.5], ['screen area: "Run"', 0.45]] })
   assert.equal((await walk(unsure)).status, 'none')
 })
 
 test('exit "none of these elements": the area is still reported, no element, code or data', async () => {
-  const client = fake({ screen_area: [['screen area: renderPanel', 0.95]], element_0: [[SCREEN_NONE.element, 0.95]] })
+  const client = fake({ screen_area: [['screen area: "Run"', 0.95]], element_0: [[SCREEN_NONE.element, 0.95]] })
   const out = await walk(client)
   assert.equal(out.status, 'ready')
   assert.equal(client.requests.length, 2)
@@ -115,7 +115,7 @@ test('exit "none of these elements": the area is still reported, no element, cod
 test('budget: the walk stops where the budget ends and uses what it picked', async () => {
   let now = 0
   const clock = () => now
-  const client = fake({ screen_area: [['screen area: renderPanel', 0.95]], element_0: [['jobs-run-btn', 0.95]] }, { onCall: () => { now += 900 } })
+  const client = fake({ screen_area: [['screen area: "Run"', 0.95]], element_0: [['Run', 0.95]] }, { onCall: () => { now += 900 } })
   const out = await walk(client, { budgetMs: 1500, clock })
   assert.equal(out.stopped, 'budget')
   assert.deepEqual(out.steps.map(s => s.step), ['area', 'element']) // the third request would start after 1,800 ms
@@ -173,7 +173,7 @@ test('egress: the call site is registered and sends no row values', () => {
 
 // ---- the runtime ---------------------------------------------------------------------------------------------------------------------------
 function rig({ screen = true, script } = {}) {
-  const client = fake(script ?? { screen_area: [['screen area: renderPanel', 0.95]], element_0: [['jobs-run-btn', 0.95]], code_0: [['jobs-http.mjs#listJobs', 0.95]], data_0: [['table', 0.95]] })
+  const client = fake(script ?? { screen_area: [['screen area: "Run"', 0.95]], element_0: [['Run', 0.95]], code_0: [['jobs-http.mjs#listJobs', 0.95]], data_0: [['table', 0.95]] })
   const setup = { client, mode: () => 'on', configured: () => true, budgetMs: 2000, collect: async () => [],
     ...(screen ? { screenContext: { enabled: () => true, map: () => MAP, snapshot: () => SNAPSHOT, db: () => DB } } : {}) }
   const chat = new CodexChatRuntime({ request: async () => ({}), respond() {}, decisionContext: setup })
@@ -220,7 +220,7 @@ const mapWith = (files, patch = {}) => ({
   elements: MAP.elements.map((e, i) => (i === 0 ? { ...e, handlers: [{ file: 'overlay/panel.js', symbol: 'onRunClick', line: 10 }] } : e)),
   endpoints: [{ ...MAP.endpoints[0], file: 'helper/jobs-http.mjs', line: 1 }], ...patch,
 })
-const PICK = { screen_area: [['screen area: renderPanel', 0.95]], element_0: [['jobs-run-btn', 0.95]], code_0: [['jobs-http.mjs#listJobs', 0.95]], data_0: [['table helper/jobs-store.mjs#jobs', 0.95]] }
+const PICK = { screen_area: [['screen area: "Run"', 0.95]], element_0: [['Run', 0.95]], code_0: [['jobs-http.mjs#listJobs', 0.95]], data_0: [['table helper/jobs-store.mjs#jobs', 0.95]] }
 const FILES = { 'overlay/panel.js': PANEL_SRC, 'helper/jobs-http.mjs': HTTP_SRC }
 
 test('L173 excerpt: the picked function and the element handler carry numbered source (masked); data lines stay', async () => {

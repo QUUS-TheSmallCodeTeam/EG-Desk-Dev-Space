@@ -4,7 +4,9 @@
 
 export const SCREEN_MAP_FLAG = 'EGDESK_SCREEN_MAP';
 export function screenMapEnabled(bridgeState) { return bridgeState?.capabilities?.screenMap === true; }
-export const SCREEN_MAP_LIMITS = Object.freeze({ windows: 60, panels: 16, testids: 120, text: 120, id: 160 });
+export const SCREEN_MAP_LIMITS = Object.freeze({ windows: 60, panels: 16, testids: 120, controls: 80, text: 120, id: 160 });
+// L174: controls a person can press or type in, named by aria-label or title (they often have no testid).
+const CONTROL_SELECTOR = 'button, a[href], input, select, textarea, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="switch"], [role="option"]';
 
 const WINDOW_SELECTOR = '.egd-desk-window, .egd-chat-card';
 // Panels: a testid that names an open panel or dialog. Matches the surface's own names (chat-*-panel, settings-*, *-dialog, procedure-panel, ...).
@@ -17,7 +19,7 @@ export function panelNameOf(testid) { return typeof testid === 'string' && PANEL
 /**
  * Pure: raw readings -> the capped summary. Input windows are in DOM order; z comes from style.zIndex, and the output lists them from the
  * back to the front (order = overlap order, the last one is on top).
- * raw = { reason, now, viewport:{width,height}, activeBoard, windows:[{id,kind,title,board,rect,z,selected,focused}], testids:[{testid,label}] }
+ * raw = { reason, now, viewport:{width,height}, activeBoard, windows:[{id,kind,title,board,rect,z,selected,focused}], testids:[{testid,label}], controls:[{label,kind,windowId,rect}] }
  */
 export function buildScreenSummary(raw, limits = SCREEN_MAP_LIMITS) {
   const input = raw && typeof raw === 'object' ? raw : {};
@@ -43,10 +45,22 @@ export function buildScreenSummary(raw, limits = SCREEN_MAP_LIMITS) {
     if (panel && !panels.includes(panel) && panels.length < limits.panels) panels.push(panel);
     if (testids.length < limits.testids) testids.push({ testid, label }); else truncated = true;
   }
+  const controls = [];
+  const seenControls = new Set();
+  for (const c of Array.isArray(input.controls) ? input.controls : []) {
+    const label = clip(c?.label, limits.text);
+    if (!label) continue;
+    const rect = { x: Math.round(px(c?.rect?.x)), y: Math.round(px(c?.rect?.y)), width: Math.round(px(c?.rect?.width)), height: Math.round(px(c?.rect?.height)) };
+    const windowId = clip(c?.windowId, limits.id);
+    const key = `${label}\u0000${windowId}\u0000${rect.x},${rect.y}`;
+    if (seenControls.has(key)) continue;
+    seenControls.add(key);
+    if (controls.length < limits.controls) controls.push({ label, kind: clip(c?.kind, 20), windowId, rect }); else truncated = true;
+  }
   return {
     reason: clip(input.reason, 24), capturedAt: Number.isFinite(input.now) ? input.now : 0,
     viewport: { width: Math.round(px(input.viewport?.width)), height: Math.round(px(input.viewport?.height)) },
-    activeBoard: clip(input.activeBoard, limits.text), windows, panels, testids, truncated,
+    activeBoard: clip(input.activeBoard, limits.text), windows, panels, testids, controls, truncated,
   };
 }
 
@@ -96,5 +110,17 @@ export function readScreenSummary(root, ctx = {}, limits = SCREEN_MAP_LIMITS) {
     // aria-label without a testid is listed under an empty testid only through its label, so the testid field is the stable key.
     if (testid) testids.push({ testid, label });
   }
-  return buildScreenSummary({ reason: ctx.reason, now: ctx.now, viewport, activeBoard: ctx.activeBoard, windows, testids }, limits);
+  const controls = [];
+  let lookedControls = 0;
+  for (const node of Array.from(root.querySelectorAll(CONTROL_SELECTOR))) {
+    if (++lookedControls > limits.controls * 10) break;
+    if (controls.length >= limits.controls * 2) break;
+    const label = node.getAttribute?.('aria-label') || node.getAttribute?.('title') || '';
+    if (!clip(label, 1)) continue;
+    if (!visible(node, view) || !onScreen(node, viewport)) continue;
+    const r = node.getBoundingClientRect?.() || {};
+    const owner = typeof node.closest === 'function' ? node.closest(WINDOW_SELECTOR) : null;
+    controls.push({ label, kind: node.getAttribute?.('role') || String(node.tagName || '').toLowerCase(), windowId: owner?.id || '', rect: { x: r.left, y: r.top, width: r.width, height: r.height } });
+  }
+  return buildScreenSummary({ reason: ctx.reason, now: ctx.now, viewport, activeBoard: ctx.activeBoard, windows, testids, controls }, limits);
 }

@@ -598,11 +598,12 @@ export function scoreScreenCase(result, expected = {}) {
   const nothingExpected = !expEls.length && !expCode.length && !(Array.isArray(expected.data) && expected.data.length)
   const symbols = expCode.map(c => lower(c?.symbol))
   const areaNames = picked ? picked.area.map(a => lower(a.label)) : []
+  const areaRoots = picked ? picked.area.map(a => lower(a.root)) : [] // L174: an area is named by its labels now; its drawing function rides in root
   let areaHit = nothingExpected ? none : false
   if (picked && !nothingExpected) {
     const root = label => lower(label.replace(/^screen area: /, '').replace(/ \(visible now\)$/, ''))
-    const viaCode = areaNames.some(label => label.startsWith('screen area: ') && symbols.some(sym => { const name = sym.replace(/[^\w$].*$/, ''); return name.length > 2 && root(label) === name }))
-    const viaWindow = areaNames.some(label => label.startsWith('visible ') && expEls.some(e => e.includes(label.replace(/^visible (window|panel): /, '').replace(/ \(.*$/, '').replace(/"/g, ''))))
+    const viaCode = areaNames.some((label, i) => label.startsWith('screen area: ') && symbols.some(sym => { const name = sym.replace(/[^\w$].*$/, ''); return name.length > 2 && (areaRoots[i] || root(label)) === name }))
+    const viaWindow = picked.area.some((a, i) => (a.type === 'window' || a.type === 'panel' || areaNames[i].startsWith('visible ')) && expEls.some(e => e.includes(areaNames[i].replace(/^visible (window|panel): /, '').replace(/^(panel|.* window)( "|$)/, '').replace(/ \(.*$/, '').replace(/"/g, ''))))
     const viaElement = picked.elements.some(el => expEls.some(e => (el.testid && e.includes(lower(el.testid))) || (el.label && el.label.length > 3 && e.includes(lower(el.label)))))
     areaHit = viaCode || viaWindow || viaElement
   }
@@ -620,10 +621,16 @@ export function scoreScreenCase(result, expected = {}) {
     elements: { recall: ratio(elementFound.length, expEls.length), precision: ratio(elementRight.length, els.length), expected: expEls.length, picked: els.length },
     files: { recall: ratio(filesFound.length, expFiles.length), precision: ratio(filesRight.length, pickedFiles.length), expected: expFiles.length, picked: pickedFiles.length },
     tables: { recall: ratio(tablesFound.length, expTables.length), precision: ratio(tablesRight.length, pickedTables.length), expected: expTables.length, picked: pickedTables.length },
-    steps: result?.steps?.length ?? 0, ms: result?.elapsedMs ?? null,
+    steps: result?.steps?.length ?? 0, ms: result?.elapsedMs ?? null, options: optionCounts(result?.steps),
   }
 }
 
+/** L174: how many choices each step offered: { area, element, code_data } (element and code_data: the largest question of the step). null when the step did not run. */
+export function optionCounts(steps) {
+  const out = { area: null, element: null, code_data: null }
+  for (const s of Array.isArray(steps) ? steps : []) if (s?.step in out) out[s.step] = Array.isArray(s.options) ? Math.max(0, ...s.options) : Number.isFinite(s.options) ? s.options : null
+  return out
+}
 const meanOf = values => { const v = values.filter(Number.isFinite); return v.length ? Math.round((v.reduce((a, b) => a + b, 0) / v.length) * 1000) / 1000 : null }
 
 /**
@@ -663,7 +670,8 @@ export function metricsScreen(run) {
       elements: { recall: meanOf(ok.map(r => r.score.elements.recall)), precision: meanOf(ok.map(r => r.score.elements.precision)) },
       files: { recall: meanOf(ok.map(r => r.score.files.recall)), precision: meanOf(ok.map(r => r.score.files.precision)) },
       tables: { recall: meanOf(ok.map(r => r.score.tables.recall)), precision: meanOf(ok.map(r => r.score.tables.precision)) },
-      steps: meanOf(ok.map(r => r.score.steps)), ms: { mean: meanOf(ok.map(r => r.score.ms)), ...latencySummary(ok.map(r => r.score.ms)) },
+      steps: meanOf(ok.map(r => r.score.steps)), options: { area: meanOf(ok.map(r => r.score.options?.area)), element: meanOf(ok.map(r => r.score.options?.element)), code_data: meanOf(ok.map(r => r.score.options?.code_data)) },
+      ms: { mean: meanOf(ok.map(r => r.score.ms)), ...latencySummary(ok.map(r => r.score.ms)) },
     }
   }
   return out
@@ -671,9 +679,9 @@ export function metricsScreen(run) {
 
 export function formatScreenTable(metrics) {
   const f = v => (v === null || v === undefined ? '-' : String(v))
-  const lines = ['provider | cases | area hit | elem R/P | file R/P | table R/P | steps | ms mean / p50 / p90']
+  const lines = ['provider | cases | area hit | elem R/P | file R/P | table R/P | steps | options area/elem/code | ms mean / p50 / p90']
   for (const [name, m] of Object.entries(metrics)) {
-    lines.push(`${name} | ${m.cases} (answered ${m.answered}) | ${m.areaHit.hit}/${m.areaHit.total} | ${f(m.elements.recall)}/${f(m.elements.precision)} | ${f(m.files.recall)}/${f(m.files.precision)} | ${f(m.tables.recall)}/${f(m.tables.precision)} | ${f(m.steps)} | ${f(m.ms.mean)} / ${f(m.ms.p50)} / ${f(m.ms.p90)}`)
+    lines.push(`${name} | ${m.cases} (answered ${m.answered}) | ${m.areaHit.hit}/${m.areaHit.total} | ${f(m.elements.recall)}/${f(m.elements.precision)} | ${f(m.files.recall)}/${f(m.files.precision)} | ${f(m.tables.recall)}/${f(m.tables.precision)} | ${f(m.steps)} | ${f(m.options?.area)}/${f(m.options?.element)}/${f(m.options?.code_data)} | ${f(m.ms.mean)} / ${f(m.ms.p50)} / ${f(m.ms.p90)}`)
   }
   return lines
 }
@@ -700,7 +708,7 @@ export async function dryScreenEval({ cases, map, snapshot = null, db = null } =
     const log = []
     const result = await planScreenContext({ message: c.text, snapshot, map, db, client: dryScreenClient(log) })
     requests += log.length
-    byCase.push({ case: c.id, status: result.status, steps: result.steps.map(s => s.step), requests: log.length, questions: log.map(r => r.questions.length) })
+    byCase.push({ case: c.id, status: result.status, steps: result.steps.map(s => s.step), requests: log.length, questions: log.map(r => r.questions.length), options: optionCounts(result.steps) })
   }
   return { cases: cases.length, requests, byCase, estimate: { expected: cases.length * 3, max: cases.length * SCREEN_MAX_CALLS_PER_CASE } }
 }
