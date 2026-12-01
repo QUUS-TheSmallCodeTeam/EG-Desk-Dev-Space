@@ -335,7 +335,9 @@ export function procedureTalkRequest({ run, messages, clientThreadId } = {}) {
  *   entry(key) -> null | { status: 'asking'|'none' } | { status: 'receipt', text } | { status: 'ask', text, yes, no, pendingId } | { status: 'answering' }
  *   answer(key, 'yes'|'no'): the buttons of the question; receiptFor(conversationId, answerId): the persisted line of an answer.
  */
-export function createProcedureTalkController({ request, invalidate = () => {} } = {}) {
+// After a failed read of the receipts the next try waits this long (the same 5 s as the MemBrain controller).
+export const RECEIPT_RETRY_MS = 5000;
+export function createProcedureTalkController({ request, invalidate = () => {}, now = Date.now } = {}) {
   const entries = new Map();
   const slots = new Map();
   const redraw = () => { try { invalidate(); } catch { /* drawing only */ } };
@@ -349,18 +351,19 @@ export function createProcedureTalkController({ request, invalidate = () => {} }
     receiptFor(conversationId, answerId) {
       if (!conversationId || !answerId) return null;
       const slot = slots.get(conversationId);
-      if (!slot) { void this.loadReceipts(conversationId); return null; }
+      if (!slot || (slot.failedAt && now() - slot.failedAt >= RECEIPT_RETRY_MS)) { void this.loadReceipts(conversationId); return slot?.byAnswer.get(answerId) || null; }
       return slot.byAnswer.get(answerId) || null;
     },
     async loadReceipts(conversationId) {
-      if (!conversationId || slots.has(conversationId)) return;
-      const slot = { byAnswer: new Map() };
+      const prior = slots.get(conversationId);
+      if (!conversationId || (prior && !(prior.failedAt && now() - prior.failedAt >= RECEIPT_RETRY_MS))) return;
+      const slot = { byAnswer: new Map(), failedAt: 0 };
       slots.set(conversationId, slot);
       try {
         const found = await request(`/v1/procedures/talk/receipts?conversationId=${encodeURIComponent(conversationId)}`, { method: 'GET' });
         for (const row of Array.isArray(found?.receipts) ? found.receipts : []) if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text) slot.byAnswer.set(row.answerId, { text: row.text });
         if (slot.byAnswer.size) redraw();
-      } catch { slots.delete(conversationId); }
+      } catch { slot.failedAt = now() || 1; }
     },
     async ensure(key, body) {
       if (entries.has(key) || !body) return;
