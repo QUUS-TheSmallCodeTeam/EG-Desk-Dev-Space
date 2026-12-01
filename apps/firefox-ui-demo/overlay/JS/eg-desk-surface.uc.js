@@ -5754,6 +5754,22 @@
     try { return agentOn()?.sync(card, AgentOn.fileFact(badge)) === true; } catch { return false; }
   }
   // EGD-DESIGN-V9-AGENTON-JS-END
+  // EGD-DESIGN-V9-LOADSHAPE-JS-BEGIN (lane LOADSHAPE, philosophy P17, gaps V9 and V10): the status line of the '기억 근거' panel carries
+  // waiting, facts and failures in one element, so with the look on it carries data-egd-load while a request it waits on is in flight
+  // (and after that request failed); the V9-LOADSHAPE CSS block paints the wait as a shape and keeps a failure as words. Look off: the
+  // request passes through; nothing is written (only a mark this section itself left while the look was on is taken off).
+  let LoadShape = null;
+  try { LoadShape = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskLoadShape.sys.mjs'); } catch (error) { console.warn(TAG, 'design.loadShape', error); }
+  function loadShapeRequest(request) {
+    try {
+      if (!LoadShape) return request;
+      return LoadShape.watchRequest(request, {
+        designOn: () => typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true,
+        statusNode: () => document.querySelector('#egd-memory-evidence [data-eg-memory="status"]'),
+      });
+    } catch { return request; }
+  }
+  // EGD-DESIGN-V9-LOADSHAPE-JS-END
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
@@ -19363,7 +19379,8 @@
         memoryEvidence = session; listeners.add(sync);
         token.signal.addEventListener('abort', () => session.close(), { once: true });
         const request = MemoryEvidence.scopedEvidenceRequest({ fetchJson, route, signal: token.signal, current: session.current });
-        try { session.panel = MemoryEvidence.mountEvidencePanel({ el, host: document.documentElement, request, current: session.current,
+        const loadShapedRequest = typeof loadShapeRequest === 'function' ? loadShapeRequest(request) : request; // V9-LOADSHAPE: the panel's status line is marked while it waits. Look off: passes through.
+        try { session.panel = MemoryEvidence.mountEvidencePanel({ el, host: document.documentElement, request: loadShapedRequest, current: session.current,
           close: session.close, agentName: codexThreadAgentProfile(thread).name || '선택한' }); } catch { session.close(); }
       },
       closeMemoryEvidence(body) { if (memoryEvidence?.body === body) memoryEvidence.close(); },

@@ -14583,6 +14583,83 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual[data-egd-motion="reduce"] .egd-canvas-card > .egd-codex-message-avatar.egd-agent-on { animation: none !important; }
 /* EGD-DESIGN-V9-AGENTON-END */
 
+/* EGD-DESIGN-V9-LOADSHAPE-BEGIN */
+/* Ninth pass, lane LOADSHAPE (philosophy P17, gaps V9 and V10). In the Chat card, the ontology window, the '기억 근거' panel and
+   the memo thread, a line that only says "being read" is drawn as three dots that breathe, and a line that only says "nothing
+   here" as one faint dashed stroke. The words stay in the document at no size, so the accessible name is the same sentence.
+   A failure is a fact: its words stay, and the four places give it one size, one colour token and one spacing. Each selector
+   is a class or a state the place already writes for exactly that kind of line, or the mark the surface puts on the status
+   line of the '기억 근거' panel while a request it waits on is in flight (data-egd-load, EGDeskLoadShape.sys.mjs).
+   The dots move only when motion is allowed: with the system or the Desk setting on reduce the same dots stand still. */
+@keyframes egdv-loadshape-breathe {
+  0% { opacity: .3; }
+  100% { opacity: 1; }
+}
+:root.egd-design-virtual .egd-ontology-stage > .egd-ontology-loading,
+:root.egd-design-virtual .egd-chat-card .egd-plan-step-instructions[data-state="loading"] > p,
+:root.egd-design-virtual .egd-chat-card [data-testid="chat-command-result"][data-state="loading"] > .egd-codex-activity-note,
+:root.egd-design-virtual .egd-chat-card .egdesk-chat-change-review[data-state="loading"] .egdesk-chat-change-content > .egdesk-chat-change-note,
+:root.egd-design-virtual #egd-memory-evidence [data-eg-memory="status"][data-egd-load="loading"],
+:root.egd-design-virtual .egd-ontology-stage > .egd-ontology-empty,
+:root.egd-design-virtual .egd-memo-thread > .egd-memo-thread-empty {
+  font-size: 0;
+  line-height: 0;
+}
+:root.egd-design-virtual .egd-ontology-stage > .egd-ontology-loading::before,
+:root.egd-design-virtual .egd-chat-card .egd-plan-step-instructions[data-state="loading"] > p::before,
+:root.egd-design-virtual .egd-chat-card [data-testid="chat-command-result"][data-state="loading"] > .egd-codex-activity-note::before,
+:root.egd-design-virtual .egd-chat-card .egdesk-chat-change-review[data-state="loading"] .egdesk-chat-change-content > .egdesk-chat-change-note::before,
+:root.egd-design-virtual #egd-memory-evidence [data-eg-memory="status"][data-egd-load="loading"]::before {
+  content: "";
+  display: block;
+  width: 36px;
+  height: 6px;
+  margin-block: 6px;
+  background-image: radial-gradient(circle, var(--egd-on-surface-variant) 0 2.5px, transparent 3px);
+  background-size: 12px 6px;
+  background-repeat: repeat-x;
+}
+:root.egd-design-virtual .egd-ontology-stage > .egd-ontology-empty::before,
+:root.egd-design-virtual .egd-memo-thread > .egd-memo-thread-empty::before {
+  content: "";
+  display: block;
+  width: 24px;
+  border-top: 1.5px dashed var(--egdv-edge);
+}
+:root.egd-design-virtual .egd-ontology-error > span,
+:root.egd-design-virtual .egd-chat-card .egd-plan-step-instructions[data-state="error"] > p,
+:root.egd-design-virtual .egd-chat-card [data-testid="chat-command-result"]:is([data-state="error"], [data-state="unavailable"]) > .egd-codex-activity-note,
+:root.egd-design-virtual .egd-chat-card .egdesk-chat-change-review[data-state="unavailable"] .egdesk-chat-change-content > .egdesk-chat-change-note,
+:root.egd-design-virtual #egd-memory-evidence [data-eg-memory="status"][data-egd-load="failed"] {
+  margin: 0;
+  padding-block: 2px;
+  color: var(--egd-danger-ink);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+@media (prefers-reduced-motion: no-preference) {
+:root.egd-design-virtual .egd-ontology-stage > .egd-ontology-loading::before,
+:root.egd-design-virtual .egd-chat-card .egd-plan-step-instructions[data-state="loading"] > p::before,
+:root.egd-design-virtual .egd-chat-card [data-testid="chat-command-result"][data-state="loading"] > .egd-codex-activity-note::before,
+:root.egd-design-virtual .egd-chat-card .egdesk-chat-change-review[data-state="loading"] .egdesk-chat-change-content > .egdesk-chat-change-note::before,
+:root.egd-design-virtual #egd-memory-evidence [data-eg-memory="status"][data-egd-load="loading"]::before {
+  animation-name: egdv-loadshape-breathe;
+  animation-duration: calc(var(--egdv-dur) * 4);
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  animation-direction: alternate;
+}
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-ontology-stage > .egd-ontology-loading::before,
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-chat-card .egd-plan-step-instructions[data-state="loading"] > p::before,
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-chat-card [data-testid="chat-command-result"][data-state="loading"] > .egd-codex-activity-note::before,
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-chat-card .egdesk-chat-change-review[data-state="loading"] .egdesk-chat-change-content > .egdesk-chat-change-note::before,
+:root.egd-design-virtual[data-egd-motion="reduce"] #egd-memory-evidence [data-eg-memory="status"][data-egd-load="loading"]::before {
+  animation-name: none;
+}
+/* EGD-DESIGN-V9-LOADSHAPE-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
