@@ -59,10 +59,23 @@ test('read: skips hidden and off-screen, uses ctx for title/board/selection, fla
   assert.equal(s.windows[0].selected, true); assert.equal(s.windows[1].focused, true); assert.equal(s.windows[0].focused, false)
   assert.equal(s.windows[0].board, 'Plan'); assert.equal(s.windows[0].title, 'Page')
   assert.deepEqual(s.testids, [{ testid: 'chat-input-panel', label: 'Chat' }]); assert.deepEqual(s.panels, ['chat-input-panel'])
-  assert.equal(s.reason, 'request'); assert.equal(s.capturedAt, 11); assert.deepEqual(s.viewport, { width: 800, height: 600 })
+  assert.equal(s.reason, 'request'); assert.equal(s.capturedAt, new Date(11).toISOString()); assert.deepEqual(s.viewport, { width: 800, height: 600 })
 })
 test('read: looks at a bounded number of elements', () => {
   const many = Array.from({ length: 5000 }, (_, i) => node({ testid: 't' + i }))
   const s = readScreenSummary(fakeRoot([], many), { view })
   assert.equal(s.testids.length, L.testids)
+})
+
+test('L176: title is the title element only (no secure-connection text); capturedAt is ISO; flag-off path unchanged', () => {
+  const w = node({ id: 'v9', cls: ['egd-desk-window'], kind: 'browser', z: '1' })
+  const identityText = 'DuckDuckGo - 보호.보안 연결'
+  const titleEl = { textContent: 'DuckDuckGo - 보호.' }
+  w.querySelector = sel => { assert.ok(sel.includes('.egd-card-page-title')); return titleEl }
+  w.textContent = identityText
+  const s = readScreenSummary(fakeRoot([w], []), { view, reason: 'request', now: Date.UTC(2026, 11, 1, 2, 0, 0),
+    titleOf: n => n.querySelector('.egd-desk-window-identity .egd-card-page-title, .egd-desk-window-identity strong')?.textContent || '' })
+  assert.equal(s.windows[0].title, 'DuckDuckGo - 보호.'); assert.ok(!s.windows[0].title.includes('보안 연결'))
+  assert.equal(s.capturedAt, '2026-12-01T02:00:00.000Z')
+  assert.equal(buildScreenSummary({}).capturedAt, null)
 })

@@ -44,7 +44,7 @@ export function buildScreenSummary(raw, limits = SCREEN_MAP_LIMITS) {
     if (testids.length < limits.testids) testids.push({ testid, label }); else truncated = true;
   }
   return {
-    reason: clip(input.reason, 24), capturedAt: Number.isFinite(input.now) ? input.now : 0,
+    reason: clip(input.reason, 24), capturedAt: Number.isFinite(input.now) ? new Date(input.now).toISOString() : null,
     viewport: { width: Math.round(px(input.viewport?.width)), height: Math.round(px(input.viewport?.height)) },
     activeBoard: clip(input.activeBoard, limits.text), windows, panels, testids, truncated,
   };

@@ -8,6 +8,8 @@ export const screenMapEnabled = (env = process.env) => env?.[SCREEN_MAP_FLAG] ==
 
 const str = (value, max) => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : ''
 const num = value => Number.isFinite(value) && Math.abs(value) <= 1e7 ? Math.round(value * 10) / 10 : null
+// L176: the time the summary was made, as an ISO string (an epoch-ms number is converted; anything else is null).
+const isoTime = value => { const t = typeof value === 'string' ? Date.parse(value) : value; return Number.isFinite(t) && Math.abs(t) <= 8.64e15 ? new Date(t).toISOString() : null }
 const list = (value, max) => Array.isArray(value) ? value.slice(0, max) : []
 
 /** Clamp an untrusted summary to the limits. Returns null when it is not an object. */
@@ -22,7 +24,7 @@ export function clampScreenSnapshot(input, limits = SCREEN_SNAPSHOT_LIMITS) {
   const testids = list(input.testids, limits.testids).map(t => t && typeof t === 'object'
     ? { testid: str(t.testid, limits.id), label: str(t.label, limits.text) } : { testid: str(t, limits.id), label: '' }).filter(t => t.testid)
   return {
-    reason: str(input.reason, 24), capturedAt: num(input.capturedAt),
+    reason: str(input.reason, 24), capturedAt: isoTime(input.capturedAt),
     viewport: rect({ x: 0, y: 0, width: input.viewport?.width, height: input.viewport?.height }),
     activeBoard: str(input.activeBoard, limits.text), windows, panels, testids,
     truncated: input.truncated === true || (Array.isArray(input.windows) && input.windows.length > limits.windows) ||

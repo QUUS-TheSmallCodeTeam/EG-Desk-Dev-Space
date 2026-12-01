@@ -17335,7 +17335,7 @@
         const summary = ScreenMap.readScreenSummary(document, { view: window, reason, now: Date.now(),
           activeBoard: projection?.title || '', focusedId: state.activeEntityId || '',
           selectedIds: Array.from(document.querySelectorAll('.egd-canvas-card.egd-entity-selected')).map(node => node.id),
-          titleOf: node => node.querySelector?.('.egd-desk-window-identity')?.textContent || '',
+          titleOf: node => node.querySelector?.('.egd-desk-window-identity .egd-card-page-title, .egd-desk-window-identity strong')?.textContent || '',
           boardOf: node => { const owner = index?.owners?.get(node.id); return owner == null ? '' : index.projections.get(owner)?.title || ''; } });
         void fetchJson('/v1/screen/snapshot', { method: 'POST', body: JSON.stringify(summary) }).catch(() => {});
       } catch (error) { console.warn(TAG, 'screen snapshot failed', error); }
