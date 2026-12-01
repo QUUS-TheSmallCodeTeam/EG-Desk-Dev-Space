@@ -427,6 +427,7 @@ export function createSettingsTalkController({ fetch: doFetch, apply = () => {},
 export function createBoardBindTalkController({ fetch: doFetch, apply = () => {}, invalidate = () => {} } = {}) {
   const entries = new Map();
   const slots = new Map();
+  const watched = new Set(); // turns this window saw running: only those are asked once finished (an old turn found after a restart is never judged)
   let markerPromise = null;
   const headers = async () => {
     markerPromise ||= doFetch(MARKER_URL, { cache: 'no-store' }).then(r => (r.ok ? r.json() : Promise.reject(new Error('marker')))).then(m => {
@@ -438,6 +439,10 @@ export function createBoardBindTalkController({ fetch: doFetch, apply = () => {}
   const CHANGES = ['bind', 'clear', 'undo'];
   return {
     entry: key => entries.get(key) || null,
+    watch(key) { if (key && !watched.has(key)) { watched.add(key); if (watched.size > 400) watched.delete(watched.values().next().value); } },
+    /** May this finished turn be asked now: seen running in this window and not asked yet. */
+    due: key => watched.has(key) && !entries.has(key),
+    skip(key) { if (key && !entries.has(key)) entries.set(key, { status: 'none' }); },
     // The persisted receipt of an answer (read once per Board Thread), or null; asking never blocks drawing.
     receiptFor(clientThreadId, answerId) {
       if (!clientThreadId || !answerId) return null;
@@ -458,7 +463,7 @@ export function createBoardBindTalkController({ fetch: doFetch, apply = () => {}
       } catch { slots.delete(clientThreadId); }
     },
     async ensure(key, request, threadId) {
-      if (entries.has(key) || !request) return;
+      if (!watched.has(key) || entries.has(key) || !request) return;
       entries.set(key, { status: 'asking' });
       try {
         const response = await doFetch(`${BRIDGE_BASE}/ontology/board-bind-intent`, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: await headers(), body: JSON.stringify(request) });

@@ -151,6 +151,7 @@ test('7: screen: the request is for a finished Board Thread turn only; the head 
     if (String(url).includes('board-bind-receipts')) return { ok: true, json: async () => ({ receipts: [{ runId: 'r1', answerId: 'a1', action: 'bind', boardId: 'b-ship', text: 'R1' }] }) }
     return { ok: true, json: async () => answers.shift() } }
   const c = createBoardBindTalkController({ fetch: doFetch, apply: (boardId, threadId) => applied.push([threadId, boardId]) })
+  for (const key of ['room1/r1', 'room1/r2', 'room2/r1', 'room1/r9']) c.watch(key) // turns seen running in this window
   await c.ensure('room1/r1', { clientThreadId: 'room1' }, 'threadA'); await c.ensure('room1/r1', { clientThreadId: 'room1' }, 'threadA')
   await c.ensure('room1/r2', { clientThreadId: 'room1' }, 'threadA')
   await c.ensure('room2/r1', { clientThreadId: 'room2' }, 'threadB') // another Board Thread: its own thread id

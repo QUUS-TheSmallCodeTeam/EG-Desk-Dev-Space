@@ -16996,8 +16996,13 @@
           if (bindRoomId) {
             void boardBindTalkChat.loadReceipts(bindRoomId);
             const bindKey = `${bindRoomId}/${run.runId}`;
-            const bindBody = BoardThread.boardBindTalkRequest({ run, thread: activeThread, clientThreadId: bindRoomId, boardTitles: placeNavBoardTitles() });
-            if (bindBody) void boardBindTalkChat.ensure(bindKey, bindBody, activeThread.id);
+            if (run.status !== 'completed') boardBindTalkChat.watch(bindKey); // only a turn seen running here is asked once it is finished
+            else if (boardBindTalkChat.due(bindKey)) {
+              try { // a throw while building the request must not cut this draw short
+                const bindBody = BoardThread.boardBindTalkRequest({ run, thread: activeThread, clientThreadId: bindRoomId, boardTitles: placeNavBoardTitles() });
+                if (bindBody) void boardBindTalkChat.ensure(bindKey, bindBody, activeThread.id); else boardBindTalkChat.skip(bindKey);
+              } catch { boardBindTalkChat.skip(bindKey); }
+            }
             const bindEntry = boardBindTalkChat.entry(bindKey);
             // the persisted line under its own answer (message loop) replaces the live one below once the bridge lists it
             if (bindEntry?.status === 'receipt' && !boardBindTalkChat.receiptFor(bindRoomId, run.answerId)) conversation.appendChild((typeof talkFxEnter === 'function' ? talkFxEnter : (line => line))(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-board-bind-talk-receipt', runId: run.runId } }, el('span', {}, bindEntry.text)), `bind-receipt/${bindKey}`));
@@ -17012,9 +17017,11 @@
             const memberTalkKey = `${memberTalkRoomId}/${run.runId}`;
             if (run.status !== 'completed') boardMembershipTalkChat.watch(memberTalkKey); // only a turn seen running here is asked once it is finished
             else if (boardMembershipTalkChat.due(memberTalkKey)) {
-              const memberTalkBody = BoardMembership.membershipTalkRequest({ run, thread: activeThread, dm: true, clientThreadId: memberTalkRoomId, facts: boardMembershipTalkFacts() });
-              if (memberTalkBody) void boardMembershipTalkChat.ensure(memberTalkKey, memberTalkBody);
-              else boardMembershipTalkChat.skip(memberTalkKey); // nothing to ask for this turn
+              try { // a throw while building the request must not cut this draw short
+                const memberTalkBody = BoardMembership.membershipTalkRequest({ run, thread: activeThread, dm: true, clientThreadId: memberTalkRoomId, facts: boardMembershipTalkFacts() });
+                if (memberTalkBody) void boardMembershipTalkChat.ensure(memberTalkKey, memberTalkBody);
+                else boardMembershipTalkChat.skip(memberTalkKey); // nothing to ask for this turn
+              } catch { boardMembershipTalkChat.skip(memberTalkKey); }
             } // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
             const memberTalkEntry = boardMembershipTalkChat.entry(memberTalkKey);
             // the persisted line under its own answer (message loop) replaces the live one below once the bridge lists it (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
@@ -17053,8 +17060,13 @@
           procedureTalkChat ||= ProcedureView.createProcedureTalkController({ request: (path, init) => codexBridge.procedureTalkRequest(path, init), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); } });
           void procedureTalkChat.loadReceipts(run.conversationId);
           const procTalkKey = `${run.conversationId}/${run.runId}`;
-          const procTalkBody = ProcedureView.procedureTalkRequest({ run, messages: activeThread.messages, clientThreadId: ChatState.clientThreadBinding(activeThread) || activeThread.id });
-          if (procTalkBody) void procedureTalkChat.ensure(procTalkKey, procTalkBody);
+          if (run.status !== 'completed') procedureTalkChat.watch(procTalkKey); // only a turn seen running here is asked once it is finished
+          else if (procedureTalkChat.due(procTalkKey)) {
+            try { // a throw while building the request must not cut this draw short
+              const procTalkBody = ProcedureView.procedureTalkRequest({ run, messages: activeThread.messages, clientThreadId: ChatState.clientThreadBinding(activeThread) || activeThread.id });
+              if (procTalkBody) void procedureTalkChat.ensure(procTalkKey, procTalkBody); else procedureTalkChat.skip(procTalkKey);
+            } catch { procedureTalkChat.skip(procTalkKey); }
+          }
           const procTalkEntry = procedureTalkChat.entry(procTalkKey);
           if (procTalkEntry?.status === 'receipt' && typeof talkFxApplied === 'function') talkFxApplied('procedure', { key: procTalkKey }); // V9-TALKFX: the opener is marked once (look on only)
           if (procTalkEntry?.status === 'receipt' && !procedureTalkChat.receiptFor(run.conversationId, run.answerId)) conversation.appendChild((typeof talkFxEnter === 'function' ? talkFxEnter : (line => line))(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-procedure-talk-receipt', runId: run.runId } }, el('span', {}, procTalkEntry.text)), `procedure-receipt/${procTalkKey}`));
