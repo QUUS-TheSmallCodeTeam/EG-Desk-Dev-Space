@@ -13728,4 +13728,38 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-CHIPS-END */
 
+/* EGD-DESIGN-V9-TOPBAR-BEGIN v9 top bar (critique n #11; philosophy P5, P7). The bar at rest says only what needs saying:
+   (1) the quiet clock time of the last automatic record steps back until the pointer is on the bar (or the keyboard is
+   in its left part); its room is kept, so nothing moves. A failed record, its [다시 기록] and the '저장 안 됨' badge are
+   not matched: they always show. (2) '복구 기록' and '저장된 Board 열기' drew the same turning arrow; the history one
+   gets clock hands inside it. (3) A CPU or memory ring that has no measurement yet is an empty circle that says
+   nothing: it waits out of sight until the bar is pointed at, focused or its popup is open. A measured ring, the drive
+   glyph and the network glyph are status and stay. */
+:root.egd-design-virtual #egd-desk-rail .egd-rail-record-status[data-state="saved"] {
+  transition: opacity var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual #egd-desk-rail:not(:hover) .egd-rail-left:not(:focus-within) > .egd-rail-record-status[data-state="saved"] {
+  opacity: 0;
+}
+:root.egd-design-virtual #egd-desk-rail #egd-recovery-open::after {
+  content: "";
+  position: absolute;
+  box-sizing: border-box;
+  left: calc(50% - 0.55px);
+  top: calc(50% - 3px);
+  width: 3px;
+  height: 4px;
+  border-left: 1.1px solid currentColor;
+  border-bottom: 1.1px solid currentColor;
+  border-bottom-left-radius: 0.5px;
+  pointer-events: none;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-resource-button:has(> .egd-resource-unmeasured:is(.egd-resource-cpu, .egd-resource-memory)) {
+  transition: opacity var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual #egd-desk-rail:not(:hover) .egd-resource-gadget:not(:focus-within) > .egd-resource-button:has(> .egd-resource-unmeasured:is(.egd-resource-cpu, .egd-resource-memory)):not([aria-expanded="true"]) {
+  opacity: 0;
+}
+/* EGD-DESIGN-V9-TOPBAR-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
