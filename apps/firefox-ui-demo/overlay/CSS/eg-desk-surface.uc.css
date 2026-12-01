@@ -13672,4 +13672,42 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V8-END */
 
+/* EGD-DESIGN-V9-CHATHEAD-BEGIN */
+/* v9 chat head (critique #6, philosophy P5 quiet / P7 facts stay). In an Agent DM the tags that say the ordinary case
+   ("Agent DM", "이어진 대화", "새 대화", the recipient's name) rest unseen and come back faint when the card is pointed at
+   or the head holds focus. They keep their box, and sit after the others, so nothing moves. Tags that say something
+   other than the ordinary case ("로컬 기록", "분기됨", "일회성") are never touched here. "기억 근거" reads at tag size. */
+:root.egd-design-virtual .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-resumed, span.egd-codex-session-badge-fresh, span.egd-codex-conversation-recipient) {
+  order: 1;
+  opacity: 0;
+}
+:root.egd-design-virtual .egd-chat-card:hover .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-resumed, span.egd-codex-session-badge-fresh, span.egd-codex-conversation-recipient),
+:root.egd-design-virtual .egd-codex-conversation-hud-head[data-kind="dm"]:is(:hover, :focus-within) .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-resumed, span.egd-codex-session-badge-fresh, span.egd-codex-conversation-recipient) {
+  opacity: 0.7;
+}
+:root.egd-design-virtual .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > button[data-eg-memory="open"] {
+  flex: none;
+  min-height: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > button[data-eg-memory="open"]:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+/* No pointer to hover with: the faint words are simply there. */
+@media (hover: none) {
+  :root.egd-design-virtual .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-resumed, span.egd-codex-session-badge-fresh, span.egd-codex-conversation-recipient) { opacity: 0.7; }
+}
+/* More contrast or forced colours: nothing is hidden or faint, and the button is in the body ink. */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > :is(span.egd-codex-thread-kind-dm, span.egd-codex-session-badge-resumed, span.egd-codex-session-badge-fresh, span.egd-codex-conversation-recipient) { opacity: 1; }
+  :root.egd-design-virtual .egd-codex-conversation-hud-head[data-kind="dm"] .egd-codex-conversation-hud-badges > button[data-eg-memory="open"] { color: var(--egd-on-surface); }
+}
+/* EGD-DESIGN-V9-CHATHEAD-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
