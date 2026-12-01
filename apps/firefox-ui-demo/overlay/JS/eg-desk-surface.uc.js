@@ -1432,6 +1432,37 @@
     } catch { return text; }
   }
 
+  // Lane n-v9-status: with the canonical look on, two lines above the composer rest. Look off (or anything missing): nothing is touched.
+  function designLookOn() {
+    try { return typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true; } catch { return false; }
+  }
+  // The just-appended row `testid` of `conversation`, or null.
+  function lastConversationRow(conversation, testid) {
+    try { const row = conversation?.lastElementChild; return row?.dataset?.testid === testid ? row : null; } catch { return null; }
+  }
+  // The 'range not confirmed' line of a local-only history -> the short line; the full sentence stays as the tooltip. Partial or failed history: untouched.
+  function restLocalHistoryCoverage(conversation, thread) {
+    try {
+      if (!designLookOn()) return;
+      const view = ChatStatusView.localHistoryOnlyRest({ designOn: true, coverage: thread?.localHistoryCoverage });
+      const row = view && lastConversationRow(conversation, 'chat-local-history-coverage');
+      if (!row) return;
+      const full = row.textContent;
+      row.textContent = view.text;
+      row.title = full; row.setAttribute('aria-label', `${view.text} · ${full}`);
+      row.dataset.rest = view.rest;
+    } catch {}
+  }
+  // '응답 완료 / 활동 기록': finished and nothing waiting -> the words step aside, the way into the record stays (quiet).
+  function restRunStatusRow(conversation, row) {
+    try {
+      if (!designLookOn()) return;
+      const rest = ChatStatusView.statusRowRest({ designOn: true, ...row });
+      const node = rest && lastConversationRow(conversation, 'chat-run-status');
+      if (node) node.dataset.rest = rest;
+    } catch {}
+  }
+
   // `opener` is the Chat card whose artifact was pressed; a new Browser keeps
   // it in sight when the camera follows (revealPlacedCanvasCard).
   function openChatFileReference(reference, options = {}) {
@@ -16115,6 +16146,7 @@
         }, activeThread.localHistoryCoverage.status === 'unknown' && !activeThread.localHistoryCoverage.reasons?.length
           ? '이 기기에 저장된 기록 · 전체 대화 범위 미확인'
           : '로컬 기록 일부를 확인하지 못했습니다. 표시된 대화는 유지됩니다.'));
+        if (typeof restLocalHistoryCoverage === 'function') restLocalHistoryCoverage(conversation, activeThread);
         if (codex.localHistoryStatus === 'error' && codex.localHistoryError && !connectionNotice) conversation.appendChild(el('p', {
           class: 'egd-codex-error', role: 'status', data: { testid: 'chat-local-history-error' },
         }, codex.localHistoryError)); // A74: while the connection line is up it holds this under '자세히'.
@@ -16182,6 +16214,9 @@
         }, el('span', {}, ChatStatusView.uncertainStatusText(statusText, codex.bridgeCheckedAt),
           resultScope && !pending ? el('span', { class: 'egd-codex-run-scope', data: { testid: 'chat-run-scope', completeness: resultScope.completeness } }, `결과 범위: ${resultScope.text}`) : null),
         el('button', { 'aria-label': '활동 기록 열기', data: { testid: 'chat-activity-open', threadId: activeThread.id }, onclick: () => codexBridge.openActivity(activeThread.id) }, codexActivityButtonLabel(run))));
+        if (typeof restRunStatusRow === 'function') restRunStatusRow(conversation, { quiet: statusQuiet, status, bindingHeld: !!bindingHeld,
+          unobservedPreviousRun: !run && !!codex.chatProtocol.unobservedPreviousRun, approvals: run?.pendingApprovals?.length || 0,
+          questions: ChatState.pendingUserInputCount(run), blocked: subAgents.blocked, scope: resultScope });
         const answerNotice = run?.activities?.find(activity => activity.kind === 'hostNotice' && activity.id === 'host:topic-answer-grounding');
         if (answerNotice?.detail?.text) conversation.appendChild(el('div', {
           class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-topic-answer-notice', runId: run.runId },

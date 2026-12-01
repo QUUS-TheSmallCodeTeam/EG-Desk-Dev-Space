@@ -13621,4 +13621,34 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-SECURE-END */
 
+/* EGD-DESIGN-V9-STATUS-BEGIN v9 status (critique n #2, #3; philosophy P5, P7, P8). Above the composer:
+   a finished run that waits on nothing does not say so (the row keeps only a quiet way into its record), and the
+   'this PC only' fact of a local history is one short small line in the secondary ink (no opacity: the ink keeps 4.5:1). Failed, stopped, waiting and running rows are not matched. */
+:root.egd-design-virtual .egd-codex-run-status[data-rest="done"] {
+  min-height: 0;
+  padding-block: 0;
+  justify-content: flex-end;
+}
+:root.egd-design-virtual .egd-codex-run-status[data-rest="done"] > span { display: none; }
+:root.egd-design-virtual .egd-codex-run-status[data-rest="done"] > button {
+  min-height: 28px;
+  padding: 2px 6px;
+  font-size: 11px;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-codex-run-status[data-rest="done"] > button:is(:hover, :focus-visible) {
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual p.egd-codex-run-status[data-rest="local-only"] {
+  padding-block: 2px;
+  font-size: 11px;
+  color: var(--egd-on-surface-variant);
+}
+/* More contrast or forced colours: both lines at full ink. */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-codex-run-status[data-rest="done"] > button,
+  :root.egd-design-virtual p.egd-codex-run-status[data-rest="local-only"] { color: var(--egd-on-surface); }
+}
+/* EGD-DESIGN-V9-STATUS-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

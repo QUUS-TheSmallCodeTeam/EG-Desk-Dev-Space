@@ -28,6 +28,30 @@ export function statusRowQuiet({
   return !scope || scope.completeness === 'full';
 }
 
+// Lane n-v9-status (canonical look only; look off: neither is used and the DOM stays as it was).
+// New words on screen, one place, waiting for approval.
+export const LOCAL_HISTORY_ONLY_TEXT = '이 PC에 있는 대화만 보여요';
+
+/**
+ * With the look on, a finished run that waits on nothing (no approval, question or blocked work, result whole) no longer says
+ * '응답 완료' above the composer even when no answer bubble carries the way into its record: the row rests ('done') and keeps only
+ * the quiet way into the record. '' = the row is drawn as before. A row that is already quiet (hidden) is left alone.
+ */
+export function statusRowRest({ designOn = false, quiet = false, ...row } = {}) {
+  if (designOn !== true || quiet === true) return '';
+  return row.status === 'completed' && statusRowQuiet(row) ? 'done' : '';
+}
+
+/**
+ * With the look on, the 'range not confirmed' fact of a local-only history reads as one short faint line; the full sentence stays
+ * as the tooltip. Only that case: a partial history or a history with reasons (a failure) keeps its line. null = as before.
+ */
+export function localHistoryOnlyRest({ designOn = false, coverage = null } = {}) {
+  if (designOn !== true || !coverage || coverage.status !== 'unknown') return null;
+  if (Array.isArray(coverage.reasons) ? coverage.reasons.length : coverage.reasons) return null;
+  return { rest: 'local-only', text: LOCAL_HISTORY_ONLY_TEXT };
+}
+
 /** The small '…' beside an answer's time: only the last answer of a run carries it. */
 export function answerActivityShown(message, lastAnswerId) {
   return message?.role === 'assistant' && typeof message.runId === 'string' && message.runId.length > 0
