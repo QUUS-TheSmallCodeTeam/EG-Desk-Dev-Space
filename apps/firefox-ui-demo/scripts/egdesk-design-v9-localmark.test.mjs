@@ -159,6 +159,10 @@ test('wiring: one marked section and one guarded hook line; no new words anywher
 });
 
 test('off identity (static): outside the marked block, section and hook line the lane equals the base commit', t => {
+  // Round n (Main, after merging): the lane's own commit against its base, not the merged tree (other lanes change these files too)
+  const js = gitFile('d05fc58d', JS_REL), css = gitFile('d05fc58d', CSS_REL);
+  if (js === null || css === null) { t.skip('the lane commit is not in this checkout'); return; }
+  const read = rel => gitFile('d05fc58d', rel);
   const baseJs = gitFile(BASE_COMMIT, JS_REL), baseCss = gitFile(BASE_COMMIT, CSS_REL), baseView = gitFile(BASE_COMMIT, VIEW_REL);
   if (baseJs === null || baseCss === null || baseView === null) { t.skip('the base commit is not in this checkout'); return; }
   assert.doesNotMatch(baseJs, /localMark|localmark|LOCALMARK/); assert.doesNotMatch(baseCss, /localmark|LOCALMARK/);
