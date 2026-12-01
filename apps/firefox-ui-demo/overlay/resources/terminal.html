@@ -29,6 +29,13 @@
     }
     #terminal-toolbar :disabled { opacity: .5; }
     #terminal-shell-label { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* EGD-FLAG-BEGIN EGDESK_DESIGN_QUIET_EMPTY */
+    /* Flag EGDESK_DESIGN_QUIET_EMPTY (default off: the host puts the root class and the mark only while it is on). The shell line of a
+       terminal with no session rests unseen until the frame is pointed at or focused; failures and running sessions are never marked. */
+    @media (hover: hover) and (prefers-contrast: no-preference) and (forced-colors: none) {
+      :root.egd-design-quiet-empty:not(:hover, :focus-within) #terminal-shell-label[data-egd-empty="true"] { visibility: hidden; }
+    }
+    /* EGD-FLAG-END EGDESK_DESIGN_QUIET_EMPTY */
     #terminal-operation-status { flex: 0 0 auto; padding: 4px 8px; color: #ffbd75; font: 12px system-ui, sans-serif; }
     #terminal-container { flex: 1 1 auto; min-height: 0; width: 100%; padding: 4px; }
     #terminal-container .xterm { height: 100%; }

@@ -5365,6 +5365,11 @@
   // Plan B3 (EGDESK_DESIGN_LOOSE_GRID, default off): looser overview, view layer only. The class and the tile inset turn on in bridgeLooseGridField.
   let LooseGrid = null, looseGridUi = false;
   try { LooseGrid = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskLooseGrid.sys.mjs'); } catch (error) { console.warn(TAG, 'design.looseGrid', error); }
+  // Flag EGDESK_DESIGN_QUIET_EMPTY (default off): head cells that hold no value rest unseen. Rules in EGDeskQuietEmpty.sys.mjs; the class arrives through bridgeQuietEmptyField.
+  let QuietEmpty = null;
+  let quietEmptyProcedureCount = null; // saved procedures in the last list read (null = not read yet)
+  try { QuietEmpty = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskQuietEmpty.sys.mjs'); } catch (error) { console.warn(TAG, 'design.quietEmpty', error); }
+  state.quietEmpty = { syncTerminal: (args) => QuietEmpty ? QuietEmpty.syncTerminalQuietEmpty({ ...args, on: QuietEmpty.quietEmptyOn(document.documentElement) }) : null };
 
   // DSN-01 화면·입력: the chosen screen mode and motion live on the window root
   // (data-egd-theme / data-egd-motion) so the stylesheet can force them. They
@@ -13646,6 +13651,18 @@
     return {};
   }
 
+  // Flag EGDESK_DESIGN_QUIET_EMPTY: the root class follows capabilities.designQuietEmpty on every state read, so a late capability is applied;
+  // on a change the terminal windows re-mark their cells (the chat card re-marks through its state subscription). Off and never on: only reads.
+  function bridgeQuietEmptyField(bridgeState) {
+    const on = bridgeState?.capabilities?.designQuietEmpty === true;
+    try {
+      if (QuietEmpty?.applyQuietEmpty(document.documentElement, on)) {
+        for (const card of document.querySelectorAll('.egd-terminal-card')) { try { card._quietEmptySync?.(); } catch {} }
+      }
+    } catch {}
+    return { quietEmptyUi: on };
+  }
+
   // Round i (L65): Agents on a Board show only while the bridge reports capabilities.boardAgents (EGDESK_BOARD_AGENTS=on).
   function bridgeBoardAgentsField(bridgeState) {
     const on = BoardAgents.boardAgentsEnabled(bridgeState);
@@ -18213,6 +18230,7 @@
           ...bridgeBoardChatRestoreField(bridgeState),
           ...bridgeDesignVirtualField(bridgeState),
           ...bridgeLooseGridField(bridgeState),
+          ...bridgeQuietEmptyField(bridgeState),
         });
         portableBridgeObserved(bridgeState);
         void deskStoreBridgeObserved(bridgeState);
@@ -19212,6 +19230,7 @@
           ]);
           if (token !== procedureToken) return;
           const list = Array.isArray(response) ? response : response?.procedures || response?.items || [];
+          quietEmptyProcedureCount = list.length; // flag EGDESK_DESIGN_QUIET_EMPTY: the '절차' opener holds a value once a saved procedure is known
           const runList = Array.isArray(runsResponse) ? runsResponse : runsResponse?.runs || [];
           procedureUiState = { mode: 'list', loading: false, rows: ProcedureView.procedureListRows(list, { now: Date.now() }), runs: ProcedureView.procedureRunRows(runList, { now: Date.now() }), filter: only, error: '', confirmDeleteId: '' };
         } catch (error) {
@@ -20743,6 +20762,7 @@
           ...bridgeBoardChatRestoreField(bridgeState),
           ...bridgeDesignVirtualField(bridgeState),
           ...bridgeLooseGridField(bridgeState),
+          ...bridgeQuietEmptyField(bridgeState),
           });
           portableBridgeObserved(bridgeState);
         } catch (error) {
@@ -21740,6 +21760,11 @@
             onclick: (ev) => { ev.stopPropagation(); void state.codexBridge?.procedureOpenList(); },
           }, ProcedureView.COPY.toolbarButton), actions.firstChild);
         } else if (codex.proceduresUi !== true && existing) existing.remove();
+        // Flag EGDESK_DESIGN_QUIET_EMPTY: the opener is marked as holding no value until a saved procedure is known. Off: a read, no write.
+        if (typeof QuietEmpty !== 'undefined' && QuietEmpty) {
+          const opener = actions.querySelector('[data-testid="chat-procedures"]');
+          if (opener) QuietEmpty.markEmpty(opener, QuietEmpty.proceduresEmpty(typeof quietEmptyProcedureCount === 'undefined' ? null : quietEmptyProcedureCount), codex.quietEmptyUi === true);
+        }
       }
       const open = codex.activeThreadId ? getCodexThreadById(codex, codex.activeThreadId) : null;
       const name = ChatFrame.chatFrameTitle({ thread: open, view: normalizeHudView(codex.hudView) });

@@ -340,6 +340,9 @@ export function createTerminalZone(deps) {
     }, true);
     // 최초 연결 완료 시 자동 포커스 (terminal.html이 terminal-ready postMessage 발송)
     let everConnected = false;
+    // Flag EGDESK_DESIGN_QUIET_EMPTY (default off): after each host message the session cell and the frame's shell line are marked when they hold no value. Off: reads only.
+    const syncQuietEmpty = () => { try { state.quietEmpty?.syncTerminal?.({ sessionEl: sessionText, everConnected, frameDocument: () => termBrowser.contentDocument }); } catch {} };
+    card._quietEmptySync = syncQuietEmpty;
     const onTerminalReady = (ev) => {
       if (terminalDisposed || !terminalHostMessageMatches(ev, termBrowser, terminalUrl)) return;
       if (ev.data?.type === 'terminal-activate') {
@@ -393,6 +396,7 @@ export function createTerminalZone(deps) {
           && boardCloseRequests.has(card.dataset.projectionId)) {
         void completeAgendaClose({ projectionId: card.dataset.projectionId });
       }
+      if (typeof syncQuietEmpty === 'function') syncQuietEmpty(); // flag EGDESK_DESIGN_QUIET_EMPTY; the early returns above never change the session text
     };
     window.addEventListener('message', onTerminalReady);
 
