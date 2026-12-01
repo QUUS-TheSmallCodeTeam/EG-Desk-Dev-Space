@@ -166,7 +166,7 @@ test('7: screen: the request is for a finished Board Thread turn only; the head 
 test('8: off path in the code: the bridge makes the asker and lists the capability only with both flags; the screen keeps the chip unless the capability is there; egress is declared', () => {
   const server = readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
   assert.match(server, /const boardBindOn = \(\) => process\.env\.EGDESK_BOARD_BIND_BY_TALK === 'on' && process\.env\.EGDESK_BOARD_THREAD_BIND === 'on'\nconst boardBindTalk = boardBindOn\(\)\n  \? createBoardBindTalk\(/)
-  assert.match(server, /\.\.\.\(boardBindTalk \? \{ boardBindByTalk: true \} : \{\}\),/)
+  assert.match(server, /\.\.\.\(boardBindTalk && decisionUsable\(\) \? \{ boardBindByTalk: true \} : \{\}\),/)
   const http = readFileSync(new URL('./egdesk-ontology-http.mjs', import.meta.url), 'utf8')
   assert.equal((http.match(/else if \(boardBindTalk && req\.method/g) || []).length, 2)
   const surface = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
@@ -178,4 +178,16 @@ test('8: off path in the code: the bridge makes the asker and lists the capabili
   const sites = EGRESS_SITES['egdesk-board-bind-talk.mjs']
   assert.equal(sites.length, 2); assert.match(sites[0], /^run_text:/); assert.match(sites[1], /^board_names:.*never a card name, a memo/)
   for (const text of [BOARD_BIND_TALK_TEXT.bound('가'), BOARD_BIND_TALK_TEXT.cleared, BOARD_BIND_TALK_TEXT.undoneTo('가'), BOARD_BIND_TALK_TEXT.undoneNone]) assert.equal(/[\u2014]/.test(text), false)
+})
+
+test('round o FIXREADY: the Board chip and menu hide only while the bridge reports the bind flow usable (capability), otherwise they stay', async () => {
+  const { readFileSync } = await import('node:fs')
+  // decision off or no key: the bridge omits boardBindByTalk, so the screen's talk field is false and the chip and menu stay
+  assert.equal(boardBindTalkEnabled({ capabilities: { boardThreadBind: true } }), false)
+  assert.equal(boardBindTalkEnabled({ capabilities: { boardBindByTalk: true, boardThreadBind: true } }), true)
+  const surface = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
+  assert.match(surface, /const bindTalkOn = bindOn && codex\.boardBindTalkUi === true;/)
+  assert.match(surface, /boardBindTalkUi: typeof BoardThread !== 'undefined' && typeof BoardThread\.boardBindTalkEnabled === 'function' && BoardThread\.boardBindTalkEnabled\(bridgeState\)/)
+  const server = readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
+  assert.match(server, /\.\.\.\(boardBindTalk && decisionUsable\(\) \? \{ boardBindByTalk: true \} : \{\}\),/)
 })

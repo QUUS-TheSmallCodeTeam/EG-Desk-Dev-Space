@@ -1920,6 +1920,11 @@ export class CodexChatRuntime {
   // turn context from sendBoard / reassignSubAgent. { newRoomProfile } (L1 c26): the account a NEW room starts on, from the plan runner (flag roomAccount).
   // ---- u4: the decision-call log (flag EGDESK_DECISION_CALL_LOG, default off: callLog() is null and send() is exactly sendTurn()) ----
   /** The log the decision client carries (egdesk-decision-call-log.mjs), or null. */
+  // Round o (fixready): the by-talk flows reach the Decision model through modeGatedClient; the same two facts (mode 'on' or 'advisory', a saved key) tell whether the screen can apply anything.
+  talkFlowsUsable() {
+    try { const setup = this.decisionContext; const mode = setup?.mode?.(); return (mode === 'on' || mode === 'advisory') && setup?.configured?.() === true } catch { return false }
+  }
+
   callLog() { try { return this.decisionContext?.client?.callLog ?? null } catch { return null } }
 
   send(body, internal = null) {
@@ -2797,7 +2802,7 @@ export class CodexChatRuntime {
     const stoppedCommand = !bounded ? this.stoppedCommands.get(context.clientThreadId) ?? null : null
     if (stoppedCommand) { this.stoppedCommands.delete(context.clientThreadId); context.stoppedCommand = stoppedCommand }
     // Round n (talknote): the engine is told, in fixed words, which requests EG-Desk handles itself after this answer. null with every by-talk flag off, and then nothing is added.
-    const talkNote = bounded || context.stateless ? null : talkRequestsNote({ boardRoom: Boolean(context.board) || body.boardId != null || Object.hasOwn(context, 'boardActor') })
+    const talkNote = bounded || context.stateless ? null : talkRequestsNote({ usable: this.talkFlowsUsable(), boardRoom: Boolean(context.board) || body.boardId != null || Object.hasOwn(context, 'boardActor') })
     // Round n (talkfacts, flag EGDESK_TALK_RESULTS_TO_ENGINE): the receipt lines the person saw in this conversation's last turns (what EG-Desk did, done or taken back). No reader (flag off): nothing is read, nothing is awaited, nothing is added.
     let talkResults = null
     if (!bounded && !context.stateless && this.talkResults) { try { const block = await this.talkResults({ clientThreadId: context.clientThreadId, conversationId: context.conversationId ?? null, requestId: context.requestId ?? null }); talkResults = typeof block === 'string' && block ? block : null } catch { talkResults = null } }

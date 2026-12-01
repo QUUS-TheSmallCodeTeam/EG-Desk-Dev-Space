@@ -122,7 +122,7 @@ test('off identity: the engine note and the other helpers outside this lane are 
   try { base = execFileSync('git', ['show', 'bd306cdd:apps/firefox-ui-demo/helper/egdesk-talk-note.mjs'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { /* no history in this copy */ }
   if (!base) return t.skip('base commit not in this checkout')
   const now = readFileSync(new URL('./egdesk-talk-note.mjs', import.meta.url), 'utf8')
-  const removed = base.split('\n').filter(line => !now.split('\n').includes(line))
+  const removed = base.split('\n').filter(line => !now.split('\n').includes(line)).filter(line => line !== 'export function talkRequestsNote({ env = process.env, boardRoom = false } = {}) {') // round o (fixready): the signature gains `usable`
   assert.deepEqual(removed, []) // only additions: with the flag off the block is the base block
   for (const file of ['egdesk-show-by-talk.mjs', '../overlay/resources/EGDeskShowByTalk.sys.mjs']) {
     const text = readFileSync(new URL(file, import.meta.url), 'utf8')

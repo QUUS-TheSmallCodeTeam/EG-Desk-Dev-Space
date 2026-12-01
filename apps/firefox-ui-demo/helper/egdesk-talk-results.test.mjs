@@ -132,7 +132,8 @@ async function turnStart({ talkResults, env = {} } = {}) {
   Object.assign(process.env, env)
   try {
     const calls = []
-    const chat = new CodexChatRuntime({
+    const chat = new CodexChatRuntime({ decisionContext: { mode: () => 'on', configured: () => true }, // round o (fixready): the note needs a usable Decision model
+     
       request: async (method, params) => { calls.push([method, params]); if (method === 'thread/start') return { thread: { id: 'conv-1' }, cwd: params.cwd }
         if (method === 'turn/start') return { turn: { id: 'turn-1', status: 'inProgress', items: [] } }; return {} },
       respond: () => {}, emit: () => {}, emitLegacy: () => {}, verifyFile: async () => null, getOwnerKey: () => 'codex:talkfacts', ...(talkResults === undefined ? {} : { talkResults }),
@@ -185,7 +186,7 @@ test('wiring (static): the bridge reads the flag, gives the reader only while it
   const cur = range(readFileSync(path.join(appDir, 'helper/codex-chat-runtime.mjs'), 'utf8')), was = range(base('helper/codex-chat-runtime.mjs'))
   const added = ', ...(talkResults ? { [TALK_RESULTS_KEY]: talkResults } : {})'
   assert.equal(cur.filter(l => l.includes(added)).length, 1)
-  assert.deepEqual(cur.map(l => l.replace(added, '')).filter(l => !mine.test(l)), was, 'outside the added lines the range is the base')
+  assert.deepEqual(cur.map(l => l.replace(added, '').replace('usable: this.talkFlowsUsable(), ', '')).filter(l => !mine.test(l)), was, 'outside the added lines the range is the base')
   assert.equal(was.some(l => mine.test(l)), false)
   const runtime = readFileSync(path.join(appDir, 'helper/codex-chat-runtime.mjs'), 'utf8')
   assert.match(runtime, /if \(!bounded && !context\.stateless && this\.talkResults\) \{/, 'nothing is read or awaited without a reader')
