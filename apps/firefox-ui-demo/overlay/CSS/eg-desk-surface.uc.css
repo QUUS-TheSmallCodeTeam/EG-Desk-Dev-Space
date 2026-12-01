@@ -13953,4 +13953,54 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-FOCUSHEAD-END */
 
+/* EGD-DESIGN-V9-INSECURE-BEGIN */
+/* Ninth pass, lane INSECURE (CRIT2-n #8; philosophy P7, P9). Beside a Browser title "보안되지 않음" was cut to "보안…", which
+   reads as the opposite. The surface marks the words of a loaded page that is not secure (data-egd-insecure-head, written only
+   while the look is on, EGDeskInsecureHead.sys.mjs) and gives them two children: the warning picture and the whole words.
+   The picture always shows. The words never shorten: the element is a wrapping row one line high, so words that do not fit
+   whole drop to a second line that is clipped away, and the element gives its width up before the title does. In a compact
+   tile head (V9-TILES, canvas at or under 50%; the surface then writes the mark as "icon") the words are clipped from the screen outright. They stay in the accessibility
+   tree and in the element's title and aria-label. Secure pages (V9-SECURE) never carry the mark. */
+:root.egd-design-virtual .egd-browser-card [data-egd-insecure-head]:not([hidden]) {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  column-gap: 0.3em;
+  flex: 0 9999 auto;
+  min-width: 1.5em;
+  max-width: none;
+  height: 1.5em;
+  line-height: 1.5em;
+  overflow: hidden;
+  text-overflow: clip;
+}
+:root.egd-design-virtual .egd-browser-card [data-egd-insecure-head]:not([hidden]) > .egd-insecure-head-icon {
+  display: inline-flex !important; /* the child says display none inline, so with the look off it is never seen */
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.5em;
+  height: 1.5em;
+  color: var(--egd-warning-ink);
+}
+:root.egd-design-virtual .egd-browser-card [data-egd-insecure-head]:not([hidden]) > .egd-insecure-head-icon > .egd-ui-icon {
+  width: 1.2em;
+  height: 1.2em;
+}
+:root.egd-design-virtual .egd-browser-card [data-egd-insecure-head]:not([hidden]) > .egd-insecure-head-text {
+  flex: none;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-browser-card [data-egd-insecure-head="icon"]:not([hidden]) > .egd-insecure-head-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+/* EGD-DESIGN-V9-INSECURE-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

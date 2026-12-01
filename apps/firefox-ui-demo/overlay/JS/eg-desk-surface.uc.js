@@ -5475,6 +5475,30 @@
     } catch { return false; }
   }
   // EGD-DESIGN-V9-FOCUSHEAD-JS-END
+  // EGD-DESIGN-V9-INSECURE-JS-BEGIN (lane INSECURE, CRIT2-n #8): with the look on, the words beside the title of a loaded page that is not secure
+  // become the warning picture (display none inline) plus the whole words, and the element carries data-egd-insecure-head; the V9-INSECURE CSS
+  // block shows the picture always and the words only when all of them fit. Look off: an element that never had the mark is only read.
+  let InsecureHead = null;
+  try { InsecureHead = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskInsecureHead.sys.mjs'); } catch (error) { console.warn(TAG, 'design.insecureHead', error); }
+  const insecureHeadCompact = card => { try { return !!TileHead && card?.getAttribute?.(TileHead.TILE_HEAD_ATTRIBUTE) === TileHead.TILE_HEAD_COMPACT; } catch { return false; } };
+  function syncInsecureHead(card, statusEl, facts) {
+    try {
+      if (!InsecureHead || !statusEl) return false;
+      const designOn = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+      return InsecureHead.applyInsecureHead(statusEl, InsecureHead.insecureHeadWanted({ ...facts, designOn }), {
+        label: BrowserChrome.browserSecurityLabel(InsecureHead.INSECURE_HEAD_KIND),
+        makeIcon: () => el('span', { class: InsecureHead.INSECURE_HEAD_ICON_CLASS, style: 'display: none', 'aria-hidden': 'true' },
+          deskIcon(BrowserChrome.browserSecurityIconName(InsecureHead.INSECURE_HEAD_KIND))),
+        makeText: label => el('span', { class: InsecureHead.INSECURE_HEAD_TEXT_CLASS }, label),
+        compact: insecureHeadCompact(card),
+      });
+    } catch { return false; }
+  }
+  // After the tile head of a card was set (zoom): a marked element follows it. A card with no marked element is only read.
+  function syncInsecureHeadTile(card) {
+    try { return InsecureHead?.applyInsecureHeadCompact?.(card?.querySelector?.(`[${InsecureHead.INSECURE_HEAD_ATTR}]`), insecureHeadCompact(card)) === true; } catch { return false; }
+  }
+  // EGD-DESIGN-V9-INSECURE-JS-END
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
@@ -29739,6 +29763,7 @@
       securityIcon.hidden = isStartPage;
       securityIcon.replaceChildren(browserSecurityGlyph(browserState.uri));
       securityIcon.title = isStartPage ? '' : BrowserChrome.browserSecurityLabel(browserState.security);
+      if (typeof syncInsecureHead === 'function') syncInsecureHead(card, pageStatus, { security: browserState.security, loading: browserState.loading, startPage: isStartPage }); // V9-INSECURE
       if (document.activeElement !== urlInput) urlInput.value = browserVisibleAddress(browserState.uri);
       applyBrowserToolbarButton(backButton, 'back');
       applyBrowserToolbarButton(forwardButton, 'forward');
@@ -31046,6 +31071,7 @@
         lastPresentationZoom = inverse;
       }
       if (typeof syncBrowserTileHead === 'function') syncBrowserTileHead(card, zoom); // lane TILES: before the body is measured below
+      if (typeof syncInsecureHeadTile === 'function') syncInsecureHeadTile(card); // V9-INSECURE
       // Fit the same mounted page below the attached readable two-row bar.
       // Uniform fitting preserves its aspect and never writes browser zoom.
       const fit = browserPresentationFit({ width: body.clientWidth, height: body.clientHeight,
