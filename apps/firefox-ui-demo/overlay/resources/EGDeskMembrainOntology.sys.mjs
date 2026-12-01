@@ -47,13 +47,18 @@ export function proposeRequest({ run, messages, create = false } = {}) {
   return { message, turn: { conversationId: run.conversationId, runId: run.runId, answerId: run.answerId } };
 }
 
-export const entryFromPropose = result => (result?.status === 'proposal' && result.proposalId && typeof result.confirmText === 'string'
+// Flag EGDESK_MEMBRAIN_AUTO: the bridge already confirmed (result.auto) or reverted by the person's words; the chip is a one-line receipt, never a question.
+const receiptText = result => (typeof result?.receiptText === 'string' && result.receiptText ? result.receiptText : '');
+export const entryFromPropose = result => (result?.auto === true && result.jobId && receiptText(result) ? { status: 'auto', jobId: result.jobId, text: receiptText(result) }
+  : result?.status === 'reverted' && receiptText(result) ? { status: 'receipt', text: receiptText(result) }
+  : result?.status === 'proposal' && result.proposalId && typeof result.confirmText === 'string'
   ? { status: 'proposal', proposalId: result.proposalId, text: result.confirmText, ...(result.scope === 'agent' ? { scope: 'agent' } : {}) } : { status: 'none' });
 
 /** The chip's content for an entry: { text, tone, buttons: [{ id, label }] } or null when nothing is shown. */
 export function chipView(entry) {
   switch (entry?.status) {
     case 'proposal': return { text: entry.text, tone: 'ask', buttons: [{ id: 'confirm', label: MEMBRAIN_TEXT.confirm }, ...(entry.scope === 'agent' ? [{ id: 'promote', label: MEMBRAIN_TEXT.promote }] : []), { id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] };
+    case 'receipt': return { text: entry.text, tone: 'done', buttons: [] };
     case 'running': return { text: MEMBRAIN_TEXT.running, tone: 'working', buttons: [] };
     case 'done': return { text: typeof entry.doneText === 'string' && entry.doneText ? entry.doneText : MEMBRAIN_TEXT.done, tone: 'done', buttons: entry.changeId ? [{ id: 'undo', label: MEMBRAIN_TEXT.undo }, { id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] : [{ id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] };
     case 'failed': return { text: MEMBRAIN_TEXT.failed, tone: 'error', buttons: [{ id: 'dismiss', label: MEMBRAIN_TEXT.dismiss }] };
@@ -100,8 +105,24 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
     async ensure(key, request) {
       if (entries.has(key) || !request) return;
       entries.set(key, { status: 'proposing' });
-      try { const next = entryFromPropose(await call('POST', 'propose', request)); set(key, next); }
-      catch { set(key, { status: 'none' }); }
+      try {
+        const next = entryFromPropose(await call('POST', 'propose', request));
+        set(key, next);
+        if (next.status === 'auto') await this.waitAuto(key, next);
+        else if (next.status === 'receipt') { try { refreshOntology(); } catch { /* later */ } }
+      } catch { set(key, { status: 'none' }); }
+    },
+    // The bridge is writing on its own: nothing shows until the job is done, then one receipt line without buttons; a failure stays silent (nothing to confirm or retry).
+    async waitAuto(key, entry) {
+      try {
+        for (let i = 0; i < JOB_POLL_MAX; i++) {
+          await sleep(JOB_POLL_MS);
+          const job = await call('GET', `jobs/${encodeURIComponent(entry.jobId)}`);
+          if (job?.status === 'done') { set(key, { status: 'receipt', text: entry.text }); try { refreshOntology(); } catch { /* later */ } return; }
+          if (job?.status === 'failed') return set(key, { status: 'none' });
+        }
+      } catch { /* silent */ }
+      set(key, { status: 'none' });
     },
     // scope 'common' (the promote button, Agent-only proposals only): write to the common layer instead of the Agent's own record
     promote(key, turn) { return this.confirm(key, turn, 'common'); },
