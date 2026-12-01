@@ -115,7 +115,7 @@ export function linkReceipt(block, stored, open) {
   if (!words || typeof words.setAttribute !== 'function' || typeof words.addEventListener !== 'function') return null;
   const go = ev => { try { ev?.stopPropagation?.(); ev?.preventDefault?.(); } catch { /* a plain call */ } try { open(link); } catch { /* opening is best effort; the line stays */ } };
   try { words.classList?.add('egd-codex-receipt-link'); } catch { /* the class only carries the look */ }
-  words.setAttribute('role', 'link'); words.setAttribute('tabindex', '0'); words.setAttribute('title', RECORD_LINK_TEXT.openHint);
+  words.setAttribute('role', 'link'); words.setAttribute('tabindex', '0'); words.setAttribute('title', typeof stored.detail === 'string' && stored.detail ? stored.detail + '\n' + RECORD_LINK_TEXT.openHint : RECORD_LINK_TEXT.openHint); // MERGE5: the words cover the line, so the line's whole recorded text (lane ONTOLABEL) is kept in the link's own tooltip
   if (words.style) words.style.cursor = 'pointer';
   if (words.dataset) Object.assign(words.dataset, { testid: 'chat-membrain-receipt-link', changeId: link.changeId, conceptId: link.conceptId, snapshotId: link.snapshotId, state: link.reverted ? 'reverted' : 'recorded' });
   words.addEventListener('click', go);

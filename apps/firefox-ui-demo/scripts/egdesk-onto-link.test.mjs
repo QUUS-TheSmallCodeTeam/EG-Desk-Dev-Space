@@ -111,6 +111,14 @@ const stackOf = () => { const stack = { children: [], insertBefore(node, ref) { 
 const TEXT = '온톨로지에 기록했어요: Chi Motors · 사실'
 const shape = block => JSON.stringify(block.children.map(line => [line.tag, line.props, [...line.classes], line.attrs, Object.keys(line.listeners), line.children.map(c => [c.tag, c.props, [...c.classes], c.attrs, c.style, c.dataset, Object.keys(c.listeners), c.children])]))
 
+// MERGE5: with lane ONTOLABEL the stored line may carry its whole recorded text; the line keeps it as its tooltip and the link shows it above its own hint.
+test('receipt: a line with a detail (ONTOLABEL) keeps the detail on the line and in the link tooltip', () => {
+  const stored = { state: 'recorded', text: TEXT, changeId: 'ch1', detail: 'Chi Motors: 납기 3주', target: { conceptId: 'chi-motors' } }
+  const block = placeReceipts(stackOf(), receiptLines({ membrain: stored }), { el: fakeEl, answerId: 'a1' })
+  const link = linkReceipt(block, stored, () => {})
+  assert.equal(block.children[0].props.title, 'Chi Motors: 납기 3주'); assert.equal(link.attrs.title, 'Chi Motors: 납기 3주\n' + RECORD_LINK_TEXT.openHint)
+})
+
 test('receipt: a stored line with a target is a quiet link (not a button); pressing it asks to open that target with the answer it sits under', () => {
   const stored = { state: 'recorded', text: TEXT, changeId: 'ch1', target: { conceptId: 'chi-motors' } }
   const lines = receiptLines({ membrain: stored, talk: { text: 'T' } })
