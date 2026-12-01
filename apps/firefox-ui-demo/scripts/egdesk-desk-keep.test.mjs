@@ -308,3 +308,22 @@ test('flag on: while a saved Board is being opened the old rule stands', () => {
     assert.equal(w.cards.m1._memoAnchorProjectionId, 'egd-board-a', flag);
   }
 });
+
+// Round o (lane SHOWBYTALK): the person who says "메모 카드 보여줘" asked for exactly one thing, to see that card. That request is the one talk path allowed to move the camera.
+test('the camera moves for a talk request only when the person asked to see a card: one function, one pan target, one stacking write, called only by that request\'s own controller', () => {
+  const begin = source.indexOf('// EGD-DESIGN-V9-SHOWBYTALK-JS-BEGIN');
+  const end = source.indexOf('// EGD-DESIGN-V9-SHOWBYTALK-JS-END');
+  assert.ok(begin > 0 && end > begin, 'marked section');
+  const section = source.slice(begin, end);
+  const apply = decl('applyShowByTalk', section);
+  assert.equal((apply.match(/setCanvasPanTarget/g) || []).length, 1, 'the camera: the smallest pan only (never the zoom, never a viewport)');
+  assert.equal((apply.match(/\+\+cardZ/g) || []).length, 1, 'the card shown goes to the front: stacking only');
+  assert.doesNotMatch(apply, /applyPersistentEntityGeometry\(|\.style\.(left|top|width|height|transform)\s*=|setCanvasViewportTarget|zoomTarget\s*=[^=]|setActiveEntity\(|focusCanvasCard\(/);
+  // every other talk path (Board membership, bind, settings, procedure) still moves nothing: the ban on unrequested moves is unchanged
+  assert.doesNotMatch(decl('applyBoardMembershipTalk'), MOVES);
+  assert.doesNotMatch(decl('boardMembershipTalkFacts'), MOVES);
+  // applyShowByTalk is reached only as the apply callback of the show controller, which acts only on a fresh, sure answer for a DM turn seen running
+  const callers = source.split('\n').filter(line => /applyShowByTalk\b/.test(line) && !/function applyShowByTalk/.test(line));
+  assert.equal(callers.length, 1);
+  assert.match(callers[0], /createShowByTalkController\(\{ fetch: \(\.\.\.args\) => fetch\(\.\.\.args\), apply: applyShowByTalk \}\)/);
+});

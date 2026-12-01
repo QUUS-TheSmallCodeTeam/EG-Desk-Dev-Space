@@ -5684,6 +5684,7 @@
         const row = facts.projectionId ? document.getElementById(facts.projectionId)?.querySelector('.egd-board-region-title') : null;
         return (row ? fx.pulse(row) : false) || shown;
       }
+      if (kind === 'show') return fx.pulse(facts.view); // round o SHOWBYTALK: the card the person asked to see
       if (kind === 'bind') return fx.mark(`bind/${facts.threadId}/${facts.boardId || ''}`);
       if (kind === 'settings') return fx.mark(`settings/${facts.threadId}`);
       if (kind === 'procedure') {
@@ -14510,6 +14511,59 @@
     return applied; // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
   } // (end of the EGDESK_BOARD_MEMBERSHIP_BY_TALK field)
 
+  // EGD-DESIGN-V9-SHOWBYTALK-JS-BEGIN (round o lane SHOWBYTALK, flag EGDESK_SHOW_BY_TALK, capability showByTalk, default off): in a DM the person asks to see a card
+  // that is on the Desk; after the answer the bridge's decision model names the card (by number; no card name leaves the device) and this section brings it into view:
+  // the smallest camera pan that shows the whole card (SurfaceState.revealRectPan, the helper every reveal uses; zoom unchanged), the card to the front (stacking only),
+  // then the TALKFX ring on that card once the camera has arrived. A card already wholly on screen: no camera move, only the ring. This is navigation the person
+  // asked for, so it is the one place of the talk flows that moves the camera. No card coordinate, size or Board is written; no receipt sentence; nothing is saved.
+  let ShowByTalk = null;
+  try { ShowByTalk = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskShowByTalk.sys.mjs'); } catch (error) { console.warn(TAG, 'showByTalk', error); }
+  let showByTalkChat = null;
+  // Without the capability no key is added; once it was on, a later off is written as false.
+  function bridgeShowByTalkField(bridgeState) {
+    const on = !!ShowByTalk && ShowByTalk.showTalkEnabled(bridgeState);
+    return on || state.codex?.showTalkUi !== undefined ? { showTalkUi: on } : {};
+  }
+  // Every open card as a number-ready fact: id, kind, focus, own chat card (no name).
+  function showByTalkCards() {
+    const views = [...document.querySelectorAll('.egd-desk-window')].filter(view => view.id && view.isConnected && !view.classList.contains('egd-canvas-shape')).map(view => ({ id: view.id, kind: cardKindForPersistence(view) }));
+    return ShowByTalk.showTalkCards({ views, focusedId: state.activeEntityId || null, selfId: state.codex?.chatCardEntityId || null });
+  }
+  // The camera the card needs (read only): { pan, moved } from the surface's reveal helper.
+  function showByTalkPlan(view) {
+    return ShowByTalk.showTalkPlan({ rect: persistentEntityGeometry(view), safe: safeViewportRect(), pan: state.panTarget, zoom: state.zoomTarget, revealRectPan: SurfaceState.revealRectPan });
+  }
+  function applyShowByTalk(result) {
+    try {
+      const view = typeof result?.cardId === 'string' ? document.getElementById(result.cardId) : null;
+      if (!view?.isConnected || !view.classList.contains('egd-desk-window') || view.classList.contains('egd-canvas-shape') || state.panModifier) return false;
+      let moved = false;
+      if (!isCardFullscreen(view)) {
+        const plan = showByTalkPlan(view);
+        if (plan.moved) { state.setCanvasPanTarget?.(plan.pan); moved = true; }
+        view.style.zIndex = String(++cardZ); // to the front: stacking only
+      }
+      const ring = () => { try { if (view.isConnected && typeof talkFxApplied === 'function') talkFxApplied('show', { view }); } catch {} };
+      if (designVirtualWatch?.isOn?.() === true) { if (moved) window.setTimeout(ring, recordCameraSettleMs()); else ring(); }
+      return true;
+    } catch { return false; }
+  }
+  // Called by the chat draw for every draw of a turn: only a turn seen running here is asked once it is finished (an old turn found finished is never judged against today's screen).
+  function showByTalkDraw(codex, run, activeThread) {
+    try {
+      if (codex?.showTalkUi !== true || !ShowByTalk || !run?.runId || BoardThread.isBoardRoom(activeThread)) return;
+      const room = ChatState.localClientThreadId(activeThread);
+      if (!room) return;
+      showByTalkChat ||= ShowByTalk.createShowByTalkController({ fetch: (...args) => fetch(...args), apply: applyShowByTalk });
+      const key = `${room}/${run.runId}`;
+      if (run.status !== 'completed') { showByTalkChat.watch(key); return; }
+      if (!showByTalkChat.due(key)) return;
+      const body = ShowByTalk.showTalkRequest({ run, thread: activeThread, dm: true, clientThreadId: room, cards: showByTalkCards() });
+      if (body) void showByTalkChat.ensure(key, body); else showByTalkChat.skip(key);
+    } catch { /* the person asked for nothing the screen can show */ }
+  }
+  // EGD-DESIGN-V9-SHOWBYTALK-JS-END
+
   // Round i (L64): drawing a Board on the canvas shows only while the bridge reports capabilities.boardDraw (EGDESK_BOARD_DRAW=on).
   function bridgeBoardDrawField(bridgeState) {
     const on = bridgeState?.capabilities?.boardDraw === true;
@@ -16967,6 +17021,7 @@
             if (memberTalkEntry?.status === 'receipt' && !boardMembershipTalkChat.receiptFor(memberTalkRoomId, run.answerId) && !membrainLiveDrawn.has(`membership/${memberTalkKey}`)) conversation.appendChild((typeof talkFxEnter === 'function' ? talkFxEnter : (line => line))(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-board-membership-talk-receipt', runId: run.runId } }, el('span', {}, memberTalkEntry.text)), `membership-receipt/${memberTalkKey}`));
           } // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
         } // (end of the EGDESK_BOARD_MEMBERSHIP_BY_TALK block)
+        if (typeof showByTalkDraw === 'function') showByTalkDraw(codex, run, activeThread); // EGDESK_SHOW_BY_TALK (default off): a read of codex.showTalkUi only
         if (codex.runProjectTalkUi === true && run) {
           // Flag EGDESK_RUN_PROJECT_BY_TALK: the request the person sent with "do this one in project Y" shows its receipt at once and keeps it under its answer (no buttons).
           const projectTalk = runProjectTalkController();
@@ -19112,6 +19167,7 @@
           ...bridgeProceduresField(bridgeState),
           ...bridgeProcedureTalkField(bridgeState),
           ...bridgeBoardMembershipTalkField(bridgeState),
+          ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
           ...bridgeBoardDrawField(bridgeState),
           ...bridgeBoardAgentsField(bridgeState),
@@ -21653,6 +21709,7 @@
             ...bridgeProceduresField(bridgeState),
           ...bridgeProcedureTalkField(bridgeState),
           ...bridgeBoardMembershipTalkField(bridgeState),
+          ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
             ...bridgeBoardDrawField(bridgeState),
             ...bridgeBoardAgentsField(bridgeState),

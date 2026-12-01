@@ -9,6 +9,7 @@
 //
 // No new flag: a sentence is present only while the flag of its own talk flow is on, and only in the kind of conversation where the screen runs that flow:
 //   EGDESK_BOARD_MEMBERSHIP_BY_TALK                             a conversation that is not a Board Thread or Board chat (the screen asks only there)
+//   EGDESK_SHOW_BY_TALK                                         a conversation that is not a Board Thread or Board chat (round o: the screen brings a card into view; the engine neither promises nor reports it)
 //   EGDESK_BOARD_BIND_BY_TALK with EGDESK_BOARD_THREAD_BIND     a Board Thread or Board chat
 //   EGDESK_PROCEDURE_BY_TALK with EGDESK_BROWSER_PROCEDURES     every conversation (the screen acts only where a procedure was run or saved)
 //   EGDESK_CHAT_SETTINGS_BY_TALK                                every conversation
@@ -22,6 +23,7 @@
 export const TALK_NOTE_KEY = 'egdesk_talk_requests'
 export const TALK_NOTE_HEAD = 'EG-Desk fact about this conversation: once your answer has ended, the screen itself reads the person\'s message and handles the kinds of request listed below. You request nothing and apply nothing. The screen shows what came of it in its own receipt line (or one question) under your answer, and it may not apply the change when it is not sure.'
 export const TALK_NOTE_MEMBERSHIP = '- Putting this conversation\'s chat card or the card in focus into a Board, taking it out of a Board, or taking that back.'
+export const TALK_NOTE_SHOW = '- Showing a card that is on the Desk (bringing it into view and marking it).'
 export const TALK_NOTE_BIND = '- Connecting this conversation to a Board, disconnecting it, or taking that back.'
 export const TALK_NOTE_PROCEDURE = '- Correcting a saved browser procedure of this conversation (removing a step, changing a confirmation), or taking that back.'
 export const TALK_NOTE_SETTINGS = '- Answering more carefully or faster in this conversation.'
@@ -37,6 +39,7 @@ const on = (env, name) => env?.[name] === 'on'
 export function talkRequestsNote({ env = process.env, boardRoom = false } = {}) {
   const lines = []
   if (!boardRoom && on(env, 'EGDESK_BOARD_MEMBERSHIP_BY_TALK')) lines.push(TALK_NOTE_MEMBERSHIP)
+  if (!boardRoom && on(env, 'EGDESK_SHOW_BY_TALK')) lines.push(TALK_NOTE_SHOW)
   if (boardRoom && on(env, 'EGDESK_BOARD_BIND_BY_TALK') && on(env, 'EGDESK_BOARD_THREAD_BIND')) lines.push(TALK_NOTE_BIND)
   if (on(env, 'EGDESK_PROCEDURE_BY_TALK') && on(env, 'EGDESK_BROWSER_PROCEDURES')) lines.push(TALK_NOTE_PROCEDURE)
   if (on(env, 'EGDESK_CHAT_SETTINGS_BY_TALK')) lines.push(TALK_NOTE_SETTINGS)
