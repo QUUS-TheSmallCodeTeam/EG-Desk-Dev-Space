@@ -1,0 +1,345 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs, { rmSync } from 'node:fs'
+import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { Readable } from 'node:stream'
+import { RUN_PROJECT_TALK_TEXT, askRunProjectPick, createRunProjectTalk, listRunProjectReceipts } from './egdesk-run-project-talk.mjs'
+import * as Talk from '../overlay/resources/EGDeskMembrainOntology.sys.mjs'
+import { handleOntologyHttp } from './egdesk-ontology-http.mjs'
+import { openChatStore } from './egdesk-chat-store.mjs'
+import { createPrivateQaTempDirectory } from '../scripts/egdesk-qa-platform.mjs'
+
+// Flag EGDESK_RUN_PROJECT_BY_TALK (default off). Fake decision client, fake bridge, no real model; made-up names and sentences.
+const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const repoRoot = path.resolve(appDir, '../..')
+const BASE = '63ab6b48'
+const choice = (value, confidence = 0.95) => ({ type: 'choice', choice: value, confidence, probabilities: [{ value, probability: confidence }, { value: '__other', probability: 0.02 }] })
+const fake = (value, calls = [], confidence) => ({ decide: async req => { calls.push(req); return { answers: { run_project_pick: choice(value, confidence) } } } })
+const CANDIDATES = [{ board: '물류 Board', project: 'logistics-app' }, { board: '회계 Board', project: 'ledger' }]
+const ask = (over = {}) => ({ message: '이번엔 logistics-app에서 해줘', current: 'EG-Desk Agenda', candidates: CANDIDATES, ...over })
+
+test('1: a named project is picked; the request holds the message and names only (no path, no id)', async () => {
+  const calls = []
+  const r = await askRunProjectPick({ ...ask(), client: fake('project_1', calls) })
+  assert.equal(r.status, 'pick'); assert.equal(r.index, 0); assert.equal(r.name, 'logistics-app')
+  assert.equal(r.receiptText, '이 요청은 logistics-app에서 실행해요'); assert.equal(r.receiptText, RUN_PROJECT_TALK_TEXT.receipt('logistics-app'))
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].questions.length, 1); assert.equal(calls[0].questions[0].name, 'run_project_pick')
+  assert.deepEqual(calls[0].questions[0].choices.map(c => c.value), ['project_1', 'project_2', 'none'])
+  assert.equal(calls[0].input, 'Current Project: EG-Desk Agenda\nOther Projects:\n- project_1: logistics-app (Board: 물류 Board)\n- project_2: ledger (Board: 회계 Board)\n\nMessage:\n이번엔 logistics-app에서 해줘')
+  // a candidate carrying anything else (a path, ids) never reaches the request: only board and project names are read
+  const more = []
+  await askRunProjectPick({ ...ask({ candidates: [{ board: '물류 Board', project: 'logistics-app', displayPath: '/Users/someone/work/logistics-app', boardId: 'board-1', rootId: 'root-1' }] }), client: fake('project_1', more) })
+  assert.doesNotMatch(JSON.stringify(more[0]), /\/Users\/|board-1|root-1/)
+})
+
+test('2: none, an unsure (ambiguous) answer, a failed call, bad input: no pick', async () => {
+  assert.equal((await askRunProjectPick({ ...ask({ message: '회의록 정리해줘' }), client: fake('none') })).status, 'none')
+  assert.equal((await askRunProjectPick({ ...ask({ message: '그 프로젝트에서 해줘' }), client: fake('project_2', [], 0.4) })).status, 'uncertain')
+  assert.equal((await askRunProjectPick({ ...ask(), client: { decide: async () => { throw new Error('down') } } })).status, 'fallback')
+  assert.equal((await askRunProjectPick({ ...ask(), client: null })).status, 'fallback')
+  const calls = []
+  for (const candidates of [[], [1, 2, 3, 4].map(n => ({ board: `B${n}` })), [{ board: 'a\nb' }], [{ board: '' }]]) assert.equal((await askRunProjectPick({ ...ask({ candidates }), client: fake('project_1', calls) })).status, 'none')
+  assert.equal(calls.length, 0)
+  // at most 3 candidates plus none
+  const three = []
+  await askRunProjectPick({ ...ask({ candidates: [{ board: 'A' }, { board: 'B' }, { board: 'C' }] }), client: fake('none', three) })
+  assert.deepEqual(three[0].questions[0].choices.map(c => c.value), ['project_1', 'project_2', 'project_3', 'none'])
+})
+
+function storeFor(t) {
+  const dataDir = createPrivateQaTempDirectory('egdesk-run-project-')
+  const open = () => openChatStore({ dataDir, ownerScope: 'desktop/profile-a' })
+  let store = open()
+  t.after(() => { try { store.close() } catch { /* closed */ } rmSync(dataDir, { recursive: true, force: true }) })
+  return { dataDir, get store() { return store }, reopen() { store.close(); store = open(); return store } }
+}
+function bindNative(store, clientThreadId, conversationId) {
+  store.createConversation({ clientThreadId, title: 't', createdAt: 1 })
+  store.bindNative({ clientThreadId, conversationId })
+}
+const receiptsOf = (store, conversationId) => listRunProjectReceipts({ store, conversationId })
+const turn = (over = {}) => ({ conversationId: 'c1', runId: 'r1', answerId: 'a1', ...over })
+
+test('3: bridge side: the receipt of a real pick is kept under its turn, once, the same after a restart; another conversation holds nothing', async t => {
+  const h = storeFor(t); bindNative(h.store, 'th1', 'c1'); bindNative(h.store, 'th2', 'c2')
+  const calls = [], logged = []
+  const talk = createRunProjectTalk({ enabled: () => true, client: fake('project_1', calls), store: () => h.store, log: row => logged.push(row) })
+  const picked = await talk.pick(ask())
+  assert.equal(picked.status, 'pick'); assert.equal(picked.index, 0); assert.equal(picked.receiptText, '이 요청은 logistics-app에서 실행해요'); assert.ok(picked.pickId)
+  assert.deepEqual(Object.keys(picked).sort(), ['index', 'pickId', 'receiptText', 'status'])
+  assert.equal(logged[0].useCase, 'chat.run_project_pick')
+  assert.deepEqual(receiptsOf(h.store, 'c1'), []) // nothing is stored before the request became a turn
+  assert.deepEqual(talk.record({ pickId: 'made-up', turn: turn() }), { status: 'none', reason: 'invalid_input' }) // no receipt without a real pick
+  assert.deepEqual(talk.record({ pickId: picked.pickId, turn: turn() }), { status: 'recorded', text: '이 요청은 logistics-app에서 실행해요' })
+  assert.equal(talk.record({ pickId: picked.pickId, turn: turn({ runId: 'r2', answerId: 'a2' }) }).status, 'none') // one pick, one receipt
+  const want = [{ runId: 'r1', answerId: 'a1', text: '이 요청은 logistics-app에서 실행해요' }]
+  assert.deepEqual(receiptsOf(h.store, 'c1'), want); assert.deepEqual(talk.receipts('c1'), want)
+  assert.deepEqual(receiptsOf(h.reopen(), 'c1'), want)
+  assert.deepEqual(receiptsOf(h.store, 'c2'), []) // the other conversation
+  assert.equal(h.store.listSettingsTalk('c1').length, 0) // its own event kind
+})
+
+test('4: bridge side: none and unsure answer { status: none } only; flag off asks nothing, writes nothing, lists nothing; user_version stays 5', async t => {
+  const h = storeFor(t); bindNative(h.store, 'th1', 'c1')
+  const on = value => createRunProjectTalk({ enabled: () => true, client: fake(value, [], value === 'project_2' ? 0.4 : undefined), store: () => h.store })
+  assert.deepEqual(await on('none').pick(ask()), { status: 'none' })
+  assert.deepEqual(await on('project_2').pick(ask()), { status: 'none' })
+  const calls = []
+  const off = createRunProjectTalk({ enabled: () => false, client: fake('project_1', calls), store: () => h.store })
+  assert.deepEqual(await off.pick(ask()), { status: 'none', reason: 'off' })
+  assert.deepEqual(off.record({ pickId: 'x', turn: turn() }), { status: 'none', reason: 'off' })
+  assert.equal(calls.length, 0); assert.deepEqual(off.receipts('c1'), []); assert.deepEqual(receiptsOf(h.store, 'c1'), [])
+  h.store.close()
+  const { DatabaseSync } = await import('node:sqlite')
+  const file = fs.readdirSync(h.dataDir, { recursive: true }).map(String).find(name => /\.(sqlite|sqlite3|db)$/.test(name))
+  assert.ok(file, 'the chat store file')
+  const db = new DatabaseSync(path.join(h.dataDir, file), { readOnly: true })
+  try {
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 5)
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM events WHERE event='chat.project.talk'").get().n, 0)
+  } finally { db.close() }
+})
+
+test('5: routes: without the flag (no handler given) the three paths are unknown routes, exactly as before; with it they answer', async () => {
+  const binding = { profileId: 'a'.repeat(64), token: 'b'.repeat(64) }
+  const call = async (method, pathname, extra, body) => {
+    const sent = []
+    const req = Readable.from(body ? [Buffer.from(body)] : [])
+    Object.assign(req, { method, url: pathname, headers: { host: '127.0.0.1:39218', 'content-type': 'application/json', 'x-egdesk-ontology-profile': binding.profileId, 'x-egdesk-ontology-token': binding.token }, socket: { remoteAddress: '127.0.0.1' } })
+    const handled = await handleOntologyHttp(req, new URL(pathname, 'http://127.0.0.1:39218'), { binding, store: () => null, runtime: null, send: (status, data) => sent.push({ status, data }), ...extra })
+    return { handled, sent }
+  }
+  const seen = []
+  const talk = { pick: async body => { seen.push(['pick', body]); return { status: 'none' } }, record: body => { seen.push(['record', body]); return { status: 'none' } }, receipts: id => { seen.push(['receipts', id]); return [] } }
+  const unknown = await call('POST', '/ontology/no-such-route-at-all', {}, '{}')
+  assert.notEqual(unknown.sent[0]?.status, 403); assert.notEqual(unknown.sent[0]?.status, 200)
+  for (const [method, pathname, body] of [['POST', '/ontology/run-project-pick', '{"message":"m"}'], ['POST', '/ontology/run-project-receipt', '{"pickId":"p"}'], ['GET', '/ontology/run-project-receipts?conversationId=c1', null]]) {
+    const off = await call(method, pathname, {}, body)
+    assert.deepEqual(off, await call(method, pathname.replace('run-project', 'no-such'), {}, body), `${pathname} is an unknown route without the flag`)
+    const on = await call(method, pathname, { runProjectTalk: talk }, body)
+    assert.equal(on.sent[0].status, 200)
+  }
+  assert.deepEqual(seen, [['pick', { message: 'm' }], ['record', { pickId: 'p' }], ['receipts', 'c1']])
+})
+
+// ---- screen rules (pure) ----
+const connected = (source, title = 'EG-Desk Agenda', projectId = 'p0') => ({ status: 'ready', value: { status: 'connected', source, inheritance: source === 'board' ? { boardId: 'b0' } : null,
+  override: source === 'room' ? { projectId } : null, project: { projectId, title, rootId: 'r0', displayPath: '/Users/someone/EG-Desk Agenda', status: 'connected', source } } })
+const BOARDS = [{ boardId: 'b0', title: 'Agenda Board' }, { boardId: 'b1', title: '물류 Board' }, { boardId: 'b2', title: '회계 Board' }]
+
+test('6: origin line: Board inheritance or a room default → one line with the name; anything else keeps the chip', () => {
+  assert.deepEqual(Talk.runProjectOriginView({ on: true, requestSelected: false, room: connected('board') }), { source: 'board', name: 'EG-Desk Agenda', text: 'EG-Desk Agenda 폴더에서 실행', path: '/Users/someone/EG-Desk Agenda' })
+  assert.equal(Talk.runProjectOriginView({ on: true, requestSelected: false, room: connected('room', '고객 응대') }).text, '고객 응대 폴더에서 실행')
+  assert.equal(Talk.runProjectOriginView({ on: false, requestSelected: false, room: connected('board') }), null) // flag off
+  assert.equal(Talk.runProjectOriginView({ on: true, requestSelected: true, room: connected('board') }), null) // a per-request choice: the chip with its remove button
+  for (const room of [null, { status: 'loading', value: null }, { status: 'error', value: null }, { status: 'ready', value: { status: 'none', source: null, project: null } },
+    { status: 'ready', value: { status: 'reconnect-required', source: 'board', project: { title: 'X' } } }, { status: 'ready', value: { status: 'unavailable', source: 'room', project: { title: 'X' } } }]) {
+    assert.equal(Talk.runProjectOriginView({ on: true, requestSelected: false, room }), null)
+  }
+})
+
+test('7: when a send is asked: facts only; a blocked or unconfirmed room is never asked (today\'s block stands)', () => {
+  const base = { on: true, threadType: 'dm', content: '이번엔 회계 Board에서 해줘', requestSelected: false, requestInvalid: false, room: connected('board'), boards: BOARDS, busy: false, reserved: false }
+  const plan = Talk.runProjectAskPlan(base)
+  assert.equal(plan.current, 'EG-Desk Agenda'); assert.equal(plan.currentProjectId, 'p0')
+  assert.deepEqual(plan.boards, [{ boardId: 'b2', title: '회계 Board' }, { boardId: 'b1', title: '물류 Board' }]) // the room's own Board is left out; a Board named as written comes first
+  assert.deepEqual(Talk.runProjectAskPlan({ ...base, content: '회의록 정리해줘' }).boards.map(b => b.boardId), ['b1', 'b2'])
+  for (const over of [{ on: false }, { threadType: 'group' }, { content: '  ' }, { requestSelected: true }, { requestInvalid: true }, { busy: true }, { reserved: true }, { boards: [BOARDS[0]] }, { boards: [] },
+    { room: null }, { room: { status: 'loading', value: null } }, { room: { status: 'ready', value: { status: 'unavailable', source: 'room' } } }, { room: { status: 'ready', value: { status: 'reconnect-required', source: 'board' } } }]) {
+    assert.equal(Talk.runProjectAskPlan({ ...base, ...over }), null, JSON.stringify(over))
+  }
+  assert.equal(Talk.runProjectAskPlan({ ...base, boards: Array.from({ length: 9 }, (_, i) => ({ boardId: `x${i}`, title: `Board ${i}` })) }).boards.length, Talk.RUN_PROJECT_READ_MAX)
+  // candidates: only Boards whose project link was read as connected, not the current project, not the same project twice, at most 3
+  const t = (boardId, projectId, title) => ({ boardId, projectId, rootId: `root-${projectId}`, title, displayPath: `/Users/someone/${title}` })
+  const many = { currentProjectId: 'p0', boards: ['b1', 'b2', 'b3', 'b4', 'b5', 'b6'].map(boardId => ({ boardId, title: `T ${boardId}` })) }
+  const got = Talk.runProjectCandidates(many, [t('b1', 'p1', 'one'), null, t('b3', 'p0', 'same as current'), t('b4', 'p1', 'one again'), t('b5', 'p5', 'five'), t('b6', 'p6', 'six')])
+  assert.deepEqual(got.map(c => [c.board, c.project, c.target.boardId]), [['T b1', 'one', 'b1'], ['T b5', 'five', 'b5'], ['T b6', 'six', 'b6']])
+  assert.equal(Talk.RUN_PROJECT_MAX_CANDIDATES, 3)
+})
+
+// ---- the surface's own code, cut out and run with plain stand-ins ----
+const surfacePath = path.join(appDir, 'overlay/JS/eg-desk-surface.uc.js')
+const surface = fs.readFileSync(surfacePath, 'utf8')
+const baseSurface = execFileSync('git', ['show', `${BASE}:${path.relative(repoRoot, surfacePath)}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 })
+function block(text, head) {
+  const start = text.indexOf(head)
+  assert.ok(start >= 0, `found: ${head}`)
+  assert.equal(text.indexOf(head, start + 1), -1, `once: ${head}`)
+  let depth = 0, i = text.indexOf('{', start + head.length - 1)
+  for (; i < text.length; i++) { if (text[i] === '{') depth++; else if (text[i] === '}' && --depth === 0) break }
+  return text.slice(start, i + 1)
+}
+const el = (tag, attrs = {}, ...children) => ({ tag, attrs: { ...attrs, onclick: attrs?.onclick ? 'fn' : undefined }, children: children.flat().filter(child => child != null) })
+function projectControl(text, { runProjectTalkUi, room, target = null }) {
+  const source = block(text, '  function buildChatRequestProjectControl(thread, bridge) {')
+  const state = { codex: { runProjectTalkUi } }
+  const ChatState = { clientThreadBinding: thread => thread.id }
+  const make = new Function('el', 'state', 'ChatState', 'chatRequestProjectSelection', 'chatRoomProjectState', 'chatProjectDraftActions', 'openChatRequestProjectPanel', 'runProjectTalkModule',
+    `${source}\nreturn buildChatRequestProjectControl;`)
+  const build = make(el, state, ChatState, () => ({ target, invalid: false, display: target }), () => room, new Map(), () => {}, () => Talk)
+  return build({ id: 'th1' }, { ensureRoomProjectDefault() {}, clearRequestProjectTarget() {} })
+}
+const testids = node => [node.attrs?.data?.testid, ...(node.children || []).filter(child => typeof child === 'object').flatMap(testids)].filter(Boolean)
+
+test('8: screen: with an inherited project the chip and its panel button are gone and one origin line stands; off draws exactly what the base draws', () => {
+  const on = projectControl(surface, { runProjectTalkUi: true, room: connected('board') })
+  assert.deepEqual(testids(on), ['chat-project-origin'])
+  assert.equal(on.attrs.data.source, 'board'); assert.equal(on.attrs.role, 'status'); assert.equal(on.attrs.title, '/Users/someone/EG-Desk Agenda')
+  assert.deepEqual(on.children, [{ tag: 'span', attrs: { onclick: undefined }, children: ['EG-Desk Agenda 폴더에서 실행'] }])
+  assert.doesNotMatch(JSON.stringify(on), /button/)
+  // not decided: today's chip (and so the panel) stays, also with the flag on
+  const none = { status: 'ready', value: { status: 'none', source: null, project: null } }
+  const unavailable = { status: 'ready', value: { status: 'unavailable', source: 'room', project: null } }
+  const picked = { boardId: 'b1', projectId: 'p1', rootId: 'r1', title: 'logistics-app', displayPath: '/Users/someone/logistics-app' }
+  for (const [room, target] of [[none, null], [unavailable, null], [{ status: 'loading', value: null }, null], [connected('board'), picked]]) {
+    assert.deepEqual(projectControl(surface, { runProjectTalkUi: true, room, target }), projectControl(baseSurface, { runProjectTalkUi: undefined, room, target }))
+    assert.ok(testids(projectControl(surface, { runProjectTalkUi: true, room, target })).includes('chat-project-open'))
+  }
+  // flag off (no capability): the same tree as the base commit's code for every state
+  for (const room of [connected('board'), connected('room'), none, unavailable, null]) {
+    for (const flag of [undefined, false]) assert.deepEqual(projectControl(surface, { runProjectTalkUi: flag, room }), projectControl(baseSurface, { runProjectTalkUi: undefined, room }))
+  }
+})
+
+test('9: screen: the send block is the base commit\'s code, byte for byte; sendMessage only gained its one guarded first line', () => {
+  for (const head of ['  function chatRoomProjectSendBlock(thread) {', '  function chatRequestProjectCandidates() {']) assert.equal(block(surface, head), block(baseSurface, head))
+  const guard = "        if (state.codex.runProjectTalkUi === true && options.runProjectTalkDone !== true && typeof this?.runProjectTalkSend === 'function') return this.runProjectTalkSend(options);\n"
+  assert.equal(block(surface, '      async sendMessage(options = {}) {').replace(guard, ''), block(baseSurface, '      async sendMessage(options = {}) {'))
+  assert.equal(surface.split('실행 프로젝트 확인 필요').length, baseSurface.split('실행 프로젝트 확인 필요').length)
+  // the new screen state is read only behind the capability
+  assert.equal(surface.split('runProjectTalkUi === true').length - 1, 4); assert.equal(baseSurface.includes('runProjectTalk'), false)
+})
+
+// The send wrapper itself, with a fake bridge behind the real controller.
+function sendWorld({ answer = { status: 'none' }, boards = BOARDS, projects = { b1: ['p1', 'logistics-app'], b2: ['p2', 'ledger'] }, room = connected('board'), block = null } = {}) {
+  const threads = { th1: { id: 'th1', type: 'dm', requestProjectTarget: null }, th2: { id: 'th2', type: 'dm', requestProjectTarget: null } }
+  const state = { codex: { activeThreadId: 'th1', threadDraftRevisions: {}, threadDrafts: { th1: '이번엔 logistics-app에서 해줘', th2: '다른 방 초안' }, activityRoomGeneration: 0 } }
+  const log = { asked: [], recorded: [], sends: [], reads: [], released: 0 }
+  const fetchFake = async (url, init) => {
+    const text = String(url)
+    if (text.startsWith('chrome://')) return { ok: true, json: async () => ({ version: 1, profileId: 'a'.repeat(64), token: 'b'.repeat(64) }) }
+    if (text.endsWith('/ontology/run-project-pick')) { log.asked.push(JSON.parse(init.body)); const out = typeof answer === 'function' ? await answer(state, threads) : answer; return { ok: true, json: async () => out } }
+    if (text.endsWith('/ontology/run-project-receipt')) { log.recorded.push(JSON.parse(init.body)); return { ok: true, json: async () => ({ status: 'recorded' }) } }
+    return { ok: true, json: async () => ({ status: 'ok', receipts: [] }) }
+  }
+  const controller = Talk.createRunProjectTalkController({ fetch: fetchFake })
+  const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+  const ChatState = { clientThreadBinding: thread => thread?.id, requestProjectTargetsMatch: same }
+  const method = (() => {
+    const head = '      async runProjectTalkSend(options = {}) {'
+    const start = surface.indexOf(head); assert.ok(start > 0)
+    let depth = 0, i = surface.indexOf('{', start + head.length - 1)
+    for (; i < surface.length; i++) { if (surface[i] === '{') depth++; else if (surface[i] === '}' && --depth === 0) break }
+    return surface.slice(start, i + 1)
+  })()
+  const make = new Function('state', 'ChatState', 'getActiveCodexThread', 'getCodexThreadById', 'getCodexThreadDraft', 'chatRequestProjectSelection', 'chatRoomProjectState', 'chatRequestProjectCandidates',
+    'threadBusy', 'chatRoomProjectSendBlock', 'memoAskSendReservations', 'runProjectTalkModule', 'runProjectTalkController', `return ({ ${method} });`)
+  const bridge = make(state, ChatState, s => threads[s.activeThreadId], (s, id) => threads[id], (s, id) => s.threadDrafts[id] || '', thread => ({ target: thread.requestProjectTarget, invalid: false }),
+    () => room, () => boards, () => false, () => block, new Map(), () => Talk, () => controller)
+  Object.assign(bridge, {
+    async readRequestProject(boardId) { log.reads.push(boardId); const found = projects[boardId]; if (!found) throw new Error('not connected'); return { boardId, projectId: found[0], rootId: `root-${found[0]}`, title: found[1], displayPath: `/Users/someone/${found[1]}` } },
+    setRequestProjectTarget(threadId, target) { threads[threadId] = { ...threads[threadId], requestProjectTarget: target }; state.codex.threadDraftRevisions[threadId] = (state.codex.threadDraftRevisions[threadId] || 0) + 1; return true },
+    captureManualSendOwner(threadId) { return { threadId, binding: threadId, roomGeneration: 0, current: () => true, release: () => { log.released++ } } },
+    async sendMessage(options) {
+      const thread = threads[state.codex.activeThreadId]
+      log.sends.push({ threadId: thread.id, target: thread.requestProjectTarget, done: options.runProjectTalkDone, owner: !!options.manualOwner })
+      if (block) return undefined // today's block: nothing is sent
+      threads[thread.id] = { ...thread, requestProjectTarget: null }
+      return { requestId: `req-${log.sends.length}`, accepted: true }
+    },
+  })
+  return { bridge, threads, state, log, controller }
+}
+
+test('10: saying "do this one in project Y" sets that request\'s run project for this conversation only, sends, and leaves a receipt under the answer', async () => {
+  const w = sendWorld({ answer: { status: 'pick', index: 0, pickId: 'pick-1', receiptText: '이 요청은 logistics-app에서 실행해요' } })
+  const result = await w.bridge.runProjectTalkSend({ manualOwner: { threadId: 'th1', binding: 'th1', roomGeneration: 0, current: () => true } })
+  assert.deepEqual(result, { requestId: 'req-1', accepted: true })
+  assert.deepEqual(w.log.reads, ['b1', 'b2']) // the room's own Board b0 is not a candidate
+  assert.deepEqual(w.log.asked, [{ message: '이번엔 logistics-app에서 해줘', current: 'EG-Desk Agenda', candidates: [{ board: '물류 Board', project: 'logistics-app' }, { board: '회계 Board', project: 'ledger' }] }])
+  assert.doesNotMatch(JSON.stringify(w.log.asked), /\/Users\/|root-|"b1"|"p1"/) // names only leave the screen
+  assert.equal(w.log.sends.length, 1)
+  assert.deepEqual(w.log.sends[0], { threadId: 'th1', target: { boardId: 'b1', projectId: 'p1', rootId: 'root-p1', title: 'logistics-app', displayPath: '/Users/someone/logistics-app' }, done: true, owner: true })
+  assert.equal(w.threads.th2.requestProjectTarget, null) // the other conversation
+  assert.equal(w.log.released, 1)
+  assert.deepEqual(w.controller.liveFor('req-1'), { pickId: 'pick-1', text: '이 요청은 logistics-app에서 실행해요', recorded: false })
+  assert.equal(w.controller.liveFor('req-9'), null); assert.equal(w.controller.held('th1'), null)
+  // once the request is a turn with an answer the receipt is recorded once, with that turn's ids
+  await w.controller.record('req-1', { conversationId: 'c1', runId: 'r1', answerId: 'a1' }); await w.controller.record('req-1', { conversationId: 'c1', runId: 'r1', answerId: 'a1' })
+  assert.deepEqual(w.log.recorded, [{ pickId: 'pick-1', turn: { conversationId: 'c1', runId: 'r1', answerId: 'a1' } }])
+})
+
+test('11: none, unsure or a failed question: the message is sent as it is, in the project it had; no receipt', async () => {
+  for (const answer of [{ status: 'none' }, { status: 'pick', index: 7, pickId: 'x', receiptText: 'y' }, () => { throw new Error('bridge down') }]) {
+    const w = sendWorld({ answer })
+    const result = await w.bridge.runProjectTalkSend({})
+    assert.deepEqual(result, { requestId: 'req-1', accepted: true })
+    assert.deepEqual(w.log.sends, [{ threadId: 'th1', target: null, done: true, owner: false }])
+    assert.equal(w.log.asked.length, 1); assert.equal(w.controller.liveFor('req-1'), null); assert.equal(w.threads.th1.requestProjectTarget, null)
+  }
+})
+
+test('12: a room whose project cannot be confirmed stays blocked: it is not asked, nothing is set, the send meets today\'s block', async () => {
+  const unavailable = { status: 'ready', value: { status: 'unavailable', source: 'room', project: null } }
+  for (const world of [{ room: unavailable, block: 'blocked' }, { room: { status: 'loading', value: null }, block: 'blocked' }, { room: connected('board'), block: 'blocked' }]) {
+    const w = sendWorld({ ...world, answer: { status: 'pick', index: 0, pickId: 'pick-1', receiptText: 'x' } })
+    assert.equal(await w.bridge.runProjectTalkSend({}), undefined)
+    assert.equal(w.log.asked.length, 0); assert.equal(w.log.reads.length, 0)
+    assert.deepEqual(w.log.sends, [{ threadId: 'th1', target: null, done: true, owner: false }]) // handed to sendMessage, which refuses as before
+    assert.equal(w.threads.th1.requestProjectTarget, null)
+  }
+})
+
+test('13: no other connected project, a draft that moved while the question was open, a second press: nothing is changed', async () => {
+  const lonely = sendWorld({ projects: {} })
+  await lonely.bridge.runProjectTalkSend({})
+  assert.equal(lonely.log.asked.length, 0); assert.equal(lonely.log.sends.length, 1)
+  const moved = sendWorld({ answer: (state) => { state.codex.threadDrafts.th1 = '고쳐 쓴 초안'; return { status: 'pick', index: 0, pickId: 'pick-1', receiptText: 'x' } } })
+  assert.equal(await moved.bridge.runProjectTalkSend({}), undefined)
+  assert.equal(moved.log.sends.length, 0); assert.equal(moved.threads.th1.requestProjectTarget, null); assert.equal(moved.controller.asking('th1'), false)
+  const left = sendWorld({ answer: (state) => { state.codex.activeThreadId = 'th2'; return { status: 'pick', index: 0, pickId: 'pick-1', receiptText: 'x' } } })
+  assert.equal(await left.bridge.runProjectTalkSend({}), undefined)
+  assert.equal(left.log.sends.length, 0); assert.equal(left.threads.th1.requestProjectTarget, null); assert.equal(left.threads.th2.requestProjectTarget, null)
+  let release
+  const slow = sendWorld({ answer: () => new Promise(resolve => { release = () => resolve({ status: 'none' }) }) })
+  const first = slow.bridge.runProjectTalkSend({})
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(await slow.bridge.runProjectTalkSend({}), undefined) // the second press while the question is open
+  release(); await first
+  assert.equal(slow.log.asked.length, 1); assert.equal(slow.log.sends.length, 1)
+})
+
+test('14: a pick the person removed before sending leaves no receipt; a pick whose send was not accepted waits with its draft', async () => {
+  const w = sendWorld({ answer: { status: 'pick', index: 1, pickId: 'pick-2', receiptText: '이 요청은 ledger에서 실행해요' } })
+  w.bridge.sendMessage = async options => { w.log.sends.push({ target: w.threads.th1.requestProjectTarget, done: options.runProjectTalkDone }); return undefined } // refused before anything was sent
+  await w.bridge.runProjectTalkSend({})
+  assert.equal(w.threads.th1.requestProjectTarget.projectId, 'p2'); assert.equal(w.controller.held('th1').pickId, 'pick-2')
+  // the same draft sent again: not asked twice, the receipt follows the accepted request
+  w.bridge.sendMessage = async () => { w.threads.th1 = { ...w.threads.th1, requestProjectTarget: null }; return { requestId: 'req-2', accepted: true } }
+  await w.bridge.runProjectTalkSend({})
+  assert.equal(w.log.asked.length, 1); assert.equal(w.controller.liveFor('req-2').text, '이 요청은 ledger에서 실행해요')
+  // removed by the person: forgotten
+  let asked = 0
+  const r = sendWorld({ answer: () => (asked++ ? { status: 'none' } : { status: 'pick', index: 0, pickId: 'pick-3', receiptText: 'x' }) })
+  r.bridge.sendMessage = async () => undefined
+  await r.bridge.runProjectTalkSend({})
+  r.threads.th1 = { ...r.threads.th1, requestProjectTarget: null }; r.state.codex.threadDrafts.th1 = '회의록 정리해줘'
+  r.bridge.sendMessage = async () => ({ requestId: 'req-3', accepted: true })
+  await r.bridge.runProjectTalkSend({})
+  assert.equal(r.controller.held('th1'), null); assert.equal(r.controller.liveFor('req-3'), null); assert.equal(asked, 2)
+})
+
+test('15: declared: the egress line, the real-engine list and the capability spread name the flag', () => {
+  const read = rel => fs.readFileSync(path.join(appDir, rel), 'utf8')
+  assert.match(read('helper/egdesk-decision-egress.mjs'), /'egdesk-run-project-talk\.mjs': \['run_text: [^\n]*no paths/)
+  assert.match(read('helper/egdesk-real-engine-check.mjs'), /'EGDESK_RUN_PROJECT_BY_TALK', \/\/ round n/)
+  assert.match(read('helper/codex-bridge-server.mjs'), /\.\.\.\(runProjectTalk \? \{ runProjectTalk: true \} : \{\}\),/)
+  assert.match(read('helper/codex-bridge-server.mjs'), /const runProjectTalk = process\.env\.EGDESK_RUN_PROJECT_BY_TALK === 'on'\n  \? createRunProjectTalk\(/)
+  // one place for the sentences: the helper re-exports the screen module's constant; no em dash
+  assert.equal(RUN_PROJECT_TALK_TEXT, Talk.RUN_PROJECT_TALK_TEXT)
+  for (const text of [RUN_PROJECT_TALK_TEXT.origin('가'), RUN_PROJECT_TALK_TEXT.receipt('가')]) assert.doesNotMatch(text, /\u2014/)
+  assert.equal(surface.split('폴더에서 실행').length, baseSurface.split('폴더에서 실행').length); assert.equal(surface.includes('에서 실행해요'), false)
+})

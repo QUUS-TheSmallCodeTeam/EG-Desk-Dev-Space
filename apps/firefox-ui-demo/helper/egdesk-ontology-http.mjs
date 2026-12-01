@@ -303,7 +303,7 @@ async function handleMembrainRoute(req, url, membrain, send) {
   } catch { return send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
 }
 
-export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null } = {}) {
+export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null } = {}) {
   if (url.pathname !== '/ontology' && !url.pathname.startsWith('/ontology/')) return false
   if (typeof send !== 'function') throw new TypeError('send is required')
   if (!guardBridgeRequest(req, port)) {
@@ -335,6 +335,15 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
   } else if (boardBindTalk && req.method === 'GET' && url.pathname === '/ontology/board-bind-receipts' && /^\?clientThreadId=[^&]*$/.test(url.search)) {
     // Flag EGDESK_BOARD_BIND_BY_TALK: the receipts of Board changes made by talk in one Board Thread, so each line is drawn again under its own answer after a redraw or restart.
     send(200, { status: 'ok', receipts: boardBindTalk.receipts(url.searchParams.get('clientThreadId') || '') })
+  } else if (runProjectTalk && req.method === 'POST' && (url.pathname === '/ontology/run-project-pick' || url.pathname === '/ontology/run-project-receipt') && !url.search) {
+    // Flag EGDESK_RUN_PROJECT_BY_TALK: before a send, one decision question about the person's message (pick); after it, the receipt of that pick under its turn. Absent flag: unknown routes.
+    try {
+      const body = await readJsonBody(req, { maxBytes: 16 * 1024 })
+      send(200, url.pathname === '/ontology/run-project-pick' ? await runProjectTalk.pick(body) : runProjectTalk.record(body))
+    } catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
+  } else if (runProjectTalk && req.method === 'GET' && url.pathname === '/ontology/run-project-receipts' && /^\?conversationId=[^&]*$/.test(url.search)) {
+    // Flag EGDESK_RUN_PROJECT_BY_TALK: the receipts of one conversation, so each line is drawn again under its own answer after a redraw or restart.
+    send(200, { status: 'ok', receipts: runProjectTalk.receipts(url.searchParams.get('conversationId') || '') })
   } else if (membrain && url.pathname.startsWith('/ontology/transitions/')) {
     // Round j (L71, flag EGDESK_MEMBRAIN_ONTOLOGY): the person's confirmation of a proposed plan change, and its background job. Absent flag: no route.
     await handleMembrainRoute(req, url, membrain, send)
@@ -362,8 +371,8 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
   return true
 }
 
-export function createOntologyHttpHandler({ binding, store, runtime, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null } = {}) {
-  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, membrain, windowLog, settingsTalk, boardBindTalk, send: (status, data, headers) => {
+export function createOntologyHttpHandler({ binding, store, runtime, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null } = {}) {
+  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, membrain, windowLog, settingsTalk, boardBindTalk, runProjectTalk, send: (status, data, headers) => {
     if (headers) {
       for (const [name, value] of Object.entries(headers)) res.setHeader(name, value)
       res.setHeader('Access-Control-Expose-Headers', 'X-EGDesk-Ontology-Profile')

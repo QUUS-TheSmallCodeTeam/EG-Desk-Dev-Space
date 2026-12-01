@@ -2734,6 +2734,16 @@
     syncScrollCue();
   }
 
+  // Flag EGDESK_RUN_PROJECT_BY_TALK: the pure rules and the per-window controller (null when the module cannot be read: the screen then behaves as with the flag off).
+  let runProjectTalkChat = null;
+  function runProjectTalkModule() { try { return ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMembrainOntology.sys.mjs'); } catch { return null; } }
+  function runProjectTalkController() {
+    const Talk = runProjectTalkModule();
+    if (!Talk) return null;
+    runProjectTalkChat ||= Talk.createRunProjectTalkController({ fetch: (...args) => fetch(...args), invalidate: () => { try { state.codexBridge?.redrawForRunProjectTalk?.(); } catch { /* drawing only */ } } });
+    return runProjectTalkChat;
+  }
+
   function buildChatRequestProjectControl(thread, bridge) {
     void bridge.ensureRoomProjectDefault?.(thread.id);
     const selection = chatRequestProjectSelection(thread);
@@ -2749,6 +2759,11 @@
     const description = display?.displayPath ? `${label} · ${display.displayPath} · 상세 보기` : label;
     const action = chatProjectDraftActions.get(thread.id);
     const pending = action?.binding === ChatState.clientThreadBinding(thread) && action.scope.current();
+    // Flag EGDESK_RUN_PROJECT_BY_TALK: while a Board or the room default decides the run project, one quiet origin line stands in place of the chip and its panel (nothing to configure;
+    // the folder's full location stays in the hover text). Anything else (nothing decided, loading, reconnect needed, a per-request choice) keeps the chip.
+    const originLine = state.codex.runProjectTalkUi === true && !pending
+      ? runProjectTalkModule()?.runProjectOriginView({ on: true, requestSelected: !!selection.target || selection.invalid, room: room ? { status: room.status, value: room.value } : null }) : null;
+    if (originLine) return el('div', { class: 'egd-chat-input-chip', role: 'status', title: originLine.path || originLine.text, data: { testid: 'chat-project-origin', source: originLine.source } }, el('span', {}, originLine.text));
     return el('div', { class: 'egd-chat-input-chip egd-chat-project-target', data: { testid: 'chat-project-target', source } },
       el('button', { class: 'egd-chat-project-open', type: 'button', 'aria-label': description, title: description, 'aria-haspopup': 'dialog',
         data: { testid: 'chat-project-open' }, onclick: () => openChatRequestProjectPanel(thread.id) },
@@ -13743,7 +13758,7 @@
 
   // Round j (L71): the plan-change confirmation line shows only while the bridge reports capabilities.membrainOntology (EGDESK_MEMBRAIN_ONTOLOGY=on, default off).
   function bridgeMembrainOntologyField(bridgeState) {
-    return { membrainOntologyUi: bridgeState?.capabilities?.membrainOntology === true, membrainCreateUi: bridgeState?.capabilities?.membrainCreate === true, chatSettingsTalkUi: bridgeState?.capabilities?.chatSettingsTalk === true };
+    return { membrainOntologyUi: bridgeState?.capabilities?.membrainOntology === true, membrainCreateUi: bridgeState?.capabilities?.membrainCreate === true, chatSettingsTalkUi: bridgeState?.capabilities?.chatSettingsTalk === true, runProjectTalkUi: bridgeState?.capabilities?.runProjectTalk === true };
   }
 
   // Round g (L61): the procedure controls show only while the bridge reports capabilities.browserProcedures (EGDESK_BROWSER_PROCEDURES=on).
@@ -15931,6 +15946,16 @@
               if (receiptBlock) receiptBlock.appendChild(bindLine);
               else messageStack.insertBefore(bindLine, bindAfter ? bindAfter.nextSibling : (meta?.parentNode === messageStack ? meta : null));
             }
+            // Flag EGDESK_RUN_PROJECT_BY_TALK: the quiet receipt of a request that ran in the project the person named stays under its own answer, also after a redraw or restart.
+            const projectReceipt = message.role === 'assistant' && message.answerId && message.conversationId && codex.runProjectTalkUi === true
+              ? runProjectTalkController()?.receiptFor(message.conversationId, message.answerId) : null;
+            if (projectReceipt) {
+              const projectLine = el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-run-project-receipt', answerId: message.answerId } }, el('span', {}, projectReceipt.text));
+              // Round n: with the receipt block present the project line joins it; otherwise it sits right under the answer bubble, above the suggestion buttons.
+              const projectAfter = answerFold?.parentNode === messageStack ? answerFold : (messageLine?.parentNode === messageStack ? messageLine : null);
+              if (receiptBlock) receiptBlock.appendChild(projectLine);
+              else messageStack.insertBefore(projectLine, projectAfter ? projectAfter.nextSibling : (meta?.parentNode === messageStack ? meta : null));
+            }
             if (briefingRequest) messageStack.insertBefore(briefingRequest, meta?.parentNode === messageStack ? meta : null);
             // CHAT-03: the @이름 chips sit right under the bubble, '스레드로 보냄' just above the time.
             if (mentionRow) messageStack.insertBefore(mentionRow, messageLine.nextSibling);
@@ -16108,6 +16133,16 @@
             const bindEntry = boardBindTalkChat.entry(bindKey);
             // the persisted line under its own answer (message loop) replaces the live one below once the bridge lists it
             if (bindEntry?.status === 'receipt' && !boardBindTalkChat.receiptFor(bindRoomId, run.answerId)) conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-board-bind-talk-receipt', runId: run.runId } }, el('span', {}, bindEntry.text)));
+          }
+        }
+        if (codex.runProjectTalkUi === true && run) {
+          // Flag EGDESK_RUN_PROJECT_BY_TALK: the request the person sent with "do this one in project Y" shows its receipt at once and keeps it under its answer (no buttons).
+          const projectTalk = runProjectTalkController();
+          const projectLive = projectTalk?.liveFor(run.requestId);
+          if (projectLive) {
+            if (run.conversationId && run.runId && run.answerId) void projectTalk.record(run.requestId, { conversationId: run.conversationId, runId: run.runId, answerId: run.answerId });
+            // the persisted line under its own answer (message loop) replaces the live one once the bridge lists it
+            if (!projectTalk.receiptFor(run.conversationId, run.answerId)) conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-run-project-receipt', runId: run.runId } }, el('span', {}, projectLive.text)));
           }
         }
         if (codex.chatSettingsTalkUi === true && run) {
@@ -20862,6 +20897,63 @@
       },
       // '다시 시도' after a network failure: the same words go out once more on an
       // explicit click, only into an empty composer. Attachments are not re-sent.
+      redrawForRunProjectTalk() { emit(); },
+      // Flag EGDESK_RUN_PROJECT_BY_TALK: the judgment sits right before the send because a run's folder is fixed when the run is dispatched; asking after the answer could only move the
+      // NEXT request. Cost: one decision call before a DM send that has another Board to name (not asked otherwise). A pick becomes this request's run project through the same verified
+      // per-request target the panel sets; none, unsure, a failure or a timeout sends exactly as before. Nothing here opens a blocked room.
+      async runProjectTalkSend(options = {}) {
+        const done = { ...options, runProjectTalkDone: true };
+        const thread = getActiveCodexThread(state.codex);
+        const Talk = runProjectTalkModule(), talk = runProjectTalkController();
+        if (!thread || !Talk || !talk) return this.sendMessage(done);
+        const threadId = thread.id;
+        if (talk.asking(threadId)) return undefined; // one question per press
+        const selection = chatRequestProjectSelection(thread);
+        let held = talk.held(threadId);
+        // A pick whose target the person removed or replaced is forgotten: no receipt for a choice that was not sent.
+        if (held && !(selection.target && ChatState.requestProjectTargetsMatch(selection.target, held.target))) { talk.drop(threadId); held = null; }
+        let owner = null;
+        try {
+          if (!held) {
+            const draftText = getCodexThreadDraft(state.codex, threadId);
+            const roomEntry = chatRoomProjectState(thread);
+            let ownerStale = false;
+            try {
+              const given = options.manualOwner;
+              ownerStale = !!given && (given.threadId !== threadId || ChatState.clientThreadBinding(thread) !== given.binding
+                || (state.codex.activityRoomGeneration || 0) !== given.roomGeneration || typeof given.current === 'function' && !given.current());
+            } catch { ownerStale = true; }
+            const plan = ownerStale ? null : Talk.runProjectAskPlan({ on: true, threadType: thread.type, content: draftText, requestSelected: !!selection.target, requestInvalid: selection.invalid,
+              room: roomEntry ? { status: roomEntry.status, value: roomEntry.value } : null, boards: chatRequestProjectCandidates(),
+              busy: threadBusy(thread) || !!chatRoomProjectSendBlock(thread), reserved: !!options.memoAskReservation || memoAskSendReservations.has(threadId) });
+            if (plan) {
+              const binding = ChatState.clientThreadBinding(thread), revision = state.codex.threadDraftRevisions[threadId] || 0;
+              const unchanged = () => {
+                const now = getCodexThreadById(state.codex, threadId);
+                return !!now && state.codex.activeThreadId === threadId && ChatState.clientThreadBinding(now) === binding
+                  && (state.codex.threadDraftRevisions[threadId] || 0) === revision && getCodexThreadDraft(state.codex, threadId) === draftText && now.requestProjectTarget == null;
+              };
+              // The composer may be drawn again while the question is open; this send keeps its own watch of the room's identity for the same owner check.
+              if (options.manualOwner) owner = this.captureManualSendOwner(threadId);
+              talk.begin(threadId);
+              try {
+                const read = await Promise.allSettled(plan.boards.map(board => this.readRequestProject(board.boardId)));
+                if (!unchanged()) return undefined; // the draft moved while the folders were read: nothing is sent, nothing is changed
+                const candidates = Talk.runProjectCandidates(plan, read.map(result => (result.status === 'fulfilled' ? result.value : null)));
+                if (candidates.length) {
+                  const picked = await talk.pick({ message: plan.message, current: plan.current, candidates });
+                  if (!unchanged()) return undefined;
+                  const target = picked ? candidates[picked.index]?.target : null;
+                  if (target && this.setRequestProjectTarget(threadId, target)) { held = { pickId: picked.pickId, text: picked.text, target }; talk.hold(threadId, held); }
+                }
+              } catch { /* the send goes on unchanged */ } finally { talk.end(threadId); }
+            }
+          }
+          const result = await this.sendMessage(owner ? { ...done, manualOwner: owner } : done);
+          if (held && typeof result?.requestId === 'string' && result.accepted !== false) { talk.drop(threadId); talk.attach(result.requestId, held); }
+          return result;
+        } finally { try { owner?.release?.(); } catch { /* the watch only */ } }
+      },
       retryRun(threadId, runId) {
         const thread = getCodexThreadById(state.codex, threadId);
         if (!thread || threadBusy(thread)) return null;
@@ -20881,6 +20973,7 @@
         return this.sendMessage();
       },
       async sendMessage(options = {}) {
+        if (state.codex.runProjectTalkUi === true && options.runProjectTalkDone !== true && typeof this?.runProjectTalkSend === 'function') return this.runProjectTalkSend(options);
         const activeThread = getActiveCodexThread(state.codex);
         const owner = options.manualOwner;
         // u2 (D1): a send refused because the card's owner is stale (the room was left and returned to, its binding or account changed) no longer ends in silence: the card says so and takes a fresh owner
