@@ -17,9 +17,21 @@
 | `EGDESK_BOARD_TOPIC_CLAUDE` | 꺼짐(값 `on`일 때만 켜짐) | Claude Board 멤버도 Codex 멤버와 같은 규칙으로 주제 기억을 저장·재사용한다(허락 항목 같음, 새 문구 없음). Claude 답은 phase 없는 한 건짜리 최종 답으로 쌍 검증한다. 결정 모델 recipient는 Claude 계정이 있으면 같은 Decisions 키 지문이다. | `EGDESK_BOARD_TOPIC`, `EGDESK_BOARD_CONSENT` | L168 | 미확인. | 끔. |
 | `EGDESK_MEMBRAIN_NEW_THING` | 꺼짐 | 사실 판정에서 종류는 확실한데 대상이 목록에 없으면 '사람의 일에 실제로 있는 대상인가, 일반 지식·남의 일·가정인가'를 한 번 더 묻는다. 실제 대상이면 '새 대상 + 사실' 제안(확인하면 대상 이름을 엔진이 짓고, 같은 이름이 이미 있으면 그 대상에 붙이고, 없으면 대상 노드·사실 노드·about 연결을 한 변경으로 만든다. 되돌리면 셋 다 빠진다). L169b: 켜면 kind 질문 설명도 넓어진다('fact'는 목록에 있든 없든 사람의 일에 실제로 있는 대상의 오래 남을 사실, 'other'는 일반 지식·남의 일·가정·질문·작업 지시·구성/계획). 꺼짐이면 요청 바이트 동일. | `EGDESK_MEMBRAIN_FACTS` | L169, L169b | OK. 새 거래처 사실은 새 대상과 사실로, 일반 지식 문장은 제안 없음. 실사례 76턴: 기록할 만한 25턴 중 제안 4 → 10, 제안하면 안 되는 40턴의 엉뚱한 제안 0 → 0. EG-Desk 개발 대화 92턴 판정에서 제안 0. | 켬 후보. |
 | `EGDESK_MEMBRAIN_FACT_RECENT` | 꺼짐 | 사실 판정(planFact)만 같은 대화의 앞선 사람 메시지 최대 2개(각 300자, 비밀값 가림)를 함께 본다. '이 업체', '이것', '이들'처럼 가리키는 말이 무엇인지 알 때만 쓰고 앞 메시지의 사실을 이번 사실로 기록하지 않게 지시한다. 계획·만들기 판단은 이 플래그와 무관하다(계획은 `EGDESK_MEMBRAIN_RECENT_CONTEXT`). 배치 도구(`--flags FACT_RECENT=on`)는 같은 source.file의 앞 사용자 문장을 넘긴다. | `EGDESK_MEMBRAIN_ONTOLOGY`, `EGDESK_MEMBRAIN_FACTS` | L183 | OK. "이 업체는 …"가 앞 턴 대상에 붙음(L185 수정 뒤). | 켬 후보. 새 문구 없음(모델용 지시문만). |
-| `EGDESK_MEMBRAIN_REMEMBER_PREV` | 꺼짐 | 메시지가 앞 답을 기억하라는 요청인지 결정 모델이 판정한다(질문 `membrain_remember_prev`). 맞으면 직전 assistant 메시지(비밀값 가림, 1500자 상한, 앞 600자를 판정 입력에 보임)를 사실·만들기 판정과 기록의 출처로 삼는다. 직전 assistant 메시지가 결정 모델 제공자로 나가는 새 경로다. 직전 답이 없으면 묻지 않고 건너뛴다. | `EGDESK_MEMBRAIN_FACTS` 또는 `EGDESK_MEMBRAIN_CREATE` | L169 | 실사례 효과 0(76턴 결과 동일). 실창은 미확인. | 끔(Agent 말을 결정 모델로 보내는 새 경로인데 효과가 없음). |
-| `EGDESK_MEMBRAIN_MULTI_THING` | 꺼짐 | 사실 판정 요청에 질문 하나(`membrain_fact_things`: 이 메시지가 사실을 말하는 실제 대상이 1, 2, 3, 4개 이상 중 몇 개인가)를 더한다. 종류가 fact로 확실하고 2개 이상이 확실하면 '새 대상 여럿 + 사실' 제안 하나(확인 줄에 대상 수를 숫자로, 4개 이상은 '4개 이상'). 확인하면 엔진이 메시지에서 대상 이름(최대 6)과 대상별 사실 한 줄을 JSON으로 뽑고, 대상마다 같은 이름이 이미 있으면 거기에 붙이고 없으면 새로 만든다. 모두 한 변경이라 되돌리기 한 번에 전부 빠진다(`applyFactNotes`). 개수가 불확실하거나 1개면 기존 L169 경로. 배치 도구는 대용 이름 '대상 1..N'. 꺼짐이면 요청 바이트 동일. | `EGDESK_MEMBRAIN_NEW_THING` | L182 | OK. 회사 셋 이름 → 대상 3개와 각각 사실, 되돌리기 한 번에 전부 빠짐. 76턴: 제안 10 → 12(여러 대상 사실 1, FACT_RECENT로 1), 제안하면 안 되는 40턴 엉뚱한 제안 0, 지시에 섞인 11턴 1 → 2(붙여 넣은 도구 덩어리). | 켬 후보. |
-| `EGDESK_MEMBRAIN_SPLIT` | 꺼짐 | 메시지 전체 판정이 제안이 아니고 두 문장 이상(마침표·물음표·느낌표·줄바꿈 기준, 8자 미만 조각 제외, 앞에서 최대 3개)이면 문장을 하나씩 같은 흐름으로 다시 판정한다(전체 메시지는 맥락으로만). 첫 제안 하나만 채택, 제안 대상은 그 문장. 결정 호출이 늘며 영수증 `receipt.split`에 조각 수·판정 수를 남긴다. 새 문구 없음. | L194 | 가짜 모델 시험 | 실사례로 재고 결정 |
+| `EGDESK_MEMBRAIN_REMEMBER_PREV` | 꺼짐 | 메시지가 앞 답을 기억하라는 요청인지 결정 모델이 판정한다(질문 `membrain_remember_prev`). 맞으면 직전 assistant 메시지(비밀값 가림, 1500자 상한, 앞 600자를 판정 입력에 보임)를 사실·만들기 판정과 기록의 출처로 삼는다. 직전 assistant 메시지가 결정 모델 제공자로 나가는 새 경로다. 직전 답이 없으면 묻지 않고 건너뛴다. L193: 가리킴 질문을 넓혀(`REMEMBER_PREV_QUESTION`, `REMEMBER_PREV_KINDS`: 메시지가 자기 말도 곁들여도 prev) 일부만 가리켜도 prev로 읽고, 가리킴이 맞으면 사실·진술 판정이 사람 말과 직전 답 전체(1500자 상한, 비밀값 가림)를 함께 읽는다(`REMEMBER_PREV_HEADING`, 사람 말이 먼저). 새 문구 없음(모델용 영어 상수 3개). | `EGDESK_MEMBRAIN_FACTS` 또는 `EGDESK_MEMBRAIN_CREATE` | L169, L193 | 실사례 76턴: 수정 전과 결과 동일(효과 0)(Main 실측). 가리킴 판정은 prev 0.99로 통과했으나 이어진 사실 종류 판정이 other 0.89로 막혔다(지침은 '대상에 대한 사실'이 아니기 때문). 실창은 미확인. | 끔 유지. `EGDESK_MEMBRAIN_GUIDE`와 함께 다시 재기(Main 채움). |
+| `EGDESK_MEMBRAIN_MULTI_THING` | 꺼짐 | 사실 판정 요청에 질문 하나(`membrain_fact_things`: 이 메시지가 사실을 말하는 실제 대상이 1, 2, 3, 4개 이상 중 몇 개인가)를 더한다. 종류가 fact로 확실하고 2개 이상이 확실하면 '새 대상 여럿 + 사실' 제안 하나(확인 줄에 대상 수를 숫자로, 4개 이상은 '4개 이상'). 확인하면 엔진이 메시지에서 대상 이름(최대 6)과 대상별 사실 한 줄을 JSON으로 뽑고, 대상마다 같은 이름이 이미 있으면 거기에 붙이고 없으면 새로 만든다. 모두 한 변경이라 되돌리기 한 번에 전부 빠진다(`applyFactNotes`). 개수가 불확실하거나 1개면 기존 L169 경로. 배치 도구의 대용 이름은 기본 '대상 1..N'이고 `--stub-names message`면 메시지에서 딴다(L196). L185: `EGDESK_MEMBRAIN_FACT_RECENT`도 켜져 있으면 여러 대상 글쓰기 지시에 앞선 사람 메시지 2개와 기록된 대상 이름(최대 20)이 함께 가서 '이 회사들' 같은 가리키는 말을 풀고, 이름은 메시지나 앞 메시지나 목록에 실제로 있는 것만 쓰게 한다(엔진용 상수 `MULTI_RECENT_RULE`, `MULTI_RECENT_HEADING`, `MULTI_KNOWN_HEADING`, 새 화면 문구 없음). 꺼짐이면 요청 바이트 동일. | `EGDESK_MEMBRAIN_NEW_THING` | L182, L185 | OK. 회사 셋 이름 → 대상 3개와 각각 사실, 되돌리기 한 번에 전부 빠짐. 76턴: 제안 10 → 12(여러 대상 사실 1, FACT_RECENT로 1), 제안하면 안 되는 40턴 엉뚱한 제안 0, 지시에 섞인 11턴 1 → 2(붙여 넣은 도구 덩어리). | 켬 후보. L185 가리키는 말 풀이의 실창 확인은 Main 채움. |
+| `EGDESK_MEMBRAIN_SPLIT` | 꺼짐 | 메시지 전체 판정이 제안이 아니고 두 문장 이상(마침표·물음표·느낌표·줄바꿈 기준, 8자 미만 조각 제외, 앞에서 최대 3개)이면 문장을 하나씩 같은 흐름으로 다시 판정한다(전체 메시지는 맥락으로만). 첫 제안 하나만 채택, 제안 대상은 그 문장. 결정 호출이 늘며 영수증 `receipt.split`에 조각 수·판정 수를 남긴다. 새 문구 없음. | `EGDESK_MEMBRAIN_ONTOLOGY`, `EGDESK_MEMBRAIN_FACTS` | L194 | 가짜 모델 시험만 했다. 76턴 측정은 Main 채움. | 76턴 측정 뒤 결정(Main 채움). 그때까지 끔. |
+| `EGDESK_MEMBRAIN_GUIDE` | 꺼짐 | 사람이 남기는 지침(규칙, 일하는 방식, 가이드, 배경지식: "네 생각을 고객대응 가이드라인으로 기억해둬")을 사실 판정의 한 종류(`guide`, `GUIDE_FACT_KIND`)로 구분한다. 지침은 '한 대상에 대한 사실'도 '지금 할 일 지시'도 아니다. 대상 질문에는 '지침이면 지침이 이름 붙인 것과 이름이 같은 목록의 대상만 고르고, 아니면 없음'을 더한다(`GUIDE_TARGET_NOTE`). 확인하면 이름이 같은 대상이 목록에 있으면 거기에, 없으면 새 대상으로 지침 내용을 그대로(앞 답을 가리키면 그 답) 기록한다. 지침인지 한 번짜리 지시인지는 결정 모델의 판단뿐이다. 새 화면 문구 `MEMBRAIN_GUIDE_TEXT`는 승인 대기(새 문구 문서). | `EGDESK_MEMBRAIN_FACTS`(앞 답 지침은 `EGDESK_MEMBRAIN_REMEMBER_PREV`도) | L200 | 실사례 76턴 측정 Main 채움. 실창 Main 채움. | Main 채움(`REMEMBER_PREV` 재측정과 함께). 그때까지 끔. |
+
+## 디자인(가상 겉모습)
+
+새 화면 문구는 없다(겉모습만 바뀜). 켜면 창 루트에 클래스 `egd-design-virtual`이 붙고 규칙은 CSS 맨 끝 구간에서 그 클래스 아래로만 적용된다. 꺼짐이 기본이고 꺼짐이면 이전과 같다. 설명은 `docs/design/VIRTUAL_DESIGN.md`.
+
+| 설정 | 기본값 | 하는 일 | 레인 | 실창 확인 | 권장 |
+|---|---|---|---|---|---|
+| pref `egdesk.design.virtual` | false | 가상 겉모습 1차를 켠다(1차). | L184 | 1차 완료, 실창 화면 비교는 Main 채움. | Main 채움. |
+| `EGDESK_DESIGN_VIRTUAL`(개인 플래그 파일 `settings/egdesk-personal-flags.json`에 `"on"`) | 꺼짐 | 브리지가 capability `designVirtual`을 알리면 같은 겉모습이 켜진다. pref 또는 capability 중 하나만 켜져도 켜진다. | L187 | Main 채움. | 개인 플래그로 켠다(Main 채움). |
+| 2차 A, B, C | 같은 겉모습 안 | A: 카드 높이(어느 줌에서든), 조용한 브라우저 머리, 대화 안쪽(L189). B: 도구 카드 머리와 글자 위계(L190). C: 앱 크롬을 뜬 캡슐로, 거의 불투명한 유리, 아이콘 순서(L191). | L189, L190, L191 | Main 채움. | Main 채움. |
+| 3차 T, A1, A2 | 같은 겉모습 안 | 진행 중. | 미정 | Main 채움. | Main 채움. |
 
 ## 개발용 설정값(플래그 아님, 기본 동작 그대로)
 
@@ -31,7 +43,7 @@
 
 ## 개발 도구(플래그 없음, 앱이 쓰지 않음)
 
-- `scripts/egdesk-membrain-batch.mjs`(L158, L158b): 실제 문장(jsonl)을 브리지 없이 앱과 같은 제안·확인 흐름(전이 → 사실 → 만들기)에 넣고 '문장 → 앱이 한 일'을 남긴다. 시작 그래프는 `--seed system|full`, `--graph`, `--ontology-db`(복사본만 열고 원본은 열지 않음). `--mode single`(기본) 또는 `replay`(`--apply all|none|labels:`). 플래그는 `--flags`/`--flags-file`. 429 등 한도 오류는 5초, 15초, 45초 뒤 다시 보내며 `--rpm`(기본 20) 상한을 둔다. 끝내 못 가린 턴은 `not_judged`로 맞고 틀림 집계에서 뺀다. `--rerun`은 실패한 턴만 다시 묻는다. 출력은 git 저장소 안에는 거부한다. 키는 출력·저장하지 않는다. 결정 모델 호출 위치로 egress 목록에도 올라 있다.
+- `scripts/egdesk-membrain-batch.mjs`(L158, L158b): 실제 문장(jsonl)을 브리지 없이 앱과 같은 제안·확인 흐름(전이 → 사실 → 만들기)에 넣고 '문장 → 앱이 한 일'을 남긴다. 시작 그래프는 `--seed system|full`, `--graph`, `--ontology-db`(복사본만 열고 원본은 열지 않음). `--mode single`(기본) 또는 `replay`(`--apply all|none|labels:`). 플래그는 `--flags`/`--flags-file`. 429 등 한도 오류는 5초, 15초, 45초 뒤 다시 보내며 `--rpm`(기본 20) 상한을 둔다. 끝내 못 가린 턴은 `not_judged`로 맞고 틀림 집계에서 뺀다. `--rerun`은 실패한 턴만 다시 묻는다. L192 `--user-words`(기본 꺼짐, 꺼짐이면 출력 바이트 동일): 도구가 사람 말에 붙인 포장(Files mentioned, IDE 맥락, Diff comments, Response annotations, Selected text, '## My request ...' 머리)을 지우고 사람이 친 글만 남긴다(앞 답 글과 앞선 턴 맥락에도 같은 지우기). 지우고 비면 그 턴은 판정하지 않고(status `wrapper_only`, 판정 못함과 다름) summary.md에 바뀐 턴 수와 건너뛴 턴 수가 나온다. L196 `--stub-names message|numbered`(기본 numbered, 대용 글쓰기일 때만): `message`는 새 대상 이름을 메시지에서 정해진 규칙(@도메인, 따옴표 안 글, 라틴 대문자 낱말 묶음 순, 못 찾으면 '새 대상 N')으로 딴다(앞 대상 후보가 '새 대상 1' 같은 이름으로 오염되는 것을 줄임). 결함 수정(Main 1c1240d3): 재생 모드의 '본문 글쓰기는 오프라인 대용 글' 주의 줄이 글쓰기 이름이 `stub(...)`라서 안 나오던 것. 출력은 git 저장소 안에는 거부한다. 키는 출력·저장하지 않는다. 결정 모델 호출 위치로 egress 목록에도 올라 있다.
 - `scripts/egdesk-screen-map.mjs`(L160, 이후 정밀도 개선): 화면 요소(오버레이) → 엔드포인트(브리지 경로) → 모듈 → 저장소 → 표 지도를 정적으로, 실행 없이 만든다. `--root <dir>` `--out <file>`. 연결선 신뢰도(direct, arg, callee), 핸들러 인자와 상수 추적, 저장소 주입, 경로 상수를 반영한다.
 - `scripts/egdesk-decision-compare.mjs` 비교 틀 추가 옵션:
   - `--threshold <제공자>=<값>[,<값>...]`(L150, L155): 값마다 열 하나(예: `openai@0.80`)로 모든 확률 막대를 그 값으로 두고 margin은 그대로 둔다. 값이 제공자 이름이면 그 제공자 표 전체(margin 포함)를 쓴다(`openai=gemini,openai,0.8`). 열은 같은 모델 답을 공유해 호출이 거의 늘지 않는다. 표 뒤에 열마다 '답한 비율, 답한 것 중 맞은 수, 틀린 제안' 줄이 붙는다.
@@ -50,14 +62,29 @@
 | NEW_THING | EG-Desk 개발 대화 92턴 판정 | 제안 0 |
 | MULTI_THING | 실사례 76턴 제안 | 10 → 12(여러 대상 사실 1, FACT_RECENT로 1) |
 | MULTI_THING | 제안하면 안 되는 40턴 엉뚱한 제안 / 지시에 섞인 11턴 | 0 / 1 → 2(붙여 넣은 도구 덩어리) |
-| REMEMBER_PREV | 실사례 76턴 | 결과 동일(효과 0) |
+| REMEMBER_PREV | 실사례 76턴(L193 수정 뒤) | 수정 전과 결과 동일(효과 0). 가리킴 prev 0.99 통과, 사실 종류 other 0.89로 막힘 |
+| REMEMBER_PREV + GUIDE | 실사례 76턴 재측정 | Main 채움 |
+| SPLIT | 실사례 76턴 | Main 채움 |
+| GUIDE | 실사례 76턴 | Main 채움 |
+| 배치 도구 `--user-words` | 실사례 76턴 | 글이 바뀐 턴 3, 건너뛴 턴 1 |
 | SCREEN_CONTEXT | 실사례 30케이스(L179판) 판정 | 30/30 |
 | SCREEN_CONTEXT | 고른 영역이 정답 파일 포함 | 16/30 |
 | SCREEN_CONTEXT | 파일 재현율 / 정밀도 | 0.156 / 0.65 |
 | SCREEN_CONTEXT | 지연 p50 / p90 | 0.67초 / 1.6초 |
 
+## REPORT 남은 과제 대응
+
+| 번호 | 과제 | 대응 |
+|---|---|---|
+| 1 | 포장 | L192(`--user-words`) |
+| 2 | 기억해둬 | L193(`REMEMBER_PREV` 수정), L200(`GUIDE`) |
+| 3 | 섞인 문장 | L194(`SPLIT`) |
+| 4 | 재생 흔들림 | L195 분석: 재생 도구 결함 없음, 흔들림은 대용 이름과 후보 축소에서 옴. L196(`--stub-names`) |
+| 8 | 개인 정보 | 정책 결정 필요. 미대응 |
+
 ## 아직 채우지 못한 것
 
-- 디자인(`egdesk.design.virtual`, L184): 1차 완료, 실창 화면 비교 중이다. Main이 채운다.
+- 디자인(`egdesk.design.virtual` 1차, 개인 플래그, 2차 A·B·C, 3차 T·A1·A2): 실창 화면 비교는 Main이 채운다(위 디자인 표).
+- L185 실창, L194·L200 76턴 측정, `REMEMBER_PREV` 재측정은 Main이 채운다.
 - `BOARD_TOPIC_CLAUDE` 실창, `DECISION_OPENAI_TABLE`과 `REMEMBER_PREV`의 실창 효과는 미확인이다.
 - `CHANGE_FACT`(라운드 l)는 끔을 유지한다.
