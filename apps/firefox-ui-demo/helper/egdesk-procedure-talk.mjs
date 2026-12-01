@@ -47,7 +47,7 @@ export const EDIT_QUESTION = [
 ].join('\n')
 export const STEP_QUESTION = [
   'Which one step of the Procedure does the Message point at? Answer this by itself, whatever kind of change is asked (the kind is a separate question).',
-  'Steps are numbered as listed in the Procedure section. A number with "단계" or "번", or an ordinal ("두 번째"), is that step number: "2단계" is step_2. "마지막" is the last listed step and "첫" the first.',
+  'Steps are numbered as listed in the Procedure section. A number with "단계" or "번", or an ordinal ("두 번째"), is that step number: "2단계" is step_2. "3단계 전에", "3단계 앞에서", "3단계 하기 전에" (ask or stop asking before step 3) also point at step_3: the asking sits right before that numbered step, so the number is the step. "마지막" is the last listed step and "첫" the first.',
   '"앞으로", "이제부터", "다음부터" mean "from now on" and say nothing about which step.',
   'A step may also be described by what it does, that is by its operation or by the kind of confirmation listed for it ("제출 누르는 단계" is a click step asked as submit). When a number and a description are both given, the number decides.',
   'A word that points at the current place ("여기", "이 단계", "here", "this step") means the step the last run reached, when the Procedure section names one.',
