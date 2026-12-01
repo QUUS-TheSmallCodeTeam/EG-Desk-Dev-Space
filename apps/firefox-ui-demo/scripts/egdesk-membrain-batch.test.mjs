@@ -443,3 +443,45 @@ test('user-words CLI: skipped turn is wrapper_only (no call, not not_judged), su
   assert.equal(parseArgs(['--turns', 'x', '--out', 'y', '--seed', 'full']).userWords, undefined)
   assert.equal(parseArgs(['--turns', 'x', '--out', 'y', '--seed', 'full', '--user-words']).userWords, true)
 })
+
+// ---- L196: --stub-names ----
+test('stub names: message mode takes @domain, quoted, Latin capitalised names in order; numbered (default) is the earlier output', async () => {
+  const { stubTextWriter, namesFromMessage } = await import('../helper/egdesk-membrain-batch.mjs')
+  assert.deepEqual(namesFromMessage('"오메가 센서"랑 Kappa Instruments와 @kappa.example.com 에서 왔어'), ['오메가 센서', 'Kappa Instruments', '@kappa.example.com'])
+  assert.deepEqual(namesFromMessage('거래처는 Omega Sensors의 Park이고 The 담당'), ['Omega Sensors', 'Park'])
+  assert.deepEqual(namesFromMessage("회사 '한빛 상사'는 안 쓴다. it's fine"), ['한빛 상사'])
+  assert.deepEqual(namesFromMessage('그냥 서버 얘기야'), [])
+  assert.deepEqual(namesFromMessage('Omega Sensors 그리고 omega sensors, Omega Sensors'), ['Omega Sensors'])
+  const nameP = 'You maintain...\nReply with only the short name of the thing the fact is about (a company)...\n\n[the fact]\nKappa Instruments 담당자는 김씨야'
+  const multiP = 'x\nNumber of things the person\'s message is about: 3.\nReply with only one JSON object: {"things":[{"name":"...","fact":"..."}]}.\n\n[the message]\n"한빛"과 Omega Sensors 방문했고 셋째는 모름'
+  const createP = (extra = '') => `The person described a real thing of theirs. Record it.\nWrite the present state of a subject that is not in the knowledge base yet as ONE JSON\n\n[person's words]\n${extra}\n\n[concept list: id | name]\nA | Alpha Corp`
+  const msg = stubTextWriter({ names: 'message' }), num = stubTextWriter()
+  assert.equal(await msg({ prompt: nameP }), 'Kappa Instruments')
+  assert.equal(await num({ prompt: nameP }), '새 대상 1')
+  assert.deepEqual(JSON.parse(await msg({ prompt: multiP })).things.map(x => x.name), ['한빛', 'Omega Sensors', '대상 3'])
+  assert.deepEqual(JSON.parse(await num({ prompt: multiP })).things.map(x => x.name), ['대상 1', '대상 2', '대상 3'])
+  assert.equal(JSON.parse(await msg({ prompt: createP('Beta Labs 서버는 랙에 있다') })).subject, 'Beta Labs')
+  assert.equal(JSON.parse(await msg({ prompt: createP('이름 없는 서버') })).subject, '새 대상 2') // the counter also counts the earlier create call, as before
+  assert.equal(JSON.parse(await num({ prompt: createP('Beta Labs 서버') })).subject, '새 대상 2')
+  // default and explicit numbered answer the same on the same prompts, whatever the words
+  for (const p of [nameP, multiP, createP('Beta Labs'), 'plain']) assert.equal(await stubTextWriter()({ prompt: p }), await stubTextWriter({ names: 'numbered' })({ prompt: p }))
+  assert.throws(() => stubTextWriter({ names: 'x' }))
+})
+
+test('stub names CLI: option parsed, only with the stub writer; message mode says so in summary.md; default output has no such line', async t => {
+  assert.equal(parseArgs(['--turns', 'a', '--out', 'b', '--seed', 'full', '--stub-names', 'message']).stubNames, 'message')
+  assert.equal(parseArgs(['--turns', 'a', '--out', 'b', '--seed', 'full']).stubNames, undefined)
+  assert.throws(() => parseArgs(['--turns', 'a', '--out', 'b', '--seed', 'full', '--stub-names', 'x']), /numbered or message/)
+  assert.throws(() => parseArgs(['--turns', 'a', '--out', 'b', '--seed', 'full', '--writer', 'w.mjs', '--stub-names', 'message']), /stub writer/)
+  const dir = tmp(t)
+  const turns = writeTurns(dir, [TURNS[0]])
+  const sums = {}
+  for (const mode of ['message', null]) {
+    const out = path.join(dir, `out-${mode ?? 'default'}`)
+    const r = await run(['--turns', turns, '--out', out, '--seed', 'full', '--mode', 'replay', '--apply', 'all', ...(mode ? ['--stub-names', mode] : [])], { clientOverride: fakeClient() })
+    assert.equal(r.code, 0, r.err.join('\n'))
+    sums[mode ?? 'default'] = fs.readFileSync(path.join(out, 'summary.md'), 'utf8')
+  }
+  assert.match(sums.message, /대용 이름은 메시지에서 딴 것/)
+  assert.doesNotMatch(sums.default, /대용 이름은 메시지에서 딴 것/)
+})
