@@ -32,17 +32,39 @@ export const EDIT_YES = 'yes_to_pending_question'
 export const EDIT_NO = 'no_to_pending_question'
 export const EDIT_NONE = 'none'
 export const STEP_NONE = 'none'
-export const EDIT_QUESTION = 'Does the Message ask to CHANGE the saved Procedure itself for future runs? remove_step: leave one step out from now on. ask_before_step: from now on stop and ask the person once before one step. stop_asking_before_step: from now on no longer ask before one step. The other listed options exist only when the Procedure section says so (a change that can still be taken back, or a question waiting for the person\'s yes or no). Answer none when the Message is about anything else: running the procedure, a value to fill in, this one run only, a question about the procedure, or another topic.'
-export const STEP_QUESTION = 'Which step of the Procedure does the Message mean? Steps are numbered as listed. A word that points at the current place ("here", "this step") means the step the last run reached, when the Procedure section names one. Answer none when the Message names no single step or the step cannot be told.'
+// Round n follow-up (PROCFIX). Measured with the real decision model: "방금 그 절차에서 2단계는 앞으로 빼줘" came back as stop_asking_before_step 0.50 and
+// "마지막 4단계, 제출 누르는 단계는 앞으로 빼줘" as none 0.61. The old texts did not tell "leave a step out" from "no longer ask", and "앞으로" (from now on) could be
+// read as a position. The texts below say so in words and give Korean example sentences. They are prompt text only: no code compares a message with them.
+export const EDIT_QUESTION = [
+  'What kind of lasting change to the saved Procedure does the Message ask for? Judge only the kind here, also when the step is unclear (which step is a separate question).',
+  'The Message is usually Korean. Read these words this way:',
+  '- "앞으로", "이제부터", "다음부터", "이제" mean "from now on" (time: every future run). They never mean a position, the front, or moving a step earlier. Steps cannot be moved or reordered here.',
+  '- "빼줘", "빼", "삭제해줘", "지워줘", "없애줘", "건너뛰어" said about a step mean that the step itself goes away: remove_step. This is also the answer when that step is one the person is asked before (EG-Desk then asks the person once more by itself, so do not lower your confidence and do not answer stop_asking_before_step or none for that reason).',
+  '- stop_asking_before_step is only for a Message about the asking or confirming itself ("묻지 마", "확인하지 마", "물어보지 말고 그냥 해"): the step stays and is still done, only the question before it goes away.',
+  '- ask_before_step is the opposite: the step stays and the person is asked first ("물어봐줘", "확인받고 해", "그 전에 멈춰줘").',
+  'The other listed options exist only when the Procedure section says so (a change that can still be taken back, or a question waiting for the person\'s yes or no).',
+  'Answer none when the Message asks for no lasting change of these kinds: running the procedure, a value to fill in, this one run only ("이번만"), a question about the procedure, moving or adding a step, or another topic.',
+].join('\n')
+export const STEP_QUESTION = [
+  'Which one step of the Procedure does the Message point at? Answer this by itself, whatever kind of change is asked (the kind is a separate question).',
+  'Steps are numbered as listed in the Procedure section. A number with "단계" or "번", or an ordinal ("두 번째"), is that step number: "2단계" is step_2. "마지막" is the last listed step and "첫" the first.',
+  '"앞으로", "이제부터", "다음부터" mean "from now on" and say nothing about which step.',
+  'A step may also be described by what it does, that is by its operation or by the kind of confirmation listed for it ("제출 누르는 단계" is a click step asked as submit). When a number and a description are both given, the number decides.',
+  'A word that points at the current place ("여기", "이 단계", "here", "this step") means the step the last run reached, when the Procedure section names one.',
+  'Answer none when the Message names no single step or the step cannot be told.',
+].join('\n')
 const OPTION_TEXT = Object.freeze({
-  [EDIT_REMOVE]: 'The Message asks to leave one step out of the procedure from now on.',
-  [EDIT_ASK]: 'The Message asks that the person be asked once before one step from now on.',
-  [EDIT_STOP_ASKING]: 'The Message asks that one step no longer be asked about from now on.',
-  [EDIT_UNDO]: 'The Message asks to take back the change that was just made to the procedure.',
-  [EDIT_YES]: 'The Message says yes to the waiting question.',
-  [EDIT_NO]: 'The Message says no to the waiting question.',
-  [EDIT_NONE]: 'The Message is about something else.',
+  [EDIT_REMOVE]: 'Delete one step: from now on the procedure runs without that step at all. Korean examples: "2단계는 앞으로 빼줘", "세 번째 단계 삭제해줘", "마지막 단계는 이제 건너뛰어". Also the answer when the step to delete is one the person is asked before.',
+  [EDIT_ASK]: 'Keep the step, and from now on stop and ask the person once before doing it. Korean examples: "3단계 전에 한 번 물어봐줘", "여기서는 확인받고 진행해".',
+  [EDIT_STOP_ASKING]: 'Keep the step and still do it, but from now on do it without asking the person first. Only when the Message is about the asking itself. Korean examples: "4단계는 이제 묻지 마", "제출은 확인 없이 그냥 눌러". Never the answer for deleting or skipping a step.',
+  [EDIT_UNDO]: 'Take back the change that was just made to the procedure in this conversation. Korean examples: "방금 바꾼 거 되돌려줘", "아까 그거 취소해줘".',
+  [EDIT_YES]: 'The Message says yes to the waiting question. Korean examples: "응", "그렇게 해".',
+  [EDIT_NO]: 'The Message says no to the waiting question. Korean examples: "아니", "그냥 둬".',
+  [EDIT_NONE]: 'No lasting change of the listed kinds is asked: the Message runs the procedure, gives a value, is about this one run only, asks a question, wants a step moved or added, or is about something else.',
 })
+/** One step option's description: closed facts only (number, operation name, confirm kind, last, reached by the last run). */
+export const stepOptionText = (step, i, count, lastStepIndex = null) => `Step ${i + 1} of ${count}: ${step.op}${step.confirm ? `, the person is asked before it (${step.confirm})` : ''}${step.person === true ? ', done by the person' : ''}${i === count - 1 && count > 1 ? ', the last step' : ''}${i === lastStepIndex ? ', the step the last run reached' : ''}.`
+export const PROCEDURE_TALK_JUDGMENTS = 20
 const stepValue = n => `step_${n}`
 const record = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 const revisionOf = p => (Number.isInteger(p?.revision) && p.revision >= 1 ? p.revision : 1)
@@ -63,7 +85,8 @@ export function procedureTalkInput({ message, procedure, lastStepIndex = null, u
 /**
  * askProcedureEdit({ message, procedure, lastStepIndex?, undoable?, pending?, client, thresholds?, timeoutMs?, signal? })
  *   -> { status: 'edit', kind, stepId, index } | { status: 'undo' } | { status: 'yes' } | { status: 'no' } | { status: 'none'|'uncertain'|'fallback' }
- * One request, two choice questions. Unsure, unreadable or failed answers never change anything.
+ * One request, two choice questions that are each answered by themselves (kind: what change; step: which step the message points at). Kind and step
+ * are not merged into one question: a procedure holds up to 100 steps and one choice question holds at most 255 options. Unsure, unreadable or failed answers never change anything.
  */
 export async function askProcedureEdit({ message, procedure, lastStepIndex = null, undoable = null, pending = null, client, thresholds: overrides, timeoutMs, signal } = {}) {
   if (!client) return { status: 'fallback', reason: 'not_configured' }
@@ -73,19 +96,20 @@ export async function askProcedureEdit({ message, procedure, lastStepIndex = nul
   const kinds = [EDIT_REMOVE, EDIT_ASK, EDIT_STOP_ASKING, ...(undoable ? [EDIT_UNDO] : []), ...(pending ? [EDIT_YES, EDIT_NO] : []), EDIT_NONE]
   const questions = [
     choiceQuestion('procedure_edit_confirm', EDIT_QUESTION, kinds.map(value => ({ value, description: OPTION_TEXT[value] }))),
-    choiceQuestion('procedure_edit_step', STEP_QUESTION, [...procedure.steps.map((step, i) => ({ value: stepValue(i + 1), description: `Step ${i + 1} (${step.op}).` })), { value: STEP_NONE, description: 'No single step can be told.' }]),
+    choiceQuestion('procedure_edit_step', STEP_QUESTION, [...procedure.steps.map((step, i) => ({ value: stepValue(i + 1), description: stepOptionText(step, i, procedure.steps.length, lastStepIndex) })), { value: STEP_NONE, description: 'No single step can be told.' }]),
   ]
   let result
   try { result = await client.decide({ input: procedureTalkInput({ message: text, procedure, lastStepIndex, undoable, pending }), questions, timeoutMs, signal }) }
   catch { return { status: 'fallback', reason: 'unreachable' } }
   const kind = readChoice(result?.answers, 'procedure_edit_confirm', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
-  const receipt = { useCase: 'procedure.edit_confirm', usage: result?.usage, value: kind.value, confidence: kind.confidence, state: kind.state }
+  const step = readChoice(result?.answers, 'procedure_edit_step', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  // The receipt: closed values, confidences and states of both questions. Never the message.
+  const receipt = { useCase: 'procedure.edit_confirm', usage: result?.usage, value: kind.value, confidence: kind.confidence, state: kind.state, step: step.value, stepConfidence: step.confidence, stepState: step.state }
   if (kind.state !== 'accepted') return { status: 'uncertain', receipt }
   if (kind.value === EDIT_UNDO && undoable) return { status: 'undo', receipt }
   if (kind.value === EDIT_YES && pending) return { status: 'yes', receipt }
   if (kind.value === EDIT_NO && pending) return { status: 'no', receipt }
   if (![EDIT_REMOVE, EDIT_ASK, EDIT_STOP_ASKING].includes(kind.value)) return { status: 'none', receipt }
-  const step = readChoice(result?.answers, 'procedure_edit_step', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const index = step.state === 'accepted' ? procedure.steps.findIndex((_, i) => stepValue(i + 1) === step.value) : -1
   if (index < 0) return { status: step.state === 'accepted' ? 'none' : 'uncertain', receipt }
   return { status: 'edit', kind: kind.value, stepId: procedure.steps[index].id, index, receipt }
@@ -118,12 +142,16 @@ const receiptText = (change, name, revision, n) => change === 'removed' ? TALK_C
  *     -> { status: 'changed', receiptText, revision, procedureId } | { status: 'ask', text, yes, no, pendingId } | { status: 'none' }
  *   answer({ pendingId, answer: 'yes'|'no', turn }) -> the same shapes (the buttons of the question).
  *   receipts(conversationId) -> [{ runId, answerId, text }]
+ *   judgments() -> the last 20 judgments, oldest first: [{ at, value, confidence, state, step, stepConfidence, stepState, status, result }]. Closed values,
+ *     numbers and a time only: never the message, a procedure name or an id. Memory only (a bridge restart empties it). [] while the flag is off.
  * State kept in memory only (the conversation's procedure, the one change that can be undone, the waiting question): a bridge restart forgets
  * them, so after a restart nothing can be undone by talk and a waiting question is gone (nothing was changed by it).
  */
 export function createProcedureTalk({ enabled = () => false, procedures, client, store = null, thresholds, log, now = Date.now, newId = () => randomBytes(8).toString('hex') } = {}) {
   const byThread = new Map() // clientThreadId -> { procedureId, lastStepIndex, undo: { procedureId, before, updatedAt, change, turns } | null, pending: { id, procedureId, kind, stepId, index, confirm, turns } | null }
   const seen = new Map()
+  const judged = [] // the last PROCEDURE_TALK_JUDGMENTS judgments (see judgments())
+  const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null), word = v => (typeof v === 'string' ? v : null)
   const svc = () => { try { return typeof procedures === 'function' ? procedures() : procedures } catch { return null } }
   const target = () => { try { return typeof store === 'function' ? store() : store } catch { return null } }
   const slot = id => { let s = byThread.get(id); if (!s) { s = { procedureId: null, lastStepIndex: null, undo: null, pending: null }; byThread.set(id, s); if (byThread.size > 200) byThread.delete(byThread.keys().next().value) } return s }
@@ -170,6 +198,7 @@ export function createProcedureTalk({ enabled = () => false, procedures, client,
       if (!enabled()) return []
       try { const rows = target()?.listProcedureTalk?.(conversationId); return Array.isArray(rows) ? rows.map(r => ({ runId: r.runId, answerId: r.answerId ?? null, text: r.text })) : [] } catch { return [] }
     },
+    judgments() { return enabled() ? judged.map(item => ({ ...item })) : [] },
     note({ clientThreadId, procedureId, lastStepIndex } = {}) {
       if (!enabled() || typeof clientThreadId !== 'string' || !clientThreadId || typeof procedureId !== 'string' || !procedureId) return
       const state = slot(clientThreadId)
@@ -186,17 +215,24 @@ export function createProcedureTalk({ enabled = () => false, procedures, client,
       // A turn that already left a receipt (before a reload or a bridge restart) is never judged twice.
       const kept = (() => { try { return target()?.listProcedureTalk?.(turn.conversationId)?.find(row => row.runId === turn.runId) ?? null } catch { return null } })()
       if (kept) return { status: 'changed', receiptText: kept.text }
-      const done = out => { seen.set(key, out); if (seen.size > 200) seen.delete(seen.keys().next().value); return out }
+      const settle = out => { seen.set(key, out); if (seen.size > 200) seen.delete(seen.keys().next().value); return out }
       const state = slot(clientThreadId)
       // One finished turn passes: the take-back and the waiting question live for 3 turns after the turn that made them.
       if (state.undo && (state.undo.turns -= 1) <= 0) state.undo = null
       if (state.pending && (state.pending.turns -= 1) <= 0) state.pending = null
       const procedure = await procedureOf(clientThreadId, state)
-      if (!procedure) return done({ status: 'none' }) // no procedure belongs to this conversation: nothing is asked of any model
+      if (!procedure) return settle({ status: 'none' }) // no procedure belongs to this conversation: nothing is asked of any model
       const current = state.undo && state.undo.procedureId === procedure.id && procedure.updatedAt === state.undo.updatedAt ? state.undo : (state.undo = null)
       const pending = state.pending && state.pending.procedureId === procedure.id ? state.pending : (state.pending = null)
       const asked = await askProcedureEdit({ message: body.message, procedure, lastStepIndex: state.lastStepIndex, undoable: current?.change ?? null, pending, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds })
-      if (asked.receipt && typeof log === 'function') { try { log(asked.receipt) } catch { /* log only */ } }
+      let entry = null
+      if (asked.receipt) {
+        const r = asked.receipt
+        entry = { at: now(), value: word(r.value), confidence: num(r.confidence), state: word(r.state), step: word(r.step), stepConfidence: num(r.stepConfidence), stepState: word(r.stepState), status: asked.status, result: null }
+        judged.push(entry); if (judged.length > PROCEDURE_TALK_JUDGMENTS) judged.shift()
+        if (typeof log === 'function') { try { log(r) } catch { /* log only */ } }
+      }
+      const done = out => { if (entry) entry.result = out?.status ?? null; return settle(out) }
       if (asked.status === 'undo') {
         return done(await write(state, procedure, current.before, 'undone', 0, turn))
       }

@@ -6,7 +6,7 @@ import { createProcedureHttp } from './egdesk-browser-procedure-http.mjs'
 import { createProcedureTools, PROCEDURE_TOOL_NAMES } from './egdesk-browser-procedure-tools.mjs'
 import { normalizeProcedure } from './egdesk-browser-procedure.mjs'
 import { EGRESS_SITES } from './egdesk-decision-egress.mjs'
-import { PROCEDURE_TALK_TEXT, PROCEDURE_TALK_TOOL_NOTE, askProcedureEdit, createProcedureTalk, planProcedureEdit, procedureTalkInput, procedureTalkOn } from './egdesk-procedure-talk.mjs'
+import { EDIT_QUESTION, PROCEDURE_TALK_JUDGMENTS, PROCEDURE_TALK_TEXT, PROCEDURE_TALK_TOOL_NOTE, STEP_QUESTION, askProcedureEdit, createProcedureTalk, planProcedureEdit, procedureTalkInput, procedureTalkOn } from './egdesk-procedure-talk.mjs'
 import { TALK_COPY, createProcedureTalkController, procedureTalkRequest } from '../overlay/resources/EGDeskProcedureView.sys.mjs'
 
 // Flag EGDESK_PROCEDURE_BY_TALK. Fake decision client, in-memory record store, made-up sentences and values. No real model, no real data.
@@ -196,6 +196,83 @@ test('off: no request, no change, no receipt, no note', async () => {
   assert.equal(s.client.calls.length, 0); assert.equal(JSON.stringify(s.service.get(s.id)), before); assert.equal(s.chat.rows.length, 0)
 })
 
+// ---- PROCFIX: the question as the decision model reads it, and the judgment log ----
+test('question shape: kind values say what they do and each carries a description with Korean examples; "앞으로" is explained as time; the step options carry closed facts', async () => {
+  const s = setup({ '방금 그 절차에서 2단계는 앞으로 빼줘': { kind: 'remove_step', step: 2 } })
+  s.talk.note({ clientThreadId: 't1', procedureId: s.id, lastStepIndex: 2 })
+  const out = await s.say('방금 그 절차에서 2단계는 앞으로 빼줘')
+  assert.equal(out.receiptText, '절차 배송 신청 v2: 2단계 삭제')
+  const [kind, step] = s.client.calls[0].questions
+  assert.equal(kind.instructions, EDIT_QUESTION); assert.equal(step.instructions, STEP_QUESTION)
+  assert.deepEqual(kind.choices.map(c => c.value), ['remove_step', 'ask_before_step', 'stop_asking_before_step', 'none'])
+  for (const c of kind.choices) assert.ok(typeof c.description === 'string' && c.description.length > 40, c.value)
+  for (const value of ['remove_step', 'ask_before_step', 'stop_asking_before_step']) assert.match(kind.choices.find(c => c.value === value).description, /Korean examples: "[^"]*[가-힣]/)
+  // the two points the real model got wrong are written out: "앞으로" is time, and leaving a step out is not "stop asking" (also for a confirmed step)
+  assert.match(EDIT_QUESTION, /"앞으로"[^\n]*mean "from now on"[^\n]*never mean a position/)
+  assert.match(EDIT_QUESTION, /"빼줘"[^\n]*remove_step[^\n]*also the answer when that step is one the person is asked before/)
+  assert.match(EDIT_QUESTION, /stop_asking_before_step is only for a Message about the asking or confirming itself/)
+  assert.match(EDIT_QUESTION, /also when the step is unclear/); assert.match(STEP_QUESTION, /whatever kind of change is asked/)
+  assert.match(STEP_QUESTION, /"앞으로"[^\n]*say nothing about which step/)
+  assert.deepEqual(step.choices, [
+    { value: 'step_1', description: 'Step 1 of 4: fill.' },
+    { value: 'step_2', description: 'Step 2 of 4: fill.' },
+    { value: 'step_3', description: 'Step 3 of 4: click, the step the last run reached.' },
+    { value: 'step_4', description: 'Step 4 of 4: click, the person is asked before it (submit), the last step.' },
+    { value: 'none', description: 'No single step can be told.' },
+  ])
+  // the input still lists the steps (number, operation, confirm kind, the step the last run reached) and nothing else of the procedure
+  assert.equal(s.client.calls[0].input, 'Procedure (4 steps):\n1. fill\n2. fill\n3. click\n4. click [the person is asked before this step: submit]\nThe last run in this conversation reached step 3.\n\nMessage:\n방금 그 절차에서 2단계는 앞으로 빼줘')
+  const sent = JSON.stringify(s.client.calls[0])
+  for (const leak of [SECRET, '이하늘', '받는 분', '쿠폰', '주문하기', '배송 신청', 'shop.example']) assert.equal(sent.includes(leak), false, leak)
+  // the extra options appear with their descriptions only when their fact holds
+  const t = setup({ '4단계 빼줘': { kind: 'remove_step', step: 4 }, '음': { kind: 'none' } })
+  await t.say('4단계 빼줘'); await t.say('음')
+  const extra = t.client.calls[1].questions[0].choices
+  assert.deepEqual(extra.map(c => c.value), ['remove_step', 'ask_before_step', 'stop_asking_before_step', 'yes_to_pending_question', 'no_to_pending_question', 'none'])
+  for (const c of extra) assert.ok(c.description.length > 20, c.value)
+})
+
+test('the measured sentences: a model that now answers remove_step removes step 2, and for the confirmed step 4 the person is asked first (code, not judgment)', async () => {
+  const s = setup({ '방금 그 절차에서 2단계는 앞으로 빼줘': { kind: 'remove_step', step: 2 }, '마지막 4단계, 제출 누르는 단계는 앞으로 빼줘': { kind: 'remove_step', step: 3 }, '방금 바꾼 거 되돌려줘': { kind: 'none', confidence: 0.92 } })
+  assert.deepEqual(await s.say('방금 바꾼 거 되돌려줘'), { status: 'none' }) // nothing was changed yet
+  assert.equal((await s.say('방금 그 절차에서 2단계는 앞으로 빼줘')).status, 'changed')
+  assert.deepEqual(s.service.get(s.id).steps.map(step => step.id), ['s1', 's3', 's4'])
+  const asked = await s.say('마지막 4단계, 제출 누르는 단계는 앞으로 빼줘') // after the removal the submit step is step 3 of 3
+  assert.equal(asked.status, 'ask'); assert.equal(s.service.get(s.id).steps.length, 3)
+})
+
+test('judgments: the last judgments are kept in memory as values, confidences, states and a time; never the message; none without a request; none when off', async () => {
+  const MESSAGE = '2단계 빼줘 비밀문장'
+  const s = setup({ [MESSAGE]: { kind: 'remove_step', step: 2 }, '음 3단계는': { kind: 'stop_asking_before_step', step: 3, confidence: 0.5 }, '4단계 빼줘': { kind: 'remove_step', step: 4 }, '이거 실행해': { kind: 'none', confidence: 0.92 } })
+  assert.deepEqual(s.talk.judgments(), [])
+  await s.say('3단계 빼줘', 'other-thread') // no procedure: no request, no judgment
+  assert.deepEqual(s.talk.judgments(), [])
+  await s.say(MESSAGE); await s.say('음 3단계는'); await s.say('4단계 빼줘'); await s.say('이거 실행해')
+  const list = s.talk.judgments()
+  assert.deepEqual(list.map(j => [j.value, j.confidence, j.state, j.step, j.stepState, j.status, j.result]), [
+    ['remove_step', 0.95, 'accepted', 'step_2', 'accepted', 'edit', 'changed'],
+    ['stop_asking_before_step', 0.5, 'uncertain', 'step_3', 'accepted', 'uncertain', 'none'],
+    ['remove_step', 0.95, 'accepted', 'step_4', 'accepted', 'none', 'none'], // after the removal there are 3 steps: step_4 is not offered and names no step
+    ['none', 0.92, 'accepted', 'none', 'accepted', 'none', 'none'],
+  ])
+  for (const j of list) { assert.deepEqual(Object.keys(j), ['at', 'value', 'confidence', 'state', 'step', 'stepConfidence', 'stepState', 'status', 'result']); assert.ok(Number.isInteger(j.at)) }
+  const text = JSON.stringify(list)
+  for (const leak of [MESSAGE, '비밀문장', '빼줘', SECRET, '배송 신청', s.id, 't1', 'c1']) assert.equal(text.includes(leak), false, leak)
+  list[0].value = 'x'; assert.equal(s.talk.judgments()[0].value, 'remove_step') // a copy
+  // only the last PROCEDURE_TALK_JUDGMENTS are kept
+  for (let i = 0; i < PROCEDURE_TALK_JUDGMENTS + 5; i++) await s.say('이거 실행해')
+  assert.equal(s.talk.judgments().length, PROCEDURE_TALK_JUDGMENTS)
+  // a caller's own log still gets the receipt, and a model that is down leaves no judgment
+  const got = []
+  const logged = createProcedureTalk({ enabled: () => true, procedures: () => s.service, client: fake({ '음': { kind: 'none' } }), log: r => got.push(r) })
+  await logged.intent({ message: '음', clientThreadId: 't1', turn: { conversationId: 'c1', runId: 'z1' } })
+  assert.equal(got.length, 1); assert.equal(got[0].value, 'none'); assert.equal(got[0].step, 'none'); assert.equal(JSON.stringify(got).includes('음'), false)
+  const down = createProcedureTalk({ enabled: () => true, procedures: () => s.service, client: { decide: async () => { throw new Error('down') } } })
+  await down.intent({ message: '음', clientThreadId: 't1', turn: { conversationId: 'c1', runId: 'z2' } }); assert.deepEqual(down.judgments(), [])
+  const off = setup({ '3단계 빼줘': { kind: 'remove_step', step: 3 } }, { on: false })
+  await off.say('3단계 빼줘'); assert.deepEqual(off.talk.judgments(), [])
+})
+
 // ---- HTTP ----
 function httpCall(http, method, url, body) {
   const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))])
@@ -215,6 +292,22 @@ test('http: without the talk flow /v1/procedures/talk* answers exactly as an unk
   assert.equal(out.status, 200); assert.equal(out.body.receiptText, '절차 배송 신청 v2: 3단계 삭제')
   const list = await httpCall(withTalk, 'GET', '/v1/procedures/talk/receipts?conversationId=c1')
   assert.deepEqual(list.body.receipts, [{ runId: 'h1', answerId: 'ha1', text: '절차 배송 신청 v2: 3단계 삭제' }])
+})
+
+test('http: GET /v1/procedures/talk/judgments exists only with the talk flow (404 exactly as an unknown id without it) and carries no message text', async () => {
+  const s = setup({ '3단계 빼줘': { kind: 'remove_step', step: 3 } })
+  const plain = createProcedureHttp({ service: () => s.service, enabled: () => true })
+  assert.deepEqual(await httpCall(plain, 'GET', '/v1/procedures/talk/judgments'), await httpCall(plain, 'GET', '/v1/procedures/zzz'))
+  assert.deepEqual(await httpCall(createProcedureHttp({ service: () => s.service, enabled: () => true, talk: () => null }), 'GET', '/v1/procedures/talk/judgments'), await httpCall(plain, 'GET', '/v1/procedures/zzz'))
+  const withTalk = createProcedureHttp({ service: () => s.service, enabled: () => true, talk: () => s.talk })
+  assert.deepEqual((await httpCall(withTalk, 'GET', '/v1/procedures/talk/judgments')).body, { status: 'ok', judgments: [] })
+  await httpCall(withTalk, 'POST', '/v1/procedures/talk', { message: '3단계 빼줘', clientThreadId: 't1', turn: { conversationId: 'c1', runId: 'h1', answerId: 'ha1' } })
+  const out = await httpCall(withTalk, 'GET', '/v1/procedures/talk/judgments')
+  assert.equal(out.status, 200); assert.equal(out.body.judgments.length, 1)
+  const { at, ...rest } = out.body.judgments[0]
+  assert.deepEqual(rest, { value: 'remove_step', confidence: 0.95, state: 'accepted', step: 'step_3', stepConfidence: 0.95, stepState: 'accepted', status: 'edit', result: 'changed' })
+  assert.equal(JSON.stringify(out.body).includes('빼줘'), false)
+  assert.equal((await httpCall(withTalk, 'POST', '/v1/procedures/talk/judgments', {})).status, 405)
 })
 
 // ---- the engine's update tool ----
