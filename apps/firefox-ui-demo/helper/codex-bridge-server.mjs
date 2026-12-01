@@ -123,6 +123,8 @@ import { createHostControl, createHostControlHttpHandler } from './egdesk-host-c
 import { createComputerObserveWiring } from './egdesk-computer-observe-wiring.mjs'
 import { BROWSER_STEP_FRAME_TYPE, browserStepsUiMode, createBrowserStepsChannel } from './egdesk-browser-steps-channel.mjs'
 import { windowLogRoomName, windowLogRunRoomName } from './egdesk-ontology-window-log.mjs'
+// Lane GAP (EGDESK_DESIGN_ARRANGE_GAP, default off): 'on' is 24 screen pixels, a whole number 16~48 is itself, anything else is off. Same rule as overlay/resources/EGDeskArrangeGap.sys.mjs parseArrangeGapFlag.
+const parseArrangeGapFlag = value => value === 'on' ? 24 : typeof value === 'string' && /^[1-9][0-9]$/.test(value) && Number(value) >= 16 && Number(value) <= 48 ? Number(value) : null
 
 // Ignore prerelease variables; do not pass them on in direct bridge launches.
 for (const name of Object.keys(process.env)) {
@@ -1552,6 +1554,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_DESIGN_LOOSE_GRID === 'on' ? { designLooseGrid: true } : {}),
         // Round n (lane HDR, plan B1): the screen merges a card's two head rows into one line only while this is listed (EGDESK_DESIGN_HEADER_ONE=on, default off).
         ...(process.env.EGDESK_DESIGN_HEADER_ONE === 'on' ? { designHeaderOne: true } : {}),
+        // Lane GAP: arranging actions on the screen keep a wider clear space only while this is listed (EGDESK_DESIGN_ARRANGE_GAP='on' = 24, or a whole number 16~48 screen pixels; default off). The one key that carries a number.
+        ...(parseArrangeGapFlag(process.env.EGDESK_DESIGN_ARRANGE_GAP) ? { designArrangeGap: parseArrangeGapFlag(process.env.EGDESK_DESIGN_ARRANGE_GAP) } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

@@ -226,9 +226,12 @@ test('bridge: every capability key added after the base sits behind its own cond
   assert.ok(code.length >= 2, `new capability lines found (${code.length})`)
   // 12-01: designVirtual is the one default-on key; it reports false for 'off', true for 'on', and no key when unset.
   const lookLine = /^\.\.\.\(process\.env\.EGDESK_DESIGN_VIRTUAL === 'off' \? \{ designVirtual: false \} : process\.env\.EGDESK_DESIGN_VIRTUAL === 'on' \? \{ designVirtual: true \} : \{\}\),?$/
-  for (const line of code) if (!lookLine.test(line)) assert.match(line, /^\.\.\.\(.+\? \{ [A-Za-z]+: true \} : \{\}\),?$/, `conditional spread only: ${line}`)
+  // Lane GAP: designArrangeGap is the one key that carries a number (screen pixels); its condition is the flag's own parser, null (no key) unless the flag is 'on' or 16~48.
+  const gapLine = /^\.\.\.\(parseArrangeGapFlag\(process\.env\.EGDESK_DESIGN_ARRANGE_GAP\) \? \{ designArrangeGap: parseArrangeGapFlag\(process\.env\.EGDESK_DESIGN_ARRANGE_GAP\) \} : \{\}\),?$/
+  assert.equal(code.filter(line => gapLine.test(line)).length, 1)
+  for (const line of code) if (!lookLine.test(line) && !gapLine.test(line)) assert.match(line, /^\.\.\.\(.+\? \{ [A-Za-z]+: true \} : \{\}\),?$/, `conditional spread only: ${line}`)
   assert.ok(code.some(line => lookLine.test(line)))
-  assert.deepEqual(code.filter(line => !lookLine.test(line)).map(line => line.match(/\{ ([A-Za-z]+): true \}/)[1]).sort(), ['boardBindByTalk', 'boardMembershipByTalk', 'chatSettingsTalk', 'designHeaderOne', 'designLooseGrid', 'designQuietEmpty', 'memoAskByTalk', 'procedureByTalk', 'runProjectTalk', 'screenMap']) // round n: each conditional capability key belongs to its own default-off flag; runProjectTalk (EGDESK_RUN_PROJECT_BY_TALK, default off) joins at the merge; designHeaderOne (EGDESK_DESIGN_HEADER_ONE, default off) too; procedureByTalk (EGDESK_PROCEDURE_BY_TALK, default off) too
+  assert.deepEqual(code.filter(line => !lookLine.test(line) && !gapLine.test(line)).map(line => line.match(/\{ ([A-Za-z]+): true \}/)[1]).sort(), ['boardBindByTalk', 'boardMembershipByTalk', 'chatSettingsTalk', 'designHeaderOne', 'designLooseGrid', 'designQuietEmpty', 'memoAskByTalk', 'procedureByTalk', 'runProjectTalk', 'screenMap']) // round n: each conditional capability key belongs to its own default-off flag; runProjectTalk (EGDESK_RUN_PROJECT_BY_TALK, default off) joins at the merge; designHeaderOne (EGDESK_DESIGN_HEADER_ONE, default off) too; procedureByTalk (EGDESK_PROCEDURE_BY_TALK, default off) too
 })
 
 test('bridge: the conditions are false with the flags unset (EGDESK_SCREEN_MAP); EGDESK_DESIGN_VIRTUAL unset adds no key (screen defaults on)', async () => {
