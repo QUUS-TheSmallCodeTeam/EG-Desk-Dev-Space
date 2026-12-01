@@ -202,8 +202,11 @@ test('stylesheet: every rule of the flag is under the root class, outside the lo
   assert.ok(begin > 0 && end > begin);
   assert.equal(css.slice(end + END.length).trim(), '', 'nothing follows the end marker');
   assert.doesNotMatch(css.slice(begin), /egd-design-loose-grid/, 'not inside the look block');
-  const from = css.indexOf('/* Plan B3 (EGDESK_DESIGN_LOOSE_GRID'), to = css.indexOf('/* Round i (L64, EGDESK_BOARD_DRAW)');
-  assert.ok(from > 0 && to > from && to < begin, 'the block sits next to the Board region rules');
+  const FLAG_BEGIN = '/* EGD-FLAG-BEGIN EGDESK_DESIGN_LOOSE_GRID */', FLAG_END = '/* EGD-FLAG-END EGDESK_DESIGN_LOOSE_GRID */';
+  const from = css.indexOf(FLAG_BEGIN), to = css.indexOf(FLAG_END) + FLAG_END.length;
+  assert.ok(from > 0 && to > from + FLAG_END.length && to < begin, 'one marked flag block before the look block');
+  assert.equal(css.indexOf(FLAG_BEGIN, from + 1), -1, 'one begin marker');
+  assert.ok(css.slice(to).trimStart().startsWith('/* Round i (L64, EGDESK_BOARD_DRAW)'), 'the block sits next to the Board region rules');
   const block = css.slice(from, to);
   assert.doesNotMatch(css.slice(0, from) + css.slice(to), /egd-design-loose-grid/, 'off: without the block the stylesheet never names the class');
   const rules = readCssRules(block);
