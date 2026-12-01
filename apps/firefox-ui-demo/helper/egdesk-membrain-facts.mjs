@@ -154,12 +154,16 @@ export function cleanFactRecent(recent) {
   if (!Array.isArray(recent)) return []
   return recent.filter(item => typeof item === 'string' && item.trim()).map(item => maskSecrets(item).replace(/\0/g, '').trim().slice(0, FACT_RECENT_CHARS)).filter(Boolean).slice(-FACT_RECENT_MAX)
 }
-export const factRecentInput = (message, earlier) => `Message:\n${String(message || '').trim()}` + (earlier.length ? `\n\n${FACT_RECENT_HEADING}\n${earlier.map(item => `- ${item}`).join('\n')}` : '')
-export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, guide = false } = {}) {
+// Round m (L216, only with the split and FACT_RECENT flags): a sentence piece is judged with its whole message (context only) before the earlier messages. Model-facing instruction text (not shown to people).
+export const FACT_WHOLE_HEADING = 'The whole message of the person that the Message above is one sentence of (use it only to know what the Message is about; the Message alone is what to judge):'
+export const cleanFactWhole = whole => typeof whole === 'string' ? maskSecrets(whole).replace(/\0/g, '').trim().slice(0, 500) : ''
+export const factRecentInput = (message, earlier, whole = '') => `Message:\n${String(message || '').trim()}` + (whole ? `\n\n${FACT_WHOLE_HEADING}\n${whole}` : '') + (earlier.length ? `\n\n${FACT_RECENT_HEADING}\n${earlier.map(item => `- ${item}`).join('\n')}` : '')
+export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, guide = false, whole = '' } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   const earlier = factRecent === true ? cleanFactRecent(recent) : cleanRecent(recent)
-  const inputOf = text => (factRecent === true ? factRecentInput(text, earlier) : decisionInput(text, earlier))
+  const wholeText = factRecent === true ? cleanFactWhole(whole) : ''
+  const inputOf = text => (factRecent === true ? factRecentInput(text, earlier, wholeText) : decisionInput(text, earlier))
   const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
   // L153: with the change-fact flag the candidates are the things of the person's own records (never the general concepts of the system layer), as with the L138 flag
   const focused = focus === true || changeFact === true
