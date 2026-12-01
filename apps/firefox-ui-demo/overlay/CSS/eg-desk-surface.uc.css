@@ -13953,4 +13953,25 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-FOCUSHEAD-END */
 
+/* EGD-DESIGN-V9-MEMOWAIT-BEGIN */
+/* Ninth pass, lane MEMOWAIT (critique 2 n #7; philosophy P5, P1). An open memo that waits for an answer said so twice (the
+   status word above the thread and the waiting row under it) with "아직 답글이 없습니다." in between. The surface marks the card
+   (data-egd-memo-wait: "only" with no answer yet, "more" with answers) only while the look is on and somebody is waited for.
+   Open card: the waiting row (name, "답 기다리는 중", elapsed time, "Chat에서 보기") is the one place; the status word keeps only
+   the answer count, or leaves when there is none. The empty-thread line leaves while a waiting row is drawn. A closed card
+   has no waiting row, so its status word stays whole. A failed question, a memo nobody is waited for and answers: untouched. */
+:root.egd-design-virtual .egd-memo-card[data-memo-expanded="true"][data-egd-memo-wait="only"] button.egd-memo-status:not([hidden]) {
+  display: none;
+}
+:root.egd-design-virtual .egd-memo-card[data-memo-expanded="true"][data-egd-memo-wait] button.egd-memo-status > :is(.egd-memo-status-sep, .egd-memo-ask-who, .egd-memo-ask-fact) {
+  display: none;
+}
+:root.egd-design-virtual .egd-memo-card[data-egd-memo-wait] .egd-memo-thread > .egd-memo-thread-empty {
+  display: none;
+}
+:root.egd-design-virtual .egd-memo-card[data-egd-memo-wait="only"] .egd-memo-thread {
+  min-height: 0;
+}
+/* EGD-DESIGN-V9-MEMOWAIT-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
