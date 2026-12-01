@@ -6,7 +6,7 @@ import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_PART } from './egdesk-membrain-branch.mjs'
 import { buildSplitBatch, createProbeClient, createReplayClient } from './egdesk-membrain-split-batch.mjs'
-import { AUTO_CANCEL, AUTO_CORRECT, AUTO_CORRECTION_TURNS, MEMBRAIN_AUTO_TEXT, askCorrection, autoSummary, recordSummary } from './egdesk-membrain-auto.mjs'
+import { AUTO_CANCEL, AUTO_CORRECT, AUTO_CORRECTION_TURNS, MEMBRAIN_AUTO_TEXT, askCorrection, autoSummary, recordSummary, recordTarget } from './egdesk-membrain-auto.mjs'
 import { windowLogProvenance } from './egdesk-ontology-window-log.mjs'
 import { choiceQuestion, compactText, decisionInput, decisionThresholds, readChoice, RECENT_ONLY_THIS, uniqueOptions } from './egdesk-decision-questions.mjs'
 
@@ -758,12 +758,16 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     return { status: 'ok', receipts: rows.map(row => {
       const summary = summaryOfRow(row, graph)
       const reverted = !!row.revertedAt
-      return { changeId: row.changeId, answerId: String(row.provenance.turn.answerId), runId: String(row.provenance.turn.runId ?? ''), state: reverted ? 'reverted' : 'recorded', text: reverted ? MEMBRAIN_AUTO_TEXT.undone(summary) : MEMBRAIN_AUTO_TEXT.recorded(summary) }
+      // Lane ONTOLINK: what the line opens in the ontology window, read from the same row (nothing new is stored)
+      const target = recordTarget(row)
+      return { changeId: row.changeId, answerId: String(row.provenance.turn.answerId), runId: String(row.provenance.turn.runId ?? ''), state: reverted ? 'reverted' : 'recorded', text: reverted ? MEMBRAIN_AUTO_TEXT.undone(summary) : MEMBRAIN_AUTO_TEXT.recorded(summary), ...(target ? { target } : {}) }
     }) }
   }
 
   return {
     propose, confirm, receipts,
+    // Lane ONTOLINK: while AUTO is on the graph the window reads is marked, so a log row may link back to the answer that recorded it (provenance.turn, already stored)
+    recordLinks: () => autoOn(),
     job: jobId => { const job = jobs.get(jobId); return job ? { jobId: job.jobId, status: job.status, kind: job.kind, ...(job.reason ? { reason: job.reason } : {}), ...(job.changeId ? { changeId: job.changeId } : {}), ...(job.doneText ? { doneText: job.doneText } : {}), ...(job.scope ? { scope: job.scope } : {}), ...(job.receiptText ? { receiptText: job.receiptText } : {}) } : null },
     async revert({ changeId } = {}) {
       if (!on()) return { status: 'disabled' }

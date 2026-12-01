@@ -14130,4 +14130,60 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-TITLEDUP-END */
 
+/* EGD-DESIGN-V9-ONTOLINK-BEGIN */
+/* Ninth pass, lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO; philosophy P2: a quiet receipt that can be found again). The receipt line under an
+   answer is a link to what it recorded, and the ontology window links back to the answer. A link here is text, not a button: no box, the
+   line's own colour, an underline only under the pointer or the keyboard focus. The item that was asked for carries an edge for a moment
+   (the class is set and taken off by the code). Where motion is welcome the edge arrives with one short pulse; with reduced motion (the
+   look's one rule above, and Settings '항상 줄이기') nothing moves and the edge alone is drawn. Tokens only. */
+:root.egd-design-virtual :is(.egd-codex-receipt-link, .egd-ontology-record-link) {
+  color: inherit;
+  text-decoration: none;
+  border-radius: 3px;
+}
+:root.egd-design-virtual :is(.egd-codex-receipt-link, .egd-ontology-record-link):hover,
+:root.egd-design-virtual :is(.egd-codex-receipt-link, .egd-ontology-record-link):focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+:root.egd-design-virtual :is(.egd-codex-receipt-link, .egd-ontology-record-link):focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual .egd-ontology-record-focus {
+  box-sizing: border-box;
+  padding: 4px 10px;
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: 10px;
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface-variant);
+  font-size: 12px;
+}
+:root.egd-design-virtual .egd-ontology-record-focus[data-state="reverted"] > .egd-ontology-record-focus-state { color: var(--egd-on-surface); }
+:root.egd-design-virtual .egd-ontology-v2-box.egd-ontology-record-mark > .egd-ontology-v2-box-path {
+  stroke: var(--egd-mark-stroke);
+  stroke-width: 3px;
+}
+:root.egd-design-virtual .egd-ontology-v2-box.egd-ontology-record-mark[data-record-mark="reverted"] > .egd-ontology-v2-box-path { stroke-dasharray: 5 4; }
+:root.egd-design-virtual :is(.egd-ontology-window-log-row.egd-ontology-record-mark, .egd-codex-message-stack.egd-codex-answer-from-record) {
+  border-radius: 6px;
+  box-shadow: 0 0 0 2px var(--egd-mark-stroke);
+}
+@keyframes egdv-record-mark-box { 0% { stroke-width: 7px; } }
+@keyframes egdv-record-mark-row { 0% { background-color: color-mix(in srgb, var(--egd-primary) 20%, transparent); box-shadow: 0 0 0 5px var(--egd-mark-fill); } }
+@media (prefers-reduced-motion: no-preference) {
+  :root.egd-design-virtual .egd-ontology-v2-box.egd-ontology-record-mark > .egd-ontology-v2-box-path {
+    animation-name: egdv-record-mark-box;
+    animation-duration: calc(var(--egdv-dur) * 3);
+    animation-timing-function: var(--egdv-ease);
+  }
+  :root.egd-design-virtual :is(.egd-ontology-window-log-row.egd-ontology-record-mark, .egd-codex-message-stack.egd-codex-answer-from-record) {
+    animation-name: egdv-record-mark-row;
+    animation-duration: calc(var(--egdv-dur) * 3);
+    animation-timing-function: var(--egdv-ease);
+  }
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] :is(.egd-ontology-record-mark > .egd-ontology-v2-box-path, .egd-ontology-window-log-row.egd-ontology-record-mark, .egd-codex-message-stack.egd-codex-answer-from-record) { animation: none; }
+/* EGD-DESIGN-V9-ONTOLINK-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

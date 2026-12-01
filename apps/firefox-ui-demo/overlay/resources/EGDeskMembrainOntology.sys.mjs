@@ -85,6 +85,56 @@ export function makeSleep(scope = globalThis) {
 
 export const RECEIPT_RETRY_MS = 5000;
 
+// Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO, philosophy P2: a quiet receipt that can be found again). The receipt line opens what it recorded in the ontology window,
+// and the window links back to the answer that recorded it. Every new person-facing word of this lane (one place; not approved yet). None depends on a last syllable.
+export const RECORD_LINK_TEXT = Object.freeze({
+  openHint: '온톨로지에서 보기',      // hover/assistive name of the receipt link
+  fromTalk: '이 대화에서 기록',        // the link in the ontology window back to the answer
+  fromTalkHint: '기록한 답으로 이동',  // its hover/assistive name
+  reverted: '되돌린 기록',            // state shown when the opened record was reverted
+});
+export const RECORD_FLASH_MS = 1600;
+const RECORD_ID_CHARS = 200;
+const recordId = value => (typeof value === 'string' && value && value.length <= RECORD_ID_CHARS ? value : '');
+/** recordLink(stored) → { changeId, conceptId, snapshotId, reverted } for a stored receipt whose bridge row names a target, else null. */
+export function recordLink(stored) {
+  const target = stored?.target && typeof stored.target === 'object' ? stored.target : null;
+  const conceptId = recordId(target?.conceptId), snapshotId = recordId(target?.snapshotId);
+  if (!conceptId && !snapshotId) return null;
+  return { changeId: recordId(stored.changeId), conceptId, snapshotId, reverted: stored.state === 'reverted' };
+}
+/**
+ * linkReceipt(block, stored, open) → the words of the stored MemBrain line in a placed receipt block, turned into a quiet link (text with the link role, not a button), or null.
+ * Only a stored record whose bridge row names a target is linked; the block and every other line stay exactly as placeReceipts made them. A click or Enter/Space calls open(link).
+ */
+export function linkReceipt(block, stored, open) {
+  const link = recordLink(stored);
+  if (!block || !link || typeof open !== 'function') return null;
+  const line = Array.from(block.children || []).find(node => node?.dataset?.testid === 'chat-membrain-receipt' && node.dataset.state === (stored.state || 'recorded'));
+  const words = line?.firstElementChild || line?.children?.[0] || null;
+  if (!words || typeof words.setAttribute !== 'function' || typeof words.addEventListener !== 'function') return null;
+  const go = ev => { try { ev?.stopPropagation?.(); ev?.preventDefault?.(); } catch { /* a plain call */ } try { open(link); } catch { /* opening is best effort; the line stays */ } };
+  try { words.classList?.add('egd-codex-receipt-link'); } catch { /* the class only carries the look */ }
+  words.setAttribute('role', 'link'); words.setAttribute('tabindex', '0'); words.setAttribute('title', RECORD_LINK_TEXT.openHint);
+  if (words.style) words.style.cursor = 'pointer';
+  if (words.dataset) Object.assign(words.dataset, { testid: 'chat-membrain-receipt-link', changeId: link.changeId, conceptId: link.conceptId, snapshotId: link.snapshotId, state: link.reverted ? 'reverted' : 'recorded' });
+  words.addEventListener('click', go);
+  words.addEventListener('keydown', ev => { if (ev?.key === 'Enter' || ev?.key === ' ') go(ev); });
+  return words;
+}
+/** recordOpenRequest(link, { conversationId, answerId }) → what the ontology window is asked to open: the target, the record's state and the answer it came from; null without a target. */
+export function recordOpenRequest(link, { conversationId = '', answerId = '' } = {}) {
+  const conceptId = recordId(link?.conceptId), snapshotId = recordId(link?.snapshotId);
+  if (!conceptId && !snapshotId) return null;
+  return { changeId: recordId(link.changeId), conceptId, snapshotId, reverted: link.reverted === true, conversationId: recordId(conversationId), answerId: recordId(answerId) };
+}
+/** recordSource(entry) → { conversationId, answerId } of the turn a change-log entry stored (provenance.turn), else null. */
+export function recordSource(entry) {
+  const turn = entry?.provenance?.turn && typeof entry.provenance.turn === 'object' ? entry.provenance.turn : null;
+  const conversationId = recordId(turn?.conversationId), answerId = recordId(typeof turn?.answerId === 'number' ? String(turn.answerId) : turn?.answerId);
+  return conversationId && answerId ? { conversationId, answerId } : null;
+}
+
 // Round n: every quiet receipt of one answer (automatic record, talk-made setting) sits in ONE block right under the answer bubble, above the suggestion buttons.
 /** receiptLines({ membrain, talk, liveMembrain, liveTalk }) → [{ testid, text, state }]: the stored line wins over the live one of the same kind; no text, no line. */
 export function receiptLines({ membrain = null, talk = null, liveMembrain = null, liveTalk = null } = {}) {
@@ -174,7 +224,10 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
         const found = await call('GET', `receipts?conversationId=${encodeURIComponent(conversationId)}`);
         const next = new Map();
         for (const row of Array.isArray(found?.receipts) ? found.receipts : []) {
-          if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text && (row.state === 'recorded' || row.state === 'reverted')) next.set(row.answerId, { state: row.state, text: row.text, changeId: row.changeId || null });
+          if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text && (row.state === 'recorded' || row.state === 'reverted')) {
+            const target = recordLink({ target: row.target }); // lane ONTOLINK: kept only when the bridge named one
+            next.set(row.answerId, { state: row.state, text: row.text, changeId: row.changeId || null, ...(target ? { target: { ...(target.conceptId ? { conceptId: target.conceptId } : {}), ...(target.snapshotId ? { snapshotId: target.snapshotId } : {}) } } : {}) });
+          }
         }
         const changed = JSON.stringify([...next]) !== JSON.stringify([...slot.byAnswer]);
         slot.byAnswer = next; slot.failedAt = 0;

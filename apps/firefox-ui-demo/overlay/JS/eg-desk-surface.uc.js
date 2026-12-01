@@ -6785,6 +6785,66 @@
     if (card?._ontologyState) { card._ontologyState.pendingConceptId = conceptId || null; card._ontologyState.pendingSnapshotId = snapshot || null; card._ontologyRender?.(); }
     return card;
   }
+  // Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO): a receipt line asks to open what it recorded. The same window and the same pending ids as a place topic; recordFocus tells the
+  // window which record this is (its state, the answer it came from) so it marks the item for a moment and offers the way back. request: Membrain.recordOpenRequest().
+  function openOntologyRecord(request) {
+    if (!request || (!request.conceptId && !request.snapshotId)) return null;
+    const card = spawnOntologyMapCard(request.conceptId ? { selectedConceptId: request.conceptId } : {});
+    if (card?._ontologyState) {
+      card._ontologyState.pendingConceptId = request.conceptId || null; card._ontologyState.pendingSnapshotId = request.snapshotId || null;
+      // not enumerable: the window's saved state (a copy of the enumerable fields, kept with the Desk) never holds it, so nothing new is stored and a restart opens the window plainly
+      Object.defineProperty(card._ontologyState, 'recordFocus', { enumerable: false, writable: true, configurable: true,
+        value: { changeId: request.changeId || '', reverted: request.reverted === true, conversationId: request.conversationId || '', answerId: request.answerId || '', flashMs: ontologyRecordLinks.flashMs(), flashUntil: 0, refId: null } });
+      card._ontologyRender?.();
+    }
+    return card;
+  }
+  // Lane ONTOLINK: the way back from the ontology window to the answer that recorded an item ({ conversationId, answerId } of the change record's own turn).
+  // The conversation is opened the way the search opens one; the answer is scrolled into view and marked for a moment (the mark is drawn only with the canonical design on).
+  // The request waits on this function (a hoisted declaration, so the chat draw may read it at any time) until a draw finds the answer or it is too old.
+  function revealChatAnswer(source) {
+    const conversationId = typeof source?.conversationId === 'string' ? source.conversationId : '', answerId = typeof source?.answerId === 'string' ? source.answerId : '';
+    if (!conversationId || !answerId) return false;
+    const thread = (state.codex?.threads || []).find(item => item?.conversationId === conversationId);
+    if (!thread) return false;
+    revealChatAnswer.pending = { threadId: thread.id, conversationId, answerId, until: Date.now() + 8000 };
+    try { openCodexThreadFromRailSearch(thread.id); } catch { /* the pending request is still answered by the next draw */ }
+    applyChatAnswerReveal();
+    return true;
+  }
+  function applyChatAnswerReveal() {
+    const now = Date.now(), flashMs = ontologyRecordLinks.flashMs();
+    const pending = revealChatAnswer.pending;
+    if (pending && now > pending.until) revealChatAnswer.pending = null;
+    const find = want => {
+      const thread = (state.codex?.threads || []).find(item => item?.id === want.threadId);
+      const message = (thread?.messages || []).filter(item => item?.role === 'assistant' && item.answerId === want.answerId && item.conversationId === want.conversationId).at(-1);
+      if (!message) return null;
+      return Array.from(document.querySelectorAll('[data-testid="chat-message"]')).find(node => node.dataset.messageId === String(message.id))?.closest('.egd-codex-message-stack') || null;
+    };
+    if (revealChatAnswer.pending) {
+      const node = find(revealChatAnswer.pending);
+      if (node) {
+        revealChatAnswer.shown = { ...revealChatAnswer.pending, until: now + flashMs };
+        revealChatAnswer.pending = null;
+        try { node.scrollIntoView({ block: 'center' }); } catch { /* an old layout engine */ }
+        window.setTimeout(() => { try { for (const marked of document.querySelectorAll('.egd-codex-answer-from-record')) marked.classList.remove('egd-codex-answer-from-record'); } catch {} }, flashMs);
+      }
+    }
+    // a redraw inside the moment builds new nodes: the mark is put on again without moving the log
+    const shown = revealChatAnswer.shown;
+    if (shown && now <= shown.until) { const node = find(shown); if (node) { node.classList.add('egd-codex-answer-from-record'); node.dataset.fromRecord = 'true'; } }
+    else if (shown) revealChatAnswer.shown = null;
+  }
+  // What the ontology window gets for this lane (deps.ontologyRecordLinks): the words (the one constant RECORD_LINK_TEXT of the MemBrain screen module), the source of a
+  // log entry, and the way back. The module is the one runProjectTalkModule() already loads (the same file; no further import of it here).
+  const ontologyRecordLinks = Object.freeze({
+    module: () => runProjectTalkModule() || {},
+    text: () => { try { return ontologyRecordLinks.module().RECORD_LINK_TEXT; } catch { return null; } },
+    flashMs: () => { try { return ontologyRecordLinks.module().RECORD_FLASH_MS || 1600; } catch { return 1600; } },
+    sourceOf: entry => { try { return ontologyRecordLinks.module().recordSource(entry); } catch { return null; } },
+    openSource: source => { try { return revealChatAnswer(source); } catch { return false; } },
+  });
   // Round j (L70): the topics of a Board (ontology items its turns used), as a few cards under the Board name: title and time slice. A click opens the concept in the
   // ontology window. Read from the bridge at most every PLACE_TOPIC_REFRESH_MS per Board; a failed read keeps what is shown. Nothing is read or drawn while the flag is off.
   const placeTopicCache = new Map();
@@ -16225,6 +16285,9 @@
             // A46: a refused message of mine offers its words back, just above the time.
             const resend = buildCodexResendButton(message, (refused) => restoreCodexMessageToComposer(body, refused));
             if (resend) messageStack.insertBefore(resend, meta);
+            // Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO): the stored line of an automatic record is a quiet link to what it recorded (only a line whose bridge row names a target
+            // has one). Done here, after the answer stack is assembled, so that assembly stays the base text.
+            if (receiptBlock && autoReceipt?.target && typeof openOntologyRecord === 'function') membrainModule().linkReceipt(receiptBlock, autoReceipt, link => openOntologyRecord(membrainModule().recordOpenRequest(link, { conversationId: message.conversationId, answerId: message.answerId })));
             if (message.inputReferences?.length) messageStack.appendChild(el('button', {
               class: 'egd-codex-result-chip', data: { testid: 'chat-message-inputs', requestId: message.requestId || '' },
               onclick: () => openCodexActivityPanel(activeThread.id),
@@ -16891,6 +16954,8 @@
               : target.top;
           } else msgEl.scrollTop = msgEl.scrollHeight;
           pendingMessageScroll = null;
+          // Lane ONTOLINK: an answer asked for from the ontology window is shown after the log has taken its place (nothing is waiting: one cheap check)
+          try { if (typeof applyChatAnswerReveal === 'function' && (revealChatAnswer.pending || revealChatAnswer.shown)) applyChatAnswerReveal(); } catch {}
         });
       }
       const newTaskList = body.querySelector('[data-testid="chat-task-list"]');
@@ -35736,6 +35801,7 @@
       getProjectTarget,
       makeSourceRef,
       markAgendaDirty,
+      ontologyRecordLinks,
       openBoardProjectFileAt,
       openChatInputPanel,
       raiseCardZ,

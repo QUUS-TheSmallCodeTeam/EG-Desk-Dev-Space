@@ -184,6 +184,8 @@ export function createOntologyZone(deps) {
         target: String(target), detail, source, snippet: typeof provenance.messageSnippet === 'string' ? provenance.messageSnippet : '',
         when: windowLogAgo(at, now), reverted: Boolean(entry.revertedAt), canRevert: graph?.windowLog === true && !entry.revertedAt && newest === entry,
         subjectId: String(entry.subjectId ?? ''),
+        // Lane ONTOLINK: the turn this entry stored, only while the bridge marks the graph (AUTO on). typeof: a test evaluates this block on its own, without the zone's deps.
+        ...(graph?.recordLinks === true && typeof recordLinks !== 'undefined' && typeof recordLinks?.sourceOf === 'function' ? (() => { let from = null; try { from = recordLinks.sourceOf(entry); } catch { from = null; } return from ? { from } : {}; })() : {}),
       };
     });
     // L132: consecutive observations (place_topics) of one place and one state fold into one line: the newest one's id, time and revert; 'N건' in the target. The log keeps every entry.
@@ -238,6 +240,7 @@ export function createOntologyZone(deps) {
     el,
     focusCanvasCard,
     focusOpenSourceCard,
+    ontologyRecordLinks,
     raiseCardZ,
     resolveCanvasCardPlacement,
     revealPlacedCanvasCard,
@@ -246,6 +249,36 @@ export function createOntologyZone(deps) {
     svgEl,
     syncOntologyPresentationState,
   } = deps;
+  // Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO): { text(), flashMs(), sourceOf(entry), openSource({ conversationId, answerId }) }; absent in older callers
+  const recordLinks = ontologyRecordLinks || null;
+  // Lane ONTOLINK: a quiet link (a span with the link role, not a button). The underline on hover and the short mark are drawn by the canonical design's CSS only.
+  function recordQuietLink(text, hint, testid, data, action) {
+    const go = (ev) => { try { ev?.stopPropagation?.(); ev?.preventDefault?.(); } catch { /* a plain call */ } try { action(); } catch { /* best effort */ } };
+    return el('span', { class: 'egd-ontology-record-link', role: 'link', tabindex: '0', title: hint, style: { cursor: 'pointer' }, data: { testid, ...data },
+      onclick: go, onkeydown: (ev) => { if (ev?.key === 'Enter' || ev?.key === ' ') go(ev); } }, text);
+  }
+  const recordLinkText = () => { try { return (typeof recordLinks?.text === 'function' && recordLinks.text()) || null; } catch { return null; } };
+  const RECORD_MARK_CLASS = 'egd-ontology-record-mark';
+  // The item a receipt asked for is marked for a moment (class + data-record-mark); the class is taken off again when the moment is over.
+  function markRecordItem(stage, node, focus) {
+    if (!node || !focus || !(Date.now() < focus.flashUntil)) return;
+    try { node.classList.add(RECORD_MARK_CLASS); node.dataset.recordMark = focus.reverted ? 'reverted' : 'recorded'; } catch { return; }
+    if (focus.markTimer) return;
+    focus.markTimer = true;
+    setTimeout(() => { try { for (const marked of stage.querySelectorAll(`.${RECORD_MARK_CLASS}`)) { marked.classList.remove(RECORD_MARK_CLASS); delete marked.dataset.recordMark; } } catch { /* the stage is gone */ } }, Math.max(0, focus.flashUntil - Date.now()));
+  }
+  // The small line of a record opened from its receipt: its state when it was reverted, and the way back to the answer that recorded it.
+  function appendRecordFocus(stage, localState) {
+    const focus = localState.recordFocus, T = recordLinkText();
+    if (!focus || !T) return;
+    const back = focus.conversationId && focus.answerId && typeof recordLinks?.openSource === 'function';
+    if (!focus.reverted && !back) return;
+    stage.appendChild(el('div', { class: 'egd-ontology-record-focus', role: 'status', data: { testid: 'ontology-record-focus', state: focus.reverted ? 'reverted' : 'recorded', changeId: focus.changeId || '', found: focus.found ? 'true' : 'false' },
+      style: { position: 'absolute', left: '50%', bottom: '14px', transform: 'translateX(-50%)', zIndex: '6', display: 'flex', gap: '8px', alignItems: 'center', whiteSpace: 'nowrap' } },
+      focus.reverted ? el('span', { class: 'egd-ontology-record-focus-state', data: { testid: 'ontology-record-reverted' } }, T.reverted) : null,
+      back ? recordQuietLink(T.fromTalk, T.fromTalkHint, 'ontology-record-source', { conversationId: focus.conversationId, answerId: focus.answerId },
+        () => recordLinks.openSource({ conversationId: focus.conversationId, answerId: focus.answerId })) : null));
+  }
 
   const ONTOLOGY_TIME_PANE_ORDER = ['past', 'present', 'future'];
   const ONTOLOGY_GRAPH_SCHEMA_VERSION = 3;
@@ -665,6 +698,7 @@ export function createOntologyZone(deps) {
     if (!ONTOLOGY_LAYER_ORDER.includes(localState.activeLayer)) setOntologyLayer(localState, 'virtual');
     // Round j (L70): a place topic asked for this concept (card._ontologyState.pendingConceptId, set by the Board topic card). Prefer the pane already shown, then present, then the first one.
     // Round j (L74): a snapshot topic asks for that snapshot's root (pendingSnapshotId = the graph's snapshotId, e.g. company-server@present); no such snapshot → the concept path below.
+    const recordFocusWanted = { conceptId: localState.pendingConceptId || '', snapshotId: localState.pendingSnapshotId || '' }; // lane ONTOLINK: what was asked for, before it is resolved below
     if (localState.pendingSnapshotId) {
       const snapshot = model.snapshots.find((item) => item.snapshotId === localState.pendingSnapshotId);
       const root = snapshot ? model.byRef.get(snapshot.rootRef) : null;
@@ -680,6 +714,13 @@ export function createOntologyZone(deps) {
     let selected = model.byRef.get(localState.selectedRefId || localState.selectedId);
     if (!selected || selected.timeSlice !== localState.activePane) {
       selected = model.rootsByPhase.get(localState.activePane) || null;
+    }
+    // Lane ONTOLINK: the record a receipt asked for stays 'in focus' while its item is the selected one; another selection ends it. found: the asked item is really shown
+    // (a reverted create has no item any more; then only the state line is drawn and nothing is marked).
+    if (localState.recordFocus) {
+      const focus = localState.recordFocus, now = selected?.refId || '';
+      if (focus.refId == null) { focus.refId = now; focus.flashUntil = Date.now() + (Number.isFinite(focus.flashMs) ? focus.flashMs : 1600); /* the moment starts when the item is first drawn (the graph may arrive later than the click) */ focus.found = Boolean(selected && ((recordFocusWanted.conceptId && selected.conceptId === recordFocusWanted.conceptId) || (recordFocusWanted.snapshotId && selected.snapshotId === recordFocusWanted.snapshotId))); }
+      else if (focus.refId !== now) localState.recordFocus = null;
     }
     const emptyPhase = !selected;
     if (selected) {
@@ -1850,6 +1891,16 @@ export function createOntologyZone(deps) {
           el('span', { class: 'egd-ontology-agent-record-tag' }, row.tag), ' ', el('span', {}, row.title)))));
     }
     if (graph?.windowLog === true) appendWindowLog(stage, viewGraph, model, localState, rerender, graph);
+    // Lane ONTOLINK: nothing here runs unless a receipt link set recordFocus (flag EGDESK_MEMBRAIN_AUTO)
+    if (localState.recordFocus) {
+      const focus = localState.recordFocus;
+      appendRecordFocus(stage, localState);
+      try {
+        // every drawing of the item (the main box and its copies at the side) carries the mark
+        if (focus.found && focus.refId) for (const node of Array.from(stage.querySelectorAll('.egd-ontology-v2-box')).filter((item) => item.dataset?.refId === focus.refId)) markRecordItem(stage, node, focus);
+        if (focus.changeId) markRecordItem(stage, Array.from(stage.querySelectorAll('.egd-ontology-window-log-row')).find((node) => node.dataset?.changeId === focus.changeId), focus);
+      } catch { /* marking is display only */ }
+    }
   }
 
   // Round l (L109): the small log panel (bottom right): the concept's discussed places, the toggle, and, opened, the newest changes with the newest one's revert.
@@ -1863,6 +1914,11 @@ export function createOntologyZone(deps) {
     const facts = selected ? windowLogFacts(graph, selected.conceptId) : [];
     const agents = windowLogScopeAgents(fullGraph);
     if (!rows.length && !discussed.length && !planLine && !facts.length && !agents.length) return;
+    // Lane ONTOLINK: the record a receipt asked for is shown in the list without a press (the toggle still closes it); without such a record the list is as before
+    const focusRecord = localState.recordFocus || null;
+    const logForced = Boolean(focusRecord?.changeId && focusRecord.logClosed !== true && localState.logOpen !== true && rows.some((row) => row.changeId === focusRecord.changeId));
+    const logShown = localState.logOpen === true || logForced;
+    const linkText = recordLinkText();
     const panel = el('div', { class: 'egd-ontology-window-log', data: { testid: 'ontology-window-log' },
       style: { position: 'absolute', right: '18px', bottom: '48px', maxWidth: '46%', maxHeight: 'calc(100% - 110px)', overflow: 'auto', zIndex: '6', display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-end' } });
     if (agents.length) {
@@ -1884,10 +1940,10 @@ export function createOntologyZone(deps) {
         ...discussed.slice(0, 5).map((item) => el('div', { role: 'listitem', class: 'egd-ontology-window-log-place' }, item.text))));
     }
     if (rows.length) {
-      panel.appendChild(el('button', { type: 'button', class: 'egd-ontology-window-log-toggle', data: { testid: 'ontology-log-toggle' }, 'aria-expanded': localState.logOpen === true ? 'true' : 'false',
-        onclick: (ev) => { ev.stopPropagation(); localState.logOpen = localState.logOpen !== true; rerender(); } }, `${T.title} · ${T.toggle(rows.length)}`));
+      panel.appendChild(el('button', { type: 'button', class: 'egd-ontology-window-log-toggle', data: { testid: 'ontology-log-toggle' }, 'aria-expanded': logShown ? 'true' : 'false',
+        onclick: (ev) => { ev.stopPropagation(); if (logForced) { focusRecord.logClosed = true; localState.logOpen = false; } else localState.logOpen = localState.logOpen !== true; rerender(); } }, `${T.title} · ${T.toggle(rows.length)}`));
     }
-    if (localState.logOpen === true && rows.length) {
+    if (logShown && rows.length) {
       const list = el('div', { class: 'egd-ontology-window-log-list', role: 'list', 'aria-label': T.title, data: { testid: 'ontology-log-list' } });
       for (const row of rows) {
         const line = el('div', { role: 'listitem', class: `egd-ontology-window-log-row${row.reverted ? ' egd-ontology-window-log-row-reverted' : ''}`, data: { changeId: row.changeId, kind: row.kind }, title: row.snippet },
@@ -1897,6 +1953,10 @@ export function createOntologyZone(deps) {
         else if (row.canRevert) {
           line.appendChild(el('button', { type: 'button', class: 'egd-ontology-window-log-revert', data: { testid: 'ontology-log-revert' }, ...(localState.logBusy === row.changeId ? { disabled: true } : {}),
             onclick: (ev) => { ev.stopPropagation(); void revertWindowLogEntry(stage, localState, row.changeId, rerender); } }, localState.logBusy === row.changeId ? T.reverting : T.revert));
+        }
+        // Lane ONTOLINK: the way back to the answer that recorded this entry (its own stored turn); only while the bridge marks the graph (AUTO on)
+        if (row.from && linkText && typeof recordLinks?.openSource === 'function') {
+          line.appendChild(el('span', { class: 'egd-ontology-record-link-slot' }, ' ', recordQuietLink(linkText.fromTalk, linkText.fromTalkHint, 'ontology-log-source', { conversationId: row.from.conversationId, answerId: row.from.answerId }, () => recordLinks.openSource(row.from))));
         }
         if (localState.logNote?.changeId === row.changeId) line.appendChild(el('div', { class: 'egd-ontology-window-log-note', role: 'status' }, localState.logNote.text));
         list.appendChild(line);
