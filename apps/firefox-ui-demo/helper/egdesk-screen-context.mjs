@@ -28,11 +28,15 @@ export const screenContextEnabled = (env = process.env) => env?.[SCREEN_CONTEXT_
 // L217 (default off): the area pick is split in two: first the source FILE, then an area inside it. Needs SCREEN_CONTEXT (this walk only runs then); one more request.
 export const SCREEN_TWO_STEP_FLAG = 'EGDESK_SCREEN_TWO_STEP'
 export const screenTwoStepEnabled = (env = process.env) => env?.[SCREEN_TWO_STEP_FLAG] === 'on'
+// L219 (default off): the code step's options also come from the picked screen area as a whole: files that several of its elements point at, the area's own drawing function first,
+// each labelled with its module and the element count; with no element picked the step still runs on those. No extra request (the walk had stopped before the code step then).
+export const SCREEN_CODE_AREA_FLAG = 'EGDESK_SCREEN_CODE_AREA'
+export const screenCodeAreaEnabled = (env = process.env) => env?.[SCREEN_CODE_AREA_FLAG] === 'on'
 
 export const SCREEN_CONTEXT_LIMITS = Object.freeze({
   windows: 30, panels: 12, areas: 150, areaOptions: 40, areaPerFile: 14, areaLabels: 3, fileOptions: 30, fileLabels: 3, elements: 40, codeCandidates: 40, dataCandidates: 40, branches: 2,
   pickedElements: 2, codeAsked: 6, dataAsked: 4, drawsAsked: 3, packetChars: 6000, recentRows: 5, columns: 8,
-  excerptLines: 60, excerptChars: 2400, excerptLineChars: 200, handlers: 2, excerptMinChars: 240,
+  areaElementsScanned: 600, ownCodeWithArea: 3, excerptLines: 60, excerptChars: 2400, excerptLineChars: 200, handlers: 2, excerptMinChars: 240,
 })
 
 // Model-facing wording (English, like the other decision questions); the person sees none of it.
@@ -283,6 +287,36 @@ export function codeAndDataFor(el, index, limits = SCREEN_CONTEXT_LIMITS) {
   return { code: code.slice(0, limits.codeCandidates), data: data.slice(0, limits.dataCandidates) }
 }
 
+// L219: code candidates of a whole screen area (or the element candidates of a window or panel): per source file one candidate, ranked by how many of the elements point at that file
+// (the element's own place counts too); the area's own drawing function comes first. Fact only: no word of the message decides here.
+const moduleWords = file => rootWords(path.basename(str(file)).replace(/\.(sys\.)?[cm]?js$/, ''))
+export function areaCodeCandidates(branches, index, limits = SCREEN_CONTEXT_LIMITS, messageWords = [], snapshot = null) {
+  const perFile = new Map(), roots = []
+  let scanned = 0
+  const seenEl = new Set()
+  for (const branch of branches) {
+    const els = branch.type === 'area' ? branch.area.elements : elementCandidates(branch, { snapshot, index, limits, messageWords }).map(x => x.el)
+    if (branch.type === 'area' && branch.area.file && branch.area.root) roots.push({ file: branch.area.file, symbol: branch.area.root, line: branch.area.elements[0]?.line ?? null })
+    for (const el of els) {
+      if (!el || seenEl.has(el.id) || scanned >= limits.areaElementsScanned) continue
+      seenEl.add(el.id); scanned++
+      const mine = new Map()
+      for (const c of codeAndDataFor(el, index, { ...limits, codeCandidates: 200 }).code) if (c.file && c.symbol && !mine.has(c.file)) mine.set(c.file, c)
+      for (const [file, c] of mine) {
+        const row = perFile.get(file) ?? perFile.set(file, { file, count: 0, symbols: new Map(), first: c }).get(file)
+        row.count++
+        row.symbols.set(c.symbol, (row.symbols.get(c.symbol) ?? 0) + 1)
+      }
+    }
+  }
+  const out = [], seen = new Set()
+  const label = (file, count, symbol) => `shared by ${count} elements of this screen area; module ${moduleWords(file)}${symbol ? `, ${symbol}` : ''}`
+  for (const r of roots) { if (seen.has(r.file)) continue; seen.add(r.file); out.push({ file: r.file, symbol: r.symbol, line: r.line, via: 'draws this element', count: perFile.get(r.file)?.count ?? 0 }) }
+  const rest = [...perFile.values()].filter(r => !seen.has(r.file)).sort((a, b) => b.count - a.count || (a.file < b.file ? -1 : 1))
+  for (const r of rest) { const top = [...r.symbols].sort((a, b) => b[1] - a[1])[0]; out.push({ file: r.file, symbol: top[0], line: r.first.line ?? null, via: label(r.file, r.count, top[0]), count: r.count }) }
+  return out.slice(0, limits.codeCandidates)
+}
+
 // L179: the code candidates asked in step 3: at most codeAsked, the drawing functions at most drawsAsked of them so the code behind the element (endpoint handlers) is not crowded out (an order only).
 export function askedCode(code, limits = SCREEN_CONTEXT_LIMITS) {
   const draws = code.filter(c => c.via === 'draws this element'), behind = code.filter(c => c.via !== 'draws this element')
@@ -322,7 +356,7 @@ async function ask({ client, message, recent, questions, timeoutMs, signal }) {
  * budgetMs: the time this walk may use in all (a first turn's remaining context budget); at it the walk stops and what is picked is used.
  * steps: [{ step, branches, ms, ... }]: one entry per decision request (step count = steps.length).
  */
-export async function planScreenContext({ message, snapshot = null, map, db = null, client, thresholds: overrides, timeoutMs, budgetMs, recent = [], signal, clock = () => performance.now(), limits: limitOverrides, source = null, twoStep = false } = {}) {
+export async function planScreenContext({ message, snapshot = null, map, db = null, client, thresholds: overrides, timeoutMs, budgetMs, recent = [], signal, clock = () => performance.now(), limits: limitOverrides, source = null, twoStep = false, areaCode = false } = {}) {
   const thresholds = decisionThresholds(overrides)
   const limits = { ...SCREEN_CONTEXT_LIMITS, ...(limitOverrides || {}) }
   if (!client) return skipped('not_configured')
@@ -417,20 +451,29 @@ export async function planScreenContext({ message, snapshot = null, map, db = nu
   }
 
   // 3 code and data of the picked elements: one request, a yes/no question per code candidate and per data candidate of each picked element
-  if (!stopped && !failure && chosen.elements.length) {
-    const wanted = chosen.elements.map(f => ({ f, ...codeAndDataFor(f.el, index, limits) }))
+  const areaLevel = areaCode === true && !stopped && !failure && chosen.area.length ? areaCodeCandidates(chosen.area, index, limits, messageWords, snapshot) : []
+  if (!stopped && !failure && (chosen.elements.length || (areaCode === true && areaLevel.length))) {
+    const wanted = chosen.elements.length ? chosen.elements.map((f, i) => {
+      const w = { f, ...codeAndDataFor(f.el, index, limits) }
+      if (areaCode !== true) return w
+      // L219: the element's own few locations first; the first element also gets the area-level files (not already listed) up to codeAsked
+      const own = askedCode(w.code, { ...limits, codeAsked: limits.ownCodeWithArea })
+      const files = new Set(own.map(c => c.file))
+      const fill = i === 0 ? areaLevel.filter(c => !files.has(c.file)).slice(0, Math.max(0, limits.codeAsked - own.length)) : []
+      return { ...w, code: [...own, ...fill], asked: true }
+    }) : [{ f: { el: null }, code: areaLevel.slice(0, limits.codeAsked), data: [], asked: true, areaOnly: true }]
     const questions = [], plan = []
     wanted.forEach((w, i) => {
-      const label = elementLabel(w.f.el)
-      askedCode(w.code, limits).forEach((c, j) => {
-        questions.push(predicateQuestion(`code_${i}_${j}`, `${SCREEN_QUESTIONS.codeNeeded} Element: ${label}. Code: ${c.file}#${c.symbol} (${c.via})`)); plan.push({ kind: 'code', i, item: c })
+      const label = w.areaOnly ? `the screen area as a whole (${chosen.area.map(a => a.label).join('; ')})` : elementLabel(w.f.el)
+      ;(w.asked ? w.code : askedCode(w.code, limits)).forEach((c, j) => {
+        questions.push(predicateQuestion(`code_${i}_${j}`, `${SCREEN_QUESTIONS.codeNeeded} Element: ${label}. Code: ${c.file}#${c.symbol} (${c.via})`)); plan.push({ kind: 'code', i: w.areaOnly ? undefined : i, slot: i, item: c })
       })
       w.data.slice(0, limits.dataAsked).forEach((d, j) => {
-        questions.push(predicateQuestion(`data_${i}_${j}`, `${SCREEN_QUESTIONS.dataNeeded} Element: ${label}. Data: ${d.label} (${d.kind === 'table' ? `table of ${d.module}` : d.kind === 'store' ? 'a store file' : `served by ${d.module}`})`)); plan.push({ kind: 'data', i, item: d })
+        questions.push(predicateQuestion(`data_${i}_${j}`, `${SCREEN_QUESTIONS.dataNeeded} Element: ${label}. Data: ${d.label} (${d.kind === 'table' ? `table of ${d.module}` : d.kind === 'store' ? 'a store file' : `served by ${d.module}`})`)); plan.push({ kind: 'data', i, slot: i, item: d })
       })
     })
     if (questions.length) {
-      const answers3 = await step('code_data', questions, { elements: wanted.length, options: wanted.flatMap((w, i) => [plan.filter(p => p.i === i && p.kind === 'code').length, plan.filter(p => p.i === i && p.kind === 'data').length]).filter(n => n > 0) })
+      const answers3 = await step('code_data', questions, { elements: wanted.length, options: wanted.flatMap((w, i) => [plan.filter(p => p.slot === i && p.kind === 'code').length, plan.filter(p => p.slot === i && p.kind === 'data').length]).filter(n => n > 0) })
       if (answers3) {
         let any = false
         plan.forEach((p, k) => {

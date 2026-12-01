@@ -5158,7 +5158,8 @@ export class CodexChatRuntime {
       const db = typeof sc.db === 'function' ? sc.db() : null
       const root = typeof sc.sourceRoot === 'function' ? sc.sourceRoot(map) : null // L173: where the map's source files are read for the packet's code excerpts
       const twoStep = typeof sc.twoStep === 'function' && sc.twoStep() === true // L217: absent (flag off) = false
-      return planScreenContext({ message: body.message, snapshot, map, db, client: setup.client, signal, ...(root ? { source: { root } } : {}), ...(twoStep ? { twoStep: true } : {}), budgetMs: Math.max(1, Math.floor(deadline - performance.now())) }).catch(() => null)
+      const areaCode = typeof sc.codeArea === 'function' && sc.codeArea() === true // L219: absent (flag off) = false
+      return planScreenContext({ message: body.message, snapshot, map, db, client: setup.client, signal, ...(root ? { source: { root } } : {}), ...(twoStep ? { twoStep: true } : {}), ...(areaCode ? { areaCode: true } : {}), budgetMs: Math.max(1, Math.floor(deadline - performance.now())) }).catch(() => null)
     } catch { return null }
   }
 
