@@ -275,3 +275,28 @@ test('menu: the two topic choices exist only with the topic flag; the old list i
   assert.deepEqual(Object.keys(BC.BOARD_CONSENT_TEXT.labels), BC.BOARD_CONSENT_ENABLEABLE); assert.deepEqual(Object.keys(BC.BOARD_CONSENT_TEXT.topicLabels), BC.BOARD_TOPIC_FEATURES)
   assert.ok(!/—/.test(JSON.stringify(BC.BOARD_CONSENT_TEXT)))
 })
+
+// L165: a line meant for another Agent never enters this Agent's member thread, so a record of this Agent stays adjacent across it.
+test('adjacency: both, A only, B only, A only: the other Agent\'s line never reaches A\'s thread; A stores exactly its own two lone pairs', async t => {
+  await withEnv(ON, async () => {
+    const w = await world(t); w.bind('B1')
+    const texts = agent => w.store.listMessages(w.threadOf(agent)).messages.filter(m => m.role === 'user').map(m => JSON.stringify(m).match(/(BOTH|ONLY_A|ONLY_B)\d/)?.[0] ?? '?')
+    await w.say('둘에게 BOTH1?', { to: ['sol', 'water'] })
+    assert.equal(w.state('sol'), null, 'a shared line is not stored'); assert.equal(w.state('water'), null)
+    await w.say('솔에게만 ONLY_A1?', { to: ['sol'] })
+    assert.equal(w.state('sol').turns.length, 1, 'the first lone line starts a record (the shared line before it is outside the record, not a gap in it)')
+    await w.say('물에게만 ONLY_B1?', { to: ['water'] })
+    assert.deepEqual(texts('sol'), ['BOTH1', 'ONLY_A1'], 'B-only line is absent from the sol thread')
+    assert.deepEqual(texts('water'), ['BOTH1', 'ONLY_B1'])
+    assert.equal(w.state('sol').turns.length, 1, 'a line for B changes nothing for A')
+    assert.equal(w.state('water').turns.length, 1, 'B stores its own first lone line')
+    await w.say('솔에게만 ONLY_A2?', { to: ['sol'] })
+    const s = w.state('sol'); assert.equal(s.turns.length, 2, 'adjacent in the sol thread: the record continues')
+    assert.equal(w.decisions.at(-1).hasTopicGraph, true, 'the earlier pair was read')
+    const oh = w.chat.engineOwnerHash('codex', null), cid = w.store.getConversation(w.threadOf('sol')).conversationId
+    for (const [i, want] of [['ONLY_A1', 'ANSWER_sol_2'], ['ONLY_A2', 'ANSWER_sol_3']].entries()) {
+      const r = s.turns[i], p = w.store.topicPairSource({ clientThreadId: w.threadOf('sol'), conversationId: cid, agentId: 'sol', ownerHash: oh, user: r.user, assistant: r.assistant, board: { roomClientThreadId: ROOM, boardId: 'B1' } })
+      assert.ok(p.user.quote.includes(want[0] ?? 'ONLY') && p.user.quote.includes(i ? 'ONLY_A2' : 'ONLY_A1'), p.user.quote); assert.ok(p.assistant.quote.includes(want[1]), p.assistant.quote)
+    }
+  })
+})
