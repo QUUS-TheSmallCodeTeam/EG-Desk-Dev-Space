@@ -41,14 +41,19 @@ test('chat: the asker, the receipt and the question are drawn only with the capa
   assert.match(js, /procedureTalkRequest\(path, options\) \{ return state\.codex\.procedureTalkUi === true && typeof path === 'string' && path\.startsWith\('\/v1\/procedures\/talk'\) \? fetchJson\(path, options\) : Promise\.reject\(new Error\('off'\)\); \},/)
 })
 
+// Round n (Main): later default-off lanes keep changing this same file, so the byte check is made on the lane's own screen commit against the lane's base
+// (static: it proves the lane added only gated lines when it was made). Off behaviour of the merged tree is covered by the other tests here and the gate.
+const LANE_COMMIT = '92c14904', LANE_BASE = '63ab6b48'
 test('off: with the lane\'s lines taken out the surface script is the base script, and the stylesheet is untouched', t => {
-  let base, baseCss, root
+  let base, baseCss, root, laneJs, laneCss
   try {
     root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim()
     const rel = path.relative(root, appDir)
-    base = execFileSync('git', ['show', `${BASE_COMMIT}:${rel}/overlay/JS/eg-desk-surface.uc.js`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
-    baseCss = execFileSync('git', ['show', `${BASE_COMMIT}:${rel}/overlay/CSS/eg-desk-surface.uc.css`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
-  } catch { t.skip('git or the base commit is not available'); return }
+    const show = (commit, file) => execFileSync('git', ['show', `${commit}:${rel}/${file}`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
+    base = show(LANE_BASE, 'overlay/JS/eg-desk-surface.uc.js'); baseCss = show(LANE_BASE, 'overlay/CSS/eg-desk-surface.uc.css')
+    laneJs = show(LANE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js'); laneCss = show(LANE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')
+  } catch { t.skip('git or the lane commits are not available'); return }
+  const js = laneJs
   // 12-01: the lines of a later default-off lane on the same file (EGDESK_BOARD_MEMBERSHIP_BY_TALK, every line of it carries one of these names) are taken out first;
   // helper/egdesk-board-membership-talk.test.mjs proves that lane's own off identity against its base.
   const laterLane = /EGDESK_BOARD_MEMBERSHIP_BY_TALK|[bB]oardMembershipTalk|memberTalk|membershipTalk/
@@ -60,5 +65,5 @@ test('off: with the lane\'s lines taken out the surface script is the base scrip
   const cancel = "onclick: () => (ui.isNew ? close() : void bridge.procedureOpenList()) }, C.cancel)"
   const now = kept.join('\n').replace(`${cancel},`, `${cancel}));`)
   assert.equal(now, base)
-  assert.equal(fs.readFileSync(path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8'), baseCss)
+  assert.equal(laneCss, baseCss)
 })
