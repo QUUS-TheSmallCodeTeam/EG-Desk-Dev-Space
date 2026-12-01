@@ -5499,6 +5499,29 @@
     try { return InsecureHead?.applyInsecureHeadCompact?.(card?.querySelector?.(`[${InsecureHead.INSECURE_HEAD_ATTR}]`), insecureHeadCompact(card)) === true; } catch { return false; }
   }
   // EGD-DESIGN-V9-INSECURE-JS-END
+  // EGD-DESIGN-V9-UNSAVED-JS-BEGIN (lane UNSAVED, critique CRIT2-n #2): with the look on, the '저장 안 됨' mark on the name row of the
+  // Board in use carries data-egd-unsaved-dot="bar" and a title while the top bar's own '저장 안 됨' is shown; the V9-UNSAVED CSS block
+  // then rests it as a dot. The mark's words stay in the page. Look off: nothing is written to a mark that never had the attribute.
+  let UnsavedMark = null;
+  try { UnsavedMark = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskUnsavedMark.sys.mjs'); } catch (error) { console.warn(TAG, 'design.unsavedMark', error); }
+  function syncBoardUnsavedDot(mark, active, dirty) {
+    try {
+      if (!UnsavedMark || !mark) return false;
+      const designOn = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+      const want = UnsavedMark.unsavedDotWanted({ designOn, active, dirty,
+        barBadgeShown: designOn && UnsavedMark.barBadgeShown(document.querySelector('#egd-desk-rail .egd-rail-dirty-badge')) });
+      return UnsavedMark.applyUnsavedDot(mark, want);
+    } catch { return false; }
+  }
+  function syncAllBoardUnsavedDots() {
+    try {
+      for (const projection of Object.values(state.boards?.projections || {})) {
+        const mark = document.getElementById(projection.id)?.querySelector('.egd-board-region-unsaved');
+        if (mark) syncBoardUnsavedDot(mark, projection.id === state.boards.activeProjectionId, !!projection.dirty);
+      }
+    } catch {}
+  }
+  // EGD-DESIGN-V9-UNSAVED-JS-END
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
@@ -11118,6 +11141,7 @@
       dirtyBadge.title = SurfaceState.boardSaveStatusTitle(state.agenda.dirty);
       dirtyBadge.dataset.revision = String(state.agenda.dirtyRevision || 0);
     }
+    if (typeof syncAllBoardUnsavedDots === 'function') syncAllBoardUnsavedDots(); // v9 lane UNSAVED: the name row follows the badge just set
     const saveBtn = document.querySelector('.egd-rail-save-btn');
     if (saveBtn) saveBtn.hidden = !state.agenda.dirty;
     const restoreBtn = document.querySelector('.egd-rail-restore-btn');

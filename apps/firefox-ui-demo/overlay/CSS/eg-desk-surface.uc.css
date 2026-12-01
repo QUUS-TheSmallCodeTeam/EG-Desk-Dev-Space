@@ -14031,4 +14031,41 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-RCPTGAP-END */
 
+/* EGD-DESIGN-V9-UNSAVED-BEGIN */
+/* v9 lane UNSAVED (critique CRIT2-n #2; philosophy P5, P7). '저장 안 됨' was said three times for one Board: an amber pill in
+   the top bar, words on the Board's name row, a dot on the left rail. (1) The top bar says it in faint letters of the same
+   size: no fill, no line. (2) '현재 Board' rests unseen in its own place and returns while the pointer or the focus is on the
+   name row or one of its menus is open; the name and the unsaved mark sit before it, so nothing moves and the dot stays by
+   the name. (3) On the Board in use the name row keeps its dot and the words go to its title, only while the top bar is on
+   screen and saying the same words (the surface writes data-egd-unsaved-dot="bar" from the badge it just set). The three
+   states that take the top bar off the screen and a window too narrow to hold the badge whole keep the words on the name
+   row; another Board with unsaved changes keeps its words. The rail dot, the save button and a failed record are not matched. */
+:root.egd-design-virtual #egd-desk-rail .egd-rail-dirty-badge {
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  font-weight: 500;
+}
+:root.egd-design-virtual .egd-board-region-head > .egd-board-region-title {
+  order: -2;
+}
+:root.egd-design-virtual .egd-board-region-head > .egd-board-region-unsaved {
+  order: -1;
+}
+:root.egd-design-virtual .egd-board-region-head:not(:hover, :focus-within, :has([aria-expanded="true"])) > .egd-board-region-current {
+  visibility: hidden;
+}
+@media (min-width: 521px) {
+  :root.egd-design-virtual #egd-desk-rail .egd-rail-dirty-badge {
+    flex: none;
+  }
+  :root.egd-design-virtual:not(.egd-initial-browser-focus, .egd-browser-fullscreen-active, .egd-card-focus-active) .egd-board-region[data-active="true"] .egd-board-region-unsaved[data-egd-unsaved-dot="bar"] {
+    gap: 0;
+    min-height: 14px;
+    font-size: 0;
+  }
+}
+/* EGD-DESIGN-V9-UNSAVED-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
