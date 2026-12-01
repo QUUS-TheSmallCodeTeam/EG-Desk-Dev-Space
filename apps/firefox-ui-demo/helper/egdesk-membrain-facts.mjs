@@ -103,10 +103,21 @@ const focusedDescription = (graph, nodes, item) => {
  * planFact({ graph, message, client, thresholds?, timeoutMs?, signal? })
  * → { status: 'fact', fact: { conceptId, label }, receipt } | { status: 'none'|'uncertain'|'fallback'|'skipped', reason?, receipt? }
  */
-export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false, changeFact = false, newThing = false } = {}) {
+// Round m (L183, flag EGDESK_MEMBRAIN_FACT_RECENT, default off; fact judgment only): the last 2 earlier messages of the person (300 characters each, secrets masked) are shown so a pointing word
+// (this, this company, these) can be resolved; they are never the fact to record. Plan and create judgments are not touched by this flag. Model-facing instruction text (not shown to people).
+export const FACT_RECENT_MAX = 2
+export const FACT_RECENT_CHARS = 300
+export const FACT_RECENT_HEADING = 'Earlier messages of the person in this conversation (use them only to know what a pointing word in the Message such as "this", "this company" or "these" refers to; do not record a fact stated in them as the fact of this Message; oldest first):'
+export function cleanFactRecent(recent) {
+  if (!Array.isArray(recent)) return []
+  return recent.filter(item => typeof item === 'string' && item.trim()).map(item => maskSecrets(item).replace(/\0/g, '').trim().slice(0, FACT_RECENT_CHARS)).filter(Boolean).slice(-FACT_RECENT_MAX)
+}
+export const factRecentInput = (message, earlier) => `Message:\n${String(message || '').trim()}` + (earlier.length ? `\n\n${FACT_RECENT_HEADING}\n${earlier.map(item => `- ${item}`).join('\n')}` : '')
+export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false, changeFact = false, newThing = false, factRecent = false } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
-  const earlier = cleanRecent(recent)
+  const earlier = factRecent === true ? cleanFactRecent(recent) : cleanRecent(recent)
+  const inputOf = text => (factRecent === true ? factRecentInput(text, earlier) : decisionInput(text, earlier))
   const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
   // L153: with the change-fact flag the candidates are the things of the person's own records (never the general concepts of the system layer), as with the L138 flag
   const focused = focus === true || changeFact === true
@@ -120,7 +131,7 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
     ...(!options ? [] : [choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}${focused ? FACT_TARGET_MOST_SPECIFIC : ''}`, options)]),
   ]
   let result
-  try { result = await client.decide({ input: decisionInput(message, earlier), questions, timeoutMs, signal }) }
+  try { result = await client.decide({ input: inputOf(message), questions, timeoutMs, signal }) }
   catch { return { status: 'fallback', reason: 'unreachable' } }
   const kind = readChoice(result.answers, 'membrain_fact_kind', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { useCase: 'membrain.fact', usage: result.usage, kind: { value: kind.value, confidence: kind.confidence, state: kind.state } }
@@ -137,7 +148,7 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
     if (newThing !== true) return { status: 'none', reason: 'no_listed_target', receipt }
     // L169: the kind is sure and the target is none of the listed things: is it a real thing of the person's own work? One more decision call.
     let asked
-    try { asked = await client.decide({ input: decisionInput(message, earlier), questions: [choiceQuestion('membrain_fact_new_thing', NEW_THING_QUESTION + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(NEW_THING_KINDS))], timeoutMs, signal }) }
+    try { asked = await client.decide({ input: inputOf(message), questions: [choiceQuestion('membrain_fact_new_thing', NEW_THING_QUESTION + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(NEW_THING_KINDS))], timeoutMs, signal }) }
     catch { receipt.newThing = { state: 'unreachable' }; return { status: 'fallback', reason: 'unreachable', receipt } }
     const real = readChoice(asked.answers, 'membrain_fact_new_thing', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
     receipt.newThing = { usage: asked.usage, value: real.value, confidence: real.confidence, state: real.state }
