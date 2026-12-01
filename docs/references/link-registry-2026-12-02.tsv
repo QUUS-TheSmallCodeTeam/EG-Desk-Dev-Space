@@ -1,10 +1,10 @@
 # 2026-12-02 사용자가 준 링크. ~/.claude/eg-library.tsv에 사람이 붙여 넣을 줄(에이전트는 ~/.claude를 바꾸지 않음)
 # 형식: url<TAB>name<TAB>type<TAB>tags<TAB>description (검토 결과는 docs/references/reference-adoption-map.md에 이어 적음)
-https://github.com/anthropics/claude-quickstarts/tree/main/managed-agents/knowledge-wiki	claude-knowledge-wiki	git	ontology,wiki,managed-agents,memory	Anthropic quickstart: managed agent가 지식 위키를 쓰고 고치는 예제. 온톨로지와 MemBrain에 필요한지 검토 대상
+https://github.com/anthropics/claude-quickstarts/tree/main/managed-agents/knowledge-wiki	claude-knowledge-wiki	git	ontology,wiki,managed-agents,memory	Anthropic quickstart(MIT): Managed Agents가 문서 묶음에서 md 위키를 만듦. 판정 일부만 가져옴: 구조 lint, 충돌·대체 표기 규칙, 사실 단위 출처+as-of. 클라우드 memory store는 도입 안 함
 https://github.com/makepad/relax	makepad-relax	git	rust,jit,live-patch,agent-tooling	Rust JIT와 실행 중 패치 컴파일러(MIT, 실험 단계). 제품 도입 대상 아님. 실행 중인 앱에 묻고 조작하는 inspect 통로와 반영 지연 측정 습관만 참고
-https://github.com/google-gemini/demolab/tree/main/skills/gemini-frontend-design	gemini-frontend-design	git	design,skill,frontend	Gemini 프런트엔드 디자인 스킬. 디자인 철학 문서와 디자인 레인 규칙에 비교 검토 대상
-https://github.com/trina-app/community-humanizer	community-humanizer	git	copy,voice	글을 사람답게 다듬는 쪽의 저장소로 보임(미확인). 화면 문구와 Agent 답 말투 검토 대상
-https://github.com/fzakaria/tabernetes	tabernetes	git	미분류	검토 대기
-https://github.com/fzakaria/tabc	tabc	git	미분류	검토 대기
-https://github.com/Bor4brn/deslop-please	deslop-please	git	copy,anti-slop	검토 대기
-https://huggingface.co/MemTensor/MemT-1.0-Pro	memt-1.0-pro	model	memory,model	MemTensor의 기억 관련 모델. 검토 대기
+https://github.com/google-gemini/demolab/tree/main/skills/gemini-frontend-design	gemini-frontend-design	git	design,skill,frontend	Gemini 프런트엔드 디자인 스킬(Apache-2.0). 판정 일부만 가져옴: 캡슐 모양은 누를 수 있는 것·실제 상태에만, 가짜 LIVE 점 금지, 카드 안 상자 중첩 금지, 캡처 전 코드 자가 감사
+https://github.com/trina-app/community-humanizer	community-humanizer	git	copy,voice	Reddit·클리앙 댓글을 단골처럼 쓰는 Claude Code 스킬(MIT, 한국어 지원). 판정 일부만 가져옴: 의도적 오타는 효과 없음(사람 흉내 QA 근거), ADDED 점검 틀. AI가 안 쓴 척하는 페르소나는 도입 안 함
+https://github.com/fzakaria/tabernetes	tabernetes	git	kubernetes,wasm,tabs-as-nodes	브라우저 탭을 k8s 노드로 쓰는 실험(MIT). 판정 관련 없음
+https://github.com/fzakaria/tabc	tabc	git	oci-runtime,chromium-tab,sandbox	Chromium 탭 안에서 컨테이너를 부팅하는 OCI 런타임(MIT, 커널 GPL-2.0). 판정 향후 참고: 탭으로 띄운 터미널 양방향 동기화, park/restore 세션 이동
+https://github.com/Bor4brn/deslop-please	deslop-please	git	code-structure,lint	코드 구조 린터(순환, 필드 누출 등, Rust CLI, MIT, 초기). 글·UI 대상 아님. 판정 향후 참고: JS 코드 구조 점검 후보
+https://huggingface.co/MemTensor/MemT-1.0-Pro	memt-1.0-pro	model	memory,model	잠재 메모리 내장 LLM(554B, OpenMDW-1.1). Mac 로컬 불가, 불투명 텐서라 영수증·되돌리기 불가. 판정 향후 참고(같은 계열 Nano만 로컬 판단 모델 후보)

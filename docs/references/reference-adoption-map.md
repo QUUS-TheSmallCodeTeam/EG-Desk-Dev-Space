@@ -892,3 +892,19 @@ S2~S5는 결정이 필요 없으므로 Main이 순서를 바꿔도 된다. 화�
 - gh api로 받은 단일 파일: 같은 scratchpad 루트의 `turn_diff_tracker.rs`, `item_builders.rs`, `codex-fs.rs`, `zed_action_log.rs`, `zed_agent_diff.rs`, `cm_unified.ts`, `vscode_terminalLinkParsing.ts`, `vscode_problemMatcher.ts`, `vscode_fileService.ts`, `vscode_chatEditingEntry.ts`, `codexacp-CodexAcpClient.ts`, `codex-app-server-README.md`.
 - 선반에서 읽은 것: `references/browser/surf`, `references/browser/browser-automation/agent-browser-protocol`, `references/agent-research/browseros`, `references/agent-orchestration/{paperclip,dot-studio,deer-flow,deepagentsjs,oh-my-claudecode}`, `references/agent-tools/{agent-deck,awesome-openclaw-agents,nvidia-nemoclaw}`, `references/agent-research/context-mode`, `references/claude-mem`, `references/gemini-cli`, `references/theia`, `references/xyflow`, `references/infinite-canvas`.
 - 관련 우리 문서: `docs/references/computer-use-browser-control-rea.md`(REA), `docs/references/computer-use-options.md`, `docs/references/engine-adapter-design.md`, `docs/references/coding-surface-framework-research.md`, `docs/references/design-synthesis/egdesk-ux-realization-proposals.md`, `apps/firefox-ui-demo/docs/AI_CANVAS_ANNOTATION_LAYER.md`.
+
+## 2026-12-02 사용자가 준 링크 8개 검토
+
+README, 핵심 파일, 모델 카드 기준이다. 코드를 받아 실행해 보지는 않았다. 줄 목록은 `link-registry-2026-12-02.tsv`.
+
+| 링크 | 판정 | 가져올 것 | 가져오지 않을 것 |
+|---|---|---|---|
+| anthropics/claude-quickstarts managed-agents/knowledge-wiki | 일부만 | 온톨로지 구조 lint(끊긴 참조, 고아 노드, 별칭 중복, 읽기 전용), 충돌·대체 표기(새 관측이 이기되 옛 값은 날짜·출처와 남김, 판단 불가면 둘 다 두고 충돌 표시, 사람 결정 우선), 사실 단위 출처+as-of 표시(V13, V14) | Managed Agents memory store(클라우드 반출), md 원본, 병렬 직접 쓰기(README가 약 5% 유실을 적음) |
+| makepad/relax | 아이디어만 | 실행 중인 앱에 묻고 조작하는 inspect 통로, 반영 지연을 재는 습관 | 코드(Rust JIT, 스택 다름) |
+| google-gemini/demolab gemini-frontend-design | 일부만 | 캡슐·테두리 모양은 누를 수 있는 것과 실제 상태에만, 가짜 LIVE 점·장식 번호 금지, 카드 안 상자 중첩 금지, 카드 한 장 글자 크기 3단계 후보(V5 사람 결정), 캡처 전 코드 자가 감사와 두 창 크기 캡처 | hero, 대담한 일회성 미감, 스크롤 연출, 13px 하한, 모바일 캡처, 마케팅 문구 |
+| trina-app/community-humanizer | 일부만 | 의도적 오타는 효과가 없었다는 측정(사람 흉내 검토는 오타보다 망설임과 되돌아가기 비중), 원문에 없는 주장을 찾는 ADDED 틀(영수증이 기록보다 더 말하는지 점검) | AI가 쓰지 않은 척하는 페르소나(P7, P16과 충돌), 설치와 실행 파이프라인 |
+| fzakaria/tabernetes | 관련 없음 | 없음(탭을 연산 노드로 쓰는 실험) | 전부 |
+| fzakaria/tabc | 향후 참고 | 탭으로 띄운 터미널 양방향 동기화, park/restore로 실행 상태를 다른 탭으로 옮기는 생각 | 런타임 자체(Chromium 전용, Firefox 동작 미확인) |
+| Bor4brn/deslop-please | 향후 참고 | JS 코드 구조 점검(순환, 필드 누출) 후보 | 문구·디자인 점검 용도(해당 규칙 없음) |
+| MemTensor/MemT-1.0-Pro | 향후 참고(Pro는 사실상 무관) | 같은 계열 Nano(총 36B, 활성 3B)를 로컬 판단 모델 후보로 메모(Mac 동작 미확인) | Pro(554B, Mac 로컬 불가, 불투명 메모리라 영수증·되돌리기·출처 불가) |
+
