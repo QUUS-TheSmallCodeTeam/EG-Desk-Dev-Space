@@ -6,6 +6,7 @@ import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_PART } from './egdesk-membrain-branch.mjs'
 import { buildSplitBatch, createProbeClient, createReplayClient } from './egdesk-membrain-split-batch.mjs'
+import { AUTO_CANCEL, AUTO_CORRECT, AUTO_CORRECTION_TURNS, MEMBRAIN_AUTO_TEXT, askCorrection, autoSummary } from './egdesk-membrain-auto.mjs'
 import { windowLogProvenance } from './egdesk-ontology-window-log.mjs'
 import { choiceQuestion, compactText, decisionInput, decisionThresholds, readChoice, RECENT_ONLY_THIS, uniqueOptions } from './egdesk-decision-questions.mjs'
 
@@ -276,7 +277,7 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
 /** Round m (L222): how long after a log row another conversation's identical message still counts as the same Board report. */
 export const BOARD_REPORT_WINDOW_MS = 10 * 60 * 1000
 
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false, research = false } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false, research = false, auto = false } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -343,7 +344,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   // Round m (L194, EGDESK_MEMBRAIN_SPLIT): when the whole message is judged as no proposal and it has two or more sentences, each sentence (at most 3) is judged by the same flow, the whole message
   // only as context. The first proposal wins; its target is that sentence. One sentence, or a whole message already proposed: no extra call. Off: exactly proposeOne.
   const NO_SPLIT_REASONS = ['provider_fallback', 'bad_message', 'no_ontology']
-  async function propose(args = {}) {
+  async function proposeBase(args = {}) {
     const first = await proposeOne(args)
     if (!splitOn() || ['disabled', 'applied', 'proposal'].includes(first.status) || (first.status === 'skipped' && NO_SPLIT_REASONS.includes(first.reason))) return first
     const text = typeof args.message === 'string' ? args.message.trim() : ''
@@ -512,7 +513,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     try { graph = target.readGraph() } catch { return fail(job, 'store_unreadable') }
     if (!graph) return fail(job, 'no_ontology')
     if (sha(JSON.stringify(graph)) !== entry.graphHash) return fail(job, 'ontology_changed')
-    const provenance = { confirmationId: job.confirmationId, proposalId: entry.proposalId, confirmedAt: job.startedAt, turn, messageHash: entry.messageHash, source: 'membrain', ...screenProvenance(entry.message, turn) }
+    const provenance = { confirmationId: job.confirmationId, proposalId: entry.proposalId, confirmedAt: job.startedAt, turn, messageHash: entry.messageHash, source: 'membrain', ...(entry.auto ? { auto: true } : {}), ...screenProvenance(entry.message, turn) }
     // Round l: an Agent's report is that Agent's own record unless the person chose 'common' (entry.writeScope)
     const privateTo = entry.agent && entry.writeScope !== 'common' ? entry.agent : null
     let body, structureWrite = null, structureChange = null
@@ -668,6 +669,67 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     entry.turnUsed = useTurn
     void run(job, entry, useTurn).catch(() => fail(job, 'job_crashed'))
     return { status: 'running', jobId }
+  }
+
+  // Flag EGDESK_MEMBRAIN_AUTO (default off: propose is exactly proposeBase). A proposal is confirmed at once through confirm() (same job, hash check, log, revert; provenance.auto = true);
+  // the answer carries the receipt line. For the next AUTO_CORRECTION_TURNS human messages of that conversation one decision question asks whether the message cancels or corrects the record.
+  const autoOn = () => { try { return on() && (typeof auto === 'function' ? auto() : auto) === true } catch { return false } }
+  const autoLog = new Map() // conversationId → { jobId, title, kind, message, hash, seen: Set, turns }
+  const autoAnswers = new Map() // `${conversationId}/${hash}` → the answer already given to a cancelling message (a reload asks again)
+  async function revertById(changeId) {
+    const target = await activeStore()
+    if (!target || !changeId) return null
+    try { return target.revertChange(changeId, { provenance: { source: 'membrain-revert', revertedAt: new Date(now()).toISOString() } }) } catch { return null }
+  }
+  async function maybeCorrect(args) {
+    const conversationId = turnOf(args.turn).conversationId
+    const text = typeof args.message === 'string' ? args.message.trim() : ''
+    if (!conversationId || !text || text.length > 4000) return null
+    const hash = sha(text)
+    const answered = autoAnswers.get(`${conversationId}/${hash}`)
+    if (answered) return { answered }
+    const record = autoLog.get(conversationId)
+    if (!record || hash === record.hash) return null
+    if (record.seen.has(hash)) return null
+    record.seen.add(hash); record.turns += 1
+    if (record.turns > AUTO_CORRECTION_TURNS) { autoLog.delete(conversationId); return null }
+    const job = jobs.get(record.jobId)
+    if (job?.status === 'failed') { autoLog.delete(conversationId); return null }
+    if (!job || job.status !== 'done' || !job.changeId || resting()) return null
+    const verdict = await askCorrection({ record, message: text, client, thresholds })
+    if (verdict.status !== AUTO_CANCEL && verdict.status !== AUTO_CORRECT) return null
+    const reverted = await revertById(job.changeId)
+    if (!reverted) return null
+    autoLog.delete(conversationId)
+    return { verdict: verdict.status, changeId: job.changeId, receipt: verdict.receipt }
+  }
+  async function propose(args = {}) {
+    if (!autoOn()) return proposeBase(args)
+    const conversationId = turnOf(args.turn).conversationId
+    const fixed = await maybeCorrect(args)
+    if (fixed?.answered) return fixed.answered
+    if (fixed?.verdict === AUTO_CANCEL) {
+      const answer = { status: 'reverted', changeId: fixed.changeId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt }
+      autoAnswers.set(`${conversationId}/${sha(String(args.message).trim())}`, answer); trim(autoAnswers, MAX_PENDING)
+      return answer
+    }
+    const result = await proposeBase(args)
+    let out = result
+    if (result?.status === 'proposal' && result.proposalId) {
+      const entry = pending.get(result.proposalId)
+      if (entry) entry.auto = true
+      const started = confirm({ proposalId: result.proposalId, turn: args.turn })
+      if (started.status === 'running' && started.jobId) {
+        const text = String(args.message).trim()
+        if (conversationId) autoLog.set(conversationId, { jobId: started.jobId, title: entry?.title ?? null, kind: entry?.kind, message: entry?.message ?? text, hash: sha(text), seen: new Set(), turns: 0 })
+        out = { ...result, auto: true, jobId: started.jobId, receiptText: MEMBRAIN_AUTO_TEXT.recorded(autoSummary({ title: entry?.title ?? null, kind: entry?.kind, message: entry?.message ?? text })) }
+      }
+    }
+    if (fixed?.verdict === AUTO_CORRECT) {
+      if (out?.auto) return { ...out, reverted: { changeId: fixed.changeId } }
+      return { status: 'reverted', changeId: fixed.changeId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt }
+    }
+    return out
   }
 
   return {
