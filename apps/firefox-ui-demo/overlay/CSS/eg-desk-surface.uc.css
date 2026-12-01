@@ -13728,4 +13728,33 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-CHIPS-END */
 
+/* EGD-DESIGN-V9-TILES-BEGIN */
+/* v9 lane TILES (critique n #9, philosophy P5): at a far zoom (canvas at or under 50%, the fit view) a resting Browser tile
+   keeps one title row; the window dots, the grip and the address row rest unseen so the page gets the row back. The card the
+   pointer is on shows them again over the top of the page (the page does not move); the selected, focused, maximized or folded
+   card is not matched at all and stays as it was. The card's own box never changes. */
+:root.egd-design-virtual .egd-browser-card[data-egd-browser-presentation][data-egd-tile-head="compact"]:not(.egd-entity-active, .egd-card-fullscreen, .egd-card-collapsed, :focus-within) > .egd-card-header {
+  position: relative;
+  z-index: 14;
+  overflow: visible;
+}
+:root.egd-design-virtual .egd-browser-card[data-egd-browser-presentation][data-egd-tile-head="compact"]:not(.egd-entity-active, .egd-card-fullscreen, .egd-card-collapsed, :focus-within) > .egd-card-header > .egd-desk-window-toolbar {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+:root.egd-design-virtual .egd-browser-card[data-egd-browser-presentation][data-egd-tile-head="compact"]:not(.egd-entity-active, .egd-card-fullscreen, .egd-card-collapsed, :focus-within):hover > .egd-card-header > .egd-desk-window-toolbar {
+  opacity: 1;
+  pointer-events: auto;
+  background: var(--egd-surface-elevated);
+  box-shadow: 0 calc(1px * var(--egd-browser-ui-scale, 1)) 0 var(--egdv-edge-soft);
+}
+:root.egd-design-virtual .egd-browser-card[data-egd-browser-presentation][data-egd-tile-head="compact"]:not(.egd-entity-active, .egd-card-fullscreen, .egd-card-collapsed, :focus-within):not(:hover) > .egd-card-header > .egd-desk-window-titlebar > :is(.egd-card-dots-shell, .egd-window-grip) {
+  display: none;
+}
+/* EGD-DESIGN-V9-TILES-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

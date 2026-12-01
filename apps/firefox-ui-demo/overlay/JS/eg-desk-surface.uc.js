@@ -5438,6 +5438,29 @@
     designVirtualWatch = DesignVirtual.watchDesignVirtual({ prefs: globalThis.Services?.prefs, rootEl: document.documentElement,
       onUnload: stop => window.addEventListener('unload', stop, { once: true }) });
   } catch (error) { console.warn(TAG, 'design.virtual', error); }
+  // EGD-DESIGN-V9-TILES-JS-BEGIN (lane TILES, critique n #9): with the look on and the canvas at or under 50%, a Browser card carries
+  // data-egd-tile-head="compact" and the V9-TILES CSS rests its head as one title row. Look off: no attribute is written, no fit is redone.
+  let TileHead = null;
+  try { TileHead = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskTileHead.sys.mjs'); } catch (error) { console.warn(TAG, 'design.tileHead', error); }
+  function syncBrowserTileHead(card, zoom) {
+    try { TileHead?.applyTileHead?.(card, TileHead.tileHeadCompact({ designOn: designVirtualWatch?.isOn?.() === true, zoom })); } catch {}
+  }
+  // The head of a compact tile grows back when the card is selected or focused, so the page area changes height without a
+  // card resize or a camera step. Only then is the page fit taken again. A card without the attribute is left alone.
+  function installBrowserTileHeadRefit(card, body, layout, registerCleanup) {
+    if (typeof window.ResizeObserver !== 'function') return;
+    let lastHeight = -1;
+    const observer = new window.ResizeObserver(() => {
+      if (!card.hasAttribute('data-egd-tile-head')) { lastHeight = -1; return; }
+      const height = body.clientHeight;
+      if (height === lastHeight) return;
+      lastHeight = height;
+      try { layout(); } catch {}
+    });
+    observer.observe(body);
+    try { registerCleanup?.(() => { try { observer.disconnect(); } catch {} }); } catch {}
+  }
+  // EGD-DESIGN-V9-TILES-JS-END
   // Plan B3 (EGDESK_DESIGN_LOOSE_GRID, default off): looser overview, view layer only. The class and the tile inset turn on in bridgeLooseGridField.
   let LooseGrid = null, looseGridUi = false;
   try { LooseGrid = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskLooseGrid.sys.mjs'); } catch (error) { console.warn(TAG, 'design.looseGrid', error); }
@@ -30958,6 +30981,7 @@
         header.style.setProperty('--egd-browser-ui-scale', String(inverse));
         lastPresentationZoom = inverse;
       }
+      if (typeof syncBrowserTileHead === 'function') syncBrowserTileHead(card, zoom); // lane TILES: before the body is measured below
       // Fit the same mounted page below the attached readable two-row bar.
       // Uniform fitting preserves its aspect and never writes browser zoom.
       const fit = browserPresentationFit({ width: body.clientWidth, height: body.clientHeight,
@@ -30983,6 +31007,7 @@
       return browserPresentationFont(presentation.read(), CARD_LOGICAL_W * fit.scale);
     };
     deskWindow.onResize(updateFitScale);
+    if (typeof installBrowserTileHeadRefit === 'function') installBrowserTileHeadRefit(card, body, updateFitScale, deskWindow.registerCleanup); // lane TILES
 
     const cleanupCard = () => {
       try { unregisterBrowserAuthorizer?.(); } catch {}
