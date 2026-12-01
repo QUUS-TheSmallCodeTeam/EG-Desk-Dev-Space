@@ -13110,6 +13110,61 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V3-A2-END */
 
+/* EGD-DESIGN-V5-BEGIN v5: one resting rule for the settings above the composer and for the head pills of tool cards */
+/* Seen in the real window (fourth pass). (1) chat-on / chat-dark-on: in a resting chat card 'attach' was bare words and the
+   run project next to it a pill. Both now rest as bare words in the same quiet ink and wake as pills together. A project
+   chosen for this request (the chip then has a remove button) stays a pill: that is content, not chrome. (2)
+   memo-files-on / terminal-on: the Board control and 'attach to Chat' in the head of a resting File, Memo, Terminal or
+   Ontology card were pills, while the same Board control on a resting chat or browser card is bare. They rest bare too.
+   (3) terminal-on: the window dots of a resting Terminal were mixed from the Desk scheme (light dots on the fixed dark
+   head in the light scheme, the brightest thing in the row). They are mixed from the Terminal's own pair, as faint as the
+   resting dots of the other cards. Paint only. Every rule is heavier than the earlier rule it covers, so the block does
+   not depend on its place. It sits before v4 because the v4 test holds v4 as the last block. Held by
+   scripts/egdesk-design-v5.test.mjs. */
+:root.egd-design-virtual {
+  --egdv-v5-dur: 180ms;
+  --egdv-v5-text-rest: color-mix(in srgb, var(--egd-on-surface-variant) 66%, var(--egd-surface-elevated));
+  --egdv-v5-pill-rest: transparent;
+  --egdv-v5-head-rest: transparent;
+}
+:root.egd-design-virtual .egd-terminal-card { --egdv-v5-dot-rest: color-mix(in srgb, var(--egd-terminal-ink) 20%, var(--egd-terminal-bg)); }
+
+/* ---- (1) the run project rests like 'attach' ---- */
+:root.egd-design-virtual .egd-chat-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-codex-footer .egd-chat-input-chip.egd-chat-project-target:not(:hover, :focus-within, :has(.egd-chat-project-remove)) {
+  background: var(--egdv-v5-pill-rest);
+}
+:root.egd-design-virtual .egd-chat-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-codex-footer .egd-chat-input-chip.egd-chat-project-target:not(:hover, :focus-within, :has(.egd-chat-project-remove)) > button.egd-chat-project-open {
+  color: var(--egdv-v5-text-rest);
+}
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-chip.egd-chat-project-target > button.egd-chat-project-open {
+  transition: color var(--egdv-v5-dur) var(--egdv-ease);
+}
+
+/* ---- (2) head pills of a resting tool card are not drawn; pointing at the card, focusing it or tabbing into it brings
+   them back (lane A2's pills, untouched) ---- */
+:root.egd-design-virtual :is(.egd-terminal-card, .egd-ontology-card, .egd-file-card, .egd-memo-card):not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) :is(.egd-desk-window-board-menu, .egd-file-chat-attach):not(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--egdv-v5-head-rest);
+}
+
+/* ---- (3) resting Terminal dots come from the Terminal's own pair ---- */
+:root.egd-design-virtual .egd-terminal-card:not(:hover, .egd-entity-active, .egd-card-fullscreen, :focus-within) .egd-card-dot:not(:focus-visible) {
+  background-color: var(--egdv-v5-dot-rest);
+}
+
+/* ---- respect the person's settings. The system 'reduce motion' is covered by the first pass's catch-all. ---- */
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-codex-footer .egd-chat-input-chip.egd-chat-project-target > button.egd-chat-project-open {
+  transition: none;
+}
+/* More contrast or forced colours: nothing rests faint; the project chip keeps a face (its outline is back in lane A1). */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual {
+    --egdv-v5-text-rest: var(--egd-on-surface-variant);
+    --egdv-v5-pill-rest: var(--egdv-well);
+  }
+  :root.egd-design-virtual .egd-terminal-card { --egdv-v5-dot-rest: var(--egd-terminal-muted); }
+}
+/* EGD-DESIGN-V5-END */
+
 /* EGD-DESIGN-V4-BEGIN v4: the resting address is readable; the Terminal shell row is finished inside its frame */
 /* Seen in the real window (third pass). (1) The address of a resting browser card was drawn in the 66% resting ink of lane
    A1 (2.75:1 on light): too faint to read at a glance. Only the address words go up to 80% (3:1 or more in both schemes);
