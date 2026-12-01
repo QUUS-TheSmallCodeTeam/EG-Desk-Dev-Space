@@ -5441,6 +5441,16 @@
   // Plan B3 (EGDESK_DESIGN_LOOSE_GRID, default off): looser overview, view layer only. The class and the tile inset turn on in bridgeLooseGridField.
   let LooseGrid = null, looseGridUi = false;
   try { LooseGrid = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskLooseGrid.sys.mjs'); } catch (error) { console.warn(TAG, 'design.looseGrid', error); }
+  // Flag EGDESK_DESIGN_ARRANGE_GAP (default off): arranging actions keep a wider clear space. arrangeGapUi is the screen pixels the bridge reports (null = off, the old 24 world pixels).
+  let ArrangeGap = null, arrangeGapUi = null;
+  try { ArrangeGap = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskArrangeGap.sys.mjs'); } catch (error) { console.warn(TAG, 'design.arrangeGap', error); }
+  // World pixels an arranging action keeps clear right now (24 when off). Read at the moment of the action, so a capability that arrives late needs no redraw.
+  function arrangeGapWorldNow() {
+    try {
+      if (arrangeGapUi == null || !ArrangeGap) return 24;
+      return ArrangeGap.arrangeGapWorld(arrangeGapUi, Math.max(0.001, state.zoomTarget || state.zoom || 1));
+    } catch { return 24; }
+  }
   // Flag EGDESK_DESIGN_QUIET_EMPTY (default off): head cells that hold no value rest unseen. Rules in EGDeskQuietEmpty.sys.mjs; the class arrives through bridgeQuietEmptyField.
   let QuietEmpty = null;
   let quietEmptyProcedureCount = null; // saved procedures in the last list read (null = not read yet)
@@ -7614,7 +7624,7 @@
           occupied: Array.from(document.querySelectorAll('.egd-canvas-card,.egd-board-region'))
             .filter((e) => e !== root)
             .map(persistentEntityGeometry),
-          gap: 24,
+          gap: typeof arrangeGapWorldNow === 'function' ? arrangeGapWorldNow() : 24,
         });
         applyPersistentEntityGeometry(root, { ...size, x: at.x, y: at.y, zIndex: ++cardZ });
       },
@@ -10387,7 +10397,7 @@
       const safe = safeViewportWorldRect(options);
       const size = SurfaceState.canvasViewSize(kind, { width: safe.right - safe.left, height: safe.bottom - safe.top });
       const occupied = Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape, .egd-board-region')).filter(node => node !== opener).map(persistentEntityGeometry);
-      const placed = SurfaceState.placeBesideOpener({ size, opener: persistentEntityGeometry(opener), safe, occupied, gap: 24 });
+      const placed = SurfaceState.placeBesideOpener({ size, opener: persistentEntityGeometry(opener), safe, occupied, gap: typeof arrangeGapWorldNow === 'function' ? arrangeGapWorldNow() : 24 });
       return placed ? (SurfaceState.trimToSafeBottom?.(placed, safe) ?? placed) : resolveCanvasCardPlacement(kind, options);
     } catch { return resolveCanvasCardPlacement(kind, options); }
   }
@@ -10397,8 +10407,9 @@
     const size = SurfaceState.canvasViewSize(kind, { width: safe.right - safe.left, height: safe.bottom - safe.top });
     const anchor = Number.isFinite(options.anchorClientX) && Number.isFinite(options.anchorClientY)
       ? viewportToCanvasPoint(options.anchorClientX, options.anchorClientY) : null;
-    const occupied = Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape, .egd-board-region'))
-      .map(persistentEntityGeometry);
+    // EGDESK_DESIGN_ARRANGE_GAP: the call below keeps its own 24; with the flag on the occupied boxes are grown by the difference (off: the same list).
+    const occupied = ((list) => typeof arrangeGapUi !== 'undefined' && arrangeGapUi != null && ArrangeGap ? ArrangeGap.growOccupied(list, arrangeGapWorldNow()) : list)(Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape, .egd-board-region'))
+      .map(persistentEntityGeometry));
     const placed = SurfaceState.placeCanvasView({ size, safe, occupied, anchor, gap: 24 });
     // Cycle 12, advisory and OFF by default: an Agent's work surface (a run's file viewer, a result card) is also shown to the placement runtime; the placement
     // returned is unchanged. L1 c13: with the pref "on" the hook returns the code rule's spot instead, marked quiet (no camera move, no activation).
@@ -13813,6 +13824,12 @@
         state.refreshSemanticProjections?.();
       }
     } catch {}
+    return {};
+  }
+
+  // Flag EGDESK_DESIGN_ARRANGE_GAP: only remembers the bridge's value (capabilities.designArrangeGap). Nothing is moved or drawn here; arranging actions read it later.
+  function bridgeArrangeGapField(bridgeState) {
+    try { arrangeGapUi = ArrangeGap?.arrangeGapPx(bridgeState) ?? null; } catch { arrangeGapUi = null; }
     return {};
   }
 
@@ -18433,6 +18450,7 @@
           ...bridgeBoardChatRestoreField(bridgeState),
           ...bridgeDesignVirtualField(bridgeState),
           ...bridgeLooseGridField(bridgeState),
+          ...bridgeArrangeGapField(bridgeState),
           ...bridgeQuietEmptyField(bridgeState),
           ...bridgeStructHeaderOneField(bridgeState),
         });
@@ -20970,6 +20988,7 @@
           ...bridgeBoardChatRestoreField(bridgeState),
           ...bridgeDesignVirtualField(bridgeState),
           ...bridgeLooseGridField(bridgeState),
+          ...bridgeArrangeGapField(bridgeState),
           ...bridgeQuietEmptyField(bridgeState),
           ...bridgeStructHeaderOneField(bridgeState),
           });
@@ -33180,6 +33199,7 @@
         rect: raw, candidates: g.candidates, zoom: canvasZoom(),
         free: g.free || state.canvasSnapEnabled === false, viewport: visibleWorldBox(),
         edges: g.mode === 'resize' ? g.edges : null, minWidth: g.minSize.width, minHeight: g.minSize.height,
+        ...(typeof arrangeGapUi !== 'undefined' && arrangeGapUi != null ? { gap: arrangeGapWorldNow() } : {}),
       });
       if (!snapped) return;
       g.applying = true;
@@ -33417,7 +33437,8 @@
       const homes = new Set(nodes.map(node => node.dataset.projectionId).filter(Boolean));
       const obstacles = [...liveCards().filter(node => !moving.has(node)), ...liveRegions().filter(region => !homes.has(region.id))]
         .map(node => ({ id: node.id, ...rectOf(node) }));
-      const result = CanvasLayout.arrangeInVisibleArea({ items, groups: state.canvasGroups, visible: safeWorldBox(), obstacles });
+      const result = CanvasLayout.arrangeInVisibleArea({ items, groups: state.canvasGroups, visible: safeWorldBox(), obstacles,
+        ...(typeof arrangeGapUi !== 'undefined' && arrangeGapUi != null ? { gap: arrangeGapWorldNow() } : {}) });
       if (!result.changed) {
         boardNotice('선택한 창은 이미 겹침 없이 놓여 있습니다.');
         return false;
