@@ -14913,7 +14913,13 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   color: var(--egd-on-surface);
 }
 :root.egd-design-virtual .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row > .egd-chat-input-tray) > .egd-context-suggest-head > .egd-context-suggest-board {
-  font-size: 11px;
+  /* Folded into the chip, the Board words are not drawn (a cut fact reads as broken) but stay in the accessible tree;
+     the open list shows them in full as before. */
+  flex: none;
+  inline-size: 0;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0;
 }
 /* The tools keep a fixed room at the start of their row; the chip starts where that room ends. */
 :root.egd-design-virtual .egd-codex-footer > .egd-context-suggest[data-collapsed="true"] + .egd-codex-input-row > .egd-chat-input-tray {

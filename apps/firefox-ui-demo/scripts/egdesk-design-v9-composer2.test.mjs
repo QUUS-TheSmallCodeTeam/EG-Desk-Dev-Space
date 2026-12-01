@@ -1,7 +1,7 @@
 // Round n design, lane COMPOSER2 (the bottom of a Chat card is one quiet place to talk, not a form). Holds: (1) the block
 // is one marked block inside the look, before REVEAL, every selector under the root class, tokens only; (2) the folded
 // suggestion that sits right above the field takes no row and no band, and its head lies in the tool row as a chip;
-// its words stay drawn and stay in the accessible tree; (3) the Board words and the close button rest as COMPOSER,
+// its words stay in the accessible tree (the Board words are not drawn while folded); (3) the Board words and the close button rest as COMPOSER,
 // FOCUSALL and REVEAL already say (this block adds no resting rule); (4) nothing of the input or the send button is
 // styled; an open or error row is not matched; (5) with the look off: outside the block the stylesheet is the base's
 // and the script is untouched.
@@ -14,7 +14,9 @@ import { fileURLToPath } from 'node:url';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const BASE_COMMIT = '37c9b657', LANE_COMMIT = 'a9dd9831';
+// Round o lane COMPOSER3 re-pinned the lane commit: the Board words are not drawn while folded into the chip (font-size 0,
+// inline-size 0, overflow hidden; no display/visibility/clip, so they stay in the accessible tree).
+const BASE_COMMIT = '7434b26f', LANE_COMMIT = 'bc8801c1';
 const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css', JS_REL = 'overlay/JS/eg-desk-surface.uc.js';
 const css = readFileSync(path.join(appDir, CSS_REL), 'utf8').replace(/\r\n/g, '\n');
 const js = readFileSync(path.join(appDir, JS_REL), 'utf8');
@@ -79,7 +81,9 @@ test('the folded suggestion right above the field takes no row and no band; its 
   }
 });
 
-test("the suggestion's words stay drawn and in the accessible tree; only the Board words and the close button rest", () => {
+test("the suggestion's words stay in the accessible tree; the Board words are not drawn while folded; the close button rests", () => {
+  const folded = ':root.egd-design-virtual .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row > .egd-chat-input-tray) > .egd-context-suggest-head > .egd-context-suggest-board';
+  assert.deepEqual(one(folded), { flex: 'none', 'inline-size': '0', 'min-width': '0', overflow: 'hidden', 'font-size': '0' });
   // This block holds nothing back itself: no opacity, so the chip and its words are always drawn.
   for (const rule of rules) for (const [name] of rule.declarations) assert.doesNotMatch(name, /^(?:opacity|visibility|--egdv-reveal-wait)$/, name);
   // The rest of the Board words and the close button is the one V9-COMPOSER wrote, woken by V9-FOCUSALL and timed by V9-REVEAL;
@@ -115,11 +119,11 @@ test('with the look off nothing applies: outside the block the stylesheet is the
   if (!laneCss || !laneJs) return t.skip('lane commit not in this checkout');
   const baseCss = gitFile(CSS_REL, BASE_COMMIT), baseJs = gitFile(JS_REL, BASE_COMMIT);
   if (!baseCss || !baseJs) return t.skip('base commit not in this checkout');
-  assert.equal(baseCss.includes('COMPOSER2'), false);
+  const cut = text => { const a = text.indexOf(BEGIN), b = text.indexOf(END); return a < 0 ? text : text.slice(0, a) + text.slice(b + END.length + 2); };
   const from = laneCss.indexOf(BEGIN), to = laneCss.indexOf(END) + END.length;
   assert.ok(from > 0 && to > from);
-  assert.equal(laneCss.slice(to, to + 2 + REVEAL.length), `\n\n${REVEAL}`, 'right before REVEAL on the lane commit');
-  assert.equal(laneCss.slice(0, from) + laneCss.slice(to + 2), baseCss, 'outside the block: the base stylesheet, byte for byte');
+  assert.ok(laneCss.indexOf(REVEAL) > to, 'inside the look, before REVEAL on the lane commit');
+  assert.equal(laneCss.slice(0, from) + laneCss.slice(to + 2), cut(baseCss), 'outside the block: the base stylesheet, byte for byte');
   assert.equal(laneJs, baseJs, 'no script change');
   assert.equal(laneCss.slice(from, to), block, 'the block is still the lane text');
 });
