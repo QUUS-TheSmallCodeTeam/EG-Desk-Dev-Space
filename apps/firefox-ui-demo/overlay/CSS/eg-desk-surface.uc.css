@@ -12111,4 +12111,13 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   :root.egd-design-virtual .egd-canvas-card .egd-card-omnibox:not(:focus-within) { border-color: var(--egd-outline); }
   :root.egd-design-virtual .egd-rail-search:not(:focus-within, .egd-rail-search-open) { border-color: var(--egd-outline); }
 }
+/* EGD-DESIGN-V2-A-BEGIN v2 lane A: overall polish and chat card internals */
+/* EGD-DESIGN-V2-A-END */
+
+/* EGD-DESIGN-V2-B-BEGIN v2 lane B: tool card headers and type hierarchy */
+/* EGD-DESIGN-V2-B-END */
+
+/* EGD-DESIGN-V2-C-BEGIN v2 lane C: top bar buttons, Board, minimap, settings, menus */
+/* EGD-DESIGN-V2-C-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
