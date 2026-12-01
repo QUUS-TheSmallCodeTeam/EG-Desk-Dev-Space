@@ -14283,6 +14283,118 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual[data-egd-motion="reduce"] :is(.egd-talkfx-pulse, .egd-talkfx-in) { animation: none !important; }
 /* EGD-DESIGN-V9-TALKFX-END */
 
+/* EGD-DESIGN-V9-FXSTRONG-BEGIN */
+/* Ninth pass, lane FXSTRONG (user 12-01: the visual interaction matters; the result is shown by what is displayed and how it
+   moves, not by a sentence; the Desk a person arranged is kept). Main's check with real pointer and key input found the TALKFX
+   edge on a card the same as the active card's own edge, and the Board's name row off screen. So the result is shown where the
+   person looks, and nothing is moved to it (no camera, no place):
+   - the Board name in a window head: the old name leaves upward while the new one comes up from below (240ms), and a light
+     accent ground behind the name and its control fades within 1.2s. Shown for a change made by talking and for one made
+     through the Board menu (both go through the same two functions);
+   - the card whose Board changed: a ring (3px accent, a light halo outside it) that fades within 1.2s. On the active card,
+     whose own shadow is the focus glow, the ring is a 3px accent line set off from the card by a gap (the glow stays as it is);
+   - the 'AI 설정' chip, the '절차' opener, the Board name of a Board Thread, a Board's name row: the same ring, 2px.
+   The TALKFX outline is not drawn any more (a ring instead). Paint and transform only: no size, no place.
+   Reduced motion (the system setting by the look's one reduced-motion rule, which stops every animation; the Desk setting
+   here): nothing moves, the ground and the ring stand still until the surface takes the mark off. The old name is shown only
+   while the swap animation of its name element runs (that animation alone sets --egdv-fx-was), so with no animation it is not drawn. */
+:root.egd-design-virtual {
+  --egdv-fx-ring: var(--egd-primary-strong);
+  --egdv-fx-halo: color-mix(in srgb, var(--egd-primary) 34%, transparent);
+  --egdv-fx-none: color-mix(in srgb, var(--egd-primary) 0%, transparent);
+  --egdv-fx-tint: color-mix(in srgb, var(--egd-primary) 30%, transparent);
+}
+@keyframes egdv-fxstrong-ring {
+  0%, 30% { box-shadow: 0 0 0 2px var(--egdv-fx-ring), 0 0 0 7px var(--egdv-fx-halo); }
+  70% { box-shadow: 0 0 0 2px var(--egdv-fx-ring), 0 0 0 3px var(--egdv-fx-none); }
+  100% { box-shadow: 0 0 0 2px var(--egdv-fx-none), 0 0 0 2px var(--egdv-fx-none); }
+}
+@keyframes egdv-fxstrong-card-ring {
+  0%, 30% { box-shadow: 0 0 0 calc(3px * var(--egdv-fx-s)) var(--egdv-fx-ring), 0 0 0 calc(12px * var(--egdv-fx-s)) var(--egdv-fx-halo), var(--egdv-shadow-rest); }
+  70% { box-shadow: 0 0 0 calc(3px * var(--egdv-fx-s)) var(--egdv-fx-ring), 0 0 0 calc(4px * var(--egdv-fx-s)) var(--egdv-fx-none), var(--egdv-shadow-rest); }
+  100% { box-shadow: 0 0 0 calc(3px * var(--egdv-fx-s)) var(--egdv-fx-none), 0 0 0 calc(3px * var(--egdv-fx-s)) var(--egdv-fx-none), var(--egdv-shadow-rest); }
+}
+@keyframes egdv-fxstrong-card-edge {
+  0%, 30% { outline-color: var(--egdv-fx-ring); outline-offset: calc(4px * var(--egdv-fx-s)); }
+  70% { outline-color: var(--egdv-fx-ring); outline-offset: calc(2px * var(--egdv-fx-s)); }
+  100% { outline-color: var(--egdv-fx-none); outline-offset: calc(2px * var(--egdv-fx-s)); }
+}
+@keyframes egdv-fxstrong-name {
+  0% { --egdv-fx-was: visible; -webkit-text-fill-color: transparent; transform: translateY(.45em); background-color: var(--egdv-fx-tint); box-shadow: 0 0 0 3px var(--egdv-fx-tint); }
+  19% { --egdv-fx-was: visible; }
+  20% { --egdv-fx-was: hidden; -webkit-text-fill-color: currentColor; transform: translateY(0); }
+  30% { background-color: var(--egdv-fx-tint); box-shadow: 0 0 0 3px var(--egdv-fx-tint); }
+  100% { background-color: var(--egdv-fx-none); box-shadow: 0 0 0 3px var(--egdv-fx-none); }
+}
+@keyframes egdv-fxstrong-name-control {
+  0% { transform: translateY(.45em); background-color: var(--egdv-fx-tint); box-shadow: 0 0 0 3px var(--egdv-fx-tint); }
+  20% { transform: translateY(0); }
+  30% { background-color: var(--egdv-fx-tint); box-shadow: 0 0 0 3px var(--egdv-fx-tint); }
+  100% { background-color: var(--egdv-fx-none); box-shadow: 0 0 0 3px var(--egdv-fx-none); }
+}
+@keyframes egdv-fxstrong-name-out {
+  0% { opacity: 1; }
+  100% { opacity: 0; }
+}
+:root.egd-design-virtual .egd-talkfx-pulse {
+  box-shadow: 0 0 0 2px var(--egdv-fx-ring), 0 0 0 5px var(--egdv-fx-halo);
+  animation-name: egdv-fxstrong-ring;
+  animation-duration: 1200ms;
+}
+:root.egd-design-virtual .egd-talkfx-pulse:not(.egd-entity-active) {
+  outline-color: transparent;
+}
+:root.egd-design-virtual .egd-desk-window.egd-talkfx-pulse {
+  --egdv-fx-s: max(1, 1 / var(--egd-camera-zoom, 1));
+}
+:root.egd-design-virtual .egd-desk-window.egd-talkfx-pulse:not(.egd-entity-active, .egd-card-fullscreen) {
+  box-shadow: 0 0 0 calc(3px * var(--egdv-fx-s)) var(--egdv-fx-ring), 0 0 0 calc(8px * var(--egdv-fx-s)) var(--egdv-fx-halo), var(--egdv-shadow-rest);
+  animation-name: egdv-fxstrong-card-ring;
+}
+:root.egd-design-virtual .egd-desk-window.egd-talkfx-pulse.egd-entity-active:not(.egd-card-fullscreen) {
+  outline: calc(3px * var(--egdv-fx-s)) solid var(--egdv-fx-ring);
+  outline-offset: calc(3px * var(--egdv-fx-s));
+  animation-name: egdv-fxstrong-card-edge;
+}
+:root.egd-design-virtual .egd-desk-window.egd-talkfx-pulse.egd-card-fullscreen {
+  box-shadow: none;
+  animation-name: none;
+}
+:root.egd-design-virtual :is(.egd-desk-window-board, .egd-desk-window-board-menu).egd-talkfx-name {
+  border-radius: 4px;
+  background-color: var(--egdv-fx-tint);
+  box-shadow: 0 0 0 3px var(--egdv-fx-tint);
+  opacity: 1 !important;
+  animation-name: egdv-fxstrong-name-control;
+  animation-duration: 1200ms;
+  animation-timing-function: ease-out;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+:root.egd-design-virtual .egd-desk-window-board.egd-talkfx-name {
+  position: relative;
+  animation-name: egdv-fxstrong-name;
+}
+:root.egd-design-virtual .egd-desk-window-board.egd-talkfx-name[data-egd-fx-was]::before {
+  content: attr(data-egd-fx-was);
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  visibility: var(--egdv-fx-was, hidden);
+  -webkit-text-fill-color: currentColor;
+  transform: translateY(-.45em);
+  animation-name: egdv-fxstrong-name-out;
+  animation-duration: 240ms;
+  animation-timing-function: ease-out;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] :is(.egd-talkfx-pulse, .egd-talkfx-name) { animation: none !important; }
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-desk-window-board.egd-talkfx-name[data-egd-fx-was]::before { content: none; }
+/* EGD-DESIGN-V9-FXSTRONG-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
