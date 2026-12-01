@@ -5675,6 +5675,87 @@
     } catch { return false; }
   }
   // EGD-DESIGN-V9-SHOWNOTTELL-JS-END
+  // EGD-DESIGN-V9-FLY-JS-BEGIN (lane FLY; philosophy P17, gaps V1/V2): with the look on, where a result went is shown by a short flight. A card
+  // that joins a Board sends a token from its head's Board label to that Board's entry in the left rail, which is marked once when the token lands
+  // (the other way, without a mark, when the card leaves); an automatic MemBrain record sends a dot from its new receipt line to the '기억 근거'
+  // button of the same chat, else to the dock entry that opens the memory window. The token is a fixed overlay on the document (no pointer events,
+  // hidden from assistive technology, gone within 700ms); no card, no camera and no scroll moves. Either end off screen: no flight. Reduced
+  // motion: no flight, only the mark at the far end. Look off: every helper returns before any lookup, write or timer.
+  let FlyFx = null;
+  try { FlyFx = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskFlyFx.sys.mjs'); } catch (error) { console.warn(TAG, 'design.flyFx', error); }
+  let flyFxOne = null;
+  const flyFxOn = () => typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+  function flyFx() {
+    try {
+      if (!FlyFx) return null;
+      flyFxOne ||= FlyFx.createFlyFx({
+        isOn: flyFxOn,
+        isReduced: () => prefersReducedMotion(),
+        viewport: () => ({ width: window.innerWidth, height: window.innerHeight }),
+        makeToken: (plan, kind) => {
+          const token = el('span', { class: FlyFx.FLY_TOKEN_CLASS, 'aria-hidden': 'true', data: { egdFly: kind } });
+          token.style.setProperty('--egd-fly-x', plan.x + 'px'); token.style.setProperty('--egd-fly-y', plan.y + 'px');
+          token.style.setProperty('--egd-fly-dx', plan.dx + 'px'); token.style.setProperty('--egd-fly-dy', plan.dy + 'px');
+          token.style.setProperty('--egd-fly-ms', plan.ms + 'ms');
+          (document.body || document.documentElement).appendChild(token);
+          return token;
+        },
+        setTimer: (fn, ms) => window.setTimeout(fn, ms), clearTimer: id => window.clearTimeout(id),
+      });
+      return flyFxOne;
+    } catch { return null; }
+  }
+  const flyFxRailEntry = boardId => Array.from(document.getElementById('egd-bag-boards')?.children || []).find(chip => chip.dataset?.boardId === boardId) || null;
+  // Called by addViewToBoard ('join') and removeViewFromBoard ('leave') once the change is made, right before the heads are written again (the
+  // places are read at once: the Board label, or the Board control beside it while no label is shown): projection is the Board joined or left.
+  function flyFxBoard(view, projection, way) {
+    try {
+      if (!flyFxOn() || !projection?.boardId) return false;
+      const shell = view?._deskWindowShell, entry = flyFxRailEntry(projection.boardId);
+      if (!shell || !entry) return false;
+      const head = [shell.boardMetadata, shell.boardMenu];
+      return way === 'leave' ? flyFx()?.fly({ from: entry, to: head, kind: 'board', pulse: false }) === true
+        : flyFx()?.fly({ from: head, to: entry, kind: 'board', arriveAt: () => flyFxRailEntry(projection.boardId) }) === true;
+    } catch { return false; }
+  }
+  // Called by the draw of an answer's receipt block. The MemBrain line of an answer this window has not shown a flight for, drawn while the ONTOFX
+  // mark of its conversation is live, is the new record (first the live line, later the stored one: one dot for both). A record taken back sends
+  // nothing: its button carries the dimming class, and its stored line is not a 'recorded' one. Lines drawn while no mark is live are only noted.
+  const flyFxSeen = new Map(); // conversationId → Set(answerId)
+  const flyFxNext = new Map(); // conversationId → { line, answerId, stored }: the newest candidate of this draw
+  function flyFxReceipt(block, conversationId, answerId) {
+    try {
+      if (!flyFxOn() || !block || !conversationId || !answerId) return false;
+      const line = block.querySelector('[data-testid="chat-membrain-receipt"]:is([data-state="recorded"], [data-state="live"])');
+      if (!line) return false;
+      let seen = flyFxSeen.get(conversationId);
+      if (!seen) { if (flyFxSeen.size >= 200) flyFxSeen.delete(flyFxSeen.keys().next().value); flyFxSeen.set(conversationId, seen = new Set()); }
+      if (seen.has(answerId)) return false;
+      const stored = line.dataset.state === 'recorded';
+      if (typeof memoryFx !== 'function' || typeof MemoryFx === 'undefined' || memoryFx()?.waiting(MemoryFx.memoryFxId(conversationId)) !== true) { if (stored) seen.add(answerId); return false; }
+      const earlier = flyFxNext.get(conversationId);
+      if (earlier?.stored && earlier.answerId !== answerId) seen.add(earlier.answerId); // an older record first drawn now: not the new one
+      const first = flyFxNext.size === 0;
+      flyFxNext.set(conversationId, { line, answerId, stored });
+      if (first) window.requestAnimationFrame(() => {
+        const drawn = Array.from(flyFxNext.entries()); flyFxNext.clear();
+        for (const [id, next] of drawn) {
+          try {
+            if (!next.line.isConnected) continue;
+            const button = next.line.closest('.egd-chat-card')?.querySelector('.egd-codex-conversation-hud-head [data-eg-memory="open"]');
+            if (button?.classList.contains(MemoryFx.MEMFX_FADE_CLASS)) { flyFxSeen.get(id)?.add(next.answerId); continue; }
+            if (!button?.classList.contains(MemoryFx.MEMFX_GAIN_CLASS) && !next.stored) continue; // not known yet to be a record: its stored line decides
+            flyFxSeen.get(id)?.add(next.answerId);
+            // the button already carries the ONTOFX ring: the dot lands on it without a second mark; the dock entry is marked once
+            const dock = document.querySelector('#egd-dock [data-id="ontology"]');
+            if (!(button && flyFx()?.fly({ from: next.line, to: button, kind: 'memory', pulse: false }) === true) && dock) flyFx()?.fly({ from: next.line, to: dock, kind: 'memory' });
+          } catch {}
+        }
+      });
+      return true;
+    } catch { return false; }
+  }
+  // EGD-DESIGN-V9-FLY-JS-END
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
@@ -7291,6 +7372,7 @@
     if (change.from) markBoardMembershipDirty(state.boards.projections[change.from], 'board-member-move', view);
     bindViewToBoard(view, target, change.member);
     markBoardMembershipDirty(target, 'board-member-add', view);
+    if (typeof flyFxBoard === 'function') flyFxBoard(view, target, 'join'); // V9-FLY: a token flies from the head to the Board's rail entry (look on only)
     if (typeof talkFxBoardName === 'function') talkFxBoardName(view); // V9-FXSTRONG: the head shows the name change (look on only)
     syncAllDeskWindowBoardMetadata();
     refreshDeskMinimap();
@@ -7308,6 +7390,7 @@
     if (change.changed) applyBoardMembershipPatches(change);
     markBoardMembershipDirty(owner, 'board-member-remove', view);
     unbindViewFromBoard(view);
+    if (typeof flyFxBoard === 'function') flyFxBoard(view, owner, 'leave'); // V9-FLY: a token flies from the Board's rail entry back to the head (look on only)
     if (typeof talkFxBoardName === 'function') talkFxBoardName(view); // V9-FXSTRONG: the head shows the name change (look on only)
     syncAllDeskWindowBoardMetadata();
     refreshDeskMinimap();
@@ -16497,6 +16580,7 @@
             // Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO): the stored line of an automatic record is a quiet link to what it recorded (only a line whose bridge row names a target
             // has one). Done here, after the answer stack is assembled, so that assembly stays the base text.
             if (receiptBlock && autoReceipt?.target && typeof openOntologyRecord === 'function') membrainModule().linkReceipt(receiptBlock, autoReceipt, link => openOntologyRecord(membrainModule().recordOpenRequest(link, { conversationId: message.conversationId, answerId: message.answerId })));
+            if (receiptBlock && typeof flyFxReceipt === 'function') flyFxReceipt(receiptBlock, message.conversationId, message.answerId); // V9-FLY: a new automatic record sends a dot to where the memory is read (look on only)
             if (message.inputReferences?.length) messageStack.appendChild(el('button', {
               class: 'egd-codex-result-chip', data: { testid: 'chat-message-inputs', requestId: message.requestId || '' },
               onclick: () => openCodexActivityPanel(activeThread.id),

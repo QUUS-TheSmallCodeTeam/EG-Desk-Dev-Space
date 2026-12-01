@@ -14489,6 +14489,59 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual[data-egd-motion="reduce"] button[data-eg-memory="open"]:is(.egd-memfx-gain, .egd-memfx-fade) { animation: none !important; }
 /* EGD-DESIGN-V9-ONTOFX-END */
 
+/* EGD-DESIGN-V9-FLY-BEGIN */
+/* Ninth pass, lane FLY (philosophy P17, gaps V1/V2: show where a result went, without words). The surface makes one small token
+   on the document, only with the look on (EGDeskFlyFx.sys.mjs): a card that joins a Board sends it from the head's Board label
+   to that Board's entry in the left rail (the other way when it leaves), an automatic MemBrain record sends a smaller dot from
+   its receipt line to where the memory is read. The token is fixed, takes no pointer events, and is taken off by the surface
+   within 700ms; its start point, way and time are handed in as custom properties. The far end is marked once: an edge in the
+   existing accent colour that fades within 600ms. Nothing on the Desk changes size or place. With reduced motion the surface
+   makes no token (one made anyway is not shown) and the edge stands still until the surface takes the mark off. */
+@keyframes egdv-flyfx-go {
+  0% { transform: translate(-50%, -50%) scale(1); opacity: 0; }
+  15%, 80% { opacity: 1; }
+  100% { transform: translate(calc(-50% + var(--egd-fly-dx, 0px)), calc(-50% + var(--egd-fly-dy, 0px))) scale(0.6); opacity: 0; }
+}
+@keyframes egdv-flyfx-arrive {
+  0%, 35% { outline-color: var(--egd-primary); }
+  100% { outline-color: transparent; }
+}
+:root.egd-design-virtual .egd-flyfx-token {
+  position: fixed;
+  z-index: 2147483647;
+  left: var(--egd-fly-x, 0px);
+  top: var(--egd-fly-y, 0px);
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--egd-primary);
+  box-shadow: 0 0 0 3px var(--egdv-glow-soft);
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  animation-name: egdv-flyfx-go;
+  animation-duration: var(--egd-fly-ms, 280ms);
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+:root.egd-design-virtual .egd-flyfx-token[data-egd-fly="memory"] {
+  width: 6px;
+  height: 6px;
+  box-shadow: 0 0 0 2px var(--egdv-glow-soft);
+}
+:root.egd-design-virtual .egd-flyfx-arrive {
+  outline: 2px solid var(--egd-primary);
+  outline-offset: -2px;
+  animation-name: egdv-flyfx-arrive;
+  animation-duration: 600ms;
+  animation-timing-function: ease-out;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-flyfx-token { display: none !important; }
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-flyfx-arrive { animation: none !important; }
+/* EGD-DESIGN-V9-FLY-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
