@@ -1500,6 +1500,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(membrainOntology && process.env.EGDESK_MEMBRAIN_FACTS === 'on' ? { membrainCreate: true } : {}),
         // Flag EGDESK_CHAT_SETTINGS_BY_TALK (default off): the screen asks whether a finished turn's message changes the answering effort.
         ...(chatSettingsTalk ? { chatSettingsTalk: true } : {}),
+        // Flag EGDESK_MEMO_ASK_BY_TALK (default off): a memo question names its Agent with @이름 and the picker hides.
+        ...(process.env.EGDESK_MEMO_ASK_BY_TALK === 'on' ? { memoAskByTalk: true } : {}),
         // Round j (L70): the screen shows a Board's topic cards only while this is listed (EGDESK_PLACE_TOPICS=on, default off).
         ...(process.env.EGDESK_PLACE_TOPICS === 'on' ? { placeTopics: true } : {}),
         // Round k (L77): the screen shows and sets a Board Thread's Board only while this is listed (EGDESK_BOARD_THREAD_BIND=on, default off).

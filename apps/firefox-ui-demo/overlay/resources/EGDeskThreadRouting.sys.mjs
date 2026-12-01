@@ -229,6 +229,24 @@ export function mentionSegments(text, options = {}) {
 export const mentionsUser = (text, selfNames = USER_MENTION_NAMES) => mentionSpans(text, { selfNames, agentNames: [] }).some(span => span.kind === 'user');
 export const mentionedAgents = (text, agentNames) => [...new Set(mentionSpans(text, { selfNames: [], agentNames }).map(span => span.name))];
 
+// Flag EGDESK_MEMO_ASK_BY_TALK (default off): a memo question names the receiving Agent with @이름
+// (same mention reading as chat). Exactly one distinct Agent named and it is unambiguous -> that Agent;
+// otherwise the default Agent. The receipt is one line without buttons (the only new wording).
+export const MEMO_ASK_TALK_TEXT = name => `${name}에게 물었어요`;
+export const memoAskTalkEnabled = bridgeState => bridgeState?.capabilities?.memoAskByTalk === true;
+export function resolveMemoAskAgent(text, choices, defaultId) {
+  const list = (Array.isArray(choices) ? choices : []).filter(choice => choice && typeof choice.id === 'string' && typeof choice.name === 'string');
+  const fallback = list.find(choice => choice.id === defaultId) || list[0] || null;
+  const spans = mentionSpans(text, { selfNames: [], agentNames: list.map(choice => choice.name) });
+  const named = new Map();
+  for (const span of spans) {
+    const hits = span.profileId ? list.filter(choice => choice.id === span.profileId) : list.filter(choice => choice.name === span.name);
+    named.set(hits.length === 1 ? hits[0].id : `?${span.name}`, hits.length === 1 ? hits[0] : null);
+  }
+  const only = named.size === 1 ? [...named.values()][0] : null;
+  return only ? { agent: only, matched: true } : { agent: fallback, matched: false };
+}
+
 // The Board Thread's Agent names: every participant but the person.
 export const threadAgentNames = (thread, selfMember = '나') => (thread?.participants || []).filter(name => name && name !== selfMember);
 

@@ -13674,6 +13674,14 @@
   }
 
   // Round k (L77): a Board Thread's Board (chip, list name, Board menu item) shows only while the bridge reports capabilities.boardThreadBind (EGDESK_BOARD_THREAD_BIND=on, default off).
+  // Flag EGDESK_MEMO_ASK_BY_TALK (capabilities.memoAskByTalk, default off): a memo question names its Agent with @이름; the picker hides.
+  // A flag that arrives after the memo cards were drawn redraws them.
+  function bridgeMemoAskTalkField(bridgeState) {
+    const on = ThreadRouting.memoAskTalkEnabled(bridgeState);
+    if (on !== (state.codex?.memoAskTalkUi === true)) window.setTimeout(() => { try { for (const root of memoCards()) renderMemoCard(root); } catch {} }, 50);
+    return { memoAskTalkUi: on };
+  }
+
   function bridgeBoardThreadBindField(bridgeState) {
     // The update() that merges this field draws the chat again, so a flag that arrives after the Desk was restored is shown too.
     return { boardThreadBindUi: typeof BoardThread !== 'undefined' && BoardThread.boardThreadBindEnabled(bridgeState) };
@@ -18140,6 +18148,7 @@
           ...bridgeScreenMapField(bridgeState),
           ...bridgeMembrainOntologyField(bridgeState),
           ...bridgeBoardThreadBindField(bridgeState),
+          ...bridgeMemoAskTalkField(bridgeState),
           ...bridgeBoardChatRestoreField(bridgeState),
           ...bridgeDesignVirtualField(bridgeState),
         });
@@ -20668,6 +20677,7 @@
           ...bridgeScreenMapField(bridgeState),
           ...bridgeMembrainOntologyField(bridgeState),
           ...bridgeBoardThreadBindField(bridgeState),
+          ...bridgeMemoAskTalkField(bridgeState),
           ...bridgeBoardChatRestoreField(bridgeState),
           ...bridgeDesignVirtualField(bridgeState),
           });
@@ -23601,7 +23611,23 @@
     }
     const askButton = root.querySelector('.egd-memo-ask-send');
     const select = root.querySelector('.egd-memo-ask-agent');
-    if (select) {
+    if (state.codex?.memoAskTalkUi === true && select) {
+      // EGDESK_MEMO_ASK_BY_TALK: no picker; the receiver is read from @이름 in the question (else the default Agent).
+      select.hidden = true;
+      const resolved = ThreadRouting.resolveMemoAskAgent(root.querySelector('.egd-memo-ask-question')?.value || '', memoAgentChoices(), DEFAULT_CODEX_AGENT_PROFILE_ID).agent;
+      if (askButton) {
+        askButton.textContent = resolved ? `${resolved.name}에게 묻기` : 'Agent에게 묻기…';
+        askButton.disabled = !resolved || root.dataset.memoAsking === 'true';
+        askButton.dataset.agentId = resolved?.id || '';
+      }
+      let receipt = root.querySelector('.egd-memo-ask-receipt');
+      if (!receipt) {
+        receipt = el('div', { class: 'egd-memo-ask-receipt', role: 'status', hidden: true, data: { testid: 'memo-ask-receipt' } });
+        root.querySelector('.egd-memo-ask')?.after(receipt);
+      }
+      receipt.textContent = root._memoAskReceipt || '';
+      receipt.hidden = !root._memoAskReceipt;
+    } else if (select) {
       const choices = memoAgentChoices();
       const current = select.value;
       select.replaceChildren(el('option', { value: '' }, choices.length ? 'Agent 선택…' : 'Agent 목록 불러오는 중…'),
@@ -23728,18 +23754,23 @@
       onchange: () => { delete root._memoAskNotice; renderMemoCard(root); } });
     const question = el('input', { type: 'text', class: 'egd-memo-ask-question', placeholder: '질문 (선택)', 'aria-label': '질문', maxlength: String(MemoState.MEMO_LIMITS.question),
       data: { testid: 'memo-ask-question' },
-      oninput: () => { if (root._memoAskNotice) { delete root._memoAskNotice; renderMemoCard(root); } } });
+      oninput: () => { if (root._memoAskNotice || state.codex?.memoAskTalkUi === true) { delete root._memoAskNotice; renderMemoCard(root); } } });
     const askButton = el('button', { type: 'button', class: 'egd-memo-ask-send', disabled: true, data: { testid: 'memo-ask-send' },
       title: '선택한 Agent의 대화방으로 이 메모와 질문을 보냅니다. 저장만으로는 아무 Agent도 부르지 않습니다.',
       onclick: async (ev) => {
         ev.stopPropagation();
-        const agentId = askButton.dataset.agentId;
+        const talk = state.codex?.memoAskTalkUi === true;
+        const agentId = talk ? ThreadRouting.resolveMemoAskAgent(question.value, memoAgentChoices(), DEFAULT_CODEX_AGENT_PROFILE_ID).agent?.id : askButton.dataset.agentId;
         const choice = memoAgentChoices().find(item => item.id === agentId);
         if (!choice) { boardNotice('물어볼 Agent를 골라 주세요.'); return; }
         if (saveTimer) { clearTimeout(saveTimer); saveText(); }
         const submittedQuestion = question.value;
-        if (await askMemoAgent(root, { agentId: choice.id, agentName: choice.name, question: submittedQuestion })
-            && question.value === submittedQuestion) question.value = '';
+        if (talk) delete root._memoAskReceipt;
+        if (await askMemoAgent(root, { agentId: choice.id, agentName: choice.name, question: submittedQuestion })) {
+          if (question.value === submittedQuestion) question.value = '';
+          if (talk) root._memoAskReceipt = ThreadRouting.MEMO_ASK_TALK_TEXT(choice.name);
+        }
+        if (talk) renderMemoCard(root);
       } }, 'Agent에게 묻기…');
     const askRow = el('div', { class: 'egd-memo-ask', data: { testid: 'memo-ask' } }, select, question, askButton);
     // '대상 없음': the window this memo was on is closed. Shown by syncMemoLinkUi.

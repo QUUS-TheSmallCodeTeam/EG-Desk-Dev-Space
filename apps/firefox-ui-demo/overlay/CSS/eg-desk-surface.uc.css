@@ -13484,3 +13484,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 /* EGD-DESIGN-V8-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
+
+/* EGDESK_MEMO_ASK_BY_TALK: one-line receipt under the ask row (no buttons). */
+.egd-memo-ask-receipt { font-size: 11px; opacity: 0.7; padding: 2px 0; }
+.egd-memo-ask-receipt[hidden] { display: none; }
