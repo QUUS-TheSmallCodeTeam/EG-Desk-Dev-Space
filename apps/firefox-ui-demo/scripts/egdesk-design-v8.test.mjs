@@ -34,7 +34,9 @@ test('v8 is one marked block, the last one inside the look, right after v7', () 
   assert.equal(css.indexOf(BEGIN, begin + 1), -1, 'one begin marker');
   assert.equal(css.indexOf(END, end + 1), -1, 'one end marker');
   assert.equal(css.slice(css.indexOf(V7_END) + V7_END.length, begin).trim(), '', 'right after v7');
-  assert.equal(css.slice(end + END.length, lookEnd).trim(), '', 'the block sits right before the end of the look');
+  // Round n (Main): later canonical changes come as marked V9 blocks after v8 (`/* EGD-DESIGN-V9-NAME-BEGIN */ ... /* EGD-DESIGN-V9-NAME-END */`); nothing else follows v8.
+  const after = css.slice(end + END.length, lookEnd).replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '');
+  assert.equal(after.trim(), '', 'only marked V9 blocks sit between v8 and the end of the look');
 });
 
 test('every v8 rule is scoped to the root class and only touches the room list badge', () => {
