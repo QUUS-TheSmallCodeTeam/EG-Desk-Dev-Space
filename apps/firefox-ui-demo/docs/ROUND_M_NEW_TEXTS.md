@@ -59,6 +59,7 @@
 |---|---|---|---|
 | `NEW_THING_QUESTION`, `NEW_THING_KINDS`(real, other) | `helper/egdesk-membrain-facts.mjs` | 새 대상 판정 질문과 선택지 | L169 |
 | `NEW_THING_FACT_KINDS`(fact, other) | `helper/egdesk-membrain-facts.mjs` | `EGDESK_MEMBRAIN_NEW_THING`이 켜졌을 때 사실 kind 설명을 넓힘 | L169b |
+| `RESEARCH_SCOPE`, `NEW_THING_KINDS_RESEARCH`(real, other) | `helper/egdesk-membrain-facts.mjs` | `EGDESK_MEMBRAIN_RESEARCH`가 켜졌을 때 사실 kind의 fact와 새 대상 질문 real에 '일 때문에 조사하거나 들은 업체·시장 정보' 범위를 더하고 other를 일반 상식으로 좁힘(모델용, 화면 아님) | L215 |
 | `REMEMBER_PREV_QUESTION`, `REMEMBER_PREV_KINDS`(prev, other) | `helper/egdesk-membrain-facts.mjs` | 앞 답 기억 요청 판정(`membrain_remember_prev`). L193에서 가리킴 질문을 넓힘 | L169, L193 |
 | `REMEMBER_PREV_HEADING` | `helper/egdesk-membrain-facts.mjs` | 가리킴이 맞을 때 사실·진술 판정 입력에서 사람 말 뒤에 직전 답을 붙이는 머리말 | L193 |
 | `GUIDE_QUESTION`, `GUIDE_KINDS`, `GUIDE_TARGET_NOTE` | `helper/egdesk-membrain-facts.mjs` | `EGDESK_MEMBRAIN_GUIDE`가 켜졌을 때 사실 kind가 other인 턴에만 뒤따르는 질문(지침인가/아님, 대상 이름) | L200, L208 |
