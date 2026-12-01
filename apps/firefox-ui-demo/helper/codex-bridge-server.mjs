@@ -110,6 +110,7 @@ import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
 import { createSettingsTalk } from './egdesk-chat-settings-talk.mjs'
 import { createBoardBindTalk } from './egdesk-board-bind-talk.mjs'
+import { createBoardMembershipTalk } from './egdesk-board-membership-talk.mjs'
 import { createRunProjectTalk } from './egdesk-run-project-talk.mjs'
 import { seedScopeFromEnv } from './egdesk-ontology-seed-scope.mjs'
 import { agentScopeOn } from './egdesk-ontology-agent-scope.mjs'
@@ -891,7 +892,12 @@ const runProjectTalk = process.env.EGDESK_RUN_PROJECT_BY_TALK === 'on'
   : null
 if (procedureTalkOn()) pageToolsWiring?.setProcedureTalk?.({ on: () => procedureTalkOn() && procedureTalk !== null, note: args => procedureTalk?.note(args), toolNote: PROCEDURE_TALK_TOOL_NOTE })
 if (procedureTalkOn()) procedureTalk = createProcedureTalk({ enabled: () => procedureTalkOn(), procedures, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
-const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, boardBindTalk, runProjectTalk,
+// Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK (default off): a person's words in a DM that ask to put the focused card or the conversation's own chat card into a Board, take it out or take that back.
+const boardMembershipOn = () => process.env.EGDESK_BOARD_MEMBERSHIP_BY_TALK === 'on'
+const boardMembershipTalk = boardMembershipOn()
+  ? createBoardMembershipTalk({ enabled: boardMembershipOn, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
+  : null
+const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, boardBindTalk, runProjectTalk, ...(boardMembershipTalk ? { boardMembershipTalk } : {}),
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG=on, default off): the window's MemBrain log and its revert path.
   windowLog: () => process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on' })
 const handleMemoryEvidenceHttp = createMemoryEvidenceHttpHandler({ port: BRIDGE_PORT,
@@ -1520,6 +1526,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(chatSettingsTalk ? { chatSettingsTalk: true } : {}),
         // Flag EGDESK_BOARD_BIND_BY_TALK (default off; only with EGDESK_BOARD_THREAD_BIND): the Board chip and menu hide and a finished turn's message may change the Board Thread's Board.
         ...(boardBindTalk ? { boardBindByTalk: true } : {}),
+        // Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK (default off): a finished DM turn's message may change which Board the focused card or the conversation's own chat card belongs to.
+        ...(boardMembershipTalk ? { boardMembershipByTalk: true } : {}),
         // Flag EGDESK_RUN_PROJECT_BY_TALK (default off): the screen hides the run project chip behind one origin line and asks before a send whether the message names another project.
         ...(runProjectTalk ? { runProjectTalk: true } : {}),
         // Flag EGDESK_MEMO_ASK_BY_TALK (default off): a memo question names its Agent with @이름 and the picker hides.

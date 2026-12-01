@@ -13793,6 +13793,25 @@
     const on = ProcedureView.procedureTalkEnabled(bridgeState);
     return on || state.codex?.procedureTalkUi !== undefined ? { procedureTalkUi: on } : {};
   } // (end of the EGDESK_PROCEDURE_BY_TALK field)
+  // Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK (capability boardMembershipByTalk, default off): a finished DM turn may change the Board of the focused card or of the chat card by talk.
+  // Without the capability no key is added (the state object stays as it was); once it was on, a later off is written as false. (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+  function bridgeBoardMembershipTalkField(bridgeState) {
+    const on = BoardMembership.membershipTalkEnabled(bridgeState);
+    return on || state.codex?.boardMembershipTalkUi !== undefined ? { boardMembershipTalkUi: on } : {};
+  } // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+  // The facts of the screen for one question: the focused card and the chat card (names stay for the receipt), the open Boards, every View's Board. (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+  function boardMembershipTalkFacts() {
+    const views = [...document.querySelectorAll('.egd-desk-window')].filter(view => view.id && view.isConnected && !view.classList.contains('egd-canvas-shape')).map(view => ({ // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+      id: view.id, kind: cardKindForPersistence(view), title: minimapEntityTitle(view), projectionId: view.dataset.projectionId || null, eligible: !view.dataset.jointManaged && !!view._deskWindowShell })); // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+    return BoardMembership.membershipTalkFacts({ projections: state.boards.projections, views, focusedId: state.activeEntityId || null, selfId: state.codex?.chatCardEntityId || null });
+  } // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+  // A fresh answer is applied through the same functions the View bar's Board menu calls ('○○에 넣기', '○○에서 빼기'). (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+  function applyBoardMembershipTalk(result) {
+    const target = BoardMembership.membershipTalkTarget(result, state.boards.projections);
+    const view = target ? document.getElementById(target.viewId) : null; // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+    if (!view?.isConnected || !view.classList.contains('egd-desk-window') || view.classList.contains('egd-canvas-shape')) return false; // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+    return target.action === 'remove' ? removeViewFromBoard(view) : addViewToBoard(view, target.projectionId); // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+  } // (end of the EGDESK_BOARD_MEMBERSHIP_BY_TALK field)
 
   // Round i (L64): drawing a Board on the canvas shows only while the bridge reports capabilities.boardDraw (EGDESK_BOARD_DRAW=on).
   function bridgeBoardDrawField(bridgeState) {
@@ -14478,6 +14497,7 @@
     let membrainChat = null;
     let boardBindTalkChat = null; // flag EGDESK_BOARD_BIND_BY_TALK: the once-per-turn asker of 'connect this conversation to Board X / disconnect / take that back'
     let settingsTalkChat = null; // flag EGDESK_CHAT_SETTINGS_BY_TALK: the once-per-turn asker of 'answer more carefully / faster'
+    let boardMembershipTalkChat = null; // flag EGDESK_BOARD_MEMBERSHIP_BY_TALK: the once-per-turn asker of 'put this card into Board X / take it out / take that back' (DM only)
     let procedureTalkChat = null; // flag EGDESK_PROCEDURE_BY_TALK: the once-per-turn asker of 'does this message correct the conversation's procedure'
     let membrainLastCodex = null;
     let membrainLiveDrawn = new Set(); // round n: the receipts of this draw already shown under their own answer ('membrain/<conversation>/<run>', 'talk/…'); renewed at every draw
@@ -15993,6 +16013,17 @@
             const procReceiptAfter = answerFold?.parentNode === messageStack ? answerFold : (messageLine?.parentNode === messageStack ? messageLine : null);
             if (procReceiptLine && receiptBlock) receiptBlock.appendChild(procReceiptLine);
             else if (procReceiptLine) messageStack.insertBefore(procReceiptLine, procReceiptAfter ? procReceiptAfter.nextSibling : (meta?.parentNode === messageStack ? meta : null));
+            // Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK: the quiet receipt of a talk-made card Board change stays under its own answer, also after a redraw or restart.
+            const memberTalkRoom = message.role === 'assistant' && message.answerId && codex.boardMembershipTalkUi === true && typeof boardMembershipTalkChat !== 'undefined' && boardMembershipTalkChat && !BoardThread.isBoardRoom(activeThread)
+              ? ChatState.localClientThreadId(activeThread) : null; // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+            const memberTalkReceipt = memberTalkRoom ? boardMembershipTalkChat.receiptFor(memberTalkRoom, message.answerId) : null;
+            if (memberTalkReceipt) {
+              const memberTalkLine = el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-board-membership-talk-receipt', answerId: message.answerId } }, el('span', {}, memberTalkReceipt.text));
+              // Round n: with the receipt block present the line joins it; otherwise it sits right under the answer bubble, above the suggestion buttons. (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+              const memberTalkAfter = answerFold?.parentNode === messageStack ? answerFold : (messageLine?.parentNode === messageStack ? messageLine : null);
+              if (receiptBlock) receiptBlock.appendChild(memberTalkLine);
+              else messageStack.insertBefore(memberTalkLine, memberTalkAfter ? memberTalkAfter.nextSibling : (meta?.parentNode === messageStack ? meta : null));
+            } // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
             if (briefingRequest) messageStack.insertBefore(briefingRequest, meta?.parentNode === messageStack ? meta : null);
             // CHAT-03: the @이름 chips sit right under the bubble, '스레드로 보냄' just above the time.
             if (mentionRow) messageStack.insertBefore(mentionRow, messageLine.nextSibling);
@@ -16172,6 +16203,24 @@
             if (bindEntry?.status === 'receipt' && !boardBindTalkChat.receiptFor(bindRoomId, run.answerId)) conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-board-bind-talk-receipt', runId: run.runId } }, el('span', {}, bindEntry.text)));
           }
         }
+        if (codex.boardMembershipTalkUi === true && run && run.runId && typeof boardMembershipTalkChat !== 'undefined' && !BoardThread.isBoardRoom(activeThread)) {
+          // Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK: words in a DM that ask to put this card into a Board, take it out or take that back change the card's Board; one quiet receipt line, no buttons.
+          const memberTalkRoomId = ChatState.localClientThreadId(activeThread);
+          boardMembershipTalkChat ||= membrainModule().createBoardMembershipTalkController({ fetch: (...args) => fetch(...args), apply: result => { applyBoardMembershipTalk(result); }, invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); } });
+          if (memberTalkRoomId) {
+            void boardMembershipTalkChat.loadReceipts(memberTalkRoomId);
+            const memberTalkKey = `${memberTalkRoomId}/${run.runId}`;
+            if (run.status !== 'completed') boardMembershipTalkChat.watch(memberTalkKey); // only a turn seen running here is asked once it is finished
+            else if (boardMembershipTalkChat.due(memberTalkKey)) {
+              const memberTalkBody = BoardMembership.membershipTalkRequest({ run, thread: activeThread, dm: true, clientThreadId: memberTalkRoomId, facts: boardMembershipTalkFacts() });
+              if (memberTalkBody) void boardMembershipTalkChat.ensure(memberTalkKey, memberTalkBody);
+              else boardMembershipTalkChat.skip(memberTalkKey); // nothing to ask for this turn
+            } // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+            const memberTalkEntry = boardMembershipTalkChat.entry(memberTalkKey);
+            // the persisted line under its own answer (message loop) replaces the live one below once the bridge lists it (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+            if (memberTalkEntry?.status === 'receipt' && !boardMembershipTalkChat.receiptFor(memberTalkRoomId, run.answerId)) conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-board-membership-talk-receipt', runId: run.runId } }, el('span', {}, memberTalkEntry.text)));
+          } // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+        } // (end of the EGDESK_BOARD_MEMBERSHIP_BY_TALK block)
         if (codex.runProjectTalkUi === true && run) {
           // Flag EGDESK_RUN_PROJECT_BY_TALK: the request the person sent with "do this one in project Y" shows its receipt at once and keeps it under its answer (no buttons).
           const projectTalk = runProjectTalkController();
@@ -18305,6 +18354,7 @@
           ...bridgeBrowserStepsField(bridgeState),
           ...bridgeProceduresField(bridgeState),
           ...bridgeProcedureTalkField(bridgeState),
+          ...bridgeBoardMembershipTalkField(bridgeState),
           ...bridgeBoardDrawField(bridgeState),
           ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
@@ -20841,6 +20891,7 @@
             ...bridgeBrowserStepsField(bridgeState),
             ...bridgeProceduresField(bridgeState),
           ...bridgeProcedureTalkField(bridgeState),
+          ...bridgeBoardMembershipTalkField(bridgeState),
             ...bridgeBoardDrawField(bridgeState),
             ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),

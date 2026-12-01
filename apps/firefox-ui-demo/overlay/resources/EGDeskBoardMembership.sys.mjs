@@ -102,3 +102,52 @@ export function inPlaceBoardProjection(snapshot, projectionId) {
   projection.dirty = false;
   return projection;
 }
+
+// Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK (bridge capability boardMembershipByTalk, default off): in a DM the person's words may put the focused card or the
+// conversation's own chat card into an open Board, take it out, or take that back. The bridge asks the decision model once per finished turn; this is
+// the screen's part as pure rules: which cards and Boards are offered, and which menu action an answer means. Nothing here changes a Board on its own (D-V2).
+export const membershipTalkEnabled = bridgeState => bridgeState?.capabilities?.boardMembershipByTalk === true;
+const talkText = value => (typeof value === 'string' && value.trim() ? value.trim() : '');
+/** A Board's key in talk requests and receipts: its saved Board id (holds over a restart), else its projection id. */
+export const membershipTalkBoardKey = projection => talkText(projection?.boardId) || talkText(projection?.id) || null;
+const talkBoards = projections => projectionList(projections).filter(item => !item.jointAccess && membershipTalkBoardKey(item));
+
+/**
+ * membershipTalkFacts({ projections, views, focusedId, selfId }) → { cards, boards, membership }.
+ * views: the open Desk Windows as [{ id, kind, title, projectionId, eligible }] (eligible: may change its Board through the View bar menu).
+ * cards: only the focused card and the conversation's own chat card (one entry when they are the same card), each with its name for the receipt.
+ * boards: the open Boards the View bar menu offers. membership: { viewId: boardKey|null } of every eligible view (a fact check for taking back).
+ */
+export function membershipTalkFacts({ projections, views = [], focusedId = null, selfId = null } = {}) {
+  const open = talkBoards(projections);
+  const keyOf = projectionId => { const owner = projectionId != null ? open.find(item => item.id === projectionId) : null; return owner ? membershipTalkBoardKey(owner) : null; };
+  const boards = open.map(item => ({ id: membershipTalkBoardKey(item), title: titleOf(item) }));
+  const cards = [];
+  const membership = {};
+  for (const view of Array.isArray(views) ? views : []) {
+    if (!talkText(view?.id) || view.eligible !== true || Object.hasOwn(membership, view.id)) continue;
+    membership[view.id] = keyOf(view.projectionId);
+    const focused = view.id === focusedId;
+    const self = view.id === selfId;
+    if ((focused || self) && talkText(view.title)) cards.push({ id: view.id, kind: talkText(view.kind) || 'card', focused, self, boardId: membership[view.id], title: talkText(view.title) });
+  }
+  return { cards, boards, membership };
+}
+
+/** The request for a finished turn of a DM: the person's message and the facts above; null when there is nothing to ask (a Board Thread, an unfinished turn, nothing that could change). */
+export function membershipTalkRequest({ run, thread, dm = false, clientThreadId, facts } = {}) {
+  if (!run || run.status !== 'completed' || !run.runId || dm !== true || !talkText(clientThreadId) || !facts) return null;
+  const user = (thread?.messages || []).filter(m => m?.role === 'user').at(-1);
+  const message = String(user?.text ?? user?.content ?? '').trim();
+  if (!message || message.length > 4000) return null;
+  if (!facts.boards.length && !Object.values(facts.membership).some(Boolean)) return null;
+  return { message, clientThreadId, cards: facts.cards, boards: facts.boards, membership: facts.membership, turn: { ...(run.conversationId ? { conversationId: run.conversationId } : {}), runId: run.runId, ...(run.answerId ? { answerId: run.answerId } : {}) } };
+}
+
+/** What a bridge answer means on this screen: { action: 'add', viewId, projectionId } or { action: 'remove', viewId }, or null when the Board is not open any more. */
+export function membershipTalkTarget(result, projections) {
+  if (!talkText(result?.cardId)) return null;
+  if (result.boardId === null) return { action: 'remove', viewId: result.cardId };
+  const target = talkBoards(projections).find(item => membershipTalkBoardKey(item) === result.boardId);
+  return target ? { action: 'add', viewId: result.cardId, projectionId: target.id } : null;
+}
