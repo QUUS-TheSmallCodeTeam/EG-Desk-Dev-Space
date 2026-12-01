@@ -1,0 +1,220 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import { openOntologyStore } from './egdesk-ontology-store.mjs'
+import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
+import { MEMBRAIN_AUTO_TEXT } from './egdesk-membrain-auto.mjs'
+import { MEMBRAIN_FLAG_OPTIONS } from './egdesk-membrain-batch.mjs'
+import { MEMBRAIN_CONFLICT_TEXT, planConflict, priorFacts, conflictReceiptText } from './egdesk-membrain-conflict.mjs'
+
+// Flag EGDESK_MEMBRAIN_CONFLICT (round o, lane ONTOCONFLICT). Fake decision client and fake writer; made-up sentences, no real model.
+const seedGraph = JSON.parse(readFileSync(new URL('../overlay/resources/ontology/graph.json', import.meta.url), 'utf8'))
+const clone = value => JSON.parse(JSON.stringify(value))
+function conceptsOnly() {
+  const g = clone(seedGraph)
+  const docs = new Set(g.snapshots.map(s => s.id))
+  g.nodes = g.nodes.filter(n => !docs.has(n.id))
+  const ids = new Set(g.nodes.map(n => n.id))
+  g.edges = g.edges.filter(e => ids.has(e.source) && ids.has(e.target) && (e.declaredBy == null || ids.has(e.declaredBy)))
+  g.snapshots = []; g.occurrences = []; g.referenceEdges = []
+  g.nodeCount = g.nodes.length; g.edgeCount = g.edges.length
+  return g
+}
+const USAGE = Object.freeze({ inputTokens: 1, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 1 })
+const choice = (value, confidence = 0.95) => ({ type: 'choice', choice: value, confidence, probabilities: [{ value, probability: confidence }, { value: '__other', probability: 0.02 }] })
+const turnN = n => ({ conversationId: 'c1', runId: `r${n}`, answerId: `a${n}` })
+const OLD = 'OO 서버 메모리는 32GB다'
+const NEW = 'OO 서버 메모리는 64GB다'
+const FACTS = [OLD, NEW]
+function client(state, calls) {
+  return { decide: async request => {
+    calls.push(request)
+    if (state.throws && request.questions.some(q => q.name === 'membrain_fact_conflict')) throw new Error('down')
+    const answers = Object.create(null)
+    for (const q of request.questions) {
+      if (q.name === 'membrain_fact_conflict') answers[q.name] = choice(state.answer, state.confidence ?? 0.95)
+      else if (q.name === 'membrain_correction') answers[q.name] = choice('keep')
+      else if (q.name === 'membrain_fact_kind') answers[q.name] = choice(FACTS.some(f => request.input.startsWith(`Message:\n${f}`)) ? 'fact' : 'other')
+      else if (q.name === 'membrain_fact_target') answers[q.name] = choice(q.choices.map(c => c.value).find(v => v !== '목록에 없음'))
+      else if (q.name === 'statement') answers.statement = choice('neither')
+      else answers[q.name] = choice(q.choices.map(c => c.value).find(v => v === 'no listed plan') ?? q.choices[0].value)
+    }
+    return { answers, model: 'fake', usage: USAGE, latencyMs: 1 } } }
+}
+function fixture(t) {
+  const dir = realpathSync.native(mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'egdesk-membrain-conflict-')))
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') })
+  store.importGraph(conceptsOnly())
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }) })
+  return { store }
+}
+const waitJob = async (m, jobId) => { for (let i = 0; i < 200; i++) { const j = m.job(jobId); if (j && j.status !== 'running') return j; await new Promise(r => setTimeout(r, 5)) } throw new Error('job did not finish') }
+function make(fx, { auto = true, conflict = true, answer = 'replace', ...rest } = {}) {
+  const calls = []
+  const state = { answer, ...rest }
+  const m = createMembrainOntology({ enabled: () => true, factsEnabled: () => true, ...(auto ? { auto: () => true } : {}), ...(conflict ? { conflict: () => true } : {}), store: () => fx.store, client: client(state, calls),
+    writeText: async () => 'x' })
+  return { m, calls, state }
+}
+const conflictCalls = calls => calls.filter(c => c.questions.some(q => q.name === 'membrain_fact_conflict'))
+// one automatic record; returns the finished job
+async function record(m, message, n) { const p = await m.propose({ message, turn: turnN(n) }); assert.equal(p.status, 'proposal'); const job = await waitJob(m, p.jobId); assert.equal(job.status, 'done'); return { p, job } }
+// one record the person confirmed with a click (no AUTO)
+async function recordByClick(m, message, n) { const p = await m.propose({ message, turn: turnN(n) }); assert.equal(p.status, 'proposal'); const started = m.confirm({ proposalId: p.proposalId, turn: turnN(n) }); const job = await waitJob(m, started.jobId); assert.equal(job.status, 'done'); return job }
+const graphOf = fx => fx.store.readGraph()
+const factNodes = fx => graphOf(fx).nodes.filter(n => n.type === 'fact').sort((a, b) => (a.value === OLD ? -1 : 0) - (b.value === OLD ? -1 : 0))
+const relEdges = (fx, relation) => graphOf(fx).edges.filter(e => e.relation === relation)
+const withoutLog = g => { const c = clone(g); delete c.membrainLog; return c }
+
+test('a: replace - the new value is written, the old one stays as superseded with its date and both sources; the receipt says so', async t => {
+  const fx = fixture(t)
+  const { m, calls } = make(fx, { answer: 'replace' })
+  const first = await record(m, OLD, 1)
+  assert.equal(conflictCalls(calls).length, 0, 'no earlier value: no decision call')
+  const second = await record(m, NEW, 2)
+  assert.equal(conflictCalls(calls).length, 1)
+  const [oldNode, newNode] = factNodes(fx)
+  assert.equal(oldNode.value, OLD, 'the old value is kept verbatim'); assert.equal(newNode.value, NEW)
+  assert.equal(oldNode.supersededBy, newNode.id); assert.ok(oldNode.supersededAt)
+  const [edge] = relEdges(fx, 'supersedes')
+  assert.equal(edge.source, newNode.id); assert.equal(edge.target, oldNode.id); assert.equal(edge.kind, 'supersedes')
+  assert.equal(edge.newSource.changeId, second.job.changeId); assert.equal(edge.oldSource.changeId, first.job.changeId)
+  assert.ok(edge.at && edge.oldSource.at, 'dates of the change and of the old record')
+  assert.equal(relEdges(fx, 'contradicts').length, 0)
+  const row = graphOf(fx).membrainLog.find(r => r.changeId === second.job.changeId)
+  assert.equal(row.provenance.conflict, 'replace'); assert.equal(row.provenance.auto, true)
+  assert.match(second.job.receiptText, new RegExp(`^${MEMBRAIN_CONFLICT_TEXT.replaced('').trim()}`))
+  const list = await m.receipts({ conversationId: 'c1' })
+  assert.equal(list.receipts.find(r => r.changeId === second.job.changeId).text.startsWith(MEMBRAIN_CONFLICT_TEXT.replaced('')), true)
+  assert.equal(list.receipts.find(r => r.changeId === first.job.changeId).text.startsWith(MEMBRAIN_AUTO_TEXT.recorded('')), true)
+})
+
+test('b: add - the new fact stands next to the old one; nothing is marked and the receipt is the usual one', async t => {
+  const fx = fixture(t)
+  const { m, calls } = make(fx, { answer: 'add' })
+  await record(m, OLD, 1)
+  const second = await record(m, NEW, 2)
+  assert.equal(conflictCalls(calls).length, 1)
+  const nodes = factNodes(fx)
+  assert.equal(nodes.length, 2); for (const n of nodes) assert.equal(n.supersededBy, undefined)
+  assert.equal(relEdges(fx, 'supersedes').length + relEdges(fx, 'contradicts').length, 0)
+  const row = graphOf(fx).membrainLog.find(r => r.changeId === second.job.changeId)
+  assert.equal(row.provenance.conflict, undefined)
+  assert.equal(second.job.receiptText.startsWith(MEMBRAIN_AUTO_TEXT.recorded('')), true)
+})
+
+test('c: conflict - both stay and a contradicts relation carries both sources; an undecided answer is a conflict too', async t => {
+  for (const [answer, confidence] of [['conflict', 0.95], ['replace', 0.4]]) {
+    const fx = fixture(t)
+    const { m } = make(fx, { answer, confidence })
+    const first = await record(m, OLD, 1)
+    const second = await record(m, NEW, 2)
+    const [oldNode, newNode] = factNodes(fx)
+    assert.equal(oldNode.supersededBy, undefined, 'the old value is not replaced')
+    const [edge] = relEdges(fx, 'contradicts')
+    assert.equal(edge.source, newNode.id); assert.equal(edge.target, oldNode.id)
+    assert.equal(edge.newSource.changeId, second.job.changeId); assert.equal(edge.oldSource.changeId, first.job.changeId)
+    assert.equal(relEdges(fx, 'supersedes').length, 0)
+    assert.equal(second.job.receiptText.startsWith(MEMBRAIN_CONFLICT_TEXT.conflict('')), true)
+  }
+})
+
+test('d: a value the person confirmed is never replaced by an automatic one: the model says replace, the write is a conflict', async t => {
+  const fx = fixture(t)
+  const person = make(fx, { auto: false, conflict: false })
+  await recordByClick(person.m, OLD, 1)
+  const row0 = graphOf(fx).membrainLog.at(-1); assert.equal(row0.provenance.auto, undefined)
+  const { m, calls } = make(fx, { answer: 'replace' })
+  const second = await record(m, NEW, 2)
+  assert.equal(conflictCalls(calls).length, 1)
+  const [oldNode] = factNodes(fx)
+  assert.equal(oldNode.supersededBy, undefined); assert.equal(oldNode.value, OLD)
+  assert.equal(relEdges(fx, 'supersedes').length, 0); assert.equal(relEdges(fx, 'contradicts').length, 1)
+  assert.equal(graphOf(fx).membrainLog.find(r => r.changeId === second.job.changeId).provenance.conflict, 'conflict')
+  // the same holds for the pure function: a person-confirmed prior flips replace
+  const confirmed = priorFacts(graphOf(fx), oldNode.about)
+  assert.equal(confirmed[0].confirmedByPerson, true)
+  const plan = await planConflict({ graph: graphOf(fx), aboutId: oldNode.about, message: 'x', client: client({ answer: 'replace' }, []) })
+  assert.equal(plan.mode, 'conflict')
+})
+
+test('e: undo of the new record restores the previous state exactly (replace and conflict)', async t => {
+  for (const answer of ['replace', 'conflict']) {
+    const fx = fixture(t)
+    const { m } = make(fx, { answer })
+    await record(m, OLD, 1)
+    const before = withoutLog(graphOf(fx))
+    const beforeEdges = relEdges(fx, 'about').length
+    const second = await record(m, NEW, 2)
+    assert.notDeepEqual(withoutLog(graphOf(fx)), before)
+    const out = await m.revert({ changeId: second.job.changeId })
+    assert.equal(out.status, 'reverted', JSON.stringify(out))
+    assert.deepEqual(withoutLog(graphOf(fx)), before, `${answer}: graph equals the state before except the change log`)
+    assert.equal(factNodes(fx).length, 1); assert.equal('supersededBy' in factNodes(fx)[0], false); assert.equal(relEdges(fx, 'about').length, beforeEdges)
+    assert.ok(graphOf(fx).membrainLog.find(r => r.changeId === second.job.changeId).revertedAt)
+    const list = await m.receipts({ conversationId: 'c1' })
+    assert.equal(list.receipts.find(r => r.changeId === second.job.changeId).state, 'reverted')
+    assert.equal(fx.store.integrity().ok, true)
+  }
+})
+
+test('f: flag off - no decision question, nothing marked, the write is the same as before', async t => {
+  const fx = fixture(t)
+  const { m, calls } = make(fx, { conflict: false, answer: 'replace' })
+  await record(m, OLD, 1)
+  const second = await record(m, NEW, 2)
+  assert.equal(conflictCalls(calls).length, 0)
+  assert.equal(factNodes(fx).length, 2); assert.equal(factNodes(fx).some(n => 'supersededBy' in n), false)
+  assert.equal(relEdges(fx, 'supersedes').length + relEdges(fx, 'contradicts').length, 0)
+  const row = graphOf(fx).membrainLog.find(r => r.changeId === second.job.changeId)
+  assert.equal('conflict' in row.provenance, false); assert.deepEqual(row.changes, [])
+  assert.equal(second.job.receiptText.startsWith(MEMBRAIN_AUTO_TEXT.recorded('')), true)
+  // the flag needs AUTO: conflict on, auto off, records nothing by itself and asks nothing
+  const fx2 = fixture(t)
+  const solo = make(fx2, { auto: false, conflict: true })
+  await recordByClick(solo.m, OLD, 1); await recordByClick(solo.m, NEW, 2)
+  assert.equal(conflictCalls(solo.calls).length, 0)
+  assert.equal(MEMBRAIN_FLAG_OPTIONS.EGDESK_MEMBRAIN_CONFLICT, 'conflict')
+})
+
+test('g: one decision call only when a same-thing recorded value exists; a failed or missing answer writes as before; reverted or superseded values do not count', async t => {
+  const fx = fixture(t)
+  const { m, calls, state } = make(fx, { answer: 'add' })
+  const first = await record(m, OLD, 1)
+  assert.equal(conflictCalls(calls).length, 0)
+  await m.revert({ changeId: first.job.changeId })
+  await record(m, NEW, 2)
+  assert.equal(conflictCalls(calls).length, 0, 'the reverted value is not an earlier value')
+  state.throws = true
+  const third = await record(m, OLD, 3)
+  assert.equal(conflictCalls(calls).length, 1, 'one call even when it fails')
+  assert.equal(graphOf(fx).membrainLog.find(r => r.changeId === third.job.changeId).provenance.conflict, undefined)
+  assert.equal(factNodes(fx).length, 2)
+  // pure input: the call carries the message and the earlier value with its date, nothing else; no prior or no client means no call
+  const seen = []
+  const plain = await planConflict({ graph: graphOf(fx), aboutId: 'no-such', message: 'x', client: client({ answer: 'replace' }, seen) })
+  assert.deepEqual(plain, { mode: 'add', priors: [] }); assert.equal(seen.length, 0)
+  const withPrior = factNodes(fx)[0].about
+  await planConflict({ graph: graphOf(fx), aboutId: withPrior, message: NEW, client: client({ answer: 'add' }, seen) })
+  assert.equal(seen.length, 1); assert.equal(seen[0].questions.length, 1); assert.equal(seen[0].questions[0].type, 'choice')
+  assert.match(seen[0].input, /^Message:\n.+\n\nEarlier recorded value\(s\) of the same thing, oldest first:\n1\. \(\d{4}-\d\d-\d\d\) /)
+})
+
+test('h: the store refuses a conflict on a fact of another thing or an unknown one, and the receipt helper reads only the mark', async t => {
+  const fx = fixture(t)
+  const { m } = make(fx, { answer: 'add' })
+  await record(m, OLD, 1)
+  const graph = graphOf(fx)
+  const old = graph.nodes.find(n => n.type === 'fact')
+  const other = graph.nodes.find(n => n.id !== old.about && n.type !== 'fact' && n.snapshotId == null && n.timeSlice == null)
+  const args = { aboutConceptId: other.id, label: 'x · 사실', text: 'y', provenance: { confirmationId: 'z' } }
+  assert.throws(() => fx.store.applyFactNote({ ...args, conflict: { mode: 'replace', priors: [{ id: old.id }] } }), e => e.code === 'ONTOLOGY_CHANGE_REFUSED')
+  assert.throws(() => fx.store.applyFactNote({ ...args, conflict: { mode: 'replace', priors: [{ id: 'nope' }] } }), e => e.code === 'ONTOLOGY_CHANGE_REFUSED')
+  assert.throws(() => fx.store.applyFactNote({ ...args, conflict: { mode: 'swap', priors: [{ id: old.id }] } }), e => e.code === 'INVALID_ONTOLOGY_CHANGE')
+  assert.equal(factNodes(fx).length, 1, 'nothing was written')
+  assert.equal(conflictReceiptText({ provenance: {} }, 'S'), null)
+  assert.equal(conflictReceiptText({ provenance: { conflict: 'replace' } }, 'S'), MEMBRAIN_CONFLICT_TEXT.replaced('S'))
+  assert.equal(conflictReceiptText(null, 'S'), null)
+})
