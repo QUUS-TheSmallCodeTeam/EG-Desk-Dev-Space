@@ -773,3 +773,14 @@ CSS는 `EGD-DESIGN-V6-BEGIN`~`END`(VIRTUAL-END 바로 앞), 시험은 `scripts/e
 - 유지: 단추 자체, 높이(20px, 24px), `title`과 `aria-label`("소속 없음 · Board에 넣기", "저장한 절차 보기"), 누르면 열리는 메뉴. 너비는 글자만큼 줄지만 24px, 28px 밑으로는 줄지 않는다.
 - 방식: 켬일 때만 단추에 `data-egd-head-glyph`와 그림 자식(`.egd-head-glyph`, 인라인 `display: none`) 하나를 넣고 CSS 블록이 그림을 보이고 글자를 뺀다. 끔이면 단추에 아무것도 쓰지 않는다. 켬에서 끔으로 바뀌면 그림은 다음 동기화 전에도 보이지 않는다.
 - 다른 규칙과: 쉬는 카드에서는 7차(옅게), `EGDESK_DESIGN_QUIET_EMPTY`(안 보임), `EGDESK_DESIGN_HEADER_ONE`(브라우저, 터미널의 값 없는 소속 단추 옅게)이 단추 전체에 그대로 걸린다. 이 블록은 opacity, visibility를 쓰지 않는다.
+
+## 9차 UNSAVED: "저장 안 됨"은 글자로 한 곳 (라운드 n)
+
+근거는 비평 CRIT2-n 2번과 철학 P5, P7이다. Board 하나의 "저장 안 됨"이 상단 바 호박색 알약, Board 이름 줄 글자, 왼쪽 레일 점으로 세 번 나왔다. CSS는 `EGD-DESIGN-V9-UNSAVED-BEGIN` ~ `END`(겉모습 구간의 마지막 블록, FOCUSHEAD 뒤), 규칙은 `overlay/resources/EGDeskUnsavedMark.sys.mjs`, 시험은 `scripts/egdesk-design-v9-unsaved.test.mjs`다. 새 화면 문구 없음(이름 줄 점의 title은 그 표시의 글자 "저장 안 됨" 그대로).
+
+- 상단 바: 알약의 배경과 테두리를 빼고 흐린 글자(`--egd-on-surface-variant`, 500)로. 글자 크기 11px와 높이는 그대로. 창 폭 521px 이상에서는 눌려 줄지 않는다.
+- Board 이름 줄: "현재 Board"는 쉴 때 자리만 지키고 안 보이며, 이름 줄에 포인터나 초점이 오거나 그 메뉴가 열리면 보인다. 이름, 저장 안 됨 표시, "현재 Board" 순서로 놓여서 점이 이름 옆에 붙고 아무것도 움직이지 않는다.
+- 쓰는 Board의 이름 줄 "저장 안 됨": 상단 바가 같은 글자를 보여 주는 동안만 점 하나로 쉬고 글자는 title에 둔다. surface가 상단 바 배지를 고친 바로 뒤에 그 배지를 읽어 `data-egd-unsaved-dot="bar"`를 쓴다(글자 노드는 그대로라 읽기 도구는 글자를 읽는다).
+- 글자가 남는 곳: 상단 바가 화면에서 빠지는 세 상태(`egd-initial-browser-focus`, `egd-browser-fullscreen-active`, `egd-card-focus-active`), 창 폭 520px 이하, 상단 바 배지가 숨겨진 때, 쓰는 Board가 아닌 다른 Board의 저장 안 됨은 이름 줄 글자가 그대로다.
+- 손대지 않은 것: 레일 점, 저장 단추, 기록 실패와 [다시 기록].
+- 겉모습 끔: surface는 표시를 읽기만 하고 쓰지 않는다. 표식 구간과 호출 한 줄을 빼면 두 파일은 기준 커밋과 같다.
