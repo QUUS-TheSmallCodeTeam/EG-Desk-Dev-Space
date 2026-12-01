@@ -513,7 +513,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     try { graph = target.readGraph() } catch { return fail(job, 'store_unreadable') }
     if (!graph) return fail(job, 'no_ontology')
     if (sha(JSON.stringify(graph)) !== entry.graphHash) return fail(job, 'ontology_changed')
-    const provenance = { confirmationId: job.confirmationId, proposalId: entry.proposalId, confirmedAt: job.startedAt, turn, messageHash: entry.messageHash, source: 'membrain', ...(entry.auto ? { auto: true } : {}), ...screenProvenance(entry.message, turn) }
+    const provenance = { confirmationId: job.confirmationId, proposalId: entry.proposalId, confirmedAt: job.startedAt, turn, messageHash: entry.messageHash, source: 'membrain', ...(entry.auto ? { auto: true, ...(entry.autoSummary ? { autoSummary: entry.autoSummary } : {}) } : {}), ...screenProvenance(entry.message, turn) }
     // Round l: an Agent's report is that Agent's own record unless the person chose 'common' (entry.writeScope)
     const privateTo = entry.agent && entry.writeScope !== 'common' ? entry.agent : null
     let body, structureWrite = null, structureChange = null
@@ -717,7 +717,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     let out = result
     if (result?.status === 'proposal' && result.proposalId) {
       const entry = pending.get(result.proposalId)
-      if (entry) entry.auto = true
+      if (entry) { entry.auto = true; entry.autoSummary = autoSummary({ title: entry.title ?? null, kind: entry.kind, message: entry.message ?? String(args.message).trim() }) }
       const started = confirm({ proposalId: result.proposalId, turn: args.turn })
       if (started.status === 'running' && started.jobId) {
         const text = String(args.message).trim()
@@ -732,8 +732,27 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     return out
   }
 
+  // Flag EGDESK_MEMBRAIN_AUTO: the automatic records of one conversation, read from the change log, so a receipt line can be drawn again under its own answer after a redraw or restart.
+  // null when AUTO is off (the route then does not exist). A reverted record stays listed with state 'reverted'.
+  const MAX_RECEIPTS = 200
+  async function receipts({ conversationId } = {}) {
+    if (!autoOn()) return null
+    const wanted = typeof conversationId === 'string' ? conversationId.trim() : ''
+    if (!wanted || wanted.length > 200) return { status: 'ok', receipts: [] }
+    const target = await activeStore()
+    if (!target) return { status: 'ok', receipts: [] }
+    let log
+    try { log = target.changeLog() } catch { return { status: 'ok', receipts: [] } }
+    const rows = (Array.isArray(log) ? log : []).filter(row => row?.provenance?.auto === true && row.provenance.turn?.conversationId === wanted && row.provenance.turn.answerId && row.changeId).slice(-MAX_RECEIPTS)
+    return { status: 'ok', receipts: rows.map(row => {
+      const summary = typeof row.provenance.autoSummary === 'string' && row.provenance.autoSummary ? row.provenance.autoSummary : autoSummary({})
+      const reverted = !!row.revertedAt
+      return { changeId: row.changeId, answerId: String(row.provenance.turn.answerId), runId: String(row.provenance.turn.runId ?? ''), state: reverted ? 'reverted' : 'recorded', text: reverted ? MEMBRAIN_AUTO_TEXT.undone(summary) : MEMBRAIN_AUTO_TEXT.recorded(summary) }
+    }) }
+  }
+
   return {
-    propose, confirm,
+    propose, confirm, receipts,
     job: jobId => { const job = jobs.get(jobId); return job ? { jobId: job.jobId, status: job.status, kind: job.kind, ...(job.reason ? { reason: job.reason } : {}), ...(job.changeId ? { changeId: job.changeId } : {}), ...(job.doneText ? { doneText: job.doneText } : {}), ...(job.scope ? { scope: job.scope } : {}) } : null },
     async revert({ changeId } = {}) {
       if (!on()) return { status: 'disabled' }

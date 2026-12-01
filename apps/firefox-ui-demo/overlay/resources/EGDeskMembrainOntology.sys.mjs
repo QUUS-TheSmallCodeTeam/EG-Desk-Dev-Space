@@ -83,8 +83,11 @@ export function makeSleep(scope = globalThis) {
   });
 }
 
-export function createMembrainController({ fetch: doFetch, invalidate = () => {}, refreshOntology = () => {}, sleep = makeSleep() } = {}) {
+export const RECEIPT_RETRY_MS = 5000;
+
+export function createMembrainController({ fetch: doFetch, invalidate = () => {}, refreshOntology = () => {}, sleep = makeSleep(), now = Date.now } = {}) {
   const entries = new Map();
+  const receiptSlots = new Map(); // conversationId → { loading, failedAt, byAnswer: Map(answerId → { state, text, changeId }) }
   let markerPromise = null;
   const set = (key, entry) => { entries.set(key, entry); try { invalidate(); } catch { /* drawing only */ } };
   async function headers() {
@@ -96,7 +99,7 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
   }
   async function call(method, path, body) {
     const response = await doFetch(`${BRIDGE_BASE}/ontology/transitions/${path}`, { method, cache: 'no-store', credentials: 'omit', headers: await headers(), ...(body ? { body: JSON.stringify(body) } : {}) });
-    if (!response.ok) throw new Error('bridge');
+    if (!response.ok) throw Object.assign(new Error('bridge'), { status: response.status });
     return response.json();
   }
   return {
@@ -108,21 +111,46 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
       try {
         const next = entryFromPropose(await call('POST', 'propose', request));
         set(key, next);
-        if (next.status === 'auto') await this.waitAuto(key, next);
-        else if (next.status === 'receipt') { try { refreshOntology(); } catch { /* later */ } }
+        if (next.status === 'auto') await this.waitAuto(key, next, request?.turn?.conversationId);
+        else if (next.status === 'receipt') { try { refreshOntology(); } catch { /* later */ } void this.loadReceipts(request?.turn?.conversationId); }
       } catch { set(key, { status: 'none' }); }
     },
     // The bridge is writing on its own: nothing shows until the job is done, then one receipt line without buttons; a failure stays silent (nothing to confirm or retry).
-    async waitAuto(key, entry) {
+    async waitAuto(key, entry, conversationId) {
       try {
         for (let i = 0; i < JOB_POLL_MAX; i++) {
           await sleep(JOB_POLL_MS);
           const job = await call('GET', `jobs/${encodeURIComponent(entry.jobId)}`);
-          if (job?.status === 'done') { set(key, { status: 'receipt', text: entry.text }); try { refreshOntology(); } catch { /* later */ } return; }
+          if (job?.status === 'done') { set(key, { status: 'receipt', text: entry.text }); try { refreshOntology(); } catch { /* later */ } void this.loadReceipts(conversationId); return; }
           if (job?.status === 'failed') return set(key, { status: 'none' });
         }
       } catch { /* silent */ }
       set(key, { status: 'none' });
+    },
+    // Flag EGDESK_MEMBRAIN_AUTO: the persisted receipt of an answer (read from the bridge's change log, once per conversation), or null. Asking never blocks drawing.
+    receiptFor(conversationId, answerId) {
+      if (!conversationId || !answerId) return null;
+      const slot = receiptSlots.get(conversationId);
+      if (slot?.off) return null; // 404: the bridge has no receipts route (AUTO off); never asked again in this window
+      if (!slot || (!slot.loading && slot.failedAt && now() - slot.failedAt >= RECEIPT_RETRY_MS)) { void this.loadReceipts(conversationId); return slot?.byAnswer.get(answerId) || null; }
+      return slot.byAnswer.get(answerId) || null;
+    },
+    async loadReceipts(conversationId) {
+      if (!conversationId) return;
+      const slot = receiptSlots.get(conversationId) || { loading: false, failedAt: 0, byAnswer: new Map() };
+      receiptSlots.set(conversationId, slot);
+      if (slot.loading || slot.off) return;
+      slot.loading = true;
+      try {
+        const found = await call('GET', `receipts?conversationId=${encodeURIComponent(conversationId)}`);
+        const next = new Map();
+        for (const row of Array.isArray(found?.receipts) ? found.receipts : []) {
+          if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text && (row.state === 'recorded' || row.state === 'reverted')) next.set(row.answerId, { state: row.state, text: row.text, changeId: row.changeId || null });
+        }
+        const changed = JSON.stringify([...next]) !== JSON.stringify([...slot.byAnswer]);
+        slot.byAnswer = next; slot.failedAt = 0;
+        if (changed) { try { invalidate(); } catch { /* drawing only */ } }
+      } catch (error) { if (error?.status === 404) slot.off = true; else slot.failedAt = now(); } finally { slot.loading = false; }
     },
     // scope 'common' (the promote button, Agent-only proposals only): write to the common layer instead of the Agent's own record
     promote(key, turn) { return this.confirm(key, turn, 'common'); },

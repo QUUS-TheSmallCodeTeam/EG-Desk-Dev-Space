@@ -14391,6 +14391,14 @@
     // Round j (L71): the confirmation line under an answer that reported a finished or dropped plan (flag EGDESK_MEMBRAIN_ONTOLOGY; absent capability: never created).
     let membrainChat = null;
     let membrainLastCodex = null;
+    // The one MemBrain controller of this window (the live chip under the newest answer and the persisted receipt lines share it).
+    function membrainModule() { return ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMembrainOntology.sys.mjs'); }
+    function membrainController() {
+      const Membrain = membrainModule();
+      membrainChat ||= Membrain.createMembrainController({ fetch: (...args) => fetch(...args), sleep: ms => new Promise(resolve => window.setTimeout(resolve, ms)), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); },
+        refreshOntology: () => { for (const card of document.querySelectorAll('.egd-ontology-card')) card._ontologyReload?.(); } });
+      return membrainChat;
+    }
     let pendingMessageScroll = null;
     // A43: an answer arrived below while 대표님 reads further up ({ threadId, messageId }).
     let newMessageNotice = null;
@@ -15840,6 +15848,11 @@
             const messageStack = el('div', { class: 'egd-codex-message-stack' }, roleLabel, messageLine, answerFold, computerLine, resultRow, briefingControl, meta);
             // L69: the place chips sit under the answer's result chips.
             if (placeNavRow) messageStack.insertBefore(placeNavRow, resultRow?.parentNode === messageStack ? resultRow.nextSibling : briefingControl?.parentNode === messageStack ? briefingControl : meta?.parentNode === messageStack ? meta : null);
+            // Flag EGDESK_MEMBRAIN_AUTO: the quiet receipt of an automatic record stays under its own answer (no buttons), also after a redraw or restart.
+            const autoReceipt = message.role === 'assistant' && message.answerId && message.conversationId && codex.membrainOntologyUi === true
+              ? membrainController().receiptFor(message.conversationId, message.answerId) : null;
+            if (autoReceipt) messageStack.insertBefore(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-membrain-receipt', answerId: message.answerId, state: autoReceipt.state } },
+              el('span', {}, autoReceipt.text)), meta?.parentNode === messageStack ? meta : null);
             if (briefingRequest) messageStack.insertBefore(briefingRequest, meta?.parentNode === messageStack ? meta : null);
             // CHAT-03: the @이름 chips sit right under the bubble, '스레드로 보냄' just above the time.
             if (mentionRow) messageStack.insertBefore(mentionRow, messageLine.nextSibling);
@@ -15989,13 +16002,14 @@
           class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-topic-answer-notice', runId: run.runId },
         }, el('strong', {}, answerNotice.title), el('span', {}, answerNotice.detail.text)));
         if (codex.membrainOntologyUi === true && run) {
-          const Membrain = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMembrainOntology.sys.mjs');
-          membrainChat ||= Membrain.createMembrainController({ fetch: (...args) => fetch(...args), sleep: ms => new Promise(resolve => window.setTimeout(resolve, ms)), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); },
-            refreshOntology: () => { for (const card of document.querySelectorAll('.egd-ontology-card')) card._ontologyReload?.(); } });
+          const Membrain = membrainModule();
+          membrainController();
           const membrainKey = `${run.conversationId}/${run.runId}`;
           const proposeBody = Membrain.proposeRequest({ run, messages: activeThread.messages, create: codex.membrainCreateUi === true });
           if (proposeBody) void membrainChat.ensure(membrainKey, proposeBody);
-          const chip = Membrain.chipView(membrainChat.entry(membrainKey));
+          const chipEntry = membrainChat.entry(membrainKey);
+          // the persisted receipt line under this very answer replaces the live one (the same words); a cancelling message's receipt has no row of its own and stays
+          const chip = codex.membrainAutoUi === true && chipEntry?.status === 'receipt' && membrainChat.receiptFor(run.conversationId, run.answerId) ? null : Membrain.chipView(chipEntry);
           if (chip) conversation.appendChild(el('div', {
             class: chip.tone === 'error' ? 'egd-codex-error egd-codex-run-error' : 'egd-codex-run-status', role: chip.tone === 'error' ? 'alert' : 'status',
             data: { testid: 'chat-membrain-ontology', tone: chip.tone, runId: run.runId },
