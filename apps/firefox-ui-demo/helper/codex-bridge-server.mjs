@@ -108,6 +108,7 @@ import { createAnnotationToolProvider } from './egdesk-annotation-tool-provider.
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
 import { createSettingsTalk } from './egdesk-chat-settings-talk.mjs'
+import { createBoardBindTalk } from './egdesk-board-bind-talk.mjs'
 import { seedScopeFromEnv } from './egdesk-ontology-seed-scope.mjs'
 import { agentScopeOn } from './egdesk-ontology-agent-scope.mjs'
 import { createOntologyHttpHandler, ontologyHealth, openBoundOntologyStore, ontologyStoragePaths, readOntologyProfileBinding } from './egdesk-ontology-http.mjs'
@@ -875,7 +876,12 @@ const membrainOntology = process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
 const chatSettingsTalk = process.env.EGDESK_CHAT_SETTINGS_BY_TALK === 'on'
   ? createSettingsTalk({ enabled: () => process.env.EGDESK_CHAT_SETTINGS_BY_TALK === 'on', store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
   : null
-const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk,
+// Flag EGDESK_BOARD_BIND_BY_TALK (default off; only with EGDESK_BOARD_THREAD_BIND): a person's words that ask to connect this Board Thread to a Board, disconnect it or take that back.
+const boardBindOn = () => process.env.EGDESK_BOARD_BIND_BY_TALK === 'on' && process.env.EGDESK_BOARD_THREAD_BIND === 'on'
+const boardBindTalk = boardBindOn()
+  ? createBoardBindTalk({ enabled: boardBindOn, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
+  : null
+const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, boardBindTalk,
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG=on, default off): the window's MemBrain log and its revert path.
   windowLog: () => process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on' })
 const handleMemoryEvidenceHttp = createMemoryEvidenceHttpHandler({ port: BRIDGE_PORT,
@@ -1500,6 +1506,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(membrainOntology && process.env.EGDESK_MEMBRAIN_FACTS === 'on' ? { membrainCreate: true } : {}),
         // Flag EGDESK_CHAT_SETTINGS_BY_TALK (default off): the screen asks whether a finished turn's message changes the answering effort.
         ...(chatSettingsTalk ? { chatSettingsTalk: true } : {}),
+        // Flag EGDESK_BOARD_BIND_BY_TALK (default off; only with EGDESK_BOARD_THREAD_BIND): the Board chip and menu hide and a finished turn's message may change the Board Thread's Board.
+        ...(boardBindTalk ? { boardBindByTalk: true } : {}),
         // Flag EGDESK_MEMO_ASK_BY_TALK (default off): a memo question names its Agent with @이름 and the picker hides.
         ...(process.env.EGDESK_MEMO_ASK_BY_TALK === 'on' ? { memoAskByTalk: true } : {}),
         // Round j (L70): the screen shows a Board's topic cards only while this is listed (EGDESK_PLACE_TOPICS=on, default off).

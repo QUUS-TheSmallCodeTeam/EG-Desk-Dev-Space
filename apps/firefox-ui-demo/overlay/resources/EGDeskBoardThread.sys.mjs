@@ -672,6 +672,28 @@ export function boardBindChip(thread, boardTitles, on = true) {
   return { label: title || BOARD_BIND_TEXT.chipUnknown, title: BOARD_BIND_TEXT.chipTitleBound(title || BOARD_BIND_TEXT.chipUnknown), bound: true, boardId: id };
 }
 
+// Flag EGDESK_BOARD_BIND_BY_TALK (bridge capability boardBindByTalk, default off): the chip and its menu hide; the Board changes by talking.
+// The once-per-turn asker lives beside the other talk controllers (the bridge's ontology route and its profile marker).
+export { createBoardBindTalkController } from './EGDeskMembrainOntology.sys.mjs';
+export const boardBindTalkEnabled = bridgeState => bridgeState?.capabilities?.boardBindByTalk === true && boardThreadBindEnabled(bridgeState);
+
+/** The connected Board's name as plain words in a Board Thread's head: { title, boardId }, or null (no Board, a Board without a saved name, a DM). */
+export function boardBindHeadName(thread, boardTitles, on = true) {
+  const id = on === true ? boundBoardId(thread) : null;
+  const title = id ? text(boardTitles?.[id]) : '';
+  return title ? { title, boardId: id } : null;
+}
+
+/** The request for a finished turn of a Board Thread: the person's message and the saved Boards' ids and names; null when there is nothing to ask. */
+export function boardBindTalkRequest({ run, thread, clientThreadId, boardTitles } = {}) {
+  if (!run || run.status !== 'completed' || !run.runId || !isBoardRoom(thread) || !text(clientThreadId)) return null;
+  const user = (thread.messages || []).filter(m => m?.role === 'user').at(-1);
+  const message = String(user?.text ?? user?.content ?? '').trim();
+  if (!message || message.length > 4000) return null;
+  const boards = Object.entries(boardTitles || {}).filter(([id, title]) => boardIdText(id) && text(title)).map(([id, title]) => ({ id, title: text(title) }));
+  return { message, clientThreadId, boards, turn: { ...(run.conversationId ? { conversationId: run.conversationId } : {}), runId: run.runId, ...(run.answerId ? { answerId: run.answerId } : {}) } };
+}
+
 /** The Board's name beside a Board Thread in the chat list, or null. */
 export function boardListLabel(thread, boardTitles, on = true) {
   const id = boundBoardId(thread, on);

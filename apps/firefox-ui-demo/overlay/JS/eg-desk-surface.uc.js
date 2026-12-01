@@ -13684,7 +13684,9 @@
 
   function bridgeBoardThreadBindField(bridgeState) {
     // The update() that merges this field draws the chat again, so a flag that arrives after the Desk was restored is shown too.
-    return { boardThreadBindUi: typeof BoardThread !== 'undefined' && BoardThread.boardThreadBindEnabled(bridgeState) };
+    // Flag EGDESK_BOARD_BIND_BY_TALK (capability boardBindByTalk, default off): the Board chip and menu hide; the Board changes by talking.
+    return { boardThreadBindUi: typeof BoardThread !== 'undefined' && BoardThread.boardThreadBindEnabled(bridgeState),
+      boardBindTalkUi: typeof BoardThread !== 'undefined' && typeof BoardThread.boardBindTalkEnabled === 'function' && BoardThread.boardBindTalkEnabled(bridgeState) };
   }
 
   // Round l (L127): a Board's chat card reopens its conversation only while the bridge reports capabilities.boardChatRestore (EGDESK_BOARD_CHAT_RESTORE=on, default off).
@@ -14398,6 +14400,7 @@
     let deferredCodex = null;
     // Round j (L71): the confirmation line under an answer that reported a finished or dropped plan (flag EGDESK_MEMBRAIN_ONTOLOGY; absent capability: never created).
     let membrainChat = null;
+    let boardBindTalkChat = null; // flag EGDESK_BOARD_BIND_BY_TALK: the once-per-turn asker of 'connect this conversation to Board X / disconnect / take that back'
     let settingsTalkChat = null; // flag EGDESK_CHAT_SETTINGS_BY_TALK: the once-per-turn asker of 'answer more carefully / faster'
     let membrainLastCodex = null;
     // The one MemBrain controller of this window (the live chip under the newest answer and the persisted receipt lines share it).
@@ -14856,7 +14859,12 @@
       const bindOn = codex.boardThreadBindUi === true;
       const bindTitles = bindOn ? placeNavBoardTitles() : {};
       const boardListTextOf = (thread) => BoardThread.boardListLabel(thread, bindTitles, bindOn); // the Board name beside a Board Thread in the list
+      const bindTalkOn = bindOn && codex.boardBindTalkUi === true; // flag EGDESK_BOARD_BIND_BY_TALK: no chip, no menu; the connected Board's name as plain words
       const renderBoardBindChip = (thread) => {
+        if (bindTalkOn) {
+          const named = BoardThread.boardBindHeadName(thread, bindTitles, bindOn);
+          return named ? el('span', { class: 'egd-codex-conversation-recipient', title: named.title, data: { testid: 'chat-board-bind-name', boardId: named.boardId } }, named.title) : null;
+        }
         const chip = BoardThread.boardBindChip(thread, bindTitles, bindOn);
         if (!chip) return null;
         return el('button', {
@@ -15337,7 +15345,7 @@
           if (threadMenuOpen) {
             conversation.appendChild(renderThreadMenu(activeThread));
           }
-          if (bindOn && codex.boardBindMenu?.threadId === activeThread.id) conversation.appendChild(renderBoardBindMenu(activeThread));
+          if (bindOn && !bindTalkOn && codex.boardBindMenu?.threadId === activeThread.id) conversation.appendChild(renderBoardBindMenu(activeThread));
         } else {
           // CHAT-10: who is in this Board Thread — each member as a face and a
           // name, with a status dot only when a run of that Agent in this room
@@ -15522,7 +15530,7 @@
             memberRowWrap,
           ));
           if (codex.threadMenu?.threadId === activeThread.id) conversation.appendChild(renderThreadMenu(activeThread));
-          if (bindOn && codex.boardBindMenu?.threadId === activeThread.id) conversation.appendChild(renderBoardBindMenu(activeThread));
+          if (bindOn && !bindTalkOn && codex.boardBindMenu?.threadId === activeThread.id) conversation.appendChild(renderBoardBindMenu(activeThread));
           if (memberMenuPanel) conversation.appendChild(memberMenuPanel);
         }
         if (codex.engineMenu?.threadId === activeThread.id) conversation.appendChild(renderEnginePanel(activeThread));
@@ -15867,6 +15875,12 @@
               ? settingsTalkChat.receiptFor(message.conversationId, message.answerId) : null;
             if (talkReceipt) messageStack.insertBefore(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-settings-talk-receipt', answerId: message.answerId } },
               el('span', {}, talkReceipt.text)), meta?.parentNode === messageStack ? meta : null);
+            // Flag EGDESK_BOARD_BIND_BY_TALK: the quiet receipt of a talk-made Board change stays under its own answer, also after a redraw or restart.
+            const bindTalkRoom = message.role === 'assistant' && message.answerId && codex.boardBindTalkUi === true && typeof boardBindTalkChat !== 'undefined' && boardBindTalkChat && BoardThread.isBoardRoom(activeThread)
+              ? ChatState.localClientThreadId(activeThread) : null;
+            const bindTalkReceipt = bindTalkRoom ? boardBindTalkChat.receiptFor(bindTalkRoom, message.answerId) : null;
+            if (bindTalkReceipt) messageStack.insertBefore(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-board-bind-talk-receipt', answerId: message.answerId } },
+              el('span', {}, bindTalkReceipt.text)), meta?.parentNode === messageStack ? meta : null);
             if (briefingRequest) messageStack.insertBefore(briefingRequest, meta?.parentNode === messageStack ? meta : null);
             // CHAT-03: the @이름 chips sit right under the bubble, '스레드로 보냄' just above the time.
             if (mentionRow) messageStack.insertBefore(mentionRow, messageLine.nextSibling);
@@ -16031,6 +16045,20 @@
             class: button.id === 'confirm' ? 'egd-codex-chip egd-codex-chip-primary' : 'egd-codex-chip', data: { testid: `chat-membrain-ontology-${button.id}` },
             onclick: () => { void membrainChat[button.id]?.(membrainKey, proposeBody?.turn ?? { conversationId: run.conversationId, runId: run.runId, answerId: run.answerId }); },
           }, button.label))));
+        }
+        if (codex.boardBindTalkUi === true && run && BoardThread.isBoardRoom(activeThread)) {
+          // Flag EGDESK_BOARD_BIND_BY_TALK: words that ask to connect this Board Thread to a Board, disconnect it or take that back change its Board; one quiet receipt line, no buttons.
+          const bindRoomId = ChatState.localClientThreadId(activeThread);
+          boardBindTalkChat ||= BoardThread.createBoardBindTalkController({ fetch: (...args) => fetch(...args), apply: (boardId, threadId) => { void codexBridge.bindBoard(threadId, boardId); }, invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); } });
+          if (bindRoomId) {
+            void boardBindTalkChat.loadReceipts(bindRoomId);
+            const bindKey = `${bindRoomId}/${run.runId}`;
+            const bindBody = BoardThread.boardBindTalkRequest({ run, thread: activeThread, clientThreadId: bindRoomId, boardTitles: placeNavBoardTitles() });
+            if (bindBody) void boardBindTalkChat.ensure(bindKey, bindBody, activeThread.id);
+            const bindEntry = boardBindTalkChat.entry(bindKey);
+            // the persisted line under its own answer (message loop) replaces the live one below once the bridge lists it
+            if (bindEntry?.status === 'receipt' && !boardBindTalkChat.receiptFor(bindRoomId, run.answerId)) conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-board-bind-talk-receipt', runId: run.runId } }, el('span', {}, bindEntry.text)));
+          }
         }
         if (codex.chatSettingsTalkUi === true && run) {
           // Flag EGDESK_CHAT_SETTINGS_BY_TALK: words that ask for more careful or faster answers move this conversation's effort one step; one quiet receipt line, no buttons.

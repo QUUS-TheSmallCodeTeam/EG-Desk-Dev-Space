@@ -1069,6 +1069,34 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
       if (rows.length !== 1) return []
       return db.prepare("SELECT details_json FROM events WHERE local_conversation_id=? AND event='chat.settings.talk' ORDER BY seq DESC LIMIT 200").all(rows[0].local_conversation_id).map(r => parse(r.details_json)).filter(d => d && typeof d.runId === 'string' && typeof d.text === 'string').reverse()
     },
+    /**
+     * Flag EGDESK_BOARD_BIND_BY_TALK (default off in the callers): the receipt of a Board change made by talk, kept as 'chat.board.talk' events in the
+     * room's own history (one per run: answerId, action, the Board after and before, receipt text); no new table or column. A repeat of the same run
+     * returns the first record. Listed oldest first with turnsSince: how many human messages the room accepted after the record.
+     */
+    recordBoardBindTalk(input) {
+      ensureOpen(); shape(input, ['clientThreadId', 'runId', 'answerId', 'action', 'boardId', 'prevBoardId', 'text', 'ts'])
+      const row = requireThread(input.clientThreadId)
+      const optional = (value, name) => (value === null || value === undefined ? null : identifier(value, name))
+      if (!['bind', 'clear', 'undo'].includes(input.action)) fail('INVALID_CHAT_RECORD', 'action must be bind, clear or undo')
+      const details = { runId: identifier(input.runId, 'runId'), answerId: optional(input.answerId, 'answerId'), action: input.action, boardId: optional(input.boardId, 'boardId'), prevBoardId: optional(input.prevBoardId, 'prevBoardId'), text: identifier(input.text, 'text') }
+      const ts = stamp(input.ts)
+      return tx(() => {
+        const prior = q.event.get(row.local_conversation_id, `board-talk:${details.runId}`)
+        if (prior) return { ...parse(prior.details_json), inserted: false }
+        appendCore(row, { eventKey: `board-talk:${details.runId}`, ts, event: 'chat.board.talk', details })
+        return { ...details, inserted: true }
+      })
+    },
+    listBoardBindTalk(clientThreadId) {
+      ensureOpen()
+      const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
+      if (!row) return []
+      const later = db.prepare("SELECT COUNT(*) AS n FROM events WHERE local_conversation_id=? AND event='message.accepted' AND seq>?")
+      return db.prepare("SELECT seq, details_json FROM events WHERE local_conversation_id=? AND event='chat.board.talk' ORDER BY seq DESC LIMIT 200").all(row.local_conversation_id)
+        .map(r => ({ ...parse(r.details_json), turnsSince: Number(later.get(row.local_conversation_id, r.seq).n) }))
+        .filter(d => typeof d.runId === 'string' && typeof d.text === 'string').reverse()
+    },
     /** CHAT-10: the room's members in order: [{memberKey, kind, profileId, role, addedAt, label}]. */
     listRoomMembers(clientThreadId) { ensureOpen(); return roomAnswer(requireThread(clientThreadId)) },
     /**

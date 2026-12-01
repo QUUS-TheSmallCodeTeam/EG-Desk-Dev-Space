@@ -247,3 +247,59 @@ export function createSettingsTalkController({ fetch: doFetch, apply = () => {},
     },
   };
 }
+
+// Flag EGDESK_BOARD_BIND_BY_TALK (bridge capability boardBindByTalk): a finished turn's message of a Board Thread may ask to connect it to a Board,
+// disconnect it or take that back. The bridge asks the decision model once per turn and answers { status: 'bind'|'clear'|'undo', boardId, receiptText, apply };
+// the screen saves the Board through the same path the Board menu used and shows the receipt as one quiet line (no buttons).
+/** controller: ask once per turn; apply(boardId, threadId) is called only for a fresh change; entry(key) is { text } for the receipt line. */
+export function createBoardBindTalkController({ fetch: doFetch, apply = () => {}, invalidate = () => {} } = {}) {
+  const entries = new Map();
+  const slots = new Map();
+  let markerPromise = null;
+  const headers = async () => {
+    markerPromise ||= doFetch(MARKER_URL, { cache: 'no-store' }).then(r => (r.ok ? r.json() : Promise.reject(new Error('marker')))).then(m => {
+      if (m?.version !== 1 || !HEX.test(m.profileId || '') || !HEX.test(m.token || '')) throw new Error('marker');
+      return { 'Content-Type': 'application/json', 'X-EGDesk-Ontology-Profile': m.profileId, 'X-EGDesk-Ontology-Token': m.token };
+    });
+    try { return await markerPromise; } catch (error) { markerPromise = null; throw error; }
+  };
+  const CHANGES = ['bind', 'clear', 'undo'];
+  return {
+    entry: key => entries.get(key) || null,
+    // The persisted receipt of an answer (read once per Board Thread), or null; asking never blocks drawing.
+    receiptFor(clientThreadId, answerId) {
+      if (!clientThreadId || !answerId) return null;
+      const slot = slots.get(clientThreadId);
+      if (!slot) { void this.loadReceipts(clientThreadId); return null; }
+      return slot.byAnswer.get(answerId) || null;
+    },
+    async loadReceipts(clientThreadId) {
+      if (!clientThreadId || slots.has(clientThreadId)) return;
+      const slot = { byAnswer: new Map() };
+      slots.set(clientThreadId, slot);
+      try {
+        const response = await doFetch(`${BRIDGE_BASE}/ontology/board-bind-receipts?clientThreadId=${encodeURIComponent(clientThreadId)}`, { cache: 'no-store', credentials: 'omit', headers: await headers() });
+        if (!response.ok) throw new Error('bridge');
+        const found = await response.json();
+        for (const row of Array.isArray(found?.receipts) ? found.receipts : []) if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text) slot.byAnswer.set(row.answerId, { text: row.text, action: row.action || null });
+        if (slot.byAnswer.size) { try { invalidate(); } catch { /* drawing only */ } }
+      } catch { slots.delete(clientThreadId); }
+    },
+    async ensure(key, request, threadId) {
+      if (entries.has(key) || !request) return;
+      entries.set(key, { status: 'asking' });
+      try {
+        const response = await doFetch(`${BRIDGE_BASE}/ontology/board-bind-intent`, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: await headers(), body: JSON.stringify(request) });
+        if (!response.ok) throw new Error('bridge');
+        const result = await response.json();
+        const changed = CHANGES.includes(result?.status) && (result.boardId === null || typeof result.boardId === 'string') && typeof result.receiptText === 'string' && result.receiptText;
+        if (changed) {
+          if (result.apply === true) apply(result.boardId, threadId);
+          entries.set(key, { status: 'receipt', text: result.receiptText });
+          slots.delete(request?.clientThreadId);
+        } else entries.set(key, { status: 'none' });
+      } catch { entries.set(key, { status: 'none' }); }
+      try { invalidate(); } catch { /* drawing only */ }
+    },
+  };
+}
