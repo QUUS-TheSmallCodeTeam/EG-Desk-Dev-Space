@@ -9,7 +9,7 @@ import { procedureFlagOn } from './egdesk-browser-procedure.mjs'
 export const PROCEDURE_HTTP = Object.freeze({ base: '/v1/procedures', bodyBytes: 1024 * 1024 + 4096 })
 const ID = /^proc-[0-9a-f]{12,32}$/
 
-export function createProcedureHttp({ service, enabled = () => procedureFlagOn(), port = 39218 } = {}) {
+export function createProcedureHttp({ service, enabled = () => procedureFlagOn(), port = 39218, talk = null } = {}) {
   async function handle(req, res, url) {
     const base = PROCEDURE_HTTP.base
     if (url.pathname !== base && !url.pathname.startsWith(`${base}/`)) return false
@@ -45,6 +45,19 @@ export function createProcedureHttp({ service, enabled = () => procedureFlagOn()
       const days = Number(url.searchParams.get('days')) || undefined
       const clientThreadId = url.searchParams.get('clientThreadId') || null, cardId = url.searchParams.get('cardId') || null
       return reply(200, { runs: typeof svc.recentRuns === 'function' ? svc.recentRuns({ days, clientThreadId, cardId }) : [] })
+    }
+    // Flag EGDESK_PROCEDURE_BY_TALK (talk is null without it: these paths stay unknown ids, 404 as before):
+    //   POST /v1/procedures/talk { message, clientThreadId, turn } and POST /v1/procedures/talk/answer { pendingId, answer, turn } -> { status: 'changed'|'ask'|'none', ... }
+    //   GET /v1/procedures/talk/receipts?conversationId= -> { receipts: [{ runId, answerId, text }] }
+    const talking = sub.startsWith('talk') ? (typeof talk === 'function' ? talk() : talk) : null
+    if (talking && (sub === 'talk' || sub === 'talk/answer')) {
+      if (req.method !== 'POST') return allow('POST')
+      const data = await body(); if (!data) return true
+      try { return reply(200, await (sub === 'talk' ? talking.intent(data) : talking.answer(data))) } catch { return reply(200, { status: 'none' }) }
+    }
+    if (talking && sub === 'talk/receipts') {
+      if (req.method !== 'GET') return allow('GET')
+      return reply(200, { status: 'ok', receipts: talking.receipts(url.searchParams.get('conversationId') || '') })
     }
     if (!ID.test(sub)) return reply(404, { status: 'not-found' })
     if (req.method === 'GET') { const procedure = svc.get(sub); return procedure ? reply(200, { procedure }) : reply(404, { status: 'not-found' }) }

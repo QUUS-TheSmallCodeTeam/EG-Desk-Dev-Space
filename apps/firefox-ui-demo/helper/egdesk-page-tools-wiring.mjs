@@ -39,10 +39,11 @@ export function createPageToolsWiring({ env = process.env, getChat, ledger = nul
   // round g: the browser procedure tools (EGDESK_BROWSER_PROCEDURES=on and the procedure service host injected as `procedures`, an object or a getter); none otherwise
   // The host is read lazily (the bridge builds the service after this wiring): the tools exist once it is present.
   let built = null, builtFor = null
+  let procedureTalk = null // flag EGDESK_PROCEDURE_BY_TALK: set by the bridge (setProcedureTalk) only with that flag on; null otherwise and nothing below changes
   const liveProcedureTools = () => {
     try {
       const host = typeof procedures === 'function' ? procedures() : procedures
-      if (host !== builtFor) { builtFor = host; built = createProcedureTools({ procedures: host, env, browser: { reflexScope: (run, event, cardId) => provider().reflexScope(run, event, cardId) },
+      if (host !== builtFor) { builtFor = host; built = createProcedureTools({ procedures: host, env, ...(procedureTalk ? { talk: procedureTalk } : {}), browser: { reflexScope: (run, event, cardId) => provider().reflexScope(run, event, cardId) },
         onStep: (run, event) => { const hook = pageProvider?.runtime?.browserTaskStep; return typeof hook === 'function' ? hook(run, event, { taskId: event.taskId, cardId: event.cardId }) : getChat()?.browserTaskStep?.(run, event) } }) }
       return built
     } catch { return null }
@@ -50,5 +51,5 @@ export function createPageToolsWiring({ env = process.env, getChat, ledger = nul
   const procedureTools = procedureToolsEnabled(env) && procedures ? { get names() { return liveProcedureTools()?.names ?? [] }, get specs() { return liveProcedureTools()?.specs ?? [] }, handle: (run, event) => liveProcedureTools().handle(run, event) } : null
   pageProvider = createPageToolsProvider({ mode: () => 'on', browser, ledger, env, messageOf, ...(procedureTools ? { procedureTools } : {}),
     scopeOf: (run, event, cardId) => provider().reflexScope(run, event, cardId), ...(taskTool ? { taskTool } : {}) })
-  return { toolProviders: [pageProvider] }
+  return { toolProviders: [pageProvider], setProcedureTalk(host) { procedureTalk = host ?? null; builtFor = null; built = null } }
 }

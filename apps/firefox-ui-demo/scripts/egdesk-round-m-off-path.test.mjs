@@ -220,7 +220,7 @@ test('bridge: every capability key added after the base sits behind its own cond
   const lookLine = /^\.\.\.\(process\.env\.EGDESK_DESIGN_VIRTUAL === 'off' \? \{ designVirtual: false \} : process\.env\.EGDESK_DESIGN_VIRTUAL === 'on' \? \{ designVirtual: true \} : \{\}\),?$/
   for (const line of code) if (!lookLine.test(line)) assert.match(line, /^\.\.\.\(.+\? \{ [A-Za-z]+: true \} : \{\}\),?$/, `conditional spread only: ${line}`)
   assert.ok(code.some(line => lookLine.test(line)))
-  assert.deepEqual(code.filter(line => !lookLine.test(line)).map(line => line.match(/\{ ([A-Za-z]+): true \}/)[1]).sort(), ['chatSettingsTalk', 'memoAskByTalk', 'screenMap']) // 12-01: chatSettingsTalk (EGDESK_CHAT_SETTINGS_BY_TALK, default off) is a conditional spread like screenMap
+  assert.deepEqual(code.filter(line => !lookLine.test(line)).map(line => line.match(/\{ ([A-Za-z]+): true \}/)[1]).sort(), ['chatSettingsTalk', 'memoAskByTalk', 'procedureByTalk', 'screenMap']) // round n: procedureByTalk (EGDESK_PROCEDURE_BY_TALK, default off) is the same kind of conditional spread // 12-01: chatSettingsTalk (EGDESK_CHAT_SETTINGS_BY_TALK, default off) is a conditional spread like screenMap
 })
 
 test('bridge: the conditions are false with the flags unset (EGDESK_SCREEN_MAP); EGDESK_DESIGN_VIRTUAL unset adds no key (screen defaults on)', async () => {

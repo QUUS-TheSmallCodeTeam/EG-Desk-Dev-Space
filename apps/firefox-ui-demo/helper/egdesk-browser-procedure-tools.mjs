@@ -96,12 +96,16 @@ const summarize = p => !Array.isArray(p?.steps) ? { id: p?.id, name: p?.name, ho
  *   browser: { reflexScope(run, event, cardId) } (the Browser provider's own scope: callTool, client, authorizeDispatch)
  *   onStep(run, event): the browser.task.step frames of a run (the same hook as the browser task tool)
  */
-export function createProcedureTools({ procedures, browser, env = process.env, onStep = null, thresholds, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS, now = Date.now } = {}) {
+export function createProcedureTools({ procedures, browser, env = process.env, onStep = null, thresholds, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS, now = Date.now, talk = null } = {}) {
   if (!procedureToolsEnabled(env) || !procedures || ['list', 'get', 'save', 'update', 'captureDraft'].some(name => typeof procedures[name] !== 'function')) return null
   if (!browser || typeof browser.reflexScope !== 'function') throw new TypeError('the procedure tools need the Browser provider (reflexScope)')
   const t = decisionThresholds(thresholds)
   const busy = new Set()
   const cardsOf = run => (Array.isArray(run?.browserBinding?.cards) ? run.browserBinding.cards : [])
+  // Flag EGDESK_PROCEDURE_BY_TALK (talk = { on(), note(), toolNote }; null or off: nothing below runs): the conversation's procedure is told to the talk flow as a fact,
+  // and step removal / confirmation changes are left to it (the person's own message is judged once, after the answer), so a step is never changed twice.
+  const talkOn = () => { try { return talk?.on?.() === true } catch { return false } }
+  const tell = (run, procedureId, lastStepIndex) => { if (talkOn()) { try { talk.note({ clientThreadId: run?.clientThreadId ?? run?.conversationId ?? null, procedureId, ...(Number.isInteger(lastStepIndex) ? { lastStepIndex } : {}) }) } catch { /* a note only */ } } }
 
   async function runIt(run, event, args) {
     const picked = pickTaskCard(cardsOf(run), args.cardId)
@@ -120,6 +124,7 @@ export function createProcedureTools({ procedures, browser, env = process.env, o
         return out?.kind === 'act' ? out.option.item.element.ref : null
       } : null
       const result = await runProcedure({ procedure, cardId: picked.cardId, values: args.values ?? {}, fromStep: args.fromStep ?? null, confirmed: args.confirmed ?? [], tools: { callTool: scope.callTool }, decide, onStep, run })
+      tell(run, procedure.id, Number.isInteger(result?.index) && result.index >= 0 ? result.index : result?.status === 'done' ? procedure.steps.length - 1 : null)
       return reply({ ...result, procedureId: procedure.id, name: procedure.name, cardId: picked.cardId })
     } finally { busy.delete(key) }
   }
@@ -137,12 +142,14 @@ export function createProcedureTools({ procedures, browser, env = process.env, o
     const saved = await procedures.save(draft)
     const procedure = record(saved?.procedure) ? saved.procedure : saved
     if (saved?.ok === false || !record(procedure) || typeof procedure.id !== 'string') return fail('save_refused', Array.isArray(saved?.errors) ? String(saved.errors[0]).slice(0, 120) : undefined)
+    tell(run, procedure.id, null)
     return reply({ status: 'saved', ...summarize(procedure), personSteps: procedure.steps.filter(step => step.person).map(step => step.id), confirmSteps: procedure.steps.filter(step => step.confirm).map(step => step.id) })
   }
 
-  async function updateIt(args) {
+  async function updateIt(run, args) {
     const procedure = await procedures.get(args.procedureId)
     if (!record(procedure)) return fail('procedure_unknown')
+    if (talkOn()) { tell(run, procedure.id, null); if (args.removeSteps?.length || Object.keys(args.setConfirm ?? {}).length) return reply({ status: 'left_to_eg_desk', procedureId: procedure.id, note: talk.toolNote }) }
     const edited = applyProcedureEdit(procedure, args)
     if (edited.error) return fail(edited.error, edited.detail)
     const saved = await procedures.update(args.procedureId, edited.procedure)
@@ -162,7 +169,7 @@ export function createProcedureTools({ procedures, browser, env = process.env, o
         if (tool === PROCEDURE_TOOL_NAMES.list) return reply({ status: 'ok', procedures: (await procedures.list()).map(summarize) })
         if (tool === PROCEDURE_TOOL_NAMES.run) return await runIt(run, event, args)
         if (tool === PROCEDURE_TOOL_NAMES.save) return await saveIt(run, args)
-        return await updateIt(args)
+        return await updateIt(run, args)
       } catch { return fail('tool_failed') }
     },
   }

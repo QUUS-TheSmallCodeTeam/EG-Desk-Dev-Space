@@ -67,6 +67,8 @@ export function normalizeProcedure(raw, { now = Date.now() } = {}) {
   const stamp = ms(now) ? now : Date.now()
   out.createdAt = ms(raw.createdAt) ? raw.createdAt : stamp
   out.updatedAt = ms(raw.updatedAt) ? raw.updatedAt : stamp
+  // Flag EGDESK_PROCEDURE_BY_TALK: the count of versions made by talk (2 and up). Absent on every procedure that talk never changed, so those stay byte for byte as before.
+  if (Number.isInteger(raw.revision) && raw.revision >= 2 && raw.revision <= 1_000_000) out.revision = raw.revision
   if (record(raw.source)) {
     const source = {}
     for (const key of ['clientThreadId', 'cardId']) if (typeof raw.source[key] === 'string' && raw.source[key]) source[key] = raw.source[key].slice(0, 160)

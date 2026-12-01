@@ -55,6 +55,7 @@ import { createBrowserToolService } from './egdesk-browser-tool-runtime.mjs'
 import { procedureFlagOn } from './egdesk-browser-procedure.mjs'
 import { createProcedureService } from './egdesk-browser-procedure-service.mjs'
 import { createProcedureHttp } from './egdesk-browser-procedure-http.mjs'
+import { PROCEDURE_TALK_TOOL_NOTE, createProcedureTalk, procedureTalkOn } from './egdesk-procedure-talk.mjs'
 import { openDiskActJournal } from './egdesk-browser-procedure-disk-journal.mjs'
 import { PERSONAL_FLAGS_FILE, applyPersonalFlags, describePersonalFlags } from './egdesk-personal-flags.mjs'
 import { openDecisionBudgetStore } from './egdesk-decision-budget-store.mjs'
@@ -458,7 +459,9 @@ const procedureJournal = {
 const browserToolService = createBrowserToolService({ sendToUi: request => browserTransport.sendToUi(request), getOwnerKey: () => publicAuthIdentityKey(authState), ownerKeyFor: browserOwnerKeyFor, procedureJournal })
 let procedureService = null // set once the workflow store is open, and only with the flag on
 const procedures = () => (procedureFlagOn() ? procedureService : null)
-const procedureHttp = createProcedureHttp({ service: procedures, port: BRIDGE_PORT })
+// Flag EGDESK_PROCEDURE_BY_TALK (default off, needs EGDESK_BROWSER_PROCEDURES): a procedure is corrected by talking. The flow is made below, once the decision client exists.
+let procedureTalk = null
+const procedureHttp = createProcedureHttp({ service: procedures, port: BRIDGE_PORT, ...(procedureTalkOn() ? { talk: () => (procedureTalkOn() ? procedureTalk : null) } : {}) })
 const browserProvider = createCodexBrowserToolProvider({ transport: browserTransport, getOwnerKey: () => publicAuthIdentityKey(authState), ownerKeyFor: browserOwnerKeyFor, schemaReady: browserSchemaReady({ claudeLive: () => { try { return chat.claudeBrowserLive() === true } catch { return false } }, claudeReady: () => claudeEngine.isReady() && claudeEngine.capabilities().has('boundedQa'), codexReady: route => slotReadiness.qaReady(route?.engineProfileId) }), fixtureQa: fixtureBrowserQaFromEnv(process.env), service: browserToolService,
   watchPopupLoad: (cardId, url) => workflow?.watchPopupLoad(cardId, url),
   // DECISION_MODEL_CONTEXT_SETUP.md §3.3: egdesk_browser_reflex only with a key and mode 'on'.
@@ -875,6 +878,8 @@ const membrainOntology = process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
 const chatSettingsTalk = process.env.EGDESK_CHAT_SETTINGS_BY_TALK === 'on'
   ? createSettingsTalk({ enabled: () => process.env.EGDESK_CHAT_SETTINGS_BY_TALK === 'on', store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
   : null
+if (procedureTalkOn()) pageToolsWiring?.setProcedureTalk?.({ on: () => procedureTalkOn() && procedureTalk !== null, note: args => procedureTalk?.note(args), toolNote: PROCEDURE_TALK_TOOL_NOTE })
+if (procedureTalkOn()) procedureTalk = createProcedureTalk({ enabled: () => procedureTalkOn(), procedures, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
 const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk,
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG=on, default off): the window's MemBrain log and its revert path.
   windowLog: () => process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on' })
@@ -1486,6 +1491,8 @@ const bridgeServer = createServer(async (req, res) => {
         channelContext: true,
         ...(browserSteps.enabled() ? { browserSteps: true } : {}),
         ...(procedureFlagOn() ? { browserProcedures: true } : {}),
+        // Flag EGDESK_PROCEDURE_BY_TALK (default off): the screen rests the procedure editor behind "고급" and asks whether a finished turn's message corrects the conversation's procedure.
+        ...(procedureTalkOn() ? { procedureByTalk: true } : {}),
         // Round i (L64): drawing a Board on the canvas; the screen asks nothing else of the bridge (flag EGDESK_BOARD_DRAW=on, default off).
         ...(process.env.EGDESK_BOARD_DRAW === 'on' ? { boardDraw: true } : {}),
         // Round i (L65): the screen draws Agents on Boards only while this is listed (EGDESK_BOARD_AGENTS=on, default off).
