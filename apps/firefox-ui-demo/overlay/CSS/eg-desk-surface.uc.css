@@ -14713,6 +14713,28 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual[data-egd-motion="reduce"] .egd-flyfx-arrive { animation: none !important; }
 /* EGD-DESIGN-V9-FLY-END */
 
+/* EGD-DESIGN-V9-MOTIONALL-BEGIN */
+/* Ninth pass, lane MOTIONALL (philosophy P13, gap V4: with reduced motion the mark that says "this changed" must not go away
+   with the movement). Every change mark of the ninth pass was read one by one. The rings, edges and grounds of TALKFX,
+   FXSTRONG, ONTOFX, ONTOLINK, AGENTON and FLY already stand still for as long as the surface keeps their class on, and the
+   LOADSHAPE dots stand still. One mark had no still state: a receipt line made in this window only faded in, so with reduced
+   motion nothing said it was new. Here it carries a light accent ground for the same time the surface keeps its class on
+   (320ms), in both reduced settings: the Desk setting by the attribute, the system setting by the query below (the look's
+   one reduced-motion rule only stops movement and is left as it is). Paint only: no size, no place. Held by scripts/egdesk-design-v9-motionall.test.mjs. */
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-talkfx-in {
+  border-radius: 4px;
+  background-color: var(--egdv-fx-tint);
+  box-shadow: 0 0 0 3px var(--egdv-fx-tint);
+}
+@media not (prefers-reduced-motion: no-preference) {
+  :root.egd-design-virtual .egd-talkfx-in {
+    border-radius: 4px;
+    background-color: var(--egdv-fx-tint);
+    box-shadow: 0 0 0 3px var(--egdv-fx-tint);
+  }
+}
+/* EGD-DESIGN-V9-MOTIONALL-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
