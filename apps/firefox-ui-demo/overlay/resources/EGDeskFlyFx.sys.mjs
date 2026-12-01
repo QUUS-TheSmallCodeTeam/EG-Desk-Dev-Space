@@ -1,0 +1,110 @@
+// Round n design ninth pass (lane FLY; philosophy P17, gaps V1/V2): where a result went is shown by a short flight, not by a sentence.
+// A card that joins a Board sends a small token from its head's Board label to that Board's entry in the left rail (the other way when it
+// leaves); an automatic MemBrain record sends a dot from its receipt line to the place where the memory is read. The token is a fixed overlay
+// made by the window; nothing on the Desk moves (no card, no camera, no scroll). Either end off screen: no flight. Reduced motion: no flight,
+// only the mark at the far end. Look off: every call returns false before any read of a place or any write.
+// Pure: geometry from rects, no DOM lookups, no words; timers are handed in by the window (none of this scope's own).
+export const FLY_MIN_MS = 280;
+export const FLY_MAX_MS = 620;
+export const FLY_REMOVE_MAX_MS = 700; // a token never outlives this
+export const FLY_BASE_MS = 200; // the time of a flight of no length, before the clamp
+export const FLY_MS_PER_PX = 0.5;
+export const FLY_ARRIVE_MS = 600; // the CSS block's time of the mark at the far end (kept equal by the lane test)
+export const FLY_TOKEN_CLASS = 'egd-flyfx-token';
+export const FLY_ARRIVE_CLASS = 'egd-flyfx-arrive';
+export const FLY_KINDS = Object.freeze(['board', 'memory']);
+
+const num = value => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+const round1 = value => Math.round(value * 10) / 10;
+
+/** The middle of a rect ({ left, top, width, height }), or null when it is not a rect with a size. */
+export function rectCentre(rect) {
+  const left = num(rect?.left), top = num(rect?.top), width = num(rect?.width), height = num(rect?.height);
+  if (left === null || top === null || width === null || height === null || width <= 0 || height <= 0) return null;
+  return { x: left + width / 2, y: top + height / 2 };
+}
+
+/** True when the rect has a size and its middle lies inside the viewport ({ width, height }). A hidden element (no size) is never on screen. */
+export function rectOnScreen(rect, viewport) {
+  const centre = rectCentre(rect), width = num(viewport?.width), height = num(viewport?.height);
+  if (!centre || width === null || height === null || width <= 0 || height <= 0) return false;
+  return centre.x >= 0 && centre.y >= 0 && centre.x <= width && centre.y <= height;
+}
+
+/** The time of a flight over `distance` px: longer for a longer way, never under FLY_MIN_MS, never over FLY_MAX_MS. */
+export function flyDuration(distance) {
+  const d = num(distance);
+  if (d === null || d <= 0) return FLY_MIN_MS;
+  return Math.min(FLY_MAX_MS, Math.max(FLY_MIN_MS, Math.round(FLY_BASE_MS + d * FLY_MS_PER_PX)));
+}
+
+/**
+ * flightPlan({ from, to, viewport, reduced }) → null (either end off screen: nothing at all) or
+ * { x, y, dx, dy, ms, moves }: the start point, the way to the end point, the time, and whether a token flies (false with reduced motion).
+ */
+export function flightPlan({ from, to, viewport, reduced = false } = {}) {
+  if (!rectOnScreen(from, viewport) || !rectOnScreen(to, viewport)) return null;
+  const a = rectCentre(from), b = rectCentre(to);
+  const dx = b.x - a.x, dy = b.y - a.y;
+  return { x: round1(a.x), y: round1(a.y), dx: round1(dx), dy: round1(dy), ms: flyDuration(Math.hypot(dx, dy)), moves: reduced !== true };
+}
+
+/** When the token is taken off: with the end of its flight, never later than FLY_REMOVE_MAX_MS. */
+export const removeAfter = ms => Math.min(FLY_REMOVE_MAX_MS, Math.max(0, num(ms) ?? FLY_REMOVE_MAX_MS));
+
+/**
+ * createFlyFx({ isOn, isReduced, viewport, makeToken, setTimer, clearTimer }) → { fly }.
+ * fly({ from, to, kind, pulse, arriveAt }) → true when something was shown.
+ * - from / to: an element or a list of elements; the first one that is on screen is the end of the flight.
+ * - pulse (default true): the far end is marked once with FLY_ARRIVE_CLASS for FLY_ARRIVE_MS when the token lands (at once with reduced motion).
+ * - arriveAt(): the element to mark at landing, when the far end may have been drawn again meanwhile (falls back to the far end).
+ * - makeToken(plan, kind) → an object with remove(): the window makes the fixed overlay; this module only decides if and for how long.
+ */
+export function createFlyFx({ isOn, isReduced, viewport, makeToken, setTimer, clearTimer } = {}) {
+  const on = () => { try { return typeof isOn === 'function' && isOn() === true; } catch { return false; } };
+  const canTime = typeof setTimer === 'function';
+  const marked = new WeakMap(); // element → timer id
+  const rectOf = element => { try { return element?.getBoundingClientRect?.() || null; } catch { return null; } };
+  const pick = (ends, view) => {
+    for (const element of Array.isArray(ends) ? ends : [ends]) {
+      const rect = element ? rectOf(element) : null;
+      if (rect && rectOnScreen(rect, view)) return { element, rect };
+    }
+    return null;
+  };
+  const mark = element => {
+    try {
+      if (!element?.classList) return false;
+      const earlier = marked.get(element);
+      if (earlier !== undefined && typeof clearTimer === 'function') clearTimer(earlier);
+      element.classList.add(FLY_ARRIVE_CLASS);
+      marked.set(element, setTimer(() => { try { marked.delete(element); element.classList.remove(FLY_ARRIVE_CLASS); } catch { /* the element is gone */ } }, FLY_ARRIVE_MS));
+      return true;
+    } catch { return false; }
+  };
+  return {
+    fly({ from, to, kind = 'board', pulse = true, arriveAt = null } = {}) {
+      if (!on() || !canTime || !FLY_KINDS.includes(kind)) return false; // without a timer the token could never be taken off again
+      try {
+        const view = typeof viewport === 'function' ? viewport() : null;
+        const a = pick(from, view), b = a ? pick(to, view) : null;
+        if (!a || !b) return false;
+        let reduced = true;
+        try { reduced = typeof isReduced === 'function' ? isReduced() === true : false; } catch { reduced = true; }
+        const plan = flightPlan({ from: a.rect, to: b.rect, viewport: view, reduced });
+        if (!plan) return false;
+        const land = () => {
+          if (pulse !== true) return false;
+          let end = null;
+          try { end = typeof arriveAt === 'function' ? arriveAt() : null; } catch { end = null; }
+          return mark(end || b.element);
+        };
+        if (!plan.moves) return land();
+        const token = typeof makeToken === 'function' ? makeToken(plan, kind) : null;
+        if (!token) return land();
+        setTimer(() => { try { token.remove?.(); } catch { /* already gone */ } land(); }, removeAfter(plan.ms));
+        return true;
+      } catch { return false; }
+    },
+  };
+}
