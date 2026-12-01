@@ -2743,6 +2743,8 @@
     runProjectTalkChat ||= Talk.createRunProjectTalkController({ fetch: (...args) => fetch(...args), invalidate: () => { try { state.codexBridge?.redrawForRunProjectTalk?.(); } catch { /* drawing only */ } } });
     return runProjectTalkChat;
   }
+  // The send's one question is open for this room: a fact of the controller, which exists only once the capability was read as on (never created with the flag off, so this is false there).
+  function runProjectTalkAsking(threadId) { try { return runProjectTalkChat?.asking(threadId) === true; } catch { return false; } }
 
   function buildChatRequestProjectControl(thread, bridge) {
     void bridge.ensureRoomProjectDefault?.(thread.id);
@@ -16107,7 +16109,9 @@
         }
         const run = codexCurrentRun(activeThread);
         const threadRequests = Object.values(codex.chatProtocol.requests).filter(request => ChatState.requestBelongsToThread(request, activeThread));
-        const pending = threadRequests.find(request => ['submitting', 'unconfirmed'].includes(request.status));
+        const pending = threadRequests.find(request => ['submitting', 'unconfirmed'].includes(request.status))
+          // Flag EGDESK_RUN_PROJECT_BY_TALK: while the send's question is open the press already counts as a request on its way (the existing 'submitting' line; no new words).
+          || (typeof runProjectTalkAsking === 'function' && runProjectTalkAsking(activeThread.id) ? { status: 'submitting' } : undefined);
         const status = activeThread.preparingInput ? 'preparing-input' : activeThread.resuming ? 'restoring' : pending?.status || run?.status || 'ready';
         const statusText = bindingHeld ? '로컬 기록 · 연결 확인 필요' : activeThread.preparingInput ? '첨부 캡처 준비 중 · 아직 전송하지 않음' : activeThread.resuming ? '대화 상태 확인 중' : pending ? (pending.status === 'unconfirmed' ? '접수 상태 확인 필요' : '요청 보내는 중')
           : !run && codex.chatProtocol.unobservedPreviousRun ? '이전 연결의 실행 상태 미확인' : codexRunLabel(run);
@@ -16447,7 +16451,8 @@
               const roomProjectBlock = chatRoomProjectSendBlock(activeThread);
               // D1: an open early question of the working run takes one text reply; attachments and a project choice wait for the turn.
               const replyNow = (codex.replyOpen === true || codex.inRunMessageOpen === true) && !boardDestination && !activeThread.inputSources?.length && !activeThread.briefingInputs?.length && activeThread.requestProjectTarget == null;
-              const sendingBlocked = codex.isSending && !replyNow;
+              // Flag EGDESK_RUN_PROJECT_BY_TALK: a second press while the send's question is open meets the existing 'being sent' block and its reason.
+              const sendingBlocked = (codex.isSending || typeof runProjectTalkAsking === 'function' && runProjectTalkAsking(activeThread.id)) && !replyNow;
               sendButton.disabled = ChatState.nativeBindingHeld(activeThread) || nativeSendHeld || activeThread.preparingInput || sendingBlocked || !input.value.trim() || !readiness.ready || invalidProject || !!roomProjectBlock || boardPreview?.intent.ok === false;
               sendButton.title = boardPreview?.intent.error || (ChatState.nativeBindingHeld(activeThread) || nativeSendHeld ? '보관된 연결을 현재 계정에 자동 연결하지 않습니다'
                 : invalidProject ? CHAT_REQUEST_PROJECT_INVALID : roomProjectBlock || readiness.reason
@@ -20955,6 +20960,19 @@
       // '다시 시도' after a network failure: the same words go out once more on an
       // explicit click, only into an empty composer. Attachments are not re-sent.
       redrawForRunProjectTalk() { emit(); },
+      // Flag EGDESK_RUN_PROJECT_BY_TALK: the request whose question was open was not sent because the draft or the room moved. In the same room the existing 'input changed' line says so;
+      // a room that is no longer in front keeps one line with its untouched draft (RUN_PROJECT_TALK_TEXT.unsent), shown when the person returns and cleared by the next send.
+      runProjectTalkUnsent(threadId, binding) {
+        try {
+          const thread = getCodexThreadById(state.codex, threadId);
+          if (!thread) return;
+          if (state.codex.activeThreadId === threadId && ChatState.clientThreadBinding(thread) === binding) { showMemoManualSendNotice(thread, 'draft-edited'); return; }
+          const text = runProjectTalkModule()?.RUN_PROJECT_TALK_TEXT?.unsent;
+          if (typeof text !== 'string' || !text) return;
+          updateThreadById(threadId, current => ({ ...current, sendError: text }));
+          emit();
+        } catch { /* the notice only: nothing was sent either way */ }
+      },
       // Flag EGDESK_RUN_PROJECT_BY_TALK: the judgment sits right before the send because a run's folder is fixed when the run is dispatched; asking after the answer could only move the
       // NEXT request. Cost: one decision call before a DM send that has another Board to name (not asked otherwise). A pick becomes this request's run project through the same verified
       // per-request target the panel sets; none, unsure, a failure or a timeout sends exactly as before. Nothing here opens a blocked room.
@@ -20993,17 +21011,18 @@
               // The composer may be drawn again while the question is open; this send keeps its own watch of the room's identity for the same owner check.
               if (options.manualOwner) owner = this.captureManualSendOwner(threadId);
               talk.begin(threadId);
+              this.redrawForRunProjectTalk?.(); // the press shows at once as a request on its way
               try {
                 const read = await Promise.allSettled(plan.boards.map(board => this.readRequestProject(board.boardId)));
-                if (!unchanged()) return undefined; // the draft moved while the folders were read: nothing is sent, nothing is changed
+                if (!unchanged()) { this.runProjectTalkUnsent?.(threadId, binding); return undefined; } // the draft moved while the folders were read: nothing is sent, nothing is changed, and the person is told
                 const candidates = Talk.runProjectCandidates(plan, read.map(result => (result.status === 'fulfilled' ? result.value : null)));
                 if (candidates.length) {
                   const picked = await talk.pick({ message: plan.message, current: plan.current, candidates });
-                  if (!unchanged()) return undefined;
+                  if (!unchanged()) { this.runProjectTalkUnsent?.(threadId, binding); return undefined; }
                   const target = picked ? candidates[picked.index]?.target : null;
                   if (target && this.setRequestProjectTarget(threadId, target)) { held = { pickId: picked.pickId, text: picked.text, target }; talk.hold(threadId, held); }
                 }
-              } catch { /* the send goes on unchanged */ } finally { talk.end(threadId); }
+              } catch { /* the send goes on unchanged */ } finally { talk.end(threadId); this.redrawForRunProjectTalk?.(); }
             }
           }
           const result = await this.sendMessage(owner ? { ...done, manualOwner: owner } : done);
