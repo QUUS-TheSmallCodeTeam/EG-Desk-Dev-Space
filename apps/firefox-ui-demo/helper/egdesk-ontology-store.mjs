@@ -663,6 +663,83 @@ export class OntologyStore {
     }
   }
 
+  // Round m (L182, flag EGDESK_MEMBRAIN_MULTI_THING): one message states facts about several things. things: [{ aboutConceptId } | { newConcept: { label, body } }, each with label and text], at most 6, written in
+  // ONE transaction and ONE change record whose `added` lists every new concept, fact node and about edge, so revertChange() removes them all at once. A thing may be attached by id (an existing concept) or
+  // created; two entries naming the same concept are refused. Scope and checks are those of applyFactNote.
+  applyFactNotes({ things, scope = null, provenance, expectedGraphHash } = {}) {
+    this.#open();
+    if (!Array.isArray(things) || things.length < 1 || things.length > 6) fail('INVALID_ONTOLOGY_CHANGE', 'A multi-thing fact needs 1..6 things');
+    for (const item of things) {
+      if (!plain(item)) fail('INVALID_ONTOLOGY_CHANGE', 'Each thing must be an object');
+      if (item.newConcept !== undefined) {
+        const concept = item.newConcept;
+        if (item.aboutConceptId !== undefined) fail('INVALID_ONTOLOGY_CHANGE', 'give aboutConceptId or newConcept, not both');
+        if (!plain(concept) || typeof concept.label !== 'string' || !concept.label.trim() || concept.label !== concept.label.trim() || concept.label.length > MAX_CONCEPT_LABEL || /[\r\n\0]/.test(concept.label)) fail('INVALID_ONTOLOGY_CHANGE', 'A new thing needs a one-line label of 1..' + MAX_CONCEPT_LABEL + ' characters');
+        if (typeof concept.body !== 'string' || !concept.body.trim() || concept.body.length > MAX_BODY_CHARS || concept.body.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A new thing needs a short text');
+      } else textId(item.aboutConceptId, 'aboutConceptId');
+      if (typeof item.label !== 'string' || !item.label.trim() || item.label !== item.label.trim() || item.label.length > 120 || /[\r\n\0]/.test(item.label)) fail('INVALID_ONTOLOGY_CHANGE', 'A fact needs a one-line label');
+      if (typeof item.text !== 'string' || !item.text.trim() || item.text.length > MAX_BODY_CHARS || item.text.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A fact needs a text of 1..' + MAX_BODY_CHARS + ' characters');
+    }
+    if (scope !== null) {
+      if (!plain(scope)) fail('INVALID_ONTOLOGY_CHANGE', 'scope must be an object');
+      textId(scope.agentProfileId, 'scope.agentProfileId');
+      if (scope.agentLabel !== null && scope.agentLabel !== undefined && (typeof scope.agentLabel !== 'string' || scope.agentLabel.length > 80 || /[\r\n\0]/.test(scope.agentLabel))) fail('INVALID_ONTOLOGY_CHANGE', 'The Agent name must be one short line');
+    }
+    if (!plain(provenance) || typeof provenance.confirmationId !== 'string' || !provenance.confirmationId) fail('INVALID_ONTOLOGY_CHANGE', 'A confirmation id is required as provenance');
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const check = this.integrity();
+      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', 'Change refused: ' + check.issues.join('; '), 500);
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+      const taken = new Set(graph.nodes.map(node => node.id));
+      const added = [], aboutIds = [], seen = new Set();
+      let createdCount = 0;
+      for (const item of things) {
+        let target, aboutConceptId;
+        if (item.newConcept !== undefined) {
+          const concept = item.newConcept;
+          const thingId = conceptSlug(concept.label, taken); taken.add(thingId);
+          const thingLine = concept.body.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? concept.label;
+          target = { id: thingId, label: concept.label, type: 'concept_handle', layer: 'runtime', summary: thingLine.length > 160 ? thingLine.slice(0, 159) + '…' : thingLine, aliases: [], abbreviations: {},
+            path: 'ontology/concepts/' + thingId + '.md', ontologyPath: 'concepts/' + thingId + '.md', relations: {}, relationEdges: [], viewCells: [], subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null,
+            continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [], body: concept.body.trim(), ...(scope ? { scope: { agentProfileId: scope.agentProfileId, agentLabel: scope.agentLabel ?? null } } : {}) };
+          aboutConceptId = thingId;
+          added.push({ collection: 'nodes', key: thingId, record: target }); createdCount += 1;
+        } else {
+          aboutConceptId = item.aboutConceptId;
+          target = graph.nodes.find(node => node.id === aboutConceptId);
+          if (!target || target.snapshotId != null || target.timeSlice != null || target.type === 'fact' || target.type === 'agent_note') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
+          if (target.scope != null && !(scope && target.scope.agentProfileId === scope.agentProfileId)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
+          if (seen.has(aboutConceptId)) fail('INVALID_ONTOLOGY_CHANGE', 'Two facts name the same thing; give one fact per thing');
+        }
+        seen.add(aboutConceptId); aboutIds.push(aboutConceptId);
+        const id = conceptSlug('fact-' + item.label, taken); taken.add(id);
+        const text = item.text.trim();
+        const firstLine = text.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? item.label;
+        const record = { id, label: item.label, type: 'fact', layer: target.layer ?? 'virtual', summary: firstLine.length > 160 ? firstLine.slice(0, 159) + '…' : firstLine,
+          aliases: [], abbreviations: {}, path: 'ontology/facts/' + id + '.md', ontologyPath: 'facts/' + id + '.md', relations: {}, relationEdges: [], viewCells: [],
+          subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [],
+          body: '# ' + item.label + '\n\n' + text, about: aboutConceptId, value: text,
+          ...(scope ? { scope: { agentProfileId: scope.agentProfileId, agentLabel: scope.agentLabel ?? null } } : {}) };
+        const edge = { id: id + ':about:' + aboutConceptId, source: id, target: aboutConceptId, relation: 'about', declaredBy: null, kind: 'fact' };
+        added.push({ collection: 'nodes', key: id, record }, { collection: 'edges', key: edge.id, record: edge });
+      }
+      const entry = {
+        changeId: 'chg-' + sha256(provenance.confirmationId + '\0' + aboutIds.join(',') + '\0' + Date.now() + '\0' + Math.random()).slice(0, 16),
+        at: new Date().toISOString(), kind: 'fact_note', subjectId: null, snapshotId: null, aboutConceptId: aboutIds[0],
+        provenance: JSON.parse(jsonText(scope ? { ...provenance, scope: 'agent', agentProfileId: scope.agentProfileId } : provenance)), changes: [], added,
+      };
+      this.#writeChanges(graph, [], 'after', entry);
+      this.#db.exec('COMMIT');
+      return { changeId: entry.changeId, kind: 'fact_note', aboutConceptId: aboutIds[0], aboutConceptIds: aboutIds, changed: added.length, nodeId: null, createdCount };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
   // Round l (L101, flag EGDESK_MEMBRAIN_CREATE; the MemBrain job is the only caller): a conversation creates what the ontology does not have yet, in one transaction.
   // mode 'present': a subject's present snapshot (status observed); if the subject already has one, it goes to past (superseded, text kept) and the new one continues from it,
   //   carrying the old composition over (inherit) with the new components added. mode 'plan': a future snapshot (status planned) that continues from the subject's present.

@@ -69,6 +69,25 @@ export const NEW_THING_FACT_KINDS = Object.freeze({
   fact: 'The message states a lasting fact (a state, a result, a relation, a name, a value, number, amount, date or specification) as true about one real thing of the person\'s own work or life: a company they deal with, a person, a piece of equipment, an account, a document and the like. The thing may or may not be listed in the knowledge base.',
   other: 'Anything else: general knowledge about the world, something about a thing of someone else that is no part of the person\'s own work, an assumption or what-if, a question, a request or an instruction for work to do, how a thing is set up or composed now or will be (a state or a plan of its parts), or general talk.',
 })
+// Round m (L182, flag EGDESK_MEMBRAIN_MULTI_THING, default off; needs EGDESK_MEMBRAIN_NEW_THING; words not approved yet, collected here only): people teach several things in one message ("A사, B사, C사는 모두 방문했어").
+// With the flag the fact kind request carries one more question: how many real things does the message state a fact about (one, two, three, four or more)? Two or more, sure, is proposed as ONE
+// 'several new things + the facts' proposal. The count is shown as a number ('4개 이상' for the open-ended choice). The engine then names the things (at most MAX_MULTI_THINGS) and one fact line each.
+export const MAX_MULTI_THINGS = 6
+// 을/를 by the last syllable's final consonant ('3개' → 를, '4개 이상' → 을)
+const objectParticle = word => { const code = String(word).trim().slice(-1).charCodeAt(0); return code >= 0xac00 && code <= 0xd7a3 && (code - 0xac00) % 28 !== 0 ? '을' : '를' }
+export const MULTI_THING_TEXT = Object.freeze({
+  count: (n, plus) => `${n}개${plus ? ' 이상' : ''}`,
+  confirm: (count, said) => `이 대화에서 말한 새 대상 ${count}${objectParticle(count)} 온톨로지에 만들고 각각에 사실을 붙여 기록할까요? 이미 있는 이름은 그 대상에 붙입니다. "${said}"`,
+  confirmPrev: (count, said) => `앞 답에서 말한 새 대상 ${count}${objectParticle(count)} 온톨로지에 만들고 각각에 내용을 붙여 기록할까요? 이미 있는 이름은 그 대상에 붙입니다. "${said}"`,
+})
+export const MULTI_THING_QUESTION = 'How many different real things does the message state a fact about (a company, a person, a piece of equipment, an account, a document)? Count the things the fact is about, not the sentences. A list of names that share one statement counts each name.'
+export const MULTI_THING_KINDS = Object.freeze({
+  one: 'The message states its fact about one single thing (or none).',
+  two: 'The message states a fact about exactly two different things.',
+  three: 'The message states a fact about exactly three different things.',
+  many: 'The message states a fact about four or more different things.',
+})
+export const MULTI_THING_COUNTS = Object.freeze({ one: 1, two: 2, three: 3, many: 4 })
 export const MAX_FACT_TARGETS = 200
 export const SAID_CHARS = 60
 
@@ -103,7 +122,7 @@ const focusedDescription = (graph, nodes, item) => {
  * planFact({ graph, message, client, thresholds?, timeoutMs?, signal? })
  * → { status: 'fact', fact: { conceptId, label }, receipt } | { status: 'none'|'uncertain'|'fallback'|'skipped', reason?, receipt? }
  */
-export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false, changeFact = false, newThing = false } = {}) {
+export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false, changeFact = false, newThing = false, multiThing = false } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   const earlier = cleanRecent(recent)
@@ -115,9 +134,11 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
   if (!targets.length && newThing !== true) return { status: 'none', reason: 'no_target' }
   const options = !targets.length ? null : uniqueOptions([...targets.map(item => ({ label: item.label, description: focused ? focusedDescription(graph, nodes, item) : compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
     { label: FACT_NONE, description: focused ? FACT_NONE_FOCUSED : 'The message is about something none of the listed things is.', item: null }])
+  const multiOn = newThing === true && multiThing === true
   const questions = [
     choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(newThing === true ? (changeFact === true ? { ...FACT_KINDS_CHANGE, ...NEW_THING_FACT_KINDS, changed: FACT_KINDS_CHANGE.changed } : NEW_THING_FACT_KINDS) : changeFact === true ? { ...FACT_KINDS_CHANGE, ...(focused ? { fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : {}) } : focused ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS)),
     ...(!options ? [] : [choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}${focused ? FACT_TARGET_MOST_SPECIFIC : ''}`, options)]),
+    ...(multiOn ? [choiceQuestion('membrain_fact_things', MULTI_THING_QUESTION + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(MULTI_THING_KINDS))] : []),
   ]
   let result
   try { result = await client.decide({ input: decisionInput(message, earlier), questions, timeoutMs, signal }) }
@@ -126,6 +147,12 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
   const receipt = { useCase: 'membrain.fact', usage: result.usage, kind: { value: kind.value, confidence: kind.confidence, state: kind.state } }
   if (kind.state !== 'accepted') return { status: 'uncertain', receipt }
   if (kind.value !== 'fact' && !(changeFact === true && kind.value === 'changed')) return { status: 'none', receipt }
+  // L182: the kind is sure and the message is about two or more real things: one 'several new things + the facts' proposal (the target question is not needed)
+  if (multiOn && kind.value === 'fact') {
+    const things = readChoice(result.answers, 'membrain_fact_things', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+    receipt.things = { value: things.value, confidence: things.confidence, state: things.state }
+    if (things.state === 'accepted' && MULTI_THING_COUNTS[things.value] >= 2) return { status: 'new_facts', count: MULTI_THING_COUNTS[things.value], plus: things.value === 'many', receipt }
+  }
   let chosen = null
   if (options) {
     const pick = readChoice(result.answers, 'membrain_fact_target', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
@@ -155,6 +182,12 @@ export const factConfirmText = ({ label, message }) => MEMBRAIN_FACT_TEXT.confir
 export const newFactConfirmText = ({ message, fromAnswer = false }) => {
   const said = compactText(String(message ?? '').replace(/\s+/g, ' ').trim(), SAID_CHARS)
   return fromAnswer ? MEMBRAIN_NEW_THING_TEXT.confirmPrev(said) : MEMBRAIN_NEW_THING_TEXT.confirm(said)
+}
+/** The confirmation sentence of 'several new things + the facts': the count as a number. */
+export const multiFactConfirmText = ({ message, count, plus = false, fromAnswer = false }) => {
+  const said = compactText(String(message ?? '').replace(/\s+/g, ' ').trim(), SAID_CHARS)
+  const shown = MULTI_THING_TEXT.count(count, plus)
+  return fromAnswer ? MULTI_THING_TEXT.confirmPrev(shown, said) : MULTI_THING_TEXT.confirm(shown, said)
 }
 /** A fact line whose content came from the answer before. */
 export const prevFactConfirmText = ({ label, message }) => MEMBRAIN_PREV_TEXT.confirm(label, compactText(String(message ?? '').replace(/\s+/g, ' ').trim(), SAID_CHARS))
@@ -193,4 +226,34 @@ export function newThingNamePrompt({ message, maxChars = 40 }) {
     `Reply with only the short name of the thing the fact is about (a company, a person, a piece of equipment, an account, a document): one line, 1 to ${maxChars} characters, in the language of the person's words. No quotes, no code, no explanation.`,
     '', `[the fact]\n${String(message).slice(0, 2000)}`,
   ].join('\n')
+}
+
+/** The engine's one-off prompt for 'several things + the facts' (reply: one JSON object). count is the decision model's count (a hint, not a rule). */
+export function multiThingPrompt({ message, count, maxChars = 40, max = MAX_MULTI_THINGS }) {
+  return [
+    'You maintain a knowledge base for EG-Desk. The person told facts about several real things of theirs (companies, people, equipment, accounts, documents) in one message.',
+    `Number of things the person's message is about: ${count}.`,
+    `Reply with only one JSON object: {"things":[{"name":"...","fact":"..."}]}. One entry per different thing the message states a fact about, at most ${max}, in the order of the message. "name" is the short name of the thing, 1 to ${maxChars} characters, in the language of the person's words; the same thing is never listed twice. "fact" is one line, in the language of the person's words, that says what the message states about that thing (stay with the person's words; add nothing). No code fence, no explanation.`,
+    '', `[the message]\n${String(message).slice(0, 2000)}`,
+  ].join('\n')
+}
+
+/** Reads the engine's reply of multiThingPrompt: { things: [{ name, fact }] } (names and facts checked by the caller's checkName) | { reason }. */
+export function readMultiThings(raw, { checkName, maxFact = 300, max = MAX_MULTI_THINGS } = {}) {
+  if (typeof raw !== 'string') return { reason: 'engine_no_text' }
+  const text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+  const from = text.indexOf('{'), to = text.lastIndexOf('}')
+  let parsed
+  try { parsed = JSON.parse(text.slice(from, to + 1)) } catch { return { reason: 'engine_bad_json' } }
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.things)) return { reason: 'engine_bad_json' }
+  const things = [], seen = new Set()
+  for (const item of parsed.things) {
+    if (things.length >= max) break
+    if (!item || typeof item.name !== 'string' || typeof item.fact !== 'string') continue
+    const name = checkName(item.name)?.name
+    const fact = item.fact.replace(/\s+/g, ' ').trim()
+    if (!name || !fact || fact.length > maxFact || fact.includes('```') || seen.has(name.toLowerCase())) continue
+    seen.add(name.toLowerCase()); things.push({ name, fact })
+  }
+  return things.length ? { things } : { reason: 'engine_no_things' }
 }

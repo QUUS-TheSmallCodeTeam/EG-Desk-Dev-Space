@@ -102,6 +102,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_MEMBRAIN_REPLACE', // round l 6th pass (L141): a new present leaves out the part the message says was replaced; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_PAST', // round l (L117): MemBrain records a past state of a real thing; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_PLAN_TIME', // round l (L112): the plan's time is recorded with a MemBrain-created plan; lives in the bridge's ontology job, default off
+           'EGDESK_MEMBRAIN_MULTI_THING', // round m (L182): a message with facts about several real things is proposed as several new things + the facts; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_NEW_THING', // round m (L169): a fact about a real thing the ontology does not have yet is proposed as a new thing + the fact; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_REMEMBER_PREV', // round m (L169): "그렇게 알아둬" records the assistant's answer before; lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_CHANGE_FACT', // round l 8th pass (L149): a changed value is kept as a fact; a present with the same composition is not proposed; lives in the bridge's ontology job, default off
