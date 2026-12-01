@@ -251,7 +251,8 @@ test('off identity (static): outside the marked ranges and hook lines the lane e
   const cut = css.slice(0, begin) + css.slice(end + END.length).replace(/^\n\n/, '');
   const tail = src => src.slice(src.indexOf(REVEAL), src.indexOf(LOOK_END) + LOOK_END.length);
   assert.ok(cut.includes(REVEAL));
-  assert.equal(css.slice(end + END.length, end + END.length + 2 + REVEAL.length), '\n\n' + REVEAL, 'this checkout: the block stands right before REVEAL');
+  // Round n (lane COMPOSER2): later lanes add their own marked blocks before REVEAL too, so only marked V9 blocks may stand between.
+  assert.equal(css.slice(end + END.length, css.indexOf(REVEAL)).replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '').trim(), '', 'this checkout: the block stands before REVEAL, with only marked V9 blocks between');
   assert.equal(tail(cut), tail(baseCss), 'REVEAL to the end of the look is the base text');
 });
 
