@@ -14336,6 +14336,43 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-SHOWNOTTELL-END */
 
+/* EGD-DESIGN-V9-ONTOFX-BEGIN */
+/* Ninth pass, lane ONTOFX (user 12-01: ontology and UI/UX go on together; the result is shown by a mark and its movement, not by a
+   sentence; philosophy P5). An automatic MemBrain record left one receipt line under the answer and nothing on the place where
+   the memory is read. The surface marks the '기억 근거' button of that conversation once, only with the look on
+   (EGDeskMemoryFx.sys.mjs): a record written is a ring in the accent colour that fades within 1.3s (the edge of a thing changed
+   by talking); a record taken back dims the same button once within 0.9s. Paint only: no size, no position. The ring is a
+   shadow, not an outline, so a button that holds keyboard focus keeps its focus ring. With reduced motion nothing moves: the
+   ring stands still (accent for a record, the quiet ink for a record taken back) until the surface takes the mark off. The
+   system setting is already met by the look's one reduced-motion rule, which stops every animation; the Desk setting is met here. */
+@keyframes egdv-memfx-gain {
+  0%, 45% { box-shadow: 0 0 0 2px var(--egd-primary); }
+  100% { box-shadow: 0 0 0 2px transparent; }
+}
+@keyframes egdv-memfx-fade {
+  0% { opacity: 1; box-shadow: 0 0 0 2px transparent; }
+  35% { opacity: 0.25; box-shadow: 0 0 0 2px transparent; }
+  100% { opacity: 1; box-shadow: 0 0 0 2px transparent; }
+}
+:root.egd-design-virtual button[data-eg-memory="open"].egd-memfx-gain {
+  box-shadow: 0 0 0 2px var(--egd-primary);
+  animation-name: egdv-memfx-gain;
+  animation-duration: 1300ms;
+  animation-timing-function: ease-out;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+:root.egd-design-virtual button[data-eg-memory="open"].egd-memfx-fade {
+  box-shadow: 0 0 0 2px var(--egd-on-surface-variant);
+  animation-name: egdv-memfx-fade;
+  animation-duration: 900ms;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] button[data-eg-memory="open"]:is(.egd-memfx-gain, .egd-memfx-fade) { animation: none !important; }
+/* EGD-DESIGN-V9-ONTOFX-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This

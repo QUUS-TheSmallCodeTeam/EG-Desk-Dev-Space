@@ -165,8 +165,11 @@ export function receiptAlreadyDrawn(entry, drawn, { key = '', conversationId = '
   return Boolean((key && drawn.has(`membrain/${key}`)) || (conversationId && answerId && drawn.has(storedReceiptKey(conversationId, answerId))));
 }
 
-export function createMembrainController({ fetch: doFetch, invalidate = () => {}, refreshOntology = () => {}, sleep = makeSleep(), now = Date.now } = {}) {
+// changed(kind, { key, conversationId }) (lane ONTOFX): told right before the redraw of an automatic record that was written ('recorded') or taken
+// back by the person's words ('reverted'), both only with EGDESK_MEMBRAIN_AUTO. It draws nothing itself and may fail without any effect here.
+export function createMembrainController({ fetch: doFetch, invalidate = () => {}, refreshOntology = () => {}, sleep = makeSleep(), now = Date.now, changed = null } = {}) {
   const entries = new Map();
+  const tell = (kind, key, conversationId) => { if (typeof changed !== 'function') return; try { changed(kind, { key, conversationId: conversationId || null }); } catch { /* drawing only */ } };
   const receiptSlots = new Map(); // conversationId → { loading, failedAt, byAnswer: Map(answerId → { state, text, changeId }) }
   let markerPromise = null;
   const set = (key, entry) => { entries.set(key, entry); try { invalidate(); } catch { /* drawing only */ } };
@@ -190,6 +193,7 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
       entries.set(key, { status: 'proposing' });
       try {
         const next = entryFromPropose(await call('POST', 'propose', request));
+        if (next.status === 'receipt') tell('reverted', key, request?.turn?.conversationId);
         set(key, next);
         if (next.status === 'auto') await this.waitAuto(key, next, request?.turn?.conversationId);
         else if (next.status === 'receipt') { try { refreshOntology(); } catch { /* later */ } void this.loadReceipts(request?.turn?.conversationId); }
@@ -201,7 +205,7 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
         for (let i = 0; i < JOB_POLL_MAX; i++) {
           await sleep(JOB_POLL_MS);
           const job = await call('GET', `jobs/${encodeURIComponent(entry.jobId)}`);
-          if (job?.status === 'done') { set(key, { status: 'receipt', text: typeof job.receiptText === 'string' && job.receiptText ? job.receiptText : entry.text, ...(typeof job.receiptDetail === 'string' && job.receiptDetail ? { detail: job.receiptDetail } : {}) }); try { refreshOntology(); } catch { /* later */ } void this.loadReceipts(conversationId); return; }
+          if (job?.status === 'done') { tell('recorded', key, conversationId); set(key, { status: 'receipt', text: typeof job.receiptText === 'string' && job.receiptText ? job.receiptText : entry.text, ...(typeof job.receiptDetail === 'string' && job.receiptDetail ? { detail: job.receiptDetail } : {}) }); try { refreshOntology(); } catch { /* later */ } void this.loadReceipts(conversationId); return; }
           if (job?.status === 'failed') return set(key, { status: 'none' });
         }
       } catch { /* silent */ }
