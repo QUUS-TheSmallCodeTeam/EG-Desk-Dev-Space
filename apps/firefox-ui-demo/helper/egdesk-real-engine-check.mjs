@@ -116,7 +116,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_CLAUDE_BOARD_PEERS', // round l (L111): Claude Board members answer in mention order and read earlier answers, default off
            'EGDESK_BOARD_CHAT_RESTORE', // round l (L127): a Board's chat card reopens its saved conversation (screen only), default off
            'EGDESK_BOARD_THREAD_BIND', // round k (L77): a Board Thread's Board id (kept in the chat store, read as the place layer's first origin Board, shown on the screen), default off; the check has no Board Thread rooms
-           'EGDESK_SCREEN_CONTEXT', 'EGDESK_SCREEN_MAP_FILE', // round m (L171): the screen -> code -> data walk of the decision model and its map file, default off
+           'EGDESK_SCREEN_CONTEXT', 'EGDESK_SCREEN_MAP_FILE', 'EGDESK_SCREEN_MAP_ROOT', // round m (L171): the screen -> code -> data walk of the decision model and its map file, default off
            'EGDESK_SCREEN_MAP', // round m (L162): the screen's summary kept in the bridge for GET /v1/screen/snapshot, default off
            'EGDESK_BOARD_CONSENT', // round k (L78): Board-level consent for decision features in Board conversations, default off
            // round m (L161): GET /v1/introspect/db, a read-only description of the bridge's own stores; no chat runtime effect, default off

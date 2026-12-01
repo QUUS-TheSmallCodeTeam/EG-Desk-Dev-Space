@@ -201,3 +201,125 @@ test('runtime, flag off: no screen request, and the result is the one without th
   await advisory.chat.prepareDecisionContext({ message: 'x y z' }, { clientThreadId: 't1' })
   assert.equal(advisory.client.requests.filter(r => r.questions.some(q => q.name === 'screen_area')).length, 0)
 })
+
+// ---- L173: source excerpts in the packet ---------------------------------------------------------------------------------------------------
+import { createHash } from 'node:crypto'
+import { excerptOf, findFunctionSpan, resolveSourceRoot, SCREEN_EXCERPT_NOTES } from './egdesk-screen-context.mjs'
+
+const sha = text => createHash('sha1').update(text).digest('hex')
+const PANEL_SRC = ['// panel', 'function renderPanel(doc) {', "  const run = doc.createElement('button')", "  run.setAttribute('data-testid', 'jobs-run-btn')", '  run.onclick = onRunClick',
+  "  const apiKey = 'sk-test-abcdefghijklmnopqrstuvwx'", '  return run', '}', '', 'function onRunClick(ev) {', "  fetch('/jobs')", '  MARKER_HANDLER_BODY()', '}', ''].join('\n')
+const HTTP_SRC = ['export function listJobs(req, res) {', '  MARKER_ENDPOINT_BODY()', '  return []', '}', ''].join('\n')
+function sourceTree(files) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'l173-'))
+  for (const [f, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), text) }
+  return dir
+}
+const mapWith = (files, patch = {}) => ({
+  ...MAP, root: { rel: '.' }, sources: Object.fromEntries(Object.entries(files).map(([f, t]) => [f, { sha1: sha(t) }])),
+  elements: MAP.elements.map((e, i) => (i === 0 ? { ...e, handlers: [{ file: 'overlay/panel.js', symbol: 'onRunClick', line: 10 }] } : e)),
+  endpoints: [{ ...MAP.endpoints[0], file: 'helper/jobs-http.mjs', line: 1 }], ...patch,
+})
+const PICK = { screen_area: [['screen area: renderPanel', 0.95]], element_0: [['jobs-run-btn', 0.95]], code_0: [['jobs-http.mjs#listJobs', 0.95]], data_0: [['table helper/jobs-store.mjs#jobs', 0.95]] }
+const FILES = { 'overlay/panel.js': PANEL_SRC, 'helper/jobs-http.mjs': HTTP_SRC }
+
+test('L173 excerpt: the picked function and the element handler carry numbered source (masked); data lines stay', async () => {
+  const dir = sourceTree(FILES)
+  try {
+    const out = await walk(fake(PICK), { map: mapWith(FILES), source: { root: dir } })
+    const packet = out.extraContext[SCREEN_CONTEXT_KEY]
+    assert.match(packet, /- helper\/jobs-http\.mjs#listJobs \(line 1\) for #0\n {2}1\| export function listJobs\(req, res\) \{\n {2}2\| {3}MARKER_ENDPOINT_BODY\(\)/)
+    assert.match(packet, /- overlay\/panel\.js#onRunClick \(line 10\) for #0: event handler of the element\n {2}10\| function onRunClick/)
+    assert.match(packet, /11\| {3}fetch\('\/jobs'\)\n {2}12\| {3}MARKER_HANDLER_BODY\(\)/)
+    assert.match(packet, /\[data, possibly related\]\n- table jobs/); assert.match(packet, /latest ids j7, j6/)
+    // the element's own draws-line is not a picked code line here; a picked draws-line would show renderPanel with its masked key
+    const draws = await walk(fake({ ...PICK, code_0: [['panel.js#renderPanel', 0.95]] }), { map: mapWith(FILES), source: { root: dir } })
+    const dp = draws.extraContext[SCREEN_CONTEXT_KEY]
+    assert.match(dp, /2\| function renderPanel\(doc\) \{/); assert.doesNotMatch(dp, /sk-test-abcdefgh/); assert.match(dp, /apiKey = \[masked\]/)
+    assert.deepEqual(out.picked.code.map(c => `${c.file}#${c.symbol}`), ['helper/jobs-http.mjs#listJobs']) // picked is names only
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('L173 excerpt caps: 60 lines per function, per-excerpt chars, and the whole packet; data lines survive the cut', async () => {
+  const body = Array.from({ length: 150 }, (_, i) => `  step${i}()`)
+  const big = ['export function listJobs(req, res) {', ...body, '}', ''].join('\n')
+  const files = { 'overlay/panel.js': PANEL_SRC, 'helper/jobs-http.mjs': big }
+  const dir = sourceTree(files)
+  try {
+    const out = await walk(fake(PICK), { map: mapWith(files), source: { root: dir }, limits: { excerptChars: 100000 } })
+    const packet = out.extraContext[SCREEN_CONTEXT_KEY]
+    assert.match(packet, /60\| {3}step58\(\)/); assert.doesNotMatch(packet, /step59\(\)/); assert.match(packet, /92 more lines of the function not shown/)
+    assert.ok(packet.length <= 6000)
+    const tight = await walk(fake(PICK), { map: mapWith(files), source: { root: dir }, limits: { packetChars: 1500, excerptChars: 100000 } })
+    const t = tight.extraContext[SCREEN_CONTEXT_KEY]
+    assert.ok(t.length <= 1500, `packet ${t.length}`)
+    assert.match(t, /cut to fit the packet|no room left/); assert.match(t, /\[data, possibly related\]/); assert.match(t, /latest ids j7, j6/)
+    const one = excerptOf({ file: 'helper/jobs-http.mjs', symbol: 'listJobs', line: 1, kind: 'endpoint' }, { map: mapWith(files), source: { root: dir } })
+    assert.equal(one.shown, 60); assert.equal(one.total, 152)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('L173 the decision requests carry names only: no source text, no row value', async () => {
+  const dir = sourceTree(FILES)
+  try {
+    const client = fake(PICK)
+    await walk(client, { map: mapWith(FILES), source: { root: dir } })
+    assert.equal(client.requests.length, 3)
+    const wire = JSON.stringify(client.requests)
+    for (const needle of ['MARKER_ENDPOINT_BODY', 'MARKER_HANDLER_BODY', 'sk-test-abcdef', "fetch('/jobs')", 'createElement']) assert.ok(!wire.includes(needle), needle)
+    // and the requests are the same bytes as without a source
+    const plain = fake(PICK); await walk(plain, { map: mapWith(FILES) })
+    assert.equal(wire, JSON.stringify(plain.requests))
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('L173 location only: missing file, missing root, changed file (fingerprint) or moved function', async () => {
+  const dir = sourceTree({ 'overlay/panel.js': PANEL_SRC }) // helper/jobs-http.mjs is missing
+  try {
+    const out = await walk(fake(PICK), { map: mapWith(FILES), source: { root: dir } })
+    const packet = out.extraContext[SCREEN_CONTEXT_KEY]
+    assert.match(packet, new RegExp(`- helper/jobs-http\\.mjs#listJobs \\(line 1\\) for #0\\n {2}\\(${SCREEN_EXCERPT_NOTES.locationOnly}\\)`))
+    assert.match(packet, /MARKER_HANDLER_BODY/) // the file that exists still shows
+    // the file changed after the map was made: fingerprint differs
+    fs.writeFileSync(path.join(dir, 'overlay/panel.js'), `// one line more\n${PANEL_SRC}`)
+    const changed = await walk(fake(PICK), { map: mapWith(FILES), source: { root: dir } })
+    const cp = changed.extraContext[SCREEN_CONTEXT_KEY]
+    assert.match(cp, /onRunClick \(line 10\) for #0: event handler of the element\n {2}\(source not shown: the file changed/); assert.doesNotMatch(cp, /MARKER_HANDLER_BODY/)
+    // an old map without fingerprints: a handler no longer at its recorded line is not quoted
+    const noPrint = mapWith(FILES); delete noPrint.sources
+    const old = await walk(fake(PICK), { map: noPrint, source: { root: dir } })
+    assert.doesNotMatch(old.extraContext[SCREEN_CONTEXT_KEY], /MARKER_HANDLER_BODY/); assert.match(old.extraContext[SCREEN_CONTEXT_KEY], /MARKER_ENDPOINT_BODY|location only/)
+    // the function is gone from the file (same fingerprint list absent): not found -> changed
+    assert.deepEqual(findFunctionSpan(['const a = 1'], 'listJobs', 1), null)
+    assert.equal(excerptOf({ file: '../etc/passwd', symbol: 'x', line: 1, kind: 'draws' }, { map: MAP, source: { root: dir } }).reason, 'location')
+    assert.equal(excerptOf({ file: '/etc/passwd', symbol: 'x', line: 1, kind: 'draws' }, { map: MAP, source: { root: dir } }).reason, 'location')
+    // no root at all: exactly the packet as before L173 (no handler lines either without handlers in the map)
+    const noRoot = await walk(fake(PICK))
+    assert.doesNotMatch(noRoot.extraContext[SCREEN_CONTEXT_KEY], /source not shown|\d+\| /)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('L173 off: no source given is the packet of L171 byte for byte; resolveSourceRoot never takes an absolute or parent-relative map root', async () => {
+  const a = await walk(fake(PICK)); const b = await walk(fake(PICK), { source: null })
+  assert.equal(a.extraContext[SCREEN_CONTEXT_KEY], b.extraContext[SCREEN_CONTEXT_KEY])
+  assert.equal(resolveSourceRoot({ root: { rel: 'apps/x' } }, '/m/map.json', { EGDESK_SCREEN_MAP_ROOT: '/repo' }), path.resolve('/repo', 'apps/x'))
+  assert.equal(resolveSourceRoot({ root: { rel: 'apps/x' } }, '/m/map.json', {}), path.resolve('/m', 'apps/x'))
+  assert.equal(resolveSourceRoot({ root: { rel: '/abs' } }, '/m/map.json', {}), null)
+  assert.equal(resolveSourceRoot({ root: { rel: '../up' } }, '/m/map.json', {}), null)
+  assert.equal(resolveSourceRoot({}, '/m/map.json', {}), null)
+})
+
+test('L173 runtime: sourceRoot of the setup reaches the packet; without it the packet has no excerpt', async () => {
+  const dir = sourceTree(FILES)
+  try {
+    const mk = sourceRoot => {
+      const client = fake(PICK)
+      const setup = { client, mode: () => 'on', configured: () => true, budgetMs: 2000, collect: async () => [], screenContext: { enabled: () => true, map: () => mapWith(FILES), snapshot: () => SNAPSHOT, db: () => DB, ...(sourceRoot ? { sourceRoot: () => dir } : {}) } }
+      return new CodexChatRuntime({ request: async () => ({}), respond() {}, decisionContext: setup })
+    }
+    const withRoot = await mk(true).prepareDecisionContext({ message: 'why does the Run button do nothing' }, { clientThreadId: 't1' })
+    assert.match(withRoot.result.extraContext[SCREEN_CONTEXT_KEY], /MARKER_ENDPOINT_BODY/)
+    const without = await mk(false).prepareDecisionContext({ message: 'why does the Run button do nothing' }, { clientThreadId: 't1' })
+    assert.doesNotMatch(without.result.extraContext[SCREEN_CONTEXT_KEY], /MARKER_/)
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
