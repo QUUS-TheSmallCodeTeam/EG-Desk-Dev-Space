@@ -92,3 +92,10 @@
 2. `EGDESK_MEMBRAIN_ONTOLOGY` 위에 `EGDESK_MEMBRAIN_CREATE`, 이어서 `EGDESK_MEMBRAIN_PLAN_TIME`, `EGDESK_MEMBRAIN_PAST`, `EGDESK_MEMBRAIN_FACTS`, `EGDESK_MEMBRAIN_PLAN_QUESTION`.
 3. `EGDESK_ONTOLOGY_WINDOW_LOG`, `EGDESK_ONTOLOGY_AGENT_SCOPE`, `EGDESK_PLACE_TOPICS_GRAPH`.
 4. `EGDESK_DECISION_FALLBACK`(실제 두 키가 있어야 의미 있음), `EGDESK_CLAUDE_BOARD_PEERS`, `EGDESK_BOARD_CHAT_RESTORE`, `EGDESK_CLAUDE_STABLE_RESUME`.
+
+## 사용자 결정(2026-12-01, "일단 다 승인")
+- `EGDESK_MEMBRAIN_RECENT_CONTEXT`, `EGDESK_MEMBRAIN_PLAN_SUMMARY`: 끔 유지(실창에서 각각 S2 판정을 망치고 계획 L4 완료를 놓침).
+- `EGDESK_DECISION_OPENAI_TABLE`: 표본을 더 모은 뒤 결정(라운드 m에서 실사례로 표본을 늘림). 그때까지 끔.
+- `EGDESK_BOARD_TOPIC`: L115 설계안대로 허락 항목을 둘로 둔다(주제 기억 저장, 저장한 주제 기억 재사용; 재사용은 저장이 켜져야 쓸 것이 생김). L115가 하나·둘 중 하나를 고르지 않아 이미 만든 둘로 나눔을 기본값으로 정했다. 실창 확인 전이라 끔.
+- 장부 근거 읽기(evidenceRead)를 Board로 넓힐 때의 노출 경고 문구("이 행의 내용이 이 Board 대화에 답으로 나올 수 있습니다")와 함께 쓰는 Board에서 항목 숨김: 승인. 구현은 규모가 커서 다음으로 미룸(L115 크기: 큼).
+- 라운드 l 새 문구 124개 승인, 라운드 k 문구 78개 전체 승인.
