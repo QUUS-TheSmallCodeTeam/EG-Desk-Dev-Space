@@ -87,6 +87,14 @@ export const NEW_THING_FACT_KINDS = Object.freeze({
   fact: 'The message states a lasting fact (a state, a result, a relation, a name, a value, number, amount, date or specification) as true about one real thing of the person\'s own work or life: a company they deal with, a person, a piece of equipment, an account, a document and the like. The thing may or may not be listed in the knowledge base.',
   other: 'Anything else: general knowledge about the world, something about a thing of someone else that is no part of the person\'s own work, an assumption or what-if, a question, a request or an instruction for work to do, how a thing is set up or composed now or will be (a state or a plan of its parts), or general talk.',
 })
+// Round m (L215, flag EGDESK_MEMBRAIN_RESEARCH, default off; needs the facts flag and EGDESK_MEMBRAIN_NEW_THING; words not approved yet, collected here only): what a person found out or was told for work about another
+// company or the market (a candidate supplier's products, certifications, organisation; market conditions) is a thing of the person's work too. Only the descriptions change (the question names, choice values and the flow stay):
+// the fact kind gets one more sentence, 'real' names researched things, 'other' narrows to general knowledge with no bearing on the person's work. Off: byte-identical. Model instruction only.
+export const RESEARCH_SCOPE = ' This includes concrete information the person researched or was told for their work about a company they may deal with, a candidate company or the market: its products, certifications, organisation, prices or conditions.'
+export const NEW_THING_KINDS_RESEARCH = Object.freeze({
+  real: NEW_THING_KINDS.real + RESEARCH_SCOPE,
+  other: 'The fact is general common knowledge or about the world in general that has no bearing on the person\'s work, or it is an assumption or a what-if.',
+})
 // Round m (L182, flag EGDESK_MEMBRAIN_MULTI_THING, default off; needs EGDESK_MEMBRAIN_NEW_THING; words not approved yet, collected here only): people teach several things in one message ("A사, B사, C사는 모두 방문했어").
 // With the flag the fact kind request carries one more question: how many real things does the message state a fact about (one, two, three, four or more)? Two or more, sure, is proposed as ONE
 // 'several new things + the facts' proposal. The count is shown as a number ('4개 이상' for the open-ended choice). The engine then names the things (at most MAX_MULTI_THINGS) and one fact line each.
@@ -155,7 +163,7 @@ export function cleanFactRecent(recent) {
   return recent.filter(item => typeof item === 'string' && item.trim()).map(item => maskSecrets(item).replace(/\0/g, '').trim().slice(0, FACT_RECENT_CHARS)).filter(Boolean).slice(-FACT_RECENT_MAX)
 }
 export const factRecentInput = (message, earlier) => `Message:\n${String(message || '').trim()}` + (earlier.length ? `\n\n${FACT_RECENT_HEADING}\n${earlier.map(item => `- ${item}`).join('\n')}` : '')
-export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, guide = false } = {}) {
+export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, guide = false, research = false } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   const earlier = factRecent === true ? cleanFactRecent(recent) : cleanRecent(recent)
@@ -169,8 +177,9 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
   const options = !targets.length ? null : uniqueOptions([...targets.map(item => ({ label: item.label, description: focused ? focusedDescription(graph, nodes, item) : compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
     { label: FACT_NONE, description: focused ? FACT_NONE_FOCUSED : 'The message is about something none of the listed things is.', item: null }])
   const multiOn = newThing === true && multiThing === true
+  const researchOn = newThing === true && research === true
   const questions = [
-    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(newThing === true ? (changeFact === true ? { ...FACT_KINDS_CHANGE, ...NEW_THING_FACT_KINDS, changed: FACT_KINDS_CHANGE.changed } : NEW_THING_FACT_KINDS) : changeFact === true ? { ...FACT_KINDS_CHANGE, ...(focused ? { fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : {}) } : focused ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS)),
+    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(newThing === true ? (changeFact === true ? { ...FACT_KINDS_CHANGE, ...NEW_THING_FACT_KINDS, changed: FACT_KINDS_CHANGE.changed, ...(researchOn ? { fact: NEW_THING_FACT_KINDS.fact + RESEARCH_SCOPE } : {}) } : researchOn ? { ...NEW_THING_FACT_KINDS, fact: NEW_THING_FACT_KINDS.fact + RESEARCH_SCOPE } : NEW_THING_FACT_KINDS) : changeFact === true ? { ...FACT_KINDS_CHANGE, ...(focused ? { fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : {}) } : focused ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS)),
     ...(!options ? [] : [choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}${focused ? FACT_TARGET_MOST_SPECIFIC : ''}`, options)]),
     ...(multiOn ? [choiceQuestion('membrain_fact_things', MULTI_THING_QUESTION + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(MULTI_THING_KINDS))] : []),
   ]
@@ -211,7 +220,7 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
     if (newThing !== true) return { status: 'none', reason: 'no_listed_target', receipt }
     // L169: the kind is sure and the target is none of the listed things: is it a real thing of the person's own work? One more decision call.
     let asked
-    try { asked = await client.decide({ input: inputOf(message), questions: [choiceQuestion('membrain_fact_new_thing', NEW_THING_QUESTION + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(NEW_THING_KINDS))], timeoutMs, signal }) }
+    try { asked = await client.decide({ input: inputOf(message), questions: [choiceQuestion('membrain_fact_new_thing', NEW_THING_QUESTION + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(researchOn ? NEW_THING_KINDS_RESEARCH : NEW_THING_KINDS))], timeoutMs, signal }) }
     catch { receipt.newThing = { state: 'unreachable' }; return { status: 'fallback', reason: 'unreachable', receipt } }
     const real = readChoice(asked.answers, 'membrain_fact_new_thing', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
     receipt.newThing = { usage: asked.usage, value: real.value, confidence: real.confidence, state: real.state }

@@ -360,3 +360,43 @@ test('remember prev (L193): scene 6 and 7 shaped messages (the fact is only in t
   assert.notEqual((await other.m.propose({ message: SCENE_7, turn: turnN(30) })).status, 'proposal')
   assert.equal(other.calls.filter(c => c.input.includes(FACT_WORDS)).length, 1, 'only the pointing question shows the answer')
 })
+
+// Round m (L215): flag EGDESK_MEMBRAIN_RESEARCH (wording of the fact kind and new-thing descriptions only). Made-up sentences.
+import { NEW_THING_KINDS_RESEARCH, RESEARCH_SCOPE } from './egdesk-membrain-facts.mjs'
+const S_RESEARCH = 'B사는 ISO 인증을 받았고 제품군이 세 가지래.'
+const researchScript = { [S_RESEARCH]: { fact: 'fact', newThing: 'real' } }
+const optText = q => JSON.stringify(q.choices)
+async function runResearch(t, flags) {
+  const fx = fixture(t)
+  const calls = [], m = createMembrainOntology({ enabled: () => true, factsEnabled: () => true, store: () => fx.store, client: client(researchScript, calls),
+    newThing: () => flags.newThing !== false, ...(flags.research ? { research: () => true } : {}), writeText: async () => 'B사 거래처' })
+  const p = await m.propose({ message: S_RESEARCH, turn: turnN(1) })
+  return { p, calls }
+}
+const qOf = (calls, name) => calls.flatMap(c => c.questions).find(q => q.name === name)
+test('research (L215): on adds the scope sentence to the fact kind and the new-thing choices; names, values and flow stay', async t => {
+  const on = await runResearch(t, { research: true }), off = await runResearch(t, {})
+  assert.ok(optText(qOf(on.calls, 'membrain_fact_kind')).includes(RESEARCH_SCOPE.trim()))
+  const nt = qOf(on.calls, 'membrain_fact_new_thing')
+  assert.ok(optText(nt).includes(RESEARCH_SCOPE.trim()))
+  assert.ok(optText(nt).includes(NEW_THING_KINDS_RESEARCH.other))
+  assert.equal(optText(nt).includes(NEW_THING_KINDS_RESEARCH.other.slice(0, 20)), true)
+  assert.deepEqual(nt.choices.map(c => c.value), qOf(off.calls, 'membrain_fact_new_thing').choices.map(c => c.value))
+  assert.deepEqual(on.calls.map(c => c.questions.map(q => q.name)), off.calls.map(c => c.questions.map(q => q.name)))
+  // flow: the model answers real -> the same new-thing proposal as without the flag
+  assert.equal(on.p.status, 'proposal'); assert.equal(on.p.newThing, true)
+  assert.equal(off.p.status, 'proposal'); assert.equal(off.p.newThing, true)
+  assert.equal(on.p.confirmText, off.p.confirmText)
+})
+test('research (L215): off is byte-identical (also research on without the new-thing flag changes nothing)', async t => {
+  const off = await runResearch(t, {})
+  const none = await runResearch(t, { newThing: false, research: true })
+  const base = await runResearch(t, { newThing: false })
+  assert.equal(JSON.stringify(none.calls), JSON.stringify(base.calls))
+  const k = qOf(off.calls, 'membrain_fact_kind'), nt = qOf(off.calls, 'membrain_fact_new_thing')
+  assert.ok(!optText(k).includes('researched') && !optText(nt).includes('researched'))
+  assert.equal(k.choices.find(c => c.value === 'fact').description, NEW_THING_FACT_KINDS.fact)
+  assert.deepEqual(nt.choices.map(c => c.description), [NEW_THING_KINDS.real, NEW_THING_KINDS.other])
+  const again = await runResearch(t, {})
+  assert.equal(JSON.stringify(again.calls), JSON.stringify(off.calls))
+})
