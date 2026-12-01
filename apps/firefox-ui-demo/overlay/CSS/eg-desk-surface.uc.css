@@ -13207,4 +13207,181 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V4-END */
 
+/* EGD-DESIGN-V6-BEGIN v6: the skill-based critique's paint-only items */
+/* Critique of the fifth pass (design-critique-v5): the grey lines were gone, but 'round white card + the same grey shadow +
+   grey pill' had taken their place. Six paint-only items. (1) Focus is height, not a line: the active card loses the line
+   of light and the halo and rises one step with a one-pixel tinted edge; the line of light returns only while a control
+   inside the card shows keyboard focus. (2) One family when zoomed out: a full card keeps its corner in screen pixels
+   below 100%, and the active Board frame is a shallow tray (tonal face, light inside, no line) with a corner drawn
+   around the card corner. (3) Summary tiles lose the icon disc and the kind pill (the kind word wakes on intent), and
+   each kind has its own material: chat is matte, a file or memo is a stack of sheets, the Terminal is its dark slab.
+   (4) Pills: actions keep a face, tags and the settings chip are words. (5) Edge dots rest unseen (opacity only) and
+   wake when a card is pointed at, or on their own pointer or keyboard focus. (6) Browser card: the head and the page
+   are one object (no rule, the page sits in a mat), and the composer's focus is its line without the extra ring.
+   Paint only. Held by scripts/egdesk-design-v6.test.mjs. */
+:root.egd-design-virtual {
+  --egdv-v6-dur: 180ms;
+  --egdv-v6-none: transparent;
+  --egdv-v6-focus-edge: color-mix(in srgb, var(--egd-card-selection) 42%, transparent);
+  --egdv-v6-line-rest: transparent;
+  --egdv-v6-group-face: color-mix(in srgb, color-mix(in srgb, var(--egd-primary) 35%, var(--egd-on-surface)) 6%, transparent);
+  --egdv-v6-group-edge: transparent;
+  --egdv-v6-face: var(--egd-surface-elevated);
+  --egdv-v6-hairline: color-mix(in srgb, var(--egd-on-surface) 7%, transparent);
+  --egdv-v6-ink-near: color-mix(in srgb, var(--egd-avatar-ink) 20%, transparent);
+  --egdv-v6-ink-far: color-mix(in srgb, color-mix(in srgb, var(--egd-wood-line) 30%, var(--egd-avatar-ink)) 38%, transparent);
+  --egdv-v6-ink-deep: color-mix(in srgb, color-mix(in srgb, var(--egd-wood-line) 20%, var(--egd-avatar-ink)) 44%, transparent);
+  --egdv-v6-shadow-tile: 0 1px 2px var(--egdv-v6-ink-near), 0 12px 26px -8px var(--egdv-v6-ink-far);
+  --egdv-v6-shadow-tile-hover: 0 3px 8px -1px var(--egdv-v6-ink-near), 0 20px 40px -10px var(--egdv-v6-ink-deep);
+  --egdv-v6-shadow-tile-focus: 0 6px 14px -2px var(--egdv-v6-ink-near), 0 30px 60px -14px var(--egdv-v6-ink-deep);
+  --egdv-v6-face-ink: var(--egd-on-surface);
+  --egdv-v6-face-quiet: var(--egd-on-surface-variant);
+  --egdv-v6-under: 0 0 0 0 transparent;
+  --egdv-v6-sheet-1: color-mix(in srgb, var(--egd-on-surface) 12%, var(--egd-surface-elevated));
+  --egdv-v6-sheet-2: color-mix(in srgb, var(--egd-on-surface) 7%, var(--egd-surface-elevated));
+  --egdv-v6-matte: color-mix(in srgb, var(--egd-on-surface) 3%, var(--egd-surface-elevated));
+  --egdv-v6-disc: transparent;
+  --egdv-v6-kind-rest: 0;
+  --egdv-v6-action: color-mix(in srgb, var(--egd-on-surface) 8%, transparent);
+  --egdv-v6-action-hover: color-mix(in srgb, var(--egd-on-surface) 12%, transparent);
+  --egdv-v6-tag: transparent;
+  --egdv-v6-dot-rest: 0;
+  --egdv-v6-mat: color-mix(in srgb, var(--egd-on-surface) 4%, var(--egd-surface-elevated));
+  --egdv-v6-ring: 0 0 0 0 transparent;
+}
+
+/* ---- (1) focus is height. --egdv-v6-s is 1 at 100% and above and 1/zoom below it (screen pixels, as in lane T); --egdv-v6-k is the same, capped so a far card keeps its content
+   inside its corners. The focus shadow is one step above the hover shadow; the selection-hum keyframes are untouched. ---- */
+:root.egd-design-virtual #egd-canvas-viewport {
+  --egdv-v6-s: max(1, 1 / var(--egd-camera-zoom, 1));
+  --egdv-v6-k: min(var(--egdv-v6-s), 3);
+  --egdv-v6-radius-card: calc(var(--egdv-radius-card) * var(--egdv-v6-k));
+  --egdv-v6-radius-card-inner: calc(var(--egdv-radius-card-inner) * var(--egdv-v6-k));
+  --egdv-v6-shadow-focus: 0 0 0 calc(1px * var(--egdv-v6-s)) var(--egdv-v6-focus-edge),
+    0 calc(10px * var(--egdv-v6-s)) calc(22px * var(--egdv-v6-s)) calc(-4px * var(--egdv-v6-s)) var(--egdv-v6-ink-near),
+    0 calc(48px * var(--egdv-v6-s)) calc(96px * var(--egdv-v6-s)) calc(-20px * var(--egdv-v6-s)) var(--egdv-v6-ink-deep),
+    var(--egd-card-shadow-active);
+}
+@media (prefers-contrast: no-preference) {
+  :root.egd-design-virtual .egd-canvas-card.egd-entity-active:where(.egd-canvas-card) {
+    border-color: var(--egdv-v6-focus-edge);
+    outline-color: var(--egdv-v6-line-rest);
+  }
+  :root.egd-design-virtual .egd-canvas-card.egd-entity-active:not(.egd-card-fullscreen) {
+    box-shadow: var(--egdv-v6-shadow-focus);
+  }
+  /* Keyboard focus on the card or on a control inside it (not a text field, which draws its own line): the line of light. */
+  :root.egd-design-virtual .egd-canvas-card.egd-entity-active:is(:focus-visible, :has(:focus-visible:not(input, textarea, [contenteditable]))) {
+    outline-color: var(--egd-focus-outline-color);
+  }
+  /* The focused summary tile keeps its 2px selection edge (there a shadow alone is too small to read) and loses the halo. */
+  :root.egd-design-virtual .egd-canvas-card.egd-entity-active > .egd-semantic-proxy {
+    box-shadow: var(--egdv-sheen), var(--egdv-v6-under), var(--egdv-v6-shadow-tile-focus);
+  }
+  /* The composer of the focused card: its focus line stays, the 3px ring around it goes (card, tray, field were three frames). */
+  :root.egd-design-virtual .egd-canvas-card.egd-entity-active .egd-codex-input-row:focus-within {
+    box-shadow: var(--egdv-v6-ring);
+  }
+}
+@media (forced-colors: active) {
+  :root.egd-design-virtual .egd-canvas-card.egd-entity-active:where(.egd-canvas-card) { outline-color: var(--egd-card-selection); }
+}
+
+/* ---- (2) one family when zoomed out. Same selectors and weight as the first pass, so every state rule (fullscreen,
+   compact, memo) still wins. At 100% and above the values are the first pass's own. ---- */
+:where(:root.egd-design-virtual) .egd-canvas-card { border-radius: var(--egdv-v6-radius-card, var(--egdv-radius-card)); }
+:where(:root.egd-design-virtual) .egd-card-header { border-radius: var(--egdv-v6-radius-card-inner, var(--egdv-radius-card-inner)) var(--egdv-v6-radius-card-inner, var(--egdv-radius-card-inner)) 0 0; }
+:where(:root.egd-design-virtual) .egd-chat-card-header { border-radius: var(--egdv-v6-radius-card-inner, var(--egdv-radius-card-inner)) var(--egdv-v6-radius-card-inner, var(--egdv-radius-card-inner)) 0 0; }
+:where(:root.egd-design-virtual) .egd-card-body { border-radius: 0 0 var(--egdv-v6-radius-card-inner, var(--egdv-radius-card-inner)) var(--egdv-v6-radius-card-inner, var(--egdv-radius-card-inner)); }
+:where(:root.egd-design-virtual) .egd-chat-card-body { border-radius: 0 0 var(--egdv-v6-radius-card-inner, var(--egdv-radius-card-inner)) var(--egdv-v6-radius-card-inner, var(--egdv-radius-card-inner)); }
+:where(:root.egd-design-virtual) .egd-terminal-body { border-radius: 0 0 var(--egdv-v6-radius-card-inner, var(--egdv-radius-card-inner)) var(--egdv-v6-radius-card-inner, var(--egdv-radius-card-inner)); }
+/* The active Board frame: a shallow tray. Its corner is the card corner plus the gap around the cards, in the frame's
+   own scale. With 'more contrast' the base line stays. */
+@media (prefers-contrast: no-preference) {
+  :root.egd-design-virtual .egd-board-region[data-active="true"] {
+    border-color: var(--egdv-v6-group-edge);
+    border-radius: calc((var(--egdv-radius-card) + 6px) * min(var(--egd-board-label-scale, 1), 3));
+    background: var(--egdv-v6-group-face);
+    box-shadow: inset 0 calc(1px * var(--egd-board-label-scale, 1)) 0 var(--egdv-rim),
+      inset 0 0 0 calc(1px * var(--egd-board-label-scale, 1)) var(--egdv-v6-hairline);
+  }
+}
+
+/* ---- (3) summary tiles: no disc, the kind word wakes on intent, one material per kind ---- */
+:root.egd-design-virtual .egd-chat-card > .egd-semantic-proxy:not([data-briefing-active="true"]) { --egdv-v6-face: var(--egdv-v6-matte); }
+:root.egd-design-virtual :is(.egd-file-card, .egd-memo-card) > .egd-semantic-proxy:not([data-briefing-active="true"]) {
+  --egdv-v6-under: 0 3px 0 -1px var(--egdv-v6-sheet-1), 0 6px 0 -2px var(--egdv-v6-sheet-2);
+}
+:root.egd-design-virtual .egd-terminal-card > .egd-semantic-proxy:not([data-briefing-active="true"]) {
+  --egdv-v6-face: var(--egd-terminal-bg);
+  --egdv-v6-face-ink: var(--egd-terminal-ink);
+  --egdv-v6-face-quiet: var(--egd-terminal-muted);
+}
+:root.egd-design-virtual .egd-canvas-card > .egd-semantic-proxy {
+  background: var(--egdv-v6-face);
+  color: var(--egdv-v6-face-ink);
+  box-shadow: var(--egdv-sheen), var(--egdv-v6-under), var(--egdv-v6-shadow-tile);
+}
+:root.egd-design-virtual .egd-canvas-card > .egd-semantic-proxy:hover {
+  background: var(--egdv-v6-face);
+  box-shadow: var(--egdv-sheen), var(--egdv-v6-under), var(--egdv-v6-shadow-tile-hover);
+}
+:root.egd-design-virtual .egd-semantic-proxy[data-lod="outline"]:not([data-briefing-active="true"]) .egd-semantic-icon {
+  background: var(--egdv-v6-disc);
+  color: var(--egdv-v6-face-quiet);
+}
+:root.egd-design-virtual .egd-semantic-proxy[data-lod="outline"]:not([data-briefing-active="true"]) .egd-semantic-type {
+  background: var(--egdv-v6-disc);
+  box-shadow: var(--egdv-v6-ring);
+  color: var(--egdv-v6-face-quiet);
+  opacity: var(--egdv-v6-kind-rest);
+  transition: opacity var(--egdv-v6-dur) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-canvas-card:is(:hover, :focus-within, .egd-entity-active) > .egd-semantic-proxy[data-lod="outline"]:not([data-briefing-active="true"]) .egd-semantic-type {
+  opacity: 1;
+}
+:root.egd-design-virtual .egd-canvas-card > .egd-semantic-proxy:not([data-briefing-active="true"]) .egd-semantic-label { color: var(--egdv-v6-face-ink); }
+:root.egd-design-virtual .egd-canvas-card > .egd-semantic-proxy:not([data-briefing-active="true"]) .egd-semantic-source { color: var(--egdv-v6-face-quiet); }
+
+/* ---- (4) pills: an action keeps a face, a tag is words, the settings chip is words until pointed at or opened ---- */
+:root.egd-design-virtual .egd-chat-card .egd-codex-chip:not(.egd-codex-chip-primary, :disabled) {
+  background: var(--egdv-v6-action);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-chat-card .egd-codex-chip:not(.egd-codex-chip-primary, :disabled):hover { background: var(--egdv-v6-action-hover); }
+:root.egd-design-virtual :is(.egd-codex-thread-kind-dm, .egd-codex-thread-kind-group, .egd-codex-session-badge) { background: var(--egdv-v6-tag); }
+:root.egd-design-virtual .egd-chat-card button.egd-codex-engine-chip:not(:hover, :focus-visible, :active, .egd-codex-engine-chip-open) {
+  background: var(--egdv-v6-tag);
+}
+
+/* ---- (5) edge dots rest unseen. Opacity only: the 22px button keeps its place and its hit area, and its keyboard
+   outline shows because focus wakes it. ---- */
+:root.egd-design-virtual .egd-edge-dot {
+  opacity: var(--egdv-v6-dot-rest);
+  transition: opacity var(--egdv-v6-dur) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-edge-dot:is(:hover, :focus-visible, :active),
+:root.egd-design-virtual #egd-edge-dots:focus-within .egd-edge-dot,
+:root.egd-design-virtual:has(.egd-canvas-card:hover) .egd-edge-dot {
+  opacity: 1;
+}
+
+/* ---- (6) browser card: the head and the page are one object; the page sits in a mat instead of a white frame ---- */
+:root.egd-design-virtual .egd-browser-card > .egd-card-header { border-bottom-color: var(--egdv-v6-none); }
+:root.egd-design-virtual .egd-browser-card .egd-card-body { background: var(--egdv-v6-mat); }
+
+/* ---- respect the person's settings. The system 'reduce motion' is covered by the first pass's catch-all. ---- */
+:root.egd-design-virtual[data-egd-motion="reduce"] :is(.egd-edge-dot, .egd-semantic-type) { transition: none; }
+/* More contrast or forced colours: nothing rests unseen, tags and the page keep their base faces and lines. */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual {
+    --egdv-v6-kind-rest: 1;
+    --egdv-v6-dot-rest: 1;
+    --egdv-v6-none: var(--egd-outline);
+    --egdv-v6-tag: var(--egdv-well);
+    --egdv-v6-mat: var(--egd-surface-elevated);
+  }
+}
+/* EGD-DESIGN-V6-END */
+
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */

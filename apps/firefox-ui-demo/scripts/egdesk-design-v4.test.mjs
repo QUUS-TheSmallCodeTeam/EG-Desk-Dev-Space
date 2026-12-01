@@ -54,7 +54,7 @@ test('v4 is one marked block, the last one inside the look', () => {
   assert.ok(lookBegin > 0 && begin > css.indexOf(A2_END) && end > begin && lookEnd > end, 'markers exist, in order');
   assert.equal(css.indexOf(BEGIN, begin + 1), -1, 'one begin marker');
   assert.equal(css.indexOf(END, end + 1), -1, 'one end marker');
-  assert.equal(css.slice(end + END.length, lookEnd).trim(), '', 'the block sits right before the end of the look');
+  assert.ok(begin > css.indexOf(A2_END) && end + END.length <= lookEnd, 'the block sits after lane A2 and before the end of the look (v6 follows it)');
   assert.ok(rules.length >= 3, `the block has rules (${rules.length})`);
 });
 
