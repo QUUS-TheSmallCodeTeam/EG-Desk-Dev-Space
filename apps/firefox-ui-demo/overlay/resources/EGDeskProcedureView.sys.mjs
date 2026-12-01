@@ -304,3 +304,84 @@ export function procedureSaveOffer(block, { busy = false } = {}) {
   if (!last) return null;
   return { clientThreadId: last.clientThreadId, cardId: last.cardId };
 }
+
+// Flag EGDESK_PROCEDURE_BY_TALK (default off; bridge capability procedureByTalk): a procedure is corrected by talking, the editor rests behind "고급".
+// Every new person-facing word of that flow lives here, in one place (PROPOSED copy, not approved yet). The bridge's helper
+// (helper/egdesk-procedure-talk.mjs) reads the same object, so a receipt and a question are worded once. A receipt never carries a value.
+const CONFIRM_KIND_WORDS = Object.freeze({ submit: '제출', payment: '결제', delete: '삭제' });
+export const TALK_COPY = Object.freeze({
+  advanced: '고급',
+  advancedTitle: '단계를 직접 고치기',
+  receiptRemoved: (name, revision, n) => `절차 ${name} v${revision}: ${n}단계 삭제`,
+  receiptConfirmOn: (name, revision, n) => `절차 ${name} v${revision}: ${n}단계 앞에서 한 번 묻기`,
+  receiptConfirmOff: (name, revision, n) => `절차 ${name} v${revision}: ${n}단계 앞에서 묻지 않기`,
+  receiptUndone: (name, revision) => `절차 ${name} v${revision}: 이전 내용으로 되돌림`,
+  askRemove: (name, n, kind) => `절차 ${name}의 ${n}단계는 실행할 때 확인받는 단계(${CONFIRM_KIND_WORDS[kind] || CONFIRM_KIND_WORDS.submit})예요. 정말 뺄까요?`,
+  askConfirmOff: (name, n, kind) => `절차 ${name}의 ${n}단계(${CONFIRM_KIND_WORDS[kind] || CONFIRM_KIND_WORDS.submit})를 앞으로 묻지 않고 진행할까요?`,
+  askYes: '그렇게 하기',
+  askNo: '그대로 두기',
+});
+export const procedureTalkEnabled = (bridgeState) => bridgeState?.capabilities?.browserProcedures === true && bridgeState?.capabilities?.procedureByTalk === true;
+/** The request for a finished turn: the person's last message and the turn's ids; null when there is nothing to ask. */
+export function procedureTalkRequest({ run, messages, clientThreadId } = {}) {
+  if (!run || run.status !== 'completed' || !run.conversationId || !run.runId || typeof clientThreadId !== 'string' || !clientThreadId) return null;
+  const user = (messages || []).filter((m) => m?.role === 'user').at(-1);
+  const message = String(user?.text ?? user?.content ?? '').trim();
+  if (!message || message.length > 4000) return null;
+  return { message, clientThreadId, turn: { conversationId: run.conversationId, runId: run.runId, ...(run.answerId ? { answerId: run.answerId } : {}) } };
+}
+/**
+ * controller: asks the bridge once per finished turn. request(path, init) -> parsed JSON (the bridge's own authenticated fetch).
+ *   entry(key) -> null | { status: 'asking'|'none' } | { status: 'receipt', text } | { status: 'ask', text, yes, no, pendingId } | { status: 'answering' }
+ *   answer(key, 'yes'|'no'): the buttons of the question; receiptFor(conversationId, answerId): the persisted line of an answer.
+ */
+export function createProcedureTalkController({ request, invalidate = () => {} } = {}) {
+  const entries = new Map();
+  const slots = new Map();
+  const redraw = () => { try { invalidate(); } catch { /* drawing only */ } };
+  const read = (result) => {
+    if (result?.status === 'changed' && typeof result.receiptText === 'string' && result.receiptText) return { status: 'receipt', text: result.receiptText };
+    if (result?.status === 'ask' && typeof result.text === 'string' && result.text && typeof result.pendingId === 'string') return { status: 'ask', text: result.text, yes: String(result.yes || TALK_COPY.askYes), no: String(result.no || TALK_COPY.askNo), pendingId: result.pendingId };
+    return { status: 'none' };
+  };
+  return {
+    entry: (key) => entries.get(key) || null,
+    receiptFor(conversationId, answerId) {
+      if (!conversationId || !answerId) return null;
+      const slot = slots.get(conversationId);
+      if (!slot) { void this.loadReceipts(conversationId); return null; }
+      return slot.byAnswer.get(answerId) || null;
+    },
+    async loadReceipts(conversationId) {
+      if (!conversationId || slots.has(conversationId)) return;
+      const slot = { byAnswer: new Map() };
+      slots.set(conversationId, slot);
+      try {
+        const found = await request(`/v1/procedures/talk/receipts?conversationId=${encodeURIComponent(conversationId)}`, { method: 'GET' });
+        for (const row of Array.isArray(found?.receipts) ? found.receipts : []) if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text) slot.byAnswer.set(row.answerId, { text: row.text });
+        if (slot.byAnswer.size) redraw();
+      } catch { slots.delete(conversationId); }
+    },
+    async ensure(key, body) {
+      if (entries.has(key) || !body) return;
+      entries.set(key, { status: 'asking' });
+      try {
+        const entry = read(await request('/v1/procedures/talk', { method: 'POST', body: JSON.stringify(body) }));
+        entries.set(key, { ...entry, turn: body.turn });
+        if (entry.status === 'receipt') slots.delete(body.turn?.conversationId);
+      } catch { entries.set(key, { status: 'none' }); }
+      redraw();
+    },
+    async answer(key, answer) {
+      const entry = entries.get(key);
+      if (entry?.status !== 'ask' || (answer !== 'yes' && answer !== 'no')) return;
+      entries.set(key, { status: 'answering' }); redraw();
+      try {
+        const next = read(await request('/v1/procedures/talk/answer', { method: 'POST', body: JSON.stringify({ pendingId: entry.pendingId, answer, turn: entry.turn }) }));
+        entries.set(key, next.status === 'receipt' ? next : { status: 'none' });
+        if (next.status === 'receipt') slots.delete(entry.turn?.conversationId);
+      } catch { entries.set(key, { status: 'none' }); }
+      redraw();
+    },
+  };
+}

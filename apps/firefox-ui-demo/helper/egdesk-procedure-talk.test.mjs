@@ -1,0 +1,262 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
+import { createProcedureService } from './egdesk-browser-procedure-service.mjs'
+import { createProcedureHttp } from './egdesk-browser-procedure-http.mjs'
+import { createProcedureTools, PROCEDURE_TOOL_NAMES } from './egdesk-browser-procedure-tools.mjs'
+import { normalizeProcedure } from './egdesk-browser-procedure.mjs'
+import { EGRESS_SITES } from './egdesk-decision-egress.mjs'
+import { PROCEDURE_TALK_TEXT, PROCEDURE_TALK_TOOL_NOTE, askProcedureEdit, createProcedureTalk, planProcedureEdit, procedureTalkInput, procedureTalkOn } from './egdesk-procedure-talk.mjs'
+import { TALK_COPY, createProcedureTalkController, procedureTalkRequest } from '../overlay/resources/EGDeskProcedureView.sys.mjs'
+
+// Flag EGDESK_PROCEDURE_BY_TALK. Fake decision client, in-memory record store, made-up sentences and values. No real model, no real data.
+const SECRET = '서울시 가짜구 비밀로 12'
+const choice = (value, confidence = 0.95) => ({ type: 'choice', choice: value, confidence, probabilities: [{ value, probability: confidence }, { value: '__other', probability: 0.02 }] })
+// script: message -> { kind, step, confidence? }
+const fake = (script, calls = []) => ({ calls, decide: async req => {
+  calls.push(JSON.parse(JSON.stringify(req)))
+  const message = String(req.input).split('Message:\n')[1]
+  const plan = script[message] ?? { kind: 'none' }
+  return { answers: { procedure_edit_confirm: choice(plan.kind, plan.confidence), procedure_edit_step: choice(plan.step ? `step_${plan.step}` : 'none', plan.stepConfidence) } }
+} })
+function memoryStore() {
+  const rows = []
+  return { records: { list: () => rows.map(r => ({ ...r })), count: () => rows.length, insert: (kind, key, json) => { rows.push({ key, json }) },
+    replace: (kind, key, json) => { rows.find(r => r.key === key).json = json }, remove: (kind, key) => { const i = rows.findIndex(r => r.key === key); if (i < 0) return false; rows.splice(i, 1); return true } } }
+}
+function chatStoreFake() {
+  const rows = []
+  return { rows, recordProcedureTalk: input => { if (!rows.some(r => r.runId === input.runId)) rows.push({ ...input }) }, listProcedureTalk: id => rows.filter(r => r.conversationId === id) }
+}
+const RAW = () => ({ name: '배송 신청', start: { url: 'https://shop.example/order' }, source: { clientThreadId: 't1', cardId: 'card1' },
+  params: [{ name: '받는 분', default: '이하늘', sensitive: false }, { name: '주소', default: SECRET, sensitive: false }],
+  steps: [
+    { id: 's1', op: 'fill', target: { label: '받는 분' }, value: { param: '받는 분' } },
+    { id: 's2', op: 'fill', target: { label: '주소' }, value: { param: '주소' } },
+    { id: 's3', op: 'click', target: { label: '쿠폰 적용' } },
+    { id: 's4', op: 'click', target: { label: '주문하기' }, confirm: 'submit' },
+  ] })
+function setup(script, { on = true } = {}) {
+  let clock = 1000
+  const now = () => (clock += 10)
+  let n = 0
+  const service = createProcedureService({ store: memoryStore(), journal: null, now, newId: () => `proc-${String(++n).padStart(12, '0')}` })
+  const saved = service.save(RAW()); assert.equal(saved.ok, true)
+  const client = fake(script), chat = chatStoreFake()
+  let p = 0
+  const talk = createProcedureTalk({ enabled: () => on, procedures: () => service, client, store: () => chat, now, newId: () => `pending${++p}` })
+  let r = 0
+  const say = (message, clientThreadId = 't1') => talk.intent({ message, clientThreadId, turn: { conversationId: 'c1', runId: `r${++r}`, answerId: `a${r}` } })
+  return { service, id: saved.procedure.id, client, chat, talk, say, turn: () => ({ conversationId: 'c1', runId: `r${r}`, answerId: `a${r}` }) }
+}
+
+test('flag: on only together with the procedures flag; every new word sits in one object', () => {
+  assert.equal(procedureTalkOn({}), false)
+  assert.equal(procedureTalkOn({ EGDESK_PROCEDURE_BY_TALK: 'on' }), false)
+  assert.equal(procedureTalkOn({ EGDESK_PROCEDURE_BY_TALK: 'on', EGDESK_BROWSER_PROCEDURES: 'on' }), true)
+  assert.equal(PROCEDURE_TALK_TEXT, TALK_COPY)
+  for (const text of [TALK_COPY.receiptRemoved('P', 2, 3), TALK_COPY.receiptConfirmOn('P', 2, 3), TALK_COPY.receiptConfirmOff('P', 2, 3), TALK_COPY.receiptUndone('P', 3), TALK_COPY.askRemove('P', 4, 'submit'), TALK_COPY.askConfirmOff('P', 4, 'payment'), TALK_COPY.askYes, TALK_COPY.askNo, TALK_COPY.advanced, TALK_COPY.advancedTitle]) assert.doesNotMatch(text, /\u2014/)
+  assert.equal(TALK_COPY.receiptRemoved('P', 2, 3), '절차 P v2: 3단계 삭제')
+})
+
+test('egress: the request carries the message and closed step facts only (no label, no name, no value); the site is declared', async () => {
+  const s = setup({ '3단계 빼줘': { kind: 'remove_step', step: 3 } })
+  await s.say('3단계 빼줘')
+  assert.equal(s.client.calls.length, 1)
+  const req = s.client.calls[0]
+  assert.deepEqual(req.questions.map(q => q.name), ['procedure_edit_confirm', 'procedure_edit_step'])
+  assert.equal(req.input, 'Procedure (4 steps):\n1. fill\n2. fill\n3. click\n4. click [the person is asked before this step: submit]\n\nMessage:\n3단계 빼줘')
+  const sent = JSON.stringify(req)
+  for (const leak of [SECRET, '이하늘', '받는 분', '쿠폰', '주문하기', '배송 신청', 'shop.example']) assert.equal(sent.includes(leak), false, leak)
+  assert.ok(Array.isArray(EGRESS_SITES['egdesk-procedure-talk.mjs']) && EGRESS_SITES['egdesk-procedure-talk.mjs'][0].startsWith('run_text'))
+  assert.equal(procedureTalkInput({ message: 'x', procedure: s.service.get(s.id), lastStepIndex: 1, undoable: 'removed', pending: { kind: 'remove', index: 2 } }).includes('The last run in this conversation reached step 2.'), true)
+})
+
+test('remove: a plain step is removed as the next version with a buttonless receipt that carries no value', async () => {
+  const s = setup({ '3단계 빼줘': { kind: 'remove_step', step: 3 } })
+  const out = await s.say('3단계 빼줘')
+  assert.deepEqual(out, { status: 'changed', receiptText: '절차 배송 신청 v2: 3단계 삭제', revision: 2, procedureId: s.id })
+  const p = s.service.get(s.id)
+  assert.deepEqual(p.steps.map(step => step.id), ['s1', 's2', 's4']); assert.equal(p.revision, 2); assert.equal(p.version, 1)
+  assert.equal(s.chat.rows.length, 1); assert.equal(s.chat.rows[0].text, out.receiptText); assert.equal(s.chat.rows[0].answerId, 'a1')
+  assert.equal(JSON.stringify(s.chat.rows).includes(SECRET), false)
+  assert.deepEqual(s.talk.receipts('c1'), [{ runId: 'r1', answerId: 'a1', text: out.receiptText }])
+  // the same turn again (a redraw): the same answer, no second request, no second edit
+  const again = await s.talk.intent({ message: '3단계 빼줘', clientThreadId: 't1', turn: { conversationId: 'c1', runId: 'r1', answerId: 'a1' } })
+  assert.equal(again.receiptText, out.receiptText); assert.equal(s.client.calls.length, 1); assert.equal(s.service.get(s.id).steps.length, 3)
+})
+
+test('ask before a step: confirm is switched on; "here" uses the step the last run reached (a fact told by the tools)', async () => {
+  const s = setup({ '여기서 한 번 물어봐줘': { kind: 'ask_before_step', step: 3 } })
+  s.talk.note({ clientThreadId: 't1', procedureId: s.id, lastStepIndex: 2 })
+  const out = await s.say('여기서 한 번 물어봐줘')
+  assert.equal(out.receiptText, '절차 배송 신청 v2: 3단계 앞에서 한 번 묻기')
+  assert.match(s.client.calls[0].input, /The last run in this conversation reached step 3\./)
+  assert.equal(s.service.get(s.id).steps[2].confirm, 'submit'); assert.equal(s.service.get(s.id).revision, 2)
+  // a step that already asks: nothing changes
+  const t = setup({ '4단계에서 물어봐줘': { kind: 'ask_before_step', step: 4 } })
+  assert.deepEqual(await t.say('4단계에서 물어봐줘'), { status: 'none' }); assert.equal(t.service.get(t.id).revision, undefined)
+})
+
+test('not an edit, unsure, no step, model down: nothing changes and no receipt', async () => {
+  const s = setup({ '이 절차 실행해줘': { kind: 'none' }, '음 3단계는': { kind: 'remove_step', step: 3, confidence: 0.4 }, '하나 빼줘': { kind: 'remove_step' }, '2단계 빼': { kind: 'remove_step', step: 2, stepConfidence: 0.3 } })
+  for (const message of ['이 절차 실행해줘', '음 3단계는', '하나 빼줘', '2단계 빼']) assert.deepEqual(await s.say(message), { status: 'none' })
+  const before = JSON.stringify(s.service.get(s.id))
+  const down = createProcedureTalk({ enabled: () => true, procedures: () => s.service, client: { decide: async () => { throw new Error('down') } } })
+  assert.deepEqual(await down.intent({ message: '3단계 빼줘', clientThreadId: 't1', turn: { conversationId: 'c1', runId: 'x1' } }), { status: 'none' })
+  assert.equal((await askProcedureEdit({ message: '3단계 빼줘', procedure: s.service.get(s.id), client: null })).status, 'fallback')
+  assert.equal(JSON.stringify(s.service.get(s.id)), before); assert.equal(s.chat.rows.length, 0)
+})
+
+test('a conversation without a procedure asks no model at all', async () => {
+  const s = setup({ '3단계 빼줘': { kind: 'remove_step', step: 3 } })
+  assert.deepEqual(await s.say('3단계 빼줘', 'other-thread'), { status: 'none' })
+  assert.equal(s.client.calls.length, 0)
+})
+
+test('undo by talk within 3 turns restores the earlier content as one more version; after 3 turns it is not offered', async () => {
+  const s = setup({ '3단계 빼줘': { kind: 'remove_step', step: 3 }, '아까 그거 되돌려줘': { kind: 'undo_last_change' }, '고마워': { kind: 'none' } })
+  const before = s.service.get(s.id)
+  await s.say('3단계 빼줘'); await s.say('고마워'); await s.say('고마워')
+  assert.ok(JSON.stringify(s.client.calls[1].questions[0]).includes('undo_last_change'))
+  const out = await s.say('아까 그거 되돌려줘') // the 3rd turn after the change
+  assert.equal(out.receiptText, '절차 배송 신청 v3: 이전 내용으로 되돌림'); assert.equal(out.revision, 3)
+  const now = s.service.get(s.id)
+  assert.deepEqual(now.steps, before.steps); assert.deepEqual(now.params, before.params); assert.equal(now.revision, 3)
+  // an undo is not undone again
+  assert.equal(JSON.stringify(s.client.calls.at(-1).questions[0]).includes('undo_last_change'), true)
+  await s.say('고마워'); assert.equal(JSON.stringify(s.client.calls.at(-1).questions[0]).includes('undo_last_change'), false)
+  // too late: 4 turns after the change the option is gone and a model that still answers undo changes nothing
+  const t = setup({ '3단계 빼줘': { kind: 'remove_step', step: 3 }, '되돌려줘': { kind: 'undo_last_change' }, '고마워': { kind: 'none' } })
+  await t.say('3단계 빼줘'); await t.say('고마워'); await t.say('고마워'); await t.say('고마워')
+  assert.deepEqual(await t.say('되돌려줘'), { status: 'none' })
+  assert.equal(JSON.stringify(t.client.calls.at(-1).questions[0]).includes('undo_last_change'), false)
+  assert.equal(t.service.get(t.id).steps.length, 3); assert.equal(t.service.get(t.id).revision, 2)
+})
+
+test('undo is refused when the procedure was changed elsewhere in between (the editor)', async () => {
+  const s = setup({ '3단계 빼줘': { kind: 'remove_step', step: 3 }, '되돌려줘': { kind: 'undo_last_change' } })
+  await s.say('3단계 빼줘')
+  const edited = s.service.get(s.id); edited.name = '다른 이름'; assert.equal(s.service.update(s.id, edited).ok, true)
+  assert.deepEqual(await s.say('되돌려줘'), { status: 'none' })
+  assert.equal(s.service.get(s.id).name, '다른 이름'); assert.equal(s.service.get(s.id).revision, 2)
+})
+
+test('P3: removing a confirmed step is never applied from one message: it asks once; yes by button applies, no keeps', async () => {
+  const s = setup({ '4단계 빼줘': { kind: 'remove_step', step: 4 } })
+  const asked = await s.say('4단계 빼줘')
+  assert.deepEqual(asked, { status: 'ask', pendingId: 'pending1', yes: TALK_COPY.askYes, no: TALK_COPY.askNo, text: '절차 배송 신청의 4단계는 실행할 때 확인받는 단계(제출)예요. 정말 뺄까요?' })
+  assert.equal(s.service.get(s.id).steps.length, 4); assert.equal(s.chat.rows.length, 0)
+  const no = await s.talk.answer({ pendingId: 'pending1', answer: 'no', turn: s.turn() })
+  assert.deepEqual(no, { status: 'none' }); assert.equal(s.service.get(s.id).steps.length, 4)
+  assert.deepEqual(await s.talk.answer({ pendingId: 'pending1', answer: 'yes', turn: s.turn() }), { status: 'none' }) // the question is gone
+  const t = setup({ '4단계 빼줘': { kind: 'remove_step', step: 4 } })
+  await t.say('4단계 빼줘')
+  const yes = await t.talk.answer({ pendingId: 'pending1', answer: 'yes', turn: t.turn() })
+  assert.equal(yes.receiptText, '절차 배송 신청 v2: 4단계 삭제')
+  assert.deepEqual(t.service.get(t.id).steps.map(step => step.id), ['s1', 's2', 's3'])
+  assert.equal(planProcedureEdit(RAW(), { kind: 'remove_step', stepId: 's4' }).action, 'ask')
+  assert.equal(planProcedureEdit(RAW(), { kind: 'stop_asking_before_step', stepId: 's4' }).action, 'ask')
+  assert.equal(planProcedureEdit(RAW(), { kind: 'remove_step', stepId: 's3' }).action, 'apply')
+})
+
+test('P3: switching a confirmation off asks once; yes by talk in the next turn applies; a yes without a waiting question does nothing', async () => {
+  const s = setup({ '4단계는 이제 묻지 마': { kind: 'stop_asking_before_step', step: 4 }, '응 그렇게 해': { kind: 'yes_to_pending_question' } })
+  assert.deepEqual(await s.say('응 그렇게 해'), { status: 'none' }) // nothing waits: the option is not offered and the answer is ignored
+  assert.equal(JSON.stringify(s.client.calls[0].questions[0]).includes('yes_to_pending_question'), false)
+  const asked = await s.say('4단계는 이제 묻지 마')
+  assert.equal(asked.status, 'ask'); assert.equal(asked.text, '절차 배송 신청의 4단계(제출)를 앞으로 묻지 않고 진행할까요?')
+  assert.equal(s.service.get(s.id).steps[3].confirm, 'submit')
+  const yes = await s.say('응 그렇게 해')
+  assert.match(s.client.calls.at(-1).input, /A question is waiting for the person's yes or no: stop asking before step 4\?/)
+  assert.equal(yes.receiptText, '절차 배송 신청 v2: 4단계 앞에서 묻지 않기')
+  assert.equal(s.service.get(s.id).steps[3].confirm, undefined); assert.equal(s.service.get(s.id).revision, 2)
+  // "no" by talk keeps it
+  const t = setup({ '4단계 빼줘': { kind: 'remove_step', step: 4 }, '아니 그냥 둬': { kind: 'no_to_pending_question' }, '응': { kind: 'yes_to_pending_question' } })
+  await t.say('4단계 빼줘'); assert.deepEqual(await t.say('아니 그냥 둬'), { status: 'none' }); assert.deepEqual(await t.say('응'), { status: 'none' })
+  assert.equal(t.service.get(t.id).steps.length, 4)
+})
+
+test('versions grow by one per change; a procedure talk never touched has no revision field (bytes as before)', async () => {
+  const s = setup({ '3단계 빼줘': { kind: 'remove_step', step: 3 }, '1단계에서 물어봐줘': { kind: 'ask_before_step', step: 1 } })
+  assert.equal('revision' in s.service.get(s.id), false)
+  assert.equal((await s.say('3단계 빼줘')).revision, 2); assert.equal((await s.say('1단계에서 물어봐줘')).revision, 3)
+  const plain = normalizeProcedure({ ...RAW(), id: 'proc-000000000001', createdAt: 5, updatedAt: 5 }, { now: 5 })
+  assert.equal(JSON.stringify(plain.procedure).includes('revision'), false)
+  assert.equal(normalizeProcedure({ ...RAW(), revision: 1 }, { now: 5 }).procedure.revision, undefined)
+  assert.equal(normalizeProcedure({ ...RAW(), revision: 'x' }, { now: 5 }).procedure.revision, undefined)
+})
+
+test('off: no request, no change, no receipt, no note', async () => {
+  const s = setup({ '3단계 빼줘': { kind: 'remove_step', step: 3 } }, { on: false })
+  const before = JSON.stringify(s.service.get(s.id))
+  assert.deepEqual(await s.say('3단계 빼줘'), { status: 'none', reason: 'off' })
+  assert.deepEqual(await s.talk.answer({ pendingId: 'x', answer: 'yes', turn: { conversationId: 'c1', runId: 'r1' } }), { status: 'none', reason: 'off' })
+  assert.deepEqual(s.talk.receipts('c1'), []); s.talk.note({ clientThreadId: 't1', procedureId: s.id })
+  assert.equal(s.client.calls.length, 0); assert.equal(JSON.stringify(s.service.get(s.id)), before); assert.equal(s.chat.rows.length, 0)
+})
+
+// ---- HTTP ----
+function httpCall(http, method, url, body) {
+  const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))])
+  Object.assign(req, { method, url, headers: { host: '127.0.0.1:39218', ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, socket: { remoteAddress: '127.0.0.1' } })
+  const res = { headers: {}, setHeader(k, v) { this.headers[k] = v }, writeHead(code, h) { this.status = code; Object.assign(this.headers, h) }, end(x) { this.body = x ? JSON.parse(x) : null; this.writableEnded = true } }
+  return http.handle(req, res, new URL(url, 'http://127.0.0.1:39218')).then(() => ({ status: res.status, body: res.body }))
+}
+test('http: without the talk flow /v1/procedures/talk* answers exactly as an unknown id did before; with it the three routes answer', async () => {
+  const s = setup({ '3단계 빼줘': { kind: 'remove_step', step: 3 } })
+  const plain = createProcedureHttp({ service: () => s.service, enabled: () => true })
+  const base = await httpCall(plain, 'POST', '/v1/procedures/zzz', { message: 'x' })
+  for (const path of ['/v1/procedures/talk', '/v1/procedures/talk/answer']) assert.deepEqual(await httpCall(plain, 'POST', path, { message: 'x' }), base)
+  assert.deepEqual(await httpCall(plain, 'GET', '/v1/procedures/talk/receipts?conversationId=c1'), await httpCall(plain, 'GET', '/v1/procedures/zzz'))
+  assert.equal(base.status, 404)
+  const withTalk = createProcedureHttp({ service: () => s.service, enabled: () => true, talk: () => s.talk })
+  const out = await httpCall(withTalk, 'POST', '/v1/procedures/talk', { message: '3단계 빼줘', clientThreadId: 't1', turn: { conversationId: 'c1', runId: 'h1', answerId: 'ha1' } })
+  assert.equal(out.status, 200); assert.equal(out.body.receiptText, '절차 배송 신청 v2: 3단계 삭제')
+  const list = await httpCall(withTalk, 'GET', '/v1/procedures/talk/receipts?conversationId=c1')
+  assert.deepEqual(list.body.receipts, [{ runId: 'h1', answerId: 'ha1', text: '절차 배송 신청 v2: 3단계 삭제' }])
+})
+
+// ---- the engine's update tool ----
+test('tools: with talk on, step removal and confirm changes are left to EG-Desk (never changed twice); renames still work; without talk the tool is as before', async () => {
+  const s = setup({})
+  const notes = []
+  const env = { EGDESK_BROWSER_PROCEDURES: 'on' }
+  const browser = { reflexScope: () => ({}) }
+  const run = { clientThreadId: 't9', browserBinding: { cards: [] } }
+  const parse = out => JSON.parse(out.contentItems[0].text)
+  const withTalk = createProcedureTools({ procedures: s.service, browser, env, talk: { on: () => true, note: n => notes.push(n), toolNote: PROCEDURE_TALK_TOOL_NOTE } })
+  const left = parse(await withTalk.handle(run, { tool: PROCEDURE_TOOL_NAMES.update, arguments: { procedureId: s.id, removeSteps: ['s4'] } }))
+  assert.equal(left.status, 'left_to_eg_desk'); assert.equal(left.note, PROCEDURE_TALK_TOOL_NOTE); assert.equal(s.service.get(s.id).steps.length, 4)
+  assert.equal(parse(await withTalk.handle(run, { tool: PROCEDURE_TOOL_NAMES.update, arguments: { procedureId: s.id, setConfirm: { s4: null } } })).status, 'left_to_eg_desk')
+  assert.equal(s.service.get(s.id).steps[3].confirm, 'submit')
+  assert.equal(parse(await withTalk.handle(run, { tool: PROCEDURE_TOOL_NAMES.update, arguments: { procedureId: s.id, name: '새 이름' } })).status, 'updated')
+  assert.deepEqual(notes[0], { clientThreadId: 't9', procedureId: s.id })
+  const off = createProcedureTools({ procedures: s.service, browser, env, talk: { on: () => false, note: n => notes.push('x'), toolNote: 'x' } })
+  const plain = createProcedureTools({ procedures: s.service, browser, env })
+  const count = notes.length
+  assert.equal(parse(await off.handle(run, { tool: PROCEDURE_TOOL_NAMES.update, arguments: { procedureId: s.id, removeSteps: ['s3'] } })).status, 'updated')
+  assert.equal(parse(await plain.handle(run, { tool: PROCEDURE_TOOL_NAMES.update, arguments: { procedureId: s.id, setConfirm: { s4: null } } })).status, 'updated')
+  assert.equal(notes.length, count); assert.deepEqual(s.service.get(s.id).steps.map(step => step.id), ['s1', 's2', 's4']); assert.equal(s.service.get(s.id).steps[2].confirm, undefined)
+})
+
+// ---- the screen's controller (pure) ----
+test('screen controller: one request per finished turn, a receipt entry, a question entry whose buttons answer, persisted receipts by answer', async () => {
+  assert.equal(procedureTalkRequest({ run: { status: 'running', conversationId: 'c1', runId: 'r1' }, messages: [{ role: 'user', text: 'x' }], clientThreadId: 't1' }), null)
+  assert.equal(procedureTalkRequest({ run: { status: 'completed', conversationId: 'c1', runId: 'r1' }, messages: [{ role: 'user', text: 'x' }] }), null)
+  const body = procedureTalkRequest({ run: { status: 'completed', conversationId: 'c1', runId: 'r1', answerId: 'a1' }, messages: [{ role: 'user', text: ' 4단계 빼줘 ' }, { role: 'assistant', text: 'y' }], clientThreadId: 't1' })
+  assert.deepEqual(body, { message: '4단계 빼줘', clientThreadId: 't1', turn: { conversationId: 'c1', runId: 'r1', answerId: 'a1' } })
+  const calls = []; let draws = 0
+  const answers = { '/v1/procedures/talk': { status: 'ask', text: '정말 뺄까요?', yes: '그렇게 하기', no: '그대로 두기', pendingId: 'p1' }, '/v1/procedures/talk/answer': { status: 'changed', receiptText: '절차 P v2: 4단계 삭제' },
+    '/v1/procedures/talk/receipts?conversationId=c1': { receipts: [{ runId: 'r0', answerId: 'a0', text: '절차 P v2: 3단계 삭제' }] } }
+  const c = createProcedureTalkController({ request: async (path, init) => { calls.push([path, init.method, init.body ? JSON.parse(init.body) : null]); return answers[path] }, invalidate: () => { draws += 1 } })
+  await c.ensure('k', body); await c.ensure('k', body)
+  assert.equal(calls.length, 1); assert.equal(c.entry('k').status, 'ask'); assert.equal(c.entry('k').text, '정말 뺄까요?')
+  await c.answer('k', 'yes')
+  assert.deepEqual(calls[1], ['/v1/procedures/talk/answer', 'POST', { pendingId: 'p1', answer: 'yes', turn: body.turn }])
+  assert.deepEqual(c.entry('k'), { status: 'receipt', text: '절차 P v2: 4단계 삭제' }); assert.ok(draws >= 2)
+  assert.equal(c.receiptFor('c1', 'a0'), null); await new Promise(r => setTimeout(r, 0)); await new Promise(r => setTimeout(r, 0))
+  assert.deepEqual(c.receiptFor('c1', 'a0'), { text: '절차 P v2: 3단계 삭제' })
+  const failing = createProcedureTalkController({ request: async () => { throw new Error('down') } })
+  await failing.ensure('k', body); assert.deepEqual(failing.entry('k'), { status: 'none' })
+})
