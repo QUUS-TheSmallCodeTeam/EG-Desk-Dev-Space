@@ -59,7 +59,12 @@ export const MEMBRAIN_GUIDE_TEXT = Object.freeze({
   label: title => `${title} · 지침`,
   thingBody: name => `"${name}"${topicParticle(name)} 대화에서 남긴 지침으로 처음 기록한 대상입니다.`,
 })
-export const GUIDE_FACT_KIND = 'The message leaves a guideline: a rule, a way of working, a guide, or background knowledge that the person wants to be kept and followed or consulted from now on (for example "remember this as the customer-support guideline", "learn this context"). It is not a fact about one thing, and it is not an instruction for one piece of work to do now.'
+// L208: the guideline judgment no longer competes with the fact kind question (that question is byte-identical with the flag off). Only when the kind answer is 'other' (or under the threshold) one follow-up call asks this.
+export const GUIDE_QUESTION = 'Does the message leave a guideline: a rule, a way of working, a guide, or background knowledge that the person wants to be kept and followed or consulted from now on (for example "remember this as the customer-support guideline", "learn this context")? Judge the person\'s intent, not the wording.'
+export const GUIDE_KINDS = Object.freeze({
+  guide: 'The message leaves a guideline that the person wants to be kept and followed or consulted from now on. It is not a fact about one thing, and it is not an instruction for one piece of work to do now.',
+  other: 'It is not a guideline: a question, a one-off instruction for work to do now, a statement of fact, an assumption, or general talk.',
+})
 export const GUIDE_TARGET_NOTE = ' If the Message is a guideline, choose a listed thing only when it carries the same name as the guideline the Message names; otherwise choose the none choice.'
 export const FACT_NONE = '목록에 없음'
 export const FACT_KINDS = Object.freeze({
@@ -164,10 +169,9 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
   const options = !targets.length ? null : uniqueOptions([...targets.map(item => ({ label: item.label, description: focused ? focusedDescription(graph, nodes, item) : compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
     { label: FACT_NONE, description: focused ? FACT_NONE_FOCUSED : 'The message is about something none of the listed things is.', item: null }])
   const multiOn = newThing === true && multiThing === true
-  const withGuide = table => { if (guide !== true) return table; const { other, ...rest } = table; return { ...rest, guide: GUIDE_FACT_KIND, other } }
   const questions = [
-    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(withGuide(newThing === true ? (changeFact === true ? { ...FACT_KINDS_CHANGE, ...NEW_THING_FACT_KINDS, changed: FACT_KINDS_CHANGE.changed } : NEW_THING_FACT_KINDS) : changeFact === true ? { ...FACT_KINDS_CHANGE, ...(focused ? { fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : {}) } : focused ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS))),
-    ...(!options ? [] : [choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}${focused ? FACT_TARGET_MOST_SPECIFIC : ''}${guide === true ? GUIDE_TARGET_NOTE : ''}`, options)]),
+    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(newThing === true ? (changeFact === true ? { ...FACT_KINDS_CHANGE, ...NEW_THING_FACT_KINDS, changed: FACT_KINDS_CHANGE.changed } : NEW_THING_FACT_KINDS) : changeFact === true ? { ...FACT_KINDS_CHANGE, ...(focused ? { fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : {}) } : focused ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS)),
+    ...(!options ? [] : [choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}${focused ? FACT_TARGET_MOST_SPECIFIC : ''}`, options)]),
     ...(multiOn ? [choiceQuestion('membrain_fact_things', MULTI_THING_QUESTION + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(MULTI_THING_KINDS))] : []),
   ]
   let result
@@ -175,18 +179,28 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
   catch { return { status: 'fallback', reason: 'unreachable' } }
   const kind = readChoice(result.answers, 'membrain_fact_kind', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { useCase: 'membrain.fact', usage: result.usage, kind: { value: kind.value, confidence: kind.confidence, state: kind.state } }
-  if (kind.state !== 'accepted') return { status: 'uncertain', receipt }
-  const isGuide = guide === true && kind.value === 'guide'
+  // L208: the kind answer is 'other' (or under the threshold): one follow-up call asks whether it is a guideline (same message), plus the target when things are listed
+  let isGuide = false, guideResult = null
+  if (guide === true && (kind.state !== 'accepted' || kind.value === 'other')) {
+    const guideQuestions = [choiceQuestion('membrain_guide', GUIDE_QUESTION + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(GUIDE_KINDS)),
+      ...(!options ? [] : [choiceQuestion('membrain_guide_target', `Which listed thing carries the same name as the guideline the Message names? Choose "${FACT_NONE}" if none does.${GUIDE_TARGET_NOTE}`, options)])]
+    try { guideResult = await client.decide({ input: inputOf(message), questions: guideQuestions, timeoutMs, signal }) }
+    catch { receipt.guide = { state: 'unreachable' }; return { status: 'fallback', reason: 'unreachable', receipt } }
+    const g = readChoice(guideResult.answers, 'membrain_guide', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+    receipt.guide = { usage: guideResult.usage, value: g.value, confidence: g.confidence, state: g.state }
+    if (g.state === 'accepted' && g.value === 'guide') isGuide = true
+  }
+  if (!isGuide && kind.state !== 'accepted') return { status: 'uncertain', receipt }
   if (kind.value !== 'fact' && !isGuide && !(changeFact === true && kind.value === 'changed')) return { status: 'none', receipt }
   // L182: the kind is sure and the message is about two or more real things: one 'several new things + the facts' proposal (the target question is not needed)
-  if (multiOn && kind.value === 'fact') {
+  if (multiOn && !isGuide && kind.value === 'fact') {
     const things = readChoice(result.answers, 'membrain_fact_things', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
     receipt.things = { value: things.value, confidence: things.confidence, state: things.state }
     if (things.state === 'accepted' && MULTI_THING_COUNTS[things.value] >= 2) return { status: 'new_facts', count: MULTI_THING_COUNTS[things.value], plus: things.value === 'many', receipt }
   }
   let chosen = null
   if (options) {
-    const pick = readChoice(result.answers, 'membrain_fact_target', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+    const pick = isGuide ? readChoice(guideResult.answers, 'membrain_guide_target', { minConfidence: thresholds.choice, minMargin: thresholds.margin }) : readChoice(result.answers, 'membrain_fact_target', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
     receipt.target = { value: pick.value, confidence: pick.confidence, state: pick.state }
     if (pick.state !== 'accepted') return { status: 'uncertain', receipt }
     chosen = options.find(item => item.value === pick.value)?.item ?? null

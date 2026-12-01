@@ -61,7 +61,7 @@
 | `NEW_THING_FACT_KINDS`(fact, other) | `helper/egdesk-membrain-facts.mjs` | `EGDESK_MEMBRAIN_NEW_THING`이 켜졌을 때 사실 kind 설명을 넓힘 | L169b |
 | `REMEMBER_PREV_QUESTION`, `REMEMBER_PREV_KINDS`(prev, other) | `helper/egdesk-membrain-facts.mjs` | 앞 답 기억 요청 판정(`membrain_remember_prev`). L193에서 가리킴 질문을 넓힘 | L169, L193 |
 | `REMEMBER_PREV_HEADING` | `helper/egdesk-membrain-facts.mjs` | 가리킴이 맞을 때 사실·진술 판정 입력에서 사람 말 뒤에 직전 답을 붙이는 머리말 | L193 |
-| `GUIDE_FACT_KIND`, `GUIDE_TARGET_NOTE` | `helper/egdesk-membrain-facts.mjs` | `EGDESK_MEMBRAIN_GUIDE`가 켜졌을 때 사실 kind에 guide를 더하고 대상 질문에 한 문장을 붙임 | L200 |
+| `GUIDE_QUESTION`, `GUIDE_KINDS`, `GUIDE_TARGET_NOTE` | `helper/egdesk-membrain-facts.mjs` | `EGDESK_MEMBRAIN_GUIDE`가 켜졌을 때 사실 kind가 other인 턴에만 뒤따르는 질문(지침인가/아님, 대상 이름) | L200, L208 |
 | `MULTI_RECENT_RULE`, `MULTI_RECENT_HEADING`, `MULTI_KNOWN_HEADING` | `helper/egdesk-membrain-facts.mjs` | `MULTI_THING`과 `FACT_RECENT`가 함께 켜졌을 때 여러 대상 글쓰기 지시에 앞 메시지와 기록 대상 이름을 보임 | L185 |
 | `MULTI_THING_QUESTION`, `MULTI_THING_KINDS`(one, two, three, many), `multiThingPrompt`(엔진 지시) | `helper/egdesk-membrain-facts.mjs` | `EGDESK_MEMBRAIN_MULTI_THING` 대상 수 판정(`membrain_fact_things`)과 대상 이름·사실 뽑기 | L182 |
 | `FACT_TARGET_MOST_SPECIFIC` | `helper/egdesk-membrain-facts.mjs` | `EGDESK_MEMBRAIN_FACT_TARGETS`가 켜졌을 때 대상 질문에 붙는 한 문장 | L157(기존 상수 L151) |

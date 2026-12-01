@@ -5,7 +5,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
-import { FACT_KINDS, GUIDE_FACT_KIND, MEMBRAIN_GUIDE_TEXT, cleanPrev, guideConfirmText, planFact } from './egdesk-membrain-facts.mjs'
+import { FACT_KINDS, GUIDE_KINDS, MEMBRAIN_GUIDE_TEXT, cleanPrev, guideConfirmText, planFact } from './egdesk-membrain-facts.mjs'
 import { MEMBRAIN_FLAG_OPTIONS, membrainOptionsFromFlags } from './egdesk-membrain-batch.mjs'
 
 // Round m (L200): flag EGDESK_MEMBRAIN_GUIDE. Fake decision client and engine; made-up sentences ('OO' stands for any name), no real data.
@@ -31,8 +31,9 @@ function client(script, calls = []) {
     const plan = script[firstLine(request)] ?? {}
     const answers = Object.create(null)
     for (const q of request.questions) {
-      if (q.name === 'membrain_fact_kind') answers[q.name] = choice(plan.fact ?? 'other')
-      else if (q.name === 'membrain_fact_target') answers[q.name] = choice(plan.target ?? '목록에 없음')
+      if (q.name === 'membrain_fact_kind') answers[q.name] = choice(plan.fact === 'guide' ? 'other' : (plan.fact ?? 'other'))
+      else if (q.name === 'membrain_guide') answers[q.name] = choice(plan.fact === 'guide' ? 'guide' : 'other')
+      else if (q.name === 'membrain_fact_target' || q.name === 'membrain_guide_target') answers[q.name] = choice(plan.target ?? '목록에 없음')
       else if (q.name === 'membrain_remember_prev') answers[q.name] = choice(plan.remember ?? 'other')
       else if (q.name === 'statement') answers.statement = choice('neither')
       else answers[q.name] = choice(q.choices.map(c => c.value).find(v => v === 'no listed plan') ?? q.choices[0].value)
@@ -66,7 +67,9 @@ test('guide: "remember your idea as the OO guideline" + the answer before → a 
   assert.equal(p.confirmText, MEMBRAIN_GUIDE_TEXT.confirmPrev(p.confirmText.match(/"(.*)"$/)[1]))
   const factCall = calls.find(c => c.questions.some(q => q.name === 'membrain_fact_kind'))
   const kinds = factCall.questions.find(q => q.name === 'membrain_fact_kind').choices.map(c => c.value)
-  assert.deepEqual(kinds, ['fact', 'guide', 'other'])
+  assert.deepEqual(kinds, ['fact', 'other'])
+  const gCall = calls.find(c => c.questions.some(q => q.name === 'membrain_guide'))
+  assert.ok(gCall); assert.equal(gCall.input, factCall.input, 'same message')
   assert.equal(calls.some(c => c.questions.some(q => q.name === 'membrain_fact_new_thing')), false, 'no real-thing question for a guideline')
   assert.doesNotMatch(JSON.stringify(calls), /abc123secret/)
   const job = await waitJob(m, m.confirm({ proposalId: p.proposalId, turn: turnN(1) }).jobId)
@@ -105,11 +108,28 @@ test('guide: a one-off work instruction (decision model says other) gets no prop
   assert.deepEqual(a[0].questions[0].choices.map(c => c.value), Object.keys(FACT_KINDS))
   const onCalls = []
   await planFact({ graph, message: ASK, client: client({}, onCalls), guide: true })
-  assert.notEqual(JSON.stringify(a), JSON.stringify(onCalls))
-  assert.ok(onCalls[0].questions[0].choices.some(c => c.description === GUIDE_FACT_KIND))
+  // L208: the first request is byte-identical on or off; the answer other adds exactly one follow-up call
+  assert.equal(JSON.stringify(a[0]), JSON.stringify(onCalls[0]))
+  assert.equal(onCalls.length, 2); assert.deepEqual(onCalls[1].questions[0].choices.map(c => c.value), Object.keys(GUIDE_KINDS))
+  assert.equal(a.length, 1)
   // flag off in the ontology: a guide answer is never reached, no proposal
   const off = make(fx, { [ASK]: { fact: 'guide' } }, { guide: false })
   assert.notEqual((await off.m.propose({ message: ASK, turn: turnN(4) })).status, 'proposal')
   assert.equal(MEMBRAIN_FLAG_OPTIONS.EGDESK_MEMBRAIN_GUIDE, 'guide')
   assert.equal(membrainOptionsFromFlags({ EGDESK_MEMBRAIN_FACTS: 'on', EGDESK_MEMBRAIN_GUIDE: 'on' }).options.guide(), true)
+})
+
+test('guide (L208): a fact turn sends the same request and gets the same proposal with the flag on or off; other then "not a guideline" gives no proposal', async t => {
+  const FACT = 'A사 서버 메모리는 32GB다'
+  const graph = conceptsOnly(); const listed = graph.nodes.find(n => n.type !== 'fact' && n.label)
+  const off = [], on = []
+  const ro = await planFact({ graph, message: FACT, client: client({ [FACT]: { fact: 'fact', target: listed.label } }, off) })
+  const rn = await planFact({ graph, message: FACT, client: client({ [FACT]: { fact: 'fact', target: listed.label } }, on), guide: true })
+  assert.equal(ro.status, 'fact'); assert.equal(rn.status, 'fact'); assert.equal(rn.guide, undefined)
+  assert.equal(JSON.stringify(off), JSON.stringify(on)); assert.equal(on.length, 1)
+  const none = []
+  const r = await planFact({ graph, message: ONCE, client: client({ [ONCE]: { fact: 'other' } }, none), guide: true })
+  assert.equal(r.status, 'none'); assert.equal(none.length, 2); assert.equal(r.receipt.guide.value, 'other')
+  const fx = fixture(t); const { m } = make(fx, { [ONCE]: { fact: 'other' } })
+  assert.notEqual((await m.propose({ message: ONCE, turn: turnN(9) })).status, 'proposal')
 })
