@@ -1,0 +1,146 @@
+import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
+
+// A Board Thread's Board is changed by talking; nobody configures (flag EGDESK_BOARD_BIND_BY_TALK, default off; needs EGDESK_BOARD_THREAD_BIND).
+// After a human message's answer is finished, the decision model answers one question (thread_board_bind): does the message ask to connect this
+// conversation to one of the listed Boards, to disconnect it, to undo the last such change, or none of these? Sure enough: the screen saves the
+// Board through the same path the Board menu used (POST /chat/board/members {clientThreadId, boardId}) and one quiet receipt line sits under
+// the answer. Code decides only facts (is the Board listed, is it already connected, is the last change within 3 turns). No word list decides.
+
+// Every new person-facing sentence of this flow (one place; not approved yet). None depends on a last syllable.
+export const BOARD_BIND_TALK_TEXT = Object.freeze({
+  bound: title => `이 대화를 Board ${title}에 연결했어요`,
+  cleared: '이 대화의 Board 연결을 끊었어요',
+  undoneTo: title => `이 대화의 Board 연결을 되돌렸어요: ${title}`,
+  undoneNone: '이 대화의 Board 연결을 되돌렸어요: 연결 없음',
+})
+
+export const BIND_UNDO_TURNS = 3
+export const BIND_MAX_BOARDS = 40
+export const BIND_TITLE_CHARS = 80
+export const BIND_DISCONNECT = 'disconnect'
+export const BIND_UNDO = 'undo'
+export const BIND_NONE = 'none'
+export const BIND_QUESTION = 'Does the Message ask the assistant to change WHICH BOARD this conversation is connected to: to connect or move this conversation to one of the listed Boards (answer to_N with that Board\'s number), to disconnect it from its Board (disconnect), or to take back the last such connection change (undo)? Answer none when the Message is about anything else, including a question about a Board, work to do on a Board, or moving cards or content between Boards. Boards and the current connection are given only so you know what exists.'
+
+const boardIdOk = value => typeof value === 'string' && !!value.trim() && value.length <= 512 && !value.includes('\0')
+const titleOf = value => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, BIND_TITLE_CHARS)
+
+/** The Boards that can be asked about: [{ id, title }] with a valid id and a name, first BIND_MAX_BOARDS, ids once. */
+export function bindCandidates(boards) {
+  const out = []
+  const seen = new Set()
+  for (const board of Array.isArray(boards) ? boards : []) {
+    const title = titleOf(board?.title)
+    if (!boardIdOk(board?.id) || !title || seen.has(board.id)) continue
+    seen.add(board.id); out.push({ id: board.id, title })
+    if (out.length >= BIND_MAX_BOARDS) break
+  }
+  return out
+}
+
+/** The question's input: the person's message, the Boards' names by number and which one is connected now. Never a card name or a memo. */
+export function bindInput({ message, boards, currentBoardId = null } = {}) {
+  const at = boards.findIndex(board => board.id === currentBoardId)
+  const list = boards.length ? boards.map((board, i) => `${i + 1}. ${board.title}`).join('\n') : '(none)'
+  const now = currentBoardId === null ? 'none' : at >= 0 ? `${at + 1}. ${boards[at].title}` : 'a Board that is not listed'
+  return `Boards:\n${list}\n\nConnected now: ${now}\n\nMessage:\n${String(message).trim()}`
+}
+
+const optionsFor = boards => [
+  ...boards.map((board, i) => ({ value: `to_${i + 1}`, description: `The Message asks to connect or move this conversation to Board ${i + 1}.` })),
+  { value: BIND_DISCONNECT, description: 'The Message asks to disconnect this conversation from its Board.' },
+  { value: BIND_UNDO, description: 'The Message asks to take back the last change of this conversation\'s Board connection.' },
+  { value: BIND_NONE, description: 'The Message is about something else.' },
+]
+
+/** Is the last talk-made change still open to undo: a change (not an undo) within BIND_UNDO_TURNS human messages whose Board is still the connected one. */
+export function undoable({ last, currentBoardId = null, boards = [] } = {}) {
+  if (!last || (last.action !== 'bind' && last.action !== 'clear')) return false
+  if (!Number.isInteger(last.turnsSince) || last.turnsSince < 1 || last.turnsSince > BIND_UNDO_TURNS) return false
+  if ((last.boardId ?? null) !== currentBoardId) return false
+  const prev = last.prevBoardId ?? null
+  return prev === null || boards.some(board => board.id === prev)
+}
+
+/**
+ * askBoardBind({ message, boards, currentBoardId, last, client, thresholds?, timeoutMs?, signal? })
+ *  → { status: 'bind'|'clear'|'undo'|'none'|'uncertain'|'fallback', boardId?, prevBoardId?, receiptText?, receipt? }
+ * One choice question (thread_board_bind). Unsure, unreadable or failed answers never change anything; neither does a request the facts
+ * do not allow (the Board already connected, nothing connected to disconnect, no change to take back).
+ */
+export async function askBoardBind({ message, boards: given, currentBoardId = null, last = null, client, thresholds: overrides, timeoutMs, signal } = {}) {
+  if (!client) return { status: 'fallback', reason: 'not_configured' }
+  const text = typeof message === 'string' ? message.trim() : ''
+  const boards = bindCandidates(given)
+  const current = boardIdOk(currentBoardId) ? currentBoardId : null
+  if (!text || text.length > 4000) return { status: 'none', reason: 'invalid_input' }
+  const canUndo = undoable({ last, currentBoardId: current, boards })
+  // Nothing could change whatever the answer: nothing is asked.
+  if (!boards.some(board => board.id !== current) && current === null && !canUndo) return { status: 'none', reason: 'nothing_to_change' }
+  const thresholds = decisionThresholds(overrides)
+  let result
+  try { result = await client.decide({ input: bindInput({ message: text, boards, currentBoardId: current }), questions: [choiceQuestion('thread_board_bind', BIND_QUESTION, optionsFor(boards))], timeoutMs, signal }) }
+  catch { return { status: 'fallback', reason: 'unreachable' } }
+  const read = readChoice(result?.answers, 'thread_board_bind', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  const receipt = { useCase: 'chat.board_bind', usage: result?.usage, value: read.value, confidence: read.confidence, state: read.state }
+  if (read.state !== 'accepted') return { status: 'uncertain', receipt }
+  if (read.value === BIND_DISCONNECT) {
+    if (current === null) return { status: 'none', receipt }
+    return { status: 'clear', boardId: null, prevBoardId: current, receiptText: BOARD_BIND_TALK_TEXT.cleared, receipt }
+  }
+  if (read.value === BIND_UNDO) {
+    if (!canUndo) return { status: 'none', receipt }
+    const prev = last.prevBoardId ?? null
+    const title = prev === null ? null : boards.find(board => board.id === prev).title
+    return { status: 'undo', boardId: prev, prevBoardId: current, receiptText: prev === null ? BOARD_BIND_TALK_TEXT.undoneNone : BOARD_BIND_TALK_TEXT.undoneTo(title), receipt }
+  }
+  const picked = /^to_(\d{1,3})$/.exec(String(read.value))
+  const board = picked ? boards[Number(picked[1]) - 1] : null
+  if (!board || board.id === current) return { status: 'none', receipt }
+  return { status: 'bind', boardId: board.id, prevBoardId: current, receiptText: BOARD_BIND_TALK_TEXT.bound(board.title), receipt }
+}
+
+const CHANGES = new Set(['bind', 'clear', 'undo'])
+const targetOf = store => { try { return typeof store === 'function' ? store() : store } catch { return null } }
+
+/** The persisted receipts of one Board Thread: [{ runId, answerId, action, boardId, text }] (empty without a store). */
+export function listBoardBindReceipts({ store, clientThreadId } = {}) {
+  try {
+    const rows = targetOf(store)?.listBoardBindTalk?.(clientThreadId)
+    return Array.isArray(rows) ? rows.map(r => ({ runId: r.runId, answerId: r.answerId ?? null, action: r.action, boardId: r.boardId ?? null, text: r.text })) : []
+  } catch { return [] }
+}
+
+/** Once per turn: the first answer is applied by the screen, a repeat (reload, bridge restart) only shows the same receipt. */
+export function createBoardBindTalk({ enabled = () => false, client, thresholds, log, store = null, now = Date.now } = {}) {
+  const seen = new Map()
+  return {
+    receipts: clientThreadId => (enabled() ? listBoardBindReceipts({ store, clientThreadId }) : []),
+    async intent(body) {
+      if (!enabled()) return { status: 'none', reason: 'off' }
+      const room = typeof body?.clientThreadId === 'string' && body.clientThreadId.trim() && body.clientThreadId.length <= 300 && !body.clientThreadId.includes('\0') ? body.clientThreadId : null
+      const runId = typeof body?.turn?.runId === 'string' && body.turn.runId ? body.turn.runId : null
+      if (!room || !runId) return { status: 'none', reason: 'invalid_input' }
+      const key = `${room}/${runId}`
+      if (seen.has(key)) return { ...seen.get(key), apply: false }
+      // The store is the record: a turn that already changed the Board is never applied twice, also after a bridge restart.
+      let rows = []
+      let currentBoardId = null
+      try { const s = targetOf(store); rows = s?.listBoardBindTalk?.(room) ?? []; currentBoardId = s?.getRoomBoard?.(room) ?? null } catch { return { status: 'none' } }
+      const kept = rows.find(row => row.runId === runId)
+      if (kept) return { status: kept.action, boardId: kept.boardId ?? null, receiptText: kept.text, apply: false }
+      const result = await askBoardBind({ message: body.message, boards: body.boards, currentBoardId, last: rows.at(-1) ?? null, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds })
+      const { receipt, ...pub } = result
+      if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
+      if (!CHANGES.has(pub.status)) { const none = { status: 'none' }; if (pub.status === 'none') { seen.set(key, none); if (seen.size > 200) seen.delete(seen.keys().next().value) } return none }
+      const out = { status: pub.status, boardId: pub.boardId, receiptText: pub.receiptText }
+      // Without the record the change could be applied twice after a restart and could not be taken back: no record, no change.
+      try {
+        const saved = targetOf(store)?.recordBoardBindTalk?.({ clientThreadId: room, runId, answerId: typeof body.turn.answerId === 'string' ? body.turn.answerId : null, action: pub.status, boardId: pub.boardId, prevBoardId: pub.prevBoardId, text: pub.receiptText, ts: now() })
+        if (!saved) return { status: 'none' }
+      } catch { return { status: 'none' } }
+      seen.set(key, out); if (seen.size > 200) seen.delete(seen.keys().next().value)
+      return { ...out, apply: true }
+    },
+  }
+}
