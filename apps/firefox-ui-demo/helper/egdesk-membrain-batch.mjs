@@ -101,6 +101,8 @@ const LABEL_WORDS = Object.freeze({
   'create-present': 'create:present', 'create:present': 'create:present', present: 'create:present', 현재: 'create:present',
   'create-plan': 'create:plan', 'create:plan': 'create:plan', plan: 'create:plan', 계획: 'create:plan',
   'create-past': 'create:past', 'create:past': 'create:past', past: 'create:past', 과거: 'create:past',
+  // the label file of the real-case set (L164) writes the words with an underscore
+  'create_present': 'create:present', 'create_plan': 'create:plan', 'create_past': 'create:past', 'plan_complete': 'complete', 'plan_cancel': 'cancel',
 })
 export const normalizeLabel = raw => {
   const key = String(raw ?? 'none').trim().toLowerCase()
