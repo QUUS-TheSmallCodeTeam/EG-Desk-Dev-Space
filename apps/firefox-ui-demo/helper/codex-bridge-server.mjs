@@ -873,7 +873,7 @@ const membrainOntology = process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
   : null
 // Flag EGDESK_CHAT_SETTINGS_BY_TALK (default off): a person's words that ask this conversation to answer more carefully or faster move its effort one step.
 const chatSettingsTalk = process.env.EGDESK_CHAT_SETTINGS_BY_TALK === 'on'
-  ? createSettingsTalk({ enabled: () => process.env.EGDESK_CHAT_SETTINGS_BY_TALK === 'on', client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
+  ? createSettingsTalk({ enabled: () => process.env.EGDESK_CHAT_SETTINGS_BY_TALK === 'on', store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
   : null
 const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk,
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG=on, default off): the window's MemBrain log and its revert path.

@@ -15854,6 +15854,11 @@
               ? membrainController().receiptFor(message.conversationId, message.answerId) : null;
             if (autoReceipt) messageStack.insertBefore(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-membrain-receipt', answerId: message.answerId, state: autoReceipt.state } },
               el('span', {}, autoReceipt.text)), meta?.parentNode === messageStack ? meta : null);
+            // Flag EGDESK_CHAT_SETTINGS_BY_TALK: the quiet receipt of a talk-made effort change stays under its own answer, also after a redraw or restart.
+            const talkReceipt = message.role === 'assistant' && message.answerId && message.conversationId && codex.chatSettingsTalkUi === true && typeof settingsTalkChat !== 'undefined' && settingsTalkChat
+              ? settingsTalkChat.receiptFor(message.conversationId, message.answerId) : null;
+            if (talkReceipt) messageStack.insertBefore(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-settings-talk-receipt', answerId: message.answerId } },
+              el('span', {}, talkReceipt.text)), meta?.parentNode === messageStack ? meta : null);
             if (briefingRequest) messageStack.insertBefore(briefingRequest, meta?.parentNode === messageStack ? meta : null);
             // CHAT-03: the @이름 chips sit right under the bubble, '스레드로 보냄' just above the time.
             if (mentionRow) messageStack.insertBefore(mentionRow, messageLine.nextSibling);
@@ -16023,14 +16028,16 @@
           // Flag EGDESK_CHAT_SETTINGS_BY_TALK: words that ask for more careful or faster answers move this conversation's effort one step; one quiet receipt line, no buttons.
           const Talk = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMembrainOntology.sys.mjs');
           const talkThreadId = activeThread.id;
-          settingsTalkChat ||= Talk.createSettingsTalkController({ fetch: (...args) => fetch(...args), apply: effort => codexBridge.setThreadEffort(talkThreadId, effort), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); } });
+          settingsTalkChat ||= Talk.createSettingsTalkController({ fetch: (...args) => fetch(...args), apply: (effort, threadId) => codexBridge.setThreadEffort(threadId, effort), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); } });
+          void settingsTalkChat.loadReceipts(run.conversationId);
           const talkEngineId = ChatState.chatThreadEngineId(activeThread, engineContext);
           const talkView = ChatState.chatModelView(activeThread, { ...engineContext, engineId: talkEngineId });
           const talkKey = `${run.conversationId}/${run.runId}`;
           const talkBody = Talk.settingsTalkRequest({ run, messages: activeThread.messages, engine: talkEngineId, effort: talkView.effort, levels: talkView.effortChoices.map(choice => choice.value).filter(Boolean) });
-          if (talkBody) void settingsTalkChat.ensure(talkKey, talkBody);
+          if (talkBody) void settingsTalkChat.ensure(talkKey, talkBody, talkThreadId);
           const talkEntry = settingsTalkChat.entry(talkKey);
-          if (talkEntry?.status === 'receipt') conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-settings-talk-receipt', runId: run.runId } }, el('span', {}, talkEntry.text)));
+          // the persisted line under its own answer (message loop) replaces the live one below once the bridge lists it
+          if (talkEntry?.status === 'receipt' && !settingsTalkChat.receiptFor(run.conversationId, run.answerId)) conversation.appendChild(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-settings-talk-receipt', runId: run.runId } }, el('span', {}, talkEntry.text)));
         }
         // CHAT-06 Await: the task list line sits right under the run state.
         const taskBoard = renderChatTaskBoard(codex, codexBridge, connectedFolderName);
