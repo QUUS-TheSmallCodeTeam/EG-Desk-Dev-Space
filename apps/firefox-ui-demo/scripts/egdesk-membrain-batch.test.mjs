@@ -4,8 +4,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { main, parseArgs, buildClient } from './egdesk-membrain-batch.mjs'
-import { MEMBRAIN_FLAG_OPTIONS, MEMBRAIN_FLAGS_NOT_MODELED, BATCH_CLIENT_FLAGS, appLabel, graphChange, judgeAgainstLabel, membrainOptionsFromFlags, normalizeFlagName, openWorkingStore, parseFlagFile, parseFlagWords, readLabels, readTurns, recordingClient, repoRootOf, assertOutsideRepos, isRateLimited } from '../helper/egdesk-membrain-batch.mjs'
+import { main, parseArgs, buildClient, renderOntologySection } from './egdesk-membrain-batch.mjs'
+import { ontologySummary, humanGraph, MEMBRAIN_FLAG_OPTIONS, MEMBRAIN_FLAGS_NOT_MODELED, BATCH_CLIENT_FLAGS, appLabel, graphChange, judgeAgainstLabel, membrainOptionsFromFlags, normalizeFlagName, openWorkingStore, parseFlagFile, parseFlagWords, readLabels, readTurns, recordingClient, repoRootOf, assertOutsideRepos, isRateLimited } from '../helper/egdesk-membrain-batch.mjs'
 import { openOntologyStore } from '../helper/egdesk-ontology-store.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -314,4 +314,63 @@ test('graphChange: added, removed, changed and new log rows', () => {
   const after = { nodes: [{ id: 'a', label: 'A2' }, { id: 'b', label: 'B' }], snapshots: [], occurrences: [], edges: [], referenceEdges: [], membrainLog: [{ changeId: 'c1', kind: 'fact_note' }] }
   const diff = graphChange(before, after)
   assert.deepEqual(diff.added.nodes, ['b (B)']); assert.deepEqual(diff.changed.nodes, ['a']); assert.deepEqual(diff.log, [{ changeId: 'c1', kind: 'fact_note', snapshotId: null }]); assert.equal(diff.any, true)
+})
+
+// ---- L180: the ontology a replay built ----
+test('replay end: summary.md ends with the 쌓인 온톨로지 section and final-graph.json holds people\'s records only; the offline writer is marked', async t => {
+  const dir = tmp(t), out = path.join(dir, 'out')
+  const turns = writeTurns(dir, [TURNS[0], { id: 'r2', text: '서버 랙에 메모리 64GB를 달았어' }, { id: 'r3', text: '랙은 지하 창고에 있어' }])
+  const { code } = await run(['--turns', turns, '--seed', 'system', '--mode', 'replay', '--apply', 'all', '--flags', 'FACTS=on,NEW_THING=on', '--out', out], { clientOverride: fakeClient({ plan: undefined }) })
+  assert.equal(code, 0)
+  const summary = fs.readFileSync(path.join(out, 'summary.md'), 'utf8')
+  const section = summary.slice(summary.indexOf('## 쌓인 온톨로지'))
+  assert.ok(summary.indexOf('## 쌓인 온톨로지') > summary.indexOf('| id |'))
+  assert.match(section, /오프라인 대용 글/)
+  const graph = JSON.parse(fs.readFileSync(path.join(out, 'final-graph.json'), 'utf8'))
+  const facts = graph.nodes.filter(n => n.type === 'fact')
+  assert.ok(facts.length >= 1)
+  for (const fact of facts) { assert.ok(section.includes(fact.value.slice(0, 20))); assert.ok(fact.about) }
+  assert.match(section, /### 새로 생긴 대상/); assert.match(section, /### 사실/); assert.match(section, /### 스냅숏/)
+  assert.doesNotMatch(section, /### 되돌린 것/)
+  assert.equal(graph.nodes.some(n => n.layer === 'operation' && n.synthetic), false) // system layer left out
+  assert.equal(graph.membrainLog.some(r => r.kind === 'seed_import'), false)
+  assert.equal(graph.membrainLog.every(r => /^r\d$/.test(r.turn)), true)
+  assert.doesNotMatch(summary, /—/)
+  assert.equal(fs.existsSync(path.join(out, 'results.jsonl')), true)
+})
+
+test('replay end: --no-final-summary, single mode and dry leave summary.md and the out folder as before', async t => {
+  const dir = tmp(t)
+  const turns = writeTurns(dir, [TURNS[0]])
+  for (const [name, argv] of [['off', ['--mode', 'replay', '--apply', 'all', '--no-final-summary']], ['single', []], ['dry', ['--mode', 'replay', '--apply', 'all', '--dry']]]) {
+    const out = path.join(dir, name)
+    await run(['--turns', turns, '--seed', 'full', ...argv, '--out', out], { clientOverride: fakeClient() })
+    assert.doesNotMatch(fs.readFileSync(path.join(out, 'summary.md'), 'utf8'), /쌓인 온톨로지/, name)
+    assert.equal(fs.existsSync(path.join(out, 'final-graph.json')), false, name)
+  }
+})
+
+test('ontologySummary: new things with their first turn and fact count, facts with the source turn, snapshot states, and reverted changes', t => {
+  const seedGraph = JSON.parse(fs.readFileSync(path.join(HERE, '../overlay/resources/ontology/graph.json'), 'utf8'))
+  const work = openWorkingStore({ seed: 'system', seedGraph })
+  t.after(() => work.cleanup())
+  const before = work.store.readGraph()
+  const turn = id => ({ conversationId: 'c', runId: `run-${id}`, answerId: `ans-${id}` })
+  const made = work.store.applyFactNote({ newConcept: { label: 'A사 서버', body: '# A사 서버\n\nA사의 서버입니다.' }, label: 'A사 서버 · 사실', text: '렉에 들어 있다 '.repeat(20), provenance: { confirmationId: 'k1', turn: turn('t1') } })
+  work.store.applyFactNote({ aboutConceptId: made.thingId, label: 'A사 서버 · 용도', text: '파일 보관용', provenance: { confirmationId: 'k2', turn: turn('t2') } })
+  const created = work.store.applySnapshotCreate({ mode: 'present', subject: { newConcept: { label: 'B 시스템', body: '# B 시스템\n\n본문' } }, components: [{ key: 'c0', parentKey: null, relation: 'runs_on', kind: 'hardware', newConcept: { label: 'B 랙', body: '# B 랙\n\n본문' } }], body: '# x\n\n본문', provenance: { confirmationId: 'k3', turn: turn('t3') } })
+  const undone = work.store.applyFactNote({ aboutConceptId: made.thingId, label: 'A사 서버 · 잘못', text: '틀린 말', provenance: { confirmationId: 'k4', turn: turn('t4') } })
+  work.store.revertChange(undone.changeId, { provenance: { source: 'test' } })
+  const found = ontologySummary(before, work.store.readGraph())
+  assert.deepEqual(found.subjects.map(s => [s.label, s.turn, s.factCount]), [['A사 서버', 't1', 2], ['B 시스템', 't3', 0]]) // a component's concept is not a subject: it is listed in its snapshot
+  assert.deepEqual(found.facts.map(f => [f.aboutLabel, f.name, f.turn]), [['A사 서버', 'A사 서버 · 사실', 't1'], ['A사 서버', 'A사 서버 · 용도', 't2']])
+  assert.deepEqual(found.snapshots.map(s => [s.subjectLabel, s.state, s.components, s.turns]), [['B 시스템', 'present/observed', ['B 시스템', 'B 랙'], ['t3']]])
+  assert.deepEqual(found.reverted.map(r => [r.changeId, r.kind, r.turn, r.title]), [[undone.changeId, 'fact_note', 't4', 'A사 서버']])
+  assert.ok(created.changeId)
+  const text = renderOntologySection(found, { stub: true })
+  assert.match(text, /\| A사 서버 \(대용\) \| t1 \| 2 \|/)
+  assert.match(text, /### 되돌린 것/); assert.match(text, /A사 서버 \(대용\) · 용도 \| 파일 보관용 \| t2/)
+  assert.ok([...text.split('\n').find(l => l.includes('렉에 들어 있다'))].length < 260) // the fact text is cut at 120 characters
+  assert.equal(humanGraph(before, work.store.readGraph()).membrainLog.find(r => r.changeId === undone.changeId).revertedAt !== undefined, true)
+  assert.doesNotMatch(renderOntologySection(found, { stub: false }), /대용/)
 })

@@ -189,6 +189,47 @@ export function graphChange(before, after) {
   return out
 }
 
+// ---- the ontology a replay built (L180) ---------------------------------------------------------------------------------------------------------
+const turnIdOf = row => { const run = row?.provenance?.turn?.runId; return typeof run === 'string' ? run.replace(/^run-/, '') : null }
+/**
+ * ontologySummary(before, after) → what the replay left in the graph, readable by a person: { subjects, facts, snapshots, reverted }.
+ *   subjects: new things (concept_handle nodes) → { id, label, turn (the first turn that recorded it), factCount }
+ *   facts: new fact nodes → { id, about, aboutLabel, name, text (whole), turn }
+ *   snapshots: new or changed time slices → { snapshotId, subjectId, subjectLabel, state ('present/observed'), components (names), turns, isNew }
+ *   reverted: change records reverted during the run → { changeId, kind, turn, title }
+ * The source turn of an item is the change record (membrainLog) that added it; a snapshot lists every record that touched it. Reverted changes put their rows back, so they are listed only in `reverted`.
+ */
+export function ontologySummary(before, after) {
+  const nodesBefore = new Set((before?.nodes ?? []).map(n => n.id)), logBefore = new Map((before?.membrainLog ?? []).map(r => [r?.changeId, r]))
+  const nodeOf = new Map((after?.nodes ?? []).map(n => [n.id, n]))
+  const rows = (after?.membrainLog ?? []).filter(r => r && !logBefore.has(r.changeId))
+  const bornIn = new Map() // node id → the record that added it (first one)
+  for (const row of rows) for (const add of row.added ?? []) if (add?.collection === 'nodes' && !bornIn.has(add.key)) bornIn.set(add.key, row)
+  const facts = (after?.nodes ?? []).filter(n => n.type === 'fact' && !nodesBefore.has(n.id)).map(n => ({ id: n.id, about: n.about ?? null, aboutLabel: nodeOf.get(n.about)?.label ?? n.about ?? null, name: n.label, text: String(n.value ?? n.summary ?? ''), turn: turnIdOf(bornIn.get(n.id)) }))
+  const factCount = id => (after?.nodes ?? []).filter(n => n.type === 'fact' && n.about === id).length
+  const subjects = (after?.nodes ?? []).filter(n => n.type === 'concept_handle' && !nodesBefore.has(n.id)).map(n => ({ id: n.id, label: n.label, turn: turnIdOf(bornIn.get(n.id)), factCount: factCount(n.id) }))
+  const was = new Map((before?.snapshots ?? []).map(s => [s.snapshotId, s]))
+  const snapshots = []
+  for (const s of after?.snapshots ?? []) {
+    const old = was.get(s.snapshotId)
+    if (old && old.timeSlice === s.timeSlice && old.status === s.status && old.label === s.label) continue
+    const turns = [...new Set(rows.filter(r => !r.revertedAt && r.snapshotId === s.snapshotId).map(turnIdOf).filter(Boolean))]
+    snapshots.push({ snapshotId: s.snapshotId, subjectId: s.subjectId, subjectLabel: nodeOf.get(s.subjectId)?.label ?? s.subjectId, state: `${s.timeSlice}/${s.status}`, components: (after.occurrences ?? []).filter(o => o.snapshotId === s.snapshotId).map(o => o.label), turns, isNew: !old })
+  }
+  const reverted = (after?.membrainLog ?? []).filter(r => r?.revertedAt && !logBefore.get(r.changeId)?.revertedAt)
+    .map(r => ({ changeId: r.changeId, kind: r.kind, turn: turnIdOf(r), title: nodeOf.get(r.subjectId ?? r.aboutConceptId)?.label ?? r.subjectId ?? r.aboutConceptId ?? null }))
+  return { subjects, facts, snapshots, reverted }
+}
+/** The final graph without the system explanation layer (the nodes filterSystemSeedGraph keeps from the START graph): people's records only. Change records are kept short. */
+export function humanGraph(start, end) {
+  const system = new Set(filterSystemSeedGraph(start).nodes.map(n => n.id))
+  const nodes = (end?.nodes ?? []).filter(n => !system.has(n.id))
+  const ids = new Set(nodes.map(n => n.id))
+  const edges = (end?.edges ?? []).filter(e => ids.has(e.source) || ids.has(e.target))
+  const log = (end?.membrainLog ?? []).filter(r => r?.kind !== 'seed_import').map(r => ({ changeId: r.changeId, at: r.at, kind: r.kind, subjectId: r.subjectId ?? null, snapshotId: r.snapshotId ?? null, aboutConceptId: r.aboutConceptId ?? null, turn: turnIdOf(r), ...(r.revertedAt ? { revertedAt: r.revertedAt } : {}) }))
+  return { note: 'People-recorded part of the replay graph (the system explanation layer is left out). Change records are short.', nodes, edges, snapshots: end?.snapshots ?? [], occurrences: end?.occurrences ?? [], referenceEdges: (end?.referenceEdges ?? []).filter(e => ids.has(e.source) || ids.has(e.target)), membrainLog: log }
+}
+
 // ---- decision client wrappers -----------------------------------------------------------------------------------------------------------------
 const answerWord = (name, answer) => {
   if (!answer || typeof answer !== 'object') return `${name}:?`
