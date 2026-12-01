@@ -171,11 +171,13 @@ test('turn: the block rides beside egdesk_talk_requests as its own item; without
   assert.deepEqual(claudeTurnContent(on.start), [{ type: 'text', text: `[EG-Desk context: ${TALK_RESULTS_KEY}]\n${block}` }, { type: 'text', text: MESSAGE }])
 })
 
-test('wiring (static): the bridge reads the flag, gives the reader only while it is on and lists the capability; outside the added lines the files are the base', () => {
+test('wiring (static): the bridge reads the flag, gives the reader only while it is on and lists the capability; outside the added lines the files are the base', t => {
   const server = readFileSync(path.join(appDir, 'helper/codex-bridge-server.mjs'), 'utf8')
   assert.match(server, /\.\.\.\(talkResultsOn\(\) \? \{ talkResults: input => talkResultsReader\(input\) \} : \{\}\),/)
   assert.match(server, /\.\.\.\(talkResultsOn\(\) \? \{ talkResultsToEngine: true \} : \{\}\),/)
   assert.match(server, /shown: \(\) => \(\{ membership: boardMembershipTalk !== null, bind: boardBindTalk !== null, procedure: procedureTalkOn\(\) && procedureTalk !== null, settings: chatSettingsTalk !== null, membrain: membrainOntology !== null \}\)/)
+  // Round n (Main): a checkout without the base commit (the gate's copy) skips the static comparison, as the other lanes' checks do
+  try { execFileSync('git', ['cat-file', '-e', `${BASE}^{commit}`], { cwd: appDir, stdio: 'ignore' }) } catch { t.skip('base commit not in this checkout'); return }
   const base = file => execFileSync('git', ['show', `${BASE}:apps/firefox-ui-demo/${file}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
   // narrowed range (the file moves with other lanes): from the talk requests note to the tool context, where the block is built and added
   const range = text => { const lines = text.split('\n'); const from = lines.findIndex(l => l.includes('// Round n (talknote): the engine is told')); const to = lines.findIndex((l, i) => i > from && l.includes('const toolContext = this.additionalToolContext(preparedProviders)')); assert.ok(from > 0 && to > from); return lines.slice(from, to + 1) }

@@ -179,6 +179,9 @@ const gitFile = (commit, rel) => {
   catch { return null; }
 };
 test('off-identity: outside the marked ranges and the hook lines both files equal the base commit', t => {
+  // Round n (Main, after merging): the lane's own commit against its base, not the merged tree (other lanes change these files too)
+  const surface = gitFile('201f3402', SURFACE_REL), moduleText = gitFile('201f3402', MODULE_REL);
+  if (surface === null || moduleText === null) return t.skip('lane commit not in this clone');
   const baseSurface = gitFile(BASE_COMMIT, SURFACE_REL), baseModule = gitFile(BASE_COMMIT, MODULE_REL);
   if (baseSurface === null || baseModule === null) return t.skip('base commit not in this clone');
   const strippedSurface = surface.replace('    ' + section(surface, JS_BEGIN, JS_END) + '\n', '')

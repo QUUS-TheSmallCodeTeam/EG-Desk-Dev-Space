@@ -107,8 +107,10 @@ test('Claude turn: the same turn context becomes one EG-Desk context block befor
   assert.deepEqual(content, [{ type: 'text', text: `[EG-Desk context: ${TALK_NOTE_KEY}]\n${[TALK_NOTE_HEAD, TALK_NOTE_MEMBERSHIP, TALK_NOTE_TAIL].join('\n')}` }, { type: 'text', text: MESSAGE }])
 })
 
-test('static: outside the words of the note and its two new flow lines the module is the base module', async () => {
+test('static: outside the words of the note and its two new flow lines the module is the base module', async t => {
   const { execFileSync } = await import('node:child_process'); const { readFileSync } = await import('node:fs')
+  // Round n (Main): a checkout without the base commit (the gate's copy) skips this static check, as the other lanes' checks do
+  try { execFileSync('git', ['cat-file', '-e', '37c9b657^{commit}'], { cwd: new URL('.', import.meta.url), stdio: 'ignore' }) } catch { t.skip('base commit not in this checkout'); return }
   const cut = text => text.split('\n').filter(line => !/^\/\/|^export const TALK_NOTE_(HEAD|TAIL|PROCEDURE|MEMORY) = |lines\.push\(TALK_NOTE_(PROCEDURE|MEMORY)\)$/.test(line)).join('\n')
   const base = execFileSync('git', ['show', '37c9b657:apps/firefox-ui-demo/helper/egdesk-talk-note.mjs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8' })
   assert.equal(cut(readFileSync(new URL('./egdesk-talk-note.mjs', import.meta.url), 'utf8')), cut(base))
