@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { addScreenLinks } from './egdesk-screen-links.mjs'
+import { addActionElements } from './egdesk-screen-actions.mjs'
 import { fileURLToPath } from 'node:url'
 
 const SKIP_DIRS = new Set(['node_modules', 'vendor', '.git'])
@@ -88,7 +89,7 @@ const grab = (line, keyRe) => {
 }
 const REF_LINE = /querySelector|closest\(|\.matches\(|getElementsBy|querySelectorAll/
 
-export function extractElements(file, text) {
+export function extractElements(file, text, { actionElements = false } = {}) {
   const lines = text.split('\n')
   const spans = functionSpans(lines)
   const out = []
@@ -130,6 +131,7 @@ export function extractElements(file, text) {
     el._spans = chain
     out.push(el)
   }
+  if (actionElements) { const r = addActionElements({ file, lines, spans, elements: out, enclosing }); return { elements: r.elements, lines, spans, actionStats: r.stats } }
   return { elements: out, lines, spans }
 }
 
@@ -533,7 +535,7 @@ export function repoRelative(root) {
 
 // eventLinks (L181, default off: the map is byte-identical to before): bridge SSE events -> overlay handler -> screen elements,
 // constant JSActor method names resolved inside one function, positional handler arguments at a direct same-file call.
-export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper', eventLinks = false, fileLinks = false } = {}) {
+export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper', eventLinks = false, fileLinks = false, actionElements = false } = {}) {
   const uiFiles = uiDirs.flatMap(d => walk(path.join(root, d), root, n => /\.(uc\.js|sys\.mjs|mjs|js)$/.test(n) && !isTest(n)))
     .filter(f => !/\/vendor\//.test(f)).sort()
   const helperFiles = walk(path.join(root, helperDir), root, n => /\.mjs$/.test(n) && !isTest(n)).sort()
@@ -542,10 +544,12 @@ export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper
   // pass 1: parse every UI file (elements, constants, spans)
   const fileInfo = new Map()
   const rawElements = []
+  const actionTotals = {}
   const topDefs = new Map() // name -> top-level string defs across files (global fallback when unique)
   for (const f of uiFiles) {
     const text = read(f)
-    const { elements: els, lines, spans } = extractElements(f, text)
+    const { elements: els, lines, spans, actionStats: as_ } = extractElements(f, text, { actionElements })
+    if (as_) for (const [k, v] of Object.entries(as_)) actionTotals[k] = (actionTotals[k] ?? 0) + v
     const byName = extractConsts(lines)
     fileInfo.set(f, { lines, spans, byName })
     for (const [n, ds] of byName) for (const d of ds) if (d.indent === 0 && d.kind === 'string') (topDefs.get(n) ?? topDefs.set(n, []).get(n)).push(d)
@@ -915,6 +919,7 @@ export function buildScreenMap({ root, uiDirs = ['overlay'], helperDir = 'helper
   if (sseEvents) res.sseEvents = sseEvents
   res.summary = summarize(res, { unresolvedSends: msgSends.filter(s => !s.name).length })
   if (linkStats) res.summary.fileLinks = linkStats
+  if (actionElements) res.summary.actionElements = actionTotals
   return res
 }
 
@@ -1218,6 +1223,7 @@ function sseSummary(r) {
 function main(argv) {
   let root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
   let out = null
+  let actionElements = true // CLI: the L205 action/spec elements are on too (--no-action-elements)
   let fileLinks = true // CLI: the L202 file links are on too (--no-file-links)
   let eventLinks = true // CLI: the L181 links are on; buildScreenMap() itself stays off unless asked
   for (let i = 0; i < argv.length; i++) {
@@ -1225,9 +1231,10 @@ function main(argv) {
     else if (argv[i] === '--out') out = path.resolve(argv[++i])
     else if (argv[i] === '--no-event-links') eventLinks = false
     else if (argv[i] === '--no-file-links') fileLinks = false
+    else if (argv[i] === '--no-action-elements') actionElements = false
     else { console.error(`unknown argument: ${argv[i]}`); process.exit(2) }
   }
-  const map = buildScreenMap({ root, eventLinks, fileLinks })
+  const map = buildScreenMap({ root, eventLinks, fileLinks, actionElements })
   const json = JSON.stringify(map, null, 2) + '\n'
   if (out) { fs.mkdirSync(path.dirname(out), { recursive: true }); fs.writeFileSync(out, json) }
   else process.stdout.write(json)
