@@ -125,7 +125,7 @@ export function renderSummary({ rows, summary, meta }) {
     `- 시작: ${meta.start} / 모드: ${meta.mode}${meta.mode === 'replay' ? ` (적용: ${meta.apply})` : ''} / 결정 client: ${meta.provider}${meta.fallback ? ` + 대체 ${meta.fallback}` : ''} / 글쓰기: ${meta.writer}`,
     `- 켠 플래그: ${meta.flags.length ? meta.flags.join(', ') : '(없음)'}${meta.notModeled.length ? ` (이 도구가 흉내 내지 않음: ${meta.notModeled.join(', ')})` : ''}`,
     `- 턴 ${summary.turns}개, 결정 호출 ${summary.calls}회. 종류별: ${Object.entries(summary.byLabel).map(([k, v]) => `${k} ${v}`).join(', ')}. 상태별: ${Object.entries(summary.byStatus).map(([k, v]) => `${k} ${v}`).join(', ')}`]
-  if (meta.mode === 'replay' && meta.writer === 'stub') lines.push('- 주의: 본문 글쓰기는 오프라인 대용 글이라 그래프 구조 변화만 의미가 있습니다.')
+  if (meta.mode === 'replay' && String(meta.writer ?? '').startsWith('stub')) lines.push('- 주의: 본문 글쓰기는 오프라인 대용 글이라 그래프 구조 변화만 의미가 있습니다.')
   if (meta.mode === 'replay' && meta.stubNames === 'message') lines.push('- 대용 이름은 메시지에서 딴 것입니다(--stub-names message).')
   if (meta.dry) lines.push('- dry: 요청만 만들고 보내지 않았습니다(턴마다 첫 질문까지만 만들어짐).')
   if (summary.judged) lines.push(`- 기대 라벨 ${summary.judged}개(판정한 턴만) 중 맞음 ${summary.right}, 틀림 ${summary.wrong} (종류 틀림 ${summary.labelOnlyWrong}, 대상 틀림 ${summary.subjectWrong})`)
