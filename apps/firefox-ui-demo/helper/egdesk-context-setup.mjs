@@ -3,6 +3,7 @@ import { DecisionError } from './egdesk-decision-client.mjs'
 import { previousReplyInput } from './egdesk-previous-reply.mjs'
 import { choiceQuestion, cleanRecent, compactText, decisionInput, decisionThresholds, predicateQuestion, readChoice, readPredicate, RECENT_ONLY_THIS, sha256Hex, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
 import { graphForAgent } from './egdesk-ontology-agent-scope.mjs'
+import { conflictReadView } from './egdesk-membrain-conflict-read.mjs'
 
 // Pre-turn context setup with the decision model.
 //
@@ -729,8 +730,10 @@ export function snapshotPartsSummary(graph, snapshotId) {
   return labels.length ? oneLine(`Snapshot holds: ${labels.join(', ')}`, SNAPSHOT_PARTS_SUMMARY_MAX) : ''
 }
 const SNAPSHOT_DOC_TYPES = ['snapshot', 'composite_snapshot']
-export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentScope = null, snapshotParts = false } = {}) {
+export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentScope = null, snapshotParts = false, conflictRead = false } = {}) {
   const graph = graphForAgent(rawGraph, typeof agentScope?.agentProfileId === 'string' ? agentScope.agentProfileId : null)
+  // Round o (lane CONFLICTREAD, flag EGDESK_MEMBRAIN_CONFLICT): superseded facts are left out, contradicting facts carry a disagreement note (CONFLICT_READ_JS below the function); flag off: untouched.
+  const conflictView = conflictRead === true ? conflictReadView(graph) : null
   const out = []
   // Edges are kept as typed links (they used to be dropped). They only point between candidates that exist.
   const linksOf = new Map()
@@ -752,6 +755,7 @@ export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentS
   for (const node of Array.isArray(graph?.nodes) ? graph.nodes : []) {
     if (!record(node) || typeof node.id !== 'string') continue
     if (selfSkip && isOntologySelfDescription(node)) continue
+    if (conflictView?.hidden.has(node.id)) continue
     if (typeof node.snapshotId === 'string') addLink(`ontology:${node.id}`, 'same_task', `ontology-snapshot:${node.snapshotId}`)
     let body = typeof node.body === 'string' && node.body.trim() ? node.body : null
     let summary = typeof node.summary === 'string' ? node.summary : ''
@@ -763,6 +767,8 @@ export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentS
         summary = [summary, partsSummary].filter(Boolean).join(' | ')
       }
     }
+    const disagreement = conflictView?.notes.get(node.id)
+    if (disagreement) { body = `${body ?? ''}${body ? '\n\n' : ''}${disagreement}`; summary = [summary, 'Disagreement: contradicting recorded facts, see text'].filter(Boolean).join(' | ') }
     out.push({ id: `ontology:${node.id}`, kind: node.timeSlice ? 'timeline' : 'document', title: node.label || node.id,
       summary,
       timeSlice: ONTOLOGY_SLICES[node.timeSlice] || 'unknown',

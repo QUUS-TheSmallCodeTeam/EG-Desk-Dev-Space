@@ -80,13 +80,14 @@ function boardCandidates(deskStore, boardId) {
  * collectDecisionCandidates({ body, clientThreadId, excludeMessageId?, chatStore?, deskStore?, ontologyStore?, maxMessages? })
  * excludeMessageId: the message being sent (already saved), left out of the recent messages.
  * → { candidates, sources: { selected, messages, board, ontology } (counts; -1 when a store failed) }
+ * ontologyConflictRead (round o, lane CONFLICTREAD; flag EGDESK_MEMBRAIN_CONFLICT): superseded facts are left out and contradicting facts carry a disagreement note.
  * ontologySnapshotParts (round l, L145; flag EGDESK_ONTOLOGY_SNAPSHOT_PARTS, default off): a snapshot's text and summary also list its parts.
  * ontologyAgentScope (round l, L104; absent while the flag is off): { agentProfileId } of this turn's Agent; its Agent-only ontology records join the common ones.
  * Never throws. ontologyStore may be a function returning the store (the
  * bridge opens it lazily).
  */
 export async function collectDecisionCandidates({ body = {}, clientThreadId = null, excludeMessageId = null, chatStore = null, deskStore = null, ontologyStore = null,
-  ontologySelfSkip = false, ontologyAgentScope = null, ontologySnapshotParts = false, memoryEvidenceFor = null, speech = null } = {}) {
+  ontologySelfSkip = false, ontologyAgentScope = null, ontologySnapshotParts = false, ontologyConflictRead = false, memoryEvidenceFor = null, speech = null } = {}) {
   const sources = { selected: 0, messages: 0, board: 0, ontology: 0 }
   const take = async (name, read) => {
     try { const list = await read(); sources[name] = list.length; return list }
@@ -99,7 +100,7 @@ export async function collectDecisionCandidates({ body = {}, clientThreadId = nu
   const ontology = await take('ontology', async () => {
     const store = typeof ontologyStore === 'function' ? ontologyStore() : ontologyStore
     if (!store || typeof store.readGraph !== 'function') return []
-    return candidatesFromOntologyGraph(await store.readGraph(), { selfSkip: ontologySelfSkip === true, ...(ontologySnapshotParts === true ? { snapshotParts: true } : {}), ...(ontologyAgentScope ? { agentScope: ontologyAgentScope } : {}) })
+    return candidatesFromOntologyGraph(await store.readGraph(), { selfSkip: ontologySelfSkip === true, ...(ontologySnapshotParts === true ? { snapshotParts: true } : {}), ...(ontologyConflictRead === true ? { conflictRead: true } : {}), ...(ontologyAgentScope ? { agentScope: ontologyAgentScope } : {}) })
   })
   return { candidates: [...selected, ...board, ...messages, ...ontology], sources }
 }
