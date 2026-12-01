@@ -1,0 +1,171 @@
+#!/usr/bin/env node
+// Round m (L158): run MemBrain's proposal flow (transition → fact → create; the same createMembrainOntology the bridge builds) on real sentences, without the bridge,
+// and keep "sentence → what the app did". A development tool; the app does not use it. Logic: helper/egdesk-membrain-batch.mjs.
+//
+//   node scripts/egdesk-membrain-batch.mjs --turns <jsonl> --seed system|full | --graph <graph.json> | --ontology-db <ontology.sqlite> --out <folder> [options]
+//
+// Input   --turns <jsonl>   real-case turns ({ id, user: { text }, prev: { text }, at, source: { file } }) or { id, text }
+// Start   --seed system     the shipped seed without the work subjects (EGDESK_ONTOLOGY_SEED_SCOPE=system's graph)
+//         --seed full       the shipped seed as it is (with the work subjects)
+//         --graph <json>    a graph.json        --ontology-db <sqlite>   a database; it is COPIED into a temp folder, the original is never opened or written
+// Flags   --flags A=on,B=on   short names (CREATE, FACTS, ...) or full names; --flags-file <env file> (only the flags this tool knows are read; keys in it are ignored)
+//         MemBrain itself is on unless ONTOLOGY=off. EGDESK_DECISION_FALLBACK=on builds the fallback client when both providers have a key.
+// Mode    --mode single (default: every turn on the unchanged start graph)
+//         --mode replay --apply all|none|labels:<jsonl>   in order; a proposal is confirmed through the app's own confirm path into the temp copy
+//             (labels: confirm when the expected label equals what the app proposed, or the row says apply:true/false); the graph change is recorded per turn
+//         --writer stub (default) | <module.mjs> (exports createWriter() → async ({ prompt, turn }) => text)   the page text the app asks of the conversation's engine; the default is an
+//             offline placeholder, so replay shows STRUCTURE changes, not prose
+// Client  --key-file gemini=<env file> [--key-file openai=<file>]   --data-dir <EG-Desk data dir> (OpenAI credential file, read only; for the fallback)
+//         --provider gemini|openai (default: gemini when it has a key, else openai)   --bars app|gemini|openai (default app: the bridge passes no bars)
+//         --timeout-ms N (default 10000; the app's own default is shorter)   --pause-ms N   --limit N (turns)   --max-calls N   --only id,id   --dry (build and check the requests, send nothing)
+// Output  --out <folder> (refused inside any git repository)   results.jsonl, summary.md (+ requests.jsonl with --dry)
+//         --labels <jsonl> [--label-column A|B]   expected labels ({ id, label, subject } or columns A/B) → right/wrong counts
+// Keys are never printed or written. Exit: 0 done, 2 usage, 3 no usable decision client (nothing sent).
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createDecisionClient, DECISION_PROVIDERS } from '../helper/egdesk-decision-client.mjs'
+import { createFallbackDecisionClient, providerThresholds } from '../helper/egdesk-decision-provider-fallback.mjs'
+import { assertNoSecrets } from '../helper/egdesk-decision-compare.mjs'
+import { assertOutsideRepos, membrainOptionsFromFlags, MEMBRAIN_FLAGS_NOT_MODELED, openWorkingStore, parseFlagFile, parseFlagWords, readLabels, readTurns, recordingClient, runBatch, stubTextWriter } from '../helper/egdesk-membrain-batch.mjs'
+import { readProviderKey } from './egdesk-decision-compare.mjs'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const SEED_GRAPH = path.join(HERE, '../overlay/resources/ontology/graph.json')
+const VALUE_OPTIONS = new Set(['--turns', '--graph', '--ontology-db', '--seed', '--flags', '--flags-file', '--mode', '--apply', '--writer', '--key-file', '--data-dir', '--provider', '--bars', '--timeout-ms', '--pause-ms', '--limit', '--max-calls', '--only', '--out', '--labels', '--label-column'])
+class Usage extends Error {}
+
+export function parseArgs(argv) {
+  const opts = { dry: false, keyFiles: {}, mode: 'single', apply: 'none', writer: 'stub', bars: 'app', labelColumn: 'A' }
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (a === '--dry') { opts.dry = true; continue }
+    if (!VALUE_OPTIONS.has(a)) throw new Usage(`unknown option ${a}`)
+    const v = argv[++i]
+    if (v === undefined || v.startsWith('--')) throw new Usage(`${a} needs a value`)
+    if (a === '--key-file') { const m = /^([a-z][a-z0-9_-]*)=(.+)$/.exec(v); if (!m) throw new Usage('--key-file needs <provider>=<path>'); opts.keyFiles[m[1]] = m[2] }
+    else opts[a.slice(2).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v
+  }
+  if (!opts.turns) throw new Usage('--turns is required')
+  if (!opts.out) throw new Usage('--out is required')
+  if (!['single', 'replay'].includes(opts.mode)) throw new Usage('--mode must be single or replay')
+  if (!/^(all|none|labels:.+)$/.test(opts.apply)) throw new Usage('--apply must be all, none or labels:<jsonl>')
+  if (opts.apply !== 'none' && opts.mode !== 'replay') throw new Usage('--apply needs --mode replay')
+  if (!['app', 'gemini', 'openai'].includes(opts.bars)) throw new Usage('--bars must be app, gemini or openai')
+  if (opts.provider && !['gemini', 'openai'].includes(opts.provider)) throw new Usage('--provider must be gemini or openai')
+  if (!['A', 'B'].includes(opts.labelColumn)) throw new Usage('--label-column must be A or B')
+  if (opts.seed && !['system', 'full'].includes(opts.seed)) throw new Usage('--seed must be system or full')
+  if ([opts.seed, opts.graph, opts.ontologyDb].filter(Boolean).length !== 1) throw new Usage('give exactly one of --seed, --graph, --ontology-db')
+  for (const name of ['timeoutMs', 'pauseMs', 'limit', 'maxCalls']) {
+    if (opts[name] === undefined) continue
+    const n = Number(opts[name])
+    if (!Number.isSafeInteger(n) || n < (name === 'pauseMs' ? 0 : 1)) throw new Usage(`--${name.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)} must be a positive integer`)
+    opts[name] = n
+  }
+  opts.timeoutMs ??= 10000
+  opts.pauseMs ??= 0
+  return opts
+}
+
+const cell = text => String(text ?? '').replace(/\s+/g, ' ').replace(/\|/g, '\\|').trim()
+const first = (text, n) => { const chars = [...cell(text)]; return chars.length > n ? `${chars.slice(0, n).join('')}…` : chars.join('') }
+
+/** What the judgments said, short: each call's answers ("question:value 0.95"), or the reason nothing was asked. */
+export function judgmentSummary(row) {
+  const answers = (row.calls ?? []).flatMap(call => call.answers ?? (call.error ? [`(${call.error})`] : []))
+  if (!answers.length) return row.reason ? `(${row.reason})` : '(질문 없음)'
+  return answers.join('; ')
+}
+const didWhat = row => (row.status === 'proposal' ? row.confirmText : row.status === 'applied' ? '이미 기록됨(제안 없음)' : row.status === 'error' ? `오류: ${row.reason}` : '제안 없음')
+
+export function renderSummary({ rows, summary, meta }) {
+  const lines = [`# MemBrain 일괄 실행 결과`, '',
+    `- 시작: ${meta.start} / 모드: ${meta.mode}${meta.mode === 'replay' ? ` (적용: ${meta.apply})` : ''} / 결정 client: ${meta.provider}${meta.fallback ? ` + 대체 ${meta.fallback}` : ''} / 글쓰기: ${meta.writer}`,
+    `- 켠 플래그: ${meta.flags.length ? meta.flags.join(', ') : '(없음)'}${meta.notModeled.length ? ` (이 도구가 흉내 내지 않음: ${meta.notModeled.join(', ')})` : ''}`,
+    `- 턴 ${summary.turns}개, 결정 호출 ${summary.calls}회. 종류별: ${Object.entries(summary.byLabel).map(([k, v]) => `${k} ${v}`).join(', ')}. 상태별: ${Object.entries(summary.byStatus).map(([k, v]) => `${k} ${v}`).join(', ')}`]
+  if (meta.mode === 'replay' && meta.writer === 'stub') lines.push('- 주의: 본문 글쓰기는 오프라인 대용 글이라 그래프 구조 변화만 의미가 있습니다.')
+  if (meta.dry) lines.push('- dry: 요청만 만들고 보내지 않았습니다(턴마다 첫 질문까지만 만들어짐).')
+  if (summary.judged) lines.push(`- 기대 라벨 ${summary.judged}개 중 맞음 ${summary.right}, 틀림 ${summary.wrong} (종류 틀림 ${summary.labelOnlyWrong}, 대상 틀림 ${summary.subjectWrong})`)
+  lines.push('')
+  const head = ['id', '문장(앞 60자)', '앱이 한 일', '판정 요약', ...(meta.mode === 'replay' ? ['그래프 변화'] : []), ...(summary.judged ? ['기대 라벨', '맞음/틀림'] : [])]
+  lines.push(`| ${head.join(' | ')} |`, `| ${head.map(() => '---').join(' | ')} |`)
+  for (const row of rows) {
+    const change = row.graphChange ? (row.confirmed ? (row.job?.status === 'done' ? `적용(${(row.graphChange.snapshots.map(s => `${s.label}: ${s.from ?? '새로'}→${s.to}`).join('; ') || row.graphChange.log.map(l => l.kind).join(', ') || '구조 변화')})` : `적용 실패(${row.job?.reason ?? row.job?.status})`) : '확인 안 누름') : ''
+    const exp = row.expected ? [`${row.expected.label ?? 'none'}${row.expected.subject ? ` / ${row.expected.subject}` : ''}`, row.expected.verdict === 'right' ? '맞음' : `틀림${row.expected.label === 'wrong' ? '(종류)' : '(대상)'}`] : (summary.judged ? ['', ''] : [])
+    lines.push(`| ${[row.id, first(row.text, 60), cell(didWhat(row)), first(judgmentSummary(row), 160), ...(meta.mode === 'replay' ? [first(change, 120)] : []), ...exp].join(' | ')} |`)
+  }
+  return `${lines.join('\n')}\n`
+}
+
+/** The decision client the bridge would build: the main provider's client, with the other provider as the fallback when EGDESK_DECISION_FALLBACK=on and both have a key. */
+export function buildClient(opts, flags, { env = process.env, fetchImpl = globalThis.fetch, readFile } = {}) {
+  const secrets = []
+  const read = name => { const found = readProviderKey(name, { env, keyFiles: opts.keyFiles, dataDir: opts.dataDir, readFile }); if (found) secrets.push(found.key); return found }
+  const keys = { gemini: read('gemini'), openai: read('openai') }
+  const main = opts.provider ?? (keys.gemini ? 'gemini' : 'openai')
+  if (!keys[main]) return { error: `no ${main} key found (--key-file ${main}=<file>${main === 'openai' ? ' or --data-dir' : ''})`, secrets }
+  const make = name => createDecisionClient({ getApiKey: () => keys[name].key, provider: name, fetchImpl, timeoutMs: opts.timeoutMs })
+  const mainClient = make(main)
+  const other = main === 'gemini' ? 'openai' : 'gemini'
+  const fallbackOn = flags.EGDESK_DECISION_FALLBACK === 'on' && keys[other]
+  const client = fallbackOn ? createFallbackDecisionClient({ main: { provider: main, client: mainClient, hasKey: () => true }, other: { provider: other, client: make(other), hasKey: () => true } }) : mainClient
+  return { client, provider: main, fallback: fallbackOn ? other : null, fallbackActive: fallbackOn ? () => client.fallback.degraded() : null, secrets, keySources: Object.fromEntries(Object.entries(keys).filter(([, v]) => v).map(([k, v]) => [k, v.source])) }
+}
+
+export async function main(argv, { env = process.env, fetchImpl = globalThis.fetch, print = line => console.log(line), printError = line => console.error(line), clientOverride = null, cwd = process.cwd() } = {}) {
+  let opts
+  try { opts = parseArgs(argv) } catch (error) {
+    if (!(error instanceof Usage)) throw error
+    printError(`${error.message}\nusage: egdesk-membrain-batch.mjs --turns <jsonl> (--seed system|full | --graph <json> | --ontology-db <sqlite>) --out <folder> [--flags ...] [--mode single|replay] [--dry] (see the header of this file)`)
+    return 2
+  }
+  let outDir
+  try { outDir = assertOutsideRepos(opts.out, [HERE, cwd]) } catch (error) { printError(error.message); return 2 }
+  let flags = {}, turns, labels = null, applyLabels = null
+  try {
+    if (opts.flagsFile) flags = { ...flags, ...parseFlagFile(fs.readFileSync(path.resolve(opts.flagsFile), 'utf8')) }
+    if (opts.flags) flags = { ...flags, ...parseFlagWords(opts.flags) }
+    turns = readTurns(fs.readFileSync(path.resolve(opts.turns), 'utf8'))
+    if (opts.labels) labels = readLabels(fs.readFileSync(path.resolve(opts.labels), 'utf8'), { column: opts.labelColumn })
+    if (opts.apply.startsWith('labels:')) applyLabels = readLabels(fs.readFileSync(path.resolve(opts.apply.slice(7)), 'utf8'), { column: opts.labelColumn })
+  } catch (error) { printError(String(error.message ?? error)); return 2 }
+  if (opts.only) { const ids = new Set(opts.only.split(',').map(s => s.trim())); turns = turns.filter(t => ids.has(t.id)) }
+  if (opts.limit) turns = turns.slice(0, opts.limit)
+  const maxCalls = opts.maxCalls ?? Infinity
+  // client: dry builds nothing that sends; otherwise keys are needed
+  let built = { secrets: [], provider: 'dry', fallback: null, fallbackActive: null }
+  if (!opts.dry) {
+    built = clientOverride ? { client: clientOverride, provider: 'override', fallback: null, fallbackActive: null, secrets: [] } : buildClient(opts, flags, { env, fetchImpl })
+    if (built.error) { printError(built.error); return 3 }
+  }
+  let writeText = stubTextWriter(), writerName = 'stub(오프라인 대용 글)'
+  if (opts.writer !== 'stub') {
+    const mod = await import(pathToFileURL(path.resolve(opts.writer)).href)
+    if (typeof mod.createWriter !== 'function') { printError('--writer module must export createWriter()'); return 2 }
+    writeText = await mod.createWriter(); writerName = `module ${path.basename(opts.writer)}`
+  }
+  let seedGraph = null
+  try { seedGraph = JSON.parse(fs.readFileSync(SEED_GRAPH, 'utf8')) } catch { /* only --seed needs it */ }
+  let working
+  try { working = openWorkingStore({ ...(opts.seed ? { seed: opts.seed, seedGraph } : opts.graph ? { graph: JSON.parse(fs.readFileSync(path.resolve(opts.graph), 'utf8')) } : { dbFile: opts.ontologyDb }) }) } catch (error) { printError(String(error.message ?? error)); return 2 }
+  try {
+    let done = 0
+    const recorder = recordingClient(built.client ?? { decide: async () => { throw new Error('no client') } }, { pauseMs: opts.pauseMs, limit: maxCalls, dry: opts.dry })
+    const thresholds = opts.bars === 'app' ? undefined : providerThresholds(opts.bars)
+    printError(`${opts.dry ? 'dry: ' : ''}${turns.length} turns, start ${working.label}, mode ${opts.mode}${opts.dry ? '' : `, client ${built.provider}${built.fallback ? `+${built.fallback}` : ''}`}`)
+    const { rows, summary } = await runBatch({ turns, store: working.store, client: recorder, writeText, flags, mode: opts.mode, apply: opts.apply.startsWith('labels:') ? 'labels' : opts.apply, labels, applyLabels, fallbackActive: built.fallbackActive, thresholds, timeoutMs: opts.timeoutMs,
+      onRow: () => { done++; if (turns.length > 20 && done % 20 === 0) printError(`... ${done}/${turns.length}`) } })
+    const meta = { start: working.label, mode: opts.mode, apply: opts.apply.startsWith('labels:') ? 'labels' : opts.apply, provider: built.provider, fallback: built.fallback, writer: opts.mode === 'replay' ? writerName : '(single: 쓰지 않음)', dry: opts.dry,
+      flags: Object.entries({ EGDESK_MEMBRAIN_ONTOLOGY: 'on', ...flags }).filter(([, v]) => v === 'on').map(([k]) => k.replace(/^EGDESK_/, '')), notModeled: Object.keys(flags).filter(k => MEMBRAIN_FLAGS_NOT_MODELED.includes(k) && flags[k] === 'on') }
+    fs.mkdirSync(outDir, { recursive: true })
+    const jsonl = rows.map(row => { const { calls, ...rest } = row; return JSON.stringify({ ...rest, calls: (calls ?? []).map(({ request, ...call }) => call) }) }).join('\n')
+    const summaryText = renderSummary({ rows, summary, meta })
+    fs.writeFileSync(path.join(outDir, 'results.jsonl'), assertNoSecrets(`${jsonl}\n`, built.secrets))
+    fs.writeFileSync(path.join(outDir, 'summary.md'), assertNoSecrets(summaryText, built.secrets))
+    if (opts.dry) fs.writeFileSync(path.join(outDir, 'requests.jsonl'), assertNoSecrets(rows.flatMap(row => (row.calls ?? []).map(call => JSON.stringify({ id: row.id, ...call }))).join('\n') + '\n', built.secrets))
+    print(`done: ${rows.length} turns → ${path.join(outDir, 'summary.md')}`)
+    print(`종류별: ${Object.entries(summary.byLabel).map(([k, v]) => `${k} ${v}`).join(', ')}${summary.judged ? ` / 기대 라벨 ${summary.judged}개 중 맞음 ${summary.right}, 틀림 ${summary.wrong}` : ''}`)
+    return 0
+  } finally { working.cleanup() }
+}
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) process.exitCode = await main(process.argv.slice(2))

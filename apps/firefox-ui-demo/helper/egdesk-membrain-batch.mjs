@@ -1,0 +1,323 @@
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { openOntologyStore } from './egdesk-ontology-store.mjs'
+import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
+import { filterSystemSeedGraph } from './egdesk-ontology-seed-scope.mjs'
+import { DecisionError, validateDecisionRequest } from './egdesk-decision-client.mjs'
+
+// Round m (L158): a development tool, not part of the app. It runs MemBrain's own proposal flow (createMembrainOntology: transition → fact → create, then the
+// confirmation's apply path) on real sentences without the bridge, and keeps "sentence → what the app did". The logic of the CLI scripts/egdesk-membrain-batch.mjs.
+// Nothing here sends a request by itself: the decision client and the text writer are handed in.
+
+// The flags the bridge turns into createMembrainOntology options (codex-bridge-server.mjs, `createMembrainOntology({ ... })`). A drift test reads the bridge source and fails
+// when the bridge names an EGDESK_MEMBRAIN_* flag that is not in this table.
+export const MEMBRAIN_FLAG_OPTIONS = Object.freeze({
+  EGDESK_MEMBRAIN_ONTOLOGY: 'enabled', EGDESK_MEMBRAIN_CREATE: 'createEnabled', EGDESK_MEMBRAIN_PLAN_TIME: 'planTime', EGDESK_MEMBRAIN_FACTS: 'factsEnabled',
+  EGDESK_MEMBRAIN_PAST: 'past', EGDESK_MEMBRAIN_REPLACE: 'replace', EGDESK_MEMBRAIN_RECENT_CONTEXT: 'recentContext', EGDESK_MEMBRAIN_COMPLETE_CHECK: 'completeCheck',
+  EGDESK_MEMBRAIN_PLAN_SUMMARY: 'planSummary', EGDESK_MEMBRAIN_PLAN_QUESTION: 'planQuestion', EGDESK_MEMBRAIN_PARTIAL_STEP: 'partialStep',
+  EGDESK_MEMBRAIN_STRUCTURE_QUESTION: 'structureQuestion', EGDESK_MEMBRAIN_SUBJECT_DETAIL: 'subjectDetail', EGDESK_MEMBRAIN_FACT_TARGETS: 'factTargets',
+  EGDESK_MEMBRAIN_CHANGE_FACT: 'changeFact',
+})
+// Flags that matter to the flow but need a running app (Agent profiles, room names): accepted, named in the report as not modeled.
+export const MEMBRAIN_FLAGS_NOT_MODELED = Object.freeze(['EGDESK_ONTOLOGY_AGENT_SCOPE', 'EGDESK_ONTOLOGY_WINDOW_LOG'])
+// Flags outside MemBrain that change which decision client answers.
+export const BATCH_CLIENT_FLAGS = Object.freeze(['EGDESK_DECISION_FALLBACK', 'EGDESK_DECISION_OPENAI_TABLE'])
+
+/** '--flags A=on,B=on' words → { EGDESK_NAME: 'on' }. Short names: CREATE → EGDESK_MEMBRAIN_CREATE. An unknown name is an error (a typo must not pass as 'off'). */
+export function parseFlagWords(text) {
+  const out = {}
+  for (const piece of String(text ?? '').split(',').map(item => item.trim()).filter(Boolean)) {
+    const m = /^([A-Za-z0-9_]+)(?:=(.*))?$/.exec(piece)
+    if (!m) throw new Error(`bad flag word: ${piece}`)
+    out[normalizeFlagName(m[1])] = m[2] === undefined ? 'on' : m[2].trim()
+  }
+  return out
+}
+export function normalizeFlagName(raw) {
+  const name = String(raw).toUpperCase()
+  const known = [...Object.keys(MEMBRAIN_FLAG_OPTIONS), ...MEMBRAIN_FLAGS_NOT_MODELED, ...BATCH_CLIENT_FLAGS]
+  for (const candidate of [name, `EGDESK_${name}`, `EGDESK_MEMBRAIN_${name}`]) if (known.includes(candidate)) return candidate
+  throw new Error(`unknown flag name: ${raw}`)
+}
+/** An env file (NAME=value lines, # comments). Only the names this tool knows are read; every other line (keys included) is ignored. */
+export function parseFlagFile(text) {
+  const out = {}
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)=['"]?([^'"\s#]*)['"]?\s*(?:#.*)?$/.exec(line)
+    if (!m) continue
+    try { out[normalizeFlagName(m[1])] = m[2] } catch { /* not a flag of this tool */ }
+  }
+  return out
+}
+
+/** flags → the options the bridge hands createMembrainOntology (each a function reading the flag, as the bridge does). MemBrain itself is on unless ONTOLOGY=off. */
+export function membrainOptionsFromFlags(flags = {}) {
+  const env = { EGDESK_MEMBRAIN_ONTOLOGY: 'on', ...flags }
+  const options = {}
+  for (const [flag, option] of Object.entries(MEMBRAIN_FLAG_OPTIONS)) options[option] = () => env[flag] === 'on'
+  return { options, env }
+}
+
+// ---- inputs ------------------------------------------------------------------------------------------------------------------------------------
+/** jsonl lines → [{ id, text, at, conversation, prevText }]; lines are real-case turns (user.text, prev.text, id) or { id, text }. */
+export function readTurns(text) {
+  const turns = []
+  const lines = String(text).split(/\r?\n/).filter(line => line.trim())
+  lines.forEach((line, index) => {
+    let row
+    try { row = JSON.parse(line) } catch { throw new Error(`turns line ${index + 1} is not JSON`) }
+    const said = typeof row?.user?.text === 'string' ? row.user.text : typeof row?.text === 'string' ? row.text : null
+    if (said === null) throw new Error(`turns line ${index + 1} has no user.text or text`)
+    const id = row.id ?? row.hash ?? `t${index + 1}`
+    turns.push({ id: String(id), text: said, at: typeof row.at === 'string' ? row.at : null, conversation: typeof row?.source?.file === 'string' ? row.source.file : (typeof row.conversation === 'string' ? row.conversation : null), prevText: typeof row?.prev?.text === 'string' ? row.prev.text : null })
+  })
+  const seen = new Set()
+  for (const turn of turns) { if (seen.has(turn.id)) throw new Error(`duplicate turn id ${turn.id}`); seen.add(turn.id) }
+  return turns
+}
+
+/** labels jsonl → Map id → { label, subject, apply? }. Accepts { id, label, subject } or the two columns { id, A: { label, subject }, B: { ... } } (column picked by `column`). */
+export function readLabels(text, { column = 'A' } = {}) {
+  const map = new Map()
+  for (const line of String(text).split(/\r?\n/).filter(item => item.trim())) {
+    let row
+    try { row = JSON.parse(line) } catch { throw new Error('labels line is not JSON') }
+    if (row?.id === undefined) continue
+    const cell = row.label !== undefined || row.subject !== undefined ? row : (row[column] ?? null)
+    if (!cell || typeof cell !== 'object') continue
+    map.set(String(row.id), { label: cell.label ?? null, subject: cell.subject ?? null, ...(typeof cell.apply === 'boolean' ? { apply: cell.apply } : {}) })
+  }
+  return map
+}
+
+const LABEL_WORDS = Object.freeze({
+  none: 'none', no: 'none', 'no-proposal': 'none', 'none/ignore': 'none', '제안 없음': 'none', 없음: 'none', skip: 'none',
+  change: 'change', changed: 'change', 'plan-change': 'change', 변경: 'change', 계획변경: 'change', 'plan_change': 'change',
+  complete: 'complete', completed: 'complete', done: 'complete', 완료: 'complete',
+  cancel: 'cancel', cancelled: 'cancel', canceled: 'cancel', dropped: 'cancel', 취소: 'cancel',
+  fact: 'fact', 'fact_note': 'fact', 사실: 'fact',
+  'create-present': 'create:present', 'create:present': 'create:present', present: 'create:present', 현재: 'create:present',
+  'create-plan': 'create:plan', 'create:plan': 'create:plan', plan: 'create:plan', 계획: 'create:plan',
+  'create-past': 'create:past', 'create:past': 'create:past', past: 'create:past', 과거: 'create:past',
+})
+export const normalizeLabel = raw => {
+  const key = String(raw ?? 'none').trim().toLowerCase()
+  return LABEL_WORDS[key] ?? key
+}
+/** What the app did as one label word: none | change | complete | cancel | fact | create:<mode>. */
+export const appLabel = outcome => (outcome?.status === 'proposal' ? (outcome.kind === 'create' ? `create:${outcome.receipt?.statement?.value ?? 'present'}` : outcome.kind) : 'none')
+
+const sameName = (a, b) => { const x = String(a ?? '').trim().toLowerCase(), y = String(b ?? '').trim().toLowerCase(); return Boolean(x) && Boolean(y) && (x === y || x.includes(y) || y.includes(x)) }
+/** → { label: 'right'|'wrong', subject: 'right'|'wrong'|null, verdict: 'right'|'wrong' } ; subject is checked only when the expectation names one and the app proposed something. */
+export function judgeAgainstLabel(row, expected) {
+  const label = normalizeLabel(expected.label) === (row.label ?? 'none') ? 'right' : 'wrong'
+  const wantsSubject = expected.subject !== null && expected.subject !== undefined && String(expected.subject).trim() !== '' && normalizeLabel(expected.label) !== 'none'
+  const subject = wantsSubject && label === 'right' ? (sameName(expected.subject, row.title) ? 'right' : 'wrong') : null
+  return { label, subject, verdict: label === 'right' && subject !== 'wrong' ? 'right' : 'wrong' }
+}
+
+// ---- start graph -------------------------------------------------------------------------------------------------------------------------------
+const sha = value => createHash('sha256').update(String(value)).digest('hex')
+const isInside = (child, parent) => { const rel = path.relative(parent, child); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)) }
+const realOfNearest = target => { let current = path.resolve(target); const tail = []; while (!fs.existsSync(current)) { tail.unshift(path.basename(current)); const up = path.dirname(current); if (up === current) break; current = up } return path.join(fs.realpathSync(current), ...tail) }
+/** The nearest folder up from `start` holding .git, or null. */
+export function repoRootOf(start) { let current = realOfNearest(start); while (true) { if (fs.existsSync(path.join(current, '.git'))) return current; const up = path.dirname(current); if (up === current) return null; current = up } }
+/** Refuses an output folder inside any of the given repositories' work trees. → the resolved folder */
+export function assertOutsideRepos(out, starts) {
+  const target = realOfNearest(out)
+  for (const start of starts) { const root = repoRootOf(start); if (root && isInside(target, root)) throw new Error(`--out ${out} is inside the repository ${root}; real-sentence results must stay outside it`) }
+  return path.resolve(out)
+}
+
+/**
+ * Makes the working database in a fresh temp folder and returns { dir, dbPath, store, startHash, label, cleanup }.
+ * Sources (exactly one): graph (a graph.json object), dbFile (an ontology.sqlite; COPIED, with its -wal/-shm files; the original is never opened), seed ('system' | 'full': the shipped seed).
+ */
+export function openWorkingStore({ graph = null, dbFile = null, seed = null, seedGraph = null, tmpRoot = os.tmpdir() } = {}) {
+  if ([graph, dbFile, seed].filter(item => item !== null && item !== undefined).length !== 1) throw new Error('give exactly one of --graph, --ontology-db, --seed')
+  const dir = fs.mkdtempSync(path.join(realOfNearest(tmpRoot), 'egdesk-membrain-batch-'))
+  const dbPath = path.join(dir, 'ontology.sqlite')
+  let label
+  if (dbFile) {
+    const from = path.resolve(dbFile)
+    if (!fs.existsSync(from)) { fs.rmSync(dir, { recursive: true, force: true }); throw new Error(`--ontology-db not found: ${dbFile}`) }
+    for (const suffix of ['', '-wal', '-shm']) if (fs.existsSync(from + suffix)) fs.copyFileSync(from + suffix, dbPath + suffix)
+    label = 'ontology-db copy'
+  }
+  let store
+  try {
+    store = openOntologyStore({ dbPath })
+    if (!dbFile) {
+      let source = graph
+      if (seed) { if (!['system', 'full'].includes(seed)) throw new Error('--seed must be system or full'); if (!seedGraph) throw new Error('the shipped seed graph is missing'); source = seed === 'system' ? filterSystemSeedGraph(seedGraph) : seedGraph; label = `seed ${seed}` } else label = 'graph file'
+      store.importGraph(source)
+    }
+  } catch (error) { try { store?.close() } catch { /* ignore */ } fs.rmSync(dir, { recursive: true, force: true }); throw error }
+  const startGraph = store.readGraph()
+  return { dir, dbPath, store, startHash: sha(JSON.stringify(startGraph)), label, cleanup: () => { try { store.close() } catch { /* ignore */ } fs.rmSync(dir, { recursive: true, force: true }) } }
+}
+
+// ---- graph change record (replay) ------------------------------------------------------------------------------------------------------------
+const COLLECTION_KEYS = { nodes: 'id', snapshots: 'snapshotId', occurrences: 'refId', edges: 'id', referenceEdges: 'id' }
+const clip = (text, n = 80) => { const s = String(text ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s }
+/** before/after graphs → what changed: per collection added/removed/changed ids, snapshot time slices, the new log rows. Compact; the graphs themselves are not stored. */
+export function graphChange(before, after) {
+  const out = { counts: {}, added: {}, removed: {}, changed: {}, snapshots: [], log: [] }
+  for (const [name, key] of Object.entries(COLLECTION_KEYS)) {
+    const a = new Map((before?.[name] ?? []).map(item => [item[key], item])), b = new Map((after?.[name] ?? []).map(item => [item[key], item]))
+    out.counts[name] = { before: a.size, after: b.size }
+    const added = [...b.keys()].filter(id => !a.has(id)), removed = [...a.keys()].filter(id => !b.has(id))
+    const changed = [...b.keys()].filter(id => a.has(id) && JSON.stringify(a.get(id)) !== JSON.stringify(b.get(id)))
+    if (added.length) out.added[name] = added.map(id => `${id}${b.get(id)?.label ? ` (${clip(b.get(id).label, 40)})` : ''}`)
+    if (removed.length) out.removed[name] = removed
+    if (changed.length) out.changed[name] = changed
+  }
+  const snapOf = graph => new Map((graph?.snapshots ?? []).map(item => [item.snapshotId, item]))
+  const sa = snapOf(before), sb = snapOf(after)
+  for (const [id, now] of sb) {
+    const was = sa.get(id)
+    if (!was) out.snapshots.push({ id, label: now.label, to: `${now.timeSlice}/${now.status}`, from: null })
+    else if (was.timeSlice !== now.timeSlice || was.status !== now.status || was.label !== now.label) out.snapshots.push({ id, label: now.label, from: `${was.timeSlice}/${was.status}`, to: `${now.timeSlice}/${now.status}` })
+  }
+  const had = new Set((before?.membrainLog ?? []).map(row => row?.changeId))
+  for (const row of after?.membrainLog ?? []) if (!had.has(row?.changeId)) out.log.push({ changeId: row.changeId, kind: row.kind, snapshotId: row.snapshotId ?? null })
+  out.any = Object.values(out.added).length + Object.values(out.removed).length + Object.values(out.changed).length + out.log.length > 0
+  return out
+}
+
+// ---- decision client wrappers -----------------------------------------------------------------------------------------------------------------
+const answerWord = (name, answer) => {
+  if (!answer || typeof answer !== 'object') return `${name}:?`
+  const value = answer.type === 'choice' ? answer.choice : answer.type === 'refusal' ? 'refusal' : (answer.value ?? answer.choice ?? answer.type)
+  const conf = typeof answer.confidence === 'number' ? ` ${answer.confidence.toFixed(2)}` : ''
+  return `${name}:${clip(typeof value === 'string' ? value : JSON.stringify(value), 40)}${conf}`
+}
+/**
+ * recordingClient(inner, { pauseMs, limit, dry, sleep }) → a client with decide(), plus take() → the calls made since the last take.
+ * Each call is noted as { question names, option counts, answers (value + confidence), usage, ms, error }. dry: the request is validated (the same check the real client runs)
+ * and kept, nothing is sent, and the call fails with a closed code so the flow ends at the first question. limit: at most this many calls overall, then the call fails.
+ */
+export function recordingClient(inner, { pauseMs = 0, limit = Infinity, dry = false, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), keepRequests = false } = {}) {
+  let calls = [], total = 0, last = 0
+  return {
+    model: inner?.model ?? null,
+    get total() { return total },
+    take() { const out = calls; calls = []; return out },
+    async decide(request = {}) {
+      const call = { questions: (request.questions ?? []).map(q => ({ name: q.name, options: Array.isArray(q.choices) ? q.choices.length : null })), inputChars: String(request.input ?? '').length }
+      if (keepRequests || dry) call.request = { input: request.input, questions: request.questions }
+      calls.push(call)
+      if (dry) {
+        try { validateDecisionRequest({ input: request.input, questions: request.questions }) } catch (error) { call.invalid = String(error?.message ?? error).slice(0, 120) }
+        call.error = 'dry'
+        throw new DecisionError('not_configured', 'dry run: nothing was sent')
+      }
+      if (total >= limit) { call.error = 'call_limit'; throw new DecisionError('not_configured', 'call limit reached') }
+      total++
+      if (pauseMs > 0) { const wait = last + pauseMs - Date.now(); if (wait > 0) await sleep(wait); last = Date.now() }
+      const started = Date.now()
+      try {
+        const out = await inner.decide(request)
+        call.ms = Date.now() - started
+        call.provider = out?.provider ?? null
+        call.answers = Object.entries(out?.answers ?? {}).map(([name, answer]) => answerWord(name, answer))
+        call.usage = out?.usage ? { input: out.usage.inputTokens ?? null, cached: out.usage.cachedTokens ?? null, output: out.usage.outputTokens ?? null } : null
+        return out
+      } catch (error) { call.ms = Date.now() - started; call.error = String(error?.code ?? error?.name ?? 'error'); throw error }
+    },
+  }
+}
+
+// ---- offline text writer (replay) ---------------------------------------------------------------------------------------------------------------
+/**
+ * The default text writer for replay: the app asks the conversation's engine for a page text; this tool never calls an engine. This writer returns a plain, valid, deterministic
+ * answer for each of the three prompt kinds so that the app's checks and its apply path run. Its texts are placeholders, so the replay shows the graph's STRUCTURE changes, not the prose.
+ */
+export function stubTextWriter() {
+  let n = 0
+  return async ({ prompt }) => {
+    const text = String(prompt)
+    if (text.includes('Reply with only the short name of what replaces')) return `새 개념 ${++n}`
+    if (text.includes('Record it.')) {
+      const existing = /the subject "([^"]+)"/.exec(text)
+      const body = '# 기록\n\n(offline stub text)'
+      return JSON.stringify(existing ? { subject: null, components: [], links: [], body } : { subject: `새 대상 ${++n}`, components: [{ name: `부분 ${n}`, use: null, parent: null, relation: 'contains', kind: 'component' }], links: [], body, ...(text.includes('"time_expression"') ? { time_expression: null } : {}) })
+    }
+    const planned = /\[planned page: ([^\]]*)\]\n([\s\S]*)$/.exec(text)
+    return planned ? `# ${planned[1]}\n\n(offline stub text)` : '(offline stub text)'
+  }
+}
+
+// ---- run -----------------------------------------------------------------------------------------------------------------------------------------
+const waitJob = async (membrain, jobId, { timeoutMs = 30_000 } = {}) => {
+  const end = Date.now() + timeoutMs
+  while (Date.now() < end) { const job = membrain.job(jobId); if (job && job.status !== 'running') return job; await new Promise(resolve => setTimeout(resolve, 2)) }
+  return { status: 'failed', reason: 'batch_job_timeout' }
+}
+
+/**
+ * runBatch({ turns, store, client, writeText, flags, mode, apply, labels, recentOf?, now? }) → { rows, summary }
+ *   mode 'single': each turn is judged on the unchanged start graph (nothing is confirmed). mode 'replay': in order; apply 'all' | 'none' | 'labels' (a Map: confirm when the expected label equals
+ *   what the app proposed, or the row says apply:true/false) confirms through MemBrain's own confirm path into `store` (a temp copy) and records the graph change.
+ * client is a recordingClient. A turn that throws is a row with status 'error'.
+ */
+export async function runBatch({ turns, store, client, writeText = stubTextWriter(), flags = {}, mode = 'single', apply = 'none', labels = null, applyLabels = null, fallbackActive = null, now = Date.now, thresholds, timeoutMs, onRow = null } = {}) {
+  if (!['single', 'replay'].includes(mode)) throw new Error('mode must be single or replay')
+  const { options } = membrainOptionsFromFlags(flags)
+  let clock = null
+  const earlier = new Map() // conversation → the person's earlier texts, for the recent-context flag
+  let currentTurn = null
+  const membrain = createMembrainOntology({ ...options, store: () => store, client, writeText, now: () => clock ?? now(), ...(thresholds ? { thresholds } : {}), ...(timeoutMs ? { timeoutMs } : {}), ...(fallbackActive ? { fallbackActive } : {}),
+    recentOf: () => (currentTurn ? (earlier.get(currentTurn.conversation ?? '') ?? []).slice(-3).map(text => text.slice(0, 500)) : []) })
+  const rows = []
+  const startHash = sha(JSON.stringify(store.readGraph()))
+  for (const turn of turns) {
+    const parsed = turn.at ? Date.parse(turn.at) : NaN
+    clock = Number.isFinite(parsed) ? parsed : null
+    currentTurn = turn
+    const before = mode === 'replay' ? store.readGraph() : null
+    const row = { id: turn.id, text: turn.text, mode }
+    const started = Date.now()
+    try {
+      const turnRef = { conversationId: turn.conversation ?? 'batch', runId: `run-${turn.id}`, answerId: `ans-${turn.id}` }
+      const outcome = await membrain.propose({ message: turn.text, turn: turnRef })
+      row.status = outcome.status
+      row.label = appLabel(outcome)
+      if (outcome.status === 'proposal') { row.kind = row.label; row.title = outcome.title ?? null; row.confirmText = outcome.confirmText; if (outcome.structure) row.structure = outcome.structure; if (outcome.plannedTime) row.plannedTime = outcome.plannedTime; if (outcome.pastTime) row.pastTime = outcome.pastTime }
+      else { if (outcome.reason) row.reason = outcome.reason; if (outcome.item?.title) row.item = outcome.item.title }
+      if (outcome.receipt) row.receipt = outcome.receipt
+      row.calls = client.take()
+      if (mode === 'replay' && outcome.status === 'proposal') {
+        const expected = (applyLabels ?? labels)?.get(turn.id) ?? null
+        const press = apply === 'all' ? true : apply === 'none' ? false : (expected ? (typeof expected.apply === 'boolean' ? expected.apply : normalizeLabel(expected.label) === row.label) : false)
+        row.confirmed = press
+        if (press) {
+          const confirmed = membrain.confirm({ proposalId: outcome.proposalId, turn: turnRef })
+          if (confirmed.status !== 'running') row.job = { status: confirmed.status }
+          else { const job = await waitJob(membrain, confirmed.jobId); row.job = { status: job.status, ...(job.reason ? { reason: job.reason } : {}), ...(job.changeId ? { changeId: job.changeId } : {}) } }
+          row.calls.push(...client.take())
+        }
+      }
+      if (mode === 'replay') row.graphChange = graphChange(before, store.readGraph())
+      if (mode === 'single') row.startUnchanged = sha(JSON.stringify(store.readGraph())) === startHash
+    } catch (error) { row.status = 'error'; row.reason = String(error?.code ?? error?.message ?? 'error').slice(0, 120); row.calls = client.take(); row.label = 'none' }
+    row.ms = Date.now() - started
+    if (labels?.has(turn.id)) row.expected = { ...labels.get(turn.id), ...judgeAgainstLabel(row, labels.get(turn.id)) }
+    if (turn.conversation !== undefined) { const list = earlier.get(turn.conversation ?? '') ?? []; list.push(turn.text); earlier.set(turn.conversation ?? '', list) }
+    rows.push(row)
+    if (onRow) onRow(row)
+  }
+  return { rows, summary: summarize(rows) }
+}
+
+export function summarize(rows) {
+  const byLabel = {}, byStatus = {}
+  for (const row of rows) { byLabel[row.label ?? 'none'] = (byLabel[row.label ?? 'none'] ?? 0) + 1; byStatus[row.status] = (byStatus[row.status] ?? 0) + 1 }
+  const judged = rows.filter(row => row.expected)
+  const right = judged.filter(row => row.expected.verdict === 'right').length
+  const calls = rows.reduce((sum, row) => sum + (row.calls?.filter(call => !call.error || call.error !== 'dry').length ?? 0), 0)
+  return { turns: rows.length, byLabel, byStatus, calls, judged: judged.length, right, wrong: judged.length - right,
+    labelOnlyWrong: judged.filter(row => row.expected.label === 'wrong').length, subjectWrong: judged.filter(row => row.expected.subject === 'wrong').length }
+}
