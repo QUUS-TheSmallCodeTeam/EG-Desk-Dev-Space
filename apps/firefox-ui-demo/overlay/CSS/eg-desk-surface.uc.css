@@ -11870,7 +11870,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   --egdv-sheen: inset 0 1px 0 var(--egdv-rim);
   --egdv-well: color-mix(in srgb, var(--egd-on-surface) 5%, var(--egd-surface-elevated));
   --egdv-well-hover: color-mix(in srgb, var(--egd-on-surface) 8%, var(--egd-surface-elevated));
-  --egdv-glass: color-mix(in srgb, var(--egd-surface-elevated) 82%, transparent);
+  --egdv-glass: color-mix(in srgb, var(--egd-surface-elevated) 94%, transparent); /* v2 C: 82% let page text read through the tool bar */
   --egdv-header-tint: color-mix(in srgb, var(--egd-primary) 7%, var(--egd-surface-elevated));
   --egdv-glow: color-mix(in srgb, var(--egd-primary) 34%, transparent);
   --egdv-glow-soft: color-mix(in srgb, var(--egd-primary) 14%, transparent);
@@ -12033,8 +12033,8 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual :is(#egd-dock, #egd-preset-bag, #egd-zoom-indicator) {
   border-color: var(--egdv-edge);
   background: var(--egdv-glass);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(120%);
+  -webkit-backdrop-filter: blur(14px) saturate(120%);
   box-shadow: var(--egdv-sheen), var(--egdv-shadow-chrome);
 }
 :root.egd-design-virtual #egd-dock { border-radius: var(--egdv-radius-chrome); }
@@ -12400,6 +12400,168 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 /* EGD-DESIGN-V2-B-END */
 
 /* EGD-DESIGN-V2-C-BEGIN v2 lane C: top bar buttons, Board, minimap, settings, menus */
+/* Round m (L191). App chrome as objects floating over the desk: capsules and pills, a deeper two-layer shadow, a glass that is
+   nearly solid (the first pass let page text read through the tool bar), and an icon order (main action clear, secondary
+   quiet, status reads as status). Paint only: no box size or position changes. Held by scripts/egdesk-design-v2-c.test.mjs. */
+:root.egd-design-virtual {
+  --egdv-c-radius-capsule: 24px; /* the 64px left rail: rounder than a panel, short of a full half circle */
+  --egdv-c-radius-key: 12px; /* keys inside a capsule */
+  --egdv-c-shadow-float: 0 2px 4px var(--egdv-ink-contact), 0 18px 40px -10px var(--egdv-ink-lift), var(--egd-chrome-shadow);
+  --egdv-c-shelf-top: color-mix(in srgb, var(--egd-surface-elevated) 70%, var(--egd-topbar));
+  --egdv-c-ink-quiet: color-mix(in srgb, var(--egd-on-surface-variant) 82%, var(--egd-topbar));
+  --egdv-c-status: color-mix(in srgb, var(--egd-primary) 72%, var(--egd-on-surface-variant));
+  --egdv-c-status-track: color-mix(in srgb, var(--egd-on-surface) 14%, transparent);
+  --egdv-c-well-shade: inset 0 1px 2px var(--egdv-ink-contact);
+  --egdv-c-region-line: color-mix(in srgb, var(--egd-primary) 62%, transparent);
+}
+
+/* ---- top bar: a lit shelf. Left: where you are. Middle: the search pill. Right: actions, then status. ---- */
+:root.egd-design-virtual #egd-desk-rail {
+  border-bottom-color: var(--egdv-edge);
+  background: linear-gradient(180deg, var(--egdv-c-shelf-top), var(--egd-topbar));
+  box-shadow: inset 0 1px 0 var(--egdv-rim), 0 1px 2px var(--egdv-ink-contact), 0 12px 28px -12px var(--egdv-ink-lift);
+}
+:root.egd-design-virtual .egd-rail-switcher {
+  border-radius: var(--egdv-radius-pill);
+  transition: background-color var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-rail-desk-dot { box-shadow: 0 0 0 3px var(--egdv-glow-soft); }
+:root.egd-design-virtual .egd-rail-window-divider { background: linear-gradient(180deg, transparent, var(--egdv-edge), transparent); }
+:root.egd-design-virtual .egd-rail-search:not(:focus-within, .egd-rail-search-open) { box-shadow: var(--egdv-c-well-shade); }
+/* The shortcut hint is an outlined keycap on the well itself: a tinted chip under it would drop its text below 4.5:1. */
+:root.egd-design-virtual .egd-rail-kbd {
+  border-radius: var(--egdv-radius-pill);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--egdv-edge);
+}
+/* Actions: round keys. Secondary ones (open saved, close Board, recovery) sit back; where-am-I tools (minimap, Desk menu)
+   use the full ink; Save, which only shows when there is something to save, is the one lit key. */
+:root.egd-design-virtual .egd-rail-icon {
+  border-radius: var(--egdv-radius-pill);
+  color: var(--egdv-c-ink-quiet);
+  transition: background-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease),
+    box-shadow var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-rail-icon:not(.egd-rail-save-btn, .egd-rail-restore-btn, .egd-rail-close-agenda-btn, .egd-rail-notice-btn, #egd-recovery-open) {
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-rail-icon:is(:hover, [aria-expanded="true"]):not(:disabled) { color: var(--egd-on-surface); }
+:root.egd-design-virtual .egd-rail-icon.egd-rail-save-btn {
+  background: var(--egd-primary-container);
+  color: var(--egd-on-surface);
+  box-shadow: 0 0 0 1px var(--egdv-glow-soft), 0 4px 10px -4px var(--egdv-glow);
+}
+/* Status: the resource readout is a sunken strip, not a raised button box, so it does not compete with the actions.
+   Only the top bar copy is restyled; the copy inside a full-screen Browser head is left to the card lanes. */
+:root.egd-design-virtual #egd-desk-rail .egd-resource-gadget {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-well);
+  box-shadow: var(--egdv-c-well-shade);
+}
+:root.egd-design-virtual #egd-desk-rail .egd-resource-gadget .egd-resource-button { border-radius: var(--egdv-radius-pill); }
+:root.egd-design-virtual #egd-desk-rail .egd-resource-ring:not(.egd-resource-unmeasured, .egd-resource-network) {
+  background: conic-gradient(var(--egdv-c-status) var(--egd-resource-fill, 0%), var(--egdv-c-status-track) 0);
+}
+:root.egd-design-virtual #egd-desk-rail .egd-resource-ring:not(.egd-resource-disk, .egd-resource-network)::after { background: var(--egdv-well); }
+:root.egd-design-virtual #egd-desk-rail .egd-resource-button:is(:hover, [aria-expanded="true"]) .egd-resource-ring:not(.egd-resource-disk, .egd-resource-network)::after {
+  background: var(--egd-hover);
+}
+
+/* ---- floating chrome: capsules with a deeper drop, so the tool bar, the left rail and the zoom group read as objects
+   above the desk even in a whole-desk view ---- */
+:root.egd-design-virtual :is(#egd-dock, #egd-preset-bag, #egd-zoom-indicator) {
+  box-shadow: var(--egdv-sheen), var(--egdv-c-shadow-float);
+}
+:root.egd-design-virtual #egd-dock { border-radius: var(--egdv-radius-pill); }
+:root.egd-design-virtual #egd-preset-bag { border-radius: var(--egdv-c-radius-capsule); }
+:root.egd-design-virtual #egd-zoom-indicator { border-radius: var(--egdv-radius-pill); }
+/* Tools are the main actions of the desk: full ink at rest. The close key stays quiet until it can act. */
+:root.egd-design-virtual .egd-dock-btn { border-radius: var(--egdv-c-radius-key); }
+:root.egd-design-virtual .egd-dock-btn:not([aria-disabled="true"]) { color: var(--egd-on-surface); }
+:root.egd-design-virtual .egd-dock-divider { background: linear-gradient(180deg, transparent, var(--egdv-edge), transparent); }
+:root.egd-design-virtual .egd-bag-divider { background: linear-gradient(90deg, transparent, var(--egdv-edge), transparent); }
+:root.egd-design-virtual :is(.egd-bag-chip, button.egd-bag-header, .egd-bag-add) { border-radius: var(--egdv-c-radius-key); }
+:root.egd-design-virtual :is(.egd-zoom-button, .egd-zoom-value) { border-radius: var(--egdv-radius-pill); }
+:root.egd-design-virtual .egd-zoom-button:not(:disabled) { color: var(--egd-on-surface); }
+
+/* ---- menus and popups: one family (card corner, warm edge, floating shadow); rows are soft keys ---- */
+:root.egd-design-virtual :is(#egd-hud, #egd-hud[data-app="chat"], #egd-agenda-switcher, #egd-rail-search-results, .egd-dock-menu, .egd-resource-detail) {
+  border-color: var(--egdv-edge);
+  border-radius: var(--egdv-radius-card);
+  box-shadow: var(--egdv-sheen), var(--egdv-c-shadow-float);
+}
+:root.egd-design-virtual :is(.egd-dock-menu-item, .egd-dock-menu-tool, .egd-rail-search-result) { border-radius: var(--egdv-radius-control); }
+:root.egd-design-virtual .egd-dock-menu-sep { background: var(--egdv-edge-soft); }
+
+/* ---- minimap: the same glass object as the rest of the chrome; the map is a well, the view frame is a lit window ---- */
+:root.egd-design-virtual #egd-desk-minimap {
+  border-color: var(--egdv-edge);
+  border-radius: var(--egdv-radius-chrome);
+  background: var(--egdv-glass);
+  box-shadow: var(--egdv-sheen), var(--egdv-c-shadow-float);
+}
+:root.egd-design-virtual .egd-minimap-map {
+  border-color: var(--egdv-edge-soft);
+  border-radius: var(--egdv-c-radius-key);
+  box-shadow: var(--egdv-c-well-shade);
+}
+:root.egd-design-virtual .egd-minimap-viewport { box-shadow: 0 0 0 3px var(--egdv-glow-soft), 0 2px 8px -2px var(--egdv-ink-lift); }
+:root.egd-design-virtual .egd-minimap-close { border-radius: var(--egdv-radius-pill); }
+:root.egd-design-virtual .egd-minimap-row { border-radius: var(--egdv-radius-control); }
+
+/* ---- Board area: a soft lit boundary on the desk instead of a ruled frame. Line width is unchanged. With 'more
+   contrast' the original solid line stays. ---- */
+:root.egd-design-virtual .egd-board-region { border-radius: var(--egdv-c-radius-capsule); }
+@media (prefers-contrast: no-preference) {
+  :root.egd-design-virtual .egd-board-region[data-active="true"] {
+    border-color: var(--egdv-c-region-line);
+    box-shadow: 0 0 0 calc(4px * var(--egd-board-label-scale, 1)) var(--egdv-glow-soft),
+      inset 0 0 calc(40px * var(--egd-board-label-scale, 1)) calc(-12px * var(--egd-board-label-scale, 1)) var(--egdv-glow-soft);
+  }
+}
+
+/* ---- edge dots (cards off screen): small lit beads ---- */
+:root.egd-design-virtual .egd-edge-dot[data-kind="view"]::before {
+  box-shadow: 0 0 0 3px var(--egdv-glow-soft), 0 2px 6px var(--egdv-ink-lift);
+}
+:root.egd-design-virtual .egd-edge-dot[data-kind="more"] {
+  box-shadow: 0 0 0 3px var(--egdv-glow-soft), 0 2px 6px var(--egdv-ink-lift);
+}
+
+/* ---- Settings window (inside its card; the card body itself belongs to lane A): tabs and buttons as pills ---- */
+:root.egd-design-virtual .egd-settings-tabs { border-bottom-color: var(--egdv-edge-soft); }
+:root.egd-design-virtual .egd-settings-tab {
+  border-color: var(--egdv-edge-soft);
+  border-radius: var(--egdv-radius-pill);
+  transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease),
+    color var(--egdv-dur-fast) var(--egdv-ease);
+}
+/* The chosen tab keeps its border change and its heavier weight (not colour alone). */
+:root.egd-design-virtual .egd-settings-tab.egd-settings-tab-active {
+  border-color: var(--egd-focus-border);
+  box-shadow: 0 0 0 1px var(--egdv-glow-soft), 0 4px 10px -4px var(--egdv-glow);
+}
+:root.egd-design-virtual .egd-settings-btn {
+  border-radius: var(--egdv-radius-pill);
+  transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger) { border-color: var(--egdv-edge); }
+
+/* ---- respect the person's settings (the shared reduced-motion rule of the first pass already covers every egd- element) ---- */
+:root.egd-design-virtual[data-egd-motion="reduce"] :is(.egd-rail-icon, .egd-rail-switcher, .egd-settings-tab, .egd-settings-btn) {
+  transition: none;
+}
+@media (prefers-contrast: more), (forced-colors: active), (prefers-reduced-transparency: reduce) {
+  :root.egd-design-virtual {
+    --egdv-c-ink-quiet: var(--egd-on-surface-variant);
+    --egdv-c-status: var(--egd-on-surface-variant);
+    --egdv-c-status-track: var(--egd-outline);
+    --egdv-c-shelf-top: var(--egd-topbar);
+  }
+  :root.egd-design-virtual #egd-desk-rail .egd-resource-gadget { border-color: var(--egd-outline); }
+  :root.egd-design-virtual .egd-settings-tab:not(.egd-settings-tab-active) { border-color: var(--egd-outline); }
+}
 /* EGD-DESIGN-V2-C-END */
 
 /* ==== EGD-DESIGN-VIRTUAL-END ==== */
