@@ -22,6 +22,7 @@
 //         still failing = the turn is status 'not_judged' (listed first in summary.md, left out of the right/wrong counts, never counted as 'no proposal').
 //         --rerun <earlier results.jsonl> (single mode): only its not_judged / fallback / error turns are asked again; the other turns are carried over unchanged into the new results.jsonl and summary.md.
 // Output  --out <folder> (refused inside any git repository)   results.jsonl, summary.md (+ requests.jsonl with --dry)
+//         --mode replay also ends summary.md with a '쌓인 온톨로지' section and writes final-graph.json (people's records only), both made before the temp DB is deleted. --no-final-summary leaves them out.
 //         --labels <jsonl> [--label-column A|B]   expected labels ({ id, label, subject } or columns A/B) → right/wrong counts
 // Keys are never printed or written. Exit: 0 done, 2 usage, 3 no usable decision client (nothing sent).
 import fs from 'node:fs'
@@ -30,7 +31,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createDecisionClient, DECISION_PROVIDERS } from '../helper/egdesk-decision-client.mjs'
 import { createFallbackDecisionClient, providerThresholds } from '../helper/egdesk-decision-provider-fallback.mjs'
 import { assertNoSecrets } from '../helper/egdesk-decision-compare.mjs'
-import { assertOutsideRepos, judgeRows, membrainOptionsFromFlags, MEMBRAIN_FLAGS_NOT_MODELED, mergeRerun, needsRerun, openWorkingStore, parseFlagFile, parseFlagWords, readLabels, readTurns, recordingClient, runBatch, stubTextWriter, summarize } from '../helper/egdesk-membrain-batch.mjs'
+import { assertOutsideRepos, humanGraph, judgeRows, ontologySummary, membrainOptionsFromFlags, MEMBRAIN_FLAGS_NOT_MODELED, mergeRerun, needsRerun, openWorkingStore, parseFlagFile, parseFlagWords, readLabels, readTurns, recordingClient, runBatch, stubTextWriter, summarize } from '../helper/egdesk-membrain-batch.mjs'
 import { readProviderKey } from './egdesk-decision-compare.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -39,10 +40,11 @@ const VALUE_OPTIONS = new Set(['--turns', '--graph', '--ontology-db', '--seed', 
 class Usage extends Error {}
 
 export function parseArgs(argv) {
-  const opts = { dry: false, keyFiles: {}, mode: 'single', apply: 'none', writer: 'stub', bars: 'app', labelColumn: 'A' }
+  const opts = { dry: false, finalSummary: true, keyFiles: {}, mode: 'single', apply: 'none', writer: 'stub', bars: 'app', labelColumn: 'A' }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--dry') { opts.dry = true; continue }
+    if (a === '--no-final-summary') { opts.finalSummary = false; continue }
     if (!VALUE_OPTIONS.has(a)) throw new Usage(`unknown option ${a}`)
     const v = argv[++i]
     if (v === undefined || v.startsWith('--')) throw new Usage(`${a} needs a value`)
@@ -83,6 +85,29 @@ export function judgmentSummary(row) {
   return answers.join('; ') + retried
 }
 const didWhat = row => (row.status === 'not_judged' ? `판정 못함(호출 실패: ${row.reason})` : row.status === 'proposal' ? row.confirmText : row.status === 'applied' ? '이미 기록됨(제안 없음)' : row.status === 'error' ? `오류: ${row.reason}` : '제안 없음')
+
+/** The words of the '쌓인 온톨로지' section, in one place. */
+export const ONTOLOGY_TEXT = Object.freeze({
+  title: '## 쌓인 온톨로지',
+  intro: '확인을 누른 제안이 끝난 그래프에 남긴 것입니다(시스템 설명층 제외).',
+  stub: '주의: 글쓰기가 오프라인 대용 글이라 새 대상 이름, 구성 이름, 페이지 본문은 대용 글입니다. 사실 글은 사용자가 한 말 그대로입니다.',
+  subjects: '### 새로 생긴 대상', facts: '### 사실', snapshots: '### 스냅숏', reverted: '### 되돌린 것',
+  none: '(없음)',
+  subjectHead: ['대상', '처음 기록한 턴', '붙은 사실 수'], factHead: ['대상 · 사실 이름', '사실 글(앞 120자)', '출처 턴'], snapshotHead: ['대상', '시점/상태', '구성', '출처 턴'], revertedHead: ['변경', '종류', '출처 턴', '대상'],
+  newMark: '(새 스냅숏)', stubMark: ' (대용)',
+})
+
+const shortFactName = f => { const head = `${f.aboutLabel} · `; return f.aboutLabel && String(f.name).startsWith(head) ? String(f.name).slice(head.length) : f.name }
+/** summary.md's last section from ontologySummary(); stub = the offline writer was used. */
+export function renderOntologySection(found, { stub = false } = {}) {
+  const T = ONTOLOGY_TEXT, table = (head, body) => body.length ? [`| ${head.join(' | ')} |`, `| ${head.map(() => '---').join(' | ')} |`, ...body.map(r => `| ${r.map(cell).join(' | ')} |`), ''] : [T.none, '']
+  const mark = stub ? T.stubMark : ''
+  return [T.title, '', T.intro, ...(stub ? ['', `- ${T.stub}`] : []), '', T.subjects, '',
+    ...table(T.subjectHead, found.subjects.map(s => [`${s.label}${mark}`, s.turn ?? '', s.factCount])), T.facts, '',
+    ...table(T.factHead, found.facts.map(f => [`${f.aboutLabel ?? ''}${stub && found.subjects.some(s => s.id === f.about) ? mark : ''} · ${shortFactName(f)}`, first(f.text, 120), f.turn ?? ''])), T.snapshots, '',
+    ...table(T.snapshotHead, found.snapshots.map(s => [`${s.subjectLabel}${s.isNew ? mark : ''}${s.isNew ? ` ${T.newMark}` : ''}`, s.state, `${s.components.join(', ')}${s.components.length && stub && s.isNew ? mark : ''}`, s.turns.join(', ')])),
+    ...(found.reverted.length ? [T.reverted, '', ...table(T.revertedHead, found.reverted.map(r => [r.changeId, r.kind, r.turn ?? '', r.title ?? '']))] : [])].join('\n')
+}
 
 export function renderSummary({ rows, summary, meta }) {
   const lines = [`# MemBrain 일괄 실행 결과`, '',
@@ -164,6 +189,7 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
     const recorder = recordingClient(built.client ?? { decide: async () => { throw new Error('no client') } }, { pauseMs: opts.pauseMs, limit: maxCalls, dry: opts.dry, rpm: opts.rpm })
     const thresholds = opts.bars === 'app' ? undefined : providerThresholds(opts.bars)
     printError(`${opts.dry ? 'dry: ' : ''}${turns.length} turns, start ${working.label}, mode ${opts.mode}${opts.dry ? '' : `, client ${built.provider}${built.fallback ? `+${built.fallback}` : ''}`}`)
+    const startGraph = opts.mode === 'replay' && opts.finalSummary && !opts.dry ? working.store.readGraph() : null
     const ran = await runBatch({ turns, store: working.store, client: recorder, writeText, flags, mode: opts.mode, apply: opts.apply.startsWith('labels:') ? 'labels' : opts.apply, labels, applyLabels, fallbackActive: built.fallbackActive, thresholds, timeoutMs: opts.timeoutMs,
       onRow: () => { done++; if (turns.length > 20 && done % 20 === 0) printError(`... ${done}/${turns.length}`) } })
     let rows = ran.rows, summary = ran.summary
@@ -172,9 +198,11 @@ export async function main(argv, { env = process.env, fetchImpl = globalThis.fet
       flags: Object.entries({ EGDESK_MEMBRAIN_ONTOLOGY: 'on', ...flags }).filter(([, v]) => v === 'on').map(([k]) => k.replace(/^EGDESK_/, '')), notModeled: Object.keys(flags).filter(k => MEMBRAIN_FLAGS_NOT_MODELED.includes(k) && flags[k] === 'on') }
     fs.mkdirSync(outDir, { recursive: true })
     const jsonl = rows.map(row => { const { calls, ...rest } = row; return JSON.stringify({ ...rest, calls: (calls ?? []).map(({ request, ...call }) => call) }) }).join('\n')
-    const summaryText = renderSummary({ rows, summary, meta })
+    let summaryText = renderSummary({ rows, summary, meta }), finalGraph = null
+    if (startGraph) { const endGraph = working.store.readGraph(); summaryText = `${summaryText}\n${renderOntologySection(ontologySummary(startGraph, endGraph), { stub: writerName.startsWith('stub') })}\n`; finalGraph = humanGraph(startGraph, endGraph) }
     fs.writeFileSync(path.join(outDir, 'results.jsonl'), assertNoSecrets(`${jsonl}\n`, built.secrets))
     fs.writeFileSync(path.join(outDir, 'summary.md'), assertNoSecrets(summaryText, built.secrets))
+    if (finalGraph) fs.writeFileSync(path.join(outDir, 'final-graph.json'), assertNoSecrets(`${JSON.stringify(finalGraph, null, 2)}\n`, built.secrets))
     if (opts.dry) fs.writeFileSync(path.join(outDir, 'requests.jsonl'), assertNoSecrets(rows.flatMap(row => (row.calls ?? []).map(call => JSON.stringify({ id: row.id, ...call }))).join('\n') + '\n', built.secrets))
     print(`done: ${rows.length} turns → ${path.join(outDir, 'summary.md')}`)
     print(`종류별: ${Object.entries(summary.byLabel).map(([k, v]) => `${k} ${v}`).join(', ')}${summary.judged ? ` / 기대 라벨 ${summary.judged}개 중 맞음 ${summary.right}, 틀림 ${summary.wrong}` : ''}`)
