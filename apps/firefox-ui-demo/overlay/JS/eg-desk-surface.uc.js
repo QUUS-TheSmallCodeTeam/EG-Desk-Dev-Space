@@ -15132,6 +15132,26 @@
     let procedureTalkChat = null; // flag EGDESK_PROCEDURE_BY_TALK: the once-per-turn asker of 'does this message correct the conversation's procedure'
     let membrainLastCodex = null;
     let membrainLiveDrawn = new Set(); // round n: the receipts of this draw already shown under their own answer ('membrain/<conversation>/<run>', 'talk/…'); renewed at every draw
+    // EGD-RCPTNOW-JS-BEGIN (lane RCPTNOW; flags EGDESK_MEMBRAIN_AUTO and EGDESK_BOARD_MEMBERSHIP_BY_TALK both on, else returns what it was given):
+    // the receipt of a card Board change made by talk is drawn under its own answer at the draw that first knows it, inside the receipt block, and the
+    // automatic record's line joins that block when it arrives. Lines keep the order this window first saw them.
+    let receiptArrival = null;
+    function receiptNowJoin({ codex, activeThread, message, messageStack, receiptBlock, after, run }) {
+      try {
+        if (codex?.membrainOntologyUi !== true || codex.boardMembershipTalkUi !== true || !boardMembershipTalkChat) return receiptBlock;
+        if (message?.role !== 'assistant' || !message.answerId || !message.conversationId || BoardThread.isBoardRoom(activeThread)) return receiptBlock;
+        if (membrainController().receiptsOn(message.conversationId) !== true) return receiptBlock; // the bridge writes no automatic records: as before
+        const Receipts = membrainModule();
+        const room = ChatState.localClientThreadId(activeThread);
+        const liveKey = room && run?.runId && run.answerId === message.answerId ? `${room}/${run.runId}` : null;
+        const entry = liveKey ? boardMembershipTalkChat.entry(liveKey) : null;
+        receiptArrival ||= Receipts.createReceiptArrival();
+        const joined = Receipts.joinReceiptNow(messageStack, receiptBlock, { el, after, answerId: message.answerId, live: entry?.status === 'receipt' ? entry : null, arrival: receiptArrival, key: `${message.conversationId}/${message.answerId}` });
+        if (joined.liveDrawn && liveKey) membrainLiveDrawn.add(`membership/${liveKey}`);
+        return joined.block;
+      } catch { return receiptBlock; }
+    }
+    // EGD-RCPTNOW-JS-END
     // The one MemBrain controller of this window (the live chip under the newest answer and the persisted receipt lines share it).
     function membrainModule() { return ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMembrainOntology.sys.mjs'); }
     function membrainController() {
@@ -16672,6 +16692,7 @@
             // A46: a refused message of mine offers its words back, just above the time.
             const resend = buildCodexResendButton(message, (refused) => restoreCodexMessageToComposer(body, refused));
             if (resend) messageStack.insertBefore(resend, meta);
+            if (typeof receiptNowJoin === 'function') receiptBlock = receiptNowJoin({ codex, activeThread, message, messageStack, receiptBlock, after: answerFold?.parentNode === messageStack ? answerFold : mentionRow?.parentNode === messageStack ? mentionRow : messageLine, run: messageRunKey && lastAnswerOfRun.get(messageRunKey) === message.id ? runsByKey.get(messageRunKey) : null }); // lane RCPTNOW: both receipts on only
             // Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO): the stored line of an automatic record is a quiet link to what it recorded (only a line whose bridge row names a target
             // has one). Done here, after the answer stack is assembled, so that assembly stays the base text.
             if (receiptBlock && autoReceipt?.target && typeof openOntologyRecord === 'function') membrainModule().linkReceipt(receiptBlock, autoReceipt, link => openOntologyRecord(membrainModule().recordOpenRequest(link, { conversationId: message.conversationId, answerId: message.answerId })));
@@ -16870,7 +16891,7 @@
             } // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
             const memberTalkEntry = boardMembershipTalkChat.entry(memberTalkKey);
             // the persisted line under its own answer (message loop) replaces the live one below once the bridge lists it (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
-            if (memberTalkEntry?.status === 'receipt' && !boardMembershipTalkChat.receiptFor(memberTalkRoomId, run.answerId)) conversation.appendChild((typeof talkFxEnter === 'function' ? talkFxEnter : (line => line))(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-board-membership-talk-receipt', runId: run.runId } }, el('span', {}, memberTalkEntry.text)), `membership-receipt/${memberTalkKey}`));
+            if (memberTalkEntry?.status === 'receipt' && !boardMembershipTalkChat.receiptFor(memberTalkRoomId, run.answerId) && !membrainLiveDrawn.has(`membership/${memberTalkKey}`)) conversation.appendChild((typeof talkFxEnter === 'function' ? talkFxEnter : (line => line))(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-board-membership-talk-receipt', runId: run.runId } }, el('span', {}, memberTalkEntry.text)), `membership-receipt/${memberTalkKey}`));
           } // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
         } // (end of the EGDESK_BOARD_MEMBERSHIP_BY_TALK block)
         if (codex.runProjectTalkUi === true && run) {
