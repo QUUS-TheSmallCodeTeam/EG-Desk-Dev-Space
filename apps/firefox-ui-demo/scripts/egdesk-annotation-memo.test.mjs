@@ -9,6 +9,7 @@ import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import { CANVAS_SHAPE_TYPES, planBoardProjection, snapshotBoardProjection, remapMemberReferences } from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import { PRIVATE_KEYS } from '../helper/egdesk-chat-store.mjs';
 import * as BoardThread from '../overlay/resources/EGDeskBoardThread.sys.mjs';
+import * as ThreadRouting from '../overlay/resources/EGDeskThreadRouting.sys.mjs';
 
 const deepFreeze = value => {
   if (value && typeof value === 'object') { Object.values(value).forEach(deepFreeze); Object.freeze(value); }
@@ -576,6 +577,8 @@ function memoRuntimeElement(tag, attrs = {}, ...children) {
     node.replacements = 0;
     node.setAttribute = (key, value) => { node[key] = String(value); };
     node.getAttribute = key => node[key] ?? null;
+    // Element.after(): the memo-ask receipt (EGDESK_MEMO_ASK_BY_TALK) is placed right after the ask row.
+    node.after = sibling => { const list = node.parentNode.children; sibling.parentNode = node.parentNode; list.splice(list.indexOf(node) + 1, 0, sibling); };
     node.replaceChildren = (...next) => {
       node.replacements += 1;
       for (const child of node.children) child.parentNode = null;
@@ -679,7 +682,7 @@ function changeMemoJoinIdentity(h, change) {
 }
 
 function memoDispatchHarness({ active = 'dm-rio', existing = true, conversation = false, targetDraft = '', targetInputs = [],
-  record = revisionMemo(), holdSend = false, resumeHistory = [] } = {}) {
+  record = revisionMemo(), holdSend = false, resumeHistory = [], talk = false } = {}) {
   const element = memoRuntimeElement, notices = [];
   const selectors = new Map([
     ['.egd-memo-text', element('textarea', { value: record.text })],
@@ -707,7 +710,7 @@ function memoDispatchHarness({ active = 'dm-rio', existing = true, conversation 
     threadDrafts: { ...(existing ? { 'dm-rio': targetDraft } : {}), 'unrelated-room': '이전부터 쓰던 다른 방 초안' },
     threadDraftRevisions: { 'dm-rio': 1, 'unrelated-room': 2 }, chatProtocol: protocol, threadNonce: 1,
     authStatus: auth, codexAccountKey: accountKey, connected: true, engines: [{ id: 'codex', status: 'ready' }],
-    recentEngineId: 'codex', liveRevision: 0 };
+    recentEngineId: 'codex', liveRevision: 0, ...(talk ? { memoAskTalkUi: true } : {}) };
   state.contextSuggest = { byThread: {} };
   const effects = { requests: [], captures: [], warnings: [], focusCalls: [] }, holds = [];
   let signalStarted, releaseSend;
@@ -770,7 +773,7 @@ function memoDispatchHarness({ active = 'dm-rio', existing = true, conversation 
   };
   const profile = { id: 'rio', name: 'Rio', label: 'Rio', category: 'synthetic', summary: '', capabilities: [], toolMode: null, systemPrompt: null };
   let mountingSyntheticCard = false;
-  const scope = { state, ChatState, BoardThread, InputContext, SurfaceState, MemoState: Memo, fetch, document, el: element,
+  const scope = { state, ChatState, BoardThread, ThreadRouting, InputContext, SurfaceState, MemoState: Memo, fetch, document, el: element,
     window: { AbortController, setTimeout: () => 0, clearTimeout() {}, EventSource: { OPEN: 1 },
       addEventListener() {}, removeEventListener() {} },
     MutationObserver: class { observe() {} disconnect() {} }, requestAnimationFrame: () => 0,
@@ -778,7 +781,7 @@ function memoDispatchHarness({ active = 'dm-rio', existing = true, conversation 
     createChatTaskAnswers: () => ({ sync() {} }),
     codexAgentProfile: id => id === 'mina' ? { ...profile, id: 'mina', name: 'Mina', label: 'Mina' } : profile,
     normalizeCodexAgentProfileId: id => id || 'rio', DEFAULT_CODEX_AGENT_PROFILE_ID: 'rio',
-    codexAgentProfileChoices: () => mountingSyntheticCard ? [{ ...profile, server: true }] : [profile],
+    codexAgentProfileChoices: () => mountingSyntheticCard ? [{ ...profile, server: true }] : talk ? [profile, { ...profile, id: 'mina', name: 'Mina', label: 'Mina' }] : [profile],
     codexProfileAvatar: (_avatar, name) => element('span', {}, name),
     formatMessageTime: () => '합성 시각', markAgendaDirty() {}, boardNotice: message => notices.push(message),
     spawnCodexChatCard: () => chatCard, dismissChatReturnCue() {},
@@ -796,17 +799,18 @@ function memoDispatchHarness({ active = 'dm-rio', existing = true, conversation 
   render();
   return { root, notices, state, bridge, protocol, effects, otherInput, started, render, set,
     ask: () => api.askMemoAgent(root, { agentId: 'rio', agentName: 'Rio', question: '맞아?' }),
-    spawnMemo(record, question) {
+    spawnMemo(record, question, { pick = true } = {}) {
       let card;
       mountingSyntheticCard = true;
       try { card = api.spawnMemoCard({ record, restore: true }); }
       finally { mountingSyntheticCard = false; }
       const select = card.querySelector('.egd-memo-ask-agent');
-      select.value = 'rio'; select.onchange();
+      // pick:false leaves the picker as it is on screen in talk mode: hidden, never filled, value ''.
+      if (pick) { select.value = 'rio'; select.onchange(); } else select.value = '';
       const questionInput = card.querySelector('.egd-memo-ask-question');
       questionInput.value = question;
       const button = card.querySelector('.egd-memo-ask-send');
-      return { root: card, questionInput, click: () => button.onclick({ stopPropagation() {} }) };
+      return { root: card, questionInput, select, button, click: () => button.onclick({ stopPropagation() {} }) };
     },
     setFocus(owner, entityId) {
       if (entityId === chatCard.id) chatFocusOwners.add(owner);
@@ -1984,4 +1988,61 @@ test('annotation: a card record with kept marks survives Board save and reopen w
   assert.equal(restored.id, kept.id, 'the set id survives, so a later Briefing can still name it');
   assert.deepEqual(restored.items.map(item => item.status), kept.items.map(item => item.status));
   assert.equal(snapshotBoardProjection(projection, {}, 6).cards[0].annotations.length, 1, 'an unmounted member keeps its saved marks');
+});
+
+// EGDESK_MEMO_ASK_BY_TALK (lane n-memo-fix): the real window sent nothing when the flag was on, because the send
+// still compared the hidden, never-filled picker with the Agent read from the question.
+const memoTalkStable = body => { const { requestId, clientMessageId, ...rest } = body; return JSON.stringify(rest).replace(/memo-ask-[A-Za-z0-9_-]+/g, 'memo-ask-*'); };
+async function memoTalkSend({ talk, question, pick }) {
+  const h = memoDispatchHarness({ conversation: true, talk });
+  const record = Memo.createMemoRecord({ id: 'memo-talk', seq: 2, point: { x: 400, y: 500 }, text: '요약할 메모 본문', now: 1 });
+  const memo = h.spawnMemo(record, question, { pick });
+  // The person's typing: value + input event (the talk branch redraws the button from the question).
+  memo.questionInput.oninput?.({ target: memo.questionInput });
+  const label = memo.button.textContent, disabled = memo.button.disabled;
+  await memo.click();
+  return { h, memo, label, disabled, sends: h.sends(), receipt: memo.root.querySelector('.egd-memo-ask-receipt') };
+}
+
+test('memo ask by talk (flag on): @이름 sends to that Agent with the picker hidden and empty, and the receipt names it', async () => {
+  const r = await memoTalkSend({ talk: true, question: '@Mina 이 메모를 한 줄로 요약해줘.', pick: false });
+  assert.equal(r.memo.select.hidden, true);
+  assert.equal(r.memo.select.value, '', 'the hidden picker holds no choice');
+  assert.deepEqual([r.label, r.disabled], ['Mina에게 묻기', false]);
+  assert.deepEqual(r.h.notices, []);
+  assert.equal(r.sends.length, 1, 'the question reaches the bridge');
+  assert.equal(r.sends[0].body.agentProfile.id, 'mina', 'the request names the Agent read from the question');
+  assert.match(r.sends[0].body.message, /질문: @Mina 이 메모를 한 줄로 요약해줘\.$/);
+  assert.equal(r.memo.root._memoRecord.asks.length, 1);
+  assert.deepEqual([r.memo.root._memoRecord.asks[0].agentId, r.memo.root._memoRecord.asks[0].status], ['mina', 'pending']);
+  assert.deepEqual([r.receipt.textContent, r.receipt.hidden], ['Mina에게 물었어요', false]);
+  assert.equal(r.memo.questionInput.value, '', 'an accepted question leaves the field');
+});
+
+test('memo ask by talk (flag on): a name that is no Agent goes to the default Agent; the receipt says who got it', async () => {
+  const r = await memoTalkSend({ talk: true, question: '@없는이름 이 메모를 한 줄로 요약해줘.', pick: false });
+  assert.deepEqual([r.label, r.disabled], ['Rio에게 묻기', false]);
+  assert.deepEqual(r.h.notices, []);
+  assert.equal(r.sends.length, 1);
+  assert.equal(r.sends[0].body.agentProfile.id, 'rio');
+  assert.equal(r.memo.root._memoRecord.asks[0].agentId, 'rio');
+  assert.deepEqual([r.receipt.textContent, r.receipt.hidden], ['Rio에게 물었어요', false]);
+});
+
+test('memo ask by talk (flag off): the picker decides, a picker that no longer shows the Agent still refuses, no receipt', async () => {
+  const question = '@없는이름 이 메모를 한 줄로 요약해줘.';
+  const off = await memoTalkSend({ talk: false, question, pick: true });
+  assert.equal(off.sends.length, 1);
+  assert.equal(off.receipt, null, 'no receipt element when the flag is off');
+  assert.notEqual(off.memo.select.hidden, true);
+  // Same question, same Agent: the request is the same with the flag on or off.
+  const on = await memoTalkSend({ talk: true, question, pick: false });
+  assert.equal(memoTalkStable(on.sends[0].body), memoTalkStable(off.sends[0].body));
+  // Off keeps the picker check: an empty picker sends nothing and says so.
+  const h = memoDispatchHarness({ conversation: true });
+  const memo = h.spawnMemo(Memo.createMemoRecord({ id: 'memo-off', seq: 3, point: { x: 1, y: 2 }, text: '본문', now: 1 }), question);
+  memo.select.value = '';
+  await memo.click();
+  assert.equal(h.sends().length, 0);
+  assert.match(h.notices.join(' '), /상태가 바뀌었거나 준비되지 않아 질문을 보내지 않았습니다/);
 });

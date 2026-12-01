@@ -23370,6 +23370,7 @@
     root.dataset.memoAsking = 'true';
     renderMemoCard(root);
     let scope, reservation, thread, submittedDraft, refreshTimer, roomGeneration;
+    const talkAsk = state.codex?.memoAskTalkUi === true;
     try {
       thread = memoAgentThread(agentId);
       if (!thread) {
@@ -23398,8 +23399,10 @@
       if (!scope) { boardNotice('대화 연결을 확인할 수 없어 메모 질문을 보내지 않았습니다.'); return false; }
       const originalProject = chatRoomProjectState(thread)?.value || null;
       const identity = JSON.stringify(memoAskRuntimeIdentity(thread));
+      // EGDESK_MEMO_ASK_BY_TALK: the picker is hidden and holds no choice, so the receiver is the one this send was started with
+      // (read from the question, which is compared below). Off: the picker must still show this Agent.
       const memoCurrent = () => root.isConnected && root._memoRecord === memo && memoTargetLabel(memo) === target
-        && root.querySelector('.egd-memo-ask-agent')?.value === agentId
+        && (talkAsk || root.querySelector('.egd-memo-ask-agent')?.value === agentId)
         && root.querySelector('.egd-memo-ask-question')?.value === question;
       const threadCurrent = () => {
         const current = getCodexThreadById(state.codex, thread.id);
