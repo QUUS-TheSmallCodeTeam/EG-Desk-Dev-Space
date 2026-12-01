@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  DESIGN_VIRTUAL_CLASS, DESIGN_VIRTUAL_PREF, applyDesignVirtual, readDesignVirtual, watchDesignVirtual,
+  DESIGN_VIRTUAL_CLASS, DESIGN_VIRTUAL_PREF, applyDesignVirtual, designVirtualOn, readDesignVirtual, watchDesignVirtual,
 } from '../overlay/resources/EGDeskDesignVirtual.sys.mjs';
 import {
   compositeOver, contrastRatio, readCssRules, readRootProperties, resolveColor,
@@ -227,8 +227,46 @@ test('watchDesignVirtual: starts on, and works without an observer service', () 
 test('the surface only toggles the class through the module', () => {
   const uses = script.split('EGDeskDesignVirtual.sys.mjs').length - 1;
   assert.equal(uses, 1, 'imported once');
-  assert.match(script, /try \{\n    const DesignVirtual = ChromeUtils\.importESModule\('chrome:\/\/userchrome\/content\/EGDeskDesignVirtual\.sys\.mjs'\);\n    DesignVirtual\.watchDesignVirtual\(\{ prefs: globalThis\.Services\?\.prefs, rootEl: document\.documentElement,/);
+  assert.match(script, /let designVirtualWatch = null;[^\n]*\n  try \{\n    const DesignVirtual = ChromeUtils\.importESModule\('chrome:\/\/userchrome\/content\/EGDeskDesignVirtual\.sys\.mjs'\);\n    designVirtualWatch = DesignVirtual\.watchDesignVirtual\(\{ prefs: globalThis\.Services\?\.prefs, rootEl: document\.documentElement,/);
   assert.equal(script.split('egd-design-virtual').length - 1, 0, 'the class name lives in the module, not in the surface script');
   assert.equal(script.split('DesignVirtual.watchDesignVirtual(').length - 1, 1, 'one call');
   assert.doesNotMatch(moduleText.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ''), /\b(?:setTimeout|clearTimeout|fetch|window|document)\b/, 'system scope: no window globals');
+});
+
+// Round m (L187): the bridge capability (EGDESK_DESIGN_VIRTUAL=on) is a second way on; the pref still works; neither is off.
+const l187Root = () => { const set = new Set(); return { set, classList: { add: c => set.add(c), remove: c => set.delete(c), contains: c => set.has(c) } }; };
+const l187Prefs = value => ({ getBoolPref: (_n, d) => value === undefined ? d : value });
+test('L187 neither pref nor capability: off, root untouched', () => {
+  const root = l187Root();
+  const stop = watchDesignVirtual({ prefs: l187Prefs(undefined), rootEl: root });
+  assert.equal(root.set.size, 0);
+  assert.equal(stop.setCapability(false), false);
+  assert.equal(stop.setCapability(undefined), false);
+  assert.equal(root.set.size, 0);
+  assert.equal(designVirtualOn(l187Prefs(false), false), false);
+});
+test('L187 capability alone turns it on, also when it arrives later, and off again when withdrawn', () => {
+  const root = l187Root();
+  const stop = watchDesignVirtual({ prefs: l187Prefs(undefined), rootEl: root });
+  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), false);
+  assert.equal(stop.setCapability(true), true);
+  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), true);
+  stop.setCapability(false);
+  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), false);
+  assert.equal(stop.setCapability('true'), false, 'only boolean true counts');
+});
+test('L187 pref alone turns it on and a capability report does not turn it off', () => {
+  const root = l187Root();
+  const stop = watchDesignVirtual({ prefs: l187Prefs(true), rootEl: root });
+  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), true);
+  stop.setCapability(false);
+  assert.equal(root.set.has(DESIGN_VIRTUAL_CLASS), true);
+  assert.equal(designVirtualOn(l187Prefs(true), false), true);
+});
+test('L187 the screen and the bridge wire the capability, default off', () => {
+  const bridge = readFileSync(new URL('../helper/codex-bridge-server.mjs', import.meta.url), 'utf8');
+  assert.match(bridge, /process\.env\.EGDESK_DESIGN_VIRTUAL === 'on' \? \{ designVirtual: true \} : \{\}/);
+  assert.equal((script.match(/\.\.\.bridgeDesignVirtualField\(bridgeState\),/g) || []).length, 2, 'every state read applies the capability');
+  assert.match(script, /capabilities\?\.designVirtual === true/);
+  assert.match(readFileSync(new URL('../helper/egdesk-real-engine-check.mjs', import.meta.url), 'utf8'), /'EGDESK_DESIGN_VIRTUAL'/);
 });

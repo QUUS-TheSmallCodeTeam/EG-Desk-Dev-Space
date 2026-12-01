@@ -9,6 +9,11 @@ export function readDesignVirtual(prefs) {
   try { return prefs?.getBoolPref?.(DESIGN_VIRTUAL_PREF, false) === true; } catch { return false; }
 }
 
+/** Round m (L187): on when the pref is true or the bridge reports capabilities.designVirtual === true (EGDESK_DESIGN_VIRTUAL=on). Neither: off. */
+export function designVirtualOn(prefs, capability) {
+  return readDesignVirtual(prefs) || capability === true;
+}
+
 /** Puts or removes the one class. Returns whether the look is on. Never touches anything else on the root. */
 export function applyDesignVirtual(rootEl, on) {
   const next = on === true;
@@ -24,13 +29,16 @@ export function applyDesignVirtual(rootEl, on) {
  * prefs without addObserver still get the start value. onUnload(fn) lets the host register stop for window unload.
  */
 export function watchDesignVirtual({ prefs, rootEl, onUnload } = {}) {
-  const sync = () => applyDesignVirtual(rootEl, readDesignVirtual(prefs));
+  let capability = false;
+  const sync = () => applyDesignVirtual(rootEl, designVirtualOn(prefs, capability));
+  // Round m (L187): the bridge capability may arrive after the start; each report re-applies (the pref still counts). Returns whether the look is on.
+  const setCapability = value => { capability = value === true; return sync(); };
   sync();
-  if (typeof prefs?.addObserver !== 'function' || typeof prefs?.removeObserver !== 'function') return () => {};
+  if (typeof prefs?.addObserver !== 'function' || typeof prefs?.removeObserver !== 'function') return Object.assign(() => {}, { setCapability });
   const observer = { observe(_subject, topic, name) { if (topic === 'nsPref:changed' && name === DESIGN_VIRTUAL_PREF) sync(); } };
   let attached = false;
   try { prefs.addObserver(DESIGN_VIRTUAL_PREF, observer); attached = true; } catch {}
   const stop = () => { if (!attached) return; attached = false; try { prefs.removeObserver(DESIGN_VIRTUAL_PREF, observer); } catch {} };
   if (attached) { try { onUnload?.(stop); } catch {} }
-  return stop;
+  return Object.assign(stop, { setCapability });
 }
