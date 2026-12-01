@@ -261,3 +261,52 @@ test('bridge prevOf: the assistant\'s last finished answer before this turn\'s m
   const prevOf = new Function('chat', `return (${src})`)(chat)
   assert.equal(prevOf({ runId: 'dm' }), 'a1'); assert.equal(prevOf({ runId: 'first' }), ''); assert.equal(prevOf({ runId: 'none' }), '')
 })
+
+// L169b: with the new-thing flag the kind question names real things listed or not. The fake model reads the question text: it answers 'fact' for an unlisted real thing only when the
+// fact description says the thing may be unlisted (the measured failure: the old wording sent such a sentence to 'other').
+import { NEW_THING_FACT_KINDS } from './egdesk-membrain-facts.mjs'
+const S_SUPPLIER = '참고로 우리 인도 거래처 중에 B사라는 회사가 있는데, 지난달 샘플 승인을 받았어.'
+const S_CT = '보통 CT는 1차 전류를 2차로 줄여서 측정하는 장치야.'
+const S_SETUP = '우리 회사 출하검사 설비는 전류원이랑 저항박스로 구성돼 있어.'
+function wordingClient(calls = []) {
+  return { decide: async request => {
+    calls.push(request)
+    const said = firstLine(request)
+    const answers = Object.create(null)
+    for (const q of request.questions) {
+      if (q.name === 'membrain_fact_kind') {
+        const widened = /may or may not be listed/.test(JSON.stringify(q))
+        answers[q.name] = choice(said === S_SUPPLIER && widened ? 'fact' : 'other')
+      } else if (q.name === 'membrain_fact_target') answers[q.name] = choice(FACT_NONE)
+      else if (q.name === 'membrain_fact_new_thing') answers[q.name] = choice(said === S_SUPPLIER ? 'real' : 'other')
+      else answers[q.name] = choice(q.choices[0].value)
+    }
+    return { answers, model: 'fake', usage: USAGE, latencyMs: 1 } } }
+}
+const kindOf = request => request.questions.find(q => q.name === 'membrain_fact_kind')
+test('flag on: an unlisted real thing (supplier) reaches the new-thing question; general knowledge and a composition stay "other"', async () => {
+  const calls = []
+  const r = await planFact({ graph: conceptsOnly(), message: S_SUPPLIER, client: wordingClient(calls), newThing: true, focus: true })
+  assert.equal(r.status, 'new_fact'); assert.deepEqual(calls.map(c => c.questions.map(q => q.name).join()), ['membrain_fact_kind,membrain_fact_target', 'membrain_fact_new_thing'])
+  for (const said of [S_CT, S_SETUP]) assert.equal((await planFact({ graph: conceptsOnly(), message: said, client: wordingClient(), newThing: true, focus: true })).status, 'none', said)
+  assert.deepEqual(kindOf(calls[0]).choices.map(c => c.value), ['fact', 'other'])
+  const fact = kindOf(calls[0]).choices.find(c => c.value === 'fact').description, other = kindOf(calls[0]).choices.find(c => c.value === 'other').description
+  assert.equal(fact, NEW_THING_FACT_KINDS.fact); assert.equal(other, NEW_THING_FACT_KINDS.other)
+  assert.match(other, /general knowledge/); assert.match(other, /instruction/); assert.match(other, /composed/)
+})
+test('flag off: the kind question is byte-identical to the old wording (focus on or off), and the widened wording only appears with the flag', async () => {
+  for (const focus of [false, true]) {
+    const base = [], explicitOff = [], on = []
+    await planFact({ graph: conceptsOnly(), message: S_SUPPLIER, client: wordingClient(base), focus })
+    await planFact({ graph: conceptsOnly(), message: S_SUPPLIER, client: wordingClient(explicitOff), focus, newThing: false })
+    await planFact({ graph: conceptsOnly(), message: S_SUPPLIER, client: wordingClient(on), focus, newThing: true })
+    assert.equal(JSON.stringify(base), JSON.stringify(explicitOff))
+    assert.doesNotMatch(JSON.stringify(base), /may or may not be listed/)
+    assert.notEqual(JSON.stringify(kindOf(base[0])), JSON.stringify(kindOf(on[0])))
+  }
+  // with the change-fact flag too: the three kinds stay, 'changed' keeps its own words
+  const both = []
+  await planFact({ graph: conceptsOnly(), message: S_SUPPLIER, client: wordingClient(both), newThing: true, changeFact: true })
+  assert.deepEqual(kindOf(both[0]).choices.map(c => c.value).sort(), ['changed', 'fact', 'other'])
+  assert.match(JSON.stringify(kindOf(both[0])), /may or may not be listed/)
+})
