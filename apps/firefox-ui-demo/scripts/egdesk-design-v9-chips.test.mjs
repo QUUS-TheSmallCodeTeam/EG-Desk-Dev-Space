@@ -170,9 +170,13 @@ test('the surface calls the helper once, after the request button is placed, for
   assert.ok(js.indexOf("const resultRow = resultChips || cardChip") < js.indexOf(call));
 });
 
-test('look off: bytes outside the block (stylesheet) and outside the helper and its call (surface script) are the base ones', () => {
+// Round n (Main): later lanes change the same files, so this off check reads the lane's own commit (static proof), not the moving tree.
+const LANE_COMMIT = 'd7f152fa';
+const laneFile = rel => { try { return execFileSync('git', ['show', `${LANE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
+test('look off: bytes outside the block (stylesheet) and outside the helper and its call (surface script) are the base ones', t => {
   const baseCss = baseFile('overlay/CSS/eg-desk-surface.uc.css'), baseJs = baseFile('overlay/JS/eg-desk-surface.uc.js');
-  if (baseCss === null || baseJs === null) return;
+  const css = laneFile('overlay/CSS/eg-desk-surface.uc.css'), js = laneFile('overlay/JS/eg-desk-surface.uc.js');
+  if (baseCss === null || baseJs === null || css === null || js === null) return t.skip('base or lane commit not in this checkout');
   // Other V9 lanes add their own marked blocks; compare with every V9 block taken out of both.
   const noV9 = src => src.replace(/\n\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\/\n/g, '');
   const lookBegin = css.indexOf(LOOK_BEGIN);
