@@ -288,6 +288,11 @@ async function handleMembrainRoute(req, url, membrain, send) {
       const job = membrain.job(route.slice(5))
       return job ? send(200, job) : send(404, { code: 'ONTOLOGY_JOB_NOT_FOUND', error: 'Unknown job' })
     }
+    if (req.method === 'GET' && route === 'receipts' && typeof membrain.receipts === 'function' && /^\?conversationId=[^&]*$/.test(url.search)) {
+      // Flag EGDESK_MEMBRAIN_AUTO: the automatic records of one conversation; without the flag membrain.receipts() is null and this is an unknown route as before
+      const found = await membrain.receipts({ conversationId: url.searchParams.get('conversationId') })
+      if (found) return send(200, found)
+    }
     if (req.method !== 'POST' || url.search || !['propose', 'confirm', 'revert'].includes(route)) return send(404, { code: 'ONTOLOGY_ROUTE_NOT_FOUND', error: 'Unknown ontology endpoint' })
     const body = await readJsonBody(req, { maxBytes: 16 * 1024 })
     const turn = body?.turn && typeof body.turn === 'object' ? body.turn : {}

@@ -9,6 +9,7 @@ import { choiceQuestion, compactText, decisionThresholds, readChoice } from './e
 export const MEMBRAIN_AUTO_TEXT = Object.freeze({
   recorded: summary => `온톨로지에 기록했어요: ${summary}`,
   reverted: '방금 기록을 되돌렸어요',
+  undone: summary => `기록을 되돌렸어요: ${summary}`, // the receipt of an earlier record that was reverted (shown again under its own answer)
 })
 
 export const AUTO_CORRECTION_TURNS = 3

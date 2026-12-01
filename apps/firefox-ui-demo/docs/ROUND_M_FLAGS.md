@@ -115,3 +115,5 @@
 - 끄는 법: 개인 플래그 파일에서 해당 줄을 지우고 EG-Desk를 다시 띄운다(디자인은 `EGDESK_DESIGN_VIRTUAL`만 지우면 됨).
 - 켜지 않은 것: `EGDESK_MEMBRAIN_SPLIT`(호출 2.1~2.5배), `EGDESK_MEMBRAIN_SPLIT_BATCH`(엉뚱한 제안 증가), `EGDESK_MEMBRAIN_GUIDE`·`EGDESK_MEMBRAIN_REMEMBER_PREV`(호출 1.85배, 이득 1턴), `EGDESK_SCREEN_*`(개발용), `EGDESK_DECISION_OPENAI_TABLE`, `EGDESK_BOARD_TOPIC_CLAUDE`(실창 미확인).
 - 12-01 16:00 이후 사용자 결정: (1) 개선된 디자인을 정본으로(기본 켬, 끄려면 pref false 또는 EGDESK_DESIGN_VIRTUAL=off). 7차(우리 UI/UX 철학 반영: 쉴 때 설정 컨트롤 물러남, 꼬리표 글자화, 브라우저 카드는 쉴 때 주소만)까지 포함. (2) MemBrain은 확인 칩으로 묻지 않는다: `EGDESK_MEMBRAIN_AUTO`(제안이 나오면 바로 기록하고 버튼 없는 영수증 한 줄, 같은 대화 3턴 안에서 사람이 취소·정정을 말하면 결정 모델 판단으로 되돌림). 실창 확인(격리 창): "참고로 Omicron Meters라는 업체와 …" → 묻지 않고 기록 + 영수증, "방금 기록은 취소해줘." → "방금 기록을 되돌렸어요" + 그래프에서 사라짐. 사람 앱 개인 플래그에 추가(16:3x). (3) 우리 UI/UX 철학 문서 `docs/design/EGDESK_UIUX_PHILOSOPHY.md`(최신 외부 조사 반영), 범용 디자인 스킬은 입력일 뿐.
+
+- 12-01 영수증 유지(EGDESK_MEMBRAIN_AUTO 뒤, 새 플래그 없음): 자동 기록 영수증이 답변(answerId) 아래에 남아 다시 그리기·재시작 뒤에도 보인다. 브리지 GET /ontology/transitions/receipts?conversationId=(AUTO 꺼짐이면 404, 이전과 같음)가 변경 기록(provenance.auto, autoSummary)을 읽어 돌려주고, 되돌린 기록은 "기록을 되돌렸어요: …"(MEMBRAIN_AUTO_TEXT.undone). 버튼 없음, 저장 버전 그대로.
