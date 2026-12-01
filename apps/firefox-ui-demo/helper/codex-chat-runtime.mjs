@@ -176,6 +176,7 @@ import { NO as MEMORY_NO, REAL_CLOCK as MEMORY_CLOCK, YES as MEMORY_YES, allowsP
 import { safeId as memoryPageId } from './egdesk-wiki-adapter.mjs'
 import { predicateQuestion, sha256Hex } from './egdesk-decision-questions.mjs'
 import { readNowWorkspaceFile, workspaceCandidates } from './egdesk-prefetch.mjs'
+import { TALK_NOTE_KEY, talkRequestsNote } from './egdesk-talk-note.mjs' // round n: requests EG-Desk handles itself after the answer (by-talk flags; absent with all of them off)
 import { NUNCHI_KEY, beginNunchi, noteNunchi, nunchiReceiptFor, recentNunchi, settleNunchi, standingNunchi } from './egdesk-nunchi-runtime.mjs'
 import { CONTRADICTION_LIMITS, contradictionPairs, judgeContradictions, judgeRecordConflict, settledRecordText } from './egdesk-record-settled.mjs'
 import { engineContextConfig, spilledKeys, splitEngineContext } from './egdesk-engine-context.mjs'
@@ -2793,8 +2794,10 @@ export class CodexChatRuntime {
     if (!bounded) await this.settlePendingStops(context.clientThreadId)
     const stoppedCommand = !bounded ? this.stoppedCommands.get(context.clientThreadId) ?? null : null
     if (stoppedCommand) { this.stoppedCommands.delete(context.clientThreadId); context.stoppedCommand = stoppedCommand }
+    // Round n (talknote): the engine is told, in fixed words, which requests EG-Desk handles itself after this answer. null with every by-talk flag off, and then nothing is added.
+    const talkNote = bounded || context.stateless ? null : talkRequestsNote({ boardRoom: Boolean(context.board) || body.boardId != null || Object.hasOwn(context, 'boardActor') })
     const extraContext = bounded ? {} : { ...(context.extraContext || {}), ...decisionExtra, ...channel, ...(shares.length ? { egdesk_shared_messages: sharedMessagesBlock(shares) } : {}),
-      ...(postedInstead ? { [POSTED_ANSWER_KEY]: postedAnswerBlock(postedInstead) } : {}), ...(stoppedCommand ? { [STOPPED_COMMAND_KEY]: stoppedCommandBlock(stoppedCommand) } : {}) }
+      ...(postedInstead ? { [POSTED_ANSWER_KEY]: postedAnswerBlock(postedInstead) } : {}), ...(stoppedCommand ? { [STOPPED_COMMAND_KEY]: stoppedCommandBlock(stoppedCommand) } : {}), ...(talkNote ? { [TALK_NOTE_KEY]: talkNote } : {}) }
     const toolContext = this.additionalToolContext(preparedProviders)
     if (Object.keys(extraContext).some(key => toolContext && Object.hasOwn(toolContext, key))) throw chatError('INVALID_TOOL_PROVIDER', 'Tool providers returned conflicting native context keys', 500)
     const additionalContext = Object.keys(extraContext).length
