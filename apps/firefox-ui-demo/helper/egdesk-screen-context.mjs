@@ -25,9 +25,12 @@ import { choiceQuestion, compactText, decisionInput, decisionThresholds, predica
 export const SCREEN_CONTEXT_FLAG = 'EGDESK_SCREEN_CONTEXT'
 export const SCREEN_CONTEXT_KEY = 'egdesk_screen_context' // extraContext key: ^[A-Za-z][A-Za-z0-9_]{0,63}$
 export const screenContextEnabled = (env = process.env) => env?.[SCREEN_CONTEXT_FLAG] === 'on' && env?.EGDESK_SCREEN_MAP === 'on'
+// L217 (default off): the area pick is split in two: first the source FILE, then an area inside it. Needs SCREEN_CONTEXT (this walk only runs then); one more request.
+export const SCREEN_TWO_STEP_FLAG = 'EGDESK_SCREEN_TWO_STEP'
+export const screenTwoStepEnabled = (env = process.env) => env?.[SCREEN_TWO_STEP_FLAG] === 'on'
 
 export const SCREEN_CONTEXT_LIMITS = Object.freeze({
-  windows: 30, panels: 12, areas: 150, areaOptions: 40, areaPerFile: 14, areaLabels: 3, elements: 40, codeCandidates: 40, dataCandidates: 40, branches: 2,
+  windows: 30, panels: 12, areas: 150, areaOptions: 40, areaPerFile: 14, areaLabels: 3, fileOptions: 30, fileLabels: 3, elements: 40, codeCandidates: 40, dataCandidates: 40, branches: 2,
   pickedElements: 2, codeAsked: 6, dataAsked: 4, drawsAsked: 3, packetChars: 6000, recentRows: 5, columns: 8,
   excerptLines: 60, excerptChars: 2400, excerptLineChars: 200, handlers: 2, excerptMinChars: 240,
 })
@@ -38,10 +41,14 @@ export const SCREEN_NONE = Object.freeze({
   element: 'none of these elements',
   code: 'none of these code locations',
   data: 'none of these data',
+  file: 'not about anything on the screen', // L217: the first step's exit (same words as the area exit)
 })
 export const SCREEN_RULES = 'The person is talking about EG-Desk, an app with an infinite canvas of windows, panels and cards. Pick only what the message is about; answer the "none" option when the message is not about the screen or none of the listed things is what it points at. Judge only the Message itself; the earlier messages (if any) are no ground for this answer.'
 export const SCREEN_QUESTIONS = Object.freeze({
   area: 'Which part of the screen is the message about? A visible window or panel is what the person sees now; a screen area is a group of elements one piece of code draws. A message about how EG-Desk looks or behaves (a design, a layout, an icon, a setting, something broken) points at the screen area that draws it; choose the none option only when the message has nothing to do with the EG-Desk app.',
+  // L217 (EGDESK_SCREEN_TWO_STEP): the first step picks a source file, the second a screen area inside it.
+  file: 'Which part of the screen is the message about? A visible window or panel is what the person sees now; a source file is the code file that draws a group of screen areas, shown with some labels of the elements it draws. A message about how EG-Desk looks or behaves (a design, a layout, an icon, a setting, something broken) points at the file that draws it; choose the none option only when the message has nothing to do with the EG-Desk app.',
+  fileArea: 'Which screen area of this source file is the message about (a group of elements one piece of code draws)?',
   element: 'Which element of this screen area is the message about (what the person points at or describes)?',
   code: 'Which code location does the answer need to read to explain this element (the code that draws it or the code behind it)? These are possibilities from a static map, not proven causes.',
   data: 'Which data does the answer need to look at to explain this element (a bridge endpoint, a store or a table)? These are possibilities from a static map, not proven causes.',
@@ -131,6 +138,7 @@ const elementWords = el => wordsOf([el.ariaLabel, el.title, el.text].filter(Bool
 export const SCREEN_AREA_NAMES = Object.freeze({
   window: (kind, title, mark) => `${kind || 'window'} window${title ? ` "${title}"` : ''}${mark}`,
   panel: id => `panel "${id}"`,
+  file: (file, labels) => `source file ${file}${labels.length ? `: ${labels.map(l => `"${l}"`).join(', ')}` : ''}`,
   area: (labels, seen) => `screen area: ${labels.map(l => `"${l}"`).join(', ')}${seen ? ' (visible now)' : ''}`,
 })
 // A drawing function name as words for a person (createTerminalZone -> "create terminal zone").
@@ -180,6 +188,58 @@ function areaOptions({ snapshot, index, limits, messageWords = [] }) {
   for (const a of later) { if (room() <= 0) break; take(a) }
   return uniqueOptions(entries)
 }
+
+// L217: the two-step first step. Candidates = the visible windows and panels (as before), then the map's areas grouped by FILE; each file is named by its path and a few element labels
+// (those sharing words with the message first). The file order is the area order of areaOptions (message overlap, shown now, size), by each file's best area. Total at most limits.fileOptions.
+function rankedAreas({ snapshot, index, limits, messageWords }) {
+  const testids = visibleTestids(snapshot), labels = controlLabels(snapshot)
+  return [...index.areas.values()].map(area => {
+    const seen = area.elements.filter(el => isShown(el, testids, labels)).length
+    const overlap = messageWords.length ? overlapOf(messageWords, area.words ??= [...new Set(area.elements.flatMap(elementWords))]) : 0
+    return { area, seen, overlap }
+  }).sort((a, b) => b.overlap - a.overlap || (b.seen > 0) - (a.seen > 0) || b.area.elements.length - a.area.elements.length || (a.area.key < b.area.key ? -1 : 1)).slice(0, limits.areas)
+}
+function fileGroups(ranked) {
+  const groups = new Map()
+  for (const r of ranked) { if (!groups.has(r.area.file)) groups.set(r.area.file, []); groups.get(r.area.file).push(r) }
+  return groups
+}
+function fileLabelsOf(rows, messageWords, limits) {
+  const all = []
+  for (const { area } of rows) for (const el of area.elements) {
+    const label = compactText(el.ariaLabel, 40) || compactText(el.title, 40) || compactText(el.text, 40)
+    if (label && !all.some(r => r.label === label)) all.push({ label, hit: overlapOf(messageWords, wordsOf(label)), i: all.length })
+  }
+  return all.sort((a, b) => b.hit - a.hit || a.i - b.i).slice(0, limits.fileLabels).map(r => r.label)
+}
+function fileOptions({ snapshot, index, limits, messageWords = [] }) {
+  const entries = [{ label: SCREEN_NONE.file, description: 'The message does not point at anything on the screen.', item: null }]
+  const room = () => limits.fileOptions - entries.length
+  for (const w of (Array.isArray(snapshot?.windows) ? snapshot.windows : []).slice(0, limits.windows)) {
+    if (room() <= 0) break
+    entries.push({ label: SCREEN_AREA_NAMES.window(str(w.kind), w.title ? compactText(w.title, 50) : '', w.focused ? ' (focused)' : w.selected ? ' (selected)' : ''),
+      description: w.board ? `on Board "${compactText(w.board, 50)}"` : undefined, item: { type: 'window', window: w } })
+  }
+  for (const id of (Array.isArray(snapshot?.panels) ? snapshot.panels : []).slice(0, limits.panels)) {
+    if (room() <= 0) break
+    const panelId = typeof id === 'string' ? id : str(id?.id)
+    if (panelId) entries.push({ label: SCREEN_AREA_NAMES.panel(panelId), description: 'a panel that is open now', item: { type: 'panel', id: panelId } })
+  }
+  for (const [file, rows] of fileGroups(rankedAreas({ snapshot, index, limits, messageWords }))) {
+    if (room() <= 0) break
+    const elements = rows.reduce((n, r) => n + r.area.elements.length, 0), seen = rows.some(r => r.seen > 0)
+    entries.push({ label: SCREEN_AREA_NAMES.file(file, fileLabelsOf(rows, messageWords, limits)), description: compactText(`${rows.length} screen areas, ${elements} elements${seen ? ', some visible now' : ''}`, 200), item: { type: 'file', file, rows } })
+  }
+  return uniqueOptions(entries)
+}
+// The second step's options for one picked file: that file's screen areas (the rows are already in area order), at most limits.areaOptions; no exit.
+function fileAreaOptions(rows, messageWords, limits) {
+  return uniqueOptions(rows.slice(0, limits.areaOptions).map(({ area, seen }) => {
+    const ids = area.elements.map(el => el.testid).filter(Boolean)
+    return { label: SCREEN_AREA_NAMES.area(areaLabelsOf(area, messageWords, limits), seen), description: compactText(`${area.elements.length} elements in ${area.file}, drawn by ${rootWords(area.root)}${ids.length ? `; e.g. ${ids.slice(0, 3).join(', ')}` : ''}`, 200), item: { type: 'area', area } }
+  }))
+}
+export const screenFileOptions = (args) => fileOptions(args) // L217: offline measure of the first step's candidates
 
 // What branch (a picked step 1 option) offers as element candidates. An area: its own elements. A window: the snapshot's labelled controls of that window linked to the map's elements of the same label, then the elements whose testid the snapshot shows.
 // A panel: the controls outside any window, then those testid elements. Each candidate carries its snapshot control when linked. Shown ones come first, then those sharing words with the message (an order only).
@@ -262,7 +322,7 @@ async function ask({ client, message, recent, questions, timeoutMs, signal }) {
  * budgetMs: the time this walk may use in all (a first turn's remaining context budget); at it the walk stops and what is picked is used.
  * steps: [{ step, branches, ms, ... }]: one entry per decision request (step count = steps.length).
  */
-export async function planScreenContext({ message, snapshot = null, map, db = null, client, thresholds: overrides, timeoutMs, budgetMs, recent = [], signal, clock = () => performance.now(), limits: limitOverrides, source = null } = {}) {
+export async function planScreenContext({ message, snapshot = null, map, db = null, client, thresholds: overrides, timeoutMs, budgetMs, recent = [], signal, clock = () => performance.now(), limits: limitOverrides, source = null, twoStep = false } = {}) {
   const thresholds = decisionThresholds(overrides)
   const limits = { ...SCREEN_CONTEXT_LIMITS, ...(limitOverrides || {}) }
   if (!client) return skipped('not_configured')
@@ -296,6 +356,7 @@ export async function planScreenContext({ message, snapshot = null, map, db = nu
 
   // 1 area
   const messageWords = wordsOf(message)
+  if (twoStep !== true) {
   const areaChoices = areaOptions({ snapshot, index, limits, messageWords })
   const noneArea = areaChoices[0].value
   const answers1 = await step('area', [choiceQuestion('screen_area', SCREEN_QUESTIONS.area, areaChoices)], { options: areaChoices.length })
@@ -305,6 +366,38 @@ export async function planScreenContext({ message, snapshot = null, map, db = nu
   if (area.state === 'none') return finish({ status: 'none' })
   if (!area.picks.length) return finish({ status: 'uncertain' })
   chosen.area = area.picks.map(p => ({ ...p.option.item, label: p.option.value, probability: p.probability }))
+  } else {
+    // L217: 1a the file (the only step with the none exit), 1b a screen area inside each picked file (one request, a question per file with two or more areas; a file with one area needs no question)
+    const fileChoices = fileOptions({ snapshot, index, limits, messageWords })
+    const answersF = await step('file', [choiceQuestion('screen_file', SCREEN_QUESTIONS.file, fileChoices)], { options: fileChoices.length })
+    if (!answersF) return finish({ status: 'fallback', reason: stopped ? 'budget' : failure ?? 'unreachable' })
+    const file = descend(answersF, 'screen_file', fileChoices, fileChoices[0].value, thresholds, limits.branches)
+    steps[steps.length - 1].outcome = file.state
+    if (file.state === 'none') return finish({ status: 'none' })
+    if (!file.picks.length) return finish({ status: 'uncertain' })
+    const found = []
+    const askedFiles = []
+    for (const p of file.picks) {
+      const item = p.option.item
+      if (item.type !== 'file') { found.push({ ...item, label: p.option.value, probability: p.probability }); continue }
+      const options = fileAreaOptions(item.rows, messageWords, limits)
+      if (options.length === 1) found.push({ ...options[0].item, label: options[0].value, probability: p.probability })
+      else askedFiles.push({ p, options })
+    }
+    if (askedFiles.length) {
+      const answersA = await step('area', askedFiles.map((b, i) => choiceQuestion(`screen_area_${i}`, `${SCREEN_QUESTIONS.fileArea} Source file: ${b.p.option.item.file}`, b.options)), { branches: askedFiles.length, options: askedFiles.map(b => b.options.length) })
+      if (!answersA) return finish({ status: 'fallback', reason: stopped ? 'budget' : failure ?? 'unreachable' })
+      let all = true
+      askedFiles.forEach((b, i) => {
+        const r = descend(answersA, `screen_area_${i}`, b.options, null, thresholds, 1)
+        if (r.state !== 'accepted') all = false
+        for (const q of r.picks) found.push({ ...q.option.item, label: q.option.value, probability: q.probability * b.p.probability })
+      })
+      steps[steps.length - 1].outcome = found.length ? (all ? 'accepted' : 'uncertain') : 'none'
+    }
+    if (!found.length) return finish({ status: 'uncertain' })
+    chosen.area = found.sort((a, b) => b.probability - a.probability).slice(0, limits.branches)
+  }
 
   // 2 element: one request, one question per branch
   const branches = chosen.area.map(branch => ({ branch, candidates: elementCandidates(branch, { snapshot, index, limits, messageWords }) })).filter(b => b.candidates.length)
