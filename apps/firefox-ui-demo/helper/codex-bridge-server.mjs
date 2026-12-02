@@ -922,11 +922,12 @@ const boardOpenOn = () => process.env.EGDESK_BOARD_OPEN_BY_TALK === 'on'
 const boardOpenTalk = boardOpenOn()
   ? createBoardOpenTalk({ enabled: () => boardOpenOn() && decisionUsable(), client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
   : null
-const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, boardBindTalk, runProjectTalk, ...(boardMembershipTalk ? { boardMembershipTalk } : {}), ...(showByTalk ? { showTalk: showByTalk } : {}), ...(boardOpenTalk ? { boardOpenTalk } : {}), ...(memoByTalk ? { memoTalk: memoByTalk } : {}),
 // Flag EGDESK_MEMO_BY_TALK (default off, round p lane MEMOBYTALK): a person's words in a DM that ask to keep something (their words or the answer just given) as a memo card, or to take that memo back.
 const memoByTalkOn = () => process.env.EGDESK_MEMO_BY_TALK === 'on'
 const memoByTalk = memoByTalkOn()
   ? createMemoByTalk({ enabled: memoByTalkOn, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
+  : null
+const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, boardBindTalk, runProjectTalk, ...(boardMembershipTalk ? { boardMembershipTalk } : {}), ...(showByTalk ? { showTalk: showByTalk } : {}), ...(boardOpenTalk ? { boardOpenTalk } : {}), ...(memoByTalk ? { memoTalk: memoByTalk } : {}),
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG=on, default off): the window's MemBrain log and its revert path.
   windowLog: () => process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on',
   // Round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT=on, default off): GET /ontology/lint and the findings on the graph for the window log.
