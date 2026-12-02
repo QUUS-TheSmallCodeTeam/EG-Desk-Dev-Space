@@ -15156,7 +15156,7 @@
     stack.appendChild(line);
   }
   function flowMapDraw(codex,run,thread,conversation,redraw) {
-    if (!codex?.memoryFlowUi || !document.documentElement.classList.contains('egd-design-virtual') || !run?.runId || BoardThread.isBoardRoom(thread) || !MemoryShowTalk) return;
+    if (!codex?.memoryFlowUi || !(typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true) || !run?.runId || BoardThread.isBoardRoom(thread) || !MemoryShowTalk) return;
     const room = ChatState.localClientThreadId(thread); if (!room) return;
     const key = room+'/'+run.runId;
     flowMapModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMemoryFlow.sys.mjs');
@@ -15168,7 +15168,7 @@
     const chatCard = conversation.closest('.egd-canvas-card') || recordChatCard();
     const agenda = state.agenda.activeAgendaId;
     flowMapPending.set(key,flow => {
-      if (!chatCard?.isConnected || state.agenda.activeAgendaId !== agenda || state.codex?.memoryFlowUi !== true || !document.documentElement.classList.contains('egd-design-virtual')) return;
+      if (!chatCard?.isConnected || state.agenda.activeAgendaId !== agenda || state.codex?.memoryFlowUi !== true || !(typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true)) return;
       const undo = flowMapApply(flow,chatCard); if (undo) flowMapReceipts.set(JSON.stringify([room,run.answerId]),{undo});
     });
     void flowMapTalk.ensure(key,body).finally(() => { flowMapPending.delete(key); redraw(); });
