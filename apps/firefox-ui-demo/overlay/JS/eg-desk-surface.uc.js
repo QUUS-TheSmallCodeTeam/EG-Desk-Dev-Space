@@ -14671,8 +14671,14 @@
     const placement = SurfaceState.placeCanvasView({ size: folded, safe, occupied, anchor: near, gap: 24 });
     const point = placement ? { x: placement.x, y: placement.y }
       : { x: Math.round((safe.left + safe.right) / 2 - folded.width / 2), y: Math.round((safe.top + safe.bottom) / 2 - folded.height / 2) };
-    const root = spawnMemoCard({ id: memoId, point, target: null, text: memoText });
-    if (root) revealPlacedCanvasCard(root, placement, { kind: 'memo', ...(chatCard ? { opener: chatCard } : {}) });
+    // The memo made by talk takes neither selection nor keyboard focus (keepFocus: the Chat input keeps typing); it only comes to the front (stacking).
+    const had = document.activeElement;
+    const root = spawnMemoCard({ id: memoId, point, target: null, text: memoText, keepFocus: true });
+    if (root) {
+      root.style.zIndex = String(++cardZ);
+      revealPlacedCanvasCard(root, placement, { kind: 'memo', ...(chatCard ? { opener: chatCard } : {}) });
+      try { if (MemoByTalk.memoTalkFocusLost({ before: had, after: document.activeElement, body: document.body })) had.focus({ preventScroll: true }); } catch {}
+    }
     return root;
   }
   function applyMemoByTalk(target) {
@@ -25090,7 +25096,7 @@
     const shell = spawnDeskWindowShell({
       id: `egd-memo-card-${++cardSeq}`, kind: 'memo', className: 'egd-memo-card', bodyClassName: 'egd-memo-card-body',
       toolbar: true,
-      minWidth: frame.width, minHeight: frame.height, activate: !options.restore,
+      minWidth: frame.width, minHeight: frame.height, activate: !options.restore && options.keepFocus !== true,
       createDirtyReason: options.restore ? 'restore-memo' : 'create-memo',
       style: { left: `${Math.round(position.x)}px`, top: `${Math.round(position.y)}px`, width: `${frame.width}px`, height: `${frame.height}px` },
     });

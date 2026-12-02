@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, rmSync } from 'node:fs'
 import { Readable } from 'node:stream'
 import { MEMO_BY_TALK_TEXT, askMemoByTalk, createMemoByTalk, memoUndoable } from './egdesk-memo-by-talk.mjs'
-import { createMemoByTalkController, memoTalkAnswer, memoTalkEnabled, memoTalkRequest, memoTalkTarget, memoTalkText } from '../overlay/resources/EGDeskMemoByTalk.sys.mjs'
+import { createMemoByTalkController, memoTalkAnswer, memoTalkBefore, memoTalkEnabled, memoTalkRequest, memoTalkTarget, memoTalkText } from '../overlay/resources/EGDeskMemoByTalk.sys.mjs'
 import { EGRESS_SITES } from './egdesk-decision-egress.mjs'
 import { handleOntologyHttp } from './egdesk-ontology-http.mjs'
 import { openChatStore } from './egdesk-chat-store.mjs'
@@ -15,16 +15,16 @@ import { createPrivateQaTempDirectory } from '../scripts/egdesk-qa-platform.mjs'
 const BASE = '38dd025c'
 const choice = (value, confidence = 0.95) => ({ type: 'choice', choice: value, confidence, probabilities: [{ value, probability: confidence }, { value: '__other', probability: 0.02 }] })
 const fake = (answer, calls = []) => ({ decide: async req => { calls.push(req); return { answers: { memo_by_talk_intent: choice(...(Array.isArray(answer) ? answer : [answer])) } } } })
-const ask = (over = {}) => askMemoByTalk({ message: '방금 답 메모로 남겨줘', hasAnswer: true, memoId: 'memo-new-1', open: [], client: fake('answer'), ...over })
+const ask = (over = {}) => askMemoByTalk({ message: '방금 답 메모로 남겨줘', hasAnswer: true, hasBefore: false, memoId: 'memo-new-1', open: [], client: fake('answer'), ...over })
 
-test('question shape: one question; the message and two yes/no facts only; words always offered, answer only with an answer, undo only with a memo to take back', async () => {
+test('question shape: one question; the message and three yes/no facts only; words always offered, before only with an earlier answer, answer only with an answer to this message, undo only with a memo to take back', async () => {
   const calls = []
   const r = await ask({ client: fake('answer', calls) })
   assert.deepEqual([r.status, r.source, r.memoId, r.receiptText], ['create', 'answer', 'memo-new-1', '메모로 남겼어요'])
   assert.equal(calls.length, 1)
   assert.deepEqual(calls[0].questions.map(q => q.name), ['memo_by_talk_intent'])
   assert.deepEqual(calls[0].questions[0].choices.map(c => c.value), ['words', 'answer', 'none'])
-  assert.equal(calls[0].input, 'Facts:\n- An answer to the Message has been given: yes\n- A memo kept by talk in the last 3 messages is still open: no\n\nMessage:\n방금 답 메모로 남겨줘')
+  assert.equal(calls[0].input, 'Facts:\n- An answer to the Message has been given: yes\n- An answer the assistant gave before the Message exists in this conversation: no\n- A memo kept by talk in the last 3 messages is still open: no\n\nMessage:\n방금 답 메모로 남겨줘')
   const sent = JSON.stringify(calls[0])
   for (const hidden of ['memo-new-1', 'egd-']) assert.equal(sent.includes(hidden), false, `${hidden} stays on the device`)
   const none = []
@@ -36,6 +36,49 @@ test('question shape: one question; the message and two yes/no facts only; words
   assert.deepEqual(both[0].questions[0].choices.map(c => c.value), ['words', 'answer', 'undo', 'none'])
 })
 
+test('earlier answer vs the answer to this message: before is offered only with an earlier answer, answer only with this turn\'s answer; the screen keeps the text of the one chosen', async () => {
+  const offered = async over => { const calls = []; await ask({ client: fake('none', calls), ...over }); return calls[0] }
+  assert.deepEqual((await offered({ hasAnswer: true, hasBefore: true })).questions[0].choices.map(c => c.value), ['words', 'before', 'answer', 'none'])
+  assert.deepEqual((await offered({ hasAnswer: false, hasBefore: true })).questions[0].choices.map(c => c.value), ['words', 'before', 'none'])
+  assert.deepEqual((await offered({ hasAnswer: true, hasBefore: false })).questions[0].choices.map(c => c.value), ['words', 'answer', 'none'])
+  assert.deepEqual((await offered({ hasAnswer: false, hasBefore: false })).questions[0].choices.map(c => c.value), ['words', 'none'])
+  const call = await offered({ hasAnswer: true, hasBefore: true })
+  assert.match(call.input, /An answer the assistant gave before the Message exists in this conversation: yes/)
+  const before = await ask({ hasBefore: true, client: fake('before') })
+  assert.deepEqual([before.status, before.source], ['create', 'before'])
+  assert.equal((await ask({ hasBefore: false, client: fake('before') })).status, 'none', 'no earlier answer: nothing to keep')
+  // the screen: the checklist answer came BEFORE the memo request; this turn's own short reply is the other one
+  const thread = { messages: [
+    { role: 'user', text: '배포 전에 뭐 확인해?' },
+    { role: 'assistant', runId: 'r1', answerId: 'a1', text: '1. 빌드 확인\n2. 마이그레이션 확인\n3. 롤백 준비' },
+    { role: 'user', text: '방금 답 메모로 남겨줘' },
+    { role: 'assistant', runId: 'r2', answerId: 'a2', text: '네, 알겠어요.' },
+  ] }
+  const run = { status: 'completed', runId: 'r2', answerId: 'a2', conversationId: 'c1' }
+  const req = memoTalkRequest({ run, thread, dm: true, clientThreadId: 'dm1', memoId: 'memo-new-1' })
+  assert.equal(req.body.hasBefore, true); assert.equal(req.body.hasAnswer, true)
+  assert.equal(memoTalkBefore({ thread }).text, '1. 빌드 확인\n2. 마이그레이션 확인\n3. 롤백 준비')
+  assert.equal(memoTalkTarget({ status: 'create', source: 'before', memoId: 'm1' }, req.texts).text, '1. 빌드 확인\n2. 마이그레이션 확인\n3. 롤백 준비')
+  assert.equal(memoTalkTarget({ status: 'create', source: 'answer', memoId: 'm1' }, req.texts).text, '네, 알겠어요.')
+  const sent = JSON.stringify(req.body)
+  for (const hidden of ['빌드', '롤백', '알겠어요']) assert.equal(sent.includes(hidden), false, 'no answer text travels')
+  assert.equal(memoTalkBefore({ thread: { messages: [{ role: 'user', text: 'a' }, { role: 'assistant', text: 'b' }] } }), null, 'an answer after the last message is not an earlier one')
+  assert.equal(memoTalkBefore({ thread: { messages: [{ role: 'assistant', text: '  ' }, { role: 'user', text: 'a' }] } }), null)
+  assert.equal(memoTalkBefore({}), null)
+  const longThread = { messages: [{ role: 'assistant', text: '가'.repeat(2500) }, { role: 'user', text: 'x' }] }
+  assert.equal(memoTalkBefore({ thread: longThread }).text.length, 2000, 'the 2000 cut stays')
+  assert.equal(memoTalkTarget({ status: 'create', source: 'before', memoId: 'm1' }, { before: '' }), null)
+  // one message: ask a question and keep its answer; no earlier answer, this turn's answer is the one
+  const one = memoTalkRequest({ run, thread: { messages: [{ role: 'user', text: '이 질문에 답하고 그 답을 메모로 남겨줘' }, { role: 'assistant', runId: 'r2', answerId: 'a2', text: '답입니다' }] }, dm: true, clientThreadId: 'dm1', memoId: 'm' })
+  assert.deepEqual([one.body.hasBefore, one.body.hasAnswer, one.texts.before, one.texts.answer], [false, true, '', '답입니다'])
+  // the bridge passes the fact through
+  const calls = []
+  const talk = createMemoByTalk({ enabled: () => true, client: fake('before', calls), store: () => ({ listMemoTalk: () => [], recordMemoTalk: () => true }) })
+  const out = await talk.intent({ message: 'm', clientThreadId: 'dm9', hasAnswer: true, hasBefore: true, memoId: 'memo-q', open: [], turn: { runId: 'rq' } })
+  assert.deepEqual([out.status, out.source, out.apply], ['create', 'before', true])
+  assert.deepEqual(calls[0].questions[0].choices.map(c => c.value), ['words', 'before', 'answer', 'none'])
+})
+
 test('create from the person\'s words or from the answer; the memo text never travels (only which one)', async () => {
   const words = await ask({ message: '이거 메모해줘: 금요일까지 배포 체크', client: fake('words') })
   assert.deepEqual([words.status, words.source], ['create', 'words'])
@@ -44,7 +87,7 @@ test('create from the person\'s words or from the answer; the memo text never tr
   const thread = { messages: [{ role: 'user', text: '이거 메모해줘: 금요일까지 배포 체크' }, { role: 'assistant', runId: 'r1', answerId: 'a1', text: '배포 점검표입니다.' }] }
   const run = { status: 'completed', runId: 'r1', answerId: 'a1', conversationId: 'c1' }
   const req = memoTalkRequest({ run, thread, dm: true, clientThreadId: 'dm1', open: ['memo-x'], memoId: 'memo-new-1' })
-  assert.deepEqual(req.body, { message: '이거 메모해줘: 금요일까지 배포 체크', clientThreadId: 'dm1', hasAnswer: true, memoId: 'memo-new-1', open: ['memo-x'], turn: { conversationId: 'c1', runId: 'r1', answerId: 'a1' } })
+  assert.deepEqual(req.body, { message: '이거 메모해줘: 금요일까지 배포 체크', clientThreadId: 'dm1', hasAnswer: true, hasBefore: false, memoId: 'memo-new-1', open: ['memo-x'], turn: { conversationId: 'c1', runId: 'r1', answerId: 'a1' } })
   assert.equal(JSON.stringify(req.body).includes('배포 점검표'), false, 'the answer text stays on the device')
   assert.deepEqual(memoTalkTarget({ status: 'create', source: 'words', memoId: 'm1' }, req.texts), { action: 'create', memoId: 'm1', text: '이거 메모해줘: 금요일까지 배포 체크' })
   assert.deepEqual(memoTalkTarget({ status: 'create', source: 'answer', memoId: 'm1' }, req.texts), { action: 'create', memoId: 'm1', text: '배포 점검표입니다.' })

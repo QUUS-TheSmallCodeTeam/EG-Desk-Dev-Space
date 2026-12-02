@@ -3,7 +3,7 @@ import { BRIDGE_BASE, RECEIPT_RETRY_MS } from './EGDeskMembrainOntology.sys.mjs'
 // Flag EGDESK_MEMO_BY_TALK (bridge capability memoByTalk, default off; round p lane MEMOBYTALK): in a DM the person's words may ask to keep something as a memo
 // ("방금 답 메모로 남겨줘") or to take that memo back ("방금 그 메모 지워줘"). The bridge asks the decision model once per finished turn and answers
 // { status: 'create'|'undo', memoId, source, receiptText, apply }. This is the screen's part as pure rules plus the once-per-turn asker. The memo's text is never
-// sent: the screen takes it from its own conversation (the person's words, or the answer just given) when the bridge says which.
+// sent: the screen takes it from its own conversation (the person's words, the answer given before the message, or the answer to this message) when the bridge says which.
 const MARKER_URL = 'chrome://userchrome/content/egdesk-ontology-binding.json';
 const HEX = /^[a-f0-9]{64}$/;
 export const MEMO_TALK_MAX_CHARS = 2000; // MemoState's memo text limit
@@ -25,8 +25,27 @@ export function memoTalkAnswer({ thread, run } = {}) {
   return body ? { text: body } : null;
 }
 
+/** The answer the assistant gave BEFORE the person's current message: the last assistant message that stands before the last human message, as { text } or null. */
+export function memoTalkBefore({ thread } = {}) {
+  const rows = thread?.messages || [];
+  let at = -1;
+  for (let i = rows.length - 1; i >= 0; i -= 1) if (rows[i]?.role === 'user') { at = i; break; }
+  if (at < 0) return null;
+  for (let i = at - 1; i >= 0; i -= 1) {
+    if (rows[i]?.role !== 'assistant') continue;
+    const body = memoTalkText(rows[i].text ?? rows[i].content);
+    if (body) return { text: body };
+  }
+  return null;
+}
+
+/** After a memo was made by talk the person's typing must not move: true when the element that had focus lost it and can take it back. */
+export function memoTalkFocusLost({ before, after, body } = {}) {
+  return !!before && before !== body && before !== after && before.isConnected === true && typeof before.focus === 'function';
+}
+
 /**
- * The request for a finished turn of a DM, and the two texts the screen keeps for itself: { body, texts: { words, answer } }, or null when there is nothing to ask
+ * The request for a finished turn of a DM, and the three texts the screen keeps for itself: { body, texts: { words, before, answer } }, or null when there is nothing to ask
  * (a Board Thread, an unfinished turn, no human words). open: the ids of the memo cards open now; memoId: the id a new memo of this turn would get.
  */
 export function memoTalkRequest({ run, thread, dm = false, clientThreadId, open = [], memoId } = {}) {
@@ -35,10 +54,11 @@ export function memoTalkRequest({ run, thread, dm = false, clientThreadId, open 
   const message = String(user?.text ?? user?.content ?? '').trim();
   if (!message || message.length > 4000) return null;
   const answer = memoTalkAnswer({ thread, run });
+  const before = memoTalkBefore({ thread });
   const ids = (Array.isArray(open) ? open : []).map(text).filter(Boolean).slice(0, 200);
   return {
-    body: { message, clientThreadId, hasAnswer: !!answer, memoId, open: ids, turn: { ...(run.conversationId ? { conversationId: run.conversationId } : {}), runId: run.runId, ...(run.answerId ? { answerId: run.answerId } : {}) } },
-    texts: { words: memoTalkText(message), answer: answer?.text || '' },
+    body: { message, clientThreadId, hasAnswer: !!answer, hasBefore: !!before, memoId, open: ids, turn: { ...(run.conversationId ? { conversationId: run.conversationId } : {}), runId: run.runId, ...(run.answerId ? { answerId: run.answerId } : {}) } },
+    texts: { words: memoTalkText(message), before: before?.text || '', answer: answer?.text || '' },
   };
 }
 
@@ -47,7 +67,7 @@ export function memoTalkTarget(result, texts = {}) {
   if (!text(result?.memoId)) return null;
   if (result.status === 'undo') return { action: 'undo', memoId: result.memoId };
   if (result.status !== 'create') return null;
-  const body = result.source === 'answer' ? text(texts.answer) : result.source === 'words' ? text(texts.words) : '';
+  const body = result.source === 'answer' ? text(texts.answer) : result.source === 'before' ? text(texts.before) : result.source === 'words' ? text(texts.words) : '';
   return body ? { action: 'create', memoId: result.memoId, text: body } : null;
 }
 

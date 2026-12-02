@@ -329,6 +329,7 @@ test('the camera moves for a talk request only when the person asked to see a ca
 });
 
 // Round p (lane MEMOBYTALK): "방금 답 메모로 남겨줘" makes one new memo beside the Chat card. No existing card moves, nothing is focused, and the camera is only asked
+// (lane MEMOFIX: the memo only comes to the front by one stacking line, keepFocus keeps the Chat input focused)
 // through the existing reveal rule of a View opened from a Chat (which does nothing when the memo is wholly on screen); the one direct camera call is the receipt link the person presses.
 test('a memo made by talk moves no existing card and no camera of its own: placement + the existing reveal rule; its undo only closes it; the one pan is the pressed link', () => {
   const begin = source.indexOf('// EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN');
@@ -337,7 +338,7 @@ test('a memo made by talk moves no existing card and no camera of its own: place
   const section = source.slice(begin, end);
   for (const name of ['memoByTalkSpawn', 'applyMemoByTalk', 'memoByTalkRoot', 'memoByTalkLine', 'memoByTalkPlace', 'memoByTalkDraw']) {
     const body = decl(name, section);
-    assert.doesNotMatch(body.replace(/revealPlacedCanvasCard\(root, placement, \{ kind: 'memo'[^\n]*\n/, ''), MOVES, name);
+    assert.doesNotMatch(body.replace(/revealPlacedCanvasCard\(root, placement, \{ kind: 'memo'[^\n]*\n/, '').replace(/^ *root\.style\.zIndex = String\(\+\+cardZ\);\n/m, ''), MOVES, name);
   }
   assert.equal((decl('memoByTalkSpawn', section).match(/revealPlacedCanvasCard\(/g) || []).length, 1, 'the existing reveal rule only');
   const reveal = decl('memoByTalkReveal', section);
