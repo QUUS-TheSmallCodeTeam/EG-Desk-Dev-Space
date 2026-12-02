@@ -5891,7 +5891,9 @@
   // Without the capability no key is added (the state object stays as it was); once it was on, a later off is written as false.
   function bridgeMemoryUsedField(bridgeState) {
     const on = !!MemoryUsed && MemoryUsed.memoryUsedEnabled(bridgeState);
-    return on || state.codex?.memoryUsedUi !== undefined ? { memoryUsedUi: on } : {};
+    // EGDESK_MEMORY_USED_FACTS (capability memoryUsedFacts, default off; only with the mark): no key without the capability either.
+    const facts = on && MemoryUsed.memoryUsedFactsEnabled(bridgeState);
+    return { ...(on || state.codex?.memoryUsedUi !== undefined ? { memoryUsedUi: on } : {}), ...(facts || state.codex?.memoryUsedFactsUi !== undefined ? { memoryUsedFactsUi: facts } : {}) };
   }
   const memUsedRoute = threadId => MemoryEvidence.evidenceRoute(getCodexThreadById(state.codex, threadId), state.codex);
   const memUsedLatest = (threadId, answerId) => {
@@ -5920,14 +5922,50 @@
       if (MemoryUsed.latestFinishedAnswer(thread, state.codex.isSending === true)?.id !== message.id || !codexBridge.canOpenMemoryEvidence?.(thread)) return false;
       codexBridge.readMemoryUsed?.(thread.id, message.answerId);
       const count = memUsedOne?.count(thread.conversationId, message.answerId) || 0;
-      if (!count) return false;
+      const factsMark = () => state.codex.memoryUsedFactsUi === true && typeof memUsedFactsMark === 'function' ? memUsedFactsMark(meta, message, thread) : false;
+      if (!count) return factsMark();
       const name = MemoryUsed.memoryUsedName(count);
       meta.appendChild(el('button', { class: MemoryUsed.MEMORY_USED_CLASS, type: 'button', title: name, 'aria-label': name, 'aria-haspopup': 'dialog',
         data: { testid: 'chat-answer-memory-used', answerId: message.answerId },
         onclick: ev => { ev.stopPropagation(); if (ev.currentTarget.isConnected) codexBridge.openMemoryEvidence(thread.id, body); } },
         el('span', { 'aria-hidden': 'true' }, MemoryUsed.MEMORY_USED_GLYPH), el('span', {}, String(count))));
+      factsMark();
       return true;
     } catch { return false; }
+  }
+  // Flag EGDESK_MEMORY_USED_FACTS: the ontology facts the run record says were given to this answer's turn (MemoryUsed.factIdsOfRun reads the decisionContext row; nothing
+  // is stored). Drawn as the same quiet mark with its own count; it opens the Ontology window on those facts. Read-time only.
+  function memUsedFactsMark(meta, message, thread) {
+    try {
+      const run = codexRuns(thread).find(item => item.answerId === message.answerId && item.runId === message.runId && item.conversationId === message.conversationId);
+      const ids = MemoryUsed.factIdsOfRun(run);
+      if (!ids.length) return false;
+      const name = MemoryUsed.memoryUsedName(ids.length);
+      meta.appendChild(el('button', { class: MemoryUsed.MEMORY_USED_CLASS, type: 'button', title: name, 'aria-label': name,
+        data: { testid: 'chat-answer-memory-used-facts', answerId: message.answerId },
+        onclick: ev => { ev.stopPropagation(); if (ev.currentTarget.isConnected) memUsedOpenFacts(ids); } },
+        el('span', { 'aria-hidden': 'true' }, MemoryUsed.MEMORY_USED_GLYPH), el('span', {}, String(ids.length))));
+      return true;
+    } catch { return false; }
+  }
+  // The Ontology window (or the open one, brought forward) with the facts asked for; the window finds them in its own graph (pendingFactIds) and uses its own selection
+  // and record-mark ring. The opening follows openOntologyRecord: an open window comes to the front and the camera moves only when that window is off screen; a new window
+  // opens beside the Chat and the two are framed together. No other card is touched.
+  function memUsedOpenFacts(factIds) {
+    try {
+      const chatCard = recordChatCard(), wasOpen = new Set(document.querySelectorAll('.egd-ontology-card'));
+      const placement = chatCard && !wasOpen.size ? recordWindowPlacement(chatCard) : null;
+      const card = spawnOntologyMapCard({}, chatCard ? { ...(placement ? { placement } : {}), reveal: { opener: chatCard, kind: 'ontology' } } : null);
+      try {
+        if (card && wasOpen.has(card) && ontologyRecordLinks.module().recordCardShown(persistentEntityGeometry(card), safeViewportWorldRect()) === false) revealOpenCanvasCard(card, chatCard ? { opener: chatCard, kind: 'ontology' } : {});
+      } catch { /* the window is in front either way */ }
+      if (card?._ontologyState) {
+        // not enumerable: the window's saved state never holds it
+        Object.defineProperty(card._ontologyState, 'pendingFactIds', { enumerable: false, writable: true, configurable: true, value: factIds.slice() });
+        card._ontologyRender?.();
+      }
+      return card;
+    } catch { return null; }
   }
   // EGD-DESIGN-V9-MEMUSED-JS-END
   // EGD-DESIGN-V9-MEMSOURCE-JS-BEGIN (round p2 lane MEMSOURCE2; philosophy P15 / gap V13; flag EGDESK_MEMORY_SOURCE_LINK, capability memorySourceLink, default off):

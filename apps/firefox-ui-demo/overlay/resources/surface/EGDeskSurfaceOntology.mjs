@@ -251,10 +251,32 @@ export function createOntologyZone(deps) {
         const occurrence = model.byRef.get(node.dataset?.refId);
         if (occurrence && mark.conceptIds.has(occurrence.conceptId)) markRecordItem(stage, node, mark);
       }
-      for (const row of Array.from(stage.querySelectorAll('.egd-ontology-window-log-fact'))) if (row.dataset?.factId === mark.factId) markRecordItem(stage, row, mark);
+      for (const row of Array.from(stage.querySelectorAll('.egd-ontology-window-log-fact'))) if (row.dataset?.factId === mark.factId || mark.factIds?.has(row.dataset?.factId)) markRecordItem(stage, row, mark);
     } catch { /* marking is display only */ }
   }
   // EGD-DESIGN-V9-CONFLICTLINK-JS-END
+  // EGD-DESIGN-V9-MEMUSEDFACTS-JS-BEGIN
+  // Lane MEMUSED2 (philosophy gap V14; flag EGDESK_MEMORY_USED_FACTS, capability memoryUsedFacts). The mark under an answer opens this window with card._ontologyState.pendingFactIds (the ids of the
+  // facts the run record says were given to that answer's turn). Here they are found in the window's own graph and shown through the window's own selection: the concept of the first fact opens, this
+  // window's camera is centred (never the Desk camera, no card moves) and the concept boxes and the fact rows of all of them ring once for the record-mark moment (the CONFLICT2 mark). Nothing is
+  // stored; a fact the graph no longer has is skipped. No new words.
+  function memFactsFocusApply(graph, model, localState) {
+    const wanted = new Set(Array.isArray(localState.pendingFactIds) ? localState.pendingFactIds : []);
+    localState.pendingFactIds = null;
+    const facts = (Array.isArray(graph?.nodes) ? graph.nodes : []).filter((node) => node?.type === 'fact' && wanted.has(node.id) && typeof node.about === 'string' && node.about);
+    const first = facts.map((fact) => lintGoOccurrence(model, localState, fact.about)).find(Boolean);
+    if (!first) return false;
+    selectOntologyOccurrence(localState, model, first.refId);
+    const camera = getOntologyCamera(localState);
+    camera.x = 0; camera.y = 0;
+    let flashMs = 1600;
+    try { const ms = recordLinks?.flashMs?.(); if (Number.isFinite(ms)) flashMs = ms; } catch { /* the default moment */ }
+    // not enumerable: the window's saved state never holds the moment
+    Object.defineProperty(localState, 'logLinkMark', { enumerable: false, writable: true, configurable: true,
+      value: { conceptIds: new Set(facts.map((fact) => fact.about)), factId: facts[0].id, factIds: new Set(facts.map((fact) => fact.id)), flashUntil: Date.now() + flashMs, markTimer: false } });
+    return true;
+  }
+  // EGD-DESIGN-V9-MEMUSEDFACTS-JS-END
   // EGD-DESIGN-V9-ONTOREC-JS-BEGIN
   // Lane ONTOREC (philosophy P10, P15, P17). The Agent-only list (flag EGDESK_ONTOLOGY_AGENT_SCOPE draws it) now reads like the window log: a fact row carries the fact's short value (else its label,
   // the same cut as the log) after its name, and a fact the graph marks as replaced (supersededBy) rests quieter (the canonical look paints it; hover or focus brings it back). Read-time, from the
@@ -894,6 +916,7 @@ export function createOntologyZone(deps) {
       localState.pendingConceptId = null;
       if (hit) { localState.selectedRefId = hit.refId; localState.selectedId = hit.refId; localState.activePane = hit.timeSlice; setOntologyLayer(localState, hit.layer); }
     }
+    if (localState.pendingFactIds && typeof memFactsFocusApply === 'function') memFactsFocusApply(graph, model, localState); // EGDESK_MEMORY_USED_FACTS: only after the answer's mark asked for facts
     let selected = model.byRef.get(localState.selectedRefId || localState.selectedId);
     if (!selected || selected.timeSlice !== localState.activePane) {
       selected = model.rootsByPhase.get(localState.activePane) || null;
