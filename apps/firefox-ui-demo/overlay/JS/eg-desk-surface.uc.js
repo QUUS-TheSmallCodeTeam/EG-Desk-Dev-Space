@@ -6042,6 +6042,116 @@
     } catch { return false; }
   }
   // EGD-DESIGN-V9-JUMPBACK-JS-END
+  // EGD-DESIGN-V9-REOPEN-JS-BEGIN
+  const REOPEN_TEXT = Object.freeze({ chip: '닫은 창 다시 열기 (⌘⇧T)' });
+  let reopenSession = null;
+  const reopenLook = () => document.documentElement.classList.contains('egd-design-virtual');
+  function bridgeReopenClosedField(bridgeState) {
+    const on = bridgeState?.capabilities?.reopenClosed === true;
+    if (on && !reopenSession) {
+      reopenSession = { stack: [], skipped: new WeakSet(), abort: new AbortController() };
+      const opts = { capture: true, signal: reopenSession.abort.signal };
+      window.addEventListener('click', reopenClick, opts);
+      window.addEventListener('keydown', reopenKey, opts);
+      state.reopenBindClose = reopenBindClose;
+    } else if (!on && reopenSession) {
+      reopenClearChip(); reopenSession.stack.length = 0; reopenSession.abort.abort(); reopenSession = null;
+      delete state.reopenBindClose;
+    }
+    return on || state.codex?.reopenClosedUi !== undefined ? { reopenClosedUi: on } : {};
+  }
+  // A click belongs only to its own dispatch and its own cards. A cleanup that closes a linked view is not another person close.
+  function reopenClick(ev) {
+    const s = reopenSession;
+    const target = ev.target;
+    const dot = target?.closest?.('.egd-card-dot-close');
+    const key = s.dotKey?.deref();
+    if (ev.isTrusted === false && !(dot && key?.eventPhase && key.target === dot)) { s.click = null; return; }
+    const cards = dot ? [dot.closest('.egd-canvas-card')].filter(Boolean)
+      : target?.closest?.('#egd-dock [data-id="trash"]') ? document.querySelectorAll('.egd-canvas-card.egd-entity-selected') : [];
+    s.click = cards.length ? { event: new WeakRef(ev), cards: new WeakSet(cards) } : null;
+  }
+  function reopenPerson(card) {
+    const s = reopenSession;
+    return !!s && (s.confirmed === card || (!!s.click?.event.deref()?.eventPhase && s.click.cards.has(card)));
+  }
+  // Carry the origin through a confirmation, not on the card: cancelling cannot poison a later Agent close.
+  function reopenBindClose(card, close) {
+    const s = reopenSession;
+    if (!reopenPerson(card)) return close;
+    return () => {
+      if (reopenSession !== s) return close();
+      const prev = s.confirmed; s.confirmed = card;
+      try { return close(); } finally { s.confirmed = prev; }
+    };
+  }
+  function reopenSpawnUndone(card) { reopenSession?.skipped.add(card); }
+  function reopenClearChip() {
+    const s = reopenSession;
+    if (s?.chip) { window.clearTimeout(s.timer); s.chip.remove(); s.chip = null; }
+  }
+  function reopenKeep(card) {
+    const s = reopenSession;
+    if (!s) return;
+    reopenClearChip();
+    if (s.skipped.delete(card) || !reopenPerson(card) || state.agenda?.restoreInProgress || state.surface?.restoring) return;
+    try {
+      const record = serializeCardState(card);
+      if (!record) return;
+      s.stack.push(record);
+      if (s.stack.length > 10) s.stack.shift();
+      const dock = reopenLook() && document.getElementById('egd-dock');
+      if (!dock) return;
+      const chip = el('button', { type: 'button', class: 'egd-dock-btn egd-reopen-chip', style: { display: 'none' }, title: REOPEN_TEXT.chip, 'aria-label': REOPEN_TEXT.chip,
+        onclick: () => { if (s.chip === chip) reopenNewest(); } }, deskIcon('recovery'));
+      dock.appendChild(chip); s.chip = chip;
+      s.timer = window.setTimeout(() => { if (s.chip === chip) reopenClearChip(); }, 8000);
+    } catch { /* an unavailable record must never prevent a close */ }
+  }
+  function reopenKey(ev) {
+    if (ev.isTrusted && (ev.key === 'Enter' || ev.key === ' ') && ev.target?.closest?.('.egd-card-dot-close')) reopenSession.dotKey = new WeakRef(ev);
+    if (ev.isTrusted === false || !ev.metaKey || !ev.shiftKey || ev.ctrlKey || ev.altKey || ev.key?.toLowerCase() !== 't' || ev.repeat || ev.isComposing || ev.defaultPrevented) return;
+    const owned = n => n && ((n.ownerDocument && n.ownerDocument !== document) || n.isContentEditable || n.closest?.('input, textarea, select, [contenteditable="true"], browser, iframe, .egd-terminal-body'));
+    if (owned(ev.target) || owned(document.activeElement) || !reopenSession?.stack.length || state.surface?.initialBrowserFocus) return;
+    ev.preventDefault(); ev.stopImmediatePropagation(); reopenNewest();
+  }
+  function reopenRestoring() { return reopenSession?.restoring === true; }
+  function reopenExtraView(record) {
+    if (!reopenRestoring()) return null;
+    if (record.type === 'file') return spawnFileCard({ openMode: 'new', restore: true, record: record.runtimeState });
+    if (record.type === 'input-evidence' && record.runtimeState?.reference) return spawnInputEvidence(record.runtimeState.reference, null, { restore: true });
+    return null;
+  }
+  function reopenNewest() {
+    const s = reopenSession;
+    if (!s?.stack.length || state.agenda?.restoreInProgress || state.surface?.restoring) return false;
+    reopenClearChip();
+    const record = s.stack.pop();
+    // Never retarget a view the person opened in the meantime.
+    if (document.getElementById(record.id) || (['chat', 'ontology', 'settings'].includes(record.type) && document.querySelector(`.egd-${record.type}-card`))) return false;
+    let view;
+    try { s.restoring = true; view = restoreCardFromState(record); } catch { return false; } finally { s.restoring = false; }
+    if (!view) return false;
+    const rect = persistentEntityGeometry(view), safe = safeViewportWorldRect();
+    const moved = rect.x + rect.width <= safe.left || rect.y + rect.height <= safe.top || rect.x >= safe.right || rect.y >= safe.bottom;
+    if (moved) {
+      // Clamp zero into the offsets that expose the whole card (the whole safe area for an oversized card).
+      const delta = (start, size, lo, hi) => {
+        const a = lo - start, b = hi - start - size;
+        return Math.max(Math.min(a, b), Math.min(0, Math.max(a, b))) * state.zoomTarget;
+      };
+      const pan = { x: state.panTarget.x + delta(rect.x, rect.width, safe.left, safe.right),
+        y: state.panTarget.y + delta(rect.y, rect.height, safe.top, safe.bottom) };
+      state.rememberCanvasReturnView?.({ jump: true }); state.setCanvasPanTarget?.(pan);
+    }
+    if (reopenLook()) {
+      const ring = () => { if (view.isConnected && reopenSession === s && reopenLook()) talkFxApplied('show', { view }); };
+      if (moved) window.setTimeout(ring, recordCameraSettleMs()); else ring();
+    }
+    markAgendaDirty('reopen-card', view);
+    return true;
+  }
+  // EGD-DESIGN-V9-REOPEN-JS-END
   // EGD-DESIGN-V9-SPAWNBACK-JS-BEGIN (round p batch 12 lane SPAWNBACK; philosophy Desk experience first / P11 / P17; flag EGDESK_SPAWN_BACK, capability spawnBack, default off):
   // a stray press on the Dock (or a 새 카드 menu row) makes a card and the camera follows it (revealPlacedCanvasCard). When that card is closed with its 창 닫기 dot while still untouched and the
   // camera is still where the reveal put it, the camera glides back to where it was before the spawn (the existing camera move). The glide is the explanation: no words, no new motion.
@@ -6108,6 +6218,7 @@
       if (track.kind === 'chat' && spawnBackMessages(card) !== track.messages) return false;
       if (!ViewportExtras.sameCamera(spawnBackCamera(), track.after) || typeof state.setCanvasViewportTarget !== 'function') return false;
       state.setCanvasViewportTarget({ pan: { ...track.before.pan }, zoom: track.before.zoom });
+      if (typeof reopenSpawnUndone === 'function') reopenSpawnUndone(card); // EGDESK_REOPEN_CLOSED
       return true;
     } catch { return false; }
   }
@@ -8604,6 +8715,7 @@
     } else if (cardState.type === 'memo') {
       card = spawnMemoCard({ restore: true, record: runtime });
     }
+    if (!card && typeof reopenExtraView === 'function') card = reopenExtraView(cardState); // EGDESK_REOPEN_CLOSED
     if (!card) return null;
     retargetRestoredEntityId(card, cardState.id);
     if (cardState.sourceRef) bindCardSourceRef(card,
@@ -11451,6 +11563,7 @@
   // stay readable; otherwise it shows alone with a short way back to the Chat.
   function revealPlacedCanvasCard(card, placement, options = {}) {
     // a quiet placement (an Agent's work surface opened at the placement rule's spot, pref "on") never moves the camera
+    if (typeof reopenRestoring === 'function' && reopenRestoring()) return; // EGDESK_REOPEN_CLOSED
     if (!card || !placement || placement.inView || placement.quiet) return;
     const camera = { x: state.panTarget.x, y: state.panTarget.y, zoom: state.zoomTarget };
     const spawnBack = typeof spawnBackWant === 'function' ? spawnBackWant() : false; // EGDESK_SPAWN_BACK (default off): a person-made spawn
@@ -19862,6 +19975,7 @@
           ...(typeof bridgeMemorySourceField === 'function' ? bridgeMemorySourceField(bridgeState) : {}), // EGDESK_MEMORY_SOURCE_LINK (default off): no key without the capability
           ...(typeof bridgeJumpBackField === 'function' ? bridgeJumpBackField(bridgeState) : {}), // EGDESK_JUMP_BACK (default off): no key without the capability
           ...(typeof bridgeSpawnBackField === 'function' ? bridgeSpawnBackField(bridgeState) : {}), // EGDESK_SPAWN_BACK (default off): no key without the capability
+          ...(typeof bridgeReopenClosedField === 'function' ? bridgeReopenClosedField(bridgeState) : {}), // EGDESK_REOPEN_CLOSED
           ...bridgeBoardDrawField(bridgeState),
           ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
@@ -22413,6 +22527,7 @@
           ...(typeof bridgeMemorySourceField === 'function' ? bridgeMemorySourceField(bridgeState) : {}), // EGDESK_MEMORY_SOURCE_LINK (default off): no key without the capability
           ...(typeof bridgeJumpBackField === 'function' ? bridgeJumpBackField(bridgeState) : {}), // EGDESK_JUMP_BACK (default off): no key without the capability
           ...(typeof bridgeSpawnBackField === 'function' ? bridgeSpawnBackField(bridgeState) : {}), // EGDESK_SPAWN_BACK (default off): no key without the capability
+          ...(typeof bridgeReopenClosedField === 'function' ? bridgeReopenClosedField(bridgeState) : {}), // EGDESK_REOPEN_CLOSED
             ...bridgeBoardDrawField(bridgeState),
             ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
@@ -24084,9 +24199,11 @@
   function closeCanvasCard(card, cleanup) {
     if (!card) return false;
     if (card._beforeClose && !card._closeApproved) {
+      const confirmedClose = typeof reopenBindClose === 'function' && reopenPerson(card) ? reopenBindClose(card, () => closeCanvasCard(card, cleanup)) : null; // EGDESK_REOPEN_CLOSED
       return Promise.resolve().then(() => card._beforeClose()).then(confirmed => {
         if (confirmed !== true) return false;
         card._closeApproved = true;
+        if (confirmedClose) return confirmedClose(); // EGDESK_REOPEN_CLOSED
         return closeCanvasCard(card, cleanup);
       }).catch(error => {
         // A53: the notice names the kind of window that was kept, not always a File.
@@ -24097,6 +24214,7 @@
       });
     }
     if (card._spawnBack && typeof spawnBackOnClose === 'function') spawnBackOnClose(card); // EGDESK_SPAWN_BACK (default off)
+    if (typeof reopenKeep === 'function') reopenKeep(card); // EGDESK_REOPEN_CLOSED
     if (isCardFullscreen(card)) exitCardFullscreen(card, { restoreRect: false });
     try { card._reportPopupClosed?.('user'); } catch {}
     unregisterSourceRefCard(card);

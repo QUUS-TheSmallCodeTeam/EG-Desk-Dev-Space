@@ -417,6 +417,7 @@ export function createTerminalZone(deps) {
 
     // ---- Close: ask first while a session is running ----
     const closeWindow = shell.requestClose;
+    let approvedClose; // EGDESK_REOPEN_CLOSED
     const frameApi = () => { try { return termBrowser.contentWindow?.terminalAPI || null; } catch { return null; } };
     const onPressOutsideConfirm = (ev) => {
       if (closeConfirm.contains?.(ev.target) || ev.target?.closest?.('.egd-card-dot-close')) return;
@@ -470,10 +471,12 @@ export function createTerminalZone(deps) {
     function closeTerminalNow() {
       if (detaching && !detached) return false;
       dismissCloseConfirm();
+      if (approvedClose) return approvedClose(); // EGDESK_REOPEN_CLOSED
       return closeWindow();
     }
     function requestTerminalClose() {
       if (detaching || attaching || terminating) return false;
+      if (typeof state.reopenBindClose === 'function') approvedClose = state.reopenBindClose(card, closeWindow); // EGDESK_REOPEN_CLOSED
       if (!terminalCloseNeedsConfirm(frameApi())) return closeTerminalNow();
       if (closeConfirm.hidden) {
         closeDetach.hidden = !frameApi()?.canDetach?.();
