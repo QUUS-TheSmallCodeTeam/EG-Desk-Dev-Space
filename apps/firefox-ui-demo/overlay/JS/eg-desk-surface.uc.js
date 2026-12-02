@@ -11953,6 +11953,12 @@
       },
     }), MEMORY_RECORDS_LABEL)];
   }
+  function syncMemoryQuietSetting(tab, host, render) {
+    if (tab !== 'display') return;
+    const input = host.querySelector('[data-testid="settings-show-memory-records"]');
+    if (!!input !== (state.codex?.memoryQuietUi === true)) render();
+    else if (input) input.checked = !memoryQuiet(state.codex);
+  }
   // EGD-DESIGN-V9-MEMQUIET-JS-END
 
   // EGD-DESIGN-V9-MENUVIEW-JS-BEGIN
@@ -17719,7 +17725,7 @@
             // L69: the place chips sit under the answer's result chips.
             if (placeNavRow) messageStack.insertBefore(placeNavRow, resultRow?.parentNode === messageStack ? resultRow.nextSibling : briefingControl?.parentNode === messageStack ? briefingControl : meta?.parentNode === messageStack ? meta : null);
             // Flag EGDESK_MEMBRAIN_AUTO: the quiet receipt of an automatic record stays under its own answer (no buttons), also after a redraw or restart.
-            const autoReceipt = !quietMemory && message.role === 'assistant' && message.answerId && message.conversationId && codex.membrainOntologyUi === true
+            const autoReceipt = message.role === 'assistant' && message.answerId && message.conversationId && codex.membrainOntologyUi === true
               ? membrainController().receiptFor(message.conversationId, message.answerId) : null;
             // Flag EGDESK_CHAT_SETTINGS_BY_TALK: the quiet receipt of a talk-made effort change stays under its own answer, also after a redraw or restart.
             const talkReceipt = message.role === 'assistant' && message.answerId && message.conversationId && codex.chatSettingsTalkUi === true && typeof settingsTalkChat !== 'undefined' && settingsTalkChat
@@ -17731,10 +17737,10 @@
               const receiptRun = messageRunKey && lastAnswerOfRun.get(messageRunKey) === message.id ? runsByKey.get(messageRunKey) : null;
               const liveKey = receiptRun?.conversationId && receiptRun.runId && receiptRun.answerId === message.answerId ? `${receiptRun.conversationId}/${receiptRun.runId}` : null;
               const liveOf = controller => { const entry = liveKey && controller ? controller.entry(liveKey) : null; return entry?.status === 'receipt' ? entry : null; };
-              const liveMembrain = !quietMemory && codex.membrainOntologyUi === true && !autoReceipt ? liveOf(membrainController()) : null;
+              const liveMembrain = codex.membrainOntologyUi === true && !autoReceipt ? liveOf(membrainController()) : null;
               const liveTalk = codex.chatSettingsTalkUi === true && !talkReceipt && typeof settingsTalkChat !== 'undefined' ? liveOf(settingsTalkChat) : null;
               const Receipts = membrainModule();
-              receiptBlock = Receipts.placeReceipts(messageStack, Receipts.receiptLines({ membrain: autoReceipt, talk: talkReceipt, liveMembrain, liveTalk }),
+              receiptBlock = Receipts.placeReceipts(messageStack, Receipts.receiptLines({ membrain: quietMemory ? null : autoReceipt, talk: talkReceipt, liveMembrain: quietMemory ? null : liveMembrain, liveTalk }),
                 { el, after: answerFold?.parentNode === messageStack ? answerFold : messageLine, answerId: message.answerId });
               if (!autoReceipt && typeof drawMembrainUnsure === 'function') receiptBlock = drawMembrainUnsure(Receipts, receiptBlock, messageStack, membrainChat, liveKey, message, answerFold?.parentNode === messageStack ? answerFold : messageLine, membrainLiveDrawn);
               if (receiptBlock && liveKey && typeof membrainLiveDrawn !== 'undefined') { if (liveMembrain) membrainLiveDrawn.add(`membrain/${liveKey}`); if (liveTalk) membrainLiveDrawn.add(`talk/${liveKey}`); }
@@ -27735,6 +27741,7 @@
       } catch {}
     };
     const onCodexChange = () => {
+      if (typeof syncMemoryQuietSetting === 'function' && state.codex?.memoryQuietUi !== undefined) syncMemoryQuietSetting(activeTab, contentArea, renderDisplayTab);
       refreshDecisionOnTurnEnd();
       const duplicateInvalidated = syncProfileDuplicate();
       const codex = state.codex;
