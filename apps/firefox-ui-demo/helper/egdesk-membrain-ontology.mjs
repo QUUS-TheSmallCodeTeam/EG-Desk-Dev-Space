@@ -278,7 +278,7 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
 /** Round m (L222): how long after a log row another conversation's identical message still counts as the same Board report. */
 export const BOARD_REPORT_WINDOW_MS = 10 * 60 * 1000
 
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, planNoParts = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false, research = false, auto = false, unsure = false, failLine = false, failLog = null, conflict = false, receiptValue = false } = {}) {
+export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestions = null, createEnabled = false, planTime = false, planNoParts = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false, research = false, auto = false, unsure = false, failLine = false, failLog = null, conflict = false, receiptValue = false } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -763,6 +763,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     return autoRecord(result, { message, turn }, true)
   }
   async function propose(args = {}) {
+    if (dreamFor?.(args.turn)) return { status: 'rest' }
     if (!autoOn()) return proposeBase(args)
     const conversationId = turnOf(args.turn).conversationId
     const fixed = await maybeCorrect(args)
@@ -815,11 +816,12 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   // Round n: the line says what was recorded (names and values the change-log row stored); a row without such values keeps the line saved at record time.
   const summaryOfRow = (row, graph) => recordSummary(row, { graph, hash: sha }) || (typeof row?.provenance?.autoSummary === 'string' && row.provenance.autoSummary ? row.provenance.autoSummary : autoSummary({}))
   async function receipts({ conversationId, times = false } = {}) {
-    if (!autoOn()) return null
+    if (!autoOn() && !dreamQuestions) return null
     const wanted = typeof conversationId === 'string' ? conversationId.trim() : ''
     if (!wanted || wanted.length > 200) return { status: 'ok', receipts: [] }
+    const questions = dreamQuestions?.(wanted) ?? []
     const target = await activeStore()
-    if (!target) return { status: 'ok', receipts: [] }
+    if (!target || !autoOn()) return { status: 'ok', receipts: questions }
     let log
     try { log = target.changeLog() } catch { return { status: 'ok', receipts: [] } }
     let graph = null
@@ -833,7 +835,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       // Lane ONTOLINK: what the line opens in the ontology window, read from the same row (nothing new is stored)
       const target = recordTarget(row)
       return { changeId: row.changeId, answerId: String(row.provenance.turn.answerId), runId: String(row.provenance.turn.runId ?? ''), state: reverted ? 'reverted' : 'recorded', text: reverted ? MEMBRAIN_AUTO_TEXT.undone(summary) : (conflictReceiptText(row, summary) ?? MEMBRAIN_AUTO_TEXT.recorded(summary)), ...(detail ? { detail } : {}), ...(shownValue ? { value: shownValue } : {}), ...(target ? { target } : {}), ...(times === true ? { at: row.at ?? null } : {}) } // times: only the engine's talk results ask (flag EGDESK_TALK_RESULTS_TO_ENGINE)
-    }) }
+    }).concat(questions) }
   }
 
   return {

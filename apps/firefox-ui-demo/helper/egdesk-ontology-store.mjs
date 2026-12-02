@@ -1,3 +1,4 @@
+import { compileDream } from './egdesk-membrain-dream-schema.mjs';
 import { createHash } from 'node:crypto';
 import { constants, closeSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -425,6 +426,28 @@ export class OntologyStore {
   // One transaction: pre-write checks on a copy of the graph, a field-level patch of the existing rows (no new table, no schema or
   // user_version change), the same validation/integrity as an import, and a change record (previous values + provenance) in the
   // graph envelope's `membrainLog`. revertChange() puts the previous values back, but only while the rows still hold what this change wrote.
+  // Internal only, never exposed as a patch or write endpoint to the engine.
+  applyDream(args) {
+    this.#open();
+    const graph = this.readGraph();
+    const { entry, transition } = compileDream({ ...args, graph, at: new Date().toISOString() });
+    if (graph.membrainLog?.some(row => row.provenance?.confirmationId === entry.provenance.confirmationId)) return { duplicate: true };
+    if (transition) return this.applySnapshotTransition({ ...transition, dream: true, expectedGraphHash: sha256(JSON.stringify(graph)) });
+    return this.#commitDream(entry, graph);
+  }
+  dreamAudit(kind, provenance, reason) {
+    if (!['failed','rejected','empty','timeout','gate'].includes(kind)) invalid('Unknown dream audit');
+    return this.#commitDream({ changeId: 'chg-'+sha256(JSON.stringify(provenance)+Date.now()+Math.random()).slice(0,20), at: new Date().toISOString(), kind: 'dream_'+kind, provenance, ...(kind === 'gate' ? { reason: reason.reason, write: reason.write, steps: reason.steps } : { reason }), changes: [] });
+  }
+  #commitDream(entry, expected) {
+    this.#open(); this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow() || !this.integrity().ok) invalid('Unavailable ontology');
+      if (expected && JSON.stringify(expected) !== JSON.stringify(graph)) invalid('stale_graph');
+      this.#writeChanges(graph, entry.changes, 'after', entry); this.#db.exec('COMMIT'); return { changeId: entry.changeId };
+    } catch (e) { this.#db.exec('ROLLBACK'); throw e; }
+  }
   changeLog() {
     this.#open();
     return this.#read(() => {
@@ -442,7 +465,7 @@ export class OntologyStore {
   // refId then points at another concept (an existing one of the same layer and type, or a new concept node this same transaction adds,
   // copying layer and type from the concept it replaces). The occurrence is patched in its three copies (flat list, snapshot, document node)
   // and the old and new values go into the change record; `added` records the new node so revertChange() can delete it again.
-  applySnapshotTransition({ kind, snapshotId, body, provenance, expectedGraphHash, structure, plannedTime } = {}) {
+  applySnapshotTransition({ kind, snapshotId, body, provenance, expectedGraphHash, structure, plannedTime, dream = false } = {}) {
     this.#open();
     if (!['complete', 'cancel', 'change'].includes(kind)) fail('INVALID_ONTOLOGY_CHANGE', 'Unknown transition kind');
     textId(snapshotId, 'snapshotId');
@@ -544,7 +567,7 @@ export class OntologyStore {
       }).filter(change => Object.keys(change.after).length);
       const entry = {
         changeId: `chg-${sha256(`${provenance.confirmationId}\0${snapshotId}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
-        at: new Date().toISOString(), kind, subjectId: target.subjectId, snapshotId,
+        at: new Date().toISOString(), kind: dream ? 'dream_plan_progress' : kind, subjectId: target.subjectId, snapshotId,
         provenance: JSON.parse(jsonText(provenance)), changes,
         ...(added.length ? { added } : {}),
       };
