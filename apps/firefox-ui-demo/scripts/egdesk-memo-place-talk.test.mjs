@@ -61,7 +61,10 @@ test('the hand-made memo path is unchanged and does not use the helper', () => {
   const own = js.slice(js.indexOf('const root = spawnMemoCard({ point, target });') - 900, js.indexOf('const root = spawnMemoCard({ point, target });') + 300);
   assert.match(own, /revealPlacedCanvasCard\(root, placement, \{ kind: 'memo' \}\)/);
   assert.doesNotMatch(own, /memoViewSpot/);
-  assert.equal(js.split('memoViewSpot').length - 1, 1);
+  // Round q (Main): lane q-FLOWMAP reuses the free-spot finder in its own section for the flow diagram; outside that section it is still used once.
+  const flowFrom = js.indexOf('  // EGD-DESIGN-V9-FLOWMAP-JS-BEGIN'), flowTo = js.indexOf('  // EGD-DESIGN-V9-FLOWMAP-JS-END');
+  const outsideFlow = flowFrom >= 0 && flowTo > flowFrom ? js.slice(0, flowFrom) + js.slice(flowTo) : js;
+  assert.equal(outsideFlow.split('memoViewSpot').length - 1, 1);
 });
 test('no other card is moved or styled by the spawn', () => {
   assert.doesNotMatch(spawn, /\.style\.(left|top|width|height|transform)\s*=/);
