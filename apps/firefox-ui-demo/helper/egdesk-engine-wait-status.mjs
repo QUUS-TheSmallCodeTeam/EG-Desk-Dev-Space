@@ -1,0 +1,58 @@
+// Display-only. No engine handle, retry timer, interrupt or sending capability.
+const toolItems = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'collabAgentToolCall', 'webSearch', 'imageView', 'imageGeneration'])
+export function retryFact(params) {
+  const error = params?.error
+  if (!error || params.willRetry === false) return null
+  const text = [typeof error === 'string' ? error : error.message, error.additionalDetails].filter(s => typeof s === 'string').map(s => s.slice(0, 3000)).join(' ')
+  const info = error.codexErrorInfo
+  const rate = info === 'rateLimitExceeded' || ['httpConnectionFailed','responseStreamConnectionFailed','responseStreamDisconnected','responseTooManyFailedAttempts'].some(k => info?.[k]?.httpStatusCode === 429)
+  const reason = /\bmodel (?:is (?:currently )?)?at capacity\b/i.test(text) ? 'capacity' : rate || /\b(?:too many requests|rate[- ]limit(?:ed|ing| exceeded)?|(?:http(?: status)?|status code)\s*:?\s*429)\b/i.test(text) ? 'rateLimit' : null
+  if (!reason) return null
+  // Only durations explicitly tied to a retry, not unrelated numbers in a diagnostic.
+  const cue = /\b(?:retry(?:ing)?|try again|reattempt)(?:\s+(?:in|after)|-after\s*:)\s*/i.exec(text)
+  let seconds = null
+  if (cue) {
+    const rest = text.slice(cue.index + cue[0].length)
+    const number = '(\\d{1,8}(?:\\.\\d+)?)'
+    const units = new RegExp('^' + number + '\\s*(milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m)(?![a-z])', 'i')
+    const first = units.exec(rest)
+    if (first) {
+      const scale = /^m(?:s|illi)/i.test(first[2]) ? .001 : /^m/i.test(first[2]) ? 60 : 1
+      seconds = Number(first[1]) * scale
+      const tail = rest.slice(first[0].length).trimStart()
+      if (/^\d/.test(tail)) {
+        const next = units.exec(tail)
+        seconds = scale === 60 && next && /^s/i.test(next[2]) ? seconds + Number(next[1]) : null
+      }
+    } else if (/retry-after/i.test(cue[0]) && /^\d{1,8}(?:\s|$)/.test(rest)) seconds = Number.parseInt(rest, 10)
+  }
+  if (typeof error.retryAfterSeconds === 'number') seconds = error.retryAfterSeconds
+  else if (typeof error.retryAfterMs === 'number') seconds = error.retryAfterMs / 1000
+  return { reason, ...(Number.isFinite(seconds) && seconds >= 0 && Number.isSafeInteger(Math.ceil(seconds)) ? { retrySeconds: Math.ceil(seconds) } : {}) }
+}
+export function toolProgress(method, item) {
+  return (method === 'item/started' || method === 'item/completed') && toolItems.has(item?.type) || ['item/commandExecution/outputDelta', 'item/fileChange/patchUpdated', 'dynamic', 'approval'].includes(method)
+}
+export function waitMonitor({ setTimer, clearTimer, publish, active }) {
+  const entries = new WeakMap()
+  function cancel(entry) { if (entry.timer != null) clearTimer(entry.timer); entry.timer = null }
+  function show(run, fact) { run.engineWait = fact; publish(run, { wait: fact }) }
+  return {
+    accept(run) {
+      const e = { timer: null, answered: false }; entries.set(run, e)
+      e.timer = setTimer(() => { e.timer = null; if (entries.get(run) === e && !e.progress && !e.answered && active(run)) show(run, { reason: 'waiting' }) }, 60000)
+      e.timer?.unref?.()
+    },
+    retry(run, fact) {
+      const e = entries.get(run); if (!e || !active(run)) return
+      cancel(e)
+      if (!e.answered) show(run, fact); else publish(run, { wait: null, retry: fact })
+    },
+    progress(run, answer = false, ended = false) {
+      const e = entries.get(run); if (!e) return
+      cancel(e); e.progress = true; if (answer) e.answered = true
+      if (ended) entries.delete(run)
+      if (run.engineWait) { delete run.engineWait; publish(run, { wait: null }) }
+    },
+  }
+}

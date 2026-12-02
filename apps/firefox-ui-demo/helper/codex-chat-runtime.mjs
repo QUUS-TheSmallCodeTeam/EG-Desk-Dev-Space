@@ -4,6 +4,7 @@ import { boardAddresses, boardPeerReceipt, boardTurnFields, boardHasScopedResour
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { realpathSync, mkdtempSync, rmSync } from 'node:fs'
+import { retryFact, toolProgress, waitMonitor } from './egdesk-engine-wait-status.mjs'
 import { chatError, explicitFileLinks, MAX_TEXT, publicError, publicNetworkContext, publicText, validateChatCwd, verifyLocalFile } from './codex-chat-values.mjs'
 import { READ_ONLY_QA, BROWSER_BOUNDED, FIXTURE_BROWSER_QA, requestedExecutionPolicy, loadQaThreadOverrides, verifyQaNativeThread, verifyQaMcpIsolation, QA_TURN_OVERRIDES } from './codex-chat-execution-policy.mjs'
 import { classifyPublicToolError } from './codex-tool-errors.mjs'
@@ -821,7 +822,7 @@ export function placeOriginChoice({ boundBoardId = null, cardBoardId = null, boa
 }
 
 export class CodexChatRuntime {
-  constructor({ request, respond, engines = null, localCapacity = null, emit = () => {}, emitLegacy = () => {}, verifyFile = verifyLocalFile, now = Date.now, contexts = null, toolProviders = [], agentReloadReuse = false, expectedProcessConfiguration = null, store = null, requireStore = false, getOwnerKey = () => null, qaReady = () => true, getNativeContractFingerprint = () => null, getBoardPeerContract = () => null, getSteerContract = () => null, getThreadDelete = () => false, profiles = null, resolveProjectWorkspace = null, resolveRunProjectOrigin = null, mcpServerKind = null, computerControlPolicy = null, computerControlStore = null, onComputerControlChange = () => {}, hostLease = null, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = handle => clearTimeout(handle), decisionContext = null, monotonicNow = () => performance.now(), ownTools = null, roomAccount = null, engineStall = null, procedures = null, talkResults = null }) {
+  constructor({ request, respond, engines = null, localCapacity = null, emit = () => {}, emitLegacy = () => {}, verifyFile = verifyLocalFile, now = Date.now, contexts = null, toolProviders = [], agentReloadReuse = false, expectedProcessConfiguration = null, store = null, requireStore = false, getOwnerKey = () => null, qaReady = () => true, getNativeContractFingerprint = () => null, getBoardPeerContract = () => null, getSteerContract = () => null, getThreadDelete = () => false, profiles = null, resolveProjectWorkspace = null, resolveRunProjectOrigin = null, mcpServerKind = null, computerControlPolicy = null, computerControlStore = null, onComputerControlChange = () => {}, hostLease = null, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = handle => clearTimeout(handle), decisionContext = null, monotonicNow = () => performance.now(), ownTools = null, roomAccount = null, engineStall = null, engineWaitStatus = false, procedures = null, talkResults = null }) {
     this.talkResults = typeof talkResults === 'function' ? talkResults : null // flag EGDESK_TALK_RESULTS_TO_ENGINE: the bridge gives the reader only while the flag is on
     Object.assign(this, { emitEvent: emit, emitLegacy, verifyFile, now, setTimer, clearTimer, monotonicNow })
     if (resolveProjectWorkspace !== null && typeof resolveProjectWorkspace !== 'function') throw new TypeError('resolveProjectWorkspace must be a server-owned callback')
@@ -979,6 +980,10 @@ export class CodexChatRuntime {
     this.openItemVerdicts = new Map() // requestId -> { items, verdict, record, note }: what the open-item resolver decided for that message (flag decisionContext.openItems), bounded
     this.carriedInRun = new Map() // clientThreadId -> [text]: messages its run ended without acting on; they open the next turn's input
     // c33: the first-event watchdog (developer flag, default off): engineStall = { firstEventMs } | null
+    if (engineWaitStatus === true) this.waitStatus = waitMonitor({ setTimer, clearTimer,
+      active: run => this.runs.get(run.answerId) === run && run.status === 'inProgress' && !run.stopRequested && this.runConnected(run),
+      publish: (run, details) => this.emit(run, 'run.engineWait', details),
+    })
     this.engineStall = engineStall && Number.isFinite(engineStall.firstEventMs) && engineStall.firstEventMs >= 1 ? { firstEventMs: engineStall.firstEventMs } : null
     this.engineSeen = new Map() // threadId -> Set of turn ids that sent an event (bounded)
     this.engineWaiters = new Set() // { threadId, turnId, resolve }
@@ -1617,6 +1622,10 @@ export class CodexChatRuntime {
 
   emit(run, event, details = {}, itemId) {
     if (run?.clientThreadId && this.deletedConversations.has(run.clientThreadId)) return // deleted: nothing is stored or shown for it any more
+    if (this.waitStatus) {
+      if (['run.completed', 'run.stop_requested', 'run.unavailable'].includes(event)) this.waitStatus.progress(run, false, true)
+      else if (event.startsWith('message.') && (details.delta || details.text)?.trim() && details.role !== 'user' && !String(itemId || '').startsWith('egdesk-flow:')) this.waitStatus.progress(run, true)
+    }
     if (event === 'context.read.failed') {
       const failure = classifyPublicToolError({ code: details.code }, { context: true })
       details = { ...details, code: failure.code, message: failure.message }
@@ -3251,6 +3260,7 @@ export class CodexChatRuntime {
       }
       const run = this.ensureRun(cid, result?.turn?.id, context)
       if (!run) throw chatError('INVALID_TURN_RESPONSE', 'Codex did not return a turn ID', 502)
+      if (this.waitStatus && !dfLocal?.finished && !TERMINAL.has(result.turn.status)) this.waitStatus.accept(run)
       try { this.gateHookBroker()?.turnStarted({ conversationId: cid, turnId: run.runId }) } catch { /* the gate hook never affects a turn */ }
       if (ownTools) { run.ownTools = true; run.ownFolder = ownFolder; if (ownFolder) this.ownFolders.set(cid, ownFolder) }
       if (context.engineStall) run.engineStall = context.engineStall // c33: this run's first turn stayed silent and was started again
@@ -4555,8 +4565,11 @@ export class CodexChatRuntime {
     if (message?.method === 'thread/processEnded' && idText(message.params?.threadId)) { this.markProcessGap(message.params.threadId); return Promise.resolve() }
     if (message?.method === 'turn/started' && idText(message.params?.threadId)) this.resumeGapThreads.delete(message.params.threadId)
     const event = cleanNotification(message.method, message.params, engineId || this.threadEngine(idText(message.params?.threadId)))
+      || (this.waitStatus && toolProgress(message.method, message.params?.item) && idText(message.params?.item?.id) && idText(message.params?.turnId) && idText(message.params?.threadId)
+        ? { method: 'waitToolProgress', threadId: message.params.threadId, turnId: message.params.turnId } : null)
     if (!event) return Promise.resolve()
     event.inbound = inbound
+    if (this.waitStatus && event.method === 'error') event.retryFact = retryFact(message.params)
     const output = privateOutput(message.method, message.params)
     if (output) event.privateOutput = output
     if (message.method === 'item/completed' && message.params?.item?.type === 'commandExecution') {
@@ -4707,6 +4720,8 @@ export class CodexChatRuntime {
       if (!run && (event.method === 'item/started' || event.method === 'item/completed')) this.noteSubAgentItem(event.threadId, event.item)
       return
     }
+    if (this.waitStatus && event.method === 'waitToolProgress') { this.waitStatus.progress(run); return }
+    if (this.waitStatus && toolProgress(event.method, event.item)) this.waitStatus.progress(run)
     if (event.privateOutput) this.keepRunOutput(run, event)
     this.observeEngineCommand(run, event)
     this.observeUnaskedCommand(run, event)
@@ -4810,7 +4825,10 @@ export class CodexChatRuntime {
         this.emit(run, 'summary.delta', { text, delta: text.startsWith(previous) ? text.slice(previous.length) : '', itemId: event.itemId }, event.itemId)
         return
       }
-      case 'error': run.error = event.error; this.seq++; return
+      case 'error':
+        run.error = event.error; this.seq++
+        if (event.retryFact) this.waitStatus?.retry(run, event.retryFact)
+        return
     }
   }
 
@@ -7856,6 +7874,7 @@ export class CodexChatRuntime {
    * goes to context.engineStall (the run, the heartbeat). A turn that did send an event is never touched, whatever it does later.
    */
   async startTurnWatched(engine, params, slot, context = {}) {
+    if (this.waitStatus) return engine.startTurn(params, slot) // Display-only mode wins over the older interrupt-and-resend watchdog.
     if (!this.engineStall) return engine.startTurn(params, slot)
     const ms = this.engineStall.firstEventMs, cid = params.threadId
     let stalls = 0

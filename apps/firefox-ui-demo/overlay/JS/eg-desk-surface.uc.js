@@ -16195,6 +16195,19 @@
     } catch {}
   }
   // EGD-DESIGN-V9-BROWSERWAIT-JS-END
+  // EGD-DESIGN-V9-ENGINEWAIT-JS-BEGIN
+  // 승인 대기: all new copy lives here. The existing composer stop action remains unchanged.
+  const ENGINE_WAIT_COPY = Object.freeze({ waiting: '엔진 응답을 기다리고 있어요.', rateLimit: '요청이 많아 엔진 응답을 기다리고 있어요.', capacity: '선택한 모델이 혼잡해 응답을 기다리고 있어요.', delay: seconds => `엔진이 알린 재시도 대기 시간: ${seconds}초` });
+  let engineWaitOn = false;
+  function bridgeEngineWaitField(bridgeState) { engineWaitOn = bridgeState?.capabilities?.engineWaitStatus === true; return {}; }
+  function appendEngineWait(host, run) {
+    if (!engineWaitOn || designVirtualWatch?.isOn?.() !== true || !ChatState.isRunBusy(run) || !['inProgress', 'running'].includes(run.status) || run.stopRequested || run.stopPending) return;
+    const wait = run.engineWait;
+    if (!['waiting', 'capacity', 'rateLimit'].includes(wait?.reason)) return;
+    const text = ENGINE_WAIT_COPY[wait.reason] + (Number.isSafeInteger(wait.retrySeconds) && wait.retrySeconds >= 0 ? ' ' + ENGINE_WAIT_COPY.delay(wait.retrySeconds) : '');
+    host.appendChild(el('p', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-engine-wait', runId: run.runId } }, text));
+  }
+  // EGD-DESIGN-V9-ENGINEWAIT-JS-END
   // EGD-DESIGN-V9-CHATWAIT-JS-BEGIN (same flag as the long wait line, capability longWaitLine, default off; philosophy P14 P17, gap V11): a chat turn that has been running for 10 seconds shows the
   // elapsed time as m:ss (the long wait formatter above, no new word) inside the Chat card's existing run status line, and inside the working bubble when that line is out of sight (a quiet line is
   // display none, the bubble is then what the person sees). The span is inline and never wraps, digits are tabular, so only the width of that one line grows once; log and input keep their place.
@@ -17898,6 +17911,7 @@
               workScreen: typeof codexRunWorkScreenButton === 'function' ? codexRunWorkScreenButton(workingRun, { testid: 'chat-agent-work-screen' }) : null,
               ...workingAskProps(working, workingRun),
             }));
+            if (typeof appendEngineWait === 'function') appendEngineWait(messages, workingRun);
           }
           for (const row of otherWorkingRows) {
             messages.appendChild(codexAgentWorkingRow(row, {
@@ -17906,6 +17920,7 @@
               workScreen: typeof codexRunWorkScreenButton === 'function' ? codexRunWorkScreenButton(runsByKey.get(displayKey(row)), { busy: true, testid: 'chat-agent-work-screen' }) : null,
               ...workingAskProps(row, runsByKey.get(displayKey(row))),
             }));
+            if (typeof appendEngineWait === 'function') appendEngineWait(messages, runsByKey.get(displayKey(row)));
           }
           // A run with no answer shown yet keeps its count at the end of the conversation.
           const unansweredLine = workingKey && !lastAnswerOfRun.has(workingKey) ? computerUseLine(workingRun) : null;
@@ -20237,6 +20252,7 @@
           ...(typeof bridgeFlowMapField === 'function' ? bridgeFlowMapField(bridgeState) : {}), // FLOWMAP
           ...(typeof bridgeMemoryShowTalkField === 'function' ? bridgeMemoryShowTalkField(bridgeState) : {}), // EGDESK_MEMORY_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeOntologySinceField === 'function' ? bridgeOntologySinceField(bridgeState) : {}), // EGDESK_ONTOLOGY_SINCE (default off): no key
+          ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
@@ -22803,6 +22819,7 @@
           ...(typeof bridgeFlowMapField === 'function' ? bridgeFlowMapField(bridgeState) : {}), // FLOWMAP
           ...(typeof bridgeMemoryShowTalkField === 'function' ? bridgeMemoryShowTalkField(bridgeState) : {}), // EGDESK_MEMORY_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeOntologySinceField === 'function' ? bridgeOntologySinceField(bridgeState) : {}), // EGDESK_ONTOLOGY_SINCE (default off): no key
+          ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
