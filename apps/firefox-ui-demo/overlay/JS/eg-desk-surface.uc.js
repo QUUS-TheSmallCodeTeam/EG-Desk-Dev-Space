@@ -27807,8 +27807,8 @@
       } catch {}
     };
     const onCodexChange = () => {
-      if (typeof syncMemoryQuietSetting === 'function' && state.codex?.memoryQuietUi !== undefined) syncMemoryQuietSetting(activeTab, contentArea, renderDisplayTab);
       refreshDecisionOnTurnEnd();
+      if (typeof syncMemoryQuietSetting === 'function' && state.codex?.memoryQuietUi !== undefined) syncMemoryQuietSetting(activeTab, contentArea, renderDisplayTab);
       const duplicateInvalidated = syncProfileDuplicate();
       const codex = state.codex;
       const auth = codex.authStatus || {};
