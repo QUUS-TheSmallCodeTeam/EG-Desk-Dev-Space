@@ -11,7 +11,7 @@ import { claudeTurnContent } from './claude-engine-adapter.mjs'
 import { openChatStore } from './egdesk-chat-store.mjs'
 import { createPrivateQaTempDirectory } from '../scripts/egdesk-qa-platform.mjs'
 import { TALK_NOTE_KEY } from './egdesk-talk-note.mjs'
-import { TALK_RESULTS_CHARS, TALK_RESULTS_FLAG, TALK_RESULTS_HEAD, TALK_RESULTS_KEY, TALK_RESULTS_LINE_CHARS, TALK_RESULTS_MAX_LINES, TALK_RESULTS_TAIL, TALK_RESULTS_TURNS, createTalkResults, receiptLine, talkResultFacts, talkResultsBlock, talkResultsOn } from './egdesk-talk-results.mjs'
+import { TALK_RESULT_KINDS, TALK_RESULTS_CHARS, TALK_RESULTS_FLAG, TALK_RESULTS_HEAD, TALK_RESULTS_KEY, TALK_RESULTS_LINE_CHARS, TALK_RESULTS_MAX_LINES, TALK_RESULTS_TAIL, TALK_RESULTS_TURNS, createTalkResults, receiptLine, talkResultFacts, talkResultsBlock, talkResultsOn } from './egdesk-talk-results.mjs'
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const BASE = '2ccedf6e'
@@ -176,7 +176,7 @@ test('wiring (static): the bridge reads the flag, gives the reader only while it
   const server = readFileSync(path.join(appDir, 'helper/codex-bridge-server.mjs'), 'utf8')
   assert.match(server, /\.\.\.\(talkResultsOn\(\) \? \{ talkResults: input => talkResultsReader\(input\) \} : \{\}\),/)
   assert.match(server, /\.\.\.\(talkResultsOn\(\) \? \{ talkResultsToEngine: true \} : \{\}\),/)
-  assert.match(server, /shown: \(\) => \(\{ membership: boardMembershipTalk !== null, bind: boardBindTalk !== null, procedure: procedureTalkOn\(\) && procedureTalk !== null, settings: chatSettingsTalk !== null, membrain: membrainOntology !== null \}\)/)
+  assert.match(server, /shown: \(\) => \(\{ membership: boardMembershipTalk !== null, bind: boardBindTalk !== null, procedure: procedureTalkOn\(\) && procedureTalk !== null, settings: chatSettingsTalk !== null, memo: memoByTalk !== null, membrain: membrainOntology !== null \}\)/)
   // Round n (Main): a checkout without the base commit (the gate's copy) skips the static comparison, as the other lanes' checks do
   try { execFileSync('git', ['cat-file', '-e', `${BASE}^{commit}`], { cwd: appDir, stdio: 'ignore' }) } catch { t.skip('base commit not in this checkout'); return }
   const base = file => execFileSync('git', ['show', `${BASE}:apps/firefox-ui-demo/${file}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
@@ -198,4 +198,27 @@ test('MemBrain receipts (static): the time of a record is given only when asked,
   assert.match(text, /async function receipts\(\{ conversationId, times = false \} = \{\}\) \{/)
   assert.match(text, /\.\.\.\(times === true \? \{ at: row\.at \?\? null \} : \{\}\) \}/)
   assert.equal(text.split('times === true').length, 2)
+})
+
+test('memo by talk (round p, TALKQA): the memo receipts are listed like the other talk receipts, with the receipt words only and the taken-back state; off shows nothing', async t => {
+  assert.equal(TALK_RESULT_KINDS['chat.memo.talk'], 'memo')
+  const store = storeFor(t)
+  store.createConversation({ clientThreadId: 'dmm', title: 't', createdAt: 1 })
+  say(store, 'dmm', 100)
+  store.recordMemoTalk({ clientThreadId: 'dmm', runId: 'm1', answerId: 'ans-m1', action: 'create', memoId: 'memo-1', text: '메모로 남겼어요', ts: 101 })
+  say(store, 'dmm', 200)
+  store.recordMemoTalk({ clientThreadId: 'dmm', runId: 'm2', answerId: null, action: 'undo', memoId: 'memo-1', text: '메모를 지웠어요', ts: 201 })
+  const current = say(store, 'dmm', 300)
+  const window = store.listTalkReceiptWindow('dmm', { turns: 3, requestId: current })
+  assert.deepEqual(window.rows.map(r => [r.kind, r.runId, r.action, r.text]), [['chat.memo.talk', 'm1', 'create', '메모로 남겼어요'], ['chat.memo.talk', 'm2', 'undo', '메모를 지웠어요']])
+  assert.deepEqual(Object.keys(window.rows[0]).sort(), ['action', 'kind', 'runId', 'seq', 'text', 'ts'], 'no memo id, no memo text')
+  const facts = talkResultFacts({ rows: window.rows, shown: { ...ALL, memo: true } })
+  assert.deepEqual(facts.map(f => [f.flow, f.state, f.text]), [['memo', 'takenBack', '메모로 남겼어요'], ['memo', 'done', '메모를 지웠어요']])
+  assert.deepEqual(talkResultFacts({ rows: window.rows, shown: { ...ALL, memo: false } }), [])
+  assert.deepEqual(talkResultFacts({ rows: window.rows, shown: ALL }), [])
+  assert.equal(talkResultsBlock({ env: {}, facts }), null)
+  const reader = createTalkResults({ enabled: () => true, store: () => store, shown: () => ({ memo: true }) })
+  const block = await reader({ clientThreadId: 'dmm', requestId: current })
+  assert.ok(block.includes('taken back: 메모로 남겼어요') && block.includes('done: 메모를 지웠어요'))
+  assert.equal(await createTalkResults({ enabled: () => false, store: () => store, shown: () => ({ memo: true }) })({ clientThreadId: 'dmm', requestId: current }), null)
 })

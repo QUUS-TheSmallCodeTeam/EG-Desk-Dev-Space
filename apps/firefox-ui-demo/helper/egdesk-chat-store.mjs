@@ -1216,7 +1216,7 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
       const upper = own ? own.seq : Number.MAX_SAFE_INTEGER
       const marks = db.prepare("SELECT seq, ts FROM events WHERE local_conversation_id=? AND event='message.accepted' AND seq<? ORDER BY seq DESC LIMIT ?").all(id, upper, count)
       const from = marks.length === count ? marks[count - 1] : { seq: 0, ts: 0 }
-      const rows = db.prepare("SELECT seq, ts, event, details_json FROM events WHERE local_conversation_id=? AND seq>? AND seq<? AND event IN ('chat.card.board.talk','chat.board.talk','chat.procedure.talk','chat.settings.talk') ORDER BY seq ASC LIMIT 200").all(id, from.seq, upper)
+      const rows = db.prepare("SELECT seq, ts, event, details_json FROM events WHERE local_conversation_id=? AND seq>? AND seq<? AND event IN ('chat.card.board.talk','chat.board.talk','chat.procedure.talk','chat.settings.talk','chat.memo.talk') ORDER BY seq ASC LIMIT 200").all(id, from.seq, upper)
         .map(r => { const d = parse(r.details_json); return d && typeof d.runId === 'string' && typeof d.text === 'string' ? { kind: r.event, seq: r.seq, ts: r.ts, runId: d.runId, action: typeof d.action === 'string' ? d.action : null, text: d.text } : null }).filter(Boolean)
       return { fromTs: from.ts, rows }
     },
