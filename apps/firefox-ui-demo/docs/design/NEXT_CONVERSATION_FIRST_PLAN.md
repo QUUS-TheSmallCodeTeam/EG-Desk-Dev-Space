@@ -222,6 +222,42 @@
 
 덧붙임: 절차 질문의 ${종류}는 `CONFIRM_KIND_WORDS`의 제출, 결제, 삭제 가운데 하나다(모르는 값이면 제출). 소속 영수증의 (을/를)은 카드 이름의 받침에 따라 코드가 고른다(`objectParticle`). 상수가 있는 파일: `helper/egdesk-membrain-auto.mjs`, `helper/egdesk-chat-settings-talk.mjs`, `helper/egdesk-board-bind-talk.mjs`, `helper/egdesk-board-membership-talk.mjs`, `overlay/resources/EGDeskThreadRouting.sys.mjs`, `EGDeskMembrainOntology.sys.mjs`, `EGDeskProcedureView.sys.mjs`, `EGDeskChatStatusView.sys.mjs`, `EGDeskChatState.sys.mjs`, `EGDeskRestoreCard.sys.mjs`, `overlay/resources/egdesk-terminal-init.js`.
 
+### 라운드 p 후반 상태 (2026-12-02 14:15 KST 기준)
+
+밀어 둔 곳은 0f753a38까지다(int/n). 모든 묶음의 시험 실패는 1건으로 알려진 기준선 "server serves UTF-8 files ... (child process)"뿐이다. 묶음 p-12는 10622개 중 10483개 통과, git에 기대는 시험은 84개 파일 840개 중 838개 통과다. "실창 확인"은 Main이 오늘 실제 창에서 실제 모델로 본 것만이고 그 밖은 "실창 확인 전"이다. 빈 곳 표와 잰 시간은 `EGDESK_UIUX_PHILOSOPHY.md`의 "빈 곳 진행 상태 추가 (라운드 p 후반)"와 "우리 화면에서 잰 시간"에 있다.
+
+실창 확인(13:10 이후 추가):
+
+| 레인 | 본 것 | 커밋 |
+|---|---|---|
+| READYALL | 결정 모드를 끄면 말 기능 8개가 사라지고, 켜면 돌아옴 | 3221a084 |
+| STATESHAPE | 선택된 카드가 3px 바뀜 고리가 도는 동안에도 1px 선택 줄을 유지하고 고리는 약 1.3초 뒤 사라짐 | ddabd671, 35f5f892 |
+| ONTOREC | "Agent 전용 기록" 줄이 "... RAM · 사실 · 참고로 ... 32GB야."(옅게 0.5)와 "... 64GB야."(보통)로 읽힘. 바뀐 RAM 사실은 이름 겹침으로 안 잡힘. 남은 "이름 겹침 Tau Gears"는 같은 이름의 실제 개념 둘(Agent 전용 하나, 공통 하나)이라 맞는 발견 | 24025404 |
+| SHOWNOTTELL2 | A: 창에서 첫 휠 뒤 온톨로지 힌트가 사라짐. B: 복원된 터미널 카드의 두 문장이 점선 상자와 ">"로 바뀌고 단추는 그대로. C(부분 기록 줄)는 실창 확인 전(보여 주는 열린 대화가 없었음) | cffdf7d6 |
+| MBSEEN | MemBrain은 이 창이 진행 중으로 본 턴만 제안함. 다시 시작한 뒤 50초 동안 옛 턴의 영수증 없음, 새 사실은 영수증 정확히 1건 | 56de002d, 86c29bc6 |
+| RCPTVALUE(`EGDESK_RECEIPT_VALUE`) | 영수증이 "온톨로지에 기록했어요: 프린터 토너 · 새 대상 · 사실 · 참고로 프린터 토너는 3층 창고에 있어."로 읽힘. 좁은 Chat 카드에서는 두 줄로 접힘 | 2f434bc7, 353c2c80, 7d1e733f |
+| MEMOFIX 초점과 답 | 앞선 묶음에서 확인(위 13:10 표) | 2f2e8e60, 3672435c |
+| 주인 플래그만 켠 점검 | 주인의 60개 플래그만(772f5aab): 시작할 때 판단 0번, 보통 질문은 22초에 답함, 카드 이동 없음, 다리 오류 없음 | 772f5aab |
+| 서투른 사람 점검 | 오타를 Backspace로 고치고 Enter를 두 번 눌러도 메시지는 정확히 1건. 카드를 집지 않은 상태의 휠은 카드 목록이 아니라 Desk를 움직임(Desk 모델대로이고 사람이 먼저 카드를 눌러야 함) | 없음 |
+
+합쳐짐, 실창 확인은 부분:
+
+| 레인 | 확인한 것과 못 한 것 | 커밋 |
+|---|---|---|
+| MEMUSED2(`EGDESK_MEMORY_USED_FACTS`) | 표시가 결정 맥락이 그 턴에 붙인 MemBrain 사실 수를 셈. 시험 대화는 값이 이미 대화에 있어 붙은 사실 0개라 표시가 없었음(맞는 동작). 사실이 붙는 경우는 실창 확인 전 | fa809492, 21bd0fed |
+| MEMOFLY(`EGDESK_MEMO_BY_TALK`) | 실제 시험에서 메모가 화면 밖에 놓여 점이 날지 않았고(설계대로) 기존 reveal이 카메라를 옮김. 점이 나는 경우는 실창 확인 전 | c51a5f33, b1291d8a |
+
+HASPERF 후속: 재 보고 바꾸지 않음. 카드 16장 위에서 포인터를 6초 움직일 때 프레임 간격 중앙값 8.3ms, p99 9.3ms, 33ms 넘는 프레임 0(단일 관측). HASLITE는 필요하지 않다.
+
+도구: 검토 도구의 영수증 열기 검사는 너무 엄격해서 의도한 짝 reveal 카메라 이동을 실패로 본다. 배치 검사는 되돌리기와 함께 통과했다.
+
+13:10 이후 새 플래그(모두 기본 꺼짐): `EGDESK_MEMORY_USED_FACTS`, `EGDESK_RECEIPT_VALUE`. 13:10 이후 승인을 기다리는 새 문구는 없다.
+
+사람 결정 필요: 13:10 목록 그대로, 그리고 두 가지가 더 있다.
+
+- 물어본 Chat 카드가 Board 전환으로 화면 밖에 가는 것을 어떻게 할지
+- 말로 만든 메모를 화면 밖에 놓아도 되는지(그러면 카메라가 움직임) 아니면 보이는 빈 자리를 우선할지
+
 ## 0. 공통 약속
 
 - 모든 변경은 플래그 뒤에 두고 끔이면 지금과 같다. 플래그 이름은 가칭이다.
