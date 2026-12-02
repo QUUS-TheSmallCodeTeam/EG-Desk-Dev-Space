@@ -110,9 +110,9 @@ test('impossible removal, occupied id and existing Chat retain the record for th
   w.document.querySelector = () => ({}); w.key(); assert.deepEqual(w.events, []); assert.deepEqual(w.api.session().stack, [c.record]);
   w.document.querySelector = () => null; w.key(); assert.deepEqual(w.events, [c.record, 'show']);
 });
-test('click capture and Desk shortcut use reopenNewest; chip is within Dock hit row', () => {
+test('click capture and Desk shortcut use reopenNewest without a second chip handler', () => {
   for (const fn of ['reopenClick','reopenKey']) assert.match(block.split('function '+fn+'(')[1].split('\n  function ')[0], /reopenNewest\(\)/);
-  assert.doesNotMatch(css.split('/* EGD-DESIGN-V9-REOPEN-BEGIN */')[1].split('/* EGD-DESIGN-V9-REOPEN-END */')[0], /position: absolute/);
+  assert.doesNotMatch(block.split("const chip = el('button'")[1].split('dock.appendChild')[0], /onclick/);
 });
 test('refresh only memos still anchored to the restored id', () => {
   const w = world(), c = w.card('c'), memo = id => ({ _memoRecord: { anchor: { kind: 'card', cardId: id } } });
@@ -121,7 +121,7 @@ test('refresh only memos still anchored to the restored id', () => {
 test('REOPEN2 off identity: unchanged neighbors and hooks in lane and base commits', t => {
   const show = (hash,p) => execFileSync('git',['show',hash+':apps/firefox-ui-demo/'+p], {cwd:root,encoding:'utf8',maxBuffer:1<<27,stdio:['ignore','pipe','ignore']});
   for (const [p,start,end] of [[jsPath,'  // EGD-DESIGN-V9-REOPEN-JS-BEGIN','  // EGD-DESIGN-V9-REOPEN-JS-END'],[cssPath,'/* EGD-DESIGN-V9-REOPEN-BEGIN */','/* EGD-DESIGN-V9-REOPEN-END */']]) {
-    let base, lane; try { base = show('2d283ec2', p); lane = show('b1558b11', p); } catch { return t.skip('history unavailable'); }
+    let base, lane; try { base = show('2d283ec2', p); lane = show('75fdc0db', p); } catch { return t.skip('history unavailable'); }
     const outside = text => { const i = text.indexOf(start), j = text.indexOf(end,i); assert.ok(i > 0 && j > i);
       return [text.slice(i-800,i),text.slice(j,j+800),...text.split('\n').filter(l => l.includes('// EGDESK_REOPEN_CLOSED'))]; };
     assert.deepEqual(outside(lane),outside(base));
