@@ -18,9 +18,10 @@ export const NATIVE_SCHEMA_VERSION = '0.160.1'
 // measured on it (scripts/real-engine/codex-qa-isolation-check.mjs: the bounded
 // thread proofs held; read-only + offline refused writes inside and outside the
 // folder and the network, with working write and network controls).
-const CONTEXT_CONTRACT_VERSIONS = new Set(['0.157.1', '0.160.1', '0.162.1', '0.163.0-alpha.10.2', '0.171.0-alpha.13'])
+// The alpha.13.2 probe fixture and upstream omission semantics are recorded in docs/decision-loop/reports/round-q/q-engine.md.
+const CONTEXT_CONTRACT_VERSIONS = new Set(['0.157.1', '0.160.1', '0.162.1', '0.163.0-alpha.10.2', '0.171.0-alpha.13', '0.171.0-alpha.13.2'])
 // Generated schema shape alone does not verify effective isolation for QA.
-const QA_POLICY_CONTRACT_VERSIONS = new Set(['0.160.1', '0.163.0-alpha.10.2', '0.171.0-alpha.13'])
+const QA_POLICY_CONTRACT_VERSIONS = new Set(['0.160.1', '0.163.0-alpha.10.2', '0.171.0-alpha.13', '0.171.0-alpha.13.2'])
 
 // SUB-13: ordinary Chat follows a version range instead of the exact sets
 // above, so an automatic CLI update keeps Chat running and the screen says

@@ -86,6 +86,7 @@ test('read-only QA is explicit, verifies native thread and MCP isolation before 
   const h = qaHarness({ contexts })
   const accepted = await h.chat.send({ message: 'Read fixture and run a safe nonce command', requestId: 'qa-1', executionPolicy: { mode: 'readOnlyQa' }, attachments: [{ name: 'fixture' }], contextCapabilities: { read: true } })
   const start = h.calls.find(call => call.method === 'thread/start').params
+  assert.equal(Object.hasOwn(start, 'daybreakProgramPropagationEnrolled'), false)
   const turn = h.calls.find(call => call.method === 'turn/start').params
   assert.equal(start.sandbox, 'read-only')
   assert.equal(start.approvalPolicy, 'never')
@@ -125,6 +126,7 @@ test('ordinary Chat does not apply QA MCP or plugin overrides to its native thre
   const h = qaHarness()
   await h.chat.send({ message: 'Ordinary work retains its existing native configuration' })
   assert.equal(h.calls.some(call => call.method === 'config/read' || call.method === 'mcpServerStatus/list'), false)
+  assert.equal(Object.hasOwn(h.calls.find(call => call.method === 'thread/start').params, 'daybreakProgramPropagationEnrolled'), false)
   // Only the ordinary Agent-question opt-in; no QA MCP, plugin or web overrides.
   assert.deepEqual(h.calls.find(call => call.method === 'thread/start').params.config, { features: { default_mode_request_user_input: true } })
 })
@@ -282,6 +284,7 @@ test('ordinary Browser attachment keeps immutable Context read without live Brow
   assert.equal(run.accepted, true)
   assert.equal(Object.hasOwn(run, 'executionPolicy'), false)
   const start = h.calls.find(call => call.method === 'thread/start').params
+  assert.equal(Object.hasOwn(start, 'daybreakProgramPropagationEnrolled'), false)
   assert.equal(Object.hasOwn(start, 'sandbox'), false)
   assert.equal(Object.hasOwn(start, 'approvalPolicy'), false)
   assert.deepEqual(start.dynamicTools.map(spec => spec.name).filter(name => name.startsWith('egdesk_browser_')), [])
@@ -2369,6 +2372,7 @@ test('project workspace: server cwd does not widen bounded QA permissions', asyn
   const h = qaHarness({ resolveProjectWorkspace: async () => ({ ...projectWorkspace(), absolutePath: '/work' }) })
   await h.chat.send({ message: 'Read the project', clientThreadId: 'room-1', executionPolicy: { mode: 'readOnlyQa' }, allowedRoots: ['/'] })
   const start = h.calls.find(call => call.method === 'thread/start').params
+  assert.equal(Object.hasOwn(start, 'daybreakProgramPropagationEnrolled'), false)
   const turn = h.calls.find(call => call.method === 'turn/start').params
   assert.equal(start.cwd, '/work')
   assert.equal(start.sandbox, 'read-only')
