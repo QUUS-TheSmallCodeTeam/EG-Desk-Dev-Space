@@ -353,7 +353,7 @@ test('back to the conversation: a Chat card on screen leaves the camera as it is
   assert.deepEqual(chat, { x: 300, y: 80, width: 440, height: 560 })
   const back = surface.slice(surface.indexOf('function revealRecordChatCard()'), surface.indexOf('const ontologyRecordLinks = Object.freeze'))
   assert.match(back, /SurfaceState\.revealRectPan\(persistentEntityGeometry\(card\), safeViewportRect\(\), \{ pan: state\.panTarget, zoom: state\.zoomTarget \}\)/)
-  assert.match(back, /if \(!pan \|\| \(pan\.x === state\.panTarget\.x && pan\.y === state\.panTarget\.y\)\) return false;\n\s+state\.setCanvasPanTarget\?\.\(pan\);/, 'no move when the pan is the same; a pan only (smooth), never a zoom')
+  assert.match(back, /if \(!pan \|\| \(pan\.x === state\.panTarget\.x && pan\.y === state\.panTarget\.y\)\) return false;\n(?:\s+if \(typeof jumpBackRemember === 'function'\) jumpBackRemember\(\);[^\n]*\n)?\s+state\.setCanvasPanTarget\?\.\(pan\);/, 'no move when the pan is the same; a pan only (smooth), never a zoom; round p batch 12 JUMPBACK may add one guarded remember line right before the pan')
   assert.doesNotMatch(back, /setCanvasViewportTarget|style\.(left|top|width|height)\s*=/, 'no zoom, no card geometry written')
   // order: the conversation, then the camera, then (after the camera has arrived) the scroll and the ring
   assert.ok(back.indexOf('openCodexThreadFromRailSearch(thread.id)') < back.indexOf('if (revealRecordChatCard())') && back.indexOf('if (revealRecordChatCard())') < back.indexOf('applyChatAnswerReveal();'))

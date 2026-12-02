@@ -1596,6 +1596,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_RECEIPT_VALUE === 'on' ? { receiptValue: true } : {}),
         // Flag EGDESK_MEMORY_SOURCE_LINK (default off): a '기억 근거' row that was delivered to exactly one saved answer links back to that answer.
         ...(process.env.EGDESK_MEMORY_SOURCE_LINK === 'on' ? { memorySourceLink: true } : {}),
+        // Flag EGDESK_JUMP_BACK (default off): the receipt link to a memo, the talk 'show me' reveal and the record link to the Chat card remember the view they leave, so the zoom bar's back button returns; the button is reached by one short flight.
+        ...(process.env.EGDESK_JUMP_BACK === 'on' ? { jumpBack: true } : {}),
         // Flag EGDESK_RUN_PROJECT_BY_TALK (default off): the screen hides the run project chip behind one origin line and asks before a send whether the message names another project.
         ...(runProjectTalk && decisionUsable() ? { runProjectTalk: true } : {}),
         // Flag EGDESK_MEMO_ASK_BY_TALK (default off): a memo question names its Agent with @이름 and the picker hides.

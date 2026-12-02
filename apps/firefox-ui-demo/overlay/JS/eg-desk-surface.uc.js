@@ -6012,6 +6012,36 @@
     return source => revealChatAnswer({ conversationId: source?.conversationId, answerId: source?.answerId });
   }
   // EGD-DESIGN-V9-MEMSOURCE-JS-END
+  // EGD-DESIGN-V9-JUMPBACK-JS-BEGIN (round p batch 12 lane JUMPBACK; philosophy Desk experience first / P11 / P17; flag EGDESK_JUMP_BACK, capability jumpBack, default off):
+  // three explicit jumps the person asked for (the quiet receipt link to a memo, the talk 'show me' reveal, the record/evidence link to the Chat card) remember the camera view right
+  // before they move it, so the zoom bar's back button returns to exactly where the person was. A jump that does not move the camera remembers nothing (the existing rememberIfMoved).
+  // Show, not tell: when the button becomes available through such a jump, the FLY dot flies from the middle of the safe area (the place being left) to the button and the button gets the
+  // arrive mark once (reduced motion: the mark only; look off: no dot, no mark). Flag off: no key, no call, the old disabled title. Nothing else (spawns, Board switches, restores) changes.
+  // Without the capability no key is added; once it was on, a later off is written as false.
+  const JUMP_BACK_TEXT = Object.freeze({ disabled: '돌아갈 자리가 없습니다 \u2014 다른 곳으로 이동한 뒤에 쓸 수 있습니다' }); // one new sentence, not approved yet
+  function bridgeJumpBackField(bridgeState) {
+    const on = bridgeState?.capabilities?.jumpBack === true;
+    const field = on || state.codex?.jumpBackUi !== undefined ? { jumpBackUi: on } : {};
+    if ('jumpBackUi' in field && state.codex?.jumpBackUi !== on) Promise.resolve().then(() => { try { state.syncCanvasReturnButton?.(); } catch { /* the bar is not built yet */ } });
+    return field;
+  }
+  const jumpBackOn = () => state.codex?.jumpBackUi === true;
+  // Right before the caller moves the camera: the existing remember (it keeps the view only when the camera really went somewhere else).
+  function jumpBackRemember() {
+    try { return jumpBackOn() && typeof state.rememberCanvasReturnView === 'function' ? state.rememberCanvasReturnView({ jump: true }) === true : false; } catch { return false; }
+  }
+  // The disabled title of the back button: the new sentence with the flag on, the given (old) one otherwise.
+  function jumpBackTitle(title) { return jumpBackOn() ? JUMP_BACK_TEXT.disabled : title; }
+  // The flight: from the middle of the safe area to the button, then the arrive mark (the FLY helper decides reduced motion, off screen ends and the look).
+  function jumpBackFly(button) {
+    try {
+      if (!jumpBackOn() || !flyFxOn() || !button?.isConnected) return false;
+      const safe = safeViewportRect();
+      const from = { getBoundingClientRect: () => ({ left: (safe.left + safe.right) / 2 - 0.5, top: (safe.top + safe.bottom) / 2 - 0.5, width: 1, height: 1 }) };
+      return flyFx()?.fly({ from, to: button, kind: 'board', arriveAt: () => button }) === true;
+    } catch { return false; }
+  }
+  // EGD-DESIGN-V9-JUMPBACK-JS-END
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
@@ -7322,6 +7352,7 @@
       if (!card || state.panModifier) return false;
       const pan = SurfaceState.revealRectPan(persistentEntityGeometry(card), safeViewportRect(), { pan: state.panTarget, zoom: state.zoomTarget });
       if (!pan || (pan.x === state.panTarget.x && pan.y === state.panTarget.y)) return false;
+      if (typeof jumpBackRemember === 'function') jumpBackRemember(); // EGDESK_JUMP_BACK (default off): the view the person leaves
       state.setCanvasPanTarget?.(pan);
       return true;
     } catch { return false; }
@@ -14658,7 +14689,7 @@
       let moved = false;
       if (!isCardFullscreen(view)) {
         const plan = showByTalkPlan(view);
-        if (plan.moved) { state.setCanvasPanTarget?.(plan.pan); moved = true; }
+        if (plan.moved) { if (typeof jumpBackRemember === 'function') jumpBackRemember(); /* EGDESK_JUMP_BACK (default off) */ state.setCanvasPanTarget?.(plan.pan); moved = true; }
         view.style.zIndex = String(++cardZ); // to the front: stacking only
       }
       const ring = () => { try { if (view.isConnected && typeof talkFxApplied === 'function') talkFxApplied('show', { view }); } catch {} };
@@ -14862,7 +14893,7 @@
       if (!view?.isConnected || state.panModifier || isCardFullscreen(view)) return false;
       let moved = false;
       const pan = SurfaceState.revealRectPan(persistentEntityGeometry(view), safeViewportRect(), { pan: state.panTarget, zoom: state.zoomTarget });
-      if (pan && Number.isFinite(pan.x) && Number.isFinite(pan.y) && (pan.x !== state.panTarget.x || pan.y !== state.panTarget.y)) { state.setCanvasPanTarget?.(pan); moved = true; }
+      if (pan && Number.isFinite(pan.x) && Number.isFinite(pan.y) && (pan.x !== state.panTarget.x || pan.y !== state.panTarget.y)) { if (typeof jumpBackRemember === 'function') jumpBackRemember(); /* EGDESK_JUMP_BACK (default off) */ state.setCanvasPanTarget?.(pan); moved = true; }
       view.style.zIndex = String(++cardZ); // to the front: stacking only
       const ring = () => { try { if (view.isConnected && typeof talkFxApplied === 'function') talkFxApplied('show', { view }); } catch {} };
       if (designVirtualWatch?.isOn?.() === true) { if (moved) window.setTimeout(ring, recordCameraSettleMs()); else ring(); }
@@ -19744,6 +19775,7 @@
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
           ...(typeof bridgeMemorySourceField === 'function' ? bridgeMemorySourceField(bridgeState) : {}), // EGDESK_MEMORY_SOURCE_LINK (default off): no key without the capability
+          ...(typeof bridgeJumpBackField === 'function' ? bridgeJumpBackField(bridgeState) : {}), // EGDESK_JUMP_BACK (default off): no key without the capability
           ...bridgeBoardDrawField(bridgeState),
           ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
@@ -22292,6 +22324,7 @@
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
           ...(typeof bridgeMemorySourceField === 'function' ? bridgeMemorySourceField(bridgeState) : {}), // EGDESK_MEMORY_SOURCE_LINK (default off): no key without the capability
+          ...(typeof bridgeJumpBackField === 'function' ? bridgeJumpBackField(bridgeState) : {}), // EGDESK_JUMP_BACK (default off): no key without the capability
             ...bridgeBoardDrawField(bridgeState),
             ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
@@ -33774,19 +33807,22 @@
     function syncReturnButton() {
       const view = ViewportExtras.returnButtonView(returnView.available(currentCameraTarget()));
       if (zoomReturnButton.disabled !== view.disabled) zoomReturnButton.disabled = view.disabled;
+      if (view.disabled && typeof jumpBackTitle === 'function') view.title = jumpBackTitle(view.title); // EGDESK_JUMP_BACK (default off): the disabled title without the list of three
       if (zoomReturnButton.title !== view.title) {
         zoomReturnButton.title = view.title;
         zoomReturnButton.setAttribute('aria-label', view.title);
       }
     }
-    state.rememberCanvasReturnView = () => {
+    state.syncCanvasReturnButton = syncReturnButton; // EGDESK_JUMP_BACK: the title is read again when the capability arrives
+    state.rememberCanvasReturnView = options => {
       if (state.cardFullscreen?.cardId || state.surface.initialBrowserFocus || state.surface.restoring) return false;
       // The caller moves the camera right after this call; keep the view
       // only when that move really went somewhere else.
       const before = currentCameraTarget();
       Promise.resolve().then(() => {
-        returnView.rememberIfMoved(before, currentCameraTarget());
+        const kept = returnView.rememberIfMoved(before, currentCameraTarget());
         syncReturnButton();
+        if (kept && options?.jump === true && typeof jumpBackFly === 'function') jumpBackFly(zoomReturnButton); // EGDESK_JUMP_BACK (default off): the back button becomes available through a jump
       });
       return true;
     };
