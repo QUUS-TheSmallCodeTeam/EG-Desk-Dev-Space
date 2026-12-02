@@ -6386,9 +6386,29 @@
 
   // Local, original 24-unit outline geometry shared by Desk chrome, live
   // windows, and semantic projections. No remote icon font or copied asset.
+  // EGD-DESIGN-V9-BOARDOPENICON-JS-BEGIN
+  const boardOpenOriginalIcons = new WeakMap();
+  function syncBoardOpenIcon(button, on) {
+    if (!button?.firstElementChild) return;
+    const original = boardOpenOriginalIcons.get(button);
+    if (on && !original) {
+      boardOpenOriginalIcons.set(button, button.firstElementChild);
+      button.replaceChild(deskIcon('boardOpen'), button.firstElementChild);
+    } else if (!on && original) {
+      button.replaceChild(original, button.firstElementChild);
+      boardOpenOriginalIcons.delete(button);
+    }
+  }
+  function bridgeBoardOpenIconField(bridgeState) {
+    const on = bridgeState?.capabilities?.boardOpenIcon === true;
+    if (on || state.codex?.boardOpenIconUi === true) syncBoardOpenIcon(document.querySelector('.egd-rail-restore-btn'), on);
+    return on || state.codex?.boardOpenIconUi !== undefined ? { boardOpenIconUi: on } : {};
+  }
+  // EGD-DESIGN-V9-BOARDOPENICON-JS-END
   const DESK_ICON_SHAPES = {
     chat: [['path', { d: 'M20.5 11.5c0 4.1-3.8 7.4-8.5 7.4-1.2 0-2.4-.2-3.5-.7L4 20l1.3-4.2a7 7 0 0 1-1.8-4.3C3.5 7.4 7.3 4 12 4s8.5 3.4 8.5 7.5Z' }]],
     file: [['path', { d: 'M6 3.5h8l4.5 4.5v11a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 19V5A1.5 1.5 0 0 1 6 3.5Z' }], ['path', { d: 'M14 3.5V8h4.5M8 12h7.5M8 15.5h7.5' }]],
+    boardOpen: [['path', { d: 'M3 17V6a1 1 0 0 1 1-1h5l2 2h7v3M3 19l3-8h15l-3 8ZM10 11l-3 8' }]], // EGDESK_BOARD_OPEN_ICON: open folder, Board divider
     folder: [['path', { d: 'M3.5 7a2 2 0 0 1 2-2h4.3l2 2H18.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z' }]],
     ontology: [['circle', { cx: '12', cy: '4', r: '2' }], ['circle', { cx: '5', cy: '18', r: '2' }], ['circle', { cx: '19', cy: '18', r: '2' }], ['path', { d: 'm11 6-5 10m7-10 5 10M7 18h10' }]],
     browser: [['circle', { cx: '12', cy: '12', r: '9' }], ['path', { d: 'M3 12h18M12 3c-2.7 2.5-4 5.5-4 9s1.3 6.5 4 9c2.7-2.5 4-5.5 4-9s-1.3-6.5-4-9Z' }]],
@@ -13771,6 +13791,7 @@
     rail.appendChild(left);
     rail.appendChild(center);
     rail.appendChild(right);
+    if (typeof syncBoardOpenIcon === 'function' && state.codex?.boardOpenIconUi === true) syncBoardOpenIcon(right.querySelector('.egd-rail-restore-btn'), true); // EGDESK_BOARD_OPEN_ICON
     queueMicrotask(syncViewportAgendaRail);
     queueMicrotask(syncDeskRecordStatus);
     return rail;
@@ -20053,6 +20074,7 @@
           ...(typeof bridgeJumpBackField === 'function' ? bridgeJumpBackField(bridgeState) : {}), // EGDESK_JUMP_BACK (default off): no key without the capability
           ...(typeof bridgeSpawnBackField === 'function' ? bridgeSpawnBackField(bridgeState) : {}), // EGDESK_SPAWN_BACK (default off): no key without the capability
           ...(typeof bridgeReopenClosedField === 'function' ? bridgeReopenClosedField(bridgeState) : {}), // EGDESK_REOPEN_CLOSED
+          ...(typeof bridgeBoardOpenIconField === 'function' ? bridgeBoardOpenIconField(bridgeState) : {}), // EGDESK_BOARD_OPEN_ICON
           ...bridgeBoardDrawField(bridgeState),
           ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
@@ -22607,6 +22629,7 @@
           ...(typeof bridgeJumpBackField === 'function' ? bridgeJumpBackField(bridgeState) : {}), // EGDESK_JUMP_BACK (default off): no key without the capability
           ...(typeof bridgeSpawnBackField === 'function' ? bridgeSpawnBackField(bridgeState) : {}), // EGDESK_SPAWN_BACK (default off): no key without the capability
           ...(typeof bridgeReopenClosedField === 'function' ? bridgeReopenClosedField(bridgeState) : {}), // EGDESK_REOPEN_CLOSED
+          ...(typeof bridgeBoardOpenIconField === 'function' ? bridgeBoardOpenIconField(bridgeState) : {}), // EGDESK_BOARD_OPEN_ICON
             ...bridgeBoardDrawField(bridgeState),
             ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
