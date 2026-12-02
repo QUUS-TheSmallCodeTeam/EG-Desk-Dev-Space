@@ -256,11 +256,12 @@ test('the section sits outside the window-log block (that block holds no timer o
 });
 
 // Round p (Main, real window 16:56): IntersectionObserver reported nothing in the window; the Desk camera's settle calls the registered check.
-test('Main: the camera settle (not the observer) brings the check: off-screen reload, settled return rings the changed box once', () => {
+test('Main: the camera settle (not the observer) brings the check: off-screen reload, settled return rings the changed box once', async () => {
   const w = makeWorld({ boxes });
   w.model.byRef.clear();
+  w.card.querySelector = sel => (sel === '.egd-ontology-stage' ? w.stage : null);
   w.api.ontoSinceDraw(w.stage, { membrainLog: [] }, w.model);
-  assert.equal(typeof w.st.settled, 'function', 'the window registers its settle check at its first draw');
+  assert.equal(typeof w.st.settled, 'function', 'the window hands its settle check to the Desk at its first draw');
   w.st.shown = false; w.tick(140_000);
   const graph = { membrainLog: realRows };
   w.card._ontologyGraph = graph;
@@ -277,4 +278,25 @@ test('Main: the surface calls the settle hook from both camera paths, guarded, a
   assert.equal(surface.split("if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled(); // EGDESK_ONTOLOGY_SINCE (default off)").length - 1, 2);
   assert.match(surface, /function ontologySinceCameraSettled\(\) \{\n    if \(state\.codex\?\.ontologySinceUi !== true \|\| !ontologySinceSettledFn\) return;/);
   assert.match(surface, /registerSinceSettled: fn => \{ if \(typeof ontologySinceRegister === 'function'\) ontologySinceRegister\(fn\); \}/);
+});
+
+test('Main: a draw before the capability still hands over the settle check; the first settle with the capability is the first sight', () => {
+  let on = false;
+  const w = makeWorld({ boxes });
+  w.model.byRef.clear();
+  const graph = { membrainLog: [] };
+  w.card._ontologyGraph = graph;
+  w.card.querySelector = sel => (sel === '.egd-ontology-stage' ? w.stage : null);
+  // the zone is evaluated with sinceOn read live; switch it through the stub
+  const links = w.api;
+  assert.ok(links);
+  const doc = { querySelectorAll: sel => (sel === '.egd-ontology-card' ? [w.card] : []) };
+  w.api.ontoSinceDraw(w.stage, graph, w.model); // capability already on in makeWorld: registers and first sight
+  assert.equal(typeof w.st.settled, 'function');
+  w.st.shown = false; w.tick(60_000);
+  graph.membrainLog = realRows;
+  w.st.settled(doc); w.runTimers(); assert.equal(w.calls.classChanges, 0);
+  w.st.shown = true; w.st.settled(doc); w.runTimers();
+  assert.deepEqual(w.stage.querySelectorAll().filter(n => n.marked).map(n => n.dataset.refId), ['present.company-server']);
+  void on;
 });

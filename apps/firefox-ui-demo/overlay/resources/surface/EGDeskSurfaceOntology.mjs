@@ -575,23 +575,24 @@ export function createOntologyZone(deps) {
     try { observer.observe(card); Object.defineProperty(card, '_ontoSinceWatch', { enumerable: false, value: observer }); } catch { /* no watch */ }
   }
   function ontoSinceDraw(stage, graph, model) {
+    if (!ontoSinceRegistered) { ontoSinceRegistered = true; try { recordLinks?.registerSinceSettled?.(ontoSinceSettled); } catch { /* the draw still checks */ } }
     const card = stage.closest?.('.egd-ontology-card');
     if (!card || !ontoSinceActive(stage)) return;
     ontoSinceWatch(card, stage);
-    try { Object.defineProperty(card, '_ontoSinceStage', { value: stage, configurable: true, enumerable: false }); } catch { /* no settle check for this card */ }
-    if (!ontoSinceRegistered) { ontoSinceRegistered = true; try { recordLinks?.registerSinceSettled?.(ontoSinceSettled); } catch { /* the draw still checks */ } }
     ontoSinceCheck(card, stage, graph, model);
   }
   // Round p (Main, real window 16:56): an IntersectionObserver on the card reported nothing in this window (not even its first entry), so the
   // Desk tells the window when its camera has settled and every drawn Ontology window is checked then (same check, same seen moment).
-  let ontoSinceRegistered = false;
+  // The window may have been drawn before the capability arrived (its draw then did nothing else), so the stage is found from the card, and the
+  // settle check is handed to the Desk at the first draw whatever the capability (the Desk runs it only with the capability on).
   function ontoSinceSettled(doc) {
     for (const card of doc?.querySelectorAll?.('.egd-ontology-card') || []) {
-      const stage = card._ontoSinceStage;
+      const stage = card.querySelector?.('.egd-ontology-stage');
       if (!stage || !card.isConnected || !card._ontologyGraph || !ontoSinceActive(stage)) continue;
       try { ontoSinceCheck(card, stage, card._ontologyGraph, getOntologyModel(card._ontologyGraph)); } catch { /* display only */ }
     }
   }
+  let ontoSinceRegistered = false;
   // EGD-DESIGN-V9-ONTOSINCE-JS-END
   const {
     ONTOLOGY_GRAPH_URL,
