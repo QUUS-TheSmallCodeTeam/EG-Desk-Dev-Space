@@ -149,7 +149,7 @@ export function linkReceipt(block, stored, open) {
   if (!words || typeof words.setAttribute !== 'function' || typeof words.addEventListener !== 'function') return null;
   const go = ev => { try { ev?.stopPropagation?.(); ev?.preventDefault?.(); } catch { /* a plain call */ } try { open(link); } catch { /* opening is best effort; the line stays */ } };
   try { words.classList?.add('egd-codex-receipt-link'); } catch { /* the class only carries the look */ }
-  words.setAttribute('role', 'link'); words.setAttribute('tabindex', '0'); words.setAttribute('title', typeof stored.detail === 'string' && stored.detail ? stored.detail + '\n' + RECORD_LINK_TEXT.openHint : RECORD_LINK_TEXT.openHint); // MERGE5: the words cover the line, so the line's whole recorded text (lane ONTOLABEL) is kept in the link's own tooltip
+  words.setAttribute('role', 'link'); words.setAttribute('tabindex', '0'); words.setAttribute('title', typeof stored.detail === 'string' && stored.detail ? stored.detail + '\n' + RECORD_LINK_TEXT.openHint : line.dataset?.receiptValue === 'true' && words.textContent ? words.textContent + '\n' + RECORD_LINK_TEXT.openHint : RECORD_LINK_TEXT.openHint); // MERGE5: the words cover the line, so the line's whole recorded text (lane ONTOLABEL) is kept in the link's own tooltip
   if (words.style) words.style.cursor = 'pointer';
   if (words.dataset) Object.assign(words.dataset, { testid: 'chat-membrain-receipt-link', changeId: link.changeId, conceptId: link.conceptId, snapshotId: link.snapshotId, state: link.reverted ? 'reverted' : 'recorded' });
   words.addEventListener('click', go);
@@ -174,7 +174,7 @@ export function recordSource(entry) {
 export function receiptLines({ membrain = null, talk = null, liveMembrain = null, liveTalk = null } = {}) {
   // lane ONTOLABEL: a line may carry the whole recorded text (detail) for its tooltip; without it the line is exactly as before
   // lane RCPTVALUE (flag EGDESK_RECEIPT_VALUE): the bridge sends value only while the flag is on; the line then reads "<line> · <the fact's own value>" (the line's own separator, no new word)
-  const line = (testid, found, state) => (found && typeof found.text === 'string' && found.text ? { testid, text: typeof found.value === 'string' && found.value ? found.text + RECEIPT_VALUE_MARK + found.value : found.text, state, ...(typeof found.detail === 'string' && found.detail ? { detail: found.detail } : {}) } : null);
+  const line = (testid, found, state) => (found && typeof found.text === 'string' && found.text ? { testid, text: typeof found.value === 'string' && found.value ? found.text + RECEIPT_VALUE_MARK + found.value : found.text, state, ...(typeof found.detail === 'string' && found.detail ? { detail: found.detail } : {}), ...(typeof found.value === 'string' && found.value ? { valued: true } : {}) } : null); // lane RCPTVALUE2: valued marks a line that carries a value (the look keeps it one line)
   return [
     line('chat-membrain-receipt', membrain, membrain?.state || 'recorded') || line('chat-membrain-receipt', liveMembrain, 'live'),
     line('chat-settings-talk-receipt', talk, 'stored') || line('chat-settings-talk-receipt', liveTalk, 'live'),
@@ -187,7 +187,7 @@ export function receiptLines({ membrain = null, talk = null, liveMembrain = null
 export function placeReceipts(stack, lines, { el, after = null, answerId = '' } = {}) {
   if (!stack || typeof el !== 'function' || !Array.isArray(lines) || !lines.length) return null;
   const block = el('div', { class: 'egd-codex-receipts', data: { testid: 'chat-receipts', answerId, count: String(lines.length) } },
-    ...lines.map(item => el('div', { class: 'egd-codex-run-status', role: 'status', ...(item.detail ? { title: item.detail } : {}), data: { testid: item.testid, answerId, state: item.state } }, el('span', {}, item.text))));
+    ...lines.map(item => el('div', { class: 'egd-codex-run-status', role: 'status', ...(item.detail ? { title: item.detail } : item.valued ? { title: item.text } : {}), data: { testid: item.testid, answerId, state: item.state, ...(item.valued ? { receiptValue: 'true' } : {}) } }, el('span', {}, item.text))));
   stack.insertBefore(block, after && after.parentNode === stack ? after.nextSibling : stack.firstChild);
   return block;
 }

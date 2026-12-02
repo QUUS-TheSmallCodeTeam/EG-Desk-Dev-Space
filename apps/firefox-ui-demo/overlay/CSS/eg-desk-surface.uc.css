@@ -15600,6 +15600,23 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-TORNEDGE2-END */
 
+/* EGD-DESIGN-V9-RCPTONELINE-BEGIN */
+/* lane RCPTVALUE2: a receipt line that carries the recorded value stays one line; the end is cut with an ellipsis at the card edge. The full text is the line's
+   title and stays in the DOM. The focus ring of the link is drawn inside the box so the clip never hides it. Lines without a value are untouched. */
+:root.egd-design-virtual [data-testid="chat-membrain-receipt"][data-receipt-value="true"] > span {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  overflow-wrap: normal;
+  text-overflow: ellipsis;
+}
+:root.egd-design-virtual [data-testid="chat-membrain-receipt"][data-receipt-value="true"] > .egd-codex-receipt-link:focus-visible {
+  outline-offset: -2px;
+}
+/* EGD-DESIGN-V9-RCPTONELINE-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
