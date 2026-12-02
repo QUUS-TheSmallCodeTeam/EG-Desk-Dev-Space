@@ -11,9 +11,9 @@ const GUARD = "run.status !== 'completed' && run.localHistory !== true"
 
 test('static: every talk-gate watch site is guarded by localHistory', () => {
   const lines = surface.split('\n').filter(l => /\b\w*[Cc]hat\.watch\(/.test(l) && l.includes("run.status !== 'completed'"))
-  assert.equal(lines.length, 6)
+  assert.equal(lines.length, 7) // MBSEEN adds the MemBrain watch site
   for (const l of lines) assert.ok(l.includes(GUARD), l.trim())
-  assert.equal(surface.split("run.status !== 'completed'").length - 1 >= 6, true)
+  assert.equal(surface.split("run.status !== 'completed'").length - 1 >= 7, true)
   assert.match(surface, /if \(talkBody && run\.localHistory !== true\) void settingsTalkChat\.ensure\(/)
   assert.match(surface, /if \(chat\.due\(key\) && !chat\.receiptFor\(room, run\.answerId\)\)/)
 })
