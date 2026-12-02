@@ -14733,7 +14733,15 @@
     const occupied = Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape, .egd-board-region')).map(persistentEntityGeometry);
     let near = null;
     if (chatCard) { const rect = persistentEntityGeometry(chatCard); near = { x: rect.x + rect.width + 24 + folded.width / 2, y: rect.y + 48 + folded.height / 2 }; }
-    const placement = SurfaceState.placeCanvasView({ size: folded, safe, occupied, anchor: near, gap: 24 });
+    let placement = SurfaceState.placeCanvasView({ size: folded, safe, occupied, anchor: near, gap: 24 });
+    // The person asked for a memo, not for the desk to move: when the standard spot is off screen, a free spot already in view beside the Chat is taken (no reveal).
+    let inViewSpot = false;
+    if (chatCard && placement && !placement.inView) {
+      try {
+        const spot = MemoByTalk.memoViewSpot({ size: folded, safe, occupied, chat: persistentEntityGeometry(chatCard) });
+        if (spot) { placement = spot; inViewSpot = true; }
+      } catch {}
+    }
     const point = placement ? { x: placement.x, y: placement.y }
       : { x: Math.round((safe.left + safe.right) / 2 - folded.width / 2), y: Math.round((safe.top + safe.bottom) / 2 - folded.height / 2) };
     // The memo made by talk takes neither selection nor keyboard focus (keepFocus: the Chat input keeps typing); it only comes to the front (stacking).
@@ -14741,7 +14749,7 @@
     const root = spawnMemoCard({ id: memoId, point, target: null, text: memoText, keepFocus: true });
     if (root) {
       root.style.zIndex = String(++cardZ);
-      revealPlacedCanvasCard(root, placement, { kind: 'memo', ...(chatCard ? { opener: chatCard } : {}) });
+      if (!inViewSpot) revealPlacedCanvasCard(root, placement, { kind: 'memo', ...(chatCard ? { opener: chatCard } : {}) });
       try { if (MemoByTalk.memoTalkFocusLost({ before: had, after: document.activeElement, body: document.body })) had.focus({ preventScroll: true }); } catch {}
     }
     return root;

@@ -92,6 +92,32 @@ export function rectCentreWithin(rect, clip) {
 }
 
 /** controller: watch(key) while the turn runs, ensure(key, request) once finished; apply(target) is called only for a fresh answer. */
+// A memo made by talk must not make the desk move: a free spot of `size` fully inside `safe` (the visible part, bars already taken out) that overlaps no rect of
+// `occupied` (kept `gap` clear), the one closest to the Chat card (rect-to-rect distance, then nearest to the spot right of the Chat, level with its top).
+// Pure: rects are { x, y, width, height }, in any one coordinate space. Null when the view has no such room: the caller then keeps today's way (standard spot, reveal).
+export function memoViewSpot({ size, safe, occupied = [], chat, gap = 12 } = {}) {
+  const w = size?.width, h = size?.height;
+  const ok = r => r && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width > 0 && r.height > 0;
+  if (!(w > 0 && h > 0) || !safe || ![safe.left, safe.top, safe.right, safe.bottom].every(Number.isFinite) || !ok(chat) || !(gap >= 0)) return null;
+  const minX = Math.ceil(safe.left), maxX = Math.floor(safe.right - w), minY = Math.ceil(safe.top), maxY = Math.floor(safe.bottom - h);
+  if (maxX < minX || maxY < minY) return null;
+  const rects = (Array.isArray(occupied) ? occupied : []).filter(ok);
+  const edges = (lo, hi, list) => [...new Set([lo, hi, ...list])].filter(v => Number.isFinite(v) && v >= lo && v <= hi).map(Math.round);
+  const xs = edges(minX, maxX, rects.flatMap(r => [r.x - gap - w, r.x + r.width + gap]));
+  const ys = edges(minY, maxY, rects.flatMap(r => [r.y - gap - h, r.y + r.height + gap]));
+  const free = (x, y) => rects.every(r => x + w + gap <= r.x || x >= r.x + r.width + gap || y + h + gap <= r.y || y >= r.y + r.height + gap);
+  const prefer = { x: chat.x + chat.width + 24, y: chat.y + 48 };
+  let best = null;
+  for (const x of xs) for (const y of ys) {
+    if (!free(x, y)) continue;
+    const dx = Math.max(chat.x - (x + w), x - (chat.x + chat.width), 0), dy = Math.max(chat.y - (y + h), y - (chat.y + chat.height), 0);
+    const key = [Math.hypot(dx, dy), Math.hypot(x - prefer.x, y - prefer.y), y, x];
+    const less = !best || (() => { for (let i = 0; i < key.length; i++) if (key[i] !== best.key[i]) return key[i] < best.key[i]; return false; })();
+    if (less) best = { x, y, key };
+  }
+  return best ? { x: best.x, y: best.y, width: w, height: h, inView: true } : null;
+}
+
 export function createMemoByTalkController({ fetch: doFetch, apply = () => {}, invalidate = () => {}, now = Date.now } = {}) {
   const entries = new Map();
   const slots = new Map();
