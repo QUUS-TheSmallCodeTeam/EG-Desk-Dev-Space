@@ -2,11 +2,11 @@ import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decisio
 
 // Keeping something as a memo by talking (flag EGDESK_MEMO_BY_TALK, default off; DM conversations only; round p lane MEMOBYTALK).
 // After a human message's answer is finished, the decision model answers one question (memo_by_talk_intent): does the message ask to keep
-// something as a memo card (the person's own words, or the answer just given), to take back the memo just kept, or none of these? Sure enough:
+// something as a memo card (the person's own words, the answer given before the message, or the answer to this message), to take back the memo just kept, or none of these? Sure enough:
 // the screen creates a memo card with that text through the function the person's own 'new memo' uses, and one quiet receipt line sits under the
 // answer. The text of the memo never travels: the screen takes it from its own conversation (words or answer) and this module only says which.
-// Nothing becomes a memo on its own: without the person's words nothing is created. Code decides only facts (is there an answer, is the last memo
-// within 3 turns and still open). No word list decides. The decision model sees the message and two yes/no facts; no card name or memo text.
+// Nothing becomes a memo on its own: without the person's words nothing is created. Code decides only facts (is there an answer to this message, is there an earlier answer, is the last memo
+// within 3 turns and still open). No word list decides. The decision model sees the message and three yes/no facts; no card name or memo text.
 
 // Every new person-facing sentence of this flow (one place; not approved yet: 승인 대기).
 export const MEMO_BY_TALK_TEXT = Object.freeze({
@@ -15,18 +15,19 @@ export const MEMO_BY_TALK_TEXT = Object.freeze({
 })
 
 export const MEMO_UNDO_TURNS = 3
-export const MEMO_QUESTION = 'Does the Message ask the assistant to KEEP SOMETHING AS A MEMO card on the Desk, or to take back the memo that was just kept? Answer words when the Message asks to keep the person\'s own words as a memo (for example the text it gives to note down), answer when it asks to keep the answer the assistant just gave as a memo, undo when it asks to remove the memo that was just kept, and none when the Message is about anything else, including remembering something for later conversations, a question about memos, editing a memo that is already open, or work to do with a card. Facts about what exists are given only so you know what can be kept or removed.'
+export const MEMO_QUESTION = 'Does the Message ask the assistant to KEEP SOMETHING AS A MEMO card on the Desk, or to take back the memo that was just kept? Answer words when the Message asks to keep the person\'s own words as a memo (for example the text it gives to note down), before when it asks to keep an answer the assistant gave EARLIER in this conversation (the answer that came before this Message, for example "keep that answer just above"), answer when it asks to keep the answer to this very Message (the answer the assistant is giving now to what this Message asks), undo when it asks to remove the memo that was just kept, and none when the Message is about anything else, including remembering something for later conversations, a question about memos, editing a memo that is already open, or work to do with a card. Facts about what exists are given only so you know what can be kept or removed.'
 
 const idOk = value => typeof value === 'string' && !!value.trim() && value.length <= 512 && !value.includes('\0')
 
 /** The request's input: two facts and the person's message. No card name, no memo text, no answer text. */
-export function memoInput({ message, hasAnswer, canUndo } = {}) {
-  return `Facts:\n- An answer to the Message has been given: ${hasAnswer ? 'yes' : 'no'}\n- A memo kept by talk in the last ${MEMO_UNDO_TURNS} messages is still open: ${canUndo ? 'yes' : 'no'}\n\nMessage:\n${String(message).trim()}`
+export function memoInput({ message, hasAnswer, hasBefore = false, canUndo } = {}) {
+  return `Facts:\n- An answer to the Message has been given: ${hasAnswer ? 'yes' : 'no'}\n- An answer the assistant gave before the Message exists in this conversation: ${hasBefore ? 'yes' : 'no'}\n- A memo kept by talk in the last ${MEMO_UNDO_TURNS} messages is still open: ${canUndo ? 'yes' : 'no'}\n\nMessage:\n${String(message).trim()}`
 }
 
-const questionFor = ({ hasAnswer, canUndo }) => choiceQuestion('memo_by_talk_intent', MEMO_QUESTION, [
+const questionFor = ({ hasAnswer, hasBefore = false, canUndo }) => choiceQuestion('memo_by_talk_intent', MEMO_QUESTION, [
   { value: 'words', description: 'The Message asks to keep the person\'s own words as a memo.' },
-  ...(hasAnswer ? [{ value: 'answer', description: 'The Message asks to keep the answer just given as a memo.' }] : []),
+  ...(hasBefore ? [{ value: 'before', description: 'The Message asks to keep the answer the assistant gave before this Message as a memo.' }] : []),
+  ...(hasAnswer ? [{ value: 'answer', description: 'The Message asks to keep the answer to this very Message as a memo.' }] : []),
   ...(canUndo ? [{ value: 'undo', description: 'The Message asks to remove the memo that was just kept.' }] : []),
   { value: 'none', description: 'The Message is about something else.' },
 ])
@@ -43,24 +44,25 @@ export function memoUndoable({ last, open = [] } = {}) {
 
 /**
  * askMemoByTalk({ message, hasAnswer, memoId, open, last, client, thresholds?, timeoutMs?, signal? })
- *  → { status: 'create'|'undo'|'none'|'uncertain'|'fallback', source?: 'words'|'answer', memoId?, receiptText?, receipt? }
+ *  → { status: 'create'|'undo'|'none'|'uncertain'|'fallback', source?: 'words'|'before'|'answer', memoId?, receiptText?, receipt? }
  * One question. Unsure, unreadable or failed answers never change anything; neither does an answer the facts do not allow.
  */
-export async function askMemoByTalk({ message, hasAnswer: givenAnswer, memoId, open = [], last = null, client, thresholds: overrides, timeoutMs, signal } = {}) {
+export async function askMemoByTalk({ message, hasAnswer: givenAnswer, hasBefore: givenBefore, memoId, open = [], last = null, client, thresholds: overrides, timeoutMs, signal } = {}) {
   if (!client) return { status: 'fallback', reason: 'not_configured' }
   const text = typeof message === 'string' ? message.trim() : ''
   if (!text || text.length > 4000 || !idOk(memoId)) return { status: 'none', reason: 'invalid_input' }
   const hasAnswer = givenAnswer === true
+  const hasBefore = givenBefore === true
   const canUndo = memoUndoable({ last, open })
   const thresholds = decisionThresholds(overrides)
   let result
-  try { result = await client.decide({ input: memoInput({ message: text, hasAnswer, canUndo }), questions: [questionFor({ hasAnswer, canUndo })], timeoutMs, signal }) }
+  try { result = await client.decide({ input: memoInput({ message: text, hasAnswer, hasBefore, canUndo }), questions: [questionFor({ hasAnswer, hasBefore, canUndo })], timeoutMs, signal }) }
   catch { return { status: 'fallback', reason: 'unreachable' } }
   const read = readChoice(result?.answers, 'memo_by_talk_intent', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { useCase: 'chat.memo_by_talk', usage: result?.usage, value: read.value, confidence: read.confidence, state: read.state }
   if (read.state !== 'accepted') return { status: 'uncertain', receipt }
   if (read.value === 'undo') return canUndo ? { status: 'undo', memoId: last.memoId, receiptText: MEMO_BY_TALK_TEXT.undone, receipt } : { status: 'none', receipt }
-  if (read.value === 'words' || (read.value === 'answer' && hasAnswer)) return { status: 'create', source: read.value, memoId, receiptText: MEMO_BY_TALK_TEXT.created, receipt }
+  if (read.value === 'words' || (read.value === 'answer' && hasAnswer) || (read.value === 'before' && hasBefore)) return { status: 'create', source: read.value, memoId, receiptText: MEMO_BY_TALK_TEXT.created, receipt }
   return { status: 'none', receipt }
 }
 
@@ -95,7 +97,7 @@ export function createMemoByTalk({ enabled = () => false, client, thresholds, lo
       const kept = rows.find(row => row.runId === runId)
       if (kept) return { status: kept.action, memoId: kept.memoId, receiptText: kept.text, apply: false }
       keep(key, { status: 'none' }) // a second request of the same turn never asks again while the first is being answered
-      const result = await askMemoByTalk({ message: body.message, hasAnswer: body.hasAnswer === true, memoId: body.memoId, open: openOf(body.open), last: rows.at(-1) ?? null, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds })
+      const result = await askMemoByTalk({ message: body.message, hasAnswer: body.hasAnswer === true, hasBefore: body.hasBefore === true, memoId: body.memoId, open: openOf(body.open), last: rows.at(-1) ?? null, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds })
       const { receipt, ...pub } = result
       if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
       if (!CHANGES.has(pub.status)) { const none = { status: 'none' }; if (pub.status !== 'none') seen.delete(key); return none }

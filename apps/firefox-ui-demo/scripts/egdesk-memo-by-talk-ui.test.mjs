@@ -93,7 +93,7 @@ test('the quiet link: a memo off screen is brought by the smallest pan (zoom unc
   const expected = SurfaceState.revealRectPan({ x: 1200, y: 100, width: 220, height: 120 }, { left: 0, top: 0, right: 1000, bottom: 700 }, { pan: { x: 0, y: 0 }, zoom: 1 });
   assert.equal(w.api.memoByTalkReveal('m1'), true);
   assert.deepEqual(w.calls.pans, [expected]); assert.equal(w.state.zoomTarget, 1);
-  assert.deepEqual(memo.writes, [['zIndex', '101']]); assert.deepEqual(w.calls.rings, [['show', 'egd-memo-card-9']]); assert.equal(w.calls.timer, 420);
+  assert.deepEqual(memo.writes, [['zIndex', '102']]); assert.deepEqual(w.calls.rings, [['show', 'egd-memo-card-9']]); assert.equal(w.calls.timer, 420);
   const on = world(); on.api.applyMemoByTalk({ action: 'create', memoId: 'm1', text: 't' });
   assert.equal(on.api.memoByTalkReveal('m1'), true); assert.deepEqual(on.calls.pans, []);
   assert.equal(on.api.memoByTalkReveal('gone'), false);
@@ -147,12 +147,12 @@ test('wiring: capability reaches the screen only through a guarded hook; draw an
   assert.equal((section.match(/setCanvasPanTarget/g) || []).length, 1, 'the one camera call is the link the person pressed');
   assert.equal(css.includes('MEMOBYTALK'), false, 'no new paint: the link is the ONTOLINK look');
   assert.match(css, /egd-codex-receipt-link/);
-  assert.match(decl('memoByTalkSpawn'), /spawnMemoCard\(\{ id: memoId, point, target: null, text: memoText \}\)/);
+  assert.match(decl('memoByTalkSpawn'), /spawnMemoCard\(\{ id: memoId, point, target: null, text: memoText, keepFocus: true \}\)/);
   assert.match(decl('memoByTalkSpawn'), /revealPlacedCanvasCard\(root, placement, \{ kind: 'memo', \.\.\.\(chatCard \? \{ opener: chatCard \} : \{\}\) \}\)/);
   assert.match(decl('applyMemoByTalk'), /closeCanvasCard\(root\)/);
 });
 
-test('off identity: outside this lane\'s marked section and hook lines the surface is the base (one allowed edit: spawnMemoCard accepts an id)', t => {
+test('off identity (lane d883a8a6): outside this lane\'s marked section and hook lines the surface is the base (one allowed edit: spawnMemoCard accepts an id)', t => {
   const git = commit => { try { return execFileSync('git', ['show', `${commit}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
   const base = git(BASE);
   if (!base) return t.skip('base commit not in this checkout');
@@ -169,4 +169,61 @@ test('off identity: outside this lane\'s marked section and hook lines the surfa
   assert.deepEqual(added, ["        id: options.id || `memo-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,"]);
   assert.doesNotMatch(laneSection, /\u2014|\/Users\/|@[a-z0-9-]+\.(com|io|cloud)/);
   assert.doesNotMatch(section, /\u2014|\/Users\/|@[a-z0-9-]+\.(com|io|cloud)/);
+});
+
+// Lane MEMOFIX: the memo made by talk takes neither keyboard focus nor selection; the person's own 'new memo' is as before.
+test('MEMOFIX focus: the talk-made memo is spawned with keepFocus (no activation, no focus call), the Chat input keeps or gets back focus, and only the stacking changes', () => {
+  const spawn = decl('memoByTalkSpawn');
+  assert.match(spawn, /keepFocus: true/);
+  assert.match(spawn, /root\.style\.zIndex = String\(\+\+cardZ\)/);
+  assert.match(spawn, /MemoByTalk\.memoTalkFocusLost\(\{ before: had, after: document\.activeElement, body: document\.body \}\)\) had\.focus\(\{ preventScroll: true \}\)/);
+  assert.doesNotMatch(section, /focusCanvasCard\(|setActiveEntity\(|\.select\(\)|removeAllRanges|addRange/);
+  // spawnMemoCard: the shell is activated unless restoring or keepFocus; the person's own new memo (dock) passes neither
+  const memoSpawn = source.slice(source.indexOf('  function spawnMemoCard(options = {}) {'), source.indexOf('  function spawnMemoFromDock()'));
+  assert.match(memoSpawn, /activate: !options\.restore && options\.keepFocus !== true,/);
+  assert.equal((source.match(/keepFocus/g) || []).length, (section.match(/keepFocus/g) || []).length + 1, 'keepFocus is read in one place outside the section');
+  const dock = source.slice(source.indexOf('  function spawnMemoFromDock()'), source.indexOf('  // ============ Settings Canvas Card'));
+  assert.match(dock, /const root = spawnMemoCard\(\{ point, target \}\);\n    focusCanvasCard\(root\);\n    revealPlacedCanvasCard\(root, placement, \{ kind: 'memo' \}\);\n    root\.querySelector\('\.egd-memo-text'\)\?\.focus\(\);/, 'the hand-made memo still takes focus and selection');
+  // the restore rule is pure
+  const input = { isConnected: true, focus() {} };
+  const body = { isConnected: true, focus() {} };
+  assert.equal(MemoByTalk.memoTalkFocusLost({ before: input, after: body, body }), true);
+  assert.equal(MemoByTalk.memoTalkFocusLost({ before: input, after: input, body }), false, 'still focused: nothing to do');
+  assert.equal(MemoByTalk.memoTalkFocusLost({ before: body, after: body, body }), false, 'nothing had focus before');
+  assert.equal(MemoByTalk.memoTalkFocusLost({ before: { ...input, isConnected: false }, after: body, body }), false, 'a removed element is not focused again');
+  assert.equal(MemoByTalk.memoTalkFocusLost({ before: null, after: body, body }), false);
+  assert.equal(MemoByTalk.memoTalkFocusLost({ before: { isConnected: true }, after: body, body }), false);
+});
+
+test('MEMOFIX focus, run through the real function: focus restored when lost; the memo comes to the front', () => {
+  const w = world();
+  const input = { isConnected: true, focused: 0, focus(o) { this.focused += 1; this.opts = o; } };
+  const body = { isConnected: true };
+  const doc = { activeElement: input, body, querySelectorAll: () => [w.chatNode, w.other, ...w.memos] };
+  const run = (after) => {
+    const names = ['SurfaceState', 'MemoByTalk', 'recordChatCard', 'MemoState', 'safeViewportWorldRect', 'persistentEntityGeometry', 'memoCards', 'revealPlacedCanvasCard', 'document', 'spawnMemoCard'];
+    const deps = { SurfaceState, MemoByTalk, recordChatCard: () => w.chatNode, MemoState: { MEMO_FRAME: { folded: { width: 220, height: 120 } } }, safeViewportWorldRect: () => ({ left: 0, top: 0, right: 1000, bottom: 700 }),
+      persistentEntityGeometry: n => ({ x: parseInt(n.style.left, 10), y: parseInt(n.style.top, 10), width: parseInt(n.style.width, 10), height: parseInt(n.style.height, 10) }), memoCards: () => w.memos,
+      revealPlacedCanvasCard: () => {}, document: doc, spawnMemoCard: o => { w.calls.spawn.push(o); doc.activeElement = after; const r = node('egd-memo-card-9', { x: o.point.x, y: o.point.y, width: 220, height: 120 }); return r; } };
+    const fn = new Function(...names, `let cardZ = 100;\n${decl('memoByTalkSpawn')}\nreturn memoByTalkSpawn;`)(...names.map(n => deps[n]));
+    return fn('memo-r1', 'text');
+  };
+  const root = run(body);
+  assert.equal(input.focused, 1); assert.deepEqual(input.opts, { preventScroll: true });
+  assert.equal(root.style.zIndex, '101'); assert.equal(w.calls.spawn[0].keepFocus, true);
+  const kept = run(input); assert.equal(input.focused, 1, 'focus kept: not touched again'); assert.ok(kept);
+});
+
+test('MEMOFIX off identity: lane commit vs base outside this lane\'s marked section and its hook lines (allowed: the id line and the activate line of spawnMemoCard)', t => {
+  const lane = '2f2e8e60';
+  const git = commit => { try { return execFileSync('git', ['show', `${commit}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
+  const base = git('23538942');
+  if (!base) return t.skip('base commit not in this checkout');
+  const laneSource = git(lane);
+  if (!laneSource || !laneSource.includes('keepFocus: true')) return t.skip('lane commit not in this checkout');
+  const strip = text => text.slice(0, text.indexOf(BEGIN)) + text.slice(text.indexOf(END) + END.length);
+  const baseLines = strip(base).split('\n'), laneLines = strip(laneSource).split('\n');
+  const laneSet = new Set(laneLines), baseSet = new Set(baseLines);
+  assert.deepEqual(baseLines.filter(l => !laneSet.has(l)), ['      minWidth: frame.width, minHeight: frame.height, activate: !options.restore,']);
+  assert.deepEqual(laneLines.filter(l => !baseSet.has(l)), ['      minWidth: frame.width, minHeight: frame.height, activate: !options.restore && options.keepFocus !== true,']);
 });
