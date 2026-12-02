@@ -54,7 +54,7 @@ for t in ('concepts','edges','snapshots','occurrences','reference_edges'):
  o[t]={}
  for row in c.execute('select * from ontology_'+t+' order by position'):
   d=dict(row);d['payload_json']=json.loads(d['payload_json']);o[t][row[0]]=d
-v=json.loads(c.execute('select envelope_json from ontology_meta').fetchone()[0]).get('membrainLog',[]);o['log']={str(i):x for i,x in enumerate(v)};print(json.dumps(o,ensure_ascii=False))`;
+v=json.loads(c.execute('select envelope_json from ontology_meta').fetchone()[0]).get('membrainLog',[]);o['log']={x.get('changeId',str(i)):x for i,x in enumerate(v)};print(json.dumps(o,ensure_ascii=False))`;
 async function main() {
   process.umask(0o077);
   const T = fs.realpathSync(process.env.T),
@@ -105,7 +105,7 @@ async function main() {
   const state = () =>
     JSON.parse(
       dom(
-        `const c=${card}, a=[...c.querySelectorAll('.egd-codex-message-row-assistant')];return {n:a.length,u:c.querySelectorAll('.egd-codex-message-row-user').length,last:a.at(-1)?.innerText||'',receipt:c.querySelector('[data-testid=chat-membrain-receipt]')?.innerText||'',busy:[...c.querySelectorAll('button')].some(b=>/^(중지|응답 중지|Stop generating)$/.test(b.getAttribute('aria-label')||''))}`,
+        `const c=${card}, a=[...c.querySelectorAll('.egd-codex-message-row-assistant')];return {n:a.length,u:c.querySelectorAll('.egd-codex-message-row-user').length,last:a.at(-1)?.innerText||'',runId:a.at(-1)?.dataset?.runId||null,receipt:a.at(-1)?.querySelector('[data-testid=chat-membrain-receipt]')?.innerText||'',busy:[...c.querySelectorAll('button')].some(b=>/^(중지|이 업무 중지|응답 중지|Stop generating)$/.test(b.getAttribute('aria-label')||''))}`,
       ),
     );
   for (const seg of segs) {
@@ -215,11 +215,7 @@ async function main() {
           last = cur;
           quiet = Date.now();
         }
-        if (
-          Date.now() - quiet >=
-          (cur !== JSON.stringify(before) ? Math.min(quietMs, 10000) : quietMs)
-        )
-          break;
+        if (Date.now() - quiet >= quietMs) break;
       }
       const end = Date.now(),
         size = fs.statSync(log).size;
@@ -242,10 +238,11 @@ async function main() {
           start,
           submitted,
           answered: ans ? answered : null,
+          runId: ans?.runId || null,
           end,
           seconds: (end - start) / 1000,
           answer: ans?.last,
-          receipt: state().receipt,
+          receipt: ans ? state().receipt : null,
           decision,
           logByteRange: [offset, size],
           diff: d,
