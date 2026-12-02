@@ -12,6 +12,7 @@ export function createDream({
   store,
   engine,
   gate = null,
+  onCommitted = null,
   waitMs = DREAM_COMPACTION_WAIT_MS,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
@@ -95,7 +96,10 @@ export function createDream({
       }
       for (const op of operations) {
         try {
-          db.applyDream({ op, turns, freshIds, conversationId: cid, profile, allowed })
+          const receipt = db.applyDream({ op, turns, freshIds, conversationId: cid, profile, allowed })
+          if (onCommitted && receipt?.changeId) {
+            try { onCommitted(cid, profile, db.readGraph(), receipt.changeId, batch.at(-1).run) } catch { /* indexing cannot undo a committed change */ }
+          }
         } catch (error) {
           audit('rejected', cid, freshIds, /^[a-z_]+$/.test(error?.message) ? error.message : 'invalid_change', profile)
         }
