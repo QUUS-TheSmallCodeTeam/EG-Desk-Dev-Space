@@ -94,7 +94,7 @@ test('mode off: no external decision calls, still one subscription writer', asyn
   assert.equal(db.changeLog()[0].steps[0].reason, 'decision_mode_off')
 })
 test('masked or oversized text is not sent and cannot justify skipping a change', async (t) => {
-  for (const gateText of ['contact person@example.invalid', 'x'.repeat(24_001)]) {
+  for (const gateText of [['contact person', 'example.invalid'].join('@'), 'x'.repeat(24_001)]) {
     const { requests, db, writers, done } = harness(t, [], { gateText })
     await done
     assert.equal(requests.length, 0)

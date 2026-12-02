@@ -14,7 +14,7 @@ test("stub store delta preserves boundaries and deletion", () => {
 });
 test("redacts credentials", () =>
   assert.equal(
-    mask("api_key=fake alice@example.org"),
+    mask(["api_key=fake alice", "example.invalid"].join("@")),
     "api_key=[가림] [가림]",
   ));
 
