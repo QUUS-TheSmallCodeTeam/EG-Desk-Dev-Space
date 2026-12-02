@@ -14746,7 +14746,7 @@
     }
     return root;
   }
-  function applyMemoByTalk(target) {
+  function applyMemoByTalk(target, meta) {
     try {
       if (target?.action === 'undo') {
         const root = memoByTalkRoot(target.memoId);
@@ -14755,7 +14755,9 @@
         return true;
       }
       if (target?.action !== 'create' || state.panModifier || memoByTalkRoot(target.memoId)) return false;
-      return !!memoByTalkSpawn(target.memoId, target.text);
+      const made = memoByTalkSpawn(target.memoId, target.text);
+      if (made && typeof memoFlyStart === 'function') memoFlyStart(made, meta?.source); // V9-MEMOFLY: a dot flies from where the text came from to the new memo (look on only)
+      return !!made;
     } catch { return false; }
   }
   // The quiet link: the memo comes to the front, the camera moves only when it is off screen (the smallest pan), then the ring.
@@ -14818,6 +14820,24 @@
     } catch { /* the person asked for nothing the screen can keep */ }
   }
   // EGD-DESIGN-V9-MEMOBYTALK-JS-END
+  // EGD-DESIGN-V9-MEMOFLY-JS-BEGIN (round p lane MEMOFLY; philosophy P11/P17, flag EGDESK_MEMO_BY_TALK, look on only): a memo made by talk shows where it came from. It is placed as always
+  // (visible at once, never moved); the small dot of the FLY helper flies from the bubble the text came from (the person's message, or the answer) to the memo, and the memo's edge
+  // is marked once as the dot lands. Same time tokens as FLY; no card, no camera, no scroll moves. Either end off screen (or the bubble scrolled out of the chat): no flight.
+  // Reduced motion: nothing at all, the memo only appears. Look off: nothing is read, written or timed. The undo has no flight.
+  function memoFlyStart(memoRoot, source) {
+    try {
+      if (!flyFxOn() || prefersReducedMotion() || !memoRoot?.isConnected || typeof MemoByTalk?.memoFlightSource !== 'function') return false;
+      const chatCard = recordChatCard();
+      if (!chatCard) return false;
+      const bubbles = { user: Array.from(chatCard.querySelectorAll('.egd-codex-bubble-user')), assistant: Array.from(chatCard.querySelectorAll('.egd-codex-bubble-assistant')) };
+      const from = MemoByTalk.memoFlightSource(source, bubbles);
+      if (!from) return false;
+      const clip = (from.closest('.egd-codex-conversation-pane') || chatCard).getBoundingClientRect();
+      if (!MemoByTalk.rectCentreWithin(from.getBoundingClientRect(), clip)) return false;
+      return flyFx()?.fly({ from, to: memoRoot, kind: 'memory' }) === true;
+    } catch { return false; }
+  }
+  // EGD-DESIGN-V9-MEMOFLY-JS-END
 
   // Round i (L64): drawing a Board on the canvas shows only while the bridge reports capabilities.boardDraw (EGDESK_BOARD_DRAW=on).
   function bridgeBoardDrawField(bridgeState) {
