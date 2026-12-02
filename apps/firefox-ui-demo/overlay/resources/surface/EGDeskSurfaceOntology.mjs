@@ -480,7 +480,9 @@ export function createOntologyZone(deps) {
       if (!entry || entry.kind === 'place_topics' || entry.kind === 'place_sync') continue;
       const refs = new Set();
       const ref = id => { if (drawn.refs.has(id)) refs.add(id); };
-      const concept = id => { for (const match of drawn.byConcept.get(id) || []) ref(match); };
+      const concept = (id, phase) => {
+        for (const box of drawn.byConcept.get(id) || []) if (!phase || box.phase === phase) ref(box.refId);
+      };
       const subject = (id, snapId) => {
         if (!id) return;
         const root = snaps.get(snapId)?.rootRef;
@@ -490,9 +492,12 @@ export function createOntologyZone(deps) {
       };
       const changes = entry.changes || [], added = entry.added || [];
       if (entry.kind === 'fact_note') {
-        concept(entry.aboutConceptId);
-        for (const item of added) if (item.collection === 'nodes' && item.record?.type === 'fact') concept(item.record.about || nodes.get(item.key)?.about);
-        subject(entry.subjectId, entry.snapshotId);
+        if (entry.subjectId) subject(entry.subjectId, entry.snapshotId);
+        else if (entry.snapshotId) ref(snaps.get(entry.snapshotId)?.rootRef);
+        else if (entry.aboutConceptId) concept(entry.aboutConceptId, 'present');
+        else {
+          for (const item of added) if (item.collection === 'nodes' && item.record?.type === 'fact') concept(item.record.about || nodes.get(item.key)?.about, 'present');
+        }
       } else if (entry.kind === 'seed_import') {
         for (const item of [...changes, ...added, ...(entry.removed || [])]) {
           if (item.collection === 'occurrences') ref(item.key);
@@ -538,7 +543,7 @@ export function createOntologyZone(deps) {
       refs.add(id);
       if (!concept) continue;
       if (!byConcept.has(concept)) byConcept.set(concept, []);
-      byConcept.get(concept).push(id);
+      byConcept.get(concept).push({ refId: id, phase: node.dataset.phase });
     }
     return { refs, byConcept };
   }
