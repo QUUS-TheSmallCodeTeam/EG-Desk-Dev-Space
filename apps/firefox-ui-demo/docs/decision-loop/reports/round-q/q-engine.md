@@ -17,3 +17,14 @@
 격리된 임시 루트에서 `thread/start` 요청의 필드 생략과 `false`를 비교한다. 기능 스위치 on/off 및 관리 정책 예외를 구분하고 실제 응답의 `thread.daybreakProgramPropagationEnrolled`와 자식으로의 전파를 측정한다. 전파를 금지하는 정책이라면 새 루트에 `false`를 명시하고, 활성 스레드에서 opt-out이 확인되지 않을 때 계속 진행하지 않는 방안을 검증한다. 기존 계약과 동일한 실제 dynamic tools, additionalContext 및 `codex-qa-isolation-check.mjs` 증거가 확보된 뒤에만 해당 허용 목록을 재검토한다. 이번 라운드의 테스트본 채팅 전송은 미실행, 결과 미확인. 개인 EG-Desk에는 접근하지 않았다.
 
 관련 12개 테스트 파일: 332건 중 330 통과, 1 실패, 1 건너뜀. `egdesk-native-capabilities.test.mjs:266`의 기존 `qaReady` 소스 문자열 검사 실패이며 검사와 대상 파일 모두 기준 커밋과 동일하다. 별도 Git 기반 `egdesk-round-m-off-path.test.mjs`는 14건 모두 통과했다.
+
+## r-ENGINE: 0.171.0-alpha.13.2 호환 결정
+
+공식 `openai/codex`의 `rust-v0.171.0-alpha.13` 및 `rust-v0.171.0-alpha.13.2` 태그를 비교했다.
+
+| 태그 | 기본 기능 값 | 루트 등록 조건 |
+| --- | --- | --- |
+| `rust-v0.171.0-alpha.13` | [features/src/lib.rs](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.13/codex-rs/features/src/lib.rs) | [core/src/session/session.rs](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.13/codex-rs/core/src/session/session.rs) |
+| `rust-v0.171.0-alpha.13.2` | [features/src/lib.rs](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.13.2/codex-rs/features/src/lib.rs) | [core/src/session/session.rs](https://github.com/openai/codex/blob/rust-v0.171.0-alpha.13.2/codex-rs/core/src/session/session.rs) |
+
+두 태그에서 `daybreak_program_propagation`은 `UnderDevelopment`, `default_enabled: false`다. 기존 등록 조건은 새 루트이고 기능이 켜져 있을 때다. 새 태그는 여기에 `!prevent_root_enrollment || required_value == Some(true)`를 추가한다. 요청에서 필드를 생략하면 루트 등록을 거부하지 않으므로 기존 판정이 유지된다. `false`는 생략과 같지 않다. 요청을 변경하지 않고 정확한 버전만 context 및 QA 목록에 추가한다. 실행 파일 지문과 스키마 검사는 그대로 적용된다. 이 판단은 새 바이너리에서 QA 격리 실험 전체를 다시 실행했다는 뜻은 아니다.

@@ -52,6 +52,7 @@ test('actual native Reader adapter requests read-only/no-network/no tools and ha
   const h = nativeHarness()
   const result = await h.reader.read(h.input)
   const start = h.calls.find(call => call.method === 'thread/start').params
+  assert.equal(Object.hasOwn(start, 'daybreakProgramPropagationEnrolled'), false)
   assert.equal(start.ephemeral, true)
   assert.equal(start.sandbox, 'read-only')
   assert.equal(start.approvalPolicy, 'never')

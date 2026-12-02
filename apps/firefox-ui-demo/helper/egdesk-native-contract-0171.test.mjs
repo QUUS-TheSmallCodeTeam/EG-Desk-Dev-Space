@@ -58,3 +58,16 @@ test('0.171.0-alpha.13 opens context and QA only with the probe and fingerprint 
   assert.equal(engineVersionStatus('0.171.0-alpha.13', CODEX_CHAT_VERSION_POLICY), 'supported')
   assert.equal(engineVersionStatus('0.171.0-alpha.14', CODEX_CHAT_VERSION_POLICY), 'untested')
 })
+
+test('alpha.13.2 is supported only with its verified schema and executable proof', () => {
+  const version = '0.171.0-alpha.13.2'
+  const proof = verifyNativeSchemaDirectory(FIXTURE + '.2')
+  assert.equal(proof.schemaFingerprint, '6da2f7ef40be443784217675a8f705e359e1a0094978995e21daf34213b8949e')
+  const native = inspect(version, { probe: () => proof })
+  assert.deepEqual([native.versionStatus, native.dynamicTools, native.readerReadOnly, native.qaReadOnly, native.boardPeerContract], ['supported', true, true, true, null])
+  for (const extra of [{ probe: () => null }, { fingerprint: () => null }]) {
+    const closed = inspect(version, extra)
+    assert.deepEqual([closed.schemaMatch, closed.qaReadOnly], [false, false])
+  }
+  assert.equal(inspect('0.171.0-alpha.13.3').schemaMatch, false)
+})
