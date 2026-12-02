@@ -55,23 +55,23 @@ test('flag off or look off: the hold answers false (the old 8 s timer ends loadi
   for (const opts of [{ on: false }, { look: false }]) {
     const api = makeScope(opts), card = fakeCard(), clock = fakeEnv();
     api.browserWaitSync(card, { loading: true, uri: 'https://slow.example/' }, clock.env);
-    assert.equal(api.browserWaitHold(card, () => { throw new Error('never'); }, clock.env), false);
+    assert.equal(api.browserWaitHold(card, { loading: true }, () => { throw new Error('never'); }, clock.env), false);
     assert.equal(clock.timers(), 0); assert.equal(card.children.length, 0); assert.deepEqual(card.attrs, {}); assert.equal(card._egdBrowserWait, undefined);
   }
 });
 
 test('flag on: at 8 s the hold keeps loading; the safety end comes at 120 s from the load start and clears everything; a normal end clears the safety', () => {
   const api = makeScope(), card = fakeCard(), clock = fakeEnv(), st = { loading: true, uri: 'https://slow.example/' };
-  let ended = 0; const endNow = () => { ended += 1; st.loading = false; api.browserWaitSync(card, st, clock.env); };
+  let ended = 0; const syncState = () => { ended += 1; api.browserWaitSync(card, st, clock.env); };
   api.browserWaitSync(card, st, clock.env);
-  clock.advance(8000); assert.equal(api.browserWaitHold(card, endNow, clock.env), true); assert.equal(st.loading, true);
-  api.browserWaitHold(card, endNow, clock.env); // a re-armed old timer fires again: still one safety end
+  clock.advance(8000); assert.equal(api.browserWaitHold(card, st, syncState, clock.env), true); assert.equal(st.loading, true);
+  api.browserWaitHold(card, st, syncState, clock.env); // a re-armed old timer fires again: still one safety end
   clock.advance(60000); assert.equal(ended, 0, 'still loading at 68 s');
   clock.advance(51999); assert.equal(ended, 0, 'still loading just before 120 s');
   clock.advance(1); assert.equal(ended, 1, 'ended at 120 s');
   assert.equal(card.children.length, 0); assert.deepEqual(card.attrs, {}); assert.equal(clock.timers(), 0);
   const st2 = { loading: true, uri: 'https://slow.example/' }, card2 = fakeCard(), clock2 = fakeEnv();
-  api.browserWaitSync(card2, st2, clock2.env); clock2.advance(8000); api.browserWaitHold(card2, () => { throw new Error('never'); }, clock2.env);
+  api.browserWaitSync(card2, st2, clock2.env); clock2.advance(8000); api.browserWaitHold(card2, st2, () => { throw new Error('never'); }, clock2.env);
   clock2.advance(30000); st2.loading = false; api.browserWaitSync(card2, st2, clock2.env);
   assert.equal(clock2.timers(), 0, 'the end event cleared the safety'); clock2.advance(200000);
 });
@@ -111,7 +111,7 @@ test('card close clears the line, the mark and the timers', () => {
 
 test('hooks: one chrome sync line, one guarded hold in the 8 s timer, one close line; all guarded; the timer stays 8000 without the function', () => {
   assert.equal(js.split("if (typeof browserWaitSync === 'function') browserWaitSync(card, browserState);").length - 1, 1);
-  assert.equal(js.split("if (typeof browserWaitHold === 'function' && browserWaitHold(card, () => { browserState.loading = false; syncBrowserStateFromBrowser({ markDirtyOnLocationChange: false }); })) return;").length - 1, 1);
+  assert.equal(js.split("if (typeof browserWaitHold === 'function' && browserWaitHold(card, browserState, syncBrowserStateFromBrowser)) return;").length - 1, 1);
   assert.match(js, /browserLoadTimer = window\.setTimeout\(\(\) => \{\n {10}browserLoadTimer = 0;\n {10}if \(typeof browserWaitHold[^\n]*\n {10}browserState\.loading = false;\n {10}syncBrowserStateFromBrowser\(\{ markDirtyOnLocationChange: false \}\);\n {8}\}, 8000\);/, 'the 8 s timer stays, with one guarded early return');
   assert.equal(js.split("if (typeof browserWaitEnd === 'function') browserWaitEnd(card);").length - 1, 1);
     const tail = js.slice(js.indexOf('const reloadAction = browserState.loading'), js.indexOf('const setBrowserLoading'));
@@ -161,7 +161,7 @@ test('static off-identity: the lane commit minus its own block, section and hook
   assert.equal(L.css.replace(`${between(L.css, BEGIN, END)}\n\n`, ''), B.css);
   const sec = L.js.slice(L.js.indexOf(`    ${JS_BEGIN}`), L.js.indexOf(JS_END) + JS_END.length + 1);
   const hookSync = "      if (typeof browserWaitSync === 'function') browserWaitSync(card, browserState); // EGDESK_LONG_WAIT_LINE (default off): reads only\n";
-  const hookHold = "          if (typeof browserWaitHold === 'function' && browserWaitHold(card, () => { browserState.loading = false; syncBrowserStateFromBrowser({ markDirtyOnLocationChange: false }); })) return; // EGDESK_LONG_WAIT_LINE (default off): keeps loading, safety bound\n";
+  const hookHold = "          if (typeof browserWaitHold === 'function' && browserWaitHold(card, browserState, syncBrowserStateFromBrowser)) return;\n";
   const hookClose = "      if (typeof browserWaitEnd === 'function') browserWaitEnd(card);\n";
   const out = L.js.replace(sec, '').replace(hookSync, '').replace(hookClose, '').replace(hookHold, '');
   assert.equal(out, B.js);

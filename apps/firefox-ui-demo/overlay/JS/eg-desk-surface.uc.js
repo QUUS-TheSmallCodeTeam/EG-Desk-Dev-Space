@@ -15571,7 +15571,7 @@
     const BROWSER_WAIT_SAFETY_MS = 120000;
     const BROWSER_WAIT_OLD_TIMER_MS = 8000;
     // Called when the old 8 second timer fires. Flag and look on and a wait is running: loading stays, and ONE safety end is armed for the rest of the bound (once per wait; a load that ends clears it).
-    function browserWaitHold(card, endNow, env = {}) {
+    function browserWaitHold(card, browserState, syncState, env = {}) {
       try {
         if (!longWaitOn || designVirtualWatch?.isOn?.() !== true) return false;
         const entry = card?._egdBrowserWait;
@@ -15579,7 +15579,7 @@
         if (!entry.safety) {
           const setT = env.setTimeout || ((fn, ms) => window.setTimeout(fn, ms));
           entry.clearT = env.clearTimeout || (id => window.clearTimeout(id));
-          entry.safety = setT(() => { entry.safety = 0; endNow(); }, BROWSER_WAIT_SAFETY_MS - BROWSER_WAIT_OLD_TIMER_MS);
+          entry.safety = setT(() => { entry.safety = 0; browserState.loading = false; syncState({ markDirtyOnLocationChange: false }); }, BROWSER_WAIT_SAFETY_MS - BROWSER_WAIT_OLD_TIMER_MS);
         }
         return true;
       } catch { return false; }
@@ -30830,7 +30830,7 @@
       if (browserState.loading) {
         browserLoadTimer = window.setTimeout(() => {
           browserLoadTimer = 0;
-          if (typeof browserWaitHold === 'function' && browserWaitHold(card, () => { browserState.loading = false; syncBrowserStateFromBrowser({ markDirtyOnLocationChange: false }); })) return; // EGDESK_LONG_WAIT_LINE (default off): keeps loading, safety bound
+          if (typeof browserWaitHold === 'function' && browserWaitHold(card, browserState, syncBrowserStateFromBrowser)) return;
           browserState.loading = false;
           syncBrowserStateFromBrowser({ markDirtyOnLocationChange: false });
         }, 8000);
