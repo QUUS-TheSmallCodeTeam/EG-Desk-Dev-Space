@@ -113,6 +113,7 @@ import { createSettingsTalk } from './egdesk-chat-settings-talk.mjs'
 import { createBoardBindTalk } from './egdesk-board-bind-talk.mjs'
 import { createBoardMembershipTalk } from './egdesk-board-membership-talk.mjs'
 import { createShowByTalk } from './egdesk-show-by-talk.mjs'
+import { createMemoByTalk } from './egdesk-memo-by-talk.mjs'
 import { createRunProjectTalk } from './egdesk-run-project-talk.mjs'
 import { seedScopeFromEnv } from './egdesk-ontology-seed-scope.mjs'
 import { agentScopeOn } from './egdesk-ontology-agent-scope.mjs'
@@ -915,7 +916,12 @@ const showByTalkOn = () => process.env.EGDESK_SHOW_BY_TALK === 'on'
 const showByTalk = showByTalkOn()
   ? createShowByTalk({ enabled: showByTalkOn, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
   : null
-const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, boardBindTalk, runProjectTalk, ...(boardMembershipTalk ? { boardMembershipTalk } : {}), ...(showByTalk ? { showTalk: showByTalk } : {}),
+// Flag EGDESK_MEMO_BY_TALK (default off, round p lane MEMOBYTALK): a person's words in a DM that ask to keep something (their words or the answer just given) as a memo card, or to take that memo back.
+const memoByTalkOn = () => process.env.EGDESK_MEMO_BY_TALK === 'on'
+const memoByTalk = memoByTalkOn()
+  ? createMemoByTalk({ enabled: memoByTalkOn, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
+  : null
+const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, boardBindTalk, runProjectTalk, ...(boardMembershipTalk ? { boardMembershipTalk } : {}), ...(showByTalk ? { showTalk: showByTalk } : {}), ...(memoByTalk ? { memoTalk: memoByTalk } : {}),
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG=on, default off): the window's MemBrain log and its revert path.
   windowLog: () => process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on',
   // Round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT=on, default off): GET /ontology/lint and the findings on the graph for the window log.
@@ -1552,6 +1558,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(boardMembershipTalk ? { boardMembershipByTalk: true } : {}),
         // Flag EGDESK_SHOW_BY_TALK (default off): a finished DM turn's message may ask to see a card on the Desk; the screen brings it into view and rings it.
         ...(showByTalk ? { showByTalk: true } : {}),
+        // Flag EGDESK_MEMO_BY_TALK (default off; listed only while the Decision model is usable): a finished DM turn's message may keep something as a memo card or take that memo back.
+        ...(memoByTalk && decisionUsable() ? { memoByTalk: true } : {}),
         // Flag EGDESK_TALK_RESULTS_TO_ENGINE (default off): each turn tells the engine the talk receipts of the conversation's last turns (nothing changes on the screen).
         ...(talkResultsOn() ? { talkResultsToEngine: true } : {}),
         // Flag EGDESK_ONTOLOGY_LINT (default off): the ontology window log lists the store's structure findings (read-only; GET /ontology/lint).
