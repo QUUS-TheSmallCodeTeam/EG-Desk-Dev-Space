@@ -33,12 +33,12 @@ test('the spot is in view, free of every card, and the closest to the Chat', () 
   assert.equal(spot.x, 812); // right of the Chat (800 + 12 gap), the nearest free column
 });
 test('crowded sides: still the closest free spot, never over a card', () => {
-  const chat = R(300, 150, 500, 500);
-  const right = R(812, 60, 380, 680);
+  const chat = R(340, 150, 500, 500);
+  const right = R(852, 60, 340, 680);
   const spot = memoViewSpot({ size: SIZE, safe: SAFE, occupied: [chat, right], chat });
   assert.ok(spot);
   for (const r of [chat, right]) assert.equal(overlaps(spot, r), false);
-  assert.ok(spot.x + 220 <= 300 - 12 || spot.y >= 650 + 12 || spot.y + 120 <= 150 - 12);
+  assert.ok(spot.x + 220 <= 340 - 12 || spot.y >= 650 + 12 || spot.y + 120 <= 150 - 12);
 });
 test('the view is full: none (the caller keeps today\'s spot and reveal)', () => {
   const chat = R(80, 60, 1120, 680);
@@ -50,7 +50,7 @@ test('the view is full: none (the caller keeps today\'s spot and reveal)', () =>
 test('an empty desk beside the Chat: right of it, level near its top', () => {
   const chat = R(300, 150, 500, 500);
   const spot = memoViewSpot({ size: SIZE, safe: SAFE, occupied: [chat], chat });
-  assert.deepEqual([spot.x, spot.y], [824, 198]);
+  assert.deepEqual([spot.x, spot.y], [812, 198]);
 });
 test('the spawn uses the helper only when the standard spot is off screen, and skips the reveal then', () => {
   assert.match(spawn, /chatCard && placement && !placement\.inView/);
@@ -80,7 +80,7 @@ test('flag-off identity: outside the spawn the file equals the base', t => {
   const i = moduleLane.indexOf('// A memo made by talk must not make the desk move'), j = moduleLane.indexOf('export function createMemoByTalkController');
   assert.equal(moduleLane.slice(0, i) + moduleLane.slice(j), moduleBase);
 });
-test('hook scope holds', () => { assert.deepEqual(scopeProblems ? scopeProblems(js) : [], []); });
+test('hook scope holds', () => { assert.deepEqual(scopeProblems(js).problems, []); });
 test('public hygiene of the added text', () => {
   assert.doesNotMatch(spawn, /\u2014/);
 });

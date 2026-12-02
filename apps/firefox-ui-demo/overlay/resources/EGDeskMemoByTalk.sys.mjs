@@ -102,11 +102,11 @@ export function memoViewSpot({ size, safe, occupied = [], chat, gap = 12 } = {})
   const minX = Math.ceil(safe.left), maxX = Math.floor(safe.right - w), minY = Math.ceil(safe.top), maxY = Math.floor(safe.bottom - h);
   if (maxX < minX || maxY < minY) return null;
   const rects = (Array.isArray(occupied) ? occupied : []).filter(ok);
-  const edges = (lo, hi, list) => [...new Set([lo, hi, ...list])].filter(v => Number.isFinite(v) && v >= lo && v <= hi).map(Math.round);
-  const xs = edges(minX, maxX, rects.flatMap(r => [r.x - gap - w, r.x + r.width + gap]));
-  const ys = edges(minY, maxY, rects.flatMap(r => [r.y - gap - h, r.y + r.height + gap]));
-  const free = (x, y) => rects.every(r => x + w + gap <= r.x || x >= r.x + r.width + gap || y + h + gap <= r.y || y >= r.y + r.height + gap);
   const prefer = { x: chat.x + chat.width + 24, y: chat.y + 48 };
+  const edges = (lo, hi, list, want) => [...new Set([lo, hi, Math.min(hi, Math.max(lo, Math.round(want))), ...list].map(Math.round))].filter(v => Number.isFinite(v) && v >= lo && v <= hi);
+  const xs = edges(minX, maxX, rects.flatMap(r => [r.x - gap - w, r.x + r.width + gap]), prefer.x);
+  const ys = edges(minY, maxY, rects.flatMap(r => [r.y - gap - h, r.y + r.height + gap]), prefer.y);
+  const free = (x, y) => rects.every(r => x + w + gap <= r.x || x >= r.x + r.width + gap || y + h + gap <= r.y || y >= r.y + r.height + gap);
   let best = null;
   for (const x of xs) for (const y of ys) {
     if (!free(x, y)) continue;
