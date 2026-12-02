@@ -194,7 +194,7 @@ test('an explicit new setup gets its own subject and named parts; later facts re
   await send('bench uses a meter and a clamp', [
     { ...base, parts: ['meter', 'clamp'], statement: 'uses a meter and a clamp' },
   ])
-  await send('bench runs nightly', [{ ...base, statement: 'runs nightly' }])
+  await send('it runs nightly', [{ ...base, statement: 'runs nightly' }])
   const g = db.readGraph(),
     subjects = g.nodes.filter((n) => n.type === 'world_subject')
   assert.equal(subjects.length, 1)

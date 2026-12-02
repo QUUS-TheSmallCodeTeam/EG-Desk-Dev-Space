@@ -317,8 +317,18 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     const direct = kind === 'world_observation',
       topic = text(op.topic, 160),
       statement = text(op.statement, 1000)
+    // The topic may have been established by a preceding operation or turn. Only reuse the exact host-owned subject in this room/scope.
+    const knownTopic =
+      direct &&
+      graph.nodes.some(
+        (n) =>
+          n.id === 'dream-' + digest(JSON.stringify([profile, conversationId, 'world_subject', topic])) &&
+          n.type === 'world_subject' &&
+          n.label === topic &&
+          nodeVisibleTo(n, profile),
+      )
     requireFit(
-      evidence.some((e) => e.quote.includes(topic)) &&
+      (knownTopic || evidence.some((e) => e.quote.includes(topic))) &&
         evidence.some((e) => freshIds.includes(e.turnId) && e.quote.includes(statement)),
       'unquoted_statement',
     )
