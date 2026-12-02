@@ -415,3 +415,38 @@ test('reattributing an upgrade supersedes only the ambiguous same-room change; t
     }
   }
 })
+
+test('an intended condition may refer to a quoted current assembly, not an invented part', async (t) => {
+  const { db, send } = fixture(t),
+    base = { kind: 'world_observation', layer: 'physical' }
+  await send('Bench has a winding fixed in resin. Goal is 6 units.', [
+    {
+      ...base,
+      topic: 'Bench',
+      statement: 'Bench has a winding fixed in resin',
+      timeSlice: 'present',
+      temporalBasis: 'ongoing',
+    },
+    {
+      ...base,
+      topic: 'winding',
+      ownerTopic: 'Bench',
+      statement: 'Goal is 6 units',
+      timeSlice: 'future',
+      temporalBasis: 'intended',
+    },
+    {
+      ...base,
+      topic: 'resin',
+      ownerTopic: 'Bench',
+      statement: 'Goal is 6 units',
+      timeSlice: 'present',
+      temporalBasis: 'ongoing',
+    },
+  ])
+  const g = db.readGraph(),
+    owner = g.nodes.find((n) => n.type === 'world_subject' && n.label === 'Bench')
+  assert.ok(g.nodes.some((n) => n.timeSlice === 'future' && n.value === 'Goal is 6 units' && n.about === owner.id))
+  assert.equal(db.changeLog().at(-1).reason, 'unknown_world_part')
+  assert.equal(g.nodes.filter((n) => n.type === 'world_part').length, 0)
+})

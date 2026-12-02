@@ -269,7 +269,7 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     const part = s.occurrences.find((o) => o.refId === op.occurrenceId)
     requireFit(part, 'wrong_occurrence')
     const fresh = turns.filter((t) => freshIds.includes(t.id) && evidence.some((e) => e.turnId === t.id))
-    const clauses = fresh.flatMap((t) => t.text.split(/[.!?。！？;\n]+/)).filter(Boolean)
+    const clauses = fresh.flatMap((t) => t.text.match(/[^.!?。！？;\n]+[.!?。！？;]?/g) ?? []).filter(Boolean)
     const valueClauses = clauses.filter((c) => typeof op.value === 'string' && literalSpan(c, op.value))
     const completedClause = valueClauses.find(doneToday)
     const accomplished = kind !== 'plan_progress' && Boolean(completedClause)
@@ -505,8 +505,28 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
           }),
       )
       requireFit(partIds.size <= 1, 'ambiguous_world_part')
-      if (op.ownerTopic) requireFit(partIds.size === 1, 'unknown_world_part')
-      const subjectId = [...partIds][0] ?? ensure('world_subject', topic)
+      // A purpose may refer to the equipment's *configuration* rather than an independently inventoried part.
+      // Only re-use its owner when an accepted present configuration is itself quoted in this evidence.
+      const owner = op.ownerTopic && graph.nodes.find((n) => ownSubject(n) && n.label === op.ownerTopic)
+      const configuredOwner =
+        owner &&
+        !partIds.size &&
+        op.temporalBasis === 'intended' &&
+        graph.nodes.some(
+          (n) =>
+            n.subjectId === owner.id &&
+            n.type === 'fact' &&
+            !n.supersededBy &&
+            n.timeSlice === 'present' &&
+            n.layer === 'physical' &&
+            typeof n.value === 'string' &&
+            literalSpan(n.value, topic) &&
+            literal(n.value, true),
+        )
+          ? owner.id
+          : null
+      if (op.ownerTopic) requireFit(partIds.size === 1 || configuredOwner, 'unknown_world_part')
+      const subjectId = [...partIds][0] ?? configuredOwner ?? ensure('world_subject', topic)
       entry.subjectId = subjectId
       make(id, 'fact', topic, statement, {
         topic,
