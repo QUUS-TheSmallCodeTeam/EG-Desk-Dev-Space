@@ -63,11 +63,11 @@ function graphOf({ occurrence = true, scopeLabel = AGENT, logLink = true, window
   const g = clone(seed), scope = { agentLabel: scopeLabel }
   g.windowLog = windowLog; if (logLink) g.logLink = true
   const template = g.occurrences.find(o => o.timeSlice === 'present' && o.parentRef)
-  g.nodes.push({ id: 'ram', type: 'thing', label: `RAM · ${scopeLabel} 전용`, summary: 'x', scope })
-  if (occurrence) g.occurrences.push({ ...clone(template), conceptId: 'ram', refId: 'ram-ref' })
-  g.nodes.push({ id: 'f-old', type: 'fact', about: 'ram', label: 'RAM · 사실', value: '32GB', scope, supersededBy: 'f-new', supersededAt: '2026-01-01T00:00:00.000Z' },
-    { id: 'f-new', type: 'fact', about: 'ram', label: 'RAM · 사실', value: '64GB', scope })
-  g.membrainLog = [note('c1', 'f-old', '2026-01-01T00:00:00.000Z', 'ram', '32GB'), note('c2', 'f-new', '2026-01-01T00:03:00.000Z', 'ram', '64GB')]
+  g.nodes.push({ id: 'mem-x', type: 'thing', label: `RAM · ${scopeLabel} 전용`, summary: 'x', scope })
+  if (occurrence) g.occurrences.push({ ...clone(template), conceptId: 'mem-x', refId: 'mem-x-ref' })
+  g.nodes.push({ id: 'f-old', type: 'fact', about: 'mem-x', label: 'RAM · 사실', value: '32GB', scope, supersededBy: 'f-new', supersededAt: '2026-01-01T00:00:00.000Z' },
+    { id: 'f-new', type: 'fact', about: 'mem-x', label: 'RAM · 사실', value: '64GB', scope })
+  g.membrainLog = [note('c1', 'f-old', '2026-01-01T00:00:00.000Z', 'mem-x', '32GB'), note('c2', 'f-new', '2026-01-01T00:03:00.000Z', 'mem-x', '64GB')]
   return g
 }
 
@@ -86,7 +86,7 @@ test('with an occurrence of the concept in the window both names are links that 
   const links = byTest(body, 'ontology-log-link')
   assert.deepEqual(links.map(l => [l.dataset.factId, l.textContent]), [['f-new', 'RAM · 64GB'], ['f-old', 'RAM · 32GB']])
   links[1].props.onclick(ev())
-  assert.equal(card._ontologyState.selectedConceptId, 'ram')
+  assert.equal(card._ontologyState.selectedConceptId, 'mem-x')
 })
 
 test('without an occurrence of the concept the name is plain text (no link, no invented target)', async t => {
@@ -105,7 +105,7 @@ test('the link flag off keeps the names but no link; window log off keeps the ol
 })
 
 test('the graph lacking the fact or the concept keeps the empty name; a scope the list would not show hides it', async t => {
-  const g1 = graphOf(); g1.nodes = g1.nodes.filter(n => n.id !== 'ram')
+  const g1 = graphOf(); g1.nodes = g1.nodes.filter(n => n.id !== 'mem-x')
   const a = fixture(t, g1); await settled(); openLog(a.body)
   assert.deepEqual(logRows(a.body).map(r => spans(r)[0].textContent), ['', ''])
   const g2 = graphOf(); g2.nodes = g2.nodes.filter(n => n.id !== 'f-old')
@@ -122,6 +122,6 @@ test('off identity: the lane only adds the helper and two hook lines to the wind
   try { base = execFileSync('git', ['show', `${BASE}:apps/firefox-ui-demo/${ONT_REL}`], { cwd: appDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); lane = execFileSync('git', ['show', `${LANE}:apps/firefox-ui-demo/${ONT_REL}`], { cwd: appDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('commit not in this checkout') }
   const start = lane.indexOf('  // Lane CONFLICT3'), end = lane.indexOf('  function windowLogRows(')
   const without = lane.slice(0, start) + lane.slice(end)
-  const strip = s => s.split('\n').filter(l => !/factName/.test(l)).join('\n')
+  const strip = s => s.replace('factName?.target || ', '').split('\n').filter(l => !/factName/.test(l)).join('\n')
   assert.equal(strip(without), strip(base))
 })
