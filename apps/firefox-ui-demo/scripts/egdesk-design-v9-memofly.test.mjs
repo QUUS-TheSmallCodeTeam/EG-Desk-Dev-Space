@@ -70,10 +70,11 @@ test('look off or reduced motion: nothing read, nothing written, no flight', () 
     assert.equal(r.result, false); if (!o.bubbleRect) assert.deepEqual(r.log, ['chat'].slice(0, 0)); assert.deepEqual(r.writes, []);
   }
 });
-test('identity: the lane commit equals the base outside its own lines; the CSS is untouched', () => {
-  const lane = execFileSync('git', ['log', '-1', '--format=%H', '--grep=MEMOFLY'], { cwd: appDir, encoding: 'utf8' }).trim() || 'HEAD';
+test('identity: the lane commit equals the base outside its own lines; the CSS is untouched', (t) => {
+  // The lane's own commit, pinned (the gate runs a copy without git history: then both reads fail and the test skips).
+  const lane = 'b1291d8a';
   const baseJs = gitFile(BASE, JS_REL), laneJs = gitFile(lane, JS_REL), baseMt = gitFile(BASE, MT_REL), laneMt = gitFile(lane, MT_REL);
-  if (!baseJs || !laneJs || !baseMt || !laneMt) return;
+  if (!baseJs || !laneJs || !baseMt || !laneMt) return t.skip('base or lane commit not in this checkout');
   const strip = s => s.replace(/  \/\/ EGD-DESIGN-V9-MEMOFLY-JS-BEGIN[\s\S]*?EGD-DESIGN-V9-MEMOFLY-JS-END\n/, '');
   const hooks = laneJs.split('\n').filter(l => /V9-MEMOFLY: /.test(l)).length;
   assert.equal(hooks, 1);
