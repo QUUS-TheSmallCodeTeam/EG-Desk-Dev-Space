@@ -137,7 +137,9 @@ test('document order is the base one: bubble, fold, receipts, button line, time 
   if (base === null) return;
   // Range compare: the answer stack assembly (from the stack's creation to the resend button) is the base text.
   const range = src => { const from = src.indexOf("            const messageStack = el('div', { class: 'egd-codex-message-stack' }"), to = src.indexOf('const resend = buildCodexResendButton', from); assert.ok(from > 0 && to > from); return src.slice(from, to); };
-  assert.equal(range(js), range(base));
+  // Later lanes may add single typeof-guarded hook lines inside the range (rules: hooks outside a lane's section are one guarded line); the base order of the stack's own children must stay.
+  const unhooked = text => text.split('\n').filter(line => !/^\s*if \(typeof [A-Za-z]+ === 'function'\) [A-Za-z]+\(/.test(line)).join('\n');
+  assert.equal(unhooked(range(js)), unhooked(range(base)));
   const helper = src => src.slice(src.indexOf('  function joinAnswerChipRow(messageStack, resultRow, button) {'), src.indexOf('  function buildCodexResultChips(message, thread, links) {'));
   assert.equal(helper(js), helper(base));
 });
