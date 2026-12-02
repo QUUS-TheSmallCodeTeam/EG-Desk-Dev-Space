@@ -6018,7 +6018,7 @@
   // Show, not tell: when the button becomes available through such a jump, the FLY dot flies from the middle of the safe area (the place being left) to the button and the button gets the
   // arrive mark once (reduced motion: the mark only; look off: no dot, no mark). Flag off: no key, no call, the old disabled title. Nothing else (spawns, Board switches, restores) changes.
   // Without the capability no key is added; once it was on, a later off is written as false.
-  const JUMP_BACK_TEXT = Object.freeze({ disabled: '돌아갈 자리가 없습니다 \u2014 다른 곳으로 이동한 뒤에 쓸 수 있습니다' }); // one new sentence, not approved yet
+  const JUMP_BACK_TEXT = Object.freeze({ disabled: '돌아갈 자리가 없습니다. 다른 곳으로 이동한 뒤에 쓸 수 있습니다' }); // one new sentence, not approved yet
   function bridgeJumpBackField(bridgeState) {
     const on = bridgeState?.capabilities?.jumpBack === true;
     const field = on || state.codex?.jumpBackUi !== undefined ? { jumpBackUi: on } : {};
@@ -6090,7 +6090,9 @@
         card.addEventListener('click', ev => {
           if (!ev.target?.closest?.('.egd-card-dot-close')) return;
           track.dot = true;
-          Promise.resolve().then(() => { track.dot = false; });
+          // The dot's own click handler runs after this capture listener in the same dispatch, and a native dispatch runs microtasks between
+          // listeners: the flag is cleared on the next task, not in a microtask (real window, Main 16:27: a microtask cleared it before the close).
+          (typeof window !== 'undefined' && window.setTimeout ? window.setTimeout.bind(window) : setTimeout)(() => { track.dot = false; }, 0);
         }, opts);
       } catch { /* no tracker: nothing to undo */ }
     });

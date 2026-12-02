@@ -195,6 +195,9 @@ test('off-identity: outside the marked ranges and the hook lines both files equa
 });
 
 test('added lines: no new visible words, no em dash, no personal path', t => {
+  // Round p (Main, after merging): the lane's own commit, not the merged tree (later lanes add their own copy, each reported for approval)
+  const surface = gitFile('201f3402', SURFACE_REL), moduleText = gitFile('201f3402', MODULE_REL);
+  if (surface === null || moduleText === null) return t.skip('lane commit not in this clone');
   const baseSurface = gitFile(BASE_COMMIT, SURFACE_REL), baseModule = gitFile(BASE_COMMIT, MODULE_REL);
   if (baseSurface === null || baseModule === null) return t.skip('base commit not in this clone');
   const baseLines = new Set([...baseSurface.split('\n'), ...baseModule.split('\n')]);

@@ -22,7 +22,7 @@ const JS_BEGIN = '  // EGD-DESIGN-V9-JUMPBACK-JS-BEGIN', JS_END = '  // EGD-DESI
 const section = text => text.slice(text.indexOf(JS_BEGIN), text.indexOf(JS_END) + JS_END.length);
 const fnText = (text, name) => { const start = text.indexOf(`  function ${name}(`); assert.ok(start >= 0, name); return text.slice(start, text.indexOf('\n  }\n', start) + 5); };
 const OLD_TITLE = '돌아갈 자리가 없습니다 \u2014 전체 보기·미니맵·찾기로 이동한 뒤에 쓸 수 있습니다';
-const NEW_TITLE = '돌아갈 자리가 없습니다 \u2014 다른 곳으로 이동한 뒤에 쓸 수 있습니다';
+const NEW_TITLE = '돌아갈 자리가 없습니다. 다른 곳으로 이동한 뒤에 쓸 수 있습니다'; // Main: the new sentence has no dash
 const tick = () => Promise.resolve().then(() => {});
 
 // ---- the section with stubs ----

@@ -205,6 +205,7 @@ test('a close that is not the dot (Agent, Board switch, restore, selected delete
   const w2 = world(), c2 = makeCard();
   await w2.spawn(c2);
   c2.fire('click', { dot: true });
+  await new Promise(resolve => setTimeout(resolve, 0)); // a later task: the click is over (Main: the flag lasts the dispatch, not just its microtasks)
   await tick();
   await w2.close(c2, { dot: false });
   assert.equal(w2.state.moves.length, 0);
@@ -277,7 +278,10 @@ test('static: hook lines, capability line, one section, hook scope', () => {
   assert.equal(bridge.split("...(process.env.EGDESK_SPAWN_BACK === 'on' ? { spawnBack: true } : {}),").length - 1, 1);
   assert.equal(bridge.split('EGDESK_SPAWN_BACK').length - 1, 2, 'a comment and the capability');
   const sec = section(js);
-  assert.doesNotMatch(sec, /classList|setAttribute|setTimeout|createElement|localStorage|saveDesk|markAgendaDirty|boardNotice/, 'no element, class, timer, store, dirty mark or word');
+  // Main (real window 16:27): one 0 ms task clears the dot flag after the click's dispatch (a microtask ran before the dot's own handler); no other timer
+  const DOT_TIMER = "(typeof window !== 'undefined' && window.setTimeout ? window.setTimeout.bind(window) : setTimeout)(() => { track.dot = false; }, 0);";
+  assert.equal(sec.split(DOT_TIMER).length - 1, 1, 'the one dot-flag timer');
+  assert.doesNotMatch(sec.replace(DOT_TIMER, ''), /classList|setAttribute|setTimeout|createElement|localStorage|saveDesk|markAgendaDirty|boardNotice/, 'no element, class, other timer, store, dirty mark or word');
   assert.ok(js.indexOf('EGD-DESIGN-V9-SPAWNBACK-JS-BEGIN') < js.indexOf('function revealRecordChatCard('), 'the section sits at the top level of the surface IIFE');
   const reveal = js.slice(js.indexOf('  function revealPlacedCanvasCard('), js.indexOf('  function chatOpenerView('));
   assert.ok(reveal.indexOf('spawnBackWant()') < reveal.indexOf('window.setTimeout(() => {'));
@@ -314,4 +318,15 @@ test('flag off identity: the lane commit differs from the base only in the marke
 test('hygiene: no secret, path, email or em dash in the section', () => {
   const sec = section(js);
   assert.doesNotMatch(sec, /\/Users\/|@[a-z0-9-]+\.[a-z]{2,}|\u2014/);
+});
+
+test('Main (real window 16:27): a native click runs microtasks between the capture listener and the dot handler; the flag survives them', async () => {
+  const w = world(), card = makeCard();
+  await w.spawn(card);
+  card.fire('click', { dot: true });
+  await tick(); // the microtask checkpoint after the capture listener, before the dot's own onclick
+  assert.equal(card._spawnBack?.dot, true);
+  w.fns.spawnBackOnClose(card);
+  assert.equal(w.state.moves.length, 1, 'the camera goes back');
+  assert.deepEqual(w.state.moves[0].pan, { x: 1219, y: 2680 });
 });
