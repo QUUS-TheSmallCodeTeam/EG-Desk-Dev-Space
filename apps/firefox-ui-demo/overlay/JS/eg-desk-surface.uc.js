@@ -15624,6 +15624,48 @@
     } catch {}
   }
   // EGD-DESIGN-V9-BROWSERWAIT-JS-END
+  // EGD-DESIGN-V9-CHATWAIT-JS-BEGIN (same flag as the long wait line, capability longWaitLine, default off; philosophy P14 P17, gap V11): a chat turn that has been running for 10 seconds shows the
+  // elapsed time as m:ss (the long wait formatter above, no new word) inside the Chat card's existing run status line, and inside the working bubble when that line is out of sight (a quiet line is
+  // display none, the bubble is then what the person sees). The span is inline and never wraps, digits are tabular, so only the width of that one line grows once; log and input keep their place.
+  // The stop button is not touched. One interval exists only while a run of that card is busy; a finished, failed or interrupted run, a closed card and a card off the page clear it. The start is the
+  // moment this window first drew the run as busy. Flag off or look off: the sync only reads (no span, no attribute, no timer).
+  function chatWaitSync(host, run, env = {}) {
+    try {
+      const entry = host?._egdChatWait;
+      const stop = () => { const e = host?._egdChatWait; if (!e) return; if (e.interval) (e.clearI || (id => window.clearInterval(id)))(e.interval); delete host._egdChatWait; };
+      const unpaint = () => { try { for (const n of host.querySelectorAll('.egd-chatwait-time')) n.remove(); } catch {} };
+      if (!host?.querySelector) return;
+      if (!longWaitOn || designVirtualWatch?.isOn?.() !== true || !run || ChatState.isRunBusy(run) !== true) {
+        if (entry) { stop(); unpaint(); }
+        return;
+      }
+      const now = env.now || (() => Date.now());
+      let e = entry;
+      if (e && e.runId !== run.runId) { stop(); unpaint(); e = null; }
+      if (!e) e = host._egdChatWait = { runId: run.runId, start: now(), interval: 0, now, clearI: env.clearInterval || null };
+      const paint = () => {
+        if (!host.isConnected) { stop(); unpaint(); return; }
+        const elapsed = e.now() - e.start;
+        if (elapsed < LONG_WAIT_AFTER_MS) { unpaint(); return; }
+        const text = longWaitClock(elapsed);
+        const targets = [host.querySelector('[data-testid="chat-run-status"] > span'), host.querySelector('[data-testid="chat-agent-working-open"]')];
+        for (const target of targets) {
+          if (!target) continue;
+          let node = target.querySelector(':scope > .egd-chatwait-time');
+          if (!node) {
+            node = host.ownerDocument.createElement('span');
+            node.className = 'egd-chatwait-time';
+            node.dataset.testid = 'chat-wait-time';
+            target.appendChild(node);
+          }
+          if (node.textContent !== text) node.textContent = text;
+        }
+      };
+      if (!e.interval) e.interval = (env.setInterval || ((fn, ms) => window.setInterval(fn, ms)))(paint, 1000);
+      paint();
+    } catch {}
+  }
+  // EGD-DESIGN-V9-CHATWAIT-JS-END
   function mountCodexHUD(body, codexBridge, options = {}) {
     let unsubscribe = null;
     let composerObserver = null;
@@ -17390,6 +17432,7 @@
         if (typeof restRunStatusRow === 'function') restRunStatusRow(conversation, { quiet: statusQuiet, status, bindingHeld: !!bindingHeld,
           unobservedPreviousRun: !run && !!codex.chatProtocol.unobservedPreviousRun, approvals: run?.pendingApprovals?.length || 0,
           questions: ChatState.pendingUserInputCount(run), blocked: subAgents.blocked, scope: resultScope });
+        if (typeof chatWaitSync === 'function') chatWaitSync(body, run);
         const answerNotice = run?.activities?.find(activity => activity.kind === 'hostNotice' && activity.id === 'host:topic-answer-grounding');
         if (answerNotice?.detail?.text) conversation.appendChild(el('div', {
           class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-topic-answer-notice', runId: run.runId },
