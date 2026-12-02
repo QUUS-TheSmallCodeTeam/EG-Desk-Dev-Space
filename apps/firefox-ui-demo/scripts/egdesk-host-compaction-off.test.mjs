@@ -28,13 +28,13 @@ await note('turn/completed',{turn:{id:r.runId,status:'completed',items:[]}}); aw
 await note('item/completed',{turnId:r.runId,item:{type:'contextCompaction',id:'native'}})
 const next=await send('second','thread'); await note('turn/completed',{turn:{id:next.runId,status:'completed',items:[]}}); await chat.dream.flush('thread');
 process.stdout.write(JSON.stringify({launch:buildCodexAppServerLaunch({listen:'stdio://'}),wire,events,legacy,audits,prompts}))`
-function build(dir, sha) {
+function build(dir, sha, probe = scenario) {
   // Archive unchanged dependencies. git show supplies the actual implementation being exercised.
   execFileSync('tar',['-x','-C',dir],{input:git(['archive',sha,helper,app+'/overlay/resources'])})
   for (const file of ['codex-chat-runtime.mjs','egdesk-native-capabilities.mjs','egdesk-membrain-dream.mjs']) {
     const blob=git(['show',`${sha}:${helper}/${file}`]); writeFileSync(path.join(dir,helper,file),blob)
   }
-  const entry=path.join(dir,helper,'probe.mjs'); writeFileSync(entry,scenario); return entry
+  const entry=path.join(dir,helper,'probe.mjs'); writeFileSync(entry,probe); return entry
 }
 test('flag off produces byte-identical launch, RPCs, public events and DREAM work at two immutable commits',t=>{
   assert.match(lane,/^[a-f0-9]{8,40}$/); assert.notEqual(lane,base)
@@ -51,5 +51,20 @@ test('flag off produces byte-identical launch, RPCs, public events and DREAM wor
   } catch (error) {
     if (error.code === 'EGUARD') return t.skip('Required subprocess prohibited by the process-free gate')
     throw error
+  } finally {rmSync(root,{recursive:true,force:true})}
+})
+
+// DREAM remains ON in both objects: the ASK_NEXT switch alone must not alter any foreground or writer byte.
+test('ASK_NEXT unset/off: RPC context, public events, DREAM prompts and stored question match 44e7ac39', () => {
+  const candidate=process.env.EGDESK_ASK_NEXT_TEST_COMMIT || git(['rev-parse','HEAD^{commit}']).toString().trim()
+  assert.match(candidate,/^[a-f0-9]{8,40}$/); assert.notEqual(candidate,'44e7ac39')
+  const root=mkdtempSync(path.join(tmpdir(),'ask-next-off-'))
+  const code=scenario.replace('const store={', 'const writes=[]; const store={ applyDream(args){writes.push(args);return {changeId:"stored"}},')
+    .replace("return '{\"operations\":[]}'", 'return JSON.stringify({operations:[{kind:"question",about:"bench",reason:"which bench?",evidence:[{turnId:run.runId,quote:"keep"}]}]})')
+    .replace('wire,events,legacy,audits,prompts}', 'wire,events,legacy,audits,prompts,writes}')
+  try {
+    const entries=['44e7ac39',candidate].map(sha=>{const dir=path.join(root,sha);mkdirSync(dir);return build(dir,sha,code)})
+    const env={...process.env};for(const k of Object.keys(env))if(k.startsWith('EGDESK_'))delete env[k];env.EGDESK_MEMBRAIN_DREAM='on'
+    for(const flag of [undefined,'off']){if(flag)env.EGDESK_MEMBRAIN_DREAM_ASK_NEXT=flag;const [a,b]=entries.map(file=>execFileSync(process.execPath,[file],{env}));assert.deepEqual(b,a);const out=JSON.parse(b);assert.equal(out.writes.length,2);assert.equal(out.writes[0].op.kind,'question');assert.equal(out.wire.filter(([m])=>m==='turn/start').length,2)}
   } finally {rmSync(root,{recursive:true,force:true})}
 })
