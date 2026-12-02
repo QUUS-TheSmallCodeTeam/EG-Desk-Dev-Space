@@ -15345,6 +15345,47 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-LONGTASK-END */
 
+/* EGD-DESIGN-V9-DURTOKENS-BEGIN */
+/* Ninth pass, lane DURTOKENS (philosophy P11, P13; gaps V3 and V5). With the look on, a hover or a state change fades in
+   one of two times: --egdv-dur-fast (150ms) or --egdv-dur (190ms). Older rules of the first passes still carried their own
+   raw times (0.12s to 0.2s). Here each raw time within 40ms of a token takes that token (nearest one: up to 170ms is fast,
+   above is the normal time). Only the time changes: the same properties, the same curve, no delay added, never "all".
+   Left as they are, on purpose: what moves a card or the camera (the card's own transform 0.14s, the glide, the fly, the
+   Agent pointer's left and top 200ms), every time farther than 40ms from a token (the 400ms hint and 0.35s guide fades, the
+   hum, the typing dots, the progress bar, the pulses of 240ms and more, the 320ms receipt mark), and what other lanes' tests
+   pin to their own block (the 180ms tokens of lanes T, A1, V5, V6, V7; the open and log-open times of the ontology window).
+   (1) 8px text: the small Agent face (a 14px circle with one letter) goes up to the smallest text step (--egd-text-2xs, 10px).
+   Reduced motion: the time rules sit inside the no-preference query and skip the Desk reduce setting, and the two reduced-
+   motion rules of the first pass and the look's own one are important, so they still stop every transition and animation of
+   an egd- element; this block sets no delay and no animation name. Held by scripts/egdesk-design-v9-durtokens.test.mjs. */
+@media (prefers-reduced-motion: no-preference) {
+  :root.egd-design-virtual[data-egd-chrome-mode="briefing"]:not([data-egd-motion="reduce"]) .egd-canvas-card:not(.egd-card-fullscreen) { transition: opacity var(--egdv-dur) ease, border-color var(--egdv-dur-fast) ease, box-shadow var(--egdv-dur) ease, transform 0.14s ease; }
+  :root.egd-design-virtual[data-egd-chrome-mode="briefing"]:not([data-egd-motion="reduce"]) :is(#egd-dock, #egd-preset-bag) { transition: opacity var(--egdv-dur) ease, scale var(--egdv-dur) ease; }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) #egd-focus-view-exit { transition: opacity var(--egdv-dur-fast), background var(--egdv-dur-fast); }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-edge-dot[data-kind="view"]::before { transition: transform var(--egdv-dur-fast) ease; }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-rail-record-retry { transition: background var(--egdv-dur-fast); }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-agenda-switch-trash-chevron { transition: transform var(--egdv-dur-fast) ease; }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) button.egd-bag-header { transition: background var(--egdv-dur-fast); }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-bag-add { transition: border-color var(--egdv-dur-fast), color var(--egdv-dur-fast); }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) #egd-hud { transition: transform var(--egdv-dur), opacity var(--egdv-dur); }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) #egd-maximize-hud-edge::before { transition: background var(--egdv-dur-fast), height var(--egdv-dur-fast); }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-codex-thread-item { transition: background var(--egdv-dur-fast) ease; }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-codex-thread-menu-trigger { transition: opacity var(--egdv-dur-fast) ease, background var(--egdv-dur-fast) ease, border-color var(--egdv-dur-fast) ease; }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-codex-link-action { transition: background var(--egdv-dur-fast); }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-codex-diagnostics-toggle { transition: background var(--egdv-dur-fast), border-color var(--egdv-dur-fast); }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-codex-send { transition: opacity var(--egdv-dur-fast), background var(--egdv-dur-fast); }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) *|*.egd-ontology-minimap-layer-pane { transition: opacity var(--egdv-dur-fast) ease; }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-codex-new-message { transition: background-color var(--egdv-dur-fast) ease, border-color var(--egdv-dur-fast) ease; }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-codex-resend { transition: background-color var(--egdv-dur-fast) ease, border-color var(--egdv-dur-fast) ease; }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-codex-stateless-switch { transition: background var(--egdv-dur-fast) ease; }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-codex-stateless-switch::after { transition: transform var(--egdv-dur-fast) ease, background var(--egdv-dur-fast) ease; }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-settings-switch-track { transition: background var(--egdv-dur-fast) ease, border-color var(--egdv-dur-fast) ease; }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-settings-switch-thumb { transition: transform var(--egdv-dur-fast) ease, background var(--egdv-dur-fast) ease; }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-codex-message-row-revealed .egd-codex-bubble { transition: box-shadow var(--egdv-dur) ease; }
+}
+:root.egd-design-virtual :is(.egd-browser-card, .egd-file-agent-chip) .egd-browser-agent-face { font-size: var(--egd-text-2xs); }
+/* EGD-DESIGN-V9-DURTOKENS-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
