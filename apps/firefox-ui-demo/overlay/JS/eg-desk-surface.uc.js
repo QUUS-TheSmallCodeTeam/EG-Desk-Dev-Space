@@ -15563,6 +15563,50 @@
     }
     state.longWait = { begin: longWaitBegin, watch: longWaitWatch };
     // EGD-DESIGN-V9-LONGWAIT-JS-END
+    // EGD-DESIGN-V9-BROWSERWAIT-JS-BEGIN (same flag as the long wait line, capability longWaitLine, default off; philosophy P7 P14 P17, gap V11): the Browser card forced its loading
+    // state off 8 seconds after a load began, so a page still loading looked finished. With the flag on, loading ends only through the events the card already listens to (the load events and the
+    // window STOP state change, which also fires for a failed load, and the stop button). The safety end below is only a bound so the card can never spin for ever if no end event comes: 120 seconds is
+    // far beyond a slow page that still answers, and a stalled load that long is no longer waiting; the old 8 second timer stays and only hands over to the safety end. After 10 seconds of continuous loading the card shows the long wait line (the host and m:ss) through the
+    // helpers of the long wait section; the stop button is the reload button in stop mode and stays visible while loading. Flag off or look off: the hold answers false (the old timer ends loading at 8 seconds) and the sync only reads.
+    const BROWSER_WAIT_SAFETY_MS = 120000;
+    const BROWSER_WAIT_OLD_TIMER_MS = 8000;
+    // Called when the old 8 second timer fires. Flag and look on and a wait is running: loading stays, and ONE safety end is armed for the rest of the bound (once per wait; a load that ends clears it).
+    function browserWaitHold(card, browserState, syncState, env = {}) {
+      try {
+        if (!longWaitOn || designVirtualWatch?.isOn?.() !== true) return false;
+        const entry = card?._egdBrowserWait;
+        if (!entry) return false;
+        if (!entry.safety) {
+          const setT = env.setTimeout || ((fn, ms) => window.setTimeout(fn, ms));
+          entry.clearT = env.clearTimeout || (id => window.clearTimeout(id));
+          entry.safety = setT(() => { entry.safety = 0; browserState.loading = false; syncState({ markDirtyOnLocationChange: false }); }, BROWSER_WAIT_SAFETY_MS - BROWSER_WAIT_OLD_TIMER_MS);
+        }
+        return true;
+      } catch { return false; }
+    }
+    function browserWaitEnd(card) {
+      try {
+        const entry = card?._egdBrowserWait;
+        if (!entry) return;
+        delete card._egdBrowserWait;
+        try { if (entry.safety) entry.clearT?.(entry.safety); } catch {}
+        try { entry.end?.(); } catch {}
+        try { card.removeAttribute?.('data-egd-browserwait'); } catch {}
+      } catch {}
+    }
+    // Called from the card chrome sync (every load start, end and stop passes it): loading begins one wait, not loading ends it.
+    function browserWaitSync(card, browserState, env) {
+      try {
+        if (!longWaitOn || !card) return;
+        if (!browserState?.loading) { browserWaitEnd(card); return; }
+        if (card._egdBrowserWait) return;
+        const end = longWaitBegin(card, browserDisplayHost(browserState.uri || ''), env);
+        if (!end) return;
+        card._egdBrowserWait = { end };
+        try { card.setAttribute?.('data-egd-browserwait', 'loading'); } catch {}
+      } catch {}
+    }
+    // EGD-DESIGN-V9-BROWSERWAIT-JS-END
     // The one MemBrain controller of this window (the live chip under the newest answer and the persisted receipt lines share it).
     function membrainModule() { return ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMembrainOntology.sys.mjs'); }
     function membrainController() {
@@ -30775,6 +30819,7 @@
       }
       applyBrowserToolbarButton(reloadButton, 'reload');
       reloadButton.setAttribute('aria-busy', String(!!browserState.loading));
+      if (typeof browserWaitSync === 'function') browserWaitSync(card, browserState); // EGDESK_LONG_WAIT_LINE (default off): reads only
     };
     const setBrowserLoading = (loading) => {
       browserState.loading = !!loading;
@@ -30785,6 +30830,7 @@
       if (browserState.loading) {
         browserLoadTimer = window.setTimeout(() => {
           browserLoadTimer = 0;
+          if (typeof browserWaitHold === 'function' && browserWaitHold(card, browserState, syncBrowserStateFromBrowser)) return;
           browserState.loading = false;
           syncBrowserStateFromBrowser({ markDirtyOnLocationChange: false });
         }, 8000);
@@ -32116,6 +32162,7 @@
         state.codex.authCardEntityId = null;
       }
       closeBrowserMenu();
+      if (typeof browserWaitEnd === 'function') browserWaitEnd(card);
       if (browserLoadTimer) {
         window.clearTimeout(browserLoadTimer);
         browserLoadTimer = 0;
