@@ -84,6 +84,7 @@ export function makeSleep(scope = globalThis) {
 }
 
 export const RECEIPT_RETRY_MS = 5000;
+export const RECEIPT_VALUE_MARK = ' · '; // lane RCPTVALUE: the same separator the receipt line already uses between its parts
 
 // Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO, philosophy P2: a quiet receipt that can be found again). The receipt line opens what it recorded in the ontology window,
 // and the window links back to the answer that recorded it. Every new person-facing word of this lane (one place; not approved yet). None depends on a last syllable.
@@ -172,7 +173,8 @@ export function recordSource(entry) {
 /** receiptLines({ membrain, talk, liveMembrain, liveTalk }) → [{ testid, text, state }]: the stored line wins over the live one of the same kind; no text, no line. */
 export function receiptLines({ membrain = null, talk = null, liveMembrain = null, liveTalk = null } = {}) {
   // lane ONTOLABEL: a line may carry the whole recorded text (detail) for its tooltip; without it the line is exactly as before
-  const line = (testid, found, state) => (found && typeof found.text === 'string' && found.text ? { testid, text: found.text, state, ...(typeof found.detail === 'string' && found.detail ? { detail: found.detail } : {}) } : null);
+  // lane RCPTVALUE (flag EGDESK_RECEIPT_VALUE): the bridge sends value only while the flag is on; the line then reads "<line> · <the fact's own value>" (the line's own separator, no new word)
+  const line = (testid, found, state) => (found && typeof found.text === 'string' && found.text ? { testid, text: typeof found.value === 'string' && found.value ? found.text + RECEIPT_VALUE_MARK + found.value : found.text, state, ...(typeof found.detail === 'string' && found.detail ? { detail: found.detail } : {}) } : null);
   return [
     line('chat-membrain-receipt', membrain, membrain?.state || 'recorded') || line('chat-membrain-receipt', liveMembrain, 'live'),
     line('chat-settings-talk-receipt', talk, 'stored') || line('chat-settings-talk-receipt', liveTalk, 'live'),
@@ -298,7 +300,7 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
         for (let i = 0; i < JOB_POLL_MAX; i++) {
           await sleep(JOB_POLL_MS);
           const job = await call('GET', `jobs/${encodeURIComponent(entry.jobId)}`);
-          if (job?.status === 'done') { tell('recorded', key, conversationId); set(key, { status: 'receipt', text: typeof job.receiptText === 'string' && job.receiptText ? job.receiptText : entry.text, ...(typeof job.receiptDetail === 'string' && job.receiptDetail ? { detail: job.receiptDetail } : {}) }); try { refreshOntology(); } catch { /* later */ } void this.loadReceipts(conversationId); return; }
+          if (job?.status === 'done') { tell('recorded', key, conversationId); set(key, { status: 'receipt', text: typeof job.receiptText === 'string' && job.receiptText ? job.receiptText : entry.text, ...(typeof job.receiptDetail === 'string' && job.receiptDetail ? { detail: job.receiptDetail } : {}), ...(typeof job.receiptValue === 'string' && job.receiptValue ? { value: job.receiptValue } : {}) }); try { refreshOntology(); } catch { /* later */ } void this.loadReceipts(conversationId); return; }
           if (job?.status === 'failed') return set(key, { status: 'none' });
         }
       } catch { /* silent */ }
@@ -326,7 +328,7 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
         for (const row of Array.isArray(found?.receipts) ? found.receipts : []) {
           if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text && (row.state === 'recorded' || row.state === 'reverted')) {
             const target = recordLink({ target: row.target }); // lane ONTOLINK: kept only when the bridge named one
-            next.set(row.answerId, { state: row.state, text: row.text, changeId: row.changeId || null, ...(typeof row.detail === 'string' && row.detail ? { detail: row.detail } : {}), ...(target ? { target: { ...(target.conceptId ? { conceptId: target.conceptId } : {}), ...(target.snapshotId ? { snapshotId: target.snapshotId } : {}) } } : {}) });
+            next.set(row.answerId, { state: row.state, text: row.text, changeId: row.changeId || null, ...(typeof row.detail === 'string' && row.detail ? { detail: row.detail } : {}), ...(typeof row.value === 'string' && row.value ? { value: row.value } : {}), ...(target ? { target: { ...(target.conceptId ? { conceptId: target.conceptId } : {}), ...(target.snapshotId ? { snapshotId: target.snapshotId } : {}) } } : {}) });
           }
         }
         const changed = JSON.stringify([...next]) !== JSON.stringify([...slot.byAnswer]);
