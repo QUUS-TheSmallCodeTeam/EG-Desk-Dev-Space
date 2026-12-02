@@ -208,7 +208,9 @@ test('the surface wiring: one marked section, three one-line guarded hooks, wind
   for (const hook of [HOOK_JOIN, HOOK_LEAVE, HOOK_RECEIPT]) assert.equal(js.split(hook).length - 1, 1, hook);
   // round p lane MEMOFLY reuses the FLY helper from its own marked section (same scope); that section is the one other place that names it
   const memoFly = js.slice(js.indexOf('  // EGD-DESIGN-V9-MEMOFLY-JS-BEGIN'), js.indexOf('  // EGD-DESIGN-V9-MEMOFLY-JS-END\n') + '  // EGD-DESIGN-V9-MEMOFLY-JS-END\n'.length);
-  const outside = js.replace(section, '').replace(memoFly, '').replace(HOOK_JOIN, '').replace(HOOK_LEAVE, '').replace(HOOK_RECEIPT, '');
+  // round p batch 12 lane JUMPBACK also reuses it (the flight to the zoom bar's back button) from its own marked section and one hook line in the bar
+  const jumpFly = js.slice(js.indexOf('  // EGD-DESIGN-V9-JUMPBACK-JS-BEGIN'), js.indexOf('  // EGD-DESIGN-V9-JUMPBACK-JS-END\n') + '  // EGD-DESIGN-V9-JUMPBACK-JS-END\n'.length);
+  const outside = js.replace(section, '').replace(memoFly, '').replace(jumpFly, '').replace(HOOK_JOIN, '').replace(HOOK_LEAVE, '').replace(HOOK_RECEIPT, '');
   assert.doesNotMatch(outside, /flyFx|FlyFx|egd-flyfx/, 'nothing else outside the section names the lane');
   assert.ok(js.indexOf(JS_BEGIN) < js.indexOf(HOOK_JOIN) && js.indexOf(HOOK_JOIN) < js.indexOf(HOOK_LEAVE) && js.indexOf(HOOK_LEAVE) < js.indexOf(HOOK_RECEIPT));
   // the hooks sit where the change is made, in the two membership functions the Board menu and the talk path share
