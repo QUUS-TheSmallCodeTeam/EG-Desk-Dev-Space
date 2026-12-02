@@ -11925,7 +11925,7 @@
     return on || state.codex?.menuInViewUi !== undefined ? { menuInViewUi: on } : {};
   }
   function menuInViewEnabled() {
-    return state.codex?.menuInViewUi === true && document.documentElement.classList.contains('egd-design-virtual');
+    return state.codex?.menuInViewUi === true && typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true; // Main: the look's class name lives in its module
   }
   // Screen geometry only. Keep the point actually pressed, even if a redraw
   // replaces the message row or removes the button that opened the next menu.

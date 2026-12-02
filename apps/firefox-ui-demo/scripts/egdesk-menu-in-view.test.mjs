@@ -13,8 +13,9 @@ const safe = { left: 20, right: 1260, top: 60, bottom: 640, width: 1240, height:
 const rect = { top: 313, bottom: 346, right: 848 };
 function world({ zoom = 1.5, width = 248, height = 220, flag = true, look = true } = {}) {
   const state = { codex: { menuInViewUi: flag } }, document = { documentElement: { classList: { contains: () => look } } };
-  const api = new Function('state', 'document', 'safeViewportRect', js.match(section)[0] +
-    'return {rememberMenuInView, placeChatMenusInView, bindAccountMenuInView, bridgeMenuInViewField};')(state, document, () => safe);
+  const designVirtualWatch = { isOn: () => look }; // Main: the look is read through its module (the class name lives there)
+  const api = new Function('state', 'document', 'safeViewportRect', 'designVirtualWatch', js.match(section)[0] +
+    'return {rememberMenuInView, placeChatMenusInView, bindAccountMenuInView, bridgeMenuInViewField};')(state, document, () => safe, designVirtualWatch);
   const card = { id: 'canvas-chat' }, body = { closest: () => card, querySelector: () => list };
   const list = { isConnected: true, parentNode: body, style: { left: '600px', top: '352px' }, raised: false,
     showPopover() { assert.equal(this.popover, 'manual'); this.raised = true; }, hidePopover() { this.raised = false; },
