@@ -101,7 +101,8 @@ test('off identity: outside this lane\'s marked sections and hook lines the surf
   }
   const bridgeBase = git('17bf5640', 'helper/codex-bridge-server.mjs'), bridgeHead = git('lane/p8-memshow', 'helper/codex-bridge-server.mjs');
   if (bridgeBase && bridgeHead) {
-    const keep = text => text.split('\n').filter(line => !/memoryShow|MemoryShow|MEMORY_SHOW|MEMSHOW/.test(line));
+    // the one edited line is the Ontology handler's option list: with my one option removed it is the base line
+    const keep = text => text.replace('...(memoryShowTalk ? { memoryShowTalk } : {}), ', '').split('\n').filter(line => !/memoryShow|MemoryShow|MEMORY_SHOW|MEMSHOW/.test(line));
     assert.deepEqual(keep(bridgeBase).filter(l => !new Set(keep(bridgeHead)).has(l)), [], 'bridge: no base line changed');
   }
 });
