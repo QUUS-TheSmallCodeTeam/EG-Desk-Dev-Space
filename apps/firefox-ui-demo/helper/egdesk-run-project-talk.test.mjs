@@ -339,7 +339,7 @@ test('15: declared: the egress line, the real-engine list and the capability spr
   const read = rel => fs.readFileSync(path.join(appDir, rel), 'utf8')
   assert.match(read('helper/egdesk-decision-egress.mjs'), /'egdesk-run-project-talk\.mjs': \['run_text: [^\n]*no paths/)
   assert.match(read('helper/egdesk-real-engine-check.mjs'), /'EGDESK_RUN_PROJECT_BY_TALK', \/\/ round n/)
-  assert.match(read('helper/codex-bridge-server.mjs'), /\.\.\.\(runProjectTalk \? \{ runProjectTalk: true \} : \{\}\),/)
+  assert.match(read('helper/codex-bridge-server.mjs'), /\.\.\.\(runProjectTalk && decisionUsable\(\) \? \{ runProjectTalk: true \} : \{\}\),/)
   assert.match(read('helper/codex-bridge-server.mjs'), /const runProjectTalk = process\.env\.EGDESK_RUN_PROJECT_BY_TALK === 'on'\n  \? createRunProjectTalk\(/)
   // one place for the sentences: the helper re-exports the screen module's constant; no em dash
   assert.equal(RUN_PROJECT_TALK_TEXT, Talk.RUN_PROJECT_TALK_TEXT)

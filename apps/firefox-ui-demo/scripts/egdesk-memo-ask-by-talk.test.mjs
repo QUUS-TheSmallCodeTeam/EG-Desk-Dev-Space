@@ -40,5 +40,5 @@ test('(4) flag off: capability absent -> no talk mode; surface code is gated, pi
   assert.match(src, /state\.codex\?\.memoAskTalkUi === true && select\) \{/)
   assert.equal(src.split('egd-memo-ask-receipt').length - 1, 2, 'receipt element only created inside the talk branch')
   assert.match(src, /const agentId = talk \? [^:]+ : askButton\.dataset\.agentId;/)
-  assert.match(readFileSync(new URL('../helper/codex-bridge-server.mjs', import.meta.url), 'utf8'), /EGDESK_MEMO_ASK_BY_TALK === 'on' \? \{ memoAskByTalk: true \} : \{\}/)
+  assert.match(readFileSync(new URL('../helper/codex-bridge-server.mjs', import.meta.url), 'utf8'), /EGDESK_MEMO_ASK_BY_TALK === 'on' && decisionUsable\(\) \? \{ memoAskByTalk: true \} : \{\}/)
 })
