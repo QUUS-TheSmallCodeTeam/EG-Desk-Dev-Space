@@ -455,41 +455,61 @@ export function createOntologyZone(deps) {
   // marked. The camera, the selection and the layout are never touched; reduced motion marks them all at once without a motion; with the look off nothing happens. No new words.
   const ONTO_SINCE_CAP = 5;
   let ontoSinceSeenAt = null;
-  // Pure: which concepts changed since `since` (ms). rows: { conceptId, at, revertedAt } (at / revertedAt: ms or an ISO string). Each row gives up to two moments (recorded at `at`, taken back at
-  // `revertedAt`); a row without a concept or without any usable time gives none; the newest moment of a concept is the one that counts. Result: the newest `cap` concepts (those that pass
-  // `keep`, when given) in the order they changed: [{ conceptId, at, reverted }].
-  function ontoSinceChanged(rows, since, cap = ONTO_SINCE_CAP, keep = null) {
+  // Resolve log entries to drawn refs before ordering, deduplication and the five-box limit.
+  function ontoSinceChanged(rows, since, cap = ONTO_SINCE_CAP) {
     const latest = new Map();
     const time = (value) => { const ms = typeof value === 'number' ? value : (typeof value === 'string' && value ? Date.parse(value) : NaN); return Number.isFinite(ms) ? ms : null; };
     const edge = Number.isFinite(since) ? since : Infinity;
     for (const row of Array.isArray(rows) ? rows : []) {
-      const id = typeof row?.conceptId === 'string' ? row.conceptId : '';
+      const id = typeof row?.refId === 'string' ? row.refId : '';
       if (!id) continue;
       for (const [at, reverted] of [[time(row.at), false], [time(row.revertedAt), true]]) {
         if (at === null || !(at > edge)) continue;
         const held = latest.get(id);
-        if (!held || at >= held.at) latest.set(id, { conceptId: id, at, reverted });
+        if (!held || at >= held.at) latest.set(id, { refId: id, at, reverted });
       }
     }
-    const list = [...latest.values()].filter((item) => (typeof keep === 'function' ? keep(item.conceptId) : true)).sort((a, b) => a.at - b.at);
+    const list = [...latest.values()].sort((a, b) => a.at - b.at);
     return list.slice(Math.max(0, list.length - Math.max(0, cap)));
   }
-  // Rows of the change log (graph.membrainLog): the concepts an entry touched (a fact: the concept it is about; a create: the concept nodes it added; a moved occurrence: the concept it moved to;
-  // else the subject when it is a concept node). Read only.
-  function ontoSinceLogRows(graph) {
-    const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map((node) => [node?.id, node]));
+  function ontoSinceLogRows(graph, drawn) {
+    const snaps = new Map((graph?.snapshots || []).map(s => [s.snapshotId, s]));
+    const nodes = new Map((graph?.nodes || []).map(n => [n.id, n]));
     const rows = [];
-    for (const entry of Array.isArray(graph?.membrainLog) ? graph.membrainLog : []) {
-      if (!entry || typeof entry !== 'object') continue;
-      const ids = new Set();
-      for (const item of Array.isArray(entry.added) ? entry.added : []) {
-        if (item?.collection !== 'nodes' || !item.record || item.record.snapshotId || item.record.type === 'snapshot' || item.record.type === 'place') continue;
-        const about = item.record.type === 'fact' ? (typeof item.record.about === 'string' && item.record.about ? item.record.about : nodes.get(item.key)?.about) : item.key;
-        if (typeof about === 'string' && about) ids.add(about);
+    for (const entry of graph?.membrainLog || []) {
+      if (!entry || entry.kind === 'place_topics' || entry.kind === 'place_sync') continue;
+      const refs = new Set();
+      const ref = id => { if (drawn.refs.has(id)) refs.add(id); };
+      const concept = id => { for (const match of drawn.byConcept.get(id) || []) ref(match); };
+      const subject = (id, snapId) => {
+        if (!id) return;
+        const root = snaps.get(snapId)?.rootRef;
+        if (drawn.refs.has(root)) { ref(root); return; }
+        const phase = /@(past|present|future)(?:-\d+)?$/.exec(snapId || '')?.[1];
+        for (const p of phase ? [phase] : ['past', 'present', 'future']) ref(p + '.' + id);
+      };
+      const changes = entry.changes || [], added = entry.added || [];
+      if (entry.kind === 'fact_note') {
+        concept(entry.aboutConceptId);
+        for (const item of added) if (item.collection === 'nodes' && item.record?.type === 'fact') concept(item.record.about || nodes.get(item.key)?.about);
+        subject(entry.subjectId, entry.snapshotId);
+      } else if (entry.kind === 'seed_import') {
+        for (const item of [...changes, ...added, ...(entry.removed || [])]) {
+          if (item.collection === 'occurrences') ref(item.key);
+          if (item.collection === 'snapshots') ref((item.record || snaps.get(item.key))?.rootRef);
+          if (item.collection !== 'nodes') continue;
+          const n = item.record || nodes.get(item.key);
+          if (n?.type === 'fact') concept(n.about);
+          else if (n?.rootRef) ref(n.rootRef);
+          else if (n && n.type !== 'place') concept(item.key);
+        }
+      } else if (['create_present', 'create_plan', 'create_past', 'complete', 'cancel', 'change', 'agent_note'].includes(entry.kind)) {
+        // A structure replacement names one occurrence. Phase/status bookkeeping on its siblings does not change their parts.
+        const parts = changes.filter(c => c.collection === 'occurrences' && c.after?.conceptId);
+        if (parts.length) for (const part of parts) ref(part.key);
+        else subject(entry.subjectId, entry.snapshotId);
       }
-      for (const change of Array.isArray(entry.changes) ? entry.changes : []) if (change?.collection === 'occurrences' && typeof change.after?.conceptId === 'string' && change.after.conceptId) ids.add(change.after.conceptId);
-      if (!ids.size && typeof entry.subjectId === 'string' && nodes.get(entry.subjectId) && nodes.get(entry.subjectId).type !== 'fact') ids.add(entry.subjectId);
-      for (const conceptId of ids) rows.push({ conceptId, at: entry.at, revertedAt: entry.revertedAt });
+      for (const refId of refs) rows.push({ refId, at: entry.at, revertedAt: entry.revertedAt });
     }
     return rows;
   }
@@ -503,21 +523,24 @@ export function createOntologyZone(deps) {
     try { if (root?.getAttribute?.('data-egd-motion') === 'reduce') return 0; } catch { /* the default */ }
     try { const ms = parseFloat(stage.ownerDocument.defaultView.getComputedStyle(root).getPropertyValue('--egdv-dur')); return Number.isFinite(ms) && ms > 0 ? ms : 190; } catch { return 190; }
   }
-  // One concept's boxes get the ring now (the class and the data mark the record-mark CSS draws); the class is taken off this box again when the moment is over.
-  function ontoSinceRing(stage, model, item, flashMs) {
-    try {
-      for (const node of Array.from(stage.querySelectorAll('.egd-ontology-v2-box'))) {
-        const occurrence = model.byRef.get(node.dataset?.refId);
-        if (!occurrence || occurrence.conceptId !== item.conceptId) continue;
-        node.classList.add(RECORD_MARK_CLASS); node.dataset.recordMark = item.reverted ? 'reverted' : 'recorded';
-        setTimeout(() => { try { node.classList.remove(RECORD_MARK_CLASS); delete node.dataset.recordMark; } catch { /* the box is gone */ } }, flashMs);
-      }
-    } catch { /* marking is display only */ }
+  const ONTO_SINCE_BOX = 'g.egd-ontology-v2-box[data-ref-id]';
+  function ontoSinceRing(stage, item, flashMs) {
+    for (const node of stage.querySelectorAll(ONTO_SINCE_BOX)) {
+      if (node.dataset.refId !== item.refId) continue;
+      node.classList.add(RECORD_MARK_CLASS); node.dataset.recordMark = item.reverted ? 'reverted' : 'recorded';
+      setTimeout(() => { node.classList.remove(RECORD_MARK_CLASS); delete node.dataset.recordMark; }, flashMs);
+    }
   }
   function ontoSinceDrawn(model, stage) {
-    const drawn = new Set();
-    try { for (const node of Array.from(stage.querySelectorAll('.egd-ontology-v2-box'))) { const occurrence = model.byRef.get(node.dataset?.refId); if (occurrence) drawn.add(occurrence.conceptId); } } catch { /* nothing drawn */ }
-    return drawn;
+    const refs = new Set(), byConcept = new Map();
+    for (const node of stage.querySelectorAll(ONTO_SINCE_BOX)) {
+      const id = node.dataset.refId, concept = node.dataset.conceptId || model.byRef.get(id)?.conceptId;
+      refs.add(id);
+      if (!concept) continue;
+      if (!byConcept.has(concept)) byConcept.set(concept, []);
+      byConcept.get(concept).push(id);
+    }
+    return { refs, byConcept };
   }
   // The check: at a sight of the graph. Returns the concepts it rang (for a test).
   function ontoSinceCheck(card, stage, graph, model) {
@@ -529,12 +552,12 @@ export function createOntologyZone(deps) {
     ontoSinceSeenAt = now;
     if (seenAt === null) return [];
     const drawn = ontoSinceDrawn(model, stage);
-    const items = ontoSinceChanged(ontoSinceLogRows(graph), seenAt, ONTO_SINCE_CAP, (id) => drawn.has(id));
+    const items = ontoSinceChanged(ontoSinceLogRows(graph, drawn), seenAt);
     if (!items.length) return [];
     let flashMs = 1600;
     try { const ms = recordLinks?.flashMs?.(); if (Number.isFinite(ms)) flashMs = ms; } catch { /* the default moment */ }
     const step = ontoSinceStep(stage);
-    items.forEach((item, index) => { if (step > 0 && index > 0) setTimeout(() => ontoSinceRing(stage, model, item, flashMs), index * step); else ontoSinceRing(stage, model, item, flashMs); });
+    items.forEach((item, index) => { if (step > 0 && index > 0) setTimeout(() => ontoSinceRing(stage, item, flashMs), index * step); else ontoSinceRing(stage, item, flashMs); });
     return items;
   }
   // The window's own sight: when the Desk camera has settled after a move (an observer on the card, once, only with the flag and the look on).
