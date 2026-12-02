@@ -295,6 +295,18 @@ export function createOntologyZone(deps) {
     const kept = (Array.isArray(entry?.added) ? entry.added : []).find((item) => item?.collection === 'nodes' && item.key === id);
     return kept?.record?.label ? String(kept.record.label) : id;
   }
+  // Lane CONFLICT3 (philosophy P15, P17): a fact_note entry has subjectId null, so its row had no name. With the window log on, the name is the label of the concept the fact is about, read from this graph
+  // (the Agent-only list's own title rule through agentRecordRows when that concept is Agent-only), and the detail is the fact's own short value. A fact or concept the graph (scope view) does not hold gives nothing; no new words.
+  function windowLogFactName(graph, entry) {
+    if (graph?.windowLog !== true || entry?.kind !== 'fact_note' || typeof logLinkEntryFact !== 'function') return null;
+    const fact = logLinkEntryFact(graph, entry);
+    const about = typeof fact?.about === 'string' && fact.about ? (Array.isArray(graph?.nodes) ? graph.nodes : []).find((node) => node?.id === fact.about) : null;
+    if (!about) return null;
+    const target = about.scope != null ? (agentRecordRows({ nodes: [about] })[0]?.title || '') : String(about.label ?? '');
+    if (!target) return null;
+    const value = String(fact.value ?? fact.label ?? '');
+    return { target, detail: value.length > WINDOW_LOG_FACT_CLIP ? `${value.slice(0, WINDOW_LOG_FACT_CLIP - 1)}…` : value };
+  }
   function windowLogRows(graph, now = Date.now()) {
     const log = Array.isArray(graph?.membrainLog) ? graph.membrainLog.filter((item) => item && typeof item === 'object') : [];
     const newest = [...log].reverse().find((item) => !item.revertedAt);
@@ -302,8 +314,10 @@ export function createOntologyZone(deps) {
       const T = ONTOLOGY_WINDOW_LOG_TEXT;
       const snapshot = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).find((item) => item?.snapshotId === entry.snapshotId);
       const snapshotNode = (Array.isArray(entry.added) ? entry.added : []).find((item) => item?.collection === 'nodes' && item.record?.snapshotId === entry.snapshotId && entry.snapshotId);
-      const target = (snapshot ? windowLogNodeLabel(graph, entry, snapshot.id) : '') || snapshotNode?.record?.label || windowLogNodeLabel(graph, entry, entry.subjectId) || '';
+      const factName = typeof windowLogFactName === 'function' ? windowLogFactName(graph, entry) : null;
+      const target = factName?.target || (snapshot ? windowLogNodeLabel(graph, entry, snapshot.id) : '') || snapshotNode?.record?.label || windowLogNodeLabel(graph, entry, entry.subjectId) || '';
       let detail = '';
+      if (factName?.detail) detail = factName.detail;
       const moved = (Array.isArray(entry.changes) ? entry.changes : []).find((change) => change?.collection === 'occurrences' && change.before?.conceptId && change.after?.conceptId);
       if (moved) detail = T.arrow(windowLogNodeLabel(graph, entry, moved.before.conceptId), windowLogNodeLabel(graph, entry, moved.after.conceptId));
       else if (String(entry.kind).startsWith('create')) {
