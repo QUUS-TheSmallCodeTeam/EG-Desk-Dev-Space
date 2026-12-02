@@ -343,3 +343,15 @@ test('a fact naming a snapshot keeps its root, even when it is now drawn in the 
     assert.deepEqual(returnedFactMarks(upsBoxes, [{ ...upsFact, subjectId, snapshotId }], snapshots), [['present.company-server', 'recorded']]);
   }
 });
+
+test('ONTONEW3: only the two box-mapping functions differ from the flag-off base', t => {
+  const lane = gitFile('be633f24c2f6', ONT_REL), base = gitFile('42c8e67d', ONT_REL);
+  if (lane === null || base === null) return t.skip('lane or base commit not in this checkout');
+  const outsideMapping = text => {
+    const block = section(text, 'ONTOSINCE');
+    const unchanged = block.replace(/  function ontoSince(?:LogRows|Drawn)\([^\n]*\n[\s\S]*?\n  \}\n/g, '');
+    assert.ok(unchanged.length < block.length);
+    return text.replace(block, unchanged);
+  };
+  assert.equal(outsideMapping(lane), outsideMapping(base));
+});
