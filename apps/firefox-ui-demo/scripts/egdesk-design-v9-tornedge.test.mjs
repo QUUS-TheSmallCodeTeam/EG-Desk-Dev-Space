@@ -22,7 +22,7 @@ const jsSection = (src, name) => { const a = src.indexOf(`EGD-DESIGN-V9-${name}-
 
 test('one block, inside the look, before REVEAL (other V9 blocks may sit between); selectors under the root class; tokens only; no words', () => {
   assert.ok(begin > css.indexOf('/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====') && end > begin);
-  assert.equal(css.split('EGD-DESIGN-V9-TORNEDGE').length - 1, 2);
+  assert.equal(css.split('EGD-DESIGN-V9-TORNEDGE-').length - 1, 2);
   assert.ok(end < css.indexOf('/* EGD-DESIGN-V9-REVEAL-BEGIN */'));
   assert.equal(css.slice(end + END.length, css.indexOf('/* EGD-DESIGN-V9-REVEAL-BEGIN */')).replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '').trim(), '');
   const selectors = [...bare.matchAll(/(?:^|[{}])\s*([^{}@]+)\{/g)].map(m => m[1].trim()).filter(Boolean);
