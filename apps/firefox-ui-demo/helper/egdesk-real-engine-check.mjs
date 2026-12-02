@@ -98,6 +98,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_SPAWN_BACK', // round p (SPAWNBACK): a screen-only capability (an untouched card made from the Dock and closed with its dot sends the camera back); no chat runtime effect, default off
            'EGDESK_REOPEN_CLOSED', // Window-local card history only.
            'EGDESK_BOARD_OPEN_ICON', // Screen-only stored Board glyph.
+           'EGDESK_MEMORY_QUIET', // Screen-only memory record visibility.
            'EGDESK_MENU_IN_VIEW', // Screen-only card menu placement.
            'EGDESK_ONTOLOGY_LOG_LINK', // round p (CONFLICT2): the Ontology window's record rows link to their fact on the window's own graph; no chat runtime effect, default off
            'EGDESK_BOARD_AGENTS', // round i (L65): a screen-only capability, no chat runtime effect

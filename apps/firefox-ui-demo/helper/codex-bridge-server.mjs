@@ -1606,6 +1606,7 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_SPAWN_BACK === 'on' ? { spawnBack: true } : {}),
         ...(process.env.EGDESK_REOPEN_CLOSED === 'on' ? { reopenClosed: true } : {}),
         ...(process.env.EGDESK_BOARD_OPEN_ICON === 'on' ? { boardOpenIcon: true } : {}),
+        ...(process.env.EGDESK_MEMORY_QUIET === 'on' ? { memoryQuiet: true } : {}),
         ...(process.env.EGDESK_MENU_IN_VIEW === 'on' ? { menuInView: true } : {}),
         // Flag EGDESK_RUN_PROJECT_BY_TALK (default off): the screen hides the run project chip behind one origin line and asks before a send whether the message names another project.
         ...(runProjectTalk && decisionUsable() ? { runProjectTalk: true } : {}),

@@ -5766,6 +5766,7 @@
   // accessible name). A Direct message (one Agent) is left as it is. The V9-RCPTACTOR CSS block paints it. Look off: nothing is read or written.
   function receiptActorMark(block, thread, message, author) {
     try {
+      if (typeof memoryQuiet === 'function' && memoryQuiet(state.codex)) return null;
       if (!designLookOn() || message?.role !== 'assistant' || !membrainModule().multiAgentRoom(thread?.messages, codexMessageAuthorLabel)) return null;
       const face = codexMessageAvatarFace(AgentIdentityView.messageAuthorAvatar(message, author, null), author);
       return membrainModule().placeReceiptActor(block, { el, name: author, photo: face.photo, text: face.text, toneClass: face.toneClass });
@@ -5954,6 +5955,7 @@
       if (!MemoryUsed || state.codex?.memoryUsedUi !== true || !meta || !thread || message?.role !== 'assistant') return false;
       if (MemoryUsed.latestFinishedAnswer(thread, state.codex.isSending === true)?.id !== message.id || !codexBridge.canOpenMemoryEvidence?.(thread)) return false;
       codexBridge.readMemoryUsed?.(thread.id, message.answerId);
+      if (typeof memoryQuiet === 'function' && memoryQuiet(state.codex)) return false;
       const count = memUsedOne?.count(thread.conversationId, message.answerId) || 0;
       const factsMark = () => state.codex.memoryUsedFactsUi === true && typeof memUsedFactsMark === 'function' ? memUsedFactsMark(meta, message, thread) : false;
       if (!count) return factsMark();
@@ -6034,6 +6036,7 @@
   }
   const membrainUnsureOn = () => state.codex?.membrainUnsureUi === true;
   function drawMembrainUnsure(Receipts, block, stack, controller, key, message, after, drawn) {
+    if (typeof memoryQuiet === 'function' && memoryQuiet(state.codex)) return block;
     if (typeof drawMembrainFailLine === 'function') block = drawMembrainFailLine(Receipts, block, stack, controller, key, message, after);
     if (!membrainUnsureOn() || !controller || !key) return block;
     const entry = controller.entry(key);
@@ -11922,6 +11925,36 @@
     return { left, top };
   }
 
+  // EGD-DESIGN-V9-MEMQUIET-JS-BEGIN
+  const MEMORY_RECORDS_LABEL = '기억 기록 보기';
+  const MEMORY_RECORDS_PREF = 'egdesk.showMemoryRecords';
+  let memoryQuietRedraw = null;
+  function bridgeMemoryQuietField(bridgeState, redraw) {
+    const on = bridgeState?.capabilities?.memoryQuiet === true;
+    if (on || memoryQuietRedraw) memoryQuietRedraw = on ? redraw : null;
+    return on || state.codex?.memoryQuietUi !== undefined ? { memoryQuietUi: on } : {};
+  }
+  function memoryQuiet(codex) {
+    if (codex?.memoryQuietUi !== true) return false;
+    try { return !servicesRef().prefs.getBoolPref(MEMORY_RECORDS_PREF, false); } catch { return true; }
+  }
+  function memoryQuietSetting() {
+    if (!state.codex?.memoryQuietUi) return [];
+    const checked = !memoryQuiet(state.codex);
+    return [el('label', { class: 'egd-settings-section' }, el('input', {
+      type: 'checkbox', checked, data: { testid: 'settings-show-memory-records' },
+      onchange: ev => {
+        const input = ev.currentTarget;
+        try {
+          const prefs = servicesRef().prefs;
+          if (input.checked) prefs.setBoolPref(MEMORY_RECORDS_PREF, true);
+          else if (prefs.prefHasUserValue(MEMORY_RECORDS_PREF)) prefs.clearUserPref(MEMORY_RECORDS_PREF);
+        } finally { input.checked = !memoryQuiet(state.codex); memoryQuietRedraw?.(); }
+      },
+    }), MEMORY_RECORDS_LABEL)];
+  }
+  // EGD-DESIGN-V9-MEMQUIET-JS-END
+
   // EGD-DESIGN-V9-MENUVIEW-JS-BEGIN
   function bridgeMenuInViewField(bridgeState) {
     const on = bridgeState?.capabilities?.menuInView === true;
@@ -16193,7 +16226,7 @@
         const room = ChatState.localClientThreadId(activeThread);
         const boardRoom = BoardThread.isBoardRoom(activeThread);
         const entries = [];
-        if (codex?.membrainOntologyUi === true && membrainChat) entries.push(membrainChat.entry(runKey));
+        if (!(typeof memoryQuiet === 'function' && memoryQuiet(codex)) && codex?.membrainOntologyUi === true && membrainChat) entries.push(membrainChat.entry(runKey));
         if (codex?.chatSettingsTalkUi === true && settingsTalkChat) entries.push(settingsTalkChat.entry(runKey));
         if (codex?.procedureTalkUi === true && procedureTalkChat) entries.push(procedureTalkChat.entry(runKey));
         if (room && codex?.boardBindTalkUi === true && boardRoom && boardBindTalkChat) entries.push(boardBindTalkChat.entry(`${room}/${run.runId}`));
@@ -16359,6 +16392,8 @@
       }
       taskAnswerReveal.beforeRender();
       membrainLastCodex = codex; // after the pinned prologue (composition defer, reveal), so a deferred render records its own codex
+      const quietMemory = typeof memoryQuiet === 'function' && memoryQuiet(codex);
+      if (quietMemory) codexBridge.closeMemoryEvidence?.(body);
       membrainLiveDrawn = new Set();
       body._codexManualSendOwner?.release?.();
       body._codexManualSendOwner = null;
@@ -17139,7 +17174,7 @@
               el('div', { class: 'egd-codex-conversation-hud-badges' }, buildCodexThreadKindBadge(activeThread), buildCodexSessionBadge(activeThread, codexBridge),
                 activeIdentity.showRecipient ? el('span', { class: 'egd-codex-conversation-recipient', title: `받는 사람: ${activeIdentity.recipient}`,
                   data: { testid: 'chat-recipient' } }, el('span', { class: 'egd-chat-sr-only' }, '받는 사람: '), activeIdentity.recipient) : null,
-                codexBridge.canOpenMemoryEvidence?.(activeThread) ? el('button', { type: 'button', 'aria-haspopup': 'dialog',
+                !quietMemory && codexBridge.canOpenMemoryEvidence?.(activeThread) ? el('button', { type: 'button', 'aria-haspopup': 'dialog',
                   data: { egMemory: 'open' }, onclick: ev => { if (ev.currentTarget.isConnected) codexBridge.openMemoryEvidence(activeThread.id, body); } }, '기억 근거') : null),
             ),
             renderBoardBindChip(activeThread),
@@ -17684,7 +17719,7 @@
             // L69: the place chips sit under the answer's result chips.
             if (placeNavRow) messageStack.insertBefore(placeNavRow, resultRow?.parentNode === messageStack ? resultRow.nextSibling : briefingControl?.parentNode === messageStack ? briefingControl : meta?.parentNode === messageStack ? meta : null);
             // Flag EGDESK_MEMBRAIN_AUTO: the quiet receipt of an automatic record stays under its own answer (no buttons), also after a redraw or restart.
-            const autoReceipt = message.role === 'assistant' && message.answerId && message.conversationId && codex.membrainOntologyUi === true
+            const autoReceipt = !quietMemory && message.role === 'assistant' && message.answerId && message.conversationId && codex.membrainOntologyUi === true
               ? membrainController().receiptFor(message.conversationId, message.answerId) : null;
             // Flag EGDESK_CHAT_SETTINGS_BY_TALK: the quiet receipt of a talk-made effort change stays under its own answer, also after a redraw or restart.
             const talkReceipt = message.role === 'assistant' && message.answerId && message.conversationId && codex.chatSettingsTalkUi === true && typeof settingsTalkChat !== 'undefined' && settingsTalkChat
@@ -17696,7 +17731,7 @@
               const receiptRun = messageRunKey && lastAnswerOfRun.get(messageRunKey) === message.id ? runsByKey.get(messageRunKey) : null;
               const liveKey = receiptRun?.conversationId && receiptRun.runId && receiptRun.answerId === message.answerId ? `${receiptRun.conversationId}/${receiptRun.runId}` : null;
               const liveOf = controller => { const entry = liveKey && controller ? controller.entry(liveKey) : null; return entry?.status === 'receipt' ? entry : null; };
-              const liveMembrain = codex.membrainOntologyUi === true && !autoReceipt ? liveOf(membrainController()) : null;
+              const liveMembrain = !quietMemory && codex.membrainOntologyUi === true && !autoReceipt ? liveOf(membrainController()) : null;
               const liveTalk = codex.chatSettingsTalkUi === true && !talkReceipt && typeof settingsTalkChat !== 'undefined' ? liveOf(settingsTalkChat) : null;
               const Receipts = membrainModule();
               receiptBlock = Receipts.placeReceipts(messageStack, Receipts.receiptLines({ membrain: autoReceipt, talk: talkReceipt, liveMembrain, liveTalk }),
@@ -17924,7 +17959,7 @@
           // a receipt already drawn in the block under this very answer in this draw (the stored line or the live one) is not drawn again here; a receipt without a row of its own
           // (a cancelling message's) stays. What decides is what this draw really placed (membrainLiveDrawn), not a bridge capability (the old condition read a membrainAuto value that nothing ever set, so the chip was always drawn twice).
           const chip = Membrain.receiptAlreadyDrawn(chipEntry, membrainLiveDrawn, { key: membrainKey, conversationId: run.conversationId, answerId: run.answerId }) ? null : Membrain.chipView(chipEntry);
-          if (chip) conversation.appendChild(el('div', {
+          if (!quietMemory && chip) conversation.appendChild(el('div', {
             class: chip.tone === 'error' ? 'egd-codex-error egd-codex-run-error' : 'egd-codex-run-status', role: chip.tone === 'error' ? 'alert' : 'status',
             data: { testid: 'chat-membrain-ontology', tone: chip.tone, runId: run.runId },
           }, el('span', {}, chip.text), ...chip.buttons.map(button => el('button', {
@@ -20141,6 +20176,7 @@
           ...(typeof bridgeSpawnBackField === 'function' ? bridgeSpawnBackField(bridgeState) : {}), // EGDESK_SPAWN_BACK (default off): no key without the capability
           ...(typeof bridgeReopenClosedField === 'function' ? bridgeReopenClosedField(bridgeState) : {}), // EGDESK_REOPEN_CLOSED
           ...(typeof bridgeBoardOpenIconField === 'function' ? bridgeBoardOpenIconField(bridgeState) : {}), // EGDESK_BOARD_OPEN_ICON
+          ...(typeof bridgeMemoryQuietField === 'function' ? bridgeMemoryQuietField(bridgeState, emit) : {}),
           ...(typeof bridgeMenuInViewField === 'function' ? bridgeMenuInViewField(bridgeState) : {}), // EGDESK_MENU_IN_VIEW
           ...bridgeBoardDrawField(bridgeState),
           ...bridgeBoardAgentsField(bridgeState),
@@ -22705,6 +22741,7 @@
           ...(typeof bridgeSpawnBackField === 'function' ? bridgeSpawnBackField(bridgeState) : {}), // EGDESK_SPAWN_BACK (default off): no key without the capability
           ...(typeof bridgeReopenClosedField === 'function' ? bridgeReopenClosedField(bridgeState) : {}), // EGDESK_REOPEN_CLOSED
           ...(typeof bridgeBoardOpenIconField === 'function' ? bridgeBoardOpenIconField(bridgeState) : {}), // EGDESK_BOARD_OPEN_ICON
+          ...(typeof bridgeMemoryQuietField === 'function' ? bridgeMemoryQuietField(bridgeState, emit) : {}),
           ...(typeof bridgeMenuInViewField === 'function' ? bridgeMenuInViewField(bridgeState) : {}), // EGDESK_MENU_IN_VIEW
             ...bridgeBoardDrawField(bridgeState),
             ...bridgeBoardAgentsField(bridgeState),
@@ -27610,6 +27647,7 @@
         el('section', { class: 'egd-settings-section', 'aria-label': 'Chat 입력' },
           el('div', { class: 'egd-settings-section-title' }, 'Chat 입력'),
           el('p', { class: 'egd-settings-form-hint', data: { testid: 'settings-display-input-hint' } }, DisplaySettings.CHAT_INPUT_HINT)),
+        ...(typeof memoryQuietSetting === 'function' ? memoryQuietSetting() : []),
         contextSuggestSettingsSection(),
         el('section', { class: 'egd-settings-section', 'aria-label': '화면 설정 되돌리기' },
           el('div', { class: 'egd-settings-section-title' }, '되돌리기'),
