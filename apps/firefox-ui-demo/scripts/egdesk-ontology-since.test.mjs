@@ -25,7 +25,7 @@ function makeWorld({ flag = true, look = true, reduce = false, shown = true, box
   let clock = Date.parse('2026-12-02T07:38:00Z');
   const root = { classList: { contains: name => look && name === 'egd-design-virtual' }, getAttribute: name => (reduce && name === 'data-egd-motion' ? 'reduce' : null) };
   const boxNodes = boxes.map(box => {
-    const dataset = typeof box === 'string' ? { refId: 'ref-' + box, conceptId: box } : { ...box };
+    const dataset = typeof box === 'string' ? { refId: 'ref-' + box, conceptId: box, phase: 'present' } : { ...box };
     const node = { dataset, conceptId: dataset.conceptId, marked: false };
     node.classList = { add: cls => { assert.equal(cls, 'egd-ontology-record-mark'); calls.classChanges++; node.marked = true; }, remove: () => { node.marked = false; } };
     return node;
@@ -113,7 +113,7 @@ test('log targets follow the store: facts, snapshot phases, exact replaced parts
   }
   assert.deepEqual(targets({ kind: 'create_past', subjectId: 'server', snapshotId: 'server@past' },
     { snapshots: [{ snapshotId: 'server@past', rootRef: 'present.server' }] }), ['present.server']);
-  assert.deepEqual(targets({ kind: 'fact_note', subjectId: 'company-server', aboutConceptId: 'computer' }), boxes.filter(b => b.conceptId === 'computer' || b.refId === 'present.company-server').map(b => b.refId));
+  assert.deepEqual(targets({ kind: 'fact_note', subjectId: 'company-server', aboutConceptId: 'computer' }), ['present.company-server']);
   const part = { collection: 'occurrences', key: 'future.server.computer', before: { conceptId: 'ssd' }, after: { conceptId: 'computer' } };
   assert.deepEqual(targets({ kind: 'change', subjectId: 'server', snapshotId: 'server@future', changes: [part] }), ['future.server.computer']);
   assert.deepEqual(targets({ kind: 'seed_import', changes: [part] }), ['future.server.computer']);
@@ -299,4 +299,59 @@ test('Main: a draw before the capability still hands over the settle check; the 
   w.st.shown = true; w.st.settled(doc); w.runTimers();
   assert.deepEqual(w.stage.querySelectorAll().filter(n => n.marked).map(n => n.dataset.refId), ['present.company-server']);
   void on;
+});
+// Main, 17:08: ref IDs survive movement to another phase; only the drawn phase says where the box is now.
+const upsBoxes = [
+  ['present.company-server-3.computer', 'computer', 'present'], ['present.company-server-3', 'server', 'present'],
+  ['present.company-server-3.ubuntu-24-04', 'ubuntu-24-04', 'present'], ['present.company-server', 'server', 'past'],
+  ['present.company-server-2', 'server', 'past'], ['present.server', 'server', 'past'],
+  ['present.company-server-2.computer', 'computer', 'past'], ['present.company-server.computer', 'computer', 'past'],
+  ['future.server', 'server', 'future'], ['future.server.computer', 'computer', 'future'],
+].map(([refId, conceptId, phase]) => ({ refId, conceptId, phase }));
+const upsFact = { kind: 'fact_note', at: '2026-12-02T08:08:00.990Z', subjectId: null, snapshotId: null, aboutConceptId: 'server',
+  added: [{ collection: 'nodes', key: 'fact-회사-서버-사실-2', record: { type: 'fact', about: 'server' } },
+    { collection: 'edges', key: 'fact-회사-서버-사실-2:about:server' }] };
+function returnedFactMarks(drawn, entries, snapshots = []) {
+  const w = makeWorld({ boxes: drawn });
+  const graph = { membrainLog: [], snapshots };
+  w.card._ontologyGraph = graph;
+  w.card.querySelector = () => w.stage;
+  w.api.ontoSinceDraw(w.stage, graph, w.model);
+  w.st.shown = false; w.tick(31 * 60_000);
+  graph.membrainLog = entries;
+  w.api.ontoSinceDraw(w.stage, graph, w.model);
+  assert.equal(w.calls.classChanges, 0);
+  w.st.shown = true;
+  const doc = { querySelectorAll: () => [w.card] };
+  w.st.settled(doc); w.runTimers();
+  w.runTimers(); // include every staggered ring, not just the first mark
+  const marks = w.stage.querySelectorAll().filter(n => n.marked);
+  w.st.settled(doc); w.runTimers();
+  assert.equal(w.calls.classChanges, marks.length, 'once per box, including repeated settles');
+  return marks.map(n => [n.dataset.refId, n.dataset.recordMark]);
+}
+
+test('UPS fact on return rings the present server alone; no present server means no ring', () => {
+  assert.deepEqual(returnedFactMarks(upsBoxes, [upsFact]), [['present.company-server-3', 'recorded']]);
+  assert.deepEqual(returnedFactMarks(upsBoxes.filter(b => b.refId !== 'present.company-server-3'), [upsFact]), []);
+  assert.deepEqual(returnedFactMarks(upsBoxes, [upsFact, { ...upsFact, revertedAt: '2026-12-02T08:08:10Z' }]), [['present.company-server-3', 'reverted']]);
+});
+
+test('a fact naming a snapshot keeps its root, even when it is now drawn in the past', () => {
+  const snapshotId = 'company-server@present-2', snapshots = [{ snapshotId, rootRef: 'present.company-server' }];
+  for (const subjectId of ['company-server', null]) {
+    assert.deepEqual(returnedFactMarks(upsBoxes, [{ ...upsFact, subjectId, snapshotId }], snapshots), [['present.company-server', 'recorded']]);
+  }
+});
+
+test('ONTONEW3: only the two box-mapping functions differ from the flag-off base', t => {
+  const lane = gitFile('be633f24c2f6', ONT_REL), base = gitFile('42c8e67d', ONT_REL);
+  if (lane === null || base === null) return t.skip('lane or base commit not in this checkout');
+  const outsideMapping = text => {
+    const block = section(text, 'ONTOSINCE');
+    const unchanged = block.replace(/  function ontoSince(?:LogRows|Drawn)\([^\n]*\n[\s\S]*?\n  \}\n/g, '');
+    assert.ok(unchanged.length < block.length);
+    return text.replace(block, unchanged);
+  };
+  assert.equal(outsideMapping(lane), outsideMapping(base));
 });
