@@ -5758,6 +5758,9 @@
     } catch { return false; }
   }
   // EGD-DESIGN-V9-SHOWNOTTELL-JS-END
+  // Round p (Main, real window 19:50): moved out of mountCodexHUD so the top-level RCPTACTOR section can reach it; inside mountCodexHUD the same
+  // name still resolves here. Before, RCPTACTOR's call threw a ReferenceError that its catch hid, so the Agent's face was never drawn.
+  function membrainModule() { return ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMembrainOntology.sys.mjs'); }
   // EGD-DESIGN-V9-RCPTACTOR-JS-BEGIN (lane RCPTACTOR; philosophy P16, gap V16): with the look on, in a room where more than one Agent has answered, the
   // receipt block under an answer starts with the face of the Agent of that answer (the answer row's own avatar look; the name is its tooltip and
   // accessible name). A Direct message (one Agent) is left as it is. The V9-RCPTACTOR CSS block paints it. Look off: nothing is read or written.
@@ -16204,7 +16207,6 @@
     }
     // EGD-DESIGN-V9-LONGTASK-JS-END
     // The one MemBrain controller of this window (the live chip under the newest answer and the persisted receipt lines share it).
-    function membrainModule() { return ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMembrainOntology.sys.mjs'); }
     function membrainController() {
       const Membrain = membrainModule();
       membrainChat ||= Membrain.createMembrainController({ fetch: (...args) => fetch(...args), sleep: ms => new Promise(resolve => window.setTimeout(resolve, ms)), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); },
