@@ -100,6 +100,67 @@
 | `EGDESK_CHAT_SETTINGS_BY_TALK` | 코드 변경 없음, 실창 확인만 | 변동 없음(답이 끝난 뒤 1회) | "더 빠르게", 최고 단계 확인 |
 | `EGDESK_DESIGN_VIRTUAL` | `off`가 다시 겉모습을 끔(fefee9e6). 기본 켜짐은 그대로 | 없음(화면만) | 끔 실창 확인. 끔에서 메뉴로 소속을 바꾸면 표시 없음, 스크립트 오류 0건 |
 
+### 라운드 o와 p 상태 (2026-12-02 13:10 KST 기준)
+
+라운드 o는 38dd025c까지 밀었고, 라운드 p는 4개 묶음으로 합쳤다. 묶음마다 시험 수는 p-1 10483/10370/1, p-2 10531/10409/1, p-3 10536/10413/1, p-4 10569/10440/1(세 수 가운데 마지막 1은 이미 알려진 기준선 "server serves UTF-8 files ... (child process)"). 밀어 둔 커밋: 43c9f00c, 760342ba, 106f1e84. "실창 확인"은 Main이 오늘 실제 창에서 실제 모델로 본 것만이다. 그 밖은 모두 "실창 확인 전"이다. 빈 곳 표는 `EGDESK_UIUX_PHILOSOPHY.md`의 "빈 곳 진행 상태 (라운드 o와 p)"에 있다.
+
+실창 확인(Main이 실제 창에서 봄):
+
+| 레인 | 본 것 | 커밋 |
+|---|---|---|
+| CONFLICT(`EGDESK_MEMBRAIN_CONFLICT`) | 12:32~12:39에 "32GB" 다음 "아 정정할게 ... 64GB"라고 하자 영수증이 "새 값으로 바꿔 기록했어요: RAM · 사실 · 이름 없는 Agent 전용"이라 했고, 되물으니 64GB로 답함 | 라운드 o |
+| SHOWBYTALK(`EGDESK_SHOW_BY_TALK`) | "온톨로지 창 보여줘"가 15.5초에 창을 울렸고 카메라는 그대로. "메모 카드 보여줘"는 메모가 2개 이상이면 아무것도 하지 않음(모호하므로 의도한 동작) | 라운드 o |
+| ONTOLINT | 창에 "이름 겹침" 린트 줄이 보임. LINTGO 누르기는 실창 확인 전 | 라운드 o |
+| LONGTASK | 답이 끝날 때 판단 점이 보이고, 변경과 영수증 뒤에 사라짐 | 8271e724 |
+| MEMOBYTALK(`EGDESK_MEMO_BY_TALK`) | 만들기와 영수증 "메모로 남겼어요". 되돌리기: "방금 그 메모 지워줘"가 11.1초 뒤 메모를 닫음. 낱말만 있는 경우는 메시지 전체가 메모가 됨 | d883a8a6 |
+| BOARDOPEN(`EGDESK_BOARD_OPEN_BY_TALK`) | "물류 Board 열어줘"가 답(18.0초) 0.5초 뒤 Board를 바꿈 | edc6e535, f519cabf |
+| BOARDCHATREC | Board 채팅 카드가 확인 카드 없이 그 대화를 다시 엶 | be4830cc |
+| MEMOFIX | "방금 답 메모로 남겨줘"가 답을 요청 앞에 둠(고치기 전에는 엔진의 답이 앞에 왔음). Chat 입력이 초점을 유지함(전에는 body로 감) | 2f2e8e60, 3672435c |
+| GATEFIX | 실창에서 찾은 버그: 다시 시작한 뒤 복원된 턴이 잠깐 "inProgress"로 보여 말로 하는 흐름이 마지막 턴을 다시 판단함(판단 5번, 메모 중복). 복원된 기록의 실행은 지켜보지 않게 고침. 고친 뒤 판단 0번, 메모와 기록 수 그대로, 다시 시작한 뒤 새 요청은 한 번만 처리 | 23a7fffe |
+| MEMBRAINGATE | MemBrain 기록 경로에도 같은 결함(관문 없음, 되돌린 기록이 다시 기록될 수 있음). 같은 규칙으로 고침. 다시 시작한 뒤 기록 수가 10으로 그대로 | 47646476 |
+| CONFLICT2, CONFLICT3 | 기억 기록 목록 줄이 "사실 RAM · 아 정정할게 ... 64GB야"와 "사실 RAM · 참고로 ... 32GB야"로 읽힘(전에는 "사실"만, 이름이 비었음). 옛 줄은 옅게(0.5). 이름을 누르면 온톨로지 창 자신의 그래프가 RAM으로 가고 32GB 사실에 고리가 울림. Desk 카메라 그대로 | 2fa16c0d, 3b621158, 9049887b, 190a61ed |
+| BROWSERWAIT(`EGDESK_LONG_WAIT_LINE`) | SCOPEFIX 뒤 30초 페이지가 8초를 넘어도 "불러오는 중"과 멈춤 단추를 유지. "127.0.0.1 · 0:10" 줄이 10.2초에 나타나 세다가 30.2초에 끝남 | 5e90a303, 86084ffd, 3dbe82ca |
+| TALKQA 개발자 플래그(`EGDESK_TALK_JUDGMENT_LOG`) | 판단마다 닫힌 필드의 "[qa-talk]" 줄이 하나씩 남음 | cf39ac7d |
+
+합쳐짐, 실창 확인 전:
+
+| 레인 | 하는 일 | 커밋 |
+|---|---|---|
+| READYALL | 라운드 p 묶음 1 | 3221a084 |
+| RCPTACTOR | 영수증에 주체 이름(빈 곳 V16) | ead4e22d |
+| STATESHAPE | 라운드 p 묶음 1 | ddabd671, 35f5f892 |
+| ONTOLINT 린트 누르기(LINTGO) | 린트 줄 누르기 | 라운드 o |
+| DURTOKENS, TOKENS180 | 겉모습 아래 시간 값을 `--egdv-dur-fast` 150ms, `--egdv-dur` 190ms로(V3). Agent 얼굴 8px에서 10px(V5). 눈으로 본 확인 전 | 3d8aa858, 07257fdc |
+| MEMSOURCE2(`EGDESK_MEMORY_SOURCE_LINK`) | 저장된 답 하나에만 전달된 '기억 근거' 줄이 그 답으로 이어짐(V13) | 209a455f |
+| LONGWAIT(`EGDESK_LONG_WAIT_LINE`) | File과 Terminal의 10초 뒤 기다림 줄(V11). 손으로 친 터미널 명령은 카드가 명령을 몰라 대상이 아님 | 6336cfdc, e0fa1ba4 |
+| TALKQA의 chat.memo.talk | 말로 하는 결과에 chat.memo.talk 더함 | cf39ac7d |
+
+막힘 또는 제안만:
+
+| 레인 | 상태 |
+|---|---|
+| STATETABLE(be3bea31) | V6과 V7 제안 문서(`EGDESK_STATE_TABLE.md`). 코드 없음. 제안 승인 대기 |
+| HASPERF(b4fd4b17) | `:has` 조사(`EGDESK_HAS_AUDIT.md`): 97줄 가운데 HIGH 4곳. CSS 변경 없음. HIGH는 JS 속성이 필요하고 측정으로 필요가 확인될 때만 함 |
+
+새 발견과 고침:
+
+- SCOPEFIX(fe00ac6f): LONGWAIT와 BROWSERWAIT 구역이 `mountCodexHUD` 안에 있어 다른 함수의 `typeof` 고리가 조용히 아무 일도 하지 않았다. 레인 시험은 구역만 따로 시험해서 통과했다. 최상위로 옮기고 막는 시험 `egdesk-v9-hook-scope`를 더했다.
+- 발견(결정 필요): 물어본 Chat 카드가 다른 Board에 속하면 Board가 바뀐 뒤 화면 밖에 있게 되고, 입력은 초점을 유지한다. 레일로 바꿀 때와 같다.
+- 도구: 느린 사람 검토 도구의 스크롤 감시가 `eval()`을 써서 chrome CSP에 막혔다. QA 도구에서 고쳤다(저장소 밖).
+
+라운드 p 새 플래그(모두 기본 꺼짐): `EGDESK_MEMO_BY_TALK`, `EGDESK_BOARD_OPEN_BY_TALK`, `EGDESK_MEMORY_SOURCE_LINK`, `EGDESK_LONG_WAIT_LINE`, `EGDESK_ONTOLOGY_LOG_LINK`, `EGDESK_TALK_JUDGMENT_LOG`(개발자용).
+
+승인 대기 새 문구: `MEMBRAIN_CONFLICT_TEXT`, `ONTOLOGY_LINT_TEXT.kinds`, `MEMO_BY_TALK_TEXT`("메모로 남겼어요", "메모를 지웠어요"), `MEMORY_SOURCE_LINK_TEXT`("이 근거를 받은 답으로"), `BOARD_OPEN_TALK_TEXT.receipt`(null), `SHOW_BY_TALK_TEXT.receipt`(null).
+
+사람 결정 필요:
+
+- `EGDESK_TALK_RESULTS_TO_ENGINE`를 켤지(권장은 켬, 주인은 꺼 둠)
+- 새 플래그를 켤지
+- Board 전환을 청한 Chat 카드가 화면 밖으로 가는 것을 어떻게 할지
+- V5 글자 크기 단계
+- V6과 V7 제안 승인
+- HASLITE JS 속성은 측정으로 필요가 확인될 때만
+
 ### 승인 대기 화면 문구
 
 코드에서 그대로 옮겼다. `${...}`는 실행 때 채워지는 자리다. 사람이 승인하기 전까지 문구는 확정이 아니다.
