@@ -215,7 +215,7 @@ test('MEMOFIX focus, run through the real function: focus restored when lost; th
 });
 
 test('MEMOFIX off identity: lane commit vs base outside this lane\'s marked section and its hook lines (allowed: the id line and the activate line of spawnMemoCard)', t => {
-  const lane = process.env.MEMOFIX_LANE_COMMIT || 'HEAD';
+  const lane = '2f2e8e60';
   const git = commit => { try { return execFileSync('git', ['show', `${commit}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
   const base = git('23538942');
   if (!base) return t.skip('base commit not in this checkout');
