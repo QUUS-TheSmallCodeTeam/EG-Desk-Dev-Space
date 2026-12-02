@@ -15576,6 +15576,17 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-TORNEDGE-END */
 
+/* EGD-DESIGN-V9-TORNEDGE2-BEGIN */
+/* Lane TORNEDGE2 (user 12-02; P7, P17). The Board room's member-history sentence follows the same fact as the local-history one: the torn edge at the top of the log
+   comes from the TORNEDGE rule (same attribute on the log); here the sentence row is kept in the DOM but not painted. No animation, no layout shift. */
+:root.egd-design-virtual p[data-testid="chat-board-member-history-partial"][data-egd-gap="partial"] {
+  height: 0;
+  padding-block: 0;
+  margin-block: 0;
+  overflow: hidden;
+}
+/* EGD-DESIGN-V9-TORNEDGE2-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This

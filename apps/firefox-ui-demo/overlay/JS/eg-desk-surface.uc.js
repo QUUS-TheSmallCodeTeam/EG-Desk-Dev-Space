@@ -1472,6 +1472,19 @@
     } catch {}
   }
   // EGD-DESIGN-V9-SHOWNOTTELL2-JS-END
+  // EGD-DESIGN-V9-TORNEDGE2-JS-BEGIN (lane TORNEDGE2, user 12-02): the Board room's 'member answer history not fully loaded' fact gets the same torn edge at the top of the log
+  // (data-egd-gap="partial" on the log, no tooltip) and its sentence row is marked so the V9-TORNEDGE2 CSS block does not paint it. Look off: only reads.
+  function markMemberHistoryGap(conversation) {
+    try {
+      if (!designLookOn()) return;
+      const row = conversation?.querySelector?.(':scope > [data-testid="chat-board-member-history-partial"]');
+      if (!row) return;
+      row.dataset.egdGap = 'partial';
+      const log = conversation.querySelector(':scope > .egd-codex-messages');
+      if (log) log.dataset.egdGap = 'partial';
+    } catch {}
+  }
+  // EGD-DESIGN-V9-TORNEDGE2-JS-END
   // '응답 완료 / 활동 기록': finished and nothing waiting -> the words step aside, the way into the record stays (quiet).
   function restRunStatusRow(conversation, row) {
     try {
@@ -17326,6 +17339,7 @@
         if (codex.boardMemberHistoryPartialRooms?.has(activeThread.id)) conversation.appendChild(el('p', {
           class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-board-member-history-partial' },
         }, '이 방의 멤버 답변 기록을 모두 불러오지 못했습니다. 표시된 대화는 유지됩니다.'));
+        if (typeof markMemberHistoryGap === 'function') markMemberHistoryGap(conversation); // V9-TORNEDGE2
         const bindingHeld = ChatState.nativeBindingHeld(activeThread);
         if (bindingHeld) conversation.appendChild(el('div', {
           class: 'egd-codex-error', role: 'status', data: { testid: 'chat-binding-held', bindingState: activeThread.bindingState },
