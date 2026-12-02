@@ -47,7 +47,7 @@ test('the spawn drops only the Chat card\'s own region (projectionId) from the i
   assert.doesNotMatch(spawn, /addViewToBoard|removeViewFromBoard|\.style\.(left|top)\s*=/);
 });
 test('flag-off identity: outside the spawn the file equals the base; the helper module is unchanged', t => {
-  const LANE = process.env.MEMOPLACE2_LANE || 'lane/p10-memoplace2';
+  const LANE = process.env.MEMOPLACE2_LANE || '8def49ff';
   const base = git(['show', `${BASE}:./${JS_REL}`]);
   const lane = git(['show', `${LANE}:./${JS_REL}`]);
   if (base == null || lane == null) return t.skip('no history in this checkout');

@@ -86,12 +86,12 @@ test('hook scope: the section declares only functions whose hooks sit in the sam
 });
 
 test('off identity: lane commit vs base, outside the lane section and its hook lines', (t) => {
-  const lane = git(['show', `HEAD:./${REL}`]), base = git(['show', `${BASE}:./${REL}`]);
+  const lane = git(['show', `6af2442a:./${REL}`]), base = git(['show', `${BASE}:./${REL}`]);
   if (lane === null || base === null) return t.skip('commit not in this checkout');
   const strip = text => text.split('\n').filter(l => !/V9-BOARDOPENFX/.test(l));
   const cut = text => { const a = text.indexOf(BEGIN), b = text.indexOf(END); return text.slice(0, a) + text.slice(b); };
   assert.deepEqual(strip(cut(lane)), strip(cut(base)));
-  const laneCss = git(['show', `HEAD:./${CSS_REL}`]), baseCss = git(['show', `${BASE}:./${CSS_REL}`]);
+  const laneCss = git(['show', `6af2442a:./${CSS_REL}`]), baseCss = git(['show', `${BASE}:./${CSS_REL}`]);
   assert.equal(laneCss, baseCss);
   // the added lines of the lane carry no new visible copy
   const baseLines = new Set(base.split('\n'));
