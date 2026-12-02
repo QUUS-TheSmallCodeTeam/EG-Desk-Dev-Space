@@ -58,10 +58,8 @@ test('create: the memo comes from spawnMemoCard (the new-memo function) with the
   assert.deepEqual([w.chatNode, w.other].map(n => ['left', 'top', 'width', 'height'].map(k => n.style[k]).join('|')), before);
   assert.deepEqual([w.chatNode.writes, w.other.writes], [[], []], 'no other card is written');
   assert.equal(w.calls.focus, 0, 'the person keeps typing in the Chat: no focus steal');
-  assert.deepEqual(w.calls.pans, [], 'this section moves no camera for a placement: the existing reveal rule decides');
-  assert.equal(w.calls.reveal.length, 1);
-  assert.equal(w.calls.reveal[0][2].opener, w.chatNode, 'the reveal rule of a View opened from a Chat');
-  assert.equal(w.calls.reveal[0][2].kind, 'memo');
+  assert.deepEqual(w.calls.pans, [], 'this section moves no camera for a placement');
+  assert.equal(w.calls.reveal.length, 0, 'updated by MEMONOREVEAL: the talk path never reveals');
   assert.equal(w.api.applyMemoByTalk({ action: 'create', memoId: 'memo-r1', text: 'x' }), false, 'the same memo is never made twice');
   assert.equal(w.calls.spawn.length, 1);
 });
@@ -69,7 +67,7 @@ test('create: the memo comes from spawnMemoCard (the new-memo function) with the
 test('create without a Chat card on the Canvas (docked): an empty spot, no opener; a pan in progress makes nothing', () => {
   const w = world({ chat: false });
   assert.equal(w.api.applyMemoByTalk({ action: 'create', memoId: 'm2', text: 't' }), true);
-  assert.equal('opener' in w.calls.reveal[0][2], false);
+  assert.equal(w.calls.reveal.length, 0);
   const busy = world({ panModifier: true });
   assert.equal(busy.api.applyMemoByTalk({ action: 'create', memoId: 'm3', text: 't' }), false); assert.equal(busy.calls.spawn.length, 0);
   assert.equal(world().api.applyMemoByTalk(null), false);
@@ -148,7 +146,7 @@ test('wiring: capability reaches the screen only through a guarded hook; draw an
   assert.equal(css.includes('MEMOBYTALK'), false, 'no new paint: the link is the ONTOLINK look');
   assert.match(css, /egd-codex-receipt-link/);
   assert.match(decl('memoByTalkSpawn'), /spawnMemoCard\(\{ id: memoId, point, target: null, text: memoText, keepFocus: true \}\)/);
-  assert.match(decl('memoByTalkSpawn'), /revealPlacedCanvasCard\(root, placement, \{ kind: 'memo', \.\.\.\(chatCard \? \{ opener: chatCard \} : \{\}\) \}\)/);
+  assert.doesNotMatch(decl('memoByTalkSpawn'), /revealPlacedCanvasCard\(/); // updated by MEMONOREVEAL
   assert.match(decl('applyMemoByTalk'), /closeCanvasCard\(root\)/);
 });
 

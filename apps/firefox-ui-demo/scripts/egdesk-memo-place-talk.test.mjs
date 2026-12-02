@@ -52,11 +52,10 @@ test('an empty desk beside the Chat: right of it, level near its top', () => {
   const spot = memoViewSpot({ size: SIZE, safe: SAFE, occupied: [chat], chat });
   assert.deepEqual([spot.x, spot.y], [812, 198]);
 });
-test('the spawn uses the helper only when the standard spot is off screen, and skips the reveal then', () => {
+test('the spawn uses the helper only when the standard spot is off screen; no reveal at all (V11 MEMONOREVEAL)', () => {
   assert.match(spawn, /chatCard && placement && !placement\.inView/);
   assert.match(spawn, /MemoByTalk\.memoViewSpot\(/);
-  assert.match(spawn, /if \(!inViewSpot\) revealPlacedCanvasCard\(/);
-  assert.match(spawn, /revealPlacedCanvasCard\(root, placement, \{ kind: 'memo', \.\.\.\(chatCard \? \{ opener: chatCard \} : \{\}\) \}\)/); // fallback is today's call
+  assert.doesNotMatch(spawn, /revealPlacedCanvasCard\(/); // updated by MEMONOREVEAL: the fallback no longer reveals either
 });
 test('the hand-made memo path is unchanged and does not use the helper', () => {
   const own = js.slice(js.indexOf('const root = spawnMemoCard({ point, target });') - 900, js.indexOf('const root = spawnMemoCard({ point, target });') + 300);

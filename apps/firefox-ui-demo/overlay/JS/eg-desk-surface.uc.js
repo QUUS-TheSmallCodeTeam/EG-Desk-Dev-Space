@@ -14793,7 +14793,7 @@
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
-  // under the answer. The camera moves only when the new memo would be off screen (the reveal a View opened from a Chat uses); no other card moves. "방금 그 메모 지워줘" within
+  // under the answer. The camera never moves for it (V11 MEMONOREVEAL); no other card moves. "방금 그 메모 지워줘" within
   // 3 turns closes it through the memo's own delete path. The quiet link of the receipt brings the memo into view (smallest pan, to the front, the TALKFX ring).
   let MemoByTalk = null;
   try { MemoByTalk = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMemoByTalk.sys.mjs'); } catch (error) { console.warn(TAG, 'memoByTalk', error); }
@@ -14836,7 +14836,7 @@
     const root = spawnMemoCard({ id: memoId, point, target: null, text: memoText, keepFocus: true });
     if (root) {
       root.style.zIndex = String(++cardZ);
-      if (!inViewSpot) revealPlacedCanvasCard(root, placement, { kind: 'memo', ...(chatCard ? { opener: chatCard } : {}) });
+      // never a reveal here (V11 MEMONOREVEAL): the memo stays where it was put, in view or not; the flight (memoFlyStart) and the receipt link say where it went
       try { if (MemoByTalk.memoTalkFocusLost({ before: had, after: document.activeElement, body: document.body })) had.focus({ preventScroll: true }); } catch {}
     }
     return root;
@@ -14917,7 +14917,7 @@
   // EGD-DESIGN-V9-MEMOBYTALK-JS-END
   // EGD-DESIGN-V9-MEMOFLY-JS-BEGIN (round p lane MEMOFLY; philosophy P11/P17, flag EGDESK_MEMO_BY_TALK, look on only): a memo made by talk shows where it came from. It is placed as always
   // (visible at once, never moved); the small dot of the FLY helper flies from the bubble the text came from (the person's message, or the answer) to the memo, and the memo's edge
-  // is marked once as the dot lands. Same time tokens as FLY; no card, no camera, no scroll moves. Either end off screen (or the bubble scrolled out of the chat): no flight.
+  // is marked once as the dot lands. Same time tokens as FLY; no card, no camera, no scroll moves. The memo off screen: the dot ends at the screen edge on the line to it (V11 MEMONOREVEAL, no camera move). The bubble off screen (or scrolled out of the chat): no flight.
   // Reduced motion: nothing at all, the memo only appears. Look off: nothing is read, written or timed. The undo has no flight.
   function memoFlyStart(memoRoot, source) {
     try {
@@ -14929,7 +14929,7 @@
       if (!from) return false;
       const clip = (from.closest('.egd-codex-conversation-pane') || chatCard).getBoundingClientRect();
       if (!MemoByTalk.rectCentreWithin(from.getBoundingClientRect(), clip)) return false;
-      return flyFx()?.fly({ from, to: memoRoot, kind: 'memory' }) === true;
+      return flyFx()?.fly({ from, to: memoRoot, kind: 'memory', edge: () => safeViewportRect() }) === true; // off screen: the dot ends at the screen edge toward the memo
     } catch { return false; }
   }
   // EGD-DESIGN-V9-MEMOFLY-JS-END
