@@ -57,7 +57,7 @@ test('surface: all three flows use watch / due / skip, and building each request
   const member = block("if (codex.boardMembershipTalkUi === true && run", "if (typeof showByTalkDraw === 'function') showByTalkDraw(")
   const proc = block("if (codex.procedureTalkUi === true && run", "(end of the EGDESK_PROCEDURE_BY_TALK block)")
   for (const [chat, key, text] of [['boardBindTalkChat', 'bindKey', bind], ['boardMembershipTalkChat', 'memberTalkKey', member], ['procedureTalkChat', 'procTalkKey', proc]]) {
-    assert.match(text, new RegExp(`if \\(run\\.status !== 'completed'\\) ${chat}\\.watch\\(${key}\\)`), chat)
+    assert.match(text, new RegExp(`if \\(run\\.status !== 'completed' && run\\.localHistory !== true\\) ${chat}\\.watch\\(${key}\\)`), chat)
     assert.match(text, new RegExp(`else if \\(${chat}\\.due\\(${key}\\)\\)`), chat)
     assert.match(text, new RegExp(`${chat}\\.skip\\(${key}\\)`), chat)
     const tryAt = text.indexOf('try {'); const ensureAt = text.indexOf(`${chat}.ensure(`)

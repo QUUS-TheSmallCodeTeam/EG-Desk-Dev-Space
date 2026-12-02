@@ -117,8 +117,8 @@ test('the receipt line: plain words under the answer; a created memo is a quiet 
 test('turn gate and flag off in the draw: with codex.memoTalkUi not true nothing is read or made; a turn seen running is asked once when finished', () => {
   const gate = decl('memoByTalkDraw');
   assert.match(gate, /if \(codex\?\.memoTalkUi !== true \|\| !MemoByTalk \|\| !run\?\.runId \|\| BoardThread\.isBoardRoom\(activeThread\)\) return;/);
-  assert.match(gate, /if \(run\.status !== 'completed'\) \{ chat\.watch\(key\); return; \}/);
-  assert.match(gate, /if \(chat\.due\(key\)\)/);
+  assert.match(gate, /if \(run\.status !== 'completed' && run\.localHistory !== true\) \{ chat\.watch\(key\); return; \}/);
+  assert.match(gate, /if \(chat\.due\(key\) && !chat\.receiptFor\(room, run\.answerId\)\)/);
   assert.match(decl('memoByTalkPlace'), /if \(codex\?\.memoTalkUi !== true \|\| !MemoByTalk \|\| !memoByTalkChat/);
   const field = new Function('MemoByTalk', 'state', `${decl('bridgeMemoByTalkField')}\nreturn bridgeMemoByTalkField;`);
   const read = (cap, codex) => field(MemoByTalk, { codex })({ capabilities: cap });
