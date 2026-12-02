@@ -5728,6 +5728,17 @@
     } catch { return false; }
   }
   // EGD-DESIGN-V9-SHOWNOTTELL-JS-END
+  // EGD-DESIGN-V9-RCPTACTOR-JS-BEGIN (lane RCPTACTOR; philosophy P16, gap V16): with the look on, in a room where more than one Agent has answered, the
+  // receipt block under an answer starts with the face of the Agent of that answer (the answer row's own avatar look; the name is its tooltip and
+  // accessible name). A Direct message (one Agent) is left as it is. The V9-RCPTACTOR CSS block paints it. Look off: nothing is read or written.
+  function receiptActorMark(block, thread, message, author) {
+    try {
+      if (!designLookOn() || message?.role !== 'assistant' || !membrainModule().multiAgentRoom(thread?.messages, codexMessageAuthorLabel)) return null;
+      const face = codexMessageAvatarFace(AgentIdentityView.messageAuthorAvatar(message, author, null), author);
+      return membrainModule().placeReceiptActor(block, { el, name: author, photo: face.photo, text: face.text, toneClass: face.toneClass });
+    } catch { return null; }
+  }
+  // EGD-DESIGN-V9-RCPTACTOR-JS-END
   // EGD-DESIGN-V9-AGENTON-JS-BEGIN (lane AGENTON; philosophy P16, gap V15): with the look on, a card an Agent is working on carries the
   // Agent's face at its head corner (the chat's own avatar), from the facts the surface already holds: the BRW-13 badge and run bindings of
   // a Browser card, the busy AGENT-05 badge of a File card. The V9-AGENTON CSS block paints it (the mark's own style keeps it out of sight
@@ -16821,6 +16832,7 @@
             const resend = buildCodexResendButton(message, (refused) => restoreCodexMessageToComposer(body, refused));
             if (resend) messageStack.insertBefore(resend, meta);
             if (typeof receiptNowJoin === 'function') receiptBlock = receiptNowJoin({ codex, activeThread, message, messageStack, receiptBlock, after: answerFold?.parentNode === messageStack ? answerFold : mentionRow?.parentNode === messageStack ? mentionRow : messageLine, run: messageRunKey && lastAnswerOfRun.get(messageRunKey) === message.id ? runsByKey.get(messageRunKey) : null }); // lane RCPTNOW: both receipts on only
+            if (receiptBlock && typeof receiptActorMark === 'function') receiptActorMark(receiptBlock, activeThread, message, author); // lane RCPTACTOR: the acting Agent's face at the block start (look on, several Agents only)
             // Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO): the stored line of an automatic record is a quiet link to what it recorded (only a line whose bridge row names a target
             // has one). Done here, after the answer stack is assembled, so that assembly stays the base text.
             if (receiptBlock && autoReceipt?.target && typeof openOntologyRecord === 'function') membrainModule().linkReceipt(receiptBlock, autoReceipt, link => openOntologyRecord(membrainModule().recordOpenRequest(link, { conversationId: message.conversationId, answerId: message.answerId })));

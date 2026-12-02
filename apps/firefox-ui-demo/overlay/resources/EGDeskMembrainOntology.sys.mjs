@@ -701,3 +701,27 @@ export function createBoardMembershipTalkController({ fetch: doFetch, apply = ()
     },
   };
 }
+
+// EGD-RCPTACTOR-BEGIN (round p, lane RCPTACTOR; philosophy P16, gap V16): in a room where more than one Agent has answered, the receipt block under
+// an answer starts with the face of the Agent that answered. Facts only: the Agent is the author of the answer the block belongs to; no words.
+/** multiAgentRoom(messages, labelOf) → true when answers of two or more different authors are in the room. */
+export function multiAgentRoom(messages, labelOf) {
+  if (!Array.isArray(messages) || typeof labelOf !== 'function') return false;
+  const names = new Set();
+  for (const message of messages) {
+    if (message?.role !== 'assistant') continue;
+    names.add(String(labelOf(message) ?? ''));
+    if (names.size > 1) return true;
+  }
+  return false;
+}
+/** placeReceiptActor(block, { el, name, photo, text, toneClass }) → the mark (first child of the block) or null. One mark per block. */
+export function placeReceiptActor(block, { el, name = '', photo = null, text = '', toneClass = '' } = {}) {
+  if (!block || typeof el !== 'function' || !name) return null;
+  if (block.querySelector?.(':scope > [data-testid="chat-receipt-actor"]')) return null;
+  const mark = el('span', { class: `egd-codex-message-avatar egd-codex-receipt-actor${toneClass}`, role: 'img', 'aria-label': name, title: name, data: { testid: 'chat-receipt-actor' } },
+    photo ? el('img', { class: 'egd-profile-avatar-image', src: photo, alt: '', draggable: 'false' }) : text);
+  block.insertBefore(mark, block.firstChild);
+  return mark;
+}
+// EGD-RCPTACTOR-END
