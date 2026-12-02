@@ -92,7 +92,8 @@ test('CSS is one block inside the look, before REVEAL, every selector under the 
   const b = css.indexOf(CB), e = css.indexOf(CE), reveal = css.indexOf('/* EGD-DESIGN-V9-REVEAL-BEGIN */');
   assert.ok(look < b && b < e && e < reveal && reveal < lookEnd, 'inside the look, before REVEAL');
   assert.equal(css.split('EGD-DESIGN-V9-RCPTACTOR').length - 1, 2);
-  assert.equal(css.slice(e + CE.length, reveal).trim(), '', 'REVEAL follows directly');
+  // Round p (Main, after merging): other lanes insert their blocks before REVEAL too; only whole V9 blocks may stand between
+  assert.match(css.slice(e + CE.length, reveal).trim(), /^(\/\* EGD-DESIGN-V9-[A-Z0-9]+-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-[A-Z0-9]+-END \*\/\s*)*$/, 'only whole V9 blocks stand between this block and REVEAL');
   const bare = css.slice(b, e).replace(/\/\*[\s\S]*?\*\//g, '');
   const rules = [...bare.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(m => m[1].trim());
   assert.ok(rules.length >= 2);

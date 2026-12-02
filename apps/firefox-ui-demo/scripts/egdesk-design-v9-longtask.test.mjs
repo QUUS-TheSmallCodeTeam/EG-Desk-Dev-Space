@@ -180,7 +180,8 @@ test('reduced motion: the same dots stand still (Desk setting and system setting
 test('registration: the animation is listed in the FAKELIVE and MOTIONALL tests', () => {
   const fake = read('scripts/egdesk-design-v9-fakelive.test.mjs'), motion = read('scripts/egdesk-design-v9-motionall.test.mjs');
   assert.match(fake, /\['egdv-longtask-breathe', '\[data-egd-judging="wait"\]'\]/);
-  assert.match(fake, /'egdv-loadshape-breathe', 'egdv-longtask-breathe', 'egdv-steadylog-sweep'/);
+  // Round p (Main, after merging STATESHAPE): other lanes add infinite animations to the same list; ours must be in it
+  assert.match(fake, /assert\.deepEqual\(infinite, \[[^\]]*'egdv-longtask-breathe'[^\]]*\]\)/);
   assert.match(motion, /'LONGTASK'/);
   assert.match(motion, /egd-codex-message-stack\[data-egd-judging="wait"\]::after/);
 });
@@ -188,6 +189,8 @@ test('registration: the animation is listed in the FAKELIVE and MOTIONALL tests'
 test('static off-identity: outside the marked block, section and hook lines the files are the base text', t => {
   const baseCss = gitFile(CSS_REL), baseJs = gitFile(JS_REL), baseMod = gitFile(MOD_REL);
   if (!baseCss || !baseJs || !baseMod) return t.skip('base commit not in this checkout');
+  // Round p (Main, after merging): the lane's own commit against its base, not the merged tree (other lanes change these files too)
+  let css, js, mod; try { const show = rel => execFileSync('git', ['show', `8271e724:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); css = show(CSS_REL); js = show(JS_REL); mod = show(MOD_REL); } catch { return t.skip('lane commit not in this checkout'); }
   // the narrowed range: the three own sections removed and the two hook lines removed must give back a text that contains the base text line by line
   const dropped = [
     "            if (typeof longTaskNote === 'function') longTaskNote(messageStack, message.answerId); // lane LONGTASK: remembers the stack of each answer for this draw\n",
