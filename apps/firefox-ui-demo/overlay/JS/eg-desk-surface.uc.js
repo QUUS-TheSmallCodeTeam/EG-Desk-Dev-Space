@@ -15442,6 +15442,104 @@
     };
   }
 
+  // EGD-DESIGN-V9-LONGWAIT-JS-BEGIN (lane LONGWAIT; flag EGDESK_LONG_WAIT_LINE, capability longWaitLine, default off; philosophy P14 P17, gap V11): a File card read or a saved check that has been
+  // running for 10 seconds shows ONE line on that card: the fact the card already knows (the file name, the command text) and the elapsed time as m:ss. No new word, no stop control (neither wait
+  // has a stop the backend honours). The line is an absolute overlay on the card, so nothing moves. Flag off or look off: the begin function returns null and touches nothing (no class, no element, no timer).
+  // Timers exist only between a begin and its end; the end, a closed card and a card taken off the page all clear them.
+  let longWaitOn = false;
+  const LONG_WAIT_AFTER_MS = 10000;
+  function bridgeLongWaitField(bridgeState) { longWaitOn = bridgeState?.capabilities?.longWaitLine === true; return {}; }
+  function longWaitClock(ms) { const total = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`; }
+  function longWaitBegin(card, what, env = {}) {
+    try {
+      if (!longWaitOn || !card?.ownerDocument || designVirtualWatch?.isOn?.() !== true) return null;
+      const now = env.now || (() => Date.now());
+      const setT = env.setTimeout || ((fn, ms) => window.setTimeout(fn, ms)), clearT = env.clearTimeout || (id => window.clearTimeout(id));
+      const setI = env.setInterval || ((fn, ms) => window.setInterval(fn, ms)), clearI = env.clearInterval || (id => window.clearInterval(id));
+      const entry = card._egdLongWait || (card._egdLongWait = { waits: new Set(), line: null, interval: 0 });
+      const wait = { start: now(), what: String(what || '').trim().slice(0, 120), shown: false, timer: 0 };
+      const paint = () => {
+        const shown = [...entry.waits].filter(w => w.shown).sort((a, b) => a.start - b.start);
+        if (!shown.length) { clear(); return; }
+        if (!card.isConnected) { endAll(); return; }
+        if (!entry.line) {
+          entry.line = card.ownerDocument.createElement('div');
+          entry.line.className = 'egd-longwait-line';
+          entry.line.setAttribute('role', 'timer');
+          entry.line.dataset.testid = 'card-long-wait';
+          card.appendChild(entry.line);
+        }
+        entry.line.textContent = shown[0].what ? `${shown[0].what} \u00b7 ${longWaitClock(now() - shown[0].start)}` : longWaitClock(now() - shown[0].start);
+        if (!entry.interval) entry.interval = setI(paint, 1000);
+      };
+      const clear = () => {
+        if (entry.interval) { clearI(entry.interval); entry.interval = 0; }
+        if (entry.line) { try { entry.line.remove(); } catch {} entry.line = null; }
+      };
+      const endAll = () => { for (const w of entry.waits) if (w.timer) clearT(w.timer); entry.waits.clear(); clear(); delete card._egdLongWait; };
+      const end = () => {
+        if (!entry.waits.has(wait)) return;
+        if (wait.timer) clearT(wait.timer);
+        wait.timer = 0; entry.waits.delete(wait);
+        if (!entry.waits.size) { clear(); delete card._egdLongWait; } else paint();
+      };
+      wait.timer = setT(() => { wait.timer = 0; wait.shown = true; paint(); }, LONG_WAIT_AFTER_MS);
+      entry.waits.add(wait);
+      return end;
+    } catch { return null; }
+  }
+  // Watches a promise the caller already awaits: the same promise comes back untouched.
+  function longWaitWatch(card, what, promise, env) {
+    const done = longWaitBegin(card, what, env);
+    if (done) Promise.resolve(promise).then(done, done);
+    return promise;
+  }
+  state.longWait = { begin: longWaitBegin, watch: longWaitWatch };
+  // EGD-DESIGN-V9-LONGWAIT-JS-END
+  // EGD-DESIGN-V9-BROWSERWAIT-JS-BEGIN (same flag as the long wait line, capability longWaitLine, default off; philosophy P7 P14 P17, gap V11): the Browser card forced its loading
+  // state off 8 seconds after a load began, so a page still loading looked finished. With the flag on, loading ends only through the events the card already listens to (the load events and the
+  // window STOP state change, which also fires for a failed load, and the stop button). The safety end below is only a bound so the card can never spin for ever if no end event comes: 120 seconds is
+  // far beyond a slow page that still answers, and a stalled load that long is no longer waiting; the old 8 second timer stays and only hands over to the safety end. After 10 seconds of continuous loading the card shows the long wait line (the host and m:ss) through the
+  // helpers of the long wait section; the stop button is the reload button in stop mode and stays visible while loading. Flag off or look off: the hold answers false (the old timer ends loading at 8 seconds) and the sync only reads.
+  const BROWSER_WAIT_SAFETY_MS = 120000;
+  const BROWSER_WAIT_OLD_TIMER_MS = 8000;
+  // Called when the old 8 second timer fires. Flag and look on and a wait is running: loading stays, and ONE safety end is armed for the rest of the bound (once per wait; a load that ends clears it).
+  function browserWaitHold(card, browserState, syncState, env = {}) {
+    try {
+      if (!longWaitOn || designVirtualWatch?.isOn?.() !== true) return false;
+      const entry = card?._egdBrowserWait;
+      if (!entry) return false;
+      if (!entry.safety) {
+        const setT = env.setTimeout || ((fn, ms) => window.setTimeout(fn, ms));
+        entry.clearT = env.clearTimeout || (id => window.clearTimeout(id));
+        entry.safety = setT(() => { entry.safety = 0; browserState.loading = false; syncState({ markDirtyOnLocationChange: false }); }, BROWSER_WAIT_SAFETY_MS - BROWSER_WAIT_OLD_TIMER_MS);
+      }
+      return true;
+    } catch { return false; }
+  }
+  function browserWaitEnd(card) {
+    try {
+      const entry = card?._egdBrowserWait;
+      if (!entry) return;
+      delete card._egdBrowserWait;
+      try { if (entry.safety) entry.clearT?.(entry.safety); } catch {}
+      try { entry.end?.(); } catch {}
+      try { card.removeAttribute?.('data-egd-browserwait'); } catch {}
+    } catch {}
+  }
+  // Called from the card chrome sync (every load start, end and stop passes it): loading begins one wait, not loading ends it.
+  function browserWaitSync(card, browserState, env) {
+    try {
+      if (!longWaitOn || !card) return;
+      if (!browserState?.loading) { browserWaitEnd(card); return; }
+      if (card._egdBrowserWait) return;
+      const end = longWaitBegin(card, browserDisplayHost(browserState.uri || ''), env);
+      if (!end) return;
+      card._egdBrowserWait = { end };
+      try { card.setAttribute?.('data-egd-browserwait', 'loading'); } catch {}
+    } catch {}
+  }
+  // EGD-DESIGN-V9-BROWSERWAIT-JS-END
   function mountCodexHUD(body, codexBridge, options = {}) {
     let unsubscribe = null;
     let composerObserver = null;
@@ -15509,104 +15607,6 @@
       } catch { return false; }
     }
     // EGD-DESIGN-V9-LONGTASK-JS-END
-    // EGD-DESIGN-V9-LONGWAIT-JS-BEGIN (lane LONGWAIT; flag EGDESK_LONG_WAIT_LINE, capability longWaitLine, default off; philosophy P14 P17, gap V11): a File card read or a saved check that has been
-    // running for 10 seconds shows ONE line on that card: the fact the card already knows (the file name, the command text) and the elapsed time as m:ss. No new word, no stop control (neither wait
-    // has a stop the backend honours). The line is an absolute overlay on the card, so nothing moves. Flag off or look off: the begin function returns null and touches nothing (no class, no element, no timer).
-    // Timers exist only between a begin and its end; the end, a closed card and a card taken off the page all clear them.
-    let longWaitOn = false;
-    const LONG_WAIT_AFTER_MS = 10000;
-    function bridgeLongWaitField(bridgeState) { longWaitOn = bridgeState?.capabilities?.longWaitLine === true; return {}; }
-    function longWaitClock(ms) { const total = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`; }
-    function longWaitBegin(card, what, env = {}) {
-      try {
-        if (!longWaitOn || !card?.ownerDocument || designVirtualWatch?.isOn?.() !== true) return null;
-        const now = env.now || (() => Date.now());
-        const setT = env.setTimeout || ((fn, ms) => window.setTimeout(fn, ms)), clearT = env.clearTimeout || (id => window.clearTimeout(id));
-        const setI = env.setInterval || ((fn, ms) => window.setInterval(fn, ms)), clearI = env.clearInterval || (id => window.clearInterval(id));
-        const entry = card._egdLongWait || (card._egdLongWait = { waits: new Set(), line: null, interval: 0 });
-        const wait = { start: now(), what: String(what || '').trim().slice(0, 120), shown: false, timer: 0 };
-        const paint = () => {
-          const shown = [...entry.waits].filter(w => w.shown).sort((a, b) => a.start - b.start);
-          if (!shown.length) { clear(); return; }
-          if (!card.isConnected) { endAll(); return; }
-          if (!entry.line) {
-            entry.line = card.ownerDocument.createElement('div');
-            entry.line.className = 'egd-longwait-line';
-            entry.line.setAttribute('role', 'timer');
-            entry.line.dataset.testid = 'card-long-wait';
-            card.appendChild(entry.line);
-          }
-          entry.line.textContent = shown[0].what ? `${shown[0].what} \u00b7 ${longWaitClock(now() - shown[0].start)}` : longWaitClock(now() - shown[0].start);
-          if (!entry.interval) entry.interval = setI(paint, 1000);
-        };
-        const clear = () => {
-          if (entry.interval) { clearI(entry.interval); entry.interval = 0; }
-          if (entry.line) { try { entry.line.remove(); } catch {} entry.line = null; }
-        };
-        const endAll = () => { for (const w of entry.waits) if (w.timer) clearT(w.timer); entry.waits.clear(); clear(); delete card._egdLongWait; };
-        const end = () => {
-          if (!entry.waits.has(wait)) return;
-          if (wait.timer) clearT(wait.timer);
-          wait.timer = 0; entry.waits.delete(wait);
-          if (!entry.waits.size) { clear(); delete card._egdLongWait; } else paint();
-        };
-        wait.timer = setT(() => { wait.timer = 0; wait.shown = true; paint(); }, LONG_WAIT_AFTER_MS);
-        entry.waits.add(wait);
-        return end;
-      } catch { return null; }
-    }
-    // Watches a promise the caller already awaits: the same promise comes back untouched.
-    function longWaitWatch(card, what, promise, env) {
-      const done = longWaitBegin(card, what, env);
-      if (done) Promise.resolve(promise).then(done, done);
-      return promise;
-    }
-    state.longWait = { begin: longWaitBegin, watch: longWaitWatch };
-    // EGD-DESIGN-V9-LONGWAIT-JS-END
-    // EGD-DESIGN-V9-BROWSERWAIT-JS-BEGIN (same flag as the long wait line, capability longWaitLine, default off; philosophy P7 P14 P17, gap V11): the Browser card forced its loading
-    // state off 8 seconds after a load began, so a page still loading looked finished. With the flag on, loading ends only through the events the card already listens to (the load events and the
-    // window STOP state change, which also fires for a failed load, and the stop button). The safety end below is only a bound so the card can never spin for ever if no end event comes: 120 seconds is
-    // far beyond a slow page that still answers, and a stalled load that long is no longer waiting; the old 8 second timer stays and only hands over to the safety end. After 10 seconds of continuous loading the card shows the long wait line (the host and m:ss) through the
-    // helpers of the long wait section; the stop button is the reload button in stop mode and stays visible while loading. Flag off or look off: the hold answers false (the old timer ends loading at 8 seconds) and the sync only reads.
-    const BROWSER_WAIT_SAFETY_MS = 120000;
-    const BROWSER_WAIT_OLD_TIMER_MS = 8000;
-    // Called when the old 8 second timer fires. Flag and look on and a wait is running: loading stays, and ONE safety end is armed for the rest of the bound (once per wait; a load that ends clears it).
-    function browserWaitHold(card, browserState, syncState, env = {}) {
-      try {
-        if (!longWaitOn || designVirtualWatch?.isOn?.() !== true) return false;
-        const entry = card?._egdBrowserWait;
-        if (!entry) return false;
-        if (!entry.safety) {
-          const setT = env.setTimeout || ((fn, ms) => window.setTimeout(fn, ms));
-          entry.clearT = env.clearTimeout || (id => window.clearTimeout(id));
-          entry.safety = setT(() => { entry.safety = 0; browserState.loading = false; syncState({ markDirtyOnLocationChange: false }); }, BROWSER_WAIT_SAFETY_MS - BROWSER_WAIT_OLD_TIMER_MS);
-        }
-        return true;
-      } catch { return false; }
-    }
-    function browserWaitEnd(card) {
-      try {
-        const entry = card?._egdBrowserWait;
-        if (!entry) return;
-        delete card._egdBrowserWait;
-        try { if (entry.safety) entry.clearT?.(entry.safety); } catch {}
-        try { entry.end?.(); } catch {}
-        try { card.removeAttribute?.('data-egd-browserwait'); } catch {}
-      } catch {}
-    }
-    // Called from the card chrome sync (every load start, end and stop passes it): loading begins one wait, not loading ends it.
-    function browserWaitSync(card, browserState, env) {
-      try {
-        if (!longWaitOn || !card) return;
-        if (!browserState?.loading) { browserWaitEnd(card); return; }
-        if (card._egdBrowserWait) return;
-        const end = longWaitBegin(card, browserDisplayHost(browserState.uri || ''), env);
-        if (!end) return;
-        card._egdBrowserWait = { end };
-        try { card.setAttribute?.('data-egd-browserwait', 'loading'); } catch {}
-      } catch {}
-    }
-    // EGD-DESIGN-V9-BROWSERWAIT-JS-END
     // The one MemBrain controller of this window (the live chip under the newest answer and the persisted receipt lines share it).
     function membrainModule() { return ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMembrainOntology.sys.mjs'); }
     function membrainController() {
