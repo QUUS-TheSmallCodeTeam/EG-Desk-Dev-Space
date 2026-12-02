@@ -14604,7 +14604,7 @@
       if (!room) return;
       showByTalkChat ||= ShowByTalk.createShowByTalkController({ fetch: (...args) => fetch(...args), apply: applyShowByTalk });
       const key = `${room}/${run.runId}`;
-      if (run.status !== 'completed') { showByTalkChat.watch(key); return; }
+      if (run.status !== 'completed' && run.localHistory !== true) { showByTalkChat.watch(key); return; }
       if (!showByTalkChat.due(key)) return;
       const body = ShowByTalk.showTalkRequest({ run, thread: activeThread, dm: true, clientThreadId: room, cards: showByTalkCards() });
       if (body) void showByTalkChat.ensure(key, body); else showByTalkChat.skip(key);
@@ -14648,7 +14648,7 @@
       if (!room) return;
       boardOpenTalkChat ||= BoardOpenTalk.createBoardOpenTalkController({ fetch: (...args) => fetch(...args), apply: applyBoardOpenTalk });
       const key = `${room}/${run.runId}`;
-      if (run.status !== 'completed') { boardOpenTalkChat.watch(key); return; }
+      if (run.status !== 'completed' && run.localHistory !== true) { boardOpenTalkChat.watch(key); return; }
       if (!boardOpenTalkChat.due(key)) return;
       const body = BoardOpenTalk.boardOpenRequest({ run, thread: activeThread, dm: true, clientThreadId: room, facts: boardOpenTalkFacts() });
       if (body) void boardOpenTalkChat.ensure(key, body); else boardOpenTalkChat.skip(key);
@@ -14755,8 +14755,8 @@
       const chat = memoByTalkController();
       void chat.loadReceipts(room);
       const key = room + '/' + run.runId;
-      if (run.status !== 'completed') { chat.watch(key); return; }
-      if (chat.due(key)) {
+      if (run.status !== 'completed' && run.localHistory !== true) { chat.watch(key); return; }
+      if (chat.due(key) && !chat.receiptFor(room, run.answerId)) {
         const memoId = 'memo-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
         const request = MemoByTalk.memoTalkRequest({ run, thread: activeThread, dm: true, clientThreadId: room, open: memoCards().map(root => root._memoRecord?.id), memoId });
         if (request) void chat.ensure(key, request); else chat.skip(key);
@@ -17290,7 +17290,7 @@
           if (bindRoomId) {
             void boardBindTalkChat.loadReceipts(bindRoomId);
             const bindKey = `${bindRoomId}/${run.runId}`;
-            if (run.status !== 'completed') boardBindTalkChat.watch(bindKey); // only a turn seen running here is asked once it is finished
+            if (run.status !== 'completed' && run.localHistory !== true) boardBindTalkChat.watch(bindKey); // only a turn seen running here is asked once it is finished
             else if (boardBindTalkChat.due(bindKey)) {
               try { // a throw while building the request must not cut this draw short
                 const bindBody = BoardThread.boardBindTalkRequest({ run, thread: activeThread, clientThreadId: bindRoomId, boardTitles: placeNavBoardTitles() });
@@ -17309,7 +17309,7 @@
           if (memberTalkRoomId) {
             void boardMembershipTalkChat.loadReceipts(memberTalkRoomId);
             const memberTalkKey = `${memberTalkRoomId}/${run.runId}`;
-            if (run.status !== 'completed') boardMembershipTalkChat.watch(memberTalkKey); // only a turn seen running here is asked once it is finished
+            if (run.status !== 'completed' && run.localHistory !== true) boardMembershipTalkChat.watch(memberTalkKey); // only a turn seen running here is asked once it is finished
             else if (boardMembershipTalkChat.due(memberTalkKey)) {
               try { // a throw while building the request must not cut this draw short
                 const memberTalkBody = BoardMembership.membershipTalkRequest({ run, thread: activeThread, dm: true, clientThreadId: memberTalkRoomId, facts: boardMembershipTalkFacts() });
@@ -17345,7 +17345,7 @@
           const talkView = ChatState.chatModelView(activeThread, { ...engineContext, engineId: talkEngineId });
           const talkKey = `${run.conversationId}/${run.runId}`;
           const talkBody = Talk.settingsTalkRequest({ run, messages: activeThread.messages, engine: talkEngineId, effort: talkView.effort, levels: talkView.effortChoices.map(choice => choice.value).filter(Boolean) });
-          if (talkBody) void settingsTalkChat.ensure(talkKey, talkBody, talkThreadId);
+          if (talkBody && run.localHistory !== true) void settingsTalkChat.ensure(talkKey, talkBody, talkThreadId);
           const talkEntry = settingsTalkChat.entry(talkKey);
           // the persisted line under its own answer (message loop) replaces the live one below once the bridge lists it
           if (talkEntry?.status === 'receipt' && !settingsTalkChat.receiptFor(run.conversationId, run.answerId) && !membrainLiveDrawn.has(`talk/${talkKey}`)) conversation.appendChild((typeof talkFxEnter === 'function' ? talkFxEnter : (line => line))(el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-settings-talk-receipt', runId: run.runId } }, el('span', {}, talkEntry.text)), `settings-receipt/${talkKey}`));
@@ -17356,7 +17356,7 @@
           procedureTalkChat ||= ProcedureView.createProcedureTalkController({ request: (path, init) => codexBridge.procedureTalkRequest(path, init), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); } });
           void procedureTalkChat.loadReceipts(run.conversationId);
           const procTalkKey = `${run.conversationId}/${run.runId}`;
-          if (run.status !== 'completed') procedureTalkChat.watch(procTalkKey); // only a turn seen running here is asked once it is finished
+          if (run.status !== 'completed' && run.localHistory !== true) procedureTalkChat.watch(procTalkKey); // only a turn seen running here is asked once it is finished
           else if (procedureTalkChat.due(procTalkKey)) {
             try { // a throw while building the request must not cut this draw short
               const procTalkBody = ProcedureView.procedureTalkRequest({ run, messages: activeThread.messages, clientThreadId: ChatState.clientThreadBinding(activeThread) || activeThread.id });

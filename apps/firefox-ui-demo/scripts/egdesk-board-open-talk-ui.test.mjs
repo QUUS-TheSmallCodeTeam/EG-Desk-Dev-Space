@@ -54,7 +54,7 @@ test('no new card move, camera move, element, sentence, Board edit or saved stat
 
 test('turn gate: the draw hook watches a running turn, asks a finished one once only if it was watched, skips when there is nothing to ask, builds the request inside try', () => {
   const draw = decl('boardOpenTalkDraw');
-  assert.match(draw, /if \(run\.status !== 'completed'\) \{ boardOpenTalkChat\.watch\(key\); return; \}/);
+  assert.match(draw, /if \(run\.status !== 'completed' && run\.localHistory !== true\) \{ boardOpenTalkChat\.watch\(key\); return; \}/);
   assert.match(draw, /if \(!boardOpenTalkChat\.due\(key\)\) return;/);
   assert.match(draw, /if \(body\) void boardOpenTalkChat\.ensure\(key, body\); else boardOpenTalkChat\.skip\(key\);/);
   assert.ok(draw.indexOf('try {') < draw.indexOf('boardOpenRequest('), 'request built inside try');
