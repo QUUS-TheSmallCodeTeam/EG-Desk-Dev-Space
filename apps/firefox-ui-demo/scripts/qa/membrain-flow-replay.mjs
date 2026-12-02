@@ -5,6 +5,7 @@
 // Usage: node membrain-flow-replay.mjs /outside/segments.json /outside/new-results
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { setTimeout as wait } from "node:timers/promises";
@@ -54,7 +55,35 @@ for t in ('concepts','edges','snapshots','occurrences','reference_edges'):
  o[t]={}
  for row in c.execute('select * from ontology_'+t+' order by position'):
   d=dict(row);d['payload_json']=json.loads(d['payload_json']);o[t][row[0]]=d
-v=json.loads(c.execute('select envelope_json from ontology_meta').fetchone()[0]).get('membrainLog',[]);o['log']={x.get('changeId',str(i)):x for i,x in enumerate(v)};print(json.dumps(o,ensure_ascii=False))`;
+v=json.loads(c.execute('select envelope_json from ontology_meta').fetchone()[0]).get('membrainLog',[]);o['log']={x.get('changeId',str(i)):x for i,x in enumerate(v)}
+with open(sys.argv[2],'w',encoding='utf8') as f: json.dump(o,f,ensure_ascii=False,separators=(',',':'))
+c.close()`;
+// No graph bytes ever travel through a subprocess stdout pipe. A failed write
+// is never parsed, and the private scratch file is unlinked on all paths.
+export function readWorld(profiles, scratch) {
+  const dir = fs.mkdtempSync(path.join(scratch, ".world-"));
+  const file = path.join(dir, "store.json");
+  try {
+    execFileSync("python3", ["-c", py, profiles, file], {
+      stdio: ["ignore", "ignore", "pipe"],
+      timeout: 30000,
+    });
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+// Match a user submission and its subsequent assistant by request/run in the
+// isolated chat DB, not by row count. Late answers cannot satisfy a later turn.
+export function chatRun(db, text, since) {
+  const r = db
+    .prepare(
+      "select q.local_conversation_id room,q.request_id req,q.status requestStatus, r.run_id runId,json_extract(r.public_json,'$.status') runStatus,json_extract(r.public_json,'$.error') error, m.last_seq userSeq from requests q join messages m on m.local_conversation_id=q.local_conversation_id and m.local_message_id=q.local_message_id left join runs r on r.local_conversation_id=q.local_conversation_id and r.request_id=q.request_id where q.accepted_at>=? and json_extract(m.public_json,'$.text')=? order by q.accepted_at desc,r.last_seq desc limit 1",
+    )
+    .get(since, text);
+  return r || { requestStatus: "not_found", runStatus: null, runId: null };
+}
+
 async function main() {
   process.umask(0o077);
   const T = fs.realpathSync(process.env.T),
@@ -71,6 +100,7 @@ async function main() {
   );
   if (inside(fs.realpathSync(input)) || inside(dest))
     throw Error("external private paths required");
+  const deadline = Date.now() + 110 * 60 * 1000;
   const flags = (process.env.FLOW_FLAGS || "").trim();
   if (
     flags &&
@@ -85,10 +115,7 @@ async function main() {
   const segs = JSON.parse(fs.readFileSync(input));
   fs.mkdirSync(dest, { recursive: false });
   const log = path.join(iso, "bridge.log"),
-    store = () =>
-      JSON.parse(
-        run("python3", ["-c", py, path.join(iso, "data/ontology/profiles")]),
-      );
+    store = () => readWorld(path.join(iso, "data/ontology/profiles"), dest);
   const save = (f, v) =>
     fs.writeFileSync(
       path.join(dest, f),
@@ -114,7 +141,8 @@ async function main() {
       /keystone/i.test((seg.file || "") + (seg.cwd || ""))
     )
       throw Error("invalid segment");
-    if (fs.existsSync(path.join(T, "r-flow/STOP"))) break;
+    if (Date.now() >= deadline || fs.existsSync(path.join(T, "r-flow/STOP")))
+      break;
     const name = "flow-" + seg.id + "-" + Date.now();
     run("bash", [path.join(T, "iso-restart-m.sh"), name, "reset"], {
       env: {
@@ -153,6 +181,15 @@ async function main() {
       dom(`return !!${card}?.querySelector('textarea')`) !== "true"
     )
       throw Error("DM not fresh");
+    const chatDir = path.join(iso, "data/chat");
+    const names = fs
+      .readdirSync(chatDir)
+      .filter((n) => /^chat-.*\.sqlite$/.test(n));
+    if (names.length !== 1) throw Error("expected one isolated chat DB");
+    const chat = new DatabaseSync(path.join(chatDir, names[0]), {
+      readOnly: true,
+    });
+    chat.exec("PRAGMA busy_timeout=1000");
     const summary = [];
     const seed = store();
     if (
@@ -164,7 +201,8 @@ async function main() {
       throw Error("seed not reset");
     save(seg.id + "-seed.json", seed);
     for (const [j, turn] of seg.turns.entries()) {
-      if (fs.existsSync(path.join(T, "r-flow/STOP"))) break;
+      if (Date.now() >= deadline || fs.existsSync(path.join(T, "r-flow/STOP")))
+        break;
       const start = Date.now(),
         offset = fs.statSync(log).size,
         before = store(),
@@ -185,14 +223,15 @@ async function main() {
         ) !== JSON.stringify(text)
       )
         throw Error("typed text mismatch");
-      human("key", "Enter");
       const submitted = Date.now();
+      human("key", "Enter");
       let ans = null,
         since = 0,
         old = "";
-      while (Date.now() - submitted < 180000) {
+      while (Date.now() - submitted < 240000 && Date.now() < deadline) {
         let s = state();
-        if (s.n > st.n && s.u > st.u && s.last && !s.busy) {
+        const cr = chatRun(chat, text, submitted - 1000);
+        if (cr.runId && s.runId === cr.runId && s.last && !s.busy) {
           if (s.last !== old) {
             old = s.last;
             since = Date.now();
@@ -228,6 +267,7 @@ async function main() {
         .filter((s) =>
           /\[qa-|\[membrain|decision.call|rate.limit|429/i.test(s),
         );
+      const observedRun = chatRun(chat, text, submitted - 1000);
       const d = diff(before, after),
         row = {
           id: seg.id,
@@ -238,7 +278,15 @@ async function main() {
           start,
           submitted,
           answered: ans ? answered : null,
-          runId: ans?.runId || null,
+          runId: observedRun.runId,
+          chatRun: observedRun,
+          bridgeTail: ans
+            ? undefined
+            : mask(buf.toString())
+                .split("\n")
+                .filter(Boolean)
+                .slice(-16)
+                .map((s) => s.slice(-450)),
           end,
           seconds: (end - start) / 1000,
           answer: ans?.last,
@@ -246,7 +294,7 @@ async function main() {
           decision,
           logByteRange: [offset, size],
           diff: d,
-          status: ans ? "answered" : "answer-timeout",
+          status: ans ? "answered" : "no_answer",
         };
       fs.appendFileSync(
         path.join(dest, seg.id + ".jsonl"),
@@ -266,10 +314,11 @@ async function main() {
       });
       save(seg.id + "-summary.json", summary);
       console.log(seg.id, j + 1, row.seconds, row.status);
-      if (!ans) throw Error("answer timeout");
+      // A timeout is data. Continue the same conversation without cancelling its run.
       st = state();
       await wait(5000);
     }
+    chat.close();
     let final = store(),
       quietSince = Date.now(),
       settleStart = quietSince;
