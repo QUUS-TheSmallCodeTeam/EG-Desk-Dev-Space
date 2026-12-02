@@ -785,7 +785,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     propose, confirm, receipts,
     // Lane ONTOLINK: while AUTO is on the graph the window reads is marked, so a log row may link back to the answer that recorded it (provenance.turn, already stored)
     recordLinks: () => autoOn(),
-    job: jobId => { const job = jobs.get(jobId); return job ? { jobId: job.jobId, status: job.status, kind: job.kind, ...(job.reason ? { reason: job.reason } : {}), ...(job.changeId ? { changeId: job.changeId } : {}), ...(job.doneText ? { doneText: job.doneText } : {}), ...(job.scope ? { scope: job.scope } : {}), ...(job.receiptText ? { receiptText: job.receiptText } : {}), ...(job.receiptDetail ? { receiptDetail: job.receiptDetail } : {}) } : null },
+    job: jobId => { const job = jobs.get(jobId); return job ? { jobId: job.jobId, status: job.status, kind: job.kind, ...(job.reason ? { reason: job.reason } : {}), ...(job.changeId ? { changeId: job.changeId } : {}), ...(job.doneText ? { doneText: job.doneText } : {}), ...(job.scope ? { scope: job.scope } : {}), ...(job.receiptText ? { receiptText: job.receiptText } : {}), ...(job.receiptDetail ? { receiptDetail: job.receiptDetail } : {}), ...(job.receiptValue ? { receiptValue: job.receiptValue } : {}) } : null },
     async revert({ changeId } = {}) {
       if (!on()) return { status: 'disabled' }
       const target = await activeStore()

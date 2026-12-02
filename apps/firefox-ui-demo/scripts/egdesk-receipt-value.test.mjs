@@ -5,6 +5,7 @@
 // untouched; (5) capability only while on; (6) flag off identity vs base via git show of the lane commit.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import path from 'node:path'
@@ -20,7 +21,9 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const read = rel => readFileSync(path.join(ROOT, rel), 'utf8')
 const SAID = '참고로 회사 서버 메모리는 32GB야.'
 const fact = (id, label, about, value) => ({ collection: 'nodes', key: id, record: { id, label, type: 'fact', about, ...(value === undefined ? {} : { value }) } })
-const rowOf = (value, { label = 'RAM · 사실', conflict } = {}) => ({ kind: 'fact_note', provenance: { auto: true, ...(conflict ? { conflict } : {}) }, added: [{ collection: 'nodes', key: 't1', record: { id: 't1', label: 'RAM', type: 'concept_handle' } }, fact('f1', label, 't1', value)] })
+// like a real automatic record: the stored value is the person's own message (its hash is kept), so the line shows the name tag and not the words
+const sha = v => createHash('sha256').update(String(v)).digest('hex')
+const rowOf = (value, { label = 'RAM · 사실', conflict } = {}) => ({ kind: 'fact_note', provenance: { auto: true, messageHash: sha(value), judged: { kind: 'fact', thing: 'listed' }, ...(conflict ? { conflict } : {}) }, added: [{ collection: 'nodes', key: 't1', record: { id: 't1', label: 'RAM', type: 'concept_handle' } }, fact('f1', label, 't1', value)] })
 
 test('1: recordValue: the value is preferred over the label; label when no value; cut with the ellipsis; nothing the line already shows', () => {
   assert.equal(recordValue(rowOf(SAID)), SAID)
@@ -35,7 +38,7 @@ test('1: recordValue: the value is preferred over the label; label when no value
 
 test('2: replace: the line shows the NEW value (the row\'s own fact), the verb unchanged; the two receipts now differ by value, not only by verb', () => {
   const first = rowOf('참고로 회사 서버 메모리는 32GB야.'), second = rowOf('아니, 회사 서버 메모리는 64GB로 바꿨어.', { conflict: 'replace' })
-  const lineOf = row => { const s = recordSummary(row), v = recordValue(row, { summary: s }); return { text: conflictReceiptText(row, s) ?? MEMBRAIN_AUTO_TEXT.recorded(s), value: v } }
+  const lineOf = row => { const s = recordSummary(row, { hash: sha }), v = recordValue(row, { summary: s }); return { text: conflictReceiptText(row, s) ?? MEMBRAIN_AUTO_TEXT.recorded(s), value: v } }
   const a = receiptLines({ membrain: { state: 'recorded', ...lineOf(first) } })[0].text, b = receiptLines({ membrain: { state: 'recorded', ...lineOf(second) } })[0].text
   assert.equal(a, `온톨로지에 기록했어요: RAM · 사실${RECEIPT_VALUE_MARK}참고로 회사 서버 메모리는 32GB야.`)
   assert.ok(b.startsWith('새 값으로 바꿔 기록했어요: RAM · 사실 · ')); assert.ok(b.includes('64GB'))
@@ -114,7 +117,7 @@ const BASE = '772f5aab', LANE = 'lane/p5-rcptvalue'
 const show = (ref, rel) => { try { return execFileSync('git', ['show', `${ref}:apps/firefox-ui-demo/${rel}`], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 26 }) } catch { return null } }
 const has = ref => { try { execFileSync('git', ['cat-file', '-e', `${ref}^{commit}`], { cwd: ROOT, stdio: 'ignore' }); return true } catch { return false } }
 const INSERTED = {
-  'helper/egdesk-membrain-ontology.mjs': [', recordValue,', ', receiptValue = false', /^.*lane RCPTVALUE \(EGDESK_RECEIPT_VALUE.*\n/m, /^      let shownValue = '' \/\/ lane RCPTVALUE\n/m, /; if \(receiptValueOn\(\) && !row\.revertedAt\) shownValue = recordValue\(row, \{ summary: line \}\)/, /, \.\.\.\(shownValue \? \{ receiptValue: shownValue \} : \{\}\)/, /, \.\.\.\(shownValue \? \{ value: shownValue \} : \{\}\)/, /^      const shownValue = receiptValueOn.*\n/m],
+  'helper/egdesk-membrain-ontology.mjs': [', recordValue,', ', receiptValue = false', /^.*lane RCPTVALUE \(EGDESK_RECEIPT_VALUE.*\n/m, /^      let shownValue = '' \/\/ lane RCPTVALUE\n/m, /; if \(receiptValueOn\(\) && !row\.revertedAt\) shownValue = recordValue\(row, \{ summary: line \}\)/, /, \.\.\.\(shownValue \? \{ receiptValue: shownValue \} : \{\}\)/, /, \.\.\.\(shownValue \? \{ value: shownValue \} : \{\}\)/, /, \.\.\.\(job\.receiptValue \? \{ receiptValue: job\.receiptValue \} : \{\}\)/, /^      const shownValue = receiptValueOn.*\n/m],
   'helper/codex-bridge-server.mjs': [", receiptValue: () => process.env.EGDESK_RECEIPT_VALUE === 'on'", /^        \/\/ Flag EGDESK_RECEIPT_VALUE.*\n.*receiptValue: true.*\n/m],
   'helper/egdesk-real-engine-check.mjs': [/^           'EGDESK_RECEIPT_VALUE'.*\n/m],
   'helper/egdesk-membrain-auto.mjs': [/\/\/ Lane RCPTVALUE \(flag[\s\S]*?\n}\n\n(?=\/\*\* The record as the decision model reads it)/],
