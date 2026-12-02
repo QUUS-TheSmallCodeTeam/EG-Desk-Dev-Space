@@ -15576,6 +15576,18 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-TORNEDGE-END */
 
+/* EGD-DESIGN-V9-CHATWAIT-BEGIN */
+/* Round p batch 7, lane CHATWAIT (philosophy P14 P17, gap V11; flag EGDESK_LONG_WAIT_LINE, default off: without the flag the surface never adds the span).
+   After 10 seconds of a running chat turn the run status line (and the working bubble when that line is quiet) carries the elapsed m:ss as one inline
+   span that never wraps. No animation, so nothing to reduce. Paint only. Held by scripts/egdesk-design-v9-chatwait.test.mjs. */
+:root.egd-design-virtual .egd-chatwait-time {
+  display: inline-block;
+  margin-inline-start: 8px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--egd-on-surface-variant);
+}
+/* EGD-DESIGN-V9-CHATWAIT-END */
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
