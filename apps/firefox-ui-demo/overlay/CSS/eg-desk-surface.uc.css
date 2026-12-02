@@ -15621,6 +15621,10 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   flex: none;
   background: var(--egd-surface-elevated); box-shadow: var(--egd-chrome-shadow);
 }
+/* The narrow Dock scrolls; elsewhere leave the other buttons exactly where they were. */
+@media (min-width: 701px) {
+:root.egd-design-virtual #egd-dock > .egd-reopen-chip { position: absolute; left: calc(100% + var(--egd-dock-gap)); }
+}
 :root.egd-design-virtual[data-egd-motion="reduce"] .egd-reopen-chip { transition: none; animation: none; }
 /* EGD-DESIGN-V9-REOPEN-END */
 
