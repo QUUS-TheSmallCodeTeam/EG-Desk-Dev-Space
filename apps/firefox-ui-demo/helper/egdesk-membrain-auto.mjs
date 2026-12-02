@@ -170,6 +170,18 @@ export function recordDetail(row, { graph = null } = {}) {
   return text.length > RECEIPT_DETAIL_CHARS ? text.slice(0, RECEIPT_DETAIL_CHARS - 1) + '…' : text
 }
 
+// Lane RCPTVALUE (flag EGDESK_RECEIPT_VALUE, default off): what a receipt line adds so a person can tell WHAT was recorded: the fact's own value, else its label, cut short.
+// Read only from the change-log row (the same fact the line names); the person's own words, no new words. '' when the row has no fact, or the line already shows it.
+export const RECEIPT_VALUE_SHOWN_CHARS = 40
+export function recordValue(row, { summary = '' } = {}) {
+  if (!row || typeof row !== 'object' || row.kind !== 'fact_note') return ''
+  const fact = (Array.isArray(row.added) ? row.added : []).find(item => item?.collection === 'nodes' && item.record && typeof item.record === 'object' && item.record.type === 'fact')?.record
+  if (!fact) return ''
+  const own = typeof fact.value === 'string' && fact.value.trim() ? fact.value : (typeof fact.label === 'string' ? fact.label : '')
+  const shown = compactText(own, RECEIPT_VALUE_SHOWN_CHARS)
+  return shown && !String(summary).includes(shown) ? shown : ''
+}
+
 /** The record as the decision model reads it: the subject's name and the first 200 characters of the recorded text. */
 export function recordedInput({ title, message } = {}) {
   return `Recorded just now:\n- Subject: ${compactText(title, 80) || '(a new thing)'}\n- Text: ${compactText(message, AUTO_TEXT_CHARS)}`

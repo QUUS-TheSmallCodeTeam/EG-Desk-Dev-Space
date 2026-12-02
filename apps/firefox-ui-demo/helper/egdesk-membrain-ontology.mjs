@@ -6,7 +6,7 @@ import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_PART } from './egdesk-membrain-branch.mjs'
 import { buildSplitBatch, createProbeClient, createReplayClient } from './egdesk-membrain-split-batch.mjs'
-import { AUTO_CANCEL, AUTO_CORRECT, AUTO_CORRECTION_TURNS, MEMBRAIN_AUTO_TEXT, askCorrection, autoSummary, judgedOf, recordDetail, recordSummary, recordTarget } from './egdesk-membrain-auto.mjs'
+import { AUTO_CANCEL, AUTO_CORRECT, AUTO_CORRECTION_TURNS, MEMBRAIN_AUTO_TEXT, askCorrection, autoSummary, judgedOf, recordDetail, recordSummary, recordValue, recordTarget } from './egdesk-membrain-auto.mjs'
 import { CONFLICT_MODES, conflictReceiptText, planConflict } from './egdesk-membrain-conflict.mjs'
 import { windowLogProvenance } from './egdesk-ontology-window-log.mjs'
 import { choiceQuestion, compactText, decisionInput, decisionThresholds, readChoice, RECENT_ONLY_THIS, uniqueOptions } from './egdesk-decision-questions.mjs'
@@ -278,7 +278,7 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
 /** Round m (L222): how long after a log row another conversation's identical message still counts as the same Board report. */
 export const BOARD_REPORT_WINDOW_MS = 10 * 60 * 1000
 
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false, research = false, auto = false, conflict = false } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false, research = false, auto = false, conflict = false, receiptValue = false } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -515,8 +515,9 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       if (entry.auto !== true || patch?.status !== 'done' || !patch.changeId) return finishJob(doneJob, patch)
       let line = null
       let detail = ''
-      try { const row = target.changeLog().find(item => item?.changeId === patch.changeId); if (row) { const liveGraph = target.readGraph(); line = conflictReceiptText(row, summaryOfRow(row, liveGraph)) ?? MEMBRAIN_AUTO_TEXT.recorded(summaryOfRow(row, liveGraph)); detail = recordDetail(row, { graph: liveGraph }) } } catch { line = null }
-      return finishJob(doneJob, line ? { ...patch, receiptText: line, ...(detail ? { receiptDetail: detail } : {}) } : patch)
+      let shownValue = '' // lane RCPTVALUE
+      try { const row = target.changeLog().find(item => item?.changeId === patch.changeId); if (row) { const liveGraph = target.readGraph(); line = conflictReceiptText(row, summaryOfRow(row, liveGraph)) ?? MEMBRAIN_AUTO_TEXT.recorded(summaryOfRow(row, liveGraph)); detail = recordDetail(row, { graph: liveGraph }); if (receiptValueOn() && !row.revertedAt) shownValue = recordValue(row, { summary: line }) } } catch { line = null }
+      return finishJob(doneJob, line ? { ...patch, receiptText: line, ...(detail ? { receiptDetail: detail } : {}), ...(shownValue ? { receiptValue: shownValue } : {}) } : patch)
     }
     let graph
     try { graph = target.readGraph() } catch { return fail(job, 'store_unreadable') }
@@ -755,6 +756,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   // Flag EGDESK_MEMBRAIN_AUTO: the automatic records of one conversation, read from the change log, so a receipt line can be drawn again under its own answer after a redraw or restart.
   // null when AUTO is off (the route then does not exist). A reverted record stays listed with state 'reverted'.
   const MAX_RECEIPTS = 200
+  const receiptValueOn = () => { try { return (typeof receiptValue === 'function' ? receiptValue() : receiptValue) === true } catch { return false } } // lane RCPTVALUE (EGDESK_RECEIPT_VALUE, default off)
   // Round n: the line says what was recorded (names and values the change-log row stored); a row without such values keeps the line saved at record time.
   const summaryOfRow = (row, graph) => recordSummary(row, { graph, hash: sha }) || (typeof row?.provenance?.autoSummary === 'string' && row.provenance.autoSummary ? row.provenance.autoSummary : autoSummary({}))
   async function receipts({ conversationId, times = false } = {}) {
@@ -772,9 +774,10 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       const summary = summaryOfRow(row, graph)
       const reverted = !!row.revertedAt
       const detail = recordDetail(row, { graph })
+      const shownValue = receiptValueOn() && !reverted ? recordValue(row, { summary }) : '' // lane RCPTVALUE: flag off, no key at all
       // Lane ONTOLINK: what the line opens in the ontology window, read from the same row (nothing new is stored)
       const target = recordTarget(row)
-      return { changeId: row.changeId, answerId: String(row.provenance.turn.answerId), runId: String(row.provenance.turn.runId ?? ''), state: reverted ? 'reverted' : 'recorded', text: reverted ? MEMBRAIN_AUTO_TEXT.undone(summary) : (conflictReceiptText(row, summary) ?? MEMBRAIN_AUTO_TEXT.recorded(summary)), ...(detail ? { detail } : {}), ...(target ? { target } : {}), ...(times === true ? { at: row.at ?? null } : {}) } // times: only the engine's talk results ask (flag EGDESK_TALK_RESULTS_TO_ENGINE)
+      return { changeId: row.changeId, answerId: String(row.provenance.turn.answerId), runId: String(row.provenance.turn.runId ?? ''), state: reverted ? 'reverted' : 'recorded', text: reverted ? MEMBRAIN_AUTO_TEXT.undone(summary) : (conflictReceiptText(row, summary) ?? MEMBRAIN_AUTO_TEXT.recorded(summary)), ...(detail ? { detail } : {}), ...(shownValue ? { value: shownValue } : {}), ...(target ? { target } : {}), ...(times === true ? { at: row.at ?? null } : {}) } // times: only the engine's talk results ask (flag EGDESK_TALK_RESULTS_TO_ENGINE)
     }) }
   }
 
