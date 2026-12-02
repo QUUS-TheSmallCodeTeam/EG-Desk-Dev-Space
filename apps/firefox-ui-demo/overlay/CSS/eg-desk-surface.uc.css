@@ -12658,7 +12658,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual {
   --egdv-t-radius-tile: 16px;
   --egdv-t-radius-marker: 11px;
-  --egdv-t-dur: 180ms;
+  --egdv-t-dur: var(--egdv-dur);
   --egdv-t-surface: var(--egd-surface-elevated);
   --egdv-t-hairline: color-mix(in srgb, var(--egd-on-surface) 7%, transparent);
   --egdv-t-hairline-live: color-mix(in srgb, var(--egd-on-surface) 13%, transparent);
@@ -12807,11 +12807,11 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 /* EGD-DESIGN-V3-A1-BEGIN v3 lane A1: browser and chat card internals, reveal-on-intent chrome, tonal controls */
 /* Seen in the real window (second pass, 110% chat card and 137% / 29% browser cards): on and off still looked alike. The chat
    card was a white sheet crowded with 1px-outlined controls and the resting browser head read as a browser window inside a
-   window. Lane A1: (1) chrome of a card nobody points at or focuses steps back and wakes in 180ms; (2) controls are tonal
+   window. Lane A1: (1) chrome of a card nobody points at or focuses steps back and wakes in the shared duration; (2) controls are tonal
    pills without outlines; (3) inputs are wells without outlines, with a primary ring only while typing; (4) bubbles are two
    flat tones; (5) dividers nearly vanish. Paint only. Held by scripts/egdesk-design-v3-a1.test.mjs. */
 :root.egd-design-virtual {
-  --egdv-a1-dur: 180ms;
+  --egdv-a1-dur: var(--egdv-dur);
   --egdv-a1-icon-rest: color-mix(in srgb, var(--egd-on-surface-variant) 50%, var(--egd-surface-elevated));
   --egdv-a1-text-rest: color-mix(in srgb, var(--egd-on-surface-variant) 66%, var(--egd-surface-elevated));
   --egdv-a1-dot-rest: color-mix(in srgb, var(--egd-on-surface-variant) 20%, var(--egd-surface-elevated));
@@ -13204,7 +13204,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
    not depend on its place. It sits before v4 because the v4 test holds v4 as the last block. Held by
    scripts/egdesk-design-v5.test.mjs. */
 :root.egd-design-virtual {
-  --egdv-v5-dur: 180ms;
+  --egdv-v5-dur: var(--egdv-dur);
   --egdv-v5-text-rest: color-mix(in srgb, var(--egd-on-surface-variant) 66%, var(--egd-surface-elevated));
   --egdv-v5-pill-rest: transparent;
   --egdv-v5-head-rest: transparent;
@@ -13302,7 +13302,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
    are one object (no rule, the page sits in a mat), and the composer's focus is its line without the extra ring.
    Paint only. Held by scripts/egdesk-design-v6.test.mjs. */
 :root.egd-design-virtual {
-  --egdv-v6-dur: 180ms;
+  --egdv-v6-dur: var(--egdv-dur);
   --egdv-v6-none: transparent;
   --egdv-v6-focus-edge: color-mix(in srgb, var(--egd-card-selection) 42%, transparent);
   --egdv-v6-line-rest: transparent;
@@ -13479,7 +13479,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
    one step down; pointing, selecting and focusing lift (a selected card now takes the hover height). Paint only.
    Held by scripts/egdesk-design-v7.test.mjs. */
 :root.egd-design-virtual {
-  --egdv-v7-dur: 180ms;
+  --egdv-v7-dur: var(--egdv-dur);
   --egdv-v7-set-rest: 0;
   --egdv-v7-nav-rest: 0;
   --egdv-v7-tag: transparent;
@@ -14239,8 +14239,8 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 @media (prefers-reduced-motion: no-preference) {
   :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-ontology-card :is(.egd-ontology-stage-hint, .egd-ontology-minimap-legend, .egd-ontology-window-log-scope, .egd-ontology-window-log-revert) { transition: opacity 120ms ease; }
-  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-ontology-card .egd-ontology-svg[data-egd-onto-open] { animation-name: egdv-onto-open; animation-duration: 160ms; animation-timing-function: var(--egdv-ease); }
-  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-ontology-card .egd-ontology-window-log-list[data-egd-onto-log-open] { animation-name: egdv-onto-log; animation-duration: 140ms; animation-timing-function: var(--egdv-ease); }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-ontology-card .egd-ontology-svg[data-egd-onto-open] { animation-name: egdv-onto-open; animation-duration: var(--egdv-dur-fast); animation-timing-function: var(--egdv-ease); }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-ontology-card .egd-ontology-window-log-list[data-egd-onto-log-open] { animation-name: egdv-onto-log; animation-duration: var(--egdv-dur-fast); animation-timing-function: var(--egdv-ease); }
   @keyframes egdv-onto-open { from { opacity: 0.5; transform: scale(0.965); } }
   @keyframes egdv-onto-log { from { opacity: 0; transform: translateY(6px); } }
 }

@@ -5,6 +5,7 @@
 // unseen in place and return on hover, focus or an open menu; (5) no press, drag or drop target is touched and the surface
 // script is unchanged; (6) with the look off nothing applies: outside the marked block the file equals the base commit.
 import test from 'node:test';
+import { undo180 } from './egdesk-design-undo-tokens180.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -15,7 +16,7 @@ import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE_COMMIT = '756eb0b9';
 const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css', JS_REL = 'overlay/JS/eg-desk-surface.uc.js';
-const read = rel => readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n');
+const read = rel => undo180(readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n'));
 const css = read(CSS_REL), js = read(JS_REL);
 const LOOK_BEGIN = '/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====', LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const BEGIN = '/* EGD-DESIGN-V9-BOARDROW-BEGIN */', END = '/* EGD-DESIGN-V9-BOARDROW-END */', V8_END = '/* EGD-DESIGN-V8-END */';

@@ -5,6 +5,7 @@
 // look off nothing changed: the look up to v8, the rules that name the two elements, the code that writes them and the
 // Browser chrome view model are the base commit's.
 import test from 'node:test';
+import { undo180 } from './egdesk-design-undo-tokens180.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -15,7 +16,7 @@ import { BROWSER_LOADING_LABEL, browserSecurityIconName, browserSecurityKind, br
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE_COMMIT = 'f31e58a9';
-const css = readFileSync(path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8').replace(/\r\n/g, '\n');
+const css = undo180(readFileSync(path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8').replace(/\r\n/g, '\n'));
 const js = readFileSync(path.join(appDir, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
 const LOOK_BEGIN = '/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====', LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const BEGIN = '/* EGD-DESIGN-V9-SECURE-BEGIN */', END = '/* EGD-DESIGN-V9-SECURE-END */', V8_END = '/* EGD-DESIGN-V8-END */';

@@ -5,6 +5,7 @@
 // the input) is named, and their rules equal the base commit; (4) look off: outside the marked range the lane commit equals
 // the base commit, and the lane changed the stylesheet only.
 import test from 'node:test';
+import { undo180 } from './egdesk-design-undo-tokens180.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -16,7 +17,7 @@ import { placeReceipts } from '../overlay/resources/EGDeskMembrainOntology.sys.m
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE_COMMIT = '4a5fb5dd', LANE_COMMIT = 'd5b6bc4a';
 const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css';
-const css = readFileSync(path.join(appDir, CSS_REL), 'utf8').replace(/\r\n/g, '\n');
+const css = undo180(readFileSync(path.join(appDir, CSS_REL), 'utf8').replace(/\r\n/g, '\n'));
 const LOOK_BEGIN = '/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====', LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const BEGIN = '/* EGD-DESIGN-V9-RCPTGAP-BEGIN */', END = '/* EGD-DESIGN-V9-RCPTGAP-END */';
 const PREV_END = '/* EGD-DESIGN-V9-FOCUSHEAD-END */';

@@ -51,7 +51,7 @@ test('every v6 rule is scoped to the root class and paints only', () => {
     }
   }
   // Besides its own tokens the block reads only first-pass tokens (no lane token: lane T forbids naming its tokens outside).
-  for (const name of noComments.match(/--egdv-[\w-]+/g)) assert.match(name, /^--egdv-(?:v6-[\w-]+|ease|well|rim|sheen|radius-card|radius-card-inner)$/, `token ${name}`);
+  for (const name of noComments.match(/--egdv-[\w-]+/g)) assert.match(name, /^--egdv-(?:v6-[\w-]+|ease|well|dur|rim|sheen|radius-card|radius-card-inner)$/, `token ${name}`);
   assert.doesNotMatch(noComments, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|oklch\(|\b(?:white|black|gray|grey)\b/i, 'no colour literal');
   assert.doesNotMatch(noComments, /prefers-color-scheme|data-egd-theme/, 'no scheme block');
   assert.doesNotMatch(noComments, /(?<![\w-])(?:display|visibility|backdrop-filter|-webkit-backdrop-filter|filter|clip-path|width|height|margin|padding|inset|top|left|right|bottom|font-size|font-weight|font|line-height|transform|content|position|flex|gap|animation|outline|outline-width|outline-style|outline-offset|border|border-width|border-style|pointer-events)\s*:/, 'no layout, hiding, blur, box or outline shape');

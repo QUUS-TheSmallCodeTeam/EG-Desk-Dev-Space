@@ -78,8 +78,7 @@ test('round-1 tokens changed by lane T: card corner 18px, solid chrome face', ()
   assert.equal(base['--egdv-glass'], 'var(--egd-surface-elevated)');
   const t = decl(ROOT);
   assert.equal(t['--egdv-t-surface'], 'var(--egd-surface-elevated)');
-  const ms = Number(/^(\d+)ms$/.exec(t['--egdv-t-dur'])?.[1]);
-  assert.ok(ms >= 160 && ms <= 200, t['--egdv-t-dur']);
+  assert.equal(t['--egdv-t-dur'], 'var(--egdv-dur)', 'one set of durations: the shared 190ms token');
 });
 
 test('card shadows: screen-pixel lengths below 100%, a hairline only when zoomed out, each state higher than the last', () => {

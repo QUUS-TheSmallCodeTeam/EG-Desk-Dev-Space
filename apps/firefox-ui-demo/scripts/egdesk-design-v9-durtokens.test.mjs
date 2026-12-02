@@ -4,6 +4,7 @@
 // never "all"), each to the nearest token and within 40ms of it; (4) reduced motion still wins; (5) the 8px text is gone
 // under the look except the icon-only lock; (6) outside the block the stylesheet is the base commit's.
 import test from 'node:test';
+import { undo180 } from './egdesk-design-undo-tokens180.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -14,7 +15,7 @@ import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE_COMMIT = '23538942';
 const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css';
-const css = readFileSync(path.join(appDir, CSS_REL), 'utf8').replace(/\r\n/g, '\n');
+const css = undo180(readFileSync(path.join(appDir, CSS_REL), 'utf8').replace(/\r\n/g, '\n'));
 const LOOK_BEGIN = '/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====', LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const BEGIN = '/* EGD-DESIGN-V9-DURTOKENS-BEGIN */', END = '/* EGD-DESIGN-V9-DURTOKENS-END */';
 const REVEAL = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';

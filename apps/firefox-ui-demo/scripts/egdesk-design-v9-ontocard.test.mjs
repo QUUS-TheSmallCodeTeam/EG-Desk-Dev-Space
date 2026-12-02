@@ -123,8 +123,8 @@ test('motion: short, opacity and transform only, and only without reduce motion 
   assert.equal(moving.length, 3);
   for (const rule of moving) assert.match(rule.selector, /^:root\.egd-design-virtual:not\(\[data-egd-motion="reduce"\]\) \.egd-ontology-card /, rule.selector);
   assert.match(motion, /transition: opacity 120ms ease;/); assert.doesNotMatch(motion, /transition: all/);
-  assert.match(motion, /\.egd-ontology-svg\[data-egd-onto-open\] \{ animation-name: egdv-onto-open; animation-duration: 160ms; animation-timing-function: var\(--egdv-ease\); \}/);
-  assert.match(motion, /\.egd-ontology-window-log-list\[data-egd-onto-log-open\] \{ animation-name: egdv-onto-log; animation-duration: 140ms; animation-timing-function: var\(--egdv-ease\); \}/);
+  assert.match(motion, /\.egd-ontology-svg\[data-egd-onto-open\] \{ animation-name: egdv-onto-open; animation-duration: var\(--egdv-dur-fast\); animation-timing-function: var\(--egdv-ease\); \}/);
+  assert.match(motion, /\.egd-ontology-window-log-list\[data-egd-onto-log-open\] \{ animation-name: egdv-onto-log; animation-duration: var\(--egdv-dur-fast\); animation-timing-function: var\(--egdv-ease\); \}/);
   assert.match(motion, /@keyframes egdv-onto-open \{ from \{ opacity: 0\.5; transform: scale\(0\.965\); \} \}/);
   assert.match(motion, /@keyframes egdv-onto-log \{ from \{ opacity: 0; transform: translateY\(6px\); \} \}/);
   assert.doesNotMatch(motion, /infinite|animation-iteration-count|animation-fill-mode/);

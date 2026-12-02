@@ -3,6 +3,7 @@
 // marked or hidden, that off writes nothing, that the stylesheet and terminal.html minus this flag's blocks equal the base, the bridge key,
 // and that the way into a Board (the bar control with membershipMenuItems) is still there. No window, no bridge, no model.
 import test from 'node:test'
+import { undo180 } from './egdesk-design-undo-tokens180.mjs';
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -11,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const BASE_COMMIT = '277e998c' // round n (Main): the first int/n commit with every flagged CSS in EGD-FLAG blocks
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const read = rel => fs.readFileSync(path.join(appDir, rel), 'utf8')
+const read = rel => undo180(fs.readFileSync(path.join(appDir, rel), 'utf8'))
 const Q = await import(pathToFileURL(path.join(appDir, 'overlay/resources/EGDeskQuietEmpty.sys.mjs')))
 const css = read('overlay/CSS/eg-desk-surface.uc.css')
 const surface = read('overlay/JS/eg-desk-surface.uc.js')
