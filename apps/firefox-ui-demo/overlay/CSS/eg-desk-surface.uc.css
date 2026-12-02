@@ -15233,6 +15233,76 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-RCPTACTOR-END */
 
+/* EGD-DESIGN-V9-STATESHAPE-BEGIN */
+/* Ninth pass, round p, lane STATESHAPE (philosophy gaps V6 and V7). One accent colour was painting five meanings, and on one
+   card two of them could be drawn at once, with the same colour and nearly the same weight. Each meaning now has a purpose
+   token (all derived from tokens that already exist, no new hue) and its own shape:
+   - selected (the person picked this card): a solid 2px line hugging the card edge (the line the base already draws);
+   - focus (the keyboard is here): the existing focus ring, unchanged;
+   - changed (this card just changed): a solid 3px ring with a wider halo outside it, 1.2s, once (the FXSTRONG ring);
+   - working (an Agent is working on this card): a dashed 2px line set off from the card, breathing while the work goes on;
+   - hover (the pointer or keyboard is pointing at it, a recommended row names it): a dotted 2px line set off from the card.
+   The one place where two of them met was a selected card whose Board changed: the change ring grew out of the selection line
+   (one thick band), and the selection line was made transparent while the ring ran. Now the selection line stays and the ring
+   is set off from it by a gap. Paint only: outline, border colour and box-shadow; no size, no place. With reduced motion
+   nothing moves (the look's one reduced-motion rule, and the Desk setting here); the lines stand still. Held by
+   scripts/egdesk-design-v9-stateshape.test.mjs. */
+:root.egd-design-virtual {
+  --egdv-state-selected: var(--egd-card-selection);
+  --egdv-state-focus: var(--egd-focus-outline);
+  --egdv-state-changed: var(--egdv-fx-ring);
+  --egdv-state-changed-halo: var(--egdv-fx-halo);
+  --egdv-state-changed-none: var(--egdv-fx-none);
+  --egdv-state-working: color-mix(in srgb, var(--egd-primary) 70%, transparent);
+  --egdv-state-working-low: color-mix(in srgb, var(--egd-primary) 22%, transparent);
+  --egdv-state-hover: color-mix(in srgb, var(--egd-primary) 60%, transparent);
+  --egdv-state-gap: var(--egd-surface);
+}
+@keyframes egdv-stateshape-change {
+  0%, 30% { box-shadow: 0 0 0 calc(5px * var(--egdv-fx-s)) var(--egdv-state-gap), 0 0 0 calc(8px * var(--egdv-fx-s)) var(--egdv-state-changed), 0 0 0 calc(14px * var(--egdv-fx-s)) var(--egdv-state-changed-halo), var(--egdv-shadow-rest); }
+  70% { box-shadow: 0 0 0 calc(5px * var(--egdv-fx-s)) var(--egdv-state-gap), 0 0 0 calc(8px * var(--egdv-fx-s)) var(--egdv-state-changed), 0 0 0 calc(9px * var(--egdv-fx-s)) var(--egdv-state-changed-none), var(--egdv-shadow-rest); }
+  100% { box-shadow: 0 0 0 calc(5px * var(--egdv-fx-s)) var(--egdv-state-changed-none), 0 0 0 calc(8px * var(--egdv-fx-s)) var(--egdv-state-changed-none), 0 0 0 calc(8px * var(--egdv-fx-s)) var(--egdv-state-changed-none), var(--egdv-shadow-rest); }
+}
+@keyframes egdv-stateshape-working {
+  0%, 100% { outline-color: var(--egdv-state-working); }
+  50% { outline-color: var(--egdv-state-working-low); }
+}
+/* selected: the selection line stays through a change mark (the FXSTRONG rule made it transparent) */
+:root.egd-design-virtual .egd-canvas-card.egd-entity-selected:not(.egd-entity-active, .egd-card-fullscreen) {
+  border-color: var(--egdv-state-selected);
+  outline: calc(2px / var(--egd-camera-zoom, 1)) solid var(--egdv-state-selected);
+  outline-offset: 0;
+}
+/* changed + selected: the ring is set off from the selection line by a gap and is thicker; both read at once */
+:root.egd-design-virtual .egd-desk-window.egd-talkfx-pulse.egd-entity-selected:not(.egd-entity-active, .egd-card-fullscreen) {
+  box-shadow: 0 0 0 calc(5px * var(--egdv-fx-s)) var(--egdv-state-gap), 0 0 0 calc(8px * var(--egdv-fx-s)) var(--egdv-state-changed), 0 0 0 calc(14px * var(--egdv-fx-s)) var(--egdv-state-changed-halo), var(--egdv-shadow-rest);
+  animation-name: egdv-stateshape-change;
+}
+/* hover: a recommended row names this card; dotted, so it never reads as the selection (solid) or as work (dashed) */
+:root.egd-design-virtual .egd-canvas-card.egd-entity-suggested:not(.egd-entity-active) {
+  outline: calc(2px / var(--egd-camera-zoom, 1)) dotted var(--egdv-state-hover);
+  outline-offset: calc(3px / var(--egd-camera-zoom, 1));
+}
+:root.egd-design-virtual .egd-canvas-shape.egd-entity-suggested {
+  outline: calc(2px / var(--egd-camera-zoom, 1)) dotted var(--egdv-state-hover);
+  outline-offset: calc(3px / var(--egd-camera-zoom, 1));
+}
+/* working: a card an Agent works on is edged by a dashed line that breathes; where the card is selected, focused, named by a
+   row or marked as changed, that card's own mark is the one shown and the Agent's face (AGENTON) carries the work */
+:root.egd-design-virtual .egd-canvas-card:has(> .egd-codex-message-avatar.egd-agent-on[data-egd-agent-on="working"]):not(.egd-entity-selected, .egd-entity-active, .egd-entity-suggested, .egd-talkfx-pulse, .egd-card-fullscreen) {
+  outline: calc(2px / var(--egd-camera-zoom, 1)) dashed var(--egdv-state-working);
+  outline-offset: calc(6px / var(--egd-camera-zoom, 1));
+  animation-name: egdv-stateshape-working;
+  animation-duration: 2400ms;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+/* focus: --egdv-state-focus names the existing ring (--egd-focus-outline); the focus selectors of the base keep consuming the canonical
+   outline themselves (DSN-03), so no rule here paints it again */
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-canvas-card:has(> .egd-codex-message-avatar.egd-agent-on[data-egd-agent-on="working"]) { animation: none !important; }
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-desk-window.egd-talkfx-pulse.egd-entity-selected { animation: none !important; }
+/* EGD-DESIGN-V9-STATESHAPE-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
