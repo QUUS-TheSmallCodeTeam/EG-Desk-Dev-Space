@@ -158,7 +158,8 @@ async function main() {
     if (
       !seed.snapshots["company-server@present"] ||
       seed.snapshots["company-server@future"]?.status !== "planned" ||
-      Object.keys(seed.log).length
+      Object.keys(seed.snapshots).length !== 2 ||
+      Object.values(seed.log).some((e) => e.kind !== "place_topics")
     )
       throw Error("seed not reset");
     save(seg.id + "-seed.json", seed);
