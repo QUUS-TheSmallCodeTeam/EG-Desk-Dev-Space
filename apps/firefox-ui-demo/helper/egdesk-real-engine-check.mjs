@@ -73,7 +73,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
     'relevanceRules', 'commandJudge', 'terminalGate', 'workingMemory', 'topicRecipient', 'recipientForChatChoice', 'reviewRevision', 'memoryEvidence', 'collect', 'briefingPrefill'],
   // top-level options of the bridge's new CodexChatRuntime({ … }) that this composition passes (request / respond / toolProviders etc. are the check's own)
   runtimeKeys: ['contexts', 'toolProviders', 'ownToolsWiring', 'roomAccount', 'store', 'requireStore', 'getOwnerKey', 'emit', 'emitLegacy', 'agentReloadReuse', 'engineStall', 'engineWaitStatus'],
-  flags: ['EGDESK_ENGINE_WAIT_STATUS', 'EGDESK_DRAFT_CHECK', 'EGDESK_DRAFT_CHECK_DESIGN', 'EGDESK_DRAFT_CHECK_FILES', 'EGDESK_DRAFT_CHECK_INCOMPLETE', 'EGDESK_CONVERSATION_FLOW', 'EGDESK_COMMAND_JUDGE', 'EGDESK_TERMINAL_GATE', 'EGDESK_TERMINAL_GATE_METHOD',
+  flags: ['EGDESK_COMPACT_BY_EGDESK', 'EGDESK_ENGINE_WAIT_STATUS', 'EGDESK_DRAFT_CHECK', 'EGDESK_DRAFT_CHECK_DESIGN', 'EGDESK_DRAFT_CHECK_FILES', 'EGDESK_DRAFT_CHECK_INCOMPLETE', 'EGDESK_CONVERSATION_FLOW', 'EGDESK_COMMAND_JUDGE', 'EGDESK_TERMINAL_GATE', 'EGDESK_TERMINAL_GATE_METHOD',
     'EGDESK_WORKING_MEMORY', 'EGDESK_CONTEXT_RELEVANCE', 'EGDESK_OWN_TOOLS', 'EGDESK_INRUN_MESSAGES', 'EGDESK_FLOW_STALLED_COPY', 'EGDESK_FLOW_NOTE_WORDING', 'EGDESK_UPPER', 'EGDESK_ROOM_ACCOUNT', 'EGDESK_DECISION_WARMUP', 'EGDESK_AGENT_RELOAD_REUSE', ...hookFlags(), ...registeredFlags()],
   // present in the bridge, deliberately not reproduced: each needs a window, the Desk, a store this check does not open, or another lane's module
   notReproduced: {
@@ -336,6 +336,7 @@ export function parseArgs(argv, env = process.env) {
 export function appServerArgs(options, buildLaunch = buildCodexAppServerLaunch) {
   const env = { ...(options.model ? { EGDESK_CODEX_MODEL: options.model } : {}), ...(options.effort ? { EGDESK_CODEX_EFFORT: options.effort } : {}), EGDESK_CODEX_DISABLE_MEMORIES: '1' }
   // the launch builder wants a listen URL; the stdio transport is the default, so that pair is dropped
+  if (process.env.EGDESK_COMPACT_BY_EGDESK === 'on') env.EGDESK_COMPACT_BY_EGDESK = 'on'
   const launch = buildLaunch({ env, listen: 'stdio://' })
   const args = launch.args.filter((arg, i, all) => arg !== '--listen' && all[i - 1] !== '--listen')
   for (const kv of options.appServerConfig) args.push('-c', kv)

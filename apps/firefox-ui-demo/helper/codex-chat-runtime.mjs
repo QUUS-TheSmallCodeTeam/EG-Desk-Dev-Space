@@ -160,6 +160,7 @@ export function compactionSignal(message) {
 }
 const FLOW_OWN_KINDS = new Set(['decisionContext', 'plan', 'summary', 'hostNotice', 'workNote', 'toolCeiling', 'computerControl', 'quota', 'reasoning'])
 import { SPEECH_AT_PAGE, speechSegments } from './egdesk-speech-grounding.mjs'
+import { createHostCompaction } from './egdesk-host-compaction.mjs'
 import { pruneContextCandidates } from './egdesk-context-pruning.mjs'
 import { previousReplyExcerpt } from './egdesk-previous-reply.mjs'
 import { createProposalOpenItems } from './egdesk-open-proposal-items.mjs'
@@ -877,6 +878,7 @@ export class CodexChatRuntime {
     // Codex-only escape hatch (config/read, bounded-QA proofs).
     this.request = codex.request
     this.nativeRespond = codex.respond
+    if (process.env.EGDESK_COMPACT_BY_EGDESK === 'on') this.hostCompaction = createHostCompaction({ setTimer, clearTimer })
     this.threadEngines = new Map()
     this.threadEngineProfiles = new Map()
     this.threadResumeCwds = new Map()
@@ -1685,6 +1687,7 @@ export class CodexChatRuntime {
   reset(engineId = 'codex', { engineProfileId = null } = {}) {
     const slot = this.lifecycleSlot(engineId, engineProfileId)
     const ownThread = cid => this.lifecycleMatches(engineId, slot, this.threadEngine(cid), this.threadOperationSlot(cid))
+    if (engineId === 'codex') this.hostCompaction?.forget(ownThread)
     const own = [...this.runs].filter(([, run]) => ownThread(run.conversationId))
     const globalProviders = engineId === 'codex' && !this.slotAdapter(engineId)
     if (typeof this.contexts?.getAuthority === 'function') this.contexts.reset?.(this.lifecycleScope(engineId, slot))
@@ -3091,7 +3094,11 @@ export class CodexChatRuntime {
     let turnStartAttempted = false
     let reservedTopicAnswer = false
     let browserPre = null // the direct entry's pre-turn binding, until the turn's run adopts it
+    const compact = engine.id === 'codex' ? this.hostCompaction : null
     try {
+      // Run claimed, thread loaded on its verified slot. Recheck all context grants below, after either wait.
+      if (compact?.due(cid)) await compact.prepare(cid, { before: this.dream?.beforeCompact, check: assertPreparationActive,
+        start: () => request('thread/compact/start', { threadId: cid }) })
       await assertWorkspaceCurrent()
       assertPreparationActive()
       if (this.store && this.engineOwnerHash(engine.id, profileId) !== context.ownerHash) throw Object.assign(chatError('ACCOUNT_CHANGED', 'AI engine account changed before dispatch', 409), { definite: true })
@@ -3215,7 +3222,10 @@ export class CodexChatRuntime {
       this.markTurnStage(context.requestId, 'action') // u1: the command the person asked for and the open item their reply settles are settled
       const withOpen = openContext ? { ...(turnAdditionalContext || {}), ...openContext } : turnAdditionalContext
       const dfContext = dfLocal?.context ? { ...(withOpen || {}), [dfLocal.contextKey ?? COMMAND_RESULT_KEY]: { kind: 'application', value: dfLocal.context } } : withOpen
-      const engineShape = this.shapeEngineContext(dfContext)
+      const ticket = !dfLocal?.finished && !bounded && !context.stateless ? compact?.ticket(cid) : null
+      const profile = ticket && process.env.EGDESK_ONTOLOGY_AGENT_SCOPE === 'on' ? context.profileRun?.binding?.profileId ?? context.board?.profileId ?? null : null
+      const restored = ticket ? compact.context(cid, profile) : null
+      const engineShape = this.shapeEngineContext(restored ? { ...(dfContext || {}), ...restored } : dfContext)
       const engineContext = this.claudeBrowserTurnContext(engine, policy, engineShape.context)
       turnStartAttempted = context.turnStartAttempted = true
       if (!dfLocal?.finished) this.markTurnStage(context.requestId, 'engine') // u1: the engine speaks once, after the layers above
@@ -3232,6 +3242,7 @@ export class CodexChatRuntime {
       }, slot, context)
       if (epoch !== this.epochOf(engine.id, slot)) throw chatError('ACCOUNT_CHANGED', 'Codex account changed', 409)
       context.nativeTurnId = idText(result?.turn?.id)
+      if (ticket && context.nativeTurnId) compact.delivered(cid, ticket)
       if (reservedTopicAnswer) {
         if (!context.nativeTurnId) throw chatError('INVALID_TURN_RESPONSE', 'Codex did not return a turn ID', 502)
         this.store.bindTopicAnswer(context.clientThreadId, context.requestId, context.nativeTurnId)
@@ -4560,6 +4571,10 @@ export class CodexChatRuntime {
     const inbound = this.inboundEventRoute(message, engineId, slot)
     if (!this.eventRouteMatches(inbound)) return Promise.resolve()
     // Read before the public-event filter below, which drops item types it does not show.
+    if (this.hostCompaction && this.threadEngines.get(message.params?.threadId) === 'codex' && this.hostCompaction.observe(message)) {
+      if (message.method === 'item/completed' && message.params?.item?.type === 'contextCompaction') this.markContextCompacted(message.params.threadId)
+      return Promise.resolve() // maintenance, not a public run or a second DREAM barrier
+    }
     const compacted = compactionSignal(message)
     if (compacted) { this.markContextCompacted(compacted); this.dream?.compacted(compacted) }
     // L86: a Claude CLI process that held this conversation ended (idle exit, model change, eviction, crash); the next turn resumes it from the
@@ -6540,6 +6555,7 @@ export class CodexChatRuntime {
     try { messageRefs = (this.store?.localMessageIds?.(key) ?? []).map(id => `chat-message:${id}`) } catch { messageRefs = [] }
     // Owner decision (L2 c17): deleting a conversation deletes it. A run still working in it is interrupted (as the stop button does, without
     // its events), and from now on nothing of its runs is stored or shown (emit). The interrupt is not awaited; a failure changes nothing here.
+    this.hostCompaction?.forget(cid => native.has(cid))
     this.deletedConversations.add(key)
     while (this.deletedConversations.size > 500) this.deletedConversations.delete(this.deletedConversations.values().next().value)
     for (const run of this.runs.values()) {

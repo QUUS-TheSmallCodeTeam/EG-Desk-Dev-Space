@@ -1,3 +1,4 @@
+import { NATIVE_COMPACT_TOKENS } from './egdesk-host-compaction.mjs'
 import { accessSync, constants, realpathSync, statSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -110,6 +111,7 @@ export function buildCodexAppServerLaunch({ env = process.env, listen, codexHome
   if (hasModel) args.push('-c', `model=${JSON.stringify(model)}`)
   if (hasEffort) args.push('-c', `model_reasoning_effort=${JSON.stringify(effort)}`)
   if (disableMemories) args.push('-c', 'features.memories=false')
+  if (env.EGDESK_COMPACT_BY_EGDESK === 'on') args.push('-c', `model_auto_compact_token_limit=${NATIVE_COMPACT_TOKENS}`)
   args.push('--listen', listen)
   return { args, configuredModel: model, configuredEffort: effort, hasOverrides: hasModel || hasEffort, disableMemories, envOverrides: codexHome ? { CODEX_HOME: codexHome } : {} }
 }
