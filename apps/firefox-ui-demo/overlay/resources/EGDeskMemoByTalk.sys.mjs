@@ -71,6 +71,26 @@ export function memoTalkTarget(result, texts = {}) {
   return body ? { action: 'create', memoId: result.memoId, text: body } : null;
 }
 
+/**
+ * Round p lane MEMOFLY: where a memo made by talk came from, as one of the bubbles the Chat card shows (pure: the lists are handed in, oldest first).
+ * 'words' is the person's newest message, 'answer' the newest answer, 'before' the answer before it; null when there is none (or the source is unknown).
+ */
+export function memoFlightSource(source, bubbles = {}) {
+  const user = Array.isArray(bubbles.user) ? bubbles.user : [], assistant = Array.isArray(bubbles.assistant) ? bubbles.assistant : [];
+  if (source === 'words') return user.length ? user[user.length - 1] : null;
+  if (source === 'answer') return assistant.length ? assistant[assistant.length - 1] : null;
+  if (source === 'before') return assistant.length > 1 ? assistant[assistant.length - 2] : null;
+  return null;
+}
+
+/** True when the middle of rect lies inside clip (a bubble scrolled out of its chat is not a place to fly from). Both are { left, top, width, height }. */
+export function rectCentreWithin(rect, clip) {
+  const n = v => typeof v === 'number' && Number.isFinite(v);
+  if (![rect?.left, rect?.top, rect?.width, rect?.height, clip?.left, clip?.top, clip?.width, clip?.height].every(n) || rect.width <= 0 || rect.height <= 0 || clip.width <= 0 || clip.height <= 0) return false;
+  const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+  return x >= clip.left && x <= clip.left + clip.width && y >= clip.top && y <= clip.top + clip.height;
+}
+
 /** controller: watch(key) while the turn runs, ensure(key, request) once finished; apply(target) is called only for a fresh answer. */
 export function createMemoByTalkController({ fetch: doFetch, apply = () => {}, invalidate = () => {}, now = Date.now } = {}) {
   const entries = new Map();
@@ -121,7 +141,7 @@ export function createMemoByTalkController({ fetch: doFetch, apply = () => {}, i
         const target = (result?.status === 'create' || result?.status === 'undo') && typeof result.receiptText === 'string' && result.receiptText ? memoTalkTarget(result, request.texts) : null;
         if (target) {
           let applied = result.apply !== true;
-          if (result.apply === true) { try { applied = apply(target) !== false; } catch { applied = false; /* the receipt still tells what was asked for */ } }
+          if (result.apply === true) { try { applied = apply(target, { source: result.source }) !== false; } catch { applied = false; /* the receipt still tells what was asked for */ } }
           entries.set(key, { status: 'receipt', text: result.receiptText, memoId: result.memoId, action: target.action, applied });
           slots.delete(body.clientThreadId);
         } else entries.set(key, { status: 'none' });

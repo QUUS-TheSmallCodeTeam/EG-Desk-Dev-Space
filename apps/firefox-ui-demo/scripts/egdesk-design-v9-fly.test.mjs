@@ -206,7 +206,9 @@ test('reduced motion (Desk setting and system setting): no token is shown, the e
 test('the surface wiring: one marked section, three one-line guarded hooks, window timers, the token an aria-hidden overlay', () => {
   assert.equal(js.split(JS_BEGIN).length - 1, 1); assert.equal(js.split(JS_END).length - 1, 1);
   for (const hook of [HOOK_JOIN, HOOK_LEAVE, HOOK_RECEIPT]) assert.equal(js.split(hook).length - 1, 1, hook);
-  const outside = js.replace(section, '').replace(HOOK_JOIN, '').replace(HOOK_LEAVE, '').replace(HOOK_RECEIPT, '');
+  // round p lane MEMOFLY reuses the FLY helper from its own marked section (same scope); that section is the one other place that names it
+  const memoFly = js.slice(js.indexOf('  // EGD-DESIGN-V9-MEMOFLY-JS-BEGIN'), js.indexOf('  // EGD-DESIGN-V9-MEMOFLY-JS-END\n') + '  // EGD-DESIGN-V9-MEMOFLY-JS-END\n'.length);
+  const outside = js.replace(section, '').replace(memoFly, '').replace(HOOK_JOIN, '').replace(HOOK_LEAVE, '').replace(HOOK_RECEIPT, '');
   assert.doesNotMatch(outside, /flyFx|FlyFx|egd-flyfx/, 'nothing else outside the section names the lane');
   assert.ok(js.indexOf(JS_BEGIN) < js.indexOf(HOOK_JOIN) && js.indexOf(HOOK_JOIN) < js.indexOf(HOOK_LEAVE) && js.indexOf(HOOK_LEAVE) < js.indexOf(HOOK_RECEIPT));
   // the hooks sit where the change is made, in the two membership functions the Board menu and the talk path share
