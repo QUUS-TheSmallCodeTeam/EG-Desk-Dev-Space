@@ -7612,6 +7612,7 @@
     sinceOn: () => state.codex?.ontologySinceUi === true, // lane ONTONEW (EGDESK_ONTOLOGY_SINCE, default off)
     cardShown: card => { try { return ontologyRecordLinks.module().recordCardShown(persistentEntityGeometry(card), safeViewportWorldRect()); } catch { return true; } }, // lane ONTONEW: read only
     settleMs: () => recordCameraSettleMs(), // lane ONTONEW
+    registerSinceSettled: fn => { if (typeof ontologySinceRegister === 'function') ontologySinceRegister(fn); }, // lane ONTONEW (Main): the camera's settle reaches the window
     sourceOf: entry => { try { return ontologyRecordLinks.module().recordSource(entry); } catch { return null; } },
     openSource: source => { try { return revealChatAnswer(source); } catch { return false; } },
     formatTime: ts => { try { return typeof formatMessageTime === 'function' ? formatMessageTime(ts) : ''; } catch { return ''; } }, // lane FACTASOF: the chat's own time format
@@ -15034,6 +15035,15 @@
   function bridgeOntologySinceField(bridgeState) {
     const on = bridgeState?.capabilities?.ontologySince === true;
     return on || state.codex?.ontologySinceUi !== undefined ? { ontologySinceUi: on } : {};
+  }
+  // Round p (Main, real window 16:56): the window's own IntersectionObserver reported nothing here, so the Desk camera's settle reaches the
+  // Ontology windows (one short wait after the last settle; flag off: the window never registers, nothing runs).
+  let ontologySinceSettledFn = null, ontologySinceTimer = 0;
+  function ontologySinceRegister(fn) { ontologySinceSettledFn = typeof fn === 'function' ? fn : null; }
+  function ontologySinceCameraSettled() {
+    if (state.codex?.ontologySinceUi !== true || !ontologySinceSettledFn) return;
+    if (ontologySinceTimer) window.clearTimeout(ontologySinceTimer);
+    ontologySinceTimer = window.setTimeout(() => { ontologySinceTimer = 0; try { ontologySinceSettledFn(document); } catch { /* display only */ } }, 120);
   }
   // EGD-DESIGN-V9-ONTOSINCE-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
@@ -33984,6 +33994,7 @@
         state.pan.x = state.panTarget.x;
         state.pan.y = state.panTarget.y;
         state.zoom = state.zoomTarget;
+        if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled(); // EGDESK_ONTOLOGY_SINCE (default off)
       }
       apply();
       if (!settled) frame = window.requestAnimationFrame(animateToTargets);
@@ -34002,6 +34013,7 @@
         }
         state.pan = { ...state.panTarget };
         apply();
+        if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled(); // EGDESK_ONTOLOGY_SINCE (default off)
         return;
       }
       scheduleAnimate();

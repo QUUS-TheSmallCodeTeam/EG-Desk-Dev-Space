@@ -578,7 +578,19 @@ export function createOntologyZone(deps) {
     const card = stage.closest?.('.egd-ontology-card');
     if (!card || !ontoSinceActive(stage)) return;
     ontoSinceWatch(card, stage);
+    try { Object.defineProperty(card, '_ontoSinceStage', { value: stage, configurable: true, enumerable: false }); } catch { /* no settle check for this card */ }
+    if (!ontoSinceRegistered) { ontoSinceRegistered = true; try { recordLinks?.registerSinceSettled?.(ontoSinceSettled); } catch { /* the draw still checks */ } }
     ontoSinceCheck(card, stage, graph, model);
+  }
+  // Round p (Main, real window 16:56): an IntersectionObserver on the card reported nothing in this window (not even its first entry), so the
+  // Desk tells the window when its camera has settled and every drawn Ontology window is checked then (same check, same seen moment).
+  let ontoSinceRegistered = false;
+  function ontoSinceSettled(doc) {
+    for (const card of doc?.querySelectorAll?.('.egd-ontology-card') || []) {
+      const stage = card._ontoSinceStage;
+      if (!stage || !card.isConnected || !card._ontologyGraph || !ontoSinceActive(stage)) continue;
+      try { ontoSinceCheck(card, stage, card._ontologyGraph, getOntologyModel(card._ontologyGraph)); } catch { /* display only */ }
+    }
   }
   // EGD-DESIGN-V9-ONTOSINCE-JS-END
   const {

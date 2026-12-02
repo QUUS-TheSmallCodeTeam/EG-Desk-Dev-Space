@@ -35,7 +35,7 @@ function makeWorld({ flag = true, look = true, reduce = false, shown = true, box
   const view = { getComputedStyle: () => ({ getPropertyValue: () => '190ms' }), IntersectionObserver: class { constructor(notify) { calls.observers++; st.intersect = notify; } observe() {} } };
   const stage = { ownerDocument: { documentElement: root, defaultView: view }, closest: () => card, querySelectorAll: () => boxNodes };
   const model = { byRef: new Map(boxNodes.map(n => [n.dataset.refId, { conceptId: n.conceptId }])) };
-  const recordLinks = { sinceOn: () => flag, cardShown: () => st.shown, flashMs: () => 1600, settleMs: () => 420 };
+  const recordLinks = { sinceOn: () => flag, cardShown: () => st.shown, flashMs: () => 1600, settleMs: () => 420, registerSinceSettled: fn => { st.settled = fn; } };
   const fake = { setTimeout: (fn, ms) => { calls.timers.push({ fn, ms }); return calls.timers.length; }, clearTimeout: () => {}, Date: { now: () => clock, parse: Date.parse } };
   const make = new Function('recordLinks', 'getOntologyModel', 'RECORD_MARK_CLASS', 'setTimeout', 'clearTimeout', 'Date',
     `${SINCE}\nreturn { ontoSinceChanged, ontoSinceLogRows, ontoSinceDraw, ontoSinceCheck };`);
@@ -253,4 +253,28 @@ test('the section sits outside the window-log block (that block holds no timer o
   const log = ont.split('// window-log:begin')[1].split('// window-log:end')[0];
   assert.ok(!log.includes('EGD-DESIGN-V9-ONTOSINCE-JS-BEGIN'));
   assert.ok(ont.indexOf('// window-log:end') < ont.indexOf('EGD-DESIGN-V9-ONTOSINCE-JS-BEGIN'));
+});
+
+// Round p (Main, real window 16:56): IntersectionObserver reported nothing in the window; the Desk camera's settle calls the registered check.
+test('Main: the camera settle (not the observer) brings the check: off-screen reload, settled return rings the changed box once', () => {
+  const w = makeWorld({ boxes });
+  w.model.byRef.clear();
+  w.api.ontoSinceDraw(w.stage, { membrainLog: [] }, w.model);
+  assert.equal(typeof w.st.settled, 'function', 'the window registers its settle check at its first draw');
+  w.st.shown = false; w.tick(140_000);
+  const graph = { membrainLog: realRows };
+  w.card._ontologyGraph = graph;
+  w.api.ontoSinceDraw(w.stage, graph, w.model);
+  const doc = { querySelectorAll: sel => (sel === '.egd-ontology-card' ? [w.card] : []) };
+  w.st.settled(doc); w.runTimers(); assert.equal(w.calls.classChanges, 0, 'still off screen: nothing');
+  w.st.shown = true; w.st.settled(doc); w.runTimers();
+  assert.deepEqual(w.stage.querySelectorAll().filter(n => n.marked).map(n => n.dataset.refId), ['present.company-server']);
+  w.st.settled(doc); w.runTimers(); assert.equal(w.calls.classChanges, 1, 'seen: no second ring');
+});
+
+test('Main: the surface calls the settle hook from both camera paths, guarded, and only with the capability', () => {
+  const surface = readFileSync(path.join(appDir, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+  assert.equal(surface.split("if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled(); // EGDESK_ONTOLOGY_SINCE (default off)").length - 1, 2);
+  assert.match(surface, /function ontologySinceCameraSettled\(\) \{\n    if \(state\.codex\?\.ontologySinceUi !== true \|\| !ontologySinceSettledFn\) return;/);
+  assert.match(surface, /registerSinceSettled: fn => \{ if \(typeof ontologySinceRegister === 'function'\) ontologySinceRegister\(fn\); \}/);
 });
