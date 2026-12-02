@@ -16,17 +16,17 @@ const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir()
 
 // ---- base checkout ----
-let repoRoot = null, baseDir = null, skipReason = null
+let repoRoot = null, baseDir = null, archiveRoot = null, skipReason = null
 try {
   repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim()
   execFileSync('git', ['cat-file', '-e', `${BASE_COMMIT}^{commit}`], { cwd: repoRoot })
   const rel = path.relative(repoRoot, appDir)
-  baseDir = fs.mkdtempSync(path.join(TMP_ROOT, 'm-off-base.'))
+  baseDir = archiveRoot = fs.mkdtempSync(path.join(TMP_ROOT, 'm-off-base.'))
   const archive = execFileSync('git', ['archive', BASE_COMMIT, path.join(rel, 'helper'), path.join(rel, 'overlay')], { cwd: repoRoot, maxBuffer: 1 << 29 })
   execFileSync('tar', ['-x', '-C', baseDir], { input: archive })
   baseDir = path.join(baseDir, rel)
 } catch (error) { skipReason = `git or base commit ${BASE_COMMIT} not available: ${String(error?.message ?? error).split('\n')[0]}` }
-process.on('exit', () => { try { if (baseDir) fs.rmSync(path.resolve(baseDir, '..', '..', '..'), { recursive: true, force: true }) } catch {} })
+process.on('exit', () => { try { if (archiveRoot) fs.rmSync(archiveRoot, { recursive: true, force: true }) } catch {} })
 const opts = { skip: skipReason ?? false }
 
 const load = async dir => ({
@@ -231,7 +231,7 @@ test('bridge: every capability key added after the base sits behind its own cond
   assert.equal(code.filter(line => gapLine.test(line)).length, 1)
   for (const line of code) if (!lookLine.test(line) && !gapLine.test(line)) assert.match(line, /^\.\.\.\(.+\? \{ [A-Za-z]+: true \} : \{\}\),?$/, `conditional spread only: ${line}`)
   assert.ok(code.some(line => lookLine.test(line)))
-  assert.deepEqual(code.filter(line => !lookLine.test(line) && !gapLine.test(line)).map(line => line.match(/\{ ([A-Za-z]+): true \}/)[1]).sort(), ['boardBindByTalk', 'boardMembershipByTalk', 'boardOpenByTalk', 'boardOpenIcon', 'chatSettingsTalk', 'designHeaderOne', 'designLooseGrid', 'designQuietEmpty', 'jumpBack', 'longWaitLine', 'membrainConflict', 'membrainFailLine', 'membrainUnsure', 'memoAskByTalk', 'memoByTalk', 'memoryFlowByTalk', 'memoryQuiet', 'memoryShowByTalk', 'memorySourceLink', 'memoryUsedFacts', 'memoryUsedMark', 'menuInView', 'ontologyLint', 'ontologyLogLink', 'ontologySince', 'procedureByTalk', 'receiptValue', 'reopenClosed', 'runProjectTalk', 'screenMap', 'showByTalk', 'spawnBack', 'talkResultsToEngine']) // talkResultsToEngine (EGDESK_TALK_RESULTS_TO_ENGINE, default off) joins; round n: each conditional capability key belongs to its own default-off flag; runProjectTalk (EGDESK_RUN_PROJECT_BY_TALK, default off) joins at the merge; designHeaderOne (EGDESK_DESIGN_HEADER_ONE, default off) too; procedureByTalk (EGDESK_PROCEDURE_BY_TALK, default off) too; memoryUsedMark (EGDESK_MEMORY_USED_MARK, default off) too; memorySourceLink (EGDESK_MEMORY_SOURCE_LINK, default off, lane MEMSOURCE2) too
+  assert.deepEqual(code.filter(line => !lookLine.test(line) && !gapLine.test(line)).map(line => line.match(/\{ ([A-Za-z]+): true \}/)[1]).sort(), ['boardBindByTalk', 'boardMembershipByTalk', 'boardOpenByTalk', 'boardOpenIcon', 'chatSettingsTalk', 'designHeaderOne', 'designLooseGrid', 'designQuietEmpty', 'engineWaitStatus', 'jumpBack', 'longWaitLine', 'membrainConflict', 'membrainFailLine', 'membrainUnsure', 'memoAskByTalk', 'memoByTalk', 'memoryFlowByTalk', 'memoryQuiet', 'memoryShowByTalk', 'memorySourceLink', 'memoryUsedFacts', 'memoryUsedMark', 'menuInView', 'ontologyLint', 'ontologyLogLink', 'ontologySince', 'procedureByTalk', 'receiptValue', 'reopenClosed', 'runProjectTalk', 'screenMap', 'showByTalk', 'spawnBack', 'talkResultsToEngine']) // talkResultsToEngine (EGDESK_TALK_RESULTS_TO_ENGINE, default off) joins; round n: each conditional capability key belongs to its own default-off flag; runProjectTalk (EGDESK_RUN_PROJECT_BY_TALK, default off) joins at the merge; designHeaderOne (EGDESK_DESIGN_HEADER_ONE, default off) too; procedureByTalk (EGDESK_PROCEDURE_BY_TALK, default off) too; memoryUsedMark (EGDESK_MEMORY_USED_MARK, default off) too; memorySourceLink (EGDESK_MEMORY_SOURCE_LINK, default off, lane MEMSOURCE2) too
 })
 
 test('bridge: the conditions are false with the flags unset (EGDESK_SCREEN_MAP); EGDESK_DESIGN_VIRTUAL unset adds no key (screen defaults on)', async () => {

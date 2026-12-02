@@ -1200,6 +1200,7 @@ export function reduceChatEvent(state, event, engineIds = [DEFAULT_CHAT_ENGINE_I
   const rateLimit = event.event === 'run.rateLimit' ? publicRunRateLimit(details.rateLimit, event, previous) : null;
   if (event.event === 'run.rateLimit' && (!rateLimit || engineId !== 'claude'
     || previous?.streamId === event.streamId && previous.seq >= event.seq)) return null;
+  if (event.event === 'run.engineWait' && previous?.streamId === event.streamId && previous.seq >= event.seq) return null;
   const stream = ensureStream(state, event.streamId);
   if (event.seq <= (stream.checkpoints[event.conversationId] ?? -1) || stream.seen[event.seq]) return null;
   stream.seen[event.seq] = true;
@@ -1214,6 +1215,7 @@ export function reduceChatEvent(state, event, engineIds = [DEFAULT_CHAT_ENGINE_I
     recordRunComputerControl(run, details.computerControl);
     recordRunSettings(run, { profileBinding: details.profileBinding });
   }
+  if (event.event === 'run.engineWait') { if (details.wait) run.engineWait = copy(details.wait); else delete run.engineWait; }
   if (event.event === 'run.configuration') recordRunSettings(run, { configuration: details.configuration });
   if (event.event.startsWith('message.')) {
     const id = details.messageId || event.itemId;
@@ -1401,6 +1403,7 @@ export function mergeChatSnapshot(state, snapshot, clientThreadId) {
     if (!preserve) {
       const localInputs = run.pendingUserInputs || [];
       for (const key of ['status', 'stopRequested', 'error', 'summary', 'plan', 'pendingApprovals', 'pendingUserInputs', 'subAgents', 'truncated', 'historyComplete', 'contextCaptures', 'contextEvents', 'briefing', 'replyOpen']) if (key in incoming) run[key] = copy(incoming[key]);
+      if (incoming.engineWait) run.engineWait = copy(incoming.engineWait); else delete run.engineWait;
       if ('rateLimit' in incoming && (stream || !run.streamId)) run.rateLimit = rateLimit;
       const quotaError = quotaErrorForRateLimit(publicRunRateLimit(run.rateLimit, run), run.error);
       if (quotaError) run.error = quotaError;

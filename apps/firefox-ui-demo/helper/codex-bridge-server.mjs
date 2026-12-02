@@ -646,6 +646,7 @@ const terminalGateConfig = ['advisory', 'on'].includes(process.env.EGDESK_TERMIN
 // A message typed while a run works is accepted into that run and handed to the session heartbeat (codex-chat-runtime.mjs, "Messages while a
 // run works"). Developer flag, default off: without it the composer waits for the turn and the runtime refuses such a message, as before.
 const IN_RUN_MESSAGES_ENABLED = process.env.EGDESK_INRUN_MESSAGES === 'on'
+const engineWaitStatus = process.env.EGDESK_ENGINE_WAIT_STATUS === 'on'
 const engineStall = stallConfigFromEnv(process.env) // developer flag EGDESK_ENGINE_STALL_FIRST_EVENT_MS, default off (L5 c33): { firstEventMs } or null
 const agentReloadReuse = process.env.EGDESK_AGENT_RELOAD_REUSE === 'on' // developer flag, default off (L7 c27)
 const chat = new CodexChatRuntime({
@@ -662,6 +663,7 @@ const chat = new CodexChatRuntime({
   // developer flag, default off (L7 c27): an Agent-profile turn on a loaded thread skips the per-turn detach + resume while its resume parameters are unchanged
   ...(agentReloadReuse ? { agentReloadReuse: true } : {}),
   // developer flag, default off (L5 c33): a turn the engine accepted and then stayed silent on (no event for it within the flag's milliseconds) is interrupted and started once more
+  ...(engineWaitStatus ? { engineWaitStatus } : {}),
   ...(engineStall ? { engineStall } : {}),
   // L1 c21 (owner decision, provisional): a room keeps its account; an explicit switch continues the same room. Off unless EGDESK_ROOM_ACCOUNT=on.
   roomAccount: { mode: () => (process.env.EGDESK_ROOM_ACCOUNT === 'on' ? 'on' : 'off') },
@@ -1640,6 +1642,7 @@ const bridgeServer = createServer(async (req, res) => {
         // Flag EGDESK_DESIGN_QUIET_EMPTY (default off): head cells that hold no value rest unseen only while this is listed.
         ...(process.env.EGDESK_DESIGN_QUIET_EMPTY === 'on' ? { designQuietEmpty: true } : {}),
         // Flag EGDESK_LONG_WAIT_LINE (default off, round p lane LONGWAIT): after 10 seconds of waiting a File or Terminal card shows the facts it knows and the elapsed time.
+        ...(process.env.EGDESK_ENGINE_WAIT_STATUS === 'on' ? { engineWaitStatus: true } : {}),
         ...(process.env.EGDESK_LONG_WAIT_LINE === 'on' ? { longWaitLine: true } : {}),
         // Round k (L78): the screen offers the Board consent choice only while this is listed (EGDESK_BOARD_CONSENT=on, default off).
         ...(process.env.EGDESK_BOARD_CONSENT === 'on' ? { boardConsent: true } : {}),
