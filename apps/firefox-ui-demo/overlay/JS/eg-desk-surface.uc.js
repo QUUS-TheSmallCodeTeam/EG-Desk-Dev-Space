@@ -7379,6 +7379,9 @@
     text: () => { try { return ontologyRecordLinks.module().RECORD_LINK_TEXT; } catch { return null; } },
     flashMs: () => { try { return ontologyRecordLinks.module().RECORD_FLASH_MS || 1600; } catch { return 1600; } },
     answerFlashMs: () => { try { return ontologyRecordLinks.module().RECORD_ANSWER_FLASH_MS || 1200; } catch { return 1200; } },
+    sinceOn: () => state.codex?.ontologySinceUi === true, // lane ONTONEW (EGDESK_ONTOLOGY_SINCE, default off)
+    cardShown: card => { try { return ontologyRecordLinks.module().recordCardShown(persistentEntityGeometry(card), safeViewportWorldRect()); } catch { return true; } }, // lane ONTONEW: read only
+    settleMs: () => recordCameraSettleMs(), // lane ONTONEW
     sourceOf: entry => { try { return ontologyRecordLinks.module().recordSource(entry); } catch { return null; } },
     openSource: source => { try { return revealChatAnswer(source); } catch { return false; } },
     formatTime: ts => { try { return typeof formatMessageTime === 'function' ? formatMessageTime(ts) : ''; } catch { return ''; } }, // lane FACTASOF: the chat's own time format
@@ -14790,6 +14793,14 @@
     } catch { /* the person asked for nothing the screen can show */ }
   }
   // EGD-DESIGN-V9-MEMSHOW-JS-END
+  // EGD-DESIGN-V9-ONTOSINCE-JS-BEGIN (round p lane ONTONEW, flag EGDESK_ONTOLOGY_SINCE, capability ontologySince, default off): the Ontology window rings, once, the concepts that changed
+  // since the person last saw its graph (the window does it; see its ONTOSINCE section). Here only the capability reaches state.codex.ontologySinceUi. Without the capability no key is added;
+  // once it was on, a later off is written as false. Nothing is drawn, moved or saved here.
+  function bridgeOntologySinceField(bridgeState) {
+    const on = bridgeState?.capabilities?.ontologySince === true;
+    return on || state.codex?.ontologySinceUi !== undefined ? { ontologySinceUi: on } : {};
+  }
+  // EGD-DESIGN-V9-ONTOSINCE-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -19740,6 +19751,7 @@
           ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
           ...(typeof bridgeMemoryShowTalkField === 'function' ? bridgeMemoryShowTalkField(bridgeState) : {}), // EGDESK_MEMORY_SHOW_BY_TALK (default off): no key
+          ...(typeof bridgeOntologySinceField === 'function' ? bridgeOntologySinceField(bridgeState) : {}), // EGDESK_ONTOLOGY_SINCE (default off): no key
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
@@ -22288,6 +22300,7 @@
           ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
           ...(typeof bridgeMemoryShowTalkField === 'function' ? bridgeMemoryShowTalkField(bridgeState) : {}), // EGDESK_MEMORY_SHOW_BY_TALK (default off): no key
+          ...(typeof bridgeOntologySinceField === 'function' ? bridgeOntologySinceField(bridgeState) : {}), // EGDESK_ONTOLOGY_SINCE (default off): no key
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability

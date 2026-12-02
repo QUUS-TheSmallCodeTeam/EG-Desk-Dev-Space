@@ -91,6 +91,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_RECEIPT_VALUE', // round p (RCPTVALUE): the receipt line under an answer adds the fact's own value, read at receipt time; no chat runtime effect, default off
            'EGDESK_MEMORY_SOURCE_LINK', // round p (MEMSOURCE2): the evidence route adds a source to rows delivered to exactly one saved answer and the panel links them; no chat runtime effect, default off
            'EGDESK_LONG_WAIT_LINE', // round p (LONGWAIT): a screen-only capability (the elapsed line on File and Terminal cards), no chat runtime effect, default off
+           'EGDESK_ONTOLOGY_SINCE', // round p (ONTONEW): the Ontology window rings once the concepts that changed since the person last saw its graph; screen only, no chat runtime effect, default off
            'EGDESK_ONTOLOGY_LOG_LINK', // round p (CONFLICT2): the Ontology window's record rows link to their fact on the window's own graph; no chat runtime effect, default off
            'EGDESK_BOARD_AGENTS', // round i (L65): a screen-only capability, no chat runtime effect
            'EGDESK_BOARD_DRAW', // round i (L64): a screen-only capability, no chat runtime effect

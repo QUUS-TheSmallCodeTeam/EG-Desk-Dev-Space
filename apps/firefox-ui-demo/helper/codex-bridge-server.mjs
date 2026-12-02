@@ -1588,6 +1588,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_ONTOLOGY_LINT === 'on' ? { ontologyLint: true } : {}),
         // Flag EGDESK_ONTOLOGY_LOG_LINK (default off; with EGDESK_ONTOLOGY_WINDOW_LOG): a record row of the ontology window log is a quiet link to its fact on the window's graph.
         ...(process.env.EGDESK_ONTOLOGY_LOG_LINK === 'on' && process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on' ? { ontologyLogLink: true } : {}),
+        // Flag EGDESK_ONTOLOGY_SINCE (default off): the Ontology window rings, once, the concepts that changed since the person last saw the graph (screen only, nothing is stored).
+        ...(process.env.EGDESK_ONTOLOGY_SINCE === 'on' ? { ontologySince: true } : {}),
         // Flag EGDESK_MEMORY_USED_MARK (default off): the screen marks the newest answer of an Agent DM that received memory rows (one '/memory-evidence/state' read per finished answer).
         ...(process.env.EGDESK_MEMORY_USED_MARK === 'on' ? { memoryUsedMark: true } : {}),
         // Flag EGDESK_MEMORY_USED_FACTS (default off; listed only while the Decision model is usable; the screen draws it only with the memory-used mark): the mark also counts the ontology facts the run record says were given to the turn and opens the Ontology window on them.
