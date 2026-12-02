@@ -130,7 +130,7 @@ test('off identity: outside the marked section, block and hook line the lane com
   const laneJs = show(LANE, JS), baseJs = show(BASE, JS), laneCss = show(LANE, CSS), baseCss = show(BASE, CSS);
   if (!laneJs || !baseJs || !laneCss || !baseCss) return t.skip('commit not in this checkout');
   const stripJs = s => s.replace(/  \/\/ EGD-DESIGN-V9-CHATWAIT-JS-BEGIN[\s\S]*?\/\/ EGD-DESIGN-V9-CHATWAIT-JS-END\n/, '').split('\n').filter(l => !l.includes('chatWaitSync(')).join('\n');
-  const stripCss = s => s.replace(/\/\* EGD-DESIGN-V9-CHATWAIT-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-CHATWAIT-END \*\/\n/, '');
+  const stripCss = s => s.replace(/\/\* EGD-DESIGN-V9-CHATWAIT-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-CHATWAIT-END \*\/\n\n/, '');
   assert.equal(stripJs(laneJs), baseJs); assert.equal(stripCss(laneCss), baseCss);
 });
 test('hygiene: added lines carry no em dash, home path or email', () => {
