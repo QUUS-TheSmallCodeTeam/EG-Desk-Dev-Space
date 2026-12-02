@@ -447,6 +447,117 @@ export function createOntologyZone(deps) {
   }
   function windowLogRefusal(reason) { return ONTOLOGY_WINDOW_LOG_TEXT.refused[reason] ?? ONTOLOGY_WINDOW_LOG_TEXT.failed; }
   // window-log:end
+  // EGD-DESIGN-V9-ONTOSINCE-JS-BEGIN
+  // Lane ONTONEW (philosophy P10, P15, P17; flag EGDESK_ONTOLOGY_SINCE, capability ontologySince, default off). The window keeps, in memory only, the moment the person last SAW its graph (the
+  // window drawn and at least half inside the safe viewport, measured when it is drawn and when the Desk camera has settled). The first sight of a session counts as seeing everything up to
+  // now. The next sight rings once (the record-mark ring the record links use) every concept whose record or change (added, replaced, taken back) happened after that moment, in the order
+  // they changed, at most 5 (the 5 newest), one step of the look's own time token apart. A taken-back record rings dashed (the existing reverted look). Only concepts that are drawn are
+  // marked. The camera, the selection and the layout are never touched; reduced motion marks them all at once without a motion; with the look off nothing happens. No new words.
+  const ONTO_SINCE_CAP = 5;
+  let ontoSinceSeenAt = null;
+  // Pure: which concepts changed since `since` (ms). rows: { conceptId, at, revertedAt } (at / revertedAt: ms or an ISO string). Each row gives up to two moments (recorded at `at`, taken back at
+  // `revertedAt`); a row without a concept or without any usable time gives none; the newest moment of a concept is the one that counts. Result: the newest `cap` concepts (those that pass
+  // `keep`, when given) in the order they changed: [{ conceptId, at, reverted }].
+  function ontoSinceChanged(rows, since, cap = ONTO_SINCE_CAP, keep = null) {
+    const latest = new Map();
+    const time = (value) => { const ms = typeof value === 'number' ? value : (typeof value === 'string' && value ? Date.parse(value) : NaN); return Number.isFinite(ms) ? ms : null; };
+    const edge = Number.isFinite(since) ? since : Infinity;
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const id = typeof row?.conceptId === 'string' ? row.conceptId : '';
+      if (!id) continue;
+      for (const [at, reverted] of [[time(row.at), false], [time(row.revertedAt), true]]) {
+        if (at === null || !(at > edge)) continue;
+        const held = latest.get(id);
+        if (!held || at >= held.at) latest.set(id, { conceptId: id, at, reverted });
+      }
+    }
+    const list = [...latest.values()].filter((item) => (typeof keep === 'function' ? keep(item.conceptId) : true)).sort((a, b) => a.at - b.at);
+    return list.slice(Math.max(0, list.length - Math.max(0, cap)));
+  }
+  // Rows of the change log (graph.membrainLog): the concepts an entry touched (a fact: the concept it is about; a create: the concept nodes it added; a moved occurrence: the concept it moved to;
+  // else the subject when it is a concept node). Read only.
+  function ontoSinceLogRows(graph) {
+    const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map((node) => [node?.id, node]));
+    const rows = [];
+    for (const entry of Array.isArray(graph?.membrainLog) ? graph.membrainLog : []) {
+      if (!entry || typeof entry !== 'object') continue;
+      const ids = new Set();
+      for (const item of Array.isArray(entry.added) ? entry.added : []) {
+        if (item?.collection !== 'nodes' || !item.record || item.record.snapshotId || item.record.type === 'snapshot' || item.record.type === 'place') continue;
+        const about = item.record.type === 'fact' ? (typeof item.record.about === 'string' && item.record.about ? item.record.about : nodes.get(item.key)?.about) : item.key;
+        if (typeof about === 'string' && about) ids.add(about);
+      }
+      for (const change of Array.isArray(entry.changes) ? entry.changes : []) if (change?.collection === 'occurrences' && typeof change.after?.conceptId === 'string' && change.after.conceptId) ids.add(change.after.conceptId);
+      if (!ids.size && typeof entry.subjectId === 'string' && nodes.get(entry.subjectId) && nodes.get(entry.subjectId).type !== 'fact') ids.add(entry.subjectId);
+      for (const conceptId of ids) rows.push({ conceptId, at: entry.at, revertedAt: entry.revertedAt });
+    }
+    return rows;
+  }
+  function ontoSinceRoot(stage) { try { return stage?.ownerDocument?.documentElement || null; } catch { return null; } }
+  // Look on, flag on: the only case in which anything is changed. Everything before it only reads.
+  function ontoSinceActive(stage) {
+    try { return recordLinks?.sinceOn?.() === true && ontoSinceRoot(stage)?.classList?.contains('egd-design-virtual') === true; } catch { return false; }
+  }
+  function ontoSinceStep(stage) {
+    const root = ontoSinceRoot(stage);
+    try { if (root?.getAttribute?.('data-egd-motion') === 'reduce') return 0; } catch { /* the default */ }
+    try { const ms = parseFloat(stage.ownerDocument.defaultView.getComputedStyle(root).getPropertyValue('--egdv-dur')); return Number.isFinite(ms) && ms > 0 ? ms : 190; } catch { return 190; }
+  }
+  // One concept's boxes get the ring now (the class and the data mark the record-mark CSS draws); the class is taken off this box again when the moment is over.
+  function ontoSinceRing(stage, model, item, flashMs) {
+    try {
+      for (const node of Array.from(stage.querySelectorAll('.egd-ontology-v2-box'))) {
+        const occurrence = model.byRef.get(node.dataset?.refId);
+        if (!occurrence || occurrence.conceptId !== item.conceptId) continue;
+        node.classList.add(RECORD_MARK_CLASS); node.dataset.recordMark = item.reverted ? 'reverted' : 'recorded';
+        setTimeout(() => { try { node.classList.remove(RECORD_MARK_CLASS); delete node.dataset.recordMark; } catch { /* the box is gone */ } }, flashMs);
+      }
+    } catch { /* marking is display only */ }
+  }
+  function ontoSinceDrawn(model, stage) {
+    const drawn = new Set();
+    try { for (const node of Array.from(stage.querySelectorAll('.egd-ontology-v2-box'))) { const occurrence = model.byRef.get(node.dataset?.refId); if (occurrence) drawn.add(occurrence.conceptId); } } catch { /* nothing drawn */ }
+    return drawn;
+  }
+  // The check: at a sight of the graph. Returns the concepts it rang (for a test).
+  function ontoSinceCheck(card, stage, graph, model) {
+    if (!ontoSinceActive(stage) || !card || !graph || !model) return [];
+    let shown = true;
+    try { shown = recordLinks?.cardShown?.(card) !== false; } catch { shown = true; }
+    if (!shown) return [];
+    const now = Date.now(), seenAt = ontoSinceSeenAt;
+    ontoSinceSeenAt = now;
+    if (seenAt === null) return [];
+    const drawn = ontoSinceDrawn(model, stage);
+    const items = ontoSinceChanged(ontoSinceLogRows(graph), seenAt, ONTO_SINCE_CAP, (id) => drawn.has(id));
+    if (!items.length) return [];
+    let flashMs = 1600;
+    try { const ms = recordLinks?.flashMs?.(); if (Number.isFinite(ms)) flashMs = ms; } catch { /* the default moment */ }
+    const step = ontoSinceStep(stage);
+    items.forEach((item, index) => { if (step > 0 && index > 0) setTimeout(() => ontoSinceRing(stage, model, item, flashMs), index * step); else ontoSinceRing(stage, model, item, flashMs); });
+    return items;
+  }
+  // The window's own sight: when the Desk camera has settled after a move (an observer on the card, once, only with the flag and the look on).
+  function ontoSinceWatch(card, stage) {
+    if (card._ontoSinceWatch || typeof stage?.ownerDocument?.defaultView?.IntersectionObserver !== 'function') return;
+    let timer = null;
+    const view = stage.ownerDocument.defaultView;
+    const observer = new view.IntersectionObserver(() => {
+      if (!ontoSinceActive(stage)) return;
+      if (timer) clearTimeout(timer);
+      let wait = 420;
+      try { const ms = recordLinks?.settleMs?.(); if (Number.isFinite(ms)) wait = ms; } catch { /* the default */ }
+      timer = setTimeout(() => { timer = null; try { if (card.isConnected && card._ontologyGraph) ontoSinceCheck(card, stage, card._ontologyGraph, getOntologyModel(card._ontologyGraph)); } catch { /* display only */ } }, wait + 10);
+    }, { threshold: [0, 0.25, 0.5, 0.75, 1] });
+    try { observer.observe(card); Object.defineProperty(card, '_ontoSinceWatch', { enumerable: false, value: observer }); } catch { /* no watch */ }
+  }
+  function ontoSinceDraw(stage, graph, model) {
+    const card = stage.closest?.('.egd-ontology-card');
+    if (!card || !ontoSinceActive(stage)) return;
+    ontoSinceWatch(card, stage);
+    ontoSinceCheck(card, stage, graph, model);
+  }
+  // EGD-DESIGN-V9-ONTOSINCE-JS-END
   const {
     ONTOLOGY_GRAPH_URL,
     allocCardSeq,
@@ -2122,6 +2233,7 @@ export function createOntologyZone(deps) {
     if (graph?.windowLog === true) appendWindowLog(stage, viewGraph, model, localState, rerender, graph);
     if (localState.lintMark) markLintEnds(stage, model, localState); // round o LINTGO: only after a lint link set it
     if (localState.logLinkMark && typeof logLinkMarkDraw === 'function') logLinkMarkDraw(stage, model, localState); // lane CONFLICT2: only after a log row link set it
+    if (typeof ontoSinceDraw === 'function') ontoSinceDraw(stage, graph, model); // lane ONTONEW (EGDESK_ONTOLOGY_SINCE, default off): reads only unless the flag and the look are on
     // Lane ONTOLINK: nothing here runs unless a receipt link set recordFocus (flag EGDESK_MEMBRAIN_AUTO)
     if (localState.recordFocus) {
       const focus = localState.recordFocus;
