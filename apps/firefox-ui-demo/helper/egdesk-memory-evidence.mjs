@@ -475,6 +475,18 @@ export class MemoryEvidenceStore {
   forTurn(scope, localRunId) {
     try { return this.#forTurn(authority(scope), runKey(localRunId)) } catch { return null }
   }
+  // Round p2 (MEMSOURCE2, read only): the one local run id, among the candidates, whose one-way key is the only turn this handle was recorded for in
+  // turn_inputs (written by rememberTurn); else null (no turn, several turns, or no candidate hashing to it). Nothing is written; no stored format changes.
+  onlyUsedRun(scope, id, localRunIds) {
+    try {
+      if (!token(id) || !Array.isArray(localRunIds)) return null
+      const s = authority(scope)
+      const rows = this.#database()?.prepare('SELECT run_key FROM turn_inputs WHERE scope_key=? AND id=? LIMIT 2').all(s.key, id)
+      if (rows?.length !== 1) return null
+      const hits = [...new Set(localRunIds.filter(value => typeof value === 'string'))].filter(value => { try { return runKey(value) === rows[0].run_key } catch { return false } })
+      return hits.length === 1 ? hits[0] : null
+    } catch { return null }
+  }
   // Internal host API only. Call rememberSpeech after checking the authoritative live event and exact public message.
   speechGrant(scope) {
     try { const s = authority(scope); return speechState(this.#database(), s.key)?.generation ?? null } catch { return null }

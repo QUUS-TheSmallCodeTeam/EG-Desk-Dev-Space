@@ -20,13 +20,19 @@ export function scopedEvidenceRequest({ fetchJson, route, signal, current }) {
     return value;
   };
 }
+// Lane MEMSOURCE2 (flag EGDESK_MEMORY_SOURCE_LINK, one new word, not approved yet): hover/assistive name of the quiet link from a row to the answer that received it.
+export const MEMORY_SOURCE_LINK_TEXT = '이 근거를 받은 답으로';
+export const MEMORY_SOURCE_LINK_GLYPH = '\u2197';
+// The one source a row may carry: both ids are plain non-empty strings. Anything else is no source.
+export const rowSource = row => (typeof row?.source?.conversationId === 'string' && row.source.conversationId && typeof row.source.answerId === 'string' && row.source.answerId
+  ? { conversationId: row.source.conversationId, answerId: row.source.answerId } : null);
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const text = value => typeof value === 'string' && !!value.trim();
 const termsOf = value => [...new Set(value.split(/[,，\n]/u).map(t => t.trim()).filter(Boolean))];
 const marker = key => ({ data: { egMemory: key } });
 
 // One chrome-local panel. It owns its DOM, drafts and replies, not ChatState or the transcript.
-export function mountEvidencePanel({ el, host, request, current, close, agentName }) {
+export function mountEvidencePanel({ el, host, request, current, close, agentName, openSource }) {
   const button = (key, title, onclick) => el('button', { type: 'button', ...marker(key), onclick }, title);
   const field = (name, input) => el('label', { class: 'egd-memory-field' }, el('span', {}, name), input);
   const option = (value, title) => el('option', { value: String(value) }, title);
@@ -185,6 +191,16 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
       ...(revoke && Number.isSafeInteger(count) && count >= 0 && count <= 96 ? [el('p', {}, `저장한 대화: ${count}/96쌍`)] : []), toggle);
     if (returnFocus) (toggle.disabled ? title : toggle).focus();
   };
+  // MEMSOURCE2: a row whose answer is known gets one quiet link after it (text with the link role, Enter or Space). No source or no opener: the row as it was.
+  const sourceRow = (row, main) => {
+    const source = typeof openSource === 'function' ? rowSource(row) : null;
+    if (!source) return main;
+    const go = ev => { try { ev.stopPropagation(); ev.preventDefault(); } catch { /* a plain call */ } if (!alive()) return; close(false); try { openSource(source); } catch { /* the answer may be gone; the panel is closed either way */ } };
+    const link = el('span', { class: 'egd-codex-receipt-link egd-memory-source-link', role: 'link', tabindex: '0', title: MEMORY_SOURCE_LINK_TEXT, 'aria-label': MEMORY_SOURCE_LINK_TEXT, ...marker('source') }, MEMORY_SOURCE_LINK_GLYPH);
+    link.addEventListener('click', go);
+    link.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') go(ev); });
+    return el('span', { class: 'egd-memory-source-row' }, main, link);
+  };
   async function load(message = '', focusTopic = false) {
     const stamp = ++formEpoch; ++readEpoch; speech.replaceChildren(); topic.replaceChildren(); trace.replaceChildren(); rows.replaceChildren(); form.replaceChildren(); note.textContent = ''; captures = [];
     status.textContent = '이 대화에 허용된 자료를 확인하는 중…';
@@ -194,7 +210,7 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
       captures = state.captures.filter(c => text(c?.sourceId) && text(c.revision) && text(c.label) && positive(c.lineCount));
       const permitted = state.rows.filter(row => text(row?.id) && text(row.label));
       const recent = permitted.find(row => row.id === state.recentId);
-      rows.replaceChildren(...(recent ? [button('read-latest', '직전 답에 전달된 근거', () => read(recent))] : []), el('h3', {}, '현재 허용한 행'), ...(permitted.length ? permitted.map(row => button('read', row.label, () => read(row))) : [el('p', {}, '아직 허용한 행이 없습니다.')]));
+      rows.replaceChildren(...(recent ? [button('read-latest', '직전 답에 전달된 근거', () => read(recent))] : []), el('h3', {}, '현재 허용한 행'), ...(permitted.length ? permitted.map(row => sourceRow(row, button('read', row.label, () => read(row)))) : [el('p', {}, '아직 허용한 행이 없습니다.')]));
       if (['off', 'advisory'].includes(state.decisionMode)) note.textContent = '현재 문맥 설정에서는 등록한 근거가 자동 첨부되지 않습니다. 문맥 설정이 켜짐(on)일 때만 첨부됩니다.';
       if (typeof state.speechAllowed === 'boolean' || state.speechAllowed === null) {
         // An unreadable grant must not be presented as a clean opt-out. Offer only a verified removal.

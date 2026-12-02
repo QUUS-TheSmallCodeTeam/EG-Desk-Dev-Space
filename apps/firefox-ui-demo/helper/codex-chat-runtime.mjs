@@ -5787,6 +5787,19 @@ export class CodexChatRuntime {
     }
   }
 
+  // Round p2 (MEMSOURCE2): the saved runs of one DM as plain facts (localRunId, conversationId, runId, answerId), bounded; read only.
+  memoryAnswerRuns(clientThreadId, conversationId, assertCurrent) {
+    const out = []
+    let afterSeq = 0
+    for (let page = 0; page < 20; page++) {
+      assertCurrent()
+      const result = this.store.listRuns(clientThreadId, { afterSeq, limit: 100 })
+      for (const saved of result.runs || []) if (saved?.conversationId === conversationId && typeof saved.localRunId === 'string' && saved.runId) out.push({ localRunId: saved.localRunId, conversationId, runId: saved.runId, answerId: saved.answerId || runKey(conversationId, saved.runId) })
+      if (!result.hasMore || !Number.isSafeInteger(result.nextCursor) || result.nextCursor <= afterSeq) break
+      afterSeq = result.nextCursor
+    }
+    return out
+  }
   // Trusted origin-management scope, independent of a client-supplied profile or channel label.
   memoryDmAuthority({ clientThreadId, conversationId, expectedProfileId }) {
     const deny = () => { throw chatError('MEMORY_DM_UNAVAILABLE', 'No verified Agent DM for this request', 403) }
@@ -5812,7 +5825,8 @@ export class CodexChatRuntime {
       return typeof fp === 'string' && /^[0-9a-f]{64}$/.test(fp) ? fp : null
     }, topicStartSeq: () => { assertCurrent(); return this.store.topicBoundary(clientThreadId) }, topicAdjacent: afterSeq => {
       assertCurrent(); return this.conversationBusy(conversationId) ? null : this.store.topicHistoryAdjacent(clientThreadId, afterSeq, null)
-    }, recentEvidence: () => {
+    }, answerRuns: () => this.memoryAnswerRuns(clientThreadId, conversationId, assertCurrent), // MEMSOURCE2 (EGDESK_MEMORY_SOURCE_LINK): saved runs of this DM, read only
+    recentEvidence: () => {
       assertCurrent(); const run = this.store.previousPublicAnswerRun(clientThreadId, null)
       return run ? this.decisionContext?.memoryEvidence?.forTurn(scope, run) ?? null : null
     }, validateCapture: async capture => {

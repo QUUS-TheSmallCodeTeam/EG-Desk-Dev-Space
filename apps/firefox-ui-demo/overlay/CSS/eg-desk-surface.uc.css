@@ -15386,6 +15386,24 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual :is(.egd-browser-card, .egd-file-agent-chip) .egd-browser-agent-face { font-size: var(--egd-text-2xs); }
 /* EGD-DESIGN-V9-DURTOKENS-END */
 
+/* EGD-DESIGN-V9-MEMSOURCE-BEGIN */
+/* Lane MEMSOURCE2 (flag EGDESK_MEMORY_SOURCE_LINK): a '기억 근거' row that came with an answer gets one quiet glyph link after it. Text, not a button: no box,
+   the row's own colour, an underline only under the pointer or the keyboard focus (the receipt-link look above carries that). Nothing moves. */
+:root.egd-design-virtual #egd-memory-evidence .egd-memory-source-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+:root.egd-design-virtual #egd-memory-evidence .egd-memory-source-link {
+  flex: 0 0 auto;
+  cursor: pointer;
+  opacity: 0.7;
+}
+:root.egd-design-virtual #egd-memory-evidence .egd-memory-source-link:is(:hover, :focus-visible) {
+  opacity: 1;
+}
+/* EGD-DESIGN-V9-MEMSOURCE-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This

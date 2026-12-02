@@ -5930,6 +5930,20 @@
     } catch { return false; }
   }
   // EGD-DESIGN-V9-MEMUSED-JS-END
+  // EGD-DESIGN-V9-MEMSOURCE-JS-BEGIN (round p2 lane MEMSOURCE2; philosophy P15 / gap V13; flag EGDESK_MEMORY_SOURCE_LINK, capability memorySourceLink, default off):
+  // a row of the '기억 근거' panel that the bridge says was delivered to exactly one saved answer carries a quiet link; it closes the panel and goes
+  // back to that answer through revealChatAnswer. Flag off: no state key, no opener, the panel draws the rows as it did. Nothing is drawn here.
+  // Without the capability no key is added; once it was on, a later off is written as false.
+  function bridgeMemorySourceField(bridgeState) {
+    const on = bridgeState?.capabilities?.memorySourceLink === true;
+    return on || state.codex?.memorySourceUi !== undefined ? { memorySourceUi: on } : {};
+  }
+  // The opener the panel gets, or undefined while the capability is off.
+  function memSourceOpen() {
+    if (state.codex?.memorySourceUi !== true || typeof revealChatAnswer !== 'function') return undefined;
+    return source => revealChatAnswer({ conversationId: source?.conversationId, answerId: source?.answerId });
+  }
+  // EGD-DESIGN-V9-MEMSOURCE-JS-END
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
@@ -19406,6 +19420,7 @@
           ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
+          ...(typeof bridgeMemorySourceField === 'function' ? bridgeMemorySourceField(bridgeState) : {}), // EGDESK_MEMORY_SOURCE_LINK (default off): no key without the capability
           ...bridgeBoardDrawField(bridgeState),
           ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
@@ -19858,6 +19873,7 @@
         const request = MemoryEvidence.scopedEvidenceRequest({ fetchJson, route, signal: token.signal, current: session.current });
         const loadShapedRequest = typeof loadShapeRequest === 'function' ? loadShapeRequest(request) : request; // V9-LOADSHAPE: the panel's status line is marked while it waits. Look off: passes through.
         try { session.panel = MemoryEvidence.mountEvidencePanel({ el, host: document.documentElement, request: loadShapedRequest, current: session.current,
+          ...(typeof memSourceOpen === 'function' ? { openSource: memSourceOpen() } : {}), // EGDESK_MEMORY_SOURCE_LINK (default off): a row's link back to its answer
           close: session.close, agentName: codexThreadAgentProfile(thread).name || '선택한' }); } catch { session.close(); }
       },
       closeMemoryEvidence(body) { if (memoryEvidence?.body === body) memoryEvidence.close(); },
@@ -21950,6 +21966,7 @@
           ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
+          ...(typeof bridgeMemorySourceField === 'function' ? bridgeMemorySourceField(bridgeState) : {}), // EGDESK_MEMORY_SOURCE_LINK (default off): no key without the capability
             ...bridgeBoardDrawField(bridgeState),
             ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
