@@ -269,7 +269,7 @@ export function egdeskFileViewRegions({ connected = false, hasFile = false, edit
 // result card; resolvePath lights up openAt({path, line}); showChangeReview()
 // hosts the after-apply change review (D-X2). parts = {diffView, runResult,
 // changeReview} may inject the display modules (null turns one off).
-export function createEGDeskFileView({ document, service, chooseRoot, chooseProject, getProjectTarget, chooseSaveAs, runCheck, projectChecksOnly = false, onState = () => {}, fileChangeDelayMs = 250, parts = {}, loadCodeEditor = () => loadEGDeskCodeEditorBundle(document) }) {
+export function createEGDeskFileView({ document, service, chooseRoot, chooseProject, getProjectTarget, chooseSaveAs, runCheck, onLongWait, projectChecksOnly = false, onState = () => {}, fileChangeDelayMs = 250, parts = {}, loadCodeEditor = () => loadEGDeskCodeEditorBundle(document) }) {
   if (!document?.createElement || !service || !['listDirectory', 'search', 'readFile', 'createDraft', 'updateDraft', 'saveDraft', 'saveAs', 'diffDraft'].every(name => typeof service[name] === 'function')) {
     throw new Error('File view requires a document and file-service callbacks')
   }
@@ -1091,7 +1091,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     if (!current()) return false
     let read
     let disconnected = false
-    try { read = await service.readFile({ fileId }) }
+    try { read = await (typeof onLongWait === 'function' ? onLongWait(service.readFile({ fileId }), treeRow) : service.readFile({ fileId })) } // flag EGDESK_LONG_WAIT_LINE: the card may watch this read
     catch (cause) {
       if (!current()) return false
       if (scope || !restored || restored.fileId !== fileId) throw cause

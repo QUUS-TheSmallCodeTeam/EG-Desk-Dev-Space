@@ -1588,6 +1588,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(screenSnapshotStore.enabled() ? { screenMap: true } : {}),
         // Flag EGDESK_DESIGN_QUIET_EMPTY (default off): head cells that hold no value rest unseen only while this is listed.
         ...(process.env.EGDESK_DESIGN_QUIET_EMPTY === 'on' ? { designQuietEmpty: true } : {}),
+        // Flag EGDESK_LONG_WAIT_LINE (default off, round p lane LONGWAIT): after 10 seconds of waiting a File or Terminal card shows the facts it knows and the elapsed time.
+        ...(process.env.EGDESK_LONG_WAIT_LINE === 'on' ? { longWaitLine: true } : {}),
         // Round k (L78): the screen offers the Board consent choice only while this is listed (EGDESK_BOARD_CONSENT=on, default off).
         ...(process.env.EGDESK_BOARD_CONSENT === 'on' ? { boardConsent: true } : {}),
         // Round l (L126): the consent menu lists the two topic choices only while this is listed (EGDESK_BOARD_TOPIC=on and EGDESK_BOARD_CONSENT=on, default off).

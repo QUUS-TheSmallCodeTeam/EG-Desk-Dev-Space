@@ -15345,6 +15345,46 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-LONGTASK-END */
 
+/* EGD-DESIGN-V9-LONGWAIT-BEGIN */
+/* Round p, lane LONGWAIT (philosophy P14 P17, gap V11; flag EGDESK_LONG_WAIT_LINE, default off: without the flag the surface never adds the line).
+   After 10 seconds of waiting, a File card (a file read, a saved check) or the Terminal card running that check carries one line along its
+   bottom edge: the fact the card already knows and the elapsed time. The line is an absolute overlay on the card, so the head, the body and
+   every other card keep their place and size; it never takes pointer events. Paint only. Held by scripts/egdesk-design-v9-longwait.test.mjs. */
+:root.egd-design-virtual .egd-canvas-card > .egd-longwait-line {
+  position: absolute;
+  inset-inline: 1px;
+  inset-block-end: 1px;
+  box-sizing: border-box;
+  padding-inline: 10px;
+  line-height: 20px;
+  font-size: 11px;
+  font-family: var(--egd-font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--egd-on-surface-variant);
+  background: var(--egd-surface-elevated);
+  border-block-start: 1px solid var(--egd-outline-variant);
+  border-end-start-radius: var(--egdv-radius-card-inner);
+  border-end-end-radius: var(--egdv-radius-card-inner);
+  pointer-events: none;
+  z-index: 2;
+}
+@media (prefers-reduced-motion: no-preference) {
+:root.egd-design-virtual .egd-canvas-card > .egd-longwait-line {
+  animation: egdv-longwait-in var(--egdv-dur-fast) var(--egdv-ease) both;
+}
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-canvas-card > .egd-longwait-line {
+  animation-name: none;
+}
+@keyframes egdv-longwait-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+/* EGD-DESIGN-V9-LONGWAIT-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This

@@ -15489,6 +15489,60 @@
       } catch { return false; }
     }
     // EGD-DESIGN-V9-LONGTASK-JS-END
+    // EGD-DESIGN-V9-LONGWAIT-JS-BEGIN (lane LONGWAIT; flag EGDESK_LONG_WAIT_LINE, capability longWaitLine, default off; philosophy P14 P17, gap V11): a File card read or a saved check that has been
+    // running for 10 seconds shows ONE line on that card: the fact the card already knows (the file name, the command text) and the elapsed time as m:ss. No new word, no stop control (neither wait
+    // has a stop the backend honours). The line is an absolute overlay on the card, so nothing moves. Flag off or look off: the begin function returns null and touches nothing (no class, no element, no timer).
+    // Timers exist only between a begin and its end; the end, a closed card and a card taken off the page all clear them.
+    let longWaitOn = false;
+    const LONG_WAIT_AFTER_MS = 10000;
+    function bridgeLongWaitField(bridgeState) { longWaitOn = bridgeState?.capabilities?.longWaitLine === true; return {}; }
+    function longWaitClock(ms) { const total = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`; }
+    function longWaitBegin(card, what, env = {}) {
+      try {
+        if (!longWaitOn || !card?.ownerDocument || designVirtualWatch?.isOn?.() !== true) return null;
+        const now = env.now || (() => Date.now());
+        const setT = env.setTimeout || ((fn, ms) => window.setTimeout(fn, ms)), clearT = env.clearTimeout || (id => window.clearTimeout(id));
+        const setI = env.setInterval || ((fn, ms) => window.setInterval(fn, ms)), clearI = env.clearInterval || (id => window.clearInterval(id));
+        const entry = card._egdLongWait || (card._egdLongWait = { waits: new Set(), line: null, interval: 0 });
+        const wait = { start: now(), what: String(what || '').trim().slice(0, 120), shown: false, timer: 0 };
+        const paint = () => {
+          const shown = [...entry.waits].filter(w => w.shown).sort((a, b) => a.start - b.start);
+          if (!shown.length) { clear(); return; }
+          if (!card.isConnected) { endAll(); return; }
+          if (!entry.line) {
+            entry.line = card.ownerDocument.createElement('div');
+            entry.line.className = 'egd-longwait-line';
+            entry.line.setAttribute('role', 'timer');
+            entry.line.dataset.testid = 'card-long-wait';
+            card.appendChild(entry.line);
+          }
+          entry.line.textContent = shown[0].what ? `${shown[0].what} \u00b7 ${longWaitClock(now() - shown[0].start)}` : longWaitClock(now() - shown[0].start);
+          if (!entry.interval) entry.interval = setI(paint, 1000);
+        };
+        const clear = () => {
+          if (entry.interval) { clearI(entry.interval); entry.interval = 0; }
+          if (entry.line) { try { entry.line.remove(); } catch {} entry.line = null; }
+        };
+        const endAll = () => { for (const w of entry.waits) if (w.timer) clearT(w.timer); entry.waits.clear(); clear(); delete card._egdLongWait; };
+        const end = () => {
+          if (!entry.waits.has(wait)) return;
+          if (wait.timer) clearT(wait.timer);
+          wait.timer = 0; entry.waits.delete(wait);
+          if (!entry.waits.size) { clear(); delete card._egdLongWait; } else paint();
+        };
+        wait.timer = setT(() => { wait.timer = 0; wait.shown = true; paint(); }, LONG_WAIT_AFTER_MS);
+        entry.waits.add(wait);
+        return end;
+      } catch { return null; }
+    }
+    // Watches a promise the caller already awaits: the same promise comes back untouched.
+    function longWaitWatch(card, what, promise, env) {
+      const done = longWaitBegin(card, what, env);
+      if (done) Promise.resolve(promise).then(done, done);
+      return promise;
+    }
+    state.longWait = { begin: longWaitBegin, watch: longWaitWatch };
+    // EGD-DESIGN-V9-LONGWAIT-JS-END
     // The one MemBrain controller of this window (the live chip under the newest answer and the persisted receipt lines share it).
     function membrainModule() { return ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMembrainOntology.sys.mjs'); }
     function membrainController() {
@@ -19404,6 +19458,7 @@
           ...bridgeBoardMembershipTalkField(bridgeState),
           ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
+          ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
           ...bridgeBoardDrawField(bridgeState),
@@ -21948,6 +22003,7 @@
           ...bridgeBoardMembershipTalkField(bridgeState),
           ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
+          ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
             ...bridgeBoardDrawField(bridgeState),
