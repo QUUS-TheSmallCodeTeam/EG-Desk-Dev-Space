@@ -89,6 +89,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_MEMORY_USED_MARK', // round n (MEMUSED): a screen-only capability (the mark under the latest answer), no chat runtime effect, default off
            'EGDESK_MEMORY_SOURCE_LINK', // round p (MEMSOURCE2): the evidence route adds a source to rows delivered to exactly one saved answer and the panel links them; no chat runtime effect, default off
            'EGDESK_LONG_WAIT_LINE', // round p (LONGWAIT): a screen-only capability (the elapsed line on File and Terminal cards), no chat runtime effect, default off
+           'EGDESK_ONTOLOGY_LOG_LINK', // round p (CONFLICT2): the Ontology window's record rows link to their fact on the window's own graph; no chat runtime effect, default off
            'EGDESK_BOARD_AGENTS', // round i (L65): a screen-only capability, no chat runtime effect
            'EGDESK_BOARD_DRAW', // round i (L64): a screen-only capability, no chat runtime effect
            'EGDESK_ONTOLOGY_AGENT_SCOPE', // round l (L104): Agent-only ontology records (the check has no Agent profile bindings), default off

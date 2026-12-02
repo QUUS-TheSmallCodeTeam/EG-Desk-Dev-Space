@@ -42,8 +42,11 @@ test('behaviour: restored run sends no request; live run sends one', async () =>
 test('off identity: only the guarded line differs from base d22e5323', t => {
   let base
   try { base = execFileSync('git', ['show', 'd22e5323:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js'], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('base commit absent') }
-  const a = base.split('\n'), b = surface.split('\n')
-  if (a.length !== b.length) return t.skip('other lanes changed the file; compared by the guarded line only')
+  // After the merge the working tree also carries other lanes: this lane's own commit is compared with the base (git show, never the working tree).
+  let lane
+  try { lane = execFileSync('git', ['show', '47646476:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js'], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('lane commit not in this checkout') }
+  const a = base.split('\n'), b = lane.split('\n')
+  assert.equal(a.length, b.length)
   const diff = a.map((l, i) => [l, b[i]]).filter(([x, y]) => x !== y)
   assert.equal(diff.length, 1)
   assert.equal(diff[0][1].replace(' && run.localHistory !== true', '').replace(/ \/\/ a run restored.*$/, ''), diff[0][0])

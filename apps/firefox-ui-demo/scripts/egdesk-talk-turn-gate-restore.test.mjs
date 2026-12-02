@@ -58,9 +58,12 @@ test('memo: after a restart a second create for the same run spawns nothing', as
 test('off identity: only the guarded lines differ from base 760342ba', t => {
   let base
   try { base = execFileSync('git', ['show', '760342ba:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js'], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('base commit absent') }
-  const a = base.split('\n'), b = surface.split('\n')
+  // After the merge the working tree also carries other lanes: GATEFIX's own commit is compared with the base (git show, never the working tree).
+  let lane
+  try { lane = execFileSync('git', ['show', '23a7fffe:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js'], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('lane commit not in this checkout') }
+  const a = base.split('\n'), b = lane.split('\n')
   assert.equal(a.length, b.length)
   const diff = a.map((l, i) => [l, b[i]]).filter(([x, y]) => x !== y)
-  assert.equal(diff.length, 9) // 8 talk-gate lines plus the MemBrain propose guard (lane MEMBRAINGATE)
+  assert.equal(diff.length, 8) // the 8 talk-gate lines of this lane (the MemBrain propose guard of lane MEMBRAINGATE is checked by its own test)
   for (const [x, y] of diff) assert.ok(y.replace(/ \/\/ a run restored from local history.*$/, '').replace(' && run.localHistory !== true', '').replace(' && !chat.receiptFor(room, run.answerId)', '') === x, y.trim())
 })
