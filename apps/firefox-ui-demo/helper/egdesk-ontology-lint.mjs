@@ -103,7 +103,13 @@ export function lintOntologyGraph(graph) {
       claims.get(name).add(node.id)
     }
   }
-  for (const [name, owners] of claims) if (owners.size > 1) { const ids = [...owners].sort(); add('shared_name', ids[0], ids, name, name) }
+  // Round p batch 4 (ONTOREC): a fact that a newer value replaced (supersededBy) is history, not a duplicate; a fact that shares its name with the concept it is about is that concept's note, not a second concept.
+  const byId = new Map(nodes.map(node => [node.id, node]))
+  const isFact = node => node?.type === 'fact'
+  for (const [name, owners] of claims) {
+    const kept = [...owners].filter(id => { const node = byId.get(id); return !(isFact(node) && ((typeof node.supersededBy === 'string' && node.supersededBy) || (typeof node.about === 'string' && owners.has(node.about) && node.about !== id && !isFact(byId.get(node.about))))) })
+    if (kept.length > 1) { const ids = kept.sort(); add('shared_name', ids[0], ids, name, name) }
+  }
 
   const findings = [...found.values()].sort((a, b) => (a.kind === b.kind ? (a.subject === b.subject ? (a.id < b.id ? -1 : 1) : a.subject < b.subject ? -1 : 1) : LINT_KINDS.indexOf(a.kind) - LINT_KINDS.indexOf(b.kind)))
   const counts = Object.fromEntries(LINT_KINDS.map(kind => [kind, findings.filter(item => item.kind === kind).length]))
