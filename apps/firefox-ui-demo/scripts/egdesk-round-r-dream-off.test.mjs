@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const root = fileURLToPath(new URL('../../..', import.meta.url)),
   app = 'apps/firefox-ui-demo/'
 const base = 'ba0d779a',
-  lane = process.env.EGDESK_DREAM_TEST_COMMIT || 'cce788c1ad5f'
+  lane = process.env.EGDESK_DREAM_TEST_COMMIT || '808533303cdc'
 function show(ref, file) {
   assert.match(ref, /^[0-9a-f]{8,40}$/)
   return execFileSync('git', ['show', `${ref}:${app}${file}`], {
