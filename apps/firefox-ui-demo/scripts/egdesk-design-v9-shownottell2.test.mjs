@@ -28,7 +28,8 @@ test('one marked block, inside the look, before REVEAL; every selector under the
   assert.ok(begin > css.indexOf('/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====') && end > begin);
   assert.equal(css.split('EGD-DESIGN-V9-SHOWNOTTELL2').length - 1, 2);
   assert.ok(end < css.indexOf('/* EGD-DESIGN-V9-REVEAL-BEGIN */'));
-  assert.equal(css.slice(end + END.length, css.indexOf('/* EGD-DESIGN-V9-REVEAL-BEGIN */')).trim(), '');
+  // Only other V9 blocks may sit between this block and REVEAL (lanes insert their blocks before REVEAL too).
+  assert.equal(css.slice(end + END.length, css.indexOf('/* EGD-DESIGN-V9-REVEAL-BEGIN */')).replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '').trim(), '');
   const selectors = [...bare.matchAll(/(?:^|[{}])\s*([^{}@]+)\{/g)].map(m => m[1].trim()).filter(Boolean);
   assert.ok(selectors.length >= 6);
   for (const s of selectors) assert.ok(s.startsWith(':root.egd-design-virtual'), s);
@@ -104,6 +105,11 @@ test('C: partial history row is a dashed break with the fact attribute and its o
 test('off identity: outside the marked ranges and hook lines the files equal the base commit', (t) => {
   const bc = gitFile(CSS_REL), bj = gitFile(JS_REL), bo = gitFile(ONTO_REL);
   if (!bc || !bj || !bo) { t.skip('base commit not in this checkout'); return; }
+  // After the merge the working tree also carries other lanes: this lane's own commit is compared with the base (git show, never the working tree).
+  const laneOf = rel => { try { return execFileSync('git', ['show', `cffdf7d6:apps/firefox-ui-demo/${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); } catch { return null; } };
+  const css = laneOf(CSS_REL), js = laneOf(JS_REL), onto = laneOf(ONTO_REL);
+  if (!css || !js || !onto) { t.skip('lane commit not in this checkout'); return; }
+  const block = css.slice(css.indexOf(BEGIN), css.indexOf(END) + END.length);
   assert.ok(css.replace(block + '\n\n', '') === bc, 'css outside the block equals base');
   const jsPlain = js.replace(section(js), '')
     .replace("        if (typeof markHistoryGap === 'function') markHistoryGap(conversation, activeThread);\n", '');
