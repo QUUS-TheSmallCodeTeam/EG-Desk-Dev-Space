@@ -15119,6 +15119,67 @@
     } catch { /* the person asked for nothing the screen can open */ }
   }
   // EGD-DESIGN-V9-BOARDOPEN-JS-END
+  // EGD-DESIGN-V9-FLOWMAP-JS-BEGIN
+  let flowMapTalk = null, flowMapModule = null;
+  const flowMapReceipts = new Map();
+  function bridgeFlowMapField(bridgeState) {
+    const on = bridgeState?.capabilities?.memoryFlowByTalk === true;
+    return on || state.codex?.memoryFlowUi !== undefined ? {memoryFlowUi:on} : {};
+  }
+  function flowMapApply(flow, chatCard) {
+    const layout = flowMapModule.flowLayout(flow), chat = persistentEntityGeometry(chatCard);
+    const occupied = Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape, .egd-board-region')).map(persistentEntityGeometry);
+    const size = {width:layout.width,height:layout.height};
+    const spot = MemoByTalk.memoViewSpot({size,safe:safeViewportWorldRect(),occupied,chat}) || SurfaceState.nearestFreeCanvasSpot({...size,target:{x:chat.x+chat.width+24,y:chat.y},occupied});
+    const host = document.getElementById('egd-canvas-layer');
+    if (!spot || !host) return null;
+    const undo = flowMapModule.drawFlowGroup(layout,spec => {
+      const shape = createCanvasShape(spec.type), x = spot.x+spec.x, y = spot.y+spec.y;
+      if (spec.type === 'arrow') updateCanvasShapeGeometry(shape,{x,y},{x:spot.x+spec.x2,y:spot.y+spec.y2});
+      else {
+        shape.style.left = x+'px'; shape.style.top = y+'px';
+        shape._labelText = spec.text; shape.querySelector('.egd-canvas-shape-label-text').textContent = spec.text;
+        if (spec.source) shape.title = [spec.source.at,spec.source.conversationId,spec.source.answerId].filter(Boolean).join(' · ');
+      }
+      host.appendChild(shape); return shape;
+    }, shape => { if (shape.isConnected) { if (state.activeEntityId === shape.id) setActiveEntity(null); shape._cleanup?.(); shape.remove(); } });
+    markAgendaDirty('create-shape');
+    const target = SurfaceState.pairedRevealCamera([{...spot,...size},chat],safeViewportRect(),{pan:state.panTarget,zoom:state.zoomTarget});
+    if (target) state.setCanvasViewportTarget?.(target);
+    return () => { undo(); markAgendaDirty('delete-shape'); };
+  }
+  function flowMapReceipt(codex,thread,message,stack) {
+    if (!codex?.memoryFlowUi || message.role !== 'assistant' || !message.answerId) return;
+    const key = JSON.stringify([ChatState.localClientThreadId(thread),message.answerId]);
+    const item = flowMapReceipts.get(key); if (!item) return;
+    const line = el('div',{class:'egd-codex-run-status'},el('button',{type:'button',onclick:() => { item.undo(); flowMapReceipts.delete(key); line.remove(); }},flowMapModule.FLOW_TEXT.undo));
+    stack.appendChild(line);
+  }
+  function flowMapDraw(codex,run,thread,conversation,redraw) {
+    if (!codex?.memoryFlowUi || !document.documentElement.classList.contains('egd-design-virtual') || !run?.runId || BoardThread.isBoardRoom(thread) || !MemoryShowTalk) return;
+    const room = ChatState.localClientThreadId(thread); if (!room) return;
+    const key = room+'/'+run.runId;
+    flowMapModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMemoryFlow.sys.mjs');
+    flowMapTalk ||= MemoryShowTalk.createMemoryShowTalkController({fetch:(...args)=>fetch(...args),flow:true,apply:(flow,k)=>flowMapPending.get(k)?.(flow)});
+    if (run.status !== 'completed' && !run.localHistory) { flowMapTalk.watch(key); return; }
+    if (!flowMapTalk.due(key)) return;
+    const body = MemoryShowTalk.memoryShowRequest({run,thread,dm:true,clientThreadId:room});
+    if (!body || !run.answerId) { flowMapTalk.skip(key); return; }
+    const chatCard = conversation.closest('.egd-canvas-card') || recordChatCard();
+    const agenda = state.agenda.activeAgendaId;
+    flowMapPending.set(key,flow => {
+      if (!chatCard?.isConnected || state.agenda.activeAgendaId !== agenda || state.codex?.memoryFlowUi !== true || !document.documentElement.classList.contains('egd-design-virtual')) return;
+      const undo = flowMapApply(flow,chatCard); if (undo) flowMapReceipts.set(JSON.stringify([room,run.answerId]),{undo});
+    });
+    void flowMapTalk.ensure(key,body).finally(() => { flowMapPending.delete(key); redraw(); });
+  }
+  const flowMapPending = new Map();
+  function flowMapHandlesTurn(codex,key) {
+    if (!codex?.memoryFlowUi || !flowMapTalk) return false;
+    return ['asking','flow'].includes(flowMapTalk.entry(key)?.status);
+  }
+  // EGD-DESIGN-V9-FLOWMAP-JS-END
+
   // EGD-DESIGN-V9-MEMSHOW-JS-BEGIN (round p lane MEMSHOW, flag EGDESK_MEMORY_SHOW_BY_TALK, capability memoryShowByTalk, default off): in a DM the person asks to see what is remembered
   // about a thing ("회사 서버 메모리 기억 보여줘"). After the answer the bridge reads the ontology graph, its decision model names the concept (by number) and this section opens the
   // Ontology window by the rule a receipt's record link already has (an open window comes to the front, a new one opens beside the Chat with the paired reveal); the window itself then
@@ -15154,6 +15215,7 @@
       memoryShowTalkChat ||= MemoryShowTalk.createMemoryShowTalkController({ fetch: (...args) => fetch(...args), apply: applyMemoryShowTalk });
       const key = `${room}/${run.runId}`;
       if (run.status !== 'completed' && run.localHistory !== true) { memoryShowTalkChat.watch(key); return; }
+      if (typeof flowMapHandlesTurn === 'function' && flowMapHandlesTurn(codex,key)) return; // FLOWMAP
       if (!memoryShowTalkChat.due(key)) return;
       const body = MemoryShowTalk.memoryShowRequest({ run, thread: activeThread, dm: true, clientThreadId: room });
       if (body) void memoryShowTalkChat.ensure(key, body); else memoryShowTalkChat.skip(key);
@@ -17746,6 +17808,7 @@
               if (receiptBlock) receiptBlock.appendChild(memberTalkLine);
               else messageStack.insertBefore(memberTalkLine, memberTalkAfter ? memberTalkAfter.nextSibling : (meta?.parentNode === messageStack ? meta : null));
             } // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+            if (typeof flowMapReceipt === 'function') flowMapReceipt(codex,activeThread,message,receiptBlock || messageStack); // FLOWMAP
             if (typeof memoByTalkPlace === 'function') memoByTalkPlace(codex, activeThread, message, messageStack, receiptBlock, answerFold?.parentNode === messageStack ? answerFold : (messageLine?.parentNode === messageStack ? messageLine : null), meta?.parentNode === messageStack ? meta : null); // EGDESK_MEMO_BY_TALK (default off): a read of codex.memoTalkUi only
             if (briefingRequest) messageStack.insertBefore(briefingRequest, meta?.parentNode === messageStack ? meta : null);
             if (typeof joinAnswerChipRow === 'function') joinAnswerChipRow(messageStack, resultRow, briefingControl || briefingRequest); // lane n-v9-chips: look on only
@@ -17973,6 +18036,7 @@
         } // (end of the EGDESK_BOARD_MEMBERSHIP_BY_TALK block)
         if (typeof showByTalkDraw === 'function') showByTalkDraw(codex, run, activeThread); // EGDESK_SHOW_BY_TALK (default off): a read of codex.showTalkUi only
         if (typeof boardOpenTalkDraw === 'function') boardOpenTalkDraw(codex, run, activeThread); // EGDESK_BOARD_OPEN_BY_TALK (default off): a read of codex.boardOpenTalkUi only
+        if (typeof flowMapDraw === 'function') flowMapDraw(codex,run,activeThread,conversation,() => { if (membrainLastCodex) render(membrainLastCodex); }); // FLOWMAP
         if (typeof memoryShowTalkDraw === 'function') memoryShowTalkDraw(codex, run, activeThread); // EGDESK_MEMORY_SHOW_BY_TALK (default off): a read of codex.memoryShowTalkUi only
         if (typeof memoByTalkDraw === 'function') memoByTalkDraw(codex, run, activeThread, conversation, () => { if (membrainLastCodex) render(membrainLastCodex); }); // EGDESK_MEMO_BY_TALK (default off): a read of codex.memoTalkUi only
         if (codex.runProjectTalkUi === true && run) {
@@ -20129,6 +20193,7 @@
           ...bridgeBoardMembershipTalkField(bridgeState),
           ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
+          ...(typeof bridgeFlowMapField === 'function' ? bridgeFlowMapField(bridgeState) : {}), // FLOWMAP
           ...(typeof bridgeMemoryShowTalkField === 'function' ? bridgeMemoryShowTalkField(bridgeState) : {}), // EGDESK_MEMORY_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeOntologySinceField === 'function' ? bridgeOntologySinceField(bridgeState) : {}), // EGDESK_ONTOLOGY_SINCE (default off): no key
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
@@ -22693,6 +22758,7 @@
           ...bridgeBoardMembershipTalkField(bridgeState),
           ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
+          ...(typeof bridgeFlowMapField === 'function' ? bridgeFlowMapField(bridgeState) : {}), // FLOWMAP
           ...(typeof bridgeMemoryShowTalkField === 'function' ? bridgeMemoryShowTalkField(bridgeState) : {}), // EGDESK_MEMORY_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeOntologySinceField === 'function' ? bridgeOntologySinceField(bridgeState) : {}), // EGDESK_ONTOLOGY_SINCE (default off): no key
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key

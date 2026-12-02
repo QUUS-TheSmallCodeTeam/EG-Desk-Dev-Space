@@ -20,7 +20,7 @@ export function memoryShowRequest({ run, thread, dm = false, clientThreadId } = 
 }
 
 /** controller: watch(key) while the turn runs, ensure(key, request) once finished; apply({ conceptId }) is called only for a fresh answer. */
-export function createMemoryShowTalkController({ fetch: doFetch, apply = () => {} } = {}) {
+export function createMemoryShowTalkController({ fetch: doFetch, apply = () => {}, flow = false } = {}) {
   const entries = new Map();
   const watched = new Set();
   let markerPromise = null;
@@ -41,10 +41,13 @@ export function createMemoryShowTalkController({ fetch: doFetch, apply = () => {
       if (!watched.has(key) || entries.has(key) || !request) return;
       entries.set(key, { status: 'asking' });
       try {
-        const response = await doFetch(`${BRIDGE_BASE}/ontology/memory-show-intent`, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: await headers(), body: JSON.stringify(request) });
+        const response = await doFetch(`${BRIDGE_BASE}/ontology/${flow ? 'memory-flow-intent' : 'memory-show-intent'}`, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: await headers(), body: JSON.stringify(request) });
         if (!response.ok) throw new Error('bridge');
         const result = await response.json();
-        if (result?.status === 'show' && typeof result.conceptId === 'string' && result.conceptId) {
+        if (flow) {
+          entries.set(key, { status: result?.status === 'flow' ? 'flow' : 'none' });
+          if (result?.status === 'flow' && result.apply === true && result.flow) apply(result.flow, key);
+        } else if (result?.status === 'show' && typeof result.conceptId === 'string' && result.conceptId) {
           entries.set(key, { status: 'show' });
           if (result.apply === true) { try { apply({ conceptId: result.conceptId }); } catch { /* the window is simply not shown */ } }
         } else entries.set(key, { status: 'none' });
