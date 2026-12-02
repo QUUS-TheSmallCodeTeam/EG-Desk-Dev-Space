@@ -28,6 +28,7 @@ export const TALK_NOTE_HEAD = 'EG-Desk fact about this conversation: once your a
 export const TALK_NOTE_MEMBERSHIP = '- Putting this conversation\'s chat card or the card in focus into a Board, taking it out of a Board, or taking that back.'
 export const TALK_NOTE_SHOW = '- Showing a card that is on the Desk (bringing it into view and marking it).'
 export const TALK_NOTE_OPEN = '- Opening or switching to a saved Board, or going back to the Board that was in view before.'
+export const TALK_NOTE_FLOW = '- Laying out a diagram of a remembered thing on the Desk.'
 export const TALK_NOTE_MEMSHOW = '- Showing what is remembered about a thing (opening the memory map on it).'
 export const TALK_NOTE_MEMO = '- Keeping something as a memo card on the Desk, or taking back the memo just kept.'
 export const TALK_NOTE_BIND = '- Connecting this conversation to a Board, disconnecting it, or taking that back.'
@@ -50,6 +51,7 @@ export function talkRequestsNote({ env = process.env, boardRoom = false, usable 
   if (!boardRoom && on(env, 'EGDESK_BOARD_MEMBERSHIP_BY_TALK')) lines.push(TALK_NOTE_MEMBERSHIP)
   if (!boardRoom && on(env, 'EGDESK_SHOW_BY_TALK')) lines.push(TALK_NOTE_SHOW)
   if (!boardRoom && on(env, 'EGDESK_BOARD_OPEN_BY_TALK')) lines.push(TALK_NOTE_OPEN)
+  if (!boardRoom && on(env, 'EGDESK_MEMORY_FLOW_BY_TALK')) lines.push(TALK_NOTE_FLOW)
   if (!boardRoom && on(env, 'EGDESK_MEMORY_SHOW_BY_TALK')) lines.push(TALK_NOTE_MEMSHOW)
   if (!boardRoom && on(env, 'EGDESK_MEMO_BY_TALK')) lines.push(TALK_NOTE_MEMO)
   if (boardRoom && on(env, 'EGDESK_BOARD_BIND_BY_TALK') && on(env, 'EGDESK_BOARD_THREAD_BIND')) lines.push(TALK_NOTE_BIND)
