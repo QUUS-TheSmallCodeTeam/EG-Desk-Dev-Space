@@ -37,3 +37,26 @@ test('expired offers and failed jobs both render the existing failure', async ()
     const stack = el('div'); const block = placeUnsure(stack, null, { el, entry: c.entry(key), dismiss: () => c.dismiss(key) }); assert.equal(block.firstChild.props.role, 'alert'); block.firstChild.children[1].props.onclick(); assert.equal(c.entry(key).status, 'dismissed')
   }
 })
+
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+const appDir = fileURLToPath(new URL('../', import.meta.url))
+function at(commit, file) {
+  try { return execFileSync('git', ['show', `${commit}:./${file}`], { cwd: appDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 16 << 20 }) } catch { return null }
+}
+function slice(source, from, to) {
+  const start = source.indexOf(from), end = source.indexOf(to, start); assert.ok(start >= 0 && end > start, from); return source.slice(start, end)
+}
+test('off identity: pinned lane vs base, original entry mapping, drawing and proposal questions', t => {
+  const files = ['overlay/resources/EGDeskMembrainOntology.sys.mjs', 'overlay/JS/eg-desk-surface.uc.js', 'helper/egdesk-membrain-ontology.mjs']
+  const [before, after] = ['55536602', 'fc4c061e'].map(hash => files.map(file => at(hash, file)))
+  if ([...before, ...after].includes(null)) return t.skip('lane or base missing in this checkout')
+  const mapping = text => slice(text, 'result?.auto === true && result.jobId', '/** The chip')
+  assert.equal(mapping(after[0]), mapping(before[0])); assert.match(after[0], /entryFromPropose = \(result, unsure = false\) => \(unsure === true/)
+  const drawing = text => slice(text, 'export function receiptLines(', '\n}\n') + slice(text, 'export function placeReceipts(', '\n}\n')
+  assert.equal(drawing(after[0]), drawing(before[0]))
+  const surface = text => slice(text, 'const autoReceipt = message.role', '// Flag EGDESK_BOARD_BIND_BY_TALK: the quiet receipt').split('\n').filter(line => !line.includes('typeof drawMembrainUnsure')).join('\n')
+  assert.equal(surface(after[1]), surface(before[1])); assert.match(after[1], /if \(!membrainUnsureOn\(\) \|\| !controller \|\| !key\) return block;/)
+  const proposeBase = text => slice(text, '  async function proposeBase(', '\n  async function proposeOne(')
+  assert.equal(proposeBase(after[2]), proposeBase(before[2])); assert.match(after[2], /auto = false, unsure = false/)
+})
