@@ -584,7 +584,9 @@ export function createFileCardZone(deps) {
           const api = reusable ? ownedRunner.api : await terminalApiFor(terminalCard);
           const runner = { card: terminalCard, api, projectId, rootId, sessionId: api.ptyId, inputRevision: api.inputRevision?.(), idle: false };
           ownedRunner = runner;
-          const result = await api.runScript({ boardId: target.boardId, projectId, rootId, script: { ...script } });
+          const running = api.runScript({ boardId: target.boardId, projectId, rootId, script: { ...script } });
+          if (typeof state.longWait?.watch === 'function') { state.longWait.watch(card, script.command, running); state.longWait.watch(terminalCard, script.command, running); } // flag EGDESK_LONG_WAIT_LINE (default off)
+          const result = await running;
           runner.idle = ['completed', 'failed'].includes(result?.status) && Number.isInteger(result.exitCode)
             && result.projectId === projectId && result.rootId === rootId && result.sessionId === runner.sessionId
             && api.isConnected?.() && api.ptyId === runner.sessionId && api.inputRevision?.() === runner.inputRevision;
@@ -600,6 +602,7 @@ export function createFileCardZone(deps) {
           chooseProject: !runFile && typeof getProjectTarget === 'function' ? chooseProject : undefined,
           chooseSaveAs: options => pickers.chooseSaveAs(options),
           runCheck: typeof spawnTerminalCard === 'function' ? runCheck : undefined,
+          onLongWait: typeof state.longWait?.watch === 'function' ? (promise, row) => state.longWait.watch(card, String(row?.textContent || '').trim(), promise) : undefined, // flag EGDESK_LONG_WAIT_LINE (default off): the same promise comes back
           projectChecksOnly: true,
           onState: publish,
           // CODE-04: CodeMirror needs this window's globals, so it loads here (global: 'current').
