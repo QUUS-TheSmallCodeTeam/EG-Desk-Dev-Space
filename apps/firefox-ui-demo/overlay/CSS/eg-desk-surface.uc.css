@@ -15617,7 +15617,8 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 /* EGD-DESIGN-V9-REOPEN-BEGIN */
 :root.egd-design-virtual #egd-dock > .egd-reopen-chip {
   display: inline-flex !important;
-  position: absolute; right: 0; bottom: calc(100% + var(--egd-dock-gap));
+  /* Keep the hit target in the Dock row, not in the Chat HUD hit area above it. */
+  flex: none;
   background: var(--egd-surface-elevated); box-shadow: var(--egd-chrome-shadow);
 }
 :root.egd-design-virtual[data-egd-motion="reduce"] .egd-reopen-chip { transition: none; animation: none; }
