@@ -19,7 +19,8 @@ export function createOntologyZone(deps) {
       // Main (real window 03:42): the stored label already ends with ' · {Agent} 전용'; the row shows the tag once.
       const label = String(node.label ?? node.id ?? '');
       const title = label.endsWith(` · ${tag}`) ? label.slice(0, -(` · ${tag}`).length) : label;
-      return { id: String(node.id ?? ''), title, tag, text: typeof node.summary === 'string' ? node.summary : '' };
+      const marks = typeof agentRecordFactMarks === 'function' ? agentRecordFactMarks(node, title) : {};
+      return { id: String(node.id ?? ''), title: marks.title ?? title, tag, text: typeof node.summary === 'string' ? node.summary : '', ...(marks.superseded ? { superseded: true } : {}) };
     });
   }
   // agent-records:end
@@ -254,6 +255,20 @@ export function createOntologyZone(deps) {
     } catch { /* marking is display only */ }
   }
   // EGD-DESIGN-V9-CONFLICTLINK-JS-END
+  // EGD-DESIGN-V9-ONTOREC-JS-BEGIN
+  // Lane ONTOREC (philosophy P10, P15, P17). The Agent-only list (flag EGDESK_ONTOLOGY_AGENT_SCOPE draws it) now reads like the window log: a fact row carries the fact's short value (else its label,
+  // the same cut as the log) after its name, and a fact the graph marks as replaced (supersededBy) rests quieter (the canonical look paints it; hover or focus brings it back). Read-time, from the
+  // graph node only; a concept row or a graph without facts gives the old row. No new words.
+  function agentRecordFactMarks(node, title) {
+    if (node?.type !== 'fact') return {};
+    const raw = String(node.value ?? node.label ?? '').replace(/\s+/g, ' ').trim();
+    const detail = raw.length > WINDOW_LOG_FACT_CLIP ? `${raw.slice(0, WINDOW_LOG_FACT_CLIP - 1)}…` : raw;
+    const out = {};
+    if (detail && detail !== title) out.title = `${title} · ${detail}`;
+    if (typeof node.supersededBy === 'string' && node.supersededBy) out.superseded = true;
+    return out;
+  }
+  // EGD-DESIGN-V9-ONTOREC-JS-END
   // The facts attached to a concept (type 'fact', about = the concept): the person's words, when (from the fact_note log entry), and common / Agent-only.
   function windowLogFacts(graph, conceptId, now = Date.now()) {
     if (typeof conceptId !== 'string' || !conceptId) return [];
@@ -2055,7 +2070,7 @@ export function createOntologyZone(deps) {
       stage.appendChild(el('div', { class: 'egd-ontology-agent-records', role: 'list', 'aria-label': AGENT_RECORD_TEXT.title, data: { testid: 'ontology-agent-records' },
         style: { position: 'absolute', left: '18px', bottom: '172px', maxWidth: '40%', maxHeight: '30%', overflow: 'auto', zIndex: '6' } }, // Main 03:42: above the minimap (bottom 52 + 110) and the zoom label, not over them
         el('strong', {}, AGENT_RECORD_TEXT.title),
-        ...agentRows.map((row) => el('div', { class: 'egd-ontology-agent-record', role: 'listitem', data: { recordId: row.id }, title: row.text },
+        ...agentRows.map((row) => el('div', { class: row.superseded ? 'egd-ontology-agent-record egd-ontology-agent-record-superseded' : 'egd-ontology-agent-record', role: 'listitem', data: row.superseded ? { recordId: row.id, conflict: 'superseded' } : { recordId: row.id }, title: row.text, ...(row.superseded ? { tabindex: '0' } : {}) },
           el('span', { class: 'egd-ontology-agent-record-tag' }, row.tag), ' ', el('span', {}, row.title)))));
     }
     if (graph?.windowLog === true) appendWindowLog(stage, viewGraph, model, localState, rerender, graph);

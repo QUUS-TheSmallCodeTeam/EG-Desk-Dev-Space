@@ -15485,6 +15485,17 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-BROWSERWAIT-END */
 
+/* EGD-DESIGN-V9-ONTOREC-BEGIN */
+/* Lane ONTOREC (philosophy P10, P15, P17). In the ontology window's Agent-only list a fact that a newer value replaced rests quieter, the same half fade the record list of the log uses;
+   pointer hover or keyboard focus on it brings it back to full. Paint only: no size, no place, no camera. No words. Tokens only. */
+:root.egd-design-virtual .egd-ontology-agent-record.egd-ontology-agent-record-superseded {
+  opacity: 0.5;
+}
+:root.egd-design-virtual .egd-ontology-agent-record.egd-ontology-agent-record-superseded:is(:hover, :focus, :focus-visible, :focus-within) {
+  opacity: 1;
+}
+/* EGD-DESIGN-V9-ONTOREC-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
