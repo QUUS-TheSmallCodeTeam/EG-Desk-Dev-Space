@@ -30,3 +30,13 @@ test('no file, a broken file or a non-object changes nothing', () => {
     for (const f of [missing.file, broken.file, array.file]) { const env = {}; assert.deepEqual(applyPersonalFlags(env, f), { applied: [], kept: [] }); assert.deepEqual(env, {}) }
   } finally { for (const t of [missing, broken, array]) fs.rmSync(t.dir, { recursive: true, force: true }) }
 })
+
+test('Main (12-02): a model id with dots is a value (EGDESK_CODEX_MODEL=gpt-6.2-astra); a leading dot, two dots, slashes and spaces are still ignored', () => {
+  const { dir, file } = tmpFile(JSON.stringify({ flags: { EGDESK_CODEX_MODEL: 'gpt-6.2-astra', EGDESK_A: '.hidden', EGDESK_B: 'a..b', EGDESK_C: '../x', EGDESK_D: 'a b', EGDESK_E: 'gpt-6.2', EGDESK_UPPER: 'on' } }))
+  try {
+    assert.deepEqual(readPersonalFlags(file), { EGDESK_CODEX_MODEL: 'gpt-6.2-astra', EGDESK_E: 'gpt-6.2', EGDESK_UPPER: 'on' })
+    const env = { EGDESK_CODEX_MODEL: '' }
+    const out = applyPersonalFlags(env, file)
+    assert.equal(env.EGDESK_CODEX_MODEL, 'gpt-6.2-astra'); assert.ok(out.applied.includes('EGDESK_CODEX_MODEL'))
+  } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
