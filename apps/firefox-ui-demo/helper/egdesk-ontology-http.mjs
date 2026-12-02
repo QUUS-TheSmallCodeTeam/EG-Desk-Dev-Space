@@ -304,7 +304,7 @@ async function handleMembrainRoute(req, url, membrain, send) {
   } catch { return send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
 }
 
-export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, showTalk = null, boardOpenTalk = null, memoTalk = null } = {}) {
+export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, showTalk = null, boardOpenTalk = null, memoTalk = null, memoryShowTalk = null } = {}) {
   if (url.pathname !== '/ontology' && !url.pathname.startsWith('/ontology/')) return false
   if (typeof send !== 'function') throw new TypeError('send is required')
   if (!guardBridgeRequest(req, port)) {
@@ -366,6 +366,12 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       const body = await readJsonBody(req, { maxBytes: 64 * 1024 })
       send(200, await boardOpenTalk.intent(body))
     } catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
+  } else if (memoryShowTalk && req.method === 'POST' && url.pathname === '/ontology/memory-show-intent' && !url.search) {
+    // Flag EGDESK_MEMORY_SHOW_BY_TALK: one decision question about the person's message; the screen opens the Ontology window on that concept. Absent flag: this path is an unknown route.
+    try {
+      const body = await readJsonBody(req, { maxBytes: 64 * 1024 })
+      send(200, await memoryShowTalk.intent(body))
+    } catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
   } else if (memoTalk && req.method === 'POST' && url.pathname === '/ontology/memo-by-talk-intent' && !url.search) {
     // Flag EGDESK_MEMO_BY_TALK: one decision question about the person's message; the screen makes (or removes) the memo through its own new-memo path. Absent flag: this path is an unknown route.
     try {
@@ -419,7 +425,7 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
 }
 
 export function createOntologyHttpHandler({ binding, store, runtime, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, showTalk = null, boardOpenTalk = null, memoTalk = null } = {}) {
-  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, membrain, windowLog, settingsTalk, boardBindTalk, runProjectTalk, boardMembershipTalk, lint, showTalk, boardOpenTalk, memoTalk, logLink, send: (status, data, headers) => {
+  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, membrain, windowLog, settingsTalk, boardBindTalk, runProjectTalk, boardMembershipTalk, lint, showTalk, boardOpenTalk, memoTalk, memoryShowTalk, logLink, send: (status, data, headers) => {
     if (headers) {
       for (const [name, value] of Object.entries(headers)) res.setHeader(name, value)
       res.setHeader('Access-Control-Expose-Headers', 'X-EGDesk-Ontology-Profile')

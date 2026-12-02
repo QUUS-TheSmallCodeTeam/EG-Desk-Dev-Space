@@ -112,7 +112,7 @@ test('static: outside the words of the note and its two new flow lines the modul
   const { execFileSync } = await import('node:child_process'); const { readFileSync } = await import('node:fs')
   // Round n (Main): a checkout without the base commit (the gate's copy) skips this static check, as the other lanes' checks do
   try { execFileSync('git', ['cat-file', '-e', '37c9b657^{commit}'], { cwd: new URL('.', import.meta.url), stdio: 'ignore' }) } catch { t.skip('base commit not in this checkout'); return }
-  const cut = text => text.split('\n').filter(line => !/^\/\/|^export const TALK_NOTE_(HEAD|TAIL|PROCEDURE|MEMORY|SHOW|OPEN|MEMO) = |lines\.push\(TALK_NOTE_(PROCEDURE|MEMORY|SHOW|OPEN|MEMO)\)$|^\s*\/\/ Round o \(fixready\)|if \(usable !== true\) return null|^ \* usable:/.test(line)).join('\n').replace(', usable = true', '')
+  const cut = text => text.split('\n').filter(line => !/^\/\/|^export const TALK_NOTE_(HEAD|TAIL|PROCEDURE|MEMORY|SHOW|OPEN|MEMSHOW|MEMO) = |lines\.push\(TALK_NOTE_(PROCEDURE|MEMORY|SHOW|OPEN|MEMSHOW|MEMO)\)$|^\s*\/\/ Round o \(fixready\)|if \(usable !== true\) return null|^ \* usable:/.test(line)).join('\n').replace(', usable = true', '')
   const base = execFileSync('git', ['show', '37c9b657:apps/firefox-ui-demo/helper/egdesk-talk-note.mjs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8' })
   assert.equal(cut(readFileSync(new URL('./egdesk-talk-note.mjs', import.meta.url), 'utf8')), cut(base))
   // the runtime's call is untouched: same line as the base

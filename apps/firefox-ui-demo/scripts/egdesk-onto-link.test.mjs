@@ -427,7 +427,7 @@ test('surface: the placement and the paired reveal are asked for only from a rec
   assert.match(place, /\.filter\(node => node !== opener\)\.map\(persistentEntityGeometry\)/); assert.match(place, /placeBeside: SurfaceState\.placeBesideOpener/)
   assert.doesNotMatch(place, /style\./, 'cards are read, never written')
   // the receipt link (and so all of the above) exists only for an automatic record
-  assert.equal(surface.split('openOntologyRecord(').length, 3, 'the declaration and the one receipt handler')
+  assert.equal(surface.split('openOntologyRecord(').length, 4, 'the declaration, the one receipt handler and the MEMSHOW talk caller')
 })
 
 test('new window on a crowded Desk (the reviewed one): no empty spot shares the screen with the Chat, so the window opens beside the Chat in front of the neighbour; the Chat stays in view', () => {

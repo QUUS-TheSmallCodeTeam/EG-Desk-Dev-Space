@@ -277,6 +277,28 @@ export function createOntologyZone(deps) {
     return true;
   }
   // EGD-DESIGN-V9-MEMUSEDFACTS-JS-END
+  // EGD-DESIGN-V9-MEMSHOW-JS-BEGIN
+  // Lane MEMSHOW (flag EGDESK_MEMORY_SHOW_BY_TALK, capability memoryShowByTalk). A DM message asked to see what is remembered about a thing; the surface opened this window with
+  // card._ontologyState.pendingShowConceptId (the concept the decision model picked, not enumerable). Here that concept opens through the window's own selection, this window's camera
+  // is centred (never the Desk camera, no card moves) and the concept box and the fact rows attached to it ring once for the record-mark moment (the CONFLICT2 mark). Nothing is
+  // stored; a concept the graph no longer has a place for does nothing. No new words.
+  function memShowFocusApply(graph, model, localState) {
+    const wanted = typeof localState.pendingShowConceptId === 'string' ? localState.pendingShowConceptId : '';
+    localState.pendingShowConceptId = null;
+    const target = wanted ? lintGoOccurrence(model, localState, wanted) : null;
+    if (!target) return false;
+    selectOntologyOccurrence(localState, model, target.refId);
+    const camera = getOntologyCamera(localState);
+    camera.x = 0; camera.y = 0;
+    const facts = (Array.isArray(graph?.nodes) ? graph.nodes : []).filter((node) => node?.type === 'fact' && node.about === wanted);
+    let flashMs = 1600;
+    try { const ms = recordLinks?.flashMs?.(); if (Number.isFinite(ms)) flashMs = ms; } catch { /* the default moment */ }
+    // not enumerable: the window's saved state never holds the moment
+    Object.defineProperty(localState, 'logLinkMark', { enumerable: false, writable: true, configurable: true,
+      value: { conceptIds: new Set([wanted]), factId: facts[0]?.id ?? '', factIds: new Set(facts.map((fact) => fact.id)), flashUntil: Date.now() + flashMs, markTimer: false } });
+    return true;
+  }
+  // EGD-DESIGN-V9-MEMSHOW-JS-END
   // EGD-DESIGN-V9-ONTOREC-JS-BEGIN
   // Lane ONTOREC (philosophy P10, P15, P17). The Agent-only list (flag EGDESK_ONTOLOGY_AGENT_SCOPE draws it) now reads like the window log: a fact row carries the fact's short value (else its label,
   // the same cut as the log) after its name, and a fact the graph marks as replaced (supersededBy) rests quieter (the canonical look paints it; hover or focus brings it back). Read-time, from the
@@ -917,6 +939,7 @@ export function createOntologyZone(deps) {
       if (hit) { localState.selectedRefId = hit.refId; localState.selectedId = hit.refId; localState.activePane = hit.timeSlice; setOntologyLayer(localState, hit.layer); }
     }
     if (localState.pendingFactIds && typeof memFactsFocusApply === 'function') memFactsFocusApply(graph, model, localState); // EGDESK_MEMORY_USED_FACTS: only after the answer's mark asked for facts
+    if (localState.pendingShowConceptId && typeof memShowFocusApply === 'function') memShowFocusApply(graph, model, localState); // EGDESK_MEMORY_SHOW_BY_TALK: only after a DM message asked to see a remembered thing
     let selected = model.byRef.get(localState.selectedRefId || localState.selectedId);
     if (!selected || selected.timeSlice !== localState.activePane) {
       selected = model.rootsByPhase.get(localState.activePane) || null;
