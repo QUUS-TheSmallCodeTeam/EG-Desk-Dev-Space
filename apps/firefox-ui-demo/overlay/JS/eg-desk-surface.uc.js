@@ -14566,6 +14566,50 @@
   }
   // EGD-DESIGN-V9-SHOWBYTALK-JS-END
 
+  // EGD-DESIGN-V9-BOARDOPEN-JS-BEGIN (round p lane BOARDOPEN, flag EGDESK_BOARD_OPEN_BY_TALK, capability boardOpenByTalk, default off): in a DM the person asks to open or switch
+  // to a saved Board; after the answer the bridge's decision model names the Board (by number) or 'back' (the Board in view before the last switch made this way, within 3 turns)
+  // and this section opens it through switchAgenda, the very function the left rail's Board chip calls, so the open Chat card is treated exactly as the rail treats it. No card is
+  // moved here, no camera is moved here, no element and no sentence is made (the rail's current mark and the top bar name change by themselves); nothing is saved.
+  let BoardOpenTalk = null;
+  try { BoardOpenTalk = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBoardOpenTalk.sys.mjs'); } catch (error) { console.warn(TAG, 'boardOpenTalk', error); }
+  let boardOpenTalkChat = null;
+  // Without the capability no key is added; once it was on, a later off is written as false.
+  function bridgeBoardOpenTalkField(bridgeState) {
+    const on = !!BoardOpenTalk && BoardOpenTalk.boardOpenEnabled(bridgeState);
+    return on || state.codex?.boardOpenTalkUi !== undefined ? { boardOpenTalkUi: on } : {};
+  }
+  // The rail's own rows (same list, same order, same current mark) as names and the one in view (read only).
+  function boardOpenTalkFacts() {
+    const rows = LeftRail.boardRailRows(agendaListEntries({ filter: 'all', query: '' }), {
+      openBoardIds: Object.values(state.boards.projections).map(projection => projection.boardId),
+      activeBoardId: state.boards.projections[state.boards.activeProjectionId]?.boardId || null,
+    });
+    return BoardOpenTalk.boardOpenFacts(rows);
+  }
+  // The same call the rail's Board chip makes.
+  function applyBoardOpenTalk(result) {
+    try {
+      const boardId = typeof result?.boardId === 'string' ? result.boardId : '';
+      if (!boardId || !boardOpenTalkFacts().boards.some(board => board.id === boardId)) return false;
+      return switchAgenda(boardId) !== false;
+    } catch { return false; }
+  }
+  // Called by the chat draw for every draw of a turn: only a turn seen running here is asked once it is finished (an old turn found finished is never judged against today's screen).
+  function boardOpenTalkDraw(codex, run, activeThread) {
+    try {
+      if (codex?.boardOpenTalkUi !== true || !BoardOpenTalk || !run?.runId || BoardThread.isBoardRoom(activeThread)) return;
+      const room = ChatState.localClientThreadId(activeThread);
+      if (!room) return;
+      boardOpenTalkChat ||= BoardOpenTalk.createBoardOpenTalkController({ fetch: (...args) => fetch(...args), apply: applyBoardOpenTalk });
+      const key = `${room}/${run.runId}`;
+      if (run.status !== 'completed') { boardOpenTalkChat.watch(key); return; }
+      if (!boardOpenTalkChat.due(key)) return;
+      const body = BoardOpenTalk.boardOpenRequest({ run, thread: activeThread, dm: true, clientThreadId: room, facts: boardOpenTalkFacts() });
+      if (body) void boardOpenTalkChat.ensure(key, body); else boardOpenTalkChat.skip(key);
+    } catch { /* the person asked for nothing the screen can open */ }
+  }
+  // EGD-DESIGN-V9-BOARDOPEN-JS-END
+
   // Round i (L64): drawing a Board on the canvas shows only while the bridge reports capabilities.boardDraw (EGDESK_BOARD_DRAW=on).
   function bridgeBoardDrawField(bridgeState) {
     const on = bridgeState?.capabilities?.boardDraw === true;
@@ -17031,6 +17075,7 @@
           } // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
         } // (end of the EGDESK_BOARD_MEMBERSHIP_BY_TALK block)
         if (typeof showByTalkDraw === 'function') showByTalkDraw(codex, run, activeThread); // EGDESK_SHOW_BY_TALK (default off): a read of codex.showTalkUi only
+        if (typeof boardOpenTalkDraw === 'function') boardOpenTalkDraw(codex, run, activeThread); // EGDESK_BOARD_OPEN_BY_TALK (default off): a read of codex.boardOpenTalkUi only
         if (codex.runProjectTalkUi === true && run) {
           // Flag EGDESK_RUN_PROJECT_BY_TALK: the request the person sent with "do this one in project Y" shows its receipt at once and keeps it under its answer (no buttons).
           const projectTalk = runProjectTalkController();
@@ -19182,6 +19227,7 @@
           ...bridgeProcedureTalkField(bridgeState),
           ...bridgeBoardMembershipTalkField(bridgeState),
           ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
+          ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
           ...bridgeBoardDrawField(bridgeState),
           ...bridgeBoardAgentsField(bridgeState),
@@ -21724,6 +21770,7 @@
           ...bridgeProcedureTalkField(bridgeState),
           ...bridgeBoardMembershipTalkField(bridgeState),
           ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
+          ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
             ...bridgeBoardDrawField(bridgeState),
             ...bridgeBoardAgentsField(bridgeState),
