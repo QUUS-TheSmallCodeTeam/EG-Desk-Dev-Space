@@ -15373,7 +15373,10 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 @media (prefers-reduced-motion: no-preference) {
 :root.egd-design-virtual .egd-canvas-card > .egd-longwait-line {
-  animation: egdv-longwait-in var(--egdv-dur-fast) var(--egdv-ease) both;
+  animation-name: egdv-longwait-in;
+  animation-duration: var(--egdv-dur-fast);
+  animation-timing-function: var(--egdv-ease);
+  animation-fill-mode: both;
 }
 }
 :root.egd-design-virtual[data-egd-motion="reduce"] .egd-canvas-card > .egd-longwait-line {

@@ -180,13 +180,13 @@ test('no layout shift: the line is an absolute overlay on the card edge; no size
   assert.doesNotMatch(block, /\.egd-card-body|\.egd-card-header|\.egd-file-card-mount|\.egd-terminal-body|transform|translate/, 'no card, body or head is named, nothing moves');
   // reduced motion: the Desk setting stills the only animation, the system setting never starts it
   const b = flat(strip(block));
-  assert.match(b, /@media \(prefers-reduced-motion: no-preference\) \{ :root\.egd-design-virtual \.egd-canvas-card > \.egd-longwait-line \{ animation: egdv-longwait-in/);
+  assert.match(b, /@media \(prefers-reduced-motion: no-preference\) \{ :root\.egd-design-virtual \.egd-canvas-card > \.egd-longwait-line \{ animation-name: egdv-longwait-in;/);
   assert.match(b, /:root\.egd-design-virtual\[data-egd-motion="reduce"\] \.egd-canvas-card > \.egd-longwait-line \{ animation-name: none; \}/);
 });
 
 // ---- (7) static off-identity through git show
 test('static off-identity: the lane commit minus its own block, section and hook lines is the base text', t => {
-  const lane = git(['log', '--diff-filter=A', '--format=%H', '--', 'scripts/egdesk-design-v9-longwait.test.mjs'])?.trim().split('\n').filter(Boolean).at(-1);
+  const lane = git(['log', '--format=%H', '--', 'scripts/egdesk-design-v9-longwait.test.mjs'])?.trim().split('\n').filter(Boolean)[0];
   if (!lane || !show(BASE, REL.css) || !show(lane, REL.css)) return t.skip('base or lane commit not in this checkout');
   const strip1 = (text, from, to) => text.replace(text.slice(text.indexOf(from), text.indexOf(to) + to.length) + '\n', '');
   const L = Object.fromEntries(Object.entries(REL).map(([k, rel]) => [k, show(lane, rel)])), B = Object.fromEntries(Object.entries(REL).map(([k, rel]) => [k, show(BASE, rel)]));

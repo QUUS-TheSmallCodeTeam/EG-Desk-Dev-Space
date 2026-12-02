@@ -57,6 +57,7 @@ const ANIMATED = new Map([
   ['egdv-stateshape-change', '.egd-talkfx-pulse'], // round p STATESHAPE: the change ring of a selected card, set off from its selection line
   ['egdv-stateshape-working', '.egd-agent-on'], // round p STATESHAPE: dashed line of a card an Agent works on (data-egd-agent-on="working")
   ['egdv-longtask-breathe', '[data-egd-judging="wait"]'], // round p (LONGTASK): the dots under an answer while a talk judgment for it is in flight
+  ['egdv-longwait-in', '.egd-longwait-line'], // round p batch 2 (LONGWAIT): the line a File or Terminal card shows after 10 seconds of waiting (one fade-in, not infinite)
 ]);
 
 test('the V9-FAKELIVE block: one marked block inside the look, before REVEAL, root class, tokens, paint only', () => {
