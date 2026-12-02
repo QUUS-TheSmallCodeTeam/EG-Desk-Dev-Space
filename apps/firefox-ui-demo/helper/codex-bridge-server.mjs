@@ -935,7 +935,7 @@ const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBi
 const handleMemoryEvidenceHttp = createMemoryEvidenceHttpHandler({ port: BRIDGE_PORT,
   ensureAuth: hints => ensureChatAuth(hints, { allowIsolated: true, requireClientPair: true }),
   resolveDm: hints => chat.memoryDmAuthority(hints), captures: contextStore, getEvidence: getMemoryEvidence,
-  getMode: () => bridgeSettings.decisionContext.mode })
+  getMode: () => bridgeSettings.decisionContext.mode, sourceLink: () => process.env.EGDESK_MEMORY_SOURCE_LINK === 'on' })
 const handleContextHttp = createContextHttpHandler(contexts, ensureChatAuth, { port: BRIDGE_PORT })
 // Like /chat/history, profiles stay editable while Codex is signed out.
 const handleProfileHttp = createProfileHttpHandler({ store: () => profileStore, port: BRIDGE_PORT })
@@ -1574,6 +1574,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_ONTOLOGY_LINT === 'on' ? { ontologyLint: true } : {}),
         // Flag EGDESK_MEMORY_USED_MARK (default off): the screen marks the newest answer of an Agent DM that received memory rows (one '/memory-evidence/state' read per finished answer).
         ...(process.env.EGDESK_MEMORY_USED_MARK === 'on' ? { memoryUsedMark: true } : {}),
+        // Flag EGDESK_MEMORY_SOURCE_LINK (default off): a '기억 근거' row that was delivered to exactly one saved answer links back to that answer.
+        ...(process.env.EGDESK_MEMORY_SOURCE_LINK === 'on' ? { memorySourceLink: true } : {}),
         // Flag EGDESK_RUN_PROJECT_BY_TALK (default off): the screen hides the run project chip behind one origin line and asks before a send whether the message names another project.
         ...(runProjectTalk && decisionUsable() ? { runProjectTalk: true } : {}),
         // Flag EGDESK_MEMO_ASK_BY_TALK (default off): a memo question names its Agent with @이름 and the picker hides.

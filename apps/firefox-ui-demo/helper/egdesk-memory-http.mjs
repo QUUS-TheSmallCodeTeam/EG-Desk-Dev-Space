@@ -145,8 +145,25 @@ async function readTrace(evidence, captures, ctx, id) {
   return trace
 }
 
+/**
+ * Round p2 (MEMSOURCE2, flag EGDESK_MEMORY_SOURCE_LINK): the one answer that received a row, or null. Joins only stored facts: the row's turn_inputs run keys
+ * (one-way hash of a local run id, written by rememberTurn) to this conversation's saved runs (localRunId, conversationId, runId, answerId).
+ * Exactly one recorded turn and exactly one saved run that hashes to it; anything else (no turn, several turns, a run no longer saved, a clash) is no source.
+ */
+export function memorySourceFor(evidence, scope, id, runs, conversationId) {
+  try {
+    if (!Array.isArray(runs) || typeof conversationId !== 'string' || !conversationId) return null
+    const mine = runs.filter(run => run && run.conversationId === conversationId && typeof run.localRunId === 'string')
+    const local = evidence.onlyUsedRun?.(scope, id, mine.map(run => run.localRunId))
+    const hit = typeof local === 'string' ? mine.filter(run => run.localRunId === local) : []
+    if (hit.length !== 1) return null
+    const run = hit[0], answerId = typeof run.answerId === 'string' && run.answerId ? run.answerId : (typeof run.runId === 'string' && run.runId ? `${conversationId}/${run.runId}` : '')
+    return answerId ? { conversationId, answerId } : null
+  } catch { return null }
+}
+
 /** Bridge mount: if (await handleMemory(req, res, url)) return. No provider/server import. */
-export function createMemoryEvidenceHttpHandler({ port = 39218, ensureAuth, resolveDm, captures, getEvidence, getMode = () => 'off' } = {}) {
+export function createMemoryEvidenceHttpHandler({ port = 39218, ensureAuth, resolveDm, captures, getEvidence, getMode = () => 'off', sourceLink = () => false } = {}) {
   return async (req, res, url) => {
     const raw = typeof req.url === 'string' ? req.url : '', path = url?.pathname ?? raw.split(/[?#]/, 1)[0]
     const ours = s => s === ROOT || s.startsWith(ROOT + '/')
@@ -174,9 +191,12 @@ export function createMemoryEvidenceHttpHandler({ port = 39218, ensureAuth, reso
         const items = after(await listCaptures(captures, ctx)), mode = after(await getMode())
         const rows = after(await evidence.list(scope)); need(Array.isArray(rows))
         const ids = new Set()
+        // EGDESK_MEMORY_SOURCE_LINK (default off): the saved runs are read only while it is on; off adds no key and reads nothing.
+        const savedRuns = sourceLink() === true ? after(await Promise.resolve().then(() => resolved.answerRuns?.()).catch(() => null)) : null
+        const sourceOf = rowId => { const source = savedRuns ? memorySourceFor(evidence, scope, rowId, savedRuns, route.conversationId) : null; return source ? { source } : {} }
         result = { captures: items, rows: rows.slice(0, MAX_LIST).map(row => {
           need(handle(row?.id) && label(row.label, 80) && typeof row.automatic === 'boolean' && !ids.has(row.id)); ids.add(row.id)
-          return { id: row.id, label: row.label, automatic: row.automatic }
+          return { id: row.id, label: row.label, automatic: row.automatic, ...sourceOf(row.id) }
         }), decisionMode: ['off', 'advisory', 'on'].includes(mode) ? mode : 'off' }
         if (typeof evidence.speechConsentState === 'function') result.speechAllowed = after(evidence.speechConsentState(scope))
         if (typeof evidence.topicConsentState === 'function') Object.assign(result, publicTopicState(evidence, resolved, ctx, route))
