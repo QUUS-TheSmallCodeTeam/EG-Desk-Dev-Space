@@ -230,5 +230,6 @@ test('static off-identity: the audited blocks, the base reduced-motion rules and
     const cut = text => { const from = text.indexOf(`  // EGD-DESIGN-V9-${name}-JS-BEGIN`), to = text.indexOf(`  // EGD-DESIGN-V9-${name}-JS-END\n`); return from < 0 || to < 0 ? null : text.slice(from, to); };
     assert.ok(cut(baseJs)?.length > 100, name); assert.equal(cut(js), cut(baseJs), `script section ${name} is the base text`);
   }
-  for (const rel of ['overlay/resources/EGDeskTalkFx.sys.mjs', 'overlay/resources/EGDeskMemoryFx.sys.mjs', 'overlay/resources/EGDeskAgentOn.sys.mjs', 'overlay/resources/EGDeskFlyFx.sys.mjs']) assert.equal(read(rel), gitFile(rel), rel);
+  for (const rel of ['overlay/resources/EGDeskTalkFx.sys.mjs', 'overlay/resources/EGDeskMemoryFx.sys.mjs', 'overlay/resources/EGDeskAgentOn.sys.mjs', 'overlay/resources/EGDeskFlyFx.sys.mjs']) assert.equal(laneFile(rel), // the lane commit, not the merged tree (round p MEMONOREVEAL extends FlyFx)
+     gitFile(rel), rel);
 });
