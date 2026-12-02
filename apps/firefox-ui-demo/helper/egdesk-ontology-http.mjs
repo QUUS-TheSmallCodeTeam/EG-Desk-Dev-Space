@@ -368,7 +368,10 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
     } catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
   } else if (memoTalk && req.method === 'POST' && url.pathname === '/ontology/memo-by-talk-intent' && !url.search) {
     // Flag EGDESK_MEMO_BY_TALK: one decision question about the person's message; the screen makes (or removes) the memo through its own new-memo path. Absent flag: this path is an unknown route.
+    try {
+      const body = await readJsonBody(req, { maxBytes: 64 * 1024 })
       send(200, await memoTalk.intent(body))
+    } catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
   } else if (memoTalk && req.method === 'GET' && url.pathname === '/ontology/memo-by-talk-receipts' && /^\?clientThreadId=[^&]*$/.test(url.search)) {
     // Flag EGDESK_MEMO_BY_TALK: the receipts of memos made by talk in one conversation, so each line is drawn again under its own answer after a redraw or restart.
     send(200, { status: 'ok', receipts: memoTalk.receipts(url.searchParams.get('clientThreadId') || '') })

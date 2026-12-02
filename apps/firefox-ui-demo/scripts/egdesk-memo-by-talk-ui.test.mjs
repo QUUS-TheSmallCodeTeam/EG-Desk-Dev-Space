@@ -156,12 +156,17 @@ test('off identity: outside this lane\'s marked section and hook lines the surfa
   const git = commit => { try { return execFileSync('git', ['show', `${commit}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
   const base = git(BASE);
   if (!base) return t.skip('base commit not in this checkout');
-  const mine = (source.slice(0, source.indexOf(BEGIN)) + source.slice(source.indexOf(END) + END.length)).split('\n').filter(line => !/memoByTalk|MemoByTalk/.test(line) || /^ *id: options\.id \|\| `memo-/.test(line));
+  // After the merge the working tree also carries other lanes, so this lane's own commit is compared with the base (git show, never the working tree).
+  const lane = git('d883a8a6');
+  if (!lane) return t.skip('lane commit not in this checkout');
+  const laneSection = lane.slice(lane.indexOf(BEGIN), lane.indexOf(END) + END.length);
+  const mine = (lane.slice(0, lane.indexOf(BEGIN)) + lane.slice(lane.indexOf(END) + END.length)).split('\n').filter(line => !/memoByTalk|MemoByTalk/.test(line) || /^ *id: options\.id \|\| `memo-/.test(line));
   const have = new Set(mine);
   const gone = base.split('\n').filter(line => !have.has(line));
   assert.deepEqual(gone, ["        id: `memo-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,"], 'only the id line of spawnMemoCard changed (an id given by the caller wins)');
   const baseSet = new Set(base.split('\n'));
   const added = mine.filter(line => !baseSet.has(line));
   assert.deepEqual(added, ["        id: options.id || `memo-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,"]);
+  assert.doesNotMatch(laneSection, /\u2014|\/Users\/|@[a-z0-9-]+\.(com|io|cloud)/);
   assert.doesNotMatch(section, /\u2014|\/Users\/|@[a-z0-9-]+\.(com|io|cloud)/);
 });

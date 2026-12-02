@@ -185,10 +185,14 @@ test('registration: egress, engine note (no promise, no outcome), engine check l
 })
 
 test('off identity: every base line of the touched helpers is still present; added lines are clean', t => {
-  const git = file => { try { return execFileSync('git', ['show', `${BASE}:apps/firefox-ui-demo/${file}`], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return null } }
+  // After the merge the working tree also carries other lanes, so this lane's own commit is compared with the base (git show, never the working tree).
+  const LANE = 'd883a8a6'
+  const show = (commit, file) => { try { return execFileSync('git', ['show', `${commit}:apps/firefox-ui-demo/${file}`], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return null } }
+  const git = file => show(BASE, file)
   if (!git('helper/egdesk-talk-note.mjs')) return t.skip('base commit not in this checkout')
+  if (!show(LANE, 'helper/egdesk-talk-note.mjs')) return t.skip('lane commit not in this checkout')
   for (const file of ['helper/egdesk-talk-note.mjs', 'helper/egdesk-chat-store.mjs', 'helper/egdesk-decision-egress.mjs', 'helper/egdesk-real-engine-check.mjs', 'helper/codex-bridge-server.mjs', 'helper/egdesk-ontology-http.mjs']) {
-    const now = new Set(readFileSync(new URL(`../${file}`, import.meta.url), 'utf8').split('\n'))
+    const now = new Set(show(LANE, file).split('\n'))
     const lost = git(file).split('\n').filter(line => !now.has(line))
     // the ontology handler's signature and its wiring line gain the memoTalk parameter: the only rewritten base lines
     for (const line of lost) assert.ok(/^export (async )?function (handleOntologyHttp|createOntologyHttpHandler)\(|^  return \(req, res, url\) => handleOntologyHttp\(|^const handleOntologyHttp = createOntologyHttpHandler\(/.test(line), `${file}: base line changed: ${line.slice(0, 80)}`)

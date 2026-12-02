@@ -1566,7 +1566,6 @@ const bridgeServer = createServer(async (req, res) => {
         ...(showByTalk && decisionUsable() ? { showByTalk: true } : {}),
         // Flag EGDESK_BOARD_OPEN_BY_TALK (default off; only while the Decision model is usable): a finished DM turn's message may ask to open or switch to a saved Board; the screen opens it through the rail's own function.
         ...(boardOpenTalk && decisionUsable() ? { boardOpenByTalk: true } : {}),
-        ...(showByTalk ? { showByTalk: true } : {}),
         // Flag EGDESK_MEMO_BY_TALK (default off; listed only while the Decision model is usable): a finished DM turn's message may keep something as a memo card or take that memo back.
         ...(memoByTalk && decisionUsable() ? { memoByTalk: true } : {}),
         // Flag EGDESK_TALK_RESULTS_TO_ENGINE (default off): each turn tells the engine the talk receipts of the conversation's last turns (nothing changes on the screen).
