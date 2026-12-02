@@ -29,9 +29,10 @@ export const TALK_RESULT_KINDS = Object.freeze({
   'chat.board.talk': 'bind',
   'chat.procedure.talk': 'procedure',
   'chat.settings.talk': 'settings',
+  'chat.memo.talk': 'memo', // round p lane TALKQA: the memo made or taken back by talk (the receipt words only, never the memo's text)
 })
 const UNDO = 'undo'
-const UNDOABLE = new Set(['membership', 'bind'])
+const UNDOABLE = new Set(['membership', 'bind', 'memo'])
 
 export const talkResultsOn = (env = process.env) => env?.[TALK_RESULTS_FLAG] === 'on'
 
@@ -52,7 +53,7 @@ const timeOf = value => {
  * talkResultFacts({ rows, records, fromTs, shown }) → [{ flow, text, state: 'done'|'takenBack', ts }] oldest first.
  *   rows: the conversation's receipt records inside the window, in stored order: [{ kind (event name), ts, action?, text }] (chat store, listTalkReceiptWindow)
  *   records: MemBrain's automatic records of this conversation: [{ text, state: 'recorded'|'reverted', at }] (their receipt lines); only those at or after fromTs count
- *   shown: { membership, bind, procedure, settings, membrain } which flows show their receipts now (a flow that is off showed the person nothing)
+ *   shown: { membership, bind, procedure, settings, memo, membrain } which flows show their receipts now (a flow that is off showed the person nothing)
  * State: a membership or Board connection receipt is taken back when the next receipt of the same flow is its undo; a reverted MemBrain record is taken back.
  */
 export function talkResultFacts({ rows = [], records = [], fromTs = null, shown = {} } = {}) {

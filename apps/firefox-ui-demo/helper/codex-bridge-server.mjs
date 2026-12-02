@@ -49,7 +49,8 @@ import { createDecisionTransport } from './egdesk-decision-transport.mjs'
 import { createDecisionActivity, createDecisionWarmup, warmupConfigFromEnv } from './egdesk-decision-warmup.mjs'
 import { openDecisionCredentialStore } from './egdesk-decision-credential.mjs'
 import { createDecisionProviderUi, decisionProviderUiEnabled } from './egdesk-decision-provider-ui.mjs'
-import { applyUpperBundle, describeUpperBundle, hudRoutingCapability, modeGatedClient } from './egdesk-upper-bundle.mjs'
+import { applyUpperBundle, describeUpperBundle, hudRoutingCapability, modeGatedClient as modeGatedClientBase } from './egdesk-upper-bundle.mjs'
+import { createQaTalkLog, qaTalkLogOn, qaTimedClient } from './egdesk-qa-talk-log.mjs'
 import { createScreenRecordingService } from './egdesk-screen-recording.mjs'
 import { createBrowserToolService } from './egdesk-browser-tool-runtime.mjs'
 import { procedureFlagOn } from './egdesk-browser-procedure.mjs'
@@ -344,6 +345,9 @@ const decisionCallLog = decisionCallLogFromEnv(process.env)
 const decisionClient = recordDecisionCalls(decisionClientBase, decisionCallLog)
 // Round o (fixready): the same two facts modeGatedClient checks; the by-talk flows apply nothing while this is false.
 const decisionUsable = () => { try { const mode = bridgeSettings.decisionContext.mode; return (mode === 'on' || mode === 'advisory') && decisionConfigured() === true } catch { return false } }
+// Developer-only flag EGDESK_TALK_JUDGMENT_LOG=on (default off, round p lane TALKQA; not a capability): every talk flow below gets a `log` callback that writes one closed stderr line per judgment (helper/egdesk-qa-talk-log.mjs). Off: no callback, no wrapper.
+const qaTalkOpt = qaTalkLogOn() ? { log: createQaTalkLog() } : {}
+const modeGatedClient = (client, gate) => (qaTalkLogOn() ? qaTimedClient(modeGatedClientBase(client, gate)) : modeGatedClientBase(client, gate))
 // L121: the settings screen's provider block; each provider's key is checked by that provider's own client (the key is passed in, never read from a store here)
 const decisionProviderUi = !decisionProviderUiOn ? null : (() => {
   const checker = provider => createDecisionClient({ provider, getApiKey: () => null, budget: decisionBudget, fetchImpl: decisionTransport.fetch })
@@ -890,42 +894,42 @@ const membrainOntology = process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
   : null
 // Flag EGDESK_CHAT_SETTINGS_BY_TALK (default off): a person's words that ask this conversation to answer more carefully or faster move its effort one step.
 const chatSettingsTalk = process.env.EGDESK_CHAT_SETTINGS_BY_TALK === 'on'
-  ? createSettingsTalk({ enabled: () => process.env.EGDESK_CHAT_SETTINGS_BY_TALK === 'on', store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
+  ? createSettingsTalk({ ...qaTalkOpt, enabled: () => process.env.EGDESK_CHAT_SETTINGS_BY_TALK === 'on', store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
   : null
 // Flag EGDESK_BOARD_BIND_BY_TALK (default off; only with EGDESK_BOARD_THREAD_BIND): a person's words that ask to connect this Board Thread to a Board, disconnect it or take that back.
 const boardBindOn = () => process.env.EGDESK_BOARD_BIND_BY_TALK === 'on' && process.env.EGDESK_BOARD_THREAD_BIND === 'on'
 const boardBindTalk = boardBindOn()
-  ? createBoardBindTalk({ enabled: boardBindOn, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
+  ? createBoardBindTalk({ ...qaTalkOpt, enabled: boardBindOn, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
   : null
 // Flag EGDESK_RUN_PROJECT_BY_TALK (default off): a person's words that ask to do this request in another project set that request's run project (one decision question before the send).
 const runProjectTalk = process.env.EGDESK_RUN_PROJECT_BY_TALK === 'on'
-  ? createRunProjectTalk({ enabled: () => process.env.EGDESK_RUN_PROJECT_BY_TALK === 'on', store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
+  ? createRunProjectTalk({ ...qaTalkOpt, enabled: () => process.env.EGDESK_RUN_PROJECT_BY_TALK === 'on', store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
   : null
 if (procedureTalkOn()) pageToolsWiring?.setProcedureTalk?.({ on: () => procedureTalkOn() && procedureTalk !== null && decisionUsable(), note: args => procedureTalk?.note(args), toolNote: PROCEDURE_TALK_TOOL_NOTE })
-if (procedureTalkOn()) procedureTalk = createProcedureTalk({ enabled: () => procedureTalkOn(), procedures, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
+if (procedureTalkOn()) procedureTalk = createProcedureTalk({ ...qaTalkOpt, enabled: () => procedureTalkOn(), procedures, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
 // Flag EGDESK_TALK_RESULTS_TO_ENGINE (default off): reads the receipts of the flows that are on now (a flow that is off showed the person nothing); MemBrain's automatic records come with their times.
 const talkResultsReader = createTalkResults({ enabled: () => talkResultsOn(), store: () => chatStore,
-  shown: () => ({ membership: boardMembershipTalk !== null, bind: boardBindTalk !== null, procedure: procedureTalkOn() && procedureTalk !== null, settings: chatSettingsTalk !== null, membrain: membrainOntology !== null }),
+  shown: () => ({ membership: boardMembershipTalk !== null, bind: boardBindTalk !== null, procedure: procedureTalkOn() && procedureTalk !== null, settings: chatSettingsTalk !== null, memo: memoByTalk !== null, membrain: membrainOntology !== null }),
   records: async conversationId => (await membrainOntology?.receipts?.({ conversationId, times: true }))?.receipts ?? null })
 // Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK (default off): a person's words in a DM that ask to put the focused card or the conversation's own chat card into a Board, take it out or take that back.
 const boardMembershipOn = () => process.env.EGDESK_BOARD_MEMBERSHIP_BY_TALK === 'on'
 const boardMembershipTalk = boardMembershipOn()
-  ? createBoardMembershipTalk({ enabled: boardMembershipOn, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
+  ? createBoardMembershipTalk({ ...qaTalkOpt, enabled: boardMembershipOn, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
   : null
 // Flag EGDESK_SHOW_BY_TALK (default off, round o lane SHOWBYTALK): a person's words in a DM that ask to see a card on the Desk; the screen brings it into view and rings it (no receipt, nothing stored).
 const showByTalkOn = () => process.env.EGDESK_SHOW_BY_TALK === 'on'
 const showByTalk = showByTalkOn()
-  ? createShowByTalk({ enabled: showByTalkOn, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
+  ? createShowByTalk({ ...qaTalkOpt, enabled: showByTalkOn, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
   : null
 // Flag EGDESK_BOARD_OPEN_BY_TALK (default off, round p lane BOARDOPEN): a person's words in a DM that ask to open or switch to a saved Board; the screen opens it through the rail's own function (no receipt, nothing stored).
 const boardOpenOn = () => process.env.EGDESK_BOARD_OPEN_BY_TALK === 'on'
 const boardOpenTalk = boardOpenOn()
-  ? createBoardOpenTalk({ enabled: () => boardOpenOn() && decisionUsable(), client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
+  ? createBoardOpenTalk({ ...qaTalkOpt, enabled: () => boardOpenOn() && decisionUsable(), client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
   : null
 // Flag EGDESK_MEMO_BY_TALK (default off, round p lane MEMOBYTALK): a person's words in a DM that ask to keep something (their words or the answer just given) as a memo card, or to take that memo back.
 const memoByTalkOn = () => process.env.EGDESK_MEMO_BY_TALK === 'on'
 const memoByTalk = memoByTalkOn()
-  ? createMemoByTalk({ enabled: memoByTalkOn, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
+  ? createMemoByTalk({ ...qaTalkOpt, enabled: memoByTalkOn, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
   : null
 const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, boardBindTalk, runProjectTalk, ...(boardMembershipTalk ? { boardMembershipTalk } : {}), ...(showByTalk ? { showTalk: showByTalk } : {}), ...(boardOpenTalk ? { boardOpenTalk } : {}), ...(memoByTalk ? { memoTalk: memoByTalk } : {}),
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG=on, default off): the window's MemBrain log and its revert path.
