@@ -59,7 +59,7 @@ async function enrich(row, call) {
     const graph = await call('/ontology/graph');
     const snap = graph.snapshots?.find(s => row.snapshotId && s.snapshotId === row.snapshotId);
     row.targetId ||= snap?.subjectId ?? null;
-    row.targetName = graph.nodes?.find(n => n.id === row.targetId)?.label ?? row.targetName;
+    row.targetName = graph.nodes?.find(n => n.id === row.targetId)?.label ?? row.targetName ?? snap?.label ?? null;
   }
 }
 export async function sentence(entry, opts, call, wait = sleep) {
@@ -69,7 +69,7 @@ export async function sentence(entry, opts, call, wait = sleep) {
     if (opts.real) await realTurn(row,call,wait,opts['client-thread']);
     else Object.assign(row,{runId:randomUUID(),answerId:randomUUID()});
     const p = await call(transitions+'propose',{message:entry.text,turn:{conversationId,runId:row.runId,answerId:row.answerId}});
-    Object.assign(row,{status:p.status,proposeStatus:p.status,kind:p.kind ?? p.receipt?.kind?.value ?? null, statement:p.receipt?.statement?.value ?? null, decisionReceipt:p.receipt ?? null, reason:p.reason ?? null, receiptText:p.receiptText ?? null, targetName:p.title ?? null, changeId:p.changeId ?? null});
+    Object.assign(row,{status:p.status,proposeStatus:p.status,kind:p.kind ?? p.receipt?.kind?.value ?? null, statement:p.receipt?.statement?.value ?? null, decisionKind:p.receipt?.kind?.value ?? null, decisionReceipt:p.receipt ?? null, reason:p.reason ?? null, receiptText:p.receiptText ?? null, targetName:p.title ?? null, changeId:p.changeId ?? null});
     if (p.auto) {
       if (!p.jobId) throw Error('missing_job_id');
       row.jobId = p.jobId;
@@ -101,7 +101,7 @@ export function compare(groups) {
   return ids.map(id => {
     const result = {id}; const keys = groups.map(g => {
       const r = g.rows.find(r => r.id === id);
-      const key = r ? [r.proposeStatus,r.statement,r.kind,r.outcome,r.status,r.targetName,r.reason,r.reasonDetail].map(x=>x ?? '').join('|') : null;
+      const key = r ? [r.proposeStatus,r.statement,r.decisionKind,r.kind,r.outcome,r.status,r.targetName,r.reason,r.reasonDetail].map(x=>x ?? '').join('|') : null;
       result[g.name] = key ?? '(누락)'; return key;
     });
     return {...result,match:keys.includes(null) ? '누락' : new Set(keys).size === 1 ? '같음' : '다름'};
