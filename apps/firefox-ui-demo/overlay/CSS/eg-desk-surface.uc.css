@@ -15397,9 +15397,12 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual #egd-memory-evidence .egd-memory-source-link {
   flex: 0 0 auto;
   cursor: pointer;
+}
+/* Quieter only at rest: the fade itself names the keyboard focus, so a focused link is never faded (FOCUSALL); the pointer brings it back (same weight, later rule). */
+:root.egd-design-virtual #egd-memory-evidence .egd-memory-source-link:not(:focus-visible) {
   opacity: 0.7;
 }
-:root.egd-design-virtual #egd-memory-evidence .egd-memory-source-link:is(:hover, :focus-visible) {
+:root.egd-design-virtual #egd-memory-evidence .egd-memory-source-link:hover {
   opacity: 1;
 }
 /* EGD-DESIGN-V9-MEMSOURCE-END */
