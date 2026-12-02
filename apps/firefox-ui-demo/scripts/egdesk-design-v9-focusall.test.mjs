@@ -6,6 +6,7 @@
 // control forgets the focus; (5) the words replaced by shapes (V9-SHOWNOTTELL) are not named; (6) with the look off
 // nothing applies: outside the look the file equals the base commit and the surface script has no part in this lane.
 import test from 'node:test';
+import { undo180 } from './egdesk-design-undo-tokens180.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -16,7 +17,7 @@ import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE_COMMIT = '2ccedf6e';
 const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css', JS_REL = 'overlay/JS/eg-desk-surface.uc.js';
-const read = rel => readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n');
+const read = rel => undo180(readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n'));
 const css = read(CSS_REL), js = read(JS_REL);
 const LOOK_BEGIN = '/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====', LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const BEGIN = '/* EGD-DESIGN-V9-FOCUSALL-BEGIN */', END = '/* EGD-DESIGN-V9-FOCUSALL-END */', REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';

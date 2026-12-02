@@ -54,7 +54,7 @@ test('every v7 rule is scoped to the root class and paints only', () => {
       }
     }
   }
-  for (const name of noComments.match(/--egdv-[\w-]+/g)) assert.match(name, /^--egdv-(?:v7-[\w-]+|ease|well|shadow-rest|shadow-hover)$/, `token ${name}`);
+  for (const name of noComments.match(/--egdv-[\w-]+/g)) assert.match(name, /^--egdv-(?:v7-[\w-]+|ease|well|dur|shadow-rest|shadow-hover)$/, `token ${name}`);
   assert.doesNotMatch(noComments, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|oklch\(|\b(?:white|black|gray|grey)\b/i, 'no colour literal');
   assert.doesNotMatch(noComments, /prefers-color-scheme|data-egd-theme/, 'no scheme block');
   assert.doesNotMatch(noComments, /(?<![\w-])(?:display|visibility|backdrop-filter|-webkit-backdrop-filter|filter|clip-path|width|height|margin|padding|inset|top|left|right|bottom|font-size|font-weight|font|line-height|transform|content|position|flex|gap|animation|outline|outline-color|outline-width|outline-style|outline-offset|border|border-width|border-style|border-radius|pointer-events)\s*:/, 'no layout, hiding, blur, box or outline change');

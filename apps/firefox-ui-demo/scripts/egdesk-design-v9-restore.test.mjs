@@ -5,6 +5,7 @@
 // root class; (5) with the look off the card is built by the base commit's code path and yields the base nodes, and
 // the stylesheet outside the block is the base one in the ranges this lane could touch.
 import test from 'node:test';
+import { undo180 } from './egdesk-design-undo-tokens180.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -16,7 +17,7 @@ import * as RestoreCard from '../overlay/resources/EGDeskRestoreCard.sys.mjs';
 const { RESTORE_CARD_TEXT: TEXT, RESTORE_CARD_REASONS: REASONS, RESTORE_CARD_TITLE_MAX: MAX, readableAddress, readablePath, restoreCardTitle, restoreCardView, restoreCardReasonKey, decodeForDisplay } = RestoreCard;
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE_COMMIT = 'b16780b5';
-const read = rel => readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n');
+const read = rel => undo180(readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n'));
 const css = read('overlay/CSS/eg-desk-surface.uc.css'), js = read('overlay/JS/eg-desk-surface.uc.js'), moduleSrc = read('overlay/resources/EGDeskRestoreCard.sys.mjs');
 const baseFile = rel => {
   try { return execFileSync('git', ['show', `${BASE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }

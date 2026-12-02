@@ -80,7 +80,7 @@ test('every v5 rule is scoped to the root class, paints only, and reads no other
     }
   }
   // Besides its own tokens the block reads only the first pass's ease and well.
-  for (const name of noComments.match(/--egdv-[\w-]+/g)) assert.match(name, /^--egdv-(?:v5-[\w-]+|ease|well)$/, `token ${name}`);
+  for (const name of noComments.match(/--egdv-[\w-]+/g)) assert.match(name, /^--egdv-(?:v5-[\w-]+|ease|well|dur)$/, `token ${name}`);
   assert.doesNotMatch(noComments, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|oklch\(|\b(?:white|black|gray|grey)\b/i, 'no colour literal');
   assert.doesNotMatch(noComments, /prefers-color-scheme|data-egd-theme/, 'no scheme block');
   assert.doesNotMatch(noComments, /(?<![\w-])(?:display|visibility|backdrop-filter|filter|clip-path|width|height|margin|padding|inset|top|left|right|bottom|font-size|font|line-height|transform|content|position|flex|gap|opacity|animation|outline|border|border-radius|box-shadow)\s*:/, 'no layout, hiding, blur, box or outline');

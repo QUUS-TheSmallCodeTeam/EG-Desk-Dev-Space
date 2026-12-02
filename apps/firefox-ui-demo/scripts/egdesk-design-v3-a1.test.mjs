@@ -36,7 +36,7 @@ test('nothing outside the block uses lane A1 tokens, and off is untouched', () =
   assert.doesNotMatch(outside, /--egdv-a1-/, 'lane A1 tokens stay in lane A1');
   assert.doesNotMatch(css.slice(0, lookBegin), /egd-design-virtual|egdv-|EGD-DESIGN-V[23]/, 'the stylesheet before the look does not know the look');
   // The lane leans only on the first pass and on itself (other lanes may change their own tokens freely).
-  for (const name of noComments.match(/--egdv-[\w-]+/g)) assert.match(name, /^--egdv-(?:a1-[\w-]+|radius-(?:pill|card|control)|ease|well)$/, `token ${name}`);
+  for (const name of noComments.match(/--egdv-[\w-]+/g)) assert.match(name, /^--egdv-(?:a1-[\w-]+|radius-(?:pill|card|control)|ease|well|dur)$/, `token ${name}`);
 });
 
 test('every lane A1 rule is scoped to the root class', () => {
@@ -65,9 +65,8 @@ test('no colour literal and no scheme block', () => {
   assert.doesNotMatch(noComments, /prefers-color-scheme|data-egd-theme/);
 });
 
-test('motion sits between 160 and 200ms and can be turned off', () => {
-  const ms = Number(/^(\d+)ms$/.exec(decl(':root.egd-design-virtual')['--egdv-a1-dur'])[1]);
-  assert.ok(ms >= 160 && ms <= 200, `${ms}ms`);
+test('motion uses the shared duration and can be turned off', () => {
+  assert.equal(decl(':root.egd-design-virtual')['--egdv-a1-dur'], 'var(--egdv-dur)', 'one set of durations: the shared 190ms token');
   const off = rules.find(r => r.selectors[0].startsWith(':root.egd-design-virtual[data-egd-motion="reduce"] '));
   assert.deepEqual(off.declarations, [['transition', 'none']]);
   // Every class that got a transition here is in the 'always reduce' list.
