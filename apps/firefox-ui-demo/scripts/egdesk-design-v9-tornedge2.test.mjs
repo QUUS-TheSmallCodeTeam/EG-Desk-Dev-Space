@@ -34,7 +34,7 @@ test('row not painted under the look; words stay in the DOM; the torn-edge rule 
   assert.match(bare, /p\[data-testid="chat-board-member-history-partial"\]\[data-egd-gap="partial"\] \{\s*height: 0;\s*padding-block: 0;\s*margin-block: 0;\s*overflow: hidden;\s*\}/);
   assert.ok(js.includes("'이 방의 멤버 답변 기록을 모두 불러오지 못했습니다. 표시된 대화는 유지됩니다.'"));
   assert.match(css, /\.egd-codex-messages\[data-egd-gap="partial"\]::before \{/);
-  const hook = js.split('\n').filter(l => l.includes('markMemberHistoryGap(conversation)'));
+  const hook = js.split('\n').filter(l => l.includes('typeof markMemberHistoryGap'));
   assert.equal(hook.length, 1); assert.match(hook[0], /typeof markMemberHistoryGap === 'function'/);
 });
 
@@ -60,7 +60,7 @@ test('off identity: lane commit vs base, outside the marked ranges and the hook 
   assert.ok(lb >= 0);
   assert.ok(lc.replace(lc.slice(lb, lc.indexOf(END) + END.length) + '\n\n', '') === bc, 'css outside the block equals base');
   const sec = jsSection(lj, 'TORNEDGE2');
-  const stripped = lj.replace(sec, '').split('\n').filter(l => !l.includes('markMemberHistoryGap(conversation)')).join('\n');
+  const stripped = lj.replace(sec, '').split('\n').filter(l => !l.includes('typeof markMemberHistoryGap')).join('\n');
   assert.ok(stripped === bj, 'surface js outside the section and the hook line equals base');
 });
 
