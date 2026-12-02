@@ -15285,6 +15285,39 @@
       } catch { return receiptBlock; }
     }
     // EGD-RCPTNOW-JS-END
+    // EGD-DESIGN-V9-LONGTASK-JS-BEGIN (lane LONGTASK; philosophy P17, gap V11): while a talk judgment for an answer is in flight (the controllers hold an entry that was
+    // sent and has not settled), the stack of that answer carries data-egd-judging="wait" and the V9-LONGTASK CSS block paints one quiet shape. Only a turn this window saw
+    // running is judged (longTaskSeen, the same rule as the controllers' turn gate). The controllers redraw when a judgment settles, so the next draw builds the stack without it.
+    // Look off: reads only (a set of keys in memory; no class, no attribute, no timer).
+    const longTaskSeen = new Set();
+    const longTaskStacks = new Map();
+    function longTaskNote(stack, answerId) {
+      if (!stack || !answerId) return;
+      longTaskStacks.set(answerId, stack);
+      if (longTaskStacks.size > 40) longTaskStacks.delete(longTaskStacks.keys().next().value);
+    }
+    function longTaskDraw({ codex, run, activeThread }) {
+      try {
+        if (!run?.runId || !run.conversationId) return false;
+        const runKey = `${run.conversationId}/${run.runId}`;
+        if (run.status !== 'completed') { longTaskSeen.add(runKey); if (longTaskSeen.size > 400) longTaskSeen.delete(longTaskSeen.values().next().value); return false; }
+        if (!run.answerId || !longTaskSeen.has(runKey)) return false;
+        const room = ChatState.localClientThreadId(activeThread);
+        const boardRoom = BoardThread.isBoardRoom(activeThread);
+        const entries = [];
+        if (codex?.membrainOntologyUi === true && membrainChat) entries.push(membrainChat.entry(runKey));
+        if (codex?.chatSettingsTalkUi === true && settingsTalkChat) entries.push(settingsTalkChat.entry(runKey));
+        if (codex?.procedureTalkUi === true && procedureTalkChat) entries.push(procedureTalkChat.entry(runKey));
+        if (room && codex?.boardBindTalkUi === true && boardRoom && boardBindTalkChat) entries.push(boardBindTalkChat.entry(`${room}/${run.runId}`));
+        if (room && codex?.boardMembershipTalkUi === true && !boardRoom && boardMembershipTalkChat) entries.push(boardMembershipTalkChat.entry(`${room}/${run.runId}`));
+        const judging = membrainModule().talkJudging(entries);
+        if (!judging || designVirtualWatch?.isOn?.() !== true) return judging;
+        const stack = longTaskStacks.get(run.answerId);
+        if (stack?.dataset) stack.dataset.egdJudging = 'wait';
+        return judging;
+      } catch { return false; }
+    }
+    // EGD-DESIGN-V9-LONGTASK-JS-END
     // The one MemBrain controller of this window (the live chip under the newest answer and the persisted receipt lines share it).
     function membrainModule() { return ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMembrainOntology.sys.mjs'); }
     function membrainController() {
@@ -16833,6 +16866,7 @@
             if (resend) messageStack.insertBefore(resend, meta);
             if (typeof receiptNowJoin === 'function') receiptBlock = receiptNowJoin({ codex, activeThread, message, messageStack, receiptBlock, after: answerFold?.parentNode === messageStack ? answerFold : mentionRow?.parentNode === messageStack ? mentionRow : messageLine, run: messageRunKey && lastAnswerOfRun.get(messageRunKey) === message.id ? runsByKey.get(messageRunKey) : null }); // lane RCPTNOW: both receipts on only
             if (receiptBlock && typeof receiptActorMark === 'function') receiptActorMark(receiptBlock, activeThread, message, author); // lane RCPTACTOR: the acting Agent's face at the block start (look on, several Agents only)
+            if (typeof longTaskNote === 'function') longTaskNote(messageStack, message.answerId); // lane LONGTASK: remembers the stack of each answer for this draw
             // Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO): the stored line of an automatic record is a quiet link to what it recorded (only a line whose bridge row names a target
             // has one). Done here, after the answer stack is assembled, so that assembly stays the base text.
             if (receiptBlock && autoReceipt?.target && typeof openOntologyRecord === 'function') membrainModule().linkReceipt(receiptBlock, autoReceipt, link => openOntologyRecord(membrainModule().recordOpenRequest(link, { conversationId: message.conversationId, answerId: message.answerId })));
@@ -17088,6 +17122,7 @@
             el('button', { class: 'egd-codex-chip', data: { testid: 'chat-procedure-talk-no' }, onclick: () => { void procedureTalkChat.answer(procTalkKey, 'no'); } }, procTalkEntry.no),
             el('button', { class: 'egd-codex-chip', data: { testid: 'chat-procedure-talk-yes' }, onclick: () => { void procedureTalkChat.answer(procTalkKey, 'yes'); } }, procTalkEntry.yes)));
         } // (end of the EGDESK_PROCEDURE_BY_TALK block)
+        if (typeof longTaskDraw === 'function') longTaskDraw({ codex, run, activeThread }); // lane LONGTASK: a judgment in flight marks its answer (look on only)
         // V9-TALKFX: a receipt line made in this window (state live, in the block under its answer: MemBrain, answer effort) comes in once. Look off: a read, no write.
         if (typeof talkFxEnter === 'function' && typeof conversation?.querySelectorAll === 'function') for (const liveLine of conversation.querySelectorAll('.egd-codex-receipts [data-state="live"]')) talkFxEnter(liveLine, `${liveLine.dataset.testid}/${liveLine.dataset.answerId}`);
         // CHAT-06 Await: the task list line sits right under the run state.

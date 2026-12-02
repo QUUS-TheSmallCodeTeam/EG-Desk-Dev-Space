@@ -240,6 +240,16 @@ export function joinReceiptNow(stack, block = null, { el, after = null, answerId
 }
 // EGD-RCPTNOW-END
 
+// EGD-LONGTASK-BEGIN (round p, lane LONGTASK; philosophy P17, gap V11): the entry states of the talk controllers that mean "the request was sent and has not settled".
+// 'asking' (Board membership, Board bind, procedure edit, answer effort), 'proposing' (the MemBrain decision) and 'auto' (the automatic record is being written).
+// A settled entry is 'receipt', 'none', 'ask' (a question waits for the person) or the person's own click ('answering'); none of those count. Facts only.
+export const TALK_WAIT_STATES = Object.freeze(['asking', 'proposing', 'auto']);
+/** talkJudging(entries) → true when any given controller entry is still waiting for its judgment (a missing entry is not waiting). */
+export function talkJudging(entries) {
+  return (Array.isArray(entries) ? entries : []).some(entry => TALK_WAIT_STATES.includes(entry?.status));
+}
+// EGD-LONGTASK-END
+
 // Round n (lane RCPT4): what one draw already placed under its own answer. The end-of-conversation chip asks this instead of a capability.
 export const storedReceiptKey = (conversationId, answerId) => `stored/${conversationId}/${answerId}`;
 /** receiptAlreadyDrawn(entry, drawn, { key, conversationId, answerId }) → true when the entry is a receipt and this draw's block under its answer already shows it (live or stored). */

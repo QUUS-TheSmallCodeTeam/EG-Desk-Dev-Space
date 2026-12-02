@@ -15303,6 +15303,48 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-design-virtual[data-egd-motion="reduce"] .egd-desk-window.egd-talkfx-pulse.egd-entity-selected { animation: none !important; }
 /* EGD-DESIGN-V9-STATESHAPE-END */
 
+/* EGD-DESIGN-V9-LONGTASK-BEGIN */
+/* Round p, lane LONGTASK (philosophy P17, gap V11: during a wait the person sees that the Desk is still working, without a sentence).
+   After an answer finishes, the talk judgments (Board membership, Board bind, procedure edit, answer effort, the automatic MemBrain
+   record) ask the decision model and the result comes some seconds later. While one of them is in flight the surface marks the
+   stack of that answer (data-egd-judging, only for a turn this window saw running). The mark is one quiet shape, the three dots of
+   LOADSHAPE, that lies in the gap under the stack: it takes no room (absolute, no height reserved), so the bubble and the log do
+   not move, and it is gone at the next draw, which the controllers cause the moment the receipt line arrives or the judgment ends
+   with nothing. Reduced motion (system or Desk setting): the same dots stand still. Paint only. Held by scripts/egdesk-design-v9-longtask.test.mjs. */
+@keyframes egdv-longtask-breathe {
+  0% { opacity: .3; }
+  100% { opacity: 1; }
+}
+:root.egd-design-virtual .egd-codex-message-stack[data-egd-judging="wait"] {
+  position: relative;
+}
+:root.egd-design-virtual .egd-codex-message-stack[data-egd-judging="wait"]::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-start: 4px;
+  width: 36px;
+  height: 6px;
+  margin-block-start: 3px;
+  background-image: radial-gradient(circle, var(--egd-on-surface-variant) 0 2.5px, transparent 3px);
+  background-size: 12px 6px;
+  background-repeat: repeat-x;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+:root.egd-design-virtual .egd-codex-message-stack[data-egd-judging="wait"]::after {
+  animation-name: egdv-longtask-breathe;
+  animation-duration: calc(var(--egdv-dur) * 4);
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  animation-direction: alternate;
+}
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-codex-message-stack[data-egd-judging="wait"]::after {
+  animation-name: none;
+}
+/* EGD-DESIGN-V9-LONGTASK-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This

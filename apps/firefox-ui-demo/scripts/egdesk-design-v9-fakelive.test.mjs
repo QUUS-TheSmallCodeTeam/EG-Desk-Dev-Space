@@ -56,6 +56,7 @@ const ANIMATED = new Map([
   ['egdv-steadylog-sweep', '[data-status="restoring"]'],
   ['egdv-stateshape-change', '.egd-talkfx-pulse'], // round p STATESHAPE: the change ring of a selected card, set off from its selection line
   ['egdv-stateshape-working', '.egd-agent-on'], // round p STATESHAPE: dashed line of a card an Agent works on (data-egd-agent-on="working")
+  ['egdv-longtask-breathe', '[data-egd-judging="wait"]'], // round p (LONGTASK): the dots under an answer while a talk judgment for it is in flight
 ]);
 
 test('the V9-FAKELIVE block: one marked block inside the look, before REVEAL, root class, tokens, paint only', () => {
@@ -92,7 +93,7 @@ test('every animation of the look is listed with the state that sets it, and tha
   assert.match(css, /\.egd-codex-typing-dots span \{[^}]*animation: egd-typing-bounce 1\.2s infinite;/);
   // infinite animations of the look: exactly these, each with a state
   const infinite = [...strip(look.replace(block, '')).matchAll(/([^{}]+)\{([^{}]*animation-iteration-count:\s*infinite[^{}]*)\}/g)].map(m => m[2].match(/animation-name:\s*(egdv-[\w-]+)/)?.[1]).sort();
-  assert.deepEqual(infinite, ['egdv-agenton-breathe', 'egdv-loadshape-breathe', 'egdv-stateshape-working', 'egdv-steadylog-sweep']);
+  assert.deepEqual(infinite, ['egdv-agenton-breathe', 'egdv-loadshape-breathe', 'egdv-longtask-breathe', 'egdv-stateshape-working', 'egdv-steadylog-sweep']);
 });
 
 test('the Agent face breathes only with a state; the Board dot of the top bar is a still quiet dot', () => {
