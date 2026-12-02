@@ -1,6 +1,6 @@
 // Round p batch 3 (lane BROWSERWAIT; philosophy P7 P14 P17, gap V11; flag EGDESK_LONG_WAIT_LINE, capability longWaitLine, default off).
 // The Browser card forced its loading state off 8 seconds after a load began. Under the flag the loading state ends only on the real end events
-// (a 120 s safety bound remains), and after 10 s of continuous loading the card shows the long wait line (host and m:ss). Flag off: the 8 s timer is the base text.
+// (a 120 s safety bound remains), and after 10 s of continuous loading the card shows the long wait line (host and m:ss). Flag off: the 8 s timer line is the base text.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -28,7 +28,7 @@ const show = (commit, rel) => git(['show', `${commit}:./${rel}`]);
 function makeScope({ on = true, look = true } = {}) {
   const code = [longSection, section].join('\n').split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n');
   const state = {};
-  const factory = new Function('state', 'designVirtualWatch', 'window', 'browserDisplayHost', `${code}\nreturn { bridgeLongWaitField, longWaitBegin, browserWaitMs, browserWaitSync, browserWaitEnd, BROWSER_WAIT_SAFETY_MS };`);
+  const factory = new Function('state', 'designVirtualWatch', 'window', 'browserDisplayHost', `${code}\nreturn { bridgeLongWaitField, longWaitBegin, browserWaitHold, browserWaitSync, browserWaitEnd, };`);
   const api = factory(state, { isOn: () => look }, {}, url => { try { return new URL(url).host; } catch { return ''; } });
   if (on) api.bridgeLongWaitField({ capabilities: { longWaitLine: true } });
   return api;
@@ -51,17 +51,32 @@ function fakeCard() {
 }
 const lineOf = card => card.children.find(e => e.className === 'egd-longwait-line');
 
-test('flag off or look off: the timer answers 8000 and the sync creates nothing', () => {
+test('flag off or look off: the hold answers false (the old 8 s timer ends loading) and the sync creates nothing', () => {
   for (const opts of [{ on: false }, { look: false }]) {
     const api = makeScope(opts), card = fakeCard(), clock = fakeEnv();
-    if (opts.on === false) assert.equal(api.browserWaitMs(), 8000);
     api.browserWaitSync(card, { loading: true, uri: 'https://slow.example/' }, clock.env);
+    assert.equal(api.browserWaitHold(card, () => { throw new Error('never'); }, clock.env), false);
     assert.equal(clock.timers(), 0); assert.equal(card.children.length, 0); assert.deepEqual(card.attrs, {}); assert.equal(card._egdBrowserWait, undefined);
   }
-  assert.equal(makeScope().browserWaitMs(), 120000);
 });
 
-test('flag on: loading is not ended at 8 s; the line shows at 10 s with host and m:ss and counts up', () => {
+test('flag on: at 8 s the hold keeps loading; the safety end comes at 120 s from the load start and clears everything; a normal end clears the safety', () => {
+  const api = makeScope(), card = fakeCard(), clock = fakeEnv(), st = { loading: true, uri: 'https://slow.example/' };
+  let ended = 0; const endNow = () => { ended += 1; st.loading = false; api.browserWaitSync(card, st, clock.env); };
+  api.browserWaitSync(card, st, clock.env);
+  clock.advance(8000); assert.equal(api.browserWaitHold(card, endNow, clock.env), true); assert.equal(st.loading, true);
+  api.browserWaitHold(card, endNow, clock.env); // a re-armed old timer fires again: still one safety end
+  clock.advance(60000); assert.equal(ended, 0, 'still loading at 68 s');
+  clock.advance(51999); assert.equal(ended, 0, 'still loading just before 120 s');
+  clock.advance(1); assert.equal(ended, 1, 'ended at 120 s');
+  assert.equal(card.children.length, 0); assert.deepEqual(card.attrs, {}); assert.equal(clock.timers(), 0);
+  const st2 = { loading: true, uri: 'https://slow.example/' }, card2 = fakeCard(), clock2 = fakeEnv();
+  api.browserWaitSync(card2, st2, clock2.env); clock2.advance(8000); api.browserWaitHold(card2, () => { throw new Error('never'); }, clock2.env);
+  clock2.advance(30000); st2.loading = false; api.browserWaitSync(card2, st2, clock2.env);
+  assert.equal(clock2.timers(), 0, 'the end event cleared the safety'); clock2.advance(200000);
+});
+
+test('flag on: the line shows at 10 s with host and m:ss and counts up', () => {
   const api = makeScope(), card = fakeCard(), clock = fakeEnv(), st = { loading: true, uri: 'https://slow.example/path' };
   api.browserWaitSync(card, st, clock.env);
   assert.equal(card.attrs['data-egd-browserwait'], 'loading');
@@ -94,12 +109,12 @@ test('card close clears the line, the mark and the timers', () => {
   api.browserWaitEnd(card);
 });
 
-test('hooks: one chrome sync line, one timer condition, one close line; all guarded; the timer stays 8000 without the function', () => {
+test('hooks: one chrome sync line, one guarded hold in the 8 s timer, one close line; all guarded; the timer stays 8000 without the function', () => {
   assert.equal(js.split("if (typeof browserWaitSync === 'function') browserWaitSync(card, browserState);").length - 1, 1);
-  assert.equal(js.split("}, typeof browserWaitMs === 'function' ? browserWaitMs() : 8000);").length - 1, 1);
+  assert.equal(js.split("if (typeof browserWaitHold === 'function' && browserWaitHold(card, () => { browserState.loading = false; syncBrowserStateFromBrowser({ markDirtyOnLocationChange: false }); })) return;").length - 1, 1);
+  assert.match(js, /browserLoadTimer = window\.setTimeout\(\(\) => \{\n {10}browserLoadTimer = 0;\n {10}if \(typeof browserWaitHold[^\n]*\n {10}browserState\.loading = false;\n {10}syncBrowserStateFromBrowser\(\{ markDirtyOnLocationChange: false \}\);\n {8}\}, 8000\);/, 'the 8 s timer stays, with one guarded early return');
   assert.equal(js.split("if (typeof browserWaitEnd === 'function') browserWaitEnd(card);").length - 1, 1);
-  assert.match(js, /browserLoadTimer = window\.setTimeout\(\(\) => \{\n {10}browserLoadTimer = 0;\n {10}browserState\.loading = false;/, 'the end of the timer is the same loading=false');
-  const tail = js.slice(js.indexOf('const reloadAction = browserState.loading'), js.indexOf('const setBrowserLoading'));
+    const tail = js.slice(js.indexOf('const reloadAction = browserState.loading'), js.indexOf('const setBrowserLoading'));
   assert.match(tail, /reloadButton\.replaceChildren\(deskIcon\(reloadAction\)\)/, 'the reload button is the stop button while loading');
   assert.match(js, /browserCardControl\(card, browserState\.loading \? 'stop' : 'reload'\)/);
   assert.match(js, /const stopBrowser = \(\) => \{[\s\S]*?xulBrowser\.stop\(\)[\s\S]*?setBrowserLoading\(false\);/, 'stop is the real stop and ends loading');
@@ -109,9 +124,9 @@ test('hooks: one chrome sync line, one timer condition, one close line; all guar
 
 test('section: no new word, no element of its own, no timer of its own, reuses the long wait helpers', () => {
   const body = section.split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n');
-  assert.doesNotMatch(body, /createElement|textContent|innerHTML|setTimeout|setInterval|[\u3131-\uD79D]/);
+  assert.doesNotMatch(body, /createElement|textContent|innerHTML|[\u3131-\uD79D]/);
   assert.match(body, /longWaitBegin\(card, browserDisplayHost\(/);
-  assert.match(section, /120 seconds/);
+  assert.match(section, /120 seconds/); assert.match(body, /const BROWSER_WAIT_SAFETY_MS = 120000;/);
   assert.equal(js.split('EGD-DESIGN-V9-BROWSERWAIT-JS-BEGIN').length - 1, 1);
 });
 
@@ -146,8 +161,9 @@ test('static off-identity: the lane commit minus its own block, section and hook
   assert.equal(L.css.replace(`${between(L.css, BEGIN, END)}\n\n`, ''), B.css);
   const sec = L.js.slice(L.js.indexOf(`    ${JS_BEGIN}`), L.js.indexOf(JS_END) + JS_END.length + 1);
   const hookSync = "      if (typeof browserWaitSync === 'function') browserWaitSync(card, browserState); // EGDESK_LONG_WAIT_LINE (default off): reads only\n";
+  const hookHold = "          if (typeof browserWaitHold === 'function' && browserWaitHold(card, () => { browserState.loading = false; syncBrowserStateFromBrowser({ markDirtyOnLocationChange: false }); })) return; // EGDESK_LONG_WAIT_LINE (default off): keeps loading, safety bound\n";
   const hookClose = "      if (typeof browserWaitEnd === 'function') browserWaitEnd(card);\n";
-  const out = L.js.replace(sec, '').replace(hookSync, '').replace(hookClose, '').replace("}, typeof browserWaitMs === 'function' ? browserWaitMs() : 8000);", '}, 8000);');
+  const out = L.js.replace(sec, '').replace(hookSync, '').replace(hookClose, '').replace(hookHold, '');
   assert.equal(out, B.js);
   assert.equal(B.js.includes('BROWSERWAIT'), false);
 });

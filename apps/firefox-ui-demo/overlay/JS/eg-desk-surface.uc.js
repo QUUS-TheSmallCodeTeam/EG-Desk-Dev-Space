@@ -15563,18 +15563,33 @@
     }
     state.longWait = { begin: longWaitBegin, watch: longWaitWatch };
     // EGD-DESIGN-V9-LONGWAIT-JS-END
-    // EGD-DESIGN-V9-BROWSERWAIT-JS-BEGIN (lane BROWSERWAIT; same flag as the long wait line, capability longWaitLine, default off; philosophy P7 P14 P17, gap V11): the Browser card forced its loading
+    // EGD-DESIGN-V9-BROWSERWAIT-JS-BEGIN (same flag as the long wait line, capability longWaitLine, default off; philosophy P7 P14 P17, gap V11): the Browser card forced its loading
     // state off 8 seconds after a load began, so a page still loading looked finished. With the flag on, loading ends only through the events the card already listens to (the load events and the
     // window STOP state change, which also fires for a failed load, and the stop button). The safety end below is only a bound so the card can never spin for ever if no end event comes: 120 seconds is
-    // far beyond a slow page that still answers, and a stalled load that long is no longer waiting. After 10 seconds of continuous loading the card shows the long wait line (the host and m:ss) through the
-    // helpers of the long wait section; the stop button is the reload button in stop mode and stays visible while loading. Flag off: browserWaitMs answers the old 8000 and the sync only reads.
+    // far beyond a slow page that still answers, and a stalled load that long is no longer waiting; the old 8 second timer stays and only hands over to the safety end. After 10 seconds of continuous loading the card shows the long wait line (the host and m:ss) through the
+    // helpers of the long wait section; the stop button is the reload button in stop mode and stays visible while loading. Flag off or look off: the hold answers false (the old timer ends loading at 8 seconds) and the sync only reads.
     const BROWSER_WAIT_SAFETY_MS = 120000;
-    function browserWaitMs() { return longWaitOn ? BROWSER_WAIT_SAFETY_MS : 8000; }
+    const BROWSER_WAIT_OLD_TIMER_MS = 8000;
+    // Called when the old 8 second timer fires. Flag and look on and a wait is running: loading stays, and ONE safety end is armed for the rest of the bound (once per wait; a load that ends clears it).
+    function browserWaitHold(card, endNow, env = {}) {
+      try {
+        if (!longWaitOn || designVirtualWatch?.isOn?.() !== true) return false;
+        const entry = card?._egdBrowserWait;
+        if (!entry) return false;
+        if (!entry.safety) {
+          const setT = env.setTimeout || ((fn, ms) => window.setTimeout(fn, ms));
+          entry.clearT = env.clearTimeout || (id => window.clearTimeout(id));
+          entry.safety = setT(() => { entry.safety = 0; endNow(); }, BROWSER_WAIT_SAFETY_MS - BROWSER_WAIT_OLD_TIMER_MS);
+        }
+        return true;
+      } catch { return false; }
+    }
     function browserWaitEnd(card) {
       try {
         const entry = card?._egdBrowserWait;
         if (!entry) return;
         delete card._egdBrowserWait;
+        try { if (entry.safety) entry.clearT?.(entry.safety); } catch {}
         try { entry.end?.(); } catch {}
         try { card.removeAttribute?.('data-egd-browserwait'); } catch {}
       } catch {}
@@ -30815,9 +30830,10 @@
       if (browserState.loading) {
         browserLoadTimer = window.setTimeout(() => {
           browserLoadTimer = 0;
+          if (typeof browserWaitHold === 'function' && browserWaitHold(card, () => { browserState.loading = false; syncBrowserStateFromBrowser({ markDirtyOnLocationChange: false }); })) return; // EGDESK_LONG_WAIT_LINE (default off): keeps loading, safety bound
           browserState.loading = false;
           syncBrowserStateFromBrowser({ markDirtyOnLocationChange: false });
-        }, typeof browserWaitMs === 'function' ? browserWaitMs() : 8000);
+        }, 8000);
       }
       syncBrowserChrome();
     };
