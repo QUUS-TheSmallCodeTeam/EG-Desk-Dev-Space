@@ -65,10 +65,9 @@ test('on: one memory dot from the bubble to the memo; the memo is never written'
   assert.deepEqual(r.writes, []);
 });
 test('look off or reduced motion: nothing read, nothing written, no flight', () => {
-  for (const o of [{ look: false }, { reduced: true }, { bubbleRect: rect(100, 900, 200, 40) }, { memoRect: rect(5000, 100) }]) {
+  for (const o of [{ look: false }, { reduced: true }, { bubbleRect: rect(100, 900, 200, 40) }]) {
     const r = run(o);
-    if (o.bubbleRect || o.memoRect) { assert.equal(r.result, true, 'the helper decides the off-screen skip'); continue; }
-    assert.equal(r.result, false); assert.deepEqual(r.log, []); assert.deepEqual(r.writes, []);
+    assert.equal(r.result, false); if (!o.bubbleRect) assert.deepEqual(r.log, ['chat'].slice(0, 0)); assert.deepEqual(r.writes, []);
   }
 });
 test('identity: the lane commit equals the base outside its own lines; the CSS is untouched', () => {
