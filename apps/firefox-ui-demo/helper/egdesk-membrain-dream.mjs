@@ -117,7 +117,8 @@ export function createDream({
     pending,
     beforeCompact: barrier,
     compacted(cid) {
-      if (rooms.has(cid)) compacted.add(cid)
+      compacted.add(cid) // May arrive before the very first completed turn enqueues its job.
+      if (compacted.size > 512) compacted.delete(compacted.values().next().value)
     },
     afterCompact(cid) {
       return compacted.delete(cid) ? barrier(cid) : null
