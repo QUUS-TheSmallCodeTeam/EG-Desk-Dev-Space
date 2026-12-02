@@ -294,6 +294,11 @@ async function handleMembrainRoute(req, url, membrain, send) {
       const found = await membrain.receipts({ conversationId: url.searchParams.get('conversationId') })
       if (found) return send(200, found)
     }
+    if (req.method === 'POST' && route === 'keep' && !url.search && membrain.unsureOn?.()) {
+      const body = await readJsonBody(req, { maxBytes: 16 * 1024 })
+      const result = await membrain.keep({ token: body?.token })
+      return result ? send(200, result) : send(404, { code: 'ONTOLOGY_KEEP_NOT_FOUND', error: 'Unknown or expired offer' })
+    }
     if (req.method !== 'POST' || url.search || !['propose', 'confirm', 'revert'].includes(route)) return send(404, { code: 'ONTOLOGY_ROUTE_NOT_FOUND', error: 'Unknown ontology endpoint' })
     const body = await readJsonBody(req, { maxBytes: 16 * 1024 })
     const turn = body?.turn && typeof body.turn === 'object' ? body.turn : {}
