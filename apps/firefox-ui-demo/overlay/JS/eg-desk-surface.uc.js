@@ -6060,7 +6060,7 @@
   // EGD-DESIGN-V9-REOPEN-JS-BEGIN
   const REOPEN_TEXT = Object.freeze({ chip: '닫은 창 다시 열기 (⌘⇧T)' });
   let reopenSession = null;
-  const reopenLook = () => document.documentElement.classList.contains('egd-design-virtual');
+  const reopenLook = () => typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true; // Main: the look's class name lives in its module
   function bridgeReopenClosedField(bridgeState) {
     const on = bridgeState?.capabilities?.reopenClosed === true;
     if (on && !reopenSession) {
@@ -6118,7 +6118,7 @@
       const dock = reopenLook() && document.getElementById('egd-dock');
       if (!dock) return;
       const chip = el('button', { type: 'button', class: 'egd-dock-btn egd-reopen-chip', style: { display: 'none' }, title: REOPEN_TEXT.chip, 'aria-label': REOPEN_TEXT.chip,
-        onclick: () => { if (s.chip === chip) reopenNewest(); } }, deskIcon('recovery'));
+        onclick: () => { if (s.chip === chip) reopenNewest(); } }, deskIcon('reopen')); // Main: its own shape; the turning arrow already means 저장된 Board 열기 and 복구 기록 (P13)
       dock.appendChild(chip); s.chip = chip;
       s.timer = window.setTimeout(() => { if (s.chip === chip) reopenClearChip(); }, 8000);
     } catch { /* an unavailable record must never prevent a close */ }
@@ -6382,6 +6382,7 @@
     chevron: [['path', { d: 'm6 9 6 6 6-6' }]],
     alert: [['path', { d: 'M12 3 2.8 20h18.4L12 3Zm0 6v5m0 3v.2' }]],
     recovery: [['path', { d: 'M4 7v5h5m-5 0a8 8 0 1 1 2 6' }]],
+    reopen: [['rect', { x: 8, y: 8, width: 12, height: 12, rx: 2 }], ['path', { d: 'M4 13V6a2 2 0 0 1 2-2h7' }], ['path', { d: 'M10 1.5 13 4l-3 2.5' }]], // round p REOPEN: a window that comes back
     minimap: [['rect', { x: '3', y: '4', width: '18', height: '16', rx: '2' }], ['path', { d: 'M7 8h6v5H7zM15 15h3' }]],
     check: [['path', { d: 'm4 12 5 5L20 6' }]],
     send: [['path', { d: 'M12 19V5m-5 5 5-5 5 5' }]],

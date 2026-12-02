@@ -17,7 +17,8 @@ function world(on = true, look = true) {
     getElementById: id => id === 'egd-dock' ? { appendChild: c => chips.push(c) } : null };
   const window = { addEventListener: (k, f, opts) => { handlers[k] = f; opts.signal.addEventListener('abort', () => delete handlers[k]); },
     setTimeout: (f, ms) => (timers.set(++seq, { f, ms }), seq), clearTimeout: id => timers.delete(id) };
-  const deps = { state, document, window, serializeCardState: c => c.record, persistentEntityGeometry: c => c.geometry,
+  const designVirtualWatch = { isOn: () => look }; // Main: the look is read through its module (the class name lives there)
+  const deps = { state, document, window, designVirtualWatch, serializeCardState: c => c.record, persistentEntityGeometry: c => c.geometry,
     restoreCardFromState: r => { events.push(r); return { ...r, isConnected: true }; }, safeViewportWorldRect: () => ({ left: 0, top: 0, right: 100, bottom: 100 }),
     recordCameraSettleMs: () => 250, talkFxApplied: kind => events.push(kind), markAgendaDirty() {}, deskIcon: k => k,
     el: (tag, props, icon) => ({ ...props, icon, remove() { this.removed = true; } }) };
@@ -61,7 +62,7 @@ test('any visible part leaves the view still; completely outside remembers first
 });
 test('chip is icon only, replaced, expires at 8 s, stale clicks do nothing, using it removes it', () => {
   const w = world(); w.close([w.card('a')]); const old = w.chips[0]; w.close([w.card('b')]); assert.ok(old.removed); old.onclick(); assert.equal(w.events.length, 0);
-  const current = w.chips[1]; assert.equal(current.icon, 'recovery'); assert.equal(current.title, current['aria-label']);
+  const current = w.chips[1]; assert.equal(current.icon, 'reopen'); // Main: its own shape (P13) assert.equal(current.title, current['aria-label']);
   const timer = [...w.timers.values()][0]; assert.equal(timer.ms, 8000); timer.f(); assert.ok(current.removed); assert.equal(w.api.session().stack.length, 2);
   w.close([w.card('c')]); w.chips.at(-1).onclick(); assert.ok(w.chips.at(-1).removed); assert.equal(w.events[0].id, 'c');
 });
