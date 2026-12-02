@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE_COMMIT = '38dd025c';
-const LANE_COMMIT = '__LANE__';
+const LANE_COMMIT = 'ddabd671';
 const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css';
 const css = readFileSync(path.join(appDir, CSS_REL), 'utf8').replace(/\r\n/g, '\n');
 const LOOK_BEGIN = '/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====', LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
