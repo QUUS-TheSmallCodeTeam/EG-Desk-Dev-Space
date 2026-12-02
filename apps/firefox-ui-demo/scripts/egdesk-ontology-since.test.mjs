@@ -10,26 +10,29 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const BASE_COMMIT = '883b679a', LANE_COMMIT = '992ee683';
+const BASE_COMMIT = '851d83bd', LANE_COMMIT = 'fc77b26e3000';
 const JS_REL = 'overlay/JS/eg-desk-surface.uc.js', BRIDGE_REL = 'helper/codex-bridge-server.mjs', ONT_REL = 'overlay/resources/surface/EGDeskSurfaceOntology.mjs', CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css', CHECK_REL = 'helper/egdesk-real-engine-check.mjs';
 const read = rel => readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n');
 const gitFile = (commit, rel) => { try { return execFileSync('git', ['show', `${commit}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); } catch { return null; } };
 const ont = read(ONT_REL), js = read(JS_REL), bridge = read(BRIDGE_REL);
 const section = (text, name) => { const a = `  // EGD-DESIGN-V9-${name}-JS-BEGIN`, b = `  // EGD-DESIGN-V9-${name}-JS-END\n`; const i = text.indexOf(a), j = text.indexOf(b); assert.ok(i >= 0 && j > i, name); return text.slice(i, j + b.length); };
 const SINCE = section(ont, 'ONTOSINCE');
-const LINES = /ontoSince|ontologySince|ONTOLOGY_SINCE|sinceOn|cardShown|settleMs|ONTONEW/;
 
 // ---- a small stand-in for the window (stage, card, boxes) ----
 function makeWorld({ flag = true, look = true, reduce = false, shown = true, boxes = ['a', 'b', 'c', 'd', 'e', 'f', 'g'] } = {}) {
   const st = { shown };
   const calls = { timers: [], observers: 0, classChanges: 0, attrChanges: 0, pan: 0 };
-  let clock = 1_000_000;
+  let clock = Date.parse('2026-12-02T07:38:00Z');
   const root = { classList: { contains: name => look && name === 'egd-design-virtual' }, getAttribute: name => (reduce && name === 'data-egd-motion' ? 'reduce' : null) };
-  const boxNodes = boxes.map(id => ({ dataset: { refId: `ref-${id}` }, conceptId: id, marked: false,
-    classList: { add: () => { calls.classChanges++; boxNodes.find(n => n.dataset.refId === `ref-${id}`).marked = true; }, remove: () => { boxNodes.find(n => n.dataset.refId === `ref-${id}`).marked = false; } } }));
+  const boxNodes = boxes.map(box => {
+    const dataset = typeof box === 'string' ? { refId: 'ref-' + box, conceptId: box } : { ...box };
+    const node = { dataset, conceptId: dataset.conceptId, marked: false };
+    node.classList = { add: cls => { assert.equal(cls, 'egd-ontology-record-mark'); calls.classChanges++; node.marked = true; }, remove: () => { node.marked = false; } };
+    return node;
+  });
   for (const node of boxNodes) { let mark; Object.defineProperty(node.dataset, 'recordMark', { get: () => mark, set: v => { calls.attrChanges++; mark = v; }, configurable: true }); }
   const card = { isConnected: true, _ontologyGraph: null };
-  const view = { getComputedStyle: () => ({ getPropertyValue: () => '190ms' }), IntersectionObserver: class { constructor() { calls.observers++; } observe() {} } };
+  const view = { getComputedStyle: () => ({ getPropertyValue: () => '190ms' }), IntersectionObserver: class { constructor(notify) { calls.observers++; st.intersect = notify; } observe() {} } };
   const stage = { ownerDocument: { documentElement: root, defaultView: view }, closest: () => card, querySelectorAll: () => boxNodes };
   const model = { byRef: new Map(boxNodes.map(n => [n.dataset.refId, { conceptId: n.conceptId }])) };
   const recordLinks = { sinceOn: () => flag, cardShown: () => st.shown, flashMs: () => 1600, settleMs: () => 420 };
@@ -41,43 +44,80 @@ function makeWorld({ flag = true, look = true, reduce = false, shown = true, box
   const runTimers = () => { for (const t of calls.timers.splice(0)) if (t.ms < 1600) t.fn(); };
   return { st, api, stage, card, model, calls, rung, runTimers, tick: ms => { clock += ms; }, now: () => clock };
 }
-const fact = (id, about, at, extra = {}) => ({ changeId: id, kind: 'create_present', at: new Date(at).toISOString(), added: [{ collection: 'nodes', key: id, record: { type: 'fact', about } }], ...extra });
+const fact = (id, about, at, extra = {}) => ({ changeId: id, kind: 'fact_note', at: new Date(at).toISOString(), added: [{ collection: 'nodes', key: id, record: { type: 'fact', about } }], ...extra });
 
 test('helper: added, replaced and taken-back records after the moment; newest wins; order; cap 5; unusable rows skipped', () => {
   const w = makeWorld();
   const { ontoSinceChanged: changed } = w.api;
-  assert.deepEqual(changed([{ conceptId: 'a', at: 100 }, { conceptId: 'b', at: 50 }], 60), [{ conceptId: 'a', at: 100, reverted: false }]);
+  assert.deepEqual(changed([{ refId: 'a', at: 100 }, { refId: 'b', at: 50 }], 60), [{ refId: 'a', at: 100, reverted: false }]);
   // replaced: two records of one concept after the moment give one entry at the newer time
-  assert.deepEqual(changed([{ conceptId: 'a', at: 100 }, { conceptId: 'a', at: 200 }], 60), [{ conceptId: 'a', at: 200, reverted: false }]);
+  assert.deepEqual(changed([{ refId: 'a', at: 100 }, { refId: 'a', at: 200 }], 60), [{ refId: 'a', at: 200, reverted: false }]);
   // taken back after the moment
-  assert.deepEqual(changed([{ conceptId: 'a', at: 10, revertedAt: 300 }], 60), [{ conceptId: 'a', at: 300, reverted: true }]);
+  assert.deepEqual(changed([{ refId: 'a', at: 10, revertedAt: 300 }], 60), [{ refId: 'a', at: 300, reverted: true }]);
   // recorded and taken back after the moment: the later moment counts
-  assert.deepEqual(changed([{ conceptId: 'a', at: 100, revertedAt: 300 }], 60), [{ conceptId: 'a', at: 300, reverted: true }]);
+  assert.deepEqual(changed([{ refId: 'a', at: 100, revertedAt: 300 }], 60), [{ refId: 'a', at: 300, reverted: true }]);
   // ISO times and order of change
   const iso = ms => new Date(ms).toISOString();
-  assert.deepEqual(changed([{ conceptId: 'x', at: iso(300) }, { conceptId: 'y', at: iso(200) }], 100).map(i => i.conceptId), ['y', 'x']);
+  assert.deepEqual(changed([{ refId: 'x', at: iso(300) }, { refId: 'y', at: iso(200) }], 100).map(i => i.refId), ['y', 'x']);
   // not after the moment (equal), no time, no concept
-  assert.deepEqual(changed([{ conceptId: 'a', at: 100 }, { conceptId: 'b' }, { at: 500 }, { conceptId: '', at: 500 }, { conceptId: 'c', at: 'not a time' }, null, 7], 100), []);
+  assert.deepEqual(changed([{ refId: 'a', at: 100 }, { refId: 'b' }, { at: 500 }, { refId: '', at: 500 }, { refId: 'c', at: 'not a time' }, null, 7], 100), []);
   // cap 5, the 5 newest, in the order they changed
-  const many = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((id, i) => ({ conceptId: id, at: 1000 + i }));
-  assert.deepEqual(changed(many, 0).map(i => i.conceptId), ['c', 'd', 'e', 'f', 'g']);
-  assert.deepEqual(changed(many, 0, 5, id => id !== 'g').map(i => i.conceptId), ['b', 'c', 'd', 'e', 'f']);
+  const many = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((id, i) => ({ refId: id, at: 1000 + i }));
+  assert.deepEqual(changed(many, 0).map(i => i.refId), ['c', 'd', 'e', 'f', 'g']);
   assert.deepEqual(changed(null, 0), []);
   assert.deepEqual(changed(many, NaN), []);
 });
 
-test('log rows: the concept of a fact, of a created concept, of a moved occurrence; rows without a concept give none', () => {
-  const w = makeWorld();
-  const graph = { nodes: [{ id: 'f1', type: 'fact', about: 'ram' }, { id: 'ram', type: 'concept' }], membrainLog: [
-    fact('f1', undefined, 1000), // the concept comes from the graph node
-    { kind: 'create_present', at: new Date(2000).toISOString(), added: [{ collection: 'nodes', key: 'gpu', record: { type: 'concept', label: 'GPU' } }, { collection: 'nodes', key: 's1', record: { type: 'snapshot', snapshotId: 's' } }] },
-    { kind: 'change', at: new Date(3000).toISOString(), changes: [{ collection: 'occurrences', before: { conceptId: 'a' }, after: { conceptId: 'ssd' } }] },
-    { kind: 'change', at: new Date(4000).toISOString(), subjectId: 'ram', revertedAt: new Date(5000).toISOString() },
-    { kind: 'change', at: new Date(6000).toISOString() }, null, 'x'] };
-  const rows = w.api.ontoSinceLogRows(graph);
-  assert.deepEqual(rows.map(r => r.conceptId), ['ram', 'gpu', 'ssd', 'ram']);
-  assert.equal(rows[3].revertedAt, new Date(5000).toISOString());
-  assert.deepEqual(w.api.ontoSinceLogRows(null), []);
+// Relevant fields of Main's observed rows and SVG boxes. Snapshot subject and display concept are deliberately different.
+const boxes = [
+  ['present.company-server.computer', 'computer'], ['present.company-server', 'server'], ['present.server', 'server'],
+  ['present.server.computer', 'computer'], ['future.server', 'server'], ['future.server.computer', 'computer'],
+].map(([refId, conceptId]) => ({ refId, conceptId }));
+const realRows = [
+  { changeId: 'chg-919525d5bdfa55ad', at: '2026-12-02T07:38:44.260Z', kind: 'fact_note', subjectId: null, snapshotId: null, aboutConceptId: 'disk' },
+  { changeId: 'chg-6350295a2bf7c207', at: '2026-12-02T07:39:59.956Z', kind: 'place_topics', subjectId: 'board:agenda-mx4lu91w-nd7d', snapshotId: null,
+    changes: [{ collection: 'edges', key: 'server:discussed_at:board:agenda-mx4lu91w-nd7d' }] },
+  { changeId: 'chg-2c24c8debab2ef11', at: '2026-12-02T07:40:14.229Z', kind: 'create_present', subjectId: 'company-server', snapshotId: 'company-server@present-2', provenance: { auto: true } },
+];
+
+test('real reload off screen and settled return: only the changed subject box rings once', () => {
+  const w = makeWorld({ boxes });
+  w.model.byRef.clear(); // the SVG itself supplies both identities
+  w.api.ontoSinceDraw(w.stage, { membrainLog: [] }, w.model);
+  w.st.shown = false; w.tick(140_000);
+  const graph = { membrainLog: realRows };
+  w.card._ontologyGraph = graph;
+  w.api.ontoSinceDraw(w.stage, graph, w.model);
+  w.st.intersect(); w.runTimers(); assert.equal(w.calls.classChanges, 0);
+  w.st.shown = true; w.st.intersect(); w.runTimers();
+  const marks = () => w.stage.querySelectorAll().filter(n => n.marked).map(n => [n.dataset.refId, n.dataset.recordMark]);
+  assert.deepEqual(marks(), [['present.company-server', 'recorded']]);
+  w.st.intersect(); w.runTimers(); assert.equal(w.calls.classChanges, 1);
+  w.tick(1000); graph.membrainLog = [{ ...realRows[2], revertedAt: new Date(w.now()).toISOString() }];
+  w.api.ontoSinceDraw(w.stage, graph, w.model);
+  assert.deepEqual(marks(), [['present.company-server', 'reverted']]);
+});
+
+test('log targets follow the store: facts, snapshot phases, exact replaced parts, seed rows and place bookkeeping', () => {
+  function targets(entry, extra = {}) {
+    const w = makeWorld({ boxes, reduce: true });
+    const graph = { membrainLog: [], ...extra };
+    w.api.ontoSinceDraw(w.stage, graph, w.model); w.tick(200_000);
+    graph.membrainLog.push({ at: w.now(), ...entry }); w.api.ontoSinceDraw(w.stage, graph, w.model);
+    return w.stage.querySelectorAll().filter(n => n.marked).map(n => n.dataset.refId);
+  }
+  for (const entry of realRows.slice(0, 2)) assert.deepEqual(targets(entry), []);
+  assert.deepEqual(targets({ ...realRows[2], at: null }), []);
+  for (const kind of ['create_plan', 'change', 'complete', 'cancel', 'agent_note']) {
+    assert.deepEqual(targets({ kind, subjectId: 'server', snapshotId: 'server@future-2' }), ['future.server']);
+  }
+  assert.deepEqual(targets({ kind: 'create_past', subjectId: 'server', snapshotId: 'server@past' },
+    { snapshots: [{ snapshotId: 'server@past', rootRef: 'present.server' }] }), ['present.server']);
+  assert.deepEqual(targets({ kind: 'fact_note', subjectId: 'company-server', aboutConceptId: 'computer' }), boxes.filter(b => b.conceptId === 'computer' || b.refId === 'present.company-server').map(b => b.refId));
+  const part = { collection: 'occurrences', key: 'future.server.computer', before: { conceptId: 'ssd' }, after: { conceptId: 'computer' } };
+  assert.deepEqual(targets({ kind: 'change', subjectId: 'server', snapshotId: 'server@future', changes: [part] }), ['future.server.computer']);
+  assert.deepEqual(targets({ kind: 'seed_import', changes: [part] }), ['future.server.computer']);
+  assert.deepEqual(targets({ kind: 'place_sync', changes: [part] }), []);
 });
 
 test('the first sight rings nothing; seen, a record, seen again rings exactly the new concept (once)', () => {
@@ -194,10 +234,19 @@ test('flag off is identical to the base commit outside the lane\'s marked sectio
   if (Object.values(lane).some(v => !v)) return t.skip('lane commit not in this checkout');
   if (Object.values(base).some(v => !v)) return t.skip('base commit not in this checkout');
   for (const rel of files) {
-    const stripped = lane[rel].replace(/ {2}\/\/ EGD-DESIGN-V9-ONTOSINCE-JS-BEGIN[\s\S]*? {2}\/\/ EGD-DESIGN-V9-ONTOSINCE-JS-END\n/, '').split('\n').filter(line => !LINES.test(line)).join('\n');
-    assert.equal(stripped, base[rel].split('\n').filter(line => !LINES.test(line)).join('\n'), rel);
+    const outside = text => rel === ONT_REL ? text.replace(section(text, 'ONTOSINCE'), '') : text;
+    assert.equal(outside(lane[rel]), outside(base[rel]), rel);
   }
   assert.equal(lane[CSS_REL], base[CSS_REL], 'the ring is the existing record-mark CSS; no new CSS');
+});
+
+test('the actual render function can resolve the since hook in its zone', () => {
+  const opening = 'function renderOntologyMap(stage, graph, localState) {';
+  const instrumented = ont.replace('export function', 'function')
+    .replace(opening, opening + " return typeof ontoSinceDraw;")
+    .replace('return { spawnOntologyMapCard };', 'return { renderOntologyMap };');
+  const zone = new Function(instrumented + '\nreturn createOntologyZone({});')();
+  assert.equal(zone.renderOntologyMap(), 'function');
 });
 
 test('the section sits outside the window-log block (that block holds no timer of its own)', () => {
