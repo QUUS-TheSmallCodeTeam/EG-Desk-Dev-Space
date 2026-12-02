@@ -11687,6 +11687,7 @@
     const label = viewportBoardLabel();
     if (agendaName.textContent !== label.text) agendaName.textContent = label.text;
     if (agendaName.title !== label.title) agendaName.title = label.title;
+    if (typeof boardOpenFxPaintName === 'function') boardOpenFxPaintName(agendaName); // V9-BOARDOPENFX: continues the mark of a Board opened by talk
   }
 
   // Camera frames call this; the name follows the camera at most every 120ms.
@@ -13931,6 +13932,7 @@
 
   function renderBoardRail(list, rows, focusedBoardId = null) {
     list.replaceChildren(...rows.map(boardRailChip));
+    if (typeof boardOpenFxPaintRail === 'function') boardOpenFxPaintRail(list); // V9-BOARDOPENFX: continues the mark of a Board opened by talk
     list.hidden = rows.length === 0;
     if (focusedBoardId != null) Array.from(list.children).find(chip => chip.dataset.boardId === focusedBoardId)?.focus();
   }
@@ -14705,8 +14707,32 @@
     try {
       const boardId = typeof result?.boardId === 'string' ? result.boardId : '';
       if (!boardId || !boardOpenTalkFacts().boards.some(board => board.id === boardId)) return false;
-      return switchAgenda(boardId) !== false;
+      const before = typeof activeBoardIdNow === 'function' ? activeBoardIdNow() : null;
+      const opened = switchAgenda(boardId) !== false;
+      if (opened && typeof boardOpenFxMark === 'function') boardOpenFxMark(before, boardId);
+      return opened;
     } catch { return false; }
+  }
+  // Lane BOARDOPENFX: the two places that change when a Board is opened by talking (the top bar's Board name and the opened Board's rail chip) are marked once with the TALKFX mark.
+  // Both are drawn a moment after the switch (the name by the camera follow, the chip by the rail sync), so the mark is asked here and painted by those draws (talkFxPaint continues it).
+  // Nothing is moved, no camera, no sentence; the Board that was already in view marks nothing; look off: mark() returns before any write.
+  function boardOpenFxMark(before, boardId) {
+    try {
+      if (typeof talkFx !== 'function' || activeBoardIdNow() === before) return false;
+      const fx = talkFx();
+      if (!fx) return false;
+      const name = fx.mark('boardopen/name');
+      const chip = fx.mark(`boardopen/chip/${boardId}`);
+      if (typeof scheduleViewportBoardSync === 'function') scheduleViewportBoardSync();
+      return name || chip;
+    } catch { return false; }
+  }
+  function boardOpenFxPaintName(element) { try { if (typeof talkFxPaint === 'function') talkFxPaint(element, 'boardopen/name'); } catch {} return element; }
+  function boardOpenFxPaintRail(list) {
+    try {
+      if (typeof talkFxPaint !== 'function' || !list?.children) return;
+      for (const chip of Array.from(list.children)) if (chip?.dataset?.boardId) talkFxPaint(chip, `boardopen/chip/${chip.dataset.boardId}`);
+    } catch {}
   }
   // Called by the chat draw for every draw of a turn: only a turn seen running here is asked once it is finished (an old turn found finished is never judged against today's screen).
   function boardOpenTalkDraw(codex, run, activeThread) {
