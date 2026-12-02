@@ -293,6 +293,33 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
       fields.attribute = text(op.attribute, 100)
       fields.value = literal(text(op.value, 500), true)
       requireFit(fields.value, 'unquoted_value')
+      // A single new scalar cannot express which of two machines changed from one value to another.
+      // Use the whole cited fresh turn, not only the fragment a writer volunteered. Exact replacement still uses value_change.
+      if (
+        kind === 'fact' &&
+        allowed.snapshots.some(
+          (other) =>
+            other.subjectId === s.subjectId &&
+            other.snapshotId !== s.snapshotId &&
+            other.occurrences.some((o) => o.conceptId === part.conceptId),
+        )
+      ) {
+        const scalar = /^(\d+(?:[.,]\d+)?)\s*([\p{L}%]+)$/u.exec(fields.value)
+        if (scalar) {
+          const quantities = new Set()
+          for (const t of turns.filter((t) => freshIds.includes(t.id) && evidence.some((e) => e.turnId === t.id))) {
+            for (const m of t.text.matchAll(/(\d+(?:[.,]\d+)?)\s*([a-zA-Z%]+)/gu)) {
+              if (m[2].toLowerCase() === scalar[2].toLowerCase()) quantities.add(m[1])
+            }
+          }
+          if (quantities.size > 1 && quantities.has(scalar[1])) {
+            entry.kind = 'dream_hold'
+            entry.about = part.refId
+            entry.reason = 'shared_part_multiple_values'
+            return { entry }
+          }
+        }
+      }
       fields.time = op.time == null ? null : text(op.time, 100)
       const matching = graph.nodes.filter(
         (n) =>

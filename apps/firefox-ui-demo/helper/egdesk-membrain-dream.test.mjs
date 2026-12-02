@@ -304,3 +304,16 @@ test('completed events cannot be stored as present, and assumed values have no s
     ['not_attributed', 'not_attributed'],
   )
 })
+
+test('shared part: a multi-value change cannot bypass exact supersession as a single new scalar even with cropped evidence', async (t) => {
+  const { db, send } = fixture(t)
+  await send('32GB or 64GB on the company server RAM', [
+    { kind: 'fact', ...present, attribute: 'capacity', value: '64GB', evidence: [{ turnId: 't1', quote: '64GB' }] },
+  ])
+  assert.equal(db.changeLog().at(-1).kind, 'dream_hold')
+  assert.equal(db.changeLog().at(-1).reason, 'shared_part_multiple_values')
+  assert.equal(
+    db.readGraph().nodes.some((n) => n.type === 'fact' && n.value === '64GB'),
+    false,
+  )
+})
