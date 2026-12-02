@@ -365,3 +365,14 @@ test('c32: the revision hedge is 9 s inside the unchanged 25 s deadline: above e
   await w.chat.reviseOnFork(run, 'd', 'n', null, [])
   assert.deepEqual(seen, [{ hedgeMs: 9000, timeoutMs: 25000 }], 'the product call: hedge 9 s, deadline 25 s')
 })
+
+test('dream writer: strict fresh ephemeral, no parent fork and never a saved-turn fallback',async()=>{
+  for(const reply of [{ephemeral:true,path:null},{ephemeral:false},{},{ephemeral:true,path:'/synthetic/rollout.jsonl'}]){
+    const turns=createInternalTurns(),engine=mockEngine(turns)
+    engine.startThread=async body=>{engine.calls.push(['start',body]);return {thread:{id:'private',...reply}}}
+    const opts={engine,parentThreadId:'person-thread',text:'synthetic',fresh:FRESH,freshOnly:true,requireEphemeral:true}
+    if(reply.ephemeral===true&&!reply.path){await turns.run(opts);assert.deepEqual(kinds(engine),['start','turn','release'])}
+    else{await assert.rejects(turns.run(opts),{code:'INTERNAL_TURN_FAILED'});assert.deepEqual(kinds(engine),['start','release'])}
+    assert.equal(engine.calls[0][1].ephemeral,true)
+  }
+})

@@ -79,6 +79,12 @@ export function dreamSlice(graph, window, profile) {
           claim,
           concept,
           definition,
+          topic,
+          statement,
+          source,
+          mode,
+          statedTimeSlice,
+          recurrence,
           supersededBy,
         }) => ({
           id,
@@ -98,6 +104,12 @@ export function dreamSlice(graph, window, profile) {
           claim,
           concept,
           definition,
+          topic,
+          statement,
+          source,
+          mode,
+          statedTimeSlice,
+          recurrence,
           supersededBy,
         }),
       ),
@@ -125,6 +137,8 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
       'value_change',
       'correction',
       'new_thing',
+      'source_statement',
+      'world_observation',
       'plan_progress',
       'schedule',
       'event',
@@ -299,6 +313,82 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
       supersede(prior)
     }
     entry.subjectId = subjectId
+  } else if (kind === 'source_statement' || kind === 'world_observation') {
+    const direct = kind === 'world_observation',
+      topic = text(op.topic, 160),
+      statement = text(op.statement, 1000)
+    // The topic may have been established by a preceding operation or turn. Only reuse the exact host-owned subject in this room/scope.
+    const knownTopic =
+      direct &&
+      graph.nodes.some(
+        (n) =>
+          n.id === 'dream-' + digest(JSON.stringify([profile, conversationId, 'world_subject', topic])) &&
+          n.type === 'world_subject' &&
+          n.label === topic &&
+          nodeVisibleTo(n, profile),
+      )
+    requireFit(
+      (knownTopic || evidence.some((e) => e.quote.includes(topic))) &&
+        evidence.some((e) => freshIds.includes(e.turnId) && e.quote.includes(statement)),
+      'unquoted_statement',
+    )
+    requireFit(
+      (direct ? !op.source && !op.mode : op.mode === 'reported') &&
+        (direct ? ['past', 'present', 'future'] : ['past', 'present', 'future', 'unknown']).includes(op.timeSlice) &&
+        ['physical', 'virtual'].includes(op.layer),
+      'invalid_statement',
+    )
+    const ensure = (type, label, scopeId = conversationId) => {
+      const key = 'dream-' + digest(JSON.stringify([profile, scopeId, type, label]))
+      if (!graph.nodes.some((n) => n.id === key) && !entry.added.some((r) => r.key === key))
+        make(key, type, label, label, { layer: op.layer })
+      return key
+    }
+    if (direct) {
+      requireFit(
+        !allowed.snapshots.some((s) =>
+          s.occurrences.some((o) => [o.label, o.conceptId].some((l) => l && norm(topic).includes(norm(l)))),
+        ),
+        'use_scoped_fact',
+      )
+      requireFit(op.parts === undefined || (Array.isArray(op.parts) && op.parts.length <= 20), 'invalid_parts')
+      const parts = [...new Set((op.parts ?? []).map((v) => text(v, 100)))]
+      requireFit(
+        parts.every((p) => evidence.some((e) => e.quote.includes(p))),
+        'unquoted_part',
+      )
+      const subjectId = ensure('world_subject', topic)
+      entry.subjectId = subjectId
+      make(id, 'fact', topic, statement, {
+        topic,
+        subjectId,
+        about: subjectId,
+        value: statement,
+        timeSlice: op.timeSlice,
+        layer: op.layer,
+      })
+      link(id, 'about', subjectId)
+      for (const p of parts) {
+        const partId = ensure('world_part', p, subjectId)
+        link(id, 'includes-part', partId)
+      }
+    } else {
+      const source = text(op.source, 160)
+      requireFit(
+        evidence.some((e) => e.quote.includes(source)),
+        'unquoted_source',
+      )
+      const carrier = ensure('statement_source', source)
+      make(id, 'source_statement', topic, statement, {
+        topic,
+        statement,
+        source,
+        mode: 'reported',
+        statedTimeSlice: op.timeSlice,
+        layer: op.layer,
+      })
+      link(carrier, 'states', id)
+    }
   } else if (kind === 'new_thing') {
     const label = text(op.label, 120)
     requireFit(quotes.includes(label), 'unquoted_label')
