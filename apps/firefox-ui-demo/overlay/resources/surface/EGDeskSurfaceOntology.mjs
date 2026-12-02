@@ -197,6 +197,63 @@ export function createOntologyZone(deps) {
     return marks;
   }
   // EGD-DESIGN-V9-CONFLICTVIS-JS-END
+  // EGD-DESIGN-V9-CONFLICTLINK-JS-BEGIN
+  // Lane CONFLICT2 (philosophy P10, P15, P17). A record row of the window log whose fact was replaced (the graph node carries supersededBy, the mark lane ONTOCONFLICT writes) is marked superseded
+  // so the canonical look draws it quieter; with the flag EGDESK_ONTOLOGY_LOG_LINK (the bridge marks the graph logLink: true; default off) the row's name is a quiet link (role=link, Enter/Space) to its fact:
+  // the window's own selection opens the concept the fact is about, the graph view of this window is centred on it (its own camera, never the Desk camera, no card moves) and the concept box and the
+  // fact row ring once for the record-mark moment. Facts come from the graph only (nodes, the log entry's added fact node); nothing is stored. No new words.
+  function logLinkEntryFact(graph, entry) {
+    const added = (Array.isArray(entry?.added) ? entry.added : []).find((item) => item?.collection === 'nodes' && item.record?.type === 'fact' && typeof item.key === 'string');
+    if (!added) return null;
+    return (Array.isArray(graph?.nodes) ? graph.nodes : []).find((node) => node?.id === added.key && node.type === 'fact') || null;
+  }
+  // Read-time marks of one log row: { factId, factAbout, superseded }; {} for an entry that holds no fact the graph still has.
+  function logLinkRowMarks(graph, entry) {
+    const node = logLinkEntryFact(graph, entry);
+    if (!node) return {};
+    const out = {};
+    if (typeof node.supersededBy === 'string' && node.supersededBy) out.superseded = true;
+    if (graph?.logLink === true && typeof node.about === 'string' && node.about) { out.factId = String(node.id); out.factAbout = node.about; }
+    return out;
+  }
+  function logLinkRowMark(line, row) {
+    if (row?.superseded !== true) return;
+    line.className += ' egd-ontology-window-log-row-superseded';
+    try { line.dataset.conflict = 'superseded'; } catch { /* a plain element */ }
+  }
+  function logLinkFactRow(row, fact, graph) {
+    if (graph?.logLink === true) { try { row.dataset.factId = fact.id; } catch { /* a plain element */ } }
+  }
+  // The row's name (target and detail): the link when the row has a fact whose concept has a place in this window; otherwise the same span as before.
+  function logLinkTarget(row, text, model, localState, rerender) {
+    if (!row?.factId || !text || !lintGoOccurrence(model, localState, row.factAbout)) return el('span', {}, text);
+    return recordQuietLink(text, row.snippet || text, 'ontology-log-link', { factId: row.factId }, () => logLinkFocus(model, localState, row.factId, row.factAbout, rerender));
+  }
+  function logLinkFocus(model, localState, factId, aboutId, rerender) {
+    const target = lintGoOccurrence(model, localState, aboutId);
+    if (!target) return false;
+    selectOntologyOccurrence(localState, model, target.refId);
+    const camera = getOntologyCamera(localState);
+    camera.x = 0; camera.y = 0;
+    let flashMs = 1600;
+    try { const ms = recordLinks?.flashMs?.(); if (Number.isFinite(ms)) flashMs = ms; } catch { /* the default moment */ }
+    localState.logLinkMark = { conceptIds: new Set([aboutId]), factId, flashUntil: Date.now() + flashMs, markTimer: false };
+    rerender();
+    return true;
+  }
+  function logLinkMarkDraw(stage, model, localState) {
+    const mark = localState.logLinkMark;
+    if (!mark) return;
+    if (!(Date.now() < mark.flashUntil)) { localState.logLinkMark = null; return; }
+    try {
+      for (const node of Array.from(stage.querySelectorAll('.egd-ontology-v2-box'))) {
+        const occurrence = model.byRef.get(node.dataset?.refId);
+        if (occurrence && mark.conceptIds.has(occurrence.conceptId)) markRecordItem(stage, node, mark);
+      }
+      for (const row of Array.from(stage.querySelectorAll('.egd-ontology-window-log-fact'))) if (row.dataset?.factId === mark.factId) markRecordItem(stage, row, mark);
+    } catch { /* marking is display only */ }
+  }
+  // EGD-DESIGN-V9-CONFLICTLINK-JS-END
   // The facts attached to a concept (type 'fact', about = the concept): the person's words, when (from the fact_note log entry), and common / Agent-only.
   function windowLogFacts(graph, conceptId, now = Date.now()) {
     if (typeof conceptId !== 'string' || !conceptId) return [];
@@ -267,6 +324,7 @@ export function createOntologyZone(deps) {
         target: String(target), detail, source, snippet: typeof provenance.messageSnippet === 'string' ? provenance.messageSnippet : '',
         when: windowLogAgo(at, now), reverted: Boolean(entry.revertedAt), canRevert: graph?.windowLog === true && !entry.revertedAt && newest === entry,
         subjectId: String(entry.subjectId ?? ''),
+        ...(typeof logLinkRowMarks === 'function' ? logLinkRowMarks(graph, entry) : {}),
         // Lane ONTOLINK: the turn this entry stored, only while the bridge marks the graph (AUTO on). typeof: a test evaluates this block on its own, without the zone's deps.
         ...(graph?.recordLinks === true && typeof recordLinks !== 'undefined' && typeof recordLinks?.sourceOf === 'function' ? (() => { let from = null; try { from = recordLinks.sourceOf(entry); } catch { from = null; } return from ? { from } : {}; })() : {}),
       };
@@ -1988,6 +2046,7 @@ export function createOntologyZone(deps) {
     }
     if (graph?.windowLog === true) appendWindowLog(stage, viewGraph, model, localState, rerender, graph);
     if (localState.lintMark) markLintEnds(stage, model, localState); // round o LINTGO: only after a lint link set it
+    if (localState.logLinkMark && typeof logLinkMarkDraw === 'function') logLinkMarkDraw(stage, model, localState); // lane CONFLICT2: only after a log row link set it
     // Lane ONTOLINK: nothing here runs unless a receipt link set recordFocus (flag EGDESK_MEMBRAIN_AUTO)
     if (localState.recordFocus) {
       const focus = localState.recordFocus;
@@ -2077,6 +2136,7 @@ export function createOntologyZone(deps) {
         ...(() => {
           const rowFor = (fact) => {
             const row = el('div', { role: 'listitem', class: 'egd-ontology-window-log-fact', title: fact.value }, fact.text);
+            if (typeof logLinkFactRow === 'function') logLinkFactRow(row, fact, graph);
             const asOf = factAsOfNode(fact, linkText);
             if (asOf) row.appendChild(asOf);
             return row;
@@ -2100,8 +2160,9 @@ export function createOntologyZone(deps) {
       const list = el('div', { class: 'egd-ontology-window-log-list', role: 'list', 'aria-label': T.title, data: { testid: 'ontology-log-list' } });
       for (const row of rows) {
         const line = el('div', { role: 'listitem', class: `egd-ontology-window-log-row${row.reverted ? ' egd-ontology-window-log-row-reverted' : ''}`, data: { changeId: row.changeId, kind: row.kind }, title: row.snippet },
-          el('strong', {}, row.kindLabel), ' ', el('span', {}, [row.target, row.detail].filter(Boolean).join(' · ')), ' ',
+          el('strong', {}, row.kindLabel), ' ', (typeof logLinkTarget === 'function' ? logLinkTarget(row, [row.target, row.detail].filter(Boolean).join(' · '), model, localState, rerender) : el('span', {}, [row.target, row.detail].filter(Boolean).join(' · '))), ' ',
           el('small', {}, `${row.when} · ${row.source}`));
+        if (typeof logLinkRowMark === 'function') logLinkRowMark(line, row);
         if (row.reverted) line.appendChild(el('em', {}, ` ${T.reverted}`));
         else if (row.canRevert) {
           line.appendChild(el('button', { type: 'button', class: 'egd-ontology-window-log-revert', data: { testid: 'ontology-log-revert' }, ...(localState.logBusy === row.changeId ? { disabled: true } : {}),

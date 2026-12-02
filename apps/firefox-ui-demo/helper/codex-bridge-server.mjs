@@ -935,7 +935,9 @@ const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBi
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG=on, default off): the window's MemBrain log and its revert path.
   windowLog: () => process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on',
   // Round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT=on, default off): GET /ontology/lint and the findings on the graph for the window log.
-  lint: () => process.env.EGDESK_ONTOLOGY_LINT === 'on' })
+  lint: () => process.env.EGDESK_ONTOLOGY_LINT === 'on',
+  // Lane CONFLICT2 (EGDESK_ONTOLOGY_LOG_LINK=on, default off; only with the window log): a log row names its fact and links to it on the window's graph.
+  logLink: () => process.env.EGDESK_ONTOLOGY_LOG_LINK === 'on' })
 const handleMemoryEvidenceHttp = createMemoryEvidenceHttpHandler({ port: BRIDGE_PORT,
   ensureAuth: hints => ensureChatAuth(hints, { allowIsolated: true, requireClientPair: true }),
   resolveDm: hints => chat.memoryDmAuthority(hints), captures: contextStore, getEvidence: getMemoryEvidence,
@@ -1576,6 +1578,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(talkResultsOn() ? { talkResultsToEngine: true } : {}),
         // Flag EGDESK_ONTOLOGY_LINT (default off): the ontology window log lists the store's structure findings (read-only; GET /ontology/lint).
         ...(process.env.EGDESK_ONTOLOGY_LINT === 'on' ? { ontologyLint: true } : {}),
+        // Flag EGDESK_ONTOLOGY_LOG_LINK (default off; with EGDESK_ONTOLOGY_WINDOW_LOG): a record row of the ontology window log is a quiet link to its fact on the window's graph.
+        ...(process.env.EGDESK_ONTOLOGY_LOG_LINK === 'on' && process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on' ? { ontologyLogLink: true } : {}),
         // Flag EGDESK_MEMORY_USED_MARK (default off): the screen marks the newest answer of an Agent DM that received memory rows (one '/memory-evidence/state' read per finished answer).
         ...(process.env.EGDESK_MEMORY_USED_MARK === 'on' ? { memoryUsedMark: true } : {}),
         // Flag EGDESK_MEMORY_SOURCE_LINK (default off): a '기억 근거' row that was delivered to exactly one saved answer links back to that answer.
