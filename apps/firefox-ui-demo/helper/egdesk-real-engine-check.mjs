@@ -92,6 +92,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_MEMORY_SOURCE_LINK', // round p (MEMSOURCE2): the evidence route adds a source to rows delivered to exactly one saved answer and the panel links them; no chat runtime effect, default off
            'EGDESK_LONG_WAIT_LINE', // round p (LONGWAIT): a screen-only capability (the elapsed line on File and Terminal cards), no chat runtime effect, default off
            'EGDESK_JUMP_BACK', // round p (JUMPBACK): a screen-only capability (three explicit jumps remember the view they leave and the back button is reached by one dot); no chat runtime effect, default off
+           'EGDESK_SPAWN_BACK', // round p (SPAWNBACK): a screen-only capability (an untouched card made from the Dock and closed with its dot sends the camera back); no chat runtime effect, default off
            'EGDESK_ONTOLOGY_LOG_LINK', // round p (CONFLICT2): the Ontology window's record rows link to their fact on the window's own graph; no chat runtime effect, default off
            'EGDESK_BOARD_AGENTS', // round i (L65): a screen-only capability, no chat runtime effect
            'EGDESK_BOARD_DRAW', // round i (L64): a screen-only capability, no chat runtime effect

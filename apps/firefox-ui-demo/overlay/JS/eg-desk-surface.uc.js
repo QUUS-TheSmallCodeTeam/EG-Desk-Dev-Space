@@ -6042,6 +6042,76 @@
     } catch { return false; }
   }
   // EGD-DESIGN-V9-JUMPBACK-JS-END
+  // EGD-DESIGN-V9-SPAWNBACK-JS-BEGIN (round p batch 12 lane SPAWNBACK; philosophy Desk experience first / P11 / P17; flag EGDESK_SPAWN_BACK, capability spawnBack, default off):
+  // a stray press on the Dock (or a 새 카드 menu row) makes a card and the camera follows it (revealPlacedCanvasCard). When that card is closed with its 창 닫기 dot while still untouched and the
+  // camera is still where the reveal put it, the camera glides back to where it was before the spawn (the existing camera move). The glide is the explanation: no words, no new motion.
+  // Kept in memory on the card only (card._spawnBack), nothing stored. The first touch (an edit, a paste or drop, a move or resize, a Browser that went to another page, a Chat that has a message
+  // it did not have) drops it. Any doubt: touched. Flag off: no key, no listener, no state. Other cards, the back button, talk-made memos, Agent, Board and restore closes are never touched.
+  function bridgeSpawnBackField(bridgeState) {
+    const on = bridgeState?.capabilities?.spawnBack === true;
+    return on || state.codex?.spawnBackUi !== undefined ? { spawnBackUi: on } : {};
+  }
+  const spawnBackOn = () => state.codex?.spawnBackUi === true;
+  let spawnBackIntent = false;
+  // The person pressed a Dock button or a 새 카드 row: for the rest of this click only, a reveal is a person-made spawn.
+  function spawnBackIntentBegin(id) {
+    if (!spawnBackOn() || !['browser', 'terminal', 'memo', 'chat'].includes(id)) return false;
+    spawnBackIntent = true;
+    Promise.resolve().then(() => { spawnBackIntent = false; });
+    return true;
+  }
+  const spawnBackWant = () => spawnBackIntent === true && spawnBackOn();
+  const spawnBackCamera = () => ({ pan: { x: state.panTarget.x, y: state.panTarget.y }, zoom: state.zoomTarget });
+  const spawnBackGeometry = card => { const r = persistentEntityGeometry(card); return [r.x, r.y, r.width, r.height].join(','); };
+  const spawnBackPage = card => {
+    const raw = card._browserState?.uri;
+    if (typeof raw !== 'string') return null;
+    try { const url = new URL(raw); url.hash = ''; return url.href.replace(/\/$/, ''); } catch { return raw; }
+  };
+  const spawnBackMessages = card => card.querySelector?.('.egd-codex-messages')?.children.length ?? null;
+  // Called at the start of the reveal's timer with the camera before the spawn: the camera the reveal moved to is read once the reveal has run.
+  function spawnBackSettle(card, before) {
+    if (!spawnBackOn() || !card || !before) return;
+    const was = { pan: { x: before.x, y: before.y }, zoom: before.zoom };
+    const start = spawnBackCamera();
+    if (!ViewportExtras.sameCamera(start, was)) return; // the person moved the camera meanwhile: nothing was a reveal of ours
+    Promise.resolve().then(() => {
+      try {
+        if (!card.isConnected || card._spawnBack) return;
+        const after = spawnBackCamera();
+        if (ViewportExtras.sameCamera(after, was)) return; // the camera did not move: nothing to undo
+        const track = { before: was, after, rect: spawnBackGeometry(card), page: spawnBackPage(card), messages: spawnBackMessages(card),
+          kind: card.dataset?.deskWindowKind || '', dot: false, abort: new AbortController() };
+        card._spawnBack = track;
+        const drop = () => { track.abort.abort(); if (card._spawnBack === track) delete card._spawnBack; };
+        const opts = { capture: true, signal: track.abort.signal };
+        for (const type of ['input', 'beforeinput', 'paste', 'drop']) card.addEventListener(type, drop, opts);
+        card.addEventListener('keydown', ev => { if (!['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Tab', 'Escape'].includes(ev.key)) drop(); }, opts);
+        card.addEventListener('click', ev => {
+          if (!ev.target?.closest?.('.egd-card-dot-close')) return;
+          track.dot = true;
+          Promise.resolve().then(() => { track.dot = false; });
+        }, opts);
+      } catch { /* no tracker: nothing to undo */ }
+    });
+  }
+  // Right before the card goes away through closeCanvasCard: the person's red dot, an untouched card, the camera still on the reveal's view.
+  function spawnBackOnClose(card) {
+    const track = card?._spawnBack;
+    if (!track) return false;
+    try {
+      track.abort.abort(); delete card._spawnBack;
+      if (!spawnBackOn() || track.dot !== true || state.cardFullscreen?.cardId || state.agenda?.restoreInProgress || state.surface?.restoring) return false;
+      if (spawnBackGeometry(card) !== track.rect) return false;
+      if (track.kind === 'memo' && card.querySelector('.egd-memo-text')?.value !== '') return false;
+      if (track.kind === 'browser' && (track.page === null || spawnBackPage(card) !== track.page || (card._browserState?.history?.length ?? 1) > 1)) return false;
+      if (track.kind === 'chat' && spawnBackMessages(card) !== track.messages) return false;
+      if (!ViewportExtras.sameCamera(spawnBackCamera(), track.after) || typeof state.setCanvasViewportTarget !== 'function') return false;
+      state.setCanvasViewportTarget({ pan: { ...track.before.pan }, zoom: track.before.zoom });
+      return true;
+    } catch { return false; }
+  }
+  // EGD-DESIGN-V9-SPAWNBACK-JS-END
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
@@ -11380,7 +11450,9 @@
     // a quiet placement (an Agent's work surface opened at the placement rule's spot, pref "on") never moves the camera
     if (!card || !placement || placement.inView || placement.quiet) return;
     const camera = { x: state.panTarget.x, y: state.panTarget.y, zoom: state.zoomTarget };
+    const spawnBack = typeof spawnBackWant === 'function' ? spawnBackWant() : false; // EGDESK_SPAWN_BACK (default off): a person-made spawn
     window.setTimeout(() => {
+      if (spawnBack && typeof spawnBackSettle === 'function') spawnBackSettle(card, camera); // EGDESK_SPAWN_BACK (default off)
       if (!card.isConnected || state.agenda.restoreInProgress || state.surface.restoring) return;
       if (typeof options.isCurrent === 'function') {
         try { if (options.isCurrent() !== true) return; } catch { return; }
@@ -13739,6 +13811,7 @@
               if (document.getElementById('egd-dock-menu')) closeDockMenu();
               else openDockMenu();
             } else if (kind === 'left') {
+              if (typeof spawnBackIntentBegin === 'function') spawnBackIntentBegin(item.id); // EGDESK_SPAWN_BACK (default off)
               if (item.id === 'browser') {
                 spawnBrowserCard();
               } else if (item.id === 'terminal') {
@@ -19776,6 +19849,7 @@
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
           ...(typeof bridgeMemorySourceField === 'function' ? bridgeMemorySourceField(bridgeState) : {}), // EGDESK_MEMORY_SOURCE_LINK (default off): no key without the capability
           ...(typeof bridgeJumpBackField === 'function' ? bridgeJumpBackField(bridgeState) : {}), // EGDESK_JUMP_BACK (default off): no key without the capability
+          ...(typeof bridgeSpawnBackField === 'function' ? bridgeSpawnBackField(bridgeState) : {}), // EGDESK_SPAWN_BACK (default off): no key without the capability
           ...bridgeBoardDrawField(bridgeState),
           ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
@@ -22325,6 +22399,7 @@
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
           ...(typeof bridgeMemorySourceField === 'function' ? bridgeMemorySourceField(bridgeState) : {}), // EGDESK_MEMORY_SOURCE_LINK (default off): no key without the capability
           ...(typeof bridgeJumpBackField === 'function' ? bridgeJumpBackField(bridgeState) : {}), // EGDESK_JUMP_BACK (default off): no key without the capability
+          ...(typeof bridgeSpawnBackField === 'function' ? bridgeSpawnBackField(bridgeState) : {}), // EGDESK_SPAWN_BACK (default off): no key without the capability
             ...bridgeBoardDrawField(bridgeState),
             ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
@@ -24008,6 +24083,7 @@
         return false;
       });
     }
+    if (card._spawnBack && typeof spawnBackOnClose === 'function') spawnBackOnClose(card); // EGDESK_SPAWN_BACK (default off)
     if (isCardFullscreen(card)) exitCardFullscreen(card, { restoreRect: false });
     try { card._reportPopupClosed?.('user'); } catch {}
     unregisterSourceRefCard(card);
