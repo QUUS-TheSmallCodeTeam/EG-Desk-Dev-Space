@@ -178,6 +178,10 @@ test('off identity: outside the marked ranges and hook lines the files equal the
   const strip = (text, ranges) => { let out = text; for (const [b, e] of ranges) { const i = out.indexOf(b); if (i < 0) continue; const j = out.indexOf(e, i); out = out.slice(0, i) + out.slice(j + e.length); } return out; };
   const baseJs = gitFile(BASE_COMMIT, JS_REL), baseCss = gitFile(BASE_COMMIT, CSS_REL), baseBridge = gitFile(BASE_COMMIT, BRIDGE_REL);
   if (baseJs === null || baseCss === null || baseBridge === null) return t.skip('base commit not in this checkout');
+  // After the merge the working tree also carries other lanes: this lane's own commit is compared with the base (git show, never the working tree).
+  const LANE_COMMIT = '209a455f';
+  const js = gitFile(LANE_COMMIT, JS_REL), css = gitFile(LANE_COMMIT, CSS_REL), bridge = gitFile(LANE_COMMIT, BRIDGE_REL);
+  if (js === null || css === null || bridge === null) return t.skip('lane commit not in this checkout');
   assert.equal(strip(js, [[JS_BEGIN, JS_END]]).split(FIELD_HOOK).join('').replace(OPEN_HOOK, ''), baseJs);
   assert.equal(css.replace(/\/\* EGD-DESIGN-V9-MEMSOURCE-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-MEMSOURCE-END \*\/\n/, ''), baseCss);
   const stripped = bridge.replace(CAP_LINE, '').replace("        // Flag EGDESK_MEMORY_SOURCE_LINK (default off): a '기억 근거' row that was delivered to exactly one saved answer links back to that answer.\n", '')

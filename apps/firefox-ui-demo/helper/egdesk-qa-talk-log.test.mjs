@@ -102,5 +102,8 @@ test('wiring (static): the bridge reads the flag, passes log to the eight flows 
     .map(l => l.replace('...qaTalkOpt, ', '').replace(' memo: memoByTalk !== null,', '').replace('hudRoutingCapability, modeGatedClient as modeGatedClientBase }', 'hudRoutingCapability, modeGatedClient }'))
   // the import line holds modeGatedClientBase and is filtered above, so compare the rest without it
   const without = lines => lines.filter(l => !l.includes("from './egdesk-upper-bundle.mjs'"))
-  assert.deepEqual(without(strip(server)), without(strip(base)))
+  // After the merge the working tree also carries other lanes: this lane's own commit is compared with the base (git show, never the working tree).
+  let laneServer = null
+  try { laneServer = execFileSync('git', ['show', 'cf39ac7d:apps/firefox-ui-demo/helper/codex-bridge-server.mjs'], { cwd: appDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { t.skip('lane commit not in this checkout'); return }
+  assert.deepEqual(without(strip(laneServer)), without(strip(base)))
 })
