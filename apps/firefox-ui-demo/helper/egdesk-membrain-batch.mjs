@@ -15,6 +15,7 @@ import { DecisionError, validateDecisionRequest } from './egdesk-decision-client
 // when the bridge names an EGDESK_MEMBRAIN_* flag that is not in this table.
 export const MEMBRAIN_FLAG_OPTIONS = Object.freeze({
   EGDESK_MEMBRAIN_ONTOLOGY: 'enabled', EGDESK_MEMBRAIN_CREATE: 'createEnabled', EGDESK_MEMBRAIN_PLAN_TIME: 'planTime', EGDESK_MEMBRAIN_FACTS: 'factsEnabled',
+  EGDESK_MEMBRAIN_PLAN_NO_PARTS: 'planNoParts',
   EGDESK_MEMBRAIN_PAST: 'past', EGDESK_MEMBRAIN_REPLACE: 'replace', EGDESK_MEMBRAIN_RECENT_CONTEXT: 'recentContext', EGDESK_MEMBRAIN_COMPLETE_CHECK: 'completeCheck',
   EGDESK_MEMBRAIN_PLAN_SUMMARY: 'planSummary', EGDESK_MEMBRAIN_PLAN_QUESTION: 'planQuestion', EGDESK_MEMBRAIN_PARTIAL_STEP: 'partialStep',
   EGDESK_MEMBRAIN_STRUCTURE_QUESTION: 'structureQuestion', EGDESK_MEMBRAIN_SUBJECT_DETAIL: 'subjectDetail', EGDESK_MEMBRAIN_FACT_TARGETS: 'factTargets',

@@ -278,7 +278,7 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
 /** Round m (L222): how long after a log row another conversation's identical message still counts as the same Board report. */
 export const BOARD_REPORT_WINDOW_MS = 10 * 60 * 1000
 
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false, research = false, auto = false, unsure = false, failLine = false, failLog = null, conflict = false, receiptValue = false } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, planNoParts = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false, research = false, auto = false, unsure = false, failLine = false, failLog = null, conflict = false, receiptValue = false } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -290,6 +290,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   const createOn = () => { try { return on() && (typeof createEnabled === 'function' ? createEnabled() : createEnabled) === true } catch { return false } }
   // Round l (L112, flag EGDESK_MEMBRAIN_PLAN_TIME, default off; only with the create flag): a plan's time is recorded with the plan.
   const planTimeOn = () => { try { return createOn() && (typeof planTime === 'function' ? planTime() : planTime) === true } catch { return false } }
+  const planNoPartsOn = () => { try { return createOn() && (typeof planNoParts === 'function' ? planNoParts() : planNoParts) === true } catch { return false } }
   // Round l (L117, flag EGDESK_MEMBRAIN_PAST, default off; only with the create flag): a past state of a real thing may be recorded too.
   const pastOn = () => { try { return createOn() && (typeof past === 'function' ? past() : past) === true } catch { return false } }
   // Round l 6th pass (L141, flag EGDESK_MEMBRAIN_REPLACE, default off; only with the create flag): a new present leaves out the part the message says was replaced.
@@ -619,7 +620,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       const written = await ask(createPrompt({ message: entry.message, mode: entry.mode, existing, pool, base, withTime: withTime, ...(removed.length ? { removed } : {}) }))
       if (!('raw' in written)) return fail(job, written.reason)
       const withDetail = entry.auto === true && autoOn() && (typeof failLine === 'function' ? failLine() : failLine) === true
-      const checked = checkCreateDraft(written.raw, { withDetail, existing: Boolean(existing), pool, takenSubjectLabels: subjectsOfGraph(graph).map(item => item.label), withTime, message: entry.message, requireComponents: entry.mode === 'past' })
+      const checked = checkCreateDraft(written.raw, { withDetail, allowEmptyComponents: !existing && entry.mode === 'plan' && planNoPartsOn(), existing: Boolean(existing), pool, takenSubjectLabels: subjectsOfGraph(graph).map(item => item.label), withTime, message: entry.message, requireComponents: entry.mode === 'past' })
       if (!checked.draft) {
         if (checked.reasonDetail) {
           job.reasonDetail = checked.reasonDetail

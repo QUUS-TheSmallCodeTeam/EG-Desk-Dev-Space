@@ -334,7 +334,7 @@ const isLine = text => typeof text === 'string' && text.trim() === text && text.
  * checkCreateDraft(raw, { existing, pool, takenSubjectLabels }) → { draft: { subject: string|null, components, body } } | { reason }
  * The engine's answer, checked before anything is written. Anything off writes nothing.
  */
-export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjectLabels = [], withTime = false, message = '', requireComponents = false, withDetail = false } = {}) {
+export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjectLabels = [], withTime = false, message = '', requireComponents = false, allowEmptyComponents = false, withDetail = false } = {}) {
   const rejected = (reasonDetail, reason = 'engine_draft_rejected') => withDetail ? { reason, reasonDetail } : { reason }
   if (typeof raw !== 'string') return rejected('no_text', 'engine_no_text')
   let text = raw.replace(/\r\n/g, '\n').trim()
@@ -354,7 +354,7 @@ export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjec
     subject = named
   }
   if (!Array.isArray(value.components) || value.components.length > MAX_COMPONENTS) return rejected('component_shape')
-  if ((!existing || requireComponents) && value.components.length < 1) return rejected('components_empty')
+  if (((!existing && !allowEmptyComponents) || requireComponents) && value.components.length < 1) return rejected('components_empty')
   const ids = new Set(pool.map(item => item.id))
   const components = []
   for (const [index, item] of value.components.entries()) {
