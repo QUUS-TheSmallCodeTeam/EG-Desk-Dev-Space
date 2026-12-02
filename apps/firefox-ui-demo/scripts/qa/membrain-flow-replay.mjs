@@ -78,7 +78,7 @@ export function readWorld(profiles, scratch) {
 export function chatRun(db, text, since) {
   const r = db
     .prepare(
-      "select q.local_conversation_id room,q.request_id req,q.status requestStatus, r.run_id runId,json_extract(r.public_json,'$.conversationId') threadId,json_extract(r.public_json,'$.status') runStatus,json_extract(r.public_json,'$.error') error, m.last_seq userSeq from requests q join messages m on m.local_conversation_id=q.local_conversation_id and m.local_message_id=q.local_message_id left join runs r on r.local_conversation_id=q.local_conversation_id and r.request_id=q.request_id where q.accepted_at>=? and json_extract(m.public_json,'$.text')=? order by q.accepted_at desc,r.last_seq desc limit 1",
+      "select q.local_conversation_id room,q.request_id req,q.accepted_at acceptedAt,q.status requestStatus, r.run_id runId,json_extract(r.public_json,'$.conversationId') threadId,json_extract(r.public_json,'$.status') runStatus,json_extract(r.public_json,'$.error') error, m.last_seq userSeq from requests q join messages m on m.local_conversation_id=q.local_conversation_id and m.local_message_id=q.local_message_id left join runs r on r.local_conversation_id=q.local_conversation_id and r.request_id=q.request_id where q.accepted_at>=? and json_extract(m.public_json,'$.text')=? order by q.accepted_at desc,r.last_seq desc limit 1",
     )
     .get(since, text);
   return r || { requestStatus: "not_found", runStatus: null, runId: null };
@@ -125,7 +125,11 @@ async function main() {
   if (!Number.isFinite(quietMs) || quietMs < 2000 || quietMs > 60000)
     throw Error("invalid per-turn quiet window");
   const segs = JSON.parse(fs.readFileSync(input));
-  fs.mkdirSync(dest, { recursive: false });
+  const resuming = process.env.FLOW_RESUME === "1";
+  if (resuming) {
+    if (!fs.statSync(dest).isDirectory())
+      throw Error("missing output checkpoint");
+  } else fs.mkdirSync(dest, { recursive: false });
   const log = path.join(iso, "bridge.log"),
     store = () => readWorld(path.join(iso, "data/ontology/profiles"), dest);
   const save = (f, v) =>
@@ -178,18 +182,35 @@ async function main() {
       throw Error("invalid segment");
     if (Date.now() >= deadline || fs.existsSync(path.join(T, "r-flow/STOP")))
       break;
+    const jsonl = path.join(dest, seg.id + ".jsonl");
+    const rows =
+      resuming && fs.existsSync(jsonl)
+        ? fs
+            .readFileSync(jsonl, "utf8")
+            .trim()
+            .split("\n")
+            .filter(Boolean)
+            .map(JSON.parse)
+        : [];
+    if (
+      rows.length === seg.turns.length &&
+      fs.existsSync(path.join(dest, seg.id + "-final.json"))
+    )
+      continue;
+    const resume = rows.length > 0;
     const name = "flow-" + seg.id + "-" + Date.now();
-    run("bash", [path.join(T, "iso-restart-m.sh"), name, "reset"], {
-      env: {
-        ...process.env,
-        EXTRA: [
-          fs.readFileSync(path.join(T, "user60.env"), "utf8").trim(),
-          "EGDESK_MEMBRAIN_PLAN_NO_PARTS=on EGDESK_MEMBRAIN_FAIL_LINE=on EGDESK_TALK_JUDGMENT_LOG=on EGDESK_MEMORY_FLOW_BY_TALK=on EGDESK_MEMORY_SHOW_BY_TALK=on",
-          process.env.FLOW_FLAGS || "",
-        ].join(" "),
-      },
-    });
-    await wait(38000);
+    if (!resume)
+      run("bash", [path.join(T, "iso-restart-m.sh"), name, "reset"], {
+        env: {
+          ...process.env,
+          EXTRA: [
+            fs.readFileSync(path.join(T, "user60.env"), "utf8").trim(),
+            "EGDESK_MEMBRAIN_PLAN_NO_PARTS=on EGDESK_MEMBRAIN_FAIL_LINE=on EGDESK_TALK_JUDGMENT_LOG=on EGDESK_MEMORY_FLOW_BY_TALK=on EGDESK_MEMORY_SHOW_BY_TALK=on",
+            process.env.FLOW_FLAGS || "",
+          ].join(" "),
+        },
+      });
+    if (!resume) await wait(38000);
     const pids = run("lsof", ["-nP", "-t", "-iTCP:2828", "-sTCP:LISTEN"]).split(
       /\s+/,
     );
@@ -200,19 +221,19 @@ async function main() {
       )
     )
       throw Error("wrong Firefox");
-    run(
-      "bash",
-      [
-        path.join(app, "scripts/real-window-qa/new-dm-grant.sh"),
-        "egd-browser-card-1",
-        "Codex",
-      ],
-      { env: { ...process.env, NODE: node, EGDESK_QA_OUT: dest } },
-    );
+    if (!resume)
+      run(
+        "bash",
+        [
+          path.join(app, "scripts/real-window-qa/new-dm-grant.sh"),
+          "egd-browser-card-1",
+          "Codex",
+        ],
+        { env: { ...process.env, NODE: node, EGDESK_QA_OUT: dest } },
+      );
     let st = state();
     if (
-      st.u ||
-      st.n ||
+      (!resume && (st.u || st.n)) ||
       dom(`return !!${card}?.querySelector('textarea')`) !== "true"
     )
       throw Error("DM not fresh");
@@ -225,8 +246,52 @@ async function main() {
       readOnly: true,
     });
     chat.exec("PRAGMA busy_timeout=1000");
-    const summary = [];
-    const seed = store();
+    const summary = resume
+      ? JSON.parse(fs.readFileSync(path.join(dest, seg.id + "-summary.json")))
+      : [];
+    const seed = resume
+      ? JSON.parse(fs.readFileSync(path.join(dest, seg.id + "-seed.json")))
+      : store();
+    if (resume) {
+      const last = rows.at(-1);
+      const ui = JSON.parse(
+        dom(
+          `const us=[...${card}.querySelectorAll('.egd-codex-message-row-user')];return {n:us.length,tid:us.at(-1)?.dataset.conversationId,text:us.at(-1)?.innerText}`,
+        ),
+      );
+      if (
+        rows.some(
+          (x, i) => x.turn !== i + 1 || x.text !== mask(seg.turns[i].text),
+        ) ||
+        summary.length !== rows.length ||
+        ui.n !== rows.length ||
+        ui.tid !== last.chatRun?.threadId ||
+        !ui.text?.includes(last.text)
+      )
+        throw Error("checkpoint DM mismatch");
+      const expected = structuredClone(seed),
+        keys = {
+          concepts: "id",
+          edges: "id",
+          snapshots: "snapshot_id",
+          occurrences: "ref_id",
+          reference_edges: "id",
+          log: "changeId",
+        };
+      for (const r of rows)
+        for (const [t, v] of Object.entries(r.diff)) {
+          const key = keys[t];
+          for (const x of v.removed) delete expected[t][x[key]];
+          for (const x of [...v.added, ...v.changed.map((c) => c.after)])
+            expected[t][x[key]] = x;
+        }
+      if (
+        Object.values(diff(expected, store())).some((z) =>
+          Object.values(z).some((a) => a.length),
+        )
+      )
+        throw Error("checkpoint world mismatch");
+    }
     if (
       !seed.snapshots["company-server@present"] ||
       seed.snapshots["company-server@future"]?.status !== "planned" ||
@@ -234,8 +299,9 @@ async function main() {
       Object.values(seed.log).some((e) => e.kind !== "place_topics")
     )
       throw Error("seed not reset");
-    save(seg.id + "-seed.json", seed);
+    if (!resume) save(seg.id + "-seed.json", seed);
     for (const [j, turn] of seg.turns.entries()) {
+      if (j < rows.length) continue;
       if (capacityStop || Date.now() >= noNewAfter) break;
       if (Date.now() >= deadline || fs.existsSync(path.join(T, "r-flow/STOP")))
         break;
@@ -243,24 +309,53 @@ async function main() {
         offset = fs.statSync(log).size,
         before = store(),
         text = mask(turn.text);
+      const existingDraft = dom(
+        `return JSON.stringify(${card}.querySelector('textarea').value)`,
+      );
+      const reuseDraft =
+        resume && j === rows.length && existingDraft === JSON.stringify(text);
       if (
         dom(
-          `const t=${card}.querySelector('textarea');t.focus();return document.activeElement===t && t.value===''`,
+          `const t=${card}.querySelector('textarea');t.focus();return document.activeElement===t && (t.value==='' || ${reuseDraft})`,
         ) !== "true"
       )
         throw Error("focus failed");
-      for (const [i, line] of text.split("\n").entries()) {
-        if (i) human("combo", "Shift+Enter");
-        if (line) human("typeslow", line, "--exact");
-      }
+      if (!reuseDraft)
+        for (const [i, line] of text.split("\n").entries()) {
+          if (i) human("combo", "Shift+Enter");
+          if (line) human("typeslow", line, "--exact");
+        }
       if (
         dom(
           `return JSON.stringify(${card}.querySelector('textarea').value)`,
         ) !== JSON.stringify(text)
       )
         throw Error("typed text mismatch");
-      const submitted = Date.now();
+      // Enter can be ignored while a previous answer is active. Verify the
+      // exact accepted request, not merely an empty textarea or an elapsed timer.
+      let submitted = Date.now();
+      const attemptAt = submitted;
+      let ack = null;
       human("key", "Enter");
+      for (
+        let tries = 0;
+        Date.now() - attemptAt < 600000 && Date.now() < deadline;
+        tries++
+      ) {
+        ack = chatRun(chat, text, attemptAt - 1000);
+        if (ack.req) break;
+        if (tries > 1 && tries % 5 === 0) {
+          dom(
+            `const c=${card},t=c.querySelector('textarea'),b=[...c.querySelectorAll('button')].find(x=>x.getAttribute('aria-label')==='메시지 보내기');if(t?.value===${JSON.stringify(text)}&&b&&!b.disabled&&b.getAttribute('aria-disabled')!=='true'){b.click();return 'retried'}return 'wait'`,
+          );
+        }
+        await wait(1200);
+      }
+      if (!ack?.req)
+        throw Error(
+          "input_not_accepted: preserved unsent draft; do not count as no_answer",
+        );
+      submitted = ack.acceptedAt || submitted;
       let ans = null,
         since = 0,
         old = "";
