@@ -8,7 +8,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const BASE = 'e1f78e77', LANE = process.env.EGD_TORNEDGE_COMMIT || 'HEAD';
+// The lane's own commit, pinned (after the merge HEAD carries other lanes); the merge on int/n then dropped the tooltip on the whole log.
+const BASE = 'e1f78e77', LANE = process.env.EGD_TORNEDGE_COMMIT || '03bab2d8';
 const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css', JS_REL = 'overlay/JS/eg-desk-surface.uc.js';
 const read = rel => readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n');
 const css = read(CSS_REL), js = read(JS_REL);
@@ -66,7 +67,7 @@ test('JS: the attribute lands on the log only where SHOWNOTTELL2 decides; look o
     return o;
   };
   const p = run(true, 'partial');
-  assert.equal(p.log.dataset.egdGap, 'partial'); assert.equal(p.log.title, 'SENTENCE'); assert.equal(p.row.textContent, 'SENTENCE');
+  assert.equal(p.log.dataset.egdGap, 'partial'); assert.equal(p.log.title, '', 'no tooltip over the whole log'); assert.equal(p.row.textContent, 'SENTENCE');
   assert.equal(run(true, 'unknown').log.dataset.egdGap, 'partial', 'unknown with a row that is not local-only (reasons) is marked');
   assert.equal(run(false, 'partial').log.dataset.egdGap, undefined, 'look off: read only');
   assert.equal(run(false, 'partial').log.title, '');

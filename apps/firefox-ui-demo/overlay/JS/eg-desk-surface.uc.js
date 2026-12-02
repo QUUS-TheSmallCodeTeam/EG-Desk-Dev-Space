@@ -1465,9 +1465,10 @@
       if (!row || !status || status === 'complete' || row.dataset.rest) return;
       row.dataset.egdGap = 'partial';
       row.title = row.textContent;
-      // V9-TORNEDGE: the same fact on the log itself (the part that is missing belongs at its top), the sentence as its tooltip.
+      // V9-TORNEDGE: the same fact on the log itself (the part that is missing belongs at its top). No tooltip on the whole log (it would pop up over blank space);
+      // the sentence stays on its own row in the document for assistive tech.
       const log = conversation.querySelector?.(':scope > .egd-codex-messages');
-      if (log) { log.dataset.egdGap = 'partial'; log.title = row.textContent; }
+      if (log) log.dataset.egdGap = 'partial';
     } catch {}
   }
   // EGD-DESIGN-V9-SHOWNOTTELL2-JS-END
