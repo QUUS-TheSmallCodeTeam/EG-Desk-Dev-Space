@@ -13,7 +13,7 @@ import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE = '0c3c2463';
-const LANE = 'LANE_COMMIT_PLACEHOLDER';
+const LANE = '0aee3c80';
 const JS_REL = 'overlay/JS/eg-desk-surface.uc.js', FLY_REL = 'overlay/resources/EGDeskFlyFx.sys.mjs';
 const read = rel => readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n');
 const gitFile = (commit, rel) => { try { return execFileSync('git', ['show', `${commit}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); } catch { return null; } };
@@ -57,8 +57,8 @@ test('edge point: left / right / top / bottom / corner, inside the safe area by 
   assert.deepEqual([bottom.x, bottom.y], [500, 750 - inset]);
   const corner = F.edgePointToward(rect(990 - 40, 740 - 40 - 100, 40, 40), rect(2000, 2000, 40, 40), SAFE); // aims past the bottom right corner
   assert.ok(corner.x <= 1000 - inset && corner.y <= 750 - inset && (corner.x === 1000 - inset || corner.y === 750 - inset));
-  const diag = F.edgePointToward(from, rect(3000 - 20, 2400 - 20, 40, 40), SAFE); // centre 3000,2400: slope 0.8, leaves through the bottom first? 
-  assert.ok(Math.abs((diag.y - 400) / (diag.x - 500) - 1900 / 2500) < 0.01, 'on the straight line to the centre');
+  const diag = F.edgePointToward(from, rect(3000 - 20, 2400 - 20, 40, 40), SAFE); // centre 3000,2400: slope 0.8
+  assert.ok(Math.abs((diag.y - 400) / (diag.x - 500) - 2000 / 2500) < 0.01, 'on the straight line to the centre');
   assert.ok(diag.x <= 1000 - inset && diag.y <= 750 - inset);
 });
 test('edge point: none when the target is in view, the source is outside, or the input is no rect', () => {
@@ -108,4 +108,4 @@ test('flag-off identity: outside the marked sections the lane commit equals the 
   // the board and receipt flights pass no edge: their behaviour is the base's
   assert.equal((lf.match(/arriveAt\(\)/g) || []).length, (bf.match(/arriveAt\(\)/g) || []).length);
 });
-test('hook scope', () => { assert.deepEqual(scopeProblems(js), []); });
+test('hook scope', () => { assert.deepEqual(scopeProblems(js).problems, []); });
