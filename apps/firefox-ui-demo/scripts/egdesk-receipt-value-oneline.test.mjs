@@ -62,9 +62,11 @@ test('3: the one-line rule sits once under the look, before REVEAL', () => {
   assert.doesNotMatch(block, /\u2014/)
 })
 
-test('4: the focus ring is kept inside the clipped box', () => {
+test('4: the focus ring is the canonical one and is not inside the clipped box', () => {
   const block = read('overlay/CSS/eg-desk-surface.uc.css').split('EGD-DESIGN-V9-RCPTONELINE-BEGIN')[1].split('EGD-DESIGN-V9-RCPTONELINE-END')[0]
-  assert.match(block, /\.egd-codex-receipt-link:focus-visible \{\s*outline-offset: -2px;/)
+  // The link is a sibling of the clipped words (selector '> span'), so the canonical focus ring (one offset across the surface, DSN-03) is never clipped: no custom offset.
+  assert.doesNotMatch(block, /outline-offset/)
+  assert.match(block, /\[data-receipt-value="true"\] > span \{/)
 })
 
 test('5: flag off identity: the lane commit differs from base only in its own pieces (git show)', t => {
