@@ -436,8 +436,8 @@ export class OntologyStore {
     return this.#commitDream(entry, graph);
   }
   dreamAudit(kind, provenance, reason) {
-    if (!['failed','rejected','empty','timeout'].includes(kind)) invalid('Unknown dream audit');
-    return this.#commitDream({ changeId: 'chg-'+sha256(JSON.stringify(provenance)+Date.now()+Math.random()).slice(0,20), at: new Date().toISOString(), kind: 'dream_'+kind, provenance, reason, changes: [] });
+    if (!['failed','rejected','empty','timeout','gate'].includes(kind)) invalid('Unknown dream audit');
+    return this.#commitDream({ changeId: 'chg-'+sha256(JSON.stringify(provenance)+Date.now()+Math.random()).slice(0,20), at: new Date().toISOString(), kind: 'dream_'+kind, provenance, ...(kind === 'gate' ? { reason: reason.reason, write: reason.write, steps: reason.steps } : { reason }), changes: [] });
   }
   #commitDream(entry, expected) {
     this.#open(); this.#db.exec('BEGIN IMMEDIATE');

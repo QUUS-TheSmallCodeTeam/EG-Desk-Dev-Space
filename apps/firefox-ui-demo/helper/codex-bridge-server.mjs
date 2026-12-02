@@ -120,6 +120,7 @@ import { createMemoryShowTalk } from './egdesk-memory-show-talk.mjs'
 import { createMemoByTalk } from './egdesk-memo-by-talk.mjs'
 import { createRunProjectTalk } from './egdesk-run-project-talk.mjs'
 import { seedScopeFromEnv } from './egdesk-ontology-seed-scope.mjs'
+import { createDreamGate } from './egdesk-membrain-dream-gate.mjs'
 import { createDream, DREAM_QUESTION_TEXT } from './egdesk-membrain-dream.mjs'
 import { agentScopeOn } from './egdesk-ontology-agent-scope.mjs'
 import { createOntologyHttpHandler, ontologyHealth, openBoundOntologyStore, ontologyStoragePaths, readOntologyProfileBinding } from './egdesk-ontology-http.mjs'
@@ -862,7 +863,13 @@ const handleDecisionHttp = createDecisionHttpHandler({ store: decisionCredential
 // job. The decision model picks what changes; the subscription engine writes the new text on a private one-off turn of the confirming conversation
 // (chat.internalText, no run or message); the store's write path applies it. Flag off: no object, no route, no capability.
 const dreamOn = process.env.EGDESK_MEMBRAIN_DREAM === 'on'
-if (dreamOn) chat.dream = createDream({ store: ensureOntologyStore, engine: (run, prompt) => chat.dreamText(run, prompt) })
+if (dreamOn) {
+  // Deliberately use the selected Gemini client, not the cross-provider fallback. A missed call runs the private writer instead.
+  const client = decisionProvider === 'gemini' ? modeGatedClient(recordDecisionCalls(decisionMainClient, decisionCallLog), {
+    mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionCredentials.getApiKey() !== null,
+  }) : null
+  chat.dream = createDream({ store: ensureOntologyStore, gate: createDreamGate({ client }), engine: (run, prompt) => chat.dreamText(run, prompt) })
+}
 const membrainOntology = dreamOn || process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'
   ? createMembrainOntology({ dreamFor: dreamOn ? turn => chat.dreamEligible(chat.runFor(turn || {})) : null, dreamQuestions: dreamOn ? (conversationId => process.env.EGDESK_MEMORY_QUIET === 'on' ? [] : (ensureOntologyStore()?.changeLog() ?? []).filter(r => r.kind === 'dream_question' && !r.revertedAt && r.provenance.conversationId === conversationId && r.provenance.answerId).map(r=>({ answerId:r.provenance.answerId, changeId:r.changeId, state:'question', text:DREAM_QUESTION_TEXT }))) : null, enabled: () => process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on', createEnabled: () => process.env.EGDESK_MEMBRAIN_CREATE === 'on', planTime: () => process.env.EGDESK_MEMBRAIN_PLAN_TIME === 'on', planNoParts: () => process.env.EGDESK_MEMBRAIN_PLAN_NO_PARTS === 'on', factsEnabled: () => process.env.EGDESK_MEMBRAIN_FACTS === 'on', past: () => process.env.EGDESK_MEMBRAIN_PAST === 'on', replace: () => process.env.EGDESK_MEMBRAIN_REPLACE === 'on', recentContext: () => process.env.EGDESK_MEMBRAIN_RECENT_CONTEXT === 'on', completeCheck: () => process.env.EGDESK_MEMBRAIN_COMPLETE_CHECK === 'on', planSummary: () => process.env.EGDESK_MEMBRAIN_PLAN_SUMMARY === 'on', planQuestion: () => process.env.EGDESK_MEMBRAIN_PLAN_QUESTION === 'on', partialStep: () => process.env.EGDESK_MEMBRAIN_PARTIAL_STEP === 'on', structureQuestion: () => process.env.EGDESK_MEMBRAIN_STRUCTURE_QUESTION === 'on', subjectDetail: () => process.env.EGDESK_MEMBRAIN_SUBJECT_DETAIL === 'on', factTargets: () => process.env.EGDESK_MEMBRAIN_FACT_TARGETS === 'on', changeFact: () => process.env.EGDESK_MEMBRAIN_CHANGE_FACT === 'on', newThing: () => process.env.EGDESK_MEMBRAIN_NEW_THING === 'on', factRecent: () => process.env.EGDESK_MEMBRAIN_FACT_RECENT === 'on', multiThing: () => process.env.EGDESK_MEMBRAIN_MULTI_THING === 'on', rememberPrev: () => process.env.EGDESK_MEMBRAIN_REMEMBER_PREV === 'on', guide: () => process.env.EGDESK_MEMBRAIN_GUIDE === 'on', split: () => process.env.EGDESK_MEMBRAIN_SPLIT === 'on', splitBatch: () => process.env.EGDESK_MEMBRAIN_SPLIT_BATCH === 'on', research: () => process.env.EGDESK_MEMBRAIN_RESEARCH === 'on', auto: () => process.env.EGDESK_MEMBRAIN_AUTO === 'on', unsure: () => process.env.EGDESK_MEMBRAIN_UNSURE === 'on', failLine: () => process.env.EGDESK_MEMBRAIN_FAIL_LINE === 'on', failLog: qaTalkLogOn() ? line => console.error(line) : null, conflict: () => process.env.EGDESK_MEMBRAIN_CONFLICT === 'on', receiptValue: () => process.env.EGDESK_RECEIPT_VALUE === 'on', store: ensureOntologyStore,
     // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE): the Agent of the turn a proposal came from (its run's binding), so a DM report is written as that Agent's own record.

@@ -6,6 +6,7 @@ fact: subjectId,snapshotId,occurrenceId,timeSlice,attribute,value (verbatim),opt
 export function createDream({
   store,
   engine,
+  gate = null,
   waitMs = DREAM_COMPACTION_WAIT_MS,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
@@ -29,12 +30,37 @@ export function createDream({
       turns = [...earlier.filter((t) => t.profile === batch[0].profile), ...batch].map(
         ({ id, text, answer, answerId }) => ({ id, text, answer, answerId }),
       )
+    let verdict = null
+    const logGate = () => {
+      if (verdict) {
+        audit('gate', cid, freshIds, verdict, profile)
+        verdict = null
+      }
+    }
     for (let attempt = 0; attempt < 2; attempt++) {
       const db = store()
       if (!db) return
       const graph = db.readGraph(),
         allowed = dreamSlice(graph, turns, profile),
         sliceKey = JSON.stringify(allowed)
+      if (gate && attempt === 0) {
+        try {
+          verdict = await gate({ turns, ontology: allowed })
+        } catch {
+          verdict = { write: true, reason: 'unavailable', steps: [] }
+        }
+        if (verdict?.write === false) {
+          // A premature skip can lose a correction while a preceding job is changing the same data.
+          await previous
+          if (JSON.stringify(dreamSlice(db.readGraph(), turns, profile)) === sliceKey) {
+            logGate()
+            return
+          }
+          verdict = { ...verdict, write: true, reason: 'stale_gate' }
+          logGate()
+          continue
+        }
+      }
       const prompt = rules + '\n' + JSON.stringify({ freshIds, turns, ontology: allowed })
       let operations
       try {
@@ -44,10 +70,12 @@ export function createDream({
         if (!Array.isArray(operations) || operations.length > 32) throw 0
       } catch {
         await previous
+        logGate()
         audit('failed', cid, freshIds, 'invalid_engine_result', profile)
         return
       }
       await previous // Only commit waits. Reasoning for successive turns overlaps.
+      logGate()
       if (JSON.stringify(dreamSlice(db.readGraph(), turns, profile)) !== sliceKey) {
         if (attempt === 0) continue
         audit('failed', cid, freshIds, 'stale_slice', profile)
