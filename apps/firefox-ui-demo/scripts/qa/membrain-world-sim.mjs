@@ -8,18 +8,20 @@ const corpusFile = fileURLToPath(new URL('./membrain-world-corpus.json', import.
 const base = 'http://127.0.0.1:39228';
 const transitions = '/ontology/transitions/';
 const json = async file => JSON.parse(await readFile(file, 'utf8'));
-const help = `node membrain-world-sim.mjs --binding FILE --conversation NATIVE_ID [--real] [--client-thread LOCAL_ID] [--only A1,B1] [--corpus FILE] [--runs N] [--out NEW.jsonl]
+const help = `node membrain-world-sim.mjs --binding FILE --conversation NATIVE_ID [--real] [--client-thread LOCAL_ID] [--only A1,B1] [--corpus FILE] [--delay-ms N] [--runs N] [--out NEW.jsonl]
 node membrain-world-sim.mjs --compare a.jsonl,b.jsonl,c.jsonl
 기본값: 합성 턴(결정 진단), 1회, membrain-world-result.jsonl. --real은 실제 채팅을 보냅니다. 실행 간 초기화 없음.`;
 export function parseArgs(args) {
-  const options = Object.fromEntries(['binding','conversation','client-thread','only','runs','corpus','out','compare'].map(k => [k,{type:'string'}]));
+  const options = Object.fromEntries(['binding','conversation','client-thread','only','runs','delay-ms','corpus','out','compare'].map(k => [k,{type:'string'}]));
   const { values: o } = parse({ args, options:{...options, real:{type:'boolean'}, help:{type:'boolean'}} });
   if (o.help) return o;
   if (o.compare) return { compare:o.compare.split(',') };
   if (!o.binding || !o.conversation?.trim()) throw Error(help);
   const runs = Number(o.runs ?? 1);
   if (!Number.isSafeInteger(runs) || runs < 1) throw Error('runs must be a positive integer');
-  return { ...o, runs, corpus:o.corpus ?? corpusFile, out:o.out ?? 'membrain-world-result.jsonl', only:o.only?.split(',') };
+  const delayMs = Number(o['delay-ms'] ?? 0);
+  if (!Number.isInteger(delayMs) || delayMs < 0 || delayMs > 2147483647) throw Error('delay-ms must be an integer between 0 and 2147483647');
+  return { ...o, runs, delayMs, corpus:o.corpus ?? corpusFile, out:o.out ?? 'membrain-world-result.jsonl', only:o.only?.split(',') };
 }
 export function bridge(binding, fetcher = fetch) {
   if (binding?.version !== 1 || !binding.profileId || !binding.token) throw Error('invalid binding');
@@ -108,6 +110,19 @@ export function compare(groups) {
   });
 }
 function byRun(rows,label) { return [...new Set(rows.map(r=>r.run))].map(run=>({name:`${label}:${run}`,rows:rows.filter(r=>r.run===run)})); }
+export function entriesOf(corpus) {
+  const entries = Array.isArray(corpus) ? corpus : corpus?.entries;
+  if (!Array.isArray(entries)) throw Error('expected corpus array or object with entries');
+  return entries;
+}
+export async function* paced(entries, runs, delayMs, wait = sleep) {
+  let first = true;
+  for (let run=1; run<=runs; run++) for (const entry of entries) {
+    if (!first && delayMs) await wait(delayMs);
+    first = false;
+    yield {run, entry};
+  }
+}
 async function main() {
   const o = parseArgs(process.argv.slice(2));
   if (o.help) return console.log(help);
@@ -120,13 +135,13 @@ async function main() {
     }
     return console.table(compare(groups));
   }
-  const call = bridge(await json(o.binding)), corpus = await json(o.corpus);
+  const call = bridge(await json(o.binding)), corpus = entriesOf(await json(o.corpus));
   if (o.only?.some(id=>!corpus.some(r=>r.id===id))) throw Error('unknown --only id');
   const selected = corpus.filter(r=>!o.only || o.only.includes(r.id)), rows=[];
   const file = await open(o.out,'wx',0o600);
   console.error(`mode=${o.real ? 'real (sends chat)' : 'synthetic (no real engine draft)'}; no reset between runs; ${o.out}`);
   try {
-    for (let run=1; run<=o.runs; run++) for (const entry of selected) {
+    for await (const {run,entry} of paced(selected,o.runs,o.delayMs)) {
       const r = await sentence(entry,{...o,run},call);
       await file.writeFile(JSON.stringify(r)+'\n'); rows.push(r);
       console.error(`${run}/${entry.id}: ${r.proposeStatus ?? 'chat'} -> ${r.status} ${r.reason ?? ''} (${r.ms} ms)`);

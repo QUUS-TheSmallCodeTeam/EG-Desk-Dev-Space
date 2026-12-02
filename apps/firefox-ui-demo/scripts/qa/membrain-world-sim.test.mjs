@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
-import {parseArgs,bridge,sentence,summary,compare} from './membrain-world-sim.mjs';
+import {entriesOf,paced,parseArgs,bridge,sentence,summary,compare} from './membrain-world-sim.mjs';
 const args=['--binding','fixture','--conversation','room 1'];
 const o=parseArgs(args), entry={id:'A1',category:'A',text:'서버가 있어.',expect:'서버 존재'};
 const wait=async()=>{};
@@ -57,4 +57,13 @@ test('reviewed fictional corpus: 30 unique prompts, 5 per category, no identifyi
   for(const r of corpus) {assert.equal(r.category,r.id[0]);assert.ok(r.expect.trim());assert.doesNotMatch(JSON.stringify(r),/[\u2014@]|https?:\/\//);}
   // Pin the reviewed text and notes: name detection cannot verify that arbitrary future names are fictional.
   assert.equal(createHash('sha256').update(JSON.stringify(corpus)).digest('hex'),'6b939488ea8fc656102a4b15fec73255836147eaef17676d0eb5dedda2cd08e3');
+});
+
+test('alternate corpus and pacing between turns including run boundaries',async()=>{
+  const alt=parseArgs([...args,'--corpus','alternate.json','--delay-ms','17']);
+  assert.equal(alt.corpus,'alternate.json'); assert.equal(o.delayMs,0);
+  assert.throws(()=>parseArgs([...args,'--delay-ms','-1']));
+  const items=[entry,{...entry,id:'B1'}]; assert.equal(entriesOf(items),items);
+  const events=[]; for await (const {run,entry:r} of paced(entriesOf({entries:items,uiSubset:['A1']}),2,alt.delayMs,async n=>events.push(n))) events.push(run+r.id);
+  assert.deepEqual(events,['1A1',17,'1B1',17,'2A1',17,'2B1']);
 });
