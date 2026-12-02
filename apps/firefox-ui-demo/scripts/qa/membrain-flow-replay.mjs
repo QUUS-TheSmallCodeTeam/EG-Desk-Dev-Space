@@ -474,6 +474,38 @@ async function main() {
       });
       save(seg.id + "-summary.json", summary);
       console.log(seg.id, j + 1, row.seconds, row.status);
+      if (
+        process.env.FLOW_REQUIRE_FIRST_GATE === "1" &&
+        seg === segs[0] &&
+        j === 0
+      ) {
+        const cutoff = Date.now() + 180000;
+        let gate = null;
+        while (
+          row.runId &&
+          Date.now() < cutoff &&
+          !fs.existsSync(path.join(T, "r-flow/STOP"))
+        ) {
+          gate = Object.values(store().log).find(
+            (l) =>
+              l.kind === "dream_gate" &&
+              l.provenance?.turnIds?.includes(row.runId),
+          );
+          if (gate) break;
+          await wait(2000);
+        }
+        save("first-gate.json", {
+          turn: 1,
+          runId: row.runId,
+          at: Date.now(),
+          verified: !!gate,
+          gate: gate || null,
+        });
+        if (!gate)
+          throw Error(
+            "first turn missing correlated dream_gate; no second turn sent",
+          );
+      }
       // A timeout is data. Continue the same conversation without cancelling its run.
       if (capacityStreak >= 3) {
         capacityStop = true;
