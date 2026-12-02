@@ -253,7 +253,7 @@ test('9: screen controller: only a turn seen running in this window is asked, on
 test('10: off path in the code: asker, capability and screen pieces sit behind the flag; the receipt follows the receipt block; egress is declared; texts in one place', () => {
   const server = readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
   assert.match(server, /const boardMembershipOn = \(\) => process\.env\.EGDESK_BOARD_MEMBERSHIP_BY_TALK === 'on'\nconst boardMembershipTalk = boardMembershipOn\(\)\n  \? createBoardMembershipTalk\(/)
-  assert.match(server, /\.\.\.\(boardMembershipTalk \? \{ boardMembershipByTalk: true \} : \{\}\),/)
+  assert.match(server, /\.\.\.\(boardMembershipTalk && decisionUsable\(\) \? \{ boardMembershipByTalk: true \} : \{\}\),/)
   assert.match(server, /\.\.\.\(boardMembershipTalk \? \{ boardMembershipTalk \} : \{\}\),/)
   const http = readFileSync(new URL('./egdesk-ontology-http.mjs', import.meta.url), 'utf8')
   assert.equal((http.match(/else if \(boardMembershipTalk && req\.method/g) || []).length, 2)

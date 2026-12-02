@@ -1529,7 +1529,7 @@ const bridgeServer = createServer(async (req, res) => {
         ...(browserSteps.enabled() ? { browserSteps: true } : {}),
         ...(procedureFlagOn() ? { browserProcedures: true } : {}),
         // Flag EGDESK_PROCEDURE_BY_TALK (default off): the screen rests the procedure editor behind "고급" and asks whether a finished turn's message corrects the conversation's procedure.
-        ...(procedureTalkOn() ? { procedureByTalk: true } : {}),
+        ...(procedureTalkOn() && decisionUsable() ? { procedureByTalk: true } : {}),
         // Round i (L64): drawing a Board on the canvas; the screen asks nothing else of the bridge (flag EGDESK_BOARD_DRAW=on, default off).
         ...(process.env.EGDESK_BOARD_DRAW === 'on' ? { boardDraw: true } : {}),
         // Round i (L65): the screen draws Agents on Boards only while this is listed (EGDESK_BOARD_AGENTS=on, default off).
@@ -1545,13 +1545,13 @@ const bridgeServer = createServer(async (req, res) => {
         // Round o (lane ONTOCONFLICT, EGDESK_MEMBRAIN_CONFLICT, default off; only with EGDESK_MEMBRAIN_AUTO): an automatic fact about a thing that already has a recorded value asks whether it replaces, adds to or conflicts with it.
         ...(membrainOntology && process.env.EGDESK_MEMBRAIN_AUTO === 'on' && process.env.EGDESK_MEMBRAIN_CONFLICT === 'on' ? { membrainConflict: true } : {}),
         // Flag EGDESK_CHAT_SETTINGS_BY_TALK (default off): the screen asks whether a finished turn's message changes the answering effort.
-        ...(chatSettingsTalk ? { chatSettingsTalk: true } : {}),
+        ...(chatSettingsTalk && decisionUsable() ? { chatSettingsTalk: true } : {}),
         // Flag EGDESK_BOARD_BIND_BY_TALK (default off; only with EGDESK_BOARD_THREAD_BIND): the Board chip and menu hide and a finished turn's message may change the Board Thread's Board.
         ...(boardBindTalk && decisionUsable() ? { boardBindByTalk: true } : {}),
         // Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK (default off): a finished DM turn's message may change which Board the focused card or the conversation's own chat card belongs to.
-        ...(boardMembershipTalk ? { boardMembershipByTalk: true } : {}),
+        ...(boardMembershipTalk && decisionUsable() ? { boardMembershipByTalk: true } : {}),
         // Flag EGDESK_SHOW_BY_TALK (default off): a finished DM turn's message may ask to see a card on the Desk; the screen brings it into view and rings it.
-        ...(showByTalk ? { showByTalk: true } : {}),
+        ...(showByTalk && decisionUsable() ? { showByTalk: true } : {}),
         // Flag EGDESK_TALK_RESULTS_TO_ENGINE (default off): each turn tells the engine the talk receipts of the conversation's last turns (nothing changes on the screen).
         ...(talkResultsOn() ? { talkResultsToEngine: true } : {}),
         // Flag EGDESK_ONTOLOGY_LINT (default off): the ontology window log lists the store's structure findings (read-only; GET /ontology/lint).
@@ -1559,9 +1559,9 @@ const bridgeServer = createServer(async (req, res) => {
         // Flag EGDESK_MEMORY_USED_MARK (default off): the screen marks the newest answer of an Agent DM that received memory rows (one '/memory-evidence/state' read per finished answer).
         ...(process.env.EGDESK_MEMORY_USED_MARK === 'on' ? { memoryUsedMark: true } : {}),
         // Flag EGDESK_RUN_PROJECT_BY_TALK (default off): the screen hides the run project chip behind one origin line and asks before a send whether the message names another project.
-        ...(runProjectTalk ? { runProjectTalk: true } : {}),
+        ...(runProjectTalk && decisionUsable() ? { runProjectTalk: true } : {}),
         // Flag EGDESK_MEMO_ASK_BY_TALK (default off): a memo question names its Agent with @이름 and the picker hides.
-        ...(process.env.EGDESK_MEMO_ASK_BY_TALK === 'on' ? { memoAskByTalk: true } : {}),
+        ...(process.env.EGDESK_MEMO_ASK_BY_TALK === 'on' && decisionUsable() ? { memoAskByTalk: true } : {}),
         // Round j (L70): the screen shows a Board's topic cards only while this is listed (EGDESK_PLACE_TOPICS=on, default off).
         ...(process.env.EGDESK_PLACE_TOPICS === 'on' ? { placeTopics: true } : {}),
         // Round k (L77): the screen shows and sets a Board Thread's Board only while this is listed (EGDESK_BOARD_THREAD_BIND=on, default off).
