@@ -15450,6 +15450,16 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-LONGWAIT-END */
 
+/* EGD-DESIGN-V9-BROWSERWAIT-BEGIN */
+/* Round p batch 3, lane BROWSERWAIT (philosophy P7 P17, gap V11; flag EGDESK_LONG_WAIT_LINE, default off: the surface sets the card mark only under the flag).
+   While a Browser card is loading under the flag, its stop button (the reload button in stop mode) stays fully drawn even when the card rests, so the way to stop a slow page is never faded away.
+   The keyboard focus ring of the nav buttons is untouched (the V9-REVEAL ring). Opacity and colour only: nothing moves, nothing resizes. Held by scripts/egdesk-design-v9-browserwait.test.mjs. */
+:root.egd-design-virtual .egd-browser-card[data-egd-browserwait="loading"] .egd-card-nav-btn.egd-card-reload[aria-busy="true"] {
+  opacity: 1;
+  color: var(--egd-on-surface-variant);
+}
+/* EGD-DESIGN-V9-BROWSERWAIT-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
