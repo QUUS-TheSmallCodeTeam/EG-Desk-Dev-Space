@@ -7758,7 +7758,7 @@ export class CodexChatRuntime {
    * removed. A failed delete is not a failure of the job: it is noted in membrainCleanup (the last 20) and the text is still returned.
    * Other private turns (draft revision, writer) keep their own privateFreshOnly rule untouched.
    */
-  dreamEligible(run) { return !!run && !run.stateless && ![READ_ONLY_QA, BROWSER_BOUNDED, FIXTURE_BROWSER_QA].includes(run.executionPolicy?.mode) && this.runEngine(run) === 'codex' }
+  dreamEligible(run) { return !!run && !run.stateless && ![READ_ONLY_QA, FIXTURE_BROWSER_QA].includes(run.executionPolicy?.mode) && this.runEngine(run) === 'codex' }
   async dreamText(run, prompt) {
     if (!this.dreamEligible(run)) return null
     const out = await this.internalTurns.run({ freshOnly: true, requireEphemeral: true, engine: this.engineOf(run.conversationId), slot: this.threadOperationSlot(run.conversationId),
@@ -10009,7 +10009,8 @@ export class CodexChatRuntime {
     this.completeCalibration(run)
     if (this.dream && turn.status === 'completed' && this.dreamEligible(run)) {
       this.dream.enqueue(run.conversationId, { id: run.runId, answerId: run.answerId, at: run.createdAt, text: this.runUserText(run),
-        answer: run.messages.filter(m => m.role === 'assistant' && m.phase !== 'commentary').at(-1)?.text ?? '', run,
+        // A bounded browser reply may quote selected-card data. Only the person's own message feeds this job.
+        answer: run.executionPolicy?.mode === BROWSER_BOUNDED ? '' : (run.messages.filter(m => m.role === 'assistant' && m.phase !== 'commentary').at(-1)?.text ?? ''), run,
         profile: process.env.EGDESK_ONTOLOGY_AGENT_SCOPE === 'on' ? (run.profileBinding?.profileId ?? run.board?.profileId ?? null) : null })
     }
     this.startTurnMemoryWrite(run) // 'on': the write judgment runs after the answer, in the background
