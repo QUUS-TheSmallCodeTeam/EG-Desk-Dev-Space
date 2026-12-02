@@ -54,6 +54,11 @@ async function probe(ref, dir) {
   return (await import(pathToFileURL(mod))).outputs()
 }
 test('legacy decision requests, proposals, engine prompts, job results and graph match fixed base/lane bytes', async (t) => {
+  // The integration suite checks fixed Git objects; the process-free gate cannot spawn git.
+  try { show(lane, 'helper/egdesk-membrain-ontology.mjs') } catch (error) {
+    if (error.code === 'EGUARD') return t.skip('Git subprocess prohibited by the process-free gate')
+    throw error
+  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dream-off-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const a = await probe(base, path.join(dir, 'a')),

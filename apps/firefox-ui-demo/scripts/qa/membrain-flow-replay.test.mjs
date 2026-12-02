@@ -23,7 +23,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { readWorld, chatRun } from "./membrain-flow-replay.mjs";
-test("large SQLite snapshot uses private scratch and cleans on success and failure", () => {
+test("large SQLite snapshot uses private scratch and cleans on success and failure", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "flow-stub-"));
   try {
     const profiles = path.join(root, "profiles"),
@@ -49,7 +49,13 @@ test("large SQLite snapshot uses private scratch and cleans on success and failu
       JSON.stringify({ p }),
     );
     db.close();
-    assert.equal(readWorld(profiles, root).concepts.stub.payload_json.p, p);
+    let world;
+    try { world = readWorld(profiles, root); } catch (error) {
+      if (error.code !== "EGUARD") throw error;
+      assert.deepEqual(fs.readdirSync(root), ["profiles"]);
+      return t.skip("SQLite reader subprocess prohibited by the process-free gate");
+    }
+    assert.equal(world.concepts.stub.payload_json.p, p);
     assert.throws(() => readWorld(path.join(root, "missing"), root));
     assert.deepEqual(fs.readdirSync(root), ["profiles"]);
   } finally {
