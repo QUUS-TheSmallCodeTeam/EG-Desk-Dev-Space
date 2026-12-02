@@ -15617,13 +15617,8 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 /* EGD-DESIGN-V9-REOPEN-BEGIN */
 :root.egd-design-virtual #egd-dock > .egd-reopen-chip {
   display: inline-flex !important;
-  /* Keep the hit target in the Dock row, not in the Chat HUD hit area above it. */
-  flex: none;
+  position: absolute; right: 0; bottom: calc(100% + var(--egd-dock-gap));
   background: var(--egd-surface-elevated); box-shadow: var(--egd-chrome-shadow);
-}
-/* The narrow Dock scrolls; elsewhere leave the other buttons exactly where they were. */
-@media (min-width: 701px) {
-:root.egd-design-virtual #egd-dock > .egd-reopen-chip { position: absolute; left: calc(100% + var(--egd-dock-gap)); }
 }
 :root.egd-design-virtual[data-egd-motion="reduce"] .egd-reopen-chip { transition: none; animation: none; }
 /* EGD-DESIGN-V9-REOPEN-END */
