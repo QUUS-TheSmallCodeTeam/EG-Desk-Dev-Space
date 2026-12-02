@@ -54,6 +54,7 @@ const ANIMATED = new Map([
   ['egdv-flyfx-go', '.egd-flyfx-token'], ['egdv-flyfx-arrive', '.egd-flyfx-arrive'],
   ['egdv-conflictvis-pulse', '.egd-ontology-conflict-change'], // round o (Main, after merging CONFLICTVIS): one ring when a new supersede or contradict appears
   ['egdv-steadylog-sweep', '[data-status="restoring"]'],
+  ['egdv-longtask-breathe', '[data-egd-judging="wait"]'], // round p (LONGTASK): the dots under an answer while a talk judgment for it is in flight
 ]);
 
 test('the V9-FAKELIVE block: one marked block inside the look, before REVEAL, root class, tokens, paint only', () => {
@@ -90,7 +91,7 @@ test('every animation of the look is listed with the state that sets it, and tha
   assert.match(css, /\.egd-codex-typing-dots span \{[^}]*animation: egd-typing-bounce 1\.2s infinite;/);
   // infinite animations of the look: exactly these four, each with a state
   const infinite = [...strip(look.replace(block, '')).matchAll(/([^{}]+)\{([^{}]*animation-iteration-count:\s*infinite[^{}]*)\}/g)].map(m => m[2].match(/animation-name:\s*(egdv-[\w-]+)/)?.[1]).sort();
-  assert.deepEqual(infinite, ['egdv-agenton-breathe', 'egdv-loadshape-breathe', 'egdv-steadylog-sweep']);
+  assert.deepEqual(infinite, ['egdv-agenton-breathe', 'egdv-loadshape-breathe', 'egdv-longtask-breathe', 'egdv-steadylog-sweep']);
 });
 
 test('the Agent face breathes only with a state; the Board dot of the top bar is a still quiet dot', () => {
