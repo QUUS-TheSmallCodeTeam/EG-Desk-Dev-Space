@@ -872,8 +872,11 @@ if (dreamOn) {
     mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionCredentials.getApiKey() !== null,
   }) : null
   chat.dream = createDream({ store: ensureOntologyStore, gate: createDreamGate({ client }), engine: (run, prompt) => chat.dreamText(run, prompt),
-    ...(chat.hostCompaction ? { onCommitted(cid, profile, graph, id, run) {
-      if (chat.runs.get(run.answerId) === run && !chat.deletedConversations.has(run.clientThreadId)) chat.hostCompaction.record(cid, profile, committedLabels(graph, id, cid, profile))
+    ...(chat.dreamAskNext ? { pendingQuestions: chat.dreamAskNext.pending } : {}),
+    ...(chat.hostCompaction || chat.dreamAskNext ? { onCommitted(cid, profile, graph, id, run, resolves) {
+      if (chat.runs.get(run.answerId) !== run || chat.deletedConversations.has(run.clientThreadId)) return
+      chat.hostCompaction?.record(cid, profile, committedLabels(graph, id, cid, profile))
+      chat.dreamAskNext?.committed(cid, profile, graph, id, resolves)
     } } : {}) })
 }
 const membrainOntology = dreamOn || process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on'

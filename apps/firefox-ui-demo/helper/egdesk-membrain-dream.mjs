@@ -14,6 +14,7 @@ export function createDream({
   engine,
   gate = null,
   onCommitted = null,
+  pendingQuestions = null,
   waitMs = DREAM_COMPACTION_WAIT_MS,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
@@ -68,13 +69,16 @@ export function createDream({
           continue
         }
       }
+      const pending = pendingQuestions?.(cid, profile)
       const prompt =
         rules +
+        (pending?.length ? '\nIf a fresh explicit report answers a listed pending clarification, add resolvesQuestion (its exact id) to that supported operation. Otherwise omit it. Do not create an operation just to clear a question.' : '') +
         '\n' +
         JSON.stringify({
           freshIds,
           turns: turns.map(({ text, ...t }) => ({ ...t, sourceSpans: dreamSpans(text) })),
           ontology: allowed,
+          ...(pending?.length ? { pendingQuestions: pending.map(({id, about, text}) => ({id, about, text})) } : {}),
         })
       let operations
       try {
@@ -97,9 +101,14 @@ export function createDream({
       }
       for (const op of operations) {
         try {
-          const receipt = db.applyDream({ op, turns, freshIds, conversationId: cid, profile, allowed })
+          let proposal = op, resolves
+          if (pendingQuestions && op && Object.hasOwn(op, 'resolvesQuestion')) {
+            const { resolvesQuestion, ...rest } = op; proposal = rest
+            if (pending?.some(q => q.id === resolvesQuestion)) resolves = resolvesQuestion
+          }
+          const receipt = db.applyDream({ op: proposal, turns, freshIds, conversationId: cid, profile, allowed })
           if (onCommitted && receipt?.changeId) {
-            try { onCommitted(cid, profile, db.readGraph(), receipt.changeId, batch.at(-1).run) } catch { /* indexing cannot undo a committed change */ }
+            try { onCommitted(cid, profile, db.readGraph(), receipt.changeId, batch.at(-1).run, resolves) } catch { /* indexing cannot undo a committed change */ }
           }
         } catch (error) {
           audit('rejected', cid, freshIds, /^[a-z_]+$/.test(error?.message) ? error.message : 'invalid_change', profile)
