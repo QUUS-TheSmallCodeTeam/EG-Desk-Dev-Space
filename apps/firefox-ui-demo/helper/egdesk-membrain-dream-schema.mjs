@@ -1,3 +1,4 @@
+import { resolveEvidence, literalSpan } from './egdesk-membrain-dream-evidence.mjs'
 // Host-only compiler. No model-provided patches, ids for new rows, paths, scope or permissions.
 import { createHash } from 'node:crypto'
 import { nodeVisibleTo } from './egdesk-ontology-agent-scope.mjs'
@@ -122,14 +123,29 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
   )
   const evidence = op.evidence.map((e) => {
     const t = turns.find((t) => t.id === e?.turnId)
-    const quote = text(e?.quote)
-    requireFit(t && t.text.includes(quote), 'unquoted')
-    return { turnId: t.id, quote }
+    return resolveEvidence(t, e)
   })
   requireFit(
     evidence.some((e) => freshIds.includes(e.turnId)),
     'old_evidence',
   )
+  const literal = (value, fresh = false) =>
+    evidence
+      .filter((e) => !fresh || freshIds.includes(e.turnId))
+      .map((e) => literalSpan(e.quote, value))
+      .find(Boolean)?.quote
+  const anchor = (value) => {
+    const hit = literal(value)
+    if (hit) return hit
+    for (const t of turns.filter((t) => evidence.some((e) => e.turnId === t.id))) {
+      const a = literalSpan(t.text, value)
+      if (a) {
+        evidence.push({ turnId: t.id, ...a })
+        return a.quote
+      }
+    }
+    return null
+  }
   const quotes = evidence.map((e) => e.quote).join('\n')
   const kind = op.kind,
     allowedKinds = [
@@ -275,8 +291,35 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
       fields.value = quotes
     } else {
       fields.attribute = text(op.attribute, 100)
-      fields.value = text(op.value, 500)
-      requireFit(quotes.includes(fields.value), 'unquoted_value')
+      fields.value = literal(text(op.value, 500), true)
+      requireFit(fields.value, 'unquoted_value')
+      // A single new scalar cannot express which of two machines changed from one value to another.
+      // Use the whole cited fresh turn, not only the fragment a writer volunteered. Exact replacement still uses value_change.
+      if (
+        kind === 'fact' &&
+        allowed.snapshots.some(
+          (other) =>
+            other.subjectId === s.subjectId &&
+            other.snapshotId !== s.snapshotId &&
+            other.occurrences.some((o) => o.conceptId === part.conceptId),
+        )
+      ) {
+        const scalar = /^(\d+(?:[.,]\d+)?)\s*([\p{L}%]+)$/u.exec(fields.value)
+        if (scalar) {
+          const quantities = new Set()
+          for (const t of turns.filter((t) => freshIds.includes(t.id) && evidence.some((e) => e.turnId === t.id))) {
+            for (const m of t.text.matchAll(/(\d+(?:[.,]\d+)?)\s*([a-zA-Z%]+)/gu)) {
+              if (m[2].toLowerCase() === scalar[2].toLowerCase()) quantities.add(m[1])
+            }
+          }
+          if (quantities.size > 1 && quantities.has(scalar[1])) {
+            entry.kind = 'dream_hold'
+            entry.about = part.refId
+            entry.reason = 'shared_part_multiple_values'
+            return { entry }
+          }
+        }
+      }
       fields.time = op.time == null ? null : text(op.time, 100)
       const matching = graph.nodes.filter(
         (n) =>
@@ -300,8 +343,8 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     const subjectId = text(op.subjectId, 160)
     const target = allowed.snapshots.find((s) => s.subjectId === subjectId) ?? null
     requireFit(target || node(subjectId), 'unknown_subject')
-    const time = text(op.time, 200)
-    requireFit(quotes.includes(time), 'unquoted_time')
+    const time = literal(text(op.time, 200), true)
+    requireFit(time, 'unquoted_time')
     make(id, kind, text(op.label, 120), quotes, {
       subjectId,
       time,
@@ -315,8 +358,8 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     entry.subjectId = subjectId
   } else if (kind === 'source_statement' || kind === 'world_observation') {
     const direct = kind === 'world_observation',
-      topic = text(op.topic, 160),
-      statement = text(op.statement, 1000)
+      topic = anchor(text(op.topic, 160)) ?? op.topic,
+      statement = literal(text(op.statement, 1000), true)
     // The topic may have been established by a preceding operation or turn. Only reuse the exact host-owned subject in this room/scope.
     const knownTopic =
       direct &&
@@ -327,11 +370,7 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
           n.label === topic &&
           nodeVisibleTo(n, profile),
       )
-    requireFit(
-      (knownTopic || evidence.some((e) => e.quote.includes(topic))) &&
-        evidence.some((e) => freshIds.includes(e.turnId) && e.quote.includes(statement)),
-      'unquoted_statement',
-    )
+    requireFit((knownTopic || literal(topic)) && statement, 'unquoted_statement')
     requireFit(
       (direct ? !op.source && !op.mode : op.mode === 'reported') &&
         (direct ? ['past', 'present', 'future'] : ['past', 'present', 'future', 'unknown']).includes(op.timeSlice) &&
@@ -352,10 +391,11 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
         'use_scoped_fact',
       )
       requireFit(op.parts === undefined || (Array.isArray(op.parts) && op.parts.length <= 20), 'invalid_parts')
-      const parts = [...new Set((op.parts ?? []).map((v) => text(v, 100)))]
+      const parts = [...new Set((op.parts ?? []).map((v) => literal(text(v, 100))))]
+      requireFit(parts.every(Boolean), 'unquoted_part')
       requireFit(
-        parts.every((p) => evidence.some((e) => e.quote.includes(p))),
-        'unquoted_part',
+        { completed: 'past', ongoing: 'present', intended: 'future' }[op.temporalBasis] === op.timeSlice,
+        'time_basis_mismatch',
       )
       const subjectId = ensure('world_subject', topic)
       entry.subjectId = subjectId
@@ -373,11 +413,9 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
         link(id, 'includes-part', partId)
       }
     } else {
-      const source = text(op.source, 160)
-      requireFit(
-        evidence.some((e) => e.quote.includes(source)),
-        'unquoted_source',
-      )
+      const source = anchor(text(op.source, 160))
+      requireFit(source, 'unquoted_source')
+      requireFit(op.claimBasis === 'explicit_attribution', 'not_attributed')
       const carrier = ensure('statement_source', source)
       make(id, 'source_statement', topic, statement, {
         topic,
@@ -390,17 +428,19 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
       link(carrier, 'states', id)
     }
   } else if (kind === 'new_thing') {
-    const label = text(op.label, 120)
-    requireFit(quotes.includes(label), 'unquoted_label')
+    const label = literal(text(op.label, 120), true)
+    requireFit(label, 'unquoted_label')
     make(id, 'concept_handle', label, quotes)
   } else if (kind === 'term_sense' || kind === 'document_claim') {
     const sense = kind === 'term_sense'
-    const name = text(sense ? op.term : op.carrier, 160),
-      bound = text(sense ? op.boundary : op.locator, 200)
-    const assertion = text(sense ? op.definition : op.claim)
-    requireFit(quotes.includes(assertion), 'unquoted_assertion')
+    const nameIn = text(sense ? op.term : op.carrier, 160),
+      boundIn = text(sense ? op.boundary : op.locator, 200),
+      name = anchor(nameIn) ?? nameIn,
+      bound = anchor(boundIn) ?? boundIn
+    const assertion = literal(text(sense ? op.definition : op.claim), true)
+    requireFit(assertion, 'unquoted_assertion')
     const known = (key) =>
-      quotes.includes(key) ||
+      literal(key) ||
       allowed.nodes.some((n) => n.carrier === name && n.locator === bound && [n.carrier, n.locator].includes(key))
     requireFit(known(name) && known(bound), 'unquoted_context')
     const holder = sense ? bound : name,
