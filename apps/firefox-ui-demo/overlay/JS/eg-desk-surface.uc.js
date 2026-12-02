@@ -14822,7 +14822,10 @@
     let inViewSpot = false;
     if (chatCard && placement && !placement.inView) {
       try {
-        const spot = MemoByTalk.memoViewSpot({ size: folded, safe, occupied, chat: persistentEntityGeometry(chatCard) });
+        // The Board region the Chat card belongs to is its home, not an obstacle (same rule as arrangeSelection); other regions and every card still block.
+        const home = chatCard.dataset.projectionId || '';
+        const viewOccupied = home ? Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape, .egd-board-region')).filter(node => !(node.id === home && node.classList.contains('egd-board-region'))).map(persistentEntityGeometry) : occupied;
+        const spot = MemoByTalk.memoViewSpot({ size: folded, safe, occupied: viewOccupied, chat: persistentEntityGeometry(chatCard) });
         if (spot) { placement = spot; inViewSpot = true; }
       } catch {}
     }
