@@ -11919,6 +11919,69 @@
     return { left, top };
   }
 
+  // EGD-DESIGN-V9-MENUVIEW-JS-BEGIN
+  function bridgeMenuInViewField(bridgeState) {
+    const on = bridgeState?.capabilities?.menuInView === true;
+    return on || state.codex?.menuInViewUi !== undefined ? { menuInViewUi: on } : {};
+  }
+  function menuInViewEnabled() {
+    return state.codex?.menuInViewUi === true && document.documentElement.classList.contains('egd-design-virtual');
+  }
+  // Screen geometry only. Keep the point actually pressed, even if a redraw
+  // replaces the message row or removes the button that opened the next menu.
+  const menuInViewClicks = new Map();
+  function rememberMenuInView(kind, anchor, rect) {
+    if (!menuInViewEnabled()) return;
+    const card = anchor?.closest?.('.egd-canvas-card');
+    if (card && rect) menuInViewClicks.set(kind, { owner: card.id, rect });
+    else menuInViewClicks.delete(kind);
+  }
+  function placeMenuInView(menu, anchor) {
+    if (!menu?.isConnected || !anchor || typeof menu.showPopover !== 'function') return;
+    // A manual top-layer box escapes both the transformed containing block
+    // and the card's clip. Its DOM owner, event path and tab order stay put.
+    menu.popover = 'manual';
+    Object.assign(menu.style, { position: 'fixed', inset: 'auto', left: '0px', top: '0px', margin: '0', boxSizing: 'border-box' });
+    menu.showPopover();
+    const safe = safeViewportRect({ margin: 8 });
+    let box = menu.getBoundingClientRect();
+    if (box.width > safe.width) Object.assign(menu.style, { minWidth: '0', maxWidth: safe.width + 'px', overflowX: 'auto' });
+    box = menu.getBoundingClientRect();
+    if (box.height > safe.height) Object.assign(menu.style, { maxHeight: safe.height + 'px', overflowY: 'auto' });
+    box = menu.getBoundingClientRect();
+    const clamp = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
+    const below = anchor.bottom + 6;
+    const top = below + box.height <= safe.bottom ? below : anchor.top - 6 - box.height;
+    menu.style.left = clamp(anchor.right - box.width, safe.left, safe.right - box.width) + 'px';
+    menu.style.top = clamp(top, safe.top, safe.bottom - box.height) + 'px';
+  }
+  const menuInViewSelectors = {
+    threadMenu: '.egd-codex-thread-menu:not(.egd-codex-message-menu,.egd-codex-board-bind-menu,.egd-codex-board-move)',
+    memberMenu: '.egd-codex-thread-member-menu', messageMenu: '.egd-codex-message-menu', boardMove: '.egd-codex-board-move',
+    boardBindMenu: '.egd-codex-board-bind-menu', engineMenu: '.egd-codex-engine-panel', agentPeek: '.egd-codex-agent-peek',
+  };
+  function placeChatMenusInView(body, codex) {
+    if (!menuInViewEnabled()) return;
+    const card = body.closest('.egd-canvas-card');
+    if (!card) return;
+    for (const [kind, selector] of Object.entries(menuInViewSelectors)) {
+      const click = codex[kind] && menuInViewClicks.get(kind);
+      if (click && click.owner === card.id) placeMenuInView(body.querySelector(selector), click.rect);
+    }
+  }
+  function bindAccountMenuInView(details) {
+    if (!menuInViewEnabled()) return;
+    details.addEventListener('toggle', () => {
+      const list = details.querySelector('.egd-settings-account-menu-list');
+      if (details.open && menuInViewEnabled()) placeMenuInView(list, details.querySelector('summary').getBoundingClientRect());
+      else if (list.popover === 'manual') {
+        list.hidePopover();
+        list.removeAttribute('popover');
+        list.removeAttribute('style');
+      }
+    });
+  }
+  // EGD-DESIGN-V9-MENUVIEW-JS-END
   function positionChatEngineMenu(menu, anchor) {
     if (!menu?.isConnected || !anchor?.isConnected) return false;
     const rect = menu.getBoundingClientRect();
@@ -18340,6 +18403,7 @@
       // chip after attachment, when both Canvas/HUD geometry and menu size exist.
       positionChatEngineMenu(body.querySelector('.egd-codex-engine-panel'), body.querySelector('.egd-codex-engine-chip'));
       positionChatEngineMenu(body.querySelector('.egd-codex-agent-peek'), body.querySelector('.egd-codex-agent-peek-trigger[aria-expanded="true"]'));
+      if (typeof placeChatMenusInView === 'function') placeChatMenusInView(body, codex); // EGDESK_MENU_IN_VIEW
       const msgEl = body.querySelector(".egd-codex-messages");
       if (msgEl) {
         const sentNewMessage = msgEl.dataset.lastUserMessageId !== messageState?.lastUserMessageId;
@@ -20075,6 +20139,7 @@
           ...(typeof bridgeSpawnBackField === 'function' ? bridgeSpawnBackField(bridgeState) : {}), // EGDESK_SPAWN_BACK (default off): no key without the capability
           ...(typeof bridgeReopenClosedField === 'function' ? bridgeReopenClosedField(bridgeState) : {}), // EGDESK_REOPEN_CLOSED
           ...(typeof bridgeBoardOpenIconField === 'function' ? bridgeBoardOpenIconField(bridgeState) : {}), // EGDESK_BOARD_OPEN_ICON
+          ...(typeof bridgeMenuInViewField === 'function' ? bridgeMenuInViewField(bridgeState) : {}), // EGDESK_MENU_IN_VIEW
           ...bridgeBoardDrawField(bridgeState),
           ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
@@ -21983,6 +22048,7 @@
             ? resolveFloatingMenuPlacement(rect, 230, 288)
             : { left: 12, top: 12 };
           state.codex.threadMenu = { threadId, ...placement };
+          if (typeof rememberMenuInView === 'function') rememberMenuInView('threadMenu', anchorEl, rect); // EGDESK_MENU_IN_VIEW
         }
         if (!alreadyOpen) {
           state.codex.memberMenu = null;
@@ -22009,6 +22075,7 @@
             ? resolveFloatingMenuPlacement(rect, 152, 160)
             : { left: 12, top: 12 };
           state.codex.memberMenu = { threadId, memberName, ...placement };
+          if (typeof rememberMenuInView === 'function') rememberMenuInView('memberMenu', anchorEl, rect); // EGDESK_MENU_IN_VIEW
         }
         if (!alreadyOpen) state.codex.threadMenu = null;
         emit();
@@ -22028,6 +22095,7 @@
         } else {
           const rect = anchorEl?.getBoundingClientRect?.();
           state.codex.memberMenu = { threadId, memberName: null, invite: true, ...(rect ? resolveFloatingMenuPlacement(rect, 248, 300) : { left: 12, top: 12 }) };
+          if (typeof rememberMenuInView === 'function') rememberMenuInView('memberMenu', anchorEl, rect); // EGDESK_MENU_IN_VIEW
           state.codex.threadMenu = null;
           state.codex.engineMenu = null;
           state.codex.messageMenu = null;
@@ -22044,6 +22112,7 @@
         } else {
           const rect = anchorEl?.getBoundingClientRect?.();
           state.codex.engineMenu = { threadId, ...(rect ? resolveFloatingMenuPlacement(rect, 264, 320) : { left: 12, top: 12 }) };
+          if (typeof rememberMenuInView === 'function') rememberMenuInView('engineMenu', anchorEl, rect); // EGDESK_MENU_IN_VIEW
           state.codex.threadMenu = null;
           state.codex.memberMenu = null;
           state.codex.messageMenu = null;
@@ -22187,6 +22256,7 @@
         } else {
           const rect = anchorEl?.getBoundingClientRect?.();
           state.codex.messageMenu = { threadId, messageId, ...(rect ? resolveFloatingMenuPlacement(rect, 230, 120) : { left: 12, top: 12 }) };
+          if (typeof rememberMenuInView === 'function') rememberMenuInView('messageMenu', anchorEl, rect); // EGDESK_MENU_IN_VIEW
           state.codex.threadMenu = null;
           state.codex.memberMenu = null;
           state.codex.engineMenu = null;
@@ -22229,6 +22299,7 @@
         if (!thread || thread.type !== 'dm' || !chosen.length) return;
         const rect = anchorEl?.getBoundingClientRect?.();
         state.codex.boardMove = { threadId, ids: chosen, busy: false, error: null, ...(rect ? resolveFloatingMenuPlacement(rect, 260, 240) : { left: 12, top: 12 }) };
+        if (typeof rememberMenuInView === 'function') rememberMenuInView('boardMove', anchorEl, rect); // EGDESK_MENU_IN_VIEW
         state.codex.messageMenu = null;
         state.codex.threadMenu = null;
         emit();
@@ -22239,6 +22310,7 @@
         if (state.codex.boardBindMenu?.threadId === threadId) { state.codex.boardBindMenu = null; emit(); return; }
         const rect = anchorEl?.getBoundingClientRect?.();
         state.codex.boardBindMenu = { threadId, ...(rect ? resolveFloatingMenuPlacement(rect, 220, 200) : { left: 12, top: 12 }) };
+        if (typeof rememberMenuInView === 'function') rememberMenuInView('boardBindMenu', anchorEl, rect); // EGDESK_MENU_IN_VIEW
         state.codex.threadMenu = null;
         state.codex.memberMenu = null;
         emit();
@@ -22356,6 +22428,7 @@
           // Left-aligned with the face: the anchor's right edge is pushed out by the panel width.
           const placement = rect ? resolveFloatingMenuPlacement({ top: rect.top, bottom: rect.bottom, right: rect.left + 288 }, 288, 300) : { left: 12, top: 12 };
           state.codex.agentPeek = { threadId, messageId, answerKey, ...placement, returnFocusKey: anchorEl?.dataset?.focusKey || null };
+          if (typeof rememberMenuInView === 'function') rememberMenuInView('agentPeek', anchorEl, rect); // EGDESK_MENU_IN_VIEW
           state.codex.threadMenu = null;
           state.codex.memberMenu = null;
           state.codex.engineMenu = null;
@@ -22630,6 +22703,7 @@
           ...(typeof bridgeSpawnBackField === 'function' ? bridgeSpawnBackField(bridgeState) : {}), // EGDESK_SPAWN_BACK (default off): no key without the capability
           ...(typeof bridgeReopenClosedField === 'function' ? bridgeReopenClosedField(bridgeState) : {}), // EGDESK_REOPEN_CLOSED
           ...(typeof bridgeBoardOpenIconField === 'function' ? bridgeBoardOpenIconField(bridgeState) : {}), // EGDESK_BOARD_OPEN_ICON
+          ...(typeof bridgeMenuInViewField === 'function' ? bridgeMenuInViewField(bridgeState) : {}), // EGDESK_MENU_IN_VIEW
             ...bridgeBoardDrawField(bridgeState),
             ...bridgeBoardAgentsField(bridgeState),
           ...bridgePlaceContextField(bridgeState),
@@ -26374,6 +26448,7 @@
                 renderAccountTab();
               },
             }, item.label))));
+        if (typeof bindAccountMenuInView === 'function') bindAccountMenuInView(menu); // EGDESK_MENU_IN_VIEW
         section.appendChild(el('div', { class: 'egd-settings-account-card', data: { testid: 'settings-account', state: 'signed-in' } },
           el('span', { class: 'egd-profile-avatar egd-profile-avatar-tone-0 egd-settings-account-avatar', 'aria-hidden': 'true' },
             ChatState.profileAvatarView(null, email || 'C').text),
