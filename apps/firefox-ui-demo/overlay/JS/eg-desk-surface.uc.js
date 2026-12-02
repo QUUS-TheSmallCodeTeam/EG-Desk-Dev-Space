@@ -6064,13 +6064,13 @@
   function bridgeReopenClosedField(bridgeState) {
     const on = bridgeState?.capabilities?.reopenClosed === true;
     if (on && !reopenSession) {
-      reopenSession = { stack: [], skipped: new WeakSet(), abort: new AbortController() };
+      reopenSession = { stack: [], originals: new WeakMap(), kept: new WeakSet(), skipped: new WeakSet(), abort: new AbortController() };
       const opts = { capture: true, signal: reopenSession.abort.signal };
       window.addEventListener('click', reopenClick, opts);
       window.addEventListener('keydown', reopenKey, opts);
       state.reopenBindClose = reopenBindClose;
     } else if (!on && reopenSession) {
-      reopenClearChip(); reopenSession.stack.length = 0; reopenSession.abort.abort(); reopenSession = null;
+      reopenSession.cancelWait?.(); reopenClearChip(); reopenSession.stack.length = 0; reopenSession.abort.abort(); reopenSession = null;
       delete state.reopenBindClose;
     }
     return on || state.codex?.reopenClosedUi !== undefined ? { reopenClosedUi: on } : {};
@@ -6079,6 +6079,9 @@
   function reopenClick(ev) {
     const s = reopenSession;
     const target = ev.target;
+    if (s.chip && target?.closest?.('.egd-reopen-chip') === s.chip) {
+      s.click = null; ev.stopPropagation(); reopenNewest(); return;
+    }
     const dot = target?.closest?.('.egd-card-dot-close');
     const key = s.dotKey?.deref();
     if (ev.isTrusted === false && !(dot && key?.eventPhase && key.target === dot)) { s.click = null; return; }
@@ -6103,24 +6106,27 @@
   function reopenSpawnUndone(card) { reopenSession?.skipped.add(card); }
   function reopenClearChip() {
     const s = reopenSession;
-    if (s?.chip) { window.clearTimeout(s.timer); s.chip.remove(); s.chip = null; }
+    if (s?.chip) { window.cancelAnimationFrame(s.frame); window.clearTimeout(s.timer); s.chip.remove(); s.chip = null; }
   }
   function reopenKeep(card) {
     const s = reopenSession;
     if (!s) return;
-    reopenClearChip();
-    if (s.skipped.delete(card) || !reopenPerson(card) || state.agenda?.restoreInProgress || state.surface?.restoring) return;
+    if (s.kept.has(card) || s.skipped.delete(card) || !reopenPerson(card) || state.agenda?.restoreInProgress || state.surface?.restoring) return;
     try {
       const record = serializeCardState(card);
       if (!record) return;
+      s.cancelWait?.(); reopenClearChip();
+      s.kept.add(card); s.originals.set(record, new WeakRef(card));
       s.stack.push(record);
       if (s.stack.length > 10) s.stack.shift();
       const dock = reopenLook() && document.getElementById('egd-dock');
       if (!dock) return;
-      const chip = el('button', { type: 'button', class: 'egd-dock-btn egd-reopen-chip', style: { display: 'none' }, title: REOPEN_TEXT.chip, 'aria-label': REOPEN_TEXT.chip,
-        onclick: () => { if (s.chip === chip) reopenNewest(); } }, deskIcon('reopen')); // Main: its own shape; the turning arrow already means 저장된 Board 열기 and 복구 기록 (P13)
+      const chip = el('button', { type: 'button', class: 'egd-dock-btn egd-reopen-chip', style: { display: 'none' }, title: REOPEN_TEXT.chip, 'aria-label': REOPEN_TEXT.chip }, deskIcon('reopen')); // Main: its own shape; the turning arrow already means 저장된 Board 열기 and 복구 기록 (P13)
       dock.appendChild(chip); s.chip = chip;
-      s.timer = window.setTimeout(() => { if (s.chip === chip) reopenClearChip(); }, 8000);
+      // Chat teardown runs after keep(). Give the person eight seconds of visible chip, not eight seconds of cleanup.
+      s.frame = window.requestAnimationFrame(() => {
+        if (s.chip === chip) s.timer = window.setTimeout(() => { if (s.chip === chip) reopenClearChip(); }, 8000);
+      });
     } catch { /* an unavailable record must never prevent a close */ }
   }
   function reopenKey(ev) {
@@ -6140,13 +6146,38 @@
   function reopenNewest() {
     const s = reopenSession;
     if (!s?.stack.length || state.agenda?.restoreInProgress || state.surface?.restoring) return false;
-    reopenClearChip();
-    const record = s.stack.pop();
+    const record = s.stack.at(-1);
+    if (s.cancelWait || s.restoring) return false;
+    const original = s.originals.get(record)?.deref();
+    if (original?.isConnected) {
+      // Observe removal, not just an id: a different window may already own the saved id.
+      const observer = new MutationObserver(() => {
+        if (original.isConnected) return;
+        cancel();
+        if (s === reopenSession && s.stack.at(-1) === record) reopenNewest();
+      });
+      const cancel = () => { observer.disconnect(); window.clearTimeout(timer); s.cancelWait = null; };
+      const timer = window.setTimeout(cancel, 2000);
+      s.cancelWait = cancel;
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+      return false;
+    }
     // Never retarget a view the person opened in the meantime.
     if (document.getElementById(record.id) || (['chat', 'ontology', 'settings'].includes(record.type) && document.querySelector(`.egd-${record.type}-card`))) return false;
     let view;
     try { s.restoring = true; view = restoreCardFromState(record); } catch { return false; } finally { s.restoring = false; }
-    if (!view) return false;
+    if (!view?.isConnected) return false;
+    s.stack.pop(); reopenClearChip();
+    const memos = memoCards().filter(memo => memo._memoRecord.anchor?.kind === 'card' && memo._memoRecord.anchor.cardId === view.id);
+    if (memos.length) {
+      // A scoped memo tests both the recorded owner and the restored element's projection id.
+      const { owners, projections } = deskWindowBoardIndex();
+      const owner = projections.get(owners.get(view.id));
+      const member = owner?.members?.find(row => row.viewId === view.id);
+      if (member && !owner.jointAccess && !view.dataset.projectionId) bindViewToBoard(view, owner, member);
+      else syncRestoredMemoReferences(memos);
+      for (const memo of memos) syncMemoLinkUi(memo);
+    }
     const rect = persistentEntityGeometry(view), safe = safeViewportWorldRect();
     const moved = rect.x + rect.width <= safe.left || rect.y + rect.height <= safe.top || rect.x >= safe.right || rect.y >= safe.bottom;
     if (moved) {
