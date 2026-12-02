@@ -7,6 +7,12 @@ import { scenario } from '../helper/egdesk-engine-wait-fixture.mjs'
 const BASE = 'ba0d779a', LANE = '7c5eef23a02ae067bc8e250759310d0027a9d956'
 const app = new URL('../', import.meta.url), dir = fileURLToPath(app)
 const get = (sha, rel) => execFileSync('git', ['show', `${sha}:apps/firefox-ui-demo/${rel}`], { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26 })
+function canReadGitObjects(t) {
+  try { get(BASE, 'helper/codex-chat-runtime.mjs'); return true } catch (error) {
+    if (error.code !== 'EGUARD') throw error
+    t.skip('Git subprocess prohibited by the process-free gate'); return false
+  }
+}
 // Both versions come from immutable git objects, not from the checked out comparison branch.
 // Resolve unchanged dependencies relative to their original source directory, not a data URL.
 async function load(sha, rel) {
@@ -26,9 +32,11 @@ async function transcript(t, sha) {
   return JSON.stringify({calls:w.calls,events:w.events,mid,end,live,state}).replaceAll(w.cwd,'<fixture>')
 }
 test('default off: byte-identical runtime events, RPC sequence, snapshots and reduced chat transcript at both pinned commits',async t=>{
+  if (!canReadGitObjects(t)) return
   const base=await transcript(t,BASE), lane=await transcript(t,LANE); assert.equal(lane,base)
 })
-test('default off: the surface outside the gated section and guarded hooks is byte identical, including the original stop action',()=>{
+test('default off: the surface outside the gated section and guarded hooks is byte identical, including the original stop action',t=>{
+  if (!canReadGitObjects(t)) return
   const rel='overlay/JS/eg-desk-surface.uc.js', base=get(BASE,rel), lane=get(LANE,rel)
   const stripped=lane.replace(/^  \/\/ EGD-DESIGN-V9-ENGINEWAIT-JS-BEGIN\n[\s\S]*?^  \/\/ EGD-DESIGN-V9-ENGINEWAIT-JS-END\n/m,'').replace(/^.*typeof (?:appendEngineWait|bridgeEngineWaitField) === 'function'.*\n/gm,'')
   assert.equal(stripped===base,true); assert.match(lane,/data: \{ testid: 'chat-stop'/)

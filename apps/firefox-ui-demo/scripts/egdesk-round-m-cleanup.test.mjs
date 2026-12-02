@@ -14,7 +14,11 @@ test('round-m exit removes its archive only, not TMPDIR, its parent or a sibling
   fs.writeFileSync(path.join(tmp, 'sibling', 'sentinel'), 'sibling')
   const source = fileURLToPath(new URL('./egdesk-round-m-off-path.test.mjs', import.meta.url))
   const env = { ...process.env, TMPDIR: tmp }; delete env.NODE_TEST_CONTEXT
-  const report = execFileSync(process.execPath, ['--test', '--test-name-pattern=every capability key added', source], { encoding:'utf8', env })
+  let report
+  try { report = execFileSync(process.execPath, ['--test', '--test-name-pattern=every capability key added', source], { encoding:'utf8', env }) } catch (error) {
+    if (error.code === 'EGUARD') return t.skip('Node subprocess prohibited by the process-free gate')
+    throw error
+  }
   assert.match(report, /pass 1\b/); assert.match(report, /skipped 0\b/)
   assert.equal(fs.readFileSync(path.join(parent,'sentinel'),'utf8'),'parent'); assert.equal(fs.readFileSync(path.join(tmp,'sibling','sentinel'),'utf8'),'sibling')
   assert.deepEqual(fs.readdirSync(tmp),['sibling'])
