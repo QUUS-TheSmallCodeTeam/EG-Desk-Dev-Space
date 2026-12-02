@@ -1465,6 +1465,9 @@
       if (!row || !status || status === 'complete' || row.dataset.rest) return;
       row.dataset.egdGap = 'partial';
       row.title = row.textContent;
+      // V9-TORNEDGE: the same fact on the log itself (the part that is missing belongs at its top), the sentence as its tooltip.
+      const log = conversation.querySelector?.(':scope > .egd-codex-messages');
+      if (log) { log.dataset.egdGap = 'partial'; log.title = row.textContent; }
     } catch {}
   }
   // EGD-DESIGN-V9-SHOWNOTTELL2-JS-END

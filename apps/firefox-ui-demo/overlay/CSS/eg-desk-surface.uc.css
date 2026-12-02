@@ -15548,6 +15548,34 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-SHOWNOTTELL2-END */
 
+/* EGD-DESIGN-V9-TORNEDGE-BEGIN */
+/* Lane TORNEDGE (user 12-02; Desk experience, P5, P7, P17). The dashed line at the bottom said nothing. The missing older part of a conversation
+   belongs at its TOP: a ragged torn paper edge, drawn in the log's own top padding (an overlay that scrolls away with the content, pushes nothing).
+   The sentence stays in the DOM (the quiet row below, still read by assistive tech) and as the tooltip. No animation. */
+:root.egd-design-virtual .egd-codex-messages[data-egd-gap="partial"] {
+  position: relative;
+}
+:root.egd-design-virtual .egd-codex-messages[data-egd-gap="partial"]::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  height: 8px;
+  pointer-events: none;
+  background:
+    linear-gradient(135deg, var(--egd-outline) 25%, transparent 25%) -4px 0 / 8px 8px,
+    linear-gradient(225deg, var(--egd-outline) 25%, transparent 25%) -4px 0 / 8px 8px;
+}
+:root.egd-design-virtual p[data-testid="chat-local-history-coverage"][data-egd-gap="partial"] {
+  height: 0;
+  padding-block: 0;
+  overflow: hidden;
+}
+:root.egd-design-virtual p[data-testid="chat-local-history-coverage"][data-egd-gap="partial"]::before {
+  content: none;
+}
+/* EGD-DESIGN-V9-TORNEDGE-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
