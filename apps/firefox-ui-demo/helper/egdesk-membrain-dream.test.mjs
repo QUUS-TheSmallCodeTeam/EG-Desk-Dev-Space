@@ -165,6 +165,7 @@ test('source notes retain stated premise and speaker without inventing a machine
   const { send, db } = fixture(t)
   const op = {
     kind: 'source_statement',
+    claimBasis: 'explicit_attribution',
     topic: 'bench',
     statement: 'bench trial passed',
     mode: 'reported',
@@ -182,7 +183,14 @@ test('source notes retain stated premise and speaker without inventing a machine
     ['dream_source_statement', 'dream_rejected'],
   )
   await send('회사 서버 RAM 32GB', [
-    { kind: 'world_observation', topic: 'RAM', statement: 'RAM 32GB', timeSlice: 'present', layer: 'physical' },
+    {
+      kind: 'world_observation',
+      temporalBasis: 'ongoing',
+      topic: 'RAM',
+      statement: 'RAM 32GB',
+      timeSlice: 'present',
+      layer: 'physical',
+    },
   ])
   assert.equal(db.changeLog().at(-1).reason, 'use_scoped_fact')
   assert.equal(db.readGraph().nodes.filter((n) => n.type === 'fact' && n.value === '32GB').length, 0)
@@ -190,7 +198,13 @@ test('source notes retain stated premise and speaker without inventing a machine
 
 test('an explicit new setup gets its own subject and named parts; later facts reuse that subject without a snapshot', async (t) => {
   const { send, db } = fixture(t),
-    base = { kind: 'world_observation', topic: 'bench', timeSlice: 'present', layer: 'physical' }
+    base = {
+      kind: 'world_observation',
+      temporalBasis: 'ongoing',
+      topic: 'bench',
+      timeSlice: 'present',
+      layer: 'physical',
+    }
   await send('bench uses a meter and a clamp', [
     { ...base, parts: ['meter', 'clamp'], statement: 'uses a meter and a clamp' },
   ])
@@ -206,4 +220,87 @@ test('an explicit new setup gets its own subject and named parts; later facts re
   assert.equal(g.edges.filter((e) => e.relation === 'includes-part').length, 2)
   await send('somebody says bench is red', [{ ...base, source: 'somebody', statement: 'bench is red' }])
   assert.equal(db.changeLog().at(-1).reason, 'invalid_statement')
+})
+
+test('punctuation/whitespace variants are stored as original source, including independent topic and speaker anchors', async (t) => {
+  const { db, send } = fixture(t),
+    text = 'Archive.  Listener: “left   gate”.'
+  const quote = 'Listener: "left gate".'
+  await send(text, [
+    {
+      kind: 'source_statement',
+      topic: 'Archive',
+      source: 'Listener',
+      mode: 'reported',
+      claimBasis: 'explicit_attribution',
+      statement: '"left gate"',
+      layer: 'virtual',
+      timeSlice: 'past',
+      evidence: [{ turnId: 't1', quote }],
+    },
+  ])
+  const row = db.changeLog().at(-1)
+  assert.equal(row.kind, 'dream_source_statement')
+  const n = row.added.find((a) => a.record?.type === 'source_statement').record
+  assert.equal(n.statement, '“left   gate”')
+  assert.ok(row.provenance.evidence.some((e) => e.quote === 'Archive'))
+  for (const e of row.provenance.evidence) assert.equal(text.slice(e.start, e.end), e.quote)
+})
+test('explicit offsets resolve only original user text; mismatched offsets, paraphrases and changed values fail independently', async (t) => {
+  const { send, db } = fixture(t),
+    text = 'A: output 1.5. B: read later.',
+    base = {
+      kind: 'world_observation',
+      temporalBasis: 'completed',
+      topic: 'A',
+      statement: 'output 1.5',
+      timeSlice: 'past',
+      layer: 'physical',
+    }
+  await send(text, [
+    { ...base, evidence: [{ turnId: 't1', start: 0, end: 14 }] },
+    { ...base, evidence: [{ turnId: 't1', start: 0, end: 14, quote: 'output 1.5' }] },
+    { ...base, statement: 'produced 1.5' },
+    { ...base, statement: 'output 15' },
+    { ...base, statement: 'output 1.6' },
+    { ...base, evidence: [{ turnId: 't1', start: -1, end: 12 }] },
+  ])
+  assert.deepEqual(
+    db.changeLog().map((r) => r.kind),
+    ['dream_world_observation', ...Array(5).fill('dream_rejected')],
+  )
+  assert.equal(db.changeLog()[0].provenance.evidence[0].quote, text.slice(0, 14))
+})
+test('completed events cannot be stored as present, and assumed values have no source authority', async (t) => {
+  const { db, send } = fixture(t),
+    base = {
+      kind: 'world_observation',
+      topic: 'asset',
+      statement: 'asset was created',
+      temporalBasis: 'completed',
+      timeSlice: 'past',
+      layer: 'virtual',
+    }
+  await send('asset was created; is the quoted interface real?', [base, { ...base, timeSlice: 'present' }])
+  assert.deepEqual(
+    db.changeLog().map((r) => r.kind),
+    ['dream_world_observation', 'dream_rejected'],
+  )
+  const claim = {
+    kind: 'source_statement',
+    topic: 'manual',
+    source: 'manual',
+    statement: 'if 9 units',
+    mode: 'reported',
+    timeSlice: 'unknown',
+    layer: 'virtual',
+  }
+  await send('manual: what if 9 units?', [{ ...claim, claimBasis: 'hypothesis' }, claim])
+  assert.deepEqual(
+    db
+      .changeLog()
+      .slice(-2)
+      .map((r) => r.reason),
+    ['not_attributed', 'not_attributed'],
+  )
 })

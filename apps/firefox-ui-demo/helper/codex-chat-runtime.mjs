@@ -9988,7 +9988,7 @@ export class CodexChatRuntime {
     this.carryInRunMessages(run)
     this.completeCalibration(run)
     if (this.dream && turn.status === 'completed' && this.dreamEligible(run)) {
-      this.dream.enqueue(run.conversationId, { id: run.runId, answerId: run.answerId, text: this.runUserText(run),
+      this.dream.enqueue(run.conversationId, { id: run.runId, answerId: run.answerId, at: run.createdAt, text: this.runUserText(run),
         answer: run.messages.filter(m => m.role === 'assistant' && m.phase !== 'commentary').at(-1)?.text ?? '', run,
         profile: process.env.EGDESK_ONTOLOGY_AGENT_SCOPE === 'on' ? (run.profileBinding?.profileId ?? run.board?.profileId ?? null) : null })
     }
