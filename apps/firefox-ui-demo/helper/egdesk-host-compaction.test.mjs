@@ -23,7 +23,7 @@ function world(t, opts = {}) {
   chat.setConnection(true)
   if (opts.host) chat.hostCompaction = createHostCompaction(opts.host)
   const msg = (method, params) => chat.handleNotification({ method, params }, 'codex')
-  const send = (cid, room = 'room', message = '회사 서버 RAM은 32GB') => chat.send({ requestId: 'q'+ ++i, clientThreadId: room, message, ...(cid ? { conversationId: cid } : {}) })
+  const send = (cid, room = 'room', message = '맥북 회사 서버 RAM은 32GB') => chat.send({ requestId: 'q'+ ++i, clientThreadId: room, message, ...(cid ? { conversationId: cid } : {}) })
   const usage = (r, last, window = 258400) => msg('thread/tokenUsage/updated', { threadId: r.conversationId, turnId: r.runId, tokenUsage: { modelContextWindow: window, last:{totalTokens:last}, total:{totalTokens:10000000} } })
   const end = (cid, tid) => msg('turn/completed', { threadId: cid, turn:{ id: tid, status:'completed', items:[] } })
   const item = (cid, method, id = 'cmp', tid = 'maint') => msg('item/'+method, { threadId:cid, turnId:tid, item:{id,type:'contextCompaction'} })

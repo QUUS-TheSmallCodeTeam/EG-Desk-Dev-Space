@@ -54,9 +54,9 @@ test('ambiguous RAM is a question; not a completed machine migration', async (t)
   )
   assert.equal(db.readGraph().snapshots[0].status, 'planned')
 })
-test('present machine disk and anaphoric RAM; exact prior only', async (t) => {
+test('named machine disk and RAM; exact prior only', async (t) => {
   const { send, db } = fixture(t)
-  await send('회사 서버에는 2TB짜리 디스크가 두 개 있어', [
+  await send('맥북 회사 서버에는 2TB짜리 디스크가 두 개 있어', [
     {
       kind: 'fact',
       ...present,
@@ -65,7 +65,7 @@ test('present machine disk and anaphoric RAM; exact prior only', async (t) => {
       value: '2TB짜리 디스크가 두 개',
     },
   ])
-  const row = await send('그 서버 메모리는 지금 32GB야', [
+  const row = await send('맥북 서버 메모리는 지금 32GB야', [
     { kind: 'fact', ...present, attribute: 'capacity', value: '32GB' },
   ])
   const priorId = row.added[0].key
@@ -311,9 +311,142 @@ test('shared part: a multi-value change cannot bypass exact supersession as a si
     { kind: 'fact', ...present, attribute: 'capacity', value: '64GB', evidence: [{ turnId: 't1', quote: '64GB' }] },
   ])
   assert.equal(db.changeLog().at(-1).kind, 'dream_hold')
-  assert.equal(db.changeLog().at(-1).reason, 'shared_part_multiple_values')
+  assert.equal(db.changeLog().at(-1).reason, 'shared_part_owner_unproven')
   assert.equal(
     db.readGraph().nodes.some((n) => n.type === 'fact' && n.value === '64GB'),
     false,
   )
+})
+
+test('a previous machine value, old turn or a second snapshot does not license an unnamed owner', async (t) => {
+  const { send, db } = fixture(t),
+    fact = { kind: 'fact', ...present, attribute: 'capacity', value: '4GB' }
+  const prior = (await send('MacBook RAM 4GB', [fact])).added.find((a) => a.collection === 'nodes').key
+  for (const kind of ['fact', 'value_change', 'correction']) {
+    const r = await send('server RAM 4GB to 8GB', [{ ...fact, kind, value: '8GB', priorId: prior, priorValue: '4GB' }])
+    assert.equal(r.kind, 'dream_hold')
+  }
+  assert.equal(db.readGraph().nodes.find((n) => n.id === prior).supersededBy, undefined)
+})
+test('explicit part purpose and capacity refer to the equipment occurrence; ongoing assembly is about equipment', async (t) => {
+  const { send, db } = fixture(t),
+    base = { kind: 'world_observation', layer: 'physical', temporalBasis: 'ongoing', timeSlice: 'present' }
+  await send('Stand uses pump. Pump is a precise source. Pump handles 7A. Stand has two loops fixed in resin.', [
+    { ...base, topic: 'Stand', statement: 'Stand uses pump', parts: ['pump'] },
+    { ...base, topic: 'pump', ownerTopic: 'Stand', statement: 'Pump is a precise source' },
+    { ...base, topic: 'pump', ownerTopic: 'Stand', statement: 'Pump handles 7A' },
+    { ...base, topic: 'Stand', statement: 'Stand has two loops fixed in resin' },
+  ])
+  const g = db.readGraph(),
+    edge = g.edges.find((e) => e.relation === 'includes-part')
+  assert.ok(edge)
+  assert.equal(g.nodes.filter((n) => n.type === 'fact' && n.about === edge.target).length, 2)
+  assert.ok(
+    g.nodes.some(
+      (n) =>
+        n.value?.includes('two loops') &&
+        n.subjectId === g.nodes.find((n) => n.id === edge.source).subjectId &&
+        n.timeSlice === 'present',
+    ),
+  )
+})
+test('time of a past statement is independent of the claimed value and of its unknown basis', async (t) => {
+  const { send, db } = fixture(t)
+  await send('Partner already said 7 units. Which basis?', [
+    {
+      kind: 'source_statement',
+      source: 'Partner',
+      topic: '7 units',
+      statement: '7 units',
+      claimBasis: 'explicit_attribution',
+      mode: 'reported',
+      layer: 'physical',
+      timeSlice: 'unknown',
+    },
+  ])
+  assert.equal(db.readGraph().nodes.find((n) => n.type === 'source_statement').statedTimeSlice, 'past')
+})
+
+test('reattributing an upgrade supersedes only the ambiguous same-room change; today is not the plan date', async (t) => {
+  const { db, send } = fixture(t),
+    f = { kind: 'fact', ...present, attribute: 'capacity', value: '4GB' }
+  const old = (await send('MacBook RAM 4GB', [f])).added.find((a) => a.collection === 'nodes').key
+  await send('MacBook RAM now 8GB', [{ ...f, kind: 'value_change', priorId: old, priorValue: '4GB', value: '8GB' }])
+  const g = db.readGraph()
+  // Model a historic ambiguous write. Its stored source and the matching old turn, not a model's target id, determine repair eligibility.
+  const baseLog = g.membrainLog.at(-1),
+    wrong = baseLog.added.find((a) => a.collection === 'nodes').key
+  const { dreamSlice } = await import('./egdesk-membrain-dream-schema.mjs')
+  const priorText = 'server RAM 4GB to 8GB',
+    txt = 'MacBook unchanged. Today the machine actually upgraded to 8GB was the rack server.'
+  for (const [room, oldText, shouldRepair] of [
+    ['c', priorText, true],
+    ['other', priorText, false],
+    ['c', 'MacBook RAM now 8GB', false],
+  ]) {
+    const clone = structuredClone(g),
+      r = clone.membrainLog.at(-1)
+    r.provenance.evidence = [{ turnId: 't2', quote: oldText, start: 0, end: oldText.length }]
+    const memory = openOntologyStore({ dbPath: ':memory:' })
+    t.after(() => memory.close())
+    memory.importGraph(clone)
+    const turns = [
+        { id: 't2', text: oldText },
+        { id: 't3', text: txt, answerId: 'a3' },
+      ],
+      op = {
+        ...f,
+        ...future,
+        occurrenceId: 'future.server.computer.rack.ram',
+        value: '8GB',
+        evidence: [{ turnId: 't3', quote: txt.split('. ')[1] }],
+      }
+    memory.applyDream({ op, turns, freshIds: ['t3'], conversationId: room, allowed: dreamSlice(clone, turns, null) })
+    const end = memory.readGraph(),
+      rack = end.nodes.find((n) => n.occurrenceId === op.occurrenceId && n.value === '8GB'),
+      entry = end.membrainLog.at(-1)
+    assert.equal(rack.timeSlice, 'present')
+    assert.equal(end.snapshots.find((s) => s.snapshotId === future.snapshotId).status, 'planned')
+    assert.equal(end.nodes.find((n) => n.id === wrong).supersededBy, shouldRepair ? rack.id : undefined)
+    if (shouldRepair) {
+      assert.ok(end.edges.some((e) => e.source === rack.id && e.target === wrong && e.relation === 'supersedes'))
+      assert.equal(entry.provenance.answerId, 'a3')
+      assert.ok(entry.provenance.evidence.some((e) => e.quote.includes('MacBook unchanged')))
+    }
+  }
+})
+
+test('an intended condition may refer to a quoted current assembly, not an invented part', async (t) => {
+  const { db, send } = fixture(t),
+    base = { kind: 'world_observation', layer: 'physical' }
+  await send('Bench has a winding fixed in resin. Goal is 6 units.', [
+    {
+      ...base,
+      topic: 'Bench',
+      statement: 'Bench has a winding fixed in resin',
+      timeSlice: 'present',
+      temporalBasis: 'ongoing',
+    },
+    {
+      ...base,
+      topic: 'winding',
+      ownerTopic: 'Bench',
+      statement: 'Goal is 6 units',
+      timeSlice: 'future',
+      temporalBasis: 'intended',
+    },
+    {
+      ...base,
+      topic: 'resin',
+      ownerTopic: 'Bench',
+      statement: 'Goal is 6 units',
+      timeSlice: 'present',
+      temporalBasis: 'ongoing',
+    },
+  ])
+  const g = db.readGraph(),
+    owner = g.nodes.find((n) => n.type === 'world_subject' && n.label === 'Bench')
+  assert.ok(g.nodes.some((n) => n.timeSlice === 'future' && n.value === 'Goal is 6 units' && n.about === owner.id))
+  assert.equal(db.changeLog().at(-1).reason, 'unknown_world_part')
+  assert.equal(g.nodes.filter((n) => n.type === 'world_part').length, 0)
 })

@@ -11,6 +11,29 @@ const text = (v, max = 2000) => {
   return v.trim()
 }
 const norm = (s) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, '')
+// Fresh person text, not a guessed snapshot, prior fact, assistant answer or stale turn, must identify the owner.
+const localNames = { macbook: ['맥북'], 'server-rack': ['랙 서버', 'rack server', 'server rack'] }
+function ownerNames(graph, snapshots, snapshot, part) {
+  const others = snapshots.filter(
+    (s) => s.snapshotId !== snapshot.snapshotId && s.occurrences.some((o) => o.conceptId === part.conceptId),
+  )
+  if (!others.length) return null
+  const names = []
+  let cur = part
+  while (cur) {
+    if (!others.some((s) => s.occurrences.some((o) => o.conceptId === cur.conceptId))) {
+      const n = graph.nodes.find((n) => n.id === cur.conceptId)
+      names.push(cur.label, n?.label, ...(n?.aliases ?? []), ...(localNames[cur.conceptId] ?? []))
+    }
+    cur = snapshot.occurrences.find((o) => o.refId === cur.parentRef)
+  }
+  return names.filter(Boolean).map(norm)
+}
+const unchanged = /그대로|변경하지 않|바꾸지 않|unchanged|unchanged from/i
+const doneToday = (s) =>
+  /오늘|today/i.test(s) &&
+  /늘린|늘렸|올렸|교체했|설치했|upgraded|increased|installed|replaced/i.test(s) &&
+  !/[?？]|예정|계획|할까|않았|did not|if /i.test(s)
 export function dreamSlice(graph, window, profile) {
   const nodes = graph.nodes.filter((n) => nodeVisibleTo(n, profile)),
     words = norm(window.map((t) => t.text + ' ' + (t.answer ?? '')).join(' '))
@@ -245,11 +268,19 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     requireFit(s, 'snapshot_subject')
     const part = s.occurrences.find((o) => o.refId === op.occurrenceId)
     requireFit(part, 'wrong_occurrence')
-    requireFit(s.timeSlice === op.timeSlice, 'wrong_time')
+    const fresh = turns.filter((t) => freshIds.includes(t.id) && evidence.some((e) => e.turnId === t.id))
+    const clauses = fresh.flatMap((t) => t.text.match(/[^.!?。！？;\n]+[.!?。！？;]?/g) ?? []).filter(Boolean)
+    const valueClauses = clauses.filter((c) => typeof op.value === 'string' && literalSpan(c, op.value))
+    const completedClause = valueClauses.find(doneToday)
+    const accomplished = kind !== 'plan_progress' && Boolean(completedClause)
+    requireFit(
+      s.timeSlice === op.timeSlice || (accomplished && ['present', 'past'].includes(op.timeSlice)),
+      'wrong_time',
+    )
     Object.assign(fields, {
       subjectId: s.subjectId,
       snapshotId: s.snapshotId,
-      timeSlice: s.timeSlice,
+      timeSlice: accomplished ? (op.timeSlice === 'past' ? 'past' : 'present') : s.timeSlice,
       occurrenceId: part.refId,
       about: part.conceptId,
     })
@@ -293,34 +324,42 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
       fields.attribute = text(op.attribute, 100)
       fields.value = literal(text(op.value, 500), true)
       requireFit(fields.value, 'unquoted_value')
-      // A single new scalar cannot express which of two machines changed from one value to another.
-      // Use the whole cited fresh turn, not only the fragment a writer volunteered. Exact replacement still uses value_change.
-      if (
-        kind === 'fact' &&
-        allowed.snapshots.some(
-          (other) =>
-            other.subjectId === s.subjectId &&
-            other.snapshotId !== s.snapshotId &&
-            other.occurrences.some((o) => o.conceptId === part.conceptId),
+      const visible = graph.snapshots.filter((s) => graph.nodes.some((n) => n.id === s.id && nodeVisibleTo(n, profile)))
+      const names = ownerNames(graph, visible, s, part)
+      const mentioned = (c, names) => names.some((name) => norm(c).includes(name))
+      const peers = visible
+        .filter((o) => o.snapshotId !== s.snapshotId)
+        .flatMap((other) =>
+          other.occurrences
+            .filter((p) => p.conceptId === part.conceptId)
+            .map((p) => ({ other, p, names: ownerNames(graph, visible, other, p) ?? [] })),
         )
-      ) {
-        const scalar = /^(\d+(?:[.,]\d+)?)\s*([\p{L}%]+)$/u.exec(fields.value)
-        if (scalar) {
-          const quantities = new Set()
-          for (const t of turns.filter((t) => freshIds.includes(t.id) && evidence.some((e) => e.turnId === t.id))) {
-            for (const m of t.text.matchAll(/(\d+(?:[.,]\d+)?)\s*([a-zA-Z%]+)/gu)) {
-              if (m[2].toLowerCase() === scalar[2].toLowerCase()) quantities.add(m[1])
-            }
-          }
-          if (quantities.size > 1 && quantities.has(scalar[1])) {
-            entry.kind = 'dream_hold'
-            entry.about = part.refId
-            entry.reason = 'shared_part_multiple_values'
-            return { entry }
-          }
-        }
+      const ownerClause =
+        names &&
+        valueClauses.find(
+          (c) =>
+            mentioned(c, names) &&
+            !peers.some((p) => mentioned(c, p.names)) &&
+            !/[?？]|아니라|않았|did not|didn't|rather than/i.test(c),
+        )
+      if (names && !ownerClause) {
+        entry.kind = 'dream_hold'
+        entry.about = part.refId
+        entry.reason = 'shared_part_owner_unproven'
+        return { entry }
       }
-      fields.time = op.time == null ? null : text(op.time, 100)
+      // Persist the fresh clause that identified the machine and the time, even for a writer which cited only the scalar.
+      const cite = (clause) => {
+        if (!clause) return
+        const t = fresh.find((t) => t.text.includes(clause))
+        const span = literalSpan(t.text, clause.trim())
+        if (!evidence.some((e) => e.turnId === t.id && e.start <= span.start && e.end >= span.end))
+          evidence.push({ turnId: t.id, ...span })
+      }
+      cite(ownerClause)
+      if (accomplished) cite(completedClause)
+      fields.time = op.time == null ? null : anchor(text(op.time, 100))
+      requireFit(op.time == null || fields.time, 'unquoted_time')
       const matching = graph.nodes.filter(
         (n) =>
           n.type === 'fact' &&
@@ -336,6 +375,55 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
         requireFit(matching.includes(old) && old.value === op.priorValue, 'prior_mismatch')
         supersede(old)
       } else requireFit(!matching.length, 'existing_value')
+      // Correct only a same-room DREAM replacement whose exact previous owner is explicitly unchanged.
+      // Do not revive its predecessor: the original attribution may itself have been ungrounded.
+      if (accomplished && names)
+        for (const { other, p, names: otherNames } of peers) {
+          const unchangedClause = clauses.find(
+            (c) => unchanged.test(c) && mentioned(c, otherNames) && !mentioned(c, names),
+          )
+          if (
+            !unchangedClause ||
+            !valueClauses.some(
+              (c) => mentioned(c, names) && /늘린 건|늘린 것은|바꾼 건|교체한 건|actually|rather|was the/i.test(c),
+            )
+          )
+            continue
+          const candidates = graph.nodes.filter(
+            (n) =>
+              allowed.nodes.some((a) => a.id === n.id) &&
+              n.type === 'fact' &&
+              !n.supersededBy &&
+              other.subjectId === s.subjectId &&
+              n.snapshotId === other.snapshotId &&
+              n.occurrenceId === p.refId &&
+              n.value === fields.value &&
+              n.attribute === fields.attribute &&
+              (n.scope?.agentProfileId ?? null) === profile &&
+              graph.membrainLog?.some(
+                (r) =>
+                  !r.revertedAt &&
+                  r.kind === 'dream_value_change' &&
+                  r.provenance?.conversationId === conversationId &&
+                  r.provenance.evidence?.some((e) =>
+                    turns.some(
+                      (t) =>
+                        !freshIds.includes(t.id) &&
+                        t.id === e.turnId &&
+                        t.text.includes(e.quote) &&
+                        !mentioned(t.text, otherNames) &&
+                        !mentioned(t.text, names),
+                    ),
+                  ) &&
+                  r.added?.some((a) => a.key === n.id) &&
+                  r.changes?.some((ch) => ch.after?.supersededBy === n.id),
+              ),
+          )
+          if (candidates.length === 1) {
+            cite(unchangedClause)
+            supersede(candidates[0])
+          }
+        }
     }
     make(id, kind === 'plan_progress' ? 'plan_progress' : 'fact', fields.attribute ?? 'progress', quotes, fields)
     link(id, 'about', s.id)
@@ -397,7 +485,48 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
         { completed: 'past', ongoing: 'present', intended: 'future' }[op.temporalBasis] === op.timeSlice,
         'time_basis_mismatch',
       )
-      const subjectId = ensure('world_subject', topic)
+      // A part's id includes its owner, not merely its display name. Never cross room or profile.
+      const ownSubject = (n) =>
+        n.type === 'world_subject' &&
+        n.id === 'dream-' + digest(JSON.stringify([profile, conversationId, 'world_subject', n.label]))
+      const partIds = new Set(
+        graph.edges
+          .filter((e) => e.relation === 'includes-part')
+          .flatMap((e) => {
+            const attachment = graph.nodes.find((f) => f.id === e.source)
+            const owner = graph.nodes.find((n) => n.id === attachment?.subjectId && ownSubject(n))
+            const p = graph.nodes.find((n) => n.id === e.target && n.type === 'world_part')
+            return owner &&
+              p &&
+              norm(p.label.split(/[（(]/)[0]) === norm(topic.split(/[（(]/)[0]) &&
+              (!op.ownerTopic || owner.label === op.ownerTopic)
+              ? [p.id]
+              : []
+          }),
+      )
+      requireFit(partIds.size <= 1, 'ambiguous_world_part')
+      // A purpose may refer to the equipment's *configuration* rather than an independently inventoried part.
+      // Only re-use its owner when an accepted present configuration is itself quoted in this evidence.
+      const owner = op.ownerTopic && graph.nodes.find((n) => ownSubject(n) && n.label === op.ownerTopic)
+      const configuredOwner =
+        owner &&
+        !partIds.size &&
+        op.temporalBasis === 'intended' &&
+        graph.nodes.some(
+          (n) =>
+            n.subjectId === owner.id &&
+            n.type === 'fact' &&
+            !n.supersededBy &&
+            n.timeSlice === 'present' &&
+            n.layer === 'physical' &&
+            typeof n.value === 'string' &&
+            literalSpan(n.value, topic) &&
+            literal(n.value, true),
+        )
+          ? owner.id
+          : null
+      if (op.ownerTopic) requireFit(partIds.size === 1 || configuredOwner, 'unknown_world_part')
+      const subjectId = [...partIds][0] ?? configuredOwner ?? ensure('world_subject', topic)
       entry.subjectId = subjectId
       make(id, 'fact', topic, statement, {
         topic,
@@ -422,7 +551,20 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
         statement,
         source,
         mode: 'reported',
-        statedTimeSlice: op.timeSlice,
+        statedTimeSlice: turns.some(
+          (t) =>
+            freshIds.includes(t.id) &&
+            t.text
+              .split(/[.!?。！？;\n]+/)
+              .some(
+                (c) =>
+                  c.includes(source) &&
+                  c.includes(statement) &&
+                  /라고\s*한\s*것|라고\s*(?:말했|했었)|이미.{0,50}말했|already said|previously stated/i.test(c),
+              ),
+        )
+          ? 'past'
+          : op.timeSlice,
         layer: op.layer,
       })
       link(carrier, 'states', id)
