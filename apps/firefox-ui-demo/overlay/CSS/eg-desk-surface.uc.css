@@ -15454,8 +15454,11 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 /* Ninth pass, lane CONFLICT2 (philosophy P10, P15, P17). In the ontology window's record list a record whose value was replaced by a newer one rests quieter (the same
    half fade the fact list uses for a replaced fact); pointer hover, keyboard focus on it or on the link inside it brings it back to full. The name of a row (flag
    EGDESK_ONTOLOGY_LOG_LINK) is a quiet link to its fact; the fact row it lands on rings once, the same ring the record rows use. Paint only: no size, no place, no camera. No words. Tokens only. */
-:root.egd-design-virtual .egd-ontology-window-log-row.egd-ontology-window-log-row-superseded:not(:is(:hover, :focus, :focus-visible, :focus-within)) {
+:root.egd-design-virtual .egd-ontology-window-log-row.egd-ontology-window-log-row-superseded {
   opacity: 0.5;
+}
+:root.egd-design-virtual .egd-ontology-window-log-row.egd-ontology-window-log-row-superseded:is(:hover, :focus, :focus-visible, :focus-within) {
+  opacity: 1;
 }
 :root.egd-design-virtual .egd-ontology-window-log-fact.egd-ontology-record-mark {
   opacity: 1;
