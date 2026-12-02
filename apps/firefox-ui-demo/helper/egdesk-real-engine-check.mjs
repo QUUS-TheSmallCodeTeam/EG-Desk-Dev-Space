@@ -95,6 +95,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_JUMP_BACK', // round p (JUMPBACK): a screen-only capability (three explicit jumps remember the view they leave and the back button is reached by one dot); no chat runtime effect, default off
            'EGDESK_ONTOLOGY_SINCE', // round p (ONTONEW): the Ontology window rings once the concepts that changed since the person last saw its graph; screen only, no chat runtime effect, default off
            'EGDESK_SPAWN_BACK', // round p (SPAWNBACK): a screen-only capability (an untouched card made from the Dock and closed with its dot sends the camera back); no chat runtime effect, default off
+           'EGDESK_REOPEN_CLOSED', // Window-local card history only.
            'EGDESK_ONTOLOGY_LOG_LINK', // round p (CONFLICT2): the Ontology window's record rows link to their fact on the window's own graph; no chat runtime effect, default off
            'EGDESK_BOARD_AGENTS', // round i (L65): a screen-only capability, no chat runtime effect
            'EGDESK_BOARD_DRAW', // round i (L64): a screen-only capability, no chat runtime effect

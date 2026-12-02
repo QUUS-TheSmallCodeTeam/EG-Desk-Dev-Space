@@ -15614,6 +15614,14 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-RCPTONELINE-END */
 
+/* EGD-DESIGN-V9-REOPEN-BEGIN */
+:root.egd-design-virtual #egd-dock > .egd-reopen-chip {
+  display: inline-flex !important;
+  position: absolute; right: 0; bottom: calc(100% + var(--egd-dock-gap));
+  background: var(--egd-surface-elevated); box-shadow: var(--egd-chrome-shadow);
+}
+:root.egd-design-virtual[data-egd-motion="reduce"] .egd-reopen-chip { transition: none; animation: none; }
+/* EGD-DESIGN-V9-REOPEN-END */
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
