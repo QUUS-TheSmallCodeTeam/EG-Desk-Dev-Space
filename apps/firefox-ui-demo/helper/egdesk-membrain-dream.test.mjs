@@ -160,3 +160,50 @@ test('simultaneous reasoning, ordered writes, compaction timeout never cancels; 
   )
   assert.equal(d.pending('c'), false)
 })
+
+test('source notes retain stated premise and speaker without inventing a machine fact or an executed plan', async (t) => {
+  const { send, db } = fixture(t)
+  const op = {
+    kind: 'source_statement',
+    topic: 'bench',
+    statement: 'bench trial passed',
+    mode: 'reported',
+    source: 'Partner',
+    layer: 'physical',
+    timeSlice: 'past',
+  }
+  await send('Partner: bench trial passed. Which reference was used?', [op, { ...op, source: 'invented' }])
+  const rec = db.readGraph().nodes.find((n) => n.type === 'source_statement')
+  assert.equal(rec.source, 'Partner')
+  assert.equal(rec.statedTimeSlice, 'past')
+  assert.equal(rec.snapshotId, undefined)
+  assert.deepEqual(
+    db.changeLog().map((r) => r.kind),
+    ['dream_source_statement', 'dream_rejected'],
+  )
+  await send('회사 서버 RAM 32GB', [
+    { kind: 'world_observation', topic: 'RAM', statement: 'RAM 32GB', timeSlice: 'present', layer: 'physical' },
+  ])
+  assert.equal(db.changeLog().at(-1).reason, 'use_scoped_fact')
+  assert.equal(db.readGraph().nodes.filter((n) => n.type === 'fact' && n.value === '32GB').length, 0)
+})
+
+test('an explicit new setup gets its own subject and named parts; later facts reuse that subject without a snapshot', async (t) => {
+  const { send, db } = fixture(t),
+    base = { kind: 'world_observation', topic: 'bench', timeSlice: 'present', layer: 'physical' }
+  await send('bench uses a meter and a clamp', [
+    { ...base, parts: ['meter', 'clamp'], statement: 'uses a meter and a clamp' },
+  ])
+  await send('bench runs nightly', [{ ...base, statement: 'runs nightly' }])
+  const g = db.readGraph(),
+    subjects = g.nodes.filter((n) => n.type === 'world_subject')
+  assert.equal(subjects.length, 1)
+  assert.equal(g.nodes.filter((n) => n.type === 'world_part').length, 2)
+  assert.equal(
+    g.nodes.filter((n) => n.type === 'fact' && n.subjectId === subjects[0].id && n.timeSlice === 'present').length,
+    2,
+  )
+  assert.equal(g.edges.filter((e) => e.relation === 'includes-part').length, 2)
+  await send('somebody says bench is red', [{ ...base, source: 'somebody', statement: 'bench is red' }])
+  assert.equal(db.changeLog().at(-1).reason, 'invalid_statement')
+})

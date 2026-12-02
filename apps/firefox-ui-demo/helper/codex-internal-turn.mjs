@@ -51,13 +51,13 @@ export function createInternalTurns({ setTimer = (fn, ms) => setTimeout(fn, ms),
      *    trace     every result and every timeout / failure error carries `trace`: per attempt { via, startMs, firstEventMs, events: [[ms, method, itemType, phase|status]] (at most 30),
      *              requests: [refused server-request methods], completed }: closed words and numbers only, never a text. It says where a stalled turn stopped: no event at all, or
      *              events and no completion. */
-    async run({ engine, slot, parentThreadId, text, timeoutMs = 20000, signal = null, outputSchema = null, parentEphemeral = false, fresh = null, onStart = null, hedgeMs = null, freshText = null, freshOnly = false, privateFork = false }) {
+    async run({ engine, slot, parentThreadId, text, timeoutMs = 20000, signal = null, outputSchema = null, parentEphemeral = false, fresh = null, onStart = null, hedgeMs = null, freshText = null, freshOnly = false, requireEphemeral = false, privateFork = false }) {
       // L82 (EGDESK_CLAUDE_DRAFT_REVISE): privateFork = the caller wants a fork of the conversation even from an engine whose fork is for the person's branch only (Claude, forkUserOnly):
       // the fork is requested with egdeskPrivateFork, and ANY refusal of it (the branch point is not the last turn, the source moved or is still running, a one-time source, ...) falls back to the fresh thread.
       const forkable = privateFork === true && typeof engine?.forkThread === 'function'
       const claudeLike = freshOnly === true || forkable // a Claude answer has no phase; a Claude fresh thread has no 'ephemeral' of Codex's kind
       // a fresh thread of a fork-capable Claude is one-time (no file); without that capability the old fresh-only rule (a saved thread released at once) stands
-      const ephemeralFresh = freshOnly !== true || (forkable && engine.capabilities?.(slot)?.has?.('ephemeralThreads') === true)
+      const ephemeralFresh = requireEphemeral === true || freshOnly !== true || (forkable && engine.capabilities?.(slot)?.has?.('ephemeralThreads') === true)
       // u1: freshOnly (an engine with no fork and no ephemeral threads, Claude under the harness): the turn runs on a fresh, saved thread that is released at once; no fork, no hedge
       if (((!engine?.forkThread || engine.forkUserOnly === true) && !(freshOnly && fresh) && !forkable) || !engine.startTurn) throw fail('INTERNAL_TURN_UNSUPPORTED', 'Engine cannot run an internal turn')
       let timer = null, hedgeTimer = null, over = false, settle = null, winner = null
@@ -110,7 +110,7 @@ export function createInternalTurns({ setTimer = (fn, ms) => setTimeout(fn, ms),
           id = started?.thread?.id
           if (typeof id !== 'string' || !id || id === parentThreadId) throw fail('INTERNAL_TURN_FAILED', 'No internal thread id')
           // never leave a saved thread: an engine that says it kept this one is not used
-          if (ephemeralFresh && started.thread.ephemeral === false) { release(id); throw fail('INTERNAL_TURN_FAILED', 'The engine saved the internal thread') }
+          if ((requireEphemeral && (started.thread.ephemeral !== true || started.thread.path != null)) || (ephemeralFresh && started.thread.ephemeral === false)) { release(id); throw fail('INTERNAL_TURN_FAILED', 'The engine saved the internal thread') }
           const body = typeof freshText === 'string' ? freshText : text
           input = fresh.preamble ? `${fresh.preamble}\n\n${body}` : body
         }

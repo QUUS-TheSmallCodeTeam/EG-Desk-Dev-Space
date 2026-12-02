@@ -7723,7 +7723,7 @@ export class CodexChatRuntime {
   dreamEligible(run) { return !!run && !run.stateless && ![READ_ONLY_QA, BROWSER_BOUNDED, FIXTURE_BROWSER_QA].includes(run.executionPolicy?.mode) && this.runEngine(run) === 'codex' }
   async dreamText(run, prompt) {
     if (!this.dreamEligible(run)) return null
-    const out = await this.internalTurns.run({ freshOnly: true, engine: this.engineOf(run.conversationId), slot: this.threadOperationSlot(run.conversationId),
+    const out = await this.internalTurns.run({ freshOnly: true, requireEphemeral: true, engine: this.engineOf(run.conversationId), slot: this.threadOperationSlot(run.conversationId),
       parentThreadId: run.conversationId, parentEphemeral: false, timeoutMs: 80_000, text: prompt, fresh: this.internalFresh(run, { preamble: false }) })
     return out.text || null
   }
