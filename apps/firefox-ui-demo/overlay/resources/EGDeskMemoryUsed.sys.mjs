@@ -54,3 +54,24 @@ export function createMemoryUsed({ max = 200 } = {}) {
     count(conversationId, answerId) { return held(conversationId, answerId)?.count || 0; },
   };
 }
+
+// Flag EGDESK_MEMORY_USED_FACTS (bridge capability memoryUsedFacts, default off; it needs the mark above): the same mark also counts the ontology facts that were
+// given to the turn. The run record already keeps them: the 'decisionContext' activity row lists what the decision model attached (detail.items: { id, source }),
+// and detail.attached is true only when the list really rode with the turn (advisory runs only record). An ontology item has the id `ontology:<nodeId>`, and a fact's
+// source is its own file `ontology/facts/<nodeId>.md`. This only READS the row; nothing is stored, nothing is guessed from words.
+export const memoryUsedFactsEnabled = bridgeState => bridgeState?.capabilities?.memoryUsedFacts === true;
+const FACT_ID_PREFIX = 'ontology:';
+const FACT_SOURCE_PREFIX = 'ontology/facts/';
+export const FACT_ID_MAX = 200;
+export function factIdsOfRun(run) {
+  const rows = (Array.isArray(run?.activities) ? run.activities : []).filter(row => row?.kind === 'decisionContext' && row.detail?.attached === true && Array.isArray(row.detail.items));
+  const row = rows.length ? rows[rows.length - 1] : null;
+  const ids = [];
+  (row?.detail.items || []).forEach(item => {
+    const id = typeof item?.id === 'string' ? item.id : '';
+    if (!id.startsWith(FACT_ID_PREFIX) || id.length === FACT_ID_PREFIX.length || typeof item.source !== 'string' || !item.source.startsWith(FACT_SOURCE_PREFIX)) return;
+    const factId = id.slice(FACT_ID_PREFIX.length);
+    if (!ids.includes(factId) && ids.length < FACT_ID_MAX) ids.push(factId);
+  });
+  return ids;
+}

@@ -1582,6 +1582,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_ONTOLOGY_LOG_LINK === 'on' && process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on' ? { ontologyLogLink: true } : {}),
         // Flag EGDESK_MEMORY_USED_MARK (default off): the screen marks the newest answer of an Agent DM that received memory rows (one '/memory-evidence/state' read per finished answer).
         ...(process.env.EGDESK_MEMORY_USED_MARK === 'on' ? { memoryUsedMark: true } : {}),
+        // Flag EGDESK_MEMORY_USED_FACTS (default off; listed only while the Decision model is usable; the screen draws it only with the memory-used mark): the mark also counts the ontology facts the run record says were given to the turn and opens the Ontology window on them.
+        ...(process.env.EGDESK_MEMORY_USED_FACTS === 'on' && decisionUsable() ? { memoryUsedFacts: true } : {}),
         // Flag EGDESK_MEMORY_SOURCE_LINK (default off): a '기억 근거' row that was delivered to exactly one saved answer links back to that answer.
         ...(process.env.EGDESK_MEMORY_SOURCE_LINK === 'on' ? { memorySourceLink: true } : {}),
         // Flag EGDESK_RUN_PROJECT_BY_TALK (default off): the screen hides the run project chip behind one origin line and asks before a send whether the message names another project.
