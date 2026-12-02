@@ -12,6 +12,7 @@ export const FLY_MS_PER_PX = 0.5;
 export const FLY_ARRIVE_MS = 600; // the CSS block's time of the mark at the far end (kept equal by the lane test)
 export const FLY_TOKEN_CLASS = 'egd-flyfx-token';
 export const FLY_ARRIVE_CLASS = 'egd-flyfx-arrive';
+export const FLY_EDGE_INSET = 6; // px: where a flight toward an off screen end stops, inside the safe area
 export const FLY_KINDS = Object.freeze(['board', 'memory']);
 
 const num = value => (typeof value === 'number' && Number.isFinite(value) ? value : null);
@@ -49,6 +50,25 @@ export function flightPlan({ from, to, viewport, reduced = false } = {}) {
   return { x: round1(a.x), y: round1(a.y), dx: round1(dx), dy: round1(dy), ms: flyDuration(Math.hypot(dx, dy)), moves: reduced !== true };
 }
 
+/**
+ * edgePointToward(from, target, safe, inset) -> { x, y } or null: from the middle of `from` on the straight line to the middle of `target`, the point where the line
+ * leaves `safe` ({ left, top, right, bottom }, shrunk by inset). null when the source is not inside it, the target is inside it (no edge to show), or either is not a rect.
+ */
+export function edgePointToward(from, target, safe, inset = FLY_EDGE_INSET) {
+  const a = rectCentre(from), b = rectCentre(target);
+  const l = num(safe?.left), t = num(safe?.top), r = num(safe?.right), bt = num(safe?.bottom), pad = num(inset) ?? 0;
+  if (!a || !b || l === null || t === null || r === null || bt === null) return null;
+  const left = l + pad, top = t + pad, right = r - pad, bottom = bt - pad;
+  if (right <= left || bottom <= top) return null;
+  const inside = p => p.x >= left && p.x <= right && p.y >= top && p.y <= bottom;
+  if (!inside(a) || inside(b)) return null;
+  const dx = b.x - a.x, dy = b.y - a.y;
+  let k = 1;
+  if (dx > 0) k = Math.min(k, (right - a.x) / dx); else if (dx < 0) k = Math.min(k, (left - a.x) / dx);
+  if (dy > 0) k = Math.min(k, (bottom - a.y) / dy); else if (dy < 0) k = Math.min(k, (top - a.y) / dy);
+  return { x: round1(a.x + dx * k), y: round1(a.y + dy * k) };
+}
+
 /** When the token is taken off: with the end of its flight, never later than FLY_REMOVE_MAX_MS. */
 export const removeAfter = ms => Math.min(FLY_REMOVE_MAX_MS, Math.max(0, num(ms) ?? FLY_REMOVE_MAX_MS));
 
@@ -56,6 +76,7 @@ export const removeAfter = ms => Math.min(FLY_REMOVE_MAX_MS, Math.max(0, num(ms)
  * createFlyFx({ isOn, isReduced, viewport, makeToken, setTimer, clearTimer }) → { fly }.
  * fly({ from, to, kind, pulse, arriveAt }) → true when something was shown.
  * - from / to: an element or a list of elements; the first one that is on screen is the end of the flight.
+ * - edge(): a safe rect (or null). Only when no end of `to` is on screen: the flight ends at edgePointToward the first `to` that has a size (no mark at landing).
  * - pulse (default true): the far end is marked once with FLY_ARRIVE_CLASS for FLY_ARRIVE_MS when the token lands (at once with reduced motion).
  * - arriveAt(): the element to mark at landing, when the far end may have been drawn again meanwhile (falls back to the far end).
  * - makeToken(plan, kind) → an object with remove(): the window makes the fixed overlay; this module only decides if and for how long.
@@ -83,11 +104,19 @@ export function createFlyFx({ isOn, isReduced, viewport, makeToken, setTimer, cl
     } catch { return false; }
   };
   return {
-    fly({ from, to, kind = 'board', pulse = true, arriveAt = null } = {}) {
+    fly({ from, to, kind = 'board', pulse = true, arriveAt = null, edge = null } = {}) {
       if (!on() || !canTime || !FLY_KINDS.includes(kind)) return false; // without a timer the token could never be taken off again
       try {
         const view = typeof viewport === 'function' ? viewport() : null;
-        const a = pick(from, view), b = a ? pick(to, view) : null;
+        const a = pick(from, view);
+        let b = a ? pick(to, view) : null;
+        if (a && !b && typeof edge === 'function') {
+          let safe = null;
+          try { safe = edge(); } catch { safe = null; }
+          const far = (Array.isArray(to) ? to : [to]).map(rectOf).find(rect => rectCentre(rect));
+          const point = far ? edgePointToward(a.rect, far, safe) : null;
+          if (point) { b = { element: null, rect: { left: point.x - 0.5, top: point.y - 0.5, width: 1, height: 1 } }; pulse = false; }
+        }
         if (!a || !b) return false;
         let reduced = true;
         try { reduced = typeof isReduced === 'function' ? isReduced() === true : false; } catch { reduced = true; }

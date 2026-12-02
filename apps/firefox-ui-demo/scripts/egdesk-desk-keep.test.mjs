@@ -340,7 +340,7 @@ test('a memo made by talk moves no existing card and no camera of its own: place
     const body = decl(name, section);
     assert.doesNotMatch(body.replace(/revealPlacedCanvasCard\(root, placement, \{ kind: 'memo'[^\n]*\n/, '').replace(/^ *root\.style\.zIndex = String\(\+\+cardZ\);\n/m, ''), MOVES, name);
   }
-  assert.equal((decl('memoByTalkSpawn', section).match(/revealPlacedCanvasCard\(/g) || []).length, 1, 'the existing reveal rule only');
+  assert.equal((decl('memoByTalkSpawn', section).match(/revealPlacedCanvasCard\(/g) || []).length, 0, 'updated by MEMONOREVEAL: no reveal at all');
   const reveal = decl('memoByTalkReveal', section);
   assert.equal((reveal.match(/setCanvasPanTarget/g) || []).length, 1);
   assert.equal((reveal.match(/\+\+cardZ/g) || []).length, 1);
