@@ -223,7 +223,8 @@ test('look off: the script reaches the module in one guarded place, and outside 
     .replace("...(plain ? plain.detailLines.map(line => el('p', {}, line)) : []), ", '');
   assert.equal(undone, fragmentOf(base));
   // The rest of mountBoardMember (what decides that a card cannot be reopened) is the base code.
-  const head = src => { const a = src.indexOf('function mountBoardMember('); return src.slice(a, src.indexOf('    if (!view) {\n', a)); };
+  // The chat member branch (round l L127, reworked in round p BOARDCHATREC) is pinned by egdesk-board-chat-restore.test.mjs, so it is cut out of both sides here.
+  const head = src => { const a = src.indexOf('function mountBoardMember('); return src.slice(a, src.indexOf('    if (!view) {\n', a)).replace(/      \/\/ Round l \(L127[\s\S]*?view = spawnCodexChatCard\(\);\n      \}\n/, ''); };
   assert.equal(head(js), head(base));
 });
 

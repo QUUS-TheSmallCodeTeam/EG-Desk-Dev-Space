@@ -6491,6 +6491,25 @@
     if (fields.profileEnabled) Object.assign(thread, { profileEnabled: true, agentProfileId: fields.agentProfileId });
   }
 
+  // Round p (BOARDCHATREC): with the Board chat restore flag on, a Board's stored chat member keeps only the conversation reference
+  // (clientThreadId and the Agent profile ref); every other runtime field is dropped. Flag off: nothing is kept, as before.
+  function boardStoredChatRuntime(runtimeState, keep) {
+    const binding = keep === true && runtimeState && typeof runtimeState === 'object' ? runtimeState.threadBinding : null;
+    if (!binding || typeof binding.clientThreadId !== 'string' || !binding.clientThreadId) return {};
+    const agent = binding.agent && typeof binding.agent.profileId === 'string' && binding.agent.profileId
+      ? { profileId: binding.agent.profileId, revision: Number.isSafeInteger(binding.agent.revision) ? binding.agent.revision : null } : null;
+    return { threadBinding: { clientThreadId: binding.clientThreadId, agent } };
+  }
+
+  // A chat member reopens as the Chat card when the flag is on and no Chat card is open: with a binding only if that conversation still
+  // exists; a record without any binding (older, or saved while the flag was off) reopens keeping the current conversation.
+  function boardChatMemberReopens(record, ctx) {
+    if (record?.type !== 'chat' || ctx?.on !== true || ctx.chatOpen === true) return false;
+    const id = record.runtimeState?.threadBinding?.clientThreadId;
+    if (id === undefined || id === null) return true;
+    return typeof ctx.threadExists === 'function' && ctx.threadExists(id) === true;
+  }
+
   function runtimeStateForCard(card, type) {
     if (type === 'file') return cloneJson(card._fileRecord || { version: 1 });
     if (type === 'input-evidence') return { reference: cloneJson(card._inputReference) };
@@ -6733,7 +6752,7 @@
     copy.agenda.memberCardIds = (copy.agenda.memberCardIds || []).filter(id => !excluded.has(id));
     for (const record of copy.cards) {
       if (record.type === 'chat' || record.type === 'terminal') {
-        record.runtimeState = {};
+        record.runtimeState = record.type === 'chat' ? boardStoredChatRuntime(record.runtimeState, state.codex?.boardChatRestoreUi === true) : {};
         record.sourceRef = null;
       } else if (record.type === 'browser') {
         // A Board reopens a page, not an OAuth callback or live login.
@@ -6885,11 +6904,13 @@
       else if (record.type === 'settings') view = spawnSettingsCard({ openMode: 'new' });
       else if (record.type === 'file') view = spawnFileCard({ openMode: 'new', restore: true, record: record.runtimeState });
       else if (record.type === 'terminal' && options.newTerminal === true) view = spawnTerminalCard();
-      // Round l (L127, flag EGDESK_BOARD_CHAT_RESTORE): a Board member that is the chat card reopens its saved conversation. Only a record that names a conversation still in the store qualifies, and never while another chat card is open (the card is one per Desk), so a Board saved without a binding or a deleted conversation keeps the check card.
-      else if (record.type === 'chat' && state.codex?.boardChatRestoreUi === true && typeof getCodexThreadById === 'function'
-        && getCodexThreadById(state.codex, record.runtimeState?.threadBinding?.clientThreadId)
-        && !(state.codex.chatCardEntityId && document.getElementById(state.codex.chatCardEntityId)?.isConnected)) {
-        restoreChatCardThreadBinding(record.runtimeState.threadBinding);
+      // Round l (L127, flag EGDESK_BOARD_CHAT_RESTORE): a Board member that is the chat card reopens its saved conversation. A record that names a conversation qualifies only while it is still in the store; a record without a binding (round p) keeps the current conversation. Never while another chat card is open (the card is one per Desk); a deleted conversation keeps the check card. The retry button re-runs this with the flag and threads of that moment.
+      else if (record.type === 'chat' && typeof getCodexThreadById === 'function' && boardChatMemberReopens(record, {
+        on: state.codex?.boardChatRestoreUi === true,
+        threadExists: id => !!getCodexThreadById(state.codex, id),
+        chatOpen: !!(state.codex.chatCardEntityId && document.getElementById(state.codex.chatCardEntityId)?.isConnected),
+      })) {
+        restoreChatCardThreadBinding(record.runtimeState?.threadBinding);
         view = spawnCodexChatCard();
       }
     } catch (error) { reason = error.message || reason; }

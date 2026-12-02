@@ -58,7 +58,7 @@ test('new Board submit checks chosen local members, rejects empty name, and writ
   const store = { agendas: {}, meta: {} }, state = { boards: { projections: {} }, agenda: {} };
   const writes = [], versions = [];
   const open = compile(['canSaveLocalBoardView', 'cardKindForPersistence', 'showBoardScopeChooser', 'createNewAgenda',
-    'saveCurrentAgendaState', 'serializeAgendaSnapshot', 'safeLocalBoardSnapshot', 'boardGroupsForMembers'], 'createNewAgenda', {
+    'saveCurrentAgendaState', 'serializeAgendaSnapshot', 'safeLocalBoardSnapshot', 'boardStoredChatRuntime', 'boardGroupsForMembers'], 'createNewAgenda', {
     ...f, state, CanvasLayout, RecoveryState, cardLabelForViewportRail: node => node.id, newAgendaId: () => 'test-board',
     serializeCardState: node => ({ id: node.id, type: node.id === 'kept-chat' ? 'chat' : node.id === 'added' ? 'browser' : 'memo',
       runtimeState: node.id === 'kept-chat' ? { activeThreadId: 'fake-room', threadBinding: { clientThreadId: 'fake-room' } } : { uri: 'https://example.invalid/page?fixture=private#session', credentials: { value: 'fake' } } }),
