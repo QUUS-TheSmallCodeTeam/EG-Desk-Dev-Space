@@ -376,3 +376,20 @@ test('dream writer: strict fresh ephemeral, no parent fork and never a saved-tur
     assert.equal(engine.calls[0][1].ephemeral,true)
   }
 })
+
+test('a persistent browserBounded Codex turn queues only person text; its private writer receives no browser grant or tools',async t=>{
+  const w=runtimeOn(t),sent=await w.chat.send({message:'synthetic person text',clientThreadId:'ui',requestId:'r1',cwd:w.real}),run=w.chat.runFor(sent)
+  run.executionPolicy={mode:'browserBounded'};run.browserBinding={cards:[{id:'private-card-marker'}]}
+  assert.equal(w.chat.dreamEligible(run),true)
+  for(const mode of ['readOnlyQa','fixtureBrowserQa'])assert.equal(w.chat.dreamEligible({...run,executionPolicy:{mode}}),false)
+  assert.equal(w.chat.dreamEligible({...run,stateless:true}),false)
+  let job;w.chat.dream={enqueue:(_,j)=>{job=j}}
+  await w.chat.handleNotification({method:'item/completed',params:{threadId:run.conversationId,turnId:run.runId,item:{id:'out',type:'agentMessage',phase:'final_answer',text:'private-card-marker'}}})
+  await w.chat.handleNotification({method:'turn/completed',params:{threadId:run.conversationId,turn:{id:run.runId,status:'completed',items:[]}}})
+  assert.equal(job.text,'synthetic person text');assert.equal(job.answer,'')
+  assert.equal(await w.chat.dreamText(run,'ONLY JSON'),'internal answer for thr-2')
+  const start=w.of('thread/start').at(-1),turn=w.of('turn/start').at(-1)
+  assert.equal(w.of('thread/fork').length,0);assert.equal(start.ephemeral,true);assert.equal(start.sandbox,'read-only');assert.equal(start.approvalPolicy,'never');assert.equal(start.dynamicTools,undefined)
+  assert.equal(start.config.features.shell_tool,false);assert.equal(start.config.features.unified_exec,false);assert.equal(start.config.web_search,'disabled');assert.equal(start.config.mcp_servers['my-notes'].enabled,false)
+  assert.equal(turn.input[0].text,'ONLY JSON');assert.doesNotMatch(JSON.stringify([start,turn]),/private-card-marker/)
+})
