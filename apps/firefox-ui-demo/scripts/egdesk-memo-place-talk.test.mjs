@@ -72,11 +72,13 @@ test('no other card is moved or styled by the spawn', () => {
 });
 test('flag-off identity: outside the spawn the file equals the base', t => {
   const base = git(['show', `${BASE}:./${JS_REL}`]);
-  const lane = git(['show', `HEAD:./${JS_REL}`]);
+  // The lane's own commit, pinned (after the merge HEAD carries other lanes).
+  const LANE = '8d472c89';
+  const lane = git(['show', `${LANE}:./${JS_REL}`]);
   if (base == null || lane == null || git(['rev-parse', '--verify', `${BASE}^{commit}`]) == null) return t.skip('no history in this checkout');
   const cut = text => { const a = text.indexOf('  function memoByTalkSpawn('); const b = text.indexOf('  function applyMemoByTalk('); return [text.slice(0, a), text.slice(b)]; };
   assert.deepEqual(cut(lane), cut(base));
-  const moduleBase = git(['show', `${BASE}:./overlay/resources/EGDeskMemoByTalk.sys.mjs`]), moduleLane = git(['show', 'HEAD:./overlay/resources/EGDeskMemoByTalk.sys.mjs']);
+  const moduleBase = git(['show', `${BASE}:./overlay/resources/EGDeskMemoByTalk.sys.mjs`]), moduleLane = git(['show', `${LANE}:./overlay/resources/EGDeskMemoByTalk.sys.mjs`]);
   const i = moduleLane.indexOf('// A memo made by talk must not make the desk move'), j = moduleLane.indexOf('export function createMemoByTalkController');
   assert.equal(moduleLane.slice(0, i) + moduleLane.slice(j), moduleBase);
 });
