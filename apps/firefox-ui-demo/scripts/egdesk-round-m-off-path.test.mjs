@@ -16,17 +16,17 @@ const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir()
 
 // ---- base checkout ----
-let repoRoot = null, baseDir = null, skipReason = null
+let repoRoot = null, baseDir = null, archiveRoot = null, skipReason = null
 try {
   repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim()
   execFileSync('git', ['cat-file', '-e', `${BASE_COMMIT}^{commit}`], { cwd: repoRoot })
   const rel = path.relative(repoRoot, appDir)
-  baseDir = fs.mkdtempSync(path.join(TMP_ROOT, 'm-off-base.'))
+  baseDir = archiveRoot = fs.mkdtempSync(path.join(TMP_ROOT, 'm-off-base.'))
   const archive = execFileSync('git', ['archive', BASE_COMMIT, path.join(rel, 'helper'), path.join(rel, 'overlay')], { cwd: repoRoot, maxBuffer: 1 << 29 })
   execFileSync('tar', ['-x', '-C', baseDir], { input: archive })
   baseDir = path.join(baseDir, rel)
 } catch (error) { skipReason = `git or base commit ${BASE_COMMIT} not available: ${String(error?.message ?? error).split('\n')[0]}` }
-process.on('exit', () => { try { if (baseDir) fs.rmSync(path.resolve(baseDir, '..', '..', '..'), { recursive: true, force: true }) } catch {} })
+process.on('exit', () => { try { if (archiveRoot) fs.rmSync(archiveRoot, { recursive: true, force: true }) } catch {} })
 const opts = { skip: skipReason ?? false }
 
 const load = async dir => ({
