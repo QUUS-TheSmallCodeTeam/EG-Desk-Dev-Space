@@ -84,7 +84,20 @@ export function createHostCompaction({ waitMs = COMPACT_WAIT_MS, log = code => c
     context(cid, profile) {
       if (!restore.has(cid)) return null
       const rows = touched.get(cid)?.get(profile)
-      return rows?.size ? { [COMPACT_MEMORY_KEY]: { kind: 'untrusted', value: JSON.stringify([...rows].map(([id, label]) => ({ id, label }))) } } : null
+      if (!rows?.size) return null
+      // A single large additionalContext entry can lose its middle in Codex. Keep complete JSON records together.
+      const blocks = {}, maxBytes = 1900
+      let parts = [], bytes = 2, index = 0
+      const flush = () => {
+        blocks[index ? COMPACT_MEMORY_KEY + '_' + (index + 1) : COMPACT_MEMORY_KEY] = { kind: 'untrusted', value: '[' + parts.join(',') + ']' }
+        parts = []; bytes = 2; index++
+      }
+      for (const [id, label] of rows) {
+        const part = JSON.stringify({ id, label }), size = Buffer.byteLength(part)
+        if (parts.length && bytes + 1 + size > maxBytes) flush()
+        bytes += size + (parts.length ? 1 : 0); parts.push(part)
+      }
+      flush(); return blocks
     },
     delivered(cid, ticket) { if (ticket && restore.get(cid) === ticket) restore.delete(cid) },
     forget(match) {

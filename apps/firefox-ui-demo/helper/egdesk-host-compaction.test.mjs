@@ -77,3 +77,20 @@ test('launcher raises only exact opt-in; host uses lower limit',()=>{
   for(const v of [undefined,'off','1','ON']) assert.deepEqual(args(v),['app-server','--listen','stdio://'])
   assert.deepEqual(args('on'),['app-server','-c','model_auto_compact_token_limit='+NATIVE_COMPACT_TOKENS,'--listen','stdio://']); assert.ok(HOST_COMPACT_TOKENS<NATIVE_COMPACT_TOKENS)
 })
+test('real-engine scenario opt-in raises the scenario child argv only', async()=>{
+  const {appServerArgs,BRIDGE_COMPOSITION} = await import('./egdesk-real-engine-check.mjs')
+  const options={appServerConfig:[]}, setting='model_auto_compact_token_limit='+NATIVE_COMPACT_TOKENS
+  assert.ok(BRIDGE_COMPOSITION.flags.includes('EGDESK_COMPACT_BY_EGDESK'))
+  assert.ok(appServerArgs(options,undefined,{EGDESK_COMPACT_BY_EGDESK:'on'}).includes(setting)); assert.ok(!appServerArgs(options).includes(setting))
+})
+test('wrong thread/turn never releases the barrier; long Korean labels remain intact in per-thread chunks', async()=>{
+  const c=createHostCompaction(), started=deferred(), cid='my-thread', other='foreign-thread'
+  const labels=Array.from({length:70},(_,i)=>({id:'committed-'+i,label:'기억한 대상 '.repeat(9)+i}))
+  c.record(cid,null,labels); c.record(other,null,[{id:'private-foreign-id',label:'다른 방'}]); c.record(cid,'other-profile',[{id:'private-profile-id',label:'다른 에이전트'}])
+  const wait=c.prepare(cid,{start:()=>{started.resolve();return {}},check(){}}); await started.promise
+  const notify=(method,c,tid,item)=>c1({method,params:{threadId:c,turnId:tid,...(item?{item:{type:'contextCompaction',id:item}}:{turn:{id:tid,status:'completed'}})}})
+  const c1=m=>c.observe(m); notify('item/started',cid,'mt','item1'); notify('item/completed',other,'mt','item1'); notify('turn/completed',cid,'other',''); assert.equal(c.ticket(cid),undefined)
+  notify('item/completed',cid,'mt','item1'); notify('turn/completed',cid,'mt',''); await wait
+  const ctx=Object.values(c.context(cid,null)); assert.ok(ctx.length>1 && ctx.every(e=>Buffer.byteLength(e.value)<=1900)); assert.deepEqual(ctx.flatMap(e=>JSON.parse(e.value)),labels)
+  const ticket=c.ticket(cid); c.delivered(cid,{}); assert.equal(c.ticket(cid),ticket); c.delivered(cid,ticket); assert.equal(c.context(cid,null),null)
+})

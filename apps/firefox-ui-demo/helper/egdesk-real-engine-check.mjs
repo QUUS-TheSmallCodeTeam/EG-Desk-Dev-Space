@@ -333,10 +333,10 @@ export function parseArgs(argv, env = process.env) {
 }
 
 /** The app-server's argv, from the product's own launch builder (model, effort and the memories switch exactly as the bridge builds them). */
-export function appServerArgs(options, buildLaunch = buildCodexAppServerLaunch) {
+export function appServerArgs(options, buildLaunch = buildCodexAppServerLaunch, flags = {}) {
   const env = { ...(options.model ? { EGDESK_CODEX_MODEL: options.model } : {}), ...(options.effort ? { EGDESK_CODEX_EFFORT: options.effort } : {}), EGDESK_CODEX_DISABLE_MEMORIES: '1' }
   // the launch builder wants a listen URL; the stdio transport is the default, so that pair is dropped
-  if (process.env.EGDESK_COMPACT_BY_EGDESK === 'on') env.EGDESK_COMPACT_BY_EGDESK = 'on'
+  if (flags.EGDESK_COMPACT_BY_EGDESK === 'on') env.EGDESK_COMPACT_BY_EGDESK = 'on'
   const launch = buildLaunch({ env, listen: 'stdio://' })
   const args = launch.args.filter((arg, i, all) => arg !== '--listen' && all[i - 1] !== '--listen')
   for (const kv of options.appServerConfig) args.push('-c', kv)
@@ -507,7 +507,7 @@ async function runConversationSegment({ options, set, conversation, deps = {}, c
   const loggedRunnerSpawn = (file, args, opts) => { runnerLog.push(String(args?.at?.(-1) ?? '')); const child = runnerSpawn(file, args, opts); turnHooks.observeCommand(args?.at?.(-1), child); return child } // registered hooks: how the command process ends
 
   // ---- the app-server child ----
-  const argv = claudeMode ? [] : appServerArgs(options, deps.buildLaunch ?? buildCodexAppServerLaunch)
+  const argv = claudeMode ? [] : appServerArgs(options, deps.buildLaunch ?? buildCodexAppServerLaunch, FLAG)
   const child = claudeMode ? { stdin: { write() {} }, stdout: null, stderr: null, on() {}, once() {}, pid: null, exitCode: null, signalCode: null } : spawn(options.codexBin, argv, { cwd: dataDir, env: childEnv(options, env), shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
   rec.phases.spawnMs = ms(t0)
   let closed = false, stderrTail = ''
@@ -716,7 +716,7 @@ async function runConversationSegment({ options, set, conversation, deps = {}, c
     }
     const claudeWrapped = claudeMode ? wrapClaudeAdapter({ adapter: claudeRef.adapter, request, respond, tapNotification: m => { onEngineNotification(m); if (m?.method === 'turn/completed') refreshUsage() }, tapRequest: onEngineRequest }) : null
     const codexStub = claudeMode ? createCodexEngineAdapter({ request: async method => { throw Object.assign(new Error(`${method}: the Codex engine is not used with --engine claude`), { code: 'not_applicable_on_claude' }) }, respond: () => false }) : null
-    chat = new CodexChatRuntime({ request, respond, ...(claudeMode ? { engines: [codexStub, claudeWrapped] } : {}), ...(profileStore ? { profiles: profileStore } : {}),
+    chat = new CodexChatRuntime({ request, respond, compactByEgdesk: FLAG.EGDESK_COMPACT_BY_EGDESK === 'on', ...(claudeMode ? { engines: [codexStub, claudeWrapped] } : {}), ...(profileStore ? { profiles: profileStore } : {}),
       ...(needsNative ? { getBoardPeerContract: () => nativeContract?.boardPeerContract ?? null, getSteerContract: () => nativeContract?.steerContract ?? null, getThreadDelete: () => nativeContract?.threadDelete === true } : {}), emit: event => { try { if (turnNow.t0 !== null && VISIBLE_EVENTS.has(event?.event) && turnNow.timing.events.length < 200) turnNow.timing.events.push({ event: event.event, atMs: offsetNow(), ...(/^activity\./.test(event.event) ? { kind: String(event.details?.activity?.kind ?? event.details?.kind ?? '').slice(0, 40) } : {}) }) } catch { /* recording only */ } }, emitLegacy: () => {}, store, requireStore: true, contexts, getOwnerKey: () => OWNER, verifyFile: async () => null, resolveProjectWorkspace: async () => null,
       ...(FLAG.EGDESK_AGENT_RELOAD_REUSE === 'on' ? { agentReloadReuse: true } : {}), // inert without an Agent-profile conversation (L7 c27)
       ...(FLAG.EGDESK_ENGINE_WAIT_STATUS === 'on' ? { engineWaitStatus: true } : {}),

@@ -823,7 +823,7 @@ export function placeOriginChoice({ boundBoardId = null, cardBoardId = null, boa
 }
 
 export class CodexChatRuntime {
-  constructor({ request, respond, engines = null, localCapacity = null, emit = () => {}, emitLegacy = () => {}, verifyFile = verifyLocalFile, now = Date.now, contexts = null, toolProviders = [], agentReloadReuse = false, expectedProcessConfiguration = null, store = null, requireStore = false, getOwnerKey = () => null, qaReady = () => true, getNativeContractFingerprint = () => null, getBoardPeerContract = () => null, getSteerContract = () => null, getThreadDelete = () => false, profiles = null, resolveProjectWorkspace = null, resolveRunProjectOrigin = null, mcpServerKind = null, computerControlPolicy = null, computerControlStore = null, onComputerControlChange = () => {}, hostLease = null, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = handle => clearTimeout(handle), decisionContext = null, monotonicNow = () => performance.now(), ownTools = null, roomAccount = null, engineStall = null, engineWaitStatus = false, procedures = null, talkResults = null }) {
+  constructor({ request, respond, engines = null, localCapacity = null, emit = () => {}, emitLegacy = () => {}, verifyFile = verifyLocalFile, now = Date.now, contexts = null, toolProviders = [], agentReloadReuse = false, expectedProcessConfiguration = null, store = null, requireStore = false, getOwnerKey = () => null, qaReady = () => true, getNativeContractFingerprint = () => null, getBoardPeerContract = () => null, getSteerContract = () => null, getThreadDelete = () => false, profiles = null, resolveProjectWorkspace = null, resolveRunProjectOrigin = null, mcpServerKind = null, computerControlPolicy = null, computerControlStore = null, onComputerControlChange = () => {}, hostLease = null, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = handle => clearTimeout(handle), decisionContext = null, monotonicNow = () => performance.now(), ownTools = null, roomAccount = null, engineStall = null, engineWaitStatus = false, compactByEgdesk = process.env.EGDESK_COMPACT_BY_EGDESK === 'on', procedures = null, talkResults = null }) {
     this.talkResults = typeof talkResults === 'function' ? talkResults : null // flag EGDESK_TALK_RESULTS_TO_ENGINE: the bridge gives the reader only while the flag is on
     Object.assign(this, { emitEvent: emit, emitLegacy, verifyFile, now, setTimer, clearTimer, monotonicNow })
     if (resolveProjectWorkspace !== null && typeof resolveProjectWorkspace !== 'function') throw new TypeError('resolveProjectWorkspace must be a server-owned callback')
@@ -878,7 +878,7 @@ export class CodexChatRuntime {
     // Codex-only escape hatch (config/read, bounded-QA proofs).
     this.request = codex.request
     this.nativeRespond = codex.respond
-    if (process.env.EGDESK_COMPACT_BY_EGDESK === 'on') this.hostCompaction = createHostCompaction({ setTimer, clearTimer })
+    if (compactByEgdesk === true) this.hostCompaction = createHostCompaction({ setTimer, clearTimer })
     this.threadEngines = new Map()
     this.threadEngineProfiles = new Map()
     this.threadResumeCwds = new Map()
@@ -6285,6 +6285,10 @@ export class CodexChatRuntime {
     const pending = { conversationId: cid, buffer: [], draftHold: this.heldGuard(run) !== null }
     this.pendingStarts.set(cid, pending)
     try {
+      if (engine.id === 'codex' && this.hostCompaction?.due(cid)) {
+        const check = () => { if (hold.cancelled || this.epochOf(engine.id, slot) !== hold.epoch || run.status !== 'inProgress') throw chatError('ACCOUNT_CHANGED', 'Codex account or connection changed', 409) }
+        await this.hostCompaction.prepare(cid, { before: this.dream?.beforeCompact, check, start: () => this.scopedRequest(slot)('thread/compact/start', { threadId: cid }) })
+      }
       const context = note ? { ...(hold.additionalContext || {}), egdesk_browser_task: { kind: 'application', value: this.browserTaskTurnNote(note, { toolOffered: hold.taskToolOffered === true }) } } : hold.additionalContext
       const engineContext = this.claudeBrowserTurnContext(engine, BROWSER_BOUNDED, context)
       const checkTurn = this.draftCheckTurns.get(run)
