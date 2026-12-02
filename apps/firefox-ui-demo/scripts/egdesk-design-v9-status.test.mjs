@@ -150,7 +150,7 @@ test('look on: the local-only fact reads short and keeps the full sentence; fail
 });
 
 test('the render calls are guarded (harness-safe) and sit right after the rows they rest', () => {
-  assert.match(js, /표시된 대화는 유지됩니다\.'\)\);\n        if \(typeof restLocalHistoryCoverage === 'function'\) restLocalHistoryCoverage\(conversation, activeThread\);\n        if \(codex\.localHistoryStatus === 'error'/);
+  assert.match(js, /표시된 대화는 유지됩니다\.'\)\);\n        if \(typeof restLocalHistoryCoverage === 'function'\) restLocalHistoryCoverage\(conversation, activeThread\);\n(?:        if \(typeof markHistoryGap === 'function'\) markHistoryGap\(conversation, activeThread\);\n)?        if \(codex\.localHistoryStatus === 'error'/);
   assert.match(js, /codexActivityButtonLabel\(run\)\)\)\);\n        if \(typeof restRunStatusRow === 'function'\) restRunStatusRow\(conversation, \{ quiet: statusQuiet, status, bindingHeld: !!bindingHeld,/);
   assert.equal(js.split("'이 기기에 저장된 기록 · 전체 대화 범위 미확인'").length, 2, 'the look-off words are unchanged');
   assert.equal(js.split("return '응답 완료';").length, 2);

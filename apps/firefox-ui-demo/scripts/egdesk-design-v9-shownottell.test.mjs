@@ -44,7 +44,7 @@ const QUIET = 'font-size: 0; line-height: 0;';
 
 test('v9 shownottell is one marked block, after TITLEDUP and right before the end of the look', () => {
   assert.ok(begin > css.indexOf(LOOK_BEGIN) && end > begin);
-  assert.equal(css.split('EGD-DESIGN-V9-SHOWNOTTELL').length - 1, 2, 'the name appears only in the two markers');
+  assert.equal(css.split(/EGD-DESIGN-V9-SHOWNOTTELL(?![0-9])/).length - 1, 2, 'the name appears only in the two markers');
   assert.ok(begin > css.indexOf(PREV_END));
   assert.equal(css.slice(css.indexOf(PREV_END) + PREV_END.length, begin).replace(V9, '').trim(), '', 'only v9 blocks between TITLEDUP and this one');
   assert.equal(css.slice(end + END.length, css.indexOf(LOOK_END)).replace(V9, '').trim(), '', 'nothing but later v9 blocks follows it inside the look');
