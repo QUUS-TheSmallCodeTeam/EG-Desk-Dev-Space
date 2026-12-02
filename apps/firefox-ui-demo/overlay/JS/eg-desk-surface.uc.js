@@ -6012,6 +6012,21 @@
     return source => revealChatAnswer({ conversationId: source?.conversationId, answerId: source?.answerId });
   }
   // EGD-DESIGN-V9-MEMSOURCE-JS-END
+  // EGD-DESIGN-V9-MBUNSURE-JS-BEGIN
+  function bridgeMembrainUnsureField(bridgeState) {
+    const on = bridgeState?.capabilities?.membrainUnsure === true;
+    return on || state.codex?.membrainUnsureUi !== undefined ? { membrainUnsureUi: on } : {};
+  }
+  const membrainUnsureOn = () => state.codex?.membrainUnsureUi === true;
+  function drawMembrainUnsure(Receipts, block, stack, controller, key, message, after, drawn) {
+    if (!membrainUnsureOn() || !controller || !key) return block;
+    const entry = controller.entry(key);
+    if (entry?.status !== 'unsure' && !entry?.kept) return block;
+    drawn.add(`unsure/${key}`);
+    return Receipts.placeUnsure(stack, block, { el, after, answerId: message.answerId, entry, keep: () => void controller.keep(key, message.conversationId), dismiss: () => controller.dismiss(key) });
+  }
+  // EGD-DESIGN-V9-MBUNSURE-JS-END
+
   // EGD-DESIGN-V9-JUMPBACK-JS-BEGIN (round p batch 12 lane JUMPBACK; philosophy Desk experience first / P11 / P17; flag EGDESK_JUMP_BACK, capability jumpBack, default off):
   // three explicit jumps the person asked for (the quiet receipt link to a memo, the talk 'show me' reveal, the record/evidence link to the Chat card) remember the camera view right
   // before they move it, so the zoom bar's back button returns to exactly where the person was. A jump that does not move the camera remembers nothing (the existing rememberIfMoved).
@@ -15941,6 +15956,7 @@
     function membrainController() {
       const Membrain = membrainModule();
       membrainChat ||= Membrain.createMembrainController({ fetch: (...args) => fetch(...args), sleep: ms => new Promise(resolve => window.setTimeout(resolve, ms)), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); },
+        unsureOn: () => typeof membrainUnsureOn === 'function' && membrainUnsureOn(),
         refreshOntology: () => { for (const card of document.querySelectorAll('.egd-ontology-card')) card._ontologyReload?.(); },
         changed: (kind, facts) => { if (typeof memoryFxApplied === 'function') memoryFxApplied(kind, facts); } }); // V9-ONTOFX: look on only
       return membrainChat;
@@ -17430,6 +17446,7 @@
               const Receipts = membrainModule();
               receiptBlock = Receipts.placeReceipts(messageStack, Receipts.receiptLines({ membrain: autoReceipt, talk: talkReceipt, liveMembrain, liveTalk }),
                 { el, after: answerFold?.parentNode === messageStack ? answerFold : messageLine, answerId: message.answerId });
+              if (!autoReceipt && typeof drawMembrainUnsure === 'function') receiptBlock = drawMembrainUnsure(Receipts, receiptBlock, messageStack, membrainChat, liveKey, message, answerFold?.parentNode === messageStack ? answerFold : messageLine, membrainLiveDrawn);
               if (receiptBlock && liveKey && typeof membrainLiveDrawn !== 'undefined') { if (liveMembrain) membrainLiveDrawn.add(`membrain/${liveKey}`); if (liveTalk) membrainLiveDrawn.add(`talk/${liveKey}`); }
               // the stored line of this answer is in the block: the end-of-conversation chip of the same answer is not drawn again
               if (receiptBlock && autoReceipt?.text && typeof membrainLiveDrawn !== 'undefined') membrainLiveDrawn.add(Receipts.storedReceiptKey(message.conversationId, message.answerId));
@@ -19862,6 +19879,7 @@
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
           ...(typeof bridgeMemorySourceField === 'function' ? bridgeMemorySourceField(bridgeState) : {}), // EGDESK_MEMORY_SOURCE_LINK (default off): no key without the capability
+          ...(typeof bridgeMembrainUnsureField === 'function' ? bridgeMembrainUnsureField(bridgeState) : {}),
           ...(typeof bridgeJumpBackField === 'function' ? bridgeJumpBackField(bridgeState) : {}), // EGDESK_JUMP_BACK (default off): no key without the capability
           ...(typeof bridgeSpawnBackField === 'function' ? bridgeSpawnBackField(bridgeState) : {}), // EGDESK_SPAWN_BACK (default off): no key without the capability
           ...bridgeBoardDrawField(bridgeState),
@@ -22413,6 +22431,7 @@
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
           ...(typeof bridgeMemorySourceField === 'function' ? bridgeMemorySourceField(bridgeState) : {}), // EGDESK_MEMORY_SOURCE_LINK (default off): no key without the capability
+          ...(typeof bridgeMembrainUnsureField === 'function' ? bridgeMembrainUnsureField(bridgeState) : {}),
           ...(typeof bridgeJumpBackField === 'function' ? bridgeJumpBackField(bridgeState) : {}), // EGDESK_JUMP_BACK (default off): no key without the capability
           ...(typeof bridgeSpawnBackField === 'function' ? bridgeSpawnBackField(bridgeState) : {}), // EGDESK_SPAWN_BACK (default off): no key without the capability
             ...bridgeBoardDrawField(bridgeState),

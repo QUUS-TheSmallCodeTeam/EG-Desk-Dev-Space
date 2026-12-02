@@ -278,7 +278,7 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
 /** Round m (L222): how long after a log row another conversation's identical message still counts as the same Board report. */
 export const BOARD_REPORT_WINDOW_MS = 10 * 60 * 1000
 
-export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false, research = false, auto = false, conflict = false, receiptValue = false } = {}) {
+export function createMembrainOntology({ enabled, createEnabled = false, planTime = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false, research = false, auto = false, unsure = false, conflict = false, receiptValue = false } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -523,7 +523,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     try { graph = target.readGraph() } catch { return fail(job, 'store_unreadable') }
     if (!graph) return fail(job, 'no_ontology')
     if (sha(JSON.stringify(graph)) !== entry.graphHash) return fail(job, 'ontology_changed')
-    const provenance = { confirmationId: job.confirmationId, proposalId: entry.proposalId, confirmedAt: job.startedAt, turn, messageHash: entry.messageHash, source: 'membrain', ...(entry.auto ? { auto: true, ...(entry.autoSummary ? { autoSummary: entry.autoSummary } : {}) } : {}), ...screenProvenance(entry.message, turn) }
+    const provenance = { confirmationId: job.confirmationId, proposalId: entry.proposalId, confirmedAt: job.startedAt, turn, messageHash: entry.messageHash, source: 'membrain', ...(entry.auto ? { auto: true, ...(entry.kept ? { kept: true } : {}), ...(entry.autoSummary ? { autoSummary: entry.autoSummary } : {}) } : {}), ...screenProvenance(entry.message, turn) }
     // Round l: an Agent's report is that Agent's own record unless the person chose 'common' (entry.writeScope)
     const privateTo = entry.agent && entry.writeScope !== 'common' ? entry.agent : null
     let body, structureWrite = null, structureChange = null
@@ -722,6 +722,38 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
     autoLog.delete(conversationId)
     return { verdict: verdict.status, changeId: job.changeId, receipt: verdict.receipt }
   }
+  // MBUNSURE: only the opaque handle leaves this process. Expiry and consumption are checked before any await.
+  const unsureOn = () => autoOn() && (typeof unsure === 'function' ? unsure() : unsure) === true
+  const offers = new Map()
+  const offerLifetime = 30 * 60_000
+  function dropOffer(token) {
+    const offer = offers.get(token)
+    if (offer) { clearTimeout(offer.timer); offers.delete(token) }
+  }
+  function pruneOffers() {
+    const at = now()
+    for (const [token, offer] of offers) if (offer.expires <= at) dropOffer(token)
+  }
+  async function keep({ token } = {}) {
+    if (!unsureOn()) return null
+    pruneOffers()
+    const offer = offers.get(token)
+    if (!offer) return null
+    dropOffer(token)
+    const { message, turn, value } = offer
+    let forced = false
+    const via = { decide: async request => {
+      if (forced || !request.questions.some(q => q.name === 'statement' && q.choices.some(c => c.value === value))) return client.decide(request)
+      forced = true
+      const questions = request.questions.filter(q => q.name !== 'statement')
+      const result = questions.length ? await client.decide({ ...request, questions }) : { usage: null }
+      return { ...result, answers: { ...result.answers, statement: { type: 'choice', choice: value, confidence: 1, probabilities: [{ value, probability: 1 }] } } }
+    } }
+    const result = await proposeOne({ message, turn, via })
+    // A changed graph or another judgment cannot substitute a different record for the one offered.
+    if (!forced || result.kind !== 'create' || result.status !== 'proposal') return { status: 'failed' }
+    return autoRecord(result, { message, turn }, true)
+  }
   async function propose(args = {}) {
     if (!autoOn()) return proposeBase(args)
     const conversationId = turnOf(args.turn).conversationId
@@ -733,11 +765,30 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
       return answer
     }
     const result = await proposeBase(args)
+    const out = autoRecord(result, args)
+    if (fixed?.verdict === AUTO_CORRECT) {
+      if (out?.auto) return { ...out, reverted: { changeId: fixed.changeId } }
+      return { status: 'reverted', changeId: fixed.changeId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt }
+    }
+    const value = out.receipt?.statement?.value
+    if (unsureOn() && out.status === 'uncertain' && out.receipt?.useCase === 'membrain.create' && ['plan', 'present', ...(pastOn() ? ['past'] : [])].includes(value)) {
+      pruneOffers()
+      const token = randomUUID()
+      if (offers.size >= 50) dropOffer(offers.keys().next().value)
+      const timer = setTimeout(() => offers.delete(token), offerLifetime); timer.unref()
+      offers.set(token, { message: args.message, turn: turnOf(args.turn), value, expires: now() + offerLifetime, timer })
+      return { ...out, unsure: { token, value } }
+    }
+    return out
+  }
+  function autoRecord(result, args, kept = false) {
+    const conversationId = turnOf(args.turn).conversationId
     let out = result
     if (result?.status === 'proposal' && result.proposalId) {
       const entry = pending.get(result.proposalId)
       // lane ONTOLABEL: the kind the decision model chose for this fact (a closed value of the judgment already made; no further call)
       if (entry && entry.kind === 'fact' && !entry.multi) entry.judgedKind = entry.guide ? 'guide' : result.receipt?.kind?.state === 'accepted' && result.receipt.kind.value === 'changed' ? 'changed' : 'fact'
+      if (entry && kept) entry.kept = true
       if (entry) { entry.auto = true; entry.autoSummary = autoSummary({ title: entry.title ?? null, kind: entry.kind, message: entry.message ?? String(args.message).trim() }) }
       const started = confirm({ proposalId: result.proposalId, turn: args.turn })
       if (started.status === 'running' && started.jobId) {
@@ -745,10 +796,6 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
         if (conversationId) autoLog.set(conversationId, { jobId: started.jobId, title: entry?.title ?? null, kind: entry?.kind, message: entry?.message ?? text, hash: sha(text), seen: new Set(), turns: 0 })
         out = { ...result, auto: true, jobId: started.jobId, receiptText: MEMBRAIN_AUTO_TEXT.recorded(autoSummary({ title: entry?.title ?? null, kind: entry?.kind, message: entry?.message ?? text })) }
       }
-    }
-    if (fixed?.verdict === AUTO_CORRECT) {
-      if (out?.auto) return { ...out, reverted: { changeId: fixed.changeId } }
-      return { status: 'reverted', changeId: fixed.changeId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt }
     }
     return out
   }
@@ -782,7 +829,7 @@ export function createMembrainOntology({ enabled, createEnabled = false, planTim
   }
 
   return {
-    propose, confirm, receipts,
+    propose, confirm, receipts, unsureOn, keep,
     // Lane ONTOLINK: while AUTO is on the graph the window reads is marked, so a log row may link back to the answer that recorded it (provenance.turn, already stored)
     recordLinks: () => autoOn(),
     job: jobId => { const job = jobs.get(jobId); return job ? { jobId: job.jobId, status: job.status, kind: job.kind, ...(job.reason ? { reason: job.reason } : {}), ...(job.changeId ? { changeId: job.changeId } : {}), ...(job.doneText ? { doneText: job.doneText } : {}), ...(job.scope ? { scope: job.scope } : {}), ...(job.receiptText ? { receiptText: job.receiptText } : {}), ...(job.receiptDetail ? { receiptDetail: job.receiptDetail } : {}), ...(job.receiptValue ? { receiptValue: job.receiptValue } : {}) } : null },

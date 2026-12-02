@@ -49,7 +49,9 @@ export function proposeRequest({ run, messages, create = false } = {}) {
 
 // Flag EGDESK_MEMBRAIN_AUTO: the bridge already confirmed (result.auto) or reverted by the person's words; the chip is a one-line receipt, never a question.
 const receiptText = result => (typeof result?.receiptText === 'string' && result.receiptText ? result.receiptText : '');
-export const entryFromPropose = result => (result?.auto === true && result.jobId && receiptText(result) ? { status: 'auto', jobId: result.jobId, text: receiptText(result) }
+export const MEMBRAIN_UNSURE_TEXT = Object.freeze({ line: '기억할 내용인지 확실하지 않아 남기지 않았어요', keep: '기록하기' });
+export const entryFromPropose = (result, unsure = false) => (unsure === true && result?.status === 'uncertain' && typeof result.unsure?.token === 'string' && result.unsure.token ? { status: 'unsure', token: result.unsure.token }
+  : result?.auto === true && result.jobId && receiptText(result) ? { status: 'auto', jobId: result.jobId, text: receiptText(result) }
   : result?.status === 'reverted' && receiptText(result) ? { status: 'receipt', text: receiptText(result) }
   : result?.status === 'proposal' && result.proposalId && typeof result.confirmText === 'string'
   ? { status: 'proposal', proposalId: result.proposalId, text: result.confirmText, ...(result.scope === 'agent' ? { scope: 'agent' } : {}) } : { status: 'none' });
@@ -192,6 +194,29 @@ export function placeReceipts(stack, lines, { el, after = null, answerId = '' } 
   return block;
 }
 
+// Live only. Running and failed use the same views as a manual write, even if this is no longer the newest answer.
+export function placeUnsure(stack, block, { el, after, answerId, entry, keep, dismiss }) {
+  if (entry?.status !== 'unsure' && entry?.kept !== true) return block;
+  const view = chipView(entry);
+  const offered = entry.status === 'unsure';
+  if (!offered && !view) return block;
+  const data = { testid: 'chat-membrain-unsure', answerId, state: entry.status };
+  const line = el('div', { class: view?.tone === 'error' ? 'egd-codex-error egd-codex-run-error' : 'egd-codex-run-status', role: view?.tone === 'error' ? 'alert' : 'status', data }, el('span', {}, offered ? MEMBRAIN_UNSURE_TEXT.line : view.text));
+  if (offered) {
+    const link = el('span', { class: 'egd-codex-receipt-link', role: 'link', tabindex: '0' }, MEMBRAIN_UNSURE_TEXT.keep);
+    const act = ev => { ev.stopPropagation(); ev.preventDefault(); keep(); };
+    link.addEventListener('click', act);
+    link.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') act(ev); });
+    line.appendChild(link);
+  } else if (entry.status === 'failed') line.appendChild(el('button', { class: 'egd-codex-chip', onclick: dismiss }, MEMBRAIN_TEXT.dismiss));
+  if (!block) {
+    block = el('div', { class: 'egd-codex-receipts', data: { testid: 'chat-receipts', answerId } });
+    stack.insertBefore(block, after?.parentNode === stack ? after.nextSibling : stack.firstChild);
+  }
+  block.insertBefore(line, block.firstChild); block.dataset.count = String(block.children.length);
+  return block;
+}
+
 // EGD-RCPTNOW-BEGIN (round n, lane RCPTNOW): each receipt line of an answer is shown when its own fact is known. A card Board change made by talk
 // used to be drawn at the end of the conversation first and joined the block under its answer only later; with both receipts on it now goes
 // straight into that block, and the block grows by one line when a later fact (the automatic record) arrives. Lines keep the order in which this
@@ -256,13 +281,14 @@ export function talkJudging(entries) {
 export const storedReceiptKey = (conversationId, answerId) => `stored/${conversationId}/${answerId}`;
 /** receiptAlreadyDrawn(entry, drawn, { key, conversationId, answerId }) → true when the entry is a receipt and this draw's block under its answer already shows it (live or stored). */
 export function receiptAlreadyDrawn(entry, drawn, { key = '', conversationId = '', answerId = '' } = {}) {
+  if (entry?.kept && drawn?.has?.(`unsure/${key}`)) return true;
   if (entry?.status !== 'receipt' || !drawn || typeof drawn.has !== 'function') return false;
   return Boolean((key && drawn.has(`membrain/${key}`)) || (conversationId && answerId && drawn.has(storedReceiptKey(conversationId, answerId))));
 }
 
 // changed(kind, { key, conversationId }) (lane ONTOFX): told right before the redraw of an automatic record that was written ('recorded') or taken
 // back by the person's words ('reverted'), both only with EGDESK_MEMBRAIN_AUTO. It draws nothing itself and may fail without any effect here.
-export function createMembrainController({ fetch: doFetch, invalidate = () => {}, refreshOntology = () => {}, sleep = makeSleep(), now = Date.now, changed = null } = {}) {
+export function createMembrainController({ unsureOn = () => false, fetch: doFetch, invalidate = () => {}, refreshOntology = () => {}, sleep = makeSleep(), now = Date.now, changed = null } = {}) {
   const entries = new Map();
   const watched = new Set(); // lane MBSEEN: runs this window saw unfinished (not from local history); only those are proposed once finished
   const tell = (kind, key, conversationId) => { if (typeof changed !== 'function') return; try { changed(kind, { key, conversationId: conversationId || null }); } catch { /* drawing only */ } };
@@ -291,24 +317,34 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
       if (entries.has(key) || !request) return;
       entries.set(key, { status: 'proposing' });
       try {
-        const next = entryFromPropose(await call('POST', 'propose', request));
+        const next = entryFromPropose(await call('POST', 'propose', request), watched.has(key) && unsureOn());
         if (next.status === 'receipt') tell('reverted', key, request?.turn?.conversationId);
         set(key, next);
         if (next.status === 'auto') await this.waitAuto(key, next, request?.turn?.conversationId);
         else if (next.status === 'receipt') { try { refreshOntology(); } catch { /* later */ } void this.loadReceipts(request?.turn?.conversationId); }
       } catch { set(key, { status: 'none' }); }
     },
+    async keep(key, conversationId) {
+      const entry = entries.get(key);
+      if (entry?.status !== 'unsure' || !unsureOn()) return;
+      set(key, { status: 'running', kept: true });
+      try {
+        const next = entryFromPropose(await call('POST', 'keep', { token: entry.token }));
+        if (next.status === 'auto') return await this.waitAuto(key, next, conversationId, true);
+      } catch { /* expired or unreachable */ }
+      set(key, { status: 'failed', kept: true });
+    },
     // The bridge is writing on its own: nothing shows until the job is done, then one receipt line without buttons; a failure stays silent (nothing to confirm or retry).
-    async waitAuto(key, entry, conversationId) {
+    async waitAuto(key, entry, conversationId, kept = false) {
       try {
         for (let i = 0; i < JOB_POLL_MAX; i++) {
           await sleep(JOB_POLL_MS);
           const job = await call('GET', `jobs/${encodeURIComponent(entry.jobId)}`);
           if (job?.status === 'done') { tell('recorded', key, conversationId); set(key, { status: 'receipt', text: typeof job.receiptText === 'string' && job.receiptText ? job.receiptText : entry.text, ...(typeof job.receiptDetail === 'string' && job.receiptDetail ? { detail: job.receiptDetail } : {}), ...(typeof job.receiptValue === 'string' && job.receiptValue ? { value: job.receiptValue } : {}) }); try { refreshOntology(); } catch { /* later */ } void this.loadReceipts(conversationId); return; }
-          if (job?.status === 'failed') return set(key, { status: 'none' });
+          if (job?.status === 'failed') return set(key, kept ? { status: 'failed', kept: true } : { status: 'none' });
         }
       } catch { /* silent */ }
-      set(key, { status: 'none' });
+      set(key, kept ? { status: 'failed', kept: true } : { status: 'none' });
     },
     // Flag EGDESK_MEMBRAIN_AUTO: the persisted receipt of an answer (read from the bridge's change log, once per conversation), or null. Asking never blocks drawing.
     receiptFor(conversationId, answerId) {
