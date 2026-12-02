@@ -61,6 +61,6 @@ test('off identity: only the guarded lines differ from base 760342ba', t => {
   const a = base.split('\n'), b = surface.split('\n')
   assert.equal(a.length, b.length)
   const diff = a.map((l, i) => [l, b[i]]).filter(([x, y]) => x !== y)
-  assert.equal(diff.length, 8)
-  for (const [x, y] of diff) assert.ok(y.replace(' && run.localHistory !== true', '').replace(' && !chat.receiptFor(room, run.answerId)', '') === x, y.trim())
+  assert.equal(diff.length, 9) // 8 talk-gate lines plus the MemBrain propose guard (lane MEMBRAINGATE)
+  for (const [x, y] of diff) assert.ok(y.replace(/ \/\/ a run restored from local history.*$/, '').replace(' && run.localHistory !== true', '').replace(' && !chat.receiptFor(room, run.answerId)', '') === x, y.trim())
 })

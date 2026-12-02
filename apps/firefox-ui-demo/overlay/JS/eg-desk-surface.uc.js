@@ -17270,7 +17270,7 @@
           membrainController();
           const membrainKey = `${run.conversationId}/${run.runId}`;
           const proposeBody = Membrain.proposeRequest({ run, messages: activeThread.messages, create: codex.membrainCreateUi === true });
-          if (proposeBody) void membrainChat.ensure(membrainKey, proposeBody);
+          if (proposeBody && run.localHistory !== true) void membrainChat.ensure(membrainKey, proposeBody); // a run restored from local history is never proposed again after a restart
           const chipEntry = membrainChat.entry(membrainKey);
           // a receipt already drawn in the block under this very answer in this draw (the stored line or the live one) is not drawn again here; a receipt without a row of its own
           // (a cancelling message's) stays. What decides is what this draw really placed (membrainLiveDrawn), not a bridge capability (the old condition read a membrainAuto value that nothing ever set, so the chip was always drawn twice).
