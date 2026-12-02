@@ -15494,7 +15494,8 @@
     if (done) Promise.resolve(promise).then(done, done);
     return promise;
   }
-  state.longWait = { begin: longWaitBegin, watch: longWaitWatch };
+  // Top level since SCOPEFIX: harnesses that evaluate a slice of this file may have no `state`, so the export is guarded.
+  if (typeof state !== 'undefined' && state) state.longWait = { begin: longWaitBegin, watch: longWaitWatch };
   // EGD-DESIGN-V9-LONGWAIT-JS-END
   // EGD-DESIGN-V9-BROWSERWAIT-JS-BEGIN (same flag as the long wait line, capability longWaitLine, default off; philosophy P7 P14 P17, gap V11): the Browser card forced its loading
   // state off 8 seconds after a load began, so a page still loading looked finished. With the flag on, loading ends only through the events the card already listens to (the load events and the
