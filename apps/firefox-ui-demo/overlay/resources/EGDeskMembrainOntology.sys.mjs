@@ -378,7 +378,7 @@ export function createMembrainController({ unsureOn = () => false, failLineOn = 
         const found = await call('GET', `receipts?conversationId=${encodeURIComponent(conversationId)}`);
         const next = new Map();
         for (const row of Array.isArray(found?.receipts) ? found.receipts : []) {
-          if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text && (row.state === 'recorded' || row.state === 'reverted')) {
+          if (typeof row?.answerId === 'string' && row.answerId && typeof row.text === 'string' && row.text && (row.state === 'recorded' || row.state === 'reverted' || row.state === 'question')) {
             const target = recordLink({ target: row.target }); // lane ONTOLINK: kept only when the bridge named one
             next.set(row.answerId, { state: row.state, text: row.text, changeId: row.changeId || null, ...(typeof row.detail === 'string' && row.detail ? { detail: row.detail } : {}), ...(typeof row.value === 'string' && row.value ? { value: row.value } : {}), ...(target ? { target: { ...(target.conceptId ? { conceptId: target.conceptId } : {}), ...(target.snapshotId ? { snapshotId: target.snapshotId } : {}) } } : {}) });
           }

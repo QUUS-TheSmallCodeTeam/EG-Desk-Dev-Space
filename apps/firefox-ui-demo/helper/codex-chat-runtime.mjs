@@ -2772,6 +2772,8 @@ export class CodexChatRuntime {
     // D-M2 Board block, D-M1 hand-back block and D-M3 shared messages ride in
     // the turn's additionalContext, never in the person's saved message.
     // Bounded threads take none of them.
+    // Native compaction cannot be vetoed. Only its next turn waits before either context reader starts.
+    if (this.dream) { const waiting = this.dream.afterCompact(context.conversationId); if (waiting) await waiting }
     const shares = bounded ? [] : this.pendingShares(context.clientThreadId)
     // Turn memory 'on' (setting turnMemory, default off): the loop starts at message arrival and runs beside the context decision and the
     // thread preparation below. It is awaited once, capped, just before the turn is claimed. null when off, advisory or not eligible.
@@ -4549,7 +4551,7 @@ export class CodexChatRuntime {
     if (!this.eventRouteMatches(inbound)) return Promise.resolve()
     // Read before the public-event filter below, which drops item types it does not show.
     const compacted = compactionSignal(message)
-    if (compacted) this.markContextCompacted(compacted)
+    if (compacted) { this.markContextCompacted(compacted); this.dream?.compacted(compacted) }
     // L86: a Claude CLI process that held this conversation ended (idle exit, model change, eviction, crash); the next turn resumes it from the
     // session file and a compaction in between cannot be known, so the thread stops being live until that turn starts.
     if (message?.method === 'thread/processEnded' && idText(message.params?.threadId)) { this.markProcessGap(message.params.threadId); return Promise.resolve() }
@@ -7718,6 +7720,13 @@ export class CodexChatRuntime {
    * removed. A failed delete is not a failure of the job: it is noted in membrainCleanup (the last 20) and the text is still returned.
    * Other private turns (draft revision, writer) keep their own privateFreshOnly rule untouched.
    */
+  dreamEligible(run) { return !!run && !run.stateless && ![READ_ONLY_QA, BROWSER_BOUNDED, FIXTURE_BROWSER_QA].includes(run.executionPolicy?.mode) && this.runEngine(run) === 'codex' }
+  async dreamText(run, prompt) {
+    if (!this.dreamEligible(run)) return null
+    const out = await this.internalTurns.run({ freshOnly: true, engine: this.engineOf(run.conversationId), slot: this.threadOperationSlot(run.conversationId),
+      parentThreadId: run.conversationId, parentEphemeral: false, timeoutMs: 80_000, text: prompt, fresh: this.internalFresh(run, { preamble: false }) })
+    return out.text || null
+  }
   async membrainText(run, text, { timeoutMs = 80_000, signal = null } = {}) {
     let engineId = null
     try { engineId = this.runEngine(run) } catch { return null }
@@ -9959,6 +9968,11 @@ export class CodexChatRuntime {
     this.stopConversationFlow(run, turn.status === 'interrupted' ? 'cancel' : 'run_end')
     this.carryInRunMessages(run)
     this.completeCalibration(run)
+    if (this.dream && turn.status === 'completed' && this.dreamEligible(run)) {
+      this.dream.enqueue(run.conversationId, { id: run.runId, answerId: run.answerId, text: this.runUserText(run),
+        answer: run.messages.filter(m => m.role === 'assistant' && m.phase !== 'commentary').at(-1)?.text ?? '', run,
+        profile: process.env.EGDESK_ONTOLOGY_AGENT_SCOPE === 'on' ? (run.profileBinding?.profileId ?? run.board?.profileId ?? null) : null })
+    }
     this.startTurnMemoryWrite(run) // 'on': the write judgment runs after the answer, in the background
     this.recordPlaceTopics(run) // round j (L70, flag EGDESK_PLACE_TOPICS, default off): the turn's ontology items become its Board's topics
     this.startProposalRegistration(run) // c33 (flag, default off): what the answer left open to the person, as defined items
