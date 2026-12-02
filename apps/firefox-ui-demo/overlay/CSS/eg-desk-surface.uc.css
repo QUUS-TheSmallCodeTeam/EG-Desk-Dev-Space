@@ -15496,6 +15496,58 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-DESIGN-V9-ONTOREC-END */
 
+/* EGD-DESIGN-V9-SHOWNOTTELL2-BEGIN */
+/* Ninth pass, lane SHOWNOTTELL2 (user 12-02; philosophy P5, P7, P17). Three sentences that explained were still on the desk. Each is
+   replaced by a shape that carries the same fact; the words stay in the document at no size (and as the tooltip), so assistive
+   technology reads what it read before. No new words. None of the shapes is a control, so none needs a focus ring; the buttons
+   beside them are untouched and keep their own.
+   A. Ontology window: the how-to hint (aria-hidden already) is painted away (colour to nothing, not removed) for good once the stage was dragged, wheeled, zoomed or moved
+      by arrow keys in this window (the surface writes data-egd-hint-used on the stage; a new window shows it again). Reduced motion: the Desk setting
+      gets no transition here, the look's one system rule stops it for the system setting.
+   B. A restored Terminal card (the one with the new-terminal button): the sentence is a dashed terminal outline with its prompt
+      chevron: a terminal whose connection ended. CSS alone selects it, no script mark.
+   C. Partial local history: the sentence is one dashed break line where the history stops (data-egd-gap="partial"). */
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-stage[data-egd-hint-used] .egd-ontology-stage-hint { color: transparent; }
+:root.egd-design-virtual [data-testid="board-missing-member"]:has(> button[data-testid="board-new-terminal"]) > p {
+  position: relative;
+  box-sizing: border-box;
+  width: 40px;
+  height: 28px;
+  font-size: 0;
+  line-height: 0;
+  border: 1.5px dashed var(--egd-on-surface-variant);
+  border-radius: var(--egdv-radius-control);
+}
+:root.egd-design-virtual [data-testid="board-missing-member"]:has(> button[data-testid="board-new-terminal"]) > p::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 12px;
+  width: 7px;
+  height: 7px;
+  border-inline-end: 1.5px solid var(--egd-on-surface-variant);
+  border-block-end: 1.5px solid var(--egd-on-surface-variant);
+  transform: translateY(-50%) rotate(-45deg);
+}
+:root.egd-design-virtual p[data-testid="chat-local-history-coverage"][data-egd-gap="partial"] {
+  display: block;
+  min-height: 0;
+  padding-block: 6px;
+  font-size: 0;
+  line-height: 0;
+}
+:root.egd-design-virtual p[data-testid="chat-local-history-coverage"][data-egd-gap="partial"]::before {
+  content: "";
+  display: block;
+  width: min(100%, 120px);
+  margin-inline: auto;
+  border-top: 1.5px dashed var(--egd-on-surface-variant);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-ontology-card .egd-ontology-stage[data-egd-hint-used] .egd-ontology-stage-hint { transition: color var(--egdv-dur) ease; }
+}
+/* EGD-DESIGN-V9-SHOWNOTTELL2-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This

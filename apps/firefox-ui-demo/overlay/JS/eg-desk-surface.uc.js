@@ -1455,6 +1455,19 @@
       row.dataset.rest = view.rest;
     } catch {}
   }
+  // EGD-DESIGN-V9-SHOWNOTTELL2-JS-BEGIN (lane SHOWNOTTELL2, user 12-02): the 'part of the local history was not read' sentence (coverage partial, or unknown with reasons) carries
+  // data-egd-gap="partial" and, as a tooltip, its own words, so the V9-SHOWNOTTELL2 CSS block can paint a dashed break instead. Look off: nothing is written.
+  function markHistoryGap(conversation, thread) {
+    try {
+      if (!designLookOn()) return;
+      const status = thread?.localHistoryCoverage?.status;
+      const row = lastConversationRow(conversation, 'chat-local-history-coverage');
+      if (!row || !status || status === 'complete' || row.dataset.rest) return;
+      row.dataset.egdGap = 'partial';
+      row.title = row.textContent;
+    } catch {}
+  }
+  // EGD-DESIGN-V9-SHOWNOTTELL2-JS-END
   // '응답 완료 / 활동 기록': finished and nothing waiting -> the words step aside, the way into the record stays (quiet).
   function restRunStatusRow(conversation, row) {
     try {
@@ -17273,6 +17286,7 @@
           ? '이 기기에 저장된 기록 · 전체 대화 범위 미확인'
           : '로컬 기록 일부를 확인하지 못했습니다. 표시된 대화는 유지됩니다.'));
         if (typeof restLocalHistoryCoverage === 'function') restLocalHistoryCoverage(conversation, activeThread);
+        if (typeof markHistoryGap === 'function') markHistoryGap(conversation, activeThread);
         if (codex.localHistoryStatus === 'error' && codex.localHistoryError && !connectionNotice) conversation.appendChild(el('p', {
           class: 'egd-codex-error', role: 'status', data: { testid: 'chat-local-history-error' },
         }, codex.localHistoryError)); // A74: while the connection line is up it holds this under '자세히'.

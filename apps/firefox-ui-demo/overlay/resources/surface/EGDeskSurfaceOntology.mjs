@@ -2396,6 +2396,17 @@ export function createOntologyZone(deps) {
       if (card._ontologyGraph) renderOntologyMap(stage, card._ontologyGraph, localState);
     });
 
+    // EGD-DESIGN-V9-SHOWNOTTELL2-JS-BEGIN (lane SHOWNOTTELL2, user 12-02): with the look on, the first drag, wheel, zoom or arrow key inside this
+    // stage writes one attribute on the stage; the V9-SHOWNOTTELL2 CSS block then fades the how-to hint to nothing. No stored state: a new window shows it
+    // again. Look off: one class read, no write.
+    const hintUsed = () => {
+      try {
+        if (stage.hasAttribute('data-egd-hint-used')) return;
+        if (document.documentElement.classList.contains('egd-design-virtual')) stage.setAttribute('data-egd-hint-used', '');
+      } catch {}
+    };
+    stage.addEventListener('click', (ev) => { if (ev.target.closest?.('.egd-ontology-stage-mini-tools, .egd-ontology-stage-zoom-label')) hintUsed(); }, { capture: true });
+    // EGD-DESIGN-V9-SHOWNOTTELL2-JS-END
     let viewDrag = null;
     const beginViewPan = (ev) => {
       if (ev.button !== 0 || ev.target.closest('.egd-ontology-v2-breadcrumb, .egd-ontology-v2-time-axis-hit, .egd-ontology-v2-layer-label-control, .egd-ontology-v2-layer-switch-hit, .egd-ontology-minimap, .egd-ontology-stage-mini-tools, .egd-ontology-stage-zoom-label')) return;
@@ -2416,6 +2427,7 @@ export function createOntologyZone(deps) {
       ev.preventDefault();
       ev.stopPropagation();
       if (ev.target.closest('.egd-ontology-minimap, .egd-ontology-stage-mini-tools, .egd-ontology-stage-zoom-label')) return;
+      hintUsed();
       card._ontologyApplyWheelDelta(ev.deltaX, ev.deltaY, { ctrlKey: ev.ctrlKey, metaKey: ev.metaKey });
     }, { capture: true, passive: false });
     body.addEventListener('wheel', (ev) => {
@@ -2438,6 +2450,7 @@ export function createOntologyZone(deps) {
         handled = false;
       }
       if (!handled) return;
+      hintUsed();
       ev.preventDefault();
       ev.stopPropagation();
       if (card._ontologyGraph) renderOntologyMap(stage, card._ontologyGraph, localState);
@@ -2449,6 +2462,7 @@ export function createOntologyZone(deps) {
         if (!viewDrag.moved) {
           if (distance <= 3) return;
           viewDrag.moved = true;
+          hintUsed();
           if (viewDrag.pointerId != null) {
             try { stage.setPointerCapture(viewDrag.pointerId); } catch {}
           }
