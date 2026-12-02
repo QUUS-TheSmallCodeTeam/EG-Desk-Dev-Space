@@ -78,12 +78,24 @@ export function readWorld(profiles, scratch) {
 export function chatRun(db, text, since) {
   const r = db
     .prepare(
-      "select q.local_conversation_id room,q.request_id req,q.status requestStatus, r.run_id runId,json_extract(r.public_json,'$.status') runStatus,json_extract(r.public_json,'$.error') error, m.last_seq userSeq from requests q join messages m on m.local_conversation_id=q.local_conversation_id and m.local_message_id=q.local_message_id left join runs r on r.local_conversation_id=q.local_conversation_id and r.request_id=q.request_id where q.accepted_at>=? and json_extract(m.public_json,'$.text')=? order by q.accepted_at desc,r.last_seq desc limit 1",
+      "select q.local_conversation_id room,q.request_id req,q.status requestStatus, r.run_id runId,json_extract(r.public_json,'$.conversationId') threadId,json_extract(r.public_json,'$.status') runStatus,json_extract(r.public_json,'$.error') error, m.last_seq userSeq from requests q join messages m on m.local_conversation_id=q.local_conversation_id and m.local_message_id=q.local_message_id left join runs r on r.local_conversation_id=q.local_conversation_id and r.request_id=q.request_id where q.accepted_at>=? and json_extract(m.public_json,'$.text')=? order by q.accepted_at desc,r.last_seq desc limit 1",
     )
     .get(since, text);
   return r || { requestStatus: "not_found", runStatus: null, runId: null };
 }
 
+// Optional monitoring is restricted to the exact engine thread AND turn.
+export function capacityCount(db, cr, since) {
+  if (!db || !cr.threadId || !cr.runId) return 0;
+  return db
+    .prepare(
+      "select count(*) n from logs where thread_id=? and ts>=? and target='codex_core::responses_retry' and instr(feedback_log_body,?)>0 and instr(lower(feedback_log_body),'selected model is at capacity')>0",
+    )
+    .get(cr.threadId, Math.floor(since / 1000), cr.runId).n;
+}
+export function extendWaitMs(n) {
+  return n > 0 ? 600000 : 240000;
+}
 async function main() {
   process.umask(0o077);
   const T = fs.realpathSync(process.env.T),
@@ -135,7 +147,30 @@ async function main() {
         `const c=${card}, a=[...c.querySelectorAll('.egd-codex-message-row-assistant')];return {n:a.length,u:c.querySelectorAll('.egd-codex-message-row-user').length,last:a.at(-1)?.innerText||'',runId:a.at(-1)?.dataset?.runId||null,receipt:a.at(-1)?.querySelector('[data-testid=chat-membrain-receipt]')?.innerText||'',busy:[...c.querySelectorAll('button')].some(b=>/^(중지|이 업무 중지|응답 중지|Stop generating)$/.test(b.getAttribute('aria-label')||''))}`,
       ),
     );
+  const engineLogs = process.env.FLOW_ENGINE_LOG_DB
+    ? new DatabaseSync(fs.realpathSync(process.env.FLOW_ENGINE_LOG_DB), {
+        readOnly: true,
+      })
+    : null;
+  const ledger = process.env.FLOW_THREAD_LEDGER
+    ? path.resolve(process.env.FLOW_THREAD_LEDGER)
+    : null;
+  if (ledger && !ledger.startsWith(path.join(T, "r-flow") + path.sep))
+    throw Error("external private ledger required");
+  if (ledger && !fs.existsSync(ledger))
+    fs.writeFileSync(
+      ledger,
+      "at_utc\tsegment\tturn\tlocal_room\tthread_id\trun_id\trequest_id\n",
+      { mode: 0o600 },
+    );
+  let capacityStreak = 0,
+    capacityStop = false;
+  const noNewAfter = process.env.FLOW_NO_NEW_AFTER
+    ? Date.parse(process.env.FLOW_NO_NEW_AFTER)
+    : Infinity;
+  if (Number.isNaN(noNewAfter)) throw Error("invalid no-new-work deadline");
   for (const seg of segs) {
+    if (capacityStop || Date.now() >= noNewAfter) break;
     if (
       !/^[a-z0-9_-]+$/.test(seg.id) ||
       /keystone/i.test((seg.file || "") + (seg.cwd || ""))
@@ -201,6 +236,7 @@ async function main() {
       throw Error("seed not reset");
     save(seg.id + "-seed.json", seed);
     for (const [j, turn] of seg.turns.entries()) {
+      if (capacityStop || Date.now() >= noNewAfter) break;
       if (Date.now() >= deadline || fs.existsSync(path.join(T, "r-flow/STOP")))
         break;
       const start = Date.now(),
@@ -228,9 +264,33 @@ async function main() {
       let ans = null,
         since = 0,
         old = "";
-      while (Date.now() - submitted < 240000 && Date.now() < deadline) {
+      let cap = 0,
+        registered = false;
+      const observe = (cr) => {
+        if (ledger && !registered && cr.threadId && cr.runId) {
+          fs.appendFileSync(
+            ledger,
+            [
+              new Date(submitted).toISOString(),
+              seg.id,
+              j + 1,
+              cr.room,
+              cr.threadId,
+              cr.runId,
+              cr.req,
+            ].join("\t") + "\n",
+          );
+          registered = true;
+        }
+        cap = Math.max(cap, capacityCount(engineLogs, cr, submitted));
+      };
+      while (
+        Date.now() - submitted < extendWaitMs(cap) &&
+        Date.now() < deadline
+      ) {
         let s = state();
         const cr = chatRun(chat, text, submitted - 1000);
+        observe(cr);
         if (cr.runId && s.runId === cr.runId && s.last && !s.busy) {
           if (s.last !== old) {
             old = s.last;
@@ -268,6 +328,8 @@ async function main() {
           /\[qa-|\[membrain|decision.call|rate.limit|429/i.test(s),
         );
       const observedRun = chatRun(chat, text, submitted - 1000);
+      observe(observedRun);
+      capacityStreak = cap ? capacityStreak + 1 : 0;
       const d = diff(before, after),
         row = {
           id: seg.id,
@@ -280,6 +342,9 @@ async function main() {
           answered: ans ? answered : null,
           runId: observedRun.runId,
           chatRun: observedRun,
+          capacityWarningCount: cap,
+          capacityStreak,
+          answerLimitSeconds: extendWaitMs(cap) / 1000,
           bridgeTail: ans
             ? undefined
             : mask(buf.toString())
@@ -315,6 +380,17 @@ async function main() {
       save(seg.id + "-summary.json", summary);
       console.log(seg.id, j + 1, row.seconds, row.status);
       // A timeout is data. Continue the same conversation without cancelling its run.
+      if (capacityStreak >= 3) {
+        capacityStop = true;
+        save("capacity-stop.json", {
+          seg: seg.id,
+          turn: j + 1,
+          runId: observedRun.runId,
+          capacityStreak,
+        });
+        console.log("capacity_stop", seg.id, j + 1);
+        break;
+      }
       st = state();
       await wait(5000);
     }
@@ -340,6 +416,7 @@ async function main() {
       world: final,
     });
   }
+  engineLogs?.close();
 }
 if (
   process.argv[1] &&

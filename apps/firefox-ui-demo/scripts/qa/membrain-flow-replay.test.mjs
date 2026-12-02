@@ -69,3 +69,19 @@ test("chat request association excludes an earlier matching turn and reports unk
     db.close();
   }
 });
+import { capacityCount, extendWaitMs } from "./membrain-flow-replay.mjs";
+test("extend only the exact capacity-constrained turn", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(
+    "create table logs(thread_id,ts,target,feedback_log_body);insert into logs values('t',100,'codex_core::responses_retry','r1 Selected model is at capacity'),('t',100,'codex_core::responses_retry','r2 ordinary reconnect'),('z',100,'codex_core::responses_retry','r2 Selected model is at capacity');",
+  );
+  assert.equal(
+    extendWaitMs(capacityCount(db, { threadId: "t", runId: "r1" }, 99000)),
+    600000,
+  );
+  assert.equal(
+    extendWaitMs(capacityCount(db, { threadId: "t", runId: "r2" }, 99000)),
+    240000,
+  );
+  db.close();
+});
