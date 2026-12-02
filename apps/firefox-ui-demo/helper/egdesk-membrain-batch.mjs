@@ -22,7 +22,7 @@ export const MEMBRAIN_FLAG_OPTIONS = Object.freeze({
   EGDESK_MEMBRAIN_CHANGE_FACT: 'changeFact', EGDESK_MEMBRAIN_NEW_THING: 'newThing', EGDESK_MEMBRAIN_FACT_RECENT: 'factRecent', EGDESK_MEMBRAIN_MULTI_THING: 'multiThing', EGDESK_MEMBRAIN_REMEMBER_PREV: 'rememberPrev', EGDESK_MEMBRAIN_GUIDE: 'guide', EGDESK_MEMBRAIN_SPLIT: 'split', EGDESK_MEMBRAIN_SPLIT_BATCH: 'splitBatch', EGDESK_MEMBRAIN_RESEARCH: 'research', EGDESK_MEMBRAIN_AUTO: 'auto', EGDESK_MEMBRAIN_UNSURE: 'unsure', EGDESK_MEMBRAIN_FAIL_LINE: 'failLine', EGDESK_MEMBRAIN_CONFLICT: 'conflict',
 })
 // Flags that matter to the flow but need a running app (Agent profiles, room names): accepted, named in the report as not modeled.
-export const MEMBRAIN_FLAGS_NOT_MODELED = Object.freeze(['EGDESK_ONTOLOGY_AGENT_SCOPE', 'EGDESK_ONTOLOGY_WINDOW_LOG'])
+export const MEMBRAIN_FLAGS_NOT_MODELED = Object.freeze(['EGDESK_MEMBRAIN_DREAM', 'EGDESK_ONTOLOGY_AGENT_SCOPE', 'EGDESK_ONTOLOGY_WINDOW_LOG'])
 // Flags outside MemBrain that change which decision client answers.
 export const BATCH_CLIENT_FLAGS = Object.freeze(['EGDESK_DECISION_FALLBACK', 'EGDESK_DECISION_OPENAI_TABLE'])
 
