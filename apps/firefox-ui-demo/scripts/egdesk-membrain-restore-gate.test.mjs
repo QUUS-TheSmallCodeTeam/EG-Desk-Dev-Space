@@ -11,7 +11,7 @@ const surface = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', impo
 test('static: the only propose request site is guarded by localHistory', () => {
   const sites = surface.split('\n').filter(l => /membrainChat\.ensure\(/.test(l))
   assert.equal(sites.length, 1)
-  assert.ok(sites[0].includes('if (proposeBody && run.localHistory !== true) void membrainChat.ensure(membrainKey, proposeBody);'))
+  assert.ok(sites[0].includes('if (proposeBody && run.localHistory !== true && membrainChat.due(membrainKey)) void membrainChat.ensure(membrainKey, proposeBody);'))
   // other controller calls on the chat are user clicks (confirm, undo, dismiss) or read stored receipts (receiptFor, loadReceipts)
   assert.equal(surface.split('\n').filter(l => /membrainChat\.(propose|record|waitAuto)\(/.test(l)).length, 0)
 })
@@ -19,7 +19,7 @@ test('static: the only propose request site is guarded by localHistory', () => {
 const run = extra => ({ status: 'completed', conversationId: 'c1', runId: 'r1', answerId: 'a1', ...extra })
 const messages = [{ role: 'user', text: 'my fact' }]
 // the surface's per-draw decision as written there
-const draw = (c, r) => { const body = proposeRequest({ run: r, messages, create: true }); if (body && r.localHistory !== true) void c.ensure(`${r.conversationId}/${r.runId}`, body) }
+const draw = (c, r) => { const body = proposeRequest({ run: r, messages, create: true }); const key = `${r.conversationId}/${r.runId}`; if (r.status !== 'completed' && r.localHistory !== true) c.watch(key); if (body && r.localHistory !== true && c.due(key)) void c.ensure(`${r.conversationId}/${r.runId}`, body) }
 
 test('behaviour: restored run sends no request; live run sends one', async () => {
   const posts = []
@@ -33,7 +33,7 @@ test('behaviour: restored run sends no request; live run sends one', async () =>
   draw(c, run({ status: 'inProgress', localHistory: true })); draw(c, run({ localHistory: true }))
   await new Promise(r => setTimeout(r, 5))
   assert.equal(posts.length, 0)
-  draw(c, run({ runId: 'r2', answerId: 'a2' })); draw(c, run({ runId: 'r2', answerId: 'a2' }))
+  draw(c, run({ runId: 'r2', answerId: 'a2', status: 'inProgress' })); draw(c, run({ runId: 'r2', answerId: 'a2' })); draw(c, run({ runId: 'r2', answerId: 'a2' }))
   await new Promise(r => setTimeout(r, 5))
   assert.equal(posts.length, 1)
   assert.ok(posts[0].endsWith('/propose'))

@@ -264,6 +264,7 @@ export function receiptAlreadyDrawn(entry, drawn, { key = '', conversationId = '
 // back by the person's words ('reverted'), both only with EGDESK_MEMBRAIN_AUTO. It draws nothing itself and may fail without any effect here.
 export function createMembrainController({ fetch: doFetch, invalidate = () => {}, refreshOntology = () => {}, sleep = makeSleep(), now = Date.now, changed = null } = {}) {
   const entries = new Map();
+  const watched = new Set(); // lane MBSEEN: runs this window saw unfinished (not from local history); only those are proposed once finished
   const tell = (kind, key, conversationId) => { if (typeof changed !== 'function') return; try { changed(kind, { key, conversationId: conversationId || null }); } catch { /* drawing only */ } };
   const receiptSlots = new Map(); // conversationId → { loading, failedAt, byAnswer: Map(answerId → { state, text, changeId }) }
   let markerPromise = null;
@@ -282,6 +283,9 @@ export function createMembrainController({ fetch: doFetch, invalidate = () => {}
   }
   return {
     entry: key => entries.get(key) || null,
+    // Trade-off: a turn that finished while no window was open is never proposed (its stored receipt, if any, still draws); a late decision call is worse than a missed record.
+    watch(key) { if (key && !watched.has(key)) { watched.add(key); if (watched.size > 400) watched.delete(watched.values().next().value); } },
+    due: key => watched.has(key) && !entries.has(key),
     /** Asks the bridge once per run (the decision model picks the plan there). Nothing is shown unless it proposes. */
     async ensure(key, request) {
       if (entries.has(key) || !request) return;
