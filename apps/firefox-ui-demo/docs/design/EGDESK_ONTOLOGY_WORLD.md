@@ -59,20 +59,26 @@
 
 ## 4. 번들 Codex 압축을 어디까지 바꿀 수 있나
 
-**확인한 사실의 범위.** 주 작업에서 번들 실행 파일 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex`(`codex-cli 0.171.0-alpha.13`)의 문자열을 조사했다. 아래 이름이 들어 있다는 관찰이지, 설정이나 메서드를 써서 압축에 성공했다는 결과가 아니다.
+2026-12-03 KST에 번들 `codex-cli 0.171.0-alpha.13.2`의 별도 stdio app-server와 `gpt-6-astra`로 시험했다. 모든 `thread/start` 응답에서 `ephemeral: true`, `path: null`을 확인했다. 아래 판정은 이 빌드와 시험한 경로에 한한다.
 
-| 문자열에서 찾은 이름 | 실제로 시험할 것 |
+| 대상 | 판정과 근거 |
 |---|---|
-| `model_auto_compact_token_limit`, `model_async_compact_threshold_percent` | 미확인: 허용 범위, 동기·비동기 경로의 기준점, 모델의 실제 문맥 한계보다 아래에서 두 설정이 적용되는 순서 |
-| `compact_prompt`, `experimental_compact_prompt_file`, `remote_compaction` | 미확인: 문자열과 파일 중 우선순위, 로컬과 원격 압축이 같은 지시를 따르는지 |
-| `features.token_budget.auto_compact_fallback_prompt`, `features.token_budget.auto_compact_fallback_buffer_tokens`와 수치 `16384` | 미확인: 대체 지시의 발동 조건과 16,384가 이 구성에서 실제로 남기는 토큰 수인지 |
-| `thread/compact/start`, `thread/inject` | 미확인: 요청 형식, 실행 중인 턴에서의 허용 여부, 주입 내용이 요약에 들어가는 순서와 실패 처리 |
+| `model_auto_compact_token_limit` | **확인.** `-c model_auto_compact_token_limit=3000`에서 첫 짧은 턴의 `last.totalTokens`는 14,811이었다. 수동 요청 없이 두 번째 턴이 시작되자 사용자 메시지 처리 전에 압축했다. 정확한 내부 산식과 운영 임계값은 미확인이다. |
+| `contextCompaction`, `thread/compacted` | **확인:** 자동 1회·수동 2회 모두 `item/started`와 `item/completed`가 같은 `item.id`로 왔다. `params`는 `threadId`, `turnId`, `item`을 담고, `item`에는 `type: "contextCompaction"`, `id`, `startedAtMs`, `completedAtMs`가 있다. 시작 시 `completedAtMs`는 `null`, 완료 시 정수다. 요약 본문은 없다. **반증:** `thread/compacted`가 반드시 온다는 주장은 맞지 않는다. 생성 스키마에는 `{threadId, turnId}`인 폐기 예정 통지로 남아 있지만 세 번 모두 오지 않았다. |
+| `thread/compact/start` | **확인.** 유휴 임시 스레드에서 `{threadId}`를 보내면 `{}`를 반환한 뒤 별도 압축 턴이 진행된다. `{}`는 완료가 아니다. 클라이언트가 요청을 보내기 전에 기다릴 수 있다. 엔진이 자동 압축 직전 클라이언트의 허락을 기다린다는 뜻은 아니다. 실행 중인 턴에서의 호출 및 실패 복구는 미확인이다. |
+| `compact_prompt`, `experimental_compact_prompt_file` | **설정 인식 확인.** 엄격 설정 검사에서 문자열과 실제 파일 모두 통과했다. 없는 파일은 `failed to read experimental compact prompt file`로 실패했다. **표식 보존 보장은 반증.** 각각 별도 스레드에서 설정에만 `ONTO-IDS: a, b` 또는 `ONTO-IDS: file-k7, file-r4`를 넣고 수동 압축했다. 다음 질문에는 값을 넣지 않았다. 두 답 모두 `NONE`이었다. 요약 자체는 노출되지 않아 문구가 내부 요약을 바꿨는지, 두 설정을 함께 주면 어느 쪽이 이기는지는 미확인이다. |
+| `model_async_compact_threshold_percent`, `remote_compaction` | **최상위 설정 키라는 주장은 반증.** 엄격 설정 검사에서 각각 `81`, `false`를 주자 모두 `unknown configuration field`로 거부했다. `features list`에서 별개 이름인 `async_compaction`은 기본 꺼짐, `remote_compaction_v2`는 제거됨으로 표시됐다. 비동기 임계점과 원격 경로의 선택 조건은 미확인이다. |
+| `thread/inject` | **정확한 메서드 이름은 반증.** 엔진이 생성한 실험용 스키마의 이름은 `thread/inject_items`다. 요청에 `threadId: string`과 `items: array`가 필수이고, 설명은 모델이 볼 기록에 추가할 원시 Responses API 항목이라고 한다. 스키마는 배열 원소 형식을 더 제한하지 않는다. 실제 주입은 하지 않았다. 런타임 검증과 요약 반영은 미확인이다. |
+| `features.token_budget.auto_compact_fallback_prompt`, `features.token_budget.auto_compact_fallback_buffer_tokens`, `16384` | **미확인.** 이전 문자열 조사 외에 대체 경로의 발동 조건이나 토큰 여유를 검증한 결과는 없다. |
 
-**현재 호스트가 하는 일.** `EGDESK_CODEX_MODEL`이 있으면 시작 인자에 `-c model=...`을 넣는다(`helper/egdesk-native-capabilities.mjs:94-113`). `contextCompaction` 항목의 시작·완료나 `thread/compacted` 통지를 받으면 전달 기록을 비워 다음 턴을 첫 회수로 취급한다(`helper/codex-chat-runtime.mjs:142-160,4551-4552,5892-5898,5964-5971`). 이 통지는 압축 전 허락을 묻는 신호가 아니다.
+**실측 순서(KST, 12월 3일).** 자동: `02:44:10.251 turn/started` → `10.344 item/started(contextCompaction)` → `13.068 item/completed(contextCompaction)` → `13.188 item/started(userMessage)` → `14.988 turn/completed`. 수동 문자열 시험: 클라이언트 대기 `02:49:04.426`부터 `04.828`까지 → `04.829 thread/compact/start` → `04.833 {}` → `04.850 turn/started` → `04.958 item/started(contextCompaction)` → `09.336 item/completed(contextCompaction)` → 같은 시각 `turn/completed`. 대기는 모의 작업으로, 실제 DREAM과의 결합 시험은 아니다. 자동·수동 모두 압축 항목 시작과 완료 사이에 사용량 통지가 왔다.
 
-**시도할 순서(모두 미확인).** 자동 압축 기준은 늦추되 엔진의 안전 한도는 남긴다. EG-Desk는 그보다 낮은 사용량에서 3절의 대기를 시작하고 한 번만 `thread/compact/start`를 보낸다. 미확인: 실제 사용량을 제때 관측해 자동 압축보다 먼저 시작할 수 있는지, 턴이 끝난 뒤 얼마의 여유가 필요한지. 제어하지 못하는 엔진은 기존 통지 뒤 재회수로 돌아간다.
+**EG-Desk 적용 제안.** 동기화 지점은 평소 대화 턴이 아니라 **호스트가 압축 요청을 보내기 직전**으로 둔다.
 
-`compact_prompt` 제안: “남은 질문과 결정, 대화에서 실제로 다룬 대상 ID와 스냅샷 ID를 그대로 남겨라. 보지 못한 ID는 만들지 말고 계획은 현재 사실과 나눠라.” 커밋된 ID가 엔진에 없으면 필요한 최소 목록만 `thread/inject`로 넣는 방식을 시험한다. 미확인: 주입 성공 후 요약에도 정확히 남는지, 원격·대체 경로에서 누락되는지. 다음 턴은 ID를 권한이 아니라 찾을 단서로 쓰고 현재 읽기 권한, 삭제·되돌림, 적용 시점을 다시 확인한다.
+1. 모델별 안전 여유를 남겨 엔진의 자동 기준을 높이고, 그보다 낮은 호스트 기준을 둔다. `3000`은 재현값이지 운영값이 아니다. `thread/tokenUsage/updated`와 턴 완료를 함께 보고, 먼저 끝난 턴의 DREAM 작업 접수까지 마친다. 보통 턴은 기다리지 않는다.
+2. 호스트 기준을 넘은 유휴 스레드에서만 다음 턴 시작을 잠시 보류하고 마지막 완료 턴 번호를 고정한다. `dream.beforeCompact(cid)`로 그 범위의 작업을 기다린다. 현재 DREAM의 대기 상한은 90초이고 엔진 압축은 **그 뒤 첫 턴**에서 `afterCompact`로 기다린다. 3절의 3초는 이전 제안값이다. 여기서 엄격한 선행 조건을 원하면 시간 초과를 성공으로 취급하지 말고 `pending(cid)`를 다시 검사한다. 남아 있으면 수동 요청을 미루고 재시도한다. 다른 스레드까지 막지 않는다.
+3. 완료된 턴 범위와 커밋된 대상·스냅샷 ID를 호스트에 별도로 보관한다. `compact_prompt`에는 “대화에서 확인한 ID는 그대로 남기고 새 ID는 만들지 말라”고 쓰되, 시험에서 표식을 회수하지 못했으므로 ID 보존을 요약에 맡기지 않는다. 요청을 한 번만 보내고 해당 압축 턴의 항목·턴 완료를 확인한 뒤 대화를 재개한다. 다음 회수는 호스트의 ID로 현재 권한·삭제·되돌림을 다시 검사한다.
+4. 엔진이 먼저 자동 압축하면 `item/started`를 대기 요청으로 오해하거나 수동 압축을 겹쳐 보내지 않는다. 기존 압축 후 회수 경로를 유지한다. 다음 검증은 지연된 DREAM 작업 하나로 `커밋 완료 < 수동 압축 요청 < 압축 항목 시작`의 순서와 시간 초과 시 요청 보류를 입증하는 것이다.
 
 ## 5. 문서가 담는 개념, 같은 단어의 다른 뜻
 
