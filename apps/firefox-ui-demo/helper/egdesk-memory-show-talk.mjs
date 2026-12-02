@@ -1,0 +1,100 @@
+import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
+
+// Seeing a remembered thing by talking (flag EGDESK_MEMORY_SHOW_BY_TALK, default off; DM conversations only; round p lane MEMSHOW).
+// After a human message's answer is finished, the decision model answers one question (memory_show_pick): does the message ask to SEE what is remembered
+// about one of the listed concepts of the ontology graph, and which? Sure enough: the screen opens the Ontology window (or brings the open one forward) by
+// the rule it already has for a record link, and the window selects that concept, centres its own camera on it and rings the concept and its facts once.
+// Nothing else changes; no receipt sentence is made (the result is on screen) and nothing is stored. Code decides only facts (is the concept listed, does it
+// have a place in the window). No word list decides. The decision model sees the message and the concepts' names by number (the names the window itself
+// shows); a fact's text, a memo or an id never leaves the device.
+
+// A findable record of what was shown would be one new person-facing sentence; none is shown by default (승인 대기).
+export const MEMORY_SHOW_TALK_TEXT = Object.freeze({ receipt: null })
+
+export const SHOW_MAX_CONCEPTS = 40
+export const SHOW_TITLE_CHARS = 80
+export const MEMORY_SHOW_QUESTION = 'Does the Message ask the assistant to SHOW the person what is remembered about one of the listed concepts, that is, to look at the record of that thing in the memory map (answer concept_N with that concept\'s number)? Answer none when the Message is about anything else, including a plain question that only wants an answer in words, a request to remember, change or forget something, showing a card or a Board, and when it does not make clear which listed concept it means. Concepts are given only so you know what exists.'
+
+const idOk = value => typeof value === 'string' && !!value.trim() && value.length <= 512 && !value.includes('\0')
+const titleOf = value => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, SHOW_TITLE_CHARS)
+const NOT_CONCEPT = new Set(['fact', 'agent_note', 'place'])
+
+/**
+ * The concepts that can be meant: [{ id, title }]. The window's own view of the graph (every Agent's records too, as the 'Agent 전용 기록' list): a node that is
+ * not a fact, a note or a place, not a snapshot, with a name and, when the graph lists occurrences, a place in the window. Concepts with a recorded fact come first
+ * (a fact about the graph), then store order; ids once; first SHOW_MAX_CONCEPTS.
+ */
+export function memoryShowConcepts(graph) {
+  const nodes = Array.isArray(graph?.nodes) ? graph.nodes : []
+  const placed = Array.isArray(graph?.occurrences) ? new Set(graph.occurrences.map(item => item?.conceptId)) : null
+  const withFacts = new Set(nodes.filter(node => node?.type === 'fact' && typeof node.about === 'string').map(node => node.about))
+  const out = []
+  const seen = new Set()
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object' || NOT_CONCEPT.has(node.type) || node.snapshotId != null || node.timeSlice != null) continue
+    const title = titleOf(node.label)
+    if (!idOk(node.id) || !title || seen.has(node.id) || (placed && !placed.has(node.id))) continue
+    seen.add(node.id); out.push({ id: node.id, title })
+  }
+  const first = out.filter(item => withFacts.has(item.id))
+  return [...first, ...out.filter(item => !withFacts.has(item.id))].slice(0, SHOW_MAX_CONCEPTS)
+}
+
+/** The question's input: the concepts' names by number and the person's message. */
+export function memoryShowInput({ message, concepts } = {}) {
+  return `Concepts:\n${concepts.map((item, i) => `${i + 1}. ${item.title}`).join('\n')}\n\nMessage:\n${String(message).trim()}`
+}
+
+const questionFor = concepts => choiceQuestion('memory_show_pick', MEMORY_SHOW_QUESTION, [
+  ...concepts.map((item, i) => ({ value: `concept_${i + 1}`, description: `The Message asks to see what is remembered about concept ${i + 1}.` })),
+  { value: 'none', description: 'The Message asks to see what is remembered about no listed concept.' },
+])
+
+/**
+ * askMemoryShow({ message, graph, client, thresholds?, timeoutMs?, signal? }) → { status: 'show'|'none'|'uncertain'|'fallback', conceptId?, receipt? }
+ * One question. An unsure, unreadable or failed answer shows nothing; neither does 'none' or a number that is not listed.
+ */
+export async function askMemoryShow({ message, graph, client, thresholds: overrides, timeoutMs, signal } = {}) {
+  if (!client) return { status: 'fallback', reason: 'not_configured' }
+  const text = typeof message === 'string' ? message.trim() : ''
+  if (!text || text.length > 4000) return { status: 'none', reason: 'invalid_input' }
+  const concepts = memoryShowConcepts(graph)
+  if (!concepts.length) return { status: 'none', reason: 'no_concepts' }
+  const thresholds = decisionThresholds(overrides)
+  let result
+  try { result = await client.decide({ input: memoryShowInput({ message: text, concepts }), questions: [questionFor(concepts)], timeoutMs, signal }) }
+  catch { return { status: 'fallback', reason: 'unreachable' } }
+  const read = readChoice(result?.answers, 'memory_show_pick', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  const receipt = { useCase: 'chat.memory_show', usage: result?.usage, value: read.value, confidence: read.confidence, state: read.state }
+  if (read.state !== 'accepted') return { status: 'uncertain', receipt }
+  const pick = /^concept_(\d{1,2})$/.exec(String(read.value))
+  const concept = pick ? concepts[Number(pick[1]) - 1] : null
+  if (!concept) return { status: 'none', receipt }
+  return { status: 'show', conceptId: concept.id, receipt }
+}
+
+/** Once per turn: the first answer is applied by the screen, a repeat only says the same without applying. Nothing is stored. graph: () => the store's current graph (or null). */
+export function createMemoryShowTalk({ enabled = () => false, client, graph, thresholds, log } = {}) {
+  const seen = new Map()
+  const keep = (key, value) => { seen.set(key, value); if (seen.size > 200) seen.delete(seen.keys().next().value) }
+  return {
+    async intent(body) {
+      if (!enabled()) return { status: 'none', reason: 'off' }
+      const room = typeof body?.clientThreadId === 'string' && body.clientThreadId.trim() && body.clientThreadId.length <= 300 && !body.clientThreadId.includes('\0') ? body.clientThreadId : null
+      const runId = typeof body?.turn?.runId === 'string' && body.turn.runId ? body.turn.runId : null
+      if (!room || !runId) return { status: 'none', reason: 'invalid_input' }
+      const key = `${room}/${runId}`
+      if (seen.has(key)) return { ...seen.get(key), apply: false }
+      keep(key, { status: 'none' }) // a second request of the same turn never asks again, whatever the first one answers
+      let current = null
+      try { current = typeof graph === 'function' ? await graph() : null } catch { current = null }
+      const result = await askMemoryShow({ message: body.message, graph: current, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds })
+      const { receipt, ...pub } = result
+      if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
+      if (pub.status !== 'show') return { status: 'none' }
+      const out = { status: 'show', conceptId: pub.conceptId }
+      keep(key, out)
+      return { ...out, apply: true }
+    },
+  }
+}

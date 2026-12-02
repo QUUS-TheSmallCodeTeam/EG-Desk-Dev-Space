@@ -14723,6 +14723,47 @@
     } catch { /* the person asked for nothing the screen can open */ }
   }
   // EGD-DESIGN-V9-BOARDOPEN-JS-END
+  // EGD-DESIGN-V9-MEMSHOW-JS-BEGIN (round p lane MEMSHOW, flag EGDESK_MEMORY_SHOW_BY_TALK, capability memoryShowByTalk, default off): in a DM the person asks to see what is remembered
+  // about a thing ("회사 서버 메모리 기억 보여줘"). After the answer the bridge reads the ontology graph, its decision model names the concept (by number) and this section opens the
+  // Ontology window by the rule a receipt's record link already has (an open window comes to the front, a new one opens beside the Chat with the paired reveal); the window itself then
+  // selects the concept, centres its own camera and rings the concept and its facts once. No card is moved here, the Desk camera moves only as that rule does, no element and no
+  // sentence is made, nothing is saved.
+  let MemoryShowTalk = null;
+  try { MemoryShowTalk = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMemoryShowTalk.sys.mjs'); } catch (error) { console.warn(TAG, 'memoryShowTalk', error); }
+  let memoryShowTalkChat = null;
+  // Without the capability no key is added; once it was on, a later off is written as false.
+  function bridgeMemoryShowTalkField(bridgeState) {
+    const on = !!MemoryShowTalk && MemoryShowTalk.memoryShowEnabled(bridgeState);
+    return on || state.codex?.memoryShowTalkUi !== undefined ? { memoryShowTalkUi: on } : {};
+  }
+  // The window opens through the record-link function; the focus is left to the window (pendingShowConceptId is not enumerable: the window's saved state never holds it).
+  function applyMemoryShowTalk(result) {
+    try {
+      const conceptId = typeof result?.conceptId === 'string' ? result.conceptId : '';
+      if (!conceptId) return false;
+      const card = openOntologyRecord({ conceptId });
+      if (!card?._ontologyState) return false;
+      card._ontologyState.recordFocus = null; // this is not a receipt's record: no way-back line, no second ring
+      Object.defineProperty(card._ontologyState, 'pendingShowConceptId', { enumerable: false, writable: true, configurable: true, value: conceptId });
+      card._ontologyRender?.();
+      return true;
+    } catch { return false; }
+  }
+  // Called by the chat draw for every draw of a turn: only a turn seen running here is asked once it is finished (an old turn found finished is never judged against today's screen).
+  function memoryShowTalkDraw(codex, run, activeThread) {
+    try {
+      if (codex?.memoryShowTalkUi !== true || !MemoryShowTalk || !run?.runId || BoardThread.isBoardRoom(activeThread)) return;
+      const room = ChatState.localClientThreadId(activeThread);
+      if (!room) return;
+      memoryShowTalkChat ||= MemoryShowTalk.createMemoryShowTalkController({ fetch: (...args) => fetch(...args), apply: applyMemoryShowTalk });
+      const key = `${room}/${run.runId}`;
+      if (run.status !== 'completed' && run.localHistory !== true) { memoryShowTalkChat.watch(key); return; }
+      if (!memoryShowTalkChat.due(key)) return;
+      const body = MemoryShowTalk.memoryShowRequest({ run, thread: activeThread, dm: true, clientThreadId: room });
+      if (body) void memoryShowTalkChat.ensure(key, body); else memoryShowTalkChat.skip(key);
+    } catch { /* the person asked for nothing the screen can show */ }
+  }
+  // EGD-DESIGN-V9-MEMSHOW-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -17514,6 +17555,7 @@
         } // (end of the EGDESK_BOARD_MEMBERSHIP_BY_TALK block)
         if (typeof showByTalkDraw === 'function') showByTalkDraw(codex, run, activeThread); // EGDESK_SHOW_BY_TALK (default off): a read of codex.showTalkUi only
         if (typeof boardOpenTalkDraw === 'function') boardOpenTalkDraw(codex, run, activeThread); // EGDESK_BOARD_OPEN_BY_TALK (default off): a read of codex.boardOpenTalkUi only
+        if (typeof memoryShowTalkDraw === 'function') memoryShowTalkDraw(codex, run, activeThread); // EGDESK_MEMORY_SHOW_BY_TALK (default off): a read of codex.memoryShowTalkUi only
         if (typeof memoByTalkDraw === 'function') memoByTalkDraw(codex, run, activeThread, conversation, () => { if (membrainLastCodex) render(membrainLastCodex); }); // EGDESK_MEMO_BY_TALK (default off): a read of codex.memoTalkUi only
         if (codex.runProjectTalkUi === true && run) {
           // Flag EGDESK_RUN_PROJECT_BY_TALK: the request the person sent with "do this one in project Y" shows its receipt at once and keeps it under its answer (no buttons).
@@ -19668,6 +19710,7 @@
           ...bridgeBoardMembershipTalkField(bridgeState),
           ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
+          ...(typeof bridgeMemoryShowTalkField === 'function' ? bridgeMemoryShowTalkField(bridgeState) : {}), // EGDESK_MEMORY_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
@@ -22215,6 +22258,7 @@
           ...bridgeBoardMembershipTalkField(bridgeState),
           ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
+          ...(typeof bridgeMemoryShowTalkField === 'function' ? bridgeMemoryShowTalkField(bridgeState) : {}), // EGDESK_MEMORY_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability

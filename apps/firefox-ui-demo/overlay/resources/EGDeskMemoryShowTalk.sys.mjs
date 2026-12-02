@@ -1,0 +1,54 @@
+import { BRIDGE_BASE } from './EGDeskMembrainOntology.sys.mjs';
+
+// Flag EGDESK_MEMORY_SHOW_BY_TALK (bridge capability memoryShowByTalk, default off; round p lane MEMSHOW): in a DM the person's words may ask to see what is
+// remembered about a thing ("회사 서버 메모리 기억 보여줘"). The bridge reads the ontology graph itself, asks the decision model once per finished turn which concept
+// is meant and answers { status: 'show', conceptId, apply }. This is the screen's part as pure rules plus the once-per-turn asker. The window is opened by the
+// surface's own record-link function and focuses the concept itself; no receipt sentence exists (the window is the result).
+const MARKER_URL = 'chrome://userchrome/content/egdesk-ontology-binding.json';
+const HEX = /^[a-f0-9]{64}$/;
+const text = value => (typeof value === 'string' && value.trim() ? value.trim() : '');
+
+export const memoryShowEnabled = bridgeState => bridgeState?.capabilities?.memoryShowByTalk === true;
+
+/** The request for a finished turn of a DM: the person's message only (the bridge holds the graph); null when there is nothing to ask. */
+export function memoryShowRequest({ run, thread, dm = false, clientThreadId } = {}) {
+  if (!run || run.status !== 'completed' || !run.runId || dm !== true || !text(clientThreadId)) return null;
+  const user = (thread?.messages || []).filter(m => m?.role === 'user').at(-1);
+  const message = String(user?.text ?? user?.content ?? '').trim();
+  if (!message || message.length > 4000) return null;
+  return { message, clientThreadId, turn: { ...(run.conversationId ? { conversationId: run.conversationId } : {}), runId: run.runId, ...(run.answerId ? { answerId: run.answerId } : {}) } };
+}
+
+/** controller: watch(key) while the turn runs, ensure(key, request) once finished; apply({ conceptId }) is called only for a fresh answer. */
+export function createMemoryShowTalkController({ fetch: doFetch, apply = () => {} } = {}) {
+  const entries = new Map();
+  const watched = new Set();
+  let markerPromise = null;
+  const headers = async () => {
+    markerPromise ||= doFetch(MARKER_URL, { cache: 'no-store' }).then(r => (r.ok ? r.json() : Promise.reject(new Error('marker')))).then(m => {
+      if (m?.version !== 1 || !HEX.test(m.profileId || '') || !HEX.test(m.token || '')) throw new Error('marker');
+      return { 'Content-Type': 'application/json', 'X-EGDesk-Ontology-Profile': m.profileId, 'X-EGDesk-Ontology-Token': m.token };
+    });
+    try { return await markerPromise; } catch (error) { markerPromise = null; throw error; }
+  };
+  return {
+    watch(key) { if (key && !watched.has(key)) { watched.add(key); if (watched.size > 400) watched.delete(watched.values().next().value); } },
+    /** May this finished turn be asked now: seen running in this window and not asked yet. */
+    due: key => watched.has(key) && !entries.has(key),
+    skip(key) { if (key && !entries.has(key)) entries.set(key, { status: 'none' }); },
+    entry: key => entries.get(key) ?? null,
+    async ensure(key, request) {
+      if (!watched.has(key) || entries.has(key) || !request) return;
+      entries.set(key, { status: 'asking' });
+      try {
+        const response = await doFetch(`${BRIDGE_BASE}/ontology/memory-show-intent`, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: await headers(), body: JSON.stringify(request) });
+        if (!response.ok) throw new Error('bridge');
+        const result = await response.json();
+        if (result?.status === 'show' && typeof result.conceptId === 'string' && result.conceptId) {
+          entries.set(key, { status: 'show' });
+          if (result.apply === true) { try { apply({ conceptId: result.conceptId }); } catch { /* the window is simply not shown */ } }
+        } else entries.set(key, { status: 'none' });
+      } catch { entries.set(key, { status: 'none' }); }
+    },
+  };
+}
