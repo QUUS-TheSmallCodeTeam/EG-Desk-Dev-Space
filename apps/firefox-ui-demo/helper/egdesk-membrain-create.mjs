@@ -334,54 +334,55 @@ const isLine = text => typeof text === 'string' && text.trim() === text && text.
  * checkCreateDraft(raw, { existing, pool, takenSubjectLabels }) → { draft: { subject: string|null, components, body } } | { reason }
  * The engine's answer, checked before anything is written. Anything off writes nothing.
  */
-export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjectLabels = [], withTime = false, message = '', requireComponents = false } = {}) {
-  if (typeof raw !== 'string') return { reason: 'engine_no_text' }
+export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjectLabels = [], withTime = false, message = '', requireComponents = false, withDetail = false } = {}) {
+  const rejected = (reasonDetail, reason = 'engine_draft_rejected') => withDetail ? { reason, reasonDetail } : { reason }
+  if (typeof raw !== 'string') return rejected('no_text', 'engine_no_text')
   let text = raw.replace(/\r\n/g, '\n').trim()
   const fenced = text.match(/^```[a-z]*\n([\s\S]*?)\n```$/i)
   if (fenced) text = fenced[1].trim()
-  if (!text) return { reason: 'engine_empty' }
+  if (!text) return rejected('empty', 'engine_empty')
   let value
-  try { value = JSON.parse(text) } catch { return { reason: 'engine_draft_rejected' } }
-  const rejected = { reason: 'engine_draft_rejected' }
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return rejected
-  if (Object.keys(value).sort().join() !== (withTime ? 'body,components,links,subject,time_expression' : 'body,components,links,subject')) return rejected
+  try { value = JSON.parse(text) } catch { return rejected('json') }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return rejected('keys')
+  if (Object.keys(value).sort().join() !== (withTime ? 'body,components,links,subject,time_expression' : 'body,components,links,subject')) return rejected('keys')
   let subject = null
-  if (existing) { if (value.subject !== null) return rejected }
+  if (existing) { if (value.subject !== null) return rejected('name') }
   else {
     const named = typeof value.subject === 'string' ? value.subject.trim().replace(/^(["'“‘「])(.*)(["'”’」])$/s, '$2').trim() : null
-    if (!isLine(named)) return { reason: 'engine_name_rejected' }
-    if (takenSubjectLabels.some(label => String(label).trim().toLowerCase() === named.toLowerCase())) return { reason: 'engine_name_rejected' }
+    if (!isLine(named)) return rejected('name', 'engine_name_rejected')
+    if (takenSubjectLabels.some(label => String(label).trim().toLowerCase() === named.toLowerCase())) return rejected('name', 'engine_name_rejected')
     subject = named
   }
-  if (!Array.isArray(value.components) || value.components.length > MAX_COMPONENTS) return rejected
-  if ((!existing || requireComponents) && value.components.length < 1) return rejected
+  if (!Array.isArray(value.components) || value.components.length > MAX_COMPONENTS) return rejected('component_shape')
+  if ((!existing || requireComponents) && value.components.length < 1) return rejected('components_empty')
   const ids = new Set(pool.map(item => item.id))
   const components = []
   for (const [index, item] of value.components.entries()) {
-    if (item === null || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).sort().join() !== 'kind,name,parent,relation,use') return rejected
-    if (!isLine(item.name)) return { reason: 'engine_name_rejected' }
-    if (item.use !== null && !(typeof item.use === 'string' && ids.has(item.use))) return rejected
-    if (item.parent !== null && !(Number.isInteger(item.parent) && item.parent >= 0 && item.parent < index)) return rejected
-    if (!RELATIONS.includes(item.relation) || !KINDS.includes(item.kind)) return rejected
+    if (item === null || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).sort().join() !== 'kind,name,parent,relation,use') return rejected('component_shape')
+    if (!isLine(item.name)) return rejected('name', 'engine_name_rejected')
+    if (item.use !== null && !(typeof item.use === 'string' && ids.has(item.use))) return rejected('component_use')
+    if (item.parent !== null && !(Number.isInteger(item.parent) && item.parent >= 0 && item.parent < index)) return rejected('component_parent')
+    if (!RELATIONS.includes(item.relation)) return rejected('relation')
+    if (!KINDS.includes(item.kind)) return rejected('kind')
     components.push({ name: item.name, use: item.use, parent: item.parent, relation: item.relation, kind: item.kind })
   }
   // Round l (L114): reference links between the parts; each follows containment, no duplicates, closed relation names
-  if (!Array.isArray(value.links) || value.links.length > MAX_LINKS) return rejected
+  if (!Array.isArray(value.links) || value.links.length > MAX_LINKS) return rejected('links')
   const links = []
   const seen = new Set()
   for (const item of value.links) {
-    if (item === null || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).sort().join() !== 'from,relation,to') return rejected
-    if (!Number.isInteger(item.to) || item.to < 0 || item.to >= components.length) return rejected
-    if (item.from !== null && !(Number.isInteger(item.from) && item.from >= 0 && item.from < components.length)) return rejected
-    if (!LINK_RELATIONS.includes(item.relation) || components[item.to].parent !== item.from) return rejected
+    if (item === null || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).sort().join() !== 'from,relation,to') return rejected('links')
+    if (!Number.isInteger(item.to) || item.to < 0 || item.to >= components.length) return rejected('links')
+    if (item.from !== null && !(Number.isInteger(item.from) && item.from >= 0 && item.from < components.length)) return rejected('links')
+    if (!LINK_RELATIONS.includes(item.relation) || components[item.to].parent !== item.from) return rejected('links')
     const marker = `${item.from}|${item.relation}|${item.to}`
-    if (seen.has(marker)) return rejected
+    if (seen.has(marker)) return rejected('links')
     seen.add(marker)
     links.push({ from: item.from, relation: item.relation, to: item.to })
   }
-  if (typeof value.body !== 'string') return rejected
+  if (typeof value.body !== 'string') return rejected('body')
   const body = value.body.replace(/\r\n/g, '\n').trim()
-  if (!body || body.includes('\0') || body.length > MAX_BODY_CHARS) return { reason: 'engine_text_rejected' }
+  if (!body || body.includes('\0') || body.length > MAX_BODY_CHARS) return rejected('body', 'engine_text_rejected')
   // the quoted time words must be a piece of the message; anything else is dropped (the plan itself is still written)
   return { draft: { subject, components, links, body, ...(withTime ? { timeExpression: checkTimeExpression(value.time_expression, message) } : {}) } }
 }

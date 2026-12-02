@@ -49,6 +49,7 @@ export function proposeRequest({ run, messages, create = false } = {}) {
 
 // Flag EGDESK_MEMBRAIN_AUTO: the bridge already confirmed (result.auto) or reverted by the person's words; the chip is a one-line receipt, never a question.
 const receiptText = result => (typeof result?.receiptText === 'string' && result.receiptText ? result.receiptText : '');
+export const MEMBRAIN_FAIL_TEXT = Object.freeze({ line: '기억하려 했지만 남기지 못했어요' });
 export const MEMBRAIN_UNSURE_TEXT = Object.freeze({ line: '기억할 내용인지 확실하지 않아 남기지 않았어요', keep: '기록하기' });
 export const entryFromPropose = (result, unsure = false) => (unsure === true && result?.status === 'uncertain' && typeof result.unsure?.token === 'string' && result.unsure.token ? { status: 'unsure', token: result.unsure.token }
   : result?.auto === true && result.jobId && receiptText(result) ? { status: 'auto', jobId: result.jobId, text: receiptText(result) }
@@ -194,6 +195,16 @@ export function placeReceipts(stack, lines, { el, after = null, answerId = '' } 
   return block;
 }
 
+// A job failure is not a stored receipt; this line belongs to the answer in this window only.
+export function placeFailLine(stack, block, { el, after, answerId, entry }) {
+  if (entry?.status !== 'autoFailed') return block;
+  const item = { testid: 'chat-membrain-fail-line', state: entry.status, text: MEMBRAIN_FAIL_TEXT.line };
+  if (!block) return placeReceipts(stack, [item], { el, after, answerId });
+  const line = el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: item.testid, answerId, state: item.state } }, el('span', {}, item.text));
+  block.insertBefore(line, block.firstChild); block.dataset.count = String(block.children.length);
+  return block;
+}
+
 // Live only. Running and failed use the same views as a manual write, even if this is no longer the newest answer.
 export function placeUnsure(stack, block, { el, after, answerId, entry, keep, dismiss }) {
   if (entry?.status !== 'unsure' && entry?.kept !== true) return block;
@@ -288,7 +299,7 @@ export function receiptAlreadyDrawn(entry, drawn, { key = '', conversationId = '
 
 // changed(kind, { key, conversationId }) (lane ONTOFX): told right before the redraw of an automatic record that was written ('recorded') or taken
 // back by the person's words ('reverted'), both only with EGDESK_MEMBRAIN_AUTO. It draws nothing itself and may fail without any effect here.
-export function createMembrainController({ unsureOn = () => false, fetch: doFetch, invalidate = () => {}, refreshOntology = () => {}, sleep = makeSleep(), now = Date.now, changed = null } = {}) {
+export function createMembrainController({ unsureOn = () => false, failLineOn = () => false, fetch: doFetch, invalidate = () => {}, refreshOntology = () => {}, sleep = makeSleep(), now = Date.now, changed = null } = {}) {
   const entries = new Map();
   const watched = new Set(); // lane MBSEEN: runs this window saw unfinished (not from local history); only those are proposed once finished
   const tell = (kind, key, conversationId) => { if (typeof changed !== 'function') return; try { changed(kind, { key, conversationId: conversationId || null }); } catch { /* drawing only */ } };
@@ -334,13 +345,14 @@ export function createMembrainController({ unsureOn = () => false, fetch: doFetc
       } catch { /* expired or unreachable */ }
       set(key, { status: 'failed', kept: true });
     },
-    // The bridge is writing on its own: nothing shows until the job is done, then one receipt line without buttons; a failure stays silent (nothing to confirm or retry).
+    // The bridge is writing on its own: nothing shows until the job is done, then one receipt line without buttons; failure stays silent by default.
     async waitAuto(key, entry, conversationId, kept = false) {
       try {
         for (let i = 0; i < JOB_POLL_MAX; i++) {
           await sleep(JOB_POLL_MS);
           const job = await call('GET', `jobs/${encodeURIComponent(entry.jobId)}`);
           if (job?.status === 'done') { tell('recorded', key, conversationId); set(key, { status: 'receipt', text: typeof job.receiptText === 'string' && job.receiptText ? job.receiptText : entry.text, ...(typeof job.receiptDetail === 'string' && job.receiptDetail ? { detail: job.receiptDetail } : {}), ...(typeof job.receiptValue === 'string' && job.receiptValue ? { value: job.receiptValue } : {}) }); try { refreshOntology(); } catch { /* later */ } void this.loadReceipts(conversationId); return; }
+          if (job?.status === 'failed' && !kept && failLineOn() && watched.has(key)) return set(key, { status: 'autoFailed' });
           if (job?.status === 'failed') return set(key, kept ? { status: 'failed', kept: true } : { status: 'none' });
         }
       } catch { /* silent */ }

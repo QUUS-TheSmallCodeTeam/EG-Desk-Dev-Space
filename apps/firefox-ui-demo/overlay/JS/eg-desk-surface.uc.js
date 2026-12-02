@@ -6012,6 +6012,18 @@
     return source => revealChatAnswer({ conversationId: source?.conversationId, answerId: source?.answerId });
   }
   // EGD-DESIGN-V9-MEMSOURCE-JS-END
+  // EGD-DESIGN-V9-MBFAIL-JS-BEGIN
+  function bridgeMembrainFailLineField(bridgeState) {
+    const on = bridgeState?.capabilities?.membrainFailLine === true;
+    return on || state.codex?.membrainFailLineUi !== undefined ? { membrainFailLineUi: on } : {};
+  }
+  const membrainFailLineOn = () => state.codex?.membrainFailLineUi === true;
+  function drawMembrainFailLine(Receipts, block, stack, controller, key, message, after) {
+    if (!membrainFailLineOn() || !controller || !key) return block;
+    const entry = controller.entry(key);
+    return Receipts.placeFailLine(stack, block, { el, after, answerId: message.answerId, entry });
+  }
+  // EGD-DESIGN-V9-MBFAIL-JS-END
   // EGD-DESIGN-V9-MBUNSURE-JS-BEGIN
   function bridgeMembrainUnsureField(bridgeState) {
     const on = bridgeState?.capabilities?.membrainUnsure === true;
@@ -6019,6 +6031,7 @@
   }
   const membrainUnsureOn = () => state.codex?.membrainUnsureUi === true;
   function drawMembrainUnsure(Receipts, block, stack, controller, key, message, after, drawn) {
+    if (typeof drawMembrainFailLine === 'function') block = drawMembrainFailLine(Receipts, block, stack, controller, key, message, after);
     if (!membrainUnsureOn() || !controller || !key) return block;
     const entry = controller.entry(key);
     if (entry?.status !== 'unsure' && !entry?.kept) return block;
@@ -16111,6 +16124,7 @@
     function membrainController() {
       const Membrain = membrainModule();
       membrainChat ||= Membrain.createMembrainController({ fetch: (...args) => fetch(...args), sleep: ms => new Promise(resolve => window.setTimeout(resolve, ms)), invalidate: () => { if (membrainLastCodex) render(membrainLastCodex); },
+        failLineOn: () => typeof membrainFailLineOn === 'function' && membrainFailLineOn(),
         unsureOn: () => typeof membrainUnsureOn === 'function' && membrainUnsureOn(),
         refreshOntology: () => { for (const card of document.querySelectorAll('.egd-ontology-card')) card._ontologyReload?.(); },
         changed: (kind, facts) => { if (typeof memoryFxApplied === 'function') memoryFxApplied(kind, facts); } }); // V9-ONTOFX: look on only
@@ -20034,6 +20048,7 @@
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
           ...(typeof bridgeMemorySourceField === 'function' ? bridgeMemorySourceField(bridgeState) : {}), // EGDESK_MEMORY_SOURCE_LINK (default off): no key without the capability
+          ...(typeof bridgeMembrainFailLineField === 'function' ? bridgeMembrainFailLineField(bridgeState) : {}),
           ...(typeof bridgeMembrainUnsureField === 'function' ? bridgeMembrainUnsureField(bridgeState) : {}),
           ...(typeof bridgeJumpBackField === 'function' ? bridgeJumpBackField(bridgeState) : {}), // EGDESK_JUMP_BACK (default off): no key without the capability
           ...(typeof bridgeSpawnBackField === 'function' ? bridgeSpawnBackField(bridgeState) : {}), // EGDESK_SPAWN_BACK (default off): no key without the capability
@@ -22587,6 +22602,7 @@
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
           ...(typeof bridgeMemorySourceField === 'function' ? bridgeMemorySourceField(bridgeState) : {}), // EGDESK_MEMORY_SOURCE_LINK (default off): no key without the capability
+          ...(typeof bridgeMembrainFailLineField === 'function' ? bridgeMembrainFailLineField(bridgeState) : {}),
           ...(typeof bridgeMembrainUnsureField === 'function' ? bridgeMembrainUnsureField(bridgeState) : {}),
           ...(typeof bridgeJumpBackField === 'function' ? bridgeJumpBackField(bridgeState) : {}), // EGDESK_JUMP_BACK (default off): no key without the capability
           ...(typeof bridgeSpawnBackField === 'function' ? bridgeSpawnBackField(bridgeState) : {}), // EGDESK_SPAWN_BACK (default off): no key without the capability
