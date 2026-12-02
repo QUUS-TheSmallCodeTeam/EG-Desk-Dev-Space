@@ -14641,6 +14641,112 @@
     } catch { /* the person asked for nothing the screen can open */ }
   }
   // EGD-DESIGN-V9-BOARDOPEN-JS-END
+  // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
+  // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
+  // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
+  // under the answer. The camera moves only when the new memo would be off screen (the reveal a View opened from a Chat uses); no other card moves. "방금 그 메모 지워줘" within
+  // 3 turns closes it through the memo's own delete path. The quiet link of the receipt brings the memo into view (smallest pan, to the front, the TALKFX ring).
+  let MemoByTalk = null;
+  try { MemoByTalk = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMemoByTalk.sys.mjs'); } catch (error) { console.warn(TAG, 'memoByTalk', error); }
+  let memoByTalkChat = null;
+  let memoByTalkRedraw = null; // the chat draw hands in the way to draw again (it lives where the draw does)
+  // Without the capability no key is added; once it was on, a later off is written as false.
+  function bridgeMemoByTalkField(bridgeState) {
+    const on = !!MemoByTalk && MemoByTalk.memoTalkEnabled(bridgeState);
+    return on || state.codex?.memoTalkUi !== undefined ? { memoTalkUi: on } : {};
+  }
+  function memoByTalkController() {
+    memoByTalkChat ||= MemoByTalk.createMemoByTalkController({ fetch: (...args) => fetch(...args), apply: applyMemoByTalk, invalidate: () => { try { memoByTalkRedraw?.(); } catch {} } });
+    return memoByTalkChat;
+  }
+  function memoByTalkRoot(memoId) { return memoCards().find(root => root._memoRecord?.id === memoId) || null; }
+  // The new memo goes where the person's own 'new memo' would put it beside the Chat card: an empty spot of the visible Canvas, never over another card; nothing else moves.
+  function memoByTalkSpawn(memoId, memoText) {
+    const chatCard = recordChatCard();
+    const folded = MemoState.MEMO_FRAME.folded;
+    const safe = safeViewportWorldRect();
+    const occupied = Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape, .egd-board-region')).map(persistentEntityGeometry);
+    let near = null;
+    if (chatCard) { const rect = persistentEntityGeometry(chatCard); near = { x: rect.x + rect.width + 24 + folded.width / 2, y: rect.y + 48 + folded.height / 2 }; }
+    const placement = SurfaceState.placeCanvasView({ size: folded, safe, occupied, anchor: near, gap: 24 });
+    const point = placement ? { x: placement.x, y: placement.y }
+      : { x: Math.round((safe.left + safe.right) / 2 - folded.width / 2), y: Math.round((safe.top + safe.bottom) / 2 - folded.height / 2) };
+    const root = spawnMemoCard({ id: memoId, point, target: null, text: memoText });
+    if (root) revealPlacedCanvasCard(root, placement, { kind: 'memo', ...(chatCard ? { opener: chatCard } : {}) });
+    return root;
+  }
+  function applyMemoByTalk(target) {
+    try {
+      if (target?.action === 'undo') {
+        const root = memoByTalkRoot(target.memoId);
+        if (!root?.isConnected) return false;
+        closeCanvasCard(root);
+        return true;
+      }
+      if (target?.action !== 'create' || state.panModifier || memoByTalkRoot(target.memoId)) return false;
+      return !!memoByTalkSpawn(target.memoId, target.text);
+    } catch { return false; }
+  }
+  // The quiet link: the memo comes to the front, the camera moves only when it is off screen (the smallest pan), then the ring.
+  function memoByTalkReveal(memoId) {
+    try {
+      const view = memoByTalkRoot(memoId);
+      if (!view?.isConnected || state.panModifier || isCardFullscreen(view)) return false;
+      let moved = false;
+      const pan = SurfaceState.revealRectPan(persistentEntityGeometry(view), safeViewportRect(), { pan: state.panTarget, zoom: state.zoomTarget });
+      if (pan && Number.isFinite(pan.x) && Number.isFinite(pan.y) && (pan.x !== state.panTarget.x || pan.y !== state.panTarget.y)) { state.setCanvasPanTarget?.(pan); moved = true; }
+      view.style.zIndex = String(++cardZ); // to the front: stacking only
+      const ring = () => { try { if (view.isConnected && typeof talkFxApplied === 'function') talkFxApplied('show', { view }); } catch {} };
+      if (designVirtualWatch?.isOn?.() === true) { if (moved) window.setTimeout(ring, recordCameraSettleMs()); else ring(); }
+      return true;
+    } catch { return false; }
+  }
+  // One receipt line: plain words; a line that made a memo is a quiet link to it (text with the link role, not a button).
+  function memoByTalkLine(text, action, memoId, data) {
+    const words = el('span', {}, text);
+    if (action === 'create' && memoId) {
+      const go = ev => { try { ev?.stopPropagation?.(); ev?.preventDefault?.(); } catch {} memoByTalkReveal(memoId); };
+      words.classList.add('egd-codex-receipt-link');
+      words.setAttribute('role', 'link'); words.setAttribute('tabindex', '0'); words.style.cursor = 'pointer';
+      words.addEventListener('click', go);
+      words.addEventListener('keydown', ev => { if (ev?.key === 'Enter' || ev?.key === ' ') go(ev); });
+    }
+    return el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-memo-talk-receipt', ...data } }, words);
+  }
+  // The stored line under its own answer (every draw of a message, also after a redraw or restart).
+  function memoByTalkPlace(codex, activeThread, message, messageStack, receiptBlock, after, meta) {
+    try {
+      if (codex?.memoTalkUi !== true || !MemoByTalk || !memoByTalkChat || message?.role !== 'assistant' || !message.answerId || BoardThread.isBoardRoom(activeThread)) return;
+      const room = ChatState.localClientThreadId(activeThread);
+      const receipt = room ? memoByTalkChat.receiptFor(room, message.answerId) : null;
+      if (!receipt) return;
+      const line = memoByTalkLine(receipt.text, receipt.action, receipt.memoId, { answerId: message.answerId });
+      if (receiptBlock) receiptBlock.appendChild(line);
+      else messageStack.insertBefore(line, after ? after.nextSibling : meta);
+    } catch { /* the answer is drawn without the line */ }
+  }
+  // Called by the chat draw for every draw of a turn: only a turn seen running here is asked once it is finished (an old turn found finished is never judged against today's screen).
+  function memoByTalkDraw(codex, run, activeThread, conversation, redraw) {
+    try {
+      if (codex?.memoTalkUi !== true || !MemoByTalk || !run?.runId || BoardThread.isBoardRoom(activeThread)) return;
+      if (typeof redraw === 'function') memoByTalkRedraw = redraw;
+      const room = ChatState.localClientThreadId(activeThread);
+      if (!room) return;
+      const chat = memoByTalkController();
+      void chat.loadReceipts(room);
+      const key = room + '/' + run.runId;
+      if (run.status !== 'completed') { chat.watch(key); return; }
+      if (chat.due(key)) {
+        const memoId = 'memo-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+        const request = MemoByTalk.memoTalkRequest({ run, thread: activeThread, dm: true, clientThreadId: room, open: memoCards().map(root => root._memoRecord?.id), memoId });
+        if (request) void chat.ensure(key, request); else chat.skip(key);
+      }
+      const entry = chat.entry(key);
+      // the stored line under its own answer (message loop) replaces the live one below once the bridge lists it
+      if (entry?.status === 'receipt' && conversation && !chat.receiptFor(room, run.answerId)) conversation.appendChild((typeof talkFxEnter === 'function' ? talkFxEnter : (line => line))(memoByTalkLine(entry.text, entry.action, entry.memoId, { runId: run.runId }), 'memo-receipt/' + key));
+    } catch { /* the person asked for nothing the screen can keep */ }
+  }
+  // EGD-DESIGN-V9-MEMOBYTALK-JS-END
 
   // Round i (L64): drawing a Board on the canvas shows only while the bridge reports capabilities.boardDraw (EGDESK_BOARD_DRAW=on).
   function bridgeBoardDrawField(bridgeState) {
@@ -16921,6 +17027,7 @@
               if (receiptBlock) receiptBlock.appendChild(memberTalkLine);
               else messageStack.insertBefore(memberTalkLine, memberTalkAfter ? memberTalkAfter.nextSibling : (meta?.parentNode === messageStack ? meta : null));
             } // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
+            if (typeof memoByTalkPlace === 'function') memoByTalkPlace(codex, activeThread, message, messageStack, receiptBlock, answerFold?.parentNode === messageStack ? answerFold : (messageLine?.parentNode === messageStack ? messageLine : null), meta?.parentNode === messageStack ? meta : null); // EGDESK_MEMO_BY_TALK (default off): a read of codex.memoTalkUi only
             if (briefingRequest) messageStack.insertBefore(briefingRequest, meta?.parentNode === messageStack ? meta : null);
             if (typeof joinAnswerChipRow === 'function') joinAnswerChipRow(messageStack, resultRow, briefingControl || briefingRequest); // lane n-v9-chips: look on only
             // CHAT-03: the @이름 chips sit right under the bubble, '스레드로 보냄' just above the time.
@@ -17143,6 +17250,7 @@
         } // (end of the EGDESK_BOARD_MEMBERSHIP_BY_TALK block)
         if (typeof showByTalkDraw === 'function') showByTalkDraw(codex, run, activeThread); // EGDESK_SHOW_BY_TALK (default off): a read of codex.showTalkUi only
         if (typeof boardOpenTalkDraw === 'function') boardOpenTalkDraw(codex, run, activeThread); // EGDESK_BOARD_OPEN_BY_TALK (default off): a read of codex.boardOpenTalkUi only
+        if (typeof memoByTalkDraw === 'function') memoByTalkDraw(codex, run, activeThread, conversation, () => { if (membrainLastCodex) render(membrainLastCodex); }); // EGDESK_MEMO_BY_TALK (default off): a read of codex.memoTalkUi only
         if (codex.runProjectTalkUi === true && run) {
           // Flag EGDESK_RUN_PROJECT_BY_TALK: the request the person sent with "do this one in project Y" shows its receipt at once and keeps it under its answer (no buttons).
           const projectTalk = runProjectTalkController();
@@ -19296,6 +19404,7 @@
           ...bridgeBoardMembershipTalkField(bridgeState),
           ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
+          ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
           ...bridgeBoardDrawField(bridgeState),
           ...bridgeBoardAgentsField(bridgeState),
@@ -21839,6 +21948,7 @@
           ...bridgeBoardMembershipTalkField(bridgeState),
           ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
+          ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
           ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability
             ...bridgeBoardDrawField(bridgeState),
             ...bridgeBoardAgentsField(bridgeState),
@@ -24966,7 +25076,7 @@
     let memo = null;
     try {
       memo = options.record ? MemoState.normalizeMemoRecord(options.record, { now }) : MemoState.createMemoRecord({
-        id: `memo-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        id: options.id || `memo-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
         seq: MemoState.nextMemoSeq(memoCards().map(root => root._memoRecord)),
         point: options.point, cards, target: options.target || null, text: options.text || '', now,
       });
