@@ -15676,6 +15676,9 @@
       };
       if (!e.interval) e.interval = (env.setInterval || ((fn, ms) => window.setInterval(fn, ms)))(paint, 1000);
       paint();
+      // The working bubble is appended later in the same render, so paint once more right after the render (a microtask runs before the frame is drawn):
+      // without it the m:ss vanished on every re-render until the next tick (seen in the real window as a blinking time).
+      try { (env.queueMicrotask || queueMicrotask)(paint); } catch {}
     } catch {}
   }
   // EGD-DESIGN-V9-CHATWAIT-JS-END
