@@ -142,9 +142,9 @@ export function dreamSlice(graph, window, profile) {
   }
 }
 // Resolve the writer's discourse boundaries once for the whole proposal batch, before applying any op.
-export function dreamReportedScopes(rows, turns) {
+export function dreamReportedScopes(rows, turns, operations = []) {
   requireFit(Array.isArray(rows) && rows.length <= 48, 'invalid_reported_scopes')
-  return rows.map((row) => {
+  const scopes = rows.map((row) => {
     const t = turns.find((t) => t.id === row?.turnId),
       span = resolveEvidence(t, row),
       source = text(row.source, 160)
@@ -154,6 +154,35 @@ export function dreamReportedScopes(rows, turns) {
     )
     return { ...span, source }
   })
+  // Also fence the literal core of each independently proposed relay, even if the writer forgot its enclosing block.
+  for (const op of operations) {
+    if (
+      op?.kind !== 'source_statement' ||
+      op.claimBasis !== 'explicit_attribution' ||
+      typeof op.statement !== 'string' ||
+      !op.statement ||
+      typeof op.source !== 'string' ||
+      !op.source ||
+      !Array.isArray(op.evidence)
+    )
+      continue
+    for (const e of op.evidence.slice(0, 12)) {
+      const t = turns.find((t) => t.id === e?.turnId)
+      let span
+      try {
+        span = resolveEvidence(t, e)
+      } catch {
+        continue
+      }
+      const hit = literalSpan(span.quote, op.statement)
+      if (!hit || !turns.some((t) => literalSpan(t.text, op.source))) continue
+      const start = span.start + hit.start,
+        end = span.start + hit.end
+      if (!scopes.some((s) => s.turnId === t.id && s.source === op.source && s.start <= start && s.end >= end))
+        scopes.push({ turnId: t.id, start, end, source: op.source })
+    }
+  }
+  return scopes
 }
 export function compileDream({
   graph,

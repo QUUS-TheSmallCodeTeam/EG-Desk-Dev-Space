@@ -92,8 +92,8 @@ export function createDream({
         if (typeof raw !== 'string' || raw.length > 90000) throw 0
         const result = JSON.parse(raw)
         operations = result.operations
-        reportedScopes = dreamReportedScopes(result.reportedScopes === undefined ? [] : result.reportedScopes, turns)
         if (!Array.isArray(operations) || operations.length > 32) throw 0
+        reportedScopes = dreamReportedScopes(result.reportedScopes === undefined ? [] : result.reportedScopes, turns, operations)
       } catch {
         await previous
         logGate()
