@@ -24,7 +24,11 @@ export function committedLabels(graph, changeId, cid, profile) {
   return [...labels].map(([id, label]) => ({ id, label: String(label ?? '').replace(/\s+/g, ' ').trim().slice(0, 80) }))
 }
 
-export function createHostCompaction({ waitMs = COMPACT_WAIT_MS, log = code => console.warn('[egdesk-compact]', code), setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+export function createHostCompaction({ atTokens, waitMs = COMPACT_WAIT_MS, log = code => console.warn('[egdesk-compact]', code), setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+  // A supplied decimal integer replaces the whole host rule, not just its 120k ceiling.
+  const parsed = typeof atTokens === 'string' && /^\d+$/.test(atTokens) ? Number(atTokens) : NaN
+  const override = Number.isSafeInteger(parsed) && parsed > 0 && parsed <= NATIVE_COMPACT_TOKENS ? parsed : null
+  log('threshold_tokens=' + (override ?? ('min(' + HOST_COMPACT_TOKENS + ',70%_of_reported_window)')))
   const due = new Set(), active = new Map(), late = new Map(), restore = new Map(), touched = new Map()
   function observe(message) {
     const { method, params: p } = message, cid = p?.threadId
@@ -48,7 +52,7 @@ export function createHostCompaction({ waitMs = COMPACT_WAIT_MS, log = code => c
       // A subsequent real model step proves the thread is usable again. Retire an orphaned timeout.
       if (late.has(cid) && tid !== late.get(cid).turn) late.delete(cid)
       const u = p.tokenUsage, limit = u?.modelContextWindow
-      const threshold = Math.min(HOST_COMPACT_TOKENS, Number.isSafeInteger(limit) && limit > 0 ? Math.floor(limit * .7) : HOST_COMPACT_TOKENS)
+      const threshold = override ?? Math.min(HOST_COMPACT_TOKENS, Number.isSafeInteger(limit) && limit > 0 ? Math.floor(limit * .7) : HOST_COMPACT_TOKENS)
       if (Number.isSafeInteger(u?.last?.totalTokens) && u.last.totalTokens >= threshold) due.add(cid)
     }
     return false
