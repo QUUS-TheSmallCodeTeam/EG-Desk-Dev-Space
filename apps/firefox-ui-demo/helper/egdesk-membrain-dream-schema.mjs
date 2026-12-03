@@ -185,6 +185,22 @@ export function compileDream({
       .filter((e) => !fresh || freshIds.includes(e.turnId))
       .map((e) => literalSpan(e.quote, value))
       .find(Boolean)?.quote
+  // A statement may span two adjacent quoted sentences. Never bridge omitted words, turns, or a non-statement mood.
+  const contiguousStatement = (value) => {
+    for (const t of turns.filter((t) => freshIds.includes(t.id))) {
+      let start, end
+      for (const e of evidence
+        .filter((e) => e.turnId === t.id && e.mood === 'statement')
+        .sort((a, b) => a.start - b.start)) {
+        if (end === undefined || (e.start > end && /\S/u.test(t.text.slice(end, e.start)))) {
+          start = e.start
+          end = e.end
+        } else end = Math.max(end, e.end)
+        const hit = literalSpan(t.text.slice(start, end), value)
+        if (hit) return hit.quote
+      }
+    }
+  }
   const anchor = (value) => {
     const hit = literal(value)
     if (hit) return hit
@@ -198,7 +214,14 @@ export function compileDream({
     return null
   }
   const quotes = evidence.map((e) => e.quote).join('\n')
-  const kind = op.kind,
+  // A question about a possible procedure does not assert or endorse that hypothesis.
+  const freshClaims = evidence.filter(
+    (e) => freshIds.includes(e.turnId) && typeof op.statement === 'string' && literalSpan(e.quote, op.statement),
+  )
+  const kind =
+      op.kind === 'hypothesis' && freshClaims.length && freshClaims.every((e) => e.mood === 'question')
+        ? 'open_question'
+        : op.kind,
     allowedKinds = [
       'person_state',
       'present_intent',
@@ -630,7 +653,7 @@ export function compileDream({
   } else if (kind === 'source_statement' || kind === 'world_observation') {
     const direct = kind === 'world_observation',
       topic = anchor(text(op.topic, 160)) ?? op.topic,
-      statement = literal(text(op.statement, 1000), true)
+      statement = literal(text(op.statement, 1000), true) ?? (direct ? contiguousStatement(op.statement) : null)
     // The topic may have been established by a preceding operation or turn. Only reuse the exact host-owned subject in this room/scope.
     const knownTopic =
       direct &&

@@ -673,3 +673,41 @@ test('different assessments of one subject remain current together', async (t) =
     2,
   )
 })
+
+test('two adjacent witnessed sentences can support a literal observation, not uncited intervening words', async (t) => {
+  const { send, db } = fixture(t)
+  for (const [i, middle] of [
+    [1, ' '],
+    [2, ' except weekends. '],
+  ]) {
+    const msg = 'Unit runs.' + middle + 'Fans spin.'
+    await send(msg, [
+      {
+        kind: 'world_observation',
+        layer: 'physical',
+        timeSlice: 'present',
+        temporalBasis: 'ongoing',
+        topic: 'Unit',
+        statement: msg,
+        evidence: ['Unit runs.', 'Fans spin.'].map((quote) => ({ turnId: 't' + i, quote, mood: 'statement' })),
+      },
+    ])
+    assert.equal(db.changeLog().at(-1).kind, i === 1 ? 'dream_world_observation' : 'dream_rejected')
+  }
+})
+
+test('a procedure asked as a question stays open rather than an endorsed hypothesis', async (t) => {
+  const { send, db } = fixture(t)
+  await send('Could the cycle run twice?', [
+    {
+      kind: 'hypothesis',
+      topic: 'cycle',
+      statement: 'Could the cycle run twice?',
+      layer: 'virtual',
+      timeSlice: 'possible',
+      evidence: [{ turnId: 't1', quote: 'Could the cycle run twice?', mood: 'question' }],
+    },
+  ])
+  assert.equal(db.changeLog().at(-1).kind, 'dream_open_question')
+  assert.ok(!db.readGraph().nodes.some((n) => n.type === 'hypothesis'))
+})
