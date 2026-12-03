@@ -67,7 +67,7 @@ test('both deadlines are bounded; timeout logs, does not cancel dream or invent 
   const w=world(t,{host:{log:s=>logs.push(s),setTimer:(cb,ms)=>{assert.equal(ms,COMPACT_WAIT_MS); fire.resolve(cb);return 1},clearTimer(){}}})
   const d=dream(t,w,{setTimer:(cb,ms)=>{assert.equal(ms,DREAM_COMPACTION_WAIT_MS);wake.resolve(cb);return 1},clearTimer(){}}), r=await w.send(), cid=r.conversationId
   await w.usage(r,700,1000); await w.end(cid,r.runId); const next=w.send(cid); (await wake.promise)(); await w.started.promise
-  await w.item(cid,'started'); (await fire.promise)(); await next; assert.deepEqual(logs,['compaction_timeout']); assert.equal(w.starts().at(-1).additionalContext?.[COMPACT_MEMORY_KEY],undefined)
+  await w.item(cid,'started'); (await fire.promise)(); await next; assert.deepEqual(logs,['threshold_tokens=min(120000,70%_of_reported_window)','compaction_timeout']); assert.equal(w.starts().at(-1).additionalContext?.[COMPACT_MEMORY_KEY],undefined)
   assert.ok(d.db.changeLog().some(e=>e.kind==='dream_timeout')); assert.ok(d.d.pending(cid)); d.writer.resolve(); await d.d.flush(cid)
   // A genuinely late completion, unlike a timeout, arms restoration for the next eligible dispatch.
   await w.item(cid,'completed'); await w.end(cid,'maint'); assert.ok(w.chat.hostCompaction.context(cid,null)); assert.equal(w.chat.hostCompaction.context(cid,'other-agent'),null)
@@ -93,4 +93,24 @@ test('wrong thread/turn never releases the barrier; long Korean labels remain in
   notify('item/completed',cid,'mt','item1'); notify('turn/completed',cid,'mt',''); await wait
   const ctx=Object.values(c.context(cid,null)); assert.ok(ctx.length>1 && ctx.every(e=>Buffer.byteLength(e.value)<=1900)); assert.deepEqual(ctx.flatMap(e=>JSON.parse(e.value)),labels)
   const ticket=c.ticket(cid); c.delivered(cid,{}); assert.equal(c.ticket(cid),ticket); c.delivered(cid,ticket); assert.equal(c.context(cid,null),null)
+})
+test('threshold override is read once only when opted in; invalid inputs retain the dynamic default', t => {
+  const logs = []; t.mock.method(console, 'warn', (...args) => logs.push(args.join(' ')))
+  const observe = (host, n, window) => {
+    host.observe({ method: 'thread/tokenUsage/updated', params: { threadId: 'c', tokenUsage: { last: {totalTokens: n}, modelContextWindow: window } } })
+    return host.due('c')
+  }
+  for (const [value, threshold, window, valid] of [
+    ['17',17,1000,true], ['1',1,1000,true], [String(NATIVE_COMPACT_TOKENS),NATIVE_COMPACT_TOKENS,1000,true],
+    ...[undefined,'','0','-1','1.2','1e3','0x10',' 1','no',String(NATIVE_COMPACT_TOKENS+1),'9'.repeat(1000)].map(v=>[v,700,1000,false]),
+    [undefined,HOST_COMPACT_TOKENS,null,false],
+  ]) {
+    let reads=0; logs.length=0
+    const compactEnv={ get EGDESK_COMPACT_BY_EGDESK_AT_TOKENS() { reads++; return value } }
+    const runtime = enabled => new CodexChatRuntime({ request(){}, respond(){}, compactByEgdesk: enabled, compactEnv })
+    assert.equal(runtime(false).hostCompaction, undefined); assert.equal(reads,0); assert.equal(logs.length,0)
+    const host=runtime(true).hostCompaction
+    assert.equal(observe(host,threshold-1,window),false); assert.equal(observe(host,threshold,window),true)
+    assert.equal(reads,1); assert.deepEqual(logs,['[egdesk-compact] threshold_tokens='+(valid ? threshold : 'min(120000,70%_of_reported_window)')])
+  }
 })

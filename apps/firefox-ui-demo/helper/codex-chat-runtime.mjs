@@ -824,7 +824,7 @@ export function placeOriginChoice({ boundBoardId = null, cardBoardId = null, boa
 }
 
 export class CodexChatRuntime {
-  constructor({ request, respond, engines = null, localCapacity = null, emit = () => {}, emitLegacy = () => {}, verifyFile = verifyLocalFile, now = Date.now, contexts = null, toolProviders = [], agentReloadReuse = false, expectedProcessConfiguration = null, store = null, requireStore = false, getOwnerKey = () => null, qaReady = () => true, getNativeContractFingerprint = () => null, getBoardPeerContract = () => null, getSteerContract = () => null, getThreadDelete = () => false, profiles = null, resolveProjectWorkspace = null, resolveRunProjectOrigin = null, mcpServerKind = null, computerControlPolicy = null, computerControlStore = null, onComputerControlChange = () => {}, hostLease = null, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = handle => clearTimeout(handle), decisionContext = null, monotonicNow = () => performance.now(), ownTools = null, roomAccount = null, engineStall = null, engineWaitStatus = false, compactByEgdesk = process.env.EGDESK_COMPACT_BY_EGDESK === 'on', procedures = null, talkResults = null }) {
+  constructor({ request, respond, engines = null, localCapacity = null, emit = () => {}, emitLegacy = () => {}, verifyFile = verifyLocalFile, now = Date.now, contexts = null, toolProviders = [], agentReloadReuse = false, expectedProcessConfiguration = null, store = null, requireStore = false, getOwnerKey = () => null, qaReady = () => true, getNativeContractFingerprint = () => null, getBoardPeerContract = () => null, getSteerContract = () => null, getThreadDelete = () => false, profiles = null, resolveProjectWorkspace = null, resolveRunProjectOrigin = null, mcpServerKind = null, computerControlPolicy = null, computerControlStore = null, onComputerControlChange = () => {}, hostLease = null, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = handle => clearTimeout(handle), decisionContext = null, monotonicNow = () => performance.now(), ownTools = null, roomAccount = null, engineStall = null, engineWaitStatus = false, compactByEgdesk = process.env.EGDESK_COMPACT_BY_EGDESK === 'on', compactEnv = process.env, procedures = null, talkResults = null }) {
     this.talkResults = typeof talkResults === 'function' ? talkResults : null // flag EGDESK_TALK_RESULTS_TO_ENGINE: the bridge gives the reader only while the flag is on
     Object.assign(this, { emitEvent: emit, emitLegacy, verifyFile, now, setTimer, clearTimer, monotonicNow })
     if (resolveProjectWorkspace !== null && typeof resolveProjectWorkspace !== 'function') throw new TypeError('resolveProjectWorkspace must be a server-owned callback')
@@ -880,7 +880,7 @@ export class CodexChatRuntime {
     this.request = codex.request
     this.nativeRespond = codex.respond
     if (process.env.EGDESK_MEMBRAIN_DREAM === 'on' && process.env.EGDESK_MEMBRAIN_DREAM_ASK_NEXT === 'on') this.dreamAskNext = createDreamAskNext()
-    if (compactByEgdesk === true) this.hostCompaction = createHostCompaction({ setTimer, clearTimer })
+    if (compactByEgdesk === true) this.hostCompaction = createHostCompaction({ setTimer, clearTimer, atTokens: compactEnv.EGDESK_COMPACT_BY_EGDESK_AT_TOKENS })
     this.threadEngines = new Map()
     this.threadEngineProfiles = new Map()
     this.threadResumeCwds = new Map()

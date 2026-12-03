@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-const base = 'f5e496cd', lane = process.env.EGDESK_COMPACT_TEST_COMMIT ?? '22eb99c6d11bac88577de713984605f8068971f2'
+const base = process.env.EGDESK_COMPACT_TEST_BASE ?? 'f5e496cd', lane = process.env.EGDESK_COMPACT_TEST_COMMIT ?? '22eb99c6d11bac88577de713984605f8068971f2'
 const app = 'apps/firefox-ui-demo', helper = `${app}/helper`, cwd = fileURLToPath(new URL('../../..', import.meta.url))
 const git = args => execFileSync('git', args, { cwd, maxBuffer: 64*1024*1024 })
 const scenario = `
@@ -37,11 +37,12 @@ function build(dir, sha, probe = scenario) {
   const entry=path.join(dir,helper,'probe.mjs'); writeFileSync(entry,probe); return entry
 }
 test('flag off produces byte-identical launch, RPCs, public events and DREAM work at two immutable commits',t=>{
-  assert.match(lane,/^[a-f0-9]{8,40}$/); assert.notEqual(lane,base)
+  assert.match(base,/^[a-f0-9]{8,40}$/); assert.match(lane,/^[a-f0-9]{8,40}$/); assert.notEqual(lane,base)
   const root=mkdtempSync(path.join(tmpdir(),'compact-off-'))
   try {
     const entries=[base,lane].map(sha=>{const d=path.join(root,sha); mkdirSync(d);return build(d,sha)})
     const env={...process.env}; for(const k of Object.keys(env)) if(k.startsWith('EGDESK_'))delete env[k]
+    env.EGDESK_COMPACT_BY_EGDESK_AT_TOKENS='1' // even a triggering threshold stays inert without opt-in
     for(const flag of [undefined,'off']) {
       if(flag)env.EGDESK_COMPACT_BY_EGDESK=flag
       const [a,b]=entries.map(entry=>execFileSync(process.execPath,[entry],{env}))
