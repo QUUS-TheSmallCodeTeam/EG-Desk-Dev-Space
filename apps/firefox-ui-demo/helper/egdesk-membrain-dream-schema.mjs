@@ -133,6 +133,7 @@ export function dreamSlice(graph, window, profile) {
           statement,
           source,
           mode,
+          facet,
           statedTimeSlice,
           recurrence,
           supersededBy,
