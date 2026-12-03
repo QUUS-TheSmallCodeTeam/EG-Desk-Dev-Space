@@ -89,7 +89,7 @@ test('DREAM off matches pinned e9118413 records and wire bytes for the active ca
 })
 
 test('DREAM off preserves b9e6ac62 wire bytes and records for independent source times', async t => {
-  const ref = process.env.EGDESK_SOURCE_TIMES_TEST_COMMIT || 'HEAD'
+  const ref = process.env.EGDESK_SOURCE_TIMES_TEST_COMMIT || '98836a1c5143de1d3dbe6e0140152caf7d81155c'
   try { show(ref, 'helper/egdesk-membrain-dream-schema.mjs') } catch (error) { if (error.code === 'EGUARD') return t.skip('Git unavailable'); throw error }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'source-times-off-'))
   t.after(() => fs.rmSync(dir, {recursive:true,force:true}))
