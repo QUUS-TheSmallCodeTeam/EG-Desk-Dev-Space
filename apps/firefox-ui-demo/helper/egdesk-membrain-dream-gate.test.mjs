@@ -155,7 +155,7 @@ test('both turn gates start before prior writer ends; stale skip cannot hide a c
         started.resolve()
         await release.promise
         return JSON.stringify({
-          operations: [{ kind: 'new_thing', label: '단테', evidence: [{ turnId: 'a', quote: '단테' }] }],
+          operations: [{ kind: 'new_thing', label: '단테', evidence: [{ mood:'statement', turnId: 'a', quote: '단테' }] }],
         })
       }
       return '{"operations":[]}'

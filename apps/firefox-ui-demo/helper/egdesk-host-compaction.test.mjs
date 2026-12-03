@@ -36,7 +36,7 @@ function dream(t, w, opts={}) {
   const writer = deferred(), barrier = deferred()
   const d = createDream({ ...opts, store:()=>db, engine: async (run) => {
     await writer.promise
-    return JSON.stringify({ operations: [{kind:'fact', subjectId:'company-server', snapshotId:'company-server@present', timeSlice:'present', occurrenceId:'present.server.computer.macbook.ram', attribute:'capacity', value:'32GB', evidence:[{turnId:run.runId, quote:'32GB'}]}] })
+    return JSON.stringify({ operations: [{kind:'fact', subjectId:'company-server', snapshotId:'company-server@present', timeSlice:'present', occurrenceId:'present.server.computer.macbook.ram', attribute:'capacity', value:'32GB', evidence:[{mood:'statement',turnId:run.runId, quote:'32GB'}]}] })
   }, onCommitted: (cid, profile, graph, id) => w.chat.hostCompaction.record(cid, profile, committedLabels(graph, id, cid, profile)) })
   w.chat.dream = {...d, beforeCompact:cid=>{ barrier.resolve(); return d.beforeCompact(cid) }}
   return { db, writer, barrier, d }

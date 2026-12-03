@@ -3,9 +3,9 @@ import { maskSecrets } from './egdesk-secret-mask.mjs'
 // These are predicates, not choices of subjects, parts, operations or values. Only the writer proposes changes.
 const questions = Object.freeze({
   report:
-    'Does the current person message communicate any information to remember about the world? A report, correction, plan, schedule, definition, or document claim counts, even if repeated or implicit.',
+    'Does the current person message communicate any information to remember about the world? A personal goal, conditional working rule, substantive open research question or hypothetical design also counts as thinking, not as fact. A report, correction, plan, schedule, definition, or document claim counts, even if repeated or implicit.',
   no_report:
-    'Could any statement in the current person message (including a short contextual confirmation) affect what is known, planned or meant?',
+    'Could any statement in the current person message (including a short contextual confirmation) affect what is known, intended, under investigation, proposed or meant?',
   exact:
     'Do the supplied ontology entries already explicitly record ALL the information in the current person message, for exactly that subject, part, value, time and boundary? Matching the topic alone is not enough.',
   missing:

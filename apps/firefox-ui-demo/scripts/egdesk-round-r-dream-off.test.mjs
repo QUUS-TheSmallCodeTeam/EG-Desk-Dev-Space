@@ -66,3 +66,10 @@ test('legacy decision requests, proposals, engine prompts, job results and graph
   assert.ok(JSON.parse(a).length >= 10)
   assert.equal(b, a)
 })
+
+test('DREAM off matches the e3949191 world and wire bytes for the thought-item implementation',async t=>{
+  const ref=process.env.EGDESK_THOUGHT_TEST_COMMIT || 'a02b8dab432d6ded81595f7973b5b28bcd1c410d';
+  try { show(ref,'helper/egdesk-membrain-dream-schema.mjs') } catch(error){if(error.code==='EGUARD')return t.skip('Git unavailable');throw error}
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'thought-off-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const before=await probe('e3949191',path.join(dir,'baseline')),after=await probe(ref,path.join(dir,'candidate'));assert.ok(JSON.parse(before).length>=10);assert.equal(after,before)
+})
