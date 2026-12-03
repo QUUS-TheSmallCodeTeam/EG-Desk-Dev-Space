@@ -107,6 +107,7 @@ export function dreamSlice(graph, window, profile) {
           statement,
           source,
           mode,
+          facet,
           statedTimeSlice,
           recurrence,
           supersededBy,
@@ -174,6 +175,9 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
   const quotes = evidence.map((e) => e.quote).join('\n')
   const kind = op.kind,
     allowedKinds = [
+      'person_state',
+      'present_intent',
+      'world_correction',
       'goal',
       'working_rule',
       'open_question',
@@ -265,16 +269,35 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
       after: { supersededBy: id },
     })
   }
-  if (['goal', 'working_rule', 'open_question', 'hypothesis'].includes(kind)) {
+  if (
+    [
+      'person_state',
+      'present_intent',
+      'world_correction',
+      'goal',
+      'working_rule',
+      'open_question',
+      'hypothesis',
+    ].includes(kind)
+  ) {
     const topic = literal(text(op.topic, 160)),
       value = literal(text(op.statement, 1000), true)
     requireFit(topic && value, 'unquoted_intent')
-    const timeSlice = { goal: 'future', working_rule: 'future', open_question: 'possible', hypothesis: 'possible' }[
-      kind
-    ]
+    const timeSlice = {
+      person_state: op.timeSlice === 'past' ? 'past' : 'present',
+      present_intent: 'present',
+      world_correction: 'present',
+      goal: 'future',
+      working_rule: 'future',
+      open_question: 'possible',
+      hypothesis: 'possible',
+    }[kind]
     requireFit(op.layer === 'virtual' && op.timeSlice === timeSlice, 'invalid_intent_time')
     const moods = {
-      goal: ['request', 'statement'],
+      person_state: ['statement'],
+      present_intent: ['statement', 'request'],
+      world_correction: ['statement'],
+      goal: ['request', 'statement', 'question'],
       working_rule: ['statement', 'request'],
       open_question: ['question'],
       hypothesis: ['hypothesis', 'statement'],
@@ -286,7 +309,49 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     const subjectId = 'dream-' + digest(JSON.stringify([profile, conversationId, 'world_subject', topic]))
     if (!graph.nodes.some((n) => n.id === subjectId)) make(subjectId, 'world_subject', topic, topic)
     entry.subjectId = subjectId
-    make(id, kind, topic, value, { topic, subjectId, about: subjectId, value, layer: 'virtual', timeSlice })
+    const personal = kind === 'person_state'
+    if (personal) requireFit(['preference', 'association', 'evaluation'].includes(op.facet), 'invalid_person_facet')
+    if (personal && timeSlice === 'present') {
+      const previous = graph.nodes.filter(
+        (n) =>
+          n.type === kind &&
+          n.subjectId === subjectId &&
+          n.facet === op.facet &&
+          n.timeSlice === 'present' &&
+          !n.supersededBy &&
+          (n.scope?.agentProfileId ?? null) === profile,
+      )
+      requireFit(previous.length <= 1, 'ambiguous_person_state')
+      if (previous.length) {
+        const old = previous[0]
+        if (old.value === value) return { aligned: true }
+        supersede(old)
+        const patch = entry.changes.at(-1)
+        patch.before.timeSlice = 'present'
+        patch.after.timeSlice = 'past'
+      }
+    }
+    if (kind === 'world_correction' && op.priorId != null) {
+      const old = node(op.priorId)
+      requireFit(
+        old.subjectId === subjectId &&
+          ['fact', 'world_correction'].includes(old.type) &&
+          old.timeSlice === 'present' &&
+          old.value === op.priorValue,
+        'prior_mismatch',
+      )
+      supersede(old)
+    }
+    make(id, kind, topic, value, {
+      topic,
+      subjectId,
+      about: subjectId,
+      value,
+      layer: 'virtual',
+      timeSlice,
+      ...(personal ? { perspective: 'speaker', facet: op.facet } : {}),
+      ...(kind === 'world_correction' ? { annotation: 'correction' } : {}),
+    })
     link(id, 'about', subjectId)
     return { entry }
   }
