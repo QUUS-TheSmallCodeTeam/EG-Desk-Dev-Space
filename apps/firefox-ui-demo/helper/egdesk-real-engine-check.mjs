@@ -48,6 +48,7 @@ import { buildCodexAppServerLaunch, inspectNativeCapabilities } from './egdesk-n
 import { APPROVER_TEXT, checkTurnExpectations, folderPathProblem, validateEngineScript } from './egdesk-real-engine-script.mjs'
 import { memoryNeedsDecisions } from './egdesk-real-engine-memory.mjs' // memory hook (L7 c26)
 import { applyRateLimitsUpdate } from './codex-account-usage.mjs' // c34: the engine's own usage readings (account/rateLimits/updated), recorded per turn
+import { engineWaitOptionsFromEnv } from './egdesk-engine-wait-status.mjs'
 import { ENGINE_STALL_FLAG, ENGINE_STALL_LIMITS, isProgressEvent, mergeStallRecords, stallConfigFromEnv, stallLine, stallRecord, stallTotals } from './egdesk-engine-stall.mjs' // c33
 import { createChatHttpHandler } from './codex-bridge-http.mjs' // c28: the product's route handler (the window's own request for a conversation delete)
 import { registerConversationForgetters } from './egdesk-conversation-forgetters.mjs' // c28: the same per-conversation forgetters the bridge registers
@@ -72,8 +73,8 @@ export const BRIDGE_COMPOSITION = Object.freeze({
   keys: ['settingsGeneration', 'mode', 'configured', 'client', 'budgetMs', 'coldBudgetMs', 'warm', 'warmup', 'inRunMessages', 'openItems', 'proposalRegistry', 'calibrationLog', 'turnMemory', 'browserEntry', 'draftCheck', 'conversationFlow',
     'relevanceRules', 'commandJudge', 'terminalGate', 'workingMemory', 'topicRecipient', 'recipientForChatChoice', 'reviewRevision', 'memoryEvidence', 'collect', 'briefingPrefill'],
   // top-level options of the bridge's new CodexChatRuntime({ … }) that this composition passes (request / respond / toolProviders etc. are the check's own)
-  runtimeKeys: ['contexts', 'toolProviders', 'ownToolsWiring', 'roomAccount', 'store', 'requireStore', 'getOwnerKey', 'emit', 'emitLegacy', 'agentReloadReuse', 'engineStall', 'engineWaitStatus'],
-  flags: ['EGDESK_COMPACT_BY_EGDESK', 'EGDESK_ENGINE_WAIT_STATUS', 'EGDESK_DRAFT_CHECK', 'EGDESK_DRAFT_CHECK_DESIGN', 'EGDESK_DRAFT_CHECK_FILES', 'EGDESK_DRAFT_CHECK_INCOMPLETE', 'EGDESK_CONVERSATION_FLOW', 'EGDESK_COMMAND_JUDGE', 'EGDESK_TERMINAL_GATE', 'EGDESK_TERMINAL_GATE_METHOD',
+  runtimeKeys: ['contexts', 'toolProviders', 'ownToolsWiring', 'roomAccount', 'store', 'requireStore', 'getOwnerKey', 'emit', 'emitLegacy', 'agentReloadReuse', 'engineStall', 'engineWaitStatus', 'engineWaitStatusAfterMs'],
+  flags: ['EGDESK_COMPACT_BY_EGDESK', 'EGDESK_ENGINE_WAIT_STATUS', 'EGDESK_ENGINE_WAIT_STATUS_AFTER_MS', 'EGDESK_DRAFT_CHECK', 'EGDESK_DRAFT_CHECK_DESIGN', 'EGDESK_DRAFT_CHECK_FILES', 'EGDESK_DRAFT_CHECK_INCOMPLETE', 'EGDESK_CONVERSATION_FLOW', 'EGDESK_COMMAND_JUDGE', 'EGDESK_TERMINAL_GATE', 'EGDESK_TERMINAL_GATE_METHOD',
     'EGDESK_WORKING_MEMORY', 'EGDESK_CONTEXT_RELEVANCE', 'EGDESK_OWN_TOOLS', 'EGDESK_INRUN_MESSAGES', 'EGDESK_FLOW_STALLED_COPY', 'EGDESK_FLOW_NOTE_WORDING', 'EGDESK_UPPER', 'EGDESK_ROOM_ACCOUNT', 'EGDESK_DECISION_WARMUP', 'EGDESK_AGENT_RELOAD_REUSE', ...hookFlags(), ...registeredFlags()],
   // present in the bridge, deliberately not reproduced: each needs a window, the Desk, a store this check does not open, or another lane's module
   notReproduced: {
@@ -719,7 +720,7 @@ async function runConversationSegment({ options, set, conversation, deps = {}, c
     chat = new CodexChatRuntime({ request, respond, compactByEgdesk: FLAG.EGDESK_COMPACT_BY_EGDESK === 'on', ...(claudeMode ? { engines: [codexStub, claudeWrapped] } : {}), ...(profileStore ? { profiles: profileStore } : {}),
       ...(needsNative ? { getBoardPeerContract: () => nativeContract?.boardPeerContract ?? null, getSteerContract: () => nativeContract?.steerContract ?? null, getThreadDelete: () => nativeContract?.threadDelete === true } : {}), emit: event => { try { if (turnNow.t0 !== null && VISIBLE_EVENTS.has(event?.event) && turnNow.timing.events.length < 200) turnNow.timing.events.push({ event: event.event, atMs: offsetNow(), ...(/^activity\./.test(event.event) ? { kind: String(event.details?.activity?.kind ?? event.details?.kind ?? '').slice(0, 40) } : {}) }) } catch { /* recording only */ } }, emitLegacy: () => {}, store, requireStore: true, contexts, getOwnerKey: () => OWNER, verifyFile: async () => null, resolveProjectWorkspace: async () => null,
       ...(FLAG.EGDESK_AGENT_RELOAD_REUSE === 'on' ? { agentReloadReuse: true } : {}), // inert without an Agent-profile conversation (L7 c27)
-      ...(FLAG.EGDESK_ENGINE_WAIT_STATUS === 'on' ? { engineWaitStatus: true } : {}),
+      ...engineWaitOptionsFromEnv(FLAG),
       ...(stallConfigFromEnv(FLAG) ? { engineStall: stallConfigFromEnv(FLAG) } : {}), // c33: the first-event watchdog (flag EGDESK_ENGINE_STALL_FIRST_EVENT_MS)
       toolProviders: wiring.toolProviders, ownTools: wiring.ownTools, decisionContext,
       roomAccount: { mode: () => (FLAG.EGDESK_ROOM_ACCOUNT === 'on' ? 'on' : 'off') } })

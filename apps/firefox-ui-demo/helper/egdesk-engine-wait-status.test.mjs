@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { retryFact } from './egdesk-engine-wait-status.mjs'
+import { engineWaitOptionsFromEnv, retryFact } from './egdesk-engine-wait-status.mjs'
 
 import { scenario } from './egdesk-engine-wait-fixture.mjs'
 const error = (notify, message) => notify('error', { willRetry: true, error: { message } })
@@ -40,3 +40,16 @@ test('retry facts use closed fields only; unrelated times, explicitly final erro
 test('existing stop sends the only interrupt and cancels the wait, without a later resurrection', async t => { const w = await scenario(t, undefined, enabled); w.advance(60000); await w.chat.interrupt({ conversationId: 'c1', runId: 't1' }); await error(w.notify, 'Too Many Requests'); w.advance(1982000); assert.equal(w.run.engineWait, undefined); assert.deepEqual(w.waits(), [{ wait: { reason: 'waiting' } }, { wait: null }]); assert.deepEqual(w.calls.filter(m => m.startsWith('turn/')), ['turn/start','turn/interrupt']) })
 
 test('compound minutes and seconds and HTTP Retry-After seconds are preserved', () => { for (const [message, n] of [['Try again in 7m58s',478],['retry after 5 min 37 sec',337],['Retry-After: 301',301]]) assert.deepEqual(retryFact({ error:{message:'Too Many Requests. '+message} }), {reason:'rateLimit',retrySeconds:n}) })
+
+test('threshold override: off does not even read the override or change runtime options', async t => {
+  for (const flag of [undefined, 'off', 'true']) {
+    const options = engineWaitOptionsFromEnv({ EGDESK_ENGINE_WAIT_STATUS: flag, get EGDESK_ENGINE_WAIT_STATUS_AFTER_MS() { throw Error('must not be read') } })
+    assert.deepEqual(options, {}); const w = await scenario(t, undefined, options); w.advance(600001); assert.deepEqual(w.waits(), []); assert.equal(w.chat.waitStatus, undefined)
+  }
+})
+test('threshold override: inclusive bounds and intermediate values; unset, malformed or out of range still use 60 seconds', async t => {
+  for (const [raw, expected] of [['1000',1000],['2500',2500],['600000',600000], ...[undefined,'','999','600001','-1','1000.5','1e3','1000ms'].map(x => [x,60000])]) {
+    const w = await scenario(t, undefined, engineWaitOptionsFromEnv({ EGDESK_ENGINE_WAIT_STATUS:'on', EGDESK_ENGINE_WAIT_STATUS_AFTER_MS:raw }))
+    w.advance(expected - 1); assert.deepEqual(w.waits(), [], String(raw)); w.advance(1); assert.deepEqual(w.waits(), [{ wait: { reason:'waiting' } }], String(raw))
+  }
+})

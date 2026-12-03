@@ -33,14 +33,21 @@ export function retryFact(params) {
 export function toolProgress(method, item) {
   return (method === 'item/started' || method === 'item/completed') && toolItems.has(item?.type) || ['item/commandExecution/outputDelta', 'item/fileChange/patchUpdated', 'dynamic', 'approval'].includes(method)
 }
-export function waitMonitor({ setTimer, clearTimer, publish, active }) {
+export function engineWaitOptionsFromEnv(env) {
+  if (env.EGDESK_ENGINE_WAIT_STATUS !== 'on') return {}
+  const raw = env.EGDESK_ENGINE_WAIT_STATUS_AFTER_MS
+  const ms = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN
+  return Number.isSafeInteger(ms) && ms >= 1000 && ms <= 600000
+    ? { engineWaitStatus: true, engineWaitStatusAfterMs: ms } : { engineWaitStatus: true }
+}
+export function waitMonitor({ setTimer, clearTimer, publish, active, afterMs = 60000 }) {
   const entries = new WeakMap()
   function cancel(entry) { if (entry.timer != null) clearTimer(entry.timer); entry.timer = null }
   function show(run, fact) { run.engineWait = fact; publish(run, { wait: fact }) }
   return {
     accept(run) {
       const e = { timer: null, answered: false }; entries.set(run, e)
-      e.timer = setTimer(() => { e.timer = null; if (entries.get(run) === e && !e.progress && !e.answered && active(run)) show(run, { reason: 'waiting' }) }, 60000)
+      e.timer = setTimer(() => { e.timer = null; if (entries.get(run) === e && !e.progress && !e.answered && active(run)) show(run, { reason: 'waiting' }) }, afterMs)
       e.timer?.unref?.()
     },
     retry(run, fact) {
