@@ -141,7 +141,31 @@ export function dreamSlice(graph, window, profile) {
       ),
   }
 }
-export function compileDream({ graph, op, turns, freshIds, conversationId, profile = null, allowed, at }) {
+// Resolve the writer's discourse boundaries once for the whole proposal batch, before applying any op.
+export function dreamReportedScopes(rows, turns) {
+  requireFit(Array.isArray(rows) && rows.length <= 48, 'invalid_reported_scopes')
+  return rows.map((row) => {
+    const t = turns.find((t) => t.id === row?.turnId),
+      span = resolveEvidence(t, row),
+      source = text(row.source, 160)
+    requireFit(
+      turns.some((turn) => literalSpan(turn.text, source)),
+      'unquoted_source',
+    )
+    return { ...span, source }
+  })
+}
+export function compileDream({
+  graph,
+  op,
+  turns,
+  freshIds,
+  conversationId,
+  profile = null,
+  allowed,
+  at,
+  reportedScopes = [],
+}) {
   requireFit(
     op && typeof op === 'object' && Array.isArray(op.evidence) && op.evidence.length > 0 && op.evidence.length <= 12,
     'missing_evidence',
@@ -178,6 +202,7 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     allowedKinds = [
       'person_state',
       'present_intent',
+      'future_option',
       'world_correction',
       'goal',
       'working_rule',
@@ -204,10 +229,38 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
       evidence.every((e) => e.mood === 'statement'),
       'not_statement_evidence',
     )
+  // A later turn may cite the old relay. A new writer cannot turn the persisted source block into direct evidence.
+  const previousScopes = (graph.membrainLog ?? [])
+    .filter(
+      (r) =>
+        !r.revertedAt &&
+        r.kind === 'dream_source_statement' &&
+        r.provenance?.conversationId === conversationId &&
+        (r.provenance.agentProfileId ?? null) === profile,
+    )
+    .flatMap((r) => r.provenance.reportedScopes ?? [])
+  if (!['hold', 'question'].includes(kind)) {
+    for (const e of evidence)
+      for (const scope of [...reportedScopes, ...previousScopes]) {
+        if (scope.turnId !== e.turnId || scope.start >= e.end || e.start >= scope.end) continue
+        requireFit(kind === 'source_statement' && op.source === scope.source, 'reported_scope_only')
+      }
+  }
   const key = digest(JSON.stringify([conversationId, profile, op]))
   const id = 'dream-' + key
   const provenance = {
     confirmationId: id,
+    ...(kind === 'source_statement' && reportedScopes.length
+      ? {
+          reportedScopes: reportedScopes
+            .filter(
+              (scope) =>
+                scope.source === op.source &&
+                evidence.some((e) => e.turnId === scope.turnId && e.start < scope.end && e.end > scope.start),
+            )
+            .map(({ turnId, start, end, source }) => ({ turnId, start, end, source })),
+        }
+      : {}),
     conversationId,
     answerId:
       turns.find((t) => t.id === evidence.findLast((e) => freshIds.includes(e.turnId)).turnId)?.answerId ?? null,
@@ -274,6 +327,7 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     [
       'person_state',
       'present_intent',
+      'future_option',
       'world_correction',
       'goal',
       'working_rule',
@@ -287,6 +341,7 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     const timeSlice = {
       person_state: op.timeSlice === 'past' ? 'past' : 'present',
       present_intent: 'present',
+      future_option: 'future',
       world_correction: 'present',
       goal: 'future',
       working_rule: 'future',
@@ -297,6 +352,7 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     const moods = {
       person_state: op.facet === 'shortlist' || op.facet === 'evaluation' ? ['statement', 'question'] : ['statement'],
       present_intent: ['statement', 'request'],
+      future_option: ['statement', 'hypothesis', 'request'],
       world_correction: ['statement'],
       goal: ['request', 'statement', 'question'],
       working_rule: ['statement', 'request'],
@@ -313,7 +369,8 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     const personal = kind === 'person_state'
     if (personal)
       requireFit(['preference', 'association', 'evaluation', 'shortlist'].includes(op.facet), 'invalid_person_facet')
-    if (personal && timeSlice === 'present') {
+    // A preference ranking can change; distinct assessments of the same subject can remain true together.
+    if (personal && op.facet === 'preference' && timeSlice === 'present') {
       const previous = graph.nodes.filter(
         (n) =>
           n.type === kind &&
@@ -352,6 +409,7 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
       layer: 'virtual',
       timeSlice,
       ...(personal ? { perspective: 'speaker', facet: op.facet } : {}),
+      ...(kind === 'future_option' ? { status: 'possible' } : {}),
       ...(kind === 'world_correction' ? { annotation: 'correction' } : {}),
     })
     link(id, 'about', subjectId)

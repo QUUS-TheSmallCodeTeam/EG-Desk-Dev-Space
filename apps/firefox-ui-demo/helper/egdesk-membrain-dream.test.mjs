@@ -585,3 +585,91 @@ test('a rhetorical evaluation or named shortlist remains personal, not a fact or
   }
   assert.ok(!db.readGraph().nodes.some((n) => n.id.startsWith('dream-') && n.type === 'fact'))
 })
+
+test('current method preference and undecided options stay separate and do not authorize action', async (t) => {
+  const { send, db } = fixture(t)
+  await send('I prefer guides. We might expand later.', [
+    {
+      kind: 'person_state',
+      topic: 'guides',
+      statement: 'I prefer guides',
+      layer: 'virtual',
+      timeSlice: 'present',
+      facet: 'preference',
+    },
+    {
+      kind: 'future_option',
+      topic: 'expand',
+      statement: 'We might expand later',
+      layer: 'virtual',
+      timeSlice: 'future',
+    },
+    {
+      kind: 'future_option',
+      topic: 'expand',
+      statement: 'We might expand later',
+      layer: 'virtual',
+      timeSlice: 'present',
+    },
+  ])
+  const g = db.readGraph()
+  assert.ok(g.nodes.some((n) => n.type === 'future_option' && n.timeSlice === 'future' && n.status === 'possible'))
+  assert.ok(g.nodes.some((n) => n.type === 'person_state' && n.timeSlice === 'present'))
+  assert.equal(db.changeLog().at(-1).reason, 'invalid_intent_time')
+})
+test('a trailing claim inside reported speech cannot become a direct fact, even if proposed first; independent reports still write', async (t) => {
+  const { db } = fixture(t),
+    msg = 'Vendor said demand fell. They were worried. I saw the sign.',
+    ev = (q) => ({ turnId: 'a', quote: q, mood: 'statement' }),
+    op = (topic, statement) => ({
+      kind: 'world_observation',
+      timeSlice: 'present',
+      temporalBasis: 'ongoing',
+      topic,
+      statement,
+      layer: 'physical',
+      evidence: [ev(statement)],
+    })
+  const d = createDream({
+    store: () => db,
+    engine: async () =>
+      JSON.stringify({
+        reportedScopes: [{ turnId: 'a', source: 'Vendor', quote: 'Vendor said demand fell. They were worried.' }],
+        operations: [
+          op('worried', 'They were worried'),
+          {
+            kind: 'source_statement',
+            topic: 'worried',
+            source: 'Vendor',
+            statement: 'They were worried',
+            mode: 'reported',
+            claimBasis: 'explicit_attribution',
+            timeSlice: 'past',
+            layer: 'virtual',
+            evidence: [ev('They were worried')],
+          },
+          op('sign', 'I saw the sign'),
+        ],
+      }),
+  })
+  d.enqueue('c', { id: 'a', text: msg })
+  await d.flush('c')
+  assert.deepEqual(
+    db.changeLog().map((r) => r.kind),
+    ['dream_rejected', 'dream_source_statement', 'dream_world_observation'],
+  )
+  assert.equal(db.changeLog()[0].reason, 'reported_scope_only')
+})
+
+test('different assessments of one subject remain current together', async (t) => {
+  const { send, db } = fixture(t)
+  for (const statement of ['Alpha is untested', 'Alpha looks costly'])
+    await send(statement, [
+      { kind: 'person_state', facet: 'evaluation', topic: 'Alpha', statement, layer: 'virtual', timeSlice: 'present' },
+    ])
+  assert.equal(
+    db.readGraph().nodes.filter((n) => n.type === 'person_state' && n.timeSlice === 'present' && !n.supersededBy)
+      .length,
+    2,
+  )
+})
