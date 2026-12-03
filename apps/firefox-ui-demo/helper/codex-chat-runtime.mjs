@@ -3225,7 +3225,8 @@ export class CodexChatRuntime {
       this.markTurnStage(context.requestId, 'action') // u1: the command the person asked for and the open item their reply settles are settled
       const withOpen = openContext ? { ...(turnAdditionalContext || {}), ...openContext } : turnAdditionalContext
       const dfContext = dfLocal?.context ? { ...(withOpen || {}), [dfLocal.contextKey ?? COMMAND_RESULT_KEY]: { kind: 'application', value: dfLocal.context } } : withOpen
-      const ticket = !dfLocal?.finished && !bounded && !context.stateless ? compact?.ticket(cid) : null
+      // Persistent browser-card DMs may restore ontology text, never a card grant or tool binding.
+      const ticket = !dfLocal?.finished && (!bounded || policy === BROWSER_BOUNDED) && !context.stateless ? compact?.ticket(cid) : null
       const profile = ticket && process.env.EGDESK_ONTOLOGY_AGENT_SCOPE === 'on' ? context.profileRun?.binding?.profileId ?? context.board?.profileId ?? null : null
       const restored = ticket ? compact.context(cid, profile) : null
       const ask = this.dreamAskNext && !dfLocal?.finished && engine.id === 'codex' && !context.stateless && ![READ_ONLY_QA, FIXTURE_BROWSER_QA].includes(policy) ? this.dreamAskNext.ticket(cid, process.env.EGDESK_ONTOLOGY_AGENT_SCOPE === 'on' ? context.profileRun?.binding?.profileId ?? context.board?.profileId ?? null : null) : null

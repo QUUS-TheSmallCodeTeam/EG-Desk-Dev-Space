@@ -33,6 +33,7 @@ function harness(override = {}) {
   const chat = new CodexChatRuntime({
     request: async (method, params) => { calls.push({ method, params }); return (override.request || defaults)(method, params, chat, defaults) },
     respond: (...args) => replies.push(args), emit: event => events.push(event), emitLegacy: event => legacy.push(event),
+    compactByEgdesk: override.compactByEgdesk,
     contexts: override.contexts,
     toolProviders: override.toolProviders,
     getOwnerKey: override.getOwnerKey,
@@ -4566,3 +4567,35 @@ test('round g: providers reach the procedure service through runtime.procedures(
   harness({ toolProviders: [broken], procedures: () => { throw new Error('x') } })
   assert.equal(broken.runtime.procedures(), null)
 })
+
+for (const mode of ['browserBounded', 'readOnlyQa', 'fixtureBrowserQa']) {
+  test(`host compaction restores only ontology text in a browser DM, never QA: ${mode}`, {timeout: 5000}, async () => {
+    const started = Promise.withResolvers()
+    const browser = { providerId: 'egdesk-browser', specs: () => [{ type: 'function', name: 'egdesk_browser_observe', description: 'observe', inputSchema: {} }],
+      prepare: async body => body.selectedSources?.length ? { cards: body.selectedSources } : null,
+      bindRun: async (run, prepared) => { if (prepared) run.browserBinding = prepared }, dispatch: async () => ({ success: true }) }
+    const h = qaHarness({ compactByEgdesk: true, toolProviders: [browser], request: async method => {
+      if (method === 'thread/compact/start') { started.resolve(); return {} }
+    } })
+    const first = await h.chat.send({ message: 'one', executionPolicy: {mode}, selectedSources: [{cardId: 'private-card', permission: 'observe'}] })
+    const cid = first.conversationId, key = 'egdesk_compacted_ontology', memory = {id: 'n-1', label: '정격 전압'}
+    h.chat.hostCompaction.record(cid, null, [{...memory, permission: 'write', cardId: 'private-card'}])
+    await h.notify('thread/tokenUsage/updated', {threadId: cid, turnId: first.runId, tokenUsage: {last: {totalTokens: 120000}}})
+    await h.finish(first)
+    const next = () => h.chat.send({message: 'continue', conversationId: cid})
+    const pending = next(); await started.promise
+    const maint = {conversationId: cid, runId: 'maintenance'}, item = {id:'compact', type:'contextCompaction'}
+    await h.item(maint,item,false); await h.item(maint,item); await h.finish(maint)
+    const second = await pending, turn = () => h.calls.filter(c=>c.method === 'turn/start').at(-1).params
+    assert.equal(second.executionPolicy.mode,mode)
+    assert.deepEqual(turn().sandboxPolicy,{type:'readOnly',networkAccess:false}); assert.equal(turn().approvalPolicy,'never')
+    assert.equal(turn().dynamicTools,undefined); assert.doesNotMatch(JSON.stringify(turn()),/private-card/)
+    if (mode === 'browserBounded') {
+      assert.deepEqual(turn().additionalContext[key],{kind:'untrusted', value: JSON.stringify([memory])})
+      assert.equal(h.chat.hostCompaction.ticket(cid),undefined)
+      await h.finish(second); await next(); assert.equal(turn().additionalContext?.[key],undefined)
+    } else {
+      assert.equal(turn().additionalContext?.[key],undefined); assert.ok(h.chat.hostCompaction.ticket(cid))
+    }
+  })
+}
