@@ -109,6 +109,7 @@ export function dreamSlice(graph, window, profile) {
           mode,
           facet,
           statedTimeSlice,
+          referencedTimeSlice,
           recurrence,
           supersededBy,
         }) => ({
@@ -135,6 +136,7 @@ export function dreamSlice(graph, window, profile) {
           mode,
           facet,
           statedTimeSlice,
+          referencedTimeSlice,
           recurrence,
           supersededBy,
         }),
@@ -696,7 +698,9 @@ export function compileDream({
     requireFit((knownTopic || literal(topic)) && statement, 'unquoted_statement')
     requireFit(
       (direct ? !op.source && !op.mode : op.mode === 'reported') &&
-        (direct ? ['past', 'present', 'future'] : ['past', 'present', 'future', 'unknown']).includes(op.timeSlice) &&
+        (direct ? ['past', 'present', 'future'] : ['past', 'present', 'future', 'unknown']).includes(
+          direct || op.statedTimeSlice === undefined ? op.timeSlice : op.statedTimeSlice,
+        ) &&
         ['physical', 'virtual'].includes(op.layer),
       'invalid_statement',
     )
@@ -780,6 +784,24 @@ export function compileDream({
       const source = anchor(text(op.source, 160))
       requireFit(source, 'unquoted_source')
       requireFit(op.claimBasis === 'explicit_attribution', 'not_attributed')
+      // Legacy timeSlice describes the utterance, never the reported content.
+      const stated = op.statedTimeSlice === undefined ? op.timeSlice : op.statedTimeSlice
+      requireFit(op.timeSlice === undefined || op.timeSlice === stated, 'conflicting_stated_time')
+      const referenced = op.referencedTimeSlice === undefined ? 'unknown' : op.referencedTimeSlice
+      requireFit(['past', 'present', 'future', 'unknown'].includes(referenced), 'invalid_referenced_time')
+      if (referenced !== 'unknown') {
+        const cue = text(op.referencedTimeQuote, 1000)
+        requireFit(literalSpan(statement, cue), 'unquoted_referenced_time')
+        // An isolated, unambiguous time adverb cannot be assigned to the opposite slice.
+        const explicit = /^(?:현재|지금|currently|now|at present)$/iu.test(cue)
+          ? 'present'
+          : /^(?:어제|예전|과거|yesterday|previously)$/iu.test(cue)
+            ? 'past'
+            : /^(?:내일|향후|앞으로|tomorrow)$/iu.test(cue)
+              ? 'future'
+              : null
+        requireFit(!explicit || explicit === referenced, 'referenced_time_mismatch')
+      }
       const carrier = ensure('statement_source', source)
       make(id, 'source_statement', topic, statement, {
         topic,
@@ -799,7 +821,8 @@ export function compileDream({
               ),
         )
           ? 'past'
-          : op.timeSlice,
+          : stated,
+        referencedTimeSlice: referenced,
         layer: op.layer,
       })
       link(carrier, 'states', id)
