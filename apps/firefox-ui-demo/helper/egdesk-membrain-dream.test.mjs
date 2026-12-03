@@ -518,3 +518,70 @@ test('a matching current machine occurrence is aligned without hold or mutation;
   await send('회사 서버 uses two MacBook', [{ ...op, count: 2 }])
   assert.equal(db.changeLog().at(-1).reason, 'composition_mismatch')
 })
+
+test('a speaker can reverse a preference without erasing its history or personal associations', async (t) => {
+  const { send, db } = fixture(t),
+    topic = 'violet',
+    op = { kind: 'person_state', topic, timeSlice: 'present', layer: 'virtual', facet: 'preference' }
+  for (const [facet, statement] of [
+    ['association', 'violet reminds me of dusk'],
+    ['preference', 'violet is a contender'],
+    ['preference', 'I dislike violet'],
+  ])
+    await send(statement, [{ ...op, facet, statement }])
+  const records = db.readGraph().nodes.filter((n) => n.type === 'person_state'),
+    latest = records.find((n) => n.value === 'I dislike violet'),
+    old = records.find((n) => n.value === 'violet is a contender')
+  assert.equal(old.supersededBy, latest.id)
+  assert.equal(old.timeSlice, 'past')
+  assert.equal(latest.timeSlice, 'present')
+  assert.equal(latest.perspective, 'speaker')
+  assert.equal(records.find((n) => n.facet === 'association').timeSlice, 'present')
+  assert.equal(db.changeLog().at(-1).provenance.answerId, 'a3')
+})
+test('current purpose, corrected premise and future desired time remain distinct from a registration or unknown date', async (t) => {
+  const { send, db } = fixture(t),
+    base = { layer: 'virtual', topic: 'review', timeSlice: 'present' }
+  await send('review is checking our understanding', [
+    { ...base, kind: 'present_intent', statement: 'checking our understanding' },
+  ])
+  await send('review is not today', [{ ...base, kind: 'world_correction', statement: 'review is not today' }])
+  await send('review should stop by dawn?', [
+    {
+      ...base,
+      kind: 'goal',
+      timeSlice: 'future',
+      statement: 'stop by dawn',
+      evidence: [{ turnId: 't3', quote: 'review should stop by dawn?', mood: 'question' }],
+    },
+    { kind: 'question', about: 'review', reason: 'Was the stop registered?' },
+  ])
+  const g = db.readGraph()
+  assert.ok(g.nodes.some((n) => n.type === 'present_intent' && n.timeSlice === 'present'))
+  assert.ok(g.nodes.some((n) => n.annotation === 'correction' && n.value === 'review is not today'))
+  assert.ok(g.nodes.some((n) => n.type === 'goal' && n.timeSlice === 'future'))
+  assert.ok(!g.nodes.some((n) => n.type === 'schedule' && n.id.startsWith('dream-')))
+})
+
+test('a rhetorical evaluation or named shortlist remains personal, not a fact or selection', async (t) => {
+  const { send, db } = fixture(t)
+  for (const [i, facet, statement, timeSlice] of [
+    [1, 'evaluation', 'That batch wasted time, why?', 'past'],
+    [2, 'shortlist', 'amber, slate, what else?', 'present'],
+  ]) {
+    const topic = i === 1 ? 'batch' : 'amber'
+    await send(statement, [
+      {
+        kind: 'person_state',
+        facet,
+        topic,
+        statement,
+        timeSlice,
+        layer: 'virtual',
+        evidence: [{ turnId: 't' + i, quote: statement, mood: 'question' }],
+      },
+    ])
+    assert.equal(db.changeLog().at(-1).kind, 'dream_person_state')
+  }
+  assert.ok(!db.readGraph().nodes.some((n) => n.id.startsWith('dream-') && n.type === 'fact'))
+})
