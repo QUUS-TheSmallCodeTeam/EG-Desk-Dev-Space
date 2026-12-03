@@ -141,7 +141,60 @@ export function dreamSlice(graph, window, profile) {
       ),
   }
 }
-export function compileDream({ graph, op, turns, freshIds, conversationId, profile = null, allowed, at }) {
+// Resolve the writer's discourse boundaries once for the whole proposal batch, before applying any op.
+export function dreamReportedScopes(rows, turns, operations = []) {
+  requireFit(Array.isArray(rows) && rows.length <= 48, 'invalid_reported_scopes')
+  const scopes = rows.map((row) => {
+    const t = turns.find((t) => t.id === row?.turnId),
+      span = resolveEvidence(t, row),
+      source = text(row.source, 160)
+    requireFit(
+      turns.some((turn) => literalSpan(turn.text, source)),
+      'unquoted_source',
+    )
+    return { ...span, source }
+  })
+  // Also fence the literal core of each independently proposed relay, even if the writer forgot its enclosing block.
+  for (const op of operations) {
+    if (
+      op?.kind !== 'source_statement' ||
+      op.claimBasis !== 'explicit_attribution' ||
+      typeof op.statement !== 'string' ||
+      !op.statement ||
+      typeof op.source !== 'string' ||
+      !op.source ||
+      !Array.isArray(op.evidence)
+    )
+      continue
+    for (const e of op.evidence.slice(0, 12)) {
+      const t = turns.find((t) => t.id === e?.turnId)
+      let span
+      try {
+        span = resolveEvidence(t, e)
+      } catch {
+        continue
+      }
+      const hit = literalSpan(span.quote, op.statement)
+      if (!hit || !turns.some((t) => literalSpan(t.text, op.source))) continue
+      const start = span.start + hit.start,
+        end = span.start + hit.end
+      if (!scopes.some((s) => s.turnId === t.id && s.source === op.source && s.start <= start && s.end >= end))
+        scopes.push({ turnId: t.id, start, end, source: op.source })
+    }
+  }
+  return scopes
+}
+export function compileDream({
+  graph,
+  op,
+  turns,
+  freshIds,
+  conversationId,
+  profile = null,
+  allowed,
+  at,
+  reportedScopes = [],
+}) {
   requireFit(
     op && typeof op === 'object' && Array.isArray(op.evidence) && op.evidence.length > 0 && op.evidence.length <= 12,
     'missing_evidence',
@@ -161,6 +214,22 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
       .filter((e) => !fresh || freshIds.includes(e.turnId))
       .map((e) => literalSpan(e.quote, value))
       .find(Boolean)?.quote
+  // A statement may span two adjacent quoted sentences. Never bridge omitted words, turns, or a non-statement mood.
+  const contiguousStatement = (value) => {
+    for (const t of turns.filter((t) => freshIds.includes(t.id))) {
+      let start, end
+      for (const e of evidence
+        .filter((e) => e.turnId === t.id && e.mood === 'statement')
+        .sort((a, b) => a.start - b.start)) {
+        if (end === undefined || (e.start > end && /\S/u.test(t.text.slice(end, e.start)))) {
+          start = e.start
+          end = e.end
+        } else end = Math.max(end, e.end)
+        const hit = literalSpan(t.text.slice(start, end), value)
+        if (hit) return hit.quote
+      }
+    }
+  }
   const anchor = (value) => {
     const hit = literal(value)
     if (hit) return hit
@@ -174,10 +243,18 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     return null
   }
   const quotes = evidence.map((e) => e.quote).join('\n')
-  const kind = op.kind,
+  // A question about a possible procedure does not assert or endorse that hypothesis.
+  const freshClaims = evidence.filter(
+    (e) => freshIds.includes(e.turnId) && typeof op.statement === 'string' && literalSpan(e.quote, op.statement),
+  )
+  const kind =
+      op.kind === 'hypothesis' && freshClaims.length && freshClaims.every((e) => e.mood === 'question')
+        ? 'open_question'
+        : op.kind,
     allowedKinds = [
       'person_state',
       'present_intent',
+      'future_option',
       'world_correction',
       'goal',
       'working_rule',
@@ -204,10 +281,38 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
       evidence.every((e) => e.mood === 'statement'),
       'not_statement_evidence',
     )
+  // A later turn may cite the old relay. A new writer cannot turn the persisted source block into direct evidence.
+  const previousScopes = (graph.membrainLog ?? [])
+    .filter(
+      (r) =>
+        !r.revertedAt &&
+        r.kind === 'dream_source_statement' &&
+        r.provenance?.conversationId === conversationId &&
+        (r.provenance.agentProfileId ?? null) === profile,
+    )
+    .flatMap((r) => r.provenance.reportedScopes ?? [])
+  if (!['hold', 'question'].includes(kind)) {
+    for (const e of evidence)
+      for (const scope of [...reportedScopes, ...previousScopes]) {
+        if (scope.turnId !== e.turnId || scope.start >= e.end || e.start >= scope.end) continue
+        requireFit(kind === 'source_statement' && op.source === scope.source, 'reported_scope_only')
+      }
+  }
   const key = digest(JSON.stringify([conversationId, profile, op]))
   const id = 'dream-' + key
   const provenance = {
     confirmationId: id,
+    ...(kind === 'source_statement' && reportedScopes.length
+      ? {
+          reportedScopes: reportedScopes
+            .filter(
+              (scope) =>
+                scope.source === op.source &&
+                evidence.some((e) => e.turnId === scope.turnId && e.start < scope.end && e.end > scope.start),
+            )
+            .map(({ turnId, start, end, source }) => ({ turnId, start, end, source })),
+        }
+      : {}),
     conversationId,
     answerId:
       turns.find((t) => t.id === evidence.findLast((e) => freshIds.includes(e.turnId)).turnId)?.answerId ?? null,
@@ -274,6 +379,7 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     [
       'person_state',
       'present_intent',
+      'future_option',
       'world_correction',
       'goal',
       'working_rule',
@@ -287,6 +393,7 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     const timeSlice = {
       person_state: op.timeSlice === 'past' ? 'past' : 'present',
       present_intent: 'present',
+      future_option: 'future',
       world_correction: 'present',
       goal: 'future',
       working_rule: 'future',
@@ -297,6 +404,7 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     const moods = {
       person_state: op.facet === 'shortlist' || op.facet === 'evaluation' ? ['statement', 'question'] : ['statement'],
       present_intent: ['statement', 'request'],
+      future_option: ['statement', 'hypothesis', 'request'],
       world_correction: ['statement'],
       goal: ['request', 'statement', 'question'],
       working_rule: ['statement', 'request'],
@@ -313,7 +421,8 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     const personal = kind === 'person_state'
     if (personal)
       requireFit(['preference', 'association', 'evaluation', 'shortlist'].includes(op.facet), 'invalid_person_facet')
-    if (personal && timeSlice === 'present') {
+    // A preference ranking can change; distinct assessments of the same subject can remain true together.
+    if (personal && op.facet === 'preference' && timeSlice === 'present') {
       const previous = graph.nodes.filter(
         (n) =>
           n.type === kind &&
@@ -352,6 +461,7 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
       layer: 'virtual',
       timeSlice,
       ...(personal ? { perspective: 'speaker', facet: op.facet } : {}),
+      ...(kind === 'future_option' ? { status: 'possible' } : {}),
       ...(kind === 'world_correction' ? { annotation: 'correction' } : {}),
     })
     link(id, 'about', subjectId)
@@ -572,7 +682,7 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
   } else if (kind === 'source_statement' || kind === 'world_observation') {
     const direct = kind === 'world_observation',
       topic = anchor(text(op.topic, 160)) ?? op.topic,
-      statement = literal(text(op.statement, 1000), true)
+      statement = literal(text(op.statement, 1000), true) ?? (direct ? contiguousStatement(op.statement) : null)
     // The topic may have been established by a preceding operation or turn. Only reuse the exact host-owned subject in this room/scope.
     const knownTopic =
       direct &&
