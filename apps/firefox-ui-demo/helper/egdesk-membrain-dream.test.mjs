@@ -562,3 +562,26 @@ test('current purpose, corrected premise and future desired time remain distinct
   assert.ok(g.nodes.some((n) => n.type === 'goal' && n.timeSlice === 'future'))
   assert.ok(!g.nodes.some((n) => n.type === 'schedule' && n.id.startsWith('dream-')))
 })
+
+test('a rhetorical evaluation or named shortlist remains personal, not a fact or selection', async (t) => {
+  const { send, db } = fixture(t)
+  for (const [i, facet, statement, timeSlice] of [
+    [1, 'evaluation', 'That batch wasted time, why?', 'past'],
+    [2, 'shortlist', 'amber, slate, what else?', 'present'],
+  ]) {
+    const topic = i === 1 ? 'batch' : 'amber'
+    await send(statement, [
+      {
+        kind: 'person_state',
+        facet,
+        topic,
+        statement,
+        timeSlice,
+        layer: 'virtual',
+        evidence: [{ turnId: 't' + i, quote: statement, mood: 'question' }],
+      },
+    ])
+    assert.equal(db.changeLog().at(-1).kind, 'dream_person_state')
+  }
+  assert.ok(!db.readGraph().nodes.some((n) => n.id.startsWith('dream-') && n.type === 'fact'))
+})

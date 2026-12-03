@@ -295,7 +295,7 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     }[kind]
     requireFit(op.layer === 'virtual' && op.timeSlice === timeSlice, 'invalid_intent_time')
     const moods = {
-      person_state: ['statement'],
+      person_state: op.facet === 'shortlist' || op.facet === 'evaluation' ? ['statement', 'question'] : ['statement'],
       present_intent: ['statement', 'request'],
       world_correction: ['statement'],
       goal: ['request', 'statement', 'question'],
@@ -311,7 +311,8 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
     if (!graph.nodes.some((n) => n.id === subjectId)) make(subjectId, 'world_subject', topic, topic)
     entry.subjectId = subjectId
     const personal = kind === 'person_state'
-    if (personal) requireFit(['preference', 'association', 'evaluation'].includes(op.facet), 'invalid_person_facet')
+    if (personal)
+      requireFit(['preference', 'association', 'evaluation', 'shortlist'].includes(op.facet), 'invalid_person_facet')
     if (personal && timeSlice === 'present') {
       const previous = graph.nodes.filter(
         (n) =>
