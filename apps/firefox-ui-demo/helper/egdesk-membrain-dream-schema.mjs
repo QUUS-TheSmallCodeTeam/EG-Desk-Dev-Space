@@ -146,7 +146,9 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
   )
   const evidence = op.evidence.map((e) => {
     const t = turns.find((t) => t.id === e?.turnId)
-    return resolveEvidence(t, e)
+    const span = resolveEvidence(t, e)
+    requireFit(['statement', 'question', 'request', 'hypothesis'].includes(e.mood), 'invalid_evidence_mood')
+    return { ...span, mood: e.mood }
   })
   requireFit(
     evidence.some((e) => freshIds.includes(e.turnId)),
@@ -172,6 +174,11 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
   const quotes = evidence.map((e) => e.quote).join('\n')
   const kind = op.kind,
     allowedKinds = [
+      'goal',
+      'working_rule',
+      'open_question',
+      'hypothesis',
+      'composition_match',
       'fact',
       'value_change',
       'correction',
@@ -187,6 +194,11 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
       'hold',
     ]
   requireFit(allowedKinds.includes(kind), 'unknown_operation')
+  if (['fact', 'value_change', 'correction', 'world_observation', 'plan_progress', 'composition_match'].includes(kind))
+    requireFit(
+      evidence.every((e) => e.mood === 'statement'),
+      'not_statement_evidence',
+    )
   const key = digest(JSON.stringify([conversationId, profile, op]))
   const id = 'dream-' + key
   const provenance = {
@@ -252,6 +264,52 @@ export function compileDream({ graph, op, turns, freshIds, conversationId, profi
       absentBefore: ['supersededBy'],
       after: { supersededBy: id },
     })
+  }
+  if (['goal', 'working_rule', 'open_question', 'hypothesis'].includes(kind)) {
+    const topic = literal(text(op.topic, 160)),
+      value = literal(text(op.statement, 1000), true)
+    requireFit(topic && value, 'unquoted_intent')
+    const timeSlice = { goal: 'future', working_rule: 'future', open_question: 'possible', hypothesis: 'possible' }[
+      kind
+    ]
+    requireFit(op.layer === 'virtual' && op.timeSlice === timeSlice, 'invalid_intent_time')
+    const moods = {
+      goal: ['request', 'statement'],
+      working_rule: ['statement', 'request'],
+      open_question: ['question'],
+      hypothesis: ['hypothesis', 'statement'],
+    }[kind]
+    requireFit(
+      evidence.some((e) => freshIds.includes(e.turnId) && moods.includes(e.mood) && literalSpan(e.quote, value)),
+      'intent_mood_mismatch',
+    )
+    const subjectId = 'dream-' + digest(JSON.stringify([profile, conversationId, 'world_subject', topic]))
+    if (!graph.nodes.some((n) => n.id === subjectId)) make(subjectId, 'world_subject', topic, topic)
+    entry.subjectId = subjectId
+    make(id, kind, topic, value, { topic, subjectId, about: subjectId, value, layer: 'virtual', timeSlice })
+    link(id, 'about', subjectId)
+    return { entry }
+  }
+  if (kind === 'composition_match') {
+    const s = allowed.snapshots.find(
+      (s) => s.snapshotId === op.snapshotId && s.subjectId === op.subjectId && s.timeSlice === 'present',
+    )
+    const part = s?.occurrences.find((o) => o.refId === op.occurrenceId),
+      root = s?.occurrences.find((o) => o.refId === s.rootRef)
+    const named = (o) =>
+      o &&
+      [o.label, o.conceptId, ...(localNames[o.conceptId] ?? [])].some(
+        (name) => name && evidence.some((e) => freshIds.includes(e.turnId) && norm(e.quote).includes(norm(name))),
+      )
+    requireFit(
+      named(root) &&
+        named(part) &&
+        part !== root &&
+        Number.isSafeInteger(op.count) &&
+        s.occurrences.filter((o) => o.conceptId === part.conceptId).length === op.count,
+      'composition_mismatch',
+    )
+    return { aligned: true }
   }
   if (kind === 'hold' || kind === 'question') {
     entry.about = text(op.about, 160)

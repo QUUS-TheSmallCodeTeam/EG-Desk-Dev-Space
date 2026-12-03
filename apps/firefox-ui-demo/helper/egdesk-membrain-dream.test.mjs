@@ -20,7 +20,11 @@ function fixture(t) {
     d,
     send: async (text, ops) => {
       const id = 't' + ++n
-      fn = async () => ops.map((o) => ({ evidence: [{ turnId: id, quote: text }], ...o }))
+      fn = async () =>
+        ops.map((o) => ({
+          ...o,
+          evidence: (o.evidence ?? [{ turnId: id, quote: text }]).map((e) => ({ mood: 'statement', ...e })),
+        }))
       d.enqueue('c', { id, text, answerId: 'a' + n })
       await d.flush('c')
       return db.changeLog().at(-1)
@@ -399,7 +403,7 @@ test('reattributing an upgrade supersedes only the ambiguous same-room change; t
         ...future,
         occurrenceId: 'future.server.computer.rack.ram',
         value: '8GB',
-        evidence: [{ turnId: 't3', quote: txt.split('. ')[1] }],
+        evidence: [{ turnId: 't3', quote: txt.split('. ')[1], mood: 'statement' }],
       }
     memory.applyDream({ op, turns, freshIds: ['t3'], conversationId: room, allowed: dreamSlice(clone, turns, null) })
     const end = memory.readGraph(),
@@ -449,4 +453,68 @@ test('an intended condition may refer to a quoted current assembly, not an inven
   assert.ok(g.nodes.some((n) => n.timeSlice === 'future' && n.value === 'Goal is 6 units' && n.about === owner.id))
   assert.equal(db.changeLog().at(-1).reason, 'unknown_world_part')
   assert.equal(g.nodes.filter((n) => n.type === 'world_part').length, 0)
+})
+
+test('intentions are typed virtual items about a subject, never facts or executable state', async (t) => {
+  const { send, db } = fixture(t)
+  for (const [kind, mood, timeSlice, clause] of [
+    ['goal', 'request', 'future', 'make the board legible'],
+    ['working_rule', 'request', 'future', 'if the board fails, inspect the reference'],
+    ['open_question', 'question', 'possible', 'how do board models compare'],
+    ['hypothesis', 'hypothesis', 'possible', 'suppose the board reorganizes itself'],
+  ]) {
+    const id = 't' + (db.changeLog().length + 1)
+    await send(clause, [
+      {
+        kind,
+        topic: 'board',
+        statement: clause,
+        layer: 'virtual',
+        timeSlice,
+        evidence: [{ turnId: id, quote: clause, mood }],
+      },
+    ])
+    const g = db.readGraph(),
+      n = g.nodes.find((n) => n.type === kind)
+    assert.equal(n.timeSlice, timeSlice)
+    assert.equal(n.layer, 'virtual')
+    assert.ok(g.edges.some((e) => e.source === n.id && e.target === n.subjectId && e.relation === 'about'))
+    assert.equal(db.changeLog().at(-1).provenance.evidence[0].mood, mood)
+  }
+  assert.equal(db.readGraph().nodes.filter((n) => n.type === 'fact' && n.id.startsWith('dream-')).length, 0)
+})
+test('question, request and conjecture spans cannot write concrete facts or replace a prior value', async (t) => {
+  const { send, db } = fixture(t)
+  let i = 0
+  for (const mood of ['question', 'request', 'hypothesis', null]) {
+    i++
+    const text = 'MacBook capacity 7GB'
+    await send(
+      text,
+      ['fact', 'value_change', 'world_observation'].map((kind) => ({
+        kind,
+        ...present,
+        attribute: 'capacity',
+        value: '7GB',
+        topic: 'MacBook',
+        statement: text,
+        evidence: [{ turnId: 't' + i, quote: text, mood }],
+      })),
+    )
+    assert.ok(
+      db
+        .changeLog()
+        .slice(-3)
+        .every((r) => r.reason === (mood ? 'not_statement_evidence' : 'invalid_evidence_mood')),
+    )
+  }
+})
+test('a matching current machine occurrence is aligned without hold or mutation; wrong counts are not aligned', async (t) => {
+  const { send, db } = fixture(t),
+    g = db.readGraph(),
+    op = { kind: 'composition_match', ...present, occurrenceId: 'present.server.computer.macbook', count: 1 }
+  await send('회사 서버 uses one MacBook', [op])
+  assert.deepEqual(db.readGraph(), g)
+  await send('회사 서버 uses two MacBook', [{ ...op, count: 2 }])
+  assert.equal(db.changeLog().at(-1).reason, 'composition_mismatch')
 })

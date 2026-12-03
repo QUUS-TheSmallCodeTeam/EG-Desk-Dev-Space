@@ -23,7 +23,7 @@ function setup(t, ask) {
       return JSON.stringify({
         operations: produce(data).map((op) => ({
           ...op,
-          evidence: [{ turnId: data.freshIds[0], start: 0, end: data.turns.at(-1).sourceSpans.at(-1).end }],
+          evidence: [{ mood:'statement', turnId: data.freshIds[0], start: 0, end: data.turns.at(-1).sourceSpans.at(-1).end }],
         })),
       })
     },

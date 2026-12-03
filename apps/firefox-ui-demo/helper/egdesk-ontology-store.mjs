@@ -430,7 +430,8 @@ export class OntologyStore {
   applyDream(args) {
     this.#open();
     const graph = this.readGraph();
-    const { entry, transition } = compileDream({ ...args, graph, at: new Date().toISOString() });
+    const { entry, transition, aligned } = compileDream({ ...args, graph, at: new Date().toISOString() });
+    if (aligned) return { aligned: true };
     if (graph.membrainLog?.some(row => row.provenance?.confirmationId === entry.provenance.confirmationId)) return { duplicate: true };
     if (transition) return this.applySnapshotTransition({ ...transition, dream: true, expectedGraphHash: sha256(JSON.stringify(graph)) });
     return this.#commitDream(entry, graph);
