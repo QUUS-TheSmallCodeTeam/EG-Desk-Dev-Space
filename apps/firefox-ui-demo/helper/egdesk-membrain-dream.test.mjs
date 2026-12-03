@@ -181,6 +181,7 @@ test('source notes retain stated premise and speaker without inventing a machine
   const rec = db.readGraph().nodes.find((n) => n.type === 'source_statement')
   assert.equal(rec.source, 'Partner')
   assert.equal(rec.statedTimeSlice, 'past')
+  assert.equal(rec.referencedTimeSlice, 'unknown')
   assert.equal(rec.snapshotId, undefined)
   assert.deepEqual(
     db.changeLog().map((r) => r.kind),
@@ -710,4 +711,69 @@ test('a procedure asked as a question stays open rather than an endorsed hypothe
   ])
   assert.equal(db.changeLog().at(-1).kind, 'dream_open_question')
   assert.ok(!db.readGraph().nodes.some((n) => n.type === 'hypothesis'))
+})
+
+test('reported content has an independent time and never becomes a direct observation', async (t) => {
+  const { send, db } = fixture(t)
+  for (const [statement, cue, reference] of [
+    ['현재 대기열이 짧다', '현재', 'present'],
+    ['내일 추가한다', '내일', 'future'],
+    ['어제 멈췄다', '어제', 'past'],
+    ['열 개', undefined, 'unknown'],
+  ]) {
+    const op = {
+      kind: 'source_statement',
+      claimBasis: 'explicit_attribution',
+      topic: '담당자',
+      source: '담당자',
+      mode: 'reported',
+      layer: 'virtual',
+      statement,
+      statedTimeSlice: 'past',
+      referencedTimeSlice: reference,
+      referencedTimeQuote: cue,
+    }
+    await send('지난주 담당자가 말했다: ' + statement, [
+      op,
+      {
+        kind: 'world_observation',
+        topic: op.topic,
+        statement,
+        layer: 'physical',
+        timeSlice: 'present',
+        temporalBasis: 'ongoing',
+      },
+    ])
+    const n = db.readGraph().nodes.find((n) => n.type === 'source_statement' && n.statement === statement)
+    assert.deepEqual([n.source, n.statedTimeSlice, n.referencedTimeSlice], ['담당자', 'past', reference])
+    assert.equal(n.timeSlice, undefined)
+    assert.equal(db.changeLog().at(-1).reason, 'reported_scope_only')
+  }
+  assert.equal(db.readGraph().nodes.filter((n) => n.id.startsWith('dream-') && n.type === 'fact').length, 0)
+})
+test('reject invalid or conflicting reported times and content cues from outside the attributed clause', async (t) => {
+  const { send, db } = fixture(t),
+    op = {
+      kind: 'source_statement',
+      claimBasis: 'explicit_attribution',
+      topic: 'queue',
+      source: 'Partner',
+      statement: 'queue currently short',
+      mode: 'reported',
+      layer: 'physical',
+      statedTimeSlice: 'past',
+      referencedTimeSlice: 'present',
+      referencedTimeQuote: 'currently',
+    }
+  for (const fields of [
+    { statedTimeSlice: 'never' },
+    { referencedTimeSlice: 'never' },
+    { timeSlice: 'present' },
+    { referencedTimeQuote: 'yesterday' },
+    { referencedTimeSlice: 'future' },
+  ]) {
+    await send('Partner said yesterday: queue currently short', [{ ...op, ...fields }])
+    assert.equal(db.changeLog().at(-1).kind, 'dream_rejected')
+  }
+  assert.equal(db.readGraph().nodes.filter((n) => n.type === 'source_statement').length, 0)
 })
