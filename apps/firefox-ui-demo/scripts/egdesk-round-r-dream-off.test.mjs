@@ -73,3 +73,10 @@ test('DREAM off matches the e3949191 world and wire bytes for the thought-item i
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'thought-off-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const before=await probe('e3949191',path.join(dir,'baseline')),after=await probe(ref,path.join(dir,'candidate'));assert.ok(JSON.parse(before).length>=10);assert.equal(after,before)
 })
+
+test('DREAM off preserves fixed 67a71d9d records and engine/decision bytes',async t=>{
+  const ref=process.env.EGDESK_STANCE_TEST_COMMIT || 'a4f766bbf97d074ae4ec31662d7cff05b859166f';
+  try { show(ref,'helper/egdesk-membrain-dream-schema.mjs') } catch(error){if(error.code==='EGUARD')return t.skip('Git unavailable');throw error}
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'stance-off-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const before=await probe('67a71d9d',path.join(dir,'baseline')),after=await probe(ref,path.join(dir,'candidate'));assert.ok(JSON.parse(before).length>=10);assert.equal(after,before)
+})
