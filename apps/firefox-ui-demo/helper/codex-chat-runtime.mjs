@@ -1682,6 +1682,7 @@ export class CodexChatRuntime {
       if (publicEvent.durable && details.status === 'completed' && topic.final) topic.commit(topic.final)
     }
     this.emitEvent(publicEvent)
+    if (this.dreamAskNext && event === 'message.completed' && details.role === 'assistant' && details.phase === 'final_answer' && details.completionConfirmed === true && details.text?.trim()) this.dreamAskNext.published(run)
   }
 
   // Account change or sign-out affects only the named transport. The shared
@@ -3228,13 +3229,13 @@ export class CodexChatRuntime {
       const profile = ticket && process.env.EGDESK_ONTOLOGY_AGENT_SCOPE === 'on' ? context.profileRun?.binding?.profileId ?? context.board?.profileId ?? null : null
       const restored = ticket ? compact.context(cid, profile) : null
       const ask = this.dreamAskNext && !dfLocal?.finished && engine.id === 'codex' && !context.stateless && ![READ_ONLY_QA, FIXTURE_BROWSER_QA].includes(policy) ? this.dreamAskNext.ticket(cid, process.env.EGDESK_ONTOLOGY_AGENT_SCOPE === 'on' ? context.profileRun?.binding?.profileId ?? context.board?.profileId ?? null : null) : null
-      const engineShape = this.shapeEngineContext(ask || restored ? { ...(dfContext || {}), ...restored, ...ask?.context } : dfContext)
-      const engineContext = this.claudeBrowserTurnContext(engine, policy, engineShape.context)
+      const engineShape = this.shapeEngineContext(restored ? { ...(dfContext || {}), ...restored } : dfContext)
+      const engineContext = this.claudeBrowserTurnContext(engine, policy, ask ? { ...engineShape.context, ...ask.context } : engineShape.context)
       turnStartAttempted = context.turnStartAttempted = true
       if (!dfLocal?.finished) this.markTurnStage(context.requestId, 'engine') // u1: the engine speaks once, after the layers above
       const result = dfLocal?.finished ? { turn: { id: dfLocal.turnId, status: 'inProgress', items: [] } } : await this.startTurnWatched(engine, {
         threadId: cid,
-        input: [...this.carriedInputFor(context.clientThreadId), { type: 'text', text: body.message, text_elements: [] }],
+        input: [...this.carriedInputFor(context.clientThreadId), { type: 'text', text: body.message, text_elements: [] }, ...(ask ? [ask.cue] : [])],
         clientUserMessageId: context.requestId,
         ...(bounded ? QA_TURN_OVERRIDES : {}),
         ...(ownTools && engine.id === 'codex' ? OWN_TOOLS_TURN_OVERRIDES : {}),
@@ -3246,7 +3247,6 @@ export class CodexChatRuntime {
       if (epoch !== this.epochOf(engine.id, slot)) throw chatError('ACCOUNT_CHANGED', 'Codex account changed', 409)
       context.nativeTurnId = idText(result?.turn?.id)
       if (ticket && context.nativeTurnId) compact.delivered(cid, ticket)
-      if (ask && context.nativeTurnId) ask.delivered()
       if (reservedTopicAnswer) {
         if (!context.nativeTurnId) throw chatError('INVALID_TURN_RESPONSE', 'Codex did not return a turn ID', 502)
         this.store.bindTopicAnswer(context.clientThreadId, context.requestId, context.nativeTurnId)
@@ -3277,6 +3277,7 @@ export class CodexChatRuntime {
       }
       const run = this.ensureRun(cid, result?.turn?.id, context)
       if (!run) throw chatError('INVALID_TURN_RESPONSE', 'Codex did not return a turn ID', 502)
+      if (ask) this.dreamAskNext.bind(run, ask)
       if (this.waitStatus && !dfLocal?.finished && !TERMINAL.has(result.turn.status)) this.waitStatus.accept(run)
       try { this.gateHookBroker()?.turnStarted({ conversationId: cid, turnId: run.runId }) } catch { /* the gate hook never affects a turn */ }
       if (ownTools) { run.ownTools = true; run.ownFolder = ownFolder; if (ownFolder) this.ownFolders.set(cid, ownFolder) }
@@ -6294,15 +6295,15 @@ export class CodexChatRuntime {
         await this.hostCompaction.prepare(cid, { before: this.dream?.beforeCompact, check, start: () => this.scopedRequest(slot)('thread/compact/start', { threadId: cid }) })
       }
       const context = note ? { ...(hold.additionalContext || {}), egdesk_browser_task: { kind: 'application', value: this.browserTaskTurnNote(note, { toolOffered: hold.taskToolOffered === true }) } } : hold.additionalContext
-      const ask = this.dreamAskNext && this.dreamEligible(run) ? this.dreamAskNext.ticket(cid, process.env.EGDESK_ONTOLOGY_AGENT_SCOPE === 'on' ? run.profileBinding?.profileId ?? run.board?.profileId ?? null : null) : null
+      const ask = this.dreamAskNext && !this.dreamAskNext.bound(run) && this.dreamEligible(run) ? this.dreamAskNext.ticket(cid, process.env.EGDESK_ONTOLOGY_AGENT_SCOPE === 'on' ? run.profileBinding?.profileId ?? run.board?.profileId ?? null : null) : null
       const engineContext = this.claudeBrowserTurnContext(engine, BROWSER_BOUNDED, ask ? { ...context, ...ask.context } : context)
       const checkTurn = this.draftCheckTurns.get(run)
       if (checkTurn && note) checkTurn.browserNote = note // the answer of this turn reports the task: its outcome note is evidence for the check
-      const result = await engine.startTurn({ ...hold.base, input: [{ type: 'text', text: message, text_elements: [] }], clientUserMessageId: requestId, ...(engineContext ? { additionalContext: engineContext } : {}) }, slot)
+      const result = await engine.startTurn({ ...hold.base, input: [{ type: 'text', text: message, text_elements: [] }, ...(ask ? [ask.cue] : [])], clientUserMessageId: requestId, ...(engineContext ? { additionalContext: engineContext } : {}) }, slot)
       const turnId = idText(result?.turn?.id)
       if (!turnId) throw chatError('INVALID_TURN_RESPONSE', 'Codex did not return a turn ID', 502)
-      ask?.delivered()
       if (hold.cancelled || run.status !== 'inProgress') { await engine.interruptTurn(cid, turnId, slot).catch(() => {}); return }
+      if (ask) this.dreamAskNext.bind(run, ask)
       hold.phase = 'turn'; hold.turnId = turnId
       if (note) this.browserTaskRuns.add(run)
       this.turnAliases.set(runKey(cid, turnId), run.runId)

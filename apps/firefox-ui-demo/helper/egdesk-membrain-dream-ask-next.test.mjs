@@ -86,14 +86,39 @@ test('the stored question is private to the next accepted room turn, never the o
   w.write(() => [])
   await end(other)
   w.write(() => [reason])
+  // Even a context shaper that drops all candidate entries cannot remove the fixed cue or its bounded data.
+  chat.shapeEngineContext = () => ({ context: null, spilled: new Set() })
   const next = await send('three', 'A', first.conversationId),
     ctx = wire.at(-1).additionalContext
   assert.equal(ctx.egdesk_dream_clarifications.kind, 'untrusted')
   assert.deepEqual(JSON.parse(ctx.egdesk_dream_clarifications.value), [{ about: 'bench', text: question }])
-  assert.match(ctx.egdesk_dream_clarification_rule.value, /already answered/)
-  assert.match(ctx.egdesk_dream_clarification_rule.value, /Do not answer it for them/)
-  assert.equal(chat.dreamAskNext.pending(first.conversationId, null).length, 0)
+  const input = wire.at(-1).input
+  assert.equal(input[0].text, 'bench three')
+  assert.equal(input.length, 2)
+  assert.match(input[1].text, /required step/)
+  assert.match(input[1].text, /one sentence/)
+  assert.match(input[1].text, /only if the current message already answers it/)
+  assert.ok(!input[1].text.includes(question))
+  assert.equal(ctx.egdesk_dream_clarification_rule, undefined)
+  const remaining = () => chat.dreamAskNext.pending(first.conversationId, null).length
+  assert.equal(remaining(), 1, 'native acceptance is not publication')
   await end(next)
+  assert.equal(remaining(), 1, 'no final answer to the person')
+  const retry = await send('retry', 'A', first.conversationId)
+  assert.equal(wire.at(-1).input.at(-1).text, input[1].text)
+  const note = (method, id, phase, text) =>
+    chat.handleNotification({
+      method,
+      params: { threadId: retry.conversationId, turnId: retry.runId, item: { id, type: 'agentMessage', phase, text } },
+    })
+  await note('item/completed', 'work', 'commentary', 'Some work')
+  assert.equal(remaining(), 1)
+  await note('item/started', 'result', 'final_answer', '')
+  assert.equal(remaining(), 1)
+  await note('item/completed', 'result', 'final_answer', 'The answer is here.')
+  assert.equal(remaining(), 0)
+  assert.ok(events.some((e) => e.event === 'message.completed' && e.details.text === 'The answer is here.'))
+  await end(retry)
   const third = await send('four', 'A', first.conversationId)
   assert.equal(wire.at(-1).additionalContext?.egdesk_dream_clarifications, undefined)
   await end(third)
@@ -139,4 +164,30 @@ test('only a later committed answer clears its identified pending question; othe
   await send('e', 'bench B was changed')
   assert.equal(w.db.changeLog().at(-1).kind, 'dream_world_observation')
   assert.equal(ask.ticket('room', null), null)
+})
+
+test('multiple questions stay FIFO, one per published answer', () => {
+  const a = createDreamAskNext(),
+    cid = 'c',
+    rows = ['q1', 'q2'].map((id, i) => ({
+      kind: 'dream_question',
+      changeId: id,
+      about: 'fixture',
+      reason: 'Which field ' + i + '?',
+      provenance: { conversationId: cid, answerId: 'old' },
+    }))
+  for (const r of rows) a.committed(cid, null, { membrainLog: rows }, r.changeId)
+  const run = {},
+    ticket = a.ticket(cid, null)
+  assert.deepEqual(
+    JSON.parse(ticket.context.egdesk_dream_clarifications.value).map((x) => x.text),
+    ['Which field 0?'],
+  )
+  a.bind(run, ticket)
+  a.published(run)
+  a.published(run)
+  assert.deepEqual(
+    a.pending(cid, null).map((q) => q.id),
+    ['q2'],
+  )
 })

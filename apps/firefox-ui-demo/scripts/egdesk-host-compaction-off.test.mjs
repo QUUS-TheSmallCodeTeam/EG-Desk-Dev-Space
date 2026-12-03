@@ -56,15 +56,15 @@ test('flag off produces byte-identical launch, RPCs, public events and DREAM wor
 })
 
 // DREAM remains ON in both objects: the ASK_NEXT switch alone must not alter any foreground or writer byte.
-test('ASK_NEXT unset/off: RPC context, public events, DREAM prompts and stored question match 44e7ac39', t => {
-  const candidate=process.env.EGDESK_ASK_NEXT_TEST_COMMIT || 'cad8aa728498a9260703b4d5fc0c101174027c19'
-  assert.match(candidate,/^[a-f0-9]{8,40}$/); assert.notEqual(candidate,'44e7ac39')
+test('ASK_NEXT unset/off: RPC context, public events, DREAM prompts and stored question match 5b0541dd', t => {
+  const candidate=process.env.EGDESK_ASK_NEXT_TEST_COMMIT || '4fbc966f4d394d07eb50d5919ef559ffcc358425'
+  assert.match(candidate,/^[a-f0-9]{8,40}$/); assert.notEqual(candidate,'5b0541dd')
   const root=mkdtempSync(path.join(tmpdir(),'ask-next-off-'))
   const code=scenario.replace('const store={', 'const writes=[]; const store={ applyDream(args){writes.push(args);return {changeId:"stored"}},')
     .replace("return '{\"operations\":[]}'", 'return JSON.stringify({operations:[{kind:"question",about:"bench",reason:"which bench?",evidence:[{turnId:run.runId,quote:"keep"}]}]})')
     .replace('wire,events,legacy,audits,prompts}', 'wire,events,legacy,audits,prompts,writes}')
   try {
-    const entries=['44e7ac39',candidate].map(sha=>{const dir=path.join(root,sha);mkdirSync(dir);return build(dir,sha,code)})
+    const entries=['5b0541dd',candidate].map(sha=>{const dir=path.join(root,sha);mkdirSync(dir);return build(dir,sha,code)})
     const env={...process.env};for(const k of Object.keys(env))if(k.startsWith('EGDESK_'))delete env[k];env.EGDESK_MEMBRAIN_DREAM='on'
     for(const flag of [undefined,'off']){if(flag)env.EGDESK_MEMBRAIN_DREAM_ASK_NEXT=flag;const [a,b]=entries.map(file=>execFileSync(process.execPath,[file],{env}));assert.deepEqual(b,a);const out=JSON.parse(b);assert.equal(out.writes.length,2);assert.equal(out.writes[0].op.kind,'question');assert.equal(out.wire.filter(([m])=>m==='turn/start').length,2)}
   } catch (error) {
