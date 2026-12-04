@@ -7686,6 +7686,8 @@
     sourceOf: entry => { try { return ontologyRecordLinks.module().recordSource(entry); } catch { return null; } },
     openSource: source => { try { return revealChatAnswer(source); } catch { return false; } },
     formatTime: ts => { try { return typeof formatMessageTime === 'function' ? formatMessageTime(ts) : ''; } catch { return ''; } }, // lane FACTASOF: the chat's own time format
+    mapV2Module: () => (typeof ontologyMapV2Module === 'function' ? ontologyMapV2Module() : null), // EGDESK_ONTOLOGY_MAP_V2 (default off)
+    designOn: () => typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true, // EGDESK_ONTOLOGY_MAP_V2 (default off)
   });
   // Round j (L70): the topics of a Board (ontology items its turns used), as a few cards under the Board name: title and time slice. A click opens the concept in the
   // ontology window. Read from the bridge at most every PLACE_TOPIC_REFRESH_MS per Board; a failed read keeps what is shown. Nothing is read or drawn while the flag is off.
@@ -15278,6 +15280,15 @@
     ontologySinceTimer = window.setTimeout(() => { ontologySinceTimer = 0; try { ontologySinceSettledFn(document); } catch { /* display only */ } }, 120);
   }
   // EGD-DESIGN-V9-ONTOSINCE-JS-END
+  // EGD-DESIGN-V9-ONTOMAPV2-JS-BEGIN (flag EGDESK_ONTOLOGY_MAP_V2, default off): lazy loader for the ontology world debug view model.
+  let ontologyMapV2Mod = null;
+  function ontologyMapV2Module() {
+    if (!ontologyMapV2Mod) {
+      try { ontologyMapV2Mod = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskOntologyMapV2.sys.mjs'); } catch (error) { console.warn(TAG, 'ontologyMapV2', error); ontologyMapV2Mod = null; }
+    }
+    return ontologyMapV2Mod;
+  }
+  // EGD-DESIGN-V9-ONTOMAPV2-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line

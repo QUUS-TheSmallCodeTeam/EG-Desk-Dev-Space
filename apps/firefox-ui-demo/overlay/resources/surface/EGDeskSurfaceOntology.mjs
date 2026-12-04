@@ -599,6 +599,387 @@ export function createOntologyZone(deps) {
   }
   let ontoSinceRegistered = false;
   // EGD-DESIGN-V9-ONTOSINCE-JS-END
+  // EGD-DESIGN-V9-ONTOMAPV2-JS-BEGIN (flag EGDESK_ONTOLOGY_MAP_V2, default off): power-user world debug view.
+  // Runs only when the bridge marks the graph with mapV2: true. All user-facing text comes from mapV2.ONTOLOGY_MAP_V2_TEXT.
+  function ensureMapV2State(localState) {
+    if (!localState._mapV2) {
+      Object.defineProperty(localState, '_mapV2', {
+        enumerable: false, writable: true, configurable: true,
+        value: { roomId: 'all', subjectId: null, selectedKey: null, logsOpen: false },
+      });
+    }
+    return localState._mapV2;
+  }
+  function renderOntologyMapV2(stage, graph, localState) {
+    const mapV2 = recordLinks?.mapV2Module?.() || null;
+    if (!mapV2 || typeof mapV2.buildOntologyWorldModel !== 'function' || !mapV2.ONTOLOGY_MAP_V2_TEXT) return false;
+    const T = mapV2.ONTOLOGY_MAP_V2_TEXT;
+    const v2 = ensureMapV2State(localState);
+    const vm = mapV2.buildOntologyWorldModel(graph, { roomId: v2.roomId, subjectId: v2.subjectId });
+    const designOn = recordLinks?.designOn?.() === true;
+    const rerender = () => renderOntologyMap(stage, graph, localState);
+    const card = stage.closest?.('.egd-ontology-card');
+    if (card) {
+      card.dataset.ontologyMapV2 = 'true';
+    }
+    const selectItem = (itemKey, ev) => {
+      ev?.stopPropagation?.();
+      v2.selectedKey = itemKey;
+      rerender();
+    };
+    const isSelected = (itemKey) => v2.selectedKey === itemKey;
+    const itemBtn = (cls, testid, itemKey, data, ...children) => el('button', {
+      type: 'button',
+      class: `${cls}${isSelected(itemKey) ? ' egd-ontology-mapv2-selected' : ''}`,
+      data: { testid, itemKey, ...data },
+      'aria-pressed': isSelected(itemKey) ? 'true' : 'false',
+      onclick: (ev) => selectItem(itemKey, ev),
+    }, ...children);
+
+    // 1. Header: title, exact counts bar, room filter
+    const countsBar = el('div', { class: 'egd-ontology-mapv2-counts', data: { testid: 'ontology-map-v2-counts' } },
+      el('span', { class: 'egd-ontology-mapv2-pill', data: { testid: 'ontology-map-v2-count-concepts' } }, T.counts.concepts(vm.counts.concepts)),
+      el('span', { class: 'egd-ontology-mapv2-pill', data: { testid: 'ontology-map-v2-count-subjects' } }, T.counts.subjects(vm.counts.subjects)),
+      el('span', { class: 'egd-ontology-mapv2-pill', data: { testid: 'ontology-map-v2-count-snapshots' } }, T.counts.snapshots(vm.counts.snapshots)),
+      el('span', { class: 'egd-ontology-mapv2-pill', data: { testid: 'ontology-map-v2-count-facts' } }, T.counts.facts(vm.counts.facts)),
+      el('span', { class: 'egd-ontology-mapv2-pill', data: { testid: 'ontology-map-v2-count-sources' } }, T.counts.sourceStatements(vm.counts.sourceStatements)),
+      el('span', { class: 'egd-ontology-mapv2-pill', data: { testid: 'ontology-map-v2-count-thoughts' } }, T.counts.thoughts(vm.counts.thoughts)),
+      el('span', { class: 'egd-ontology-mapv2-pill', data: { testid: 'ontology-map-v2-count-qh' } }, T.counts.questionsHolds(vm.counts.questionsHolds)),
+      el('button', {
+        type: 'button',
+        class: 'egd-ontology-mapv2-pill egd-ontology-mapv2-pill-btn',
+        data: { testid: 'ontology-map-v2-log-count', totalLogs: String(vm.counts.totalLogs), filteredLogs: String(vm.counts.filteredLogs) },
+        'aria-expanded': v2.logsOpen ? 'true' : 'false',
+        onclick: (ev) => { ev?.stopPropagation?.(); v2.logsOpen = !v2.logsOpen; rerender(); },
+      }, T.counts.logs(vm.counts.filteredLogs, vm.counts.totalLogs)),
+    );
+
+    const roomButtons = [
+      el('button', {
+        type: 'button',
+        class: `egd-ontology-mapv2-room-btn${vm.activeRoom === 'all' ? ' egd-ontology-mapv2-active' : ''}`,
+        data: { testid: 'ontology-map-v2-room', roomId: 'all' },
+        'aria-pressed': vm.activeRoom === 'all' ? 'true' : 'false',
+        onclick: (ev) => { ev?.stopPropagation?.(); v2.roomId = 'all'; rerender(); },
+      }, T.allRooms),
+      ...vm.rooms.map((room) => el('button', {
+        type: 'button',
+        class: `egd-ontology-mapv2-room-btn${vm.activeRoom === room.id ? ' egd-ontology-mapv2-active' : ''}`,
+        title: room.id,
+        data: { testid: 'ontology-map-v2-room', roomId: room.id },
+        'aria-pressed': vm.activeRoom === room.id ? 'true' : 'false',
+        onclick: (ev) => { ev?.stopPropagation?.(); v2.roomId = room.id; rerender(); },
+      }, T.evidenceFields.roomOption(room.label, room.logCount))),
+    ];
+    const roomFilter = el('div', { class: 'egd-ontology-mapv2-rooms', role: 'group', 'aria-label': T.roomFilterLabel, data: { testid: 'ontology-map-v2-room-filter' } },
+      el('span', { class: 'egd-ontology-mapv2-rooms-label' }, T.roomFilterLabel),
+      ...roomButtons,
+    );
+    const header = el('div', { class: 'egd-ontology-mapv2-header', data: { testid: 'ontology-map-v2-header' } },
+      el('div', { class: 'egd-ontology-mapv2-title-row' },
+        el('strong', { class: 'egd-ontology-mapv2-title' }, T.title),
+        countsBar,
+      ),
+      roomFilter,
+    );
+
+    // 2. Left sidebar: Subject list
+    const subjectSidebar = el('aside', { class: 'egd-ontology-mapv2-sidebar', 'aria-label': T.sections.subjects, data: { testid: 'ontology-map-v2-subjects' } },
+      el('div', { class: 'egd-ontology-mapv2-section-head' }, T.sections.subjects),
+      el('button', {
+        type: 'button',
+        class: `egd-ontology-mapv2-subj-btn${!vm.selectedSubjectId ? ' egd-ontology-mapv2-active' : ''}`,
+        data: { testid: 'ontology-map-v2-subject-all', subjectId: 'all' },
+        'aria-pressed': !vm.selectedSubjectId ? 'true' : 'false',
+        onclick: (ev) => { ev?.stopPropagation?.(); v2.subjectId = null; rerender(); },
+      }, `${T.allSubjects} (${vm.subjects.length})`),
+      ...vm.subjects.map((subj) => el('button', {
+        type: 'button',
+        class: `egd-ontology-mapv2-subj-btn${vm.selectedSubjectId === subj.id ? ' egd-ontology-mapv2-active' : ''}${isSelected(subj.itemKey) ? ' egd-ontology-mapv2-selected' : ''}`,
+        data: { testid: 'ontology-map-v2-subject-item', subjectId: subj.id, itemKey: subj.itemKey },
+        'aria-pressed': vm.selectedSubjectId === subj.id ? 'true' : 'false',
+        onclick: (ev) => {
+          ev?.stopPropagation?.();
+          v2.subjectId = v2.subjectId === subj.id ? null : subj.id;
+          v2.selectedKey = subj.itemKey;
+          rerender();
+        },
+      },
+        el('span', { class: 'egd-ontology-mapv2-subj-name' }, subj.label),
+        el('span', { class: 'egd-ontology-mapv2-subj-meta' }, `${subj.kindLabel} · ${subj.layerLabel}`),
+      )),
+    );
+
+    // Helper: render part chips split by physical / virtual
+    const renderPartsGroup = (parts, testPrefix) => {
+      const blocks = [];
+      for (const layer of ['physical', 'virtual']) {
+        const list = parts[layer] || [];
+        if (!list.length) continue;
+        blocks.push(el('div', { class: `egd-ontology-mapv2-part-group egd-ontology-mapv2-layer-${layer}`, data: { testid: `${testPrefix}-${layer}`, layer } },
+          el('span', { class: 'egd-ontology-mapv2-layer-tag' }, T.layers[layer]),
+          ...list.map((part) => itemBtn('egd-ontology-mapv2-part-chip', 'ontology-map-v2-part', part.itemKey, { partId: part.id, layer: part.layer },
+            el('span', { class: 'egd-ontology-mapv2-part-label' }, part.label),
+            ...(part.facts.length ? [el('span', { class: 'egd-ontology-mapv2-mini-badge' }, String(part.facts.length))] : []),
+          )),
+        ));
+      }
+      return blocks;
+    };
+
+    // Helper: render a fact item
+    const renderFactItem = (fact) => {
+      const meta = [fact.kindLabel, T.layers[fact.layer]];
+      if (fact.occurrenceLabel) meta.push(fact.occurrenceLabel);
+      if (fact.time) meta.push(T.evidenceFields.timeTag(fact.time));
+      if (fact.supersededBy) meta.push(T.evidenceFields.superseded);
+      if (fact.contradicts?.length) meta.push(T.evidenceFields.contradicts);
+      const label = fact.attribute ? `${fact.attribute}: ${fact.value}` : fact.value;
+      return itemBtn(
+        `egd-ontology-mapv2-item egd-ontology-mapv2-fact${fact.supersededBy ? ' egd-ontology-mapv2-superseded' : ''}`,
+        'ontology-map-v2-fact',
+        fact.itemKey,
+        { factId: fact.id, timeSlice: fact.timeSlice, layer: fact.layer },
+        el('span', { class: 'egd-ontology-mapv2-item-meta' }, meta.join(' · ')),
+        el('span', { class: 'egd-ontology-mapv2-item-text' }, label),
+      );
+    };
+
+    // Helper: render a thought item
+    const renderThoughtItem = (thought) => {
+      const meta = [thought.kindLabel, thought.timeSliceLabel];
+      if (thought.facetLabel) meta.push(thought.facetLabel);
+      if (thought.topic) meta.push(thought.topic);
+      if (thought.supersededBy) meta.push(T.evidenceFields.superseded);
+      return itemBtn(
+        `egd-ontology-mapv2-item egd-ontology-mapv2-thought${thought.supersededBy ? ' egd-ontology-mapv2-superseded' : ''}`,
+        'ontology-map-v2-thought',
+        thought.itemKey,
+        { thoughtId: thought.id, kind: thought.kind, timeSlice: thought.timeSlice },
+        el('span', { class: 'egd-ontology-mapv2-item-meta' }, meta.join(' · ')),
+        el('span', { class: 'egd-ontology-mapv2-item-text' }, thought.statement || thought.topic),
+      );
+    };
+
+    // 3. Center workspace: subject cards with past/present/future columns + source statements + thoughts + claims + questions/holds + logs
+    const visibleSubjects = vm.selectedSubjectId ? vm.subjects.filter((s) => s.id === vm.selectedSubjectId) : vm.subjects;
+    const subjectCards = visibleSubjects.map((subj) => {
+      const timeCols = mapV2.TIME_COLUMNS.map((slice) => {
+        const col = subj.timeColumns[slice];
+        const snapEls = col.snapshots.map((snap) => el('div', { class: 'egd-ontology-mapv2-snapshot', data: { testid: 'ontology-map-v2-snapshot', snapshotId: snap.snapshotId, timeSlice: slice } },
+          itemBtn('egd-ontology-mapv2-snap-head', 'ontology-map-v2-snapshot-btn', snap.itemKey, { snapshotId: snap.snapshotId },
+            el('strong', {}, snap.label),
+            el('span', { class: 'egd-ontology-mapv2-mini-badge' }, snap.statusLabel),
+          ),
+          ...(snap.plannedTime ? [el('div', { class: 'egd-ontology-mapv2-time-note' }, T.evidenceFields.plannedTime(snap.plannedTime))] : []),
+          ...(snap.pastTime ? [el('div', { class: 'egd-ontology-mapv2-time-note' }, T.evidenceFields.pastTime(snap.pastTime))] : []),
+          ...renderPartsGroup(snap.parts, 'ontology-map-v2-snap-parts'),
+        ));
+        const factEls = col.facts.map(renderFactItem);
+        const thoughtEls = col.thoughts.map(renderThoughtItem);
+        const empty = !snapEls.length && !factEls.length && !thoughtEls.length;
+        return el('div', { class: `egd-ontology-mapv2-time-col egd-ontology-mapv2-slice-${slice}`, data: { testid: 'ontology-map-v2-time-col', subjectId: subj.id, timeSlice: slice } },
+          el('div', { class: 'egd-ontology-mapv2-col-head' }, T.timeSlices[slice]),
+          ...(empty ? [el('div', { class: 'egd-ontology-mapv2-empty-col' }, T.evidenceFields.emptyColumn)] : [...snapEls, ...factEls, ...thoughtEls]),
+        );
+      });
+      const worldParts = subj.snapshots.length === 0 ? renderPartsGroup(subj.parts, 'ontology-map-v2-world-parts') : [];
+      const possibleThoughts = subj.timeColumns.possible.thoughts.map(renderThoughtItem);
+      return el('section', { class: 'egd-ontology-mapv2-subject-card', data: { testid: 'ontology-map-v2-subject-card', subjectId: subj.id, kind: subj.kind } },
+        itemBtn('egd-ontology-mapv2-subject-head', 'ontology-map-v2-subject-head', subj.itemKey, { subjectId: subj.id },
+          el('strong', { class: 'egd-ontology-mapv2-subject-title' }, subj.label),
+          el('span', { class: 'egd-ontology-mapv2-mini-badge' }, subj.kindLabel),
+          el('span', { class: 'egd-ontology-mapv2-mini-badge' }, subj.layerLabel),
+          ...((subj.parts.physical.length || subj.parts.virtual.length)
+            ? [el('span', { class: 'egd-ontology-mapv2-mini-badge' }, T.evidenceFields.partSummary(subj.parts.physical.length, subj.parts.virtual.length))]
+            : []),
+        ),
+        el('div', { class: 'egd-ontology-mapv2-time-grid', data: { testid: 'ontology-map-v2-time-grid' } }, ...timeCols),
+        ...(worldParts.length ? [el('div', { class: 'egd-ontology-mapv2-subblock', data: { testid: 'ontology-map-v2-world-parts' } },
+          el('div', { class: 'egd-ontology-mapv2-subhead' }, T.sections.parts),
+          ...worldParts,
+        )] : []),
+        ...(possibleThoughts.length ? [el('div', { class: 'egd-ontology-mapv2-subblock', data: { testid: 'ontology-map-v2-subject-possible' } },
+          el('div', { class: 'egd-ontology-mapv2-subhead' }, T.timeSlices.possible),
+          ...possibleThoughts,
+        )] : []),
+      );
+    });
+
+    const sourceSection = el('section', { class: 'egd-ontology-mapv2-section', data: { testid: 'ontology-map-v2-source-statements' } },
+      el('div', { class: 'egd-ontology-mapv2-section-head' }, `${T.sections.sourceStatements} (${vm.sourceStatements.length})`),
+      ...(vm.sourceStatements.length ? vm.sourceStatements.map((st) => itemBtn(
+        'egd-ontology-mapv2-item egd-ontology-mapv2-source',
+        'ontology-map-v2-source-statement',
+        st.itemKey,
+        { statementId: st.id, statedTimeSlice: st.statedTimeSlice, referencedTimeSlice: st.referencedTimeSlice },
+        el('span', { class: 'egd-ontology-mapv2-item-meta' }, [
+          `${T.sourceFields.who}: ${st.source}`,
+          `${T.sourceFields.statedAt}: ${st.statedTimeLabel}`,
+          `${T.sourceFields.referencedAt}: ${st.referencedTimeLabel}`,
+          st.topic ? `${T.sourceFields.topic}: ${st.topic}` : null,
+          T.layers[st.layer],
+        ].filter(Boolean).join(' · ')),
+        el('span', { class: 'egd-ontology-mapv2-item-text' }, st.statement),
+      )) : [el('div', { class: 'egd-ontology-mapv2-empty' }, T.evidenceFields.emptySection)]),
+    );
+
+    const thoughtSection = el('section', { class: 'egd-ontology-mapv2-section', data: { testid: 'ontology-map-v2-thoughts' } },
+      el('div', { class: 'egd-ontology-mapv2-section-head' }, `${T.sections.thoughts} (${vm.thoughts.length})`),
+      ...(vm.thoughts.length ? vm.thoughts.map(renderThoughtItem) : [el('div', { class: 'egd-ontology-mapv2-empty' }, T.evidenceFields.emptySection)]),
+    );
+
+    const claimSection = vm.claims.length ? el('section', { class: 'egd-ontology-mapv2-section', data: { testid: 'ontology-map-v2-claims' } },
+      el('div', { class: 'egd-ontology-mapv2-section-head' }, `${T.sections.claims} (${vm.claims.length})`),
+      ...vm.claims.map((c) => itemBtn('egd-ontology-mapv2-item', 'ontology-map-v2-claim', c.itemKey, { claimId: c.id, kind: c.kind },
+        el('span', { class: 'egd-ontology-mapv2-item-meta' }, `${c.kindLabel} · ${c.context}`),
+        el('span', { class: 'egd-ontology-mapv2-item-text' }, `${c.title}: ${c.text}`),
+      )),
+    ) : null;
+
+    const qhSection = el('section', { class: 'egd-ontology-mapv2-section', data: { testid: 'ontology-map-v2-questions-holds' } },
+      el('div', { class: 'egd-ontology-mapv2-section-head' }, `${T.sections.questionsHolds} (${vm.questionsAndHolds.length})`),
+      ...(vm.questionsAndHolds.length ? vm.questionsAndHolds.map((qh) => itemBtn(
+        `egd-ontology-mapv2-item egd-ontology-mapv2-qh-${qh.kind}${qh.reverted ? ' egd-ontology-mapv2-superseded' : ''}`,
+        'ontology-map-v2-qh-item',
+        qh.itemKey,
+        { changeId: qh.changeId, kind: qh.kind },
+        el('span', { class: 'egd-ontology-mapv2-item-meta' }, [qh.kindLabel, T.evidenceFields.aboutLabel(qh.about), qh.conversationId, qh.reverted ? T.evidenceFields.reverted : null].filter(Boolean).join(' · ')),
+        el('span', { class: 'egd-ontology-mapv2-item-text' }, qh.reason || qh.about),
+      )) : [el('div', { class: 'egd-ontology-mapv2-empty' }, T.evidenceFields.emptySection)]),
+    );
+
+    const logSection = el('section', { class: 'egd-ontology-mapv2-section', data: { testid: 'ontology-map-v2-logs' } },
+      el('div', { class: 'egd-ontology-mapv2-section-head egd-ontology-mapv2-section-head-row' },
+        el('span', {}, T.counts.logs(vm.counts.filteredLogs, vm.counts.totalLogs)),
+        el('button', {
+          type: 'button',
+          class: 'egd-ontology-mapv2-toggle-btn',
+          data: { testid: 'ontology-map-v2-logs-toggle' },
+          'aria-expanded': v2.logsOpen ? 'true' : 'false',
+          onclick: (ev) => { ev?.stopPropagation?.(); v2.logsOpen = !v2.logsOpen; rerender(); },
+        }, T.sections.logs),
+      ),
+      ...(v2.logsOpen ? (vm.logs.length ? vm.logs.map((row) => el('div', { class: 'egd-ontology-mapv2-log-row-wrap', data: { testid: 'ontology-map-v2-log-row', changeId: row.changeId } },
+        itemBtn(
+          `egd-ontology-mapv2-item egd-ontology-mapv2-log-row${row.reverted ? ' egd-ontology-mapv2-superseded' : ''}`,
+          'ontology-map-v2-log-btn',
+          row.itemKey,
+          { changeId: row.changeId, kind: row.kind },
+          el('span', { class: 'egd-ontology-mapv2-item-meta' }, [row.kindLabel, row.changeId, row.conversationId, row.at, row.reverted ? T.evidenceFields.reverted : null].filter(Boolean).join(' · ')),
+          ...((row.reason || row.about || row.messageSnippet) ? [el('span', { class: 'egd-ontology-mapv2-item-text' }, row.reason || row.about || row.messageSnippet)] : []),
+        ),
+        ...(row.canRevert ? [el('button', {
+          type: 'button',
+          class: 'egd-ontology-mapv2-revert-btn',
+          data: { testid: 'ontology-map-v2-log-revert', changeId: row.changeId },
+          ...(localState.logBusy === row.changeId ? { disabled: true } : {}),
+          onclick: (ev) => { ev?.stopPropagation?.(); void revertWindowLogEntry(stage, localState, row.changeId, rerender); },
+        }, localState.logBusy === row.changeId ? T.evidenceFields.reverting : T.evidenceFields.revert)] : []),
+      )) : [el('div', { class: 'egd-ontology-mapv2-empty' }, T.evidenceFields.emptySection)]) : []),
+    );
+
+    const worldMain = el('div', { class: 'egd-ontology-mapv2-world', data: { testid: 'ontology-map-v2-world' } },
+      el('div', { class: 'egd-ontology-mapv2-subject-cards', data: { testid: 'ontology-map-v2-subject-cards' } },
+        ...(subjectCards.length ? subjectCards : [el('div', { class: 'egd-ontology-mapv2-empty' }, T.evidenceFields.emptySection)]),
+      ),
+      sourceSection,
+      thoughtSection,
+      ...(claimSection ? [claimSection] : []),
+      qhSection,
+      logSection,
+    );
+
+    // 4. Right column: Evidence Inspector
+    const inspected = v2.selectedKey ? vm.itemsByKey.get(v2.selectedKey) || null : null;
+    const evidenceChildren = [el('div', { class: 'egd-ontology-mapv2-section-head' }, T.sections.evidence)];
+    if (!inspected) {
+      evidenceChildren.push(el('div', { class: 'egd-ontology-mapv2-empty', data: { testid: 'ontology-map-v2-evidence-empty' } }, T.evidenceFields.selectPrompt));
+    } else {
+      const evData = inspected.evidence || { conversationIds: [], turnIds: [], quotes: [], messageSnippets: [], logEntries: [], isSeed: true };
+      evidenceChildren.push(
+        el('div', { class: 'egd-ontology-mapv2-ev-title', data: { testid: 'ontology-map-v2-evidence-title' } }, inspected.title),
+        el('div', { class: 'egd-ontology-mapv2-ev-sub' }, inspected.subtitle),
+      );
+      if (evData.isSeed) {
+        evidenceChildren.push(el('div', { class: 'egd-ontology-mapv2-ev-seed', data: { testid: 'ontology-map-v2-evidence-seed' } }, T.evidenceFields.seedSource));
+      }
+      if (evData.path) {
+        evidenceChildren.push(el('div', { class: 'egd-ontology-mapv2-ev-row' }, el('strong', {}, `${T.evidenceFields.path}: `), evData.path));
+      }
+      if (evData.conversationIds.length) {
+        evidenceChildren.push(el('div', { class: 'egd-ontology-mapv2-ev-row', data: { testid: 'ontology-map-v2-evidence-conversation' } },
+          el('strong', {}, `${T.evidenceFields.conversationId}: `), evData.conversationIds.join(', '),
+          evData.roomName ? ` (${evData.roomName})` : '',
+        ));
+      }
+      if (evData.turnIds.length) {
+        evidenceChildren.push(el('div', { class: 'egd-ontology-mapv2-ev-row', data: { testid: 'ontology-map-v2-evidence-turns' } },
+          el('strong', {}, `${T.evidenceFields.turns}: `), evData.turnIds.join(', '),
+        ));
+      }
+      if (evData.answerId) {
+        const answerRow = el('div', { class: 'egd-ontology-mapv2-ev-row', data: { testid: 'ontology-map-v2-evidence-answer' } },
+          el('strong', {}, `${T.evidenceFields.answerId}: `), evData.answerId,
+        );
+        if (evData.conversationId && typeof recordLinks?.openSource === 'function') {
+          answerRow.appendChild(el('span', {}, ' '));
+          answerRow.appendChild(recordQuietLink(
+            T.evidenceFields.openSource,
+            T.evidenceFields.openSource,
+            'ontology-map-v2-open-source',
+            { conversationId: evData.conversationId, answerId: evData.answerId },
+            () => recordLinks.openSource({ conversationId: evData.conversationId, answerId: evData.answerId }),
+          ));
+        }
+        evidenceChildren.push(answerRow);
+      }
+      evidenceChildren.push(el('div', { class: 'egd-ontology-mapv2-ev-label' }, T.evidenceFields.quotes));
+      if (evData.quotes.length) {
+        for (const span of evData.quotes) {
+          const moodLabel = span.mood ? (T.moods[span.mood] || span.mood) : '';
+          const range = span.start != null && span.end != null ? `[${span.start}..${span.end}]` : '';
+          const meta = [span.turnId, range, moodLabel].filter(Boolean).join(' · ');
+          evidenceChildren.push(el('div', { class: 'egd-ontology-mapv2-ev-quote', data: { testid: 'ontology-map-v2-evidence-quote' } },
+            ...(meta ? [el('div', { class: 'egd-ontology-mapv2-item-meta' }, meta)] : []),
+            el('blockquote', {}, span.quote),
+          ));
+        }
+      } else if (evData.messageSnippets.length) {
+        for (const snip of evData.messageSnippets) {
+          evidenceChildren.push(el('div', { class: 'egd-ontology-mapv2-ev-quote', data: { testid: 'ontology-map-v2-evidence-quote' } },
+            el('div', { class: 'egd-ontology-mapv2-item-meta' }, T.evidenceFields.snippet),
+            el('blockquote', {}, snip),
+          ));
+        }
+      } else {
+        evidenceChildren.push(el('div', { class: 'egd-ontology-mapv2-empty' }, T.evidenceFields.noQuotes));
+      }
+      evidenceChildren.push(el('div', { class: 'egd-ontology-mapv2-ev-label' }, `${T.evidenceFields.logEntries} (${evData.logEntries.length})`));
+      if (evData.logEntries.length) {
+        for (const entry of evData.logEntries) {
+          evidenceChildren.push(el('div', { class: 'egd-ontology-mapv2-ev-log', data: { testid: 'ontology-map-v2-evidence-log', changeId: entry.changeId } },
+            el('div', { class: 'egd-ontology-mapv2-item-meta' }, [entry.kindLabel, entry.changeId, entry.at, entry.reverted ? T.evidenceFields.reverted : null].filter(Boolean).join(' · ')),
+            ...((entry.reason || entry.about) ? [el('div', { class: 'egd-ontology-mapv2-item-text' }, entry.reason || entry.about)] : []),
+          ));
+        }
+      } else {
+        evidenceChildren.push(el('div', { class: 'egd-ontology-mapv2-empty' }, T.evidenceFields.noLogs));
+      }
+    }
+    const evidencePane = el('aside', { class: 'egd-ontology-mapv2-evidence', 'aria-label': T.sections.evidence, data: { testid: 'ontology-map-v2-evidence' } }, ...evidenceChildren);
+
+    stage.textContent = '';
+    stage.appendChild(el('div', {
+      class: 'egd-ontology-mapv2',
+      data: { testid: 'ontology-map-v2', look: designOn ? 'virtual' : 'base', activeRoom: vm.activeRoom },
+    },
+      header,
+      el('div', { class: 'egd-ontology-mapv2-body' }, subjectSidebar, worldMain, evidencePane),
+    ));
+    return true;
+  }
+  // EGD-DESIGN-V9-ONTOMAPV2-JS-END
   const {
     ONTOLOGY_GRAPH_URL,
     allocCardSeq,
@@ -1065,6 +1446,7 @@ export function createOntologyZone(deps) {
   }
 
   function renderOntologyMap(stage, graph, localState) {
+    if (graph?.mapV2 === true && typeof renderOntologyMapV2 === 'function' && renderOntologyMapV2(stage, graph, localState)) return;
     const model = getOntologyModel(graph);
     if (!model.snapshots.length) {
       stage.textContent = '';
@@ -2585,6 +2967,7 @@ export function createOntologyZone(deps) {
     // EGD-DESIGN-V9-SHOWNOTTELL2-JS-END
     let viewDrag = null;
     const beginViewPan = (ev) => {
+      if (card._ontologyGraph?.mapV2 === true) return;
       if (ev.button !== 0 || ev.target.closest('.egd-ontology-v2-breadcrumb, .egd-ontology-v2-time-axis-hit, .egd-ontology-v2-layer-label-control, .egd-ontology-v2-layer-switch-hit, .egd-ontology-minimap, .egd-ontology-stage-mini-tools, .egd-ontology-stage-zoom-label')) return;
       const conceptBox = ev.target.closest('.egd-ontology-v2-box');
       if (conceptBox && !conceptBox.classList.contains('egd-ontology-v2-box-root')) return;
@@ -2600,6 +2983,7 @@ export function createOntologyZone(deps) {
     stage.addEventListener('pointerdown', beginViewPan, { capture: true });
     stage.addEventListener('mousedown', beginViewPan, { capture: true });
     stage.addEventListener('wheel', (ev) => {
+      if (card._ontologyGraph?.mapV2 === true) { ev.stopPropagation(); return; }
       ev.preventDefault();
       ev.stopPropagation();
       if (ev.target.closest('.egd-ontology-minimap, .egd-ontology-stage-mini-tools, .egd-ontology-stage-zoom-label')) return;
@@ -2610,6 +2994,7 @@ export function createOntologyZone(deps) {
       if (!stage.contains(ev.target)) ev.stopPropagation();
     }, { capture: true, passive: false });
     stage.addEventListener('keydown', (ev) => {
+      if (card._ontologyGraph?.mapV2 === true) return;
       let handled = true;
       const camera = getOntologyCamera(localState);
       if (ev.key === 'ArrowLeft') {
