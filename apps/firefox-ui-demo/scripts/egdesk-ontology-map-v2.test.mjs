@@ -24,7 +24,7 @@ const SEED = JSON.parse(fs.readFileSync(SEED_PATH, 'utf8'));
 const BASE_COMMIT = '2dbe92e7';
 const CANDIDATE_COMMIT = process.env.EGDESK_ONTOLOGY_MAP_V2_COMMIT || 'b4c53fc6315e24779d5b2268b03599b3bccf5150';
 const FIX_BASE_COMMIT = '665c8108db4681e6c4ae8da26f5212470f95e523';
-const FIX_CANDIDATE_COMMIT = process.env.EGDESK_ONTOLOGY_MAP_V2_FIX_COMMIT || '';
+const FIX_CANDIDATE_COMMIT = process.env.EGDESK_ONTOLOGY_MAP_V2_FIX_COMMIT || '0343a41c757b8497462a28e5c8aca7407b35dd99';
 
 // ---- Build an authentic seed + DREAM world through OntologyStore.applyDream ----
 function span(turn, quote, mood = 'statement') {
