@@ -247,11 +247,16 @@ export function createAcpClient({
     if (state !== 'starting') throw Object.assign(new Error('ACP closed during initialize'), { code: 'ACP_PROCESS_EXITED' })
     const caps = initResult?.agentCapabilities && typeof initResult.agentCapabilities === 'object' ? initResult.agentCapabilities : {}
     const sessionCaps = caps.sessionCapabilities || caps.session_capabilities || {}
+    const mcpCaps = caps.mcpCapabilities || caps.mcp_capabilities || {}
     serverInfo = Object.freeze({
       protocolVersion: initResult?.protocolVersion ?? ACP_PROTOCOL_VERSION,
       agentInfo: initResult?.agentInfo && typeof initResult.agentInfo === 'object' ? { ...initResult.agentInfo } : null,
       agentCapabilities: caps,
       supportsLoadSession: caps.loadSession === true || caps.load_session === true || Boolean(sessionCaps?.load),
+      mcpCapabilities: Object.freeze({
+        http: mcpCaps?.http === true,
+        sse: mcpCaps?.sse === true,
+      }),
       authMethods: Array.isArray(initResult?.authMethods) ? initResult.authMethods.map(m => ({ id: m?.id ?? null, name: m?.name ?? null })) : [],
     })
     state = 'ready'

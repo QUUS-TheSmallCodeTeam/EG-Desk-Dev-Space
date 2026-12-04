@@ -44,6 +44,8 @@ import { DEFAULT_COMPUTER_CONTROL_POLICY, loadComputerControlOffOverrides, norma
 import { RunOutputStore } from './codex-run-outputs.mjs'
 import { claudeRpcThreadId } from './claude-engine-adapter.mjs'
 import { antigravityRpcThreadId } from './antigravity-engine-adapter.mjs'
+import { isAntigravityResumeEnabled } from './antigravity-engine-auth.mjs'
+import { readPriorMessagesFromStore } from './antigravity-engine-resume.mjs'
 import { CLAUDE_RATE_LIMIT_WINDOWS } from './claude-stream-translate.mjs'
 import { collectDecisionCandidates } from './egdesk-decision-candidates.mjs'
 import { pageTextOn } from './egdesk-browser-reflex.mjs'
@@ -2921,7 +2923,7 @@ export class CodexChatRuntime {
         // c23: a restored own-tools thread is resumed as pure as a new one (the pure switches, the isolation, EG-Desk's instructions)
         const ownRestore = ownTools ? await this.ownToolsOverridesFor(engine, request, neutralFolder, null, context) : null
         if (ownRestore && epoch !== this.epochOf(engine.id, slot)) throw chatError('ACCOUNT_CHANGED', 'Codex account or connection changed', 409)
-        await this.restoreThread(cid, context.clientThreadId, ownRestore ? mergeCeilingOverrides({ ...(qaOverrides || {}) }, ownRestore) : qaOverrides || {}, { policy, beforeResume })
+        await this.restoreThread(cid, context.clientThreadId, ownRestore ? mergeCeilingOverrides({ ...(qaOverrides || {}) }, ownRestore) : qaOverrides || {}, { policy, beforeResume, excludeLocalMessageId: context.localMessageId })
       }
       const assertNoActiveRun = () => {
         if ([...this.runs.values()].some(run => run.conversationId === cid && !TERMINAL.has(run.status))) {
@@ -3007,7 +3009,7 @@ export class CodexChatRuntime {
           // A saved profile always reloads the thread, so a changed ceiling is re-applied here.
           const { computerExtra, merged, shellOff, key } = prepared ?? await prepareResume()
           // A bounded thread resumed with the ceiling's shell_tool false must read it back off.
-          const resumed = await this.restoreThread(cid, context.clientThreadId, merged, { policy, shellOff, beforeResume })
+          const resumed = await this.restoreThread(cid, context.clientThreadId, merged, { policy, shellOff, beforeResume, excludeLocalMessageId: context.localMessageId })
           if (!bounded && !claudeCeiling) context.ceilingNotices.push(...ceilingReportNotices(ceiling, await verifyCeilingNativeThread(request, ceiling, resumed, cid)))
           if (computerExtra) {
             await this.verifyComputerControl(cid, computerExtra, request)
@@ -3578,7 +3580,7 @@ export class CodexChatRuntime {
     throw chatError('CONTEXT_HISTORY_UNVERIFIED', 'Stored Context history could not be completely verified; no conversation was resumed', 409)
   }
 
-  async restoreThread(cid, clientThreadId, overrides = {}, { policy = null, shellOff = false, beforeResume = null } = {}) {
+  async restoreThread(cid, clientThreadId, overrides = {}, { policy = null, shellOff = false, beforeResume = null, excludeLocalMessageId = null } = {}) {
     const engineId = this.threadEngine(cid)
     const slot = this.threadOperationSlot(cid)
     const expectedOwner = this.engineOwnerHash(engineId, this.threadEngineProfile(cid))
@@ -3606,6 +3608,16 @@ export class CodexChatRuntime {
         })
         resumeOverrides = { ...overrides, cwd, dynamicTools }
         await this.restoreClaudeContext(cid, clientThreadId, contextAuthority)
+      } else if (engineId === 'antigravity' && isAntigravityResumeEnabled()) {
+        const cwd = overrides.cwd || this.threadResumeCwds.get(cid) || undefined
+        resumeOverrides = {
+          ...overrides,
+          ...(cwd ? { cwd } : {}),
+          ...(clientThreadId ? { clientThreadId } : {}),
+          priorMessages: () => (this.store && clientThreadId
+            ? readPriorMessagesFromStore(this.store, clientThreadId, { excludeLocalMessageId })
+            : { messages: [], totalCount: 0, truncated: false }),
+        }
       }
       // Never fall back to thread/start if a historical ID is invalid or unavailable.
       if (beforeResume) await beforeResume()

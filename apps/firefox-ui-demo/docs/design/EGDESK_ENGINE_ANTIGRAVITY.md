@@ -55,11 +55,14 @@ CodexChatRuntime ◄─────────────── EngineAdapter 
 ### 신규 모듈 (`apps/firefox-ui-demo/helper/`)
 | 모듈 | 역할 |
 |---|---|
-| `antigravity-engine-auth.mjs` | 플래그 판정(`EGDESK_ENGINE_ANTIGRAVITY`), 바이너리 탐색(`EGDESK_AGY_BIN` → `PATH` → `~/.local/bin/agy`), 버전 검사(`>= 1.5.24`), `agy models` 파싱(모델 목록 및 로그인 여부 추정), 터미널 로그인 명령(`agy acp --login`), 캐시형 상태 프로브 |
-| `antigravity-acp-client.mjs` | 무수정 `agy acp` 자식 프로세스 실행, 허용 목록 환경변수 구성, NDJSON JSON-RPC 2.0 프레이밍, `initialize` / `session/new` / `session/load` / `session/set_model` / `session/set_config_option` / `session/prompt` / `session/cancel` 송신 및 서버→클라이언트 요청 응답 |
-| `antigravity-acp-translate.mjs` | `session/update`(`agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, `usage_update`) → 내부 알림 번역, `session/request_permission` 브로커, 오류 분류(로그인 필요·한도 초과·프로세스 종료·모델 불가) |
-| `antigravity-engine-adapter.mjs` | `EngineAdapter` 구현. 대화방별 ACP 세션 유지(최대 상주 2개, 유휴 5분 종료), `startThread` → `session/new`, `resumeThread` → `session/load`(지원 시), `startTurn` → 모델 반영 + `session/prompt`, `interruptTurn` → `session/cancel` + 종료 백스톱, `respond` → `session/request_permission` 응답 |
-| `antigravity-engine-bridge.mjs` | 브리지 서버 연결 전용 래퍼(`EGDESK_ENGINE_ANTIGRAVITY=on`일 때만 레지스트리 등록·구독·`/engines/antigravity/refresh`, `/engines/antigravity/login-command` 라우트·종료 정리 제공) |
+| `antigravity-engine-auth.mjs` | 플래그 판정(`EGDESK_ENGINE_ANTIGRAVITY`, `EGDESK_ENGINE_ANTIGRAVITY_RESUME`, `EGDESK_ENGINE_ANTIGRAVITY_MCP`), 바이너리 탐색(`EGDESK_AGY_BIN` → `PATH` → `~/.local/bin/agy`), 버전 검사(`>= 1.5.24`), `agy models` 파싱(모델 목록 및 로그인 여부 추정), 터미널 로그인 명령(`agy acp --login`), 캐시형 상태 프로브 |
+| `antigravity-acp-client.mjs` | 무수정 `agy acp` 자식 프로세스 실행, 허용 목록 환경변수 구성, NDJSON JSON-RPC 2.0 프레이밍, `initialize`(포함: `loadSession` 및 `mcpCapabilities` 판독) / `session/new` / `session/load` / `session/set_model` / `session/set_config_option` / `session/prompt` / `session/cancel` 송신 및 서버→클라이언트 요청 응답 |
+| `antigravity-acp-translate.mjs` | `session/update`(`agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, `usage_update`) → 내부 알림 번역, `session/request_permission` 브로커(MCP 플래그 활성 시 읽기 전용 `egdesk_list_cards`/`egdesk_read_card`에 한해 1회 허용), 오류 분류(로그인 필요·한도 초과·프로세스 종료·모델 불가) |
+| `antigravity-engine-resume.mjs` | `EGDESK_ENGINE_ANTIGRAVITY_RESUME=on` 시 폴백용 순수 대화 요약 모듈. `egdesk-chat-store.mjs`의 공개 `user`/`assistant` 메시지만 읽어(현재 진행 중 메시지·비공개 필드·중간 해설 제외) 상한(24메시지·1,200자/메시지·12,000자 총합) 내의 신뢰 불가 이력 요약 블록을 생성 |
+| `antigravity-card-mcp-server.mjs` | `EGDESK_ENGINE_ANTIGRAVITY_MCP=on` 시 구동되는 루프백 전용(`127.0.0.1:0`) 읽기 전용 MCP 서버 및 Desk/실시간 카드 리더. `egdesk_list_cards`·`egdesk_read_card` 2개 읽기 전용 도구만 허용하고 세션별 무작위 논스(`X-EGDesk-Mcp-Nonce`)·`Host` 검사·URL 자격정보 제거·인증 불투명 페이지(`isAuthOpaqueUrl` 및 `accounts.google.com`) 차단을 강제 |
+| `antigravity-card-mcp-stdio.mjs` | ACP `McpServerStdio`용 경량 NDJSON stdio 브리지. `agy acp`가 `mcpCapabilities.http`를 지원하지 않을 때 실행되어 루프백 `127.0.0.1:<port>/mcp`로만 JSON-RPC 2.0 메시지를 중계 |
+| `antigravity-engine-adapter.mjs` | `EngineAdapter` 구현. 대화방별 ACP 세션 유지(최대 상주 2개, 유휴 5분 종료), `startThread` → `session/new`(`mcpServers` 전달), `resumeThread` → `session/load` 또는 요약 폴백(`threadId → acpSessionId` 매핑 유지), `startTurn` → 모델 반영 + 첫 턴 요약 주입 + `session/prompt`, `interruptTurn` → `session/cancel`, `respond` → `session/request_permission` 응답 |
+| `antigravity-engine-bridge.mjs` | 브리지 서버 연결 전용 래퍼(`EGDESK_ENGINE_ANTIGRAVITY=on`일 때만 레지스트리 등록·구독·HTTP 라우트·선택적 재시작 요약 리더 및 읽기 전용 카드 MCP 서버 수명 주기 관리) |
 
 ---
 
@@ -72,10 +75,31 @@ CodexChatRuntime ◄─────────────── EngineAdapter 
    - 클라이언트 `fs` / `terminal` 기능은 이번 단계에서 `false`로 선언한다. 만약 에이전트가 미지원 `fs/*` 또는 `terminal/*` 요청을 보내면 JSON-RPC `-32601`(Method not found)로 안전하게 거절한다.
    - 응답에서 `agentCapabilities.loadSession` / `sessionCapabilities.load`, `agentInfo.version`, `authMethods`를 기록한다.
 
-2. **세션 생성 및 재개 (`session/new`, `session/load`)**
-   - `startThread({ cwd, model })`: `session/new({ cwd, mcpServers: [] })`를 호출하여 공식 ACP `sessionId`를 발급받고 EG-Desk 대화방의 `conversationId`로 영속 저장한다. 응답의 `models.availableModels`가 있으면 캐시 목록을 보강한다.
-   - 같은 대화방의 후속 턴: 상주 중인 ACP 프로세스의 동일 `sessionId`를 그대로 재사용한다.
-   - 유휴 종료 또는 브리지 재시작 후 재개(`resumeThread`): `agentCapabilities.loadSession === true` 또는 `sessionCapabilities.load`가 있을 때 `session/load({ sessionId, cwd, mcpServers: [] })`를 호출한다. 재개 중 리플레이되는 과거 `session/update`는 활성 턴에 섞이지 않도록 억제한다. `session/load`가 실패하거나 서버가 지원하지 않으면 가짜 세션을 만들지 않고 명시적 오류(`THREAD_RESUME_UNAVAILABLE`)를 반환한다. (실제 `agy acp` 재시작 후 `session/load` 영속 동작 여부는 실행 검증 기록에 별도 기재한다.)
+2. **세션 생성 및 재시작 이어 가기 (`session/new`, `session/load`, `EGDESK_ENGINE_ANTIGRAVITY_RESUME`)**
+   - `startThread({ cwd, model })`: `session/new({ cwd, mcpServers })`를 호출하여 공식 ACP `sessionId`를 발급받고 EG-Desk 대화방의 `conversationId`로 영속 저장한다(`EGDESK_ENGINE_ANTIGRAVITY_MCP` 꺼짐이면 `mcpServers: []`). 응답의 `models.availableModels`가 있으면 캐시 목록을 보강한다.
+   - 같은 대화방의 후속 턴: 상주 중인 ACP 프로세스의 동일 `acpSessionId`를 그대로 재사용한다.
+   - 유휴 종료 또는 EG-Desk 브리지 재시작 후 재개(`resumeThread`):
+     - `initialize` 응답에서 `agentCapabilities.loadSession === true` 또는 `sessionCapabilities.load`가 선언되어 있으면 공식 `session/load({ sessionId, cwd, mcpServers })`를 먼저 호출한다. 재개 중 리플레이되는 과거 `session/update`는 활성 턴에 섞이지 않도록 억제한다.
+     - `EGDESK_ENGINE_ANTIGRAVITY_RESUME`가 꺼져 있으면(기본값): `loadSession` 미지원 또는 `session/load` 실패 시 기준 커밋(`d71a03d1`)과 동일하게 `THREAD_RESUME_UNAVAILABLE`을 반환한다.
+     - `EGDESK_ENGINE_ANTIGRAVITY_RESUME=on`일 때:
+       - `CodexChatRuntime.restoreThread`가 저장된 `cwd`, `clientThreadId`, 그리고 `egdesk-chat-store.mjs`의 이전 공개 메시지 리더(현재 진행 중인 `localMessageId` 제외)를 어댑터에 전달한다.
+       - `loadSession`이 지원되고 `session/load`가 성공하면 이전 세션을 그대로 이어 쓴다(`resumeMode: 'session_load'`, 요약 주입 없음).
+       - `initialize`에 `loadSession`이 없거나 `session/load`가 비인증 오류로 실패하면(예: 이전 세션 소실), `session/new`로 새 ACP 세션을 열고 논리 `threadId`(`conversationId`) → 새 `acpSessionId` 매핑을 어댑터 내부에 유지한 채, 이전 대화 요약 블록을 **새 세션의 첫 번째 `session/prompt`에만** 앞에 붙인다(`resumeMode: 'summary_fallback'`). 인증 오류(`401`)는 폴백으로 숨기지 않고 `ENGINE_LOGIN_REQUIRED`로 보고한다.
+     - **요약 폴백의 한계**:
+       - 요약은 최근 최대 24개 공개 메시지(메시지당 최대 1,200자, 전체 최대 12,000자)로 제한되며 그보다 오래된 발화는 생략 수만 표시된다.
+       - 이전 `agy` 프로세스 내부의 사고(thought)·도구 호출 중간 출력·임시 작업 기억은 복원되지 않는다.
+       - 새 세션의 컨텍스트 창에 신뢰 불가 이력 텍스트로 들어가므로, 네이티브 `session/load`와 완전히 동일한 내부 상태를 보장하지는 않는다.
+
+7. **읽기 전용 카드 도구 MCP 서버 (`EGDESK_ENGINE_ANTIGRAVITY_MCP`)**
+   - `EGDESK_ENGINE_ANTIGRAVITY_MCP=on`일 때만 로컬 루프백(`127.0.0.1`, 임시 포트 `0`) MCP 서버(`antigravity-card-mcp-server.mjs`)를 지연 기동하고, `session/new` 및 `session/load`의 `mcpServers`에 전달한다.
+   - 전송 방식 자동 선택: `initialize` 응답의 `agentCapabilities.mcpCapabilities.http === true`이면 ACP `McpServerHttp`(`type: 'http'`, `headers: [{ name: 'X-EGDesk-Mcp-Nonce', value }]`)를 전달하고, 아니면 모든 ACP 에이전트가 필수로 지원하는 ACP `McpServerStdio`(`command: node`, `args: [antigravity-card-mcp-stdio.mjs]`, `env: [EGDESK_CARD_MCP_URL, EGDESK_CARD_MCP_NONCE]`)를 전달한다.
+   - 세션 격리: ACP 프로세스마다 24바이트 무작위 논스를 발급하고 프로세스 종료·`releaseThread`·`dispose` 시 즉시 폐기한다. 비루프백 바인딩 및 `Host` 불일치 요청은 거절한다.
+   - **읽기 전용 도구만 노출**:
+     - `egdesk_list_cards`: 열린 EG-Desk 카드 목록(`cardId`, `type`, `title`, 정제된 `http(s)` URL, `liveReadable`, 선택적 화면 포커스/보드 정보).
+     - `egdesk_read_card`: 지정 `cardId`의 제목·정제된 URL·보이는 글(최대 120줄, 줄당 240자, 총 12,000자 상한).
+     - 클릭·입력·이동·열기·닫기·쓰기 등 상태를 바꾸는 도구는 일절 등록하지 않으며, 미등록 도구 호출은 JSON-RPC `-32602`로 거절한다.
+     - URL의 `username`/`password`는 제거하고, 비-`http(s)` 스킴 및 AI 서비스·Google 로그인 페이지(`isAuthOpaqueUrl` 및 `accounts.google.com`)는 `BROWSER_CARD_OPAQUE`로 차단한다.
+   - 권한 브로커: `EGDESK_ENGINE_ANTIGRAVITY_MCP=on`일 때 `agy acp`가 `egdesk_list_cards`·`egdesk_read_card`에 대해 읽기 전용 `session/request_permission`을 보내면 정확히 일치하는 도구명과 읽기 전용 `kind`에 한해 1회 허용(`allow_once`)으로 응답한다(`execute`/`edit`/`delete`/`move` 및 타 도구는 기존 승인·거부 규칙 유지).
 
 3. **모델 선택 (`agy models` + `session/set_model` / `session/set_config_option`)**
    - 정적 프로브가 `agy models` 출력에서 모델 ID(`gemini-4-neon-high` 등)와 표시 이름을 읽어 `/v1/state` `engines[].models`에 노출한다.
@@ -109,21 +133,26 @@ CodexChatRuntime ◄─────────────── EngineAdapter 
 
 ## 5. 플래그 꺼짐 동일성 및 회귀 보호
 
-- `EGDESK_ENGINE_ANTIGRAVITY`는 `helper/egdesk-real-engine-check.mjs`의 `BRIDGE_COMPOSITION.notReproduced.flags`에 등록한다.
+- `EGDESK_ENGINE_ANTIGRAVITY`, `EGDESK_ENGINE_ANTIGRAVITY_RESUME`, `EGDESK_ENGINE_ANTIGRAVITY_MCP`는 모두 `helper/egdesk-real-engine-check.mjs`의 `BRIDGE_COMPOSITION.notReproduced.flags`에 등록한다.
+- 하위 플래그(`_RESUME`, `_MCP`)는 기본 꺼짐이며, `EGDESK_ENGINE_ANTIGRAVITY=on`과 함께 정확히 `'on'`일 때만 활성화된다.
 - `helper/engine-adapter.mjs`의 `ENGINE_IDS`는 `['codex', 'claude']`를 유지하고, `antigravity`는 플래그가 켜진 경우에만 `isKnownEngineId`로 허용한다.
-- `overlay/CSS/eg-desk-surface.uc.css`는 수정하지 않는다(기존 설정 카드 및 엔진 선택기 스타일 재사용).
+- `overlay/CSS/eg-desk-surface.uc.css`와 `overlay/JS/eg-desk-surface.uc.js`는 이번 단계에서 수정하지 않는다(기준 커밋 `d71a03d1`과 바이트 동일).
 - 화면 문구는 `EGDeskAccountSettingsView.sys.mjs`의 단일 상수 `ANTIGRAVITY_UI_TEXT`에 모은다.
-- 꺼짐 동일성 시험은 `git show`로 기준 커밋 `7ad0339b`와 본 작업 커밋 SHA를 직접 비교한다(`HEAD`나 브랜치 이름 미사용).
+- 꺼짐 동일성 시험은 `git show`로 기준 커밋(`7ad0339b` 및 `d71a03d1`)과 본 작업의 고정 커밋 SHA를 직접 비교한다(`HEAD`나 브랜치 이름 미사용).
 
 ---
 
-## 6. 다음 단계 (이번 범위 밖)
+## 6. 실측 확인 결과 및 다음 단계 (남은 한계)
 
-1. **EG-Desk 카드·캔버스·컨텍스트 도구의 공식 MCP 서버 노출**
-   - 이번 단계에서는 EG-Desk 동적 도구(`providerSupportsEngine` 차단, `mcpServers: []`)를 Antigravity에 넘기지 않는다.
-   - 다음 단계에서는 약관 6조가 명시적으로 허용하는 공식 확장 경로인 **로컬 MCP 서버**(stdio 또는 loopback)를 통해 EG-Desk의 카드 조회·컨텍스트 읽기·브리핑 게시 도구를 노출하고, `session/new`의 `mcpServers` 인자로 전달한다. 권한·경계 검증은 MCP 서버 쪽에서 대화방·실행 단위로 강제한다.
-2. **시험 사본 실창 확인 (포트 39228/39229)**
-   - 사용자의 본 EG-Desk(포트 39218)와 분리된 시험 사본에서 `EGDESK_ENGINE_ANTIGRAVITY=on`으로 실제 Firefox 창을 띄워, 계정 설정 카드·엔진 선택기·모델 드롭다운·스트리밍·취소·승인 카드·오류 배너를 수동 및 자동 UI 검증으로 확인한다.
-3. **재시작 후 `session/load` 장기 호환성 및 사용량 표시**
-   - `agy acp` 1.5.24 실측 확인 결과: `initialize` 응답에 `loadSession: true` 및 `sessionCapabilities.load: {}`가 선언되어 있으며, 스텁 ACP 서버로 `session/load` 재개 및 과거 리플레이 억제·미지원 서버 거절(`THREAD_RESUME_UNAVAILABLE`)을 검증했다. 다만 실제 `agy acp` 프로세스 재시작 뒤 `session/load`로 이전 대화를 이어 쓰는 동작은 이번 단계에서 실호출 미확인 상태로 남기며, `agy usage` 공개 요약 표시와 함께 후속 라운드에서 검증한다.
-   - 이번 단계의 최소 실호출 확인(빈 임시 폴더, 단문 1턴): `agy --version`(1.5.24), `agy models`(20개 모델, 파이프 탭 구분 및 TTY 공백 구분 모두 파싱), `agy acp`(`initialize` → `session/new` → `session/prompt` → 실시간 `agent_message_chunk` 스트리밍 → `end_turn` 완료) 정상 동작을 확인했다.
+### 실제 `agy acp` 1.5.24 확인 결과 (빈 임시 폴더, 단회 실행)
+1. **초기화 및 기능 선언**: `Antigravity ACP Server 1.5.24`가 `supportsLoadSession: true`, `mcpCapabilities: { http: false, sse: false }`를 응답함을 확인했다. 따라서 `agy acp` 1.5.24에는 `McpServerStdio`(`antigravity-card-mcp-stdio.mjs`) 경로가 선택된다.
+2. **재시작 후 `session/load` 실측 성공**: `startThread`로 세션을 열고 1턴을 수행한 뒤 `releaseThread`로 `agy acp` 프로세스를 완전히 종료하고 새 `agy acp` 프로세스에서 `resumeThread`를 호출한 결과, `session/load`가 동일 `sessionId`로 성공(`resumeMode: 'session_load'`, `fallbackReason: null`)함을 확인했다.
+3. **로컬 MCP 서버 연결 확인 및 한계**:
+   - 실제 `agy acp` 1.5.24가 `session/new.mcpServers`의 `McpServerStdio` 항목으로 `antigravity-card-mcp-stdio.mjs`를 직접 띄워 루프백 MCP 서버에 연결했고, 논스 인증 통과(`authFailed: 0`), `initialize`(1회), `tools/list`(1회)까지 정상 완료됨을 확인했다.
+   - 다만 이 1회 실측 시점에는 `agy acp`가 MCP 도구 호출 전 `session/request_permission`을 보냈고 기존 권한 브로커가 읽기 전용 MCP 종류를 자동 거부하여 `tools/call`이 실행되지 않았다(`toolsCall: 0`). 이후 `createAntigravityPermissionBroker`에 읽기 전용 `egdesk_list_cards`/`egdesk_read_card` 1회 허용 규칙을 추가하고 스텁 시험으로 검증했으나, 실제 `agy` 1회 실행 제한 규칙에 따라 실 `agy` 재호출은 수행하지 않았다(실 `agy`에서의 `tools/call` 왕복은 다음 라운드 확인 항목).
+
+### 남은 한계 및 다음 단계
+1. **실시간 브라우저 카드 DOM 관찰 연결**: 현재 `createEgdeskReadOnlyCardReader`는 Desk 저장소(`deskStore.current()`)·화면 스냅샷(`screenSnapshotStore`) 및 주입형 실시간 관찰 훅(`listLiveCards`/`observeLiveCard`)을 지원한다. Desk에 저장된 메모/결과 카드와 브라우저 카드의 제목·URL은 즉시 읽을 수 있으나, Firefox 크롬의 실시간 브라우저 DOM 본문(`egdesk_browser_observe`)을 Antigravity 턴에 자동 바인딩하려면 Antigravity용 관찰 전용 선택·바인딩 경로를 후속 단계에서 연결해야 한다(현재는 실시간 훅이 없는 브라우저 카드에 대해 `status: 'metadata_only'`, `visibleText: []`로 정직하게 응답).
+2. **실 `agy` MCP `tools/call` 1회 확인 및 시험 사본 실창 확인 (포트 39228/39229)**: 읽기 전용 MCP 1회 허용 패치 적용 후 실 `agy`에서의 `egdesk_list_cards`/`egdesk_read_card` 호출 왕복과, 시험 사본 Firefox 창에서의 재시작 대화 이어 가기·MCP 카드 읽기를 검증한다.
+3. **상태 변경 카드 도구(향후)**: 클릭·입력·이동 등 변경 도구는 이번 범위에서 의도적으로 제외했다. 도입 시 기존 EG-Desk 승인 카드·행동 게이트·사이트 범위 규칙을 MCP 경계에서 동일하게 강제해야 한다.
+4. **사용량 표시**: `agy usage` 공개 요약 표시를 후속 라운드에서 검토한다.
