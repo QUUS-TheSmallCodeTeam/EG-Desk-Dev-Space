@@ -19,7 +19,7 @@ import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '../..');
 const BASE_COMMIT = 'b2bbae7df33b5e76f3915058603c75385e15733c';
-const CANDIDATE_COMMIT = '5f0fa75e1198bcb7368aa7d08f6a6e2288eb71e3';
+const CANDIDATE_COMMIT = 'c49f2199bbaf6999e5f23dd45c5fe4da1c2ce862';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
 
