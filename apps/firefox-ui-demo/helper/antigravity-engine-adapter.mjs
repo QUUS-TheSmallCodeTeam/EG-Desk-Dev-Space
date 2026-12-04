@@ -27,12 +27,13 @@ import {
 import { buildAntigravityResumeSummary } from './antigravity-engine-resume.mjs'
 import { createAcpClient } from './antigravity-acp-client.mjs'
 import {
+  ANTIGRAVITY_USER_MESSAGES,
   classifyAntigravityError,
   createAntigravityPermissionBroker,
   createAntigravityTranslator,
 } from './antigravity-acp-translate.mjs'
 
-export { ANTIGRAVITY_ENGINE_ID, ANTIGRAVITY_ENGINE_PROFILE_ID }
+export { ANTIGRAVITY_ENGINE_ID, ANTIGRAVITY_ENGINE_PROFILE_ID, ANTIGRAVITY_USER_MESSAGES }
 
 // Capabilities exposed to CodexChatRuntime and the UI:
 //   - No dynamicTools (MCP server is the next phase)
@@ -182,6 +183,7 @@ export function createAntigravityEngineAdapter(options = {}) {
     readPriorMessages = null,
     mcpServer = null,
     mcpPreferHttp = null,
+    log = null,
     randomUUID = nodeRandomUUID,
     now = Date.now,
     setTimer = (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); return timer },
@@ -253,6 +255,60 @@ export function createAntigravityEngineAdapter(options = {}) {
   let discoveredModels = null
   let runtimeAuthRequired = false
   let runtimeAuthCheckedAt = null
+  const resumeTelemetry = {
+    lastMode: null,
+    lastFallbackReason: null,
+    counts: { session_load: 0, summary_fallback: 0 },
+  }
+  const permissionTelemetry = {
+    routed: 0,
+    approved: 0,
+    declined: 0,
+    cancelled: 0,
+    autoApprovedReadOnlyMcp: 0,
+    autoDenied: 0,
+    lastDeniedReason: null,
+  }
+
+  const emitLog = line => {
+    if (typeof log !== 'function' || typeof line !== 'string' || !line) return
+    try { log(line) } catch {}
+  }
+  const safeReasonToken = value => typeof value === 'string' && /^[a-z0-9_.-]{1,40}$/i.test(value) ? value : 'unknown'
+  const recordResumeOutcome = (mode, fallbackReason = null) => {
+    if (mode === 'session_load' || mode === 'summary_fallback') {
+      resumeTelemetry.lastMode = mode
+      resumeTelemetry.lastFallbackReason = fallbackReason || null
+      resumeTelemetry.counts[mode]++
+    }
+    emitLog(`[egdesk-codex-bridge] antigravity resume mode=${safeReasonToken(mode)} fallbackReason=${fallbackReason ? safeReasonToken(fallbackReason) : 'none'}`)
+  }
+  const runtimeResumeSnapshot = () => ({
+    enabled: resumeFallbackEnabled === true,
+    lastMode: resumeTelemetry.lastMode,
+    lastFallbackReason: resumeTelemetry.lastFallbackReason,
+    counts: {
+      session_load: resumeTelemetry.counts.session_load,
+      summary_fallback: resumeTelemetry.counts.summary_fallback,
+    },
+  })
+  const runtimeMcpSnapshot = () => {
+    const s = typeof mcpServer?.stats === 'function' ? mcpServer.stats() : null
+    return {
+      enabled: Boolean(mcpServer),
+      calls: s?.toolsCall ?? 0,
+      allowed: s?.allowed ?? 0,
+      rejected: s?.rejected ?? 0,
+      authFailed: s?.authFailed ?? 0,
+      toolCallsByName: {
+        egdesk_list_cards: s?.toolCallsByName?.egdesk_list_cards ?? 0,
+        egdesk_read_card: s?.toolCallsByName?.egdesk_read_card ?? 0,
+      },
+      permissionAutoApproved: permissionTelemetry.autoApprovedReadOnlyMcp,
+      permissionAutoDenied: permissionTelemetry.autoDenied,
+      lastDeniedReason: permissionTelemetry.lastDeniedReason,
+    }
+  }
 
   const deliver = (kind, value) => { for (const sink of [...sinks]) { try { sink[kind]?.(ANTIGRAVITY_ENGINE_ID, value) } catch {} } }
   const statusChanged = () => { try { onStatusChange() } catch {} }
@@ -277,6 +333,8 @@ export function createAntigravityEngineAdapter(options = {}) {
       residentLimit: limits.residentLimit,
       idleTimeoutMs: limits.idleTimeoutMs,
       models: effectiveModels(),
+      resume: runtimeResumeSnapshot(),
+      mcp: runtimeMcpSnapshot(),
       disposed,
     })
   }
@@ -384,10 +442,23 @@ export function createAntigravityEngineAdapter(options = {}) {
           cwd: session.spec.cwd,
         })
         if (routed.response) {
+          if (routed.autoApproved) {
+            permissionTelemetry.autoApprovedReadOnlyMcp++
+            emitLog('[egdesk-codex-bridge] antigravity mcp permission outcome=auto_approved')
+            statusChanged()
+          } else if (routed.denied) {
+            const reason = safeReasonToken(routed.reason)
+            permissionTelemetry.autoDenied++
+            permissionTelemetry.lastDeniedReason = reason
+            if (session.activeTurn) session.activeTurn.permissionDenialKind = 'autoDenied'
+            emitLog(`[egdesk-codex-bridge] antigravity permission outcome=auto_denied reason=${reason}`)
+            statusChanged()
+          }
           try { proc.client.respond(message.id, routed.response) } catch {}
           return
         }
         if (routed.serverRequest) {
+          permissionTelemetry.routed++
           clearIdle(session)
           deliver('serverRequest', routed.serverRequest)
         }
@@ -637,6 +708,7 @@ export function createAntigravityEngineAdapter(options = {}) {
       const supportsLoad = Boolean(proc.client.info()?.supportsLoadSession)
 
       if (!supportsLoad && !resumeFallbackEnabled) {
+        emitLog('[egdesk-codex-bridge] antigravity resume mode=unavailable fallbackReason=load_session_unsupported')
         await proc.client.close({ graceMs: 0 }).catch(() => {})
         throw definite(chatError('THREAD_RESUME_UNAVAILABLE', 'This Antigravity server does not support session/load; start a new conversation', 409))
       }
@@ -718,6 +790,7 @@ export function createAntigravityEngineAdapter(options = {}) {
             throw definite(engineError('ENGINE_LOGIN_REQUIRED', classified.message), classified.code)
           }
           if (!resumeFallbackEnabled) {
+            emitLog('[egdesk-codex-bridge] antigravity resume mode=unavailable fallbackReason=load_session_failed')
             session.proc = null
             releaseProcMcp(proc)
             await proc.client.close({ graceMs: 0 }).catch(() => {})
@@ -780,6 +853,7 @@ export function createAntigravityEngineAdapter(options = {}) {
 
       rememberSession(session)
       session.lastUsedAt = now()
+      recordResumeOutcome(session.resumeMode, session.fallbackReason)
       scheduleIdle(session)
       statusChanged()
       return {
@@ -832,7 +906,7 @@ export function createAntigravityEngineAdapter(options = {}) {
       session.pendingResumeSummary = null
 
       const turnId = String(randomUUID()).toLowerCase()
-      const turn = { turnId, interruptRequested: false }
+      const turn = { turnId, interruptRequested: false, permissionDenialKind: null }
       session.activeTurn = turn
       session.lastUsedAt = now()
 
@@ -845,9 +919,18 @@ export function createAntigravityEngineAdapter(options = {}) {
         session.activeTurn = null
         session.lastUsedAt = now()
         clearSettle(session)
+        if (proc.broker.size() > 0) {
+          for (const notification of proc.broker.abortAll()) deliver('notification', notification)
+        }
         const cancelled = turn.interruptRequested || result?.stopReason === 'cancelled'
+        const fallbackMessage = !cancelled && turn.permissionDenialKind
+          ? (turn.permissionDenialKind === 'autoDenied'
+            ? ANTIGRAVITY_USER_MESSAGES.permissionAutoDenied
+            : ANTIGRAVITY_USER_MESSAGES.permissionDeclined)
+          : null
         for (const event of session.translator.finishTurn({
           status: cancelled ? 'interrupted' : 'completed',
+          fallbackMessage,
         })) deliver('notification', event)
         scheduleIdle(session)
       }, error => {
@@ -855,6 +938,9 @@ export function createAntigravityEngineAdapter(options = {}) {
         session.activeTurn = null
         session.lastUsedAt = now()
         clearSettle(session)
+        if (proc.broker.size() > 0) {
+          for (const notification of proc.broker.abortAll()) deliver('notification', notification)
+        }
         if (turn.interruptRequested) {
           for (const event of session.translator.finishTurn({ status: 'interrupted' })) deliver('notification', event)
           scheduleIdle(session)
@@ -901,7 +987,16 @@ export function createAntigravityEngineAdapter(options = {}) {
       try {
         proc.client.respond(answer.acpReqId, answer.response)
       } catch { return false }
+      if (answer.decision === 'accept') permissionTelemetry.approved++
+      else if (answer.decision === 'decline') permissionTelemetry.declined++
+      else permissionTelemetry.cancelled++
+      if (answer.decision !== 'accept' && session.activeTurn && (!answer.turnId || session.activeTurn.turnId === answer.turnId)) {
+        session.activeTurn.permissionDenialKind = 'declined'
+      }
+      emitLog(`[egdesk-codex-bridge] antigravity permission outcome=${safeReasonToken(answer.decision)}`)
+      if (answer.resolvedNotification) deliver('notification', answer.resolvedNotification)
       if (!session.activeTurn) scheduleIdle(session)
+      statusChanged()
       return true
     },
 
@@ -938,6 +1033,8 @@ export function createAntigravityEngineAdapter(options = {}) {
       residentProcesses: liveCount(),
       activeTurns: [...sessions.values()].filter(session => session.activeTurn).length,
       deniedPermissions: [...sessions.values()].flatMap(session => session.proc?.broker.deniedLog() || []),
+      resume: runtimeResumeSnapshot(),
+      mcp: runtimeMcpSnapshot(),
     }),
   }
 }

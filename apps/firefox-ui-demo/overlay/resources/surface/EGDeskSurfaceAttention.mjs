@@ -50,7 +50,10 @@ export function noteChatEvent(model, event, context = {}) {
   const reason = attentionReason(event, context);
   if (!reason) {
     // The person answered here; that run no longer waits.
-    if (['approval.resolved', 'userInput.resolved'].includes(event.event)
+    const isResolved = ['approval.resolved', 'userInput.resolved'].includes(event.event);
+    const isAntigravityEnded = event.engineId === 'antigravity'
+      && ['run.completed', 'run.unavailable'].includes(event.event);
+    if ((isResolved || isAntigravityEnded)
       && current.some(item => item.runId === runId && (item.reason === 'approval' || item.reason === 'input'))) {
       return Object.freeze({ items: Object.freeze(current.filter(item => item.runId !== runId)) });
     }

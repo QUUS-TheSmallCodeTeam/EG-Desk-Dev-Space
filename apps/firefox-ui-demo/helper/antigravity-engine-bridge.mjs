@@ -33,11 +33,13 @@ export function createAntigravityBridgeWiring({
   getDeskStore = () => null,
   getScreenSnapshot = () => null,
   cardReader = null,
+  log = line => console.log(line),
   mcpServerOptions = {},
   adapterOptions = {},
 } = {}) {
   if (!isAntigravityEngineEnabled(env)) return null
 
+  const safeLog = typeof log === 'function' ? log : () => {}
   const resumeEnabled = isAntigravityResumeEnabled(env)
   const mcpEnabled = isAntigravityMcpEnabled(env)
   const cardMcpServer = mcpEnabled
@@ -47,6 +49,14 @@ export function createAntigravityBridgeWiring({
           getScreenSnapshot,
         }),
         ...mcpServerOptions,
+        onEvent: event => {
+          const parts = ['[egdesk-codex-bridge] antigravity mcp', `event=${event?.kind || 'unknown'}`, `outcome=${event?.outcome || 'unknown'}`]
+          if (event?.tool) parts.push(`tool=${event.tool}`)
+          if (event?.reason) parts.push(`reason=${event.reason}`)
+          try { safeLog(parts.join(' ')) } catch {}
+          try { mcpServerOptions.onEvent?.(event) } catch {}
+          try { onStatusChange() } catch {}
+        },
       })
     : null
 
@@ -66,6 +76,7 @@ export function createAntigravityBridgeWiring({
     resolveDefaultCwd,
     env,
     onStatusChange,
+    log: safeLog,
     ...(resumeEnabled ? {
       resumeFallbackEnabled: true,
       readPriorMessages: (clientThreadId, opts) => readPriorMessagesFromStore(getChatStore?.(), clientThreadId, opts),

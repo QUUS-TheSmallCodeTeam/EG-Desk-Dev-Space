@@ -539,6 +539,7 @@ export function createAntigravityCardMcpServer({
   port = 0,
   nodePath = process.execPath,
   stdioScriptPath = DEFAULT_STDIO_SCRIPT,
+  onEvent = null,
   limits = {},
 } = {}) {
   if (host !== '127.0.0.1') {
@@ -551,9 +552,14 @@ export function createAntigravityCardMcpServer({
     initialize: 0,
     toolsList: 0,
     toolsCall: 0,
+    allowed: 0,
     toolCallsByName: { egdesk_list_cards: 0, egdesk_read_card: 0 },
     rejected: 0,
     authFailed: 0,
+  }
+  const notify = event => {
+    if (typeof onEvent !== 'function') return
+    try { onEvent(event) } catch {}
   }
 
   let httpServer = null
@@ -610,11 +616,13 @@ export function createAntigravityCardMcpServer({
       const toolName = typeof params?.name === 'string' ? params.name : ''
       if (!ANTIGRAVITY_CARD_MCP_TOOL_NAMES.includes(toolName)) {
         stats.rejected++
+        notify({ kind: 'tool_call', outcome: 'rejected', reason: 'unknown_tool' })
         return rpcErr(id, INVALID_PARAMS, `Unknown or non-read-only tool: ${publicText(toolName, 64)}`)
       }
       const args = params?.arguments === undefined ? {} : params.arguments
       if (!plainObject(args)) {
         stats.rejected++
+        notify({ kind: 'tool_call', outcome: 'rejected', tool: toolName, reason: 'invalid_args' })
         return rpcErr(id, INVALID_PARAMS, 'Tool arguments must be a JSON object')
       }
       stats.toolsCall++
@@ -624,8 +632,11 @@ export function createAntigravityCardMcpServer({
         if (toolName === 'egdesk_list_cards') {
           if (Object.keys(args).length > 0) {
             stats.rejected++
+            notify({ kind: 'tool_call', outcome: 'rejected', tool: toolName, reason: 'invalid_args' })
             return rpcErr(id, INVALID_PARAMS, 'egdesk_list_cards takes no arguments')
           }
+          stats.allowed++
+          notify({ kind: 'tool_call', outcome: 'allowed', tool: toolName })
           const listed = await cardReader.listCards(sessionContext)
           return rpcOk(id, {
             content: [{ type: 'text', text: JSON.stringify(listed) }],
@@ -635,8 +646,11 @@ export function createAntigravityCardMcpServer({
           const keys = Object.keys(args)
           if (keys.some(k => k !== 'cardId') || typeof args.cardId !== 'string' || !args.cardId.trim() || args.cardId.length > L.maxCardIdChars) {
             stats.rejected++
+            notify({ kind: 'tool_call', outcome: 'rejected', tool: toolName, reason: 'invalid_args' })
             return rpcErr(id, INVALID_PARAMS, 'egdesk_read_card requires a valid cardId string')
           }
+          stats.allowed++
+          notify({ kind: 'tool_call', outcome: 'allowed', tool: toolName })
           const read = await cardReader.readCard(args.cardId, sessionContext)
           const body = read && Object.hasOwn(read, 'body') ? read.body : read
           const isError = read?.isError === true
@@ -682,6 +696,7 @@ export function createAntigravityCardMcpServer({
           const allowedHosts = new Set([`127.0.0.1:${listeningPort}`, `localhost:${listeningPort}`])
           if (!allowedHosts.has(hostHeader)) {
             stats.authFailed++
+            notify({ kind: 'auth', outcome: 'rejected', reason: 'forbidden_host' })
             send(403, { error: 'Forbidden host' })
             return
           }
@@ -693,6 +708,7 @@ export function createAntigravityCardMcpServer({
           const matched = matchSession(req.headers[ANTIGRAVITY_CARD_MCP_HEADER.toLowerCase()])
           if (!matched) {
             stats.authFailed++
+            notify({ kind: 'auth', outcome: 'rejected', reason: 'invalid_session' })
             send(403, { error: 'Invalid or expired MCP session' })
             return
           }

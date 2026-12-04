@@ -43,7 +43,7 @@ import { mcpControlKind, nativeMcpServerKind, strongerControlKind } from './code
 import { DEFAULT_COMPUTER_CONTROL_POLICY, loadComputerControlOffOverrides, normalizeComputerControlPolicy, verifyComputerControlOff } from './codex-computer-control.mjs'
 import { RunOutputStore } from './codex-run-outputs.mjs'
 import { claudeRpcThreadId } from './claude-engine-adapter.mjs'
-import { antigravityRpcThreadId } from './antigravity-engine-adapter.mjs'
+import { ANTIGRAVITY_USER_MESSAGES, antigravityRpcThreadId } from './antigravity-engine-adapter.mjs'
 import { isAntigravityResumeEnabled } from './antigravity-engine-auth.mjs'
 import { readPriorMessagesFromStore } from './antigravity-engine-resume.mjs'
 import { CLAUDE_RATE_LIMIT_WINDOWS } from './claude-stream-translate.mjs'
@@ -10103,9 +10103,13 @@ export class CodexChatRuntime {
     run.truncated ||= Boolean(turn.truncated)
     if (turn.itemsView === 'full') run.historyComplete = true
     this.cancelComputerElicitations(run)
+    const remainingAntigravityApprovals = this.runEngine(run) === 'antigravity'
+      ? run.pendingApprovals.map(item => item.approvalId).filter(Boolean)
+      : []
     for (const [id, approval] of this.pendingApprovals) if (approval.conversationId === run.conversationId && approval.runId === run.runId) this.pendingApprovals.delete(id)
     for (const [id, pending] of this.dynamicRequestProviders) if (pending.run === run) this.dynamicRequestProviders.delete(id)
     run.pendingApprovals = []
+    for (const approvalId of remainingAntigravityApprovals) this.emit(run, 'approval.resolved', { approvalId })
     this.clearUserInputs(run)
     // Child Agents may keep running after this turn; do not invent their outcome.
     for (const row of run.subAgents || []) row.parentEnded = true
@@ -10115,7 +10119,12 @@ export class CodexChatRuntime {
     this.emit(run, 'run.completed', { status: run.status, stopRequested: run.stopRequested, stopConfirmed: run.stopConfirmed, error: run.error })
     this.advanceBoardChain(run)
     if (run.status === 'completed') this.emitLegacy({ type: 'assistant-complete', conversationId: run.conversationId, messageId: run.answerId })
-    else this.emitLegacy({ type: 'assistant-error', conversationId: run.conversationId, messageId: run.answerId, error: run.error?.message || 'Codex response was interrupted.' })
+    else this.emitLegacy({
+      type: 'assistant-error',
+      conversationId: run.conversationId,
+      messageId: run.answerId,
+      error: run.error?.message || (this.runEngine(run) === 'antigravity' ? ANTIGRAVITY_USER_MESSAGES.interrupted : 'Codex response was interrupted.'),
+    })
   }
 
   // True while a send would be refused or queued behind other work: a request
