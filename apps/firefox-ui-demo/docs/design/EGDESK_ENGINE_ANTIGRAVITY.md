@@ -16,7 +16,7 @@ EG-Desk의 기존 대화 엔진(Codex, Claude)에 이어 세 번째 대화 엔�
 출처: <https://antigravity.google/terms> (Antigravity Additional Terms §6)
 
 ### 허용 범위
-1. **수정하지 않은 공식 하네스를 지원 인터페이스로 감싸기**: 공식 `agy` 바이너리(1.5.24 이상, 기본 탐색 경로 `/Users/minsoocha/.local/bin/agy`)를 그대로 실행하고 공식 `agy acp` stdio JSON-RPC 2.0 프로토콜로 제3자 UI(EG-Desk)에 연결한다.
+1. **수정하지 않은 공식 하네스를 지원 인터페이스로 감싸기**: 공식 `agy` 바이너리(1.5.24 이상, 기본 탐색 경로 `~/.local/bin/agy`)를 그대로 실행하고 공식 `agy acp` stdio JSON-RPC 2.0 프로토콜로 제3자 UI(EG-Desk)에 연결한다.
 2. **공식 CLI/확장 인터페이스 사용**: `agy --version`, `agy models`, `agy acp`, `agy acp --login`(터미널 로그인) 및 향후 공식 MCP 서버 확장(`session/new.mcpServers`)만 사용한다.
 
 ### 금지 범위 및 코드상 강제 경계
