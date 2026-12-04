@@ -11982,7 +11982,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   flex-shrink: 0;
 }
 .egd-ontology-mapv2-refresh-btn:disabled {
-  opacity: 0.6;
+  opacity: var(--egd-opacity-disabled);
   cursor: default;
 }
 .egd-ontology-mapv2-rooms {
