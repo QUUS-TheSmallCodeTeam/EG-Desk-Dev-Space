@@ -182,7 +182,8 @@ test('with the look off nothing applies: outside the look the file equals the ba
   const base = gitFile(BASE_COMMIT, CSS_REL);
   if (base === null) { t.diagnostic('base commit not available: static comparison skipped'); return; }
   assert.ok(!base.includes('V9-FOCUSALL'));
-  assert.equal(css.slice(0, css.indexOf(LOOK_BEGIN)), base.slice(0, base.indexOf(LOOK_BEGIN)), 'before the look');
+  const stripFlags = src => src.replace(/\n?^[ \t]*\/\* EGD-FLAG-BEGIN (EGDESK_[A-Z0-9_]+) \*\/\n[\s\S]*?^[ \t]*\/\* EGD-FLAG-END \1 \*\/\n?/gm, '');
+  assert.equal(stripFlags(css.slice(0, css.indexOf(LOOK_BEGIN))), stripFlags(base.slice(0, base.indexOf(LOOK_BEGIN))), 'before the look');
   assert.equal(css.slice(css.indexOf(LOOK_END)), base.slice(base.indexOf(LOOK_END)), 'after the look');
   const baseLanes = new Map(v9Blocks(base).map(b => [b.name, b.text]));
   for (const name of ['CHATHEAD', 'COMPOSER', 'CHIPS', 'TOPBAR', 'MEMOCARD', 'ONTOCARD', 'REVEAL']) assert.equal(lanes.find(b => b.name === name).text, baseLanes.get(name), `${name} is not edited by this lane`);

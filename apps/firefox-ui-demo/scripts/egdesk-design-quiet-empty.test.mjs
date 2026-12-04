@@ -181,9 +181,10 @@ test('off is the base: stylesheet and terminal.html minus this flag\'s blocks ar
   // Round n: marked V9 design blocks (canonical look, after v8) are not this flag's business either; each goes with the blank line before it (same pattern as egdesk-design-v8.test.mjs).
   // Lane TERM: the frame page's V9 block is indented inside <style>, so leading spaces are allowed.
   const v9Blocks = /\n[ \t]*\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\/\n/g
-  const stripAll = text => strip(text).replace(allBlocks, '').replace(v9Blocks, '')
-  assert.equal(stripAll(css), baseFile('overlay/CSS/eg-desk-surface.uc.css').replace(allBlocks, ''))
-  assert.equal(stripAll(terminalHtml), baseFile('overlay/resources/terminal.html').replace(allBlocks, ''))
+  const norm = text => text.replace(/\n{3,}/g, '\n\n')
+  const stripAll = text => norm(strip(text).replace(allBlocks, '').replace(v9Blocks, ''))
+  assert.equal(stripAll(css), norm(baseFile('overlay/CSS/eg-desk-surface.uc.css').replace(allBlocks, '')))
+  assert.equal(stripAll(terminalHtml), norm(baseFile('overlay/resources/terminal.html').replace(allBlocks, '')))
 })
 
 // ---- screen wiring ----

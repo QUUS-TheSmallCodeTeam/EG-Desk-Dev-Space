@@ -149,7 +149,8 @@ test('with the look off nothing applies: outside the block the stylesheet is the
   catch { return t.skip('base commit not in this checkout'); }
   assert.equal(base.includes('DURTOKENS'), false);
   const baseBegin = base.indexOf(LOOK_BEGIN), baseEnd = base.lastIndexOf(LOOK_END);
-  assert.ok(css.slice(0, lookBegin) === base.slice(0, baseBegin), 'before the look: the base bytes');
+  const stripFlags = src => src.replace(/\n?^[ \t]*\/\* EGD-FLAG-BEGIN (EGDESK_[A-Z0-9_]+) \*\/\n[\s\S]*?^[ \t]*\/\* EGD-FLAG-END \1 \*\/\n?/gm, '');
+  assert.ok(stripFlags(css.slice(0, lookBegin)) === stripFlags(base.slice(0, baseBegin)), 'before the look: the base bytes');
   assert.ok(css.slice(lookEnd) === base.slice(baseEnd), 'after the look: the base bytes');
   const strip = src => src.replace(V9, '').replace(/\n{2,}/g, '\n\n');
   assert.ok(strip(css.slice(lookBegin, lookEnd)) === strip(base.slice(baseBegin, baseEnd)), 'inside the look: only V9 blocks differ');

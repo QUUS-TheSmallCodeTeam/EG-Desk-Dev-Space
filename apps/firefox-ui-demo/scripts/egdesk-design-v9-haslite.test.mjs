@@ -79,6 +79,7 @@ test('static off-identity: outside the HASLITE block the CSS equals the base', t
   const css = read(CSS_REL);
   const cut = text => text.includes(BEGIN) ? text.slice(0, text.indexOf(BEGIN)) + text.slice(text.indexOf(END) + END.length) : text;
   // other lanes insert blocks before REVEAL; compare the part before the look's tail blocks and the base-only region
-  const head = text => text.slice(0, text.indexOf('/* EGD-DESIGN-V9-RCPTACTOR-BEGIN */'));
+  const stripFlags = src => src.replace(/\n?^[ \t]*\/\* EGD-FLAG-BEGIN (EGDESK_[A-Z0-9_]+) \*\/\n[\s\S]*?^[ \t]*\/\* EGD-FLAG-END \1 \*\/\n?/gm, '');
+  const head = text => stripFlags(text.slice(0, text.indexOf('/* EGD-DESIGN-V9-RCPTACTOR-BEGIN */')));
   assert.equal(head(cut(css)), head(base));
 });

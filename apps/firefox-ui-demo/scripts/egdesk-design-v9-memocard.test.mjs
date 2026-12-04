@@ -164,7 +164,8 @@ test('look off: bytes outside the block (stylesheet) and outside the helper and 
   const baseCss = baseFile('overlay/CSS/eg-desk-surface.uc.css'), baseJs = baseFile('overlay/JS/eg-desk-surface.uc.js');
   if (baseCss === null || baseJs === null) return t.skip('base commit not reachable');
   const lookBegin = css.indexOf(LOOK_BEGIN);
-  assert.equal(css.slice(0, lookBegin), baseCss.slice(0, baseCss.indexOf(LOOK_BEGIN)), 'before the look: the base bytes');
+  const stripFlags = src => src.replace(/\n?^[ \t]*\/\* EGD-FLAG-BEGIN (EGDESK_[A-Z0-9_]+) \*\/\n[\s\S]*?^[ \t]*\/\* EGD-FLAG-END \1 \*\/\n?/gm, '');
+  assert.equal(stripFlags(css.slice(0, lookBegin)), stripFlags(baseCss.slice(0, baseCss.indexOf(LOOK_BEGIN))), 'before the look: the base bytes');
   assert.doesNotMatch(css.slice(0, lookBegin), /egd-memo-ask-who|egd-memo-ask-fact|egdv-v9-memo/);
   assert.equal(css.slice(lookBegin, css.indexOf(V8_END)), baseCss.slice(baseCss.indexOf(LOOK_BEGIN), baseCss.indexOf(V8_END)), 'inside the look up to the end of v8: the base bytes');
   assert.equal(noV9(css.slice(css.indexOf(V8_END))), noV9(baseCss.slice(baseCss.indexOf(V8_END))), 'after v8 only marked V9 blocks were added');
