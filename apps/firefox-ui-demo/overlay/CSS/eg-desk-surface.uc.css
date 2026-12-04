@@ -12368,10 +12368,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   background: var(--egd-hover);
   color: var(--egd-on-surface);
 }
-:root.egd-desk-reveal-transition.egd-desk-chrome-enter-from #egd-desk-rail,
-:root.egd-desk-reveal-transition.egd-desk-chrome-enter-from #egd-dock,
-:root.egd-desk-reveal-transition.egd-desk-chrome-enter-from #egd-preset-bag,
-:root.egd-desk-reveal-transition.egd-desk-chrome-enter-from #egd-zoom-indicator {
+:root.egd-desk-reveal-transition.egd-desk-chrome-enter-from :is(#egd-desk-rail, #egd-dock, #egd-preset-bag, #egd-zoom-indicator) {
   opacity: 0;
   pointer-events: none;
   transition: none;
