@@ -160,6 +160,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_SCREEN_CONTEXT', 'EGDESK_SCREEN_TWO_STEP', 'EGDESK_SCREEN_CODE_AREA', 'EGDESK_SCREEN_MAP_FILE', 'EGDESK_SCREEN_MAP_ROOT', // round m (L171): the screen -> code -> data walk of the decision model and its map file, default off
            'EGDESK_DESIGN_LOOSE_GRID', // plan B3: looser overview on the screen only (tile gaps, Board frame as space), default off
            'EGDESK_DESK_REVEAL_TRANSITION', // W1: continuous zoom-out reveal from focused Browser to Desk (screen only), default off
+           'EGDESK_DESK_OBJECT_PHYSICS', // W3: desk object physics (free placement default, drag lift/inert/settle, direct relation lines; screen only), default off
            'EGDESK_DESIGN_ARRANGE_GAP', // lane GAP: wider clear space for arranging actions on the screen only (saved coordinates untouched), default off
            'EGDESK_DESIGN_HEADER_ONE', // round n (lane HDR): one-line card head through a capability (screen only), default off
            'EGDESK_DESIGN_VIRTUAL', // round m (L187): the 'virtual' look on through the capability, default off
