@@ -6678,6 +6678,494 @@
     return deskRevealCommit({ preserveCamera: true, reduced: prefersReducedMotion() });
   }
   // EGD-DESIGN-V9-DESKREVEAL-JS-END
+  // EGD-DESIGN-V9-DESKPHYSICS-JS-BEGIN (W3; flag EGDESK_DESK_OBJECT_PHYSICS, capability deskObjectPhysics, default off):
+  const deskPhysics = {
+    enabled: false,
+    userExplicitSnap: false,
+    installed: false,
+    viewport: null,
+    layer: null,
+    drag: null,
+    hoveredId: null,
+    settleTimers: new Map(),
+    relationLayer: null,
+    relationNodes: new Map(),
+    relationRemoveTimers: new Map(),
+    relationRaf: 0,
+    snapToggleButton: null,
+  };
+  const DESK_PHYSICS_HEADER_SEL = '.egd-card-header, .egd-chat-card-header';
+  const DESK_PHYSICS_NO_DRAG_SEL = 'input, button, textarea, select, .egd-card-dot, [data-no-window-drag], .egd-desk-window-toolbar';
+  function deskObjectPhysicsOn() {
+    return deskPhysics.enabled === true && typeof MemoLink !== 'undefined' && typeof MemoLink?.deskObjectPhysicsEnabled === 'function';
+  }
+  function deskPhysicsBeforeSetSnap(enabled, { persist = true } = {}) {
+    if (!deskObjectPhysicsOn()) return enabled;
+    const res = MemoLink.resolveDeskPhysicsSnap({
+      enabled: true,
+      requested: enabled,
+      persist,
+      userExplicit: deskPhysics.userExplicitSnap,
+    });
+    deskPhysics.userExplicitSnap = res.userExplicit;
+    return res.snap;
+  }
+  function deskPhysicsAfterSyncSnapToggle(button) {
+    if (button) deskPhysics.snapToggleButton = button;
+    const btn = button || deskPhysics.snapToggleButton;
+    if (!btn || !deskObjectPhysicsOn()) return;
+    const on = state.canvasSnapEnabled !== false;
+    const title = on ? MemoLink.DESK_OBJECT_PHYSICS_TEXT.snapOnTitle : MemoLink.DESK_OBJECT_PHYSICS_TEXT.snapOffTitle;
+    btn.title = title;
+    btn.setAttribute?.('aria-label', title);
+  }
+  function deskPhysicsClearSettle(card) {
+    if (!card) return;
+    const prev = deskPhysics.settleTimers.get(card);
+    if (prev) { try { window.clearTimeout(prev); } catch {} deskPhysics.settleTimers.delete(card); }
+    card.classList?.remove?.(MemoLink.DESK_CARD_SETTLING_CLASS);
+  }
+  function deskPhysicsMarkInert(card, list) {
+    if (!card?.children) return;
+    const header = card.querySelector?.(DESK_PHYSICS_HEADER_SEL) || null;
+    for (const child of Array.from(card.children)) {
+      if (!child || child === header) continue;
+      if (header && typeof child.contains === 'function' && child.contains(header)) continue;
+      if (child.classList?.contains?.('egd-card-resize-hit') || child.classList?.contains?.('egd-semantic-proxy')) continue;
+      if (child.inert === true) continue;
+      child.inert = true;
+      list.push(child);
+    }
+  }
+  function deskPhysicsActivateDragVisuals(drag) {
+    if (!drag || drag.visualsActive || drag.mode !== 'move') return;
+    drag.visualsActive = true;
+    document.documentElement?.classList?.add?.(MemoLink.DESK_DRAG_ACTIVE_CLASS);
+    for (const card of drag.cards) {
+      if (!card?.isConnected) continue;
+      deskPhysicsClearSettle(card);
+      card.classList?.add?.(MemoLink.DESK_CARD_DRAGGING_CLASS);
+      deskPhysicsMarkInert(card, drag.inertNodes);
+    }
+  }
+  function deskPhysicsPokeSnap(card) {
+    if (!card?.style) return;
+    const next = card.style.getPropertyValue('--egd-physics-snap-tick') === '1' ? '2' : '1';
+    try { card.style.setProperty('--egd-physics-snap-tick', next); } catch {}
+  }
+  function deskPhysicsSyncTempSnap(shiftKey, altKey) {
+    const drag = deskPhysics.drag;
+    if (!drag || !deskObjectPhysicsOn()) return false;
+    const baseSnap = drag.tempSnap ? drag.savedSnap : (state.canvasSnapEnabled !== false);
+    const want = MemoLink.shouldTempSnapDuringDrag({
+      physicsOn: true,
+      dragging: true,
+      snapEnabled: baseSnap,
+      shiftKey: shiftKey === true,
+      altKey: altKey === true,
+    });
+    if (want && !drag.tempSnap) {
+      drag.tempSnap = true;
+      drag.savedSnap = state.canvasSnapEnabled;
+      state.canvasSnapEnabled = true;
+      deskPhysicsPokeSnap(drag.card);
+      return true;
+    }
+    if (!want && drag.tempSnap) {
+      drag.tempSnap = false;
+      state.canvasSnapEnabled = drag.savedSnap;
+      deskPhysicsPokeSnap(drag.card);
+      return true;
+    }
+    return want;
+  }
+  function deskPhysicsHandleShiftKey(down, ev) {
+    if (!deskObjectPhysicsOn() || !deskPhysics.drag) return false;
+    deskPhysicsSyncTempSnap(down === true, !!ev?.altKey);
+    return down === true;
+  }
+  function deskPhysicsBeginDrag(card, mode, ev, { isOutlineProxy = false } = {}) {
+    if (!deskObjectPhysicsOn() || !card?.id || isCardFullscreen(card)) return false;
+    if (deskPhysics.drag) {
+      if (deskPhysics.drag.card === card && deskPhysics.drag.mode === mode) return true;
+      deskPhysicsEndDrag();
+    }
+    const groupIds = mode === 'move' && typeof CanvasLayout?.expandCanvasGroupSelection === 'function'
+      ? CanvasLayout.expandCanvasGroupSelection(state.canvasGroups, [card.id]) : [card.id];
+    const cards = [card];
+    const seen = new Set([card]);
+    for (const id of groupIds) {
+      const node = document.getElementById(id);
+      if (node && node.isConnected && !seen.has(node) && !isCardFullscreen(node)) {
+        seen.add(node);
+        cards.push(node);
+      }
+    }
+    const drag = {
+      card,
+      mode,
+      cards,
+      inertNodes: [],
+      visualsActive: false,
+      isOutlineProxy,
+      moved: false,
+      startX: Number(ev?.clientX) || 0,
+      startY: Number(ev?.clientY) || 0,
+      tempSnap: false,
+      savedSnap: state.canvasSnapEnabled,
+    };
+    deskPhysics.drag = drag;
+    if (mode === 'move' && !isOutlineProxy) deskPhysicsActivateDragVisuals(drag);
+    deskPhysicsScheduleRelations();
+    return true;
+  }
+  function deskPhysicsEndDrag() {
+    const drag = deskPhysics.drag;
+    if (!drag) return false;
+    deskPhysics.drag = null;
+    if (drag.tempSnap) {
+      drag.tempSnap = false;
+      state.canvasSnapEnabled = drag.savedSnap;
+      deskPhysicsPokeSnap(drag.card);
+    }
+    try { drag.card?.style?.removeProperty?.('--egd-physics-snap-tick'); } catch {}
+    for (const node of drag.inertNodes) {
+      try { node.inert = false; } catch {}
+    }
+    drag.inertNodes.length = 0;
+    document.documentElement?.classList?.remove?.(MemoLink.DESK_DRAG_ACTIVE_CLASS);
+    const reduced = prefersReducedMotion();
+    for (const card of drag.cards) {
+      if (!card?.classList) continue;
+      card.classList.remove(MemoLink.DESK_CARD_DRAGGING_CLASS);
+      if (drag.visualsActive && !reduced && card.isConnected && !isCardFullscreen(card)) {
+        deskPhysicsClearSettle(card);
+        card.classList.add(MemoLink.DESK_CARD_SETTLING_CLASS);
+        const timer = window.setTimeout(() => {
+          deskPhysics.settleTimers.delete(card);
+          card.classList?.remove?.(MemoLink.DESK_CARD_SETTLING_CLASS);
+        }, MemoLink.DESK_SETTLE_MS + 30);
+        deskPhysics.settleTimers.set(card, timer);
+      }
+    }
+    deskPhysicsScheduleRelations();
+    return true;
+  }
+  function deskPhysicsResolveChatCardForSource(source, layer) {
+    if (!source || !layer) return null;
+    const chatId = state.codex?.chatCardEntityId;
+    const mainChat = chatId ? document.getElementById(chatId) : null;
+    if (mainChat?.isConnected && mainChat.parentNode === layer && !mainChat.hidden && !isCardFullscreen(mainChat)) {
+      return mainChat.id;
+    }
+    const firstChat = layer.querySelector?.(':scope > .egd-chat-card');
+    if (firstChat?.id && !firstChat.hidden && !isCardFullscreen(firstChat)) return firstChat.id;
+    return null;
+  }
+  function deskPhysicsCollectCards(layer) {
+    if (!layer?.querySelectorAll) return [];
+    const cards = Array.from(layer.querySelectorAll(':scope > .egd-canvas-card'))
+      .filter(card => card?.isConnected && card.id && !card.hidden && !card.dataset?.closeState && !isCardFullscreen(card));
+    const activeThread = typeof getCodexThreadById === 'function' ? getCodexThreadById(state.codex, state.codex?.activeThreadId) : null;
+    return cards.map(card => {
+      const rect = persistentEntityGeometry(card);
+      const item = { id: card.id, kind: card.dataset?.deskWindowKind || '', rect };
+      if (card._memoRecord) {
+        if (card.dataset?.memoAnchor === 'attached' && card._memoRecord.anchor?.kind === 'card') {
+          item.memoAnchorCardId = card._memoRecord.anchor.cardId || null;
+        }
+        if (Array.isArray(card._memoRecord.links) && card._memoRecord.links.length) {
+          item.memoLinkIds = card._memoRecord.links.map(l => l?.targetViewId).filter(Boolean);
+        }
+      }
+      if (card._resultRecord) {
+        if (card._resultRecord.source) item.resultChatCardId = deskPhysicsResolveChatCardForSource(card._resultRecord.source, layer);
+        if (Array.isArray(card._resultRecord.artifacts) && card._resultRecord.artifacts.length) {
+          item.resultFilePaths = card._resultRecord.artifacts.map(a => a?.target?.path).filter(Boolean);
+        }
+      }
+      if (card._inputReference) {
+        const localRef = card._inputReference.localSource?.sourceRef;
+        if (localRef?.viewId) item.evidenceSourceViewId = localRef.viewId;
+        if (localRef?.path) item.evidenceSourcePath = localRef.path;
+        if (localRef?.uri) item.evidenceSourceUri = localRef.uri;
+        if (card._inputReference.conversationId || card._inputReference.threadId || card._inputReference.sourceId) {
+          item.evidenceChatCardId = deskPhysicsResolveChatCardForSource(card._inputReference, layer);
+        }
+      }
+      if (card.classList?.contains?.('egd-file-card')) {
+        item.filePath = card._fileView?.snapshot?.()?.path || card._fileRecord?.path || card._sourceRef?.path || null;
+      }
+      if (card.classList?.contains?.('egd-browser-card')) {
+        item.browserUri = card._browserState?.uri || card._sourceRef?.uri || null;
+      }
+      if (card.classList?.contains?.('egd-chat-card') && activeThread) {
+        const attached = [...(activeThread.inputSources || []), ...(activeThread.briefingInputs || [])];
+        item.chatAttachedViewIds = attached.map(s => s?.sourceRef?.viewId).filter(Boolean);
+        const paths = attached.map(s => s?.sourceRef?.path).filter(Boolean);
+        for (const msg of (activeThread.messages || []).slice(-20)) {
+          for (const art of (msg?.artifacts || [])) if (art?.target?.path) paths.push(art.target.path);
+        }
+        if (paths.length) item.chatArtifactPaths = paths;
+      }
+      return item;
+    });
+  }
+  function deskPhysicsSubjectId(layer) {
+    const valid = id => {
+      if (!id) return null;
+      const node = document.getElementById(id);
+      if (!node?.isConnected || node.parentNode !== layer || node.hidden || node.dataset?.closeState || isCardFullscreen(node)) return null;
+      return node.id;
+    };
+    if (deskPhysics.drag?.card?.id) {
+      const dragged = valid(deskPhysics.drag.card.id);
+      if (dragged) return dragged;
+    }
+    const hovered = valid(deskPhysics.hoveredId);
+    if (hovered) return hovered;
+    return valid(state.activeEntityId);
+  }
+  function deskPhysicsSyncMemoTetherNode(line, subjectId) {
+    if (!line?.dataset) return;
+    if (!subjectId) {
+      if (line.dataset.relationVisible) delete line.dataset.relationVisible;
+      return;
+    }
+    const rootId = line._memoRoot?.id || null;
+    const peerId = line.dataset.kind === 'link' ? line.dataset.targetId : (line._memoRoot?._memoRecord?.anchor?.cardId || null);
+    const match = (rootId && rootId === subjectId) || (peerId && peerId === subjectId);
+    if (match) {
+      if (line.dataset.relationVisible !== 'true') line.dataset.relationVisible = 'true';
+    } else if (line.dataset.relationVisible) {
+      delete line.dataset.relationVisible;
+    }
+  }
+  function deskPhysicsOnMemoTetherSync(root) {
+    if (!deskObjectPhysicsOn() || !root) return;
+    const layer = root.parentNode;
+    if (!layer || layer.id !== 'egd-canvas-layer') return;
+    const subjectId = deskPhysicsSubjectId(layer);
+    if (root._memoTether) deskPhysicsSyncMemoTetherNode(root._memoTether, subjectId);
+    if (root._memoLinkLines) {
+      for (const node of root._memoLinkLines.values()) deskPhysicsSyncMemoTetherNode(node, subjectId);
+    }
+  }
+  function deskPhysicsEnsureRelationLayer(layer) {
+    if (deskPhysics.relationLayer?.isConnected && deskPhysics.relationLayer.parentNode === layer) return deskPhysics.relationLayer;
+    const host = el('div', { id: 'egd-relation-layer', 'aria-hidden': 'true', data: { testid: 'desk-relation-layer' } });
+    const firstCard = layer.querySelector?.(':scope > .egd-canvas-card') || null;
+    if (firstCard) layer.insertBefore(host, firstCard);
+    else layer.appendChild(host);
+    deskPhysics.relationLayer = host;
+    return host;
+  }
+  function deskPhysicsClearRelations({ immediate = false } = {}) {
+    const layer = deskPhysics.layer || document.getElementById('egd-canvas-layer');
+    if (layer?.querySelectorAll) {
+      for (const line of layer.querySelectorAll('.egd-memo-tether')) {
+        if (line.dataset?.relationVisible) delete line.dataset.relationVisible;
+      }
+    }
+    for (const [key, timer] of deskPhysics.relationRemoveTimers) {
+      try { window.clearTimeout(timer); } catch {}
+      deskPhysics.relationRemoveTimers.delete(key);
+    }
+    for (const [key, node] of deskPhysics.relationNodes) {
+      node.remove?.();
+      deskPhysics.relationNodes.delete(key);
+    }
+    if (immediate && deskPhysics.relationLayer) {
+      deskPhysics.relationLayer.remove?.();
+      deskPhysics.relationLayer = null;
+    }
+  }
+  function deskPhysicsSyncRelations() {
+    deskPhysics.relationRaf = 0;
+    const layer = deskPhysics.layer || document.getElementById('egd-canvas-layer');
+    if (!deskObjectPhysicsOn() || !layer) return;
+    const designOn = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    const subjectId = deskPhysicsSubjectId(layer);
+    for (const line of layer.querySelectorAll?.('.egd-memo-tether') || []) {
+      deskPhysicsSyncMemoTetherNode(line, subjectId);
+    }
+    const cards = subjectId ? deskPhysicsCollectCards(layer) : [];
+    const wanted = subjectId && typeof MemoState?.memoTetherSegment === 'function'
+      ? MemoLink.directCardRelations(subjectId, cards, { segment: MemoState.memoTetherSegment, includeMemo: false }) : [];
+    const live = new Set(wanted.map(item => item.key));
+    const reduced = prefersReducedMotion();
+    for (const [key, node] of [...deskPhysics.relationNodes.entries()]) {
+      if (live.has(key) && node.isConnected) continue;
+      if (!node.isConnected || reduced) {
+        node.remove?.();
+        deskPhysics.relationNodes.delete(key);
+        const t = deskPhysics.relationRemoveTimers.get(key);
+        if (t) { try { window.clearTimeout(t); } catch {} deskPhysics.relationRemoveTimers.delete(key); }
+        continue;
+      }
+      if (node.dataset.visible !== 'false') node.dataset.visible = 'false';
+      if (!deskPhysics.relationRemoveTimers.has(key)) {
+        const timer = window.setTimeout(() => {
+          deskPhysics.relationRemoveTimers.delete(key);
+          const cur = deskPhysics.relationNodes.get(key);
+          if (cur && cur.dataset.visible === 'false') {
+            cur.remove?.();
+            deskPhysics.relationNodes.delete(key);
+          }
+        }, MemoLink.DESK_RELATION_OUT_MS + 30);
+        deskPhysics.relationRemoveTimers.set(key, timer);
+      }
+    }
+    if (!wanted.length) return;
+    const host = deskPhysicsEnsureRelationLayer(layer);
+    if (host?.dataset) host.dataset.look = designOn ? 'virtual' : 'classic';
+    for (const item of wanted) {
+      const cancelTimer = deskPhysics.relationRemoveTimers.get(item.key);
+      if (cancelTimer) { try { window.clearTimeout(cancelTimer); } catch {} deskPhysics.relationRemoveTimers.delete(item.key); }
+      let node = deskPhysics.relationNodes.get(item.key);
+      let isNew = false;
+      if (!node?.isConnected) {
+        isNew = true;
+        node = el('div', {
+          class: 'egd-relation-line',
+          'aria-hidden': 'true',
+          data: { testid: 'desk-relation-line', fromId: item.fromId, toId: item.toId, relation: item.relation, visible: reduced ? 'true' : 'false' },
+        });
+        host.appendChild(node);
+        deskPhysics.relationNodes.set(item.key, node);
+      } else {
+        node.dataset.fromId = item.fromId;
+        node.dataset.toId = item.toId;
+        node.dataset.relation = item.relation;
+      }
+      const next = {
+        left: `${item.segment.x1}px`,
+        top: `${item.segment.y1}px`,
+        width: `${item.segment.length}px`,
+        transform: `rotate(${item.segment.angle}deg)`,
+      };
+      for (const k of Object.keys(next)) if (node.style[k] !== next[k]) node.style[k] = next[k];
+      if (isNew && !reduced) {
+        const show = () => { if (node.isConnected && deskPhysics.relationNodes.get(item.key) === node && !deskPhysics.relationRemoveTimers.has(item.key)) node.dataset.visible = 'true'; };
+        try { window.requestAnimationFrame(show); } catch { show(); }
+        window.setTimeout(show, 32);
+      } else {
+        node.dataset.visible = 'true';
+      }
+    }
+  }
+  function deskPhysicsScheduleRelations() {
+    if (!deskObjectPhysicsOn()) return;
+    if (deskPhysics.relationRaf) return;
+    try {
+      deskPhysics.relationRaf = window.requestAnimationFrame(deskPhysicsSyncRelations);
+    } catch {
+      deskPhysicsSyncRelations();
+    }
+  }
+  function deskPhysicsOnSelectionChange() {
+    if (!deskObjectPhysicsOn()) return;
+    deskPhysicsScheduleRelations();
+  }
+  function deskPhysicsInstallCanvas(viewport, layer) {
+    deskPhysics.viewport = viewport || null;
+    deskPhysics.layer = layer || null;
+    if (deskPhysics.installed || !viewport || !layer) return;
+    deskPhysics.installed = true;
+    const cardOf = target => {
+      const card = target?.closest?.('.egd-canvas-card') || null;
+      return card && card.parentNode === layer ? card : null;
+    };
+    const onPress = ev => {
+      if (!deskObjectPhysicsOn()) return;
+      if (ev.button !== 0 || ev.isPrimary === false) return;
+      const shiftSelect = ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey;
+      if (state.panModifier || shiftSelect) return;
+      const card = cardOf(ev.target);
+      if (!card?.id || isCardFullscreen(card)) return;
+      const hit = ev.target?.closest?.('.egd-card-resize-hit');
+      if (hit && card.contains(hit)) {
+        deskPhysicsBeginDrag(card, 'resize', ev);
+        return;
+      }
+      const header = ev.target?.closest?.(DESK_PHYSICS_HEADER_SEL);
+      if (header && card.contains(header) && !ev.target?.closest?.(DESK_PHYSICS_NO_DRAG_SEL)) {
+        deskPhysicsBeginDrag(card, 'move', ev);
+        return;
+      }
+      if (card.dataset?.egdSemanticLevel === 'outline' && ev.target?.closest?.('.egd-semantic-proxy')) {
+        deskPhysicsBeginDrag(card, 'move', ev, { isOutlineProxy: true });
+      }
+    };
+    const onMove = ev => {
+      const drag = deskPhysics.drag;
+      if (!drag || !deskObjectPhysicsOn()) return;
+      const dist = Math.hypot((Number(ev.clientX) || 0) - drag.startX, (Number(ev.clientY) || 0) - drag.startY);
+      if (!drag.moved && dist >= (drag.isOutlineProxy ? 4 : 2)) {
+        drag.moved = true;
+        if (!drag.visualsActive && drag.mode === 'move') deskPhysicsActivateDragVisuals(drag);
+        try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
+      }
+      deskPhysicsSyncTempSnap(!!ev.shiftKey, !!ev.altKey);
+      deskPhysicsScheduleRelations();
+    };
+    const onHover = ev => {
+      if (!deskObjectPhysicsOn()) return;
+      const card = cardOf(ev.target);
+      const nextId = card && !isCardFullscreen(card) ? card.id : null;
+      if (nextId !== deskPhysics.hoveredId) {
+        deskPhysics.hoveredId = nextId;
+        deskPhysicsSyncRelations();
+      }
+    };
+    const onLeave = ev => {
+      if (!deskObjectPhysicsOn()) return;
+      const related = cardOf(ev.relatedTarget);
+      const nextId = related && !isCardFullscreen(related) ? related.id : null;
+      if (nextId !== deskPhysics.hoveredId) {
+        deskPhysics.hoveredId = nextId;
+        deskPhysicsSyncRelations();
+      }
+    };
+    window.addEventListener('pointerdown', onPress, true);
+    window.addEventListener('mousedown', onPress, true);
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('mousemove', onMove, true);
+    for (const type of ['pointerup', 'pointercancel', 'mouseup']) window.addEventListener(type, deskPhysicsEndDrag, true);
+    window.addEventListener('blur', deskPhysicsEndDrag);
+    layer.addEventListener('pointerover', onHover, true);
+    layer.addEventListener('mouseover', onHover, true);
+    layer.addEventListener('pointerout', onLeave, true);
+    layer.addEventListener('mouseout', onLeave, true);
+    viewport.addEventListener('pointerleave', () => {
+      if (!deskObjectPhysicsOn() || deskPhysics.hoveredId === null) return;
+      deskPhysics.hoveredId = null;
+      deskPhysicsSyncRelations();
+    });
+  }
+  function bridgeDeskObjectPhysicsField(bridgeState) {
+    try {
+      const on = typeof MemoLink !== 'undefined' && MemoLink?.deskObjectPhysicsEnabled?.(bridgeState) === true;
+      if (on !== deskPhysics.enabled) {
+        deskPhysics.enabled = on;
+        MemoLink.applyDeskObjectPhysicsClass(document.documentElement, on);
+        if (on) {
+          if (!deskPhysics.userExplicitSnap) {
+            if (typeof state.setCanvasSnapEnabled === 'function') state.setCanvasSnapEnabled(false, { persist: false });
+            else state.canvasSnapEnabled = false;
+          }
+          deskPhysicsAfterSyncSnapToggle(null);
+          deskPhysicsScheduleRelations();
+        } else {
+          deskPhysicsEndDrag();
+          deskPhysics.hoveredId = null;
+          deskPhysicsClearRelations({ immediate: true });
+        }
+      }
+    } catch {}
+    return {};
+  }
+  // EGD-DESIGN-V9-DESKPHYSICS-JS-END
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
@@ -11709,11 +12197,13 @@
     if (!entity || !entity.isConnected) {
       state.activeEntityId = null;
       syncViewportAgendaRail();
+      if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       return;
     }
     entity.classList.add('egd-entity-selected', 'egd-entity-active');
     state.activeEntityId = entity.id || null;
     syncViewportAgendaRail();
+    if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
   }
 
   function setSelectedEntities(entities, activeEntity = null) {
@@ -11728,11 +12218,13 @@
     if (!active) {
       state.activeEntityId = null;
       syncViewportAgendaRail();
+      if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       return;
     }
     active.classList.add('egd-entity-active');
     state.activeEntityId = active.id || null;
     syncViewportAgendaRail();
+    if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
   }
 
   function viewportToCanvasPoint(clientX, clientY) {
@@ -20688,6 +21180,7 @@
           ...bridgeQuietEmptyField(bridgeState),
           ...bridgeStructHeaderOneField(bridgeState),
           ...(typeof bridgeDeskRevealTransitionField === 'function' ? bridgeDeskRevealTransitionField(bridgeState) : {}), // EGDESK_DESK_REVEAL_TRANSITION (default off)
+          ...(typeof bridgeDeskObjectPhysicsField === 'function' ? bridgeDeskObjectPhysicsField(bridgeState) : {}), // EGDESK_DESK_OBJECT_PHYSICS (default off)
         });
         portableBridgeObserved(bridgeState);
         void deskStoreBridgeObserved(bridgeState);
@@ -23256,6 +23749,7 @@
           ...bridgeQuietEmptyField(bridgeState),
           ...bridgeStructHeaderOneField(bridgeState),
           ...(typeof bridgeDeskRevealTransitionField === 'function' ? bridgeDeskRevealTransitionField(bridgeState) : {}), // EGDESK_DESK_REVEAL_TRANSITION (default off)
+          ...(typeof bridgeDeskObjectPhysicsField === 'function' ? bridgeDeskObjectPhysicsField(bridgeState) : {}), // EGDESK_DESK_OBJECT_PHYSICS (default off)
           });
           portableBridgeObserved(bridgeState);
         } catch (error) {
@@ -25788,6 +26282,7 @@
     const segment = target?.isConnected && target.parentNode === layer && !target.hidden
       ? MemoState.memoTetherSegment(persistentEntityGeometry(root), persistentEntityGeometry(target)) : null;
     syncMemoExtraLinkLines(root, layer);
+    if (typeof deskPhysicsOnMemoTetherSync === 'function') deskPhysicsOnMemoTetherSync(root); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     let line = root._memoTether;
     if (!segment) {
       if (line && !line.hidden) line.hidden = true;
@@ -25802,6 +26297,7 @@
     if (line.hidden) line.hidden = false;
     const next = { left: `${segment.x1}px`, top: `${segment.y1}px`, width: `${segment.length}px`, transform: `rotate(${segment.angle}deg)` };
     for (const key of Object.keys(next)) if (line.style[key] !== next[key]) line.style[key] = next[key];
+    if (typeof deskPhysicsOnMemoTetherSync === 'function') deskPhysicsOnMemoTetherSync(root); // EGDESK_DESK_OBJECT_PHYSICS (default off)
   }
 
   // CNV-06: a memo with extra links (memo.links) draws one dashed line to each
@@ -34901,8 +35397,10 @@
       snapToggleButton.setAttribute('aria-pressed', view.pressed);
       snapToggleButton.title = view.title;
       snapToggleButton.setAttribute('aria-label', view.title);
+      if (typeof deskPhysicsAfterSyncSnapToggle === 'function') deskPhysicsAfterSyncSnapToggle(snapToggleButton); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     };
     state.setCanvasSnapEnabled = (enabled, { persist = true } = {}) => {
+      if (typeof deskPhysicsBeforeSetSnap === 'function') enabled = deskPhysicsBeforeSetSnap(enabled, { persist }); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       const next = enabled !== false;
       const changed = (state.canvasSnapEnabled !== false) !== next;
       state.canvasSnapEnabled = next;
@@ -35421,6 +35919,7 @@
         }
       }
       if (ev.key === 'Shift') {
+        if (typeof deskPhysicsHandleShiftKey === 'function' && deskPhysicsHandleShiftKey(true, ev)) return; // EGDESK_DESK_OBJECT_PHYSICS (default off)
         state.panModifier = true;
         syncPanModeCursor();
       }
@@ -35440,6 +35939,7 @@
     window.addEventListener('keydown', handleCanvasZoomKeydown, true);
     window.addEventListener('keyup', (ev) => {
       if (ev.key !== 'Shift') return;
+      if (typeof deskPhysicsHandleShiftKey === 'function') deskPhysicsHandleShiftKey(false, ev); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       state.panModifier = false;
       if (!pan) delete document.documentElement.dataset.egdPanDragging;
       syncPanModeCursor();
@@ -35456,6 +35956,7 @@
       refreshDeskMinimap();
     });
     installCanvasPlacementOps(viewport, layer);
+    if (typeof deskPhysicsInstallCanvas === 'function') deskPhysicsInstallCanvas(viewport, layer); // EGDESK_DESK_OBJECT_PHYSICS (default off)
   }
 
   // ============ UX-05 Canvas placement: snapping, guides, undo, arrange, groups ============

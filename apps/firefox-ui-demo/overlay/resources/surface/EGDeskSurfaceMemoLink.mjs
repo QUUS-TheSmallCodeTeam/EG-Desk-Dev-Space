@@ -87,3 +87,147 @@ export function memoAskEndStatus(runStatus) {
   if (['failed', 'interrupted', 'unavailable'].includes(runStatus)) return 'failed';
   return null;
 }
+
+// EGD-FLAG-BEGIN EGDESK_DESK_OBJECT_PHYSICS
+// W3 (flag EGDESK_DESK_OBJECT_PHYSICS, capability deskObjectPhysics, default off):
+// Pure desk object physics helpers: capability gate, root class toggle, free-placement
+// default snap resolution, temporary Shift snap decision, and 1-subject direct card
+// relationship calculation (no proximity lines, no multi-hop spiderweb).
+export const DESK_OBJECT_PHYSICS_CLASS = 'egd-desk-object-physics';
+export const DESK_CARD_DRAGGING_CLASS = 'egd-card-dragging';
+export const DESK_CARD_SETTLING_CLASS = 'egd-card-settling';
+export const DESK_DRAG_ACTIVE_CLASS = 'egd-card-drag-active';
+export const DESK_SETTLE_MS = 150;
+export const DESK_RELATION_IN_MS = 150;
+export const DESK_RELATION_OUT_MS = 100;
+export const DESK_OBJECT_PHYSICS_TEXT = Object.freeze({
+  snapOffTitle: '격자·안내선 맞춤 끔 · 눌러서 켜기 (드래그 중 Shift로 임시 격자 가이드)',
+  snapOnTitle: '격자·안내선 맞춤 켬 · 눌러서 끄기 (드래그 중 Option/Alt로 임시 해제)',
+});
+
+export function deskObjectPhysicsEnabled(bridgeState) {
+  return bridgeState?.capabilities?.deskObjectPhysics === true;
+}
+
+export function applyDeskObjectPhysicsClass(rootEl, enabled) {
+  const cl = rootEl?.classList;
+  if (!cl) return false;
+  const on = enabled === true;
+  if (on) {
+    if (!cl.contains(DESK_OBJECT_PHYSICS_CLASS)) cl.add(DESK_OBJECT_PHYSICS_CLASS);
+    return true;
+  }
+  if (cl.contains(DESK_OBJECT_PHYSICS_CLASS)) cl.remove(DESK_OBJECT_PHYSICS_CLASS);
+  return false;
+}
+
+export function resolveDeskPhysicsSnap({ enabled = false, requested, persist = true, userExplicit = false } = {}) {
+  const next = requested !== false;
+  if (enabled !== true) return { snap: next, userExplicit };
+  if (persist) return { snap: next, userExplicit: true };
+  if (!userExplicit) return { snap: false, userExplicit: false };
+  return { snap: next, userExplicit: true };
+}
+
+export function shouldTempSnapDuringDrag({ physicsOn = false, dragging = false, snapEnabled = false, shiftKey = false, altKey = false } = {}) {
+  return physicsOn === true && dragging === true && snapEnabled === false && shiftKey === true && altKey !== true;
+}
+
+function normRefText(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function normUri(value) {
+  const raw = normRefText(value);
+  if (!raw) return '';
+  return raw.replace(/#.*$/, '').replace(/\/+$/, '');
+}
+
+// Compute direct 1-hop factual relationships for a single subject card.
+// Proximity alone never creates a relation; only explicit memo anchors/links,
+// result<->chat/file provenance, input-evidence<->source/chat provenance, and
+// chat<->attached input source bindings are included.
+export function directCardRelations(subjectId, cards = [], { segment, includeMemo = true } = {}) {
+  if (!subjectId || !Array.isArray(cards) || !cards.length) return [];
+  const byId = new Map();
+  const byFilePath = new Map();
+  const byBrowserUri = new Map();
+  for (const card of cards) {
+    if (!card?.id || !finiteRect(card.rect)) continue;
+    byId.set(card.id, card);
+    const filePath = normRefText(card.filePath);
+    if (filePath) {
+      if (!byFilePath.has(filePath)) byFilePath.set(filePath, []);
+      byFilePath.get(filePath).push(card.id);
+    }
+    const uri = normUri(card.browserUri);
+    if (uri) {
+      if (!byBrowserUri.has(uri)) byBrowserUri.set(uri, []);
+      byBrowserUri.get(uri).push(card.id);
+    }
+  }
+  const subject = byId.get(subjectId);
+  if (!subject) return [];
+
+  const peers = new Map(); // otherId -> { relation, memoManaged }
+  const addPeer = (otherId, relation, memoManaged = false) => {
+    if (!otherId || otherId === subjectId || !byId.has(otherId)) return;
+    if (!peers.has(otherId)) peers.set(otherId, { relation, memoManaged });
+    else if (memoManaged) peers.get(otherId).memoManaged = true;
+  };
+  const addEdge = (a, b, relation, memoManaged = false) => {
+    if (!a || !b || a === b) return;
+    if (a === subjectId) addPeer(b, relation, memoManaged);
+    else if (b === subjectId) addPeer(a, relation, memoManaged);
+  };
+
+  for (const card of byId.values()) {
+    // 1. Memo anchor and extra links
+    if (card.memoAnchorCardId) addEdge(card.id, card.memoAnchorCardId, 'memo-anchor', true);
+    if (Array.isArray(card.memoLinkIds)) {
+      for (const targetId of card.memoLinkIds) addEdge(card.id, targetId, 'memo-link', true);
+    }
+    // 2. Result card -> source chat card & referenced file cards
+    if (card.resultChatCardId) addEdge(card.id, card.resultChatCardId, 'result-chat', false);
+    if (Array.isArray(card.resultFilePaths)) {
+      for (const fp of card.resultFilePaths) {
+        for (const fid of byFilePath.get(normRefText(fp)) || []) addEdge(card.id, fid, 'result-file', false);
+      }
+    }
+    // 3. Input-evidence card -> origin view/file/browser & source chat card
+    if (card.evidenceSourceViewId) addEdge(card.id, card.evidenceSourceViewId, 'source-card', false);
+    if (card.evidenceSourcePath) {
+      for (const fid of byFilePath.get(normRefText(card.evidenceSourcePath)) || []) addEdge(card.id, fid, 'source-card', false);
+    }
+    if (card.evidenceSourceUri) {
+      for (const bid of byBrowserUri.get(normUri(card.evidenceSourceUri)) || []) addEdge(card.id, bid, 'source-card', false);
+    }
+    if (card.evidenceChatCardId) addEdge(card.id, card.evidenceChatCardId, 'source-chat', false);
+    // 4. Chat card -> attached input source cards & referenced artifact files
+    if (Array.isArray(card.chatAttachedViewIds)) {
+      for (const vid of card.chatAttachedViewIds) addEdge(card.id, vid, 'chat-source', false);
+    }
+    if (Array.isArray(card.chatArtifactPaths)) {
+      for (const fp of card.chatArtifactPaths) {
+        for (const fid of byFilePath.get(normRefText(fp)) || []) addEdge(card.id, fid, 'chat-file', false);
+      }
+    }
+  }
+
+  const out = [];
+  for (const [otherId, meta] of peers.entries()) {
+    if (!includeMemo && meta.memoManaged) continue;
+    const other = byId.get(otherId);
+    const line = typeof segment === 'function' ? segment(subject.rect, other.rect) : null;
+    if (typeof segment === 'function' && !line) continue;
+    const pairKey = subjectId < otherId ? `${subjectId}::${otherId}` : `${otherId}::${subjectId}`;
+    out.push({ key: pairKey, fromId: subjectId, toId: otherId, relation: meta.relation, memoManaged: meta.memoManaged, segment: line });
+  }
+  return out;
+}
+
+export function directCardRelationIds(subjectId, cards = []) {
+  const rels = directCardRelations(subjectId, cards, { includeMemo: true });
+  return new Set(rels.map(item => item.toId));
+}
+// EGD-FLAG-END EGDESK_DESK_OBJECT_PHYSICS

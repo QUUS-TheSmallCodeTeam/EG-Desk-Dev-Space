@@ -1678,6 +1678,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(parseArrangeGapFlag(process.env.EGDESK_DESIGN_ARRANGE_GAP) ? { designArrangeGap: parseArrangeGapFlag(process.env.EGDESK_DESIGN_ARRANGE_GAP) } : {}),
         // W1 (EGDESK_DESK_REVEAL_TRANSITION, default off): continuous zoom-out reveal from focused Browser to Desk.
         ...(process.env.EGDESK_DESK_REVEAL_TRANSITION === 'on' ? { deskRevealTransition: true } : {}),
+        // W3 (EGDESK_DESK_OBJECT_PHYSICS, default off): desk object physics (free placement default, drag lift/inert/settle, direct relation lines).
+        ...(process.env.EGDESK_DESK_OBJECT_PHYSICS === 'on' ? { deskObjectPhysics: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
