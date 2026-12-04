@@ -795,7 +795,9 @@ function ensureStream(state, id) {
 export function registerChatRequest(state, request, authStatus, engineId = 'codex', accountKey) {
   // L1 c24: accountKey (when given) is the room's own account key (roomAccountScope); without it, the default sign-in's, as before
   const nonCodex = engineId === 'claude' || engineId === 'antigravity';
-  state.requests[request.requestId] = { ...request, ...(nonCodex ? { engineId } : {}),
+  const authorName = engineId === 'antigravity' && (!request.authorName || request.authorName === 'Codex')
+    ? ANTIGRAVITY_UI_TEXT.label : request.authorName;
+  state.requests[request.requestId] = { ...request, ...(authorName !== undefined ? { authorName } : {}), ...(nonCodex ? { engineId } : {}),
     accountKey: nonCodex ? null : accountKey !== undefined ? accountKey : codexAccountKey(authStatus), status: 'submitting' };
 }
 const REQUEST_PROJECT_TARGET_IDS = ['boardId', 'projectId', 'rootId'];
@@ -898,10 +900,10 @@ export function buildChatRequest(thread, message, requestId, runtime = {}) {
   if (runtime.stateless === true && !thread.conversationId) body.stateless = true;
   if (Array.isArray(runtime.contextSnapshotIds)) body.contextSnapshotIds = [...new Set(runtime.contextSnapshotIds)];
   if (runtime.engineId === 'claude' && runtime.expectedContextScope) body.expectedContextScope = runtime.expectedContextScope;
-  if (runtime.contextCapabilities) body.contextCapabilities = runtime.engineId === 'claude'
+  if (runtime.contextCapabilities && runtime.engineId !== 'antigravity') body.contextCapabilities = runtime.engineId === 'claude'
     ? { read: true, reader: runtime.contextCapabilities.reader === true, publishBriefing: runtime.contextCapabilities.publishBriefing === true } : { read: true, reader: true, publishBriefing: true };
   // CTX-03: which suggestion list this turn answered, and the refs taken from it.
-  if (typeof runtime.contextResolution?.resolutionId === 'string' && Array.isArray(runtime.contextResolution.chosen)) {
+  if (runtime.engineId !== 'antigravity' && typeof runtime.contextResolution?.resolutionId === 'string' && Array.isArray(runtime.contextResolution.chosen)) {
     body.contextResolution = { resolutionId: runtime.contextResolution.resolutionId, chosen: [...runtime.contextResolution.chosen] };
   }
   if (thread.profileEnabled === true) {
@@ -919,6 +921,7 @@ export function buildChatRequest(thread, message, requestId, runtime = {}) {
   return body;
 }
 export function contextCapabilitiesForRequest(thread, auth, sourceIds = [], codex = null) {
+  if (thread?.engineId === 'antigravity') return null;
   // Plain legacy conversations must not require tools never registered on that
   // native thread. An explicit context request never silently replaces it.
   // L1 c24: with the room-account flag the sign-in that counts is the room's own (codex given), else the default's as before

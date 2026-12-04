@@ -23399,7 +23399,7 @@
           const authorProfile = activeThread.profileEnabled ? codexThreadAgentProfile(activeThread) : null;
           ChatState.registerChatRequest(protocol, { requestId, clientThreadId: ChatState.clientThreadBinding(activeThread), localThreadId: activeThread.id, conversationId: activeThread.conversationId,
             ...(engineId === 'claude' ? { engineProfileId: token.profile } : {}),
-            authorName: authorProfile ? authorProfile.name : engineId === 'claude' ? 'Claude' : engineId === 'antigravity' ? ChatState.ANTIGRAVITY_UI_TEXT.label : 'Codex', ...(authorProfile?.avatar ? { authorAvatar: authorProfile.avatar } : {}) }, state.codex.authStatus, engineId,
+            authorName: authorProfile ? authorProfile.name : engineId === 'claude' ? 'Claude' : 'Codex', ...(authorProfile?.avatar ? { authorAvatar: authorProfile.avatar } : {}) }, state.codex.authStatus, engineId,
             ChatState.roomAccountScope(activeThread, state.codex).accountKey); // L1 c24: the request carries the room's own account (the default's with the flag off)
           appendMessageToThread(activeThread.id, createCodexMessage('user', content, 'submitting', {
             readBy: [SELF_MEMBER], requestId, inputReferences,
@@ -23431,10 +23431,9 @@
           if (engineId === 'claude' && (inputReferences.length || token.claudePublishOnly === true)) runtimeConfig.expectedContextScope = token.expectedContextScope;
           // L85: a live (bounded) Claude send reads its captures through the MCP read tools only, never through a native Reader process; L84: a publish-only send carries the scope too
           runtimeConfig.contextCapabilities = engineId === 'claude' ? (inputReferences.length || token.claudePublishOnly === true ? (claudeBrowserPlan.live ? { ...token.claudeContextCapabilities, reader: false } : token.claudeContextCapabilities) : null)
-            : engineId === 'antigravity' ? null
-              : ChatState.contextCapabilitiesForRequest(activeThread, state.codex.authStatus, runtimeConfig.contextSnapshotIds, state.codex);
+            : ChatState.contextCapabilitiesForRequest(activeThread, state.codex.authStatus, runtimeConfig.contextSnapshotIds, state.codex);
           // CTX-03: the suggestion list this turn answered and the refs taken from it ([] when none).
-          runtimeConfig.contextResolution = engineId !== 'codex' ? null : ChatState.contextResolutionForSend(state.contextSuggest?.byThread?.[activeThread.id], selectedInputs,
+          runtimeConfig.contextResolution = engineId === 'claude' ? null : ChatState.contextResolutionForSend(state.contextSuggest?.byThread?.[activeThread.id], selectedInputs,
             { now: Date.now(), accountKey: ChatState.roomAccountScope(activeThread, state.codex).accountKey || null }); // L1 c24: the room's own account
           if (runtimeConfig.contextResolution?.chosen.length && !runtimeConfig.contextCapabilities) {
             runtimeConfig.contextCapabilities = { read: true, reader: true, publishBriefing: true };
