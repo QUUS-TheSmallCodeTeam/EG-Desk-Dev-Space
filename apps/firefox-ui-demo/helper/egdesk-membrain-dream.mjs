@@ -78,6 +78,7 @@ export function createDream({
       const pending = pendingQuestions?.(cid, profile)
       const prompt =
         rules +
+        (pendingQuestions ? '\nFor kind "question", question.reason MUST be one short, directly askable question in the person\'s language ending with "?" asking the person for a missing detail they can supply; never write a declarative status description (such as "not confirmed" or "asking whether ...") or ask the person to verify the assistant\'s own internal state (use kind "hold" instead).' : '') +
         (pending?.length ? '\nIf a fresh explicit report answers a listed pending clarification, add resolvesQuestion (its exact id) to that supported operation. Otherwise omit it. Do not create an operation just to clear a question.' : '') +
         '\n' +
         JSON.stringify({

@@ -4,6 +4,8 @@ import { previousReplyInput } from './egdesk-previous-reply.mjs'
 import { choiceQuestion, cleanRecent, compactText, decisionInput, decisionThresholds, predicateQuestion, readChoice, readPredicate, RECENT_ONLY_THIS, sha256Hex, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
 import { graphForAgent } from './egdesk-ontology-agent-scope.mjs'
 import { conflictReadView } from './egdesk-membrain-conflict-read.mjs'
+import { AMBIGUITY_HINT_RULE, formatAmbiguityHint, isAmbiguityEntry, ontologyAmbiguityView } from './egdesk-ontology-ambiguity.mjs'
+export { AMBIGUITY_HINT_RULE, formatAmbiguityHint, ontologyAmbiguityView }
 
 // Pre-turn context setup with the decision model.
 //
@@ -86,6 +88,7 @@ function normalizeCandidate(raw) {
     loadText: typeof raw.loadText === 'function' ? raw.loadText : null,
     mayRead: typeof raw.mayRead === 'function' ? raw.mayRead : null,
     noteSent: typeof raw.noteSent === 'function' ? raw.noteSent : null,
+    ...(isAmbiguityEntry(raw.ambiguity) ? { ambiguity: raw.ambiguity } : {}),
   }
 }
 
@@ -233,7 +236,7 @@ function cacheKey(scope, hash) {
  * message comes after it.
  */
 export async function prepareTurnContext({ message, candidates = [], client, thresholds: overrides, maxItems = 8, maxChars = 24000,
-  itemChars = 6000, draftFileText = false, timeoutMs, signal, cacheScope = 'ctx', askedAt = null, speech = null, topic = null, ruleSet = 'default', previousReply = null } = {}) {
+  itemChars = 6000, draftFileText = false, timeoutMs, signal, cacheScope = 'ctx', askedAt = null, speech = null, topic = null, ruleSet = 'default', previousReply = null, ambiguityHint = false } = {}) {
   const thresholds = decisionThresholds(overrides)
   if (!client) return skipped('not_configured')
   if (typeof message !== 'string' || !message.trim()) return skipped('no_message')
@@ -353,6 +356,7 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
     + 'Past or future with no date, active now with no end specified, and unknown even as to past/present/future are distinct. Never invent a date. '
     + 'Source verification confirms what a passage says; it does not turn a report or inference into a physical observation. A copy is not another count. A posted movement and a scheduled movement are not interchangeable. '
     + 'Give a supported quantity directly. Explain the basis only when asked, or a gap or conflict changes the answer.' : ''
+  const ambiguityRuleOf = list => { const block = ambiguityHint === true ? formatAmbiguityHint(list.map(item => item.candidate.ambiguity).filter(Boolean)) : ''; return block ? `\n\n${block}` : '' }
   // These exact mandatory file rows were identified by local authority alone. They
   // remain useful if a topic grant changes after scoring or during native resume.
   const fileItems = items.filter(item => independentFile(item) || locallyForced(item))
@@ -360,7 +364,7 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
     const safe = fileItems.filter(item => mayRead(item.candidate))
     if (!safe.length) return skipped('evidence_unavailable')
     return { status: 'ready', selected: selectedSummary(safe), receipt: null, privateTopicBatch: true,
-      extraContext: { [DECISION_CONTEXT_KEY]: [PACKET_HEAD + evidenceRule, ...safe.map(item => item.block)].join('\n\n') },
+      extraContext: { [DECISION_CONTEXT_KEY]: [PACKET_HEAD + evidenceRule + ambiguityRuleOf(safe), ...safe.map(item => item.block)].join('\n\n') },
       mayDispatch: () => safe.every(item => mayRead(item.candidate)),
       noteSent: () => { for (const item of safe) { try { item.candidate.noteSent?.() } catch {} } } }
   }
@@ -371,7 +375,7 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
     if (!safe.length) return skipped('evidence_unavailable')
     const guardedSafe = safe.filter(item => item.candidate.mayRead)
     return { status: 'ready', selected: selectedSummary(safe), receipt: null, draftEvidence: draftEvidenceOf(safe, { fileText: draftFileText }),
-      extraContext: { [DECISION_CONTEXT_KEY]: [PACKET_HEAD + evidenceRule, ...safe.map(item => item.block)].join('\n\n') },
+      extraContext: { [DECISION_CONTEXT_KEY]: [PACKET_HEAD + evidenceRule + ambiguityRuleOf(safe), ...safe.map(item => item.block)].join('\n\n') },
       ...(guardedSafe.length ? { mayDispatch: () => guardedSafe.every(item => mayRead(item.candidate)),
         noteSent: () => { for (const item of guardedSafe) { try { item.candidate.noteSent?.() } catch {} } } } : {}) }
   }
@@ -391,7 +395,8 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
     recall: recall ? { state: recall.state, probability: recall.probability } : null } : null
   const calibration = buildCalibration({ answers: result.answers, thresholds, answerType, timeIntent, scored, recall, withSpeech,
     interpretations, segments: labelsOnTurn ? speech.segments : [], design: withSpeech ? speechDesignFamily(speech.design) : 'axes', topicRoute, topicQuestions: topicQuestions.length, candidates: list.length, discarded: discardJudgments })
-  const parts = items.length || withSpeech ? [PACKET_HEAD + evidenceRule + speechRule, ...items.map(item => item.block)] : []
+  const ambiguityRule = ambiguityRuleOf(items)
+  const parts = items.length || withSpeech ? [PACKET_HEAD + evidenceRule + speechRule + ambiguityRule, ...items.map(item => item.block)] : []
   if (topicRoute?.packet) parts.push(topicRoute.packet)
   const packet = parts.join('\n\n') || null
   const status = packet ? 'ready' : 'empty'
@@ -730,10 +735,12 @@ export function snapshotPartsSummary(graph, snapshotId) {
   return labels.length ? oneLine(`Snapshot holds: ${labels.join(', ')}`, SNAPSHOT_PARTS_SUMMARY_MAX) : ''
 }
 const SNAPSHOT_DOC_TYPES = ['snapshot', 'composite_snapshot']
-export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentScope = null, snapshotParts = false, conflictRead = false } = {}) {
+export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentScope = null, snapshotParts = false, conflictRead = false, ambiguityHint = false } = {}) {
   const graph = graphForAgent(rawGraph, typeof agentScope?.agentProfileId === 'string' ? agentScope.agentProfileId : null)
   // Round o (lane CONFLICTREAD, flag EGDESK_MEMBRAIN_CONFLICT): superseded facts are left out, contradicting facts carry a disagreement note (CONFLICT_READ_JS below the function); flag off: untouched.
   const conflictView = conflictRead === true ? conflictReadView(graph) : null
+  // Flag EGDESK_AMBIGUITY_HINT (default off): attach structural multi-candidate ontology info to candidates; flag off: untouched.
+  const ambiguityView = ambiguityHint === true ? ontologyAmbiguityView(graph) : null
   const out = []
   // Edges are kept as typed links (they used to be dropped). They only point between candidates that exist.
   const linksOf = new Map()
@@ -750,6 +757,7 @@ export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentS
       ...(partsSummary ? { summary: partsSummary } : {}),
       timeSlice: ONTOLOGY_SLICES[snapshot.timeSlice] || 'unknown', status: typeof snapshot.status === 'string' ? snapshot.status : null,
       branchId: snapshot.snapshotId, sourceRef: typeof snapshot.sourcePath === 'string' ? snapshot.sourcePath : null,
+      ...(ambiguityView?.byCandidateId.has(`ontology-snapshot:${snapshot.snapshotId}`) ? { ambiguity: ambiguityView.byCandidateId.get(`ontology-snapshot:${snapshot.snapshotId}`) } : {}),
       ...(partsText ? { loadText: () => partsText } : {}) })
   }
   for (const node of Array.isArray(graph?.nodes) ? graph.nodes : []) {
@@ -779,6 +787,7 @@ export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentS
       branchId: typeof node.snapshotId === 'string' ? node.snapshotId : null,
       aliases: [...(Array.isArray(node.aliases) ? node.aliases : []), ...(Array.isArray(node.abbreviations) ? node.abbreviations : [])],
       sourceRef: typeof node.path === 'string' ? node.path : null,
+      ...(ambiguityView?.byCandidateId.has(`ontology:${node.id}`) ? { ambiguity: ambiguityView.byCandidateId.get(`ontology:${node.id}`) } : {}),
       ...(body ? { loadText: () => body } : {}) })
   }
   const known = new Set(out.map(c => c.id))

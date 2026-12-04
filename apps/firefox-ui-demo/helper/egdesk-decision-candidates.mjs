@@ -87,7 +87,7 @@ function boardCandidates(deskStore, boardId) {
  * bridge opens it lazily).
  */
 export async function collectDecisionCandidates({ body = {}, clientThreadId = null, excludeMessageId = null, chatStore = null, deskStore = null, ontologyStore = null,
-  ontologySelfSkip = false, ontologyAgentScope = null, ontologySnapshotParts = false, ontologyConflictRead = false, memoryEvidenceFor = null, speech = null } = {}) {
+  ontologySelfSkip = false, ontologyAgentScope = null, ontologySnapshotParts = false, ontologyConflictRead = false, ontologyAmbiguityHint = false, memoryEvidenceFor = null, speech = null } = {}) {
   const sources = { selected: 0, messages: 0, board: 0, ontology: 0 }
   const take = async (name, read) => {
     try { const list = await read(); sources[name] = list.length; return list }
@@ -100,7 +100,7 @@ export async function collectDecisionCandidates({ body = {}, clientThreadId = nu
   const ontology = await take('ontology', async () => {
     const store = typeof ontologyStore === 'function' ? ontologyStore() : ontologyStore
     if (!store || typeof store.readGraph !== 'function') return []
-    return candidatesFromOntologyGraph(await store.readGraph(), { selfSkip: ontologySelfSkip === true, ...(ontologySnapshotParts === true ? { snapshotParts: true } : {}), ...(ontologyConflictRead === true ? { conflictRead: true } : {}), ...(ontologyAgentScope ? { agentScope: ontologyAgentScope } : {}) })
+    return candidatesFromOntologyGraph(await store.readGraph(), { selfSkip: ontologySelfSkip === true, ...(ontologySnapshotParts === true ? { snapshotParts: true } : {}), ...(ontologyConflictRead === true ? { conflictRead: true } : {}), ...(ontologyAmbiguityHint === true ? { ambiguityHint: true } : {}), ...(ontologyAgentScope ? { agentScope: ontologyAgentScope } : {}) })
   })
   return { candidates: [...selected, ...board, ...messages, ...ontology], sources }
 }

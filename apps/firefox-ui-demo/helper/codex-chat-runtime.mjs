@@ -5173,9 +5173,11 @@ export class CodexChatRuntime {
       const topic = !browserOnly && mode === 'on' ? this.topicIntakes.get(context)?.prepare(controller.signal, inBudget) : null
       if (controller.signal.aborted || !inBudget()) return { status: 'fallback', reason: 'timeout', selected: [], extraContext: {}, receipt: null }
       const previousReply = this.previousReplyFor(context, speech)
+      const ambiguityHint = typeof setup.ambiguityHint === 'function' && setup.ambiguityHint() === true
       const out = await prepareTurnContext({ message: body.message, candidates, client: setup.client, askedAt, speech, topic, ...(previousReply ? { previousReply } : {}),
         timeoutMs: Math.max(1, Math.ceil(deadline + (keepLate ? LATE_CONTEXT_MS : 0) - performance.now())), signal: controller.signal, cacheScope: 'ctx',
-        ...(this.draftFilesOn() ? { draftFileText: true } : {}), ...(setup.relevanceRules === 'action' || setup.relevanceRules === 'action+status' ? { ruleSet: setup.relevanceRules } : {}) })
+        ...(this.draftFilesOn() ? { draftFileText: true } : {}), ...(setup.relevanceRules === 'action' || setup.relevanceRules === 'action+status' ? { ruleSet: setup.relevanceRules } : {}),
+        ...(ambiguityHint ? { ambiguityHint: true } : {}) })
       if (out?.receipt && pruned.length) out.receipt = { ...out.receipt, pruned: { held: pruned.length } } // a count only, never ids
       if (screenWalk && out && typeof out === 'object') {
         const screen = await screenWalk

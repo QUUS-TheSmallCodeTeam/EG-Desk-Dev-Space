@@ -746,12 +746,15 @@ const chat = new CodexChatRuntime({
     ...(process.env.EGDESK_PLACE_TOPICS_GRAPH === 'on' ? { placeTopicsGraph: { enabled: () => process.env.EGDESK_PLACE_TOPICS_GRAPH === 'on' && process.env.EGDESK_PLACE_TOPICS === 'on', ontology: ensureOntologyStore } } : {}),
     // Round k (L75, flag EGDESK_ONTOLOGY_SELF_SKIP=on, default off): ontology documents that describe the ontology itself are left out of the turn's candidates.
     ontologySelfSkip: () => process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on',
+    // Flag EGDESK_AMBIGUITY_HINT=on (default off): report multi-candidate ontology structure in pre-turn context setup so the answering model avoids ungrounded assertions.
+    ...(process.env.EGDESK_AMBIGUITY_HINT === 'on' ? { ambiguityHint: () => true } : {}),
     collect: async ({ body, context, memoryEvidenceFor, speech }) => (await collectDecisionCandidates({ body, memoryEvidenceFor, speech, clientThreadId: context.clientThreadId,
       excludeMessageId: context.localMessageId, chatStore, deskStore, ontologyStore: ensureOntologyStore,
       ontologySelfSkip: process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on',
       // Round l (L145, flag EGDESK_ONTOLOGY_SNAPSHOT_PARTS=on, default off): a snapshot's text and summary also list its parts (what the server was, not only that it was).
       ontologySnapshotParts: process.env.EGDESK_ONTOLOGY_SNAPSHOT_PARTS === 'on',
       ontologyConflictRead: process.env.EGDESK_MEMBRAIN_CONFLICT === 'on', // round o (CONFLICTREAD): superseded facts left out, contradicting facts given together
+      ...(process.env.EGDESK_AMBIGUITY_HINT === 'on' ? { ontologyAmbiguityHint: true } : {}),
       // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE=on, default off: no key): this turn's Agent (a Board Thread member turn is that member's), read from the run's binding, never from the message.
       ...(agentScopeOn() ? { ontologyAgentScope: { agentProfileId: context?.profileRun?.binding?.profileId ?? context?.profileBinding?.profileId ?? context?.board?.profileId ?? null } } : {}) })).candidates,
   },
