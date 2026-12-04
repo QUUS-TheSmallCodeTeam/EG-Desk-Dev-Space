@@ -9,6 +9,7 @@
 export const START_PAGE_READY_EVENT = 'egdesk-start-ready';
 export const START_PAGE_DESK_EVENT = 'egdesk-start-desk';
 export const START_PAGE_ENTRY_ATTRIBUTE = 'data-desk-entry';
+export const START_PAGE_REVEAL_ATTRIBUTE = 'data-desk-reveal'; // EGDESK_DESK_REVEAL_TRANSITION (default off)
 // Settings > 화면·입력 "밝게/어둡게": the window root's forced screen mode, copied
 // onto the start page so EG-Desk's own page follows it. Web pages are left alone.
 export const START_PAGE_THEME_ATTRIBUTE = 'data-egd-theme';
@@ -22,6 +23,11 @@ export function startPageEventDocument(event, startUri) {
 // 'available' only for the first Browser while it still fills the window.
 export function startPageDeskEntry({ initialBrowserFocus, browserCardId, cardId } = {}) {
   return initialBrowserFocus === true && !!cardId && cardId === browserCardId ? 'available' : '';
+}
+
+// EGDESK_DESK_REVEAL_TRANSITION (default off): 'on' while the flag is active on the first Browser.
+export function startPageDeskReveal({ initialBrowserFocus, browserCardId, cardId, deskRevealTransition } = {}) {
+  return deskRevealTransition === true && initialBrowserFocus === true && !!cardId && cardId === browserCardId ? 'on' : '';
 }
 
 // 연결 필요 / 연결 중 / 연결됨 / 확인 필요. Before the bridge has answered the

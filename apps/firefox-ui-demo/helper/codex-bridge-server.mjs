@@ -1676,6 +1676,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_DESIGN_HEADER_ONE === 'on' ? { designHeaderOne: true } : {}),
         // Lane GAP: arranging actions on the screen keep a wider clear space only while this is listed (EGDESK_DESIGN_ARRANGE_GAP='on' = 24, or a whole number 16~48 screen pixels; default off). The one key that carries a number.
         ...(parseArrangeGapFlag(process.env.EGDESK_DESIGN_ARRANGE_GAP) ? { designArrangeGap: parseArrangeGapFlag(process.env.EGDESK_DESIGN_ARRANGE_GAP) } : {}),
+        // W1 (EGDESK_DESK_REVEAL_TRANSITION, default off): continuous zoom-out reveal from focused Browser to Desk.
+        ...(process.env.EGDESK_DESK_REVEAL_TRANSITION === 'on' ? { deskRevealTransition: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

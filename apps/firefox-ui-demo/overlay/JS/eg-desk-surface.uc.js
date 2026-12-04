@@ -6291,6 +6291,381 @@
     } catch { return false; }
   }
   // EGD-DESIGN-V9-SPAWNBACK-JS-END
+  // EGD-DESIGN-V9-DESKREVEAL-JS-BEGIN (W1; flag EGDESK_DESK_REVEAL_TRANSITION, capability deskRevealTransition, default off):
+  let DeskReveal = null;
+  try { DeskReveal = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRevealTransition.sys.mjs'); } catch (error) { console.warn(TAG, 'deskReveal', error); }
+  const deskReveal = {
+    enabled: false,
+    active: false,
+    focusCamera: null,
+    focusZoom: 1,
+    animFrame: 0,
+    settleTimer: 0,
+    chromeTimer: 0,
+    chromeRaf1: 0,
+    chromeRaf2: 0,
+    outlineTimer: 0,
+    outlineCard: null,
+  };
+  function deskRevealTransitionOn() {
+    return deskReveal.enabled === true && !!DeskReveal;
+  }
+  function deskRevealClearTimers() {
+    if (deskReveal.animFrame) { try { window.cancelAnimationFrame(deskReveal.animFrame); } catch {} deskReveal.animFrame = 0; }
+    if (deskReveal.settleTimer) { try { window.clearTimeout(deskReveal.settleTimer); } catch {} deskReveal.settleTimer = 0; }
+  }
+  function deskRevealFinishChromeEnter() {
+    if (deskReveal.chromeTimer) { try { window.clearTimeout(deskReveal.chromeTimer); } catch {} deskReveal.chromeTimer = 0; }
+    if (deskReveal.chromeRaf1) { try { window.cancelAnimationFrame(deskReveal.chromeRaf1); } catch {} deskReveal.chromeRaf1 = 0; }
+    if (deskReveal.chromeRaf2) { try { window.cancelAnimationFrame(deskReveal.chromeRaf2); } catch {} deskReveal.chromeRaf2 = 0; }
+    if (!DeskReveal) return;
+    const cl = document.documentElement?.classList;
+    if (!cl) return;
+    if (cl.contains(DeskReveal.DESK_CHROME_ENTER_FROM_CLASS)) cl.remove(DeskReveal.DESK_CHROME_ENTER_FROM_CLASS);
+    if (cl.contains(DeskReveal.DESK_CHROME_ENTERING_CLASS)) cl.remove(DeskReveal.DESK_CHROME_ENTERING_CLASS);
+  }
+  function deskRevealStartChromeEnter() {
+    if (!deskRevealTransitionOn()) return;
+    deskRevealFinishChromeEnter();
+    if (prefersReducedMotion()) return;
+    const cl = document.documentElement?.classList;
+    if (!cl) return;
+    cl.add(DeskReveal.DESK_CHROME_ENTER_FROM_CLASS);
+    deskReveal.chromeRaf1 = window.requestAnimationFrame(() => {
+      deskReveal.chromeRaf1 = 0;
+      deskReveal.chromeRaf2 = window.requestAnimationFrame(() => {
+        deskReveal.chromeRaf2 = 0;
+        cl.remove(DeskReveal.DESK_CHROME_ENTER_FROM_CLASS);
+        cl.add(DeskReveal.DESK_CHROME_ENTERING_CLASS);
+        deskReveal.chromeTimer = window.setTimeout(() => {
+          deskReveal.chromeTimer = 0;
+          cl.remove(DeskReveal.DESK_CHROME_ENTERING_CLASS);
+        }, DeskReveal.CHROME_FADE_MS + 30);
+      });
+    });
+  }
+  function deskRevealApplyReducedOutline(card) {
+    if (!deskRevealTransitionOn() || !card?.classList) return;
+    if (deskReveal.outlineTimer) { try { window.clearTimeout(deskReveal.outlineTimer); } catch {} deskReveal.outlineTimer = 0; }
+    if (deskReveal.outlineCard?.classList) deskReveal.outlineCard.classList.remove(DeskReveal.DESK_REDUCED_OUTLINE_CLASS);
+    deskReveal.outlineCard = card;
+    card.classList.add(DeskReveal.DESK_REDUCED_OUTLINE_CLASS);
+    deskReveal.outlineTimer = window.setTimeout(() => {
+      deskReveal.outlineTimer = 0;
+      if (deskReveal.outlineCard?.classList) deskReveal.outlineCard.classList.remove(DeskReveal.DESK_REDUCED_OUTLINE_CLASS);
+      deskReveal.outlineCard = null;
+    }, DeskReveal.REDUCED_OUTLINE_MS);
+  }
+  function deskRevealResetState() {
+    deskRevealClearTimers();
+    deskReveal.active = false;
+    deskReveal.focusCamera = null;
+    deskReveal.focusZoom = 1;
+    if (!DeskReveal) return;
+    const root = document.documentElement;
+    if (root?.classList?.contains(DeskReveal.DESK_REVEALING_CLASS)) root.classList.remove(DeskReveal.DESK_REVEALING_CLASS);
+    if (root?.style) {
+      for (const prop of ['--egd-reveal-progress', '--egd-reveal-surround', '--egd-reveal-edge-pct', '--egd-reveal-shadow-pct', '--egd-reveal-radius', '--egd-reveal-header-radius']) {
+        root.style.removeProperty(prop);
+      }
+    }
+  }
+  function deskRevealInFocusContext() {
+    return !!state.surface?.initialBrowserFocus || state.cardFullscreen?.mode === 'focus';
+  }
+  function deskRevealCaptureFocusCamera() {
+    if (!deskRevealTransitionOn() || !deskRevealInFocusContext()) return;
+    const z = Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1;
+    deskReveal.focusCamera = { pan: { x: Number(state.pan?.x) || 0, y: Number(state.pan?.y) || 0 }, zoom: z };
+    deskReveal.focusZoom = z;
+  }
+  function deskRevealOnFocusStart(card) {
+    if (!deskRevealTransitionOn() || !card) return;
+    deskRevealResetState();
+    deskRevealFinishChromeEnter();
+    deskRevealCaptureFocusCamera();
+    syncDeskRevealEntryButton(card);
+  }
+  function deskRevealOnFocusReframe() {
+    if (!deskRevealTransitionOn() || deskReveal.active || !deskRevealInFocusContext()) return;
+    deskRevealCaptureFocusCamera();
+  }
+  function syncDeskRevealStartPage(card, doc) {
+    if (!doc?.documentElement || !FirstRun?.START_PAGE_REVEAL_ATTRIBUTE) return;
+    const attr = FirstRun.START_PAGE_REVEAL_ATTRIBUTE;
+    if (!deskRevealTransitionOn()) {
+      if (doc.documentElement.hasAttribute?.(attr)) doc.documentElement.removeAttribute(attr);
+      return;
+    }
+    const val = FirstRun.startPageDeskReveal({
+      initialBrowserFocus: state.surface.initialBrowserFocus,
+      browserCardId: state.surface.browserCardId,
+      cardId: card?.id,
+      deskRevealTransition: true,
+    });
+    if (val) doc.documentElement.setAttribute(attr, val);
+    else if (doc.documentElement.hasAttribute?.(attr)) doc.documentElement.removeAttribute(attr);
+  }
+  function syncDeskRevealEntryButton(card) {
+    const btn = card?.querySelector?.('.egd-first-run-desk');
+    if (!btn) return;
+    if (!deskRevealTransitionOn()) {
+      if (btn.dataset?.deskReveal) {
+        delete btn.dataset.deskReveal;
+        if (btn._deskRevealOrigTitle) btn.title = btn._deskRevealOrigTitle;
+      }
+      return;
+    }
+    if (!btn._deskRevealOrigTitle) btn._deskRevealOrigTitle = btn.title;
+    btn.dataset.deskReveal = 'quiet';
+    btn.title = DeskReveal.DESK_REVEAL_TEXT.entryButtonTitle;
+  }
+  function syncDeskRevealFirstRunUi() {
+    try {
+      const card = document.getElementById(state.surface?.browserCardId);
+      if (card) syncDeskRevealEntryButton(card);
+      if (typeof syncStartPageDeskEntry === 'function') syncStartPageDeskEntry();
+    } catch {}
+  }
+  function bridgeDeskRevealTransitionField(bridgeState) {
+    try {
+      const on = DeskReveal?.deskRevealEnabled?.(bridgeState) === true;
+      if (on !== deskReveal.enabled) {
+        deskReveal.enabled = on;
+        DeskReveal.applyDeskRevealClass(document.documentElement, on);
+        if (!on) {
+          deskRevealResetState();
+          deskRevealFinishChromeEnter();
+        } else if (deskRevealInFocusContext() && !deskReveal.focusCamera) {
+          deskRevealCaptureFocusCamera();
+        }
+        syncDeskRevealFirstRunUi();
+      }
+    } catch {}
+    return {};
+  }
+  function deskRevealSyncVisuals() {
+    if (!deskRevealTransitionOn()) return;
+    if (!deskRevealInFocusContext()) {
+      if (deskReveal.active || deskReveal.focusCamera) deskRevealResetState();
+      return;
+    }
+    if (!deskReveal.active) return;
+    const p = DeskReveal.revealProgress(state.zoom, deskReveal.focusZoom);
+    const designOn = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    const vars = DeskReveal.revealStyleVars(p, { designOn });
+    const root = document.documentElement;
+    if (root?.style) {
+      for (const [key, val] of Object.entries(vars)) root.style.setProperty(key, val);
+    }
+  }
+  function deskRevealCommit({ preserveCamera = true, reduced = false } = {}) {
+    if (!deskRevealTransitionOn()) return false;
+    const fullscreen = state.cardFullscreen;
+    const card = fullscreen?.cardId ? document.getElementById(fullscreen.cardId)
+      : (state.surface?.browserCardId ? document.getElementById(state.surface.browserCardId) : null);
+    deskRevealResetState();
+    if (fullscreen) {
+      return exitCardFullscreen(card, { preserveCamera, deskRevealCommit: true, deskRevealReduced: reduced });
+    }
+    if (state.surface?.initialBrowserFocus) {
+      state.surface.initialBrowserFocus = false;
+      document.documentElement.classList.remove('egd-initial-browser-focus');
+      scheduleDeskSessionSave();
+      if (reduced) deskRevealApplyReducedOutline(card);
+      else deskRevealStartChromeEnter();
+      return true;
+    }
+    return false;
+  }
+  function deskRevealTargetForExit(fullscreen) {
+    const card = fullscreen?.cardId ? document.getElementById(fullscreen.cardId) : null;
+    const focusCam = deskReveal.focusCamera || { pan: { ...state.pan }, zoom: state.zoom };
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const safe = DeskReveal.computeDeskSafeRect({
+      viewport,
+      railRect: document.getElementById('egd-desk-rail')?.getBoundingClientRect?.(),
+      dockRect: document.getElementById('egd-dock')?.getBoundingClientRect?.(),
+      bagRect: document.getElementById('egd-preset-bag')?.getBoundingClientRect?.(),
+    });
+    const isInitial = !!(state.surface?.initialBrowserFocus && fullscreen?.cardId === state.surface?.browserCardId);
+    const deskFit = card?.isConnected ? SurfaceState.fitSurfaceCamera(persistentEntityGeometry(card), safe) : null;
+    const preferred = !isInitial && fullscreen?.previousCamera ? fullscreen.previousCamera : null;
+    return DeskReveal.computeRevealTargetCamera({
+      focusCamera: focusCam,
+      deskFitCamera: deskFit,
+      preferredCamera: preferred,
+      viewport,
+    });
+  }
+  function deskRevealAnimateTo(toCamera, { durationMs = DeskReveal.REVEAL_DURATION_MS, commitOnDone = true, returnToFocus = false } = {}) {
+    if (!deskRevealTransitionOn() || !toCamera) return false;
+    deskRevealClearTimers();
+    if (!deskReveal.focusCamera) deskRevealCaptureFocusCamera();
+    if (prefersReducedMotion()) {
+      state.setCanvasViewportTarget?.(toCamera, { immediate: true });
+      if (returnToFocus) {
+        deskReveal.active = false;
+        document.documentElement.classList.remove(DeskReveal.DESK_REVEALING_CLASS);
+        deskRevealSyncVisuals();
+        return true;
+      }
+      if (commitOnDone) return deskRevealCommit({ preserveCamera: true, reduced: true });
+      return true;
+    }
+    deskReveal.active = true;
+    document.documentElement.classList.add(DeskReveal.DESK_REVEALING_CLASS);
+    const fromCamera = { pan: { ...state.pan }, zoom: state.zoom };
+    const startAt = performance.now();
+    const dur = Math.max(80, durationMs);
+    const step = (now) => {
+      deskReveal.animFrame = 0;
+      if (!deskRevealTransitionOn() || !deskRevealInFocusContext()) {
+        deskRevealResetState();
+        return;
+      }
+      const t = Math.min(1, Math.max(0, (now - startAt) / dur));
+      const pose = DeskReveal.interpolateRevealCamera(fromCamera, toCamera, t);
+      state.setCanvasViewportTarget?.(pose, { immediate: true });
+      if (t < 1) {
+        deskReveal.animFrame = window.requestAnimationFrame(step);
+        return;
+      }
+      if (returnToFocus) {
+        deskReveal.active = false;
+        document.documentElement.classList.remove(DeskReveal.DESK_REVEALING_CLASS);
+        const root = document.documentElement;
+        if (root?.style) {
+          for (const prop of ['--egd-reveal-progress', '--egd-reveal-surround', '--egd-reveal-edge-pct', '--egd-reveal-shadow-pct']) {
+            root.style.removeProperty(prop);
+          }
+        }
+        return;
+      }
+      if (commitOnDone) deskRevealCommit({ preserveCamera: true, reduced: false });
+    };
+    deskRevealSyncVisuals();
+    deskReveal.animFrame = window.requestAnimationFrame(step);
+    return true;
+  }
+  function deskRevealZoomStep(factor, cx, cy, nextZoom, prevZoom) {
+    if (!deskRevealTransitionOn()) return false;
+    if (!deskRevealInFocusContext() && !deskReveal.active) return false;
+    if (!deskReveal.focusCamera) deskRevealCaptureFocusCamera();
+    if (deskReveal.animFrame) {
+      deskRevealClearTimers();
+      prevZoom = state.zoom;
+      nextZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, prevZoom * factor));
+    }
+    const focusZoom = deskReveal.focusZoom || 1;
+    if (factor >= 1 && !deskReveal.active && nextZoom >= focusZoom) return false;
+    if (factor < 1 && !deskReveal.active && nextZoom >= focusZoom) return false;
+    if (prefersReducedMotion()) {
+      if (factor < 1) {
+        const target = deskRevealTargetForExit(state.cardFullscreen);
+        state.setCanvasViewportTarget?.(target, { immediate: true });
+        deskRevealCommit({ preserveCamera: true, reduced: true });
+        return true;
+      }
+      return false;
+    }
+    if (deskReveal.settleTimer) { window.clearTimeout(deskReveal.settleTimer); deskReveal.settleTimer = 0; }
+    if (factor > 1 && deskReveal.active && nextZoom >= focusZoom * DeskReveal.REVEAL_RETURN_RATIO) {
+      const target = deskReveal.focusCamera || { pan: { ...state.pan }, zoom: focusZoom };
+      deskReveal.active = false;
+      document.documentElement.classList.remove(DeskReveal.DESK_REVEALING_CLASS);
+      const root = document.documentElement;
+      if (root?.style) {
+        for (const prop of ['--egd-reveal-progress', '--egd-reveal-surround', '--egd-reveal-edge-pct', '--egd-reveal-shadow-pct']) {
+          root.style.removeProperty(prop);
+        }
+      }
+      state.setCanvasViewportTarget?.(target, { immediate: true });
+      return true;
+    }
+    deskReveal.active = true;
+    document.documentElement.classList.add(DeskReveal.DESK_REVEALING_CLASS);
+    const ratio = nextZoom / prevZoom;
+    const panX = cx - (cx - state.pan.x) * ratio;
+    const panY = cy - (cy - state.pan.y) * ratio;
+    state.setCanvasViewportTarget?.({ pan: { x: panX, y: panY }, zoom: nextZoom }, { immediate: true });
+    if (nextZoom <= focusZoom * DeskReveal.CHROME_REVEAL_RATIO) {
+      deskReveal.settleTimer = window.setTimeout(() => {
+        deskReveal.settleTimer = 0;
+        if (!deskRevealTransitionOn() || !deskReveal.active) return;
+        if (state.zoom <= deskReveal.focusZoom * DeskReveal.CHROME_REVEAL_RATIO) {
+          deskRevealCommit({ preserveCamera: true, reduced: false });
+        }
+      }, DeskReveal.REVEAL_SETTLE_MS);
+    }
+    return true;
+  }
+  function deskRevealHandleKeyZoom(zoomOut) {
+    if (!deskRevealTransitionOn()) return false;
+    if (!deskRevealInFocusContext() && !deskReveal.active) return false;
+    if (!deskReveal.focusCamera) deskRevealCaptureFocusCamera();
+    if (zoomOut) {
+      const target = deskRevealTargetForExit(state.cardFullscreen);
+      return deskRevealAnimateTo(target, { durationMs: DeskReveal.REVEAL_DURATION_MS, commitOnDone: true });
+    }
+    if (deskReveal.active && deskReveal.focusCamera) {
+      const p = DeskReveal.revealProgress(state.zoom, deskReveal.focusZoom);
+      return deskRevealAnimateTo(deskReveal.focusCamera, {
+        durationMs: Math.max(110, Math.round(DeskReveal.REVEAL_RETURN_DURATION_MS * Math.max(0.3, p))),
+        commitOnDone: false,
+        returnToFocus: true,
+      });
+    }
+    return false;
+  }
+  function deskRevealHandleEscape(ev, zone, topKind) {
+    if (!deskRevealTransitionOn()) return false;
+    const targetEl = ev?.target;
+    const isUrlFieldEmpty = zone === 'field' && !!targetEl?.classList?.contains?.('egd-card-url') && !String(targetEl.value || '').trim();
+    const ok = DeskReveal.canEscapeTriggerReveal({
+      key: ev?.key,
+      composing: ev?.isComposing === true || ev?.keyCode === 229,
+      defaultPrevented: ev?.defaultPrevented === true,
+      repeat: ev?.repeat === true,
+      topKind,
+      zone,
+      isUrlFieldEmpty,
+      initialBrowserFocus: !!state.surface?.initialBrowserFocus,
+      focusMode: state.cardFullscreen?.mode === 'focus',
+      revealing: deskReveal.active,
+    });
+    if (!ok) return false;
+    if (!deskReveal.focusCamera) deskRevealCaptureFocusCamera();
+    const target = deskRevealTargetForExit(state.cardFullscreen);
+    return deskRevealAnimateTo(target, { durationMs: DeskReveal.REVEAL_DURATION_MS, commitOnDone: true });
+  }
+  function deskRevealInterceptExit(fullscreen, options = {}) {
+    if (!deskRevealTransitionOn()) return false;
+    if (options.deskRevealCommit) return false;
+    if (options.restoreRect === false || options.preserveCamera) {
+      deskRevealResetState();
+      return false;
+    }
+    const isFocus = fullscreen?.mode === 'focus' || (!!state.surface?.initialBrowserFocus && fullscreen?.cardId === state.surface?.browserCardId);
+    if (!isFocus) return false;
+    if (!deskReveal.focusCamera) deskRevealCaptureFocusCamera();
+    const target = deskRevealTargetForExit(fullscreen);
+    return deskRevealAnimateTo(target, { durationMs: DeskReveal.REVEAL_DURATION_MS, commitOnDone: true });
+  }
+  function deskRevealAfterExit(card, wasInitialFocus, options = {}) {
+    if (!deskRevealTransitionOn()) return;
+    if (options.restoreRect === false) { deskRevealResetState(); return; }
+    if (options.deskRevealReduced || prefersReducedMotion()) {
+      deskRevealApplyReducedOutline(card);
+    } else if (options.deskRevealCommit || wasInitialFocus) {
+      deskRevealStartChromeEnter();
+    }
+  }
+  function deskRevealCommitIfActive() {
+    if (!deskRevealTransitionOn() || !deskReveal.active) return false;
+    return deskRevealCommit({ preserveCamera: true, reduced: prefersReducedMotion() });
+  }
+  // EGD-DESIGN-V9-DESKREVEAL-JS-END
   // Round n (lane RESTORE, CRIT-n #13): readable words for the Board member check card, used only while the look is on (mountBoardMember).
   let RestoreCard = null;
   try { RestoreCard = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs'); } catch (error) { console.warn(TAG, 'design.restoreCard', error); }
@@ -12461,6 +12836,7 @@
         inside: escapeLayers.topContains(target),
       });
       if (route.act) { escapeLayers.handleEscape(ev); return; }
+      if (phase === 'bubble' && typeof deskRevealHandleEscape === 'function' && deskRevealHandleEscape(ev, zone, escapeLayers.top()?.kind ?? null)) { ev.preventDefault(); return; } // EGDESK_DESK_REVEAL_TRANSITION (default off)
       // 집중 보기 with a page focused: the page had the key first; one it left
       // unused ends the focus view, as Escape leaves a browser's full screen.
       if (phase !== 'bubble' || zone !== 'content') return;
@@ -20299,6 +20675,7 @@
           ...bridgeArrangeGapField(bridgeState),
           ...bridgeQuietEmptyField(bridgeState),
           ...bridgeStructHeaderOneField(bridgeState),
+          ...(typeof bridgeDeskRevealTransitionField === 'function' ? bridgeDeskRevealTransitionField(bridgeState) : {}), // EGDESK_DESK_REVEAL_TRANSITION (default off)
         });
         portableBridgeObserved(bridgeState);
         void deskStoreBridgeObserved(bridgeState);
@@ -22866,6 +23243,7 @@
           ...bridgeArrangeGapField(bridgeState),
           ...bridgeQuietEmptyField(bridgeState),
           ...bridgeStructHeaderOneField(bridgeState),
+          ...(typeof bridgeDeskRevealTransitionField === 'function' ? bridgeDeskRevealTransitionField(bridgeState) : {}), // EGDESK_DESK_REVEAL_TRANSITION (default off)
           });
           portableBridgeObserved(bridgeState);
         } catch (error) {
@@ -24177,6 +24555,7 @@
       width: parsePxNumber(rect.width), height: parsePxNumber(rect.height) };
     state.setCanvasViewportTarget?.(SurfaceState.fitSurfaceCamera(world, safe, ZOOM_MAX), { immediate: true });
     syncViewportAgendaRail();
+    if (typeof deskRevealOnFocusReframe === 'function') deskRevealOnFocusReframe(); // EGDESK_DESK_REVEAL_TRANSITION (default off)
   }
 
   function enterCardFullscreen(card) {
@@ -24218,12 +24597,14 @@
     if (previousMinimapOpen) closeDeskMinimap();
     syncCardFullscreenLayout({ reframe: true });
     syncViewportAgendaRail();
+    if (typeof deskRevealOnFocusStart === 'function') deskRevealOnFocusStart(card); // EGDESK_DESK_REVEAL_TRANSITION (default off)
   }
 
   function exitCardFullscreen(card = null, options = {}) {
     const fullscreen = state.cardFullscreen;
     if (!fullscreen) return false;
     if (card && fullscreen.cardId !== card.id) return false;
+    if (typeof deskRevealInterceptExit === 'function' && deskRevealInterceptExit(fullscreen, options)) return true; // EGDESK_DESK_REVEAL_TRANSITION (default off)
     const initialBrowserFocus = state.surface.initialBrowserFocus && fullscreen.cardId === state.surface.browserCardId;
     if (initialBrowserFocus) {
       state.surface.initialBrowserFocus = false;
@@ -24256,6 +24637,7 @@
     if (fullscreenCard?.isConnected) setActiveEntity(fullscreenCard);
     syncViewportAgendaRail();
     if (initialBrowserFocus) scheduleDeskSessionSave();
+    if (typeof deskRevealAfterExit === 'function') deskRevealAfterExit(fullscreenCard, initialBrowserFocus, options); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     return true;
   }
 
@@ -34351,6 +34733,7 @@
       state.renderSemanticProjections?.();
       refreshDeskMinimap();
       scheduleViewportBoardSync();
+      if (typeof deskRevealSyncVisuals === 'function') deskRevealSyncVisuals(); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     }
     let frame = 0;
     const animateToTargets = () => {
@@ -34590,6 +34973,7 @@
 
     const panCanvasByWheel = (ev) => {
       const unit = normalizeWheelDelta(ev);
+      if (typeof deskRevealCommitIfActive === 'function') deskRevealCommitIfActive(); // EGDESK_DESK_REVEAL_TRANSITION (default off)
       const beforeX = state.panTarget.x, beforeY = state.panTarget.y;
       state.panTarget.x -= ev.deltaX * unit * WHEEL_PAN_SPEED;
       state.panTarget.y -= ev.deltaY * unit * WHEEL_PAN_SPEED;
@@ -34667,6 +35051,7 @@
       let nextZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, prevZoom * factor));
       let anchorX = cx;
       let anchorY = cy;
+      if (typeof deskRevealZoomStep === 'function' && deskRevealZoomStep(factor, cx, cy, nextZoom, prevZoom)) { recordChange(); return; } // EGDESK_DESK_REVEAL_TRANSITION (default off)
       if (factor < 1 && state.cardFullscreen?.cardId) {
         // Only outward gestures reveal the surrounding Desk. Do not fit/reset
         // the camera here: the same Card shrinks continuously at this anchor.
@@ -34747,6 +35132,7 @@
     let shapeDraw = null;
     viewport.addEventListener('mousedown', (ev) => {
       if (ev.target !== viewport && ev.target !== layer) return;   // 카드/오버레이 클릭은 별도 처리
+      if (typeof deskRevealCommitIfActive === 'function') deskRevealCommitIfActive(); // EGDESK_DESK_REVEAL_TRANSITION (default off)
       const closedLabel = finishCanvasLabelEdits();
       if (ev.button === 1) {   // 휠클릭(중버튼) 드래그 = 팬 (Miro/Figma 관습)
         beginCanvasPan(ev);
@@ -35015,6 +35401,7 @@
         const zoomOut = ev.key === '-' || ev.key === '_' || ev.code === 'NumpadSubtract';
         const zoomIn = ev.key === '+' || ev.key === '=' || ev.code === 'NumpadAdd';
         if (zoomOut || zoomIn) {
+          if (typeof deskRevealHandleKeyZoom === 'function' && deskRevealHandleKeyZoom(zoomOut)) { ev.preventDefault(); ev.stopImmediatePropagation(); return; } // EGDESK_DESK_REVEAL_TRANSITION (default off)
           zoomCanvasByFactor(zoomOut ? 1 / ViewportExtras.ZOOM_STEP : ViewportExtras.ZOOM_STEP, window.innerWidth / 2, window.innerHeight / 2);
           ev.preventDefault();
           ev.stopImmediatePropagation();
@@ -37019,6 +37406,7 @@
       document.documentElement.classList.remove('egd-initial-browser-focus');
       return false;
     }
+    if (typeof deskRevealOnFocusStart === 'function') deskRevealOnFocusStart(card); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     if (persist) persistDeskSession();
     return true;
   }
@@ -37051,6 +37439,7 @@
       data: { testid: 'first-run-desk-entry' },
       onclick: (ev) => { ev.stopPropagation(); enterLocalDesk(); },
     }, deskIcon('desk'), el('span', {}, 'Desk')));
+    if (typeof syncDeskRevealEntryButton === 'function') syncDeskRevealEntryButton(card); // EGDESK_DESK_REVEAL_TRANSITION (default off)
   }
 
   // Only a start page in this process can be read here; web pages cannot.
@@ -37073,6 +37462,7 @@
       const entry = startPageDeskEntryFor(card);
       if (entry) doc.documentElement.setAttribute(FirstRun.START_PAGE_ENTRY_ATTRIBUTE, entry);
       else doc.documentElement.removeAttribute(FirstRun.START_PAGE_ENTRY_ATTRIBUTE);
+      if (typeof syncDeskRevealStartPage === 'function') syncDeskRevealStartPage(card, doc); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     }
   }
 
