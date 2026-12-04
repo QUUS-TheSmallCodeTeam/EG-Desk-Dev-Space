@@ -13,7 +13,7 @@ import * as Attention from '../overlay/resources/surface/EGDeskSurfaceAttention.
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const BASE_COMMIT = '252a8f5799a897c5ce46c6b396e20fa447ab9bbb';
-const CANDIDATE_COMMIT = '84ae800cb97a8c1aa894877d7b9030c45d640c31';
+const CANDIDATE_COMMIT = 'bac8116d6fa2558da8c5699c175b084c5643b4f1';
 
 const ev = (event, runId, details = {}) => ({ v: 2, event, runId, details });
 
