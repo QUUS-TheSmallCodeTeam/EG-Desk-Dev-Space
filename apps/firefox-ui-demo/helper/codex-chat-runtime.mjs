@@ -43,6 +43,7 @@ import { mcpControlKind, nativeMcpServerKind, strongerControlKind } from './code
 import { DEFAULT_COMPUTER_CONTROL_POLICY, loadComputerControlOffOverrides, normalizeComputerControlPolicy, verifyComputerControlOff } from './codex-computer-control.mjs'
 import { RunOutputStore } from './codex-run-outputs.mjs'
 import { claudeRpcThreadId } from './claude-engine-adapter.mjs'
+import { antigravityRpcThreadId } from './antigravity-engine-adapter.mjs'
 import { CLAUDE_RATE_LIMIT_WINDOWS } from './claude-stream-translate.mjs'
 import { collectDecisionCandidates } from './egdesk-decision-candidates.mjs'
 import { pageTextOn } from './egdesk-browser-reflex.mjs'
@@ -918,6 +919,13 @@ export class CodexChatRuntime {
           if (this.threadEngine(threadId) !== 'claude') return false
           adapter = this.engineOf(threadId)
           if (!adapter) return false
+        } else {
+          const agyThreadId = antigravityRpcThreadId(id)
+          if (agyThreadId) {
+            if (this.threadEngine(agyThreadId) !== 'antigravity') return false
+            adapter = this.engineOf(agyThreadId)
+            if (!adapter) return false
+          }
         }
       }
       const reply = adapter ? (...args) => adapter.respond(...args) : this.nativeRespond
@@ -1339,6 +1347,17 @@ export class CodexChatRuntime {
   }
 
   assertEngineContext(body, engineId) {
+    if (engineId === 'antigravity') {
+      const nonempty = value => value != null && (!Array.isArray(value) || value.length > 0)
+      const capabilities = body.contextCapabilities
+      const resolution = body.contextResolution
+      if (['contextSnapshotIds', 'attachments', 'selectedSources'].some(key => nonempty(body[key])) ||
+          (capabilities != null && (typeof capabilities !== 'object' || Array.isArray(capabilities) || Object.values(capabilities).some(value => value !== false))) ||
+          (resolution != null && (typeof resolution !== 'object' || Array.isArray(resolution) || nonempty(resolution.chosen)))) {
+        throw chatError('ANTIGRAVITY_CONTEXT_UNSUPPORTED', '현재 Antigravity 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내세요.', 409)
+      }
+      return
+    }
     if (engineId !== 'claude') return
     // SUB-10: live Browser actor selections of a browserBounded run are the
     // Browser provider's to check (same as Codex), not Context attachments.
@@ -1363,6 +1382,10 @@ export class CodexChatRuntime {
   }
 
   providerSupportsEngine(provider, engineId) {
+    // Antigravity (EGDESK_ENGINE_ANTIGRAVITY): EG-Desk dynamic tools are not
+    // passed in this phase; exposing card/context tools via an official MCP
+    // server is planned as the next step (docs/design/EGDESK_ENGINE_ANTIGRAVITY.md).
+    if (engineId === 'antigravity') return false
     // Only an engine-aware Context provider may serve Claude. Keep every
     // unrelated provider exclusion, including during manifest verification.
     if (engineId === 'claude' && provider === this.contexts) return typeof provider.getAuthority === 'function'
@@ -2075,6 +2098,7 @@ export class CodexChatRuntime {
     if (qaOutputMarkers && (body.message.includes(qaOutputMarkers[0]) || instructions.includes(qaOutputMarkers[0]))) {
       throw chatError('QA_PRIVATE_MARKER_SPOILED', 'The first QA fixture marker must be absent from model-visible request text', 400)
     }
+    if (requestedPolicy && engineId === 'antigravity') throw chatError('QA_POLICY_UNAVAILABLE', 'Antigravity does not support bounded execution policies here', 503)
     if (requestedPolicy && engineId !== 'claude' && !this.qaReady(slot)) throw chatError('QA_POLICY_UNAVAILABLE', 'Bounded execution requires a verified native policy contract', 503)
     if (requestedPolicy && engineId === 'claude' && !CLAUDE_BOUNDED_POLICIES.includes(requestedPolicy)) throw chatError('QA_POLICY_UNAVAILABLE', 'Claude supports only the bounded Browser policy', 503)
     if (requestedPolicy && !this.engines.get(engineId).capabilities(slot).has('boundedQa')) throw chatError('QA_POLICY_UNAVAILABLE', 'This AI engine cannot prove bounded execution', 503)
@@ -7711,6 +7735,9 @@ export class CodexChatRuntime {
   privateFreshOnly(run) { try { return this.runEngine(run) === 'claude' && this.claudeHarness()?.privateTurns === true } catch { return false } }
 
   canInternalTurn(run) {
+    // Terms boundary (Antigravity Additional Terms §6): never use Antigravity
+    // as a backend for EG-Desk internal structured-output or background turns.
+    try { if (this.runEngine(run) === 'antigravity') return false } catch {}
     if (this.privateFreshOnly(run)) return true
     try { const engine = this.engineOf(run.conversationId); return this.canPrivateFork(engine, this.threadOperationSlot(run.conversationId)) || this.claudePrivateForkOn(run, engine) } catch { return false }
   }
@@ -7769,6 +7796,8 @@ export class CodexChatRuntime {
    * removed. A failed delete is not a failure of the job: it is noted in membrainCleanup (the last 20) and the text is still returned.
    * Other private turns (draft revision, writer) keep their own privateFreshOnly rule untouched.
    */
+  // Terms boundary (Antigravity Additional Terms §6): DREAM world building stays
+  // strictly Codex-only; Antigravity is never used as a structured-output backend.
   dreamEligible(run) { return !!run && !run.stateless && ![READ_ONLY_QA, FIXTURE_BROWSER_QA].includes(run.executionPolicy?.mode) && this.runEngine(run) === 'codex' }
   async dreamText(run, prompt) {
     if (!this.dreamEligible(run)) return null
@@ -7779,6 +7808,9 @@ export class CodexChatRuntime {
   async membrainText(run, text, { timeoutMs = 80_000, signal = null } = {}) {
     let engineId = null
     try { engineId = this.runEngine(run) } catch { return null }
+    // Terms boundary (Antigravity Additional Terms §6): never use Antigravity
+    // for EG-Desk internal MemBrain text writes.
+    if (engineId === 'antigravity') return null
     if (engineId !== 'claude') return this.internalText(run, text, { timeoutMs, signal, preamble: false })
     const note = row => { try { (this.membrainCleanup ??= []).push({ at: this.now(), ...row }); if (this.membrainCleanup.length > 20) this.membrainCleanup.shift() } catch { /* record only */ } }
     let folder = null, threadId = null, engine = null, slot = null

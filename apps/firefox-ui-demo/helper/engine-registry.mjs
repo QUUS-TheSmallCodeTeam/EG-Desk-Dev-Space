@@ -1,5 +1,5 @@
 import { chatError, publicText } from './codex-chat-values.mjs'
-import { ENGINE_CAPABILITIES, ENGINE_IDS, ENGINE_STATUSES, engineError, validateEngineAdapter } from './engine-adapter.mjs'
+import { ENGINE_CAPABILITIES, ENGINE_IDS, ENGINE_STATUSES, engineError, isKnownEngineId, validateEngineAdapter } from './engine-adapter.mjs'
 import { publicModelRows } from './codex-model-catalog.mjs'
 import { ENGINE_VERSION_STATUSES } from './egdesk-native-capabilities.mjs'
 
@@ -145,6 +145,61 @@ export function describeClaudeEngine({ version = null, versionStatus = null, ins
   }
 }
 
+export const ANTIGRAVITY_ENGINE_PROFILE_ID = 'antigravity-default'
+
+/**
+ * The Antigravity engines[] row from the static CLI check (`agy --version`,
+ * `agy models`) and live ACP adapter state (behind EGDESK_ENGINE_ANTIGRAVITY).
+ * Never exposes tokens, credential paths, or executable paths.
+ */
+export function describeAntigravityEngine({ version = null, versionStatus = null, installed = null, auth = null } = {}, connection = null) {
+  const status = CLAUDE_AUTH_STATUSES.has(auth?.status) ? auth.status : 'unknown'
+  const signedIn = status === 'signedIn'
+  const live = connection && typeof connection === 'object' ? connection : null
+  const profiles = installed === true ? [{
+    id: ANTIGRAVITY_ENGINE_PROFILE_ID,
+    label: signedIn && typeof auth?.label === 'string' ? auth.label : 'Antigravity',
+    credentialStore: 'antigravity-cli',
+    active: true,
+    owned: false,
+    status: 'available',
+    auth: {
+      status,
+      method: signedIn && typeof auth?.method === 'string' ? auth.method : null,
+      account: signedIn && typeof auth?.account === 'string' ? auth.account : null,
+      planType: signedIn && typeof auth?.planType === 'string' ? auth.planType : null,
+    },
+    usage: null,
+  }] : []
+  const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0
+  const runtime = live
+    ? { residentProcesses: count(live.residentProcesses), residentLimit: count(live.residentLimit) || 2, idleTimeoutMs: Number.isSafeInteger(live.idleTimeoutMs) && live.idleTimeoutMs > 0 ? live.idleTimeoutMs : 300000 }
+    : { residentProcesses: 0, residentLimit: 2, idleTimeoutMs: 300000 }
+  const base = { id: 'antigravity', label: 'Antigravity', version, versionSupported: null, versionStatus, installed: typeof installed === 'boolean' ? installed : null }
+  if (!live) return { ...base, status: 'offline', statusReason: 'notChecked', capabilities: [], profiles, runtime, models: null }
+  const minVersion = coreVersion(live.minVersion)
+  const core = coreVersion(version)
+  const below = core && minVersion ? core.split('.').map(Number).reduce((order, part, i) => order || Math.sign(part - minVersion.split('.').map(Number)[i]), 0) < 0 : versionStatus === 'unsupported'
+  const [rowStatus, statusReason] =
+    live.disposed === true ? ['disabled', null]
+      : installed === null ? ['offline', 'notChecked']
+        : installed === false ? ['notInstalled', null]
+          : !core ? ['versionUnsupported', 'versionUnknown']
+            : below ? ['versionUnsupported', 'belowMinimum']
+              : status === 'signedOut' ? ['loginRequired', null]
+                : status !== 'signedIn' ? ['offline', 'authUnknown']
+                  : ['ready', null]
+  return {
+    ...base,
+    status: rowStatus,
+    ...(statusReason ? { statusReason } : {}),
+    capabilities: Array.isArray(live.capabilities) ? [...live.capabilities] : [],
+    profiles,
+    runtime,
+    models: Array.isArray(live.models) ? live.models : null,
+  }
+}
+
 /**
  * Registered engines can run turns. Described engines only appear in
  * /v1/state. A conversation's engine is: the request's engineId, else the
@@ -166,7 +221,7 @@ export class EngineRegistry {
   }
 
   describe(descriptor) {
-    if (!ENGINE_IDS.includes(descriptor?.id) || this.runnable.has(descriptor.id) || this.listed.has(descriptor.id)) throw chatError('INVALID_ENGINE_ADAPTER', 'Listed engine has an unknown or duplicate id', 500)
+    if (!isKnownEngineId(descriptor?.id) || this.runnable.has(descriptor.id) || this.listed.has(descriptor.id)) throw chatError('INVALID_ENGINE_ADAPTER', 'Listed engine has an unknown or duplicate id', 500)
     this.listed.set(descriptor.id, { ...descriptor })
   }
 

@@ -7,7 +7,8 @@
 // engines[] rows with profiles[].auth from claude-engine-auth (SUB-08), the
 // bridge connection notice (RT-05) and the chat protocol runs (SUB-02). A
 // value the bridge did not report reads '확인 안 됨', never a guess.
-import { isRunBusy, runsForThread, requestBelongsToThread, usageRingView } from './EGDeskChatState.sys.mjs';
+import { ANTIGRAVITY_UI_TEXT, isRunBusy, runsForThread, requestBelongsToThread, usageRingView } from './EGDeskChatState.sys.mjs';
+export { ANTIGRAVITY_UI_TEXT };
 
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
 const text = value => typeof value === 'string' ? value.trim() : '';
@@ -211,7 +212,60 @@ export function codexBillingLabel(auth, engines) {
   return engineBillingLabel(auth) || engineBillingLabel(activeProfile(engines, 'codex').profile?.auth);
 }
 
-const ENGINE_NAMES = Object.freeze({ codex: 'Codex', claude: 'Claude' });
+const ENGINE_NAMES = Object.freeze({ codex: 'Codex', claude: 'Claude', antigravity: ANTIGRAVITY_UI_TEXT.label });
+
+/**
+ * Antigravity account card view from /v1/state engines[]. Returns null when
+ * the bridge does not advertise an `antigravity` row (flag off → zero UI).
+ */
+export function antigravityAccountView(engines, { connected = false } = {}) {
+  const rows = (Array.isArray(engines) ? engines : []).filter(row => object(row) && row.id === 'antigravity');
+  const row = rows.length === 1 ? rows[0] : null;
+  if (!row) return null;
+  const T = ANTIGRAVITY_UI_TEXT;
+  const base = { methodLabel: null, method: null, account: null, planType: null, hint: null, billingLabel: null };
+  if (connected !== true) {
+    return { ...base, status: 'disconnected', title: T.disconnectedTitle, sub: T.disconnectedSub, action: null };
+  }
+  if (row.installed === false || row.status === 'notInstalled') {
+    return { ...base, status: 'notInstalled', title: T.notInstalledTitle, sub: T.notInstalledSub, action: 'refresh' };
+  }
+  const profiles = (Array.isArray(row.profiles) ? row.profiles : []).filter(profile => object(profile) && profile.active === true);
+  const profile = profiles.length === 1 ? profiles[0] : null;
+  const auth = object(profile?.auth) ? profile.auth : null;
+  const versionNotice = engineVersionBadge(engines, 'antigravity');
+  const blocked = versionNotice?.title || (row.status === 'disabled' ? T.disabledReason : null);
+  if (auth?.status === 'signedIn') {
+    const label = text(profile?.label).slice(0, 80) || T.label;
+    return {
+      ...base,
+      status: blocked ? 'unavailable' : 'signedIn',
+      title: label,
+      sub: T.signedInSub,
+      method: auth.method || 'google',
+      methodLabel: T.signedInMethodLabel,
+      hint: blocked || null,
+      action: 'refresh',
+    };
+  }
+  if (blocked) return { ...base, status: 'unavailable', title: T.versionUnsupportedTitle, sub: blocked, action: 'refresh' };
+  if (auth?.status === 'signedOut' || row.status === 'loginRequired') {
+    return { ...base, status: 'signedOut', title: T.signedOutTitle, sub: T.signedOutSub, hint: T.signedOutHint, action: 'refresh', login: true };
+  }
+  return { ...base, status: 'unknown', title: T.unknownTitle, sub: T.unknownSub, action: 'refresh' };
+}
+
+/** Types `agy acp --login` into a Terminal card (official Google Antigravity CLI login). */
+export function runAntigravityLoginInTerminal({ requestCommand, openTerminal, ...options } = {}) {
+  return runClaudeLoginInTerminal({
+    ...options,
+    method: 'google',
+    requestCommand,
+    openTerminal,
+    checkLine: command => command?.line === 'agy acp --login' ? command.line : null,
+    startedText: ANTIGRAVITY_UI_TEXT.loginStarted,
+  });
+}
 
 /** A compatibility check is not a failed login. Surface only an actionable result. */
 export function engineVersionBadge(engines, engineId) {
@@ -223,6 +277,12 @@ export function engineVersionBadge(engines, engineId) {
       : row.statusReason === 'versionUnknown' ? 'Claude Code 버전을 읽을 수 없어 대화를 시작할 수 없습니다. 설치 상태를 확인한 뒤 다시 확인해 주세요.'
         : '지금 설치된 Claude Code로는 대화를 시작할 수 없습니다. Claude Code를 업데이트한 뒤 다시 확인해 주세요.';
     return { engineId, status: 'unsupported', tone: 'danger', label: row.statusReason === 'versionUnknown' ? '설치 확인 필요' : '업데이트 필요', title };
+  }
+  if (engineId === 'antigravity' && row.status === 'versionUnsupported') {
+    const T = ANTIGRAVITY_UI_TEXT;
+    const title = row.statusReason === 'belowMinimum' ? T.versionBelowMinimum
+      : row.statusReason === 'versionUnknown' ? T.versionUnknown : T.versionUnsupportedOther;
+    return { engineId, status: 'unsupported', tone: 'danger', label: row.statusReason === 'versionUnknown' ? T.versionBadgeUnknown : T.versionBadgeUpdate, title };
   }
   // D-S6: Codex still runs below the recommended minimum; don't imply a gate.
   return engineId === 'codex' && row.versionStatus === 'unsupported'

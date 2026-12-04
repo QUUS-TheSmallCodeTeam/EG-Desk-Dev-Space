@@ -33,6 +33,12 @@ import { chatError } from './codex-chat-values.mjs'
 //   dispose(reason?)
 // }
 export const ENGINE_IDS = Object.freeze(['codex', 'claude'])
+// Default-off optional engines (EGDESK_ENGINE_ANTIGRAVITY=on). ENGINE_IDS stays
+// ['codex', 'claude'] so off-path callers and tests observe no change.
+export const OPTIONAL_ENGINE_IDS = Object.freeze(['antigravity'])
+export function isKnownEngineId(id, env = process.env) {
+  return ENGINE_IDS.includes(id) || (id === 'antigravity' && env?.EGDESK_ENGINE_ANTIGRAVITY === 'on')
+}
 
 export const ENGINE_CAPABILITIES = Object.freeze([
   'stream', 'resume', 'nativeHistory', 'interrupt',
@@ -67,8 +73,8 @@ export function engineError(code, message) {
 
 const REQUIRED_METHODS = ['describe', 'refresh', 'capabilities', 'ownerKey', 'isReady', 'startThread', 'resumeThread', 'releaseThread', 'startTurn', 'interruptTurn', 'respond', 'subscribe', 'dispose']
 
-export function validateEngineAdapter(adapter) {
-  if (!adapter || typeof adapter !== 'object' || !ENGINE_IDS.includes(adapter.id)) throw chatError('INVALID_ENGINE_ADAPTER', 'Engine adapter has an unknown engine id', 500)
+export function validateEngineAdapter(adapter, { env = process.env } = {}) {
+  if (!adapter || typeof adapter !== 'object' || !isKnownEngineId(adapter.id, env)) throw chatError('INVALID_ENGINE_ADAPTER', 'Engine adapter has an unknown engine id', 500)
   const missing = REQUIRED_METHODS.find(name => typeof adapter[name] !== 'function')
   if (missing) throw chatError('INVALID_ENGINE_ADAPTER', `Engine adapter ${adapter.id} lacks ${missing}()`, 500)
   for (const name of ['steerTurn', 'forkThread', 'models']) {

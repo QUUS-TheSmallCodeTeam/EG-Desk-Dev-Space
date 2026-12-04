@@ -1,0 +1,421 @@
+// Pure ACP → EG-Desk internal reference translator, permission broker, and
+// error classifier for Google Antigravity (`agy acp`).
+//
+// Translates ACP `session/update` notifications and `session/request_permission`
+// server requests into EG-Desk's Codex-shaped internal vocabulary so
+// CodexChatRuntime keeps every sanitizer, approval flow, and durable projection
+// unchanged. Never logs or forwards raw thinking text, file bodies, or secrets.
+import { MAX_TEXT, publicText } from './codex-chat-values.mjs'
+
+export const ANTIGRAVITY_TRANSLATE_LIMITS = Object.freeze({
+  maxAgentText: 8 * 1024 * 1024,
+  maxDelta: MAX_TEXT,
+  maxCommand: 2000,
+  maxPath: 4096,
+  maxChanges: 30,
+  maxPlanSteps: 40,
+  maxPendingPermissions: 100,
+  maxDeniedLog: 64,
+})
+
+const plainObject = value => value && typeof value === 'object' && !Array.isArray(value) ? value : null
+const idText = value => typeof value === 'string' && value.length > 0 && value.length <= 300 ? value : null
+const shortText = (value, max) => typeof value === 'string' && value.trim() ? publicText(value.trim(), max) || null : null
+
+const AUTH_PATTERN = /\b(?:unauthenticated|unauthorized|not (?:logged|signed) in|login required|re-?authenticate|sign in|auth(?:entication)? (?:required|failed|expired)|oauth)\b|401/i
+const QUOTA_PATTERN = /\b(?:quota|rate.?limit|resource_exhausted|too many requests|usage limit|capacity exhausted)\b|429/i
+const MODEL_PATTERN = /\b(?:model not found|invalid model|unknown model|unsupported model|model unavailable)\b/i
+const PERMISSION_PATTERN = /\b(?:permission denied|forbidden|access denied)\b|403/i
+
+/**
+ * Classifies an ACP RPC / transport error into EG-Desk's public error shape
+ * ({ message, code, kind, origin: 'antigravity', codexErrorInfo? }).
+ */
+export function classifyAntigravityError(error) {
+  const code = error?.code
+  const raw = typeof error === 'string' ? error : typeof error?.message === 'string' ? error.message : ''
+  const stderr = typeof error?.stderrTail === 'string' ? error.stderrTail : ''
+  const combined = `${raw}\n${stderr}`
+
+  if (code === 'ENGINE_LOGIN_REQUIRED' || code === 401 || AUTH_PATTERN.test(combined)) {
+    return {
+      kind: 'auth',
+      code: 'ENGINE_LOGIN_REQUIRED',
+      codexErrorInfo: 'unauthorized',
+      origin: 'antigravity',
+      message: 'Antigravity 로그인이 필요합니다. 계정 설정에서 로그인한 뒤 다시 시도해 주세요.',
+    }
+  }
+  if (code === 'ANTIGRAVITY_QUOTA_EXCEEDED' || code === 429 || QUOTA_PATTERN.test(combined)) {
+    return {
+      kind: 'quota',
+      code: 'ANTIGRAVITY_QUOTA_EXCEEDED',
+      codexErrorInfo: 'usageLimitExceeded',
+      origin: 'antigravity',
+      message: 'Antigravity 사용 한도에 도달했습니다. 잠시 후 다시 시도해 주세요.',
+    }
+  }
+  if (code === 'ACP_PROCESS_EXITED' || code === 'RUNTIME_LOST' || code === 'ACP_NOT_RUNNING' || code === 'ACP_NOT_CONNECTED') {
+    return {
+      kind: 'network',
+      code: 'RUNTIME_LOST',
+      codexErrorInfo: 'serverOverloaded',
+      origin: 'antigravity',
+      message: 'Antigravity 프로세스가 종료되어 응답을 완료하지 못했습니다.',
+    }
+  }
+  if (code === 'MODEL_UNAVAILABLE' || MODEL_PATTERN.test(combined)) {
+    return {
+      kind: 'model',
+      code: 'MODEL_UNAVAILABLE',
+      codexErrorInfo: 'badRequest',
+      origin: 'antigravity',
+      message: '선택한 Antigravity 모델을 사용할 수 없습니다.',
+    }
+  }
+  if (code === 403 || PERMISSION_PATTERN.test(combined)) {
+    return {
+      kind: 'permission',
+      code: 'ANTIGRAVITY_PERMISSION_DENIED',
+      codexErrorInfo: 'sandboxError',
+      origin: 'antigravity',
+      message: 'Antigravity 요청 권한이 거부되었습니다.',
+    }
+  }
+  return {
+    kind: 'unknown',
+    code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'ANTIGRAVITY_ERROR',
+    origin: 'antigravity',
+    message: publicText(raw || 'Antigravity 요청을 처리하지 못했습니다.', 500) || 'Antigravity 요청을 처리하지 못했습니다.',
+  }
+}
+
+function extractTextFromContent(content) {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content.map(block => (block?.type === 'text' && typeof block.text === 'string' ? block.text : '')).join('')
+  }
+  if (plainObject(content) && content.type === 'text' && typeof content.text === 'string') return content.text
+  return ''
+}
+
+function mapToolStatus(status) {
+  if (status === 'completed') return 'completed'
+  if (status === 'failed' || status === 'error') return 'failed'
+  if (status === 'cancelled' || status === 'declined') return 'declined'
+  return 'inProgress'
+}
+
+function mapPlanStatus(status) {
+  if (status === 'in_progress' || status === 'inProgress') return 'inProgress'
+  if (status === 'completed') return 'completed'
+  return 'pending'
+}
+
+function toolLocationsToChanges(locations, kind, L) {
+  const changeType = kind === 'delete' ? 'delete' : 'update'
+  const out = []
+  for (const loc of Array.isArray(locations) ? locations : []) {
+    const filePath = typeof loc === 'string' ? loc : typeof loc?.path === 'string' ? loc.path : null
+    if (!filePath) continue
+    out.push({ path: filePath.slice(0, L.maxPath), kind: { type: changeType } })
+    if (out.length >= L.maxChanges) break
+  }
+  return out
+}
+
+function safeToolItem(update, cwd, L) {
+  const id = idText(update.toolCallId)
+  if (!id) return null
+  const kind = typeof update.kind === 'string' ? update.kind : 'other'
+  const status = mapToolStatus(update.status)
+  const rawInput = plainObject(update.rawInput) || {}
+  if (kind === 'execute') {
+    const command = shortText(rawInput.command || update.title, L.maxCommand) || 'command'
+    return { id, type: 'commandExecution', status, command, cwd: typeof cwd === 'string' ? cwd : null, exitCode: null, durationMs: null }
+  }
+  if (kind === 'edit' || kind === 'delete' || kind === 'move') {
+    const changes = toolLocationsToChanges(update.locations, kind, L)
+    if (!changes.length && typeof rawInput.path === 'string') {
+      changes.push({ path: rawInput.path.slice(0, L.maxPath), kind: { type: kind === 'delete' ? 'delete' : 'update' } })
+    }
+    return { id, type: 'fileChange', status, changes }
+  }
+  const tool = shortText(update.title || kind, 120) || 'tool'
+  return { id, type: 'dynamicToolCall', status, tool }
+}
+
+/**
+ * Translates ACP `session/update` payloads into EG-Desk internal notifications
+ * (`turn/started`, `item/started`, `item/agentMessage/delta`, `item/completed`,
+ * `turn/plan/updated`, `turn/completed`).
+ */
+export function createAntigravityTranslator({ threadId, cwd = null, limits = {} } = {}) {
+  if (!idText(threadId)) throw new TypeError('createAntigravityTranslator requires threadId')
+  const L = { ...ANTIGRAVITY_TRANSLATE_LIMITS, ...limits }
+
+  let currentTurn = null
+  let messageSeq = 0
+  let openMessage = null // { itemId, text }
+  const tools = new Map() // toolCallId → safeItem
+  const stats = {
+    updates: 0,
+    withheld: { thoughtChunks: 0 },
+    ignored: {},
+    unrecognized: {},
+    truncatedText: 0,
+  }
+
+  const bump = (bucket, key) => {
+    const k = typeof key === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(key) ? key : 'other'
+    bucket[k] = (bucket[k] || 0) + 1
+  }
+  const n = (method, params, turnId = currentTurn) => ({ method, params: { threadId, turnId, ...params } })
+
+  function flushMessage(phase = null) {
+    if (!openMessage) return []
+    const item = { id: openMessage.itemId, type: 'agentMessage', text: openMessage.text, phase }
+    openMessage = null
+    return [n('item/completed', { item })]
+  }
+
+  return {
+    beginTurn(turnId) {
+      if (!idText(turnId)) throw new TypeError('beginTurn requires turnId')
+      currentTurn = turnId
+      messageSeq = 0
+      openMessage = null
+      tools.clear()
+      return [n('turn/started', { turn: { id: turnId, status: 'inProgress', items: [] } }, turnId)]
+    },
+
+    translateUpdate(params) {
+      if (!currentTurn) return []
+      const update = plainObject(params?.update)
+      if (!update || typeof update.sessionUpdate !== 'string') {
+        bump(stats.unrecognized, 'malformed')
+        return []
+      }
+      stats.updates++
+      switch (update.sessionUpdate) {
+        case 'agent_message_chunk': {
+          const text = extractTextFromContent(update.content)
+          if (!text) return []
+          const events = []
+          if (!openMessage) {
+            const itemId = `${currentTurn}:msg:${++messageSeq}`
+            openMessage = { itemId, text: '' }
+            events.push(n('item/started', { item: { id: itemId, type: 'agentMessage', text: '', phase: null } }))
+          }
+          const remaining = L.maxAgentText - openMessage.text.length
+          if (remaining <= 0) { stats.truncatedText++; return events }
+          const chunk = text.length > remaining ? text.slice(0, remaining) : text
+          if (chunk.length < text.length) stats.truncatedText++
+          openMessage.text += chunk
+          for (let offset = 0; offset < chunk.length; offset += L.maxDelta) {
+            events.push(n('item/agentMessage/delta', { itemId: openMessage.itemId, delta: chunk.slice(offset, offset + L.maxDelta) }))
+          }
+          return events
+        }
+        case 'agent_thought_chunk':
+          stats.withheld.thoughtChunks++
+          return []
+        case 'tool_call': {
+          const item = safeToolItem(update, cwd, L)
+          if (!item) return []
+          const events = flushMessage('commentary')
+          tools.set(item.id, item)
+          events.push(n('item/started', { item }))
+          if (item.status !== 'inProgress') events.push(n('item/completed', { item }))
+          return events
+        }
+        case 'tool_call_update': {
+          const id = idText(update.toolCallId)
+          if (!id) return []
+          const prev = tools.get(id)
+          const item = prev
+            ? { ...prev, status: update.status ? mapToolStatus(update.status) : prev.status }
+            : safeToolItem(update, cwd, L)
+          if (!item) return []
+          tools.set(id, item)
+          const events = []
+          if (!prev) events.push(n('item/started', { item: { ...item, status: 'inProgress' } }))
+          if (item.status !== 'inProgress') events.push(n('item/completed', { item }))
+          return events
+        }
+        case 'plan': {
+          const entries = Array.isArray(update.entries) ? update.entries : []
+          return [n('turn/plan/updated', {
+            explanation: null,
+            plan: entries.slice(0, L.maxPlanSteps).filter(plainObject).map(entry => ({
+              step: publicText(entry.content || entry.title || '', 1000),
+              status: mapPlanStatus(entry.status),
+            })).filter(step => step.step),
+          })]
+        }
+        case 'usage_update':
+        case 'available_commands_update':
+        case 'current_mode_update':
+        case 'config_option_update':
+          bump(stats.ignored, update.sessionUpdate)
+          return []
+        default:
+          bump(stats.unrecognized, update.sessionUpdate)
+          return []
+      }
+    },
+
+    finishTurn({ status = 'completed', error = null } = {}) {
+      if (!currentTurn) return []
+      const turnId = currentTurn
+      const events = flushMessage(status === 'completed' ? 'final_answer' : null)
+      events.push(n('turn/completed', {
+        turn: {
+          id: turnId,
+          status,
+          items: [],
+          ...(error ? { error } : {}),
+        },
+      }, turnId))
+      currentTurn = null
+      tools.clear()
+      return events
+    },
+
+    stats: () => structuredClone(stats),
+  }
+}
+
+/**
+ * Routes ACP `session/request_permission` requests into EG-Desk's existing
+ * approval cards (`item/commandExecution/requestApproval` and
+ * `item/fileChange/requestApproval`), or safely declines and records any
+ * request that cannot be safely displayed or approved.
+ */
+export function createAntigravityPermissionBroker({ threadId, nextRpcId = null, limits = {}, now = Date.now } = {}) {
+  if (!idText(threadId)) throw new TypeError('createAntigravityPermissionBroker requires threadId')
+  const L = { ...ANTIGRAVITY_TRANSLATE_LIMITS, ...limits }
+  let counter = 0
+  const makeId = typeof nextRpcId === 'function' ? nextRpcId : () => `antigravity:${threadId}:perm:${++counter}`
+  const pending = new Map() // rpcId → { acpReqId, threadId, turnId, allowOnceOptionId, rejectOnceOptionId }
+  const deniedLog = []
+  const stats = { routed: 0, approved: 0, declined: 0, cancelled: 0, autoDenied: 0 }
+
+  function recordDenial(reason, toolCall) {
+    stats.autoDenied++
+    deniedLog.push({
+      at: now(),
+      reason,
+      toolCallId: idText(toolCall?.toolCallId) || null,
+      kind: typeof toolCall?.kind === 'string' ? toolCall.kind.slice(0, 40) : null,
+    })
+    if (deniedLog.length > L.maxDeniedLog) deniedLog.shift()
+  }
+
+  function safeDenyResponse(rejectOptionId) {
+    return rejectOptionId
+      ? { outcome: { outcome: 'selected', optionId: rejectOptionId } }
+      : { outcome: { outcome: 'cancelled' } }
+  }
+
+  return {
+    request(acpReqId, params, { turnId = null, cwd = null } = {}) {
+      const p = plainObject(params)
+      const toolCall = plainObject(p?.toolCall)
+      const options = Array.isArray(p?.options) ? p.options.filter(plainObject) : []
+      const allowOnce = options.find(opt => opt.kind === 'allow_once' && idText(opt.optionId)) || null
+      const rejectOnce = options.find(opt => opt.kind === 'reject_once' && idText(opt.optionId)) || null
+
+      if (!toolCall || !idText(toolCall.toolCallId) || !allowOnce) {
+        const reason = !toolCall ? 'invalid_request' : !allowOnce ? 'no_allow_once_option' : 'missing_tool_call_id'
+        recordDenial(reason, toolCall)
+        return { response: safeDenyResponse(rejectOnce?.optionId || null), denied: true, reason }
+      }
+      if (pending.size >= L.maxPendingPermissions) {
+        recordDenial('too_many_pending', toolCall)
+        return { response: safeDenyResponse(rejectOnce?.optionId || null), denied: true, reason: 'too_many_pending' }
+      }
+
+      const kind = typeof toolCall.kind === 'string' ? toolCall.kind : ''
+      const rawInput = plainObject(toolCall.rawInput) || {}
+      let method = null
+      let extraParams = {}
+      if (kind === 'execute') {
+        const command = shortText(rawInput.command || toolCall.title, L.maxCommand)
+        if (!command) {
+          recordDenial('missing_command', toolCall)
+          return { response: safeDenyResponse(rejectOnce?.optionId || null), denied: true, reason: 'missing_command' }
+        }
+        method = 'item/commandExecution/requestApproval'
+        extraParams = { command, cwd: typeof cwd === 'string' ? cwd : null }
+      } else if (kind === 'edit' || kind === 'delete' || kind === 'move') {
+        method = 'item/fileChange/requestApproval'
+      } else {
+        // Unsupported/unknown ACP permission kind: safely decline and record.
+        recordDenial('unsupported_tool_kind', toolCall)
+        return { response: safeDenyResponse(rejectOnce?.optionId || null), denied: true, reason: 'unsupported_tool_kind' }
+      }
+
+      const rpcId = makeId()
+      const reason = shortText(toolCall.title, 1000)
+      pending.set(rpcId, {
+        rpcId,
+        acpReqId,
+        threadId,
+        turnId: idText(turnId),
+        allowOnceOptionId: allowOnce.optionId,
+        rejectOnceOptionId: rejectOnce?.optionId || null,
+      })
+      stats.routed++
+      return {
+        serverRequest: {
+          id: rpcId,
+          method,
+          params: {
+            threadId,
+            turnId: idText(turnId),
+            itemId: toolCall.toolCallId,
+            ...(reason ? { reason } : {}),
+            ...extraParams,
+            // One-time approval only: never silently delegate persistent allow_always.
+            availableDecisions: ['accept', 'decline', 'cancel'],
+          },
+        },
+      }
+    },
+
+    respond(rpcId, result, error) {
+      const entry = pending.get(rpcId)
+      if (!entry) return null
+      pending.delete(rpcId)
+      const decision = error === undefined ? plainObject(result)?.decision : null
+      if (decision === 'accept') {
+        stats.approved++
+        return { acpReqId: entry.acpReqId, response: { outcome: { outcome: 'selected', optionId: entry.allowOnceOptionId } } }
+      }
+      if (decision === 'decline') {
+        stats.declined++
+        return { acpReqId: entry.acpReqId, response: safeDenyResponse(entry.rejectOnceOptionId) }
+      }
+      stats.cancelled++
+      return { acpReqId: entry.acpReqId, response: { outcome: { outcome: 'cancelled' } } }
+    },
+
+    abortAll() {
+      const notifications = []
+      for (const entry of pending.values()) {
+        notifications.push({
+          method: 'serverRequest/resolved',
+          params: { threadId: entry.threadId, turnId: entry.turnId, requestId: entry.rpcId },
+        })
+      }
+      pending.clear()
+      return notifications
+    },
+
+    owns: rpcId => pending.has(rpcId),
+    size: () => pending.size,
+    deniedLog: () => deniedLog.map(entry => ({ ...entry })),
+    stats: () => ({ ...stats }),
+  }
+}

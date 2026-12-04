@@ -14,6 +14,7 @@ import { CODEX_ENGINE_PROFILE_ID, codexDeviceLoginPatch, codexLoginInProgressRes
 import { EngineRegistry, createEngineStatusEmitter } from './engine-registry.mjs'
 import { claudeLoginTerminalCommand, createClaudeEngineStatus, probeClaudeEngine, resolveClaudeExecutable } from './claude-engine-auth.mjs'
 import { createClaudeEngineAdapter } from './claude-engine-adapter.mjs'
+import { createAntigravityBridgeWiring } from './antigravity-engine-bridge.mjs'
 import { createModelCatalogSync } from './codex-model-catalog.mjs'
 import { BrowserToolTransport } from './codex-browser-tool-transport.mjs'
 import { createCodexBrowserToolProvider } from './codex-browser-tool-provider.mjs'
@@ -596,6 +597,11 @@ const claudeEngineStatus = createClaudeEngineStatus({
     engineStatus.check()
   },
 })
+// Google Antigravity third chat engine via official `agy acp` (Antigravity Additional Terms §6).
+// Default-off flag EGDESK_ENGINE_ANTIGRAVITY: when off, nothing is registered, probed, or routed.
+const antigravityBridge = process.env.EGDESK_ENGINE_ANTIGRAVITY === 'on'
+  ? createAntigravityBridgeWiring({ engineRegistry, publicEngines, onStatusChange: () => engineStatus.check(), sendJson, defaultCwd: process.cwd() })
+  : null
 // CU-01/02/05: this Mac's control lease behind the fail-closed input gate,
 // the observe-only host helper (started when the host-activity view first
 // asks) and the activity timeline. Lease events reach chat.noteHostControl.
@@ -777,6 +783,7 @@ claudeEngine.subscribe({
   serverRequest: (_engineId, message) => { void chat.handleServerRequest(message) },
   connection: (_engineId, state) => { chat.setConnection('claude', state.ready, state.processLost ? { processLost: true } : undefined) },
 })
+antigravityBridge?.attachChat(chat)
 if (chatStore) {
   try { chat.recoverInterruptedRuns() }
   catch (error) {
@@ -1558,6 +1565,7 @@ const bridgeServer = createServer(async (req, res) => {
     } catch {}
     // At most once a minute, in the background; a change arrives as engine.status.
     void claudeEngineStatus.refresh()
+    void antigravityBridge?.refresh()
     sendJson(res, 200, {
       protocolVersion: BRIDGE_PROTOCOL_VERSION,
       provider: PROVIDER_ID,
@@ -1786,6 +1794,8 @@ const bridgeServer = createServer(async (req, res) => {
     return
   }
 
+  if (antigravityBridge && await antigravityBridge.handleHttp(req, res, route)) return
+
   if (req.method === 'POST' && route === '/auth/cancel') {
     try {
       if (!authState.authSessionId) {
@@ -1865,6 +1875,7 @@ bridgeServer.listen(BRIDGE_PORT, '127.0.0.1', () => {
   })
   void connectToAppServer()
   void claudeEngineStatus.refresh()
+  void antigravityBridge?.refresh()
 })
 
 let shuttingDown = false
@@ -1887,6 +1898,8 @@ async function shutdown() {
   catch { console.error('[egdesk-codex-bridge] Owned Codex conversations did not close cleanly') }
   try { await claudeEngine.dispose() }
   catch { console.error('[egdesk-codex-bridge] Claude conversations did not close cleanly') }
+  try { await antigravityBridge?.dispose() }
+  catch { console.error('[egdesk-codex-bridge] Antigravity conversations did not close cleanly') }
   try { await localFiles.close() }
   catch { console.error('[egdesk-codex-bridge] managed file store did not close cleanly') }
   try { memoryEvidenceStore?.close() } catch {}
