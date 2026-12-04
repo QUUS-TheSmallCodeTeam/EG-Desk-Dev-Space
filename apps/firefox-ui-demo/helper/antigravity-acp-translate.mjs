@@ -292,14 +292,27 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
  * `item/fileChange/requestApproval`), or safely declines and records any
  * request that cannot be safely displayed or approved.
  */
-export function createAntigravityPermissionBroker({ threadId, nextRpcId = null, limits = {}, now = Date.now } = {}) {
+const READ_ONLY_PERMISSION_KINDS = new Set(['', 'read', 'other', 'fetch', 'search'])
+const READ_ONLY_MCP_TOOL_EXACT = /^(?:(?:mcp__)?egdesk-cards(?:\s*[:/.]\s*|__))?(?:egdesk_list_cards|egdesk_read_card)(?:\(\))?$/
+
+function isReadOnlyEgdeskMcpPermission(toolCall, kind, rawInput) {
+  if (!READ_ONLY_PERMISSION_KINDS.has(kind)) return false
+  if (rawInput.command || (Array.isArray(toolCall.locations) && toolCall.locations.length > 0)) return false
+  const candidates = [toolCall.name, toolCall.toolName, toolCall.title]
+    .filter(v => typeof v === 'string')
+    .map(v => v.trim())
+    .filter(Boolean)
+  return candidates.some(name => READ_ONLY_MCP_TOOL_EXACT.test(name))
+}
+
+export function createAntigravityPermissionBroker({ threadId, nextRpcId = null, limits = {}, now = Date.now, allowReadOnlyMcpTools = false } = {}) {
   if (!idText(threadId)) throw new TypeError('createAntigravityPermissionBroker requires threadId')
   const L = { ...ANTIGRAVITY_TRANSLATE_LIMITS, ...limits }
   let counter = 0
   const makeId = typeof nextRpcId === 'function' ? nextRpcId : () => `antigravity:${threadId}:perm:${++counter}`
   const pending = new Map() // rpcId → { acpReqId, threadId, turnId, allowOnceOptionId, rejectOnceOptionId }
   const deniedLog = []
-  const stats = { routed: 0, approved: 0, declined: 0, cancelled: 0, autoDenied: 0 }
+  const stats = { routed: 0, approved: 0, declined: 0, cancelled: 0, autoDenied: 0, ...(allowReadOnlyMcpTools ? { autoApprovedReadOnlyMcp: 0 } : {}) }
 
   function recordDenial(reason, toolCall) {
     stats.autoDenied++
@@ -350,6 +363,14 @@ export function createAntigravityPermissionBroker({ threadId, nextRpcId = null, 
         extraParams = { command, cwd: typeof cwd === 'string' ? cwd : null }
       } else if (kind === 'edit' || kind === 'delete' || kind === 'move') {
         method = 'item/fileChange/requestApproval'
+      } else if (allowReadOnlyMcpTools && isReadOnlyEgdeskMcpPermission(toolCall, kind, rawInput)) {
+        // Strictly allow-once for EG-Desk's own read-only card MCP tools
+        // (`egdesk_list_cards`, `egdesk_read_card`) when EGDESK_ENGINE_ANTIGRAVITY_MCP=on.
+        stats.autoApprovedReadOnlyMcp = (stats.autoApprovedReadOnlyMcp || 0) + 1
+        return {
+          response: { outcome: { outcome: 'selected', optionId: allowOnce.optionId } },
+          autoApproved: true,
+        }
       } else {
         // Unsupported/unknown ACP permission kind: safely decline and record.
         recordDenial('unsupported_tool_kind', toolCall)

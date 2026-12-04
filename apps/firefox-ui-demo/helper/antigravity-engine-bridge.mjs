@@ -8,9 +8,16 @@ import {
   antigravityLoginTerminalCommand,
   createAntigravityEngineStatus,
   isAntigravityEngineEnabled,
+  isAntigravityMcpEnabled,
+  isAntigravityResumeEnabled,
   probeAntigravityEngine,
 } from './antigravity-engine-auth.mjs'
 import { createAntigravityEngineAdapter } from './antigravity-engine-adapter.mjs'
+import { readPriorMessagesFromStore } from './antigravity-engine-resume.mjs'
+import {
+  createAntigravityCardMcpServer,
+  createEgdeskReadOnlyCardReader,
+} from './antigravity-card-mcp-server.mjs'
 
 export function createAntigravityBridgeWiring({
   env = process.env,
@@ -20,9 +27,26 @@ export function createAntigravityBridgeWiring({
   sendJson,
   defaultCwd = process.cwd(),
   probe = () => probeAntigravityEngine({ env }),
+  getChatStore = () => null,
+  getDeskStore = () => null,
+  getScreenSnapshot = () => null,
+  cardReader = null,
+  mcpServerOptions = {},
   adapterOptions = {},
 } = {}) {
   if (!isAntigravityEngineEnabled(env)) return null
+
+  const resumeEnabled = isAntigravityResumeEnabled(env)
+  const mcpEnabled = isAntigravityMcpEnabled(env)
+  const cardMcpServer = mcpEnabled
+    ? createAntigravityCardMcpServer({
+        cardReader: cardReader || createEgdeskReadOnlyCardReader({
+          getDeskStore,
+          getScreenSnapshot,
+        }),
+        ...mcpServerOptions,
+      })
+    : null
 
   let adapter = null
   const status = createAntigravityEngineStatus({
@@ -38,6 +62,11 @@ export function createAntigravityBridgeWiring({
     defaultCwd,
     env,
     onStatusChange,
+    ...(resumeEnabled ? {
+      resumeFallbackEnabled: true,
+      readPriorMessages: (clientThreadId, opts) => readPriorMessagesFromStore(getChatStore?.(), clientThreadId, opts),
+    } : {}),
+    ...(cardMcpServer ? { mcpServer: cardMcpServer } : {}),
     ...adapterOptions,
   })
   engineRegistry.register(adapter)
@@ -45,6 +74,7 @@ export function createAntigravityBridgeWiring({
   return {
     engine: adapter,
     status,
+    mcpServer: cardMcpServer,
     attachChat(chat) {
       adapter.subscribe({
         notification: (_engineId, message) => { void chat.handleNotification(message) },
@@ -69,8 +99,9 @@ export function createAntigravityBridgeWiring({
       }
       return false
     },
-    dispose() {
-      return adapter.dispose()
+    async dispose() {
+      await adapter.dispose()
+      if (cardMcpServer) await cardMcpServer.close().catch(() => {})
     },
   }
 }

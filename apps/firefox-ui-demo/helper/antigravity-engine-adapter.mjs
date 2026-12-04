@@ -20,8 +20,10 @@ import {
   ANTIGRAVITY_ENGINE_ID,
   ANTIGRAVITY_ENGINE_PROFILE_ID,
   ANTIGRAVITY_MIN_VERSION,
+  isAntigravityResumeEnabled,
   resolveAntigravityExecutable,
 } from './antigravity-engine-auth.mjs'
+import { buildAntigravityResumeSummary } from './antigravity-engine-resume.mjs'
 import { createAcpClient } from './antigravity-acp-client.mjs'
 import {
   classifyAntigravityError,
@@ -114,6 +116,10 @@ export function createAntigravityEngineAdapter(options = {}) {
     resolveExecutable = resolveAntigravityExecutable,
     createClient = createAcpClient,
     clientOptions = {},
+    resumeFallbackEnabled = isAntigravityResumeEnabled(env),
+    readPriorMessages = null,
+    mcpServer = null,
+    mcpPreferHttp = null,
     randomUUID = nodeRandomUUID,
     now = Date.now,
     setTimer = (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); return timer },
@@ -204,6 +210,10 @@ export function createAntigravityEngineAdapter(options = {}) {
     clearSettle(session)
     const proc = session.proc
     if (!proc) return
+    if (proc.mcpNonce) {
+      try { mcpServer?.unregisterSession?.(proc.mcpNonce) } catch {}
+      proc.mcpNonce = null
+    }
     await proc.client.close(closeOptions).catch(() => {})
     if (session.proc === proc) session.proc = null
     statusChanged()
@@ -224,6 +234,10 @@ export function createAntigravityEngineAdapter(options = {}) {
 
   function onProcessExit(session, proc, exitInfo) {
     proc.exited = true
+    if (proc.mcpNonce) {
+      try { mcpServer?.unregisterSession?.(proc.mcpNonce) } catch {}
+      proc.mcpNonce = null
+    }
     for (const notification of proc.broker.abortAll()) deliver('notification', notification)
     if (session.proc === proc) session.proc = null
     clearIdle(session)
@@ -245,7 +259,8 @@ export function createAntigravityEngineAdapter(options = {}) {
     proc.onNotification = message => {
       if (message?.method !== 'session/update') return
       if (session.replaying) return // suppress historical replay during session/load
-      if (message.params?.sessionId && message.params.sessionId !== session.threadId) return
+      const activeAcpId = session.acpSessionId || session.threadId
+      if (message.params?.sessionId && message.params.sessionId !== activeAcpId) return
       for (const event of session.translator.translateUpdate(message.params)) {
         deliver('notification', event)
       }
@@ -282,6 +297,7 @@ export function createAntigravityEngineAdapter(options = {}) {
     const proc = {
       client: null,
       broker: null,
+      mcpNonce: null,
       exited: false,
       onNotification: () => {},
       onRequest: () => {},
@@ -306,6 +322,40 @@ export function createAntigravityEngineAdapter(options = {}) {
       throw definite(engineError(classified.kind === 'auth' ? 'ENGINE_LOGIN_REQUIRED' : 'ENGINE_UNAVAILABLE', classified.message), classified.code)
     }
     return proc
+  }
+
+  async function prepareMcpServers(proc, { threadId = null, clientThreadId = null } = {}) {
+    if (!mcpServer) return []
+    await mcpServer.ensureStarted()
+    const nonce = mcpServer.registerSession({ threadId, clientThreadId })
+    proc.mcpNonce = nonce
+    const preferHttp = typeof mcpPreferHttp === 'boolean'
+      ? mcpPreferHttp
+      : proc.client.info()?.mcpCapabilities?.http === true
+    return [mcpServer.acpServerSpec(nonce, { preferHttp })]
+  }
+
+  function releaseProcMcp(proc) {
+    if (!proc?.mcpNonce) return
+    try { mcpServer?.unregisterSession?.(proc.mcpNonce) } catch {}
+    proc.mcpNonce = null
+  }
+
+  async function resolvePriorSummary(params, session) {
+    let raw = null
+    if (typeof params?.priorMessages === 'function') {
+      try { raw = await params.priorMessages() } catch { raw = null }
+    } else if (Array.isArray(params?.priorMessages) || plainObject(params?.priorMessages)) {
+      raw = params.priorMessages
+    } else if (typeof readPriorMessages === 'function') {
+      const cid = typeof params?.clientThreadId === 'string' && params.clientThreadId
+        ? params.clientThreadId
+        : session?.clientThreadId || null
+      if (cid) {
+        try { raw = await readPriorMessages(cid, { excludeLocalMessageId: params?.excludeLocalMessageId ?? null }) } catch { raw = null }
+      }
+    }
+    return buildAntigravityResumeSummary(raw)
   }
 
   function rememberSession(session) {
@@ -368,10 +418,14 @@ export function createAntigravityEngineAdapter(options = {}) {
 
       const sessionRef = { current: null }
       const proc = await spawnConnectedClient(cwd, sessionRef)
+      const clientThreadId = typeof params?.clientThreadId === 'string' && params.clientThreadId ? params.clientThreadId : null
+      let mcpServers = []
       let created
       try {
-        created = await proc.client.newSession({ cwd, mcpServers: [] })
+        mcpServers = await prepareMcpServers(proc, { clientThreadId })
+        created = await proc.client.newSession({ cwd, mcpServers })
       } catch (error) {
+        releaseProcMcp(proc)
         await proc.client.close({ graceMs: 0 }).catch(() => {})
         const classified = classifyAntigravityError(error)
         if (classified.kind === 'auth') markAuthRequired()
@@ -379,9 +433,11 @@ export function createAntigravityEngineAdapter(options = {}) {
       }
       const sessionId = typeof created?.sessionId === 'string' && SESSION_ID.test(created.sessionId) ? created.sessionId : null
       if (!sessionId) {
+        releaseProcMcp(proc)
         await proc.client.close({ graceMs: 0 }).catch(() => {})
         throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity did not return a valid sessionId'), 'ACP_INVALID_SESSION')
       }
+      if (proc.mcpNonce) mcpServer?.bindSessionThread?.(proc.mcpNonce, sessionId)
       const sessionModels = modelsFromSessionResult(created)
       if (sessionModels) { discoveredModels = sessionModels; statusChanged() }
       let currentModelId = typeof created?.models?.currentModelId === 'string' ? created.models.currentModelId : null
@@ -391,20 +447,31 @@ export function createAntigravityEngineAdapter(options = {}) {
           await proc.client.setModel({ sessionId, modelId: requestedModel, configOptions })
           currentModelId = requestedModel
         } catch (error) {
+          releaseProcMcp(proc)
           await proc.client.close({ graceMs: 0 }).catch(() => {})
           const classified = classifyAntigravityError(error)
           throw definite(chatError(classified.kind === 'model' ? 'MODEL_UNAVAILABLE' : 'INVALID_ENGINE_OPTION', classified.message, 400), classified.code)
         }
       }
 
-      proc.broker = createAntigravityPermissionBroker({ threadId: sessionId, nextRpcId: () => nextRpcId(sessionId), now })
+      proc.broker = createAntigravityPermissionBroker({
+        threadId: sessionId,
+        nextRpcId: () => nextRpcId(sessionId),
+        now,
+        ...(mcpServer ? { allowReadOnlyMcpTools: true } : {}),
+      })
       const session = {
         threadId: sessionId,
+        acpSessionId: sessionId,
+        clientThreadId,
         spec: { cwd, model: currentModelId },
         currentModelId,
         configOptions,
         loaded: true,
         replaying: false,
+        resumeMode: 'new',
+        fallbackReason: null,
+        pendingResumeSummary: null,
         proc,
         starting: null,
         activeTurn: null,
@@ -432,9 +499,14 @@ export function createAntigravityEngineAdapter(options = {}) {
       const cwd = params?.cwd != null ? params.cwd : (session?.spec.cwd ?? defaultCwd)
       if (!isAbsolute(cwd)) throw definite(chatError('INVALID_CWD', 'The working folder must be an absolute path', 400))
 
+      const clientThreadId = typeof params?.clientThreadId === 'string' && params.clientThreadId
+        ? params.clientThreadId
+        : (session?.clientThreadId ?? null)
+
       if (session?.proc && !session.proc.exited) {
+        if (clientThreadId && !session.clientThreadId) session.clientThreadId = clientThreadId
         if (requestedModel && requestedModel !== session.currentModelId) {
-          await session.proc.client.setModel({ sessionId: threadId, modelId: requestedModel, configOptions: session.configOptions })
+          await session.proc.client.setModel({ sessionId: session.acpSessionId || threadId, modelId: requestedModel, configOptions: session.configOptions })
           session.currentModelId = requestedModel
           session.spec.model = requestedModel
         }
@@ -443,70 +515,168 @@ export function createAntigravityEngineAdapter(options = {}) {
         return { thread: { id: threadId, turns: [], cwd: session.spec.cwd }, cwd: session.spec.cwd, model: session.currentModelId }
       }
 
-      // Process was idle-closed or EG-Desk restarted: attempt official ACP session/load.
+      // Process was idle-closed or EG-Desk restarted: attempt official ACP
+      // session/load when advertised; if EGDESK_ENGINE_ANTIGRAVITY_RESUME=on
+      // and loadSession is unsupported or fails, fall back to a fresh ACP
+      // session seeded with a bounded summary of prior messages on turn 1.
       await makeRoom(session || null)
       const sessionRef = { current: null }
-      const proc = await spawnConnectedClient(cwd, sessionRef)
-      if (!proc.client.info()?.supportsLoadSession) {
+      let proc = await spawnConnectedClient(cwd, sessionRef)
+      const targetAcpSessionId = session?.acpSessionId || threadId
+      const supportsLoad = Boolean(proc.client.info()?.supportsLoadSession)
+
+      if (!supportsLoad && !resumeFallbackEnabled) {
         await proc.client.close({ graceMs: 0 }).catch(() => {})
         throw definite(chatError('THREAD_RESUME_UNAVAILABLE', 'This Antigravity server does not support session/load; start a new conversation', 409))
       }
 
-      proc.broker = createAntigravityPermissionBroker({ threadId, nextRpcId: () => nextRpcId(threadId), now })
-      if (!session) {
-        session = {
+      const ensureSessionRecord = (liveProc, acpSessionId, replaying) => {
+        liveProc.broker = createAntigravityPermissionBroker({
           threadId,
-          spec: { cwd, model: requestedModel },
-          currentModelId: requestedModel,
-          configOptions: null,
-          loaded: true,
-          replaying: true,
-          proc,
-          starting: null,
-          activeTurn: null,
-          lastUsedAt: now(),
-          idleTimer: null,
-          settleTimer: null,
-          translator: createAntigravityTranslator({ threadId, cwd }),
+          nextRpcId: () => nextRpcId(threadId),
+          now,
+          ...(mcpServer ? { allowReadOnlyMcpTools: true } : {}),
+        })
+        if (!session) {
+          session = {
+            threadId,
+            acpSessionId,
+            clientThreadId,
+            spec: { cwd, model: requestedModel },
+            currentModelId: requestedModel,
+            configOptions: null,
+            loaded: true,
+            replaying,
+            resumeMode: 'session_load',
+            fallbackReason: null,
+            pendingResumeSummary: null,
+            proc: liveProc,
+            starting: null,
+            activeTurn: null,
+            lastUsedAt: now(),
+            idleTimer: null,
+            settleTimer: null,
+            translator: createAntigravityTranslator({ threadId, cwd }),
+          }
+        } else {
+          session.proc = liveProc
+          session.acpSessionId = acpSessionId
+          if (clientThreadId) session.clientThreadId = clientThreadId
+          session.loaded = true
+          session.replaying = replaying
+          session.spec.cwd = cwd
         }
-      } else {
-        session.proc = proc
-        session.loaded = true
-        session.replaying = true
-        session.spec.cwd = cwd
+        sessionRef.current = session
+        attachHandlers(session, liveProc)
       }
-      sessionRef.current = session
-      attachHandlers(session, proc)
 
+      let mcpServers = []
       try {
-        const loaded = await proc.client.loadSession({ sessionId: threadId, cwd, mcpServers: [] })
-        const sessionModels = modelsFromSessionResult(loaded)
+        mcpServers = await prepareMcpServers(proc, { threadId, clientThreadId })
+      } catch (error) {
+        releaseProcMcp(proc)
+        await proc.client.close({ graceMs: 0 }).catch(() => {})
+        throw definite(engineError('ENGINE_UNAVAILABLE', 'Failed to start local EG-Desk card MCP server'), 'ANTIGRAVITY_MCP_START_FAILED')
+      }
+
+      let fallbackReason = supportsLoad ? null : 'load_session_unsupported'
+      if (supportsLoad) {
+        ensureSessionRecord(proc, targetAcpSessionId, true)
+        try {
+          const loaded = await proc.client.loadSession({ sessionId: targetAcpSessionId, cwd, mcpServers })
+          const sessionModels = modelsFromSessionResult(loaded)
+          if (sessionModels) { discoveredModels = sessionModels; statusChanged() }
+          if (typeof loaded?.models?.currentModelId === 'string') session.currentModelId = loaded.models.currentModelId
+          if (Array.isArray(loaded?.configOptions)) session.configOptions = loaded.configOptions
+          if (requestedModel && requestedModel !== session.currentModelId) {
+            await proc.client.setModel({ sessionId: targetAcpSessionId, modelId: requestedModel, configOptions: session.configOptions })
+            session.currentModelId = requestedModel
+          }
+          session.spec.model = session.currentModelId
+          session.resumeMode = 'session_load'
+          session.fallbackReason = null
+          session.pendingResumeSummary = null
+        } catch (error) {
+          session.replaying = false
+          const classified = classifyAntigravityError(error)
+          if (classified.kind === 'auth') {
+            session.proc = null
+            releaseProcMcp(proc)
+            await proc.client.close({ graceMs: 0 }).catch(() => {})
+            markAuthRequired()
+            throw definite(engineError('ENGINE_LOGIN_REQUIRED', classified.message), classified.code)
+          }
+          if (!resumeFallbackEnabled) {
+            session.proc = null
+            releaseProcMcp(proc)
+            await proc.client.close({ graceMs: 0 }).catch(() => {})
+            throw definite(chatError('THREAD_RESUME_UNAVAILABLE', 'Antigravity 세션을 다시 불러올 수 없습니다. 새 대화에서 이어가 주세요.', 409), classified.code)
+          }
+          fallbackReason = 'load_session_failed'
+        } finally {
+          session.replaying = false
+        }
+      }
+
+      if (fallbackReason) {
+        if (proc.exited || proc.client.state() !== 'ready') {
+          releaseProcMcp(proc)
+          await proc.client.close({ graceMs: 0 }).catch(() => {})
+          proc = await spawnConnectedClient(cwd, sessionRef)
+          mcpServers = await prepareMcpServers(proc, { threadId, clientThreadId })
+        }
+        let created
+        try {
+          created = await proc.client.newSession({ cwd, mcpServers })
+        } catch (error) {
+          if (session) session.proc = null
+          releaseProcMcp(proc)
+          await proc.client.close({ graceMs: 0 }).catch(() => {})
+          const classified = classifyAntigravityError(error)
+          if (classified.kind === 'auth') markAuthRequired()
+          throw definite(engineError(classified.kind === 'auth' ? 'ENGINE_LOGIN_REQUIRED' : 'ENGINE_UNAVAILABLE', classified.message), classified.code)
+        }
+        const newSessionId = typeof created?.sessionId === 'string' && SESSION_ID.test(created.sessionId) ? created.sessionId : null
+        if (!newSessionId) {
+          if (session) session.proc = null
+          releaseProcMcp(proc)
+          await proc.client.close({ graceMs: 0 }).catch(() => {})
+          throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity did not return a valid sessionId'), 'ACP_INVALID_SESSION')
+        }
+        ensureSessionRecord(proc, newSessionId, false)
+        if (proc.mcpNonce) mcpServer?.bindSessionThread?.(proc.mcpNonce, threadId)
+        const sessionModels = modelsFromSessionResult(created)
         if (sessionModels) { discoveredModels = sessionModels; statusChanged() }
-        if (typeof loaded?.models?.currentModelId === 'string') session.currentModelId = loaded.models.currentModelId
-        if (Array.isArray(loaded?.configOptions)) session.configOptions = loaded.configOptions
+        session.currentModelId = typeof created?.models?.currentModelId === 'string' ? created.models.currentModelId : session.currentModelId
+        session.configOptions = Array.isArray(created?.configOptions) ? created.configOptions : null
         if (requestedModel && requestedModel !== session.currentModelId) {
-          await proc.client.setModel({ sessionId: threadId, modelId: requestedModel, configOptions: session.configOptions })
-          session.currentModelId = requestedModel
+          try {
+            await proc.client.setModel({ sessionId: newSessionId, modelId: requestedModel, configOptions: session.configOptions })
+            session.currentModelId = requestedModel
+          } catch (error) {
+            session.proc = null
+            releaseProcMcp(proc)
+            await proc.client.close({ graceMs: 0 }).catch(() => {})
+            const classified = classifyAntigravityError(error)
+            throw definite(chatError(classified.kind === 'model' ? 'MODEL_UNAVAILABLE' : 'INVALID_ENGINE_OPTION', classified.message, 400), classified.code)
+          }
         }
         session.spec.model = session.currentModelId
-      } catch (error) {
-        session.replaying = false
-        session.proc = null
-        await proc.client.close({ graceMs: 0 }).catch(() => {})
-        const classified = classifyAntigravityError(error)
-        if (classified.kind === 'auth') {
-          markAuthRequired()
-          throw definite(engineError('ENGINE_LOGIN_REQUIRED', classified.message), classified.code)
-        }
-        throw definite(chatError('THREAD_RESUME_UNAVAILABLE', 'Antigravity 세션을 다시 불러올 수 없습니다. 새 대화에서 이어가 주세요.', 409), classified.code)
-      } finally {
-        session.replaying = false
+        session.resumeMode = 'summary_fallback'
+        session.fallbackReason = fallbackReason
+        session.pendingResumeSummary = await resolvePriorSummary(params, session)
       }
+
       rememberSession(session)
       session.lastUsedAt = now()
       scheduleIdle(session)
       statusChanged()
-      return { thread: { id: threadId, turns: [], cwd: session.spec.cwd }, cwd: session.spec.cwd, model: session.currentModelId }
+      return {
+        thread: { id: threadId, turns: [], cwd: session.spec.cwd },
+        cwd: session.spec.cwd,
+        model: session.currentModelId,
+        ...(resumeFallbackEnabled ? { resumeMode: session.resumeMode, ...(session.fallbackReason ? { fallbackReason: session.fallbackReason } : {}) } : {}),
+      }
     },
 
     async releaseThread(threadId) {
@@ -523,19 +693,20 @@ export function createAntigravityEngineAdapter(options = {}) {
       const session = sessions.get(threadId)
       if (!session || !session.loaded) throw definite(chatError('THREAD_NOT_LOADED', 'Resume this Antigravity conversation first', 409))
       if (session.activeTurn) throw definite(chatError('RUN_IN_PROGRESS', 'This conversation already has an active turn', 409))
-      const prompt = antigravityPromptBlocks(params)
+      const basePrompt = antigravityPromptBlocks(params)
       const requestedModel = checkedModel(params?.model)
 
       if (!session.proc || session.proc.exited) {
-        await this.resumeThread({ threadId, cwd: session.spec.cwd, model: requestedModel ?? session.spec.model })
+        await this.resumeThread({ threadId, cwd: session.spec.cwd, model: requestedModel ?? session.spec.model, clientThreadId: session.clientThreadId })
       }
       const proc = session.proc
       if (!proc || proc.exited) throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity process is not available'))
+      const acpSessionId = session.acpSessionId || threadId
 
       clearIdle(session)
       if (requestedModel && requestedModel !== session.currentModelId) {
         try {
-          await proc.client.setModel({ sessionId: threadId, modelId: requestedModel, configOptions: session.configOptions })
+          await proc.client.setModel({ sessionId: acpSessionId, modelId: requestedModel, configOptions: session.configOptions })
           session.currentModelId = requestedModel
           session.spec.model = requestedModel
         } catch (error) {
@@ -543,6 +714,11 @@ export function createAntigravityEngineAdapter(options = {}) {
           throw definite(chatError(classified.kind === 'model' ? 'MODEL_UNAVAILABLE' : 'INVALID_ENGINE_OPTION', classified.message, 400), classified.code)
         }
       }
+
+      const prompt = session.pendingResumeSummary
+        ? [{ type: 'text', text: session.pendingResumeSummary }, ...basePrompt]
+        : basePrompt
+      session.pendingResumeSummary = null
 
       const turnId = String(randomUUID()).toLowerCase()
       const turn = { turnId, interruptRequested: false }
@@ -553,7 +729,7 @@ export function createAntigravityEngineAdapter(options = {}) {
       for (const event of started) deliver('notification', event)
 
       // Fire `session/prompt` asynchronously while streaming `session/update`.
-      void proc.client.prompt({ sessionId: threadId, prompt }).then(result => {
+      void proc.client.prompt({ sessionId: acpSessionId, prompt }).then(result => {
         if (session.activeTurn !== turn) return
         session.activeTurn = null
         session.lastUsedAt = now()
@@ -597,7 +773,7 @@ export function createAntigravityEngineAdapter(options = {}) {
         if (session.activeTurn === turn) void closeProcess(session, { graceMs: 0 })
       }, limits.interruptSettleMs)
       try {
-        proc.client.cancel({ sessionId: threadId })
+        proc.client.cancel({ sessionId: session.acpSessionId || threadId })
       } catch {
         if (session.activeTurn === turn) await closeProcess(session, { graceMs: 0 })
       }
