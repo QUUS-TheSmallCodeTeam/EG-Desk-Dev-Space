@@ -12,7 +12,7 @@ export const DESK_REVEAL_CLASS = 'egd-desk-reveal-transition';
 export const DESK_REVEALING_CLASS = 'egd-desk-revealing';
 export const DESK_CHROME_ENTER_FROM_CLASS = 'egd-desk-chrome-enter-from';
 export const DESK_CHROME_ENTERING_CLASS = 'egd-desk-chrome-entering';
-export const DESK_REDUCED_OUTLINE_CLASS = 'egd-desk-reveal-reduced-outline';
+export const DESK_REDUCED_OUTLINE_CLASS = 'egd-reveal-reduced-ring';
 
 export const CHROME_REVEAL_RATIO = 0.88;
 export const REVEAL_RETURN_RATIO = 0.99;
