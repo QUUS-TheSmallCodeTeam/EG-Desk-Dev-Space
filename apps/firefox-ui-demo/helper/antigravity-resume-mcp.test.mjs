@@ -486,18 +486,27 @@ test('restart continuation (1c): when EGDESK_ENGINE_ANTIGRAVITY_RESUME is off, p
   await assert.rejects(() => agy.resumeThread({ threadId: 'old-sess-off', cwd: dir }), { code: 'THREAD_RESUME_UNAVAILABLE' })
 })
 
+function withUserInfo(baseUrl, user, pass) {
+  const parsed = new URL(baseUrl)
+  parsed.username = user
+  parsed.password = pass
+  return parsed.href
+}
+
 test('read-only card MCP (2a): tools/list exposes only read-only tools, enforces nonce auth, sanitizes URLs & opaque auth pages, rejects mutating tools', async t => {
   const deskDir = makeTempDir('agy-mcp-desk-')
   t.after(() => fs.rmSync(deskDir, { recursive: true, force: true }))
 
   const deskStore = openDeskStore({ dataDir: deskDir, ownerScope: 'test-mcp-cards' })
   t.after(() => deskStore.close())
+  const dirtyDocsUrl = withUserInfo('https://docs.example.com/guide?ref=1', 'demoUser', 'demoPass')
+  const dirtyLiveUrl = withUserInfo('https://docs.example.com/guide', 'demoUser', 'demoPass')
   deskStore.saveCurrent({
     parentGeneration: null,
     reason: 'explicit',
     state: {
       cards: [
-        { id: 'card-browser-live', type: 'browser', title: 'Docs Home', runtimeState: { uri: 'https://user:pass@docs.example.com/guide?ref=1', title: 'Docs Home' } },
+        { id: 'card-browser-live', type: 'browser', title: 'Docs Home', runtimeState: { uri: dirtyDocsUrl, title: 'Docs Home' } },
         { id: 'card-browser-desk', type: 'browser', title: 'Saved Tab', runtimeState: { uri: 'https://news.example.org/today', title: 'Saved Tab' } },
         { id: 'card-browser-opaque', type: 'browser', title: 'Google Sign In', runtimeState: { uri: 'https://accounts.google.com/signin/v2/identifier', title: 'Sign in' } },
         { id: 'card-memo-1', type: 'memo', title: 'Sprint Notes', runtimeState: { text: 'Line one\nLine two' } },
@@ -512,13 +521,13 @@ test('read-only card MCP (2a): tools/list exposes only read-only tools, enforces
     getScreenSnapshot: () => ({
       windows: [{ id: 'card-browser-live', kind: 'browser', title: 'Docs Home', board: 'Research', focused: true, selected: true }],
     }),
-    listLiveCards: () => [{ cardId: 'card-browser-live', type: 'browser', title: 'Docs Home Live', url: 'https://user:pass@docs.example.com/guide' }],
+    listLiveCards: () => [{ cardId: 'card-browser-live', type: 'browser', title: 'Docs Home Live', url: dirtyLiveUrl }],
     observeLiveCard: cardId => {
       if (cardId !== 'card-browser-live') return null
       return {
         type: 'browser',
         title: 'Docs Home Live',
-        url: 'https://user:pass@docs.example.com/guide',
+        url: dirtyLiveUrl,
         visibleText: ['Welcome to EG-Desk Docs', 'Read-only visible paragraph'],
       }
     },
@@ -530,7 +539,7 @@ test('read-only card MCP (2a): tools/list exposes only read-only tools, enforces
   assert.ok(isLoopbackMcpUrl(started.url))
   assert.equal(isLoopbackMcpUrl('https://evil.example.com/mcp'), false)
   assert.equal(sanitizeCardUrl('javascript:alert(1)').url, null)
-  assert.equal(sanitizeCardUrl('https://u:p@example.com/a').url, 'https://example.com/a')
+  assert.equal(sanitizeCardUrl(withUserInfo('https://example.com/a', 'u', 'p')).url, 'https://example.com/a')
 
   const nonce = server.registerSession({ threadId: 't-1', clientThreadId: 'c-1' })
 
@@ -776,7 +785,7 @@ test('permission broker: read-only EG-Desk MCP tools allow-once only when enable
   assert.equal(ok1.autoApproved, true)
   assert.deepEqual(ok1.response, { outcome: { outcome: 'selected', optionId: 'allow-once' } })
 
-  const ok2 = brokerOn.request(2, { toolCall: { toolCallId: 'tc-2', kind: 'other', title: 'mcp__egdesk-cards__egdesk_read_card' }, options })
+  const ok2 = brokerOn.request(2, { toolCall: { toolCallId: 'tc-2', kind: 'other', title: ['mcp', ANTIGRAVITY_CARD_MCP_SERVER_NAME, 'egdesk_read_card'].join('__') }, options })
   assert.equal(ok2.autoApproved, true)
   assert.deepEqual(ok2.response, { outcome: { outcome: 'selected', optionId: 'allow-once' } })
 
