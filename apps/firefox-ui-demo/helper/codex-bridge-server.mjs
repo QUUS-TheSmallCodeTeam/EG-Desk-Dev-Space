@@ -968,7 +968,9 @@ const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBi
   // Round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT=on, default off): GET /ontology/lint and the findings on the graph for the window log.
   lint: () => process.env.EGDESK_ONTOLOGY_LINT === 'on',
   // Lane CONFLICT2 (EGDESK_ONTOLOGY_LOG_LINK=on, default off; only with the window log): a log row names its fact and links to it on the window's graph.
-  logLink: () => process.env.EGDESK_ONTOLOGY_LOG_LINK === 'on' })
+  logLink: () => process.env.EGDESK_ONTOLOGY_LOG_LINK === 'on',
+  // Flag EGDESK_ONTOLOGY_MAP_V2=on (default off): marks /ontology/graph for the power-user ontology world debug view.
+  mapV2: () => process.env.EGDESK_ONTOLOGY_MAP_V2 === 'on' })
 const handleMemoryEvidenceHttp = createMemoryEvidenceHttpHandler({ port: BRIDGE_PORT,
   ensureAuth: hints => ensureChatAuth(hints, { allowIsolated: true, requireClientPair: true }),
   resolveDm: hints => chat.memoryDmAuthority(hints), captures: contextStore, getEvidence: getMemoryEvidence,
