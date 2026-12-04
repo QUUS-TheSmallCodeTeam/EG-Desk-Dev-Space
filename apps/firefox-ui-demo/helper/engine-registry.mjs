@@ -4,9 +4,45 @@ import { publicModelRows } from './codex-model-catalog.mjs'
 import { ENGINE_VERSION_STATUSES } from './egdesk-native-capabilities.mjs'
 
 const AUTH_STATUSES = new Set(['signedIn', 'signedOut', 'signingIn', 'unknown'])
+const ANTIGRAVITY_RESUME_MODES = new Set(['session_load', 'summary_fallback'])
+const ANTIGRAVITY_FALLBACK_REASONS = new Set(['load_session_unsupported', 'load_session_failed'])
 const token = (value, limit = 120) => typeof value === 'string' && value.trim() && value.length <= limit ? publicText(value, limit) : null
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0
 const publicVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]{1,40})?$/.test(value) ? value : null
+
+function publicAntigravityRuntimeTelemetry(source) {
+  const out = {}
+  if (source?.resume && typeof source.resume === 'object' && !Array.isArray(source.resume)) {
+    const r = source.resume
+    out.resume = {
+      enabled: r.enabled === true,
+      lastMode: ANTIGRAVITY_RESUME_MODES.has(r.lastMode) ? r.lastMode : null,
+      lastFallbackReason: ANTIGRAVITY_FALLBACK_REASONS.has(r.lastFallbackReason) ? r.lastFallbackReason : null,
+      counts: {
+        session_load: count(r.counts?.session_load),
+        summary_fallback: count(r.counts?.summary_fallback),
+      },
+    }
+  }
+  if (source?.mcp && typeof source.mcp === 'object' && !Array.isArray(source.mcp)) {
+    const m = source.mcp
+    out.mcp = {
+      enabled: m.enabled === true,
+      calls: count(m.calls),
+      allowed: count(m.allowed),
+      rejected: count(m.rejected),
+      authFailed: count(m.authFailed),
+      toolCallsByName: {
+        egdesk_list_cards: count(m.toolCallsByName?.egdesk_list_cards),
+        egdesk_read_card: count(m.toolCallsByName?.egdesk_read_card),
+      },
+      permissionAutoApproved: count(m.permissionAutoApproved),
+      permissionAutoDenied: count(m.permissionAutoDenied),
+      lastDeniedReason: typeof m.lastDeniedReason === 'string' && /^[a-z0-9_.-]{1,40}$/i.test(m.lastDeniedReason) ? m.lastDeniedReason : null,
+    }
+  }
+  return out
+}
 
 function publicProfile(profile) {
   const auth = profile?.auth
@@ -44,7 +80,12 @@ export function publicEngineRow(descriptor, { isDefault = false } = {}) {
     isDefault,
     capabilities: (Array.isArray(descriptor?.capabilities) ? descriptor.capabilities : []).filter(name => ENGINE_CAPABILITIES.includes(name)),
     profiles: (Array.isArray(descriptor?.profiles) ? descriptor.profiles : []).slice(0, 8).map(publicProfile),
-    runtime: { residentProcesses: count(runtime?.residentProcesses), residentLimit: count(runtime?.residentLimit), idleTimeoutMs: Number.isSafeInteger(runtime?.idleTimeoutMs) && runtime.idleTimeoutMs > 0 ? runtime.idleTimeoutMs : null },
+    runtime: {
+      residentProcesses: count(runtime?.residentProcesses),
+      residentLimit: count(runtime?.residentLimit),
+      idleTimeoutMs: Number.isSafeInteger(runtime?.idleTimeoutMs) && runtime.idleTimeoutMs > 0 ? runtime.idleTimeoutMs : null,
+      ...(descriptor.id === 'antigravity' ? publicAntigravityRuntimeTelemetry(runtime) : {}),
+    },
     // Choosable models [{ id, displayName, isDefault, supportedEfforts, defaultEffort }],
     // or null when the engine has not listed them (unknown, never invented).
     models: publicModelRows(descriptor?.models),
@@ -119,7 +160,12 @@ export function describeClaudeEngine({ version = null, versionStatus = null, ins
   }) : []
   const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0
   const runtime = live
-    ? { residentProcesses: count(live.residentProcesses), residentLimit: count(live.residentLimit) || 2, idleTimeoutMs: Number.isSafeInteger(live.idleTimeoutMs) && live.idleTimeoutMs > 0 ? live.idleTimeoutMs : 300000 }
+    ? {
+        residentProcesses: count(live.residentProcesses),
+        residentLimit: count(live.residentLimit) || 2,
+        idleTimeoutMs: Number.isSafeInteger(live.idleTimeoutMs) && live.idleTimeoutMs > 0 ? live.idleTimeoutMs : 300000,
+        ...publicAntigravityRuntimeTelemetry(live),
+      }
     : { residentProcesses: 0, residentLimit: 2, idleTimeoutMs: 300000 }
   const base = { id: 'claude', label: 'Claude', version, versionSupported: null, versionStatus, installed: typeof installed === 'boolean' ? installed : null }
   if (!live) return { ...base, status: 'decisionPending', statusReason: 'SUB-12', capabilities: [], profiles, runtime }
@@ -173,7 +219,12 @@ export function describeAntigravityEngine({ version = null, versionStatus = null
   }] : []
   const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0
   const runtime = live
-    ? { residentProcesses: count(live.residentProcesses), residentLimit: count(live.residentLimit) || 2, idleTimeoutMs: Number.isSafeInteger(live.idleTimeoutMs) && live.idleTimeoutMs > 0 ? live.idleTimeoutMs : 300000 }
+    ? {
+        residentProcesses: count(live.residentProcesses),
+        residentLimit: count(live.residentLimit) || 2,
+        idleTimeoutMs: Number.isSafeInteger(live.idleTimeoutMs) && live.idleTimeoutMs > 0 ? live.idleTimeoutMs : 300000,
+        ...publicAntigravityRuntimeTelemetry(live),
+      }
     : { residentProcesses: 0, residentLimit: 2, idleTimeoutMs: 300000 }
   const base = { id: 'antigravity', label: 'Antigravity', version, versionSupported: null, versionStatus, installed: typeof installed === 'boolean' ? installed : null }
   if (!live) return { ...base, status: 'offline', statusReason: 'notChecked', capabilities: [], profiles, runtime, models: null }

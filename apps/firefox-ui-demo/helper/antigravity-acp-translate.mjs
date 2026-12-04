@@ -18,6 +18,12 @@ export const ANTIGRAVITY_TRANSLATE_LIMITS = Object.freeze({
   maxDeniedLog: 64,
 })
 
+export const ANTIGRAVITY_USER_MESSAGES = Object.freeze({
+  permissionDeclined: '권한 요청이 거부되어 작업을 실행하지 않았습니다.',
+  permissionAutoDenied: '허용되지 않은 도구 권한 요청이 자동으로 거부되어 작업을 실행하지 않았습니다.',
+  interrupted: 'Antigravity response was interrupted.',
+})
+
 const plainObject = value => value && typeof value === 'object' && !Array.isArray(value) ? value : null
 const idText = value => typeof value === 'string' && value.length > 0 && value.length <= 300 ? value : null
 const shortText = (value, max) => typeof value === 'string' && value.trim() ? publicText(value.trim(), max) || null : null
@@ -157,6 +163,7 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
   let currentTurn = null
   let messageSeq = 0
   let openMessage = null // { itemId, text }
+  let hasAssistantText = false
   const tools = new Map() // toolCallId → safeItem
   const stats = {
     updates: 0,
@@ -185,6 +192,7 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
       currentTurn = turnId
       messageSeq = 0
       openMessage = null
+      hasAssistantText = false
       tools.clear()
       return [n('turn/started', { turn: { id: turnId, status: 'inProgress', items: [] } }, turnId)]
     },
@@ -211,6 +219,7 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
           if (remaining <= 0) { stats.truncatedText++; return events }
           const chunk = text.length > remaining ? text.slice(0, remaining) : text
           if (chunk.length < text.length) stats.truncatedText++
+          if (chunk.trim()) hasAssistantText = true
           openMessage.text += chunk
           for (let offset = 0; offset < chunk.length; offset += L.maxDelta) {
             events.push(n('item/agentMessage/delta', { itemId: openMessage.itemId, delta: chunk.slice(offset, offset + L.maxDelta) }))
@@ -265,10 +274,17 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
       }
     },
 
-    finishTurn({ status = 'completed', error = null } = {}) {
+    finishTurn({ status = 'completed', error = null, fallbackMessage = null } = {}) {
       if (!currentTurn) return []
       const turnId = currentTurn
       const events = flushMessage(status === 'completed' ? 'final_answer' : null)
+      if (status === 'completed' && !hasAssistantText && typeof fallbackMessage === 'string' && fallbackMessage.trim()) {
+        const itemId = `${turnId}:msg:${++messageSeq}`
+        const text = fallbackMessage.trim()
+        events.push(n('item/started', { item: { id: itemId, type: 'agentMessage', text: '', phase: null } }, turnId))
+        events.push(n('item/agentMessage/delta', { itemId, delta: text }, turnId))
+        events.push(n('item/completed', { item: { id: itemId, type: 'agentMessage', text, phase: 'final_answer' } }, turnId))
+      }
       events.push(n('turn/completed', {
         turn: {
           id: turnId,
@@ -278,6 +294,7 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
         },
       }, turnId))
       currentTurn = null
+      hasAssistantText = false
       tools.clear()
       return events
     },
@@ -293,16 +310,20 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
  * request that cannot be safely displayed or approved.
  */
 const READ_ONLY_PERMISSION_KINDS = new Set(['', 'read', 'other', 'fetch', 'search'])
-const READ_ONLY_MCP_TOOL_EXACT = /^(?:(?:mcp__)?egdesk-cards(?:\s*[:/.]\s*|__))?(?:egdesk_list_cards|egdesk_read_card)(?:\(\))?$/
+const READ_ONLY_MCP_TOOL_EXACT = /^(?:Run\s+)?(?:(?:mcp__?)?egdesk-cards(?:\s*[:/.]\s*|__?))?(?:egdesk_list_cards|egdesk_read_card)(?:\(\))?$/
 
 function isReadOnlyEgdeskMcpPermission(toolCall, kind, rawInput) {
   if (!READ_ONLY_PERMISSION_KINDS.has(kind)) return false
   if (rawInput.command || (Array.isArray(toolCall.locations) && toolCall.locations.length > 0)) return false
-  const candidates = [toolCall.name, toolCall.toolName, toolCall.title]
+  const explicit = [toolCall.name, toolCall.toolName]
     .filter(v => typeof v === 'string')
     .map(v => v.trim())
     .filter(Boolean)
-  return candidates.some(name => READ_ONLY_MCP_TOOL_EXACT.test(name))
+  if (explicit.length > 0) {
+    return explicit.every(name => READ_ONLY_MCP_TOOL_EXACT.test(name))
+  }
+  const title = typeof toolCall.title === 'string' ? toolCall.title.trim() : ''
+  return Boolean(title && READ_ONLY_MCP_TOOL_EXACT.test(title))
 }
 
 export function createAntigravityPermissionBroker({ threadId, nextRpcId = null, limits = {}, now = Date.now, allowReadOnlyMcpTools = false } = {}) {
@@ -409,17 +430,39 @@ export function createAntigravityPermissionBroker({ threadId, nextRpcId = null, 
       const entry = pending.get(rpcId)
       if (!entry) return null
       pending.delete(rpcId)
+      const resolvedNotification = {
+        method: 'serverRequest/resolved',
+        params: { threadId: entry.threadId, turnId: entry.turnId, requestId: entry.rpcId },
+      }
       const decision = error === undefined ? plainObject(result)?.decision : null
       if (decision === 'accept') {
         stats.approved++
-        return { acpReqId: entry.acpReqId, response: { outcome: { outcome: 'selected', optionId: entry.allowOnceOptionId } } }
+        return {
+          acpReqId: entry.acpReqId,
+          turnId: entry.turnId,
+          decision: 'accept',
+          response: { outcome: { outcome: 'selected', optionId: entry.allowOnceOptionId } },
+          resolvedNotification,
+        }
       }
       if (decision === 'decline') {
         stats.declined++
-        return { acpReqId: entry.acpReqId, response: safeDenyResponse(entry.rejectOnceOptionId) }
+        return {
+          acpReqId: entry.acpReqId,
+          turnId: entry.turnId,
+          decision: 'decline',
+          response: safeDenyResponse(entry.rejectOnceOptionId),
+          resolvedNotification,
+        }
       }
       stats.cancelled++
-      return { acpReqId: entry.acpReqId, response: { outcome: { outcome: 'cancelled' } } }
+      return {
+        acpReqId: entry.acpReqId,
+        turnId: entry.turnId,
+        decision: 'cancel',
+        response: { outcome: { outcome: 'cancelled' } },
+        resolvedNotification,
+      }
     },
 
     abortAll() {
