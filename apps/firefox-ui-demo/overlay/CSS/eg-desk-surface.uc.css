@@ -12667,11 +12667,17 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   background: var(--egd-hover);
 }
 .egd-ontology-human-selected,
-.egd-ontology-human-entry.egd-ontology-human-selected,
-.egd-ontology-human-part.egd-ontology-human-selected {
+.egd-ontology-human-entry.egd-ontology-human-selected {
   background: color-mix(in srgb, var(--egd-primary) 12%, var(--egd-surface-elevated));
   color: var(--egd-on-surface);
+  border-radius: 0 8px 8px 0;
   box-shadow: inset 2px 0 0 var(--egd-primary);
+}
+.egd-ontology-human-part.egd-ontology-human-selected {
+  background: color-mix(in srgb, var(--egd-primary) 14%, var(--egd-surface-elevated));
+  color: var(--egd-on-surface);
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px var(--egd-primary);
 }
 .egd-ontology-human-extras {
   display: flex;
