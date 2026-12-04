@@ -1898,8 +1898,10 @@ async function shutdown() {
   catch { console.error('[egdesk-codex-bridge] Owned Codex conversations did not close cleanly') }
   try { await claudeEngine.dispose() }
   catch { console.error('[egdesk-codex-bridge] Claude conversations did not close cleanly') }
-  try { await antigravityBridge?.dispose() }
-  catch { console.error('[egdesk-codex-bridge] Antigravity conversations did not close cleanly') }
+  if (typeof antigravityBridge !== 'undefined' && antigravityBridge) {
+    try { await antigravityBridge.dispose() }
+    catch { console.error('[egdesk-codex-bridge] Antigravity conversations did not close cleanly') }
+  }
   try { await localFiles.close() }
   catch { console.error('[egdesk-codex-bridge] managed file store did not close cleanly') }
   try { memoryEvidenceStore?.close() } catch {}

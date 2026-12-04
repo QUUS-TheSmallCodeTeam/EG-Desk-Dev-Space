@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import readline from 'node:readline'
 import {
   ANTIGRAVITY_ENGINE_ID,
   ANTIGRAVITY_MIN_VERSION,
@@ -33,268 +35,297 @@ function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(TMP_ROOT, prefix))
 }
 
-function writeStubAcpServer(dir, scriptBody) {
-  const file = path.join(dir, 'stub-acp.mjs')
-  fs.writeFileSync(file, scriptBody, 'utf8')
-  return file
-}
-
-// Reusable stub ACP server driven by JSON-RPC 2.0 over stdio.
+// In-process stub ACP server driven by JSON-RPC 2.0 over stdio PassThrough
+// streams (compatible with gate-d.sh guard.mjs which blocks child_process.spawn).
 // Controlled by prompt text commands so one lightweight server covers streaming,
 // multi-turn reuse, session/load, model switch, cancel, permissions, and errors.
-const STUB_ACP_SCRIPT = `
-import readline from 'node:readline'
+function createStubAcpSpawn() {
+  return function stubSpawn(_file, _args, opts = {}) {
+    const mode = opts?.env?.STUB_ACP_MODE || 'normal'
+    const loadSupported = mode !== 'no-load'
+    const useConfigFallback = mode === 'config-fallback'
 
-const mode = process.env.STUB_ACP_MODE || 'normal'
-const loadSupported = mode !== 'no-load'
-const useConfigFallback = mode === 'config-fallback'
+    const models = [
+      { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+      { modelId: 'gemini-4-carbon-medium', name: 'Gemini 4 Carbon (Medium)' },
+    ]
+    const configOptions = [
+      { id: 'model', category: 'model', type: 'select', currentValue: 'gemini-4-neon', options: [
+        { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+        { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+      ] },
+      { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'high', options: [
+        { value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' },
+      ] },
+    ]
 
-const models = [
-  { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
-  { modelId: 'gemini-4-carbon-medium', name: 'Gemini 4 Carbon (Medium)' },
-]
-const configOptions = [
-  { id: 'model', category: 'model', type: 'select', currentValue: 'gemini-4-neon', options: [
-    { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
-    { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
-  ] },
-  { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'high', options: [
-    { value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' },
-  ] },
-]
-
-let sessionSeq = 0
-let currentModelId = 'gemini-4-neon-high'
-const sessions = new Map()
-const pendingPerms = new Map()
-let activeCancel = null
-let reqSeq = 100
-
-const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n')
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
-
-rl.on('line', line => {
-  const trimmed = line.trim()
-  if (!trimmed) return
-  let msg
-  try { msg = JSON.parse(trimmed) } catch { return }
-
-  // Response from client to agent-initiated request (session/request_permission or fs/*)
-  if (!msg.method && Object.hasOwn(msg, 'id')) {
-    const waiter = pendingPerms.get(msg.id)
-    if (waiter) {
-      pendingPerms.delete(msg.id)
-      waiter(msg)
+    const child = new EventEmitter()
+    child.stdin = new PassThrough()
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    child.killed = false
+    let closed = false
+    const timers = new Set()
+    const schedule = (fn, ms) => {
+      const id = setTimeout(() => {
+        timers.delete(id)
+        if (!closed) fn()
+      }, ms)
+      timers.add(id)
+      return id
     }
-    return
-  }
-
-  if (msg.method === 'initialize') {
-    send({
-      jsonrpc: '2.0',
-      id: msg.id,
-      result: {
-        protocolVersion: 1,
-        agentCapabilities: {
-          loadSession: loadSupported,
-          promptCapabilities: { image: true, audio: false, embeddedContext: true },
-          sessionCapabilities: loadSupported ? { load: {} } : {},
-        },
-        agentInfo: { name: 'Stub Antigravity ACP', version: '1.5.24' },
-        authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }],
-      },
-    })
-    return
-  }
-
-  if (msg.method === 'session/new') {
-    if (mode === 'auth-on-new') {
-      send({ jsonrpc: '2.0', id: msg.id, error: { code: 401, message: 'Unauthenticated: login required' } })
-      return
+    const finish = (code, signal = null) => {
+      if (closed) return
+      closed = true
+      for (const id of timers) clearTimeout(id)
+      timers.clear()
+      rl.close()
+      child.stdout.end()
+      child.stderr.end()
+      process.nextTick(() => child.emit('close', code, signal))
     }
-    const sessionId = 'agy-sess-' + (++sessionSeq)
-    sessions.set(sessionId, { turns: 0, modelId: currentModelId, history: [] })
-    send({
-      jsonrpc: '2.0',
-      id: msg.id,
-      result: {
-        sessionId,
-        models: { availableModels: models, currentModelId },
-        configOptions,
-      },
-    })
-    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'usage_update', used: 0, size: 1048576 } } })
-    return
-  }
+    child.kill = (signal = 'SIGTERM') => {
+      child.killed = true
+      finish(null, signal)
+      return true
+    }
 
-  if (msg.method === 'session/load') {
-    const sessionId = msg.params?.sessionId
-    if (!loadSupported || sessionId === 'missing-session') {
-      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32001, message: 'Session not found' } })
-      return
-    }
-    sessions.set(sessionId, { turns: 1, modelId: currentModelId, history: ['earlier'] })
-    // Emit a historical replay chunk during session/load to verify adapter suppresses it
-    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'REPLAY_SHOULD_NOT_EMIT' } } } })
-    send({
-      jsonrpc: '2.0',
-      id: msg.id,
-      result: { sessionId, models: { availableModels: models, currentModelId }, configOptions },
-    })
-    return
-  }
+    let sessionSeq = 0
+    let currentModelId = 'gemini-4-neon-high'
+    const sessions = new Map()
+    const pendingPerms = new Map()
+    let activeCancel = null
+    let reqSeq = 100
 
-  if (msg.method === 'session/set_model') {
-    if (useConfigFallback) {
-      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } })
-      return
+    const send = obj => {
+      if (!closed) child.stdout.write(JSON.stringify(obj) + '\n')
     }
-    const m = msg.params?.modelId
-    if (!models.some(x => x.modelId === m)) {
-      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Model not found: ' + m } })
-      return
-    }
-    currentModelId = m
-    const s = sessions.get(msg.params?.sessionId)
-    if (s) s.modelId = m
-    send({ jsonrpc: '2.0', id: msg.id, result: {} })
-    return
-  }
+    const rl = readline.createInterface({ input: child.stdin, crlfDelay: Infinity })
+    child.stdin.on('finish', () => finish(0, null))
 
-  if (msg.method === 'session/set_config_option') {
-    const { configId, value, sessionId } = msg.params || {}
-    const s = sessions.get(sessionId)
-    if (configId === 'model') {
-      currentModelId = value
-      if (s) s.modelId = value
-    }
-    send({ jsonrpc: '2.0', id: msg.id, result: { configOptions } })
-    return
-  }
+    rl.on('line', line => {
+      if (closed) return
+      const trimmed = line.trim()
+      if (!trimmed) return
+      let msg
+      try { msg = JSON.parse(trimmed) } catch { return }
 
-  if (msg.method === 'session/cancel') {
-    if (activeCancel) activeCancel()
-    return
-  }
-
-  if (msg.method === 'session/prompt') {
-    const { sessionId, prompt } = msg.params || {}
-    const s = sessions.get(sessionId) || { turns: 0, modelId: currentModelId, history: [] }
-    s.turns++
-    const text = (Array.isArray(prompt) ? prompt : []).filter(b => b?.type === 'text').map(b => b.text).join('\\n')
-
-    if (text.includes('TRIGGER_AUTH_ERROR')) {
-      send({ jsonrpc: '2.0', id: msg.id, error: { code: 401, message: 'Token expired, please sign in again' } })
-      return
-    }
-    if (text.includes('TRIGGER_QUOTA_ERROR')) {
-      send({ jsonrpc: '2.0', id: msg.id, error: { code: 429, message: 'RESOURCE_EXHAUSTED: quota exceeded' } })
-      return
-    }
-    if (text.includes('TRIGGER_CRASH')) {
-      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial...' } } } })
-      setTimeout(() => process.exit(7), 20)
-      return
-    }
-    if (text.includes('TRIGGER_CANCEL')) {
-      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working on it now. ' } } } })
-      activeCancel = () => {
-        activeCancel = null
-        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'cancelled' } })
+      if (!msg.method && Object.hasOwn(msg, 'id')) {
+        const waiter = pendingPerms.get(msg.id)
+        if (waiter) {
+          pendingPerms.delete(msg.id)
+          waiter(msg)
+        }
+        return
       }
-      return
-    }
-    if (text.includes('TRIGGER_PERM_EXEC')) {
-      const permId = ++reqSeq
-      pendingPerms.set(permId, reply => {
-        const outcome = reply.result?.outcome
-        const verdict = outcome?.outcome === 'selected' ? outcome.optionId : outcome?.outcome || 'unknown'
-        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'EXEC_RESULT:' + verdict } } } })
-        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })
-      })
-      send({
-        jsonrpc: '2.0',
-        id: permId,
-        method: 'session/request_permission',
-        params: {
-          sessionId,
-          toolCall: { toolCallId: 'tc-exec-1', kind: 'execute', title: 'Run echo hi', rawInput: { command: 'echo hi' } },
-          options: [
-            { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
-            { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
-          ],
-        },
-      })
-      return
-    }
-    if (text.includes('TRIGGER_PERM_EDIT')) {
-      const permId = ++reqSeq
-      pendingPerms.set(permId, reply => {
-        const outcome = reply.result?.outcome
-        const verdict = outcome?.outcome === 'selected' ? outcome.optionId : outcome?.outcome || 'unknown'
-        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'EDIT_RESULT:' + verdict } } } })
-        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })
-      })
-      send({
-        jsonrpc: '2.0',
-        id: permId,
-        method: 'session/request_permission',
-        params: {
-          sessionId,
-          toolCall: { toolCallId: 'tc-edit-1', kind: 'edit', title: 'Edit note.txt', locations: [{ path: '/tmp/note.txt' }] },
-          options: [
-            { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
-            { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
-          ],
-        },
-      })
-      return
-    }
-    if (text.includes('TRIGGER_PERM_UNSUPPORTED')) {
-      const permId = ++reqSeq
-      pendingPerms.set(permId, reply => {
-        const outcome = reply.result?.outcome
-        const verdict = outcome?.outcome === 'selected' ? outcome.optionId : outcome?.outcome || 'unknown'
-        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'UNSUPPORTED_PERM:' + verdict } } } })
-        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })
-      })
-      send({
-        jsonrpc: '2.0',
-        id: permId,
-        method: 'session/request_permission',
-        params: {
-          sessionId,
-          toolCall: { toolCallId: 'tc-mystery-1', kind: 'mystery_action', title: 'Secret op' },
-          options: [
-            { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
-            { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
-          ],
-        },
-      })
-      return
-    }
-    if (text.includes('TRIGGER_UNSUPPORTED_FS')) {
-      const fsId = ++reqSeq
-      pendingPerms.set(fsId, reply => {
-        const code = reply.error?.code ?? 'no-error'
-        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'FS_ERR:' + code } } } })
-        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })
-      })
-      send({ jsonrpc: '2.0', id: fsId, method: 'fs/read_text_file', params: { path: '/etc/passwd' } })
-      return
-    }
 
-    // Normal streaming turn with thought chunk (must be withheld), tool call, plan, and two text chunks
-    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'PRIVATE_THOUGHT_DO_NOT_LEAK' } } } })
-    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'plan', entries: [{ content: 'Check greeting', status: 'completed' }] } } })
-    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hello ' } } } })
-    setTimeout(() => {
-      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'turn ' + s.turns + ' [' + s.modelId + ']' } } } })
-      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })
-    }, 15)
+      if (msg.method === 'initialize') {
+        send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            protocolVersion: 1,
+            agentCapabilities: {
+              loadSession: loadSupported,
+              promptCapabilities: { image: true, audio: false, embeddedContext: true },
+              sessionCapabilities: loadSupported ? { load: {} } : {},
+            },
+            agentInfo: { name: 'Stub Antigravity ACP', version: '1.5.24' },
+            authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }],
+          },
+        })
+        return
+      }
+
+      if (msg.method === 'session/new') {
+        if (mode === 'auth-on-new') {
+          send({ jsonrpc: '2.0', id: msg.id, error: { code: 401, message: 'Unauthenticated: login required' } })
+          return
+        }
+        const sessionId = 'agy-sess-' + (++sessionSeq)
+        sessions.set(sessionId, { turns: 0, modelId: currentModelId, history: [] })
+        send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            sessionId,
+            models: { availableModels: models, currentModelId },
+            configOptions,
+          },
+        })
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'usage_update', used: 0, size: 1048576 } } })
+        return
+      }
+
+      if (msg.method === 'session/load') {
+        const sessionId = msg.params?.sessionId
+        if (!loadSupported || sessionId === 'missing-session') {
+          send({ jsonrpc: '2.0', id: msg.id, error: { code: -32001, message: 'Session not found' } })
+          return
+        }
+        sessions.set(sessionId, { turns: 1, modelId: currentModelId, history: ['earlier'] })
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'REPLAY_SHOULD_NOT_EMIT' } } } })
+        send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { sessionId, models: { availableModels: models, currentModelId }, configOptions },
+        })
+        return
+      }
+
+      if (msg.method === 'session/set_model') {
+        if (useConfigFallback) {
+          send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } })
+          return
+        }
+        const m = msg.params?.modelId
+        if (!models.some(x => x.modelId === m)) {
+          send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Model not found: ' + m } })
+          return
+        }
+        currentModelId = m
+        const s = sessions.get(msg.params?.sessionId)
+        if (s) s.modelId = m
+        send({ jsonrpc: '2.0', id: msg.id, result: {} })
+        return
+      }
+
+      if (msg.method === 'session/set_config_option') {
+        const { configId, value, sessionId } = msg.params || {}
+        const s = sessions.get(sessionId)
+        if (configId === 'model') {
+          currentModelId = value
+          if (s) s.modelId = value
+        }
+        send({ jsonrpc: '2.0', id: msg.id, result: { configOptions } })
+        return
+      }
+
+      if (msg.method === 'session/cancel') {
+        if (activeCancel) activeCancel()
+        return
+      }
+
+      if (msg.method === 'session/prompt') {
+        const { sessionId, prompt } = msg.params || {}
+        const s = sessions.get(sessionId) || { turns: 0, modelId: currentModelId, history: [] }
+        s.turns++
+        const text = (Array.isArray(prompt) ? prompt : []).filter(b => b?.type === 'text').map(b => b.text).join('\n')
+
+        if (text.includes('TRIGGER_AUTH_ERROR')) {
+          send({ jsonrpc: '2.0', id: msg.id, error: { code: 401, message: 'Token expired, please sign in again' } })
+          return
+        }
+        if (text.includes('TRIGGER_QUOTA_ERROR')) {
+          send({ jsonrpc: '2.0', id: msg.id, error: { code: 429, message: 'RESOURCE_EXHAUSTED: quota exceeded' } })
+          return
+        }
+        if (text.includes('TRIGGER_CRASH')) {
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial...' } } } })
+          schedule(() => finish(7, null), 20)
+          return
+        }
+        if (text.includes('TRIGGER_CANCEL')) {
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working on it now. ' } } } })
+          activeCancel = () => {
+            activeCancel = null
+            send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'cancelled' } })
+          }
+          return
+        }
+        if (text.includes('TRIGGER_PERM_EXEC')) {
+          const permId = ++reqSeq
+          pendingPerms.set(permId, reply => {
+            const outcome = reply.result?.outcome
+            const verdict = outcome?.outcome === 'selected' ? outcome.optionId : outcome?.outcome || 'unknown'
+            send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'EXEC_RESULT:' + verdict } } } })
+            send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })
+          })
+          send({
+            jsonrpc: '2.0',
+            id: permId,
+            method: 'session/request_permission',
+            params: {
+              sessionId,
+              toolCall: { toolCallId: 'tc-exec-1', kind: 'execute', title: 'Run echo hi', rawInput: { command: 'echo hi' } },
+              options: [
+                { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+                { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
+              ],
+            },
+          })
+          return
+        }
+        if (text.includes('TRIGGER_PERM_EDIT')) {
+          const permId = ++reqSeq
+          pendingPerms.set(permId, reply => {
+            const outcome = reply.result?.outcome
+            const verdict = outcome?.outcome === 'selected' ? outcome.optionId : outcome?.outcome || 'unknown'
+            send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'EDIT_RESULT:' + verdict } } } })
+            send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })
+          })
+          send({
+            jsonrpc: '2.0',
+            id: permId,
+            method: 'session/request_permission',
+            params: {
+              sessionId,
+              toolCall: { toolCallId: 'tc-edit-1', kind: 'edit', title: 'Edit note.txt', locations: [{ path: '/tmp/note.txt' }] },
+              options: [
+                { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+                { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
+              ],
+            },
+          })
+          return
+        }
+        if (text.includes('TRIGGER_PERM_UNSUPPORTED')) {
+          const permId = ++reqSeq
+          pendingPerms.set(permId, reply => {
+            const outcome = reply.result?.outcome
+            const verdict = outcome?.outcome === 'selected' ? outcome.optionId : outcome?.outcome || 'unknown'
+            send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'UNSUPPORTED_PERM:' + verdict } } } })
+            send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })
+          })
+          send({
+            jsonrpc: '2.0',
+            id: permId,
+            method: 'session/request_permission',
+            params: {
+              sessionId,
+              toolCall: { toolCallId: 'tc-mystery-1', kind: 'mystery_action', title: 'Secret op' },
+              options: [
+                { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+                { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
+              ],
+            },
+          })
+          return
+        }
+        if (text.includes('TRIGGER_UNSUPPORTED_FS')) {
+          const fsId = ++reqSeq
+          pendingPerms.set(fsId, reply => {
+            const code = reply.error?.code ?? 'no-error'
+            send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'FS_ERR:' + code } } } })
+            send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })
+          })
+          send({ jsonrpc: '2.0', id: fsId, method: 'fs/read_text_file', params: { path: '/etc/passwd' } })
+          return
+        }
+
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'PRIVATE_THOUGHT_DO_NOT_LEAK' } } } })
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'plan', entries: [{ content: 'Check greeting', status: 'completed' }] } } })
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hello ' } } } })
+        schedule(() => {
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'turn ' + s.turns + ' [' + s.modelId + ']' } } } })
+          send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } })
+        }, 15)
+      }
+    })
+
+    return child
   }
-})
-`
+}
 
 function readySnapshot(models = [
   { id: 'gemini-4-neon-high', displayName: 'Gemini 4 Neon (High)', isDefault: true, supportedEfforts: [], defaultEffort: null },
@@ -387,7 +418,6 @@ test('auth & models parsing: version, ANSI spinner models output, login command,
 test('stub ACP + CodexChatRuntime: session creation, multi-turn reuse, streaming, thought withholding, model switch, and Terms §6 boundaries', async t => {
   const dir = makeTempDir('agy-stub-')
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
-  const stub = writeStubAcpServer(dir, STUB_ACP_SCRIPT)
   const store = openChatStore({ dataDir: path.join(dir, 'data'), ownerScope: 'agy-test' })
   t.after(() => store.close())
 
@@ -400,7 +430,7 @@ test('stub ACP + CodexChatRuntime: session creation, multi-turn reuse, streaming
     snapshot: () => readySnapshot(),
     defaultCwd: dir,
     resolveExecutable: () => NODE_BIN,
-    clientOptions: { args: [stub] },
+    clientOptions: { spawnImpl: createStubAcpSpawn() },
   })
   t.after(() => agy.dispose())
 
@@ -457,7 +487,6 @@ test('stub ACP + CodexChatRuntime: session creation, multi-turn reuse, streaming
 test('stub ACP: cancel, permissions (approve execute, decline edit, auto-deny unsupported, reject fs/*), and errors (auth, quota, process exit)', async t => {
   const dir = makeTempDir('agy-stub-cases-')
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
-  const stub = writeStubAcpServer(dir, STUB_ACP_SCRIPT)
 
   const prevFlag = process.env.EGDESK_ENGINE_ANTIGRAVITY
   process.env.EGDESK_ENGINE_ANTIGRAVITY = 'on'
@@ -468,7 +497,7 @@ test('stub ACP: cancel, permissions (approve execute, decline edit, auto-deny un
     snapshot: () => readySnapshot(),
     defaultCwd: dir,
     resolveExecutable: () => NODE_BIN,
-    clientOptions: { args: [stub] },
+    clientOptions: { spawnImpl: createStubAcpSpawn() },
   })
   t.after(() => agy.dispose())
 
@@ -568,14 +597,13 @@ test('stub ACP: cancel, permissions (approve execute, decline edit, auto-deny un
 test('stub ACP: session/load resume (suppressing replay), config_option model fallback, and no-load failure', async t => {
   const dir = makeTempDir('agy-stub-load-')
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
-  const stub = writeStubAcpServer(dir, STUB_ACP_SCRIPT)
 
   // A. session/load after releaseThread + replay suppression + config_option fallback
   const agy = createAntigravityEngineAdapter({
     snapshot: () => readySnapshot(),
     defaultCwd: dir,
     resolveExecutable: () => NODE_BIN,
-    clientOptions: { args: [stub], extraEnv: { STUB_ACP_MODE: 'config-fallback' } },
+    clientOptions: { spawnImpl: createStubAcpSpawn(), extraEnv: { STUB_ACP_MODE: 'config-fallback' } },
   })
   t.after(() => agy.dispose())
 
@@ -595,7 +623,7 @@ test('stub ACP: session/load resume (suppressing replay), config_option model fa
     snapshot: () => readySnapshot(),
     defaultCwd: dir,
     resolveExecutable: () => NODE_BIN,
-    clientOptions: { args: [stub], extraEnv: { STUB_ACP_MODE: 'no-load' } },
+    clientOptions: { spawnImpl: createStubAcpSpawn(), extraEnv: { STUB_ACP_MODE: 'no-load' } },
   })
   t.after(() => noLoad.dispose())
   await assert.rejects(
