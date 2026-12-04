@@ -25,7 +25,9 @@ export function createAntigravityBridgeWiring({
   publicEngines,
   onStatusChange = () => {},
   sendJson,
-  defaultCwd = process.cwd(),
+  dataDir = null,
+  defaultCwd = null,
+  resolveDefaultCwd = null,
   probe = () => probeAntigravityEngine({ env }),
   getChatStore = () => null,
   getDeskStore = () => null,
@@ -59,7 +61,9 @@ export function createAntigravityBridgeWiring({
   adapter = createAntigravityEngineAdapter({
     snapshot: () => status.snapshot(),
     refreshStatus: opts => status.refresh(opts),
+    dataDir,
     defaultCwd,
+    resolveDefaultCwd,
     env,
     onStatusChange,
     ...(resumeEnabled ? {

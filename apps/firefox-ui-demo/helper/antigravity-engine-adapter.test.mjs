@@ -19,8 +19,10 @@ import {
 } from './antigravity-engine-auth.mjs'
 import {
   ANTIGRAVITY_CAPABILITIES,
+  ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS,
   antigravityRpcThreadId,
   createAntigravityEngineAdapter,
+  prepareAntigravityNeutralFolder,
 } from './antigravity-engine-adapter.mjs'
 import { createAntigravityBridgeWiring } from './antigravity-engine-bridge.mjs'
 import { CodexChatRuntime } from './codex-chat-runtime.mjs'
@@ -39,8 +41,10 @@ function makeTempDir(prefix) {
 // streams (compatible with gate-d.sh guard.mjs which blocks child_process.spawn).
 // Controlled by prompt text commands so one lightweight server covers streaming,
 // multi-turn reuse, session/load, model switch, cancel, permissions, and errors.
-function createStubAcpSpawn() {
+function createStubAcpSpawn({ trace = null } = {}) {
+  let sessionSeq = 0
   return function stubSpawn(_file, _args, opts = {}) {
+    if (trace) trace.push({ event: 'spawn', cwd: opts?.cwd ?? null })
     const mode = opts?.env?.STUB_ACP_MODE || 'normal'
     const loadSupported = mode !== 'no-load'
     const useConfigFallback = mode === 'config-fallback'
@@ -90,7 +94,6 @@ function createStubAcpSpawn() {
       return true
     }
 
-    let sessionSeq = 0
     let currentModelId = 'gemini-4-neon-high'
     const sessions = new Map()
     const pendingPerms = new Map()
@@ -138,6 +141,7 @@ function createStubAcpSpawn() {
       }
 
       if (msg.method === 'session/new') {
+        if (trace) trace.push({ event: 'session/new', cwd: msg.params?.cwd ?? null })
         if (mode === 'auth-on-new') {
           send({ jsonrpc: '2.0', id: msg.id, error: { code: 401, message: 'Unauthenticated: login required' } })
           return
@@ -158,6 +162,7 @@ function createStubAcpSpawn() {
       }
 
       if (msg.method === 'session/load') {
+        if (trace) trace.push({ event: 'session/load', sessionId: msg.params?.sessionId ?? null, cwd: msg.params?.cwd ?? null })
         const sessionId = msg.params?.sessionId
         if (!loadSupported || sessionId === 'missing-session') {
           send({ jsonrpc: '2.0', id: msg.id, error: { code: -32001, message: 'Session not found' } })
@@ -671,4 +676,339 @@ test('bridge wiring: disabled when flag is off, registers and serves routes when
     if (prevFlag === undefined) delete process.env.EGDESK_ENGINE_ANTIGRAVITY
     else process.env.EGDESK_ENGINE_ANTIGRAVITY = prevFlag
   }
+})
+
+test('prepareAntigravityNeutralFolder: dedicated empty dir under dataDir, non-empty fallback, invalid rejection, and TMPDIR fallback', t => {
+  const root = makeTempDir('agy-neutral-prep-')
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const dataDir = path.join(root, 'data')
+  const expectedPrimary = path.join(dataDir, ...ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS)
+
+  const first = prepareAntigravityNeutralFolder({ dataDir })
+  assert.ok(first)
+  assert.equal(first.path, expectedPrimary)
+  assert.equal(first.ephemeral, false)
+  assert.equal(fs.lstatSync(first.path).isDirectory(), true)
+  assert.deepEqual(fs.readdirSync(first.path), [])
+  assert.notEqual(first.path, process.cwd())
+  assert.notEqual(first.path, os.homedir())
+
+  // Stable across repeated calls while empty
+  const second = prepareAntigravityNeutralFolder({ dataDir })
+  assert.deepEqual(second, first)
+
+  // If the primary folder becomes non-empty, falls back to a fresh empty sibling under engine-folders
+  fs.writeFileSync(path.join(expectedPrimary, 'note.txt'), 'approved write\n')
+  const fallback = prepareAntigravityNeutralFolder({ dataDir })
+  assert.ok(fallback)
+  assert.equal(fallback.ephemeral, true)
+  assert.notEqual(fallback.path, expectedPrimary)
+  assert.equal(path.dirname(fallback.path), path.dirname(expectedPrimary))
+  assert.deepEqual(fs.readdirSync(fallback.path), [])
+
+  // Relative or invalid dataDir fails closed (returns null)
+  assert.equal(prepareAntigravityNeutralFolder({ dataDir: 'relative/path' }), null)
+  assert.equal(prepareAntigravityNeutralFolder({ dataDir: '' }), null)
+
+  // Without dataDir, prepares a fresh empty dir under env.TMPDIR (never process.cwd() or os.homedir())
+  const customTmp = path.join(root, 'custom-tmp')
+  const tmpPrepared = prepareAntigravityNeutralFolder({ env: { TMPDIR: customTmp } })
+  assert.ok(tmpPrepared)
+  assert.equal(tmpPrepared.ephemeral, true)
+  assert.equal(path.dirname(tmpPrepared.path), customTmp)
+  assert.deepEqual(fs.readdirSync(tmpPrepared.path), [])
+  assert.notEqual(tmpPrepared.path, process.cwd())
+  assert.notEqual(tmpPrepared.path, os.homedir())
+})
+
+test('default Antigravity sessions isolate startThread and resumeThread in an empty neutral folder (never process.cwd()), while honoring explicit project cwd', async t => {
+  const root = makeTempDir('agy-neutral-session-')
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const dataDir = path.join(root, 'bridge-data')
+  const projectDir = path.join(root, 'user-project')
+  fs.mkdirSync(projectDir, { recursive: true })
+  fs.writeFileSync(path.join(projectDir, 'README.md'), '# User project\n')
+
+  const prevFlag = process.env.EGDESK_ENGINE_ANTIGRAVITY
+  process.env.EGDESK_ENGINE_ANTIGRAVITY = 'on'
+  t.after(() => { if (prevFlag === undefined) delete process.env.EGDESK_ENGINE_ANTIGRAVITY; else process.env.EGDESK_ENGINE_ANTIGRAVITY = prevFlag })
+
+  // 1. Bridge wiring with dataDir (no defaultCwd) -> startThread & resumeThread use <dataDir>/engine-folders/antigravity-empty
+  const trace1 = []
+  const reg1 = new EngineRegistry({ defaultEngineId: 'codex' })
+  const wiring1 = createAntigravityBridgeWiring({
+    env: { EGDESK_ENGINE_ANTIGRAVITY: 'on' },
+    engineRegistry: reg1,
+    publicEngines: () => reg1.publicEngines(),
+    sendJson: () => {},
+    dataDir,
+    probe: async () => readySnapshot(),
+    adapterOptions: {
+      resolveExecutable: () => NODE_BIN,
+      clientOptions: { spawnImpl: createStubAcpSpawn({ trace: trace1 }) },
+    },
+  })
+  t.after(() => wiring1.dispose())
+  await wiring1.refresh({ force: true })
+
+  const expectedNeutral = path.join(dataDir, ...ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS)
+  const startedDefault = await wiring1.engine.startThread({})
+  assert.equal(startedDefault.cwd, expectedNeutral)
+  assert.equal(startedDefault.thread.cwd, expectedNeutral)
+  assert.notEqual(startedDefault.cwd, process.cwd())
+  assert.notEqual(startedDefault.cwd, os.homedir())
+  assert.equal(fs.lstatSync(startedDefault.cwd).isDirectory(), true)
+  assert.deepEqual(fs.readdirSync(startedDefault.cwd), [])
+  assert.deepEqual(trace1, [
+    { event: 'spawn', cwd: expectedNeutral },
+    { event: 'session/new', cwd: expectedNeutral },
+  ])
+
+  // Resume on same wiring after releaseThread keeps the neutral folder
+  trace1.length = 0
+  await wiring1.engine.releaseThread(startedDefault.thread.id)
+  const resumedSame = await wiring1.engine.resumeThread({ threadId: startedDefault.thread.id })
+  assert.equal(resumedSame.cwd, expectedNeutral)
+  assert.deepEqual(trace1, [
+    { event: 'spawn', cwd: expectedNeutral },
+    { event: 'session/load', sessionId: startedDefault.thread.id, cwd: expectedNeutral },
+  ])
+
+  // Simulated bridge restart: fresh wiring with same dataDir and no in-memory session record -> resumeThread still uses empty neutral folder
+  const traceRestart = []
+  const regRestart = new EngineRegistry({ defaultEngineId: 'codex' })
+  const wiringRestart = createAntigravityBridgeWiring({
+    env: { EGDESK_ENGINE_ANTIGRAVITY: 'on' },
+    engineRegistry: regRestart,
+    publicEngines: () => regRestart.publicEngines(),
+    sendJson: () => {},
+    dataDir,
+    probe: async () => readySnapshot(),
+    adapterOptions: {
+      resolveExecutable: () => NODE_BIN,
+      clientOptions: { spawnImpl: createStubAcpSpawn({ trace: traceRestart }) },
+    },
+  })
+  t.after(() => wiringRestart.dispose())
+  await wiringRestart.refresh({ force: true })
+
+  const resumedRestart = await wiringRestart.engine.resumeThread({ threadId: startedDefault.thread.id })
+  assert.equal(resumedRestart.cwd, expectedNeutral)
+  assert.notEqual(resumedRestart.cwd, process.cwd())
+  assert.deepEqual(traceRestart, [
+    { event: 'spawn', cwd: expectedNeutral },
+    { event: 'session/load', sessionId: startedDefault.thread.id, cwd: expectedNeutral },
+  ])
+
+  // 2. Explicit project folder is honored for both startThread and resumeThread
+  trace1.length = 0
+  const startedProject = await wiring1.engine.startThread({ cwd: projectDir })
+  assert.equal(startedProject.cwd, projectDir)
+  assert.equal(startedProject.thread.cwd, projectDir)
+  assert.deepEqual(trace1, [
+    { event: 'spawn', cwd: projectDir },
+    { event: 'session/new', cwd: projectDir },
+  ])
+
+  trace1.length = 0
+  await wiring1.engine.releaseThread(startedProject.thread.id)
+  const resumedProject = await wiring1.engine.resumeThread({ threadId: startedProject.thread.id, cwd: projectDir })
+  assert.equal(resumedProject.cwd, projectDir)
+  assert.deepEqual(trace1, [
+    { event: 'spawn', cwd: projectDir },
+    { event: 'session/load', sessionId: startedProject.thread.id, cwd: projectDir },
+  ])
+
+  // 3. Standalone wiring without dataDir or defaultCwd creates a real empty dir under TMPDIR and cleans it on dispose
+  const traceNoData = []
+  const customTmp = path.join(root, 'standalone-tmp')
+  const regNoData = new EngineRegistry({ defaultEngineId: 'codex' })
+  const wiringNoData = createAntigravityBridgeWiring({
+    env: { EGDESK_ENGINE_ANTIGRAVITY: 'on', TMPDIR: customTmp },
+    engineRegistry: regNoData,
+    publicEngines: () => regNoData.publicEngines(),
+    sendJson: () => {},
+    probe: async () => readySnapshot(),
+    adapterOptions: {
+      resolveExecutable: () => NODE_BIN,
+      clientOptions: { spawnImpl: createStubAcpSpawn({ trace: traceNoData }) },
+    },
+  })
+  await wiringNoData.refresh({ force: true })
+  const startedStandalone = await wiringNoData.engine.startThread({})
+  assert.equal(path.dirname(startedStandalone.cwd), customTmp)
+  assert.notEqual(startedStandalone.cwd, process.cwd())
+  assert.notEqual(startedStandalone.cwd, os.homedir())
+  assert.deepEqual(fs.readdirSync(startedStandalone.cwd), [])
+  assert.deepEqual(traceNoData, [
+    { event: 'spawn', cwd: startedStandalone.cwd },
+    { event: 'session/new', cwd: startedStandalone.cwd },
+  ])
+  await wiringNoData.dispose()
+  assert.equal(fs.existsSync(startedStandalone.cwd), false, 'empty ephemeral neutral dir is cleaned up on dispose')
+
+  // 4. Fail-closed when neutral folder cannot be prepared (never falls back to process.cwd() or os.homedir())
+  const failAdapter = createAntigravityEngineAdapter({
+    snapshot: () => readySnapshot(),
+    resolveDefaultCwd: () => null,
+    resolveExecutable: () => NODE_BIN,
+    clientOptions: { spawnImpl: createStubAcpSpawn() },
+  })
+  t.after(() => failAdapter.dispose())
+  await assert.rejects(() => failAdapter.startThread({}), { code: 'ANTIGRAVITY_CWD_UNAVAILABLE' })
+  await assert.rejects(() => failAdapter.resumeThread({ threadId: 'agy-sess-missing' }), { code: 'ANTIGRAVITY_CWD_UNAVAILABLE' })
+})
+
+test('CodexChatRuntime + Antigravity: default chat uses empty neutral folder (ownTools off & on), explicit project folder preserved across turns & restart, bridge server passes dataDir', async t => {
+  const root = makeTempDir('agy-runtime-neutral-')
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const dataDir = path.join(root, 'data')
+  const projectDir = path.join(root, 'explicit-project')
+  const ownEmpty = path.join(root, 'own-empty')
+  const nonEmptyFallback = path.join(root, 'non-empty-source')
+  fs.mkdirSync(projectDir, { recursive: true })
+  fs.mkdirSync(ownEmpty, { recursive: true })
+  fs.mkdirSync(nonEmptyFallback, { recursive: true })
+  fs.writeFileSync(path.join(projectDir, 'index.js'), 'export const ok = true\n')
+  fs.writeFileSync(path.join(nonEmptyFallback, 'app.js'), 'source\n')
+
+  const prevFlag = process.env.EGDESK_ENGINE_ANTIGRAVITY
+  process.env.EGDESK_ENGINE_ANTIGRAVITY = 'on'
+  t.after(() => { if (prevFlag === undefined) delete process.env.EGDESK_ENGINE_ANTIGRAVITY; else process.env.EGDESK_ENGINE_ANTIGRAVITY = prevFlag })
+
+  // A. Default DM with ownTools OFF + bridge wiring (dataDir) -> isolated in <dataDir>/engine-folders/antigravity-empty
+  const store = openChatStore({ dataDir: path.join(dataDir, 'chat'), ownerScope: 'agy-neutral-test' })
+  t.after(() => store.close())
+
+  const trace = []
+  const reg = new EngineRegistry({ defaultEngineId: 'codex' })
+  reg.register(createCodexEngineAdapter({ request: async () => ({}), respond: () => {}, isReady: () => true }))
+  const wiring = createAntigravityBridgeWiring({
+    env: { EGDESK_ENGINE_ANTIGRAVITY: 'on' },
+    engineRegistry: reg,
+    publicEngines: () => reg.publicEngines(),
+    sendJson: () => {},
+    dataDir,
+    probe: async () => readySnapshot(),
+    getChatStore: () => store,
+    adapterOptions: {
+      resolveExecutable: () => NODE_BIN,
+      clientOptions: { spawnImpl: createStubAcpSpawn({ trace }) },
+    },
+  })
+  t.after(() => wiring.dispose())
+  await wiring.refresh({ force: true })
+
+  const chat = new CodexChatRuntime({ engines: reg, store, requireStore: true })
+  wiring.attachChat(chat)
+  chat.setConnection('antigravity', true)
+
+  const expectedNeutral = path.join(dataDir, ...ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS)
+  const dmRun = await chat.send({ message: 'Hello default DM', engineId: 'antigravity', clientThreadId: 'dm-neutral', requestId: 'req-dm-1' })
+  await waitFor(() => chat.snapshot(dmRun.conversationId).runs.find(r => r.runId === dmRun.runId)?.status === 'completed')
+
+  assert.deepEqual(trace, [
+    { event: 'spawn', cwd: expectedNeutral },
+    { event: 'session/new', cwd: expectedNeutral },
+  ])
+  assert.notEqual(expectedNeutral, process.cwd())
+  assert.deepEqual(fs.readdirSync(expectedNeutral), [])
+
+  // Explicit project DM honors projectDir on turn 1 AND preserves projectDir on turn 2 without repeating cwd
+  trace.length = 0
+  const projRun1 = await chat.send({ message: 'Work in project', engineId: 'antigravity', clientThreadId: 'dm-project', requestId: 'req-proj-1', cwd: projectDir })
+  await waitFor(() => chat.snapshot(projRun1.conversationId).runs.find(r => r.runId === projRun1.runId)?.status === 'completed')
+  assert.deepEqual(trace, [
+    { event: 'spawn', cwd: projectDir },
+    { event: 'session/new', cwd: projectDir },
+  ])
+
+  const projRun2 = await chat.send({ message: 'Follow-up in project', conversationId: projRun1.conversationId, engineId: 'antigravity', clientThreadId: 'dm-project', requestId: 'req-proj-2' })
+  await waitFor(() => chat.snapshot(projRun1.conversationId).runs.find(r => r.runId === projRun2.runId)?.status === 'completed')
+  assert.equal(chat.threads.get(projRun1.conversationId)?.cwd, projectDir)
+
+  // Simulated bridge restart: both conversations restore with their own cwds (neutral vs explicit project)
+  await wiring.dispose()
+  const trace2 = []
+  const reg2 = new EngineRegistry({ defaultEngineId: 'codex' })
+  reg2.register(createCodexEngineAdapter({ request: async () => ({}), respond: () => {}, isReady: () => true }))
+  const wiring2 = createAntigravityBridgeWiring({
+    env: { EGDESK_ENGINE_ANTIGRAVITY: 'on' },
+    engineRegistry: reg2,
+    publicEngines: () => reg2.publicEngines(),
+    sendJson: () => {},
+    dataDir,
+    probe: async () => readySnapshot(),
+    getChatStore: () => store,
+    adapterOptions: {
+      resolveExecutable: () => NODE_BIN,
+      clientOptions: { spawnImpl: createStubAcpSpawn({ trace: trace2 }) },
+    },
+  })
+  t.after(() => wiring2.dispose())
+  await wiring2.refresh({ force: true })
+  const chat2 = new CodexChatRuntime({ engines: reg2, store, requireStore: true })
+  wiring2.attachChat(chat2)
+  chat2.setConnection('antigravity', true)
+
+  const dmRun2 = await chat2.send({ message: 'Resume default DM', conversationId: dmRun.conversationId, engineId: 'antigravity', clientThreadId: 'dm-neutral', requestId: 'req-dm-2' })
+  await waitFor(() => chat2.snapshot(dmRun.conversationId).runs.find(r => r.runId === dmRun2.runId)?.status === 'completed')
+  assert.deepEqual(trace2, [
+    { event: 'spawn', cwd: expectedNeutral },
+    { event: 'session/load', sessionId: dmRun.conversationId, cwd: expectedNeutral },
+  ])
+
+  trace2.length = 0
+  const projRun3 = await chat2.send({ message: 'Resume project DM', conversationId: projRun1.conversationId, engineId: 'antigravity', clientThreadId: 'dm-project', requestId: 'req-proj-3' })
+  await waitFor(() => chat2.snapshot(projRun1.conversationId).runs.find(r => r.runId === projRun3.runId)?.status === 'completed')
+  assert.deepEqual(trace2, [
+    { event: 'spawn', cwd: projectDir },
+    { event: 'session/load', sessionId: projRun1.conversationId, cwd: projectDir },
+  ])
+
+  // B. CodexChatRuntime with ownTools neutralFolder fallback when adapter has explicit defaultCwd (no own neutralFolder())
+  const traceOwn = []
+  const regOwn = new EngineRegistry({ defaultEngineId: 'codex' })
+  regOwn.register(createCodexEngineAdapter({ request: async () => ({}), respond: () => {}, isReady: () => true }))
+  const agyExplicitDefault = createAntigravityEngineAdapter({
+    snapshot: () => readySnapshot(),
+    defaultCwd: nonEmptyFallback,
+    resolveExecutable: () => NODE_BIN,
+    clientOptions: { spawnImpl: createStubAcpSpawn({ trace: traceOwn }) },
+  })
+  t.after(() => agyExplicitDefault.dispose())
+  regOwn.register(agyExplicitDefault)
+  const chatOwn = new CodexChatRuntime({
+    engines: regOwn,
+    ownTools: { mode: () => 'on', neutralFolder: () => ownEmpty },
+  })
+  agyExplicitDefault.subscribe({
+    notification: (_id, msg) => { void chatOwn.handleNotification(msg) },
+    serverRequest: (_id, msg) => { void chatOwn.handleServerRequest(msg) },
+    connection: (_id, state) => { chatOwn.setConnection(ANTIGRAVITY_ENGINE_ID, state.ready) },
+  })
+  chatOwn.setConnection('antigravity', true)
+
+  const ownDefaultRun = await chatOwn.send({ message: 'Default with ownTools', engineId: 'antigravity' })
+  await waitFor(() => chatOwn.snapshot(ownDefaultRun.conversationId).runs.find(r => r.runId === ownDefaultRun.runId)?.status === 'completed')
+  assert.deepEqual(traceOwn, [
+    { event: 'spawn', cwd: ownEmpty },
+    { event: 'session/new', cwd: ownEmpty },
+  ])
+
+  // Even with ownTools on, an explicit project cwd for Antigravity is respected
+  traceOwn.length = 0
+  const ownProjectRun = await chatOwn.send({ message: 'Explicit project with ownTools', engineId: 'antigravity', cwd: projectDir })
+  await waitFor(() => chatOwn.snapshot(ownProjectRun.conversationId).runs.find(r => r.runId === ownProjectRun.runId)?.status === 'completed')
+  assert.deepEqual(traceOwn, [
+    { event: 'spawn', cwd: projectDir },
+    { event: 'session/new', cwd: projectDir },
+  ])
+
+  // C. Bridge server wiring check: codex-bridge-server.mjs passes dataDir (never defaultCwd: process.cwd()) to createAntigravityBridgeWiring
+  const bridgeSrc = fs.readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
+  const callMatch = bridgeSrc.match(/createAntigravityBridgeWiring\(\{[^}]+\}\)/)
+  assert.ok(callMatch, 'codex-bridge-server.mjs calls createAntigravityBridgeWiring')
+  assert.equal(callMatch[0].includes('process.cwd()'), false, 'must not pass process.cwd() as Antigravity defaultCwd')
+  assert.match(callMatch[0], /\bdataDir\b/, 'passes bridge dataDir for empty neutral folder isolation')
 })
