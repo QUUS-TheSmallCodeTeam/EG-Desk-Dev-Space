@@ -109,6 +109,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_ONTOLOGY_WINDOW_LOG', // round l (L109): the ontology window's MemBrain log, revert and provenance (the check opens no ontology window), default off
            'EGDESK_ONTOLOGY_MAP_V2', // Ontology window power-user world debug view (/ontology/graph marker only; the check opens no ontology window), default off
            'EGDESK_ONTOLOGY_HUMAN_MAP', // W2: human-readable Ontology memory card and provenance jump with hidden debug layer (screen only), default off
+           'EGDESK_AGENT_ONSITE_PRESENCE', // W4: unified on-site agent presence across cards and edge completion cue (screen only), default off
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)
            'EGDESK_ONTOLOGY_SEED_SCOPE', // round l (L100): first-import seed scope for the ontology store (system = no work subjects), read only at bridge start, default whole seed
            'EGDESK_MEMBRAIN_CREATE', // round l (L101): MemBrain creates subjects and snapshots from a conversation; lives in the bridge's ontology job like the flag above, default off

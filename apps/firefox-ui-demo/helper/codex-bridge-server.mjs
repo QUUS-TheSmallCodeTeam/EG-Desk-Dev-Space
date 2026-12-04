@@ -1680,6 +1680,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_DESK_REVEAL_TRANSITION === 'on' ? { deskRevealTransition: true } : {}),
         // W2 (EGDESK_ONTOLOGY_HUMAN_MAP, default off): human-readable memory card and provenance jump for Ontology Map V2.
         ...(process.env.EGDESK_ONTOLOGY_HUMAN_MAP === 'on' ? { ontologyHumanMap: true } : {}),
+        // W4 (EGDESK_AGENT_ONSITE_PRESENCE, default off): unified on-site agent presence across cards and edge completion cue without completion toast.
+        ...(process.env.EGDESK_AGENT_ONSITE_PRESENCE === 'on' ? { agentOnsitePresence: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

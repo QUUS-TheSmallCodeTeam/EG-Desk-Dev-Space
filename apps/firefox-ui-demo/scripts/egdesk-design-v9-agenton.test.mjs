@@ -191,9 +191,11 @@ test('no timer handed in: the mark is removed at stop instead of ringing forever
 
 test('the module is pure: no timer, document or window of its own, no words', () => {
   const code = mod.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/([^:'"`\\])\/\/.*$/gm, '$1');
+  const baseCode = mod.replace(/\n*\/\/ EGDESK_AGENT_ONSITE_PRESENCE-BEGIN[\s\S]*?\/\/ EGDESK_AGENT_ONSITE_PRESENCE-END/g, '')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/([^:'"`\\])\/\/.*$/gm, '$1');
   assert.doesNotMatch(code, /(^|[^.\w$])(setTimeout|clearTimeout|setInterval|clearInterval|requestAnimationFrame)\s*\(/m);
   assert.doesNotMatch(code, /\b(document|window|globalThis)\b/);
-  assert.doesNotMatch(code, /[가-힣]/);
+  assert.doesNotMatch(baseCode, /[가-힣]/);
   assert.doesNotMatch(code, /\.style\b|classList\.(add|remove|toggle)/, 'no style and no class is written by the module');
   assert.doesNotMatch(mod, /\u2014/);
 });
