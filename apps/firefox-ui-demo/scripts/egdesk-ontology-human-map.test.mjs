@@ -20,7 +20,7 @@ const REPO_ROOT = path.resolve(APP_DIR, '../..');
 const SEED = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'overlay/resources/ontology/graph.json'), 'utf8'));
 
 const BASE_COMMIT = 'fb7e691576d99d90a3034a4bce28f8911b927d7d';
-const CANDIDATE_COMMIT = process.env.EGDESK_ONTOLOGY_HUMAN_MAP_COMMIT || '00000000';
+const CANDIDATE_COMMIT = process.env.EGDESK_ONTOLOGY_HUMAN_MAP_COMMIT || '5f26508e3766308a9892feaa0e0642691557c33e';
 
 // ---- Minimal DOM mock (matches egdesk-ontology-map-v2.test.mjs) ----
 class ClassList {
