@@ -599,8 +599,46 @@ export function codexRoomAccountKey(thread, authStatus, context = {}) {
 }
 // L1 c19 (Contract §14.1: a Run keeps its engineProfileId). A Codex room on another engine profile this window knows: its account is
 // that profile's, so the DEFAULT sign-in changing or signing out leaves the room, its requests, runs and binding alone.
+// All new UI copy for the Google Antigravity engine (flag EGDESK_ENGINE_ANTIGRAVITY)
+// gathered in one constant. Never rendered while the bridge does not advertise
+// an `antigravity` row in /v1/state engines[].
+export const ANTIGRAVITY_UI_TEXT = Object.freeze({
+  label: 'Antigravity',
+  sectionTitle: 'Antigravity',
+  disconnectedTitle: '연결 안 됨',
+  disconnectedSub: 'EG-Desk 연결 프로그램에 닿지 않아 Antigravity 상태를 확인할 수 없습니다.',
+  notInstalledTitle: 'Antigravity CLI 설치 필요',
+  notInstalledSub: '이 컴퓨터에 공식 agy(1.5.24 이상)를 설치한 뒤 다시 확인해 주세요.',
+  versionUnsupportedTitle: 'Antigravity를 사용할 수 없습니다',
+  versionBelowMinimum: '지금 버전으로는 대화를 시작할 수 없습니다. agy를 1.5.24 이상으로 업데이트한 뒤 다시 확인해 주세요.',
+  versionUnknown: 'agy 버전을 읽을 수 없어 대화를 시작할 수 없습니다. 설치 상태를 확인한 뒤 다시 확인해 주세요.',
+  versionUnsupportedOther: '지금 설치된 agy로는 대화를 시작할 수 없습니다. agy를 업데이트한 뒤 다시 확인해 주세요.',
+  versionBadgeUnknown: '설치 확인 필요',
+  versionBadgeUpdate: '업데이트 필요',
+  disabledReason: 'Antigravity 연결이 중지됐습니다. 연결 프로그램을 다시 켠 뒤 확인해 주세요.',
+  signedInSub: '로그인됨',
+  signedInMethodLabel: 'Google 로그인',
+  signedOutTitle: '로그인되어 있지 않습니다',
+  signedOutSub: 'Antigravity에 로그인하면 대화를 시작할 수 있습니다.',
+  signedOutHint: '로그인을 눌러 터미널에서 공식 agy acp --login을 마친 뒤 다시 확인해 주세요. EG-Desk는 로그인 정보를 읽거나 보관하지 않습니다.',
+  unknownTitle: '로그인 상태 확인 안 됨',
+  unknownSub: 'Antigravity 상태를 다시 확인해 주세요.',
+  loginButton: '로그인',
+  loginOpening: '터미널 여는 중…',
+  loginButtonTitle: '터미널에서 공식 Antigravity 로그인을 시작합니다',
+  loginStarted: '터미널에서 Google Antigravity 공식 로그인을 마친 뒤 다시 확인을 눌러 주세요. EG-Desk는 로그인 정보를 보관하지 않습니다.',
+  refreshButton: '다시 확인',
+  refreshChecking: '확인 중…',
+  actionErrorPrefix: 'Antigravity 상태를 바꾸지 못했습니다: ',
+  bridgeErrorFallback: '연결 프로그램 오류',
+  techSummary: '기술 정보',
+  readinessLoginRequired: 'Antigravity 로그인이 필요합니다',
+  readinessCheckConnection: 'Antigravity 연결을 확인해 주세요',
+  contextUnsupported: '현재 Antigravity 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내세요.',
+});
+
 export function codexRoomOnOtherProfile(thread, context = {}) {
-  return !!thread && thread.engineId !== 'claude' && !!codexSlotProfile(thread.engineProfileId, context);
+  return !!thread && (!thread.engineId || thread.engineId === 'codex') && !!codexSlotProfile(thread.engineProfileId, context);
 }
 /** The rooms a default sign-in change keeps (ids): every Codex room on another known engine profile. */
 export function codexDefaultSwitchKeeps(threads, context = {}) {
@@ -656,9 +694,9 @@ export function knownCodexAccountKey(key) {
   return !isProviderIdentity(identity.join(':'), mode);
 }
 export function detachNativeThread(thread, savedAccountKey, nonce) {
-  // Claude's durable binding is checked by /chat/resume, not a Codex account
-  // key from Desk preferences. Keep the original local/native routing pair.
-  if (thread.engineId === 'claude') return {
+  // Non-Codex engines' durable bindings are checked by /chat/resume, not a Codex
+  // account key from Desk preferences. Keep the original local/native routing pair.
+  if (thread.engineId === 'claude' || thread.engineId === 'antigravity') return {
     ...thread, conversationId: thread.conversationId || thread.retainedNativeBinding?.conversationId || null,
     clientBindingId: thread.retainedNativeBinding?.clientThreadId || thread.clientBindingId || null,
     bindingAccountKey: null, bindingState: 'server-check-required', retainedNativeBinding: null,
@@ -688,7 +726,7 @@ export function detachNativeThread(thread, savedAccountKey, nonce) {
   };
 }
 export function reconcileNativeThread(thread, authStatus, context = {}) {
-  if (thread.engineId === 'claude') return thread.retainedNativeBinding?.conversationId
+  if (thread.engineId === 'claude' || thread.engineId === 'antigravity') return thread.retainedNativeBinding?.conversationId
     ? detachNativeThread(thread, null, null) : thread;
   const key = codexRoomAccountKey(thread, authStatus, context); // L1 c18: the room's own engine profile's account
   const retained = thread.retainedNativeBinding;
@@ -714,13 +752,13 @@ export function nativeBindingHoldText(thread) {
 }
 export function canResumeNativeThread(thread, authStatus, context = {}) {
   // This permits the server check, never grants native ownership locally.
-  if (thread?.engineId === 'claude') return !!thread.conversationId && chatThreadReadiness(thread, context).ready;
+  if (thread?.engineId === 'claude' || thread?.engineId === 'antigravity') return !!thread.conversationId && chatThreadReadiness(thread, context).ready;
   return !!thread?.conversationId && thread.bindingState === 'verified'
     && knownCodexAccountKey(thread.bindingAccountKey)
     && thread.bindingAccountKey === codexRoomAccountKey(thread, authStatus, context); // L1 c18: the room's own profile's account
 }
 export function nativeBindingForRun(thread, run, context = {}) {
-  if (thread.engineId === 'claude') return { bindingAccountKey: null,
+  if (thread.engineId === 'claude' || thread.engineId === 'antigravity') return { bindingAccountKey: null,
     bindingState: run.accountIdentity?.status === 'verified' ? 'server-verified' : 'server-check-required' };
   const established = !!thread.conversationId && thread.conversationId === run.conversationId
     && thread.bindingState === 'verified' && knownCodexAccountKey(thread.bindingAccountKey);
@@ -756,8 +794,9 @@ function ensureStream(state, id) {
 }
 export function registerChatRequest(state, request, authStatus, engineId = 'codex', accountKey) {
   // L1 c24: accountKey (when given) is the room's own account key (roomAccountScope); without it, the default sign-in's, as before
-  state.requests[request.requestId] = { ...request, ...(engineId === 'claude' ? { engineId } : {}),
-    accountKey: engineId === 'claude' ? null : accountKey !== undefined ? accountKey : codexAccountKey(authStatus), status: 'submitting' };
+  const nonCodex = engineId === 'claude' || engineId === 'antigravity';
+  state.requests[request.requestId] = { ...request, ...(nonCodex ? { engineId } : {}),
+    accountKey: nonCodex ? null : accountKey !== undefined ? accountKey : codexAccountKey(authStatus), status: 'submitting' };
 }
 const REQUEST_PROJECT_TARGET_IDS = ['boardId', 'projectId', 'rootId'];
 const REQUEST_PROJECT_TARGET_PRESENTATION = ['title', 'displayPath'];
@@ -1141,7 +1180,7 @@ export function chatRunningSettingsView(run) {
   const ceiling = run.toolCeiling ? toolCeilingSummary(run.toolCeiling) : null;
   const policy = run.computerControl?.policy;
   return [
-    ['엔진', run.engineId === 'codex' ? 'Codex' : run.engineId === 'claude' ? 'Claude' : unknown],
+    ['엔진', run.engineId === 'codex' ? 'Codex' : run.engineId === 'claude' ? 'Claude' : run.engineId === 'antigravity' ? ANTIGRAVITY_UI_TEXT.label : unknown],
     ['모델', run.observedTurnSettings?.model || unknown],
     ['추론 강도', EFFORT_LABELS.find(([id]) => id === run.observedTurnSettings?.effort)?.[1] || run.observedTurnSettings?.effort || unknown],
     ['Agent 버전', profile ? `${profile.id} · 버전 ${profile.revision}` : unknown],
@@ -2373,6 +2412,34 @@ export function claudeSettingsView(engines, { connected = false } = {}) {
     versionText: version ? `버전 ${version}` : null };
 }
 
+export function antigravitySettingsView(engines, { connected = false } = {}) {
+  const rows = engineRows(engines).filter(row => row.id === 'antigravity');
+  const row = rows.length === 1 ? rows[0] : null;
+  if (!row) return null;
+  const profiles = (Array.isArray(row.profiles) ? row.profiles : []).filter(profile => profile?.active === true);
+  const reportedAuth = row.installed === false || row.status === 'notInstalled' || profiles.length !== 1
+    ? null : profiles[0]?.auth?.status;
+  const authStatus = reportedAuth === 'signedIn' || reportedAuth === 'signedOut' ? reportedAuth : 'unknown';
+  const source = '연결 프로그램의 마지막 보고 기준';
+  const authLabel = authStatus === 'signedIn' ? '인증됨' : authStatus === 'signedOut' ? '인증 안 됨' : '확인 안 됨';
+  const authText = `${source} · 인증: ${authLabel}`;
+  const statuses = {
+    ready: '준비됨', starting: '준비 중', offline: '사용 상태 확인 안 됨',
+    notInstalled: '설치되지 않음', versionUnsupported: '사용할 수 없음',
+    loginRequired: '사용 전 인증 확인 필요', decisionPending: '연결 방식 확인 필요', disabled: '사용 중지됨',
+  };
+  let engineStatus = row.installed === false ? 'notInstalled'
+    : Object.hasOwn(statuses, row.status) ? row.status : 'unknown';
+  if (engineStatus === 'ready' && row.statusReason) engineStatus = 'attention';
+  const engineLabel = engineStatus === 'attention' ? '사용 전 확인 필요' : statuses[engineStatus];
+  const engineText = `엔진: ${engineLabel || '확인 안 됨'}`;
+  const connectionText = connected === true ? null : 'EG-Desk에 연결되지 않아 현재 상태는 확인할 수 없습니다.';
+  const version = row.installed !== false && row.status !== 'notInstalled' && typeof row.version === 'string'
+    && /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:[-+][0-9A-Za-z.-]{1,40})?$/.test(row.version) ? row.version : null;
+  return { authStatus, authText, engineStatus, engineText, connectionText,
+    versionText: version ? `버전 ${version}` : null };
+}
+
 /** Engines whose chat events this screen admits: the bridge's engines[] and always Codex. */
 export function knownChatEngineIds(engines) {
   return [...new Set([DEFAULT_CHAT_ENGINE_ID, ...engineRows(engines).map(row => row.id)])];
@@ -2486,6 +2553,11 @@ export function chatThreadReadiness(thread, context = {}) {
   const signedIn = profiles.length === 1 && typeof profiles[0].id === 'string' && profiles[0].id !== 'unknown'
     && profiles[0].auth?.status === 'signedIn'
     && (!thread?.engineProfileId || thread.engineProfileId === profiles[0].id);
+  if (engineId === 'antigravity') {
+    const ready = row?.status === 'ready' && signedIn && !row.statusReason;
+    return { engineId, ready, reason: ready ? null : row?.status === 'loginRequired' || profiles[0]?.auth?.status === 'signedOut'
+      ? ANTIGRAVITY_UI_TEXT.readinessLoginRequired : ANTIGRAVITY_UI_TEXT.readinessCheckConnection };
+  }
   const ready = engineId === 'claude' && row?.status === 'ready' && signedIn && !row.statusReason;
   return { engineId, ready, reason: ready ? null : row?.status === 'loginRequired' || profiles[0]?.auth?.status === 'signedOut'
     ? 'Claude 로그인이 필요합니다' : row?.statusReason === 'CLAUDE_API_KEY_DETECTED'
@@ -2867,7 +2939,7 @@ export function chatSessionKind(thread) {
 // u3 (D11): the number of a default room name ("Codex N", "Claude N") comes from one counter for every engine, but the counter is not saved: after a restart it starts again at 1 and a new room
 // was named like an existing one ("Claude 1" twice), and a room renamed for another engine could take a name another room already had. The number is now one above the highest number any
 // default-named room already has (never below the counter), so default names stay unique across engines and restarts. Names the person chose never count.
-const DEFAULT_ROOM_NAME = /^(?:Codex|Claude) (\d{1,6})$/;
+const DEFAULT_ROOM_NAME = /^(?:Codex|Claude|Antigravity) (\d{1,6})$/;
 export function nextDefaultRoomNumber(threads, counter = 0) {
   let highest = Number.isFinite(counter) ? Math.max(0, Math.floor(counter)) : 0;
   for (const thread of Array.isArray(threads) ? threads : []) {
@@ -2878,7 +2950,7 @@ export function nextDefaultRoomNumber(threads, counter = 0) {
 }
 export function relabelDefaultRoom(thread, engineLabel, selfName = '나', { threads = null } = {}) {
   const label = typeof engineLabel === 'string' ? engineLabel.trim().slice(0, 40) : '';
-  const match = /^(Codex|Claude)(?: (\d{1,6}))?$/.exec(typeof thread?.title === 'string' ? thread.title : '');
+  const match = /^(Codex|Claude|Antigravity)(?: (\d{1,6}))?$/.exec(typeof thread?.title === 'string' ? thread.title : '');
   if (!label || !match || thread.type !== 'dm' || chatThreadEngineLocked(thread)) return null;
   let title = match[2] ? `${label} ${match[2]}` : label;
   if (title === thread.title) return null;
@@ -2911,7 +2983,7 @@ export function defaultRoomEngineLabel(engineId, engines = null) {
     const id = isEngineId(engineId) ? engineId : DEFAULT_CHAT_ENGINE_ID;
     const row = chatEngineChoices(engines).find(choice => choice.id === id);
     const label = typeof row?.label === 'string' ? row.label.trim().slice(0, 40) : '';
-    return label || (id === 'claude' ? 'Claude' : 'Codex');
+    return label || (id === 'claude' ? 'Claude' : id === 'antigravity' ? ANTIGRAVITY_UI_TEXT.label : 'Codex');
   } catch { return 'Codex'; }
 }
 

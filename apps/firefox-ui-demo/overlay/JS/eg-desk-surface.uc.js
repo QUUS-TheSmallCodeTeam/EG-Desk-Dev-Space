@@ -499,6 +499,7 @@
   }
   // Routine usage lives in the DM room menu. A warning stays in the header.
   function chatHeadUsageRing(activeEngine, codex, placement = 'all') {
+    if (activeEngine?.engineId === 'antigravity') return null;
     const claude = activeEngine?.engineId === 'claude';
     const view = claude ? AccountSettingsView.claudeUsageView(codex.engines) : ChatState.usageRingView(codex.authStatus);
     if (!view || view.level === 'unknown' && !view.creditsRequired) return null;
@@ -17239,7 +17240,7 @@
             const roomProfile = thread.profileEnabled === true ? codexThreadAgentProfile(thread) : null;
             const row = ThreadMembers.hudMemberRowView(thread, {
               profiles: codexProfileCatalog.profiles, runs: codexRuns(thread), roomAgentName: roomProfile?.name || 'Codex',
-              connected: activeEngine.engineId === 'claude' ? activeEngine.ready : codex.connected, selfName: SELF_MEMBER,
+              connected: activeEngine.engineId !== 'codex' ? activeEngine.ready : codex.connected, selfName: SELF_MEMBER,
             });
             if (!row) return el('div', { class: 'egd-codex-conversation-hud-sub' }, (thread.participants || []).join(' · '));
             return el('div', { class: 'egd-codex-conversation-hud-sub egd-codex-hud-members', role: 'group', 'aria-label': row.label, data: { testid: 'chat-hud-members' } },
@@ -17294,7 +17295,7 @@
           const memberRoomProfile = activeThread.profileEnabled === true ? codexThreadAgentProfile(activeThread) : null;
           const memberView = ThreadMembers.memberChipViews(activeThread, {
             profiles: codexProfileCatalog.profiles, runs: codexRuns(activeThread), roomAgentName: memberRoomProfile?.name || 'Codex',
-            connected: activeEngine.engineId === 'claude' ? activeEngine.ready : codex.connected, selfName: SELF_MEMBER,
+            connected: activeEngine.engineId !== 'codex' ? activeEngine.ready : codex.connected, selfName: SELF_MEMBER,
           });
           const focusMemberControl = (key) => [...body.querySelectorAll('[data-focus-key]')]
             .find((node) => node.dataset.focusKey === key)?.focus({ preventScroll: true });
@@ -17504,7 +17505,7 @@
             needsLogin && !authCard ? el('div', { class: 'egd-codex-empty-actions' },
               el('button', { class: 'egd-codex-chip egd-codex-chip-primary', type: 'button', onclick: () => codexBridge.startLogin() }, '로그인'),
               el('button', { class: 'egd-codex-chip egd-codex-chip-subtle', type: 'button', onclick: () => codexBridge.refreshAuthStatus() }, '상태 새로고침'))
-              : !authCard && !activeEngine.ready && activeEngine.engineId === 'claude' ? el('div', { class: 'egd-codex-empty-actions' },
+              : !authCard && !activeEngine.ready && activeEngine.engineId !== 'codex' ? el('div', { class: 'egd-codex-empty-actions' },
                 el('button', { class: 'egd-codex-chip egd-codex-chip-primary', type: 'button', onclick: () => spawnSettingsCard({ tab: 'account' }) }, '계정 설정')) : null));
           // V9-SHOWNOTTELL: with the look on, the state that only explains is marked. Look off: a read, no write.
           if (typeof syncShowNotTell === 'function') syncShowNotTell(messages.lastElementChild, { authCard, needsLogin, engineReady: activeEngine.ready, bindingBlocked, projectBlock });
@@ -17514,9 +17515,9 @@
             // Not connected: the room kind leads and the provider to connect stays a small badge.
             el('div', { class: 'egd-codex-empty-eyebrow' }, ...(canStart ? ['새 대화'] : [
               ChatHistoryView.threadKindView(activeThread.type).label,
-              el('span', { class: 'egd-codex-engine-badge', data: { testid: 'chat-empty-engine' } }, activeEngine.engineId === 'claude' ? 'Claude' : 'Codex'),
+              el('span', { class: 'egd-codex-engine-badge', data: { testid: 'chat-empty-engine' } }, activeEngine.engineId === 'claude' ? 'Claude' : activeEngine.engineId === 'antigravity' ? ChatState.ANTIGRAVITY_UI_TEXT.label : 'Codex'),
             ])),
-            el('div', { class: 'egd-codex-empty-title' }, canStart ? '어떤 일을 함께할까요?' : activeEngine.engineId === 'claude' ? activeEngine.reason : '로그인 필요'),
+            el('div', { class: 'egd-codex-empty-title' }, canStart ? '어떤 일을 함께할까요?' : activeEngine.engineId !== 'codex' ? activeEngine.reason : '로그인 필요'),
           ];
           if (canStart) {
             emptyChildren.push(el('div', { class: 'egd-codex-empty-sub' }, (activeEngine.engineId === 'claude' && !(Array.isArray(codex.chatCapabilities) && codex.chatCapabilities.includes('claude-board'))) || !codex.boardDeliverySupported
@@ -17548,6 +17549,8 @@
           const workingRun = codexCurrentRun(activeThread);
           const working = ChatState.nativeBindingHeld(activeThread) ? null : ChatState.agentWorkingView(workingRun,
             { connected: activeEngine.engineId === 'claude' ? activeEngine.ready : codex.connected });
+          const workingEffective = activeEngine.engineId === 'antigravity' && !ChatState.nativeBindingHeld(activeThread)
+            ? ChatState.agentWorkingView(workingRun, { connected: activeEngine.ready }) : working;
           // CHAT-07: an answer's face and name open the profile peek; focus moves into it.
           const peekOpenFor = (message) => codex.agentPeek?.threadId === activeThread.id && codex.agentPeek.answerKey === ChatState.answerPeekKey(message);
           const togglePeek = (message, ev) => {
@@ -17596,14 +17599,14 @@
           // the bubble below; the other runs' bubbles follow it, and their
           // streaming answers drop the dots inside the bubble the same way.
           const workingRows = AgentIdentityView.agentWorkingRows(roomRuns, {
-            connected: activeEngine.engineId === 'claude' ? activeEngine.ready : codex.connected, held: ChatState.nativeBindingHeld(activeThread),
+            connected: activeEngine.engineId !== 'codex' ? activeEngine.ready : codex.connected, held: ChatState.nativeBindingHeld(activeThread),
             roomName: roomProfile?.name || 'Codex', roomAvatar: roomProfile?.avatar || null, group: activeThread.type === 'group',
           });
           const workingKey = displayKey(workingRun);
-          const currentWorkingRow = working && workingKey ? workingRows.find(row => displayKey(row) === workingKey) || null : null;
+          const currentWorkingRow = workingEffective && workingKey ? workingRows.find(row => displayKey(row) === workingKey) || null : null;
           const otherWorkingRows = workingRows.filter(row => displayKey(row) && displayKey(row) !== workingKey);
           const workingKeys = new Set(otherWorkingRows.map(displayKey));
-          if (working && workingKey) workingKeys.add(workingKey);
+          if (workingEffective && workingKey) workingKeys.add(workingKey);
           const computerUseLine = (run) => {
             const view = run ? ChatState.computerUseView(run, { formatTime: formatMessageTime }) : null;
             if (!view) return null;
@@ -18023,7 +18026,7 @@
         const answerHoldsRecord = !run || !!statusRunKey && activeThread.messages.some(message => message.role === 'assistant' && ChatState.displayRunKey(message, activeThread.type === 'group') === statusRunKey);
         const workingInLog = activeThread.type === 'dm' && hasConversation && !bindingHeld && !pending
           && !activeThread.preparingInput && !activeThread.resuming && statusText === '응답 중'
-          && ChatState.agentWorkingView(run, { connected: activeEngine.engineId === 'claude' ? activeEngine.ready : codex.connected })?.state === 'working'
+          && ChatState.agentWorkingView(run, { connected: activeEngine.engineId !== 'codex' ? activeEngine.ready : codex.connected })?.state === 'working'
           && !subAgents.blocked && !resultScope;
         const statusQuiet = workingInLog || (answerHoldsRecord && ChatStatusView.statusRowQuiet({
           status, bindingHeld: !!bindingHeld, unobservedPreviousRun: !run && !!codex.chatProtocol.unobservedPreviousRun,
@@ -19128,7 +19131,7 @@
       try {
         const snapshot = resume
           ? await fetchJson('/chat/resume', { method: 'POST', signal: token.signal, body: JSON.stringify({ conversationId, clientThreadId: ChatState.clientThreadBinding(thread),
-            ...(['codex', 'claude'].includes(thread.engineId) ? { engineId: thread.engineId } : {}) }) })
+            ...(['codex', 'claude', 'antigravity'].includes(thread.engineId) ? { engineId: thread.engineId } : {}) }) })
           : await fetchJson(`/chat/state?conversationId=${encodeURIComponent(conversationId)}`, { signal: token.signal });
         if (!epochScope.valid(token) || ChatState.clientThreadBinding(getCodexThreadById(state.codex, thread.id)) !== ChatState.clientThreadBinding(thread)) return null;
         if (snapshot.conversationId !== conversationId) throw new Error('요청한 대화와 다른 연결 응답입니다. 기존 기록은 유지됩니다.');
@@ -19263,7 +19266,7 @@
       // not leave a stale ready Claude row enabling new sends.
       if (patch.connected === false && !Object.hasOwn(patch, 'engines')) {
         engineStatus.cancel();
-        patch = { ...patch, engines: (state.codex.engines || []).map(row => row.id === 'claude'
+        patch = { ...patch, engines: (state.codex.engines || []).map(row => row.id === 'claude' || row.id === 'antigravity'
           ? { ...row, status: 'offline', statusReason: 'bridgeDisconnected' } : row) };
       }
       if (Object.hasOwn(patch, 'engines')) {
@@ -19394,22 +19397,23 @@
       // L1 c19 (Contract §14.1): a Codex room on another engine profile runs on that profile's account, so the DEFAULT sign-in changing
       // or signing out keeps it: its requests and runs in flight, its binding, and its profile's epoch tokens.
       const otherProfileRooms = ChatState.codexDefaultSwitchKeeps(state.codex.threads, state.codex);
-      if (state.codex.threads.some(thread => thread.engineId === 'claude') || otherProfileRooms.size) {
-        // Codex sign-out/account switching cannot revoke Claude's separate
-        // native binding or abort its pending HTTP request with the shared epoch.
+      const isNonCodex = id => id === 'claude' || id === 'antigravity';
+      if (state.codex.threads.some(thread => isNonCodex(thread.engineId)) || otherProfileRooms.size) {
+        // Codex sign-out/account switching cannot revoke non-Codex engines' separate
+        // native binding or abort their pending HTTP requests with the shared epoch.
         // With rooms on other Codex profiles only the default profile's (and unrecorded) tokens end.
         if (otherProfileRooms.size) epochScope.reset('codex', 'codex-default'); else epochScope.reset('codex');
-        const codexThreads = state.codex.threads.filter(thread => thread.engineId !== 'claude' && !otherProfileRooms.has(thread.id));
+        const codexThreads = state.codex.threads.filter(thread => !isNonCodex(thread.engineId) && !otherProfileRooms.has(thread.id));
         const codexIds = new Set(codexThreads.map(thread => thread.id));
         const codexBindings = new Set(codexThreads.map(ChatState.clientThreadBinding));
         const codexConversations = new Set(codexThreads.map(thread => thread.conversationId).filter(Boolean));
         for (const [id, request] of Object.entries(protocol.requests)) {
-          if (request.engineId === 'claude' || !codexIds.has(request.localThreadId) && !codexBindings.has(request.clientThreadId)) continue;
+          if (isNonCodex(request.engineId) || !codexIds.has(request.localThreadId) && !codexBindings.has(request.clientThreadId)) continue;
           if (['submitting', 'unconfirmed'].includes(request.status)) protocol.unobservedPreviousRun = true;
           delete protocol.requests[id];
         }
         for (const [id, run] of Object.entries(protocol.runs)) {
-          if (run.engineId === 'claude' || run.engine?.id === 'claude') continue;
+          if (isNonCodex(run.engineId) || isNonCodex(run.engine?.id)) continue;
           if (!codexIds.has(run.localThreadId) && !codexBindings.has(run.clientThreadId) && !codexConversations.has(run.conversationId)) continue;
           if (ChatState.isRunBusy(run)) protocol.unobservedPreviousRun = true;
           codexConversations.add(run.conversationId);
@@ -19419,7 +19423,7 @@
         for (const id of codexConversations) refreshing.delete(id);
         for (const id of codexIds) if (state.contextSuggest?.byThread) delete state.contextSuggest.byThread[id];
         resumedNativeBindings.clear();
-        state.codex.threads = state.codex.threads.map(thread => thread.engineId === 'claude' || otherProfileRooms.has(thread.id) ? thread
+        state.codex.threads = state.codex.threads.map(thread => isNonCodex(thread.engineId) || otherProfileRooms.has(thread.id) ? thread
           : { ...ChatState.detachNativeThread(thread, state.codex.codexAccountKey, chatBindingNonce()), updatedAt: Date.now() });
         clearBrowserToolTransport({ revoke: true });
         streamReady = false;
@@ -20084,6 +20088,10 @@
           if (Array.isArray(event.engines)) {
             const codexRows = (state.codex.engines || []).filter(row => row.id !== 'claude');
             update({ engines: [...codexRows, ...event.engines.filter(row => row.id === 'claude')] });
+            if (event.engines.some(row => row.id === 'antigravity')) {
+              const withoutAgy = (state.codex.engines || []).filter(row => row.id !== 'antigravity');
+              update({ engines: [...withoutAgy, ...event.engines.filter(row => row.id === 'antigravity')] });
+            }
           }
           engineStatus.push(event.engines);
           return;
@@ -22890,6 +22898,22 @@
       claudeLoginCommand(method = 'claudeai') {
         return fetchJson(`/engines/claude/login-command?method=${encodeURIComponent(method)}`);
       },
+      // Google Antigravity (flag EGDESK_ENGINE_ANTIGRAVITY=on): forced CLI re-check and official terminal login line.
+      async refreshAntigravityEngine() {
+        const token = epochScope.begin();
+        const before = state.codex.engines?.find(row => row.id === 'antigravity');
+        try {
+          const result = await fetchJson('/engines/antigravity/refresh', { method: 'POST', signal: token.signal });
+          const rows = state.codex.engines || [];
+          if (epochScope.valid(token) && state.codex.connected && result?.engine?.id === 'antigravity' && rows.find(row => row.id === 'antigravity') === before) {
+            update({ engines: before ? rows.map(row => row === before ? result.engine : row) : [...rows, result.engine] });
+          }
+          return result?.engine ?? null;
+        } finally { epochScope.finish(token); }
+      },
+      antigravityLoginCommand() {
+        return fetchJson('/engines/antigravity/login-command');
+      },
       // SUB-11 Engine Profiles (Settings rows); the folder and login are the CLI's own.
       async addEngineProfile(engine, label) {
         return fetchJson('/settings/engine-profiles', { method: 'POST', body: JSON.stringify({ engine, label, intent: 'add-and-login' }) });
@@ -23375,7 +23399,7 @@
           const authorProfile = activeThread.profileEnabled ? codexThreadAgentProfile(activeThread) : null;
           ChatState.registerChatRequest(protocol, { requestId, clientThreadId: ChatState.clientThreadBinding(activeThread), localThreadId: activeThread.id, conversationId: activeThread.conversationId,
             ...(engineId === 'claude' ? { engineProfileId: token.profile } : {}),
-            authorName: authorProfile ? authorProfile.name : engineId === 'claude' ? 'Claude' : 'Codex', ...(authorProfile?.avatar ? { authorAvatar: authorProfile.avatar } : {}) }, state.codex.authStatus, engineId,
+            authorName: authorProfile ? authorProfile.name : engineId === 'claude' ? 'Claude' : engineId === 'antigravity' ? ChatState.ANTIGRAVITY_UI_TEXT.label : 'Codex', ...(authorProfile?.avatar ? { authorAvatar: authorProfile.avatar } : {}) }, state.codex.authStatus, engineId,
             ChatState.roomAccountScope(activeThread, state.codex).accountKey); // L1 c24: the request carries the room's own account (the default's with the flag off)
           appendMessageToThread(activeThread.id, createCodexMessage('user', content, 'submitting', {
             readBy: [SELF_MEMBER], requestId, inputReferences,
@@ -23407,9 +23431,10 @@
           if (engineId === 'claude' && (inputReferences.length || token.claudePublishOnly === true)) runtimeConfig.expectedContextScope = token.expectedContextScope;
           // L85: a live (bounded) Claude send reads its captures through the MCP read tools only, never through a native Reader process; L84: a publish-only send carries the scope too
           runtimeConfig.contextCapabilities = engineId === 'claude' ? (inputReferences.length || token.claudePublishOnly === true ? (claudeBrowserPlan.live ? { ...token.claudeContextCapabilities, reader: false } : token.claudeContextCapabilities) : null)
-            : ChatState.contextCapabilitiesForRequest(activeThread, state.codex.authStatus, runtimeConfig.contextSnapshotIds, state.codex);
+            : engineId === 'antigravity' ? null
+              : ChatState.contextCapabilitiesForRequest(activeThread, state.codex.authStatus, runtimeConfig.contextSnapshotIds, state.codex);
           // CTX-03: the suggestion list this turn answered and the refs taken from it ([] when none).
-          runtimeConfig.contextResolution = engineId === 'claude' ? null : ChatState.contextResolutionForSend(state.contextSuggest?.byThread?.[activeThread.id], selectedInputs,
+          runtimeConfig.contextResolution = engineId !== 'codex' ? null : ChatState.contextResolutionForSend(state.contextSuggest?.byThread?.[activeThread.id], selectedInputs,
             { now: Date.now(), accountKey: ChatState.roomAccountScope(activeThread, state.codex).accountKey || null }); // L1 c24: the room's own account
           if (runtimeConfig.contextResolution?.chosen.length && !runtimeConfig.contextCapabilities) {
             runtimeConfig.contextCapabilities = { read: true, reader: true, publishBriefing: true };
@@ -26446,6 +26471,35 @@
       }
       renderAccountTab();
     };
+    // Antigravity card actions (shown only when bridge advertises an 'antigravity' row under EGDESK_ENGINE_ANTIGRAVITY=on).
+    let antigravityDetailsOpen = false;
+    let antigravityAction = null;
+    const runAntigravityAction = async (action) => {
+      const api = bridge();
+      const T = AccountSettingsView.ANTIGRAVITY_UI_TEXT;
+      if (!api || antigravityAction?.phase === 'running') return;
+      antigravityAction = { action, phase: 'running' };
+      renderAccountTab();
+      try {
+        if (action === 'login') {
+          const outcome = await AccountSettingsView.runAntigravityLoginInTerminal({
+            requestCommand: () => api.antigravityLoginCommand(),
+            openTerminal: () => spawnTerminalCard({ keepVisible: (() => { try { return document.querySelector?.('.egd-settings-card') ?? null; } catch { return null; } })() }),
+            isCurrent: () => bridge() === api && Boolean(AccountSettingsView.antigravityAccountView(state.codex.engines, { connected: state.codex.connected })),
+          });
+          antigravityAction = { action, ...outcome };
+        } else if (api.refreshAntigravityEngine) {
+          await api.refreshAntigravityEngine();
+          antigravityAction = null;
+        } else {
+          await api.refreshAuthStatus();
+          antigravityAction = null;
+        }
+      } catch (error) {
+        antigravityAction = { action, phase: 'error', text: `${T.actionErrorPrefix}${error?.message || T.bridgeErrorFallback}` };
+      }
+      renderAccountTab();
+    };
     // SUB-11 profile list per engine: label + shared/owned marker, add (label only),
     // remove (owned only), and official Terminal login for the private folder.
     let profileAction = null;
@@ -26703,7 +26757,43 @@
       if (claudeProfiles) claudeSection.appendChild(claudeProfiles);
       const codexProfiles = connection.state === 'online' ? renderEngineProfiles('codex') : null;
       if (codexProfiles) section.appendChild(codexProfiles);
-      contentArea.replaceChildren(section, renderComputerControl(), renderConnectedTools(), claudeSection, renderDecisionModel());
+      // Google Antigravity card: present only when EGDESK_ENGINE_ANTIGRAVITY=on adds an 'antigravity' row in engines[].
+      const antigravityAccount = AccountSettingsView.antigravityAccountView(codex.engines, { connected: codex.connected });
+      let antigravitySection = null;
+      if (antigravityAccount) {
+        const T = AccountSettingsView.ANTIGRAVITY_UI_TEXT;
+        const agyTech = ChatState.antigravitySettingsView(codex.engines, { connected: codex.connected });
+        const agyBusy = antigravityAction?.phase === 'running';
+        antigravitySection = el('section', { class: 'egd-settings-section', 'aria-label': T.sectionTitle },
+          el('div', { class: 'egd-settings-section-title' }, T.sectionTitle),
+          el('div', { class: 'egd-settings-account-card', data: { testid: 'settings-antigravity-account', state: antigravityAccount.status } },
+            el('div', { class: 'egd-settings-account-copy' },
+              el('div', { class: 'egd-settings-account-title' }, antigravityAccount.title),
+              el('div', { class: 'egd-settings-account-sub' }, antigravityAccount.sub,
+                antigravityAccount.methodLabel ? el('span', { class: 'egd-settings-plan-badge', data: { testid: 'settings-antigravity-method', method: antigravityAccount.method || 'unknown' } }, antigravityAccount.methodLabel) : null)),
+            antigravityAccount.login
+              ? el('button', { class: 'egd-settings-btn egd-settings-btn-primary', type: 'button', disabled: agyBusy ? 'true' : null, data: { testid: 'settings-antigravity-login' },
+                title: T.loginButtonTitle, onclick: () => { void runAntigravityAction('login'); } }, agyBusy && antigravityAction.action === 'login' ? T.loginOpening : T.loginButton)
+              : null,
+            antigravityAccount.action === 'refresh'
+              ? el('button', { class: 'egd-settings-btn', type: 'button', disabled: agyBusy ? 'true' : null, data: { testid: 'settings-antigravity-refresh' },
+                onclick: () => { void runAntigravityAction('refresh'); } }, agyBusy && antigravityAction.action === 'refresh' ? T.refreshChecking : T.refreshButton)
+              : null),
+          antigravityAccount.hint ? el('p', { class: 'egd-settings-section-sub egd-settings-account-hint', data: { testid: 'settings-antigravity-hint' } }, antigravityAccount.hint) : null,
+          antigravityAction && antigravityAction.phase !== 'running' ? el('div', {
+            class: `egd-settings-account-result egd-settings-account-result-${antigravityAction.phase}`, role: antigravityAction.phase === 'error' ? 'alert' : 'status',
+            data: { testid: 'settings-antigravity-result', phase: antigravityAction.phase, action: antigravityAction.action },
+          }, antigravityAction.text) : null,
+          agyTech ? el('details', { class: 'egd-settings-pending-line egd-settings-tech-details', open: antigravityDetailsOpen || null,
+            ontoggle: event => { if (event.currentTarget.isConnected) antigravityDetailsOpen = event.currentTarget.open; },
+            data: { testid: 'settings-antigravity', auth: agyTech.authStatus, state: agyTech.engineStatus } },
+            el('summary', {}, T.techSummary),
+            el('div', { data: { testid: 'settings-antigravity-auth' } }, agyTech.authText),
+            el('div', { data: { testid: 'settings-antigravity-engine' } }, agyTech.engineText),
+            agyTech.connectionText ? el('div', { data: { testid: 'settings-antigravity-connection' } }, agyTech.connectionText) : null,
+            agyTech.versionText ? el('div', { data: { testid: 'settings-antigravity-version' } }, agyTech.versionText) : null) : null);
+      }
+      contentArea.replaceChildren(section, renderComputerControl(), renderConnectedTools(), claudeSection, ...(antigravitySection ? [antigravitySection] : []), renderDecisionModel());
     };
 
     // --- 컴퓨터 조작 (CU-01 stage 1): whether ordinary EG-Desk chats keep the
