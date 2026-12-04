@@ -33,6 +33,16 @@
   #start-desk:focus-visible { outline: 2px solid var(--eg-accent); outline-offset: 3px; }
   .desk-entry .secondary { margin-top: 0; }
   @media (prefers-reduced-motion: reduce) { #start-desk { transition: none; } }
+/* EGD-FLAG-BEGIN EGDESK_DESK_REVEAL_TRANSITION */
+  :root[data-desk-reveal="on"] .desk-entry { margin-top: 18px; padding-top: 0; border-top: 0; }
+  :root[data-desk-reveal="on"] .desk-entry .secondary { display: none; }
+  :root[data-desk-reveal="on"] #start-desk { margin: 0; padding: 6px 12px; border-color: transparent; background: transparent; color: var(--eg-muted); font-size: 13px; font-weight: 500; opacity: .72; }
+  :root[data-desk-reveal="on"] #start-desk:hover { opacity: 1; background: var(--eg-hover); color: var(--eg-ink); }
+  :root[data-desk-reveal="on"] #start-desk:focus-visible { opacity: 1; color: var(--eg-ink); }
+  @media (prefers-contrast: more), (forced-colors: active) {
+    :root[data-desk-reveal="on"] #start-desk { opacity: 1; border-color: var(--eg-line); color: var(--eg-ink); }
+  }
+/* EGD-FLAG-END EGDESK_DESK_REVEAL_TRANSITION */
 </style>
 <main>
   <h1>웹에서 시작하세요</h1>

@@ -12319,6 +12319,99 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-FLAG-END EGDESK_ONTOLOGY_MAP_V2 */
 
+/* EGD-FLAG-BEGIN EGDESK_DESK_REVEAL_TRANSITION */
+/* W1 (EGDESK_DESK_REVEAL_TRANSITION, root class egd-desk-reveal-transition, default off):
+   Continuous zoom-out reveal from focused Browser to Desk. Corner radius, shadow and
+   surrounding cards derive 1:1 from --egd-reveal-progress; 4-sided chrome fades in over
+   150ms after settling at or below 88%. No backdrop-filter, no bounce. */
+:root.egd-desk-reveal-transition {
+  --egd-reveal-radius: 9px;
+  --egd-reveal-header-radius: 8px;
+}
+:root.egd-desk-reveal-transition.egd-desk-revealing.egd-card-fullscreen-active #egd-canvas-layer :is(.egd-canvas-card:not(.egd-card-fullscreen), .egd-canvas-shape, .egd-memo-tether) {
+  visibility: visible;
+  opacity: var(--egd-reveal-surround, 1);
+}
+:root.egd-desk-reveal-transition.egd-desk-revealing .egd-canvas-card.egd-card-fullscreen,
+:root.egd-desk-reveal-transition.egd-desk-revealing .egd-browser-card.egd-card-fullscreen {
+  border-radius: calc(var(--egd-reveal-radius) * var(--egd-reveal-progress, 0));
+  box-shadow:
+    0 0 0 calc(1px / var(--egd-camera-zoom, 1)) color-mix(in srgb, var(--egd-outline) var(--egd-reveal-edge-pct, 0%), transparent),
+    0 calc(12px * var(--egd-reveal-progress, 0)) calc(32px * var(--egd-reveal-progress, 0)) calc(-8px * var(--egd-reveal-progress, 0)) color-mix(in srgb, var(--egd-avatar-ink) var(--egd-reveal-shadow-pct, 0%), transparent);
+  overflow: hidden;
+}
+:root.egd-desk-reveal-transition.egd-desk-revealing .egd-canvas-card.egd-card-fullscreen .egd-card-header,
+:root.egd-desk-reveal-transition.egd-desk-revealing .egd-browser-card.egd-card-fullscreen .egd-card-header {
+  border-radius: calc(var(--egd-reveal-header-radius) * var(--egd-reveal-progress, 0)) calc(var(--egd-reveal-header-radius) * var(--egd-reveal-progress, 0)) 0 0;
+}
+:root.egd-desk-reveal-transition.egd-desk-revealing .egd-canvas-card.egd-card-fullscreen .egd-card-body,
+:root.egd-desk-reveal-transition.egd-desk-revealing .egd-browser-card.egd-card-fullscreen .egd-card-body {
+  border-radius: 0 0 calc(var(--egd-reveal-header-radius) * var(--egd-reveal-progress, 0)) calc(var(--egd-reveal-header-radius) * var(--egd-reveal-progress, 0));
+}
+:root.egd-desk-reveal-transition.egd-initial-browser-focus .egd-browser-card.egd-card-fullscreen .egd-first-run-desk {
+  background: transparent;
+  border-color: transparent;
+  color: var(--egd-on-surface-variant);
+  font-weight: 500;
+  opacity: 0.45;
+  transition: opacity 150ms cubic-bezier(.2, .8, .2, 1), background-color 150ms cubic-bezier(.2, .8, .2, 1), color 150ms cubic-bezier(.2, .8, .2, 1);
+}
+:root.egd-desk-reveal-transition.egd-initial-browser-focus.egd-desk-revealing .egd-browser-card.egd-card-fullscreen .egd-first-run-desk {
+  opacity: calc(0.45 * (1 - var(--egd-reveal-progress, 0)));
+}
+:root.egd-desk-reveal-transition.egd-desk-revealing #egd-focus-view-exit {
+  opacity: calc(0.88 * (1 - var(--egd-reveal-progress, 0)));
+  pointer-events: none;
+}
+:root.egd-desk-reveal-transition.egd-initial-browser-focus .egd-browser-card.egd-card-fullscreen .egd-first-run-desk:is(:hover, :focus-visible) {
+  opacity: 1;
+  background: var(--egd-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-desk-reveal-transition.egd-desk-chrome-enter-from #egd-desk-rail,
+:root.egd-desk-reveal-transition.egd-desk-chrome-enter-from #egd-dock,
+:root.egd-desk-reveal-transition.egd-desk-chrome-enter-from #egd-preset-bag,
+:root.egd-desk-reveal-transition.egd-desk-chrome-enter-from #egd-zoom-indicator {
+  opacity: 0;
+  pointer-events: none;
+  transition: none;
+}
+:root.egd-desk-reveal-transition.egd-desk-chrome-entering #egd-desk-rail,
+:root.egd-desk-reveal-transition.egd-desk-chrome-entering #egd-dock,
+:root.egd-desk-reveal-transition.egd-desk-chrome-entering #egd-preset-bag,
+:root.egd-desk-reveal-transition.egd-desk-chrome-entering #egd-zoom-indicator {
+  opacity: 1;
+  transition: opacity 150ms cubic-bezier(.2, .8, .2, 1);
+}
+:root.egd-desk-reveal-transition #egd-canvas-layer .egd-canvas-card.egd-reveal-reduced-ring {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-desk-reveal-transition.egd-initial-browser-focus .egd-browser-card.egd-card-fullscreen .egd-first-run-desk {
+    opacity: 1;
+    border-color: var(--egd-outline);
+    color: var(--egd-on-surface);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root.egd-desk-reveal-transition.egd-desk-chrome-entering #egd-desk-rail,
+  :root.egd-desk-reveal-transition.egd-desk-chrome-entering #egd-dock,
+  :root.egd-desk-reveal-transition.egd-desk-chrome-entering #egd-preset-bag,
+  :root.egd-desk-reveal-transition.egd-desk-chrome-entering #egd-zoom-indicator,
+  :root.egd-desk-reveal-transition.egd-initial-browser-focus .egd-browser-card.egd-card-fullscreen .egd-first-run-desk {
+    transition: none;
+  }
+}
+:root.egd-desk-reveal-transition[data-egd-motion="reduce"].egd-desk-chrome-entering #egd-desk-rail,
+:root.egd-desk-reveal-transition[data-egd-motion="reduce"].egd-desk-chrome-entering #egd-dock,
+:root.egd-desk-reveal-transition[data-egd-motion="reduce"].egd-desk-chrome-entering #egd-preset-bag,
+:root.egd-desk-reveal-transition[data-egd-motion="reduce"].egd-desk-chrome-entering #egd-zoom-indicator,
+:root.egd-desk-reveal-transition[data-egd-motion="reduce"].egd-initial-browser-focus .egd-browser-card.egd-card-fullscreen .egd-first-run-desk {
+  transition: none;
+}
+/* EGD-FLAG-END EGDESK_DESK_REVEAL_TRANSITION */
+
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
    over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is
