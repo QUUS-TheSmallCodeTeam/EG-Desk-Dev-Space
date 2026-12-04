@@ -10,6 +10,7 @@
 //     building, Decision model, MemBrain text writes, draft revision).
 //   - Does not pass EG-Desk dynamic tools in this phase (planned via MCP server).
 import { randomUUID as nodeRandomUUID } from 'node:crypto'
+import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { chatError } from './codex-chat-values.mjs'
@@ -47,6 +48,65 @@ export const ANTIGRAVITY_ADAPTER_DEFAULTS = Object.freeze({
   interruptSettleMs: 15_000,
   maxSessions: 500,
 })
+
+export const ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS = Object.freeze(['engine-folders', 'antigravity-empty'])
+
+/**
+ * Prepares a dedicated empty neutral working folder for default Antigravity
+ * conversations that have no explicit project folder.
+ *
+ * - When `dataDir` is provided (absolute path), creates and verifies
+ *   `<dataDir>/engine-folders/antigravity-empty` (mode 0o700) is an empty
+ *   non-symlink directory. If that folder is non-empty (e.g. from a prior
+ *   approved write), falls back to a fresh empty `mkdtempSync` sibling under
+ *   `<dataDir>/engine-folders/antigravity-empty-*`.
+ * - When `dataDir` is omitted, creates a fresh empty folder under
+ *   `env.TMPDIR` or `os.tmpdir()`.
+ *
+ * Returns `{ path, ephemeral }` or `null` (fail closed; never returns
+ * `process.cwd()` or `os.homedir()`).
+ */
+export function prepareAntigravityNeutralFolder({ dataDir = null, env = process.env, fsImpl = fs } = {}) {
+  const isAbs = value => typeof value === 'string' && value.length > 0 && value.length <= 4096 && !value.includes('\0') && path.isAbsolute(value)
+  const verifiedEmptyDir = dir => {
+    try {
+      const stat = fsImpl.lstatSync(dir)
+      if (!stat.isDirectory() || stat.isSymbolicLink()) return null
+      return fsImpl.readdirSync(dir).length === 0 ? dir : null
+    } catch {
+      return null
+    }
+  }
+  if (dataDir !== null && dataDir !== undefined) {
+    if (!isAbs(dataDir)) return null
+    const parent = path.join(dataDir, ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[0])
+    const primary = path.join(parent, ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[1])
+    try {
+      fsImpl.mkdirSync(primary, { recursive: true, mode: 0o700 })
+      const ok = verifiedEmptyDir(primary)
+      if (ok) return { path: ok, ephemeral: false }
+      fsImpl.mkdirSync(parent, { recursive: true, mode: 0o700 })
+      const fresh = fsImpl.mkdtempSync(path.join(parent, `${ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[1]}-`))
+      try { fsImpl.chmodSync?.(fresh, 0o700) } catch {}
+      const freshOk = verifiedEmptyDir(fresh)
+      return freshOk ? { path: freshOk, ephemeral: true } : null
+    } catch {
+      return null
+    }
+  }
+  const tmpEnv = typeof env?.TMPDIR === 'string' ? env.TMPDIR.trim() : ''
+  const tmpBase = tmpEnv && isAbs(tmpEnv) ? tmpEnv : os.tmpdir()
+  if (!isAbs(tmpBase)) return null
+  try {
+    fsImpl.mkdirSync(tmpBase, { recursive: true })
+    const fresh = fsImpl.mkdtempSync(path.join(tmpBase, 'egdesk-antigravity-empty-'))
+    try { fsImpl.chmodSync?.(fresh, 0o700) } catch {}
+    const freshOk = verifiedEmptyDir(fresh)
+    return freshOk ? { path: freshOk, ephemeral: true } : null
+  } catch {
+    return null
+  }
+}
 
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
@@ -110,7 +170,9 @@ export function createAntigravityEngineAdapter(options = {}) {
     refreshStatus = async () => snapshot(),
     env = process.env,
     platform = process.platform,
-    defaultCwd = os.homedir(),
+    defaultCwd = null,
+    dataDir = null,
+    resolveDefaultCwd = null,
     minVersion = ANTIGRAVITY_MIN_VERSION,
     onStatusChange = () => {},
     resolveExecutable = resolveAntigravityExecutable,
@@ -132,7 +194,56 @@ export function createAntigravityEngineAdapter(options = {}) {
   }
   const isAbsolute = value => typeof value === 'string' && value.length <= 4096 && !value.includes('\0')
     && (platform === 'win32' ? path.win32.isAbsolute(value) : path.posix.isAbsolute(value))
-  if (!isAbsolute(defaultCwd)) throw new TypeError('createAntigravityEngineAdapter requires an absolute defaultCwd')
+  if (defaultCwd != null && !isAbsolute(defaultCwd)) throw new TypeError('createAntigravityEngineAdapter requires an absolute defaultCwd')
+  if (dataDir != null && !isAbsolute(dataDir)) throw new TypeError('createAntigravityEngineAdapter requires an absolute dataDir')
+
+  const createdEphemeralNeutrals = new Set()
+  let cachedEphemeralNeutral = null
+
+  function isEmptyNeutralDir(dir) {
+    if (!isAbsolute(dir)) return false
+    try {
+      const stat = fs.lstatSync(dir)
+      if (!stat.isDirectory() || stat.isSymbolicLink()) return false
+      return fs.readdirSync(dir).length === 0
+    } catch {
+      return false
+    }
+  }
+
+  function resolvePreparedNeutralFolder() {
+    if (cachedEphemeralNeutral && isEmptyNeutralDir(cachedEphemeralNeutral)) {
+      return cachedEphemeralNeutral
+    }
+    const prepared = prepareAntigravityNeutralFolder({ dataDir, env })
+    if (!prepared || !isAbsolute(prepared.path)) return null
+    if (prepared.ephemeral) {
+      cachedEphemeralNeutral = prepared.path
+      createdEphemeralNeutrals.add(prepared.path)
+    }
+    return prepared.path
+  }
+
+  function neutralFolder() {
+    if (typeof resolveDefaultCwd === 'function') {
+      const resolved = resolveDefaultCwd()
+      return isAbsolute(resolved) ? resolved : null
+    }
+    if (defaultCwd != null) return null
+    return resolvePreparedNeutralFolder()
+  }
+
+  function resolveDefaultSessionCwd() {
+    if (typeof resolveDefaultCwd === 'function') {
+      const resolved = resolveDefaultCwd()
+      if (isAbsolute(resolved)) return resolved
+      throw definite(chatError('ANTIGRAVITY_CWD_UNAVAILABLE', 'Antigravity neutral working folder is unavailable', 503))
+    }
+    if (defaultCwd != null) return defaultCwd
+    const prepared = resolvePreparedNeutralFolder()
+    if (isAbsolute(prepared)) return prepared
+    throw definite(chatError('ANTIGRAVITY_CWD_UNAVAILABLE', 'Antigravity neutral working folder is unavailable', 503))
+  }
 
   const sinks = new Set()
   const sessions = new Map() // sessionId → session record
@@ -411,7 +522,7 @@ export function createAntigravityEngineAdapter(options = {}) {
       if (params?.ephemeral === true) {
         throw definite(chatError('STATELESS_UNSUPPORTED', 'Antigravity does not support ephemeral threads here', 409))
       }
-      const cwd = params?.cwd != null ? params.cwd : defaultCwd
+      const cwd = params?.cwd != null ? params.cwd : resolveDefaultSessionCwd()
       if (!isAbsolute(cwd)) throw definite(chatError('INVALID_CWD', 'The working folder must be an absolute path', 400))
       const requestedModel = checkedModel(params?.model)
       await makeRoom()
@@ -496,7 +607,7 @@ export function createAntigravityEngineAdapter(options = {}) {
       let session = sessions.get(threadId)
       if (session?.activeTurn) throw definite(chatError('RUN_IN_PROGRESS', 'This conversation already has an active turn', 409))
 
-      const cwd = params?.cwd != null ? params.cwd : (session?.spec.cwd ?? defaultCwd)
+      const cwd = params?.cwd != null ? params.cwd : (session?.spec.cwd ?? resolveDefaultSessionCwd())
       if (!isAbsolute(cwd)) throw definite(chatError('INVALID_CWD', 'The working folder must be an absolute path', 400))
 
       const clientThreadId = typeof params?.clientThreadId === 'string' && params.clientThreadId
@@ -811,10 +922,16 @@ export function createAntigravityEngineAdapter(options = {}) {
       await Promise.all([...sessions.values()].map(session => closeProcess(session, { graceMs: 0 })))
       if (lastReady) deliver('connection', { ready: false })
       lastReady = false
+      for (const dir of createdEphemeralNeutrals) {
+        try { fs.rmdirSync(dir) } catch {}
+      }
+      createdEphemeralNeutrals.clear()
+      cachedEphemeralNeutral = null
       sinks.clear()
       statusChanged()
     },
 
+    neutralFolder,
     syncStatus,
     stats: () => ({
       sessions: sessions.size,

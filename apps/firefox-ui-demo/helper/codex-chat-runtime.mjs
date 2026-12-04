@@ -2777,6 +2777,19 @@ export class CodexChatRuntime {
       // u1b: no project chosen under the Claude harness: the bridge's own folder (the development copy) is not a project; EG-Desk's tools then answer no_folder (their existing refusal)
       if (engine.id === 'claude' && !workspace && ownFolder && ownFolder === process.cwd() && !this.ownFolders.get(context.conversationId)) ownFolder = null
       overrides.cwd = neutralFolder
+    } else if (!bounded && engine.id === 'antigravity' && !workspace && !overrides.cwd) {
+      // Default Antigravity conversations without an explicit project folder run in a
+      // dedicated empty neutral folder (never the bridge's app source directory).
+      const recordedCwd = context.conversationId
+        ? (this.threads.get(context.conversationId)?.cwd || this.threadResumeCwds.get(context.conversationId) || null)
+        : null
+      if (!recordedCwd) {
+        const agyNeutral = this.antigravityNeutralFolder(engine)
+        if (agyNeutral) {
+          neutralFolder = agyNeutral
+          overrides.cwd = neutralFolder
+        }
+      }
     }
     // AGENT-04: the Agent's tool ceiling narrows this run; it never widens it.
     const ceiling = context.profileRun?.toolCeiling || null
@@ -3608,15 +3621,17 @@ export class CodexChatRuntime {
         })
         resumeOverrides = { ...overrides, cwd, dynamicTools }
         await this.restoreClaudeContext(cid, clientThreadId, contextAuthority)
-      } else if (engineId === 'antigravity' && isAntigravityResumeEnabled()) {
+      } else if (engineId === 'antigravity') {
         const cwd = overrides.cwd || this.threadResumeCwds.get(cid) || undefined
         resumeOverrides = {
           ...overrides,
           ...(cwd ? { cwd } : {}),
-          ...(clientThreadId ? { clientThreadId } : {}),
-          priorMessages: () => (this.store && clientThreadId
-            ? readPriorMessagesFromStore(this.store, clientThreadId, { excludeLocalMessageId })
-            : { messages: [], totalCount: 0, truncated: false }),
+          ...(isAntigravityResumeEnabled() ? {
+            ...(clientThreadId ? { clientThreadId } : {}),
+            priorMessages: () => (this.store && clientThreadId
+              ? readPriorMessagesFromStore(this.store, clientThreadId, { excludeLocalMessageId })
+              : { messages: [], totalCount: 0, truncated: false }),
+          } : {}),
         }
       }
       // Never fall back to thread/start if a historical ID is invalid or unavailable.
@@ -8331,6 +8346,13 @@ export class CodexChatRuntime {
     } catch { /* record only */ }
   }
   ownNeutralFolder() { try { const folder = this.ownTools?.neutralFolder?.(); return typeof folder === 'string' && path.isAbsolute(folder) && !folder.includes('\0') ? folder : null } catch { return null } }
+  antigravityNeutralFolder(engine) {
+    try {
+      const folder = typeof engine?.neutralFolder === 'function' ? engine.neutralFolder() : null
+      if (typeof folder === 'string' && path.isAbsolute(folder) && !folder.includes('\0')) return folder
+    } catch {}
+    return this.ownNeutralFolder()
+  }
   /** The folder EG-Desk's own tools use for a run: the real folder in own-tools mode, otherwise the thread's folder. */
   // c24 (Main's check-2: posted answers linked "…/engine-folders/empty/app.js"): in an own-tools run the engine works in EG-Desk's empty folder, so the model
   // writes the paths it knows, under that folder; the person's file is in the run's real folder. Every path under the engine folder in an assistant message
