@@ -184,8 +184,18 @@ test('"항상 줄이기" applies the same stillness as the system reduced-motion
   }
   // A narrower rule needs its own forced twin unless it only repeats what the
   // forced rule above already sets on every EG-Desk element.
+  const motionTwinOf = (candidateSelector, reducedSelector) => {
+    if (!reducedSelector.startsWith(':root')) return candidateSelector === prefix + reducedSelector;
+    const headEnd = candidateSelector.search(/\s/);
+    const head = headEnd === -1 ? candidateSelector : candidateSelector.slice(0, headEnd);
+    const tail = headEnd === -1 ? '' : candidateSelector.slice(headEnd);
+    return head.startsWith(':root') && head.includes('[data-egd-motion="reduce"]')
+      && head.replace('[data-egd-motion="reduce"]', '') + tail === reducedSelector;
+  };
   for (const rule of rules.filter(rule => reduced(rule) && rule !== system[0])) {
-    const twin = rules.find(candidate => candidate.media.length === 0 && sameSelectors(candidate.selectors, rule.selectors.map(s => prefix + s)));
+    const twin = rules.find(candidate => candidate.media.length === 0
+      && candidate.selectors.length === rule.selectors.length
+      && rule.selectors.every(rs => candidate.selectors.some(cs => motionTwinOf(cs, rs))));
     if (twin) assert.deepEqual(twin.declarations, rule.declarations);
     else for (const [name, value] of rule.declarations) {
       assert.ok(forced.declarations.some(([n, v]) => n === name && v === value), `forced twin missing for ${rule.selectors[0]} ${name}`);
