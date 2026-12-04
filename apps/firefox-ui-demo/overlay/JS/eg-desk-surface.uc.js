@@ -6331,18 +6331,30 @@
     const cl = document.documentElement?.classList;
     if (!cl) return;
     cl.add(DeskReveal.DESK_CHROME_ENTER_FROM_CLASS);
+    try { void document.documentElement.offsetHeight; } catch {}
+    let started = false;
+    const beginFade = () => {
+      if (started) return;
+      started = true;
+      if (deskReveal.chromeRaf1) { try { window.cancelAnimationFrame(deskReveal.chromeRaf1); } catch {} deskReveal.chromeRaf1 = 0; }
+      if (deskReveal.chromeRaf2) { try { window.cancelAnimationFrame(deskReveal.chromeRaf2); } catch {} deskReveal.chromeRaf2 = 0; }
+      if (deskReveal.chromeTimer) { try { window.clearTimeout(deskReveal.chromeTimer); } catch {} deskReveal.chromeTimer = 0; }
+      cl.remove(DeskReveal.DESK_CHROME_ENTER_FROM_CLASS);
+      cl.add(DeskReveal.DESK_CHROME_ENTERING_CLASS);
+      deskReveal.chromeTimer = window.setTimeout(() => {
+        deskReveal.chromeTimer = 0;
+        cl.remove(DeskReveal.DESK_CHROME_ENTERING_CLASS);
+      }, DeskReveal.CHROME_FADE_MS + 30);
+    };
     deskReveal.chromeRaf1 = window.requestAnimationFrame(() => {
       deskReveal.chromeRaf1 = 0;
       deskReveal.chromeRaf2 = window.requestAnimationFrame(() => {
         deskReveal.chromeRaf2 = 0;
-        cl.remove(DeskReveal.DESK_CHROME_ENTER_FROM_CLASS);
-        cl.add(DeskReveal.DESK_CHROME_ENTERING_CLASS);
-        deskReveal.chromeTimer = window.setTimeout(() => {
-          deskReveal.chromeTimer = 0;
-          cl.remove(DeskReveal.DESK_CHROME_ENTERING_CLASS);
-        }, DeskReveal.CHROME_FADE_MS + 30);
+        beginFade();
       });
     });
+    // Fallback when background window throttles rAF so chrome never stalls at opacity 0.
+    deskReveal.chromeTimer = window.setTimeout(beginFade, 32);
   }
   function deskRevealApplyReducedOutline(card) {
     if (!deskRevealTransitionOn() || !card?.classList) return;

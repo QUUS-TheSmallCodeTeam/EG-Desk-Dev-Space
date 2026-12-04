@@ -336,6 +336,18 @@ test('runtime: 1:1 pinch zoom-out derives progress, reverses cleanly on zoom-in,
   assert.ok(h.rootClasses.has(DeskReveal.DESK_CHROME_ENTERING_CLASS));
   h.flushTimers(DeskReveal.CHROME_FADE_MS + 40);
   assert.equal(h.rootClasses.has(DeskReveal.DESK_CHROME_ENTERING_CLASS), false);
+
+  // Even when rAF is throttled (backgrounded window), the fallback timer completes the 150ms fade
+  const hBg = createRevealHarness();
+  hBg.api.bridgeDeskRevealTransitionField({ capabilities: { deskRevealTransition: true } });
+  hBg.api.deskRevealZoomStep(0.84, 640, 388, 0.84, 1.0);
+  hBg.flushTimers(DeskReveal.REVEAL_SETTLE_MS + 10);
+  assert.ok(hBg.rootClasses.has(DeskReveal.DESK_CHROME_ENTER_FROM_CLASS));
+  hBg.flushTimers(40);
+  assert.equal(hBg.rootClasses.has(DeskReveal.DESK_CHROME_ENTER_FROM_CLASS), false);
+  assert.ok(hBg.rootClasses.has(DeskReveal.DESK_CHROME_ENTERING_CLASS));
+  hBg.flushTimers(DeskReveal.CHROME_FADE_MS + 40);
+  assert.equal(hBg.rootClasses.has(DeskReveal.DESK_CHROME_ENTERING_CLASS), false);
 });
 
 test('runtime: Esc and Cmd- run 280ms decelerating zoom-out with zero bounce and interruptible Cmd+ reverse', () => {

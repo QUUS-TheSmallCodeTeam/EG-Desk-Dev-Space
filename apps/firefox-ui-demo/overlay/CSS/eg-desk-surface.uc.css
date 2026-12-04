@@ -12359,6 +12359,10 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-desk-reveal-transition.egd-initial-browser-focus.egd-desk-revealing .egd-browser-card.egd-card-fullscreen .egd-first-run-desk {
   opacity: calc(0.45 * (1 - var(--egd-reveal-progress, 0)));
 }
+:root.egd-desk-reveal-transition.egd-desk-revealing #egd-focus-view-exit {
+  opacity: calc(0.88 * (1 - var(--egd-reveal-progress, 0)));
+  pointer-events: none;
+}
 :root.egd-desk-reveal-transition.egd-initial-browser-focus .egd-browser-card.egd-card-fullscreen .egd-first-run-desk:is(:hover, :focus-visible) {
   opacity: 1;
   background: var(--egd-hover);
@@ -12379,7 +12383,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   opacity: 1;
   transition: opacity 150ms cubic-bezier(.2, .8, .2, 1);
 }
-:root.egd-desk-reveal-transition .egd-canvas-card.egd-reveal-reduced-ring {
+:root.egd-desk-reveal-transition #egd-canvas-layer .egd-canvas-card.egd-reveal-reduced-ring {
   outline: var(--egd-focus-outline);
   outline-offset: var(--egd-focus-outline-offset);
 }
