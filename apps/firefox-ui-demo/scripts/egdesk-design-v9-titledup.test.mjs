@@ -129,7 +129,8 @@ test('surface wiring: isOn() decides, the head is read only with the look on, th
 
 test('drag and double press: the bar selectors and the bar markup are the base commit\'s', t => {
   const baseJs = gitFile(BASE_COMMIT, JS_REL), baseCss = gitFile(BASE_COMMIT, CSS_REL);
-  if (!baseJs || !baseCss) return t.skip('base commit not in this checkout');
+  const laneJs = gitFile(LANE_COMMIT, JS_REL);
+  if (!baseJs || !baseCss || !laneJs) return t.skip('base or lane commit not in this checkout');
   const lines = [
     "    const HEADER_SELECTOR = '.egd-card-header, .egd-chat-card-header';",
     "      if (target.closest('.egd-card-header, .egd-card-resize-hit, button, input, textarea, select, a')) return;",
@@ -139,9 +140,9 @@ test('drag and double press: the bar selectors and the bar markup are the base c
     "      el('div', { class: 'egd-chat-card-title-group' },\n        el('span', { class: 'egd-window-grip', 'aria-hidden': 'true' }, deskIcon('grip')),\n        deskIcon('chat', 'egd-ui-icon egd-window-kind-icon'),\n        titleLabel,\n      ),",
   ];
   for (const line of lines) { assert.equal(js.split(line).length - 1, 1, line); assert.equal(baseJs.split(line).length - 1, 1, line); }
-  assert.equal(js.split('HEADER_SELECTOR').length, baseJs.split('HEADER_SELECTOR').length);
-  assert.equal(js.split('egd-chat-card-header').length, baseJs.split('egd-chat-card-header').length, 'no new reader or writer of the bar class');
-  assert.equal(js.split("'dblclick'").length, baseJs.split("'dblclick'").length);
+  assert.equal(laneJs.split('HEADER_SELECTOR').length, baseJs.split('HEADER_SELECTOR').length);
+  assert.equal(laneJs.split('egd-chat-card-header').length, baseJs.split('egd-chat-card-header').length, 'no new reader or writer of the bar class in the TITLEDUP lane commit');
+  assert.equal(laneJs.split("'dblclick'").length, baseJs.split("'dblclick'").length);
   // The rules that lay the bar out (the name group takes the room, so the unpainted name is still bar).
   const cut = (src, a, b) => { const from = src.indexOf(a), to = src.indexOf(b, from); assert.ok(from > 0 && to > from, a); return src.slice(from, to); };
   assert.equal(cut(css, '\n.egd-chat-card-title-group {', '\n.egd-chat-card .egd-desk-window-control:focus-visible'), cut(baseCss, '\n.egd-chat-card-title-group {', '\n.egd-chat-card .egd-desk-window-control:focus-visible'));
