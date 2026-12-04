@@ -1682,6 +1682,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_ONTOLOGY_HUMAN_MAP === 'on' ? { ontologyHumanMap: true } : {}),
         // W3 (EGDESK_DESK_OBJECT_PHYSICS, default off): desk object physics (free placement default, drag lift/inert/settle, direct relation lines).
         ...(process.env.EGDESK_DESK_OBJECT_PHYSICS === 'on' ? { deskObjectPhysics: true } : {}),
+        // W4 (EGDESK_AGENT_ONSITE_PRESENCE, default off): unified on-site agent presence across cards and edge completion cue without completion toast.
+        ...(process.env.EGDESK_AGENT_ONSITE_PRESENCE === 'on' ? { agentOnsitePresence: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

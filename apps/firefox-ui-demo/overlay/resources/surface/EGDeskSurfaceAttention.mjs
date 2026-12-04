@@ -32,7 +32,7 @@ export function attentionReason(event, context = {}) {
     const status = event.details?.status || 'completed';
     if (status === 'blocked') return 'blocked';
     if (context.chatVisible) return null;
-    if (status === 'completed') return 'finished';
+    if (status === 'completed') return context.onsitePresence === true ? null : 'finished'; // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     if (status === 'failed') return 'failed';
   }
   return null;
@@ -103,3 +103,39 @@ export function attentionNoticeTop(topBarRect, gap = 8) {
   const bottom = Number(topBarRect?.bottom);
   return Number.isFinite(bottom) && bottom > 0 ? Math.round(bottom + gap) : 52;
 }
+
+// EGDESK_AGENT_ONSITE_PRESENCE-BEGIN
+// W4 (flag EGDESK_AGENT_ONSITE_PRESENCE, default off): keep P3 alerts that require
+// a human response (approval, question, blocked, failed) while routing plain completion
+// notices to on-site card and viewport-edge presence instead of the top-center toast.
+const HUMAN_NEEDED_REASONS = new Set(['approval', 'input', 'blocked', 'failed']);
+
+export function isHumanNeededReason(reason) {
+  return typeof reason === 'string' && HUMAN_NEEDED_REASONS.has(reason);
+}
+
+export function filterOnsiteAttentionModel(model) {
+  const items = model?.items || [];
+  if (!items.length) return model || emptyAttention();
+  const kept = items.filter(item => isHumanNeededReason(item?.reason));
+  if (kept.length === items.length) return model;
+  return Object.freeze({ items: Object.freeze(kept) });
+}
+
+export function onsiteRunSignal(event) {
+  const name = event?.event;
+  const runId = runKey(event);
+  if (!name || !runId) return null;
+  if (name === 'run.started') return Object.freeze({ runId, state: 'working', kind: 'started' });
+  if (name === 'run.unavailable') return Object.freeze({ runId, state: 'interrupted', kind: 'unavailable' });
+  if (name === 'run.completed') {
+    const raw = String(event?.details?.status || 'completed');
+    if (raw === 'completed') return Object.freeze({ runId, state: 'done', kind: 'completed' });
+    if (raw === 'failed') return Object.freeze({ runId, state: 'failed', kind: 'failed' });
+    if (raw === 'interrupted' || raw === 'cancelled') return Object.freeze({ runId, state: 'interrupted', kind: raw });
+    if (raw === 'blocked') return Object.freeze({ runId, state: 'interrupted', kind: 'blocked' });
+    return Object.freeze({ runId, state: 'done', kind: raw });
+  }
+  return null;
+}
+// EGDESK_AGENT_ONSITE_PRESENCE-END

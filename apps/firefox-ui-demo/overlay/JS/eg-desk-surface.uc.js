@@ -435,6 +435,7 @@
     const view = AgentIdentityView.cardAgentIdentityView(badgeView, codexCardAgentIdentity(cardId), control.agentIdentity || null);
     control.agentIdentity = view.remember;
     if (typeof agentOnBrowser === 'function') agentOnBrowser(cardId, badgeView, view);
+    if (typeof agentOnsiteBrowser === 'function') agentOnsiteBrowser(cardId, badgeView, view); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     const face = view.shown ? codexMessageAvatarFace(view.avatar, view.name) : null;
     const signature = view.shown ? [view.name, face.photo || face.text, face.toneClass].join('\u0000') : '';
     if (chip.dataset.agentSignature === signature) return;
@@ -471,6 +472,7 @@
     for (const card of fileCards) {
       const badge = badges.get(card.id) || null;
       if (typeof agentOnFile === 'function') agentOnFile(card, badge);
+      if (typeof agentOnsiteFile === 'function') agentOnsiteFile(card, badge); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
       let chip = card.querySelector('.egd-file-agent-chip');
       if (!badge && !chip) continue;
       if (!chip) {
@@ -13412,8 +13414,11 @@
     return SurfaceAttention.attentionAgentName({ run, members, roomProfile });
   }
   state.noteChatAttention = (event, run) => {
+    const onsiteOn = typeof agentOnsitePresenceOn === 'function' && agentOnsitePresenceOn(); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     const next = SurfaceAttention.noteChatEvent(attentionModel, event, {
-      chatVisible: chatVisibleForAttention(), agentName: attentionAgentNameFor(run) });
+      chatVisible: chatVisibleForAttention(), agentName: attentionAgentNameFor(run),
+      ...(onsiteOn ? { onsitePresence: true } : {}) }); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
+    if (typeof agentOnsiteChatEvent === 'function') agentOnsiteChatEvent(event, run); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     if (next === attentionModel) return;
     attentionModel = next;
     renderAttentionNotice();
@@ -16196,6 +16201,299 @@
     return title || null;
   }
   // EGD-DESIGN-V9-ONTOHUMANMAP-JS-END
+  // EGD-DESIGN-V9-ONSITEPRESENCE-JS-BEGIN (W4; flag EGDESK_AGENT_ONSITE_PRESENCE, capability agentOnsitePresence, default off):
+  // Routes capability agentOnsitePresence into state.codex.agentOnsitePresenceUi and root class egd-agent-onsite-presence,
+  // unifies card working/done/interrupted/failed presence across Browser/File/Chat/Terminal/Memo cards with distinct non-primary
+  // agent color slots and aria-live="polite", suppresses completion toast while keeping P3 alerts, and attaches off-screen edge cues.
+  const AGENT_ONSITE_DIR_GLYPHS = Object.freeze({ left: '\u2190', right: '\u2192', top: '\u2191', bottom: '\u2193' });
+  let agentOnsiteOne = null;
+  function agentOnsitePresenceOn() {
+    return !!AgentOn
+      && state.codex?.agentOnsitePresenceUi === true
+      && typeof designVirtualWatch !== 'undefined'
+      && designVirtualWatch?.isOn?.() === true;
+  }
+  function agentOnsiteFaceNode(faceView, extraClass) {
+    return el('span', { class: `egd-codex-message-avatar ${extraClass}${faceView.toneClass}`, 'aria-hidden': 'true' },
+      faceView.photo ? el('img', { class: 'egd-profile-avatar-image', src: faceView.photo, alt: '', draggable: 'false' }) : faceView.text);
+  }
+  function agentOnsiteRenderChildren(container, payload) {
+    container.replaceChildren(
+      agentOnsiteFaceNode(payload.face, 'egd-agent-onsite-face'),
+      el('span', { class: 'egd-agent-onsite-name' }, payload.name),
+      el('span', { class: 'egd-agent-onsite-sep', 'aria-hidden': 'true' }, '\u00b7'),
+      el('span', { class: 'egd-agent-onsite-line' }, payload.statusText),
+    );
+  }
+  function agentOnsiteController() {
+    if (!AgentOn) return null;
+    agentOnsiteOne ||= AgentOn.createOnsitePresence({
+      isOn: agentOnsitePresenceOn,
+      setTimer: (fn, ms) => window.setTimeout(fn, ms),
+      clearTimer: id => window.clearTimeout(id),
+      face: (avatar, name) => codexMessageAvatarFace(avatar, name),
+      make: payload => {
+        const node = el('div', {
+          class: AgentOn.AGENT_ONSITE_CLASS,
+          role: 'status',
+          'aria-live': 'polite',
+          'aria-atomic': 'true',
+          data: { testid: 'card-agent-onsite' },
+        });
+        agentOnsiteRenderChildren(node, payload);
+        return node;
+      },
+      update: (node, payload) => {
+        agentOnsiteRenderChildren(node, payload);
+      },
+      onEdgeChange: () => {
+        try { state.refreshCanvasEdgeDots?.(); } catch { /* display only */ }
+      },
+    });
+    return agentOnsiteOne;
+  }
+  function agentOnsiteRunIdentity(run) {
+    const name = attentionAgentNameFor(run);
+    const thread = run?.localThreadId ? getCodexThreadById(state.codex, run.localThreadId) : null;
+    const roomProfile = thread?.profileEnabled === true ? codexThreadAgentProfile(thread) : null;
+    const profileId = run?.agentProfileId || run?.agentId || roomProfile?.id || name;
+    const avatar = run?.authorAvatar || roomProfile?.avatar || null;
+    return { name, avatar, profileId };
+  }
+  function agentOnsiteChatCardForRun(run) {
+    const chatId = state.codex?.chatCardEntityId;
+    if (chatId) {
+      const card = document.getElementById(chatId);
+      if (card?.isConnected && card.classList.contains('egd-chat-card')) {
+        if (!run?.localThreadId || state.codex?.activeThreadId === run.localThreadId) return card;
+      }
+    }
+    return null;
+  }
+  function agentOnsiteTerminalCardsForRun(run) {
+    const activities = Array.isArray(run?.activities) ? run.activities : [];
+    const cmd = activities.findLast(item => item?.kind === 'commandExecution');
+    if (!cmd) return [];
+    const terminals = [...document.querySelectorAll('.egd-terminal-card')].filter(card => card.isConnected && !card.hidden);
+    if (!terminals.length) return [];
+    const bound = terminals.filter(card => card._agentOnsiteRunId === run.runId
+      || (run.localThreadId && card.dataset?.agentThreadId === run.localThreadId));
+    return bound.length ? bound.map(card => ({ card, cmd })) : [];
+  }
+  function bridgeAgentOnsitePresenceField(bridgeState) {
+    const on = !!AgentOn && AgentOn.agentOnsiteEnabled(bridgeState);
+    const prev = state.codex?.agentOnsitePresenceUi === true;
+    if (on !== prev) {
+      try {
+        if (on) {
+          document.documentElement.classList.add(AgentOn.AGENT_ONSITE_ROOT_CLASS);
+          if (typeof SurfaceAttention?.filterOnsiteAttentionModel === 'function') {
+            const filtered = SurfaceAttention.filterOnsiteAttentionModel(attentionModel);
+            if (filtered !== attentionModel) {
+              attentionModel = filtered;
+              renderAttentionNotice();
+            }
+          }
+          state.agentOnsitePresence = {
+            isOn: agentOnsitePresenceOn,
+            syncCard: (card, kind, input, opts) => {
+              const fact = input ? AgentOn.onsiteCardFact(kind, input) : null;
+              return agentOnsiteController()?.sync(card, fact, opts) === true;
+            },
+            markInterrupted: (card, reasonText) => agentOnsiteController()?.markCardInterrupted(card, reasonText) === true,
+            edgeInfo: cardId => agentOnsiteController()?.edgeInfo(cardId) || null,
+            activeEdgeIds: () => agentOnsiteController()?.activeEdgeIds() || [],
+            clearAll: () => agentOnsiteController()?.clearAll(),
+          };
+        } else {
+          document.documentElement.classList.remove(AgentOn.AGENT_ONSITE_ROOT_CLASS);
+          agentOnsiteOne?.clearAll();
+          delete state.agentOnsitePresence;
+        }
+      } catch { /* display only */ }
+    }
+    return on || state.codex?.agentOnsitePresenceUi !== undefined ? { agentOnsitePresenceUi: on } : {};
+  }
+  function agentOnsiteBrowser(cardId, badgeView, identityView) {
+    if (!agentOnsitePresenceOn()) return false;
+    try {
+      const card = document.getElementById(cardId);
+      if (!card) return false;
+      const fact = AgentOn.onsiteCardFact('browser', {
+        badgeView: badgeView ? { ...badgeView, reading: browserToolCardPermission(cardId) === 'observe' } : null,
+        identityView,
+        stepLine: card._egdOnsiteStepLine || '',
+      });
+      if (!fact) delete card._egdOnsiteStepLine;
+      return agentOnsiteController()?.sync(card, fact) === true;
+    } catch { return false; }
+  }
+  function agentOnsiteBrowserStep(event) {
+    if (!agentOnsitePresenceOn() || !event?.cardId) return;
+    try {
+      const card = document.getElementById(event.cardId);
+      if (!card) return;
+      const step = BrowserStepsView.normalizeBrowserStep(event, { live: true });
+      const view = step ? BrowserStepsView.browserStepLine(step) : null;
+      if (view?.text) card._egdOnsiteStepLine = view.text;
+    } catch { /* display only */ }
+  }
+  function agentOnsiteFile(card, badge) {
+    if (!agentOnsitePresenceOn() || !card) return false;
+    try {
+      const fact = badge ? AgentOn.onsiteCardFact('file', { badge }) : null;
+      return agentOnsiteController()?.sync(card, fact) === true;
+    } catch { return false; }
+  }
+  function agentOnsiteMemo(card, memo, pending, failedRows) {
+    if (!agentOnsitePresenceOn() || !card) return false;
+    try {
+      const fact = AgentOn.onsiteCardFact('memo', {
+        pending,
+        failed: failedRows,
+        agentOf: id => codexAgentProfile(id),
+        fallbackName: 'Agent',
+      });
+      const repliesCount = Array.isArray(memo?.replies) ? memo.replies.length : 0;
+      const prevReplies = Number(card._egdOnsiteMemoReplies ?? repliesCount);
+      card._egdOnsiteMemoReplies = repliesCount;
+      const completeOnClear = repliesCount > prevReplies;
+      return agentOnsiteController()?.sync(card, fact, { completeOnClear }) === true;
+    } catch { return false; }
+  }
+  function agentOnsiteChatEvent(event, run) {
+    if (!agentOnsitePresenceOn()) return;
+    try {
+      const signal = SurfaceAttention.onsiteRunSignal?.(event) || null;
+      const targetRun = run || (signal?.runId ? state.codex?.chatProtocol?.runs?.[signal.runId] : null);
+      if (!targetRun && !signal) return;
+      const identity = agentOnsiteRunIdentity(targetRun || {});
+      const chatCard = agentOnsiteChatCardForRun(targetRun || {});
+      if (chatCard) {
+        const fact = signal
+          ? AgentOn.onsiteCardFact('chat', {
+              run: targetRun,
+              state: signal.state,
+              name: identity.name,
+              avatar: identity.avatar,
+              agentKey: identity.profileId,
+              connected: state.codex?.connected !== false,
+            })
+          : AgentOn.onsiteCardFact('chat', {
+              run: targetRun,
+              name: identity.name,
+              avatar: identity.avatar,
+              agentKey: identity.profileId,
+              connected: state.codex?.connected !== false,
+            });
+        agentOnsiteController()?.sync(chatCard, fact);
+      }
+      if (targetRun) {
+        for (const { card, cmd } of agentOnsiteTerminalCardsForRun(targetRun)) {
+          const termFact = AgentOn.onsiteCardFact('terminal', {
+            run: targetRun,
+            ...(signal ? { state: signal.state } : {}),
+            name: identity.name,
+            avatar: identity.avatar,
+            agentKey: identity.profileId,
+            command: cmd.title || cmd.detail?.command || '',
+            connected: state.codex?.connected !== false,
+          });
+          agentOnsiteController()?.sync(card, termFact);
+        }
+      }
+      if (signal && (signal.state === 'failed' || signal.state === 'interrupted')) {
+        for (const card of document.querySelectorAll('.egd-canvas-card')) {
+          const mark = card.querySelector(`:scope > .${AgentOn.AGENT_ONSITE_CLASS}`);
+          if (mark?.getAttribute(AgentOn.AGENT_ONSITE_STATE_ATTR) === AgentOn.AGENT_ONSITE_STATES.working) {
+            if (card === chatCard || card._agentOnsiteRunId === signal.runId) {
+              agentOnsiteController()?.sync(card, AgentOn.onsiteCardFact(
+                card.classList.contains('egd-browser-card') ? 'browser'
+                  : card.classList.contains('egd-file-card') ? 'file'
+                  : card.classList.contains('egd-terminal-card') ? 'terminal'
+                  : card.classList.contains('egd-memo-card') ? 'memo' : 'chat',
+                { state: signal.state, name: identity.name, avatar: identity.avatar, agentKey: identity.profileId },
+              ));
+            }
+          }
+        }
+      }
+    } catch { /* display only */ }
+  }
+  function agentOnsiteHandleDisconnect() {
+    if (!agentOnsitePresenceOn()) return;
+    try {
+      const ctrl = agentOnsiteController();
+      if (!ctrl) return;
+      for (const card of document.querySelectorAll('.egd-canvas-card')) {
+        ctrl.markCardInterrupted(card, AgentOn.AGENT_ONSITE_TEXT.disconnected);
+      }
+    } catch { /* display only */ }
+  }
+  function agentOnsiteWindowAttention(sets) {
+    if (!agentOnsitePresenceOn() || !sets?.agentIds) return;
+    try {
+      for (const id of agentOnsiteController()?.activeEdgeIds() || []) sets.agentIds.add(id);
+    } catch { /* display only */ }
+  }
+  function agentOnsiteDecorateEdgeDot(node, dot) {
+    if (!node || !dot) return false;
+    const on = agentOnsitePresenceOn();
+    const info = on && dot.type === 'view' ? agentOnsiteController()?.edgeInfo(dot.id) : null;
+    if (!info) {
+      if (node.dataset.agentOnsite !== undefined) {
+        delete node.dataset.agentOnsite;
+        delete node.dataset.egdAgentColor;
+        delete node.dataset.onsiteEdgeSig;
+        node.textContent = dot.text;
+      }
+      return false;
+    }
+    const dir = AGENT_ONSITE_DIR_GLYPHS[dot.side] || '';
+    const sig = [info.state, info.colorSlot, info.name, dot.side, info.face.photo || info.face.text, info.face.toneClass].join('\u0000');
+    if (node.dataset.agentOnsite !== info.state) node.dataset.agentOnsite = info.state;
+    if (node.dataset.egdAgentColor !== String(info.colorSlot)) node.dataset.egdAgentColor = String(info.colorSlot);
+    if (node.dataset.onsiteEdgeSig !== sig) {
+      node.dataset.onsiteEdgeSig = sig;
+      node.replaceChildren(
+        el('span', { class: 'egd-edge-dot-dir', 'aria-hidden': 'true' }, dir),
+        agentOnsiteFaceNode(info.face, 'egd-edge-dot-agent-face'),
+        el('span', { class: 'egd-edge-dot-agent-name' }, info.name),
+      );
+    }
+    const label = AgentOn.onsiteEdgeLabel(dot.label, info);
+    if (node.title !== label) {
+      node.title = label;
+      node.setAttribute('aria-label', label);
+    }
+    return true;
+  }
+  function agentOnsiteKeepBottomEdgeBesideDock(dots) {
+    if (!agentOnsitePresenceOn() || !Array.isArray(dots) || !dots.length) return dots;
+    try {
+      const ctrl = agentOnsiteController();
+      if (!ctrl || !dots.some(dot => dot?.side === 'bottom' && dot.type === 'view' && ctrl.edgeInfo(dot.id))) return dots;
+      const dockRect = document.getElementById('egd-dock')?.getBoundingClientRect();
+      if (!(dockRect?.height > 0)) return dots;
+      return ViewportExtras.edgeDotsBesideDock(dots, {
+        dock: dockRect,
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        step: 84,
+        margin: 48,
+      });
+    } catch { return dots; }
+  }
+  function agentOnsiteOnEdgeDotClick(card) {
+    if (!agentOnsitePresenceOn() || !card?.id) return;
+    try {
+      const ctrl = agentOnsiteController();
+      const info = ctrl?.edgeInfo(card.id);
+      if (!info) return;
+      ctrl.clearEdgeTrace(card.id);
+      if (info.state === AgentOn.AGENT_ONSITE_STATES.done) ctrl.pulseArrival(card, info);
+    } catch { /* display only */ }
+  }
+  // EGD-DESIGN-V9-ONSITEPRESENCE-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -21021,6 +21319,7 @@
           const before = state.codex.browserSteps;
           state.codex.browserSteps = BrowserStepsView.addBrowserStep(before, event, { live: true });
           if (state.codex.browserSteps !== before && state.codex.browserStepsUi === true) emit();
+          if (typeof agentOnsiteBrowserStep === 'function') agentOnsiteBrowserStep(event); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
           return;
         }
         // A plan names its steps; the list uses those titles.
@@ -21178,6 +21477,7 @@
           ...(typeof bridgeMemoryShowTalkField === 'function' ? bridgeMemoryShowTalkField(bridgeState) : {}), // EGDESK_MEMORY_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeOntologySinceField === 'function' ? bridgeOntologySinceField(bridgeState) : {}), // EGDESK_ONTOLOGY_SINCE (default off): no key
           ...(typeof bridgeOntologyHumanMapField === 'function' ? bridgeOntologyHumanMapField(bridgeState) : {}), // EGDESK_ONTOLOGY_HUMAN_MAP (default off): no key
+          ...(typeof bridgeAgentOnsitePresenceField === 'function' ? bridgeAgentOnsitePresenceField(bridgeState) : {}), // EGDESK_AGENT_ONSITE_PRESENCE (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -21319,6 +21619,7 @@
         streamReady = false;
         protocol.connection = 'offline';
         update({ connected: false });
+        if (typeof agentOnsiteHandleDisconnect === 'function') agentOnsiteHandleDisconnect(); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
         scheduleReconnect();
       };
       } finally { epochScope.finish(token); }
@@ -23748,6 +24049,7 @@
           ...(typeof bridgeMemoryShowTalkField === 'function' ? bridgeMemoryShowTalkField(bridgeState) : {}), // EGDESK_MEMORY_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeOntologySinceField === 'function' ? bridgeOntologySinceField(bridgeState) : {}), // EGDESK_ONTOLOGY_SINCE (default off): no key
           ...(typeof bridgeOntologyHumanMapField === 'function' ? bridgeOntologyHumanMapField(bridgeState) : {}), // EGDESK_ONTOLOGY_HUMAN_MAP (default off): no key
+          ...(typeof bridgeAgentOnsitePresenceField === 'function' ? bridgeAgentOnsitePresenceField(bridgeState) : {}), // EGDESK_AGENT_ONSITE_PRESENCE (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -26872,6 +27174,7 @@
         data: { testid: 'memo-ask-notice' } }, root._memoAskNotice));
       askStatus.replaceChildren(...rows);
       askStatus.hidden = !sending && !pending.length && !root._memoAskNotice && !failedRows.length;
+      if (typeof agentOnsiteMemo === 'function') agentOnsiteMemo(root, memo, pending, failedRows); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     }
     const askButton = root.querySelector('.egd-memo-ask-send');
     const select = root.querySelector('.egd-memo-ask-agent');
@@ -35211,6 +35514,7 @@
       if (card.dataset?.briefingActive === 'true' || card.querySelector?.('[data-briefing-active="true"]')) briefingIds.add(card.id);
       if (card.querySelector?.('.egd-browser-agent-hand:not([hidden]), .egd-browser-agent-identity:not([hidden])')) agentIds.add(card.id);
     }
+    if (typeof agentOnsiteWindowAttention === 'function') agentOnsiteWindowAttention({ briefingIds, agentIds }); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     return { briefingIds, agentIds };
   }
 
@@ -35468,6 +35772,7 @@
           cards: cards.map(card => { const r = card.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; }) }); } catch (error) { console.warn(TAG, 'edge dots could not avoid the Views:', error?.message || error); } };
         try { const dockRect = document.getElementById('egd-dock')?.getBoundingClientRect(); if (dockRect?.height > 0) dots = ViewportExtras.edgeDotsBesideDock(dots, { dock: dockRect, viewport: { width: window.innerWidth, height: window.innerHeight } }); } catch {}
         avoidCards();
+        if (typeof agentOnsiteKeepBottomEdgeBesideDock === 'function') dots = agentOnsiteKeepBottomEdgeBesideDock(dots); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
       }
       const live = new Set(dots.map(dot => dot.key));
       for (const [key, node] of edgeDotNodes) {
@@ -35481,7 +35786,10 @@
           node = el('button', { type: 'button', class: 'egd-edge-dot', data: { testid: 'canvas-edge-dot' } });
           node.addEventListener('click', () => {
             const card = document.getElementById(node.dataset.targetId);
-            if (card?.isConnected && card.classList.contains('egd-canvas-card')) moveCameraToMinimapNode(card);
+            if (card?.isConnected && card.classList.contains('egd-canvas-card')) {
+              if (typeof agentOnsiteOnEdgeDotClick === 'function') agentOnsiteOnEdgeDotClick(card); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
+              moveCameraToMinimapNode(card);
+            }
           });
           edgeDotNodes.set(dot.key, node);
           edgeDotsHost.appendChild(node);
@@ -35489,8 +35797,9 @@
         if (node.dataset.targetId !== dot.id) node.dataset.targetId = dot.id;
         if (node.dataset.side !== dot.side) node.dataset.side = dot.side;
         if (node.dataset.kind !== dot.type) node.dataset.kind = dot.type;
-        if (node.textContent !== dot.text) node.textContent = dot.text;
-        if (node.title !== dot.label) {
+        const onsiteEdge = typeof agentOnsiteDecorateEdgeDot === 'function' && agentOnsiteDecorateEdgeDot(node, dot); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
+        if (!onsiteEdge && node.textContent !== dot.text) node.textContent = dot.text;
+        if (!onsiteEdge && node.title !== dot.label) {
           node.title = dot.label;
           node.setAttribute('aria-label', dot.label);
         }

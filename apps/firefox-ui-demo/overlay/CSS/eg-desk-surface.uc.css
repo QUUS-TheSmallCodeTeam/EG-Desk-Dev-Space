@@ -13002,6 +13002,327 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-FLAG-END EGDESK_DESK_OBJECT_PHYSICS */
 
+/* EGD-FLAG-BEGIN EGDESK_AGENT_ONSITE_PRESENCE */
+/* W4 (flag EGDESK_AGENT_ONSITE_PRESENCE, default off): unified on-site agent presence
+   grammar across Browser, File, Chat, Terminal and Memo cards (resolves M2 duplicate
+   progress indicators on Browser cards and M3 coverage gap), distinct non-primary agent
+   color tokens, gentle single completion border glow, and off-screen edge cues. */
+:root.egd-agent-onsite-presence {
+  --egd-onsite-slot-0: var(--egd-account);
+  --egd-onsite-slot-1: color-mix(in srgb, var(--egd-wood-line) 76%, var(--egd-on-surface));
+  --egd-onsite-slot-2: color-mix(in srgb, var(--egd-account) 56%, var(--egd-danger));
+  --egd-onsite-slot-3: color-mix(in srgb, var(--egd-account) 60%, var(--egd-wood-line));
+  --egd-onsite-slot-4: color-mix(in srgb, var(--egd-wood-line) 62%, var(--egd-account));
+  --egd-onsite-slot-5: color-mix(in srgb, var(--egd-secondary) 68%, var(--egd-account));
+  --egd-onsite-agent-color: var(--egd-onsite-slot-0);
+  --egd-onsite-agent-line: color-mix(in srgb, var(--egd-onsite-agent-color) 82%, transparent);
+  --egd-onsite-agent-line-soft: color-mix(in srgb, var(--egd-onsite-agent-color) 28%, transparent);
+  --egd-onsite-agent-halo: color-mix(in srgb, var(--egd-onsite-agent-color) 20%, transparent);
+  --egd-onsite-agent-tint: color-mix(in srgb, var(--egd-onsite-agent-color) 12%, var(--egd-surface-elevated));
+  --egd-onsite-warning-halo: color-mix(in srgb, var(--egd-warning) 20%, transparent);
+  --egd-onsite-danger-halo: color-mix(in srgb, var(--egd-danger) 20%, transparent);
+  --egd-onsite-visible: calc(var(--egd-opacity-disabled) * 2);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-agent-color="0"],
+:root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite[data-egd-agent-color="0"]),
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite][data-egd-agent-color="0"] {
+  --egd-onsite-agent-color: var(--egd-onsite-slot-0);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-agent-color="1"],
+:root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite[data-egd-agent-color="1"]),
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite][data-egd-agent-color="1"] {
+  --egd-onsite-agent-color: var(--egd-onsite-slot-1);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-agent-color="2"],
+:root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite[data-egd-agent-color="2"]),
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite][data-egd-agent-color="2"] {
+  --egd-onsite-agent-color: var(--egd-onsite-slot-2);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-agent-color="3"],
+:root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite[data-egd-agent-color="3"]),
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite][data-egd-agent-color="3"] {
+  --egd-onsite-agent-color: var(--egd-onsite-slot-3);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-agent-color="4"],
+:root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite[data-egd-agent-color="4"]),
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite][data-egd-agent-color="4"] {
+  --egd-onsite-agent-color: var(--egd-onsite-slot-4);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-agent-color="5"],
+:root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite[data-egd-agent-color="5"]),
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite][data-egd-agent-color="5"] {
+  --egd-onsite-agent-color: var(--egd-onsite-slot-5);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite,
+:root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite),
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite] {
+  --egd-onsite-agent-line: color-mix(in srgb, var(--egd-onsite-agent-color) 82%, transparent);
+  --egd-onsite-agent-line-soft: color-mix(in srgb, var(--egd-onsite-agent-color) 28%, transparent);
+  --egd-onsite-agent-halo: color-mix(in srgb, var(--egd-onsite-agent-color) 20%, transparent);
+  --egd-onsite-agent-tint: color-mix(in srgb, var(--egd-onsite-agent-color) 12%, var(--egd-surface-elevated));
+}
+@keyframes egd-onsite-breathe {
+  0%, 100% { outline-color: var(--egd-onsite-agent-line); }
+  50% { outline-color: var(--egd-onsite-agent-line-soft); }
+}
+@keyframes egd-onsite-face-breathe {
+  0%, 100% { box-shadow: 0 0 0 2px var(--egd-surface-elevated), 0 0 0 3px var(--egd-onsite-agent-line); }
+  50% { box-shadow: 0 0 0 2px var(--egd-surface-elevated), 0 0 0 5px var(--egd-onsite-agent-halo); }
+}
+@keyframes egd-onsite-done-glow {
+  0% {
+    box-shadow: 0 0 0 calc(3px / var(--egd-camera-zoom, 1)) var(--egd-onsite-agent-line),
+      0 0 0 calc(9px / var(--egd-camera-zoom, 1)) var(--egd-onsite-agent-halo),
+      var(--egd-card-shadow);
+  }
+  55% {
+    box-shadow: 0 0 0 calc(2px / var(--egd-camera-zoom, 1)) var(--egd-onsite-agent-line-soft),
+      0 0 0 calc(12px / var(--egd-camera-zoom, 1)) transparent,
+      var(--egd-card-shadow);
+  }
+  100% {
+    box-shadow: 0 0 0 calc(2px / var(--egd-camera-zoom, 1)) transparent,
+      0 0 0 calc(12px / var(--egd-camera-zoom, 1)) transparent,
+      var(--egd-card-shadow);
+  }
+}
+@keyframes egd-onsite-edge-cue {
+  0% {
+    box-shadow: 0 0 0 2px var(--egd-surface-elevated),
+      0 0 0 4px var(--egd-onsite-agent-line),
+      0 0 0 9px var(--egd-onsite-agent-halo);
+  }
+  100% {
+    box-shadow: 0 0 0 2px var(--egd-surface-elevated),
+      0 0 0 3px var(--egd-onsite-agent-line),
+      var(--egd-chrome-shadow);
+  }
+}
+/* M2: replace legacy Browser duplicate solid working border and loading bar with unified grammar */
+:root.egd-agent-onsite-presence .egd-canvas-card.egd-browser-card[data-egd-task-working] {
+  outline: none;
+  outline-offset: 0;
+}
+:root.egd-agent-onsite-presence .egd-canvas-card.egd-browser-card:has(> .egd-agent-onsite[data-egd-onsite-state="working"]) .egd-card-progress::before {
+  display: none;
+}
+:root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite) > .egd-codex-message-avatar.egd-agent-on {
+  display: none !important;
+}
+/* M3: unified working dashed outline across all card kinds (Browser, File, Chat, Terminal, Memo) */
+:root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite[data-egd-onsite-state="working"]):not(.egd-entity-selected, .egd-entity-suggested, .egd-talkfx-pulse, .egd-card-fullscreen) {
+  outline: calc(2px / var(--egd-camera-zoom, 1)) dashed var(--egd-onsite-agent-line);
+  outline-offset: calc(6px / var(--egd-camera-zoom, 1));
+  animation-name: egd-onsite-breathe;
+  animation-duration: 2400ms;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+/* Completion: gentle single border glow that recedes on its own */
+:root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite[data-egd-onsite-state="done"]):not(.egd-card-fullscreen) {
+  box-shadow: 0 0 0 calc(2px / var(--egd-camera-zoom, 1)) var(--egd-onsite-agent-line-soft), var(--egd-card-shadow);
+  animation-name: egd-onsite-done-glow;
+  animation-duration: 1800ms;
+  animation-timing-function: ease-out;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+/* Interrupted / failed: honest static border, never left in breathing working state */
+:root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite[data-egd-onsite-state="interrupted"]):not(.egd-entity-selected, .egd-card-fullscreen) {
+  outline: calc(2px / var(--egd-camera-zoom, 1)) dotted var(--egd-warning);
+  outline-offset: calc(5px / var(--egd-camera-zoom, 1));
+  animation: none;
+}
+:root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite[data-egd-onsite-state="failed"]):not(.egd-entity-selected, .egd-card-fullscreen) {
+  outline: calc(2px / var(--egd-camera-zoom, 1)) solid var(--egd-danger);
+  outline-offset: calc(4px / var(--egd-camera-zoom, 1));
+  animation: none;
+}
+/* Corner presence tag: face + agent name + 1-line status (never hover-only, opaque paper) */
+:root.egd-agent-onsite-presence .egd-canvas-card > .egd-agent-onsite {
+  position: absolute;
+  top: -30px;
+  left: 0;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(300px, 100%);
+  min-width: 0;
+  height: 24px;
+  padding: 2px 10px 2px 3px;
+  border: 1px solid var(--egd-onsite-agent-line);
+  border-radius: var(--egd-radius-xl);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  box-shadow: var(--egd-chrome-shadow);
+  font: 500 var(--egd-text-sm)/1 var(--egd-font);
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+}
+:root.egd-agent-onsite-presence .egd-canvas-card > .egd-agent-onsite[data-egd-onsite-state="done"] {
+  background: var(--egd-onsite-agent-tint);
+  border-color: var(--egd-onsite-agent-line);
+}
+:root.egd-agent-onsite-presence .egd-canvas-card > .egd-agent-onsite[data-egd-onsite-state="interrupted"] {
+  border-color: var(--egd-warning);
+  box-shadow: 0 0 0 2px var(--egd-onsite-warning-halo), var(--egd-chrome-shadow);
+}
+:root.egd-agent-onsite-presence .egd-canvas-card > .egd-agent-onsite[data-egd-onsite-state="failed"] {
+  border-color: var(--egd-danger);
+  background: var(--egd-danger-bg);
+  box-shadow: 0 0 0 2px var(--egd-onsite-danger-halo), var(--egd-chrome-shadow);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite > .egd-agent-onsite-face {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  margin: 0;
+  font-size: var(--egd-text-2xs);
+  box-shadow: 0 0 0 2px var(--egd-surface-elevated), 0 0 0 3px var(--egd-onsite-agent-line);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-onsite-state="working"] > .egd-agent-onsite-face {
+  animation-name: egd-onsite-face-breathe;
+  animation-duration: 2400ms;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-onsite-state="interrupted"] > .egd-agent-onsite-face {
+  box-shadow: 0 0 0 2px var(--egd-surface-elevated), 0 0 0 3px var(--egd-warning);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-onsite-state="failed"] > .egd-agent-onsite-face {
+  box-shadow: 0 0 0 2px var(--egd-surface-elevated), 0 0 0 3px var(--egd-danger);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite > .egd-agent-onsite-name {
+  flex: none;
+  font-weight: 650;
+  color: var(--egd-onsite-agent-color);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-onsite-state="interrupted"] > .egd-agent-onsite-name {
+  color: var(--egd-warning-ink);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-onsite-state="failed"] > .egd-agent-onsite-name {
+  color: var(--egd-danger-ink);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite > .egd-agent-onsite-sep {
+  flex: none;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite > .egd-agent-onsite-line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-onsite-state="done"] > .egd-agent-onsite-line {
+  color: var(--egd-on-surface);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-onsite-state="interrupted"] > .egd-agent-onsite-line {
+  color: var(--egd-warning-ink);
+}
+:root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-onsite-state="failed"] > .egd-agent-onsite-line {
+  color: var(--egd-danger-ink);
+}
+/* Off-screen edge directional cue integrated with .egd-edge-dot */
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite] {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  min-width: 28px;
+  height: 28px;
+  padding: 2px 8px 2px 4px;
+  border: 1.5px solid var(--egd-onsite-agent-line);
+  border-radius: var(--egd-radius-xl);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  box-shadow: var(--egd-chrome-shadow);
+  opacity: var(--egd-onsite-visible);
+  visibility: visible;
+  z-index: 2;
+  white-space: nowrap;
+  transition: background 150ms ease-out, border-color 150ms ease-out;
+}
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite]::before {
+  display: none;
+  content: none;
+}
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite]:hover {
+  background: var(--egd-onsite-agent-tint);
+  border-color: var(--egd-onsite-agent-color);
+}
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite="done"] {
+  background: var(--egd-onsite-agent-tint);
+  animation-name: egd-onsite-edge-cue;
+  animation-duration: 900ms;
+  animation-timing-function: ease-out;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite="interrupted"] {
+  border-color: var(--egd-warning);
+}
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite="failed"] {
+  border-color: var(--egd-danger);
+  background: var(--egd-danger-bg);
+}
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite][data-side="left"] {
+  transform: translate(0, -50%);
+}
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite][data-side="right"] {
+  transform: translate(-100%, -50%);
+}
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite][data-side="top"] {
+  transform: translate(-50%, 0);
+}
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite][data-side="bottom"] {
+  transform: translate(-50%, -50%);
+}
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite] > .egd-edge-dot-dir {
+  flex: none;
+  font-size: var(--egd-text-sm);
+  line-height: 1;
+  color: var(--egd-onsite-agent-color);
+}
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite] > .egd-edge-dot-agent-face {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  margin: 0;
+  font-size: var(--egd-text-2xs);
+}
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite] > .egd-edge-dot-agent-name {
+  flex: none;
+  max-width: 84px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 600 var(--egd-text-sm)/1 var(--egd-font);
+  color: var(--egd-on-surface);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-agent-onsite-presence .egd-canvas-card > .egd-agent-onsite,
+  :root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite] {
+    border-width: 2px;
+    border-color: var(--egd-on-surface);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite),
+  :root.egd-agent-onsite-presence .egd-agent-onsite > .egd-agent-onsite-face,
+  :root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite] {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+:root.egd-agent-onsite-presence[data-egd-motion="reduce"] .egd-canvas-card:has(> .egd-agent-onsite),
+:root.egd-agent-onsite-presence[data-egd-motion="reduce"] .egd-agent-onsite > .egd-agent-onsite-face,
+:root.egd-agent-onsite-presence[data-egd-motion="reduce"] .egd-edge-dot[data-agent-onsite] {
+  animation: none !important;
+  transition: none !important;
+}
+/* EGD-FLAG-END EGDESK_AGENT_ONSITE_PRESENCE */
+
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
    over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is
