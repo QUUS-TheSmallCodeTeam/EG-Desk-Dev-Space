@@ -11937,6 +11937,8 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   font: 500 12px/1.45 var(--egd-font);
   overflow: hidden;
   user-select: text;
+  container-name: egd-ontology-mapv2;
+  container-type: inline-size;
 }
 .egd-ontology-mapv2-header {
   display: flex;
@@ -11976,6 +11978,12 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   cursor: pointer;
   border-color: var(--egd-primary);
   color: var(--egd-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.egd-ontology-mapv2-refresh-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 .egd-ontology-mapv2-rooms {
   display: flex;
@@ -12024,6 +12032,11 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   gap: 8px;
   min-height: 0;
 }
+.egd-ontology-mapv2-world {
+  position: relative;
+  container-name: egd-ontology-mapv2-world;
+  container-type: inline-size;
+}
 .egd-ontology-mapv2-sidebar {
   border-right: 1px solid var(--egd-outline-variant);
   background: var(--egd-window-alt);
@@ -12046,6 +12059,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 .egd-ontology-mapv2-ev-sub {
   font-size: 11px;
   color: var(--egd-on-surface-variant);
+  overflow-wrap: anywhere;
 }
 .egd-ontology-mapv2-section-head {
   font: 700 12px/1.3 var(--egd-font);
@@ -12100,12 +12114,16 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   border-radius: 6px;
   background: var(--egd-topbar);
   min-width: 0;
+  overflow: hidden;
 }
 .egd-ontology-mapv2-col-head,
 .egd-ontology-mapv2-subhead,
 .egd-ontology-mapv2-ev-label {
   font: 700 11px/1.3 var(--egd-font);
   color: var(--egd-on-surface-variant);
+}
+.egd-ontology-mapv2-col-head {
+  white-space: nowrap;
 }
 .egd-ontology-mapv2-snapshot {
   display: flex;
@@ -12115,13 +12133,18 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   border: 1px solid var(--egd-outline-variant);
   border-radius: 6px;
   background: var(--egd-surface-elevated);
+  min-width: 0;
+  overflow: hidden;
 }
 .egd-ontology-mapv2-snap-head {
   appearance: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 4px;
+  width: 100%;
+  min-width: 0;
   padding: 2px 3px;
   border: 1px solid transparent;
   border-radius: 4px;
@@ -12131,16 +12154,24 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   cursor: pointer;
   text-align: left;
 }
+.egd-ontology-mapv2-snap-head > strong {
+  min-width: 0;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
 .egd-ontology-mapv2-part-group {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+  min-width: 0;
 }
 .egd-ontology-mapv2-layer-tag {
   font: 700 10px/1.2 var(--egd-font);
   padding: 1px 5px;
   border-radius: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .egd-ontology-mapv2-layer-physical > .egd-ontology-mapv2-layer-tag {
   background: color-mix(in srgb, var(--egd-primary) 16%, transparent);
@@ -12155,12 +12186,15 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  max-width: 100%;
   padding: 2px 6px;
   border: 1px solid var(--egd-outline);
   border-radius: 5px;
   background: var(--egd-surface-elevated);
   color: var(--egd-on-surface);
   font: 600 11px/1.25 var(--egd-font);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 .egd-ontology-mapv2-item {
@@ -12196,6 +12230,8 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   background: color-mix(in srgb, var(--egd-outline) 35%, transparent);
   font: 600 10px/1.2 var(--egd-font);
   color: var(--egd-on-surface-variant);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .egd-ontology-mapv2-time-note,
 .egd-ontology-mapv2-empty,
@@ -12207,6 +12243,17 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   display: flex;
   align-items: flex-start;
   gap: 6px;
+  min-width: 0;
+}
+.egd-ontology-mapv2-log-row-wrap > .egd-ontology-mapv2-log-row {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
+.egd-ontology-mapv2-toggle-btn,
+.egd-ontology-mapv2-revert-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .egd-ontology-mapv2-ev-title {
   font: 700 13px/1.35 var(--egd-font);
@@ -12229,6 +12276,46 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   font-size: 12px;
   white-space: pre-wrap;
   word-break: break-word;
+}
+@container egd-ontology-mapv2 (max-width: 960px) {
+  .egd-ontology-mapv2-body {
+    grid-template-columns: minmax(0, 1fr) 220px;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .egd-ontology-mapv2-sidebar {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    max-height: 96px;
+    padding: 8px 10px;
+    gap: 6px;
+    border-right: none;
+    border-bottom: 1px solid var(--egd-outline-variant);
+  }
+  .egd-ontology-mapv2-sidebar > .egd-ontology-mapv2-section-head {
+    margin-right: 4px;
+    white-space: nowrap;
+  }
+  .egd-ontology-mapv2-sidebar > .egd-ontology-mapv2-subj-btn {
+    width: auto;
+    flex: 0 1 auto;
+  }
+}
+@container egd-ontology-mapv2 (max-width: 560px) {
+  .egd-ontology-mapv2-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) minmax(120px, 34%);
+  }
+  .egd-ontology-mapv2-evidence {
+    border-left: none;
+    border-top: 1px solid var(--egd-outline-variant);
+  }
+}
+@container egd-ontology-mapv2-world (max-width: 480px) {
+  .egd-ontology-mapv2-time-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 /* EGD-FLAG-END EGDESK_ONTOLOGY_MAP_V2 */
 

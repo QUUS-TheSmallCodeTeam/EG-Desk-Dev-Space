@@ -23,6 +23,8 @@ const SEED = JSON.parse(fs.readFileSync(SEED_PATH, 'utf8'));
 
 const BASE_COMMIT = '2dbe92e7';
 const CANDIDATE_COMMIT = process.env.EGDESK_ONTOLOGY_MAP_V2_COMMIT || 'b4c53fc6315e24779d5b2268b03599b3bccf5150';
+const FIX_BASE_COMMIT = '665c8108db4681e6c4ae8da26f5212470f95e523';
+const FIX_CANDIDATE_COMMIT = process.env.EGDESK_ONTOLOGY_MAP_V2_FIX_COMMIT || '';
 
 // ---- Build an authentic seed + DREAM world through OntologyStore.applyDream ----
 function span(turn, quote, mood = 'statement') {
@@ -399,6 +401,8 @@ class Element {
     this.dataset = { ...(this.props.data || {}) };
     this.clientWidth = 960;
     this.clientHeight = 640;
+    this.scrollTop = 0;
+    this.scrollLeft = 0;
     this.children = [];
     this.parent = null;
     this.listeners = {};
@@ -428,7 +432,8 @@ class Element {
     return null;
   }
   addEventListener(n, h) { this.listeners[n] = h; }
-  removeEventListener() {}
+  removeEventListener(n, h) { if (!h || this.listeners[n] === h) delete this.listeners[n]; }
+  contains(other) { let cur = other; while (cur) { if (cur === this) return true; cur = cur.parent; } return false; }
   set textContent(v) { this.children = v ? [v] : []; }
   get textContent() { return this.children.map((c) => (c instanceof Element ? c.textContent : String(c))).join(''); }
   find(pred, out = []) { if (pred(this)) out.push(this); for (const c of this.children) if (c instanceof Element) c.find(pred, out); return out; }
@@ -722,4 +727,367 @@ test('off-path identity (git show 2dbe92e7 vs pinned candidate commit): HTTP byt
     .filter((l) => !l.includes('// EGDESK_ONTOLOGY_MAP_V2 (default off)'))
     .join('\n');
   assert.equal(strippedJs, baseJs);
+});
+
+// ---- F. Regression tests for 5a9ed898 QA findings (Map V2 bugs 1-4) ----
+function buildSessionReportGraph(t, { withSessionUpdates = true } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-mapv2-qa-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  t.after(() => store.close());
+  store.importGraph(JSON.parse(JSON.stringify(SEED)));
+
+  if (withSessionUpdates) {
+    const conv = '01a2413d-6d1e-74e1-a6ce-56dc925f78d2';
+    const apply = (turns, freshIds, op) => {
+      const g = store.readGraph();
+      const allowed = dreamSlice(g, turns, null);
+      return store.applyDream({ op, turns, freshIds, conversationId: conv, profile: null, allowed, reportedScopes: [] });
+    };
+    const t1 = {
+      id: '01a2413d-7355-71e0-bc29-67ee96efba54',
+      answerId: '01a2413d-6d1e-74e1-a6ce-56dc925f78d2/01a2413d-7355-71e0-bc29-67ee96efba54',
+      text: '방금 내가 이 세션의 모델을 fable 5.2에서 opus 5.5로 바꿨는데 백그라운드 작업에 영향이 없었는지 확인해줘.',
+    };
+    apply([t1], [t1.id], {
+      kind: 'world_observation',
+      topic: '이 세션의 모델',
+      statement: '방금 내가 이 세션의 모델을 fable 5.2에서 opus 5.5로 바꿨는데',
+      timeSlice: 'past',
+      temporalBasis: 'completed',
+      layer: 'virtual',
+      evidence: [span(t1, '방금 내가 이 세션의 모델을 fable 5.2에서 opus 5.5로 바꿨는데', 'statement')],
+    });
+    apply([t1], [t1.id], {
+      kind: 'world_observation',
+      topic: '이 세션의 모델',
+      statement: 'opus 5.5',
+      timeSlice: 'present',
+      temporalBasis: 'ongoing',
+      layer: 'virtual',
+      evidence: [span(t1, '이 세션의 모델을 fable 5.2에서 opus 5.5로 바꿨는데', 'statement')],
+    });
+    apply([t1], [t1.id], {
+      kind: 'hold',
+      about: '모델 변경과 백그라운드 작업',
+      reason: '모델 변경이 백그라운드 작업에 영향을 주었는지는 이 발언만으로 알 수 없다.',
+      evidence: [span(t1, '백그라운드 작업에 영향이 없었는지 확인해줘', 'request')],
+    });
+
+    const t2 = {
+      id: '01a2413d-7355-71e0-bc29-67ee96efba55',
+      answerId: '01a2413d-6d1e-74e1-a6ce-56dc925f78d2/01a2413d-7355-71e0-bc29-67ee96efba55',
+      text: '오전 6시에 작업 중지 예약은 잘 설정되어 있어?',
+    };
+    apply([t2], [t2.id], {
+      kind: 'goal',
+      topic: '작업 중지',
+      statement: '오전 6시에 작업 중지',
+      layer: 'virtual',
+      timeSlice: 'future',
+      evidence: [span(t2, '오전 6시에 작업 중지', 'statement')],
+    });
+    apply([t2], [t2.id], {
+      kind: 'hold',
+      about: '오전 6시에 작업 중지 예약',
+      reason: '실제 예약 등록 여부는 이 발화만으로 확인할 수 없다.',
+      evidence: [span(t2, '오전 6시에 작업 중지 예약은 잘 설정되어 있어?', 'question')],
+    });
+  }
+  return { ...store.readGraph(), mapV2: true, windowLog: true };
+}
+
+test('bug1: already-open Map V2 window reloads latest world state on spawnOntologyMapCard, card activation, and manual refresh button; flag off unchanged', async (t) => {
+  const staleGraph = buildSessionReportGraph(t, { withSessionUpdates: false });
+  const freshGraph = buildSessionReportGraph(t, { withSessionUpdates: true });
+  let currentGraph = staleGraph;
+  let graphFetches = 0;
+  let resolveSlowFetch = null;
+
+  const oldFetch = globalThis.fetch, oldDoc = globalThis.document;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('egdesk-ontology-binding.json')) {
+      return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    }
+    graphFetches += 1;
+    if (resolveSlowFetch) {
+      await new Promise((r) => { resolveSlowFetch = r; });
+    }
+    return okRes(JSON.parse(JSON.stringify(currentGraph)));
+  };
+  globalThis.document = { addEventListener() {}, removeEventListener() {} };
+
+  const identity = new Element('div'), body = new Element('div'), root = new Element('div', { class: 'egd-ontology-card' });
+  const cleanup = [];
+  const desk = { root, slots: { identity, content: body }, onResize() {}, registerCleanup: (fn) => cleanup.push(fn) };
+  root.appendChild(body);
+  const el = (tag, props = {}, ...c) => new Element(tag, props, c);
+  let openCard = null;
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x', allocCardSeq: () => 1, el,
+    focusCanvasCard() {}, focusOpenSourceCard: () => openCard, raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0, width: 960, height: 640 }), revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({}), spawnDeskWindowShell: () => desk, svgEl: el, syncOntologyPresentationState() {},
+    ontologyRecordLinks: { text: () => ({}), flashMs: () => 60, mapV2Module: () => MapV2, designOn: () => true },
+  });
+  t.after(() => { cleanup.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  openCard = zone.spawnOntologyMapCard();
+  await settled();
+  assert.equal(graphFetches, 1);
+  assert.equal(byTest(body, 'ontology-map-v2-count-subjects')[0].textContent, '주체 1');
+
+  // New conversation updates SQLite behind the scenes
+  currentGraph = freshGraph;
+
+  // 1a. Re-opening via spawnOntologyMapCard triggers reload on existing Map V2 card
+  const reopened = zone.spawnOntologyMapCard();
+  assert.equal(reopened, openCard);
+  await settled();
+  assert.equal(graphFetches, 2);
+  assert.match(byTest(body, 'ontology-map-v2-count-subjects')[0].textContent, /주체 [23]/);
+  assert.match(body.textContent, /opus 5\.5/);
+  assert.match(body.textContent, /실제 예약 등록 여부는 이 발화만으로 확인할 수 없다\./);
+
+  // 1b. Manual refresh button shows busy text while reloading and restores label after load
+  const refreshBtn = byTest(body, 'ontology-map-v2-refresh')[0];
+  assert.ok(refreshBtn);
+  assert.equal(refreshBtn.textContent, MapV2.ONTOLOGY_MAP_V2_TEXT.refresh);
+  resolveSlowFetch = () => {};
+  click(refreshBtn);
+  await settled();
+  const busyBtn = byTest(body, 'ontology-map-v2-refresh')[0];
+  assert.equal(busyBtn.textContent, MapV2.ONTOLOGY_MAP_V2_TEXT.refreshing);
+  assert.equal(busyBtn.props.disabled, true);
+  const finish = resolveSlowFetch;
+  resolveSlowFetch = null;
+  finish();
+  await settled();
+  await settled();
+  assert.equal(graphFetches, 3);
+  const doneBtn = byTest(body, 'ontology-map-v2-refresh')[0];
+  assert.equal(doneBtn.textContent, MapV2.ONTOLOGY_MAP_V2_TEXT.refresh);
+  assert.equal(doneBtn.props.disabled, undefined);
+
+  // 1c. Activating an inactive card via pointerdown triggers auto-reload; already-active card does not spam
+  assert.equal(typeof openCard.listeners.pointerdown, 'function');
+  openCard._ontologyState._mapV2.lastAutoReloadAt = 0;
+  openCard.listeners.pointerdown({ target: body });
+  await settled();
+  assert.equal(graphFetches, 4);
+  openCard.classList.add('egd-entity-active');
+  openCard._ontologyState._mapV2.lastAutoReloadAt = 0;
+  openCard.listeners.pointerdown({ target: body });
+  await settled();
+  assert.equal(graphFetches, 4, 'already-active card does not reload on inner clicks');
+
+  // 1d. Flag off: re-opening existing card does NOT call _ontologyReload and binds no auto-reload listeners
+  let offFetches = 0;
+  const offGraph = { ...JSON.parse(JSON.stringify(SEED)), windowLog: true };
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    offFetches += 1;
+    return okRes(offGraph);
+  };
+  const offBody = new Element('div'), offRoot = new Element('div', { class: 'egd-ontology-card' });
+  const offDesk = { root: offRoot, slots: { identity: new Element('div'), content: offBody }, onResize() {}, registerCleanup: (fn) => cleanup.push(fn) };
+  offRoot.appendChild(offBody);
+  let offExisting = null;
+  const offZone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x', allocCardSeq: () => 2, el,
+    focusCanvasCard() {}, focusOpenSourceCard: () => offExisting, raiseCardZ: () => 2,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0, width: 800, height: 600 }), revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({}), spawnDeskWindowShell: () => offDesk, svgEl: el, syncOntologyPresentationState() {},
+  });
+  offExisting = offZone.spawnOntologyMapCard();
+  await settled();
+  assert.equal(offFetches, 1);
+  assert.equal(offExisting.listeners.pointerdown, undefined);
+  assert.equal(offZone.spawnOntologyMapCard(), offExisting);
+  await settled();
+  assert.equal(offFetches, 1, 'flag off does not reload existing card on spawnOntologyMapCard');
+});
+
+test('bug2: clicking bottom hold or changelog item keeps world DOM node and scrollTop (814.3), and header log badge scrolls to changelog', async (t) => {
+  const graph = buildSessionReportGraph(t, { withSessionUpdates: true });
+  const { card, body } = mountWindow(t, graph, { designOn: true });
+  await settled();
+
+  // Clicking header log badge opens changelog and scrolls world to logSection
+  let scrolledIntoViewOpts = null;
+  const origAppendChild = Element.prototype.appendChild;
+  const logBtn = byTest(body, 'ontology-map-v2-log-count')[0];
+  // Simulate offsetTop on the newly created log section during rerender via Element prototype getter override scoped to this test
+  const prevDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'offsetTop');
+  Object.defineProperty(Element.prototype, 'offsetTop', {
+    configurable: true,
+    get() { return this.dataset?.testid === 'ontology-map-v2-logs' ? 860 : undefined; },
+  });
+  t.after(() => {
+    if (prevDesc) Object.defineProperty(Element.prototype, 'offsetTop', prevDesc);
+    else delete Element.prototype.offsetTop;
+    Element.prototype.appendChild = origAppendChild;
+  });
+
+  click(logBtn);
+  const worldAfterOpen = byTest(body, 'ontology-map-v2-world')[0];
+  assert.equal(worldAfterOpen.scrollTop, 850, 'header log badge scrolls worldMain down to logSection (offsetTop - 10)');
+  assert.equal(byTest(body, 'ontology-map-v2-log-row').length, graph.membrainLog.length);
+
+  // Reproduce reported scrollTop: 814.3, then click a bottom hold item and a bottom changelog row
+  worldAfterOpen.scrollTop = 814.3;
+  const holdItem = byTest(body, 'ontology-map-v2-qh-item').find((e) => e.textContent.includes('실제 예약 등록 여부는 이 발화만으로 확인할 수 없다.'));
+  assert.ok(holdItem);
+  click(holdItem);
+  assert.equal(byTest(body, 'ontology-map-v2-world')[0], worldAfterOpen, 'world DOM node is preserved (sameDomNode: true)');
+  assert.equal(worldAfterOpen.scrollTop, 814.3, 'scrollTop is not reset to 0 on clicking bottom hold item');
+  assert.equal(holdItem.classList.contains('egd-ontology-mapv2-selected'), true);
+  assert.equal(holdItem.getAttribute('aria-pressed'), 'true');
+  assert.match(byTest(body, 'ontology-map-v2-evidence')[0].textContent, /실제 예약 등록 여부는 이 발화만으로 확인할 수 없다\./);
+
+  const logRowBtn = byTest(body, 'ontology-map-v2-log-btn')[0];
+  assert.ok(logRowBtn);
+  click(logRowBtn);
+  assert.equal(byTest(body, 'ontology-map-v2-world')[0], worldAfterOpen, 'world DOM node stays identical on changelog click');
+  assert.equal(worldAfterOpen.scrollTop, 814.3, 'scrollTop stays 814.3 on clicking bottom changelog row');
+  assert.equal(holdItem.classList.contains('egd-ontology-mapv2-selected'), false);
+  assert.equal(holdItem.getAttribute('aria-pressed'), 'false');
+  assert.equal(logRowBtn.classList.contains('egd-ontology-mapv2-selected'), true);
+  assert.equal(logRowBtn.getAttribute('aria-pressed'), 'true');
+
+  // Even a full reload preserves scrollTop
+  await card._ontologyReload();
+  assert.equal(byTest(body, 'ontology-map-v2-world')[0].scrollTop, 814.3);
+
+  // Fallback to scrollIntoView when offsetTop is unavailable
+  delete Element.prototype.offsetTop;
+  click(byTest(body, 'ontology-map-v2-log-count')[0]); // close
+  Element.prototype.scrollIntoView = function (opts) {
+    if (this.dataset?.testid === 'ontology-map-v2-logs') scrolledIntoViewOpts = opts;
+  };
+  t.after(() => { delete Element.prototype.scrollIntoView; });
+  click(byTest(body, 'ontology-map-v2-log-count')[0]); // reopen
+  assert.deepEqual(scrolledIntoViewOpts, { block: 'start' });
+});
+
+test('bug3 & bug4 CSS: responsive container queries prevent narrow-card 3-col squeeze/overflow and revert button stays single-line', () => {
+  const css = fs.readFileSync(path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8');
+  const m = css.match(/\/\* EGD-FLAG-BEGIN EGDESK_ONTOLOGY_MAP_V2 \*\/[\s\S]*?\/\* EGD-FLAG-END EGDESK_ONTOLOGY_MAP_V2 \*\//);
+  assert.ok(m, 'EGDESK_ONTOLOGY_MAP_V2 CSS block must exist');
+  const block = m[0];
+
+  // Bug 3: container queries for card (<=960px) and world (<=480px) plus anti-overflow/anti-vertical-wrap rules
+  assert.match(block, /container-name:\s*egd-ontology-mapv2;/);
+  assert.match(block, /container-name:\s*egd-ontology-mapv2-world;/);
+  assert.match(block, /@container\s+egd-ontology-mapv2\s*\(max-width:\s*960px\)/);
+  assert.match(block, /@container\s+egd-ontology-mapv2-world\s*\(max-width:\s*480px\)[\s\S]*?\.egd-ontology-mapv2-time-grid\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);/);
+  assert.match(block, /\.egd-ontology-mapv2-time-col\s*\{[\s\S]*?overflow:\s*hidden;/);
+  assert.match(block, /\.egd-ontology-mapv2-snap-head\s*\{[\s\S]*?flex-wrap:\s*wrap;/);
+  assert.match(block, /\.egd-ontology-mapv2-snap-head\s*>\s*strong\s*\{[\s\S]*?word-break:\s*keep-all;/);
+  assert.match(block, /\.egd-ontology-mapv2-part-chip\s*\{[\s\S]*?max-width:\s*100%;[\s\S]*?word-break:\s*keep-all;/);
+  assert.match(block, /\.egd-ontology-mapv2-mini-badge\s*\{[\s\S]*?white-space:\s*nowrap;[\s\S]*?flex-shrink:\s*0;/);
+  assert.match(block, /\.egd-ontology-mapv2-layer-tag\s*\{[\s\S]*?white-space:\s*nowrap;[\s\S]*?flex-shrink:\s*0;/);
+
+  // Bug 4: revert button in changelog row must not wrap ("되돌리 / 기")
+  assert.match(block, /\.egd-ontology-mapv2-log-row-wrap\s*>\s*\.egd-ontology-mapv2-log-row\s*\{[\s\S]*?flex:\s*1 1 auto;[\s\S]*?min-width:\s*0;[\s\S]*?width:\s*auto;/);
+  assert.match(block, /\.egd-ontology-mapv2-revert-btn\s*\{[\s\S]*?flex:\s*0 0 auto;[\s\S]*?white-space:\s*nowrap;/);
+});
+
+test('off-path identity vs baseline B (git show 665c8108 vs pinned fix commit): flag-off HTTP, DOM, CSS outside flag block, and surface JS are byte-identical', async (t) => {
+  if (!FIX_CANDIDATE_COMMIT) {
+    return t.skip('set EGDESK_ONTOLOGY_MAP_V2_FIX_COMMIT or pin FIX_CANDIDATE_COMMIT after committing fixes');
+  }
+  try {
+    gitShow(FIX_BASE_COMMIT, 'overlay/resources/surface/EGDeskSurfaceOntology.mjs');
+    gitShow(FIX_CANDIDATE_COMMIT, 'overlay/resources/surface/EGDeskSurfaceOntology.mjs');
+  } catch {
+    return t.skip(`pinned commits ${FIX_BASE_COMMIT} / ${FIX_CANDIDATE_COMMIT} unavailable in git object store`);
+  }
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-mapv2-fix-off-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const baseDir = path.join(dir, 'base');
+  const candDir = path.join(dir, 'cand');
+  const needed = [
+    'helper/egdesk-ontology-http.mjs',
+    'overlay/resources/surface/EGDeskSurfaceOntology.mjs',
+  ];
+  materialize(FIX_BASE_COMMIT, baseDir, needed);
+  materialize(FIX_CANDIDATE_COMMIT, candDir, needed);
+
+  // 1. HTTP /ontology/graph off-path response bytes
+  const baseHttp = await import(pathToFileURL(path.join(baseDir, 'helper/egdesk-ontology-http.mjs')));
+  const candHttp = await import(pathToFileURL(path.join(candDir, 'helper/egdesk-ontology-http.mjs')));
+  const binding = { profileId: PROFILE, token: TOKEN };
+  const sampleGraph = { ...JSON.parse(JSON.stringify(SEED)), membrainLog: [{ changeId: 'c1', at: '2026-12-03T00:00:00.000Z', kind: 'complete', subjectId: 'company-server', snapshotId: 'company-server@future', provenance: { roomName: 'A' }, changes: [] }] };
+  const store = { readGraph: () => sampleGraph, status: () => ({ initialized: true }), integrity: () => ({ ok: true }) };
+  const runHttp = async (mod, opts) => {
+    const req = Readable.from([]);
+    req.method = 'GET';
+    req.url = '/ontology/graph';
+    req.headers = { host: '127.0.0.1:39218', 'x-egdesk-ontology-profile': PROFILE, 'x-egdesk-ontology-token': TOKEN };
+    req.socket = { remoteAddress: '127.0.0.1' };
+    let out = null;
+    await mod.handleOntologyHttp(req, new URL('/ontology/graph', 'http://127.0.0.1:39218'), {
+      binding, store, runtime: inspectSqliteRuntime(), ...opts, send: (status, data, headers) => { out = JSON.stringify({ status, data, headers }); },
+    });
+    return out;
+  };
+  assert.equal(await runHttp(candHttp, { mapV2: () => false }), await runHttp(baseHttp, { mapV2: () => false }));
+
+  // 2. Rendered Ontology window DOM tree off-path (mapV2 absent) + re-open fetch count
+  const baseZoneMod = await import(pathToFileURL(path.join(baseDir, 'overlay/resources/surface/EGDeskSurfaceOntology.mjs')));
+  const candZoneMod = await import(pathToFileURL(path.join(candDir, 'overlay/resources/surface/EGDeskSurfaceOntology.mjs')));
+  const renderOff = async (zoneMod) => {
+    const oldFetch = globalThis.fetch, oldDoc = globalThis.document;
+    let fetches = 0;
+    const g = { ...JSON.parse(JSON.stringify(sampleGraph)), windowLog: true };
+    globalThis.fetch = async (url) => {
+      if (String(url).endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+      fetches += 1;
+      return okRes(g);
+    };
+    globalThis.document = { addEventListener() {}, removeEventListener() {} };
+    const identity = new Element('div'), body = new Element('div'), root = new Element('div', { class: 'egd-ontology-card' });
+    const cleanup = [];
+    const desk = { root, slots: { identity, content: body }, onResize() {}, registerCleanup: (fn) => cleanup.push(fn) };
+    root.appendChild(body);
+    const el = (tag, props = {}, ...c) => new Element(tag, props, c);
+    let existing = null;
+    try {
+      const zone = zoneMod.createOntologyZone({
+        ONTOLOGY_GRAPH_URL: 'x', allocCardSeq: () => 1, el,
+        focusCanvasCard() {}, focusOpenSourceCard: () => existing, raiseCardZ: () => 1,
+        resolveCanvasCardPlacement: () => ({ x: 0, y: 0, width: 800, height: 600 }), revealPlacedCanvasCard() {},
+        singletonSourceRef: () => ({}), spawnDeskWindowShell: () => desk, svgEl: el, syncOntologyPresentationState() {},
+      });
+      existing = zone.spawnOntologyMapCard();
+      await settled();
+      zone.spawnOntologyMapCard();
+      await settled();
+      return JSON.stringify({ fetches, tree: serializeTree(body) });
+    } finally {
+      cleanup.forEach((fn) => fn());
+      globalThis.fetch = oldFetch;
+      globalThis.document = oldDoc;
+    }
+  };
+  assert.equal(await renderOff(candZoneMod), await renderOff(baseZoneMod));
+
+  // 3. CSS outside EGDESK_ONTOLOGY_MAP_V2 flag block is byte-identical to baseline B (665c8108)
+  const stripMapV2Css = (css) => css.replace(/\r\n/g, '\n').replace(/\n\n\/\* EGD-FLAG-BEGIN EGDESK_ONTOLOGY_MAP_V2 \*\/\n[\s\S]*?\n\/\* EGD-FLAG-END EGDESK_ONTOLOGY_MAP_V2 \*\//, '');
+  assert.equal(
+    stripMapV2Css(gitShow(FIX_CANDIDATE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')),
+    stripMapV2Css(gitShow(FIX_BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')),
+  );
+
+  // 4. eg-desk-surface.uc.js and helper/egdesk-ontology-http.mjs are byte-identical to baseline B (665c8108)
+  assert.equal(
+    gitShow(FIX_CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js'),
+    gitShow(FIX_BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js'),
+  );
+  assert.equal(
+    gitShow(FIX_CANDIDATE_COMMIT, 'helper/egdesk-ontology-http.mjs'),
+    gitShow(FIX_BASE_COMMIT, 'helper/egdesk-ontology-http.mjs'),
+  );
 });

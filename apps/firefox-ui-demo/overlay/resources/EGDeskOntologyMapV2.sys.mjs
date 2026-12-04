@@ -6,6 +6,8 @@ export const ONTOLOGY_MAP_V2_TEXT = Object.freeze({
   roomFilterLabel: '방 필터',
   allRooms: '전체 방',
   allSubjects: '전체 주체',
+  refresh: '새로고침',
+  refreshing: '불러오는 중…',
   counts: Object.freeze({
     concepts: (n) => `개념 ${n}`,
     subjects: (n) => `주체 ${n}`,
