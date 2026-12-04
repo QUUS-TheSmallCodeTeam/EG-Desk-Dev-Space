@@ -20,7 +20,7 @@ const REPO_ROOT = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: A
 const APP_REL = path.relative(REPO_ROOT, APP_DIR)
 
 const BASE_COMMIT = '7ad0339b'
-const CANDIDATE_COMMIT = process.env.EGDESK_ENGINE_ANTIGRAVITY_COMMIT || '00000000'
+const CANDIDATE_COMMIT = process.env.EGDESK_ENGINE_ANTIGRAVITY_COMMIT || '175243e9ec9331a194ebe2dde2a6416ec748387f'
 
 function gitShow(ref, relPath) {
   return execFileSync('git', ['show', `${ref}:${path.posix.join(APP_REL, relPath)}`], {
@@ -46,7 +46,7 @@ function materialize(ref, dir, entryFiles) {
     fs.mkdirSync(path.dirname(dest), { recursive: true })
     fs.writeFileSync(dest, src)
     if (rel.endsWith('.mjs')) {
-      for (const match of src.matchAll(/^\s*(?:import|export)\b[^'"\n]*?from\s+['"](\.\.?\/[^'"]+\.mjs)['"]/gm)) {
+      for (const match of src.matchAll(/\bfrom\s+['"](\.\.?\/[^'"]+\.mjs)['"]/g)) {
         copy(path.posix.normalize(path.posix.join(path.posix.dirname(rel), match[1])))
       }
     }
