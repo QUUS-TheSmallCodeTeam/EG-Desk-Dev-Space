@@ -667,6 +667,289 @@ export function createOntologyZone(deps) {
       v2.reloading = false;
       v2.reloadingGraph = null;
     }
+    // EGD-DESIGN-V9-ONTOHUMANMAP-JS-BEGIN (W2; flag EGDESK_ONTOLOGY_HUMAN_MAP, default off):
+    // Default human-readable memory card view with provenance jump; power-user debug view stays behind the debug toggle.
+    const humanMapOn = recordLinks?.humanMapOn?.() === true
+      && typeof mapV2.buildOntologyHumanModel === 'function'
+      && Boolean(mapV2.ONTOLOGY_HUMAN_MAP_TEXT);
+    if (humanMapOn) {
+      const humanDesignOn = recordLinks?.designOn?.() === true;
+      const humanRerender = () => renderOntologyMap(stage, graph, localState);
+      const humanCard = stage.closest?.('.egd-ontology-card');
+      if (humanCard) {
+        humanCard.dataset.ontologyMapV2 = 'true';
+        bindMapV2AutoReload(humanCard, v2);
+      }
+      const pendingConceptId = localState.pendingConceptId || null;
+      const pendingSnapshotId = localState.pendingSnapshotId || null;
+      const pendingChangeId = localState.recordFocus?.changeId || null;
+      if (pendingConceptId || pendingSnapshotId || pendingChangeId) {
+        v2.debugMode = false;
+        localState.pendingConceptId = null;
+        localState.pendingSnapshotId = null;
+        if (localState.recordFocus) localState.recordFocus = null;
+      }
+      if (v2.debugMode !== true) {
+        const H = mapV2.ONTOLOGY_HUMAN_MAP_TEXT;
+        const prevMain = stage.querySelectorAll?.('.egd-ontology-human-main')?.[0] || null;
+        const savedMainTop = Number(prevMain?.scrollTop) || 0;
+        const stageWidth = Number(stage.clientWidth) || Number(humanCard?.clientWidth) || null;
+        const hvm = mapV2.buildOntologyHumanModel(graph, {
+          subjectId: v2.humanSubjectId,
+          selectedKey: v2.humanSelectedKey,
+          pendingConceptId,
+          pendingSnapshotId,
+          pendingChangeId,
+          resolveRoomName: typeof recordLinks?.roomNameFor === 'function' ? (cid) => recordLinks.roomNameFor(cid) : null,
+          layoutWidth: stageWidth,
+        });
+        if (hvm.focusedTopic && (pendingConceptId || pendingSnapshotId || pendingChangeId || !v2.humanSubjectId)) {
+          v2.humanSubjectId = hvm.focusedTopic.id;
+        }
+        if ((pendingConceptId || pendingSnapshotId || pendingChangeId) && hvm.selectedKey) {
+          v2.humanSelectedKey = hvm.selectedKey;
+        }
+        const humanButtonsByKey = new Map();
+        const registerHumanBtn = (itemKey, node) => {
+          if (!itemKey || !node) return;
+          let list = humanButtonsByKey.get(itemKey);
+          if (!list) { list = []; humanButtonsByKey.set(itemKey, list); }
+          list.push(node);
+        };
+        const buildProvenanceChildren = (selected) => {
+          if (!selected) return [];
+          const prov = selected.provenance || {};
+          const canJump = Boolean(prov.canJump && typeof recordLinks?.openSource === 'function');
+          const children = [
+            el('div', { class: 'egd-ontology-human-prov-head' },
+              el('div', { class: 'egd-ontology-human-prov-heading' },
+                el('strong', { class: 'egd-ontology-human-prov-title', data: { testid: 'ontology-human-provenance-title' } }, selected.title),
+                el('span', { class: 'egd-ontology-human-prov-origin', data: { testid: 'ontology-human-provenance-origin' } }, prov.originLine || H.unknownRoom),
+              ),
+              el('button', {
+                type: 'button',
+                class: 'egd-ontology-human-prov-close',
+                'aria-label': H.closeProvenance,
+                data: { testid: 'ontology-human-provenance-close' },
+                onclick: (ev) => {
+                  ev?.stopPropagation?.();
+                  selectHumanItem(null, ev);
+                },
+              }, '\u00D7'),
+            ),
+          ];
+          for (const quote of Array.isArray(prov.quotes) ? prov.quotes : []) {
+            children.push(el('blockquote', {
+              class: 'egd-ontology-human-prov-quote',
+              data: { testid: 'ontology-human-provenance-quote' },
+            }, quote));
+          }
+          if (canJump) {
+            const actionRow = el('div', { class: 'egd-ontology-human-prov-actions' },
+              el('button', {
+                type: 'button',
+                class: 'egd-ontology-human-jump-btn',
+                data: {
+                  testid: 'ontology-human-jump-source',
+                  conversationId: prov.conversationId,
+                  answerId: prov.answerId,
+                },
+                onclick: (ev) => {
+                  ev?.stopPropagation?.();
+                  let ok = false;
+                  try { ok = recordLinks.openSource({ conversationId: prov.conversationId, answerId: prov.answerId }) === true; } catch { ok = false; }
+                  v2.jumpMissingKey = ok ? null : selected.itemKey;
+                  updateProvenancePane();
+                },
+              }, H.backToSource),
+              ...(v2.jumpMissingKey === selected.itemKey
+                ? [el('span', { class: 'egd-ontology-human-prov-missing', role: 'status', data: { testid: 'ontology-human-jump-missing' } }, H.sourceUnavailable)]
+                : []),
+            );
+            children.push(actionRow);
+          }
+          return children;
+        };
+        const provenancePane = el('aside', {
+          class: 'egd-ontology-human-provenance',
+          'aria-label': H.provenanceAriaLabel,
+          data: { testid: 'ontology-human-provenance' },
+        });
+        const updateProvenancePane = () => {
+          const selected = v2.humanSelectedKey ? (hvm.itemsByKey.get(v2.humanSelectedKey) || null) : null;
+          provenancePane.textContent = '';
+          if (!selected) {
+            provenancePane.hidden = true;
+            try { provenancePane.setAttribute?.('hidden', ''); } catch { /* plain element */ }
+            return;
+          }
+          provenancePane.hidden = false;
+          try { provenancePane.removeAttribute?.('hidden'); } catch { /* plain element */ }
+          for (const child of buildProvenanceChildren(selected)) provenancePane.appendChild(child);
+        };
+        const selectHumanItem = (itemKey, ev) => {
+          ev?.stopPropagation?.();
+          const prevKey = v2.humanSelectedKey;
+          const nextKey = itemKey && prevKey === itemKey ? null : itemKey;
+          v2.humanSelectedKey = nextKey || null;
+          v2.jumpMissingKey = null;
+          if (prevKey && humanButtonsByKey.has(prevKey)) {
+            for (const node of humanButtonsByKey.get(prevKey)) {
+              node.classList.remove('egd-ontology-human-selected');
+              node.setAttribute('aria-pressed', 'false');
+            }
+          }
+          if (nextKey && humanButtonsByKey.has(nextKey)) {
+            for (const node of humanButtonsByKey.get(nextKey)) {
+              node.classList.add('egd-ontology-human-selected');
+              node.setAttribute('aria-pressed', 'true');
+            }
+          }
+          updateProvenancePane();
+        };
+        const humanBtn = (cls, testid, itemKey, data, ...children) => {
+          const active = v2.humanSelectedKey === itemKey;
+          const btn = el('button', {
+            type: 'button',
+            class: `${cls}${active ? ' egd-ontology-human-selected' : ''}`,
+            data: { testid, itemKey, ...data },
+            'aria-pressed': active ? 'true' : 'false',
+            onclick: (ev) => selectHumanItem(itemKey, ev),
+          }, ...children);
+          registerHumanBtn(itemKey, btn);
+          return btn;
+        };
+
+        const topicBar = el('div', { class: 'egd-ontology-human-bar', data: { testid: 'ontology-human-bar' } },
+          el('div', { class: 'egd-ontology-human-topics', role: 'tablist', 'aria-label': H.topicsAriaLabel, data: { testid: 'ontology-human-topics' } },
+            ...hvm.topics.map((topic) => el('button', {
+              type: 'button',
+              role: 'tab',
+              class: `egd-ontology-human-topic${topic.active ? ' egd-ontology-human-topic-active' : ''}`,
+              title: topic.label,
+              'aria-selected': topic.active ? 'true' : 'false',
+              data: { testid: 'ontology-human-topic', subjectId: topic.id },
+              onclick: (ev) => {
+                ev?.stopPropagation?.();
+                v2.humanSubjectId = topic.id;
+                v2.humanSelectedKey = null;
+                v2.jumpMissingKey = null;
+                v2.resetHumanScroll = true;
+                humanRerender();
+              },
+            }, el('span', { class: 'egd-ontology-human-topic-label' }, topic.label))),
+          ),
+          el('button', {
+            type: 'button',
+            class: 'egd-ontology-human-debug-btn',
+            'aria-pressed': 'false',
+            data: { testid: 'ontology-human-debug-toggle' },
+            onclick: (ev) => {
+              ev?.stopPropagation?.();
+              v2.debugMode = true;
+              humanRerender();
+            },
+          }, H.debugToggle),
+        );
+
+        const mainChildren = [];
+        if (hvm.isEmpty || !hvm.focusedTopic) {
+          mainChildren.push(el('div', { class: 'egd-ontology-human-empty', data: { testid: 'ontology-human-empty' } }, H.emptyWorld));
+        } else {
+          mainChildren.push(
+            el('div', { class: 'egd-ontology-human-topic-head' },
+              el('h2', { class: 'egd-ontology-human-topic-title', data: { testid: 'ontology-human-topic-title' } }, hvm.focusedTopic.label),
+            ),
+          );
+          const sliceNodes = hvm.focusedTopic.slices.map((sl) => {
+            const entryNodes = sl.entries.map((entry) => {
+              if (entry.parts && entry.parts.length) {
+                return el('div', {
+                  class: `egd-ontology-human-group${entry.superseded ? ' egd-ontology-human-superseded' : ''}`,
+                  data: { testid: 'ontology-human-group', kind: entry.kind, superseded: entry.superseded ? 'true' : 'false' },
+                },
+                  humanBtn(
+                    `egd-ontology-human-entry egd-ontology-human-group-head${entry.superseded ? ' egd-ontology-human-superseded' : ''}`,
+                    'ontology-human-entry',
+                    entry.itemKey,
+                    { kind: entry.kind, timeSlice: sl.slice, superseded: entry.superseded ? 'true' : 'false' },
+                    el('span', { class: 'egd-ontology-human-entry-title' }, entry.title),
+                    ...(entry.note ? [el('span', { class: 'egd-ontology-human-entry-note' }, entry.note)] : []),
+                  ),
+                  el('div', { class: 'egd-ontology-human-parts', data: { testid: 'ontology-human-parts' } },
+                    ...entry.parts.map((part) => humanBtn(
+                      `egd-ontology-human-part egd-ontology-human-part-${part.layer}`,
+                      'ontology-human-part',
+                      part.itemKey,
+                      { layer: part.layer, timeSlice: sl.slice },
+                      part.label,
+                    )),
+                  ),
+                );
+              }
+              return humanBtn(
+                `egd-ontology-human-entry${entry.superseded ? ' egd-ontology-human-superseded' : ''}${entry.contradicts ? ' egd-ontology-human-contradicts' : ''}`,
+                'ontology-human-entry',
+                entry.itemKey,
+                { kind: entry.kind, timeSlice: sl.slice, superseded: entry.superseded ? 'true' : 'false' },
+                el('span', { class: 'egd-ontology-human-entry-title' }, entry.title),
+                ...(entry.note ? [el('span', { class: 'egd-ontology-human-entry-note' }, entry.note)] : []),
+              );
+            });
+            return el('section', {
+              class: `egd-ontology-human-slice egd-ontology-human-slice-${sl.slice}`,
+              data: { testid: 'ontology-human-slice', timeSlice: sl.slice },
+            },
+              el('div', { class: 'egd-ontology-human-slice-label' }, sl.label),
+              el('div', { class: 'egd-ontology-human-slice-list' },
+                ...(entryNodes.length ? entryNodes : [el('div', { class: 'egd-ontology-human-slice-empty' }, H.emptySlice)]),
+              ),
+            );
+          });
+          mainChildren.push(el('div', { class: 'egd-ontology-human-timeline', data: { testid: 'ontology-human-timeline' } }, ...sliceNodes));
+          if (hvm.focusedTopic.extras.length) {
+            mainChildren.push(el('section', { class: 'egd-ontology-human-extras', data: { testid: 'ontology-human-extras' } },
+              el('div', { class: 'egd-ontology-human-extras-label' }, H.extrasHeading),
+              el('div', { class: 'egd-ontology-human-extras-list' },
+                ...hvm.focusedTopic.extras.map((item) => humanBtn(
+                  `egd-ontology-human-entry${item.superseded ? ' egd-ontology-human-superseded' : ''}`,
+                  'ontology-human-entry',
+                  item.itemKey,
+                  { kind: item.kind, superseded: item.superseded ? 'true' : 'false' },
+                  el('span', { class: 'egd-ontology-human-entry-title' }, item.title),
+                  ...(item.note ? [el('span', { class: 'egd-ontology-human-entry-note' }, item.note)] : []),
+                )),
+              ),
+            ));
+          }
+        }
+        const humanMain = el('div', { class: 'egd-ontology-human-main', data: { testid: 'ontology-human-main' } }, ...mainChildren);
+        updateProvenancePane();
+
+        stage.textContent = '';
+        stage.appendChild(el('div', {
+          class: 'egd-ontology-human',
+          data: {
+            testid: 'ontology-human-map',
+            look: humanDesignOn ? 'virtual' : 'base',
+            layout: hvm.layout,
+            subjectId: hvm.focusedTopic?.id || '',
+          },
+        },
+          topicBar,
+          humanMain,
+          provenancePane,
+        ));
+        if (v2.resetHumanScroll) {
+          v2.resetHumanScroll = false;
+          humanMain.scrollTop = 0;
+        } else {
+          humanMain.scrollTop = savedMainTop;
+        }
+        return true;
+      }
+    }
+    // EGD-DESIGN-V9-ONTOHUMANMAP-JS-END
     const prevWorld = stage.querySelectorAll?.('.egd-ontology-mapv2-world')?.[0] || null;
     const prevSidebar = stage.querySelectorAll?.('.egd-ontology-mapv2-sidebar')?.[0] || null;
     const prevEvidence = stage.querySelectorAll?.('.egd-ontology-mapv2-evidence')?.[0] || null;
@@ -854,6 +1137,13 @@ export function createOntologyZone(deps) {
         ...(v2.reloading ? { disabled: true } : {}),
         onclick: (ev) => { void triggerRefresh(ev); },
       }, v2.reloading ? T.refreshing : T.refresh),
+      ...(humanMapOn ? [el('button', { // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
+        type: 'button', // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
+        class: 'egd-ontology-mapv2-pill egd-ontology-mapv2-pill-btn egd-ontology-human-return-btn', // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
+        'aria-pressed': 'true', // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
+        data: { testid: 'ontology-human-debug-toggle' }, // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
+        onclick: (ev) => { ev?.stopPropagation?.(); v2.debugMode = false; rerender(); }, // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
+      }, mapV2.ONTOLOGY_HUMAN_MAP_TEXT.humanToggle)] : []), // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
     );
 
     const roomButtons = [

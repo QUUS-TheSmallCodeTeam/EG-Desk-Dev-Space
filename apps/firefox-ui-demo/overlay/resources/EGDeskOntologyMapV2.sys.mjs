@@ -984,3 +984,440 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
     itemsByKey,
   };
 }
+
+// EGDESK_ONTOLOGY_HUMAN_MAP-BEGIN
+// W2 (EGDESK_ONTOLOGY_HUMAN_MAP, default off): pure human-readable memory card view-model builder and single copy table.
+// Removes UUIDs, internal keys, KPI count pills, and 3-column debug jargon from the default surface while keeping the
+// existing debug model intact behind the hidden debug layer.
+export const ONTOLOGY_HUMAN_NARROW_MAX_WIDTH = 740;
+
+export const ONTOLOGY_HUMAN_MAP_TEXT = Object.freeze({
+  debugToggle: '디버그',
+  humanToggle: '기억 보기',
+  backToSource: '원래 대화로 가기',
+  closeProvenance: '닫기',
+  sourceUnavailable: '원래 대화를 찾지 못했습니다.',
+  seedOrigin: '기본으로 적힌 기억',
+  unknownRoom: '이전 대화',
+  unnamedTopic: '이름 없는 주제',
+  emptyWorld: '아직 기록된 기억이 없습니다.',
+  emptySlice: '기록 없음',
+  supersededMark: '옛 값',
+  contradictsMark: '충돌',
+  partsHeading: '구성',
+  extrasHeading: '관련 기록',
+  topicsAriaLabel: '기억 주제',
+  provenanceAriaLabel: '기억 출처',
+  slices: Object.freeze({
+    past: '과거',
+    present: '현재',
+    future: '미래',
+    possible: '열린 생각',
+  }),
+  relTime: Object.freeze({
+    justNow: '방금',
+    minutesAgo: (n) => `${n}분 전`,
+    hoursAgo: (n) => `${n}시간 전`,
+    daysAgo: (n) => `${n}일 전`,
+    dateShort: (m, d) => `${m}월 ${d}일`,
+    dateFull: (y, m, d) => `${y}.${m}.${d}`,
+  }),
+  sourceMeta: (when, room) => [when, room].filter(Boolean).join(' · '),
+  quotedBy: (who) => `${who}의 말`,
+});
+
+const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const INTERNAL_KEY_PATTERN = /^(?:chg|dream|turn|ans|log|prop|job|conf|occ|ref|snap)-[a-z0-9_-]{3,}$/i;
+const INTERNAL_PATH_PATTERN = /^(?:dream|ontology|nodes|snapshots)\//i;
+
+export function looksLikeInternalKey(value) {
+  const s = str(value);
+  if (!s) return false;
+  if (UUID_PATTERN.test(s)) return true;
+  if (INTERNAL_KEY_PATTERN.test(s)) return true;
+  if (INTERNAL_PATH_PATTERN.test(s) || /\.md$/i.test(s)) return true;
+  return false;
+}
+
+export function sanitizeHumanLabel(value, fallback = ONTOLOGY_HUMAN_MAP_TEXT.unnamedTopic) {
+  const s = str(value);
+  if (!s || looksLikeInternalKey(s)) return fallback;
+  return s;
+}
+
+export function formatHumanTime(input, nowMs = Date.now()) {
+  const T = ONTOLOGY_HUMAN_MAP_TEXT.relTime;
+  const ms = typeof input === 'number' ? input : (typeof input === 'string' && input.trim() ? Date.parse(input) : NaN);
+  if (!Number.isFinite(ms)) return '';
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const diff = Math.max(0, now - ms);
+  const minutes = Math.floor(diff / 60000);
+  if (minutes < 1) return T.justNow;
+  if (minutes < 60) return T.minutesAgo(minutes);
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return T.hoursAgo(hours);
+  const days = Math.floor(hours / 24);
+  if (days < 7) return T.daysAgo(days);
+  const d = new Date(ms);
+  const ref = new Date(now);
+  if (d.getFullYear() === ref.getFullYear()) return T.dateShort(d.getMonth() + 1, d.getDate());
+  return T.dateFull(d.getFullYear(), d.getMonth() + 1, d.getDate());
+}
+
+function resolveHumanRoomLabel(roomName, conversationId, resolveRoomName) {
+  const direct = str(roomName);
+  if (direct && !looksLikeInternalKey(direct)) return direct;
+  if (typeof resolveRoomName === 'function' && conversationId) {
+    try {
+      const resolved = str(resolveRoomName(conversationId));
+      if (resolved && !looksLikeInternalKey(resolved)) return resolved;
+    } catch { /* fallback below */ }
+  }
+  return ONTOLOGY_HUMAN_MAP_TEXT.unknownRoom;
+}
+
+export function buildHumanProvenance(evidence, { resolveRoomName = null, nowMs = Date.now() } = {}) {
+  const T = ONTOLOGY_HUMAN_MAP_TEXT;
+  const ev = evidence && typeof evidence === 'object' ? evidence : {};
+  const entries = Array.isArray(ev.logEntries) ? ev.logEntries : [];
+  const activeEntry = entries.find((e) => e && !e.reverted) || entries[0] || null;
+  const latestAt = str(activeEntry?.at) || null;
+  const whenLabel = formatHumanTime(latestAt, nowMs);
+
+  const rawQuotes = [];
+  const seenQuotes = new Set();
+  const pushQuote = (text) => {
+    const clean = str(text);
+    if (!clean || looksLikeInternalKey(clean) || seenQuotes.has(clean)) return;
+    seenQuotes.add(clean);
+    rawQuotes.push(clean);
+  };
+  for (const span of Array.isArray(ev.quotes) ? ev.quotes : []) pushQuote(span?.quote);
+  if (!rawQuotes.length) {
+    for (const snip of Array.isArray(ev.messageSnippets) ? ev.messageSnippets : []) pushQuote(snip);
+  }
+  const quotes = rawQuotes.slice(0, 2);
+
+  const conversationId = str(ev.conversationId) || null;
+  const answerId = str(ev.answerId) || null;
+  const isSeed = Boolean(ev.isSeed && !conversationId && !quotes.length);
+  const roomLabel = isSeed ? '' : resolveHumanRoomLabel(ev.roomName, conversationId, resolveRoomName);
+  const originLine = isSeed
+    ? T.seedOrigin
+    : (T.sourceMeta(whenLabel, roomLabel) || T.unknownRoom);
+
+  return {
+    isSeed,
+    whenLabel,
+    roomLabel,
+    originLine,
+    quotes,
+    conversationId,
+    answerId,
+    canJump: Boolean(conversationId && answerId),
+  };
+}
+
+function orderFactsForHuman(facts) {
+  const active = [];
+  const supersededByTarget = new Map();
+  const orphanSuperseded = [];
+  const byId = new Set(facts.map((f) => f.id));
+  for (const f of facts) {
+    if (!f.supersededBy) {
+      active.push(f);
+    } else if (byId.has(f.supersededBy)) {
+      let list = supersededByTarget.get(f.supersededBy);
+      if (!list) { list = []; supersededByTarget.set(f.supersededBy, list); }
+      list.push(f);
+    } else {
+      orphanSuperseded.push(f);
+    }
+  }
+  const ordered = [];
+  for (const f of active) {
+    ordered.push(f);
+    for (const old of supersededByTarget.get(f.id) || []) ordered.push(old);
+  }
+  for (const old of orphanSuperseded) ordered.push(old);
+  return ordered;
+}
+
+function formatHumanFactTitle(fact) {
+  const occ = str(fact.occurrenceLabel);
+  const attr = str(fact.attribute);
+  const val = sanitizeHumanLabel(fact.value, '');
+  const safeOcc = occ && !looksLikeInternalKey(occ) ? occ : '';
+  const safeAttr = attr && !looksLikeInternalKey(attr) ? attr : '';
+  const head = safeOcc && safeAttr && safeOcc !== safeAttr
+    ? `${safeOcc} ${safeAttr}`
+    : (safeOcc || safeAttr);
+  if (head && val) return `${head} · ${val}`;
+  return val || head || sanitizeHumanLabel(fact.label);
+}
+
+function findSubjectAndItemForFocus(world, { pendingSnapshotId, pendingConceptId, pendingChangeId }) {
+  if (pendingSnapshotId) {
+    for (const subj of world.subjects) {
+      const hit = subj.snapshots.find((s) => s.snapshotId === pendingSnapshotId);
+      if (hit) return { subjectId: subj.id, itemKey: hit.itemKey };
+    }
+  }
+  if (pendingChangeId) {
+    for (const subj of world.subjects) {
+      const matchingFacts = subj.facts.filter((f) => f.evidence?.logEntries?.some((l) => l.changeId === pendingChangeId));
+      if (matchingFacts.length) {
+        const active = matchingFacts.find((f) => !f.supersededBy) || matchingFacts[0];
+        return { subjectId: subj.id, itemKey: active.itemKey };
+      }
+      const matchingThoughts = subj.thoughts.filter((t) => t.evidence?.logEntries?.some((l) => l.changeId === pendingChangeId));
+      if (matchingThoughts.length) {
+        const active = matchingThoughts.find((t) => !t.supersededBy) || matchingThoughts[0];
+        return { subjectId: subj.id, itemKey: active.itemKey };
+      }
+      for (const s of subj.snapshots) {
+        if (s.evidence?.logEntries?.some((l) => l.changeId === pendingChangeId)) {
+          return { subjectId: subj.id, itemKey: s.itemKey };
+        }
+      }
+      if (subj.evidence?.logEntries?.some((l) => l.changeId === pendingChangeId)) {
+        return { subjectId: subj.id, itemKey: subj.itemKey };
+      }
+    }
+  }
+  if (pendingConceptId) {
+    const direct = world.subjects.find((s) => s.id === pendingConceptId);
+    if (direct) return { subjectId: direct.id, itemKey: null };
+    for (const subj of world.subjects) {
+      for (const snap of subj.snapshots) {
+        const part = snap.parts.all.find((p) => p.conceptId === pendingConceptId || p.id === pendingConceptId);
+        if (part) return { subjectId: subj.id, itemKey: part.itemKey };
+      }
+      for (const part of [...subj.parts.physical, ...subj.parts.virtual]) {
+        if (part.conceptId === pendingConceptId || part.id === pendingConceptId) {
+          return { subjectId: subj.id, itemKey: part.itemKey };
+        }
+      }
+      const fact = subj.facts.find((f) => f.id === pendingConceptId || f.partId === pendingConceptId);
+      if (fact) return { subjectId: subj.id, itemKey: fact.itemKey };
+    }
+  }
+  return { subjectId: null, itemKey: null };
+}
+
+/**
+ * buildOntologyHumanModel(graph, options)
+ * Builds the focused, human-readable memory card view model for EGDESK_ONTOLOGY_HUMAN_MAP.
+ */
+export function buildOntologyHumanModel(graph, {
+  subjectId = null,
+  selectedKey = null,
+  pendingConceptId = null,
+  pendingSnapshotId = null,
+  pendingChangeId = null,
+  resolveRoomName = null,
+  nowMs = Date.now(),
+  layoutWidth = null,
+} = {}) {
+  const T = ONTOLOGY_HUMAN_MAP_TEXT;
+  const world = buildOntologyWorldModel(graph, { roomId: 'all', subjectId: null });
+  const provOpts = { resolveRoomName, nowMs };
+
+  const focusedHit = findSubjectAndItemForFocus(world, { pendingSnapshotId, pendingConceptId, pendingChangeId });
+  const resolvedSubjectId = (focusedHit.subjectId && world.subjects.some((s) => s.id === focusedHit.subjectId))
+    ? focusedHit.subjectId
+    : (subjectId && world.subjects.some((s) => s.id === subjectId))
+      ? subjectId
+      : (world.subjects[0]?.id || null);
+
+  const topics = world.subjects.map((subj) => ({
+    id: subj.id,
+    label: sanitizeHumanLabel(subj.label),
+    active: subj.id === resolvedSubjectId,
+  }));
+
+  const itemsByKey = new Map();
+  const register = (itemKey, meta) => {
+    if (itemKey) itemsByKey.set(itemKey, { itemKey, ...meta });
+  };
+
+  const subj = resolvedSubjectId ? world.subjects.find((s) => s.id === resolvedSubjectId) || null : null;
+  let focusedTopic = null;
+
+  if (subj) {
+    const subjLabel = sanitizeHumanLabel(subj.label);
+    const subjProv = buildHumanProvenance(subj.evidence, provOpts);
+    register(subj.itemKey, { title: subjLabel, sliceLabel: '', provenance: subjProv });
+
+    const slices = TIME_COLUMNS.map((slice) => {
+      const col = subj.timeColumns[slice];
+      const sliceName = T.slices[slice];
+      const entries = [];
+
+      // 1. Facts (current first, superseded receded behind)
+      for (const fact of orderFactsForHuman(col.facts)) {
+        const title = formatHumanFactTitle(fact);
+        const notes = [];
+        if (fact.time && !looksLikeInternalKey(fact.time)) notes.push(fact.time);
+        if (fact.supersededBy) notes.push(T.supersededMark);
+        if (fact.contradicts?.length) notes.push(T.contradictsMark);
+        const provenance = buildHumanProvenance(fact.evidence, provOpts);
+        const entry = {
+          itemKey: fact.itemKey,
+          kind: 'fact',
+          title,
+          note: notes.join(' · '),
+          superseded: Boolean(fact.supersededBy),
+          contradicts: Boolean(fact.contradicts?.length),
+          parts: [],
+          provenance,
+        };
+        entries.push(entry);
+        register(fact.itemKey, { title, sliceLabel: sliceName, provenance });
+      }
+
+      // 2. Snapshots & parts (clean composition without nested boxes)
+      for (const snap of col.snapshots) {
+        const cleanSnapTitle = stripSliceTail(snap.label);
+        const heading = cleanSnapTitle && cleanSnapTitle !== subjLabel && !looksLikeInternalKey(cleanSnapTitle)
+          ? cleanSnapTitle
+          : T.partsHeading;
+        const timeNote = snap.plannedTime || snap.pastTime || '';
+        const superseded = snap.status === 'superseded' || snap.status === 'cancelled';
+        const partsList = [...snap.parts.physical, ...snap.parts.virtual].map((part) => {
+          const partLabel = sanitizeHumanLabel(part.label);
+          const partProv = buildHumanProvenance(part.evidence, provOpts);
+          register(part.itemKey, { title: partLabel, sliceLabel: sliceName, provenance: partProv });
+          return {
+            itemKey: part.itemKey,
+            label: partLabel,
+            layer: part.layer,
+            provenance: partProv,
+          };
+        });
+        const snapProv = buildHumanProvenance(snap.evidence, provOpts);
+        const entry = {
+          itemKey: snap.itemKey,
+          kind: 'snapshot',
+          title: heading,
+          note: [timeNote, superseded ? T.supersededMark : ''].filter(Boolean).join(' · '),
+          superseded,
+          contradicts: false,
+          parts: partsList,
+          provenance: snapProv,
+        };
+        entries.push(entry);
+        register(snap.itemKey, { title: heading === T.partsHeading ? `${subjLabel} · ${sliceName}` : heading, sliceLabel: sliceName, provenance: snapProv });
+      }
+
+      // 3. World parts for subjects without snapshots (attached to present)
+      if (slice === 'present' && subj.snapshots.length === 0 && (subj.parts.physical.length || subj.parts.virtual.length)) {
+        const partsList = [...subj.parts.physical, ...subj.parts.virtual].map((part) => {
+          const partLabel = sanitizeHumanLabel(part.label);
+          const partProv = buildHumanProvenance(part.evidence, provOpts);
+          register(part.itemKey, { title: partLabel, sliceLabel: sliceName, provenance: partProv });
+          return {
+            itemKey: part.itemKey,
+            label: partLabel,
+            layer: part.layer,
+            provenance: partProv,
+          };
+        });
+        entries.push({
+          itemKey: subj.itemKey,
+          kind: 'parts',
+          title: T.partsHeading,
+          note: '',
+          superseded: false,
+          contradicts: false,
+          parts: partsList,
+          provenance: subjProv,
+        });
+      }
+
+      // 4. Thoughts / plans in this slice
+      for (const thought of col.thoughts) {
+        const title = sanitizeHumanLabel(thought.statement || thought.topic);
+        const notes = [];
+        if (thought.kindLabel && !looksLikeInternalKey(thought.kindLabel)) notes.push(thought.kindLabel);
+        if (thought.supersededBy) notes.push(T.supersededMark);
+        const provenance = buildHumanProvenance(thought.evidence, provOpts);
+        entries.push({
+          itemKey: thought.itemKey,
+          kind: 'thought',
+          title,
+          note: notes.join(' · '),
+          superseded: Boolean(thought.supersededBy),
+          contradicts: false,
+          parts: [],
+          provenance,
+        });
+        register(thought.itemKey, { title, sliceLabel: sliceName, provenance });
+      }
+
+      return {
+        slice,
+        label: sliceName,
+        isCurrent: slice === 'present',
+        isPast: slice === 'past',
+        entries,
+      };
+    });
+
+    const extras = [];
+    for (const thought of subj.timeColumns.possible.thoughts) {
+      const title = sanitizeHumanLabel(thought.statement || thought.topic);
+      const provenance = buildHumanProvenance(thought.evidence, provOpts);
+      extras.push({
+        itemKey: thought.itemKey,
+        kind: 'thought',
+        title,
+        note: thought.kindLabel || T.slices.possible,
+        superseded: Boolean(thought.supersededBy),
+        provenance,
+      });
+      register(thought.itemKey, { title, sliceLabel: T.slices.possible, provenance });
+    }
+    for (const st of subj.sourceStatements) {
+      const title = sanitizeHumanLabel(st.statement);
+      const who = sanitizeHumanLabel(st.source, '');
+      const note = who ? T.quotedBy(who) : '';
+      const provenance = buildHumanProvenance(st.evidence, provOpts);
+      extras.push({
+        itemKey: st.itemKey,
+        kind: 'source_statement',
+        title,
+        note,
+        superseded: false,
+        provenance,
+      });
+      register(st.itemKey, { title, sliceLabel: note, provenance });
+    }
+
+    focusedTopic = {
+      id: subj.id,
+      itemKey: subj.itemKey,
+      label: subjLabel,
+      slices,
+      extras,
+      isEmpty: slices.every((s) => s.entries.length === 0) && extras.length === 0,
+    };
+  }
+
+  const candidateKey = focusedHit.itemKey || selectedKey || null;
+  const resolvedSelectedKey = candidateKey && itemsByKey.has(candidateKey) ? candidateKey : null;
+  const layout = (Number.isFinite(layoutWidth) && layoutWidth > 0 && layoutWidth <= ONTOLOGY_HUMAN_NARROW_MAX_WIDTH)
+    ? 'vertical'
+    : 'horizontal';
+
+  return {
+    layout,
+    topics,
+    focusedTopic,
+    selectedKey: resolvedSelectedKey,
+    selectedProvenance: resolvedSelectedKey ? itemsByKey.get(resolvedSelectedKey) : null,
+    itemsByKey,
+    isEmpty: !focusedTopic,
+  };
+}
+// EGDESK_ONTOLOGY_HUMAN_MAP-END

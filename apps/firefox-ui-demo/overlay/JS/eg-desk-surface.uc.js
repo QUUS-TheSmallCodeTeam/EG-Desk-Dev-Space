@@ -8076,6 +8076,8 @@
     formatTime: ts => { try { return typeof formatMessageTime === 'function' ? formatMessageTime(ts) : ''; } catch { return ''; } }, // lane FACTASOF: the chat's own time format
     mapV2Module: () => (typeof ontologyMapV2Module === 'function' ? ontologyMapV2Module() : null), // EGDESK_ONTOLOGY_MAP_V2 (default off)
     designOn: () => typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true, // EGDESK_ONTOLOGY_MAP_V2 (default off)
+    humanMapOn: () => state.codex?.ontologyHumanMapUi === true, // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
+    roomNameFor: conversationId => (typeof ontologyHumanRoomName === 'function' ? ontologyHumanRoomName(conversationId) : null), // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
   });
   // Round j (L70): the topics of a Board (ontology items its turns used), as a few cards under the Board name: title and time slice. A click opens the concept in the
   // ontology window. Read from the bridge at most every PLACE_TOPIC_REFRESH_MS per Board; a failed read keeps what is shown. Nothing is read or drawn while the flag is off.
@@ -15678,6 +15680,30 @@
     return ontologyMapV2Mod;
   }
   // EGD-DESIGN-V9-ONTOMAPV2-JS-END
+  // EGD-DESIGN-V9-ONTOHUMANMAP-JS-BEGIN (W2; flag EGDESK_ONTOLOGY_HUMAN_MAP, capability ontologyHumanMap, default off):
+  // Routes capability ontologyHumanMap into state.codex.ontologyHumanMapUi, refreshes open mapV2 ontology cards on change,
+  // and resolves human thread titles from state.codex.threads without leaking raw UUIDs. Without the capability no key is added.
+  function bridgeOntologyHumanMapField(bridgeState) {
+    const on = bridgeState?.capabilities?.ontologyHumanMap === true;
+    const prev = state.codex?.ontologyHumanMapUi === true;
+    if (on !== prev) {
+      window.setTimeout(() => {
+        try {
+          for (const card of document.querySelectorAll('.egd-ontology-card')) {
+            if (card._ontologyGraph?.mapV2 === true) card._ontologyRender?.();
+          }
+        } catch { /* display only */ }
+      }, 0);
+    }
+    return on || state.codex?.ontologyHumanMapUi !== undefined ? { ontologyHumanMapUi: on } : {};
+  }
+  function ontologyHumanRoomName(conversationId) {
+    if (typeof conversationId !== 'string' || !conversationId) return null;
+    const thread = (state.codex?.threads || []).find(item => item?.conversationId === conversationId);
+    const title = typeof thread?.title === 'string' ? thread.title.trim() : '';
+    return title || null;
+  }
+  // EGD-DESIGN-V9-ONTOHUMANMAP-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -20659,6 +20685,7 @@
           ...(typeof bridgeFlowMapField === 'function' ? bridgeFlowMapField(bridgeState) : {}), // FLOWMAP
           ...(typeof bridgeMemoryShowTalkField === 'function' ? bridgeMemoryShowTalkField(bridgeState) : {}), // EGDESK_MEMORY_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeOntologySinceField === 'function' ? bridgeOntologySinceField(bridgeState) : {}), // EGDESK_ONTOLOGY_SINCE (default off): no key
+          ...(typeof bridgeOntologyHumanMapField === 'function' ? bridgeOntologyHumanMapField(bridgeState) : {}), // EGDESK_ONTOLOGY_HUMAN_MAP (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -23227,6 +23254,7 @@
           ...(typeof bridgeFlowMapField === 'function' ? bridgeFlowMapField(bridgeState) : {}), // FLOWMAP
           ...(typeof bridgeMemoryShowTalkField === 'function' ? bridgeMemoryShowTalkField(bridgeState) : {}), // EGDESK_MEMORY_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeOntologySinceField === 'function' ? bridgeOntologySinceField(bridgeState) : {}), // EGDESK_ONTOLOGY_SINCE (default off): no key
+          ...(typeof bridgeOntologyHumanMapField === 'function' ? bridgeOntologyHumanMapField(bridgeState) : {}), // EGDESK_ONTOLOGY_HUMAN_MAP (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key

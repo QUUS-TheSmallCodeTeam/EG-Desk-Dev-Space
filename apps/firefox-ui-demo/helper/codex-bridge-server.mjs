@@ -1678,6 +1678,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(parseArrangeGapFlag(process.env.EGDESK_DESIGN_ARRANGE_GAP) ? { designArrangeGap: parseArrangeGapFlag(process.env.EGDESK_DESIGN_ARRANGE_GAP) } : {}),
         // W1 (EGDESK_DESK_REVEAL_TRANSITION, default off): continuous zoom-out reveal from focused Browser to Desk.
         ...(process.env.EGDESK_DESK_REVEAL_TRANSITION === 'on' ? { deskRevealTransition: true } : {}),
+        // W2 (EGDESK_ONTOLOGY_HUMAN_MAP, default off): human-readable memory card and provenance jump for Ontology Map V2.
+        ...(process.env.EGDESK_ONTOLOGY_HUMAN_MAP === 'on' ? { ontologyHumanMap: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
