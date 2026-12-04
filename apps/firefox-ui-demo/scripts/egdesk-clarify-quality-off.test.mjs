@@ -10,7 +10,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const BASE_COMMIT = '2dbe92e7b9af78553f5bf0bff2b80a715992c0a3'
-const DEFAULT_CANDIDATE = 'PENDING_PIN_COMMIT_SHA'
+const DEFAULT_CANDIDATE = 'ddcf0bf4c3ce5839e714a570c40aae45efe7c02e'
 const app = 'apps/firefox-ui-demo'
 const helper = `${app}/helper`
 const cwd = fileURLToPath(new URL('../../..', import.meta.url))
