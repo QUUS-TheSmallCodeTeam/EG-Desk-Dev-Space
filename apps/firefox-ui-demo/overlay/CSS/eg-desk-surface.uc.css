@@ -13134,7 +13134,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   transform: translate(-50%, 0);
 }
 :root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite][data-side="bottom"] {
-  transform: translate(-50%, -100%);
+  transform: translate(-50%, -50%);
 }
 :root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite] > .egd-edge-dot-dir {
   flex: none;

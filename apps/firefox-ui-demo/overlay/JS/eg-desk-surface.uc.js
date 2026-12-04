@@ -15976,6 +15976,21 @@
     }
     return true;
   }
+  function agentOnsiteKeepBottomEdgeBesideDock(dots) {
+    if (!agentOnsitePresenceOn() || !Array.isArray(dots) || !dots.length) return dots;
+    try {
+      const ctrl = agentOnsiteController();
+      if (!ctrl || !dots.some(dot => dot?.side === 'bottom' && dot.type === 'view' && ctrl.edgeInfo(dot.id))) return dots;
+      const dockRect = document.getElementById('egd-dock')?.getBoundingClientRect();
+      if (!(dockRect?.height > 0)) return dots;
+      return ViewportExtras.edgeDotsBesideDock(dots, {
+        dock: dockRect,
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        step: 84,
+        margin: 48,
+      });
+    } catch { return dots; }
+  }
   function agentOnsiteOnEdgeDotClick(card) {
     if (!agentOnsitePresenceOn() || !card?.id) return;
     try {
@@ -35259,6 +35274,7 @@
           cards: cards.map(card => { const r = card.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; }) }); } catch (error) { console.warn(TAG, 'edge dots could not avoid the Views:', error?.message || error); } };
         try { const dockRect = document.getElementById('egd-dock')?.getBoundingClientRect(); if (dockRect?.height > 0) dots = ViewportExtras.edgeDotsBesideDock(dots, { dock: dockRect, viewport: { width: window.innerWidth, height: window.innerHeight } }); } catch {}
         avoidCards();
+        if (typeof agentOnsiteKeepBottomEdgeBesideDock === 'function') dots = agentOnsiteKeepBottomEdgeBesideDock(dots); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
       }
       const live = new Set(dots.map(dot => dot.key));
       for (const [key, node] of edgeDotNodes) {
