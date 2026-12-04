@@ -61,8 +61,8 @@ CodexChatRuntime ◄─────────────── EngineAdapter 
 | `antigravity-engine-resume.mjs` | `EGDESK_ENGINE_ANTIGRAVITY_RESUME=on` 시 폴백용 순수 대화 요약 모듈. `egdesk-chat-store.mjs`의 공개 `user`/`assistant` 메시지만 읽어(현재 진행 중 메시지·비공개 필드·중간 해설 제외) 상한(24메시지·1,200자/메시지·12,000자 총합) 내의 신뢰 불가 이력 요약 블록을 생성 |
 | `antigravity-card-mcp-server.mjs` | `EGDESK_ENGINE_ANTIGRAVITY_MCP=on` 시 구동되는 루프백 전용(`127.0.0.1:0`) 읽기 전용 MCP 서버 및 Desk/실시간 카드 리더. `egdesk_list_cards`·`egdesk_read_card` 2개 읽기 전용 도구만 허용하고 세션별 무작위 논스(`X-EGDesk-Mcp-Nonce`)·`Host` 검사·URL 자격정보 제거·인증 불투명 페이지(`isAuthOpaqueUrl` 및 `accounts.google.com`) 차단을 강제 |
 | `antigravity-card-mcp-stdio.mjs` | ACP `McpServerStdio`용 경량 NDJSON stdio 브리지. `agy acp`가 `mcpCapabilities.http`를 지원하지 않을 때 실행되어 루프백 `127.0.0.1:<port>/mcp`로만 JSON-RPC 2.0 메시지를 중계 |
-| `antigravity-engine-adapter.mjs` | `EngineAdapter` 구현. 대화방별 ACP 세션 유지(최대 상주 2개, 유휴 5분 종료), `startThread` → `session/new`(`mcpServers` 전달), `resumeThread` → `session/load` 또는 요약 폴백(`threadId → acpSessionId` 매핑 유지), `startTurn` → 모델 반영 + 첫 턴 요약 주입 + `session/prompt`, `interruptTurn` → `session/cancel`, `respond` → `session/request_permission` 응답 |
-| `antigravity-engine-bridge.mjs` | 브리지 서버 연결 전용 래퍼(`EGDESK_ENGINE_ANTIGRAVITY=on`일 때만 레지스트리 등록·구독·HTTP 라우트·선택적 재시작 요약 리더 및 읽기 전용 카드 MCP 서버 수명 주기 관리) |
+| `antigravity-engine-adapter.mjs` | `EngineAdapter` 구현. 대화방별 ACP 세션 유지(최대 상주 2개, 유휴 5분 종료), 기본 세션용 전용 빈 중립 폴더 준비(`prepareAntigravityNeutralFolder`: `<dataDir>/engine-folders/antigravity-empty`), `startThread` → `session/new`(`mcpServers` 전달), `resumeThread` → `session/load` 또는 요약 폴백(`threadId → acpSessionId` 매핑 유지), `startTurn` → 모델 반영 + 첫 턴 요약 주입 + `session/prompt`, `interruptTurn` → `session/cancel`, `respond` → `session/request_permission` 응답 |
+| `antigravity-engine-bridge.mjs` | 브리지 서버 연결 전용 래퍼(`EGDESK_ENGINE_ANTIGRAVITY=on`일 때만 레지스트리 등록·구독·HTTP 라우트·`dataDir` 기반 기본 빈 중립 폴더 격리·선택적 재시작 요약 리더 및 읽기 전용 카드 MCP 서버 수명 주기 관리) |
 
 ---
 
@@ -75,7 +75,8 @@ CodexChatRuntime ◄─────────────── EngineAdapter 
    - 클라이언트 `fs` / `terminal` 기능은 이번 단계에서 `false`로 선언한다. 만약 에이전트가 미지원 `fs/*` 또는 `terminal/*` 요청을 보내면 JSON-RPC `-32601`(Method not found)로 안전하게 거절한다.
    - 응답에서 `agentCapabilities.loadSession` / `sessionCapabilities.load`, `agentInfo.version`, `authMethods`를 기록한다.
 
-2. **세션 생성 및 재시작 이어 가기 (`session/new`, `session/load`, `EGDESK_ENGINE_ANTIGRAVITY_RESUME`)**
+2. **세션 생성, 기본 빈 작업 폴더 격리, 재시작 이어 가기 (`session/new`, `session/load`, `EGDESK_ENGINE_ANTIGRAVITY_RESUME`)**
+   - **기본 빈 작업 폴더 격리**: 사용자가 프로젝트 폴더를 명시적으로 지정하지 않은 기본 Antigravity 대화(`startThread`, `resumeThread`)는 앱 소스 폴더(`process.cwd()`)나 홈 디렉터리(`os.homedir()`)를 절대 쓰지 않고, 브리지 데이터 디렉터리 아래 전용 빈 중립 폴더(`<dataDir>/engine-folders/antigravity-empty`, 모드 `0700`, 심볼릭 링크 거부 및 비어 있음 검증)를 `agy acp` 자식 프로세스 `cwd`와 `session/new`/`session/load`의 `cwd`로 전달한다(`prepareAntigravityNeutralFolder`). 기본 폴더가 이전 승인 쓰기 등으로 비어 있지 않으면 같은 `engine-folders/` 아래 새 빈 폴더(`antigravity-empty-*`)를 생성하고, `dataDir`가 없는 단독 호출은 `TMPDIR` 아래 새 빈 폴더를 만든 뒤 비어 있으면 `dispose()` 시 정리한다. 중립 폴더를 준비할 수 없으면 `ANTIGRAVITY_CWD_UNAVAILABLE`(503)로 fail-closed 종료한다. `CodexChatRuntime`은 명시적 프로젝트 폴더가 없는 기본 Antigravity 턴에서 어댑터의 `neutralFolder()`(또는 `ownNeutralFolder()`)를 `cwd`로 바인딩하고, 사용자가 명시적으로 프로젝트 폴더를 지정한 경우에는 그 `cwd`를 그대로 존중하여 후속 턴과 재시작 복원(`threadResumeCwds`)까지 유지한다.
    - `startThread({ cwd, model })`: `session/new({ cwd, mcpServers })`를 호출하여 공식 ACP `sessionId`를 발급받고 EG-Desk 대화방의 `conversationId`로 영속 저장한다(`EGDESK_ENGINE_ANTIGRAVITY_MCP` 꺼짐이면 `mcpServers: []`). 응답의 `models.availableModels`가 있으면 캐시 목록을 보강한다.
    - 같은 대화방의 후속 턴: 상주 중인 ACP 프로세스의 동일 `acpSessionId`를 그대로 재사용한다.
    - 유휴 종료 또는 EG-Desk 브리지 재시작 후 재개(`resumeThread`):

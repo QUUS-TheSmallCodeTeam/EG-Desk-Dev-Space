@@ -600,7 +600,7 @@ const claudeEngineStatus = createClaudeEngineStatus({
 // Google Antigravity third chat engine via official `agy acp` (Antigravity Additional Terms §6).
 // Default-off flag EGDESK_ENGINE_ANTIGRAVITY: when off, nothing is registered, probed, or routed.
 const antigravityBridge = process.env.EGDESK_ENGINE_ANTIGRAVITY === 'on'
-  ? createAntigravityBridgeWiring({ engineRegistry, publicEngines, onStatusChange: () => engineStatus.check(), sendJson, defaultCwd: process.cwd(), getChatStore: () => chatStore, getDeskStore: () => deskStore, getScreenSnapshot: () => screenSnapshotStore.get() })
+  ? createAntigravityBridgeWiring({ engineRegistry, publicEngines, onStatusChange: () => engineStatus.check(), sendJson, dataDir, getChatStore: () => chatStore, getDeskStore: () => deskStore, getScreenSnapshot: () => screenSnapshotStore.get() })
   : null
 // CU-01/02/05: this Mac's control lease behind the fail-closed input gate,
 // the observe-only host helper (started when the host-activity view first
