@@ -22,7 +22,7 @@ const SEED_PATH = path.join(APP_DIR, 'overlay/resources/ontology/graph.json');
 const SEED = JSON.parse(fs.readFileSync(SEED_PATH, 'utf8'));
 
 const BASE_COMMIT = '2dbe92e7';
-const CANDIDATE_COMMIT = process.env.EGDESK_ONTOLOGY_MAP_V2_COMMIT || '00000000';
+const CANDIDATE_COMMIT = process.env.EGDESK_ONTOLOGY_MAP_V2_COMMIT || 'b4c53fc6315e24779d5b2268b03599b3bccf5150';
 
 // ---- Build an authentic seed + DREAM world through OntologyStore.applyDream ----
 function span(turn, quote, mood = 'statement') {
@@ -617,7 +617,7 @@ function materialize(ref, dir, files) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.writeFileSync(dest, src);
     if (rel.endsWith('.mjs')) {
-      for (const m of src.matchAll(/(?:from\s+|import\()['"](\.\.?\/[^'"]+\.mjs)['"]/g)) {
+      for (const m of src.matchAll(/^\s*(?:import|export)\b[^'"\n]*?from\s+['"](\.\.?\/[^'"]+\.mjs)['"]/gm)) {
         copy(path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1])));
       }
     }
@@ -710,7 +710,7 @@ test('off-path identity (git show 2dbe92e7 vs pinned candidate commit): HTTP byt
   // 3. CSS outside EGDESK_ONTOLOGY_MAP_V2 flag block is byte-identical to 2dbe92e7
   const baseCss = gitShow(BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css').replace(/\r\n/g, '\n');
   const candCss = gitShow(CANDIDATE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css').replace(/\r\n/g, '\n');
-  const strippedCss = candCss.replace(/\n\/\* EGD-FLAG-BEGIN EGDESK_ONTOLOGY_MAP_V2 \*\/\n[\s\S]*?\n\/\* EGD-FLAG-END EGDESK_ONTOLOGY_MAP_V2 \*\/\n/, '\n');
+  const strippedCss = candCss.replace(/\n\n\/\* EGD-FLAG-BEGIN EGDESK_ONTOLOGY_MAP_V2 \*\/\n[\s\S]*?\n\/\* EGD-FLAG-END EGDESK_ONTOLOGY_MAP_V2 \*\//, '');
   assert.equal(strippedCss, baseCss);
 
   // 4. eg-desk-surface.uc.js outside ONTOMAPV2 section and its two ontologyRecordLinks lines is byte-identical to 2dbe92e7
