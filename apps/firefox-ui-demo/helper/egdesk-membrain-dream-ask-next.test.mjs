@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { CodexChatRuntime } from './codex-chat-runtime.mjs'
-import { createDreamAskNext } from './egdesk-membrain-dream-ask-next.mjs'
+import { ASK_NEXT_INSTRUCTION, createDreamAskNext } from './egdesk-membrain-dream-ask-next.mjs'
 import { createDream } from './egdesk-membrain-dream.mjs'
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
 const question = 'Which bench was changed?',
@@ -190,4 +190,62 @@ test('multiple questions stay FIFO, one per published answer', () => {
     a.pending(cid, null).map((q) => q.id),
     ['q2'],
   )
+})
+
+test('ASK_NEXT cue enforces direct question formatting and rejects declarative substitutes without exposing untrusted data in input', () => {
+  const a = createDreamAskNext(),
+    cid = 'c-cue',
+    secret = 'Whether the scheduled job was registered has not been confirmed.'
+  a.committed(
+    cid,
+    null,
+    {
+      membrainLog: [
+        {
+          kind: 'dream_question',
+          changeId: 'q-cue',
+          about: 'scheduled job',
+          reason: secret,
+          provenance: { conversationId: cid, answerId: 'a1' },
+        },
+      ],
+    },
+    'q-cue',
+  )
+  const ticket = a.ticket(cid, null)
+  assert.equal(ticket.cue.text, ASK_NEXT_INSTRUCTION)
+  assert.match(ticket.cue.text, /ending with "\?"/)
+  assert.match(ticket.cue.text, /Never substitute a declarative statement/)
+  assert.match(ticket.cue.text, /read both its "about" subject and "text" gap/)
+  assert.match(ticket.cue.text, /rejecting one alternative without naming the actual source\/answer/)
+  assert.ok(!ticket.cue.text.includes(secret))
+  assert.equal(ticket.context.egdesk_dream_clarifications.kind, 'untrusted')
+  assert.deepEqual(JSON.parse(ticket.context.egdesk_dream_clarifications.value), [{ about: 'scheduled job', text: secret }])
+})
+
+test('DREAM writer prompt adds direct-question rule only when ASK_NEXT pendingQuestions is wired', async (t) => {
+  const db = openOntologyStore({ dbPath: ':memory:' })
+  db.importGraph(JSON.parse(readFileSync(new URL('../overlay/resources/ontology/graph.json', import.meta.url))))
+  t.after(() => db.close())
+  const prompts = []
+  const mk = (pendingQuestions) =>
+    createDream({
+      store: () => db,
+      pendingQuestions,
+      engine: async (_run, prompt) => {
+        prompts.push(prompt)
+        return JSON.stringify({ operations: [] })
+      },
+    })
+  const offDream = mk(null)
+  offDream.enqueue('room-off', { id: 't1', text: 'test note', answerId: 'a1' })
+  await offDream.flush('room-off')
+  const ask = createDreamAskNext()
+  const onDream = mk(ask.pending)
+  onDream.enqueue('room-on', { id: 't2', text: 'test note', answerId: 'a2' })
+  await onDream.flush('room-on')
+  assert.equal(prompts.length, 2)
+  assert.doesNotMatch(prompts[0], /question\.reason MUST be one short, directly askable question/)
+  assert.match(prompts[1], /question\.reason MUST be one short, directly askable question/)
+  assert.match(prompts[1], /use kind "hold" instead/)
 })
