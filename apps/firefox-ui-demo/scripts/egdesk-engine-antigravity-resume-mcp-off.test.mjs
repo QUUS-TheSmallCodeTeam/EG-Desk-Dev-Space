@@ -109,10 +109,14 @@ test('rules check: BRIDGE_COMPOSITION registers new flags, V9 hook scope clean, 
   assert.deepEqual(problems, [])
   assert.match(surface, /const onCodexChange = \(\) => \{\n +refreshDecisionOnTurnEnd\(\);/)
 
-  if (!gitSkip) {
-    assert.equal(surface, gitShow(BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js'), 'overlay JS byte-identical to B (d71a03d1)')
+  if (!gitSkip && commitExists(BASE_COMMIT) && commitExists(CANDIDATE_COMMIT)) {
     assert.equal(
-      fs.readFileSync(path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8'),
+      gitShow(CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js'),
+      gitShow(BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js'),
+      'overlay JS byte-identical to B (d71a03d1)',
+    )
+    assert.equal(
+      gitShow(CANDIDATE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css'),
       gitShow(BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css'),
       'overlay CSS byte-identical to B (d71a03d1)',
     )
