@@ -18943,6 +18943,10 @@
         'data-egd-pd-debug': null,
         'data-egd-pd-expanded': null,
       };
+      // Core card launchers and the escape hatch need no canvas experience.
+      attrs['data-egd-pd-manipulation'] = active && disclosure
+        ? (disclosure.workspaceTools || (progressiveDisclosureState.deskEntered >= 1 && progressiveDisclosureState.cardCreatedCount >= 1) ? '1' : '0')
+        : null;
       if (active) root.classList.add(PROGRESSIVE_DISCLOSURE_ROOT_CLASS);
       else root.classList.remove(PROGRESSIVE_DISCLOSURE_ROOT_CLASS);
       for (const [name, value] of Object.entries(attrs)) {
@@ -45888,6 +45892,7 @@
   function arrowRowItems(root) {
     return [...root.querySelectorAll(ARROW_ROW_ITEMS)].filter(item => item.closest(ARROW_ROW_ROOTS) === root
       && !(item.closest(ARROW_ROW_POPUPS) && item.closest(ARROW_ROW_POPUPS) !== root)
+      && (typeof progressiveDisclosureOn !== 'function' || !progressiveDisclosureOn() || !item.classList.contains('egd-dock-btn') || window.getComputedStyle(item).visibility === 'visible') // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
       && !item.hidden && item.getClientRects().length > 0);
   }
 
