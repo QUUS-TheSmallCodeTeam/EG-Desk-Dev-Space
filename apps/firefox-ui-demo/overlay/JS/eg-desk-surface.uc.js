@@ -15870,69 +15870,46 @@
     }
   }
   function drawerFit(hud, nativeClamp) {
-    const viewport = window.innerWidth || document.documentElement.clientWidth;
-    if (!viewport) return false;
-    const limit = Math.max(240, viewport - 20);
-    hud.style.maxWidth = limit + 'px';
-    // Capture primitive values, not a live CSSStyleDeclaration. A transform can
-    // start at none and be changed by script between the two native checkpoints.
-    const frame = () => {
-      let scale = 1, tx = 0;
-      const signature = [window.innerWidth];
-      for (let node = hud; node; node = node.parentElement) {
-        const css = getComputedStyle(node);
-        if (css.zoom && !['normal', '1', '100%'].includes(String(css.zoom))) return null;
-        if ([css.scale, css.rotate, css.perspective, css.translate].some(v => v && v !== 'none')) return null;
-        if (node !== hud && node.getAnimations?.().some(a => a.playState === 'running' || a.pending)) return null;
-        const transform = css.transform || 'none'; signature.push(transform);
-        if (transform === 'none') continue;
-        const m = /^matrix\(([^)]+)\)$/.exec(transform)?.[1].split(',').map(Number);
-        if (!m || m.length !== 6 || m.some(v => !Number.isFinite(v)) || m[1] || m[2] || m[0] <= 0 || m[3] <= 0) return null;
-        if (node === hud) { if (m[0] !== 1 || m[3] !== 1) return null; tx = m[4]; }
-        else scale *= m[0];
-      }
-      return { scale, tx, key: signature.join(';') };
-    };
-    const sample = data => {
-      if (!data) return null;
+    // A matrix does not describe the transformed border box: the box size,
+    // containing block and transform origin can change independently. Read the
+    // used left and the actual box together on every native checkpoint. Only
+    // reuse that measurement within this one read/compute/write pass.
+    const project = () => {
       const viewport = window.innerWidth || document.documentElement.clientWidth;
+      if (!viewport) return false;
       const limit = Math.max(240, viewport - 20);
       if (hud.style.maxWidth !== limit + 'px') hud.style.maxWidth = limit + 'px';
-      const origin = Number.parseFloat(getComputedStyle(hud).left);
-      if (!Number.isFinite(origin)) return null;
+      let scale = 1, tx = 0, origin = NaN;
+      for (let node = hud; node; node = node.parentElement) {
+        const css = getComputedStyle(node);
+        if (node === hud) origin = Number.parseFloat(css.left);
+        if (css.zoom && !['normal', '1', '100%'].includes(String(css.zoom))) return false;
+        if ([css.scale, css.rotate, css.perspective, css.translate].some(v => v && v !== 'none')) return false;
+        if (node !== hud && node.getAnimations?.().some(a => a.playState === 'running' || a.pending)) return false;
+        const transform = css.transform || 'none';
+        if (transform === 'none') continue;
+        const m = /^matrix\(([^)]+)\)$/.exec(transform)?.[1].split(',').map(Number);
+        if (!m || m.length !== 6 || m.some(v => !Number.isFinite(v)) || m[1] || m[2] || m[0] <= 0 || m[3] <= 0) return false;
+        if (node === hud) { if (m[0] !== 1 || m[3] !== 1) return false; tx = m[4]; }
+        else scale *= m[0];
+      }
+      if (!Number.isFinite(origin)) return false;
       const rect = hud.getBoundingClientRect();
-      const x = left => rect.left - data.tx + data.scale * (left - origin);
+      const x = left => rect.left - tx + scale * (left - origin);
       const width = Math.min(rect.width || 396, limit);
-      let left = origin;
-      let anchored = false;
-      return { key: data.key, pin() {
-        if (!anchored) return;
-        if (Number.parseFloat(getComputedStyle(hud).left) !== left) {
-          hud.style.left = left + 'px'; hud.style.right = 'auto';
-        }
-        anchored = false;
-      }, project() {
-        left = Math.max(10, viewport - width - 10 - (x(left) - left));
-        left = Math.max(10, left - Math.max(0, x(left) + rect.width - viewport + 10));
-        left += Math.max(0, 10 - x(left));
-        // The CSS right anchor is already exact. Avoid invalidating layout for
-        // a no-op; pin the equivalent left before sampling a changed frame.
-        anchored = left === origin && !hud.style.left && hud.style.right === '10px';
-        if (anchored) return;
-        if (hud.style.left !== left + 'px') hud.style.left = left + 'px';
-        if (hud.style.right !== 'auto') hud.style.right = 'auto';
-      } };
+      let left = Math.max(10, viewport - width - 10 - (x(origin) - origin));
+      left = Math.max(10, left - Math.max(0, x(left) + rect.width - viewport + 10));
+      left += Math.max(0, 10 - x(left));
+      if (hud.style.left !== left + 'px') hud.style.left = left + 'px';
+      if (hud.style.right !== 'auto') hud.style.right = 'auto';
+      return true;
     };
-    let model = sample(frame());
-    if (!model) return false;
+    if (!project()) return false;
     const tick = () => {
       if (hud._drawerFitTick !== tick || hud.classList.contains('egd-hud-hidden')) return;
-      const data = frame();
-      if (!data || !model || data.key !== model.key) { model?.pin(); model = sample(data); }
-      if (model) model.project(); else nativeClamp();
+      if (!project()) nativeClamp();
     };
     hud._drawerFitTick = tick;
-    model.project();
     window.requestAnimationFrame?.(tick);
     window.setTimeout(() => { tick(); if (hud._drawerFitTick === tick) delete hud._drawerFitTick; }, 240);
     return true;
