@@ -371,14 +371,43 @@ function structuredDebugText(value, maxLen, depth) {
   } catch { return UNIFIED_DEBUG_DRAWER_COPY.redactedSecret; }
 }
 
-function diagnosticErrorText(value) {
-  if (typeof value !== 'string' || /^\s*[[{"]/.test(value)) return structuredDebugText(value, 200, 0);
+function diagnosticErrorKind(value) {
   // Emit only canonical labels, never a substring of the input or its arguments.
   const kinds = UNIFIED_DEBUG_DRAWER_COPY.diagnostics.errorKinds;
   if (/\bECONNRESET\b/.test(value)) return kinds.reset;
   if (/\bETIMEDOUT\b/.test(value)) return kinds.timeout;
   if (/\btimed out\b/i.test(value)) return kinds.timedOut;
   return UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
+}
+
+function diagnosticErrorText(value) {
+  const hidden = UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
+  let remaining = 128;
+  function visit(item, depth) {
+    if (depth > 16 || --remaining < 0) return hidden;
+    if (typeof item === 'string') {
+      if (item.length > 65536) return hidden;
+      if (!/^\s*[\[{"]/.test(item)) return diagnosticErrorKind(item);
+      try { return visit(JSON.parse(item), depth + 1); } catch { return hidden; }
+    }
+    if (Array.isArray(item)) return item.slice(0, 32).map(child => visit(child, depth + 1));
+    if (item && typeof item === 'object') {
+      const safe = Object.create(null);
+      for (const key of Object.keys(item).slice(0, 32)) {
+        if (!isSensitiveKey(key)) safe[key] = visit(item[key], depth + 1);
+      }
+      return safe;
+    }
+    if (item === null || typeof item === 'boolean' || Number.isFinite(item)) return item;
+    return hidden;
+  }
+  try {
+    const safe = visit(value, 0);
+    if (typeof safe === 'string') return safe;
+    if (safe === null || typeof safe !== 'object') return hidden;
+    const text = JSON.stringify(safe);
+    return text.length > 200 ? text.slice(0, 199) + '…' : text;
+  } catch { return hidden; }
 }
 
 export function sanitizeDebugText(value, maxLen = 200, depth = 0) {
@@ -912,7 +941,7 @@ export function buildRecoveryBridgeDiagnostics(input = {}) {
     const text = diagnosticErrorText(typeof raw === 'string' ? raw : raw.message || raw.summary || raw.code || raw);
     if (!text) continue;
     recentErrors.push({
-      source: typeof raw === 'object' && raw.source ? sanitizeDebugText(raw.source, 40) : null,
+      source: ['codex', 'bridge', 'history'].includes(raw?.source) ? raw.source : null,
       text,
     });
   }

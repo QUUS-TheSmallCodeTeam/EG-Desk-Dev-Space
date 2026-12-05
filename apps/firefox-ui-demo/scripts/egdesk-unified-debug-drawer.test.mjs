@@ -187,7 +187,7 @@ function findAll(root, pred, out = []) {
 }
 const byTest = (root, id) => findAll(root, n => n?.dataset?.testid === id);
 
-function createSurfaceRuntime({ virtualOn = true, stateInit = null, resourceSnapshot = null, recoveryList = [] } = {}) {
+function createSurfaceRuntime({ surface = jsSrc, virtualOn = true, stateInit = null, resourceSnapshot = null, recoveryList = [] } = {}) {
   const root = makeFakeEl('html');
   const railRight = makeFakeEl('div', { class: 'egd-rail-right' });
   const rail = makeFakeEl('div', { id: 'egd-desk-rail' }, railRight);
@@ -314,7 +314,7 @@ function createSurfaceRuntime({ virtualOn = true, stateInit = null, resourceSnap
   const spawnOntologyMapCard = () => { ontologySpawned += 1; };
   const openDeskRecoveryEntry = () => { recoveryOpened += 1; };
 
-  const block = extractJsBlock(jsSrc);
+  const block = extractJsBlock(surface);
   const api = new Function(
     'ChromeUtils', 'state', 'document', 'window', 'el', 'designVirtualWatch', 'resourceGadget',
     'recoveryStore', 'deskHistory', 'progressiveDisclosureOnSignal', 'spawnOntologyMapCard',
@@ -919,7 +919,7 @@ test('W11 masks structured arrays in objects and serialized diagnostic errors', 
   assert.deepEqual(Inspector.sanitizeDebugValue(sample), { note: 'public sample', nested: {} });
   for (const raw of [sample, JSON.stringify(sample), JSON.stringify(JSON.stringify(sample))]) {
     const row = Inspector.buildRecoveryBridgeDiagnostics({ diagnostics: { recentErrors: [{ message: raw }] } }).recentErrors[0];
-    assert.match(row.text, /public sample/);
+    assert.deepEqual(JSON.parse(row.text), { note: Inspector.UNIFIED_DEBUG_DRAWER_COPY.redactedSecret, nested: {} });
     assert.doesNotMatch(row.text, /synthetic hidden/);
   }
   for (const raw of ['synthetic hidden unstructured', '{"cookies":["synthetic hidden truncated"']) {
@@ -948,4 +948,53 @@ test('W11 unstructured diagnostics retain only an allowlisted error classificati
       assert.equal(row.text, expected);
     }
   }
+});
+
+test('W11 diagnostic rows classify every string leaf, independent of nesting or serialization', () => {
+  const hidden = Inspector.UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
+  const details = { refreshTokens: ['synthetic peach'], passwords: ['synthetic plum'] };
+  const sentence = `ETIMEDOUT ${JSON.stringify(details)}`;
+  const text = raw => Inspector.buildRecoveryBridgeDiagnostics({ diagnostics: { recentErrors: [{ message: raw }] } }).recentErrors[0].text;
+  assert.equal(text(sentence), 'ETIMEDOUT');
+  const shapes = [
+    [{ message: sentence }, { message: 'ETIMEDOUT' }],
+    [{ error: [sentence, 'ECONNRESET synthetic peach', 'socket timed out synthetic plum', 'synthetic unknown'] },
+      { error: ['ETIMEDOUT', 'ECONNRESET', 'timed out', hidden] }],
+    [{ outer: [{ inner: { stack: [{ arbitrary: sentence, ...details }] } }] },
+      { outer: [{ inner: { stack: [{ arbitrary: 'ETIMEDOUT' }] } }] }],
+    [{ detail: JSON.stringify(JSON.stringify({ url: sentence, ...details })) }, { detail: { url: 'ETIMEDOUT' } }],
+    [{ arbitrary: '{"broken":"ETIMEDOUT synthetic peach"', detail: 'synthetic plum' }, { arbitrary: hidden, detail: hidden }],
+  ];
+  for (const [input, expected] of shapes) {
+    for (const wire of [input, JSON.stringify(input), JSON.stringify(JSON.stringify(input))]) {
+      assert.deepEqual(JSON.parse(text(wire)), expected);
+    }
+  }
+  assert.equal(text('{"broken":"ETIMEDOUT synthetic peach"'), hidden);
+  assert.equal(text(JSON.stringify(JSON.stringify(sentence))), 'ETIMEDOUT');
+  assert.equal(text(JSON.stringify('synthetic peach')), hidden);
+  const tooDeep = Array.from({ length: 32 }).reduce(node => [node], sentence);
+  assert.deepEqual(JSON.parse(text(tooDeep)).flat(Infinity), [hidden]);
+  assert.equal(text('ETIMEDOUT ' + 'x'.repeat(65536)), hidden);
+  const labels = source => Inspector.buildRecoveryBridgeDiagnostics({ diagnostics: { recentErrors: [{ source, message: sentence }] } }).recentErrors[0];
+  assert.deepEqual(labels('bridge'), { source: 'bridge', text: 'ETIMEDOUT' });
+  assert.deepEqual(labels(sentence), { source: null, text: 'ETIMEDOUT' });
+});
+
+test('W11 nested diagnostic fix leaves the pinned disabled drawer and bridge unchanged', t => {
+  const base = 'da7a8f580306f67f7afacea3f47babac02c8ad40';
+  const fixed = '0745e5381aaf675d1a814da8fff86b62e8d84796';
+  const js = 'overlay/JS/eg-desk-surface.uc.js';
+  try {
+    for (const rel of [js, 'helper/codex-bridge-server.mjs', 'helper/egdesk-real-engine-check.mjs']) {
+      assert.equal(gitShow(fixed, rel), gitShow(base, rel));
+    }
+    for (const ref of [base, fixed]) {
+      const stateInit = { codex: { get error() { throw Error('diagnostics read while off'); } } };
+      const rt = createSurfaceRuntime({ surface: gitShow(ref, js), stateInit });
+      assert.deepEqual(rt.api.bridgeUnifiedDebugDrawerField({ capabilities: {} }), {});
+      assert.equal(rt.api.openUnifiedDebugDrawer({ tab: 'diagnostics' }), false);
+      assert.equal(rt.document.getElementById('egd-unified-debug-drawer'), null);
+    }
+  } catch (error) { if (error?.code === 'EGUARD') return t.skip('git blocked by gate-d'); throw error; }
 });
