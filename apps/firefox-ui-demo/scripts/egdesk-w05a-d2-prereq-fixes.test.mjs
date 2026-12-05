@@ -47,7 +47,7 @@ const REPO_ROOT = path.resolve(APP_DIR, '../..');
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
 
 const BASE_COMMIT = 'c4c5e2ab5ebc5e821f32bfed91caf5ea8ac9df43';
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = '37e3707b6e2e6976a4f546bd5fc905a98e0e8ae8';
 
 const SAMPLE_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
