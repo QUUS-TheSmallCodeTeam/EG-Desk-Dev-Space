@@ -13325,6 +13325,350 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-FLAG-END EGDESK_AGENT_ONSITE_PRESENCE */
 
+/* EGD-FLAG-BEGIN EGDESK_AMBIENT_DESK_CHROME */
+/* W5 (flag EGDESK_AMBIENT_DESK_CHROME, root class egd-ambient-desk-chrome, default off):
+   Breathing 4-edge desk chrome quieting (fixed positions, 0.62-0.72 opacity floor while working
+   in a card, 150ms crisp wake on hover/focus, 1.0 in high-contrast/forced-colors), primary vs
+   secondary dock and topbar icon hierarchy, Board switcher popup right-edge overflow fix,
+   left-rail overlap quietness, M1-M9 state hierarchy unification, and dark-mode edge rings.
+   Tokens only: no color or opacity literals in rules, no backdrop-filter, no bounce easing. */
+:root.egd-ambient-desk-chrome {
+  --egd-ambient-dur-wake: 150ms;
+  --egd-ambient-dur-rest: 180ms;
+  --egd-ambient-ease: cubic-bezier(.2, .8, .2, 1);
+  --egd-ambient-opacity-full: 1;
+  --egd-ambient-opacity-bar: 0.72;
+  --egd-ambient-opacity-rest: 0.7;
+  --egd-ambient-opacity-zoom-rest: 0.68;
+  --egd-ambient-opacity-yield: 0.64;
+  --egd-ambient-opacity-secondary: 0.72;
+  --egd-ambient-opacity-secondary-rest: 0.62;
+  --egd-ambient-divider: color-mix(in srgb, var(--egd-on-surface) 10%, transparent);
+  --egd-ambient-ink-contact: color-mix(in srgb, var(--egd-avatar-ink) 14%, transparent);
+  --egd-ambient-ink-soft: color-mix(in srgb, var(--egd-avatar-ink) 20%, transparent);
+  --egd-ambient-ink-deep: color-mix(in srgb, var(--egd-avatar-ink) 32%, transparent);
+  --egd-ambient-rim-light: color-mix(in srgb, var(--egd-surface-elevated) 55%, transparent);
+  --egd-ambient-dark-ring: transparent;
+  --egd-ambient-dark-rim: var(--egd-ambient-rim-light);
+  --egd-ambient-dark-card-edge: color-mix(in srgb, var(--egd-wood-line) 28%, transparent);
+  --egd-ambient-dark-chrome-ring: color-mix(in srgb, var(--egd-on-surface) 12%, transparent);
+  --egd-ambient-rail-shadow-rest: inset 0 1px 0 var(--egd-ambient-dark-rim), 0 1px 2px var(--egd-ambient-ink-contact);
+  --egd-ambient-rail-shadow-wake: inset 0 1px 0 var(--egd-ambient-dark-rim), 0 1px 2px var(--egd-ambient-ink-contact), 0 12px 26px -14px var(--egd-ambient-ink-deep);
+  --egd-ambient-chrome-shadow-rest: inset 0 1px 0 var(--egd-ambient-dark-rim), 0 0 0 1px var(--egd-ambient-dark-chrome-ring), 0 2px 8px -4px var(--egd-ambient-ink-soft);
+  --egd-ambient-chrome-shadow-wake: inset 0 1px 0 var(--egd-ambient-dark-rim), 0 0 0 1px var(--egd-ambient-dark-chrome-ring), 0 2px 4px var(--egd-ambient-ink-contact), 0 16px 36px -12px var(--egd-ambient-ink-deep);
+  --egd-ambient-selected-edge: color-mix(in srgb, var(--egd-card-selection) 64%, var(--egd-surface-elevated));
+  --egd-ambient-selected-line: color-mix(in srgb, var(--egd-card-selection) 68%, transparent);
+  --egd-ambient-active-line: var(--egd-card-selection);
+  --egd-ambient-active-halo: color-mix(in srgb, var(--egd-card-selection) 16%, transparent);
+  --egd-ambient-working-line: color-mix(in srgb, var(--egd-primary) 72%, transparent);
+  --egd-ambient-open-bg: color-mix(in srgb, var(--egd-on-surface) 10%, var(--egd-topbar));
+  --egd-ambient-open-border: color-mix(in srgb, var(--egd-on-surface) 22%, transparent);
+  --egd-ambient-active-head-tint: color-mix(in srgb, var(--egd-primary) 6%, var(--egd-surface-elevated));
+  --egd-ambient-active-head-note: color-mix(in srgb, var(--egd-primary) 6%, var(--egd-note-soft));
+  --egd-ambient-active-head-term: color-mix(in srgb, var(--egd-primary) 7%, color-mix(in srgb, var(--egd-terminal-ink) 9%, var(--egd-terminal-bg)));
+  --egd-ambient-fact-bg: color-mix(in srgb, var(--egd-on-surface) 6%, var(--egd-surface-elevated));
+  --egd-ambient-fact-border: color-mix(in srgb, var(--egd-on-surface) 18%, transparent);
+  --egd-ambient-current-row-bg: color-mix(in srgb, var(--egd-on-surface) 5%, var(--egd-surface-elevated));
+  --egd-ambient-current-row-border: color-mix(in srgb, var(--egd-on-surface) 16%, transparent);
+  --egd-ambient-link-underline: color-mix(in srgb, var(--egd-on-surface) 38%, transparent);
+}
+:root.egd-ambient-desk-chrome #egd-canvas-viewport {
+  --egd-ambient-k: max(1, 1 / var(--egd-camera-zoom, 1));
+  --egd-ambient-shadow-rest: 0 0 0 calc(1px * var(--egd-ambient-k)) var(--egd-ambient-dark-ring),
+    0 calc(1px * var(--egd-ambient-k)) calc(3px * var(--egd-ambient-k)) var(--egd-ambient-ink-contact),
+    0 calc(10px * var(--egd-ambient-k)) calc(24px * var(--egd-ambient-k)) calc(-8px * var(--egd-ambient-k)) var(--egd-ambient-ink-soft),
+    var(--egd-card-shadow);
+  --egd-ambient-shadow-selected: 0 0 0 calc(1px * var(--egd-ambient-k)) var(--egd-ambient-dark-ring),
+    0 calc(2px * var(--egd-ambient-k)) calc(7px * var(--egd-ambient-k)) var(--egd-ambient-ink-contact),
+    0 calc(16px * var(--egd-ambient-k)) calc(34px * var(--egd-ambient-k)) calc(-10px * var(--egd-ambient-k)) var(--egd-ambient-ink-soft),
+    var(--egd-card-shadow);
+  --egd-ambient-shadow-hover: 0 0 0 calc(1px * var(--egd-ambient-k)) var(--egd-ambient-dark-ring),
+    0 calc(4px * var(--egd-ambient-k)) calc(12px * var(--egd-ambient-k)) var(--egd-ambient-ink-contact),
+    0 calc(24px * var(--egd-ambient-k)) calc(48px * var(--egd-ambient-k)) calc(-12px * var(--egd-ambient-k)) var(--egd-ambient-ink-deep),
+    var(--egd-card-shadow);
+  --egd-ambient-shadow-active: 0 0 0 calc(1px * var(--egd-ambient-k)) var(--egd-ambient-dark-ring),
+    0 0 0 calc(4px * var(--egd-ambient-k)) var(--egd-ambient-active-halo),
+    0 calc(8px * var(--egd-ambient-k)) calc(20px * var(--egd-ambient-k)) calc(-4px * var(--egd-ambient-k)) var(--egd-ambient-ink-soft),
+    0 calc(38px * var(--egd-ambient-k)) calc(74px * var(--egd-ambient-k)) calc(-16px * var(--egd-ambient-k)) var(--egd-ambient-ink-deep),
+    var(--egd-card-shadow-active);
+}
+
+/* ---- Dark mode subtle luminous rings for cards and 4-edge chrome (depth-and-nesting) ---- */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-egd-theme="light"]) :is(#egd-canvas-viewport, #egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator, #egd-agenda-switcher)[data-egd-ambient-chrome="on"] {
+    --egd-ambient-dark-ring: color-mix(in srgb, var(--egd-on-surface) 16%, transparent);
+    --egd-ambient-dark-rim: color-mix(in srgb, var(--egd-on-surface) 14%, transparent);
+    --egd-ambient-dark-card-edge: color-mix(in srgb, var(--egd-on-surface) 20%, var(--egd-surface-elevated));
+    --egd-ambient-dark-chrome-ring: color-mix(in srgb, var(--egd-on-surface) 22%, transparent);
+  }
+}
+:root[data-egd-theme="dark"] :is(#egd-canvas-viewport, #egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator, #egd-agenda-switcher)[data-egd-ambient-chrome="on"] {
+  --egd-ambient-dark-ring: color-mix(in srgb, var(--egd-on-surface) 16%, transparent);
+  --egd-ambient-dark-rim: color-mix(in srgb, var(--egd-on-surface) 14%, transparent);
+  --egd-ambient-dark-card-edge: color-mix(in srgb, var(--egd-on-surface) 20%, var(--egd-surface-elevated));
+  --egd-ambient-dark-chrome-ring: color-mix(in srgb, var(--egd-on-surface) 22%, transparent);
+}
+
+/* ---- 4-edge breathing chrome: fixed positions, softer opacity & shadow while working in a card ---- */
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] :is(#egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator) {
+  transition: opacity var(--egd-ambient-dur-wake) var(--egd-ambient-ease), box-shadow var(--egd-ambient-dur-wake) var(--egd-ambient-ease), border-color var(--egd-ambient-dur-wake) var(--egd-ambient-ease);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator) {
+  border-color: var(--egd-ambient-dark-chrome-ring);
+  box-shadow: var(--egd-ambient-chrome-shadow-wake);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail {
+  border-bottom-color: var(--egd-ambient-dark-chrome-ring);
+  box-shadow: var(--egd-ambient-rail-shadow-wake);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail :is(.egd-rail-icon, .egd-rail-search, .egd-resource-gadget) {
+  transition: opacity var(--egd-ambient-dur-wake) var(--egd-ambient-ease), background-color var(--egd-ambient-dur-wake) var(--egd-ambient-ease), color var(--egd-ambient-dur-wake) var(--egd-ambient-ease), box-shadow var(--egd-ambient-dur-wake) var(--egd-ambient-ease);
+}
+
+/* Card-working ambient rest: lower visual volume while keeping fixed place and minimum readable floor */
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) :is(#egd-preset-bag, #egd-dock):not(:hover, :focus-within, :has([aria-expanded="true"])) {
+  opacity: var(--egd-ambient-opacity-rest);
+  box-shadow: var(--egd-ambient-chrome-shadow-rest);
+  transition: opacity var(--egd-ambient-dur-rest) var(--egd-ambient-ease), box-shadow var(--egd-ambient-dur-rest) var(--egd-ambient-ease);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) #egd-zoom-indicator:not(:hover, :focus-within) {
+  opacity: var(--egd-ambient-opacity-zoom-rest);
+  box-shadow: var(--egd-ambient-chrome-shadow-rest);
+  transition: opacity var(--egd-ambient-dur-rest) var(--egd-ambient-ease), box-shadow var(--egd-ambient-dur-rest) var(--egd-ambient-ease);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator)[data-egd-ambient-overlap="true"]:not(:hover, :focus-within, :has([aria-expanded="true"])) {
+  opacity: var(--egd-ambient-opacity-yield);
+  box-shadow: var(--egd-ambient-chrome-shadow-rest);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:not(:hover, :focus-within, :has([aria-expanded="true"])) {
+  box-shadow: var(--egd-ambient-rail-shadow-rest);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:not(:hover, :focus-within, :has([aria-expanded="true"])) .egd-rail-right .egd-rail-icon:not(.egd-rail-save-btn, :disabled, [aria-disabled="true"]),
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:not(:hover, :focus-within, :has([aria-expanded="true"])) .egd-rail-right .egd-resource-gadget,
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:not(:hover, :focus-within, :has([aria-expanded="true"])) .egd-rail-search:not(:focus-within, .egd-rail-search-open) {
+  opacity: var(--egd-ambient-opacity-bar);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:not(:hover, :focus-within, :has([aria-expanded="true"])) .egd-rail-right .egd-rail-icon:is(.egd-rail-restore-btn, .egd-rail-close-agenda-btn, #egd-recovery-open):not(:disabled, [aria-disabled="true"]) {
+  opacity: var(--egd-ambient-opacity-secondary-rest);
+}
+
+/* Instant 150ms crisp wake on pointer hover, keyboard focus, or expanded menu */
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator):is(:hover, :focus-within, :has([aria-expanded="true"])) {
+  opacity: var(--egd-ambient-opacity-full);
+  box-shadow: var(--egd-ambient-chrome-shadow-wake);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:is(:hover, :focus-within, :has([aria-expanded="true"])) {
+  box-shadow: var(--egd-ambient-rail-shadow-wake);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:is(:hover, :focus-within, :has([aria-expanded="true"])) .egd-rail-right .egd-rail-icon:not(:disabled, [aria-disabled="true"]),
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:is(:hover, :focus-within, :has([aria-expanded="true"])) .egd-rail-right .egd-resource-gadget,
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:is(:hover, :focus-within, :has([aria-expanded="true"])) .egd-rail-search {
+  opacity: var(--egd-ambient-opacity-full);
+}
+
+/* ---- Primary vs secondary visual hierarchy: top-right auxiliary icons & bottom dock ---- */
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail .egd-rail-right .egd-rail-icon:is(.egd-rail-restore-btn, .egd-rail-close-agenda-btn, #egd-recovery-open):not(:hover, :focus-visible, [aria-expanded="true"], :disabled, [aria-disabled="true"]) {
+  color: var(--egd-on-surface-variant);
+  opacity: var(--egd-ambient-opacity-secondary);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail .egd-rail-right .egd-rail-icon:is(.egd-rail-restore-btn, .egd-rail-close-agenda-btn, #egd-recovery-open):is(:hover, :focus-visible, [aria-expanded="true"]):not(:disabled, [aria-disabled="true"]) {
+  color: var(--egd-on-surface);
+  opacity: var(--egd-ambient-opacity-full);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-dock .egd-dock-divider {
+  background: linear-gradient(180deg, transparent, var(--egd-ambient-divider), transparent);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-dock .egd-dock-btn {
+  transition: opacity var(--egd-ambient-dur-wake) var(--egd-ambient-ease), background-color var(--egd-ambient-dur-wake) var(--egd-ambient-ease), color var(--egd-ambient-dur-wake) var(--egd-ambient-ease), box-shadow var(--egd-ambient-dur-wake) var(--egd-ambient-ease);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-dock .egd-dock-btn:is([data-id="memo"], [data-id="terminal"], [data-kind="center"]:not(.egd-dock-btn-active), [data-id="trash"]):not(:hover, :focus-visible, :active, [aria-disabled="true"], :disabled) {
+  color: var(--egd-on-surface-variant);
+  opacity: var(--egd-ambient-opacity-secondary);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-dock .egd-dock-btn:is([data-id="chat"], [data-id="browser"], [data-id="create"], .egd-dock-btn-active):not([aria-disabled="true"], :disabled) {
+  color: var(--egd-on-surface);
+  opacity: var(--egd-ambient-opacity-full);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-dock .egd-dock-btn:is(:hover, :focus-visible, :active):not([aria-disabled="true"], :disabled) {
+  color: var(--egd-on-surface);
+  opacity: var(--egd-ambient-opacity-full);
+}
+
+/* ---- Board switcher popup: prevent right-edge button clipping (including Share button) ---- */
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-agenda-switcher {
+  width: min(416px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  border-color: var(--egd-ambient-dark-chrome-ring);
+  box-shadow: var(--egd-ambient-chrome-shadow-wake);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-agenda-switcher .egd-agenda-switch-head {
+  flex-wrap: wrap;
+  row-gap: 8px;
+  column-gap: 10px;
+  min-width: 0;
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-agenda-switcher .egd-agenda-switch-title {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-agenda-switcher .egd-agenda-switch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-agenda-switcher .egd-agenda-switch-actions .egd-agenda-switch-action {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---- State hierarchy M1-M9 unification & dark-mode card edge rings ---- */
+/* M1 + M6 + Dark ring: rest < multi-selected < hover < active front card */
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-canvas-card:not(.egd-entity-active, .egd-entity-selected, .egd-card-fullscreen, .egd-card-dragging) {
+  box-shadow: var(--egd-ambient-shadow-rest);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-canvas-card:not(.egd-memo-card, .egd-entity-active, .egd-entity-selected, .egd-card-fullscreen) {
+  border-color: var(--egd-ambient-dark-card-edge);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-canvas-card:hover:not(.egd-entity-active, .egd-entity-selected, .egd-card-fullscreen, .egd-card-dragging) {
+  box-shadow: var(--egd-ambient-shadow-hover);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-canvas-card.egd-entity-selected:not(.egd-entity-active, .egd-card-fullscreen, .egd-card-dragging) {
+  border-color: var(--egd-ambient-selected-edge);
+  outline: calc(1.5px / var(--egd-camera-zoom, 1)) solid var(--egd-ambient-selected-line);
+  outline-offset: 0;
+  box-shadow: var(--egd-ambient-shadow-selected);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-canvas-card.egd-entity-selected:hover:not(.egd-entity-active, .egd-card-fullscreen, .egd-card-dragging) {
+  box-shadow: var(--egd-ambient-shadow-hover);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-canvas-card.egd-entity-active:not(.egd-card-fullscreen, .egd-card-dragging) {
+  border-color: var(--egd-ambient-active-line);
+  outline: calc(2px / var(--egd-camera-zoom, 1)) solid var(--egd-ambient-active-line);
+  outline-offset: 0;
+  box-shadow: var(--egd-ambient-shadow-active);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-canvas-card > .egd-semantic-proxy {
+  border-color: var(--egd-ambient-dark-card-edge);
+}
+
+/* M2 + M3: unify task-working outline to dashed so it never collides with keyboard focus solid ring */
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-canvas-card[data-egd-task-working]:not(.egd-entity-active, .egd-entity-selected, .egd-card-fullscreen, :has(> .egd-agent-onsite)) {
+  outline: calc(2px / var(--egd-camera-zoom, 1)) dashed var(--egd-ambient-working-line);
+  outline-offset: calc(5px / var(--egd-camera-zoom, 1));
+}
+
+/* M4: consistent neutral pointer hover on chips, rows and buttons (never primary accent border on hover) */
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail .egd-rail-card-badge:hover,
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-agenda-switcher .egd-agenda-switch-trash-action:hover,
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-agenda-switcher .egd-agenda-switch-action:not(.egd-agenda-switch-action-primary):hover,
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-codex-new-message:hover,
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer button.egd-codex-answer-fold-toggle:hover,
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer button.egd-result-card-back:hover,
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-memo-missing button:hover,
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-memo-card .egd-desk-window-actions button:hover,
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer button.egd-memo-ask-send:hover:not(:disabled),
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-annotation-action:hover:not(:disabled) {
+  border-color: var(--egd-line-strong);
+  background: var(--egd-hover);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-preset-bag .egd-bag-add:hover {
+  border-color: var(--egd-line-strong) !important;
+  color: var(--egd-on-surface);
+  background: var(--egd-hover);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-codex-result-chip:hover {
+  border-color: var(--egd-line-strong) !important;
+  background: var(--egd-hover) !important;
+}
+
+/* M5: distinguish topbar Board switcher open state from pointer hover */
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail .egd-rail-switcher:hover {
+  background: var(--egd-hover);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail .egd-rail-switcher:is(.egd-rail-switcher-open, [aria-expanded="true"]) {
+  background: var(--egd-ambient-open-bg);
+  box-shadow: inset 0 0 0 1px var(--egd-ambient-open-border);
+}
+
+/* M7: unified active card header tint and header kind icon ink across card types */
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer :is(.egd-browser-card, .egd-file-card, .egd-ontology-card).egd-entity-active > .egd-card-header {
+  background: linear-gradient(180deg, var(--egd-ambient-active-head-tint), var(--egd-surface-elevated));
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-chat-card.egd-entity-active .egd-chat-card-header {
+  background: linear-gradient(180deg, var(--egd-ambient-active-head-tint), var(--egd-chat-paper));
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-memo-card.egd-entity-active > .egd-card-header {
+  background: linear-gradient(180deg, var(--egd-ambient-active-head-note), var(--egd-note));
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-terminal-card.egd-entity-active > .egd-card-header {
+  background: linear-gradient(180deg, var(--egd-ambient-active-head-term), var(--egd-terminal-bg));
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer :is(.egd-ontology-card, .egd-file-card, .egd-memo-card):is(.egd-entity-active, :hover, :focus-within) .egd-card-header .egd-window-kind-icon {
+  color: var(--egd-on-surface);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-terminal-card:is(.egd-entity-active, :hover, :focus-within) .egd-card-header .egd-window-kind-icon {
+  color: var(--egd-terminal-ink);
+}
+
+/* M8: calm resting fact badges without accent selection fill (keep primary dot for current Board) */
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail .egd-rail-card-badge {
+  border-color: var(--egd-ambient-fact-border);
+  background: var(--egd-ambient-fact-bg);
+  color: var(--egd-on-surface);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-agenda-switcher .egd-agenda-switch-row-current {
+  border-color: var(--egd-ambient-current-row-border);
+  background: var(--egd-ambient-current-row-bg);
+}
+
+/* M9: align inline links with quiet receipt links (body ink + soft underline at rest, crisp on hover/focus) */
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-codex-inline-link {
+  color: var(--egd-on-surface);
+  text-decoration-color: var(--egd-ambient-link-underline);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-codex-inline-link:is(:hover, :focus-visible) {
+  color: var(--egd-on-surface);
+  text-decoration-color: var(--egd-on-surface);
+}
+
+/* ---- Accessibility: high-contrast, forced-colors, and reduced-motion pair ---- */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-ambient-desk-chrome {
+    --egd-ambient-opacity-rest: 1;
+    --egd-ambient-opacity-bar: 1;
+    --egd-ambient-opacity-zoom-rest: 1;
+    --egd-ambient-opacity-yield: 1;
+    --egd-ambient-opacity-secondary: 1;
+    --egd-ambient-opacity-secondary-rest: 1;
+    --egd-ambient-selected-edge: var(--egd-card-selection);
+    --egd-ambient-selected-line: var(--egd-card-selection);
+    --egd-ambient-active-line: var(--egd-card-selection);
+    --egd-ambient-working-line: var(--egd-primary);
+    --egd-ambient-dark-card-edge: var(--egd-outline);
+    --egd-ambient-dark-ring: var(--egd-outline);
+    --egd-ambient-dark-chrome-ring: var(--egd-outline);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] :is(#egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator),
+  :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail :is(.egd-rail-icon, .egd-rail-search, .egd-resource-gadget),
+  :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-dock .egd-dock-btn {
+    transition: none;
+  }
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"] :is(#egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator),
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"] #egd-desk-rail :is(.egd-rail-icon, .egd-rail-search, .egd-resource-gadget),
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"] #egd-dock .egd-dock-btn {
+  transition: none;
+}
+/* EGD-FLAG-END EGDESK_AMBIENT_DESK_CHROME */
+
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
    over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is
