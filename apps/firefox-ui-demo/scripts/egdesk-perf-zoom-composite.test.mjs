@@ -18,9 +18,9 @@ import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const APP_PREFIX = 'apps/firefox-ui-demo/';
-const BASE_COMMIT = '29546ec57839c7a9a6eb8439ba54550d2e2fd80a';
+const BASE_COMMIT = 'a09d6ce6d31232cb1fc37b42a199af57378b5b95';
 // Pinned by the second commit of this work (the first commit is the implementation).
-const CANDIDATE_COMMIT = 'dd56338355a25efa598cc44661c53625b5ae7869';
+const CANDIDATE_COMMIT = '3f1cb6471a8ba1f65588280f70690d4e720b9d61';
 const SURFACE_REL = 'overlay/JS/eg-desk-surface.uc.js';
 const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css';
 const BRIDGE_REL = 'helper/codex-bridge-server.mjs';
@@ -89,7 +89,9 @@ function makeHarness(src, { look = true } = {}) {
       contains: c => rootClasses.has(c),
     },
   };
-  const document = new Proxy({ documentElement: root }, { get(target, prop) { counters.docAccess += 1; return target[prop]; } });
+  const visibility = new EventTarget();
+  const docState = { documentElement: root, hidden: false, addEventListener: visibility.addEventListener.bind(visibility), removeEventListener: visibility.removeEventListener.bind(visibility) };
+  const document = new Proxy(docState, { get(target, prop) { counters.docAccess += 1; return target[prop]; } });
   const win = {
     requestAnimationFrame: fn => { counters.rAF += 1; const id = nextId++; queue.push({ id, fn }); return id; },
     cancelAnimationFrame: id => { cancelled.add(id); },
@@ -115,6 +117,7 @@ function makeHarness(src, { look = true } = {}) {
   };
   return {
     api, state, log, clock, counters, classes, rootClasses, lookRef, win, viewport,
+    setHidden(hidden) { docState.hidden = hidden; visibility.dispatchEvent(new Event('visibilitychange')); },
     get frameNo() { return frameNo; },
     pending: () => queue.filter(item => !cancelled.has(item.id)).length,
     runOneFrame,
@@ -226,12 +229,12 @@ test('on: the zoom variable only ever holds a step of the log scale while glidin
   assert.ok(values.length >= 2);
   for (const v of values.slice(0, -1)) {
     const step = Math.round(Math.log(v) / Math.log(1.04));
-    assert.ok(Math.abs(v - Number(Math.pow(1.04, step).toFixed(4))) < 1e-9, `${v} is on the log scale`);
+    assert.ok(Math.abs(v - Math.pow(1.04, step)) < 1e-9, `${v} is on the log scale`);
   }
   assert.equal(values.at(-1), 0.2, 'the settled value is exact');
   assert.equal(h.api.value(1, h.api.step(1)), 1, 'zoom 100% maps to 1');
   assert.equal(h.api.step(1), 0);
-  for (const z of [0.2, 0.35, 0.5, 0.8, 1.7, 3]) assert.ok(Math.abs(h.api.value(z, h.api.step(z)) / z - 1) < 0.02, `step value of ${z} stays within 2%`);
+  for (const z of [0.01, 0.01213738, 0.03, 0.2, 0.35, 0.5, 0.8, 1.7, 3, 4]) assert.ok(Math.abs(h.api.value(z, h.api.step(z)) / z - 1) < 0.02, `step value of ${z} stays within 2%`);
   assert.equal(h.api.step(0), 0); assert.equal(h.api.step(NaN), 0);
   assert.equal(h.api.value(0, 0), 0);
 });
@@ -270,16 +273,22 @@ test('on: an immediate camera move during a glide (loop cancelled, apply() calle
 });
 
 test('on: turning the capability off or the look off mid-glide restores the plain path at once', () => {
-  for (const how of ['capability', 'look']) {
+  for (const how of ['capability', 'look', 'hidden']) {
     const h = makeHarness(currentSurface);
     h.api.bridge({ capabilities: { perfZoomComposite: true } });
     h.state.pan = { x: 0, y: 0 }; h.state.zoom = 1; h.state.panTarget = { x: 300, y: 100 }; h.state.zoomTarget = 0.3;
     h.win.requestAnimationFrame(h.api.animateToTargets);
     h.runOneFrame(); h.runOneFrame();
     assert.ok(h.classes.has('egd-camera-moving') && h.rootClasses.has('egd-perf-zoom-composite'));
-    if (how === 'capability') h.api.bridge({ capabilities: {} }); else { h.lookRef.on = false; h.api.sync(); }
+    assert.notEqual(Number(lastVar(h.log, '--egd-camera-zoom')), h.state.zoom);
+    if (how === 'capability') h.api.bridge({ capabilities: {} });
+    else if (how === 'hidden') h.setHidden(true);
+    else { h.lookRef.on = false; h.api.sync(); }
+    const exact = [h.state.pan.x + 'px', h.state.pan.y + 'px', String(h.state.zoom), '1'];
+    assert.deepEqual(CAMERA_VARS.map(name => lastVar(h.log, name)), exact, 'no subsequent frame needed');
+    assert.equal(h.log.filter(e => e.kind === 'layer-var').at(-1).value, String(SurfaceState.boardRegionLabelScale(h.state.zoom).scale));
     assert.equal(h.classes.size, 0, `${how}: moving class dropped`);
-    assert.equal(h.rootClasses.size, 0, `${how}: root class dropped`);
+    assert.equal(h.rootClasses.size, how === 'hidden' ? 1 : 0);
     h.log.length = 0;
     for (let i = 0; i < 60 && h.pending() > 0; i += 1) h.runOneFrame();
     const perFrame = new Map();
@@ -353,12 +362,12 @@ test('static guards: the CSS block sits before the look, is gated by the root cl
   const block = css.slice(begin, end);
   const code = block.replace(/\/\*[\s\S]*?\*\//g, '');
   const splitTop = text => { const out = []; let depth = 0, cur = ''; for (const ch of text) { if (ch === '(' || ch === '[') depth += 1; if (ch === ')' || ch === ']') depth -= 1; if (ch === ',' && depth === 0) { out.push(cur.trim()); cur = ''; } else cur += ch; } if (cur.trim()) out.push(cur.trim()); return out; };
-  const selectors = [...code.matchAll(/([^{}]+)\{/g)].flatMap(m => splitTop(m[1]));
+  const selectors = [...code.matchAll(/([^{}]+)\{([^{}]*)\}/g)].flatMap(m => splitTop(m[1]));
   assert.ok(selectors.length >= 4);
   for (const sel of selectors) assert.match(sel, /^:root\.egd-perf-zoom-composite/, `gated: ${sel}`);
   assert.ok(selectors.every(sel => sel.includes('.egd-camera-moving')), 'no resting style changes');
   assert.ok(selectors.some(sel => sel.includes('[data-egd-motion="reduce"]')), 'reduced-motion pair');
-  assert.deepEqual([...code.matchAll(/transition:\s*([^;]+);/g)].map(m => m[1]), ['transform 0.14s ease', 'none', 'none']);
+  assert.deepEqual([...code.matchAll(/transition:\s*([^;]+);/g)].map(m => m[1]), ['transform 0.14s ease', 'transform var(--egd-physics-dur-settle) var(--egd-physics-ease)', 'none', 'none']);
   assert.doesNotMatch(code, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(|oklch\(|color-mix\(/, 'no colour literals');
   assert.doesNotMatch(code, /contain:\s*[^;]*\b(layout|paint|strict|content)\b/, 'contain layout/paint would move fixed menus / clip badges');
   assert.doesNotMatch(code, /contain:/);
@@ -370,7 +379,7 @@ const stripJs = src => src
   .replace(/\n {2}\/\/ EGD-DESIGN-V9-PERFZOOMCOMPOSITE-JS-BEGIN[\s\S]*?\n {2}\/\/ EGD-DESIGN-V9-PERFZOOMCOMPOSITE-JS-END/, '')
   .split('\n').filter(line => !line.includes(TAG)).join('\n');
 const stripLines = src => src.split('\n').filter(line => !line.includes(TAG)).join('\n');
-const stripCss = src => src.replace(new RegExp(`\\n/\\* EGD-FLAG-BEGIN ${TAG} \\*/[\\s\\S]*?/\\* EGD-FLAG-END ${TAG} \\*/\\n`), '');
+const stripCss = src => src.replace(new RegExp(`\\n/\\* EGD-FLAG-BEGIN ${TAG} \\*/[\\s\\S]*?/\\* EGD-FLAG-END ${TAG} \\*/\\n`, 'g'), '');
 
 test('off path is byte-identical to the base commit once the flag blocks are taken out (git show, pinned commits)', () => {
   const diff = git(['diff', '--name-only', BASE_COMMIT, CANDIDATE_COMMIT]);
@@ -379,7 +388,9 @@ test('off path is byte-identical to the base commit once the flag blocks are tak
     `${APP_PREFIX}${CSS_REL}`,
     `${APP_PREFIX}${CHECK_REL}`,
     `${APP_PREFIX}${SURFACE_REL}`,
-  ].sort(), 'the implementation commit touches only the screen, the bridge capability line, the registry, and no other files');
+    `${APP_PREFIX}scripts/egdesk-perf-zoom-composite.test.mjs`,
+    `${APP_PREFIX}scripts/egdesk-round-m-off-path.test.mjs`,
+  ].sort(), 'the pinned runtime candidate contains only this flag and its original two tests');
   const pairs = [[SURFACE_REL, stripJs], [CSS_REL, stripCss], [BRIDGE_REL, stripLines], [CHECK_REL, stripLines]];
   for (const [rel, strip] of pairs) {
     const b = gitShowApp(BASE_COMMIT, rel);
@@ -398,4 +409,58 @@ test('off path is byte-identical to the base commit once the flag blocks are tak
     assert.deepEqual(after.log, before.log, sc.name);
     assert.equal(after.counters.docAccess, 0);
   }
+});
+
+// Measure the actual cascade, including every transition rule in the sheet, not just our block.
+import { browser, inspectCanvas } from './egdesk-zoom-cascade.support.mjs';
+test('full-sheet cascade across landmark, craft, rail and focus combinations; measured shadow restarts', { skip: browser ? false : 'set CHROME_BIN to an isolated headless Chromium executable' }, async t => {
+  const sc = SCENARIOS[0];
+  const oldCss = gitShowApp('dd56338355a25efa598cc44661c53625b5ae7869', CSS_REL);
+  const old = await inspectCanvas(oldCss, [], true);
+  assert.ok(old.failures.some(f => (f.mask & 1) && f.target.includes('egd-semantic-proxy') && f.value.includes('box-shadow')), 'the harness catches the reviewed landmark regression');
+  const off = await inspectCanvas(gitShowApp(BASE_COMMIT, CSS_REL), runScenario(baseSurface, sc, {}).log, false);
+  const on = await inspectCanvas(readCurrent(CSS_REL), runScenario(currentSurface, sc, { cap: true }).log, true);
+  assert.ok(on.landmarkRest && off.landmarkRest, 'the original 160 ms landmark rule is exercised');
+  assert.deepEqual(on.failures, []);
+  assert.equal(on.modes, 16 * 7);
+  assert.ok(on.matched > 1 && on.allRules > on.matched);
+  assert.ok(off.transitions > 0); assert.equal(on.transitions, 0);
+  assert.notEqual(on.shadow, 'none'); assert.equal(on.shadow, off.shadow);
+  t.diagnostic(`rendered: shadow transitions ${off.transitions} -> ${on.transitions}; ${on.allRules} transition rules, ${on.matched} matching selectors, ${on.modes} combinations`);
+});
+
+test('every active frame stays within two percent between the camera limits', () => {
+  for (const [from, to] of [[0.03, 0.01], [0.01, 0.03], [0.01, 4], [4, 0.01]]) {
+    const h = makeHarness(currentSurface);
+    h.api.bridge({ capabilities: { perfZoomComposite: true } });
+    h.state.zoom = from; h.state.zoomTarget = to;
+    h.win.requestAnimationFrame(h.api.animateToTargets);
+    let n = 0;
+    while (h.pending() && n++ < 400) {
+      h.runOneFrame();
+      assert.ok(Math.abs(Number(lastVar(h.log, '--egd-camera-zoom')) / h.state.zoom - 1) <= 0.02, `frame ${n} at ${h.state.zoom}`);
+    }
+    assert.equal(h.state.zoom, to);
+    assert.equal(lastVar(h.log, '--egd-camera-zoom'), String(to));
+  }
+});
+
+
+test('hiding freezes exact low zoom values; showing resumes the original glide without a capability refresh', () => {
+  const h = makeHarness(currentSurface);
+  h.api.bridge({ capabilities: { perfZoomComposite: true } });
+  h.state.zoom = 0.12; h.state.zoomTarget = 0.0237; h.state.panTarget = { x: 93.3, y: -48.9 };
+  h.win.requestAnimationFrame(h.api.animateToTargets);
+  h.runOneFrame(); h.runOneFrame();
+  h.setHidden(true);
+  assert.equal(lastVar(h.log, '--egd-wood-opacity'), String((h.state.zoom * 100 - 2) / 10));
+  assert.equal(h.log.filter(e => e.kind === 'layer-var').at(-1).value, String(1 / h.state.zoom));
+  assert.equal(h.classes.size, 0);
+  h.setHidden(false);
+  h.runOneFrame();
+  assert.ok(h.classes.has('egd-camera-moving'));
+  let frames = 0;
+  while (h.pending() && frames++ < 400) h.runOneFrame();
+  assert.equal(lastVar(h.log, '--egd-camera-zoom'), '0.0237');
+  assert.equal(h.classes.size, 0);
 });
