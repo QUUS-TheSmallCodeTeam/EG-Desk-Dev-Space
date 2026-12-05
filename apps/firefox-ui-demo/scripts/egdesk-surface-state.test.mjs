@@ -15893,7 +15893,7 @@ test('engine.status replaces the engine rows; a brief \'로그인 필요\' after
   assert.equal(debouncer.push('bad'), true);
   assert.equal(applied.at(-1), null, 'a malformed frame reads as unknown');
   assert.match(surfaceSource, /        case 'engine\.status':[\s\S]*?update\(\{ engines: \[\.\.\.codexRows, \.\.\.event\.engines\.filter\(row => row\.id === 'claude'\)\] \}\);[\s\S]*?engineStatus\.push\(event\.engines\);\n          return;/);
-  assert.match(surfaceSource, /apply: \(engines\) => update\(\{ engines \}\),/);
+  assert.match(surfaceSource, /apply: \(engines\) => update\(\{ engines, \.\.\.syncNativeContextFromEngines\(engines, state\.codex\) \}\),/);
   assert.equal(surfaceSource.match(/if \(!epochScope\.valid\(token\)\) return;\n {8,10}engineStatus\.cancel\(\);\n {8,10}const status = bridgeState\?\.auth \|\| state\.codex\.authStatus;/g)?.length, 2,
     'both /v1/state reads cancel a held row');
 });
