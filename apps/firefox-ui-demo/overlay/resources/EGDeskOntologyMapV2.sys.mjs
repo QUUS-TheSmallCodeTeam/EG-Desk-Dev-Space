@@ -1576,23 +1576,60 @@ function isBlockedMemoryId(blocked, raw) {
   return false;
 }
 
-function filterProhibitedGraph(graph, prohibitedIds) {
-  if (!graph || typeof graph !== 'object') return graph;
+function collectTransitiveProhibitedIds(graph, initialProhibitedIds = null) {
   const blocked = new Set();
-  if (prohibitedIds && typeof prohibitedIds[Symbol.iterator] === 'function') {
-    for (const id of prohibitedIds) {
-      const s = str(id);
+  const addBlocked = (...vals) => {
+    for (const v of vals) {
+      const s = str(v);
       if (s) blocked.add(s);
     }
+  };
+  if (initialProhibitedIds && typeof initialProhibitedIds[Symbol.iterator] === 'function') {
+    for (const id of initialProhibitedIds) addBlocked(id);
   }
+  if (!graph || typeof graph !== 'object') return blocked;
+  const collected = collectProhibitedRecords(graph);
+  for (const id of collected.ids) addBlocked(id);
+
+  const hasBlocked = (...vals) => vals.some((v) => isBlockedMemoryId(blocked, v));
+  const rawNodes = Array.isArray(graph.nodes) ? graph.nodes : [];
+  const rawSnapshots = Array.isArray(graph.snapshots) ? graph.snapshots : [];
+  const rawOccurrences = Array.isArray(graph.occurrences) ? graph.occurrences : [];
+
+  let prevSize = -1;
+  while (blocked.size !== prevSize) {
+    prevSize = blocked.size;
+    for (const n of rawNodes) {
+      if (!n || typeof n !== 'object') continue;
+      if (isProhibitedMemoryNode(n) || hasBlocked(n.id, n.subjectId, n.aboutConceptId, n.partId, n.targetId, n.snapshotId)) {
+        addBlocked(n.id);
+      }
+    }
+    for (const s of rawSnapshots) {
+      if (!s || typeof s !== 'object') continue;
+      if (isProhibitedMemoryNode(s) || hasBlocked(s.snapshotId, s.id, s.subjectId, s.rootRef, s.rootConceptId, s.conceptId)) {
+        addBlocked(s.snapshotId, s.id, s.rootRef);
+      }
+    }
+    for (const o of rawOccurrences) {
+      if (!o || typeof o !== 'object') continue;
+      if (isProhibitedMemoryNode(o) || hasBlocked(o.refId, o.id, o.conceptId, o.subjectId, o.snapshotId, o.parentRef)) {
+        addBlocked(o.refId, o.id);
+      }
+    }
+  }
+  return blocked;
+}
+
+export function filterProhibitedGraph(graph, prohibitedIds = null) {
+  if (!graph || typeof graph !== 'object') return graph;
+  const blocked = collectTransitiveProhibitedIds(graph, prohibitedIds);
   const hasBlocked = (...vals) => vals.some((v) => isBlockedMemoryId(blocked, v));
   const rawNodes = Array.isArray(graph.nodes) ? graph.nodes : [];
   const nodes = [];
   for (const n of rawNodes) {
     if (!n || typeof n !== 'object') continue;
     if (isProhibitedMemoryNode(n) || hasBlocked(n.id, n.subjectId, n.aboutConceptId, n.partId, n.targetId, n.snapshotId)) {
-      const s = str(n.id);
-      if (s) blocked.add(s);
       continue;
     }
     nodes.push(str(n.supersededBy) && hasBlocked(n.supersededBy) ? { ...n, supersededBy: null } : n);
@@ -1602,10 +1639,6 @@ function filterProhibitedGraph(graph, prohibitedIds) {
   for (const s of rawSnapshots) {
     if (!s || typeof s !== 'object') continue;
     if (isProhibitedMemoryNode(s) || hasBlocked(s.snapshotId, s.id, s.subjectId, s.rootRef, s.rootConceptId, s.conceptId)) {
-      for (const dropped of [s.snapshotId, s.id, s.rootRef]) {
-        const k = str(dropped);
-        if (k) blocked.add(k);
-      }
       continue;
     }
     snapshots.push(s);
@@ -1615,12 +1648,15 @@ function filterProhibitedGraph(graph, prohibitedIds) {
   for (const o of rawOccurrences) {
     if (!o || typeof o !== 'object') continue;
     if (isProhibitedMemoryNode(o) || hasBlocked(o.refId, o.id, o.conceptId, o.subjectId, o.snapshotId, o.parentRef)) {
-      const k = str(o.refId || o.id);
-      if (k) blocked.add(k);
       continue;
     }
     occurrences.push(o);
   }
+  const filteredFacts = Array.isArray(graph.facts)
+    ? graph.facts.filter((f) => f && typeof f === 'object'
+      && !isProhibitedMemoryNode(f)
+      && !hasBlocked(f.id, f.factId, f.nodeId, f.subjectId, f.aboutConceptId, f.partId, f.targetId, f.snapshotId))
+    : undefined;
   const edges = (Array.isArray(graph.edges) ? graph.edges : [])
     .filter((e) => e && typeof e === 'object'
       && !isProhibitedMemoryNode(e)
@@ -1685,6 +1721,7 @@ function filterProhibitedGraph(graph, prohibitedIds) {
     snapshots,
     occurrences,
     membrainLog,
+    ...(filteredFacts ? { facts: filteredFacts } : {}),
     ...(filteredLint ? { lint: filteredLint } : {}),
     prohibitions: [],
     doNotRemember: [],
@@ -1812,21 +1849,24 @@ function isInternalMemoryTypeLabel(label, item = null) {
   return false;
 }
 
-function buildUsedMemoryGraphIndex(graph) {
+function buildUsedMemoryGraphIndex(graph, prohibitedIds = null) {
   if (!graph || typeof graph !== 'object') return null;
+  const safeGraph = filterProhibitedGraph(graph, prohibitedIds);
   const nodesById = new Map();
-  for (const node of Array.isArray(graph.nodes) ? graph.nodes : []) {
+  for (const node of Array.isArray(safeGraph.nodes) ? safeGraph.nodes : []) {
     if (node && typeof node === 'object' && str(node.id)) nodesById.set(str(node.id), node);
   }
   const snapshotsById = new Map();
-  for (const snap of Array.isArray(graph.snapshots) ? graph.snapshots : []) {
+  for (const snap of Array.isArray(safeGraph.snapshots) ? safeGraph.snapshots : []) {
     if (snap && typeof snap === 'object' && str(snap.snapshotId)) snapshotsById.set(str(snap.snapshotId), snap);
   }
   return { nodesById, snapshotsById };
 }
 
-function resolveUsedMemoryLabel(item, { nodeId = '', snapshotId = '', isInternalMeta = false, graphIndex = null } = {}) {
+function resolveUsedMemoryLabel(item, { nodeId = '', snapshotId = '', isInternalMeta = false, graphIndex = null, blocked = null } = {}) {
   if (isInternalMeta) return '';
+  const isBlocked = (v) => Boolean(blocked && isBlockedMemoryId(blocked, v));
+  if (isBlocked(item?.subjectId) || isBlocked(nodeId) || isBlocked(snapshotId)) return '';
   const candidates = [
     item.displayTitle,
     item.memoryTitle,
@@ -1849,19 +1889,27 @@ function resolveUsedMemoryLabel(item, { nodeId = '', snapshotId = '', isInternal
   if (graphIndex) {
     if (snapshotId && graphIndex.snapshotsById.has(snapshotId)) {
       const snap = graphIndex.snapshotsById.get(snapshotId);
-      candidates.push(snap.label);
-      const subj = str(snap.subjectId) ? graphIndex.nodesById.get(str(snap.subjectId)) : null;
-      if (subj) candidates.push(subj.label);
+      if (!isBlocked(snap.subjectId)) {
+        candidates.push(snap.label);
+        const subj = str(snap.subjectId) ? graphIndex.nodesById.get(str(snap.subjectId)) : null;
+        if (subj && !isBlocked(subj.id) && !isBlocked(subj.subjectId) && !isBlocked(subj.snapshotId)) {
+          candidates.push(subj.label);
+        }
+      }
     }
     if (nodeId && !isInternalMeta && graphIndex.nodesById.has(nodeId)) {
       const node = graphIndex.nodesById.get(nodeId);
-      candidates.push(node.label);
-      const nAttr = str(node.attribute);
-      const nVal = str(node.value);
-      if (nAttr && nVal) candidates.push(`${nAttr}: ${nVal}`);
-      else if (nVal) candidates.push(nVal);
-      const subj = str(node.subjectId) ? graphIndex.nodesById.get(str(node.subjectId)) : null;
-      if (subj) candidates.push(subj.label);
+      if (!isBlocked(node.subjectId) && !isBlocked(node.snapshotId)) {
+        candidates.push(node.label);
+        const nAttr = str(node.attribute);
+        const nVal = str(node.value);
+        if (nAttr && nVal) candidates.push(`${nAttr}: ${nVal}`);
+        else if (nVal) candidates.push(nVal);
+        const subj = str(node.subjectId) ? graphIndex.nodesById.get(str(node.subjectId)) : null;
+        if (subj && !isBlocked(subj.id) && !isBlocked(subj.subjectId) && !isBlocked(subj.snapshotId)) {
+          candidates.push(subj.label);
+        }
+      }
     }
   }
   for (const raw of candidates) {
@@ -1880,8 +1928,11 @@ function resolveUsedMemoryLabel(item, { nodeId = '', snapshotId = '', isInternal
  */
 export function extractUsedMemoriesFromRun(run, { prohibitedIds = null, graph = null } = {}) {
   if (!run || typeof run !== 'object') return [];
-  const blocked = prohibitedIds && typeof prohibitedIds.has === 'function' ? prohibitedIds : new Set(Array.isArray(prohibitedIds) ? prohibitedIds : []);
-  const graphIndex = buildUsedMemoryGraphIndex(graph);
+  const initialBlocked = prohibitedIds && typeof prohibitedIds[Symbol.iterator] === 'function'
+    ? prohibitedIds
+    : null;
+  const blocked = collectTransitiveProhibitedIds(graph, initialBlocked);
+  const graphIndex = buildUsedMemoryGraphIndex(graph, blocked);
   const rawItems = [];
   const activities = Array.isArray(run.activities) ? run.activities : [];
   const attachedRows = activities.filter((row) => row?.kind === 'decisionContext' && row.detail?.attached === true && Array.isArray(row.detail.items));
@@ -1897,6 +1948,7 @@ export function extractUsedMemoriesFromRun(run, { prohibitedIds = null, graph = 
     const rawId = str(item.id);
     let nodeId = str(item.nodeId || item.factId);
     let snapshotId = str(item.snapshotId);
+    const subjectId = str(item.subjectId);
     let kind = str(item.kind);
     if (!nodeId && rawId.startsWith(WORLD_LOOP_ONTOLOGY_PREFIX)) {
       nodeId = rawId.slice(WORLD_LOOP_ONTOLOGY_PREFIX.length);
@@ -1906,12 +1958,21 @@ export function extractUsedMemoriesFromRun(run, { prohibitedIds = null, graph = 
       if (!kind) kind = 'snapshot';
     }
     if (!nodeId && !snapshotId) continue;
-    if (isBlockedMemoryId(blocked, nodeId) || isBlockedMemoryId(blocked, snapshotId) || isBlockedMemoryId(blocked, rawId)) continue;
+    if (
+      isBlockedMemoryId(blocked, nodeId)
+      || isBlockedMemoryId(blocked, snapshotId)
+      || isBlockedMemoryId(blocked, rawId)
+      || isBlockedMemoryId(blocked, subjectId)
+    ) continue;
+    const graphNode = nodeId && graphIndex ? graphIndex.nodesById.get(nodeId) : null;
+    if (graphNode && (isBlockedMemoryId(blocked, graphNode.subjectId) || isBlockedMemoryId(blocked, graphNode.snapshotId))) continue;
+    const graphSnap = snapshotId && graphIndex ? graphIndex.snapshotsById.get(snapshotId) : null;
+    if (graphSnap && isBlockedMemoryId(blocked, graphSnap.subjectId)) continue;
     const dedupKey = nodeId ? `n:${nodeId}` : `s:${snapshotId}`;
     if (seen.has(dedupKey)) continue;
     seen.add(dedupKey);
     const isInternalMeta = Boolean(nodeId && !snapshotId && isInternalOntologyMetaId(nodeId));
-    const title = resolveUsedMemoryLabel(item, { nodeId, snapshotId, isInternalMeta, graphIndex });
+    const title = resolveUsedMemoryLabel(item, { nodeId, snapshotId, isInternalMeta, graphIndex, blocked });
     out.push({
       id: rawId || (nodeId ? `${WORLD_LOOP_ONTOLOGY_PREFIX}${nodeId}` : `${WORLD_LOOP_SNAPSHOT_PREFIX}${snapshotId}`),
       nodeId: nodeId || null,

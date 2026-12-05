@@ -6,6 +6,8 @@
 //   3) runtime     : Engine / MCP / Resource Status (P7 strict: unmeasured != 0, zero sensitive values)
 //   4) diagnostics : Recovery / Bridge Diagnostics (schemaMatch, connection, recent recovery/errors)
 
+import { collectProhibitedRecords, filterProhibitedGraph } from './EGDeskOntologyMapV2.sys.mjs';
+
 export const UNIFIED_DEBUG_DRAWER_FLAG = 'EGDESK_UNIFIED_DEBUG_DRAWER';
 export const UNIFIED_DEBUG_DRAWER_CAPABILITY = 'unifiedDebugDrawer';
 export const UNIFIED_DEBUG_DRAWER_ROOT_CLASS = 'egd-unified-debug-drawer';
@@ -187,7 +189,7 @@ const SENSITIVE_PATH_SEGMENT_KEY_RE = /^(?:token|tokens|secret|secrets|api[-_]?k
 const PRIVATE_MARKER_SOURCE = String.raw`(?:\[data-private\]|\[data-sensitive\]|data-private|data-sensitive|BROWSER_CARD_OPAQUE)`;
 const PRIVATE_MARKER_RE = new RegExp(PRIVATE_MARKER_SOURCE, 'gi');
 const PRIVATE_MARKER_TEST_RE = new RegExp(PRIVATE_MARKER_SOURCE, 'i');
-const SENSITIVE_INLINE_KEY_PATTERN = String.raw`[A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|api_?key|cookie|nonce|authorization|credential|bearer|private_?key)[A-Za-z0-9_.-]*`;
+const SENSITIVE_INLINE_KEY_PATTERN = String.raw`[A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|api[-_]?key|cookie|nonce|authorization|credential|bearer|private[-_]?key)[A-Za-z0-9_.-]*`;
 const MULTI_COOKIE_HEADER_RE = /\b((?:set-)?cookies?)\s*[:=]\s*([^\s,;'"`{}[\]]+(?:\s*;\s*(?:[^\s,;'"`{}[\]]+=[^\s,;'"`{}[\]]*|HttpOnly|Secure|Partitioned))+;?)/gi;
 const QUOTED_SENSITIVE_KV_RE = new RegExp(
   String.raw`(?:\\?["'` + '`' + String.raw`])?(` + SENSITIVE_INLINE_KEY_PATTERN + String.raw`)(?:\\?["'` + '`' + String.raw`])?\s*[:=]\s*(?:\\"(?:[^"\\]|\\.)*\\"|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|` + '`' + String.raw`(?:[^` + '`' + String.raw`\\]|\\.)*` + '`' + String.raw`)`,
@@ -525,7 +527,19 @@ function countOntologyGraphSubjects(graph) {
 
 export function buildOntologyDebugSection(input = {}) {
   const ont = input?.ontology && typeof input.ontology === 'object' ? input.ontology : {};
-  const graph = ont.graph && typeof ont.graph === 'object' ? ont.graph : null;
+  const rawGraph = ont.graph && typeof ont.graph === 'object' ? ont.graph : null;
+  const prohibited = rawGraph ? collectProhibitedRecords(rawGraph) : null;
+  const filteredGraph = rawGraph ? filterProhibitedGraph(rawGraph, prohibited.ids) : null;
+  const hadProhibited = Boolean(rawGraph && (
+    (prohibited?.ids?.size || 0) > 0
+    || (Array.isArray(rawGraph.nodes) && rawGraph.nodes.length !== filteredGraph.nodes.length)
+    || (Array.isArray(rawGraph.snapshots) && rawGraph.snapshots.length !== filteredGraph.snapshots.length)
+    || (Array.isArray(rawGraph.occurrences) && rawGraph.occurrences.length !== filteredGraph.occurrences.length)
+    || (Array.isArray(rawGraph.membrainLog) && rawGraph.membrainLog.length !== filteredGraph.membrainLog.length)
+    || (Array.isArray(rawGraph.facts) && rawGraph.facts.length !== (filteredGraph.facts?.length ?? 0))
+    || (Array.isArray(rawGraph.lint?.findings) && rawGraph.lint.findings.length !== (filteredGraph.lint?.findings?.length ?? 0))
+  ));
+  const graph = filteredGraph && hadProhibited ? { ...filteredGraph, counts: null } : filteredGraph;
   const model = ont.model && typeof ont.model === 'object' ? ont.model : null;
   const counts = (ont.counts && typeof ont.counts === 'object' ? ont.counts : null)
     || (model?.counts && typeof model.counts === 'object' ? model.counts : null)
