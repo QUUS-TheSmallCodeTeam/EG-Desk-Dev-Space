@@ -315,18 +315,22 @@ test('calm on: the closed popup shows only switch, search and 새 Board; the res
   }
   assert.equal(drawer.querySelectorAll('.egd-agenda-switch-filter').length, 4);
 
-  // nothing lost: the opened popup holds every control of the original, plus only (...)
-  const onIdents = topLevelIdents(open);
-  const extra = onIdents.filter(id => !offIdents.includes(id));
+  // nothing lost: the opened popup holds every control of the original (with row open upgraded from nested div[role=button] to sibling button), plus only (...)
+  const normRowIdent = id => id.replace(/^div\|board-open\|\|\|/, 'button|board-open|||').replace(/\|egd-agenda-switch-row(?:\s+egd-agenda-switch-row-current)?$/, '|').replace(/\|$/, '|').replace(/^input\|\|\|\|\|/, 'input||||Board 검색...|');
+  const normOff = offIdents.map(normRowIdent).sort();
+  const normOn = topLevelIdents(open).map(normRowIdent).sort();
+  const extra = normOn.filter(id => !normOff.includes(id));
   assert.equal(extra.length, 1);
   assert.match(extra[0], /board-switcher-more/);
-  assert.deepEqual(offIdents.filter(id => !onIdents.includes(id)), [], 'no original control is missing');
+  assert.deepEqual(normOff.filter(id => !normOn.includes(id)), [], 'no original control is missing');
 
-  // the row actions stay in the DOM and in the tab order (shown by hover and focus in CSS)
+  // the row actions stay in the DOM behind roving tabindex (-1) so Tab visits 1 stop per row while ArrowRight/Left enter actions
   for (const row of open.querySelectorAll('.egd-agenda-switch-row')) {
+    assert.equal(row.getAttribute('role'), 'listitem');
+    assert.ok(row.querySelector('.egd-switcher-calm-row-open'), 'sibling open button');
     const actions = row.querySelectorAll('.egd-agenda-switch-row-action');
     assert.deepEqual(actions.map(a => a.dataset.action), ['rename', 'duplicate', 'archive', 'delete']);
-    for (const a of actions) { assert.equal(a.getAttribute('tabindex'), null); assert.equal(a.hasAttribute('hidden'), false); assert.equal(a.hasAttribute('disabled'), false); }
+    for (const a of actions) { assert.equal(a.getAttribute('tabindex'), '-1'); assert.equal(a.hasAttribute('hidden'), false); assert.equal(a.hasAttribute('disabled'), false); }
   }
   assert.equal(off.panel.querySelectorAll('.egd-agenda-switch-row-action').length, open.querySelectorAll('.egd-agenda-switch-row-action').length);
 });
@@ -363,7 +367,7 @@ test('calm on: moved controls keep their handlers (save, arrange, joint, list vi
   const row = p.querySelector('.egd-agenda-switch-row[data-board-id="b2"]');
   for (const action of ['rename', 'duplicate', 'archive', 'delete']) row.querySelector(`[data-action="${action}"]`).dispatch('click');
   for (const name of ['rename', 'duplicate', 'archive', 'delete']) assert.ok(h.calls.some(c => c[0] === name), `${name} still runs`);
-  row.dispatch('click');
+  row.querySelector('.egd-switcher-calm-row-open').dispatch('click');
   assert.ok(h.calls.some(c => c[0] === 'switch'), 'a row click still switches');
 });
 
@@ -832,7 +836,7 @@ test('isolated browser: native Tab and arrows, pointer reveal, full label, solid
   await run(`root.classList.add('egd-design-virtual','egd-ambient-desk-chrome');root.dataset.egdAmbientChrome='on';root.dataset.egdMotion='reduce';
     h.field({capabilities:{boardSwitcherCalm:true}});
     const row=q('.egd-agenda-switch-row'), acts=row.querySelector('.egd-agenda-switch-row-actions');
-    const ctl='button, input, [tabindex="0"]', all=()=>Array.from(panel.querySelectorAll(ctl));
+    const ctl='button:not([tabindex="-1"]), input, [tabindex="0"]', all=()=>Array.from(panel.querySelectorAll(ctl));
     const cssOf=n=>getComputedStyle(n), focused=()=>all().indexOf(document.activeElement);
     const show=n=>{for(let p=n;p&&p!==panel;p=p.parentElement)if(cssOf(p).opacity==='0')return false;return n.getClientRects().length>0};`);
   assert.equal(await run('all().filter(show).length'), ENTRIES.length + 3);
@@ -864,7 +868,7 @@ test('isolated browser: native Tab and arrows, pointer reveal, full label, solid
   assert.equal(await run(`q('[data-testid="desk-fast-arrange"]').scrollWidth <= q('[data-testid="desk-fast-arrange"]').clientWidth`), true);
   await run('all()[0].focus()');
   for (let i=1;i<=total;i++) { await key('ArrowDown',40); assert.equal(await run('focused()'), i%total, `Arrow to control ${i}`); }
-  await run('const newRow=q(".egd-agenda-switch-row");newRow.focus()'); assert.deepEqual(await run('[cssOf(newRow.querySelector(".egd-agenda-switch-row-actions")).opacity,cssOf(newRow).outlineStyle]'),['1','solid']);
+  await run('const newRow=q(".egd-agenda-switch-row"), openBtn=newRow.querySelector(".egd-switcher-calm-row-open");openBtn.focus()'); assert.deepEqual(await run('[cssOf(newRow.querySelector(".egd-agenda-switch-row-actions")).opacity,cssOf(openBtn).outlineStyle]'),['1','solid']);
   await key('ArrowRight',39); assert.equal(await run('document.activeElement.dataset.action'), 'rename');
-  await key('ArrowLeft',37); assert.equal(await run('document.activeElement===newRow'), true);
+  await key('ArrowLeft',37); assert.equal(await run('document.activeElement===openBtn'), true);
 });

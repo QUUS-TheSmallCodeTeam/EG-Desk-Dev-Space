@@ -2409,7 +2409,7 @@ export function buildLightweightPlaceSwitcherModel({
 /**
  * Pure keyboard navigation reducer for the lightweight Place Switcher.
  */
-export function placeSwitcherKeyAction(key, { index = -1, count = 0, query = '', moreOpen = false, shiftKey = false, editing = false } = {}) {
+export function placeSwitcherKeyAction(key, { index = -1, count = 0, query = '', moreOpen = false, rowMenuOpen = false, shiftKey = false, editing = false } = {}) {
   if (editing === true) return { action: 'none' };
   const n = Number.isInteger(count) && count > 0 ? count : 0;
   if (key === 'ArrowDown') return n > 0 ? { action: 'focus-row', index: index < 0 ? 0 : (index + 1) % n } : { action: 'none' };
@@ -2418,6 +2418,7 @@ export function placeSwitcherKeyAction(key, { index = -1, count = 0, query = '',
   if (key === 'End') return n > 0 ? { action: 'focus-row', index: n - 1 } : { action: 'none' };
   if (key === 'Enter' || key === ' ') return index >= 0 && index < n ? { action: 'open', index } : { action: 'none' };
   if (key === 'Escape') {
+    if (rowMenuOpen === true) return { action: 'close-row-menu' };
     if (moreOpen === true) return { action: 'close-more' };
     if (placeNormText(query)) return { action: 'clear-query' };
     return { action: 'close' };
