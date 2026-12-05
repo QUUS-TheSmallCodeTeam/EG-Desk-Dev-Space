@@ -26041,7 +26041,7 @@
             engineId, engines: state.codex.engines, auth: state.codex.authStatus, engineConfiguration: state.codex.engineConfiguration }));
           runtimeConfig.model = modelFields.model;
           runtimeConfig.effort = modelFields.effort;
-          if (!antigravityLiveSend) runtimeConfig.contextSnapshotIds = inputReferences.map(reference => reference.snapshotId);
+          runtimeConfig.contextSnapshotIds = antigravityLiveSend ? undefined : inputReferences.map(reference => reference.snapshotId);
           if (engineId === 'claude' && (inputReferences.length || token.claudePublishOnly === true)) runtimeConfig.expectedContextScope = token.expectedContextScope;
           // L85: a live (bounded) Claude send reads its captures through the MCP read tools only, never through a native Reader process; L84: a publish-only send carries the scope too
           runtimeConfig.contextCapabilities = antigravityLiveSend ? null

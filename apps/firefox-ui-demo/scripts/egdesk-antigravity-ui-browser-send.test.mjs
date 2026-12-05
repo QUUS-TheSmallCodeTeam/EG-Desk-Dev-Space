@@ -288,7 +288,7 @@ test('surface wiring & rules: BRIDGE_COMPOSITION has EGDESK_ENGINE_ANTIGRAVITY_M
   assert.match(surface, /const onCodexChange = \(\) => \{\n +refreshDecisionOnTurnEnd\(\);/)
   assert.ok(surface.includes('const antigravityLiveBrowser = ChatState.antigravityLiveBrowserCapable(state.codex.engines);'))
   assert.ok(surface.includes("const antigravityLiveSend = engineId === 'antigravity' && claudeBrowserPlan.live;"))
-  assert.ok(surface.includes('if (!antigravityLiveSend) runtimeConfig.contextSnapshotIds = inputReferences.map(reference => reference.snapshotId);'))
+  assert.ok(surface.includes('runtimeConfig.contextSnapshotIds = antigravityLiveSend ? undefined : inputReferences.map(reference => reference.snapshotId);'))
   assert.ok(surface.includes('if (!antigravityLiveSend) chatRequest.executionPolicy = { mode: \'browserBounded\' };'))
 })
 
