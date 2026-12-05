@@ -1393,14 +1393,24 @@ export function createBrowserToolService({ sendToUi, getOwnerKey, ownerKeyFor = 
     for (const card of binding.cards.values()) { card.observation = null; card.lastFill = null; card.noEffectClick = null }
     return cancelCards(binding)
   }
-  function reset() {
-    const pending = [...new Set([...bindings.values(), ...pendingBindings.values()])].flatMap(binding => {
-      binding.closed = true
-      return [cancelCards(binding)]
-    })
-    for (const answerId of [...bindings.keys(), ...pendingBindings.keys()]) closedRuns.add(answerId)
-    bindings.clear()
-    pendingBindings.clear()
+  function reset({ filter = null } = {}) {
+    const match = typeof filter === 'function'
+      ? (binding, answerId) => Boolean(filter(binding, answerId))
+      : () => true
+    const pending = []
+    const seen = new Set()
+    for (const map of [bindings, pendingBindings]) {
+      for (const [answerId, binding] of [...map]) {
+        if (!match(binding, answerId)) continue
+        closedRuns.add(answerId)
+        map.delete(answerId)
+        if (!seen.has(binding)) {
+          seen.add(binding)
+          binding.closed = true
+          pending.push(cancelCards(binding))
+        }
+      }
+    }
     return Promise.allSettled(pending)
   }
   return { prepare, specs, bind, adopt, dispatch, cancelRun, reset, procedureJournal }

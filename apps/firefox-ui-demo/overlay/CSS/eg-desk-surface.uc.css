@@ -13112,7 +13112,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   display: none !important;
 }
 /* M3: unified working dashed outline across all card kinds (Browser, File, Chat, Terminal, Memo) */
-:root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite[data-egd-onsite-state="working"]):not(.egd-entity-selected, .egd-entity-suggested, .egd-talkfx-pulse, .egd-card-fullscreen) {
+:root.egd-agent-onsite-presence #egd-canvas-layer .egd-canvas-card:has(> .egd-agent-onsite[data-egd-onsite-state="working"]):not(.egd-entity-selected, .egd-entity-suggested, .egd-talkfx-pulse, .egd-card-fullscreen) {
   outline: calc(2px / var(--egd-camera-zoom, 1)) dashed var(--egd-onsite-agent-line);
   outline-offset: calc(6px / var(--egd-camera-zoom, 1));
   animation-name: egd-onsite-breathe;
@@ -13121,7 +13121,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   animation-iteration-count: infinite;
 }
 /* Completion: gentle single border glow that recedes on its own */
-:root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite[data-egd-onsite-state="done"]):not(.egd-card-fullscreen) {
+:root.egd-agent-onsite-presence #egd-canvas-layer .egd-canvas-card:has(> .egd-agent-onsite[data-egd-onsite-state="done"]):not(.egd-card-fullscreen) {
   box-shadow: 0 0 0 calc(2px / var(--egd-camera-zoom, 1)) var(--egd-onsite-agent-line-soft), var(--egd-card-shadow);
   animation-name: egd-onsite-done-glow;
   animation-duration: 1800ms;
@@ -13130,12 +13130,12 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   animation-fill-mode: both;
 }
 /* Interrupted / failed: honest static border, never left in breathing working state */
-:root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite[data-egd-onsite-state="interrupted"]):not(.egd-entity-selected, .egd-card-fullscreen) {
+:root.egd-agent-onsite-presence #egd-canvas-layer .egd-canvas-card:has(> .egd-agent-onsite[data-egd-onsite-state="interrupted"]):not(.egd-entity-selected, .egd-card-fullscreen) {
   outline: calc(2px / var(--egd-camera-zoom, 1)) dotted var(--egd-warning);
   outline-offset: calc(5px / var(--egd-camera-zoom, 1));
   animation: none;
 }
-:root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite[data-egd-onsite-state="failed"]):not(.egd-entity-selected, .egd-card-fullscreen) {
+:root.egd-agent-onsite-presence #egd-canvas-layer .egd-canvas-card:has(> .egd-agent-onsite[data-egd-onsite-state="failed"]):not(.egd-entity-selected, .egd-card-fullscreen) {
   outline: calc(2px / var(--egd-camera-zoom, 1)) solid var(--egd-danger);
   outline-offset: calc(4px / var(--egd-camera-zoom, 1));
   animation: none;

@@ -20,6 +20,7 @@ import {
   isBlockedLiveCardUrl,
   sanitizeCardUrl,
 } from './antigravity-card-mcp-server.mjs'
+import { ANTIGRAVITY_ENGINE_PROFILE_ID } from './antigravity-engine-auth.mjs'
 
 export const ANTIGRAVITY_LIVE_OBSERVE_TIMEOUT_MS = 10_000
 export const ANTIGRAVITY_LIVE_MAX_CARDS = 4
@@ -104,8 +105,9 @@ export function createAntigravityLiveBrowserObserver({
   }
 
   const resolveOwnerKey = engineProfileId => {
+    const profileId = short(engineProfileId) ? engineProfileId : ANTIGRAVITY_ENGINE_PROFILE_ID
     try {
-      if (typeof ownerKeyFor === 'function') return ownerKeyFor(engineProfileId)
+      if (typeof ownerKeyFor === 'function') return ownerKeyFor(profileId)
       if (typeof getOwnerKey === 'function') return getOwnerKey()
       return null
     } catch {
@@ -140,6 +142,7 @@ export function createAntigravityLiveBrowserObserver({
     const validated = validateObserveSources(selectedSources, clientThreadId)
     if (!validated) return null
     const resolvedThreadId = short(clientThreadId) ? clientThreadId : validated[0].browserToolSelection.threadId
+    const resolvedProfileId = short(engineProfileId) ? engineProfileId : ANTIGRAVITY_ENGINE_PROFILE_ID
 
     const opaqueCards = []
     const observableSources = []
@@ -163,12 +166,12 @@ export function createAntigravityLiveBrowserObserver({
       if (!browserTransport.hasClient(browserTransportId)) {
         throw chatError('BROWSER_UI_UNAVAILABLE', 'The selected Browser UI stream is unavailable', 409)
       }
-      ownerKey = resolveOwnerKey(engineProfileId)
+      ownerKey = resolveOwnerKey(resolvedProfileId)
       try {
         preparedSelection = browserToolService.prepare({
           selectedSources: observableSources,
           ownerKey,
-          ...(engineProfileId ? { engineProfileId } : {}),
+          engineProfileId: resolvedProfileId,
         })
       } catch (error) {
         const failure = classifyPublicToolError(error, { browser: true })
@@ -179,7 +182,7 @@ export function createAntigravityLiveBrowserObserver({
     return {
       clientThreadId: resolvedThreadId,
       transportId: browserTransportId,
-      engineProfileId: engineProfileId || null,
+      engineProfileId: resolvedProfileId,
       ownerKey,
       preparedSelection,
       observableSources,

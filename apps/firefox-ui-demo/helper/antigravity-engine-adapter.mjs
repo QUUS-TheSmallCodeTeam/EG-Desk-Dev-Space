@@ -891,9 +891,22 @@ export function createAntigravityEngineAdapter(options = {}) {
       if (session.activeTurn) throw definite(chatError('RUN_IN_PROGRESS', 'This conversation already has an active turn', 409))
       const basePrompt = antigravityPromptBlocks(params)
       const requestedModel = checkedModel(params?.model)
+      const clientThreadId = typeof params?.clientThreadId === 'string' && params.clientThreadId
+        ? params.clientThreadId
+        : session.clientThreadId
+      const excludeLocalMessageId = typeof params?.excludeLocalMessageId === 'string' && params.excludeLocalMessageId
+        ? params.excludeLocalMessageId
+        : null
+      if (clientThreadId && !session.clientThreadId) session.clientThreadId = clientThreadId
 
       if (!session.proc || session.proc.exited) {
-        await this.resumeThread({ threadId, cwd: session.spec.cwd, model: requestedModel ?? session.spec.model, clientThreadId: session.clientThreadId })
+        await this.resumeThread({
+          threadId,
+          cwd: session.spec.cwd,
+          model: requestedModel ?? session.spec.model,
+          ...(clientThreadId ? { clientThreadId } : {}),
+          ...(excludeLocalMessageId ? { excludeLocalMessageId } : {}),
+        })
       }
       const proc = session.proc
       if (!proc || proc.exited) throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity process is not available'))

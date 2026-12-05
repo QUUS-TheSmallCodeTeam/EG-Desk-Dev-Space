@@ -415,19 +415,28 @@ export function createCodexBrowserToolProvider({ transport, getOwnerKey, ownerKe
       catch { return [] }
       finally { transport.unbindRun(run.runId); if (run.adoptedFrom) transport.unbindRun(run.adoptedFrom) }
     },
-    disconnect() {
+    disconnect({ filter = null } = {}) {
       pageExcerpts = new WeakMap()
       fixtureAttestations.clear()
       resetting++
-      const operation = service.reset()
-      void Promise.resolve(operation).catch(() => {}).finally(() => { for (const runId of transport.runs.keys()) transport.unbindRun(runId); resetting-- })
+      const operation = typeof filter === 'function' ? service.reset({ filter }) : service.reset()
+      void Promise.resolve(operation).catch(() => {}).finally(() => {
+        for (const [runId, entry] of [...transport.runs]) {
+          if (typeof filter !== 'function' || filter(entry, runId)) transport.unbindRun(runId)
+        }
+        resetting--
+      })
     },
-    reset() {
+    reset({ filter = null } = {}) {
       pageExcerpts = new WeakMap()
       fixtureAttestations.clear()
       resetting++
-      const operation = service.reset()
-      void Promise.resolve(operation).catch(() => {}).finally(() => { transport.reset(); resetting-- })
+      const operation = typeof filter === 'function' ? service.reset({ filter }) : service.reset()
+      void Promise.resolve(operation).catch(() => {}).finally(() => {
+        if (typeof filter === 'function') transport.reset({ filter })
+        else transport.reset()
+        resetting--
+      })
     },
   }
   return provider

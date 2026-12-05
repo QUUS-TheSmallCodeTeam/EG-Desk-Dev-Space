@@ -5787,7 +5787,7 @@
     try {
       if (!AgentOn) return null;
       agentOnOne ||= AgentOn.createAgentOn({
-        isOn: () => typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true,
+        isOn: () => typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true && !(typeof agentOnsitePresenceOn === 'function' && agentOnsitePresenceOn()),
         setTimer: (fn, ms) => window.setTimeout(fn, ms), clearTimer: id => window.clearTimeout(id),
         face: (avatar, name) => codexMessageAvatarFace(avatar, name),
         make: spec => el('span', { class: spec.className, role: 'img', 'aria-label': spec.name, title: spec.name, style: 'display: none', data: { testid: 'card-agent-on' } },
@@ -5797,9 +5797,17 @@
     } catch { return null; }
   }
   function agentOnBrowser(cardId, badgeView, identityView) {
+    if (typeof agentOnsitePresenceOn === 'function' && agentOnsitePresenceOn()) {
+      try { if (agentOnOne) agentOnOne.sync(document.getElementById(cardId), null); } catch {}
+      return false;
+    }
     try { return agentOn()?.sync(document.getElementById(cardId), AgentOn.browserFact(badgeView, identityView)) === true; } catch { return false; }
   }
   function agentOnFile(card, badge) {
+    if (typeof agentOnsitePresenceOn === 'function' && agentOnsitePresenceOn()) {
+      try { if (agentOnOne) agentOnOne.sync(card, null); } catch {}
+      return false;
+    }
     try { return agentOn()?.sync(card, AgentOn.fileFact(badge)) === true; } catch { return false; }
   }
   // EGD-DESIGN-V9-AGENTON-JS-END
