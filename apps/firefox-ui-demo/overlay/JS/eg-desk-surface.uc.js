@@ -16384,6 +16384,8 @@
       window.setTimeout(() => {
         try {
           for (const card of document.querySelectorAll('.egd-ontology-card')) {
+            if (on) card.dataset.ontologyHumanMap = 'true';
+            else if (card.dataset?.ontologyHumanMap !== undefined) delete card.dataset.ontologyHumanMap;
             if (card._ontologyGraph?.mapV2 === true) card._ontologyRender?.();
           }
         } catch { /* display only */ }
@@ -16965,6 +16967,20 @@
       return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height };
     } catch { return null; }
   }
+  function agentOnsiteVisibleCardRects() {
+    try {
+      const layer = document.getElementById('egd-canvas-layer');
+      if (!layer) return [];
+      const out = [];
+      for (const card of layer.querySelectorAll(':scope > .egd-canvas-card')) {
+        if (!card.isConnected || card.hidden || card.dataset?.closeState) continue;
+        const rect = card.getBoundingClientRect();
+        if (!(rect?.width > 0) || !(rect?.height > 0)) continue;
+        out.push({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height });
+      }
+      return out;
+    } catch { return []; }
+  }
   function agentOnsiteEdgeLayoutOptions(ctrl, edgeDotNodes = null) {
     const safe = safeViewportRect({ margin: 12 });
     const dock = agentOnsiteReadRect('egd-dock');
@@ -16988,6 +17004,7 @@
       avoidLeft: [zoom, bag].filter(Boolean),
       avoidRight: hud ? [hud] : [],
       avoidTop: rail ? [rail] : [],
+      avoidCards: agentOnsiteVisibleCardRects(),
     };
   }
   function agentOnsiteKeepBottomEdgeBesideDock(dots) {

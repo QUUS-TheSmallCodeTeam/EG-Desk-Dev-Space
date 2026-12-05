@@ -12412,7 +12412,121 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 /* W2 (EGDESK_ONTOLOGY_HUMAN_MAP, default off): calm, single-topic human memory card with
    past -> present -> future progression, responsive vertical timeline on narrow cards,
    unboxed hierarchy (whitespace + tone shift), and inline provenance jump.
-   Zero color literals, zero opacity literals, zero backdrop-filter, zero bounce. */
+   Zero color literals, zero opacity literals, zero backdrop-filter, zero bounce.
+   Dark-mode fix: un-shadow the legacy always-light .egd-ontology-card tokens so the W2
+   card (shell, header, tabs, 3-col/1-col timeline, provenance, and debug toggle view)
+   inherits the Desk theme tokens from :root in light, dark, high-contrast and forced-colors. */
+.egd-ontology-card[data-ontology-human-map="true"] {
+  --egd-surface: inherit;
+  --egd-surface-elevated: inherit;
+  --egd-primary: inherit;
+  --egd-primary-strong: inherit;
+  --egd-primary-container: inherit;
+  --egd-on-primary: inherit;
+  --egd-secondary: inherit;
+  --egd-outline: inherit;
+  --egd-outline-variant: inherit;
+  --egd-on-surface: inherit;
+  --egd-on-surface-variant: inherit;
+  --egd-wood: inherit;
+  --egd-wood-line: inherit;
+  --egd-wood-veil: inherit;
+  --egd-topbar: inherit;
+  --egd-account: inherit;
+  --egd-window-alt: inherit;
+  --egd-hover: inherit;
+  --egd-user-bubble: inherit;
+  --egd-focus-border: inherit;
+  --egd-avatar-bg: inherit;
+  --egd-chat-mine: inherit;
+  --egd-note: inherit;
+  --egd-note-soft: inherit;
+  --egd-note-line: inherit;
+  --egd-line-strong: inherit;
+  --egd-mark-stroke: inherit;
+  --egd-mark-fill: inherit;
+  --egd-mark-highlight: inherit;
+  --egd-region-line: inherit;
+  --egd-region-fill: inherit;
+  --egd-avatar-sage: inherit;
+  --egd-avatar-wood: inherit;
+  --egd-avatar-muted: inherit;
+  --egd-avatar-ink: inherit;
+  --egd-avatar-paper: inherit;
+  --egd-avatar-note: inherit;
+  --egd-danger: inherit;
+  --egd-danger-ink: inherit;
+  --egd-danger-line: inherit;
+  --egd-danger-bg: inherit;
+  --egd-warning: inherit;
+  --egd-warning-ink: inherit;
+  --egd-success: inherit;
+  --egd-success-ink: inherit;
+  --egd-success-bg: inherit;
+  --egd-shadow: inherit;
+  --egd-scrim: inherit;
+  --egd-chrome-shadow: inherit;
+  --egd-card-shadow: inherit;
+  --egd-card-shadow-active: inherit;
+  --egd-frosted-bg: inherit;
+  --egd-frosted-border: inherit;
+  --egd-frosted-shadow: inherit;
+  --egd-card-topband-bg: inherit;
+  --egd-card-toolbar-bg: inherit;
+  --egd-card-toolbar-bg-2: inherit;
+  --egd-card-hover-bg: inherit;
+  --egd-card-focus-ring: inherit;
+  --egd-chat-panel-bg: inherit;
+  --egd-chat-panel-bg-strong: inherit;
+  --egd-chat-layer-soft: inherit;
+  --egd-chat-layer-elevated: inherit;
+  --egd-chat-outline: inherit;
+  --egd-chat-outline-soft: inherit;
+  --egd-chat-accent-soft: inherit;
+  --egd-chat-accent-strong: inherit;
+  --egd-chat-shadow-soft: inherit;
+  --egd-font: inherit;
+  --egd-card-selection: inherit;
+  --egd-card-active-border: inherit;
+  --egd-card-active-ring: inherit;
+  --egd-card-hum-ring: inherit;
+  --egd-text-disabled: inherit;
+  --egd-pressed-veil: inherit;
+  color: var(--egd-on-surface);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-egd-theme="light"]) .egd-ontology-card[data-ontology-human-map="true"] {
+    color-scheme: dark;
+    color: var(--egd-on-surface);
+  }
+}
+:root[data-egd-theme="dark"] .egd-ontology-card[data-ontology-human-map="true"] {
+  color-scheme: dark;
+  color: var(--egd-on-surface);
+}
+:root[data-egd-theme="light"] .egd-ontology-card[data-ontology-human-map="true"] {
+  color-scheme: light;
+  color: var(--egd-on-surface);
+}
+.egd-ontology-card[data-ontology-human-map="true"] > .egd-ontology-header {
+  background: var(--egd-card-topband-bg);
+  border-bottom-color: var(--egd-outline-variant);
+}
+.egd-ontology-card[data-ontology-human-map="true"] .egd-ontology-header-lens {
+  color: var(--egd-on-surface-variant);
+}
+.egd-ontology-card[data-ontology-human-map="true"] .egd-ontology-stage {
+  background: var(--egd-surface);
+}
+.egd-ontology-card[data-ontology-human-map="true"] .egd-ontology-mapv2-layer-virtual > .egd-ontology-mapv2-layer-tag {
+  color: color-mix(in srgb, var(--egd-account) 40%, var(--egd-on-surface));
+}
+.egd-ontology-card[data-ontology-human-map="true"] .egd-ontology-mapv2-superseded {
+  opacity: initial;
+  color: var(--egd-on-surface-variant);
+  text-decoration: line-through;
+  text-decoration-color: var(--egd-outline);
+}
 .egd-ontology-human {
   position: absolute;
   inset: 0;
@@ -12630,7 +12744,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   text-decoration-color: var(--egd-outline);
 }
 .egd-ontology-human-contradicts {
-  box-shadow: inset 2px 0 0 var(--egd-warning);
+  box-shadow: inset 2px 0 0 var(--egd-warning-ink);
 }
 .egd-ontology-human-parts {
   display: flex;
@@ -12773,7 +12887,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 .egd-ontology-human-jump-btn {
   appearance: none;
   padding: 4px 12px;
-  border: 1px solid color-mix(in srgb, var(--egd-primary) 32%, transparent);
+  border: 1px solid color-mix(in srgb, var(--egd-primary) 70%, transparent);
   border-radius: 999px;
   background: color-mix(in srgb, var(--egd-primary) 10%, transparent);
   color: var(--egd-primary-strong);
@@ -12840,8 +12954,19 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   .egd-ontology-human-slice-present {
     border-color: var(--egd-primary);
   }
+  .egd-ontology-human-part {
+    border: 1px solid var(--egd-outline);
+  }
   .egd-ontology-human-jump-btn {
     border-color: var(--egd-primary);
+  }
+  .egd-ontology-card[data-ontology-human-map="true"] .egd-ontology-header-lens {
+    color: var(--egd-on-surface);
+  }
+  .egd-ontology-card[data-ontology-human-map="true"] .egd-ontology-mapv2-mini-badge {
+    background: var(--egd-surface);
+    border: 1px solid var(--egd-outline);
+    color: var(--egd-on-surface);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -13413,6 +13538,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* Off-screen edge directional cue integrated with .egd-edge-dot */
 :root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite] {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -13461,7 +13587,16 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   transform: translate(-100%, -50%);
 }
 :root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite][data-side="top"] {
+  height: 22px;
+  min-width: 24px;
+  padding: 1px 8px 1px 4px;
+  border-width: 1px;
   transform: translate(-50%, 0);
+}
+:root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite][data-side="top"] > .egd-edge-dot-agent-face {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
 }
 :root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite][data-side="bottom"] {
   transform: translate(-50%, -50%);
@@ -13489,7 +13624,8 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 @media (prefers-contrast: more), (forced-colors: active) {
   :root.egd-agent-onsite-presence .egd-canvas-card > .egd-agent-onsite,
-  :root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite] {
+  :root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite],
+  :root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite][data-side="top"] {
     border-width: 2px;
     border-color: var(--egd-on-surface);
   }
