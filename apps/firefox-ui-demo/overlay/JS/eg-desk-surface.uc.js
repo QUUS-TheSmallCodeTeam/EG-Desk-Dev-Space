@@ -17538,6 +17538,7 @@
   }
   function agentOnsiteKeepBottomEdgeBesideDock(dots) {
     agentOnsiteLastRawDots = null;
+    if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) return dots; // EGDESK_PERF_CAMERA_BATCH
     if (!agentOnsitePresenceOn()) return dots;
     agentOnsiteSyncAllBadgeInsets();
     if (!Array.isArray(dots) || !dots.length) return dots;
@@ -25958,6 +25959,14 @@
     return {};
   }
   let cameraBatchPrepare = null;
+  const cameraBatchLevels = new WeakMap(), cameraBatchWorldFonts = new WeakMap();
+  const cameraBatchHiddenClusters = new Set();
+  function cameraBatchLevel(entry, rect, zoom, semanticFont, detailWidth, detailHeight) {
+    const previous = cameraBatchLevels.get(entry) ?? entry.level;
+    const level = SurfaceState.surfaceSemanticLevel({ width: rect.width, height: rect.height, fontPx: semanticFont, previous, detailWidth, detailHeight });
+    return typeof zoomLandmarksLevelFor === 'function'
+      ? zoomLandmarksLevelFor({ card: entry.card, kind: entry.kind, level: previous }, level, { rect, zoom, semanticFont, detailWidth, detailHeight }) : level;
+  }
   function cameraBatchEdgeRects(cards) {
     const world = new Map(), screen = [], widthPx = window.innerWidth, heightPx = window.innerHeight;
     for (const card of cards) {
@@ -25972,70 +25981,102 @@
     }
     return { world, screen };
   }
+  function cameraBatchOnsiteDots(dots, safe, cards, nodes) {
+    if (!dots.length || !agentOnsitePresenceOn()) return dots;
+    const ctrl = agentOnsiteController();
+    const isOnsite = dot => dot?.type === 'view' && Boolean(ctrl?.edgeInfo(dot.id));
+    if (!dots.some(isOnsite)) return dots;
+    // Read existing badge sizes and chrome before the edge nodes are changed.
+    // New badges use the regular W4 size estimate until the next sample.
+    const sizes = new Map();
+    for (const dot of dots) {
+      const node = nodes.get(dot.key);
+      if (!node || node.dataset.side !== dot.side || !isOnsite(dot)) continue;
+      const r = node.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) sizes.set(dot.key, { width: r.width, height: r.height });
+    }
+    return AgentOn.layoutOnsiteEdgeDots(dots, {
+      isOnsite, measure: dot => sizes.get(dot.key), safe, avoidCards: cards,
+      viewport: { width: window.innerWidth, height: window.innerHeight }, dock: agentOnsiteReadRect('egd-dock'),
+      avoidLeft: [agentOnsiteReadRect('egd-zoom-indicator'), agentOnsiteReadRect('egd-preset-bag')].filter(Boolean),
+      avoidRight: [agentOnsiteReadRect('egd-hud', true)].filter(Boolean), avoidTop: [agentOnsiteReadRect('egd-desk-rail')].filter(Boolean),
+    });
+  }
   function cameraBatchEnd() {
     cameraBatchMoving = false;
+    for (const button of cameraBatchHiddenClusters) button.hidden = false;
+    cameraBatchHiddenClusters.clear();
     cameraBatchLastDots = -Infinity;
     if (cameraBatchAmbientPending) {
       cameraBatchAmbientPending = false;
       ambientChromeScheduleSync();
     }
   }
-  // The world layer already carries the camera transform. Keep the settled LOD
-  // and cluster membership while it moves; only visible proxies need sizing.
-  function cameraBatchPlan(entries, clusterButtons, screenRect, place, coarse) {
+  // Follow LOD hysteresis without committing interim access or thumbnail changes.
+  // Projections stay in their last committed mode until the exact render.
+  function cameraBatchPlan(entries, clusterButtons, screenRect, place, coarse, detailWidth, detailHeight) {
     const { zoom, pan } = state, width = window.innerWidth, height = window.innerHeight;
-    const size = coarse ? 44 : 36, writes = [], visibility = [], centers = new Map();
+    const size = coarse ? 44 : 36, writes = [], visibility = [], centers = new Map(), items = [];
     const grouped = new Set();
-    for (const button of clusterButtons.values()) for (const id of button._egdMembers || []) grouped.add(id);
     for (const entry of entries.values()) {
-      const { card, proxy, level } = entry;
-      if (!card.isConnected || (level !== 'outline' && level !== 'marker')) continue;
+      const { card, level } = entry;
+      if (!card.isConnected || !level) continue;
       const r = screenRect(card, zoom, pan);
-      if (level === 'marker') centers.set(card.id, { x: r.x + r.width / 2, y: r.y + r.height / 2 });
-      const inView = r.x + r.width >= 0 && r.y + r.height >= 0 && r.x <= width && r.y <= height;
-      const hidden = !inView || (level === 'marker' && grouped.has(card.id));
+      const font = zoom * Math.max(entry.bodyFontPx, cameraBatchWorldFonts.get(entry) || 0);
+      cameraBatchLevels.set(entry, cameraBatchLevel(entry, r, zoom, font, detailWidth, detailHeight));
+      if (level === 'detail') continue;
+      const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+      const marker = level === 'marker';
+      const x = marker ? cx - size / 2 : r.x, y = marker ? cy - size / 2 : r.y;
+      const inView = x + (marker ? size : r.width) >= 0 && y + (marker ? size : r.height) >= 0 && x <= width && y <= height;
+      items.push({ entry, r, x, y, marker, inView });
+      if (marker && inView) centers.set(card.id, { id: card.id, cx, cy, width: size, height: size });
+    }
+    for (const button of clusterButtons.values()) {
+      const ids = button._egdMembers || [], points = ids.map(id => centers.get(id)).filter(Boolean);
+      const intact = points.length > 1 && points.length === ids.length &&
+        SurfaceState.surfaceProximityClusters(points, coarse ? 56 : 42).some(group => group.length === ids.length);
+      if (!intact) {
+        if (!button.hidden) { visibility.push([button, true]); cameraBatchHiddenClusters.add(button); }
+        continue;
+      }
+      if (cameraBatchHiddenClusters.delete(button)) visibility.push([button, false]);
+      for (const id of ids) grouped.add(id);
+      const w = coarse ? 52 : 48, h = coarse ? 48 : 44;
+      const x = points.reduce((sum, p) => sum + p.cx, 0) / points.length;
+      const y = points.reduce((sum, p) => sum + p.cy, 0) / points.length;
+      writes.push([button, x - w / 2, y - h / 2, w, h, pan.x, pan.y, zoom]);
+    }
+    for (const { entry: { card, proxy }, r, x, y, marker, inView } of items) {
+      const hidden = !inView || grouped.has(card.id);
       if (proxy.hidden !== hidden) visibility.push([proxy, hidden]);
       if (hidden) continue;
-      if (level === 'marker') writes.push([proxy, r.x + (r.width - size) / 2, r.y + (r.height - size) / 2, size, size, r.x, r.y, zoom]);
+      if (marker) writes.push([proxy, x, y, size, size, r.x, r.y, zoom]);
       else {
         const tile = typeof looseGridUi !== 'undefined' && looseGridUi ? LooseGrid.looseTileRect(r) : r;
         writes.push([proxy, tile.x, tile.y, tile.width, tile.height, r.x, r.y, zoom]);
       }
-    }
-    for (const button of clusterButtons.values()) {
-      const points = button._egdMembers?.map(id => centers.get(id)).filter(Boolean);
-      if (!points?.length) continue;
-      const w = coarse ? 52 : 48, h = coarse ? 48 : 44;
-      const x = points.reduce((sum, p) => sum + p.x, 0) / points.length;
-      const y = points.reduce((sum, p) => sum + p.y, 0) / points.length;
-      writes.push([button, x - w / 2, y - h / 2, w, h, pan.x, pan.y, zoom]);
     }
     return () => {
       for (const [node, hidden] of visibility) node.hidden = hidden;
       for (const args of writes) place(...args);
     };
   }
-  function cameraBatchTick(settled, apply, renderDots) {
+  function cameraBatchTick(settled, renderDots) {
     if (settled || !cameraBatchEnabled || state.cardFullscreen?.cardId || state.codex?.briefingSession ||
         state.surface.initialBrowserFocus || state.surface.restoring || state.agenda.restoreInProgress || document.getElementById('egd-desk-minimap')) {
       if (cameraBatchMoving) cameraBatchEnd();
-      return false;
+      return;
     }
     cameraBatchMoving = true;
     cameraBatchInsideTick = true;
-    try {
-      const paint = cameraBatchPrepare?.();
-      const now = performance.now();
-      // W4 measures fitted badges after insertion. Keep their last exact layout
-      // instead of mixing those dependent passes with camera transform writes.
-      if (now - cameraBatchLastDots >= 96 && !agentOnsitePresenceOn()) {
-        cameraBatchLastDots = now;
-        renderDots();
-      }
-      paint?.();
-      apply();
-    } finally { cameraBatchInsideTick = false; }
-    return true;
+    const paint = cameraBatchPrepare?.();
+    const now = performance.now();
+    if (now - cameraBatchLastDots >= 80) {
+      cameraBatchLastDots = now;
+      renderDots();
+    }
+    paint?.();
   }
   // EGD-DESIGN-V9-CAMERABATCH-JS-END
   // EGD-DESIGN-V9-IDLEQUIET-JS-BEGIN (w-perf-a, flag EGDESK_IDLE_QUIET_POLLING / pref egdesk.perf.slowResourcePoll, capability idleQuietPolling, default off):
@@ -45333,6 +45374,11 @@
           detailWidth, detailHeight,
         });
         if (typeof zoomLandmarksLevelFor === 'function') level = zoomLandmarksLevelFor(entry, level, { rect, zoom, semanticFont, fullscreen: isCardFullscreen(card), detailWidth, detailHeight }); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
+        if (typeof cameraBatchEnabled !== 'undefined' && cameraBatchEnabled && entry.kind === 'browser') cameraBatchWorldFonts.set(entry, measuredFont ? projectedFont / zoom : 0); // EGDESK_PERF_CAMERA_BATCH
+        if (typeof cameraBatchLevels !== 'undefined' && cameraBatchLevels.has(entry)) { // CAMERA_BATCH_BEGIN
+          level = cameraBatchLevel(entry, rect, zoom, semanticFont, detailWidth, detailHeight);
+          cameraBatchLevels.delete(entry);
+        } // CAMERA_BATCH_END
         if (level !== entry.level) {
           const prevLevel = entry.level; // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
           entry.level = level;
@@ -45480,7 +45526,7 @@
       briefingPanel?._syncBriefingSemanticMarkers?.(activeBriefingMarkers, currentBriefingTargets);
     };
     syncEntries();
-    if (typeof cameraBatchPlan === 'function') cameraBatchPrepare = () => cameraBatchPlan(entries, clusterButtons, screenRect, place, coarsePointer?.matches); // EGDESK_PERF_CAMERA_BATCH
+    if (typeof cameraBatchPlan === 'function') cameraBatchPrepare = () => cameraBatchPlan(entries, clusterButtons, screenRect, place, coarsePointer?.matches, detailWidth, detailHeight); // EGDESK_PERF_CAMERA_BATCH
     state.renderSemanticProjections = render;
     state.refreshSemanticProjections = request;
     return {
@@ -45595,16 +45641,16 @@
         state.zoom = state.zoomTarget;
         if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled(); // EGDESK_ONTOLOGY_SINCE (default off)
       }
+      try { // EGDESK_PERF_CAMERA_BATCH
       if (typeof cameraBatchTick === 'function' && (cameraBatchEnabled || cameraBatchMoving)) { // CAMERA_BATCH_BEGIN
-        if (cameraBatchTick(settled, apply, () => {
+        cameraBatchTick(settled, () => {
           if (edgeDotsFrame) window.cancelAnimationFrame(edgeDotsFrame);
           renderEdgeDots();
-        })) {
-          frame = window.requestAnimationFrame(animateToTargets);
-          return;
-        }
+        });
       } // CAMERA_BATCH_END
+      // EGDESK_PERF_CAMERA_BATCH: shared pre-apply hook point, after layout reads.
       apply();
+      } finally { if (typeof cameraBatchInsideTick !== 'undefined' && cameraBatchInsideTick) cameraBatchInsideTick = false; } // EGDESK_PERF_CAMERA_BATCH
       if (!settled) frame = window.requestAnimationFrame(animateToTargets);
     };
     const scheduleAnimate = () => {
@@ -45793,6 +45839,7 @@
         if (batchRects) dots = ViewportExtras.edgeDotsAvoidCards(dots, { viewport: { width: window.innerWidth, height: window.innerHeight }, cards: batchRects.screen }); else // EGDESK_PERF_CAMERA_BATCH
         avoidCards();
         if (typeof agentOnsiteKeepBottomEdgeBesideDock === 'function') dots = agentOnsiteKeepBottomEdgeBesideDock(dots); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
+        if (batchRects) dots = cameraBatchOnsiteDots(dots, safe, batchRects.screen, edgeDotNodes); // EGDESK_PERF_CAMERA_BATCH
       }
       const live = new Set(dots.map(dot => dot.key));
       for (const [key, node] of edgeDotNodes) {
