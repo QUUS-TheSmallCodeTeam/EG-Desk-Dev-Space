@@ -10,6 +10,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs'
 import { ANTIGRAVITY_USER_MESSAGES } from '../helper/antigravity-acp-translate.mjs'
@@ -31,7 +32,7 @@ const BASE_COMMIT = 'fb7e691576d99d90a3034a4bce28f8911b927d7d'
 const CANDIDATE_COMMIT = process.env.EGDESK_ENGINE_ANTIGRAVITY_S2_BUGS_COMMIT || '0a68385e4df8add3ba2d14750287b805ace15b98'
 
 function gitShow(ref, relPath) {
-  return execFileSync('git', ['show', `${ref}:${path.posix.join(APP_REL, relPath)}`], {
+  return execGitSyncCached(['show', `${ref}:${path.posix.join(APP_REL, relPath)}`], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
     maxBuffer: 1 << 28,

@@ -9,6 +9,7 @@ import { undo180 } from './egdesk-design-undo-tokens180.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
@@ -39,7 +40,7 @@ const mediaAt = bare.indexOf(MEDIA), mediaEnd = bare.lastIndexOf('}');
 const rules = [...parse(bare.slice(0, mediaAt), false), ...parse(bare.slice(mediaAt + MEDIA.length, mediaEnd), true)];
 const rule = selector => { const found = rules.find(r => r.selectors.includes(selector)); assert.ok(found, selector); return found.decls; };
 const gitFile = (commit, rel) => {
-  try { return execFileSync('git', ['show', `${commit}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
+  try { return execGitSyncCached(['show', `${commit}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
   catch { return null; }
 };
 const V9_BLOCKS = /\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g;

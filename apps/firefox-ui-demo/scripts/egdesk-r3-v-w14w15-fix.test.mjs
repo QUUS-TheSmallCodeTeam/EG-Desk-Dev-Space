@@ -11,6 +11,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,7 +35,7 @@ function safeGit(args) {
   try {
     return {
       ok: true,
-      out: execFileSync('git', args, {
+      out: execGitSyncCached(args, {
         cwd: REPO_ROOT,
         encoding: 'utf8',
         maxBuffer: 1 << 28,

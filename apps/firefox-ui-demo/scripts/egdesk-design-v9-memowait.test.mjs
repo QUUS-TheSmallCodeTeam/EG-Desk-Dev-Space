@@ -8,6 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
@@ -28,7 +29,7 @@ const decl = rule => Object.fromEntries(rule.declarations);
 const ROOT = ':root.egd-design-virtual';
 const only = selector => { const hit = rules.filter(rule => rule.selectors.length === 1 && rule.selectors[0] === selector); assert.equal(hit.length, 1, selector); return hit[0]; };
 const show = (rel, commit) => {
-  try { return execFileSync('git', ['show', `${commit}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); }
+  try { return execGitSyncCached(['show', `${commit}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); }
   catch { return null; }
 };
 const dropV9 = src => src.replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '');

@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -13,7 +14,7 @@ const BASE = 'e1f78e77', LANE = process.env.EGD_TORNEDGE_COMMIT || '03bab2d8';
 const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css', JS_REL = 'overlay/JS/eg-desk-surface.uc.js';
 const read = rel => readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n');
 const css = read(CSS_REL), js = read(JS_REL);
-const show = (rev, rel) => { try { return execFileSync('git', ['show', `${rev}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); } catch { return null; } };
+const show = (rev, rel) => { try { return execGitSyncCached(['show', `${rev}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); } catch { return null; } };
 const BEGIN = '/* EGD-DESIGN-V9-TORNEDGE-BEGIN */', END = '/* EGD-DESIGN-V9-TORNEDGE-END */';
 const begin = css.indexOf(BEGIN), end = css.indexOf(END);
 const block = css.slice(begin, end + END.length);

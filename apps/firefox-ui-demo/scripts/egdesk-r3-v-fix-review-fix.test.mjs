@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath } from 'node:url';
 import * as MapV2 from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs';
 import * as Inspector from '../overlay/resources/EGDeskDebugInspector.sys.mjs';
@@ -538,7 +539,7 @@ function isGuardError(err) {
 
 function gitShow(ref, rel) {
   assert.match(ref, /^[0-9a-f]{8,40}$/, `ref must be a fixed commit hash, got ${ref}`);
-  return execFileSync('git', ['show', `${ref}:apps/firefox-ui-demo/${rel}`], {
+  return execGitSyncCached(['show', `${ref}:apps/firefox-ui-demo/${rel}`], {
     cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'],
   }).replace(/\r\n/g, '\n');
 }

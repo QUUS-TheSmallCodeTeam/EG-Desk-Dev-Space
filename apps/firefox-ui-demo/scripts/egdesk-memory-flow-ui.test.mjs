@@ -2,11 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import {execFileSync} from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import * as flowMapModule from '../overlay/resources/EGDeskMemoryFlow.sys.mjs'
 const rel='overlay/JS/eg-desk-surface.uc.js'
 const src=fs.readFileSync(new URL('../'+rel,import.meta.url),'utf8')
 test('off identity outside the flow section and guarded hooks (pinned lane vs base)',t=>{
- const git=(rev,file)=>{try{return execFileSync('git',['show',`${rev}:apps/firefox-ui-demo/${file}`],{encoding:'utf8',maxBuffer:32*1024*1024,stdio:['ignore','pipe','ignore']})}catch{return null}}
+ const git=(rev,file)=>{try{return execGitSyncCached(['show',`${rev}:apps/firefox-ui-demo/${file}`],{encoding:'utf8',maxBuffer:32*1024*1024,stdio:['ignore','pipe','ignore']})}catch{return null}}
  for(const file of [rel,'helper/codex-bridge-server.mjs']){
   const base=git('948bcf63',file),head=git('2cea93f2',file);if(!base||!head)return t.skip('lane or base absent')
   const clean=file===rel?head.replace(/^  \/\/ EGD-DESIGN-V9-FLOWMAP-JS-BEGIN[^]*?^  \/\/ EGD-DESIGN-V9-FLOWMAP-JS-END\n\n/m,'').replace(/^.*\/\/ FLOWMAP\n/gm,''):head.replace(/^const memoryFlowOn[^]*?^  : null\n/m,'').replace(/^.*(?:memoryFlowTalk|createMemoryFlowTalk).*\n/gm,'');assert.ok(clean===base,file)

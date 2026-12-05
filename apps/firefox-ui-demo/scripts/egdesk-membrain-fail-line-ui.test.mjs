@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -55,7 +56,7 @@ test('fresh window restores no failure, does not retry, and successful jobs stil
 })
 
 test('flag off: pinned waitAuto and receipt drawing match the base outside the single guarded branches', t => {
-  const git = args => execFileSync('git', args, { cwd: fileURLToPath(root), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 16 << 20 })
+  const git = args => execGitSyncCached(args, { cwd: fileURLToPath(root), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 16 << 20 })
   const base = '38f091d3', lane = '008aa440'
   try { for (const hash of [base, lane]) git(['cat-file', '-e', hash+'^{commit}']) } catch { return t.skip('pinned history unavailable') }
   const at = (hash, file) => git(['show', hash+':./'+file])

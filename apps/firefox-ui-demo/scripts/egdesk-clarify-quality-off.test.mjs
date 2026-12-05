@@ -4,6 +4,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -14,7 +15,7 @@ const DEFAULT_CANDIDATE = 'ddcf0bf4c3ce5839e714a570c40aae45efe7c02e'
 const app = 'apps/firefox-ui-demo'
 const helper = `${app}/helper`
 const cwd = fileURLToPath(new URL('../../..', import.meta.url))
-const git = args => execFileSync('git', args, { cwd, maxBuffer: 64 * 1024 * 1024 })
+const git = args => execGitSyncCached(args, { cwd, maxBuffer: 64 * 1024 * 1024 })
 
 const CHECKED_FILES = [
   'codex-chat-runtime.mjs',

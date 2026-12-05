@@ -12,6 +12,7 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import readline from 'node:readline'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs'
 import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs'
@@ -32,7 +33,7 @@ const BASE_COMMIT = 'd71a03d18b78cd4005535e6e5694d0144e29bb0d'
 const CANDIDATE_COMMIT = process.env.EGDESK_ENGINE_ANTIGRAVITY_NEXT_COMMIT || 'f9b8cb98b877ea6c47bb488fbb2bfd49caa9ecce'
 
 function gitShow(ref, relPath) {
-  return execFileSync('git', ['show', `${ref}:${path.posix.join(APP_REL, relPath)}`], {
+  return execGitSyncCached(['show', `${ref}:${path.posix.join(APP_REL, relPath)}`], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
     maxBuffer: 1 << 28,

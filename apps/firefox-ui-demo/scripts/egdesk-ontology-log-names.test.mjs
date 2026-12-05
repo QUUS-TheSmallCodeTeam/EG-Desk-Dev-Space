@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs'
@@ -119,7 +120,7 @@ test('the graph lacking the fact or the concept keeps the empty name; a scope th
 
 test('off identity: the lane only adds the helper and two hook lines to the window-log rows', t => {
   let base, lane
-  try { base = execFileSync('git', ['show', `${BASE}:apps/firefox-ui-demo/${ONT_REL}`], { cwd: appDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); lane = execFileSync('git', ['show', `${LANE}:apps/firefox-ui-demo/${ONT_REL}`], { cwd: appDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('commit not in this checkout') }
+  try { base = execGitSyncCached(['show', `${BASE}:apps/firefox-ui-demo/${ONT_REL}`], { cwd: appDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); lane = execGitSyncCached(['show', `${LANE}:apps/firefox-ui-demo/${ONT_REL}`], { cwd: appDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('commit not in this checkout') }
   const start = lane.indexOf('  // Lane CONFLICT3'), end = lane.indexOf('  function windowLogRows(')
   const without = lane.slice(0, start) + lane.slice(end)
   const strip = s => s.replace('factName?.target || ', '').split('\n').filter(l => !/factName/.test(l)).join('\n')

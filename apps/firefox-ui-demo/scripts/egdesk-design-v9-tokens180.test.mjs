@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -66,11 +67,11 @@ test('reduced motion still exists and wins by !important', () => {
 
 test('outside the edited blocks the stylesheet equals the base commit', (t) => {
   let base;
-  try { base = execFileSync('git', ['show', `${BASE_COMMIT}:apps/firefox-ui-demo/${CSS_REL}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
+  try { base = execGitSyncCached(['show', `${BASE_COMMIT}:apps/firefox-ui-demo/${CSS_REL}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
   catch { t.skip('base commit not in this checkout'); return; }
   // After the merge the working tree also carries other lanes: this lane's own commit is compared with the base (git show, never the working tree).
   let lane;
-  try { lane = execFileSync('git', ['show', `07257fdc:apps/firefox-ui-demo/${CSS_REL}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
+  try { lane = execGitSyncCached(['show', `07257fdc:apps/firefox-ui-demo/${CSS_REL}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
   catch { t.skip('lane commit not in this checkout'); return; }
   assert.equal(strip(lane), strip(base));
 });

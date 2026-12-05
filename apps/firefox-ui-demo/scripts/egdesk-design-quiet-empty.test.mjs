@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const BASE_COMMIT = '277e998c' // round n (Main): the first int/n commit with every flagged CSS in EGD-FLAG blocks
@@ -25,7 +26,7 @@ try {
   repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim()
   execFileSync('git', ['cat-file', '-e', `${BASE_COMMIT}^{commit}`], { cwd: repoRoot })
 } catch (error) { skipReason = `git or base commit ${BASE_COMMIT} not available` }
-const baseFile = rel => execFileSync('git', ['show', `${BASE_COMMIT}:${path.relative(repoRoot, path.join(appDir, rel))}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 })
+const baseFile = rel => execGitSyncCached(['show', `${BASE_COMMIT}:${path.relative(repoRoot, path.join(appDir, rel))}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 })
 
 // A node that records every write.
 const fakeNode = (text = '', attrs = {}) => {

@@ -11,6 +11,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import readline from 'node:readline';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
 import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
@@ -44,7 +45,7 @@ function commitExists(ref) {
 
 function gitShow(ref, relPath) {
   assert.match(ref, /^[0-9a-f]{40}$/, `ref must be a fixed 40-char commit SHA, got ${ref}`);
-  return execFileSync('git', ['show', `${ref}:${path.posix.join(APP_REL, relPath)}`], {
+  return execGitSyncCached(['show', `${ref}:${path.posix.join(APP_REL, relPath)}`], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
     maxBuffer: 1 << 28,

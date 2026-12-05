@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs'
 
 // Round o (lane LINTGO, flag EGDESK_ONTOLOGY_LINT): a lint finding about an existing concept is a quiet link that selects it inside the ontology window. Fake elements, fake fetch, no real window.
@@ -123,9 +124,9 @@ test('static: the link reuses the quiet link and the window select path; no Desk
 
 test('off identity: every base line of the surface file (except the one lint row line) is still there, in order; the additions are only the lint-go lines', t => {
   let base
-  try { base = execFileSync('git', ['show', 'bd306cdd:apps/firefox-ui-demo/overlay/resources/surface/EGDeskSurfaceOntology.mjs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('base commit not in this checkout') }
+  try { base = execGitSyncCached(['show', 'bd306cdd:apps/firefox-ui-demo/overlay/resources/surface/EGDeskSurfaceOntology.mjs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('base commit not in this checkout') }
   // Round o (Main, after merging): the lane's own commit, not the merged tree (CONFLICTVIS changes this file too)
-  let nowText; try { nowText = execFileSync('git', ['show', 'db21ab79:apps/firefox-ui-demo/overlay/resources/surface/EGDeskSurfaceOntology.mjs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('lane commit not in this checkout') }
+  let nowText; try { nowText = execGitSyncCached(['show', 'db21ab79:apps/firefox-ui-demo/overlay/resources/surface/EGDeskSurfaceOntology.mjs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('lane commit not in this checkout') }
   const now = nowText.split('\n')
   const changed = line => line.includes("el('strong', {}, item.kindLabel), ' ', el('span', {}, item.text)));")
   let at = 0

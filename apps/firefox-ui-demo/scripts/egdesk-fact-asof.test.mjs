@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { RECORD_LINK_TEXT, recordSource } from '../overlay/resources/EGDeskMembrainOntology.sys.mjs'
 import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs'
 
@@ -120,10 +121,10 @@ test('surface: the time comes from the chat formatter, the ontology window has n
 const BASE = '7434b26f'
 let hasBase = true
 try { execFileSync('git', ['cat-file', '-e', `${BASE}^{commit}`], { cwd: new URL('.', import.meta.url).pathname, stdio: 'ignore' }) } catch { hasBase = false }
-const baseOf = p => execFileSync('git', ['show', `${BASE}:apps/firefox-ui-demo/${p}`], { cwd: new URL('.', import.meta.url).pathname, encoding: 'utf8', maxBuffer: 1 << 28 })
+const baseOf = p => execGitSyncCached(['show', `${BASE}:apps/firefox-ui-demo/${p}`], { cwd: new URL('.', import.meta.url).pathname, encoding: 'utf8', maxBuffer: 1 << 28 })
 test('off identity (static vs 7434b26f): the old lines stay; only the guarded additions differ', { skip: !hasBase && 'base commit not in this checkout' }, () => {
   // Round o (Main, after merging): the lane's own commit against its base, not the merged tree (other lanes change these files too)
-  const laneOf = p => execFileSync('git', ['show', `33cbedc4:apps/firefox-ui-demo/${p}`], { cwd: new URL('.', import.meta.url).pathname, encoding: 'utf8', maxBuffer: 1 << 28 })
+  const laneOf = p => execGitSyncCached(['show', `33cbedc4:apps/firefox-ui-demo/${p}`], { cwd: new URL('.', import.meta.url).pathname, encoding: 'utf8', maxBuffer: 1 << 28 })
   const css = laneOf('overlay/CSS/eg-desk-surface.uc.css'), surface = laneOf('overlay/JS/eg-desk-surface.uc.js')
   const zoneNow = laneOf('overlay/resources/surface/EGDeskSurfaceOntology.mjs'), zoneOld = baseOf('overlay/resources/surface/EGDeskSurfaceOntology.mjs')
   const strip = s => s.split('\n').filter(l => !/FACTASOF|factAsOf|asOfAt/.test(l)).join('\n')

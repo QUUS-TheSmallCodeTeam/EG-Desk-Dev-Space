@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as ChatState from '../overlay/resources/EGDeskChatState.sys.mjs'
 import * as AccountSettingsView from '../overlay/resources/EGDeskAccountSettingsView.sys.mjs'
@@ -30,7 +31,7 @@ const BASE_COMMIT = '7ad0339b'
 const CANDIDATE_COMMIT = process.env.EGDESK_ENGINE_ANTIGRAVITY_COMMIT || '175243e9ec9331a194ebe2dde2a6416ec748387f'
 
 function gitShow(ref, relPath) {
-  return execFileSync('git', ['show', `${ref}:${path.posix.join(APP_REL, relPath)}`], {
+  return execGitSyncCached(['show', `${ref}:${path.posix.join(APP_REL, relPath)}`], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
     maxBuffer: 1 << 28,

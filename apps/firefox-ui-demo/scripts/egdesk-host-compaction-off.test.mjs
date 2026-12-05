@@ -3,13 +3,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 const base = process.env.EGDESK_COMPACT_TEST_BASE ?? 'f5e496cd', lane = process.env.EGDESK_COMPACT_TEST_COMMIT ?? '22eb99c6d11bac88577de713984605f8068971f2'
 const app = 'apps/firefox-ui-demo', helper = `${app}/helper`, cwd = fileURLToPath(new URL('../../..', import.meta.url))
-const git = args => execFileSync('git', args, { cwd, maxBuffer: 64*1024*1024 })
+const git = args => execGitSyncCached(args, { cwd, maxBuffer: 64*1024*1024 })
 const scenario = `
 import { CodexChatRuntime } from './codex-chat-runtime.mjs'
 import { buildCodexAppServerLaunch } from './egdesk-native-capabilities.mjs'

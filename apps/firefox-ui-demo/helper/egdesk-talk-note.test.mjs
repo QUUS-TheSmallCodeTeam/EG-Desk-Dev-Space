@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { CodexChatRuntime } from './codex-chat-runtime.mjs'
 import { claudeTurnContent } from './claude-engine-adapter.mjs'
 import { TALK_NOTE_SHOW, TALK_NOTE_BIND, TALK_NOTE_HEAD, TALK_NOTE_KEY, TALK_NOTE_MEMBERSHIP, TALK_NOTE_MEMORY, TALK_NOTE_PROCEDURE, TALK_NOTE_SETTINGS, TALK_NOTE_TAIL, talkRequestsNote } from './egdesk-talk-note.mjs'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 
 const FLAGS = ['EGDESK_BOARD_MEMBERSHIP_BY_TALK', 'EGDESK_BOARD_BIND_BY_TALK', 'EGDESK_BOARD_THREAD_BIND', 'EGDESK_CHAT_SETTINGS_BY_TALK', 'EGDESK_RUN_PROJECT_BY_TALK', 'EGDESK_PROCEDURE_BY_TALK', 'EGDESK_BROWSER_PROCEDURES', 'EGDESK_MEMBRAIN_AUTO', 'EGDESK_MEMBRAIN_ONTOLOGY']
 const MESSAGE = '이 채팅 카드는 물류 Board에 넣어줘. 그리고 좀 더 꼼꼼하게 답해줘'
@@ -113,11 +114,11 @@ test('static: outside the words of the note and its two new flow lines the modul
   // Round n (Main): a checkout without the base commit (the gate's copy) skips this static check, as the other lanes' checks do
   try { execFileSync('git', ['cat-file', '-e', '37c9b657^{commit}'], { cwd: new URL('.', import.meta.url), stdio: 'ignore' }) } catch { t.skip('base commit not in this checkout'); return }
   const cut = text => text.split('\n').filter(line => !/^\/\/|^export const TALK_NOTE_(HEAD|TAIL|PROCEDURE|MEMORY|SHOW|OPEN|FLOW|MEMSHOW|MEMO) = |lines\.push\(TALK_NOTE_(PROCEDURE|MEMORY|SHOW|OPEN|FLOW|MEMSHOW|MEMO)\)$|^\s*\/\/ Round o \(fixready\)|if \(usable !== true\) return null|^ \* usable:/.test(line)).join('\n').replace(', usable = true', '')
-  const base = execFileSync('git', ['show', '37c9b657:apps/firefox-ui-demo/helper/egdesk-talk-note.mjs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8' })
+  const base = execGitSyncCached(['show', '37c9b657:apps/firefox-ui-demo/helper/egdesk-talk-note.mjs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8' })
   assert.equal(cut(readFileSync(new URL('./egdesk-talk-note.mjs', import.meta.url), 'utf8')), cut(base))
   // the runtime's call is untouched: same line as the base
   const line = text => text.split('\n').filter(l => /talkRequestsNote|TALK_NOTE_KEY/.test(l)).join('\n').replace('usable: this.talkFlowsUsable(), ', '')
-  assert.equal(line(readFileSync(new URL('./codex-chat-runtime.mjs', import.meta.url), 'utf8')), line(execFileSync('git', ['show', '37c9b657:apps/firefox-ui-demo/helper/codex-chat-runtime.mjs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8', maxBuffer: 1 << 28 })))
+  assert.equal(line(readFileSync(new URL('./codex-chat-runtime.mjs', import.meta.url), 'utf8')), line(execGitSyncCached(['show', '37c9b657:apps/firefox-ui-demo/helper/codex-chat-runtime.mjs'], { cwd: new URL('.', import.meta.url), encoding: 'utf8', maxBuffer: 1 << 28 })))
 })
 
 test('round o SHOWBYTALK: EGDESK_SHOW_BY_TALK adds one line in a DM only; the tail still promises and reports nothing; off is the base block', () => {

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
 import os from 'node:os'
@@ -158,13 +159,13 @@ test('bridge reads the flag once per use and lists the capability; the window sh
 })
 
 test('off identity: outside the lint lines the files equal base 7434b26f', t => {
-  const show = rel => { try { return execFileSync('git', ['show', `7434b26f:apps/firefox-ui-demo/${rel}`], { cwd: here, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return null } }
+  const show = rel => { try { return execGitSyncCached(['show', `7434b26f:apps/firefox-ui-demo/${rel}`], { cwd: here, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return null } }
   const strip = (text, pattern) => text.replace(/  \} else if \(windowLogOn\(lint\) && req\.method === 'GET'[^\n]*\n(?:(?!  \} else if \(req\.method !== 'GET')[^\n]*\n)*/, '').split('\n').filter(line => !pattern.test(line)).join('\n')
   for (const [rel, pattern] of [['helper/egdesk-ontology-http.mjs', /lint|Lint|LINT|recordLinks \? \{ \.\.\.(marked|linted)|boardMembershipTalk = null|boardMembershipTalk, (lint, )?send/], ['helper/codex-bridge-server.mjs', /LINT|ontologyLint|windowLog: \(\) => process\.env\.EGDESK_ONTOLOGY_WINDOW_LOG/]]) {
     const base = show(rel)
     if (base === null) return t.skip('base commit not in this checkout')
     // Round o (Main, after merging): the lane's own commit, not the merged tree (other lanes change these files too)
-    let lane; try { lane = execFileSync('git', ['show', `da7350c5:apps/firefox-ui-demo/${rel}`], { cwd: here, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('lane commit not in this checkout') }
+    let lane; try { lane = execGitSyncCached(['show', `da7350c5:apps/firefox-ui-demo/${rel}`], { cwd: here, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('lane commit not in this checkout') }
     assert.equal(strip(lane, pattern), strip(base, pattern), rel)
   }
 })

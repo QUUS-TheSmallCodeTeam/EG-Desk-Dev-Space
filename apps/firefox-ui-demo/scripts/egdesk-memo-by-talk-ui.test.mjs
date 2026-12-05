@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import * as MemoByTalk from '../overlay/resources/EGDeskMemoByTalk.sys.mjs';
 
@@ -151,7 +152,7 @@ test('wiring: capability reaches the screen only through a guarded hook; draw an
 });
 
 test('off identity (lane d883a8a6): outside this lane\'s marked section and hook lines the surface is the base (one allowed edit: spawnMemoCard accepts an id)', t => {
-  const git = commit => { try { return execFileSync('git', ['show', `${commit}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
+  const git = commit => { try { return execGitSyncCached(['show', `${commit}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
   const base = git(BASE);
   if (!base) return t.skip('base commit not in this checkout');
   // After the merge the working tree also carries other lanes, so this lane's own commit is compared with the base (git show, never the working tree).
@@ -214,7 +215,7 @@ test('MEMOFIX focus, run through the real function: focus restored when lost; th
 
 test('MEMOFIX off identity: lane commit vs base outside this lane\'s marked section and its hook lines (allowed: the id line and the activate line of spawnMemoCard)', t => {
   const lane = '2f2e8e60';
-  const git = commit => { try { return execFileSync('git', ['show', `${commit}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
+  const git = commit => { try { return execGitSyncCached(['show', `${commit}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
   const base = git('23538942');
   if (!base) return t.skip('base commit not in this checkout');
   const laneSource = git(lane);

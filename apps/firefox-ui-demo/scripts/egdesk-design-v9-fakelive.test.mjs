@@ -8,6 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -21,7 +22,7 @@ const BEGIN = '/* EGD-DESIGN-V9-FAKELIVE-BEGIN */', END = '/* EGD-DESIGN-V9-FAKE
 const ROOT = ':root.egd-design-virtual';
 const strip = text => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const gitFile = rel => {
-  try { return execFileSync('git', ['show', `${BASE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
+  try { return execGitSyncCached(['show', `${BASE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
   catch { return null; }
 };
 const look = css.slice(css.indexOf(LOOK_BEGIN), css.indexOf(LOOK_END));
@@ -132,8 +133,8 @@ test('static off-identity: only the block is added to the stylesheet, the surfac
   const baseCss = gitFile(CSS_REL), baseJs = gitFile(JS_REL);
   if (!baseCss || !baseJs) return t.skip('base commit not in this checkout');
   // Round o (Main, after merging): the lane's own commit against its base, not the merged tree (other lanes change these files too)
-  let css, js; try { css = execFileSync('git', ['show', `5e00a352:./${CSS_REL}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); js = execFileSync('git', ['show', `5e00a352:./${JS_REL}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return t.skip('lane commit not in this checkout'); }
-  const read = rel => execFileSync('git', ['show', `5e00a352:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });
+  let css, js; try { css = execGitSyncCached(['show', `5e00a352:./${CSS_REL}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); js = execGitSyncCached(['show', `5e00a352:./${JS_REL}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return t.skip('lane commit not in this checkout'); }
+  const read = rel => execGitSyncCached(['show', `5e00a352:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });
   assert.equal(baseCss.includes('FAKELIVE'), false);
   assert.equal(css.replace(`${block}\n\n`, ''), baseCss, 'the stylesheet is the base text plus the block');
   assert.equal(js, baseJs, 'the surface script is the base text');

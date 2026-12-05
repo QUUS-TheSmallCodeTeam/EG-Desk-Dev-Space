@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath } from 'node:url';
 
 const app = fileURLToPath(new URL('../', import.meta.url));
@@ -86,7 +87,7 @@ test('screen-only capability is strict, default absent, withdrawable and receive
 });
 test('off-path placement and close code at the implementation commit is byte-identical outside marked additions', t => {
   const base = '7c5acdcf', lane = 'e58546fa682bfd2ec3b119d09c43db90514249af';
-  const git = args => execFileSync('git', args, { cwd: app, encoding: 'utf8', maxBuffer: 1 << 25, stdio: ['ignore','pipe','ignore'] });
+  const git = args => execGitSyncCached(args, { cwd: app, encoding: 'utf8', maxBuffer: 1 << 25, stdio: ['ignore','pipe','ignore'] });
   try { for (const rev of [base,lane]) git(['cat-file','-e',rev+'^{commit}']); } catch { return t.skip('implementation or base history unavailable'); }
   const readRev = (rev, rel) => git(['show',rev+':apps/firefox-ui-demo/'+rel]);
   for (const [rel, ranges] of [[surface,[['  function resolveFloatingMenuPlacement','  function syncPanModeCursor'],['    const onDocumentMouseDown = (ev) => {\n      const target = ev.target;\n      if (!(target instanceof Element)) return;\n      onMessageScrollGesture(ev);','    const render = (codex)'],['          const memberMenuKeydown','          const memberRowWrap'],['      positionChatEngineMenu(body','      const msgEl ='],['      toggleThreadMenu(threadId','      closeEngineMenu()'],['      toggleMessageMenu(threadId','      closeBoardBindMenu()'],['      toggleAgentPeek(threadId','      closeAgentPeek()'],["        const menu = el('details', { class: 'egd-settings-account-menu'","        if (accountAction?.phase === 'confirm')"]]],

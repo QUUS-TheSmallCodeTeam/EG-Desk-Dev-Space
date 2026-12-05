@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { createMembrainController, proposeRequest } from '../overlay/resources/EGDeskMembrainOntology.sys.mjs'
 
 // Round p MEMBRAINGATE: a run restored from local history (inProgress then completed, localHistory: true) never asks MemBrain to propose or record again.
@@ -41,10 +42,10 @@ test('behaviour: restored run sends no request; live run sends one', async () =>
 
 test('off identity: only the guarded line differs from base d22e5323', t => {
   let base
-  try { base = execFileSync('git', ['show', 'd22e5323:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js'], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('base commit absent') }
+  try { base = execGitSyncCached(['show', 'd22e5323:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js'], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('base commit absent') }
   // After the merge the working tree also carries other lanes: this lane's own commit is compared with the base (git show, never the working tree).
   let lane
-  try { lane = execFileSync('git', ['show', '47646476:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js'], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('lane commit not in this checkout') }
+  try { lane = execGitSyncCached(['show', '47646476:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js'], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('lane commit not in this checkout') }
   const a = base.split('\n'), b = lane.split('\n')
   assert.equal(a.length, b.length)
   const diff = a.map((l, i) => [l, b[i]]).filter(([x, y]) => x !== y)

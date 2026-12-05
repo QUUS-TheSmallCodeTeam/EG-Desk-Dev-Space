@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -607,7 +608,7 @@ test('rules: single copy constant, no direct egd-design-virtual class reads, rea
 // ---- E. Off-path byte-identity proof via git show (2dbe92e7 vs pinned candidate commit) ----
 function gitShow(ref, rel) {
   assert.match(ref, /^[0-9a-f]{8,40}$/, `ref must be a fixed commit hash, got ${ref}`);
-  return execFileSync('git', ['show', `${ref}:apps/firefox-ui-demo/${rel}`], {
+  return execGitSyncCached(['show', `${ref}:apps/firefox-ui-demo/${rel}`], {
     cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'],
   });
 }

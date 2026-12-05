@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gitShowCached, resolveGitRepoRoot } from './egdesk-git-show-cache.support.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REL = 'overlay/JS/eg-desk-surface.uc.js';
@@ -73,8 +73,9 @@ test('every V9 JS section is visible to its typeof hooks (top level, or the same
 test('the guard flags LONGWAIT and BROWSERWAIT on the base commit where they sat inside mountCodexHUD', (t) => {
   let base;
   try {
-    const top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8' }).trim();
-    base = execFileSync('git', ['show', `${BASE}:${path.relative(top, path.join(root, REL))}`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });
+    const top = resolveGitRepoRoot(root);
+    if (!top) throw new Error('git repo root not found');
+    base = gitShowCached(BASE, path.relative(top, path.join(root, REL)), { cwd: root, repoRoot: top, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch { t.skip('base commit not in this checkout'); return; }
   const { problems } = scopeProblems(base);
   assert.ok(problems.some(p => p.startsWith('LONGWAIT:')), problems.join('\n'));

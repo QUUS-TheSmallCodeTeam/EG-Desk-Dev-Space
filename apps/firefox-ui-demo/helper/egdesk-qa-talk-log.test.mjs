@@ -2,6 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -96,7 +97,7 @@ test('wiring (static): the bridge reads the flag, passes log to the eight flows 
   assert.equal(readFileSync(path.join(appDir, 'helper/egdesk-real-engine-check.mjs'), 'utf8').includes('EGDESK_TALK_JUDGMENT_LOG'), false)
   assert.equal(readFileSync(path.join(appDir, 'helper/egdesk-upper-bundle.mjs'), 'utf8').includes('EGDESK_TALK_JUDGMENT_LOG'), false)
   try { execFileSync('git', ['cat-file', '-e', `${BASE}^{commit}`], { cwd: appDir, stdio: 'ignore' }) } catch { t.skip('base commit not in this checkout'); return }
-  const base = execFileSync('git', ['show', `${BASE}:apps/firefox-ui-demo/helper/codex-bridge-server.mjs`], { cwd: appDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  const base = execGitSyncCached(['show', `${BASE}:apps/firefox-ui-demo/helper/codex-bridge-server.mjs`], { cwd: appDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
   // outside the lines this lane added (import, qaTalkOpt, the gate alias, the option spread, the memo-results shown flag) the bridge is the base
   const strip = text => text.split('\n').filter(l => !/^const qaTalkOpt|^\/\/ Developer-only flag EGDESK_TALK_JUDGMENT_LOG|^import \{ createQaTalkLog|^const modeGatedClient = /.test(l))
     .map(l => l.replace('...qaTalkOpt, ', '').replace(' memo: memoByTalk !== null,', '').replace('hudRoutingCapability, modeGatedClient as modeGatedClientBase }', 'hudRoutingCapability, modeGatedClient }'))
@@ -104,6 +105,6 @@ test('wiring (static): the bridge reads the flag, passes log to the eight flows 
   const without = lines => lines.filter(l => !l.includes("from './egdesk-upper-bundle.mjs'"))
   // After the merge the working tree also carries other lanes: this lane's own commit is compared with the base (git show, never the working tree).
   let laneServer = null
-  try { laneServer = execFileSync('git', ['show', 'cf39ac7d:apps/firefox-ui-demo/helper/codex-bridge-server.mjs'], { cwd: appDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { t.skip('lane commit not in this checkout'); return }
+  try { laneServer = execGitSyncCached(['show', 'cf39ac7d:apps/firefox-ui-demo/helper/codex-bridge-server.mjs'], { cwd: appDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { t.skip('lane commit not in this checkout'); return }
   assert.deepEqual(without(strip(laneServer)), without(strip(base)))
 })

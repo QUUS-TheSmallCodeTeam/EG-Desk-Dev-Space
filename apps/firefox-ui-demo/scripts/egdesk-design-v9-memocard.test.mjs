@@ -10,6 +10,7 @@ import { undo180 } from './egdesk-design-undo-tokens180.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
@@ -33,7 +34,7 @@ const HEAD_REST = `${ROOT} .egd-memo-card${REST} .egd-desk-window-actions :is(bu
 const plain = rules.filter(rule => !rule.media.length);
 const only = (list, selector) => { const hit = list.filter(rule => rule.selectors.length === 1 && rule.selectors[0] === selector); assert.equal(hit.length, 1, selector); return hit[0]; };
 const baseFile = (rel, commit = BASE_COMMIT) => {
-  try { return execFileSync('git', ['show', `${commit}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); }
+  try { return execGitSyncCached(['show', `${commit}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); }
   catch { return null; }
 };
 // Other V9 lanes add their own marked blocks; compare with every V9 block taken out.

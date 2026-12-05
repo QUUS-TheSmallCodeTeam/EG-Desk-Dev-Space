@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -15,7 +16,7 @@ const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css', JS_REL = 'overlay/JS/eg-de
 const read = rel => readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n');
 const css = read(CSS_REL), js = read(JS_REL), onto = read(ONTO_REL);
 const gitFile = (rel) => {
-  try { return execFileSync('git', ['show', `${BASE}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
+  try { return execGitSyncCached(['show', `${BASE}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
   catch { return null; }
 };
 const BEGIN = '/* EGD-DESIGN-V9-SHOWNOTTELL2-BEGIN */', END = '/* EGD-DESIGN-V9-SHOWNOTTELL2-END */';
@@ -106,7 +107,7 @@ test('off identity: outside the marked ranges and hook lines the files equal the
   const bc = gitFile(CSS_REL), bj = gitFile(JS_REL), bo = gitFile(ONTO_REL);
   if (!bc || !bj || !bo) { t.skip('base commit not in this checkout'); return; }
   // After the merge the working tree also carries other lanes: this lane's own commit is compared with the base (git show, never the working tree).
-  const laneOf = rel => { try { return execFileSync('git', ['show', `cffdf7d6:apps/firefox-ui-demo/${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); } catch { return null; } };
+  const laneOf = rel => { try { return execGitSyncCached(['show', `cffdf7d6:apps/firefox-ui-demo/${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); } catch { return null; } };
   const css = laneOf(CSS_REL), js = laneOf(JS_REL), onto = laneOf(ONTO_REL);
   if (!css || !js || !onto) { t.skip('lane commit not in this checkout'); return; }
   const block = css.slice(css.indexOf(BEGIN), css.indexOf(END) + END.length);

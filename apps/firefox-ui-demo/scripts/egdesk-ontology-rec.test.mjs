@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { lintOntologyGraph } from '../helper/egdesk-ontology-lint.mjs'
@@ -121,7 +122,7 @@ test('lint: a fact named like the thing it is about is that thing\'s note; two r
 function outsideEquals(rel, strip, allowAdded, allowChangedBase = () => false) {
   let base, lane
   try {
-    const show = ref => execFileSync('git', ['show', `${ref}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n')
+    const show = ref => execGitSyncCached(['show', `${ref}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n')
     base = show(BASE); lane = show(LANE)
   } catch { return null }
   const baseLines = base.split('\n'), laneLines = strip(lane).split('\n')
@@ -141,7 +142,7 @@ const cutBlock = (text, a, b) => { const i = text.indexOf(a), j = text.indexOf(b
 const cutSection = (text, a, b) => cutBlock(text, a, b)
 test('off identity vs base: surface module outside the marked section and the three hook lines', t => {
   let base, lane
-  try { const show = ref => execFileSync('git', ['show', `${ref}:./${ONT_REL}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); base = show(BASE); lane = show(LANE) } catch { t.skip('base or lane commit not in this checkout'); return }
+  try { const show = ref => execGitSyncCached(['show', `${ref}:./${ONT_REL}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); base = show(BASE); lane = show(LANE) } catch { t.skip('base or lane commit not in this checkout'); return }
   let back = cutBlock(lane, '  // EGD-DESIGN-V9-ONTOREC-JS-BEGIN', '  // EGD-DESIGN-V9-ONTOREC-JS-END\n')
   const hooks = [
     ["      const marks = typeof agentRecordFactMarks === 'function' ? agentRecordFactMarks(node, title) : {};\n      return { id: String(node.id ?? ''), title: marks.title ?? title, tag, text: typeof node.summary === 'string' ? node.summary : '', ...(marks.superseded ? { superseded: true } : {}) };", "      return { id: String(node.id ?? ''), title, tag, text: typeof node.summary === 'string' ? node.summary : '' };"],
@@ -151,7 +152,7 @@ test('off identity vs base: surface module outside the marked section and the th
 })
 test('off identity vs base: CSS outside the one block equals base; lint changes only the name-overlap loop', t => {
   let base, lane, lintBase, lintLane
-  try { const show = (ref, rel) => execFileSync('git', ['show', `${ref}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); base = show(BASE, CSS_REL); lane = show(LANE, CSS_REL); lintBase = show(BASE, 'helper/egdesk-ontology-lint.mjs'); lintLane = show(LANE, 'helper/egdesk-ontology-lint.mjs') } catch { t.skip('base or lane commit not in this checkout'); return }
+  try { const show = (ref, rel) => execGitSyncCached(['show', `${ref}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); base = show(BASE, CSS_REL); lane = show(LANE, CSS_REL); lintBase = show(BASE, 'helper/egdesk-ontology-lint.mjs'); lintLane = show(LANE, 'helper/egdesk-ontology-lint.mjs') } catch { t.skip('base or lane commit not in this checkout'); return }
   assert.equal(cutBlock(lane, '/* EGD-DESIGN-V9-ONTOREC-BEGIN */', '/* EGD-DESIGN-V9-ONTOREC-END */\n\n'), base)
   const cut = s => s.slice(0, s.indexOf('  // 3. one alias')) + s.slice(s.indexOf('  const findings = ['))
   assert.equal(cut(lintLane), cut(lintBase))

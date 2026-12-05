@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath } from 'node:url';
 import * as CFC from '../overlay/resources/EGDeskChatFirstComposer.sys.mjs';
 import * as ChatState from '../overlay/resources/EGDeskChatState.sys.mjs';
@@ -36,7 +37,7 @@ function isGitGuardError(err) {
 }
 
 function gitShow(ref, appRel) {
-  return execFileSync('git', ['show', `${ref}:apps/firefox-ui-demo/${appRel}`], {
+  return execGitSyncCached(['show', `${ref}:apps/firefox-ui-demo/${appRel}`], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
     maxBuffer: 1 << 28,

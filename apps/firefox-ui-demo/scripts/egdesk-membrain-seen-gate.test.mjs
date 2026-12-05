@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { createMembrainController, proposeRequest } from '../overlay/resources/EGDeskMembrainOntology.sys.mjs'
 
 // Round p5 MBSEEN: MemBrain proposes a finished turn only if this window saw that run unfinished and not from local history.
@@ -63,7 +64,7 @@ test('4: stored receipts still draw (loadReceipts / receiptFor are not gated)', 
 })
 
 test('5: off identity vs bfd1d8f7: only the call-site lines differ', t => {
-  const show = rev => { try { return execFileSync('git', ['show', `${rev}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return null } }
+  const show = rev => { try { return execGitSyncCached(['show', `${rev}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return null } }
   const base = show('bfd1d8f7')
   if (!base) return t.skip('base commit absent')
   let lane

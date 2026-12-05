@@ -39,10 +39,11 @@ test('expired offers and failed jobs both render the existing failure', async ()
 })
 
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath } from 'node:url'
 const appDir = fileURLToPath(new URL('../', import.meta.url))
 function at(commit, file) {
-  try { return execFileSync('git', ['show', `${commit}:./${file}`], { cwd: appDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 16 << 20 }) } catch { return null }
+  try { return execGitSyncCached(['show', `${commit}:./${file}`], { cwd: appDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 16 << 20 }) } catch { return null }
 }
 function slice(source, from, to) {
   const start = source.indexOf(from), end = source.indexOf(to, start); assert.ok(start >= 0 && end > start, from); return source.slice(start, end)

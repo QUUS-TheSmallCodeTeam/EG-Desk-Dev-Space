@@ -8,6 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as Receipts from '../overlay/resources/EGDeskMembrainOntology.sys.mjs';
@@ -24,7 +25,7 @@ const between = (text, from, to) => text.slice(text.indexOf(from), text.indexOf(
 const block = between(css, BEGIN, END);
 const section = between(js, '// EGD-DESIGN-V9-LONGTASK-JS-BEGIN', '// EGD-DESIGN-V9-LONGTASK-JS-END');
 const gitFile = rel => {
-  try { return execFileSync('git', ['show', `${BASE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
+  try { return execGitSyncCached(['show', `${BASE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
   catch { return null; }
 };
 const strip = text => text.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -190,7 +191,7 @@ test('static off-identity: outside the marked block, section and hook lines the 
   const baseCss = gitFile(CSS_REL), baseJs = gitFile(JS_REL), baseMod = gitFile(MOD_REL);
   if (!baseCss || !baseJs || !baseMod) return t.skip('base commit not in this checkout');
   // Round p (Main, after merging): the lane's own commit against its base, not the merged tree (other lanes change these files too)
-  let css, js, mod; try { const show = rel => execFileSync('git', ['show', `8271e724:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); css = show(CSS_REL); js = show(JS_REL); mod = show(MOD_REL); } catch { return t.skip('lane commit not in this checkout'); }
+  let css, js, mod; try { const show = rel => execGitSyncCached(['show', `8271e724:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); css = show(CSS_REL); js = show(JS_REL); mod = show(MOD_REL); } catch { return t.skip('lane commit not in this checkout'); }
   // the narrowed range: the three own sections removed and the two hook lines removed must give back a text that contains the base text line by line
   const dropped = [
     "            if (typeof longTaskNote === 'function') longTaskNote(messageStack, message.answerId); // lane LONGTASK: remembers the stack of each answer for this draw\n",

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { readFileSync } from 'node:fs';
 import * as AgentOn from '../overlay/resources/EGDeskAgentOn.sys.mjs';
 
@@ -13,7 +14,7 @@ const ranges = {
   'overlay/resources/EGDeskAgentOn.sys.mjs': ['  const layoutTopEntries = ', '      // Pass T4c:'],
   'overlay/resources/EGDeskBriefingFlow.sys.mjs': ['    const candidates = [', '\n    ];'],
 };
-const git = args => execFileSync('git', args, { cwd: app, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+const git = args => execGitSyncCached(args, { cwd: app, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
 const show = (rev, file) => git(['show', `${rev}:apps/firefox-ui-demo/${file}`]);
 const baseJs = (() => {
   try { return show(base, js); } catch (err) {
