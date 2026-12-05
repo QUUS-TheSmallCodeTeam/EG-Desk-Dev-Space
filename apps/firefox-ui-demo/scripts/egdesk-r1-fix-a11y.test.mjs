@@ -21,7 +21,7 @@ import {
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const BASE_COMMIT = '64653080b6300c57be7c8506447d34c18f6751fa';
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = 'a436d24d94cbac66b92e595febeb9d0f4aaff93d';
 
 const CSS_PATH = path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css');
 const START_HTML_PATH = path.join(APP_DIR, 'overlay/resources/egdesk-start.html');
