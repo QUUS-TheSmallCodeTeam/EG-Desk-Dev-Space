@@ -13,6 +13,7 @@ export const BRIEFING_GLIDE_MIN_MS = 200;
 export const BRIEFING_GLIDE_MAX_MS = 400;
 export const BRIEFING_GLIDE_DEFAULT_MS = 280;
 export const BRIEFING_MAX_STEPS = 8;
+export const BRIEFING_MAX_LIVE_READ_RECEIPTS = 16;
 export const BRIEFING_LABEL_MAX_LEN = 28;
 export const BRIEFING_NOTE_MAX_LEN = 72;
 export const BRIEFING_SAFE_PADDING_PX = 36;
@@ -261,8 +262,7 @@ export function extractBriefingSteps({ message, cards = [], captureDelivered, ca
         const local = c && captureOrigin?.(c);
         if (!card || local?.briefingOriginUnavailable || !c.sourceId || c.snapshotId !== c.sourceId || !c.hash
             || !message.answerId || !message.runId || !message.conversationId
-            || [c, ref, c.source, c.localSource, local, card].some(item =>
-          ['private', 'opaque', 'isPrivate', 'dataPrivate', 'sensitive'].some(key => item?.[key] === true))) return [];
+            || [c, ref, c.source, c.localSource, local, card].some(item => isBriefingCardPrivateOrSensitive(item))) return [];
         const kind = c.kind || ref.kind;
         const managed = ref.managedFileView;
         const matches = kind === 'browser' && card.kind === kind && ref.url && ref.url === card.url
@@ -272,8 +272,11 @@ export function extractBriefingSteps({ message, cards = [], captureDelivered, ca
               && Number.isSafeInteger(managed.revision) && managed.revision === card.fileView.bufferRevision
             : ref.path && ref.path === card.path);
         const sourceIds = [ref.sourceId, local?.sourceRef?.sourceId].filter(Boolean);
-        const epoch = local?.browserToolIdentity?.cardEpoch;
-        if (sourceIds.some(id => id !== card.sourceId) || (epoch && !card.matchesEpoch?.(epoch))) return [];
+        const epoch = ref.cardEpoch || local?.browserToolIdentity?.cardEpoch;
+        if (epoch && !card.matchesEpoch?.(epoch)) return [];
+        const sourceIdMatches = !sourceIds.length
+          || sourceIds.every(id => id === card.sourceId || (kind === 'browser' && card.matchesEpoch?.(id)));
+        if (!sourceIdMatches) return [];
         // The manifest ID belongs to the capture; a URL or a view ID is not an instance ID.
         const sameInstance = sourceIds.length > 0 || (kind === 'browser' && !!epoch)
           || (kind === 'file' && !!managed) || (card.sourceId && card.sourceId === c.sourceId);
@@ -843,20 +846,107 @@ export function diffCardGeometries(beforeMap, afterMap) {
   return diffs;
 }
 
+const BRIEFING_PRIVATE_FLAGS = Object.freeze([
+  'private', 'opaque', 'isPrivate', 'dataPrivate', 'sensitive', 'dataSensitive',
+  'privateBrowsing', 'authRole', 'loginOnly', 'userExcluded',
+]);
+const BRIEFING_SENSITIVE_HOST_RE = /(?:^|\.)(?:accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com|auth0\.com|okta\.com|appleid\.apple\.com|id\.atlassian\.com|metadata\.google\.internal|169\.254\.169\.254|(?:signin|login|auth|sso|oauth|bank|banking|billing|checkout|wallet|vault)\.)/i;
+const BRIEFING_SENSITIVE_PATH_RE = /(?:^|\/)(?:login|signin|sign-in|sign_in|logout|oauth|oauth2|authorize|sso|auth|authenticate|password|passwd|reset-password|2fa|mfa|totp|billing|checkout|payment|payments|wallet|bank|banking|credit-card|account\/security|settings\/security)(?:\.[a-z0-9]{1,6})?(?:\/|$)/i;
+const BRIEFING_SENSITIVE_PARAM_RE = /^(?:token|access_token|id_token|refresh_token|code|auth|secret|password|passwd|pwd|session|session_id|sid|cookie|apikey|api_key|key|sig|signature|nonce|credential|jwt|bearer)$/i;
+
+function safeDecodeBriefingSegment(raw) {
+  let out = String(raw || '');
+  for (let i = 0; i < 2; i++) {
+    try {
+      const next = decodeURIComponent(out);
+      if (next === out) break;
+      out = next;
+    } catch { break; }
+  }
+  return out;
+}
+
+export function isSensitiveBriefingUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (/^(?:file|chrome|about|javascript|data|blob):/i.test(trimmed)) return true;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true;
+    if (parsed.username || parsed.password) return true;
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    if (!host || BRIEFING_SENSITIVE_HOST_RE.test(host)) return true;
+    const rawPath = parsed.pathname || '/';
+    if (BRIEFING_SENSITIVE_PATH_RE.test(rawPath) || BRIEFING_SENSITIVE_PATH_RE.test(safeDecodeBriefingSegment(rawPath))) return true;
+    for (const key of parsed.searchParams.keys()) {
+      if (BRIEFING_SENSITIVE_PARAM_RE.test(safeDecodeBriefingSegment(key).trim().toLowerCase())) return true;
+    }
+    if (parsed.hash && parsed.hash.length > 1) {
+      const rawHash = parsed.hash.slice(1);
+      const qIdx = rawHash.indexOf('?');
+      const hashRoute = (qIdx >= 0 ? rawHash.slice(0, qIdx) : rawHash).replace(/^!+/, '');
+      if (hashRoute) {
+        const normalizedRoute = hashRoute.startsWith('/') ? hashRoute : `/${hashRoute}`;
+        if (BRIEFING_SENSITIVE_PATH_RE.test(normalizedRoute) || BRIEFING_SENSITIVE_PATH_RE.test(safeDecodeBriefingSegment(normalizedRoute))) return true;
+      }
+      if (qIdx >= 0) {
+        const hashParams = new URLSearchParams(rawHash.slice(qIdx + 1));
+        for (const key of hashParams.keys()) {
+          if (BRIEFING_SENSITIVE_PARAM_RE.test(safeDecodeBriefingSegment(key).trim().toLowerCase())) return true;
+        }
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function isBriefingCardPrivateOrSensitive(item, extra = null) {
+  for (const obj of [item, extra]) {
+    if (!obj || typeof obj !== 'object') continue;
+    if (BRIEFING_PRIVATE_FLAGS.some(key => obj[key] === true)) return true;
+    if (typeof obj.privateBrowsingId === 'number' && obj.privateBrowsingId > 0) return true;
+    if (typeof obj.browserIdentity?.privateBrowsingId === 'number' && obj.browserIdentity.privateBrowsingId > 0) return true;
+    if (typeof obj._browserIdentity?.privateBrowsingId === 'number' && obj._browserIdentity.privateBrowsingId > 0) return true;
+    if (obj.codexRole === 'auth' || obj.dataset?.codexRole === 'auth') return true;
+    if (obj._contextUserExcluded === true || obj.dataset?.egdExcluded === 'true') return true;
+    if (typeof obj.url === 'string' && obj.url && isSensitiveBriefingUrl(obj.url)) return true;
+    if (typeof obj.uri === 'string' && obj.uri && isSensitiveBriefingUrl(obj.uri)) return true;
+  }
+  return false;
+}
+
 /**
  * W10 live-read receipt (EGDESK_CANVAS_ANSWER_BRIEFING only; no separate flag). Pure builder: after a SUCCESSFUL
- * live read it links the answer, the run and the card instance (sourceId) into a contextCaptures-shaped record that
- * extractBriefingSteps can target. Looks only at the read result passed in (no DOM). Returns null unless every
- * identity part is present; a URL or a card number is never used as an instance ID, and past answers are never relinked.
+ * live read it links the answer, the run and the card instance (sourceId / cardEpoch) into a contextCaptures-shaped
+ * record that extractBriefingSteps can target. Looks only at the read result passed in (no DOM). Returns null unless
+ * every identity part is present and the card/read is non-private and non-sensitive; a URL or a card number is never
+ * used as an instance ID, and past answers are never relinked.
  */
 export function buildLiveReadReceipt({ answerId, runId, conversationId, card, read } = {}) {
-  const sourceId = card?.sourceId;
+  const explicitSourceId = typeof card?.sourceId === 'string' ? card.sourceId.trim() : '';
+  const cardEpoch = typeof card?.cardEpoch === 'string' ? card.cardEpoch.trim() : '';
+  const sourceId = explicitSourceId || cardEpoch;
   if (!answerId || !runId || !conversationId || !card?.id || !sourceId) return null;
   if (!read || read.ok !== true || typeof read.hash !== 'string' || !read.hash) return null;
-  if (['private', 'opaque', 'isPrivate', 'dataPrivate', 'sensitive'].some(key => read[key] === true || card[key] === true)) return null;
+  if (isBriefingCardPrivateOrSensitive(card, read)) return null;
   const sourceRef = { viewId: card.id, sourceId, kind: card.kind };
+  if (cardEpoch) sourceRef.cardEpoch = cardEpoch;
   if (card.kind === 'browser') Object.assign(sourceRef, { url: card.url, browserProfileId: card.profileId || '', siteAccount: card.accountId || '' });
   else if (card.kind === 'file') sourceRef.path = card.path;
-  return { sourceId, snapshotId: sourceId, hash: read.hash, kind: card.kind, label: card.title || '', sourceRef,
-    receiptId: `live-${runId}-${sourceId}`, origin: 'live-read', answerId, runId, conversationId };
+  return {
+    sourceId,
+    snapshotId: sourceId,
+    hash: read.hash,
+    kind: card.kind,
+    label: card.title || '',
+    sourceRef,
+    receiptId: `live-${runId}-${sourceId}`,
+    origin: 'live-read',
+    answerId,
+    runId,
+    conversationId,
+  };
 }
