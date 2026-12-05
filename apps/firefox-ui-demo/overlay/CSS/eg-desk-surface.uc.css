@@ -14812,6 +14812,438 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
+/* EGD-FLAG-BEGIN EGDESK_UNIFIED_DEBUG_DRAWER */
+/* W11 (flag EGDESK_UNIFIED_DEBUG_DRAWER, root class egd-unified-debug-drawer, default off):
+   Power-user unified hidden debug drawer consolidating 4 tabs (World/Ontology Debug,
+   Execution Context & Decision Trace, Engine/MCP/Resource Status, Recovery/Bridge Diagnostics).
+   Tokens only: no color or opacity literals, no backdrop-filter, no bounce easing, no virtual look tokens. */
+:root.egd-unified-debug-drawer {
+  --egd-ud-dur: 150ms;
+  --egd-ud-ease: cubic-bezier(.2, .8, .2, 1);
+  --egd-ud-bg: var(--egd-surface-elevated);
+  --egd-ud-sub-bg: var(--egd-window-alt);
+  --egd-ud-border: var(--egd-outline);
+  --egd-ud-border-soft: var(--egd-outline-variant);
+  --egd-ud-ink: var(--egd-on-surface);
+  --egd-ud-muted: var(--egd-on-surface-variant);
+  --egd-ud-tab-active-bg: var(--egd-primary-container);
+  --egd-ud-tab-active-border: var(--egd-primary);
+  --egd-ud-attention-bg: var(--egd-danger-bg);
+  --egd-ud-attention-border: var(--egd-danger-line);
+  --egd-ud-attention-ink: var(--egd-danger-ink);
+}
+
+/* S11 Progressive Disclosure coexistence: hide idle rail trigger while diagnosticsDebug is locked */
+:root.egd-unified-debug-drawer.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-debug="0"] #egd-desk-rail #egd-unified-debug-drawer-open:not([aria-expanded="true"]) {
+  display: none;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer-open {
+  width: auto;
+  min-width: 28px;
+  padding: 0 8px;
+  gap: 4px;
+  font-size: var(--egd-text-sm);
+  font-weight: 600;
+  color: var(--egd-ud-muted);
+  transition: color var(--egd-ud-dur) var(--egd-ud-ease), background-color var(--egd-ud-dur) var(--egd-ud-ease);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer-open:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: var(--egd-ud-ink);
+  background: var(--egd-hover);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer-open:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+
+:root.egd-unified-debug-drawer .egd-unified-debug-detail-link {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--egd-ud-border);
+  border-radius: var(--egd-radius-xs);
+  background: var(--egd-ud-sub-bg);
+  color: var(--egd-ud-ink);
+  font-size: var(--egd-text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--egd-ud-dur) var(--egd-ud-ease), border-color var(--egd-ud-dur) var(--egd-ud-ease);
+}
+
+:root.egd-unified-debug-drawer .egd-unified-debug-detail-link:hover {
+  background: var(--egd-hover);
+  border-color: var(--egd-line-strong);
+}
+
+:root.egd-unified-debug-drawer .egd-unified-debug-detail-link:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+
+/* Main right-side hidden debug drawer shell (0px horizontal overflow at 1280x720) */
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer {
+  position: fixed;
+  top: 56px;
+  right: 16px;
+  bottom: 16px;
+  width: min(680px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  min-width: 0;
+  box-sizing: border-box;
+  z-index: 950;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--egd-ud-border);
+  border-radius: var(--egd-radius-lg);
+  background: var(--egd-ud-bg);
+  color: var(--egd-ud-ink);
+  box-shadow: var(--egd-shadow);
+  font-family: var(--egd-font);
+  font-size: var(--egd-text-base);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer * {
+  box-sizing: border-box;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-header {
+  flex: 0 0 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--egd-ud-border-soft);
+  background: var(--egd-ud-sub-bg);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-title-group {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-title {
+  margin: 0;
+  font-size: var(--egd-text-lg);
+  font-weight: 700;
+  color: var(--egd-ud-ink);
+  overflow-wrap: anywhere;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-subtitle {
+  font-size: var(--egd-text-sm);
+  color: var(--egd-ud-muted);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-btn {
+  padding: 5px 10px;
+  border: 1px solid var(--egd-ud-border);
+  border-radius: var(--egd-radius-sm);
+  background: var(--egd-ud-bg);
+  color: var(--egd-ud-ink);
+  font-size: var(--egd-text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--egd-ud-dur) var(--egd-ud-ease), border-color var(--egd-ud-dur) var(--egd-ud-ease);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-btn:hover {
+  background: var(--egd-hover);
+  border-color: var(--egd-line-strong);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-btn:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+
+/* 4-tab roving-tabindex navigation bar */
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-tablist {
+  flex: 0 0 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--egd-ud-border-soft);
+  background: var(--egd-ud-bg);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-tab {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--egd-ud-border);
+  border-radius: var(--egd-radius-sm);
+  background: var(--egd-ud-sub-bg);
+  color: var(--egd-ud-muted);
+  font-size: var(--egd-text-sm);
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition: color var(--egd-ud-dur) var(--egd-ud-ease), background-color var(--egd-ud-dur) var(--egd-ud-ease), border-color var(--egd-ud-dur) var(--egd-ud-ease);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-tab:hover {
+  color: var(--egd-ud-ink);
+  background: var(--egd-hover);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-tab-active {
+  background: var(--egd-ud-tab-active-bg);
+  border-color: var(--egd-ud-tab-active-border);
+  color: var(--egd-ud-ink);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-tab-attention {
+  border-color: var(--egd-ud-attention-border);
+  color: var(--egd-ud-attention-ink);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-tab:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+
+/* Scrollable active tab panel */
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-panel {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-section-head {
+  font-size: var(--egd-text-lg);
+  font-weight: 700;
+  color: var(--egd-ud-ink);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-subhead {
+  margin-top: 4px;
+  font-size: var(--egd-text-sm);
+  font-weight: 700;
+  color: var(--egd-ud-muted);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-metric {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--egd-ud-border-soft);
+  border-radius: var(--egd-radius-sm);
+  background: var(--egd-ud-sub-bg);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-metric-label {
+  font-size: var(--egd-text-xs);
+  color: var(--egd-ud-muted);
+  overflow-wrap: anywhere;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-metric-value {
+  font-size: var(--egd-text-base);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--egd-ud-ink);
+  overflow-wrap: anywhere;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-metric[data-measured="false"] .egd-ud-metric-value {
+  color: var(--egd-ud-muted);
+  font-weight: 600;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-kv-list {
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-kv-row {
+  min-width: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--egd-ud-border-soft);
+  border-radius: var(--egd-radius-sm);
+  background: var(--egd-ud-sub-bg);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-kv-row dt {
+  margin: 0;
+  font-size: var(--egd-text-sm);
+  color: var(--egd-ud-muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-kv-row dd {
+  margin: 0;
+  font-size: var(--egd-text-base);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--egd-ud-ink);
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-row,
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-card {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--egd-ud-border-soft);
+  border-radius: var(--egd-radius-sm);
+  background: var(--egd-ud-sub-bg);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-card {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-card-head,
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-card-title {
+  color: var(--egd-ud-ink);
+  font-weight: 700;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-status-text,
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-card-meta {
+  font-size: var(--egd-text-sm);
+  color: var(--egd-ud-muted);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-tag {
+  flex: 0 0 auto;
+  font-size: var(--egd-text-xs);
+  font-weight: 700;
+  color: var(--egd-ud-muted);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-row-main {
+  flex: 1 1 160px;
+  min-width: 0;
+  color: var(--egd-ud-ink);
+  overflow-wrap: anywhere;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-row-meta {
+  font-size: var(--egd-text-sm);
+  color: var(--egd-ud-muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-row-attention,
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-card-attention {
+  border-color: var(--egd-ud-attention-border);
+  background: var(--egd-ud-attention-bg);
+  color: var(--egd-ud-attention-ink);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-row-attention dd,
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-row-attention .egd-ud-row-main,
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-card-attention .egd-ud-status-text {
+  color: var(--egd-ud-attention-ink);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-empty {
+  margin: 0;
+  padding: 10px;
+  border: 1px dashed var(--egd-ud-border);
+  border-radius: var(--egd-radius-sm);
+  color: var(--egd-ud-muted);
+  font-size: var(--egd-text-sm);
+  overflow-wrap: anywhere;
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-ontology-host {
+  min-width: 0;
+  overflow-x: hidden;
+  border: 1px solid var(--egd-ud-border-soft);
+  border-radius: var(--egd-radius-md);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-ontology-host .egd-ontology-mapv2-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-footer {
+  flex: 0 0 auto;
+  padding: 8px 14px;
+  border-top: 1px solid var(--egd-ud-border-soft);
+  background: var(--egd-ud-sub-bg);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-hint {
+  font-size: var(--egd-text-xs);
+  color: var(--egd-ud-muted);
+}
+
+/* Forced dark theme border clarity */
+:root.egd-unified-debug-drawer[data-egd-theme="dark"] #egd-unified-debug-drawer {
+  border-color: var(--egd-line-strong);
 }
 
 /* Accessibility: high-contrast, forced-colors, and reduced-motion pair */
@@ -15462,6 +15894,14 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
     --egd-briefing-chip-border-active: var(--egd-on-surface);
     --egd-briefing-accent-line: var(--egd-on-surface);
     --egd-briefing-ink-muted: var(--egd-on-surface);
+  :root.egd-unified-debug-drawer {
+    --egd-ud-border: var(--egd-line-strong);
+    --egd-ud-border-soft: var(--egd-line-strong);
+    --egd-ud-muted: var(--egd-on-surface);
+    --egd-ud-tab-active-border: var(--egd-on-surface);
+  }
+  :root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-tab-active {
+    border-width: 2px;
   }
 }
 
@@ -15472,6 +15912,10 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   :root.egd-canvas-answer-briefing .egd-briefing-ann-ask,
   :root.egd-canvas-answer-briefing .egd-briefing-ann-jumpback,
   :root.egd-canvas-answer-briefing .egd-briefing-ann-close {
+  :root.egd-unified-debug-drawer #egd-unified-debug-drawer-open,
+  :root.egd-unified-debug-drawer .egd-unified-debug-detail-link,
+  :root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-btn,
+  :root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-tab {
     transition: none;
   }
 }
@@ -15485,6 +15929,13 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   transition: none;
 }
 /* EGD-FLAG-END EGDESK_CANVAS_ANSWER_BRIEFING */
+:root.egd-unified-debug-drawer[data-egd-motion="reduce"] #egd-unified-debug-drawer-open,
+:root.egd-unified-debug-drawer[data-egd-motion="reduce"] .egd-unified-debug-detail-link,
+:root.egd-unified-debug-drawer[data-egd-motion="reduce"] #egd-unified-debug-drawer .egd-ud-btn,
+:root.egd-unified-debug-drawer[data-egd-motion="reduce"] #egd-unified-debug-drawer .egd-ud-tab {
+  transition: none;
+}
+/* EGD-FLAG-END EGDESK_UNIFIED_DEBUG_DRAWER */
 
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating

@@ -1702,6 +1702,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_STATE_TOKEN_UNIFICATION === 'on' ? { stateTokenUnification: true } : {}),
         // W10 (EGDESK_CANVAS_ANSWER_BRIEFING, default off): spatial answer briefing step chips under chat answers with ephemeral canvas on-site annotations, interruptible glide, JUMPBACK return, and one-line follow-up ask.
         ...(process.env.EGDESK_CANVAS_ANSWER_BRIEFING === 'on' ? { canvasAnswerBriefing: true } : {}),
+        // W11 (EGDESK_UNIFIED_DEBUG_DRAWER, default off): power-user unified hidden debug drawer (world/ontology debug, execution context & decision trace, engine/MCP/resources, recovery/bridge diagnostics).
+        ...(process.env.EGDESK_UNIFIED_DEBUG_DRAWER === 'on' ? { unifiedDebugDrawer: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

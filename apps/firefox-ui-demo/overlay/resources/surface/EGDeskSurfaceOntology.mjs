@@ -840,6 +840,7 @@ export function createOntologyZone(deps) {
         if (localState.recordFocus) localState.recordFocus = null;
       }
       if (v2.debugMode !== true) {
+        if (stage?._unifiedDebugDrawerHost === true) { recordLinks?.closeUnifiedDebugDrawer?.({ restoreFocus: true }); return true; } // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
         const H = mapV2.ONTOLOGY_HUMAN_MAP_TEXT;
         const prevMain = stage.querySelectorAll?.('.egd-ontology-human-main')?.[0] || null;
         const savedMainTop = Number(prevMain?.scrollTop) || 0;
@@ -1091,6 +1092,7 @@ export function createOntologyZone(deps) {
           data: { testid: 'ontology-human-debug-toggle' },
           onclick: (ev) => {
             ev?.stopPropagation?.();
+            if (recordLinks?.unifiedDebugDrawerOn?.() === true && typeof recordLinks?.openUnifiedDebugDrawer === 'function' && recordLinks.openUnifiedDebugDrawer({ tab: 'ontology', opener: ev?.currentTarget || debugToggleBtn, card: humanCard, graph, renderWorldDebug: (host, nextGraph) => { host._unifiedDebugDrawerHost = true; const dState = { ...localState, _mapV2: { ...v2, debugMode: true } }; return renderOntologyMapV2(host, nextGraph || graph, dState); } }) === true) return; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
             v2.debugMode = true;
             v2.pendingHumanFocus = { kind: 'debug-toggle' };
             humanRerender();
@@ -3824,6 +3826,7 @@ export function createOntologyZone(deps) {
     };
     card._ontologyReload = loadGraph;
     stage._ontologyReloadLog = loadGraph;
+    card._renderUnifiedOntologyDebug = (host, nextGraph) => { if (!host) return false; host._unifiedDebugDrawerHost = true; const g = nextGraph || card._ontologyGraph; if (!g) return false; const dState = { ...localState, _mapV2: { ...(localState._mapV2 || {}), debugMode: true } }; return renderOntologyMapV2(host, g, dState); }; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
     deskWindow.registerCleanup(() => { disposed = true; loadGeneration += 1; card._mapV2Cleanup?.(); });
     void loadGraph();
 

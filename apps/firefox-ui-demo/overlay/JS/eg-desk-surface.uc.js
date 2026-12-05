@@ -8733,6 +8733,9 @@
     worldLoopOn: () => (typeof ontologyWorldLoopOn === 'function' ? ontologyWorldLoopOn() : false), // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
     composeMemoryTalk: request => (typeof ontologyWorldLoopComposeTalk === 'function' ? ontologyWorldLoopComposeTalk(request) : false), // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
     sourceExists: (conversationId, answerId) => (typeof ontologyWorldLoopSourceExists === 'function' ? ontologyWorldLoopSourceExists(conversationId, answerId) : null), // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+    unifiedDebugDrawerOn: () => typeof unifiedDebugDrawerOn === 'function' && unifiedDebugDrawerOn() === true, // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
+    openUnifiedDebugDrawer: opts => (typeof openUnifiedDebugDrawer === 'function' ? openUnifiedDebugDrawer(opts) : false), // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
+    closeUnifiedDebugDrawer: opts => (typeof closeUnifiedDebugDrawer === 'function' ? closeUnifiedDebugDrawer(opts) : false), // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
   });
   // Round j (L70): the topics of a Board (ontology items its turns used), as a few cards under the Board name: title and time slice. A click opens the concept in the
   // ontology window. Read from the bridge at most every PLACE_TOPIC_REFRESH_MS per Board; a failed read keeps what is shown. Nothing is read or drawn while the flag is off.
@@ -14580,6 +14583,7 @@
     ];
     const gadget = el('div', { class: 'egd-resource-gadget', role: 'group', 'aria-label': '이 컴퓨터의 자원 사용량' });
     resourceGadget = gadget;
+    gadget._getSnapshot = () => snapshot; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
     const detail = el('section', {
       class: 'egd-resource-detail', id: 'egd-resource-detail', role: 'group',
       'aria-label': '자원 사용량 상세', hidden: true,
@@ -14961,6 +14965,7 @@
       el('button', { class: 'egd-rail-icon egd-rail-notice-btn', title: '알림', 'aria-label': '알림', hidden: true, disabled: 'true' }, deskIcon('alert')),
       buildResourceGadget(),
     );
+    if (typeof unifiedDebugMountRailTrigger === 'function') unifiedDebugMountRailTrigger(right); // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
 
     rail.appendChild(left);
     rail.appendChild(center);
@@ -15973,6 +15978,7 @@
         if (typeof syncPlaceObjectOntologyActive === 'function') syncPlaceObjectOntologyActive(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
         if (typeof syncStateTokenUnificationActive === 'function') syncStateTokenUnificationActive(); // EGDESK_STATE_TOKEN_UNIFICATION (default off)
         if (typeof syncCanvasAnswerBriefingActive === 'function') syncCanvasAnswerBriefingActive(); // EGDESK_CANVAS_ANSWER_BRIEFING (default off)
+        if (typeof syncUnifiedDebugDrawerActive === 'function') syncUnifiedDebugDrawerActive(); // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
       }
     } catch {}
     return {};
@@ -20050,6 +20056,595 @@
     return on || state.codex?.canvasAnswerBriefingUi !== undefined ? { canvasAnswerBriefingUi: on } : {};
   }
   // EGD-DESIGN-V9-CANVASBRIEFING-JS-END
+  // EGD-DESIGN-V9-UNIFIEDDEBUGDRAWER-JS-BEGIN (W11; flag EGDESK_UNIFIED_DEBUG_DRAWER, capability unifiedDebugDrawer, default off):
+  // Power-user unified hidden debug drawer (4 tabs: World/Ontology Debug, Execution Context & Decision Trace,
+  // Engine/MCP/Resource Status, Recovery/Bridge Diagnostics). Inactive unless capability unifiedDebugDrawer === true
+  // and designVirtualWatch?.isOn?.() === true. All user-facing copy lives in EGDeskDebugInspector.sys.mjs.
+  const UNIFIED_DEBUG_ROOT_CLASS = 'egd-unified-debug-drawer';
+  let unifiedDebugMod = null;
+  let unifiedDebugCap = false;
+  let unifiedDebugOpen = false;
+  let unifiedDebugActiveTab = 'ontology';
+  let unifiedDebugDrawerEl = null;
+  let unifiedDebugLastOpener = null;
+  let unifiedDebugOntologyBinding = null;
+  let unifiedDebugBridgeMeta = null;
+  let unifiedDebugKeyBound = false;
+  let unifiedDebugUnloadBound = false;
+  function unifiedDebugModule() {
+    if (unifiedDebugMod) return unifiedDebugMod;
+    try {
+      unifiedDebugMod = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskDebugInspector.sys.mjs');
+    } catch (error) {
+      console.warn(TAG, 'unifiedDebugDrawer', error);
+      unifiedDebugMod = null;
+    }
+    return unifiedDebugMod;
+  }
+  function unifiedDebugDrawerEnabled(bridgeState) {
+    return bridgeState?.capabilities?.unifiedDebugDrawer === true;
+  }
+  function unifiedDebugDrawerOn() {
+    return unifiedDebugCap === true
+      && typeof designVirtualWatch !== 'undefined'
+      && designVirtualWatch?.isOn?.() === true;
+  }
+  function unifiedDebugSyncRootState() {
+    const root = document.documentElement;
+    if (!root) return;
+    if (!unifiedDebugDrawerOn()) {
+      root.classList?.remove?.(UNIFIED_DEBUG_ROOT_CLASS);
+      if (root.hasAttribute?.('data-egd-debug-drawer')) root.removeAttribute('data-egd-debug-drawer');
+      return;
+    }
+    root.classList?.add?.(UNIFIED_DEBUG_ROOT_CLASS);
+    root.setAttribute?.('data-egd-debug-drawer', unifiedDebugOpen ? 'open' : 'closed');
+  }
+  function unifiedDebugSyncTriggerState() {
+    try {
+      const btn = document.getElementById('egd-unified-debug-drawer-open');
+      if (!btn) return;
+      btn.setAttribute('aria-expanded', unifiedDebugOpen ? 'true' : 'false');
+    } catch { /* display only */ }
+  }
+  function unifiedDebugMountRailTrigger(rightGroup) {
+    if (!unifiedDebugDrawerOn()) return null;
+    const mod = unifiedDebugModule();
+    if (!mod?.UNIFIED_DEBUG_DRAWER_COPY) return null;
+    const C = mod.UNIFIED_DEBUG_DRAWER_COPY;
+    const host = rightGroup || document.querySelector?.('#egd-desk-rail .egd-rail-right');
+    if (!host) return null;
+    const existing = document.getElementById('egd-unified-debug-drawer-open');
+    if (existing) {
+      unifiedDebugSyncTriggerState();
+      return existing;
+    }
+    const trigger = el('button', {
+      type: 'button',
+      id: 'egd-unified-debug-drawer-open',
+      class: 'egd-rail-icon egd-unified-debug-trigger',
+      title: C.triggerTitle,
+      'aria-label': C.triggerAriaLabel,
+      'aria-controls': 'egd-unified-debug-drawer',
+      'aria-expanded': unifiedDebugOpen ? 'true' : 'false',
+      data: { testid: 'unified-debug-drawer-trigger' },
+      onclick: (ev) => {
+        ev?.stopPropagation?.();
+        toggleUnifiedDebugDrawer({ opener: trigger });
+      },
+    }, el('span', { class: 'egd-unified-debug-trigger-label' }, C.triggerLabel));
+    host.appendChild(trigger);
+    return trigger;
+  }
+  function unifiedDebugDetailButton(tab) {
+    if (!unifiedDebugDrawerOn()) return null;
+    const mod = unifiedDebugModule();
+    if (!mod?.UNIFIED_DEBUG_DRAWER_COPY) return null;
+    const C = mod.UNIFIED_DEBUG_DRAWER_COPY;
+    const btn = el('button', {
+      type: 'button',
+      class: 'egd-unified-debug-detail-link',
+      data: { testid: 'unified-debug-detail-open', debugTab: tab },
+      onclick: (ev) => {
+        ev?.stopPropagation?.();
+        openUnifiedDebugDrawer({ tab, opener: btn });
+      },
+    }, C.openFromDetailLabel);
+    return btn;
+  }
+  function unifiedDebugCollectSnapshot() {
+    const codex = state?.codex || {};
+    const threads = Array.isArray(codex.threads) ? codex.threads : [];
+    const activeThread = threads.find(t => t?.id === codex.activeThreadId) || threads[0] || null;
+    const openOntologyCard = typeof document?.querySelector === 'function'
+      ? document.querySelector('.egd-ontology-card')
+      : null;
+    const ontologyGraph = unifiedDebugOntologyBinding?.graph || openOntologyCard?._ontologyGraph || null;
+    const attached = [];
+    const excluded = [];
+    const decisions = [];
+    if (activeThread) {
+      const engineId = activeThread.engineId || codex.recentEngineId || '';
+      const sources = Array.isArray(activeThread.inputSources) ? activeThread.inputSources : [];
+      for (const src of sources) {
+        if (!src || typeof src !== 'object') continue;
+        if (src.kind === 'browser' && engineId === 'claude') {
+          excluded.push({ id: src.id, kind: 'browser', title: src.label || src.title, url: src.sourceRef?.uri, reason: 'claudeBrowserExcluded' });
+        } else if (src.kind === 'browser' && src.selectedByUser !== true) {
+          excluded.push({ id: src.id, kind: 'browser', title: src.label || src.title, url: src.sourceRef?.uri, reason: 'unselected' });
+        } else if (src.opaque === true || src.private === true || src.sensitive === true) {
+          excluded.push({ id: src.id, kind: src.kind || 'browser', title: src.label || src.title, url: src.sourceRef?.uri, opaque: true, reason: 'opaque' });
+        } else {
+          attached.push({ id: src.id, kind: src.kind || 'attachment', title: src.label || src.title, url: src.sourceRef?.uri, detail: src.browserToolPermission || null });
+        }
+      }
+      for (const bi of Array.isArray(activeThread.briefingInputs) ? activeThread.briefingInputs : []) {
+        if (!bi || typeof bi !== 'object') continue;
+        attached.push({ id: bi.id, kind: 'attachment', title: bi.label || bi.title, url: bi.sourceRef?.uri });
+      }
+      const runs = Object.values(codex.chatProtocol?.runs || {}).filter(r => r && (r.localThreadId === activeThread.id || (activeThread.conversationId && r.conversationId === activeThread.conversationId)));
+      const latestRun = runs.length ? runs[runs.length - 1] : null;
+      if (latestRun) {
+        for (const pkt of Array.isArray(latestRun.contextPackets) ? latestRun.contextPackets : []) {
+          if (!pkt || typeof pkt !== 'object') continue;
+          if (pkt.deliveryStatus === 'sent-to-app-server') {
+            attached.push({ id: pkt.packetId || pkt.sourceId, kind: 'memory', title: pkt.label || pkt.mode || pkt.sourceId, detail: pkt.mode });
+          } else {
+            excluded.push({ id: pkt.packetId || pkt.sourceId, kind: 'memory', title: pkt.label || pkt.sourceId, reason: 'unverifiedReceipt' });
+          }
+        }
+        for (const ev of Array.isArray(latestRun.contextEvents) ? latestRun.contextEvents : []) {
+          if (!ev || typeof ev !== 'object') continue;
+          decisions.push({ step: ev.event || ev.type || 'context', outcome: ev.status || ev.details?.deliveryStatus || 'recorded', reason: ev.reason || ev.details?.reason || null });
+        }
+      }
+      const suggest = state?.contextSuggest?.byThread?.[activeThread.id];
+      if (suggest && typeof suggest === 'object') {
+        for (const item of Array.isArray(suggest.items) ? suggest.items : []) {
+          if (!item || typeof item !== 'object') continue;
+          if (item.excluded || item.rejected) {
+            excluded.push({ id: item.id, kind: item.kind || 'other', title: item.label || item.title, url: item.url, reason: item.reason || 'unselected' });
+          }
+        }
+      }
+    }
+    let recoveryCount = null;
+    try {
+      if (typeof recoveryStore === 'function') recoveryCount = recoveryStore().list().length;
+    } catch { recoveryCount = null; }
+    const recentErrors = [];
+    if (codex.error) recentErrors.push({ source: 'codex', message: codex.error });
+    if (codex.bridgeError) recentErrors.push({ source: 'bridge', message: codex.bridgeError });
+    if (codex.localHistoryError) recentErrors.push({ source: 'history', message: codex.localHistoryError });
+    const recentRecoveries = (typeof deskHistory !== 'undefined' && Array.isArray(deskHistory?.rows))
+      ? deskHistory.rows.slice(0, 8).map(r => ({ time: r?.time, reason: r?.reason, summary: [r?.counts, r?.changes].filter(Boolean).join(' ') }))
+      : [];
+    const resourceSnap = typeof resourceGadget !== 'undefined' && typeof resourceGadget?._getSnapshot === 'function'
+      ? resourceGadget._getSnapshot()
+      : null;
+    const activeBoardId = activeThread?.boardId || state?.boards?.activeBoardId || null;
+    const activeBoardName = activeBoardId && state?.boards?.projections
+      ? (Object.values(state.boards.projections).find(p => p?.boardId === activeBoardId)?.name || null)
+      : null;
+    return {
+      activeTab: unifiedDebugActiveTab,
+      ontology: {
+        graph: ontologyGraph,
+        hasMapV2: Boolean(ontologyGraph?.mapV2 === true || unifiedDebugOntologyBinding?.renderWorldDebug || openOntologyCard?._renderUnifiedOntologyDebug),
+      },
+      context: {
+        roomName: activeThread?.title || activeBoardName || null,
+        boardName: activeBoardName,
+        boardAttached: activeThread?.type === 'group' && Boolean(activeBoardName),
+        engineId: activeThread?.engineId || codex.recentEngineId || null,
+        attached,
+        excluded,
+        decisions,
+      },
+      engines: Array.isArray(codex.engines) ? codex.engines : [],
+      inheritedMcp: Array.isArray(codex.inheritedMcp) ? codex.inheritedMcp : [],
+      resources: resourceSnap,
+      diagnostics: {
+        connected: typeof codex.connected === 'boolean' ? codex.connected : null,
+        schemaMatch: typeof codex.engineConfiguration?.schemaMatch === 'boolean' ? codex.engineConfiguration.schemaMatch : null,
+        engineConfiguration: codex.engineConfiguration || null,
+        protocolVersion: codex.protocolVersion || null,
+        bridgeBuild: codex.bridgeBuild || null,
+        latencyMs: codex.lastBridgeLatency,
+        bridgeFailures: codex.bridgeFailures,
+        deskStorageReady: unifiedDebugBridgeMeta?.deskStorageReady ?? null,
+        appServerReconnect: unifiedDebugBridgeMeta?.appServerReconnect ?? null,
+        recoveryRecordCount: recoveryCount,
+        recentErrors,
+        recentRecoveries,
+      },
+    };
+  }
+  function unifiedDebugRenderDrawer({ focusTab = false } = {}) {
+    if (!unifiedDebugDrawerOn() || !unifiedDebugOpen) return null;
+    const mod = unifiedDebugModule();
+    if (!mod?.buildUnifiedDebugDrawerModel || !mod?.UNIFIED_DEBUG_DRAWER_COPY) return null;
+    const C = mod.UNIFIED_DEBUG_DRAWER_COPY;
+    const snapshot = unifiedDebugCollectSnapshot();
+    const model = mod.buildUnifiedDebugDrawerModel(snapshot);
+    unifiedDebugActiveTab = model.activeTab;
+
+    let drawer = unifiedDebugDrawerEl || document.getElementById('egd-unified-debug-drawer');
+    if (!drawer) {
+      drawer = el('aside', {
+        id: 'egd-unified-debug-drawer',
+        class: 'egd-unified-debug-drawer-shell',
+        role: 'dialog',
+        'aria-modal': 'false',
+        'aria-label': C.drawerAriaLabel,
+        data: { testid: 'unified-debug-drawer', activeTab: model.activeTab },
+      });
+      drawer.addEventListener?.('keydown', (ev) => {
+        if (ev?.key !== 'Escape') return;
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        closeUnifiedDebugDrawer({ restoreFocus: true });
+      });
+      document.documentElement?.appendChild?.(drawer);
+      unifiedDebugDrawerEl = drawer;
+    }
+    drawer.hidden = false;
+    drawer.removeAttribute?.('hidden');
+    drawer.dataset.activeTab = model.activeTab;
+    drawer.setAttribute?.('data-active-tab', model.activeTab);
+
+    const tabButtons = new Map();
+    const selectTab = (nextId, moveFocus = false) => {
+      const normalized = mod.normalizeActiveTab(nextId);
+      if (normalized === unifiedDebugActiveTab && !moveFocus) return;
+      unifiedDebugActiveTab = normalized;
+      unifiedDebugRenderDrawer({ focusTab: moveFocus });
+    };
+
+    const header = el('div', { class: 'egd-ud-header', data: { testid: 'unified-debug-header' } },
+      el('div', { class: 'egd-ud-title-group' },
+        el('h2', { class: 'egd-ud-title' }, C.drawerTitle),
+        el('span', { class: 'egd-ud-subtitle' }, C.drawerSubtitle),
+      ),
+      el('div', { class: 'egd-ud-actions' },
+        el('button', {
+          type: 'button',
+          class: 'egd-ud-btn',
+          data: { testid: 'unified-debug-refresh' },
+          onclick: (ev) => { ev?.stopPropagation?.(); unifiedDebugRenderDrawer(); },
+        }, C.refreshLabel),
+        el('button', {
+          type: 'button',
+          class: 'egd-ud-btn egd-ud-close-btn',
+          'aria-label': C.closeAriaLabel,
+          data: { testid: 'unified-debug-close' },
+          onclick: (ev) => { ev?.stopPropagation?.(); closeUnifiedDebugDrawer({ restoreFocus: true }); },
+        }, C.closeLabel),
+      ),
+    );
+
+    const tablist = el('div', {
+      class: 'egd-ud-tablist',
+      role: 'tablist',
+      'aria-label': C.tablistAriaLabel,
+      data: { testid: 'unified-debug-drawer-tablist' },
+    }, ...model.tabs.map((tab) => {
+      const btn = el('button', {
+        type: 'button',
+        id: `egd-unified-debug-tab-${tab.id}`,
+        role: 'tab',
+        tabindex: tab.tabindex,
+        'aria-selected': tab.selected ? 'true' : 'false',
+        'aria-controls': `egd-unified-debug-panel-${tab.id}`,
+        class: `egd-ud-tab${tab.selected ? ' egd-ud-tab-active' : ''}${tab.hasAttention ? ' egd-ud-tab-attention' : ''}`,
+        data: { testid: `unified-debug-tab-${tab.id}`, tabId: tab.id },
+        onclick: (ev) => { ev?.stopPropagation?.(); selectTab(tab.id, true); },
+        onkeydown: (ev) => {
+          const next = mod.nextTabForKey(mod.UNIFIED_DEBUG_DRAWER_TABS, tab.id, ev?.key);
+          if (!next) return;
+          ev?.preventDefault?.();
+          ev?.stopPropagation?.();
+          selectTab(next, true);
+        },
+      }, tab.label);
+      tabButtons.set(tab.id, btn);
+      return btn;
+    }));
+
+    const panelBody = [];
+    if (model.activeTab === 'ontology') {
+      const sec = model.sections.ontology;
+      panelBody.push(
+        el('div', { class: 'egd-ud-section-head' }, C.ontology.heading),
+        el('div', { class: 'egd-ud-metrics-grid', data: { testid: 'unified-debug-ontology-metrics' } },
+          ...sec.metrics.map(m => el('div', { class: 'egd-ud-metric', data: { metric: m.key, measured: String(m.measured) } },
+            el('span', { class: 'egd-ud-metric-label' }, m.label),
+            el('span', { class: 'egd-ud-metric-value' }, m.text),
+          )),
+        ),
+      );
+      const worldHost = el('div', { class: 'egd-ud-ontology-host', data: { testid: 'unified-debug-ontology-host' } });
+      const openCard = typeof document?.querySelector === 'function' ? document.querySelector('.egd-ontology-card') : null;
+      const renderer = unifiedDebugOntologyBinding?.renderWorldDebug || openCard?._renderUnifiedOntologyDebug || null;
+      const mounted = typeof renderer === 'function' ? renderer(worldHost, snapshot.ontology.graph) : false;
+      if (mounted) {
+        panelBody.push(worldHost);
+      } else {
+        panelBody.push(
+          el('p', { class: 'egd-ud-empty', data: { testid: 'unified-debug-ontology-empty' } }, sec.statusText),
+          el('button', {
+            type: 'button',
+            class: 'egd-ud-btn',
+            data: { testid: 'unified-debug-open-ontology' },
+            onclick: (ev) => {
+              ev?.stopPropagation?.();
+              try { if (typeof spawnOntologyMapCard === 'function') spawnOntologyMapCard(); } catch {}
+              unifiedDebugRenderDrawer();
+            },
+          }, C.ontology.openOntologyCard),
+        );
+      }
+    } else if (model.activeTab === 'context') {
+      const sec = model.sections.context;
+      panelBody.push(
+        el('div', { class: 'egd-ud-section-head' }, C.context.heading),
+        el('dl', { class: 'egd-ud-kv-list', data: { testid: 'unified-debug-context-summary' } },
+          el('div', { class: 'egd-ud-kv-row' }, el('dt', {}, C.context.roomLabel), el('dd', {}, sec.roomName)),
+        ),
+        el('div', { class: 'egd-ud-subhead' }, C.context.attachedHeading),
+        el('ul', { class: 'egd-ud-list', data: { testid: 'unified-debug-context-attached' } },
+          ...(sec.attached.length
+            ? sec.attached.map(item => el('li', { class: 'egd-ud-row' },
+                el('span', { class: 'egd-ud-tag' }, item.kind),
+                el('span', { class: 'egd-ud-row-main' }, item.label),
+                ...(item.detail ? [el('span', { class: 'egd-ud-row-meta' }, item.detail)] : []),
+              ))
+            : [el('li', { class: 'egd-ud-empty' }, C.context.emptyAttached)]),
+        ),
+        el('div', { class: 'egd-ud-subhead' }, C.context.excludedHeading),
+        el('ul', { class: 'egd-ud-list', data: { testid: 'unified-debug-context-excluded' } },
+          ...(sec.excluded.length
+            ? sec.excluded.map(item => el('li', { class: 'egd-ud-row egd-ud-row-excluded' },
+                el('span', { class: 'egd-ud-tag' }, item.kind),
+                el('span', { class: 'egd-ud-row-main' }, item.label),
+                el('span', { class: 'egd-ud-row-meta' }, item.reason),
+              ))
+            : [el('li', { class: 'egd-ud-empty' }, C.context.emptyExcluded)]),
+        ),
+        el('div', { class: 'egd-ud-subhead' }, C.context.decisionHeading),
+        el('ul', { class: 'egd-ud-list', data: { testid: 'unified-debug-context-decisions' } },
+          ...(sec.decisions.length
+            ? sec.decisions.map(d => el('li', { class: 'egd-ud-row' },
+                el('span', { class: 'egd-ud-tag' }, d.step),
+                el('span', { class: 'egd-ud-row-main' }, d.outcome),
+                ...(d.reason ? [el('span', { class: 'egd-ud-row-meta' }, d.reason)] : []),
+              ))
+            : [el('li', { class: 'egd-ud-empty' }, C.context.emptyDecisions)]),
+        ),
+      );
+    } else if (model.activeTab === 'runtime') {
+      const sec = model.sections.runtime;
+      panelBody.push(
+        el('div', { class: 'egd-ud-section-head' }, C.runtime.heading),
+        el('div', { class: 'egd-ud-subhead' }, C.runtime.enginesHeading),
+        el('div', { class: 'egd-ud-list', data: { testid: 'unified-debug-runtime-engines' } },
+          ...(sec.engines.length
+            ? sec.engines.map(eng => el('div', {
+                class: `egd-ud-card${eng.isAttention ? ' egd-ud-card-attention' : ''}`,
+                data: { engineId: eng.id, status: eng.statusKey },
+              },
+                el('div', { class: 'egd-ud-card-head' },
+                  el('strong', { class: 'egd-ud-card-title' }, eng.label),
+                  el('span', { class: 'egd-ud-status-text' }, eng.statusLabel),
+                ),
+                el('div', { class: 'egd-ud-card-meta' },
+                  el('span', {}, `${C.runtime.versionLabel}: ${eng.version}`),
+                  el('span', { data: { measured: String(eng.residentMeasured) } }, `${C.runtime.residentSessionsLabel}: ${eng.residentText}`),
+                ),
+              ))
+            : [el('div', { class: 'egd-ud-empty' }, C.runtime.emptyEngines)]),
+        ),
+        el('div', { class: 'egd-ud-subhead' }, C.runtime.mcpHeading),
+        el('div', { class: 'egd-ud-metrics-grid', data: { testid: 'unified-debug-runtime-mcp' } },
+          ...sec.mcpCounters.map(m => el('div', { class: 'egd-ud-metric', data: { metric: m.key, measured: String(m.measured) } },
+            el('span', { class: 'egd-ud-metric-label' }, m.label),
+            el('span', { class: 'egd-ud-metric-value' }, m.text),
+          )),
+        ),
+        el('div', { class: 'egd-ud-subhead' }, C.runtime.inheritedMcpHeading),
+        el('ul', { class: 'egd-ud-list', data: { testid: 'unified-debug-runtime-inherited-mcp' } },
+          ...(sec.inheritedMcp.length
+            ? sec.inheritedMcp.map(m => el('li', { class: 'egd-ud-row' },
+                el('span', { class: 'egd-ud-row-main' }, m.name),
+                el('span', { class: 'egd-ud-row-meta' }, `${m.enabled} · ${m.status}`),
+              ))
+            : [el('li', { class: 'egd-ud-empty' }, C.runtime.emptyInheritedMcp)]),
+        ),
+        el('div', { class: 'egd-ud-subhead' }, C.runtime.resourcesHeading),
+        el('div', { class: 'egd-ud-metrics-grid', data: { testid: 'unified-debug-runtime-resources' } },
+          ...sec.resources.map(r => el('div', { class: 'egd-ud-metric', data: { resource: r.key, measured: String(r.measured) } },
+            el('span', { class: 'egd-ud-metric-label' }, r.label),
+            el('span', { class: 'egd-ud-metric-value' }, r.text),
+          )),
+        ),
+      );
+    } else {
+      const sec = model.sections.diagnostics;
+      panelBody.push(
+        el('div', { class: 'egd-ud-section-head' }, C.diagnostics.heading),
+        el('div', { class: 'egd-ud-subhead' }, C.diagnostics.connectionHeading),
+        el('dl', { class: 'egd-ud-kv-list', data: { testid: 'unified-debug-diagnostics-rows' } },
+          ...sec.rows.map(row => el('div', {
+            class: `egd-ud-kv-row${row.attention ? ' egd-ud-row-attention' : ''}`,
+            data: { diagKey: row.key, measured: String(row.measured) },
+          },
+            el('dt', {}, row.label),
+            el('dd', {}, row.text),
+          )),
+        ),
+        el('div', { class: 'egd-ud-subhead' }, C.diagnostics.recoveryHeading),
+        el('ul', { class: 'egd-ud-list', data: { testid: 'unified-debug-diagnostics-errors' } },
+          ...(sec.recentErrors.length
+            ? sec.recentErrors.map(err => el('li', { class: 'egd-ud-row egd-ud-row-attention' },
+                ...(err.source ? [el('span', { class: 'egd-ud-tag' }, err.source)] : []),
+                el('span', { class: 'egd-ud-row-main' }, err.text),
+              ))
+            : [el('li', { class: 'egd-ud-empty' }, C.diagnostics.values.noErrors)]),
+        ),
+        el('ul', { class: 'egd-ud-list', data: { testid: 'unified-debug-diagnostics-recoveries' } },
+          ...(sec.recentRecoveries.length
+            ? sec.recentRecoveries.map(rec => el('li', { class: 'egd-ud-row' },
+                el('span', { class: 'egd-ud-tag' }, rec.time),
+                el('span', { class: 'egd-ud-row-main' }, rec.reason),
+                ...(rec.summary ? [el('span', { class: 'egd-ud-row-meta' }, rec.summary)] : []),
+              ))
+            : [el('li', { class: 'egd-ud-empty' }, C.diagnostics.values.noRecovery)]),
+        ),
+        el('button', {
+          type: 'button',
+          class: 'egd-ud-btn',
+          data: { testid: 'unified-debug-open-recovery' },
+          onclick: (ev) => {
+            ev?.stopPropagation?.();
+            try { if (typeof openDeskRecoveryEntry === 'function') openDeskRecoveryEntry(); } catch {}
+          },
+        }, C.diagnostics.openRecoveryAction),
+      );
+    }
+
+    const tabpanel = el('div', {
+      id: `egd-unified-debug-panel-${model.activeTab}`,
+      role: 'tabpanel',
+      'aria-labelledby': `egd-unified-debug-tab-${model.activeTab}`,
+      class: 'egd-ud-panel',
+      data: { testid: `unified-debug-panel-${model.activeTab}`, tabId: model.activeTab },
+    }, ...panelBody);
+
+    const footer = el('div', { class: 'egd-ud-footer' },
+      el('span', { class: 'egd-ud-hint' }, C.keyboardHint),
+    );
+
+    drawer.textContent = '';
+    drawer.appendChild(header);
+    drawer.appendChild(tablist);
+    drawer.appendChild(tabpanel);
+    drawer.appendChild(footer);
+
+    if (focusTab) tabButtons.get(model.activeTab)?.focus?.();
+    return drawer;
+  }
+  function openUnifiedDebugDrawer(options = {}) {
+    if (!unifiedDebugDrawerOn()) return false;
+    const mod = unifiedDebugModule();
+    if (!mod?.normalizeActiveTab) return false;
+    if (options.opener) unifiedDebugLastOpener = options.opener;
+    else if (!unifiedDebugOpen && typeof document !== 'undefined') unifiedDebugLastOpener = document.activeElement || null;
+    if (options.tab) unifiedDebugActiveTab = mod.normalizeActiveTab(options.tab);
+    if (options.graph || options.renderWorldDebug || options.card) {
+      unifiedDebugOntologyBinding = {
+        card: options.card || null,
+        graph: options.graph || options.card?._ontologyGraph || null,
+        renderWorldDebug: options.renderWorldDebug || options.card?._renderUnifiedOntologyDebug || null,
+      };
+    }
+    unifiedDebugOpen = true;
+    unifiedDebugSyncRootState();
+    unifiedDebugSyncTriggerState();
+    if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('debug_opened');
+    unifiedDebugRenderDrawer({ focusTab: true });
+    return true;
+  }
+  function closeUnifiedDebugDrawer({ restoreFocus = false } = {}) {
+    const wasOpen = unifiedDebugOpen;
+    const opener = unifiedDebugLastOpener;
+    unifiedDebugOpen = false;
+    unifiedDebugLastOpener = null;
+    const drawer = unifiedDebugDrawerEl || document.getElementById('egd-unified-debug-drawer');
+    if (drawer) drawer.remove?.();
+    unifiedDebugDrawerEl = null;
+    unifiedDebugSyncRootState();
+    unifiedDebugSyncTriggerState();
+    if (restoreFocus && wasOpen && opener && opener.isConnected !== false) {
+      try { opener.focus?.(); } catch {}
+    }
+    return wasOpen;
+  }
+  function toggleUnifiedDebugDrawer(options = {}) {
+    if (!unifiedDebugDrawerOn()) return false;
+    if (unifiedDebugOpen) {
+      closeUnifiedDebugDrawer({ restoreFocus: true });
+      return false;
+    }
+    return openUnifiedDebugDrawer(options);
+  }
+  function unifiedDebugOnGlobalKeydown(ev) {
+    if (!unifiedDebugDrawerOn() || !ev || ev.isComposing) return;
+    if (ev.key === 'Escape' && unifiedDebugOpen) {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      closeUnifiedDebugDrawer({ restoreFocus: true });
+      return;
+    }
+    const isToggle = ev.altKey === true && ev.shiftKey === true && !ev.ctrlKey && !ev.metaKey
+      && (ev.code === 'KeyD' || String(ev.key || '').toLowerCase() === 'd');
+    if (!isToggle) return;
+    const tag = String(ev.target?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || ev.target?.isContentEditable) return;
+    ev.preventDefault?.();
+    ev.stopPropagation?.();
+    toggleUnifiedDebugDrawer();
+  }
+  function unifiedDebugOnUnload() {
+    unifiedDebugUnloadBound = false;
+    unifiedDebugSyncListeners(false);
+    closeUnifiedDebugDrawer({ restoreFocus: false });
+    unifiedDebugOntologyBinding = null;
+  }
+  function unifiedDebugSyncListeners(active) {
+    if (typeof document?.addEventListener !== 'function') return;
+    if (active && !unifiedDebugKeyBound) {
+      document.addEventListener('keydown', unifiedDebugOnGlobalKeydown, true);
+      unifiedDebugKeyBound = true;
+      if (!unifiedDebugUnloadBound && typeof window !== 'undefined' && typeof window?.addEventListener === 'function') {
+        window.addEventListener('unload', unifiedDebugOnUnload, { once: true });
+        unifiedDebugUnloadBound = true;
+      }
+    } else if (!active && unifiedDebugKeyBound) {
+      document.removeEventListener?.('keydown', unifiedDebugOnGlobalKeydown, true);
+      unifiedDebugKeyBound = false;
+      if (unifiedDebugUnloadBound && typeof window !== 'undefined' && typeof window?.removeEventListener === 'function') {
+        window.removeEventListener('unload', unifiedDebugOnUnload);
+        unifiedDebugUnloadBound = false;
+      }
+    }
+  }
+  function syncUnifiedDebugDrawerActive() {
+    const active = unifiedDebugDrawerOn();
+    if (active) {
+      unifiedDebugSyncRootState();
+      unifiedDebugSyncListeners(true);
+      unifiedDebugMountRailTrigger();
+      if (unifiedDebugOpen) unifiedDebugRenderDrawer();
+    } else {
+      unifiedDebugSyncListeners(false);
+      closeUnifiedDebugDrawer({ restoreFocus: false });
+      try { document.getElementById('egd-unified-debug-drawer-open')?.remove?.(); } catch {}
+      unifiedDebugSyncRootState();
+      unifiedDebugOntologyBinding = null;
+    }
+    return active;
+  }
+  function bridgeUnifiedDebugDrawerField(bridgeState) {
+    const on = unifiedDebugDrawerEnabled(bridgeState);
+    unifiedDebugCap = on;
+    unifiedDebugBridgeMeta = on ? {
+      deskStorageReady: typeof bridgeState?.deskStorageReady === 'boolean' ? bridgeState.deskStorageReady : null,
+      appServerReconnect: bridgeState?.appServerReconnect && typeof bridgeState.appServerReconnect === 'object' ? bridgeState.appServerReconnect : null,
+    } : null;
+    syncUnifiedDebugDrawerActive();
+    return on || state.codex?.unifiedDebugDrawerUi !== undefined ? { unifiedDebugDrawerUi: on } : {};
+  }
+  // EGD-DESIGN-V9-UNIFIEDDEBUGDRAWER-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -20274,7 +20869,7 @@
         class: 'egd-codex-connection-details',
         open: state.codex.showBridgeDetails ? '' : null,
         ontoggle: (ev) => { state.codex.showBridgeDetails = ev.currentTarget.open === true; },
-      }, el('summary', {}, '자세히'), el('pre', {}, notice.details.join('\n'))) : null,
+      }, el('summary', {}, '자세히'), el('pre', {}, notice.details.join('\n')), typeof unifiedDebugDetailButton === 'function' ? unifiedDebugDetailButton('diagnostics') : null) : null, // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
     );
   }
 
@@ -20385,6 +20980,7 @@
         el('p', {}, attachments ? `선택한 첨부 ${attachments}개는 별도로 확인합니다. 프로젝트와 읽기 설정은 실행 모드에 따릅니다.`
           : '선택한 첨부 없음.'),
         intent.projectDisclosure ? el('p', {}, intent.projectDisclosure) : null,
+        typeof unifiedDebugDetailButton === 'function' ? unifiedDebugDetailButton('context') : null, // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
       ].filter(Boolean));
       return current;
     };
@@ -25049,6 +25645,7 @@
           ...(typeof bridgePlaceObjectOntologyField === 'function' ? bridgePlaceObjectOntologyField(bridgeState) : {}), // EGDESK_PLACE_OBJECT_ONTOLOGY (default off): no key
           ...(typeof bridgeStateTokenUnificationField === 'function' ? bridgeStateTokenUnificationField(bridgeState) : {}), // EGDESK_STATE_TOKEN_UNIFICATION (default off): no key
           ...(typeof bridgeCanvasAnswerBriefingField === 'function' ? bridgeCanvasAnswerBriefingField(bridgeState) : {}), // EGDESK_CANVAS_ANSWER_BRIEFING (default off): no key
+          ...(typeof bridgeUnifiedDebugDrawerField === 'function' ? bridgeUnifiedDebugDrawerField(bridgeState) : {}), // EGDESK_UNIFIED_DEBUG_DRAWER (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -27629,6 +28226,7 @@
           ...(typeof bridgePlaceObjectOntologyField === 'function' ? bridgePlaceObjectOntologyField(bridgeState) : {}), // EGDESK_PLACE_OBJECT_ONTOLOGY (default off): no key
           ...(typeof bridgeStateTokenUnificationField === 'function' ? bridgeStateTokenUnificationField(bridgeState) : {}), // EGDESK_STATE_TOKEN_UNIFICATION (default off): no key
           ...(typeof bridgeCanvasAnswerBriefingField === 'function' ? bridgeCanvasAnswerBriefingField(bridgeState) : {}), // EGDESK_CANVAS_ANSWER_BRIEFING (default off): no key
+          ...(typeof bridgeUnifiedDebugDrawerField === 'function' ? bridgeUnifiedDebugDrawerField(bridgeState) : {}), // EGDESK_UNIFIED_DEBUG_DRAWER (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
