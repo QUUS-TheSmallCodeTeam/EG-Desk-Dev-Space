@@ -2013,15 +2013,52 @@
           return { ...base, kind: 'file', label: file.leafName, sourceRef: { ...base.sourceRef, path: file.path } };
         } catch { return null; }
       }
+      const agyLiveOn = (typeof ChatState !== 'undefined' && typeof ChatState.antigravityLiveBrowserCapable === 'function'
+        ? ChatState.antigravityLiveBrowserCapable(state.codex?.engines)
+        : Array.isArray(state.codex?.engines) && state.codex.engines.some(row => row?.id === 'antigravity' && row?.runtime?.mcp?.live?.enabled === true)); // EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE (default off)
+      if (agyLiveOn) {
+        let winPrivate = false;
+        try {
+          if (typeof ChromeUtils !== 'undefined' && typeof ChromeUtils.importESModule === 'function' && typeof window !== 'undefined') {
+            const { PrivateBrowsingUtils } = ChromeUtils.importESModule('resource://gre/modules/PrivateBrowsingUtils.sys.mjs');
+            if (typeof PrivateBrowsingUtils?.isWindowPrivate === 'function') winPrivate = PrivateBrowsingUtils.isWindowPrivate(window) === true;
+          }
+        } catch {}
+        if (!winPrivate && typeof window !== 'undefined' && window?.document?.documentElement?.hasAttribute?.('privatebrowsingmode')) winPrivate = true;
+        const xb = view._xulBrowser;
+        const oaPrivateId = xb?.browsingContext?.originAttributes?.privateBrowsingId;
+        const identPrivateId = view._browserIdentity?.privateBrowsingId;
+        if (winPrivate || browser.privateBrowsing === true || (Object.hasOwn(browser, 'privateBrowsingId') && browser.privateBrowsingId !== 0)
+            || xb?.browsingContext?.usePrivateBrowsing === true
+            || (xb && oaPrivateId !== 0)
+            || (identPrivateId !== undefined && identPrivateId !== 0)) {
+          return null;
+        }
+      }
       let browserToolIdentity = null;
+      let bindingPrivateBlocked = false;
       try {
         const binding = view._browserControls?.toolBinding?.();
-        if (binding) browserToolIdentity = {
+        if (agyLiveOn && binding && (binding.privateBrowsing === true || binding.privateBrowsingId !== 0
+            || (binding.originAttributes && binding.originAttributes.privateBrowsingId !== 0)
+            || (binding.browserIdentity && binding.browserIdentity.privateBrowsingId !== 0))) {
+          bindingPrivateBlocked = true;
+        } else if (binding) browserToolIdentity = {
           cardEpoch: binding.cardEpoch, userContextId: binding.userContextId,
           engineAccountKey: binding.engineAccountKey, authorityEpoch: binding.authorityEpoch,
+          ...(agyLiveOn ? {
+            privateBrowsing: false,
+            privateBrowsingId: 0,
+            originAttributes: { userContextId: binding.userContextId, privateBrowsingId: 0 },
+            browserIdentity: { userContextId: binding.userContextId, privateBrowsingId: 0 },
+          } : {}),
         };
-      } catch {}
+      } catch (err) {
+        if (agyLiveOn && err?.code === 'BROWSER_CARD_OPAQUE') bindingPrivateBlocked = true;
+      }
+      if (agyLiveOn && bindingPrivateBlocked) return null;
       return { ...base, kind: 'browser', browserToolPermission: 'observe', browserToolIdentity,
+        ...(agyLiveOn && browserToolIdentity ? { browserIdentity: { userContextId: browserToolIdentity.userContextId, privateBrowsingId: 0 } } : {}),
         sourceRef: { ...base.sourceRef, uri: browser.uri,
           profileId: view._sourceRef?.profileId || state.sourceRefs.defaultProfileId,
           accountId: view._sourceRef?.accountId || '' } };
@@ -27768,10 +27805,67 @@
     let browserTransportAbort = null;
 
     const clearBrowserToolTransport = ({ revoke = false, preserveAntigravity = false } = {}) => {
+      const hadTransport = !!browserTransportId;
+      const agyLiveCapable = preserveAntigravity && typeof ChatState !== 'undefined'
+        && typeof ChatState.antigravityLiveBrowserCapable === 'function'
+        && ChatState.antigravityLiveBrowserCapable(state.codex?.engines); // EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE (default off)
+      if (revoke && hadTransport && agyLiveCapable) {
+        const agyThreads = new Set((state.codex.threads || []).filter(t => t?.engineId === 'antigravity').map(ChatState.clientThreadBinding).filter(Boolean));
+        const isAgyKey = k => typeof ChatState.isKnownAntigravityLiveAccountKey === 'function' && ChatState.isKnownAntigravityLiveAccountKey(k, state.codex);
+        browserToolFixtureLastAction = null;
+        browserToolFixtureAuthorizationByCard.clear();
+        for (const [k, bound] of [...browserToolRunBindings]) {
+          if (!(isAgyKey(bound?.binding?.engineAccountKey) && agyThreads.has(bound?.clientThreadId))) browserToolRunBindings.delete(k);
+        }
+        for (const [k, pending] of [...browserToolPendingBindings]) {
+          if (!agyThreads.has(pending?.clientThreadId)) browserToolPendingBindings.delete(k);
+        }
+        for (const [tok, sel] of [...browserToolUserSelections]) {
+          if (!(isAgyKey(sel?.engineAccountKey) && agyThreads.has(sel?.threadId))) browserToolUserSelections.delete(tok);
+        }
+        for (const [lid, lease] of [...browserToolActionLeases]) {
+          if (!browserToolRunBindings.has(lease?.key)) browserToolActionLeases.delete(lid);
+        }
+        if (typeof browserToolThreadGrants !== 'undefined' && browserToolThreadGrants) {
+          for (const [gk, grant] of [...browserToolThreadGrants]) {
+            if (!agyThreads.has(grant?.clientThreadId)) browserToolThreadGrants.delete(gk);
+          }
+        }
+        for (const thread of (state.codex.threads || [])) {
+          if (thread?.engineId !== 'antigravity') revokeBrowserToolGrants({ clientThreadId: ChatState.clientThreadBinding(thread) });
+        }
+        if (browserToolRunBindings.size === 0 && browserToolPendingBindings.size === 0 && browserToolUserSelections.size === 0) {
+          browserToolAuthorityEpoch++;
+        }
+        const keepAgyStream = agyThreads.size > 0 || browserToolRunBindings.size > 0
+          || browserToolPendingBindings.size > 0 || browserToolUserSelections.size > 0;
+        const preservedCardIds = new Set([...browserToolRunBindings.values()].map(b => b?.binding?.cardId).filter(Boolean));
+        for (const card of (globalThis.document?.querySelectorAll('.egd-browser-card') || [])) {
+          if (!keepAgyStream || !preservedCardIds.has(card.id)) card._cardLease?.reset('transport');
+        }
+        for (const card of (globalThis.document?.querySelectorAll('.egd-browser-card[data-egd-task-working]') || [])) {
+          if (!keepAgyStream || !preservedCardIds.has(card.id)) card._browserTaskActivity?.(null);
+        }
+        if (!keepAgyStream) {
+          try { detachBrowserToolTransport?.(); } catch {}
+          detachBrowserToolTransport = null;
+          try { browserTransportAbort?.abort(); } catch {}
+          browserTransportAbort = null;
+          browserTransportId = null;
+          browserTransportSource = null;
+        }
+        state.codex.threads = state.codex.threads.map(thread => ({ ...thread,
+          inputSources: (thread.inputSources || []).map(input => input.kind === 'browser' &&
+            input.browserToolPermission === 'interact'
+            ? { ...input, browserToolPermission: 'observe', browserToolSelection: null,
+              browserToolIdentity: null }
+            : input),
+        }));
+        return;
+      }
       // L54: a lost transport/run never leaves a card locked (no-op unless the flag made card._cardLease).
       for (const card of (globalThis.document?.querySelectorAll('.egd-browser-card') || [])) card._cardLease?.reset('transport');
       if (revoke) for (const card of (globalThis.document?.querySelectorAll('.egd-browser-card[data-egd-task-working]') || [])) card._browserTaskActivity?.(null);
-      const hadTransport = !!browserTransportId;
       try { detachBrowserToolTransport?.(); } catch {}
       detachBrowserToolTransport = null;
       try { browserTransportAbort?.abort(); } catch {}
@@ -27779,43 +27873,13 @@
       browserTransportId = null;
       browserTransportSource = null;
       if (revoke && hadTransport) {
-        if (preserveAntigravity && typeof ChatState.antigravityLiveBrowserCapable === 'function' && ChatState.antigravityLiveBrowserCapable(state.codex?.engines)) { // EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE (default off)
-          const agyThreads = new Set((state.codex.threads || []).filter(t => t?.engineId === 'antigravity').map(ChatState.clientThreadBinding).filter(Boolean));
-          const isAgyKey = k => typeof ChatState.isKnownAntigravityLiveAccountKey === 'function' && ChatState.isKnownAntigravityLiveAccountKey(k, state.codex);
-          browserToolFixtureLastAction = null;
-          browserToolFixtureAuthorizationByCard.clear();
-          for (const [k, bound] of [...browserToolRunBindings]) {
-            if (!(isAgyKey(bound?.binding?.engineAccountKey) && agyThreads.has(bound?.clientThreadId))) browserToolRunBindings.delete(k);
-          }
-          for (const [k, pending] of [...browserToolPendingBindings]) {
-            if (!agyThreads.has(pending?.clientThreadId)) browserToolPendingBindings.delete(k);
-          }
-          for (const [tok, sel] of [...browserToolUserSelections]) {
-            if (!(isAgyKey(sel?.engineAccountKey) && agyThreads.has(sel?.threadId))) browserToolUserSelections.delete(tok);
-          }
-          for (const [lid, lease] of [...browserToolActionLeases]) {
-            if (!browserToolRunBindings.has(lease?.key)) browserToolActionLeases.delete(lid);
-          }
-          if (typeof browserToolThreadGrants !== 'undefined' && browserToolThreadGrants) {
-            for (const [gk, grant] of [...browserToolThreadGrants]) {
-              if (!agyThreads.has(grant?.clientThreadId)) browserToolThreadGrants.delete(gk);
-            }
-          }
-          for (const thread of (state.codex.threads || [])) {
-            if (thread?.engineId !== 'antigravity') revokeBrowserToolGrants({ clientThreadId: ChatState.clientThreadBinding(thread) });
-          }
-          if (browserToolRunBindings.size === 0 && browserToolPendingBindings.size === 0 && browserToolUserSelections.size === 0) {
-            browserToolAuthorityEpoch++;
-          }
-        } else {
-          browserToolAuthorityEpoch++;
-          browserToolFixtureLastAction = null;
-          browserToolFixtureAuthorizationByCard.clear();
-          browserToolRunBindings.clear();
-          browserToolPendingBindings.clear();
-          browserToolActionLeases.clear();
-          browserToolUserSelections.clear();
-        }
+        browserToolAuthorityEpoch++;
+        browserToolFixtureLastAction = null;
+        browserToolFixtureAuthorizationByCard.clear();
+        browserToolRunBindings.clear();
+        browserToolPendingBindings.clear();
+        browserToolActionLeases.clear();
+        browserToolUserSelections.clear();
         state.codex.threads = state.codex.threads.map(thread => ({ ...thread,
           inputSources: (thread.inputSources || []).map(input => input.kind === 'browser' &&
             input.browserToolPermission === 'interact'
@@ -28425,6 +28489,15 @@
         state.codex.threads = state.codex.threads.map(thread => isNonCodex(thread.engineId) || otherProfileRooms.has(thread.id) ? thread
           : { ...ChatState.detachNativeThread(thread, state.codex.codexAccountKey, chatBindingNonce()), updatedAt: Date.now() });
         clearBrowserToolTransport({ revoke: true, preserveAntigravity: typeof ChatState.antigravityLiveBrowserCapable === 'function' && ChatState.antigravityLiveBrowserCapable(state.codex?.engines) }); // EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE (default off)
+        if (typeof ChatState.antigravityLiveBrowserCapable === 'function' && ChatState.antigravityLiveBrowserCapable(state.codex?.engines)
+            && source && streamReady && browserTransportId && browserTransportSource === source
+            && (state.codex.threads || []).some(t => t?.engineId === 'antigravity')) { // EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE (default off)
+          state.codex.codexAccountKey = null;
+          state.codex.loginLog = '';
+          state.codex.error = null;
+          normalizeThreads();
+          return;
+        }
         streamReady = false;
         try { source?.close(); } catch {}
         source = null;
@@ -38028,9 +38101,38 @@
       if (card._browserControls.toolBinding().cardEpoch !== request.targetCardEpoch) {
         throw new Error('Browser request belongs to a different Card generation');
       }
+      const agyLiveOn = typeof ChatState !== 'undefined' && typeof ChatState.antigravityLiveBrowserCapable === 'function'
+        && ChatState.antigravityLiveBrowserCapable(state?.codex?.engines); // EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE (default off)
+      const assertLiveNonPrivate = (targetCard, bindingObj, extraObj = null) => {
+        if (!agyLiveOn) return;
+        let winPrivate = false;
+        try {
+          if (typeof ChromeUtils !== 'undefined' && typeof ChromeUtils.importESModule === 'function' && typeof window !== 'undefined') {
+            const { PrivateBrowsingUtils } = ChromeUtils.importESModule('resource://gre/modules/PrivateBrowsingUtils.sys.mjs');
+            if (typeof PrivateBrowsingUtils?.isWindowPrivate === 'function') winPrivate = PrivateBrowsingUtils.isWindowPrivate(window) === true;
+          }
+        } catch {}
+        if (!winPrivate && typeof window !== 'undefined' && window?.document?.documentElement?.hasAttribute?.('privatebrowsingmode')) winPrivate = true;
+        const xb = targetCard?._xulBrowser;
+        const oaPrivateId = xb?.browsingContext?.originAttributes?.privateBrowsingId;
+        const identPrivateId = targetCard?._browserIdentity?.privateBrowsingId;
+        const badExtra = extraObj && (extraObj.privateBrowsing === true
+          || (Object.hasOwn(extraObj, 'privateBrowsingId') && extraObj.privateBrowsingId !== 0)
+          || (extraObj.originAttributes && extraObj.originAttributes.privateBrowsingId !== 0)
+          || (extraObj.browserIdentity && extraObj.browserIdentity.privateBrowsingId !== 0));
+        if (winPrivate || xb?.browsingContext?.usePrivateBrowsing === true || (xb && oaPrivateId !== 0)
+            || (identPrivateId !== undefined && identPrivateId !== 0)
+            || !bindingObj || bindingObj.privateBrowsing === true || bindingObj.privateBrowsingId !== 0
+            || (bindingObj.originAttributes && bindingObj.originAttributes.privateBrowsingId !== 0)
+            || (bindingObj.browserIdentity && bindingObj.browserIdentity.privateBrowsingId !== 0)
+            || badExtra) {
+          throw Object.assign(new Error('Private browsing Browser Card is opaque'), { code: 'BROWSER_CARD_OPAQUE' });
+        }
+      };
       if (request.kind === 'bind') {
         const selection = request.selection;
         const current = card._browserControls.toolBinding(browserToolRoomKeyFor(request.clientThreadId));
+        assertLiveNonPrivate(card, current, selection);
         browserToolBindingRooms.set(current, request.clientThreadId);
         const selectedByUser = browserToolUserSelections.get(selection?.selectionToken);
         if (browserToolRunBindings.has(key)) throw new Error('Browser run is already bound');
@@ -38053,6 +38155,7 @@
         try {
           const live = await card._browserControls.toolObserve(current, { textLimit: 1, elementLimit: 1 },
             { deadlineMs: request.deadlineMs });
+          assertLiveNonPrivate(card, current, live);
           if (!browserToolSameUrl(live.url, selection.selectedUrl) || browserToolCancelledRuns.has(key) ||
               browserToolStoppedRuns.has(JSON.stringify([request.runId, request.clientThreadId])) ||
               browserToolPendingBindings.get(key) !== pending ||
@@ -38099,10 +38202,12 @@
           ...(dialog ? { dialog } : {}), timing: browserToolTiming({ receivedAtMs }) };
       }
       if (request.kind === 'observe') {
+        assertLiveNonPrivate(card, current, authorized.binding);
         if (browserToolCardLeases.has(request.targetCardEpoch)) throw new Error('Browser Card is being operated; observe after it settles');
         activity = browserToolActivityStart(card, request);
         const snapshot = await card._browserControls.toolObserve(authorized.binding, request.options || {},
           { deadlineMs: request.deadlineMs });
+        assertLiveNonPrivate(card, current, snapshot);
         if (browserToolRunBindings.get(key) !== authorized) throw new Error('Browser run was cancelled during observation');
         const observed = { requestId, status: 'observed', snapshot,
           navigationPolicy: browserToolNavigationPolicy(request.clientThreadId), timing: browserToolTiming({ receivedAtMs }) };
@@ -39684,19 +39789,48 @@
     const agentProjection = createBrowserAgentProjection({ card, marker: agentTargetMarker,
       current: browserToolProjectionCurrent });
 
-    const getBrowserStateSnapshot = () => ({
-      cardId: card.id,
-      uri: browserState.uri,
-      title: browserState.title,
-      security: browserState.security,
-      loading: browserState.loading,
-      canGoBack: browserState.canGoBack,
-      canGoForward: browserState.canGoForward,
-      homeUrl: browserState.homeUrl,
-      sourceKey: card.dataset.sourceKey || '',
-      historyIndex: browserState.historyIndex,
-      historyLength: browserState.history.length,
-    });
+    const getBrowserStateSnapshot = () => {
+      const baseSnapshot = {
+        cardId: card.id,
+        uri: browserState.uri,
+        title: browserState.title,
+        security: browserState.security,
+        loading: browserState.loading,
+        canGoBack: browserState.canGoBack,
+        canGoForward: browserState.canGoForward,
+        homeUrl: browserState.homeUrl,
+        sourceKey: card.dataset.sourceKey || '',
+        historyIndex: browserState.historyIndex,
+        historyLength: browserState.history.length,
+      };
+      const agyLiveOn = typeof state !== 'undefined' && typeof ChatState !== 'undefined'
+        && typeof ChatState.antigravityLiveBrowserCapable === 'function'
+        && ChatState.antigravityLiveBrowserCapable(state?.codex?.engines); // EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE (default off)
+      if (!agyLiveOn) return baseSnapshot;
+      let winPrivate = false;
+      try {
+        if (typeof ChromeUtils !== 'undefined' && typeof ChromeUtils.importESModule === 'function' && typeof window !== 'undefined') {
+          const { PrivateBrowsingUtils } = ChromeUtils.importESModule('resource://gre/modules/PrivateBrowsingUtils.sys.mjs');
+          if (typeof PrivateBrowsingUtils?.isWindowPrivate === 'function') winPrivate = PrivateBrowsingUtils.isWindowPrivate(window) === true;
+        }
+      } catch {}
+      if (!winPrivate && typeof window !== 'undefined' && window?.document?.documentElement?.hasAttribute?.('privatebrowsingmode')) winPrivate = true;
+      const oaPrivateId = xulBrowser?.browsingContext?.originAttributes?.privateBrowsingId;
+      const identPrivateId = card?._browserIdentity?.privateBrowsingId;
+      const usePrivate = xulBrowser?.browsingContext?.usePrivateBrowsing === true;
+      const isPrivate = winPrivate || usePrivate || oaPrivateId !== 0 || (identPrivateId !== undefined && identPrivateId !== 0);
+      const privateBrowsingId = isPrivate
+        ? (Number.isSafeInteger(oaPrivateId) && oaPrivateId > 0 ? oaPrivateId
+          : (Number.isSafeInteger(identPrivateId) && identPrivateId > 0 ? identPrivateId : 1))
+        : 0;
+      return {
+        ...baseSnapshot,
+        privateBrowsing: isPrivate,
+        privateBrowsingId,
+        originAttributes: { privateBrowsingId },
+        browserIdentity: { privateBrowsingId },
+      };
+    };
     const readNativeHistoryFlags = () => {
       let canGoBack = false;
       let canGoForward = false;
@@ -41449,11 +41583,33 @@
           !Number.isSafeInteger(nativeContextId) || nativeContextId !== userContextId) {
         throw new Error('Browser profile container is unverified');
       }
+      const agyLiveOn = typeof ChatState?.antigravityLiveBrowserCapable === 'function'
+        && ChatState.antigravityLiveBrowserCapable(state?.codex?.engines); // EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE (default off)
+      if (agyLiveOn) {
+        let winPrivate = false;
+        try {
+          const { PrivateBrowsingUtils } = ChromeUtils.importESModule('resource://gre/modules/PrivateBrowsingUtils.sys.mjs');
+          if (typeof PrivateBrowsingUtils?.isWindowPrivate === 'function') winPrivate = PrivateBrowsingUtils.isWindowPrivate(window) === true;
+        } catch {}
+        if (!winPrivate && window?.document?.documentElement?.hasAttribute?.('privatebrowsingmode')) winPrivate = true;
+        const nativePrivateId = xulBrowser.browsingContext.originAttributes?.privateBrowsingId;
+        const identPrivateId = card._browserIdentity?.privateBrowsingId;
+        const usePrivate = xulBrowser.browsingContext.usePrivateBrowsing === true;
+        if (winPrivate || usePrivate || nativePrivateId !== 0 || (identPrivateId !== undefined && identPrivateId !== 0)) {
+          throw Object.assign(new Error('Private browsing Browser Card is opaque'), { code: 'BROWSER_CARD_OPAQUE' });
+        }
+      }
       return { cardId: card.id, cardEpoch: agentBridgeId, profileId, accountId,
         // L1 c25: `roomKey` = the account of the room this binding is made for (undefined: the default sign-in, as before)
         engineAccountKey: (roomKey === undefined ? ChatState.codexAccountKey(state.codex.authStatus) : roomKey) || null,
         authorityEpoch: browserToolAuthorityEpoch,
         accountStatus: accountId ? 'selected-metadata-unverified' : 'unverified', userContextId,
+        ...(agyLiveOn ? {
+          privateBrowsing: false,
+          privateBrowsingId: 0,
+          originAttributes: { userContextId, privateBrowsingId: 0 },
+          browserIdentity: { userContextId, privateBrowsingId: 0 },
+        } : {}),
         url: browserCardState(card)?.uri || '' };
     };
     const assertBrowserToolBinding = (expected) => {

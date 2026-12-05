@@ -108,6 +108,8 @@ function makeBrowserSource({
       engineAccountKey: OWNER_KEY,
       authorityEpoch: 1,
       userContextId: 0,
+      privateBrowsingId: 0,
+      browserIdentity: { userContextId: 0, privateBrowsingId: 0 },
     },
     browserToolSelection: {
       token,
@@ -155,6 +157,8 @@ function attachStubFirefoxBrowserUi(transport, { pages = new Map(), onObserve = 
                 accountId: req.selection.accountId,
                 url: page.url,
                 userContextId: req.selection.userContextId,
+                privateBrowsingId: 0,
+                browserIdentity: { userContextId: req.selection.userContextId, privateBrowsingId: 0 },
                 engineAccountKey: req.selection.engineAccountKey,
                 authorityEpoch: req.selection.authorityEpoch,
                 accountStatus: 'unverified',
@@ -394,9 +398,13 @@ test('URL security classification: blocks AI-service auth, accounts.google.com, 
   assert.equal(isBlockedLiveCardUrl('https://docs.example.com/guide'), false)
   assert.equal(isBlockedLiveCardUrl(withUserInfo('https://docs.example.com/guide', 'alice', 'pw123')), false)
   assert.equal(sanitizeCardUrl(withUserInfo('https://docs.example.com/guide', 'alice', 'pw123')).url, 'https://docs.example.com/guide')
-  assert.equal(isBlockedLiveCardUrl('http://127.0.0.1:8080/page'), false)
 
   for (const blocked of [
+    'http://127.0.0.1:8080/page',
+    'http://127.0.0.1:39218/v1/state',
+    'http://localhost:3000/dashboard',
+    'http://192.168.1.1/admin',
+    'http://[::1]:8080/page',
     'https://accounts.google.com/signin/v2/identifier',
     'https://sub.accounts.google.com/o/oauth2/auth',
     'https://claude.ai/login',
