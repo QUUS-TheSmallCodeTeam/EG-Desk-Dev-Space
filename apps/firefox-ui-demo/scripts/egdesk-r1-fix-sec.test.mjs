@@ -31,7 +31,7 @@ const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
 const BASE_COMMIT = 'aa7d942b7f90776c3d97b03a59cd1dc38688568c';
-const CANDIDATE_COMMIT = process.env.R1_FIX_SEC_COMMIT || '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = process.env.R1_FIX_SEC_COMMIT || '2c1d1a3bd3e4e52303779bde69230509897b3e82';
 const mcpTool = (server, tool, { prefix = '', sep = '_' } = {}) => `${prefix}${['mcp', server, tool].join(sep)}`;
 
 const SAMPLE_JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==';
