@@ -14,6 +14,8 @@ const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const BASE_COMMIT = '252a8f5799a897c5ce46c6b396e20fa447ab9bbb';
 const CANDIDATE_COMMIT = 'bac8116d6fa2558da8c5699c175b084c5643b4f1';
+const F2B_BASE_COMMIT = 'efdb2475efe85d0194115fe0860043e12aa27730';
+const F2B_CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
 
 const ev = (event, runId, details = {}) => ({ v: 2, event, runId, details });
 
@@ -278,6 +280,301 @@ test('W4 controller: disconnect transitions working cards to interrupted and fla
   assert.deepEqual(h.ctrl.activeEdgeIds(), []);
 });
 
+// ---- B2. F1 regressions (#2 dock overlap, #3 regular edge-dot overlap, #5 working click state) ----
+
+function assertZeroPairwiseOverlap(dots, measure, isOnsite, label = '') {
+  const rects = dots.map(dot => ({
+    dot,
+    onsite: isOnsite(dot),
+    rect: AgentOn.onsiteEdgeDotRect(dot, measure ? measure(dot) : null, isOnsite(dot)),
+  }));
+  for (let i = 0; i < rects.length; i += 1) {
+    for (let j = i + 1; j < rects.length; j += 1) {
+      const area = AgentOn.edgeRectsOverlapArea(rects[i].rect, rects[j].rect);
+      assert.equal(area, 0, `${label}: expected 0px overlap between ${rects[i].dot.key} (${JSON.stringify(rects[i].rect)}) and ${rects[j].dot.key} (${JSON.stringify(rects[j].rect)}), got ${area}`);
+    }
+  }
+  return rects;
+}
+
+test('F1 #2 regression: bottom W4 pills (Antigravity 112.23px, Conversation... 135.9px, unmeasured fallback) have 0px overlap with #egd-dock and left chrome', () => {
+  const viewport = { width: 1280, height: 720 };
+  const dock = { left: 468, top: 662, right: 812, bottom: 708, width: 344, height: 46 };
+  const zoom = { left: 15, top: 671, right: 190, bottom: 706, width: 175, height: 35 };
+  const safe = { left: 90, top: 64, right: 1268, bottom: 650 };
+
+  // Reproduce F1 #2: legacy margin=48 placed Antigravity pill at x=420, overlapping dock by 8.12px * 28px.
+  const rawAntigravity = { key: 'view:chat-1', type: 'view', side: 'bottom', id: 'chat-1', x: 420, y: 685, text: '', label: '아래' };
+  const legacyRect = AgentOn.onsiteEdgeDotRect(rawAntigravity, { width: 112.23, height: 28 }, true);
+  assert.ok(AgentOn.edgeRectsOverlapArea(legacyRect, dock) > 200, 'pre-fix x=420 reproduces F1 #2 dock overlap');
+
+  for (const [name, measured] of [
+    ['Antigravity', { width: 112.23, height: 28 }],
+    ['Conversation...', { width: 135.9, height: 28 }],
+    ['unmeasured fallback', null],
+  ]) {
+    const out = AgentOn.layoutOnsiteEdgeDots([rawAntigravity], {
+      isOnsite: d => d.id === 'chat-1',
+      measure: () => measured,
+      viewport,
+      safe,
+      dock,
+      avoidLeft: [zoom],
+    });
+    const rect = AgentOn.onsiteEdgeDotRect(out[0], measured, true);
+    assert.equal(AgentOn.edgeRectsOverlapArea(rect, dock), 0, `${name}: 0px overlap with dock`);
+    assert.equal(AgentOn.edgeRectsOverlapArea(rect, zoom), 0, `${name}: 0px overlap with zoom indicator`);
+    assert.ok(dock.left - rect.right >= 12, `${name}: at least 12px gap to dock, got ${dock.left - rect.right}`);
+    assert.ok(rect.left >= 8 && rect.right <= viewport.width - 8, `${name}: clamped inside viewport`);
+  }
+
+  // Narrow left zone (800px window with wide zoom bar): spills cleanly to right of dock with 0px overlap
+  const narrowDock = { left: 228, top: 542, right: 572, bottom: 588, width: 344, height: 46 };
+  const narrowZoom = { left: 15, top: 551, right: 190, bottom: 586, width: 175, height: 35 };
+  const spilledRight = AgentOn.layoutOnsiteEdgeDots([rawAntigravity], {
+    isOnsite: () => true,
+    measure: () => ({ width: 135.9, height: 28 }),
+    viewport: { width: 800, height: 600 },
+    dock: narrowDock,
+    avoidLeft: [narrowZoom],
+  });
+  const rightRect = AgentOn.onsiteEdgeDotRect(spilledRight[0], { width: 135.9, height: 28 }, true);
+  assert.equal(AgentOn.edgeRectsOverlapArea(rightRect, narrowDock), 0);
+  assert.equal(AgentOn.edgeRectsOverlapArea(rightRect, narrowZoom), 0);
+  assert.ok(rightRect.left >= narrowDock.right + 12, 'spilled to right of dock with >=12px gap');
+  assert.ok(rightRect.right <= 800 - 8, 'clamped inside narrow viewport');
+
+  // Extreme narrow viewport (520px): neither side of dock fits -> moves cleanly above dock with 0px overlap
+  const tinyDock = { left: 88, top: 542, right: 432, bottom: 588, width: 344, height: 46 };
+  const tinyZoom = { left: 15, top: 551, right: 160, bottom: 586, width: 145, height: 35 };
+  const aboveDock = AgentOn.layoutOnsiteEdgeDots([rawAntigravity], {
+    isOnsite: () => true,
+    measure: () => ({ width: 135.9, height: 28 }),
+    viewport: { width: 520, height: 600 },
+    dock: tinyDock,
+    avoidLeft: [tinyZoom],
+  });
+  const aboveRect = AgentOn.onsiteEdgeDotRect(aboveDock[0], { width: 135.9, height: 28 }, true);
+  assert.equal(AgentOn.edgeRectsOverlapArea(aboveRect, tinyDock), 0);
+  assert.equal(AgentOn.edgeRectsOverlapArea(aboveRect, tinyZoom), 0);
+  assert.ok(aboveRect.bottom <= tinyDock.top - 12, 'placed cleanly above dock');
+  assert.ok(aboveRect.left >= 8 && aboveRect.right <= 520 - 8);
+});
+
+test('F1 #3 regression: W4 edge pills have 0px overlap with awakened regular .egd-edge-dot on all 4 sides, crowded lanes, and corners', () => {
+  const viewport = { width: 1280, height: 720 };
+  const safe = { left: 90, top: 64, right: 1268, bottom: 650 };
+  const rail = { left: 0, top: 0, right: 1280, bottom: 52, width: 1280, height: 52 };
+  const dock = { left: 468, top: 662, right: 812, bottom: 708, width: 344, height: 46 };
+  const zoom = { left: 15, top: 671, right: 190, bottom: 706, width: 175, height: 35 };
+
+  // Reproduce F1 #3 exact top-edge collision: Conversation... pill overlapping memo #11 (22x11) and +5 (30.6x11)
+  const topDots = [
+    { key: 'view:memo-11', type: 'view', side: 'top', id: 'memo-11', x: 791, y: 70, text: '', label: '메모 #11' },
+    { key: 'view:memo-1', type: 'view', side: 'top', id: 'memo-1', x: 821, y: 70, text: '', label: '메모 #1' },
+    { key: 'more:top', type: 'more', side: 'top', id: 'memo-99', count: 5, x: 853, y: 70, text: '+5', label: '+5' },
+  ];
+  const topSizes = {
+    'view:memo-11': { width: 22, height: 22 },
+    'view:memo-1': { width: 135.9, height: 28 },
+    'more:top': { width: 30.6, height: 22 },
+  };
+  const isTopOnsite = d => d.id === 'memo-1';
+  const rawPill = AgentOn.onsiteEdgeDotRect(topDots[1], topSizes['view:memo-1'], true);
+  assert.ok(AgentOn.edgeRectsOverlapArea(rawPill, AgentOn.onsiteEdgeDotRect(topDots[0], topSizes['view:memo-11'], false)) > 200, 'reproduces F1 #3 memo #11 overlap');
+  assert.ok(AgentOn.edgeRectsOverlapArea(rawPill, AgentOn.onsiteEdgeDotRect(topDots[2], topSizes['more:top'], false)) > 300, 'reproduces F1 #3 +5 overlap');
+
+  const fixedTop = AgentOn.layoutOnsiteEdgeDots(topDots, {
+    isOnsite: isTopOnsite,
+    measure: d => topSizes[d.key],
+    viewport,
+    safe,
+    avoidTop: [rail],
+  });
+  const topRects = assertZeroPairwiseOverlap(fixedTop, d => topSizes[d.key], isTopOnsite, 'F1 #3 top');
+  for (const r of topRects) {
+    assert.equal(AgentOn.edgeRectsOverlapArea(r.rect, rail), 0, 'top dots clear of top rail');
+    assert.ok(r.rect.left >= 8 && r.rect.right <= viewport.width - 8);
+  }
+
+  // All 4 sides simultaneously with mixed W4 pills, regular view dots, and +N dots + corner proximity
+  const allSides = [
+    // top (including near top-left corner)
+    { key: 'view:top-ons', type: 'view', side: 'top', id: 'top-ons', x: 120, y: 70, text: '', label: 'top' },
+    { key: 'view:top-reg', type: 'view', side: 'top', id: 'top-reg', x: 146, y: 70, text: '', label: 'top-r' },
+    // left (including near top-left corner)
+    { key: 'view:left-ons', type: 'view', side: 'left', id: 'left-ons', x: 96, y: 80, text: '', label: 'left' },
+    { key: 'view:left-reg', type: 'view', side: 'left', id: 'left-reg', x: 96, y: 106, text: '', label: 'left-r' },
+    { key: 'more:left', type: 'more', side: 'left', id: 'left-m', count: 3, x: 96, y: 132, text: '+3', label: '+3' },
+    // right
+    { key: 'view:right-ons', type: 'view', side: 'right', id: 'right-ons', x: 1262, y: 300, text: '', label: 'right' },
+    { key: 'view:right-ons2', type: 'view', side: 'right', id: 'right-ons2', x: 1262, y: 326, text: '', label: 'right2' },
+    { key: 'view:right-reg', type: 'view', side: 'right', id: 'right-reg', x: 1262, y: 352, text: '', label: 'right-r' },
+    // bottom beside dock
+    { key: 'view:bot-ons', type: 'view', side: 'bottom', id: 'bot-ons', x: 420, y: 685, text: '', label: 'bot' },
+    { key: 'view:bot-reg', type: 'view', side: 'bottom', id: 'bot-reg', x: 446, y: 685, text: '', label: 'bot-r' },
+    { key: 'more:bottom', type: 'more', side: 'bottom', id: 'bot-m', count: 4, x: 830, y: 685, text: '+4', label: '+4' },
+  ];
+  const onsiteSet = new Set(['top-ons', 'left-ons', 'right-ons', 'right-ons2', 'bot-ons']);
+  const isMultiOnsite = d => d.type === 'view' && onsiteSet.has(d.id);
+  const measureMulti = d => isMultiOnsite(d) ? { width: 136, height: 28 } : (d.type === 'more' ? { width: 31, height: 22 } : { width: 22, height: 22 });
+
+  const fixedAll = AgentOn.layoutOnsiteEdgeDots(allSides, {
+    isOnsite: isMultiOnsite,
+    measure: measureMulti,
+    viewport,
+    safe,
+    dock,
+    avoidLeft: [zoom],
+    avoidTop: [rail],
+  });
+  const allRects = assertZeroPairwiseOverlap(fixedAll, measureMulti, isMultiOnsite, 'all-4-sides');
+  for (const r of allRects) {
+    if (r.dot.side === 'bottom') {
+      assert.equal(AgentOn.edgeRectsOverlapArea(r.rect, dock), 0, `${r.dot.key} 0px dock overlap`);
+      assert.equal(AgentOn.edgeRectsOverlapArea(r.rect, zoom), 0, `${r.dot.key} 0px zoom overlap`);
+    }
+  }
+
+  // Crowded narrow viewport: forces perpendicular non-colliding inner lane fallback with 0px overlap
+  const crowdedTop = [
+    { key: 'view:c1', type: 'view', side: 'top', id: 'c1', x: 100, y: 70, text: '', label: 'c1' },
+    { key: 'view:c2', type: 'view', side: 'top', id: 'c2', x: 126, y: 70, text: '', label: 'c2' },
+    { key: 'view:c3', type: 'view', side: 'top', id: 'c3', x: 152, y: 70, text: '', label: 'c3' },
+    { key: 'view:c4', type: 'view', side: 'top', id: 'c4', x: 178, y: 70, text: '', label: 'c4' },
+    { key: 'more:top', type: 'more', side: 'top', id: 'c5', count: 6, x: 204, y: 70, text: '+6', label: '+6' },
+  ];
+  const crowdedOnsite = d => d.id === 'c2' || d.id === 'c3';
+  const crowdedMeasure = d => crowdedOnsite(d) ? { width: 136, height: 28 } : { width: 31, height: 22 };
+  const fixedCrowded = AgentOn.layoutOnsiteEdgeDots(crowdedTop, {
+    isOnsite: crowdedOnsite,
+    measure: crowdedMeasure,
+    viewport: { width: 360, height: 480 },
+    safe: { left: 12, top: 64, right: 348, bottom: 440 },
+    avoidTop: [{ left: 0, top: 0, right: 360, bottom: 52 }],
+  });
+  assertZeroPairwiseOverlap(fixedCrowded, crowdedMeasure, crowdedOnsite, 'crowded-top-lane-fallback');
+
+  // Untouched side: a side with zero W4 pills keeps its exact input coordinates
+  const untouched = [
+    { key: 'view:u1', type: 'view', side: 'left', id: 'u1', x: 96, y: 200, text: '', label: 'u1' },
+    { key: 'view:b1', type: 'view', side: 'bottom', id: 'b1', x: 420, y: 685, text: '', label: 'b1' },
+  ];
+  const resUntouched = AgentOn.layoutOnsiteEdgeDots(untouched, {
+    isOnsite: d => d.id === 'b1',
+    measure: d => d.id === 'b1' ? { width: 136, height: 28 } : { width: 22, height: 22 },
+    viewport,
+    safe,
+    dock,
+  });
+  assert.equal(resUntouched[0], untouched[0], 'side without W4 pills is returned untouched');
+});
+
+test('F1 #5 regression: clicking W4 edge pill keeps working/interrupted/failed trace active and only clears done completion trace', () => {
+  const h = createHarness(true);
+  const memoCard = fakeNode('egd-memo-card-1', 'card');
+  const chatCard = fakeNode('egd-chat-card-1', 'card');
+  const fileCard = fakeNode('egd-file-card-1', 'card');
+
+  // 1. Working card: clicking its edge pill must NOT clear edge trace
+  const workFact = AgentOn.onsiteCardFact('memo', {
+    state: 'working',
+    name: 'Conversation...',
+    agentKey: 'conv-1',
+    statusText: '메모 답 정리 중',
+  });
+  assert.equal(h.ctrl.sync(memoCard, workFact), true);
+  assert.equal(h.ctrl.edgeInfo('egd-memo-card-1')?.state, 'working');
+  assert.equal(h.ctrl.handleEdgeDotClick(memoCard), false, 'working state click must not dismiss edge trace');
+  assert.equal(h.ctrl.edgeInfo('egd-memo-card-1')?.state, 'working', 'edge trace stays active after panning to card and panning back out');
+  assert.ok(h.ctrl.activeEdgeIds().includes('egd-memo-card-1'));
+  assert.equal(memoCard.children[0].getAttribute(AgentOn.AGENT_ONSITE_STATE_ATTR), 'working');
+
+  // 2. Interrupted / failed cards: clicking their edge pill must also preserve active trace
+  assert.equal(h.ctrl.sync(chatCard, AgentOn.onsiteCardFact('chat', { state: 'interrupted', name: 'Antigravity', agentKey: 'ag' })), true);
+  assert.equal(h.ctrl.handleEdgeDotClick(chatCard), false, 'interrupted click keeps edge trace');
+  assert.equal(h.ctrl.edgeInfo('egd-chat-card-1')?.state, 'interrupted');
+
+  assert.equal(h.ctrl.sync(fileCard, AgentOn.onsiteCardFact('file', { state: 'failed', name: 'Codex', agentKey: 'cx' })), true);
+  assert.equal(h.ctrl.handleEdgeDotClick(fileCard), false, 'failed click keeps edge trace');
+  assert.equal(h.ctrl.edgeInfo('egd-file-card-1')?.state, 'failed');
+
+  // 3. Done card: clicking its edge pill clears the completion trace and pulses arrival WITHOUT re-creating the edge trace
+  assert.equal(h.ctrl.sync(memoCard, null), true);
+  assert.equal(h.ctrl.edgeInfo('egd-memo-card-1')?.state, 'done');
+  assert.equal(h.ctrl.handleEdgeDotClick(memoCard), true, 'done completion trace is dismissed on click');
+  assert.equal(h.ctrl.edgeInfo('egd-memo-card-1'), null, 'done edge trace stays cleared after arrival pulse');
+  assert.ok(!h.ctrl.activeEdgeIds().includes('egd-memo-card-1'));
+  assert.equal(memoCard.children[0].getAttribute(AgentOn.AGENT_ONSITE_STATE_ATTR), 'done', 'arrival pulse shown on card');
+  h.pass(AgentOn.AGENT_ONSITE_DONE_MS);
+  assert.equal(memoCard.children.length, 0);
+  assert.equal(h.ctrl.edgeInfo('egd-memo-card-1'), null);
+
+  // 4. Subsequent working turn on the same card emits a fresh edge trace normally
+  assert.equal(h.ctrl.sync(memoCard, workFact), true);
+  assert.equal(h.ctrl.edgeInfo('egd-memo-card-1')?.state, 'working');
+});
+
+test('DOM refinement flow: decorate + measure + refine updates node styles to 0px dock and regular-dot overlap', () => {
+  const viewport = { width: 1280, height: 720 };
+  const dock = { left: 468, top: 662, right: 812, bottom: 708, width: 344, height: 46 };
+  const rail = { left: 0, top: 0, right: 1280, bottom: 52, width: 1280, height: 52 };
+  const safe = { left: 90, top: 64, right: 1268, bottom: 650 };
+
+  const rawDots = [
+    { key: 'view:bot-ag', type: 'view', side: 'bottom', id: 'bot-ag', x: 420, y: 685, text: '', label: '아래' },
+    { key: 'view:top-m11', type: 'view', side: 'top', id: 'top-m11', x: 791, y: 70, text: '', label: '메모 #11' },
+    { key: 'view:top-conv', type: 'view', side: 'top', id: 'top-conv', x: 821, y: 70, text: '', label: '메모 #1' },
+    { key: 'more:top', type: 'more', side: 'top', id: 'top-m99', count: 5, x: 853, y: 70, text: '+5', label: '+5' },
+  ];
+  const onsiteIds = new Set(['bot-ag', 'top-conv']);
+  const isOnsite = d => d.type === 'view' && onsiteIds.has(d.id);
+  const measuredDims = {
+    'view:bot-ag': { width: 112.23, height: 28 },
+    'view:top-m11': { width: 22, height: 22 },
+    'view:top-conv': { width: 135.9, height: 28 },
+    'more:top': { width: 30.6, height: 22 },
+  };
+
+  // Pass 1: pre-decoration (unmeasured -> conservative 144px fallback)
+  const pass1 = AgentOn.layoutOnsiteEdgeDots(rawDots, { isOnsite, measure: null, viewport, safe, dock, avoidTop: [rail] });
+  const nodes = new Map();
+  for (const dot of pass1) {
+    const n = fakeNode(dot.key, 'button');
+    n.style.left = `${Math.round(dot.x)}px`;
+    n.style.top = `${Math.round(dot.y)}px`;
+    n.getBoundingClientRect = () => measuredDims[dot.key];
+    nodes.set(dot.key, n);
+  }
+
+  // Pass 2: post-decoration refinement using actual DOM node getBoundingClientRect()
+  const pass2 = AgentOn.layoutOnsiteEdgeDots(rawDots, {
+    isOnsite,
+    measure: d => nodes.get(d.key)?.getBoundingClientRect() || null,
+    viewport,
+    safe,
+    dock,
+    avoidTop: [rail],
+  });
+  for (const dot of pass2) {
+    const n = nodes.get(dot.key);
+    n.style.left = `${Math.round(dot.x)}px`;
+    n.style.top = `${Math.round(dot.y)}px`;
+  }
+
+  // Verify final DOM style positions have 0px overlap with dock and pairwise 0px overlap
+  const finalDots = pass2.map(dot => ({
+    ...dot,
+    x: Number.parseInt(nodes.get(dot.key).style.left, 10),
+    y: Number.parseInt(nodes.get(dot.key).style.top, 10),
+  }));
+  const rects = assertZeroPairwiseOverlap(finalDots, d => measuredDims[d.key], isOnsite, 'DOM-refined');
+  const botRect = rects.find(r => r.dot.key === 'view:bot-ag').rect;
+  assert.equal(AgentOn.edgeRectsOverlapArea(botRect, dock), 0);
+  // Measured width (112.23px -> half 57px + 12px = 69px -> x=399) sits closer than unmeasured 144px fallback (x=384)
+  assert.ok(finalDots[0].x > pass1[0].x, 'refined layout uses actual measured pill width instead of over-padded fallback');
+});
+
 // ---- C. Static guards ----
 
 test('static guards: BRIDGE_COMPOSITION, bridge capability, single copy constant, CSS tokens, no prohibited patterns', () => {
@@ -306,6 +603,10 @@ test('static guards: BRIDGE_COMPOSITION, bridge capability, single copy constant
   const surfaceCodeOnly = surfaceBlock.split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n');
   assert.doesNotMatch(surfaceCodeOnly, /[가-힣]/, 'surface W4 block must not hardcode Korean');
   assert.match(surfaceBlock, /designVirtualWatch\?\.isOn\?\.\(\) === true/);
+  assert.match(surfaceBlock, /AgentOn\.layoutOnsiteEdgeDots\(/, 'surface routes W4 edge layout through layoutOnsiteEdgeDots');
+  assert.match(surfaceBlock, /function agentOnsiteRefineEdgeDotLayout\(/, 'post-decoration measurement refinement present');
+  assert.match(surfaceBlock, /handleEdgeDotClick\(card\)/, 'edge dot click delegates done-only clearing to handleEdgeDotClick');
+  assert.doesNotMatch(surfaceBlock, /clearEdgeTrace\(card\.id\)/, 'edge dot click must not unconditionally clear active working traces');
 
   // CSS flag block checks: no color literals, no opacity literals, no backdrop-filter, no primary in agent slots, M2 + reduced-motion present
   const cssBlock = cssSrc.match(/\/\* EGD-FLAG-BEGIN EGDESK_AGENT_ONSITE_PRESENCE \*\/[\s\S]*?\/\* EGD-FLAG-END EGDESK_AGENT_ONSITE_PRESENCE \*\//)?.[0];
@@ -433,6 +734,96 @@ test('off-path byte-identity (git show B vs pinned implementation commit): flag-
     });
     const synced = fx.sync(card, modA.browserFact({ mode: 'operating' }, { shown: true, name: 'Codex', avatar: null }));
     return JSON.stringify({ trace, synced, markAttrs: [...(card.children[0]?.attrs || [])] });
+  };
+
+  assert.equal(await runOff(candDir), await runOff(baseDir));
+});
+
+test('F2B off-path byte-identity (git show B efdb2475 vs pinned fix commit): flag-off outputs and all unflagged file contents match B byte-for-byte', async (t) => {
+  if (/^0+$/.test(F2B_CANDIDATE_COMMIT)) return t.skip('F2B_CANDIDATE_COMMIT is pinned right after implementation commit');
+  try {
+    gitShow(F2B_BASE_COMMIT, 'overlay/resources/EGDeskAgentOn.sys.mjs');
+    gitShow(F2B_CANDIDATE_COMMIT, 'overlay/resources/EGDeskAgentOn.sys.mjs');
+  } catch {
+    return t.skip(`pinned commits ${F2B_BASE_COMMIT} / ${F2B_CANDIDATE_COMMIT} unavailable`);
+  }
+
+  // 1. Untouched files remain byte-for-byte identical to B
+  for (const rel of [
+    'overlay/CSS/eg-desk-surface.uc.css',
+    'overlay/resources/surface/EGDeskSurfaceAttention.mjs',
+    'helper/codex-bridge-server.mjs',
+    'helper/egdesk-real-engine-check.mjs',
+  ]) {
+    assert.equal(gitShow(F2B_CANDIDATE_COMMIT, rel), gitShow(F2B_BASE_COMMIT, rel), `${rel} unchanged vs B`);
+  }
+
+  // 2. Modified files are byte-for-byte identical to B outside EGDESK_AGENT_ONSITE_PRESENCE flag blocks & guarded hooks
+  const stripAgentOn = text => text.replace(/\n\n\/\/ EGDESK_AGENT_ONSITE_PRESENCE-BEGIN[\s\S]*?\n\/\/ EGDESK_AGENT_ONSITE_PRESENCE-END/, '');
+  assert.equal(
+    stripAgentOn(gitShow(F2B_CANDIDATE_COMMIT, 'overlay/resources/EGDeskAgentOn.sys.mjs')),
+    stripAgentOn(gitShow(F2B_BASE_COMMIT, 'overlay/resources/EGDeskAgentOn.sys.mjs')),
+  );
+
+  const stripSurface = text => text
+    .replace(/\n  \/\/ EGD-DESIGN-V9-ONSITEPRESENCE-JS-BEGIN[\s\S]*?\n  \/\/ EGD-DESIGN-V9-ONSITEPRESENCE-JS-END/, '')
+    .replace(/\n[^\n]*\/\/ EGDESK_AGENT_ONSITE_PRESENCE \(default off\)[^\n]*/g, '');
+  assert.equal(
+    stripSurface(gitShow(F2B_CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js')),
+    stripSurface(gitShow(F2B_BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js')),
+  );
+
+  // 3. Runtime off-path byte-identity: flag OFF behavior matches B efdb2475 byte-for-byte
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-w4-f2b-off-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const baseDir = path.join(dir, 'base');
+  const candDir = path.join(dir, 'cand');
+  const needed = [
+    'overlay/resources/EGDeskAgentOn.sys.mjs',
+    'overlay/resources/surface/EGDeskSurfaceAttention.mjs',
+  ];
+  materialize(F2B_BASE_COMMIT, baseDir, needed);
+  materialize(F2B_CANDIDATE_COMMIT, candDir, needed);
+
+  const runOff = async (sideDir) => {
+    const modA = await import(pathToFileURL(path.join(sideDir, 'overlay/resources/EGDeskAgentOn.sys.mjs')));
+    const modAtt = await import(pathToFileURL(path.join(sideDir, 'overlay/resources/surface/EGDeskSurfaceAttention.mjs')));
+    let m = modAtt.emptyAttention();
+    const trace = [];
+    for (const [e, ctx] of [
+      [ev('run.completed', 'r1'), { chatVisible: false, agentName: 'Antigravity' }],
+      [ev('approval.required', 'r2'), { chatVisible: false, agentName: 'Codex' }],
+      [ev('approval.resolved', 'r2'), { chatVisible: false }],
+    ]) {
+      m = modAtt.noteChatEvent(m, e, ctx);
+      trace.push(modAtt.attentionNotice(m));
+    }
+    const card = fakeNode('egd-memo-card-1');
+    const offCtrl = modA.createOnsitePresence({
+      isOn: () => false,
+      setTimer: () => 1,
+      clearTimer: () => {},
+      face: (_a, name) => ({ text: name.slice(0, 1), photo: null, toneClass: '' }),
+      make: () => fakeNode('', 'mark'),
+    });
+    const offSync = offCtrl.sync(card, modA.onsiteCardFact('memo', { state: 'working', name: 'Antigravity' }));
+    const offLegacy = modA.createAgentOn({
+      isOn: () => true,
+      setTimer: () => 1,
+      clearTimer: () => {},
+      face: (_a, name) => ({ text: name.slice(0, 1), photo: null, toneClass: '' }),
+      make: spec => { const el = fakeNode('', 'mark'); el.classes.add(modA.AGENTON_CLASS); el.spec = spec; return el; },
+    });
+    const legacyCard = fakeNode('egd-browser-card-1');
+    const legacySynced = offLegacy.sync(legacyCard, modA.browserFact({ mode: 'operating' }, { shown: true, name: 'Codex', avatar: null }));
+    return JSON.stringify({
+      trace,
+      offSync,
+      offWrites: card.writes,
+      offActive: offCtrl.activeEdgeIds(),
+      legacySynced,
+      legacyAttrs: [...(legacyCard.children[0]?.attrs || [])],
+    });
   };
 
   assert.equal(await runOff(candDir), await runOff(baseDir));
