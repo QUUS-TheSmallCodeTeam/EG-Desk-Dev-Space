@@ -245,26 +245,31 @@ export function createAntigravityLiveBrowserObserver({
 
     if (prepared.preparedSelection) {
       browserTransport.bindRun(liveRunId, prepared.clientThreadId, prepared.transportId, prepared.engineProfileId ?? undefined)
+      let receipt
       try {
-        const receipt = await browserToolService.bind(run, prepared.preparedSelection)
+        receipt = await browserToolService.bind(run, prepared.preparedSelection)
         entry.boundInService = true
-        const sourceByCard = new Map(prepared.observableSources.map(src => [src.sourceRef.viewId, src]))
-        for (const boundCard of Array.isArray(receipt?.cards) ? receipt.cards : []) {
-          const src = sourceByCard.get(boundCard.cardId)
-          const cleanUrl = sanitizeCardUrl(src?.sourceRef?.uri).url
-          cards.set(boundCard.cardId, {
-            cardId: boundCard.cardId,
-            title: cleanTitle(src?.title ?? src?.label ?? ''),
-            url: cleanUrl,
-            lastObservedUrl: cleanUrl,
-            opaque: false,
-            bound: true,
-          })
-        }
       } catch (error) {
         try { browserTransport.unbindRun(liveRunId) } catch {}
         const failure = classifyPublicToolError(error, { browser: true })
         throw chatError(failure.code, failure.message, 409)
+      }
+      if (disposed) {
+        await releaseEntry(entry)
+        throw chatError('BROWSER_UI_UNAVAILABLE', 'Antigravity live browser observer is closed', 409)
+      }
+      const sourceByCard = new Map(prepared.observableSources.map(src => [src.sourceRef.viewId, src]))
+      for (const boundCard of Array.isArray(receipt?.cards) ? receipt.cards : []) {
+        const src = sourceByCard.get(boundCard.cardId)
+        const cleanUrl = sanitizeCardUrl(src?.sourceRef?.uri).url
+        cards.set(boundCard.cardId, {
+          cardId: boundCard.cardId,
+          title: cleanTitle(src?.title ?? src?.label ?? ''),
+          url: cleanUrl,
+          lastObservedUrl: cleanUrl,
+          opaque: false,
+          bound: true,
+        })
       }
     }
 
@@ -276,6 +281,11 @@ export function createAntigravityLiveBrowserObserver({
       if (priorThread && priorThread !== entry) await releaseEntry(priorThread)
     }
 
+    if (disposed) {
+      await releaseEntry(entry)
+      throw chatError('BROWSER_UI_UNAVAILABLE', 'Antigravity live browser observer is closed', 409)
+    }
+
     activeByRunId.set(liveRunId, entry)
     activeByClientThread.set(entry.clientThreadId, entry)
     if (entry.threadId) activeByThread.set(entry.threadId, entry)
@@ -283,7 +293,7 @@ export function createAntigravityLiveBrowserObserver({
     return {
       liveRunId,
       setThreadId(nextThreadId) {
-        if (entry.closed || !short(nextThreadId)) return
+        if (disposed || entry.closed || !short(nextThreadId)) return
         if (entry.threadId && activeByThread.get(entry.threadId) === entry) {
           activeByThread.delete(entry.threadId)
         }

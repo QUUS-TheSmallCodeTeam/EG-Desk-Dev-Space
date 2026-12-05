@@ -174,7 +174,6 @@ export function describeClaudeEngine({ version = null, versionStatus = null, ins
         residentProcesses: count(live.residentProcesses),
         residentLimit: count(live.residentLimit) || 2,
         idleTimeoutMs: Number.isSafeInteger(live.idleTimeoutMs) && live.idleTimeoutMs > 0 ? live.idleTimeoutMs : 300000,
-        ...publicAntigravityRuntimeTelemetry(live),
       }
     : { residentProcesses: 0, residentLimit: 2, idleTimeoutMs: 300000 }
   const base = { id: 'claude', label: 'Claude', version, versionSupported: null, versionStatus, installed: typeof installed === 'boolean' ? installed : null }
@@ -268,21 +267,22 @@ export function describeAntigravityEngine({ version = null, versionStatus = null
  * engine than the binding is refused, never silently switched.
  */
 export class EngineRegistry {
-  constructor({ defaultEngineId = 'codex' } = {}) {
+  constructor({ defaultEngineId = 'codex', env = undefined } = {}) {
     this.defaultEngineId = defaultEngineId
+    this.env = env
     this.runnable = new Map()
     this.listed = new Map()
   }
 
-  register(adapter) {
-    validateEngineAdapter(adapter)
+  register(adapter, { env = this.env } = {}) {
+    validateEngineAdapter(adapter, env ? { env } : undefined)
     if (this.runnable.has(adapter.id) || this.listed.has(adapter.id)) throw chatError('INVALID_ENGINE_ADAPTER', `Engine ${adapter.id} is registered twice`, 500)
     this.runnable.set(adapter.id, adapter)
     return adapter
   }
 
-  describe(descriptor) {
-    if (!isKnownEngineId(descriptor?.id) || this.runnable.has(descriptor.id) || this.listed.has(descriptor.id)) throw chatError('INVALID_ENGINE_ADAPTER', 'Listed engine has an unknown or duplicate id', 500)
+  describe(descriptor, { env = this.env } = {}) {
+    if (!isKnownEngineId(descriptor?.id, env ?? process.env) || this.runnable.has(descriptor.id) || this.listed.has(descriptor.id)) throw chatError('INVALID_ENGINE_ADAPTER', 'Listed engine has an unknown or duplicate id', 500)
     this.listed.set(descriptor.id, { ...descriptor })
   }
 

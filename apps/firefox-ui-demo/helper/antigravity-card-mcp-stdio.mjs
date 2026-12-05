@@ -4,12 +4,12 @@
 // local loopback EG-Desk card MCP HTTP server (`127.0.0.1` only), and writes
 // JSON-RPC 2.0 responses back to `stdout`. Never writes diagnostics to stdout
 // and never accepts non-loopback target URLs.
-import readline from 'node:readline'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const HEADER_NAME = 'X-EGDesk-Mcp-Nonce'
-const MAX_LINE_BYTES = 256 * 1024
+export const MAX_LINE_BYTES = 256 * 1024
+export const DEFAULT_FETCH_TIMEOUT_MS = 15_000
 
 export function isLoopbackMcpUrl(raw) {
   if (typeof raw !== 'string' || !raw) return false
@@ -21,33 +21,92 @@ export function isLoopbackMcpUrl(raw) {
   }
 }
 
+export function createHttpMcpForwarder({
+  url,
+  nonce,
+  fetchImpl = fetch,
+  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
+  signal = null,
+} = {}) {
+  if (!isLoopbackMcpUrl(url) || typeof nonce !== 'string' || !nonce) {
+    throw new TypeError('createHttpMcpForwarder requires loopback url and nonce')
+  }
+  const effectiveTimeoutMs = Number.isSafeInteger(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_FETCH_TIMEOUT_MS
+  return async function forward(message, { signal: callSignal = null } = {}) {
+    const signals = [AbortSignal.timeout(effectiveTimeoutMs)]
+    if (signal) signals.push(signal)
+    if (callSignal && callSignal !== signal) signals.push(callSignal)
+    const combinedSignal = signals.length === 1 ? signals[0] : AbortSignal.any(signals)
+    const response = await fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        [HEADER_NAME]: nonce,
+      },
+      body: JSON.stringify(message),
+      signal: combinedSignal,
+    })
+    if (response.status === 202) return null
+    const text = await response.text()
+    if (!response.ok) {
+      try {
+        const parsed = JSON.parse(text)
+        if (parsed && parsed.jsonrpc === '2.0') return parsed
+      } catch {}
+      throw new Error(`EG-Desk card MCP server returned HTTP ${response.status}`)
+    }
+    return text ? JSON.parse(text) : null
+  }
+}
+
 /**
  * Attaches a newline-delimited JSON-RPC 2.0 MCP stdio bridge to arbitrary
  * readable/writable streams (also used directly in stub tests without spawn).
+ * Caps pre-newline buffered bytes at `maxLineBytes` to prevent OOM on
+ * newline-free oversized inputs.
  */
 export function attachStdioMcpBridge({
   input,
   output,
   forward,
   maxLineBytes = MAX_LINE_BYTES,
+  abortOnEof = false,
+  onOutputError = null,
 } = {}) {
   if (!input || !output || typeof forward !== 'function') {
     throw new TypeError('attachStdioMcpBridge requires input, output, and forward')
   }
-  const rl = readline.createInterface({ input, crlfDelay: Infinity })
+  const byteCap = Number.isSafeInteger(maxLineBytes) && maxLineBytes > 0 ? maxLineBytes : MAX_LINE_BYTES
+  const abortController = new AbortController()
   let chain = Promise.resolve()
+  let chunks = []
+  let lineBytes = 0
+  let discardingOversize = false
+  let closed = false
+
   const writeLine = obj => {
-    if (obj === null || obj === undefined) return
+    if (closed || obj === null || obj === undefined) return
     if (!output.writableEnded && !output.destroyed) {
-      output.write(`${JSON.stringify(obj)}\n`)
+      try {
+        output.write(`${JSON.stringify(obj)}\n`)
+      } catch {
+        // Broken pipe handled via output error listener.
+      }
     }
   }
 
-  rl.on('line', rawLine => {
+  const enqueueOversizeError = () => {
+    chain = chain.then(() => {
+      writeLine({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Message exceeds maximum size' } })
+    })
+  }
+
+  const enqueueLine = rawLine => {
     const line = rawLine.trim()
     if (!line) return
     chain = chain.then(async () => {
-      if (Buffer.byteLength(line, 'utf8') > maxLineBytes) {
+      if (closed || abortController.signal.aborted) return
+      if (Buffer.byteLength(line, 'utf8') > byteCap) {
         writeLine({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Message exceeds maximum size' } })
         return
       }
@@ -57,9 +116,10 @@ export function attachStdioMcpBridge({
         return
       }
       try {
-        const reply = await forward(message)
+        const reply = await forward(message, { signal: abortController.signal })
         if (reply !== null && reply !== undefined) writeLine(reply)
       } catch (error) {
+        if (closed || abortController.signal.aborted) return
         if (message && Object.hasOwn(message, 'id') && message.id !== undefined) {
           writeLine({
             jsonrpc: '2.0',
@@ -69,11 +129,105 @@ export function attachStdioMcpBridge({
         }
       }
     })
-  })
+  }
+
+  const flushBufferedLine = () => {
+    if (lineBytes === 0 && chunks.length === 0) return
+    const combined = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, lineBytes)
+    chunks = []
+    lineBytes = 0
+    const trimmedCr = combined.length > 0 && combined[combined.length - 1] === 0x0d
+      ? combined.subarray(0, combined.length - 1)
+      : combined
+    enqueueLine(trimmedCr.toString('utf8'))
+  }
+
+  const appendSegment = (segment, terminated) => {
+    if (discardingOversize) {
+      if (terminated) discardingOversize = false
+      return
+    }
+    const effective = terminated && segment.length > 0 && segment[segment.length - 1] === 0x0d
+      ? segment.subarray(0, segment.length - 1)
+      : segment
+    if (lineBytes + effective.length > byteCap) {
+      chunks = []
+      lineBytes = 0
+      discardingOversize = !terminated
+      enqueueOversizeError()
+      return
+    }
+    if (effective.length > 0) {
+      chunks.push(effective)
+      lineBytes += effective.length
+    }
+    if (terminated) flushBufferedLine()
+  }
+
+  const onData = chunk => {
+    if (closed) return
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8')
+    let start = 0
+    while (start < buf.length) {
+      const nl = buf.indexOf(0x0a, start)
+      if (nl === -1) {
+        appendSegment(buf.subarray(start), false)
+        break
+      }
+      appendSegment(buf.subarray(start, nl), true)
+      start = nl + 1
+    }
+  }
+
+  const onEnd = () => {
+    if (closed) return
+    if (!discardingOversize && lineBytes > 0) flushBufferedLine()
+    chunks = []
+    lineBytes = 0
+    discardingOversize = false
+    if (abortOnEof && !abortController.signal.aborted) {
+      abortController.abort(new Error('stdin closed'))
+    }
+  }
+
+  const onInputError = () => {
+    if (!abortController.signal.aborted) abortController.abort(new Error('stdin error'))
+    close()
+  }
+
+  const handleOutputError = error => {
+    if (!abortController.signal.aborted) abortController.abort(error || new Error('stdout error'))
+    close()
+    if (typeof onOutputError === 'function') {
+      try { onOutputError(error) } catch {}
+    }
+  }
+
+  const close = () => {
+    if (closed) return
+    closed = true
+    chunks = []
+    lineBytes = 0
+    discardingOversize = false
+    if (!abortController.signal.aborted) abortController.abort(new Error('bridge closed'))
+    input.off?.('data', onData)
+    input.off?.('end', onEnd)
+    input.off?.('error', onInputError)
+    output.off?.('error', handleOutputError)
+  }
+
+  input.on('data', onData)
+  input.on('end', onEnd)
+  input.on('error', onInputError)
+  output.on('error', handleOutputError)
 
   return {
-    close() { rl.close() },
+    close,
+    abort(reason) {
+      if (!abortController.signal.aborted) abortController.abort(reason || new Error('aborted'))
+    },
     drained: () => chain,
+    bufferedBytes: () => lineBytes,
   }
 }
 
@@ -84,33 +238,30 @@ async function runCli() {
     process.stderr.write('EG-Desk card MCP stdio bridge requires loopback EGDESK_CARD_MCP_URL and EGDESK_CARD_MCP_NONCE\n')
     process.exit(2)
   }
+  const eofController = new AbortController()
+  const forward = createHttpMcpForwarder({
+    url,
+    nonce,
+    timeoutMs: DEFAULT_FETCH_TIMEOUT_MS,
+    signal: eofController.signal,
+  })
+  let exiting = false
+  const exitCleanly = () => {
+    if (exiting) return
+    exiting = true
+    if (!eofController.signal.aborted) eofController.abort(new Error('stdio closed'))
+    bridge.close()
+    void bridge.drained().finally(() => process.exit(0))
+  }
   const bridge = attachStdioMcpBridge({
     input: process.stdin,
     output: process.stdout,
-    async forward(message) {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          [HEADER_NAME]: nonce,
-        },
-        body: JSON.stringify(message),
-      })
-      if (response.status === 202) return null
-      const text = await response.text()
-      if (!response.ok) {
-        try {
-          const parsed = JSON.parse(text)
-          if (parsed && parsed.jsonrpc === '2.0') return parsed
-        } catch {}
-        throw new Error(`EG-Desk card MCP server returned HTTP ${response.status}`)
-      }
-      return text ? JSON.parse(text) : null
-    },
+    forward,
+    abortOnEof: true,
+    onOutputError: exitCleanly,
   })
-  process.stdin.on('end', () => {
-    void bridge.drained().finally(() => process.exit(0))
-  })
+  process.stdin.once('end', exitCleanly)
+  process.stdin.once('close', exitCleanly)
 }
 
 const invokedPath = process.argv[1] ? pathToFileURL(path.resolve(process.argv[1])).href : null

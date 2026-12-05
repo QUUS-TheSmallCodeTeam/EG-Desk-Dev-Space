@@ -91,6 +91,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     this.frameByKey = new Map();
     this.frameByDocument = new WeakMap();
     this.watchedRoots = new WeakSet();
+    this.seenPasswordNodes = new WeakSet();
     this.documentId = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
     this.revision = 1;
     this.observedDocument = null;
@@ -474,6 +475,39 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     return false;
   }
 
+  associatedLabelText(node) {
+    const parts = [];
+    try {
+      const root = node.getRootNode?.();
+      const doc = typeof root?.getElementById === "function" ? root : node.ownerDocument;
+      const labelledBy = node.getAttribute?.("aria-labelledby");
+      if (labelledBy && typeof doc?.getElementById === "function") {
+        for (const id of String(labelledBy).split(/\s+/)) {
+          const text = id ? doc.getElementById(id)?.textContent : "";
+          if (text) parts.push(text);
+        }
+      }
+      if (node.labels && typeof node.labels[Symbol.iterator] === "function") {
+        for (const label of node.labels) {
+          if (label?.textContent) parts.push(label.textContent);
+        }
+      } else if (node.id && typeof doc?.querySelector === "function") {
+        const escaped = typeof globalThis.CSS?.escape === "function"
+          ? globalThis.CSS.escape(String(node.id))
+          : String(node.id).replace(/["\\]/g, "\\$&");
+        const label = doc.querySelector(`label[for="${escaped}"]`);
+        if (label?.textContent) parts.push(label.textContent);
+      }
+      for (let parent = this.composedParent(node); parent; parent = this.composedParent(parent)) {
+        if (String(parent.tagName || "").toLowerCase() === "label") {
+          if (parent.textContent) parts.push(parent.textContent);
+          break;
+        }
+      }
+    } catch {}
+    return parts.join(" ").slice(0, 240);
+  }
+
   // Editors go through the same hints as fields; their text itself is never
   // observed (see valueFor/labelFor/isSensitiveText).
   // allowHidden (u8, D19): the form-submission proof asks whether a field is sensitive by what it IS (password, private mark, a name or label that says secret); a type=hidden field is masked from
@@ -483,11 +517,18 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     const tag = String(node.tagName || "").toLowerCase();
     if (!node.isContentEditable && !["input", "textarea", "select"].includes(tag)) return false;
     const type = String(node.type || node.getAttribute?.("type") || "").toLowerCase();
-    if (type === "password" || (type === "hidden" && !allowHidden)) return true;
+    if (type === "password") {
+      try { this.seenPasswordNodes.add(node); } catch {}
+      return true;
+    }
+    if (this.seenPasswordNodes?.has(node)) return true;
+    if (type === "hidden" && !allowHidden) return true;
     if (this.hasPrivateAncestor(node)) return true;
-    const hints = ["autocomplete", "name", "id", "aria-label", "placeholder"].map(key =>
-      String(node.getAttribute?.(key) || (key === "id" ? node.id : "") || "")
-        .replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase()).join(" ");
+    const rawHints = ["autocomplete", "name", "id", "aria-label", "placeholder"].map(key =>
+      String(node.getAttribute?.(key) || (key === "id" ? node.id : "") || ""));
+    const labelText = this.associatedLabelText(node);
+    if (labelText) rawHints.push(labelText);
+    const hints = rawHints.map(v => v.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase()).join(" ");
     if (/password|passwd|passphrase|secret|token|otp|cvv|cvc/.test(hints)) return true;
     return /(?:^|[\s_-])(?:password|passwd|pwd|passphrase|secret|token|otp|pin|ssn|pan|social[\s_-]?security(?:[\s_-]?number)?|primary[\s_-]?account[\s_-]?number|api[\s_-]?key|access[\s_-]?key|private[\s_-]?key|client[\s_-]?secret|one[\s_-]?time|verification[\s_-]?code|auth[\s_-]?code|security[\s_-]?answer|cc[\s_-]?(?:number|csc|exp)|credit[\s_-]?card(?:[\s_-]?number)?|card[\s_-]?number|cvv|cvc)(?:$|[\s_-])/.test(hints);
   }
@@ -884,6 +925,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     const roots = [], candidates = [], inaccessibleFrames = [];
     const budget = { styleChecks: 0, pointer: 0, scroll: 0 };
     let scanned = 0;
+    let shadowTruncated = false;
     const visit = (root, frame, shadowDepth) => {
       roots.push(root);
       this.watchRoot(root);
@@ -899,17 +941,20 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
         else if (classify && this.extraCandidateKind(element, budget)) { candidates.push(element); pushed.add(element); }
         const tag = String(element.tagName || "").toUpperCase();
         if (tag === "IFRAME" || tag === "FRAME") { this.scanFrame(element, frame, visit, inaccessibleFrames); continue; }
-        const shadow = shadowDepth < MAX_SHADOW_DEPTH ? this.shadowRootOf(element) : null;
-        if (shadow) visit(shadow, frame, shadowDepth + 1);
+        const shadow = this.shadowRootOf(element);
+        if (shadow) {
+          if (shadowDepth < MAX_SHADOW_DEPTH) visit(shadow, frame, shadowDepth + 1);
+          else shadowTruncated = true;
+        }
       }
       // Past the scan budget the remaining interactive elements still count,
       // in document order; only their shadow roots and frames go unread.
       for (const element of matchedList) if (!pushed.has(element)) candidates.push(element);
     };
     visit(doc, null, 0);
-    // truncated: the element budget ran out, so some shadow roots or frames
-    // went unread (the screenshot cover pass then refuses to send).
-    return { roots, candidates, inaccessibleFrames, truncated: scanned >= MAX_SCAN_ELEMENTS };
+    // truncated: the element budget or shadow depth limit ran out, so some
+    // shadow roots or frames went unread (the screenshot cover pass refuses).
+    return { roots, candidates, inaccessibleFrames, truncated: scanned >= MAX_SCAN_ELEMENTS || shadowTruncated };
   }
 
   scanFrame(frameElement, parent, visit, inaccessibleFrames) {
@@ -1235,10 +1280,34 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   // plus every cc-* or one-time-code autocomplete token (D-B6).
   screenshotSensitiveReason(node) {
     const type = String(node.type || node.getAttribute?.("type") || "").toLowerCase();
-    if (type === "password") return "password";
+    if (type === "password") {
+      try { this.seenPasswordNodes.add(node); } catch {}
+      return "password";
+    }
+    if (this.seenPasswordNodes?.has(node)) return "password";
     if (isSensitiveAutocomplete(node.getAttribute?.("autocomplete"))) return "sensitive-autocomplete";
     if (this.hasPrivateAncestor(node)) return "sensitive-hint";
     return this.isSensitiveControl(node) ? "sensitive-hint" : null;
+  }
+
+  hasNonIdentityTransform(style) {
+    if (!style || typeof style !== "object") return false;
+    for (const prop of ["transform", "scale", "rotate", "translate"]) {
+      const value = typeof style[prop] === "string" ? style[prop].trim() : "";
+      if (value && value !== "none") return true;
+    }
+    const rawZoom = style.zoom;
+    if (rawZoom != null && rawZoom !== "" && rawZoom !== "normal") {
+      const text = String(rawZoom).trim();
+      if (text.endsWith("%")) {
+        const num = parseFloat(text);
+        if (!Number.isFinite(num) || num !== 100) return true;
+      } else {
+        const num = Number(text);
+        if (!Number.isFinite(num) || num !== 1) return true;
+      }
+    }
+    return false;
   }
 
   // Cover boxes for a capture of the current viewport, in top-viewport CSS
@@ -1254,10 +1323,12 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     let incompleteReason = scan.truncated ? "scan-budget" : null;
     const coverRect = node => {
       // Frame offsets are composed without CSS transforms (viewportRect), so
-      // a transformed frame on the path makes the box untrustworthy.
+      // a transformed frame (including individual scale/rotate/translate/zoom)
+      // on the path makes the box untrustworthy.
       for (let frame = this.frameByDocument.get(node.ownerDocument); frame; frame = frame.parent) {
-        const transform = this.styleFor(frame.frameElement)?.transform;
-        if (transform && transform !== "none") return { error: "frame-transform" };
+        for (let current = frame.frameElement; current; current = this.composedParent(current)) {
+          if (this.hasNonIdentityTransform(this.styleFor(current))) return { error: "frame-transform" };
+        }
       }
       const rect = this.viewportRect(node);
       return [rect.left, rect.top, rect.width, rect.height].every(Number.isFinite) ? { rect } : { error: "rect-unavailable" };

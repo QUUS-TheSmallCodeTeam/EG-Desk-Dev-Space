@@ -115,7 +115,7 @@ export function createAntigravityBridgeWiring({
     ...(liveBrowserObserver ? { mcpLiveStats: () => liveBrowserObserver.stats() } : {}),
     ...adapterOptions,
   })
-  engineRegistry.register(adapter)
+  engineRegistry.register(adapter, { env })
 
   return {
     engine: adapter,
