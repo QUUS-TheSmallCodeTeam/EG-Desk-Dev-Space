@@ -1526,4 +1526,222 @@ export function buildCardLandmarkModel({
     lines,
   };
 }
+
+export function landmarkRectOverlapPx(a, b) {
+  if (!a || !b) return { x: 0, y: 0, area: 0 };
+  const ax = Number(a.x) || 0, ay = Number(a.y) || 0, aw = Math.max(0, Number(a.width) || 0), ah = Math.max(0, Number(a.height) || 0);
+  const bx = Number(b.x) || 0, by = Number(b.y) || 0, bw = Math.max(0, Number(b.width) || 0), bh = Math.max(0, Number(b.height) || 0);
+  const ox = Math.max(0, Math.min(ax + aw, bx + bw) - Math.max(ax, bx));
+  const oy = Math.max(0, Math.min(ay + ah, by + bh) - Math.max(ay, by));
+  return { x: ox, y: oy, area: ox * oy };
+}
+
+function landmarkRectOverlapsAny(rect, obstacles, pad = 0) {
+  const probe = pad > 0
+    ? { x: rect.x - pad, y: rect.y - pad, width: rect.width + pad * 2, height: rect.height + pad * 2 }
+    : rect;
+  for (const obs of obstacles) {
+    if (!obs || !(obs.width > 0 && obs.height > 0)) continue;
+    if (landmarkRectOverlapPx(probe, obs).area > 0) return obs;
+  }
+  return null;
+}
+
+function landmarkPickClearCandidate(origin, candidates, obstacles, gap) {
+  let bestGap = null;
+  let bestZero = null;
+  const distSq = (c) => {
+    const dx = c.x - origin.x;
+    const dy = c.y - origin.y;
+    return dx * dx + dy * dy;
+  };
+  for (const cand of candidates) {
+    if (!Number.isFinite(cand.x) || !Number.isFinite(cand.y)) continue;
+    const rect = { x: cand.x, y: cand.y, width: origin.width, height: origin.height };
+    if (landmarkRectOverlapsAny(rect, obstacles, 0)) continue;
+    const d = distSq(cand);
+    if (!landmarkRectOverlapsAny(rect, obstacles, gap)) {
+      if (!bestGap || d < bestGap.d) bestGap = { rect, d };
+    } else if (!bestZero || d < bestZero.d) {
+      bestZero = { rect, d };
+    }
+  }
+  return bestGap?.rect || bestZero?.rect || null;
+}
+
+function landmarkSpiralCandidates(origin, obstacles, gap, maxRings = 14) {
+  const stepX = Math.max(24, Math.ceil(origin.width) + gap);
+  const stepY = Math.max(24, Math.ceil(origin.height) + gap);
+  const dirs = [
+    [0, -1], [1, 0], [0, 1], [-1, 0],
+    [1, -1], [-1, -1], [1, 1], [-1, 1],
+  ];
+  for (let ring = 1; ring <= maxRings; ring += 1) {
+    const batch = [];
+    for (const [ux, uy] of dirs) {
+      batch.push({ x: origin.x + ux * stepX * ring, y: origin.y + uy * stepY * ring });
+    }
+    const found = landmarkPickClearCandidate(origin, batch, obstacles, gap);
+    if (found) return found;
+  }
+  return null;
+}
+
+export function resolveLandmarkRailClearance(tiles = [], rails = [], { gap = 8 } = {}) {
+  const validRails = (Array.isArray(rails) ? rails : []).filter(r => r && r.width > 0 && r.height > 0);
+  const validTiles = (Array.isArray(tiles) ? tiles : []).map(t => ({
+    id: t.id,
+    x: Number(t.x) || 0,
+    y: Number(t.y) || 0,
+    width: Math.max(0, Number(t.width) || 0),
+    height: Math.max(0, Number(t.height) || 0),
+    shifted: false,
+  }));
+  if (!validRails.length || !validTiles.length) return validTiles;
+
+  const placed = validTiles.map(t => ({ ...t }));
+  for (let i = 0; i < placed.length; i += 1) {
+    const tile = placed[i];
+    if (!(tile.width > 0 && tile.height > 0)) continue;
+    const hitRail = landmarkRectOverlapsAny(tile, validRails, 0);
+    if (!hitRail) continue;
+    // Do not yank tiles that have already panned completely behind/off the left edge of a rail.
+    if (tile.x + tile.width <= hitRail.x + hitRail.width && tile.x < hitRail.x) continue;
+
+    const others = placed.filter((_, idx) => idx !== i);
+    const allBlockers = [...validRails, ...others];
+    const candidates = [
+      { x: hitRail.x + hitRail.width + gap, y: tile.y },
+      { x: tile.x, y: hitRail.y + hitRail.height + gap },
+      { x: tile.x, y: hitRail.y - tile.height - gap },
+      { x: hitRail.x + hitRail.width + gap, y: hitRail.y + hitRail.height + gap },
+      { x: hitRail.x + hitRail.width + gap, y: hitRail.y - tile.height - gap },
+    ];
+    let resolved = landmarkPickClearCandidate(tile, candidates, allBlockers, gap);
+    if (!resolved) resolved = landmarkPickClearCandidate(tile, candidates, validRails, gap);
+    if (!resolved) resolved = landmarkSpiralCandidates(tile, allBlockers, gap, 10);
+    if (!resolved) resolved = landmarkSpiralCandidates(tile, validRails, gap, 10);
+    if (resolved) {
+      placed[i] = { ...tile, x: resolved.x, y: resolved.y, shifted: resolved.x !== tile.x || resolved.y !== tile.y };
+    }
+  }
+  return placed;
+}
+
+export function resolveLandmarkMarkerPlacements(markers = [], obstacles = [], { gap = 6 } = {}) {
+  const staticObs = (Array.isArray(obstacles) ? obstacles : []).filter(o => o && o.width > 0 && o.height > 0);
+  const placed = [];
+  const results = [];
+  for (const raw of (Array.isArray(markers) ? markers : [])) {
+    const m = {
+      id: raw.id,
+      x: Number(raw.x) || 0,
+      y: Number(raw.y) || 0,
+      width: Math.max(0, Number(raw.width) || 0),
+      height: Math.max(0, Number(raw.height) || 0),
+    };
+    const blockers = [...staticObs, ...placed];
+    const hit = landmarkRectOverlapsAny(m, blockers, 0);
+    if (!hit) {
+      const kept = { ...m, shifted: false };
+      placed.push(kept);
+      results.push(kept);
+      continue;
+    }
+    const colliding = blockers.filter(obs => landmarkRectOverlapPx(m, obs).area > 0);
+    const candidates = [];
+    for (const obs of colliding) {
+      const aboveY = obs.y - m.height - gap;
+      const belowY = obs.y + obs.height + gap;
+      const leftX = obs.x - m.width - gap;
+      const rightX = obs.x + obs.width + gap;
+      candidates.push(
+        { x: m.x, y: aboveY },
+        { x: obs.x, y: aboveY },
+        { x: obs.x + obs.width - m.width, y: aboveY },
+        { x: rightX, y: m.y },
+        { x: rightX, y: obs.y },
+        { x: rightX, y: aboveY },
+        { x: leftX, y: m.y },
+        { x: leftX, y: obs.y },
+        { x: leftX, y: aboveY },
+        { x: m.x, y: belowY },
+        { x: obs.x, y: belowY },
+        { x: obs.x + obs.width - m.width, y: belowY },
+        { x: rightX, y: belowY },
+        { x: leftX, y: belowY },
+      );
+    }
+    const resolved = landmarkPickClearCandidate(m, candidates, blockers, gap)
+      || landmarkSpiralCandidates(m, blockers, gap, 16)
+      || m;
+    const item = { ...m, x: resolved.x, y: resolved.y, shifted: resolved.x !== m.x || resolved.y !== m.y };
+    placed.push(item);
+    results.push(item);
+  }
+  return results;
+}
+
+export function resolveLandmarkBoardLabelPlacements(labels = [], obstacles = [], { gap = 6 } = {}) {
+  const staticObs = (Array.isArray(obstacles) ? obstacles : []).filter(o => o && o.width > 0 && o.height > 0);
+  const placed = [];
+  const results = [];
+  for (const raw of (Array.isArray(labels) ? labels : [])) {
+    const r = raw?.rect || {};
+    const reg = raw?.region || r;
+    const rect = {
+      x: Number(r.x) || 0,
+      y: Number(r.y) || 0,
+      width: Math.max(0, Number(r.width) || 0),
+      height: Math.max(0, Number(r.height) || 0),
+    };
+    const region = {
+      x: Number(reg.x) || 0,
+      y: Number(reg.y) || 0,
+      width: Math.max(0, Number(reg.width) || 0),
+      height: Math.max(0, Number(reg.height) || 0),
+    };
+    const blockers = [...staticObs, ...placed];
+    const hit = landmarkRectOverlapsAny(rect, blockers, 0);
+    if (!hit) {
+      const kept = { id: raw.id, ...rect, dx: 0, dy: 0, shifted: false };
+      placed.push(kept);
+      results.push(kept);
+      continue;
+    }
+    const colliding = blockers.filter(obs => landmarkRectOverlapPx(rect, obs).area > 0);
+    const candidates = [
+      { x: region.x + region.width - rect.width, y: rect.y },
+      { x: region.x + (region.width - rect.width) / 2, y: rect.y },
+      { x: region.x, y: region.y + region.height + gap },
+      { x: region.x + region.width - rect.width, y: region.y + region.height + gap },
+      { x: region.x + (region.width - rect.width) / 2, y: region.y + region.height + gap },
+      { x: region.x - rect.width - gap, y: region.y },
+      { x: region.x + region.width + gap, y: region.y },
+      { x: region.x - rect.width - gap, y: rect.y },
+      { x: region.x + region.width + gap, y: rect.y },
+    ];
+    for (const obs of colliding) {
+      candidates.push(
+        { x: obs.x + obs.width + gap, y: rect.y },
+        { x: obs.x - rect.width - gap, y: rect.y },
+        { x: rect.x, y: obs.y - rect.height - gap },
+        { x: region.x, y: obs.y - rect.height - gap },
+        { x: rect.x, y: obs.y + obs.height + gap },
+        { x: region.x, y: obs.y + obs.height + gap },
+        { x: obs.x + obs.width + gap, y: obs.y },
+        { x: obs.x - rect.width - gap, y: obs.y },
+      );
+    }
+    const resolved = landmarkPickClearCandidate(rect, candidates, blockers, gap)
+      || landmarkSpiralCandidates(rect, blockers, gap, 18)
+      || rect;
+    const dx = resolved.x - rect.x;
+    const dy = resolved.y - rect.y;
+    const item = { id: raw.id, x: resolved.x, y: resolved.y, width: rect.width, height: rect.height, dx, dy, shifted: dx !== 0 || dy !== 0 };
+    placed.push(item);
+    results.push(item);
+  }
+  return results;
+}
 // EGDESK_ZOOM_CONTENT_LANDMARKS-END

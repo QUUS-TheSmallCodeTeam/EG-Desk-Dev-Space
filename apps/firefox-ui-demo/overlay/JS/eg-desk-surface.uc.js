@@ -16847,6 +16847,7 @@
   const zoomLandmarksInFlight = new Set();
   const zoomLandmarksSensitiveUrls = new Map();
   const zoomLandmarksTrackedEntries = new Set();
+  const zoomLandmarksTrackedHeads = new Set();
   function zoomContentLandmarksOn() {
     return state.codex?.zoomContentLandmarksUi === true
       && typeof designVirtualWatch !== 'undefined'
@@ -16897,9 +16898,19 @@
     delete entry._egdLandmarkSig;
     zoomLandmarksTrackedEntries.delete(entry);
   }
+  function zoomLandmarksResetHead(head) {
+    if (!head) return;
+    if (head.dataset?.egdLandmarkLabelOffset) delete head.dataset.egdLandmarkLabelOffset;
+    head.style?.removeProperty?.('--egd-landmark-label-tx');
+    head.style?.removeProperty?.('--egd-landmark-label-ty');
+    delete head._egdLandmarkLabelOffset;
+    zoomLandmarksTrackedHeads.delete(head);
+  }
   function zoomLandmarksClearAll() {
     for (const entry of [...zoomLandmarksTrackedEntries]) zoomLandmarksDetachProxy(entry);
+    for (const head of [...zoomLandmarksTrackedHeads]) zoomLandmarksResetHead(head);
     zoomLandmarksTrackedEntries.clear();
+    zoomLandmarksTrackedHeads.clear();
     zoomLandmarksSensitiveUrls.clear();
     zoomLandmarksInFlight.clear();
     zoomLandmarksCache?.clear?.();
@@ -17297,6 +17308,141 @@
       const nextShell = zoomLandmarksBuildShell(model, layoutMode);
       if (existing) existing.remove();
       entry.proxy.appendChild(nextShell);
+      return true;
+    } catch { return false; }
+  }
+  function zoomLandmarksChromeRects(ids) {
+    const out = [];
+    for (const id of ids) {
+      const node = document.getElementById?.(id);
+      if (!node || node.hidden) continue;
+      const r = node.getBoundingClientRect?.();
+      if (!r || !(r.width > 0 && r.height > 0)) continue;
+      out.push({ id, x: r.left, y: r.top, width: r.width, height: r.height });
+    }
+    return out;
+  }
+  function zoomLandmarksResolveOverlaps({ entries, clusterButtons, layer, pan, zoom, place, markerSize = 36, coarse = false, briefingMarkers = null } = {}) {
+    if (!zoomContentLandmarksOn()) {
+      for (const head of [...zoomLandmarksTrackedHeads]) zoomLandmarksResetHead(head);
+      return false;
+    }
+    if (!(zoom > 0) || typeof place !== 'function') return false;
+    try {
+      const railRects = zoomLandmarksChromeRects(['egd-preset-bag', 'egd-desk-rail']);
+      const allChromeRects = zoomLandmarksChromeRects(['egd-preset-bag', 'egd-desk-rail', 'egd-dock', 'egd-zoom-indicator']);
+
+      // 1. Keep visible outline landmark tiles clear of left/top chrome rails
+      const outlineEntries = [];
+      const outlineInput = [];
+      for (const entry of (entries?.values?.() || [])) {
+        if (entry.level !== 'outline' || !entry.inView || !entry.rect || entry.proxy?.hidden) continue;
+        if (briefingMarkers?.has?.(entry.card?.id)) continue;
+        const parts = typeof entry.proxy?._egdSemanticPlacement === 'string'
+          ? entry.proxy._egdSemanticPlacement.split(',').map(Number)
+          : null;
+        const baseRect = parts && parts.length >= 4 && parts.every(Number.isFinite)
+          ? { x: entry.rect.x + parts[0] * zoom, y: entry.rect.y + parts[1] * zoom, width: parts[2], height: parts[3] }
+          : { x: entry.rect.x, y: entry.rect.y, width: entry.rect.width, height: entry.rect.height };
+        outlineEntries.push(entry);
+        outlineInput.push({ id: entry.card.id, x: baseRect.x, y: baseRect.y, width: baseRect.width, height: baseRect.height });
+      }
+      const resolvedOutlines = typeof SurfaceState?.resolveLandmarkRailClearance === 'function'
+        ? SurfaceState.resolveLandmarkRailClearance(outlineInput, railRects, { gap: 8 })
+        : outlineInput.map(t => ({ ...t, shifted: false }));
+      for (let i = 0; i < resolvedOutlines.length; i += 1) {
+        const res = resolvedOutlines[i];
+        const entry = outlineEntries[i];
+        if (res.shifted) {
+          place(entry.proxy, res.x, res.y, res.width, res.height, entry.rect.x, entry.rect.y, zoom);
+        }
+      }
+
+      // 2. Keep visible memo/card marker icons and cluster pills clear of outline landmark tiles and chrome rails
+      const markerTargets = [];
+      const markerInput = [];
+      const entryById = new Map();
+      for (const entry of (entries?.values?.() || [])) {
+        if (entry.card?.id) entryById.set(entry.card.id, entry);
+      }
+      for (const entry of (entries?.values?.() || [])) {
+        if (entry.level !== 'marker' || !entry.inView || !entry.rect || entry.proxy?.hidden) continue;
+        if (briefingMarkers?.has?.(entry.card?.id)) continue;
+        const cx = entry.rect.x + entry.rect.width / 2;
+        const cy = entry.rect.y + entry.rect.height / 2;
+        const natural = { id: entry.card.id, x: cx - markerSize / 2, y: cy - markerSize / 2, width: markerSize, height: markerSize };
+        markerTargets.push({ kind: 'marker', entry, natural });
+        markerInput.push(natural);
+      }
+      const clusterW = coarse ? 52 : 48;
+      const clusterH = coarse ? 48 : 44;
+      for (const [key, button] of (clusterButtons?.entries?.() || [])) {
+        if (!button || button.hidden) continue;
+        const memberIds = Array.isArray(button._egdMembers) ? button._egdMembers : [];
+        const pts = memberIds.map(id => entryById.get(id)?.rect).filter(Boolean);
+        if (!pts.length) continue;
+        const cx = pts.reduce((s, r) => s + r.x + r.width / 2, 0) / pts.length;
+        const cy = pts.reduce((s, r) => s + r.y + r.height / 2, 0) / pts.length;
+        const natural = { id: `cluster:${key}`, x: cx - clusterW / 2, y: cy - clusterH / 2, width: clusterW, height: clusterH };
+        markerTargets.push({ kind: 'cluster', button, natural });
+        markerInput.push(natural);
+      }
+      const markerObstacles = [...resolvedOutlines, ...allChromeRects];
+      const resolvedMarkers = typeof SurfaceState?.resolveLandmarkMarkerPlacements === 'function'
+        ? SurfaceState.resolveLandmarkMarkerPlacements(markerInput, markerObstacles, { gap: 6 })
+        : markerInput.map(m => ({ ...m, shifted: false }));
+      for (let i = 0; i < resolvedMarkers.length; i += 1) {
+        const res = resolvedMarkers[i];
+        const target = markerTargets[i];
+        if (!res.shifted) continue;
+        if (target.kind === 'marker') {
+          place(target.entry.proxy, res.x, res.y, res.width, res.height, target.entry.rect.x, target.entry.rect.y, zoom);
+        } else if (target.kind === 'cluster' && pan) {
+          place(target.button, res.x, res.y, res.width, res.height, pan.x, pan.y, zoom);
+        }
+      }
+
+      // 3. Keep Board group name labels clear of all landmark tiles, markers, clusters, and chrome rails
+      const labelObstacles = [...resolvedOutlines, ...resolvedMarkers, ...allChromeRects];
+      const regions = Array.from(layer?.querySelectorAll?.('.egd-board-region') || []);
+      const seenHeads = new Set();
+      const labelTargets = [];
+      const labelInput = [];
+      for (const region of regions) {
+        const head = region.querySelector?.('.egd-board-region-head');
+        if (!head || region.hidden || head.hidden) continue;
+        seenHeads.add(head);
+        const hRect = head.getBoundingClientRect?.();
+        const rRect = region.getBoundingClientRect?.();
+        if (!hRect || !(hRect.width > 0 && hRect.height > 0) || !rRect) {
+          zoomLandmarksResetHead(head);
+          continue;
+        }
+        const prev = head._egdLandmarkLabelOffset || { dx: 0, dy: 0 };
+        const natural = { x: hRect.left - prev.dx, y: hRect.top - prev.dy, width: hRect.width, height: hRect.height };
+        const regRect = { x: rRect.left, y: rRect.top, width: rRect.width, height: rRect.height };
+        labelTargets.push({ head, natural });
+        labelInput.push({ id: region.id || String(labelInput.length), rect: natural, region: regRect });
+      }
+      for (const head of [...zoomLandmarksTrackedHeads]) {
+        if (!seenHeads.has(head)) zoomLandmarksResetHead(head);
+      }
+      const resolvedLabels = typeof SurfaceState?.resolveLandmarkBoardLabelPlacements === 'function'
+        ? SurfaceState.resolveLandmarkBoardLabelPlacements(labelInput, labelObstacles, { gap: 6 })
+        : labelInput.map(l => ({ id: l.id, ...l.rect, dx: 0, dy: 0, shifted: false }));
+      for (let i = 0; i < resolvedLabels.length; i += 1) {
+        const res = resolvedLabels[i];
+        const { head } = labelTargets[i];
+        if (res.shifted && (Math.abs(res.dx) > 0.5 || Math.abs(res.dy) > 0.5)) {
+          head.dataset.egdLandmarkLabelOffset = 'true';
+          head.style?.setProperty?.('--egd-landmark-label-tx', `${(res.dx / zoom).toFixed(2)}px`);
+          head.style?.setProperty?.('--egd-landmark-label-ty', `${(res.dy / zoom).toFixed(2)}px`);
+          head._egdLandmarkLabelOffset = { dx: res.dx, dy: res.dy };
+          zoomLandmarksTrackedHeads.add(head);
+        } else {
+          zoomLandmarksResetHead(head);
+        }
+      }
       return true;
     } catch { return false; }
   }
@@ -36314,6 +36460,7 @@
         const hidden = !entry.inView || clustered.has(entry.card.id);
         if (entry.proxy.hidden !== hidden) entry.proxy.hidden = hidden;
       }
+      if (typeof zoomLandmarksResolveOverlaps === 'function') zoomLandmarksResolveOverlaps({ entries, clusterButtons, layer, pan, zoom, place, markerSize, coarse, briefingMarkers }); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
       const readingBodies = new Set();
       for (const entry of entries.values()) {
         const cluster = Array.from(clusterButtons.values()).find(button => button._egdMembers?.includes(entry.card.id));

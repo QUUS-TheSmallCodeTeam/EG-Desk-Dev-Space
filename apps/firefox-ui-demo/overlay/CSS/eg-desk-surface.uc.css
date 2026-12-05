@@ -13409,15 +13409,21 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   --egd-ambient-dark-chrome-ring: color-mix(in srgb, var(--egd-on-surface) 22%, transparent);
 }
 
-/* ---- 4-edge breathing chrome: fixed positions, softer opacity & shadow while working in a card ---- */
+/* ---- 4-edge breathing chrome: opaque shells prevent card bleed-through while inner controls soften at rest ---- */
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] :is(#egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator) {
-  transition: opacity var(--egd-ambient-dur-wake) var(--egd-ambient-ease), box-shadow var(--egd-ambient-dur-wake) var(--egd-ambient-ease), border-color var(--egd-ambient-dur-wake) var(--egd-ambient-ease);
+  opacity: var(--egd-ambient-opacity-full);
+  transition: box-shadow var(--egd-ambient-dur-wake) var(--egd-ambient-ease), border-color var(--egd-ambient-dur-wake) var(--egd-ambient-ease);
 }
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator) {
+  background: var(--egd-surface-elevated);
   border-color: var(--egd-ambient-dark-chrome-ring);
   box-shadow: var(--egd-ambient-chrome-shadow-wake);
 }
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator) > * {
+  transition: opacity var(--egd-ambient-dur-wake) var(--egd-ambient-ease);
+}
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail {
+  background: var(--egd-topbar);
   border-bottom-color: var(--egd-ambient-dark-chrome-ring);
   box-shadow: var(--egd-ambient-rail-shadow-wake);
 }
@@ -13425,20 +13431,31 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   transition: opacity var(--egd-ambient-dur-wake) var(--egd-ambient-ease), background-color var(--egd-ambient-dur-wake) var(--egd-ambient-ease), color var(--egd-ambient-dur-wake) var(--egd-ambient-ease), box-shadow var(--egd-ambient-dur-wake) var(--egd-ambient-ease);
 }
 
-/* Card-working ambient rest: lower visual volume while keeping fixed place and minimum readable floor */
+/* Card-working ambient rest: keep chrome shells opaque so behind-card text never bleeds into rail labels */
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) :is(#egd-preset-bag, #egd-dock):not(:hover, :focus-within, :has([aria-expanded="true"])) {
-  opacity: var(--egd-ambient-opacity-rest);
+  opacity: var(--egd-ambient-opacity-full);
   box-shadow: var(--egd-ambient-chrome-shadow-rest);
-  transition: opacity var(--egd-ambient-dur-rest) var(--egd-ambient-ease), box-shadow var(--egd-ambient-dur-rest) var(--egd-ambient-ease);
+  transition: box-shadow var(--egd-ambient-dur-rest) var(--egd-ambient-ease);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) :is(#egd-preset-bag, #egd-dock):not(:hover, :focus-within, :has([aria-expanded="true"])) > * {
+  opacity: var(--egd-ambient-opacity-rest);
+  transition: opacity var(--egd-ambient-dur-rest) var(--egd-ambient-ease);
 }
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) #egd-zoom-indicator:not(:hover, :focus-within) {
-  opacity: var(--egd-ambient-opacity-zoom-rest);
+  opacity: var(--egd-ambient-opacity-full);
   box-shadow: var(--egd-ambient-chrome-shadow-rest);
-  transition: opacity var(--egd-ambient-dur-rest) var(--egd-ambient-ease), box-shadow var(--egd-ambient-dur-rest) var(--egd-ambient-ease);
+  transition: box-shadow var(--egd-ambient-dur-rest) var(--egd-ambient-ease);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) #egd-zoom-indicator:not(:hover, :focus-within) > * {
+  opacity: var(--egd-ambient-opacity-zoom-rest);
+  transition: opacity var(--egd-ambient-dur-rest) var(--egd-ambient-ease);
 }
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator)[data-egd-ambient-overlap="true"]:not(:hover, :focus-within, :has([aria-expanded="true"])) {
-  opacity: var(--egd-ambient-opacity-yield);
+  opacity: var(--egd-ambient-opacity-full);
   box-shadow: var(--egd-ambient-chrome-shadow-rest);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator)[data-egd-ambient-overlap="true"]:not(:hover, :focus-within, :has([aria-expanded="true"])) > * {
+  opacity: var(--egd-ambient-opacity-yield);
 }
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:not(:hover, :focus-within, :has([aria-expanded="true"])) {
   box-shadow: var(--egd-ambient-rail-shadow-rest);
@@ -13456,6 +13473,9 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator):is(:hover, :focus-within, :has([aria-expanded="true"])) {
   opacity: var(--egd-ambient-opacity-full);
   box-shadow: var(--egd-ambient-chrome-shadow-wake);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator):is(:hover, :focus-within, :has([aria-expanded="true"])) > * {
+  opacity: var(--egd-ambient-opacity-full);
 }
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:is(:hover, :focus-within, :has([aria-expanded="true"])) {
   box-shadow: var(--egd-ambient-rail-shadow-wake);
@@ -13657,12 +13677,14 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 @media (prefers-reduced-motion: reduce) {
   :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] :is(#egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator),
+  :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator) > *,
   :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail :is(.egd-rail-icon, .egd-rail-search, .egd-resource-gadget),
   :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-dock .egd-dock-btn {
     transition: none;
   }
 }
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"] :is(#egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator),
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"] :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator) > *,
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"] #egd-desk-rail :is(.egd-rail-icon, .egd-rail-search, .egd-resource-gadget),
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"] #egd-dock .egd-dock-btn {
   transition: none;
@@ -14125,6 +14147,18 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   flex: 1 1 auto;
   height: 1px;
   background: var(--egd-outline);
+}
+/* Displaced Board group label clears landmark tiles with zero overlap */
+:root.egd-zoom-content-landmarks #egd-canvas-layer[data-egd-board-label="far"] .egd-board-region-head[data-egd-landmark-label-offset="true"] {
+  transform: translate(var(--egd-landmark-label-tx, 0px), var(--egd-landmark-label-ty, 0px)) scale(var(--egd-board-label-scale, 1));
+  background: var(--egd-surface-elevated);
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: var(--egd-radius-pill);
+  padding: 2px 8px;
+  box-shadow: var(--egd-chrome-shadow);
+}
+:root.egd-zoom-content-landmarks #egd-canvas-layer:not([data-egd-board-label="far"]) .egd-board-region-head[data-egd-landmark-label-offset="true"] {
+  transform: translate(var(--egd-landmark-label-tx, 0px), var(--egd-landmark-label-ty, 0px));
 }
 @media (prefers-contrast: more), (forced-colors: active) {
   :root.egd-zoom-content-landmarks #egd-canvas-layer > .egd-canvas-card > .egd-semantic-proxy[data-egd-landmark="true"]:not([data-briefing-active="true"]) {
