@@ -13327,8 +13327,8 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   --egd-onsite-agent-line-soft: color-mix(in srgb, var(--egd-onsite-agent-color) 28%, transparent);
   --egd-onsite-agent-halo: color-mix(in srgb, var(--egd-onsite-agent-color) 20%, transparent);
   --egd-onsite-agent-tint: color-mix(in srgb, var(--egd-onsite-agent-color) 12%, var(--egd-surface-elevated));
-  --egd-onsite-warning-halo: color-mix(in srgb, var(--egd-warning) 20%, transparent);
-  --egd-onsite-danger-halo: color-mix(in srgb, var(--egd-danger) 20%, transparent);
+  --egd-onsite-warning-halo: color-mix(in srgb, var(--egd-warning-ink) 20%, transparent);
+  --egd-onsite-danger-halo: color-mix(in srgb, var(--egd-danger-ink) 20%, transparent);
   --egd-onsite-visible: calc(var(--egd-opacity-disabled) * 2);
 }
 :root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-agent-color="0"],
@@ -13437,12 +13437,12 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* Interrupted / failed: honest static border, never left in breathing working state */
 :root.egd-agent-onsite-presence #egd-canvas-layer .egd-canvas-card:has(> .egd-agent-onsite[data-egd-onsite-state="interrupted"]):not(.egd-entity-selected, .egd-card-fullscreen) {
-  outline: calc(2px / var(--egd-camera-zoom, 1)) dotted var(--egd-warning);
+  outline: calc(2px / var(--egd-camera-zoom, 1)) dotted var(--egd-warning-ink);
   outline-offset: calc(5px / var(--egd-camera-zoom, 1));
   animation: none;
 }
 :root.egd-agent-onsite-presence #egd-canvas-layer .egd-canvas-card:has(> .egd-agent-onsite[data-egd-onsite-state="failed"]):not(.egd-entity-selected, .egd-card-fullscreen) {
-  outline: calc(2px / var(--egd-camera-zoom, 1)) solid var(--egd-danger);
+  outline: calc(2px / var(--egd-camera-zoom, 1)) solid var(--egd-danger-ink);
   outline-offset: calc(4px / var(--egd-camera-zoom, 1));
   animation: none;
 }
@@ -13481,11 +13481,11 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   border-color: var(--egd-onsite-agent-line);
 }
 :root.egd-agent-onsite-presence .egd-canvas-card > .egd-agent-onsite[data-egd-onsite-state="interrupted"] {
-  border-color: var(--egd-warning);
+  border-color: var(--egd-warning-ink);
   box-shadow: 0 0 0 2px var(--egd-onsite-warning-halo), var(--egd-chrome-shadow);
 }
 :root.egd-agent-onsite-presence .egd-canvas-card > .egd-agent-onsite[data-egd-onsite-state="failed"] {
-  border-color: var(--egd-danger);
+  border-color: var(--egd-danger-ink);
   background: var(--egd-danger-bg);
   box-shadow: 0 0 0 2px var(--egd-onsite-danger-halo), var(--egd-chrome-shadow);
 }
@@ -13504,10 +13504,10 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   animation-iteration-count: infinite;
 }
 :root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-onsite-state="interrupted"] > .egd-agent-onsite-face {
-  box-shadow: 0 0 0 2px var(--egd-surface-elevated), 0 0 0 3px var(--egd-warning);
+  box-shadow: 0 0 0 2px var(--egd-surface-elevated), 0 0 0 3px var(--egd-warning-ink);
 }
 :root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-onsite-state="failed"] > .egd-agent-onsite-face {
-  box-shadow: 0 0 0 2px var(--egd-surface-elevated), 0 0 0 3px var(--egd-danger);
+  box-shadow: 0 0 0 2px var(--egd-surface-elevated), 0 0 0 3px var(--egd-danger-ink);
 }
 :root.egd-agent-onsite-presence .egd-agent-onsite > .egd-agent-onsite-name {
   flex: none;
@@ -13577,10 +13577,10 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   animation-fill-mode: both;
 }
 :root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite="interrupted"] {
-  border-color: var(--egd-warning);
+  border-color: var(--egd-warning-ink);
 }
 :root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite="failed"] {
-  border-color: var(--egd-danger);
+  border-color: var(--egd-danger-ink);
   background: var(--egd-danger-bg);
 }
 :root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite][data-side="left"] {
@@ -13766,7 +13766,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   box-shadow: var(--egd-ambient-chrome-shadow-rest);
   transition: box-shadow var(--egd-ambient-dur-rest) var(--egd-ambient-ease);
 }
-:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) :is(#egd-preset-bag, #egd-dock):not(:hover, :focus-within, :has([aria-expanded="true"])) > * {
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) :is(#egd-preset-bag, #egd-dock):not(:hover, :focus-within, :has([aria-expanded="true"])) > * {
   opacity: var(--egd-ambient-opacity-rest);
   transition: opacity var(--egd-ambient-dur-rest) var(--egd-ambient-ease);
 }
@@ -13775,7 +13775,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   box-shadow: var(--egd-ambient-chrome-shadow-rest);
   transition: box-shadow var(--egd-ambient-dur-rest) var(--egd-ambient-ease);
 }
-:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-zoom-indicator:not(:hover, :focus-within) > * {
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) #egd-zoom-indicator:not(:hover, :focus-within) > * {
   opacity: var(--egd-ambient-opacity-zoom-rest);
   transition: opacity var(--egd-ambient-dur-rest) var(--egd-ambient-ease);
 }
@@ -13783,8 +13783,11 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   opacity: var(--egd-ambient-opacity-full);
   box-shadow: var(--egd-ambient-chrome-shadow-rest);
 }
-:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator)[data-egd-ambient-overlap="true"]:not(:hover, :focus-within, :has([aria-expanded="true"])) > * {
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator)[data-egd-ambient-overlap="true"]:not(:hover, :focus-within, :has([aria-expanded="true"])) > * {
   opacity: var(--egd-ambient-opacity-yield);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]):is(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator):not(:hover, :focus-within, :has([aria-expanded="true"])) > * {
+  transition: none;
 }
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:not(:hover, :focus-within, :has([aria-expanded="true"])) {
   box-shadow: var(--egd-ambient-rail-shadow-rest);
@@ -13803,7 +13806,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   opacity: var(--egd-ambient-opacity-full);
   box-shadow: var(--egd-ambient-chrome-shadow-wake);
 }
-:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:where(:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering)) :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator):is(:hover, :focus-within, :has([aria-expanded="true"])) > * {
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator):is(:hover, :focus-within, :has([aria-expanded="true"])) > * {
   opacity: var(--egd-ambient-opacity-full);
 }
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:is(:hover, :focus-within, :has([aria-expanded="true"])) {
@@ -14024,9 +14027,9 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] :is(#egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator),
   :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator) > *,
   :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) :is(#egd-preset-bag, #egd-dock):not(:hover, :focus-within, :has([aria-expanded="true"])),
-  :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) :is(#egd-preset-bag, #egd-dock):not(:hover, :focus-within, :has([aria-expanded="true"])) > *,
+  :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) :is(#egd-preset-bag, #egd-dock):not(:hover, :focus-within, :has([aria-expanded="true"])) > *,
   :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-zoom-indicator:not(:hover, :focus-within),
-  :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-zoom-indicator:not(:hover, :focus-within) > *,
+  :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) #egd-zoom-indicator:not(:hover, :focus-within) > *,
   :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail :is(.egd-rail-icon, .egd-rail-search, .egd-resource-gadget),
   :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-dock .egd-dock-btn {
     transition: none;
@@ -14039,9 +14042,9 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"] :is(#egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator),
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"] :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator) > *,
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) :is(#egd-preset-bag, #egd-dock):not(:hover, :focus-within, :has([aria-expanded="true"])),
-:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) :is(#egd-preset-bag, #egd-dock):not(:hover, :focus-within, :has([aria-expanded="true"])) > *,
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) :is(#egd-preset-bag, #egd-dock):not(:hover, :focus-within, :has([aria-expanded="true"])) > *,
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-zoom-indicator:not(:hover, :focus-within),
-:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-zoom-indicator:not(:hover, :focus-within) > *,
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) #egd-zoom-indicator:not(:hover, :focus-within) > *,
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"] #egd-desk-rail :is(.egd-rail-icon, .egd-rail-search, .egd-resource-gadget),
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"] #egd-dock .egd-dock-btn {
   transition: none;
@@ -14306,7 +14309,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   align-items: center;
   gap: 5px;
   min-width: 0;
-  color: var(--egd-on-surface-variant);
+  color: var(--egd-on-surface);
   font-size: var(--egd-text-sm);
   font-weight: 600;
   line-height: 1.25;

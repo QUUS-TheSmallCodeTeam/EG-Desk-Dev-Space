@@ -776,6 +776,22 @@ export function createAntigravityEngineAdapter(options = {}) {
     syncStatus()
   }
 
+  function handleSetModelError(error, { flight = null, session = null } = {}) {
+    if (disposed || flight?.aborted || !isReady()) {
+      assertStillUsable(flight)
+    }
+    if (session) {
+      session.lastUsedAt = now()
+      scheduleIdle(session)
+    }
+    const classified = classifyAntigravityError(error)
+    if (classified.kind === 'auth') {
+      markAuthRequired()
+      throw definite(engineError('ENGINE_LOGIN_REQUIRED', classified.message), classified.code)
+    }
+    throw definite(chatError(classified.kind === 'model' ? 'MODEL_UNAVAILABLE' : 'INVALID_ENGINE_OPTION', classified.message, 400), classified.code)
+  }
+
   function syncStatus() {
     const check = status()
     if (runtimeAuthRequired && check.auth?.status === 'signedIn' && check.checkedAt != null && check.checkedAt !== runtimeAuthCheckedAt) {
@@ -804,9 +820,14 @@ export function createAntigravityEngineAdapter(options = {}) {
     id: ANTIGRAVITY_ENGINE_ID,
     describe,
     async refresh() {
-      runtimeAuthRequired = false
-      runtimeAuthCheckedAt = null
-      try { await refreshStatus({ force: true }) } catch {}
+      let refreshed = null
+      try { refreshed = await refreshStatus({ force: true }) } catch {}
+      if (runtimeAuthRequired && refreshed && typeof refreshed === 'object'
+          && refreshed.auth?.status === 'signedIn'
+          && refreshed.checkedAt != null && refreshed.checkedAt !== runtimeAuthCheckedAt) {
+        runtimeAuthRequired = false
+        runtimeAuthCheckedAt = null
+      }
       syncStatus()
       return describe()
     },
@@ -870,11 +891,7 @@ export function createAntigravityEngineAdapter(options = {}) {
             assertStillUsable(flight)
             currentModelId = requestedModel
           } catch (error) {
-            if (disposed || flight.aborted || !isReady()) {
-              assertStillUsable(flight)
-            }
-            const classified = classifyAntigravityError(error)
-            throw definite(chatError(classified.kind === 'model' ? 'MODEL_UNAVAILABLE' : 'INVALID_ENGINE_OPTION', classified.message, 400), classified.code)
+            handleSetModelError(error, { flight })
           }
         }
 
@@ -950,10 +967,8 @@ export function createAntigravityEngineAdapter(options = {}) {
 
         let cwd = params?.cwd != null ? params.cwd : (session?.spec.cwd ?? resolveDefaultSessionCwd({ exceptThreadId: threadId }))
         if (!isAbsolute(cwd)) throw definite(chatError('INVALID_CWD', 'The working folder must be an absolute path', 400))
-        if (params?.cwd != null && isManagedNeutralPath(cwd)) {
-          const used = activeNeutralCwds(threadId)
-          const realCwd = safeReal(cwd)
-          if (used.has(cwd) || (realCwd && used.has(realCwd))) {
+        if (isManagedNeutralPath(cwd) && (!session?.proc || session.proc.exited)) {
+          if (!validateResumeCwd(cwd, { threadId })) {
             cwd = resolveDefaultSessionCwd({ exceptThreadId: threadId })
           }
         }
@@ -971,15 +986,7 @@ export function createAntigravityEngineAdapter(options = {}) {
               session.currentModelId = requestedModel
               session.spec.model = requestedModel
             } catch (error) {
-              if (disposed || !isReady()) assertStillUsable()
-              session.lastUsedAt = now()
-              scheduleIdle(session)
-              const classified = classifyAntigravityError(error)
-              if (classified.kind === 'auth') {
-                markAuthRequired()
-                throw definite(engineError('ENGINE_LOGIN_REQUIRED', classified.message), classified.code)
-              }
-              throw definite(chatError(classified.kind === 'model' ? 'MODEL_UNAVAILABLE' : 'INVALID_ENGINE_OPTION', classified.message, 400), classified.code)
+              handleSetModelError(error, { session })
             }
           }
           session.loaded = true
@@ -992,6 +999,18 @@ export function createAntigravityEngineAdapter(options = {}) {
         // session/load when advertised; if EGDESK_ENGINE_ANTIGRAVITY_RESUME=on
         // and loadSession is unsupported or fails, fall back to a fresh ACP
         // session seeded with a bounded summary of prior messages on turn 1.
+        const prevSessionState = session ? {
+          acpSessionId: session.acpSessionId,
+          clientThreadId: session.clientThreadId,
+          loaded: session.loaded,
+          cwd: session.spec.cwd,
+          model: session.spec.model,
+          currentModelId: session.currentModelId,
+          configOptions: session.configOptions,
+          resumeMode: session.resumeMode,
+          fallbackReason: session.fallbackReason,
+          pendingResumeSummary: session.pendingResumeSummary,
+        } : null
         const flight = { proc: null, cwd, threadId, aborted: false }
         let committed = false
         let proc = null
@@ -1100,15 +1119,7 @@ export function createAntigravityEngineAdapter(options = {}) {
                   assertStillUsable(flight)
                   session.currentModelId = requestedModel
                 } catch (error) {
-                  if (disposed || flight.aborted || !isReady()) {
-                    assertStillUsable(flight)
-                  }
-                  const classified = classifyAntigravityError(error)
-                  if (classified.kind === 'auth') {
-                    markAuthRequired()
-                    throw definite(engineError('ENGINE_LOGIN_REQUIRED', classified.message), classified.code)
-                  }
-                  throw definite(chatError(classified.kind === 'model' ? 'MODEL_UNAVAILABLE' : 'INVALID_ENGINE_OPTION', classified.message, 400), classified.code)
+                  handleSetModelError(error, { flight })
                 }
               }
               session.spec.model = session.currentModelId
@@ -1163,11 +1174,7 @@ export function createAntigravityEngineAdapter(options = {}) {
                 assertStillUsable(flight)
                 session.currentModelId = requestedModel
               } catch (error) {
-                if (disposed || flight.aborted || !isReady()) {
-                  assertStillUsable(flight)
-                }
-                const classified = classifyAntigravityError(error)
-                throw definite(chatError(classified.kind === 'model' ? 'MODEL_UNAVAILABLE' : 'INVALID_ENGINE_OPTION', classified.message, 400), classified.code)
+                handleSetModelError(error, { flight })
               }
             }
             session.spec.model = session.currentModelId
@@ -1197,6 +1204,19 @@ export function createAntigravityEngineAdapter(options = {}) {
             const leaked = flight.proc || proc
             flight.proc = null
             if (session && leaked && session.proc === leaked) session.proc = null
+            if (session && prevSessionState) {
+              session.acpSessionId = prevSessionState.acpSessionId
+              session.clientThreadId = prevSessionState.clientThreadId
+              session.loaded = prevSessionState.loaded
+              session.replaying = false
+              session.spec.cwd = prevSessionState.cwd
+              session.spec.model = prevSessionState.model
+              session.currentModelId = prevSessionState.currentModelId
+              session.configOptions = prevSessionState.configOptions
+              session.resumeMode = prevSessionState.resumeMode
+              session.fallbackReason = prevSessionState.fallbackReason
+              session.pendingResumeSummary = prevSessionState.pendingResumeSummary
+            }
             await abortProc(leaked)
             if (disposed && createdEphemeralNeutrals.has(cwd)) {
               try { fs.rmdirSync(cwd) } catch {}
@@ -1243,7 +1263,7 @@ export function createAntigravityEngineAdapter(options = {}) {
         assertStillUsable()
         await this.resumeThread({
           threadId,
-          cwd: session.spec.cwd,
+          cwd: params?.cwd ?? session.spec.cwd,
           model: requestedModel ?? session.spec.model,
           ...(clientThreadId ? { clientThreadId } : {}),
           ...(excludeLocalMessageId ? { excludeLocalMessageId } : {}),
@@ -1262,15 +1282,7 @@ export function createAntigravityEngineAdapter(options = {}) {
           session.currentModelId = requestedModel
           session.spec.model = requestedModel
         } catch (error) {
-          if (disposed || !isReady()) assertStillUsable()
-          session.lastUsedAt = now()
-          scheduleIdle(session)
-          const classified = classifyAntigravityError(error)
-          if (classified.kind === 'auth') {
-            markAuthRequired()
-            throw definite(engineError('ENGINE_LOGIN_REQUIRED', classified.message), classified.code)
-          }
-          throw definite(chatError(classified.kind === 'model' ? 'MODEL_UNAVAILABLE' : 'INVALID_ENGINE_OPTION', classified.message, 400), classified.code)
+          handleSetModelError(error, { session })
         }
       }
 

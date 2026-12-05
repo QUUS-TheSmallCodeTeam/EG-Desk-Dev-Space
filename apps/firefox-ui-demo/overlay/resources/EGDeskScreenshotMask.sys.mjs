@@ -322,7 +322,7 @@ function isMetadataHost(host) {
   const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
   if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(bare)) return true;
   if (bare === "fd00:ec2::254" || bare === "::ffff:169.254.169.254" || bare === "::ffff:a9fe:a9fe") return true;
-  if (bare.startsWith("fe80:") || bare.startsWith("::ffff:169.254.")) return true;
+  if (bare.startsWith("fe80:") || bare.startsWith("::ffff:169.254.") || bare.startsWith("::ffff:a9fe:")) return true;
   return bare === "instance-data";
 }
 
