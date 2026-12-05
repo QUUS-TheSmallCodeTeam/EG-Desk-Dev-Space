@@ -29,6 +29,7 @@ import {
   verifyNativeSchemaDirectory,
   verifyThreadDeleteSchema,
 } from '../helper/codex-native-schema-probe.mjs';
+import { inspectNativeCapabilities } from '../helper/egdesk-native-capabilities.mjs';
 import { ContextRuntime } from '../helper/egdesk-context-runtime.mjs';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
 import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
@@ -42,79 +43,8 @@ const CANDIDATE_COMMIT = 'ad25082319ab43d4f70816293c828e00daef6700';
 const HEX64 = /^[a-f0-9]{64}$/;
 
 // Verbatim schema fragments from codex-cli 0.174.0-alpha.17 (`codex app-server generate-json-schema --experimental`).
-const DYNAMIC_TOOL_CALL_RESPONSE_0174 = Object.freeze({
-  $schema: 'http://json-schema.org/draft-07/schema#',
-  anyOf: [
-    { $ref: '#/definitions/DynamicToolCallContentItems' },
-    {
-      properties: {
-        structuredContent: true,
-        success: { type: 'boolean' },
-      },
-      required: ['structuredContent', 'success'],
-      type: 'object',
-    },
-    {
-      properties: {
-        errorMessage: { type: 'string' },
-        success: { const: false, type: 'boolean' },
-      },
-      required: ['errorMessage', 'success'],
-      type: 'object',
-    },
-  ],
-  definitions: {
-    DynamicToolCallContentItems: {
-      properties: {
-        contentItems: {
-          items: { $ref: '#/definitions/DynamicToolCallOutputContentItem' },
-          type: 'array',
-        },
-        success: { type: 'boolean' },
-      },
-      required: ['contentItems', 'success'],
-      type: 'object',
-    },
-    DynamicToolCallOutputContentItem: {
-      oneOf: [
-        {
-          properties: {
-            text: { type: 'string' },
-            type: { enum: ['inputText'], title: 'InputTextDynamicToolCallOutputContentItemType', type: 'string' },
-          },
-          required: ['text', 'type'],
-          title: 'InputTextDynamicToolCallOutputContentItem',
-          type: 'object',
-        },
-        {
-          properties: {
-            imageUrl: { type: 'string' },
-            type: { enum: ['inputImage'], title: 'InputImageDynamicToolCallOutputContentItemType', type: 'string' },
-          },
-          required: ['imageUrl', 'type'],
-          title: 'InputImageDynamicToolCallOutputContentItem',
-          type: 'object',
-        },
-        {
-          properties: {
-            audioUrl: { type: 'string' },
-            type: { enum: ['inputAudio'], title: 'InputAudioDynamicToolCallOutputContentItemType', type: 'string' },
-          },
-          required: ['audioUrl', 'type'],
-          title: 'InputAudioDynamicToolCallOutputContentItem',
-          type: 'object',
-        },
-      ],
-    },
-  },
-  description: 'A dynamic tool reply carrying content items, structured JSON, or an error message.',
-  oneOf: [
-    { required: ['contentItems'], title: 'ContentItemsDynamicToolCallResponse' },
-    { required: ['structuredContent'], title: 'StructuredContentDynamicToolCallResponse' },
-    { required: ['errorMessage'], title: 'ErrorMessageDynamicToolCallResponse' },
-  ],
-  title: 'DynamicToolCallResult',
-});
+const FIXTURE_0174 = path.join(path.dirname(FIXTURE_0171), 'native-schema-0.174.0-alpha.17');
+const DYNAMIC_TOOL_CALL_RESPONSE_0174 = JSON.parse(fs.readFileSync(path.join(FIXTURE_0174, 'DynamicToolCallResponse.json'), 'utf8'));
 
 const THREAD_DELETE_PARAMS_0174 = Object.freeze({
   $schema: 'http://json-schema.org/draft-07/schema#',
@@ -228,8 +158,8 @@ test('(a) 0.174 DynamicToolCallResponse anyOf union and ThreadDeleteParams optio
   // Full directory probe with 0.174 DynamicToolCallResponse + 0.174 ThreadDeleteParams.
   const dir = await mkdtemp(path.join(os.tmpdir(), 'codex-0174-ok-'));
   try {
-    await cp(FIXTURE_0171, dir, { recursive: true });
-    await writeFile(path.join(dir, 'DynamicToolCallResponse.json'), JSON.stringify(DYNAMIC_TOOL_CALL_RESPONSE_0174));
+    await cp(FIXTURE_0171_2, dir, { recursive: true });
+    await cp(FIXTURE_0174, dir, { recursive: true });
     await writeFile(path.join(dir, 'ClientRequest.json'), JSON.stringify(CLIENT_REQUEST_THREAD_DELETE));
     await writeFile(path.join(dir, 'v2', 'ThreadDeleteParams.json'), JSON.stringify(THREAD_DELETE_PARAMS_0174));
     await writeFile(path.join(dir, 'v2', 'ThreadDeleteResponse.json'), JSON.stringify(THREAD_DELETE_RESPONSE_0174));
@@ -238,6 +168,14 @@ test('(a) 0.174 DynamicToolCallResponse anyOf union and ThreadDeleteParams optio
     assert.equal(proof?.qaContract, true);
     assert.match(proof?.schemaFingerprint || '', HEX64);
     assert.match(proof?.threadDeleteSchemaFingerprint || '', HEX64);
+    const inspect = (version, schema = proof) => inspectNativeCapabilities({ executable: '/selected/native',
+      run: () => ({ status: 0, stdout: 'codex-cli ' + version }), probe: () => schema,
+      fingerprint: () => 'a'.repeat(64), deleteProbe: () => null, steerProbe: () => null });
+    const version = '0.174.0-alpha.17';
+    const native = inspect(version);
+    assert.deepEqual([native.schemaMatch, native.dynamicTools, native.readerReadOnly, native.qaReadOnly], [true, true, true, false]);
+    assert.equal(inspect(version, null).schemaMatch, false);
+    assert.equal(inspect('0.174.0-alpha.18').schemaMatch, false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -258,7 +196,7 @@ test('(a) installed 0.174.0-alpha.17 Codex CLI generated schema passes contextCo
     t.skip(`codex --version failed: ${ver.error.message}`);
     return;
   }
-  if (ver.status !== 0 || !String(ver.stdout || '').trim().includes('0.174.')) {
+  if (ver.status !== 0 || String(ver.stdout || '').trim() !== 'codex-cli 0.174.0-alpha.17') {
     t.skip(`installed codex is not 0.174 (${String(ver.stdout || '').trim()})`);
     return;
   }

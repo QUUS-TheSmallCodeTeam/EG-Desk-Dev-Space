@@ -20,7 +20,7 @@ export const NATIVE_SCHEMA_VERSION = '0.160.1'
 // thread proofs held; read-only + offline refused writes inside and outside the
 // folder and the network, with working write and network controls).
 // The alpha.13.2 probe fixture and upstream omission semantics are recorded in docs/decision-loop/reports/round-q/q-engine.md.
-const CONTEXT_CONTRACT_VERSIONS = new Set(['0.157.1', '0.160.1', '0.162.1', '0.163.0-alpha.10.2', '0.171.0-alpha.13', '0.171.0-alpha.13.2'])
+const CONTEXT_CONTRACT_VERSIONS = new Set(['0.157.1', '0.160.1', '0.162.1', '0.163.0-alpha.10.2', '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.174.0-alpha.17'])
 // Generated schema shape alone does not verify effective isolation for QA.
 const QA_POLICY_CONTRACT_VERSIONS = new Set(['0.160.1', '0.163.0-alpha.10.2', '0.171.0-alpha.13', '0.171.0-alpha.13.2'])
 
