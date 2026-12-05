@@ -6467,7 +6467,7 @@
     if (!deskReveal.active) return;
     const p = DeskReveal.revealProgress(state.zoom, deskReveal.focusZoom);
     const designOn = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
-    const vars = DeskReveal.revealStyleVars(p, { designOn });
+    const vars = DeskReveal.revealStyleVars(p, { designOn, zoom: state.zoom });
     const root = document.documentElement;
     if (root?.style) {
       for (const [key, val] of Object.entries(vars)) root.style.setProperty(key, val);

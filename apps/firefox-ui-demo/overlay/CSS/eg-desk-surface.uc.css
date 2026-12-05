@@ -12342,25 +12342,13 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
     0 calc(12px * var(--egd-reveal-progress, 0)) calc(32px * var(--egd-reveal-progress, 0)) calc(-8px * var(--egd-reveal-progress, 0)) color-mix(in srgb, var(--egd-avatar-ink) var(--egd-reveal-shadow-pct, 0%), transparent);
   overflow: hidden;
 }
-:root.egd-desk-reveal-transition.egd-desk-revealing .egd-canvas-card.egd-card-fullscreen .egd-card-header,
+:root.egd-desk-reveal-transition.egd-desk-revealing .egd-canvas-card.egd-card-fullscreen :is(.egd-card-header, .egd-chat-card-header),
 :root.egd-desk-reveal-transition.egd-desk-revealing .egd-browser-card.egd-card-fullscreen .egd-card-header {
   border-radius: calc(var(--egd-reveal-header-radius) * var(--egd-reveal-progress, 0)) calc(var(--egd-reveal-header-radius) * var(--egd-reveal-progress, 0)) 0 0;
 }
-:root.egd-desk-reveal-transition.egd-desk-revealing .egd-canvas-card.egd-card-fullscreen .egd-card-body,
+:root.egd-desk-reveal-transition.egd-desk-revealing .egd-canvas-card.egd-card-fullscreen :is(.egd-card-body, .egd-chat-card-body, .egd-terminal-body),
 :root.egd-desk-reveal-transition.egd-desk-revealing .egd-browser-card.egd-card-fullscreen .egd-card-body {
   border-radius: 0 0 calc(var(--egd-reveal-header-radius) * var(--egd-reveal-progress, 0)) calc(var(--egd-reveal-header-radius) * var(--egd-reveal-progress, 0));
-}
-:root.egd-design-virtual.egd-desk-reveal-transition.egd-desk-revealing .egd-canvas-card.egd-card-fullscreen,
-:root.egd-design-virtual.egd-desk-reveal-transition.egd-desk-revealing .egd-browser-card.egd-card-fullscreen {
-  border-radius: calc(var(--egdv-v6-radius-card, calc(var(--egd-reveal-radius) * min(max(1, 1 / var(--egd-camera-zoom, 1)), 3))) * var(--egd-reveal-progress, 0));
-}
-:root.egd-design-virtual.egd-desk-reveal-transition.egd-desk-revealing .egd-canvas-card.egd-card-fullscreen :is(.egd-card-header, .egd-chat-card-header),
-:root.egd-design-virtual.egd-desk-reveal-transition.egd-desk-revealing .egd-browser-card.egd-card-fullscreen .egd-card-header {
-  border-radius: calc(var(--egdv-v6-radius-card-inner, calc(var(--egd-reveal-header-radius) * min(max(1, 1 / var(--egd-camera-zoom, 1)), 3))) * var(--egd-reveal-progress, 0)) calc(var(--egdv-v6-radius-card-inner, calc(var(--egd-reveal-header-radius) * min(max(1, 1 / var(--egd-camera-zoom, 1)), 3))) * var(--egd-reveal-progress, 0)) 0 0;
-}
-:root.egd-design-virtual.egd-desk-reveal-transition.egd-desk-revealing .egd-canvas-card.egd-card-fullscreen :is(.egd-card-body, .egd-chat-card-body, .egd-terminal-body),
-:root.egd-design-virtual.egd-desk-reveal-transition.egd-desk-revealing .egd-browser-card.egd-card-fullscreen .egd-card-body {
-  border-radius: 0 0 calc(var(--egdv-v6-radius-card-inner, calc(var(--egd-reveal-header-radius) * min(max(1, 1 / var(--egd-camera-zoom, 1)), 3))) * var(--egd-reveal-progress, 0)) calc(var(--egdv-v6-radius-card-inner, calc(var(--egd-reveal-header-radius) * min(max(1, 1 / var(--egd-camera-zoom, 1)), 3))) * var(--egd-reveal-progress, 0));
 }
 :root.egd-desk-reveal-transition.egd-initial-browser-focus .egd-browser-card.egd-card-fullscreen .egd-first-run-desk {
   background: transparent;

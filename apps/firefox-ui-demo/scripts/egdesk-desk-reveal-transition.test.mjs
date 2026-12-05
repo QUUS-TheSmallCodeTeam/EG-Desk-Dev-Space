@@ -22,7 +22,7 @@ const REPO_ROOT = path.resolve(APP_DIR, '../..');
 const BASE_COMMIT = 'b2bbae7df33b5e76f3915058603c75385e15733c';
 const CANDIDATE_COMMIT = 'c49f2199bbaf6999e5f23dd45c5fe4da1c2ce862';
 const F2A_BASE_COMMIT = 'efdb2475efe85d0194115fe0860043e12aa27730';
-const F2A_CANDIDATE_COMMIT = '40b3227849ab38302077227bdaf80b533cb5ac34';
+const F2A_CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
 
@@ -725,13 +725,14 @@ test('F2a #1 (W1 x W3): unrelated .egd-memo-tether stays opacity 0 throughout re
   } catch {}
 });
 
-function evalDesignVirtualBorderRadiusPx(expr, { zoom, progress, designOn }) {
+function evalDesignVirtualBorderRadiusPx(expr, { zoom, progress, designOn, revealVars = null }) {
   const k = Math.min(Math.max(1, 1 / zoom), 3);
+  const rVars = revealVars || DeskReveal.revealStyleVars(progress, { designOn, zoom });
   const vars = {
     '--egd-camera-zoom': String(zoom),
-    '--egd-reveal-progress': String(progress),
-    '--egd-reveal-radius': designOn ? '18px' : '9px',
-    '--egd-reveal-header-radius': designOn ? '17px' : '8px',
+    '--egd-reveal-progress': rVars['--egd-reveal-progress'],
+    '--egd-reveal-radius': rVars['--egd-reveal-radius'],
+    '--egd-reveal-header-radius': rVars['--egd-reveal-header-radius'],
     ...(designOn ? {
       '--egdv-radius-card': '18px',
       '--egdv-radius-card-inner': '17px',
@@ -825,7 +826,10 @@ test('F2a #4 (W1 x designVirtual): border-radius interpolates to exact designVir
   const setChatBodyDecl = resolveCssProp(rules, [rootDesignSettled, viewport, layer, chatCardSettled, chatBody], 'border-radius');
 
   assert.ok(revCardDecl && setCardDecl, 'both revealing and settled card border-radius rules resolve');
-  assert.match(revCardDecl.selector, /:root\.egd-design-virtual\.egd-desk-reveal-transition\.egd-desk-revealing/);
+  assert.match(revCardDecl.selector, /:root\.egd-desk-reveal-transition\.egd-desk-revealing/);
+  assert.doesNotMatch(css.slice(0, css.indexOf('/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====')), /egd-design-virtual|egdv-/, 'CSS before designVirtual block never references designVirtual');
+  const jsSrc = readApp('overlay/JS/eg-desk-surface.uc.js');
+  assert.match(jsSrc, /DeskReveal\.revealStyleVars\(p,\s*\{\s*designOn,\s*zoom:\s*state\.zoom\s*\}\)/, 'surface passes state.zoom into revealStyleVars');
 
   for (const zoom of [0.68, 1.0, 1.4, 0.25]) {
     const k = Math.min(Math.max(1, 1 / zoom), 3);
@@ -871,10 +875,13 @@ test('F2a #4 (W1 x designVirtual): border-radius interpolates to exact designVir
   // Proof that base commit B (efdb2475) reproduced the 18px -> 26.4706px jump at zoom = 0.68
   try {
     const baseRules = readCssRules(gitShow(F2A_BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css'));
+    const baseMod = gitShow(F2A_BASE_COMMIT, 'overlay/resources/EGDeskRevealTransition.sys.mjs');
+    assert.match(baseMod, /'--egd-reveal-radius': designOn \? '18px' : '9px'/);
     const baseRevDecl = resolveCssProp(baseRules, [rootDesignRev, viewport, layer, cardRevealing], 'border-radius');
     const baseSetDecl = resolveCssProp(baseRules, [rootDesignSettled, viewport, layer, cardSettled], 'border-radius');
-    const baseRevPx = evalDesignVirtualBorderRadiusPx(baseRevDecl.value, { zoom: 0.68, progress: 1, designOn: true })[0];
-    const baseSetPx = evalDesignVirtualBorderRadiusPx(baseSetDecl.value, { zoom: 0.68, progress: 1, designOn: true })[0];
+    const baseVars = { '--egd-reveal-progress': '1.0000', '--egd-reveal-radius': '18px', '--egd-reveal-header-radius': '17px' };
+    const baseRevPx = evalDesignVirtualBorderRadiusPx(baseRevDecl.value, { zoom: 0.68, progress: 1, designOn: true, revealVars: baseVars })[0];
+    const baseSetPx = evalDesignVirtualBorderRadiusPx(baseSetDecl.value, { zoom: 0.68, progress: 1, designOn: true, revealVars: baseVars })[0];
     assert.equal(baseRevPx, 18, 'base commit B stopped at unscaled 18px');
     assert.ok(Math.abs(baseSetPx - 18 / 0.68) < 1e-6 && baseSetPx - baseRevPx > 8, 'base commit B jumped >8px on reveal end');
   } catch {}
@@ -892,13 +899,26 @@ test('off-path byte-identity (F2a git show B efdb2475 vs pinned implementation c
   const changedFiles = execFileSync('git', ['diff', '--name-only', F2A_BASE_COMMIT, F2A_CANDIDATE_COMMIT], {
     cwd: REPO_ROOT, encoding: 'utf8',
   }).trim().split('\n').filter(Boolean);
-  const prodChanged = changedFiles.filter(f => !f.startsWith('apps/firefox-ui-demo/scripts/'));
-  assert.deepEqual(prodChanged, ['apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css']);
+  const prodChanged = changedFiles.filter(f => !f.startsWith('apps/firefox-ui-demo/scripts/')).sort();
+  assert.deepEqual(prodChanged, [
+    'apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css',
+    'apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js',
+    'apps/firefox-ui-demo/overlay/resources/EGDeskRevealTransition.sys.mjs',
+  ]);
 
-  const stripRevealBlock = css => css.replace(/\n\n\/\* EGD-FLAG-BEGIN EGDESK_DESK_REVEAL_TRANSITION \*\/\n[\s\S]*?\n\/\* EGD-FLAG-END EGDESK_DESK_REVEAL_TRANSITION \*\//, '');
+  const stripRevealCss = css => css.replace(/\n\n\/\* EGD-FLAG-BEGIN EGDESK_DESK_REVEAL_TRANSITION \*\/\n[\s\S]*?\n\/\* EGD-FLAG-END EGDESK_DESK_REVEAL_TRANSITION \*\//, '');
   assert.equal(
-    stripRevealBlock(gitShow(F2A_CANDIDATE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')),
-    stripRevealBlock(gitShow(F2A_BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')),
+    stripRevealCss(gitShow(F2A_CANDIDATE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')),
+    stripRevealCss(gitShow(F2A_BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')),
     'eg-desk-surface.uc.css outside EGDESK_DESK_REVEAL_TRANSITION is byte-identical to B',
+  );
+
+  const stripRevealJs = js => js
+    .replace(/\n  \/\/ EGD-DESIGN-V9-DESKREVEAL-JS-BEGIN[\s\S]*?\n  \/\/ EGD-DESIGN-V9-DESKREVEAL-JS-END/, '')
+    .replace(/\n[^\n]*\/\/ EGDESK_DESK_REVEAL_TRANSITION \(default off\)/g, '');
+  assert.equal(
+    stripRevealJs(gitShow(F2A_CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js')),
+    stripRevealJs(gitShow(F2A_BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js')),
+    'eg-desk-surface.uc.js outside EGDESK_DESK_REVEAL_TRANSITION is byte-identical to B',
   );
 });

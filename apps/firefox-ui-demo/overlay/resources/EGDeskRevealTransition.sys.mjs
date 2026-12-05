@@ -71,16 +71,18 @@ export function surroundOpacity(progress) {
 }
 
 /** CSS custom properties derived 1:1 from reveal progress. */
-export function revealStyleVars(progress, { designOn = false } = {}) {
+export function revealStyleVars(progress, { designOn = false, zoom = 1 } = {}) {
   const p = clamp01(progress);
   const s = surroundOpacity(p);
+  const z = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  const k = designOn ? Math.min(Math.max(1, 1 / z), 3) : 1;
   return {
     '--egd-reveal-progress': p.toFixed(4),
     '--egd-reveal-surround': s.toFixed(4),
     '--egd-reveal-edge-pct': `${Math.round(p * 100)}%`,
     '--egd-reveal-shadow-pct': `${Math.round(p * 24)}%`,
-    '--egd-reveal-radius': designOn ? '18px' : '9px',
-    '--egd-reveal-header-radius': designOn ? '17px' : '8px',
+    '--egd-reveal-radius': designOn ? `${18 * k}px` : '9px',
+    '--egd-reveal-header-radius': designOn ? `${17 * k}px` : '8px',
   };
 }
 
