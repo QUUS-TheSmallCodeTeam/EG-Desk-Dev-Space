@@ -14704,6 +14704,423 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-FLAG-END EGDESK_PLACE_OBJECT_ONTOLOGY */
 
+/* EGD-FLAG-BEGIN EGDESK_STATE_TOKEN_UNIFICATION */
+/* W9 (flag EGDESK_STATE_TOKEN_UNIFICATION, root class egd-state-token-unification,
+   root attr data-egd-state-token-unification="1", default off):
+   1) V6 accent meaning separation: reserve --egd-primary for selection and keyboard focus;
+      move decorative tints and pointer hover borders to neutral --egd-on-surface mixes and --egd-line-strong.
+   2) V7 5-level state hierarchy (M1-M9): rest < hover (0px layout shift) < focus (2px offset ring)
+      < selected/active front card (solid + elevation lead) < working (dashed, distinct from focus).
+   3) V1 craft polish: remove light-mode ghost card border+shadow duplication, concentric inner corners
+      (inner = outer - padding), dark-mode subtle luminous boundary rings, and unified scrollbar,
+      selection, and caret palettes using --egd-* tokens only.
+   Pre-look pure: no color/opacity literals, no backdrop-filter, reduced-motion & dark-mode twins. */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] {
+  --egd-stu-dur-fast: 150ms;
+  --egd-stu-dur: 190ms;
+  --egd-stu-ease: cubic-bezier(.2, .8, .2, 1);
+
+  /* V6 neutral decorative tints (replacing primary decorative washes) */
+  --egd-stu-head-tint: color-mix(in srgb, var(--egd-on-surface) 5%, var(--egd-surface-elevated));
+  --egd-stu-head-note: color-mix(in srgb, var(--egd-on-surface) 5%, var(--egd-note-soft));
+  --egd-stu-head-term: color-mix(in srgb, var(--egd-terminal-ink) 12%, var(--egd-terminal-bg));
+  --egd-stu-group-face: color-mix(in srgb, var(--egd-on-surface) 4%, transparent);
+  --egd-stu-group-edge: color-mix(in srgb, var(--egd-on-surface) 24%, transparent);
+  --egd-stu-minimap-grid: color-mix(in srgb, var(--egd-on-surface) 5%, transparent);
+  --egd-stu-minimap-edge: color-mix(in srgb, var(--egd-on-surface) 16%, transparent);
+  --egd-stu-minimap-bg: color-mix(in srgb, var(--egd-window-alt) 88%, transparent);
+  --egd-stu-fact-bg: color-mix(in srgb, var(--egd-on-surface) 5%, var(--egd-surface-elevated));
+  --egd-stu-fact-border: color-mix(in srgb, var(--egd-on-surface) 18%, transparent);
+  --egd-stu-current-row-bg: color-mix(in srgb, var(--egd-on-surface) 5%, var(--egd-surface-elevated));
+  --egd-stu-current-row-border: color-mix(in srgb, var(--egd-on-surface) 16%, transparent);
+  --egd-stu-open-bg: color-mix(in srgb, var(--egd-on-surface) 10%, var(--egd-topbar));
+  --egd-stu-open-border: color-mix(in srgb, var(--egd-on-surface) 24%, transparent);
+  --egd-stu-link-underline: color-mix(in srgb, var(--egd-on-surface) 38%, transparent);
+
+  /* V7 5-level state tokens */
+  --egd-stu-selected-edge: var(--egd-card-selection);
+  --egd-stu-selected-line: var(--egd-card-selection);
+  --egd-stu-active-line: var(--egd-card-selection);
+  --egd-stu-active-halo: color-mix(in srgb, var(--egd-card-selection) 16%, transparent);
+  --egd-stu-working-line: color-mix(in srgb, var(--egd-account) 60%, var(--egd-on-surface));
+  --egd-stu-working-low: color-mix(in srgb, var(--egd-stu-working-line) 34%, transparent);
+  --egd-stu-suggest-line: color-mix(in srgb, var(--egd-on-surface) 44%, transparent);
+
+  /* Craft depth, ghost-card light edge (transparent so shadow defines silhouette), and dark rim defaults */
+  --egd-stu-ink-contact: color-mix(in srgb, var(--egd-avatar-ink) 12%, transparent);
+  --egd-stu-ink-soft: color-mix(in srgb, var(--egd-avatar-ink) 18%, transparent);
+  --egd-stu-ink-deep: color-mix(in srgb, var(--egd-avatar-ink) 28%, transparent);
+  --egd-stu-card-edge: transparent;
+  --egd-stu-dark-ring: transparent;
+  --egd-stu-dark-rim: color-mix(in srgb, var(--egd-surface-elevated) 55%, transparent);
+  --egd-stu-dark-chrome-ring: color-mix(in srgb, var(--egd-on-surface) 12%, transparent);
+
+  /* Concentric corner scale: inner = outer - padding */
+  --egd-stu-radius-shell: var(--egd-radius-xl);
+  --egd-stu-radius-shell-inner: calc(var(--egd-stu-radius-shell) - 1px);
+  --egd-stu-radius-pad-lg: calc(var(--egd-stu-radius-shell) - 4px);
+  --egd-stu-radius-pad-md: calc(var(--egd-stu-radius-shell) - 6px);
+  --egd-stu-radius-pad-sm: calc(var(--egd-radius-lg) - 3px);
+  --egd-stu-radius-pad-xs: calc(var(--egd-radius-md) - 3px);
+
+  /* Scrollbar, text selection, and caret tokens */
+  --egd-stu-scrollbar-thumb: color-mix(in srgb, var(--egd-on-surface) 22%, transparent);
+  --egd-stu-scrollbar-track: transparent;
+  --egd-stu-selection-bg: var(--egd-primary-container);
+  --egd-stu-selection-ink: var(--egd-on-surface);
+  --egd-stu-caret: var(--egd-primary);
+}
+
+/* Ontology card owns a light palette in every scheme: recompute surface-derived tints locally */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] .egd-ontology-card {
+  --egd-stu-head-tint: color-mix(in srgb, var(--egd-on-surface) 5%, var(--egd-surface-elevated));
+  --egd-stu-selection-bg: var(--egd-primary-container);
+  --egd-stu-selection-ink: var(--egd-on-surface);
+  --egd-stu-caret: var(--egd-primary);
+}
+
+/* Composite elevation shadows evaluated on descendant surfaces so dark-mode rings propagate */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-viewport {
+  --egd-stu-k: max(1, 1 / var(--egd-camera-zoom, 1));
+  --egd-stu-shadow-rest: 0 0 0 calc(1px * var(--egd-stu-k)) var(--egd-stu-dark-ring),
+    0 calc(1px * var(--egd-stu-k)) calc(3px * var(--egd-stu-k)) var(--egd-stu-ink-contact),
+    0 calc(10px * var(--egd-stu-k)) calc(24px * var(--egd-stu-k)) calc(-8px * var(--egd-stu-k)) var(--egd-stu-ink-soft),
+    var(--egd-card-shadow);
+  --egd-stu-shadow-selected: 0 0 0 calc(1px * var(--egd-stu-k)) var(--egd-stu-dark-ring),
+    0 calc(2px * var(--egd-stu-k)) calc(7px * var(--egd-stu-k)) var(--egd-stu-ink-contact),
+    0 calc(16px * var(--egd-stu-k)) calc(34px * var(--egd-stu-k)) calc(-10px * var(--egd-stu-k)) var(--egd-stu-ink-soft),
+    var(--egd-card-shadow);
+  --egd-stu-shadow-hover: 0 0 0 calc(1px * var(--egd-stu-k)) var(--egd-stu-dark-ring),
+    0 calc(4px * var(--egd-stu-k)) calc(12px * var(--egd-stu-k)) var(--egd-stu-ink-contact),
+    0 calc(24px * var(--egd-stu-k)) calc(48px * var(--egd-stu-k)) calc(-12px * var(--egd-stu-k)) var(--egd-stu-ink-deep),
+    var(--egd-card-shadow);
+  --egd-stu-shadow-active: 0 0 0 calc(1px * var(--egd-stu-k)) var(--egd-stu-dark-ring),
+    0 0 0 calc(4px * var(--egd-stu-k)) var(--egd-stu-active-halo),
+    0 calc(8px * var(--egd-stu-k)) calc(20px * var(--egd-stu-k)) calc(-4px * var(--egd-stu-k)) var(--egd-stu-ink-soft),
+    0 calc(38px * var(--egd-stu-k)) calc(74px * var(--egd-stu-k)) calc(-16px * var(--egd-stu-k)) var(--egd-stu-ink-deep),
+    var(--egd-card-shadow-active);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] :is(#egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator, #egd-agenda-switcher, #egd-desk-minimap) {
+  --egd-stu-rail-shadow: inset 0 1px 0 var(--egd-stu-dark-rim), 0 1px 2px var(--egd-stu-ink-contact);
+  --egd-stu-chrome-shadow: inset 0 1px 0 var(--egd-stu-dark-rim), 0 0 0 1px var(--egd-stu-dark-chrome-ring), 0 4px 16px -6px var(--egd-stu-ink-soft);
+}
+
+/* ---- Dark mode subtle luminous boundary rings (media + forced dark twin) ---- */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-egd-theme="light"]) :is(#egd-canvas-viewport, #egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator, #egd-agenda-switcher, #egd-desk-minimap)[data-egd-state-token-unification="1"] {
+    --egd-stu-card-edge: color-mix(in srgb, var(--egd-on-surface) 18%, var(--egd-surface-elevated));
+    --egd-stu-dark-ring: color-mix(in srgb, var(--egd-on-surface) 16%, transparent);
+    --egd-stu-dark-rim: color-mix(in srgb, var(--egd-on-surface) 14%, transparent);
+    --egd-stu-dark-chrome-ring: color-mix(in srgb, var(--egd-on-surface) 22%, transparent);
+  }
+}
+:root[data-egd-theme="dark"] :is(#egd-canvas-viewport, #egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator, #egd-agenda-switcher, #egd-desk-minimap)[data-egd-state-token-unification="1"] {
+  --egd-stu-card-edge: color-mix(in srgb, var(--egd-on-surface) 18%, var(--egd-surface-elevated));
+  --egd-stu-dark-ring: color-mix(in srgb, var(--egd-on-surface) 16%, transparent);
+  --egd-stu-dark-rim: color-mix(in srgb, var(--egd-on-surface) 14%, transparent);
+  --egd-stu-dark-chrome-ring: color-mix(in srgb, var(--egd-on-surface) 22%, transparent);
+}
+
+@keyframes egd-stu-working-breathe {
+  0%, 100% { outline-color: var(--egd-stu-working-line); }
+  50% { outline-color: var(--egd-stu-working-low); }
+}
+
+/* ---- 1. V7 5-level card state hierarchy (M1, M2, M6) + ghost-card edge cleanup ---- */
+/* Level 1: Rest (shadow defines elevation in light mode without redundant 1px border; dark mode adds luminous ring) */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card:not(.egd-entity-active, .egd-entity-selected, .egd-card-fullscreen, .egd-card-dragging, :has(> .egd-agent-onsite[data-egd-onsite-state="done"])) {
+  box-shadow: var(--egd-stu-shadow-rest);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card:not(.egd-memo-card, .egd-entity-active, .egd-entity-selected, .egd-card-fullscreen) {
+  border-color: var(--egd-stu-card-edge);
+}
+
+/* Level 2: Pointer hover (1-step elevation lift, 0px position/size change, zero accent color) */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card:hover:not(.egd-entity-active, .egd-entity-selected, .egd-card-fullscreen, .egd-card-dragging, :has(> .egd-agent-onsite[data-egd-onsite-state="done"])) {
+  box-shadow: var(--egd-stu-shadow-hover);
+}
+
+/* Level 4a: Multi-selected card (2px solid primary hugging edge at 0 offset, ordered elevation M6) */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card.egd-entity-selected:not(.egd-entity-active, .egd-card-fullscreen, .egd-card-dragging) {
+  border-color: var(--egd-stu-selected-edge);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card.egd-entity-selected:not(.egd-entity-active, .egd-card-fullscreen, .egd-card-dragging):where(:not(:has(> .egd-agent-onsite[data-egd-onsite-state="working"]), :has(> .egd-agent-onsite[data-egd-onsite-state="interrupted"]), :has(> .egd-agent-onsite[data-egd-onsite-state="failed"]))) {
+  outline: calc(2px / var(--egd-camera-zoom, 1)) solid var(--egd-stu-selected-line);
+  outline-offset: 0;
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card.egd-entity-selected:not(.egd-entity-active, .egd-card-fullscreen, .egd-card-dragging, :has(> .egd-agent-onsite[data-egd-onsite-state="done"])) {
+  box-shadow: var(--egd-stu-shadow-selected);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card.egd-entity-selected:hover:not(.egd-entity-active, .egd-card-fullscreen, .egd-card-dragging, :has(> .egd-agent-onsite[data-egd-onsite-state="done"])) {
+  box-shadow: var(--egd-stu-shadow-hover);
+}
+
+/* Level 4b: Active front card (M1: full 2px solid primary edge + highest lift elevation; preserves W4 states) */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card.egd-entity-active:not(.egd-card-fullscreen, .egd-card-dragging) {
+  border-color: var(--egd-stu-active-line);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card.egd-entity-active:not(.egd-card-fullscreen, .egd-card-dragging):where(:not(:has(> .egd-agent-onsite[data-egd-onsite-state="working"]), :has(> .egd-agent-onsite[data-egd-onsite-state="interrupted"]), :has(> .egd-agent-onsite[data-egd-onsite-state="failed"]))) {
+  outline: calc(2px / var(--egd-camera-zoom, 1)) solid var(--egd-stu-active-line);
+  outline-offset: 0;
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card.egd-entity-active:not(.egd-card-fullscreen, .egd-card-dragging, :has(> .egd-agent-onsite[data-egd-onsite-state="done"])) {
+  box-shadow: var(--egd-stu-shadow-active);
+}
+
+/* Level 5: Working / in-progress (M2: unify task-working & legacy agent-on to dashed non-primary grammar; defers to W4) */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card[data-egd-task-working]:not(.egd-entity-active, .egd-entity-selected, .egd-card-fullscreen):where(:not(:has(> .egd-agent-onsite))) {
+  outline: calc(2px / var(--egd-camera-zoom, 1)) dashed var(--egd-stu-working-line);
+  outline-offset: calc(5px / var(--egd-camera-zoom, 1));
+  animation-name: egd-stu-working-breathe;
+  animation-duration: 2400ms;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card:where(:has(> .egd-codex-message-avatar.egd-agent-on[data-egd-agent-on="working"])):not(.egd-entity-active, .egd-entity-selected, .egd-entity-suggested, .egd-talkfx-pulse, .egd-card-fullscreen):where(:not(:has(> .egd-agent-onsite))) {
+  outline: calc(2px / var(--egd-camera-zoom, 1)) dashed var(--egd-stu-working-line);
+  outline-offset: calc(6px / var(--egd-camera-zoom, 1));
+  animation-name: egd-stu-working-breathe;
+  animation-duration: 2400ms;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+
+/* Suggested card dotted outline (neutral, not primary) */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card.egd-entity-suggested:not(.egd-entity-active),
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-shape.egd-entity-suggested {
+  outline: calc(2px / var(--egd-camera-zoom, 1)) dotted var(--egd-stu-suggest-line);
+  outline-offset: calc(3px / var(--egd-camera-zoom, 1));
+}
+
+/* Level 3: Keyboard focus (canonical 2px solid offset ring; never erased by rest, selected, active, suggested, or working) */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card:not(.egd-card-fullscreen):is(.egd-canvas-card, .egd-entity-selected, .egd-entity-active, .egd-entity-suggested, [data-egd-task-working]):focus-visible,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card.egd-browser-card[data-egd-task-working]:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+  animation: none;
+}
+
+/* ---- 2. V6 accent meaning separation: neutralize decorative washes & pointer hover borders (M4, M7, M8, M9) ---- */
+/* Decorative background washes -> neutral --egd-on-surface mixes */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-group {
+  border-color: var(--egd-stu-group-edge);
+  background: var(--egd-stu-group-face);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-board-region[data-active="true"] {
+  background: var(--egd-stu-group-face);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-desk-minimap .egd-minimap-map {
+  border-color: var(--egd-stu-minimap-edge);
+  background:
+    linear-gradient(90deg, var(--egd-stu-minimap-grid) 1px, transparent 1px),
+    linear-gradient(0deg, var(--egd-stu-minimap-grid) 1px, transparent 1px),
+    var(--egd-stu-minimap-bg);
+  background-size: 22px 22px;
+}
+
+/* M7: unified neutral active card header tint & consistent header kind icon ink across all card types */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer :is(.egd-browser-card, .egd-file-card, .egd-ontology-card).egd-entity-active > .egd-card-header {
+  background: linear-gradient(180deg, var(--egd-stu-head-tint), var(--egd-surface-elevated));
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-chat-card.egd-entity-active .egd-chat-card-header {
+  background: linear-gradient(180deg, var(--egd-stu-head-tint), var(--egd-chat-paper));
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-memo-card.egd-entity-active > .egd-card-header {
+  background: linear-gradient(180deg, var(--egd-stu-head-note), var(--egd-note));
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-terminal-card.egd-entity-active > .egd-card-header {
+  background: linear-gradient(180deg, var(--egd-stu-head-term), var(--egd-terminal-bg));
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer :is(.egd-ontology-card, .egd-file-card, .egd-memo-card):is(.egd-entity-active, :hover, :focus-within) .egd-card-header .egd-window-kind-icon {
+  color: var(--egd-on-surface);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-terminal-card:is(.egd-entity-active, :hover, :focus-within) .egd-card-header .egd-window-kind-icon {
+  color: var(--egd-terminal-ink);
+}
+
+/* M4: neutral pointer hover borders & backgrounds across rails, switchers, dialogs, chips, and card controls */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-desk-rail .egd-rail-card-badge:hover,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-agenda-switcher .egd-agenda-switch-trash-action:not(.egd-agenda-switch-trash-action-danger):hover,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-agenda-switcher .egd-agenda-switch-action:not(.egd-agenda-switch-action-primary):hover,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-codex-new-message:hover,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer button.egd-codex-answer-fold-toggle:hover,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer button.egd-result-card-back:hover,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-memo-missing button:hover,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-memo-card .egd-desk-window-actions button:hover,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer button.egd-memo-ask-send:hover:not(:disabled),
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-annotation-action:hover:not(:disabled, [aria-pressed="true"]),
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-ontology-stage-mini-tool:hover:not(:focus-visible),
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] .egd-agenda-close-field:hover:not(:focus-visible, [aria-invalid="true"]),
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] .egd-agenda-close-btn:not(.egd-agenda-close-btn-primary, .egd-agenda-close-btn-danger):hover {
+  border-color: var(--egd-line-strong);
+  background: var(--egd-hover);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-preset-bag .egd-bag-add:hover:not(:disabled, [disabled], [aria-disabled="true"]) {
+  border-color: var(--egd-line-strong) !important;
+  color: var(--egd-on-surface);
+  background: var(--egd-hover);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-codex-result-chip:hover:not(:disabled, [disabled], [aria-disabled="true"]) {
+  border-color: var(--egd-line-strong) !important;
+  background: var(--egd-hover) !important;
+}
+
+/* M5: distinguish topbar Board switcher & rail open state (aria-expanded="true") from pointer hover */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-desk-rail .egd-rail-switcher {
+  transition: background-color var(--egd-stu-dur-fast) var(--egd-stu-ease), box-shadow var(--egd-stu-dur-fast) var(--egd-stu-ease);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-desk-rail .egd-rail-switcher:hover {
+  background: var(--egd-hover);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-desk-rail .egd-rail-switcher:is(.egd-rail-switcher-open, [aria-expanded="true"]),
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-desk-rail .egd-rail-icon[aria-expanded="true"] {
+  background: var(--egd-stu-open-bg);
+  box-shadow: inset 0 0 0 1px var(--egd-stu-open-border);
+}
+
+/* M8: calm resting fact badges without accent selection fill (current Board keeps its primary dot) */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-desk-rail .egd-rail-card-badge {
+  border-color: var(--egd-stu-fact-border);
+  background: var(--egd-stu-fact-bg);
+  color: var(--egd-on-surface);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-agenda-switcher .egd-agenda-switch-row-current {
+  border-color: var(--egd-stu-current-row-border);
+  background: var(--egd-stu-current-row-bg);
+}
+
+/* M9: align inline links with quiet receipt links (body ink + soft underline at rest, crisp on hover/focus) */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-codex-inline-link {
+  color: var(--egd-on-surface);
+  text-decoration: underline;
+  text-decoration-color: var(--egd-stu-link-underline);
+  text-underline-offset: 2px;
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-codex-inline-link:is(:hover, :focus-visible) {
+  color: var(--egd-on-surface);
+  text-decoration-color: var(--egd-on-surface);
+}
+
+/* ---- 3. V1 object craft polish: concentric corners, chrome dark rings, scrollbars, selection & caret ---- */
+/* Concentric corners: inner = outer - border/padding */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card:not(.egd-card-fullscreen) {
+  border-radius: var(--egd-stu-radius-shell);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card:not(.egd-card-fullscreen) > .egd-card-header,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card:not(.egd-card-fullscreen) > .egd-chat-card-head > .egd-chat-card-header {
+  border-radius: var(--egd-stu-radius-shell-inner) var(--egd-stu-radius-shell-inner) 0 0;
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card:not(.egd-card-fullscreen) > :is(.egd-card-body, .egd-chat-card-body, .egd-terminal-body) {
+  border-radius: 0 0 var(--egd-stu-radius-shell-inner) var(--egd-stu-radius-shell-inner);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card.egd-card-collapsed:not(.egd-card-fullscreen) > .egd-card-header,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card.egd-card-collapsed:not(.egd-card-fullscreen) > .egd-chat-card-head > .egd-chat-card-header:last-child {
+  border-radius: var(--egd-stu-radius-shell-inner);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] :is(#egd-dock, #egd-preset-bag, #egd-zoom-indicator, #egd-agenda-switcher, #egd-desk-minimap) {
+  border-radius: var(--egd-stu-radius-shell);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-dock .egd-dock-btn,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-preset-bag .egd-bag-chip,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-codex-input-row,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-browser-card .egd-card-omnibox {
+  border-radius: var(--egd-stu-radius-pad-lg);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-agenda-switcher .egd-agenda-switch-row,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-desk-minimap .egd-minimap-map,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-memo-card .egd-memo-reply {
+  border-radius: var(--egd-stu-radius-pad-md);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-codex-input-row :is(.egd-codex-send, .egd-chat-input-chip) {
+  border-radius: var(--egd-stu-radius-pad-sm);
+}
+
+/* Chrome boundary rings when W5 ambient chrome is off (yield cleanly to W5 rest/wake shadows when both are on) */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"]:not(.egd-ambient-desk-chrome) :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator, #egd-agenda-switcher, #egd-desk-minimap) {
+  border-color: var(--egd-stu-dark-chrome-ring);
+  box-shadow: var(--egd-stu-chrome-shadow);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"]:not(.egd-ambient-desk-chrome) #egd-desk-rail {
+  border-bottom-color: var(--egd-stu-dark-chrome-ring);
+  box-shadow: var(--egd-stu-rail-shadow);
+}
+
+/* Scrollbar, text selection, and caret palette unification */
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer :is(.egd-codex-messages, .egd-memo-detail, .egd-memo-thread),
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-agenda-switcher .egd-agenda-switch-list,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-desk-minimap .egd-minimap-list {
+  scrollbar-width: thin;
+  scrollbar-color: var(--egd-stu-scrollbar-thumb) var(--egd-stu-scrollbar-track);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer ::selection,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-desk-rail ::selection,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-agenda-switcher ::selection,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-desk-minimap ::selection {
+  background: var(--egd-stu-selection-bg);
+  color: var(--egd-stu-selection-ink);
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer :is(input, textarea, [contenteditable]),
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-desk-rail input,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-agenda-switcher input,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-desk-minimap input {
+  caret-color: var(--egd-stu-caret);
+}
+
+/* ---- 4. Accessibility: high-contrast, forced-colors, and reduced-motion pair ---- */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-state-token-unification[data-egd-state-token-unification="1"] {
+    --egd-stu-card-edge: var(--egd-outline);
+    --egd-stu-dark-ring: var(--egd-outline);
+    --egd-stu-dark-rim: var(--egd-outline);
+    --egd-stu-dark-chrome-ring: var(--egd-outline);
+    --egd-stu-selected-edge: var(--egd-card-selection);
+    --egd-stu-selected-line: var(--egd-card-selection);
+    --egd-stu-active-line: var(--egd-card-selection);
+    --egd-stu-working-line: var(--egd-on-surface);
+    --egd-stu-working-low: var(--egd-on-surface);
+    --egd-stu-suggest-line: var(--egd-on-surface);
+    --egd-stu-fact-border: var(--egd-outline);
+    --egd-stu-current-row-border: var(--egd-outline);
+    --egd-stu-open-border: var(--egd-outline);
+    --egd-stu-minimap-edge: var(--egd-outline);
+    --egd-stu-group-edge: var(--egd-outline);
+    --egd-stu-scrollbar-thumb: var(--egd-on-surface);
+    --egd-stu-link-underline: var(--egd-on-surface);
+  }
+  :root.egd-state-token-unification:is(:root, [data-egd-theme]) :is(#egd-canvas-viewport, #egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator, #egd-agenda-switcher, #egd-desk-minimap)[data-egd-state-token-unification="1"] {
+    --egd-stu-card-edge: var(--egd-outline);
+    --egd-stu-dark-ring: var(--egd-outline);
+    --egd-stu-dark-rim: var(--egd-outline);
+    --egd-stu-dark-chrome-ring: var(--egd-outline);
+  }
+}
+@media (forced-colors: active) {
+  :root.egd-state-token-unification[data-egd-state-token-unification="1"] {
+    --egd-stu-selection-bg: var(--egd-primary);
+    --egd-stu-selection-ink: var(--egd-on-primary);
+    --egd-stu-caret: var(--egd-on-surface);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card[data-egd-task-working],
+  :root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card:has(> .egd-codex-message-avatar.egd-agent-on[data-egd-agent-on="working"]) {
+    animation: none;
+  }
+  :root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-canvas-layer .egd-canvas-card,
+  :root.egd-state-token-unification[data-egd-state-token-unification="1"] #egd-desk-rail .egd-rail-switcher {
+    transition: none;
+  }
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"][data-egd-motion="reduce"] #egd-canvas-layer .egd-canvas-card[data-egd-task-working],
+:root.egd-state-token-unification[data-egd-state-token-unification="1"][data-egd-motion="reduce"] #egd-canvas-layer .egd-canvas-card:has(> .egd-codex-message-avatar.egd-agent-on[data-egd-agent-on="working"]) {
+  animation: none;
+}
+:root.egd-state-token-unification[data-egd-state-token-unification="1"][data-egd-motion="reduce"] #egd-canvas-layer .egd-canvas-card,
+:root.egd-state-token-unification[data-egd-state-token-unification="1"][data-egd-motion="reduce"] #egd-desk-rail .egd-rail-switcher {
+  transition: none;
+}
+/* EGD-FLAG-END EGDESK_STATE_TOKEN_UNIFICATION */
+
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
    over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is
