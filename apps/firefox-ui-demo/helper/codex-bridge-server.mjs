@@ -1700,6 +1700,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_PLACE_OBJECT_ONTOLOGY === 'on' ? { placeObjectOntology: true } : {}),
         // W9 (EGDESK_STATE_TOKEN_UNIFICATION, default off): V6 accent meaning separation, V7 5-level state hierarchy (M1-M9), and object craft polish.
         ...(process.env.EGDESK_STATE_TOKEN_UNIFICATION === 'on' ? { stateTokenUnification: true } : {}),
+        // W10 (EGDESK_CANVAS_ANSWER_BRIEFING, default off): spatial answer briefing step chips under chat answers with ephemeral canvas on-site annotations, interruptible glide, JUMPBACK return, and one-line follow-up ask.
+        ...(process.env.EGDESK_CANVAS_ANSWER_BRIEFING === 'on' ? { canvasAnswerBriefing: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
