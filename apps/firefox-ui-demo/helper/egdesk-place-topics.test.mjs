@@ -170,11 +170,14 @@ test('runtime: flag on, the model sees "이 장소의 주제" for the origin Boa
   assert.match(lines.find(l => l.includes('A사 › 전산')), /이번 장소 · 이 장소의 주제: 계획 랙 서버 \(계획\)/)
 })
 
-test('runtime: flag off or absent, the request is identical to the one without topics', async () => {
+test('runtime: flag off or absent, the request is identical to the one without topics', async t => {
   const plain = rig({ topics: null }), off = rig({ topics: false }), on = rig()
+  // Keep the remaining decision budget identical for all three requests.
+  const clock = t.mock.method(performance, 'now', () => 0)
   await plain.chat.prepareDecisionContext({ message: '서버 얘기', boardId: 'it' }, ctx)
   await off.chat.prepareDecisionContext({ message: '서버 얘기', boardId: 'it' }, ctx)
   await on.chat.prepareDecisionContext({ message: '서버 얘기', boardId: 'it' }, ctx)
+  clock.mock.restore()
   assert.deepEqual(off.requests, plain.requests)
   assert.notDeepEqual(on.requests, plain.requests)
   const out = await off.chat.prepareDecisionContext({ message: 'x', boardId: 'it' }, ctx)
