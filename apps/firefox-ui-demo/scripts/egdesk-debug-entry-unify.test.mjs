@@ -22,7 +22,7 @@ const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 
 const BASE_COMMIT = 'b4a3997aa9f0d78a9cf57769afb10e9d44cda35f';
 // Pinned in the second commit, right after the implementation commit (all zeros: the git-show proof skips).
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = 'a43fc5da3940e0c8e85fe8584d191f5e31d1a665';
 
 const JS_REL = 'overlay/JS/eg-desk-surface.uc.js';
 const MODULE_REL = 'overlay/resources/EGDeskDebugInspector.sys.mjs';
