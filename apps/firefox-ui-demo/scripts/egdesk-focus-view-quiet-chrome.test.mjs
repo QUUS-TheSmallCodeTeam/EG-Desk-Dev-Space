@@ -19,7 +19,7 @@ const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const BASE_COMMIT = 'c6606899867c2265aa79616a722fe8ce980decf6';
 const CANDIDATE_COMMIT = 'd8e117f14a0b653f4af536ce7a0bb950bec45bec';
 const QA_FIX_BASE_COMMIT = 'e1debd10e26f10ac55fd3e29f482bf7a728a3bd6';
-const QA_FIX_CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const QA_FIX_CANDIDATE_COMMIT = '519fabfa1a80191747be23c6d957b0f0389c16fa';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
 const cssSrc = readApp('overlay/CSS/eg-desk-surface.uc.css');
