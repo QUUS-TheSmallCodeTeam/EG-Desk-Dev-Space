@@ -43,7 +43,7 @@ export const MEMO_RUN_ENDED_STATUSES = Object.freeze([
   'unavailable',
 ]);
 
-const SECRET_ASSIGN_RE = /\b([A-Za-z0-9_]*(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AUTH)[A-Za-z0-9_]*\s*[=:]\s*)(?:"[^"]*"|'[^']*'|\S+)/gi;
+const SECRET_ASSIGN_RE = /\b([A-Za-z0-9_]*(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AUTH)[A-Za-z0-9_]*[ \t]*[=:][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n]+)/gi;
 const BEARER_TOKEN_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
 const PEM_PRIVATE_KEY_RE = /-----BEGIN\s+[A-Z0-9 ]*PRIVATE KEY-----/i;
 const HIGH_ENTROPY_PREFIX_RE = /\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})\b/g;
@@ -84,15 +84,30 @@ export function redactSensitiveInlineText(value) {
     .replace(HIGH_ENTROPY_PREFIX_RE, '***');
 }
 
+function hasTruthySensitivityAttr(node, datasetKey, attrName) {
+  if (!node || typeof node !== 'object') return false;
+  if (node.dataset && Object.prototype.hasOwnProperty.call(node.dataset, datasetKey)) {
+    if (String(node.dataset[datasetKey]).toLowerCase() !== 'false') return true;
+  }
+  const getAttr = typeof node.getAttribute === 'function' ? name => node.getAttribute(name) : null;
+  if (getAttr) {
+    const val = getAttr(attrName);
+    if (val !== null && String(val).toLowerCase() !== 'false') return true;
+  } else if (typeof node.hasAttribute === 'function' && node.hasAttribute(attrName) === true) {
+    return true;
+  }
+  return false;
+}
+
 function isHiddenOrPrivateNode(node) {
   if (!node || typeof node !== 'object') return false;
   if (node.hidden === true) return true;
-  if (node.dataset && Object.prototype.hasOwnProperty.call(node.dataset, 'private')) return true;
+  if (hasTruthySensitivityAttr(node, 'private', 'data-private')) return true;
+  if (hasTruthySensitivityAttr(node, 'sensitive', 'data-sensitive')) return true;
   const getAttr = typeof node.getAttribute === 'function' ? name => node.getAttribute(name) : null;
   if (getAttr) {
     if (getAttr('hidden') !== null) return true;
     if (getAttr('aria-hidden') === 'true') return true;
-    if (getAttr('data-private') !== null) return true;
     if (String(getAttr('type') || '').toLowerCase() === 'password') return true;
   }
   if (String(node.type || '').toLowerCase() === 'password') return true;
