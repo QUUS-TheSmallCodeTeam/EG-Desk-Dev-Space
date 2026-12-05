@@ -17519,6 +17519,7 @@
   }
   function agentOnsiteSyncAllBadgeInsets() {
     if (!agentOnsitePresenceOn()) return 0;
+    if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) return 0; // EGDESK_PERF_CAMERA_BATCH
     try {
       const layer = document.getElementById('egd-canvas-layer');
       if (!layer) return 0;
@@ -17867,8 +17868,10 @@
   }
   function ambientChromeScheduleSync() {
     if (!ambientDeskChromeOn() || ambientChromeSyncFrame) return;
+    if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) { cameraBatchAmbientPending = true; return; } // EGDESK_PERF_CAMERA_BATCH
     ambientChromeSyncFrame = window.requestAnimationFrame(() => {
       ambientChromeSyncFrame = 0;
+      if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) { cameraBatchAmbientPending = true; return; } // EGDESK_PERF_CAMERA_BATCH
       ambientChromeSyncState();
     });
   }
@@ -25793,6 +25796,7 @@
       if (zoomRailClearanceEverActive) zoomRailClearanceResetRail();
       return null;
     }
+    if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) return; // EGDESK_PERF_CAMERA_BATCH
     if (info && info.entries) zoomRailClearanceLastEntries = info.entries;
     if (info && info.clusterButtons) zoomRailClearanceLastClusterButtons = info.clusterButtons;
     try {
@@ -25946,6 +25950,94 @@
     return on || state.codex?.zoomRailCardClearanceUi !== undefined ? { zoomRailCardClearanceUi: on } : {};
   }
   // EGD-DESIGN-V9-ZOOMRAILCLEARANCE-JS-END
+  // EGD-DESIGN-V9-CAMERABATCH-JS-BEGIN
+  let cameraBatchEnabled = false, cameraBatchMoving = false, cameraBatchInsideTick = false;
+  let cameraBatchLastDots = -Infinity, cameraBatchAmbientPending = false;
+  function bridgeCameraBatchField(bridgeState) {
+    cameraBatchEnabled = bridgeState?.capabilities?.perfCameraBatch === true;
+    return {};
+  }
+  let cameraBatchPrepare = null;
+  function cameraBatchEdgeRects(cards) {
+    const world = new Map(), screen = [], widthPx = window.innerWidth, heightPx = window.innerHeight;
+    for (const card of cards) {
+      const values = ['left', 'top', 'width', 'height'].map(key => /^-?[\d.]+px$/.test(card.style[key]) ? Number.parseFloat(card.style[key]) : NaN);
+      const [x, y, width, height] = values;
+      const r = values.every(Number.isFinite) ? { x, y, width, height } : persistentEntityGeometry(card);
+      world.set(card, r);
+      const left = state.pan.x + r.x * state.zoom, top = state.pan.y + r.y * state.zoom;
+      const cap = Number.parseFloat(card.style.maxHeight);
+      const right = left + r.width * state.zoom, bottom = top + (Number.isFinite(cap) ? Math.min(cap, r.height) : r.height) * state.zoom;
+      if (right > 0 && bottom > 0 && left < widthPx && top < heightPx) screen.push({ left, top, right, bottom });
+    }
+    return { world, screen };
+  }
+  function cameraBatchEnd() {
+    cameraBatchMoving = false;
+    cameraBatchLastDots = -Infinity;
+    if (cameraBatchAmbientPending) {
+      cameraBatchAmbientPending = false;
+      ambientChromeScheduleSync();
+    }
+  }
+  // The world layer already carries the camera transform. Keep the settled LOD
+  // and cluster membership while it moves; only visible proxies need sizing.
+  function cameraBatchPlan(entries, clusterButtons, screenRect, place, coarse) {
+    const { zoom, pan } = state, width = window.innerWidth, height = window.innerHeight;
+    const size = coarse ? 44 : 36, writes = [], visibility = [], centers = new Map();
+    const grouped = new Set();
+    for (const button of clusterButtons.values()) for (const id of button._egdMembers || []) grouped.add(id);
+    for (const entry of entries.values()) {
+      const { card, proxy, level } = entry;
+      if (!card.isConnected || (level !== 'outline' && level !== 'marker')) continue;
+      const r = screenRect(card, zoom, pan);
+      if (level === 'marker') centers.set(card.id, { x: r.x + r.width / 2, y: r.y + r.height / 2 });
+      const inView = r.x + r.width >= 0 && r.y + r.height >= 0 && r.x <= width && r.y <= height;
+      const hidden = !inView || (level === 'marker' && grouped.has(card.id));
+      if (proxy.hidden !== hidden) visibility.push([proxy, hidden]);
+      if (hidden) continue;
+      if (level === 'marker') writes.push([proxy, r.x + (r.width - size) / 2, r.y + (r.height - size) / 2, size, size, r.x, r.y, zoom]);
+      else {
+        const tile = typeof looseGridUi !== 'undefined' && looseGridUi ? LooseGrid.looseTileRect(r) : r;
+        writes.push([proxy, tile.x, tile.y, tile.width, tile.height, r.x, r.y, zoom]);
+      }
+    }
+    for (const button of clusterButtons.values()) {
+      const points = button._egdMembers?.map(id => centers.get(id)).filter(Boolean);
+      if (!points?.length) continue;
+      const w = coarse ? 52 : 48, h = coarse ? 48 : 44;
+      const x = points.reduce((sum, p) => sum + p.x, 0) / points.length;
+      const y = points.reduce((sum, p) => sum + p.y, 0) / points.length;
+      writes.push([button, x - w / 2, y - h / 2, w, h, pan.x, pan.y, zoom]);
+    }
+    return () => {
+      for (const [node, hidden] of visibility) node.hidden = hidden;
+      for (const args of writes) place(...args);
+    };
+  }
+  function cameraBatchTick(settled, apply, renderDots) {
+    if (settled || !cameraBatchEnabled || state.cardFullscreen?.cardId || state.codex?.briefingSession ||
+        state.surface.initialBrowserFocus || state.surface.restoring || state.agenda.restoreInProgress || document.getElementById('egd-desk-minimap')) {
+      if (cameraBatchMoving) cameraBatchEnd();
+      return false;
+    }
+    cameraBatchMoving = true;
+    cameraBatchInsideTick = true;
+    try {
+      const paint = cameraBatchPrepare?.();
+      const now = performance.now();
+      // W4 measures fitted badges after insertion. Keep their last exact layout
+      // instead of mixing those dependent passes with camera transform writes.
+      if (now - cameraBatchLastDots >= 96 && !agentOnsitePresenceOn()) {
+        cameraBatchLastDots = now;
+        renderDots();
+      }
+      paint?.();
+      apply();
+    } finally { cameraBatchInsideTick = false; }
+    return true;
+  }
+  // EGD-DESIGN-V9-CAMERABATCH-JS-END
   // EGD-DESIGN-V9-IDLEQUIET-JS-BEGIN (w-perf-a, flag EGDESK_IDLE_QUIET_POLLING / pref egdesk.perf.slowResourcePoll, capability idleQuietPolling, default off):
   // Reduces idle wakeups by slowing/pausing resource polling, skipping closed #egd-resource-detail DOM updates,
   // filtering roving MutationObserver rAF triggers, and applying exponential backoff + dormant sleep to EventSource(39217).
@@ -31221,6 +31313,7 @@
           ...(typeof bridgeAccentRoleDisciplineField === 'function' ? bridgeAccentRoleDisciplineField(bridgeState) : {}), // EGDESK_ACCENT_ROLE_DISCIPLINE (default off): no key
           ...(typeof bridgeZoomRailCardClearanceField === 'function' ? bridgeZoomRailCardClearanceField(bridgeState) : {}), // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off): no key
           ...(typeof bridgeMembrainFactSplitField === 'function' ? bridgeMembrainFactSplitField(bridgeState) : {}), // EGDESK_MEMBRAIN_FACT_SPLIT (default off): no key
+          ...(typeof bridgeCameraBatchField === 'function' ? bridgeCameraBatchField(bridgeState) : {}), // EGDESK_PERF_CAMERA_BATCH
           ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
@@ -33817,6 +33910,7 @@
           ...(typeof bridgeAccentRoleDisciplineField === 'function' ? bridgeAccentRoleDisciplineField(bridgeState) : {}), // EGDESK_ACCENT_ROLE_DISCIPLINE (default off): no key
           ...(typeof bridgeZoomRailCardClearanceField === 'function' ? bridgeZoomRailCardClearanceField(bridgeState) : {}), // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off): no key
           ...(typeof bridgeMembrainFactSplitField === 'function' ? bridgeMembrainFactSplitField(bridgeState) : {}), // EGDESK_MEMBRAIN_FACT_SPLIT (default off): no key
+          ...(typeof bridgeCameraBatchField === 'function' ? bridgeCameraBatchField(bridgeState) : {}), // EGDESK_PERF_CAMERA_BATCH
           ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
@@ -45175,6 +45269,7 @@
       else entry.icon.replaceChildren(entry.defaultIcon);
     };
     const render = () => {
+      if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) return; // EGDESK_PERF_CAMERA_BATCH
       syncEntries();
       const zoom = state.zoom;
       const pan = state.pan;
@@ -45385,6 +45480,7 @@
       briefingPanel?._syncBriefingSemanticMarkers?.(activeBriefingMarkers, currentBriefingTargets);
     };
     syncEntries();
+    if (typeof cameraBatchPlan === 'function') cameraBatchPrepare = () => cameraBatchPlan(entries, clusterButtons, screenRect, place, coarsePointer?.matches); // EGDESK_PERF_CAMERA_BATCH
     state.renderSemanticProjections = render;
     state.refreshSemanticProjections = request;
     return {
@@ -45458,6 +45554,7 @@
     };
 
     function apply() {
+      if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving && !cameraBatchInsideTick) cameraBatchEnd(); // EGDESK_PERF_CAMERA_BATCH
       layer.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
       const zoomText = Math.round(state.zoom * 100) + '%';
       if (zoomValue.textContent !== zoomText) zoomValue.textContent = zoomText;
@@ -45498,6 +45595,15 @@
         state.zoom = state.zoomTarget;
         if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled(); // EGDESK_ONTOLOGY_SINCE (default off)
       }
+      if (typeof cameraBatchTick === 'function' && (cameraBatchEnabled || cameraBatchMoving)) { // CAMERA_BATCH_BEGIN
+        if (cameraBatchTick(settled, apply, () => {
+          if (edgeDotsFrame) window.cancelAnimationFrame(edgeDotsFrame);
+          renderEdgeDots();
+        })) {
+          frame = window.requestAnimationFrame(animateToTargets);
+          return;
+        }
+      } // CAMERA_BATCH_END
       apply();
       if (!settled) frame = window.requestAnimationFrame(animateToTargets);
     };
@@ -45660,6 +45766,7 @@
     const edgeDotNodes = new Map();
     const renderEdgeDots = () => {
       edgeDotsFrame = 0;
+      if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving && !cameraBatchInsideTick) return; // EGDESK_PERF_CAMERA_BATCH
       const visible = ViewportExtras.edgeDotsVisible({
         minimapOpen: !!document.getElementById('egd-desk-minimap'), fullscreen: !!state.cardFullscreen?.cardId,
         browserFocus: !!state.surface.initialBrowserFocus, restoring: !!state.surface.restoring || !!state.agenda.restoreInProgress,
@@ -45670,7 +45777,8 @@
           .filter(card => card.isConnected && card.id && !card.hidden && !card.dataset.closeState);
         const safe = safeViewportRect({ margin: 12 });
         const box = { x: safe.left, y: safe.top, width: safe.width, height: safe.height };
-        const points = CanvasLayout.edgeIndicators(cards.map(card => ({ id: card.id, rect: persistentEntityGeometry(card) })),
+        const batchRects = typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving ? cameraBatchEdgeRects(cards) : null; // EGDESK_PERF_CAMERA_BATCH
+        const points = CanvasLayout.edgeIndicators(cards.map(card => ({ id: card.id, rect: batchRects?.world.get(card) ?? persistentEntityGeometry(card) })),
           { viewport: box, pan: state.pan, zoom: state.zoom, inset: 6, limit: ViewportExtras.EDGE_DOT_TARGET_LIMIT });
         const titles = new Map(points.map(point => [point.id, minimapEntityTitle(document.getElementById(point.id))]));
         // UX-05: the window a Briefing is reading, then windows an Agent is working in, keep their own dot first.
@@ -45682,6 +45790,7 @@
         const avoidCards = () => { try { dots = ViewportExtras.edgeDotsAvoidCards(dots, { viewport: { width: window.innerWidth, height: window.innerHeight },
           cards: cards.map(card => { const r = card.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; }) }); } catch (error) { console.warn(TAG, 'edge dots could not avoid the Views:', error?.message || error); } };
         try { const dockRect = document.getElementById('egd-dock')?.getBoundingClientRect(); if (dockRect?.height > 0) dots = ViewportExtras.edgeDotsBesideDock(dots, { dock: dockRect, viewport: { width: window.innerWidth, height: window.innerHeight } }); } catch {}
+        if (batchRects) dots = ViewportExtras.edgeDotsAvoidCards(dots, { viewport: { width: window.innerWidth, height: window.innerHeight }, cards: batchRects.screen }); else // EGDESK_PERF_CAMERA_BATCH
         avoidCards();
         if (typeof agentOnsiteKeepBottomEdgeBesideDock === 'function') dots = agentOnsiteKeepBottomEdgeBesideDock(dots); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
       }
@@ -45720,6 +45829,7 @@
       if (typeof agentOnsiteRefineEdgeDotLayout === 'function') agentOnsiteRefineEdgeDotLayout(edgeDotNodes); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     };
     function scheduleEdgeDots() {
+      if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) return; // EGDESK_PERF_CAMERA_BATCH
       if (edgeDotsFrame) return;
       edgeDotsFrame = window.requestAnimationFrame(renderEdgeDots);
     }
