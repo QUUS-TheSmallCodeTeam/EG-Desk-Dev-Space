@@ -388,6 +388,7 @@ export const PROGRESSIVE_GROUP_TARGETS = Object.freeze({
     '#egd-desk-rail .egd-resource-gadget',
     '#egd-desk-rail #egd-desk-menu-open',
     '#egd-desk-rail #egd-recovery-open',
+    '#egd-desk-rail #egd-unified-debug-drawer-open',
     '.egd-ontology-human-debug-btn',
   ]),
 });
