@@ -30,7 +30,7 @@ const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
 const SEED = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'overlay/resources/ontology/graph.json'), 'utf8'));
 
 const BASE_COMMIT = '33af9273e445cad74d58a0331e72634aa516a380';
-const CANDIDATE_COMMIT = process.env.EGDESK_MEMBRAIN_FACT_SPLIT_COMMIT || '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = process.env.EGDESK_MEMBRAIN_FACT_SPLIT_COMMIT || 'b0e5abd8289fef8956c1050204f854a2dbd98227';
 
 // ---- Minimal DOM mock (aligned with egdesk-ontology-human-map.test.mjs) ----
 class ClassList {
