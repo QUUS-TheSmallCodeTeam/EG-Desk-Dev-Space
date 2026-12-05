@@ -19,6 +19,10 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { publicText } from './codex-chat-values.mjs'
 import { isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
+import {
+  isSensitivePreviewUrl,
+  previewThumbnailPolicy,
+} from '../overlay/resources/EGDeskScreenshotMask.sys.mjs'
 
 export const ANTIGRAVITY_CARD_MCP_SERVER_NAME = 'egdesk-cards'
 export const ANTIGRAVITY_CARD_MCP_VERSION = '0.1.0'
@@ -93,9 +97,62 @@ const cleanLine = (value, max) => {
 }
 
 const EXTRA_OPAQUE_AUTH_HOSTS = Object.freeze(['accounts.google.com'])
+const SENSITIVE_QUERY_PARAM_TOKEN_RE = /(?:^|[_.-])(?:code|token|auth|oauth|oauth2|saml|oidc|session|sess|sid|state|nonce|otp|totp|pass|passwd|password|pwd|secret|apikey|key|jwt|bearer|sig|signature|cred|credential|credentials|cookie|card|cvv|cvc|pin|ssn|ticket|grant|assertion)(?:$|[_.-])/
 
-export function isOpaqueCardUrl(url) {
+function isSensitiveQueryParam(name) {
+  if (typeof name !== 'string' || !name) return false
+  const normalized = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+  return SENSITIVE_QUERY_PARAM_TOKEN_RE.test(normalized)
+}
+
+function cardSecurityPolicy(card, screen = null) {
+  const rt = plainObject(card?.runtimeState) ? card.runtimeState : null
+  const src = plainObject(card?.sourceRef) ? card.sourceRef : null
+  const ident = plainObject(card?.browserToolIdentity) ? card.browserToolIdentity : null
+  const privateBrowsing = card?.privateBrowsing === true
+    || rt?.privateBrowsing === true
+    || Number(card?.privateBrowsingId) > 0
+    || Number(rt?.privateBrowsingId) > 0
+    || Number(src?.privateBrowsingId) > 0
+    || Number(ident?.privateBrowsingId) > 0
+    || screen?.privateBrowsing === true
+    || Number(screen?.privateBrowsingId) > 0
+  const userExcluded = card?.userExcluded === true
+    || rt?.userExcluded === true
+    || src?.userExcluded === true
+    || screen?.userExcluded === true
+  const authRole = card?.authRole === true
+    || card?.role === 'auth'
+    || card?.codexRole === 'auth'
+    || rt?.authRole === true
+    || rt?.role === 'auth'
+    || rt?.codexRole === 'auth'
+    || screen?.authRole === true
+    || screen?.role === 'auth'
+    || screen?.codexRole === 'auth'
+  return { privateBrowsing, userExcluded, authRole }
+}
+
+function hasOpaquePolicy(policy) {
+  return Boolean(policy && (policy.privateBrowsing === true || policy.userExcluded === true || policy.authRole === true))
+}
+
+export function isOpaqueCardUrl(url, policy = null) {
+  if (plainObject(policy)) {
+    if (hasOpaquePolicy(policy)) return true
+    if (typeof url === 'string' && url.trim()) {
+      const checked = previewThumbnailPolicy({
+        url,
+        privateBrowsing: policy.privateBrowsing === true,
+        userExcluded: policy.userExcluded === true,
+        authRole: policy.authRole === true,
+      })
+      if (checked.sensitive === true) return true
+    }
+  }
+  if (typeof url !== 'string' || !url.trim()) return false
   if (isAuthOpaqueUrl(url)) return true
+  if (isSensitivePreviewUrl(url)) return true
   try {
     const parsed = new URL(url)
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
@@ -106,7 +163,10 @@ export function isOpaqueCardUrl(url) {
   }
 }
 
-function classifyCardUrl(raw, maxChars = ANTIGRAVITY_CARD_MCP_LIMITS.maxUrlChars) {
+function classifyCardUrl(raw, maxChars = ANTIGRAVITY_CARD_MCP_LIMITS.maxUrlChars, policy = null) {
+  if (hasOpaquePolicy(policy)) {
+    return { url: null, host: null, path: null, opaque: true, nonHttp: false, present: true }
+  }
   if (typeof raw !== 'string') return { url: null, host: null, path: null, opaque: false, nonHttp: false, present: false }
   const trimmed = raw.trim()
   if (!trimmed) return { url: null, host: null, path: null, opaque: false, nonHttp: false, present: false }
@@ -116,14 +176,20 @@ function classifyCardUrl(raw, maxChars = ANTIGRAVITY_CARD_MCP_LIMITS.maxUrlChars
   let parsed
   try { parsed = new URL(trimmed) } catch { return { url: null, host: null, path: null, opaque: false, nonHttp: true, present: true } }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { url: null, host: null, path: null, opaque: false, nonHttp: true, present: true }
+    return { url: null, host: null, path: null, opaque: isSensitivePreviewUrl(trimmed), nonHttp: true, present: true }
   }
   parsed.username = ''
   parsed.password = ''
-  const cleanUrl = parsed.href
-  if (isOpaqueCardUrl(cleanUrl)) {
+  if (isOpaqueCardUrl(parsed.href, policy)) {
     return { url: null, host: null, path: null, opaque: true, nonHttp: false, present: true }
   }
+  // Strip fragment entirely and remove any sensitive query parameters so
+  // OAuth codes, tokens, session IDs, or secrets never leak in URL metadata.
+  parsed.hash = ''
+  for (const key of [...parsed.searchParams.keys()]) {
+    if (isSensitiveQueryParam(key)) parsed.searchParams.delete(key)
+  }
+  const cleanUrl = parsed.href
   return {
     url: cleanUrl.slice(0, maxChars),
     host: parsed.host.toLowerCase(),
@@ -135,22 +201,24 @@ function classifyCardUrl(raw, maxChars = ANTIGRAVITY_CARD_MCP_LIMITS.maxUrlChars
 }
 
 /**
- * Returns true when a non-empty browser card URL must be blocked before live
- * DOM observation: AI-service auth pages (`isAuthOpaqueUrl`), Google sign-in
- * (`accounts.google.com`), non-http(s) schemes, or malformed URLs.
+ * Returns true when a non-empty browser card URL (or card security policy) must
+ * be blocked before live DOM observation: AI-service auth pages, sensitive
+ * preview URLs (bank/SSO/OAuth/login/payment/secret params), private browsing,
+ * user-excluded cards, authRole cards, non-http(s) schemes, or malformed URLs.
  */
-export function isBlockedLiveCardUrl(raw, maxChars = ANTIGRAVITY_CARD_MCP_LIMITS.maxUrlChars) {
-  const info = classifyCardUrl(raw, maxChars)
+export function isBlockedLiveCardUrl(raw, maxChars = ANTIGRAVITY_CARD_MCP_LIMITS.maxUrlChars, policy = null) {
+  const info = classifyCardUrl(raw, maxChars, policy)
   if (!info.present) return false
   return info.opaque || info.nonHttp || info.url === null
 }
 
 /**
- * Sanitizes a browser card URL: allows http(s) only, strips any userinfo,
- * clamps length, and flags AI-service / Google sign-in URLs as opaque.
+ * Sanitizes a browser card URL: allows http(s) only, strips userinfo,
+ * fragments, and sensitive query parameters, clamps length, and flags
+ * auth-opaque / sensitive / policy-excluded URLs as opaque.
  */
-export function sanitizeCardUrl(raw, maxChars = ANTIGRAVITY_CARD_MCP_LIMITS.maxUrlChars) {
-  const info = classifyCardUrl(raw, maxChars)
+export function sanitizeCardUrl(raw, maxChars = ANTIGRAVITY_CARD_MCP_LIMITS.maxUrlChars, policy = null) {
+  const info = classifyCardUrl(raw, maxChars, policy)
   return {
     url: info.url,
     host: info.host,
@@ -276,12 +344,15 @@ export function createEgdeskReadOnlyCardReader({
       for (const win of readScreenWindows()) {
         const id = cleanLine(win.id, L.maxCardIdChars)
         if (!id) continue
+        const winPolicy = cardSecurityPolicy(win)
         screenById.set(id, {
           focused: win.focused === true,
           selected: win.selected === true,
           board: cleanLine(win.board, 80) || null,
           title: cleanLine(win.title, L.maxTitleChars) || null,
           kind: cleanLine(win.kind, 40) || null,
+          opaque: win.opaque === true || hasOpaquePolicy(winPolicy),
+          ...winPolicy,
         })
       }
 
@@ -289,14 +360,15 @@ export function createEgdeskReadOnlyCardReader({
       for (const live of await safeLiveCards(ctx)) {
         const cardId = cleanLine(live.cardId ?? live.id, L.maxCardIdChars)
         if (!cardId || byId.has(cardId)) continue
-        const rawLiveUrl = live.url ?? live.lastObservedUrl ?? live.uri
-        const urlInfo = classifyCardUrl(rawLiveUrl, L.maxUrlChars)
-        const isOpaque = live.opaque === true || urlInfo.opaque || urlInfo.nonHttp
         const screen = screenById.get(cardId)
+        const policy = cardSecurityPolicy(live, screen)
+        const rawLiveUrl = live.url ?? live.lastObservedUrl ?? live.uri
+        const urlInfo = classifyCardUrl(rawLiveUrl, L.maxUrlChars, policy)
+        const isOpaque = live.opaque === true || screen?.opaque === true || hasOpaquePolicy(policy) || urlInfo.opaque || urlInfo.nonHttp
         byId.set(cardId, {
           cardId,
           type: cleanLine(live.type, 40) || 'browser',
-          title: cleanLine(live.title, L.maxTitleChars) || screen?.title || '',
+          title: isOpaque ? '' : (cleanLine(live.title, L.maxTitleChars) || screen?.title || ''),
           url: isOpaque ? null : urlInfo.url,
           ...(isOpaque ? { opaque: true } : {}),
           liveReadable: !isOpaque && live.liveReadable !== false,
@@ -314,12 +386,14 @@ export function createEgdeskReadOnlyCardReader({
         const cardId = cleanLine(card.id, L.maxCardIdChars)
         if (!cardId || byId.has(cardId)) continue
         const type = cleanLine(card.type, 40) || 'card'
-        const rawUrl = type === 'browser' ? (card.runtimeState?.uri ?? card.sourceRef?.uri ?? null) : null
-        const urlInfo = type === 'browser' ? classifyCardUrl(rawUrl, L.maxUrlChars) : { url: null, host: null, path: null, opaque: false, nonHttp: false, present: false }
-        const isBlockedLive = typeof observeLiveCard === 'function' && type === 'browser' && urlInfo.nonHttp
-        const isOpaque = urlInfo.opaque || isBlockedLive
         const screen = screenById.get(cardId)
-        const title = cardTitleFromDeskCard(card, L) || screen?.title || ''
+        const policy = cardSecurityPolicy(card, screen)
+        const rawUrl = type === 'browser' ? (card.runtimeState?.uri ?? card.sourceRef?.uri ?? null) : null
+        const urlInfo = type === 'browser'
+          ? classifyCardUrl(rawUrl, L.maxUrlChars, policy)
+          : { url: null, host: null, path: null, opaque: false, nonHttp: false, present: false }
+        const isOpaque = screen?.opaque === true || hasOpaquePolicy(policy) || (type === 'browser' && (urlInfo.opaque || urlInfo.nonHttp))
+        const title = isOpaque ? '' : (cardTitleFromDeskCard(card, L) || screen?.title || '')
         const hasDeskText = deskCardText(card, state) !== null
         byId.set(cardId, {
           cardId,
@@ -338,13 +412,17 @@ export function createEgdeskReadOnlyCardReader({
         if (!plainObject(memo)) continue
         const cardId = cleanLine(memo.id, L.maxCardIdChars)
         if (!cardId || byId.has(cardId)) continue
+        const screen = screenById.get(cardId)
+        const policy = cardSecurityPolicy(memo, screen)
+        const isOpaque = screen?.opaque === true || hasOpaquePolicy(policy)
         const firstLine = cleanLine(typeof memo.text === 'string' ? memo.text.split(/\r?\n/, 1)[0] : '', L.maxTitleChars)
         byId.set(cardId, {
           cardId,
           type: 'memo',
-          title: cleanLine(memo.title, L.maxTitleChars) || firstLine || 'Memo',
+          title: isOpaque ? '' : (cleanLine(memo.title, L.maxTitleChars) || firstLine || 'Memo'),
           url: null,
-          liveReadable: true,
+          ...(isOpaque ? { opaque: true } : {}),
+          liveReadable: !isOpaque,
         })
       }
 
@@ -352,11 +430,13 @@ export function createEgdeskReadOnlyCardReader({
       for (const [cardId, screen] of screenById.entries()) {
         if (byId.size >= L.maxCards) break
         if (byId.has(cardId)) continue
+        const isOpaque = screen.opaque === true || hasOpaquePolicy(screen)
         byId.set(cardId, {
           cardId,
           type: screen.kind || 'card',
-          title: screen.title || '',
+          title: isOpaque ? '' : (screen.title || ''),
           url: null,
+          ...(isOpaque ? { opaque: true } : {}),
           liveReadable: false,
           focused: screen.focused,
           selected: screen.selected,
@@ -381,18 +461,20 @@ export function createEgdeskReadOnlyCardReader({
       }
 
       const state = readDeskState()
+      const screen = readScreenWindows().find(item => cleanLine(item.id, L.maxCardIdChars) === id) || null
       const card = Array.isArray(state?.cards)
         ? state.cards.find(item => plainObject(item) && cleanLine(item.id, L.maxCardIdChars) === id)
         : null
+      const deskPolicy = cardSecurityPolicy(card, screen)
       const deskType = card ? (cleanLine(card.type, 40) || 'card') : null
       const deskRawUrl = deskType === 'browser' ? (card.runtimeState?.uri ?? card.sourceRef?.uri ?? null) : null
       const deskUrlInfo = deskType === 'browser'
-        ? classifyCardUrl(deskRawUrl, L.maxUrlChars)
+        ? classifyCardUrl(deskRawUrl, L.maxUrlChars, deskPolicy)
         : { url: null, host: null, path: null, opaque: false, nonHttp: false, present: false }
 
-      // Pre-call opaque/non-http block: never invoke live DOM observation on
-      // auth-opaque pages (isAuthOpaqueUrl / accounts.google.com) or non-http(s) URLs.
-      if (deskType === 'browser' && (deskUrlInfo.opaque || (typeof observeLiveCard === 'function' && deskUrlInfo.nonHttp))) {
+      // Pre-call opaque/non-http block: always block sensitive/auth-opaque/policy-excluded
+      // cards and non-http(s) browser URLs regardless of whether observeLiveCard is set.
+      if (screen?.opaque === true || hasOpaquePolicy(deskPolicy) || (deskType === 'browser' && (deskUrlInfo.opaque || deskUrlInfo.nonHttp))) {
         if (typeof onOpaqueLiveCardBlocked === 'function') {
           try { onOpaqueLiveCardBlocked(id, ctx) } catch {}
         }
@@ -424,9 +506,10 @@ export function createEgdeskReadOnlyCardReader({
               message: cleanLine(live.error.message, 200) || 'Live Browser observation unavailable',
             }
           } else {
+            const livePolicy = cardSecurityPolicy(live, screen)
             const rawLiveUrl = live.url ?? live.uri
-            const urlInfo = classifyCardUrl(rawLiveUrl, L.maxUrlChars)
-            if (urlInfo.opaque || urlInfo.nonHttp) {
+            const urlInfo = classifyCardUrl(rawLiveUrl, L.maxUrlChars, livePolicy)
+            if (hasOpaquePolicy(livePolicy) || urlInfo.opaque || urlInfo.nonHttp) {
               return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
             }
             const rawText = live.visibleText ?? live.text ?? live.lines ?? []
@@ -455,11 +538,11 @@ export function createEgdeskReadOnlyCardReader({
       if (card) {
         const type = deskType
         const urlInfo = deskUrlInfo
-        if (urlInfo.opaque) {
+        if (hasOpaquePolicy(deskPolicy) || (type === 'browser' && (urlInfo.opaque || urlInfo.nonHttp))) {
           return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
         }
         const title = cardTitleFromDeskCard(card, L)
-        const rawText = deskCardText(card, state)
+        const rawText = liveError ? null : deskCardText(card, state)
         if (rawText !== null) {
           const { lines, truncated } = condenseVisibleText(rawText, L)
           return {
@@ -503,6 +586,9 @@ export function createEgdeskReadOnlyCardReader({
         ? state.memos.find(item => plainObject(item) && cleanLine(item.id, L.maxCardIdChars) === id)
         : null
       if (memo) {
+        if (hasOpaquePolicy(cardSecurityPolicy(memo, screen))) {
+          return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
+        }
         const parts = [typeof memo.text === 'string' ? memo.text : '']
         for (const reply of Array.isArray(memo.replies) ? memo.replies : []) {
           if (typeof reply?.text === 'string') parts.push(reply.text)
@@ -527,8 +613,11 @@ export function createEgdeskReadOnlyCardReader({
       }
 
       // 4. Screen snapshot window metadata fallback.
-      const win = readScreenWindows().find(item => cleanLine(item.id, L.maxCardIdChars) === id)
+      const win = screen
       if (win) {
+        if (win.opaque === true || hasOpaquePolicy(cardSecurityPolicy(win))) {
+          return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
+        }
         return {
           isError: false,
           body: {

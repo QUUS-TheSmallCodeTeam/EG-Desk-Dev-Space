@@ -313,7 +313,12 @@ function makeStubAcpForMcp({ trace = [] } = {}) {
 
           const pList = await askClient('session/request_permission', {
             sessionId,
-            toolCall: { toolCallId: 'tc-list', kind: 'other', title: mcpTitle(ANTIGRAVITY_CARD_MCP_SERVER_NAME, 'egdesk_list_cards') },
+            toolCall: {
+              toolCallId: 'tc-list',
+              kind: 'other',
+              toolName: mcpTitle(ANTIGRAVITY_CARD_MCP_SERVER_NAME, 'egdesk_list_cards'),
+              title: mcpTitle(ANTIGRAVITY_CARD_MCP_SERVER_NAME, 'egdesk_list_cards'),
+            },
             options,
           })
           assert.equal(pList?.outcome?.optionId, 'allow-once')
@@ -323,7 +328,13 @@ function makeStubAcpForMcp({ trace = [] } = {}) {
           for (const cardId of cardIds) {
             const pRead = await askClient('session/request_permission', {
               sessionId,
-              toolCall: { toolCallId: `tc-read-${cardId}`, kind: 'other', title: mcpTitle(ANTIGRAVITY_CARD_MCP_SERVER_NAME, 'egdesk_read_card'), rawInput: { cardId } },
+              toolCall: {
+                toolCallId: `tc-read-${cardId}`,
+                kind: 'other',
+                toolName: mcpTitle(ANTIGRAVITY_CARD_MCP_SERVER_NAME, 'egdesk_read_card'),
+                title: mcpTitle(ANTIGRAVITY_CARD_MCP_SERVER_NAME, 'egdesk_read_card'),
+                rawInput: { cardId },
+              },
               options,
             })
             assert.equal(pRead?.outcome?.optionId, 'allow-once')
@@ -539,6 +550,7 @@ test('end-to-end live Browser Card observation + pre-call opaque blocking + obse
   assert.equal(listedOk.liveReadable, true)
   for (const opaqueId of ['card-google-auth', 'card-ai-auth', 'card-non-http']) {
     const row = reply.listed.cards.find(c => c.cardId === opaqueId)
+    assert.equal(row.title, '', `${opaqueId} title must be blanked`)
     assert.equal(row.url, null, `${opaqueId} URL must be withheld`)
     assert.equal(row.opaque, true, `${opaqueId} must be marked opaque`)
     assert.equal(row.liveReadable, false, `${opaqueId} must not be liveReadable`)

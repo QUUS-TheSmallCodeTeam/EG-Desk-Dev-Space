@@ -16878,6 +16878,7 @@
   let zoomLandmarksCache = null;
   const zoomLandmarksInFlight = new Set();
   const zoomLandmarksSensitiveUrls = new Map();
+  const zoomLandmarksNavGen = new Map();
   const zoomLandmarksTrackedEntries = new Set();
   const zoomLandmarksTrackedHeads = new Set();
   function zoomContentLandmarksOn() {
@@ -16944,6 +16945,7 @@
     zoomLandmarksTrackedEntries.clear();
     zoomLandmarksTrackedHeads.clear();
     zoomLandmarksSensitiveUrls.clear();
+    zoomLandmarksNavGen.clear();
     zoomLandmarksInFlight.clear();
     zoomLandmarksCache?.clear?.();
   }
@@ -16954,7 +16956,29 @@
     if (id) {
       zoomLandmarksCache?.purge?.(id);
       zoomLandmarksSensitiveUrls.delete(id);
+      zoomLandmarksNavGen.delete(id);
       zoomLandmarksInFlight.delete(id);
+    }
+  }
+  function zoomLandmarksOnLocationChange(card, nextSpec = '') {
+    if (!zoomContentLandmarksOn()) return;
+    const id = card?.id;
+    if (!id) return;
+    zoomLandmarksNavGen.set(id, (zoomLandmarksNavGen.get(id) || 0) + 1);
+    zoomLandmarksCache?.purge?.(id);
+    zoomLandmarksSensitiveUrls.delete(id);
+    const mask = zoomLandmarksMaskModule();
+    const url = String(nextSpec || card?._browserState?.uri || '');
+    if (url && mask?.isSensitivePreviewUrl?.(url)) {
+      zoomLandmarksSensitiveUrls.set(id, url);
+    }
+  }
+  function zoomLandmarksWindowGlobalDocSpec(windowGlobal) {
+    try {
+      const spec = windowGlobal?.documentURI?.spec;
+      return typeof spec === 'string' ? spec : '';
+    } catch {
+      return '';
     }
   }
   function zoomLandmarksBrowserSecurityContext(card) {
@@ -16996,14 +17020,19 @@
       const mask = zoomLandmarksMaskModule();
       const cache = zoomLandmarksThumbCache();
       const ctx = zoomLandmarksBrowserSecurityContext(card);
+      const liveSpec = zoomLandmarksWindowGlobalDocSpec(card?._xulBrowser?.browsingContext?.currentWindowGlobal);
+      const effectiveUrl = liveSpec && mask?.isSensitivePreviewUrl?.(liveSpec) ? liveSpec : ctx.url;
       const prePolicy = mask?.previewThumbnailPolicy
-        ? mask.previewThumbnailPolicy(ctx)
+        ? mask.previewThumbnailPolicy({ ...ctx, url: effectiveUrl })
         : { allowSnapshot: false, sensitive: true, reason: 'mask-unavailable' };
-      const flaggedSensitive = zoomLandmarksSensitiveUrls.get(card.id) === ctx.url;
+      const flaggedSensitive = zoomLandmarksSensitiveUrls.get(card.id) === ctx.url
+        || (Boolean(liveSpec) && zoomLandmarksSensitiveUrls.get(card.id) === liveSpec);
+      const docMismatch = Boolean(liveSpec && ctx.url && liveSpec !== ctx.url);
       const sensitive = prePolicy.sensitive === true || flaggedSensitive;
-      if (sensitive || !prePolicy.allowSnapshot) cache?.purge?.(card.id);
-      const cached = !sensitive && prePolicy.allowSnapshot ? cache?.get?.(card.id, ctx.url) : null;
-      const host = mask?.safePreviewHost ? mask.safePreviewHost(ctx.url) : '';
+      if (sensitive || !prePolicy.allowSnapshot || docMismatch) cache?.purge?.(card.id);
+      const cached = !sensitive && prePolicy.allowSnapshot && !docMismatch ? cache?.get?.(card.id, ctx.url) : null;
+      const hideHost = ctx.privateBrowsing === true || ctx.authRole === true || ctx.userExcluded === true;
+      const host = hideHost ? '' : (mask?.safePreviewHost ? mask.safePreviewHost(effectiveUrl) : '');
       const faviconUrl = sensitive ? '' : String(card?._browserState?.faviconUrl || card?._xulBrowser?.mIconURL || '');
       return {
         kind: 'browser',
@@ -17073,7 +17102,53 @@
     }
     const browser = card._xulBrowser;
     const windowGlobal = browser?.browsingContext?.currentWindowGlobal;
-    if (!windowGlobal || typeof windowGlobal.drawSnapshot !== 'function' || typeof windowGlobal.getActor !== 'function') return false;
+    if (!windowGlobal || windowGlobal.isClosed === true || windowGlobal.isCurrentGlobal === false
+        || typeof windowGlobal.drawSnapshot !== 'function' || typeof windowGlobal.getActor !== 'function') {
+      cache.purge(card.id);
+      return false;
+    }
+    const beforeDocSpec = zoomLandmarksWindowGlobalDocSpec(windowGlobal);
+    if (beforeDocSpec && beforeDocSpec !== ctx.url) {
+      cache.purge(card.id);
+      if (mask.isSensitivePreviewUrl?.(beforeDocSpec)) {
+        zoomLandmarksSensitiveUrls.set(card.id, beforeDocSpec);
+        state.refreshSemanticProjections?.();
+      }
+      return false;
+    }
+    const startNavGen = zoomLandmarksNavGen.get(card.id) || 0;
+    const verifyCaptureStillCurrent = () => {
+      if (!zoomContentLandmarksOn() || !card.isConnected || card._browserState?.loading === true) {
+        cache.purge(card.id);
+        return null;
+      }
+      if ((zoomLandmarksNavGen.get(card.id) || 0) !== startNavGen) {
+        cache.purge(card.id);
+        return null;
+      }
+      const currentGlobal = card._xulBrowser?.browsingContext?.currentWindowGlobal;
+      const afterDocSpec = zoomLandmarksWindowGlobalDocSpec(windowGlobal);
+      const afterCtx = zoomLandmarksBrowserSecurityContext(card);
+      const globalInvalid = windowGlobal.isClosed === true
+        || windowGlobal.isCurrentGlobal === false
+        || currentGlobal !== windowGlobal;
+      const specChanged = (Boolean(beforeDocSpec) && afterDocSpec !== beforeDocSpec)
+        || (Boolean(afterDocSpec) && afterDocSpec !== ctx.url);
+      const ctxChanged = afterCtx.url !== ctx.url
+        || afterCtx.privateBrowsing === true
+        || afterCtx.authRole === true
+        || afterCtx.userExcluded === true;
+      if (globalInvalid || specChanged || ctxChanged) {
+        cache.purge(card.id);
+        const latestSpec = zoomLandmarksWindowGlobalDocSpec(currentGlobal) || afterDocSpec;
+        if ((latestSpec && mask.isSensitivePreviewUrl?.(latestSpec)) || mask.previewThumbnailPolicy(afterCtx).sensitive) {
+          zoomLandmarksSensitiveUrls.set(card.id, latestSpec || afterCtx.url);
+        }
+        state.refreshSemanticProjections?.();
+        return null;
+      }
+      return afterCtx;
+    };
     zoomLandmarksInFlight.add(card.id);
     let bitmap = null;
     try {
@@ -17082,23 +17157,26 @@
       if (!actor || typeof actor.sendQuery !== 'function') return false;
       let beforeMask = null;
       try { beforeMask = await actor.sendQuery('screenshotMask', {}); } catch { return false; }
+      if (!verifyCaptureStillCurrent()) return false;
       try { bitmap = await windowGlobal.drawSnapshot(null, 1, 'white'); } catch { return false; }
-      if (!zoomContentLandmarksOn() || !card.isConnected) return false;
+      if (!verifyCaptureStillCurrent()) return false;
       let afterMask = null;
       try { afterMask = await actor.sendQuery('screenshotMask', {}); } catch {
         cache.purge(card.id);
         return false;
       }
+      const verifiedCtx = verifyCaptureStillCurrent();
+      if (!verifiedCtx) return false;
       const capture = { width: bitmap.width, height: bitmap.height };
       const finalPolicy = mask.previewThumbnailPolicy({
-        ...ctx,
+        ...verifiedCtx,
         beforeMask,
         afterMask,
         image: capture,
       });
       if (!finalPolicy.allowSnapshot) {
         cache.purge(card.id);
-        if (finalPolicy.sensitive) zoomLandmarksSensitiveUrls.set(card.id, ctx.url);
+        if (finalPolicy.sensitive) zoomLandmarksSensitiveUrls.set(card.id, verifiedCtx.url);
         state.refreshSemanticProjections?.();
         return false;
       }
@@ -17121,10 +17199,11 @@
         for (const box of scaledMasks) ctx2d.fillRect(box.x, box.y, box.width, box.height);
         const dataUrl = canvas.toDataURL('image/jpeg', attempt.quality);
         if (!mask.fitsBudget(dataUrl, mask.LANDMARK_THUMBNAIL_DEFAULTS.budgetChars)) continue;
+        if (!verifyCaptureStillCurrent()) return false;
         zoomLandmarksSensitiveUrls.delete(card.id);
         const stored = cache.set(card.id, {
           dataUrl,
-          url: ctx.url,
+          url: verifiedCtx.url,
           capturedAt: Date.now(),
           width: attempt.width,
           height: attempt.height,
@@ -35409,6 +35488,7 @@
         enforceAgentNavigationGuard(location?.spec || '');
         // c35 (UX-6): a page popup's first navigation finished before the card's load events were listened to, so its address bar stayed 'about:blank'; the location change itself syncs it
         try { syncBrowserStateFromBrowser({ markDirtyOnLocationChange: true }); } catch {}
+        if (typeof zoomLandmarksOnLocationChange === 'function') zoomLandmarksOnLocationChange(card, location?.spec || ''); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         // c36 (UX/security): a sign-in that finishes in a card whose CLI is gone lands on the loopback callback with the code in its address; a failed load keeps that address in about:neterror?u=.
         // The card goes blank and its history forgets the address.
         if (card._signinSessionId || signinGuardOn()) scrubCredentialPage(location?.spec || '');

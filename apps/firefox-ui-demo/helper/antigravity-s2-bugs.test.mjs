@@ -218,10 +218,10 @@ function makeStubAcp({
         ]
 
         if (text.includes('SCENARIO_7_MCP_RUN_PREFIX')) {
-          // Exact agy acp 1.5.24 permission request titles
+          // Exact agy acp 1.5.24 permission request tool names with egdesk-cards prefix
           const p1 = await askClient('session/request_permission', {
             sessionId,
-            toolCall: { toolCallId: 'call_list_1', kind: 'other', title: RUN_LIST_CARDS_TITLE },
+            toolCall: { toolCallId: 'call_list_1', kind: 'other', toolName: RUN_LIST_CARDS_TITLE, title: RUN_LIST_CARDS_TITLE },
             options,
           })
           trace.push({ method: 'perm_result', tool: 'list', result: p1 })
@@ -236,7 +236,7 @@ function makeStubAcp({
 
           const p2 = await askClient('session/request_permission', {
             sessionId,
-            toolCall: { toolCallId: 'call_read_1', kind: 'other', title: RUN_READ_CARD_TITLE, rawInput: { cardId: 'card-1' } },
+            toolCall: { toolCallId: 'call_read_1', kind: 'other', toolName: RUN_READ_CARD_TITLE, title: RUN_READ_CARD_TITLE, rawInput: { cardId: 'card-1' } },
             options,
           })
           trace.push({ method: 'perm_result', tool: 'read', result: p2 })
@@ -326,8 +326,8 @@ test('Bug #1: permission broker allows agy acp 1.5.24 Run prefix single-undersco
   ]
   const brokerOn = createAntigravityPermissionBroker({ threadId: 't-b1', allowReadOnlyMcpTools: true })
 
-  // Allowed read-only egdesk-cards formats (including exact agy acp 1.5.24 format)
-  const allowedTitles = [
+  // Allowed read-only egdesk-cards formats (explicit name/toolName with mandatory egdesk-cards prefix)
+  const allowedNames = [
     RUN_LIST_CARDS_TITLE,
     RUN_READ_CARD_TITLE,
     mcpTitle(ANTIGRAVITY_CARD_MCP_SERVER_NAME, 'egdesk_list_cards'),
@@ -341,35 +341,38 @@ test('Bug #1: permission broker allows agy acp 1.5.24 Run prefix single-undersco
     'egdesk-cards. egdesk_list_cards',
     `${ANTIGRAVITY_CARD_MCP_SERVER_NAME}_egdesk_list_cards`,
     `${ANTIGRAVITY_CARD_MCP_SERVER_NAME}__egdesk_read_card`,
-    'egdesk_list_cards',
-    'egdesk_read_card()',
-    'Run egdesk_list_cards',
   ]
-  for (let i = 0; i < allowedTitles.length; i++) {
+  for (let i = 0; i < allowedNames.length; i++) {
     const res = brokerOn.request(i + 1, {
-      toolCall: { toolCallId: `allow-${i}`, kind: i % 2 === 0 ? 'other' : 'read', title: allowedTitles[i] },
+      toolCall: { toolCallId: `allow-${i}`, kind: i % 2 === 0 ? 'other' : 'read', toolName: allowedNames[i], title: allowedNames[i] },
       options,
     })
-    assert.equal(res.autoApproved, true, `expected auto-approve for "${allowedTitles[i]}"`)
+    assert.equal(res.autoApproved, true, `expected auto-approve for "${allowedNames[i]}"`)
     assert.deepEqual(res.response, { outcome: { outcome: 'selected', optionId: 'allow-once' } })
   }
 
-  // Strictly rejected: mutating, unregistered, other servers, command injection, spoofed title, locations, execute/edit kinds
+  // Strictly rejected: title-only (no explicit name/toolName), missing egdesk-cards prefix,
+  // mutating, unregistered, other servers, command injection, spoofed title, locations, execute/edit kinds
   const rejectedCases = [
-    { kind: 'other', title: mcpTitle(ANTIGRAVITY_CARD_MCP_SERVER_NAME, 'egdesk_write_card', { prefix: 'Run ' }) },
-    { kind: 'other', title: mcpTitle(ANTIGRAVITY_CARD_MCP_SERVER_NAME, 'egdesk_browser_click', { prefix: 'Run ' }) },
-    { kind: 'other', title: mcpTitle(ANTIGRAVITY_CARD_MCP_SERVER_NAME, 'egdesk_delete_card', { prefix: 'Run ' }) },
-    { kind: 'other', title: mcpTitle('other-server', 'egdesk_list_cards', { prefix: 'Run ' }) },
-    { kind: 'other', title: mcpTitle('other-server', 'egdesk_read_card', { prefix: 'Run ', sep: '__' }) },
-    { kind: 'other', title: 'other-server: egdesk_list_cards' },
-    { kind: 'other', title: `Run ${['mcp', 'egdesk_list_cards'].join('_')}` },
-    { kind: 'other', title: ['mcp', 'egdesk_read_card'].join('_') },
-    { kind: 'other', title: `${RUN_LIST_CARDS_TITLE} && rm -rf /` },
-    { kind: 'other', title: `${RUN_LIST_CARDS_TITLE} extra` },
+    { kind: 'other', title: RUN_LIST_CARDS_TITLE },
+    { kind: 'read', title: 'egdesk-cards: egdesk_read_card' },
+    { kind: 'other', name: 'egdesk_list_cards', title: 'egdesk_list_cards' },
+    { kind: 'read', toolName: 'egdesk_read_card()', title: 'egdesk_read_card()' },
+    { kind: 'other', name: 'Run egdesk_list_cards', title: 'Run egdesk_list_cards' },
+    { kind: 'other', toolName: mcpTitle(ANTIGRAVITY_CARD_MCP_SERVER_NAME, 'egdesk_write_card', { prefix: 'Run ' }) },
+    { kind: 'other', toolName: mcpTitle(ANTIGRAVITY_CARD_MCP_SERVER_NAME, 'egdesk_browser_click', { prefix: 'Run ' }) },
+    { kind: 'other', toolName: mcpTitle(ANTIGRAVITY_CARD_MCP_SERVER_NAME, 'egdesk_delete_card', { prefix: 'Run ' }) },
+    { kind: 'other', toolName: mcpTitle('other-server', 'egdesk_list_cards', { prefix: 'Run ' }) },
+    { kind: 'other', toolName: mcpTitle('other-server', 'egdesk_read_card', { prefix: 'Run ', sep: '__' }) },
+    { kind: 'other', toolName: 'other-server: egdesk_list_cards' },
+    { kind: 'other', toolName: `Run ${['mcp', 'egdesk_list_cards'].join('_')}` },
+    { kind: 'other', toolName: ['mcp', 'egdesk_read_card'].join('_') },
+    { kind: 'other', toolName: `${RUN_LIST_CARDS_TITLE} && rm -rf /` },
+    { kind: 'other', toolName: `${RUN_LIST_CARDS_TITLE} extra` },
     { kind: 'other', name: 'write_file', title: RUN_LIST_CARDS_TITLE },
     { kind: 'other', toolName: mcpTitle('other', 'egdesk_read_card'), title: RUN_READ_CARD_TITLE },
-    { kind: 'read', title: RUN_READ_CARD_TITLE, locations: [{ path: '/etc/hosts' }] },
-    { kind: 'other', title: RUN_LIST_CARDS_TITLE, rawInput: { command: 'cat /etc/hosts' } },
+    { kind: 'read', toolName: RUN_READ_CARD_TITLE, title: RUN_READ_CARD_TITLE, locations: [{ path: '/etc/hosts' }] },
+    { kind: 'other', toolName: RUN_LIST_CARDS_TITLE, title: RUN_LIST_CARDS_TITLE, rawInput: { command: 'cat /etc/hosts' } },
   ]
   for (let i = 0; i < rejectedCases.length; i++) {
     const res = brokerOn.request(100 + i, {

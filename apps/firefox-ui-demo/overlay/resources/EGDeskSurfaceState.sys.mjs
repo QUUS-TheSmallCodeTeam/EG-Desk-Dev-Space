@@ -1402,16 +1402,19 @@ export function buildCardLandmarkModel({
   const cleanTitle = landmarkTrimLine(title, 72) || safeHost || kindLabel;
 
   if (resolvedKind === 'browser') {
-    const accentSlot = landmarkAccentSlot(safeHost || cleanTitle);
+    const reason = String(protectedReason || 'sensitive-url');
+    const hideHost = sensitive === true && (reason === 'private-browsing' || reason === 'auth-card' || reason === 'user-excluded');
+    const visibleHost = hideHost ? '' : safeHost;
+    const accentSlot = landmarkAccentSlot(visibleHost || (sensitive === true ? ZOOM_LANDMARK_TEXT.sensitiveProtected : cleanTitle));
     if (sensitive === true) {
       return {
         kind: 'browser',
         kindLabel,
         sensitive: true,
-        protectedReason: String(protectedReason || 'sensitive-url'),
+        protectedReason: reason,
         accentSlot,
-        title: safeHost || ZOOM_LANDMARK_TEXT.sensitiveProtected,
-        host: safeHost,
+        title: visibleHost || ZOOM_LANDMARK_TEXT.sensitiveProtected,
+        host: visibleHost,
         badgeText: ZOOM_LANDMARK_TEXT.sensitiveProtected,
         faviconUrl: '',
         snapshotUrl: '',
