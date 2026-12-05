@@ -2303,6 +2303,7 @@ export function focusViewQuietChromeEnabled(bridgeState) {
 }
 
 const FOCUS_QUIET_ALERT_STATES = Object.freeze(['warn', 'warning', 'error', 'critical']);
+const FOCUS_QUIET_MEMORY_CACHE_BASIS = 'total-minus-os-free';
 const FOCUS_QUIET_TOOLTIP_DISMISS_EVENTS = Object.freeze([
   'pointerleave', 'mouseleave', 'click', 'pointerdown', 'mousedown',
   'focusout', 'blur', 'wheel', 'zoom-change', 'zoom-input-close',
@@ -2340,19 +2341,53 @@ export function classifyResourceGadgetAlert(snapshot, thresholds = FOCUS_QUIET_R
     const st = typeof metric.status === 'string' ? metric.status.trim().toLowerCase() : '';
     const lv = typeof metric.level === 'string' ? metric.level.trim().toLowerCase() : '';
     if (st === 'critical' || lv === 'critical') bump(3, `${key}:critical`);
-    else if (st === 'error' || lv === 'error') bump(2, `${key}:error`);
+    else if (st === 'error' || lv === 'error' || metric.error) bump(2, `${key}:error`);
     else if (st === 'warn' || st === 'warning' || lv === 'warn' || lv === 'warning' || metric.alert === true) bump(1, `${key}:warning`);
-    if (st === 'ok' && typeof metric.percent === 'number' && Number.isFinite(metric.percent)) {
-      if (key === 'cpu') {
-        if (metric.percent >= th.cpuCriticalPercent) bump(3, 'cpu:critical');
-        else if (metric.percent >= th.cpuPercent) bump(1, 'cpu:threshold');
-      } else if (key === 'memory') {
-        if (metric.percent >= th.memoryCriticalPercent) bump(3, 'memory:critical');
-        else if (metric.percent >= th.memoryPercent) bump(1, 'memory:threshold');
-      } else if (key === 'disk') {
-        if (metric.percent >= th.diskCriticalPercent) bump(3, 'disk:critical');
-        else if (metric.percent >= th.diskPercent) bump(1, 'disk:threshold');
+
+    if (key === 'memory') {
+      const pressure = typeof metric.pressure === 'string' ? metric.pressure.trim().toLowerCase() : '';
+      if (pressure === 'critical') bump(3, 'memory:pressure-critical');
+      else if (pressure === 'error') bump(2, 'memory:pressure-error');
+      else if (pressure === 'warn' || pressure === 'warning') bump(1, 'memory:pressure-warning');
+    }
+
+    if (st !== 'ok') continue;
+    const pct = typeof metric.percent === 'number' && Number.isFinite(metric.percent) ? metric.percent : null;
+    if (key === 'cpu' && pct !== null) {
+      if (pct >= th.cpuCriticalPercent) bump(3, 'cpu:critical');
+      else if (pct >= th.cpuPercent) bump(1, 'cpu:threshold');
+    } else if (key === 'memory') {
+      // On macOS, total-minus-os-free includes reclaimable file cache and routinely sits at 95-99%.
+      // Do not trigger P7 threshold alerts from cached percent alone; honor cache-excluded metrics instead.
+      const basis = typeof metric.basis === 'string' ? metric.basis.trim().toLowerCase() : '';
+      const includesCache = basis === FOCUS_QUIET_MEMORY_CACHE_BASIS;
+      if (!includesCache && pct !== null) {
+        if (pct >= th.memoryCriticalPercent) bump(3, 'memory:critical');
+        else if (pct >= th.memoryPercent) bump(1, 'memory:threshold');
       }
+      const activePct = typeof metric.activePercent === 'number' && Number.isFinite(metric.activePercent)
+        ? metric.activePercent
+        : null;
+      if (activePct !== null) {
+        if (activePct >= th.memoryCriticalPercent) bump(3, 'memory:active-critical');
+        else if (activePct >= th.memoryPercent) bump(1, 'memory:active-threshold');
+      }
+      const availPct = typeof metric.availablePercent === 'number' && Number.isFinite(metric.availablePercent)
+        && metric.availablePercent >= 0 && metric.availablePercent <= 100
+        ? metric.availablePercent
+        : (typeof metric.availableBytes === 'number' && Number.isFinite(metric.availableBytes)
+          && typeof metric.totalBytes === 'number' && Number.isFinite(metric.totalBytes) && metric.totalBytes > 0
+          && metric.availableBytes >= 0 && metric.availableBytes <= metric.totalBytes
+          ? (metric.availableBytes / metric.totalBytes) * 100
+          : null);
+      if (availPct !== null) {
+        const usedWithoutCachePct = 100 - availPct;
+        if (usedWithoutCachePct >= th.memoryCriticalPercent) bump(3, 'memory:available-critical');
+        else if (usedWithoutCachePct >= th.memoryPercent) bump(1, 'memory:available-threshold');
+      }
+    } else if (key === 'disk' && pct !== null) {
+      if (pct >= th.diskCriticalPercent) bump(3, 'disk:critical');
+      else if (pct >= th.diskPercent) bump(1, 'disk:threshold');
     }
   }
 

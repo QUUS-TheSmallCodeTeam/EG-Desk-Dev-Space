@@ -18,6 +18,8 @@ const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const BASE_COMMIT = 'c6606899867c2265aa79616a722fe8ce980decf6';
 const CANDIDATE_COMMIT = 'd8e117f14a0b653f4af536ce7a0bb950bec45bec';
+const QA_FIX_BASE_COMMIT = 'e1debd10e26f10ac55fd3e29f482bf7a728a3bd6';
+const QA_FIX_CANDIDATE_COMMIT = '519fabfa1a80191747be23c6d957b0f0389c16fa';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
 const cssSrc = readApp('overlay/CSS/eg-desk-surface.uc.css');
@@ -416,6 +418,108 @@ test('W14 pure: capability check, P7 resource alert classification, and zoom too
   assert.equal(SurfaceState.shouldDismissZoomTooltipEvent('mouseover'), false);
 });
 
+test('W14-qa-fix pure: macOS cached memory basis total-minus-os-free does not false-positive at 99%, while real pressure, cache-excluded 99%, CPU, disk, network, and explicit errors still alert', () => {
+  // Real macOS snapshot: file cache included routinely reports 95-99% under normal load
+  for (const pct of [90, 95, 98, 99, 100]) {
+    const res = SurfaceState.classifyResourceGadgetAlert({
+      cpu: { status: 'ok', percent: 22, basis: 'all-logical-cores' },
+      memory: { status: 'ok', usedBytes: 33999000000, totalBytes: 34359738368, percent: pct, basis: 'total-minus-os-free' },
+      disk: { status: 'ok', percent: 64, basis: 'volume-blocks-minus-free-blocks' },
+      network: { status: 'ok' },
+    });
+    assert.equal(res.alert, false, `total-minus-os-free ${pct}% must stay normal`);
+    assert.equal(res.severity, 'normal');
+    assert.deepEqual(res.reasons, []);
+  }
+  // Normal pressure or ample availablePercent stays non-alerting
+  assert.equal(SurfaceState.classifyResourceGadgetAlert({
+    memory: { status: 'ok', percent: 99, basis: 'total-minus-os-free', pressure: 'normal', availablePercent: 35 },
+  }).alert, false);
+
+  // Real memory pressure indicators keep P7 alerts active even with total-minus-os-free
+  const pressureWarn = SurfaceState.classifyResourceGadgetAlert({
+    memory: { status: 'ok', percent: 99, basis: 'total-minus-os-free', pressure: 'warn' },
+  });
+  assert.equal(pressureWarn.alert, true);
+  assert.equal(pressureWarn.severity, 'warning');
+
+  const pressureCrit = SurfaceState.classifyResourceGadgetAlert({
+    memory: { status: 'ok', percent: 99, basis: 'total-minus-os-free', pressure: 'critical' },
+  });
+  assert.equal(pressureCrit.alert, true);
+  assert.equal(pressureCrit.severity, 'critical');
+
+  // Cache-excluded numeric indicators (activePercent / availablePercent / availableBytes) keep P7 alerts active
+  const activeWarn = SurfaceState.classifyResourceGadgetAlert({
+    memory: { status: 'ok', percent: 99, basis: 'total-minus-os-free', activePercent: 92 },
+  });
+  assert.equal(activeWarn.alert, true);
+  assert.equal(activeWarn.severity, 'warning');
+
+  const activeCrit = SurfaceState.classifyResourceGadgetAlert({
+    memory: { status: 'ok', percent: 99, basis: 'total-minus-os-free', activePercent: 99 },
+  });
+  assert.equal(activeCrit.alert, true);
+  assert.equal(activeCrit.severity, 'critical');
+
+  const availWarn = SurfaceState.classifyResourceGadgetAlert({
+    memory: { status: 'ok', percent: 99, basis: 'total-minus-os-free', availablePercent: 8 },
+  });
+  assert.equal(availWarn.alert, true);
+  assert.equal(availWarn.severity, 'warning');
+
+  const availCrit = SurfaceState.classifyResourceGadgetAlert({
+    memory: { status: 'ok', percent: 99, basis: 'total-minus-os-free', availablePercent: 1 },
+  });
+  assert.equal(availCrit.alert, true);
+  assert.equal(availCrit.severity, 'critical');
+
+  const availBytesCrit = SurfaceState.classifyResourceGadgetAlert({
+    memory: { status: 'ok', percent: 99, basis: 'total-minus-os-free', availableBytes: 100, totalBytes: 10000 },
+  });
+  assert.equal(availBytesCrit.alert, true);
+  assert.equal(availBytesCrit.severity, 'critical');
+
+  // Non-cached basis (or omitted basis) preserves percent threshold P7 alerts
+  const nonCachedCrit = SurfaceState.classifyResourceGadgetAlert({
+    memory: { status: 'ok', percent: 99, basis: 'active-only' },
+  });
+  assert.equal(nonCachedCrit.alert, true);
+  assert.equal(nonCachedCrit.severity, 'critical');
+
+  // Explicit memory status/error and CPU/disk/network alerts stay active alongside total-minus-os-free 99%
+  assert.equal(SurfaceState.classifyResourceGadgetAlert({
+    memory: { status: 'critical', percent: 99, basis: 'total-minus-os-free' },
+  }).severity, 'critical');
+  assert.equal(SurfaceState.classifyResourceGadgetAlert({
+    memory: { status: 'warning', percent: 99, basis: 'total-minus-os-free' },
+  }).severity, 'warning');
+  assert.equal(SurfaceState.classifyResourceGadgetAlert({
+    memory: { status: 'error', basis: 'total-minus-os-free' },
+  }).severity, 'error');
+
+  const cpuOverloadWithMacMem = SurfaceState.classifyResourceGadgetAlert({
+    cpu: { status: 'ok', percent: 95 },
+    memory: { status: 'ok', percent: 99, basis: 'total-minus-os-free' },
+  });
+  assert.equal(cpuOverloadWithMacMem.alert, true);
+  assert.equal(cpuOverloadWithMacMem.severity, 'warning');
+
+  const diskFullWithMacMem = SurfaceState.classifyResourceGadgetAlert({
+    memory: { status: 'ok', percent: 99, basis: 'total-minus-os-free' },
+    disk: { status: 'ok', percent: 97 },
+  });
+  assert.equal(diskFullWithMacMem.alert, true);
+  assert.equal(diskFullWithMacMem.severity, 'warning');
+
+  const netErrWithMacMem = SurfaceState.classifyResourceGadgetAlert({
+    memory: { status: 'ok', percent: 99, basis: 'total-minus-os-free' },
+    network: { status: 'error' },
+  });
+  assert.equal(netErrWithMacMem.alert, true);
+  assert.equal(netErrWithMacMem.severity, 'error');
+});
+
 test('W14 pure: 35% board label collision avoidance resolves terminal bottom-left overlap while preserving 20% W6 landmark placement', () => {
   // V2 v2-03-w6-zoom-35pct.png scenario: "물류 Board" overlaps bottom-left of detail-level terminal card
   const terminalCard = { id: 'card-terminal', x: 482, y: 700, width: 280, height: 195 };
@@ -530,6 +634,68 @@ test('W14 runtime Pillar 1: hides resource rings in focus view, preserves P7 ale
   rt.browserCard.classList.add('egd-card-fullscreen');
   assert.equal(rt.api.focusViewQuietChromeSyncResourceGadget({ gadget: rt.resourceGadget, focusedBrowserToolbar: null }), false);
   assert.equal(rt.resourceGadget.dataset.egdFocusQuietHidden, undefined);
+});
+
+test('W14-qa-fix runtime: focus view keeps resource gadget hidden on macOS total-minus-os-free 99%, and reveals on real pressure, cache-excluded 99%, or CPU overload', () => {
+  const rt = createRuntime({ virtualOn: true });
+  rt.api.bridgeFocusViewQuietChromeField({ capabilities: { focusViewQuietChrome: true } });
+
+  rt.state.cardFullscreen = { cardId: 'card-browser-1', mode: 'focus' };
+  rt.root.classList.add('egd-card-focus-active');
+  rt.root.classList.add('egd-browser-fullscreen-active');
+  rt.browserCard.classList.add('egd-card-fullscreen');
+  rt.browserToolbar.insertBefore(rt.resourceGadget, rt.duplicateBtn);
+
+  // macOS cached 99% snapshot arrives in focus view -> gadget stays hidden and parked in railRight
+  const macNormal = rt.api.focusViewQuietChromeOnResourceSnapshot(rt.resourceGadget, {
+    cpu: { status: 'ok', percent: 24 },
+    memory: { status: 'ok', usedBytes: 33999000000, totalBytes: 34359738368, percent: 99, basis: 'total-minus-os-free' },
+    disk: { status: 'ok', percent: 61 },
+  });
+  assert.equal(macNormal.alert, false);
+  rt.api.focusViewQuietChromeSyncResourceGadget({ gadget: rt.resourceGadget, focusedBrowserToolbar: rt.browserToolbar });
+  assert.equal(rt.resourceGadget.dataset.egdResourceAlert, undefined);
+  assert.equal(rt.resourceGadget.dataset.egdFocusQuietHidden, 'true');
+  assert.equal(rt.resourceGadget.parentElement, rt.railRight);
+
+  // Real memory pressure -> P7 surfaces gadget in browser toolbar
+  const pressureHit = rt.api.focusViewQuietChromeOnResourceSnapshot(rt.resourceGadget, {
+    cpu: { status: 'ok', percent: 24 },
+    memory: { status: 'ok', percent: 99, basis: 'total-minus-os-free', pressure: 'critical' },
+  });
+  assert.equal(pressureHit.alert, true);
+  assert.equal(pressureHit.severity, 'critical');
+  assert.equal(rt.resourceGadget.dataset.egdResourceAlert, 'true');
+  assert.equal(rt.resourceGadget.dataset.egdFocusQuietHidden, undefined);
+  assert.equal(rt.resourceGadget.parentElement, rt.browserToolbar);
+
+  // Pressure clears back to cached 99% -> immediately hides again
+  const macBack = rt.api.focusViewQuietChromeOnResourceSnapshot(rt.resourceGadget, {
+    cpu: { status: 'ok', percent: 20 },
+    memory: { status: 'ok', percent: 99, basis: 'total-minus-os-free' },
+  });
+  assert.equal(macBack.alert, false);
+  assert.equal(rt.resourceGadget.dataset.egdResourceAlert, undefined);
+  assert.equal(rt.resourceGadget.dataset.egdFocusQuietHidden, 'true');
+  assert.equal(rt.resourceGadget.parentElement, rt.railRight);
+
+  // Cache-excluded 99% activePercent -> P7 surfaces gadget
+  const activeHit = rt.api.focusViewQuietChromeOnResourceSnapshot(rt.resourceGadget, {
+    cpu: { status: 'ok', percent: 20 },
+    memory: { status: 'ok', percent: 99, basis: 'total-minus-os-free', activePercent: 99 },
+  });
+  assert.equal(activeHit.alert, true);
+  assert.equal(rt.resourceGadget.dataset.egdResourceAlert, 'true');
+  assert.equal(rt.resourceGadget.parentElement, rt.browserToolbar);
+
+  // CPU overload while macOS memory stays cached 99% -> P7 stays surfaced
+  const cpuHit = rt.api.focusViewQuietChromeOnResourceSnapshot(rt.resourceGadget, {
+    cpu: { status: 'ok', percent: 96 },
+    memory: { status: 'ok', percent: 99, basis: 'total-minus-os-free' },
+  });
+  assert.equal(cpuHit.alert, true);
+  assert.equal(rt.resourceGadget.dataset.egdResourceAlert, 'true');
+  assert.equal(rt.resourceGadget.parentElement, rt.browserToolbar);
 });
 
 test('W14 runtime Pillar 2: dismisses Canvas zoom tooltip on input close, pointer leave, click, focusout, blur, wheel, and zoom change', () => {
@@ -718,6 +884,30 @@ test('W14 pre-look CSS enforces token-only, no virtual refs, no color/opacity li
       assert.ok(sel.startsWith(':root.egd-focus-view-quiet-chrome'), `rule must scope to W14 root class: ${sel}`);
     }
   }
+
+  // W14-qa-fix: offset board label pill bounds width cleanly with fit-content and token-backed max-width
+  const rootRule = rules.find(r => r.selectors.includes(':root.egd-focus-view-quiet-chrome') && r.media.length === 0);
+  const rootDecls = Object.fromEntries(rootRule?.declarations || []);
+  assert.match(rootDecls['--egd-focus-quiet-label-min-w'] || '', /^\d+px$/);
+  assert.match(rootDecls['--egd-focus-quiet-label-max-w'] || '', /^\d+px$/);
+
+  const farOffsetSel = ':root.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"] #egd-canvas-layer[data-egd-board-label="far"] .egd-board-region-head[data-egd-focus-quiet-label-offset="true"]';
+  const farOffsetRule = rules.find(r => r.selectors.includes(farOffsetSel) && r.media.length === 0);
+  assert.ok(farOffsetRule, 'far offset board label rule must exist');
+  const farDecls = Object.fromEntries(farOffsetRule.declarations);
+  assert.equal(farDecls.right, 'auto');
+  assert.equal(farDecls.width, 'fit-content');
+  assert.match(farDecls['max-width'] || '', /var\(--egd-focus-quiet-label-min-w\)/);
+  assert.match(farDecls['max-width'] || '', /var\(--egd-board-label-scale,\s*1\)/);
+  assert.match(farDecls['max-width'] || '', /var\(--egd-focus-quiet-label-max-w\)/);
+
+  const nearOffsetSel = ':root.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"] #egd-canvas-layer:not([data-egd-board-label="far"]) .egd-board-region-head[data-egd-focus-quiet-label-offset="true"]';
+  const nearOffsetRule = rules.find(r => r.selectors.includes(nearOffsetSel) && r.media.length === 0);
+  assert.ok(nearOffsetRule, 'near offset board label rule must exist');
+  const nearDecls = Object.fromEntries(nearOffsetRule.declarations);
+  assert.equal(nearDecls.right, 'auto');
+  assert.equal(nearDecls.width, 'fit-content');
+  assert.match(nearDecls['max-width'] || '', /var\(--egd-focus-quiet-label-max-w\)/);
 });
 
 // ============================================================================
@@ -792,4 +982,53 @@ test('W14 off-path byte-identity (git show B c6606899 vs pinned implementation c
   assert.equal(candRt.api.focusViewQuietChromeAllowKeyTooltip(candRt.zoomValueBtn), true);
   assert.equal(candRt.api.focusViewQuietChromeBeforeZoomInputClose(candRt.zoomValueBtn, { restoreFocus: true }), false);
   assert.equal(candRt.api.focusViewQuietChromeResolveBoardLabels({ entries: new Map(), clusterButtons: new Map(), layer: candRt.layer, zoom: 0.35 }), false);
+});
+
+test('W14-qa-fix off-path byte-identity (git show B e1debd10 vs pinned implementation commit): all bytes outside EGDESK_FOCUS_VIEW_QUIET_CHROME and off-path runtime match B byte-for-byte', (t) => {
+  if (/^0+$/.test(QA_FIX_CANDIDATE_COMMIT)) return t.skip('QA_FIX_CANDIDATE_COMMIT is pinned right after implementation commit');
+  try {
+    gitShow(QA_FIX_BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css');
+    gitShow(QA_FIX_CANDIDATE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css');
+  } catch (err) {
+    return t.skip(`git show unavailable (${isGitGuardError(err) ? 'EGUARD' : (err?.code || 'skipped')}): ${QA_FIX_BASE_COMMIT} / ${QA_FIX_CANDIDATE_COMMIT}`);
+  }
+
+  let changedFiles;
+  try {
+    changedFiles = execFileSync('git', ['diff', '--name-only', QA_FIX_BASE_COMMIT, QA_FIX_CANDIDATE_COMMIT], {
+      cwd: REPO_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim().split('\n').filter(Boolean);
+  } catch (err) {
+    return t.skip(`git diff unavailable (${isGitGuardError(err) ? 'EGUARD' : (err?.code || 'skipped')})`);
+  }
+
+  const prodChanged = changedFiles.filter(f => !f.startsWith('apps/firefox-ui-demo/scripts/')).sort();
+  assert.deepEqual(prodChanged, [
+    'apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css',
+    'apps/firefox-ui-demo/overlay/resources/EGDeskSurfaceState.sys.mjs',
+  ]);
+
+  // 1. EGDeskSurfaceState.sys.mjs: bytes outside EGDESK_FOCUS_VIEW_QUIET_CHROME block match B byte-for-byte
+  const stripState = s => s.replace(/\n\n\/\/ EGDESK_FOCUS_VIEW_QUIET_CHROME-BEGIN[\s\S]*?\n\/\/ EGDESK_FOCUS_VIEW_QUIET_CHROME-END/, '');
+  assert.equal(stripState(gitShow(QA_FIX_CANDIDATE_COMMIT, 'overlay/resources/EGDeskSurfaceState.sys.mjs')), stripState(gitShow(QA_FIX_BASE_COMMIT, 'overlay/resources/EGDeskSurfaceState.sys.mjs')));
+
+  // 2. eg-desk-surface.uc.css: bytes outside EGDESK_FOCUS_VIEW_QUIET_CHROME block match B byte-for-byte
+  const stripCss = s => s.replace(/\n\n\/\* EGD-FLAG-BEGIN EGDESK_FOCUS_VIEW_QUIET_CHROME \*\/\n[\s\S]*?\n\/\* EGD-FLAG-END EGDESK_FOCUS_VIEW_QUIET_CHROME \*\//, '');
+  assert.equal(stripCss(gitShow(QA_FIX_CANDIDATE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')), stripCss(gitShow(QA_FIX_BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')));
+
+  // 3. Unchanged production files match B directly (no new flag, no JS edits)
+  for (const rel of ['overlay/JS/eg-desk-surface.uc.js', 'helper/codex-bridge-server.mjs', 'helper/egdesk-real-engine-check.mjs']) {
+    assert.equal(gitShow(QA_FIX_CANDIDATE_COMMIT, rel), gitShow(QA_FIX_BASE_COMMIT, rel), `${rel} matches B byte-for-byte`);
+  }
+
+  // 4. Runtime off-path comparison: flag OFF in QA_FIX_CANDIDATE_COMMIT produces zero mutations
+  const candRt = createRuntime({ virtualOn: true, source: gitShow(QA_FIX_CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js') });
+  assert.deepEqual(candRt.api.bridgeFocusViewQuietChromeField({ capabilities: {} }), {});
+  assert.deepEqual(candRt.root.writes, []);
+  assert.equal(candRt.api.focusViewQuietChromeOn(), false);
+  assert.equal(candRt.api.focusViewQuietChromeOnResourceSnapshot(candRt.resourceGadget, {
+    cpu: { status: 'ok', percent: 99 },
+    memory: { status: 'ok', percent: 99, basis: 'total-minus-os-free' },
+  }), null);
+  assert.equal(candRt.resourceGadget.dataset.egdResourceAlert, undefined);
 });
