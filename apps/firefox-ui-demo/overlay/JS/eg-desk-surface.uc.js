@@ -6664,7 +6664,7 @@
   function deskRevealInterceptExit(fullscreen, options = {}) {
     if (!deskRevealTransitionOn()) return false;
     if (options.deskRevealCommit) return false;
-    if (options.restoreRect === false || options.preserveCamera) {
+    if (options.restoreRect === false || options.preserveCamera || options.immediate) {
       deskRevealResetState();
       return false;
     }
@@ -6676,7 +6676,7 @@
   }
   function deskRevealAfterExit(card, wasInitialFocus, options = {}) {
     if (!deskRevealTransitionOn()) return;
-    if (options.restoreRect === false) { deskRevealResetState(); return; }
+    if (options.restoreRect === false || options.immediate) { deskRevealResetState(); return; }
     if (options.deskRevealReduced || prefersReducedMotion()) {
       deskRevealApplyReducedOutline(card);
     } else if (options.deskRevealCommit || wasInitialFocus) {
@@ -13856,7 +13856,7 @@
   // Board, activate a View, modify a Browser viewport, or start work.
   function moveCameraToMinimapNode(node) {
     // 크게 보는 중에 지도에서 다른 곳을 고르면 먼저 원래 크기로 되돌린 뒤 그곳으로 간다.
-    if (state.cardFullscreen && state.cardFullscreen.cardId !== node?.id) exitCardFullscreen();
+    if (state.cardFullscreen && state.cardFullscreen.cardId !== node?.id) exitCardFullscreen(null, { immediate: true }); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     const rect = persistentEntityGeometry(node);
     const safe = safeViewportRect();
     const currentZoom = state.zoomTarget || state.zoom || 1;
@@ -14197,7 +14197,7 @@
       if (state.cardFullscreen) {
         // 크게 보는 중에 지도를 끌어 다른 곳으로 가면 원래 크기로 되돌린다. 화면 틀 크기가
         // 달라지므로 틀을 잡고 끌던 중이면 그 지점을 가운데로 맞추는 방식으로 잇는다.
-        exitCardFullscreen();
+        exitCardFullscreen(null, { immediate: true }); // EGDESK_DESK_REVEAL_TRANSITION (default off)
         if (drag) drag.mode = 'center';
       }
       const model = minimapWorldModel(map);
@@ -15803,6 +15803,13 @@
     try { designVirtualWatch?.setCapability?.(bridgeState?.capabilities?.designVirtual); } catch {}
     // V9-FOCUSHEAD: a capability that flips the look re-marks the Board control of every window (the chat head re-marks on its state read).
     try { if (lookBefore !== null && (designVirtualWatch?.isOn?.() === true) !== lookBefore) syncAllDeskWindowBoardMetadata(); } catch {}
+    try {
+      if (lookBefore !== null && (designVirtualWatch?.isOn?.() === true) !== lookBefore) {
+        if (typeof syncAgentOnsitePresenceActive === 'function') syncAgentOnsitePresenceActive(); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
+        if (typeof syncAmbientDeskChromeActive === 'function') syncAmbientDeskChromeActive(); // EGDESK_AMBIENT_DESK_CHROME (default off)
+        if (typeof syncZoomContentLandmarksActive === 'function') syncZoomContentLandmarksActive(); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
+      }
+    } catch {}
     return {};
   }
 
@@ -16231,13 +16238,40 @@
   // unifies card working/done/interrupted/failed presence across Browser/File/Chat/Terminal/Memo cards with distinct non-primary
   // agent color slots and aria-live="polite", suppresses completion toast while keeping P3 alerts, and attaches off-screen edge cues.
   const AGENT_ONSITE_DIR_GLYPHS = Object.freeze({ left: '\u2190', right: '\u2192', top: '\u2191', bottom: '\u2193' });
+  let agentOnsiteCap = false;
   let agentOnsiteOne = null;
   let agentOnsiteLastRawDots = null;
+  let agentOnsiteLookObserver = null;
+  let agentOnsiteLastLook = null;
+  const agentOnsiteRunCards = new Map(); // runId -> Set<card>
   function agentOnsitePresenceOn() {
     return !!AgentOn
-      && state.codex?.agentOnsitePresenceUi === true
+      && agentOnsiteCap === true
       && typeof designVirtualWatch !== 'undefined'
       && designVirtualWatch?.isOn?.() === true;
+  }
+  function agentOnsiteSyncLookObserver(enabled) {
+    if (!enabled) {
+      if (agentOnsiteLookObserver) {
+        try { agentOnsiteLookObserver.disconnect(); } catch {}
+        agentOnsiteLookObserver = null;
+      }
+      agentOnsiteLastLook = null;
+      return;
+    }
+    agentOnsiteLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    if (agentOnsiteLookObserver) return;
+    const MO = window?.MutationObserver || globalThis.MutationObserver;
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      agentOnsiteLookObserver = new MO(() => {
+        const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+        if (nextLook === agentOnsiteLastLook) return;
+        agentOnsiteLastLook = nextLook;
+        syncAgentOnsitePresenceActive();
+      });
+      agentOnsiteLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch { agentOnsiteLookObserver = null; }
   }
   function agentOnsiteFaceNode(faceView, extraClass) {
     return el('span', { class: `egd-codex-message-avatar ${extraClass}${faceView.toneClass}`, 'aria-hidden': 'true' },
@@ -16286,59 +16320,182 @@
     const avatar = run?.authorAvatar || roomProfile?.avatar || null;
     return { name, avatar, profileId };
   }
-  function agentOnsiteChatCardForRun(run) {
+  function agentOnsiteCardKind(card) {
+    if (card?.classList?.contains?.('egd-browser-card')) return 'browser';
+    if (card?.classList?.contains?.('egd-file-card')) return 'file';
+    if (card?.classList?.contains?.('egd-terminal-card')) return 'terminal';
+    if (card?.classList?.contains?.('egd-memo-card')) return 'memo';
+    return 'chat';
+  }
+  function agentOnsiteBindCardRun(card, runId) {
+    if (!card || typeof runId !== 'string' || !runId) return;
+    const prevId = card._agentOnsiteRunId;
+    if (prevId && prevId !== runId) {
+      const prevSet = agentOnsiteRunCards.get(prevId);
+      if (prevSet) {
+        prevSet.delete(card);
+        if (prevSet.size === 0) agentOnsiteRunCards.delete(prevId);
+      }
+    }
+    card._agentOnsiteRunId = runId;
+    let set = agentOnsiteRunCards.get(runId);
+    if (!set) {
+      set = new Set();
+      agentOnsiteRunCards.set(runId, set);
+    }
+    set.add(card);
+  }
+  function agentOnsiteUnbindCardRun(card, runId = null) {
+    if (!card) return;
+    const id = runId || card._agentOnsiteRunId || null;
+    if (id) {
+      const set = agentOnsiteRunCards.get(id);
+      if (set) {
+        set.delete(card);
+        if (set.size === 0) agentOnsiteRunCards.delete(id);
+      }
+    }
+    if (!runId || card._agentOnsiteRunId === runId) {
+      delete card._agentOnsiteRunId;
+    }
+  }
+  function agentOnsiteClearRunBindings() {
+    for (const set of agentOnsiteRunCards.values()) {
+      for (const card of set) {
+        try { delete card._agentOnsiteRunId; } catch {}
+      }
+    }
+    agentOnsiteRunCards.clear();
+  }
+  function agentOnsiteSyncCardWithRun(card, fact, runId = null, opts = undefined) {
+    const ctrl = agentOnsiteController();
+    if (!ctrl || !card) return false;
+    const ok = ctrl.sync(card, fact, opts) === true;
+    if (runId) {
+      if (fact?.state === AgentOn.AGENT_ONSITE_STATES.working) {
+        if (ok) agentOnsiteBindCardRun(card, runId);
+      } else if (!fact || fact.state === AgentOn.AGENT_ONSITE_STATES.done
+        || fact.state === AgentOn.AGENT_ONSITE_STATES.failed
+        || fact.state === AgentOn.AGENT_ONSITE_STATES.interrupted) {
+        agentOnsiteUnbindCardRun(card, runId);
+      }
+    }
+    return ok;
+  }
+  function agentOnsiteCardBoardId(card) {
+    const direct = card?.dataset?.boardId;
+    if (typeof direct === 'string' && direct) return direct;
+    const projId = card?.dataset?.projectionId;
+    if (typeof projId === 'string' && projId) {
+      return state.boards?.projections?.[projId]?.boardId || null;
+    }
+    return null;
+  }
+  function agentOnsiteChatCardForRun(run, runId = null) {
+    const id = runId || run?.runId || null;
     const chatId = state.codex?.chatCardEntityId;
     if (chatId) {
       const card = document.getElementById(chatId);
       if (card?.isConnected && card.classList.contains('egd-chat-card')) {
+        if (id && card._agentOnsiteRunId === id) return card;
         if (!run?.localThreadId || state.codex?.activeThreadId === run.localThreadId) return card;
+      }
+    }
+    if (id) {
+      const bound = agentOnsiteRunCards.get(id);
+      if (bound) {
+        for (const card of bound) {
+          if (card?.isConnected && card.classList?.contains?.('egd-chat-card')) return card;
+        }
       }
     }
     return null;
   }
-  function agentOnsiteTerminalCardsForRun(run) {
+  function agentOnsiteTerminalCardsForRun(run, runId = null, chatCard = null) {
+    const id = runId || run?.runId || null;
     const activities = Array.isArray(run?.activities) ? run.activities : [];
-    const cmd = activities.findLast(item => item?.kind === 'commandExecution');
-    if (!cmd) return [];
-    const terminals = [...document.querySelectorAll('.egd-terminal-card')].filter(card => card.isConnected && !card.hidden);
-    if (!terminals.length) return [];
-    const bound = terminals.filter(card => card._agentOnsiteRunId === run.runId
-      || (run.localThreadId && card.dataset?.agentThreadId === run.localThreadId));
-    return bound.length ? bound.map(card => ({ card, cmd })) : [];
+    const cmd = activities.findLast(item => item?.kind === 'commandExecution') || null;
+    const matched = new Set();
+    if (id) {
+      const boundSet = agentOnsiteRunCards.get(id);
+      if (boundSet) {
+        for (const card of boundSet) {
+          if (card?.isConnected && card.classList?.contains?.('egd-terminal-card')) matched.add(card);
+        }
+      }
+    }
+    const allTerminals = [...document.querySelectorAll('.egd-terminal-card')].filter(card => card.isConnected);
+    for (const card of allTerminals) {
+      if (id && card._agentOnsiteRunId === id) matched.add(card);
+    }
+    const visibleTerminals = allTerminals.filter(card => !card.hidden);
+    if (cmd && visibleTerminals.length) {
+      const thread = run?.localThreadId ? getCodexThreadById(state.codex, run.localThreadId) : null;
+      const runBoardId = thread?.boardId || agentOnsiteCardBoardId(chatCard);
+      const chatProjId = chatCard?.dataset?.projectionId || null;
+      for (const card of visibleTerminals) {
+        if (run?.localThreadId && card.dataset?.agentThreadId === run.localThreadId) {
+          matched.add(card);
+          continue;
+        }
+        const cardBoardId = agentOnsiteCardBoardId(card);
+        if ((runBoardId && cardBoardId && cardBoardId === runBoardId)
+          || (chatProjId && card.dataset?.projectionId === chatProjId)) {
+          matched.add(card);
+        }
+      }
+      if (matched.size === 0 && (!run?.localThreadId || state.codex?.activeThreadId === run.localThreadId)) {
+        const compatible = visibleTerminals.filter(card => {
+          const cardBoardId = agentOnsiteCardBoardId(card);
+          return !runBoardId || !cardBoardId || cardBoardId === runBoardId;
+        });
+        const activeTerm = compatible.find(card => card.id && state.activeEntityId === card.id);
+        if (activeTerm) matched.add(activeTerm);
+        else if (compatible.length === 1) matched.add(compatible[0]);
+      }
+    }
+    return matched.size ? [...matched].map(card => ({ card, cmd })) : [];
+  }
+  function syncAgentOnsitePresenceActive() {
+    if (!AgentOn) return;
+    const active = agentOnsitePresenceOn();
+    const hasClass = document.documentElement.classList.contains(AgentOn.AGENT_ONSITE_ROOT_CLASS);
+    if (active === hasClass && Boolean(state.agentOnsitePresence) === active) return;
+    try {
+      if (active) {
+        document.documentElement.classList.add(AgentOn.AGENT_ONSITE_ROOT_CLASS);
+        if (typeof SurfaceAttention?.filterOnsiteAttentionModel === 'function') {
+          const filtered = SurfaceAttention.filterOnsiteAttentionModel(attentionModel);
+          if (filtered !== attentionModel) {
+            attentionModel = filtered;
+            renderAttentionNotice();
+          }
+        }
+        state.agentOnsitePresence = {
+          isOn: agentOnsitePresenceOn,
+          syncCard: (card, kind, input, opts) => {
+            const fact = input ? AgentOn.onsiteCardFact(kind, input) : null;
+            return agentOnsiteController()?.sync(card, fact, opts) === true;
+          },
+          markInterrupted: (card, reasonText) => agentOnsiteController()?.markCardInterrupted(card, reasonText) === true,
+          edgeInfo: cardId => agentOnsiteController()?.edgeInfo(cardId) || null,
+          activeEdgeIds: () => agentOnsiteController()?.activeEdgeIds() || [],
+          clearAll: () => agentOnsiteController()?.clearAll(),
+        };
+      } else {
+        document.documentElement.classList.remove(AgentOn.AGENT_ONSITE_ROOT_CLASS);
+        agentOnsiteLastRawDots = null;
+        agentOnsiteOne?.clearAll();
+        agentOnsiteClearRunBindings();
+        delete state.agentOnsitePresence;
+      }
+    } catch { /* display only */ }
   }
   function bridgeAgentOnsitePresenceField(bridgeState) {
     const on = !!AgentOn && AgentOn.agentOnsiteEnabled(bridgeState);
-    const prev = state.codex?.agentOnsitePresenceUi === true;
-    if (on !== prev) {
-      try {
-        if (on) {
-          document.documentElement.classList.add(AgentOn.AGENT_ONSITE_ROOT_CLASS);
-          if (typeof SurfaceAttention?.filterOnsiteAttentionModel === 'function') {
-            const filtered = SurfaceAttention.filterOnsiteAttentionModel(attentionModel);
-            if (filtered !== attentionModel) {
-              attentionModel = filtered;
-              renderAttentionNotice();
-            }
-          }
-          state.agentOnsitePresence = {
-            isOn: agentOnsitePresenceOn,
-            syncCard: (card, kind, input, opts) => {
-              const fact = input ? AgentOn.onsiteCardFact(kind, input) : null;
-              return agentOnsiteController()?.sync(card, fact, opts) === true;
-            },
-            markInterrupted: (card, reasonText) => agentOnsiteController()?.markCardInterrupted(card, reasonText) === true,
-            edgeInfo: cardId => agentOnsiteController()?.edgeInfo(cardId) || null,
-            activeEdgeIds: () => agentOnsiteController()?.activeEdgeIds() || [],
-            clearAll: () => agentOnsiteController()?.clearAll(),
-          };
-        } else {
-          document.documentElement.classList.remove(AgentOn.AGENT_ONSITE_ROOT_CLASS);
-          agentOnsiteLastRawDots = null;
-          agentOnsiteOne?.clearAll();
-          delete state.agentOnsitePresence;
-        }
-      } catch { /* display only */ }
-    }
+    agentOnsiteCap = on;
+    agentOnsiteSyncLookObserver(on);
+    syncAgentOnsitePresenceActive();
     return on || state.codex?.agentOnsitePresenceUi !== undefined ? { agentOnsitePresenceUi: on } : {};
   }
   function agentOnsiteBrowser(cardId, badgeView, identityView) {
@@ -16352,7 +16509,7 @@
         stepLine: card._egdOnsiteStepLine || '',
       });
       if (!fact) delete card._egdOnsiteStepLine;
-      return agentOnsiteController()?.sync(card, fact) === true;
+      return agentOnsiteSyncCardWithRun(card, fact, badgeView?.runId || identityView?.runId || card._agentOnsiteRunId || null);
     } catch { return false; }
   }
   function agentOnsiteBrowserStep(event) {
@@ -16369,7 +16526,7 @@
     if (!agentOnsitePresenceOn() || !card) return false;
     try {
       const fact = badge ? AgentOn.onsiteCardFact('file', { badge }) : null;
-      return agentOnsiteController()?.sync(card, fact) === true;
+      return agentOnsiteSyncCardWithRun(card, fact, badge?.runId || card._agentOnsiteRunId || null);
     } catch { return false; }
   }
   function agentOnsiteMemo(card, memo, pending, failedRows) {
@@ -16394,8 +16551,9 @@
       const signal = SurfaceAttention.onsiteRunSignal?.(event) || null;
       const targetRun = run || (signal?.runId ? state.codex?.chatProtocol?.runs?.[signal.runId] : null);
       if (!targetRun && !signal) return;
+      const runId = signal?.runId || targetRun?.runId || null;
       const identity = agentOnsiteRunIdentity(targetRun || {});
-      const chatCard = agentOnsiteChatCardForRun(targetRun || {});
+      const chatCard = agentOnsiteChatCardForRun(targetRun || {}, runId);
       if (chatCard) {
         const fact = signal
           ? AgentOn.onsiteCardFact('chat', {
@@ -16413,35 +16571,46 @@
               agentKey: identity.profileId,
               connected: state.codex?.connected !== false,
             });
-        agentOnsiteController()?.sync(chatCard, fact);
+        agentOnsiteSyncCardWithRun(chatCard, fact, runId);
       }
-      if (targetRun) {
-        for (const { card, cmd } of agentOnsiteTerminalCardsForRun(targetRun)) {
+      if (targetRun || runId) {
+        for (const { card, cmd } of agentOnsiteTerminalCardsForRun(targetRun || {}, runId, chatCard)) {
           const termFact = AgentOn.onsiteCardFact('terminal', {
             run: targetRun,
             ...(signal ? { state: signal.state } : {}),
             name: identity.name,
             avatar: identity.avatar,
             agentKey: identity.profileId,
-            command: cmd.title || cmd.detail?.command || '',
+            command: cmd?.title || cmd?.detail?.command || '',
             connected: state.codex?.connected !== false,
           });
-          agentOnsiteController()?.sync(card, termFact);
+          agentOnsiteSyncCardWithRun(card, termFact, runId);
         }
       }
-      if (signal && (signal.state === 'failed' || signal.state === 'interrupted')) {
+      const terminalSignalState = signal && (signal.state === 'done' || signal.state === 'failed' || signal.state === 'interrupted')
+        ? signal.state : null;
+      if (terminalSignalState) {
+        const affected = new Set();
+        if (runId) {
+          const bound = agentOnsiteRunCards.get(runId);
+          if (bound) for (const card of bound) affected.add(card);
+        }
         for (const card of document.querySelectorAll('.egd-canvas-card')) {
-          const mark = card.querySelector(`:scope > .${AgentOn.AGENT_ONSITE_CLASS}`);
-          if (mark?.getAttribute(AgentOn.AGENT_ONSITE_STATE_ATTR) === AgentOn.AGENT_ONSITE_STATES.working) {
-            if (card === chatCard || card._agentOnsiteRunId === signal.runId) {
-              agentOnsiteController()?.sync(card, AgentOn.onsiteCardFact(
-                card.classList.contains('egd-browser-card') ? 'browser'
-                  : card.classList.contains('egd-file-card') ? 'file'
-                  : card.classList.contains('egd-terminal-card') ? 'terminal'
-                  : card.classList.contains('egd-memo-card') ? 'memo' : 'chat',
-                { state: signal.state, name: identity.name, avatar: identity.avatar, agentKey: identity.profileId },
-              ));
-            }
+          if (card === chatCard || (runId && card._agentOnsiteRunId === runId)) {
+            affected.add(card);
+          }
+        }
+        for (const card of affected) {
+          const mark = card.querySelector?.(`:scope > .${AgentOn.AGENT_ONSITE_CLASS}`)
+            || [...(card.children || [])].find(child => child?.classList?.contains?.(AgentOn.AGENT_ONSITE_CLASS))
+            || null;
+          if (mark?.getAttribute?.(AgentOn.AGENT_ONSITE_STATE_ATTR) === AgentOn.AGENT_ONSITE_STATES.working) {
+            agentOnsiteSyncCardWithRun(card, AgentOn.onsiteCardFact(
+              agentOnsiteCardKind(card),
+              { state: terminalSignalState, name: identity.name, avatar: identity.avatar, agentKey: identity.profileId },
+            ), runId);
+          } else if (runId && card._agentOnsiteRunId === runId) {
+            agentOnsiteUnbindCardRun(card, runId);
           }
         }
       }
@@ -16452,9 +16621,14 @@
     try {
       const ctrl = agentOnsiteController();
       if (!ctrl) return;
-      for (const card of document.querySelectorAll('.egd-canvas-card')) {
+      const cards = new Set(document.querySelectorAll('.egd-canvas-card'));
+      for (const set of agentOnsiteRunCards.values()) {
+        for (const card of set) cards.add(card);
+      }
+      for (const card of cards) {
         ctrl.markCardInterrupted(card, AgentOn.AGENT_ONSITE_TEXT.disconnected);
       }
+      agentOnsiteClearRunBindings();
     } catch { /* display only */ }
   }
   function agentOnsiteWindowAttention(sets) {
@@ -16585,6 +16759,32 @@
   let ambientChromeListeners = null;
   let ambientChromeSyncFrame = 0;
   let ambientChromeSettleTimer = 0;
+  let ambientChromeLookObserver = null;
+  let ambientChromeLastLook = null;
+
+  function ambientChromeSyncLookObserver(enabled) {
+    if (!enabled) {
+      if (ambientChromeLookObserver) {
+        try { ambientChromeLookObserver.disconnect(); } catch {}
+        ambientChromeLookObserver = null;
+      }
+      ambientChromeLastLook = null;
+      return;
+    }
+    ambientChromeLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    if (ambientChromeLookObserver) return;
+    const MO = window?.MutationObserver || globalThis.MutationObserver;
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      ambientChromeLookObserver = new MO(() => {
+        const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+        if (nextLook === ambientChromeLastLook) return;
+        ambientChromeLastLook = nextLook;
+        syncAmbientDeskChromeActive();
+      });
+      ambientChromeLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch { ambientChromeLookObserver = null; }
+  }
 
   function ambientDeskChromeEnabled(bridgeState) {
     return bridgeState?.capabilities?.ambientDeskChrome === true;
@@ -16848,12 +17048,10 @@
     ambientChromeListeners?.();
     ambientChromeListeners = null;
   }
-  function bridgeAmbientDeskChromeField(bridgeState) {
-    const on = ambientDeskChromeEnabled(bridgeState);
-    const prev = ambientChromeCap;
-    ambientChromeCap = on;
+  function syncAmbientDeskChromeActive() {
     const active = ambientDeskChromeOn();
-    if (on !== prev || active !== document.documentElement.classList.contains(AMBIENT_CHROME_ROOT_CLASS)) {
+    const hasClass = document.documentElement.classList.contains(AMBIENT_CHROME_ROOT_CLASS);
+    if (active !== hasClass || (active && !ambientChromeListeners) || (!active && ambientChromeListeners)) {
       try {
         if (active) {
           document.documentElement.classList.add(AMBIENT_CHROME_ROOT_CLASS);
@@ -16874,6 +17072,12 @@
     } else if (active) {
       ambientChromeSyncState();
     }
+  }
+  function bridgeAmbientDeskChromeField(bridgeState) {
+    const on = ambientDeskChromeEnabled(bridgeState);
+    ambientChromeCap = on;
+    ambientChromeSyncLookObserver(on);
+    syncAmbientDeskChromeActive();
     return on || state.codex?.ambientDeskChromeUi !== undefined ? { ambientDeskChromeUi: on } : {};
   }
   // EGD-DESIGN-V9-AMBIENTCHROME-JS-END
@@ -16882,17 +17086,43 @@
   // (browser masked snapshot or accent wireframe, chat bubble rhythm + last line, memo paper + 2 lines,
   // terminal dark screen + prompt outline, unified restore card), buffered LOD transitions,
   // and fail-closed sensitive page protection via EGDeskScreenshotMask.
+  let zoomLandmarksCap = false;
   let zoomLandmarksMaskMod = null;
   let zoomLandmarksCache = null;
+  let zoomLandmarksLookObserver = null;
+  let zoomLandmarksLastLook = null;
   const zoomLandmarksInFlight = new Set();
   const zoomLandmarksSensitiveUrls = new Map();
   const zoomLandmarksNavGen = new Map();
   const zoomLandmarksTrackedEntries = new Set();
   const zoomLandmarksTrackedHeads = new Set();
   function zoomContentLandmarksOn() {
-    return state.codex?.zoomContentLandmarksUi === true
+    return zoomLandmarksCap === true
       && typeof designVirtualWatch !== 'undefined'
       && designVirtualWatch?.isOn?.() === true;
+  }
+  function zoomLandmarksSyncLookObserver(enabled) {
+    if (!enabled) {
+      if (zoomLandmarksLookObserver) {
+        try { zoomLandmarksLookObserver.disconnect(); } catch {}
+        zoomLandmarksLookObserver = null;
+      }
+      zoomLandmarksLastLook = null;
+      return;
+    }
+    zoomLandmarksLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    if (zoomLandmarksLookObserver) return;
+    const MO = window?.MutationObserver || globalThis.MutationObserver;
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      zoomLandmarksLookObserver = new MO(() => {
+        const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+        if (nextLook === zoomLandmarksLastLook) return;
+        zoomLandmarksLastLook = nextLook;
+        syncZoomContentLandmarksActive();
+      });
+      zoomLandmarksLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch { zoomLandmarksLookObserver = null; }
   }
   function zoomLandmarksMaskModule() {
     if (zoomLandmarksMaskMod) return zoomLandmarksMaskMod;
@@ -17565,43 +17795,48 @@
       return true;
     } catch { return false; }
   }
+  function syncZoomContentLandmarksActive() {
+    const active = zoomContentLandmarksOn();
+    const hasClass = document.documentElement.classList.contains(SurfaceState.ZOOM_LANDMARK_ROOT_CLASS);
+    if (active === hasClass && Boolean(state.zoomContentLandmarks) === active) return;
+    try {
+      if (active) {
+        document.documentElement.classList.add(SurfaceState.ZOOM_LANDMARK_ROOT_CLASS);
+        state.zoomContentLandmarks = {
+          isOn: zoomContentLandmarksOn,
+          cacheSize: () => zoomLandmarksCache?.size?.() || 0,
+          purgeCard: id => {
+            zoomLandmarksSensitiveUrls.delete(id);
+            return zoomLandmarksCache?.purge?.(id) === true;
+          },
+          clearAll: () => zoomLandmarksClearAll(),
+          modelFor: card => {
+            if (!card) return null;
+            const entry = {
+              card,
+              kind: card.dataset?.deskWindowKind
+                || (card.classList?.contains?.('egd-chat-card') ? 'chat'
+                  : card.classList?.contains?.('egd-terminal-card') ? 'terminal'
+                    : card.classList?.contains?.('egd-settings-card') ? 'settings' : 'view'),
+              titleNode: card.querySelector?.('.egd-card-page-title, .egd-chat-card-title, .egd-file-card-title, .egd-terminal-title, .egd-settings-title, .egd-ontology-title, .egd-result-card-title, .egd-memo-title, strong'),
+            };
+            return SurfaceState.buildCardLandmarkModel(zoomLandmarksExtractInput(entry));
+          },
+        };
+      } else {
+        document.documentElement.classList.remove(SurfaceState.ZOOM_LANDMARK_ROOT_CLASS);
+        zoomLandmarksClearAll();
+        delete state.zoomContentLandmarks;
+      }
+      state.refreshSemanticProjections?.();
+    } catch { /* display only */ }
+  }
   function bridgeZoomContentLandmarksField(bridgeState) {
     const on = typeof SurfaceState?.zoomContentLandmarksEnabled === 'function'
       && SurfaceState.zoomContentLandmarksEnabled(bridgeState);
-    const prev = state.codex?.zoomContentLandmarksUi === true;
-    if (on !== prev) {
-      try {
-        if (on) {
-          document.documentElement.classList.add(SurfaceState.ZOOM_LANDMARK_ROOT_CLASS);
-          state.zoomContentLandmarks = {
-            isOn: zoomContentLandmarksOn,
-            cacheSize: () => zoomLandmarksCache?.size?.() || 0,
-            purgeCard: id => {
-              zoomLandmarksSensitiveUrls.delete(id);
-              return zoomLandmarksCache?.purge?.(id) === true;
-            },
-            clearAll: () => zoomLandmarksClearAll(),
-            modelFor: card => {
-              if (!card) return null;
-              const entry = {
-                card,
-                kind: card.dataset?.deskWindowKind
-                  || (card.classList?.contains?.('egd-chat-card') ? 'chat'
-                    : card.classList?.contains?.('egd-terminal-card') ? 'terminal'
-                      : card.classList?.contains?.('egd-settings-card') ? 'settings' : 'view'),
-                titleNode: card.querySelector?.('.egd-card-page-title, .egd-chat-card-title, .egd-file-card-title, .egd-terminal-title, .egd-settings-title, .egd-ontology-title, .egd-result-card-title, .egd-memo-title, strong'),
-              };
-              return SurfaceState.buildCardLandmarkModel(zoomLandmarksExtractInput(entry));
-            },
-          };
-        } else {
-          document.documentElement.classList.remove(SurfaceState.ZOOM_LANDMARK_ROOT_CLASS);
-          zoomLandmarksClearAll();
-          delete state.zoomContentLandmarks;
-        }
-        state.refreshSemanticProjections?.();
-      } catch { /* display only */ }
-    }
+    zoomLandmarksCap = on;
+    zoomLandmarksSyncLookObserver(on);
+    syncZoomContentLandmarksActive();
     return on || state.codex?.zoomContentLandmarksUi !== undefined ? { zoomContentLandmarksUi: on } : {};
   }
   // EGD-DESIGN-V9-ZOOMLANDMARKS-JS-END
@@ -22870,6 +23105,7 @@
           ...bridgeProceduresField(bridgeState),
           ...bridgeProcedureTalkField(bridgeState),
           ...bridgeBoardMembershipTalkField(bridgeState),
+          ...bridgeDesignVirtualField(bridgeState),
           ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
           ...(typeof bridgeFlowMapField === 'function' ? bridgeFlowMapField(bridgeState) : {}), // FLOWMAP
@@ -22903,7 +23139,6 @@
           ...bridgeBoardThreadBindField(bridgeState),
           ...bridgeMemoAskTalkField(bridgeState),
           ...bridgeBoardChatRestoreField(bridgeState),
-          ...bridgeDesignVirtualField(bridgeState),
           ...bridgeLooseGridField(bridgeState),
           ...bridgeArrangeGapField(bridgeState),
           ...bridgeQuietEmptyField(bridgeState),
@@ -25446,6 +25681,7 @@
             ...bridgeProceduresField(bridgeState),
           ...bridgeProcedureTalkField(bridgeState),
           ...bridgeBoardMembershipTalkField(bridgeState),
+          ...bridgeDesignVirtualField(bridgeState),
           ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
           ...(typeof bridgeFlowMapField === 'function' ? bridgeFlowMapField(bridgeState) : {}), // FLOWMAP
@@ -25479,7 +25715,6 @@
           ...bridgeBoardThreadBindField(bridgeState),
           ...bridgeMemoAskTalkField(bridgeState),
           ...bridgeBoardChatRestoreField(bridgeState),
-          ...bridgeDesignVirtualField(bridgeState),
           ...bridgeLooseGridField(bridgeState),
           ...bridgeArrangeGapField(bridgeState),
           ...bridgeQuietEmptyField(bridgeState),
@@ -26806,7 +27041,7 @@
   function enterCardFullscreen(card) {
     if (!card || !card.isConnected) return;
     if (state.cardFullscreen && state.cardFullscreen.cardId !== card.id) {
-      exitCardFullscreen();
+      exitCardFullscreen(null, { immediate: true }); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     }
     if (isCardFullscreen(card)) return;
     const hud = document.getElementById('egd-hud');

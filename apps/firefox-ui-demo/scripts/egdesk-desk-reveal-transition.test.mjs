@@ -922,3 +922,172 @@ test('off-path byte-identity (F2a git show B efdb2475 vs pinned implementation c
     'eg-desk-surface.uc.js outside EGDESK_DESK_REVEAL_TRANSITION is byte-identical to B',
   );
 });
+
+test('H9 regression (W1 deskRevealInterceptExit): enterCardFullscreen, moveCameraToMinimapNode (W4 edge dot), and installDeskMinimapPan bypass reveal interception synchronously', () => {
+  const src = readApp('overlay/JS/eg-desk-surface.uc.js');
+  const extractFn = (sig) => {
+    const start = src.indexOf(`  function ${sig}`);
+    assert.ok(start > 0, `function ${sig} exists`);
+    const end = src.indexOf('\n  }\n', start);
+    assert.ok(end > start, `function ${sig} closes`);
+    return src.slice(start, end + 4);
+  };
+  const revealBlock = src.match(/\/\/ EGD-DESIGN-V9-DESKREVEAL-JS-BEGIN[\s\S]*?\/\/ EGD-DESIGN-V9-DESKREVEAL-JS-END/)?.[0];
+  assert.ok(revealBlock, 'W1 JS section exists');
+
+  const makeCard = (id, rect) => {
+    const classes = new Set(['egd-canvas-card', 'egd-browser-card']);
+    return {
+      id,
+      isConnected: true,
+      style: { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px`, zIndex: '1' },
+      classList: {
+        add: c => classes.add(c),
+        remove: c => classes.delete(c),
+        contains: c => classes.has(c),
+      },
+      querySelector: () => null,
+      classes,
+    };
+  };
+
+  const cardA = makeCard('card-a', { left: 100, top: 80, width: 640, height: 420 });
+  const cardB = makeCard('card-b', { left: 2200, top: 1400, width: 640, height: 420 });
+  const cards = new Map([[cardA.id, cardA], [cardB.id, cardB]]);
+  const rootClasses = new Set();
+  const rootProps = new Map();
+  const rootEl = {
+    classList: {
+      add: c => rootClasses.add(c),
+      remove: c => rootClasses.delete(c),
+      contains: c => rootClasses.has(c),
+    },
+    style: {
+      setProperty: (k, v) => rootProps.set(k, v),
+      removeProperty: k => rootProps.delete(k),
+    },
+  };
+  let now = 2000;
+  let nextId = 1;
+  const rafs = new Map();
+  const timers = new Map();
+  const windowObj = {
+    innerWidth: 1280,
+    innerHeight: 776,
+    requestAnimationFrame: fn => { const id = nextId++; rafs.set(id, fn); return id; },
+    cancelAnimationFrame: id => { rafs.delete(id); },
+    setTimeout: (fn, ms) => { const id = nextId++; timers.set(id, { fn, at: now + ms }); return id; },
+    clearTimeout: id => { timers.delete(id); },
+  };
+  const panCalls = [];
+  const state = {
+    pan: { x: 40, y: 20 },
+    panTarget: { x: 40, y: 20 },
+    zoom: 0.75,
+    zoomTarget: 0.75,
+    surface: { initialBrowserFocus: false, browserCardId: cardA.id },
+    cardFullscreen: null,
+    cardFocusIntent: cardA.id,
+    canvasUserCameraRevision: 0,
+    setCanvasViewportTarget(next) {
+      if (next.pan) { state.pan = { ...next.pan }; state.panTarget = { ...next.pan }; }
+      if (Number.isFinite(next.zoom)) { state.zoom = next.zoom; state.zoomTarget = next.zoom; }
+    },
+    setCanvasPanTarget(pan) {
+      panCalls.push({ ...pan });
+      state.pan = { ...pan };
+      state.panTarget = { ...pan };
+    },
+    rememberCanvasReturnView() {},
+  };
+  const documentObj = {
+    documentElement: rootEl,
+    getElementById: id => cards.get(id) || null,
+  };
+  const getCardRect = c => ({ left: c.style.left, top: c.style.top, width: c.style.width, height: c.style.height });
+  const applyCardRect = (c, r) => { c.style.left = r.left; c.style.top = r.top; c.style.width = r.width; c.style.height = r.height; };
+  const persistentEntityGeometry = c => ({
+    x: Number.parseFloat(c.style.left) || 0,
+    y: Number.parseFloat(c.style.top) || 0,
+    width: Number.parseFloat(c.style.width) || 640,
+    height: Number.parseFloat(c.style.height) || 420,
+  });
+
+  let cardZ = 10;
+  const compiled = compileFunction(
+    `${revealBlock}
+    let cardZ = 10;
+    function isCardFullscreen(c) { return !!c && state.cardFullscreen?.cardId === c.id; }
+    ${extractFn('moveCameraToMinimapNode(node)')}
+    ${extractFn('enterCardFullscreen(card)')}
+    ${extractFn('exitCardFullscreen(card = null, options = {})')}
+    return { bridgeDeskRevealTransitionField, enterCardFullscreen, exitCardFullscreen, moveCameraToMinimapNode, deskRevealInterceptExit };`,
+    [
+      'ChromeUtils', 'console', 'TAG', 'window', 'document', 'state', 'FirstRun', 'SurfaceState',
+      'persistentEntityGeometry', 'prefersReducedMotion', 'designVirtualWatch', 'scheduleDeskSessionSave',
+      'syncStartPageDeskEntry', 'ZOOM_MIN', 'ZOOM_MAX', 'performance', 'getCardRect', 'applyCardRect',
+      'setActiveEntity', 'setHudPresentationHidden', 'closeDeskMinimap', 'syncCardFullscreenLayout',
+      'syncViewportAgendaRail', 'restoreHudAfterCardFullscreen', 'toggleDeskMinimap', 'safeViewportRect',
+    ],
+  )(
+    { importESModule: () => DeskReveal }, console, '[test]', windowObj, documentObj, state, FirstRun, SurfaceState,
+    persistentEntityGeometry, () => false, { isOn: () => true }, () => {},
+    () => {}, 0.01, 4, { now: () => now }, getCardRect, applyCardRect,
+    () => {}, () => {}, () => {}, () => {
+      if (state.cardFullscreen?.cardId === cardA.id) { cardA.style.left = '0px'; cardA.style.top = '0px'; state.zoom = 1; state.pan = { x: 0, y: 0 }; }
+      if (state.cardFullscreen?.cardId === cardB.id) { cardB.style.left = '0px'; cardB.style.top = '0px'; state.zoom = 1; state.pan = { x: 0, y: 0 }; }
+    },
+    () => {}, () => {}, () => {}, () => ({ left: 0, top: 0, right: 1280, bottom: 776, width: 1280, height: 776 }),
+  );
+
+  compiled.bridgeDeskRevealTransitionField({ capabilities: { deskRevealTransition: true } });
+
+  // 1. Focus cardA, then switch directly to cardB via enterCardFullscreen(cardB):
+  // cardA must lose .egd-card-fullscreen, restore its rect, and schedule zero 280ms reveal rAF.
+  compiled.enterCardFullscreen(cardA);
+  assert.equal(state.cardFullscreen?.cardId, cardA.id);
+  assert.equal(state.cardFullscreen?.mode, 'focus');
+  assert.equal(cardA.classes.has('egd-card-fullscreen'), true);
+  assert.equal(cardA.style.left, '0px');
+
+  state.cardFocusIntent = cardB.id;
+  compiled.enterCardFullscreen(cardB);
+  assert.equal(cardA.classes.has('egd-card-fullscreen'), false, 'cardA must not stay stuck in .egd-card-fullscreen');
+  assert.equal(cardA.style.left, '100px', 'cardA rect restored');
+  assert.equal(state.cardFullscreen?.cardId, cardB.id);
+  assert.equal(cardB.classes.has('egd-card-fullscreen'), true);
+  assert.equal(rafs.size, 0, 'no 280ms reveal rAF scheduled on synchronous fullscreen switch');
+  assert.equal(state.cardFullscreen.previousCamera.zoom, 0.75, 'cardB inherits restored desk zoom, not cardA focus zoom');
+
+  // 2. While cardA is in focus view, clicking off-screen W4 edge dot / minimap target cardB (moveCameraToMinimapNode):
+  // exits cardA synchronously and moves camera to off-screen cardB without 280ms hijack back to cardA.
+  state.cardFocusIntent = cardA.id;
+  compiled.enterCardFullscreen(cardA);
+  assert.equal(state.cardFullscreen?.cardId, cardA.id);
+  panCalls.length = 0;
+  compiled.moveCameraToMinimapNode(cardB);
+  assert.equal(state.cardFullscreen, null, 'cardA focus exited synchronously');
+  assert.equal(cardA.classes.has('egd-card-fullscreen'), false, 'cardA lost .egd-card-fullscreen');
+  assert.equal(cardA.style.left, '100px', 'cardA rect restored');
+  assert.equal(rafs.size, 0, 'no W1 rAF animation hijacks camera after minimap/edge-dot jump');
+  assert.ok(panCalls.length >= 1, 'camera panned to off-screen target cardB');
+  const settledPan = { ...state.panTarget };
+  for (let i = 0; i < 20; i += 1) {
+    now += 20;
+    const batch = [...rafs.entries()];
+    rafs.clear();
+    for (const [, fn] of batch) fn(now);
+  }
+  assert.deepEqual(state.panTarget, settledPan, 'camera stays on cardB and is never pulled back to cardA');
+
+  // 3. Normal exitCardFullscreen() (without immediate:true) still intercepts focus exit for smooth W1 reveal.
+  state.cardFocusIntent = cardA.id;
+  compiled.enterCardFullscreen(cardA);
+  assert.equal(state.cardFullscreen?.cardId, cardA.id);
+  assert.equal(compiled.exitCardFullscreen(), true);
+  assert.ok(rafs.size > 0, 'normal focus exit still triggers W1 animated reveal');
+
+  // 4. installDeskMinimapPan passes { immediate: true } to exitCardFullscreen as well.
+  const panSrc = extractFn('installDeskMinimapPan(panel)');
+  assert.match(panSrc, /exitCardFullscreen\(null,\s*\{\s*immediate:\s*true\s*\}\)/);
+});

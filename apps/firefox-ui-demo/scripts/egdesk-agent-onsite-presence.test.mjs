@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { compileFunction } from 'node:vm';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as AgentOn from '../overlay/resources/EGDeskAgentOn.sys.mjs';
 import * as Attention from '../overlay/resources/surface/EGDeskSurfaceAttention.mjs';
@@ -16,6 +17,8 @@ const BASE_COMMIT = '252a8f5799a897c5ce46c6b396e20fa447ab9bbb';
 const CANDIDATE_COMMIT = 'bac8116d6fa2558da8c5699c175b084c5643b4f1';
 const F2B_BASE_COMMIT = 'efdb2475efe85d0194115fe0860043e12aa27730';
 const F2B_CANDIDATE_COMMIT = '6a03b4322c55a1679eb0bfd0a8724b5cc9f6fc40';
+const R1_FIX_BASE_COMMIT = '64653080b6300c57be7c8506447d34c18f6751fa';
+const R1_FIX_CANDIDATE_COMMIT = '3c32cdffe2441a47c4543f572acc540d72b32925';
 
 const ev = (event, runId, details = {}) => ({ v: 2, event, runId, details });
 
@@ -870,4 +873,373 @@ test('C3 regression: W4 border selectors beat designVirtual V9-STATESHAPE specif
   assert.equal(legacyCard.children.length, 0, 'legacy .egd-agent-on mark removed when onsite presence is active');
   assert.equal(legacyCtrl.sync(legacyCard, fact), false, 'legacy .egd-agent-on mark is not re-mounted while onsite presence is active');
   assert.equal(legacyCard.children.length, 0);
+});
+
+function compileOnsiteSurfaceHarness(source, { initialLookOn = true } = {}) {
+  const block = source.match(/\/\/ EGD-DESIGN-V9-ONSITEPRESENCE-JS-BEGIN[\s\S]*?\/\/ EGD-DESIGN-V9-ONSITEPRESENCE-JS-END/)?.[0];
+  assert.ok(block, 'W4 JS block exists');
+  const dvFnStart = source.indexOf('  function bridgeDesignVirtualField(bridgeState) {');
+  assert.ok(dvFnStart > 0, 'bridgeDesignVirtualField exists');
+  const dvFnEnd = source.indexOf('\n  }\n', dvFnStart);
+  const dvFn = source.slice(dvFnStart, dvFnEnd + 4);
+
+  let lookOn = initialLookOn;
+  let t = 0;
+  let nextTimer = 1;
+  const timers = new Map();
+  const rootClasses = new Set();
+  if (lookOn) rootClasses.add('egd-design-virtual');
+  const rootWrites = [];
+  const moObservers = [];
+
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; this.active = false; }
+    observe() { this.active = true; moObservers.push(this); }
+    disconnect() { this.active = false; }
+  }
+  const notifyRootClassMutation = () => {
+    for (const obs of [...moObservers]) if (obs.active) obs.cb();
+  };
+
+  const makeEl = (tag, props = {}, ...children) => {
+    const node = fakeNode(props?.id || '', tag);
+    node.isConnected = true;
+    node.hidden = false;
+    node.dataset = { ...(props?.data || {}) };
+    if (props?.class) for (const c of String(props.class).split(/\s+/).filter(Boolean)) node.classes.add(c);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (['id', 'class', 'data'].includes(k) || v == null) continue;
+      node.attrs.set(k, String(v));
+    }
+    node.replaceChildren = (...next) => {
+      node.children = [];
+      for (const ch of next.flat()) {
+        if (ch == null) continue;
+        if (typeof ch === 'object') ch.parent = node;
+        node.children.push(ch);
+      }
+    };
+    node.querySelector = sel => {
+      const m = /^:scope\s*>\s*\.([^\s]+)$/.exec(sel);
+      if (m) return node.children.find(c => c?.classList?.contains?.(m[1])) || null;
+      return null;
+    };
+    for (const ch of children.flat()) {
+      if (ch == null) continue;
+      if (typeof ch === 'object') ch.parent = node;
+      node.children.push(ch);
+    }
+    return node;
+  };
+
+  const cards = [];
+  const byId = new Map();
+  const registerCard = (id, kindClass, extra = {}) => {
+    const card = makeEl('div', { id, class: `egd-canvas-card ${kindClass}`, data: extra.data || {} });
+    if (extra.hidden) card.hidden = true;
+    cards.push(card);
+    byId.set(id, card);
+    return card;
+  };
+
+  const documentObj = {
+    documentElement: {
+      classList: {
+        contains: c => rootClasses.has(c),
+        add: c => { rootWrites.push(`add:${c}`); rootClasses.add(c); notifyRootClassMutation(); },
+        remove: c => { rootWrites.push(`rem:${c}`); rootClasses.delete(c); notifyRootClassMutation(); },
+      },
+    },
+    getElementById: id => byId.get(id) || null,
+    querySelectorAll: sel => {
+      if (sel === '.egd-terminal-card') return cards.filter(c => c.classList.contains('egd-terminal-card'));
+      if (sel === '.egd-canvas-card') return [...cards];
+      return [];
+    },
+  };
+  let edgeRefreshes = 0;
+  let noticeRenders = 0;
+  const state = {
+    activeEntityId: null,
+    boards: { projections: {} },
+    codex: {
+      connected: true,
+      activeThreadId: 't1',
+      chatCardEntityId: null,
+      threads: [
+        { id: 't1', title: 'Thread 1' },
+        { id: 't2', title: 'Thread 2' },
+      ],
+      chatProtocol: { runs: {} },
+    },
+    refreshCanvasEdgeDots: () => { edgeRefreshes += 1; },
+  };
+  const designVirtualWatch = {
+    isOn: () => lookOn,
+    setCapability: v => {
+      if (v === false) { lookOn = false; documentObj.documentElement.classList.remove('egd-design-virtual'); }
+      else if (v === true) { lookOn = true; documentObj.documentElement.classList.add('egd-design-virtual'); }
+      return lookOn;
+    },
+  };
+  const windowObj = {
+    MutationObserver: FakeMutationObserver,
+    setTimeout: (fn, ms) => { const id = nextTimer++; timers.set(id, { fn, at: t + ms, ms }); return id; },
+    clearTimeout: id => { timers.delete(id); },
+  };
+  let attentionModel = Attention.noteChatEvent(
+    Attention.emptyAttention(),
+    ev('run.completed', 'pre-done'),
+    { chatVisible: false, agentName: 'Codex' },
+  );
+  const api = compileFunction(
+    `let attentionModel = initAttention;
+    ${dvFn}
+    ${block}
+    return {
+      bridgeDesignVirtualField,
+      bridgeAgentOnsitePresenceField,
+      syncAgentOnsitePresenceActive: typeof syncAgentOnsitePresenceActive === 'function' ? syncAgentOnsitePresenceActive : null,
+      agentOnsitePresenceOn,
+      agentOnsiteChatCardForRun,
+      agentOnsiteTerminalCardsForRun,
+      agentOnsiteChatEvent,
+      agentOnsiteHandleDisconnect,
+      agentOnsiteController,
+      getAttentionModel: () => attentionModel,
+    };`,
+    [
+      'AgentOn', 'SurfaceAttention', 'state', 'document', 'window', 'el', 'designVirtualWatch',
+      'codexMessageAvatarFace', 'attentionAgentNameFor', 'getCodexThreadById', 'codexThreadAgentProfile',
+      'browserToolCardPermission', 'BrowserStepsView', 'codexAgentProfile', 'renderAttentionNotice',
+      'syncAllDeskWindowBoardMetadata', 'initAttention',
+    ],
+  )(
+    AgentOn,
+    Attention,
+    state,
+    documentObj,
+    windowObj,
+    makeEl,
+    designVirtualWatch,
+    (_a, name) => ({ text: String(name || 'A').slice(0, 1), photo: null, toneClass: '' }),
+    run => run?.authorName || 'Codex',
+    (codex, id) => (codex?.threads || []).find(item => item.id === id) || null,
+    () => null,
+    () => 'operate',
+    { normalizeBrowserStep: () => null, browserStepLine: () => null },
+    () => null,
+    () => { noticeRenders += 1; },
+    () => {},
+    attentionModel,
+  );
+  const pass = ms => {
+    t += ms;
+    for (const [id, entry] of [...timers]) {
+      if (entry.at <= t) {
+        timers.delete(id);
+        entry.fn();
+      }
+    }
+  };
+  const setLookViaPref = next => {
+    lookOn = next;
+    if (next) documentObj.documentElement.classList.add('egd-design-virtual');
+    else documentObj.documentElement.classList.remove('egd-design-virtual');
+  };
+  return {
+    api, state, documentObj, rootClasses, rootWrites, registerCard, pass, setLookViaPref, moObservers,
+    edgeRefreshes: () => edgeRefreshes,
+    noticeRenders: () => noticeRenders,
+  };
+}
+
+test('H10 regression (W4 + bridge ordering): bridgeDesignVirtualField precedes W4/W5/W6/S11 at both update sites, gates W4 root class/toast filtering, and resyncs on designVirtualWatch change', () => {
+  const jsSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8').replace(/\r\n/g, '\n');
+
+  // 1. Static ordering check at both bridge state update sites
+  const dvMatches = [...jsSrc.matchAll(/\.\.\.bridgeDesignVirtualField\(bridgeState\),/g)];
+  assert.equal(dvMatches.length, 2, 'exactly 2 bridge state update sites call bridgeDesignVirtualField');
+  for (const name of [
+    'bridgeAgentOnsitePresenceField',
+    'bridgeAmbientDeskChromeField',
+    'bridgeZoomContentLandmarksField',
+    'bridgeProgressiveDisclosureField',
+  ]) {
+    const matches = [...jsSrc.matchAll(new RegExp(`\\? ${name}\\(bridgeState\\)`, 'g'))];
+    assert.equal(matches.length, 2, `${name} called at both update sites`);
+    for (let i = 0; i < 2; i += 1) {
+      assert.ok(dvMatches[i].index < matches[i].index, `site ${i + 1}: bridgeDesignVirtualField runs before ${name}`);
+    }
+  }
+
+  // 2. Runtime: designVirtual starts ON (default), bridge reports { designVirtual: false, agentOnsitePresence: true }
+  const h = compileOnsiteSurfaceHarness(jsSrc, { initialLookOn: true });
+  const bridgeStateOffLook = { capabilities: { designVirtual: false, agentOnsitePresence: true } };
+  h.api.bridgeDesignVirtualField(bridgeStateOffLook);
+  const w4Field = h.api.bridgeAgentOnsitePresenceField(bridgeStateOffLook);
+  Object.assign(h.state.codex, w4Field);
+
+  assert.equal(h.api.agentOnsitePresenceOn(), false, 'W4 stays inactive when designVirtual is false');
+  assert.equal(h.rootClasses.has(AgentOn.AGENT_ONSITE_ROOT_CLASS), false, 'W4 root class is NOT added while designVirtual is off');
+  assert.equal(h.state.agentOnsitePresence, undefined, 'state.agentOnsitePresence is NOT installed while designVirtual is off');
+  assert.equal(Attention.attentionNotice(h.api.getAttentionModel())?.reason, 'finished', 'completion toast is NOT silently swallowed while designVirtual is off');
+
+  // 3. Flipping designVirtual ON at runtime activates W4 and filters lingering finished toast
+  h.setLookViaPref(true);
+  assert.equal(h.api.agentOnsitePresenceOn(), true);
+  assert.equal(h.rootClasses.has(AgentOn.AGENT_ONSITE_ROOT_CLASS), true);
+  assert.ok(h.state.agentOnsitePresence, 'state.agentOnsitePresence installed on look-on transition');
+  assert.equal(Attention.attentionNotice(h.api.getAttentionModel()), null, 'lingering finished toast filtered once W4 is active');
+
+  // 4. Flipping designVirtual OFF at runtime tears down W4 root class, marks, and state handle
+  h.setLookViaPref(false);
+  assert.equal(h.api.agentOnsitePresenceOn(), false);
+  assert.equal(h.rootClasses.has(AgentOn.AGENT_ONSITE_ROOT_CLASS), false);
+  assert.equal(h.state.agentOnsitePresence, undefined);
+
+  // 5. Turning capability off disconnects look observer cleanly
+  h.api.bridgeAgentOnsitePresenceField({ capabilities: {} });
+  assert.equal(h.moObservers.every(o => !o.active), true, 'look observer disconnected when capability turns off');
+});
+
+test('H12 regression (W4 thread switch & terminal binding): Chat working badge and edge trace clear after switching threads, and Terminal cards match and clear cleanly', () => {
+  const jsSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8').replace(/\r\n/g, '\n');
+  const h = compileOnsiteSurfaceHarness(jsSrc, { initialLookOn: true });
+  const chatCard = h.registerCard('egd-chat-card-1', 'egd-chat-card', { data: { projectionId: 'proj-1' } });
+  const termCard = h.registerCard('egd-terminal-card-1', 'egd-terminal-card', { data: { projectionId: 'proj-1' } });
+  const otherTerm = h.registerCard('egd-terminal-card-2', 'egd-terminal-card', { data: { projectionId: 'proj-2' } });
+  h.state.boards.projections['proj-1'] = { id: 'proj-1', boardId: 'board-1' };
+  h.state.boards.projections['proj-2'] = { id: 'proj-2', boardId: 'board-2' };
+  h.state.codex.chatCardEntityId = chatCard.id;
+  h.state.codex.activeThreadId = 't1';
+
+  const onBridge = { capabilities: { designVirtual: true, agentOnsitePresence: true } };
+  h.api.bridgeDesignVirtualField(onBridge);
+  Object.assign(h.state.codex, h.api.bridgeAgentOnsitePresenceField(onBridge));
+
+  // 1. Run r1 starts on Thread 1 with a commandExecution activity
+  const run1 = {
+    runId: 'r1',
+    localThreadId: 't1',
+    status: 'running',
+    authorName: 'Codex',
+    activities: [{ kind: 'commandExecution', status: 'inProgress', title: 'npm test' }],
+  };
+  h.state.codex.chatProtocol.runs.r1 = run1;
+  h.api.agentOnsiteChatEvent(ev('run.started', 'r1'), run1);
+
+  assert.equal(chatCard._agentOnsiteRunId, 'r1', 'Chat card records _agentOnsiteRunId when working');
+  assert.equal(termCard._agentOnsiteRunId, 'r1', 'Same-board Terminal card matches and records _agentOnsiteRunId');
+  assert.equal(otherTerm._agentOnsiteRunId, undefined, 'Unrelated-board Terminal card is not falsely bound');
+  assert.equal(chatCard.children.find(c => c.classList?.contains(AgentOn.AGENT_ONSITE_CLASS))?.getAttribute(AgentOn.AGENT_ONSITE_STATE_ATTR), 'working');
+  assert.equal(termCard.children.find(c => c.classList?.contains(AgentOn.AGENT_ONSITE_CLASS))?.getAttribute(AgentOn.AGENT_ONSITE_STATE_ATTR), 'working');
+  assert.equal(h.api.agentOnsiteController().edgeInfo(chatCard.id)?.state, 'working');
+  assert.equal(h.api.agentOnsiteController().edgeInfo(termCard.id)?.state, 'working');
+
+  // 2. User switches to Thread 2 while r1 is still running
+  h.state.codex.activeThreadId = 't2';
+  assert.equal(h.api.agentOnsiteChatCardForRun(run1, 'r1'), chatCard, 'agentOnsiteChatCardForRun still resolves bound Chat card after thread switch');
+
+  // 3. Run r1 completes (even with empty activities on completion payload): both Chat and Terminal transition out of working and clear!
+  const doneRun1 = { runId: 'r1', localThreadId: 't1', status: 'completed', authorName: 'Codex', activities: [] };
+  h.api.agentOnsiteChatEvent(ev('run.completed', 'r1', { status: 'completed' }), doneRun1);
+  assert.equal(chatCard._agentOnsiteRunId, undefined, 'Chat card unbinds _agentOnsiteRunId after completion');
+  assert.equal(termCard._agentOnsiteRunId, undefined, 'Terminal card unbinds _agentOnsiteRunId after completion');
+  assert.equal(chatCard.children.find(c => c.classList?.contains(AgentOn.AGENT_ONSITE_CLASS))?.getAttribute(AgentOn.AGENT_ONSITE_STATE_ATTR), 'done');
+  assert.equal(termCard.children.find(c => c.classList?.contains(AgentOn.AGENT_ONSITE_CLASS))?.getAttribute(AgentOn.AGENT_ONSITE_STATE_ATTR), 'done');
+
+  h.pass(AgentOn.AGENT_ONSITE_EDGE_MS + 100);
+  assert.equal(chatCard.children.find(c => c.classList?.contains(AgentOn.AGENT_ONSITE_CLASS)), undefined, 'Chat working badge fully cleared after done TTL');
+  assert.equal(termCard.children.find(c => c.classList?.contains(AgentOn.AGENT_ONSITE_CLASS)), undefined, 'Terminal working badge fully cleared after done TTL');
+  assert.equal(h.api.agentOnsiteController().edgeInfo(chatCard.id), null, 'Chat edge trace cleared');
+  assert.equal(h.api.agentOnsiteController().edgeInfo(termCard.id), null, 'Terminal edge trace cleared');
+
+  // 4. Thread switch + failed run (even when run was already pruned from chatProtocol.runs): clears working without sticking
+  h.state.codex.activeThreadId = 't1';
+  const run2 = { runId: 'r2', localThreadId: 't1', status: 'running', authorName: 'Antigravity', activities: [] };
+  h.api.agentOnsiteChatEvent(ev('run.started', 'r2'), run2);
+  assert.equal(chatCard._agentOnsiteRunId, 'r2');
+  h.state.codex.activeThreadId = 't2';
+  h.api.agentOnsiteChatEvent(ev('run.completed', 'r2', { status: 'failed' }), null);
+  assert.equal(chatCard._agentOnsiteRunId, undefined);
+  assert.equal(chatCard.children.find(c => c.classList?.contains(AgentOn.AGENT_ONSITE_CLASS))?.getAttribute(AgentOn.AGENT_ONSITE_STATE_ATTR), 'failed');
+  h.pass(AgentOn.AGENT_ONSITE_STOPPED_MS + 100);
+  assert.equal(chatCard.children.find(c => c.classList?.contains(AgentOn.AGENT_ONSITE_CLASS)), undefined);
+  assert.equal(h.api.agentOnsiteController().edgeInfo(chatCard.id), null);
+
+  // 5. Thread 1 starts r3, user switches to Thread 2 and starts r4: r3 finishing does NOT clobber r4 working state
+  h.state.codex.activeThreadId = 't1';
+  const run3 = { runId: 'r3', localThreadId: 't1', status: 'running', authorName: 'Codex', activities: [] };
+  h.api.agentOnsiteChatEvent(ev('run.started', 'r3'), run3);
+  h.state.codex.activeThreadId = 't2';
+  const run4 = { runId: 'r4', localThreadId: 't2', status: 'running', authorName: 'Antigravity', activities: [] };
+  h.api.agentOnsiteChatEvent(ev('run.started', 'r4'), run4);
+  assert.equal(chatCard._agentOnsiteRunId, 'r4');
+  h.api.agentOnsiteChatEvent(ev('run.completed', 'r3', { status: 'completed' }), { ...run3, status: 'completed' });
+  assert.equal(chatCard._agentOnsiteRunId, 'r4', 'r3 completion does not unbind newer r4');
+  assert.equal(chatCard.children.find(c => c.classList?.contains(AgentOn.AGENT_ONSITE_CLASS))?.getAttribute(AgentOn.AGENT_ONSITE_STATE_ATTR), 'working', 'r4 stays working');
+});
+
+test('R1-fix-ui off-path byte-identity (git show B 64653080 vs pinned implementation commit): all unflagged production bytes and flag-off runtime match B byte-for-byte', async (t) => {
+  if (/^0+$/.test(R1_FIX_CANDIDATE_COMMIT)) return t.skip('R1_FIX_CANDIDATE_COMMIT is pinned right after implementation commit');
+  try {
+    gitShow(R1_FIX_BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+    gitShow(R1_FIX_CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+  } catch {
+    return t.skip(`pinned commits ${R1_FIX_BASE_COMMIT} / ${R1_FIX_CANDIDATE_COMMIT} unavailable`);
+  }
+
+  // 1. Only expected production files changed (no new flags, no CSS or bridge changes)
+  const changedFiles = execFileSync('git', ['diff', '--name-only', R1_FIX_BASE_COMMIT, R1_FIX_CANDIDATE_COMMIT], {
+    cwd: REPO_ROOT, encoding: 'utf8',
+  }).trim().split('\n').filter(Boolean);
+  const prodChanged = changedFiles.filter(f => !f.startsWith('apps/firefox-ui-demo/scripts/')).sort();
+  assert.deepEqual(prodChanged, [
+    'apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js',
+    'apps/firefox-ui-demo/overlay/resources/EGDeskOntologyMapV2.sys.mjs',
+  ]);
+
+  // 2. EGDeskOntologyMapV2.sys.mjs outside EGDESK_ONTOLOGY_HUMAN_MAP is byte-identical to B
+  const stripHumanMap = src => src.replace(/\n\/\/ EGDESK_ONTOLOGY_HUMAN_MAP-BEGIN[\s\S]*?\n\/\/ EGDESK_ONTOLOGY_HUMAN_MAP-END/, '');
+  assert.equal(
+    stripHumanMap(gitShow(R1_FIX_CANDIDATE_COMMIT, 'overlay/resources/EGDeskOntologyMapV2.sys.mjs')),
+    stripHumanMap(gitShow(R1_FIX_BASE_COMMIT, 'overlay/resources/EGDeskOntologyMapV2.sys.mjs')),
+    'EGDeskOntologyMapV2.sys.mjs outside W2 flag block is byte-identical to B',
+  );
+
+  // 3. eg-desk-surface.uc.js outside W1/W4/W5/W6 flag sections + guarded lines is byte-identical to B
+  const normalizeSurfaceOff = src => src
+    .replace(/\n  \/\/ EGD-DESIGN-V9-DESKREVEAL-JS-BEGIN[\s\S]*?\n  \/\/ EGD-DESIGN-V9-DESKREVEAL-JS-END/, '')
+    .replace(/\n  \/\/ EGD-DESIGN-V9-ONSITEPRESENCE-JS-BEGIN[\s\S]*?\n  \/\/ EGD-DESIGN-V9-ONSITEPRESENCE-JS-END/, '')
+    .replace(/\n  \/\/ EGD-DESIGN-V9-AMBIENTCHROME-JS-BEGIN[\s\S]*?\n  \/\/ EGD-DESIGN-V9-AMBIENTCHROME-JS-END/, '')
+    .replace(/\n  \/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-BEGIN[\s\S]*?\n  \/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-END/, '')
+    .replace(/exitCardFullscreen\(null, \{ immediate: true \}\); \/\/ EGDESK_DESK_REVEAL_TRANSITION \(default off\)/g, 'exitCardFullscreen();')
+    .replace(/\n[^\n]*syncAgentOnsitePresenceActive[^\n]*/g, '')
+    .replace(/\n[^\n]*syncAmbientDeskChromeActive[^\n]*/g, '')
+    .replace(/\n[^\n]*syncZoomContentLandmarksActive[^\n]*/g, '')
+    .replace(/\n          \.\.\.bridgeDesignVirtualField\(bridgeState\),/g, '')
+    .replace(/\n    try \{\n      if \(lookBefore !== null && \(designVirtualWatch\?\.isOn\?\.\(\) === true\) !== lookBefore\) \{\n      \}\n    \} catch \{\}/g, '');
+  const baseSurface = gitShow(R1_FIX_BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+  const candSurface = gitShow(R1_FIX_CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+  assert.equal(normalizeSurfaceOff(candSurface), normalizeSurfaceOff(baseSurface), 'eg-desk-surface.uc.js outside W1/W4/W5/W6 is byte-identical to B');
+
+  // 4. Runtime off-path comparison: with all flags OFF, W4 and W2 outputs match B byte-for-byte
+  const runW4Off = src => {
+    const h = compileOnsiteSurfaceHarness(src, { initialLookOn: true });
+    const chatCard = h.registerCard('egd-chat-card-1', 'egd-chat-card');
+    h.state.codex.chatCardEntityId = chatCard.id;
+    const f1 = h.api.bridgeDesignVirtualField({ capabilities: {} });
+    const f2 = h.api.bridgeAgentOnsitePresenceField({ capabilities: {} });
+    h.api.agentOnsiteChatEvent(ev('run.started', 'r-off'), { runId: 'r-off', localThreadId: 't1', status: 'running', authorName: 'Codex' });
+    return JSON.stringify({
+      f1, f2,
+      on: h.api.agentOnsitePresenceOn(),
+      rootClasses: [...h.rootClasses],
+      cardChildren: chatCard.children.length,
+      cardRunId: chatCard._agentOnsiteRunId ?? null,
+      notice: Attention.attentionNotice(h.api.getAttentionModel()),
+    });
+  };
+  assert.equal(runW4Off(candSurface), runW4Off(baseSurface), 'W4 runtime off-path matches B byte-for-byte');
 });

@@ -219,9 +219,9 @@ test('surface: the minimap button works while a View is maximized and marks that
   assert.match(css, /\.egd-minimap-entity-maximized \{/);
   // Choosing another place on the map restores the maximized View first; choosing the View itself keeps it.
   assert.match(functionBody('moveCameraToMinimapNode'),
-    /if \(state\.cardFullscreen && state\.cardFullscreen\.cardId !== node\?\.id\) exitCardFullscreen\(\);\s*const rect = persistentEntityGeometry\(node\)/);
+    /if \(state\.cardFullscreen && state\.cardFullscreen\.cardId !== node\?\.id\) exitCardFullscreen\([^)]*\);[^\n]*\s*const rect = persistentEntityGeometry\(node\)/);
   const pan = functionBody('installDeskMinimapPan');
-  assert.match(pan, /const setFromEvent = \(ev\) => \{\s*if \(state\.cardFullscreen\) \{[^}]*exitCardFullscreen\(\);\s*if \(drag\) drag\.mode = 'center';/);
+  assert.match(pan, /const setFromEvent = \(ev\) => \{\s*if \(state\.cardFullscreen\) \{[^}]*exitCardFullscreen\([^)]*\);[^\n]*\s*if \(drag\) drag\.mode = 'center';/);
 });
 
 test('surface: the right edge strip is not offered when Chat lives on the Canvas, and the Browser menu offers focus view', () => {

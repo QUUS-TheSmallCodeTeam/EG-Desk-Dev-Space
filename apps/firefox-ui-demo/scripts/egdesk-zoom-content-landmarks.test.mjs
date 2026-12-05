@@ -1081,3 +1081,63 @@ test('W6-overlap-fix off-path byte-identity (git show 15bea1cb vs pinned impleme
 
   assert.equal(await runOffSide(candDir, candSurface), await runOffSide(baseDir, baseSurface));
 });
+
+test('H10 regression (W6 x designVirtualWatch): W6 gates root class and state on designVirtualWatch.isOn() and cleans up on runtime toggle', () => {
+  const surfaceSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8').replace(/\r\n/g, '\n');
+  const dvIdx = [...surfaceSrc.matchAll(/\.\.\.bridgeDesignVirtualField\(bridgeState\),/g)].map(m => m.index);
+  const w6Idx = [...surfaceSrc.matchAll(/\? bridgeZoomContentLandmarksField\(bridgeState\)/g)].map(m => m.index);
+  assert.equal(dvIdx.length, 2);
+  assert.equal(w6Idx.length, 2);
+  for (let i = 0; i < 2; i += 1) {
+    assert.ok(dvIdx[i] < w6Idx[i], `site ${i + 1}: bridgeDesignVirtualField runs before bridgeZoomContentLandmarksField`);
+  }
+
+  // Look OFF + capability ON: zero root class, zero state.zoomContentLandmarks, zero refreshes
+  const offLook = makeDomHarness({ flagOn: false, lookOn: false, surfaceSource: surfaceSrc });
+  const field = offLook.applyCapability(true);
+  assert.deepEqual(field, { zoomContentLandmarksUi: true });
+  assert.equal(offLook.api.zoomContentLandmarksOn(), false);
+  assert.equal(offLook.rootClasses.has(SurfaceState.ZOOM_LANDMARK_ROOT_CLASS), false, 'W6 root class is NOT added when designVirtual is off');
+  assert.equal(offLook.state.zoomContentLandmarks, undefined, 'state.zoomContentLandmarks is NOT installed when designVirtual is off');
+  assert.equal(offLook.refreshes(), 0, 'no projection refresh when designVirtual is off');
+
+  // Look ON -> toggle OFF via capability re-sync cleans up root class and state handle
+  let liveLook = true;
+  const rootClasses = new Set(['egd-design-virtual']);
+  const observers = [];
+  class FakeMO {
+    constructor(cb) { this.cb = cb; this.active = false; }
+    observe() { this.active = true; observers.push(this); }
+    disconnect() { this.active = false; }
+  }
+  const jsBlock = surfaceSrc.match(/\/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-BEGIN[\s\S]*?\/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-END/)?.[0];
+  let refreshes = 0;
+  const state = { codex: {}, refreshSemanticProjections: () => { refreshes += 1; } };
+  const doc = {
+    documentElement: {
+      classList: {
+        add: c => { rootClasses.add(c); for (const o of observers) if (o.active) o.cb(); },
+        remove: c => { rootClasses.delete(c); for (const o of observers) if (o.active) o.cb(); },
+        contains: c => rootClasses.has(c),
+      },
+    },
+    getElementById: () => null,
+  };
+  const win = { MutationObserver: FakeMO, setTimeout: () => 1, clearTimeout: () => {} };
+  const api = compileFunction(
+    `${jsBlock}\nreturn { bridgeZoomContentLandmarksField, zoomContentLandmarksOn, syncZoomContentLandmarksActive };`,
+    ['state', 'document', 'window', 'el', 'deskIcon', 'SurfaceState', 'ScreenshotMask', 'designVirtualWatch', 'prefersReducedMotion', 'BROWSER_AGENT_ACTOR_NAME', 'ensureBrowserAgentActor', 'ChromeUtils', 'console', 'TAG'],
+  )(state, doc, win, () => ({}), () => ({}), SurfaceState, ScreenshotMask, { isOn: () => liveLook }, () => false, 'Actor', () => true, { importESModule: () => ScreenshotMask }, { warn() {} }, 'test');
+
+  Object.assign(state.codex, api.bridgeZoomContentLandmarksField({ capabilities: { zoomContentLandmarks: true } }));
+  assert.equal(api.zoomContentLandmarksOn(), true);
+  assert.equal(rootClasses.has(SurfaceState.ZOOM_LANDMARK_ROOT_CLASS), true);
+  assert.ok(state.zoomContentLandmarks);
+
+  liveLook = false;
+  doc.documentElement.classList.remove('egd-design-virtual');
+  assert.equal(api.zoomContentLandmarksOn(), false);
+  assert.equal(rootClasses.has(SurfaceState.ZOOM_LANDMARK_ROOT_CLASS), false, 'W6 root class removed on designVirtual off');
+  assert.equal(state.zoomContentLandmarks, undefined, 'state.zoomContentLandmarks removed on designVirtual off');
+  assert.ok(refreshes >= 2);
+});
