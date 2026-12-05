@@ -235,6 +235,7 @@ export function createEgdeskReadOnlyCardReader({
   getScreenSnapshot = () => null,
   listLiveCards = null,
   observeLiveCard = null,
+  onOpaqueLiveCardBlocked = null,
   limits = {},
 } = {}) {
   const L = { ...ANTIGRAVITY_CARD_MCP_LIMITS, ...limits }
@@ -392,6 +393,9 @@ export function createEgdeskReadOnlyCardReader({
       // Pre-call opaque/non-http block: never invoke live DOM observation on
       // auth-opaque pages (isAuthOpaqueUrl / accounts.google.com) or non-http(s) URLs.
       if (deskType === 'browser' && (deskUrlInfo.opaque || (typeof observeLiveCard === 'function' && deskUrlInfo.nonHttp))) {
+        if (typeof onOpaqueLiveCardBlocked === 'function') {
+          try { onOpaqueLiveCardBlocked(id, ctx) } catch {}
+        }
         return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
       }
 

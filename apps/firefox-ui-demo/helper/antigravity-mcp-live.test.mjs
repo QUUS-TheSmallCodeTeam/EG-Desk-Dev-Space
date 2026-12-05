@@ -438,6 +438,7 @@ test('end-to-end live Browser Card observation + pre-call opaque blocking + obse
         { id: 'card-google-auth', type: 'browser', title: 'Google Login', runtimeState: { uri: 'https://accounts.google.com/signin/v2', title: 'Google Login' } },
         { id: 'card-ai-auth', type: 'browser', title: 'Claude Login', runtimeState: { uri: 'https://claude.ai/login', title: 'Claude Login' } },
         { id: 'card-non-http', type: 'browser', title: 'Prefs', runtimeState: { uri: 'about:preferences', title: 'Prefs' } },
+        { id: 'card-desk-opaque-unselected', type: 'browser', title: 'Unselected Auth', runtimeState: { uri: 'https://accounts.google.com/v3/signin', title: 'Unselected Auth' } },
       ],
       memos: [],
       shapes: [],
@@ -518,7 +519,7 @@ test('end-to-end live Browser Card observation + pre-call opaque blocking + obse
       makeBrowserSource({ cardId: 'card-ai-auth', url: 'https://claude.ai/login', title: 'Claude Login', threadId: 'room-live-1' }),
       makeBrowserSource({ cardId: 'card-non-http', url: 'about:preferences', title: 'Prefs', threadId: 'room-live-1' }),
     ],
-    message: `MCP_LIVE_FLOW:${JSON.stringify(['card-live-ok', 'card-desk-unselected', 'card-google-auth', 'card-ai-auth', 'card-non-http'])}`,
+    message: `MCP_LIVE_FLOW:${JSON.stringify(['card-live-ok', 'card-desk-unselected', 'card-google-auth', 'card-ai-auth', 'card-non-http', 'card-desk-opaque-unselected'])}`,
   })
 
   const done = await waitFor(() => {
@@ -558,7 +559,7 @@ test('end-to-end live Browser Card observation + pre-call opaque blocking + obse
   assert.deepEqual(reply.reads['card-desk-unselected'].body.visibleText, [])
 
   // 5. Opaque & non-http(s) cards refused BEFORE any Firefox bind/observe call
-  for (const blockedId of ['card-google-auth', 'card-ai-auth', 'card-non-http']) {
+  for (const blockedId of ['card-google-auth', 'card-ai-auth', 'card-non-http', 'card-desk-opaque-unselected']) {
     assert.equal(reply.reads[blockedId].body.status, 'refused')
     assert.equal(reply.reads[blockedId].body.code, 'BROWSER_CARD_OPAQUE')
     assert.equal(reply.reads[blockedId].body.visibleText, undefined)
@@ -573,12 +574,14 @@ test('end-to-end live Browser Card observation + pre-call opaque blocking + obse
 
   // 7. Observability in /v1/state engines.antigravity.runtime.mcp:
   //    rejected === 0 (resources/list + prompts/list counted under unsupportedMethods === 2)
-  //    live counters present, ZERO leakage of card text/URL/title/credentials
+  //    live counters present (3 explicitly selected opaque/non-http cards counted;
+  //    unselected opaque Desk card stays refused without inflating opaqueBlocked),
+  //    ZERO leakage of card text/URL/title/credentials
   const agyRow = reg.publicEngines().find(e => e.id === 'antigravity')
   assert.equal(agyRow.runtime.mcp.enabled, true)
   assert.equal(agyRow.runtime.mcp.rejected, 0)
   assert.equal(agyRow.runtime.mcp.unsupportedMethods, 2)
-  assert.deepEqual(agyRow.runtime.mcp.live, { enabled: true, observed: 1, opaqueBlocked: 0, failed: 0 })
+  assert.deepEqual(agyRow.runtime.mcp.live, { enabled: true, observed: 1, opaqueBlocked: 3, failed: 0 })
 
   const serializedLogs = logs.join('\n')
   const serializedRuntime = JSON.stringify(agyRow.runtime)

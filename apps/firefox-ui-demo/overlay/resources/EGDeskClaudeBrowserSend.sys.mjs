@@ -14,23 +14,34 @@ export const claudeBrowserCapable = capabilities => Array.isArray(capabilities) 
 // that is checked but not attached (Claude has no resolver path for it, as in any Claude send). Without the capability everything below is exactly what it was.
 export const CLAUDE_BROWSER_MIXED_CAPABILITY = 'claude-browser-mixed'
 export const claudeBrowserMixedCapable = capabilities => Array.isArray(capabilities) && capabilities.includes(CLAUDE_BROWSER_MIXED_CAPABILITY) && capabilities.includes(CLAUDE_BROWSER_CAPABILITY)
+// S10 (flag EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE, default off): /v1/state engines[] exposes
+// runtime.mcp.live.enabled === true on the antigravity row only when ANTIGRAVITY=on, MCP=on, and MCP_LIVE=on.
+export const antigravityLiveBrowserCapable = engines => Array.isArray(engines)
+  && engines.some(row => row?.id === 'antigravity' && row?.runtime?.mcp?.live?.enabled === true)
 // a Browser Card the person selected for this conversation: it goes LIVE (its own binding and grant), never as a capture
 const liveCard = input => isBrowser(input) && input.selectedByUser === true && ['observe', 'interact'].includes(input.browserToolPermission)
+const observeCard = input => isBrowser(input) && input.selectedByUser === true && input.browserToolPermission === 'observe'
 const isBrowser = input => input?.kind === 'browser'
 const operates = input => isBrowser(input) && input.browserToolPermission === 'interact'
 
 /**
- * claudeBrowserSendPlan({ engineId, capable, mixed, selectedInputs, threadInputs, contextPicked, briefingInputs })
+ * claudeBrowserSendPlan({ engineId, capable, mixed, antigravityLive, selectedInputs, threadInputs, contextPicked, briefingInputs })
  *   -> { refuse: boolean, live: boolean, captureInputs: [...] }
  * refuse: the send is refused with the existing CLAUDE_CONTEXT_UNSUPPORTED sentence. live: Browser Cards go as live selected sources (and not as captures).
  * captureInputs: what is captured as immutable context (the Reader's input). Codex also sends explicit operate selections only through its live binding.
  */
-export function claudeBrowserSendPlan({ engineId, capable = false, mixed = false, selectedInputs = [], threadInputs = [], contextPicked = 0, briefingInputs = 0 } = {}) {
+export function claudeBrowserSendPlan({ engineId, capable = false, mixed = false, antigravityLive = false, selectedInputs = [], threadInputs = [], contextPicked = 0, briefingInputs = 0 } = {}) {
   const inputs = Array.isArray(selectedInputs) ? selectedInputs : []
   // An operate chip targets a live Card, not the page at the URL where the person granted it.
   // The send validates and refreshes selectedSources separately; never turn an expired grant into a capture.
   if (engineId === 'codex') return Object.freeze({ refuse: false, live: false,
     captureInputs: inputs.filter(input => !(operates(input) && input.selectedByUser === true)) })
+  if (engineId === 'antigravity') {
+    if (antigravityLive === true && briefingInputs === 0 && inputs.length > 0 && inputs.every(observeCard)) {
+      return Object.freeze({ refuse: false, live: true, captureInputs: Object.freeze([]) })
+    }
+    return Object.freeze({ refuse: false, live: false, captureInputs: inputs })
+  }
   if (engineId !== 'claude') return Object.freeze({ refuse: false, live: false, captureInputs: inputs })
   const operating = (Array.isArray(threadInputs) ? threadInputs : []).some(input => input?.browserToolPermission === 'interact') || inputs.some(operates)
   // today's refusal, unchanged: a picked context source, or a Browser Card granted to operate (as the screen read thread.inputSources)

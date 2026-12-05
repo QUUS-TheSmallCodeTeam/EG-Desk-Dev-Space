@@ -386,6 +386,18 @@ export function createAntigravityLiveBrowserObserver({
     }
   }
 
+  function recordOpaqueBlock(cardId, sessionContext = {}) {
+    if (!short(cardId)) return false
+    const entry = resolveEntry(sessionContext)
+    if (!entry) return false
+    const card = entry.cards.get(cardId)
+    if (!card) return false
+    card.opaque = true
+    stats.opaqueBlocked++
+    notify({ kind: 'live_observe', outcome: 'blocked', reason: 'opaque_url' })
+    return true
+  }
+
   async function dispose() {
     if (disposed) return
     disposed = true
@@ -401,6 +413,7 @@ export function createAntigravityLiveBrowserObserver({
     bindTurn,
     listLiveCards,
     observeLiveCard,
+    recordOpaqueBlock,
     dispose,
     activeBindings: () => activeByRunId.size,
     stats: () => ({

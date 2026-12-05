@@ -75,6 +75,7 @@ export function createAntigravityBridgeWiring({
           ...(liveBrowserObserver ? {
             listLiveCards: ctx => liveBrowserObserver.listLiveCards(ctx),
             observeLiveCard: (cardId, ctx) => liveBrowserObserver.observeLiveCard(cardId, ctx),
+            onOpaqueLiveCardBlocked: (cardId, ctx) => liveBrowserObserver.recordOpaqueBlock(cardId, ctx),
           } : {}),
         }),
         ...mcpServerOptions,
