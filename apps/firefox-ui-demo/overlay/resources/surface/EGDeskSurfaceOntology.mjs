@@ -825,7 +825,8 @@ export function createOntologyZone(deps) {
       const humanCard = stage.closest?.('.egd-ontology-card');
       if (humanCard) {
         humanCard.dataset.ontologyMapV2 = 'true';
-        humanCard.dataset.ontologyHumanMap = 'true';
+        if (graph?.mapV2 === true) humanCard.dataset.ontologyHumanMap = 'true';
+        else if (humanCard.dataset?.ontologyHumanMap !== undefined) delete humanCard.dataset.ontologyHumanMap;
         bindMapV2AutoReload(humanCard, v2);
       }
       const worldLoopOn = worldLoopEnabled(mapV2); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -2166,6 +2167,8 @@ export function createOntologyZone(deps) {
 
   function renderOntologyMap(stage, graph, localState) {
     if (graph?.mapV2 === true && typeof renderOntologyMapV2 === 'function' && renderOntologyMapV2(stage, graph, localState)) return;
+    const legacyCard = stage.closest?.('.egd-ontology-card'); // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
+    if (legacyCard?.dataset?.ontologyHumanMap !== undefined) delete legacyCard.dataset.ontologyHumanMap; // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
     const model = getOntologyModel(graph);
     if (!model.snapshots.length) {
       stage.textContent = '';
@@ -3815,11 +3818,12 @@ export function createOntologyZone(deps) {
           : error?.code === 'ONTOLOGY_TOKEN_REQUIRED' || error?.code === 'ONTOLOGY_PROFILE_UNAVAILABLE'
             ? '이 Firefox 프로필의 온톨로지 연결을 확인할 수 없습니다.'
             : '온톨로지 저장소를 불러오지 못했습니다. 저장소와 브리지를 확인해 주세요.';
+        const errorThemed = recordLinks?.humanMapOn?.() === true && card.dataset?.ontologyHumanMap === 'true'; // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
         notice = el('div', {
           class: 'egd-ontology-error', role: 'alert',
           style: { position: 'absolute', inset: 'auto', top: '12px', left: '50%', transform: 'translateX(-50%)', zIndex: '20',
             display: 'flex', gap: '10px', alignItems: 'center', maxWidth: 'min(90%, 620px)', padding: '10px 14px',
-            borderRadius: '8px', background: '#fff8f5', boxShadow: '0 2px 12px rgba(30, 38, 45, 0.18)' },
+            borderRadius: '8px', ...(errorThemed ? {} : { background: '#fff8f5', boxShadow: '0 2px 12px rgba(30, 38, 45, 0.18)' }) },
         }, el('span', {}, message), el('button', { type: 'button', onclick: () => { void loadGraph(); } }, '다시 시도'));
         body.appendChild(notice);
       }

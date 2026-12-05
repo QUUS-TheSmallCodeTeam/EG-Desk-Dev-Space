@@ -12519,6 +12519,23 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 .egd-ontology-card[data-ontology-human-map="true"] .egd-ontology-stage {
   background: var(--egd-surface);
 }
+.egd-ontology-card[data-ontology-human-map="true"] .egd-ontology-error {
+  background: var(--egd-danger-bg);
+  color: var(--egd-danger-ink);
+  border: 1px solid var(--egd-danger-line);
+  box-shadow: var(--egd-shadow);
+}
+.egd-ontology-card[data-ontology-human-map="true"] .egd-ontology-error > span {
+  color: var(--egd-danger-ink);
+}
+.egd-ontology-card[data-ontology-human-map="true"] .egd-ontology-error > button {
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  border: 1px solid var(--egd-danger-line);
+  border-radius: var(--egd-radius-xs);
+  padding: 4px 10px;
+  cursor: pointer;
+}
 .egd-ontology-card[data-ontology-human-map="true"] .egd-ontology-mapv2-layer-virtual > .egd-ontology-mapv2-layer-tag {
   color: color-mix(in srgb, var(--egd-account) 40%, var(--egd-on-surface));
 }
@@ -12968,6 +12985,17 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
     background: var(--egd-surface);
     border: 1px solid var(--egd-outline);
     color: var(--egd-on-surface);
+  }
+  .egd-ontology-card[data-ontology-human-map="true"] .egd-ontology-error {
+    background: var(--egd-surface);
+    color: var(--egd-on-surface);
+    border-color: var(--egd-outline);
+  }
+  .egd-ontology-card[data-ontology-human-map="true"] .egd-ontology-error > span {
+    color: var(--egd-on-surface);
+  }
+  .egd-ontology-card[data-ontology-human-map="true"] .egd-ontology-error > button {
+    border-color: var(--egd-outline);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -15896,10 +15924,22 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 
 :root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-ontology-host {
+  position: relative;
+  flex: 1 1 360px;
+  min-height: 320px;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
   overflow-x: hidden;
   border: 1px solid var(--egd-ud-border-soft);
   border-radius: var(--egd-radius-md);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-ontology-host .egd-ontology-mapv2 {
+  position: relative;
+  inset: auto;
+  flex: 1 1 auto;
+  min-height: 320px;
 }
 
 :root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-ontology-host .egd-ontology-mapv2-body {

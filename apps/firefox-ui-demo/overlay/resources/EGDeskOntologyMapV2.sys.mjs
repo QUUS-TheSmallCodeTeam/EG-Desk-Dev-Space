@@ -429,11 +429,15 @@ function buildSnapshotParts(snapshot, allOccurrences, nodesById, logsByRef, logs
  * Builds the complete power-user debugging view model from a stored ontology graph.
  */
 export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = null } = {}) {
-  const nodes = Array.isArray(graph?.nodes) ? graph.nodes.filter((n) => n && typeof n === 'object') : [];
-  const edges = Array.isArray(graph?.edges) ? graph.edges.filter((e) => e && typeof e === 'object') : [];
-  const snapshots = Array.isArray(graph?.snapshots) ? graph.snapshots.filter((s) => s && typeof s === 'object') : [];
-  const occurrences = Array.isArray(graph?.occurrences) ? graph.occurrences.filter((o) => o && typeof o === 'object') : [];
-  const rawLog = Array.isArray(graph?.membrainLog) ? graph.membrainLog.filter((e) => e && typeof e === 'object') : [];
+  const prohibited = collectProhibitedRecords(graph);
+  const safeGraph = prohibited.ids.size > 0 || prohibited.entries.length > 0
+    ? filterProhibitedGraph(graph, prohibited.ids)
+    : graph;
+  const nodes = Array.isArray(safeGraph?.nodes) ? safeGraph.nodes.filter((n) => n && typeof n === 'object') : [];
+  const edges = Array.isArray(safeGraph?.edges) ? safeGraph.edges.filter((e) => e && typeof e === 'object') : [];
+  const snapshots = Array.isArray(safeGraph?.snapshots) ? safeGraph.snapshots.filter((s) => s && typeof s === 'object') : [];
+  const occurrences = Array.isArray(safeGraph?.occurrences) ? safeGraph.occurrences.filter((o) => o && typeof o === 'object') : [];
+  const rawLog = Array.isArray(safeGraph?.membrainLog) ? safeGraph.membrainLog.filter((e) => e && typeof e === 'object') : [];
 
   const nodesById = new Map(nodes.map((n) => [n.id, n]));
   const snapshotsById = new Map(snapshots.map((s) => [s.snapshotId, s]));
@@ -1512,15 +1516,16 @@ function isProhibitedLogEntry(entry) {
 export function collectProhibitedRecords(graph) {
   const ids = new Set();
   const entries = [];
-  const seenEntryIds = new Set();
-  const addRedacted = (rawId) => {
-    const id = str(rawId);
-    if (id) ids.add(id);
-    const entryId = id || `forbid-${entries.length + 1}`;
-    if (seenEntryIds.has(entryId)) return;
-    seenEntryIds.add(entryId);
+  const seenKeys = new Set();
+  const addRedacted = (rawId, ...extraIds) => {
+    const primary = str(rawId);
+    const all = [primary, ...extraIds.map(str)].filter(Boolean);
+    for (const k of all) ids.add(k);
+    const dedupKey = primary || all[0] || `__anon_${entries.length + 1}`;
+    if (seenKeys.has(dedupKey)) return;
+    seenKeys.add(dedupKey);
     entries.push({
-      id: entryId,
+      id: `forbid-${entries.length + 1}`,
       redacted: true,
       label: ONTOLOGY_WORLD_LOOP_COPY.prohibitedEntryLabel,
     });
@@ -1528,18 +1533,30 @@ export function collectProhibitedRecords(graph) {
   for (const node of Array.isArray(graph?.nodes) ? graph.nodes : []) {
     if (isProhibitedMemoryNode(node)) addRedacted(node.id);
   }
+  for (const snap of Array.isArray(graph?.snapshots) ? graph.snapshots : []) {
+    if (isProhibitedMemoryNode(snap)) addRedacted(snap.snapshotId || snap.id, snap.rootRef);
+  }
+  for (const occ of Array.isArray(graph?.occurrences) ? graph.occurrences : []) {
+    if (isProhibitedMemoryNode(occ)) addRedacted(occ.refId || occ.id);
+  }
   for (const list of [graph?.prohibitions, graph?.doNotRemember, graph?.forbidRules]) {
     if (!Array.isArray(list)) continue;
     for (const item of list) {
       if (typeof item === 'string') addRedacted(item);
-      else if (item && typeof item === 'object') addRedacted(item.factId || item.nodeId || item.targetId || item.id);
+      else if (item && typeof item === 'object') {
+        addRedacted(item.factId || item.nodeId || item.targetId || item.snapshotId || item.refId || item.id);
+      }
     }
   }
   for (const entry of Array.isArray(graph?.membrainLog) ? graph.membrainLog : []) {
     if (!isProhibitedLogEntry(entry)) continue;
     let addedAny = false;
     for (const item of Array.isArray(entry.added) ? entry.added : []) {
-      const k = str(item?.key) || str(item?.record?.id);
+      const k = str(item?.key) || str(item?.record?.id) || str(item?.record?.snapshotId) || str(item?.record?.refId);
+      if (k) { addRedacted(k); addedAny = true; }
+    }
+    for (const item of Array.isArray(entry.changes) ? entry.changes : []) {
+      const k = str(item?.key) || str(item?.record?.id) || str(item?.record?.snapshotId) || str(item?.record?.refId);
       if (k) { addRedacted(k); addedAny = true; }
     }
     if (str(entry.targetId)) { addRedacted(entry.targetId); addedAny = true; }
@@ -1548,23 +1565,131 @@ export function collectProhibitedRecords(graph) {
   return { ids, entries };
 }
 
+function isBlockedMemoryId(blocked, raw) {
+  const s = str(raw);
+  if (!s) return false;
+  if (blocked.has(s)) return true;
+  if (s.startsWith(WORLD_LOOP_ONTOLOGY_PREFIX) && blocked.has(s.slice(WORLD_LOOP_ONTOLOGY_PREFIX.length))) return true;
+  if (s.startsWith(WORLD_LOOP_SNAPSHOT_PREFIX) && blocked.has(s.slice(WORLD_LOOP_SNAPSHOT_PREFIX.length))) return true;
+  if (blocked.has(`${WORLD_LOOP_ONTOLOGY_PREFIX}${s}`)) return true;
+  if (blocked.has(`${WORLD_LOOP_SNAPSHOT_PREFIX}${s}`)) return true;
+  return false;
+}
+
 function filterProhibitedGraph(graph, prohibitedIds) {
   if (!graph || typeof graph !== 'object') return graph;
-  const nodes = (Array.isArray(graph.nodes) ? graph.nodes : [])
-    .filter((n) => n && typeof n === 'object' && !isProhibitedMemoryNode(n) && !prohibitedIds.has(str(n.id)))
-    .map((n) => (str(n.supersededBy) && prohibitedIds.has(str(n.supersededBy))
-      ? { ...n, supersededBy: null }
-      : n));
+  const blocked = new Set();
+  if (prohibitedIds && typeof prohibitedIds[Symbol.iterator] === 'function') {
+    for (const id of prohibitedIds) {
+      const s = str(id);
+      if (s) blocked.add(s);
+    }
+  }
+  const hasBlocked = (...vals) => vals.some((v) => isBlockedMemoryId(blocked, v));
+  const rawNodes = Array.isArray(graph.nodes) ? graph.nodes : [];
+  const nodes = [];
+  for (const n of rawNodes) {
+    if (!n || typeof n !== 'object') continue;
+    if (isProhibitedMemoryNode(n) || hasBlocked(n.id, n.subjectId, n.aboutConceptId, n.partId, n.targetId, n.snapshotId)) {
+      const s = str(n.id);
+      if (s) blocked.add(s);
+      continue;
+    }
+    nodes.push(str(n.supersededBy) && hasBlocked(n.supersededBy) ? { ...n, supersededBy: null } : n);
+  }
+  const rawSnapshots = Array.isArray(graph.snapshots) ? graph.snapshots : [];
+  const snapshots = [];
+  for (const s of rawSnapshots) {
+    if (!s || typeof s !== 'object') continue;
+    if (isProhibitedMemoryNode(s) || hasBlocked(s.snapshotId, s.id, s.subjectId, s.rootRef, s.rootConceptId, s.conceptId)) {
+      for (const dropped of [s.snapshotId, s.id, s.rootRef]) {
+        const k = str(dropped);
+        if (k) blocked.add(k);
+      }
+      continue;
+    }
+    snapshots.push(s);
+  }
+  const rawOccurrences = Array.isArray(graph.occurrences) ? graph.occurrences : [];
+  const occurrences = [];
+  for (const o of rawOccurrences) {
+    if (!o || typeof o !== 'object') continue;
+    if (isProhibitedMemoryNode(o) || hasBlocked(o.refId, o.id, o.conceptId, o.subjectId, o.snapshotId, o.parentRef)) {
+      const k = str(o.refId || o.id);
+      if (k) blocked.add(k);
+      continue;
+    }
+    occurrences.push(o);
+  }
   const edges = (Array.isArray(graph.edges) ? graph.edges : [])
-    .filter((e) => e && typeof e === 'object' && !prohibitedIds.has(str(e.source)) && !prohibitedIds.has(str(e.target)));
+    .filter((e) => e && typeof e === 'object'
+      && !isProhibitedMemoryNode(e)
+      && !hasBlocked(e.id, e.source, e.target, e.sourceRef, e.targetRef, e.subjectId));
+  const logItemTouchesBlocked = (item) => {
+    if (!item || typeof item !== 'object') return false;
+    if (isProhibitedMemoryNode(item) || isProhibitedMemoryNode(item.record) || isProhibitedMemoryNode(item.before) || isProhibitedMemoryNode(item.after)) return true;
+    return hasBlocked(
+      item.key,
+      item.id,
+      item.targetId,
+      item.subjectId,
+      item.aboutConceptId,
+      item.snapshotId,
+      item.factId,
+      item.nodeId,
+      item.refId,
+      item.conceptId,
+      item.record?.id,
+      item.record?.snapshotId,
+      item.record?.refId,
+      item.record?.subjectId,
+      item.record?.conceptId,
+      item.record?.aboutConceptId,
+      item.before?.id,
+      item.before?.snapshotId,
+      item.after?.id,
+      item.after?.snapshotId,
+    );
+  };
   const membrainLog = (Array.isArray(graph.membrainLog) ? graph.membrainLog : [])
     .filter((entry) => {
       if (!entry || typeof entry !== 'object' || isProhibitedLogEntry(entry)) return false;
+      if (hasBlocked(
+        entry.changeId,
+        entry.targetId,
+        entry.aboutConceptId,
+        entry.subjectId,
+        entry.snapshotId,
+        entry.factId,
+        entry.nodeId,
+        entry.refId,
+        entry.conceptId,
+      )) return false;
       const added = Array.isArray(entry.added) ? entry.added : [];
-      if (added.some((item) => prohibitedIds.has(str(item?.key)) || prohibitedIds.has(str(item?.record?.id)) || isProhibitedMemoryNode(item?.record))) return false;
+      if (added.some(logItemTouchesBlocked)) return false;
+      const changes = Array.isArray(entry.changes) ? entry.changes : [];
+      if (changes.some(logItemTouchesBlocked)) return false;
       return true;
     });
-  return { ...graph, nodes, edges, membrainLog };
+  const filteredLint = graph.lint && typeof graph.lint === 'object' && Array.isArray(graph.lint.findings)
+    ? {
+      ...graph.lint,
+      findings: graph.lint.findings.filter((f) => f && typeof f === 'object'
+        && !hasBlocked(f.subject, f.subjectId, f.nodeId, f.factId, f.targetId, f.snapshotId, f.conceptId)),
+    }
+    : undefined;
+  return {
+    ...graph,
+    nodes,
+    edges,
+    snapshots,
+    occurrences,
+    membrainLog,
+    ...(filteredLint ? { lint: filteredLint } : {}),
+    prohibitions: [],
+    doNotRemember: [],
+    forbidRules: [],
+  };
 }
 
 export function isHumanProtectedFact(rawNode, rawLogs = []) {
@@ -1665,7 +1790,7 @@ export function extractUsedMemoriesFromRun(run, { prohibitedIds = null } = {}) {
       if (!kind) kind = 'snapshot';
     }
     if (!nodeId && !snapshotId) continue;
-    if (nodeId && blocked.has(nodeId)) continue;
+    if (isBlockedMemoryId(blocked, nodeId) || isBlockedMemoryId(blocked, snapshotId) || isBlockedMemoryId(blocked, rawId)) continue;
     const dedupKey = nodeId ? `n:${nodeId}` : `s:${snapshotId}`;
     if (seen.has(dedupKey)) continue;
     seen.add(dedupKey);

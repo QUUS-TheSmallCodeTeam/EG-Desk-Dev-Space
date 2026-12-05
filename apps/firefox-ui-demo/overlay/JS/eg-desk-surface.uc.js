@@ -16421,7 +16421,7 @@
       window.setTimeout(() => {
         try {
           for (const card of document.querySelectorAll('.egd-ontology-card')) {
-            if (on) card.dataset.ontologyHumanMap = 'true';
+            if (on && card._ontologyGraph?.mapV2 === true) card.dataset.ontologyHumanMap = 'true';
             else if (card.dataset?.ontologyHumanMap !== undefined) delete card.dataset.ontologyHumanMap;
             if (card._ontologyGraph?.mapV2 === true) card._ontologyRender?.();
           }
@@ -16521,12 +16521,40 @@
       return card;
     } catch { return null; }
   }
+  function ontologyWorldLoopProhibitedIds(mod) {
+    const ids = new Set();
+    const addIds = (list) => {
+      if (!list) return;
+      for (const item of list) {
+        if (typeof item === 'string' && item.trim()) ids.add(item.trim());
+      }
+    };
+    addIds(state.codex?.ontologyProhibitedIds);
+    addIds(state.ontologyProhibitedIds);
+    if (typeof mod?.collectProhibitedRecords === 'function') {
+      const graphs = [];
+      if (state.codex?.ontologyGraph) graphs.push(state.codex.ontologyGraph);
+      if (state.ontologyGraph) graphs.push(state.ontologyGraph);
+      if (typeof document?.querySelectorAll === 'function') {
+        for (const card of document.querySelectorAll('.egd-ontology-card')) {
+          if (card?._ontologyGraph) graphs.push(card._ontologyGraph);
+        }
+      }
+      for (const graph of graphs) {
+        try {
+          addIds(mod.collectProhibitedRecords(graph)?.ids);
+        } catch { /* display only */ }
+      }
+    }
+    return ids;
+  }
   function drawOntologyWorldLoopReceipt({ activeThread, message, messageStack, receiptBlock, after, run } = {}) {
     try {
       if (!ontologyWorldLoopOn() || !messageStack || message?.role !== 'assistant' || !message.answerId || !run) return receiptBlock;
       const mod = ontologyMapV2Module();
       if (!mod || typeof mod.buildUsedMemoryReceipt !== 'function') return receiptBlock;
-      const receipt = mod.buildUsedMemoryReceipt(run);
+      const prohibitedIds = ontologyWorldLoopProhibitedIds(mod);
+      const receipt = mod.buildUsedMemoryReceipt(run, { prohibitedIds });
       if (!receipt) return receiptBlock;
       const linkSpan = el('span', {
         class: 'egd-codex-receipt-link egd-ontology-loop-used-link',
@@ -20342,19 +20370,36 @@
       const sources = Array.isArray(activeThread.inputSources) ? activeThread.inputSources : [];
       for (const src of sources) {
         if (!src || typeof src !== 'object') continue;
-        if (src.kind === 'browser' && engineId === 'claude') {
+        const srcSensitive = src.opaque === true || src.private === true || src.isPrivate === true || src.sensitive === true || src.dataPrivate === true;
+        if (srcSensitive) {
+          excluded.push({
+            id: src.id,
+            kind: src.kind || 'browser',
+            title: null,
+            url: src.sourceRef?.uri,
+            opaque: true,
+            ...(src.private === true ? { private: true } : {}),
+            ...(src.isPrivate === true ? { isPrivate: true } : {}),
+            ...(src.sensitive === true ? { sensitive: true } : {}),
+            ...(src.dataPrivate === true ? { dataPrivate: true } : {}),
+            reason: src.dataPrivate === true ? 'privateDom' : 'opaque',
+          });
+        } else if (src.kind === 'browser' && engineId === 'claude') {
           excluded.push({ id: src.id, kind: 'browser', title: src.label || src.title, url: src.sourceRef?.uri, reason: 'claudeBrowserExcluded' });
         } else if (src.kind === 'browser' && src.selectedByUser !== true) {
           excluded.push({ id: src.id, kind: 'browser', title: src.label || src.title, url: src.sourceRef?.uri, reason: 'unselected' });
-        } else if (src.opaque === true || src.private === true || src.sensitive === true) {
-          excluded.push({ id: src.id, kind: src.kind || 'browser', title: src.label || src.title, url: src.sourceRef?.uri, opaque: true, reason: 'opaque' });
         } else {
           attached.push({ id: src.id, kind: src.kind || 'attachment', title: src.label || src.title, url: src.sourceRef?.uri, detail: src.browserToolPermission || null });
         }
       }
       for (const bi of Array.isArray(activeThread.briefingInputs) ? activeThread.briefingInputs : []) {
         if (!bi || typeof bi !== 'object') continue;
-        attached.push({ id: bi.id, kind: 'attachment', title: bi.label || bi.title, url: bi.sourceRef?.uri });
+        const biSensitive = bi.opaque === true || bi.private === true || bi.isPrivate === true || bi.sensitive === true || bi.dataPrivate === true;
+        if (biSensitive) {
+          excluded.push({ id: bi.id, kind: bi.kind || 'attachment', title: null, url: bi.sourceRef?.uri, opaque: true, ...(bi.dataPrivate === true ? { dataPrivate: true } : {}), reason: bi.dataPrivate === true ? 'privateDom' : 'opaque' });
+        } else {
+          attached.push({ id: bi.id, kind: 'attachment', title: bi.label || bi.title, url: bi.sourceRef?.uri });
+        }
       }
       const runs = Object.values(codex.chatProtocol?.runs || {}).filter(r => r && (r.localThreadId === activeThread.id || (activeThread.conversationId && r.conversationId === activeThread.conversationId)));
       const latestRun = runs.length ? runs[runs.length - 1] : null;
@@ -20377,7 +20422,16 @@
         for (const item of Array.isArray(suggest.items) ? suggest.items : []) {
           if (!item || typeof item !== 'object') continue;
           if (item.excluded || item.rejected) {
-            excluded.push({ id: item.id, kind: item.kind || 'other', title: item.label || item.title, url: item.url, reason: item.reason || 'unselected' });
+            const itemSensitive = item.opaque === true || item.private === true || item.isPrivate === true || item.sensitive === true || item.dataPrivate === true;
+            excluded.push({
+              id: item.id,
+              kind: item.kind || 'other',
+              title: itemSensitive ? null : (item.label || item.title),
+              url: item.url,
+              ...(itemSensitive ? { opaque: true } : {}),
+              ...(item.dataPrivate === true ? { dataPrivate: true } : {}),
+              reason: itemSensitive ? (item.dataPrivate === true ? 'privateDom' : 'opaque') : (item.reason || 'unselected'),
+            });
           }
         }
       }
@@ -41843,6 +41897,7 @@
     };
     const shouldAllowHudScroll = (target) => {
       if (!(target instanceof Element)) return false;
+      if (typeof unifiedDebugDrawerOn === 'function' && unifiedDebugDrawerOn() && target.closest('#egd-unified-debug-drawer')) return true; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
       return !!target.closest('#egd-hud, #egd-codex-activity-panel, #egd-codex-input-panel, #egd-answer-briefing, #egd-zoom-indicator, #egd-dock, #egd-preset-bag, #egd-desk-rail, #egd-desk-minimap');
     };
     const wheelSession = {
