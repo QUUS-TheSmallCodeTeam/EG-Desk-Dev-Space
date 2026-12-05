@@ -164,12 +164,34 @@ export const UNIFIED_DEBUG_DRAWER_COPY = Object.freeze({
 });
 
 const SENSITIVE_KEY_RE = /(?:^|[_.-])(token|secret|password|passwd|pwd|cookie|cookies|authorization|authheader|apikey|api_key|accesstoken|access_token|refreshtoken|refresh_token|oauth|credential|credentials|privatekey|private_key|sessionsecret|session_secret|nonce|x-egdesk-mcp-nonce|bearer|keychain)(?:$|[_.-])/i;
-const INLINE_SECRET_RE = /\b(?:Bearer\s+[A-Za-z0-9._~+/=-]{8,}|(?:sk|pk|rk|whsec|ghp|gho|ghu|ghs|ghr|AIza)[-_A-Za-z0-9]{12,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g;
+const INLINE_SECRET_SOURCE =
+  String.raw`(?:\bBearer\s+[A-Za-z0-9._~+/=-]{8,}` +
+  String.raw`|\bBasic\s+[A-Za-z0-9+/=_-]{6,}` +
+  String.raw`|\bDigest\s+(?:[A-Za-z0-9_.-]+\s*=\s*(?:\\"(?:[^"\\]|\\.)*\\"|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;"]+)(?:\s*,\s*)?)+` +
+  String.raw`|\b(?:sk|pk|rk|whsec|ghp|gho|ghu|ghs|ghr|AIza)[-_A-Za-z0-9]{12,}\b` +
+  String.raw`|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b)`;
+const INLINE_SECRET_RE = new RegExp(INLINE_SECRET_SOURCE, 'gi');
+const INLINE_SECRET_TEST_RE = new RegExp(INLINE_SECRET_SOURCE, 'i');
 const SENSITIVE_PATH_RE = /(?:\/(?:Users|home)\/[^\s"'`,;)]+|[A-Za-z]:\\Users\\[^\s"'`,;)]+|~\/(?:\.gemini|\.codex|\.claude|\.ssh|\.aws|\.config\/[^\s"'`,;)]+)|[^\s"'`,;)]*(?:cookies\.sqlite|credentials\.json|keychain|\.env(?:\.local)?)\b)/gi;
+const SENSITIVE_PATH_TEST_RE = /(?:\/(?:Users|home)\/[^\s"'`,;)]+|[A-Za-z]:\\Users\\[^\s"'`,;)]+|~\/(?:\.gemini|\.codex|\.claude|\.ssh|\.aws|\.config\/[^\s"'`,;)]+)|[^\s"'`,;)]*(?:cookies\.sqlite|credentials\.json|keychain|\.env(?:\.local)?)\b)/i;
 const OPAQUE_HOST_RE = /(?:^|\.)(?:accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com|auth0\.com|okta\.com|appleid\.apple\.com|id\.atlassian\.com|sso\.|signin\.|login\.|auth\.)/i;
 const OPAQUE_PATH_RE = /(?:^|\/)(?:login|signin|sign-in|sign_in|logout|oauth|oauth2|authorize|sso|auth|authenticate|password|passwd|reset-password|2fa|mfa|totp|billing|checkout|payment|payments|wallet|bank|banking|credit-card|account\/security)(?:\.[a-z0-9]{1,6})?(?:\/|$)/i;
 const SENSITIVE_QUERY_KEY_RE = /(?:token|secret|key|auth|code|session|pass|pwd|cookie|sig|signature|nonce|state|credential|jwt|bearer)/i;
-const PRIVATE_MARKER_RE = /(?:\[data-private\]|\[data-sensitive\]|data-private|data-sensitive|BROWSER_CARD_OPAQUE)/gi;
+const SENSITIVE_PATH_SEGMENT_KEY_RE = /^(?:token|tokens|secret|secrets|api[-_]?key|api[-_]?keys|access[-_]?token|refresh[-_]?token|session|sessions|credential|credentials|nonce|bearer|keychain|private[-_]?key)$/i;
+const PRIVATE_MARKER_SOURCE = String.raw`(?:\[data-private\]|\[data-sensitive\]|data-private|data-sensitive|BROWSER_CARD_OPAQUE)`;
+const PRIVATE_MARKER_RE = new RegExp(PRIVATE_MARKER_SOURCE, 'gi');
+const PRIVATE_MARKER_TEST_RE = new RegExp(PRIVATE_MARKER_SOURCE, 'i');
+const SENSITIVE_INLINE_KEY_PATTERN = String.raw`[A-Za-z0-9_.-]*(?:token|secret|password|passwd|pwd|api_?key|cookie|nonce|authorization|credential|bearer|private_?key)[A-Za-z0-9_.-]*`;
+const MULTI_COOKIE_HEADER_RE = /\b((?:set-)?cookies?)\s*[:=]\s*([^\s,;'"`{}[\]]+(?:\s*;\s*(?:[^\s,;'"`{}[\]]+=[^\s,;'"`{}[\]]*|HttpOnly|Secure|Partitioned))+;?)/gi;
+const QUOTED_SENSITIVE_KV_RE = new RegExp(
+  String.raw`(?:\\?["'` + '`' + String.raw`])?(` + SENSITIVE_INLINE_KEY_PATTERN + String.raw`)(?:\\?["'` + '`' + String.raw`])?\s*[:=]\s*(?:\\"(?:[^"\\]|\\.)*\\"|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|` + '`' + String.raw`(?:[^` + '`' + String.raw`\\]|\\.)*` + '`' + String.raw`)`,
+  'gi',
+);
+const AUTH_HEADER_RE = /\b(authorization)\s*[:=]\s*(?:(?:Bearer|Basic)\s+[^\s,;'"`{}[\]]+|Digest\s+(?:[A-Za-z0-9_.-]+\s*=\s*(?:\\"(?:[^"\\]|\\.)*\\"|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;"]+)(?:\s*,\s*)?)+|[A-Za-z][A-Za-z0-9_-]*\s+[^\s,;'"`{}[\]]+)/gi;
+const PLAIN_SENSITIVE_KV_RE = new RegExp(
+  String.raw`(?:\\?["'` + '`' + String.raw`])?(` + SENSITIVE_INLINE_KEY_PATTERN + String.raw`)(?:\\?["'` + '`' + String.raw`])?\s*[:=]\s*([^\s,;'"` + '`' + String.raw`{}[\]]+)`,
+  'gi',
+);
 
 function safeDecode(text) {
   let out = String(text ?? '');
@@ -196,8 +218,7 @@ export function isSensitiveKey(key) {
 
 export function isSensitivePath(text) {
   if (typeof text !== 'string' || !text) return false;
-  SENSITIVE_PATH_RE.lastIndex = 0;
-  return SENSITIVE_PATH_RE.test(text);
+  return SENSITIVE_PATH_TEST_RE.test(text);
 }
 
 export function isOpaqueOrPrivateUrl(rawUrl) {
@@ -218,6 +239,49 @@ export function isOpaqueOrPrivateUrl(rawUrl) {
   }
 }
 
+function sanitizeDebugUrlPathname(rawPathname) {
+  if (typeof rawPathname !== 'string' || !rawPathname) return '';
+  const decoded = safeDecode(rawPathname);
+  const pathMasked = decoded.replace(SENSITIVE_PATH_RE, `/${UNIFIED_DEBUG_DRAWER_COPY.redactedPath}`);
+  const segments = pathMasked.split('/');
+  const out = [];
+  let redactNext = false;
+  for (let i = 0; i < segments.length; i += 1) {
+    let seg = segments[i];
+    if (!seg) {
+      out.push(seg);
+      continue;
+    }
+    if (seg === UNIFIED_DEBUG_DRAWER_COPY.redactedPath) {
+      out.push(seg);
+      redactNext = false;
+      continue;
+    }
+    if (redactNext) {
+      out.push(UNIFIED_DEBUG_DRAWER_COPY.redactedSecret);
+      redactNext = false;
+      continue;
+    }
+    if (INLINE_SECRET_TEST_RE.test(seg)) {
+      out.push(seg.replace(INLINE_SECRET_RE, UNIFIED_DEBUG_DRAWER_COPY.redactedSecret));
+      continue;
+    }
+    if (SENSITIVE_PATH_TEST_RE.test(seg)) {
+      out.push(UNIFIED_DEBUG_DRAWER_COPY.redactedPath);
+      continue;
+    }
+    seg = seg.replace(
+      /(^|[;,:])([A-Za-z0-9_.-]*(?:token|secret|key|auth|session|pass|pwd|cookie|sig|nonce|credential|jwt|bearer)[A-Za-z0-9_.-]*)=([^;,:]+)/gi,
+      (_m, sep, k) => `${sep}${k}=${UNIFIED_DEBUG_DRAWER_COPY.redactedSecret}`,
+    );
+    out.push(seg);
+    if (SENSITIVE_PATH_SEGMENT_KEY_RE.test(seg)) {
+      redactNext = true;
+    }
+  }
+  return out.join('/');
+}
+
 export function sanitizeDebugUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
   const trimmed = rawUrl.trim();
@@ -230,11 +294,11 @@ export function sanitizeDebugUrl(rawUrl) {
     // Strip userinfo, fragment, and sensitive query parameters; never leak credentials.
     const safeParams = [];
     for (const [k, v] of parsed.searchParams.entries()) {
-      if (SENSITIVE_QUERY_KEY_RE.test(k) || INLINE_SECRET_RE.test(v)) continue;
-      INLINE_SECRET_RE.lastIndex = 0;
+      if (SENSITIVE_QUERY_KEY_RE.test(k) || INLINE_SECRET_TEST_RE.test(v) || SENSITIVE_PATH_TEST_RE.test(v)) continue;
       safeParams.push(k);
     }
-    const base = `${parsed.origin}${parsed.pathname}`;
+    const safePath = sanitizeDebugUrlPathname(parsed.pathname);
+    const base = `${parsed.origin}${safePath}`;
     return safeParams.length > 0 ? `${base}?[${safeParams.slice(0, 4).join(',')}]` : base;
   } catch {
     return sanitizeDebugText(trimmed, 160);
@@ -245,19 +309,23 @@ export function sanitizeDebugText(value, maxLen = 200) {
   if (value == null) return '';
   let text = String(value).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
   if (!text) return '';
-  if (PRIVATE_MARKER_RE.test(text)) {
+  if (PRIVATE_MARKER_TEST_RE.test(text)) {
     text = text.replace(PRIVATE_MARKER_RE, UNIFIED_DEBUG_DRAWER_COPY.redactedPrivateItem);
   }
-  text = text.replace(INLINE_SECRET_RE, UNIFIED_DEBUG_DRAWER_COPY.redactedSecret);
-  text = text.replace(SENSITIVE_PATH_RE, UNIFIED_DEBUG_DRAWER_COPY.redactedPath);
-  // Strip any inline URL query/fragment/userinfo secrets inside free text.
+  // Strip any inline URL query/fragment/userinfo/path secrets inside free text.
   text = text.replace(/https?:\/\/[^\s"'`<>)]+/gi, (match) => {
     const cleaned = sanitizeDebugUrl(match);
     return cleaned || UNIFIED_DEBUG_DRAWER_COPY.redactedPrivateItem;
   });
-  // Strip key=value pairs where key looks sensitive.
-  text = text.replace(/\b([A-Za-z0-9_.-]*(?:token|secret|password|passwd|api_?key|cookie|nonce|authorization)[A-Za-z0-9_.-]*)\s*[:=]\s*([^\s,;'"`]+)/gi,
-    (_m, k) => `${k}=${UNIFIED_DEBUG_DRAWER_COPY.redactedSecret}`);
+  // Strip Authorization headers (Bearer / Basic / Digest / custom schemes), multi-cookie headers, and inline secrets first.
+  text = text.replace(AUTH_HEADER_RE, (_m, k) => `${k}=${UNIFIED_DEBUG_DRAWER_COPY.redactedSecret}`);
+  text = text.replace(MULTI_COOKIE_HEADER_RE, (_m, k) => `${k}=${UNIFIED_DEBUG_DRAWER_COPY.redactedSecret}`);
+  text = text.replace(INLINE_SECRET_RE, UNIFIED_DEBUG_DRAWER_COPY.redactedSecret);
+  text = text.replace(SENSITIVE_PATH_RE, UNIFIED_DEBUG_DRAWER_COPY.redactedPath);
+  // Strip quoted or JSON-serialized sensitive key/value pairs (including escaped JSON strings).
+  text = text.replace(QUOTED_SENSITIVE_KV_RE, (_m, k) => `${k}=${UNIFIED_DEBUG_DRAWER_COPY.redactedSecret}`);
+  // Strip plain unquoted key=value / key: value pairs where key looks sensitive.
+  text = text.replace(PLAIN_SENSITIVE_KV_RE, (_m, k) => `${k}=${UNIFIED_DEBUG_DRAWER_COPY.redactedSecret}`);
   if (text.length > maxLen) return `${text.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
   return text;
 }
@@ -516,7 +584,7 @@ export function buildExecutionContextTrace(input = {}) {
 
   for (const raw of Array.isArray(ctx.attached) ? ctx.attached.slice(0, 40) : []) {
     if (!raw || typeof raw !== 'object') continue;
-    const isPrivate = raw.opaque === true || raw.private === true || raw.sensitive === true
+    const isPrivate = raw.opaque === true || raw.private === true || raw.isPrivate === true || raw.sensitive === true
       || raw.dataPrivate === true || isOpaqueOrPrivateUrl(raw.url || raw.uri || raw.sourceRef?.uri);
     if (isPrivate) {
       excluded.push({
@@ -631,7 +699,7 @@ export function buildEngineMcpResourceSection(input = {}) {
     { key: 'calls', label: L.calls, ...formatCountOrUnmeasured(mcpRaw?.calls) },
     { key: 'allowed', label: L.allowed, ...formatCountOrUnmeasured(mcpRaw?.allowed) },
     { key: 'rejected', label: L.rejected, ...formatCountOrUnmeasured(mcpRaw?.rejected) },
-    { key: 'unsupportedMethods', label: L.unsupportedMethods, ...formatCountOrUnmeasured(mcpRaw?.unsupportedMethods ?? (mcpRaw ? 0 : null)) },
+    { key: 'unsupportedMethods', label: L.unsupportedMethods, ...formatCountOrUnmeasured(mcpRaw?.unsupportedMethods) },
     { key: 'authFailed', label: L.authFailed, ...formatCountOrUnmeasured(mcpRaw?.authFailed) },
     { key: 'listCards', label: L.listCards, ...formatCountOrUnmeasured(mcpRaw?.toolCallsByName?.egdesk_list_cards) },
     { key: 'readCard', label: L.readCard, ...formatCountOrUnmeasured(mcpRaw?.toolCallsByName?.egdesk_read_card) },
