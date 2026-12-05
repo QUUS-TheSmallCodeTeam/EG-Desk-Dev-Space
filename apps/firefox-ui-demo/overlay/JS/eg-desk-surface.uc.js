@@ -16926,7 +16926,10 @@
     if (rows.length) {
       return rows.slice(-8).map(row => {
         const role = row.classList?.contains?.('egd-codex-message-row-user') ? 'user' : 'assistant';
-        const body = row.querySelector?.('.egd-codex-message-content, .egd-codex-message-bubble, .egd-codex-message-text') || row;
+        const body = row.querySelector?.('.egd-codex-bubble-content')
+          || row.querySelector?.('.egd-codex-bubble')
+          || row.querySelector?.('.egd-codex-message-content, .egd-codex-message-bubble, .egd-codex-message-text')
+          || row;
         return { role, text: body?.textContent || '' };
       });
     }
