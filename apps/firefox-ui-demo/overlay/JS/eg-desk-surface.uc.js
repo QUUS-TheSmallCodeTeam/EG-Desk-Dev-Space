@@ -16004,10 +16004,12 @@
         if (typeof syncAmbientDeskChromeActive === 'function') syncAmbientDeskChromeActive(); // EGDESK_AMBIENT_DESK_CHROME (default off)
         if (typeof syncZoomContentLandmarksActive === 'function') syncZoomContentLandmarksActive(); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         if (typeof syncProgressiveDisclosureActive === 'function') syncProgressiveDisclosureActive(); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
+        if (typeof syncOntologyWorldLoopActive === 'function') syncOntologyWorldLoopActive(); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         if (typeof syncPlaceObjectOntologyActive === 'function') syncPlaceObjectOntologyActive(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
         if (typeof syncStateTokenUnificationActive === 'function') syncStateTokenUnificationActive(); // EGDESK_STATE_TOKEN_UNIFICATION (default off)
         if (typeof syncCanvasAnswerBriefingActive === 'function') syncCanvasAnswerBriefingActive(); // EGDESK_CANVAS_ANSWER_BRIEFING (default off)
         if (typeof syncUnifiedDebugDrawerActive === 'function') syncUnifiedDebugDrawerActive(); // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
+        if (typeof syncFirstRunCalmOnboardingActive === 'function') syncFirstRunCalmOnboardingActive(); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
         if (typeof syncChatFirstComposerActive === 'function') syncChatFirstComposerActive(); // EGDESK_CHAT_FIRST_COMPOSER (default off)
         if (typeof syncFocusViewQuietChromeActive === 'function') syncFocusViewQuietChromeActive(); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
       }
@@ -16441,22 +16443,81 @@
   // Connects used-memory receipt lines under assistant answers to the W2 human memory card, checks whether
   // recorded source conversations still exist, and hands off talk-based correction/forbid quote context to the
   // open chat composer without moving the camera or changing card placement. Look is read via designVirtualWatch.
+  let ontologyWorldLoopCap = false;
+  let ontologyWorldLoopLookObserver = null;
+  let ontologyWorldLoopLastLook = null;
+  let ontologyWorldLoopUnloadBound = false;
   function ontologyWorldLoopOn() {
-    return state.codex?.ontologyWorldLoopUi === true
+    return (ontologyWorldLoopCap === true || state.codex?.ontologyWorldLoopUi === true)
       && typeof designVirtualWatch !== 'undefined'
       && designVirtualWatch?.isOn?.() === true;
   }
+  function syncOntologyWorldLoopActive() {
+    const active = ontologyWorldLoopOn();
+    try {
+      for (const card of document.querySelectorAll?.('.egd-ontology-card') || []) {
+        if (card._ontologyGraph?.mapV2 === true) card._ontologyRender?.();
+      }
+      if (!active) {
+        for (const row of document.querySelectorAll?.('.egd-ontology-loop-used-row') || []) {
+          const parent = row.parentNode || row.parentElement || null;
+          row.remove?.();
+          if (parent?.classList?.contains?.('egd-codex-receipts')) {
+            const left = parent.children ? parent.children.length : 0;
+            if (left === 0) parent.remove?.();
+            else if (parent.dataset) parent.dataset.count = String(left);
+          }
+        }
+        for (const input of document.querySelectorAll?.('.egd-codex-input') || []) {
+          if (input?.dataset?.memoryLoopAction !== undefined) delete input.dataset.memoryLoopAction;
+          if (input?.dataset?.memoryLoopItem !== undefined) delete input.dataset.memoryLoopItem;
+        }
+      }
+    } catch { /* display only */ }
+    return active;
+  }
+  function ontologyWorldLoopOnUnload() {
+    ontologyWorldLoopUnloadBound = false;
+    ontologyWorldLoopSyncLookObserver(false);
+  }
+  function ontologyWorldLoopSyncLookObserver(enabled) {
+    if (!enabled) {
+      if (ontologyWorldLoopLookObserver) {
+        try { ontologyWorldLoopLookObserver.disconnect(); } catch {}
+        ontologyWorldLoopLookObserver = null;
+      }
+      if (ontologyWorldLoopUnloadBound && typeof window !== 'undefined' && typeof window?.removeEventListener === 'function') {
+        window.removeEventListener('unload', ontologyWorldLoopOnUnload);
+        ontologyWorldLoopUnloadBound = false;
+      }
+      ontologyWorldLoopLastLook = null;
+      return;
+    }
+    ontologyWorldLoopLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    if (!ontologyWorldLoopUnloadBound && typeof window !== 'undefined' && typeof window?.addEventListener === 'function') {
+      window.addEventListener('unload', ontologyWorldLoopOnUnload, { once: true });
+      ontologyWorldLoopUnloadBound = true;
+    }
+    if (ontologyWorldLoopLookObserver) return;
+    const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      ontologyWorldLoopLookObserver = new MO(() => {
+        const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+        if (nextLook === ontologyWorldLoopLastLook) return;
+        ontologyWorldLoopLastLook = nextLook;
+        syncOntologyWorldLoopActive();
+      });
+      ontologyWorldLoopLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch { ontologyWorldLoopLookObserver = null; }
+  }
   function bridgeOntologyWorldLoopField(bridgeState) {
     const on = bridgeState?.capabilities?.ontologyWorldLoop === true;
-    const prev = state.codex?.ontologyWorldLoopUi === true;
+    const prev = ontologyWorldLoopCap === true || state.codex?.ontologyWorldLoopUi === true;
+    ontologyWorldLoopCap = on;
+    ontologyWorldLoopSyncLookObserver(on);
     if (on !== prev) {
-      window.setTimeout(() => {
-        try {
-          for (const card of document.querySelectorAll('.egd-ontology-card')) {
-            if (card._ontologyGraph?.mapV2 === true) card._ontologyRender?.();
-          }
-        } catch { /* display only */ }
-      }, 0);
+      window.setTimeout(() => { syncOntologyWorldLoopActive(); }, 0);
     }
     return on || state.codex?.ontologyWorldLoopUi !== undefined ? { ontologyWorldLoopUi: on } : {};
   }
@@ -17010,11 +17071,49 @@
       const layer = document.getElementById('egd-canvas-layer');
       if (!layer) return [];
       const out = [];
+      const getCS = typeof window?.getComputedStyle === 'function' ? window.getComputedStyle.bind(window) : null;
+      const zoomScale = Number.isFinite(state?.zoom) && state.zoom > 0 ? state.zoom : 1;
       for (const card of layer.querySelectorAll(':scope > .egd-canvas-card')) {
         if (!card.isConnected || card.hidden || card.dataset?.closeState) continue;
         const rect = card.getBoundingClientRect();
         if (!(rect?.width > 0) || !(rect?.height > 0)) continue;
-        out.push({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height });
+        let ext = 0;
+        if (getCS) {
+          try {
+            const cs = getCS(card);
+            if (cs && cs.outlineStyle && cs.outlineStyle !== 'none') {
+              const ow = Number.parseFloat(cs.outlineWidth) || 0;
+              const oo = Number.parseFloat(cs.outlineOffset) || 0;
+              ext = Math.max(0, Math.ceil((ow + Math.max(0, oo)) * zoomScale));
+            }
+          } catch {}
+        }
+        let left = rect.left - ext;
+        let top = rect.top - ext;
+        let right = rect.right + ext;
+        let bottom = rect.bottom + ext;
+        const onsiteTag = card.querySelector?.(':scope > .egd-agent-onsite, :scope > .egd-agent-on')
+          || card.querySelector?.('.egd-agent-onsite');
+        if (onsiteTag && onsiteTag.isConnected !== false && !onsiteTag.hidden) {
+          const tagRect = typeof onsiteTag.getBoundingClientRect === 'function' ? onsiteTag.getBoundingClientRect() : null;
+          if (tagRect && tagRect.width > 0 && tagRect.height > 0) {
+            left = Math.min(left, tagRect.left);
+            top = Math.min(top, tagRect.top);
+            right = Math.max(right, tagRect.right);
+            bottom = Math.max(bottom, tagRect.bottom);
+          } else {
+            top -= Math.ceil(30 * zoomScale);
+          }
+        }
+        out.push({ left, top, right, bottom, width: right - left, height: bottom - top });
+      }
+      for (const head of layer.querySelectorAll?.('.egd-board-region-head') || []) {
+        if (!head.isConnected || head.hidden) continue;
+        const region = head.closest?.('.egd-board-region');
+        if (region && region.hidden) continue;
+        const hr = typeof head.getBoundingClientRect === 'function' ? head.getBoundingClientRect() : null;
+        if (!(hr?.width > 0) || !(hr?.height > 0)) continue;
+        out.push({ left: hr.left, top: hr.top, right: hr.right, bottom: hr.bottom, width: hr.width, height: hr.height });
       }
       return out;
     } catch { return []; }
@@ -18731,17 +18830,18 @@
     }
   }
   function syncProgressiveDisclosureActive(bridgeState = null) {
+    const effectiveBridge = bridgeState || progressiveDisclosureLastBridgeState;
     const active = progressiveDisclosureOn();
     const mod = active || progressiveDisclosureMod ? progressiveDisclosureModule() : null;
     if (active && mod) {
       progressiveDisclosureSyncDebugListener(true);
       const prev = progressiveDisclosureEnsureState(mod);
-      const merged = mod.mergePassiveProgressiveState(prev, progressiveDisclosureCollectSnapshot(mod, bridgeState));
+      const merged = mod.mergePassiveProgressiveState(prev, progressiveDisclosureCollectSnapshot(mod, effectiveBridge));
       if (JSON.stringify(merged) !== JSON.stringify(prev)) {
         progressiveDisclosureState = merged;
         progressiveDisclosureWritePref(mod, merged);
       }
-      if (bridgeState?.engines) progressiveDisclosureSyncEngines(bridgeState.engines);
+      if (effectiveBridge?.engines) progressiveDisclosureSyncEngines(effectiveBridge.engines);
       progressiveDisclosureApplyRoot(mod, true);
       if (typeof firstRunCalmSeedDisclosure === 'function') firstRunCalmSeedDisclosure(mod.evaluateDisclosure(progressiveDisclosureEnsureState(mod))); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
       progressiveDisclosureSyncRecoveryAttention();
@@ -18852,8 +18952,29 @@
     return out;
   }
 
-  function placeOntologyCardDescriptor(view) {
+  function placeOntologyResolveChatCardForSource(source, layer) {
+    if (!source) return null;
+    if (typeof deskPhysicsResolveChatCardForSource === 'function' && layer) {
+      return deskPhysicsResolveChatCardForSource(source, layer);
+    }
+    const host = layer || document.getElementById?.('egd-canvas-layer') || null;
+    if (!host) return null;
+    const chatId = state.codex?.chatCardEntityId;
+    const mainChat = chatId ? document.getElementById?.(chatId) : null;
+    if (mainChat?.isConnected && mainChat.parentNode === host && !mainChat.hidden
+        && !(typeof isCardFullscreen === 'function' && isCardFullscreen(mainChat))) {
+      return mainChat.id;
+    }
+    const firstChat = host.querySelector?.(':scope > .egd-chat-card') || host.querySelector?.('.egd-chat-card');
+    if (firstChat?.id && !firstChat.hidden && !(typeof isCardFullscreen === 'function' && isCardFullscreen(firstChat))) {
+      return firstChat.id;
+    }
+    return null;
+  }
+
+  function placeOntologyCardDescriptor(view, layer = null) {
     if (!view?.id) return null;
+    const hostLayer = layer || document.getElementById?.('egd-canvas-layer') || view.parentNode || null;
     const rect = typeof persistentEntityGeometry === 'function' ? persistentEntityGeometry(view) : null;
     const item = {
       id: view.id,
@@ -18872,6 +18993,10 @@
       }
     }
     if (view._resultRecord) {
+      if (view._resultRecord.source) {
+        const chatCardId = placeOntologyResolveChatCardForSource(view._resultRecord.source, hostLayer);
+        if (chatCardId) item.resultChatCardId = chatCardId;
+      }
       if (Array.isArray(view._resultRecord.artifacts) && view._resultRecord.artifacts.length) {
         item.resultFilePaths = view._resultRecord.artifacts.map(a => a?.target?.path).filter(Boolean);
       }
@@ -18881,12 +19006,32 @@
       if (localRef?.viewId) item.evidenceSourceViewId = localRef.viewId;
       if (localRef?.path) item.evidenceSourcePath = localRef.path;
       if (localRef?.uri) item.evidenceSourceUri = localRef.uri;
+      if (view._inputReference.conversationId || view._inputReference.threadId || view._inputReference.sourceId) {
+        const chatCardId = placeOntologyResolveChatCardForSource(view._inputReference, hostLayer);
+        if (chatCardId) item.evidenceChatCardId = chatCardId;
+      }
     }
     if (view.classList?.contains?.('egd-file-card')) {
       item.filePath = view._fileView?.snapshot?.()?.path || view._fileRecord?.path || view._sourceRef?.path || null;
     }
     if (view.classList?.contains?.('egd-browser-card')) {
       item.browserUri = view._browserState?.uri || view._sourceRef?.uri || null;
+    }
+    if (view.classList?.contains?.('egd-chat-card')) {
+      const viewThreadId = view.dataset?.threadId || view._threadId || state.codex?.activeThreadId || null;
+      const chatThread = (typeof getCodexThreadById === 'function' && viewThreadId
+        ? getCodexThreadById(state.codex, viewThreadId)
+        : (state.codex?.threads || []).find(t => t && t.id === viewThreadId)) || null;
+      if (chatThread) {
+        const attached = [...(chatThread.inputSources || []), ...(chatThread.briefingInputs || [])];
+        const attachedIds = attached.map(s => s?.sourceRef?.viewId).filter(Boolean);
+        if (attachedIds.length) item.chatAttachedViewIds = attachedIds;
+        const paths = attached.map(s => s?.sourceRef?.path).filter(Boolean);
+        for (const msg of (chatThread.messages || []).slice(-20)) {
+          for (const art of (msg?.artifacts || [])) if (art?.target?.path) paths.push(art.target.path);
+        }
+        if (paths.length) item.chatArtifactPaths = paths;
+      }
     }
     if (Array.isArray(view._referencedBoardIds) && view._referencedBoardIds.length) {
       item.referencedBoardIds = view._referencedBoardIds;
@@ -18898,7 +19043,7 @@
     if (!layer?.querySelectorAll) return [];
     return Array.from(layer.querySelectorAll(':scope > .egd-canvas-card'))
       .filter(card => card?.isConnected && card.id && !card.hidden && !card.dataset?.closeState && !(typeof isCardFullscreen === 'function' && isCardFullscreen(card)))
-      .map(placeOntologyCardDescriptor)
+      .map(card => placeOntologyCardDescriptor(card, layer))
       .filter(Boolean);
   }
 
@@ -19230,10 +19375,28 @@
 
     panel.dataset.egdPlaceSwitcher = 'light';
     panel.dataset.egdPlaceChunks = String(model.visibleChunkCount);
+    const findFocusTarget = (selector) => {
+      if (!selector) return null;
+      if (typeof selector === 'function') return selector(panel);
+      if (typeof selector !== 'string') return null;
+      try {
+        const direct = panel.querySelector?.(selector);
+        if (direct) return direct;
+      } catch {}
+      const m = /^\.([A-Za-z0-9_-]+)\[data-([A-Za-z0-9-]+)="([^"]*)"\]$/.exec(selector);
+      if (m && typeof panel.querySelectorAll === 'function') {
+        const [, cls, dataKey, val] = m;
+        const camel = dataKey.replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+        return Array.from(panel.querySelectorAll(`.${cls}`)).find(
+          node => node?.dataset?.[camel] === val || node?.getAttribute?.(`data-${dataKey}`) === val,
+        ) || null;
+      }
+      return null;
+    };
     const rerender = (focusSelector = null) => {
       placeOntologyRenderSwitcher(panel);
       if (focusSelector) {
-        const target = panel.querySelector?.(focusSelector);
+        const target = findFocusTarget(focusSelector);
         target?.focus?.();
         if (focusSelector === '.egd-agenda-switch-search-input' && target?.setSelectionRange) {
           target.setSelectionRange(target.value.length, target.value.length);
@@ -19241,76 +19404,93 @@
       }
     };
     const focusRowAt = idx => {
-      const list = Array.from(panel.querySelectorAll?.('.egd-agenda-switch-row') || []);
+      const list = Array.from(panel.querySelectorAll?.('.egd-place-switch-row-open, .egd-agenda-switch-row-rename') || []);
       if (idx >= 0 && idx < list.length) list[idx]?.focus?.();
     };
 
     const rows = model.rows.map((row, rowIndex) => {
       const rawEntry = entries[rowIndex] || row;
       const expanded = placeOntologyExpandedRowId === row.id;
+      const isRenaming = typeof boardRenamingId !== 'undefined' && boardRenamingId === row.id && typeof buildAgendaRenameField === 'function';
       const archiveAction = !row.joint && typeof BoardLifecycle?.boardArchiveAction === 'function'
         ? BoardLifecycle.boardArchiveAction(rawEntry) : null;
+      const rowOpenBtn = isRenaming
+        ? el('div', { class: 'egd-place-switch-row-open egd-place-switch-row-renaming', data: { agendaId: row.id, boardId: row.id } },
+            el('span', { class: 'egd-agenda-switch-row-dot egd-place-kind-dot', data: { placeKind: row.placeKind }, 'aria-hidden': 'true' }),
+            el('span', { class: 'egd-agenda-switch-row-main' },
+              buildAgendaRenameField(rawEntry),
+              el('span', { class: 'egd-agenda-switch-row-meta' }, row.metaText),
+            ),
+          )
+        : el('button', {
+            type: 'button',
+            class: 'egd-place-switch-row-open',
+            'aria-current': row.current ? 'true' : null,
+            'aria-label': `${row.title} (${row.placeKindLabel})`,
+            data: { agendaId: row.id, boardId: row.id, placeKind: row.placeKind, testid: 'board-open' },
+            onclick: ev => {
+              ev.stopPropagation();
+              switchAgenda(row.id);
+            },
+            onkeydown: ev => {
+              const act = SurfaceState.placeSwitcherKeyAction(ev.key, {
+                index: rowIndex,
+                count: model.rows.length,
+                query: state.agenda?.switcherQuery || '',
+                moreOpen: placeOntologySwitcherMoreOpen,
+                shiftKey: ev.shiftKey,
+                editing: false,
+              });
+              if (act.action === 'none') return;
+              ev.preventDefault();
+              ev.stopPropagation();
+              if (act.action === 'focus-row') focusRowAt(act.index);
+              else if (act.action === 'open') switchAgenda(row.id);
+              else if (act.action === 'rename') beginAgendaRename(row.id);
+              else if (act.action === 'delete') deleteAgenda(row.id);
+              else if (act.action === 'row-menu') {
+                placeOntologyExpandedRowId = expanded ? null : row.id;
+                rerender(`.egd-place-switch-row-open[data-board-id="${row.id}"]`);
+              } else if (act.action === 'close-more') {
+                placeOntologySwitcherMoreOpen = false;
+                rerender(`.egd-place-switch-row-open[data-board-id="${row.id}"]`);
+              } else if (act.action === 'clear-query') {
+                state.agenda.switcherQuery = '';
+                rerender('.egd-agenda-switch-search-input');
+              } else if (act.action === 'close') closeAgendaSwitcher();
+            },
+          },
+            el('span', { class: 'egd-agenda-switch-row-dot egd-place-kind-dot', data: { placeKind: row.placeKind }, 'aria-hidden': 'true' }),
+            el('span', { class: 'egd-agenda-switch-row-main' },
+              el('span', { class: 'egd-agenda-switch-row-title' }, row.title),
+              el('span', { class: 'egd-agenda-switch-row-meta' }, row.metaText),
+            ),
+          );
       return el('div', {
         class: 'egd-agenda-switch-row egd-place-switch-row' + (row.current ? ' egd-agenda-switch-row-current' : ''),
-        role: 'button',
-        tabindex: '0',
-        'aria-current': row.current ? 'true' : null,
-        'aria-label': `${row.title} (${row.placeKindLabel})`,
-        data: { agendaId: row.id, boardId: row.id, placeKind: row.placeKind, testid: 'board-open' },
-        onclick: ev => {
-          if (ev.target?.closest?.('.egd-place-row-more, .egd-place-row-drawer')) return;
-          ev.stopPropagation();
-          switchAgenda(row.id);
-        },
-        onkeydown: ev => {
-          if (ev.target?.closest?.('.egd-place-row-more, .egd-place-row-drawer, .egd-agenda-switch-row-rename')) return;
-          const act = SurfaceState.placeSwitcherKeyAction(ev.key, {
-            index: rowIndex,
-            count: model.rows.length,
-            query: state.agenda?.switcherQuery || '',
-            moreOpen: placeOntologySwitcherMoreOpen,
-            shiftKey: ev.shiftKey,
-            editing: typeof boardRenamingId !== 'undefined' && boardRenamingId === row.id,
-          });
-          if (act.action === 'none') return;
-          ev.preventDefault();
-          ev.stopPropagation();
-          if (act.action === 'focus-row') focusRowAt(act.index);
-          else if (act.action === 'open') switchAgenda(row.id);
-          else if (act.action === 'rename') beginAgendaRename(row.id);
-          else if (act.action === 'delete') deleteAgenda(row.id);
-          else if (act.action === 'row-menu') { placeOntologyExpandedRowId = expanded ? null : row.id; rerender(); }
-          else if (act.action === 'close-more') { placeOntologySwitcherMoreOpen = false; rerender(); }
-          else if (act.action === 'clear-query') { state.agenda.switcherQuery = ''; rerender('.egd-agenda-switch-search-input'); }
-          else if (act.action === 'close') closeAgendaSwitcher();
-        },
+        role: 'listitem',
+        data: { agendaId: row.id, boardId: row.id, placeKind: row.placeKind },
       },
-        el('span', { class: 'egd-agenda-switch-row-dot egd-place-kind-dot', data: { placeKind: row.placeKind }, 'aria-hidden': 'true' }),
-        el('span', { class: 'egd-agenda-switch-row-main' },
-          typeof boardRenamingId !== 'undefined' && boardRenamingId === row.id && typeof buildAgendaRenameField === 'function'
-            ? buildAgendaRenameField(rawEntry)
-            : el('span', { class: 'egd-agenda-switch-row-title' }, row.title),
-          el('span', { class: 'egd-agenda-switch-row-meta' }, row.metaText),
-          expanded && !row.joint ? el('span', { class: 'egd-place-row-drawer', role: 'group', 'aria-label': copy.switcherRowMenuLabel, data: { testid: 'place-row-drawer' } },
-            el('button', { type: 'button', class: 'egd-place-row-drawer-btn', data: { action: 'rename' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; beginAgendaRename(row.id); } }, copy.switcherRename),
-            el('button', { type: 'button', class: 'egd-place-row-drawer-btn', data: { action: 'duplicate' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; duplicateAgenda(row.id); } }, copy.switcherDuplicate),
-            archiveAction ? el('button', { type: 'button', class: 'egd-place-row-drawer-btn', data: { action: 'archive' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; setAgendaArchived(row.id, archiveAction.archive); } }, archiveAction.label) : null,
-            el('button', { type: 'button', class: 'egd-place-row-drawer-btn egd-place-row-drawer-danger', data: { action: 'delete' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; deleteAgenda(row.id); } }, copy.switcherDelete),
-          ) : null,
-        ),
+        rowOpenBtn,
         !row.joint ? el('button', {
           type: 'button',
           class: 'egd-agenda-switch-row-action egd-place-row-more',
           title: copy.switcherRowMenuLabel,
           'aria-label': `${row.title} ${copy.switcherRowMenuLabel}`,
           'aria-expanded': expanded ? 'true' : 'false',
-          data: { action: 'row-more', testid: 'place-row-more' },
+          data: { action: 'row-more', testid: 'place-row-more', boardId: row.id },
           onclick: ev => {
             ev.stopPropagation();
             placeOntologyExpandedRowId = expanded ? null : row.id;
-            rerender();
+            rerender(`.egd-place-row-more[data-board-id="${row.id}"]`);
           },
         }, deskIcon('menu')) : null,
+        expanded && !row.joint ? el('div', { class: 'egd-place-row-drawer', role: 'group', 'aria-label': copy.switcherRowMenuLabel, data: { testid: 'place-row-drawer', boardId: row.id } },
+          el('button', { type: 'button', class: 'egd-place-row-drawer-btn', data: { action: 'rename' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; beginAgendaRename(row.id); } }, copy.switcherRename),
+          el('button', { type: 'button', class: 'egd-place-row-drawer-btn', data: { action: 'duplicate' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; duplicateAgenda(row.id); } }, copy.switcherDuplicate),
+          archiveAction ? el('button', { type: 'button', class: 'egd-place-row-drawer-btn', data: { action: 'archive' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; setAgendaArchived(row.id, archiveAction.archive); } }, archiveAction.label) : null,
+          el('button', { type: 'button', class: 'egd-place-row-drawer-btn egd-place-row-drawer-danger', data: { action: 'delete' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; deleteAgenda(row.id); } }, copy.switcherDelete),
+        ) : null,
       );
     });
 
@@ -19326,7 +19506,7 @@
           type: 'button',
           class: 'egd-agenda-switch-filter' + (state.agenda?.switcherFilter === id ? ' egd-agenda-switch-filter-active' : ''),
           data: { filter: id },
-          onclick: ev => { ev.stopPropagation(); state.agenda.switcherFilter = id; rerender(); },
+          onclick: ev => { ev.stopPropagation(); state.agenda.switcherFilter = id; rerender(`.egd-agenda-switch-filter[data-filter="${id}"]`); },
         }, `${label} ${count}`)),
       ),
       el('div', { class: 'egd-place-switch-more-actions' },
@@ -19336,7 +19516,7 @@
           data: { testid: item.id === 'save' ? 'board-save' : item.id === 'arrange' ? 'desk-fast-arrange' : 'joint-hub', action: item.id },
           onclick: ev => {
             ev.stopPropagation();
-            if (item.id === 'save') { saveBoardWithNotice(); rerender(); }
+            if (item.id === 'save') { saveBoardWithNotice(); rerender('.egd-agenda-switch-action[data-action="save"]'); }
             else if (item.id === 'arrange') { closeAgendaSwitcher(); arrange().open('@desk', document.querySelector('[data-testid="rail-board-list"]')); }
             else if (item.id === 'share' && typeof jointUI === 'function') { closeAgendaSwitcher(); jointUI().panel('hub'); }
           },
@@ -19347,7 +19527,7 @@
         class: 'egd-agenda-switch-trash-toggle',
         'aria-expanded': typeof boardTrashOpen !== 'undefined' && boardTrashOpen ? 'true' : 'false',
         data: { testid: 'board-trash-toggle' },
-        onclick: ev => { ev.stopPropagation(); boardTrashOpen = !boardTrashOpen; rerender(); },
+        onclick: ev => { ev.stopPropagation(); boardTrashOpen = !boardTrashOpen; rerender('.egd-agenda-switch-trash-toggle'); },
       }, deskIcon('trash'), el('span', { class: 'egd-agenda-switch-trash-label' }, `${copy.switcherTrashPrefix} ${trashed.length}`)),
       typeof boardTrashOpen !== 'undefined' && boardTrashOpen ? el('div', { class: 'egd-agenda-switch-trash-list', role: 'list' },
         ...(trashed.length ? trashed.map(entry => el('div', { class: 'egd-agenda-switch-trash-row', role: 'listitem', data: { boardId: entry.id, testid: 'board-trash-row' } },
@@ -19384,7 +19564,7 @@
             onclick: ev => {
               ev.stopPropagation();
               placeOntologySwitcherMoreOpen = !placeOntologySwitcherMoreOpen;
-              rerender();
+              rerender('.egd-place-switch-more-btn');
             },
           }, model.moreToggle.label),
         ),
@@ -19659,11 +19839,13 @@
       if (typeof document?.querySelectorAll !== 'function') return;
       const flow = canvasAnswerBriefingFlow;
       const activeAnswer = flow && flow.status !== 'idle' ? flow.answerId : null;
+      const jumpBackAnswer = flow && flow.canJumpBack ? (flow.answerId || flow.jumpBackAnswerId || null) : null;
       const activeStepId = flow && (flow.status === 'active' || flow.status === 'gliding') && flow.steps?.[flow.activeIndex]
         ? flow.steps[flow.activeIndex].id
         : null;
       for (const row of document.querySelectorAll('.egd-canvas-briefing-row')) {
-        const sameAnswer = activeAnswer && row.dataset?.answerId === activeAnswer;
+        const sameAnswer = Boolean(activeAnswer && row.dataset?.answerId === activeAnswer);
+        const canJumpBackThisRow = Boolean(jumpBackAnswer && row.dataset?.answerId === jumpBackAnswer && flow?.canJumpBack);
         row.dataset.briefingState = sameAnswer ? flow.status : 'idle';
         for (const btn of row.querySelectorAll('.egd-canvas-briefing-chip')) {
           const pressed = Boolean(sameAnswer && activeStepId && btn.dataset?.stepId === activeStepId);
@@ -19672,7 +19854,7 @@
         const askBtn = row.querySelector('[data-testid="canvas-briefing-ask"]');
         if (askBtn) askBtn.hidden = !(sameAnswer && activeStepId);
         const backBtn = row.querySelector('[data-testid="canvas-briefing-jumpback"]');
-        if (backBtn) backBtn.hidden = !(sameAnswer && flow?.canJumpBack);
+        if (backBtn) backBtn.hidden = !canJumpBackThisRow;
         const closeBtn = row.querySelector('[data-testid="canvas-briefing-close"]');
         if (closeBtn) closeBtn.hidden = !sameAnswer;
       }
@@ -19783,9 +19965,17 @@
     const mod = canvasAnswerBriefingModule();
     if (!mod) return null;
     const resolvedThreadId = threadId || canvasAnswerBriefingFlow?.threadId || state.codex?.activeThreadId || '';
-    const existingDraft = resolvedThreadId && typeof getCodexThreadDraft === 'function'
+    const findComposer = () => {
+      const inputs = Array.from(document?.querySelectorAll?.('.egd-codex-input') || []);
+      return inputs.find(input => (!resolvedThreadId || input.dataset?.threadId === resolvedThreadId) && !input.disabled)
+        || inputs.find(input => !input.disabled)
+        || null;
+    };
+    const storedDraft = resolvedThreadId && typeof getCodexThreadDraft === 'function'
       ? getCodexThreadDraft(state.codex, resolvedThreadId)
       : '';
+    const liveComposer = findComposer();
+    const existingDraft = storedDraft || (typeof liveComposer?.value === 'string' ? liveComposer.value : '');
     const draft = mod.buildFollowUpAskDraft({ step, cardTitle: step.cardTitle || step.label, existingDraft });
     if (!draft) return null;
     try {
@@ -19795,12 +19985,13 @@
       }
       const focusComposer = () => {
         try {
-          const inputs = Array.from(document?.querySelectorAll?.('.egd-codex-input') || []);
-          const composer = inputs.find(input => (!resolvedThreadId || input.dataset?.threadId === resolvedThreadId) && !input.disabled)
-            || inputs.find(input => !input.disabled)
-            || null;
+          const composer = findComposer();
           if (!composer) return;
-          if (typeof composer.value === 'string' && !composer.value) composer.value = draft.mergedDraft;
+          composer.value = draft.mergedDraft;
+          try {
+            const EvCtor = typeof Event === 'function' ? Event : null;
+            composer.dispatchEvent?.(EvCtor ? new EvCtor('input', { bubbles: true }) : { type: 'input', bubbles: true });
+          } catch {}
           composer.focus?.({ preventScroll: true });
           composer.setSelectionRange?.(composer.value.length, composer.value.length);
         } catch {}
@@ -19967,10 +20158,6 @@
       && canvasAnswerBriefingFlow.status !== 'idle'
       && canvasAnswerBriefingFlow.answerId === extracted.answerId;
 
-    if (!sameFlow) {
-      try { state.rememberCanvasReturnView?.({ jump: true }); } catch {}
-    }
-
     const transition = sameFlow
       ? mod.selectBriefingFlowStep(canvasAnswerBriefingFlow, stepIndex, {
         currentCamera,
@@ -19991,6 +20178,14 @@
         reducedMotion,
         now,
       });
+
+    if (!sameFlow) {
+      try {
+        const fromCam = transition.state?.originCamera || currentCamera;
+        const toCam = transition.targetCamera || null;
+        state.rememberCanvasReturnView?.(toCam ? { jump: true, from: fromCam, to: toCam } : { jump: true });
+      } catch {}
+    }
 
     canvasAnswerBriefingFlow = transition.state;
     canvasAnswerBriefingRenderLayer(canvasAnswerBriefingFlow);
@@ -20084,6 +20279,7 @@
     const copy = mod.CANVAS_ANSWER_BRIEFING_COPY;
     const flow = canvasAnswerBriefingFlow;
     const sameAnswer = Boolean(flow && flow.status !== 'idle' && flow.answerId === extracted.answerId);
+    const canJumpBackThisRow = Boolean(flow?.canJumpBack && (flow.answerId || flow.jumpBackAnswerId) === extracted.answerId);
     const activeStep = sameAnswer && (flow.status === 'active' || flow.status === 'gliding')
       ? flow.steps?.[flow.activeIndex] || null
       : null;
@@ -20129,7 +20325,7 @@
     const jumpBackBtn = el('button', {
       type: 'button',
       class: 'egd-canvas-briefing-action egd-canvas-briefing-jumpback',
-      hidden: sameAnswer && flow?.canJumpBack ? null : 'true',
+      hidden: canJumpBackThisRow ? null : 'true',
       title: copy.jumpBackTitle,
       'aria-label': copy.jumpBackTitle,
       data: { testid: 'canvas-briefing-jumpback', answerId: extracted.answerId },
@@ -20245,6 +20441,10 @@
   let unifiedDebugBridgeMeta = null;
   let unifiedDebugKeyBound = false;
   let unifiedDebugUnloadBound = false;
+  let unifiedDebugLookObserver = null;
+  let unifiedDebugLastLook = null;
+  let unifiedDebugLastRenderKey = null;
+  let unifiedDebugLastOntologyGraph = null;
   function unifiedDebugModule() {
     if (unifiedDebugMod) return unifiedDebugMod;
     try {
@@ -20434,7 +20634,53 @@
       },
     };
   }
-  function unifiedDebugRenderDrawer({ focusTab = false } = {}) {
+  function unifiedDebugNodeInside(root, target) {
+    if (!root || !target) return false;
+    if (typeof root.contains === 'function') {
+      try { if (root.contains(target)) return true; } catch {}
+    }
+    let cur = target;
+    while (cur) {
+      if (cur === root) return true;
+      cur = cur.parentNode || cur.parentElement || null;
+    }
+    return false;
+  }
+  function unifiedDebugFindDescendant(root, predicate) {
+    if (!root) return null;
+    const queue = Array.isArray(root.children) ? [...root.children] : (root.children ? Array.from(root.children) : []);
+    while (queue.length) {
+      const node = queue.shift();
+      if (!node) continue;
+      if (predicate(node)) return node;
+      if (node.children) {
+        const next = Array.isArray(node.children) ? node.children : Array.from(node.children);
+        for (const ch of next) queue.push(ch);
+      }
+    }
+    return null;
+  }
+  function unifiedDebugHasHigherOverlay() {
+    try {
+      if (typeof escapeLayers !== 'undefined' && typeof escapeLayers?.top === 'function') {
+        const top = escapeLayers.top();
+        if (top && !['minimap', 'fullscreen', 'focus', 'peek'].includes(top.kind)
+            && !['minimap', 'view-fullscreen', 'focus-view', 'chat-peek'].includes(top.id)) {
+          return true;
+        }
+      }
+      const higherIds = ['egd-desk-history', 'egd-board-history', 'egd-agenda-close-guard', 'egd-codex-input-panel', 'egd-agenda-switcher'];
+      for (const id of higherIds) {
+        const node = document?.getElementById?.(id);
+        if (node && !node.hidden) return true;
+      }
+      const modalSel = '.egd-store-panel:not([hidden]), .egd-portable-dialog:not([hidden]), .egd-review-dialog:not([hidden]), .egd-placement-dialog:not([hidden]), .egd-board-agent-ask-dialog:not([hidden]), [role="alertdialog"]:not([hidden]), [role="dialog"]:not(#egd-unified-debug-drawer):not([hidden])';
+      const otherDialog = document?.querySelector?.(modalSel);
+      if (otherDialog && otherDialog.id !== 'egd-unified-debug-drawer' && !otherDialog.hidden) return true;
+    } catch {}
+    return false;
+  }
+  function unifiedDebugRenderDrawer({ focusTab = false, force = false } = {}) {
     if (!unifiedDebugDrawerOn() || !unifiedDebugOpen) return null;
     const mod = unifiedDebugModule();
     if (!mod?.buildUnifiedDebugDrawerModel || !mod?.UNIFIED_DEBUG_DRAWER_COPY) return null;
@@ -20444,6 +20690,31 @@
     unifiedDebugActiveTab = model.activeTab;
 
     let drawer = unifiedDebugDrawerEl || document.getElementById('egd-unified-debug-drawer');
+    const openCardForKey = typeof document?.querySelector === 'function' ? document.querySelector('.egd-ontology-card') : null;
+    const hasOntologyRenderer = Boolean(unifiedDebugOntologyBinding?.renderWorldDebug || openCardForKey?._renderUnifiedOntologyDebug);
+    const renderKey = JSON.stringify({
+      model,
+      hasOntologyRenderer: model.activeTab === 'ontology' ? hasOntologyRenderer : null,
+      graphNodes: model.activeTab === 'ontology' && Array.isArray(snapshot.ontology.graph?.nodes) ? snapshot.ontology.graph.nodes.length : null,
+      graphEdges: model.activeTab === 'ontology' && Array.isArray(snapshot.ontology.graph?.edges) ? snapshot.ontology.graph.edges.length : null,
+      graphSnaps: model.activeTab === 'ontology' && Array.isArray(snapshot.ontology.graph?.snapshots) ? snapshot.ontology.graph.snapshots.length : null,
+      graphLogs: model.activeTab === 'ontology' && Array.isArray(snapshot.ontology.graph?.membrainLog) ? snapshot.ontology.graph.membrainLog.length : null,
+    });
+    if (drawer && !force && !focusTab && renderKey === unifiedDebugLastRenderKey
+        && (model.activeTab !== 'ontology' || snapshot.ontology.graph === unifiedDebugLastOntologyGraph)) {
+      return drawer;
+    }
+    const prevPanel = drawer ? unifiedDebugFindDescendant(drawer, n => n?.classList?.contains?.('egd-ud-panel')) : null;
+    const prevTabId = prevPanel?.dataset?.tabId || prevPanel?.getAttribute?.('data-tab-id') || null;
+    const prevScrollTop = typeof prevPanel?.scrollTop === 'number' ? prevPanel.scrollTop : 0;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement || null : null;
+    const focusInsideDrawer = Boolean(drawer && activeEl && unifiedDebugNodeInside(drawer, activeEl));
+    const prevFocusState = focusInsideDrawer ? {
+      id: activeEl?.id || null,
+      testid: activeEl?.dataset?.testid || activeEl?.getAttribute?.('data-testid') || null,
+      wasPanel: activeEl === prevPanel,
+    } : null;
+
     if (!drawer) {
       drawer = el('aside', {
         id: 'egd-unified-debug-drawer',
@@ -20455,6 +20726,7 @@
       });
       drawer.addEventListener?.('keydown', (ev) => {
         if (ev?.key !== 'Escape') return;
+        if (unifiedDebugHasHigherOverlay()) return;
         ev.preventDefault?.();
         ev.stopPropagation?.();
         closeUnifiedDebugDrawer({ restoreFocus: true });
@@ -20472,7 +20744,7 @@
       const normalized = mod.normalizeActiveTab(nextId);
       if (normalized === unifiedDebugActiveTab && !moveFocus) return;
       unifiedDebugActiveTab = normalized;
-      unifiedDebugRenderDrawer({ focusTab: moveFocus });
+      unifiedDebugRenderDrawer({ focusTab: moveFocus, force: true });
     };
 
     const header = el('div', { class: 'egd-ud-header', data: { testid: 'unified-debug-header' } },
@@ -20485,7 +20757,7 @@
           type: 'button',
           class: 'egd-ud-btn',
           data: { testid: 'unified-debug-refresh' },
-          onclick: (ev) => { ev?.stopPropagation?.(); unifiedDebugRenderDrawer(); },
+          onclick: (ev) => { ev?.stopPropagation?.(); unifiedDebugRenderDrawer({ force: true }); },
         }, C.refreshLabel),
         el('button', {
           type: 'button',
@@ -20689,6 +20961,7 @@
     const tabpanel = el('div', {
       id: `egd-unified-debug-panel-${model.activeTab}`,
       role: 'tabpanel',
+      tabindex: '0',
       'aria-labelledby': `egd-unified-debug-tab-${model.activeTab}`,
       class: 'egd-ud-panel',
       data: { testid: `unified-debug-panel-${model.activeTab}`, tabId: model.activeTab },
@@ -20704,7 +20977,23 @@
     drawer.appendChild(tabpanel);
     drawer.appendChild(footer);
 
-    if (focusTab) tabButtons.get(model.activeTab)?.focus?.();
+    unifiedDebugLastRenderKey = renderKey;
+    unifiedDebugLastOntologyGraph = model.activeTab === 'ontology' ? snapshot.ontology.graph : null;
+
+    if (prevTabId === model.activeTab && prevScrollTop > 0) {
+      try { tabpanel.scrollTop = prevScrollTop; } catch {}
+    }
+
+    if (focusTab) {
+      tabButtons.get(model.activeTab)?.focus?.();
+    } else if (prevFocusState) {
+      const restored = (prevFocusState.id && unifiedDebugFindDescendant(drawer, n => n?.id === prevFocusState.id))
+        || (prevFocusState.testid && unifiedDebugFindDescendant(drawer, n => (n?.dataset?.testid || n?.getAttribute?.('data-testid')) === prevFocusState.testid))
+        || (prevFocusState.wasPanel ? tabpanel : null);
+      if (restored) {
+        try { restored.focus?.({ preventScroll: true }); } catch { try { restored.focus?.(); } catch {} }
+      }
+    }
     return drawer;
   }
   function openUnifiedDebugDrawer(options = {}) {
@@ -20733,6 +21022,8 @@
     const opener = unifiedDebugLastOpener;
     unifiedDebugOpen = false;
     unifiedDebugLastOpener = null;
+    unifiedDebugLastRenderKey = null;
+    unifiedDebugLastOntologyGraph = null;
     const drawer = unifiedDebugDrawerEl || document.getElementById('egd-unified-debug-drawer');
     if (drawer) drawer.remove?.();
     unifiedDebugDrawerEl = null;
@@ -20754,6 +21045,7 @@
   function unifiedDebugOnGlobalKeydown(ev) {
     if (!unifiedDebugDrawerOn() || !ev || ev.isComposing) return;
     if (ev.key === 'Escape' && unifiedDebugOpen) {
+      if (unifiedDebugHasHigherOverlay()) return;
       ev.preventDefault?.();
       ev.stopPropagation?.();
       closeUnifiedDebugDrawer({ restoreFocus: true });
@@ -20768,8 +21060,44 @@
     ev.stopPropagation?.();
     toggleUnifiedDebugDrawer();
   }
+  function unifiedDebugBindUnload(bind) {
+    if (typeof window === 'undefined') return;
+    if (bind && !unifiedDebugUnloadBound && typeof window.addEventListener === 'function') {
+      window.addEventListener('unload', unifiedDebugOnUnload, { once: true });
+      unifiedDebugUnloadBound = true;
+    } else if (!bind && unifiedDebugUnloadBound && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('unload', unifiedDebugOnUnload);
+      unifiedDebugUnloadBound = false;
+    }
+  }
+  function unifiedDebugSyncLookObserver(enabled) {
+    if (!enabled) {
+      if (unifiedDebugLookObserver) {
+        try { unifiedDebugLookObserver.disconnect(); } catch {}
+        unifiedDebugLookObserver = null;
+      }
+      unifiedDebugLastLook = null;
+      if (!unifiedDebugKeyBound) unifiedDebugBindUnload(false);
+      return;
+    }
+    unifiedDebugLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    if (unifiedDebugLookObserver) return;
+    const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      unifiedDebugLookObserver = new MO(() => {
+        const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+        if (nextLook === unifiedDebugLastLook) return;
+        unifiedDebugLastLook = nextLook;
+        syncUnifiedDebugDrawerActive();
+      });
+      unifiedDebugLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+      unifiedDebugBindUnload(true);
+    } catch { unifiedDebugLookObserver = null; }
+  }
   function unifiedDebugOnUnload() {
     unifiedDebugUnloadBound = false;
+    unifiedDebugSyncLookObserver(false);
     unifiedDebugSyncListeners(false);
     closeUnifiedDebugDrawer({ restoreFocus: false });
     unifiedDebugOntologyBinding = null;
@@ -20779,17 +21107,11 @@
     if (active && !unifiedDebugKeyBound) {
       document.addEventListener('keydown', unifiedDebugOnGlobalKeydown, true);
       unifiedDebugKeyBound = true;
-      if (!unifiedDebugUnloadBound && typeof window !== 'undefined' && typeof window?.addEventListener === 'function') {
-        window.addEventListener('unload', unifiedDebugOnUnload, { once: true });
-        unifiedDebugUnloadBound = true;
-      }
+      unifiedDebugBindUnload(true);
     } else if (!active && unifiedDebugKeyBound) {
       document.removeEventListener?.('keydown', unifiedDebugOnGlobalKeydown, true);
       unifiedDebugKeyBound = false;
-      if (unifiedDebugUnloadBound && typeof window !== 'undefined' && typeof window?.removeEventListener === 'function') {
-        window.removeEventListener('unload', unifiedDebugOnUnload);
-        unifiedDebugUnloadBound = false;
-      }
+      if (!unifiedDebugLookObserver) unifiedDebugBindUnload(false);
     }
   }
   function syncUnifiedDebugDrawerActive() {
@@ -20815,6 +21137,7 @@
       deskStorageReady: typeof bridgeState?.deskStorageReady === 'boolean' ? bridgeState.deskStorageReady : null,
       appServerReconnect: bridgeState?.appServerReconnect && typeof bridgeState.appServerReconnect === 'object' ? bridgeState.appServerReconnect : null,
     } : null;
+    unifiedDebugSyncLookObserver(on);
     syncUnifiedDebugDrawerActive();
     return on || state.codex?.unifiedDebugDrawerUi !== undefined ? { unifiedDebugDrawerUi: on } : {};
   }
@@ -20833,6 +21156,9 @@
   let firstRunCalmLastDisclosure = null;
   let firstRunCalmKeyListenerBound = false;
   let firstRunCalmUnloadBound = false;
+  let firstRunCalmLookObserver = null;
+  let firstRunCalmLastLook = null;
+  let firstRunCalmLastBridgeState = null;
   const firstRunCalmGlowTimers = new Map();
 
   function firstRunCalmModule() {
@@ -21153,22 +21479,51 @@
     ev.stopPropagation?.();
     firstRunCalmRunToolCommand(toolId);
   }
+  function firstRunCalmBindUnload(bind) {
+    if (typeof window === 'undefined') return;
+    if (bind && !firstRunCalmUnloadBound && typeof window.addEventListener === 'function') {
+      window.addEventListener('unload', firstRunCalmOnUnload, { once: true });
+      firstRunCalmUnloadBound = true;
+    } else if (!bind && firstRunCalmUnloadBound && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('unload', firstRunCalmOnUnload);
+      firstRunCalmUnloadBound = false;
+    }
+  }
+  function firstRunCalmSyncLookObserver(enabled) {
+    if (!enabled) {
+      if (firstRunCalmLookObserver) {
+        try { firstRunCalmLookObserver.disconnect(); } catch {}
+        firstRunCalmLookObserver = null;
+      }
+      firstRunCalmLastLook = null;
+      if (!firstRunCalmKeyListenerBound) firstRunCalmBindUnload(false);
+      return;
+    }
+    firstRunCalmLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    if (firstRunCalmLookObserver) return;
+    const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      firstRunCalmLookObserver = new MO(() => {
+        const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+        if (nextLook === firstRunCalmLastLook) return;
+        firstRunCalmLastLook = nextLook;
+        syncFirstRunCalmOnboardingActive();
+      });
+      firstRunCalmLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+      firstRunCalmBindUnload(true);
+    } catch { firstRunCalmLookObserver = null; }
+  }
   function firstRunCalmSyncListeners(active) {
     if (typeof window === 'undefined' || typeof window?.addEventListener !== 'function') return;
     if (active && !firstRunCalmKeyListenerBound) {
       window.addEventListener('keydown', firstRunCalmOnKeydown, true);
       firstRunCalmKeyListenerBound = true;
-      if (!firstRunCalmUnloadBound) {
-        window.addEventListener('unload', firstRunCalmOnUnload, { once: true });
-        firstRunCalmUnloadBound = true;
-      }
+      firstRunCalmBindUnload(true);
     } else if (!active && firstRunCalmKeyListenerBound) {
       window.removeEventListener?.('keydown', firstRunCalmOnKeydown, true);
       firstRunCalmKeyListenerBound = false;
-      if (firstRunCalmUnloadBound) {
-        window.removeEventListener?.('unload', firstRunCalmOnUnload);
-        firstRunCalmUnloadBound = false;
-      }
+      if (!firstRunCalmLookObserver) firstRunCalmBindUnload(false);
     }
   }
   function firstRunCalmTeardown() {
@@ -21191,11 +21546,12 @@
   }
   function firstRunCalmOnUnload() {
     firstRunCalmUnloadBound = false;
+    firstRunCalmSyncLookObserver(false);
+    firstRunCalmLastBridgeState = null;
     firstRunCalmTeardown();
   }
-  function bridgeFirstRunCalmOnboardingField(bridgeState) {
-    const on = firstRunCalmEnabled(bridgeState);
-    firstRunCalmCap = on;
+  function syncFirstRunCalmOnboardingActive(bridgeState = null) {
+    const effectiveBridge = bridgeState || firstRunCalmLastBridgeState;
     const active = firstRunCalmOn();
     if (active) {
       try {
@@ -21206,13 +21562,21 @@
       firstRunCalmSyncListeners(true);
       firstRunCalmSyncToolAttributes(true);
       firstRunCalmSyncEmptyStates();
-      firstRunCalmSyncP7Facts(bridgeState);
+      firstRunCalmSyncP7Facts(effectiveBridge);
     } else if (document.documentElement?.classList?.contains?.(FIRST_RUN_CALM_ROOT_CLASS)
         || document.documentElement?.hasAttribute?.(FIRST_RUN_CALM_ATTR)
         || firstRunCalmKeyListenerBound
         || firstRunCalmGlowTimers.size > 0) {
       firstRunCalmTeardown();
     }
+    return active;
+  }
+  function bridgeFirstRunCalmOnboardingField(bridgeState) {
+    const on = firstRunCalmEnabled(bridgeState);
+    firstRunCalmCap = on;
+    firstRunCalmLastBridgeState = on ? bridgeState : null;
+    firstRunCalmSyncLookObserver(on);
+    syncFirstRunCalmOnboardingActive(bridgeState);
     return on || state.codex?.firstRunCalmOnboardingUi !== undefined ? { firstRunCalmOnboardingUi: on } : {};
   }
   // EGD-DESIGN-V9-FIRSTRUNCALMONBOARDING-JS-END
@@ -21295,6 +21659,10 @@
   function chatFirstComposerCleanupFooter(footer) {
     if (!footer) return;
     try {
+      if (typeof footer._egdCfcCleanupListeners === 'function') {
+        try { footer._egdCfcCleanupListeners(); } catch {}
+        delete footer._egdCfcCleanupListeners;
+      }
       if (footer.dataset?.egdChatFirst !== undefined) delete footer.dataset.egdChatFirst;
       footer.querySelector?.('.egd-cfc-speech-hint')?.remove?.();
       const inputRow = footer.querySelector?.('.egd-codex-input-row');
@@ -21307,7 +21675,10 @@
         if (tray) {
           if (tray.dataset?.egdComposerTrayState !== undefined) delete tray.dataset.egdComposerTrayState;
           if (tray.hasAttribute?.('aria-hidden')) tray.removeAttribute('aria-hidden');
+          if (tray._egdCfcBound !== undefined) delete tray._egdCfcBound;
         }
+        const input = inputRow.querySelector?.('.egd-codex-input');
+        if (input && input._egdCfcBound !== undefined) delete input._egdCfcBound;
       }
       delete footer._egdCfcSync;
     } catch { /* display only */ }
@@ -21507,48 +21878,69 @@
       }
     };
 
-    if (!input._egdCfcBound) {
-      input._egdCfcBound = true;
-      input.addEventListener?.('input', (ev) => {
-        if (!chatFirstComposerOn() || ev?.isComposing) return;
-        syncSpeechHint(readRevealState());
-      });
-      input.addEventListener?.('compositionend', () => {
-        if (!chatFirstComposerOn()) return;
-        syncSpeechHint(readRevealState());
-      });
-      input.addEventListener?.('keydown', (ev) => {
-        if (!chatFirstComposerOn()) return;
-        if (mod.isComposerRevealShortcut(ev)) {
+    if (typeof footer._egdCfcCleanupListeners === 'function') {
+      try { footer._egdCfcCleanupListeners(); } catch {}
+      delete footer._egdCfcCleanupListeners;
+    }
+
+    const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const listenerOpts = abortCtrl ? { signal: abortCtrl.signal } : undefined;
+    const onInput = (ev) => {
+      if (!chatFirstComposerOn() || ev?.isComposing) return;
+      syncSpeechHint(readRevealState());
+    };
+    const onCompEnd = () => {
+      if (!chatFirstComposerOn()) return;
+      syncSpeechHint(readRevealState());
+    };
+    const onKeydown = (ev) => {
+      if (!chatFirstComposerOn()) return;
+      if (mod.isComposerRevealShortcut(ev)) {
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        const cur = readRevealState(false);
+        if (cur.reveal && cur.canCollapseManually) chatFirstManualOpen.delete(threadId);
+        else chatFirstManualOpen.add(threadId);
+        syncReveal(false);
+        return;
+      }
+      if (mod.isComposerCollapseKey(ev) && chatFirstManualOpen.has(threadId)) {
+        const mentionNodes = typeof footer.querySelectorAll === 'function'
+          ? Array.from(footer.querySelectorAll('.egd-codex-mention-menu:not([hidden])'))
+          : [];
+        const mentionFallback = !mentionNodes.length ? footer.querySelector?.('.egd-codex-mention-menu') : null;
+        const mentionOpen = mentionNodes.some(m => m && !m.hidden && !m.hasAttribute?.('hidden'))
+          || Boolean(mentionFallback && !mentionFallback.hidden && !mentionFallback.hasAttribute?.('hidden'));
+        const panelOpen = Boolean(document.getElementById?.('egd-codex-input-panel'));
+        if (!mentionOpen && !panelOpen) {
           ev.preventDefault?.();
           ev.stopPropagation?.();
-          const cur = readRevealState(false);
-          if (cur.reveal && cur.canCollapseManually) chatFirstManualOpen.delete(threadId);
-          else chatFirstManualOpen.add(threadId);
+          chatFirstManualOpen.delete(threadId);
           syncReveal(false);
-          return;
         }
-        if (mod.isComposerCollapseKey(ev) && chatFirstManualOpen.has(threadId)) {
-          const mentionOpen = Boolean(footer.querySelector?.('.egd-codex-mention-menu'));
-          const panelOpen = Boolean(document.getElementById?.('egd-codex-input-panel'));
-          if (!mentionOpen && !panelOpen) {
-            ev.preventDefault?.();
-            ev.stopPropagation?.();
-            chatFirstManualOpen.delete(threadId);
-            syncReveal(false);
-          }
-        }
-      });
-    }
+      }
+    };
+    const onTrayFocusIn = () => {
+      if (!chatFirstComposerOn()) return;
+      if (inputRow.dataset?.egdComposerRevealed !== 'true') syncReveal(true);
+    };
+    input.addEventListener?.('input', onInput, listenerOpts);
+    input.addEventListener?.('compositionend', onCompEnd, listenerOpts);
+    input.addEventListener?.('keydown', onKeydown, listenerOpts);
+    tray.addEventListener?.('focusin', onTrayFocusIn, listenerOpts);
+    input._egdCfcBound = true;
+    tray._egdCfcBound = true;
+    footer._egdCfcCleanupListeners = () => {
+      try { abortCtrl?.abort?.(); } catch {}
+      try { input.removeEventListener?.('input', onInput); } catch {}
+      try { input.removeEventListener?.('compositionend', onCompEnd); } catch {}
+      try { input.removeEventListener?.('keydown', onKeydown); } catch {}
+      try { tray.removeEventListener?.('focusin', onTrayFocusIn); } catch {}
+      if (input._egdCfcBound !== undefined) delete input._egdCfcBound;
+      if (tray._egdCfcBound !== undefined) delete tray._egdCfcBound;
+    };
 
-    if (!tray._egdCfcBound) {
-      tray._egdCfcBound = true;
-      tray.addEventListener?.('focusin', () => {
-        if (!chatFirstComposerOn()) return;
-        if (inputRow.dataset?.egdComposerRevealed !== 'true') syncReveal(true);
-      });
-    }
-
+    footer._egdCfcContext = { thread, codex: codex || state.codex };
     footer._egdCfcSync = syncReveal;
     syncReveal(false);
     return true;
@@ -21565,7 +21957,22 @@
         root?.setAttribute?.(CHAT_FIRST_COMPOSER_ROOT_ATTR, 'on');
       }
       for (const footer of document?.querySelectorAll?.('.egd-codex-footer') || []) {
-        try { footer._egdCfcSync?.(); } catch {}
+        try {
+          if (typeof footer._egdCfcSync === 'function') {
+            footer._egdCfcSync();
+          } else if (footer._egdCfcContext?.thread) {
+            chatFirstComposerEnhance({
+              footer,
+              thread: footer._egdCfcContext.thread,
+              codex: footer._egdCfcContext.codex || state.codex,
+            });
+          } else {
+            const input = footer.querySelector?.('.egd-codex-input');
+            const tid = input?.dataset?.threadId || state.codex?.activeThreadId || null;
+            const thread = (state.codex?.threads || []).find(t => t && t.id === tid) || null;
+            if (thread) chatFirstComposerEnhance({ footer, thread, codex: state.codex });
+          }
+        } catch {}
       }
     } else if (hasClass || hasAttr || chatFirstManualOpen.size || chatFirstDismissedHints.size) {
       if (hasClass) root?.classList?.remove?.(CHAT_FIRST_COMPOSER_ROOT_CLASS);
@@ -41648,6 +42055,12 @@
     state.syncCanvasReturnButton = syncReturnButton; // EGDESK_JUMP_BACK: the title is read again when the capability arrives
     state.rememberCanvasReturnView = options => {
       if (state.cardFullscreen?.cardId || state.surface.initialBrowserFocus || state.surface.restoring) return false;
+      if (options?.from && options?.to) { // EGDESK_CANVAS_ANSWER_BRIEFING (default off)
+        const kept = returnView.rememberIfMoved(options.from, options.to);
+        syncReturnButton();
+        if (kept && options?.jump === true && typeof jumpBackFly === 'function') jumpBackFly(zoomReturnButton);
+        return kept;
+      }
       // The caller moves the camera right after this call; keep the view
       // only when that move really went somewhere else.
       const before = currentCameraTarget();

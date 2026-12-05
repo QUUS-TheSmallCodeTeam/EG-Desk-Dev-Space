@@ -670,9 +670,13 @@ export function layoutOnsiteEdgeDots(dots = [], {
 
     if (!cardBoxes.length) return;
     const topPillRectAt = (x, y, size) => ({ left: x - size.width / 2, top: y, right: x + size.width / 2, bottom: y + size.height, width: size.width, height: size.height });
-    const hitsCards = (x, y, size) => {
+    const hitsCards = (x, y, size, gap = topCardGap) => {
       const r = topPillRectAt(x, y, size);
-      return cardBoxes.filter(c => edgeRectsOverlapArea(r, c) > 0);
+      const pad = Math.max(0, Number(gap) || 0);
+      return cardBoxes.filter(c => {
+        const padded = pad > 0 ? { left: c.left, top: c.top - pad, right: c.right, bottom: c.bottom } : c;
+        return edgeRectsOverlapArea(r, padded) > 0;
+      });
     };
     const hitsSibling = (entry, x, y) => {
       const r = topPillRectAt(x, y, entry.size);
@@ -687,7 +691,7 @@ export function layoutOnsiteEdgeDots(dots = [], {
     const findFreeX = (entry, y) => {
       const blocked = [];
       for (const c of cardBoxes) {
-        if (bandOverlaps(c, y, y + entry.size.height, true)) {
+        if (bandOverlaps(c, y, y + entry.size.height + topCardGap, true)) {
           blocked.push([c.left - topCardGap, c.right + topCardGap]);
         }
       }
@@ -713,7 +717,7 @@ export function layoutOnsiteEdgeDots(dots = [], {
         if (maxCenter < minCenter) return;
         const candX = Math.min(Math.max(entry.x, minCenter), maxCenter);
         const dist = Math.abs(candX - entry.x);
-        if (dist < bestDist && hitsCards(candX, y, entry.size).length === 0 && !hitsSibling(entry, candX, y)) {
+        if (dist < bestDist && hitsCards(candX, y, entry.size, topCardGap).length === 0 && !hitsSibling(entry, candX, y)) {
           bestDist = dist;
           bestX = candX;
         }
@@ -729,22 +733,23 @@ export function layoutOnsiteEdgeDots(dots = [], {
 
     for (const e of sorted) {
       if (!e.onsite) continue;
-      const hit = hitsCards(e.x, e.y, e.size);
+      const hit = hitsCards(e.x, e.y, e.size, topCardGap);
       if (!hit.length) continue;
 
-      // Pass A: fit vertically in the clear gutter between #egd-desk-rail and the card's top border.
+      // Pass A: fit vertically in the clear gutter between #egd-desk-rail and the card's top border with topCardGap clearance.
       if (hit.every(c => c.top > railBottom)) {
         const minCardTop = Math.min(...hit.map(c => Math.floor(c.top)));
+        const clearanceTop = minCardTop - topCardGap;
         let candY = null;
-        if (minTopY + e.size.height <= minCardTop) {
+        if (minTopY + e.size.height <= clearanceTop) {
           candY = minTopY;
-        } else if (minCardTop - railBottom >= e.size.height + 1) {
+        } else if (clearanceTop - railBottom >= e.size.height + 1) {
           candY = Math.min(
-            minCardTop - e.size.height,
-            Math.max(tightTopY, Math.floor(railBottom + (minCardTop - railBottom - e.size.height) / 2)),
+            clearanceTop - e.size.height,
+            Math.max(tightTopY, Math.floor(railBottom + (clearanceTop - railBottom - e.size.height) / 2)),
           );
         }
-        if (candY !== null && hitsCards(e.x, candY, e.size).length === 0 && !hitsSibling(e, e.x, candY)) {
+        if (candY !== null && hitsCards(e.x, candY, e.size, topCardGap).length === 0 && !hitsSibling(e, e.x, candY)) {
           e.y = candY;
           continue;
         }
@@ -762,6 +767,21 @@ export function layoutOnsiteEdgeDots(dots = [], {
         }
       }
       if (placedHorizontally) continue;
+
+      // Pass B2: if no horizontal slot exists, still prefer a 0px-overlap tight vertical gutter over overlapping the card.
+      if (hit.every(c => c.top > railBottom)) {
+        const minCardTop = Math.min(...hit.map(c => Math.floor(c.top)));
+        if (minCardTop - railBottom >= e.size.height + 1) {
+          const candY = Math.min(
+            minCardTop - e.size.height,
+            Math.max(tightTopY, Math.floor(railBottom + (minCardTop - railBottom - e.size.height) / 2)),
+          );
+          if (hitsCards(e.x, candY, e.size, 0).length === 0 && !hitsSibling(e, e.x, candY)) {
+            e.y = candY;
+            continue;
+          }
+        }
+      }
 
       // Pass C: card covers full width right up to the top rail -> tuck cleanly below the top rail.
       const fallbackY = Math.max(edgePad, railBottom ? railBottom + 2 : edgePad);

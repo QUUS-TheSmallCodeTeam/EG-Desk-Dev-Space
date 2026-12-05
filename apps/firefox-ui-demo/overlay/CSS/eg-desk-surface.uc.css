@@ -14762,11 +14762,32 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   min-width: 0;
 }
 :root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-switch-row {
-  grid-template-columns: 8px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   min-height: 44px;
-  padding: 7px 8px;
-  gap: 8px;
+  padding: 4px 6px;
+  gap: 6px;
   transition: background-color var(--egd-place-dur) var(--egd-place-ease), border-color var(--egd-place-dur) var(--egd-place-ease);
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-switch-row-open {
+  appearance: none;
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 3px 4px;
+  border: 0;
+  border-radius: var(--egd-radius-xs);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-switch-row-open:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
 }
 :root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-kind-dot[data-place-kind="shared"] {
   background: var(--egd-account);
@@ -14775,6 +14796,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   background: var(--egd-wood-line);
 }
 :root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-row-drawer {
+  grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -15290,8 +15312,8 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   margin-top: 6px;
 }
 
-:root.egd-canvas-answer-briefing .egd-canvas-briefing-chip,
-:root.egd-canvas-answer-briefing .egd-canvas-briefing-action {
+:root.egd-canvas-answer-briefing .egd-canvas-briefing-chip:not([hidden]),
+:root.egd-canvas-answer-briefing .egd-canvas-briefing-action:not([hidden]) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -15308,6 +15330,11 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   transition: background-color var(--egd-briefing-dur) var(--egd-briefing-ease),
     border-color var(--egd-briefing-dur) var(--egd-briefing-ease),
     color var(--egd-briefing-dur) var(--egd-briefing-ease);
+}
+
+:root.egd-canvas-answer-briefing .egd-canvas-briefing-chip[hidden],
+:root.egd-canvas-answer-briefing .egd-canvas-briefing-action[hidden] {
+  display: none;
 }
 
 :root.egd-canvas-answer-briefing .egd-canvas-briefing-chip:hover,
@@ -15902,8 +15929,24 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   border-radius: var(--egd-radius-md);
 }
 
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-panel:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+
 :root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-ontology-host .egd-ontology-mapv2-body {
   grid-template-columns: minmax(0, 1fr);
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-ontology-host .egd-ontology-mapv2-layer-virtual > .egd-ontology-mapv2-layer-tag {
+  color: color-mix(in srgb, var(--egd-account) 40%, var(--egd-on-surface));
+}
+
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-ontology-host .egd-ontology-mapv2-superseded {
+  opacity: initial;
+  color: var(--egd-on-surface-variant);
+  text-decoration: line-through;
+  text-decoration-color: var(--egd-outline);
 }
 
 :root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-footer {
@@ -16142,6 +16185,33 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 :root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-chat-shell .egd-codex-footer .egd-codex-input-row[data-egd-composer-revealed="false"] > .egd-chat-input-tray {
   display: none;
+}
+
+/* Keep collapsed context suggestion in flow above the resting 1-line input when tray is hidden */
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row[data-egd-composer-revealed="false"] > .egd-chat-input-tray) {
+  position: static;
+  z-index: auto;
+  block-size: auto;
+  margin: 0 0 6px;
+  padding: 5px 7px;
+  border: 1px solid var(--egd-cfc-tray-sep);
+  background: var(--egd-window-alt);
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row[data-egd-composer-revealed="false"] > .egd-chat-input-tray) > .egd-context-suggest-head {
+  position: static;
+  inset: auto;
+  pointer-events: auto;
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row[data-egd-composer-revealed="false"] > .egd-chat-input-tray) > .egd-context-suggest-head > .egd-context-suggest-board {
+  flex: 1 1 auto;
+  inline-size: auto;
+  font-size: inherit;
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row[data-egd-composer-revealed="false"] > .egd-chat-input-tray) > .egd-context-suggest-head > .egd-context-suggest-toggle {
+  border: 0;
+  border-radius: var(--egd-radius-sm);
+  font-size: inherit;
+  color: var(--egd-on-surface);
 }
 
 /* 2. Revealed composer: manual controls row above the quiet input surface */
