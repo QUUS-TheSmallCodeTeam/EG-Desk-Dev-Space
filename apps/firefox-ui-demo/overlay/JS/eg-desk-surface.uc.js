@@ -23706,21 +23706,25 @@
       if (inputRow.dataset?.egdComposerRevealed !== 'true') syncReveal(true);
     };
     footer.addEventListener?.('keydown', onComposerKeydown, listenerOpts);
+    inputRow.addEventListener?.('keydown', onComposerKeydown, listenerOpts);
     input.addEventListener?.('input', onInput, listenerOpts);
     input.addEventListener?.('compositionend', onCompEnd, listenerOpts);
     input.addEventListener?.('keydown', onComposerKeydown, listenerOpts);
     tray.addEventListener?.('focusin', onTrayFocusIn, listenerOpts);
     footer._egdCfcKeyBound = true;
+    inputRow._egdCfcKeyBound = true;
     input._egdCfcBound = true;
     tray._egdCfcBound = true;
     footer._egdCfcCleanupListeners = () => {
       try { abortCtrl?.abort?.(); } catch {}
       try { footer.removeEventListener?.('keydown', onComposerKeydown); } catch {}
+      try { inputRow.removeEventListener?.('keydown', onComposerKeydown); } catch {}
       try { input.removeEventListener?.('input', onInput); } catch {}
       try { input.removeEventListener?.('compositionend', onCompEnd); } catch {}
       try { input.removeEventListener?.('keydown', onComposerKeydown); } catch {}
       try { tray.removeEventListener?.('focusin', onTrayFocusIn); } catch {}
       if (footer._egdCfcKeyBound !== undefined) delete footer._egdCfcKeyBound;
+      if (inputRow._egdCfcKeyBound !== undefined) delete inputRow._egdCfcKeyBound;
       if (input._egdCfcBound !== undefined) delete input._egdCfcBound;
       if (tray._egdCfcBound !== undefined) delete tray._egdCfcBound;
     };

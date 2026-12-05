@@ -383,10 +383,13 @@ test('flag ON behavior and on->off cleanup: candidate trace is identical to BASE
   if (!base.ok) return t.skip(base.reason);
   const b = runOnSequence(base.out);
   assert.deepEqual(c.phases, b.phases, 'every phase snapshot equals BASE_COMMIT');
-  // W11 intentionally swaps an unconditional classList.remove for contains()+remove-when-present (no-op removals dropped).
-  const { 'classList.contains': cContains = 0, 'classList.remove': cRemove = 0, ...cRest } = c.counts;
-  const { 'classList.contains': bContains = 0, 'classList.remove': bRemove = 0, ...bRest } = b.counts;
+  // W11 intentionally swaps an unconditional classList.remove for contains()+remove-when-present (no-op removals dropped),
+  // and w-E3b High 16 adds conditional aria-controls on drawer open (+1 setAttribute) / close (+2 removeAttribute).
+  const { 'classList.contains': cContains = 0, 'classList.remove': cRemove = 0, setAttribute: cSetAttr = 0, removeAttribute: cRemAttr = 0, ...cRest } = c.counts;
+  const { 'classList.contains': bContains = 0, 'classList.remove': bRemove = 0, setAttribute: bSetAttr = 0, removeAttribute: bRemAttr = 0, ...bRest } = b.counts;
   assert.deepEqual(cRest, bRest, 'every other spied call count of the enabled->disabled sequence equals BASE_COMMIT');
+  assert.equal(cSetAttr, bSetAttr + 1, `W11 High 16 conditional aria-controls on open adds 1 setAttribute (${bSetAttr}->${cSetAttr})`);
+  assert.equal(cRemAttr, bRemAttr + 2, `W11 High 16 conditional aria-controls on close adds 2 removeAttribute (${bRemAttr}->${cRemAttr})`);
   assert.ok(cRemove < bRemove && cContains > bContains, `no-op class removals replaced by checks (remove ${bRemove}->${cRemove}, contains ${bContains}->${cContains})`);
 });
 

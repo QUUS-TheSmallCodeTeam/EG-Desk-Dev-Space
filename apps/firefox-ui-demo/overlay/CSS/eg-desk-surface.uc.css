@@ -17041,7 +17041,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   outline-offset: var(--egd-focus-outline-offset);
 }
 
-/* More contrast pair: a stronger edge, no soft shadow. Specificity (2,3,0) beats .egd-design-virtual :is(...) (1,3,0). */
+/* More contrast pair: a stronger edge, no soft shadow. Specificity (2,3,0) beats virtual-look :is(...) (1,3,0). */
 @media (prefers-contrast: more) {
   :root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher:is(#egd-agenda-switcher) {
     border: 2px solid var(--egd-line-strong);

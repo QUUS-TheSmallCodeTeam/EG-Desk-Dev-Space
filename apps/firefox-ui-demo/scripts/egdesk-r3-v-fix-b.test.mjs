@@ -622,7 +622,7 @@ test('High #15 (W13): CSS keeps collapsed suggestion in-flow when tray hidden, h
   // 1. CSS override sits inside EGDESK_CHAT_FIRST_COMPOSER (pre-look) with higher specificity than V9-COMPOSER2
   const w13Css = extractCssFlagBlock(surfaceCssSrc, 'EGDESK_CHAT_FIRST_COMPOSER');
   const rules = readCssRules(w13Css);
-  const suggestSel = ':root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row[data-egd-composer-revealed="false"] > .egd-chat-input-tray)';
+  const suggestSel = ':root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row[data-egd-composer-revealed] > .egd-chat-input-tray)';
   const rowRule = rules.find(r => r.selectors.includes(suggestSel));
   assert.ok(rowRule, 'W13 must override folded suggestion layout when tray is collapsed');
   const rowDecls = Object.fromEntries(rowRule.declarations);
