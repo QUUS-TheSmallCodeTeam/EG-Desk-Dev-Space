@@ -1,6 +1,8 @@
 import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
 import { RECENT_ONLY_THIS, cleanRecent, conceptPool, decisionInput, topicParticle } from './egdesk-membrain-create.mjs'
 import { maskSecrets } from './egdesk-secret-mask.mjs'
+import { literalSpan } from './egdesk-\
+membrain-dream-evidence.mjs'
 
 // MemBrain's fact memo (round l, L114; flag EGDESK_MEMBRAIN_FACTS, default off, needs EGDESK_MEMBRAIN_ONTOLOGY).
 //
@@ -354,4 +356,47 @@ export function readMultiThings(raw, { checkName, maxFact = 300, max = MAX_MULTI
     seen.add(name.toLowerCase()); things.push({ name, fact })
   }
   return things.length ? { things } : { reason: 'engine_no_things' }
+}
+
+// Flag EGDESK_MEMBRAIN_FACT_SPLIT (default off): model-normalized displayFact separated from verbatim provenance quote.
+// The host validates structural bounds on displayFact and literalSpan on quote only; it never strips phrases by keyword or regex.
+export const MAX_DISPLAY_FACT_CHARS = 300
+const DISPLAY_FACT_CTRL_RE = /[\x00-\x1f\x7f\u2028\u2029]/
+
+export function validateDisplayFact(raw, { maxChars = MAX_DISPLAY_FACT_CHARS } = {}) {
+  if (typeof raw !== 'string' || DISPLAY_FACT_CTRL_RE.test(raw)) return null
+  const clean = raw.trim()
+  if (!clean || clean.length > maxChars || clean.includes('```')) return null
+  if ((clean.startsWith('{') && clean.endsWith('}')) || (clean.startsWith('[') && clean.endsWith(']'))) return null
+  return clean
+}
+
+/** One-off prompt for EGDESK_MEMBRAIN_FACT_SPLIT: asks the model to separate a clean factual proposition from its verbatim quote. */
+export function factStatementPrompt({ message, targetLabel = '', maxChars = MAX_DISPLAY_FACT_CHARS } = {}) {
+  const target = typeof targetLabel === 'string' && targetLabel.trim() ? targetLabel.trim().slice(0, 120) : ''
+  return [
+    'You maintain a knowledge base for EG-Desk. Separate the factual proposition the person stated from their verbatim supporting quote.',
+    `Reply with only one JSON object: {"displayFact":"...","quote":"..."}.`,
+    `"displayFact" is one concise, single-line factual statement of 1 to ${maxChars} characters in the language of the person's words, stating only the factual information without conversational directives or filler, and adding nothing unsupported.`,
+    '"quote" is an exact, verbatim continuous substring copied from the person\'s message that supports the fact.',
+    'No code fence, no explanation.',
+    ...(target ? ['', `[target]\n${target}`] : []),
+    '', `[the message]\n${String(message ?? '').slice(0, 2000)}`,
+  ].join('\n')
+}
+
+/** Reads and validates the factStatementPrompt JSON: structural bounds on displayFact, strict literalSpan on quote. */
+export function readFactStatement(raw, { message, maxChars = MAX_DISPLAY_FACT_CHARS } = {}) {
+  if (typeof raw !== 'string') return { reason: 'engine_no_text' }
+  const text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+  const from = text.indexOf('{'), to = text.lastIndexOf('}')
+  if (from < 0 || to < from) return { reason: 'engine_bad_json' }
+  let parsed
+  try { parsed = JSON.parse(text.slice(from, to + 1)) } catch { return { reason: 'engine_bad_json' } }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { reason: 'engine_bad_json' }
+  const displayFact = validateDisplayFact(parsed.displayFact, { maxChars })
+  if (!displayFact) return { reason: 'invalid_display_fact' }
+  const evidenceSpan = literalSpan(String(message ?? ''), parsed.quote)
+  if (!evidenceSpan) return { reason: 'unquoted_fact' }
+  return { displayFact, evidenceSpan }
 }

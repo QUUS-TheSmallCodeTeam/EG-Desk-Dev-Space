@@ -8814,6 +8814,7 @@
     mapV2Module: () => (typeof ontologyMapV2Module === 'function' ? ontologyMapV2Module() : null), // EGDESK_ONTOLOGY_MAP_V2 (default off)
     designOn: () => typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true, // EGDESK_ONTOLOGY_MAP_V2 (default off)
     humanMapOn: () => state.codex?.ontologyHumanMapUi === true, // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
+    factSplitOn: () => (typeof membrainFactSplitOn === 'function' ? membrainFactSplitOn() : false), // EGDESK_MEMBRAIN_FACT_SPLIT (default off)
     roomNameFor: conversationId => (typeof ontologyHumanRoomName === 'function' ? ontologyHumanRoomName(conversationId) : null), // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
     worldLoopOn: () => (typeof ontologyWorldLoopOn === 'function' ? ontologyWorldLoopOn() : false), // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
     composeMemoryTalk: request => (typeof ontologyWorldLoopComposeTalk === 'function' ? ontologyWorldLoopComposeTalk(request) : false), // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -16781,6 +16782,76 @@
     } catch { return receiptBlock; }
   }
   // EGD-DESIGN-V9-ONTOWORLDLOOP-JS-END
+  // EGD-DESIGN-V9-MEMBRAINFACTSPLIT-JS-BEGIN (flag EGDESK_MEMBRAIN_FACT_SPLIT, capability membrainFactSplit, default off):
+  // Routes capability membrainFactSplit with designVirtualWatch?.isOn?.() into W2 memory card displayFact/quote split rendering.
+  // Off path adds no state key and performs zero DOM queries or mutations.
+  let membrainFactSplitCap = false;
+  let membrainFactSplitLookObserver = null;
+  let membrainFactSplitLastLook = null;
+  let membrainFactSplitUnloadBound = false;
+  let membrainFactSplitWasActive = false;
+  function membrainFactSplitOn() {
+    return (membrainFactSplitCap === true || state.codex?.membrainFactSplitUi === true)
+      && typeof designVirtualWatch !== 'undefined'
+      && designVirtualWatch?.isOn?.() === true;
+  }
+  function syncMembrainFactSplitActive() {
+    const active = membrainFactSplitOn();
+    if (!active && !membrainFactSplitWasActive) return false;
+    membrainFactSplitWasActive = active;
+    try {
+      for (const card of document.querySelectorAll?.('.egd-ontology-card') || []) {
+        if (card._ontologyGraph?.mapV2 === true) card._ontologyRender?.();
+      }
+    } catch { /* display only */ }
+    return active;
+  }
+  function membrainFactSplitOnUnload() {
+    membrainFactSplitUnloadBound = false;
+    membrainFactSplitSyncLookObserver(false);
+  }
+  function membrainFactSplitSyncLookObserver(enabled) {
+    if (!enabled) {
+      if (membrainFactSplitLookObserver) {
+        try { membrainFactSplitLookObserver.disconnect(); } catch {}
+        membrainFactSplitLookObserver = null;
+      }
+      if (membrainFactSplitUnloadBound && typeof window !== 'undefined' && typeof window?.removeEventListener === 'function') {
+        window.removeEventListener('unload', membrainFactSplitOnUnload);
+        membrainFactSplitUnloadBound = false;
+      }
+      membrainFactSplitLastLook = null;
+      return;
+    }
+    membrainFactSplitLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    if (!membrainFactSplitUnloadBound && typeof window !== 'undefined' && typeof window?.addEventListener === 'function') {
+      window.addEventListener('unload', membrainFactSplitOnUnload, { once: true });
+      membrainFactSplitUnloadBound = true;
+    }
+    if (membrainFactSplitLookObserver) return;
+    const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      membrainFactSplitLookObserver = new MO(() => {
+        const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+        if (nextLook === membrainFactSplitLastLook) return;
+        membrainFactSplitLastLook = nextLook;
+        syncMembrainFactSplitActive();
+      });
+      membrainFactSplitLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch { membrainFactSplitLookObserver = null; }
+  }
+  function bridgeMembrainFactSplitField(bridgeState) {
+    const on = bridgeState?.capabilities?.membrainFactSplit === true;
+    const prev = membrainFactSplitCap === true || state.codex?.membrainFactSplitUi === true;
+    membrainFactSplitCap = on;
+    membrainFactSplitSyncLookObserver(on);
+    if (on !== prev) {
+      window.setTimeout(() => { syncMembrainFactSplitActive(); }, 0);
+    }
+    return on || state.codex?.membrainFactSplitUi !== undefined ? { membrainFactSplitUi: on } : {};
+  }
+  // EGD-DESIGN-V9-MEMBRAINFACTSPLIT-JS-END
   // EGD-DESIGN-V9-ONSITEPRESENCE-JS-BEGIN (W4; flag EGDESK_AGENT_ONSITE_PRESENCE, capability agentOnsitePresence, default off):
   // Routes capability agentOnsitePresence into state.codex.agentOnsitePresenceUi and root class egd-agent-onsite-presence,
   // unifies card working/done/interrupted/failed presence across Browser/File/Chat/Terminal/Memo cards with distinct non-primary
@@ -30392,6 +30463,7 @@
           ...(typeof bridgeBoardSwitcherCalmField === 'function' ? bridgeBoardSwitcherCalmField(bridgeState) : {}), // EGDESK_BOARD_SWITCHER_CALM (default off): no key
           ...(typeof bridgeAccentRoleDisciplineField === 'function' ? bridgeAccentRoleDisciplineField(bridgeState) : {}), // EGDESK_ACCENT_ROLE_DISCIPLINE (default off): no key
           ...(typeof bridgeZoomRailCardClearanceField === 'function' ? bridgeZoomRailCardClearanceField(bridgeState) : {}), // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off): no key
+          ...(typeof bridgeMembrainFactSplitField === 'function' ? bridgeMembrainFactSplitField(bridgeState) : {}), // EGDESK_MEMBRAIN_FACT_SPLIT (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -32981,6 +33053,7 @@
           ...(typeof bridgeBoardSwitcherCalmField === 'function' ? bridgeBoardSwitcherCalmField(bridgeState) : {}), // EGDESK_BOARD_SWITCHER_CALM (default off): no key
           ...(typeof bridgeAccentRoleDisciplineField === 'function' ? bridgeAccentRoleDisciplineField(bridgeState) : {}), // EGDESK_ACCENT_ROLE_DISCIPLINE (default off): no key
           ...(typeof bridgeZoomRailCardClearanceField === 'function' ? bridgeZoomRailCardClearanceField(bridgeState) : {}), // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off): no key
+          ...(typeof bridgeMembrainFactSplitField === 'function' ? bridgeMembrainFactSplitField(bridgeState) : {}), // EGDESK_MEMBRAIN_FACT_SPLIT (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key

@@ -15,16 +15,25 @@ fact: subjectId,snapshotId,occurrenceId,timeSlice,attribute,value (verbatim),opt
 13. present_intent (present) records why the speaker is doing THIS activity now; goal (future) records desired outcomes not yet reached. Both may coexist. If a person checks whether a desired stop/deadline is scheduled, record the desired time and action as a future goal from the explicit phrase, AND question/hold only actual registration. Likewise a rhetorical complaint about a past episode gives their past evaluation independent of the unanswered question about its cause. Do not invent utilization metrics or causes. Retain a current concern even if the example illustrating it is past. Past event + resulting present state: record TWO operations with shared stable topic and appropriately cropped statement spans when the person explicitly reports a completed selection/switch that now applies. Separate beneficiaries or other processes: never assume their state changed too.
 14. world_correction (present) is a virtual correction annotation on the corrected subject, with a verbatim fresh statement of the change, denial or corrected description. If an exact active fact on that same subject exists include priorId/priorValue to supersede, otherwise attach the explicit correction to the subject without inventing an old record. An emphatic denial couched as a rhetorical question is a statement WHEN the denial is explicit from the person's own text, not a reason to hold everything; keep only the missing replacement value unknown. Distinguish actual physical architecture or visits from their virtual significance, information provenance, and stated evaluations. Record each of those separately when explicitly supported. When a request repeats a correction, cite the asserted correction, not the request. Preserve each independent non-hypothetical explanation from the speaker as the state they report, not as a speculative redesign. Actual existing operating arrangements and the roles of storage versus execution are separate from plans to install them. A quoted third party or the writer's own restatement does not make the person endorse it. For new person_state rows use a single concise subject name as topic (not the sentence describing it), and include that exact source span even when a prior turn supplies it. For explicit current choice after a change, place the NEW choice in the present row, not the from/to phrase alone. Use facet shortlist for candidates the person explicitly lists while asking for more (current, not final selection); this does not overwrite an actual preference. In an evaluative or shortlist question the whole span may have mood question, while the personal embedded assessment or named candidate is still recordable under that facet. A neutral question without any assessment or identified shortlist is not a person_state. 15. FIRST mark complete third-party speech blocks in top-level reportedScopes:[{turnId,start,end,source}] alongside operations. Copy source offsets from sourceSpans, from first relayed clause through LAST contiguous continuation (may use first.start and last.end). Source is a literal speaker/carrier from person text, identical to source_statement.source. Reported explanations, beliefs, reasons, emotional reactions, operating conditions, desires and linked/conjoined claims stay inside the same attributed scope even across sentence breaks or where later clauses omit a reporting verb. End the relay only when the speaker explicitly returns to their own account. Emit a separate source_statement for EACH distinct relayed claim; do not put their plan, desire, concern or a second-hand condition in fact, goal, person_state or world_observation. Cite short disjoint own-word evidence outside that range for genuinely independent personal observations. Inside a SINGLE mixed sentence, mark only the relayed clause (use a verbatim clause quote instead of whole-sentence offsets). Keep an explicitly voiced independent evaluation outside it even if a report is offered as the reason. For organizations distinguish the named affiliate/facility described in the person's own account from its parent and from any other party: attach that observation to the explicitly named entity, not a broad 'we' or an unrelated candidate. No relays: reportedScopes:[] (no need to mark mere examples, citations of the user's own words, or a question about what a source said).
 16. Decide what the clause is about, not the time it was spoken. A proposed or permitted future action gets kind future_option, topic, statement, layer virtual, timeSlice future (host marks status possible); never person_state, completed, assigned, factual permission or definite goal. A stable view about HOW the person prefers work to be done, including contrasting two approaches in imperative wording, is their actual CURRENT preference: person_state, facet preference, present. working_rule is instead a specific conditional or standing procedure, not simply a recommendation to prefer one approach. When someone says they are considering alternatives without a concrete plan, record the current deliberation/no-plan as a present state and ALSO output a separate future_option for EACH explicitly mentioned prospective action. Keep the identity of the deliberating person/organization. Do not assert a decision. Do not output patches or generated IDs.`
+const FACT_SPLIT_RULE = '\nFor fact, value_change, correction, and world_observation operations, also include an optional "displayFact" field (one concise, single-line factual proposition of 1 to 300 characters in the person\'s language, stating only the supported fact without conversational directives or filler). Keep "evidence" and "value"/"statement" strictly verbatim substrings copied from the person\'s words.'
 export function createDream({
   store,
   engine,
   gate = null,
   onCommitted = null,
   pendingQuestions = null,
+  factSplit = false,
   waitMs = DREAM_COMPACTION_WAIT_MS,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
 }) {
+  const factSplitOn = () => {
+    try {
+      return (typeof factSplit === 'function' ? factSplit() : factSplit) === true
+    } catch {
+      return false
+    }
+  }
   const rooms = new Map(),
     compacted = new Set()
   const audit = (kind, cid, ids, reason, profile = null) => {
@@ -54,8 +63,10 @@ export function createDream({
     for (let attempt = 0; attempt < 2; attempt++) {
       const db = store()
       if (!db) return
+      const split = factSplitOn()
+      const sliceOpts = split ? [{ factSplit: true }] : []
       const graph = db.readGraph(),
-        allowed = dreamSlice(graph, turns, profile),
+        allowed = dreamSlice(graph, turns, profile, ...sliceOpts),
         sliceKey = JSON.stringify(allowed)
       if (gate && attempt === 0) {
         try {
@@ -66,7 +77,7 @@ export function createDream({
         if (verdict?.write === false) {
           // A premature skip can lose a correction while a preceding job is changing the same data.
           await previous
-          if (JSON.stringify(dreamSlice(db.readGraph(), turns, profile)) === sliceKey) {
+          if (JSON.stringify(dreamSlice(db.readGraph(), turns, profile, ...sliceOpts)) === sliceKey) {
             logGate()
             return
           }
@@ -80,6 +91,7 @@ export function createDream({
         rules +
         (pendingQuestions ? '\nFor kind "question", question.reason MUST be one short, directly askable question in the person\'s language ending with "?" asking the person for a missing detail they can supply; never write a declarative status description (such as "not confirmed" or "asking whether ...") or ask the person to verify the assistant\'s own internal state (use kind "hold" instead).' : '') +
         (pending?.length ? '\nIf a fresh explicit report answers a listed pending clarification, add resolvesQuestion (its exact id) to that supported operation. Otherwise omit it. Do not create an operation just to clear a question.' : '') +
+        (split ? FACT_SPLIT_RULE : '') +
         '\n' +
         JSON.stringify({
           freshIds,
@@ -103,7 +115,7 @@ export function createDream({
       }
       await previous // Only commit waits. Reasoning for successive turns overlaps.
       logGate()
-      if (JSON.stringify(dreamSlice(db.readGraph(), turns, profile)) !== sliceKey) {
+      if (JSON.stringify(dreamSlice(db.readGraph(), turns, profile, ...sliceOpts)) !== sliceKey) {
         if (attempt === 0) continue
         audit('failed', cid, freshIds, 'stale_slice', profile)
         return
@@ -115,7 +127,7 @@ export function createDream({
             const { resolvesQuestion, ...rest } = op; proposal = rest
             if (pending?.some(q => q.id === resolvesQuestion)) resolves = resolvesQuestion
           }
-          const receipt = db.applyDream({ op: proposal, turns, freshIds, conversationId: cid, profile, allowed, reportedScopes })
+          const receipt = db.applyDream({ op: proposal, turns, freshIds, conversationId: cid, profile, allowed, reportedScopes, ...(split ? { factSplit: true } : {}) })
           if (onCommitted && receipt?.changeId) {
             try { onCommitted(cid, profile, db.readGraph(), receipt.changeId, batch.at(-1).run, resolves) } catch { /* indexing cannot undo a committed change */ }
           }

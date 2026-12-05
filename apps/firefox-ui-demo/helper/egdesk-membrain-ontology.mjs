@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { candidatesFromOntologyGraph, planTimelineTransition } from './egdesk-context-setup.mjs'
 import { AGENT_SCOPE_TEXT, graphForAgent } from './egdesk-ontology-agent-scope.mjs'
-import { MEMBRAIN_FACT_TEXT, MEMBRAIN_GUIDE_TEXT, MEMBRAIN_NEW_THING_TEXT, guideConfirmText, guideNamePrompt, askRememberPrev, cleanPrev, factConfirmText, multiFactConfirmText, MULTI_THING_TEXT, multiThingPrompt, recordedFactNames, cleanFactRecent, newFactConfirmText, newThingNamePrompt, planFact, prevFactConfirmText, readMultiThings, withPreviousAnswer } from './egdesk-membrain-facts.mjs'
+import { MEMBRAIN_FACT_TEXT, MEMBRAIN_GUIDE_TEXT, MEMBRAIN_NEW_THING_TEXT, guideConfirmText, guideNamePrompt, askRememberPrev, cleanPrev, factConfirmText, factStatementPrompt, multiFactConfirmText, MULTI_THING_TEXT, multiThingPrompt, recordedFactNames, cleanFactRecent, newFactConfirmText, newThingNamePrompt, planFact, prevFactConfirmText, readFactStatement, readMultiThings, withPreviousAnswer } from './egdesk-membrain-facts.mjs'
 import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_PART } from './egdesk-membrain-branch.mjs'
@@ -278,7 +278,7 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
 /** Round m (L222): how long after a log row another conversation's identical message still counts as the same Board report. */
 export const BOARD_REPORT_WINDOW_MS = 10 * 60 * 1000
 
-export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestions = null, createEnabled = false, planTime = false, planNoParts = false, factsEnabled = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false, research = false, auto = false, unsure = false, failLine = false, failLog = null, conflict = false, receiptValue = false } = {}) {
+export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestions = null, createEnabled = false, planTime = false, planNoParts = false, factsEnabled = false, factSplit = false, past = false, store, client, writeText, now = Date.now, thresholds, timeoutMs = JOB_TIMEOUT_MS, fallbackActive = null, agentScope = false, agentOf = null, windowLog = false, roomOf = null, recentOf = null, recentContext = false, completeCheck = false, planSummary = false, planQuestion = false, factTargets = false, replace = false, structureQuestion = false, subjectDetail = false, partialStep = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, rememberPrev = false, prevOf = null, split = false, guide = false, splitBatch = false, research = false, auto = false, unsure = false, failLine = false, failLog = null, conflict = false, receiptValue = false } = {}) {
   // Round l (L102, EGDESK_DECISION_FALLBACK): true while the other decision provider is the one answering. Its bars are stricter and plan
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
@@ -301,6 +301,8 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
   const screenProvenance = (message, turn) => { if (!windowLogOn()) return {}; let roomName = null; try { roomName = roomOf(turn) } catch { roomName = null } return windowLogProvenance({ roomName, message }) }
   // Round l (L114, flag EGDESK_MEMBRAIN_FACTS, default off; only with the ontology flag): a concrete fact about a listed thing is kept as a fact node.
   const factsOn = () => { try { return on() && (typeof factsEnabled === 'function' ? factsEnabled() : factsEnabled) === true } catch { return false } }
+  // Flag EGDESK_MEMBRAIN_FACT_SPLIT (default off; only with the facts flag): separates model-normalized displayFact from verbatim provenance quote.
+  const factSplitOn = () => { try { return factsOn() && (typeof factSplit === 'function' ? factSplit() : factSplit) === true } catch { return false } }
   // Round l (L129, flag EGDESK_MEMBRAIN_RECENT_CONTEXT, default off): the plan-change judgments (which plan, what happened, which part) also see the earlier messages (context only).
   const recentOn = () => { try { return on() && (typeof recentContext === 'function' ? recentContext() : recentContext) === true } catch { return false } }
   // Round l (L129, flag EGDESK_MEMBRAIN_COMPLETE_CHECK, default off): a completion report is checked against the plan's own parts before it is proposed.
@@ -583,13 +585,25 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
       const factLabelText = entry.guide ? MEMBRAIN_GUIDE_TEXT.label : MEMBRAIN_FACT_TEXT.label
       const label = privateTo ? AGENT_SCOPE_TEXT.noteLabel(factLabelText(about.label || about.id), name) : factLabelText(about.label || about.id)
       try {
+        let splitDisplayFact = null, splitEvidence = null
+        if (factSplitOn() && !entry.guide) {
+          const splitRaw = await ask(factStatementPrompt({ message: entry.message, targetLabel: about.label || about.id || '' }))
+          if ('raw' in splitRaw) {
+            const splitRead = readFactStatement(splitRaw.raw, { message: entry.message })
+            if (splitRead.displayFact && splitRead.evidenceSpan) {
+              splitDisplayFact = splitRead.displayFact
+              splitEvidence = [{ turnId: turn?.runId || null, start: splitRead.evidenceSpan.start, end: splitRead.evidenceSpan.end, quote: splitRead.evidenceSpan.quote, mood: 'statement' }]
+            }
+          }
+        }
         // lane ONTOLABEL (automatic records only): the closed values of this record's judgment go into the row's provenance: the kind the decision model chose and whether this write makes the thing
         const judged = entry.auto === true ? judgedOf({ kind: entry.judgedKind, thing: newConcept ? 'new' : 'listed' }) : null
         // Round o (lane ONTOCONFLICT): only an automatic write about a listed thing that already has a current recorded value asks (one decision call); 'add' writes exactly as before
         const planned = conflictOn() && entry.auto === true && !newConcept && aboutId ? await planConflict({ graph, aboutId, scope: privateTo, message: entry.message, client, thresholds, timeoutMs }) : null
         const marked = planned && CONFLICT_MODES.includes(planned.mode)
-        const written = judged ? { ...provenance, judged } : provenance
-        const done = target.applyFactNote({ ...(newConcept ? { newConcept } : { aboutConceptId: aboutId }), label, text: entry.message, ...(privateTo ? { scope: { agentProfileId: privateTo.profileId, agentLabel: privateTo.label } } : {}), provenance: marked ? { ...written, conflict: planned.mode } : written, expectedGraphHash: entry.graphHash,
+        const baseWritten = judged ? { ...provenance, judged } : provenance
+        const written = splitEvidence ? { ...baseWritten, evidence: splitEvidence } : baseWritten
+        const done = target.applyFactNote({ ...(newConcept ? { newConcept } : { aboutConceptId: aboutId }), label, text: entry.message, ...(splitDisplayFact ? { displayFact: splitDisplayFact } : {}), ...(privateTo ? { scope: { agentProfileId: privateTo.profileId, agentLabel: privateTo.label } } : {}), provenance: marked ? { ...written, conflict: planned.mode } : written, expectedGraphHash: entry.graphHash,
           ...(marked ? { conflict: { mode: planned.mode, priors: planned.priors.map(item => ({ id: item.id, source: item.source })) } } : {}) })
         return finish(job, { status: 'done', changeId: done.changeId, ...(privateTo ? { scope: 'agent' } : {}) })
       } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
