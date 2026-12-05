@@ -23493,8 +23493,9 @@
   let zoomTileRailCraftActiveState = false;
   const zoomTileRailCraftFallbackEntries = new Set();
 
-  function zoomTileRailCraftModule() {
+  function zoomTileRailCraftModule(load = zoomTileRailCraftCap) {
     if (zoomTileRailCraftMod) return zoomTileRailCraftMod;
+    if (!load) return null;
     if (typeof ZoomTileRailCraft !== 'undefined' && ZoomTileRailCraft) {
       zoomTileRailCraftMod = ZoomTileRailCraft;
       return zoomTileRailCraftMod;
@@ -23509,9 +23510,12 @@
   }
 
   function zoomTileAndRailCraftEnabled(bridgeState) {
-    // Off with the module never loaded: do not import the chrome:// module just to learn it is off.
-    if (bridgeState?.capabilities?.zoomTileAndRailCraft !== true && !zoomTileRailCraftMod) return false;
     const mod = zoomTileRailCraftModule();
+    if (!mod && bridgeState?.capabilities?.zoomTileAndRailCraft !== true) return false;
+    return zoomTileRailCraftCheckCapability(mod || zoomTileRailCraftModule(true), bridgeState);
+  }
+
+  function zoomTileRailCraftCheckCapability(mod, bridgeState) {
     return typeof mod?.zoomTileAndRailCraftEnabled === 'function'
       && mod.zoomTileAndRailCraftEnabled(bridgeState) === true;
   }

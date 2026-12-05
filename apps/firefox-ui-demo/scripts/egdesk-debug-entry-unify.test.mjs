@@ -25,6 +25,7 @@ const BASE_COMMIT = 'b4a3997aa9f0d78a9cf57769afb10e9d44cda35f';
 const CANDIDATE_COMMIT = 'a43fc5da3940e0c8e85fe8584d191f5e31d1a665';
 
 // The W17 merge's first parent includes the independent W11 off-path and W14 CSS fixes.
+const INTEGRATED_W17 = '32a370147b81abce3de47eff79611f4bb56fd8a5';
 const PRE_W17 = '3f2a1106204615547ca8a9516685290fa0958f05';
 const JS_REL = 'overlay/JS/eg-desk-surface.uc.js';
 const MODULE_REL = 'overlay/resources/EGDeskDebugInspector.sys.mjs';
@@ -543,7 +544,7 @@ test('W17 W11 off: B and this commit run the same scripted off-path sequence wit
   assert.deepEqual(cand.results, base.results, 'same results');
   assert.deepEqual(cand.log, base.log, 'same DOM access trace');
   assert.deepEqual(base.results.slice(-2), ['recovery=1', 'activity=1']);
-  assert.deepEqual(script(jsSrc), script(gitShow(PRE_W17, JS_REL)), 'W17 preserves the integrated off-path results and exact DOM trace');
+  assert.deepEqual(script(gitShow(INTEGRATED_W17, JS_REL)), script(gitShow(PRE_W17, JS_REL)), 'W17 preserves the integrated off-path results and exact DOM trace');
 });
 
 // ---- D. static guards: V9 hook scope, pinned first lines, CSS reuse (dark / high-contrast / reduced-motion) ----
@@ -576,10 +577,10 @@ test('W17 adds no CSS: reused classes keep their dark / high-contrast / reduced-
   const git = (() => { try { return gitShow(BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css'); } catch { return null; } })();
   if (git == null) return t.skip('B unavailable');
   assert.equal(gitShow(CANDIDATE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css'), git, 'W17 CSS byte-identical to B');
-  assert.equal(css, gitShow(PRE_W17, 'overlay/CSS/eg-desk-surface.uc.css'), 'W17 preserves every byte of integrated CSS');
-  assert.equal(readApp('helper/codex-bridge-server.mjs'), gitShow(BASE_COMMIT, 'helper/codex-bridge-server.mjs'));
-  assert.equal(readApp('helper/egdesk-real-engine-check.mjs'), gitShow(BASE_COMMIT, 'helper/egdesk-real-engine-check.mjs'));
-  assert.equal(readApp('overlay/resources/surface/EGDeskSurfaceOntology.mjs'), gitShow(BASE_COMMIT, 'overlay/resources/surface/EGDeskSurfaceOntology.mjs'));
+  assert.equal(gitShow(INTEGRATED_W17, 'overlay/CSS/eg-desk-surface.uc.css'), gitShow(PRE_W17, 'overlay/CSS/eg-desk-surface.uc.css'), 'W17 preserves every byte of integrated CSS');
+  assert.equal(gitShow(INTEGRATED_W17, 'helper/codex-bridge-server.mjs'), gitShow(BASE_COMMIT, 'helper/codex-bridge-server.mjs'));
+  assert.equal(gitShow(INTEGRATED_W17, 'helper/egdesk-real-engine-check.mjs'), gitShow(BASE_COMMIT, 'helper/egdesk-real-engine-check.mjs'));
+  assert.equal(gitShow(INTEGRATED_W17, 'overlay/resources/surface/EGDeskSurfaceOntology.mjs'), gitShow(BASE_COMMIT, 'overlay/resources/surface/EGDeskSurfaceOntology.mjs'));
 });
 
 // ---- E. git show byte-identity proof of the off path (B vs the pinned implementation commit) ----

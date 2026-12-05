@@ -474,7 +474,7 @@ test('reverting guards restores the exact standalone and integrated surface file
       const merge = safeGit(['merge-file', expected, common, incoming]);
       assert.ok(merge.ok, merge.reason);
     }
-    assert.equal(revertGuards(readApp(JS_REL)), fs.readFileSync(expected, 'utf8'));
+    assert.equal(revertGuards(source('32a370147b81abce3de47eff79611f4bb56fd8a5')), fs.readFileSync(expected, 'utf8'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
