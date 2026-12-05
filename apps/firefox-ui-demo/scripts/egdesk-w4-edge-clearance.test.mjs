@@ -155,6 +155,7 @@ test('W4 TOP clearance: exact w2-dark-qa-1-wide.png geometry (rail=52, card top=
   });
   const fracRect = AgentOn.onsiteEdgeDotRect(outFrac[0], { width: 135.9, height: 22 }, true);
   assertClearOfRects(fracRect, [fractionalCard, rail, bag], 'fractional-zoom top pill', 0);
+  assert.ok(fracRect.top >= rail.bottom + 1);
 
   // Even tighter vertical gutter (card top=60, 8px gutter < 18px) with open 50px left/right margins:
   // falls back cleanly to compact top pill in top-left/top-right margin with 0px overlap.
@@ -171,6 +172,7 @@ test('W4 TOP clearance: exact w2-dark-qa-1-wide.png geometry (rail=52, card top=
   assert.equal(outCompact[0].fit, 'compact', 'switches to compact pill when vertical gutter < 18px');
   const compactRect = AgentOn.onsiteEdgeDotRect(outCompact[0], { width: 135.9, height: 22 }, true);
   assertClearOfRects(compactRect, [ultraTightCard, rail, bag], 'ultra-tight top compact pill', 0);
+  assert.ok(compactRect.top >= rail.bottom + 1);
   assert.ok(compactRect.left >= 8 && compactRect.right <= viewport.width - 8);
 });
 
