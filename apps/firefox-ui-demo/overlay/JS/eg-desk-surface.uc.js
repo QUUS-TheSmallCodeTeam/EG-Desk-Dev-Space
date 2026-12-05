@@ -16051,6 +16051,7 @@
         if (typeof syncFocusViewQuietChromeActive === 'function') syncFocusViewQuietChromeActive(); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
         if (typeof syncZoomTileAndRailCraftActive === 'function') syncZoomTileAndRailCraftActive(); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
         if (typeof syncBoardSwitcherCalmActive === 'function') syncBoardSwitcherCalmActive(); // EGDESK_BOARD_SWITCHER_CALM (default off)
+        if (typeof syncAccentRoleDisciplineActive === 'function') syncAccentRoleDisciplineActive(); // EGDESK_ACCENT_ROLE_DISCIPLINE (default off)
       }
     } catch {}
     return {};
@@ -24256,6 +24257,191 @@
     return on || state.codex?.boardSwitcherCalmUi !== undefined ? { boardSwitcherCalmUi: on } : {};
   }
   // EGD-DESIGN-V9-SWITCHERCALM-JS-END
+  // EGD-DESIGN-V9-ACCENTROLE-JS-BEGIN (W18, flag EGDESK_ACCENT_ROLE_DISCIPLINE, capability accentRoleDiscipline, default off):
+  // Reserves --egd-primary for selection and keyboard focus across the search popup badges/hover,
+  // memo ask send button, and topbar save button, while bounding long Agent labels on memo ask
+  // buttons so the optional question field stays readable and preserving full recipient tooltips.
+  // Look state is read through designVirtualWatch?.isOn?.(). When off and never on, zero DOM access occurs.
+  const ACCENT_ROLE_DISCIPLINE_ROOT_CLASS = 'egd-accent-role-discipline';
+  const ACCENT_ROLE_DISCIPLINE_ROOT_ATTR = 'data-egd-accent-role-discipline';
+  const ACCENT_ROLE_DISCIPLINE_COPY = Object.freeze({
+    memoAskSendTitle: (name) => (
+      name
+        ? `${name}에게 이 메모와 질문을 보냅니다. 저장만으로는 아무 Agent도 부르지 않습니다.`
+        : '선택한 Agent의 대화방으로 이 메모와 질문을 보냅니다. 저장만으로는 아무 Agent도 부르지 않습니다.'
+    ),
+    memoAskSendAria: (label) => String(label || '').trim(),
+  });
+  let accentRoleDisciplineCap = false;
+  let accentRoleDisciplineEverActive = false;
+  let accentRoleDisciplineLookObserver = null;
+  let accentRoleDisciplineLastLook = null;
+  let accentRoleDisciplineUnloadBound = false;
+  const accentRoleDecoratedButtons = new Set();
+
+  function accentRoleDisciplineEnabled(bridgeState) {
+    return bridgeState?.capabilities?.accentRoleDiscipline === true;
+  }
+
+  function accentRoleDisciplineReadLook() {
+    try {
+      return typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function accentRoleDisciplineOn() {
+    return accentRoleDisciplineCap === true && accentRoleDisciplineReadLook();
+  }
+
+  function accentRoleDisciplineExtractName(label) {
+    const clean = String(label || '').trim();
+    const suffix = '에게 묻기';
+    if (!clean.endsWith(suffix)) return '';
+    const name = clean.slice(0, -suffix.length).trim();
+    return name && name !== 'Agent' ? name : '';
+  }
+
+  function accentRoleDisciplineRestoreButton(btn) {
+    if (!btn) return;
+    try {
+      if (Object.prototype.hasOwnProperty.call(btn, '_egdAccentOrigTitle')) {
+        const origTitle = btn._egdAccentOrigTitle;
+        if (origTitle === null) btn.removeAttribute?.('title');
+        else btn.setAttribute?.('title', origTitle);
+        delete btn._egdAccentOrigTitle;
+      }
+      if (Object.prototype.hasOwnProperty.call(btn, '_egdAccentOrigAria')) {
+        const origAria = btn._egdAccentOrigAria;
+        if (origAria === null) btn.removeAttribute?.('aria-label');
+        else btn.setAttribute?.('aria-label', origAria);
+        delete btn._egdAccentOrigAria;
+      }
+      if (btn.dataset && Object.prototype.hasOwnProperty.call(btn.dataset, 'egdAccentClipped')) {
+        delete btn.dataset.egdAccentClipped;
+      }
+    } catch { /* display only */ }
+  }
+
+  function accentRoleDisciplineDecorateMemoAsk(askButton) {
+    if (!askButton || !accentRoleDisciplineOn()) return false;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(askButton, '_egdAccentOrigTitle')) {
+        askButton._egdAccentOrigTitle = askButton.getAttribute?.('title') ?? null;
+      }
+      if (!Object.prototype.hasOwnProperty.call(askButton, '_egdAccentOrigAria')) {
+        askButton._egdAccentOrigAria = askButton.getAttribute?.('aria-label') ?? null;
+      }
+      const label = String(askButton.textContent || '').trim();
+      const name = accentRoleDisciplineExtractName(label);
+      const nextTitle = ACCENT_ROLE_DISCIPLINE_COPY.memoAskSendTitle(name);
+      if (askButton.getAttribute?.('title') !== nextTitle) {
+        askButton.setAttribute?.('title', nextTitle);
+      }
+      const nextAria = ACCENT_ROLE_DISCIPLINE_COPY.memoAskSendAria(label);
+      if (nextAria && askButton.getAttribute?.('aria-label') !== nextAria) {
+        askButton.setAttribute?.('aria-label', nextAria);
+      }
+      if (askButton.dataset && askButton.dataset.egdAccentClipped !== '1') {
+        askButton.dataset.egdAccentClipped = '1';
+      }
+      accentRoleDecoratedButtons.add(askButton);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function accentRoleDisciplineOnUnload() {
+    accentRoleDisciplineUnloadBound = false;
+    accentRoleDisciplineSyncLookObserver(false);
+    for (const btn of [...accentRoleDecoratedButtons]) {
+      accentRoleDisciplineRestoreButton(btn);
+    }
+    accentRoleDecoratedButtons.clear();
+  }
+
+  function accentRoleDisciplineSyncLookObserver(enabled) {
+    if (!enabled) {
+      if (accentRoleDisciplineLookObserver) {
+        try { accentRoleDisciplineLookObserver.disconnect(); } catch {}
+        accentRoleDisciplineLookObserver = null;
+      }
+      accentRoleDisciplineLastLook = null;
+      if (accentRoleDisciplineUnloadBound) {
+        accentRoleDisciplineUnloadBound = false;
+        try { window.removeEventListener?.('unload', accentRoleDisciplineOnUnload); } catch { /* display only */ }
+      }
+      return;
+    }
+    accentRoleDisciplineLastLook = accentRoleDisciplineReadLook();
+    if (!accentRoleDisciplineUnloadBound && typeof window?.addEventListener === 'function') {
+      try {
+        window.addEventListener('unload', accentRoleDisciplineOnUnload, { once: true });
+        accentRoleDisciplineUnloadBound = true;
+      } catch { /* display only */ }
+    }
+    if (accentRoleDisciplineLookObserver) return;
+    const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      accentRoleDisciplineLookObserver = new MO(() => {
+        const nextLook = accentRoleDisciplineReadLook();
+        if (nextLook === accentRoleDisciplineLastLook) return;
+        accentRoleDisciplineLastLook = nextLook;
+        syncAccentRoleDisciplineActive();
+      });
+      accentRoleDisciplineLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch {
+      accentRoleDisciplineLookObserver = null;
+    }
+  }
+
+  function syncAccentRoleDisciplineActive() {
+    const active = accentRoleDisciplineOn();
+    if (accentRoleDisciplineLookObserver) accentRoleDisciplineLastLook = accentRoleDisciplineReadLook();
+    if (!active && !accentRoleDisciplineEverActive) return active;
+    const root = document.documentElement;
+    if (!root) return active;
+    try {
+      if (active) {
+        accentRoleDisciplineEverActive = true;
+        if (!root.classList.contains(ACCENT_ROLE_DISCIPLINE_ROOT_CLASS)) {
+          root.classList.add(ACCENT_ROLE_DISCIPLINE_ROOT_CLASS);
+        }
+        if (root.getAttribute(ACCENT_ROLE_DISCIPLINE_ROOT_ATTR) !== '1') {
+          root.setAttribute(ACCENT_ROLE_DISCIPLINE_ROOT_ATTR, '1');
+        }
+        for (const btn of document.querySelectorAll?.('.egd-memo-card .egd-memo-ask-send') || []) {
+          accentRoleDisciplineDecorateMemoAsk(btn);
+        }
+      } else {
+        root.classList.remove(ACCENT_ROLE_DISCIPLINE_ROOT_CLASS);
+        root.removeAttribute(ACCENT_ROLE_DISCIPLINE_ROOT_ATTR);
+        for (const btn of [...accentRoleDecoratedButtons]) {
+          accentRoleDisciplineRestoreButton(btn);
+        }
+        accentRoleDecoratedButtons.clear();
+        accentRoleDisciplineEverActive = false;
+      }
+    } catch { /* display only */ }
+    return active;
+  }
+
+  function bridgeAccentRoleDisciplineField(bridgeState) {
+    const on = accentRoleDisciplineEnabled(bridgeState);
+    const prev = accentRoleDisciplineCap;
+    accentRoleDisciplineCap = on;
+    if (on || prev) {
+      accentRoleDisciplineSyncLookObserver(on);
+      syncAccentRoleDisciplineActive();
+    } else if (accentRoleDisciplineEverActive) {
+      syncAccentRoleDisciplineActive();
+    }
+    return on || state.codex?.accentRoleDisciplineUi !== undefined ? { accentRoleDisciplineUi: on } : {};
+  }
+  // EGD-DESIGN-V9-ACCENTROLE-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -29316,6 +29502,7 @@
           ...(typeof bridgeFocusViewQuietChromeField === 'function' ? bridgeFocusViewQuietChromeField(bridgeState) : {}), // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off): no key
           ...(typeof bridgeZoomTileAndRailCraftField === 'function' ? bridgeZoomTileAndRailCraftField(bridgeState) : {}), // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off): no key
           ...(typeof bridgeBoardSwitcherCalmField === 'function' ? bridgeBoardSwitcherCalmField(bridgeState) : {}), // EGDESK_BOARD_SWITCHER_CALM (default off): no key
+          ...(typeof bridgeAccentRoleDisciplineField === 'function' ? bridgeAccentRoleDisciplineField(bridgeState) : {}), // EGDESK_ACCENT_ROLE_DISCIPLINE (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -31902,6 +32089,7 @@
           ...(typeof bridgeFocusViewQuietChromeField === 'function' ? bridgeFocusViewQuietChromeField(bridgeState) : {}), // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off): no key
           ...(typeof bridgeZoomTileAndRailCraftField === 'function' ? bridgeZoomTileAndRailCraftField(bridgeState) : {}), // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off): no key
           ...(typeof bridgeBoardSwitcherCalmField === 'function' ? bridgeBoardSwitcherCalmField(bridgeState) : {}), // EGDESK_BOARD_SWITCHER_CALM (default off): no key
+          ...(typeof bridgeAccentRoleDisciplineField === 'function' ? bridgeAccentRoleDisciplineField(bridgeState) : {}), // EGDESK_ACCENT_ROLE_DISCIPLINE (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -35075,6 +35263,7 @@
         askButton.dataset.agentId = chosen?.id || '';
       }
     }
+    if (typeof accentRoleDisciplineDecorateMemoAsk === 'function') accentRoleDisciplineDecorateMemoAsk(askButton); // EGDESK_ACCENT_ROLE_DISCIPLINE (default off)
   }
 
   // One memo card on the Canvas. point: where it is dropped (world); record:

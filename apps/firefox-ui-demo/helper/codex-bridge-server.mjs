@@ -1716,6 +1716,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_ZOOM_TILE_AND_RAIL_CRAFT === 'on' ? { zoomTileAndRailCraft: true } : {}),
         // W16 (EGDESK_BOARD_SWITCHER_CALM, default off): the Board switcher popup keeps switch, search and new Board in view, moves save, quick arrange, share, list views and trash behind (...), reveals row actions on hover or focus, and paints on a solid token background.
         ...(process.env.EGDESK_BOARD_SWITCHER_CALM === 'on' ? { boardSwitcherCalm: true } : {}),
+        // W18 (EGDESK_ACCENT_ROLE_DISCIPLINE, default off): reserve --egd-primary for selection and keyboard focus by neutralizing search popup type/current badges and pointer hover, memo ask send button fill and truncation, and topbar save button accent fill.
+        ...(process.env.EGDESK_ACCENT_ROLE_DISCIPLINE === 'on' ? { accentRoleDiscipline: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
