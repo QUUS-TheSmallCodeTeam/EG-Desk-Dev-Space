@@ -33,7 +33,8 @@ const MAX_INACCESSIBLE_FRAMES = 20;
 // BRW-09 screenshot cover pass: form controls and editors (sensitive ones
 // are covered), and embedded documents the observation did not read.
 const MASK_SELECTOR = ["input", "textarea", "select", "iframe", "frame", "object", "embed",
-  '[contenteditable=""]', '[contenteditable="true" i]', '[contenteditable="plaintext-only" i]'].join(",");
+  '[contenteditable=""]', '[contenteditable="true" i]', '[contenteditable="plaintext-only" i]',
+  '[data-private]:not([data-private="false"])', '[data-sensitive]:not([data-sensitive="false"])'].join(",");
 const INTERACTIVE_SELECTOR = ["a[href]", "button", "input", "textarea", "select", "[role]", "[tabindex]",
   '[contenteditable=""]', '[contenteditable="true" i]', '[contenteditable="plaintext-only" i]'].join(",");
 const MUTATION_OPTIONS = Object.freeze({ subtree: true, childList: true, attributes: true, characterData: true });
@@ -466,6 +467,13 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     return flag("data-sensitive") || flag("data-private");
   }
 
+  hasPrivateAncestor(node) {
+    for (let current = node, depth = 0; current && depth < 256; current = this.composedParent(current), depth++) {
+      if (this.privateMarked(current)) return true;
+    }
+    return false;
+  }
+
   // Editors go through the same hints as fields; their text itself is never
   // observed (see valueFor/labelFor/isSensitiveText).
   // allowHidden (u8, D19): the form-submission proof asks whether a field is sensitive by what it IS (password, private mark, a name or label that says secret); a type=hidden field is masked from
@@ -476,7 +484,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     if (!node.isContentEditable && !["input", "textarea", "select"].includes(tag)) return false;
     const type = String(node.type || node.getAttribute?.("type") || "").toLowerCase();
     if (type === "password" || (type === "hidden" && !allowHidden)) return true;
-    if (this.privateMarked(node)) return true;
+    if (this.hasPrivateAncestor(node)) return true;
     const hints = ["autocomplete", "name", "id", "aria-label", "placeholder"].map(key =>
       String(node.getAttribute?.(key) || (key === "id" ? node.id : "") || "")
         .replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase()).join(" ");
@@ -486,14 +494,14 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
 
   // Editor text is never page text: an editor shows only as its element.
   isSensitiveText(node) {
-    for (let parent = this.composedParent(node); parent; parent = this.composedParent(parent)) {
-      if (parent.isContentEditable || this.isSensitiveControl(parent)) return true;
+    for (let parent = this.composedParent(node), depth = 0; parent && depth < 256; parent = this.composedParent(parent), depth++) {
+      if (parent.isContentEditable || this.privateMarked(parent) || this.isSensitiveControl(parent)) return true;
     }
     return false;
   }
 
   composedParent(node) {
-    return node?.parentElement || node?.getRootNode?.()?.host || null;
+    return node?.parentElement || node?.parentNode?.host || node?.getRootNode?.()?.host || null;
   }
 
   safeNavigationUrl(value) {
@@ -909,7 +917,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     let doc = null;
     try { doc = frameElement.contentDocument || null; } catch {}
     const depth = parent ? parent.path.split("/").length : 0;
-    const reason = this.privateMarked(frameElement) ? "private" : !doc ? "unreadable"
+    const reason = this.hasPrivateAncestor(frameElement) ? "private" : !doc ? "unreadable"
       : !this.sameOriginDocument(doc) ? "cross-origin" : depth >= MAX_FRAME_DEPTH ? "depth-limit" : null;
     if (!reason) return visit(doc, this.frameRecordFor(frameElement, doc, parent), 0);
     if (inaccessibleFrames.length < MAX_INACCESSIBLE_FRAMES) inaccessibleFrames.push({ label: this.frameLabel(frameElement),
@@ -931,7 +939,8 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
           const text = this.compact(node.nodeValue, 180);
           if (!text || text.length < 2) return filter.FILTER_REJECT;
           const parent = node.parentElement || node.parentNode?.host;
-          if (!parent || !this.isVisible(parent) || this.isSensitiveText(node)) return filter.FILTER_REJECT;
+          if (!parent || TEXT_EXCLUDED_PARENTS.has(String(parent.tagName || "").toUpperCase()) ||
+              !this.isVisible(parent) || this.isSensitiveText(node)) return filter.FILTER_REJECT;
           return filter.FILTER_ACCEPT;
         },
       });
@@ -1228,6 +1237,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     const type = String(node.type || node.getAttribute?.("type") || "").toLowerCase();
     if (type === "password") return "password";
     if (isSensitiveAutocomplete(node.getAttribute?.("autocomplete"))) return "sensitive-autocomplete";
+    if (this.hasPrivateAncestor(node)) return "sensitive-hint";
     return this.isSensitiveControl(node) ? "sensitive-hint" : null;
   }
 
@@ -1272,7 +1282,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
           try { doc = node.contentDocument || null; } catch {}
           // A frame whose document this scan read is covered by its own fields.
           if (doc && scanned.has(doc)) continue;
-          const reason = this.privateMarked(node) ? "private" : !doc ? "unreadable"
+          const reason = this.hasPrivateAncestor(node) ? "private" : !doc ? "unreadable"
             : !this.sameOriginDocument(doc) ? "cross-origin"
             : (this.frameByDocument.get(node.ownerDocument)?.path.split("/").length || 0) >= MAX_FRAME_DEPTH ? "depth-limit" : "unscanned";
           push(node, "frame", reason);

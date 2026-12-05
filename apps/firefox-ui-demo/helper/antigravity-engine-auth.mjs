@@ -14,12 +14,13 @@
 // Static and read-only: EG-Desk never opens Keychain, ~/.gemini, or any token
 // or credential file. Login happens only via the user's own `agy acp --login`
 // in a Terminal card; model discovery reads only `agy models` public output.
-import { accessSync, constants, realpathSync } from 'node:fs'
+import { accessSync, chmodSync, constants, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
 import { engineVersionStatus } from './egdesk-native-capabilities.mjs'
 import { publicModelRows } from './codex-model-catalog.mjs'
+import { buildAcpChildEnv } from './antigravity-acp-client.mjs'
 
 export const ANTIGRAVITY_ENGINE_FLAG = 'EGDESK_ENGINE_ANTIGRAVITY'
 export const ANTIGRAVITY_RESUME_FLAG = 'EGDESK_ENGINE_ANTIGRAVITY_RESUME'
@@ -43,7 +44,7 @@ const SIGNED_IN = Object.freeze({ status: 'signedIn', method: 'google', label: '
 
 const ANSI_ESCAPE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g
 const SPINNER_PREFIX = /^[\u2800-\u28ff\s]*Fetching available models\.{0,3}/i
-const AUTH_ERROR_PATTERN = /\b(?:unauthenticated|unauthorized|not (?:logged|signed) in|login required|sign in|authenticate|auth(?:entication)? (?:required|failed|expired)|oauth)\b|401/i
+const AUTH_ERROR_PATTERN = /\b(?:unauthenticated|unauthorized|not (?:logged|signed) in|login required|sign in|authenticate|auth(?:entication)? (?:required|failed|expired)|oauth)\b|\b(?:http(?:\/\d(?:\.\d)?)?(?:\s+status)?|status(?:[_\s-]?code)?)\s*[:=]?\s*401\b|\b401\s+(?:unauthorized|unauthenticated)\b/i
 const MODEL_LINE = /^([A-Za-z0-9][A-Za-z0-9._:/-]{0,127})(?:\t+|\s{2,})(.+)$/
 
 export function isAntigravityEngineEnabled(env = process.env) {
@@ -118,21 +119,87 @@ export function resolveAntigravityExecutable(env = process.env, { platform = pro
   return null
 }
 
+function hasDotDotSegment(value) {
+  return typeof value === 'string' && value.split(/[/\\]/).some(seg => seg === '..')
+}
+
+function isSameOrInside(candidate, root) {
+  if (!candidate || !root) return false
+  const rel = path.relative(root, candidate)
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+}
+
+function createProbeEmptyDir(env = process.env) {
+  const isSafeAbs = value => typeof value === 'string' && value.length > 0 && value.length <= 4096 && !value.includes('\0') && path.isAbsolute(value) && !hasDotDotSegment(value)
+  const tmpEnv = typeof env?.TMPDIR === 'string' ? env.TMPDIR.trim() : ''
+  const rawBase = tmpEnv ? tmpEnv : os.tmpdir()
+  if (!isSafeAbs(rawBase)) return null
+  const safeReal = target => { try { return realpathSync(target) } catch { return null } }
+  const realCwd = safeReal(process.cwd())
+  const realHome = safeReal(os.homedir())
+  try {
+    if (tmpEnv) {
+      let existing = null
+      try { existing = lstatSync(rawBase) } catch {}
+      if (existing && (existing.isSymbolicLink() || !existing.isDirectory())) return null
+    }
+    mkdirSync(rawBase, { recursive: true })
+    if (tmpEnv) {
+      const stat = lstatSync(rawBase)
+      if (!stat.isDirectory() || stat.isSymbolicLink()) return null
+    }
+    const realBase = realpathSync(rawBase)
+    if (path.parse(realBase).root === realBase) return null
+    if (realHome && realBase === realHome) return null
+    if (realCwd && isSameOrInside(realBase, realCwd)) return null
+    const fresh = mkdtempSync(path.join(rawBase, 'egdesk-agy-probe-'))
+    try { chmodSync(fresh, 0o700) } catch {}
+    const freshStat = lstatSync(fresh)
+    if (!freshStat.isDirectory() || freshStat.isSymbolicLink()) {
+      try { rmSync(fresh, { recursive: true, force: true }) } catch {}
+      return null
+    }
+    const realFresh = realpathSync(fresh)
+    if (path.dirname(realFresh) !== realBase || readdirSync(fresh).length !== 0) {
+      try { rmSync(fresh, { recursive: true, force: true }) } catch {}
+      return null
+    }
+    return fresh
+  } catch {
+    return null
+  }
+}
+
 /**
  * Runs one read-only CLI command without a shell, stdin closed, bounded output.
  * Resolves { status, stdout, stderr, timedOut } and never rejects.
  */
-export function runBoundedAgy(file, args, { env = process.env, cwd = os.tmpdir(), timeoutMs = ANTIGRAVITY_PROBE_TIMEOUT_MS, maxBytes = 131_072, spawnImpl = spawn } = {}) {
+export function runBoundedAgy(file, args, { env = process.env, cwd = null, timeoutMs = ANTIGRAVITY_PROBE_TIMEOUT_MS, maxBytes = 131_072, spawnImpl = spawn } = {}) {
+  const childEnv = buildAcpChildEnv(env)
+  let ephemeralDir = null
+  let effectiveCwd = cwd
+  if (effectiveCwd === null || effectiveCwd === undefined) {
+    ephemeralDir = createProbeEmptyDir(env)
+    if (!ephemeralDir) return Promise.resolve({ status: null, stdout: '', stderr: '', timedOut: false })
+    effectiveCwd = ephemeralDir
+  }
   return new Promise(resolve => {
     let child = null, timer = null, stdout = '', stderr = '', size = 0, settled = false, timedOut = false
+    const cleanupDir = () => {
+      if (!ephemeralDir) return
+      const dir = ephemeralDir
+      ephemeralDir = null
+      try { rmSync(dir, { recursive: true, force: true }) } catch {}
+    }
     const finish = status => {
       if (settled) return
       settled = true
       if (timer) clearTimeout(timer)
+      cleanupDir()
       resolve({ status, stdout: status === null ? '' : stdout, stderr: status === null ? '' : stderr, timedOut })
     }
     const stop = () => { try { child?.kill('SIGKILL') } catch {} }
-    try { child = spawnImpl(file, args, { env, cwd, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }) }
+    try { child = spawnImpl(file, args, { env: childEnv, cwd: effectiveCwd, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }) }
     catch { finish(null); return }
     timer = setTimeout(() => { timedOut = true; stop(); finish(null) }, timeoutMs)
     timer.unref?.()
@@ -157,30 +224,53 @@ export function runBoundedAgy(file, args, { env = process.env, cwd = os.tmpdir()
  * Static probe: checks `agy --version` and `agy models`. Never touches any
  * credential store or token file.
  */
-export async function probeAntigravityEngine({ env = process.env, cwd = os.tmpdir(), platform = process.platform, home = os.homedir(), resolve = resolveAntigravityExecutable, run = runBoundedAgy, now = Date.now, timeoutMs = ANTIGRAVITY_PROBE_TIMEOUT_MS } = {}) {
+export async function probeAntigravityEngine({ env = process.env, cwd = null, platform = process.platform, home = os.homedir(), resolve = resolveAntigravityExecutable, run = runBoundedAgy, now = Date.now, timeoutMs = ANTIGRAVITY_PROBE_TIMEOUT_MS } = {}) {
   let executable = null
   try { executable = resolve(env, { platform, home }) } catch { executable = null }
   if (typeof executable !== 'string' || !executable) {
     return { installed: false, version: null, versionStatus: null, auth: null, models: null, checkedAt: now() }
   }
-  const launch = { env, cwd, timeoutMs }
+  const childEnv = buildAcpChildEnv(env)
+  let ephemeralDir = null
+  let probeCwd = cwd
+  if (probeCwd === null || probeCwd === undefined) {
+    ephemeralDir = createProbeEmptyDir(env)
+    if (!ephemeralDir) {
+      return {
+        installed: true,
+        version: null,
+        versionStatus: engineVersionStatus(null, ANTIGRAVITY_VERSION_POLICY),
+        auth: { ...UNKNOWN_AUTH },
+        models: null,
+        checkedAt: now(),
+      }
+    }
+    probeCwd = ephemeralDir
+  }
+  const launch = { env: childEnv, cwd: probeCwd, timeoutMs }
   let version = null
-  try {
-    const answer = await run(executable, ['--version'], { ...launch, timeoutMs: Math.min(timeoutMs, 5000), maxBytes: 4096 })
-    version = answer?.status === 0 ? parseAntigravityVersion(answer.stdout) : null
-  } catch { version = null }
-
   let models = null
   let auth = { ...UNKNOWN_AUTH }
   try {
-    const answer = await run(executable, ['models'], { ...launch, maxBytes: 131_072 })
-    if (answer?.status === 0) {
-      models = parseAntigravityModels(answer.stdout)
-      auth = models?.length ? { ...SIGNED_IN } : { ...UNKNOWN_AUTH }
-    } else if (answer && AUTH_ERROR_PATTERN.test(`${answer.stderr || ''}\n${answer.stdout || ''}`)) {
-      auth = { ...SIGNED_OUT }
+    try {
+      const answer = await run(executable, ['--version'], { ...launch, timeoutMs: Math.min(timeoutMs, 5000), maxBytes: 4096 })
+      version = answer?.status === 0 ? parseAntigravityVersion(answer.stdout) : null
+    } catch { version = null }
+
+    try {
+      const answer = await run(executable, ['models'], { ...launch, maxBytes: 131_072 })
+      if (answer?.status === 0) {
+        models = parseAntigravityModels(answer.stdout)
+        auth = models?.length ? { ...SIGNED_IN } : { ...UNKNOWN_AUTH }
+      } else if (answer && AUTH_ERROR_PATTERN.test(`${answer.stderr || ''}\n${answer.stdout || ''}`)) {
+        auth = { ...SIGNED_OUT }
+      }
+    } catch { auth = { ...UNKNOWN_AUTH } }
+  } finally {
+    if (ephemeralDir) {
+      try { rmSync(ephemeralDir, { recursive: true, force: true }) } catch {}
     }
-  } catch { auth = { ...UNKNOWN_AUTH } }
+  }
 
   return {
     installed: true,

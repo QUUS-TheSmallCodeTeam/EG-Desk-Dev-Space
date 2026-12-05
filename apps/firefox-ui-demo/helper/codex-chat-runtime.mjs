@@ -3,7 +3,7 @@ import { boardConsentAllows as boardBodyAllows, BOARD_CONSENT_TEXT } from '../ov
 import { boardAddresses, boardPeerReceipt, boardTurnFields, boardHasScopedResources, boardRosterIdentity, boardSendErrorText, classifyBoardDelivery } from '../overlay/resources/EGDeskBoardThread.sys.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { realpathSync, mkdtempSync, rmSync } from 'node:fs'
+import { lstatSync, realpathSync, mkdtempSync, rmSync } from 'node:fs'
 import { retryFact, toolProgress, waitMonitor } from './egdesk-engine-wait-status.mjs'
 import { chatError, explicitFileLinks, MAX_TEXT, publicError, publicNetworkContext, publicText, validateChatCwd, verifyLocalFile } from './codex-chat-values.mjs'
 import { READ_ONLY_QA, BROWSER_BOUNDED, FIXTURE_BROWSER_QA, requestedExecutionPolicy, loadQaThreadOverrides, verifyQaNativeThread, verifyQaMcpIsolation, QA_TURN_OVERRIDES } from './codex-chat-execution-policy.mjs'
@@ -2809,11 +2809,13 @@ export class CodexChatRuntime {
       const recordedCwd = context.conversationId
         ? (this.threads.get(context.conversationId)?.cwd || this.threadResumeCwds.get(context.conversationId) || null)
         : null
-      if (!recordedCwd) {
-        const agyNeutral = this.antigravityNeutralFolder(engine)
+      if (!recordedCwd || !this.isValidAntigravityRecordedCwd(engine, recordedCwd, context.conversationId)) {
+        const agyNeutral = this.antigravityNeutralFolder(engine, context.conversationId)
         if (agyNeutral) {
           neutralFolder = agyNeutral
           overrides.cwd = neutralFolder
+        } else if (recordedCwd) {
+          throw Object.assign(chatError('ANTIGRAVITY_CWD_UNAVAILABLE', 'Antigravity neutral working folder is unavailable', 503), { definite: true })
         }
       }
     }
@@ -8399,9 +8401,31 @@ export class CodexChatRuntime {
     } catch { /* record only */ }
   }
   ownNeutralFolder() { try { const folder = this.ownTools?.neutralFolder?.(); return typeof folder === 'string' && path.isAbsolute(folder) && !folder.includes('\0') ? folder : null } catch { return null } }
-  antigravityNeutralFolder(engine) {
+  isValidAntigravityRecordedCwd(engine, recordedCwd, threadId = null) {
+    if (typeof recordedCwd !== 'string' || !recordedCwd || recordedCwd.length > 4096 || recordedCwd.includes('\0') || !path.isAbsolute(recordedCwd)) {
+      return false
+    }
+    if (recordedCwd.split(/[/\\]/).some(seg => seg === '..')) return false
+    if (typeof engine?.validateResumeCwd === 'function') {
+      try { return engine.validateResumeCwd(recordedCwd, { threadId }) === true } catch { return false }
+    }
     try {
-      const folder = typeof engine?.neutralFolder === 'function' ? engine.neutralFolder() : null
+      const stat = lstatSync(recordedCwd)
+      if (!stat.isDirectory() || stat.isSymbolicLink()) return false
+      const realRecorded = realpathSync(recordedCwd)
+      const safeReal = target => { try { return realpathSync(target) } catch { return null } }
+      const realCwd = safeReal(process.cwd())
+      const realHome = safeReal(homedir())
+      if (realCwd && realRecorded === realCwd) return false
+      if (realHome && realRecorded === realHome) return false
+      return true
+    } catch {
+      return false
+    }
+  }
+  antigravityNeutralFolder(engine, exceptThreadId = null) {
+    try {
+      const folder = typeof engine?.neutralFolder === 'function' ? engine.neutralFolder(exceptThreadId ? { exceptThreadId } : undefined) : null
       if (typeof folder === 'string' && path.isAbsolute(folder) && !folder.includes('\0')) return folder
     } catch {}
     return this.ownNeutralFolder()

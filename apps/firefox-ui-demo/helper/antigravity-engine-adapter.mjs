@@ -52,58 +52,148 @@ export const ANTIGRAVITY_ADAPTER_DEFAULTS = Object.freeze({
 
 export const ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS = Object.freeze(['engine-folders', 'antigravity-empty'])
 
+function hasDotDotSegment(value) {
+  return typeof value === 'string' && value.split(/[/\\]/).some(seg => seg === '..')
+}
+
+function isSameOrInside(candidate, root) {
+  if (!candidate || !root) return false
+  const rel = path.relative(root, candidate)
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+}
+
 /**
  * Prepares a dedicated empty neutral working folder for default Antigravity
  * conversations that have no explicit project folder.
  *
- * - When `dataDir` is provided (absolute path), creates and verifies
- *   `<dataDir>/engine-folders/antigravity-empty` (mode 0o700) is an empty
- *   non-symlink directory. If that folder is non-empty (e.g. from a prior
- *   approved write), falls back to a fresh empty `mkdtempSync` sibling under
+ * - When `dataDir` is provided (absolute path, no `..`, no symlink segments),
+ *   creates and verifies `<dataDir>/engine-folders/antigravity-empty` (mode
+ *   0o700) is an empty non-symlink directory whose realpath stays inside
+ *   `dataDir`. If that folder is non-empty, excluded (in use by another live
+ *   session), or `isolated` is true, allocates a fresh empty sibling under
  *   `<dataDir>/engine-folders/antigravity-empty-*`.
- * - When `dataDir` is omitted, creates a fresh empty folder under
- *   `env.TMPDIR` or `os.tmpdir()`.
+ * - When `dataDir` is omitted, creates a fresh empty folder under validated
+ *   `env.TMPDIR` or `os.tmpdir()` (rejecting `..`, symlinks, `process.cwd()`,
+ *   and `os.homedir()`).
  *
  * Returns `{ path, ephemeral }` or `null` (fail closed; never returns
  * `process.cwd()` or `os.homedir()`).
  */
-export function prepareAntigravityNeutralFolder({ dataDir = null, env = process.env, fsImpl = fs } = {}) {
-  const isAbs = value => typeof value === 'string' && value.length > 0 && value.length <= 4096 && !value.includes('\0') && path.isAbsolute(value)
-  const verifiedEmptyDir = dir => {
+export function prepareAntigravityNeutralFolder({ dataDir = null, env = process.env, fsImpl = fs, excludePaths = null, isolated = false } = {}) {
+  const isAbs = value => typeof value === 'string' && value.length > 0 && value.length <= 4096 && !value.includes('\0') && path.isAbsolute(value) && !hasDotDotSegment(value)
+  const safeReal = target => { try { return typeof fsImpl.realpathSync === 'function' ? fsImpl.realpathSync(target) : null } catch { return null } }
+  if (typeof fsImpl?.lstatSync !== 'function' || typeof fsImpl?.realpathSync !== 'function') return null
+
+  const realCwd = safeReal(process.cwd())
+  const realHome = safeReal(os.homedir())
+  const excluded = new Set()
+  if (excludePaths) {
+    for (const item of excludePaths) {
+      if (typeof item !== 'string' || !item) continue
+      excluded.add(item)
+      const r = safeReal(item)
+      if (r) excluded.add(r)
+    }
+  }
+  const isExcluded = (dir, realDir) => excluded.has(dir) || (realDir != null && excluded.has(realDir))
+
+  const verifiedEmptyDir = (dir, expectedParentReal) => {
     try {
       const stat = fsImpl.lstatSync(dir)
       if (!stat.isDirectory() || stat.isSymbolicLink()) return null
-      return fsImpl.readdirSync(dir).length === 0 ? dir : null
+      const realDir = fsImpl.realpathSync(dir)
+      if (expectedParentReal && path.dirname(realDir) !== expectedParentReal) return null
+      if (realHome && realDir === realHome) return null
+      if (realCwd && isSameOrInside(realDir, realCwd)) return null
+      return fsImpl.readdirSync(dir).length === 0 ? { path: dir, realPath: realDir } : null
     } catch {
       return null
     }
   }
+
   if (dataDir !== null && dataDir !== undefined) {
     if (!isAbs(dataDir)) return null
-    const parent = path.join(dataDir, ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[0])
-    const primary = path.join(parent, ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[1])
     try {
-      fsImpl.mkdirSync(primary, { recursive: true, mode: 0o700 })
-      const ok = verifiedEmptyDir(primary)
-      if (ok) return { path: ok, ephemeral: false }
-      fsImpl.mkdirSync(parent, { recursive: true, mode: 0o700 })
+      let existingData = null
+      try { existingData = fsImpl.lstatSync(dataDir) } catch {}
+      if (existingData && (!existingData.isDirectory() || existingData.isSymbolicLink())) return null
+      fsImpl.mkdirSync(dataDir, { recursive: true, mode: 0o700 })
+      const dataStat = fsImpl.lstatSync(dataDir)
+      if (!dataStat.isDirectory() || dataStat.isSymbolicLink()) return null
+      const realDataDir = fsImpl.realpathSync(dataDir)
+      if (path.parse(realDataDir).root === realDataDir) return null
+      if (realHome && realDataDir === realHome) return null
+      if (realCwd && realDataDir === realCwd) return null
+
+      const parent = path.join(dataDir, ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[0])
+      let existingParent = null
+      try { existingParent = fsImpl.lstatSync(parent) } catch {}
+      if (existingParent) {
+        if (!existingParent.isDirectory() || existingParent.isSymbolicLink()) return null
+      } else {
+        fsImpl.mkdirSync(parent, { recursive: false, mode: 0o700 })
+      }
+      const parentStat = fsImpl.lstatSync(parent)
+      if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) return null
+      const realParent = fsImpl.realpathSync(parent)
+      if (realParent !== path.join(realDataDir, ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[0])) return null
+
+      const primary = path.join(parent, ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[1])
+      const expectedPrimaryReal = path.join(realParent, ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[1])
+      let existingPrimary = null
+      try { existingPrimary = fsImpl.lstatSync(primary) } catch {}
+      if (existingPrimary) {
+        if (!existingPrimary.isDirectory() || existingPrimary.isSymbolicLink()) return null
+        if (fsImpl.realpathSync(primary) !== expectedPrimaryReal) return null
+      }
+      if (!isolated && !isExcluded(primary, expectedPrimaryReal)) {
+        if (!existingPrimary) {
+          fsImpl.mkdirSync(primary, { recursive: false, mode: 0o700 })
+        }
+        const ok = verifiedEmptyDir(primary, realParent)
+        if (ok && !isExcluded(ok.path, ok.realPath)) return { path: ok.path, ephemeral: false }
+      }
+
       const fresh = fsImpl.mkdtempSync(path.join(parent, `${ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[1]}-`))
       try { fsImpl.chmodSync?.(fresh, 0o700) } catch {}
-      const freshOk = verifiedEmptyDir(fresh)
-      return freshOk ? { path: freshOk, ephemeral: true } : null
+      const freshOk = verifiedEmptyDir(fresh, realParent)
+      if (!freshOk) {
+        try { fsImpl.rmdirSync?.(fresh) } catch {}
+        return null
+      }
+      return { path: freshOk.path, ephemeral: true }
     } catch {
       return null
     }
   }
+
   const tmpEnv = typeof env?.TMPDIR === 'string' ? env.TMPDIR.trim() : ''
-  const tmpBase = tmpEnv && isAbs(tmpEnv) ? tmpEnv : os.tmpdir()
+  if (tmpEnv && !isAbs(tmpEnv)) return null
+  const tmpBase = tmpEnv || os.tmpdir()
   if (!isAbs(tmpBase)) return null
   try {
+    if (tmpEnv) {
+      let existingTmp = null
+      try { existingTmp = fsImpl.lstatSync(tmpBase) } catch {}
+      if (existingTmp && (!existingTmp.isDirectory() || existingTmp.isSymbolicLink())) return null
+    }
     fsImpl.mkdirSync(tmpBase, { recursive: true })
+    if (tmpEnv) {
+      const tmpStat = fsImpl.lstatSync(tmpBase)
+      if (!tmpStat.isDirectory() || tmpStat.isSymbolicLink()) return null
+    }
+    const realTmpBase = fsImpl.realpathSync(tmpBase)
+    if (path.parse(realTmpBase).root === realTmpBase) return null
+    if (realHome && realTmpBase === realHome) return null
+    if (realCwd && isSameOrInside(realTmpBase, realCwd)) return null
     const fresh = fsImpl.mkdtempSync(path.join(tmpBase, 'egdesk-antigravity-empty-'))
     try { fsImpl.chmodSync?.(fresh, 0o700) } catch {}
-    const freshOk = verifiedEmptyDir(fresh)
-    return freshOk ? { path: freshOk, ephemeral: true } : null
+    const freshOk = verifiedEmptyDir(fresh, realTmpBase)
+    if (!freshOk) {
+      try { fsImpl.rmdirSync?.(fresh) } catch {}
+      return null
+    }
+    return { path: freshOk.path, ephemeral: true }
   } catch {
     return null
   }
@@ -195,61 +285,119 @@ export function createAntigravityEngineAdapter(options = {}) {
   for (const key of Object.keys(limits)) {
     if (Number.isSafeInteger(options[key]) && options[key] > 0) limits[key] = options[key]
   }
-  const isAbsolute = value => typeof value === 'string' && value.length <= 4096 && !value.includes('\0')
+  const isAbsolute = value => typeof value === 'string' && value.length <= 4096 && !value.includes('\0') && !hasDotDotSegment(value)
     && (platform === 'win32' ? path.win32.isAbsolute(value) : path.posix.isAbsolute(value))
   if (defaultCwd != null && !isAbsolute(defaultCwd)) throw new TypeError('createAntigravityEngineAdapter requires an absolute defaultCwd')
   if (dataDir != null && !isAbsolute(dataDir)) throw new TypeError('createAntigravityEngineAdapter requires an absolute dataDir')
 
   const createdEphemeralNeutrals = new Set()
-  let cachedEphemeralNeutral = null
+  const sinks = new Set()
+  const sessions = new Map() // sessionId → session record
+  const inFlightProcs = new Set() // { proc, cwd, threadId, aborted }
+  const resumeInFlight = new Map() // threadId → Promise
 
-  function isEmptyNeutralDir(dir) {
+  const safeReal = target => { try { return fs.realpathSync(target) } catch { return null } }
+
+  function activeNeutralCwds(exceptThreadId = null) {
+    const used = new Set()
+    const add = dir => {
+      if (typeof dir !== 'string' || !dir) return
+      used.add(dir)
+      const real = safeReal(dir)
+      if (real) used.add(real)
+    }
+    for (const session of sessions.values()) {
+      if (exceptThreadId && session.threadId === exceptThreadId) continue
+      if (session.proc && !session.proc.exited) add(session.spec?.cwd)
+    }
+    for (const flight of inFlightProcs) {
+      if (exceptThreadId && flight.threadId === exceptThreadId) continue
+      if (flight.cwd) add(flight.cwd)
+    }
+    return used
+  }
+
+  function isManagedNeutralPath(dir) {
     if (!isAbsolute(dir)) return false
+    if (createdEphemeralNeutrals.has(dir)) return true
+    const base = path.basename(dir)
+    if (/^egdesk-antigravity-empty-/.test(base)) return true
+    if (dataDir != null) {
+      const expectedParent = path.join(dataDir, ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[0])
+      if (path.dirname(dir) === expectedParent && (base === ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[1] || base.startsWith(`${ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[1]}-`))) {
+        return true
+      }
+    }
+    if (path.basename(path.dirname(dir)) === ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[0] &&
+        (base === ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[1] || base.startsWith(`${ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[1]}-`))) {
+      return true
+    }
+    return false
+  }
+
+  function validateResumeCwd(recordedCwd, { threadId = null } = {}) {
+    if (!isAbsolute(recordedCwd)) return false
     try {
-      const stat = fs.lstatSync(dir)
+      const stat = fs.lstatSync(recordedCwd)
       if (!stat.isDirectory() || stat.isSymbolicLink()) return false
-      return fs.readdirSync(dir).length === 0
+      const realRecorded = fs.realpathSync(recordedCwd)
+      const realCwd = safeReal(process.cwd())
+      const realHome = safeReal(os.homedir())
+      if (realCwd && realRecorded === realCwd) return false
+      if (realHome && realRecorded === realHome) return false
+      if (isManagedNeutralPath(recordedCwd)) {
+        const used = activeNeutralCwds(threadId)
+        if (used.has(recordedCwd) || used.has(realRecorded)) return false
+        if (dataDir != null) {
+          const parent = path.join(dataDir, ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[0])
+          if (path.dirname(recordedCwd) === parent) {
+            const dataStat = fs.lstatSync(dataDir)
+            const parentStat = fs.lstatSync(parent)
+            if (!dataStat.isDirectory() || dataStat.isSymbolicLink() || !parentStat.isDirectory() || parentStat.isSymbolicLink()) return false
+            const realData = fs.realpathSync(dataDir)
+            const realParent = fs.realpathSync(parent)
+            if (realParent !== path.join(realData, ANTIGRAVITY_NEUTRAL_FOLDER_SEGMENTS[0])) return false
+            if (path.dirname(realRecorded) !== realParent) return false
+          }
+        }
+        return fs.readdirSync(recordedCwd).length === 0
+      }
+      return true
     } catch {
       return false
     }
   }
 
-  function resolvePreparedNeutralFolder() {
-    if (cachedEphemeralNeutral && isEmptyNeutralDir(cachedEphemeralNeutral)) {
-      return cachedEphemeralNeutral
-    }
-    const prepared = prepareAntigravityNeutralFolder({ dataDir, env })
+  function resolvePreparedNeutralFolder({ exceptThreadId = null } = {}) {
+    const excludePaths = activeNeutralCwds(exceptThreadId)
+    const prepared = prepareAntigravityNeutralFolder({ dataDir, env, excludePaths })
     if (!prepared || !isAbsolute(prepared.path)) return null
     if (prepared.ephemeral) {
-      cachedEphemeralNeutral = prepared.path
       createdEphemeralNeutrals.add(prepared.path)
     }
     return prepared.path
   }
 
-  function neutralFolder() {
+  function neutralFolder({ exceptThreadId = null } = {}) {
     if (typeof resolveDefaultCwd === 'function') {
       const resolved = resolveDefaultCwd()
       return isAbsolute(resolved) ? resolved : null
     }
     if (defaultCwd != null) return null
-    return resolvePreparedNeutralFolder()
+    return resolvePreparedNeutralFolder({ exceptThreadId })
   }
 
-  function resolveDefaultSessionCwd() {
+  function resolveDefaultSessionCwd({ exceptThreadId = null } = {}) {
     if (typeof resolveDefaultCwd === 'function') {
       const resolved = resolveDefaultCwd()
       if (isAbsolute(resolved)) return resolved
       throw definite(chatError('ANTIGRAVITY_CWD_UNAVAILABLE', 'Antigravity neutral working folder is unavailable', 503))
     }
     if (defaultCwd != null) return defaultCwd
-    const prepared = resolvePreparedNeutralFolder()
+    const prepared = resolvePreparedNeutralFolder({ exceptThreadId })
     if (isAbsolute(prepared)) return prepared
     throw definite(chatError('ANTIGRAVITY_CWD_UNAVAILABLE', 'Antigravity neutral working folder is unavailable', 503))
   }
-
-  const sinks = new Set()
-  const sessions = new Map() // sessionId → session record
   let rpcCounter = 0
   let disposed = false
   let lastReady = false
@@ -324,7 +472,16 @@ export function createAntigravityEngineAdapter(options = {}) {
   const deliver = (kind, value) => { for (const sink of [...sinks]) { try { sink[kind]?.(ANTIGRAVITY_ENGINE_ID, value) } catch {} } }
   const statusChanged = () => { try { onStatusChange() } catch {} }
   const status = () => { try { return snapshot() || {} } catch { return {} } }
-  const liveCount = () => [...sessions.values()].filter(session => session.proc || session.starting).length
+  function liveCount() {
+    const live = new Set()
+    for (const session of sessions.values()) {
+      if (session.proc && !session.proc.exited) live.add(session.proc)
+    }
+    for (const flight of inFlightProcs) {
+      live.add(flight.proc || flight)
+    }
+    return live.size
+  }
   const effectiveModels = () => status().models || discoveredModels || null
 
   function nextRpcId(threadId) {
@@ -399,16 +556,41 @@ export function createAntigravityEngineAdapter(options = {}) {
     statusChanged()
   }
 
-  async function makeRoom(exceptSession = null) {
-    const live = [...sessions.values()].filter(entry => entry !== exceptSession && (entry.proc || entry.starting))
-    if (live.length < limits.residentLimit) return
-    const idle = live.filter(entry => entry.proc && !entry.starting && !entry.activeTurn && entry.proc.broker.size() === 0)
+  async function abortProc(proc) {
+    if (!proc) return
+    releaseProcMcp(proc)
+    await proc.client?.close({ graceMs: 0 }).catch(() => {})
+  }
+
+  function assertStillUsable(flight = null) {
+    if (disposed || flight?.aborted || !isReady()) {
+      assertUsable()
+      throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity became unavailable while starting'))
+    }
+  }
+
+  async function claimRoom(flight, exceptSession = null) {
+    const inFlightProcRefs = new Set()
+    for (const entry of inFlightProcs) {
+      if (entry.proc) inFlightProcRefs.add(entry.proc)
+    }
+    const active = [...sessions.values()].filter(entry =>
+      entry !== exceptSession && entry.proc && !entry.proc.exited && !entry.evicting && !inFlightProcRefs.has(entry.proc))
+    const idle = active.filter(entry => !entry.activeTurn && entry.proc.broker.size() === 0)
       .sort((a, b) => a.lastUsedAt - b.lastUsedAt)
-    if (live.length - idle.length >= limits.residentLimit) {
+    const busyCount = (active.length - idle.length) + inFlightProcs.size
+    if (busyCount >= limits.residentLimit) {
       throw definite(engineError('ENGINE_BUSY', `${limits.residentLimit} Antigravity conversations are already working; wait for one to finish`))
     }
-    for (const entry of idle.slice(0, live.length - limits.residentLimit + 1)) {
-      await closeProcess(entry, { graceMs: 1000 })
+    inFlightProcs.add(flight)
+    const overflow = active.length + inFlightProcs.size - limits.residentLimit
+    if (overflow <= 0) return
+    const toEvict = idle.slice(0, overflow)
+    for (const entry of toEvict) entry.evicting = true
+    try {
+      await Promise.all(toEvict.map(entry => closeProcess(entry, { graceMs: 1000 })))
+    } finally {
+      for (const entry of toEvict) entry.evicting = false
     }
   }
 
@@ -426,7 +608,12 @@ export function createAntigravityEngineAdapter(options = {}) {
     if (turn) {
       session.activeTurn = null
       const interrupted = turn.interruptRequested === true
-      const classified = interrupted ? null : classifyAntigravityError({ ...exitInfo, code: 'ACP_PROCESS_EXITED' })
+      const classified = interrupted ? null : classifyAntigravityError({
+        ...exitInfo,
+        code: exitInfo?.errorCode || 'ACP_PROCESS_EXITED',
+        ...(exitInfo?.errorMessage ? { message: exitInfo.errorMessage } : {}),
+      })
+      if (classified?.kind === 'auth') markAuthRequired()
       for (const event of session.translator.finishTurn({
         status: interrupted ? 'interrupted' : 'failed',
         error: classified,
@@ -483,7 +670,8 @@ export function createAntigravityEngineAdapter(options = {}) {
     }
   }
 
-  async function spawnConnectedClient(cwd, sessionRef) {
+  async function spawnConnectedClient(cwd, sessionRef, flight = null) {
+    assertStillUsable(flight)
     let executablePath = null
     try { executablePath = resolveExecutable(env, { platform }) } catch {}
     if (!executablePath) throw definite(engineError('ENGINE_NOT_INSTALLED', 'Antigravity CLI (agy) is not installed'), 'ANTIGRAVITY_NOT_FOUND')
@@ -506,10 +694,17 @@ export function createAntigravityEngineAdapter(options = {}) {
         if (sessionRef.current) onProcessExit(sessionRef.current, proc, exitInfo)
       },
     })
+    if (flight) flight.proc = proc
     try {
       await proc.client.start()
+      assertStillUsable(flight)
     } catch (error) {
-      await proc.client.close({ graceMs: 0 }).catch(() => {})
+      if (flight && flight.proc === proc) flight.proc = null
+      await abortProc(proc)
+      if (disposed || flight?.aborted) {
+        assertUsable()
+        throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity became unavailable while starting'))
+      }
       const classified = classifyAntigravityError(error)
       if (classified.kind === 'auth') markAuthRequired()
       throw definite(engineError(classified.kind === 'auth' ? 'ENGINE_LOGIN_REQUIRED' : 'ENGINE_UNAVAILABLE', classified.message), classified.code)
@@ -575,6 +770,12 @@ export function createAntigravityEngineAdapter(options = {}) {
     const ready = isReady()
     if (!ready) {
       for (const session of sessions.values()) void closeProcess(session, { graceMs: 0 })
+      for (const flight of [...inFlightProcs]) {
+        flight.aborted = true
+        const proc = flight.proc
+        flight.proc = null
+        void abortProc(proc)
+      }
     }
     if (ready !== lastReady) {
       lastReady = ready
@@ -604,81 +805,111 @@ export function createAntigravityEngineAdapter(options = {}) {
       if (params?.ephemeral === true) {
         throw definite(chatError('STATELESS_UNSUPPORTED', 'Antigravity does not support ephemeral threads here', 409))
       }
-      const cwd = params?.cwd != null ? params.cwd : resolveDefaultSessionCwd()
+      let cwd = params?.cwd != null ? params.cwd : resolveDefaultSessionCwd()
       if (!isAbsolute(cwd)) throw definite(chatError('INVALID_CWD', 'The working folder must be an absolute path', 400))
-      const requestedModel = checkedModel(params?.model)
-      await makeRoom()
-
-      const sessionRef = { current: null }
-      const proc = await spawnConnectedClient(cwd, sessionRef)
-      const clientThreadId = typeof params?.clientThreadId === 'string' && params.clientThreadId ? params.clientThreadId : null
-      let mcpServers = []
-      let created
-      try {
-        mcpServers = await prepareMcpServers(proc, { clientThreadId })
-        created = await proc.client.newSession({ cwd, mcpServers })
-      } catch (error) {
-        releaseProcMcp(proc)
-        await proc.client.close({ graceMs: 0 }).catch(() => {})
-        const classified = classifyAntigravityError(error)
-        if (classified.kind === 'auth') markAuthRequired()
-        throw definite(engineError(classified.kind === 'auth' ? 'ENGINE_LOGIN_REQUIRED' : 'ENGINE_UNAVAILABLE', classified.message), classified.code)
-      }
-      const sessionId = typeof created?.sessionId === 'string' && SESSION_ID.test(created.sessionId) ? created.sessionId : null
-      if (!sessionId) {
-        releaseProcMcp(proc)
-        await proc.client.close({ graceMs: 0 }).catch(() => {})
-        throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity did not return a valid sessionId'), 'ACP_INVALID_SESSION')
-      }
-      if (proc.mcpNonce) mcpServer?.bindSessionThread?.(proc.mcpNonce, sessionId)
-      const sessionModels = modelsFromSessionResult(created)
-      if (sessionModels) { discoveredModels = sessionModels; statusChanged() }
-      let currentModelId = typeof created?.models?.currentModelId === 'string' ? created.models.currentModelId : null
-      const configOptions = Array.isArray(created?.configOptions) ? created.configOptions : null
-      if (requestedModel && requestedModel !== currentModelId) {
-        try {
-          await proc.client.setModel({ sessionId, modelId: requestedModel, configOptions })
-          currentModelId = requestedModel
-        } catch (error) {
-          releaseProcMcp(proc)
-          await proc.client.close({ graceMs: 0 }).catch(() => {})
-          const classified = classifyAntigravityError(error)
-          throw definite(chatError(classified.kind === 'model' ? 'MODEL_UNAVAILABLE' : 'INVALID_ENGINE_OPTION', classified.message, 400), classified.code)
+      if (params?.cwd != null && isManagedNeutralPath(cwd)) {
+        const used = activeNeutralCwds()
+        const realCwd = safeReal(cwd)
+        if (used.has(cwd) || (realCwd && used.has(realCwd))) {
+          cwd = resolveDefaultSessionCwd()
         }
       }
+      const requestedModel = checkedModel(params?.model)
+      const flight = { proc: null, cwd, threadId: null, aborted: false }
+      let committed = false
 
-      proc.broker = createAntigravityPermissionBroker({
-        threadId: sessionId,
-        nextRpcId: () => nextRpcId(sessionId),
-        now,
-        ...(mcpServer ? { allowReadOnlyMcpTools: true } : {}),
-      })
-      const session = {
-        threadId: sessionId,
-        acpSessionId: sessionId,
-        clientThreadId,
-        spec: { cwd, model: currentModelId },
-        currentModelId,
-        configOptions,
-        loaded: true,
-        replaying: false,
-        resumeMode: 'new',
-        fallbackReason: null,
-        pendingResumeSummary: null,
-        proc,
-        starting: null,
-        activeTurn: null,
-        lastUsedAt: now(),
-        idleTimer: null,
-        settleTimer: null,
-        translator: createAntigravityTranslator({ threadId: sessionId, cwd }),
+      try {
+        await claimRoom(flight)
+        assertStillUsable(flight)
+
+        const sessionRef = { current: null }
+        const proc = await spawnConnectedClient(cwd, sessionRef, flight)
+        const clientThreadId = typeof params?.clientThreadId === 'string' && params.clientThreadId ? params.clientThreadId : null
+        let mcpServers = []
+        let created
+        try {
+          mcpServers = await prepareMcpServers(proc, { clientThreadId })
+          assertStillUsable(flight)
+          created = await proc.client.newSession({ cwd, mcpServers })
+          assertStillUsable(flight)
+        } catch (error) {
+          if (disposed || flight.aborted || !isReady()) {
+            assertStillUsable(flight)
+          }
+          const classified = classifyAntigravityError(error)
+          if (classified.kind === 'auth') markAuthRequired()
+          throw definite(engineError(classified.kind === 'auth' ? 'ENGINE_LOGIN_REQUIRED' : 'ENGINE_UNAVAILABLE', classified.message), classified.code)
+        }
+        const sessionId = typeof created?.sessionId === 'string' && SESSION_ID.test(created.sessionId) ? created.sessionId : null
+        if (!sessionId) {
+          throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity did not return a valid sessionId'), 'ACP_INVALID_SESSION')
+        }
+        if (proc.mcpNonce) mcpServer?.bindSessionThread?.(proc.mcpNonce, sessionId)
+        const sessionModels = modelsFromSessionResult(created)
+        if (sessionModels) { discoveredModels = sessionModels; statusChanged() }
+        let currentModelId = typeof created?.models?.currentModelId === 'string' ? created.models.currentModelId : null
+        const configOptions = Array.isArray(created?.configOptions) ? created.configOptions : null
+        if (requestedModel && requestedModel !== currentModelId) {
+          try {
+            await proc.client.setModel({ sessionId, modelId: requestedModel, configOptions })
+            assertStillUsable(flight)
+            currentModelId = requestedModel
+          } catch (error) {
+            if (disposed || flight.aborted || !isReady()) {
+              assertStillUsable(flight)
+            }
+            const classified = classifyAntigravityError(error)
+            throw definite(chatError(classified.kind === 'model' ? 'MODEL_UNAVAILABLE' : 'INVALID_ENGINE_OPTION', classified.message, 400), classified.code)
+          }
+        }
+
+        assertStillUsable(flight)
+        proc.broker = createAntigravityPermissionBroker({
+          threadId: sessionId,
+          nextRpcId: () => nextRpcId(sessionId),
+          now,
+          ...(mcpServer ? { allowReadOnlyMcpTools: true } : {}),
+        })
+        const session = {
+          threadId: sessionId,
+          acpSessionId: sessionId,
+          clientThreadId,
+          spec: { cwd, model: currentModelId },
+          currentModelId,
+          configOptions,
+          loaded: true,
+          replaying: false,
+          evicting: false,
+          resumeMode: 'new',
+          fallbackReason: null,
+          pendingResumeSummary: null,
+          proc,
+          starting: null,
+          activeTurn: null,
+          lastUsedAt: now(),
+          idleTimer: null,
+          settleTimer: null,
+          translator: createAntigravityTranslator({ threadId: sessionId, cwd }),
+        }
+        committed = true
+        inFlightProcs.delete(flight)
+        sessionRef.current = session
+        attachHandlers(session, proc)
+        rememberSession(session)
+        scheduleIdle(session)
+        statusChanged()
+        return { thread: { id: sessionId, cwd }, cwd, model: currentModelId }
+      } finally {
+        if (!committed) {
+          inFlightProcs.delete(flight)
+          const leaked = flight.proc
+          flight.proc = null
+          await abortProc(leaked)
+          if (disposed && createdEphemeralNeutrals.has(cwd)) {
+            try { fs.rmdirSync(cwd) } catch {}
+          }
+        }
       }
-      sessionRef.current = session
-      attachHandlers(session, proc)
-      rememberSession(session)
-      scheduleIdle(session)
-      statusChanged()
-      return { thread: { id: sessionId, cwd }, cwd, model: currentModelId }
     },
 
     async resumeThread(params = {}) {
@@ -686,192 +917,249 @@ export function createAntigravityEngineAdapter(options = {}) {
       const threadId = typeof params?.threadId === 'string' ? params.threadId.trim() : ''
       if (!SESSION_ID.test(threadId)) throw definite(chatError('THREAD_NOT_FOUND', 'Invalid Antigravity session id', 404))
       const requestedModel = checkedModel(params?.model)
-      let session = sessions.get(threadId)
-      if (session?.activeTurn) throw definite(chatError('RUN_IN_PROGRESS', 'This conversation already has an active turn', 409))
 
-      const cwd = params?.cwd != null ? params.cwd : (session?.spec.cwd ?? resolveDefaultSessionCwd())
-      if (!isAbsolute(cwd)) throw definite(chatError('INVALID_CWD', 'The working folder must be an absolute path', 400))
-
-      const clientThreadId = typeof params?.clientThreadId === 'string' && params.clientThreadId
-        ? params.clientThreadId
-        : (session?.clientThreadId ?? null)
-
-      if (session?.proc && !session.proc.exited) {
-        if (clientThreadId && !session.clientThreadId) session.clientThreadId = clientThreadId
-        if (requestedModel && requestedModel !== session.currentModelId) {
-          await session.proc.client.setModel({ sessionId: session.acpSessionId || threadId, modelId: requestedModel, configOptions: session.configOptions })
-          session.currentModelId = requestedModel
-          session.spec.model = requestedModel
-        }
-        session.loaded = true
-        session.lastUsedAt = now()
-        return { thread: { id: threadId, turns: [], cwd: session.spec.cwd }, cwd: session.spec.cwd, model: session.currentModelId }
+      while (resumeInFlight.has(threadId)) {
+        await resumeInFlight.get(threadId).catch(() => {})
       }
+      assertUsable()
 
-      // Process was idle-closed or EG-Desk restarted: attempt official ACP
-      // session/load when advertised; if EGDESK_ENGINE_ANTIGRAVITY_RESUME=on
-      // and loadSession is unsupported or fails, fall back to a fresh ACP
-      // session seeded with a bounded summary of prior messages on turn 1.
-      await makeRoom(session || null)
-      const sessionRef = { current: null }
-      let proc = await spawnConnectedClient(cwd, sessionRef)
-      const targetAcpSessionId = session?.acpSessionId || threadId
-      const supportsLoad = Boolean(proc.client.info()?.supportsLoadSession)
+      const runResume = async () => {
+        let session = sessions.get(threadId)
+        if (session?.activeTurn) throw definite(chatError('RUN_IN_PROGRESS', 'This conversation already has an active turn', 409))
 
-      if (!supportsLoad && !resumeFallbackEnabled) {
-        emitLog('[egdesk-codex-bridge] antigravity resume mode=unavailable fallbackReason=load_session_unsupported')
-        await proc.client.close({ graceMs: 0 }).catch(() => {})
-        throw definite(chatError('THREAD_RESUME_UNAVAILABLE', 'This Antigravity server does not support session/load; start a new conversation', 409))
-      }
-
-      const ensureSessionRecord = (liveProc, acpSessionId, replaying) => {
-        liveProc.broker = createAntigravityPermissionBroker({
-          threadId,
-          nextRpcId: () => nextRpcId(threadId),
-          now,
-          ...(mcpServer ? { allowReadOnlyMcpTools: true } : {}),
-        })
-        if (!session) {
-          session = {
-            threadId,
-            acpSessionId,
-            clientThreadId,
-            spec: { cwd, model: requestedModel },
-            currentModelId: requestedModel,
-            configOptions: null,
-            loaded: true,
-            replaying,
-            resumeMode: 'session_load',
-            fallbackReason: null,
-            pendingResumeSummary: null,
-            proc: liveProc,
-            starting: null,
-            activeTurn: null,
-            lastUsedAt: now(),
-            idleTimer: null,
-            settleTimer: null,
-            translator: createAntigravityTranslator({ threadId, cwd }),
+        let cwd = params?.cwd != null ? params.cwd : (session?.spec.cwd ?? resolveDefaultSessionCwd({ exceptThreadId: threadId }))
+        if (!isAbsolute(cwd)) throw definite(chatError('INVALID_CWD', 'The working folder must be an absolute path', 400))
+        if (params?.cwd != null && isManagedNeutralPath(cwd)) {
+          const used = activeNeutralCwds(threadId)
+          const realCwd = safeReal(cwd)
+          if (used.has(cwd) || (realCwd && used.has(realCwd))) {
+            cwd = resolveDefaultSessionCwd({ exceptThreadId: threadId })
           }
-        } else {
-          session.proc = liveProc
-          session.acpSessionId = acpSessionId
-          if (clientThreadId) session.clientThreadId = clientThreadId
-          session.loaded = true
-          session.replaying = replaying
-          session.spec.cwd = cwd
         }
-        sessionRef.current = session
-        attachHandlers(session, liveProc)
-      }
 
-      let mcpServers = []
-      try {
-        mcpServers = await prepareMcpServers(proc, { threadId, clientThreadId })
-      } catch (error) {
-        releaseProcMcp(proc)
-        await proc.client.close({ graceMs: 0 }).catch(() => {})
-        throw definite(engineError('ENGINE_UNAVAILABLE', 'Failed to start local EG-Desk card MCP server'), 'ANTIGRAVITY_MCP_START_FAILED')
-      }
+        const clientThreadId = typeof params?.clientThreadId === 'string' && params.clientThreadId
+          ? params.clientThreadId
+          : (session?.clientThreadId ?? null)
 
-      let fallbackReason = supportsLoad ? null : 'load_session_unsupported'
-      if (supportsLoad) {
-        ensureSessionRecord(proc, targetAcpSessionId, true)
-        try {
-          const loaded = await proc.client.loadSession({ sessionId: targetAcpSessionId, cwd, mcpServers })
-          const sessionModels = modelsFromSessionResult(loaded)
-          if (sessionModels) { discoveredModels = sessionModels; statusChanged() }
-          if (typeof loaded?.models?.currentModelId === 'string') session.currentModelId = loaded.models.currentModelId
-          if (Array.isArray(loaded?.configOptions)) session.configOptions = loaded.configOptions
+        if (session?.proc && !session.proc.exited) {
+          if (clientThreadId && !session.clientThreadId) session.clientThreadId = clientThreadId
           if (requestedModel && requestedModel !== session.currentModelId) {
-            await proc.client.setModel({ sessionId: targetAcpSessionId, modelId: requestedModel, configOptions: session.configOptions })
+            await session.proc.client.setModel({ sessionId: session.acpSessionId || threadId, modelId: requestedModel, configOptions: session.configOptions })
+            assertStillUsable()
             session.currentModelId = requestedModel
+            session.spec.model = requestedModel
           }
-          session.spec.model = session.currentModelId
-          session.resumeMode = 'session_load'
-          session.fallbackReason = null
-          session.pendingResumeSummary = null
-        } catch (error) {
-          session.replaying = false
-          const classified = classifyAntigravityError(error)
-          if (classified.kind === 'auth') {
-            session.proc = null
-            releaseProcMcp(proc)
-            await proc.client.close({ graceMs: 0 }).catch(() => {})
-            markAuthRequired()
-            throw definite(engineError('ENGINE_LOGIN_REQUIRED', classified.message), classified.code)
-          }
-          if (!resumeFallbackEnabled) {
-            emitLog('[egdesk-codex-bridge] antigravity resume mode=unavailable fallbackReason=load_session_failed')
-            session.proc = null
-            releaseProcMcp(proc)
-            await proc.client.close({ graceMs: 0 }).catch(() => {})
-            throw definite(chatError('THREAD_RESUME_UNAVAILABLE', 'Antigravity 세션을 다시 불러올 수 없습니다. 새 대화에서 이어가 주세요.', 409), classified.code)
-          }
-          fallbackReason = 'load_session_failed'
-        } finally {
-          session.replaying = false
+          session.loaded = true
+          session.lastUsedAt = now()
+          return { thread: { id: threadId, turns: [], cwd: session.spec.cwd }, cwd: session.spec.cwd, model: session.currentModelId }
         }
-      }
 
-      if (fallbackReason) {
-        if (proc.exited || proc.client.state() !== 'ready') {
-          releaseProcMcp(proc)
-          await proc.client.close({ graceMs: 0 }).catch(() => {})
-          proc = await spawnConnectedClient(cwd, sessionRef)
-          mcpServers = await prepareMcpServers(proc, { threadId, clientThreadId })
-        }
-        let created
+        // Process was idle-closed or EG-Desk restarted: attempt official ACP
+        // session/load when advertised; if EGDESK_ENGINE_ANTIGRAVITY_RESUME=on
+        // and loadSession is unsupported or fails, fall back to a fresh ACP
+        // session seeded with a bounded summary of prior messages on turn 1.
+        const flight = { proc: null, cwd, threadId, aborted: false }
+        let committed = false
+        let proc = null
+
         try {
-          created = await proc.client.newSession({ cwd, mcpServers })
-        } catch (error) {
-          if (session) session.proc = null
-          releaseProcMcp(proc)
-          await proc.client.close({ graceMs: 0 }).catch(() => {})
-          const classified = classifyAntigravityError(error)
-          if (classified.kind === 'auth') markAuthRequired()
-          throw definite(engineError(classified.kind === 'auth' ? 'ENGINE_LOGIN_REQUIRED' : 'ENGINE_UNAVAILABLE', classified.message), classified.code)
-        }
-        const newSessionId = typeof created?.sessionId === 'string' && SESSION_ID.test(created.sessionId) ? created.sessionId : null
-        if (!newSessionId) {
-          if (session) session.proc = null
-          releaseProcMcp(proc)
-          await proc.client.close({ graceMs: 0 }).catch(() => {})
-          throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity did not return a valid sessionId'), 'ACP_INVALID_SESSION')
-        }
-        ensureSessionRecord(proc, newSessionId, false)
-        if (proc.mcpNonce) mcpServer?.bindSessionThread?.(proc.mcpNonce, threadId)
-        const sessionModels = modelsFromSessionResult(created)
-        if (sessionModels) { discoveredModels = sessionModels; statusChanged() }
-        session.currentModelId = typeof created?.models?.currentModelId === 'string' ? created.models.currentModelId : session.currentModelId
-        session.configOptions = Array.isArray(created?.configOptions) ? created.configOptions : null
-        if (requestedModel && requestedModel !== session.currentModelId) {
+          await claimRoom(flight, session || null)
+          assertStillUsable(flight)
+
+          const sessionRef = { current: null }
+          proc = await spawnConnectedClient(cwd, sessionRef, flight)
+          const targetAcpSessionId = session?.acpSessionId || threadId
+          const supportsLoad = Boolean(proc.client.info()?.supportsLoadSession)
+
+          if (!supportsLoad && !resumeFallbackEnabled) {
+            emitLog('[egdesk-codex-bridge] antigravity resume mode=unavailable fallbackReason=load_session_unsupported')
+            throw definite(chatError('THREAD_RESUME_UNAVAILABLE', 'This Antigravity server does not support session/load; start a new conversation', 409))
+          }
+
+          const ensureSessionRecord = (liveProc, acpSessionId, replaying) => {
+            liveProc.broker = createAntigravityPermissionBroker({
+              threadId,
+              nextRpcId: () => nextRpcId(threadId),
+              now,
+              ...(mcpServer ? { allowReadOnlyMcpTools: true } : {}),
+            })
+            if (!session) {
+              session = {
+                threadId,
+                acpSessionId,
+                clientThreadId,
+                spec: { cwd, model: requestedModel },
+                currentModelId: requestedModel,
+                configOptions: null,
+                loaded: true,
+                replaying,
+                evicting: false,
+                resumeMode: 'session_load',
+                fallbackReason: null,
+                pendingResumeSummary: null,
+                proc: liveProc,
+                starting: null,
+                activeTurn: null,
+                lastUsedAt: now(),
+                idleTimer: null,
+                settleTimer: null,
+                translator: createAntigravityTranslator({ threadId, cwd }),
+              }
+            } else {
+              session.proc = liveProc
+              session.acpSessionId = acpSessionId
+              if (clientThreadId) session.clientThreadId = clientThreadId
+              session.loaded = true
+              session.replaying = replaying
+              session.spec.cwd = cwd
+            }
+            sessionRef.current = session
+            attachHandlers(session, liveProc)
+          }
+
+          let mcpServers = []
           try {
-            await proc.client.setModel({ sessionId: newSessionId, modelId: requestedModel, configOptions: session.configOptions })
-            session.currentModelId = requestedModel
+            mcpServers = await prepareMcpServers(proc, { threadId, clientThreadId })
+            assertStillUsable(flight)
           } catch (error) {
-            session.proc = null
-            releaseProcMcp(proc)
-            await proc.client.close({ graceMs: 0 }).catch(() => {})
-            const classified = classifyAntigravityError(error)
-            throw definite(chatError(classified.kind === 'model' ? 'MODEL_UNAVAILABLE' : 'INVALID_ENGINE_OPTION', classified.message, 400), classified.code)
+            if (disposed || flight.aborted || !isReady()) {
+              assertStillUsable(flight)
+            }
+            throw definite(engineError('ENGINE_UNAVAILABLE', 'Failed to start local EG-Desk card MCP server'), 'ANTIGRAVITY_MCP_START_FAILED')
+          }
+
+          let fallbackReason = supportsLoad ? null : 'load_session_unsupported'
+          if (supportsLoad) {
+            ensureSessionRecord(proc, targetAcpSessionId, true)
+            try {
+              const loaded = await proc.client.loadSession({ sessionId: targetAcpSessionId, cwd, mcpServers })
+              assertStillUsable(flight)
+              const sessionModels = modelsFromSessionResult(loaded)
+              if (sessionModels) { discoveredModels = sessionModels; statusChanged() }
+              if (typeof loaded?.models?.currentModelId === 'string') session.currentModelId = loaded.models.currentModelId
+              if (Array.isArray(loaded?.configOptions)) session.configOptions = loaded.configOptions
+              if (requestedModel && requestedModel !== session.currentModelId) {
+                await proc.client.setModel({ sessionId: targetAcpSessionId, modelId: requestedModel, configOptions: session.configOptions })
+                assertStillUsable(flight)
+                session.currentModelId = requestedModel
+              }
+              session.spec.model = session.currentModelId
+              session.resumeMode = 'session_load'
+              session.fallbackReason = null
+              session.pendingResumeSummary = null
+            } catch (error) {
+              session.replaying = false
+              if (disposed || flight.aborted || !isReady()) {
+                assertStillUsable(flight)
+              }
+              const classified = classifyAntigravityError(error)
+              if (classified.kind === 'auth') {
+                markAuthRequired()
+                throw definite(engineError('ENGINE_LOGIN_REQUIRED', classified.message), classified.code)
+              }
+              if (!resumeFallbackEnabled) {
+                emitLog('[egdesk-codex-bridge] antigravity resume mode=unavailable fallbackReason=load_session_failed')
+                throw definite(chatError('THREAD_RESUME_UNAVAILABLE', 'Antigravity 세션을 다시 불러올 수 없습니다. 새 대화에서 이어가 주세요.', 409), classified.code)
+              }
+              fallbackReason = 'load_session_failed'
+            } finally {
+              if (session) session.replaying = false
+            }
+          }
+
+          if (fallbackReason) {
+            if (proc.exited || proc.client.state() !== 'ready') {
+              if (session && session.proc === proc) session.proc = null
+              flight.proc = null
+              await abortProc(proc)
+              assertStillUsable(flight)
+              proc = await spawnConnectedClient(cwd, sessionRef, flight)
+              try {
+                mcpServers = await prepareMcpServers(proc, { threadId, clientThreadId })
+                assertStillUsable(flight)
+              } catch (error) {
+                if (disposed || flight.aborted || !isReady()) {
+                  assertStillUsable(flight)
+                }
+                throw definite(engineError('ENGINE_UNAVAILABLE', 'Failed to start local EG-Desk card MCP server'), 'ANTIGRAVITY_MCP_START_FAILED')
+              }
+            }
+            let created
+            try {
+              created = await proc.client.newSession({ cwd, mcpServers })
+              assertStillUsable(flight)
+            } catch (error) {
+              if (disposed || flight.aborted || !isReady()) {
+                assertStillUsable(flight)
+              }
+              const classified = classifyAntigravityError(error)
+              if (classified.kind === 'auth') markAuthRequired()
+              throw definite(engineError(classified.kind === 'auth' ? 'ENGINE_LOGIN_REQUIRED' : 'ENGINE_UNAVAILABLE', classified.message), classified.code)
+            }
+            const newSessionId = typeof created?.sessionId === 'string' && SESSION_ID.test(created.sessionId) ? created.sessionId : null
+            if (!newSessionId) {
+              throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity did not return a valid sessionId'), 'ACP_INVALID_SESSION')
+            }
+            ensureSessionRecord(proc, newSessionId, false)
+            if (proc.mcpNonce) mcpServer?.bindSessionThread?.(proc.mcpNonce, threadId)
+            const sessionModels = modelsFromSessionResult(created)
+            if (sessionModels) { discoveredModels = sessionModels; statusChanged() }
+            session.currentModelId = typeof created?.models?.currentModelId === 'string' ? created.models.currentModelId : session.currentModelId
+            session.configOptions = Array.isArray(created?.configOptions) ? created.configOptions : null
+            if (requestedModel && requestedModel !== session.currentModelId) {
+              try {
+                await proc.client.setModel({ sessionId: newSessionId, modelId: requestedModel, configOptions: session.configOptions })
+                assertStillUsable(flight)
+                session.currentModelId = requestedModel
+              } catch (error) {
+                if (disposed || flight.aborted || !isReady()) {
+                  assertStillUsable(flight)
+                }
+                const classified = classifyAntigravityError(error)
+                throw definite(chatError(classified.kind === 'model' ? 'MODEL_UNAVAILABLE' : 'INVALID_ENGINE_OPTION', classified.message, 400), classified.code)
+              }
+            }
+            session.spec.model = session.currentModelId
+            session.resumeMode = 'summary_fallback'
+            session.fallbackReason = fallbackReason
+            session.pendingResumeSummary = await resolvePriorSummary(params, session)
+            assertStillUsable(flight)
+          }
+
+          assertStillUsable(flight)
+          committed = true
+          inFlightProcs.delete(flight)
+          rememberSession(session)
+          session.lastUsedAt = now()
+          recordResumeOutcome(session.resumeMode, session.fallbackReason)
+          scheduleIdle(session)
+          statusChanged()
+          return {
+            thread: { id: threadId, turns: [], cwd: session.spec.cwd },
+            cwd: session.spec.cwd,
+            model: session.currentModelId,
+            ...(resumeFallbackEnabled ? { resumeMode: session.resumeMode, ...(session.fallbackReason ? { fallbackReason: session.fallbackReason } : {}) } : {}),
+          }
+        } finally {
+          if (!committed) {
+            inFlightProcs.delete(flight)
+            const leaked = flight.proc || proc
+            flight.proc = null
+            if (session && leaked && session.proc === leaked) session.proc = null
+            await abortProc(leaked)
+            if (disposed && createdEphemeralNeutrals.has(cwd)) {
+              try { fs.rmdirSync(cwd) } catch {}
+            }
           }
         }
-        session.spec.model = session.currentModelId
-        session.resumeMode = 'summary_fallback'
-        session.fallbackReason = fallbackReason
-        session.pendingResumeSummary = await resolvePriorSummary(params, session)
       }
 
-      rememberSession(session)
-      session.lastUsedAt = now()
-      recordResumeOutcome(session.resumeMode, session.fallbackReason)
-      scheduleIdle(session)
-      statusChanged()
-      return {
-        thread: { id: threadId, turns: [], cwd: session.spec.cwd },
-        cwd: session.spec.cwd,
-        model: session.currentModelId,
-        ...(resumeFallbackEnabled ? { resumeMode: session.resumeMode, ...(session.fallbackReason ? { fallbackReason: session.fallbackReason } : {}) } : {}),
+      const promise = runResume()
+      resumeInFlight.set(threadId, promise)
+      try {
+        return await promise
+      } finally {
+        if (resumeInFlight.get(threadId) === promise) resumeInFlight.delete(threadId)
       }
     },
 
@@ -894,6 +1182,7 @@ export function createAntigravityEngineAdapter(options = {}) {
 
       if (!session.proc || session.proc.exited) {
         await this.resumeThread({ threadId, cwd: session.spec.cwd, model: requestedModel ?? session.spec.model, clientThreadId: session.clientThreadId })
+        assertStillUsable()
       }
       const proc = session.proc
       if (!proc || proc.exited) throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity process is not available'))
@@ -903,9 +1192,11 @@ export function createAntigravityEngineAdapter(options = {}) {
       if (requestedModel && requestedModel !== session.currentModelId) {
         try {
           await proc.client.setModel({ sessionId: acpSessionId, modelId: requestedModel, configOptions: session.configOptions })
+          assertStillUsable()
           session.currentModelId = requestedModel
           session.spec.model = requestedModel
         } catch (error) {
+          if (disposed || !isReady()) assertStillUsable()
           const classified = classifyAntigravityError(error)
           throw definite(chatError(classified.kind === 'model' ? 'MODEL_UNAVAILABLE' : 'INVALID_ENGINE_OPTION', classified.message, 400), classified.code)
         }
@@ -1025,19 +1316,27 @@ export function createAntigravityEngineAdapter(options = {}) {
     async dispose() {
       if (disposed) return
       disposed = true
-      await Promise.all([...sessions.values()].map(session => closeProcess(session, { graceMs: 0 })))
+      await Promise.all([
+        ...[...sessions.values()].map(session => closeProcess(session, { graceMs: 0 })),
+        ...[...inFlightProcs].map(flight => {
+          flight.aborted = true
+          const proc = flight.proc
+          flight.proc = null
+          return abortProc(proc)
+        }),
+      ])
       if (lastReady) deliver('connection', { ready: false })
       lastReady = false
       for (const dir of createdEphemeralNeutrals) {
         try { fs.rmdirSync(dir) } catch {}
       }
       createdEphemeralNeutrals.clear()
-      cachedEphemeralNeutral = null
       sinks.clear()
       statusChanged()
     },
 
     neutralFolder,
+    validateResumeCwd,
     syncStatus,
     stats: () => ({
       sessions: sessions.size,

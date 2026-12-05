@@ -29,10 +29,10 @@ const plainObject = value => value && typeof value === 'object' && !Array.isArra
 const idText = value => typeof value === 'string' && value.length > 0 && value.length <= 300 ? value : null
 const shortText = (value, max) => typeof value === 'string' && value.trim() ? publicText(value.trim(), max) || null : null
 
-const AUTH_PATTERN = /\b(?:unauthenticated|unauthorized|not (?:logged|signed) in|login required|re-?authenticate|sign in|auth(?:entication)? (?:required|failed|expired)|oauth)\b|401/i
-const QUOTA_PATTERN = /\b(?:quota|rate.?limit|resource_exhausted|too many requests|usage limit|capacity exhausted)\b|429/i
+const AUTH_PATTERN = /\b(?:unauthenticated|unauthorized|not (?:logged|signed) in|login required|re-?authenticate|sign in|auth(?:entication)? (?:required|failed|expired)|oauth)\b|\b(?:http(?:\/\d(?:\.\d)?)?(?:\s+status)?|status(?:[_\s-]?code)?)\s*[:=]?\s*401\b|\b401\s+(?:unauthorized|unauthenticated)\b/i
+const QUOTA_PATTERN = /\b(?:quota|rate.?limit|resource_exhausted|too many requests|usage limit|capacity exhausted)\b|\b(?:http(?:\/\d(?:\.\d)?)?(?:\s+status)?|status(?:[_\s-]?code)?)\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests\b/i
 const MODEL_PATTERN = /\b(?:model not found|invalid model|unknown model|unsupported model|model unavailable)\b/i
-const PERMISSION_PATTERN = /\b(?:permission denied|forbidden|access denied)\b|403/i
+const PERMISSION_PATTERN = /\b(?:permission denied|forbidden|access denied)\b|\b(?:http(?:\/\d(?:\.\d)?)?(?:\s+status)?|status(?:[_\s-]?code)?)\s*[:=]?\s*403\b|\b403\s+forbidden\b/i
 
 /**
  * Classifies an ACP RPC / transport error into EG-Desk's public error shape
