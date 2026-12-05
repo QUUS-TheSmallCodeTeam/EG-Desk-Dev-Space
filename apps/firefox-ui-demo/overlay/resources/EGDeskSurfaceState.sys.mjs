@@ -1349,7 +1349,7 @@ const LANDMARK_FAVICON_BLOCKED_HOSTS = Object.freeze([
   'console.anthropic.com',
   'signin.aws.amazon.com',
 ]);
-const LANDMARK_FAVICON_BLOCKED_SUFFIXES = Object.freeze(['.localhost', '.local', '.internal', '.home.arpa', '.localdomain']);
+const LANDMARK_FAVICON_BLOCKED_SUFFIXES = Object.freeze(['.localhost', '.local', '.internal', '.home.arpa', '.localdomain', '.lan', '.corp', '.intranet', '.private']);
 const LANDMARK_FAVICON_SENSITIVE_HOST_LABEL_RE = /(?:^|[.-])(?:bank|banking|ibanking|ebank|mybank|creditcard|cardpay|pay|payment|payments|billing|checkout|wallet|vault|auth|oauth|oauth2|sso|signin|sign-in|login|log-in|account|accounts|identity|passkey|2fa|mfa|security|brokerage|securities|crypto)(?:$|[.-])/i;
 const LANDMARK_FAVICON_SENSITIVE_PATH_RE = /\/(?:login|log-in|signin|sign-in|sign_in|signup|sign-up|auth|oauth|oauth2|oauth2?[-_]?callback|auth[-_]?callback|sso[-_]?callback|saml[-_]?callback|oidc[-_]?callback|authorize|sso|saml|oidc|session|password|passwd|reset-password|forgot-password|account|accounts|billing|payment|payments|checkout|wallet|transfer|wire|bank|banking|statement|tax|verify|verification|2fa|mfa|otp|totp|security|tokens|settings\/tokens|api-keys|credentials)(?:\/|$|\.[a-z0-9]{1,8}(?:\/|$))/i;
 const LANDMARK_FAVICON_SENSITIVE_PARAM_NAMES = new Set([

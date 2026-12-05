@@ -485,7 +485,8 @@ test('W15 activation delegates through EGDeskZoomTileRailCraft.sys.mjs zoomTileA
     assert.deepEqual(h.api.bridgeZoomTileAndRailCraftField(input), {});
     assert.equal(h.api.zoomTileAndRailCraftOn(), false);
   }
-  assert.equal(calls.length, offInputs.length, 'every OFF call went through zoomTileAndRailCraftEnabled()');
+  // Main-v-17..19 review fix (M1): while off and the module not yet loaded, the chrome:// module is not imported, so the helper is not consulted.
+  assert.equal(calls.length, 0, 'OFF calls with the module never loaded do not import or consult the module helper');
   assert.equal(h.root.writes.length, 0, 'zero root mutations when OFF');
   assert.equal(h.observers.length, 0, 'zero observers when OFF');
 
@@ -496,7 +497,7 @@ test('W15 activation delegates through EGDeskZoomTileRailCraft.sys.mjs zoomTileA
   assert.deepEqual(onField, { zoomTileAndRailCraftUi: true });
   assert.equal(h.api.zoomTileAndRailCraftOn(), true);
   assert.equal(h.root.classList.contains('egd-zoom-tile-rail-craft'), true);
-  assert.equal(calls.length, offInputs.length + 1);
+  assert.equal(calls.length, 1);
   assert.strictEqual(calls.at(-1), onPayload);
 
   // Disable W15 -> writes explicit false because zoomTileAndRailCraftUi was previously set
@@ -504,7 +505,7 @@ test('W15 activation delegates through EGDeskZoomTileRailCraft.sys.mjs zoomTileA
   assert.deepEqual(offAfterOn, { zoomTileAndRailCraftUi: false });
   assert.equal(h.api.zoomTileAndRailCraftOn(), false);
   assert.equal(h.root.classList.contains('egd-zoom-tile-rail-craft'), false);
-  assert.equal(calls.length, offInputs.length + 2);
+  assert.equal(calls.length, 2, 'disable after enable consults the already loaded module once more');
 
   // Fail-closed when module import throws: stays OFF even if capability is true
   const hBroken = createW15Harness(surfaceSrc, {

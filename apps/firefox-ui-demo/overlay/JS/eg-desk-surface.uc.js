@@ -18780,6 +18780,8 @@
   let progressiveDisclosureBootPrefSnapshot = null;
   let progressiveDisclosureSessionDeskCounted = false;
   let progressiveDisclosureMinimapTagged = false;
+  let progressiveDisclosureEverActive = false; // set once PD was active; until then the off branch touches no DOM it does not own
+  const progressiveDisclosureOwnedErrorChips = new WeakSet(); // chips whose data-egd-engine-error PD set itself (W12 calm sets the same attribute with data-egd-p7-fact)
   const progressiveDisclosureChipRefs = new WeakMap();
 
   function progressiveDisclosureCaptureBootPrefs({ lifecycle = null, deskSession = null, legacyStore = null } = {}) {
@@ -19173,8 +19175,10 @@
       const chipEngineId = chip.dataset?.engine || chip.getAttribute?.('data-engine') || null;
       if (mod.isEngineChipErrorState(thread, ctx, readiness, chipEngineId)) {
         chip.setAttribute('data-egd-engine-error', 'true');
+        progressiveDisclosureOwnedErrorChips.add(chip);
       } else {
         chip.removeAttribute('data-egd-engine-error');
+        progressiveDisclosureOwnedErrorChips.delete(chip);
       }
     } catch { /* display only */ }
     return chip;
@@ -19198,7 +19202,10 @@
       const threads = Array.isArray(codexCtx?.threads) ? codexCtx.threads : [];
       for (const chip of chips) {
         if (!active) {
-          if (chip.hasAttribute?.('data-egd-engine-error')) chip.removeAttribute('data-egd-engine-error');
+          if (progressiveDisclosureOwnedErrorChips.has(chip)) {
+            progressiveDisclosureOwnedErrorChips.delete(chip);
+            if (!chip.hasAttribute?.('data-egd-p7-fact') && chip.hasAttribute?.('data-egd-engine-error')) chip.removeAttribute('data-egd-engine-error');
+          }
           continue;
         }
         const meta = progressiveDisclosureChipRefs.get(chip) || null;
@@ -19386,6 +19393,7 @@
     progressiveDisclosureLastBridgeState = null;
     progressiveDisclosureSessionDeskCounted = false;
     progressiveDisclosureMinimapTagged = false;
+    progressiveDisclosureEverActive = false;
     progressiveDisclosureUpgradeEligible = null;
     progressiveDisclosureBootPrefSnapshot = null;
   }
@@ -19406,6 +19414,7 @@
     const active = progressiveDisclosureOn();
     const mod = active || progressiveDisclosureMod ? progressiveDisclosureModule() : null;
     if (active && mod) {
+      progressiveDisclosureEverActive = true;
       progressiveDisclosureSyncDebugListener(true);
       const prev = progressiveDisclosureEnsureState(mod);
       const snap = progressiveDisclosureCollectSnapshot(mod, effectiveBridge);
@@ -19428,9 +19437,11 @@
       if (menu) progressiveDisclosureMountDockMenu(menu);
     } else {
       progressiveDisclosureSyncDebugListener(false);
-      progressiveDisclosureSyncMinimapTag(mod, false);
-      progressiveDisclosureSyncResourceAlert();
-      progressiveDisclosureSyncMountedEngineChips(false);
+      if (progressiveDisclosureEverActive) {
+        progressiveDisclosureSyncMinimapTag(mod, false);
+        progressiveDisclosureSyncResourceAlert();
+        progressiveDisclosureSyncMountedEngineChips(false);
+      }
       if (document.documentElement?.classList?.contains?.(PROGRESSIVE_DISCLOSURE_ROOT_CLASS)
           || document.documentElement?.hasAttribute?.('data-egd-pd')) {
         progressiveDisclosureApplyRoot(mod, false, { syncRoving: false });
@@ -23338,6 +23349,8 @@
   }
 
   function zoomTileAndRailCraftEnabled(bridgeState) {
+    // Off with the module never loaded: do not import the chrome:// module just to learn it is off.
+    if (bridgeState?.capabilities?.zoomTileAndRailCraft !== true && !zoomTileRailCraftMod) return false;
     const mod = zoomTileRailCraftModule();
     return typeof mod?.zoomTileAndRailCraftEnabled === 'function'
       && mod.zoomTileAndRailCraftEnabled(bridgeState) === true;
@@ -41424,6 +41437,7 @@
         reportBrowserLocation(location?.spec || '');
         if (typeof zoomLandmarksOnLocationChange === 'function') zoomLandmarksOnLocationChange(card, location?.spec || ''); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         if (typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn() && !card.isConnected && (card._signinSessionId || signinGuardOn())) scrubCredentialPage(location?.spec || ''); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
+        if (typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn() && !card.isConnected) enforceAgentNavigationGuard(location?.spec || ''); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off); a detached card still gets the agent navigation guard
         if (typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn() && !card.isConnected) return; // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         enforceAgentNavigationGuard(location?.spec || '');
         // c35 (UX-6): a page popup's first navigation finished before the card's load events were listened to, so its address bar stayed 'about:blank'; the location change itself syncs it

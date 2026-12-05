@@ -171,7 +171,11 @@ const SENSITIVE_KEY_TOKENS = new Set([
   'oauth', 'credential', 'credentials', 'privatekey', 'sessionsecret',
   'nonce', 'bearer', 'keychain',
 ]);
-const SENSITIVE_KEY_COMPOUND_RE = /(?:^|_)(?:api_key|auth_header|access_token|refresh_token|private_key|session_secret|secret_key|x_egdesk_mcp_nonce)(?:$|_)/;
+const TOKEN_COUNTER_QUALIFIERS = new Set([
+  'input', 'output', 'total', 'max', 'min', 'prompt', 'completion', 'cached', 'cache', 'reasoning',
+  'used', 'remaining', 'context', 'new', 'num', 'n',
+]);
+const SENSITIVE_KEY_COMPOUND_RE = /(?:^|_)(?:api_key|auth_header|access_token|refresh_token|private_key|session_secret|secret_key|x_egdesk_mcp_nonce)s?(?:$|_)/;
 const INLINE_SECRET_SOURCE =
   String.raw`(?:\bBearer\s+[A-Za-z0-9._~+/=-]{8,}` +
   String.raw`|\bBasic\s+[A-Za-z0-9+/=_-]{6,}` +
@@ -229,8 +233,15 @@ export function isSensitiveKey(key) {
     .toLowerCase();
   if (!normalized) return false;
   if (SENSITIVE_KEY_COMPOUND_RE.test(normalized)) return true;
-  for (const part of normalized.split('_')) {
+  const parts = normalized.split('_');
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
     if (part && SENSITIVE_KEY_TOKENS.has(part)) return true;
+    // Plural forms (tokens, secrets, passwords, refreshTokens). A counter such as inputTokens/maxTokens stays readable.
+    if (part && part.length > 3 && part.endsWith('s') && SENSITIVE_KEY_TOKENS.has(part.slice(0, -1))) {
+      if (part === 'tokens' && TOKEN_COUNTER_QUALIFIERS.has(parts[i - 1])) continue;
+      return true;
+    }
   }
   return false;
 }
