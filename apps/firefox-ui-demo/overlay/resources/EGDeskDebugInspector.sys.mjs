@@ -1,0 +1,736 @@
+// W11 (EGDESK_UNIFIED_DEBUG_DRAWER, default off): pure viewmodel and non-sensitive
+// filter for the power-user unified hidden debug drawer.
+// Organizes diagnostics into <= 4 tabs:
+//   1) ontology    : World / Ontology Debug (linked to Map V2 3-col view, lint, change log, revert)
+//   2) context     : Execution Context & Decision Trace (attached Board/cards/memories + excluded reasons)
+//   3) runtime     : Engine / MCP / Resource Status (P7 strict: unmeasured != 0, zero sensitive values)
+//   4) diagnostics : Recovery / Bridge Diagnostics (schemaMatch, connection, recent recovery/errors)
+
+export const UNIFIED_DEBUG_DRAWER_FLAG = 'EGDESK_UNIFIED_DEBUG_DRAWER';
+export const UNIFIED_DEBUG_DRAWER_CAPABILITY = 'unifiedDebugDrawer';
+export const UNIFIED_DEBUG_DRAWER_ROOT_CLASS = 'egd-unified-debug-drawer';
+
+export const UNIFIED_DEBUG_DRAWER_TABS = Object.freeze([
+  'ontology',
+  'context',
+  'runtime',
+  'diagnostics',
+]);
+
+// Single frozen constant holding all new user-facing copy for W11.
+export const UNIFIED_DEBUG_DRAWER_COPY = Object.freeze({
+  drawerTitle: '통합 디버그 서랍',
+  drawerSubtitle: '파워유저 전용 숨김 진단 층',
+  drawerAriaLabel: '통합 디버그 서랍',
+  tablistAriaLabel: '디버그 진단 탭',
+  triggerLabel: '디버그',
+  triggerTitle: '통합 디버그 서랍 열기 (Alt+Shift+D)',
+  triggerAriaLabel: '통합 디버그 서랍 열기',
+  openFromDetailLabel: '디버그 서랍에서 보기',
+  refreshLabel: '새로고침',
+  closeLabel: '닫기',
+  closeAriaLabel: '통합 디버그 서랍 닫기',
+  keyboardHint: '화살표 좌우로 탭 이동 · Esc로 닫기',
+  unmeasured: '미측정',
+  none: '없음',
+  redactedPath: '비공개 경로 숨김',
+  redactedSecret: '비공개 값 숨김',
+  redactedPrivateItem: '비공개 항목',
+  tabs: Object.freeze({
+    ontology: '세계 · 온톨로지',
+    context: '실행 맥락 · 결정',
+    runtime: '엔진 · MCP · 자원',
+    diagnostics: '복구 · 브리지',
+  }),
+  ontology: Object.freeze({
+    heading: '세계 / 온톨로지 디버그',
+    openOntologyCard: '온톨로지 세계 카드 열기',
+    mapV2Mounted: 'Map V2 3열 표 · 린트 · 변경 로그 연동됨',
+    mapV2Unavailable: '열린 온톨로지 그래프가 아직 없습니다. 온톨로지 세계 카드를 열면 Map V2 표·린트·변경 로그·되돌리기가 여기에 연결됩니다.',
+    summaryLabels: Object.freeze({
+      subjects: '주체',
+      facts: '사실',
+      logs: '변경 로그',
+      lintFindings: '린트 항목',
+      revertable: '되돌리기 가능',
+    }),
+  }),
+  context: Object.freeze({
+    heading: '실행 맥락 & 결정 트레이스',
+    roomLabel: '현재 대화 / Board',
+    attachedHeading: '이번 턴에 붙은 맥락',
+    excludedHeading: '제외 / 누락된 항목',
+    decisionHeading: '결정 트레이스',
+    emptyAttached: '이번 턴에 연결된 카드·기억 맥락이 없습니다.',
+    emptyExcluded: '제외되거나 누락된 항목이 없습니다.',
+    emptyDecisions: '기록된 결정 트레이스가 없습니다.',
+    statusAttached: '포함',
+    statusExcluded: '제외',
+    kinds: Object.freeze({
+      board: 'Board',
+      browser: '브라우저 카드',
+      file: '파일 카드',
+      memo: '메모 카드',
+      memory: '기억 / 온톨로지',
+      attachment: '첨부 자료',
+      other: '맥락 항목',
+    }),
+    reasons: Object.freeze({
+      unselected: '사용자가 이번 턴 대상으로 선택하지 않음',
+      opaque: '인증·로그인·민감 페이지로 읽기 차단됨',
+      privateDom: '비공개 영역으로 내용 제외됨',
+      interactBlocked: '읽기 전용 MCP 정책으로 쓰기/조작 권한 차단됨',
+      claudeBrowserExcluded: 'Claude 엔진 경로에서는 브라우저 라이브 도구를 붙이지 않음',
+      unverifiedReceipt: '전달 영수증 검증 전이라 제외됨',
+      boundedScope: '기존 실행 범위 제한이 유지됨',
+      unknown: '사유 미기록',
+    }),
+  }),
+  runtime: Object.freeze({
+    heading: '엔진 · MCP · 자원 상태',
+    enginesHeading: '대화 엔진 & 상주 세션',
+    mcpHeading: 'MCP 읽기 / 차단 카운터',
+    inheritedMcpHeading: '연결된 MCP 서버',
+    resourcesHeading: '호스트 자원 상태',
+    emptyEngines: '보고된 엔진 상태가 없습니다.',
+    emptyInheritedMcp: '보고된 MCP 서버가 없습니다.',
+    residentSessionsLabel: '상주 세션',
+    versionLabel: '버전',
+    resumeLabel: '세션 재개',
+    statusLabels: Object.freeze({
+      ready: '준비됨',
+      loginRequired: '로그인 필요',
+      offline: '오프라인',
+      notInstalled: '미설치',
+      versionUnsupported: '버전 미지원',
+      decisionPending: '대기 중',
+      disabled: '비활성',
+      error: '오류',
+      unmeasured: '미측정',
+    }),
+    mcpLabels: Object.freeze({
+      enabled: '카드 MCP 활성',
+      calls: '총 호출',
+      allowed: '읽기 허용',
+      rejected: '도구 거부',
+      unsupportedMethods: '미지원 메서드',
+      authFailed: '논스 인증 실패',
+      listCards: '카드 목록 읽기',
+      readCard: '카드 내용 읽기',
+      liveObserved: '라이브 관찰 성공',
+      liveOpaqueBlocked: '민감/불투명 차단',
+      liveFailed: '라이브 관찰 실패',
+      permApproved: '읽기 자동 허용',
+      permDenied: '권한 자동 거부',
+    }),
+    resourceLabels: Object.freeze({
+      cpu: 'CPU',
+      memory: 'RAM (메모리)',
+      disk: '디스크 공간',
+      network: '네트워크',
+    }),
+    yes: '켜짐',
+    no: '꺼짐',
+  }),
+  diagnostics: Object.freeze({
+    heading: '복구 / 브리지 진단',
+    connectionHeading: '브리지 연결 & 스키마',
+    recoveryHeading: '최근 복구 & 오류 요약',
+    openRecoveryAction: '복구 기록 열기',
+    labels: Object.freeze({
+      connection: '연결 상태',
+      schemaMatch: '스키마 일치 (schemaMatch)',
+      protocolVersion: '프로토콜 버전',
+      buildMismatch: '오버레이-브리지 일치',
+      latency: '최근 응답 지연',
+      failures: '연속 연결 실패',
+      deskStorage: 'Desk 저장소',
+      reconnectState: '앱 서버 재연결',
+      recoveryRecords: '복구 시점 수',
+    }),
+    values: Object.freeze({
+      connected: '연결됨',
+      disconnected: '연결 끊김',
+      matched: '일치',
+      mismatched: '불일치',
+      ready: '준비됨',
+      unavailable: '사용 불가',
+      ok: '정상',
+      attention: '주의 필요',
+      noErrors: '최근 오류 요약이 없습니다.',
+      noRecovery: '기록된 복구 시점이 없습니다.',
+    }),
+  }),
+});
+
+const SENSITIVE_KEY_RE = /(?:^|[_.-])(token|secret|password|passwd|pwd|cookie|cookies|authorization|authheader|apikey|api_key|accesstoken|access_token|refreshtoken|refresh_token|oauth|credential|credentials|privatekey|private_key|sessionsecret|session_secret|nonce|x-egdesk-mcp-nonce|bearer|keychain)(?:$|[_.-])/i;
+const INLINE_SECRET_RE = /\b(?:Bearer\s+[A-Za-z0-9._~+/=-]{8,}|(?:sk|pk|rk|whsec|ghp|gho|ghu|ghs|ghr|AIza)[-_A-Za-z0-9]{12,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g;
+const SENSITIVE_PATH_RE = /(?:\/(?:Users|home)\/[^\s"'`,;)]+|[A-Za-z]:\\Users\\[^\s"'`,;)]+|~\/(?:\.gemini|\.codex|\.claude|\.ssh|\.aws|\.config\/[^\s"'`,;)]+)|[^\s"'`,;)]*(?:cookies\.sqlite|credentials\.json|keychain|\.env(?:\.local)?)\b)/gi;
+const OPAQUE_HOST_RE = /(?:^|\.)(?:accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com|auth0\.com|okta\.com|appleid\.apple\.com|id\.atlassian\.com|sso\.|signin\.|login\.|auth\.)/i;
+const OPAQUE_PATH_RE = /(?:^|\/)(?:login|signin|sign-in|sign_in|logout|oauth|oauth2|authorize|sso|auth|authenticate|password|passwd|reset-password|2fa|mfa|totp|billing|checkout|payment|payments|wallet|bank|banking|credit-card|account\/security)(?:\.[a-z0-9]{1,6})?(?:\/|$)/i;
+const SENSITIVE_QUERY_KEY_RE = /(?:token|secret|key|auth|code|session|pass|pwd|cookie|sig|signature|nonce|state|credential|jwt|bearer)/i;
+const PRIVATE_MARKER_RE = /(?:\[data-private\]|\[data-sensitive\]|data-private|data-sensitive|BROWSER_CARD_OPAQUE)/gi;
+
+function safeDecode(text) {
+  let out = String(text ?? '');
+  for (let i = 0; i < 2; i++) {
+    try {
+      const next = decodeURIComponent(out);
+      if (next === out) break;
+      out = next;
+    } catch {
+      break;
+    }
+  }
+  return out;
+}
+
+export function unifiedDebugDrawerEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[UNIFIED_DEBUG_DRAWER_CAPABILITY] === true;
+}
+
+export function isSensitiveKey(key) {
+  if (typeof key !== 'string' || !key.trim()) return false;
+  return SENSITIVE_KEY_RE.test(key.trim());
+}
+
+export function isSensitivePath(text) {
+  if (typeof text !== 'string' || !text) return false;
+  SENSITIVE_PATH_RE.lastIndex = 0;
+  return SENSITIVE_PATH_RE.test(text);
+}
+
+export function isOpaqueOrPrivateUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  const trimmed = rawUrl.trim();
+  if (/^(?:file|chrome|about|javascript|data|blob):/i.test(trimmed)) return true;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true;
+    const host = parsed.hostname.toLowerCase();
+    const decodedPath = safeDecode(parsed.pathname);
+    const decodedHash = safeDecode(parsed.hash);
+    if (OPAQUE_HOST_RE.test(host)) return true;
+    if (OPAQUE_PATH_RE.test(decodedPath) || OPAQUE_PATH_RE.test(decodedHash)) return true;
+    return false;
+  } catch {
+    return isSensitivePath(trimmed);
+  }
+}
+
+export function sanitizeDebugUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  const trimmed = rawUrl.trim();
+  if (isOpaqueOrPrivateUrl(trimmed)) return UNIFIED_DEBUG_DRAWER_COPY.redactedPrivateItem;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return UNIFIED_DEBUG_DRAWER_COPY.redactedPrivateItem;
+    }
+    // Strip userinfo, fragment, and sensitive query parameters; never leak credentials.
+    const safeParams = [];
+    for (const [k, v] of parsed.searchParams.entries()) {
+      if (SENSITIVE_QUERY_KEY_RE.test(k) || INLINE_SECRET_RE.test(v)) continue;
+      INLINE_SECRET_RE.lastIndex = 0;
+      safeParams.push(k);
+    }
+    const base = `${parsed.origin}${parsed.pathname}`;
+    return safeParams.length > 0 ? `${base}?[${safeParams.slice(0, 4).join(',')}]` : base;
+  } catch {
+    return sanitizeDebugText(trimmed, 160);
+  }
+}
+
+export function sanitizeDebugText(value, maxLen = 200) {
+  if (value == null) return '';
+  let text = String(value).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  if (!text) return '';
+  if (PRIVATE_MARKER_RE.test(text)) {
+    text = text.replace(PRIVATE_MARKER_RE, UNIFIED_DEBUG_DRAWER_COPY.redactedPrivateItem);
+  }
+  text = text.replace(INLINE_SECRET_RE, UNIFIED_DEBUG_DRAWER_COPY.redactedSecret);
+  text = text.replace(SENSITIVE_PATH_RE, UNIFIED_DEBUG_DRAWER_COPY.redactedPath);
+  // Strip any inline URL query/fragment/userinfo secrets inside free text.
+  text = text.replace(/https?:\/\/[^\s"'`<>)]+/gi, (match) => {
+    const cleaned = sanitizeDebugUrl(match);
+    return cleaned || UNIFIED_DEBUG_DRAWER_COPY.redactedPrivateItem;
+  });
+  // Strip key=value pairs where key looks sensitive.
+  text = text.replace(/\b([A-Za-z0-9_.-]*(?:token|secret|password|passwd|api_?key|cookie|nonce|authorization)[A-Za-z0-9_.-]*)\s*[:=]\s*([^\s,;'"`]+)/gi,
+    (_m, k) => `${k}=${UNIFIED_DEBUG_DRAWER_COPY.redactedSecret}`);
+  if (text.length > maxLen) return `${text.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+  return text;
+}
+
+export function sanitizeDebugValue(value, depth = 0) {
+  if (depth > 4) return UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
+  if (value == null) return null;
+  if (typeof value === 'boolean' || typeof value === 'number') {
+    return typeof value === 'number' && !Number.isFinite(value) ? null : value;
+  }
+  if (typeof value === 'string') return sanitizeDebugText(value, 220);
+  if (Array.isArray(value)) {
+    return value.slice(0, 32).map(item => sanitizeDebugValue(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (isSensitiveKey(k)) continue;
+      if (k === 'url' || k === 'uri' || k === 'href') {
+        out[k] = sanitizeDebugUrl(v);
+      } else {
+        out[k] = sanitizeDebugValue(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return null;
+}
+
+// P7 strict metric formatter: never converts unmeasured / null / warming / error to 0.
+export function formatMetricNumber(value, { unit = '', status = 'ok', decimals = 0 } = {}) {
+  if (status !== 'ok') {
+    return { measured: false, value: null, text: UNIFIED_DEBUG_DRAWER_COPY.unmeasured };
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return { measured: false, value: null, text: UNIFIED_DEBUG_DRAWER_COPY.unmeasured };
+  }
+  const rounded = decimals > 0 ? Number(value.toFixed(decimals)) : Math.round(value);
+  const text = unit ? `${rounded}${unit}` : String(rounded);
+  return { measured: true, value: rounded, text };
+}
+
+export function formatByteSize(bytes, { status = 'ok' } = {}) {
+  if (status !== 'ok' || typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) {
+    return { measured: false, value: null, text: UNIFIED_DEBUG_DRAWER_COPY.unmeasured };
+  }
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let val = bytes;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  const text = idx === 0 ? `${Math.round(val)} ${units[idx]}` : `${val.toFixed(1)} ${units[idx]}`;
+  return { measured: true, value: bytes, text };
+}
+
+function formatCountOrUnmeasured(value) {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+    return { measured: true, value, text: String(value) };
+  }
+  return { measured: false, value: null, text: UNIFIED_DEBUG_DRAWER_COPY.unmeasured };
+}
+
+function safeItemLabel(item) {
+  const isPrivate = item?.opaque === true
+    || item?.private === true
+    || item?.isPrivate === true
+    || item?.sensitive === true
+    || item?.dataPrivate === true
+    || item?.reason === 'opaque'
+    || item?.reason === 'privateDom'
+    || item?.code === 'BROWSER_CARD_OPAQUE'
+    || isOpaqueOrPrivateUrl(item?.url || item?.uri || item?.sourceRef?.uri);
+  if (isPrivate) return UNIFIED_DEBUG_DRAWER_COPY.redactedPrivateItem;
+  const raw = item?.label || item?.title || item?.name || item?.subjectLabel || item?.id || '';
+  const cleaned = sanitizeDebugText(raw, 120);
+  return cleaned || UNIFIED_DEBUG_DRAWER_COPY.tabs.context;
+}
+
+function resolveContextReason(rawReason) {
+  if (!rawReason) return UNIFIED_DEBUG_DRAWER_COPY.context.reasons.unknown;
+  const key = String(rawReason).trim();
+  if (Object.hasOwn(UNIFIED_DEBUG_DRAWER_COPY.context.reasons, key)) {
+    return UNIFIED_DEBUG_DRAWER_COPY.context.reasons[key];
+  }
+  return sanitizeDebugText(key, 140) || UNIFIED_DEBUG_DRAWER_COPY.context.reasons.unknown;
+}
+
+function resolveContextKind(rawKind) {
+  const key = String(rawKind || '').toLowerCase();
+  if (key === 'board' || key === 'place') return UNIFIED_DEBUG_DRAWER_COPY.context.kinds.board;
+  if (key === 'browser' || key === 'tab') return UNIFIED_DEBUG_DRAWER_COPY.context.kinds.browser;
+  if (key === 'file' || key === 'document') return UNIFIED_DEBUG_DRAWER_COPY.context.kinds.file;
+  if (key === 'memo' || key === 'note') return UNIFIED_DEBUG_DRAWER_COPY.context.kinds.memo;
+  if (key === 'memory' || key === 'ontology' || key === 'fact') return UNIFIED_DEBUG_DRAWER_COPY.context.kinds.memory;
+  if (key === 'attachment' || key === 'briefing') return UNIFIED_DEBUG_DRAWER_COPY.context.kinds.attachment;
+  return UNIFIED_DEBUG_DRAWER_COPY.context.kinds.other;
+}
+
+// ---- Tab 1: World / Ontology Debug ----
+export function buildOntologyDebugSection(input = {}) {
+  const ont = input?.ontology && typeof input.ontology === 'object' ? input.ontology : {};
+  const graph = ont.graph && typeof ont.graph === 'object' ? ont.graph : null;
+  const counts = ont.counts && typeof ont.counts === 'object' ? ont.counts : null;
+  const nodes = Array.isArray(graph?.nodes) ? graph.nodes : null;
+  const logs = Array.isArray(graph?.membrainLog) ? graph.membrainLog : null;
+  const lintList = Array.isArray(ont.lintFindings)
+    ? ont.lintFindings
+    : Array.isArray(graph?.lint?.findings) ? graph.lint.findings : null;
+
+  const subjectCount = counts?.subjects != null
+    ? formatCountOrUnmeasured(counts.subjects)
+    : nodes ? formatCountOrUnmeasured(nodes.filter(n => n?.type === 'subject').length) : formatCountOrUnmeasured(null);
+  const factCount = counts?.facts != null
+    ? formatCountOrUnmeasured(counts.facts)
+    : nodes ? formatCountOrUnmeasured(nodes.filter(n => n?.type === 'fact').length) : formatCountOrUnmeasured(null);
+  const logCount = counts?.totalLogs != null
+    ? formatCountOrUnmeasured(counts.totalLogs)
+    : logs ? formatCountOrUnmeasured(logs.length) : formatCountOrUnmeasured(null);
+  const lintCount = counts?.lintFindings != null
+    ? formatCountOrUnmeasured(counts.lintFindings)
+    : lintList ? formatCountOrUnmeasured(lintList.length) : formatCountOrUnmeasured(null);
+  const revertableCount = logs
+    ? formatCountOrUnmeasured(logs.filter(l => l && !l.revertedAt && l.canRevert !== false).length)
+    : formatCountOrUnmeasured(ont.revertableCount);
+
+  return {
+    tabId: 'ontology',
+    hasGraph: Boolean(graph || ont.hasMapV2),
+    mapV2Available: Boolean(graph?.mapV2 === true || ont.hasMapV2 === true),
+    statusText: (graph?.mapV2 === true || ont.hasMapV2 === true)
+      ? UNIFIED_DEBUG_DRAWER_COPY.ontology.mapV2Mounted
+      : UNIFIED_DEBUG_DRAWER_COPY.ontology.mapV2Unavailable,
+    metrics: [
+      { key: 'subjects', label: UNIFIED_DEBUG_DRAWER_COPY.ontology.summaryLabels.subjects, ...subjectCount },
+      { key: 'facts', label: UNIFIED_DEBUG_DRAWER_COPY.ontology.summaryLabels.facts, ...factCount },
+      { key: 'logs', label: UNIFIED_DEBUG_DRAWER_COPY.ontology.summaryLabels.logs, ...logCount },
+      { key: 'lintFindings', label: UNIFIED_DEBUG_DRAWER_COPY.ontology.summaryLabels.lintFindings, ...lintCount },
+      { key: 'revertable', label: UNIFIED_DEBUG_DRAWER_COPY.ontology.summaryLabels.revertable, ...revertableCount },
+    ],
+  };
+}
+
+// ---- Tab 2: Execution Context & Decision Trace ----
+export function buildExecutionContextTrace(input = {}) {
+  const ctx = input?.context && typeof input.context === 'object' ? input.context : {};
+  const roomName = sanitizeDebugText(ctx.roomName || ctx.boardName || '', 100) || UNIFIED_DEBUG_DRAWER_COPY.none;
+  const engineId = sanitizeDebugText(ctx.engineId || '', 40) || UNIFIED_DEBUG_DRAWER_COPY.unmeasured;
+
+  const attached = [];
+  const excluded = [];
+
+  if (ctx.boardAttached === true && ctx.boardName) {
+    attached.push({
+      id: 'board-context',
+      kind: UNIFIED_DEBUG_DRAWER_COPY.context.kinds.board,
+      label: sanitizeDebugText(ctx.boardName, 100),
+      status: UNIFIED_DEBUG_DRAWER_COPY.context.statusAttached,
+      detail: ctx.boardRecentCount != null
+        ? `${formatCountOrUnmeasured(ctx.boardRecentCount).text}`
+        : null,
+    });
+  }
+
+  for (const raw of Array.isArray(ctx.attached) ? ctx.attached.slice(0, 40) : []) {
+    if (!raw || typeof raw !== 'object') continue;
+    const isPrivate = raw.opaque === true || raw.private === true || raw.sensitive === true
+      || raw.dataPrivate === true || isOpaqueOrPrivateUrl(raw.url || raw.uri || raw.sourceRef?.uri);
+    if (isPrivate) {
+      excluded.push({
+        id: sanitizeDebugText(raw.id || `exc-${excluded.length}`, 60),
+        kind: resolveContextKind(raw.kind),
+        label: UNIFIED_DEBUG_DRAWER_COPY.redactedPrivateItem,
+        status: UNIFIED_DEBUG_DRAWER_COPY.context.statusExcluded,
+        reason: raw.dataPrivate === true
+          ? UNIFIED_DEBUG_DRAWER_COPY.context.reasons.privateDom
+          : UNIFIED_DEBUG_DRAWER_COPY.context.reasons.opaque,
+      });
+      continue;
+    }
+    attached.push({
+      id: sanitizeDebugText(raw.id || `att-${attached.length}`, 60),
+      kind: resolveContextKind(raw.kind),
+      label: safeItemLabel(raw),
+      status: UNIFIED_DEBUG_DRAWER_COPY.context.statusAttached,
+      detail: raw.detail ? sanitizeDebugText(raw.detail, 120) : (raw.url || raw.uri ? sanitizeDebugUrl(raw.url || raw.uri) : null),
+    });
+  }
+
+  for (const raw of Array.isArray(ctx.excluded) ? ctx.excluded.slice(0, 40) : []) {
+    if (!raw || typeof raw !== 'object') continue;
+    excluded.push({
+      id: sanitizeDebugText(raw.id || `exc-${excluded.length}`, 60),
+      kind: resolveContextKind(raw.kind),
+      label: safeItemLabel(raw),
+      status: UNIFIED_DEBUG_DRAWER_COPY.context.statusExcluded,
+      reason: resolveContextReason(raw.reason || raw.code),
+    });
+  }
+
+  const decisions = [];
+  for (const raw of Array.isArray(ctx.decisions) ? ctx.decisions.slice(0, 30) : []) {
+    if (!raw || typeof raw !== 'object') continue;
+    const step = sanitizeDebugText(raw.step || raw.kind || raw.event || '', 80) || UNIFIED_DEBUG_DRAWER_COPY.context.kinds.other;
+    const outcome = sanitizeDebugText(raw.outcome || raw.decision || raw.status || '', 80) || UNIFIED_DEBUG_DRAWER_COPY.unmeasured;
+    const reason = raw.reason ? sanitizeDebugText(raw.reason, 160) : null;
+    decisions.push({ step, outcome, reason });
+  }
+
+  return {
+    tabId: 'context',
+    roomName,
+    engineId,
+    attached,
+    excluded,
+    decisions,
+  };
+}
+
+// ---- Tab 3: Engine / MCP / Resource Status (P7 strict) ----
+export function buildEngineMcpResourceSection(input = {}) {
+  const rawEngines = Array.isArray(input?.engines) ? input.engines : [];
+  const engines = rawEngines.slice(0, 8).map((eng) => {
+    const id = sanitizeDebugText(eng?.id || '', 40) || 'unknown';
+    const label = sanitizeDebugText(eng?.label || id, 60) || id;
+    const statusKey = typeof eng?.status === 'string' && Object.hasOwn(UNIFIED_DEBUG_DRAWER_COPY.runtime.statusLabels, eng.status)
+      ? eng.status
+      : 'unmeasured';
+    const statusLabel = UNIFIED_DEBUG_DRAWER_COPY.runtime.statusLabels[statusKey];
+    const version = typeof eng?.version === 'string' && eng.version.trim()
+      ? sanitizeDebugText(eng.version, 40)
+      : UNIFIED_DEBUG_DRAWER_COPY.unmeasured;
+
+    const rt = eng?.runtime && typeof eng.runtime === 'object' ? eng.runtime : null;
+    const resident = rt ? formatCountOrUnmeasured(rt.residentProcesses) : formatCountOrUnmeasured(null);
+    const limit = rt && typeof rt.residentLimit === 'number' && rt.residentLimit > 0
+      ? formatCountOrUnmeasured(rt.residentLimit)
+      : formatCountOrUnmeasured(null);
+    const residentText = resident.measured
+      ? (limit.measured ? `${resident.text} / ${limit.text}` : resident.text)
+      : UNIFIED_DEBUG_DRAWER_COPY.unmeasured;
+
+    const resume = rt?.resume && typeof rt.resume === 'object' ? {
+      enabled: rt.resume.enabled === true,
+      lastMode: rt.resume.lastMode ? sanitizeDebugText(rt.resume.lastMode, 40) : null,
+      sessionLoad: formatCountOrUnmeasured(rt.resume.counts?.session_load),
+      summaryFallback: formatCountOrUnmeasured(rt.resume.counts?.summary_fallback),
+    } : null;
+
+    return {
+      id,
+      label,
+      statusKey,
+      statusLabel,
+      statusReason: eng?.statusReason ? sanitizeDebugText(eng.statusReason, 60) : null,
+      version,
+      residentMeasured: resident.measured,
+      residentText,
+      resume,
+      isAttention: ['loginRequired', 'offline', 'error', 'versionUnsupported'].includes(statusKey),
+    };
+  });
+
+  // Extract Antigravity card MCP telemetry (non-sensitive counters only; P7: unmeasured != 0)
+  const agy = rawEngines.find(e => e?.id === 'antigravity');
+  const mcpRaw = agy?.runtime?.mcp && typeof agy.runtime.mcp === 'object' ? agy.runtime.mcp : (input?.mcp && typeof input.mcp === 'object' ? input.mcp : null);
+  const liveRaw = mcpRaw?.live && typeof mcpRaw.live === 'object' ? mcpRaw.live : null;
+  const L = UNIFIED_DEBUG_DRAWER_COPY.runtime.mcpLabels;
+
+  const mcpCounters = [
+    {
+      key: 'enabled',
+      label: L.enabled,
+      measured: mcpRaw != null && typeof mcpRaw.enabled === 'boolean',
+      text: mcpRaw == null || typeof mcpRaw.enabled !== 'boolean'
+        ? UNIFIED_DEBUG_DRAWER_COPY.unmeasured
+        : (mcpRaw.enabled ? UNIFIED_DEBUG_DRAWER_COPY.runtime.yes : UNIFIED_DEBUG_DRAWER_COPY.runtime.no),
+    },
+    { key: 'calls', label: L.calls, ...formatCountOrUnmeasured(mcpRaw?.calls) },
+    { key: 'allowed', label: L.allowed, ...formatCountOrUnmeasured(mcpRaw?.allowed) },
+    { key: 'rejected', label: L.rejected, ...formatCountOrUnmeasured(mcpRaw?.rejected) },
+    { key: 'unsupportedMethods', label: L.unsupportedMethods, ...formatCountOrUnmeasured(mcpRaw?.unsupportedMethods ?? (mcpRaw ? 0 : null)) },
+    { key: 'authFailed', label: L.authFailed, ...formatCountOrUnmeasured(mcpRaw?.authFailed) },
+    { key: 'listCards', label: L.listCards, ...formatCountOrUnmeasured(mcpRaw?.toolCallsByName?.egdesk_list_cards) },
+    { key: 'readCard', label: L.readCard, ...formatCountOrUnmeasured(mcpRaw?.toolCallsByName?.egdesk_read_card) },
+    { key: 'permApproved', label: L.permApproved, ...formatCountOrUnmeasured(mcpRaw?.permissionAutoApproved) },
+    { key: 'permDenied', label: L.permDenied, ...formatCountOrUnmeasured(mcpRaw?.permissionAutoDenied) },
+    { key: 'liveObserved', label: L.liveObserved, ...formatCountOrUnmeasured(liveRaw?.enabled === true ? liveRaw.observed : null) },
+    { key: 'liveOpaqueBlocked', label: L.liveOpaqueBlocked, ...formatCountOrUnmeasured(liveRaw?.enabled === true ? liveRaw.opaqueBlocked : null) },
+    { key: 'liveFailed', label: L.liveFailed, ...formatCountOrUnmeasured(liveRaw?.enabled === true ? liveRaw.failed : null) },
+  ];
+
+  // Inherited MCP server list (strictly name, enabled, status; never env/command/paths/secrets)
+  const inheritedMcp = (Array.isArray(input?.inheritedMcp) ? input.inheritedMcp : []).slice(0, 20).map(row => ({
+    name: sanitizeDebugText(row?.name || '', 80) || UNIFIED_DEBUG_DRAWER_COPY.none,
+    enabled: typeof row?.enabled === 'boolean'
+      ? (row.enabled ? UNIFIED_DEBUG_DRAWER_COPY.runtime.yes : UNIFIED_DEBUG_DRAWER_COPY.runtime.no)
+      : UNIFIED_DEBUG_DRAWER_COPY.unmeasured,
+    status: row?.status ? sanitizeDebugText(row.status, 40) : UNIFIED_DEBUG_DRAWER_COPY.unmeasured,
+  }));
+
+  // Host resources (P7 strict: only status === 'ok' formats numbers; never 0 for unmeasured)
+  const res = input?.resources && typeof input.resources === 'object' ? input.resources : null;
+  const cpuFmt = formatMetricNumber(res?.cpu?.percent, { unit: '%', status: res?.cpu?.status });
+  const memPctFmt = formatMetricNumber(res?.memory?.percent, { unit: '%', status: res?.memory?.status });
+  const memUsedFmt = formatByteSize(res?.memory?.usedBytes, { status: res?.memory?.status });
+  const memTotalFmt = formatByteSize(res?.memory?.totalBytes, { status: res?.memory?.status });
+  const memText = memPctFmt.measured
+    ? (memUsedFmt.measured && memTotalFmt.measured ? `${memPctFmt.text} (${memUsedFmt.text} / ${memTotalFmt.text})` : memPctFmt.text)
+    : UNIFIED_DEBUG_DRAWER_COPY.unmeasured;
+
+  const diskPctFmt = formatMetricNumber(res?.disk?.percent, { unit: '%', status: res?.disk?.status });
+  const netRxFmt = formatByteSize(res?.network?.rxBytesPerSecond, { status: res?.network?.status });
+  const netTxFmt = formatByteSize(res?.network?.txBytesPerSecond, { status: res?.network?.status });
+  const netText = netRxFmt.measured && netTxFmt.measured
+    ? `${netRxFmt.text}/s / ${netTxFmt.text}/s`
+    : UNIFIED_DEBUG_DRAWER_COPY.unmeasured;
+
+  const resources = [
+    { key: 'cpu', label: UNIFIED_DEBUG_DRAWER_COPY.runtime.resourceLabels.cpu, measured: cpuFmt.measured, text: cpuFmt.text },
+    { key: 'memory', label: UNIFIED_DEBUG_DRAWER_COPY.runtime.resourceLabels.memory, measured: memPctFmt.measured, text: memText },
+    { key: 'disk', label: UNIFIED_DEBUG_DRAWER_COPY.runtime.resourceLabels.disk, measured: diskPctFmt.measured, text: diskPctFmt.text },
+    { key: 'network', label: UNIFIED_DEBUG_DRAWER_COPY.runtime.resourceLabels.network, measured: netRxFmt.measured && netTxFmt.measured, text: netText },
+  ];
+
+  return {
+    tabId: 'runtime',
+    engines,
+    mcpCounters,
+    inheritedMcp,
+    resources,
+  };
+}
+
+// ---- Tab 4: Recovery / Bridge Diagnostics ----
+export function buildRecoveryBridgeDiagnostics(input = {}) {
+  const diag = input?.diagnostics && typeof input.diagnostics === 'object' ? input.diagnostics : {};
+  const D = UNIFIED_DEBUG_DRAWER_COPY.diagnostics;
+
+  const connectedKnown = typeof diag.connected === 'boolean';
+  const connectionText = !connectedKnown
+    ? UNIFIED_DEBUG_DRAWER_COPY.unmeasured
+    : (diag.connected ? D.values.connected : D.values.disconnected);
+
+  // schemaMatch: read from explicit schemaMatch, engineConfiguration.schemaMatch, or codex engine versionSupported
+  let rawSchemaMatch = diag.schemaMatch;
+  if (typeof rawSchemaMatch !== 'boolean' && typeof diag.engineConfiguration?.schemaMatch === 'boolean') {
+    rawSchemaMatch = diag.engineConfiguration.schemaMatch;
+  }
+  if (typeof rawSchemaMatch !== 'boolean' && Array.isArray(input?.engines)) {
+    const codex = input.engines.find(e => e?.id === 'codex');
+    if (typeof codex?.versionSupported === 'boolean') rawSchemaMatch = codex.versionSupported;
+  }
+  const schemaMatchKnown = typeof rawSchemaMatch === 'boolean';
+  const schemaMatchText = !schemaMatchKnown
+    ? UNIFIED_DEBUG_DRAWER_COPY.unmeasured
+    : (rawSchemaMatch ? D.values.matched : D.values.mismatched);
+
+  const protocolVersion = typeof diag.protocolVersion === 'number' && Number.isSafeInteger(diag.protocolVersion) && diag.protocolVersion > 0
+    ? { measured: true, text: `v${diag.protocolVersion}` }
+    : { measured: false, text: UNIFIED_DEBUG_DRAWER_COPY.unmeasured };
+
+  const sourceMismatchKnown = typeof diag.bridgeBuild?.sourceMismatch === 'boolean';
+  const buildMismatchText = !sourceMismatchKnown
+    ? UNIFIED_DEBUG_DRAWER_COPY.unmeasured
+    : (diag.bridgeBuild.sourceMismatch ? D.values.mismatched : D.values.matched);
+
+  const latencyFmt = formatMetricNumber(diag.latencyMs, {
+    unit: 'ms',
+    status: typeof diag.latencyMs === 'number' && Number.isFinite(diag.latencyMs) && diag.latencyMs >= 0 ? 'ok' : 'unmeasured',
+  });
+
+  const failuresFmt = formatCountOrUnmeasured(diag.bridgeFailures);
+
+  const deskStorageKnown = typeof diag.deskStorageReady === 'boolean';
+  const deskStorageText = !deskStorageKnown
+    ? UNIFIED_DEBUG_DRAWER_COPY.unmeasured
+    : (diag.deskStorageReady ? D.values.ready : D.values.unavailable);
+
+  const reconnect = diag.appServerReconnect && typeof diag.appServerReconnect === 'object' ? diag.appServerReconnect : null;
+  const reconnectText = reconnect
+    ? (reconnect.state ? sanitizeDebugText(reconnect.state, 60) : (reconnect.attempts != null ? `${formatCountOrUnmeasured(reconnect.attempts).text}` : D.values.ok))
+    : UNIFIED_DEBUG_DRAWER_COPY.unmeasured;
+
+  const recoveryRecordsFmt = formatCountOrUnmeasured(diag.recoveryRecordCount);
+
+  const rows = [
+    { key: 'connection', label: D.labels.connection, measured: connectedKnown, text: connectionText, attention: connectedKnown && !diag.connected },
+    { key: 'schemaMatch', label: D.labels.schemaMatch, measured: schemaMatchKnown, text: schemaMatchText, attention: schemaMatchKnown && !rawSchemaMatch },
+    { key: 'protocolVersion', label: D.labels.protocolVersion, measured: protocolVersion.measured, text: protocolVersion.text, attention: false },
+    { key: 'buildMismatch', label: D.labels.buildMismatch, measured: sourceMismatchKnown, text: buildMismatchText, attention: sourceMismatchKnown && diag.bridgeBuild.sourceMismatch === true },
+    { key: 'latency', label: D.labels.latency, measured: latencyFmt.measured, text: latencyFmt.text, attention: false },
+    { key: 'failures', label: D.labels.failures, measured: failuresFmt.measured, text: failuresFmt.text, attention: failuresFmt.measured && failuresFmt.value > 0 },
+    { key: 'deskStorage', label: D.labels.deskStorage, measured: deskStorageKnown, text: deskStorageText, attention: deskStorageKnown && !diag.deskStorageReady },
+    { key: 'reconnectState', label: D.labels.reconnectState, measured: reconnect != null, text: reconnectText, attention: false },
+    { key: 'recoveryRecords', label: D.labels.recoveryRecords, measured: recoveryRecordsFmt.measured, text: recoveryRecordsFmt.text, attention: false },
+  ];
+
+  const recentErrors = [];
+  for (const raw of Array.isArray(diag.recentErrors) ? diag.recentErrors.slice(0, 12) : []) {
+    if (!raw) continue;
+    const text = typeof raw === 'string'
+      ? sanitizeDebugText(raw, 200)
+      : sanitizeDebugText(raw.message || raw.summary || raw.code || '', 200);
+    if (!text) continue;
+    recentErrors.push({
+      source: typeof raw === 'object' && raw.source ? sanitizeDebugText(raw.source, 40) : null,
+      text,
+    });
+  }
+
+  const recentRecoveries = [];
+  for (const raw of Array.isArray(diag.recentRecoveries) ? diag.recentRecoveries.slice(0, 12) : []) {
+    if (!raw || typeof raw !== 'object') continue;
+    recentRecoveries.push({
+      time: raw.time ? sanitizeDebugText(raw.time, 40) : UNIFIED_DEBUG_DRAWER_COPY.unmeasured,
+      reason: raw.reason ? sanitizeDebugText(raw.reason, 100) : UNIFIED_DEBUG_DRAWER_COPY.none,
+      summary: raw.summary ? sanitizeDebugText(raw.summary, 140) : null,
+    });
+  }
+
+  return {
+    tabId: 'diagnostics',
+    rows,
+    recentErrors,
+    recentRecoveries,
+    hasAttention: rows.some(r => r.attention) || recentErrors.length > 0,
+  };
+}
+
+// ---- Keyboard navigation helper for 4-tab roving tabindex ----
+export function nextTabForKey(tabIds, currentId, key) {
+  const list = Array.isArray(tabIds) && tabIds.length ? tabIds : UNIFIED_DEBUG_DRAWER_TABS;
+  if (!list.length) return null;
+  const idx = list.indexOf(currentId);
+  const safeIdx = idx >= 0 ? idx : 0;
+  if (key === 'ArrowRight' || key === 'ArrowDown') return list[(safeIdx + 1) % list.length];
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return list[(safeIdx - 1 + list.length) % list.length];
+  if (key === 'Home') return list[0];
+  if (key === 'End') return list[list.length - 1];
+  return null;
+}
+
+export function normalizeActiveTab(tabId) {
+  return UNIFIED_DEBUG_DRAWER_TABS.includes(tabId) ? tabId : UNIFIED_DEBUG_DRAWER_TABS[0];
+}
+
+// ---- Top-level 4-tab viewmodel builder ----
+export function buildUnifiedDebugDrawerModel(input = {}) {
+  const activeTab = normalizeActiveTab(input?.activeTab);
+  const ontology = buildOntologyDebugSection(input);
+  const context = buildExecutionContextTrace(input);
+  const runtime = buildEngineMcpResourceSection(input);
+  const diagnostics = buildRecoveryBridgeDiagnostics(input);
+
+  const tabs = UNIFIED_DEBUG_DRAWER_TABS.map(id => ({
+    id,
+    label: UNIFIED_DEBUG_DRAWER_COPY.tabs[id],
+    selected: id === activeTab,
+    tabindex: id === activeTab ? '0' : '-1',
+    hasAttention: (id === 'diagnostics' && diagnostics.hasAttention)
+      || (id === 'runtime' && runtime.engines.some(e => e.isAttention)),
+  }));
+
+  return {
+    activeTab,
+    tabs,
+    sections: {
+      ontology,
+      context,
+      runtime,
+      diagnostics,
+    },
+  };
+}
