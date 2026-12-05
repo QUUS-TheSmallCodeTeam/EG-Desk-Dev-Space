@@ -14270,6 +14270,7 @@
     }
     if (state.cardFullscreen?.mode === 'focus' && state.surface?.initialBrowserFocus
         && state.cardFullscreen.cardId === state.surface.browserCardId) return;
+    if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('card_created', { kind: 'minimap' }); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     const input = el('input', { type: 'search', class: 'egd-minimap-search', maxlength: String(MinimapLayout.MINIMAP_QUERY_MAX),
       'aria-label': '열린 Board와 화면 이름 검색', 'aria-controls': 'egd-minimap-search-results',
       'aria-describedby': 'egd-minimap-search-status', placeholder: '열린 Board와 화면 검색',
@@ -14900,6 +14901,7 @@
   function setDockTool(toolId) {
     state.activeTool = toolId;
     syncActiveToolMode();
+    if (typeof progressiveDisclosureOnSignal === 'function' && DockLayout.dockCurrentDrawTool(toolId)) progressiveDisclosureOnSignal('card_created', { kind: 'draw' }); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     // Drawing while marks are hidden would leave nothing to see.
     if (DockLayout.dockCurrentDrawTool(toolId) && dockAnnotationsHidden()) setDockAnnotationsHidden(false);
     else syncDockState();
@@ -14975,6 +14977,7 @@
       toggleItem.querySelector('.egd-dock-menu-label').textContent = toggle.label;
       toggleItem.querySelector('.egd-dock-menu-detail').textContent = toggle.detail;
     }
+    if (typeof progressiveDisclosureSyncDockMenu === 'function') progressiveDisclosureSyncDockMenu(menu); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
   }
 
   function closeDockMenu({ restoreFocus = false } = {}) {
@@ -15014,6 +15017,7 @@
               else openDockMenu();
             } else if (kind === 'left') {
               if (typeof spawnBackIntentBegin === 'function') spawnBackIntentBegin(item.id); // EGDESK_SPAWN_BACK (default off)
+              if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('card_created', { kind: item.id }); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
               if (item.id === 'browser') {
                 spawnBrowserCard();
               } else if (item.id === 'terminal') {
@@ -15102,6 +15106,7 @@
       el('span', { class: 'egd-dock-icon' }),
       el('span', { class: 'egd-dock-menu-label' }),
       el('span', { class: 'egd-dock-menu-detail' })));
+      if (typeof progressiveDisclosureMountDockMenu === 'function') progressiveDisclosureMountDockMenu(menu); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
 
       const onKeydown = event => {
         if (event.key === 'Escape') {
@@ -15110,6 +15115,7 @@
           closeDockMenu({ restoreFocus: true });
           return;
         }
+        if (typeof progressiveDisclosureHandleDockMenuKey === 'function' && progressiveDisclosureHandleDockMenuKey(event, menu)) return; // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
         const items = menuItems(menu);
         const cards = DockLayout.DOCK_NEW_CARD_ITEMS.length, toolCount = DockLayout.DOCK_DRAW_TOOLS.length;
         const index = DockLayout.dockMenuMove({
@@ -17337,6 +17343,248 @@
     return on || state.codex?.zoomContentLandmarksUi !== undefined ? { zoomContentLandmarksUi: on } : {};
   }
   // EGD-DESIGN-V9-ZOOMLANDMARKS-JS-END
+  // EGD-DESIGN-V9-PROGRESSIVEDISCLOSURE-JS-BEGIN (S11; flag EGDESK_PROGRESSIVE_DISCLOSURE, capability progressiveDisclosure, default off):
+  // Routes capability progressiveDisclosure into state.codex.progressiveDisclosureUi, root class egd-progressive-disclosure,
+  // and milestone-driven data-egd-pd* attributes backed by EGDeskProgressiveDisclosure.sys.mjs. Adds one minimal escape hatch
+  // item inside the existing Dock [새 카드] menu when active; writes zero prefs, classes, attributes or DOM when off.
+  const PROGRESSIVE_DISCLOSURE_ROOT_CLASS = 'egd-progressive-disclosure';
+  let progressiveDisclosureMod = null;
+  let progressiveDisclosureCap = false;
+  let progressiveDisclosureState = null;
+
+  function progressiveDisclosureModule() {
+    if (!progressiveDisclosureMod) {
+      try {
+        progressiveDisclosureMod = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskProgressiveDisclosure.sys.mjs');
+      } catch (error) {
+        console.warn(TAG, 'progressiveDisclosure', error);
+        progressiveDisclosureMod = null;
+      }
+    }
+    return progressiveDisclosureMod;
+  }
+  function progressiveDisclosureEnabled(bridgeState) {
+    return bridgeState?.capabilities?.progressiveDisclosure === true;
+  }
+  function progressiveDisclosureOn() {
+    return progressiveDisclosureCap === true
+      && typeof designVirtualWatch !== 'undefined'
+      && designVirtualWatch?.isOn?.() === true;
+  }
+  function progressiveDisclosureReadPref(mod) {
+    try {
+      const prefs = servicesRef()?.prefs;
+      if (!prefs) return mod.normalizeProgressiveState(null);
+      const raw = prefs.prefHasUserValue(mod.PROGRESSIVE_DISCLOSURE_PREF)
+        ? prefs.getStringPref(mod.PROGRESSIVE_DISCLOSURE_PREF, '')
+        : null;
+      return mod.parseProgressiveState(raw);
+    } catch {
+      return mod.normalizeProgressiveState(null);
+    }
+  }
+  function progressiveDisclosureWritePref(mod, next) {
+    try {
+      const prefs = servicesRef()?.prefs;
+      if (!prefs) return false;
+      const serialized = mod.serializeProgressiveState(next);
+      if (serialized != null) prefs.setStringPref(mod.PROGRESSIVE_DISCLOSURE_PREF, serialized);
+      else if (prefs.prefHasUserValue(mod.PROGRESSIVE_DISCLOSURE_PREF)) prefs.clearUserPref(mod.PROGRESSIVE_DISCLOSURE_PREF);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function progressiveDisclosureEnsureState(mod) {
+    if (!progressiveDisclosureState) progressiveDisclosureState = progressiveDisclosureReadPref(mod);
+    return progressiveDisclosureState;
+  }
+  function progressiveDisclosureApplyRoot(mod, active) {
+    try {
+      const root = document.documentElement;
+      if (!root) return null;
+      const disclosure = active && mod ? mod.evaluateDisclosure(progressiveDisclosureEnsureState(mod)) : null;
+      const attrs = mod ? mod.disclosureRootAttributes(disclosure, active) : {
+        'data-egd-pd': null,
+        'data-egd-pd-workspace': null,
+        'data-egd-pd-engine': null,
+        'data-egd-pd-ontology': null,
+        'data-egd-pd-debug': null,
+        'data-egd-pd-expanded': null,
+      };
+      if (active) root.classList.add(PROGRESSIVE_DISCLOSURE_ROOT_CLASS);
+      else root.classList.remove(PROGRESSIVE_DISCLOSURE_ROOT_CLASS);
+      for (const [name, value] of Object.entries(attrs)) {
+        if (value == null) root.removeAttribute(name);
+        else root.setAttribute(name, value);
+      }
+      return disclosure;
+    } catch {
+      return null;
+    }
+  }
+  function progressiveDisclosureCollectSnapshot(mod, bridgeState) {
+    try {
+      const cards = typeof document?.querySelectorAll === 'function'
+        ? Array.from(document.querySelectorAll('.egd-canvas-card'))
+        : [];
+      const hasTerminalOrIde = cards.some(card => card?.classList?.contains?.('egd-terminal-card'));
+      const hasOntologyCard = cards.some(card => card?.classList?.contains?.('egd-ontology-card'));
+      const engines = bridgeState?.engines ?? state.codex?.engines ?? null;
+      const threads = bridgeState?.threads ?? state.codex?.threads ?? [];
+      const { chatTurnCount, memoryEventCount } = mod.countThreadsTurns(threads);
+      return {
+        deskVisible: state.surface?.initialBrowserFocus === false,
+        cardCount: cards.length,
+        chatTurnCount,
+        memoryEventCount,
+        readyEngineCount: mod.countReadyEngines(engines),
+        hasTerminalOrIde,
+        hasOntologyCard,
+      };
+    } catch {
+      return null;
+    }
+  }
+  function progressiveDisclosureSyncDockMenu(menu) {
+    if (!progressiveDisclosureOn() || !menu) return;
+    const mod = progressiveDisclosureModule();
+    if (!mod) return;
+    try {
+      const item = menu.querySelector?.('.egd-pd-escape-toggle');
+      if (!item) return;
+      const disclosure = mod.evaluateDisclosure(progressiveDisclosureEnsureState(mod));
+      const view = mod.disclosureEscapeHatchView(disclosure);
+      item.setAttribute('aria-checked', String(view.checked));
+      item.title = view.title;
+      item.setAttribute('aria-label', view.ariaLabel);
+      const labelEl = item.querySelector?.('.egd-dock-menu-label');
+      if (labelEl) labelEl.textContent = view.label;
+      const detailEl = item.querySelector?.('.egd-dock-menu-detail');
+      if (detailEl) detailEl.textContent = view.detail;
+    } catch { /* display only */ }
+  }
+  function progressiveDisclosureMountDockMenu(menu) {
+    if (!progressiveDisclosureOn() || !menu) return;
+    const mod = progressiveDisclosureModule();
+    if (!mod) return;
+    try {
+      const toolsGroup = menu.querySelector?.('.egd-dock-menu-tools');
+      if (toolsGroup) {
+        const caption = toolsGroup.previousElementSibling;
+        const beforeSep = caption?.previousElementSibling;
+        const afterSep = toolsGroup.nextElementSibling;
+        const toggleRow = menu.querySelector?.('.egd-dock-menu-toggle');
+        for (const node of [beforeSep, caption, afterSep, toggleRow]) {
+          node?.classList?.add?.('egd-pd-draw-section');
+        }
+      }
+      if (!menu.querySelector?.('.egd-pd-escape-toggle')) {
+        const disclosure = mod.evaluateDisclosure(progressiveDisclosureEnsureState(mod));
+        const view = mod.disclosureEscapeHatchView(disclosure);
+        menu.appendChild(el('div', { class: 'egd-dock-menu-sep egd-pd-escape-sep', role: 'separator' }));
+        menu.appendChild(el('button', {
+          type: 'button',
+          class: 'egd-dock-menu-item egd-pd-escape-toggle',
+          role: 'menuitemcheckbox',
+          tabindex: '-1',
+          title: view.title,
+          'aria-label': view.ariaLabel,
+          'aria-checked': String(view.checked),
+          data: { id: 'progressive-disclosure-toggle', testid: 'progressive-disclosure-toggle' },
+          onclick: () => {
+            progressiveDisclosureOnSignal('toggle_expanded');
+            progressiveDisclosureSyncDockMenu(menu);
+          },
+        },
+        el('span', { class: 'egd-dock-icon' }, typeof deskIcon === 'function' ? deskIcon('menu') : null),
+        el('span', { class: 'egd-dock-menu-label' }, view.label),
+        el('span', { class: 'egd-dock-menu-detail' }, view.detail)));
+      }
+      progressiveDisclosureSyncDockMenu(menu);
+    } catch { /* display only */ }
+  }
+  function progressiveDisclosureDockItemVisible(item, disclosure) {
+    if (!item) return false;
+    const id = item.dataset?.id || item.getAttribute?.('data-id') || '';
+    if (!disclosure.workspaceTools) {
+      if (id === 'ide' || item.classList?.contains?.('egd-dock-menu-tool') || item.classList?.contains?.('egd-pd-draw-section')) return false;
+    }
+    if (!disclosure.ontologyMap && id === 'ontology') return false;
+    return true;
+  }
+  function progressiveDisclosureHandleDockMenuKey(event, menu) {
+    if (!progressiveDisclosureOn() || !menu) return false;
+    const key = event?.key;
+    if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return false;
+    const mod = progressiveDisclosureModule();
+    if (!mod) return false;
+    try {
+      const disclosure = mod.evaluateDisclosure(progressiveDisclosureEnsureState(mod));
+      const all = Array.from(menu.querySelectorAll?.('.egd-dock-menu-item, .egd-dock-menu-tool') || []);
+      const visible = all.filter(item => progressiveDisclosureDockItemVisible(item, disclosure));
+      if (!visible.length) return false;
+      const cur = visible.indexOf(document.activeElement);
+      let nextIdx = -1;
+      if (key === 'Home') nextIdx = 0;
+      else if (key === 'End') nextIdx = visible.length - 1;
+      else if (key === 'ArrowDown' || key === 'ArrowRight') nextIdx = cur < 0 ? 0 : (cur + 1) % visible.length;
+      else if (key === 'ArrowUp' || key === 'ArrowLeft') nextIdx = cur < 0 ? visible.length - 1 : (cur - 1 + visible.length) % visible.length;
+      if (nextIdx < 0 || !visible[nextIdx]) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      visible[nextIdx].focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function progressiveDisclosureOnSignal(signal, payload = null) {
+    if (!progressiveDisclosureOn()) return null;
+    const mod = progressiveDisclosureModule();
+    if (!mod) return null;
+    try {
+      const prev = progressiveDisclosureEnsureState(mod);
+      const next = mod.recordProgressiveSignal(prev, signal, payload);
+      if (JSON.stringify(next) !== JSON.stringify(prev)) {
+        progressiveDisclosureState = next;
+        progressiveDisclosureWritePref(mod, next);
+      }
+      const disclosure = progressiveDisclosureApplyRoot(mod, true);
+      const menu = document.getElementById('egd-dock-menu');
+      if (menu) progressiveDisclosureSyncDockMenu(menu);
+      return disclosure;
+    } catch {
+      return null;
+    }
+  }
+  function bridgeProgressiveDisclosureField(bridgeState) {
+    const on = progressiveDisclosureEnabled(bridgeState);
+    progressiveDisclosureCap = on;
+    const active = progressiveDisclosureOn();
+    const mod = active || progressiveDisclosureMod ? progressiveDisclosureModule() : null;
+    if (active && mod) {
+      const prev = progressiveDisclosureEnsureState(mod);
+      const merged = mod.mergePassiveProgressiveState(prev, progressiveDisclosureCollectSnapshot(mod, bridgeState));
+      if (JSON.stringify(merged) !== JSON.stringify(prev)) {
+        progressiveDisclosureState = merged;
+        progressiveDisclosureWritePref(mod, merged);
+      }
+      progressiveDisclosureApplyRoot(mod, true);
+      const menu = document.getElementById('egd-dock-menu');
+      if (menu) progressiveDisclosureSyncDockMenu(menu);
+    } else if (document.documentElement?.classList?.contains?.(PROGRESSIVE_DISCLOSURE_ROOT_CLASS)
+        || document.documentElement?.hasAttribute?.('data-egd-pd')) {
+      progressiveDisclosureApplyRoot(mod, false);
+      try {
+        const menu = document.getElementById('egd-dock-menu');
+        menu?.querySelector?.('.egd-pd-escape-sep')?.remove?.();
+        menu?.querySelector?.('.egd-pd-escape-toggle')?.remove?.();
+      } catch { /* display only */ }
+    }
+    return on || state.codex?.progressiveDisclosureUi !== undefined ? { progressiveDisclosureUi: on } : {};
+  }
+  // EGD-DESIGN-V9-PROGRESSIVEDISCLOSURE-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -22323,6 +22571,7 @@
           ...(typeof bridgeAgentOnsitePresenceField === 'function' ? bridgeAgentOnsitePresenceField(bridgeState) : {}), // EGDESK_AGENT_ONSITE_PRESENCE (default off): no key
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key
+          ...(typeof bridgeProgressiveDisclosureField === 'function' ? bridgeProgressiveDisclosureField(bridgeState) : {}), // EGDESK_PROGRESSIVE_DISCLOSURE (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -24312,6 +24561,7 @@
           const rect = anchorEl?.getBoundingClientRect?.();
           state.codex.engineMenu = { threadId, ...(rect ? resolveFloatingMenuPlacement(rect, 264, 320) : { left: 12, top: 12 }) };
           if (typeof rememberMenuInView === 'function') rememberMenuInView('engineMenu', anchorEl, rect); // EGDESK_MENU_IN_VIEW
+          if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('engine_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
           state.codex.threadMenu = null;
           state.codex.memberMenu = null;
           state.codex.messageMenu = null;
@@ -24897,6 +25147,7 @@
           ...(typeof bridgeAgentOnsitePresenceField === 'function' ? bridgeAgentOnsitePresenceField(bridgeState) : {}), // EGDESK_AGENT_ONSITE_PRESENCE (default off): no key
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key
+          ...(typeof bridgeProgressiveDisclosureField === 'function' ? bridgeProgressiveDisclosureField(bridgeState) : {}), // EGDESK_PROGRESSIVE_DISCLOSURE (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -26321,6 +26572,7 @@
     syncViewportAgendaRail();
     if (initialBrowserFocus) scheduleDeskSessionSave();
     if (typeof deskRevealAfterExit === 'function') deskRevealAfterExit(fullscreenCard, initialBrowserFocus, options); // EGDESK_DESK_REVEAL_TRANSITION (default off)
+    if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('desk_entered'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     return true;
   }
 
