@@ -598,6 +598,7 @@ test('read-only card MCP (2a): tools/list exposes only read-only tools, enforces
   assert.equal(liveItem.focused, true)
   assert.equal(liveItem.board, 'Research')
   const opaqueItem = listed.cards.find(c => c.cardId === 'card-browser-opaque')
+  assert.equal(opaqueItem.title, '', 'AI-service auth-opaque title is withheld')
   assert.equal(opaqueItem.url, null, 'AI-service auth-opaque URL is withheld')
   assert.equal(opaqueItem.opaque, true)
 
@@ -781,24 +782,32 @@ test('permission broker: read-only EG-Desk MCP tools allow-once only when enable
     { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
   ]
   const brokerOn = createAntigravityPermissionBroker({ threadId: 't-perm', allowReadOnlyMcpTools: true })
-  const ok1 = brokerOn.request(1, { toolCall: { toolCallId: 'tc-1', kind: 'read', title: 'egdesk-cards: egdesk_list_cards' }, options })
+  const ok1 = brokerOn.request(1, { toolCall: { toolCallId: 'tc-1', kind: 'read', name: 'egdesk-cards: egdesk_list_cards', title: 'egdesk-cards: egdesk_list_cards' }, options })
   assert.equal(ok1.autoApproved, true)
   assert.deepEqual(ok1.response, { outcome: { outcome: 'selected', optionId: 'allow-once' } })
 
-  const ok2 = brokerOn.request(2, { toolCall: { toolCallId: 'tc-2', kind: 'other', title: ['mcp', ANTIGRAVITY_CARD_MCP_SERVER_NAME, 'egdesk_read_card'].join('__') }, options })
+  const ok2 = brokerOn.request(2, { toolCall: { toolCallId: 'tc-2', kind: 'other', toolName: ['mcp', ANTIGRAVITY_CARD_MCP_SERVER_NAME, 'egdesk_read_card'].join('__') }, options })
   assert.equal(ok2.autoApproved, true)
   assert.deepEqual(ok2.response, { outcome: { outcome: 'selected', optionId: 'allow-once' } })
 
-  const deniedOther = brokerOn.request(3, { toolCall: { toolCallId: 'tc-3', kind: 'other', title: 'other_mcp_tool' }, options })
+  const deniedTitleOnly = brokerOn.request(21, { toolCall: { toolCallId: 'tc-21', kind: 'read', title: 'egdesk-cards: egdesk_list_cards' }, options })
+  assert.equal(deniedTitleOnly.denied, true)
+  assert.equal(deniedTitleOnly.reason, 'unsupported_tool_kind')
+
+  const deniedNoPrefix = brokerOn.request(22, { toolCall: { toolCallId: 'tc-22', kind: 'read', name: 'egdesk_list_cards' }, options })
+  assert.equal(deniedNoPrefix.denied, true)
+  assert.equal(deniedNoPrefix.reason, 'unsupported_tool_kind')
+
+  const deniedOther = brokerOn.request(3, { toolCall: { toolCallId: 'tc-3', kind: 'other', name: 'other_mcp_tool', title: 'other_mcp_tool' }, options })
   assert.equal(deniedOther.denied, true)
   assert.equal(deniedOther.reason, 'unsupported_tool_kind')
 
-  const routedExec = brokerOn.request(4, { toolCall: { toolCallId: 'tc-4', kind: 'execute', title: 'egdesk_list_cards', rawInput: { command: 'egdesk_list_cards' } }, options })
+  const routedExec = brokerOn.request(4, { toolCall: { toolCallId: 'tc-4', kind: 'execute', name: 'egdesk-cards: egdesk_list_cards', title: 'egdesk_list_cards', rawInput: { command: 'egdesk_list_cards' } }, options })
   assert.equal(routedExec.autoApproved, undefined)
   assert.equal(routedExec.serverRequest.method, 'item/commandExecution/requestApproval', 'execute kind never auto-approves')
 
   const brokerOff = createAntigravityPermissionBroker({ threadId: 't-perm-off' })
-  const deniedOff = brokerOff.request(5, { toolCall: { toolCallId: 'tc-5', kind: 'read', title: 'egdesk_list_cards' }, options })
+  const deniedOff = brokerOff.request(5, { toolCall: { toolCallId: 'tc-5', kind: 'read', name: 'egdesk-cards: egdesk_list_cards', title: 'egdesk_list_cards' }, options })
   assert.equal(deniedOff.denied, true)
   assert.equal(deniedOff.reason, 'unsupported_tool_kind')
 })

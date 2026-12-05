@@ -421,7 +421,10 @@ export function createMaskedThumbnailCache({
       }
       const existing = map.get(cardId);
       if (!existing) return null;
-      if (currentUrl != null && existing.url !== currentUrl) return null;
+      if (currentUrl != null && existing.url !== currentUrl) {
+        map.delete(cardId);
+        return null;
+      }
       if (isSensitivePreviewUrl(existing.url)) {
         map.delete(cardId);
         return null;

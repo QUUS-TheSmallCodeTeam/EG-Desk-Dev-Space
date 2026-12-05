@@ -311,7 +311,7 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
  * request that cannot be safely displayed or approved.
  */
 const READ_ONLY_PERMISSION_KINDS = new Set(['', 'read', 'other', 'fetch', 'search'])
-const READ_ONLY_MCP_TOOL_EXACT = /^(?:Run\s+)?(?:(?:mcp__?)?egdesk-cards(?:\s*[:/.]\s*|__?))?(?:egdesk_list_cards|egdesk_read_card)(?:\(\))?$/
+const READ_ONLY_MCP_TOOL_EXACT = /^(?:Run\s+)?(?:mcp__?)?egdesk-cards(?:\s*[:/.]\s*|__?)(?:egdesk_list_cards|egdesk_read_card)(?:\(\))?$/
 
 function isReadOnlyEgdeskMcpPermission(toolCall, kind, rawInput) {
   if (!READ_ONLY_PERMISSION_KINDS.has(kind)) return false
@@ -320,11 +320,8 @@ function isReadOnlyEgdeskMcpPermission(toolCall, kind, rawInput) {
     .filter(v => typeof v === 'string')
     .map(v => v.trim())
     .filter(Boolean)
-  if (explicit.length > 0) {
-    return explicit.every(name => READ_ONLY_MCP_TOOL_EXACT.test(name))
-  }
-  const title = typeof toolCall.title === 'string' ? toolCall.title.trim() : ''
-  return Boolean(title && READ_ONLY_MCP_TOOL_EXACT.test(title))
+  if (explicit.length === 0) return false
+  return explicit.every(name => READ_ONLY_MCP_TOOL_EXACT.test(name))
 }
 
 export function createAntigravityPermissionBroker({ threadId, nextRpcId = null, limits = {}, now = Date.now, allowReadOnlyMcpTools = false } = {}) {

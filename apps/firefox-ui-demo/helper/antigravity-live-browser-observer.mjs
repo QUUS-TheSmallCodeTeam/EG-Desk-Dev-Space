@@ -33,16 +33,36 @@ function cleanTitle(value) {
   return value.replace(/\s+/g, ' ').trim().slice(0, ANTIGRAVITY_CARD_MCP_LIMITS.maxTitleChars)
 }
 
-function deskCardUriFor(getDeskStore, cardId) {
+function sourceSecurityPolicy(source) {
+  const ident = plainObject(source?.browserToolIdentity) ? source.browserToolIdentity : null
+  const ref = plainObject(source?.sourceRef) ? source.sourceRef : null
+  const rt = plainObject(source?.runtimeState) ? source.runtimeState : null
+  return {
+    privateBrowsing: source?.privateBrowsing === true
+      || rt?.privateBrowsing === true
+      || Number(source?.privateBrowsingId) > 0
+      || Number(rt?.privateBrowsingId) > 0
+      || Number(ref?.privateBrowsingId) > 0
+      || Number(ident?.privateBrowsingId) > 0,
+    userExcluded: source?.userExcluded === true || rt?.userExcluded === true || ref?.userExcluded === true,
+    authRole: source?.authRole === true || source?.role === 'auth' || source?.codexRole === 'auth'
+      || rt?.authRole === true || rt?.role === 'auth' || rt?.codexRole === 'auth',
+  }
+}
+
+function deskCardInfoFor(getDeskStore, cardId) {
   try {
     const store = typeof getDeskStore === 'function' ? getDeskStore() : getDeskStore
     const cards = store?.current?.()?.state?.cards
-    if (!Array.isArray(cards)) return null
+    if (!Array.isArray(cards)) return { uri: null, policy: null }
     const found = cards.find(item => plainObject(item) && item.type === 'browser' && item.id === cardId)
-    if (!found) return null
-    return found.runtimeState?.uri ?? found.sourceRef?.uri ?? null
+    if (!found) return { uri: null, policy: null }
+    return {
+      uri: found.runtimeState?.uri ?? found.sourceRef?.uri ?? null,
+      policy: sourceSecurityPolicy(found),
+    }
   } catch {
-    return null
+    return { uri: null, policy: null }
   }
 }
 
@@ -126,9 +146,9 @@ export function createAntigravityLiveBrowserObserver({
     for (const source of validated) {
       const cardId = source.sourceRef.viewId
       const rawUri = source.sourceRef.uri
-      const title = cleanTitle(source.title ?? source.label ?? source.sourceRef?.title ?? '')
-      if (isBlockedLiveCardUrl(rawUri) || sanitizeCardUrl(rawUri).url === null) {
-        opaqueCards.push({ cardId, title, opaque: true })
+      const policy = sourceSecurityPolicy(source)
+      if (isBlockedLiveCardUrl(rawUri, undefined, policy) || sanitizeCardUrl(rawUri, undefined, policy).url === null) {
+        opaqueCards.push({ cardId, title: '', opaque: true })
       } else {
         observableSources.push(source)
       }
@@ -200,7 +220,7 @@ export function createAntigravityLiveBrowserObserver({
     for (const opaqueCard of prepared.opaqueCards) {
       cards.set(opaqueCard.cardId, {
         cardId: opaqueCard.cardId,
-        title: opaqueCard.title,
+        title: '',
         url: null,
         lastObservedUrl: null,
         opaque: true,
@@ -291,7 +311,7 @@ export function createAntigravityLiveBrowserObserver({
     return [...entry.cards.values()].map(card => ({
       cardId: card.cardId,
       type: 'browser',
-      title: card.title,
+      title: card.opaque ? '' : card.title,
       url: card.opaque ? null : (card.lastObservedUrl || card.url),
       ...(card.opaque ? { opaque: true } : {}),
       liveReadable: !card.opaque && card.bound && connected,
@@ -305,11 +325,14 @@ export function createAntigravityLiveBrowserObserver({
     const card = entry.cards.get(cardId)
     if (!card) return null
 
-    // Pre-call opaque & non-http(s) guards: never touch Firefox for auth-opaque
-    // or non-http(s) cards.
-    const deskUri = deskCardUriFor(getDeskStore, cardId)
-    if (card.opaque === true || isBlockedLiveCardUrl(card.lastObservedUrl || card.url) || isBlockedLiveCardUrl(deskUri)) {
+    // Pre-call opaque & non-http(s) guards: never touch Firefox for auth-opaque,
+    // policy-excluded, or non-http(s) cards.
+    const deskInfo = deskCardInfoFor(getDeskStore, cardId)
+    if (card.opaque === true || isBlockedLiveCardUrl(card.lastObservedUrl || card.url) || isBlockedLiveCardUrl(deskInfo.uri, undefined, deskInfo.policy)) {
       card.opaque = true
+      card.title = ''
+      card.url = null
+      card.lastObservedUrl = null
       stats.opaqueBlocked++
       notify({ kind: 'live_observe', outcome: 'blocked', reason: 'opaque_url' })
       return { opaque: true }
@@ -354,6 +377,9 @@ export function createAntigravityLiveBrowserObserver({
       // pages that occurred after initial bind.
       if (isBlockedLiveCardUrl(snapshot.url) || sanitizeCardUrl(snapshot.url).url === null) {
         card.opaque = true
+        card.title = ''
+        card.url = null
+        card.lastObservedUrl = null
         stats.opaqueBlocked++
         notify({ kind: 'live_observe', outcome: 'blocked', reason: 'opaque_url_post_observe' })
         return { opaque: true }
@@ -373,6 +399,9 @@ export function createAntigravityLiveBrowserObserver({
     } catch (error) {
       if (error?.code === 'BROWSER_CARD_OPAQUE') {
         card.opaque = true
+        card.title = ''
+        card.url = null
+        card.lastObservedUrl = null
         stats.opaqueBlocked++
         notify({ kind: 'live_observe', outcome: 'blocked', reason: 'opaque_url' })
         return { opaque: true }
