@@ -1608,8 +1608,8 @@ export function resolveLandmarkRailClearance(tiles = [], rails = [], { gap = 8 }
     if (!(tile.width > 0 && tile.height > 0)) continue;
     const hitRail = landmarkRectOverlapsAny(tile, validRails, 0);
     if (!hitRail) continue;
-    // Do not yank tiles that have already panned completely behind/off the left edge of a rail.
-    if (tile.x + tile.width <= hitRail.x + hitRail.width && tile.x < hitRail.x) continue;
+    // Do not yank tiles that have already panned completely behind/off the left edge of a vertical rail.
+    if (hitRail.width < hitRail.height && tile.x + tile.width <= hitRail.x + hitRail.width && tile.x < hitRail.x) continue;
 
     const others = placed.filter((_, idx) => idx !== i);
     const allBlockers = [...validRails, ...others];
@@ -1621,8 +1621,8 @@ export function resolveLandmarkRailClearance(tiles = [], rails = [], { gap = 8 }
       { x: hitRail.x + hitRail.width + gap, y: hitRail.y - tile.height - gap },
     ];
     let resolved = landmarkPickClearCandidate(tile, candidates, allBlockers, gap);
-    if (!resolved) resolved = landmarkPickClearCandidate(tile, candidates, validRails, gap);
     if (!resolved) resolved = landmarkSpiralCandidates(tile, allBlockers, gap, 10);
+    if (!resolved) resolved = landmarkPickClearCandidate(tile, candidates, validRails, gap);
     if (!resolved) resolved = landmarkSpiralCandidates(tile, validRails, gap, 10);
     if (resolved) {
       placed[i] = { ...tile, x: resolved.x, y: resolved.y, shifted: resolved.x !== tile.x || resolved.y !== tile.y };

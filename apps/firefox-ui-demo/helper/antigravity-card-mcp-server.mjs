@@ -356,15 +356,44 @@ export function createEgdeskReadOnlyCardReader({
         })
       }
 
-      // 1. Live observable Browser Cards (if bound/provided).
+      const state = readDeskState()
+      const deskCards = Array.isArray(state?.cards) ? state.cards : []
+      const deskCardById = new Map()
+      for (const card of deskCards) {
+        if (!plainObject(card)) continue
+        const id = cleanLine(card.id, L.maxCardIdChars)
+        if (!id || deskCardById.has(id)) continue
+        deskCardById.set(id, card)
+      }
+
+      // 1. Live observable Browser Cards (if bound/provided), cross-checked
+      //    against deskStore security policy and current runtimeState URI.
       for (const live of await safeLiveCards(ctx)) {
         const cardId = cleanLine(live.cardId ?? live.id, L.maxCardIdChars)
         if (!cardId || byId.has(cardId)) continue
         const screen = screenById.get(cardId)
-        const policy = cardSecurityPolicy(live, screen)
+        const deskCard = deskCardById.get(cardId) || null
+        const livePolicy = cardSecurityPolicy(live, screen)
+        const deskPolicy = deskCard ? cardSecurityPolicy(deskCard, screen) : null
+        const policy = {
+          privateBrowsing: livePolicy.privateBrowsing || deskPolicy?.privateBrowsing === true,
+          userExcluded: livePolicy.userExcluded || deskPolicy?.userExcluded === true,
+          authRole: livePolicy.authRole || deskPolicy?.authRole === true,
+        }
         const rawLiveUrl = live.url ?? live.lastObservedUrl ?? live.uri
         const urlInfo = classifyCardUrl(rawLiveUrl, L.maxUrlChars, policy)
-        const isOpaque = live.opaque === true || screen?.opaque === true || hasOpaquePolicy(policy) || urlInfo.opaque || urlInfo.nonHttp
+        const deskType = deskCard ? (cleanLine(deskCard.type, 40) || 'card') : null
+        const rawDeskUrl = deskType === 'browser' ? (deskCard.runtimeState?.uri ?? deskCard.sourceRef?.uri ?? null) : null
+        const deskUrlInfo = rawDeskUrl != null
+          ? classifyCardUrl(rawDeskUrl, L.maxUrlChars, policy)
+          : { url: null, host: null, path: null, opaque: false, nonHttp: false, present: false }
+        const isOpaque = live.opaque === true
+          || screen?.opaque === true
+          || hasOpaquePolicy(policy)
+          || urlInfo.opaque
+          || urlInfo.nonHttp
+          || deskUrlInfo.opaque
+          || deskUrlInfo.nonHttp
         byId.set(cardId, {
           cardId,
           type: cleanLine(live.type, 40) || 'browser',
@@ -378,8 +407,6 @@ export function createEgdeskReadOnlyCardReader({
       }
 
       // 2. Open Desk cards (read-only snapshot from deskStore).
-      const state = readDeskState()
-      const deskCards = Array.isArray(state?.cards) ? state.cards : []
       for (const card of deskCards) {
         if (byId.size >= L.maxCards) break
         if (!plainObject(card)) continue

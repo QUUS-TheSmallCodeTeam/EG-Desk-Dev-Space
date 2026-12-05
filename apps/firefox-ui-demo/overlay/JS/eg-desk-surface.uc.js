@@ -16973,12 +16973,16 @@
     const id = card?.id;
     if (!id) return;
     zoomLandmarksNavGen.set(id, (zoomLandmarksNavGen.get(id) || 0) + 1);
-    zoomLandmarksCache?.purge?.(id);
+    const purged = zoomLandmarksCache?.purge?.(id) === true;
     zoomLandmarksSensitiveUrls.delete(id);
     const mask = zoomLandmarksMaskModule();
     const url = String(nextSpec || card?._browserState?.uri || '');
-    if (url && mask?.isSensitivePreviewUrl?.(url)) {
+    const sensitive = Boolean(url && mask?.isSensitivePreviewUrl?.(url));
+    if (sensitive) {
       zoomLandmarksSensitiveUrls.set(id, url);
+    }
+    if (purged || sensitive) {
+      state.refreshSemanticProjections?.();
     }
   }
   function zoomLandmarksWindowGlobalDocSpec(windowGlobal) {
@@ -17537,8 +17541,13 @@
           zoomLandmarksResetHead(head);
           continue;
         }
-        const prev = head._egdLandmarkLabelOffset || { dx: 0, dy: 0 };
-        const natural = { x: hRect.left - prev.dx, y: hRect.top - prev.dy, width: hRect.width, height: hRect.height };
+        const prev = head._egdLandmarkLabelOffset || { tx: 0, ty: 0 };
+        const natural = {
+          x: hRect.left - prev.tx * zoom,
+          y: hRect.top - prev.ty * zoom,
+          width: hRect.width,
+          height: hRect.height,
+        };
         const regRect = { x: rRect.left, y: rRect.top, width: rRect.width, height: rRect.height };
         labelTargets.push({ head, natural });
         labelInput.push({ id: region.id || String(labelInput.length), rect: natural, region: regRect });
@@ -17553,10 +17562,12 @@
         const res = resolvedLabels[i];
         const { head } = labelTargets[i];
         if (res.shifted && (Math.abs(res.dx) > 0.5 || Math.abs(res.dy) > 0.5)) {
+          const tx = res.dx / zoom;
+          const ty = res.dy / zoom;
           head.dataset.egdLandmarkLabelOffset = 'true';
-          head.style?.setProperty?.('--egd-landmark-label-tx', `${(res.dx / zoom).toFixed(2)}px`);
-          head.style?.setProperty?.('--egd-landmark-label-ty', `${(res.dy / zoom).toFixed(2)}px`);
-          head._egdLandmarkLabelOffset = { dx: res.dx, dy: res.dy };
+          head.style?.setProperty?.('--egd-landmark-label-tx', `${tx.toFixed(2)}px`);
+          head.style?.setProperty?.('--egd-landmark-label-ty', `${ty.toFixed(2)}px`);
+          head._egdLandmarkLabelOffset = { tx, ty };
           zoomLandmarksTrackedHeads.add(head);
         } else {
           zoomLandmarksResetHead(head);
@@ -17615,6 +17626,7 @@
   let progressiveDisclosureState = null;
   const progressiveDisclosureMemorySeen = new Set();
   let progressiveDisclosureDebugListenerBound = false;
+  let progressiveDisclosureUnloadBound = false;
 
   function progressiveDisclosureModule() {
     if (!progressiveDisclosureMod) {
@@ -17719,9 +17731,10 @@
       if (!item) return;
       const disclosure = mod.evaluateDisclosure(progressiveDisclosureEnsureState(mod));
       const view = mod.disclosureEscapeHatchView(disclosure);
+      const ariaLabel = view.detail ? `${view.label} · ${view.detail}` : view.label;
       item.setAttribute('aria-checked', String(view.checked));
       item.title = view.title;
-      item.setAttribute('aria-label', view.ariaLabel);
+      item.setAttribute('aria-label', ariaLabel);
       const labelEl = item.querySelector?.('.egd-dock-menu-label');
       if (labelEl) labelEl.textContent = view.label;
       const detailEl = item.querySelector?.('.egd-dock-menu-detail');
@@ -17746,6 +17759,7 @@
       if (!menu.querySelector?.('.egd-pd-escape-toggle')) {
         const disclosure = mod.evaluateDisclosure(progressiveDisclosureEnsureState(mod));
         const view = mod.disclosureEscapeHatchView(disclosure);
+        const ariaLabel = view.detail ? `${view.label} · ${view.detail}` : view.label;
         menu.appendChild(el('div', { class: 'egd-dock-menu-sep egd-pd-escape-sep', role: 'separator' }));
         menu.appendChild(el('button', {
           type: 'button',
@@ -17753,7 +17767,7 @@
           role: 'menuitemcheckbox',
           tabindex: '-1',
           title: view.title,
-          'aria-label': view.ariaLabel,
+          'aria-label': ariaLabel,
           'aria-checked': String(view.checked),
           data: { id: 'progressive-disclosure-toggle', testid: 'progressive-disclosure-toggle' },
           onclick: () => {
@@ -17788,16 +17802,53 @@
       const all = Array.from(menu.querySelectorAll?.('.egd-dock-menu-item, .egd-dock-menu-tool') || []);
       const visible = all.filter(item => progressiveDisclosureDockItemVisible(item, disclosure));
       if (!visible.length) return false;
-      const cur = visible.indexOf(document.activeElement);
-      let nextIdx = -1;
-      if (key === 'Home') nextIdx = 0;
-      else if (key === 'End') nextIdx = visible.length - 1;
-      else if (key === 'ArrowDown' || key === 'ArrowRight') nextIdx = cur < 0 ? 0 : (cur + 1) % visible.length;
-      else if (key === 'ArrowUp' || key === 'ArrowLeft') nextIdx = cur < 0 ? visible.length - 1 : (cur - 1 + visible.length) % visible.length;
-      if (nextIdx < 0 || !visible[nextIdx]) return false;
+      const rows = [];
+      let toolRow = null;
+      for (const item of visible) {
+        if (item.classList?.contains?.('egd-dock-menu-tool')) {
+          if (!toolRow) {
+            toolRow = { isTools: true, items: [] };
+            rows.push(toolRow);
+          }
+          toolRow.items.push(item);
+        } else {
+          rows.push({ isTools: false, items: [item] });
+        }
+      }
+      if (!rows.length) return false;
+      const active = document.activeElement;
+      const curRowIdx = rows.findIndex(r => r.items.includes(active));
+      const curRow = curRowIdx >= 0 ? rows[curRowIdx] : null;
+      const pickRowTarget = (row) => {
+        if (!row || !row.items.length) return null;
+        if (!row.isTools) return row.items[0];
+        const activeToolId = state?.activeTool;
+        const matched = activeToolId
+          ? row.items.find(btn => (btn.dataset?.id || btn.getAttribute?.('data-id')) === activeToolId)
+          : null;
+        return matched || row.items[0];
+      };
+      let target = null;
+      if (key === 'ArrowRight' || key === 'ArrowLeft') {
+        if (!curRow?.isTools) return false;
+        const tIdx = curRow.items.indexOf(active);
+        const step = key === 'ArrowRight' ? 1 : -1;
+        target = curRow.items[(tIdx + step + curRow.items.length) % curRow.items.length];
+      } else if (key === 'Home') {
+        target = pickRowTarget(rows[0]);
+      } else if (key === 'End') {
+        target = pickRowTarget(rows[rows.length - 1]);
+      } else if (key === 'ArrowDown') {
+        const nextRowIdx = curRowIdx < 0 ? 0 : (curRowIdx + 1) % rows.length;
+        target = pickRowTarget(rows[nextRowIdx]);
+      } else if (key === 'ArrowUp') {
+        const nextRowIdx = curRowIdx < 0 ? rows.length - 1 : (curRowIdx - 1 + rows.length) % rows.length;
+        target = pickRowTarget(rows[nextRowIdx]);
+      }
+      if (!target) return false;
       event.preventDefault();
       event.stopPropagation();
-      visible[nextIdx].focus();
+      target.focus();
       return true;
     } catch {
       return false;
@@ -17847,14 +17898,48 @@
       || (target?.classList?.contains?.('egd-ontology-human-debug-btn') ? target : null);
     if (debugBtn) progressiveDisclosureOnSignal('debug_opened');
   }
+  function progressiveDisclosureSyncRecoveryAttention(recordCount = null) {
+    if (!progressiveDisclosureOn()) return false;
+    try {
+      const opener = document.getElementById('egd-recovery-open');
+      if (!opener) return false;
+      let count = Number.isFinite(recordCount) ? recordCount : null;
+      if (count == null && typeof recoveryStore === 'function') {
+        try { count = recoveryStore().list().length; } catch { count = 0; }
+      }
+      const hasNotice = Boolean(
+        (state.surface?.recoveryBackupKey || state.surface?.recoveryProtected)
+        && !state.surface?.recoveryAcknowledged
+      );
+      const attention = (count > 0) || hasNotice;
+      if (attention) opener.setAttribute('data-egd-attention', 'true');
+      else if (opener.hasAttribute?.('data-egd-attention')) opener.removeAttribute('data-egd-attention');
+      return attention;
+    } catch {
+      return false;
+    }
+  }
+  function progressiveDisclosureOnUnload() {
+    progressiveDisclosureUnloadBound = false;
+    progressiveDisclosureSyncDebugListener(false);
+    progressiveDisclosureMemorySeen.clear();
+  }
   function progressiveDisclosureSyncDebugListener(active) {
     if (typeof document?.addEventListener !== 'function') return;
     if (active && !progressiveDisclosureDebugListenerBound) {
       document.addEventListener('click', progressiveDisclosureOnDocumentClick, true);
       progressiveDisclosureDebugListenerBound = true;
+      if (!progressiveDisclosureUnloadBound && typeof window !== 'undefined' && typeof window?.addEventListener === 'function') {
+        window.addEventListener('unload', progressiveDisclosureOnUnload, { once: true });
+        progressiveDisclosureUnloadBound = true;
+      }
     } else if (!active && progressiveDisclosureDebugListenerBound) {
       document.removeEventListener?.('click', progressiveDisclosureOnDocumentClick, true);
       progressiveDisclosureDebugListenerBound = false;
+      if (progressiveDisclosureUnloadBound && typeof window !== 'undefined' && typeof window?.removeEventListener === 'function') {
+        window.removeEventListener('unload', progressiveDisclosureOnUnload);
+        progressiveDisclosureUnloadBound = false;
+      }
     }
   }
   function bridgeProgressiveDisclosureField(bridgeState) {
@@ -17872,6 +17957,7 @@
       }
       if (bridgeState?.engines) progressiveDisclosureSyncEngines(bridgeState.engines);
       progressiveDisclosureApplyRoot(mod, true);
+      progressiveDisclosureSyncRecoveryAttention();
       const menu = document.getElementById('egd-dock-menu');
       if (menu) progressiveDisclosureSyncDockMenu(menu);
     } else {
@@ -17880,6 +17966,8 @@
           || document.documentElement?.hasAttribute?.('data-egd-pd')) {
         progressiveDisclosureApplyRoot(mod, false);
         try {
+          const opener = document.getElementById('egd-recovery-open');
+          if (opener?.hasAttribute?.('data-egd-attention')) opener.removeAttribute('data-egd-attention');
           const menu = document.getElementById('egd-dock-menu');
           menu?.querySelector?.('.egd-pd-escape-sep')?.remove?.();
           menu?.querySelector?.('.egd-pd-escape-toggle')?.remove?.();
@@ -39347,6 +39435,7 @@
     let records = 0;
     try { records = recoveryStore().list().length; } catch { records = 0; }
     opener.hidden = records === 0 && !deskStoreSync().status().ready;
+    if (typeof progressiveDisclosureSyncRecoveryAttention === 'function') progressiveDisclosureSyncRecoveryAttention(records); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
   }
 
   // The rail '복구 기록': the store's list when it is ready, otherwise the earlier notice.
@@ -39579,6 +39668,7 @@
     const records = recoveryStore().list();
     const opener = document.getElementById('egd-recovery-open');
     if (opener) opener.hidden = records.length === 0 && !deskStoreSync().status().ready;
+    if (typeof progressiveDisclosureSyncRecoveryAttention === 'function') progressiveDisclosureSyncRecoveryAttention(records.length); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     document.getElementById('egd-desk-recovery')?.remove();
     if (!force && (!state.surface.recoveryBackupKey && !state.surface.recoveryProtected || state.surface.recoveryAcknowledged)) return;
     const key = state.surface.recoveryBackupKey || records[0]?.key || null;
@@ -39623,6 +39713,7 @@
     const saved = persistDeskSession({ reason: 'explicit' });
     if (saved) document.getElementById('egd-desk-recovery')?.remove();
     else { state.surface.recoveryAcknowledged = false; boardNotice('현재 작업을 저장하지 못했습니다. 다시 시도해 주세요.'); }
+    if (typeof progressiveDisclosureSyncRecoveryAttention === 'function') progressiveDisclosureSyncRecoveryAttention(); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     return saved;
   }
 

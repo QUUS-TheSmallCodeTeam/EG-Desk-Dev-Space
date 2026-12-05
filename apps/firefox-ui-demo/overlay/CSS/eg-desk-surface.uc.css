@@ -13676,12 +13676,20 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  :root.egd-ambient-desk-chrome {
+    --egd-ambient-dur-rest: 0ms;
+    --egd-ambient-dur-wake: 0ms;
+  }
   :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] :is(#egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator),
   :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator) > *,
   :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail :is(.egd-rail-icon, .egd-rail-search, .egd-resource-gadget),
   :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-dock .egd-dock-btn {
     transition: none;
   }
+}
+:root.egd-ambient-desk-chrome[data-egd-motion="reduce"] {
+  --egd-ambient-dur-rest: 0ms;
+  --egd-ambient-dur-wake: 0ms;
 }
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"] :is(#egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator),
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"] :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator) > *,
