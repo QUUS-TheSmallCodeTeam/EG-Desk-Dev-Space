@@ -1138,3 +1138,27 @@ test('W11 diagnosticErrorText preserves Error and nested cause classification wi
   });
   assert.doesNotMatch(out, /synthetic|\{\}/);
 });
+
+test('W11 diagnosticErrorText hardening leaves the pinned disabled drawer and bridge byte-identical to base B', t => {
+  const base = 'c4c5e2ab5ebc5e821f32bfed91caf5ea8ac9df43';
+  const fixed = 'd1427b23441c8a54edeb8d1e8868dfa58fa37c6d';
+  const js = 'overlay/JS/eg-desk-surface.uc.js';
+  try {
+    for (const rel of [
+      js,
+      'overlay/CSS/eg-desk-surface.uc.css',
+      'overlay/resources/surface/EGDeskSurfaceOntology.mjs',
+      'helper/codex-bridge-server.mjs',
+      'helper/egdesk-real-engine-check.mjs',
+    ]) {
+      assert.equal(gitShow(fixed, rel), gitShow(base, rel), `${rel} must be byte-identical to base B`);
+    }
+    for (const ref of [base, fixed]) {
+      const stateInit = { codex: { get error() { throw Error('diagnostics read while off'); } } };
+      const rt = createSurfaceRuntime({ surface: gitShow(ref, js), stateInit });
+      assert.deepEqual(rt.api.bridgeUnifiedDebugDrawerField({ capabilities: {} }), {});
+      assert.equal(rt.api.openUnifiedDebugDrawer({ tab: 'diagnostics' }), false);
+      assert.equal(rt.document.getElementById('egd-unified-debug-drawer'), null);
+    }
+  } catch (error) { if (isGuardError(error)) return t.skip('git blocked by gate-d'); throw error; }
+});
