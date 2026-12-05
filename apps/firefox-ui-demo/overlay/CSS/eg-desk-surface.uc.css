@@ -13410,7 +13410,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 
 /* ---- 4-edge breathing chrome: fixed positions, softer opacity & shadow while working in a card ---- */
-:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] :is(#egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator) {
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"]:where(:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering)) :is(#egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator) {
   transition: opacity var(--egd-ambient-dur-wake) var(--egd-ambient-ease), box-shadow var(--egd-ambient-dur-wake) var(--egd-ambient-ease), border-color var(--egd-ambient-dur-wake) var(--egd-ambient-ease);
 }
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator) {
@@ -13426,17 +13426,17 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 
 /* Card-working ambient rest: lower visual volume while keeping fixed place and minimum readable floor */
-:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) :is(#egd-preset-bag, #egd-dock):not(:hover, :focus-within, :has([aria-expanded="true"])) {
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) :is(#egd-preset-bag, #egd-dock):not(:hover, :focus-within, :has([aria-expanded="true"])) {
   opacity: var(--egd-ambient-opacity-rest);
   box-shadow: var(--egd-ambient-chrome-shadow-rest);
   transition: opacity var(--egd-ambient-dur-rest) var(--egd-ambient-ease), box-shadow var(--egd-ambient-dur-rest) var(--egd-ambient-ease);
 }
-:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) #egd-zoom-indicator:not(:hover, :focus-within) {
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-zoom-indicator:not(:hover, :focus-within) {
   opacity: var(--egd-ambient-opacity-zoom-rest);
   box-shadow: var(--egd-ambient-chrome-shadow-rest);
   transition: opacity var(--egd-ambient-dur-rest) var(--egd-ambient-ease), box-shadow var(--egd-ambient-dur-rest) var(--egd-ambient-ease);
 }
-:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"]) :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator)[data-egd-ambient-overlap="true"]:not(:hover, :focus-within, :has([aria-expanded="true"])) {
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator)[data-egd-ambient-overlap="true"]:not(:hover, :focus-within, :has([aria-expanded="true"])) {
   opacity: var(--egd-ambient-opacity-yield);
   box-shadow: var(--egd-ambient-chrome-shadow-rest);
 }
@@ -13453,7 +13453,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 
 /* Instant 150ms crisp wake on pointer hover, keyboard focus, or expanded menu */
-:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator):is(:hover, :focus-within, :has([aria-expanded="true"])) {
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:where(:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering)) :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator):is(:hover, :focus-within, :has([aria-expanded="true"])) {
   opacity: var(--egd-ambient-opacity-full);
   box-shadow: var(--egd-ambient-chrome-shadow-wake);
 }
