@@ -139,7 +139,7 @@ test('W4 TOP clearance: exact w2-dark-qa-1-wide.png geometry (rail=52, card top=
     assertClearOfRects(rect, [ontologyWide], `${label} vs ontology card`, 0);
     assertClearOfRects(rect, [rail, bag, dock, zoom], `${label} vs chrome`, 0);
     assert.ok(rect.bottom <= ontologyWide.top, `${label}: pill bottom (${rect.bottom}) <= card top (${ontologyWide.top})`);
-    assert.ok(rect.top >= rail.bottom, `${label}: pill top (${rect.top}) >= rail bottom (${rail.bottom})`);
+    assert.ok(rect.top >= rail.bottom + 1, `${label}: pill top (${rect.top}) must be at least 1px below rail bottom (${rail.bottom})`);
   }
 
   // Fractional zoom coordinates (95% zoom: top=71.3) still maintain 0px overlap
@@ -618,7 +618,7 @@ test('Surface DOM refinement: agentOnsiteVisibleCardRects (outline + corner badg
   const finalY = Number.parseInt(dotNode.style.top, 10);
   const finalRect = AgentOn.onsiteEdgeDotRect({ ...rawDots[0], x: finalX, y: finalY, fit: dotNode.dataset.onsiteFit }, dotNode.getBoundingClientRect(), true);
   assertClearOfRects(finalRect, rects, 'DOM-refined top pill vs visible cards', 0);
-  assertClearOfRects(finalRect, [{ left: 0, top: 0, right: 1280, bottom: 52 }], 'DOM-refined top pill vs rail', 0);
+  assertClearOfRects(finalRect, [{ left: 0, top: 0, right: 1280, bottom: 52 }], 'DOM-refined top pill vs rail', 1);
 
   // Desk Principle 1: visible cards themselves had ZERO coordinate/style/class/attr writes
   assert.deepEqual(ontologyCard.writes, []);
