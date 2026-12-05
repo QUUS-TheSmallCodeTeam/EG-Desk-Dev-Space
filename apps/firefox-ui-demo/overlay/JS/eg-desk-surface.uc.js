@@ -26513,7 +26513,7 @@
             // Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO): the stored line of an automatic record is a quiet link to what it recorded (only a line whose bridge row names a target
             // has one). Done here, after the answer stack is assembled, so that assembly stays the base text.
             if (receiptBlock && autoReceipt?.target && typeof openOntologyRecord === 'function') membrainModule().linkReceipt(receiptBlock, autoReceipt, link => openOntologyRecord(membrainModule().recordOpenRequest(link, { conversationId: message.conversationId, answerId: message.answerId })));
-            if (typeof drawOntologyWorldLoopReceipt === 'function') receiptBlock = drawOntologyWorldLoopReceipt({ activeThread, message, messageStack, receiptBlock, after: answerFold?.parentNode === messageStack ? answerFold : messageLine, run: (messageRunKey && lastAnswerOfRun.get(messageRunKey) === message.id ? runsByKey.get(messageRunKey) : null) || codexRuns(activeThread).find(item => item.answerId === message.answerId && item.runId === message.runId && item.conversationId === message.conversationId) || null }); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+            if (typeof drawOntologyWorldLoopReceipt === 'function' && ontologyWorldLoopOn()) receiptBlock = drawOntologyWorldLoopReceipt({ activeThread, message, messageStack, receiptBlock, after: answerFold?.parentNode === messageStack ? answerFold : messageLine, run: (messageRunKey && lastAnswerOfRun.get(messageRunKey) === message.id ? runsByKey.get(messageRunKey) : null) || codexRuns(activeThread).find(item => item.answerId === message.answerId && item.runId === message.runId && item.conversationId === message.conversationId) || null }); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
             if (receiptBlock && typeof flyFxReceipt === 'function') flyFxReceipt(receiptBlock, message.conversationId, message.answerId); // V9-FLY: a new automatic record sends a dot to where the memory is read (look on only)
             if (message.inputReferences?.length) messageStack.appendChild(el('button', {
               class: 'egd-codex-result-chip', data: { testid: 'chat-message-inputs', requestId: message.requestId || '' },
@@ -27567,7 +27567,20 @@
       if (optional) { if (token.claudeContextCapabilities.publishBriefing) token.claudePublishOnly = true; else { token.claudeContextCapabilities = null; token.expectedContextScope = undefined; } }
     }
 
+    // S10: only an observe-only live draft bypasses immutable captures and the native envelope.
+    function antigravityLiveDraft(selectedInputs, briefingInputs) {
+      if (!ChatState.antigravityLiveBrowserCapable(state.codex.engines)) return false;
+      return ChatState.claudeBrowserSendPlan({ engineId: 'antigravity', antigravityLive: true, selectedInputs, briefingInputs }).live;
+    }
+    function omitAntigravityLiveContext(request) {
+      delete request.contextSnapshotIds;
+      delete request.contextCapabilities;
+      delete request.contextResolution;
+      delete request.executionPolicy;
+    }
+
     async function captureThreadInputs(thread, sources, token, ownerCurrent = () => true) {
+      if (token.antigravityLiveSend === true) return [];
       if (!sources?.length) return [];
       if (sources.length > 16) throw new Error('한 요청에는 최대 16개 자료를 첨부할 수 있습니다. 첨부를 나누거나 제거해 주세요.');
       const contextScope = ChatState.chatContextRequestScope(thread, state.codex);
@@ -31961,10 +31974,9 @@
             && ChatState.requestProjectTargetsMatch(submittedDraft.requestProjectTarget, current.requestProjectTarget);
         };
         const selectedInputs = submittedDraft.inputSources;
+        if (engineId === 'antigravity' && antigravityLiveDraft(selectedInputs, submittedDraft.briefingInputs.length)) token.antigravityLiveSend = true;
         // u4: the same plan on what this send actually carries (the draft snapshot); a plan that would now refuse falls back to today's behaviour, which then stops at the interaction check below
-        const antigravityLiveBrowser = ChatState.antigravityLiveBrowserCapable(state.codex.engines);
-        const claudeBrowserPlan = ChatState.claudeBrowserSendPlan({ engineId, capable: claudeBrowserCapable, mixed: claudeBrowserMixed, antigravityLive: antigravityLiveBrowser, selectedInputs, threadInputs: selectedInputs, contextPicked: 0, briefingInputs: submittedDraft.briefingInputs.length });
-        const antigravityLiveSend = engineId === 'antigravity' && claudeBrowserPlan.live;
+        const claudeBrowserPlan = ChatState.claudeBrowserSendPlan({ engineId, capable: claudeBrowserCapable, mixed: claudeBrowserMixed, selectedInputs, threadInputs: selectedInputs, contextPicked: 0, briefingInputs: submittedDraft.briefingInputs.length });
         const keptBrowserInputs = inputs => ChatState.claudeKeptInputs(engineId !== 'claude' || claudeBrowserPlan.live, inputs);
         let submittedWasCleared = false;
         let inputReferences;
@@ -32126,14 +32138,13 @@
             engineId, engines: state.codex.engines, auth: state.codex.authStatus, engineConfiguration: state.codex.engineConfiguration }));
           runtimeConfig.model = modelFields.model;
           runtimeConfig.effort = modelFields.effort;
-          runtimeConfig.contextSnapshotIds = antigravityLiveSend ? undefined : inputReferences.map(reference => reference.snapshotId);
+          runtimeConfig.contextSnapshotIds = inputReferences.map(reference => reference.snapshotId);
           if (engineId === 'claude' && (inputReferences.length || token.claudePublishOnly === true)) runtimeConfig.expectedContextScope = token.expectedContextScope;
           // L85: a live (bounded) Claude send reads its captures through the MCP read tools only, never through a native Reader process; L84: a publish-only send carries the scope too
-          runtimeConfig.contextCapabilities = antigravityLiveSend ? null
-            : engineId === 'claude' ? (inputReferences.length || token.claudePublishOnly === true ? (claudeBrowserPlan.live ? { ...token.claudeContextCapabilities, reader: false } : token.claudeContextCapabilities) : null)
-              : ChatState.contextCapabilitiesForRequest(activeThread, state.codex.authStatus, runtimeConfig.contextSnapshotIds, state.codex);
+          runtimeConfig.contextCapabilities = engineId === 'claude' ? (inputReferences.length || token.claudePublishOnly === true ? (claudeBrowserPlan.live ? { ...token.claudeContextCapabilities, reader: false } : token.claudeContextCapabilities) : null)
+            : ChatState.contextCapabilitiesForRequest(activeThread, state.codex.authStatus, runtimeConfig.contextSnapshotIds, state.codex);
           // CTX-03: the suggestion list this turn answered and the refs taken from it ([] when none).
-          runtimeConfig.contextResolution = engineId === 'claude' || antigravityLiveSend ? null : ChatState.contextResolutionForSend(state.contextSuggest?.byThread?.[activeThread.id], selectedInputs,
+          runtimeConfig.contextResolution = engineId === 'claude' ? null : ChatState.contextResolutionForSend(state.contextSuggest?.byThread?.[activeThread.id], selectedInputs,
             { now: Date.now(), accountKey: ChatState.roomAccountScope(activeThread, state.codex).accountKey || null }); // L1 c24: the room's own account
           if (runtimeConfig.contextResolution?.chosen.length && !runtimeConfig.contextCapabilities) {
             runtimeConfig.contextCapabilities = { read: true, reader: true, publishBriefing: true };
@@ -32157,8 +32168,9 @@
             chatRequest.browserTransportId = selectedBrowserTransportId;
             // The one-time UI selection belongs to this send. The native
             // envelope cannot create or renew a Browser interaction grant.
-            if (!antigravityLiveSend) chatRequest.executionPolicy = { mode: 'browserBounded' };
+            chatRequest.executionPolicy = { mode: 'browserBounded' };
           }
+          if (token.antigravityLiveSend === true) omitAntigravityLiveContext(chatRequest);
           receiptWatch = createAcceptedReceiptWatch(activeThread.id, { valid: () => epochScope.valid(token), subscribe: listener => this.subscribe(listener) });
           if (briefingProof) {
             // Flush synchronous observers before the final check. No draft or

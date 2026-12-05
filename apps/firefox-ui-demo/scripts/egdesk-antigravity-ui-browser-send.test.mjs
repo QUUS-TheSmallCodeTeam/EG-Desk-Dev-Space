@@ -286,10 +286,11 @@ test('surface wiring & rules: BRIDGE_COMPOSITION has EGDESK_ENGINE_ANTIGRAVITY_M
   const { problems } = scopeProblems(surface)
   assert.deepEqual(problems, [])
   assert.match(surface, /const onCodexChange = \(\) => \{\n +refreshDecisionOnTurnEnd\(\);/)
-  assert.ok(surface.includes('const antigravityLiveBrowser = ChatState.antigravityLiveBrowserCapable(state.codex.engines);'))
-  assert.ok(surface.includes("const antigravityLiveSend = engineId === 'antigravity' && claudeBrowserPlan.live;"))
-  assert.ok(surface.includes('runtimeConfig.contextSnapshotIds = antigravityLiveSend ? undefined : inputReferences.map(reference => reference.snapshotId);'))
-  assert.ok(surface.includes('if (!antigravityLiveSend) chatRequest.executionPolicy = { mode: \'browserBounded\' };'))
+  // The live decision belongs to this draft's token, not the shared send assembly.
+  assert.ok(surface.includes('if (!ChatState.antigravityLiveBrowserCapable(state.codex.engines)) return false;'))
+  assert.ok(surface.includes("if (engineId === 'antigravity' && antigravityLiveDraft(selectedInputs, submittedDraft.briefingInputs.length)) token.antigravityLiveSend = true;"))
+  assert.ok(surface.includes('if (token.antigravityLiveSend === true) return [];'))
+  assert.ok(surface.includes('if (token.antigravityLiveSend === true) omitAntigravityLiveContext(chatRequest);'))
 })
 
 test('off-path byte-identity (git show aa7d942b vs pinned commit): with EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE off, behavior matches B byte-for-byte', { skip: gitSkip }, async t => {

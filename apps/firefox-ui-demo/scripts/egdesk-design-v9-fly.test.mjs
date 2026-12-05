@@ -245,8 +245,12 @@ test('off identity (static): outside the marked ranges and hook lines the lane e
   const A = '  function addViewToBoard(view, projectionId) {', B = '  function dismissBoardMembershipSuggestion(view) {';
   assert.equal(range(js, A, B).replace(HOOK_JOIN, '').replace(HOOK_LEAVE, ''), range(baseJs, A, B));
   // the lines around the receipt hook
-  const at = js.indexOf(HOOK_RECEIPT), prev = js.lastIndexOf('\n', at - 2) + 1, next = js.indexOf('\n', at + HOOK_RECEIPT.length) + 1;
-  assert.ok(baseJs.includes(js.slice(prev, at) + js.slice(at + HOOK_RECEIPT.length, next)), 'the two lines around the hook are neighbours in the base');
+  // W7 can supply the receipt block that FLY animates, so it must run immediately before FLY.
+  const worldReceipt = "            if (typeof drawOntologyWorldLoopReceipt === 'function' && ontologyWorldLoopOn()) receiptBlock = drawOntologyWorldLoopReceipt({ activeThread, message, messageStack, receiptBlock, after: answerFold?.parentNode === messageStack ? answerFold : messageLine, run: (messageRunKey && lastAnswerOfRun.get(messageRunKey) === message.id ? runsByKey.get(messageRunKey) : null) || codexRuns(activeThread).find(item => item.answerId === message.answerId && item.runId === message.runId && item.conversationId === message.conversationId) || null }); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)\n";
+  assert.ok(js.includes(worldReceipt + HOOK_RECEIPT));
+  const lane = js.replace(worldReceipt, '');
+  const at = lane.indexOf(HOOK_RECEIPT), prev = lane.lastIndexOf('\n', at - 2) + 1, next = lane.indexOf('\n', at + HOOK_RECEIPT.length) + 1;
+  assert.ok(baseJs.includes(lane.slice(prev, at) + lane.slice(at + HOOK_RECEIPT.length, next)), 'the two lines around the hook are neighbours in the base');
   // the JS section: the lines right before and right after it are neighbours in the base
   const sAt = js.indexOf(JS_BEGIN), sEnd = js.indexOf(JS_END) + JS_END.length;
   const before = js.slice(js.lastIndexOf('\n', sAt - 2) + 1, sAt), after = js.slice(sEnd, js.indexOf('\n', sEnd) + 1);

@@ -140,7 +140,10 @@ test('document order is the base one: bubble, fold, receipts, button line, time 
   // Later lanes may add single typeof-guarded hook lines inside the range (rules: hooks outside a lane's section are one guarded line); the base order of the stack's own children must stay.
   // Round p (Main): lane MBUNSURE's one guarded hook keeps its receipt slot (receiptBlock = …) and runs only without an automatic receipt.
   const unhooked = text => text.replace('membrain: quietMemory ? null : autoReceipt, talk: talkReceipt, liveMembrain: quietMemory ? null : liveMembrain, liveTalk', 'membrain: autoReceipt, talk: talkReceipt, liveMembrain, liveTalk').split('\n').filter(line => !/^\s*if \(typeof [A-Za-z]+ === 'function'\) [A-Za-z]+\(/.test(line) && !/^\s*if \(!autoReceipt && typeof drawMembrainUnsure === 'function'\) receiptBlock = drawMembrainUnsure\(/.test(line)).join('\n');
-  assert.equal(unhooked(range(js)), unhooked(range(base)));
+  // S11 counts a stored or live memory receipt here without adding a stack child.
+  const memoryEvent = "              if ((autoReceipt || liveMembrain) && typeof progressiveDisclosureNoteMemoryEvent === 'function') progressiveDisclosureNoteMemoryEvent(`receipt/${message.conversationId || ''}/${message.answerId || ''}`); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)\n";
+  assert.equal(range(js).split(memoryEvent).length, 2);
+  assert.equal(unhooked(range(js).replace(memoryEvent, '')), unhooked(range(base)));
   const helper = src => src.slice(src.indexOf('  function joinAnswerChipRow(messageStack, resultRow, button) {'), src.indexOf('  function buildCodexResultChips(message, thread, links) {'));
   assert.equal(helper(js), helper(base));
 });
