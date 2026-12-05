@@ -938,7 +938,7 @@ export function createOntologyZone(deps) {
             el('div', { class: 'egd-ontology-human-prov-head' },
               el('div', { class: 'egd-ontology-human-prov-heading' },
                 el('strong', { class: 'egd-ontology-human-prov-title', data: { testid: 'ontology-human-provenance-title' } }, selected.title),
-                el('span', { class: 'egd-ontology-human-prov-origin', data: { testid: 'ontology-human-provenance-origin' } }, prov.originLine || H.unknownRoom),
+                ...(worldLoopOn && selected.sourceDeleted && !prov.originLine ? [] : [el('span', { class: 'egd-ontology-human-prov-origin', data: { testid: 'ontology-human-provenance-origin' } }, prov.originLine || H.unknownRoom)]), // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
               ),
               provenanceCloseBtn,
             ),

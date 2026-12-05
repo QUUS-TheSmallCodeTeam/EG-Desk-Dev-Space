@@ -19251,7 +19251,7 @@
       el('div', { class: 'egd-agenda-switch-list', role: 'list', data: { chunk: 'list' } },
         ...(rows.length ? rows : [el('div', { class: 'egd-agenda-switch-empty' }, model.emptyMessage)]),
       ),
-      moreDrawer,
+      ...[moreDrawer].filter(Boolean),
     );
 
     const field = renameDraft && panel.querySelector?.('.egd-agenda-switch-row-rename');
@@ -19664,6 +19664,22 @@
         reducedMotion: flowState.reducedMotion ? 'true' : 'false',
       },
     });
+    let maxCardZ = 0;
+    try {
+      if (typeof cardZ === 'number' && Number.isFinite(cardZ)) maxCardZ = cardZ;
+    } catch {}
+    try {
+      const stackNodes = [];
+      const queried = canvasLayer.querySelectorAll?.('.egd-canvas-card');
+      if (queried) for (const node of queried) stackNodes.push(node);
+      if (canvasLayer.children) for (const node of canvasLayer.children) stackNodes.push(node);
+      for (const node of stackNodes) {
+        if (!node || node === host || node.id === mod.CANVAS_ANSWER_BRIEFING_LAYER_ID) continue;
+        const z = Number.parseInt(node?.style?.zIndex, 10);
+        if (Number.isFinite(z) && z > maxCardZ) maxCardZ = z;
+      }
+    } catch {}
+    if (host.style) host.style.zIndex = String(Math.min(2147483647, Math.max(2147480100, maxCardZ + 10)));
     const activeStep = flowState.steps?.[flowState.activeIndex] || null;
     for (const ann of flowState.annotations) {
       if (ann.kind === 'box' && ann.rect) {
@@ -19845,6 +19861,7 @@
             canvasAnswerBriefingRaf = window.requestAnimationFrame(tick);
           } else {
             canvasAnswerBriefingSyncRootFlowAttr();
+            canvasAnswerBriefingSyncChipStates();
           }
         };
         canvasAnswerBriefingRaf = window.requestAnimationFrame(tick);

@@ -15361,7 +15361,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   height: 0;
   overflow: visible;
   pointer-events: none;
-  z-index: 9990;
+  z-index: 2147480100;
 }
 
 :root.egd-canvas-answer-briefing .egd-briefing-ann-box {
@@ -15568,7 +15568,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   max-width: calc(100vw - 32px);
   min-width: 0;
   box-sizing: border-box;
-  z-index: 950;
+  z-index: 100120;
   display: flex;
   flex-direction: column;
   overflow: hidden;

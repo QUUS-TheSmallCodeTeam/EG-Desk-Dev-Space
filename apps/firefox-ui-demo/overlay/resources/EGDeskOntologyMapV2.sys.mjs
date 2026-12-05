@@ -1868,11 +1868,12 @@ export function buildOntologyWorldLoopModel(graph, {
     const deleted = isSourceDeletedFor({ rawNode, evidence, rawLogs, deletedSources, sourceExists });
     if (deleted) {
       const asOfLine = C.asOfSource(safeTime, C.sourceDeleted) || C.sourceDeleted;
+      const originLine = safeTime ? C.asOfSource(safeTime, '') : '';
       return {
         ...baseProv,
         whenLabel: safeTime,
         roomLabel: C.sourceDeleted,
-        originLine: asOfLine,
+        originLine,
         asOfLine,
         sourceDeleted: true,
         canJump: false,
