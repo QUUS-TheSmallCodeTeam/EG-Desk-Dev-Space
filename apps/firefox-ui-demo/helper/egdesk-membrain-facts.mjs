@@ -1,7 +1,8 @@
 import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
 import { RECENT_ONLY_THIS, cleanRecent, conceptPool, decisionInput, topicParticle } from './egdesk-membrain-create.mjs'
 import { maskSecrets } from './egdesk-secret-mask.mjs'
-const { literalSpan } = await import(new URL(`./egdesk-${'membrain-dream-evidence'}.mjs`, import.meta.url))
+import { literalSpan } from './egdesk-\
+membrain-dream-evidence.mjs'
 
 // MemBrain's fact memo (round l, L114; flag EGDESK_MEMBRAIN_FACTS, default off, needs EGDESK_MEMBRAIN_ONTOLOGY).
 //
@@ -360,9 +361,10 @@ export function readMultiThings(raw, { checkName, maxFact = 300, max = MAX_MULTI
 // Flag EGDESK_MEMBRAIN_FACT_SPLIT (default off): model-normalized displayFact separated from verbatim provenance quote.
 // The host validates structural bounds on displayFact and literalSpan on quote only; it never strips phrases by keyword or regex.
 export const MAX_DISPLAY_FACT_CHARS = 300
+const DISPLAY_FACT_CTRL_RE = /[\x00-\x1f\x7f\u2028\u2029]/
 
 export function validateDisplayFact(raw, { maxChars = MAX_DISPLAY_FACT_CHARS } = {}) {
-  if (typeof raw !== 'string' || /[\r\n\0]/.test(raw)) return null
+  if (typeof raw !== 'string' || DISPLAY_FACT_CTRL_RE.test(raw)) return null
   const clean = raw.trim()
   if (!clean || clean.length > maxChars || clean.includes('```')) return null
   if ((clean.startsWith('{') && clean.endsWith('}')) || (clean.startsWith('[') && clean.endsWith(']'))) return null

@@ -11,8 +11,9 @@ const text = (v, max = 2000) => {
   return v.trim()
 }
 // Flag EGDESK_MEMBRAIN_FACT_SPLIT (default off): structural bounds only on model-normalized displayFact; never strips words.
+const DISPLAY_FACT_CTRL_RE = /[\x00-\x1f\x7f\u2028\u2029]/
 function validateDisplayFact(v) {
-  if (typeof v !== 'string' || /[\r\n\0]/.test(v)) return null
+  if (typeof v !== 'string' || DISPLAY_FACT_CTRL_RE.test(v)) return null
   const clean = v.trim()
   if (!clean || clean.length > 300 || clean.includes('```')) return null
   if ((clean.startsWith('{') && clean.endsWith('}')) || (clean.startsWith('[') && clean.endsWith(']'))) return null
@@ -42,7 +43,7 @@ const doneToday = (s) =>
   /오늘|today/i.test(s) &&
   /늘린|늘렸|올렸|교체했|설치했|upgraded|increased|installed|replaced/i.test(s) &&
   !/[?？]|예정|계획|할까|않았|did not|if /i.test(s)
-export function dreamSlice(graph, window, profile) {
+export function dreamSlice(graph, window, profile, { factSplit = false } = {}) {
   const nodes = graph.nodes.filter((n) => nodeVisibleTo(n, profile)),
     words = norm(window.map((t) => t.text + ' ' + (t.answer ?? '')).join(' '))
   const ids = new Set(
@@ -130,7 +131,7 @@ export function dreamSlice(graph, window, profile) {
           occurrenceId,
           attribute,
           value,
-          ...(displayFact !== undefined ? { displayFact } : {}),
+          ...(factSplit === true && displayFact !== undefined ? { displayFact } : {}),
           timeSlice,
           time,
           term,
@@ -574,8 +575,7 @@ export function compileDream({
       requireFit(fields.value, 'unquoted_value')
       if (factSplit === true && op.displayFact !== undefined) {
         const cleanDisplayFact = validateDisplayFact(op.displayFact)
-        requireFit(cleanDisplayFact, 'invalid_display_fact')
-        fields.displayFact = cleanDisplayFact
+        if (cleanDisplayFact) fields.displayFact = cleanDisplayFact
       }
       const visible = graph.snapshots.filter((s) => graph.nodes.some((n) => n.id === s.id && nodeVisibleTo(n, profile)))
       const names = ownerNames(graph, visible, s, part)
@@ -783,17 +783,13 @@ export function compileDream({
       if (op.ownerTopic) requireFit(partIds.size === 1 || configuredOwner, 'unknown_world_part')
       const subjectId = [...partIds][0] ?? configuredOwner ?? ensure('world_subject', topic)
       entry.subjectId = subjectId
-      let cleanDisplayFact
-      if (factSplit === true && op.displayFact !== undefined) {
-        cleanDisplayFact = validateDisplayFact(op.displayFact)
-        requireFit(cleanDisplayFact, 'invalid_display_fact')
-      }
+      const cleanDisplayFact = factSplit === true && op.displayFact !== undefined ? validateDisplayFact(op.displayFact) : null
       make(id, 'fact', topic, statement, {
         topic,
         subjectId,
         about: subjectId,
         value: statement,
-        ...(cleanDisplayFact !== undefined ? { displayFact: cleanDisplayFact } : {}),
+        ...(cleanDisplayFact ? { displayFact: cleanDisplayFact } : {}),
         timeSlice: op.timeSlice,
         layer: op.layer,
       })

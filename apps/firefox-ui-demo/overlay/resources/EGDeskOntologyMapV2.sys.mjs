@@ -1295,9 +1295,9 @@ export function buildOntologyHumanModel(graph, {
         const splitFactActive = Boolean(factSplitOn && fact.displayFact);
         if (splitFactActive && provenance.quotes.length === 0) {
           const fallbackQuote = sanitizeHumanLabel(fact.value, '');
-          if (fallbackQuote) provenance = { ...provenance, quotes: [fallbackQuote] };
+          if (fallbackQuote && fallbackQuote !== title) provenance = { ...provenance, quotes: [fallbackQuote] };
         }
-        const hasSplitFact = Boolean(splitFactActive && provenance.quotes.length > 0);
+        const hasSplitFact = Boolean(splitFactActive && provenance.quotes.some((q) => q !== title));
         const entry = {
           itemKey: fact.itemKey,
           kind: 'fact',

@@ -63,8 +63,10 @@ export function createDream({
     for (let attempt = 0; attempt < 2; attempt++) {
       const db = store()
       if (!db) return
+      const split = factSplitOn()
+      const sliceOpts = split ? [{ factSplit: true }] : []
       const graph = db.readGraph(),
-        allowed = dreamSlice(graph, turns, profile),
+        allowed = dreamSlice(graph, turns, profile, ...sliceOpts),
         sliceKey = JSON.stringify(allowed)
       if (gate && attempt === 0) {
         try {
@@ -75,7 +77,7 @@ export function createDream({
         if (verdict?.write === false) {
           // A premature skip can lose a correction while a preceding job is changing the same data.
           await previous
-          if (JSON.stringify(dreamSlice(db.readGraph(), turns, profile)) === sliceKey) {
+          if (JSON.stringify(dreamSlice(db.readGraph(), turns, profile, ...sliceOpts)) === sliceKey) {
             logGate()
             return
           }
@@ -85,7 +87,6 @@ export function createDream({
         }
       }
       const pending = pendingQuestions?.(cid, profile)
-      const split = factSplitOn()
       const prompt =
         rules +
         (pendingQuestions ? '\nFor kind "question", question.reason MUST be one short, directly askable question in the person\'s language ending with "?" asking the person for a missing detail they can supply; never write a declarative status description (such as "not confirmed" or "asking whether ...") or ask the person to verify the assistant\'s own internal state (use kind "hold" instead).' : '') +
@@ -114,7 +115,7 @@ export function createDream({
       }
       await previous // Only commit waits. Reasoning for successive turns overlaps.
       logGate()
-      if (JSON.stringify(dreamSlice(db.readGraph(), turns, profile)) !== sliceKey) {
+      if (JSON.stringify(dreamSlice(db.readGraph(), turns, profile, ...sliceOpts)) !== sliceKey) {
         if (attempt === 0) continue
         audit('failed', cid, freshIds, 'stale_slice', profile)
         return

@@ -13,6 +13,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openOntologyStore } from '../helper/egdesk-ontology-store.mjs';
 import { createDream } from '../helper/egdesk-membrain-dream.mjs';
+import { dreamSlice } from '../helper/egdesk-\
+membrain-dream-schema.mjs';
 import { createMembrainOntology } from '../helper/egdesk-membrain-ontology.mjs';
 import { factStatementPrompt, readFactStatement, validateDisplayFact } from '../helper/egdesk-membrain-facts.mjs';
 import { handleOntologyHttp } from '../helper/egdesk-ontology-http.mjs';
@@ -28,7 +30,7 @@ const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
 const SEED = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'overlay/resources/ontology/graph.json'), 'utf8'));
 
 const BASE_COMMIT = '33af9273e445cad74d58a0331e72634aa516a380';
-const CANDIDATE_COMMIT = process.env.EGDESK_MEMBRAIN_FACT_SPLIT_COMMIT || '79e8c24395b472393d937babadd4144ca3398599';
+const CANDIDATE_COMMIT = process.env.EGDESK_MEMBRAIN_FACT_SPLIT_COMMIT || '0000000000000000000000000000000000000000';
 
 // ---- Minimal DOM mock (aligned with egdesk-ontology-human-map.test.mjs) ----
 class ClassList {
@@ -280,12 +282,16 @@ test('DREAM factSplit=true: stores model displayFact alongside verbatim quote, v
   assert.equal(log2.kind, 'dream_rejected');
   assert.equal(log2.reason, 'unquoted');
 
-  // 3. Structural bounds on displayFact (newline, code fence, >300 chars, JSON object, empty) rejected
-  const utter3 = '시리우스-QA 배터리 용량은 80Wh야.';
+  // 3. Invalid or null displayFact falls back losslessly (omits displayFact, keeps verbatim value & evidence)
   const badDisplayFacts = [
+    null,
     '',
     '   ',
     '첫 줄\n둘째 줄',
+    '제어문자\x07포함',
+    '제어문자\x7f포함',
+    '유니코드\u2028줄바꿈',
+    '유니코드\u2029문단',
     '코드 ```block``` 포함',
     '{"displayFact":"json"}',
     '[' + 'a' + ']',
@@ -293,14 +299,17 @@ test('DREAM factSplit=true: stores model displayFact alongside verbatim quote, v
   ];
   for (let i = 0; i < badDisplayFacts.length; i += 1) {
     const tid = `t3_${i}`;
+    const topic3 = `시리우스-QA 배터리-${i}`;
+    const stmt3 = `${topic3} 용량은 80Wh야`;
+    const utter3 = `${stmt3}. 기억해 줘.`;
     responder = async () => ({
       reportedScopes: [],
       operations: [
         {
           kind: 'world_observation',
           temporalBasis: 'ongoing',
-          topic: '시리우스-QA 배터리',
-          statement: '시리우스-QA 배터리 용량은 80Wh야',
+          topic: topic3,
+          statement: stmt3,
           displayFact: badDisplayFacts[i],
           timeSlice: 'present',
           layer: 'physical',
@@ -311,9 +320,23 @@ test('DREAM factSplit=true: stores model displayFact alongside verbatim quote, v
     dream.enqueue('room-bad', { id: tid, text: utter3, answerId: `a3_${i}` });
     await dream.flush('room-bad');
     const row = db.changeLog().at(-1);
-    assert.equal(row.kind, 'dream_rejected', `bad displayFact[${i}] rejected`);
-    assert.equal(row.reason, 'invalid_display_fact', `bad displayFact[${i}] reason`);
+    assert.equal(row.kind, 'dream_world_observation', `bad displayFact[${i}] falls back losslessly`);
+    assert.equal(row.provenance.evidence[0].quote, utter3, `bad displayFact[${i}] preserves verbatim evidence`);
+    const saved = db.readGraph().nodes.find((n) => n.type === 'fact' && n.topic === topic3);
+    assert.ok(saved, `bad displayFact[${i}] saved fact node`);
+    assert.equal(saved.value, stmt3);
+    assert.equal(saved.displayFact, undefined, `bad displayFact[${i}] omits displayFact`);
   }
+
+  // 3b. dreamSlice omits displayFact when factSplit is off, includes it when factSplit is true
+  const sliceTurns = [{ id: 'ts1', text: '오리온-QA 노트북 확인', answer: '' }];
+  const sliceOff = dreamSlice(db.readGraph(), sliceTurns, null);
+  const sliceOn = dreamSlice(db.readGraph(), sliceTurns, null, { factSplit: true });
+  const offOrion = sliceOff.nodes.find((n) => n.type === 'fact' && n.topic === '오리온-QA 노트북');
+  const onOrion = sliceOn.nodes.find((n) => n.type === 'fact' && n.topic === '오리온-QA 노트북');
+  assert.ok(offOrion && onOrion);
+  assert.equal(Object.hasOwn(offOrion, 'displayFact'), false, 'dreamSlice omits displayFact when factSplit is off');
+  assert.equal(onOrion.displayFact, '오리온-QA 노트북 색상은 실버', 'dreamSlice includes displayFact when factSplit is true');
 
   // 4. Behavioral proof: host does NOT strip "기억해 줘." by keyword/regex from displayFact
   const utter4 = '리겔-QA 서버 위치는 부산이야. 기억해 줘.';
@@ -393,6 +416,35 @@ test('DREAM factSplit=true: stores model displayFact alongside verbatim quote, v
   assert.equal(newNode.value, '64GB');
   assert.equal(db.readGraph().nodes.find((n) => n.id === priorId).supersededBy, newNode.id);
 
+  // 5b. Scoped fact with null/invalid displayFact falls back losslessly to verbatim value
+  const diskOcc = {
+    subjectId: 'company-server',
+    snapshotId: 'company-server@present',
+    timeSlice: 'present',
+    occurrenceId: 'present.server.computer.macbook.disk',
+  };
+  const utter5b = '맥북 회사 서버 디스크는 2TB야. 기억해 줘.';
+  responder = async () => ({
+    reportedScopes: [],
+    operations: [
+      {
+        kind: 'fact',
+        ...diskOcc,
+        attribute: 'disk',
+        value: '2TB',
+        displayFact: null,
+        evidence: [{ turnId: 't5b', quote: utter5b, mood: 'statement' }],
+      },
+    ],
+  });
+  dream.enqueue('room-2', { id: 't5b', text: utter5b, answerId: 'a5b' });
+  await dream.flush('room-2');
+  const scopedNullRow = db.changeLog().at(-1);
+  assert.equal(scopedNullRow.kind, 'dream_fact');
+  const diskNode = db.readGraph().nodes.find((n) => n.id === scopedNullRow.added.find((a) => a.collection === 'nodes').key);
+  assert.equal(diskNode.value, '2TB');
+  assert.equal(diskNode.displayFact, undefined);
+
   // 6. reportedScopes still blocks direct world_observation even with factSplit=true
   const utter7 = '김 대리가 델타-QA 서버는 16GB라고 했어.';
   responder = async () => ({
@@ -428,6 +480,11 @@ test('MemBrain FACTS factSplit=true: delegates displayFact to writer model, veri
   assert.equal(validateDisplayFact('정상 사실'), '정상 사실');
   assert.equal(validateDisplayFact('두\n줄'), null);
   assert.equal(validateDisplayFact('a\0b'), null);
+  assert.equal(validateDisplayFact('a\x07b'), null);
+  assert.equal(validateDisplayFact('a\x1bb'), null);
+  assert.equal(validateDisplayFact('a\x7fb'), null);
+  assert.equal(validateDisplayFact('a\u2028b'), null);
+  assert.equal(validateDisplayFact('a\u2029b'), null);
   assert.equal(validateDisplayFact('a'.repeat(301)), null);
   assert.equal(validateDisplayFact('```code```'), null);
   assert.equal(validateDisplayFact('{"a":1}'), null);
@@ -500,8 +557,10 @@ test('MemBrain FACTS factSplit=true: delegates displayFact to writer model, veri
   const okNote = db.applyFactNote({ aboutConceptId: 'macbook', label: 'MacBook · 사실', text: '원문입니다', displayFact: '정리된 사실', provenance: baseProv });
   assert.equal(db.readGraph().nodes.find((n) => n.id === okNote.nodeId).displayFact, '정리된 사실');
   assert.throws(() => db.applyFactNote({ aboutConceptId: 'macbook', label: 'MacBook · 사실', text: '원문', displayFact: '줄\n바꿈', provenance: { confirmationId: 'conf-direct-2' } }), /displayFact/);
+  assert.throws(() => db.applyFactNote({ aboutConceptId: 'macbook', label: 'MacBook · 사실', text: '원문', displayFact: '제어\x07문자', provenance: { confirmationId: 'conf-direct-2b' } }), /displayFact/);
+  assert.throws(() => db.applyFactNote({ aboutConceptId: 'macbook', label: 'MacBook · 사실', text: '원문', displayFact: '구분\u2028문자', provenance: { confirmationId: 'conf-direct-2c' } }), /displayFact/);
   assert.throws(() => db.applyFactNote({ aboutConceptId: 'macbook', label: 'MacBook · 사실', text: '원문', displayFact: 'x'.repeat(301), provenance: { confirmationId: 'conf-direct-3' } }), /displayFact/);
-  assert.throws(() => db.applyFactNotes({ things: [{ aboutConceptId: 'macbook', label: 'MacBook · 사실', text: '원문', displayFact: 'a\0b' }], provenance: { confirmationId: 'conf-direct-4' } }), /displayFact/);
+  assert.throws(() => db.applyFactNotes({ things: [{ aboutConceptId: 'macbook', label: 'MacBook · 사실', text: '원문', displayFact: 'a\u2029b' }], provenance: { confirmationId: 'conf-direct-4' } }), /displayFact/);
 
   // Ontology HTTP /ontology/graph marker: present only when factSplit is on
   const binding = { profileId: PROFILE, token: TOKEN };
@@ -632,6 +691,17 @@ test('W2 & W7 view models: displayFact shown as card title, verbatim quote in pr
   assert.equal(noEvSplit.hasSplitFact, true);
   assert.equal(noEvSplit.provenance.quotes[0], '오리온-QA 노트북 색상은 실버야');
 
+  // Same-text displayFact === quote/value does NOT duplicate quote or set hasSplitFact
+  const graphSameText = JSON.parse(JSON.stringify(graph));
+  graphSameText.membrainLog = [];
+  const orionFact = graphSameText.nodes.find((n) => n.type === 'fact' && n.displayFact === '오리온-QA 노트북 색상은 실버');
+  orionFact.value = '오리온-QA 노트북 색상은 실버';
+  const sameModel = MapV2.buildOntologyHumanModel(graphSameText, { subjectId, factSplit: true });
+  const sameEntry = sameModel.focusedTopic.slices.find((s) => s.slice === 'present').entries.find((e) => e.title === '오리온-QA 노트북 색상은 실버');
+  assert.ok(sameEntry);
+  assert.equal(sameEntry.hasSplitFact, undefined, 'no split flag when displayFact equals value and no distinct quote');
+  assert.deepEqual(sameEntry.provenance.quotes, [], 'no duplicate fallback quote when identical to displayFact');
+
   // OFF (factSplit: false): ignores displayFact and matches graph without displayFact
   const offModel = MapV2.buildOntologyHumanModel({ ...graph, factSplit: undefined }, { subjectId, resolveRoomName: () => '오리온 QA 방' });
   const offPresent = offModel.focusedTopic.slices.find((s) => s.slice === 'present').entries;
@@ -732,6 +802,27 @@ test('W2 Surface DOM: shows displayFact + provenance quote label only when factS
   click(byTest(capOff.body, 'ontology-human-entry').find((n) => n.textContent.includes('실버야')));
   assert.equal(byTest(capOff.body, 'ontology-human-provenance-quote-label').length, 0);
   capOff.close();
+
+  // 4. Same-text displayFact === quote suppresses redundant originalQuoteLabel in provenance pane
+  const sameGraph = JSON.parse(JSON.stringify(graph));
+  for (const log of sameGraph.membrainLog || []) {
+    for (const ev of log.provenance?.evidence || []) {
+      if (ev.quote === utter) ev.quote = '오리온-QA 노트북 색상은 실버';
+    }
+  }
+  const sameCard = await mountW2Card(t, { graph: sameGraph, designOn: true, factSplitOn: true });
+  click(byTest(sameCard.body, 'ontology-human-topic').find((n) => /오리온-QA 노트북/.test(n.textContent)));
+  click(byTest(sameCard.body, 'ontology-human-entry').find((n) => n.textContent.includes('오리온-QA 노트북 색상은 실버')));
+  assert.equal(byTest(sameCard.body, 'ontology-human-provenance-quote-label').length, 0, 'no redundant quote label when quote === displayFact');
+  sameCard.close();
+
+  // 5. V2 debug view gates displayFact on designOn && factSplitOn
+  const dbgOff = await mountW2Card(t, { graph, designOn: false, factSplitOn: true, humanMapOn: false });
+  assert.equal(dbgOff.body.textContent.includes('오리온-QA 노트북 색상은 실버야'), true);
+  dbgOff.close();
+  const dbgCapOff = await mountW2Card(t, { graph, designOn: true, factSplitOn: false, humanMapOn: false });
+  assert.equal(dbgCapOff.body.textContent.includes('오리온-QA 노트북 색상은 실버야'), true);
+  dbgCapOff.close();
 });
 
 test('eg-desk-surface.uc.js V9 membrainFactSplit block: zero DOM queries/mutations when off, reactive to designVirtualWatch toggle when on', async () => {

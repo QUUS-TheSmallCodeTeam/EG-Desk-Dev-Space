@@ -20,6 +20,7 @@ const MAX_BODY_CHARS = 20000;
 const MAX_LOG_ENTRIES = 200;
 const MAX_CONCEPT_LABEL = 40;
 const MAX_DISPLAY_FACT_CHARS = 300;
+const DISPLAY_FACT_CTRL_RE = /[\x00-\x1f\x7f\u2028\u2029]/;
 // A new concept's id: the label as a slug (letters and digits of any script, '-' between), made unique among the existing concept ids.
 function conceptSlug(label, taken) {
   const base = label.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '') || 'concept';
@@ -643,7 +644,7 @@ export class OntologyStore {
     if (typeof text !== 'string' || !text.trim() || text.length > MAX_BODY_CHARS || text.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A fact needs a text of 1..' + MAX_BODY_CHARS + ' characters');
     let cleanDisplayFact = null;
     if (displayFact !== undefined) {
-      if (typeof displayFact !== 'string' || !displayFact.trim() || displayFact.trim().length > MAX_DISPLAY_FACT_CHARS || /[\r\n\0]/.test(displayFact)) fail('INVALID_ONTOLOGY_CHANGE', 'displayFact must be one line of 1..' + MAX_DISPLAY_FACT_CHARS + ' characters');
+      if (typeof displayFact !== 'string' || !displayFact.trim() || displayFact.trim().length > MAX_DISPLAY_FACT_CHARS || DISPLAY_FACT_CTRL_RE.test(displayFact)) fail('INVALID_ONTOLOGY_CHANGE', 'displayFact must be one line of 1..' + MAX_DISPLAY_FACT_CHARS + ' characters');
       cleanDisplayFact = displayFact.trim();
     }
     if (scope !== null) {
@@ -727,7 +728,7 @@ export class OntologyStore {
       } else textId(item.aboutConceptId, 'aboutConceptId');
       if (typeof item.label !== 'string' || !item.label.trim() || item.label !== item.label.trim() || item.label.length > 120 || /[\r\n\0]/.test(item.label)) fail('INVALID_ONTOLOGY_CHANGE', 'A fact needs a one-line label');
       if (typeof item.text !== 'string' || !item.text.trim() || item.text.length > MAX_BODY_CHARS || item.text.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A fact needs a text of 1..' + MAX_BODY_CHARS + ' characters');
-      if (item.displayFact !== undefined && (typeof item.displayFact !== 'string' || !item.displayFact.trim() || item.displayFact.trim().length > MAX_DISPLAY_FACT_CHARS || /[\r\n\0]/.test(item.displayFact))) fail('INVALID_ONTOLOGY_CHANGE', 'displayFact must be one line of 1..' + MAX_DISPLAY_FACT_CHARS + ' characters');
+      if (item.displayFact !== undefined && (typeof item.displayFact !== 'string' || !item.displayFact.trim() || item.displayFact.trim().length > MAX_DISPLAY_FACT_CHARS || DISPLAY_FACT_CTRL_RE.test(item.displayFact))) fail('INVALID_ONTOLOGY_CHANGE', 'displayFact must be one line of 1..' + MAX_DISPLAY_FACT_CHARS + ' characters');
     }
     if (scope !== null) {
       if (!plain(scope)) fail('INVALID_ONTOLOGY_CHANGE', 'scope must be an object');

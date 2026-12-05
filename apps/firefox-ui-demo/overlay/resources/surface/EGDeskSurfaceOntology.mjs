@@ -959,7 +959,7 @@ export function createOntologyZone(deps) {
               provenanceCloseBtn,
             ),
           ];
-          if (factSplitActive && selected.hasSplitFact === true && Array.isArray(prov.quotes) && prov.quotes.length > 0 && H.originalQuoteLabel) { // EGDESK_MEMBRAIN_FACT_SPLIT (default off)
+          if (factSplitActive && selected.hasSplitFact === true && Array.isArray(prov.quotes) && prov.quotes.some((q) => q !== selected.title) && H.originalQuoteLabel) { // EGDESK_MEMBRAIN_FACT_SPLIT (default off)
             children.push(el('div', { class: 'egd-ontology-human-extras-label egd-ontology-human-prov-quote-label', data: { testid: 'ontology-human-provenance-quote-label' } }, H.originalQuoteLabel)); // EGDESK_MEMBRAIN_FACT_SPLIT (default off)
           } // EGDESK_MEMBRAIN_FACT_SPLIT (default off)
           for (const quote of Array.isArray(prov.quotes) ? prov.quotes : []) {
@@ -1275,8 +1275,9 @@ export function createOntologyZone(deps) {
       sidebarTop: Number(prevSidebar?.scrollTop) || 0,
       evidenceTop: Number(prevEvidence?.scrollTop) || 0,
     };
-    const vm = mapV2.buildOntologyWorldModel(graph, { roomId: v2.roomId, subjectId: v2.subjectId });
     const designOn = recordLinks?.designOn?.() === true;
+    const debugFactSplitActive = designOn && (typeof recordLinks?.factSplitOn === 'function' ? recordLinks.factSplitOn() === true : graph?.factSplit === true); // EGDESK_MEMBRAIN_FACT_SPLIT (default off)
+    const vm = mapV2.buildOntologyWorldModel(graph, { roomId: v2.roomId, subjectId: v2.subjectId, ...(debugFactSplitActive ? { factSplit: true } : (graph?.factSplit === true ? { factSplit: false } : {})) });
     const rerender = () => renderOntologyMap(stage, graph, localState);
     const card = stage.closest?.('.egd-ontology-card');
     if (card) {
