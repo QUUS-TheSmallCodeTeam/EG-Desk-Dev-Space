@@ -24,10 +24,35 @@ const SUMMARY_HEADER = [
 
 const SUMMARY_FOOTER = '[End of previous conversation summary]'
 
-const SUMMARY_DELIMITER_RE = /\[\s*(?:End\s+of\s+previous\s+conversation\s+summary[^\]]*|EG-Desk\s+previous\s+conversation\s+summary[^\]]*)\s*\]/gi
+const INVISIBLE_FORMAT_RE = /[\u00AD\u034F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g
+const LINE_BREAK_RE = /\r\n?|\u2028|\u2029/g
+const SUMMARY_DELIMITER_RE = /\[\s*(?:End\s+of\s+(?:previous\s+conversation\s+summary|EG\s*-?\s*Desk\b)[^\]]*|EG\s*-?\s*Desk\b[^\]]*)\s*\]/gi
+const NEWLINE_ROLE_PREFIX_RE = /(\n[ \t]*)(user|assistant|system|developer|human|ai|model|tool|function)([ \t]*:)/gi
+const HORIZONTAL_RULE_RE = /-{3,}/g
+const LINE_DIVIDER_EQ_RE = /(^|\n)([ \t]*)={3,}([ \t]*)(?=\n|$)/g
+const LINE_DIVIDER_STAR_RE = /(^|\n)([ \t]*)\*{3,}([ \t]*)(?=\n|$)/g
+const LINE_DIVIDER_UNDERSCORE_RE = /(^|\n)([ \t]*)_{3,}([ \t]*)(?=\n|$)/g
+const CODE_FENCE_BACKTICK_RE = /`{3,}/g
+const CODE_FENCE_TILDE_RE = /~{3,}/g
 
 function neutralizeSummaryDelimiters(text) {
-  return text.replace(SUMMARY_DELIMITER_RE, match => `(${match.slice(1, -1)})`)
+  let out = text
+    .normalize('NFKC')
+    .replace(INVISIBLE_FORMAT_RE, '')
+    .replace(LINE_BREAK_RE, '\n')
+  for (let pass = 0; pass < 4; pass++) {
+    const next = out.replace(SUMMARY_DELIMITER_RE, match => `(${match.slice(1, -1)})`)
+    if (next === out) break
+    out = next
+  }
+  return out
+    .replace(NEWLINE_ROLE_PREFIX_RE, '$1($2)$3')
+    .replace(CODE_FENCE_BACKTICK_RE, "'''")
+    .replace(CODE_FENCE_TILDE_RE, '~ ~')
+    .replace(HORIZONTAL_RULE_RE, '- -')
+    .replace(LINE_DIVIDER_EQ_RE, '$1$2= =$3')
+    .replace(LINE_DIVIDER_STAR_RE, '$1$2* *$3')
+    .replace(LINE_DIVIDER_UNDERSCORE_RE, '$1$2_ _$3')
 }
 
 function positiveLimit(value, fallback) {
@@ -225,7 +250,8 @@ export function buildAntigravityResumeSummary(input, { limits = {} } = {}) {
     if (!entry || (entry.role !== 'user' && entry.role !== 'assistant') || typeof entry.text !== 'string') continue
     const rawText = publicText(entry.text.trim(), L.maxMessageChars)
     if (!rawText) continue
-    const text = neutralizeSummaryDelimiters(rawText)
+    const text = neutralizeSummaryDelimiters(rawText).trim().slice(0, L.maxMessageChars)
+    if (!text) continue
     cleaned.push({ role: entry.role, text })
   }
   if (!cleaned.length) return null

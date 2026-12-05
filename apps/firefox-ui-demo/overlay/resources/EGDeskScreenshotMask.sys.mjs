@@ -292,10 +292,10 @@ export const SENSITIVE_PREVIEW_HOSTS = Object.freeze([
 ]);
 
 const SENSITIVE_HOST_LABEL_RE = /(?:^|[.-])(?:bank|banking|ibanking|ebank|mybank|creditcard|cardpay|pay|payment|payments|billing|checkout|wallet|vault|auth|oauth|oauth2|sso|signin|sign-in|login|log-in|account|accounts|identity|passkey|2fa|mfa|security|brokerage|securities|crypto)(?:$|[.-])/i;
-const SENSITIVE_PATH_RE = /\/(?:login|log-in|signin|sign-in|sign_in|signup|sign-up|auth|oauth|oauth2|oauth2?[-_]?callback|auth[-_]?callback|sso[-_]?callback|saml[-_]?callback|oidc[-_]?callback|authorize|sso|saml|oidc|session|password|passwd|reset-password|forgot-password|account|accounts|billing|payment|payments|checkout|wallet|transfer|wire|banking|statement|tax|verify|verification|2fa|mfa|otp|totp|security|tokens|api-keys|credentials)(?:\/|$|\.[a-z0-9]{1,8}(?:\/|$))/i;
+const SENSITIVE_PATH_RE = /\/(?:login|log-in|signin|sign-in|sign_in|signup|sign-up|auth|oauth|oauth2|oauth2?[-_]?callback|auth[-_]?callback|sso[-_]?callback|saml[-_]?callback|oidc[-_]?callback|authorize|sso|saml|oidc|session|password|passwd|reset-password|forgot-password|account|accounts|billing|payment|payments|checkout|wallet|transfer|wire|bank|banking|statement|tax|verify|verification|2fa|mfa|otp|totp|security|tokens|api-keys|credentials)(?:\/|$|\.[a-z0-9]{1,8}(?:\/|$))/i;
 const SENSITIVE_PARAM_NAMES = new Set([
   "code", "token", "access_token", "id_token", "refresh_token", "auth",
-  "session", "session_id", "jwt", "client_secret", "state", "otp", "totp",
+  "session", "session_id", "sid", "jwt", "client_secret", "state", "otp", "totp",
   "password", "passwd", "secret", "apikey", "api_key", "key", "card", "cvv", "cvc",
 ]);
 const SENSITIVE_ABOUT_PAGES = new Set([
@@ -305,7 +305,7 @@ const SENSITIVE_ABOUT_PAGES = new Set([
 
 function safeDecodePath(raw) {
   let current = typeof raw === "string" ? raw : "";
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 4; pass++) {
     let next;
     try {
       next = decodeURIComponent(current);
@@ -335,6 +335,23 @@ function hasSensitiveSearchParams(rawQuery) {
       if (SENSITIVE_PARAM_NAMES.has(normalized)) return true;
     }
   } catch {}
+  return false;
+}
+
+function hasSensitiveHash(rawHash) {
+  const candidates = [rawHash];
+  const decodedHash = safeDecodePath(rawHash);
+  if (decodedHash !== rawHash) candidates.push(decodedHash);
+  for (const candidate of candidates) {
+    const qIdx = candidate.indexOf("?");
+    const hashRoute = (qIdx >= 0 ? candidate.slice(0, qIdx) : candidate).replace(/^!+/, "");
+    if (hashRoute) {
+      const normalizedRoute = hashRoute.startsWith("/") ? hashRoute : `/${hashRoute}`;
+      if (SENSITIVE_PATH_RE.test(normalizedRoute) || SENSITIVE_PATH_RE.test(safeDecodePath(normalizedRoute))) return true;
+    }
+    const hashQuery = qIdx >= 0 ? candidate.slice(qIdx + 1) : candidate;
+    if (hasSensitiveSearchParams(hashQuery) || hasSensitiveSearchParams(safeDecodePath(hashQuery))) return true;
+  }
   return false;
 }
 
@@ -378,16 +395,12 @@ export function isSensitivePreviewUrl(value) {
     const normalized = safeDecodePath(key).trim().toLowerCase();
     if (SENSITIVE_PARAM_NAMES.has(normalized)) return true;
   }
+  if (url.search && url.search.length > 1) {
+    const decodedSearch = safeDecodePath(url.search.slice(1));
+    if (hasSensitiveSearchParams(decodedSearch)) return true;
+  }
   if (url.hash && url.hash.length > 1) {
-    const rawHash = url.hash.slice(1);
-    const qIdx = rawHash.indexOf("?");
-    const hashRoute = (qIdx >= 0 ? rawHash.slice(0, qIdx) : rawHash).replace(/^!+/, "");
-    if (hashRoute) {
-      const normalizedRoute = hashRoute.startsWith("/") ? hashRoute : `/${hashRoute}`;
-      if (SENSITIVE_PATH_RE.test(normalizedRoute) || SENSITIVE_PATH_RE.test(safeDecodePath(normalizedRoute))) return true;
-    }
-    const hashQuery = qIdx >= 0 ? rawHash.slice(qIdx + 1) : rawHash;
-    if (hasSensitiveSearchParams(hashQuery)) return true;
+    if (hasSensitiveHash(url.hash.slice(1))) return true;
   }
   return false;
 }
