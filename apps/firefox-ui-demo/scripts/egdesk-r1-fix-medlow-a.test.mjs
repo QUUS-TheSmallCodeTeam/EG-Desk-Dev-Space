@@ -7,6 +7,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync, spawn } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -790,7 +791,7 @@ test('L4.2: readPriorMessagesFromStore honors limits.maxMessageChars and summari
 
 function gitShow(ref, relPath) {
   assert.match(ref, /^[0-9a-f]{8,40}$/, `ref must be a fixed commit hash, got ${ref}`)
-  return execFileSync('git', ['show', `${ref}:apps/firefox-ui-demo/${relPath}`], {
+  return execGitSyncCached(['show', `${ref}:apps/firefox-ui-demo/${relPath}`], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
     maxBuffer: 1 << 28,

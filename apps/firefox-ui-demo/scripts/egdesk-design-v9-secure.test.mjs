@@ -9,6 +9,7 @@ import { undo180 } from './egdesk-design-undo-tokens180.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
@@ -27,7 +28,7 @@ const noComments = block.replace(/\/\*[\s\S]*?\*\//g, '');
 const rules = readCssRules(block);
 const SELECTOR = ':root.egd-design-virtual .egd-browser-card[data-browser-loading="false"]:has(.egd-card-security[title="보안 연결"]) .egd-card-page-status';
 const baseFile = rel => {
-  try { return execFileSync('git', ['show', `${BASE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); }
+  try { return execGitSyncCached(['show', `${BASE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); }
   catch { return null; }
 };
 // What the surface puts in the DOM for one Browser card (syncBrowserChrome), as the two facts the selector reads.

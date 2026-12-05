@@ -3,6 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 import { readFileSync, rmSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -179,7 +180,7 @@ test('wiring (static): the bridge reads the flag, gives the reader only while it
   assert.match(server, /shown: \(\) => \(\{ membership: boardMembershipTalk !== null, bind: boardBindTalk !== null, procedure: procedureTalkOn\(\) && procedureTalk !== null, settings: chatSettingsTalk !== null, memo: memoByTalk !== null, membrain: membrainOntology !== null \}\)/)
   // Round n (Main): a checkout without the base commit (the gate's copy) skips the static comparison, as the other lanes' checks do
   try { execFileSync('git', ['cat-file', '-e', `${BASE}^{commit}`], { cwd: appDir, stdio: 'ignore' }) } catch { t.skip('base commit not in this checkout'); return }
-  const base = file => execFileSync('git', ['show', `${BASE}:apps/firefox-ui-demo/${file}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  const base = file => execGitSyncCached(['show', `${BASE}:apps/firefox-ui-demo/${file}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
   // narrowed range (the file moves with other lanes): from the talk requests note to the tool context, where the block is built and added
   const range = text => { const lines = text.split('\n'); const from = lines.findIndex(l => l.includes('// Round n (talknote): the engine is told')); const to = lines.findIndex((l, i) => i > from && l.includes('const toolContext = this.additionalToolContext(preparedProviders)')); assert.ok(from > 0 && to > from); return lines.slice(from, to + 1) }
   const mine = /talkResults|TALK_RESULTS|EGDESK_TALK_RESULTS_TO_ENGINE/

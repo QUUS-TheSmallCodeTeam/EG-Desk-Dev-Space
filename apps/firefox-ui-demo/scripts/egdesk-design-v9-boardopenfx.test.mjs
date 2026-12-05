@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as BoardOpenTalk from '../overlay/resources/EGDeskBoardOpenTalk.sys.mjs';
@@ -18,7 +19,7 @@ const css = readFileSync(path.join(appDir, CSS_REL), 'utf8');
 const BEGIN = '  // EGD-DESIGN-V9-BOARDOPEN-JS-BEGIN', END = '  // EGD-DESIGN-V9-BOARDOPEN-JS-END';
 const section = source.slice(source.indexOf(BEGIN), source.indexOf(END));
 const decl = name => { const start = section.indexOf(`  function ${name}(`); assert.ok(start >= 0, `found: ${name}`); return section.slice(start, section.indexOf('\n  }', start) + 4); };
-const git = args => { try { return execFileSync('git', args, { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
+const git = args => { try { return execGitSyncCached(args, { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
 
 function world({ switchResult = true, changes = true, look = true } = {}) {
   const marks = [], schedules = [], painted = [];

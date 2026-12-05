@@ -4,6 +4,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,7 +12,7 @@ import { placeReceipts, receiptLines, linkReceipt } from '../overlay/resources/E
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const read = rel => readFileSync(path.join(ROOT, rel), 'utf8')
-const show = (ref, rel) => { try { return execFileSync('git', ['show', `${ref}:apps/firefox-ui-demo/${rel}`], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 26 }) } catch { return null } }
+const show = (ref, rel) => { try { return execGitSyncCached(['show', `${ref}:apps/firefox-ui-demo/${rel}`], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 26 }) } catch { return null } }
 const has = ref => { try { execFileSync('git', ['cat-file', '-e', `${ref}^{commit}`], { cwd: ROOT, stdio: 'ignore' }); return true } catch { return false } }
 const BASE = '38a46825', LANE = 'lane/p10-rcptvalue2'
 

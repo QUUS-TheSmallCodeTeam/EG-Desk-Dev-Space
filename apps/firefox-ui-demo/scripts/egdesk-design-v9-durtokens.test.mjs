@@ -8,6 +8,7 @@ import { undo180 } from './egdesk-design-undo-tokens180.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
@@ -145,7 +146,7 @@ test('the 8px text is gone under the look', () => {
 
 test('with the look off nothing applies: outside the block the stylesheet is the base commit', t => {
   let base;
-  try { base = execFileSync('git', ['show', `${BASE_COMMIT}:apps/firefox-ui-demo/${CSS_REL}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
+  try { base = execGitSyncCached(['show', `${BASE_COMMIT}:apps/firefox-ui-demo/${CSS_REL}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
   catch { return t.skip('base commit not in this checkout'); }
   assert.equal(base.includes('DURTOKENS'), false);
   const baseBegin = base.indexOf(LOOK_BEGIN), baseEnd = base.lastIndexOf(LOOK_END);

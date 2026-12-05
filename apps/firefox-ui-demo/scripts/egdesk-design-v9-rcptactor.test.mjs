@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { multiAgentRoom, placeReceiptActor, placeReceipts } from '../overlay/resources/EGDeskMembrainOntology.sys.mjs';
@@ -14,7 +15,7 @@ import { multiAgentRoom, placeReceiptActor, placeReceipts } from '../overlay/res
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE = '38dd025c';
 const read = rel => readFileSync(path.join(appDir, rel), 'utf8').replace(/\r\n/g, '\n');
-const git = args => { try { return execFileSync('git', args, { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); } catch { return null; } };
+const git = args => { try { return execGitSyncCached(args, { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); } catch { return null; } };
 const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css', JS_REL = 'overlay/JS/eg-desk-surface.uc.js', MJS_REL = 'overlay/resources/EGDeskMembrainOntology.sys.mjs';
 const css = read(CSS_REL), js = read(JS_REL);
 const CB = '/* EGD-DESIGN-V9-RCPTACTOR-BEGIN */', CE = '/* EGD-DESIGN-V9-RCPTACTOR-END */';

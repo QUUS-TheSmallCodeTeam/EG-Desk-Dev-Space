@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
@@ -27,7 +28,7 @@ const block = css.slice(begin, end + END.length);
 const bare = block.replace(/\/\*[\s\S]*?\*\//g, '');
 const section = js.slice(js.indexOf(JS_BEGIN), js.indexOf(JS_END) + JS_END.length);
 const gitFile = (commit, rel) => {
-  try { return execFileSync('git', ['show', `${commit}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
+  try { return execGitSyncCached(['show', `${commit}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
   catch { return null; }
 };
 // selector -> declarations of the block, media rules flattened under 'media|selector'

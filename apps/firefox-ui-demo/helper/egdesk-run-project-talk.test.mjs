@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs, { rmSync } from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 import { fileURLToPath } from 'node:url'
 import { Readable } from 'node:stream'
 import { RUN_PROJECT_TALK_TEXT, askRunProjectPick, createRunProjectTalk, listRunProjectReceipts } from './egdesk-run-project-talk.mjs'
@@ -165,7 +166,7 @@ const surfacePath = path.join(appDir, 'overlay/JS/eg-desk-surface.uc.js')
 const surface = fs.readFileSync(surfacePath, 'utf8')
 // Without git (the full gate's environment) the base commit cannot be read: the comparisons with it are skipped with this reason, the rest of the file runs.
 let baseSurface = null, baseSkip = false
-try { baseSurface = execFileSync('git', ['show', `${BASE}:${path.relative(repoRoot, surfacePath)}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) }
+try { baseSurface = execGitSyncCached(['show', `${BASE}:${path.relative(repoRoot, surfacePath)}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) }
 catch (error) { baseSkip = `base commit ${BASE} cannot be read with git here (${error.code || error.status || 'failed'}): the comparison with the base surface is skipped` }
 function block(text, head) {
   const start = text.indexOf(head)

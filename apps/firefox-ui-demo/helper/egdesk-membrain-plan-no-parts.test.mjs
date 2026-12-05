@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -74,7 +75,7 @@ test('empty components do not bypass shape, links, naming, body, required parts 
 
 test('flag-off source identity at the two pinned commits, outside the PLANPARTS hooks', t => {
   const base = '0ad216e7', lane = 'fe4ac8f7', cwd = fileURLToPath(new URL('.', import.meta.url))
-  const git = args => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 })
+  const git = args => execGitSyncCached(args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 })
   try { for (const rev of [base, lane]) git(['cat-file', '-e', `${rev}^{commit}`]) } catch { return t.skip('lane or base history unavailable') }
   const compare = (file, from, to, edits) => {
     const section = rev => {

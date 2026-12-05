@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath } from 'node:url';
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import * as BoardLifecycle from '../overlay/resources/EGDeskBoardLifecycle.sys.mjs';
@@ -25,7 +26,7 @@ const jsSrc = readApp('overlay/JS/eg-desk-surface.uc.js');
 const cssSrc = readApp('overlay/CSS/eg-desk-surface.uc.css');
 
 function gitShow(ref, appRel) {
-  return execFileSync('git', ['show', `${ref}:apps/firefox-ui-demo/${appRel}`], {
+  return execGitSyncCached(['show', `${ref}:apps/firefox-ui-demo/${appRel}`], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
     maxBuffer: 1 << 28,
@@ -792,7 +793,7 @@ test('missing required git objects are errors, not skips', () => {
 });
 
 test('W4 W8 W16 outside enabled paths and disabled side effects match pinned 674e1e68', t => {
-  const raw = (ref, file) => execFileSync('git', ['show', `${ref}:apps/firefox-ui-demo/overlay/${file}`], {
+  const raw = (ref, file) => execGitSyncCached(['show', `${ref}:apps/firefox-ui-demo/overlay/${file}`], {
     cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
   });
   const once = (text, from, to) => {

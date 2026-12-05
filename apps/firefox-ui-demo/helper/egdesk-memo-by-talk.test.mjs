@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 import { readFileSync, rmSync } from 'node:fs'
 import { Readable } from 'node:stream'
 import { MEMO_BY_TALK_TEXT, askMemoByTalk, createMemoByTalk, memoUndoable } from './egdesk-memo-by-talk.mjs'
@@ -230,7 +231,7 @@ test('registration: egress, engine note (no promise, no outcome), engine check l
 test('off identity: every base line of the touched helpers is still present; added lines are clean', t => {
   // After the merge the working tree also carries other lanes, so this lane's own commit is compared with the base (git show, never the working tree).
   const LANE = 'd883a8a6'
-  const show = (commit, file) => { try { return execFileSync('git', ['show', `${commit}:apps/firefox-ui-demo/${file}`], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return null } }
+  const show = (commit, file) => { try { return execGitSyncCached(['show', `${commit}:apps/firefox-ui-demo/${file}`], { encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return null } }
   const git = file => show(BASE, file)
   if (!git('helper/egdesk-talk-note.mjs')) return t.skip('base commit not in this checkout')
   if (!show(LANE, 'helper/egdesk-talk-note.mjs')) return t.skip('lane commit not in this checkout')

@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,7 +17,7 @@ const js = read(JS), css = read(CSS);
 const between = (text, from, to) => text.slice(text.indexOf(from), text.indexOf(to) + to.length);
 const section = between(js, '// EGD-DESIGN-V9-CHATWAIT-JS-BEGIN', '// EGD-DESIGN-V9-CHATWAIT-JS-END');
 const longSection = between(js, '// EGD-DESIGN-V9-LONGWAIT-JS-BEGIN', '// EGD-DESIGN-V9-LONGWAIT-JS-END');
-const git = args => { try { return execFileSync('git', args, { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); } catch { return null; } };
+const git = args => { try { return execGitSyncCached(args, { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); } catch { return null; } };
 const show = (commit, rel) => git(['show', `${commit}:./${rel}`]);
 
 function makeNode(doc, tag = 'span') {

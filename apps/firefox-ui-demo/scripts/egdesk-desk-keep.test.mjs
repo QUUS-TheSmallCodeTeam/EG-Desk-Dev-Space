@@ -10,6 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import * as BoardMembership from '../overlay/resources/EGDeskBoardMembership.sys.mjs';
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import * as MemoState from '../overlay/resources/EGDeskMemoState.sys.mjs';
@@ -25,7 +26,7 @@ const compile = (names, result, deps, text = source) => new Function(...Object.k
 const BASE = '2c078b4f';
 // Round n (MERGE6): later lanes change the same file, so the flag-off comparison reads this lane's own commit, not the moving tree.
 const LANE = 'edec5df8';
-const gitSource = commit => { try { return execFileSync('git', ['show', `${commit}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
+const gitSource = commit => { try { return execGitSyncCached(['show', `${commit}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
 // One clock for every world: a change note carries a time (ts), and two worlds compared whole must not differ by a millisecond.
 class FixedDate extends Date { static now() { return 1796134718000; } }
 const WORLD_NAMES = [

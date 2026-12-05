@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs'
@@ -171,7 +172,7 @@ test('CSS: one block inside the look, before REVEAL; every selector under the ro
 function outsideEquals(rel, strip, allowAdded, allowChangedBase = () => false) {
   let base, lane
   try {
-    const show = ref => execFileSync('git', ['show', `${ref}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n')
+    const show = ref => execGitSyncCached(['show', `${ref}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n')
     base = show(BASE); lane = show(LANE)
   } catch { return null }
   const baseLines = base.split('\n'), laneLines = strip(lane).split('\n')

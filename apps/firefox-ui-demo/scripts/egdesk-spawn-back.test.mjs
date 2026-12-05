@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as ViewportExtras from '../overlay/resources/EGDeskViewportExtras.sys.mjs';
@@ -14,7 +15,7 @@ import * as ViewportExtras from '../overlay/resources/EGDeskViewportExtras.sys.m
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE_COMMIT = '42de0183', LANE_COMMIT = 'da79f709';
 const JS_REL = 'overlay/JS/eg-desk-surface.uc.js', BRIDGE_REL = 'helper/codex-bridge-server.mjs';
-const gitFile = (commit, rel) => { try { return execFileSync('git', ['show', `${commit}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); } catch { return null; } };
+const gitFile = (commit, rel) => { try { return execGitSyncCached(['show', `${commit}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); } catch { return null; } };
 const js = readFileSync(path.join(appDir, JS_REL), 'utf8').replace(/\r\n/g, '\n');
 const bridge = readFileSync(path.join(appDir, BRIDGE_REL), 'utf8').replace(/\r\n/g, '\n');
 const JS_BEGIN = '  // EGD-DESIGN-V9-SPAWNBACK-JS-BEGIN', JS_END = '  // EGD-DESIGN-V9-SPAWNBACK-JS-END\n';

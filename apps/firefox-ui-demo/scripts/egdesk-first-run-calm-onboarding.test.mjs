@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath } from 'node:url';
 import * as ShowNotTell from '../overlay/resources/EGDeskShowNotTell.sys.mjs';
 import * as FirstRun from '../overlay/resources/EGDeskFirstRun.sys.mjs';
@@ -764,7 +765,7 @@ test('W12 static guards: BRIDGE_COMPOSITION, capability, hook scope, bridgeDesig
 
 function gitShowSafe(ref, rel) {
   assert.match(ref, /^[0-9a-f]{8,40}$/, `ref must be a fixed commit hash, got ${ref}`);
-  return execFileSync('git', ['show', `${ref}:apps/firefox-ui-demo/${rel}`], {
+  return execGitSyncCached(['show', `${ref}:apps/firefox-ui-demo/${rel}`], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
     maxBuffer: 1 << 28,

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 import { readFileSync } from 'node:fs'
 import { Readable } from 'node:stream'
 import { BOARD_OPEN_TALK_TEXT, askBoardOpen, backable, createBoardOpenTalk, openCandidates } from './egdesk-board-open-talk.mjs'
@@ -140,7 +141,7 @@ test('route: absent without the flag (unknown route); present with it; the engin
 
 test('off identity: the engine note and the other helpers keep the base text; added lines are clean', t => {
   let base = null
-  try { base = execFileSync('git', ['show', '38dd025c:apps/firefox-ui-demo/helper/egdesk-talk-note.mjs'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { /* no history in this copy */ }
+  try { base = execGitSyncCached(['show', '38dd025c:apps/firefox-ui-demo/helper/egdesk-talk-note.mjs'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { /* no history in this copy */ }
   if (!base) return t.skip('base commit not in this checkout')
   const now = readFileSync(new URL('./egdesk-talk-note.mjs', import.meta.url), 'utf8')
   assert.deepEqual(base.split('\n').filter(line => !now.split('\n').includes(line)), []) // only additions

@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import * as ShowByTalk from '../overlay/resources/EGDeskShowByTalk.sys.mjs';
 
@@ -128,7 +129,7 @@ test('wiring: the capability reaches the screen only through a guarded hook; the
 });
 
 test('off identity: every line of the surface outside this lane\'s marked section and hook lines is the base', t => {
-  const git = commit => { try { return execFileSync('git', ['show', `${commit}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
+  const git = commit => { try { return execGitSyncCached(['show', `${commit}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
   const base = git('bd306cdd');
   if (!base) return t.skip('base commit not in this checkout');
   const strip = text => text.split('\n').filter(line => !/showByTalk|ShowByTalk|kind === 'show'/.test(line));

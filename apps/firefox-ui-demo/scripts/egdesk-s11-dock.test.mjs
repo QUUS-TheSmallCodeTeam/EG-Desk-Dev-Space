@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +11,7 @@ const app = new URL('../', import.meta.url);
 const css = 'overlay/CSS/eg-desk-surface.uc.css';
 const js = 'overlay/JS/eg-desk-surface.uc.js';
 const base = 'b4a3997a', implementation = '7bb64f8d';
-const git = args => execFileSync('git', args, { cwd: app, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+const git = args => execGitSyncCached(args, { cwd: app, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
 const show = (revision, file) => git(['show', `${revision}:apps/firefox-ui-demo/${file}`]);
 function section(source, start, end) {
   const from = source.indexOf(start), to = source.indexOf(end, from + start.length);

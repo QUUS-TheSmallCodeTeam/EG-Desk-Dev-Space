@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { runInNewContext } from 'node:vm'
 import * as memory from '../overlay/resources/EGDeskMembrainOntology.sys.mjs'
 
@@ -61,7 +62,7 @@ test('actor, evidence header/panel, used/facts marks and memory-only wait use th
   assert.match(source,/^  function memoryQuiet\(codex\)/m); assert.equal((source.match(/bridgeMemoryQuietField\(bridgeState, emit\)/g)||[]).length,2)
 })
 test('flag off: pinned lane compared to base outside only its own screen guards', t => {
-  const git = args => execFileSync('git', args, { cwd:root, encoding:'utf8', stdio:['ignore','pipe','ignore'], maxBuffer:32<<20 })
+  const git = args => execGitSyncCached(args, { cwd:root, encoding:'utf8', stdio:['ignore','pipe','ignore'], maxBuffer:32<<20 })
   const base='948bcf63', lane='5bf1dac9'; try { for(const h of [base,lane]) git(['cat-file','-e',`${h}^{commit}`]) } catch { return t.skip('pinned history unavailable') }
   const at = (h,f) => git(['show',`${h}:./${f}`]); const erase = s => s.replace(/^  \/\/ EGD-DESIGN-V9-MEMQUIET-JS-BEGIN[\s\S]*?^  \/\/ EGD-DESIGN-V9-MEMQUIET-JS-END\n\n/m,'').split('\n').filter(l => !/typeof (?:bridgeMemoryQuietField|memoryQuietSetting|syncMemoryQuietSetting) ===|const quietMemory =|if \(quietMemory\) codexBridge.closeMemoryEvidence|if \(typeof memoryQuiet === 'function' && memoryQuiet\(state.codex\)\) return/.test(l)).join('\n').replace('membrain: quietMemory ? null : autoReceipt, talk: talkReceipt, liveMembrain: quietMemory ? null : liveMembrain, liveTalk','membrain: autoReceipt, talk: talkReceipt, liveMembrain, liveTalk').replaceAll('!quietMemory && ','').replaceAll("!(typeof memoryQuiet === 'function' && memoryQuiet(codex)) && ",'')
   assert.equal(erase(at(lane,file)),at(base,file)); for(const f of ['helper/codex-bridge-server.mjs','helper/egdesk-real-engine-check.mjs']) assert.equal(at(lane,f).split('\n').filter(l=>!l.includes('EGDESK_MEMORY_QUIET')).join('\n'),at(base,f))

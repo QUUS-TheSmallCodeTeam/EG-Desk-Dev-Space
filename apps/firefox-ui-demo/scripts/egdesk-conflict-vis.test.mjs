@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs'
@@ -175,7 +176,7 @@ test('reduced motion: the mark stands still (the ring is unconditional, only the
 })
 
 test('off identity (static, lane commit vs base bd306cdd): only the marked section, the hook lines and the facts row builder change in the ontology module', t => {
-  const git = args => execFileSync('git', args, { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n')
+  const git = args => execGitSyncCached(args, { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n')
   let base, lane
   try { base = git(['show', `bd306cdd:./${ONT_REL}`]); lane = git(['show', `lane/o-conflictvis:./${ONT_REL}`]) } catch { return t.skip('base commit or lane commit not in this checkout') }
   const cut = text => text.replace(/  \/\/ EGD-DESIGN-V9-CONFLICTVIS-JS-BEGIN[\s\S]*?  \/\/ EGD-DESIGN-V9-CONFLICTVIS-JS-END\n/g, '')

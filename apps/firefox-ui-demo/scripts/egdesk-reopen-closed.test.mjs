@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const jsPath = 'overlay/JS/eg-desk-surface.uc.js', cssPath = 'overlay/CSS/eg-desk-surface.uc.css';
@@ -85,7 +86,7 @@ test('inside the look, before REVEAL; no fade under reduced motion; hooks resolv
   assert.match(js,/spawnBackOnClose\(card\);[^\n]+\n +if \(typeof reopenKeep/); assert.match(js,/restoreChatCardThreadBinding\(runtime.threadBinding\)/); assert.match(js,/spawnTerminalCard\(\{ idle: true \}\)/);
 });
 test('off identity outside marked hooks: fixed lane and base blobs only', t => {
-  const show = (hash,p) => execFileSync('git',['show',`${hash}:apps/firefox-ui-demo/${p}`], {cwd:root,encoding:'utf8',maxBuffer:1<<27,stdio:['ignore','pipe','ignore']});
+  const show = (hash,p) => execGitSyncCached(['show',`${hash}:apps/firefox-ui-demo/${p}`], {cwd:root,encoding:'utf8',maxBuffer:1<<27,stdio:['ignore','pipe','ignore']});
   for (const [p,begin,end] of [[jsPath,'  // EGD-DESIGN-V9-JUMPBACK-JS-BEGIN','  function installEmergencyStopShortcut'],[cssPath,'/* EGD-DESIGN-V9-REOPEN-BEGIN */','/* EGD-DESIGN-V9-REVEAL-BEGIN */'],['helper/codex-bridge-server.mjs','        // Flag EGDESK_SPAWN_BACK','\n      },'],['overlay/resources/surface/EGDeskSurfaceTerminal.mjs','    const closeWindow =','    // ---- Cleanup ----']]) {
     let base,lane; try { base=show('55536602',p); lane=show('09fb8e30',p); } catch { return t.skip('lane or base history unavailable'); }
     const range = text => p === cssPath ? text.slice(text.indexOf('/* EGD-DESIGN-V9-REVEAL-BEGIN */')-1000,text.indexOf(end)) : text.slice(text.indexOf(begin),text.indexOf(end,text.indexOf(begin)+1));
@@ -119,7 +120,7 @@ test('refresh only memos still anchored to the restored id', () => {
   w.memos.push(memo('different'), memo('c')); w.close([c]); w.press(); assert.deepEqual(w.events, [c.record,w.memos[1],'show']);
 });
 test('REOPEN2 off identity: unchanged neighbors and hooks in lane and base commits', t => {
-  const show = (hash,p) => execFileSync('git',['show',hash+':apps/firefox-ui-demo/'+p], {cwd:root,encoding:'utf8',maxBuffer:1<<27,stdio:['ignore','pipe','ignore']});
+  const show = (hash,p) => execGitSyncCached(['show',hash+':apps/firefox-ui-demo/'+p], {cwd:root,encoding:'utf8',maxBuffer:1<<27,stdio:['ignore','pipe','ignore']});
   for (const [p,start,end] of [[jsPath,'  // EGD-DESIGN-V9-REOPEN-JS-BEGIN','  // EGD-DESIGN-V9-REOPEN-JS-END'],[cssPath,'/* EGD-DESIGN-V9-REOPEN-BEGIN */','/* EGD-DESIGN-V9-REOPEN-END */']]) {
     let base, lane; try { base = show('2d283ec2', p); lane = show('75fdc0db', p); } catch { return t.skip('history unavailable'); }
     const outside = text => { const i = text.indexOf(start), j = text.indexOf(end,i); assert.ok(i > 0 && j > i);

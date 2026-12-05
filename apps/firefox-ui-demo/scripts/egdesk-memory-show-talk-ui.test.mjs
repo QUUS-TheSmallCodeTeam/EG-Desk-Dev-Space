@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import * as MemoryShowTalk from '../overlay/resources/EGDeskMemoryShowTalk.sys.mjs';
 
 const source = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
@@ -89,7 +90,7 @@ test('the window focuses the concept: selection, the window camera to 0/0, ring 
 });
 
 test('off identity: outside this lane\'s marked sections and hook lines the surface and the window module are the base (lane commit vs 17bf5640)', t => {
-  const git = (commit, rel) => { try { return execFileSync('git', ['show', `${commit}:apps/firefox-ui-demo/${rel}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
+  const git = (commit, rel) => { try { return execGitSyncCached(['show', `${commit}:apps/firefox-ui-demo/${rel}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
   for (const [rel, re] of [['overlay/JS/eg-desk-surface.uc.js', /memoryShowTalk|MemoryShowTalk|memShow|MEMSHOW/], ['overlay/resources/surface/EGDeskSurfaceOntology.mjs', /pendingShowConceptId|memShowFocusApply/]]) {
     const base = git('17bf5640', rel);
     if (!base) return t.skip('base commit not in this checkout');

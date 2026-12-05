@@ -7,6 +7,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -114,7 +115,7 @@ test('5: capability receiptValue is listed only while the flag is on; off-path l
 
 // ---- flag off: the lane commit equals base 772f5aab outside the lane's own lines (git show, never the working tree) ----
 const BASE = '772f5aab', LANE = 'lane/p5-rcptvalue'
-const show = (ref, rel) => { try { return execFileSync('git', ['show', `${ref}:apps/firefox-ui-demo/${rel}`], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 26 }) } catch { return null } }
+const show = (ref, rel) => { try { return execGitSyncCached(['show', `${ref}:apps/firefox-ui-demo/${rel}`], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 26 }) } catch { return null } }
 const has = ref => { try { execFileSync('git', ['cat-file', '-e', `${ref}^{commit}`], { cwd: ROOT, stdio: 'ignore' }); return true } catch { return false } }
 const INSERTED = {
   'helper/egdesk-membrain-ontology.mjs': [' recordValue,', ', receiptValue = false', /^.*lane RCPTVALUE \(EGDESK_RECEIPT_VALUE.*\n/m, /^      let shownValue = '' \/\/ lane RCPTVALUE\n/m, /; if \(receiptValueOn\(\) && !row\.revertedAt\) shownValue = recordValue\(row, \{ summary: line \}\)/, /, \.\.\.\(shownValue \? \{ receiptValue: shownValue \} : \{\}\)/, /, \.\.\.\(shownValue \? \{ value: shownValue \} : \{\}\)/, /, \.\.\.\(job\.receiptValue \? \{ receiptValue: job\.receiptValue \} : \{\}\)/, /^      const shownValue = receiptValueOn.*\n/m],

@@ -11,6 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as TalkFx from '../overlay/resources/EGDeskTalkFx.sys.mjs';
@@ -30,7 +31,7 @@ const BEGIN = '/* EGD-DESIGN-V9-MOTIONALL-BEGIN */', END = '/* EGD-DESIGN-V9-MOT
 const AUDITED = ['ONTOLINK', 'TALKFX', 'FXSTRONG', 'SHOWNOTTELL', 'ONTOFX', 'GLIDE', 'FOCUSALL', 'AGENTON', 'LOADSHAPE', 'FLY', 'REVEAL'];
 const ROOT = ':root.egd-design-virtual';
 const gitFile = rel => {
-  try { return execFileSync('git', ['show', `${BASE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
+  try { return execGitSyncCached(['show', `${BASE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
   catch { return null; }
 };
 
@@ -216,7 +217,7 @@ test('static off-identity: the audited blocks, the base reduced-motion rules and
   const baseCss = gitFile(CSS_REL), baseJs = gitFile(JS_REL);
   if (!baseCss || !baseJs) return t.skip('base commit not in this checkout');
   // Round o (Main, after merging): the lane's own commit against its base, not the merged tree (later lanes touch audited sections)
-  const laneFile = rel => { try { return execFileSync('git', ['show', `8eb77bee:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); } catch { return null; } };
+  const laneFile = rel => { try { return execGitSyncCached(['show', `8eb77bee:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); } catch { return null; } };
   const css = laneFile(CSS_REL), js = laneFile(JS_REL);
   if (!css || !js) return t.skip('lane commit not in this checkout');
   const blocks = Object.fromEntries([...AUDITED, 'MOTIONALL', 'CONFLICTVIS'].map(name => [name, blockOf(css, name)]));

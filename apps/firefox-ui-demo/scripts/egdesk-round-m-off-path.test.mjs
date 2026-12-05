@@ -9,6 +9,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { pathToFileURL, fileURLToPath } from 'node:url'
 
 export const BASE_COMMIT = '2b6d0efb'
@@ -172,7 +173,7 @@ test('off path sanity: turning NEW_THING on does change the new-vendor request (
 // ---- screen: stylesheet and root class ----
 test('screen off: the stylesheet before the look marker is byte-identical to the base', opts, () => {
   const rel = path.relative(repoRoot, path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css'))
-  const baseCss = execFileSync('git', ['show', `${BASE_COMMIT}:${rel}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 }).replace(/\r\n/g, '\n')
+  const baseCss = execGitSyncCached(['show', `${BASE_COMMIT}:${rel}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 }).replace(/\r\n/g, '\n')
   const curCss = fs.readFileSync(path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8').replace(/\r\n/g, '\n')
   const begin = curCss.indexOf('/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====')
   assert.ok(begin > 0)
@@ -218,7 +219,7 @@ const capabilityBlock = text => {
 }
 test('bridge: every capability key added after the base sits behind its own condition (the new keys are absent when the flags are off)', opts, () => {
   const rel = path.relative(repoRoot, path.join(appDir, 'helper/codex-bridge-server.mjs'))
-  const baseText = execFileSync('git', ['show', `${BASE_COMMIT}:${rel}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 })
+  const baseText = execGitSyncCached(['show', `${BASE_COMMIT}:${rel}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 })
   const curText = fs.readFileSync(path.join(appDir, 'helper/codex-bridge-server.mjs'), 'utf8')
   const baseLines = new Set(capabilityBlock(baseText).split('\n').map(line => line.trim()))
   const added = capabilityBlock(curText).split('\n').map(line => line.trim()).filter(line => line && !baseLines.has(line))

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath } from 'node:url'
 
 const BASE_COMMIT = '7259d591' // merge into int/n: the base is int/n right before this lane was merged (the other round n lanes changed the same file), was 63ab6b48
@@ -49,7 +50,7 @@ test('off: with the lane\'s lines taken out the surface script is the base scrip
   try {
     root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim()
     const rel = path.relative(root, appDir)
-    const show = (commit, file) => execFileSync('git', ['show', `${commit}:${rel}/${file}`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
+    const show = (commit, file) => execGitSyncCached(['show', `${commit}:${rel}/${file}`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
     base = show(LANE_BASE, 'overlay/JS/eg-desk-surface.uc.js'); baseCss = show(LANE_BASE, 'overlay/CSS/eg-desk-surface.uc.css')
     laneJs = show(LANE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js'); laneCss = show(LANE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')
   } catch { t.skip('git or the lane commits are not available'); return }

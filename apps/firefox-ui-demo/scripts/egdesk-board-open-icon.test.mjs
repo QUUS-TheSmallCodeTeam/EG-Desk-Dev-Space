@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { readFileSync } from 'node:fs';
 
 const app = new URL('../', import.meta.url);
@@ -72,7 +73,7 @@ test('bridge advertises only exact on; both observation hooks resolve the top-le
 });
 test('default-off identity at the implementation commit, limited to changed code neighbourhoods', t => {
   const base = '226dc030', lane = '31f73dcb53847f82b0b5cf0f017eb9d38e57d5a4';
-  const git = args => execFileSync('git', args, { cwd: app, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 25 });
+  const git = args => execGitSyncCached(args, { cwd: app, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 25 });
   try { for (const rev of [base, lane]) git(['cat-file', '-e', `${rev}^{commit}`]); }
   catch { return t.skip('base or implementation commit unavailable'); }
   const from = (rev, rel) => git(['show', `${rev}:apps/firefox-ui-demo/${rel}`]);

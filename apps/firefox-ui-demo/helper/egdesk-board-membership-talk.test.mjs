@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, rmSync } from 'node:fs'
 import { Readable } from 'node:stream'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BOARD_MEMBERSHIP_TALK_TEXT, askBoardMembership, createBoardMembershipTalk, membershipCards, membershipUndoable, objectParticle } from './egdesk-board-membership-talk.mjs'
@@ -279,8 +280,8 @@ const BASE_COMMIT = '8c5bc242' // int/n right before this lane
 const LANE_COMMIT = 'bec0f377'
 test('11: off: with the lane\'s lines taken out the surface script is the base script; the stylesheet and the other screen modules\' earlier text are untouched', t => {
   const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-  const show = rel => { const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim(); return execFileSync('git', ['show', `${BASE_COMMIT}:${path.relative(root, appDir)}/${rel}`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 }) }
-  const read = rel => { const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim(); return execFileSync('git', ['show', `${LANE_COMMIT}:${path.relative(root, appDir)}/${rel}`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 }) }
+  const show = rel => { const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim(); return execGitSyncCached(['show', `${BASE_COMMIT}:${path.relative(root, appDir)}/${rel}`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 }) }
+  const read = rel => { const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim(); return execGitSyncCached(['show', `${LANE_COMMIT}:${path.relative(root, appDir)}/${rel}`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 }) }
   let base
   try { base = { js: show('overlay/JS/eg-desk-surface.uc.js'), css: show('overlay/CSS/eg-desk-surface.uc.css'), membership: show('overlay/resources/EGDeskBoardMembership.sys.mjs'), membrain: show('overlay/resources/EGDeskMembrainOntology.sys.mjs') } }
   catch { t.skip('git or the base commit is not available'); return }

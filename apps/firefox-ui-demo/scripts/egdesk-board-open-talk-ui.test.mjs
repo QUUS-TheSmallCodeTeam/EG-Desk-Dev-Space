@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import * as BoardOpenTalk from '../overlay/resources/EGDeskBoardOpenTalk.sys.mjs';
 import * as LeftRail from '../overlay/resources/EGDeskLeftRail.sys.mjs';
 
@@ -92,7 +93,7 @@ function stripBoardOpen(text) {
 }
 
 test('off identity: the entire stripped lane commit is byte-identical to 38dd025c', t => {
-  const git = commit => execFileSync('git', ['show', commit + ':apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const git = commit => execGitSyncCached(['show', commit + ':apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   try {
     assert.equal(stripBoardOpen(git('edc6e535')), git('38dd025c'));
   } catch (error) {

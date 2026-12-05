@@ -10,6 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
@@ -31,7 +32,7 @@ const ROW = '.egd-codex-result-chips:not([data-testid])', META = '.egd-codex-mes
 const SUGGESTION = ':not(.egd-codex-result-chip-card, [data-testid="briefing-request"])';
 const STACK = `${ROOT} .egd-codex-message-row-assistant .egd-codex-message-stack:has(> ${ROW} + ${META}):not(:has(> ${ROW} > ${SUGGESTION}))`;
 const baseFile = rel => {
-  try { return execFileSync('git', ['show', `${BASE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
+  try { return execGitSyncCached(['show', `${BASE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).replace(/\r\n/g, '\n'); }
   catch { return null; }
 };
 

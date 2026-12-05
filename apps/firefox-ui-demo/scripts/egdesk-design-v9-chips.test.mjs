@@ -9,6 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { contrastRatio, readCssRules, readRootProperties, resolveColor } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
@@ -31,7 +32,7 @@ const OLD = `${ROOT} .egd-codex-message-row-assistant:has(~ .egd-codex-message-r
 const plain = rules.filter(rule => !rule.media.length);
 const only = (list, selector) => { const hit = list.filter(rule => rule.selectors.length === 1 && rule.selectors[0] === selector); assert.equal(hit.length, 1, selector); return hit[0]; };
 const baseFile = rel => {
-  try { return execFileSync('git', ['show', `${BASE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); }
+  try { return execGitSyncCached(['show', `${BASE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); }
   catch { return null; }
 };
 
@@ -172,7 +173,7 @@ test('the surface calls the helper once, after the request button is placed, for
 
 // Round n (Main): later lanes change the same files, so this off check reads the lane's own commit (static proof), not the moving tree.
 const LANE_COMMIT = 'd7f152fa';
-const laneFile = rel => { try { return execFileSync('git', ['show', `${LANE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
+const laneFile = rel => { try { return execGitSyncCached(['show', `${LANE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
 test('look off: bytes outside the block (stylesheet) and outside the helper and its call (surface script) are the base ones', t => {
   const baseCss = baseFile('overlay/CSS/eg-desk-surface.uc.css'), baseJs = baseFile('overlay/JS/eg-desk-surface.uc.js');
   const css = laneFile('overlay/CSS/eg-desk-surface.uc.css'), js = laneFile('overlay/JS/eg-desk-surface.uc.js');

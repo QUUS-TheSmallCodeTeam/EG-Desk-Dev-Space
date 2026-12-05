@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { compileFunction } from 'node:vm';
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
@@ -574,7 +575,7 @@ function isGuardError(err) {
 }
 
 function gitShow(ref, relPath) {
-  return execFileSync('git', ['show', `${ref}:apps/firefox-ui-demo/${relPath}`], {
+  return execGitSyncCached(['show', `${ref}:apps/firefox-ui-demo/${relPath}`], {
     cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
   }).replace(/\r\n/g, '\n');
 }

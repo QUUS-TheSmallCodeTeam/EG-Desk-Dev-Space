@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 import { readFileSync } from 'node:fs'
 import { candidatesFromOntologyGraph } from './egdesk-context-setup.mjs'
 import { collectDecisionCandidates } from './egdesk-decision-candidates.mjs'
@@ -81,7 +82,7 @@ test('collectDecisionCandidates passes the option only when asked; the bridge re
 
 test('off identity against the base commit: only flag lines were added to the candidate collector and to the setup mapper', t => {
   const dir = new URL('.', import.meta.url)
-  const show = file => { try { return execFileSync('git', ['show', `bd306cdd:apps/firefox-ui-demo/helper/${file}`], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return null } }
+  const show = file => { try { return execGitSyncCached(['show', `bd306cdd:apps/firefox-ui-demo/helper/${file}`], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return null } }
   const files = ['egdesk-decision-candidates.mjs', 'egdesk-context-setup.mjs']
   const bases = files.map(show)
   if (bases.some(b => b === null)) return t.skip('base commit not in this checkout')

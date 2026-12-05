@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath } from 'node:url';
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import * as MemoState from '../overlay/resources/EGDeskMemoState.sys.mjs';
@@ -27,7 +28,7 @@ const jsSrc = readApp('overlay/JS/eg-desk-surface.uc.js');
 const bridgeSrc = readApp('helper/codex-bridge-server.mjs');
 
 function gitShow(ref, appRel) {
-  return execFileSync('git', ['show', `${ref}:apps/firefox-ui-demo/${appRel}`], {
+  return execGitSyncCached(['show', `${ref}:apps/firefox-ui-demo/${appRel}`], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
     maxBuffer: 1 << 28,

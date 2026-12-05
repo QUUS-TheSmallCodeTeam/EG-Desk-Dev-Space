@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath } from 'node:url'
 import { scenario } from '../helper/egdesk-engine-wait-fixture.mjs'
 
 const BASE = 'ba0d779a', LANE = '7c5eef23a02ae067bc8e250759310d0027a9d956'
 const app = new URL('../', import.meta.url), dir = fileURLToPath(app)
-const get = (sha, rel) => execFileSync('git', ['show', `${sha}:apps/firefox-ui-demo/${rel}`], { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26 })
+const get = (sha, rel) => execGitSyncCached(['show', `${sha}:apps/firefox-ui-demo/${rel}`], { cwd: dir, encoding: 'utf8', maxBuffer: 1 << 26 })
 function canReadGitObjects(t) {
   try { get(BASE, 'helper/codex-chat-runtime.mjs'); return true } catch (error) {
     if (error.code !== 'EGUARD') throw error

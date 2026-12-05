@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openChatStore } from './egdesk-chat-store.mjs'
@@ -39,7 +40,7 @@ test('behaviour equals the one before the cleanup (record, repeat of a run, list
   assert.equal(now[2].inserted, true); assert.equal(now[3].inserted, false); assert.equal(now[3].action, 'add'); assert.equal(now[3].text, 'text r1')
   assert.deepEqual(now[now.length - 1].map(r => [r.runId, r.turnsSince]), [['r1', 1], ['r2', 0], ['r3', 0]])
   let baseSource
-  try { baseSource = execFileSync('git', ['show', `${BASE}:apps/firefox-ui-demo/helper/egdesk-chat-store.mjs`], { cwd: here, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('base commit is not in this checkout') }
+  try { baseSource = execGitSyncCached(['show', `${BASE}:apps/firefox-ui-demo/helper/egdesk-chat-store.mjs`], { cwd: here, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return t.skip('base commit is not in this checkout') }
   const copy = path.join(here, `.base-chat-store-${process.pid}.mjs`)
   writeFileSync(copy, baseSource); t.after(() => rmSync(copy, { force: true }))
   const before = scenario((await import(copy)).openChatStore)

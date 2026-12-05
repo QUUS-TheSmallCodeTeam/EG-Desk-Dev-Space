@@ -9,6 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
@@ -27,7 +28,7 @@ const ROOT = ':root.egd-design-virtual';
 const decl = rule => Object.fromEntries(rule.declarations);
 const PAINT = new Set(['color', 'font-weight', 'border-color', 'border-radius', 'background', 'box-shadow']);
 const baseFile = rel => {
-  try { return execFileSync('git', ['show', `${BASE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); }
+  try { return execGitSyncCached(['show', `${BASE_COMMIT}:./${rel}`], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); }
   catch { return null; }
 };
 const topLevelTokens = selector => { const out = []; let depth = 0, cur = ''; for (const ch of selector) { if (ch === '(' || ch === '[') depth++; if (ch === ')' || ch === ']') depth--; if (/\s/.test(ch) && depth === 0) { if (cur) out.push(cur); cur = ''; } else cur += ch; } if (cur) out.push(cur); return out; };
@@ -136,7 +137,7 @@ test('off-identity (static): the stylesheet before the first block of this round
   const baseCss = baseFile('overlay/CSS/eg-desk-surface.uc.css');
   if (!baseCss) return t.skip('base commit not in this checkout');
   // Round o (Main, after merging): the lane's own commit against its base, not the merged tree (other lanes add blocks too)
-  let css; try { css = execFileSync('git', ['show', '1fe3d1c1:./overlay/CSS/eg-desk-surface.uc.css'], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return t.skip('lane commit not in this checkout'); }
+  let css; try { css = execGitSyncCached(['show', '1fe3d1c1:./overlay/CSS/eg-desk-surface.uc.css'], { cwd: appDir, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return t.skip('lane commit not in this checkout'); }
   const MARK = '/* EGD-DESIGN-V9-MEMUSED-END */';
   const upto = text => text.slice(0, text.indexOf(MARK) + MARK.length);
   assert.ok(baseCss.includes(MARK));

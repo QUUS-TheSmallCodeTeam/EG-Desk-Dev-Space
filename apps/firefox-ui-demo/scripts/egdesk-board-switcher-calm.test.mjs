@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath } from 'node:url';
 import { compileFunction } from 'node:vm';
 import { contrastRatio, parseColor, readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
@@ -26,7 +27,7 @@ const BRIDGE_REL = 'helper/codex-bridge-server.mjs';
 const CHECK_REL = 'helper/egdesk-real-engine-check.mjs';
 
 function gitShow(ref, rel) {
-  return execFileSync('git', ['show', `${ref}:apps/firefox-ui-demo/${rel}`], {
+  return execGitSyncCached(['show', `${ref}:apps/firefox-ui-demo/${rel}`], {
     cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'],
   });
 }

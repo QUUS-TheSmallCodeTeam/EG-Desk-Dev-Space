@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as AgentOn from '../overlay/resources/EGDeskAgentOn.sys.mjs';
 import * as MapV2 from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs';
@@ -887,7 +888,7 @@ test('W2-dark-fix CSS invariants and hygiene: pre-look purity, token-only rules,
 
 function gitShow(ref, rel) {
   assert.match(ref, /^[0-9a-f]{40}$/, `ref must be a fixed 40-char commit hash, got ${ref}`);
-  return execFileSync('git', ['show', `${ref}:apps/firefox-ui-demo/${rel}`], {
+  return execGitSyncCached(['show', `${ref}:apps/firefox-ui-demo/${rel}`], {
     cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'],
   }).replace(/\r\n/g, '\n');
 }

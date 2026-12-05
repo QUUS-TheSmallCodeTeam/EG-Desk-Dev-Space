@@ -3,6 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -13,7 +14,7 @@ const base = 'ba0d779a',
   lane = process.env.EGDESK_DREAM_TEST_COMMIT || '01cbb5af92f9'
 function show(ref, file) {
   assert.match(ref, /^[0-9a-f]{8,40}$/)
-  return execFileSync('git', ['show', `${ref}:${app}${file}`], {
+  return execGitSyncCached(['show', `${ref}:${app}${file}`], {
     cwd: root,
     encoding: 'utf8',
     maxBuffer: 20_000_000,
