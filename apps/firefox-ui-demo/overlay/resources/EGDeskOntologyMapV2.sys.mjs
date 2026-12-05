@@ -1778,13 +1778,19 @@ const WORLD_LOOP_INTERNAL_TYPE_LABELS = new Set([
   'cross-facet binding', 'action execution', 'runtime actors', 'architecture runtime',
   'operation layer', 'structured output', 'hardware compute', 'chat memory', 'desktop runtime',
   'llm chat session', 'future representative', 'past representative', 'present representative',
-  'multiverse representative',
+  'multiverse representative', 'surface browser', 'surface cloud', 'surface files',
+  'repo code', 'revisions file', 'simulated state', 'candidate future', 'alternate plan',
+  'llm chat runtime assembly', 'local runtime inventory', 'eg-desk world graph',
+  'canvas-native ontology rendering plan', 'time-sliced flat deck',
+  'time-sliced spatial coordinate', 'faceted concept model (authoring / deferred explorer)',
+  'identity rail (deferred)', 'view projection',
 ]);
 
 const WORLD_LOOP_INTERNAL_ID_PREFIXES = [
   'egdesk.', 'ontology.', 'projection.', 'facet.', 'facets/', 'axis.', 'axes/',
   'view.', 'map.', 'binding.', 'action.', 'actor.', 'architecture.', 'entity.',
-  'operation.', 'output.', 'reality.', 'source.ref', 'time.', 'history.', 'logs.',
+  'operation.', 'output.', 'reality.', 'source.', 'surface.', 'time.', 'history.', 'logs.',
+  'repo.', 'revisions.', 'simulated.', 'candidate.', 'alternate.',
 ];
 
 function isInternalOntologyMetaId(nodeId) {
@@ -1820,6 +1826,7 @@ function buildUsedMemoryGraphIndex(graph) {
 }
 
 function resolveUsedMemoryLabel(item, { nodeId = '', snapshotId = '', isInternalMeta = false, graphIndex = null } = {}) {
+  if (isInternalMeta) return '';
   const candidates = [
     item.displayTitle,
     item.memoryTitle,

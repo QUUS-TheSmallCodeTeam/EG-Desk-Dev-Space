@@ -99,15 +99,21 @@ function hasTruthySensitivityAttr(node, datasetKey, attrName) {
   return false;
 }
 
-function isHiddenOrPrivateNode(node) {
+function isHiddenOrPrivateNode(node, { ignoreAriaHidden = false } = {}) {
   if (!node || typeof node !== 'object') return false;
   if (node.hidden === true) return true;
   if (hasTruthySensitivityAttr(node, 'private', 'data-private')) return true;
   if (hasTruthySensitivityAttr(node, 'sensitive', 'data-sensitive')) return true;
+  if (node.dataset) {
+    if (node.dataset.egdExcluded === 'true' || node.dataset.egdLandmarkSensitive === 'true') return true;
+    if (node.dataset.codexRole === 'auth') return true;
+  }
   const getAttr = typeof node.getAttribute === 'function' ? name => node.getAttribute(name) : null;
   if (getAttr) {
     if (getAttr('hidden') !== null) return true;
-    if (getAttr('aria-hidden') === 'true') return true;
+    if (!ignoreAriaHidden && getAttr('aria-hidden') === 'true') return true;
+    if (getAttr('data-egd-excluded') === 'true' || getAttr('data-egd-landmark-sensitive') === 'true') return true;
+    if (getAttr('data-codex-role') === 'auth') return true;
     if (String(getAttr('type') || '').toLowerCase() === 'password') return true;
   }
   if (String(node.type || '').toLowerCase() === 'password') return true;
@@ -142,7 +148,7 @@ export function extractNormalizedElementText(rootNode, { maxLength = 320 } = {})
   const tokens = [];
   let charBudget = Math.max(64, maxLength * 2);
 
-  const visit = (node) => {
+  const visit = (node, isRoot = false) => {
     if (!node || charBudget <= 0) return;
     if (typeof node === 'string') {
       const piece = node.replace(/\s+/g, ' ').trim();
@@ -160,11 +166,11 @@ export function extractNormalizedElementText(rootNode, { maxLength = 320 } = {})
       }
       return;
     }
-    if (isHiddenOrPrivateNode(node)) return;
+    if (isHiddenOrPrivateNode(node, { ignoreAriaHidden: isRoot })) return;
     const kids = childListOf(node);
     if (kids.length > 0) {
       for (const child of kids) {
-        visit(child);
+        visit(child, false);
         if (charBudget <= 0) break;
       }
       return;
@@ -181,7 +187,7 @@ export function extractNormalizedElementText(rootNode, { maxLength = 320 } = {})
     }
   };
 
-  visit(rootNode);
+  visit(rootNode, true);
   if (!tokens.length) return '';
   const joined = tokens.join(' ').replace(/\s+([,.;:!?])/g, '$1');
   return craftTrimLine(redactSensitiveInlineText(joined), maxLength);

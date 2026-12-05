@@ -350,8 +350,8 @@ function estimateDotSize(dot, measured, isOnsite, opts = null) {
   const mw = Number(measured?.width);
   const mh = Number(measured?.height);
   const topOnsite = isOnsite && dot?.side === 'top';
-  const tightFit = isOnsite && dot?.fit === 'tight';
-  const compactFit = isOnsite && dot?.fit === 'compact';
+  const tightFit = isOnsite && (dot?.fit === 'tight' || dot?.fit === 'tight-compact');
+  const compactFit = isOnsite && (dot?.fit === 'compact' || dot?.fit === 'tight-compact');
   const tightH = Number(opts?.tightTopHeight) > 0 ? Math.ceil(Number(opts.tightTopHeight)) : AGENT_ONSITE_EDGE_LAYOUT.tightTopOnsiteHeight;
   const compactW = Number(opts?.compactWidth) > 0 ? Math.ceil(Number(opts.compactWidth)) : AGENT_ONSITE_EDGE_LAYOUT.compactOnsiteWidth;
   if (Number.isFinite(mw) && mw > 0 && Number.isFinite(mh) && mh > 0) {
@@ -965,6 +965,7 @@ export function layoutOnsiteEdgeDots(dots = [], {
 
     const topCandYs = [...new Set([minTopY, tightTopY, flushTopY])];
     const topClearCandYs = [...new Set([minTopY, tightTopY])];
+    const tightCandYs = [...new Set([tightTopY, flushTopY])];
     const searchTopHoriz = (entry, size, candYs = topCandYs) => {
       for (const gap of topCardGap > 0 ? [topCardGap, 0] : [0]) {
         for (const candY of candYs) {
@@ -980,6 +981,61 @@ export function layoutOnsiteEdgeDots(dots = [], {
           const candX = findFreeX(entry, candY, size, wLo, wHi, gap);
           if (candX !== null) return { x: candX, y: candY };
         }
+      }
+      return null;
+    };
+    const validTopFallback = (entry, x, y, size) => {
+      if (!validTop(entry, x, y, size)) return false;
+      const r = pillRectAt('top', x, y, size, true);
+      if (hitsDotsPool(entry, r, topEntries, dotGap, dotGap)) return false;
+      return true;
+    };
+    const findFreeXFallback = (entry, y, size, gap) => {
+      const halfW = Math.ceil(size.width / 2);
+      const spanLo = Math.max(edgePad, extraLo);
+      const spanHi = Math.min(Math.floor(vw - edgePad), extraHi);
+      const blocked = [];
+      for (const c of cardBoxes) {
+        if (bandOverlaps(c, y, y + size.height, true)) blocked.push([c.left - gap, c.right + gap]);
+      }
+      for (const b of [...topBoxes, ...leftBoxes, ...rightBoxes]) {
+        if (bandOverlaps(b, y, y + size.height, true)) blocked.push([b.left, b.right]);
+      }
+      if (dockBox && bandOverlaps(dockBox, y - dockGap, y + size.height + dockGap, true)) {
+        blocked.push([dockBox.left - dockGap, dockBox.right + dockGap]);
+      }
+      for (const other of [...topEntries, ...sideBlockDots, ...bottomEntries]) {
+        if (other === entry) continue;
+        const ro = entryRect(other);
+        if (bandOverlaps(ro, y - dotGap, y + size.height + dotGap, true)) {
+          blocked.push([ro.left - dotGap, ro.right + dotGap]);
+        }
+      }
+      return findNearestFree1D(entry.x, halfW, spanLo, spanHi, blocked, candX => validTopFallback(entry, candX, y, size));
+    };
+    const searchTopFallback2D = (entry, size) => {
+      const maxY = Math.floor(vh - edgePad - size.height);
+      if (maxY < flushTopY) return null;
+      const rawYs = [flushTopY, tightTopY, minTopY, maxY];
+      for (const b of [...cardBoxes, ...leftBoxes, ...rightBoxes, ...topBoxes]) {
+        rawYs.push(Math.ceil(b.bottom) + cardGap, Math.ceil(b.bottom));
+      }
+      if (dockBox) {
+        rawYs.push(
+          Math.floor(dockBox.top - dockGap - size.height),
+          Math.round(dockBox.top + (dockBox.height - size.height) / 2),
+        );
+      }
+      const candYs = [...new Set(rawYs.filter(y => Number.isFinite(y) && y >= flushTopY && y <= maxY))].sort((a, b) => a - b);
+      for (const gap of cardGap > 0 ? [cardGap, 0] : [0]) {
+        let best = null;
+        for (const candY of candYs) {
+          const candX = findFreeXFallback(entry, candY, size, gap);
+          if (candX === null) continue;
+          const score = (candY - flushTopY) * 2 + Math.abs(candX - entry.x);
+          if (!best || score < best.score) best = { x: candX, y: candY, score };
+        }
+        if (best) return { x: best.x, y: best.y };
       }
       return null;
     };
@@ -1041,33 +1097,42 @@ export function layoutOnsiteEdgeDots(dots = [], {
         }
       }
 
-      // Pass T3: tight vertical height in a narrow top gutter (e.g. 19px between rail=52 and card=71) keeping full agent name.
+      // Pass T3: tight vertical height (18px) in a narrow top gutter keeping full agent name (centered first, then horizontal slide).
       const tightH = Math.min(e.size.height, Math.ceil(tightTopHeight));
-      if (tightH < e.size.height && hit.every(c => c.top > railBottom)) {
-        const minCardTop = Math.min(...hit.map(c => Math.floor(c.top)));
-        const gutter = minCardTop - railBottom;
-        if (gutter >= tightH) {
-          const tightSize = { width: e.size.width, height: tightH };
-          let candY;
-          if (gutter >= tightH + 2) {
-            candY = Math.max(flushTopY, railBottom + Math.floor((gutter - tightH) / 2));
-          } else if (gutter >= tightH + 1) {
-            candY = Math.max(flushTopY, minCardTop - tightH - 1);
-          } else {
-            candY = flushTopY;
+      const tightSize = tightH < e.size.height ? { width: e.size.width, height: tightH } : null;
+      if (tightSize) {
+        if (hit.every(c => c.top > railBottom)) {
+          const minCardTop = Math.min(...hit.map(c => Math.floor(c.top)));
+          const gutter = minCardTop - railBottom;
+          if (gutter >= tightH) {
+            let candY;
+            if (gutter >= tightH + 2) {
+              candY = Math.max(flushTopY, railBottom + Math.floor((gutter - tightH) / 2));
+            } else if (gutter >= tightH + 1) {
+              candY = Math.max(flushTopY, minCardTop - tightH - 1);
+            } else {
+              candY = flushTopY;
+            }
+            if (validTop(e, e.x, candY, tightSize, 0)) {
+              applyFit(e, 'tight', tightSize);
+              e.y = candY;
+              continue;
+            }
           }
-          if (validTop(e, e.x, candY, tightSize, 0)) {
-            applyFit(e, 'tight', tightSize);
-            e.y = candY;
-            continue;
-          }
+        }
+        const horizTight = searchTopHoriz(e, tightSize, tightCandYs);
+        if (horizTight) {
+          applyFit(e, 'tight', tightSize);
+          e.x = horizTight.x;
+          e.y = horizTight.y;
+          continue;
         }
       }
 
-      // Pass T4: compact pill width in card-free top-left/top-right margin when vertical gutter is too small.
+      // Pass T4: compact pill width in card-free top-left/top-right margin (normal height first, then tight-compact).
       const compactW = Math.min(e.size.width, Math.ceil(compactWidth));
-      if (compactW < e.size.width) {
-        const compactSize = { width: compactW, height: e.size.height };
+      const compactSize = compactW < e.size.width ? { width: compactW, height: e.size.height } : null;
+      if (compactSize) {
         const horizCompact = searchTopHoriz(e, compactSize);
         if (horizCompact) {
           applyFit(e, 'compact', compactSize);
@@ -1076,10 +1141,46 @@ export function layoutOnsiteEdgeDots(dots = [], {
           continue;
         }
       }
+      const tightCompactSize = compactW < e.size.width && tightH < e.size.height
+        ? { width: compactW, height: tightH }
+        : null;
+      if (tightCompactSize) {
+        const horizTightCompact = searchTopHoriz(e, tightCompactSize, tightCandYs);
+        if (horizTightCompact) {
+          applyFit(e, 'tight-compact', tightCompactSize);
+          e.x = horizTightCompact.x;
+          e.y = horizTightCompact.y;
+          continue;
+        }
+      }
 
-      // Pass T5: card covers full viewport width right up to the top rail -> tuck cleanly below the top rail.
-      const fallbackY = Math.max(edgePad, railBottom ? railBottom + 2 : edgePad);
-      if (fallbackY < e.y && !hitsSiblingTop(e, e.x, fallbackY, e.size)) {
+      // Pass T4c: top gutter < 18px with no card-free slot in the top band -> nearest non-overlapping side/lower/bottom slot.
+      const fallbackTries = [
+        [null, e.size],
+        ...(tightSize ? [['tight', tightSize]] : []),
+        ...(compactSize ? [['compact', compactSize]] : []),
+        ...(tightCompactSize ? [['tight-compact', tightCompactSize]] : []),
+      ];
+      let placedFallback = false;
+      for (const [fitMode, sizeTry] of fallbackTries) {
+        const found = searchTopFallback2D(e, sizeTry);
+        if (found) {
+          if (fitMode) applyFit(e, fitMode, sizeTry);
+          e.x = found.x;
+          e.y = found.y;
+          placedFallback = true;
+          break;
+        }
+      }
+      if (placedFallback) continue;
+
+      // Pass T5: last resort when the entire viewport is covered with zero free space -> tuck below top rail with minimal height.
+      const lastSize = tightSize || e.size;
+      const fallbackY = Math.max(edgePad, railBottom ? railBottom + (tightSize ? 0 : 2) : edgePad);
+      if (tightSize && !hitsSiblingTop(e, e.x, fallbackY, lastSize)) {
+        applyFit(e, 'tight', lastSize);
+        e.y = fallbackY;
+      } else if (fallbackY < e.y && !hitsSiblingTop(e, e.x, fallbackY, e.size)) {
         e.y = fallbackY;
       }
     }
@@ -1112,7 +1213,7 @@ export function layoutOnsiteEdgeDots(dots = [], {
     const sideMaxX = Math.max(...sideEntries.map(e => entryRect(e).right));
     for (const t of topEntries) {
       const rt = entryRect(t);
-      if (bandOverlaps(rt, sideMinX, sideMaxX, false)) lo = Math.max(lo, Math.ceil(rt.bottom) + dotGap);
+      if (rt.top < (lo + hi) / 2 && bandOverlaps(rt, sideMinX, sideMaxX, false)) lo = Math.max(lo, Math.ceil(rt.bottom) + dotGap);
     }
     for (const b of bottomEntries) {
       const rb = entryRect(b);

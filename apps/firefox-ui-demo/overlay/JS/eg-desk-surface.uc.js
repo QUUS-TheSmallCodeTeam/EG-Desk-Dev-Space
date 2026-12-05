@@ -17317,11 +17317,11 @@
         if (dot.fit) {
           node.dataset.onsiteFit = dot.fit;
           const fitRect = node.getBoundingClientRect();
-          if (dot.fit === 'tight' && fitRect?.height > maxTightH) {
+          if ((dot.fit === 'tight' || dot.fit === 'tight-compact') && fitRect?.height > maxTightH) {
             maxTightH = Math.ceil(fitRect.height);
             needsSecondPass = true;
           }
-          if (dot.fit === 'compact' && fitRect?.width > maxCompactW) {
+          if ((dot.fit === 'compact' || dot.fit === 'tight-compact') && fitRect?.width > maxCompactW) {
             maxCompactW = Math.ceil(fitRect.width);
             needsSecondPass = true;
           }
