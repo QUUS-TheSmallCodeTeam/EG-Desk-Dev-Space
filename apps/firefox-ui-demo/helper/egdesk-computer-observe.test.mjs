@@ -225,7 +225,19 @@ test('screen_capture is closed for the decision model whatever the run permits',
 test('the host agent asks the helper for content only when made to, with validated integer arguments', async () => {
   assert.deepEqual([...HOST_AGENT_CONTENT_REQUESTS], ['capture', 'readElements'])
   const spawned = []
-  const mkAgent = options => createHostAgent({ executable: '/usr/bin/true', spawnDriver: (exe, args) => { spawned.push(args); throw new Error('no spawn in this test') }, ...options })
+  let sockSeq = 0
+  const mkAgent = options => createHostAgent({
+    executable: '/usr/bin/true',
+    makeSocketDirectory: () => {
+      const dir = `/tmp/egdesk-host-test-${++sockSeq}`
+      return { dir, socketPath: `${dir}/host.sock`, cleanup() {} }
+    },
+    setTimer: () => ({}),
+    clearTimer: () => {},
+    restart: { maxFailures: 1 },
+    spawnDriver: (exe, args) => { spawned.push(args); throw new Error('no spawn in this test') },
+    ...options,
+  })
   const plain = mkAgent({})
   await assert.rejects(plain.capture({ windowId: 1, pid: 2 }), { code: 'HOST_AGENT_INVALID_REQUEST' })
   assert.equal(plain.observesContent, false)
@@ -238,8 +250,8 @@ test('the host agent asks the helper for content only when made to, with validat
   // valid arguments reach the next check: the helper is not running
   await assert.rejects(content.capture({ windowId: 1, pid: 2, maxEdge: 800 }), { code: 'HOST_AGENT_NOT_READY' })
   await assert.rejects(content.readElements({ windowId: 1, pid: 2 }), { code: 'HOST_AGENT_NOT_READY' })
-  content.start().catch(() => {})
-  plain.start().catch(() => {})
+  await assert.rejects(content.start(), { code: 'HOST_AGENT_FAILED', lastCode: 'spawn-failed' })
+  await assert.rejects(plain.start(), { code: 'HOST_AGENT_FAILED', lastCode: 'spawn-failed' })
   assert.equal(spawned.length, 2)
   assert.equal(spawned[0].includes('--observe-content'), true, 'content agent starts the helper with --observe-content')
   assert.equal(spawned[1].includes('--observe-content'), false, 'the default agent does not')
