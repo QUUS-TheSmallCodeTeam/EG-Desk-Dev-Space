@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import * as Inspector from '../overlay/resources/EGDeskDebugInspector.sys.mjs';
 import * as MapV2 from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs';
 import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs';
@@ -996,5 +997,144 @@ test('W11 nested diagnostic fix leaves the pinned disabled drawer and bridge unc
       assert.equal(rt.api.openUnifiedDebugDrawer({ tab: 'diagnostics' }), false);
       assert.equal(rt.document.getElementById('egd-unified-debug-drawer'), null);
     }
-  } catch (error) { if (error?.code === 'EGUARD') return t.skip('git blocked by gate-d'); throw error; }
+  } catch (error) { if (isGuardError(error)) return t.skip('git blocked by gate-d'); throw error; }
+});
+
+test('W11 diagnosticErrorText blocks unsafe object keys across path, URL, email, KV, header, glued, and inline patterns', () => {
+  const hidden = Inspector.UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
+  const text = raw => Inspector.buildRecoveryBridgeDiagnostics({ diagnostics: { recentErrors: [{ message: raw }] } }).recentErrors[0].text;
+  const inlineKeyA = 'sk-' + 'a'.repeat(16);
+  const inlineKeyB = 'ghp_' + 'b'.repeat(16);
+  const inlineKeyC = 'AIza' + 'c'.repeat(14);
+  const overlongKey = 'k'.repeat(33);
+  const unsafeEntries = [
+    ['/Users/alice/private/.env', 'ETIMEDOUT'],
+    ['C:\\Users\\bob\\cookies.sqlite', 'ETIMEDOUT'],
+    ['https://alice:pw@internal.example/vault?a=1', 'ECONNRESET'],
+    ['alice@tenant.example', 'ETIMEDOUT'],
+    ['session_val=synthetic_peach', 'ETIMEDOUT'],
+    ['Authorization: Bearer synthetic_peach_99', 'ETIMEDOUT'],
+    ['Set-Cookie: sid=synthetic_plum; HttpOnly', 'ETIMEDOUT'],
+    ['X-Api-Key', 'ETIMEDOUT'],
+    ['mytoken', 'ETIMEDOUT'],
+    ['dbpassword', 'ETIMEDOUT'],
+    ['mysecret', 'ETIMEDOUT'],
+    ['sessioncookie', 'ETIMEDOUT'],
+    ['xapikey', 'ETIMEDOUT'],
+    ['usercredential', 'ETIMEDOUT'],
+    ['mykeychain', 'ETIMEDOUT'],
+    [inlineKeyA, 'ETIMEDOUT'],
+    [inlineKeyB, 'ETIMEDOUT'],
+    [inlineKeyC, 'ETIMEDOUT'],
+    [overlongKey, 'ETIMEDOUT'],
+    ['data-private', 'ETIMEDOUT'],
+  ];
+  const payload = Object.fromEntries([
+    ...unsafeEntries,
+    ['code', 'ETIMEDOUT synthetic hidden peach'],
+    ['http-status', 'Bridge timed out synthetic hidden plum'],
+    ['retry_after', 30],
+    ['nested', Object.fromEntries([...unsafeEntries.slice(0, 6), ['detail', 'ECONNRESET synthetic hidden']])],
+  ]);
+  for (const wire of [payload, JSON.stringify(payload), JSON.stringify(JSON.stringify(payload))]) {
+    const out = text(wire);
+    for (const [badKey] of unsafeEntries) {
+      assert.ok(!out.includes(badKey), `unsafe key must not leak: ${badKey}`);
+    }
+    assert.doesNotMatch(out, /alice|bob|synthetic|tenant\.example|internal\.example|Bearer|Set-Cookie|mytoken|dbpassword|mysecret|xapikey/);
+    assert.deepEqual(JSON.parse(out), {
+      code: 'ETIMEDOUT',
+      'http-status': 'timed out',
+      retry_after: 30,
+      nested: { detail: 'ECONNRESET' },
+    });
+  }
+  const onlyUnsafe = Object.fromEntries(unsafeEntries.slice(0, 8));
+  assert.equal(text(onlyUnsafe), '{}');
+  assert.equal(text(JSON.stringify(onlyUnsafe)), '{}');
+  assert.equal(text({ note: 'synthetic unknown' }), JSON.stringify({ note: hidden }));
+});
+
+test('W11 diagnosticErrorText masks Buffer, TypedArray, DataView, and ArrayBuffer without leaking raw bytes', () => {
+  const hidden = Inspector.UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
+  const diagText = raw => Inspector.buildRecoveryBridgeDiagnostics({ diagnostics: { recentErrors: [raw] } }).recentErrors[0].text;
+  const msgText = raw => Inspector.buildRecoveryBridgeDiagnostics({ diagnostics: { recentErrors: [{ message: raw }] } }).recentErrors[0].text;
+
+  const buf = Buffer.from('synthetic hidden peach');
+  const u8 = new Uint8Array([115, 101, 99, 114, 101, 116]);
+  const i32 = new Int32Array([42, 99]);
+  const ab = new ArrayBuffer(8);
+  const dv = new DataView(ab);
+  const crossU8 = vm.runInNewContext('new Uint8Array([65, 66, 67, 68])');
+  const crossAb = vm.runInNewContext('new ArrayBuffer(8)');
+
+  for (const bin of [buf, u8, i32, ab, dv, crossU8, crossAb]) {
+    assert.equal(diagText(bin), hidden);
+    assert.equal(msgText(bin), hidden);
+    const wrapped = msgText({ payload: bin, code: 'ETIMEDOUT synthetic hidden' });
+    assert.deepEqual(JSON.parse(wrapped), { payload: hidden, code: 'ETIMEDOUT' });
+    assert.doesNotMatch(wrapped, /115|101|99|65|66|synthetic/);
+  }
+  // JSON-serialized Node Buffer shape { type: 'Buffer', data: [...] } must also mask raw byte arrays
+  const jsonBuf = JSON.stringify({ payload: buf, code: 'ECONNRESET synthetic hidden' });
+  const jsonOut = msgText(jsonBuf);
+  assert.deepEqual(JSON.parse(jsonOut), { payload: hidden, code: 'ECONNRESET' });
+  assert.doesNotMatch(jsonOut, /115|101|99|synthetic/);
+});
+
+test('W11 diagnosticErrorText preserves Error and nested cause classification without collapsing to {}', () => {
+  const hidden = Inspector.UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
+  const diagText = raw => Inspector.buildRecoveryBridgeDiagnostics({ diagnostics: { recentErrors: [raw] } }).recentErrors[0].text;
+  const msgText = raw => Inspector.buildRecoveryBridgeDiagnostics({ diagnostics: { recentErrors: [{ message: raw }] } }).recentErrors[0].text;
+
+  const errTimeout = new Error('ETIMEDOUT synthetic hidden peach');
+  const errTimedOut = new TypeError('Bridge connection timed out synthetic hidden plum');
+  const errCodeOnly = Object.assign(new Error(''), { code: 'ECONNRESET' });
+  const errCodeFallback = Object.assign(new Error('synthetic hidden transport failure'), { code: 'ETIMEDOUT' });
+  const errNestedCause = new Error('outer synthetic hidden', { cause: new Error('ETIMEDOUT synthetic hidden') });
+  const errDeepCause = new Error('layer1 synthetic hidden', {
+    cause: new Error('layer2 synthetic hidden', { cause: new TypeError('socket timed out synthetic hidden') }),
+  });
+  const errUnknown = new Error('synthetic hidden unknown failure');
+  const errEmpty = new Error('');
+  const errBinCause = new Error('outer synthetic hidden', { cause: Buffer.from('synthetic hidden bytes') });
+  const crossErr = vm.runInNewContext('new Error("ETIMEDOUT synthetic hidden cross-realm")');
+  const crossNested = vm.runInNewContext('new Error("outer synthetic", { cause: new TypeError("ECONNRESET synthetic") })');
+  const cyclic = new Error('cyclic synthetic hidden');
+  cyclic.cause = cyclic;
+
+  for (const [err, expected] of [
+    [errTimeout, 'ETIMEDOUT'],
+    [errTimedOut, 'timed out'],
+    [errCodeOnly, 'ECONNRESET'],
+    [errCodeFallback, 'ETIMEDOUT'],
+    [errNestedCause, 'ETIMEDOUT'],
+    [errDeepCause, 'timed out'],
+    [errUnknown, hidden],
+    [errEmpty, hidden],
+    [errBinCause, hidden],
+    [crossErr, 'ETIMEDOUT'],
+    [crossNested, 'ECONNRESET'],
+    [cyclic, hidden],
+  ]) {
+    assert.equal(diagText(err), expected);
+    assert.equal(msgText(err), expected);
+    assert.doesNotMatch(msgText(err), /synthetic|\{\}/);
+  }
+
+  // Error nested inside a structured diagnostic object must classify instead of collapsing to {}
+  const objWithErr = {
+    cause: errNestedCause,
+    detail: errCodeOnly,
+    unknown: errUnknown,
+    cross: crossErr,
+  };
+  const out = msgText(objWithErr);
+  assert.deepEqual(JSON.parse(out), {
+    cause: 'ETIMEDOUT',
+    detail: 'ECONNRESET',
+    unknown: hidden,
+    cross: 'ETIMEDOUT',
+  });
+  assert.doesNotMatch(out, /synthetic|\{\}/);
 });
