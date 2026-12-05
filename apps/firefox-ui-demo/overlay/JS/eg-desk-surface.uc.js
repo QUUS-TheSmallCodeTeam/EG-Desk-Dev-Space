@@ -14791,6 +14791,7 @@
       }
       renderDetail();
       if (typeof focusViewQuietChromeOnResourceSnapshot === 'function') focusViewQuietChromeOnResourceSnapshot(gadget, snapshot); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
+      if (typeof progressiveDisclosureOnResourceSnapshot === 'function') progressiveDisclosureOnResourceSnapshot(gadget, snapshot); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     };
     const close = (restoreFocus = false) => {
       if (!opened) return;
@@ -17713,6 +17714,7 @@
   let zoomLandmarksLastLook = null;
   let zoomLandmarksUnloadBound = false;
   const zoomLandmarksInFlight = new Set();
+  const zoomLandmarksLastAttempt = new Map();
   const zoomLandmarksSensitiveUrls = new Map();
   const zoomLandmarksNavGen = new Map();
   const zoomLandmarksTrackedEntries = new Set();
@@ -17831,6 +17833,7 @@
     zoomLandmarksSensitiveUrls.clear();
     zoomLandmarksNavGen.clear();
     zoomLandmarksInFlight.clear();
+    zoomLandmarksLastAttempt.clear();
     zoomLandmarksCache?.clear?.();
   }
   function zoomLandmarksCleanupEntry(entry) {
@@ -17842,6 +17845,7 @@
       zoomLandmarksSensitiveUrls.delete(id);
       zoomLandmarksNavGen.delete(id);
       zoomLandmarksInFlight.delete(id);
+      zoomLandmarksLastAttempt.delete(id);
     }
   }
   function zoomLandmarksOnLocationChange(card, nextSpec = '') {
@@ -17849,6 +17853,7 @@
     const id = card?.id;
     if (!id) return;
     zoomLandmarksNavGen.set(id, (zoomLandmarksNavGen.get(id) || 0) + 1);
+    zoomLandmarksLastAttempt.delete(id);
     const purged = zoomLandmarksCache?.purge?.(id) === true;
     let wasSensitive = zoomLandmarksSensitiveUrls.delete(id);
     if (!wasSensitive) {
@@ -18027,8 +18032,18 @@
     if (typeof zoomTileRailCraftExtractSnippet === 'function') { const craftSnippet = zoomTileRailCraftExtractSnippet(body); if (craftSnippet !== null) return { kind, title, snippetText: craftSnippet }; } // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
     return { kind, title, snippetText: body?.textContent || '' };
   }
+  function zoomLandmarksIsEntryInView(entry) {
+    const r = entry?.rect;
+    if (!r || !Number.isFinite(r.x) || !Number.isFinite(r.y) || !Number.isFinite(r.width) || !Number.isFinite(r.height)) {
+      return entry?.inView !== false;
+    }
+    const vw = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : Infinity;
+    const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : Infinity;
+    return r.x + r.width >= 0 && r.y + r.height >= 0 && r.x <= vw && r.y <= vh;
+  }
   async function zoomLandmarksCaptureBrowser(entry, { immediate = false } = {}) {
     if (!zoomContentLandmarksOn() || !entry?.card?.isConnected || entry.kind !== 'browser') return false;
+    if (!immediate && entry.level === 'detail' && !zoomLandmarksIsEntryInView(entry)) return false;
     const card = entry.card;
     if (card._browserState?.loading === true || zoomLandmarksInFlight.has(card.id)
         || card.classList?.contains?.('egd-card-dragging')
@@ -18043,10 +18058,21 @@
       if (prePolicy.sensitive) zoomLandmarksSensitiveUrls.set(card.id, ctx.url);
       return false;
     }
+    const now = Date.now();
+    const minRefreshMs = mask.LANDMARK_THUMBNAIL_DEFAULTS.minRefreshMs;
+    const failureCooldownMs = minRefreshMs * 2;
     const existing = cache.get(card.id, ctx.url);
-    if (!immediate && existing && (Date.now() - existing.capturedAt) < mask.LANDMARK_THUMBNAIL_DEFAULTS.minRefreshMs) {
+    const lastAttempt = zoomLandmarksLastAttempt.get(card.id);
+    if (!immediate) {
+      if (existing && (now - existing.capturedAt) < minRefreshMs) return false;
+      if (lastAttempt && lastAttempt.url === ctx.url) {
+        const cooldown = lastAttempt.failed ? failureCooldownMs : minRefreshMs;
+        if ((now - lastAttempt.at) < cooldown) return false;
+      }
+    } else if (lastAttempt && lastAttempt.url === ctx.url && lastAttempt.failed && (now - lastAttempt.at) < minRefreshMs) {
       return false;
     }
+    zoomLandmarksLastAttempt.set(card.id, { at: now, url: ctx.url, failed: true });
     const browser = card._xulBrowser;
     const windowGlobal = browser?.browsingContext?.currentWindowGlobal;
     if (!windowGlobal || windowGlobal.isClosed === true || windowGlobal.isCurrentGlobal === false
@@ -18155,7 +18181,10 @@
           width: attempt.width,
           height: attempt.height,
         });
-        if (stored) state.refreshSemanticProjections?.();
+        if (stored) {
+          zoomLandmarksLastAttempt.set(card.id, { at: Date.now(), url: verifiedCtx.url, failed: false });
+          if (entry.level !== 'detail') state.refreshSemanticProjections?.();
+        }
         return stored;
       }
       return false;
@@ -18262,9 +18291,31 @@
     );
   }
   function zoomLandmarksBuildShell(model, layoutMode) {
-    const iconChild = model.kind === 'browser' && !model.sensitive && model.faviconUrl
-      ? el('img', { class: 'egd-landmark-favicon', src: model.faviconUrl, alt: '', draggable: 'false' })
-      : deskIcon(zoomLandmarksIconName(model));
+    let iconChild;
+    if (model.kind === 'browser' && !model.sensitive && model.faviconUrl) {
+      const img = el('img', {
+        class: 'egd-landmark-favicon',
+        src: model.faviconUrl,
+        alt: '',
+        draggable: 'false',
+        referrerpolicy: 'no-referrer',
+      });
+      const replaceWithFallback = () => {
+        const fallback = deskIcon(zoomLandmarksIconName(model));
+        if (typeof img.replaceWith === 'function') {
+          img.replaceWith(fallback);
+        } else if (img.parentNode) {
+          const parent = img.parentNode;
+          img.remove?.();
+          parent.appendChild?.(fallback);
+        }
+      };
+      if (typeof img.addEventListener === 'function') img.addEventListener('error', replaceWithFallback, { once: true });
+      else img.onerror = replaceWithFallback;
+      iconChild = img;
+    } else {
+      iconChild = deskIcon(zoomLandmarksIconName(model));
+    }
     const glyph = el('span', { class: 'egd-landmark-icon', 'aria-hidden': 'true' }, iconChild);
     if (layoutMode === 'marker') {
       return el('span', { class: 'egd-landmark-shell egd-landmark-shell-marker', data: { testid: `landmark-tile-${model.kind}` } },
@@ -18336,7 +18387,7 @@
       return;
     }
     if (entry?.proxy?.dataset?.egdLandmark === 'true') zoomLandmarksDetachProxy(entry);
-    if (entry?.kind === 'browser') void zoomLandmarksCaptureBrowser(entry, { immediate: false });
+    if (entry?.kind === 'browser' && zoomLandmarksIsEntryInView(entry)) void zoomLandmarksCaptureBrowser(entry, { immediate: false });
   }
   function zoomLandmarksSensitiveSafeAria(entry) {
     if (!zoomContentLandmarksOn() || !entry?.card || entry.kind !== 'browser') return null;
@@ -18622,6 +18673,10 @@
   let progressiveDisclosureLookObserver = null;
   let progressiveDisclosureLastLook = null;
   let progressiveDisclosureLastBridgeState = null;
+  let progressiveDisclosureUpgradeEligible = null;
+  let progressiveDisclosureSessionDeskCounted = false;
+  let progressiveDisclosureMinimapTagged = false;
+  const progressiveDisclosureChipRefs = new WeakMap();
 
   function progressiveDisclosureModule() {
     if (!progressiveDisclosureMod) {
@@ -18667,8 +18722,86 @@
     }
   }
   function progressiveDisclosureEnsureState(mod) {
-    if (!progressiveDisclosureState) progressiveDisclosureState = progressiveDisclosureReadPref(mod);
+    if (!progressiveDisclosureState) {
+      if (progressiveDisclosureUpgradeEligible === null) {
+        try {
+          const prefs = servicesRef()?.prefs;
+          progressiveDisclosureUpgradeEligible = Boolean(prefs) && !prefs.prefHasUserValue(mod.PROGRESSIVE_DISCLOSURE_PREF);
+        } catch {
+          progressiveDisclosureUpgradeEligible = false;
+        }
+      }
+      progressiveDisclosureState = progressiveDisclosureReadPref(mod);
+    }
     return progressiveDisclosureState;
+  }
+  function progressiveDisclosureReadRawPref(key) {
+    try {
+      const prefs = servicesRef()?.prefs;
+      if (!prefs || !prefs.prefHasUserValue(key)) return null;
+      return prefs.getStringPref(key, '');
+    } catch {
+      return null;
+    }
+  }
+  function progressiveDisclosureIsUntouchedInitialBrowserCard(card) {
+    if (!card || state.surface?.initialBrowserFocus !== true) return false;
+    if (!card.classList?.contains?.('egd-browser-card')) return false;
+    const isInitialId = Boolean(state.surface?.browserCardId && card.id === state.surface.browserCardId);
+    const hasFirstUseAddr = Boolean(card.querySelector?.('[data-testid="first-use-address"]'));
+    if (!isInitialId && !hasFirstUseAddr) return false;
+    const uri = String(card._browserState?.uri || '').trim();
+    const startUri = typeof EGDESK_START_URI === 'string' ? EGDESK_START_URI : 'chrome://userchrome/content/egdesk-start.html';
+    return !uri || uri === 'about:blank' || uri === startUri || uri === 'https://duckduckgo.com';
+  }
+  function progressiveDisclosureDetectExistingProfile(counts) {
+    if (progressiveDisclosureUpgradeEligible !== true) return false;
+    try {
+      if (counts && (counts.chatTurnCount > 0 || counts.memoryEventCount > 0)) return true;
+      if (state.agenda?.hasSavedState === true) return true;
+      if (state.boards?.projections && Object.keys(state.boards.projections).length > 0) return true;
+      const agendaKey = typeof AGENDA_STORAGE_PREF === 'string' ? AGENDA_STORAGE_PREF : 'egdesk.agendaState.v1';
+      const rawAgenda = progressiveDisclosureReadRawPref(agendaKey);
+      if (typeof rawAgenda === 'string' && rawAgenda.trim()) return true;
+      const lifecycleKey = typeof SURFACE_LIFECYCLE_PREF === 'string' ? SURFACE_LIFECYCLE_PREF : 'egdesk.surfaceLifecycle.v1';
+      const rawLifecycle = progressiveDisclosureReadRawPref(lifecycleKey);
+      if (typeof rawLifecycle === 'string' && rawLifecycle.trim()) {
+        try {
+          const parsedLifecycle = JSON.parse(rawLifecycle);
+          if (parsedLifecycle && parsedLifecycle.mode !== 'browser') return true;
+        } catch {
+          return true;
+        }
+      }
+      const deskKey = typeof DESK_SESSION_PREF === 'string' ? DESK_SESSION_PREF : 'egdesk.deskSession.v1';
+      const rawDesk = progressiveDisclosureReadRawPref(deskKey);
+      if (typeof rawDesk === 'string' && rawDesk.trim()) {
+        try {
+          const parsedDesk = JSON.parse(rawDesk);
+          if (parsedDesk && typeof parsedDesk === 'object') {
+            if (parsedDesk.surface?.initialBrowserFocus === false) return true;
+            if (Array.isArray(parsedDesk.boards) && parsedDesk.boards.length > 0) return true;
+            if (Array.isArray(parsedDesk.memos) && parsedDesk.memos.length > 0) return true;
+            if (Array.isArray(parsedDesk.cards)) {
+              const initId = parsedDesk.surface?.browserCardId;
+              const initFocus = parsedDesk.surface?.initialBrowserFocus === true;
+              const nonInitial = parsedDesk.cards.some(c => c && !(initFocus && c.type === 'browser' && c.id === initId));
+              if (nonInitial) return true;
+            }
+          }
+        } catch { /* ignore broken json */ }
+      }
+    } catch { /* ignore */ }
+    return false;
+  }
+  function progressiveDisclosureSyncRovingBars() {
+    if (typeof syncRovingGroupsWithin !== 'function') return;
+    try {
+      for (const barId of ['egd-dock', 'egd-desk-rail']) {
+        const bar = document.getElementById?.(barId);
+        if (bar) syncRovingGroupsWithin(bar);
+      }
+    } catch { /* display only */ }
   }
   function progressiveDisclosureApplyRoot(mod, active) {
     try {
@@ -18689,6 +18822,7 @@
         if (value == null) root.removeAttribute(name);
         else root.setAttribute(name, value);
       }
+      progressiveDisclosureSyncRovingBars();
       return disclosure;
     } catch {
       return null;
@@ -18699,14 +18833,21 @@
       const cards = typeof document?.querySelectorAll === 'function'
         ? Array.from(document.querySelectorAll('.egd-canvas-card'))
         : [];
-      const hasTerminalOrIde = cards.some(card => card?.classList?.contains?.('egd-terminal-card'));
-      const hasOntologyCard = cards.some(card => card?.classList?.contains?.('egd-ontology-card'));
+      const countedCards = cards.filter(card => !progressiveDisclosureIsUntouchedInitialBrowserCard(card));
+      const hasTerminalOrIde = countedCards.some(card => card?.classList?.contains?.('egd-terminal-card'));
+      const hasOntologyCard = countedCards.some(card => card?.classList?.contains?.('egd-ontology-card'));
       const engines = bridgeState?.engines ?? state.codex?.engines ?? null;
       const threads = bridgeState?.threads ?? state.codex?.threads ?? [];
-      const { chatTurnCount, memoryEventCount } = mod.countThreadsTurns(threads);
+      const counts = mod.countThreadsTurns(threads);
+      const { chatTurnCount, memoryEventCount } = counts;
+      const deskVisible = state.surface?.initialBrowserFocus === false;
+      const existingProfile = progressiveDisclosureDetectExistingProfile(counts);
+      const deskSessionEntry = deskVisible && !progressiveDisclosureSessionDeskCounted;
       return {
-        deskVisible: state.surface?.initialBrowserFocus === false,
-        cardCount: cards.length,
+        deskVisible,
+        deskSessionEntry,
+        existingProfile,
+        cardCount: countedCards.length,
         chatTurnCount,
         memoryEventCount,
         readyEngineCount: mod.countReadyEngines(engines),
@@ -18854,6 +18995,8 @@
     const mod = progressiveDisclosureModule();
     if (!mod) return null;
     try {
+      if (signal !== 'engines_synced') progressiveDisclosureUpgradeEligible = false;
+      if (signal === 'desk_entered') progressiveDisclosureSessionDeskCounted = true;
       const prev = progressiveDisclosureEnsureState(mod);
       const prevDisclosure = mod.evaluateDisclosure(prev); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
       const next = mod.recordProgressiveSignal(prev, signal, payload);
@@ -18877,7 +19020,11 @@
     return progressiveDisclosureOnSignal('engines_synced', { readyCount: mod.countReadyEngines(engines) });
   }
   function progressiveDisclosureMarkEngineChip(chip, thread, codex) {
-    if (!progressiveDisclosureOn() || !chip) return chip;
+    if (!chip) return chip;
+    if (progressiveDisclosureCap === true) {
+      progressiveDisclosureChipRefs.set(chip, { threadId: thread?.id || null, thread: thread || null });
+    }
+    if (!progressiveDisclosureOn()) return chip;
     const mod = progressiveDisclosureModule();
     if (!mod || typeof mod.isEngineChipErrorState !== 'function') return chip;
     try {
@@ -18893,6 +19040,109 @@
       }
     } catch { /* display only */ }
     return chip;
+  }
+  function progressiveDisclosureSyncMountedEngineChips(active) {
+    if (typeof document?.querySelectorAll !== 'function') return;
+    try {
+      const chips = Array.from(document.querySelectorAll('.egd-codex-engine-chip'));
+      if (!chips.length) return;
+      const threads = Array.isArray(state.codex?.threads) ? state.codex.threads : [];
+      for (const chip of chips) {
+        if (!active) {
+          if (chip.hasAttribute?.('data-egd-engine-error')) chip.removeAttribute('data-egd-engine-error');
+          continue;
+        }
+        const meta = progressiveDisclosureChipRefs.get(chip) || null;
+        let thread = (meta?.threadId && threads.find(t => t?.id === meta.threadId)) || meta?.thread || null;
+        if (!thread) {
+          const card = chip.closest?.('.egd-chat-card, .egd-codex-panel');
+          const tid = card?.dataset?.threadId || state.codex?.activeThreadId || null;
+          thread = (tid && threads.find(t => t?.id === tid))
+            || { engineId: chip.dataset?.engine || chip.getAttribute?.('data-engine') || null };
+        }
+        progressiveDisclosureMarkEngineChip(chip, thread, state.codex);
+      }
+    } catch { /* display only */ }
+  }
+  function progressiveDisclosureFindMinimapButton() {
+    try {
+      const marked = document.querySelector?.('#egd-desk-rail .egd-rail-icon[data-egd-pd-tool="minimap"], #egd-desk-rail .egd-rail-minimap-btn');
+      if (marked) return marked;
+      const deskMenuBtn = document.getElementById?.('egd-desk-menu-open');
+      const prev = deskMenuBtn?.previousElementSibling;
+      if (prev && prev.classList?.contains?.('egd-rail-icon')
+          && !prev.classList?.contains?.('egd-rail-close-agenda-btn')
+          && !prev.classList?.contains?.('egd-rail-restore-btn')) {
+        return prev;
+      }
+      if (typeof toggleDeskMinimap === 'function' && typeof document.querySelectorAll === 'function') {
+        const icons = Array.from(document.querySelectorAll('#egd-desk-rail .egd-rail-icon'));
+        const byHandler = icons.find(btn => btn?.onclick === toggleDeskMinimap);
+        if (byHandler) return byHandler;
+      }
+    } catch { /* display only */ }
+    return null;
+  }
+  function progressiveDisclosureSyncMinimapTag(mod, active) {
+    try {
+      const toolAttr = mod?.PROGRESSIVE_TOOL_ATTR || 'data-egd-pd-tool';
+      const btn = progressiveDisclosureFindMinimapButton();
+      if (!btn) return;
+      if (active) {
+        if (btn.getAttribute?.(toolAttr) !== 'minimap') {
+          btn.setAttribute?.(toolAttr, 'minimap');
+          progressiveDisclosureMinimapTagged = true;
+        }
+      } else if (progressiveDisclosureMinimapTagged) {
+        progressiveDisclosureMinimapTagged = false;
+        const w12On = typeof firstRunCalmOn === 'function' && firstRunCalmOn();
+        if (!w12On && btn.getAttribute?.(toolAttr) === 'minimap') btn.removeAttribute?.(toolAttr);
+      }
+    } catch { /* display only */ }
+  }
+  function progressiveDisclosureSyncResourceAlert(gadget = null, snapshot = undefined) {
+    try {
+      const target = gadget || document.querySelector?.('#egd-desk-rail .egd-resource-gadget');
+      if (!target) return null;
+      if (!progressiveDisclosureOn()) {
+        if (target.dataset?.egdPdResourceAlert === 'true') {
+          delete target.dataset.egdPdResourceAlert;
+          const w14On = typeof focusViewQuietChromeOn === 'function' && focusViewQuietChromeOn();
+          if (!w14On) {
+            delete target.dataset.egdResourceAlert;
+            delete target.dataset.egdResourceSeverity;
+          }
+        }
+        return null;
+      }
+      const snap = snapshot !== undefined ? snapshot : (typeof target._getSnapshot === 'function' ? target._getSnapshot() : null);
+      if (typeof SurfaceState === 'undefined' || typeof SurfaceState?.classifyResourceGadgetAlert !== 'function') return null;
+      const result = SurfaceState.classifyResourceGadgetAlert(snap);
+      if (result?.alert) {
+        target.dataset.egdResourceAlert = 'true';
+        target.dataset.egdResourceSeverity = result.severity;
+        target.dataset.egdPdResourceAlert = 'true';
+      } else if (target.dataset?.egdPdResourceAlert === 'true') {
+        delete target.dataset.egdPdResourceAlert;
+        const w14On = typeof focusViewQuietChromeOn === 'function' && focusViewQuietChromeOn();
+        if (!w14On) {
+          delete target.dataset.egdResourceAlert;
+          delete target.dataset.egdResourceSeverity;
+        }
+      }
+      return result;
+    } catch {
+      return null;
+    }
+  }
+  function progressiveDisclosureOnResourceSnapshot(gadget, snapshot) {
+    if (!progressiveDisclosureOn() || !gadget) return null;
+    return progressiveDisclosureSyncResourceAlert(gadget, snapshot);
+  }
+  function progressiveDisclosureOnLocalHistoryReady() {
+    if (!progressiveDisclosureOn()) return null;
+    syncProgressiveDisclosureActive(progressiveDisclosureLastBridgeState);
+    return true;
   }
   function progressiveDisclosureNoteMemoryEvent(key) {
     if (!progressiveDisclosureOn()) return null;
@@ -18975,6 +19225,9 @@
     progressiveDisclosureSyncDebugListener(false);
     progressiveDisclosureMemorySeen.clear();
     progressiveDisclosureLastBridgeState = null;
+    progressiveDisclosureSessionDeskCounted = false;
+    progressiveDisclosureMinimapTagged = false;
+    progressiveDisclosureUpgradeEligible = null;
   }
   function progressiveDisclosureSyncDebugListener(active) {
     if (typeof document?.addEventListener !== 'function') return;
@@ -18994,19 +19247,28 @@
     if (active && mod) {
       progressiveDisclosureSyncDebugListener(true);
       const prev = progressiveDisclosureEnsureState(mod);
-      const merged = mod.mergePassiveProgressiveState(prev, progressiveDisclosureCollectSnapshot(mod, bridgeState));
+      const snap = progressiveDisclosureCollectSnapshot(mod, bridgeState);
+      const merged = mod.mergePassiveProgressiveState(prev, snap);
+      if (snap?.deskVisible) progressiveDisclosureSessionDeskCounted = true;
+      if (snap?.existingProfile) progressiveDisclosureUpgradeEligible = false;
       if (JSON.stringify(merged) !== JSON.stringify(prev)) {
         progressiveDisclosureState = merged;
         progressiveDisclosureWritePref(mod, merged);
       }
       if (bridgeState?.engines) progressiveDisclosureSyncEngines(bridgeState.engines);
+      progressiveDisclosureSyncMinimapTag(mod, true);
       progressiveDisclosureApplyRoot(mod, true);
       if (typeof firstRunCalmSeedDisclosure === 'function') firstRunCalmSeedDisclosure(mod.evaluateDisclosure(progressiveDisclosureEnsureState(mod))); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
       progressiveDisclosureSyncRecoveryAttention();
+      progressiveDisclosureSyncResourceAlert();
+      progressiveDisclosureSyncMountedEngineChips(true);
       const menu = document.getElementById('egd-dock-menu');
-      if (menu) progressiveDisclosureSyncDockMenu(menu);
+      if (menu) progressiveDisclosureMountDockMenu(menu);
     } else {
       progressiveDisclosureSyncDebugListener(false);
+      progressiveDisclosureSyncMinimapTag(mod, false);
+      progressiveDisclosureSyncResourceAlert();
+      progressiveDisclosureSyncMountedEngineChips(false);
       if (document.documentElement?.classList?.contains?.(PROGRESSIVE_DISCLOSURE_ROOT_CLASS)
           || document.documentElement?.hasAttribute?.('data-egd-pd')) {
         progressiveDisclosureApplyRoot(mod, false);
@@ -26250,7 +26512,7 @@
     let detachBrowserToolTransport = null;
     let browserTransportAbort = null;
 
-    const clearBrowserToolTransport = ({ revoke = false } = {}) => {
+    const clearBrowserToolTransport = ({ revoke = false, preserveAntigravity = false } = {}) => {
       // L54: a lost transport/run never leaves a card locked (no-op unless the flag made card._cardLease).
       for (const card of (globalThis.document?.querySelectorAll('.egd-browser-card') || [])) card._cardLease?.reset('transport');
       if (revoke) for (const card of (globalThis.document?.querySelectorAll('.egd-browser-card[data-egd-task-working]') || [])) card._browserTaskActivity?.(null);
@@ -26262,13 +26524,38 @@
       browserTransportId = null;
       browserTransportSource = null;
       if (revoke && hadTransport) {
-        browserToolAuthorityEpoch++;
-        browserToolFixtureLastAction = null;
-        browserToolFixtureAuthorizationByCard.clear();
-        browserToolRunBindings.clear();
-        browserToolPendingBindings.clear();
-        browserToolActionLeases.clear();
-        browserToolUserSelections.clear();
+        if (preserveAntigravity && typeof ChatState.antigravityLiveBrowserCapable === 'function' && ChatState.antigravityLiveBrowserCapable(state.codex?.engines)) { // EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE (default off)
+          const agyThreads = new Set((state.codex.threads || []).filter(t => t?.engineId === 'antigravity').map(ChatState.clientThreadBinding).filter(Boolean));
+          const isAgyKey = k => typeof ChatState.isKnownAntigravityLiveAccountKey === 'function' && ChatState.isKnownAntigravityLiveAccountKey(k, state.codex);
+          browserToolFixtureLastAction = null;
+          browserToolFixtureAuthorizationByCard.clear();
+          for (const [k, bound] of [...browserToolRunBindings]) {
+            if (!isAgyKey(bound?.binding?.engineAccountKey) && !agyThreads.has(bound?.clientThreadId)) browserToolRunBindings.delete(k);
+          }
+          for (const [k, pending] of [...browserToolPendingBindings]) {
+            if (!agyThreads.has(pending?.clientThreadId)) browserToolPendingBindings.delete(k);
+          }
+          for (const [tok, sel] of [...browserToolUserSelections]) {
+            if (!isAgyKey(sel?.engineAccountKey) && !agyThreads.has(sel?.threadId)) browserToolUserSelections.delete(tok);
+          }
+          for (const [lid, lease] of [...browserToolActionLeases]) {
+            if (!browserToolRunBindings.has(lease?.key)) browserToolActionLeases.delete(lid);
+          }
+          for (const thread of (state.codex.threads || [])) {
+            if (thread?.engineId !== 'antigravity') revokeBrowserToolGrants({ clientThreadId: ChatState.clientThreadBinding(thread) });
+          }
+          if (browserToolRunBindings.size === 0 && browserToolPendingBindings.size === 0 && browserToolUserSelections.size === 0) {
+            browserToolAuthorityEpoch++;
+          }
+        } else {
+          browserToolAuthorityEpoch++;
+          browserToolFixtureLastAction = null;
+          browserToolFixtureAuthorizationByCard.clear();
+          browserToolRunBindings.clear();
+          browserToolPendingBindings.clear();
+          browserToolActionLeases.clear();
+          browserToolUserSelections.clear();
+        }
         state.codex.threads = state.codex.threads.map(thread => ({ ...thread,
           inputSources: (thread.inputSources || []).map(input => input.kind === 'browser' &&
             input.browserToolPermission === 'interact'
@@ -26860,7 +27147,7 @@
         resumedNativeBindings.clear();
         state.codex.threads = state.codex.threads.map(thread => isNonCodex(thread.engineId) || otherProfileRooms.has(thread.id) ? thread
           : { ...ChatState.detachNativeThread(thread, state.codex.codexAccountKey, chatBindingNonce()), updatedAt: Date.now() });
-        clearBrowserToolTransport({ revoke: true });
+        clearBrowserToolTransport({ revoke: true, preserveAntigravity: typeof ChatState.antigravityLiveBrowserCapable === 'function' && ChatState.antigravityLiveBrowserCapable(state.codex?.engines) }); // EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE (default off)
         streamReady = false;
         try { source?.close(); } catch {}
         source = null;
@@ -27358,6 +27645,7 @@
           localAutoRetryEligible = false;
           if (localRetryTimer) { window.clearTimeout(localRetryTimer); localRetryTimer = null; }
           emit();
+          if (typeof progressiveDisclosureOnLocalHistoryReady === 'function') progressiveDisclosureOnLocalHistoryReady(); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
           return true;
         } catch (error) {
           if (error.status === 404 && stage === 'list') {
@@ -35651,7 +35939,10 @@
   function browserToolRoomKeyFor(clientThreadId) {
     if (typeof clientThreadId !== 'string' || !clientThreadId) return undefined;
     const thread = state.codex?.threads?.find(item => ChatState.clientThreadBinding(item) === clientThreadId);
-    return thread ? (ChatState.roomAccountScope(thread, state.codex).accountKey || null) : undefined;
+    if (!thread) return undefined;
+    const agyKey = typeof ChatState.antigravityLiveRoomAccountKey === 'function' ? ChatState.antigravityLiveRoomAccountKey(thread, state.codex) : null; // EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE (default off)
+    if (agyKey) return agyKey; // EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE (default off)
+    return ChatState.roomAccountScope(thread, state.codex).accountKey || null;
   }
   const browserToolRoomKeyOf = binding => (binding && browserToolBindingRooms.has(binding) ? browserToolRoomKeyFor(browserToolBindingRooms.get(binding)) : undefined);
   const browserToolPendingBindings = new Map();
@@ -35798,7 +36089,8 @@
     if (!card?.isConnected || !card.classList?.contains('egd-browser-card')) return null;
     let current = null;
     // L1 c25: for a room on an Agent profile the grant carries THAT account (the attach-time default-account fact is not the room's); default rooms compare as before
-    const onSlot = ChatState.roomAccountScope(thread, state.codex).slot === true;
+    const onSlot = ChatState.roomAccountScope(thread, state.codex).slot === true
+      || Boolean(typeof ChatState.antigravityLiveRoomAccountKey === 'function' && ChatState.antigravityLiveRoomAccountKey(thread, state.codex)); // EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE (default off)
     try {
       current = card._browserControls?.toolBinding?.(browserToolRoomKeyFor(clientThreadId));
       if (!current || !browserToolSameUrl(current.url, source.sourceRef.uri) ||
@@ -36462,7 +36754,8 @@
         browserToolBindingRooms.set(current, request.clientThreadId);
         const selectedByUser = browserToolUserSelections.get(selection?.selectionToken);
         if (browserToolRunBindings.has(key)) throw new Error('Browser run is already bound');
-        if (!ChatState.knownCodexAccountKey(current.engineAccountKey)) throw new Error('Current Engine account is unverified');
+        const agyKnownAccount = typeof ChatState.isKnownAntigravityLiveAccountKey === 'function' && ChatState.isKnownAntigravityLiveAccountKey(current.engineAccountKey, state.codex); // EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE (default off)
+        if (!ChatState.knownCodexAccountKey(current.engineAccountKey) && !agyKnownAccount) throw new Error('Current Engine account is unverified');
         if (!selection || selection.cardId !== card.id || selection.profileId !== current.profileId ||
             selection.accountId !== current.accountId || !browserToolSameUrl(selection.selectedUrl, current.url) ||
             selection.cardEpoch !== current.cardEpoch || selection.userContextId !== current.userContextId ||
@@ -43915,6 +44208,7 @@
     anchor.setAttribute('aria-expanded', 'true');
     deskMenu = menu;
     if (typeof firstRunCalmUnlockToolAction === 'function') firstRunCalmUnlockToolAction('desk-menu'); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
+    if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('debug_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     items[0].focus();
     return menu;
   }
@@ -44243,6 +44537,7 @@
   // The rail '복구 기록': the store's list when it is ready, otherwise the earlier notice.
   function openDeskRecoveryEntry() {
     if (typeof firstRunCalmUnlockToolAction === 'function') firstRunCalmUnlockToolAction('recovery'); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
+    if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('debug_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     if (deskStoreSync().status().ready) return openDeskHistoryPanel();
     renderDeskRecoveryNotice(true);
     return null;

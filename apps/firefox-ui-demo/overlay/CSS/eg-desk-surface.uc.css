@@ -14615,7 +14615,8 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-dock-menu .egd-dock-menu-item[data-id="ide"],
 :root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-dock-menu .egd-dock-menu-tools,
 :root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-dock-menu .egd-pd-draw-section,
-:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-desk-rail .egd-rail-icon[aria-label="미니맵"] {
+:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-desk-rail .egd-rail-icon[data-egd-pd-tool="minimap"],
+:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-desk-rail .egd-rail-minimap-btn {
   display: none;
 }
 
@@ -14630,7 +14631,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 
 /* Group 4: diagnosticsDebug (Resource telemetry, idle Desk/Recovery menus, Ontology debug view button) */
-:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-debug="0"] #egd-desk-rail .egd-resource-gadget,
+:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-debug="0"] #egd-desk-rail .egd-resource-gadget:not([data-egd-resource-alert="true"], [data-egd-attention="true"], [data-egd-resource-severity="warning"], [data-egd-resource-severity="error"], [data-egd-resource-severity="critical"], [data-state="warn"], [data-state="warning"], [data-state="error"], [data-state="critical"], :has([aria-expanded="true"])),
 :root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-debug="0"] #egd-desk-rail #egd-desk-menu-open:not([aria-expanded="true"]),
 :root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-debug="0"] #egd-desk-rail #egd-recovery-open:not([data-egd-attention="true"]),
 :root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-debug="0"] .egd-ontology-human-debug-btn:not([aria-pressed="true"]) {

@@ -652,9 +652,9 @@ test('S11-polish unit: isEngineChipErrorState detects P7 engine error/warning/lo
   };
   assert.equal(PD.isEngineChipErrorState({ id: 't1', engineId: 'codex' }, healthyCodex, { engineId: 'codex', ready: true, reason: null }), false);
 
-  // Healthy Antigravity even when Codex is logged out / disconnected -> false
+  // Healthy Antigravity even when Codex is logged out (while bridge stays connected) -> false
   const healthyAgy = {
-    connected: false,
+    connected: true,
     authStatus: { isLoggedIn: false },
     engines: [
       { id: 'codex', status: 'loginRequired', installed: true },
@@ -662,6 +662,8 @@ test('S11-polish unit: isEngineChipErrorState detects P7 engine error/warning/lo
     ],
   };
   assert.equal(PD.isEngineChipErrorState({ id: 't2', engineId: 'antigravity' }, healthyAgy, { engineId: 'antigravity', ready: true, reason: null }), false);
+  // Bridge disconnected (connected === false) triggers P7 error state for non-Codex engines too
+  assert.equal(PD.isEngineChipErrorState({ id: 't2', engineId: 'antigravity' }, { ...healthyAgy, connected: false }, { engineId: 'antigravity', ready: true, reason: null }), true);
 
   // P7 factual error / warning / login-required / disconnected states -> true
   assert.equal(PD.isEngineChipErrorState({ id: 't1', engineId: 'codex' }, { ...healthyCodex, authStatus: { isLoggedIn: false } }), true);

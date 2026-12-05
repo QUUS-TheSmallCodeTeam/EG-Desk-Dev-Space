@@ -109,12 +109,21 @@ function cardSecurityPolicy(card, screen = null) {
   const rt = plainObject(card?.runtimeState) ? card.runtimeState : null
   const src = plainObject(card?.sourceRef) ? card.sourceRef : null
   const ident = plainObject(card?.browserToolIdentity) ? card.browserToolIdentity : null
+  const cardBrowserIdent = plainObject(card?.browserIdentity) ? card.browserIdentity : null
+  const rtBrowserIdent = plainObject(rt?.browserIdentity) ? rt.browserIdentity : null
+  const screenBrowserIdent = plainObject(screen?.browserIdentity) ? screen.browserIdentity : null
   const privateBrowsing = card?.privateBrowsing === true
     || rt?.privateBrowsing === true
+    || cardBrowserIdent?.privateBrowsing === true
+    || rtBrowserIdent?.privateBrowsing === true
+    || screenBrowserIdent?.privateBrowsing === true
     || Number(card?.privateBrowsingId) > 0
     || Number(rt?.privateBrowsingId) > 0
     || Number(src?.privateBrowsingId) > 0
     || Number(ident?.privateBrowsingId) > 0
+    || Number(cardBrowserIdent?.privateBrowsingId) > 0
+    || Number(rtBrowserIdent?.privateBrowsingId) > 0
+    || Number(screenBrowserIdent?.privateBrowsingId) > 0
     || screen?.privateBrowsing === true
     || Number(screen?.privateBrowsingId) > 0
   const userExcluded = card?.userExcluded === true

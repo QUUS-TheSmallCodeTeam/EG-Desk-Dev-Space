@@ -1,5 +1,5 @@
 // u4 (U19): the send plan for Browser Cards on a Claude conversation lives in its own lane module; re-exported here because the surface reaches the chat modules through ChatState
-export { antigravityLiveBrowserCapable, claudeBrowserCapable, claudeBrowserMixedCapable, claudeBrowserSendPlan, claudeKeptInputs } from './EGDeskClaudeBrowserSend.sys.mjs'
+export { ANTIGRAVITY_LIVE_OWNER_KEY, antigravityLiveBrowserCapable, antigravityLiveRoomAccountKey, claudeBrowserCapable, claudeBrowserMixedCapable, claudeBrowserSendPlan, claudeKeptInputs, isKnownAntigravityLiveAccountKey } from './EGDeskClaudeBrowserSend.sys.mjs'
 // a1 (L1): a run keeps the steps of its Browser tasks (who did what); the surface draws them (EGDeskBrowserStepsView.sys.mjs)
 import { addBrowserStep, BROWSER_STEP_CHAT_EVENT } from './EGDeskBrowserStepsView.sys.mjs'
 // Pure reducer for the additive Codex chat protocol v2.

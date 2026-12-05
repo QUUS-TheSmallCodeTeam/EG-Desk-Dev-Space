@@ -38,13 +38,19 @@ function sourceSecurityPolicy(source) {
   const ident = plainObject(source?.browserToolIdentity) ? source.browserToolIdentity : null
   const ref = plainObject(source?.sourceRef) ? source.sourceRef : null
   const rt = plainObject(source?.runtimeState) ? source.runtimeState : null
+  const srcBrowserIdent = plainObject(source?.browserIdentity) ? source.browserIdentity : null
+  const rtBrowserIdent = plainObject(rt?.browserIdentity) ? rt.browserIdentity : null
   return {
     privateBrowsing: source?.privateBrowsing === true
       || rt?.privateBrowsing === true
+      || srcBrowserIdent?.privateBrowsing === true
+      || rtBrowserIdent?.privateBrowsing === true
       || Number(source?.privateBrowsingId) > 0
       || Number(rt?.privateBrowsingId) > 0
       || Number(ref?.privateBrowsingId) > 0
-      || Number(ident?.privateBrowsingId) > 0,
+      || Number(ident?.privateBrowsingId) > 0
+      || Number(srcBrowserIdent?.privateBrowsingId) > 0
+      || Number(rtBrowserIdent?.privateBrowsingId) > 0,
     userExcluded: source?.userExcluded === true || rt?.userExcluded === true || ref?.userExcluded === true,
     authRole: source?.authRole === true || source?.role === 'auth' || source?.codexRole === 'auth'
       || rt?.authRole === true || rt?.role === 'auth' || rt?.codexRole === 'auth',
