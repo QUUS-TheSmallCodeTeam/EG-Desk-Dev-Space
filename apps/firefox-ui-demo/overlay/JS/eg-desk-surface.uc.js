@@ -21112,6 +21112,11 @@
   }
 
   // W10: a successful live read leaves a receipt (answer, run, card instance) that the briefing targets. Callers check the flag first; no DOM here.
+  function liveReadHash(snapshot) { // no hash field on the observe snapshot: a stable local digest of what was read
+    let h = 2166136261; const text = JSON.stringify(snapshot ?? null);
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619) >>> 0;
+    return `live-${h.toString(16)}`;
+  }
   function recordLiveReadReceipt(request, card, snapshot) {
     try {
       const mod = canvasAnswerBriefingModule();
@@ -21119,8 +21124,9 @@
       const run = Object.values(runs).find(item => item?.runId === request?.runId && item?.answerId);
       if (!mod?.buildLiveReadReceipt || !run) return null;
       const receipt = mod.buildLiveReadReceipt({ answerId: run.answerId, runId: run.runId, conversationId: run.conversationId,
-        card: { id: request.cardId, kind: 'browser', url: card?.url, profileId: card?.profileId, accountId: card?.accountId, title: card?.title, sourceId: card?.sourceId },
-        read: { ok: true, hash: snapshot?.hash || snapshot?.contentHash } });
+        card: { id: request.cardId, kind: 'browser', url: card?._xulBrowser?.currentURI?.spec || card?._browserState?.uri || '', profileId: card?._sourceRef?.profileId || state.sourceRefs?.defaultProfileId || '',
+          accountId: card?._sourceRef?.accountId || '', title: card?.dataset?.title || '', sourceId: card?.dataset?.sourceId || card?._sourceRef?.sourceId || '' },
+        read: { ok: true, hash: snapshot?.hash || snapshot?.contentHash || liveReadHash(snapshot) } });
       if (!receipt) return null;
       const details = { packetId: `live-${receipt.receiptId}`, sourceId: receipt.sourceId, receiptId: receipt.receiptId, hash: receipt.hash,
         mode: 'direct', coverage: { live: true }, deliveryStatus: 'sent-to-app-server' };

@@ -38,3 +38,23 @@ test('off path: base lines all preserved in order; the only call site is flag-ga
   const helper = added.join('\n');
   assert.doesNotMatch(helper, /\bdocument\b|\bwindow\b|querySelector|createElement|addEventListener|setTimeout|MutationObserver/);
 });
+
+// Spy test: run the real recordLiveReadReceipt source with stubs; it records the receipt in captures and packets, once, and nowhere else.
+test('recordLiveReadReceipt writes one flag-independent receipt record per read into the run (spy)', () => {
+  const src = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+  const grab = (name) => { const i = src.indexOf(`  function ${name}(`); const j = src.indexOf('\n  }', i); return src.slice(i, j + 4); };
+  const run = { runId: 'r1', answerId: 'a1', conversationId: 'cv1' };
+  const state = { codex: { chatProtocol: { runs: { k: run } } }, sourceRefs: {} };
+  const calls = [];
+  const canvasAnswerBriefingModule = () => ({ buildLiveReadReceipt: (a) => { calls.push(a); return buildLiveReadReceipt(a); } });
+  const fn = new Function('state', 'canvasAnswerBriefingModule', `${grab('liveReadHash')}\n${grab('recordLiveReadReceipt')}\nreturn recordLiveReadReceipt;`)(state, canvasAnswerBriefingModule);
+  const card = { dataset: { sourceId: 'src-9', title: 'T' }, _browserState: { uri: 'https://example.test/x' }, _sourceRef: { profileId: 'p', accountId: 'acc' } };
+  const receipt = fn({ runId: 'r1', cardId: 'c9' }, card, { text: 'hello' });
+  assert.equal(receipt.sourceId, 'src-9');
+  assert.equal(calls[0].card.profileId, 'p'); assert.equal(calls[0].card.url, 'https://example.test/x');
+  assert.equal(run.contextCaptures.length, 1); assert.equal(run.contextPackets.length, 1);
+  assert.equal(run.contextPackets[0].deliveryStatus, 'sent-to-app-server'); assert.equal(run.contextPackets[0].receiptId, receipt.receiptId);
+  fn({ runId: 'r1', cardId: 'c9' }, card, { text: 'hello' });
+  assert.equal(run.contextPackets.length, 1, 'same read is not recorded twice');
+  assert.equal(fn({ runId: 'nope', cardId: 'c9' }, card, {}), null);
+});

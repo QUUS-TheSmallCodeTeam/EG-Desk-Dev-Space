@@ -1443,6 +1443,7 @@ export function mergeChatSnapshot(state, snapshot, clientThreadId) {
     recordRunComputerControl(run, incoming.computerControl);
     recordRunSettings(run, { configuration: incoming.parentTurnConfiguration, profileBinding: incoming.profileBinding });
     if (!preserve) {
+      const liveReceipts = { captures: (run.contextCaptures || []).filter(item => item?.origin === 'live-read'), packets: (run.contextPackets || []).filter(item => typeof item?.packetId === 'string' && item.packetId.startsWith('live-live-')) }; // W10 live-read receipts are local; a re-received run keeps them
       const localInputs = run.pendingUserInputs || [];
       for (const key of ['status', 'stopRequested', 'error', 'summary', 'plan', 'pendingApprovals', 'pendingUserInputs', 'subAgents', 'truncated', 'historyComplete', 'contextCaptures', 'contextEvents', 'briefing', 'replyOpen']) if (key in incoming) run[key] = copy(incoming[key]);
       if (incoming.engineWait) run.engineWait = copy(incoming.engineWait); else delete run.engineWait;
@@ -1469,6 +1470,11 @@ export function mergeChatSnapshot(state, snapshot, clientThreadId) {
         if (incoming.context.briefings?.length) run.briefing = copy(incoming.context.briefings.at(-1));
         // CHAT-08: the bridge lists every stored version; the screen keeps one entry per outputKey.
         if (incoming.context.outputs?.length) run.outputs = publishedOutputs(incoming.context.outputs);
+      }
+      for (const [key, list] of [['contextCaptures', liveReceipts.captures], ['contextPackets', liveReceipts.packets]]) {
+        if (!list.length) continue;
+        run[key] = Array.isArray(run[key]) ? run[key] : [];
+        for (const item of list) if (!run[key].some(x => x?.receiptId === item.receiptId)) run[key].push(item);
       }
       if (stream) { run.streamId = snapshot.streamId; run.seq = snapshot.seq; }
     }
