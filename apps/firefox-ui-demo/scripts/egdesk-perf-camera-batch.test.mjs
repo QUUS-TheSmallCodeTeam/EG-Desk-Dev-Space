@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { run, section } from './egdesk-perf-camera-harness.support.mjs';
+import * as LooseGrid from '../overlay/resources/EGDeskLooseGrid.sys.mjs';
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
 
@@ -60,21 +61,62 @@ test('reversing at frame 16 matches main LOD, inert, aria-hidden and tabindex', 
   }
 });
 
+test('an immediate fullscreen fit takes precedence over pending LOD and restores access', () => {
+  const opts = { fullscreenFit: true };
+  const baseAccess = run(current, false, opts).access;
+  assert.deepEqual(baseAccess, [['detail', false, null, null]]);
+  for (const zoomComposite of [false, true]) assert.deepEqual(run(current, true, { ...opts, zoomComposite }).access, baseAccess);
+});
+
+test('an immediate ordinary jump uses the same logical previous level as an unbatched camera', () => {
+  for (const [reverse, level] of [[[.1,.9], 'detail'], [[.65,.01], 'outline']]) {
+    const opts = { reverse, jumpZoom: .32 };
+    const base = run(current, false, opts), moving = run(current, true, opts);
+    assert.equal(base.access[0][0], level);
+    assert.deepEqual(moving.access, base.access);
+  }
+});
+
+test('motion tiles consume the layout selected by the existing capability transition', () => {
+  const state = { zoom: .5, pan: { x: 0, y: 0 } }, window = { innerWidth: 320, innerHeight: 200 };
+  const document = { documentElement: { classList: { add() {}, remove() {}, contains() { return false; } } } };
+  const src = section(current, '  let cameraBatchEnabled =', '  // EGD-DESIGN-V9-CAMERABATCH-JS-END');
+  const bridge = section(current, '  function bridgeLooseGridField(', '\n  }') + '\n  }';
+  const [plan, select] = Function('state','window','SurfaceState','document','LooseGrid', src + '\nlet looseGridUi = false;\n' + bridge + '\nreturn [cameraBatchPlan, bridgeLooseGridField];')(state, window, SurfaceState, document, LooseGrid);
+  const r = { x: 30, y: 20, width: 150, height: 100 }, entry = { level: 'outline', bodyFontPx: 14, proxy: {}, card: { isConnected: true } };
+  for (const on of [false,true,false]) {
+    select({ capabilities: { designLooseGrid: on } });
+    let placement;
+    plan([entry], new Map(), () => r, (...args) => { placement = args.slice(1,5); }, false, 240, 180, {})();
+    const box = on ? LooseGrid.looseTileRect(r) : r;
+    assert.deepEqual(placement, [box.x,box.y,box.width,box.height]);
+  }
+});
+
 test('a marker entering the viewport is visible on the frame its cluster splits', () => {
   const state = { zoom: .03, pan: { x: 20, y: 0 } }, window = { innerWidth: 320, innerHeight: 200 };
   const entries = new Map(), clusterButtons = new Map(), placed = new Map();
   for (const [id, worldX] of [['a', 0], ['b', 1100]]) {
     entries.set(id, { card: { id, isConnected: true, worldX }, level: 'marker', proxy: { hidden: true }, bodyFontPx: 14 });
   }
-  const button = { _egdMembers: ['a','b'], hidden: false }; clusterButtons.set('a|b', button);
+  const document = { activeElement: null, body: {} }, focusCalls = [];
+  const viewport = { focus(options) { document.activeElement = viewport; focusCalls.push(options); } };
+  let hidden = false;
+  const button = { _egdMembers: ['a','b'], get hidden() { return hidden; }, set hidden(v) {
+    hidden = v; if (v && document.activeElement === button) document.activeElement = document.body;
+  } };
+  clusterButtons.set('a|b', button);
   const src = section(current, '  let cameraBatchEnabled =', '  // EGD-DESIGN-V9-CAMERABATCH-JS-END');
-  const [plan, end] = Function('state','window','SurfaceState', src + '\nreturn [cameraBatchPlan, cameraBatchEnd];')(state, window, SurfaceState);
+  const [plan, end] = Function('state','window','SurfaceState','document', src + '\nreturn [cameraBatchPlan, cameraBatchEnd];')(state, window, SurfaceState, document);
   const rect = card => ({ x: card.worldX * state.zoom + state.pan.x, y: 10, width: 50 * state.zoom, height: 30 * state.zoom });
-  const prepare = () => plan(entries, clusterButtons, rect, (node, ...args) => placed.set(node, args), false, 240, 180);
+  const prepare = () => plan(entries, clusterButtons, rect, (node, ...args) => placed.set(node, args), false, 240, 180, viewport);
   prepare()(); assert.equal(button.hidden, false); assert.ok(placed.has(button));
+  document.activeElement = button;
   state.zoom = .5; state.pan.x = -480; const paint = prepare();
   assert.equal(entries.get('b').proxy.hidden, true); paint();
   assert.equal(button.hidden, true); assert.equal(entries.get('a').proxy.hidden, true); assert.equal(entries.get('b').proxy.hidden, false);
+  assert.strictEqual(document.activeElement, viewport, 'focus moves to the viewport before the cluster is hidden');
+  assert.deepEqual(focusCalls, [{ preventScroll: true }]);
   assert.ok(placed.get(entries.get('b').proxy)[0] > 0); end(); assert.equal(button.hidden, false);
 });
 

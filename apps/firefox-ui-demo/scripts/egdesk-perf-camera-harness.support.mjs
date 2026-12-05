@@ -13,7 +13,7 @@ export function section(s, start, end, from = 0) {
 // Run production animate, apply, semantic render, edge render and geometry functions.
 // Fake CSS pixels and a dirty-layout bit model an engine flush, not Gecko timing.
 // The browser adapter returns fixture text metrics. Other optional flags are off.
-export function run(src, on, { onsite = false, immediate = false, reverse = null, longPan = false, hook = false, hz = 120, zoomComposite = false, look = true } = {}) {
+export function run(src, on, { onsite = false, immediate = false, fullscreenFit = false, jumpZoom = null, reverse = null, longPan = false, hook = false, hz = 120, zoomComposite = false, look = true } = {}) {
   const opt = src.includes('function cameraBatchTick(');
   const frames = new Map(), entries = new Map(), clusterButtons = new Map(), byId = new Map();
   const css = [], movingClass = [], classEvents = [];
@@ -50,15 +50,15 @@ export function run(src, on, { onsite = false, immediate = false, reverse = null
   }
   if (reverse) { state.zoom = reverse[0]; state.zoomTarget = reverse[1]; state.panTarget = { ...state.pan }; }
   if (longPan) { state.zoomTarget = state.zoom; state.panTarget.x = -10; }
-  for (let i = 0; i < (reverse || longPan ? 1 : 26); i++) {
-    const x = longPan ? 1350 : (i % 7) * 300, y = Math.floor(i / 7) * 200, w = 340, h = 220;
+  for (let i = 0; i < (reverse || longPan || fullscreenFit ? 1 : 26); i++) {
+    const x = longPan ? 1350 : (i % 7) * 300, y = Math.floor(i / 7) * 200, w = fullscreenFit ? 8500 : 340, h = fullscreenFit ? 4000 : 220;
     const card = node('card' + i, rect(x, y, w, h));
     card.getBoundingClientRect = () => { read(); return rect(x * state.zoom + state.pan.x, y * state.zoom + state.pan.y, w * state.zoom, h * state.zoom); };
     Object.assign(card.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
-    if (!reverse && i < 4) card._browserPresentation = { layout() {}, font: () => card.getBoundingClientRect().width / 30 };
+    if (!reverse && !fullscreenFit && i < 4) card._browserPresentation = { layout() {}, font: () => card.getBoundingClientRect().width / 30 };
     const body = card.appendChild(node()), control = body.appendChild(node()), proxy = card.appendChild(node());
     control.control = true;
-    entries.set(card, { card, body, control, proxy, label: node(), source: node(), bodyFontPx: 14, kind: !reverse && i < 4 ? 'browser' : 'memo' });
+    entries.set(card, { card, body, control, proxy, label: node(), source: node(), bodyFontPx: 14, kind: !reverse && !fullscreenFit && i < 4 ? 'browser' : 'memo' });
   }
   const layer = node('egd-canvas-layer'); layer.querySelectorAll = selector => {
     if (!selector.includes('egd-canvas-card')) return [];
@@ -75,7 +75,7 @@ export function run(src, on, { onsite = false, immediate = false, reverse = null
   }
   const ctx = { state, designVirtualWatch: { isOn: () => look }, window, document, entries, clusterButtons, layer, viewport, CanvasLayout, ViewportExtras, SurfaceState,
     coarsePointer: null, detailWidth: 240, detailHeight: 180, typeLabels: {}, titleFor: e => e.card.id, authorVisible: () => true,
-    syncEntries: () => exact.push(tick), setBriefingIdentity: noop, isCardFullscreen: () => false,
+    syncEntries: () => exact.push(tick), setBriefingIdentity: noop,
     browserPresentationMayNeedMetrics: () => false, MutationObserver: class { observe() {} disconnect() {} }, syncReadingViewport: noop, watchReadingGeometry: noop,
     refreshDeskMinimap: noop, syncReturnButton: noop, syncCardFullscreenLayout: noop, scheduleViewportBoardSync: noop,
     AgentOn, AGENT_ONSITE_DIR_GLYPHS: {}, agentOnsiteFaceNode: () => node(),
@@ -83,22 +83,23 @@ export function run(src, on, { onsite = false, immediate = false, reverse = null
     agentOnsitePresenceOn: () => onsite, ambientChromeScheduleSync: noop, zoomValue: node(), edgeDotsHost, el: () => node(),
     recordPre: () => { write(); hooks.push(['pre',tick]); }, recordPost: () => hooks.push(['post',tick]),
     minimapEntityTitle: n => n.id, windowAttentionSets: () => ({}), SurfaceKeys: { windowPriorityRank: () => 2 },
-    PAN_SMOOTHING: .24, ZOOM_SMOOTHING: .22, parsePxNumber: (s, f) => Number.isFinite(parseFloat(s)) ? parseFloat(s) : f,
+    prefersReducedMotion: () => false, ZOOM_MIN: .01, ZOOM_MAX: 4, PAN_SMOOTHING: .24, ZOOM_SMOOTHING: .22, parsePxNumber: (s, f) => Number.isFinite(parseFloat(s)) ? parseFloat(s) : f,
     performance: { now: () => tick * 1000 / hz } };
   const fn = name => section(src, '  function ' + name + '(', '\n  }', 0) + '\n  }';
   const semantic = src.indexOf('  function installSemanticZoom(');
-  const pieces = [fn('safeViewportRect'), fn('persistentEntityGeometry'), section(src, '    const screenRect =', '    const authorVisible =', semantic),
+  const pieces = [fn('isCardFullscreen'), fn('safeViewportRect'), fn('persistentEntityGeometry'), section(src, '    const screenRect =', '    const authorVisible =', semantic),
     section(src, '    const tabStopSelector =', '    const add = card =>', semantic),
     section(src, '    const render = () => {', '\n    syncEntries();', semantic), 'state.renderSemanticProjections = render;',
     section(src, '    function apply() {\n      ', '    const scheduleAnimate =').replace('      apply();\n', hook ? '      recordPre(); apply(); recordPost();\n' : '      apply();\n'),
+    section(src, '    const setCanvasViewportTarget =', '    state.setCanvasViewportTarget = setCanvasViewportTarget;'),
     section(src, '    let edgeDotsFrame =', '    state.refreshCanvasEdgeDots =')];
   pieces.push('let agentOnsiteLastRawDots = null;', section(src, '  function agentOnsiteDecorateEdgeDot(', '  function agentOnsiteOnEdgeDotClick('));
   if (opt) pieces.push(section(src, '  let cameraBatchEnabled =', '  // EGD-DESIGN-V9-CAMERABATCH-JS-END'),
-    `cameraBatchPrepare = () => cameraBatchPlan(entries, clusterButtons, screenRect, place, false, detailWidth, detailHeight); bridgeCameraBatchField({ capabilities: { perfCameraBatch: ${on} } });`);
+    `cameraBatchPrepare = () => cameraBatchPlan(entries, clusterButtons, screenRect, place, false, detailWidth, detailHeight, viewport); bridgeCameraBatchField({ capabilities: { perfCameraBatch: ${on} } });`);
   if (src.includes('  function perfZoomCompositeFrame(')) pieces.push(
     section(src, '  const PERF_ZOOM_COMPOSITE_ROOT_CLASS =', '  // EGD-DESIGN-V9-PERFZOOMCOMPOSITE-JS-END'),
     'bridgePerfZoomCompositeField({ capabilities: { perfZoomComposite: ' + Boolean(zoomComposite) + ' } });');
-  const api = Function(...Object.keys(ctx), pieces.join('\n') + '\nreturn { render, renderEdgeDots, animateToTargets, apply };')(...Object.values(ctx));
+  const api = Function(...Object.keys(ctx), pieces.join('\n') + '\nreturn { render, renderEdgeDots, animateToTargets, apply, setCanvasViewportTarget };')(...Object.values(ctx));
   api.render();
   if (longPan) { api.renderEdgeDots(); assert.equal(edgeDotsHost.children[0]?.dataset.side, 'right'); }
   exact.length = 0; window.requestAnimationFrame(api.animateToTargets);
@@ -107,10 +108,9 @@ export function run(src, on, { onsite = false, immediate = false, reverse = null
     if (reverse && tick === 16) state.zoomTarget = .32;
     if (longPan && tick <= 120) state.panTarget.x = -tick * 20;
     for (const [id, callback] of [...frames]) if (frames.delete(id)) callback();
-    if (immediate && tick === 4) {
-      // The real immediate path cancels the glide, not independently scheduled edge or release frames.
-      for (const [id, callback] of frames) if (callback === api.animateToTargets) window.cancelAnimationFrame(id);
-      state.pan = { ...state.panTarget }; state.zoom = state.zoomTarget; api.apply();
+    if ((immediate || fullscreenFit || jumpZoom !== null) && tick === 4) {
+      if (fullscreenFit) state.cardFullscreen = { cardId: 'card0' };
+      api.setCanvasViewportTarget({ pan: state.panTarget, zoom: fullscreenFit ? .148235 : jumpZoom ?? state.zoomTarget }, { immediate: true });
     }
     movingClass.push(viewport.classList.contains('egd-camera-moving'));
     dots.push(edgeDotsHost.children.map(n => [n.dataset.targetId, n.dataset.side, n.style.left, n.style.top, n.dataset.agentOnsite]));

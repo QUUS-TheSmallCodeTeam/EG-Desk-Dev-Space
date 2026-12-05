@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { run } from './egdesk-perf-camera-harness.support.mjs';
 
-const main = '678dd79c', camera = '156c27a4', zoom = '30ab7150', merged = '62b892eb';
+const main = '678dd79c', camera = '156c27a4', zoom = '30ab7150', merged = '62b892eb', corrected = 'c8549570';
 const js = 'overlay/JS/eg-desk-surface.uc.js', css = 'overlay/CSS/eg-desk-surface.uc.css';
 const current = fs.readFileSync(new URL('../' + js, import.meta.url), 'utf8');
 const app = new URL('../', import.meta.url);
@@ -18,7 +18,8 @@ const pinned = check => t => {
 const stripCamera = s => s.replace(/^  \/\/ EGD-DESIGN-V9-CAMERABATCH-JS-BEGIN\n[\s\S]*?^  \/\/ EGD-DESIGN-V9-CAMERABATCH-JS-END\n/gm, '')
   .replace(/^.*\/\/ CAMERA_BATCH_BEGIN\n[\s\S]*?^.*\/\/ CAMERA_BATCH_END\n/gm, '')
   .replace(/^.*EGDESK_PERF_CAMERA_BATCH.*\n/gm, '')
-  .replace('batchRects?.world.get(card) ?? persistentEntityGeometry(card)', 'persistentEntityGeometry(card)');
+  .replace('batchRects?.world.get(card) ?? persistentEntityGeometry(card)', 'persistentEntityGeometry(card)')
+  .replace('batchRects ? avoidBatchCards : () =>', '() =>');
 const stripZoom = (s, file) => file === css
   ? s.replace(/\n\/\* EGD-FLAG-BEGIN EGDESK_PERF_ZOOM_COMPOSITE \*\/[\s\S]*?\/\* EGD-FLAG-END EGDESK_PERF_ZOOM_COMPOSITE \*\/\n/, '')
   : s.replace(/^  \/\/ EGD-DESIGN-V9-PERFZOOMCOMPOSITE-JS-BEGIN[^\n]*\n[\s\S]*?^  \/\/ EGD-DESIGN-V9-PERFZOOMCOMPOSITE-JS-END\n/gm, '')
@@ -30,6 +31,9 @@ test('pinned integration off paths match main and both single-feature commits by
     assert.ok(cameraOnly === gitShow(camera, file), `${file}: camera only`);
     assert.ok(zoomOnly === gitShow(zoom, file), `${file}: zoom only`);
     assert.ok(stripCamera(cameraOnly) === gitShow(main, file), `${file}: both disabled`);
+    const fixed = gitShow(corrected, file);
+    assert.ok(stripCamera(fixed) === zoomOnly, `${file}: corrected camera path removed`);
+    assert.ok(stripZoom(stripCamera(fixed), file) === gitShow(main, file), `${file}: corrected both disabled`);
   }
 }));
 
