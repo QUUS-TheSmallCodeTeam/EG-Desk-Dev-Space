@@ -21,7 +21,7 @@ import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const BASE_COMMIT = '29546ec57839c7a9a6eb8439ba54550d2e2fd80a';
-const CANDIDATE_COMMIT = '228c2cf3bc25621cfa7bd25b619139aa2379b221';
+const CANDIDATE_COMMIT = 'a5116c6c382ee49fafe9f7cfd49392324790101f';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
 
@@ -931,7 +931,7 @@ test('off-path byte-identity & runtime equivalence via git show (BASE_COMMIT vs 
       '      if (disposed || document.hidden || pending) return;',
     )
     .replace(
-      '        const response = await fetch(bridgeUrl(resourceEndpoint), {',
+      "        const response = await fetch(bridgeUrl(`http://127.0.0.1:39218/system/resources${fetchDetail ? '?detail=1' : ''}`), {",
       "        const response = await fetch(bridgeUrl('http://127.0.0.1:39218/system/resources'), {",
     )
     .replace('          if (!hiddenNow) {', '          if (!document.hidden) {')
