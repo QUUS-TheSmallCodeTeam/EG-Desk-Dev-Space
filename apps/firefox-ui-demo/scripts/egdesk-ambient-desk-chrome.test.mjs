@@ -119,6 +119,8 @@ function createRuntime({ virtualOn = true, activeEntityId = null } = {}) {
     removeEventListener: (t) => winListeners.set(t, Math.max(0, (winListeners.get(t) || 0) - 1)),
     requestAnimationFrame: fn => { const id = nextFrame++; frames.set(id, fn); return id; },
     cancelAnimationFrame: id => { frames.delete(id); },
+    setTimeout: fn => { const id = nextFrame++; frames.set(id, fn); return id; },
+    clearTimeout: id => { frames.delete(id); },
   };
   const Element = Object;
   const designVirtualWatch = { isOn: () => lookOn };
@@ -218,10 +220,15 @@ test('W5 flag ON: toggles root class, links card-working rest state, wakes on po
   assert.equal(r.switcher.getAttribute('aria-expanded'), 'false');
   assert.equal(r.root.getAttribute('data-egd-ambient-rest'), 'card');
 
-  // Keyboard focus inside top bar wakes chrome
+  // Keyboard focus inside top bar wakes chrome; focusing a card blurs stale chrome focus and resumes rest
+  let blurred = 0;
+  r.rail.blur = () => { blurred += 1; r.setActiveElement(null); };
   r.setActiveElement(r.rail);
   r.api.ambientChromeSyncState();
   assert.equal(r.root.getAttribute('data-egd-ambient-rest'), null);
+  r.api.ambientChromeOnCardFocus(r.card);
+  assert.equal(blurred, 1);
+  assert.equal(r.root.getAttribute('data-egd-ambient-rest'), 'card');
 
   // Keyboard focus back in card resumes rest
   r.setActiveElement(r.card);

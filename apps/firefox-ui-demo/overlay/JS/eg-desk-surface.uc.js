@@ -16521,6 +16521,7 @@
   let ambientChromeCap = false;
   let ambientChromeListeners = null;
   let ambientChromeSyncFrame = 0;
+  let ambientChromeSettleTimer = 0;
 
   function ambientDeskChromeEnabled(bridgeState) {
     return bridgeState?.capabilities?.ambientDeskChrome === true;
@@ -16686,6 +16687,11 @@
       if (nextPan && typeof state.setCanvasPanTarget === 'function') {
         state.setCanvasPanTarget(nextPan);
         ambientChromeScheduleSync();
+        if (ambientChromeSettleTimer) window.clearTimeout(ambientChromeSettleTimer);
+        ambientChromeSettleTimer = window.setTimeout(() => {
+          ambientChromeSettleTimer = 0;
+          ambientChromeSyncOverlap();
+        }, 420);
         return true;
       }
       ambientChromeSyncOverlap();
@@ -16698,6 +16704,10 @@
   }
   function ambientChromeOnCardFocus(card) {
     if (!ambientDeskChromeOn()) return;
+    try {
+      const ae = document.activeElement;
+      if (ae?.closest?.(AMBIENT_CHROME_BAR_SELECTOR)) ae.blur?.();
+    } catch { /* display only */ }
     ambientChromeEnsureCardClearance(card);
     ambientChromeSyncState();
   }
@@ -16744,6 +16754,10 @@
     if (ambientChromeSyncFrame) {
       window.cancelAnimationFrame(ambientChromeSyncFrame);
       ambientChromeSyncFrame = 0;
+    }
+    if (ambientChromeSettleTimer) {
+      window.clearTimeout(ambientChromeSettleTimer);
+      ambientChromeSettleTimer = 0;
     }
     ambientChromeListeners?.();
     ambientChromeListeners = null;

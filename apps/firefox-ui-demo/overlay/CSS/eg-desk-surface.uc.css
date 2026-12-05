@@ -13335,11 +13335,12 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   --egd-ambient-dur-rest: 180ms;
   --egd-ambient-ease: cubic-bezier(.2, .8, .2, 1);
   --egd-ambient-opacity-full: 1;
-  --egd-ambient-opacity-bar: 0.7;
-  --egd-ambient-opacity-rest: 0.66;
-  --egd-ambient-opacity-zoom-rest: 0.64;
-  --egd-ambient-opacity-yield: 0.62;
+  --egd-ambient-opacity-bar: 0.72;
+  --egd-ambient-opacity-rest: 0.7;
+  --egd-ambient-opacity-zoom-rest: 0.68;
+  --egd-ambient-opacity-yield: 0.64;
   --egd-ambient-opacity-secondary: 0.72;
+  --egd-ambient-opacity-secondary-rest: 0.62;
   --egd-ambient-divider: color-mix(in srgb, var(--egd-on-surface) 10%, transparent);
   --egd-ambient-ink-contact: color-mix(in srgb, var(--egd-avatar-ink) 14%, transparent);
   --egd-ambient-ink-soft: color-mix(in srgb, var(--egd-avatar-ink) 20%, transparent);
@@ -13444,6 +13445,9 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:not(:hover, :focus-within, :has([aria-expanded="true"])) .egd-rail-right .egd-resource-gadget,
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:not(:hover, :focus-within, :has([aria-expanded="true"])) .egd-rail-search:not(:focus-within, .egd-rail-search-open) {
   opacity: var(--egd-ambient-opacity-bar);
+}
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:not(:hover, :focus-within, :has([aria-expanded="true"])) .egd-rail-right .egd-rail-icon:is(.egd-rail-restore-btn, .egd-rail-close-agenda-btn, #egd-recovery-open):not(:disabled, [aria-disabled="true"]) {
+  opacity: var(--egd-ambient-opacity-secondary-rest);
 }
 
 /* Instant 150ms crisp wake on pointer hover, keyboard focus, or expanded menu */
@@ -13639,6 +13643,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
     --egd-ambient-opacity-zoom-rest: 1;
     --egd-ambient-opacity-yield: 1;
     --egd-ambient-opacity-secondary: 1;
+    --egd-ambient-opacity-secondary-rest: 1;
     --egd-ambient-selected-edge: var(--egd-card-selection);
     --egd-ambient-selected-line: var(--egd-card-selection);
     --egd-ambient-active-line: var(--egd-card-selection);
