@@ -577,7 +577,7 @@ test('High-3: W6 !card.isConnected guard blocks state pollution while preserving
   assert.match(surfaceSrc, /onLocationChange\(webProgress, _request, location\) \{\n        if \(webProgress && webProgress\.isTopLevel === false\) return;\n        reportBrowserLocation\(location\?\.spec \|\| ''\);/);
   assert.match(surfaceSrc, /onStateChange\(webProgress, _request, stateFlags\) \{\n        if \(webProgress && webProgress\.isTopLevel === false\) return;\n        const flags = Ci\.nsIWebProgressListener;\n        if \(\(stateFlags & flags\.STATE_STOP\) && \(stateFlags & flags\.STATE_IS_WINDOW\)\) reportBrowserLoaded\(\);/);
   assert.match(surfaceSrc, /onLocationChange\([\s\S]{0,600}zoomLandmarksOnLocationChange\(card, location\?\.spec \|\| ''\)/);
-  assert.match(surfaceSrc, /onLocationChange\(webProgress, _request, location\) \{[\s\S]{0,650}if \(typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn\(\) && !card\.isConnected\) return; \/\/ EGDESK_ZOOM_CONTENT_LANDMARKS \(default off\)/);
+  assert.match(surfaceSrc, /onLocationChange\(webProgress, _request, location\) \{[\s\S]{0,1000}if \(typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn\(\) && !card\.isConnected\) return; \/\/ EGDESK_ZOOM_CONTENT_LANDMARKS \(default off\)/);
   assert.match(surfaceSrc, /onStateChange\(webProgress, _request, stateFlags\) \{[\s\S]{0,300}if \(typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn\(\) && !card\.isConnected\) return; \/\/ EGDESK_ZOOM_CONTENT_LANDMARKS \(default off\)/);
   assert.match(surfaceSrc, /const reportBrowserLocation = \(uri\) => \{\n      if \(card\.dataset\.codexRole === 'auth' \|\| !card\.isConnected\) return;/);
   assert.match(surfaceSrc, /const reportBrowserLoaded = \(\) => \{\n      if \(card\.dataset\.codexRole === 'auth' \|\| !card\.isConnected\) return;/);
@@ -616,18 +616,19 @@ test('High-3: W6 !card.isConnected guard blocks state pollution while preserving
     return { listener, calls };
   };
 
-  // Disconnected sign-in card with W6 ON: scrubs credential callback, blocks nav guard & state sync
+  // Disconnected sign-in card with W6 ON: scrubs credential callback and still runs the nav guard (Main-v-17..19 review L3), blocks state sync
   const discSignin = runScenario({ landmarksOn: true, isConnected: false, signinSessionId: 'signin-1' });
   discSignin.listener.onLocationChange({ isTopLevel: true }, null, { spec: 'http://127.0.0.1:1455/callback?code=xyz' });
   assert.deepEqual(discSignin.calls, [
     ['scrubCredentialPage', 'http://127.0.0.1:1455/callback?code=xyz'],
-  ], 'disconnected sign-in card still scrubs credential URL and skips state pollution');
+    ['enforceAgentNavigationGuard', 'http://127.0.0.1:1455/callback?code=xyz'],
+  ], 'disconnected sign-in card still scrubs credential URL, still runs the nav guard, and skips state pollution');
 
-  // Disconnected normal card with W6 ON: zero state mutations on onLocationChange & onStateChange
+  // Disconnected normal card with W6 ON: only the agent navigation guard runs (Main-v-17..19 review L3); zero state mutations
   const discNormal = runScenario({ landmarksOn: true, isConnected: false });
   discNormal.listener.onLocationChange({ isTopLevel: true }, null, { spec: 'https://example.com/late' });
   discNormal.listener.onStateChange({ isTopLevel: true }, null, 1 | 2);
-  assert.deepEqual(discNormal.calls, [], 'disconnected normal card causes zero state pollution');
+  assert.deepEqual(discNormal.calls, [['enforceAgentNavigationGuard', 'https://example.com/late']], 'disconnected normal card runs only the nav guard, zero state pollution');
 
   // Connected card with W6 ON: full normal pipeline executes
   const conn = runScenario({ landmarksOn: true, isConnected: true, signinGuard: true });

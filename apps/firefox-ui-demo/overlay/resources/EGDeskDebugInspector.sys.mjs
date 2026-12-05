@@ -171,7 +171,11 @@ const SENSITIVE_KEY_TOKENS = new Set([
   'oauth', 'credential', 'credentials', 'privatekey', 'sessionsecret',
   'nonce', 'bearer', 'keychain',
 ]);
-const SENSITIVE_KEY_COMPOUND_RE = /(?:^|_)(?:api_key|auth_header|access_token|refresh_token|private_key|session_secret|secret_key|x_egdesk_mcp_nonce)(?:$|_)/;
+const TOKEN_COUNTER_QUALIFIERS = new Set([
+  'input', 'output', 'total', 'max', 'min', 'prompt', 'completion', 'cached', 'cache', 'reasoning',
+  'used', 'remaining', 'context', 'new', 'num', 'n',
+]);
+const SENSITIVE_KEY_COMPOUND_RE = /(?:^|_)(?:api_key|auth_header|access_token|refresh_token|private_key|session_secret|secret_key|x_egdesk_mcp_nonce)s?(?:$|_)/;
 const INLINE_SECRET_SOURCE =
   String.raw`(?:\bBearer\s+[A-Za-z0-9._~+/=-]{8,}` +
   String.raw`|\bBasic\s+[A-Za-z0-9+/=_-]{6,}` +
@@ -215,6 +219,26 @@ function safeDecode(text) {
   return out;
 }
 
+// W17 (same flag EGDESK_UNIFIED_DEBUG_DRAWER, no new flag): the scattered diagnostic/debug entry points open the
+// matching tab of this drawer while it is on. Entry id -> drawer tab. Every entry keeps its earlier surface as a fallback.
+export const UNIFIED_DEBUG_ENTRY_TABS = Object.freeze({
+  recovery: 'diagnostics', // top bar 복구 기록
+  deskWork: 'runtime', // top bar Desk 작업 menu
+  answerActivity: 'context', // chat answer 기록 link
+  ontologyDebug: 'ontology', // ontology card [디버그] switch
+});
+
+// Single frozen constant holding all new user-facing copy for W17.
+export const UNIFIED_DEBUG_ENTRY_COPY = Object.freeze({
+  deskMenuLabel: '진단 서랍 열기…',
+  deskMenuTitle: '엔진·MCP·자원 상태를 통합 디버그 서랍에서 보기',
+  activityFallbackLabel: '이 답변의 활동 기록 열기',
+});
+
+export function unifiedDebugEntryTab(entryId) {
+  return Object.hasOwn(UNIFIED_DEBUG_ENTRY_TABS, entryId) ? UNIFIED_DEBUG_ENTRY_TABS[entryId] : null;
+}
+
 export function unifiedDebugDrawerEnabled(bridgeState) {
   return bridgeState?.capabilities?.[UNIFIED_DEBUG_DRAWER_CAPABILITY] === true;
 }
@@ -229,8 +253,15 @@ export function isSensitiveKey(key) {
     .toLowerCase();
   if (!normalized) return false;
   if (SENSITIVE_KEY_COMPOUND_RE.test(normalized)) return true;
-  for (const part of normalized.split('_')) {
+  const parts = normalized.split('_');
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
     if (part && SENSITIVE_KEY_TOKENS.has(part)) return true;
+    // Plural forms (tokens, secrets, passwords, refreshTokens). A counter such as inputTokens/maxTokens stays readable.
+    if (part && part.length > 3 && part.endsWith('s') && SENSITIVE_KEY_TOKENS.has(part.slice(0, -1))) {
+      if (part === 'tokens' && TOKEN_COUNTER_QUALIFIERS.has(parts[i - 1])) continue;
+      return true;
+    }
   }
   return false;
 }

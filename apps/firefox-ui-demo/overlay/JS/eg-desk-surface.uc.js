@@ -1348,7 +1348,7 @@
       children.push(el('button', {
         class: 'egd-codex-message-activity', type: 'button', title: '이 답변의 실행 내역 보기', 'aria-label': '이 답변의 실행 내역 보기',
         data: { testid: 'chat-answer-activity', runId: message.runId || '', conversationId: message.conversationId || '', focusKey: `answer-activity-${thread?.type === 'group' ? ChatState.answerPeekKey(message) : message.id}` },
-        onclick: (ev) => { ev.stopPropagation(); onOpenActivity(); },
+        onclick: (ev) => { ev.stopPropagation(); if (typeof unifiedDebugEntryOpen === 'function' && unifiedDebugEntryOpen('answerActivity', ev, onOpenActivity) === true) return; onOpenActivity(); }, // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
       }, thread?.type === 'dm' ? '기록' : el('span', { class: 'egd-codex-message-activity-dots', 'aria-hidden': 'true' }, el('span'), el('span'), el('span'))));
     }
     if (children.length === 0) return null;
@@ -10866,6 +10866,7 @@
       };
     }).concat(typeof jointDesk !== 'undefined' && jointDesk ? jointDesk.rows() : []).filter((entry) => (
       agendaEntryMatchesFilter(entry, filter) && agendaEntryMatchesQuery(entry, query)
+      && (typeof placeOntologyAllowsBoardEntry === 'function' ? placeOntologyAllowsBoardEntry(entry) : true) // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
     )).sort((a, b) => {
       if (a.current) return -1;
       if (b.current) return 1;
@@ -15019,7 +15020,7 @@
         'aria-haspopup': 'menu', 'aria-expanded': 'false', hidden: !portableExportReady() && !portableImportReady() && !reviewHandoffReady(), data: { testid: 'desk-menu' },
         onclick: (ev) => { ev.stopPropagation(); toggleDeskMenu(ev.currentTarget); },
       }, deskIcon('menu')),
-      el('button', { id: 'egd-recovery-open', class: 'egd-rail-icon', 'aria-label': '복구 기록', title: '복구 기록', hidden: true, onclick: () => openDeskRecoveryEntry() }, deskIcon('recovery')),
+      el('button', { id: 'egd-recovery-open', class: 'egd-rail-icon', 'aria-label': '복구 기록', title: '복구 기록', hidden: true, onclick: (ev) => { if (typeof unifiedDebugEntryOpen === 'function' && unifiedDebugEntryOpen('recovery', ev) === true) return; openDeskRecoveryEntry(); } }, deskIcon('recovery')), // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
       // Notifications are not connected yet: the bell stays out of the bar until it has something to say.
       el('button', { class: 'egd-rail-icon egd-rail-notice-btn', title: '알림', 'aria-label': '알림', hidden: true, disabled: 'true' }, deskIcon('alert')),
       buildResourceGadget(),
@@ -18780,6 +18781,8 @@
   let progressiveDisclosureBootPrefSnapshot = null;
   let progressiveDisclosureSessionDeskCounted = false;
   let progressiveDisclosureMinimapTagged = false;
+  let progressiveDisclosureEverActive = false; // set once PD was active; until then the off branch touches no DOM it does not own
+  const progressiveDisclosureOwnedErrorChips = new WeakSet(); // chips whose data-egd-engine-error PD set itself (W12 calm sets the same attribute with data-egd-p7-fact)
   const progressiveDisclosureChipRefs = new WeakMap();
 
   function progressiveDisclosureCaptureBootPrefs({ lifecycle = null, deskSession = null, legacyStore = null } = {}) {
@@ -19173,8 +19176,10 @@
       const chipEngineId = chip.dataset?.engine || chip.getAttribute?.('data-engine') || null;
       if (mod.isEngineChipErrorState(thread, ctx, readiness, chipEngineId)) {
         chip.setAttribute('data-egd-engine-error', 'true');
+        progressiveDisclosureOwnedErrorChips.add(chip);
       } else {
         chip.removeAttribute('data-egd-engine-error');
+        progressiveDisclosureOwnedErrorChips.delete(chip);
       }
     } catch { /* display only */ }
     return chip;
@@ -19198,7 +19203,10 @@
       const threads = Array.isArray(codexCtx?.threads) ? codexCtx.threads : [];
       for (const chip of chips) {
         if (!active) {
-          if (chip.hasAttribute?.('data-egd-engine-error')) chip.removeAttribute('data-egd-engine-error');
+          if (progressiveDisclosureOwnedErrorChips.has(chip)) {
+            progressiveDisclosureOwnedErrorChips.delete(chip);
+            if (!chip.hasAttribute?.('data-egd-p7-fact') && chip.hasAttribute?.('data-egd-engine-error')) chip.removeAttribute('data-egd-engine-error');
+          }
           continue;
         }
         const meta = progressiveDisclosureChipRefs.get(chip) || null;
@@ -19386,6 +19394,7 @@
     progressiveDisclosureLastBridgeState = null;
     progressiveDisclosureSessionDeskCounted = false;
     progressiveDisclosureMinimapTagged = false;
+    progressiveDisclosureEverActive = false;
     progressiveDisclosureUpgradeEligible = null;
     progressiveDisclosureBootPrefSnapshot = null;
   }
@@ -19406,6 +19415,7 @@
     const active = progressiveDisclosureOn();
     const mod = active || progressiveDisclosureMod ? progressiveDisclosureModule() : null;
     if (active && mod) {
+      progressiveDisclosureEverActive = true;
       progressiveDisclosureSyncDebugListener(true);
       const prev = progressiveDisclosureEnsureState(mod);
       const snap = progressiveDisclosureCollectSnapshot(mod, effectiveBridge);
@@ -19428,9 +19438,11 @@
       if (menu) progressiveDisclosureMountDockMenu(menu);
     } else {
       progressiveDisclosureSyncDebugListener(false);
-      progressiveDisclosureSyncMinimapTag(mod, false);
-      progressiveDisclosureSyncResourceAlert();
-      progressiveDisclosureSyncMountedEngineChips(false);
+      if (progressiveDisclosureEverActive) {
+        progressiveDisclosureSyncMinimapTag(mod, false);
+        progressiveDisclosureSyncResourceAlert();
+        progressiveDisclosureSyncMountedEngineChips(false);
+      }
       if (document.documentElement?.classList?.contains?.(PROGRESSIVE_DISCLOSURE_ROOT_CLASS)
           || document.documentElement?.hasAttribute?.('data-egd-pd')) {
         progressiveDisclosureApplyRoot(mod, false, { syncRoving: false });
@@ -19640,11 +19652,13 @@
       return false;
     }
     try {
+      const boardDrawOn = state.codex?.boardDrawUi === true;
       const cachedTopics = (typeof placeTopicCache !== 'undefined' && projection.boardId ? placeTopicCache.get(projection.boardId)?.topics : null) || [];
-      const pathObj = typeof boardDrawPathLabel === 'function' ? boardDrawPathLabel(projection) : null;
+      const pathObj = boardDrawOn && typeof boardDrawPathLabel === 'function' ? boardDrawPathLabel(projection) : null;
       const model = SurfaceState.classifyBoardPlace(projection, { topics: cachedTopics, pathLabel: pathObj?.text || '' });
+      const nested = boardDrawOn && model.nested === true;
       if (region.dataset.egdPlaceKind !== model.kind) region.dataset.egdPlaceKind = model.kind;
-      if (region.dataset.egdPlaceNested !== String(model.nested)) region.dataset.egdPlaceNested = String(model.nested);
+      if (region.dataset.egdPlaceNested !== String(nested)) region.dataset.egdPlaceNested = String(nested);
       if (region._egdPlacePrevAriaLabel === undefined) {
         region._egdPlacePrevAriaLabel = region.hasAttribute?.('aria-label') ? region.getAttribute('aria-label') : null;
       }
@@ -19937,8 +19951,60 @@
     };
   }
 
+  function placeOntologyResolveParentBoardId(boardId, entry = null, store = null) {
+    if (!boardId) return null;
+    if (typeof entry?.parentBoardId === 'string' && entry.parentBoardId) return entry.parentBoardId;
+    const saved = store?.agendas?.[boardId]?.agenda?.parentBoardId;
+    if (typeof saved === 'string' && saved) return saved;
+    const open = Object.values(state.boards?.projections || {}).find(item => item?.boardId === boardId)?.source?.agenda?.parentBoardId;
+    return typeof open === 'string' && open ? open : null;
+  }
+
+  function placeOntologyIsNestedUnderLiveParent(entry, list = null, storeOverride = null) {
+    if (!entry?.id || entry.joint === true || entry.current === true) return false;
+    const store = storeOverride || (typeof coerceAgendaStore === 'function' ? coerceAgendaStore() : null);
+    const byId = new Map((Array.isArray(list) ? list : []).filter(item => item?.id).map(item => [item.id, item]));
+    const isLiveBoard = id => {
+      if (!id) return false;
+      const meta = store?.meta?.[id];
+      if (meta && typeof BoardLifecycle?.isBoardTrashed === 'function' && BoardLifecycle.isBoardTrashed(meta)) return false;
+      if (store?.agendas?.[id] || meta) return true;
+      if (Object.values(state.boards?.projections || {}).some(item => item?.boardId === id)) return true;
+      return byId.has(id);
+    };
+    const seen = new Set([entry.id]);
+    let cursor = placeOntologyResolveParentBoardId(entry.id, entry, store);
+    if (!cursor || !isLiveBoard(cursor) || seen.has(cursor)) return false;
+    while (cursor) {
+      if (seen.has(cursor)) return false;
+      seen.add(cursor);
+      const next = placeOntologyResolveParentBoardId(cursor, byId.get(cursor) || null, store);
+      if (!next || !isLiveBoard(next)) return true;
+      cursor = next;
+    }
+    return false;
+  }
+
+  function placeOntologyAllowsBoardEntry(entry, list = null) {
+    if (!placeObjectOntologyOn()) return true;
+    if (state.codex?.boardDrawUi === true) return true;
+    return !placeOntologyIsNestedUnderLiveParent(entry, list);
+  }
+
+  function placeOntologyFilterSwitcherEntries(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    if (!placeObjectOntologyOn() || state.codex?.boardDrawUi === true) return list;
+    const store = typeof coerceAgendaStore === 'function' ? coerceAgendaStore() : null;
+    return list
+      .filter(entry => !placeOntologyIsNestedUnderLiveParent(entry, list, store))
+      .map(entry => (entry && Object.prototype.hasOwnProperty.call(entry, 'parentBoardId')
+        ? { ...entry, parentBoardId: null }
+        : entry));
+  }
+
   function placeOntologyTryBoardDraw(ev) {
     if (!placeObjectOntologyOn()) return false;
+    if (state.codex?.boardDrawUi !== true) return false;
     if (typeof boardDrawSession === 'undefined' || boardDrawSession?.stage !== 'armed') return false;
     return typeof boardDrawBegins === 'function' ? boardDrawBegins(ev) : false;
   }
@@ -19949,8 +20015,20 @@
     const editing = typeof boardRenamingId !== 'undefined' && boardRenamingId ? panel.querySelector?.('.egd-agenda-switch-row-rename') : null;
     const renameDraft = editing && document.activeElement === editing
       ? { value: editing.value, start: editing.selectionStart, end: editing.selectionEnd } : null;
-    const entries = typeof agendaListEntries === 'function' ? agendaListEntries() : [];
-    const counts = typeof agendaFilterCounts === 'function' ? agendaFilterCounts() : { all: entries.length, recent: 0, closed: 0, archived: 0 };
+    const rawEntries = typeof agendaListEntries === 'function' ? agendaListEntries() : [];
+    const entries = placeOntologyFilterSwitcherEntries(rawEntries);
+    const rawCounts = typeof agendaFilterCounts === 'function' ? agendaFilterCounts() : { all: entries.length, recent: 0, closed: 0, archived: 0 };
+    const droppedCount = Math.max(0, rawEntries.length - entries.length);
+    const counts = droppedCount > 0 && typeof BoardLifecycle?.boardListFilterMatch === 'function'
+      ? {
+          all: entries.filter(e => BoardLifecycle.boardListFilterMatch(e, 'all')).length,
+          recent: entries.filter(e => BoardLifecycle.boardListFilterMatch(e, 'recent')).length,
+          closed: entries.filter(e => BoardLifecycle.boardListFilterMatch(e, 'closed')).length,
+          archived: entries.filter(e => BoardLifecycle.boardListFilterMatch(e, 'archived')).length,
+        }
+      : droppedCount > 0
+        ? { ...rawCounts, all: Math.max(0, (rawCounts.all || 0) - droppedCount) }
+        : rawCounts;
     const trashed = typeof BoardLifecycle?.trashedBoardEntries === 'function' && typeof coerceAgendaStore === 'function'
       ? BoardLifecycle.trashedBoardEntries(coerceAgendaStore()) : [];
     const model = SurfaceState.buildLightweightPlaceSwitcherModel({
@@ -20400,6 +20478,8 @@
   let canvasAnswerBriefingLastLook = null;
   let canvasAnswerBriefingUnloadBound = false;
   let canvasAnswerBriefingLastTrigger = null;
+  // Off-path isolation: true only after the briefing has been active at least once, so a never-enabled flag runs no DOM lookup or write.
+  let canvasAnswerBriefingEverActive = false;
 
   function canvasAnswerBriefingModule() {
     if (canvasAnswerBriefingMod) return canvasAnswerBriefingMod;
@@ -21110,6 +21190,8 @@
 
   function syncCanvasAnswerBriefingActive() {
     const active = canvasAnswerBriefingOn();
+    if (!active && !canvasAnswerBriefingEverActive) return false;
+    if (active) canvasAnswerBriefingEverActive = true;
     const mod = active || canvasAnswerBriefingMod ? canvasAnswerBriefingModule() : null;
     if (active && mod) {
       mod.applyCanvasAnswerBriefingClass(document?.documentElement, true);
@@ -21128,6 +21210,7 @@
         else document.documentElement.classList.remove(CANVAS_ANSWER_BRIEFING_ROOT_CLASS);
       }
       canvasAnswerBriefingSyncRootFlowAttr();
+      canvasAnswerBriefingEverActive = false;
     }
     return active;
   }
@@ -21142,7 +21225,7 @@
     const on = bridgeState?.capabilities?.canvasAnswerBriefing === true;
     canvasAnswerBriefingCap = on;
     canvasAnswerBriefingSyncLookObserver(on);
-    syncCanvasAnswerBriefingActive();
+    if (on || canvasAnswerBriefingEverActive) syncCanvasAnswerBriefingActive();
     return on || state.codex?.canvasAnswerBriefingUi !== undefined ? { canvasAnswerBriefingUi: on } : {};
   }
   // EGD-DESIGN-V9-CANVASBRIEFING-JS-END
@@ -21165,6 +21248,9 @@
   let unifiedDebugLastLook = null;
   let unifiedDebugLastRenderKey = null;
   let unifiedDebugLastOntologyGraph = null;
+  // Off-path isolation: true only after the drawer has been active at least once, so a never-enabled flag runs no DOM lookup or write.
+  let unifiedDebugEverActive = false;
+  let unifiedDebugEntryFallback = null; // W17: the earlier surface of the entry that opened the drawer (shown as one button on its tab)
   function unifiedDebugModule() {
     if (unifiedDebugMod) return unifiedDebugMod;
     try {
@@ -21187,7 +21273,7 @@
     const root = document.documentElement;
     if (!root) return;
     if (!unifiedDebugDrawerOn()) {
-      root.classList?.remove?.(UNIFIED_DEBUG_ROOT_CLASS);
+      if (root.classList?.contains?.(UNIFIED_DEBUG_ROOT_CLASS)) root.classList.remove(UNIFIED_DEBUG_ROOT_CLASS);
       if (root.hasAttribute?.('data-egd-debug-drawer')) root.removeAttribute('data-egd-debug-drawer');
       return;
     }
@@ -21203,6 +21289,7 @@
   }
   function unifiedDebugMountRailTrigger(rightGroup) {
     if (!unifiedDebugDrawerOn()) return null;
+    unifiedDebugEverActive = true;
     const mod = unifiedDebugModule();
     if (!mod?.UNIFIED_DEBUG_DRAWER_COPY) return null;
     const C = mod.UNIFIED_DEBUG_DRAWER_COPY;
@@ -21232,6 +21319,7 @@
   }
   function unifiedDebugDetailButton(tab) {
     if (!unifiedDebugDrawerOn()) return null;
+    unifiedDebugEverActive = true;
     const mod = unifiedDebugModule();
     if (!mod?.UNIFIED_DEBUG_DRAWER_COPY) return null;
     const C = mod.UNIFIED_DEBUG_DRAWER_COPY;
@@ -21729,6 +21817,21 @@
       );
     }
 
+    const entryFallback = unifiedDebugEntryFallback;
+    const entryFallbackLabel = entryFallback?.entryId === 'answerActivity' ? mod.UNIFIED_DEBUG_ENTRY_COPY?.activityFallbackLabel : null; // W17
+    if (entryFallback && entryFallbackLabel && entryFallback.tab === model.activeTab) {
+      panelBody.push(el('button', {
+        type: 'button',
+        class: 'egd-ud-btn',
+        data: { testid: 'unified-debug-entry-fallback', entryId: entryFallback.entryId },
+        onclick: (ev) => {
+          ev?.stopPropagation?.();
+          closeUnifiedDebugDrawer({ restoreFocus: false });
+          try { entryFallback.run(); } catch (error) { console.warn(TAG, 'unifiedDebugEntryFallback', error); }
+        },
+      }, entryFallbackLabel));
+    }
+
     const tabpanel = el('div', {
       id: `egd-unified-debug-panel-${model.activeTab}`,
       role: 'tabpanel',
@@ -21781,6 +21884,7 @@
         renderWorldDebug: options.renderWorldDebug || options.card?._renderUnifiedOntologyDebug || null,
       };
     }
+    unifiedDebugEntryFallback = options.entryFallback || null;
     unifiedDebugOpen = true;
     unifiedDebugSyncRootState();
     unifiedDebugSyncTriggerState();
@@ -21793,6 +21897,7 @@
     const opener = unifiedDebugLastOpener;
     unifiedDebugOpen = false;
     unifiedDebugLastOpener = null;
+    unifiedDebugEntryFallback = null;
     unifiedDebugLastRenderKey = null;
     unifiedDebugLastOntologyGraph = null;
     const drawer = unifiedDebugDrawerEl || document.getElementById('egd-unified-debug-drawer');
@@ -21800,8 +21905,14 @@
     unifiedDebugDrawerEl = null;
     unifiedDebugSyncRootState();
     unifiedDebugSyncTriggerState();
-    if (restoreFocus && wasOpen && opener && opener.isConnected !== false) {
-      try { opener.focus?.(); } catch {}
+    if (restoreFocus && wasOpen && opener) {
+      // W17: a redrawn opener (chat redraws replace its buttons) is found again by its focus key.
+      let target = opener.isConnected !== false ? opener : null;
+      const focusKey = opener.dataset?.focusKey;
+      if (!target && focusKey && typeof document?.querySelector === 'function') {
+        try { target = document.querySelector(`[data-focus-key="${String(focusKey).replace(/["\\]/g, '\\$&')}"]`); } catch {}
+      }
+      if (target) { try { target.focus?.(); } catch {} }
     }
     return wasOpen;
   }
@@ -21887,7 +21998,9 @@
   }
   function syncUnifiedDebugDrawerActive() {
     const active = unifiedDebugDrawerOn();
+    if (!active && !unifiedDebugEverActive && !unifiedDebugOpen && !unifiedDebugKeyBound && !unifiedDebugDrawerEl && !unifiedDebugOntologyBinding) return false;
     if (active) {
+      unifiedDebugEverActive = true;
       unifiedDebugSyncRootState();
       unifiedDebugSyncListeners(true);
       unifiedDebugMountRailTrigger();
@@ -21898,6 +22011,7 @@
       try { document.getElementById('egd-unified-debug-drawer-open')?.remove?.(); } catch {}
       unifiedDebugSyncRootState();
       unifiedDebugOntologyBinding = null;
+      unifiedDebugEverActive = false;
     }
     return active;
   }
@@ -21911,6 +22025,26 @@
     unifiedDebugSyncLookObserver(on);
     syncUnifiedDebugDrawerActive();
     return on || state.codex?.unifiedDebugDrawerUi !== undefined ? { unifiedDebugDrawerUi: on } : {};
+  }
+  // W17 (same flag; no new flag): the scattered diagnostic entry points (top bar 복구 기록 and Desk 작업, chat answer 기록, ontology [디버그])
+  // open the matching drawer tab while the drawer is on. Off: false/null before any DOM read, so each entry keeps its earlier behavior.
+  function unifiedDebugEntryOpen(entryId, evOrOpts, fallback) {
+    if (!unifiedDebugDrawerOn()) return false;
+    const mod = unifiedDebugModule();
+    const tab = mod?.unifiedDebugEntryTab?.(entryId);
+    if (!tab) return false;
+    const opener = evOrOpts?.opener || evOrOpts?.currentTarget || null;
+    return openUnifiedDebugDrawer({
+      tab,
+      opener,
+      entryFallback: typeof fallback === 'function' ? { entryId, tab, run: fallback } : null,
+    }) === true;
+  }
+  function unifiedDebugDeskMenuItem(item, anchor) {
+    if (!unifiedDebugDrawerOn()) return null;
+    const E = unifiedDebugModule()?.UNIFIED_DEBUG_ENTRY_COPY;
+    if (!E || typeof item !== 'function') return null;
+    return item(E.deskMenuLabel, E.deskMenuTitle, 'desk-debug-drawer-open', () => unifiedDebugEntryOpen('deskWork', { opener: anchor }));
   }
   // EGD-DESIGN-V9-UNIFIEDDEBUGDRAWER-JS-END
   // EGD-DESIGN-V9-FIRSTRUNCALMONBOARDING-JS-BEGIN (W12; flag EGDESK_FIRST_RUN_CALM_ONBOARDING, capability firstRunCalmOnboarding, default off):
@@ -23198,9 +23332,20 @@
         return false;
       }
       const obstacles = [];
+      const seenCards = new Set();
       for (const entry of (entries?.values?.() || [])) {
+        if (entry?.card) seenCards.add(entry.card);
         const box = focusViewQuietChromeEntryScreenRect(entry, zoom);
         if (box) obstacles.push(box);
+      }
+      for (const card of Array.from(layer?.querySelectorAll?.('.egd-canvas-card') || [])) {
+        if (!card || seenCards.has(card) || card.hidden || card.dataset?.closeState || card.isConnected === false) continue;
+        if (typeof isCardFullscreen === 'function' && isCardFullscreen(card)) continue;
+        seenCards.add(card);
+        const r = card.getBoundingClientRect?.();
+        if (r && r.width > 0 && r.height > 0) {
+          obstacles.push({ id: card.id || 'card', x: r.left, y: r.top, width: r.width, height: r.height });
+        }
       }
       for (const button of (clusterButtons?.values?.() || [])) {
         if (!button || button.hidden) continue;
@@ -23249,25 +23394,44 @@
       for (const head of [...focusQuietTrackedHeads]) {
         if (!seenHeads.has(head)) focusViewQuietChromeResetHead(head);
       }
-      const resolved = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles);
-      for (let i = 0; i < resolved.length; i += 1) {
-        const res = resolved[i];
-        const { head } = targets[i];
-        if (res.keepExisting) {
-          focusViewQuietChromeResetHead(head);
-        } else if (res.shifted && (Math.abs(res.dx) > 0.5 || Math.abs(res.dy) > 0.5)) {
-          const tx = res.dx / zoom;
-          const ty = res.dy / zoom;
-          focusViewQuietChromeClearW6Head(head);
-          head.dataset.egdFocusQuietLabelOffset = 'true';
-          head.style?.setProperty?.('--egd-focus-quiet-label-tx', `${tx.toFixed(2)}px`);
-          head.style?.setProperty?.('--egd-focus-quiet-label-ty', `${ty.toFixed(2)}px`);
-          head._egdFocusQuietLabelOffset = { tx, ty, dx: res.dx, dy: res.dy };
-          focusQuietTrackedHeads.add(head);
-        } else {
-          focusViewQuietChromeResetHead(head);
-          if (head.dataset?.egdLandmarkLabelOffset === 'true') focusViewQuietChromeClearW6Head(head);
+      const applyPlacements = (items, list) => {
+        let needsRemeasure = false;
+        for (let i = 0; i < list.length; i += 1) {
+          const res = list[i];
+          const target = items[i];
+          const { head } = target;
+          const wasOffset = head.dataset?.egdFocusQuietLabelOffset === 'true';
+          if (res.keepExisting) {
+            focusViewQuietChromeResetHead(head);
+          } else if (res.shifted && (Math.abs(res.dx) > 0.5 || Math.abs(res.dy) > 0.5)) {
+            const tx = res.dx / zoom;
+            const ty = res.dy / zoom;
+            focusViewQuietChromeClearW6Head(head);
+            head.dataset.egdFocusQuietLabelOffset = 'true';
+            head.style?.setProperty?.('--egd-focus-quiet-label-tx', `${tx.toFixed(2)}px`);
+            head.style?.setProperty?.('--egd-focus-quiet-label-ty', `${ty.toFixed(2)}px`);
+            head._egdFocusQuietLabelOffset = { tx, ty, dx: res.dx, dy: res.dy };
+            focusQuietTrackedHeads.add(head);
+            if (!wasOffset) {
+              const after = head.getBoundingClientRect?.();
+              if (after && after.width > 0 && after.height > 0
+                  && (Math.abs(after.width - target.natural.width) > 1 || Math.abs(after.height - target.natural.height) > 1)) {
+                target.natural = { ...target.natural, width: after.width, height: after.height };
+                input[i] = { ...input[i], rect: target.natural };
+                needsRemeasure = true;
+              }
+            }
+          } else {
+            focusViewQuietChromeResetHead(head);
+            if (head.dataset?.egdLandmarkLabelOffset === 'true') focusViewQuietChromeClearW6Head(head);
+          }
         }
+        return needsRemeasure;
+      };
+      const resolved = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles);
+      if (applyPlacements(targets, resolved)) {
+        const refined = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles);
+        applyPlacements(targets, refined);
       }
       return true;
     } catch { return false; }
@@ -23338,6 +23502,8 @@
   }
 
   function zoomTileAndRailCraftEnabled(bridgeState) {
+    // Off with the module never loaded: do not import the chrome:// module just to learn it is off.
+    if (bridgeState?.capabilities?.zoomTileAndRailCraft !== true && !zoomTileRailCraftMod) return false;
     const mod = zoomTileRailCraftModule();
     return typeof mod?.zoomTileAndRailCraftEnabled === 'function'
       && mod.zoomTileAndRailCraftEnabled(bridgeState) === true;
@@ -41424,6 +41590,7 @@
         reportBrowserLocation(location?.spec || '');
         if (typeof zoomLandmarksOnLocationChange === 'function') zoomLandmarksOnLocationChange(card, location?.spec || ''); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         if (typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn() && !card.isConnected && (card._signinSessionId || signinGuardOn())) scrubCredentialPage(location?.spec || ''); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
+        if (typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn() && !card.isConnected) enforceAgentNavigationGuard(location?.spec || ''); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off); a detached card still gets the agent navigation guard
         if (typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn() && !card.isConnected) return; // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         enforceAgentNavigationGuard(location?.spec || '');
         // c35 (UX-6): a page popup's first navigation finished before the card's load events were listened to, so its address bar stayed 'about:blank'; the location change itself syncs it
@@ -44964,6 +45131,7 @@
       portableExportReady() ? item('내보내기…', 'Desk 전체를 .egdesk 파일로 내보내기', 'desk-export', () => openPortableExport({ scope: 'desk' })) : null,
       portableImportReady() ? item('가져오기…', '.egdesk 파일을 새 사본으로 가져오기', 'desk-import', () => openPortableImport()) : null,
       reviewHandoffReady() ? item('검토 파일 열기…', '검토 요청 또는 회신 파일 열기', 'desk-review-open', () => openReviewDialog('file', anchor)) : null,
+      typeof unifiedDebugDeskMenuItem === 'function' ? unifiedDebugDeskMenuItem(item, anchor) : null, // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
     ].filter(Boolean);
     if (!items.length) return null;
     const pos = resolveFloatingMenuPlacement(anchor.getBoundingClientRect(), reviewHandoffReady() ? 176 : 152, items.length * 36 + 4);
