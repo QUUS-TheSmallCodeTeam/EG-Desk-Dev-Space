@@ -109,6 +109,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_ONTOLOGY_WINDOW_LOG', // round l (L109): the ontology window's MemBrain log, revert and provenance (the check opens no ontology window), default off
            'EGDESK_ONTOLOGY_MAP_V2', // Ontology window power-user world debug view (/ontology/graph marker only; the check opens no ontology window), default off
            'EGDESK_ONTOLOGY_HUMAN_MAP', // W2: human-readable Ontology memory card and provenance jump with hidden debug layer (screen only), default off
+           'EGDESK_ONTOLOGY_WORLD_LOOP', // W7: bidirectional chat-memory-source loop (used-memory receipt, fact conflicts/as-of/deleted-source/P4 protection, talk correction/forbid; screen only), default off
            'EGDESK_AGENT_ONSITE_PRESENCE', // W4: unified on-site agent presence across cards and edge completion cue (screen only), default off
            'EGDESK_AMBIENT_DESK_CHROME', // W5: ambient 4-edge desk chrome quieting, Board popup overflow fix, left-rail clearance, M1-M9 state hierarchy and dark-mode rings (screen only), default off
            'EGDESK_ZOOM_CONTENT_LANDMARKS', // W6: visual landmark LOD zoom-out tiles with sensitive page masking (screen only), default off
