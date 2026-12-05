@@ -1698,6 +1698,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_ONTOLOGY_WORLD_LOOP === 'on' ? { ontologyWorldLoop: true } : {}),
         // W8 (EGDESK_PLACE_OBJECT_ONTOLOGY, default off): place (Board) x object (Card) visual ontology, Desk principle 5 membership clarity, 1:N object-place references, and lightweight place switcher.
         ...(process.env.EGDESK_PLACE_OBJECT_ONTOLOGY === 'on' ? { placeObjectOntology: true } : {}),
+        // W13 (EGDESK_CHAT_FIRST_COMPOSER, default off): chat-first composer quieting (collapses idle manual attach/project strip behind a single trigger, auto-reveals on active items or P7 facts, and offers non-intrusive speech intent hints).
+        ...(process.env.EGDESK_CHAT_FIRST_COMPOSER === 'on' ? { chatFirstComposer: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

@@ -14704,6 +14704,211 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-FLAG-END EGDESK_PLACE_OBJECT_ONTOLOGY */
 
+/* EGD-FLAG-BEGIN EGDESK_CHAT_FIRST_COMPOSER */
+/* W13 (flag EGDESK_CHAT_FIRST_COMPOSER, root class egd-chat-first-composer, default off):
+   Chat-first composer quieting: keeps resting manual controls (+ attach, run project)
+   collapsed behind one quiet disclosure trigger while preserving all controls, DOM handles,
+   S10 browser attachment send, and S11 P7 error visibility. Auto-reveals for attachments,
+   non-default project, P7 facts, or explicit user toggle/shortcut.
+   Tokens only: no color or opacity literals, no backdrop-filter, no bounce easing, no virtual look tokens. */
+:root.egd-chat-first-composer {
+  --egd-cfc-dur: 150ms;
+  --egd-cfc-ease: cubic-bezier(.2, .8, .2, 1);
+  --egd-cfc-toggle-ink: var(--egd-on-surface-variant);
+  --egd-cfc-toggle-ink-active: var(--egd-on-surface);
+  --egd-cfc-toggle-bg-open: var(--egd-hover);
+  --egd-cfc-toggle-border-open: var(--egd-outline-variant);
+  --egd-cfc-p7-ink: var(--egd-warning-ink);
+  --egd-cfc-p7-border: var(--egd-note-line);
+  --egd-cfc-p7-bg: var(--egd-note-soft);
+  --egd-cfc-tray-sep: var(--egd-outline-variant);
+  --egd-cfc-hint-sep: var(--egd-outline-variant);
+  --egd-cfc-hint-ink: var(--egd-on-surface-variant);
+  --egd-cfc-hint-btn-border: var(--egd-outline);
+  --egd-cfc-hint-btn-ink: var(--egd-on-surface);
+}
+
+/* 1. Resting collapsed composer: single quiet input surface with disclosure trigger */
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-chat-shell .egd-codex-footer .egd-codex-input-row[data-egd-composer-revealed="false"],
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-chat-main[data-kind="dm"] .egd-codex-footer .egd-codex-input-row[data-egd-composer-revealed="false"] {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "cfc-toggle draft actions";
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-chat-shell .egd-codex-footer .egd-codex-input-row[data-egd-composer-revealed="false"] > .egd-chat-input-tray {
+  display: none;
+}
+
+/* 2. Revealed composer: manual controls row above the quiet input surface */
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-chat-shell .egd-codex-footer .egd-codex-input-row[data-egd-composer-revealed="true"],
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-chat-main[data-kind="dm"] .egd-codex-footer .egd-codex-input-row[data-egd-composer-revealed="true"] {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "attachments attachments attachments"
+    "cfc-toggle draft actions";
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-chat-shell .egd-codex-footer .egd-codex-input-row[data-egd-composer-revealed="true"] > .egd-chat-input-tray {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--egd-cfc-tray-sep);
+}
+
+@container egd-dm-chat (max-width: 480px) {
+  :root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-chat-main[data-kind="dm"] .egd-codex-footer .egd-codex-input-row[data-egd-composer-revealed="false"] {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "cfc-toggle draft actions";
+  }
+  :root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-chat-main[data-kind="dm"] .egd-codex-footer .egd-codex-input-row[data-egd-composer-revealed="true"] {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "attachments attachments attachments"
+      "cfc-toggle draft actions";
+  }
+}
+
+/* 3. Single quiet disclosure button (fixed footprint, keyboard accessible, P7 state) */
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-input-row > button.egd-cfc-toggle {
+  grid-area: cfc-toggle;
+  align-self: end;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--egd-radius-sm);
+  background: transparent;
+  color: var(--egd-cfc-toggle-ink);
+  font: 600 var(--egd-text-lg)/1 var(--egd-font);
+  cursor: pointer;
+  transition: background-color var(--egd-cfc-dur) var(--egd-cfc-ease), color var(--egd-cfc-dur) var(--egd-cfc-ease), border-color var(--egd-cfc-dur) var(--egd-cfc-ease);
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-input-row > button.egd-cfc-toggle:is(:hover, :focus-visible) {
+  background: var(--egd-hover);
+  color: var(--egd-cfc-toggle-ink-active);
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-input-row > button.egd-cfc-toggle:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-input-row > button.egd-cfc-toggle[aria-expanded="true"] {
+  border-color: var(--egd-cfc-toggle-border-open);
+  background: var(--egd-cfc-toggle-bg-open);
+  color: var(--egd-cfc-toggle-ink-active);
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-input-row > button.egd-cfc-toggle[data-attention="true"] {
+  border-color: var(--egd-cfc-p7-border);
+  background: var(--egd-cfc-p7-bg);
+  color: var(--egd-cfc-p7-ink);
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-input-row > button.egd-cfc-toggle .egd-cfc-toggle-glyph {
+  display: inline-block;
+  line-height: 1;
+  transition: transform var(--egd-cfc-dur) var(--egd-cfc-ease);
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-input-row > button.egd-cfc-toggle[aria-expanded="true"][data-mode="manual"] .egd-cfc-toggle-glyph {
+  transform: rotate(45deg);
+}
+
+/* 4. Non-intrusive speech intent hint strip (1px line, zero nested boxes, P6/P17) */
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-footer > .egd-cfc-speech-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 5px;
+  padding: 4px 4px 0;
+  border-top: 1px solid var(--egd-cfc-hint-sep);
+  color: var(--egd-cfc-hint-ink);
+  font: 500 var(--egd-text-sm)/1.4 var(--egd-font);
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-footer > .egd-cfc-speech-hint .egd-cfc-speech-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-footer > .egd-cfc-speech-hint .egd-cfc-speech-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-footer > .egd-cfc-speech-hint button.egd-cfc-speech-action {
+  min-height: 24px;
+  padding: 1px 8px;
+  border: 1px solid var(--egd-cfc-hint-btn-border);
+  border-radius: var(--egd-radius-xs);
+  background: transparent;
+  color: var(--egd-cfc-hint-btn-ink);
+  font: 600 var(--egd-text-sm)/1.3 var(--egd-font);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--egd-cfc-dur) var(--egd-cfc-ease), border-color var(--egd-cfc-dur) var(--egd-cfc-ease);
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-footer > .egd-cfc-speech-hint button.egd-cfc-speech-action:hover {
+  background: var(--egd-hover);
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-footer > .egd-cfc-speech-hint button.egd-cfc-speech-action:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-footer > .egd-cfc-speech-hint button.egd-cfc-speech-dismiss {
+  min-height: 24px;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--egd-radius-xs);
+  background: transparent;
+  color: var(--egd-cfc-hint-ink);
+  font: 500 var(--egd-text-sm)/1.3 var(--egd-font);
+  cursor: pointer;
+  white-space: nowrap;
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-footer > .egd-cfc-speech-hint button.egd-cfc-speech-dismiss:hover {
+  background: var(--egd-hover);
+  color: var(--egd-cfc-hint-btn-ink);
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-footer > .egd-cfc-speech-hint button.egd-cfc-speech-dismiss:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+
+/* Accessibility: high-contrast, forced-colors, and reduced-motion pair */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-chat-first-composer {
+    --egd-cfc-toggle-ink: var(--egd-on-surface);
+    --egd-cfc-toggle-ink-active: var(--egd-on-surface);
+    --egd-cfc-toggle-border-open: var(--egd-outline);
+    --egd-cfc-p7-ink: var(--egd-on-surface);
+    --egd-cfc-p7-border: var(--egd-on-surface);
+    --egd-cfc-tray-sep: var(--egd-outline);
+    --egd-cfc-hint-sep: var(--egd-outline);
+    --egd-cfc-hint-ink: var(--egd-on-surface);
+    --egd-cfc-hint-btn-border: var(--egd-on-surface);
+    --egd-cfc-hint-btn-ink: var(--egd-on-surface);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-input-row > button.egd-cfc-toggle,
+  :root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-input-row > button.egd-cfc-toggle .egd-cfc-toggle-glyph,
+  :root.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-footer > .egd-cfc-speech-hint button.egd-cfc-speech-action {
+    transition: none;
+  }
+}
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"][data-egd-motion="reduce"] .egd-codex-input-row > button.egd-cfc-toggle,
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"][data-egd-motion="reduce"] .egd-codex-input-row > button.egd-cfc-toggle .egd-cfc-toggle-glyph,
+:root.egd-chat-first-composer[data-egd-chat-first-composer="on"][data-egd-motion="reduce"] .egd-codex-footer > .egd-cfc-speech-hint button.egd-cfc-speech-action {
+  transition: none;
+}
+/* EGD-FLAG-END EGDESK_CHAT_FIRST_COMPOSER */
+
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
    over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is
