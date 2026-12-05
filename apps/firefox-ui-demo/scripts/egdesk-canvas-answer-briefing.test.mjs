@@ -537,6 +537,7 @@ function compileCanvasBriefingHarness(jsSource, { initialLookOn = true, reducedM
       bridgeCanvasAnswerBriefingField,
       canvasAnswerBriefingOn,
       syncCanvasAnswerBriefingActive,
+      captureOrigin: typeof canvasAnswerBriefingCaptureOrigin === 'function' ? canvasAnswerBriefingCaptureOrigin : null,
       canvasAnswerBriefingPlaceChips,
       canvasAnswerBriefingSelectStep,
       canvasAnswerBriefingInterrupt,
@@ -550,7 +551,7 @@ function compileCanvasBriefingHarness(jsSource, { initialLookOn = true, reducedM
       'ChromeUtils', 'TAG', 'console', 'window', 'document', 'performance', 'state',
       'designVirtualWatch', 'prefersReducedMotion', 'el', 'svgEl',
       'persistentEntityGeometry', 'minimapEntityTitle', 'safeViewportRect',
-      'getCodexThreadDraft', 'syncAllDeskWindowBoardMetadata', 'getCodexThreadById', 'ChatState',
+      'getCodexThreadDraft', 'syncAllDeskWindowBoardMetadata', 'getCodexThreadById', 'ChatState', 'briefingInputReferences',
     ],
   );
 
@@ -573,6 +574,7 @@ function compileCanvasBriefingHarness(jsSource, { initialLookOn = true, reducedM
     () => {},
     (codex, id) => codex.threads?.find(t => t.id === id),
     { chatThreadEngineId: () => 'codex' },
+    (thread, message) => message.contextCaptures.map(c => ({ ...c, localSource: thread.origins?.get(c.sourceId) })),
   );
 
   const dispatchWin = (type, ev) => {
@@ -899,7 +901,7 @@ test('W10 off-path byte-identity via git show (BASE_COMMIT vs pinned CANDIDATE_C
 test('W10 projects two captured attachment view IDs from the saved answer into clickable steps', async () => {
   const { projectRunMessages } = await import('../overlay/resources/EGDeskChatState.sys.mjs');
   const captures = SAMPLE_CARDS.slice(0, 2).map((card, i) => ({ kind: card.kind, sourceId: `snap-${i}`, snapshotId: `snap-${i}`, hash: `sample digest ${i}`, label: `합성 자료 ${i}`,
-    sourceRef: { viewId: card.id, ...(i ? { path: card.path } : { url: 'https://example.test/sample' }) } }));
+    sourceRef: { viewId: card.id, sourceId: card.sourceId || 'sample file source', ...(i ? { path: card.path } : { url: 'https://example.test/sample' }) } }));
   const contextPackets = captures.map((c, i) => ({ sourceId: c.sourceId, packetId: `packet-${i}`, receiptId: `receipt-${i}`,
     hash: 'synthetic digest', coverage: { complete: true }, mode: 'direct', deliveryStatus: 'sent-to-app-server' }));
   const run = { runId: 'run-a', conversationId: 'conv-a', answerId: 'answer-a', requestId: 'req-a',
@@ -911,6 +913,7 @@ test('W10 projects two captured attachment view IDs from the saved answer into c
   const h = compileCanvasBriefingHarness(readApp('overlay/JS/eg-desk-surface.uc.js'), { initialLookOn: true, reducedMotion: true });
   h.api.bridgeCanvasAnswerBriefingField({ capabilities: { canvasAnswerBriefing: true } });
   h.cards[0]._browserState = { uri: captures[0].sourceRef.url };
+  h.cards[1].dataset.sourceId = captures[1].sourceRef.sourceId;
   const stack = createFakeDomElement('div'), thread = { id: 't1', messages };
   h.state.codex.threads = [thread];
   const row = h.api.canvasAnswerBriefingPlaceChips(stack, thread, answer, null);
@@ -927,6 +930,26 @@ test('W10 projects two captured attachment view IDs from the saved answer into c
   }
   thread.messages = messages;
   const moveCount = h.cameraMoves.length;
+  h.cards[0].dataset.sourceId = 'replacement source';
+  assert.equal(h.api.canvasAnswerBriefingPlaceChips(stack, thread, answer, null), null, 'same view, URL, profile and account cannot identify a replacement');
+  chips[0].onclick({});
+  assert.equal(h.cameraMoves.length, moveCount);
+  h.cards[0].dataset.sourceId = captures[0].sourceRef.sourceId;
+  const priorSource = captures[0].sourceRef.sourceId;
+  const { sourceId: omitted, ...browserRef } = answer.contextCaptures[0].sourceRef;
+  const saved = { ...answer, contextCaptures: [{ ...answer.contextCaptures[0], sourceRef: browserRef }, captures[1]] };
+  thread.messages = [saved];
+  assert.equal(h.api.canvasAnswerBriefingPlaceChips(stack, thread, saved, null), null, 'missing origin fails closed');
+  thread.origins = new Map([[captures[0].sourceId, { sourceRef: { sourceId: priorSource }, browserToolIdentity: { cardEpoch: 'sample instance' } }]]);
+  h.cards[0]._browserControls = { toolBinding: () => ({ cardEpoch: 'sample instance' }) };
+  assert.ok(h.api.canvasAnswerBriefingPlaceChips(stack, thread, saved, null));
+  h.cards[0].dataset.sourceId = 'replacement source';
+  assert.equal(h.api.canvasAnswerBriefingPlaceChips(stack, thread, saved, null), null);
+  h.cards[0].dataset.sourceId = priorSource;
+  h.cards[0]._browserControls = { toolBinding: () => ({ cardEpoch: 'new instance' }) };
+  assert.equal(h.api.canvasAnswerBriefingPlaceChips(stack, thread, saved, null), null);
+  thread.messages = messages;
+  delete thread.origins;
   h.cards[0]._browserState.uri = 'https://example.test/replacement';
   assert.equal(h.api.canvasAnswerBriefingPlaceChips(stack, thread, answer, null), null);
   chips[0].onclick({});
@@ -948,14 +971,26 @@ test('W10 projects two captured attachment view IDs from the saved answer into c
   }
 });
 
-test('W10 review fix does not project captures or touch cards with the flag off', () => {
+test('W10 review fix does not project captures or touch cards with the flag off', t => {
   for (const ref of ['674e1e685de2f5f645ddbb210028797c41519a90', '2846b7be854a5792ecdd4dc9dd4cb2ee5647690d']) {
     const src = gitShow(ref, 'overlay/JS/eg-desk-surface.uc.js');
-    assert.ok(src.ok);
+    if (src.guarded) return t.skip(src.reason);
+    assert.ok(src.ok, src.reason);
     const h = compileCanvasBriefingHarness(src.out, { initialLookOn: true });
     assert.deepEqual(h.api.bridgeCanvasAnswerBriefingField({ capabilities: {} }), {});
     const noRead = new Proxy({}, { get() { throw Error('unexpected read while off'); } });
     assert.equal(h.api.canvasAnswerBriefingPlaceChips(noRead, noRead, noRead, null), null);
     assert.deepEqual([h.winListeners.size, h.cameraMoves.length, h.returnViewCalls.length], [0, 0, 0]);
   }
+});
+
+
+test('W10 records the actual card source locally only if it survives capture unchanged', () => {
+  const h = compileCanvasBriefingHarness(readApp('overlay/JS/eg-desk-surface.uc.js'));
+  const card = h.cards[0], source = { sourceRef: { viewId: card.id } };
+  const record = h.api.captureOrigin(source);
+  assert.equal(record().sourceRef.sourceId, card.dataset.sourceId);
+  assert.equal(source.sourceRef.sourceId, undefined);
+  card.dataset.sourceId = 'synthetic replacement';
+  assert.equal(record().briefingOriginUnavailable, true);
 });

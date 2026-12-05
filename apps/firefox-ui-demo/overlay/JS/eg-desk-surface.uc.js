@@ -20695,6 +20695,19 @@
     return 'card';
   }
 
+  function canvasAnswerBriefingCaptureOrigin(source) {
+    const view = source?.sourceRef?.viewId;
+    const card = view && document.getElementById(view);
+    const readId = () => card?.dataset?.sourceId || card?._sourceRef?.sourceId || null;
+    const sourceId = readId();
+    return () => {
+      if (!card || card.isConnected === false || document.getElementById(view) !== card || readId() !== sourceId) {
+        return { ...source, briefingOriginUnavailable: true };
+      }
+      return sourceId ? { ...source, sourceRef: { ...source.sourceRef, sourceId } } : source;
+    };
+  }
+
   function canvasAnswerBriefingCollectCards() {
     const layer = document?.getElementById?.('egd-canvas-layer');
     if (!layer || typeof layer.querySelectorAll !== 'function') return [];
@@ -20715,6 +20728,8 @@
       if (!title) {
         title = String(card.dataset?.title || card.querySelector?.('.egd-card-title, .egd-window-title')?.textContent || card.id);
       }
+      let cardEpoch = null;
+      try { cardEpoch = card._browserControls?.toolBinding?.()?.cardEpoch; } catch { /* Unknown instance. */ }
       let fileView = null;
       try { fileView = card._fileView?.snapshot?.(); } catch { /* No current file identity. */ }
       out.push({
@@ -20723,7 +20738,7 @@
         url: card._xulBrowser?.currentURI?.spec || card._browserState?.uri || '',
         profileId: card._sourceRef?.profileId || state.sourceRefs?.defaultProfileId || '',
         accountId: card._sourceRef?.accountId || '',
-        fileView,
+        fileView, cardEpoch,
         private: card.hasAttribute?.('data-private') || false,
         title,
         sourceId: card.dataset?.sourceId || card._sourceRef?.sourceId || '',
@@ -21083,8 +21098,15 @@
     if (!canvasAnswerBriefingOn() || !messageStack || !message) return null;
     const mod = canvasAnswerBriefingModule();
     if (!mod) return null;
-    const extract = () => mod.extractBriefingSteps({ message, cards: canvasAnswerBriefingCollectCards(),
-      captureDelivered: reference => !!inputDeliveryProof(activeThread?.id, reference, message) });
+    const extract = () => {
+      let origins;
+      return mod.extractBriefingSteps({ message, cards: canvasAnswerBriefingCollectCards(),
+        captureOrigin(reference) {
+          origins ??= briefingInputReferences(activeThread, message);
+          return origins.find(item => item.sourceId === reference.sourceId && item.hash === reference.hash)?.localSource;
+        },
+        captureDelivered: reference => !!inputDeliveryProof(activeThread?.id, reference, message) });
+    };
     const extracted = extract();
     if (!extracted || !extracted.steps.length) return null;
     const copy = mod.CANVAS_ANSWER_BRIEFING_COPY;
@@ -27881,19 +27903,22 @@
       if (contextScope.engineId === 'claude') await requireClaudeContext(thread, token);
       assertCurrent();
       const attachments = [];
+      const origins = typeof canvasAnswerBriefingOn === 'function' && canvasAnswerBriefingOn() ? new Map() : null;
       for (const source of sources || []) {
         assertCurrent();
+        const origin = origins && canvasAnswerBriefingCaptureOrigin(source);
         const snapshot = source.kind === 'file' ? null : (await captureChatInputs([source]))[0];
         const managedFileView = source.kind === 'file' && source.sourceRef?.draftId
           ? await captureManagedFileInput(source) : null;
         assertCurrent();
         attachments.push(InputContext.captureAttachment(source, snapshot, Date.now(), managedFileView));
+        if (origin) origins.set(source, origin());
       }
       const result = await fetchJson('/context/captures', { method: 'POST', signal: token.signal,
         body: JSON.stringify({ ...contextScope, ...(contextScope.engineId === 'claude' ? { expectedContextScope: token.expectedContextScope } : {}), attachments }) });
       assertCurrent();
       if (!Array.isArray(result.captures) || result.captures.length !== sources.length) throw new Error('일부 첨부의 캡처 저장을 확인하지 못했습니다.');
-      return sources.map(source => InputContext.capturedInputReference(source, result.captures.find(capture => capture.id === source.id), contextScope));
+      return sources.map(source => InputContext.capturedInputReference(origins?.get(source) || source, result.captures.find(capture => capture.id === source.id), contextScope));
     }
 
     // CTX-03: ask the helper which sources fit what is on screen now. Suggest

@@ -934,3 +934,18 @@ test('W11 invalid URL masking terminates with a fixed substitute', () => {
   assert.equal(Inspector.sanitizeDebugUrl('http://['), masked);
   assert.equal(Inspector.sanitizeDebugText('bad uri: http://['), `bad uri: ${masked}`);
 });
+
+test('W11 unstructured diagnostics retain only an allowlisted error classification', () => {
+  const hidden = Inspector.UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
+  for (const [message, expected] of [
+    ['ECONNRESET', 'ECONNRESET'], ['Bridge connection timed out', 'timed out'], ['ETIMEDOUT synthetic hidden plum', 'ETIMEDOUT'],
+    ['synthetic hidden peach: ECONNRESET', 'ECONNRESET'], ['Bridge connection timed out: synthetic hidden pear', 'timed out'],
+    ['NOTECONNRESETTABLE synthetic hidden plum', hidden], ['synthetic unknown error', hidden],
+    ['{"cookies":["timed out synthetic hidden plum"]}', '{}'],
+  ]) {
+    for (const raw of [message, { message }]) {
+      const row = Inspector.buildRecoveryBridgeDiagnostics({ diagnostics: { recentErrors: [raw] } }).recentErrors[0];
+      assert.equal(row.text, expected);
+    }
+  }
+});

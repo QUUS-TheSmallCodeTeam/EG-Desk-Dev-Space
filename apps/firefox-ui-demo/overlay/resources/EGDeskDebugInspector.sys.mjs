@@ -138,6 +138,7 @@ export const UNIFIED_DEBUG_DRAWER_COPY = Object.freeze({
   diagnostics: Object.freeze({
     heading: '복구 / 브리지 진단',
     connectionHeading: '브리지 연결 & 스키마',
+    errorKinds: Object.freeze({ reset: 'ECONNRESET', timeout: 'ETIMEDOUT', timedOut: 'timed out' }),
     recoveryHeading: '최근 복구 & 오류 요약',
     openRecoveryAction: '복구 기록 열기',
     labels: Object.freeze({
@@ -368,6 +369,16 @@ function structuredDebugText(value, maxLen, depth) {
     const text = JSON.stringify(sanitizeDebugValue(parsed, depth));
     return text.length > maxLen ? text.slice(0, maxLen - 1) + '…' : text;
   } catch { return UNIFIED_DEBUG_DRAWER_COPY.redactedSecret; }
+}
+
+function diagnosticErrorText(value) {
+  if (typeof value !== 'string' || /^\s*[[{"]/.test(value)) return structuredDebugText(value, 200, 0);
+  // Emit only canonical labels, never a substring of the input or its arguments.
+  const kinds = UNIFIED_DEBUG_DRAWER_COPY.diagnostics.errorKinds;
+  if (/\bECONNRESET\b/.test(value)) return kinds.reset;
+  if (/\bETIMEDOUT\b/.test(value)) return kinds.timeout;
+  if (/\btimed out\b/i.test(value)) return kinds.timedOut;
+  return UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
 }
 
 export function sanitizeDebugText(value, maxLen = 200, depth = 0) {
@@ -898,7 +909,7 @@ export function buildRecoveryBridgeDiagnostics(input = {}) {
   const recentErrors = [];
   for (const raw of Array.isArray(diag.recentErrors) ? diag.recentErrors.slice(0, 12) : []) {
     if (!raw) continue;
-    const text = structuredDebugText(typeof raw === 'string' ? raw : raw.message || raw.summary || raw.code || raw, 200, 0);
+    const text = diagnosticErrorText(typeof raw === 'string' ? raw : raw.message || raw.summary || raw.code || raw);
     if (!text) continue;
     recentErrors.push({
       source: typeof raw === 'object' && raw.source ? sanitizeDebugText(raw.source, 40) : null,
