@@ -923,7 +923,7 @@ test('L1: W6 isolates multi-chat message fallback, strips sensitive title from p
     return node;
   };
   const api = compileFunction(
-    `${block}\nreturn { zoomLandmarksExtractChatMessages, zoomLandmarksSyncProxy, zoomLandmarksDetachProxy, zoomLandmarksCaptureBrowser };`,
+    `${block}\nreturn { bridgeZoomContentLandmarksField, zoomLandmarksExtractChatMessages, zoomLandmarksSyncProxy, zoomLandmarksDetachProxy, zoomLandmarksCaptureBrowser };`,
     ['state', 'document', 'window', 'el', 'deskIcon', 'SurfaceState', 'ScreenshotMask', 'designVirtualWatch', 'prefersReducedMotion', 'BROWSER_AGENT_ACTOR_NAME', 'ensureBrowserAgentActor', 'ChromeUtils', 'console', 'TAG'],
   )(
     state,
@@ -932,6 +932,7 @@ test('L1: W6 isolates multi-chat message fallback, strips sensitive title from p
     makeNode, () => makeNode('i'), SurfaceState, ScreenshotMask, { isOn: () => true }, () => false,
     'EGDeskBrowserAgentRuntime', () => true, { importESModule: () => ScreenshotMask }, console, '[test]',
   );
+  api.bridgeZoomContentLandmarksField({ capabilities: { zoomContentLandmarks: true } });
 
   // Secondary chat card with no DOM rows and no threadId must NOT inherit activeThreadId
   const secondaryEmpty = makeNode('div', { id: 'chat-secondary', class: 'egd-chat-card' });

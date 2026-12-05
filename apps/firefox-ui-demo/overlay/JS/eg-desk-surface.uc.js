@@ -16413,7 +16413,7 @@
     }
     agentOnsiteLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
     if (agentOnsiteLookObserver) return;
-    const MO = window?.MutationObserver || globalThis.MutationObserver;
+    const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
       agentOnsiteLookObserver = new MO(() => {
@@ -16921,7 +16921,7 @@
     }
     ambientChromeLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
     if (ambientChromeLookObserver) return;
-    const MO = window?.MutationObserver || globalThis.MutationObserver;
+    const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
       ambientChromeLookObserver = new MO(() => {
@@ -17283,7 +17283,7 @@
     }
     zoomLandmarksLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
     if (zoomLandmarksLookObserver) return;
-    const MO = window?.MutationObserver || globalThis.MutationObserver;
+    const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
       zoomLandmarksLookObserver = new MO(() => {
