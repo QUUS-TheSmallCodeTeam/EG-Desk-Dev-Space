@@ -501,6 +501,7 @@ test('H3: zoomLandmarksCaptureBrowser discards and purges on SPA documentURI.spe
   // 3. Re-seed valid capture, then test windowGlobal.isCurrentGlobal flipping false during drawSnapshot
   wg1.documentURI.spec = 'https://app.example.test/home';
   wg1.getActor = () => ({ sendQuery: async () => maskRep });
+  h.api.zoomLandmarksOnLocationChange(card, 'https://app.example.test/home');
   assert.equal(await h.api.zoomLandmarksCaptureBrowser(entry, { immediate: true }), true);
   assert.equal(h.state.zoomContentLandmarks.cacheSize(), 1);
 
@@ -517,6 +518,7 @@ test('H3: zoomLandmarksCaptureBrowser discards and purges on SPA documentURI.spe
   // 4. onLocationChange immediately purges cached thumbnail and invalidates in-flight captures
   wg1.isCurrentGlobal = true;
   wg1.drawSnapshot = async () => ({ width: 960, height: 640, close() {} });
+  h.api.zoomLandmarksOnLocationChange(card, 'https://app.example.test/home');
   assert.equal(await h.api.zoomLandmarksCaptureBrowser(entry, { immediate: true }), true);
   assert.equal(h.state.zoomContentLandmarks.cacheSize(), 1);
 

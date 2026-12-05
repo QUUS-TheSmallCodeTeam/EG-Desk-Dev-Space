@@ -42,8 +42,8 @@ function cardTools({ browser, query, bindingCheck = () => {}, activity = () => {
 const toolBindingSource = between('    const browserToolBinding = (roomKey) => {', '    const assertBrowserToolBinding = (expected) => {')
 const interruptBody = between('      async interrupt(threadId = state.codex.activeThreadId) {', '      },\n      subscribe(listener) {')
   .slice('      async interrupt(threadId = state.codex.activeThreadId) {'.length)
-const clearTransportBody = between('    const clearBrowserToolTransport = ({ revoke = false } = {}) => {', '    };\n\n    // Read-only, sampled at call time')
-  .slice('    const clearBrowserToolTransport = ({ revoke = false } = {}) => {'.length)
+const clearTransportBody = between('    const clearBrowserToolTransport = ({ revoke = false, preserveAntigravity = false } = {}) => {', '    };\n\n    // Read-only, sampled at call time')
+  .slice('    const clearBrowserToolTransport = ({ revoke = false, preserveAntigravity = false } = {}) => {'.length)
 const rootSseReadyBody = between('    const rootSseReady = () => {', '    };\n\n    function threadBusy(')
   .slice('    const rootSseReady = () => {'.length)
 const readyTransportBody = between("      connectionSource.addEventListener('ready', (event) => {", '      });\n\n      const fileEventStreamCurrent =')
@@ -1086,7 +1086,7 @@ test('normal root Chat ready SSE attaches Browser transport, posts correlated re
     const update = patch => Object.assign(state.codex, patch);
     const loadLocalHistory = async () => {};
     const scheduleReconnect = () => { reconnects++ };
-    const clearBrowserToolTransport = ({ revoke = false } = {}) => {${clearTransportBody}\n    };
+    const clearBrowserToolTransport = ({ revoke = false, preserveAntigravity = false } = {}) => {${clearTransportBody}\n    };
     const rootSseReady = () => {${rootSseReadyBody}\n    };
     const onReady = event => {${readyTransportBody}\n    };
     const onError = () => {${errorTransportBody}\n    };
