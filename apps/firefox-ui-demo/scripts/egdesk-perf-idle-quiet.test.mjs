@@ -20,8 +20,8 @@ import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
-const BASE_COMMIT = '9bccfb4fb6212c1db91d5ac35013e6a3c0b93983';
-const CANDIDATE_COMMIT = 'ddeca500564444dc0d5a4644682acec0b576964d';
+const BASE_COMMIT = '29546ec57839c7a9a6eb8439ba54550d2e2fd80a';
+const CANDIDATE_COMMIT = '228c2cf3bc25621cfa7bd25b619139aa2379b221';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
 
@@ -51,7 +51,7 @@ function gitShow(commit, relFromApp) {
   const relFromRepo = path.posix.join('apps/firefox-ui-demo', relFromApp);
   const res = safeGit(['show', `${commit}:${relFromRepo}`]);
   if (!res.ok) return res;
-  return { ok: true, out: res.out.replace(/\r\n/g, '\n') };
+  return { ok: true, out: res.out };
 }
 
 function extractBetween(source, startMarker, endMarker) {
@@ -831,10 +831,9 @@ test('static invariants: BRIDGE_COMPOSITION, bridge capability, single slowResou
 // =========================================================================
 
 test('off-path byte-identity & runtime equivalence via git show (BASE_COMMIT vs pinned CANDIDATE_COMMIT, EGUARD-safe)', async (t) => {
-  if (/^0+$/.test(CANDIDATE_COMMIT)) return t.skip('CANDIDATE_COMMIT pinned in step 2 commit');
-
   const diffFiles = safeGit(['diff', '--name-only', BASE_COMMIT, CANDIDATE_COMMIT]);
-  if (!diffFiles.ok) return t.skip(diffFiles.reason);
+  if (diffFiles.guarded) return t.skip(diffFiles.reason);
+  assert.ok(diffFiles.ok, diffFiles.reason);
 
   const prodChanged = diffFiles.out.trim().split('\n').filter(Boolean)
     .filter(f => !f.startsWith('apps/firefox-ui-demo/scripts/'))
