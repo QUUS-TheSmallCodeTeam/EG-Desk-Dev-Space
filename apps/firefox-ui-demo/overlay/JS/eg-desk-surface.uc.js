@@ -8578,6 +8578,9 @@
     designOn: () => typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true, // EGDESK_ONTOLOGY_MAP_V2 (default off)
     humanMapOn: () => state.codex?.ontologyHumanMapUi === true, // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
     roomNameFor: conversationId => (typeof ontologyHumanRoomName === 'function' ? ontologyHumanRoomName(conversationId) : null), // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
+    worldLoopOn: () => (typeof ontologyWorldLoopOn === 'function' ? ontologyWorldLoopOn() : false), // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+    composeMemoryTalk: request => (typeof ontologyWorldLoopComposeTalk === 'function' ? ontologyWorldLoopComposeTalk(request) : false), // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+    sourceExists: (conversationId, answerId) => (typeof ontologyWorldLoopSourceExists === 'function' ? ontologyWorldLoopSourceExists(conversationId, answerId) : null), // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
   });
   // Round j (L70): the topics of a Board (ontology items its turns used), as a few cards under the Board name: title and time slice. A click opens the concept in the
   // ontology window. Read from the bridge at most every PLACE_TOPIC_REFRESH_MS per Board; a failed read keeps what is shown. Nothing is read or drawn while the flag is off.
@@ -16233,6 +16236,131 @@
     return title || null;
   }
   // EGD-DESIGN-V9-ONTOHUMANMAP-JS-END
+  // EGD-DESIGN-V9-ONTOWORLDLOOP-JS-BEGIN (W7; flag EGDESK_ONTOLOGY_WORLD_LOOP, capability ontologyWorldLoop, default off):
+  // Connects used-memory receipt lines under assistant answers to the W2 human memory card, checks whether
+  // recorded source conversations still exist, and hands off talk-based correction/forbid quote context to the
+  // open chat composer without moving the camera or changing card placement. Look is read via designVirtualWatch.
+  function ontologyWorldLoopOn() {
+    return state.codex?.ontologyWorldLoopUi === true
+      && typeof designVirtualWatch !== 'undefined'
+      && designVirtualWatch?.isOn?.() === true;
+  }
+  function bridgeOntologyWorldLoopField(bridgeState) {
+    const on = bridgeState?.capabilities?.ontologyWorldLoop === true;
+    const prev = state.codex?.ontologyWorldLoopUi === true;
+    if (on !== prev) {
+      window.setTimeout(() => {
+        try {
+          for (const card of document.querySelectorAll('.egd-ontology-card')) {
+            if (card._ontologyGraph?.mapV2 === true) card._ontologyRender?.();
+          }
+        } catch { /* display only */ }
+      }, 0);
+    }
+    return on || state.codex?.ontologyWorldLoopUi !== undefined ? { ontologyWorldLoopUi: on } : {};
+  }
+  function ontologyWorldLoopSourceExists(conversationId) {
+    if (typeof conversationId !== 'string' || !conversationId) return null;
+    const threads = state.codex?.threads;
+    if (state.codex?.connected !== true || !Array.isArray(threads) || !threads.length) return null;
+    return threads.some(item => item?.conversationId === conversationId);
+  }
+  function ontologyWorldLoopComposeTalk(request) {
+    try {
+      if (!ontologyWorldLoopOn() || !request || typeof request.promptText !== 'string' || !request.promptText.trim()) return false;
+      const inputs = Array.from(document.querySelectorAll('.egd-codex-input')).filter(node => node && node.isConnected !== false);
+      if (!inputs.length) return false;
+      const targetThread = request.conversationId
+        ? (state.codex?.threads || []).find(item => item?.conversationId === request.conversationId)
+        : null;
+      const input = (targetThread && inputs.find(node => node.dataset?.threadId === targetThread.id))
+        || inputs.find(node => node.dataset?.threadId === state.codex?.activeThreadId)
+        || inputs[0];
+      if (!input) return false;
+      const prompt = request.promptText.trim();
+      const current = typeof input.value === 'string' ? input.value.trim() : '';
+      const nextDraft = current ? (current.includes(prompt) ? current : `${current}\n${prompt}`) : prompt;
+      input.value = nextDraft;
+      if (input.dataset) {
+        input.dataset.memoryLoopAction = request.action === 'forbid' ? 'forbid' : 'correct';
+        if (request.itemKey) input.dataset.memoryLoopItem = String(request.itemKey);
+      }
+      try { input.dispatchEvent(new Event('input', { bubbles: true })); } catch { /* plain element */ }
+      try { input.focus(); } catch { /* focus best effort */ }
+      try { input.setSelectionRange?.(input.value.length, input.value.length); } catch { /* plain element */ }
+      return true;
+    } catch { return false; }
+  }
+  function openOntologyWorldLoopUsedMemories(receipt, { conversationId = '', answerId = '' } = {}) {
+    try {
+      if (!ontologyWorldLoopOn() || !receipt) return null;
+      const factIds = Array.isArray(receipt.factIds) ? receipt.factIds.slice() : [];
+      const snapshotIds = Array.isArray(receipt.snapshotIds) ? receipt.snapshotIds.slice() : [];
+      if (!factIds.length && !snapshotIds.length) return null;
+      const chatCard = recordChatCard(), wasOpen = new Set(document.querySelectorAll('.egd-ontology-card'));
+      const placement = chatCard && !wasOpen.size ? recordWindowPlacement(chatCard) : null;
+      const card = spawnOntologyMapCard({}, chatCard ? { ...(placement ? { placement } : {}), reveal: { opener: chatCard, kind: 'ontology' } } : null);
+      try {
+        if (card && wasOpen.has(card) && ontologyRecordLinks.module().recordCardShown(persistentEntityGeometry(card), safeViewportWorldRect()) === false) {
+          revealOpenCanvasCard(card, chatCard ? { opener: chatCard, kind: 'ontology' } : {});
+        }
+      } catch { /* window is in front either way */ }
+      if (card?._ontologyState) {
+        // not enumerable: saved Desk state never carries transient jump focus
+        Object.defineProperty(card._ontologyState, 'pendingWorldLoopFocus', {
+          enumerable: false,
+          writable: true,
+          configurable: true,
+          value: { factIds, snapshotIds, conversationId, answerId },
+        });
+        if (receipt.primaryTarget?.conceptId) card._ontologyState.pendingConceptId = receipt.primaryTarget.conceptId;
+        if (receipt.primaryTarget?.snapshotId) card._ontologyState.pendingSnapshotId = receipt.primaryTarget.snapshotId;
+        card._ontologyRender?.();
+      }
+      return card;
+    } catch { return null; }
+  }
+  function drawOntologyWorldLoopReceipt({ activeThread, message, messageStack, receiptBlock, after, run } = {}) {
+    try {
+      if (!ontologyWorldLoopOn() || !messageStack || message?.role !== 'assistant' || !message.answerId || !run) return receiptBlock;
+      const mod = ontologyMapV2Module();
+      if (!mod || typeof mod.buildUsedMemoryReceipt !== 'function') return receiptBlock;
+      const receipt = mod.buildUsedMemoryReceipt(run);
+      if (!receipt) return receiptBlock;
+      const linkSpan = el('span', {
+        class: 'egd-codex-receipt-link egd-ontology-loop-used-link',
+        role: 'link',
+        tabindex: '0',
+        title: receipt.detail ? `${receipt.detail}\n${receipt.openHint}` : receipt.openHint,
+        data: {
+          testid: 'chat-used-memory-receipt-link',
+          answerId: message.answerId,
+          factIds: receipt.factIds.join(','),
+        },
+      }, receipt.text);
+      const open = ev => {
+        try { ev?.stopPropagation?.(); ev?.preventDefault?.(); } catch { /* plain call */ }
+        openOntologyWorldLoopUsedMemories(receipt, { conversationId: message.conversationId || activeThread?.conversationId || '', answerId: message.answerId });
+      };
+      linkSpan.addEventListener('click', open);
+      linkSpan.addEventListener('keydown', ev => { if (ev?.key === 'Enter' || ev?.key === ' ') open(ev); });
+      const line = el('div', {
+        class: 'egd-codex-run-status egd-ontology-loop-used-row',
+        role: 'status',
+        data: { testid: receipt.testid, answerId: message.answerId, state: 'used', count: String(receipt.items.length) },
+      }, linkSpan);
+      let block = receiptBlock;
+      if (!block) {
+        block = el('div', { class: 'egd-codex-receipts', data: { testid: 'chat-receipts', answerId: message.answerId, count: '1' } }, line);
+        messageStack.insertBefore(block, after && after.parentNode === messageStack ? after.nextSibling : messageStack.firstChild);
+      } else {
+        block.appendChild(line);
+        if (block.dataset) block.dataset.count = String(block.children.length);
+      }
+      return block;
+    } catch { return receiptBlock; }
+  }
+  // EGD-DESIGN-V9-ONTOWORLDLOOP-JS-END
   // EGD-DESIGN-V9-ONSITEPRESENCE-JS-BEGIN (W4; flag EGDESK_AGENT_ONSITE_PRESENCE, capability agentOnsitePresence, default off):
   // Routes capability agentOnsitePresence into state.codex.agentOnsitePresenceUi and root class egd-agent-onsite-presence,
   // unifies card working/done/interrupted/failed presence across Browser/File/Chat/Terminal/Memo cards with distinct non-primary
@@ -20727,6 +20855,7 @@
             // Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO): the stored line of an automatic record is a quiet link to what it recorded (only a line whose bridge row names a target
             // has one). Done here, after the answer stack is assembled, so that assembly stays the base text.
             if (receiptBlock && autoReceipt?.target && typeof openOntologyRecord === 'function') membrainModule().linkReceipt(receiptBlock, autoReceipt, link => openOntologyRecord(membrainModule().recordOpenRequest(link, { conversationId: message.conversationId, answerId: message.answerId })));
+            if (typeof drawOntologyWorldLoopReceipt === 'function') receiptBlock = drawOntologyWorldLoopReceipt({ activeThread, message, messageStack, receiptBlock, after: answerFold?.parentNode === messageStack ? answerFold : messageLine, run: (messageRunKey && lastAnswerOfRun.get(messageRunKey) === message.id ? runsByKey.get(messageRunKey) : null) || codexRuns(activeThread).find(item => item.answerId === message.answerId && item.runId === message.runId && item.conversationId === message.conversationId) || null }); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
             if (receiptBlock && typeof flyFxReceipt === 'function') flyFxReceipt(receiptBlock, message.conversationId, message.answerId); // V9-FLY: a new automatic record sends a dot to where the memory is read (look on only)
             if (message.inputReferences?.length) messageStack.appendChild(el('button', {
               class: 'egd-codex-result-chip', data: { testid: 'chat-message-inputs', requestId: message.requestId || '' },
@@ -23112,6 +23241,7 @@
           ...(typeof bridgeMemoryShowTalkField === 'function' ? bridgeMemoryShowTalkField(bridgeState) : {}), // EGDESK_MEMORY_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeOntologySinceField === 'function' ? bridgeOntologySinceField(bridgeState) : {}), // EGDESK_ONTOLOGY_SINCE (default off): no key
           ...(typeof bridgeOntologyHumanMapField === 'function' ? bridgeOntologyHumanMapField(bridgeState) : {}), // EGDESK_ONTOLOGY_HUMAN_MAP (default off): no key
+          ...(typeof bridgeOntologyWorldLoopField === 'function' ? bridgeOntologyWorldLoopField(bridgeState) : {}), // EGDESK_ONTOLOGY_WORLD_LOOP (default off): no key
           ...(typeof bridgeAgentOnsitePresenceField === 'function' ? bridgeAgentOnsitePresenceField(bridgeState) : {}), // EGDESK_AGENT_ONSITE_PRESENCE (default off): no key
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key
@@ -25688,6 +25818,7 @@
           ...(typeof bridgeMemoryShowTalkField === 'function' ? bridgeMemoryShowTalkField(bridgeState) : {}), // EGDESK_MEMORY_SHOW_BY_TALK (default off): no key
           ...(typeof bridgeOntologySinceField === 'function' ? bridgeOntologySinceField(bridgeState) : {}), // EGDESK_ONTOLOGY_SINCE (default off): no key
           ...(typeof bridgeOntologyHumanMapField === 'function' ? bridgeOntologyHumanMapField(bridgeState) : {}), // EGDESK_ONTOLOGY_HUMAN_MAP (default off): no key
+          ...(typeof bridgeOntologyWorldLoopField === 'function' ? bridgeOntologyWorldLoopField(bridgeState) : {}), // EGDESK_ONTOLOGY_WORLD_LOOP (default off): no key
           ...(typeof bridgeAgentOnsitePresenceField === 'function' ? bridgeAgentOnsitePresenceField(bridgeState) : {}), // EGDESK_AGENT_ONSITE_PRESENCE (default off): no key
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key

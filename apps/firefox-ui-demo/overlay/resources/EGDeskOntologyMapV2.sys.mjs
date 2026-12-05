@@ -1436,3 +1436,704 @@ export function buildOntologyHumanModel(graph, {
   };
 }
 // EGDESK_ONTOLOGY_HUMAN_MAP-END
+
+// EGDESK_ONTOLOGY_WORLD_LOOP-BEGIN
+// W7 (EGDESK_ONTOLOGY_WORLD_LOOP, default off): pure view-model helpers and single copy table for the
+// bidirectional chat <-> memory <-> source loop (used-memory receipt line, fact conflict & human-decision
+// protection, 2+ hop correction chains, fact-level as-of/source & deleted-source notices, P4 prohibition
+// value redaction, and talk-based correction/forbid composer prompts). No DOM, no timers, no network.
+export const ONTOLOGY_WORLD_LOOP_COPY = Object.freeze({
+  usedMemoryPrefix: '이 답에 쓰인 기억',
+  usedMemoryLine: (summary) => (summary ? `이 답에 쓰인 기억 · ${summary}` : '이 답에 쓰인 기억'),
+  usedMemoryMore: (first, rest) => `${first} 외 ${rest}건`,
+  usedMemoryCount: (count) => `${count}건`,
+  usedMemoryOpenHint: '기억 카드에서 해당 사실 보기',
+  asOfSource: (when, source) => [when ? `${when} 기준` : '', source].filter(Boolean).join(' · '),
+  sourceDeleted: '출처가 지워졌음',
+  conflictNewValue: '새 관측',
+  conflictOldValue: '옛 값',
+  conflictUndecided: '충돌 · 확인 필요',
+  conflictCompare: (label, peer) => (peer ? `${label} · ${peer}` : label),
+  humanDecisionProtected: '사람 결정 보호',
+  correctionChain: (steps) => `정정 ${steps}단계`,
+  prohibitedEntryLabel: '기억하지 않기로 한 항목',
+  correctByTalk: '대화로 고치기',
+  forbidByTalk: '이건 기억하지 마',
+  composerUnavailable: '대화 입력창을 찾지 못했습니다.',
+  correctPrompt: (topic, factText) => (topic && factText
+    ? `"${topic}"의 기억("${factText}")을 고칠게: `
+    : factText
+      ? `이 기억("${factText}")을 고칠게: `
+      : '이 기억을 고칠게: '),
+  forbidPrompt: (topic, factText) => (topic && factText
+    ? `"${topic}"의 기억("${factText}")은 앞으로 기억하지 마.`
+    : factText
+      ? `이 기억("${factText}")은 앞으로 기억하지 마.`
+      : '이 내용은 앞으로 기억하지 마.'),
+});
+
+const WORLD_LOOP_ONTOLOGY_PREFIX = 'ontology:';
+const WORLD_LOOP_SNAPSHOT_PREFIX = 'ontology-snapshot:';
+const WORLD_LOOP_FACT_SOURCE_PREFIX = 'ontology/facts/';
+const WORLD_LOOP_PROHIBITED_STATUSES = new Set(['prohibited', 'forbidden', 'do_not_remember']);
+const WORLD_LOOP_PROHIBITED_POLICIES = new Set(['forbid', 'prohibit', 'never', 'do_not_remember']);
+const WORLD_LOOP_PROHIBITED_TYPES = new Set(['prohibition', 'memory_forbid', 'do_not_remember']);
+const WORLD_LOOP_PROHIBITED_LOG_KINDS = new Set(['forbid', 'dream_forbid', 'memory_forbid', 'prohibit']);
+const WORLD_LOOP_HUMAN_OWNERS = new Set(['person', 'human', 'user']);
+
+function clipWorldLoopText(value, max = 80) {
+  const clean = str(value).replace(/\s+/g, ' ');
+  if (!clean) return '';
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+export function isProhibitedMemoryNode(node) {
+  if (!node || typeof node !== 'object') return false;
+  if (node.prohibited === true || node.forbidden === true || node.doNotRemember === true) return true;
+  if (WORLD_LOOP_PROHIBITED_STATUSES.has(str(node.status).toLowerCase())) return true;
+  if (WORLD_LOOP_PROHIBITED_POLICIES.has(str(node.memoryPolicy).toLowerCase())) return true;
+  if (WORLD_LOOP_PROHIBITED_TYPES.has(str(node.type).toLowerCase())) return true;
+  if (WORLD_LOOP_PROHIBITED_TYPES.has(str(node.kind).toLowerCase())) return true;
+  return false;
+}
+
+function isProhibitedLogEntry(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  if (entry.prohibited === true || entry.forbidden === true || entry.doNotRemember === true) return true;
+  if (WORLD_LOOP_PROHIBITED_LOG_KINDS.has(str(entry.kind).toLowerCase())) return true;
+  if (entry.provenance?.prohibited === true || entry.provenance?.forbidden === true) return true;
+  return false;
+}
+
+/**
+ * collectProhibitedRecords(graph) -> { ids: Set<string>, entries: [{ id, redacted: true, label }] }
+ * P4 protection: never copies or exposes original values, quotes, snippets, or sensitive labels.
+ */
+export function collectProhibitedRecords(graph) {
+  const ids = new Set();
+  const entries = [];
+  const seenEntryIds = new Set();
+  const addRedacted = (rawId) => {
+    const id = str(rawId);
+    if (id) ids.add(id);
+    const entryId = id || `forbid-${entries.length + 1}`;
+    if (seenEntryIds.has(entryId)) return;
+    seenEntryIds.add(entryId);
+    entries.push({
+      id: entryId,
+      redacted: true,
+      label: ONTOLOGY_WORLD_LOOP_COPY.prohibitedEntryLabel,
+    });
+  };
+  for (const node of Array.isArray(graph?.nodes) ? graph.nodes : []) {
+    if (isProhibitedMemoryNode(node)) addRedacted(node.id);
+  }
+  for (const list of [graph?.prohibitions, graph?.doNotRemember, graph?.forbidRules]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item === 'string') addRedacted(item);
+      else if (item && typeof item === 'object') addRedacted(item.factId || item.nodeId || item.targetId || item.id);
+    }
+  }
+  for (const entry of Array.isArray(graph?.membrainLog) ? graph.membrainLog : []) {
+    if (!isProhibitedLogEntry(entry)) continue;
+    let addedAny = false;
+    for (const item of Array.isArray(entry.added) ? entry.added : []) {
+      const k = str(item?.key) || str(item?.record?.id);
+      if (k) { addRedacted(k); addedAny = true; }
+    }
+    if (str(entry.targetId)) { addRedacted(entry.targetId); addedAny = true; }
+    if (!addedAny) addRedacted(entry.changeId);
+  }
+  return { ids, entries };
+}
+
+function filterProhibitedGraph(graph, prohibitedIds) {
+  if (!graph || typeof graph !== 'object') return graph;
+  const nodes = (Array.isArray(graph.nodes) ? graph.nodes : [])
+    .filter((n) => n && typeof n === 'object' && !isProhibitedMemoryNode(n) && !prohibitedIds.has(str(n.id)))
+    .map((n) => (str(n.supersededBy) && prohibitedIds.has(str(n.supersededBy))
+      ? { ...n, supersededBy: null }
+      : n));
+  const edges = (Array.isArray(graph.edges) ? graph.edges : [])
+    .filter((e) => e && typeof e === 'object' && !prohibitedIds.has(str(e.source)) && !prohibitedIds.has(str(e.target)));
+  const membrainLog = (Array.isArray(graph.membrainLog) ? graph.membrainLog : [])
+    .filter((entry) => {
+      if (!entry || typeof entry !== 'object' || isProhibitedLogEntry(entry)) return false;
+      const added = Array.isArray(entry.added) ? entry.added : [];
+      if (added.some((item) => prohibitedIds.has(str(item?.key)) || prohibitedIds.has(str(item?.record?.id)) || isProhibitedMemoryNode(item?.record))) return false;
+      return true;
+    });
+  return { ...graph, nodes, edges, membrainLog };
+}
+
+export function isHumanProtectedFact(rawNode, rawLogs = []) {
+  if (rawNode && typeof rawNode === 'object') {
+    if (rawNode.humanDecision === true || rawNode.protectedByHuman === true) return true;
+    if (WORLD_LOOP_HUMAN_OWNERS.has(str(rawNode.decisionOwner).toLowerCase())) return true;
+    if (WORLD_LOOP_HUMAN_OWNERS.has(str(rawNode.authority).toLowerCase())) return true;
+    if (WORLD_LOOP_HUMAN_OWNERS.has(str(rawNode.authorRole).toLowerCase())) return true;
+  }
+  for (const entry of Array.isArray(rawLogs) ? rawLogs : []) {
+    if (!entry || entry.revertedAt || entry.reverted) continue;
+    if (str(entry.kind) === 'human_decision') return true;
+    const p = entry.provenance && typeof entry.provenance === 'object' ? entry.provenance : null;
+    if (p?.humanDecision === true || p?.protectedByHuman === true) return true;
+    if (WORLD_LOOP_HUMAN_OWNERS.has(str(p?.decisionOwner).toLowerCase())) return true;
+  }
+  return false;
+}
+
+export function isAgentInferredFact(rawNode, rawLogs = []) {
+  if (isHumanProtectedFact(rawNode, rawLogs)) return false;
+  if (rawNode && typeof rawNode === 'object') {
+    if (rawNode.inferredByAgent === true || rawNode.scope != null) return true;
+    const role = str(rawNode.authorRole || rawNode.authority || rawNode.decisionOwner).toLowerCase();
+    if (role === 'agent' || role === 'ai' || role === 'inference') return true;
+  }
+  for (const entry of Array.isArray(rawLogs) ? rawLogs : []) {
+    if (!entry || entry.revertedAt || entry.reverted) continue;
+    const p = entry.provenance && typeof entry.provenance === 'object' ? entry.provenance : null;
+    if (p?.confirmedByPerson === false || p?.inferredByAgent === true || str(p?.source) === 'agent_inference') return true;
+  }
+  return false;
+}
+
+function collectDeletedSourceIds(graph) {
+  const deleted = new Set();
+  for (const list of [graph?.deletedSources, graph?.deletedConversations]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const s = typeof item === 'string' ? str(item) : str(item?.conversationId || item?.answerId || item?.id || item?.path);
+      if (s) deleted.add(s);
+    }
+  }
+  return deleted;
+}
+
+function isSourceDeletedFor({ rawNode = null, evidence = null, rawLogs = [], deletedSources = new Set(), sourceExists = null } = {}) {
+  if (rawNode && typeof rawNode === 'object') {
+    if (rawNode.sourceDeleted === true || str(rawNode.sourceStatus).toLowerCase() === 'deleted' || Boolean(str(rawNode.sourceDeletedAt))) return true;
+  }
+  if (evidence?.sourceDeleted === true) return true;
+  for (const entry of Array.isArray(rawLogs) ? rawLogs : []) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (entry.sourceDeleted === true) return true;
+    const p = entry.provenance && typeof entry.provenance === 'object' ? entry.provenance : null;
+    if (p?.sourceDeleted === true || str(p?.sourceStatus).toLowerCase() === 'deleted' || Boolean(str(p?.deletedAt))) return true;
+  }
+  const convId = str(evidence?.conversationId);
+  const ansId = str(evidence?.answerId);
+  const pathVal = str(evidence?.path);
+  if ((convId && deletedSources.has(convId)) || (ansId && deletedSources.has(ansId)) || (pathVal && deletedSources.has(pathVal))) return true;
+  if (typeof sourceExists === 'function' && convId) {
+    try {
+      if (sourceExists(convId, ansId || null) === false) return true;
+    } catch { /* unknown source availability is not treated as deleted */ }
+  }
+  return false;
+}
+
+/**
+ * extractUsedMemoriesFromRun(run, { prohibitedIds }) -> [{ id, nodeId, snapshotId, kind, title }]
+ * Reads attached ontology items from the turn's decisionContext activity (or explicit usedMemories).
+ */
+export function extractUsedMemoriesFromRun(run, { prohibitedIds = null } = {}) {
+  if (!run || typeof run !== 'object') return [];
+  const blocked = prohibitedIds instanceof Set ? prohibitedIds : new Set(Array.isArray(prohibitedIds) ? prohibitedIds : []);
+  const rawItems = [];
+  const activities = Array.isArray(run.activities) ? run.activities : [];
+  const attachedRows = activities.filter((row) => row?.kind === 'decisionContext' && row.detail?.attached === true && Array.isArray(row.detail.items));
+  const latestRow = attachedRows.length ? attachedRows[attachedRows.length - 1] : null;
+  if (latestRow) rawItems.push(...latestRow.detail.items);
+  if (Array.isArray(run.usedMemories)) rawItems.push(...run.usedMemories);
+
+  const out = [];
+  const seen = new Set();
+  for (const item of rawItems) {
+    if (!item || typeof item !== 'object') continue;
+    if (isProhibitedMemoryNode(item)) continue;
+    const rawId = str(item.id);
+    let nodeId = str(item.nodeId || item.factId);
+    let snapshotId = str(item.snapshotId);
+    let kind = str(item.kind);
+    if (!nodeId && rawId.startsWith(WORLD_LOOP_ONTOLOGY_PREFIX)) {
+      nodeId = rawId.slice(WORLD_LOOP_ONTOLOGY_PREFIX.length);
+      if (!kind) kind = str(item.source).startsWith(WORLD_LOOP_FACT_SOURCE_PREFIX) ? 'fact' : 'concept';
+    } else if (!snapshotId && rawId.startsWith(WORLD_LOOP_SNAPSHOT_PREFIX)) {
+      snapshotId = rawId.slice(WORLD_LOOP_SNAPSHOT_PREFIX.length);
+      if (!kind) kind = 'snapshot';
+    }
+    if (!nodeId && !snapshotId) continue;
+    if (nodeId && blocked.has(nodeId)) continue;
+    const dedupKey = nodeId ? `n:${nodeId}` : `s:${snapshotId}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    const title = sanitizeHumanLabel(item.title || item.label || '', '');
+    out.push({
+      id: rawId || (nodeId ? `${WORLD_LOOP_ONTOLOGY_PREFIX}${nodeId}` : `${WORLD_LOOP_SNAPSHOT_PREFIX}${snapshotId}`),
+      nodeId: nodeId || null,
+      snapshotId: snapshotId || null,
+      kind: kind || (snapshotId ? 'snapshot' : 'fact'),
+      title: clipWorldLoopText(title, 60),
+    });
+  }
+  return out;
+}
+
+/**
+ * buildUsedMemoryReceipt(run, options) -> quiet one-line receipt view model for chat answers, or null.
+ */
+export function buildUsedMemoryReceipt(run, { prohibitedIds = null } = {}) {
+  const C = ONTOLOGY_WORLD_LOOP_COPY;
+  const items = extractUsedMemoriesFromRun(run, { prohibitedIds });
+  if (!items.length) return null;
+  const titled = items.map((item) => item.title).filter(Boolean);
+  const summary = titled.length === 1 && items.length === 1
+    ? titled[0]
+    : titled.length >= 1 && items.length > 1
+      ? C.usedMemoryMore(titled[0], items.length - 1)
+      : C.usedMemoryCount(items.length);
+  const factIds = items.map((item) => item.nodeId).filter(Boolean);
+  const snapshotIds = items.map((item) => item.snapshotId).filter(Boolean);
+  const first = items[0];
+  return {
+    testid: 'chat-used-memory-receipt',
+    text: C.usedMemoryLine(summary),
+    detail: titled.length ? `${C.usedMemoryPrefix}: ${titled.join(', ')}` : C.usedMemoryLine(C.usedMemoryCount(items.length)),
+    openHint: C.usedMemoryOpenHint,
+    items,
+    factIds,
+    snapshotIds,
+    primaryTarget: {
+      conceptId: first.nodeId || null,
+      snapshotId: first.snapshotId || null,
+    },
+  };
+}
+
+/**
+ * buildMemoryTalkPrompt({ action, topicLabel, title, prohibited }) -> { action, promptText }
+ * Builds a quoted natural-language prompt for the chat composer (P2/P4, no edit form).
+ */
+export function buildMemoryTalkPrompt({ action = 'correct', topicLabel = '', title = '', prohibited = false } = {}) {
+  const C = ONTOLOGY_WORLD_LOOP_COPY;
+  const normalizedAction = action === 'forbid' ? 'forbid' : 'correct';
+  const safeTopic = clipWorldLoopText(sanitizeHumanLabel(topicLabel, ''), 40);
+  const safeFact = prohibited === true ? '' : clipWorldLoopText(sanitizeHumanLabel(title, ''), 80);
+  const promptText = normalizedAction === 'forbid'
+    ? C.forbidPrompt(safeTopic, safeFact)
+    : C.correctPrompt(safeTopic, safeFact);
+  return { action: normalizedAction, promptText };
+}
+
+function findSubjectAndItemsForUsedMemory(world, { pendingFactIds = null, pendingSnapshotIds = null } = {}) {
+  const factIdList = (Array.isArray(pendingFactIds) ? pendingFactIds : []).map(str).filter(Boolean);
+  const snapIdList = (Array.isArray(pendingSnapshotIds) ? pendingSnapshotIds : []).map(str).filter(Boolean);
+  let subjectId = null;
+  let primaryItemKey = null;
+  const highlightedKeys = [];
+  const pushKey = (sid, key) => {
+    if (!subjectId && sid) subjectId = sid;
+    if (key && !highlightedKeys.includes(key)) highlightedKeys.push(key);
+    if (!primaryItemKey && key) primaryItemKey = key;
+  };
+  for (const fid of factIdList) {
+    for (const subj of world.subjects) {
+      const hitFact = subj.facts.find((f) => f.id === fid || f.partId === fid);
+      if (hitFact) { pushKey(subj.id, hitFact.itemKey); continue; }
+      const hitThought = subj.thoughts.find((t) => t.id === fid);
+      if (hitThought) { pushKey(subj.id, hitThought.itemKey); continue; }
+      const hitSource = subj.sourceStatements.find((s) => s.id === fid);
+      if (hitSource) { pushKey(subj.id, hitSource.itemKey); continue; }
+      for (const snap of subj.snapshots) {
+        const part = snap.parts.all.find((p) => p.conceptId === fid || p.id === fid);
+        if (part) pushKey(subj.id, part.itemKey);
+      }
+      for (const part of [...subj.parts.physical, ...subj.parts.virtual]) {
+        if (part.conceptId === fid || part.id === fid) pushKey(subj.id, part.itemKey);
+      }
+      if (subj.id === fid) pushKey(subj.id, subj.itemKey);
+    }
+  }
+  for (const sid of snapIdList) {
+    for (const subj of world.subjects) {
+      const hitSnap = subj.snapshots.find((s) => s.snapshotId === sid || s.id === sid);
+      if (hitSnap) pushKey(subj.id, hitSnap.itemKey);
+    }
+  }
+  return { subjectId, itemKey: primaryItemKey, highlightedKeys };
+}
+
+function buildFactChainMeta(facts) {
+  const byId = new Map(facts.map((f) => [f.id, f]));
+  const replacedByMap = new Map(); // newerId -> [olderFact...]
+  for (const f of facts) {
+    if (!f.supersededBy || !byId.has(f.supersededBy)) continue;
+    let list = replacedByMap.get(f.supersededBy);
+    if (!list) { list = []; replacedByMap.set(f.supersededBy, list); }
+    list.push(f);
+  }
+  const olderVersionsById = new Map();
+  const supersededDepthById = new Map();
+  for (const f of facts) {
+    const older = [];
+    const seen = new Set([f.id]);
+    const queue = (replacedByMap.get(f.id) || []).map((node) => ({ node, depth: 1 }));
+    for (let i = 0; i < queue.length; i += 1) {
+      const { node, depth } = queue[i];
+      if (!node || seen.has(node.id)) continue;
+      seen.add(node.id);
+      older.push({ id: node.id, depth });
+      if (!supersededDepthById.has(node.id) || depth < supersededDepthById.get(node.id)) {
+        supersededDepthById.set(node.id, depth);
+      }
+      for (const prev of replacedByMap.get(node.id) || []) {
+        if (!seen.has(prev.id)) queue.push({ node: prev, depth: depth + 1 });
+      }
+    }
+    olderVersionsById.set(f.id, older);
+  }
+  return { olderVersionsById, supersededDepthById };
+}
+
+/**
+ * buildOntologyWorldLoopModel(graph, options)
+ * W7 enriched human-readable memory view model:
+ * - P4 prohibition filtering & value-free redaction
+ * - Fact-level as-of & source ("언제 기준 · 어디서") and deleted-source notice ("출처가 지워졌음")
+ * - Conflict comparison (new observation vs old value, contradicts pairs, human decision protection)
+ * - 2+ hop correction chain depth & ordering (cycle-safe)
+ * - Jump/highlight target resolution from chat "이 답에 쓰인 기억" receipt
+ * - Talk-based correction/forbid prompt descriptors (no edit forms)
+ */
+export function buildOntologyWorldLoopModel(graph, {
+  subjectId = null,
+  selectedKey = null,
+  pendingConceptId = null,
+  pendingSnapshotId = null,
+  pendingChangeId = null,
+  pendingFactIds = null,
+  pendingSnapshotIds = null,
+  resolveRoomName = null,
+  sourceExists = null,
+  nowMs = Date.now(),
+  layoutWidth = null,
+} = {}) {
+  const C = ONTOLOGY_WORLD_LOOP_COPY;
+  const H = ONTOLOGY_HUMAN_MAP_TEXT;
+  const prohibited = collectProhibitedRecords(graph);
+  const safeGraph = filterProhibitedGraph(graph, prohibited.ids);
+  const deletedSources = collectDeletedSourceIds(safeGraph);
+
+  const rawNodesById = new Map((Array.isArray(safeGraph?.nodes) ? safeGraph.nodes : []).map((n) => [n.id, n]));
+  const rawLogsByNode = new Map();
+  for (const entry of Array.isArray(safeGraph?.membrainLog) ? safeGraph.membrainLog : []) {
+    if (!entry || typeof entry !== 'object') continue;
+    for (const item of Array.isArray(entry.added) ? entry.added : []) {
+      const key = str(item?.key) || str(item?.record?.id);
+      if (key) pushMapList(rawLogsByNode, key, entry);
+    }
+    for (const item of Array.isArray(entry.changes) ? entry.changes : []) {
+      const key = str(item?.key);
+      if (key) pushMapList(rawLogsByNode, key, entry);
+    }
+    if (str(entry.aboutConceptId)) pushMapList(rawLogsByNode, str(entry.aboutConceptId), entry);
+    if (str(entry.subjectId)) pushMapList(rawLogsByNode, str(entry.subjectId), entry);
+  }
+
+  const world = buildOntologyWorldModel(safeGraph, { roomId: 'all', subjectId: null });
+  const usedHit = findSubjectAndItemsForUsedMemory(world, { pendingFactIds, pendingSnapshotIds });
+  const effectiveSubjectId = usedHit.subjectId || subjectId;
+  const effectiveSelectedKey = usedHit.itemKey || selectedKey;
+
+  const base = buildOntologyHumanModel(safeGraph, {
+    subjectId: effectiveSubjectId,
+    selectedKey: effectiveSelectedKey,
+    pendingConceptId,
+    pendingSnapshotId,
+    pendingChangeId,
+    resolveRoomName,
+    nowMs,
+    layoutWidth,
+  });
+
+  const highlightedSet = new Set(usedHit.highlightedKeys);
+  const worldSubject = base.focusedTopic ? world.subjects.find((s) => s.id === base.focusedTopic.id) || null : null;
+  const topicLabel = base.focusedTopic?.label || '';
+
+  const decorateProvenance = (prov, { rawNode = null, evidence = null, rawLogs = [], explicitTime = '' } = {}) => {
+    const baseProv = prov && typeof prov === 'object' ? { ...prov } : {};
+    const safeTime = explicitTime && !looksLikeInternalKey(explicitTime) ? explicitTime : (baseProv.whenLabel || '');
+    const deleted = isSourceDeletedFor({ rawNode, evidence, rawLogs, deletedSources, sourceExists });
+    if (deleted) {
+      const asOfLine = C.asOfSource(safeTime, C.sourceDeleted) || C.sourceDeleted;
+      return {
+        ...baseProv,
+        whenLabel: safeTime,
+        roomLabel: C.sourceDeleted,
+        originLine: asOfLine,
+        asOfLine,
+        sourceDeleted: true,
+        canJump: false,
+        quotes: [],
+      };
+    }
+    const sourceLabel = baseProv.isSeed ? H.seedOrigin : (baseProv.roomLabel || H.unknownRoom);
+    const asOfLine = baseProv.isSeed
+      ? (safeTime ? C.asOfSource(safeTime, sourceLabel) : sourceLabel)
+      : (C.asOfSource(safeTime, sourceLabel) || baseProv.originLine || H.unknownRoom);
+    return {
+      ...baseProv,
+      whenLabel: safeTime,
+      originLine: asOfLine,
+      asOfLine,
+      sourceDeleted: false,
+    };
+  };
+
+  if (base.focusedTopic && worldSubject) {
+    const factsByKey = new Map(worldSubject.facts.map((f) => [f.itemKey, f]));
+    const factsById = new Map(worldSubject.facts.map((f) => [f.id, f]));
+    const thoughtsByKey = new Map(worldSubject.thoughts.map((t) => [t.itemKey, t]));
+    const sourcesByKey = new Map(worldSubject.sourceStatements.map((s) => [s.itemKey, s]));
+    const snapsByKey = new Map(worldSubject.snapshots.map((s) => [s.itemKey, s]));
+    const partsByKey = new Map();
+    for (const snap of worldSubject.snapshots) for (const p of snap.parts.all) partsByKey.set(p.itemKey, p);
+    for (const p of [...worldSubject.parts.physical, ...worldSubject.parts.virtual]) if (!partsByKey.has(p.itemKey)) partsByKey.set(p.itemKey, p);
+
+    // Precompute human-protected status & protected conflicts across all facts of this subject
+    const protectedByFactId = new Map();
+    const agentInferredByFactId = new Map();
+    for (const f of worldSubject.facts) {
+      const rawNode = rawNodesById.get(f.id) || null;
+      const rawLogs = rawLogsByNode.get(f.id) || [];
+      protectedByFactId.set(f.id, isHumanProtectedFact(rawNode, rawLogs));
+      agentInferredByFactId.set(f.id, isAgentInferredFact(rawNode, rawLogs));
+    }
+
+    // Detect agent inference attempting to supersede a human-protected decision
+    const protectedOverridePeers = new Map(); // factId -> Set<peerId>
+    for (const f of worldSubject.facts) {
+      if (f.supersededBy && protectedByFactId.get(f.id) === true && agentInferredByFactId.get(f.supersededBy) === true) {
+        if (!protectedOverridePeers.has(f.id)) protectedOverridePeers.set(f.id, new Set());
+        if (!protectedOverridePeers.has(f.supersededBy)) protectedOverridePeers.set(f.supersededBy, new Set());
+        protectedOverridePeers.get(f.id).add(f.supersededBy);
+        protectedOverridePeers.get(f.supersededBy).add(f.id);
+      }
+    }
+
+    const effectiveFactsForChain = worldSubject.facts.map((f) => (
+      f.supersededBy && protectedOverridePeers.get(f.id)?.has(f.supersededBy)
+        ? { ...f, supersededBy: null }
+        : f
+    ));
+    const { olderVersionsById, supersededDepthById } = buildFactChainMeta(effectiveFactsForChain);
+
+    for (const sliceObj of base.focusedTopic.slices) {
+      for (const entry of sliceObj.entries) {
+        if (entry.kind === 'fact') {
+          const fact = factsByKey.get(entry.itemKey) || null;
+          const rawNode = fact ? (rawNodesById.get(fact.id) || null) : null;
+          const rawLogs = fact ? (rawLogsByNode.get(fact.id) || []) : [];
+          const provenance = decorateProvenance(entry.provenance, {
+            rawNode,
+            evidence: fact?.evidence,
+            rawLogs,
+            explicitTime: fact?.time || '',
+          });
+          const humanProtected = fact ? protectedByFactId.get(fact.id) === true : false;
+          const protectedConflict = fact ? Boolean(protectedOverridePeers.get(fact.id)?.size) : false;
+          const effectiveSuperseded = Boolean(fact?.supersededBy) && !(humanProtected && protectedOverridePeers.get(fact.id)?.has(fact.supersededBy));
+          const peerIdSet = new Set([...(fact?.contradicts || []), ...(protectedOverridePeers.get(fact?.id) || [])]);
+          const conflictPeers = [...peerIdSet]
+            .filter((pid) => pid && !prohibited.ids.has(pid) && factsById.has(pid))
+            .map((pid) => {
+              const peer = factsById.get(pid);
+              const peerRaw = rawNodesById.get(pid) || null;
+              const peerLogs = rawLogsByNode.get(pid) || [];
+              const peerProv = decorateProvenance(buildHumanProvenance(peer.evidence, { resolveRoomName, nowMs }), {
+                rawNode: peerRaw,
+                evidence: peer.evidence,
+                rawLogs: peerLogs,
+                explicitTime: peer.time || '',
+              });
+              return {
+                id: peer.id,
+                itemKey: peer.itemKey,
+                title: formatHumanFactTitle(peer),
+                asOfLine: peerProv.asOfLine,
+                humanProtected: protectedByFactId.get(peer.id) === true,
+              };
+            });
+          const olderLinks = fact ? (olderVersionsById.get(fact.id) || []) : [];
+          const olderVersions = olderLinks
+            .map(({ id: oldId, depth }) => {
+              const oldFact = factsById.get(oldId);
+              if (!oldFact) return null;
+              const oldRaw = rawNodesById.get(oldId) || null;
+              const oldLogs = rawLogsByNode.get(oldId) || [];
+              const oldProv = decorateProvenance(buildHumanProvenance(oldFact.evidence, { resolveRoomName, nowMs }), {
+                rawNode: oldRaw,
+                evidence: oldFact.evidence,
+                rawLogs: oldLogs,
+                explicitTime: oldFact.time || '',
+              });
+              return {
+                id: oldFact.id,
+                itemKey: oldFact.itemKey,
+                title: formatHumanFactTitle(oldFact),
+                asOfLine: oldProv.asOfLine,
+                depth,
+              };
+            })
+            .filter(Boolean);
+          const chainDepth = olderVersions.length;
+          const supersededDepth = fact && effectiveSuperseded ? (supersededDepthById.get(fact.id) || 1) : 0;
+          const hasContradiction = conflictPeers.length > 0;
+          const conflictKind = protectedConflict
+            ? 'protected_conflict'
+            : hasContradiction
+              ? 'contradicts'
+              : (!effectiveSuperseded && chainDepth > 0)
+                ? 'replaced'
+                : effectiveSuperseded
+                  ? 'superseded'
+                  : null;
+          let conflictLabel = '';
+          if (conflictKind === 'protected_conflict' || conflictKind === 'contradicts') {
+            conflictLabel = conflictPeers[0]
+              ? C.conflictCompare(C.conflictUndecided, conflictPeers[0].title)
+              : C.conflictUndecided;
+          } else if (conflictKind === 'replaced') {
+            conflictLabel = chainDepth >= 2
+              ? `${C.conflictNewValue} · ${C.correctionChain(chainDepth)}`
+              : C.conflictNewValue;
+          } else if (conflictKind === 'superseded') {
+            conflictLabel = C.conflictOldValue;
+          }
+          const talkActions = {
+            correct: buildMemoryTalkPrompt({ action: 'correct', topicLabel, title: entry.title }),
+            forbid: buildMemoryTalkPrompt({ action: 'forbid', topicLabel, title: entry.title }),
+          };
+          entry.factId = fact?.id || null;
+          entry.superseded = effectiveSuperseded;
+          entry.contradicts = hasContradiction;
+          entry.humanProtected = humanProtected;
+          entry.protectedLabel = humanProtected ? C.humanDecisionProtected : '';
+          entry.conflictKind = conflictKind;
+          entry.conflictLabel = conflictLabel;
+          entry.conflictPeers = conflictPeers;
+          entry.olderVersions = olderVersions;
+          entry.chainDepth = chainDepth;
+          entry.supersededDepth = supersededDepth;
+          entry.asOfLine = provenance.asOfLine;
+          entry.sourceDeleted = provenance.sourceDeleted;
+          entry.highlighted = highlightedSet.has(entry.itemKey);
+          entry.provenance = provenance;
+          entry.talkActions = talkActions;
+          const reg = base.itemsByKey.get(entry.itemKey);
+          if (reg) {
+            reg.provenance = provenance;
+            reg.humanProtected = humanProtected;
+            reg.protectedLabel = entry.protectedLabel;
+            reg.conflictKind = conflictKind;
+            reg.conflictLabel = conflictLabel;
+            reg.conflictPeers = conflictPeers;
+            reg.olderVersions = olderVersions;
+            reg.chainDepth = chainDepth;
+            reg.asOfLine = provenance.asOfLine;
+            reg.sourceDeleted = provenance.sourceDeleted;
+            reg.talkActions = talkActions;
+          }
+        } else {
+          const itemObj = snapsByKey.get(entry.itemKey) || thoughtsByKey.get(entry.itemKey) || null;
+          const rawNode = itemObj ? (rawNodesById.get(itemObj.id) || null) : null;
+          const rawLogs = itemObj ? (rawLogsByNode.get(itemObj.id) || []) : [];
+          const provenance = decorateProvenance(entry.provenance, { rawNode, evidence: itemObj?.evidence, rawLogs });
+          const talkActions = {
+            correct: buildMemoryTalkPrompt({ action: 'correct', topicLabel, title: entry.title }),
+            forbid: buildMemoryTalkPrompt({ action: 'forbid', topicLabel, title: entry.title }),
+          };
+          entry.asOfLine = provenance.asOfLine;
+          entry.sourceDeleted = provenance.sourceDeleted;
+          entry.highlighted = highlightedSet.has(entry.itemKey);
+          entry.provenance = provenance;
+          entry.talkActions = talkActions;
+          const reg = base.itemsByKey.get(entry.itemKey);
+          if (reg) {
+            reg.provenance = provenance;
+            reg.asOfLine = provenance.asOfLine;
+            reg.sourceDeleted = provenance.sourceDeleted;
+            reg.talkActions = talkActions;
+          }
+          if (Array.isArray(entry.parts)) {
+            for (const part of entry.parts) {
+              const partObj = partsByKey.get(part.itemKey) || null;
+              const partRaw = partObj ? (rawNodesById.get(partObj.conceptId || partObj.id) || null) : null;
+              const partLogs = partObj ? (rawLogsByNode.get(partObj.conceptId || partObj.id) || []) : [];
+              const partProv = decorateProvenance(part.provenance, { rawNode: partRaw, evidence: partObj?.evidence, rawLogs: partLogs });
+              const partTalk = {
+                correct: buildMemoryTalkPrompt({ action: 'correct', topicLabel, title: part.label }),
+                forbid: buildMemoryTalkPrompt({ action: 'forbid', topicLabel, title: part.label }),
+              };
+              part.asOfLine = partProv.asOfLine;
+              part.sourceDeleted = partProv.sourceDeleted;
+              part.highlighted = highlightedSet.has(part.itemKey);
+              part.provenance = partProv;
+              part.talkActions = partTalk;
+              const pReg = base.itemsByKey.get(part.itemKey);
+              if (pReg) {
+                pReg.provenance = partProv;
+                pReg.asOfLine = partProv.asOfLine;
+                pReg.sourceDeleted = partProv.sourceDeleted;
+                pReg.talkActions = partTalk;
+              }
+            }
+          }
+        }
+      }
+      // Ensure human-protected facts in a protected_conflict appear before competing agent observations
+      sliceObj.entries.sort((a, b) => {
+        if (a.kind === 'fact' && b.kind === 'fact') {
+          if (a.humanProtected && !b.humanProtected && a.conflictPeers?.some((p) => p.id === b.factId)) return -1;
+          if (b.humanProtected && !a.humanProtected && b.conflictPeers?.some((p) => p.id === a.factId)) return 1;
+        }
+        return 0;
+      });
+    }
+
+    for (const item of base.focusedTopic.extras) {
+      const obj = thoughtsByKey.get(item.itemKey) || sourcesByKey.get(item.itemKey) || null;
+      const rawNode = obj ? (rawNodesById.get(obj.id) || null) : null;
+      const rawLogs = obj ? (rawLogsByNode.get(obj.id) || []) : [];
+      const provenance = decorateProvenance(item.provenance, { rawNode, evidence: obj?.evidence, rawLogs });
+      const talkActions = {
+        correct: buildMemoryTalkPrompt({ action: 'correct', topicLabel, title: item.title }),
+        forbid: buildMemoryTalkPrompt({ action: 'forbid', topicLabel, title: item.title }),
+      };
+      item.asOfLine = provenance.asOfLine;
+      item.sourceDeleted = provenance.sourceDeleted;
+      item.highlighted = highlightedSet.has(item.itemKey);
+      item.provenance = provenance;
+      item.talkActions = talkActions;
+      const reg = base.itemsByKey.get(item.itemKey);
+      if (reg) {
+        reg.provenance = provenance;
+        reg.asOfLine = provenance.asOfLine;
+        reg.sourceDeleted = provenance.sourceDeleted;
+        reg.talkActions = talkActions;
+      }
+    }
+  }
+
+  return {
+    ...base,
+    worldLoop: true,
+    highlightedKeys: [...highlightedSet],
+    prohibitedCount: prohibited.entries.length,
+    prohibitedItems: prohibited.entries,
+    selectedProvenance: base.selectedKey ? (base.itemsByKey.get(base.selectedKey) || null) : null,
+  };
+}
+// EGDESK_ONTOLOGY_WORLD_LOOP-END
