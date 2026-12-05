@@ -149,8 +149,18 @@ export function createAntigravityLiveBrowserObserver({
     for (const source of validated) {
       const cardId = source.sourceRef.viewId
       const rawUri = source.sourceRef.uri
-      const policy = sourceSecurityPolicy(source)
-      if (isBlockedLiveCardUrl(rawUri, undefined, policy) || sanitizeCardUrl(rawUri, undefined, policy).url === null) {
+      const srcPolicy = sourceSecurityPolicy(source)
+      const deskInfo = deskCardInfoFor(getDeskStore, cardId)
+      const policy = {
+        privateBrowsing: srcPolicy.privateBrowsing || deskInfo.policy?.privateBrowsing === true,
+        userExcluded: srcPolicy.userExcluded || deskInfo.policy?.userExcluded === true,
+        authRole: srcPolicy.authRole || deskInfo.policy?.authRole === true,
+      }
+      if (
+        isBlockedLiveCardUrl(rawUri, undefined, policy)
+        || sanitizeCardUrl(rawUri, undefined, policy).url === null
+        || isBlockedLiveCardUrl(deskInfo.uri, undefined, deskInfo.policy)
+      ) {
         opaqueCards.push({ cardId, title: '', opaque: true })
       } else {
         observableSources.push(source)
@@ -435,6 +445,9 @@ export function createAntigravityLiveBrowserObserver({
     const card = entry.cards.get(cardId)
     if (!card) return false
     card.opaque = true
+    card.title = ''
+    card.url = null
+    card.lastObservedUrl = null
     stats.opaqueBlocked++
     notify({ kind: 'live_observe', outcome: 'blocked', reason: 'opaque_url' })
     return true
