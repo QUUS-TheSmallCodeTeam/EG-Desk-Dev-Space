@@ -104,6 +104,9 @@ import { CodexChatRuntime } from './codex-chat-runtime.mjs'
 import { candidatesFromOntologyGraph, prepareTurnContext } from './egdesk-context-setup.mjs'
 import { collectDecisionCandidates } from './egdesk-decision-candidates.mjs'
 
+// Freeze the runtime deadline clock in this probe process, not the timeout field it produces.
+Object.defineProperty(performance, 'now', { value: () => 0 })
+
 const graph = JSON.parse(readFileSync(new URL('../overlay/resources/ontology/graph.json', import.meta.url), 'utf8'))
 const on = process.env.EGDESK_AMBIGUITY_HINT === 'on'
 const decisionRequests = []
