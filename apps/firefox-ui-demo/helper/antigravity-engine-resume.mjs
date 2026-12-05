@@ -24,7 +24,7 @@ const SUMMARY_HEADER = [
 
 const SUMMARY_FOOTER = '[End of previous conversation summary]'
 
-const SUMMARY_DELIMITER_RE = /\[\s*(?:End of previous conversation summary|EG-Desk previous conversation summary[^\]]*)\s*\]/gi
+const SUMMARY_DELIMITER_RE = /\[\s*(?:End\s+of\s+previous\s+conversation\s+summary[^\]]*|EG-Desk\s+previous\s+conversation\s+summary[^\]]*)\s*\]/gi
 
 function neutralizeSummaryDelimiters(text) {
   return text.replace(SUMMARY_DELIMITER_RE, match => `(${match.slice(1, -1)})`)

@@ -118,13 +118,23 @@ export function serializeProgressiveState(state) {
   return JSON.stringify(normalized);
 }
 
+function promoteSingleSessionStage4(next) {
+  if (next.deskEntered >= PROGRESSIVE_DISCLOSURE_MILESTONES.workspaceDeskEntered
+      && next.chatTurnCount >= PROGRESSIVE_DISCLOSURE_MILESTONES.debugChatTurns
+      && next.cardCreatedCount >= PROGRESSIVE_DISCLOSURE_MILESTONES.debugCardsCreated
+      && next.deskEntered < PROGRESSIVE_DISCLOSURE_MILESTONES.debugDeskEntered) {
+    next.deskEntered = PROGRESSIVE_DISCLOSURE_MILESTONES.debugDeskEntered;
+  }
+  return next;
+}
+
 export function recordProgressiveSignal(currentState, signal, payload = null) {
   const next = normalizeProgressiveState(currentState);
   const p = payload && typeof payload === 'object' ? payload : {};
   switch (signal) {
     case 'desk_entered':
       next.deskEntered = nonNegInt(next.deskEntered + 1);
-      return next;
+      return promoteSingleSessionStage4(next);
     case 'card_created': {
       next.cardCreatedCount = nonNegInt(next.cardCreatedCount + 1);
       const kind = typeof p.kind === 'string' ? p.kind : '';
@@ -135,12 +145,12 @@ export function recordProgressiveSignal(currentState, signal, payload = null) {
       } else if (kind === 'settings') {
         next.settingsOpenedCount = nonNegInt(next.settingsOpenedCount + 1);
       }
-      return next;
+      return promoteSingleSessionStage4(next);
     }
     case 'chat_turn': {
       const count = nonNegInt(typeof p.count === 'number' ? p.count : 1);
       next.chatTurnCount = nonNegInt(next.chatTurnCount + (count || 1));
-      return next;
+      return promoteSingleSessionStage4(next);
     }
     case 'memory_event': {
       const count = nonNegInt(typeof p.count === 'number' ? p.count : 1);
