@@ -12790,7 +12790,11 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   font: 500 11px/1.35 var(--egd-font);
   color: var(--egd-on-surface-variant);
 }
-.egd-ontology-human-topic:focus-visible,
+.egd-ontology-human-topic:focus-visible {
+  --egd-focus-outline-offset: var(--egd-focus-outline-inset);
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
 .egd-ontology-human-debug-btn:focus-visible,
 .egd-ontology-human-entry:focus-visible,
 .egd-ontology-human-part:focus-visible,
@@ -12986,7 +12990,9 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
     transition: none;
   }
   :root.egd-desk-object-physics #egd-canvas-layer .egd-memo-tether,
-  :root.egd-desk-object-physics #egd-relation-layer .egd-relation-line {
+  :root.egd-desk-object-physics #egd-canvas-layer .egd-memo-tether[data-relation-visible="true"],
+  :root.egd-desk-object-physics #egd-relation-layer .egd-relation-line,
+  :root.egd-desk-object-physics #egd-relation-layer .egd-relation-line[data-visible="true"] {
     transition: none;
   }
 }
@@ -12996,7 +13002,9 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   transition: none;
 }
 :root.egd-desk-object-physics[data-egd-motion="reduce"] #egd-canvas-layer .egd-memo-tether,
-:root.egd-desk-object-physics[data-egd-motion="reduce"] #egd-relation-layer .egd-relation-line {
+:root.egd-desk-object-physics[data-egd-motion="reduce"] #egd-canvas-layer .egd-memo-tether[data-relation-visible="true"],
+:root.egd-desk-object-physics[data-egd-motion="reduce"] #egd-relation-layer .egd-relation-line,
+:root.egd-desk-object-physics[data-egd-motion="reduce"] #egd-relation-layer .egd-relation-line[data-visible="true"] {
   transition: none;
 }
 /* EGD-FLAG-END EGDESK_DESK_OBJECT_PHYSICS */
@@ -13472,7 +13480,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:not(:hover, :focus-within, :has([aria-expanded="true"])) .egd-rail-search:not(:focus-within, .egd-rail-search-open) {
   opacity: var(--egd-ambient-opacity-bar);
 }
-:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:not(:hover, :focus-within, :has([aria-expanded="true"])) .egd-rail-right .egd-rail-icon:is(.egd-rail-restore-btn, .egd-rail-close-agenda-btn, #egd-recovery-open):not(:disabled, [aria-disabled="true"]) {
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"] #egd-desk-rail:not(:hover, :focus-within, :has([aria-expanded="true"])) .egd-rail-right .egd-rail-icon:is(.egd-rail-restore-btn, .egd-rail-close-agenda-btn, :where(#egd-recovery-open)):not(:disabled, [aria-disabled="true"]) {
   opacity: var(--egd-ambient-opacity-secondary-rest);
 }
 
@@ -13494,11 +13502,11 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 
 /* ---- Primary vs secondary visual hierarchy: top-right auxiliary icons & bottom dock ---- */
-:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail .egd-rail-right .egd-rail-icon:is(.egd-rail-restore-btn, .egd-rail-close-agenda-btn, #egd-recovery-open):not(:hover, :focus-visible, [aria-expanded="true"], :disabled, [aria-disabled="true"]) {
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail .egd-rail-right .egd-rail-icon:is(.egd-rail-restore-btn, .egd-rail-close-agenda-btn, :where(#egd-recovery-open)):not(:hover, :focus-visible, [aria-expanded="true"], :disabled, [aria-disabled="true"]) {
   color: var(--egd-on-surface-variant);
   opacity: var(--egd-ambient-opacity-secondary);
 }
-:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail .egd-rail-right .egd-rail-icon:is(.egd-rail-restore-btn, .egd-rail-close-agenda-btn, #egd-recovery-open):is(:hover, :focus-visible, [aria-expanded="true"]):not(:disabled, [aria-disabled="true"]) {
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail .egd-rail-right .egd-rail-icon:is(.egd-rail-restore-btn, .egd-rail-close-agenda-btn, :where(#egd-recovery-open)):is(:hover, :focus-visible, [aria-expanded="true"]):not(:disabled, [aria-disabled="true"]) {
   color: var(--egd-on-surface);
   opacity: var(--egd-ambient-opacity-full);
 }
@@ -13614,9 +13622,9 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   color: var(--egd-on-surface);
   background: var(--egd-hover);
 }
-:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-codex-result-chip:hover {
-  border-color: var(--egd-line-strong) !important;
-  background: var(--egd-hover) !important;
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer .egd-codex-result-chip:hover:not(:disabled, [disabled], [aria-disabled="true"]) {
+  border-color: var(--egd-line-strong);
+  background: var(--egd-hover);
 }
 
 /* M5: distinguish topbar Board switcher open state from pointer hover */
@@ -13697,6 +13705,10 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) {
   :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] :is(#egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator),
   :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator) > *,
+  :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) :is(#egd-preset-bag, #egd-dock):not(:hover, :focus-within, :has([aria-expanded="true"])),
+  :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) :is(#egd-preset-bag, #egd-dock):not(:hover, :focus-within, :has([aria-expanded="true"])) > *,
+  :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-zoom-indicator:not(:hover, :focus-within),
+  :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-zoom-indicator:not(:hover, :focus-within) > *,
   :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-desk-rail :is(.egd-rail-icon, .egd-rail-search, .egd-resource-gadget),
   :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-dock .egd-dock-btn {
     transition: none;
@@ -13704,6 +13716,10 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"] :is(#egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator),
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"] :is(#egd-preset-bag, #egd-dock, #egd-zoom-indicator) > *,
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) :is(#egd-preset-bag, #egd-dock):not(:hover, :focus-within, :has([aria-expanded="true"])),
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) :is(#egd-preset-bag, #egd-dock):not(:hover, :focus-within, :has([aria-expanded="true"])) > *,
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-zoom-indicator:not(:hover, :focus-within),
+:root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"][data-egd-ambient-rest="card"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-zoom-indicator:not(:hover, :focus-within) > *,
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"] #egd-desk-rail :is(.egd-rail-icon, .egd-rail-search, .egd-resource-gadget),
 :root.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-motion="reduce"] #egd-dock .egd-dock-btn {
   transition: none;

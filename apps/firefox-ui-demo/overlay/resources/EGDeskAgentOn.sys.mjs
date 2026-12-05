@@ -773,12 +773,19 @@ export function createOnsitePresence({
     entry.timer = undefined;
     try { if (typeof clearTimer === 'function') clearTimer(id); } catch { /* gone */ }
   };
+  const dropLiveTimer = entry => {
+    if (!entry || entry.liveTimer === undefined) return;
+    const id = entry.liveTimer;
+    entry.liveTimer = undefined;
+    try { if (typeof clearTimer === 'function') clearTimer(id); } catch { /* gone */ }
+  };
   const dropMark = card => {
     if (!card) return false;
     let removed = false;
     const entry = marks.get(card);
     if (entry) {
       dropTimer(entry);
+      dropLiveTimer(entry);
       try { entry.mark?.remove(); } catch { /* gone */ }
       marks.delete(card);
       cards.delete(card);
@@ -867,12 +874,13 @@ export function createOnsitePresence({
     }
     if (mark && typeof update === 'function') {
       try {
+        dropLiveTimer(existing);
         update(mark, payload);
         mark.setAttribute(AGENT_ONSITE_STATE_ATTR, payload.state);
         mark.setAttribute(AGENT_ONSITE_COLOR_ATTR, String(payload.colorSlot));
         mark.setAttribute(AGENT_ONSITE_KIND_ATTR, payload.kind);
         mark.setAttribute(AGENT_ONSITE_SIG_ATTR, signature);
-        const rec = existing || { mark, timer: undefined, payload };
+        const rec = existing || { mark, timer: undefined, liveTimer: undefined, payload };
         rec.mark = mark;
         rec.payload = payload;
         marks.set(card, rec);
@@ -884,17 +892,32 @@ export function createOnsitePresence({
     try {
       const next = make(payload);
       if (!next || typeof next.setAttribute !== 'function') return null;
+      if (!next.getAttribute?.('role')) next.setAttribute('role', 'status');
+      if (!next.getAttribute?.('aria-live')) next.setAttribute('aria-live', 'polite');
       next.setAttribute(AGENT_ONSITE_STATE_ATTR, payload.state);
       next.setAttribute(AGENT_ONSITE_COLOR_ATTR, String(payload.colorSlot));
       next.setAttribute(AGENT_ONSITE_KIND_ATTR, payload.kind);
       next.setAttribute(AGENT_ONSITE_SIG_ATTR, signature);
       if (mark) { try { mark.remove(); } catch { /* gone */ } }
       card.appendChild(next);
-      const rec = existing || { mark: next, timer: undefined, payload };
+      const rec = existing || { mark: next, timer: undefined, liveTimer: undefined, payload };
+      dropLiveTimer(rec);
       rec.mark = next;
       rec.payload = payload;
       marks.set(card, rec);
       cards.add(card);
+      if (typeof update === 'function') {
+        const applyLiveText = () => {
+          rec.liveTimer = undefined;
+          if (marks.get(card) !== rec || rec.mark !== next) return;
+          try { update(next, rec.payload); } catch { /* ignore */ }
+        };
+        if (typeof setTimer === 'function') {
+          rec.liveTimer = setTimer(applyLiveText, 0);
+        } else {
+          applyLiveText();
+        }
+      }
       return next;
     } catch { return null; }
   };
