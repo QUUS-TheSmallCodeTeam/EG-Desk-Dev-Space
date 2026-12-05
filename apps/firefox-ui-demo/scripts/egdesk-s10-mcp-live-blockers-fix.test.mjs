@@ -35,7 +35,7 @@ const REPO_ROOT = path.resolve(APP_DIR, '../..')
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir()
 
 const BASE_COMMIT = 'c4c5e2ab5ebc5e821f32bfed91caf5ea8ac9df43'
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000'
+const CANDIDATE_COMMIT = 'aed68d81baa0c039d1594a9a5434558b4ed0cfdd'
 
 const SURFACE_JS_PATH = path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js')
 const surfaceJsSrc = fs.readFileSync(SURFACE_JS_PATH, 'utf8').replace(/\r\n/g, '\n')
@@ -982,7 +982,7 @@ test('S10 MCP/LIVE blockers fix off-path byte-identity (git show c4c5e2ab vs pin
   const evalOverlayOff = surf => {
     const bindingSrc = between(surf, '    const browserToolBinding = (roomKey) => {', '    const assertBrowserToolBinding = (expected) => {')
     const inputSrc = between(surf, '  function chatInputSourceForView(view) {', '  function chatInputSources(')
-    const snapSrc = between(surf, '    const getBrowserStateSnapshot = () => {', '    const readNativeHistoryFlags = () => {')
+    const snapSrc = between(surf, '    const getBrowserStateSnapshot = () => ', '    const readNativeHistoryFlags = () => {')
     const card = { id: 'b-off', isConnected: true, dataset: { projectionId: 'p1' }, classList: { contains: c => c === 'egd-browser-card' }, _sourceRef: { profileId: 'p1', accountId: '' } }
     const xulBrowser = { isConnected: true, browsingContext: { id: 1, originAttributes: { userContextId: 0 }, currentWindowGlobal: { innerWindowId: 1 } }, getAttribute: () => '' }
     const state = { boards: { projections: { p1: { boardId: 'b1' } } }, sourceRefs: { defaultProfileId: 'p1' }, codex: { authStatus: { isLoggedIn: true, authMode: 'chatgpt', accountId: 'acc-1' }, engines: makeEngines(false) } }
