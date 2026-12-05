@@ -1,10 +1,11 @@
 import test from 'node:test';
+import { isComposerRevealShortcut } from '../overlay/resources/EGDeskChatFirstComposer.sys.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
-const base = '3752bbbd', candidate = '90f83988';
+const base = '3752bbbd', candidate = '299592ca';
 const surface = 'overlay/JS/eg-desk-surface.uc.js';
 const app = new URL('../', import.meta.url);
 const current = readFileSync(new URL(surface, app), 'utf8');
@@ -28,7 +29,7 @@ test('fixed git revisions: disabling the optional hooks yields byte-identical pr
   }
 }));
 const fitSource = current.slice(current.indexOf('  let drawerReuseEnabled ='), current.indexOf('  function trimLinkMatch'));
-function measureFit(on, width, offset, scale = 1) {
+function measureFit(on, width, offset, scale = 1, frames = null) {
   const tasks = []; let dirty = true, flushes = 0, reads = 0;
   const style = new Proxy({}, { set(o, k, v) { dirty ||= (o[k] ?? '') !== v; o[k] = v; return true; } });
   const measure = () => { if (dirty) { flushes++; dirty = false; } };
@@ -40,16 +41,19 @@ function measureFit(on, width, offset, scale = 1) {
   } };
   runInNewContext(fitSource + `\ndrawerReuseField({ capabilities: { perfDrawerReuse: on } }); syncHudViewportFit();`, {
     on, document: { getElementById: () => hud }, getComputedStyle(node) { measure(); if (node === ancestor) return { transform: scale === 1 ? 'none' : `matrix(${scale},0,0,${scale},0,0)` }; return { left: left() + 'px', transform: 'none' }; },
-    window: { innerWidth: width, requestAnimationFrame: cb => tasks.push(cb), setTimeout: cb => tasks.push(cb) },
+    window: { innerWidth: width, requestAnimationFrame: cb => { tasks[0] = cb; }, setTimeout: cb => { tasks[1] = cb; } },
   });
-  tasks.forEach(cb => cb());
+  for (let i = 0; i < 2; i++) {
+    if (frames && scale !== frames[i]) { scale = frames[i]; dirty = true; }
+    tasks[i]?.();
+  }
   return { flushes, reads, left: left() * scale + offset, right: (left() + w) * scale + offset };
 }
 test('layout dirty/read barrier and CSS box read counts across open, animation frame and settled timer', t => {
   for (const width of [1280, 320]) {
     const off = measureFit(false, width, -4), on = measureFit(true, width, -4);
     assert.equal(on.left, off.left); assert.equal(on.reads, 1); assert.equal(off.reads, 9);
-    assert.ok(on.flushes < off.flushes); t.diagnostic(`${width}px off/on flushes ${off.flushes}/${on.flushes}, box reads ${off.reads}/${on.reads}`);
+    assert.equal(on.flushes, 2); assert.ok(on.flushes <= off.flushes); t.diagnostic(`${width}px off/on flushes ${off.flushes}/${on.flushes}, box reads ${off.reads}/${on.reads}`);
   }
 });
 test('one root class action preserves native deliveries, including externally interleaved observers', t => {
@@ -139,8 +143,9 @@ function presentationHarness() {
   const bindTime = mount.split('\n').find(line => line.includes("item.querySelector('.egd-codex-thread-time')._drawerTimestamp"));
   if (bindTime) runInNewContext(bindTime, { mode: 'hud', drawerReuseOn: () => true, item: { querySelector: () => stamp }, lastMsg: { createdAt: 1000 } });
   const body = { inert: false, querySelector: () => null, querySelectorAll: () => [stamp] };
-  const hud = { classList: { toggle() {} } };
-  const state = { hudOpen: true, codex: { hudView: 'conversation', activeThreadId: 'room', threads: [{ id: 'room' }] } };
+  const classes = new Set();
+  const hud = { inert: false, dataset: {}, classList: { contains: name => classes.has(name), add: name => classes.add(name), toggle(name, show) { if (show) classes.add(name); else classes.delete(name); } } };
+  const state = { hudOpen: true, hudApp: 'chat', codex: { hudView: 'conversation', activeThreadId: 'room', threads: [{ id: 'room' }] } };
   const taskSource = current.slice(current.indexOf('  function createChatTaskAnswers('), current.indexOf('  function renderChatTaskQuestion('));
   const store = runInNewContext(taskSource + '\ncreateChatTaskAnswers(read, epoch)', {
     read: () => state.codex, epoch: { begin() { const controller = new AbortController(); return { controller, signal: controller.signal }; }, valid: () => true, finish() {} },
@@ -151,23 +156,25 @@ function presentationHarness() {
   });
   const draft = () => store.draft('graph', 'task', 'question', 'key');
   const original = draft(); store.update(original, { text: 'pending draft' });
+  const toggle = current.slice(current.indexOf('  function toggleHUD('), current.indexOf('  function detachCodexChatFromHud('));
   const context = { body, state, codexBridge: { clearTaskAnswers: () => store.dispose() }, mode: 'hud',
     document: { getElementById: id => id === 'egd-hud-body' ? body : id === 'egd-hud' ? hud : null }, Date: { now: () => clock },
-    choice: { dispose() {} }, composerObserver: { observe() {}, disconnect() {} }, waitingAskSeen: new Map(), syncHudViewportFit() {}, draw() { draws++; } };
-  const api = runInNewContext(fitSource.slice(0, fitSource.indexOf('  function syncHudViewportFit(')) + time + presentation + `
+    choice: { dispose() {} }, composerObserver: { observe() {}, disconnect() {} }, waitingAskSeen: new Map(), syncHudViewportFit() {}, revealPresentationHiddenHud: () => false, syncMaximizeHudAfterToggle() {}, draw() { draws++; } };
+  const api = runInNewContext(fitSource.slice(0, fitSource.indexOf('  function syncHudViewportFit(')) + time + presentation + toggle + `
     let drawerPaused = false, drawerDirty = false, compositionInProgress = false, deferredCodex, pendingMessageScroll;
     const render = () => { if (drawerPaused) drawerDirty = true; else draw(); };
     drawerReuseField({ capabilities: { perfDrawerReuse: true } });
     ${life}
-    ({ hide: setHudPresentationHidden, render, disable: () => drawerReuseField({capabilities:{}}), paused: () => drawerPaused });`, context);
-  return { api, body, state, stamp, draft, original, draws: () => draws, clock: value => { clock = value; } };
+    state.codexBridge = codexBridge;
+    ({ hide: setHudPresentationHidden, close: () => toggleHUD(null), render, enable: () => drawerReuseField({capabilities:{perfDrawerReuse:true}}), disable: () => drawerReuseField({capabilities:{}}), paused: () => drawerPaused });`, context);
+  return { api, body, hud, state, stamp, draft, original, read: () => store.readScope(), draws: () => draws, clock: value => { clock = value; } };
 }
 test('B1 fullscreen presentation preserves a pending task answer', () => {
   const r = presentationHarness(); r.api.hide(true); r.api.render(); r.api.hide(false);
   assert.equal(r.original.answer?.text, 'pending draft'); assert.equal(r.draft(), r.original); assert.equal(r.original.token.signal.aborted, false);
 });
-test('B2 disabling reuse while fullscreen restores input and delivery', () => {
-  const r = presentationHarness(); r.api.hide(true); r.api.render(); r.api.disable(); assert.equal(r.api.paused(), false); assert.equal(r.body.inert, false); r.api.hide(false);
+test('B2 disabling reuse under fullscreen restores delivery but input waits for reveal', () => {
+  const r = presentationHarness(); r.api.hide(true); r.api.render(); r.api.disable(); assert.equal(r.api.paused(), false); assert.equal(r.body.inert, true); r.api.hide(false);
   assert.equal(r.body.inert, false); assert.equal(r.api.paused(), false); assert.ok(r.draws() >= 1);
 });
 test('B3 live rail search A, disabled B, enabled A resolves the painted result', () => {
@@ -205,4 +212,40 @@ test('B6 warm list recomputes relative time across the minute boundary', () => {
 
 test('B7 real closes bound the waiting-question map to the current HUD session', () => {
   assert.deepEqual(hudSequence(current, true, 200), { peak: 1, mounts: 1 });
+});
+
+test('review 2.1: toggling reuse under fullscreen never enables the hidden opener or composer', () => {
+  const r = presentationHarness(); let focus = 'dock', text = '', controlsExpanded = false;
+  const canInteract = () => !r.body.inert && !r.hud.inert;
+  const opener = { isConnected: true, tabIndex: 0, closest: () => r.hud, focus() { if (canInteract()) focus = 'opener'; } };
+  const input = { tabIndex: 0, focus() { if (canInteract()) focus = 'input'; } };
+  const close = current.slice(current.indexOf('  function closeUnifiedDebugDrawer('), current.indexOf('  function toggleUnifiedDebugDrawer('));
+  const returnFocus = () => runInNewContext(close + '\ncloseUnifiedDebugDrawer({restoreFocus:true})', {
+    unifiedDebugOpen: true, unifiedDebugLastOpener: opener, unifiedDebugEscapeCleanup: null,
+    unifiedDebugDrawerEl: { remove() {} }, unifiedDebugSyncRootState() {}, unifiedDebugSyncTriggerState() {},
+    unifiedDebugActiveTab: 'context', unifiedDebugAnswerScope: null, unifiedDebugEntryFallback: null,
+    unifiedDebugRenderDrawer() {}, unifiedDebugLastRenderKey: null, unifiedDebugLastOntologyGraph: null,
+  });
+  const type = () => { if (focus === 'input') { text += 'x'; controlsExpanded = isComposerRevealShortcut({ key: '.', code: 'Period', altKey: true }); } };
+  r.api.hide(true);
+  for (const transition of [r.api.disable, r.api.enable, r.api.disable, r.api.enable]) {
+    transition(); returnFocus(); input.focus(); type();
+    assert.deepEqual([focus, text, controlsExpanded], ['dock', '', false]);
+    assert.deepEqual([opener.tabIndex, input.tabIndex], [0, 0]);
+  }
+  r.api.hide(false); returnFocus(); assert.equal(focus, 'opener'); input.focus(); type(); assert.deepEqual([text, controlsExpanded], ['x', true]);
+});
+test('review 2.2: actual close discards the draft and invalidates an outstanding room read even from cover', () => {
+  for (const covered of [false,true]) {
+    const r = presentationHarness(), read = r.read();
+    if (covered) r.api.hide(true);
+    assert.equal(read.current(), true); assert.equal(r.original.answer.text, 'pending draft');
+    r.api.close(); assert.equal(r.state.hudOpen, false); assert.equal(r.original.answer, null);
+    assert.equal(r.original.token.signal.aborted, true); assert.equal(read.current(), false); read.dispose();
+  }
+});
+test('review 2.3: a transform starting after open matches native frame and settled correction', t => {
+  const off = measureFit(false, 1280, 0, 1, [1.1, 1.25]), on = measureFit(true, 1280, 0, 1, [1.1, 1.25]);
+  t.diagnostic('moving right off/on ' + off.right + '/' + on.right + '; reads ' + off.reads + '/' + on.reads + '; flushes ' + off.flushes + '/' + on.flushes);
+  assert.ok(Math.abs(off.right - 1230.31) < 0.02); assert.ok(Math.abs(on.right - off.right) < 0.01);
 });
