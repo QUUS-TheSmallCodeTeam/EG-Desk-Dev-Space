@@ -14,7 +14,7 @@
 // Static and read-only: EG-Desk never opens Keychain, ~/.gemini, or any token
 // or credential file. Login happens only via the user's own `agy acp --login`
 // in a Terminal card; model discovery reads only `agy models` public output.
-import { accessSync, chmodSync, constants, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import { accessSync, chmodSync, constants, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
@@ -95,7 +95,11 @@ export function parseAntigravityModels(stdout) {
 }
 
 function defaultIsExecutable(candidate) {
-  try { accessSync(candidate, constants.X_OK); return true } catch { return false }
+  try {
+    if (!statSync(candidate).isFile()) return false
+    accessSync(candidate, constants.X_OK)
+    return true
+  } catch { return false }
 }
 
 /**

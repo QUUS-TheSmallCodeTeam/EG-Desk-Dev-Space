@@ -1286,6 +1286,61 @@ function landmarkTrimLine(value, maxChars = 90) {
   return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join('').trimEnd()}\u2026` : clean;
 }
 
+const LANDMARK_FAVICON_BLOCKED_HOSTS = Object.freeze([
+  'localhost',
+  'metadata.google.internal',
+  'metadata.goog',
+  'instance-data',
+  'accounts.google.com',
+  'myaccount.google.com',
+  'pay.google.com',
+  'payments.google.com',
+  'login.microsoftonline.com',
+  'login.live.com',
+  'account.microsoft.com',
+  'appleid.apple.com',
+  'idmsa.apple.com',
+  'nid.naver.com',
+  'naverpay.com',
+  'accounts.kakao.com',
+  'kakaopay.com',
+  'kakaobank.com',
+  'toss.im',
+  'tossbank.com',
+  'kbanknow.com',
+  'kbstar.com',
+  'shinhan.com',
+  'wooribank.com',
+  'hanabank.com',
+  'ibk.co.kr',
+  'nhbank.com',
+  'nonghyup.com',
+  'sc.co.kr',
+  'citibank.co.kr',
+  'citibank.com',
+  'chase.com',
+  'bankofamerica.com',
+  'wellsfargo.com',
+  'paypal.com',
+  'stripe.com',
+  'auth.openai.com',
+  'claude.ai',
+  'chatgpt.com',
+]);
+const LANDMARK_FAVICON_BLOCKED_SUFFIXES = Object.freeze(['.localhost', '.local', '.internal', '.home.arpa', '.localdomain']);
+const LANDMARK_FAVICON_SENSITIVE_PATH_RE = /(?:^|\/)(?:login|signin|sign-in|log-in|oauth|oauth2|auth|sso|passwd|password|checkout|payment|billing|bank|banking|account|security|settings\/tokens)(?:\/|$)/i;
+const LANDMARK_FAVICON_SENSITIVE_QUERY_RE = /(?:^|[?&])(?:access_token|id_token|refresh_token|auth|token|code|session|sid|password|passwd|secret|apikey|api_key)=/i;
+
+function landmarkFaviconHostBlocked(hostname) {
+  const host = String(hostname || '').trim().toLowerCase().replace(/\.$/, '');
+  if (!host || !host.includes('.')) return true;
+  if (host.startsWith('[') || host.includes(':')) return true;
+  if (/^\d+(?:\.\d+){0,3}$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) return true;
+  if (LANDMARK_FAVICON_BLOCKED_SUFFIXES.some(suffix => host.endsWith(suffix))) return true;
+  if (LANDMARK_FAVICON_BLOCKED_HOSTS.some(blocked => host === blocked || host.endsWith(`.${blocked}`))) return true;
+  return false;
+}
+
 function landmarkSafeFavicon(value) {
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
@@ -1293,7 +1348,12 @@ function landmarkSafeFavicon(value) {
   if (/^data:image\/(?:png|jpeg|webp|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]+=*$/i.test(trimmed)) return trimmed;
   try {
     const parsed = new URL(trimmed);
-    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password) return parsed.href;
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return '';
+    if (parsed.port && parsed.port !== '443') return '';
+    if (landmarkFaviconHostBlocked(parsed.hostname)) return '';
+    if (LANDMARK_FAVICON_SENSITIVE_PATH_RE.test(parsed.pathname || '')) return '';
+    if (LANDMARK_FAVICON_SENSITIVE_QUERY_RE.test(parsed.search || '')) return '';
+    return parsed.href;
   } catch {}
   return '';
 }

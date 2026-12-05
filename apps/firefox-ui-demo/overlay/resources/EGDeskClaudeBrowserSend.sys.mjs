@@ -16,8 +16,18 @@ export const CLAUDE_BROWSER_MIXED_CAPABILITY = 'claude-browser-mixed'
 export const claudeBrowserMixedCapable = capabilities => Array.isArray(capabilities) && capabilities.includes(CLAUDE_BROWSER_MIXED_CAPABILITY) && capabilities.includes(CLAUDE_BROWSER_CAPABILITY)
 // S10 (flag EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE, default off): /v1/state engines[] exposes
 // runtime.mcp.live.enabled === true on the antigravity row only when ANTIGRAVITY=on, MCP=on, and MCP_LIVE=on.
+export const ANTIGRAVITY_LIVE_OWNER_KEY = 'antigravity:local:antigravity-default'
 export const antigravityLiveBrowserCapable = engines => Array.isArray(engines)
   && engines.some(row => row?.id === 'antigravity' && row?.runtime?.mcp?.live?.enabled === true)
+export function antigravityLiveRoomAccountKey(thread, codex) {
+  if (thread?.engineId !== 'antigravity') return null
+  if (!antigravityLiveBrowserCapable(codex?.engines)) return null
+  const row = codex.engines.find(item => item?.id === 'antigravity')
+  return row?.status === 'ready' ? ANTIGRAVITY_LIVE_OWNER_KEY : null
+}
+export function isKnownAntigravityLiveAccountKey(key, codex) {
+  return antigravityLiveBrowserCapable(codex?.engines) && key === ANTIGRAVITY_LIVE_OWNER_KEY
+}
 // a Browser Card the person selected for this conversation: it goes LIVE (its own binding and grant), never as a capture
 const liveCard = input => isBrowser(input) && input.selectedByUser === true && ['observe', 'interact'].includes(input.browserToolPermission)
 const observeCard = input => isBrowser(input) && input.selectedByUser === true && input.browserToolPermission === 'observe'

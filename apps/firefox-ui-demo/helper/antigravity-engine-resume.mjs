@@ -24,6 +24,12 @@ const SUMMARY_HEADER = [
 
 const SUMMARY_FOOTER = '[End of previous conversation summary]'
 
+const SUMMARY_DELIMITER_RE = /\[\s*(?:End of previous conversation summary|EG-Desk previous conversation summary[^\]]*)\s*\]/gi
+
+function neutralizeSummaryDelimiters(text) {
+  return text.replace(SUMMARY_DELIMITER_RE, match => `(${match.slice(1, -1)})`)
+}
+
 function positiveLimit(value, fallback) {
   return Number.isSafeInteger(value) && value > 0 ? value : fallback
 }
@@ -217,8 +223,9 @@ export function buildAntigravityResumeSummary(input, { limits = {} } = {}) {
   const cleaned = []
   for (const entry of rawList) {
     if (!entry || (entry.role !== 'user' && entry.role !== 'assistant') || typeof entry.text !== 'string') continue
-    const text = publicText(entry.text.trim(), L.maxMessageChars)
-    if (!text) continue
+    const rawText = publicText(entry.text.trim(), L.maxMessageChars)
+    if (!rawText) continue
+    const text = neutralizeSummaryDelimiters(rawText)
     cleaned.push({ role: entry.role, text })
   }
   if (!cleaned.length) return null

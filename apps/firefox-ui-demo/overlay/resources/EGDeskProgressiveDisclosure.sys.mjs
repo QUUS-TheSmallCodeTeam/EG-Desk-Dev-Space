@@ -177,8 +177,15 @@ export function recordProgressiveSignal(currentState, signal, payload = null) {
 export function mergePassiveProgressiveState(currentState, snapshot = null) {
   const next = normalizeProgressiveState(currentState);
   if (!snapshot || typeof snapshot !== 'object') return next;
-  if (snapshot.deskVisible === true && next.deskEntered < 1) {
-    next.deskEntered = 1;
+  if (snapshot.existingProfile === true) {
+    next.expandedAll = true;
+  }
+  if (snapshot.deskVisible === true) {
+    if (snapshot.deskSessionEntry === true) {
+      next.deskEntered = nonNegInt(next.deskEntered + 1);
+    } else if (next.deskEntered < 1) {
+      next.deskEntered = 1;
+    }
   }
   const cards = nonNegInt(snapshot.cardCount);
   if (cards > next.cardCreatedCount) next.cardCreatedCount = cards;
@@ -189,6 +196,12 @@ export function mergePassiveProgressiveState(currentState, snapshot = null) {
   const readyEngines = nonNegInt(snapshot.readyEngineCount);
   if (readyEngines >= PROGRESSIVE_DISCLOSURE_MILESTONES.engineMinReadyCount) {
     next.multiEngineReady = true;
+  }
+  if (snapshot.deskVisible === true
+      && next.chatTurnCount >= PROGRESSIVE_DISCLOSURE_MILESTONES.debugChatTurns
+      && next.cardCreatedCount >= PROGRESSIVE_DISCLOSURE_MILESTONES.debugCardsCreated
+      && next.deskEntered < PROGRESSIVE_DISCLOSURE_MILESTONES.debugDeskEntered) {
+    next.deskEntered = PROGRESSIVE_DISCLOSURE_MILESTONES.debugDeskEntered;
   }
   if (snapshot.hasTerminalOrIde === true) next.directUnlocked.workspaceTools = true;
   if (snapshot.hasOntologyCard === true) next.directUnlocked.ontologyMap = true;
@@ -306,7 +319,7 @@ export function isEngineChipErrorState(thread, codex = null, readiness = null, c
     if (readiness.ready === false || readiness.permissionDenied === true || readiness.disconnected === true) return true;
   }
   const c = codex && typeof codex === 'object' ? codex : {};
-  if (Boolean(c.bridgeError) || c.permissionDenied === true) return true;
+  if (Boolean(c.bridgeError) || c.permissionDenied === true || c.connected === false) return true;
   const engines = Array.isArray(c.engines)
     ? c.engines
     : (c.engines && typeof c.engines === 'object' ? Object.values(c.engines) : []);
@@ -316,7 +329,7 @@ export function isEngineChipErrorState(thread, codex = null, readiness = null, c
     || (typeof c.recentEngineId === 'string' && c.recentEngineId)
     || 'codex';
   if (engineId === 'codex') {
-    if (c.connected === false || Boolean(c.error)) return true;
+    if (Boolean(c.error)) return true;
     if (c.authStatus && typeof c.authStatus === 'object') {
       if (c.authStatus.isLoggedIn === false) return true;
       const accessState = String(c.authStatus.access?.state || '').trim().toLowerCase();
