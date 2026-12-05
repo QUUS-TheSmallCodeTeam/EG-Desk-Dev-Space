@@ -15904,10 +15904,21 @@
       const x = left => rect.left - data.tx + data.scale * (left - origin);
       const width = Math.min(rect.width || 396, limit);
       let left = origin;
-      return { key: data.key, project() {
+      let anchored = false;
+      return { key: data.key, pin() {
+        if (!anchored) return;
+        if (Number.parseFloat(getComputedStyle(hud).left) !== left) {
+          hud.style.left = left + 'px'; hud.style.right = 'auto';
+        }
+        anchored = false;
+      }, project() {
         left = Math.max(10, viewport - width - 10 - (x(left) - left));
         left = Math.max(10, left - Math.max(0, x(left) + rect.width - viewport + 10));
         left += Math.max(0, 10 - x(left));
+        // The CSS right anchor is already exact. Avoid invalidating layout for
+        // a no-op; pin the equivalent left before sampling a changed frame.
+        anchored = left === origin && !hud.style.left && hud.style.right === '10px';
+        if (anchored) return;
         if (hud.style.left !== left + 'px') hud.style.left = left + 'px';
         if (hud.style.right !== 'auto') hud.style.right = 'auto';
       } };
@@ -15917,7 +15928,7 @@
     const tick = () => {
       if (hud._drawerFitTick !== tick || hud.classList.contains('egd-hud-hidden')) return;
       const data = frame();
-      if (!data || !model || data.key !== model.key) model = sample(data);
+      if (!data || !model || data.key !== model.key) { model?.pin(); model = sample(data); }
       if (model) model.project(); else nativeClamp();
     };
     hud._drawerFitTick = tick;
