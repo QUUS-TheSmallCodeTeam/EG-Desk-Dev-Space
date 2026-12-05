@@ -81,7 +81,7 @@ test('the UI transport binds each run under its slot\'s account: a profile run n
 
 test('the bridge gives the service, transport and provider the slot-aware owner rule behind the flag; the provider hands the room\'s route to the service', () => {
   const server = readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
-  assert.match(server, /const browserOwnerKeyFor = id => \(process\.env\.EGDESK_ROOM_ACCOUNT === 'on' && isProfileSlot\(id\) \? codexEngine\.ownerKey\(id\) : publicAuthIdentityKey\(authState\)\)/)
+  assert.match(server, /const browserOwnerKeyFor = id => \((?:id === ANTIGRAVITY_ENGINE_PROFILE_ID && antigravityBridge\?\.engine\s*\?\s*antigravityBridge\.engine\.ownerKey\(\)\s*:\s*)?process\.env\.EGDESK_ROOM_ACCOUNT === 'on' && isProfileSlot\(id\) \? codexEngine\.ownerKey\(id\) : publicAuthIdentityKey\(authState\)\)/)
   assert.match(server, /new BrowserToolTransport\(\{ getOwnerKey: \(\) => publicAuthIdentityKey\(authState\), ownerKeyFor: browserOwnerKeyFor \}\)/)
   assert.match(server, /createCodexBrowserToolProvider\(\{ transport: browserTransport, getOwnerKey: \(\) => publicAuthIdentityKey\(authState\), ownerKeyFor: browserOwnerKeyFor,/)
   const provider = readFileSync(new URL('./codex-browser-tool-provider.mjs', import.meta.url), 'utf8')
