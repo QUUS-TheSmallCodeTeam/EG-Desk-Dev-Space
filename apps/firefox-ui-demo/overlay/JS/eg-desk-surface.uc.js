@@ -21354,7 +21354,7 @@
         ? browserToolRoomKeyFor(request.clientThreadId) : undefined;
       let bindingEpoch = authorized?.binding?.cardEpoch || request?.binding?.cardEpoch || request?.targetCardEpoch || '';
       if (!bindingEpoch) {
-        try { bindingEpoch = card._browserControls?.toolBinding?.(roomKey)?.cardEpoch || card._browserControls?.toolBinding?.()?.cardEpoch || ''; }
+        try { bindingEpoch = card._browserControls?.toolBinding?.(roomKey)?.cardEpoch || ''; }
         catch { bindingEpoch = ''; }
       }
       let selectionSourceId = '';
