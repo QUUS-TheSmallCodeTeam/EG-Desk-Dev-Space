@@ -14639,8 +14639,13 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   --egd-pd-escape-detail: var(--egd-on-surface-variant);
 }
 
-/* Group 1: workspaceTools (Terminal, IDE, Drawing tools, Minimap) */
+/* Keep the existing button boxes in flow so disclosure never moves a target. */
 :root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-dock .egd-dock-btn[data-id="terminal"],
+:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-manipulation="0"] #egd-dock :is(.egd-dock-btn[data-id="select"], .egd-dock-btn[data-id="hand"], .egd-dock-btn[data-id="trash"], .egd-dock-divider) {
+  visibility: hidden;
+}
+
+/* Group 1: workspaceTools (IDE, Drawing tools, Minimap) */
 :root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-dock-menu .egd-dock-menu-item[data-id="ide"],
 :root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-dock-menu .egd-dock-menu-tools,
 :root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-dock-menu .egd-pd-draw-section,
