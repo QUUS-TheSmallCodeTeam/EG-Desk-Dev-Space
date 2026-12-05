@@ -40,7 +40,7 @@ const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..')
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir()
 const BASE_COMMIT = '64653080b6300c57be7c8506447d34c18f6751fa'
-const CANDIDATE_COMMIT = process.env.R1_FIX_MEDLOW_A_COMMIT || '0000000000000000000000000000000000000000'
+const CANDIDATE_COMMIT = process.env.R1_FIX_MEDLOW_A_COMMIT || '24fce07d9e217cca3e00201992194a47369ac13f'
 const STDIO_SCRIPT = path.join(APP_DIR, 'helper/antigravity-card-mcp-stdio.mjs')
 
 function makeTempDir(prefix) {
