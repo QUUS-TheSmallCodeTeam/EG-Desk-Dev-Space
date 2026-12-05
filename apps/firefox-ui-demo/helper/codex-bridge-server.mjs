@@ -1706,6 +1706,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_UNIFIED_DEBUG_DRAWER === 'on' ? { unifiedDebugDrawer: true } : {}),
         // W12 (EGDESK_FIRST_RUN_CALM_ONBOARDING, default off): behavior-driven first-3-minute calm onboarding (V10 empty-state spec, P14 empty/loading/error separation, quiet one-shot milestone glow, P7 fact protection, shortcut/search natural unlock).
         ...(process.env.EGDESK_FIRST_RUN_CALM_ONBOARDING === 'on' ? { firstRunCalmOnboarding: true } : {}),
+        // W13 (EGDESK_CHAT_FIRST_COMPOSER, default off): chat-first composer quieting (collapses idle manual attach/project strip behind a single trigger, auto-reveals on active items or P7 facts, and offers non-intrusive speech intent hints).
+        ...(process.env.EGDESK_CHAT_FIRST_COMPOSER === 'on' ? { chatFirstComposer: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

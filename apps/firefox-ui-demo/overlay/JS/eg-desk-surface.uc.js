@@ -15982,6 +15982,7 @@
         if (typeof syncStateTokenUnificationActive === 'function') syncStateTokenUnificationActive(); // EGDESK_STATE_TOKEN_UNIFICATION (default off)
         if (typeof syncCanvasAnswerBriefingActive === 'function') syncCanvasAnswerBriefingActive(); // EGDESK_CANVAS_ANSWER_BRIEFING (default off)
         if (typeof syncUnifiedDebugDrawerActive === 'function') syncUnifiedDebugDrawerActive(); // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
+        if (typeof syncChatFirstComposerActive === 'function') syncChatFirstComposerActive(); // EGDESK_CHAT_FIRST_COMPOSER (default off)
       }
     } catch {}
     return {};
@@ -21048,6 +21049,377 @@
     return on || state.codex?.firstRunCalmOnboardingUi !== undefined ? { firstRunCalmOnboardingUi: on } : {};
   }
   // EGD-DESIGN-V9-FIRSTRUNCALMONBOARDING-JS-END
+  // EGD-DESIGN-V9-CHATFIRSTCOMPOSER-JS-BEGIN (W13; flag EGDESK_CHAT_FIRST_COMPOSER, capability chatFirstComposer, default off):
+  // Chat-first composer quieting: keeps the resting chat composer a single calm input surface by collapsing
+  // idle manual controls (+ attach, run project) behind one quiet disclosure trigger (aria-expanded + keyboard
+  // shortcut), auto-revealing on active attachments, non-default execution project, or P7 facts (engine error,
+  // approval/permission wait, invalid/unavailable project), and offering a non-intrusive speech intent hint.
+  const CHAT_FIRST_COMPOSER_ROOT_CLASS = 'egd-chat-first-composer';
+  const CHAT_FIRST_COMPOSER_ROOT_ATTR = 'data-egd-chat-first-composer';
+  let chatFirstComposerMod = null;
+  let chatFirstComposerCap = false;
+  let chatFirstComposerLookObserver = null;
+  let chatFirstComposerLastLook = null;
+  let chatFirstComposerUnloadBound = false;
+  const chatFirstManualOpen = new Set();
+  const chatFirstDismissedHints = new Map();
+
+  function chatFirstComposerModule() {
+    if (!chatFirstComposerMod) {
+      try {
+        chatFirstComposerMod = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskChatFirstComposer.sys.mjs');
+      } catch (error) {
+        console.warn(TAG, 'chatFirstComposer', error);
+        chatFirstComposerMod = null;
+      }
+    }
+    return chatFirstComposerMod;
+  }
+
+  function chatFirstComposerEnabled(bridgeState) {
+    return bridgeState?.capabilities?.chatFirstComposer === true;
+  }
+
+  function chatFirstComposerOn() {
+    return chatFirstComposerCap === true
+      && typeof designVirtualWatch !== 'undefined'
+      && designVirtualWatch?.isOn?.() === true;
+  }
+
+  function chatFirstComposerOnUnload() {
+    chatFirstComposerUnloadBound = false;
+    chatFirstComposerSyncLookObserver(false);
+    chatFirstManualOpen.clear();
+    chatFirstDismissedHints.clear();
+  }
+
+  function chatFirstComposerSyncLookObserver(enabled) {
+    if (!enabled) {
+      if (chatFirstComposerLookObserver) {
+        try { chatFirstComposerLookObserver.disconnect(); } catch {}
+        chatFirstComposerLookObserver = null;
+      }
+      if (chatFirstComposerUnloadBound && typeof window !== 'undefined' && typeof window?.removeEventListener === 'function') {
+        window.removeEventListener('unload', chatFirstComposerOnUnload);
+        chatFirstComposerUnloadBound = false;
+      }
+      chatFirstComposerLastLook = null;
+      return;
+    }
+    chatFirstComposerLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    if (!chatFirstComposerUnloadBound && typeof window !== 'undefined' && typeof window?.addEventListener === 'function') {
+      window.addEventListener('unload', chatFirstComposerOnUnload, { once: true });
+      chatFirstComposerUnloadBound = true;
+    }
+    if (chatFirstComposerLookObserver) return;
+    const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      chatFirstComposerLookObserver = new MO(() => {
+        const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+        if (nextLook === chatFirstComposerLastLook) return;
+        chatFirstComposerLastLook = nextLook;
+        syncChatFirstComposerActive();
+      });
+      chatFirstComposerLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch { chatFirstComposerLookObserver = null; }
+  }
+
+  function chatFirstComposerCleanupFooter(footer) {
+    if (!footer) return;
+    try {
+      if (footer.dataset?.egdChatFirst !== undefined) delete footer.dataset.egdChatFirst;
+      footer.querySelector?.('.egd-cfc-speech-hint')?.remove?.();
+      const inputRow = footer.querySelector?.('.egd-codex-input-row');
+      if (inputRow) {
+        inputRow.querySelector?.('.egd-cfc-toggle')?.remove?.();
+        if (inputRow.dataset?.egdComposerRevealed !== undefined) delete inputRow.dataset.egdComposerRevealed;
+        if (inputRow.dataset?.egdComposerMode !== undefined) delete inputRow.dataset.egdComposerMode;
+        if (inputRow.dataset?.egdComposerReasons !== undefined) delete inputRow.dataset.egdComposerReasons;
+        const tray = inputRow.querySelector?.('.egd-chat-input-tray');
+        if (tray) {
+          if (tray.dataset?.egdComposerTrayState !== undefined) delete tray.dataset.egdComposerTrayState;
+          if (tray.hasAttribute?.('aria-hidden')) tray.removeAttribute('aria-hidden');
+        }
+      }
+      delete footer._egdCfcSync;
+    } catch { /* display only */ }
+  }
+
+  function chatFirstComposerEnhance({ footer, thread, codex } = {}) {
+    if (!chatFirstComposerOn() || !footer || !thread) return false;
+    const mod = chatFirstComposerModule();
+    if (!mod) return false;
+    const inputRow = footer.querySelector?.('.egd-codex-input-row');
+    const tray = inputRow?.querySelector?.('.egd-chat-input-tray');
+    const input = inputRow?.querySelector?.('.egd-codex-input');
+    if (!inputRow || !tray || !input) return false;
+
+    const copy = mod.CHAT_FIRST_COMPOSER_COPY;
+    const threadId = String(thread.id || 'chat');
+    const safeId = threadId.replace(/[^A-Za-z0-9_-]/g, '_');
+    const trayId = tray.id || `egd-cfc-tray-${safeId}`;
+    if (!tray.id) tray.id = trayId;
+    if (!tray.getAttribute?.('aria-label')) tray.setAttribute?.('aria-label', copy.controlsGroupAria);
+
+    let toggleBtn = inputRow.querySelector?.('.egd-cfc-toggle');
+    if (!toggleBtn) {
+      toggleBtn = el('button', {
+        type: 'button',
+        class: 'egd-cfc-toggle',
+        'aria-controls': trayId,
+        'aria-expanded': 'false',
+        'aria-label': copy.toggleOpenAria,
+        title: copy.toggleOpenTitle,
+        data: { testid: 'chat-composer-controls-toggle', mode: 'collapsed', attention: 'false' },
+      }, el('span', { class: 'egd-cfc-toggle-glyph', 'aria-hidden': 'true' }, copy.toggleLabel));
+      if (typeof inputRow.insertBefore === 'function') inputRow.insertBefore(toggleBtn, tray);
+      else inputRow.appendChild(toggleBtn);
+    }
+
+    const readRevealState = (focusInsideOverride = null) => {
+      let readiness = null;
+      try {
+        if (typeof ChatState !== 'undefined' && typeof ChatState?.chatThreadReadiness === 'function') {
+          readiness = ChatState.chatThreadReadiness(thread, codex || state.codex);
+        }
+      } catch { readiness = null; }
+      let requestSelection = null;
+      try {
+        if (typeof chatRequestProjectSelection === 'function') requestSelection = chatRequestProjectSelection(thread);
+      } catch { requestSelection = null; }
+      let roomProject = null;
+      try {
+        if (typeof chatRoomProjectState === 'function') roomProject = chatRoomProjectState(thread);
+      } catch { roomProject = null; }
+      let waitingAskCount = 0;
+      try {
+        if (typeof ChatStatusView !== 'undefined' && typeof ChatStatusView?.waitingAskCount === 'function'
+            && typeof codexRuns === 'function') {
+          waitingAskCount = ChatStatusView.waitingAskCount(codexRuns(thread)) || 0;
+        }
+      } catch { waitingAskCount = 0; }
+      const hasSendScope = Boolean(tray.querySelector?.('.egd-chat-send-scope, [data-testid="chat-send-scope"]'));
+      const activeEl = document?.activeElement || null;
+      const focusInsideTray = focusInsideOverride != null
+        ? focusInsideOverride === true
+        : Boolean(activeEl && typeof tray.contains === 'function' && tray.contains(activeEl));
+      const signals = mod.extractComposerControlSignals({
+        thread,
+        codex: codex || state.codex,
+        readiness,
+        roomProject,
+        requestSelection,
+        hasSendScope,
+        waitingAskCount,
+        manualOpen: chatFirstManualOpen.has(threadId),
+        focusInsideTray,
+      });
+      return mod.shouldRevealComposerControls(signals);
+    };
+
+    const runAction = (actionId) => {
+      chatFirstManualOpen.add(threadId);
+      syncReveal(false);
+      if (actionId === 'attach') {
+        if (typeof openChatInputPanel === 'function') openChatInputPanel(threadId);
+        else tray.querySelector?.('[data-testid="chat-attach-open"]')?.click?.();
+      } else if (actionId === 'project') {
+        if (typeof openChatRequestProjectPanel === 'function') openChatRequestProjectPanel(threadId);
+        else tray.querySelector?.('[data-testid="chat-project-open"]')?.click?.();
+      }
+    };
+
+    const syncSpeechHint = (revealState) => {
+      const draft = String(input.value || '');
+      if (!draft.trim()) chatFirstDismissedHints.delete(threadId);
+      const hint = mod.detectSpeechIntentHint(draft, {
+        hasAttachments: revealState.hasAttachments,
+        hasNonDefaultProject: revealState.hasNonDefaultProject,
+        dismissed: false,
+      });
+      const dismissedKind = chatFirstDismissedHints.get(threadId) || null;
+      const isDismissed = Boolean(hint.active && dismissedKind && (dismissedKind === hint.kind || dismissedKind === 'both'));
+      const existing = footer.querySelector?.('.egd-cfc-speech-hint');
+      if (!hint.active || isDismissed) {
+        existing?.remove?.();
+        return;
+      }
+      const actionNodes = [];
+      if (hint.primaryAction) {
+        const primaryId = hint.primaryAction.id;
+        actionNodes.push(el('button', {
+          type: 'button',
+          class: 'egd-cfc-speech-action',
+          data: { testid: 'chat-composer-hint-action', action: primaryId },
+          onclick: () => runAction(primaryId),
+        }, hint.primaryAction.label));
+      }
+      if (hint.secondaryAction) {
+        const secondaryId = hint.secondaryAction.id;
+        actionNodes.push(el('button', {
+          type: 'button',
+          class: 'egd-cfc-speech-action',
+          data: { testid: 'chat-composer-hint-action', action: secondaryId },
+          onclick: () => runAction(secondaryId),
+        }, hint.secondaryAction.label));
+      }
+      const dismissBtn = el('button', {
+        type: 'button',
+        class: 'egd-cfc-speech-dismiss',
+        'aria-label': copy.speechHintDismissAria,
+        title: copy.speechHintDismissAria,
+        data: { testid: 'chat-composer-hint-dismiss' },
+        onclick: () => {
+          chatFirstDismissedHints.set(threadId, hint.kind);
+          footer.querySelector?.('.egd-cfc-speech-hint')?.remove?.();
+          try { input.focus?.({ preventScroll: true }); } catch {}
+        },
+      }, copy.speechHintDismissLabel);
+
+      const bar = el('div', {
+        class: 'egd-cfc-speech-hint',
+        role: 'status',
+        'aria-live': 'polite',
+        'aria-label': copy.speechHintAria,
+        data: { testid: 'chat-composer-speech-hint', intentKind: hint.kind },
+      },
+      el('span', { class: 'egd-cfc-speech-text' }, hint.message),
+      el('div', { class: 'egd-cfc-speech-actions' }, ...actionNodes, dismissBtn));
+
+      if (existing && typeof existing.replaceWith === 'function') {
+        existing.replaceWith(bar);
+      } else {
+        existing?.remove?.();
+        const afterInputRow = inputRow.nextSibling || null;
+        if (afterInputRow && typeof footer.insertBefore === 'function') footer.insertBefore(bar, afterInputRow);
+        else footer.appendChild(bar);
+      }
+    };
+
+    const syncReveal = (focusInsideOverride = null) => {
+      if (!chatFirstComposerOn()) {
+        chatFirstComposerCleanupFooter(footer);
+        return null;
+      }
+      const revealState = readRevealState(focusInsideOverride);
+      const toggleView = mod.composerToggleView(revealState);
+      footer.dataset.egdChatFirst = 'on';
+      inputRow.dataset.egdComposerRevealed = revealState.reveal ? 'true' : 'false';
+      inputRow.dataset.egdComposerMode = revealState.mode;
+      inputRow.dataset.egdComposerReasons = revealState.reasons.join(',');
+      tray.dataset.egdComposerTrayState = revealState.reveal ? 'open' : 'collapsed';
+      if (revealState.reveal) {
+        if (tray.hasAttribute?.('aria-hidden')) tray.removeAttribute('aria-hidden');
+      } else {
+        tray.setAttribute?.('aria-hidden', 'true');
+      }
+      toggleBtn.setAttribute?.('aria-expanded', toggleView.expanded ? 'true' : 'false');
+      toggleBtn.setAttribute?.('aria-controls', trayId);
+      toggleBtn.setAttribute?.('aria-label', toggleView.ariaLabel);
+      toggleBtn.title = toggleView.title;
+      toggleBtn.dataset.mode = toggleView.mode;
+      toggleBtn.dataset.attention = toggleView.attention ? 'true' : 'false';
+      syncSpeechHint(revealState);
+      return revealState;
+    };
+
+    toggleBtn.onclick = (ev) => {
+      ev?.stopPropagation?.();
+      const cur = readRevealState(false);
+      if (cur.reveal && cur.canCollapseManually) {
+        chatFirstManualOpen.delete(threadId);
+        syncReveal(false);
+      } else if (!cur.reveal) {
+        chatFirstManualOpen.add(threadId);
+        syncReveal(false);
+      } else {
+        chatFirstManualOpen.delete(threadId);
+        syncReveal(false);
+        tray.querySelector?.('[data-testid="chat-attach-open"]')?.focus?.({ preventScroll: true });
+      }
+    };
+
+    if (!input._egdCfcBound) {
+      input._egdCfcBound = true;
+      input.addEventListener?.('input', (ev) => {
+        if (!chatFirstComposerOn() || ev?.isComposing) return;
+        syncSpeechHint(readRevealState());
+      });
+      input.addEventListener?.('compositionend', () => {
+        if (!chatFirstComposerOn()) return;
+        syncSpeechHint(readRevealState());
+      });
+      input.addEventListener?.('keydown', (ev) => {
+        if (!chatFirstComposerOn()) return;
+        if (mod.isComposerRevealShortcut(ev)) {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          const cur = readRevealState(false);
+          if (cur.reveal && cur.canCollapseManually) chatFirstManualOpen.delete(threadId);
+          else chatFirstManualOpen.add(threadId);
+          syncReveal(false);
+          return;
+        }
+        if (mod.isComposerCollapseKey(ev) && chatFirstManualOpen.has(threadId)) {
+          const mentionOpen = Boolean(footer.querySelector?.('.egd-codex-mention-menu'));
+          const panelOpen = Boolean(document.getElementById?.('egd-codex-input-panel'));
+          if (!mentionOpen && !panelOpen) {
+            ev.preventDefault?.();
+            ev.stopPropagation?.();
+            chatFirstManualOpen.delete(threadId);
+            syncReveal(false);
+          }
+        }
+      });
+    }
+
+    if (!tray._egdCfcBound) {
+      tray._egdCfcBound = true;
+      tray.addEventListener?.('focusin', () => {
+        if (!chatFirstComposerOn()) return;
+        if (inputRow.dataset?.egdComposerRevealed !== 'true') syncReveal(true);
+      });
+    }
+
+    footer._egdCfcSync = syncReveal;
+    syncReveal(false);
+    return true;
+  }
+
+  function syncChatFirstComposerActive() {
+    const active = chatFirstComposerOn();
+    const root = document?.documentElement;
+    const hasClass = Boolean(root?.classList?.contains?.(CHAT_FIRST_COMPOSER_ROOT_CLASS));
+    const hasAttr = Boolean(root?.hasAttribute?.(CHAT_FIRST_COMPOSER_ROOT_ATTR));
+    if (active) {
+      if (!hasClass) root?.classList?.add?.(CHAT_FIRST_COMPOSER_ROOT_CLASS);
+      if (root?.getAttribute?.(CHAT_FIRST_COMPOSER_ROOT_ATTR) !== 'on') {
+        root?.setAttribute?.(CHAT_FIRST_COMPOSER_ROOT_ATTR, 'on');
+      }
+      for (const footer of document?.querySelectorAll?.('.egd-codex-footer') || []) {
+        try { footer._egdCfcSync?.(); } catch {}
+      }
+    } else if (hasClass || hasAttr || chatFirstManualOpen.size || chatFirstDismissedHints.size) {
+      if (hasClass) root?.classList?.remove?.(CHAT_FIRST_COMPOSER_ROOT_CLASS);
+      if (hasAttr) root?.removeAttribute?.(CHAT_FIRST_COMPOSER_ROOT_ATTR);
+      chatFirstManualOpen.clear();
+      chatFirstDismissedHints.clear();
+      for (const footer of document?.querySelectorAll?.('.egd-codex-footer') || []) {
+        chatFirstComposerCleanupFooter(footer);
+      }
+    }
+    return active;
+  }
+
+  function bridgeChatFirstComposerField(bridgeState) {
+    const on = chatFirstComposerEnabled(bridgeState);
+    chatFirstComposerCap = on;
+    chatFirstComposerSyncLookObserver(on);
+    syncChatFirstComposerActive();
+    return on || state.codex?.chatFirstComposerUi !== undefined ? { chatFirstComposerUi: on } : {};
+  }
+  // EGD-DESIGN-V9-CHATFIRSTCOMPOSER-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -24305,6 +24677,7 @@
       positionChatEngineMenu(body.querySelector('.egd-codex-engine-panel'), body.querySelector('.egd-codex-engine-chip'));
       positionChatEngineMenu(body.querySelector('.egd-codex-agent-peek'), body.querySelector('.egd-codex-agent-peek-trigger[aria-expanded="true"]'));
       if (typeof placeChatMenusInView === 'function') placeChatMenusInView(body, codex); // EGDESK_MENU_IN_VIEW
+      if (typeof chatFirstComposerEnhance === 'function' && footer && activeThread) chatFirstComposerEnhance({ body, footer, thread: activeThread, codex, bridge: codexBridge }); // EGDESK_CHAT_FIRST_COMPOSER (default off)
       const msgEl = body.querySelector(".egd-codex-messages");
       if (msgEl) {
         const sentNewMessage = msgEl.dataset.lastUserMessageId !== messageState?.lastUserMessageId;
@@ -26051,6 +26424,7 @@
           ...(typeof bridgeCanvasAnswerBriefingField === 'function' ? bridgeCanvasAnswerBriefingField(bridgeState) : {}), // EGDESK_CANVAS_ANSWER_BRIEFING (default off): no key
           ...(typeof bridgeUnifiedDebugDrawerField === 'function' ? bridgeUnifiedDebugDrawerField(bridgeState) : {}), // EGDESK_UNIFIED_DEBUG_DRAWER (default off): no key
           ...(typeof bridgeFirstRunCalmOnboardingField === 'function' ? bridgeFirstRunCalmOnboardingField(bridgeState) : {}), // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off): no key
+          ...(typeof bridgeChatFirstComposerField === 'function' ? bridgeChatFirstComposerField(bridgeState) : {}), // EGDESK_CHAT_FIRST_COMPOSER (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -28633,6 +29007,7 @@
           ...(typeof bridgeCanvasAnswerBriefingField === 'function' ? bridgeCanvasAnswerBriefingField(bridgeState) : {}), // EGDESK_CANVAS_ANSWER_BRIEFING (default off): no key
           ...(typeof bridgeUnifiedDebugDrawerField === 'function' ? bridgeUnifiedDebugDrawerField(bridgeState) : {}), // EGDESK_UNIFIED_DEBUG_DRAWER (default off): no key
           ...(typeof bridgeFirstRunCalmOnboardingField === 'function' ? bridgeFirstRunCalmOnboardingField(bridgeState) : {}), // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off): no key
+          ...(typeof bridgeChatFirstComposerField === 'function' ? bridgeChatFirstComposerField(bridgeState) : {}), // EGDESK_CHAT_FIRST_COMPOSER (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
