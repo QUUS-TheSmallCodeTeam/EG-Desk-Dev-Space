@@ -18,6 +18,8 @@ const BASE_COMMIT = 'f18f5a84671a2d464bc9fe8387e9c1cc6c66a7af';
 const CANDIDATE_COMMIT = 'c7887400537a05e7039524e44fab53862dbc4083';
 const W6_FIX_BASE_COMMIT = '3ccf0612332c011b6bab4b920471cb914b2213ec';
 const W6_FIX_CANDIDATE_COMMIT = '37c2ddcfba8a4a7766bb159e5e5db3098b8af7c0';
+const W6_OVERLAP_BASE_COMMIT = '15bea1cbc1d9abfc8562064fe85bc1df12eaa7a9';
+const W6_OVERLAP_CANDIDATE_COMMIT = '69f58e6637e2fc340dba746dcfe39fa5f29e6197';
 
 const SAMPLE_JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==';
 
@@ -299,8 +301,14 @@ function makeDomHarness({ flagOn = true, lookOn = true, reducedMotion = false, s
       this.tagName = tag.toUpperCase();
       this.attrs = new Map();
       this.dataset = {};
-      this.style = {};
+      this._styleProps = new Map();
+      this.style = {
+        setProperty: (k, v) => this._styleProps.set(k, String(v)),
+        getPropertyValue: (k) => this._styleProps.get(k) || '',
+        removeProperty: (k) => this._styleProps.delete(k),
+      };
       this.classes = new Set();
+      this._rect = { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
       this.children = [];
       this.parentNode = null;
       this.isConnected = true;
@@ -324,6 +332,11 @@ function makeDomHarness({ flagOn = true, lookOn = true, reducedMotion = false, s
     setAttribute(k, v) { this.attrs.set(k, String(v)); }
     getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
     removeAttribute(k) { this.attrs.delete(k); }
+    setRect(r) {
+      this._rect = { left: r.left, top: r.top, width: r.width, height: r.height, right: r.left + r.width, bottom: r.top + r.height };
+      return this;
+    }
+    getBoundingClientRect() { return { ...this._rect }; }
     appendChild(child) {
       if (child.parentNode) child.remove();
       child.parentNode = this;
@@ -382,6 +395,7 @@ function makeDomHarness({ flagOn = true, lookOn = true, reducedMotion = false, s
     return node;
   };
   const canvasCalls = [];
+  const byId = new Map();
   const document = {
     documentElement: {
       classList: {
@@ -390,6 +404,7 @@ function makeDomHarness({ flagOn = true, lookOn = true, reducedMotion = false, s
         contains: c => rootClasses.has(c),
       },
     },
+    getElementById: id => byId.get(id) || null,
     createElement: tag => {
       if (tag === 'canvas') {
         return {
@@ -419,7 +434,7 @@ function makeDomHarness({ flagOn = true, lookOn = true, reducedMotion = false, s
   const jsBlock = surfaceSrc.match(/\/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-BEGIN[\s\S]*?\/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-END/)?.[0];
   assert.ok(jsBlock, 'W6 JS section exists');
   const api = compileFunction(
-    `${jsBlock}\nreturn { bridgeZoomContentLandmarksField, zoomContentLandmarksOn, zoomLandmarksLevelFor, zoomLandmarksNoteTransition, zoomLandmarksDetailTick, zoomLandmarksSyncProxy, zoomLandmarksCleanupEntry, zoomLandmarksCaptureBrowser, zoomLandmarksClearAll, zoomLandmarksExtractChatMessages };`,
+    `${jsBlock}\nreturn { bridgeZoomContentLandmarksField, zoomContentLandmarksOn, zoomLandmarksLevelFor, zoomLandmarksNoteTransition, zoomLandmarksDetailTick, zoomLandmarksSyncProxy, zoomLandmarksCleanupEntry, zoomLandmarksCaptureBrowser, zoomLandmarksClearAll, zoomLandmarksExtractChatMessages, zoomLandmarksResolveOverlaps: typeof zoomLandmarksResolveOverlaps === 'function' ? zoomLandmarksResolveOverlaps : null };`,
     ['state', 'document', 'window', 'el', 'deskIcon', 'SurfaceState', 'ScreenshotMask', 'designVirtualWatch', 'prefersReducedMotion', 'BROWSER_AGENT_ACTOR_NAME', 'ensureBrowserAgentActor', 'ChromeUtils', 'console', 'TAG'],
   )(
     state,
@@ -444,7 +459,7 @@ function makeDomHarness({ flagOn = true, lookOn = true, reducedMotion = false, s
   };
   if (flagOn) applyCapability(true);
   return {
-    api, state, document, rootClasses, timers, canvasCalls, el,
+    api, state, document, rootClasses, timers, canvasCalls, el, byId,
     refreshes: () => refreshes,
     applyCapability,
     flushTimers: () => { for (const [id, t] of [...timers]) { timers.delete(id); t.fn(); } },
@@ -660,6 +675,137 @@ test('W6-fix DOM regression: real .egd-codex-message-row + .egd-codex-bubble-con
   ]);
 });
 
+test('W6-overlap-fix (1)(2)(3): 0px overlap for Board group labels, memo icon markers/clusters, and left rail + opaque W5 chrome shield', () => {
+  // (1) 20% zoom: "물류 Board · 저장 안 됨" group label overlapping "terminal 복원 대기" landmark tile
+  const terminalTile = { id: 'card-terminal-restore', x: 430, y: 515, width: 175, height: 105 };
+  const slowTile = { id: 'card-slow', x: 245, y: 530, width: 170, height: 115 };
+  const ontoTile = { id: 'card-onto', x: 625, y: 515, width: 190, height: 115 };
+  const protectedTopTile = { id: 'card-127-top', x: 415, y: 80, width: 155, height: 110 };
+  const boardLabels = [
+    {
+      id: 'board-logistics',
+      rect: { x: 410, y: 580, width: 168, height: 22 },
+      region: { x: 410, y: 605, width: 220, height: 130 },
+    },
+    {
+      id: 'board-agenda',
+      rect: { x: 415, y: 174, width: 140, height: 22 },
+      region: { x: 415, y: 200, width: 310, height: 145 },
+    },
+  ];
+  const labelObstacles = [terminalTile, slowTile, ontoTile, protectedTopTile];
+  const resolvedLabels = SurfaceState.resolveLandmarkBoardLabelPlacements(boardLabels, labelObstacles, { gap: 6 });
+  assert.equal(resolvedLabels.length, 2);
+  for (const label of resolvedLabels) {
+    assert.equal(label.shifted, true, `${label.id} must move off colliding landmark tile`);
+    for (const obs of labelObstacles) {
+      assert.equal(SurfaceState.landmarkRectOverlapPx(label, obs).area, 0, `${label.id} has 0px overlap with ${obs.id}`);
+    }
+  }
+  assert.equal(SurfaceState.landmarkRectOverlapPx(resolvedLabels[0], resolvedLabels[1]).area, 0, 'board labels do not overlap each other');
+
+  // (2) 20% zoom: memo icon marker and cluster pill overlapping "고양이 - 우리 모..." restore landmark tile title
+  const catTile = { id: 'card-cat-restore', x: 500, y: 420, width: 185, height: 120 };
+  const chatTile = { id: 'card-chat', x: 430, y: 390, width: 64, height: 145 };
+  const memoMarkerOnTitle = { id: 'card-memo-1', x: 565, y: 416, width: 36, height: 36 };
+  const memoMarkerSibling = { id: 'card-memo-2', x: 515, y: 378, width: 36, height: 36 };
+  const clusterOnEdge = { id: 'cluster:c1', x: 492, y: 425, width: 48, height: 44 };
+  const resolvedMarkers = SurfaceState.resolveLandmarkMarkerPlacements(
+    [memoMarkerOnTitle, memoMarkerSibling, clusterOnEdge],
+    [catTile, chatTile],
+    { gap: 6 },
+  );
+  assert.equal(resolvedMarkers[0].shifted, true, 'memo marker on cat title must shift clear');
+  for (const m of resolvedMarkers) {
+    assert.equal(SurfaceState.landmarkRectOverlapPx(m, catTile).area, 0, `${m.id} has 0px overlap with cat landmark tile`);
+    assert.equal(SurfaceState.landmarkRectOverlapPx(m, chatTile).area, 0, `${m.id} has 0px overlap with chat landmark tile`);
+  }
+  for (let i = 0; i < resolvedMarkers.length; i += 1) {
+    for (let j = i + 1; j < resolvedMarkers.length; j += 1) {
+      assert.equal(SurfaceState.landmarkRectOverlapPx(resolvedMarkers[i], resolvedMarkers[j]).area, 0, 'markers/clusters have 0px overlap with each other');
+    }
+  }
+
+  // (3) Left rail clearance (0px overlap for landmark tiles) + DOM runtime zoomLandmarksResolveOverlaps
+  const leftRail = { id: 'egd-preset-bag', x: 14, y: 79, width: 64, height: 341 };
+  const topRail = { id: 'egd-desk-rail', x: 0, y: 0, width: 1280, height: 52 };
+  const leftEdgeTile = { id: 'card-left-term', x: 4, y: 380, width: 155, height: 90 };
+  const clearedTiles = SurfaceState.resolveLandmarkRailClearance([leftEdgeTile, catTile], [leftRail, topRail], { gap: 8 });
+  assert.equal(clearedTiles[0].shifted, true, 'tile under left rail shifts clear');
+  assert.equal(SurfaceState.landmarkRectOverlapPx(clearedTiles[0], leftRail).area, 0, '0px overlap with left rail');
+  assert.equal(SurfaceState.landmarkRectOverlapPx(clearedTiles[0], topRail).area, 0, '0px overlap with top rail');
+  assert.equal(SurfaceState.landmarkRectOverlapPx(clearedTiles[0], clearedTiles[1]).area, 0, '0px overlap with neighbor tile');
+
+  // End-to-end DOM runtime check through zoomLandmarksResolveOverlaps
+  const h = makeDomHarness({ flagOn: true, lookOn: true });
+  const railEl = h.el('nav', { id: 'egd-preset-bag' }).setRect({ left: 14, top: 79, width: 64, height: 341 });
+  const topBarEl = h.el('header', { id: 'egd-desk-rail' }).setRect({ left: 0, top: 0, width: 1280, height: 52 });
+  h.byId.set('egd-preset-bag', railEl);
+  h.byId.set('egd-desk-rail', topBarEl);
+
+  const layer = h.el('div', { id: 'egd-canvas-layer' });
+  const boardHead = h.el('div', { class: 'egd-board-region-head' }).setRect({ left: 410, top: 580, width: 168, height: 22 });
+  const boardRegion = h.el('section', { id: 'board-logistics', class: 'egd-board-region' }, boardHead)
+    .setRect({ left: 410, top: 605, width: 220, height: 130 });
+  layer.appendChild(boardRegion);
+
+  const placedRects = new Map();
+  const place = (node, x, y, w, hPx) => {
+    placedRects.set(node, { x, y, width: w, height: hPx });
+  };
+
+  const makeEntry = (id, kind, level, rect) => {
+    const card = h.el('div', { id, class: 'egd-canvas-card' });
+    const proxy = h.el('button', { class: 'egd-semantic-proxy' });
+    card.appendChild(proxy);
+    const entry = { card, proxy, kind, level, inView: true, rect };
+    placedRects.set(proxy, level === 'marker'
+      ? { x: rect.x + rect.width / 2 - 18, y: rect.y + rect.height / 2 - 18, width: 36, height: 36 }
+      : { x: rect.x, y: rect.y, width: rect.width, height: rect.height });
+    return entry;
+  };
+  const eLeft = makeEntry('card-left-term', 'restore', 'outline', { x: 4, y: 380, width: 155, height: 90 });
+  const eTerm = makeEntry('card-terminal-restore', 'restore', 'outline', { x: 430, y: 515, width: 175, height: 105 });
+  const eCat = makeEntry('card-cat-restore', 'restore', 'outline', { x: 500, y: 420, width: 185, height: 120 });
+  const eMemo = makeEntry('card-memo-1', 'memo', 'marker', { x: 565, y: 416, width: 36, height: 36 });
+  const entries = new Map([
+    [eLeft.card, eLeft],
+    [eTerm.card, eTerm],
+    [eCat.card, eCat],
+    [eMemo.card, eMemo],
+  ]);
+
+  assert.equal(h.api.zoomLandmarksResolveOverlaps({ entries, clusterButtons: new Map(), layer, pan: { x: 0, y: 0 }, zoom: 0.2, place, markerSize: 36, coarse: false }), true);
+
+  // Measure actual DOM-placed rects -> all 3 overlaps are strictly 0px
+  const leftPlaced = placedRects.get(eLeft.proxy);
+  const catPlaced = placedRects.get(eCat.proxy);
+  const memoPlaced = placedRects.get(eMemo.proxy);
+  assert.equal(SurfaceState.landmarkRectOverlapPx(leftPlaced, leftRail).area, 0, 'DOM left tile clears left rail by 0px overlap');
+  assert.equal(SurfaceState.landmarkRectOverlapPx(memoPlaced, catPlaced).area, 0, 'DOM memo marker clears cat landmark tile by 0px overlap');
+  assert.equal(boardHead.dataset.egdLandmarkLabelOffset, 'true', 'DOM board label receives displacement attr');
+  const headFinal = {
+    x: 410 + boardHead._egdLandmarkLabelOffset.dx,
+    y: 580 + boardHead._egdLandmarkLabelOffset.dy,
+    width: 168,
+    height: 22,
+  };
+  assert.equal(SurfaceState.landmarkRectOverlapPx(headFinal, placedRects.get(eTerm.proxy)).area, 0, 'DOM board label clears terminal landmark tile by 0px overlap');
+
+  // Turning W6 flag OFF clears board label offset cleanly
+  h.applyCapability(false);
+  assert.equal(boardHead.dataset.egdLandmarkLabelOffset, undefined);
+  assert.equal(boardHead.style.getPropertyValue('--egd-landmark-label-tx'), '');
+
+  // W5 CSS opaque rail shield check: container shells stay opaque at --egd-ambient-opacity-full (never translucent)
+  const cssSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8');
+  const w5Css = cssSrc.match(/\/\* EGD-FLAG-BEGIN EGDESK_AMBIENT_DESK_CHROME \*\/[\s\S]*?\/\* EGD-FLAG-END EGDESK_AMBIENT_DESK_CHROME \*\//)?.[0] || '';
+  assert.match(w5Css, /:is\(#egd-preset-bag, #egd-dock, #egd-zoom-indicator\)\s*\{\s*background:\s*var\(--egd-surface-elevated\);/);
+  assert.match(w5Css, /:is\(#egd-preset-bag, #egd-dock\):not\(:hover, :focus-within, :has\(\[aria-expanded="true"\]\)\)\s*\{\s*opacity:\s*var\(--egd-ambient-opacity-full\);/);
+  assert.match(w5Css, /:is\(#egd-preset-bag, #egd-dock\):not\(:hover, :focus-within, :has\(\[aria-expanded="true"\]\)\)\s*>\s*\*\s*\{\s*opacity:\s*var\(--egd-ambient-opacity-rest\);/);
+  assert.match(w5Css, /:is\(#egd-preset-bag, #egd-dock, #egd-zoom-indicator\)\[data-egd-ambient-overlap="true"\]:not\(:hover, :focus-within, :has\(\[aria-expanded="true"\]\)\)\s*\{\s*opacity:\s*var\(--egd-ambient-opacity-full\);/);
+});
+
 // ---- D. Static guards ----
 
 test('static guards: BRIDGE_COMPOSITION, bridge capability, single copy constant, CSS tokens & forbidden patterns, hygiene', () => {
@@ -862,4 +1008,76 @@ test('W6-fix off-path byte-identity (git show 3ccf0612 vs pinned fix implementat
   };
 
   assert.equal(runOffSurface(candSurface), runOffSurface(baseSurface));
+});
+
+test('W6-overlap-fix off-path byte-identity (git show 15bea1cb vs pinned implementation commit): flag-off outputs and all unflagged bytes match B byte-for-byte', async (t) => {
+  try {
+    gitShow(W6_OVERLAP_BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+    gitShow(W6_OVERLAP_CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+  } catch {
+    return t.skip(`pinned commits ${W6_OVERLAP_BASE_COMMIT} / ${W6_OVERLAP_CANDIDATE_COMMIT} unavailable`);
+  }
+
+  // 1. Structural byte-identity outside existing W5/W6 flag blocks
+  const stripCssFlags = (src) => src
+    .replace(/\n\n\/\* EGD-FLAG-BEGIN EGDESK_AMBIENT_DESK_CHROME \*\/\n[\s\S]*?\n\/\* EGD-FLAG-END EGDESK_AMBIENT_DESK_CHROME \*\//, '')
+    .replace(/\n\n\/\* EGD-FLAG-BEGIN EGDESK_ZOOM_CONTENT_LANDMARKS \*\/\n[\s\S]*?\n\/\* EGD-FLAG-END EGDESK_ZOOM_CONTENT_LANDMARKS \*\//, '');
+  assert.equal(
+    stripCssFlags(gitShow(W6_OVERLAP_CANDIDATE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')),
+    stripCssFlags(gitShow(W6_OVERLAP_BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')),
+  );
+
+  const stripStateFlag = (src) => src.replace(
+    /\n\n\/\/ EGDESK_ZOOM_CONTENT_LANDMARKS-BEGIN[\s\S]*?\n\/\/ EGDESK_ZOOM_CONTENT_LANDMARKS-END/,
+    '',
+  );
+  assert.equal(
+    stripStateFlag(gitShow(W6_OVERLAP_CANDIDATE_COMMIT, 'overlay/resources/EGDeskSurfaceState.sys.mjs')),
+    stripStateFlag(gitShow(W6_OVERLAP_BASE_COMMIT, 'overlay/resources/EGDeskSurfaceState.sys.mjs')),
+  );
+
+  const stripSurfaceFlag = (src) => src
+    .replace(/\n  \/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-BEGIN[\s\S]*?\n  \/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-END/, '')
+    .replace(/\n[^\n]*\/\/ EGDESK_ZOOM_CONTENT_LANDMARKS \(default off\)[^\n]*/g, '');
+  const baseSurface = gitShow(W6_OVERLAP_BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+  const candSurface = gitShow(W6_OVERLAP_CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+  assert.equal(stripSurfaceFlag(candSurface), stripSurfaceFlag(baseSurface));
+
+  // 2. Runtime off-path byte-identity: with flags OFF, B and overlap-fix commit produce identical outputs and untouched DOM
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'egdesk-w6-ov-off-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const baseDir = path.join(dir, 'base');
+  const candDir = path.join(dir, 'cand');
+  materialize(W6_OVERLAP_BASE_COMMIT, baseDir, ['overlay/resources/EGDeskSurfaceState.sys.mjs']);
+  materialize(W6_OVERLAP_CANDIDATE_COMMIT, candDir, ['overlay/resources/EGDeskSurfaceState.sys.mjs']);
+
+  const runOffSide = async (sideDir, surfaceSource) => {
+    const modState = await import(pathToFileURL(path.join(sideDir, 'overlay/resources/EGDeskSurfaceState.sys.mjs')));
+    const h = makeDomHarness({ flagOn: false, lookOn: true, surfaceSource });
+    const field = h.applyCapability(false);
+    const layer = h.el('div', { id: 'egd-canvas-layer' });
+    const head = h.el('div', { class: 'egd-board-region-head' }).setRect({ left: 410, top: 580, width: 168, height: 22 });
+    const region = h.el('section', { id: 'board-1', class: 'egd-board-region' }, head).setRect({ left: 410, top: 605, width: 220, height: 130 });
+    layer.appendChild(region);
+    const card = h.el('div', { id: 'card-1', class: 'egd-canvas-card' });
+    const proxy = h.el('button', { class: 'egd-semantic-proxy' });
+    card.appendChild(proxy);
+    const entry = { card, proxy, kind: 'restore', level: 'outline', inView: true, rect: { x: 430, y: 515, width: 175, height: 105 } };
+    const entries = new Map([[card, entry]]);
+    const placed = [];
+    const overlapRet = typeof h.api.zoomLandmarksResolveOverlaps === 'function'
+      ? h.api.zoomLandmarksResolveOverlaps({ entries, clusterButtons: new Map(), layer, pan: { x: 0, y: 0 }, zoom: 0.2, place: (...args) => placed.push(args) })
+      : false;
+    return JSON.stringify({
+      field,
+      on: h.api.zoomContentLandmarksOn(),
+      level: modState.surfaceSemanticLevel({ width: 175, height: 105, fontPx: 2.5, previous: 'detail' }),
+      overlapRet,
+      placed,
+      headOffset: head.dataset.egdLandmarkLabelOffset || null,
+      proxyDataset: proxy.dataset,
+    });
+  };
+
+  assert.equal(await runOffSide(candDir, candSurface), await runOffSide(baseDir, baseSurface));
 });
