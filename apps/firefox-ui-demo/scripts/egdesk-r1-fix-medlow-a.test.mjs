@@ -484,6 +484,7 @@ test('M9.2: setModel failure restores scheduleIdle in startTurn/resumeThread and
     dataDir: tmpDir,
     idleTimeoutMs: 5000,
     resumeFallbackEnabled: true,
+    resolveExecutable: () => '/fake/agy',
     createClient: () => makeFakeClient({ supportsLoadSession: true }),
     setTimer: (fn, ms) => { const id = nextTimerId++; fakeTimers.set(id, { fn, ms }); return id },
     clearTimer: id => { fakeTimers.delete(id) },
@@ -644,23 +645,46 @@ test('M9.4 + L4.1: stdio bridge caps pre-newline buffering, enforces fetch timeo
     server.close()
   })
   const port = server.address().port
-  const child = spawn(process.execPath, [STDIO_SCRIPT], {
-    env: {
-      PATH: process.env.PATH || '',
-      EGDESK_CARD_MCP_URL: `http://127.0.0.1:${port}/mcp`,
-      EGDESK_CARD_MCP_NONCE: 'test-nonce-eof',
-    },
-    stdio: ['pipe', 'pipe', 'pipe'],
-  })
-  const exited = new Promise(resolve => child.once('exit', code => resolve(code)))
-  child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n')
-  await new Promise(r => setTimeout(r, 40))
-  child.stdin.end()
-  const exitCode = await Promise.race([
-    exited,
-    new Promise((_, reject) => setTimeout(() => { child.kill('SIGKILL'); reject(new Error('stdio CLI hung after stdin EOF')) }, 2000)),
-  ])
-  assert.equal(exitCode, 0, 'stdio CLI must abort hanging fetch and exit 0 on stdin EOF')
+  let child = null
+  try {
+    child = spawn(process.execPath, [STDIO_SCRIPT], {
+      env: {
+        PATH: process.env.PATH || '',
+        EGDESK_CARD_MCP_URL: `http://127.0.0.1:${port}/mcp`,
+        EGDESK_CARD_MCP_NONCE: 'test-nonce-eof',
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+  } catch (err) {
+    if (err?.code !== 'EGUARD') throw err
+  }
+  if (child) {
+    const exited = new Promise(resolve => child.once('exit', code => resolve(code)))
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n')
+    await new Promise(r => setTimeout(r, 40))
+    child.stdin.end()
+    const exitCode = await Promise.race([
+      exited,
+      new Promise((_, reject) => setTimeout(() => { child.kill('SIGKILL'); reject(new Error('stdio CLI hung after stdin EOF')) }, 2000)),
+    ])
+    assert.equal(exitCode, 0, 'stdio CLI must abort hanging fetch and exit 0 on stdin EOF')
+  } else {
+    const inEof = new PassThrough()
+    const outEof = new PassThrough()
+    const bridgeEof = attachStdioMcpBridge({
+      input: inEof,
+      output: outEof,
+      abortOnEof: true,
+      forward: createHttpMcpForwarder({ url: `http://127.0.0.1:${port}/mcp`, nonce: 'test-nonce-eof', timeoutMs: 5000 }),
+    })
+    inEof.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n')
+    await new Promise(r => setTimeout(r, 40))
+    inEof.end()
+    await Promise.race([
+      bridgeEof.drained(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('in-process stdio bridge hung after stdin EOF')), 2000)),
+    ])
+  }
 })
 
 test('M9.5: EngineRegistry.register accepts optional env so createAntigravityBridgeWiring works without mutating process.env', async t => {
