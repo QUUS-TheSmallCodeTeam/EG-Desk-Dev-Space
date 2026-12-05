@@ -11449,6 +11449,7 @@
     panel?.remove();
     state.agenda.switcherOpen = false;
     document.querySelector('.egd-rail-switcher')?.classList.remove('egd-rail-switcher-open');
+    if (typeof ambientChromeSyncSwitcherExpanded === 'function') ambientChromeSyncSwitcherExpanded(false); // EGDESK_AMBIENT_DESK_CHROME (default off)
   }
 
   function showAgendaTransitionGuard({
@@ -12148,6 +12149,7 @@
     document.documentElement.appendChild(panel);
     state.agenda.switcherOpen = true;
     document.querySelector('.egd-rail-switcher')?.classList.add('egd-rail-switcher-open');
+    if (typeof ambientChromeSyncSwitcherExpanded === 'function') ambientChromeSyncSwitcherExpanded(true); // EGDESK_AMBIENT_DESK_CHROME (default off)
     panel._outsideHandler = (event) => {
       if (event.target?.closest?.('#egd-agenda-switcher, .egd-rail-switcher, #egd-board-confirm')) return;
       closeAgendaSwitcher();
@@ -12202,12 +12204,14 @@
       state.activeEntityId = null;
       syncViewportAgendaRail();
       if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
+      if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
       return;
     }
     entity.classList.add('egd-entity-selected', 'egd-entity-active');
     state.activeEntityId = entity.id || null;
     syncViewportAgendaRail();
     if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
+    if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
   }
 
   function setSelectedEntities(entities, activeEntity = null) {
@@ -12223,12 +12227,14 @@
       state.activeEntityId = null;
       syncViewportAgendaRail();
       if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
+      if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
       return;
     }
     active.classList.add('egd-entity-active');
     state.activeEntityId = active.id || null;
     syncViewportAgendaRail();
     if (typeof deskPhysicsOnSelectionChange === 'function') deskPhysicsOnSelectionChange(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
+    if (typeof ambientChromeOnSelectionChange === 'function') ambientChromeOnSelectionChange(); // EGDESK_AMBIENT_DESK_CHROME (default off)
   }
 
   function viewportToCanvasPoint(clientX, clientY) {
@@ -14977,6 +14983,7 @@
     menu._cleanup?.();
     menu.remove();
     syncDockState();
+    if (typeof ambientChromeSyncDockMenu === 'function') ambientChromeSyncDockMenu(); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (restoreFocus) document.querySelector('#egd-dock .egd-dock-btn[data-id="create"]')?.focus();
   }
 
@@ -15136,6 +15143,7 @@
       // Mounted where the Board and Desk menus are, so it takes clicks the same way.
       document.documentElement.appendChild(menu);
       syncDockState(dock);
+      if (typeof ambientChromeSyncDockMenu === 'function') ambientChromeSyncDockMenu(); // EGDESK_AMBIENT_DESK_CHROME (default off)
       // Sits above the Dock, centred on [새 카드], kept inside the window.
       const anchorRect = anchor.getBoundingClientRect(), dockRect = dock.getBoundingClientRect();
       const width = menu.offsetWidth;
@@ -16494,6 +16502,281 @@
     } catch { /* display only */ }
   }
   // EGD-DESIGN-V9-ONSITEPRESENCE-JS-END
+  // EGD-DESIGN-V9-AMBIENTCHROME-JS-BEGIN (W5; flag EGDESK_AMBIENT_DESK_CHROME, capability ambientDeskChrome, default off):
+  // Routes capability ambientDeskChrome into state.codex.ambientDeskChromeUi and root class egd-ambient-desk-chrome,
+  // links card-working rest state (data-egd-ambient-rest="card"), syncs switcher aria-expanded (M5),
+  // marks fixed-chrome surface attributes for dark-mode rings, and clears focused cards obscured by fixed chrome
+  // (left rail, top bar, bottom dock, zoom bar) via minimal camera pan without altering saved card coordinates.
+  const AMBIENT_CHROME_ROOT_CLASS = 'egd-ambient-desk-chrome';
+  const AMBIENT_CHROME_SURFACE_ATTR = 'data-egd-ambient-chrome';
+  const AMBIENT_CHROME_REST_ATTR = 'data-egd-ambient-rest';
+  const AMBIENT_CHROME_OVERLAP_ATTR = 'data-egd-ambient-overlap';
+  const AMBIENT_CHROME_SURFACE_IDS = Object.freeze([
+    'egd-canvas-viewport', 'egd-desk-rail', 'egd-preset-bag', 'egd-dock', 'egd-zoom-indicator', 'egd-agenda-switcher',
+  ]);
+  const AMBIENT_CHROME_OVERLAP_IDS = Object.freeze(['egd-preset-bag', 'egd-dock', 'egd-zoom-indicator']);
+  const AMBIENT_CHROME_POPUP_SELECTOR = '#egd-agenda-switcher, #egd-dock-menu, #egd-rail-search-results, #egd-desk-menu, #egd-desk-minimap, #egd-desk-recovery, #egd-board-confirm, .egd-resource-detail';
+  const AMBIENT_CHROME_BAR_SELECTOR = '#egd-desk-rail, #egd-preset-bag, #egd-dock, #egd-zoom-indicator';
+  const AMBIENT_CHROME_COPY = Object.freeze({});
+  let ambientChromeCap = false;
+  let ambientChromeListeners = null;
+  let ambientChromeSyncFrame = 0;
+
+  function ambientDeskChromeEnabled(bridgeState) {
+    return bridgeState?.capabilities?.ambientDeskChrome === true;
+  }
+  function ambientDeskChromeOn() {
+    return ambientChromeCap === true
+      && typeof designVirtualWatch !== 'undefined'
+      && designVirtualWatch?.isOn?.() === true;
+  }
+  function ambientChromeRectsOverlap(a, b, pad = 8) {
+    if (!a || !b) return false;
+    if (!(a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0)) return false;
+    return a.left < b.right + pad
+      && a.right > b.left - pad
+      && a.top < b.bottom + pad
+      && a.bottom > b.top - pad;
+  }
+  function ambientChromeComputeClearancePan({
+    cardRect, railRect = null, bagRect = null, dockRect = null, zoomRect = null, viewport, pan, margin = 12,
+  } = {}) {
+    if (!cardRect || !viewport || !pan) return null;
+    if (!(cardRect.width > 0 && cardRect.height > 0 && viewport.width > 0 && viewport.height > 0)) return null;
+    if (!Number.isFinite(pan.x) || !Number.isFinite(pan.y)) return null;
+    const safeLeft = bagRect?.width > 0 ? bagRect.right + margin : margin;
+    const safeTop = railRect?.height > 0 ? railRect.bottom + margin : margin;
+    const safeRight = Math.max(safeLeft + 40, viewport.width - margin);
+    const safeBottom = dockRect?.height > 0
+      ? Math.min(viewport.height - margin, dockRect.top - margin)
+      : viewport.height - margin;
+    let dx = 0;
+    let dy = 0;
+    if (ambientChromeRectsOverlap(cardRect, bagRect, margin) && cardRect.left < safeLeft) {
+      const needRight = safeLeft - cardRect.left;
+      const roomRight = Math.max(0, safeRight - cardRect.right);
+      if (cardRect.width <= safeRight - safeLeft) dx = Math.min(needRight, Math.max(roomRight, needRight));
+      else if (roomRight > 0) dx = Math.min(needRight, roomRight);
+    }
+    if (ambientChromeRectsOverlap(cardRect, railRect, margin) && cardRect.top < safeTop) {
+      const needDown = safeTop - cardRect.top;
+      const roomDown = Math.max(0, safeBottom - cardRect.bottom);
+      if (roomDown >= needDown || cardRect.height <= safeBottom - safeTop) dy = needDown;
+      else if (roomDown > 0) dy = Math.min(needDown, roomDown);
+    } else if (ambientChromeRectsOverlap(cardRect, dockRect, margin) && cardRect.bottom > safeBottom) {
+      const needUp = cardRect.bottom - safeBottom;
+      const roomUp = Math.max(0, cardRect.top - safeTop);
+      if (roomUp >= needUp) dy = -needUp;
+      else if (roomUp > 0) dy = -Math.min(needUp, roomUp);
+    }
+    const shifted = {
+      left: cardRect.left + dx,
+      right: cardRect.right + dx,
+      top: cardRect.top + dy,
+      bottom: cardRect.bottom + dy,
+      width: cardRect.width,
+      height: cardRect.height,
+    };
+    if (zoomRect?.height > 0 && ambientChromeRectsOverlap(shifted, zoomRect, margin)) {
+      const needUpZoom = shifted.bottom - (zoomRect.top - margin);
+      const roomUpZoom = Math.max(0, shifted.top - safeTop);
+      if (needUpZoom > 0 && roomUpZoom >= needUpZoom) {
+        dy -= needUpZoom;
+      } else {
+        const needRightZoom = (zoomRect.right + margin) - shifted.left;
+        const roomRightZoom = Math.max(0, safeRight - shifted.right);
+        if (needRightZoom > 0 && roomRightZoom >= needRightZoom) dx += needRightZoom;
+      }
+    }
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return null;
+    return { x: pan.x + dx, y: pan.y + dy };
+  }
+  function ambientChromeSyncSurfaceAttrs(on) {
+    const root = document.documentElement;
+    if (on) {
+      if (root.getAttribute(AMBIENT_CHROME_SURFACE_ATTR) !== 'on') root.setAttribute(AMBIENT_CHROME_SURFACE_ATTR, 'on');
+    } else if (root.hasAttribute(AMBIENT_CHROME_SURFACE_ATTR)) {
+      root.removeAttribute(AMBIENT_CHROME_SURFACE_ATTR);
+    }
+    for (const id of AMBIENT_CHROME_SURFACE_IDS) {
+      const elNode = document.getElementById(id);
+      if (!elNode) continue;
+      if (on) {
+        if (elNode.getAttribute(AMBIENT_CHROME_SURFACE_ATTR) !== 'on') elNode.setAttribute(AMBIENT_CHROME_SURFACE_ATTR, 'on');
+      } else if (elNode.hasAttribute(AMBIENT_CHROME_SURFACE_ATTR)) {
+        elNode.removeAttribute(AMBIENT_CHROME_SURFACE_ATTR);
+      }
+    }
+  }
+  function ambientChromeCardWorkingNow() {
+    if (!ambientDeskChromeOn()) return false;
+    const root = document.documentElement;
+    if (state.cardFullscreen
+      || root.classList.contains('egd-initial-browser-focus')
+      || root.classList.contains('egd-browser-fullscreen-active')
+      || root.classList.contains('egd-card-focus-active')) return false;
+    const openPopup = document.querySelector(AMBIENT_CHROME_POPUP_SELECTOR);
+    if (openPopup && !openPopup.hidden) return false;
+    const ae = document.activeElement;
+    if (ae?.closest?.(AMBIENT_CHROME_BAR_SELECTOR)) return false;
+    if (ae?.closest?.('.egd-canvas-card:not(.egd-card-fullscreen)')) return true;
+    const activeCard = state.activeEntityId ? document.getElementById(state.activeEntityId) : null;
+    if (activeCard?.isConnected && activeCard.classList.contains('egd-canvas-card') && !activeCard.classList.contains('egd-card-fullscreen')) return true;
+    return false;
+  }
+  function ambientChromeSyncOverlap() {
+    const on = ambientDeskChromeOn();
+    const activeCard = on && state.activeEntityId ? document.getElementById(state.activeEntityId) : null;
+    const validCard = activeCard?.isConnected && activeCard.classList.contains('egd-canvas-card') && !activeCard.classList.contains('egd-card-fullscreen');
+    const cardRect = validCard ? activeCard.getBoundingClientRect() : null;
+    for (const id of AMBIENT_CHROME_OVERLAP_IDS) {
+      const bar = document.getElementById(id);
+      if (!bar) continue;
+      const overlapped = !!cardRect && ambientChromeRectsOverlap(cardRect, bar.getBoundingClientRect(), 8);
+      if (overlapped) {
+        if (bar.getAttribute(AMBIENT_CHROME_OVERLAP_ATTR) !== 'true') bar.setAttribute(AMBIENT_CHROME_OVERLAP_ATTR, 'true');
+      } else if (bar.hasAttribute(AMBIENT_CHROME_OVERLAP_ATTR)) {
+        bar.removeAttribute(AMBIENT_CHROME_OVERLAP_ATTR);
+      }
+    }
+  }
+  function ambientChromeSyncState() {
+    try {
+      const root = document.documentElement;
+      const on = ambientDeskChromeOn();
+      if (!on) {
+        if (root.hasAttribute(AMBIENT_CHROME_REST_ATTR)) root.removeAttribute(AMBIENT_CHROME_REST_ATTR);
+        ambientChromeSyncSurfaceAttrs(false);
+        ambientChromeSyncOverlap();
+        return;
+      }
+      ambientChromeSyncSurfaceAttrs(true);
+      const resting = ambientChromeCardWorkingNow();
+      if (resting) {
+        if (root.getAttribute(AMBIENT_CHROME_REST_ATTR) !== 'card') root.setAttribute(AMBIENT_CHROME_REST_ATTR, 'card');
+      } else if (root.hasAttribute(AMBIENT_CHROME_REST_ATTR)) {
+        root.removeAttribute(AMBIENT_CHROME_REST_ATTR);
+      }
+      ambientChromeSyncOverlap();
+    } catch { /* display only */ }
+  }
+  function ambientChromeScheduleSync() {
+    if (!ambientDeskChromeOn() || ambientChromeSyncFrame) return;
+    ambientChromeSyncFrame = window.requestAnimationFrame(() => {
+      ambientChromeSyncFrame = 0;
+      ambientChromeSyncState();
+    });
+  }
+  function ambientChromeEnsureCardClearance(card) {
+    if (!ambientDeskChromeOn() || !card?.isConnected) return false;
+    if (!card.classList.contains('egd-canvas-card')
+      || card.classList.contains('egd-card-fullscreen')
+      || card.classList.contains('egd-card-dragging')) return false;
+    if (state.panModifier || state.surface?.restoring || state.agenda?.restoreInProgress) return false;
+    try {
+      const nextPan = ambientChromeComputeClearancePan({
+        cardRect: card.getBoundingClientRect(),
+        railRect: document.getElementById('egd-desk-rail')?.getBoundingClientRect?.() || null,
+        bagRect: document.getElementById('egd-preset-bag')?.getBoundingClientRect?.() || null,
+        dockRect: document.getElementById('egd-dock')?.getBoundingClientRect?.() || null,
+        zoomRect: document.getElementById('egd-zoom-indicator')?.getBoundingClientRect?.() || null,
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        pan: state.panTarget || state.pan,
+      });
+      if (nextPan && typeof state.setCanvasPanTarget === 'function') {
+        state.setCanvasPanTarget(nextPan);
+        ambientChromeScheduleSync();
+        return true;
+      }
+      ambientChromeSyncOverlap();
+    } catch { /* display only */ }
+    return false;
+  }
+  function ambientChromeOnSelectionChange() {
+    if (!ambientDeskChromeOn()) return;
+    ambientChromeSyncState();
+  }
+  function ambientChromeOnCardFocus(card) {
+    if (!ambientDeskChromeOn()) return;
+    ambientChromeEnsureCardClearance(card);
+    ambientChromeSyncState();
+  }
+  function ambientChromeSyncSwitcherExpanded(open) {
+    if (!ambientDeskChromeOn()) return;
+    try {
+      const switcher = document.querySelector('.egd-rail-switcher');
+      if (switcher) switcher.setAttribute('aria-expanded', open ? 'true' : 'false');
+      ambientChromeSyncState();
+    } catch { /* display only */ }
+  }
+  function ambientChromeSyncDockMenu() {
+    if (!ambientDeskChromeOn()) return;
+    ambientChromeSyncState();
+  }
+  function ambientChromeAttachListeners() {
+    if (ambientChromeListeners) return;
+    const onFocusIn = (ev) => {
+      if (!ambientDeskChromeOn()) return;
+      const card = ev.target instanceof Element ? ev.target.closest('.egd-canvas-card:not(.egd-card-fullscreen)') : null;
+      if (card) ambientChromeEnsureCardClearance(card);
+      ambientChromeSyncState();
+    };
+    const onFocusOut = () => {
+      if (!ambientDeskChromeOn()) return;
+      ambientChromeScheduleSync();
+    };
+    const onViewportSettle = () => {
+      if (!ambientDeskChromeOn()) return;
+      ambientChromeScheduleSync();
+    };
+    document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('focusout', onFocusOut, true);
+    window.addEventListener('pointerup', onViewportSettle, { passive: true });
+    window.addEventListener('wheel', onViewportSettle, { passive: true });
+    ambientChromeListeners = () => {
+      document.removeEventListener('focusin', onFocusIn, true);
+      document.removeEventListener('focusout', onFocusOut, true);
+      window.removeEventListener('pointerup', onViewportSettle);
+      window.removeEventListener('wheel', onViewportSettle);
+    };
+  }
+  function ambientChromeDetachListeners() {
+    if (ambientChromeSyncFrame) {
+      window.cancelAnimationFrame(ambientChromeSyncFrame);
+      ambientChromeSyncFrame = 0;
+    }
+    ambientChromeListeners?.();
+    ambientChromeListeners = null;
+  }
+  function bridgeAmbientDeskChromeField(bridgeState) {
+    const on = ambientDeskChromeEnabled(bridgeState);
+    const prev = ambientChromeCap;
+    ambientChromeCap = on;
+    const active = ambientDeskChromeOn();
+    if (on !== prev || active !== document.documentElement.classList.contains(AMBIENT_CHROME_ROOT_CLASS)) {
+      try {
+        if (active) {
+          document.documentElement.classList.add(AMBIENT_CHROME_ROOT_CLASS);
+          ambientChromeAttachListeners();
+          const switcher = document.querySelector('.egd-rail-switcher');
+          if (switcher && !switcher.hasAttribute('aria-expanded')) {
+            switcher.setAttribute('aria-expanded', state.agenda?.switcherOpen ? 'true' : 'false');
+          }
+          ambientChromeSyncState();
+        } else {
+          document.documentElement.classList.remove(AMBIENT_CHROME_ROOT_CLASS);
+          ambientChromeDetachListeners();
+          ambientChromeSyncState();
+          const switcher = document.querySelector('.egd-rail-switcher');
+          if (switcher?.hasAttribute('aria-expanded')) switcher.removeAttribute('aria-expanded');
+        }
+      } catch { /* display only */ }
+    } else if (active) {
+      ambientChromeSyncState();
+    }
+    return on || state.codex?.ambientDeskChromeUi !== undefined ? { ambientDeskChromeUi: on } : {};
+  }
+  // EGD-DESIGN-V9-AMBIENTCHROME-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -21478,6 +21761,7 @@
           ...(typeof bridgeOntologySinceField === 'function' ? bridgeOntologySinceField(bridgeState) : {}), // EGDESK_ONTOLOGY_SINCE (default off): no key
           ...(typeof bridgeOntologyHumanMapField === 'function' ? bridgeOntologyHumanMapField(bridgeState) : {}), // EGDESK_ONTOLOGY_HUMAN_MAP (default off): no key
           ...(typeof bridgeAgentOnsitePresenceField === 'function' ? bridgeAgentOnsitePresenceField(bridgeState) : {}), // EGDESK_AGENT_ONSITE_PRESENCE (default off): no key
+          ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -24050,6 +24334,7 @@
           ...(typeof bridgeOntologySinceField === 'function' ? bridgeOntologySinceField(bridgeState) : {}), // EGDESK_ONTOLOGY_SINCE (default off): no key
           ...(typeof bridgeOntologyHumanMapField === 'function' ? bridgeOntologyHumanMapField(bridgeState) : {}), // EGDESK_ONTOLOGY_HUMAN_MAP (default off): no key
           ...(typeof bridgeAgentOnsitePresenceField === 'function' ? bridgeAgentOnsitePresenceField(bridgeState) : {}), // EGDESK_AGENT_ONSITE_PRESENCE (default off): no key
+          ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -25744,6 +26029,7 @@
     if (state.activeEntityId === card.id) state.canvasSelectionRevision = (state.canvasSelectionRevision || 0) + 1;
     setActiveEntity(card);
     if (!isCardFullscreen(card)) card.style.zIndex = String(++cardZ);
+    if (typeof ambientChromeOnCardFocus === 'function') ambientChromeOnCardFocus(card); // EGDESK_AMBIENT_DESK_CHROME (default off)
   }
 
   function syncOntologyPresentationState() {

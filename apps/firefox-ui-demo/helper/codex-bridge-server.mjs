@@ -1684,6 +1684,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_DESK_OBJECT_PHYSICS === 'on' ? { deskObjectPhysics: true } : {}),
         // W4 (EGDESK_AGENT_ONSITE_PRESENCE, default off): unified on-site agent presence across cards and edge completion cue without completion toast.
         ...(process.env.EGDESK_AGENT_ONSITE_PRESENCE === 'on' ? { agentOnsitePresence: true } : {}),
+        // W5 (EGDESK_AMBIENT_DESK_CHROME, default off): ambient 4-edge desk chrome quieting, primary/secondary chrome hierarchy, Board popup overflow fix, left-rail clearance, M1-M9 state hierarchy and dark-mode rings.
+        ...(process.env.EGDESK_AMBIENT_DESK_CHROME === 'on' ? { ambientDeskChrome: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
