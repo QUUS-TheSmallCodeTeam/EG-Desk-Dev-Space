@@ -2715,6 +2715,7 @@ export const ZOOM_RAIL_CARD_CLEARANCE_DEFAULTS = Object.freeze({
   minOverlapPx: 2,
   minVisibleEdgePx: 14,
   minShiftPx: 24,
+  yieldScale: 0.94,
 });
 
 export function zoomRailCardClearanceEnabled(bridgeState) {
@@ -2825,6 +2826,8 @@ export function computeZoomRailCardClearanceState({
     ? config.minVisibleEdgePx : ZOOM_RAIL_CARD_CLEARANCE_DEFAULTS.minVisibleEdgePx;
   const minShiftPx = Number.isFinite(config?.minShiftPx) && config.minShiftPx >= 0
     ? config.minShiftPx : ZOOM_RAIL_CARD_CLEARANCE_DEFAULTS.minShiftPx;
+  const yieldScale = Number.isFinite(config?.yieldScale) && config.yieldScale > 0 && config.yieldScale <= 1
+    ? config.yieldScale : ZOOM_RAIL_CARD_CLEARANCE_DEFAULTS.yieldScale;
 
   const empty = (active, state, reason, extra = {}) => ({
     active,
@@ -2879,15 +2882,16 @@ export function computeZoomRailCardClearanceState({
     };
   }
 
-  const maxRetreat = Math.max(0, Math.round((rail.left + rail.width) - minVisibleEdgePx));
+  const scaledRightAtZero = rail.left + rail.width * yieldScale;
+  const maxRetreat = Math.max(0, Math.floor(scaledRightAtZero - minVisibleEdgePx));
   const neededRetreat = overlap.minCardLeft !== null
-    ? Math.ceil((rail.right + padPx) - overlap.minCardLeft)
+    ? Math.ceil((scaledRightAtZero + padPx) - overlap.minCardLeft)
     : maxRetreat;
   const retreat = maxRetreat > 0
     ? Math.max(Math.min(minShiftPx, maxRetreat), Math.min(maxRetreat, Math.max(0, neededRetreat)))
     : 0;
   const shiftX = retreat > 0 ? -retreat : 0;
-  const effectiveRailRight = rail.right + shiftX;
+  const effectiveRailRight = Math.round((scaledRightAtZero + shiftX) * 100) / 100;
   const clearedFully = overlap.minCardLeft === null || overlap.minCardLeft >= effectiveRailRight;
 
   return {

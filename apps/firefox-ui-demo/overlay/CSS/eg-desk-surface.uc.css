@@ -17103,6 +17103,15 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
     --egd-ard-action-border: var(--egd-outline);
     --egd-ard-link-underline: var(--egd-on-surface);
   }
+  :root.egd-accent-role-discipline[data-egd-accent-role-discipline="1"] #egd-rail-search-results .egd-rail-search-type:is(
+    .egd-rail-search-type-agenda,
+    .egd-rail-search-type-card,
+    .egd-rail-search-type-file,
+    .egd-rail-search-type-history,
+    .egd-rail-search-type-thread,
+    .egd-rail-search-type-web,
+    .egd-rail-search-type-ask
+  ),
   :root.egd-accent-role-discipline[data-egd-accent-role-discipline="1"] #egd-rail-search-results :is(.egd-rail-search-type, .egd-rail-search-current),
   :root.egd-accent-role-discipline[data-egd-accent-role-discipline="1"] #egd-canvas-layer .egd-memo-card button.egd-memo-ask-send,
   :root.egd-accent-role-discipline[data-egd-accent-role-discipline="1"] #egd-desk-rail .egd-rail-icon.egd-rail-save-btn {
