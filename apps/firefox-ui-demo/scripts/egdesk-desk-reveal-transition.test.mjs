@@ -22,7 +22,7 @@ const REPO_ROOT = path.resolve(APP_DIR, '../..');
 const BASE_COMMIT = 'b2bbae7df33b5e76f3915058603c75385e15733c';
 const CANDIDATE_COMMIT = 'c49f2199bbaf6999e5f23dd45c5fe4da1c2ce862';
 const F2A_BASE_COMMIT = 'efdb2475efe85d0194115fe0860043e12aa27730';
-const F2A_CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const F2A_CANDIDATE_COMMIT = 'b5da840ed5eef8a13e97ca913adedb1b4470e5d7';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
 
