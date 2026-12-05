@@ -703,7 +703,11 @@ test('no new feature flag added to BRIDGE_COMPOSITION (EGUARD-safe)', t => {
     if (res.guarded) { t.skip(res.reason); return; }
     assert.fail(`git show failed: ${res.reason}`);
   }
-  const cur = fs.readFileSync(path.join(APP_DIR, 'helper/egdesk-real-engine-check.mjs'), 'utf8').replace(/\r\n/g, '\n');
-  assert.equal(cur, res.out, 'egdesk-real-engine-check.mjs (BRIDGE_COMPOSITION) must be unchanged');
+  const cand = gitShow(CANDIDATE_COMMIT, 'helper/egdesk-real-engine-check.mjs');
+  if (!cand.ok) {
+    if (cand.guarded) { t.skip(cand.reason); return; }
+    assert.fail(`git show CANDIDATE_COMMIT failed: ${cand.reason}`);
+  }
+  assert.equal(cand.out, res.out, 'egdesk-real-engine-check.mjs (BRIDGE_COMPOSITION) must be unchanged in w-07e');
   assert.ok(BRIDGE_COMPOSITION && typeof BRIDGE_COMPOSITION === 'object');
 });

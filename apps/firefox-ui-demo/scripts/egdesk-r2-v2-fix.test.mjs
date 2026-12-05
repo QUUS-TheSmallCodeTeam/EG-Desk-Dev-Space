@@ -68,7 +68,7 @@ function stripCssFlagBlocks(src, flags) {
 // ============================================================================
 
 test('Critical #1 (D1/W2): codex-bridge-server mapV2 turns on with EGDESK_ONTOLOGY_HUMAN_MAP=on unless EGDESK_ONTOLOGY_MAP_V2=off', async () => {
-  const match = bridgeSrc.match(/mapV2:\s*(\(\)\s*=>[\s\S]*?)\s*\}\)/);
+  const match = bridgeSrc.match(/mapV2:\s*(\(\)\s*=>[\s\S]*?)(?:,\s*\n|\s*\}\))/);
   assert.ok(match, 'mapV2 option must exist on createOntologyHttpHandler in codex-bridge-server.mjs');
   const evalMapV2 = env => new Function('process', `return (${match[1]})()`)({ env });
 
