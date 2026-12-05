@@ -16791,6 +16791,157 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-FLAG-END EGDESK_ZOOM_TILE_AND_RAIL_CRAFT */
 
+/* EGD-FLAG-BEGIN EGDESK_BOARD_SWITCHER_CALM */
+/* W16 (flag EGDESK_BOARD_SWITCHER_CALM, root class egd-board-switcher-calm, default off):
+   1) the Board switcher popup paints on a solid token background (no glass, no blur) in light, dark, more-contrast and forced-colors,
+   2) the four row actions (rename, duplicate, folder, delete) show on row hover or focus only and never take pointer hits while hidden,
+   3) save, quick arrange, share, the list views and the trash sit in one (...) drawer; all controls remain keyboard-reachable.
+   Surface and focus colors come from the theme tokens. */
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher {
+  background: var(--egd-surface-elevated);
+  overflow-y: auto;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-agenda-switch-row {
+  position: relative;
+}
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-agenda-switch-row .egd-agenda-switch-row-actions {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+  padding: 2px 3px;
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: var(--egd-radius-md);
+  background: var(--egd-surface-elevated);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-agenda-switch-row:hover .egd-agenda-switch-row-actions,
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-agenda-switch-row:focus-within .egd-agenda-switch-row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-switcher-calm-more {
+  min-width: 28px;
+  padding: 0 8px;
+  font-size: var(--egd-text-lg);
+  line-height: 1;
+}
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-switcher-calm-more[aria-expanded="true"] {
+  background: var(--egd-hover);
+  border-color: var(--egd-line-strong);
+}
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-switcher-calm-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 200px;
+  margin-top: 8px;
+  padding-top: 8px;
+  overflow-y: auto;
+  border-top: 1px solid var(--egd-outline-variant);
+}
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-switcher-calm-drawer .egd-agenda-switch-actions {
+  flex-wrap: wrap;
+}
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-switcher-calm-drawer .egd-agenda-switch-action {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  text-overflow: clip;
+}
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-switcher-calm-drawer .egd-agenda-switch-filters,
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-switcher-calm-drawer .egd-agenda-switch-trash {
+  margin-top: 0;
+  padding-top: 0;
+}
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-switcher-calm-drawer .egd-agenda-switch-trash {
+  border-top: 1px solid var(--egd-outline-variant);
+  padding-top: 6px;
+}
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-switcher-calm-filter-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 4px 0;
+  color: var(--egd-on-surface-variant);
+  font-size: var(--egd-text-sm);
+}
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-switcher-calm-filter-reset {
+  min-height: 24px;
+  padding: 0 6px;
+  border-radius: var(--egd-radius-xs);
+  color: var(--egd-on-surface);
+  font-size: var(--egd-text-sm);
+  font-weight: 650;
+  text-decoration: underline;
+}
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-switcher-calm-filter-reset:hover {
+  background: var(--egd-hover);
+}
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) :focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+
+/* Dark pair: the solid background and edge follow the dark tokens, set by the system scheme or by the Settings choice. */
+:root[data-egd-theme="dark"].egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher {
+  background: var(--egd-surface-elevated);
+  border-color: var(--egd-outline);
+  box-shadow: var(--egd-shadow);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-egd-theme="light"]).egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher {
+    background: var(--egd-surface-elevated);
+    border-color: var(--egd-outline);
+    box-shadow: var(--egd-shadow);
+  }
+}
+
+/* More contrast pair: a stronger edge, no soft shadow. */
+@media (prefers-contrast: more) {
+  :root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher {
+    border: 2px solid var(--egd-line-strong);
+    box-shadow: none;
+  }
+  :root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-agenda-switch-row .egd-agenda-switch-row-actions {
+    border-color: var(--egd-line-strong);
+  }
+}
+
+/* Forced-colors pair: system Canvas and CanvasText through the tokens, visible edges, no shadow. */
+@media (forced-colors: active) {
+  :root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher {
+    background: var(--egd-surface-elevated);
+    border: 1px solid var(--egd-outline);
+    box-shadow: none;
+    forced-color-adjust: auto;
+  }
+  :root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-agenda-switch-row .egd-agenda-switch-row-actions {
+    border-color: var(--egd-outline);
+    background: var(--egd-surface-elevated);
+  }
+  :root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) :focus-visible {
+    outline: var(--egd-focus-outline);
+  }
+}
+
+/* Reduced-motion pair: the system setting and the Settings choice both stop the row action fade. */
+@media (prefers-reduced-motion: reduce) {
+  :root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-agenda-switch-row .egd-agenda-switch-row-actions {
+    transition: none;
+  }
+}
+:root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"][data-egd-motion="reduce"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-agenda-switch-row .egd-agenda-switch-row-actions {
+  transition: none;
+}
+/* EGD-FLAG-END EGDESK_BOARD_SWITCHER_CALM */
+
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
    over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is
