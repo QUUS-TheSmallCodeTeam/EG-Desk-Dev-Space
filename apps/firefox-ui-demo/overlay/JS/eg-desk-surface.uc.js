@@ -16655,6 +16655,30 @@
       }
     }
   }
+  function ambientChromePopupVisible(node) {
+    if (!node || node.isConnected === false || node.hidden) return false;
+    if (typeof node.hasAttribute === 'function' && node.hasAttribute('hidden')) return false;
+    if (typeof node.getAttribute === 'function' && node.getAttribute('aria-hidden') === 'true') return false;
+    if (node.style?.display === 'none' || node.style?.visibility === 'hidden') return false;
+    if (typeof window?.getComputedStyle === 'function') {
+      try {
+        const cs = window.getComputedStyle(node);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+      } catch { /* ignore */ }
+    }
+    return true;
+  }
+  function ambientChromeHasOpenPopup() {
+    if (typeof document.querySelectorAll === 'function') {
+      const nodes = document.querySelectorAll(AMBIENT_CHROME_POPUP_SELECTOR);
+      for (const node of nodes) {
+        if (ambientChromePopupVisible(node)) return true;
+      }
+      return false;
+    }
+    const single = document.querySelector?.(AMBIENT_CHROME_POPUP_SELECTOR);
+    return ambientChromePopupVisible(single);
+  }
   function ambientChromeCardWorkingNow() {
     if (!ambientDeskChromeOn()) return false;
     const root = document.documentElement;
@@ -16662,8 +16686,7 @@
       || root.classList.contains('egd-initial-browser-focus')
       || root.classList.contains('egd-browser-fullscreen-active')
       || root.classList.contains('egd-card-focus-active')) return false;
-    const openPopup = document.querySelector(AMBIENT_CHROME_POPUP_SELECTOR);
-    if (openPopup && !openPopup.hidden) return false;
+    if (ambientChromeHasOpenPopup()) return false;
     const ae = document.activeElement;
     if (ae?.closest?.(AMBIENT_CHROME_BAR_SELECTOR)) return false;
     if (ae?.closest?.('.egd-canvas-card:not(.egd-card-fullscreen)')) return true;
