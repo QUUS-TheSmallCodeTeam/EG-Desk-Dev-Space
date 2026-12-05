@@ -313,7 +313,7 @@ test('off-path byte-identity (git show aa7d942b vs pinned commit): with EGDESK_E
   const cwdDir = path.join(rootTmp, 'cwd')
   const deskDir = path.join(rootTmp, 'desk')
   fs.mkdirSync(cwdDir, { recursive: true })
-  fs.mkdirSync(deskDir, { recursive: true })
+  fs.mkdirSync(deskDir, { recursive: true, mode: 0o700 })
 
   const files = [
     'overlay/resources/EGDeskClaudeBrowserSend.sys.mjs',

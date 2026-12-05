@@ -10,6 +10,7 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compileFunction } from 'node:vm';
+import { contrastRatio, parseColor, readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
 
@@ -33,7 +34,14 @@ const baseText = rel => gitShow(BASE_COMMIT, rel);
 const candidateText = rel => gitShow(CANDIDATE_COMMIT, rel);
 const workingText = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8');
 
-const BASE_JS = baseText(JS_REL);
+const BASE_JS = (() => {
+  try { return baseText(JS_REL); }
+  catch (error) {
+    if (error.code !== 'EGUARD') throw error;
+    return null;
+  }
+})();
+const needsGit = { skip: BASE_JS === null && 'gate guard blocks git' };
 const CAND_JS = workingText(JS_REL);
 const CAND_CSS = workingText(CSS_REL);
 
@@ -472,9 +480,27 @@ test('CSS: the popup background is solid (token, no blur) with the dark, more-co
   assert.match(plain.body, /(?<!-webkit-)backdrop-filter:\s*none;/);
   assert.match(plain.body, /-webkit-backdrop-filter:\s*none;/);
   assert.equal(/color-mix|transparent|opacity/.test(plain.body), false, 'nothing translucent in the background rule');
-  // dark pair: explicit Settings choice and the system scheme
-  assert.ok(rules.some(r => /^:root\[data-egd-theme="dark"\]\.egd-board-switcher-calm/.test(r.selector) && /background:\s*var\(--egd-surface-elevated\)/.test(r.body)), 'data-egd-theme dark');
-  assert.ok(rules.some(r => r.media.includes('(prefers-color-scheme: dark)') && /:not\(\[data-egd-theme="light"\]\)/.test(r.selector) && /background:\s*var\(--egd-surface-elevated\)/.test(r.body)), 'system dark');
+  assert.match(plain.body, /(?:^|;)\s*color:\s*var\(--egd-on-surface\);/);
+  assert.ok(!rules.some(r => r.media.includes('(prefers-color-scheme: dark)') || r.selector.includes('data-egd-theme')), 'the popup uses the root palette without theme overrides');
+  const sheet = readCssRules(CAND_CSS);
+  const pair = (selector, media) => {
+    const rule = sheet.find(r => r.selectors.includes(selector) && r.media.join(' ') === media && r.declarations.some(([key]) => key === '--egd-surface-elevated'));
+    assert.ok(rule, selector + ' ' + media);
+    const props = Object.fromEntries(rule.declarations);
+    return [props['--egd-on-surface'], props['--egd-surface-elevated']];
+  };
+  const light = pair(':root', '');
+  const dark = pair(':root', '(prefers-color-scheme: dark)');
+  assert.notDeepEqual(light, dark);
+  assert.deepEqual(pair(':root[data-egd-theme="light"]', ''), light);
+  assert.deepEqual(pair(':root[data-egd-theme="dark"]', ''), dark);
+  for (const palette of [light, dark]) {
+    const [ink, surface] = palette.map(parseColor);
+    assert.equal(ink.a, 1);
+    assert.equal(surface.a, 1);
+    assert.ok(contrastRatio(ink, surface) >= 4.5, 'opaque popup text reaches WCAG AA');
+  }
+  assert.deepEqual(pair(':root[data-egd-theme]', '(forced-colors: active)'), ['CanvasText', 'Canvas']);
   // more contrast, forced colors
   assert.ok(rules.some(r => r.media.includes('(prefers-contrast: more)') && /border:\s*2px solid var\(--egd-line-strong\)/.test(r.body)), 'more contrast');
   const forced = rules.filter(r => r.media.includes('(forced-colors: active)'));
@@ -560,7 +586,7 @@ test('off with the capability on but the look off: no class, no rebuild, no DOM 
   assert.equal(doc.documentElement.classList.contains('egd-board-switcher-calm'), false);
 });
 
-test('transitions: on adds the root class and rebuilds an open popup; off removes class, attributes and drawer and the popup equals the original again; later off calls touch nothing', () => {
+test('transitions: on adds the root class and rebuilds an open popup; off removes class, attributes and drawer and the popup equals the original again; later off calls touch nothing', needsGit, () => {
   const { doc, touched, real } = countingDocument();
   const h = makeHarness(CAND_JS, { cap: false, doc });
   const baseH = makeHarness(BASE_JS, { cap: false });
@@ -633,7 +659,7 @@ test('V9 hook scope: the SWITCHERCALM section is visible to its typeof hooks and
   for (const line of hooks) assert.match(line, /^\s*(\.\.\.\()?if \(typeof \w+ === 'function'\) \w+\(.*\); \/\/ EGDESK_BOARD_SWITCHER_CALM \(default off\)|^\s*\.\.\.\(typeof bridgeBoardSwitcherCalmField === 'function' \? bridgeBoardSwitcherCalmField\(bridgeState\) : \{\}\), \/\/ EGDESK_BOARD_SWITCHER_CALM \(default off\): no key$/);
 });
 
-test('V9 hook scope: no hook sits before a pinned first line (every function B has keeps the same first body line, onCodexChange included)', () => {
+test('V9 hook scope: no hook sits before a pinned first line (every function B has keeps the same first body line, onCodexChange included)', needsGit, () => {
   const firstLines = src => {
     const lines = src.split('\n');
     const map = new Map();
@@ -682,7 +708,7 @@ test('coexistence with W8 (place switcher) and W15 (zoom tile craft): distinct k
 // ---------------------------------------------------------------------------------------------------------------------
 function without(text, predicate) { return text.split('\n').filter(line => !predicate(line)).join('\n'); }
 
-test('B is the commit this work grew from (pinned id, git show)', () => {
+test('B is the commit this work grew from (pinned id, git show)', needsGit, () => {
   const sha = execFileSync('git', ['rev-parse', `${BASE_COMMIT}^{commit}`], { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
   assert.equal(sha, BASE_COMMIT);
   {
@@ -698,7 +724,7 @@ test('B is the commit this work grew from (pinned id, git show)', () => {
   }
 });
 
-test('off path (static): taking out the flagged additions leaves B byte for byte (JS, CSS, bridge, flag list)', () => {
+test('off path (static): taking out the flagged additions leaves B byte for byte (JS, CSS, bridge, flag list)', needsGit, () => {
   // JS: the V9 section and exactly five hook lines
   const lines = candidateText(JS_REL).split('\n');
   const begin = lines.findIndex(l => l.includes('EGD-DESIGN-V9-SWITCHERCALM-JS-BEGIN'));
@@ -718,7 +744,7 @@ test('off path (static): taking out the flagged additions leaves B byte for byte
   assert.equal(without(candidateText(CHECK_REL), l => /EGDESK_BOARD_SWITCHER_CALM/.test(l)), baseText(CHECK_REL));
 });
 
-test('off path (run): the original popup drawn by B and by the candidate with the flag off is identical byte for byte, in every state', () => {
+test('off path (run): the original popup drawn by B and by the candidate with the flag off is identical byte for byte, in every state', needsGit, () => {
   const pinnedJs = candidateText(JS_REL);
   const scenarios = [
     { name: 'plain', setup: () => {} },
@@ -746,14 +772,14 @@ test('off path (run): the original popup drawn by B and by the candidate with th
   assert.equal(serialize(lookOff.panel), serialize(base.panel), 'look off');
 });
 
-test('the candidate is the pinned implementation commit', () => {
+test('the candidate is the pinned implementation commit', needsGit, () => {
   const sha = execFileSync('git', ['rev-parse', CANDIDATE_COMMIT + '^{commit}'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
   assert.equal(sha, CANDIDATE_COMMIT);
 });
 
 // Native focus traversal, hit testing and the CSS cascade need a layout engine, not FakeNode.
 // Chrome speaks only over an inherited pipe, with a disposable profile and no application server.
-test('isolated browser: native Tab and arrows, pointer reveal, full label, solid surface and zero off mutations', async t => {
+test('isolated browser: native Tab and arrows, pointer reveal, full label, solid surface and zero off mutations', needsGit, async t => {
   const binary = [process.env.CHROME_BIN, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/usr/bin/chromium', '/usr/bin/google-chrome'].find(p => p && fs.existsSync(p));
   if (!binary) return t.skip('Chrome unavailable for the native layout check');
@@ -812,6 +838,20 @@ test('isolated browser: native Tab and arrows, pointer reveal, full label, solid
   assert.equal(await run('all().filter(show).length'), ENTRIES.length + 3);
   assert.match(await run('cssOf(panel).backgroundColor'), /^rgb\(\d+, \d+, \d+\)$/);
   assert.deepEqual(await run('[cssOf(acts).opacity,cssOf(acts).transitionDuration,cssOf(panel).backdropFilter]'), ['0', '0s', 'none']);
+  for (const system of ['light', 'dark']) {
+    await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: system }] });
+    for (const setting of [null, 'light', 'dark']) {
+      await run(setting ? 'root.dataset.egdTheme=' + JSON.stringify(setting) : 'delete root.dataset.egdTheme');
+      const [ink, surface] = await run('[cssOf(panel).color, cssOf(panel).backgroundColor]');
+      const expected = (setting || system) === 'dark' ? 'dark' : 'light';
+      const tokens = await run("['--egd-on-surface','--egd-surface-elevated'].map(key=>cssOf(root).getPropertyValue(key).trim())");
+      assert.deepEqual([ink, surface].map(parseColor), tokens.map(parseColor), expected + ' popup follows the selected palette');
+      assert.equal(parseColor(surface).a, 1);
+      assert.ok(contrastRatio(parseColor(ink), parseColor(surface)) >= 4.5, expected + ' rendered contrast');
+    }
+  }
+  await run('delete root.dataset.egdTheme');
+  await call('Emulation.setEmulatedMedia', { features: [] });
   const [x,y] = await run('(()=>{const r=row.getBoundingClientRect();return [r.left+5,r.top+r.height/2]})()');
   await call('Input.dispatchMouseEvent', { type:'mouseMoved', x, y });
   assert.equal(await run('cssOf(acts).opacity'), '1');

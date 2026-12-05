@@ -16799,6 +16799,9 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
    Surface and focus colors come from the theme tokens. */
 :root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher {
   background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  border-color: var(--egd-outline);
+  box-shadow: var(--egd-shadow);
   overflow-y: auto;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
@@ -16887,20 +16890,6 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) :focus-visible {
   outline: var(--egd-focus-outline);
   outline-offset: var(--egd-focus-outline-offset);
-}
-
-/* Dark pair: the solid background and edge follow the dark tokens, set by the system scheme or by the Settings choice. */
-:root[data-egd-theme="dark"].egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher {
-  background: var(--egd-surface-elevated);
-  border-color: var(--egd-outline);
-  box-shadow: var(--egd-shadow);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-egd-theme="light"]).egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher {
-    background: var(--egd-surface-elevated);
-    border-color: var(--egd-outline);
-    box-shadow: var(--egd-shadow);
-  }
 }
 
 /* More contrast pair: a stronger edge, no soft shadow. */

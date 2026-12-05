@@ -106,7 +106,7 @@ test('off-path identity (git show 3d51642d vs pinned commit): flags off match B 
   const cwdDir = path.join(rootTmp, 'cwd')
   const deskDir = path.join(rootTmp, 'desk')
   fs.mkdirSync(cwdDir, { recursive: true })
-  fs.mkdirSync(deskDir, { recursive: true })
+  fs.mkdirSync(deskDir, { recursive: true, mode: 0o700 })
 
   const files = [
     'helper/engine-adapter.mjs',
