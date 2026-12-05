@@ -1,0 +1,816 @@
+// W10 (EGDESK_CANVAS_ANSWER_BRIEFING, default off): pure spatial answer briefing
+// and ephemeral on-site canvas annotation flow module.
+// No DOM writes, no network, no card geometry mutation (Desk Principles 1 and 4).
+// All new user-facing Korean copy is gathered in CANVAS_ANSWER_BRIEFING_COPY.
+
+export const CANVAS_ANSWER_BRIEFING_FLAG = 'EGDESK_CANVAS_ANSWER_BRIEFING';
+export const CANVAS_ANSWER_BRIEFING_CAPABILITY = 'canvasAnswerBriefing';
+export const CANVAS_ANSWER_BRIEFING_ROOT_CLASS = 'egd-canvas-answer-briefing';
+export const CANVAS_ANSWER_BRIEFING_LAYER_ID = 'egd-briefing-onsite-layer';
+export const CANVAS_ANSWER_BRIEFING_ACTIVE_ATTR = 'data-egd-briefing-flow';
+
+export const BRIEFING_GLIDE_MIN_MS = 200;
+export const BRIEFING_GLIDE_MAX_MS = 400;
+export const BRIEFING_GLIDE_DEFAULT_MS = 280;
+export const BRIEFING_MAX_STEPS = 8;
+export const BRIEFING_LABEL_MAX_LEN = 28;
+export const BRIEFING_NOTE_MAX_LEN = 72;
+export const BRIEFING_SAFE_PADDING_PX = 36;
+
+export const BRIEFING_ANNOTATION_TYPES = Object.freeze(['box', 'arrow', 'label']);
+export const BRIEFING_DIRECTIONS = Object.freeze(['top', 'right', 'bottom', 'left', 'center']);
+
+// Single source of truth for all W10 user-facing Korean copy (pending owner review).
+export const CANVAS_ANSWER_BRIEFING_COPY = Object.freeze({
+  rowLabel: '근거 카드 단계 보기',
+  askAction: '이 부분 물어보기',
+  jumpBackLabel: '출발 시점으로',
+  jumpBackTitle: '브리핑을 시작하기 전에 보던 자리로 돌아가기',
+  closeLabel: '닫기',
+  closeTitle: '브리핑과 현장 주석을 모두 닫습니다',
+  interruptedStatus: '사용자 조작으로 브리핑 이동을 멈췄습니다',
+  reducedMotionHint: '정적 강조',
+  missingCardLabel: '닫힌 카드',
+  annotationLayerLabel: 'AI 현장 주석',
+  stepBadge: (index, total) => `${index}/${total}`,
+  defaultStepLabel: (n) => `근거 ${n}`,
+  stepAria: (index, total, label) => `브리핑 ${index}/${total}단계: ${label}`,
+  askAria: (label) => `${label}에 대해 이어서 물어보기`,
+  askPromptPrefix: (stepNumber, cardLabel, note) => (
+    note
+      ? `[브리핑 ${stepNumber}단계 · ${cardLabel}] "${note}" 부분에 대해: `
+      : `[브리핑 ${stepNumber}단계 · ${cardLabel}] 이 부분에 대해: `
+  ),
+  cardKindLabels: Object.freeze({
+    browser: '웹',
+    file: '파일',
+    memo: '메모',
+    chat: '대화',
+    terminal: '터미널',
+    card: '카드',
+  }),
+});
+
+const finite = (...vals) => vals.every(v => typeof v === 'number' && Number.isFinite(v));
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+function cleanText(raw, maxLen) {
+  const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  return text.length > maxLen ? `${text.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…` : text;
+}
+
+export function finiteRect(rect) {
+  return !!rect
+    && finite(rect.x, rect.y, rect.width, rect.height)
+    && rect.width > 0
+    && rect.height > 0;
+}
+
+export function cloneCamera(camera) {
+  if (!camera || !finite(camera?.pan?.x, camera?.pan?.y, camera?.zoom) || !(camera.zoom > 0)) return null;
+  return { pan: { x: camera.pan.x, y: camera.pan.y }, zoom: camera.zoom };
+}
+
+export function sameCamera(a, b, { panTolerance = 0.5, zoomTolerance = 0.0005 } = {}) {
+  const ca = cloneCamera(a);
+  const cb = cloneCamera(b);
+  if (!ca || !cb) return false;
+  return Math.abs(ca.pan.x - cb.pan.x) <= panTolerance
+    && Math.abs(ca.pan.y - cb.pan.y) <= panTolerance
+    && Math.abs(ca.zoom - cb.zoom) <= zoomTolerance;
+}
+
+/**
+ * True only when the bridge explicitly exposes capabilities.canvasAnswerBriefing === true.
+ */
+export function canvasAnswerBriefingEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[CANVAS_ANSWER_BRIEFING_CAPABILITY] === true;
+}
+
+/**
+ * Applies or removes the root class without ever touching an already-clean root when off.
+ */
+export function applyCanvasAnswerBriefingClass(rootEl, active) {
+  const list = rootEl?.classList;
+  if (!list || typeof list.contains !== 'function') return false;
+  const on = active === true;
+  const has = list.contains(CANVAS_ANSWER_BRIEFING_ROOT_CLASS);
+  if (on && !has) list.add(CANVAS_ANSWER_BRIEFING_ROOT_CLASS);
+  else if (!on && has) list.remove(CANVAS_ANSWER_BRIEFING_ROOT_CLASS);
+  return on;
+}
+
+/**
+ * Strictly monotonic decelerating curve (cubic ease-out) with zero bounce/overshoot (P11).
+ */
+export function easeOutDecel(t) {
+  if (!Number.isFinite(t) || t <= 0) return 0;
+  if (t >= 1) return 1;
+  const inv = 1 - t;
+  return 1 - inv * inv * inv;
+}
+
+function normalizeDirection(raw) {
+  return BRIEFING_DIRECTIONS.includes(raw) ? raw : null;
+}
+
+function normalizeAnnotationType(raw) {
+  return BRIEFING_ANNOTATION_TYPES.includes(raw) ? raw : null;
+}
+
+function normalizeCardKind(raw) {
+  if (typeof raw !== 'string') return 'card';
+  const k = raw.trim().toLowerCase();
+  return Object.hasOwn(CANVAS_ANSWER_BRIEFING_COPY.cardKindLabels, k) ? k : 'card';
+}
+
+function normalizeLocalRect(rect) {
+  if (!rect || !finite(rect.x, rect.y, rect.w, rect.h)) return null;
+  const x = clamp(rect.x, 0, 1);
+  const y = clamp(rect.y, 0, 1);
+  const w = clamp(rect.w, 0.04, 1 - x);
+  const h = clamp(rect.h, 0.04, 1 - y);
+  if (!(w > 0) || !(h > 0)) return null;
+  return { x, y, w, h };
+}
+
+function cardCenter(rect) {
+  if (!finiteRect(rect)) return null;
+  return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+}
+
+/**
+ * Computes directional approach vector from previous card to target card.
+ */
+export function inferStepDirection(prevGeometry, targetGeometry) {
+  const from = cardCenter(prevGeometry);
+  const to = cardCenter(targetGeometry);
+  if (!from || !to) return 'top';
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  if (Math.hypot(dx, dy) < 1) return 'center';
+  if (Math.abs(dx) >= Math.abs(dy)) return dx >= 0 ? 'left' : 'right';
+  return dy >= 0 ? 'top' : 'bottom';
+}
+
+function indexOpenCards(cards = []) {
+  const byId = new Map();
+  const bySourceId = new Map();
+  const byArtifactId = new Map();
+  const byPath = new Map();
+  for (const card of Array.isArray(cards) ? cards : []) {
+    if (!card || typeof card.id !== 'string' || !card.id) continue;
+    byId.set(card.id, card);
+    if (typeof card.sourceId === 'string' && card.sourceId) bySourceId.set(card.sourceId, card);
+    if (typeof card.artifactId === 'string' && card.artifactId) byArtifactId.set(card.artifactId, card);
+    if (typeof card.path === 'string' && card.path) byPath.set(card.path, card);
+  }
+  return { byId, bySourceId, byArtifactId, byPath };
+}
+
+function resolveCardForTarget(target, cardIndex) {
+  if (!target || typeof target !== 'object') return null;
+  const directId = target.cardId || target.targetCardId || target.viewId || null;
+  if (typeof directId === 'string' && cardIndex.byId.has(directId)) return cardIndex.byId.get(directId);
+  if (typeof target.sourceId === 'string' && cardIndex.bySourceId.has(target.sourceId)) return cardIndex.bySourceId.get(target.sourceId);
+  const artifactId = target.artifactId || target.id || null;
+  if (typeof artifactId === 'string' && cardIndex.byArtifactId.has(artifactId)) return cardIndex.byArtifactId.get(artifactId);
+  const targetPath = target.path || target.target?.path || null;
+  if (typeof targetPath === 'string' && cardIndex.byPath.has(targetPath)) return cardIndex.byPath.get(targetPath);
+  return null;
+}
+
+/**
+ * Extracts and normalizes concise briefing step chips from a multi-card grounded assistant answer.
+ * Supports explicit briefing.steps, message.evidenceCards / canvasAnnotations, and multi-card
+ * inputReferences/artifacts/outputs matched against open canvas cards.
+ * Never mutates input message or card objects.
+ */
+export function extractBriefingSteps({ message, cards = [], maxSteps = BRIEFING_MAX_STEPS } = {}) {
+  if (!message || message.role !== 'assistant') return null;
+  if (['streaming', 'error', 'failed'].includes(message.status)) return null;
+
+  const limit = clamp(Number.isInteger(maxSteps) ? maxSteps : BRIEFING_MAX_STEPS, 1, BRIEFING_MAX_STEPS);
+  const cardIndex = indexOpenCards(cards);
+  const rawSteps = [];
+
+  // 1. Explicit structured briefing steps (message.briefing.steps)
+  if (Array.isArray(message.briefing?.steps) && message.briefing.steps.length > 0) {
+    for (let i = 0; i < message.briefing.steps.length; i++) {
+      const step = message.briefing.steps[i];
+      if (!step || typeof step !== 'object') continue;
+      const targets = Array.isArray(step.targets) && step.targets.length
+        ? step.targets
+        : (step.target ? [step.target] : []);
+      let matchedCard = null;
+      let matchedTarget = null;
+      for (const target of targets) {
+        const found = resolveCardForTarget(target, cardIndex);
+        if (found) { matchedCard = found; matchedTarget = target; break; }
+      }
+      if (!matchedCard && typeof step.targetCardId === 'string') {
+        matchedCard = cardIndex.byId.get(step.targetCardId) || null;
+      }
+      if (!matchedCard) continue;
+      rawSteps.push({
+        rawId: typeof step.id === 'string' && step.id ? step.id : `brief-step-${i + 1}`,
+        card: matchedCard,
+        label: step.label || matchedTarget?.label || matchedCard.title || '',
+        note: step.text || step.note || '',
+        annotationType: normalizeAnnotationType(step.annotationType || matchedTarget?.annotationType),
+        direction: normalizeDirection(step.direction || matchedTarget?.direction),
+        localRect: normalizeLocalRect(step.rect || matchedTarget?.rect),
+        source: 'briefing',
+      });
+    }
+  }
+
+  // 2. Explicit canvasAnnotations / evidenceCards on message
+  const explicitCards = [
+    ...(Array.isArray(message.canvasAnnotations) ? message.canvasAnnotations : []),
+    ...(Array.isArray(message.evidenceCards) ? message.evidenceCards : []),
+  ];
+  for (let i = 0; i < explicitCards.length; i++) {
+    const entry = explicitCards[i];
+    const card = resolveCardForTarget(entry, cardIndex);
+    if (!card) continue;
+    rawSteps.push({
+      rawId: typeof entry.id === 'string' && entry.id ? entry.id : `ev-step-${i + 1}`,
+      card,
+      label: entry.label || card.title || '',
+      note: entry.note || entry.text || '',
+      annotationType: normalizeAnnotationType(entry.annotationType || entry.type),
+      direction: normalizeDirection(entry.direction),
+      localRect: normalizeLocalRect(entry.rect),
+      source: 'evidence',
+    });
+  }
+
+  // 3. Fallback: derive from multi-card inputReferences + artifacts/outputs when no explicit steps matched
+  if (rawSteps.length === 0) {
+    const derived = [];
+    const seenIds = new Set();
+    const candidates = [
+      ...(Array.isArray(message.inputReferences) ? message.inputReferences : []),
+      ...(Array.isArray(message.artifacts) ? message.artifacts : []),
+      ...(Array.isArray(message.outputs) ? message.outputs : []),
+    ];
+    for (let i = 0; i < candidates.length; i++) {
+      const ref = candidates[i];
+      const card = resolveCardForTarget(ref, cardIndex);
+      if (!card || seenIds.has(card.id)) continue;
+      seenIds.add(card.id);
+      derived.push({
+        rawId: `ref-step-${derived.length + 1}`,
+        card,
+        label: ref.label || ref.title || card.title || '',
+        note: ref.note || ref.summary || '',
+        annotationType: normalizeAnnotationType(ref.annotationType),
+        direction: normalizeDirection(ref.direction),
+        localRect: normalizeLocalRect(ref.rect),
+        source: 'reference',
+      });
+    }
+    // Only auto-create briefing step chips from references when 2+ cards ground the answer.
+    if (derived.length >= 2) rawSteps.push(...derived);
+  }
+
+  if (rawSteps.length === 0) return null;
+
+  // Deduplicate by (cardId + rawId) while capping to limit.
+  const deduped = [];
+  const seenKey = new Set();
+  for (const item of rawSteps) {
+    const key = `${item.card.id}\u0000${item.source === 'briefing' ? item.rawId : ''}`;
+    if (seenKey.has(key)) continue;
+    seenKey.add(key);
+    deduped.push(item);
+    if (deduped.length >= limit) break;
+  }
+
+  const steps = [];
+  let prevGeometry = null;
+  for (let i = 0; i < deduped.length; i++) {
+    const item = deduped[i];
+    const stepNumber = i + 1;
+    const cardGeometry = finiteRect(item.card.geometry) ? { ...item.card.geometry } : null;
+    const direction = item.direction || (prevGeometry ? inferStepDirection(prevGeometry, cardGeometry) : 'top');
+    const annotationType = item.annotationType || (i > 0 && prevGeometry && cardGeometry ? 'arrow' : 'box');
+    const label = cleanText(item.label, BRIEFING_LABEL_MAX_LEN) || CANVAS_ANSWER_BRIEFING_COPY.defaultStepLabel(stepNumber);
+    const note = cleanText(item.note, BRIEFING_NOTE_MAX_LEN);
+    steps.push(Object.freeze({
+      id: `${item.rawId}`,
+      stepIndex: i,
+      stepNumber,
+      targetCardId: item.card.id,
+      cardKind: normalizeCardKind(item.card.kind),
+      cardTitle: cleanText(item.card.title || label, 64) || label,
+      label,
+      note,
+      annotationType,
+      direction,
+      localRect: item.localRect ? Object.freeze({ ...item.localRect }) : null,
+      source: item.source,
+    }));
+    prevGeometry = cardGeometry;
+  }
+
+  const uniqueCards = new Set(steps.map(s => s.targetCardId));
+  return Object.freeze({
+    answerId: typeof message.answerId === 'string' ? message.answerId : (typeof message.id === 'string' ? message.id : ''),
+    messageId: typeof message.id === 'string' ? message.id : '',
+    conversationId: typeof message.conversationId === 'string' ? message.conversationId : '',
+    runId: typeof message.runId === 'string' ? message.runId : '',
+    steps: Object.freeze(steps),
+    multiCard: uniqueCards.size >= 2,
+  });
+}
+
+/**
+ * Computes a target camera that cleanly frames cardGeometry inside safeRect.
+ * Never mutates cardGeometry (Desk Principle 1 & 4).
+ */
+export function computeStepCameraTarget({
+  cardGeometry,
+  safeRect,
+  currentCamera,
+  minZoom = 0.25,
+  maxZoom = 1.05,
+  padding = BRIEFING_SAFE_PADDING_PX,
+} = {}) {
+  const cur = cloneCamera(currentCamera) || { pan: { x: 0, y: 0 }, zoom: 1 };
+  if (!finiteRect(cardGeometry) || !safeRect) return cur;
+
+  const safeLeft = Number.isFinite(safeRect.left) ? safeRect.left : 0;
+  const safeTop = Number.isFinite(safeRect.top) ? safeRect.top : 0;
+  const safeWidth = Number.isFinite(safeRect.width) && safeRect.width > 0
+    ? safeRect.width
+    : (Number.isFinite(safeRect.right) ? Math.max(1, safeRect.right - safeLeft) : 1000);
+  const safeHeight = Number.isFinite(safeRect.height) && safeRect.height > 0
+    ? safeRect.height
+    : (Number.isFinite(safeRect.bottom) ? Math.max(1, safeRect.bottom - safeTop) : 640);
+
+  const pad = clamp(Number.isFinite(padding) ? padding : BRIEFING_SAFE_PADDING_PX, 0, Math.min(safeWidth, safeHeight) / 4);
+  const availW = Math.max(1, safeWidth - pad * 2);
+  const availH = Math.max(1, safeHeight - pad * 2);
+
+  const fitZoom = Math.min(availW / cardGeometry.width, availH / cardGeometry.height);
+  const preferredZoom = cur.zoom <= fitZoom ? cur.zoom : fitZoom;
+  const zoom = clamp(preferredZoom, minZoom, maxZoom);
+
+  const centerX = cardGeometry.x + cardGeometry.width / 2;
+  const centerY = cardGeometry.y + cardGeometry.height / 2;
+  const safeCenterX = safeLeft + safeWidth / 2;
+  const safeCenterY = safeTop + safeHeight / 2;
+
+  return {
+    pan: {
+      x: safeCenterX - centerX * zoom,
+      y: safeCenterY - centerY * zoom,
+    },
+    zoom,
+  };
+}
+
+/**
+ * Computes smooth glide duration in [200ms, 400ms], or 0ms for reduced-motion / identical camera.
+ */
+export function computeGlideDurationMs({
+  fromCamera,
+  toCamera,
+  reducedMotion = false,
+  minMs = BRIEFING_GLIDE_MIN_MS,
+  maxMs = BRIEFING_GLIDE_MAX_MS,
+} = {}) {
+  if (reducedMotion === true) return 0;
+  const from = cloneCamera(fromCamera);
+  const to = cloneCamera(toCamera);
+  if (!from || !to || sameCamera(from, to)) return 0;
+
+  const panDist = Math.hypot(to.pan.x - from.pan.x, to.pan.y - from.pan.y);
+  const zoomDelta = Math.abs(to.zoom - from.zoom);
+  const travelScore = clamp(panDist / 1200 + zoomDelta * 0.6, 0, 1);
+  return Math.round(minMs + (maxMs - minMs) * travelScore);
+}
+
+/**
+ * Monotonic decelerating camera interpolation (zero overshoot).
+ */
+export function interpolateBriefingCamera(fromCamera, toCamera, rawProgress) {
+  const from = cloneCamera(fromCamera);
+  const to = cloneCamera(toCamera);
+  if (!from) return to;
+  if (!to) return from;
+  if (!Number.isFinite(rawProgress) || rawProgress <= 0) return from;
+  if (rawProgress >= 1) return to;
+  const u = easeOutDecel(rawProgress);
+  return {
+    pan: {
+      x: from.pan.x + (to.pan.x - from.pan.x) * u,
+      y: from.pan.y + (to.pan.y - from.pan.y) * u,
+    },
+    zoom: from.zoom + (to.zoom - from.zoom) * u,
+  };
+}
+
+/**
+ * Builds ephemeral on-site canvas annotations (box, optional arrow, short label with ask action)
+ * anchored to cardGeometry in world coordinates. Zero mutation to cardGeometry.
+ * When reducedMotion is true, sets staticHighlight: true so CSS/UI uses static emphasis only.
+ */
+export function buildOnsiteAnnotations(step, {
+  cardGeometry,
+  prevCardGeometry = null,
+  reducedMotion = false,
+  totalSteps = 1,
+} = {}) {
+  if (!step || !finiteRect(cardGeometry)) return [];
+  const staticHighlight = reducedMotion === true;
+  const rect = step.localRect
+    ? {
+        x: cardGeometry.x + cardGeometry.width * step.localRect.x,
+        y: cardGeometry.y + cardGeometry.height * step.localRect.y,
+        width: cardGeometry.width * step.localRect.w,
+        height: cardGeometry.height * step.localRect.h,
+      }
+    : {
+        x: cardGeometry.x,
+        y: cardGeometry.y,
+        width: cardGeometry.width,
+        height: cardGeometry.height,
+      };
+
+  const items = [];
+  const stepNumber = Number.isInteger(step.stepNumber) ? step.stepNumber : 1;
+  const total = Math.max(1, Number.isInteger(totalSteps) ? totalSteps : 1);
+
+  // 1. Box / static highlight frame over target card
+  items.push(Object.freeze({
+    id: `ann-box-${step.id}`,
+    kind: 'box',
+    ephemeral: true,
+    stepId: step.id,
+    stepNumber,
+    targetCardId: step.targetCardId,
+    rect: Object.freeze(rect),
+    staticHighlight,
+  }));
+
+  // 2. Directional arrow from previous step card (or exterior callout point)
+  if (step.annotationType === 'arrow' || (finiteRect(prevCardGeometry) && prevCardGeometry !== cardGeometry)) {
+    const targetCenter = cardCenter(rect);
+    let fromPoint = null;
+    if (finiteRect(prevCardGeometry)) {
+      const prevCenter = cardCenter(prevCardGeometry);
+      const dx = targetCenter.x - prevCenter.x;
+      const dy = targetCenter.y - prevCenter.y;
+      const len = Math.hypot(dx, dy);
+      if (len > 24) {
+        const nx = dx / len;
+        const ny = dy / len;
+        const reach = Math.min(84, Math.max(36, len * 0.25));
+        const edgeX = rect.x + rect.width / 2 - nx * (rect.width / 2 + 12);
+        const edgeY = rect.y + rect.height / 2 - ny * (rect.height / 2 + 12);
+        fromPoint = { x: Math.round(edgeX - nx * reach), y: Math.round(edgeY - ny * reach) };
+        items.push(Object.freeze({
+          id: `ann-arrow-${step.id}`,
+          kind: 'arrow',
+          ephemeral: true,
+          stepId: step.id,
+          stepNumber,
+          targetCardId: step.targetCardId,
+          direction: step.direction || inferStepDirection(prevCardGeometry, cardGeometry),
+          from: Object.freeze(fromPoint),
+          to: Object.freeze({ x: Math.round(edgeX), y: Math.round(edgeY) }),
+          staticHighlight,
+        }));
+      }
+    } else {
+      const dir = step.direction || 'top';
+      const offsets = {
+        top: { fx: rect.x + rect.width / 2, fy: rect.y - 52, tx: rect.x + rect.width / 2, ty: rect.y - 10 },
+        bottom: { fx: rect.x + rect.width / 2, fy: rect.y + rect.height + 52, tx: rect.x + rect.width / 2, ty: rect.y + rect.height + 10 },
+        left: { fx: rect.x - 52, fy: rect.y + rect.height / 2, tx: rect.x - 10, ty: rect.y + rect.height / 2 },
+        right: { fx: rect.x + rect.width + 52, fy: rect.y + rect.height / 2, tx: rect.x + rect.width + 10, ty: rect.y + rect.height / 2 },
+        center: { fx: rect.x + rect.width / 2, fy: rect.y - 44, tx: rect.x + rect.width / 2, ty: rect.y - 8 },
+      };
+      const pt = offsets[dir] || offsets.top;
+      items.push(Object.freeze({
+        id: `ann-arrow-${step.id}`,
+        kind: 'arrow',
+        ephemeral: true,
+        stepId: step.id,
+        stepNumber,
+        targetCardId: step.targetCardId,
+        direction: dir,
+        from: Object.freeze({ x: Math.round(pt.fx), y: Math.round(pt.fy) }),
+        to: Object.freeze({ x: Math.round(pt.tx), y: Math.round(pt.ty) }),
+        staticHighlight,
+      }));
+    }
+  }
+
+  // 3. Concise label callout positioned just above the target card
+  items.push(Object.freeze({
+    id: `ann-label-${step.id}`,
+    kind: 'label',
+    ephemeral: true,
+    stepId: step.id,
+    stepNumber,
+    totalSteps: total,
+    badge: CANVAS_ANSWER_BRIEFING_COPY.stepBadge(stepNumber, total),
+    targetCardId: step.targetCardId,
+    label: step.label,
+    note: step.note || '',
+    askLabel: CANVAS_ANSWER_BRIEFING_COPY.askAction,
+    at: Object.freeze({ x: Math.round(rect.x), y: Math.round(rect.y - 12) }),
+    staticHighlight,
+  }));
+
+  return Object.freeze(items);
+}
+
+/**
+ * Pure idle state factory (zero annotations, zero glide).
+ */
+export function createIdleBriefingFlowState() {
+  return Object.freeze({
+    status: 'idle',
+    answerId: null,
+    threadId: null,
+    steps: Object.freeze([]),
+    activeIndex: -1,
+    originCamera: null,
+    glide: null,
+    annotations: Object.freeze([]),
+    reducedMotion: false,
+    interruptedBy: null,
+    canJumpBack: false,
+  });
+}
+
+function resolveGeometryFromMap(cardGeometries, cardId) {
+  if (!cardId || !cardGeometries) return null;
+  if (typeof cardGeometries.get === 'function') return cardGeometries.get(cardId) || null;
+  return Object.hasOwn(cardGeometries, cardId) ? cardGeometries[cardId] : null;
+}
+
+/**
+ * Starts a briefing flow from an answer's normalized steps, capturing originCamera once for JUMPBACK.
+ */
+export function startBriefingFlow({
+  answerId = '',
+  threadId = '',
+  steps = [],
+  stepIndex = 0,
+  originCamera = null,
+  currentCamera = null,
+  cardGeometries = null,
+  safeRect = null,
+  reducedMotion = false,
+  now = 0,
+} = {}) {
+  const list = Array.isArray(steps) ? steps.filter(Boolean) : [];
+  if (!list.length) return { state: createIdleBriefingFlowState(), targetCamera: null, durationMs: 0 };
+
+  const idx = clamp(Number.isInteger(stepIndex) ? stepIndex : 0, 0, list.length - 1);
+  const step = list[idx];
+  const fromCam = cloneCamera(currentCamera) || cloneCamera(originCamera);
+  const savedOrigin = cloneCamera(originCamera) || fromCam;
+  const cardGeo = resolveGeometryFromMap(cardGeometries, step.targetCardId);
+  const targetCamera = cardGeo && safeRect
+    ? computeStepCameraTarget({ cardGeometry: cardGeo, safeRect, currentCamera: fromCam })
+    : fromCam;
+  const durationMs = computeGlideDurationMs({ fromCamera: fromCam, toCamera: targetCamera, reducedMotion });
+  const annotations = buildOnsiteAnnotations(step, {
+    cardGeometry: cardGeo,
+    prevCardGeometry: null,
+    reducedMotion,
+    totalSteps: list.length,
+  });
+
+  const glide = durationMs > 0 && fromCam && targetCamera
+    ? Object.freeze({
+        fromCamera: fromCam,
+        toCamera: targetCamera,
+        startedAt: Number.isFinite(now) ? now : 0,
+        durationMs,
+        progress: 0,
+      })
+    : null;
+
+  const nextState = Object.freeze({
+    status: glide ? 'gliding' : 'active',
+    answerId: String(answerId || ''),
+    threadId: String(threadId || ''),
+    steps: Object.freeze(list.slice()),
+    activeIndex: idx,
+    originCamera: savedOrigin,
+    glide,
+    annotations,
+    reducedMotion: reducedMotion === true,
+    interruptedBy: null,
+    canJumpBack: Boolean(savedOrigin),
+  });
+
+  return { state: nextState, targetCamera, durationMs };
+}
+
+/**
+ * Selects another step inside an active or interrupted briefing flow.
+ * Preserves originCamera so JUMPBACK always returns to the pre-briefing camera.
+ * Replaces ephemeral annotations completely (zero leak).
+ */
+export function selectBriefingFlowStep(flowState, stepIndex, {
+  currentCamera = null,
+  cardGeometries = null,
+  safeRect = null,
+  reducedMotion = flowState?.reducedMotion === true,
+  now = 0,
+} = {}) {
+  if (!flowState || !Array.isArray(flowState.steps) || flowState.steps.length === 0) {
+    return { state: createIdleBriefingFlowState(), targetCamera: null, durationMs: 0 };
+  }
+  const idx = clamp(Number.isInteger(stepIndex) ? stepIndex : 0, 0, flowState.steps.length - 1);
+  const step = flowState.steps[idx];
+  const prevStep = flowState.activeIndex >= 0 && flowState.activeIndex !== idx
+    ? flowState.steps[flowState.activeIndex]
+    : null;
+  const fromCam = cloneCamera(currentCamera) || cloneCamera(flowState.glide?.toCamera) || cloneCamera(flowState.originCamera);
+  const cardGeo = resolveGeometryFromMap(cardGeometries, step.targetCardId);
+  const prevCardGeo = prevStep ? resolveGeometryFromMap(cardGeometries, prevStep.targetCardId) : null;
+  const targetCamera = cardGeo && safeRect
+    ? computeStepCameraTarget({ cardGeometry: cardGeo, safeRect, currentCamera: fromCam })
+    : fromCam;
+  const durationMs = computeGlideDurationMs({ fromCamera: fromCam, toCamera: targetCamera, reducedMotion });
+  const annotations = buildOnsiteAnnotations(step, {
+    cardGeometry: cardGeo,
+    prevCardGeometry: prevCardGeo,
+    reducedMotion,
+    totalSteps: flowState.steps.length,
+  });
+
+  const glide = durationMs > 0 && fromCam && targetCamera
+    ? Object.freeze({
+        fromCamera: fromCam,
+        toCamera: targetCamera,
+        startedAt: Number.isFinite(now) ? now : 0,
+        durationMs,
+        progress: 0,
+      })
+    : null;
+
+  const nextState = Object.freeze({
+    ...flowState,
+    status: glide ? 'gliding' : 'active',
+    activeIndex: idx,
+    glide,
+    annotations,
+    reducedMotion: reducedMotion === true,
+    interruptedBy: null,
+    canJumpBack: Boolean(flowState.originCamera),
+  });
+
+  return { state: nextState, targetCamera, durationMs };
+}
+
+/**
+ * Advances an active camera glide at timestamp `now`.
+ */
+export function tickBriefingGlide(flowState, now) {
+  if (!flowState || flowState.status !== 'gliding' || !flowState.glide) {
+    return { state: flowState || createIdleBriefingFlowState(), camera: null, done: true };
+  }
+  const { fromCamera, toCamera, startedAt, durationMs } = flowState.glide;
+  const elapsed = Math.max(0, (Number.isFinite(now) ? now : startedAt) - startedAt);
+  const progress = durationMs > 0 ? clamp(elapsed / durationMs, 0, 1) : 1;
+  const camera = interpolateBriefingCamera(fromCamera, toCamera, progress);
+  if (progress >= 1) {
+    return {
+      state: Object.freeze({ ...flowState, status: 'active', glide: null }),
+      camera: toCamera,
+      done: true,
+    };
+  }
+  return {
+    state: Object.freeze({
+      ...flowState,
+      glide: Object.freeze({ ...flowState.glide, progress }),
+    }),
+    camera,
+    done: false,
+  };
+}
+
+/**
+ * Immediately interrupts briefing glide and clears all ephemeral annotations on user wheel/pointer/Esc.
+ * Preserves originCamera for JUMPBACK unless reason === 'escape' with close semantics.
+ */
+export function interruptBriefingFlow(flowState, { reason = 'pointer' } = {}) {
+  if (!flowState || flowState.status === 'idle') {
+    return { state: createIdleBriefingFlowState(), interrupted: false, clearedAnnotations: 0 };
+  }
+  const clearedAnnotations = Array.isArray(flowState.annotations) ? flowState.annotations.length : 0;
+  if (reason === 'escape') {
+    return {
+      state: Object.freeze({
+        ...createIdleBriefingFlowState(),
+        originCamera: flowState.originCamera,
+        interruptedBy: 'escape',
+        canJumpBack: Boolean(flowState.originCamera),
+      }),
+      interrupted: true,
+      clearedAnnotations,
+    };
+  }
+  return {
+    state: Object.freeze({
+      ...flowState,
+      status: 'interrupted',
+      glide: null,
+      annotations: Object.freeze([]),
+      interruptedBy: String(reason || 'pointer'),
+      canJumpBack: Boolean(flowState.originCamera),
+    }),
+    interrupted: true,
+    clearedAnnotations,
+  };
+}
+
+/**
+ * JUMPBACK: restores originCamera, clears all ephemeral annotations (0 leftover), returns to idle.
+ */
+export function jumpBackBriefingFlow(flowState) {
+  const restoreCamera = cloneCamera(flowState?.originCamera);
+  const clearedAnnotations = Array.isArray(flowState?.annotations) ? flowState.annotations.length : 0;
+  return {
+    state: createIdleBriefingFlowState(),
+    restoreCamera,
+    clearedAnnotations,
+  };
+}
+
+/**
+ * Closes briefing cleanly with zero leftover annotations; optionally restores originCamera.
+ */
+export function closeBriefingFlow(flowState, { restoreOrigin = false } = {}) {
+  const restoreCamera = restoreOrigin === true ? cloneCamera(flowState?.originCamera) : null;
+  const clearedAnnotations = Array.isArray(flowState?.annotations) ? flowState.annotations.length : 0;
+  return {
+    state: createIdleBriefingFlowState(),
+    restoreCamera,
+    clearedAnnotations,
+  };
+}
+
+/**
+ * Builds the one-line follow-up composer draft citing the selected briefing step and card (P8, P12).
+ */
+export function buildFollowUpAskDraft({
+  step,
+  cardTitle = '',
+  existingDraft = '',
+} = {}) {
+  if (!step || typeof step !== 'object') return null;
+  const stepNumber = Number.isInteger(step.stepNumber) && step.stepNumber > 0 ? step.stepNumber : 1;
+  const label = cleanText(cardTitle || step.cardTitle || step.label, 48)
+    || CANVAS_ANSWER_BRIEFING_COPY.defaultStepLabel(stepNumber);
+  const note = cleanText(step.note, 48);
+  const prefix = CANVAS_ANSWER_BRIEFING_COPY.askPromptPrefix(stepNumber, label, note);
+  const prev = String(existingDraft ?? '').trimEnd();
+  const mergedDraft = prev ? `${prev}\n${prefix}` : prefix;
+  return Object.freeze({
+    text: prefix,
+    mergedDraft,
+    quoteContext: Object.freeze({
+      stepId: String(step.id || ''),
+      stepNumber,
+      targetCardId: String(step.targetCardId || ''),
+      label,
+      note,
+    }),
+  });
+}
+
+/**
+ * Pure geometry invariance check (Desk Principles 1 & 4): returns mismatches if any card moved by > 0px.
+ */
+export function diffCardGeometries(beforeMap, afterMap) {
+  const diffs = [];
+  const entries = typeof beforeMap?.entries === 'function'
+    ? [...beforeMap.entries()]
+    : Object.entries(beforeMap || {});
+  for (const [id, before] of entries) {
+    const after = typeof afterMap?.get === 'function' ? afterMap.get(id) : afterMap?.[id];
+    if (!before || !after) continue;
+    const dx = Math.abs((after.x ?? 0) - (before.x ?? 0));
+    const dy = Math.abs((after.y ?? 0) - (before.y ?? 0));
+    const dw = Math.abs((after.width ?? 0) - (before.width ?? 0));
+    const dh = Math.abs((after.height ?? 0) - (before.height ?? 0));
+    if (dx > 0 || dy > 0 || dw > 0 || dh > 0) {
+      diffs.push({ id, dx, dy, dw, dh });
+    }
+  }
+  return diffs;
+}

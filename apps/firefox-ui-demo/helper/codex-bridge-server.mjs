@@ -1694,6 +1694,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_ZOOM_CONTENT_LANDMARKS === 'on' ? { zoomContentLandmarks: true } : {}),
         // S11 (EGDESK_PROGRESSIVE_DISCLOSURE, default off): progressive disclosure of advanced tools (workspace tools, engine selector, ontology map, diagnostics/debug) behind usage milestones and a minimal Dock menu escape hatch.
         ...(process.env.EGDESK_PROGRESSIVE_DISCLOSURE === 'on' ? { progressiveDisclosure: true } : {}),
+        // W10 (EGDESK_CANVAS_ANSWER_BRIEFING, default off): spatial answer briefing step chips under chat answers with ephemeral canvas on-site annotations, interruptible glide, JUMPBACK return, and one-line follow-up ask.
+        ...(process.env.EGDESK_CANVAS_ANSWER_BRIEFING === 'on' ? { canvasAnswerBriefing: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

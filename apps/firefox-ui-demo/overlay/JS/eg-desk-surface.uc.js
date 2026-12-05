@@ -15808,6 +15808,7 @@
         if (typeof syncAgentOnsitePresenceActive === 'function') syncAgentOnsitePresenceActive(); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
         if (typeof syncAmbientDeskChromeActive === 'function') syncAmbientDeskChromeActive(); // EGDESK_AMBIENT_DESK_CHROME (default off)
         if (typeof syncZoomContentLandmarksActive === 'function') syncZoomContentLandmarksActive(); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
+        if (typeof syncCanvasAnswerBriefingActive === 'function') syncCanvasAnswerBriefingActive(); // EGDESK_CANVAS_ANSWER_BRIEFING (default off)
       }
     } catch {}
     return {};
@@ -18124,6 +18125,650 @@
     return on || state.codex?.progressiveDisclosureUi !== undefined ? { progressiveDisclosureUi: on } : {};
   }
   // EGD-DESIGN-V9-PROGRESSIVEDISCLOSURE-JS-END
+  // EGD-DESIGN-V9-CANVASBRIEFING-JS-BEGIN (W10; flag EGDESK_CANVAS_ANSWER_BRIEFING, capability canvasAnswerBriefing, default off):
+  // Spatial answer briefing step chips under multi-card chat answers, ephemeral world-space canvas on-site annotations
+  // (box, arrow, label), smooth 200-400ms camera glide (instant + static highlight under reduced-motion), immediate
+  // interruption on user wheel/pointer/Escape with 0 leftover annotations, JUMPBACK origin camera restore, and one-line
+  // follow-up ask prefill into the open chat composer. Never mutates card coordinates or size (Desk Principles 1 and 4).
+  const CANVAS_ANSWER_BRIEFING_ROOT_CLASS = 'egd-canvas-answer-briefing';
+  let canvasAnswerBriefingCap = false;
+  let canvasAnswerBriefingMod = null;
+  let canvasAnswerBriefingFlow = null;
+  let canvasAnswerBriefingRaf = 0;
+  let canvasAnswerBriefingListenersBound = false;
+  let canvasAnswerBriefingLookObserver = null;
+  let canvasAnswerBriefingLastLook = null;
+  let canvasAnswerBriefingUnloadBound = false;
+
+  function canvasAnswerBriefingModule() {
+    if (canvasAnswerBriefingMod) return canvasAnswerBriefingMod;
+    try {
+      canvasAnswerBriefingMod = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBriefingFlow.sys.mjs');
+    } catch (error) {
+      console.warn(TAG, 'canvasAnswerBriefing', error);
+    }
+    return canvasAnswerBriefingMod;
+  }
+
+  function canvasAnswerBriefingOn() {
+    return canvasAnswerBriefingCap === true
+      && typeof designVirtualWatch !== 'undefined'
+      && designVirtualWatch?.isOn?.() === true;
+  }
+
+  function canvasAnswerBriefingReducedMotion() {
+    try {
+      if (typeof prefersReducedMotion === 'function') return prefersReducedMotion() === true;
+    } catch {}
+    return document?.documentElement?.getAttribute?.('data-egd-motion') === 'reduce';
+  }
+
+  function canvasAnswerBriefingCancelGlide() {
+    if (canvasAnswerBriefingRaf) {
+      try { window.cancelAnimationFrame?.(canvasAnswerBriefingRaf); } catch {}
+      canvasAnswerBriefingRaf = 0;
+    }
+  }
+
+  function canvasAnswerBriefingClearLayer() {
+    try {
+      const mod = canvasAnswerBriefingMod;
+      const layerId = mod?.CANVAS_ANSWER_BRIEFING_LAYER_ID || 'egd-briefing-onsite-layer';
+      const existing = document?.getElementById?.(layerId);
+      if (existing?.remove) existing.remove();
+    } catch {}
+  }
+
+  function canvasAnswerBriefingSyncRootFlowAttr() {
+    const root = document?.documentElement;
+    if (!root) return;
+    const mod = canvasAnswerBriefingMod;
+    const attr = mod?.CANVAS_ANSWER_BRIEFING_ACTIVE_ATTR || 'data-egd-briefing-flow';
+    const flow = canvasAnswerBriefingFlow;
+    if (canvasAnswerBriefingOn() && flow && flow.status && flow.status !== 'idle') {
+      const val = flow.reducedMotion ? 'reduced' : flow.status;
+      if (root.getAttribute?.(attr) !== val) root.setAttribute?.(attr, val);
+    } else if (root.hasAttribute?.(attr)) {
+      root.removeAttribute?.(attr);
+    }
+  }
+
+  function canvasAnswerBriefingSyncChipStates() {
+    try {
+      if (typeof document?.querySelectorAll !== 'function') return;
+      const flow = canvasAnswerBriefingFlow;
+      const activeAnswer = flow && flow.status !== 'idle' ? flow.answerId : null;
+      const activeStepId = flow && (flow.status === 'active' || flow.status === 'gliding') && flow.steps?.[flow.activeIndex]
+        ? flow.steps[flow.activeIndex].id
+        : null;
+      for (const row of document.querySelectorAll('.egd-canvas-briefing-row')) {
+        const sameAnswer = activeAnswer && row.dataset?.answerId === activeAnswer;
+        row.dataset.briefingState = sameAnswer ? flow.status : 'idle';
+        for (const btn of row.querySelectorAll('.egd-canvas-briefing-chip')) {
+          const pressed = Boolean(sameAnswer && activeStepId && btn.dataset?.stepId === activeStepId);
+          btn.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+        }
+        const askBtn = row.querySelector('[data-testid="canvas-briefing-ask"]');
+        if (askBtn) askBtn.hidden = !(sameAnswer && activeStepId);
+        const backBtn = row.querySelector('[data-testid="canvas-briefing-jumpback"]');
+        if (backBtn) backBtn.hidden = !(sameAnswer && flow?.canJumpBack);
+        const closeBtn = row.querySelector('[data-testid="canvas-briefing-close"]');
+        if (closeBtn) closeBtn.hidden = !sameAnswer;
+      }
+    } catch {}
+  }
+
+  function canvasAnswerBriefingIsUiTarget(target) {
+    if (!target || typeof target.closest !== 'function') return false;
+    return Boolean(
+      target.closest('.egd-canvas-briefing-row')
+      || target.closest('#egd-briefing-onsite-layer')
+      || target.closest('[data-testid="canvas-view-return"]'),
+    );
+  }
+
+  function canvasAnswerBriefingOnWheel(ev) {
+    if (!canvasAnswerBriefingFlow || (canvasAnswerBriefingFlow.status !== 'gliding' && canvasAnswerBriefingFlow.status !== 'active')) return;
+    if (canvasAnswerBriefingIsUiTarget(ev?.target)) return;
+    canvasAnswerBriefingInterrupt('wheel');
+  }
+
+  function canvasAnswerBriefingOnPointerDown(ev) {
+    if (!canvasAnswerBriefingFlow || (canvasAnswerBriefingFlow.status !== 'gliding' && canvasAnswerBriefingFlow.status !== 'active')) return;
+    if (canvasAnswerBriefingIsUiTarget(ev?.target)) return;
+    canvasAnswerBriefingInterrupt('pointer');
+  }
+
+  function canvasAnswerBriefingOnKeyDown(ev) {
+    if (!canvasAnswerBriefingFlow || (canvasAnswerBriefingFlow.status !== 'gliding' && canvasAnswerBriefingFlow.status !== 'active')) return;
+    if (!ev || ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
+    canvasAnswerBriefingInterrupt('escape');
+  }
+
+  function canvasAnswerBriefingSyncListeners(active) {
+    if (typeof window?.addEventListener !== 'function') return;
+    if (active && !canvasAnswerBriefingListenersBound) {
+      window.addEventListener('wheel', canvasAnswerBriefingOnWheel, { capture: true, passive: true });
+      window.addEventListener('pointerdown', canvasAnswerBriefingOnPointerDown, true);
+      window.addEventListener('keydown', canvasAnswerBriefingOnKeyDown, true);
+      canvasAnswerBriefingListenersBound = true;
+    } else if (!active && canvasAnswerBriefingListenersBound) {
+      window.removeEventListener?.('wheel', canvasAnswerBriefingOnWheel, true);
+      window.removeEventListener?.('pointerdown', canvasAnswerBriefingOnPointerDown, true);
+      window.removeEventListener?.('keydown', canvasAnswerBriefingOnKeyDown, true);
+      canvasAnswerBriefingListenersBound = false;
+    }
+    if (active && !canvasAnswerBriefingUnloadBound) {
+      window.addEventListener('unload', canvasAnswerBriefingTeardown, { once: true });
+      canvasAnswerBriefingUnloadBound = true;
+    } else if (!active && canvasAnswerBriefingUnloadBound && !canvasAnswerBriefingCap) {
+      window.removeEventListener?.('unload', canvasAnswerBriefingTeardown);
+      canvasAnswerBriefingUnloadBound = false;
+    }
+  }
+
+  function canvasAnswerBriefingCardKind(card) {
+    if (card?.classList?.contains?.('egd-browser-card')) return 'browser';
+    if (card?.classList?.contains?.('egd-file-card')) return 'file';
+    if (card?.classList?.contains?.('egd-memo-card')) return 'memo';
+    if (card?.classList?.contains?.('egd-chat-card')) return 'chat';
+    if (card?.classList?.contains?.('egd-terminal-card')) return 'terminal';
+    return 'card';
+  }
+
+  function canvasAnswerBriefingCollectCards() {
+    const layer = document?.getElementById?.('egd-canvas-layer');
+    if (!layer || typeof layer.querySelectorAll !== 'function') return [];
+    const out = [];
+    for (const card of layer.querySelectorAll(':scope > .egd-canvas-card')) {
+      if (!card?.id || card.isConnected === false || card.hidden || card.dataset?.closeState) continue;
+      let geometry = null;
+      try {
+        const g = typeof persistentEntityGeometry === 'function' ? persistentEntityGeometry(card) : null;
+        if (g && Number.isFinite(g.x) && Number.isFinite(g.y) && g.width > 0 && g.height > 0) {
+          geometry = { x: g.x, y: g.y, width: g.width, height: g.height };
+        }
+      } catch {}
+      let title = '';
+      try {
+        title = typeof minimapEntityTitle === 'function' ? String(minimapEntityTitle(card) || '') : '';
+      } catch {}
+      if (!title) {
+        title = String(card.dataset?.title || card.querySelector?.('.egd-card-title, .egd-window-title')?.textContent || card.id);
+      }
+      out.push({
+        id: card.id,
+        kind: canvasAnswerBriefingCardKind(card),
+        title,
+        sourceId: card.dataset?.sourceId || card._sourceRef?.sourceId || '',
+        artifactId: card.dataset?.artifactId || '',
+        path: card.dataset?.filePath || card._filePath || '',
+        geometry,
+      });
+    }
+    return out;
+  }
+
+  function canvasAnswerBriefingGeometryMap(cards) {
+    const map = new Map();
+    for (const card of cards || []) {
+      if (card?.id && card.geometry) map.set(card.id, { ...card.geometry });
+    }
+    return map;
+  }
+
+  function canvasAnswerBriefingAskStep(step, threadId) {
+    if (!canvasAnswerBriefingOn() || !step) return null;
+    const mod = canvasAnswerBriefingModule();
+    if (!mod) return null;
+    const resolvedThreadId = threadId || canvasAnswerBriefingFlow?.threadId || state.codex?.activeThreadId || '';
+    const existingDraft = resolvedThreadId && typeof getCodexThreadDraft === 'function'
+      ? getCodexThreadDraft(state.codex, resolvedThreadId)
+      : '';
+    const draft = mod.buildFollowUpAskDraft({ step, cardTitle: step.cardTitle || step.label, existingDraft });
+    if (!draft) return null;
+    try {
+      const bridge = state.codexBridge;
+      if (bridge && typeof bridge.setDraft === 'function') {
+        bridge.setDraft(draft.mergedDraft, resolvedThreadId || undefined);
+      }
+      const focusComposer = () => {
+        try {
+          const inputs = Array.from(document?.querySelectorAll?.('.egd-codex-input') || []);
+          const composer = inputs.find(input => (!resolvedThreadId || input.dataset?.threadId === resolvedThreadId) && !input.disabled)
+            || inputs.find(input => !input.disabled)
+            || null;
+          if (!composer) return;
+          if (typeof composer.value === 'string' && !composer.value) composer.value = draft.mergedDraft;
+          composer.focus?.({ preventScroll: true });
+          composer.setSelectionRange?.(composer.value.length, composer.value.length);
+        } catch {}
+      };
+      if (typeof window?.requestAnimationFrame === 'function') window.requestAnimationFrame(focusComposer);
+      else focusComposer();
+    } catch {}
+    return draft;
+  }
+
+  function canvasAnswerBriefingRenderLayer(flowState) {
+    canvasAnswerBriefingClearLayer();
+    if (!canvasAnswerBriefingOn() || !flowState || !Array.isArray(flowState.annotations) || flowState.annotations.length === 0) {
+      return null;
+    }
+    const mod = canvasAnswerBriefingModule();
+    const canvasLayer = document?.getElementById?.('egd-canvas-layer');
+    if (!mod || !canvasLayer) return null;
+    const copy = mod.CANVAS_ANSWER_BRIEFING_COPY;
+    const host = el('div', {
+      id: mod.CANVAS_ANSWER_BRIEFING_LAYER_ID,
+      class: 'egd-briefing-onsite-layer',
+      role: 'region',
+      'aria-label': copy.annotationLayerLabel,
+      data: {
+        testid: 'briefing-onsite-layer',
+        answerId: flowState.answerId || '',
+        reducedMotion: flowState.reducedMotion ? 'true' : 'false',
+      },
+    });
+    const activeStep = flowState.steps?.[flowState.activeIndex] || null;
+    for (const ann of flowState.annotations) {
+      if (ann.kind === 'box' && ann.rect) {
+        const box = el('div', {
+          class: 'egd-briefing-ann-box',
+          'aria-hidden': 'true',
+          data: {
+            testid: 'briefing-ann-box',
+            stepId: ann.stepId,
+            targetCardId: ann.targetCardId,
+            staticHighlight: ann.staticHighlight ? 'true' : 'false',
+          },
+        });
+        box.style.left = `${Math.round(ann.rect.x)}px`;
+        box.style.top = `${Math.round(ann.rect.y)}px`;
+        box.style.width = `${Math.round(ann.rect.width)}px`;
+        box.style.height = `${Math.round(ann.rect.height)}px`;
+        host.appendChild(box);
+      } else if (ann.kind === 'arrow' && ann.from && ann.to) {
+        const minX = Math.min(ann.from.x, ann.to.x) - 12;
+        const minY = Math.min(ann.from.y, ann.to.y) - 12;
+        const w = Math.max(24, Math.abs(ann.to.x - ann.from.x) + 24);
+        const h = Math.max(24, Math.abs(ann.to.y - ann.from.y) + 24);
+        const x1 = ann.from.x - minX, y1 = ann.from.y - minY;
+        const x2 = ann.to.x - minX, y2 = ann.to.y - minY;
+        const angle = Math.atan2(y2 - y1, x2 - x1);
+        const headLen = 9;
+        const p1x = Math.round(x2 - headLen * Math.cos(angle - Math.PI / 6));
+        const p1y = Math.round(y2 - headLen * Math.sin(angle - Math.PI / 6));
+        const p2x = Math.round(x2 - headLen * Math.cos(angle + Math.PI / 6));
+        const p2y = Math.round(y2 - headLen * Math.sin(angle + Math.PI / 6));
+        const makeSvg = typeof svgEl === 'function'
+          ? svgEl
+          : (tag, attrs = {}) => {
+            const node = document.createElementNS ? document.createElementNS('http://www.w3.org/2000/svg', tag) : el(tag, attrs);
+            for (const [k, v] of Object.entries(attrs)) if (v != null) node.setAttribute?.(k, String(v));
+            return node;
+          };
+        const svg = makeSvg('svg', {
+          class: 'egd-briefing-ann-arrow',
+          width: String(Math.round(w)),
+          height: String(Math.round(h)),
+          viewBox: `0 0 ${Math.round(w)} ${Math.round(h)}`,
+          'aria-hidden': 'true',
+          'data-testid': 'briefing-ann-arrow',
+          'data-direction': ann.direction || 'top',
+          'data-static-highlight': ann.staticHighlight ? 'true' : 'false',
+        });
+        svg.style.left = `${Math.round(minX)}px`;
+        svg.style.top = `${Math.round(minY)}px`;
+        svg.appendChild(makeSvg('line', { x1: String(Math.round(x1)), y1: String(Math.round(y1)), x2: String(Math.round(x2)), y2: String(Math.round(y2)), stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' }));
+        svg.appendChild(makeSvg('polygon', { points: `${Math.round(x2)},${Math.round(y2)} ${p1x},${p1y} ${p2x},${p2y}`, fill: 'currentColor' }));
+        host.appendChild(svg);
+      } else if (ann.kind === 'label' && ann.at) {
+        const askBtn = el('button', {
+          type: 'button',
+          class: 'egd-briefing-ann-ask',
+          'aria-label': copy.askAria(ann.label),
+          data: { testid: 'briefing-ann-ask', stepId: ann.stepId, targetCardId: ann.targetCardId },
+          onclick: ev => {
+            ev?.preventDefault?.();
+            ev?.stopPropagation?.();
+            canvasAnswerBriefingAskStep(activeStep || { id: ann.stepId, stepNumber: ann.stepNumber, targetCardId: ann.targetCardId, label: ann.label, note: ann.note }, flowState.threadId);
+          },
+        }, copy.askAction);
+        const backBtn = flowState.canJumpBack ? el('button', {
+          type: 'button',
+          class: 'egd-briefing-ann-jumpback',
+          title: copy.jumpBackTitle,
+          'aria-label': copy.jumpBackTitle,
+          data: { testid: 'briefing-ann-jumpback' },
+          onclick: ev => {
+            ev?.preventDefault?.();
+            ev?.stopPropagation?.();
+            canvasAnswerBriefingJumpBack();
+          },
+        }, copy.jumpBackLabel) : null;
+        const closeBtn = el('button', {
+          type: 'button',
+          class: 'egd-briefing-ann-close',
+          title: copy.closeTitle,
+          'aria-label': copy.closeTitle,
+          data: { testid: 'briefing-ann-close' },
+          onclick: ev => {
+            ev?.preventDefault?.();
+            ev?.stopPropagation?.();
+            canvasAnswerBriefingClose();
+          },
+        }, copy.closeLabel);
+        const callout = el('div', {
+          class: 'egd-briefing-ann-label',
+          role: 'group',
+          'aria-label': copy.stepAria(ann.stepNumber, ann.totalSteps, ann.label),
+          data: {
+            testid: 'briefing-ann-label',
+            stepId: ann.stepId,
+            targetCardId: ann.targetCardId,
+            staticHighlight: ann.staticHighlight ? 'true' : 'false',
+          },
+        },
+        el('span', { class: 'egd-briefing-ann-badge' }, ann.badge),
+        el('span', { class: 'egd-briefing-ann-text' }, ann.label),
+        ann.note ? el('span', { class: 'egd-briefing-ann-note' }, ann.note) : null,
+        askBtn,
+        backBtn,
+        closeBtn);
+        callout.style.left = `${Math.round(ann.at.x)}px`;
+        callout.style.top = `${Math.round(ann.at.y)}px`;
+        host.appendChild(callout);
+      }
+    }
+    canvasLayer.appendChild(host);
+    return host;
+  }
+
+  function canvasAnswerBriefingSelectStep(extracted, thread, stepIndex) {
+    if (!canvasAnswerBriefingOn() || !extracted?.steps?.length) return null;
+    const mod = canvasAnswerBriefingModule();
+    if (!mod) return null;
+    canvasAnswerBriefingCancelGlide();
+
+    const cards = canvasAnswerBriefingCollectCards();
+    const cardGeometries = canvasAnswerBriefingGeometryMap(cards);
+    const currentCamera = {
+      pan: { x: state.panTarget?.x ?? state.pan?.x ?? 0, y: state.panTarget?.y ?? state.pan?.y ?? 0 },
+      zoom: Number.isFinite(state.zoomTarget) ? state.zoomTarget : (Number.isFinite(state.zoom) ? state.zoom : 1),
+    };
+    const safeRect = typeof safeViewportRect === 'function'
+      ? safeViewportRect()
+      : { left: 120, top: 64, right: (window?.innerWidth || 1280) - 24, bottom: (window?.innerHeight || 760) - 64, width: (window?.innerWidth || 1280) - 144, height: (window?.innerHeight || 760) - 128 };
+    const reducedMotion = canvasAnswerBriefingReducedMotion();
+    const now = typeof performance?.now === 'function' ? performance.now() : Date.now();
+    const sameFlow = canvasAnswerBriefingFlow
+      && canvasAnswerBriefingFlow.status !== 'idle'
+      && canvasAnswerBriefingFlow.answerId === extracted.answerId;
+
+    if (!sameFlow) {
+      try { state.rememberCanvasReturnView?.({ jump: true }); } catch {}
+    }
+
+    const transition = sameFlow
+      ? mod.selectBriefingFlowStep(canvasAnswerBriefingFlow, stepIndex, {
+        currentCamera,
+        cardGeometries,
+        safeRect,
+        reducedMotion,
+        now,
+      })
+      : mod.startBriefingFlow({
+        answerId: extracted.answerId,
+        threadId: thread?.id || extracted.conversationId || '',
+        steps: extracted.steps,
+        stepIndex,
+        originCamera: currentCamera,
+        currentCamera,
+        cardGeometries,
+        safeRect,
+        reducedMotion,
+        now,
+      });
+
+    canvasAnswerBriefingFlow = transition.state;
+    canvasAnswerBriefingRenderLayer(canvasAnswerBriefingFlow);
+    canvasAnswerBriefingSyncListeners(true);
+    canvasAnswerBriefingSyncRootFlowAttr();
+    canvasAnswerBriefingSyncChipStates();
+
+    if (transition.targetCamera) {
+      if (reducedMotion || transition.durationMs <= 0 || typeof window?.requestAnimationFrame !== 'function') {
+        state.setCanvasViewportTarget?.(transition.targetCamera, { immediate: true });
+      } else {
+        const tick = ts => {
+          canvasAnswerBriefingRaf = 0;
+          if (!canvasAnswerBriefingOn() || canvasAnswerBriefingFlow?.status !== 'gliding') return;
+          const stepFrame = mod.tickBriefingGlide(canvasAnswerBriefingFlow, Number.isFinite(ts) ? ts : Date.now());
+          canvasAnswerBriefingFlow = stepFrame.state;
+          if (stepFrame.camera) state.setCanvasViewportTarget?.(stepFrame.camera, { immediate: true });
+          if (!stepFrame.done) {
+            canvasAnswerBriefingRaf = window.requestAnimationFrame(tick);
+          } else {
+            canvasAnswerBriefingSyncRootFlowAttr();
+          }
+        };
+        canvasAnswerBriefingRaf = window.requestAnimationFrame(tick);
+      }
+    }
+    return canvasAnswerBriefingFlow;
+  }
+
+  function canvasAnswerBriefingInterrupt(reason = 'pointer') {
+    canvasAnswerBriefingCancelGlide();
+    const mod = canvasAnswerBriefingMod || canvasAnswerBriefingModule();
+    if (!mod || !canvasAnswerBriefingFlow || canvasAnswerBriefingFlow.status === 'idle') {
+      canvasAnswerBriefingClearLayer();
+      canvasAnswerBriefingSyncListeners(false);
+      canvasAnswerBriefingSyncRootFlowAttr();
+      return null;
+    }
+    const res = mod.interruptBriefingFlow(canvasAnswerBriefingFlow, { reason });
+    canvasAnswerBriefingFlow = res.state;
+    canvasAnswerBriefingClearLayer();
+    canvasAnswerBriefingSyncListeners(false);
+    canvasAnswerBriefingSyncRootFlowAttr();
+    canvasAnswerBriefingSyncChipStates();
+    return res;
+  }
+
+  function canvasAnswerBriefingJumpBack() {
+    canvasAnswerBriefingCancelGlide();
+    const mod = canvasAnswerBriefingMod || canvasAnswerBriefingModule();
+    if (!mod || !canvasAnswerBriefingFlow) {
+      canvasAnswerBriefingClearLayer();
+      canvasAnswerBriefingSyncListeners(false);
+      return null;
+    }
+    const res = mod.jumpBackBriefingFlow(canvasAnswerBriefingFlow);
+    canvasAnswerBriefingFlow = res.state;
+    canvasAnswerBriefingClearLayer();
+    canvasAnswerBriefingSyncListeners(false);
+    canvasAnswerBriefingSyncRootFlowAttr();
+    canvasAnswerBriefingSyncChipStates();
+    if (res.restoreCamera) {
+      state.setCanvasViewportTarget?.(res.restoreCamera, { immediate: canvasAnswerBriefingReducedMotion() });
+    }
+    return res;
+  }
+
+  function canvasAnswerBriefingClose({ restoreOrigin = false } = {}) {
+    canvasAnswerBriefingCancelGlide();
+    const mod = canvasAnswerBriefingMod || canvasAnswerBriefingModule();
+    const res = mod && canvasAnswerBriefingFlow
+      ? mod.closeBriefingFlow(canvasAnswerBriefingFlow, { restoreOrigin })
+      : { state: mod?.createIdleBriefingFlowState?.() || null, restoreCamera: null, clearedAnnotations: 0 };
+    canvasAnswerBriefingFlow = res.state;
+    canvasAnswerBriefingClearLayer();
+    canvasAnswerBriefingSyncListeners(false);
+    canvasAnswerBriefingSyncRootFlowAttr();
+    canvasAnswerBriefingSyncChipStates();
+    if (res.restoreCamera) {
+      state.setCanvasViewportTarget?.(res.restoreCamera, { immediate: canvasAnswerBriefingReducedMotion() });
+    }
+    return res;
+  }
+
+  function canvasAnswerBriefingPlaceChips(messageStack, activeThread, message, meta) {
+    if (!canvasAnswerBriefingOn() || !messageStack || !message) return null;
+    const mod = canvasAnswerBriefingModule();
+    if (!mod) return null;
+    const extracted = mod.extractBriefingSteps({ message, cards: canvasAnswerBriefingCollectCards() });
+    if (!extracted || !extracted.steps.length) return null;
+    const copy = mod.CANVAS_ANSWER_BRIEFING_COPY;
+    const flow = canvasAnswerBriefingFlow;
+    const sameAnswer = Boolean(flow && flow.status !== 'idle' && flow.answerId === extracted.answerId);
+    const activeStep = sameAnswer && (flow.status === 'active' || flow.status === 'gliding')
+      ? flow.steps?.[flow.activeIndex] || null
+      : null;
+
+    const chips = extracted.steps.map(step => el('button', {
+      type: 'button',
+      class: 'egd-canvas-briefing-chip',
+      'aria-pressed': activeStep?.id === step.id ? 'true' : 'false',
+      'aria-label': copy.stepAria(step.stepNumber, extracted.steps.length, step.label),
+      title: step.note || step.cardTitle,
+      data: {
+        testid: 'canvas-briefing-step',
+        stepId: step.id,
+        stepIndex: String(step.stepIndex),
+        targetCardId: step.targetCardId,
+        annotationType: step.annotationType,
+      },
+      onclick: ev => {
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+        canvasAnswerBriefingSelectStep(extracted, activeThread, step.stepIndex);
+      },
+    },
+    el('span', { class: 'egd-canvas-briefing-step-num', 'aria-hidden': 'true' }, String(step.stepNumber)),
+    el('span', { class: 'egd-canvas-briefing-step-label' }, step.label)));
+
+    const askBtn = el('button', {
+      type: 'button',
+      class: 'egd-canvas-briefing-action egd-canvas-briefing-ask',
+      hidden: activeStep ? null : 'true',
+      'aria-label': copy.askAria(activeStep?.label || extracted.steps[0].label),
+      data: { testid: 'canvas-briefing-ask', answerId: extracted.answerId },
+      onclick: ev => {
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+        const curStep = (canvasAnswerBriefingFlow?.answerId === extracted.answerId
+          ? canvasAnswerBriefingFlow.steps?.[canvasAnswerBriefingFlow.activeIndex]
+          : null) || extracted.steps[0];
+        canvasAnswerBriefingAskStep(curStep, activeThread?.id || extracted.conversationId);
+      },
+    }, copy.askAction);
+
+    const jumpBackBtn = el('button', {
+      type: 'button',
+      class: 'egd-canvas-briefing-action egd-canvas-briefing-jumpback',
+      hidden: sameAnswer && flow?.canJumpBack ? null : 'true',
+      title: copy.jumpBackTitle,
+      'aria-label': copy.jumpBackTitle,
+      data: { testid: 'canvas-briefing-jumpback', answerId: extracted.answerId },
+      onclick: ev => {
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+        canvasAnswerBriefingJumpBack();
+      },
+    }, copy.jumpBackLabel);
+
+    const closeBtn = el('button', {
+      type: 'button',
+      class: 'egd-canvas-briefing-action egd-canvas-briefing-close',
+      hidden: sameAnswer ? null : 'true',
+      title: copy.closeTitle,
+      'aria-label': copy.closeTitle,
+      data: { testid: 'canvas-briefing-close', answerId: extracted.answerId },
+      onclick: ev => {
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+        canvasAnswerBriefingClose();
+      },
+    }, copy.closeLabel);
+
+    const row = el('div', {
+      class: 'egd-canvas-briefing-row',
+      role: 'group',
+      'aria-label': copy.rowLabel,
+      data: {
+        testid: 'canvas-briefing-steps',
+        answerId: extracted.answerId,
+        briefingState: sameAnswer ? flow.status : 'idle',
+      },
+    }, ...chips, askBtn, jumpBackBtn, closeBtn);
+
+    const anchor = meta?.parentNode === messageStack ? meta : null;
+    messageStack.insertBefore(row, anchor);
+    return row;
+  }
+
+  function canvasAnswerBriefingSyncLookObserver(enabled) {
+    if (!enabled) {
+      if (canvasAnswerBriefingLookObserver) {
+        try { canvasAnswerBriefingLookObserver.disconnect(); } catch {}
+        canvasAnswerBriefingLookObserver = null;
+      }
+      canvasAnswerBriefingLastLook = null;
+      return;
+    }
+    canvasAnswerBriefingLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    if (canvasAnswerBriefingLookObserver) return;
+    const MO = window?.MutationObserver || globalThis.MutationObserver;
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      canvasAnswerBriefingLookObserver = new MO(() => {
+        const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+        if (nextLook === canvasAnswerBriefingLastLook) return;
+        canvasAnswerBriefingLastLook = nextLook;
+        syncCanvasAnswerBriefingActive();
+      });
+      canvasAnswerBriefingLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch {
+      canvasAnswerBriefingLookObserver = null;
+    }
+  }
+
+  function syncCanvasAnswerBriefingActive() {
+    const active = canvasAnswerBriefingOn();
+    const mod = active || canvasAnswerBriefingMod ? canvasAnswerBriefingModule() : null;
+    if (active && mod) {
+      mod.applyCanvasAnswerBriefingClass(document?.documentElement, true);
+      canvasAnswerBriefingSyncRootFlowAttr();
+    } else {
+      canvasAnswerBriefingCancelGlide();
+      canvasAnswerBriefingClearLayer();
+      canvasAnswerBriefingSyncListeners(false);
+      canvasAnswerBriefingFlow = mod?.createIdleBriefingFlowState?.() || null;
+      if (document?.documentElement?.classList?.contains?.(CANVAS_ANSWER_BRIEFING_ROOT_CLASS)) {
+        if (mod) mod.applyCanvasAnswerBriefingClass(document.documentElement, false);
+        else document.documentElement.classList.remove(CANVAS_ANSWER_BRIEFING_ROOT_CLASS);
+      }
+      canvasAnswerBriefingSyncRootFlowAttr();
+    }
+    return active;
+  }
+
+  function canvasAnswerBriefingTeardown() {
+    canvasAnswerBriefingCap = false;
+    canvasAnswerBriefingSyncLookObserver(false);
+    syncCanvasAnswerBriefingActive();
+  }
+
+  function bridgeCanvasAnswerBriefingField(bridgeState) {
+    const on = bridgeState?.capabilities?.canvasAnswerBriefing === true;
+    canvasAnswerBriefingCap = on;
+    canvasAnswerBriefingSyncLookObserver(on);
+    syncCanvasAnswerBriefingActive();
+    return on || state.codex?.canvasAnswerBriefingUi !== undefined ? { canvasAnswerBriefingUi: on } : {};
+  }
+  // EGD-DESIGN-V9-CANVASBRIEFING-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -20715,6 +21360,7 @@
             if (typeof memoByTalkPlace === 'function') memoByTalkPlace(codex, activeThread, message, messageStack, receiptBlock, answerFold?.parentNode === messageStack ? answerFold : (messageLine?.parentNode === messageStack ? messageLine : null), meta?.parentNode === messageStack ? meta : null); // EGDESK_MEMO_BY_TALK (default off): a read of codex.memoTalkUi only
             if (briefingRequest) messageStack.insertBefore(briefingRequest, meta?.parentNode === messageStack ? meta : null);
             if (typeof joinAnswerChipRow === 'function') joinAnswerChipRow(messageStack, resultRow, briefingControl || briefingRequest); // lane n-v9-chips: look on only
+            if (typeof canvasAnswerBriefingPlaceChips === 'function') canvasAnswerBriefingPlaceChips(messageStack, activeThread, message, meta); // EGDESK_CANVAS_ANSWER_BRIEFING (default off)
             // CHAT-03: the @이름 chips sit right under the bubble, '스레드로 보냄' just above the time.
             if (mentionRow) messageStack.insertBefore(mentionRow, messageLine.nextSibling);
             if (sentChip) messageStack.insertBefore(sentChip, meta);
@@ -23116,6 +23762,7 @@
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key
           ...(typeof bridgeProgressiveDisclosureField === 'function' ? bridgeProgressiveDisclosureField(bridgeState) : {}), // EGDESK_PROGRESSIVE_DISCLOSURE (default off): no key
+          ...(typeof bridgeCanvasAnswerBriefingField === 'function' ? bridgeCanvasAnswerBriefingField(bridgeState) : {}), // EGDESK_CANVAS_ANSWER_BRIEFING (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -25692,6 +26339,7 @@
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key
           ...(typeof bridgeProgressiveDisclosureField === 'function' ? bridgeProgressiveDisclosureField(bridgeState) : {}), // EGDESK_PROGRESSIVE_DISCLOSURE (default off): no key
+          ...(typeof bridgeCanvasAnswerBriefingField === 'function' ? bridgeCanvasAnswerBriefingField(bridgeState) : {}), // EGDESK_CANVAS_ANSWER_BRIEFING (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key

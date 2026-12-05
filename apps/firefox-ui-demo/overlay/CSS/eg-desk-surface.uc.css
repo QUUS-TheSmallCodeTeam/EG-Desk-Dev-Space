@@ -14282,6 +14282,235 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-FLAG-END EGDESK_PROGRESSIVE_DISCLOSURE */
 
+/* EGD-FLAG-BEGIN EGDESK_CANVAS_ANSWER_BRIEFING */
+/* W10 (flag EGDESK_CANVAS_ANSWER_BRIEFING, root class egd-canvas-answer-briefing, default off):
+   Spatial Answer Briefing step chips under chat answers and ephemeral world-space canvas
+   on-site annotations (box, arrow, callout label with one-line follow-up ask and JUMPBACK).
+   Tokens only: no hardcoded color or opacity literals, no backdrop-filter, no virtual look tokens. */
+:root.egd-canvas-answer-briefing {
+  --egd-briefing-dur: 160ms;
+  --egd-briefing-ease: cubic-bezier(.2, .8, .2, 1);
+  --egd-briefing-accent: var(--egd-primary);
+  --egd-briefing-accent-line: color-mix(in srgb, var(--egd-primary) 78%, transparent);
+  --egd-briefing-accent-wash: color-mix(in srgb, var(--egd-primary) 10%, transparent);
+  --egd-briefing-accent-halo: color-mix(in srgb, var(--egd-primary) 22%, transparent);
+  --egd-briefing-chip-bg: var(--egd-surface-elevated);
+  --egd-briefing-chip-bg-hover: color-mix(in srgb, var(--egd-on-surface) 6%, var(--egd-surface-elevated));
+  --egd-briefing-chip-bg-active: color-mix(in srgb, var(--egd-primary) 14%, var(--egd-surface-elevated));
+  --egd-briefing-chip-border: var(--egd-outline-variant);
+  --egd-briefing-chip-border-active: var(--egd-primary);
+  --egd-briefing-ink: var(--egd-on-surface);
+  --egd-briefing-ink-muted: var(--egd-on-surface-variant);
+  --egd-briefing-surface: var(--egd-surface-elevated);
+}
+
+:root.egd-canvas-answer-briefing .egd-canvas-briefing-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+:root.egd-canvas-answer-briefing .egd-canvas-briefing-chip,
+:root.egd-canvas-answer-briefing .egd-canvas-briefing-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 2px 9px;
+  border: 1px solid var(--egd-briefing-chip-border);
+  border-radius: 999px;
+  background: var(--egd-briefing-chip-bg);
+  color: var(--egd-briefing-ink);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background-color var(--egd-briefing-dur) var(--egd-briefing-ease),
+    border-color var(--egd-briefing-dur) var(--egd-briefing-ease),
+    color var(--egd-briefing-dur) var(--egd-briefing-ease);
+}
+
+:root.egd-canvas-answer-briefing .egd-canvas-briefing-chip:hover,
+:root.egd-canvas-answer-briefing .egd-canvas-briefing-action:hover {
+  background: var(--egd-briefing-chip-bg-hover);
+  border-color: var(--egd-outline);
+}
+
+:root.egd-canvas-answer-briefing .egd-canvas-briefing-chip[aria-pressed="true"] {
+  background: var(--egd-briefing-chip-bg-active);
+  border-color: var(--egd-briefing-chip-border-active);
+  font-weight: 600;
+}
+
+:root.egd-canvas-answer-briefing .egd-canvas-briefing-chip:focus-visible,
+:root.egd-canvas-answer-briefing .egd-canvas-briefing-action:focus-visible,
+:root.egd-canvas-answer-briefing .egd-briefing-ann-ask:focus-visible,
+:root.egd-canvas-answer-briefing .egd-briefing-ann-jumpback:focus-visible,
+:root.egd-canvas-answer-briefing .egd-briefing-ann-close:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+
+:root.egd-canvas-answer-briefing .egd-canvas-briefing-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--egd-briefing-accent-wash);
+  color: var(--egd-briefing-ink);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+:root.egd-canvas-answer-briefing .egd-canvas-briefing-action {
+  color: var(--egd-briefing-ink-muted);
+}
+
+:root.egd-canvas-answer-briefing .egd-canvas-briefing-ask {
+  color: var(--egd-briefing-ink);
+  border-color: var(--egd-outline);
+}
+
+/* Ephemeral world-space on-site annotation overlay (non-blocking, zero card mutation) */
+:root.egd-canvas-answer-briefing #egd-briefing-onsite-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 9990;
+}
+
+:root.egd-canvas-answer-briefing .egd-briefing-ann-box {
+  position: absolute;
+  box-sizing: border-box;
+  border: calc(2px / var(--egd-camera-zoom, 1)) solid var(--egd-briefing-accent-line);
+  border-radius: calc(12px / var(--egd-camera-zoom, 1));
+  background: var(--egd-briefing-accent-wash);
+  box-shadow: 0 0 0 calc(4px / var(--egd-camera-zoom, 1)) var(--egd-briefing-accent-halo);
+  pointer-events: none;
+  transition: border-color var(--egd-briefing-dur) var(--egd-briefing-ease),
+    box-shadow var(--egd-briefing-dur) var(--egd-briefing-ease);
+}
+
+:root.egd-canvas-answer-briefing .egd-briefing-ann-box[data-static-highlight="true"] {
+  box-shadow: 0 0 0 calc(3px / var(--egd-camera-zoom, 1)) var(--egd-briefing-accent-line);
+  transition: none;
+}
+
+:root.egd-canvas-answer-briefing .egd-briefing-ann-arrow {
+  position: absolute;
+  overflow: visible;
+  color: var(--egd-briefing-accent);
+  pointer-events: none;
+}
+
+:root.egd-canvas-answer-briefing .egd-briefing-ann-label {
+  position: absolute;
+  transform: translateY(-100%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 420px;
+  padding: 5px 10px;
+  border: 1px solid var(--egd-briefing-accent-line);
+  border-radius: 10px;
+  background: var(--egd-briefing-surface);
+  color: var(--egd-briefing-ink);
+  box-shadow: var(--egd-chrome-shadow);
+  font-size: 12px;
+  line-height: 1.35;
+  pointer-events: auto;
+  white-space: nowrap;
+}
+
+:root.egd-canvas-answer-briefing .egd-briefing-ann-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--egd-briefing-accent-wash);
+  color: var(--egd-briefing-ink);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+:root.egd-canvas-answer-briefing .egd-briefing-ann-text {
+  font-weight: 600;
+  color: var(--egd-briefing-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root.egd-canvas-answer-briefing .egd-briefing-ann-note {
+  color: var(--egd-briefing-ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 180px;
+}
+
+:root.egd-canvas-answer-briefing .egd-briefing-ann-ask,
+:root.egd-canvas-answer-briefing .egd-briefing-ann-jumpback,
+:root.egd-canvas-answer-briefing .egd-briefing-ann-close {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 1px 8px;
+  border: 1px solid var(--egd-briefing-chip-border);
+  border-radius: 999px;
+  background: var(--egd-briefing-chip-bg);
+  color: var(--egd-briefing-ink);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--egd-briefing-dur) var(--egd-briefing-ease),
+    border-color var(--egd-briefing-dur) var(--egd-briefing-ease);
+}
+
+:root.egd-canvas-answer-briefing .egd-briefing-ann-ask:hover,
+:root.egd-canvas-answer-briefing .egd-briefing-ann-jumpback:hover,
+:root.egd-canvas-answer-briefing .egd-briefing-ann-close:hover {
+  background: var(--egd-briefing-chip-bg-hover);
+  border-color: var(--egd-outline);
+}
+
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-canvas-answer-briefing {
+    --egd-briefing-chip-border: var(--egd-outline);
+    --egd-briefing-chip-border-active: var(--egd-on-surface);
+    --egd-briefing-accent-line: var(--egd-on-surface);
+    --egd-briefing-ink-muted: var(--egd-on-surface);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root.egd-canvas-answer-briefing .egd-canvas-briefing-chip,
+  :root.egd-canvas-answer-briefing .egd-canvas-briefing-action,
+  :root.egd-canvas-answer-briefing .egd-briefing-ann-box,
+  :root.egd-canvas-answer-briefing .egd-briefing-ann-ask,
+  :root.egd-canvas-answer-briefing .egd-briefing-ann-jumpback,
+  :root.egd-canvas-answer-briefing .egd-briefing-ann-close {
+    transition: none;
+  }
+}
+
+:root.egd-canvas-answer-briefing[data-egd-motion="reduce"] .egd-canvas-briefing-chip,
+:root.egd-canvas-answer-briefing[data-egd-motion="reduce"] .egd-canvas-briefing-action,
+:root.egd-canvas-answer-briefing[data-egd-motion="reduce"] .egd-briefing-ann-box,
+:root.egd-canvas-answer-briefing[data-egd-motion="reduce"] .egd-briefing-ann-ask,
+:root.egd-canvas-answer-briefing[data-egd-motion="reduce"] .egd-briefing-ann-jumpback,
+:root.egd-canvas-answer-briefing[data-egd-motion="reduce"] .egd-briefing-ann-close {
+  transition: none;
+}
+/* EGD-FLAG-END EGDESK_CANVAS_ANSWER_BRIEFING */
+
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
    over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is
