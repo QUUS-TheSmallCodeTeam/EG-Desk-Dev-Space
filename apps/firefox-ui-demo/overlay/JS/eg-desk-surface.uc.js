@@ -25964,6 +25964,7 @@
   let perfZoomCompositeLastLook = null;
   let perfZoomCompositeUnloadBound = false;
   let perfZoomCompositeViewport = null;
+  let perfZoomCompositeLayer = null;
   let perfZoomCompositeAnimating = false;
   let perfZoomCompositeFramePending = false;
   let perfZoomCompositeReleaseFrame = 0;
@@ -25987,7 +25988,7 @@
   }
   function perfZoomCompositeZoomValue(zoom, step) {
     if (!Number.isFinite(zoom) || zoom <= 0) return zoom;
-    return Number(Math.pow(PERF_ZOOM_COMPOSITE_STEP, step).toFixed(4));
+    return PERF_ZOOM_COMPOSITE_STEP ** step;
   }
   function perfZoomCompositeRelease(immediate) {
     if (perfZoomCompositeReleaseFrame) {
@@ -26008,7 +26009,7 @@
   }
   // Called once per glide frame, just before apply(); `settled` is true on the last frame.
   function perfZoomCompositeFrame(viewport, settled) {
-    if (!perfZoomCompositeOn() || !viewport) return;
+    if (!perfZoomCompositeOn() || !viewport || document.hidden) return;
     perfZoomCompositeViewport = viewport;
     if (settled) {
       const wasAnimating = perfZoomCompositeAnimating;
@@ -26055,10 +26056,32 @@
   }
   function perfZoomCompositeLabel(layer, scale) {
     if (!perfZoomCompositeAnimating) return false;
+    perfZoomCompositeLayer = layer;
     perfZoomCompositeWrite(layer, '--egd-board-label-scale', String(perfZoomCompositeZoomValue(scale, perfZoomCompositeZoomStep(scale))));
     return true;
   }
+  // Visibility changes may suspend the next animation frame indefinitely.
+  function perfZoomCompositeStop() {
+    if (perfZoomCompositeAnimating && perfZoomCompositeViewport) {
+      const style = perfZoomCompositeViewport.style;
+      style.setProperty('--egd-camera-pan-x', state.pan.x + 'px');
+      style.setProperty('--egd-camera-pan-y', state.pan.y + 'px');
+      style.setProperty('--egd-camera-zoom', String(state.zoom));
+      style.setProperty('--egd-wood-opacity', String(Math.max(0, Math.min(1, (state.zoom * 100 - 2) / 10))));
+      perfZoomCompositeLayer?.style.setProperty('--egd-board-label-scale', String(SurfaceState.boardRegionLabelScale(state.zoom).scale));
+    }
+    perfZoomCompositeAnimating = false;
+    perfZoomCompositeFramePending = false;
+    perfZoomCompositeRelease(true);
+    perfZoomCompositeViewport = null;
+    perfZoomCompositeLayer = null;
+  }
+  function perfZoomCompositeVisibility() {
+    if (document.hidden) perfZoomCompositeStop();
+  }
   function perfZoomCompositeOnUnload() {
+    perfZoomCompositeStop();
+    document.removeEventListener('visibilitychange', perfZoomCompositeVisibility);
     perfZoomCompositeUnloadBound = false;
     perfZoomCompositeSyncLookObserver(false);
   }
@@ -26101,14 +26124,13 @@
     if (!root) return active;
     try {
       if (active) {
+        if (!perfZoomCompositeEverActive) document.addEventListener('visibilitychange', perfZoomCompositeVisibility);
         perfZoomCompositeEverActive = true;
         if (!root.classList.contains(PERF_ZOOM_COMPOSITE_ROOT_CLASS)) root.classList.add(PERF_ZOOM_COMPOSITE_ROOT_CLASS);
       } else {
-        perfZoomCompositeAnimating = false;
-        perfZoomCompositeFramePending = false;
-        perfZoomCompositeRelease(true);
+        perfZoomCompositeStop();
+        document.removeEventListener('visibilitychange', perfZoomCompositeVisibility);
         root.classList.remove(PERF_ZOOM_COMPOSITE_ROOT_CLASS);
-        perfZoomCompositeViewport = null;
         perfZoomCompositeEverActive = false;
       }
     } catch { /* display only */ }
