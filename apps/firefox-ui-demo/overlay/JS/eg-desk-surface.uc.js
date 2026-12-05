@@ -1199,6 +1199,7 @@
       },
       beforeRender() {
         if (disposed) return;
+        if (body._drawerIsPaused?.()) return; // DRAWER-REUSE
         restoring = true;
         textareas = new Map(inputsOf(listNow()).map(input => [input.dataset.focusKey, {
           start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection,
@@ -27708,9 +27709,9 @@
         deferredCodex = codex;
         return;
       }
-      if (typeof drawerPaused !== 'undefined' && drawerPaused) { drawerDirty = true; return; } // DRAWER-REUSE
       taskAnswerReveal.beforeRender();
       membrainLastCodex = codex; // after the pinned prologue (composition defer, reveal), so a deferred render records its own codex
+      if (typeof drawerPaused !== 'undefined' && drawerPaused) { drawerDirty = true; return; } // DRAWER-REUSE
       const quietMemory = typeof memoryQuiet === 'function' && memoryQuiet(codex);
       if (quietMemory) codexBridge.closeMemoryEvidence?.(body);
       membrainLiveDrawn = new Set();
@@ -29863,6 +29864,7 @@
   // DRAWER-REUSE-BEGIN
     if (typeof drawerReuseOn === 'function' && drawerReuseOn() && mode === 'hud') {
       body._drawerBridge = codexBridge;
+      body._drawerIsPaused = () => drawerPaused;
       body._drawerPause = closing => {
         // The baseline creates a fresh seen map after a real close, not a fullscreen cover.
         if (closing) waitingAskSeen.clear();
@@ -29895,7 +29897,7 @@
   // DRAWER-REUSE-END
     unsubscribe = codexBridge.subscribe(render)
     body._codexCleanup = () => {
-      if (body._drawerPause) { delete body._drawerPause; delete body._drawerResume; delete body._drawerInvalidate; delete body._drawerDisable; delete body._drawerBridge; } // DRAWER-REUSE
+      if (body._drawerPause) { delete body._drawerPause; delete body._drawerResume; delete body._drawerInvalidate; delete body._drawerDisable; delete body._drawerIsPaused; delete body._drawerBridge; } // DRAWER-REUSE
       codexBridge.closeMemoryEvidence?.(body);
       unsubscribe?.();
       body._codexManualSendOwner?.release?.();
