@@ -38,7 +38,7 @@ try {
 }
 
 const BASE_COMMIT = 'aa7d942b7f90776c3d97b03a59cd1dc38688568c'
-const CANDIDATE_COMMIT = process.env.EGDESK_S10_UI_FIX_COMMIT || '0000000000000000000000000000000000000000'
+const CANDIDATE_COMMIT = process.env.EGDESK_S10_UI_FIX_COMMIT || '5a778c32b89f38f1400eda2bc76997927f334c29'
 
 function gitShow(ref, relPath) {
   return execFileSync('git', ['show', `${ref}:${path.posix.join(APP_REL, relPath)}`], {
