@@ -173,7 +173,8 @@ test('(a) 0.174 DynamicToolCallResponse anyOf union and ThreadDeleteParams optio
       fingerprint: () => 'a'.repeat(64), deleteProbe: () => null, steerProbe: () => null });
     const version = '0.174.0-alpha.17';
     const native = inspect(version);
-    assert.deepEqual([native.schemaMatch, native.dynamicTools, native.readerReadOnly, native.qaReadOnly], [true, true, true, false]);
+    assert.deepEqual([native.schemaMatch, native.dynamicTools, native.readerReadOnly, native.qaReadOnly], [true, true, true, true]);
+    assert.equal(inspect(version, { ...proof, qaContract: false }).qaReadOnly, false);
     assert.equal(inspect(version, null).schemaMatch, false);
     assert.equal(inspect('0.174.0-alpha.18').schemaMatch, false);
   } finally {
