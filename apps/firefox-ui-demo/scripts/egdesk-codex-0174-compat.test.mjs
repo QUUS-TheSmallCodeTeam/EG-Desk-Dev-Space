@@ -38,7 +38,7 @@ const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const FIXTURE_0171 = path.join(APP_DIR, 'scripts', 'real-engine', 'fixtures', 'native-schema-0.171.0-alpha.13');
 const FIXTURE_0171_2 = `${FIXTURE_0171}.2`;
 const BASE_COMMIT = '33af9273e445cad74d58a0331e72634aa516a380';
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = 'ad25082319ab43d4f70816293c828e00daef6700';
 const HEX64 = /^[a-f0-9]{64}$/;
 
 // Verbatim schema fragments from codex-cli 0.174.0-alpha.17 (`codex app-server generate-json-schema --experimental`).
