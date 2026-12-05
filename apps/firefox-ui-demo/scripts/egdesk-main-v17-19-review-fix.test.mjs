@@ -29,7 +29,7 @@ const REPO_ROOT = path.resolve(APP_DIR, '../..');
 
 const BASE_COMMIT = 'b4a3997aa9f0d78a9cf57769afb10e9d44cda35f';
 // Pinned right after the implementation commit (second commit of the two-step flow).
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = '2055b09f289b9f0d10063d34a1385483ed07132d';
 
 const SURFACE_JS_REL = 'overlay/JS/eg-desk-surface.uc.js';
 const surfaceJsSrc = fs.readFileSync(path.join(APP_DIR, SURFACE_JS_REL), 'utf8').replace(/\r\n/g, '\n');
