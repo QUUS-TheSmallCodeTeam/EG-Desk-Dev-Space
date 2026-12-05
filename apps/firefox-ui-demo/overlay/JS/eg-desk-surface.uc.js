@@ -15847,69 +15847,90 @@
     if (typeof closeAgendaSwitcher === 'function') delete closeAgendaSwitcher.cache;
     if (typeof closeDeskHistoryPanel === 'function') delete closeDeskHistoryPanel.cache;
     if (typeof unifiedDebugRenderDrawer === 'function') delete unifiedDebugRenderDrawer.cache;
-    if (!enabled) document.getElementById('egd-hud-body')?._drawerDisable?.();
+    if (typeof document !== 'undefined') {
+      const hud = document.getElementById('egd-hud'), body = document.getElementById('egd-hud-body');
+      if (hud && body) {
+        const hidden = hud.classList?.contains?.('egd-hud-hidden') === true;
+        drawerFocusLock(hud, body, hidden);
+        if (enabled && hidden) body._drawerPause?.();
+        if (!enabled) body._drawerDisable?.();
+      }
+    }
     return {};
   }
-  // Cache no geometry across opens. Only static, positive, axis-aligned transforms
-  // are affine in CSS left; other transforms retain the original frame sampling.
-  function drawerFit(hud) {
-    if (hud.classList.contains('egd-hud-hidden')) return true;
-    let scale = 1;
-    const own = getComputedStyle(hud);
-    if (own.transform && own.transform !== 'none') {
-      const matrix = /^matrix\(([^)]+)\)$/.exec(own.transform)?.[1].split(',').map(Number);
-      if (!matrix || matrix.length !== 6 || matrix[0] !== 1 || matrix[1] !== 0 || matrix[2] !== 0 || matrix[3] !== 1) return false;
+  // The lock belongs to the hidden HUD, not to the current bridge capability.
+  // Preserve author tabindex values; inert covers pointer, Tab and scripted focus.
+  function drawerFocusLock(hud, body, hidden) {
+    if (hidden) {
+      hud._drawerFocus ||= { root: hud.inert, body: body.inert };
+      hud.inert = true; body.inert = true;
+    } else if (hud._drawerFocus) {
+      hud.inert = hud._drawerFocus.root; body.inert = hud._drawerFocus.body;
+      delete hud._drawerFocus;
     }
-    for (let node = hud; node; node = node.parentElement) {
-      const css = node === hud ? own : getComputedStyle(node);
-      if (css.zoom && !['normal', '1', '100%'].includes(String(css.zoom))) return false;
-      if ([css.scale, css.rotate, css.perspective, css.translate].some(value => value && value !== 'none')) return false;
-      if (node !== hud && css.transform && css.transform !== 'none') {
-        const matrix = /^matrix\(([^)]+)\)$/.exec(css.transform)?.[1].split(',').map(Number);
-        if (!matrix || matrix.length !== 6 || matrix.some(v => !Number.isFinite(v)) || matrix[1] || matrix[2] || matrix[0] <= 0 || matrix[3] <= 0) return false;
-        if (node.getAnimations?.().some(animation => animation.playState === 'running')) return false;
-        scale *= matrix[0];
+  }
+  function drawerFit(hud, nativeClamp) {
+    const viewport = window.innerWidth || document.documentElement.clientWidth;
+    if (!viewport) return false;
+    const limit = Math.max(240, viewport - 20);
+    hud.style.maxWidth = limit + 'px';
+    // Capture primitive values, not a live CSSStyleDeclaration. A transform can
+    // start at none and be changed by script between the two native checkpoints.
+    const frame = () => {
+      let scale = 1, tx = 0;
+      const signature = [window.innerWidth];
+      for (let node = hud; node; node = node.parentElement) {
+        const css = getComputedStyle(node);
+        if (css.zoom && !['normal', '1', '100%'].includes(String(css.zoom))) return null;
+        if ([css.scale, css.rotate, css.perspective, css.translate].some(v => v && v !== 'none')) return null;
+        if (node !== hud && node.getAnimations?.().some(a => a.playState === 'running' || a.pending)) return null;
+        const transform = css.transform || 'none'; signature.push(transform);
+        if (transform === 'none') continue;
+        const m = /^matrix\(([^)]+)\)$/.exec(transform)?.[1].split(',').map(Number);
+        if (!m || m.length !== 6 || m.some(v => !Number.isFinite(v)) || m[1] || m[2] || m[0] <= 0 || m[3] <= 0) return null;
+        if (node === hud) { if (m[0] !== 1 || m[3] !== 1) return null; tx = m[4]; }
+        else scale *= m[0];
       }
-    }
-    if (scale !== 1) {
-      if (own.transform && own.transform !== 'none') return false;
+      return { scale, tx, key: signature.join(';') };
+    };
+    const sample = data => {
+      if (!data) return null;
       const viewport = window.innerWidth || document.documentElement.clientWidth;
-      if (!viewport) return false;
       const limit = Math.max(240, viewport - 20);
-      // Establish the baseline's right anchor and width before the one read batch.
-      if (hud.style.left) hud.style.left = '';
-      if (hud.style.right && hud.style.right !== '10px') hud.style.right = '10px';
       if (hud.style.maxWidth !== limit + 'px') hud.style.maxWidth = limit + 'px';
-      const rect = hud.getBoundingClientRect();
       const origin = Number.parseFloat(getComputedStyle(hud).left);
-      if (!Number.isFinite(origin)) return false;
-      const x = cssLeft => rect.left + scale * (cssLeft - origin);
+      if (!Number.isFinite(origin)) return null;
+      const rect = hud.getBoundingClientRect();
+      const x = left => rect.left - data.tx + data.scale * (left - origin);
+      const width = Math.min(rect.width || 396, limit);
       let left = origin;
-      for (let pass = 0; pass < 3; pass++) {
-        const offset = x(left) - left;
-        left = Math.max(10, viewport - Math.min(rect.width || 396, limit) - 10 - offset);
+      return { key: data.key, project() {
+        left = Math.max(10, viewport - width - 10 - (x(left) - left));
         left = Math.max(10, left - Math.max(0, x(left) + rect.width - viewport + 10));
         left += Math.max(0, 10 - x(left));
-      }
-      hud.style.left = left + 'px';
-      hud.style.right = 'auto';
-      return true;
-    }
-    const rect = hud.getBoundingClientRect();
-    const cssLeft = Number.parseFloat(own.left);
-    let tx = 0;
-    try { if (own.transform !== 'none') tx = new DOMMatrixReadOnly(own.transform).e; } catch {}
-    const offset = Number.isFinite(cssLeft) ? rect.left - tx - cssLeft : 0;
-    hud.style.maxWidth = '';
-    hud.style.left = '';
-    hud.style.right = (10 + offset) + 'px';
+        if (hud.style.left !== left + 'px') hud.style.left = left + 'px';
+        if (hud.style.right !== 'auto') hud.style.right = 'auto';
+      } };
+    };
+    let model = sample(frame());
+    if (!model) return false;
+    const tick = () => {
+      if (hud._drawerFitTick !== tick || hud.classList.contains('egd-hud-hidden')) return;
+      const data = frame();
+      if (!data || !model || data.key !== model.key) model = sample(data);
+      if (model) model.project(); else nativeClamp();
+    };
+    hud._drawerFitTick = tick;
+    model.project();
+    window.requestAnimationFrame?.(tick);
+    window.setTimeout(() => { tick(); if (hud._drawerFitTick === tick) delete hud._drawerFitTick; }, 240);
     return true;
   }
   // DRAWER-REUSE-END
   function syncHudViewportFit() {
     const hud = document.getElementById('egd-hud');
     if (!hud) return;
-    if (typeof drawerReuseOn === 'function' && drawerReuseOn() && drawerFit(hud)) return; // DRAWER-REUSE
+    if (hud._drawerFitTick) delete hud._drawerFitTick; // DRAWER-REUSE
     const margin = 10;
     hud.style.maxWidth = '';
     hud.style.left = '';
@@ -15952,6 +15973,7 @@
       }
     };
 
+    if (typeof drawerReuseOn === 'function' && drawerReuseOn() && drawerFit(hud, clamp)) return; // DRAWER-REUSE
     clamp();
     window.requestAnimationFrame?.(clamp);
     window.setTimeout(clamp, 240);
@@ -22865,6 +22887,7 @@
       if (!target && focusKey && typeof document?.querySelector === 'function') {
         try { target = document.querySelector(`[data-focus-key="${String(focusKey).replace(/["\\]/g, '\\$&')}"]`); } catch {}
       }
+      if (target?.closest?.('#egd-hud')?._drawerFocus) target = null; // DRAWER-REUSE
       if (target) { try { target.focus?.(); } catch {} }
     }
     return wasOpen;
@@ -29867,14 +29890,20 @@
       body._drawerIsPaused = () => drawerPaused;
       body._drawerPause = closing => {
         // The baseline creates a fresh seen map after a real close, not a fullscreen cover.
-        if (closing) waitingAskSeen.clear();
-        if (drawerPaused) return;
-        drawerPaused = true;
-        composerObserver?.disconnect();
+        if (!drawerPaused) { drawerPaused = true; composerObserver?.disconnect(); }
+        if (!closing) return;
+        waitingAskSeen.clear();
+        if (state.codex.hudView === 'conversation') drawerDirty = true;
+        codexBridge.closeMemoryEvidence?.(body);
+        body._codexManualSendOwner?.release?.();
+        body._codexManualSendOwner = null;
+        codexBridge.clearTaskAnswers?.();
+        choice.dispose();
+        if (compositionInProgress) { finishBoardComposition?.(); compositionInProgress = false; drawerDirty = true; }
+        deferredCodex = null;
+        pendingMessageScroll = null;
       };
       body._drawerDisable = () => {
-        body.inert = false;
-        delete body._drawerWasInert;
         if (state.hudOpen) body._drawerResume();
       };
       body._drawerInvalidate = () => { drawerDirty = true; };
@@ -35174,7 +35203,8 @@
       state.codex.chatCardEntityId = null;
     }
     if (!appId || (state.hudOpen && state.hudApp === appId)) {
-      if (cached) { body._drawerPause(true); body.inert = true; body._drawerWasInert = true; } // DRAWER-REUSE
+      if (cached) body._drawerPause(true); // DRAWER-REUSE
+      if (typeof drawerFocusLock === 'function' && (drawerReuseOn() || hud._drawerFocus) && body) drawerFocusLock(hud, body, true); // DRAWER-REUSE
       hud.classList.add('egd-hud-hidden');
       state.hudOpen = false;
       state.hudApp = null;
@@ -35184,7 +35214,7 @@
     }
     state.hudOpen = true;
     state.hudApp = appId;
-    if ((cached || body?._drawerWasInert) && body.inert) { body.inert = false; delete body._drawerWasInert; } // DRAWER-REUSE
+    if (hud._drawerFocus && body) drawerFocusLock(hud, body, false); // DRAWER-REUSE
     hud.dataset.app = appId;
     hud.classList.remove('egd-hud-hidden');
     if (!cached || hud.querySelector('.egd-hud-title').textContent !== (appId === 'chat' ? '대화' : appLabel)) // DRAWER-REUSE
@@ -35662,14 +35692,15 @@
   function setHudPresentationHidden(hidden) {
     const hud = document.getElementById('egd-hud');
     if (!hud) return;
+    hud.classList.toggle('egd-hud-hidden', hidden);
   // DRAWER-REUSE-BEGIN
     if (typeof drawerReuseOn === 'function' && state.hudOpen) {
       const body = document.getElementById('egd-hud-body');
-      if (body?._drawerBridge && drawerReuseOn()) { body.inert = hidden; if (hidden) body._drawerPause(); else body._drawerResume(); }
+      if (body && (drawerReuseOn() || hud._drawerFocus)) drawerFocusLock(hud, body, hidden);
+      if (body?._drawerBridge && drawerReuseOn()) { if (hidden) body._drawerPause(); else body._drawerResume(); }
       else if (!hidden) body?._drawerDisable?.();
     }
   // DRAWER-REUSE-END
-    hud.classList.toggle('egd-hud-hidden', hidden);
     // 재표시 경로(카드 풀스크린 해제 등)에서도 도킹 위치 재계산 —
     // 이전 오픈에서 남은 inline left가 stale하면 중앙에 도킹되는 잔존 버그 방지
     if (!hidden) syncHudViewportFit();
