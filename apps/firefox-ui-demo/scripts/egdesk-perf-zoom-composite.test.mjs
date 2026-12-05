@@ -39,7 +39,19 @@ function gitShowApp(commit, rel) {
   return git(['show', `${commit}:${APP_PREFIX}${rel}`]);
 }
 const currentSurface = readCurrent(SURFACE_REL);
-const baseSurface = gitShowApp(BASE_COMMIT, SURFACE_REL);
+let cachedBaseSurface;
+function readBaseSurface() {
+  return cachedBaseSurface ??= gitShowApp(BASE_COMMIT, SURFACE_REL);
+}
+
+// Only wrap reads of git fixtures. Assertion and renderer errors must still fail.
+function gitFixture(t, read) {
+  try { return read(); } catch (err) {
+    if (err?.code !== 'EGUARD') throw err;
+    t.skip('git blocked by test guard (EGUARD)');
+    return null;
+  }
+}
 
 // ---------- the harness: real code text, spy objects ----------
 function v9Block(src) {
@@ -155,8 +167,15 @@ const runScenario = (src, sc, { cap, look = true }) => {
 };
 
 // ---------- 1. off path = base ----------
-test('off: the glide writes exactly what the base commit writes, with no DOM access and no class', () => {
-  for (const sc of SCENARIOS) {
+const LOW_ZOOM_SCENARIOS = [0.01, 0.06123].map(target => ({
+  name: 'wood fade to ' + target, from: { pan: { x: 0, y: 0 }, zoom: 0.12 },
+  to: { panTarget: { x: -33.25, y: 18.375 }, zoomTarget: target },
+}));
+
+test('off: the glide writes exactly what the base commit writes, with no DOM access and no class', t => {
+  const baseSurface = gitFixture(t, readBaseSurface);
+  if (baseSurface === null) return;
+  for (const sc of [...SCENARIOS, ...LOW_ZOOM_SCENARIOS]) {
     const base = runScenario(baseSurface, sc, { cap: undefined });
     for (const variant of [{ cap: undefined }, { cap: false }, { cap: true, look: false }]) {
       const cur = runScenario(currentSurface, sc, variant);
@@ -184,7 +203,7 @@ test('off: capability absent or false adds no state key, builds no observer and 
 test('on: measure all five CSS variables, keep exact transforms and settled values', t => {
   const table = [];
   for (const sc of SCENARIOS) {
-    const base = runScenario(baseSurface, sc, { cap: undefined });
+    const base = runScenario(currentSurface, sc, { cap: false });
     const on = runScenario(currentSurface, sc, { cap: true });
     const baseFrames = framesWithVarWrites(base.log);
     const onFrames = framesWithVarWrites(on.log);
@@ -240,9 +259,9 @@ test('on: the zoom variable only ever holds a step of the log scale while glidin
 });
 
 test('at low zoom the wood fade is stepped in motion but settles at the unrounded opacity and position', () => {
-  for (const target of [0.01, 0.06123]) {
-    const scenario = { from: { pan: { x: 0, y: 0 }, zoom: 0.12 }, to: { panTarget: { x: -33.25, y: 18.375 }, zoomTarget: target } };
-    const base = runScenario(baseSurface, scenario, {});
+  for (const scenario of LOW_ZOOM_SCENARIOS) {
+    const target = scenario.to.zoomTarget;
+    const base = runScenario(currentSurface, scenario, { cap: false });
     const on = runScenario(currentSurface, scenario, { cap: true });
     const fades = varWrites(on.log).filter(e => e.name === '--egd-wood-opacity');
     assert.ok(fades.length > 2);
@@ -381,8 +400,18 @@ const stripJs = src => src
 const stripLines = src => src.split('\n').filter(line => !line.includes(TAG)).join('\n');
 const stripCss = src => src.replace(new RegExp(`\\n/\\* EGD-FLAG-BEGIN ${TAG} \\*/[\\s\\S]*?/\\* EGD-FLAG-END ${TAG} \\*/\\n`, 'g'), '');
 
-test('off path is byte-identical to the base commit once the flag blocks are taken out (git show, pinned commits)', () => {
-  const diff = git(['diff', '--name-only', BASE_COMMIT, CANDIDATE_COMMIT]);
+test('off path is byte-identical to the base commit once the flag blocks are taken out (git show, pinned commits)', t => {
+  const pairs = [[SURFACE_REL, stripJs], [CSS_REL, stripCss], [BRIDGE_REL, stripLines], [CHECK_REL, stripLines]];
+  const fixture = gitFixture(t, () => ({
+    diff: git(['diff', '--name-only', BASE_COMMIT, CANDIDATE_COMMIT]),
+    files: pairs.map(([rel, strip]) => ({
+      rel, strip,
+      base: rel === SURFACE_REL ? readBaseSurface() : gitShowApp(BASE_COMMIT, rel),
+      candidate: gitShowApp(CANDIDATE_COMMIT, rel),
+    })),
+  }));
+  if (fixture === null) return;
+  const { diff } = fixture;
   assert.deepEqual(diff.trim().split('\n').filter(Boolean).sort(), [
     `${APP_PREFIX}${BRIDGE_REL}`,
     `${APP_PREFIX}${CSS_REL}`,
@@ -391,15 +420,12 @@ test('off path is byte-identical to the base commit once the flag blocks are tak
     `${APP_PREFIX}scripts/egdesk-perf-zoom-composite.test.mjs`,
     `${APP_PREFIX}scripts/egdesk-round-m-off-path.test.mjs`,
   ].sort(), 'the pinned runtime candidate contains only this flag and its original two tests');
-  const pairs = [[SURFACE_REL, stripJs], [CSS_REL, stripCss], [BRIDGE_REL, stripLines], [CHECK_REL, stripLines]];
-  for (const [rel, strip] of pairs) {
-    const b = gitShowApp(BASE_COMMIT, rel);
-    const c = gitShowApp(CANDIDATE_COMMIT, rel);
+  for (const { rel, strip, base: b, candidate: c } of fixture.files) {
     assert.ok(!b.includes(TAG) && !b.includes('PERFZOOMCOMPOSITE'), `${rel}: the base has none of the new text`);
     assert.ok(c.includes(TAG), `${rel}: the candidate carries the flag`);
     assert.ok(Buffer.from(strip(c)).equals(Buffer.from(b)), `${rel}: outside the flag text the candidate is byte-identical to ${BASE_COMMIT}`);
   }
-  const cand = gitShowApp(CANDIDATE_COMMIT, SURFACE_REL);
+  const { base: baseSurface, candidate: cand } = fixture.files.find(file => file.rel === SURFACE_REL);
   assert.deepEqual(scopeProblems(cand).problems, []);
   assert.match(cand, /const onCodexChange = \(\) => \{\n {6}refreshDecisionOnTurnEnd\(\);/);
   // run both texts, off, over every scenario: same write log
@@ -415,10 +441,14 @@ test('off path is byte-identical to the base commit once the flag blocks are tak
 import { browser, inspectCanvas } from './egdesk-zoom-cascade.support.mjs';
 test('full-sheet cascade across landmark, craft, rail and focus combinations; measured shadow restarts', { skip: browser ? false : 'set CHROME_BIN to an isolated headless Chromium executable' }, async t => {
   const sc = SCENARIOS[0];
-  const oldCss = gitShowApp('dd56338355a25efa598cc44661c53625b5ae7869', CSS_REL);
-  const old = await inspectCanvas(oldCss, [], true);
+  const fixture = gitFixture(t, () => ({
+    oldCss: gitShowApp('dd56338355a25efa598cc44661c53625b5ae7869', CSS_REL),
+    baseCss: gitShowApp(BASE_COMMIT, CSS_REL), baseSurface: readBaseSurface(),
+  }));
+  if (fixture === null) return;
+  const old = await inspectCanvas(fixture.oldCss, [], true);
   assert.ok(old.failures.some(f => (f.mask & 1) && f.target.includes('egd-semantic-proxy') && f.value.includes('box-shadow')), 'the harness catches the reviewed landmark regression');
-  const off = await inspectCanvas(gitShowApp(BASE_COMMIT, CSS_REL), runScenario(baseSurface, sc, {}).log, false);
+  const off = await inspectCanvas(fixture.baseCss, runScenario(fixture.baseSurface, sc, {}).log, false);
   const on = await inspectCanvas(readCurrent(CSS_REL), runScenario(currentSurface, sc, { cap: true }).log, true);
   assert.ok(on.landmarkRest && off.landmarkRest, 'the original 160 ms landmark rule is exercised');
   assert.deepEqual(on.failures, []);
