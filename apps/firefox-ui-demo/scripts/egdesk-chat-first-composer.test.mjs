@@ -524,7 +524,10 @@ test('W13 runtime: resting composer hides tray behind single aria-expanded toggl
   const hintBar = dom.footer.querySelector('[data-testid="chat-composer-speech-hint"]');
   assert.ok(hintBar, 'speech intent hint appears non-intrusively');
   assert.equal(hintBar.dataset.intentKind, 'attach');
-  assert.equal(hintBar.getAttribute('role'), 'status');
+  assert.equal(hintBar.getAttribute('role'), 'group');
+  const hintText = hintBar.querySelector('.egd-cfc-speech-text');
+  assert.equal(hintText?.getAttribute('role'), 'status');
+  assert.equal(hintText?.getAttribute('aria-live'), 'polite');
   const actionBtn = hintBar.querySelector('[data-testid="chat-composer-hint-action"]');
   assert.ok(actionBtn);
   actionBtn.click();
