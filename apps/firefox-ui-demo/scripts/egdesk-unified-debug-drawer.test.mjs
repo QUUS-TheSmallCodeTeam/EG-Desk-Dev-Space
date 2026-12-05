@@ -187,7 +187,7 @@ function findAll(root, pred, out = []) {
 }
 const byTest = (root, id) => findAll(root, n => n?.dataset?.testid === id);
 
-function createSurfaceRuntime({ virtualOn = true, stateInit = null, resourceSnapshot = null, recoveryList = [] } = {}) {
+function createSurfaceRuntime({ surface = jsSrc, virtualOn = true, stateInit = null, resourceSnapshot = null, recoveryList = [] } = {}) {
   const root = makeFakeEl('html');
   const railRight = makeFakeEl('div', { class: 'egd-rail-right' });
   const rail = makeFakeEl('div', { id: 'egd-desk-rail' }, railRight);
@@ -314,7 +314,7 @@ function createSurfaceRuntime({ virtualOn = true, stateInit = null, resourceSnap
   const spawnOntologyMapCard = () => { ontologySpawned += 1; };
   const openDeskRecoveryEntry = () => { recoveryOpened += 1; };
 
-  const block = extractJsBlock(jsSrc);
+  const block = extractJsBlock(surface);
   const api = new Function(
     'ChromeUtils', 'state', 'document', 'window', 'el', 'designVirtualWatch', 'resourceGadget',
     'recoveryStore', 'deskHistory', 'progressiveDisclosureOnSignal', 'spawnOntologyMapCard',
@@ -979,4 +979,22 @@ test('W11 diagnostic rows classify every string leaf, independent of nesting or 
   const labels = source => Inspector.buildRecoveryBridgeDiagnostics({ diagnostics: { recentErrors: [{ source, message: sentence }] } }).recentErrors[0];
   assert.deepEqual(labels('bridge'), { source: 'bridge', text: 'ETIMEDOUT' });
   assert.deepEqual(labels(sentence), { source: null, text: 'ETIMEDOUT' });
+});
+
+test('W11 nested diagnostic fix leaves the pinned disabled drawer and bridge unchanged', t => {
+  const base = 'da7a8f580306f67f7afacea3f47babac02c8ad40';
+  const fixed = '0745e5381aaf675d1a814da8fff86b62e8d84796';
+  const js = 'overlay/JS/eg-desk-surface.uc.js';
+  try {
+    for (const rel of [js, 'helper/codex-bridge-server.mjs', 'helper/egdesk-real-engine-check.mjs']) {
+      assert.equal(gitShow(fixed, rel), gitShow(base, rel));
+    }
+    for (const ref of [base, fixed]) {
+      const stateInit = { codex: { get error() { throw Error('diagnostics read while off'); } } };
+      const rt = createSurfaceRuntime({ surface: gitShow(ref, js), stateInit });
+      assert.deepEqual(rt.api.bridgeUnifiedDebugDrawerField({ capabilities: {} }), {});
+      assert.equal(rt.api.openUnifiedDebugDrawer({ tab: 'diagnostics' }), false);
+      assert.equal(rt.document.getElementById('egd-unified-debug-drawer'), null);
+    }
+  } catch (error) { if (error?.code === 'EGUARD') return t.skip('git blocked by gate-d'); throw error; }
 });
