@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
-const base = '3752bbbd', candidate = 'a4b3bffe';
+const base = '3752bbbd', candidate = '6116f1c5';
 const surface = 'overlay/JS/eg-desk-surface.uc.js';
 const app = new URL('../', import.meta.url);
 const current = readFileSync(new URL(surface, app), 'utf8');
@@ -29,38 +29,42 @@ test('fixed git revisions: disabling the optional hooks yields byte-identical pr
   }
 }));
 const fitSource = current.slice(current.indexOf('  let drawerReuseEnabled ='), current.indexOf('  function trimLinkMatch'));
-function measureFit(on, width, offset, scale = 1, frames = null) {
+function measureFit(on, width, offset, scale = 1, frames = null, geometry = {}) {
   const tasks = []; let dirty = true, flushes = 0, reads = 0;
   const style = new Proxy({}, { set(o, k, v) { dirty ||= (o[k] ?? '') !== v; o[k] = v; return true; } });
   const measure = () => { if (dirty) { flushes++; dirty = false; } };
-  const w = Math.min(396, width - 20);
+  let w = geometry.width ?? Math.min(396, width - 20), h = geometry.height ?? 580, origin = geometry.origin ?? 0;
+  const tx = geometry.translate ?? 0, samples = [];
+  const visualX = x => origin + (x - origin) * scale + offset + tx;
   const left = () => style.left ? parseFloat(style.left) : width - w - (parseFloat(style.right) || 10);
   const ancestor = { parentElement: null };
-  const hud = { style, parentElement: ancestor, offsetWidth: w, classList: { contains: () => false }, getBoundingClientRect() {
-    reads++; measure(); return { left: left() * scale + offset, right: (left() + w) * scale + offset, width: w * scale };
+  const hud = { style, parentElement: ancestor, get offsetWidth() { return Math.round(w); }, get offsetHeight() { return Math.round(h); }, classList: { contains: () => false }, getBoundingClientRect() {
+    reads++; measure(); samples.push([w, h, origin]); return { left: visualX(left()), right: visualX(left() + w), width: w * scale, height: h * scale };
   } };
   runInNewContext(fitSource + `\ndrawerReuseField({ capabilities: { perfDrawerReuse: on } }); syncHudViewportFit();`, {
-    on, document: { getElementById: () => hud }, getComputedStyle(node) { measure(); if (node === ancestor) return { transform: scale === 1 ? 'none' : `matrix(${scale},0,0,${scale},0,0)` }; return { left: left() + 'px', transform: 'none' }; },
+    on, document: { getElementById: () => hud }, getComputedStyle(node) { measure(); if (node === ancestor) return { transform: scale === 1 && !tx ? 'none' : `matrix(${scale},0,0,${scale},${tx},0)`, transformOrigin: `${origin}px 0px` }; return { left: left() + 'px', width: w + 'px', height: h + 'px', transform: 'none' }; },
     window: { innerWidth: width, requestAnimationFrame: cb => { tasks[0] = cb; }, setTimeout: cb => { tasks[1] = cb; } },
   });
-  const rightEdge = () => (left() + w) * scale + offset;
+  const rightEdge = () => visualX(left() + w);
   const positions = [rightEdge()];
   for (let i = 0; i < 2; i++) {
     if (frames && scale !== frames[i]) { scale = frames[i]; dirty = true; }
+    const change = geometry.frames?.[i];
+    if (change) { w = change.width ?? w; h = change.height ?? h; origin = change.origin ?? origin; dirty = true; }
     tasks[i]?.(); positions.push(rightEdge());
   }
-  return { flushes, reads, positions, left: left() * scale + offset, right: rightEdge() };
+  return { flushes, reads, samples, positions, left: visualX(left()), right: rightEdge() };
 }
 test('layout dirty/read barrier and CSS box read counts across open, animation frame and settled timer', t => {
   for (const width of [1280, 320]) {
     const off = measureFit(false, width, -4), on = measureFit(true, width, -4);
-    assert.equal(on.left, off.left); assert.equal(on.reads, 1); assert.equal(off.reads, 9);
+    assert.equal(on.left, off.left); assert.equal(on.reads, 3); assert.equal(off.reads, 9);
     assert.equal(on.flushes, 2); assert.ok(on.flushes <= off.flushes); t.diagnostic(`${width}px off/on flushes ${off.flushes}/${on.flushes}, box reads ${off.reads}/${on.reads}`);
   }
 });
-test('default aligned right anchor is retained without a corrective write', t => {
+test('default aligned HUD stays within the margin at all three fresh measurements', t => {
   const off = measureFit(false, 1280, 0), on = measureFit(true, 1280, 0);
-  assert.equal(on.right, off.right); assert.equal(on.flushes, 1); assert.equal(on.reads, 1);
+  assert.deepEqual(on.positions, off.positions); assert.equal(on.flushes, 2); assert.equal(on.reads, 3);
   t.diagnostic('aligned box reads off/on ' + off.reads + '/' + on.reads + '; flushes ' + off.flushes + '/' + on.flushes);
 });
 test('one root class action preserves native deliveries, including externally interleaved observers', t => {
@@ -256,4 +260,28 @@ test('review 2.3: a transform starting after open matches native frame and settl
   const off = measureFit(false, 1280, 0, 1, [1.1, 1.25]), on = measureFit(true, 1280, 0, 1, [1.1, 1.25]);
   t.diagnostic('moving right off/on ' + off.right + '/' + on.right + '; reads ' + off.reads + '/' + on.reads + '; flushes ' + off.flushes + '/' + on.flushes);
   assert.deepEqual(on.positions, off.positions); assert.ok(Math.abs(off.right - 1230.31) < 0.02); assert.ok(Math.abs(on.right - off.right) < 0.01);
+});
+
+// These comparisons use the native off path at each of the original three checkpoints.
+test('review 3.1: translated HUD resizes after open without leaking past the right margin', t => {
+  const box = { width: 300, translate: 20, frames: [{ width: 396 }] };
+  const off = measureFit(false, 756, 0, 1, null, box), on = measureFit(true, 756, 0, 1, null, box);
+  t.diagnostic('resized right off/on ' + off.right + '/' + on.right + '; reads ' + off.reads + '/' + on.reads + '; flushes ' + off.flushes + '/' + on.flushes);
+  assert.deepEqual(off.positions, [746, 746, 746]); assert.deepEqual(on.positions, off.positions);
+});
+test('review 3.2: changing only the ancestor transform-origin remeasures the settled HUD', t => {
+  const box = { origin: 30, frames: [null, { origin: 220 }] };
+  const off = measureFit(false, 756, 0, 1.25, null, box), on = measureFit(true, 756, 0, 1.25, null, box);
+  t.diagnostic('origin right off/on ' + off.right + '/' + on.right + '; reads ' + off.reads + '/' + on.reads + '; flushes ' + off.flushes + '/' + on.flushes);
+  assert.deepEqual(on.positions, off.positions);
+});
+
+test('HUD size and origin are never reused, including height-only and subpixel changes', () => {
+  for (const scale of [0.8, 1, 1.25]) {
+    const box = { width: 300, height: 560, origin: 80, translate: -12,
+      frames: [{ height: 591.25 }, { width: 300.375, height: 590.875, origin: 94.5 }] };
+    const off = measureFit(false, 756, 0, scale, null, box), on = measureFit(true, 756, 0, scale, null, box);
+    assert.deepEqual(on.samples, [[300, 560, 80], [300, 591.25, 80], [300.375, 590.875, 94.5]]);
+    for (let i = 0; i < 3; i++) assert.ok(Math.abs(on.positions[i] - off.positions[i]) < 0.000001);
+  }
 });
