@@ -2,7 +2,7 @@
 // The base code is taken out of git (`git archive`) into a temp folder and run on the same inputs as the current code:
 // the decision requests (questions, choices, input), the proposal / job results, the store graph after a confirm and the
 // engine prompts must be the same. Also: the stylesheet before the look's marker, the root class, and the bridge capabilities.
-// Fake decision client, fake engine, throwaway stores only. No real model or engine. Skipped (not failed) without git or the base commit.
+// Fake decision client, fake engine, throwaway stores only. No real model or engine. Git-dependent cases skip only when the test guard blocks git.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -17,18 +17,28 @@ const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir()
 
 // ---- base checkout ----
-let repoRoot = null, baseDir = null, archiveRoot = null, skipReason = null
-try {
-  repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim()
-  execFileSync('git', ['cat-file', '-e', `${BASE_COMMIT}^{commit}`], { cwd: repoRoot })
-  const rel = path.relative(repoRoot, appDir)
-  baseDir = archiveRoot = fs.mkdtempSync(path.join(TMP_ROOT, 'm-off-base.'))
-  const archive = execFileSync('git', ['archive', BASE_COMMIT, path.join(rel, 'helper'), path.join(rel, 'overlay')], { cwd: repoRoot, maxBuffer: 1 << 29 })
-  execFileSync('tar', ['-x', '-C', baseDir], { input: archive })
-  baseDir = path.join(baseDir, rel)
-} catch (error) { skipReason = `git or base commit ${BASE_COMMIT} not available: ${String(error?.message ?? error).split('\n')[0]}` }
+let repoRoot = null, baseDir = null, archiveRoot = null, baseError = null
+function prepareBase() {
+  if (baseError) throw baseError
+  if (baseDir) return
+  try {
+    repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim()
+    execFileSync('git', ['cat-file', '-e', BASE_COMMIT + '^{commit}'], { cwd: repoRoot })
+    const rel = path.relative(repoRoot, appDir)
+    archiveRoot = fs.mkdtempSync(path.join(TMP_ROOT, 'm-off-base.'))
+    const archive = execFileSync('git', ['archive', BASE_COMMIT, path.join(rel, 'helper'), path.join(rel, 'overlay')], { cwd: repoRoot, maxBuffer: 1 << 29 })
+    execFileSync('tar', ['-x', '-C', archiveRoot], { input: archive })
+    baseDir = path.join(archiveRoot, rel)
+  } catch (error) { baseError = error; throw error }
+}
 process.on('exit', () => { try { if (archiveRoot) fs.rmSync(archiveRoot, { recursive: true, force: true }) } catch {} })
-const opts = { skip: skipReason ?? false }
+const withBase = (title, check) => test(title, t => {
+  try { prepareBase() } catch (error) {
+    if (error?.code !== 'EGUARD') throw error
+    t.skip('git is blocked by the test guard'); return
+  }
+  return check(t)
+})
 
 const load = async dir => ({
   ontology: await import(pathToFileURL(path.join(dir, 'helper/egdesk-membrain-ontology.mjs'))),
@@ -128,7 +138,7 @@ const sidesOnce = async () => (sides ??= { base: await load(baseDir), cur: await
 
 for (const [configName, config] of CONFIGS) {
   for (const [offStyle, offFlags] of [['m flags false', M_OFF], ['m flags left out', {}]]) {
-    test(`off path (${configName}; ${offStyle}): ${MESSAGES.length} messages give the same requests, proposals, jobs, graph and prompts as ${BASE_COMMIT}`, opts, async () => {
+    withBase(`off path (${configName}; ${offStyle}): ${MESSAGES.length} messages give the same requests, proposals, jobs, graph and prompts as ${BASE_COMMIT}`, async () => {
       const { base, cur } = await sidesOnce()
       let proposals = 0, requests = 0; const kinds = new Set(), names = new Set()
       for (const [index, message] of MESSAGES.entries()) {
@@ -150,7 +160,7 @@ for (const [configName, config] of CONFIGS) {
   }
 }
 
-test('off path: a round m flag that is not exactly true (function returning "on", 1, undefined) is still off', opts, async () => {
+withBase('off path: a round m flag that is not exactly true (function returning "on", 1, undefined) is still off', async () => {
   const { base, cur } = await sidesOnce()
   const message = MESSAGES.find(item => item.id === 'new-vendor')
   const before = await runSide(base, L_ON, message, 1)
@@ -162,7 +172,7 @@ test('off path: a round m flag that is not exactly true (function returning "on"
   }
 })
 
-test('off path sanity: turning NEW_THING on does change the new-vendor request (the cross test can tell the difference)', opts, async () => {
+withBase('off path sanity: turning NEW_THING on does change the new-vendor request (the cross test can tell the difference)', async () => {
   const { base, cur } = await sidesOnce()
   const message = MESSAGES.find(item => item.id === 'new-vendor')
   const before = await runSide(base, { ...L_ON }, message, 1)
@@ -171,7 +181,7 @@ test('off path sanity: turning NEW_THING on does change the new-vendor request (
 })
 
 // ---- screen: stylesheet and root class ----
-test('screen off: the stylesheet before the look marker is byte-identical to the base', opts, () => {
+withBase('screen off: the stylesheet before the look marker is byte-identical to the base', () => {
   const rel = path.relative(repoRoot, path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css'))
   const baseCss = execGitSyncCached(['show', `${BASE_COMMIT}:${rel}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 }).replace(/\r\n/g, '\n')
   const curCss = fs.readFileSync(path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8').replace(/\r\n/g, '\n')
@@ -217,7 +227,7 @@ const capabilityBlock = text => {
   for (; i < text.length; i++) { if (text[i] === '{') depth++; else if (text[i] === '}' && --depth === 0) break }
   return text.slice(from, i + 1)
 }
-test('bridge: every capability key added after the base sits behind its own condition (the new keys are absent when the flags are off)', opts, () => {
+withBase('bridge: every capability key added after the base sits behind its own condition (the new keys are absent when the flags are off)', () => {
   const rel = path.relative(repoRoot, path.join(appDir, 'helper/codex-bridge-server.mjs'))
   const baseText = execGitSyncCached(['show', `${BASE_COMMIT}:${rel}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 1 << 28 })
   const curText = fs.readFileSync(path.join(appDir, 'helper/codex-bridge-server.mjs'), 'utf8')
@@ -232,7 +242,7 @@ test('bridge: every capability key added after the base sits behind its own cond
   assert.equal(code.filter(line => gapLine.test(line)).length, 1)
   for (const line of code) if (!lookLine.test(line) && !gapLine.test(line)) assert.match(line, /^\.\.\.\(.+\? \{ [A-Za-z]+: true \} : \{\}\),?$/, `conditional spread only: ${line}`)
   assert.ok(code.some(line => lookLine.test(line)))
-  assert.deepEqual(code.filter(line => !lookLine.test(line) && !gapLine.test(line)).map(line => line.match(/\{ ([A-Za-z]+): true \}/)[1]).sort(), ['accentRoleDiscipline', 'agentOnsitePresence', 'ambientDeskChrome', 'boardBindByTalk', 'boardMembershipByTalk', 'boardOpenByTalk', 'boardOpenIcon', 'boardSwitcherCalm', 'canvasAnswerBriefing', 'chatFirstComposer', 'chatSettingsTalk', 'designHeaderOne', 'designLooseGrid', 'designQuietEmpty', 'deskObjectPhysics', 'deskRevealTransition', 'engineWaitStatus', 'firstRunCalmOnboarding', 'focusViewQuietChrome', 'idleQuietPolling', 'jumpBack', 'longWaitLine', 'membrainConflict', 'membrainFactSplit', 'membrainFailLine', 'membrainUnsure', 'memoAskByTalk', 'memoByTalk', 'memoryFlowByTalk', 'memoryQuiet', 'memoryShowByTalk', 'memorySourceLink', 'memoryUsedFacts', 'memoryUsedMark', 'menuInView', 'ontologyHumanMap', 'ontologyLint', 'ontologyLogLink', 'ontologySince', 'ontologyWorldLoop', 'perfDrawerReuse', 'placeObjectOntology', 'procedureByTalk', 'progressiveDisclosure', 'receiptValue', 'reopenClosed', 'runProjectTalk', 'screenMap', 'showByTalk', 'spawnBack', 'stateTokenUnification', 'talkResultsToEngine', 'unifiedDebugDrawer', 'zoomContentLandmarks', 'zoomRailCardClearance', 'zoomTileAndRailCraft']) // talkResultsToEngine (EGDESK_TALK_RESULTS_TO_ENGINE, default off) joins; round n: each conditional capability key belongs to its own default-off flag; runProjectTalk (EGDESK_RUN_PROJECT_BY_TALK, default off) joins at the merge; designHeaderOne (EGDESK_DESIGN_HEADER_ONE, default off) too; procedureByTalk (EGDESK_PROCEDURE_BY_TALK, default off) too; memoryUsedMark (EGDESK_MEMORY_USED_MARK, default off) too; memorySourceLink (EGDESK_MEMORY_SOURCE_LINK, default off, lane MEMSOURCE2) too; deskRevealTransition (EGDESK_DESK_REVEAL_TRANSITION, default off, W1) too; ontologyHumanMap (EGDESK_ONTOLOGY_HUMAN_MAP, default off, W2) too; deskObjectPhysics (EGDESK_DESK_OBJECT_PHYSICS, default off, W3) too; agentOnsitePresence (EGDESK_AGENT_ONSITE_PRESENCE, default off, W4) too; ambientDeskChrome (EGDESK_AMBIENT_DESK_CHROME, default off, W5) too; zoomContentLandmarks (EGDESK_ZOOM_CONTENT_LANDMARKS, default off, W6) too; progressiveDisclosure (EGDESK_PROGRESSIVE_DISCLOSURE, default off, S11) too; ontologyWorldLoop (EGDESK_ONTOLOGY_WORLD_LOOP, default off, W7) too; placeObjectOntology (EGDESK_PLACE_OBJECT_ONTOLOGY, default off, W8) too; stateTokenUnification (EGDESK_STATE_TOKEN_UNIFICATION, default off, W9) too; canvasAnswerBriefing (EGDESK_CANVAS_ANSWER_BRIEFING, default off, W10) too; unifiedDebugDrawer (EGDESK_UNIFIED_DEBUG_DRAWER, default off, W11) too; firstRunCalmOnboarding (EGDESK_FIRST_RUN_CALM_ONBOARDING, default off, W12) too; chatFirstComposer (EGDESK_CHAT_FIRST_COMPOSER, default off, W13) too; focusViewQuietChrome (EGDESK_FOCUS_VIEW_QUIET_CHROME, default off, W14) too; zoomTileAndRailCraft (EGDESK_ZOOM_TILE_AND_RAIL_CRAFT, default off, W15) too; boardSwitcherCalm (EGDESK_BOARD_SWITCHER_CALM, default off) joins (W16); accentRoleDiscipline (EGDESK_ACCENT_ROLE_DISCIPLINE, default off) joins (W18); zoomRailCardClearance (EGDESK_ZOOM_RAIL_CARD_CLEARANCE, default off) joins; membrainFactSplit (EGDESK_MEMBRAIN_FACT_SPLIT, default off) joins
+  assert.deepEqual(code.filter(line => !lookLine.test(line) && !gapLine.test(line)).map(line => line.match(/\{ ([A-Za-z]+): true \}/)[1]).sort(), ['accentRoleDiscipline', 'agentOnsitePresence', 'ambientDeskChrome', 'boardBindByTalk', 'boardMembershipByTalk', 'boardOpenByTalk', 'boardOpenIcon', 'boardSwitcherCalm', 'canvasAnswerBriefing', 'chatFirstComposer', 'chatSettingsTalk', 'designHeaderOne', 'designLooseGrid', 'designQuietEmpty', 'deskObjectPhysics', 'deskRevealTransition', 'engineWaitStatus', 'firstRunCalmOnboarding', 'focusViewQuietChrome', 'idleQuietPolling', 'jumpBack', 'longWaitLine', 'membrainConflict', 'membrainFactSplit', 'membrainFailLine', 'membrainUnsure', 'memoAskByTalk', 'memoByTalk', 'memoryFlowByTalk', 'memoryQuiet', 'memoryShowByTalk', 'memorySourceLink', 'memoryUsedFacts', 'memoryUsedMark', 'menuInView', 'ontologyHumanMap', 'ontologyLint', 'ontologyLogLink', 'ontologySince', 'ontologyWorldLoop', 'perfCameraBatch', 'perfDrawerReuse', 'perfZoomComposite', 'placeObjectOntology', 'procedureByTalk', 'progressiveDisclosure', 'receiptValue', 'reopenClosed', 'runProjectTalk', 'screenMap', 'showByTalk', 'spawnBack', 'stateTokenUnification', 'talkResultsToEngine', 'unifiedDebugDrawer', 'zoomContentLandmarks', 'zoomRailCardClearance', 'zoomTileAndRailCraft']) // talkResultsToEngine (EGDESK_TALK_RESULTS_TO_ENGINE, default off) joins; round n: each conditional capability key belongs to its own default-off flag; runProjectTalk (EGDESK_RUN_PROJECT_BY_TALK, default off) joins at the merge; designHeaderOne (EGDESK_DESIGN_HEADER_ONE, default off) too; procedureByTalk (EGDESK_PROCEDURE_BY_TALK, default off) too; memoryUsedMark (EGDESK_MEMORY_USED_MARK, default off) too; memorySourceLink (EGDESK_MEMORY_SOURCE_LINK, default off, lane MEMSOURCE2) too; deskRevealTransition (EGDESK_DESK_REVEAL_TRANSITION, default off, W1) too; ontologyHumanMap (EGDESK_ONTOLOGY_HUMAN_MAP, default off, W2) too; deskObjectPhysics (EGDESK_DESK_OBJECT_PHYSICS, default off, W3) too; agentOnsitePresence (EGDESK_AGENT_ONSITE_PRESENCE, default off, W4) too; ambientDeskChrome (EGDESK_AMBIENT_DESK_CHROME, default off, W5) too; zoomContentLandmarks (EGDESK_ZOOM_CONTENT_LANDMARKS, default off, W6) too; progressiveDisclosure (EGDESK_PROGRESSIVE_DISCLOSURE, default off, S11) too; ontologyWorldLoop (EGDESK_ONTOLOGY_WORLD_LOOP, default off, W7) too; placeObjectOntology (EGDESK_PLACE_OBJECT_ONTOLOGY, default off, W8) too; stateTokenUnification (EGDESK_STATE_TOKEN_UNIFICATION, default off, W9) too; canvasAnswerBriefing (EGDESK_CANVAS_ANSWER_BRIEFING, default off, W10) too; unifiedDebugDrawer (EGDESK_UNIFIED_DEBUG_DRAWER, default off, W11) too; firstRunCalmOnboarding (EGDESK_FIRST_RUN_CALM_ONBOARDING, default off, W12) too; chatFirstComposer (EGDESK_CHAT_FIRST_COMPOSER, default off, W13) too; focusViewQuietChrome (EGDESK_FOCUS_VIEW_QUIET_CHROME, default off, W14) too; zoomTileAndRailCraft (EGDESK_ZOOM_TILE_AND_RAIL_CRAFT, default off, W15) too; boardSwitcherCalm (EGDESK_BOARD_SWITCHER_CALM, default off) joins (W16); accentRoleDiscipline (EGDESK_ACCENT_ROLE_DISCIPLINE, default off) joins (W18); zoomRailCardClearance (EGDESK_ZOOM_RAIL_CARD_CLEARANCE, default off) joins; membrainFactSplit (EGDESK_MEMBRAIN_FACT_SPLIT, default off) joins
 })
 
 test('bridge: the conditions are false with the flags unset (EGDESK_SCREEN_MAP); EGDESK_DESIGN_VIRTUAL unset adds no key (screen defaults on)', async () => {

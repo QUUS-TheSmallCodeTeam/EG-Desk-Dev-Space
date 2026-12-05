@@ -16239,6 +16239,7 @@
         if (typeof syncBoardSwitcherCalmActive === 'function') syncBoardSwitcherCalmActive(); // EGDESK_BOARD_SWITCHER_CALM (default off)
         if (typeof syncAccentRoleDisciplineActive === 'function') syncAccentRoleDisciplineActive(); // EGDESK_ACCENT_ROLE_DISCIPLINE (default off)
         if (typeof syncZoomRailCardClearanceActive === 'function') syncZoomRailCardClearanceActive(); // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off)
+        if (typeof syncPerfZoomCompositeActive === 'function') syncPerfZoomCompositeActive(); // EGDESK_PERF_ZOOM_COMPOSITE (default off)
       }
     } catch {}
     return {};
@@ -16323,6 +16324,7 @@
       const on = LooseGrid?.looseGridOn(bridgeState) === true;
       if (on !== looseGridUi) {
         looseGridUi = LooseGrid.applyLooseGrid(document.documentElement, on);
+        if (typeof cameraBatchSetTileLayout === 'function') cameraBatchSetTileLayout(on ? LooseGrid : null); // EGDESK_PERF_CAMERA_BATCH
         state.refreshSemanticProjections?.();
       }
     } catch {}
@@ -17598,6 +17600,7 @@
   }
   function agentOnsiteSyncAllBadgeInsets() {
     if (!agentOnsitePresenceOn()) return 0;
+    if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) return 0; // EGDESK_PERF_CAMERA_BATCH
     try {
       const layer = document.getElementById('egd-canvas-layer');
       if (!layer) return 0;
@@ -17616,6 +17619,7 @@
   }
   function agentOnsiteKeepBottomEdgeBesideDock(dots) {
     agentOnsiteLastRawDots = null;
+    if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) return dots; // EGDESK_PERF_CAMERA_BATCH
     if (!agentOnsitePresenceOn()) return dots;
     agentOnsiteSyncAllBadgeInsets();
     if (!Array.isArray(dots) || !dots.length) return dots;
@@ -17946,8 +17950,10 @@
   }
   function ambientChromeScheduleSync() {
     if (!ambientDeskChromeOn() || ambientChromeSyncFrame) return;
+    if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) { cameraBatchAmbientPending = true; return; } // EGDESK_PERF_CAMERA_BATCH
     ambientChromeSyncFrame = window.requestAnimationFrame(() => {
       ambientChromeSyncFrame = 0;
+      if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) { cameraBatchAmbientPending = true; return; } // EGDESK_PERF_CAMERA_BATCH
       ambientChromeSyncState();
     });
   }
@@ -25886,6 +25892,7 @@
       if (zoomRailClearanceEverActive) zoomRailClearanceResetRail();
       return null;
     }
+    if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) return; // EGDESK_PERF_CAMERA_BATCH
     if (info && info.entries) zoomRailClearanceLastEntries = info.entries;
     if (info && info.clusterButtons) zoomRailClearanceLastClusterButtons = info.clusterButtons;
     try {
@@ -26039,6 +26046,350 @@
     return on || state.codex?.zoomRailCardClearanceUi !== undefined ? { zoomRailCardClearanceUi: on } : {};
   }
   // EGD-DESIGN-V9-ZOOMRAILCLEARANCE-JS-END
+  // EGD-DESIGN-V9-CAMERABATCH-JS-BEGIN
+  let cameraBatchEnabled = false, cameraBatchMoving = false, cameraBatchInsideTick = false;
+  let cameraBatchLastDots = -Infinity, cameraBatchAmbientPending = false;
+  function bridgeCameraBatchField(bridgeState) {
+    cameraBatchEnabled = bridgeState?.capabilities?.perfCameraBatch === true;
+    return {};
+  }
+  let cameraBatchPrepare = null;
+  const cameraBatchLevels = new Map(), cameraBatchWorldFonts = new WeakMap();
+  const cameraBatchPaintedLevels = new WeakMap();
+  let cameraBatchTileLayout = null;
+  function cameraBatchSetTileLayout(layout) {
+    cameraBatchTileLayout = layout;
+  }
+  const cameraBatchHiddenClusters = new Set();
+  function cameraBatchLevel(entry, rect, zoom, semanticFont, detailWidth, detailHeight) {
+    const previous = cameraBatchLevels.get(entry) ?? entry.level;
+    const level = SurfaceState.surfaceSemanticLevel({ width: rect.width, height: rect.height, fontPx: semanticFont, previous, detailWidth, detailHeight });
+    return typeof zoomLandmarksLevelFor === 'function'
+      ? zoomLandmarksLevelFor({ card: entry.card, kind: entry.kind, level: previous }, level, { rect, zoom, semanticFont, detailWidth, detailHeight }) : level;
+  }
+  function cameraBatchEdgeRects(cards) {
+    const world = new Map(), screen = [], widthPx = window.innerWidth, heightPx = window.innerHeight;
+    for (const card of cards) {
+      const values = ['left', 'top', 'width', 'height'].map(key => /^-?[\d.]+px$/.test(card.style[key]) ? Number.parseFloat(card.style[key]) : NaN);
+      const [x, y, width, height] = values;
+      const r = values.every(Number.isFinite) ? { x, y, width, height } : persistentEntityGeometry(card);
+      world.set(card, r);
+      const left = state.pan.x + r.x * state.zoom, top = state.pan.y + r.y * state.zoom;
+      const cap = Number.parseFloat(card.style.maxHeight);
+      const right = left + r.width * state.zoom, bottom = top + (Number.isFinite(cap) ? Math.min(cap, r.height) : r.height) * state.zoom;
+      if (right > 0 && bottom > 0 && left < widthPx && top < heightPx) screen.push({ left, top, right, bottom });
+    }
+    return { world, screen };
+  }
+  function cameraBatchOnsiteDots(dots, safe, cards, nodes) {
+    if (!dots.length || !agentOnsitePresenceOn()) return dots;
+    const ctrl = agentOnsiteController();
+    const isOnsite = dot => dot?.type === 'view' && Boolean(ctrl?.edgeInfo(dot.id));
+    if (!dots.some(isOnsite)) return dots;
+    // Read existing badge sizes and chrome before the edge nodes are changed.
+    // New badges use the regular W4 size estimate until the next sample.
+    const sizes = new Map();
+    for (const dot of dots) {
+      const node = nodes.get(dot.key);
+      if (!node || node.dataset.side !== dot.side || !isOnsite(dot)) continue;
+      const r = node.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) sizes.set(dot.key, { width: r.width, height: r.height });
+    }
+    return AgentOn.layoutOnsiteEdgeDots(dots, {
+      isOnsite, measure: dot => sizes.get(dot.key), safe, avoidCards: cards,
+      viewport: { width: window.innerWidth, height: window.innerHeight }, dock: agentOnsiteReadRect('egd-dock'),
+      avoidLeft: [agentOnsiteReadRect('egd-zoom-indicator'), agentOnsiteReadRect('egd-preset-bag')].filter(Boolean),
+      avoidRight: [agentOnsiteReadRect('egd-hud', true)].filter(Boolean), avoidTop: [agentOnsiteReadRect('egd-desk-rail')].filter(Boolean),
+    });
+  }
+  function cameraBatchEnd() {
+    cameraBatchMoving = false;
+    // Hand the last logical level to the normal hysteresis calculation. Discard
+    // predictions before any new camera pose, including an immediate jump.
+    for (const [entry, previous] of cameraBatchLevels) {
+      if (entry.level === previous) continue;
+      cameraBatchPaintedLevels.set(entry, entry.level);
+      entry.level = previous;
+    }
+    cameraBatchLevels.clear();
+    for (const button of cameraBatchHiddenClusters) button.hidden = false;
+    cameraBatchHiddenClusters.clear();
+    cameraBatchLastDots = -Infinity;
+    if (cameraBatchAmbientPending) {
+      cameraBatchAmbientPending = false;
+      ambientChromeScheduleSync();
+    }
+  }
+  // Follow LOD hysteresis without committing interim access or thumbnail changes.
+  // Projections stay in their last committed mode until the exact render.
+  function cameraBatchPlan(entries, clusterButtons, screenRect, place, coarse, detailWidth, detailHeight, viewport) {
+    const { zoom, pan } = state, width = window.innerWidth, height = window.innerHeight;
+    const size = coarse ? 44 : 36, writes = [], visibility = [], centers = new Map(), items = [];
+    const grouped = new Set();
+    for (const entry of entries.values()) {
+      const { card, level } = entry;
+      if (!card.isConnected || !level) continue;
+      const r = screenRect(card, zoom, pan);
+      const font = zoom * Math.max(entry.bodyFontPx, cameraBatchWorldFonts.get(entry) || 0);
+      cameraBatchLevels.set(entry, cameraBatchLevel(entry, r, zoom, font, detailWidth, detailHeight));
+      if (level === 'detail') continue;
+      const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+      const marker = level === 'marker';
+      const x = marker ? cx - size / 2 : r.x, y = marker ? cy - size / 2 : r.y;
+      const inView = x + (marker ? size : r.width) >= 0 && y + (marker ? size : r.height) >= 0 && x <= width && y <= height;
+      items.push({ entry, r, x, y, marker, inView });
+      if (marker && inView) centers.set(card.id, { id: card.id, cx, cy, width: size, height: size });
+    }
+    for (const button of clusterButtons.values()) {
+      const ids = button._egdMembers || [], points = ids.map(id => centers.get(id)).filter(Boolean);
+      const intact = points.length > 1 && points.length === ids.length &&
+        SurfaceState.surfaceProximityClusters(points, coarse ? 56 : 42).some(group => group.length === ids.length);
+      if (!intact) {
+        if (!button.hidden) { visibility.push([button, true]); cameraBatchHiddenClusters.add(button); }
+        continue;
+      }
+      if (cameraBatchHiddenClusters.delete(button)) visibility.push([button, false]);
+      for (const id of ids) grouped.add(id);
+      const w = coarse ? 52 : 48, h = coarse ? 48 : 44;
+      const x = points.reduce((sum, p) => sum + p.cx, 0) / points.length;
+      const y = points.reduce((sum, p) => sum + p.cy, 0) / points.length;
+      writes.push([button, x - w / 2, y - h / 2, w, h, pan.x, pan.y, zoom]);
+    }
+    for (const { entry: { card, proxy }, r, x, y, marker, inView } of items) {
+      const hidden = !inView || grouped.has(card.id);
+      if (proxy.hidden !== hidden) visibility.push([proxy, hidden]);
+      if (hidden) continue;
+      if (marker) writes.push([proxy, x, y, size, size, r.x, r.y, zoom]);
+      else {
+        const tile = cameraBatchTileLayout?.looseTileRect(r) ?? r;
+        writes.push([proxy, tile.x, tile.y, tile.width, tile.height, r.x, r.y, zoom]);
+      }
+    }
+    return () => {
+      for (const [node, hidden] of visibility) {
+        if (hidden && cameraBatchHiddenClusters.has(node) && document.activeElement === node) viewport.focus({ preventScroll: true });
+        node.hidden = hidden;
+      }
+      for (const args of writes) place(...args);
+    };
+  }
+  function cameraBatchTick(settled, renderDots) {
+    if (settled || !cameraBatchEnabled || state.cardFullscreen?.cardId || state.codex?.briefingSession ||
+        state.surface.initialBrowserFocus || state.surface.restoring || state.agenda.restoreInProgress || document.getElementById('egd-desk-minimap')) {
+      if (cameraBatchMoving) cameraBatchEnd();
+      return;
+    }
+    cameraBatchMoving = true;
+    cameraBatchInsideTick = true;
+    const paint = cameraBatchPrepare?.();
+    const now = performance.now();
+    if (now - cameraBatchLastDots >= 80) {
+      cameraBatchLastDots = now;
+      renderDots();
+    }
+    paint?.();
+  }
+  // EGD-DESIGN-V9-CAMERABATCH-JS-END
+  // EGD-DESIGN-V9-PERFZOOMCOMPOSITE-JS-BEGIN (flag EGDESK_PERF_ZOOM_COMPOSITE, capability perfZoomComposite, default off):
+  // While the camera glides (zoom or pan), every frame used to write 4 CSS variables on #egd-canvas-viewport, which restyled all
+  // cards, re-targeted every card box-shadow transition and resampled the full-window desk background. With the flag on, the
+  // viewport carries the class egd-camera-moving during the glide (the stylesheet then freezes the shadow and border transitions),
+  // each camera variable is written only when its rounded value changes during movement, and the
+  // exact values are written on the settled frame; the class is released one frame later, so the settle makes no transition.
+  // Reads the look through designVirtualWatch?.isOn?.(). The off path never touches the DOM (perfZoomCompositeEverActive).
+  // No user-visible text: nothing here needs a copy constant.
+  const PERF_ZOOM_COMPOSITE_ROOT_CLASS = 'egd-perf-zoom-composite';
+  const PERF_ZOOM_COMPOSITE_MOVING_CLASS = 'egd-camera-moving';
+  const PERF_ZOOM_COMPOSITE_STEP = 1.04;
+  let perfZoomCompositeCap = false;
+  let perfZoomCompositeEverActive = false;
+  let perfZoomCompositeLookObserver = null;
+  let perfZoomCompositeLastLook = null;
+  let perfZoomCompositeUnloadBound = false;
+  let perfZoomCompositeViewport = null;
+  let perfZoomCompositeLayer = null;
+  let perfZoomCompositeAnimating = false;
+  let perfZoomCompositeFramePending = false;
+  let perfZoomCompositeReleaseFrame = 0;
+  const perfZoomCompositeValues = new Map();
+
+  function perfZoomCompositeEnabled(bridgeState) {
+    return bridgeState?.capabilities?.perfZoomComposite === true;
+  }
+  function perfZoomCompositeReadLook() {
+    try {
+      return typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    } catch {
+      return false;
+    }
+  }
+  function perfZoomCompositeOn() {
+    return perfZoomCompositeCap === true && perfZoomCompositeReadLook();
+  }
+  function perfZoomCompositeZoomStep(zoom) {
+    return Number.isFinite(zoom) && zoom > 0 ? Math.round(Math.log(zoom) / Math.log(PERF_ZOOM_COMPOSITE_STEP)) : 0;
+  }
+  function perfZoomCompositeZoomValue(zoom, step) {
+    if (!Number.isFinite(zoom) || zoom <= 0) return zoom;
+    return PERF_ZOOM_COMPOSITE_STEP ** step;
+  }
+  function perfZoomCompositeRelease(immediate) {
+    if (perfZoomCompositeReleaseFrame) {
+      try { window.cancelAnimationFrame(perfZoomCompositeReleaseFrame); } catch { /* display only */ }
+      perfZoomCompositeReleaseFrame = 0;
+    }
+    const viewport = perfZoomCompositeViewport;
+    if (!viewport) return;
+    const drop = () => { try { viewport.classList.remove(PERF_ZOOM_COMPOSITE_MOVING_CLASS); } catch { /* display only */ } };
+    if (immediate || typeof window === 'undefined' || typeof window?.requestAnimationFrame !== 'function') {
+      drop();
+      return;
+    }
+    perfZoomCompositeReleaseFrame = window.requestAnimationFrame(() => {
+      perfZoomCompositeReleaseFrame = 0;
+      if (!perfZoomCompositeAnimating) drop();
+    });
+  }
+  // Called once per glide frame, just before apply(); `settled` is true on the last frame.
+  function perfZoomCompositeFrame(viewport, settled) {
+    if (!perfZoomCompositeOn() || !viewport || document.hidden) return;
+    perfZoomCompositeViewport = viewport;
+    if (settled) {
+      const wasAnimating = perfZoomCompositeAnimating;
+      perfZoomCompositeAnimating = false;
+      perfZoomCompositeFramePending = false;
+      if (wasAnimating) perfZoomCompositeRelease(false);
+      return;
+    }
+    if (perfZoomCompositeReleaseFrame) {
+      try { window.cancelAnimationFrame(perfZoomCompositeReleaseFrame); } catch { /* display only */ }
+      perfZoomCompositeReleaseFrame = 0;
+    }
+    if (!perfZoomCompositeAnimating) {
+      perfZoomCompositeAnimating = true;
+      perfZoomCompositeValues.clear();
+      try { if (!viewport.classList.contains(PERF_ZOOM_COMPOSITE_MOVING_CLASS)) viewport.classList.add(PERF_ZOOM_COMPOSITE_MOVING_CLASS); } catch { /* display only */ }
+    }
+    perfZoomCompositeFramePending = true;
+  }
+  // Called from apply() in place of the 4 viewport variable writes. Returns true when it handled them (written or skipped
+  // on purpose); false hands the exact writes back to apply(): settled frame, immediate camera move, flag off.
+  function perfZoomCompositeCameraVars(viewport, camera) {
+    if (!perfZoomCompositeOn() || !viewport || !camera) return false;
+    const fromGlideFrame = perfZoomCompositeFramePending;
+    perfZoomCompositeFramePending = false;
+    if (!fromGlideFrame) {
+      if (perfZoomCompositeAnimating) {
+        perfZoomCompositeAnimating = false;
+        perfZoomCompositeRelease(false);
+      }
+      return false;
+    }
+    const zoom = perfZoomCompositeZoomValue(camera.zoom, perfZoomCompositeZoomStep(camera.zoom));
+    perfZoomCompositeWrite(viewport, '--egd-camera-pan-x', 2 * Math.round(camera.pan.x / 2) + 'px');
+    perfZoomCompositeWrite(viewport, '--egd-camera-pan-y', 2 * Math.round(camera.pan.y / 2) + 'px');
+    perfZoomCompositeWrite(viewport, '--egd-camera-zoom', String(zoom));
+    perfZoomCompositeWrite(viewport, '--egd-wood-opacity', String(Math.round(100 * Math.max(0, Math.min(1, (camera.zoom * 100 - 2) / 10))) / 100));
+    return true;
+  }
+  function perfZoomCompositeWrite(node, name, value) {
+    if (perfZoomCompositeValues.get(name) === value) return;
+    node.style.setProperty(name, value);
+    perfZoomCompositeValues.set(name, value);
+  }
+  function perfZoomCompositeLabel(layer, scale) {
+    if (!perfZoomCompositeAnimating) return false;
+    perfZoomCompositeLayer = layer;
+    perfZoomCompositeWrite(layer, '--egd-board-label-scale', String(perfZoomCompositeZoomValue(scale, perfZoomCompositeZoomStep(scale))));
+    return true;
+  }
+  // Visibility changes may suspend the next animation frame indefinitely.
+  function perfZoomCompositeStop() {
+    if (perfZoomCompositeAnimating && perfZoomCompositeViewport) {
+      const style = perfZoomCompositeViewport.style;
+      style.setProperty('--egd-camera-pan-x', state.pan.x + 'px');
+      style.setProperty('--egd-camera-pan-y', state.pan.y + 'px');
+      style.setProperty('--egd-camera-zoom', String(state.zoom));
+      style.setProperty('--egd-wood-opacity', String(Math.max(0, Math.min(1, (state.zoom * 100 - 2) / 10))));
+      perfZoomCompositeLayer?.style.setProperty('--egd-board-label-scale', String(SurfaceState.boardRegionLabelScale(state.zoom).scale));
+    }
+    perfZoomCompositeAnimating = false;
+    perfZoomCompositeFramePending = false;
+    perfZoomCompositeRelease(true);
+    perfZoomCompositeViewport = null;
+    perfZoomCompositeLayer = null;
+  }
+  function perfZoomCompositeVisibility() {
+    if (document.hidden) perfZoomCompositeStop();
+  }
+  function perfZoomCompositeOnUnload() {
+    perfZoomCompositeStop();
+    document.removeEventListener('visibilitychange', perfZoomCompositeVisibility);
+    perfZoomCompositeUnloadBound = false;
+    perfZoomCompositeSyncLookObserver(false);
+  }
+  function perfZoomCompositeSyncLookObserver(enabled) {
+    if (!enabled) {
+      if (perfZoomCompositeLookObserver) {
+        try { perfZoomCompositeLookObserver.disconnect(); } catch { /* display only */ }
+        perfZoomCompositeLookObserver = null;
+      }
+      if (perfZoomCompositeUnloadBound && typeof window !== 'undefined' && typeof window?.removeEventListener === 'function') {
+        window.removeEventListener('unload', perfZoomCompositeOnUnload);
+        perfZoomCompositeUnloadBound = false;
+      }
+      perfZoomCompositeLastLook = null;
+      return;
+    }
+    perfZoomCompositeLastLook = perfZoomCompositeReadLook();
+    if (!perfZoomCompositeUnloadBound && typeof window !== 'undefined' && typeof window?.addEventListener === 'function') {
+      window.addEventListener('unload', perfZoomCompositeOnUnload, { once: true });
+      perfZoomCompositeUnloadBound = true;
+    }
+    if (perfZoomCompositeLookObserver) return;
+    const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      perfZoomCompositeLookObserver = new MO(() => {
+        const nextLook = perfZoomCompositeReadLook();
+        if (nextLook === perfZoomCompositeLastLook) return;
+        perfZoomCompositeLastLook = nextLook;
+        syncPerfZoomCompositeActive();
+      });
+      perfZoomCompositeLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch { perfZoomCompositeLookObserver = null; }
+  }
+  function syncPerfZoomCompositeActive() {
+    const active = perfZoomCompositeOn();
+    // Off and never on: zero DOM reads or mutations (including across designVirtual toggles).
+    if (!active && !perfZoomCompositeEverActive) return active;
+    const root = document.documentElement;
+    if (!root) return active;
+    try {
+      if (active) {
+        if (!perfZoomCompositeEverActive) document.addEventListener('visibilitychange', perfZoomCompositeVisibility);
+        perfZoomCompositeEverActive = true;
+        if (!root.classList.contains(PERF_ZOOM_COMPOSITE_ROOT_CLASS)) root.classList.add(PERF_ZOOM_COMPOSITE_ROOT_CLASS);
+      } else {
+        perfZoomCompositeStop();
+        document.removeEventListener('visibilitychange', perfZoomCompositeVisibility);
+        root.classList.remove(PERF_ZOOM_COMPOSITE_ROOT_CLASS);
+        perfZoomCompositeEverActive = false;
+      }
+    } catch { /* display only */ }
+    return active;
+  }
+  function bridgePerfZoomCompositeField(bridgeState) {
+    const on = perfZoomCompositeEnabled(bridgeState);
+    const prev = perfZoomCompositeCap;
+    perfZoomCompositeCap = on;
+    if (on !== prev || (!on && perfZoomCompositeEverActive)) {
+      perfZoomCompositeSyncLookObserver(on);
+      syncPerfZoomCompositeActive();
+    }
+    return on || state.codex?.perfZoomCompositeUi !== undefined ? { perfZoomCompositeUi: on } : {};
+  }
+  // EGD-DESIGN-V9-PERFZOOMCOMPOSITE-JS-END
   // EGD-DESIGN-V9-IDLEQUIET-JS-BEGIN (w-perf-a, flag EGDESK_IDLE_QUIET_POLLING / pref egdesk.perf.slowResourcePoll, capability idleQuietPolling, default off):
   // Reduces idle wakeups by slowing/pausing resource polling, skipping closed #egd-resource-detail DOM updates,
   // filtering roving MutationObserver rAF triggers, and applying exponential backoff + dormant sleep to EventSource(39217).
@@ -31349,6 +31700,8 @@
           ...(typeof bridgeAccentRoleDisciplineField === 'function' ? bridgeAccentRoleDisciplineField(bridgeState) : {}), // EGDESK_ACCENT_ROLE_DISCIPLINE (default off): no key
           ...(typeof bridgeZoomRailCardClearanceField === 'function' ? bridgeZoomRailCardClearanceField(bridgeState) : {}), // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off): no key
           ...(typeof bridgeMembrainFactSplitField === 'function' ? bridgeMembrainFactSplitField(bridgeState) : {}), // EGDESK_MEMBRAIN_FACT_SPLIT (default off): no key
+          ...(typeof bridgeCameraBatchField === 'function' ? bridgeCameraBatchField(bridgeState) : {}), // EGDESK_PERF_CAMERA_BATCH
+          ...(typeof bridgePerfZoomCompositeField === 'function' ? bridgePerfZoomCompositeField(bridgeState) : {}), // EGDESK_PERF_ZOOM_COMPOSITE (default off): no key
           ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
@@ -33946,6 +34299,8 @@
           ...(typeof bridgeAccentRoleDisciplineField === 'function' ? bridgeAccentRoleDisciplineField(bridgeState) : {}), // EGDESK_ACCENT_ROLE_DISCIPLINE (default off): no key
           ...(typeof bridgeZoomRailCardClearanceField === 'function' ? bridgeZoomRailCardClearanceField(bridgeState) : {}), // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off): no key
           ...(typeof bridgeMembrainFactSplitField === 'function' ? bridgeMembrainFactSplitField(bridgeState) : {}), // EGDESK_MEMBRAIN_FACT_SPLIT (default off): no key
+          ...(typeof bridgeCameraBatchField === 'function' ? bridgeCameraBatchField(bridgeState) : {}), // EGDESK_PERF_CAMERA_BATCH
+          ...(typeof bridgePerfZoomCompositeField === 'function' ? bridgePerfZoomCompositeField(bridgeState) : {}), // EGDESK_PERF_ZOOM_COMPOSITE (default off): no key
           ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
@@ -45327,6 +45682,7 @@
       else entry.icon.replaceChildren(entry.defaultIcon);
     };
     const render = () => {
+      if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) return; // EGDESK_PERF_CAMERA_BATCH
       syncEntries();
       const zoom = state.zoom;
       const pan = state.pan;
@@ -45362,6 +45718,7 @@
         const { card, proxy } = entry;
         if (!card.isConnected) continue;
         if (!authorVisible(entry)) {
+          if (typeof cameraBatchPaintedLevels !== 'undefined' && cameraBatchPaintedLevels.has(entry)) cameraBatchPaintedLevels.delete(entry); // EGDESK_PERF_CAMERA_BATCH
           setBriefingIdentity(entry, null);
           entry.inView = false;
           entry.level = null;
@@ -45390,6 +45747,12 @@
           detailWidth, detailHeight,
         });
         if (typeof zoomLandmarksLevelFor === 'function') level = zoomLandmarksLevelFor(entry, level, { rect, zoom, semanticFont, fullscreen: isCardFullscreen(card), detailWidth, detailHeight }); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
+        if (typeof cameraBatchEnabled !== 'undefined' && cameraBatchEnabled && entry.kind === 'browser') cameraBatchWorldFonts.set(entry, measuredFont ? projectedFont / zoom : 0); // EGDESK_PERF_CAMERA_BATCH
+        if (typeof cameraBatchPaintedLevels !== 'undefined' && cameraBatchPaintedLevels.has(entry)) { // CAMERA_BATCH_BEGIN
+          // Compare the exact result with the actual UI, never replace that result.
+          entry.level = cameraBatchPaintedLevels.get(entry);
+          cameraBatchPaintedLevels.delete(entry);
+        } // CAMERA_BATCH_END
         if (level !== entry.level) {
           const prevLevel = entry.level; // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
           entry.level = level;
@@ -45537,6 +45900,7 @@
       briefingPanel?._syncBriefingSemanticMarkers?.(activeBriefingMarkers, currentBriefingTargets);
     };
     syncEntries();
+    if (typeof cameraBatchPlan === 'function') cameraBatchPrepare = () => cameraBatchPlan(entries, clusterButtons, screenRect, place, coarsePointer?.matches, detailWidth, detailHeight, viewport); // EGDESK_PERF_CAMERA_BATCH
     state.renderSemanticProjections = render;
     state.refreshSemanticProjections = request;
     return {
@@ -45610,6 +45974,7 @@
     };
 
     function apply() {
+      if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving && !cameraBatchInsideTick) cameraBatchEnd(); // EGDESK_PERF_CAMERA_BATCH
       layer.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
       const zoomText = Math.round(state.zoom * 100) + '%';
       if (zoomValue.textContent !== zoomText) zoomValue.textContent = zoomText;
@@ -45617,13 +45982,17 @@
       syncReturnButton();
       scheduleEdgeDots();
       syncCardFullscreenLayout();
+      if (!(typeof perfZoomCompositeCameraVars === 'function' && perfZoomCompositeCameraVars(viewport, state))) { // EGDESK_PERF_ZOOM_COMPOSITE (default off): a glide frame may skip or step these 4 writes; the 4 lines stay at the base indent on purpose
       viewport.style.setProperty('--egd-camera-pan-x', state.pan.x + 'px');
       viewport.style.setProperty('--egd-camera-pan-y', state.pan.y + 'px');
       viewport.style.setProperty('--egd-camera-zoom', String(state.zoom));
       viewport.style.setProperty('--egd-wood-opacity', String(Math.max(0, Math.min(1, (state.zoom * 100 - 2) / 10))));
+      } // EGDESK_PERF_ZOOM_COMPOSITE
       // Far out, Board names leave the shrinking title row and keep their screen size.
       const boardLabel = SurfaceState.boardRegionLabelScale(state.zoom);
+      if (!(typeof perfZoomCompositeLabel === 'function' && perfZoomCompositeLabel(layer, boardLabel.scale))) { // EGDESK_PERF_ZOOM_COMPOSITE
       layer.style.setProperty('--egd-board-label-scale', String(boardLabel.scale));
+      } // EGDESK_PERF_ZOOM_COMPOSITE
       const boardLabelMode = boardLabel.far ? 'far' : 'near';
       if (layer.dataset.egdBoardLabel !== boardLabelMode) layer.dataset.egdBoardLabel = boardLabelMode;
       state.renderSemanticProjections?.();
@@ -45650,7 +46019,17 @@
         state.zoom = state.zoomTarget;
         if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled(); // EGDESK_ONTOLOGY_SINCE (default off)
       }
+      try { // EGDESK_PERF_CAMERA_BATCH
+      if (typeof cameraBatchTick === 'function' && (cameraBatchEnabled || cameraBatchMoving)) { // CAMERA_BATCH_BEGIN
+        cameraBatchTick(settled, () => {
+          if (edgeDotsFrame) window.cancelAnimationFrame(edgeDotsFrame);
+          renderEdgeDots();
+        });
+      } // CAMERA_BATCH_END
+      // EGDESK_PERF_CAMERA_BATCH: shared pre-apply hook point, after layout reads.
+      if (typeof perfZoomCompositeFrame === 'function') perfZoomCompositeFrame(viewport, settled); // EGDESK_PERF_ZOOM_COMPOSITE (default off)
       apply();
+      } finally { if (typeof cameraBatchInsideTick !== 'undefined' && cameraBatchInsideTick) cameraBatchInsideTick = false; } // EGDESK_PERF_CAMERA_BATCH
       if (!settled) frame = window.requestAnimationFrame(animateToTargets);
     };
     const scheduleAnimate = () => {
@@ -45812,6 +46191,7 @@
     const edgeDotNodes = new Map();
     const renderEdgeDots = () => {
       edgeDotsFrame = 0;
+      if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving && !cameraBatchInsideTick) return; // EGDESK_PERF_CAMERA_BATCH
       const visible = ViewportExtras.edgeDotsVisible({
         minimapOpen: !!document.getElementById('egd-desk-minimap'), fullscreen: !!state.cardFullscreen?.cardId,
         browserFocus: !!state.surface.initialBrowserFocus, restoring: !!state.surface.restoring || !!state.agenda.restoreInProgress,
@@ -45822,7 +46202,8 @@
           .filter(card => card.isConnected && card.id && !card.hidden && !card.dataset.closeState);
         const safe = safeViewportRect({ margin: 12 });
         const box = { x: safe.left, y: safe.top, width: safe.width, height: safe.height };
-        const points = CanvasLayout.edgeIndicators(cards.map(card => ({ id: card.id, rect: persistentEntityGeometry(card) })),
+        const batchRects = typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving ? cameraBatchEdgeRects(cards) : null; // EGDESK_PERF_CAMERA_BATCH
+        const points = CanvasLayout.edgeIndicators(cards.map(card => ({ id: card.id, rect: batchRects?.world.get(card) ?? persistentEntityGeometry(card) })),
           { viewport: box, pan: state.pan, zoom: state.zoom, inset: 6, limit: ViewportExtras.EDGE_DOT_TARGET_LIMIT });
         const titles = new Map(points.map(point => [point.id, minimapEntityTitle(document.getElementById(point.id))]));
         // UX-05: the window a Briefing is reading, then windows an Agent is working in, keep their own dot first.
@@ -45831,11 +46212,13 @@
           bounds: { left: safe.left + 6, top: safe.top + 6, right: safe.right - 6, bottom: safe.bottom - 6 } });
         // c35: the bottom-side dots sit beside the dock, not on top of the card above it
         // u1: and no dot sits on a View (the dots of the other sides did, and a bottom dot beside a dock a View reaches)
-        const avoidCards = () => { try { dots = ViewportExtras.edgeDotsAvoidCards(dots, { viewport: { width: window.innerWidth, height: window.innerHeight },
+        const avoidBatchCards = () => { dots = ViewportExtras.edgeDotsAvoidCards(dots, { viewport: { width: window.innerWidth, height: window.innerHeight }, cards: batchRects.screen }); }; // EGDESK_PERF_CAMERA_BATCH
+        const avoidCards = batchRects ? avoidBatchCards : () => { try { dots = ViewportExtras.edgeDotsAvoidCards(dots, { viewport: { width: window.innerWidth, height: window.innerHeight },
           cards: cards.map(card => { const r = card.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; }) }); } catch (error) { console.warn(TAG, 'edge dots could not avoid the Views:', error?.message || error); } };
         try { const dockRect = document.getElementById('egd-dock')?.getBoundingClientRect(); if (dockRect?.height > 0) dots = ViewportExtras.edgeDotsBesideDock(dots, { dock: dockRect, viewport: { width: window.innerWidth, height: window.innerHeight } }); } catch {}
         avoidCards();
         if (typeof agentOnsiteKeepBottomEdgeBesideDock === 'function') dots = agentOnsiteKeepBottomEdgeBesideDock(dots); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
+        if (batchRects) dots = cameraBatchOnsiteDots(dots, safe, batchRects.screen, edgeDotNodes); // EGDESK_PERF_CAMERA_BATCH
       }
       const live = new Set(dots.map(dot => dot.key));
       for (const [key, node] of edgeDotNodes) {
@@ -45872,6 +46255,7 @@
       if (typeof agentOnsiteRefineEdgeDotLayout === 'function') agentOnsiteRefineEdgeDotLayout(edgeDotNodes); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     };
     function scheduleEdgeDots() {
+      if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) return; // EGDESK_PERF_CAMERA_BATCH
       if (edgeDotsFrame) return;
       edgeDotsFrame = window.requestAnimationFrame(renderEdgeDots);
     }
