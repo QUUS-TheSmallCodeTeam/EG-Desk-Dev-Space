@@ -27,7 +27,7 @@ const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
 const BASE_COMMIT = 'c6606899867c2265aa79616a722fe8ce980decf6';
-const CANDIDATE_COMMIT = process.env.R2_V2_FIX_COMMIT || '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = process.env.R2_V2_FIX_COMMIT || '054495f21453ad12c512e86b9a5b925913e89d9e';
 
 const BRIDGE_PATH = path.join(APP_DIR, 'helper/codex-bridge-server.mjs');
 const CHILD_PATH = path.join(APP_DIR, 'overlay/resources/EGDeskBrowserAgentRuntimeChild.sys.mjs');
