@@ -20467,6 +20467,8 @@
   let canvasAnswerBriefingLastLook = null;
   let canvasAnswerBriefingUnloadBound = false;
   let canvasAnswerBriefingLastTrigger = null;
+  // Off-path isolation: true only after the briefing has been active at least once, so a never-enabled flag runs no DOM lookup or write.
+  let canvasAnswerBriefingEverActive = false;
 
   function canvasAnswerBriefingModule() {
     if (canvasAnswerBriefingMod) return canvasAnswerBriefingMod;
@@ -21177,6 +21179,8 @@
 
   function syncCanvasAnswerBriefingActive() {
     const active = canvasAnswerBriefingOn();
+    if (!active && !canvasAnswerBriefingEverActive) return false;
+    if (active) canvasAnswerBriefingEverActive = true;
     const mod = active || canvasAnswerBriefingMod ? canvasAnswerBriefingModule() : null;
     if (active && mod) {
       mod.applyCanvasAnswerBriefingClass(document?.documentElement, true);
@@ -21195,6 +21199,7 @@
         else document.documentElement.classList.remove(CANVAS_ANSWER_BRIEFING_ROOT_CLASS);
       }
       canvasAnswerBriefingSyncRootFlowAttr();
+      canvasAnswerBriefingEverActive = false;
     }
     return active;
   }
@@ -21209,7 +21214,7 @@
     const on = bridgeState?.capabilities?.canvasAnswerBriefing === true;
     canvasAnswerBriefingCap = on;
     canvasAnswerBriefingSyncLookObserver(on);
-    syncCanvasAnswerBriefingActive();
+    if (on || canvasAnswerBriefingEverActive) syncCanvasAnswerBriefingActive();
     return on || state.codex?.canvasAnswerBriefingUi !== undefined ? { canvasAnswerBriefingUi: on } : {};
   }
   // EGD-DESIGN-V9-CANVASBRIEFING-JS-END
@@ -21232,6 +21237,8 @@
   let unifiedDebugLastLook = null;
   let unifiedDebugLastRenderKey = null;
   let unifiedDebugLastOntologyGraph = null;
+  // Off-path isolation: true only after the drawer has been active at least once, so a never-enabled flag runs no DOM lookup or write.
+  let unifiedDebugEverActive = false;
   function unifiedDebugModule() {
     if (unifiedDebugMod) return unifiedDebugMod;
     try {
@@ -21254,7 +21261,7 @@
     const root = document.documentElement;
     if (!root) return;
     if (!unifiedDebugDrawerOn()) {
-      root.classList?.remove?.(UNIFIED_DEBUG_ROOT_CLASS);
+      if (root.classList?.contains?.(UNIFIED_DEBUG_ROOT_CLASS)) root.classList.remove(UNIFIED_DEBUG_ROOT_CLASS);
       if (root.hasAttribute?.('data-egd-debug-drawer')) root.removeAttribute('data-egd-debug-drawer');
       return;
     }
@@ -21270,6 +21277,7 @@
   }
   function unifiedDebugMountRailTrigger(rightGroup) {
     if (!unifiedDebugDrawerOn()) return null;
+    unifiedDebugEverActive = true;
     const mod = unifiedDebugModule();
     if (!mod?.UNIFIED_DEBUG_DRAWER_COPY) return null;
     const C = mod.UNIFIED_DEBUG_DRAWER_COPY;
@@ -21299,6 +21307,7 @@
   }
   function unifiedDebugDetailButton(tab) {
     if (!unifiedDebugDrawerOn()) return null;
+    unifiedDebugEverActive = true;
     const mod = unifiedDebugModule();
     if (!mod?.UNIFIED_DEBUG_DRAWER_COPY) return null;
     const C = mod.UNIFIED_DEBUG_DRAWER_COPY;
@@ -21954,7 +21963,9 @@
   }
   function syncUnifiedDebugDrawerActive() {
     const active = unifiedDebugDrawerOn();
+    if (!active && !unifiedDebugEverActive && !unifiedDebugOpen && !unifiedDebugKeyBound && !unifiedDebugDrawerEl && !unifiedDebugOntologyBinding) return false;
     if (active) {
+      unifiedDebugEverActive = true;
       unifiedDebugSyncRootState();
       unifiedDebugSyncListeners(true);
       unifiedDebugMountRailTrigger();
@@ -21965,6 +21976,7 @@
       try { document.getElementById('egd-unified-debug-drawer-open')?.remove?.(); } catch {}
       unifiedDebugSyncRootState();
       unifiedDebugOntologyBinding = null;
+      unifiedDebugEverActive = false;
     }
     return active;
   }
