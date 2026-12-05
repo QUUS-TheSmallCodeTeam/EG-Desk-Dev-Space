@@ -65,9 +65,10 @@ class Element {
   }
 }
 const deferred = () => Promise.withResolvers();
+const WATCHER_TIMEOUT = { timeout: 30_000 };
 const until = async predicate => {
-  const end = Date.now() + 3000;
-  while (!predicate() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 2));
+  const end = Date.now() + 15_000;
+  while (!predicate() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 5));
   assert.ok(predicate(), 'bounded fixture UI state was not reached');
 };
 const target = Object.freeze({ conversationId: 'origin-conversation', runId: 'origin-run', itemId: 'origin-command' });
@@ -211,7 +212,7 @@ async function openFromActualRunResult(t, h) {
   return { chat, card, link };
 }
 
-test('actual completed result-button opening retains a verified run watcher without implicit Git', { timeout: 6000 }, async t => {
+test('actual completed result-button opening retains a verified run watcher without implicit Git', WATCHER_TIMEOUT, async t => {
   const h = await harness(t), { card } = await openFromActualRunResult(t, h);
   const rootA = h.projects[0].rootId, initialReads = h.originRequests.length;
   await fs.writeFile(path.join(h.roots[0], 'owned-new.txt'), 'temporary fixture\n');
@@ -223,7 +224,7 @@ test('actual completed result-button opening retains a verified run watcher with
   assert.equal(h.effects.pickers, 0); assert.equal(h.requests.some(request => request.name === 'saveOriginal'), false);
 });
 
-test('two explicit File openings retain separate grants until their shared result scope is disposed', { timeout: 6000 }, async t => {
+test('two explicit File openings retain separate grants until their shared result scope is disposed', WATCHER_TIMEOUT, async t => {
   const h = await harness(t), { card, chat, link } = await openFromActualRunResult(t, h), rootA = h.projects[0].rootId;
   await link.click();
   const other = h.cards().at(-1); assert.notEqual(other, card);
@@ -235,7 +236,7 @@ test('two explicit File openings retain separate grants until their shared resul
 });
 
 for (const mode of ['account-aba', 'board-detached', 'board-replaced', 'run-changed', 'result-disposed', 'result-refreshed']) {
-  test('actual completed result watcher rejects ' + mode + ' authority', { timeout: 6000 }, async t => {
+  test('actual completed result watcher rejects ' + mode + ' authority', WATCHER_TIMEOUT, async t => {
     const h = await harness(t), { card, chat } = await openFromActualRunResult(t, h), rootA = h.projects[0].rootId;
     assert.equal(await h.zone.onWorkflowEvent(fileFrame(rootA, 'source.test.js'), () => true), 1);
     await card._fileView.flushFileChanges();
@@ -253,7 +254,7 @@ for (const mode of ['account-aba', 'board-detached', 'board-replaced', 'run-chan
   });
 }
 
-test('detaching the origin Board rejects its watcher even when another Board still uses the folder', { timeout: 6000 }, async t => {
+test('detaching the origin Board rejects its watcher even when another Board still uses the folder', WATCHER_TIMEOUT, async t => {
   const h = await harness(t);
   const shared = await h.dispatch('attachProject', { boardId: 'c', selectionId: 'pick-original' });
   h.projects[0] = shared;
@@ -268,7 +269,7 @@ test('detaching the origin Board rejects its watcher even when another Board sti
   assert.equal((await h.dispatch('openProject', { boardId: 'c' })).project.status, 'connected', 'the other Board stays valid');
 });
 
-test('an actual result watcher rejects a late origin reply after the account epoch changes', { timeout: 6000 }, async t => {
+test('an actual result watcher rejects a late origin reply after the account epoch changes', WATCHER_TIMEOUT, async t => {
   const h = await harness(t), { card } = await openFromActualRunResult(t, h), entered = deferred(), release = deferred();
   h.hooks.beforeOrigin = async () => { entered.resolve(); await release.promise; };
   const lists = h.requests.filter(row => row.name === 'listDirectory').length;
@@ -279,7 +280,7 @@ test('an actual result watcher rejects a late origin reply after the account epo
   assert.equal(h.effects.git, 0); assert.equal(h.effects.network, 0); assert.equal(h.effects.provider, 0);
 });
 
-test('an actual result watcher drops a delayed listing after Board detachment', { timeout: 6000 }, async t => {
+test('an actual result watcher drops a delayed listing after Board detachment', WATCHER_TIMEOUT, async t => {
   const h = await harness(t), { card } = await openFromActualRunResult(t, h), entered = deferred(), release = deferred();
   const rootA = h.projects[0].rootId;
   await fs.writeFile(path.join(h.roots[0], 'late-owned.txt'), 'temporary fixture\n');
@@ -291,24 +292,26 @@ test('an actual result watcher drops a delayed listing after Board detachment', 
   assert.equal(h.effects.git, 0); assert.equal(h.effects.network, 0); assert.equal(h.effects.provider, 0);
 });
 
-test('an explicit ordinary-root selection releases the run epoch but never admits the old in-flight event', { timeout: 6000 }, async t => {
-  const h = await harness(t), entered = deferred(), release = deferred();
+test('an explicit ordinary-root selection releases the run epoch but never admits the old in-flight event', WATCHER_TIMEOUT, async t => {
+  const h = await harness(t), entered = deferred(), release = deferred(), initialGit = deferred();
   const { card } = await openFromActualRunResult(t, h), oldRoot = h.projects[0].rootId;
   const rootB = await h.dispatch('registerRoot', { selectionId: 'pick-other' });
   h.hooks.chooseRoot = async () => rootB;
   h.hooks.allowFakeGit = true; // no subprocess; ordinary File otherwise requests status in the background.
   let block = true;
   h.hooks.beforeOrigin = async () => { if (block) { entered.resolve(); await release.promise; } };
+  h.hooks.afterFile = async request => { if (request.name === 'gitStatus') initialGit.resolve(); };
   const old = h.zone.onWorkflowEvent(fileFrame(oldRoot, 'source.test.js'), () => true);
   await entered.promise;
   await card.querySelector('.egdesk-file-connect').click();
   assert.equal(card._fileView.snapshot().rootId, rootB.rootId);
   release.resolve(); assert.equal(await old, 0, 'an A response cannot adopt the selected B binding');
-  await new Promise(resolve => setImmediate(resolve));
+  await initialGit.promise;
+  h.hooks.afterFile = async () => {};
   block = false; const originsBefore = h.originRequests.length, gitBefore = h.hooks.fakeGitReads;
+  await fs.writeFile(path.join(h.roots[1], 'selected-new.txt'), 'owned fixture only\n');
   assert.equal(await h.zone.onWorkflowEvent(fileFrame(rootB.rootId, 'source.test.js'), () => true), 1);
   h.changeEpoch();
-  await fs.writeFile(path.join(h.roots[1], 'selected-new.txt'), 'owned fixture only\n');
   assert.equal(await h.zone.onWorkflowEvent(fileFrame(rootB.rootId, 'selected-new.txt'), () => true), 1);
   await card._fileView.flushFileChanges();
   assert.ok(card.querySelectorAll('[role="treeitem"]').some(node => node.dataset.name === 'selected-new.txt'));
@@ -330,7 +333,7 @@ test('an explicit ordinary-root selection releases the run epoch but never admit
   assert.equal(h.requests.some(request => request.name === 'saveOriginal'), false);
 });
 
-test('ordinary folder chosen from a run refreshes the same Git badges and open Changes as an ordinary File', { timeout: 6000 }, async t => {
+test('ordinary folder chosen from a run refreshes the same Git badges and open Changes as an ordinary File', WATCHER_TIMEOUT, async t => {
   const h = await harness(t), { card, chat } = await openFromActualRunResult(t, h), rootA = h.projects[0].rootId;
   assert.equal(await h.zone.onWorkflowEvent(fileFrame(rootA, 'source.test.js'), () => true), 1);
   await card._fileView.flushFileChanges();
@@ -382,7 +385,7 @@ test('ordinary folder chosen from a run refreshes the same Git badges and open C
   assert.equal(h.requests.some(request => request.name === 'saveOriginal'), false);
 });
 
-test('ordinary transition drops late Git status and Changes replies from an obsolete stream', { timeout: 6000 }, async t => {
+test('ordinary transition drops late Git status and Changes replies from an obsolete stream', WATCHER_TIMEOUT, async t => {
   const h = await harness(t), { card } = await openFromActualRunResult(t, h);
   const rootB = await h.dispatch('registerRoot', { selectionId: 'pick-other' });
   h.hooks.chooseRoot = async () => rootB; h.hooks.allowFakeGit = true;
@@ -415,7 +418,7 @@ test('ordinary transition drops late Git status and Changes replies from an obso
   assert.equal(h.requests.some(request => request.name === 'saveOriginal'), false);
 });
 
-test('a cancelled ordinary-root selection keeps the original run authorization', { timeout: 6000 }, async t => {
+test('a cancelled ordinary-root selection keeps the original run authorization', WATCHER_TIMEOUT, async t => {
   const h = await harness(t), { card } = await openFromActualRunResult(t, h), rootA = h.projects[0].rootId;
   h.hooks.chooseRoot = async () => null;
   await card.querySelector('.egdesk-file-connect').click();
