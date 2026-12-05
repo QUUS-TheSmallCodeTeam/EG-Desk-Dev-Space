@@ -21,7 +21,7 @@ import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const BASE_COMMIT = 'c6606899867c2265aa79616a722fe8ce980decf6';
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = '17ea72b68484356a2fa278cd05f5d03c9afd0f3c';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
 const cssSrc = readApp('overlay/CSS/eg-desk-surface.uc.css');
