@@ -77,7 +77,7 @@ test('off identity: every line of the surface outside this lane\'s marked sectio
   const git = commit => { try { return execFileSync('git', ['show', `${commit}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
   const base = git('38dd025c');
   if (!base) return t.skip('base commit not in this checkout');
-  const head = git('lane/p-boardopen');
+  const head = git('edc6e535');
   if (!head || !head.includes(BEGIN)) return t.skip('lane commit not in this checkout');
   const strip = text => text.split('\n').filter(line => !/boardOpenTalk|BoardOpenTalk/.test(line));
   const mine = new Set(strip(head.slice(0, head.indexOf(BEGIN)) + head.slice(head.indexOf(END) + END.length)));

@@ -6,7 +6,7 @@ import path from 'node:path'
 import { createPrivateQaTempDirectory } from '../scripts/egdesk-qa-platform.mjs'
 import { createReviewFlow, createReviewStore } from '../overlay/resources/EGDeskReviewHandoff.sys.mjs'
 import { createBoardAgentAskService } from './egdesk-board-agent-ask.mjs'
-import { selectBoardAgentContext } from './egdesk-board-agent-context.mjs'
+import { localDay, readScreeningInput, selectBoardAgentContext } from './egdesk-board-agent-context.mjs'
 import { BOARD_AGENT_DRAFT_INSTRUCTIONS, BOARD_AGENT_DRAFT_REPLY_STYLES, createBoardAgentDraftTransport } from './egdesk-board-agent-draft.mjs'
 import { createDecisionClient, DECISIONS_ENDPOINT, DECISION_MODEL } from './egdesk-decision-client.mjs'
 import { openDeskStore } from './egdesk-desk-store.mjs'
@@ -94,7 +94,7 @@ for (const mode of ['extract', 'draft']) test(`encrypted guest question and one 
     const body = JSON.parse(init.body)
     outgoing.push({ kind: 'decision', url, body, ownKeyOnly: init.headers.authorization === `Bearer ${DECISION_KEY}` })
     return { ok: true, status: 200, text: async () => JSON.stringify({
-      model: DECISION_MODEL, answers: body.questions.map(({ name, type }) => ({ name, type, probability: name === 'c1' ? 0.97 : 0.03 })),
+      model: DECISION_MODEL, answers: body.questions.map(({ name, type }) => ({ name, type, probability: ['c1', 'c1_now'].includes(name) ? 0.97 : 0.03 })),
     }) }
   } })
   const draft = createBoardAgentDraftTransport({ readConfig: () => ({ apiKey: DRAFT_KEY, model: DRAFT_MODEL }), fetchImpl: async (url, init) => {
@@ -195,16 +195,19 @@ for (const mode of ['extract', 'draft']) test(`encrypted guest question and one 
   assert.equal(ask.policy({ boardId: hostBoard.id, action: 'get' }).policy.codeActive, false)
   for (const ticket of [preview.ticket, siblingPreview.ticket]) await assert.rejects(ask.run({ ticket, confirm: true }), { code: 'BOARD_AGENT_ASK_STALE' })
   assert.throws(() => prepare(checked.review), { code: 'BOARD_AGENT_ASK_CODE_INVALID' })
-  assert.deepEqual(outgoing.map(call => call.kind), mode === 'draft' ? ['decision', 'draft'] : [])
+  assert.deepEqual(outgoing.map(call => call.kind), mode === 'draft' ? ['decision', 'decision', 'draft'] : [])
   const privateValues = [...issuedCodes, PRIVATE_BOARD, PRIVATE_INSTRUCTIONS, PROFILE_NAME, active.id, active.active.hash,
     GUEST_TEXT, DECISION_KEY, DRAFT_KEY, PHRASE, hostBoard.id]
   if (mode === 'draft') {
-    const [d, f] = outgoing
+    const [d, effect, f] = outgoing
+    assert.equal(effect.url, DECISIONS_ENDPOINT)
+    assert.ok(effect.ownKeyOnly)
     assert.equal(d.url, DECISIONS_ENDPOINT)
     assert.equal(f.url, 'https://api.openai.com/v1/responses')
     assert.ok(d.ownKeyOnly && f.ownKeyOnly, 'only each provider’s dedicated fixture key is sent, exclusively in authorization')
     noDisclosure(outgoing, [...privateValues, requestId, requestDigest], 'provider JSON leaked unapproved data')
-    exactJson(JSON.parse(d.body.input), { question: QUESTION, candidates: [{ alias: 'c1', text: EXCERPT }, { alias: 'c2', text: IRRELEVANT }] }, 'Decision sees the question and both approved candidates')
+    exactJson(readScreeningInput(d.body.input), { question: QUESTION, today: localDay(time), candidates: [{ alias: 'c1', text: EXCERPT }, { alias: 'c2', text: IRRELEVANT }] }, 'Decision sees the question and both approved candidates')
+    exactJson(readScreeningInput(effect.body.input), { question: QUESTION, today: localDay(time), candidates: [{ alias: 'c1', text: EXCERPT }] }, 'only the relevant excerpt goes to the in-effect check')
     noDisclosure(f.body, [IRRELEVANT], 'draft receives no owner-approved but unselected text')
     exactJson(JSON.parse(f.body.input[0].content[0].text), { question: QUESTION, excerpts: [EXCERPT], publicInstructions: GUIDANCE }, 'draft sees only selected evidence and approved guidance as user data')
     assert.ok(!f.body.instructions.includes(GUIDANCE), 'public guidance is not developer authority')
