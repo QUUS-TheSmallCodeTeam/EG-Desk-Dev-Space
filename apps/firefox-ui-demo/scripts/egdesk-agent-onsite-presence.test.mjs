@@ -15,7 +15,7 @@ const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const BASE_COMMIT = '252a8f5799a897c5ce46c6b396e20fa447ab9bbb';
 const CANDIDATE_COMMIT = 'bac8116d6fa2558da8c5699c175b084c5643b4f1';
 const F2B_BASE_COMMIT = 'efdb2475efe85d0194115fe0860043e12aa27730';
-const F2B_CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const F2B_CANDIDATE_COMMIT = '6a03b4322c55a1679eb0bfd0a8724b5cc9f6fc40';
 
 const ev = (event, runId, details = {}) => ({ v: 2, event, runId, details });
 
