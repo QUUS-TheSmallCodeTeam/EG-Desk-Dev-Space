@@ -380,6 +380,41 @@ function diagnosticErrorKind(value) {
   return UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
 }
 
+const SAFE_DIAGNOSTIC_KEY_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,31}$/;
+const DIAGNOSTIC_SENSITIVE_KEY_RE = /(?:token|secret|password|passwd|pwd|passphrase|cookie|authorization|auth[-_]?header|api[-_]?key|oauth|credential|private[-_]?key|nonce|bearer|keychain|jwt)/i;
+const ARRAY_BUFFER_BYTE_LENGTH = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')?.get;
+const SHARED_ARRAY_BUFFER_BYTE_LENGTH = typeof SharedArrayBuffer === 'function'
+  ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength')?.get
+  : null;
+
+function isSafeDiagnosticKey(key) {
+  if (typeof key !== 'string' || !SAFE_DIAGNOSTIC_KEY_RE.test(key)) return false;
+  if (isSensitiveKey(key)) return false;
+  if (DIAGNOSTIC_SENSITIVE_KEY_RE.test(key)) return false;
+  if (INLINE_SECRET_TEST_RE.test(key)) return false;
+  if (SENSITIVE_PATH_TEST_RE.test(key)) return false;
+  if (PRIVATE_MARKER_TEST_RE.test(key)) return false;
+  return true;
+}
+
+function isBinaryBuffer(item) {
+  if (ArrayBuffer.isView(item)) return true;
+  const tag = Object.prototype.toString.call(item);
+  if (tag === '[object ArrayBuffer]' || tag === '[object SharedArrayBuffer]') return true;
+  if (ARRAY_BUFFER_BYTE_LENGTH) {
+    try { ARRAY_BUFFER_BYTE_LENGTH.call(item); return true; } catch {}
+  }
+  if (SHARED_ARRAY_BUFFER_BYTE_LENGTH) {
+    try { SHARED_ARRAY_BUFFER_BYTE_LENGTH.call(item); return true; } catch {}
+  }
+  return false;
+}
+
+function isErrorLike(item) {
+  return (typeof Error.isError === 'function' && Error.isError(item))
+    || Object.prototype.toString.call(item) === '[object Error]';
+}
+
 function diagnosticErrorText(value) {
   const hidden = UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
   let remaining = 128;
@@ -392,9 +427,18 @@ function diagnosticErrorText(value) {
     }
     if (Array.isArray(item)) return item.slice(0, 32).map(child => visit(child, depth + 1));
     if (item && typeof item === 'object') {
+      if (isBinaryBuffer(item) || (item.type === 'Buffer' && Array.isArray(item.data))) return hidden;
+      if (isErrorLike(item)) {
+        const msg = item.message ? visit(item.message, depth + 1) : hidden;
+        if (msg !== hidden) return msg;
+        const code = item.code ? visit(item.code, depth + 1) : hidden;
+        if (code !== hidden) return code;
+        if (item.cause != null) return visit(item.cause, depth + 1);
+        return hidden;
+      }
       const safe = Object.create(null);
       for (const key of Object.keys(item).slice(0, 32)) {
-        if (!isSensitiveKey(key)) safe[key] = visit(item[key], depth + 1);
+        if (isSafeDiagnosticKey(key)) safe[key] = visit(item[key], depth + 1);
       }
       return safe;
     }
@@ -938,7 +982,11 @@ export function buildRecoveryBridgeDiagnostics(input = {}) {
   const recentErrors = [];
   for (const raw of Array.isArray(diag.recentErrors) ? diag.recentErrors.slice(0, 12) : []) {
     if (!raw) continue;
-    const text = diagnosticErrorText(typeof raw === 'string' ? raw : raw.message || raw.summary || raw.code || raw);
+    const text = diagnosticErrorText(
+      typeof raw === 'string' || isErrorLike(raw) || isBinaryBuffer(raw)
+        ? raw
+        : raw.message || raw.summary || raw.code || raw,
+    );
     if (!text) continue;
     recentErrors.push({
       source: ['codex', 'bridge', 'history'].includes(raw?.source) ? raw.source : null,
