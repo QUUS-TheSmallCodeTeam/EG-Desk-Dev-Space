@@ -528,9 +528,11 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
       String(node.getAttribute?.(key) || (key === "id" ? node.id : "") || ""));
     const labelText = this.associatedLabelText(node);
     if (labelText) rawHints.push(labelText);
-    const hints = rawHints.map(v => v.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase()).join(" ");
+    const hints = rawHints
+      .map(v => v.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().replace(/[^a-z0-9]+/g, " "))
+      .join(" ");
     if (/password|passwd|passphrase|secret|token|otp|cvv|cvc/.test(hints)) return true;
-    return /(?:^|[\s_-])(?:password|passwd|pwd|passphrase|secret|token|otp|pin|ssn|pan|social[\s_-]?security(?:[\s_-]?number)?|primary[\s_-]?account[\s_-]?number|api[\s_-]?key|access[\s_-]?key|private[\s_-]?key|client[\s_-]?secret|one[\s_-]?time|verification[\s_-]?code|auth[\s_-]?code|security[\s_-]?answer|cc[\s_-]?(?:number|csc|exp)|credit[\s_-]?card(?:[\s_-]?number)?|card[\s_-]?number|cvv|cvc)(?:$|[\s_-])/.test(hints);
+    return /(?:^|[^a-z0-9])(?:password|passwd|pwd|passphrase|secret|token|otp|pin|ssn|pan|social[\s_-]?security(?:[\s_-]?number)?|primary[\s_-]?account[\s_-]?number|api[\s_-]?key|access[\s_-]?key|private[\s_-]?key|client[\s_-]?secret|one[\s_-]?time|verification[\s_-]?code|auth[\s_-]?code|security[\s_-]?answer|cc[\s_-]?(?:number|csc|exp)|credit[\s_-]?card(?:[\s_-]?number)?|card[\s_-]?number|cvv|cvc)(?:$|[^a-z0-9])/.test(hints);
   }
 
   // Editor text is never page text: an editor shows only as its element.
@@ -819,6 +821,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
 
   labelFor(node) {
     if (this.isSensitiveControl(node)) return "Sensitive field";
+    if (this.hasPrivateAncestor(node)) return "";
     // IDs are scoped to the node's own tree (document or shadow root).
     const root = node.getRootNode?.();
     const doc = typeof root?.getElementById === "function" ? root : node.ownerDocument;
@@ -853,7 +856,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   }
 
   valueFor(node) {
-    if (this.isSensitiveControl(node)) return "";
+    if (this.isSensitiveControl(node) || this.hasPrivateAncestor(node)) return "";
     const tag = String(node.tagName || "").toLowerCase();
     if (tag === "select") return this.boundedValue(node.value || "");
     if (tag === "input" && ['checkbox','radio'].includes(node.type)) return node.indeterminate ? 'mixed' : node.checked ? 'checked' : 'unchecked';
@@ -1003,15 +1006,16 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   }
 
   elementItem(node) {
+    const privateAncestor = this.hasPrivateAncestor(node);
     return {
       ref: this.elementRef(node),
       role: this.roleFor(node),
       label: this.labelFor(node),
       tag: String(node.tagName || "").toLowerCase(),
-      href: node.href || node.getAttribute?.("href") || "",
+      href: privateAncestor ? "" : (node.href || node.getAttribute?.("href") || ""),
       value: this.valueFor(node),
       // Only the observed, visible, non-private control can release a short value to the local step UI.
-      ...(['input', 'select', 'textarea'].includes(String(node.tagName || '').toLowerCase()) &&
+      ...(!privateAncestor && ['input', 'select', 'textarea'].includes(String(node.tagName || '').toLowerCase()) &&
         node.type !== 'hidden' && !node.hidden && !node.closest?.('[hidden],[aria-hidden="true"],[data-private],[data-sensitive]') &&
         !this.screenshotSensitiveReason(node) ? { displayValueSafe: true } : {}),
       ...this.choiceFacts(node),
@@ -1056,8 +1060,8 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
       const isButton = tag === "button" || (tag === "input" && ["submit", "button", "image"].includes(inputType)) || role === "button" || role === "tab";
       if (!isButton) return null;
       const type = tag === "button" ? (inputType || "submit") : tag === "input" ? inputType : null;
-      const sensitiveRegion = Boolean(node.closest?.("[data-sensitive],[data-private]"));
-      const region = node.closest?.("fieldset,section,form,[role=region],[role=dialog],[aria-label]");
+      const sensitiveRegion = this.hasPrivateAncestor(node) || Boolean(node.closest?.("[data-sensitive],[data-private]"));
+      const region = sensitiveRegion ? null : node.closest?.("fieldset,section,form,[role=region],[role=dialog],[aria-label]");
       const regionLabel = this.compact(region ? (region.getAttribute?.("aria-label") || region.querySelector?.("legend,h1,h2,h3,h4")?.textContent || "") : "", 60);
       const facts = { type, sensitiveRegion, regionLabel, form: null, controls: null };
       const form = tag === "button" || tag === "input" ? node.form || null : null;
@@ -1095,7 +1099,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
         const own = node.getAttribute?.("name");
         if (method === "get" && own) params.push([own, String(node.value ?? "")]);
         let submitUrl = null;
-        if (method === "get" && !sensitive) {
+        if (method === "get" && !sensitive && !sensitiveRegion) {
           const doc = node.ownerDocument;
           const url = new URL(node.getAttribute?.("formaction") || form.getAttribute?.("action") || doc?.URL || "", doc?.baseURI || doc?.URL);
           url.search = new URLSearchParams(params).toString();
@@ -1115,7 +1119,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
           } catch { /* No verified destination; retain the other form facts. */ }
         }
         facts.form = { method, fields, sensitive, submitUrl };
-      } else if (!form) {
+      } else if (!form && !sensitiveRegion) {
         const id = node.getAttribute?.("aria-controls");
         const panel = id ? node.ownerDocument?.getElementById?.(id) : null;
         if (panel && !panel.closest?.("[data-sensitive],[data-private]")) {
@@ -1552,7 +1556,7 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
     if (!this.isVisible(target) || this.isDisabled(target)) {
       throw new Error(`Browser target is unavailable [${this.isVisible(target) ? "disabled" : "hidden"}]; observe again`);
     }
-    if (this.isSensitiveControl(target)) throw new Error("Sensitive fields require the native user path");
+    if (this.isSensitiveControl(target) || this.hasPrivateAncestor(target)) throw new Error("Sensitive fields require the native user path");
     if (action.type === "fill" && !this.isFillableControl(target)) {
       throw new Error("Browser target is not an editable field [not-editable]; observe again");
     }

@@ -12333,6 +12333,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-desk-reveal-transition.egd-desk-revealing.egd-card-fullscreen-active.egd-desk-object-physics #egd-canvas-layer .egd-memo-tether[data-relation-visible="true"] {
   visibility: visible;
   opacity: var(--egd-reveal-surround, 1);
+  pointer-events: none;
 }
 :root.egd-desk-reveal-transition.egd-desk-revealing .egd-canvas-card.egd-card-fullscreen,
 :root.egd-desk-reveal-transition.egd-desk-revealing .egd-browser-card.egd-card-fullscreen {
@@ -13445,7 +13446,9 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   outline-offset: calc(4px / var(--egd-camera-zoom, 1));
   animation: none;
 }
-:root.egd-agent-onsite-presence #egd-canvas-layer .egd-canvas-card.egd-browser-card[data-egd-task-working]:focus-visible {
+:root.egd-agent-onsite-presence #egd-canvas-layer .egd-canvas-card.egd-browser-card[data-egd-task-working]:focus-visible,
+:root.egd-agent-onsite-presence #egd-canvas-layer .egd-canvas-card:has(> .egd-agent-onsite):focus-visible,
+:root.egd-agent-onsite-presence #egd-canvas-layer .egd-canvas-card:has(> .egd-agent-onsite[data-egd-onsite-state]):not(.egd-card-fullscreen):focus-visible {
   outline: var(--egd-focus-outline);
   outline-offset: var(--egd-focus-outline-offset);
   animation: none;

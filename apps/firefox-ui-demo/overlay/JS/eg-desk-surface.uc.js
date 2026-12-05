@@ -6679,6 +6679,29 @@
           deskRevealCommit({ preserveCamera: true, reduced: false });
         }
       }, DeskReveal.REVEAL_SETTLE_MS);
+    } else if (nextZoom < focusZoom * DeskReveal.REVEAL_RETURN_RATIO) {
+      deskReveal.settleTimer = window.setTimeout(() => {
+        deskReveal.settleTimer = 0;
+        if (!deskRevealTransitionOn() || !deskReveal.active) return;
+        const curZoom = Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : deskReveal.focusZoom;
+        const fz = deskReveal.focusZoom || 1;
+        if (curZoom <= fz * DeskReveal.CHROME_REVEAL_RATIO) {
+          deskRevealCommit({ preserveCamera: true, reduced: false });
+          return;
+        }
+        const progress = DeskReveal.revealProgress(curZoom, fz);
+        if (progress >= 0.5) {
+          const target = deskRevealTargetForExit(state.cardFullscreen);
+          deskRevealAnimateTo(target, { durationMs: DeskReveal.REVEAL_RETURN_DURATION_MS, commitOnDone: true });
+        } else {
+          const back = deskReveal.focusCamera || { pan: { ...state.pan }, zoom: fz };
+          deskRevealAnimateTo(back, {
+            durationMs: Math.max(110, Math.round(DeskReveal.REVEAL_RETURN_DURATION_MS * Math.max(0.3, progress))),
+            commitOnDone: false,
+            returnToFocus: true,
+          });
+        }
+      }, DeskReveal.REVEAL_IDLE_SETTLE_MS || 220);
     }
     return true;
   }
@@ -15978,6 +16001,7 @@
         if (typeof syncAgentOnsitePresenceActive === 'function') syncAgentOnsitePresenceActive(); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
         if (typeof syncAmbientDeskChromeActive === 'function') syncAmbientDeskChromeActive(); // EGDESK_AMBIENT_DESK_CHROME (default off)
         if (typeof syncZoomContentLandmarksActive === 'function') syncZoomContentLandmarksActive(); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
+        if (typeof syncProgressiveDisclosureActive === 'function') syncProgressiveDisclosureActive(); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
         if (typeof syncPlaceObjectOntologyActive === 'function') syncPlaceObjectOntologyActive(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
         if (typeof syncStateTokenUnificationActive === 'function') syncStateTokenUnificationActive(); // EGDESK_STATE_TOKEN_UNIFICATION (default off)
         if (typeof syncCanvasAnswerBriefingActive === 'function') syncCanvasAnswerBriefingActive(); // EGDESK_CANVAS_ANSWER_BRIEFING (default off)
@@ -17074,6 +17098,23 @@
   let ambientChromeSettleTimer = 0;
   let ambientChromeLookObserver = null;
   let ambientChromeLastLook = null;
+  let ambientChromeDragOrResizeActive = false;
+  let ambientChromeDragEndSuppress = false;
+  let ambientChromeDragEndTimer = 0;
+  function ambientChromeIsCardDragOrResizeTarget(target) {
+    if (!target || typeof target.closest !== 'function') return false;
+    const card = target.closest('.egd-canvas-card:not(.egd-card-fullscreen)');
+    if (!card || typeof card.contains !== 'function') return false;
+    const hit = target.closest('.egd-card-resize-hit');
+    if (hit && card.contains(hit)) return true;
+    const header = target.closest('.egd-card-header, .egd-chat-card-header');
+    if (header && card.contains(header)
+      && !target.closest('input, button, textarea, select, .egd-card-dot, [data-no-window-drag], .egd-desk-window-toolbar')) {
+      return true;
+    }
+    if (card.dataset?.egdSemanticLevel === 'outline' && target.closest('.egd-semantic-proxy')) return true;
+    return false;
+  }
 
   function ambientChromeSyncLookObserver(enabled) {
     if (!enabled) {
@@ -17272,6 +17313,9 @@
     if (!card.classList.contains('egd-canvas-card')
       || card.classList.contains('egd-card-fullscreen')
       || card.classList.contains('egd-card-dragging')) return false;
+    if ((typeof deskPhysics !== 'undefined' && Boolean(deskPhysics?.drag))
+      || ambientChromeDragOrResizeActive
+      || ambientChromeDragEndSuppress) return false;
     if (state.panModifier || state.surface?.restoring || state.agenda?.restoreInProgress) return false;
     try {
       const nextPan = ambientChromeComputeClearancePan({
@@ -17311,7 +17355,7 @@
       const ae = document.activeElement;
       if (viaPointer && ae?.closest?.(AMBIENT_CHROME_BAR_SELECTOR)) ae.blur?.();
     } catch { /* display only */ }
-    ambientChromeEnsureCardClearance(card);
+    if (options?.skipClearance !== true) ambientChromeEnsureCardClearance(card);
     ambientChromeSyncState();
   }
   function ambientChromeSyncSwitcherExpanded(open) {
@@ -17329,12 +17373,32 @@
   function ambientChromeAttachListeners() {
     if (ambientChromeListeners) return;
     ambientChromeLastInput = 'pointer';
-    const onPointerDown = () => {
+    const endDragOrResize = () => {
+      if (!ambientChromeDragOrResizeActive) return;
+      ambientChromeDragOrResizeActive = false;
+      ambientChromeDragEndSuppress = true;
+      if (ambientChromeDragEndTimer) window.clearTimeout(ambientChromeDragEndTimer);
+      ambientChromeDragEndTimer = window.setTimeout(() => {
+        ambientChromeDragEndTimer = 0;
+        ambientChromeDragEndSuppress = false;
+      }, 0);
+    };
+    const onPointerDown = (ev) => {
       ambientChromeLastInput = 'pointer';
+      if (ambientChromeDragEndTimer) { window.clearTimeout(ambientChromeDragEndTimer); ambientChromeDragEndTimer = 0; }
+      ambientChromeDragEndSuppress = false;
+      ambientChromeDragOrResizeActive = ev?.button === 0 && ambientChromeIsCardDragOrResizeTarget(ev?.target);
+    };
+    const onPointerUp = () => {
+      endDragOrResize();
+      if (!ambientDeskChromeOn()) return;
+      ambientChromeScheduleSync();
     };
     const onKeyDown = (ev) => {
       if (ev?.key && !['Shift', 'Control', 'Alt', 'Meta'].includes(ev.key)) {
         ambientChromeLastInput = 'keyboard';
+        ambientChromeDragEndSuppress = false;
+        if (ambientChromeDragEndTimer) { window.clearTimeout(ambientChromeDragEndTimer); ambientChromeDragEndTimer = 0; }
       }
     };
     const onFocusIn = (ev) => {
@@ -17358,7 +17422,9 @@
     document.addEventListener('focusout', onFocusOut, true);
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('pointerup', onViewportSettle, { passive: true });
+    window.addEventListener('pointerup', onPointerUp, { passive: true });
+    window.addEventListener('pointercancel', endDragOrResize, { passive: true });
+    window.addEventListener('blur', endDragOrResize, { passive: true });
     window.addEventListener('wheel', onViewportSettle, { passive: true });
     window.addEventListener('unload', onUnload, { once: true });
     ambientChromeListeners = () => {
@@ -17366,7 +17432,9 @@
       document.removeEventListener('focusout', onFocusOut, true);
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('pointerup', onViewportSettle);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', endDragOrResize);
+      window.removeEventListener('blur', endDragOrResize);
       window.removeEventListener('wheel', onViewportSettle);
       window.removeEventListener('unload', onUnload);
       ambientChromeLastInput = 'pointer';
@@ -17381,6 +17449,12 @@
       window.clearTimeout(ambientChromeSettleTimer);
       ambientChromeSettleTimer = 0;
     }
+    if (ambientChromeDragEndTimer) {
+      window.clearTimeout(ambientChromeDragEndTimer);
+      ambientChromeDragEndTimer = 0;
+    }
+    ambientChromeDragOrResizeActive = false;
+    ambientChromeDragEndSuppress = false;
     ambientChromeListeners?.();
     ambientChromeListeners = null;
   }
@@ -17567,10 +17641,53 @@
   }
   function zoomLandmarksBrowserSecurityContext(card) {
     const url = String(card?._browserState?.uri || card?._sourceRef?.uri || '');
+    const liveSpec = zoomLandmarksWindowGlobalDocSpec(card?._xulBrowser?.browsingContext?.currentWindowGlobal);
     const privateBrowsing = Boolean(card?._xulBrowser?.browsingContext?.originAttributes?.privateBrowsingId > 0);
     const authRole = card?.dataset?.codexRole === 'auth';
-    const userExcluded = Boolean(card?._contextUserExcluded === true || card?.dataset?.egdExcluded === 'true');
+    const neverSuggest = state.contextSuggestSettings?.value?.neverSuggest || [];
+    const neverSuggestExcluded = typeof ContextSuggestSettings !== 'undefined'
+      && typeof ContextSuggestSettings?.siteExcluded === 'function'
+      && typeof ContextSuggestSettings?.siteHostFromUrl === 'function'
+      && (ContextSuggestSettings.siteExcluded(ContextSuggestSettings.siteHostFromUrl(url), neverSuggest)
+        || (Boolean(liveSpec) && ContextSuggestSettings.siteExcluded(ContextSuggestSettings.siteHostFromUrl(liveSpec), neverSuggest)));
+    const userExcluded = Boolean(
+      card?._contextUserExcluded === true
+      || card?.dataset?.egdExcluded === 'true'
+      || neverSuggestExcluded
+    );
     return { url, privateBrowsing, authRole, userExcluded };
+  }
+  function zoomLandmarksOnSuggestSettingsChange() {
+    if (!zoomContentLandmarksOn()) return;
+    const cache = zoomLandmarksThumbCache();
+    const mask = zoomLandmarksMaskModule();
+    try {
+      const seen = new Set();
+      const checkCard = (card) => {
+        const id = card?.id;
+        if (!id || seen.has(id)) return;
+        seen.add(id);
+        const ctx = zoomLandmarksBrowserSecurityContext(card);
+        if (ctx.userExcluded) {
+          zoomLandmarksNavGen.set(id, (zoomLandmarksNavGen.get(id) || 0) + 1);
+          cache?.purge?.(id);
+          if (ctx.url) zoomLandmarksSensitiveUrls.set(id, ctx.url);
+        } else if (zoomLandmarksSensitiveUrls.has(id)) {
+          if (!ctx.url || !mask?.isSensitivePreviewUrl?.(ctx.url)) {
+            zoomLandmarksSensitiveUrls.delete(id);
+          }
+        }
+      };
+      if (typeof document?.querySelectorAll === 'function') {
+        for (const card of document.querySelectorAll('.egd-browser-card')) checkCard(card);
+      }
+      for (const entry of zoomLandmarksTrackedEntries) {
+        if (entry?.card && (entry.kind === 'browser' || entry.card.classList?.contains?.('egd-browser-card'))) {
+          checkCard(entry.card);
+        }
+      }
+    } catch { /* display only */ }
+    state.refreshSemanticProjections?.();
   }
   function zoomLandmarksExtractChatMessages(card) {
     const rows = Array.from(card?.querySelectorAll?.('.egd-codex-message-row') || []);
@@ -18205,6 +18322,9 @@
             return SurfaceState.buildCardLandmarkModel(zoomLandmarksExtractInput(entry));
           },
         };
+        if (!state.contextSuggestSettings && typeof state.codexBridge?.loadContextSuggestSettings === 'function') {
+          try { void state.codexBridge.loadContextSuggestSettings(); } catch { /* ignore */ }
+        }
       } else {
         document.documentElement.classList.remove(SurfaceState.ZOOM_LANDMARK_ROOT_CLASS);
         zoomLandmarksClearAll();
@@ -18233,6 +18353,9 @@
   const progressiveDisclosureMemorySeen = new Set();
   let progressiveDisclosureDebugListenerBound = false;
   let progressiveDisclosureUnloadBound = false;
+  let progressiveDisclosureLookObserver = null;
+  let progressiveDisclosureLastLook = null;
+  let progressiveDisclosureLastBridgeState = null;
 
   function progressiveDisclosureModule() {
     if (!progressiveDisclosureMod) {
@@ -18545,32 +18668,61 @@
       return false;
     }
   }
+  function progressiveDisclosureBindUnload(bind) {
+    if (typeof window === 'undefined') return;
+    if (bind && !progressiveDisclosureUnloadBound && typeof window.addEventListener === 'function') {
+      window.addEventListener('unload', progressiveDisclosureOnUnload, { once: true });
+      progressiveDisclosureUnloadBound = true;
+    } else if (!bind && progressiveDisclosureUnloadBound && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('unload', progressiveDisclosureOnUnload);
+      progressiveDisclosureUnloadBound = false;
+    }
+  }
+  function progressiveDisclosureSyncLookObserver(enabled) {
+    if (!enabled) {
+      if (progressiveDisclosureLookObserver) {
+        try { progressiveDisclosureLookObserver.disconnect(); } catch {}
+        progressiveDisclosureLookObserver = null;
+      }
+      progressiveDisclosureLastLook = null;
+      if (!progressiveDisclosureDebugListenerBound) progressiveDisclosureBindUnload(false);
+      return;
+    }
+    progressiveDisclosureLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    if (progressiveDisclosureLookObserver) return;
+    const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      progressiveDisclosureLookObserver = new MO(() => {
+        const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+        if (nextLook === progressiveDisclosureLastLook) return;
+        progressiveDisclosureLastLook = nextLook;
+        syncProgressiveDisclosureActive(progressiveDisclosureLastBridgeState);
+      });
+      progressiveDisclosureLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+      progressiveDisclosureBindUnload(true);
+    } catch { progressiveDisclosureLookObserver = null; }
+  }
   function progressiveDisclosureOnUnload() {
     progressiveDisclosureUnloadBound = false;
+    progressiveDisclosureSyncLookObserver(false);
     progressiveDisclosureSyncDebugListener(false);
     progressiveDisclosureMemorySeen.clear();
+    progressiveDisclosureLastBridgeState = null;
   }
   function progressiveDisclosureSyncDebugListener(active) {
     if (typeof document?.addEventListener !== 'function') return;
     if (active && !progressiveDisclosureDebugListenerBound) {
       document.addEventListener('click', progressiveDisclosureOnDocumentClick, true);
       progressiveDisclosureDebugListenerBound = true;
-      if (!progressiveDisclosureUnloadBound && typeof window !== 'undefined' && typeof window?.addEventListener === 'function') {
-        window.addEventListener('unload', progressiveDisclosureOnUnload, { once: true });
-        progressiveDisclosureUnloadBound = true;
-      }
+      progressiveDisclosureBindUnload(true);
     } else if (!active && progressiveDisclosureDebugListenerBound) {
       document.removeEventListener?.('click', progressiveDisclosureOnDocumentClick, true);
       progressiveDisclosureDebugListenerBound = false;
-      if (progressiveDisclosureUnloadBound && typeof window !== 'undefined' && typeof window?.removeEventListener === 'function') {
-        window.removeEventListener('unload', progressiveDisclosureOnUnload);
-        progressiveDisclosureUnloadBound = false;
-      }
+      if (!progressiveDisclosureLookObserver) progressiveDisclosureBindUnload(false);
     }
   }
-  function bridgeProgressiveDisclosureField(bridgeState) {
-    const on = progressiveDisclosureEnabled(bridgeState);
-    progressiveDisclosureCap = on;
+  function syncProgressiveDisclosureActive(bridgeState = null) {
     const active = progressiveDisclosureOn();
     const mod = active || progressiveDisclosureMod ? progressiveDisclosureModule() : null;
     if (active && mod) {
@@ -18601,6 +18753,13 @@
         } catch { /* display only */ }
       }
     }
+  }
+  function bridgeProgressiveDisclosureField(bridgeState) {
+    const on = progressiveDisclosureEnabled(bridgeState);
+    progressiveDisclosureCap = on;
+    progressiveDisclosureLastBridgeState = on ? bridgeState : null;
+    progressiveDisclosureSyncLookObserver(on);
+    syncProgressiveDisclosureActive(bridgeState);
     return on || state.codex?.progressiveDisclosureUi !== undefined ? { progressiveDisclosureUi: on } : {};
   }
   // EGD-DESIGN-V9-PROGRESSIVEDISCLOSURE-JS-END
@@ -25157,6 +25316,7 @@
       try {
         const value = ContextSuggestSettings.normalizeSuggestSettings(await fetchJson('/context/suggest-settings'));
         state.contextSuggestSettings = value ? { status: 'ready', value, message: '' } : { status: 'error', value: null };
+        if (value && typeof zoomLandmarksOnSuggestSettingsChange === 'function') zoomLandmarksOnSuggestSettingsChange(); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         return value;
       } catch (error) {
         state.contextSuggestSettings = { status: error?.status === 404 ? 'unsupported' : 'error', value: null };
@@ -25168,6 +25328,7 @@
       if (!value) throw new Error(ContextSuggestSettings.CONTEXT_SUGGEST_SETTINGS_TEXT.unavailable);
       state.contextSuggestSettings = { status: 'ready', value,
         message: value.persisted ? '' : ContextSuggestSettings.CONTEXT_SUGGEST_SETTINGS_TEXT.notPersisted };
+      if (typeof zoomLandmarksOnSuggestSettingsChange === 'function') zoomLandmarksOnSuggestSettingsChange(); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
       // Suggestions on screen follow the new setting at once.
       for (const threadId of Object.keys(state.contextSuggest?.byThread || {})) requestContextSuggestions(threadId, { force: true, immediate: true });
       return value;
@@ -30699,14 +30860,15 @@
     }, true);
   }
 
-  function focusCanvasCard(card) {
+  function focusCanvasCard(card, options = {}) {
     if (!card || !card.isConnected || state.panModifier) return;
+    if (typeof deskRevealCommitIfActive === 'function' && !isCardFullscreen(card)) deskRevealCommitIfActive(); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     // A direct focus on the already-active card is still an intervening
     // selection action; native picker focus restoration does not enter here.
     if (state.activeEntityId === card.id) state.canvasSelectionRevision = (state.canvasSelectionRevision || 0) + 1;
     setActiveEntity(card);
     if (!isCardFullscreen(card)) card.style.zIndex = String(++cardZ);
-    if (typeof ambientChromeOnCardFocus === 'function') ambientChromeOnCardFocus(card); // EGDESK_AMBIENT_DESK_CHROME (default off)
+    if (typeof ambientChromeOnCardFocus === 'function') ambientChromeOnCardFocus(card, options); // EGDESK_AMBIENT_DESK_CHROME (default off)
   }
 
   function syncOntologyPresentationState() {
@@ -31045,14 +31207,21 @@
       state.startCanvasPanDrag(ev);
       return true;
     };
-    const focus = () => focusCanvasCard(root);
+    const focus = (focusOptions) => focusCanvasCard(root, focusOptions);
     const onRootMouseDown = (ev) => {
       if (startPanIfNeeded(ev)) {
         ev.preventDefault();
         ev.stopPropagation();
         return;
       }
-      if (!state.panModifier) focus();
+      if (!state.panModifier) {
+        const isDragOrResize = ev.button === 0 && (
+          Boolean(ev.target?.closest?.('.egd-card-resize-hit'))
+          || (Boolean(ev.target?.closest?.('.egd-card-header, .egd-chat-card-header'))
+            && !ev.target?.closest?.('input, button, textarea, select, .egd-card-dot, [data-no-window-drag], .egd-desk-window-toolbar'))
+        );
+        focus(isDragOrResize ? { skipClearance: true } : undefined);
+      }
     };
     root.addEventListener('mousedown', onRootMouseDown, true);
 
@@ -31062,7 +31231,7 @@
       if (ev.button !== 0 || isCardFullscreen(root)) return;
       if (drag || ev.target.closest('.egd-desk-window-toolbar')) return;
       if (ev.target.closest('input, button, .egd-card-dot, [data-no-window-drag]')) return;
-      focus();
+      focus({ skipClearance: true });
       drag = {
         x: ev.clientX,
         y: ev.clientY,
@@ -31079,7 +31248,7 @@
     for (const hit of resizeHits) {
       hit.addEventListener('mousedown', (ev) => {
         if (ev.button !== 0 || isCardFullscreen(root)) return;
-        focus();
+        focus({ skipClearance: true });
         resize = {
           edges: JSON.parse(hit.dataset.edges),
           x: ev.clientX,
@@ -34186,7 +34355,7 @@
     header.addEventListener('mousedown', (ev) => {
       if (ev.target.closest('input, button, .egd-card-dot')) return;
       if (isCardFullscreen(card)) return;
-      focusCanvasCard(card);
+      focusCanvasCard(card, { skipClearance: true });
       drag = { x: ev.clientX, y: ev.clientY, left: card.offsetLeft, top: card.offsetTop };
       ev.preventDefault();
     });
@@ -34198,7 +34367,7 @@
     for (const hit of resizeHits) {
       hit.addEventListener('mousedown', (ev) => {
         if (ev.button !== 0 || isCardFullscreen(card)) return;
-        focusCanvasCard(card);
+        focusCanvasCard(card, { skipClearance: true });
         resize = {
           edges: JSON.parse(hit.dataset.edges), x: ev.clientX, y: ev.clientY,
           left: card.offsetLeft, top: card.offsetTop, width: card.offsetWidth, height: card.offsetHeight,
@@ -39116,6 +39285,15 @@
 
     urlInput.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
+        const revealFromEmptyUrl = typeof deskRevealTransitionOn === 'function'
+          && typeof deskRevealInFocusContext === 'function'
+          && deskRevealTransitionOn()
+          && deskRevealInFocusContext()
+          && !urlInput.value.trim();
+        if (revealFromEmptyUrl) {
+          urlInput.blur();
+          return;
+        }
         urlInput.value = browserVisibleAddress(browserState.uri);
         urlInput.blur();
         ev.preventDefault();
@@ -39563,7 +39741,7 @@
       if (!drag.moved && Math.hypot(ev.clientX - drag.x, ev.clientY - drag.y) < 4) return;
       const zoom = state.zoom;
       if (!Number.isFinite(zoom) || zoom <= 0) { finish({ type: 'pointercancel' }); return; }
-      if (!drag.moved) focusCanvasCard(card);
+      if (!drag.moved) focusCanvasCard(card, { skipClearance: true });
       drag.moved = true;
       suppressClick = true;
       card.style.left = ((ev.clientX - state.pan.x) / zoom - drag.grabX) + 'px';

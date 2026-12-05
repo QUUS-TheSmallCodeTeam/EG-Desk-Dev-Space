@@ -542,18 +542,33 @@ export function createAntigravityEngineAdapter(options = {}) {
     }, limits.idleTimeoutMs)
   }
 
+  const isProcUsable = proc => Boolean(
+    proc && !proc.exited && (typeof proc.client?.state !== 'function' || proc.client.state() === 'ready')
+  )
+
   async function closeProcess(session, closeOptions) {
     clearIdle(session)
     clearSettle(session)
     const proc = session.proc
-    if (!proc) return
+    if (!proc) {
+      if (session.closingPromise) await session.closingPromise.catch(() => {})
+      return
+    }
+    session.proc = null
     if (proc.mcpNonce) {
       try { mcpServer?.unregisterSession?.(proc.mcpNonce) } catch {}
       proc.mcpNonce = null
     }
-    await proc.client.close(closeOptions).catch(() => {})
-    if (session.proc === proc) session.proc = null
-    statusChanged()
+    const closing = (async () => {
+      try {
+        await proc.client.close(closeOptions).catch(() => {})
+      } finally {
+        if (session.closingPromise === closing) session.closingPromise = null
+        statusChanged()
+      }
+    })()
+    session.closingPromise = closing
+    await closing
   }
 
   async function abortProc(proc) {
@@ -880,6 +895,7 @@ export function createAntigravityEngineAdapter(options = {}) {
           loaded: true,
           replaying: false,
           evicting: false,
+          closingPromise: null,
           resumeMode: 'new',
           fallbackReason: null,
           pendingResumeSummary: null,
@@ -925,6 +941,11 @@ export function createAntigravityEngineAdapter(options = {}) {
 
       const runResume = async () => {
         let session = sessions.get(threadId)
+        while (session?.closingPromise) {
+          await session.closingPromise.catch(() => {})
+          session = sessions.get(threadId)
+        }
+        assertStillUsable()
         if (session?.activeTurn) throw definite(chatError('RUN_IN_PROGRESS', 'This conversation already has an active turn', 409))
 
         let cwd = params?.cwd != null ? params.cwd : (session?.spec.cwd ?? resolveDefaultSessionCwd({ exceptThreadId: threadId }))
@@ -941,7 +962,7 @@ export function createAntigravityEngineAdapter(options = {}) {
           ? params.clientThreadId
           : (session?.clientThreadId ?? null)
 
-        if (session?.proc && !session.proc.exited) {
+        if (session && !session.evicting && !session.closingPromise && isProcUsable(session.proc)) {
           if (clientThreadId && !session.clientThreadId) session.clientThreadId = clientThreadId
           if (requestedModel && requestedModel !== session.currentModelId) {
             try {
@@ -1007,6 +1028,7 @@ export function createAntigravityEngineAdapter(options = {}) {
                 loaded: true,
                 replaying,
                 evicting: false,
+                closingPromise: null,
                 resumeMode: 'session_load',
                 fallbackReason: null,
                 pendingResumeSummary: null,
@@ -1216,7 +1238,9 @@ export function createAntigravityEngineAdapter(options = {}) {
         : null
       if (clientThreadId && !session.clientThreadId) session.clientThreadId = clientThreadId
 
-      if (!session.proc || session.proc.exited) {
+      if (session.closingPromise || session.evicting || !isProcUsable(session.proc)) {
+        if (session.closingPromise) await session.closingPromise.catch(() => {})
+        assertStillUsable()
         await this.resumeThread({
           threadId,
           cwd: session.spec.cwd,
@@ -1227,7 +1251,7 @@ export function createAntigravityEngineAdapter(options = {}) {
         assertStillUsable()
       }
       const proc = session.proc
-      if (!proc || proc.exited) throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity process is not available'))
+      if (!isProcUsable(proc)) throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity process is not available'))
       const acpSessionId = session.acpSessionId || threadId
 
       clearIdle(session)
