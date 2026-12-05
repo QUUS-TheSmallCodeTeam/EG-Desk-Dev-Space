@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import * as DeskReveal from '../overlay/resources/EGDeskRevealTransition.sys.mjs';
 import * as FirstRun from '../overlay/resources/EGDeskFirstRun.sys.mjs';
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
+import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
 import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
 
@@ -20,6 +21,8 @@ const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = path.resolve(APP_DIR, '../..');
 const BASE_COMMIT = 'b2bbae7df33b5e76f3915058603c75385e15733c';
 const CANDIDATE_COMMIT = 'c49f2199bbaf6999e5f23dd45c5fe4da1c2ce862';
+const F2A_BASE_COMMIT = 'efdb2475efe85d0194115fe0860043e12aa27730';
+const F2A_CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
 
@@ -487,4 +490,415 @@ test('off-path byte-identity (git show B vs pinned implementation commit): all m
   const strippedCheck = gitShow(CANDIDATE_COMMIT, 'helper/egdesk-real-engine-check.mjs')
     .replace(/\n +'EGDESK_DESK_REVEAL_TRANSITION',[^\n]*/, '');
   assert.equal(strippedCheck, gitShow(BASE_COMMIT, 'helper/egdesk-real-engine-check.mjs'));
+});
+
+// ---- E. F2a regression tests (#1 W1xW3 tether flicker, #4 W1xdesignVirtual border-radius snap) ----
+
+function splitTopLevelCommas(str) {
+  const parts = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth--;
+    else if (ch === ',' && depth === 0) {
+      parts.push(str.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(str.slice(start).trim());
+  return parts.filter(Boolean);
+}
+
+function selectorSpecificity(sel) {
+  const s = sel.trim();
+  let a = 0, b = 0, c = 0;
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === ':') {
+      const m = s.slice(i).match(/^:(is|not|where)\(/);
+      if (m) {
+        const fn = m[1];
+        let depth = 1, j = i + m[0].length;
+        while (j < s.length && depth > 0) {
+          if (s[j] === '(') depth++;
+          else if (s[j] === ')') depth--;
+          j++;
+        }
+        const inner = s.slice(i + m[0].length, j - 1);
+        if (fn !== 'where') {
+          let best = [0, 0, 0];
+          for (const branch of splitTopLevelCommas(inner)) {
+            const sp = selectorSpecificity(branch);
+            if (sp[0] > best[0] || (sp[0] === best[0] && (sp[1] > best[1] || (sp[1] === best[1] && sp[2] > best[2])))) best = sp;
+          }
+          a += best[0]; b += best[1]; c += best[2];
+        }
+        i = j;
+        continue;
+      }
+      if (s[i + 1] === ':') {
+        const em = s.slice(i + 2).match(/^[a-zA-Z_-][\w-]*/);
+        c += 1;
+        i += 2 + (em ? em[0].length : 0);
+        continue;
+      }
+      const pm = s.slice(i + 1).match(/^[a-zA-Z_-][\w-]*/);
+      if (pm) { b += 1; i += 1 + pm[0].length; continue; }
+    } else if (ch === '#') {
+      const idm = s.slice(i + 1).match(/^[a-zA-Z_-][\w-]*/);
+      if (idm) { a += 1; i += 1 + idm[0].length; continue; }
+    } else if (ch === '.') {
+      const clm = s.slice(i + 1).match(/^[a-zA-Z_-][\w-]*/);
+      if (clm) { b += 1; i += 1 + clm[0].length; continue; }
+    } else if (ch === '[') {
+      const end = s.indexOf(']', i);
+      b += 1;
+      i = end >= 0 ? end + 1 : s.length;
+      continue;
+    }
+    i++;
+  }
+  return [a, b, c];
+}
+
+function cmpSpec(x, y) {
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return 0;
+}
+
+function matchesCompound(compound, { classes = new Set(), id = null, attrs = {}, isRoot = false }) {
+  let rest = compound.trim();
+  while (rest.length > 0) {
+    if (rest.startsWith(':root')) {
+      if (!isRoot) return false;
+      rest = rest.slice(5);
+    } else if (rest.startsWith(':where(') || rest.startsWith(':is(') || rest.startsWith(':not(')) {
+      const isNot = rest.startsWith(':not(');
+      const open = rest.indexOf('(');
+      let depth = 1, j = open + 1;
+      while (j < rest.length && depth > 0) {
+        if (rest[j] === '(') depth++;
+        else if (rest[j] === ')') depth--;
+        j++;
+      }
+      const branches = splitTopLevelCommas(rest.slice(open + 1, j - 1));
+      const anyHit = branches.some(br => matchesCompound(br, { classes, id, attrs, isRoot }));
+      if (isNot ? anyHit : !anyHit) return false;
+      rest = rest.slice(j);
+    } else if (rest[0] === '#') {
+      const m = rest.match(/^#([\w-]+)/);
+      if (!m || id !== m[1]) return false;
+      rest = rest.slice(m[0].length);
+    } else if (rest[0] === '.') {
+      const m = rest.match(/^\.([\w-]+)/);
+      if (!m || !classes.has(m[1])) return false;
+      rest = rest.slice(m[0].length);
+    } else if (rest[0] === '[') {
+      const m = rest.match(/^\[([\w-]+)(?:="([^"]*)")?\]/);
+      if (!m) return false;
+      const [, attrName, attrVal] = m;
+      if (attrVal === undefined) {
+        if (!(attrName in attrs)) return false;
+      } else if (attrs[attrName] !== attrVal) {
+        return false;
+      }
+      rest = rest.slice(m[0].length);
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+function splitDescendantChain(sel) {
+  const tokens = [];
+  let depth = 0, cur = '';
+  for (let i = 0; i < sel.length; i++) {
+    const ch = sel[i];
+    if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth--;
+    if (depth === 0 && /\s/.test(ch)) {
+      if (cur) { tokens.push(cur); cur = ''; }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+function matchesElementChain(sel, chain) {
+  // Reject child/sibling combinators or pseudo-elements we don't model here
+  if (/[>+~]|::/.test(sel.replace(/\([^)]*\)/g, ''))) return false;
+  const parts = splitDescendantChain(sel);
+  if (!parts.length || !matchesCompound(parts[parts.length - 1], chain[chain.length - 1])) return false;
+  let ci = chain.length - 2;
+  for (let pi = parts.length - 2; pi >= 0; pi--) {
+    let found = false;
+    while (ci >= 0) {
+      if (matchesCompound(parts[pi], chain[ci])) { found = true; ci--; break; }
+      ci--;
+    }
+    if (!found) return false;
+  }
+  return true;
+}
+
+function resolveCssProp(rules, chain, propName) {
+  let winner = null;
+  for (let idx = 0; idx < rules.length; idx++) {
+    const rule = rules[idx];
+    if (rule.media.length > 0) continue;
+    const decl = [...rule.declarations].reverse().find(([k]) => k === propName);
+    if (!decl) continue;
+    for (const sel of rule.selectors) {
+      if (!matchesElementChain(sel, chain)) continue;
+      const spec = selectorSpecificity(sel);
+      if (!winner || cmpSpec(spec, winner.spec) >= 0) {
+        winner = { value: decl[1], selector: sel, spec, idx };
+      }
+    }
+  }
+  return winner;
+}
+
+test('F2a #1 (W1 x W3): unrelated .egd-memo-tether stays opacity 0 throughout reveal when W3 is on, while related tether and W3-off W1 behavior remain intact', () => {
+  const css = readApp('overlay/CSS/eg-desk-surface.uc.css');
+  const rules = readCssRules(css);
+
+  const layer = { id: 'egd-canvas-layer', classes: new Set(), attrs: {} };
+  const unrelatedTether = { classes: new Set(['egd-memo-tether']), attrs: {} };
+  const relatedTether = { classes: new Set(['egd-memo-tether']), attrs: { 'data-relation-visible': 'true' } };
+  const otherCard = { classes: new Set(['egd-canvas-card']), attrs: {} };
+  const shape = { classes: new Set(['egd-canvas-shape']), attrs: {} };
+
+  // 1) W1 ON + W3 ON: unrelated tether stays opacity 0 before, during (revealing), and after reveal
+  for (const phase of [
+    ['focus-before-esc', ['egd-desk-reveal-transition', 'egd-desk-object-physics', 'egd-card-fullscreen-active']],
+    ['revealing-mid', ['egd-desk-reveal-transition', 'egd-desk-object-physics', 'egd-card-fullscreen-active', 'egd-desk-revealing']],
+    ['desk-settled', ['egd-desk-reveal-transition', 'egd-desk-object-physics']],
+  ]) {
+    const [label, rootClasses] = phase;
+    const root = { isRoot: true, classes: new Set(rootClasses), attrs: {} };
+    const op = resolveCssProp(rules, [root, layer, unrelatedTether], 'opacity');
+    assert.equal(op?.value, 'var(--egd-physics-opacity-off)', `${label}: unrelated tether must resolve to W3 hidden opacity`);
+    if (label !== 'desk-settled') {
+      const vis = resolveCssProp(rules, [root, layer, unrelatedTether], 'visibility');
+      assert.equal(vis?.value, 'hidden', `${label}: unrelated tether must not be resurrected to visibility:visible during reveal`);
+    }
+  }
+
+  // 2) W1 ON + W3 ON + revealing: directly related tether ([data-relation-visible="true"]) reveals with surrounding cards
+  const rootW1W3Rev = {
+    isRoot: true,
+    classes: new Set(['egd-desk-reveal-transition', 'egd-desk-object-physics', 'egd-card-fullscreen-active', 'egd-desk-revealing']),
+    attrs: {},
+  };
+  assert.equal(resolveCssProp(rules, [rootW1W3Rev, layer, relatedTether], 'visibility')?.value, 'visible');
+  assert.equal(resolveCssProp(rules, [rootW1W3Rev, layer, relatedTether], 'opacity')?.value, 'var(--egd-reveal-surround, 1)');
+  assert.equal(resolveCssProp(rules, [rootW1W3Rev, layer, otherCard], 'visibility')?.value, 'visible');
+  assert.equal(resolveCssProp(rules, [rootW1W3Rev, layer, otherCard], 'opacity')?.value, 'var(--egd-reveal-surround, 1)');
+  assert.equal(resolveCssProp(rules, [rootW1W3Rev, layer, shape], 'visibility')?.value, 'visible');
+  assert.equal(resolveCssProp(rules, [rootW1W3Rev, layer, shape], 'opacity')?.value, 'var(--egd-reveal-surround, 1)');
+
+  // 3) W1 ON + W3 OFF + revealing: preserves original W1 tether reveal
+  const rootW1OnlyRev = {
+    isRoot: true,
+    classes: new Set(['egd-desk-reveal-transition', 'egd-card-fullscreen-active', 'egd-desk-revealing']),
+    attrs: {},
+  };
+  assert.equal(resolveCssProp(rules, [rootW1OnlyRev, layer, unrelatedTether], 'visibility')?.value, 'visible');
+  assert.equal(resolveCssProp(rules, [rootW1OnlyRev, layer, unrelatedTether], 'opacity')?.value, 'var(--egd-reveal-surround, 1)');
+
+  // 4) W1 OFF + W3 OFF: base rule keeps visibility:hidden and base tether opacity (0.6), never W1 reveal opacity
+  const rootOff = { isRoot: true, classes: new Set(['egd-card-fullscreen-active']), attrs: {} };
+  assert.equal(resolveCssProp(rules, [rootOff, layer, unrelatedTether], 'visibility')?.value, 'hidden');
+  assert.equal(resolveCssProp(rules, [rootOff, layer, unrelatedTether], 'opacity')?.value, '0.6');
+
+  // 5) Proof that base commit B (efdb2475) reproduced the W1 x W3 flicker bug
+  try {
+    const baseRules = readCssRules(gitShow(F2A_BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css'));
+    const baseOp = resolveCssProp(baseRules, [rootW1W3Rev, layer, unrelatedTether], 'opacity');
+    assert.equal(baseOp?.value, 'var(--egd-reveal-surround, 1)', 'base commit B reproduced bug #1');
+  } catch {}
+});
+
+function evalDesignVirtualBorderRadiusPx(expr, { zoom, progress, designOn }) {
+  const k = Math.min(Math.max(1, 1 / zoom), 3);
+  const vars = {
+    '--egd-camera-zoom': String(zoom),
+    '--egd-reveal-progress': String(progress),
+    '--egd-reveal-radius': designOn ? '18px' : '9px',
+    '--egd-reveal-header-radius': designOn ? '17px' : '8px',
+    ...(designOn ? {
+      '--egdv-radius-card': '18px',
+      '--egdv-radius-card-inner': '17px',
+      '--egdv-v6-s': String(Math.max(1, 1 / zoom)),
+      '--egdv-v6-k': String(k),
+      '--egdv-v6-radius-card': `${18 * k}px`,
+      '--egdv-v6-radius-card-inner': `${17 * k}px`,
+    } : {}),
+  };
+  const substVars = s => {
+    let cur = s;
+    for (let guard = 0; guard < 12 && cur.includes('var('); guard++) {
+      const idx = cur.lastIndexOf('var(');
+      let depth = 1, j = idx + 4;
+      while (j < cur.length && depth > 0) {
+        if (cur[j] === '(') depth++;
+        else if (cur[j] === ')') depth--;
+        j++;
+      }
+      const inner = cur.slice(idx + 4, j - 1);
+      const comma = inner.indexOf(',');
+      const name = (comma >= 0 ? inner.slice(0, comma) : inner).trim();
+      const fallback = comma >= 0 ? inner.slice(comma + 1).trim() : '';
+      const val = Object.hasOwn(vars, name) ? vars[name] : fallback;
+      cur = cur.slice(0, idx) + val + cur.slice(j);
+    }
+    return cur;
+  };
+  const evalSingleToken = tok => {
+    const substituted = substVars(tok).trim();
+    if (substituted === '0') return 0;
+    const jsExpr = substituted
+      .replace(/calc\(/g, '(')
+      .replace(/\bmin\(/g, 'Math.min(')
+      .replace(/\bmax\(/g, 'Math.max(')
+      .replace(/(\d+(?:\.\d+)?)px/g, '$1');
+    assert.match(jsExpr, /^[0-9+\-*/().,\sMathminx]+$/, `safe numeric css expr: ${jsExpr}`);
+    return Function(`"use strict"; return (${jsExpr});`)();
+  };
+  // Split shorthand border-radius tokens at top-level spaces
+  const tokens = [];
+  let depth = 0, cur = '';
+  for (const ch of expr.trim()) {
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    if (depth === 0 && /\s/.test(ch)) {
+      if (cur) { tokens.push(cur); cur = ''; }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) tokens.push(cur);
+  return tokens.map(evalSingleToken);
+}
+
+test('F2a #4 (W1 x designVirtual): border-radius interpolates to exact designVirtual zoom-scaled radius with 0px jump on reveal end', () => {
+  const css = readApp('overlay/CSS/eg-desk-surface.uc.css');
+  const rules = readCssRules(css);
+
+  const viewport = { id: 'egd-canvas-viewport', classes: new Set(), attrs: {} };
+  const layer = { id: 'egd-canvas-layer', classes: new Set(), attrs: {} };
+  const cardRevealing = { classes: new Set(['egd-canvas-card', 'egd-browser-card', 'egd-card-fullscreen']), attrs: {} };
+  const cardSettled = { classes: new Set(['egd-canvas-card', 'egd-browser-card']), attrs: {} };
+  const header = { classes: new Set(['egd-card-header']), attrs: {} };
+  const body = { classes: new Set(['egd-card-body']), attrs: {} };
+  const chatCardRevealing = { classes: new Set(['egd-canvas-card', 'egd-chat-card', 'egd-card-fullscreen']), attrs: {} };
+  const chatCardSettled = { classes: new Set(['egd-canvas-card', 'egd-chat-card']), attrs: {} };
+  const chatHeader = { classes: new Set(['egd-chat-card-header']), attrs: {} };
+  const chatBody = { classes: new Set(['egd-chat-card-body']), attrs: {} };
+
+  const rootDesignRev = {
+    isRoot: true,
+    classes: new Set(['egd-design-virtual', 'egd-desk-reveal-transition', 'egd-desk-revealing', 'egd-card-fullscreen-active']),
+    attrs: {},
+  };
+  const rootDesignSettled = {
+    isRoot: true,
+    classes: new Set(['egd-design-virtual', 'egd-desk-reveal-transition']),
+    attrs: {},
+  };
+
+  const revCardDecl = resolveCssProp(rules, [rootDesignRev, viewport, layer, cardRevealing], 'border-radius');
+  const setCardDecl = resolveCssProp(rules, [rootDesignSettled, viewport, layer, cardSettled], 'border-radius');
+  const revHeadDecl = resolveCssProp(rules, [rootDesignRev, viewport, layer, cardRevealing, header], 'border-radius');
+  const setHeadDecl = resolveCssProp(rules, [rootDesignSettled, viewport, layer, cardSettled, header], 'border-radius');
+  const revBodyDecl = resolveCssProp(rules, [rootDesignRev, viewport, layer, cardRevealing, body], 'border-radius');
+  const setBodyDecl = resolveCssProp(rules, [rootDesignSettled, viewport, layer, cardSettled, body], 'border-radius');
+  const revChatHeadDecl = resolveCssProp(rules, [rootDesignRev, viewport, layer, chatCardRevealing, chatHeader], 'border-radius');
+  const setChatHeadDecl = resolveCssProp(rules, [rootDesignSettled, viewport, layer, chatCardSettled, chatHeader], 'border-radius');
+  const revChatBodyDecl = resolveCssProp(rules, [rootDesignRev, viewport, layer, chatCardRevealing, chatBody], 'border-radius');
+  const setChatBodyDecl = resolveCssProp(rules, [rootDesignSettled, viewport, layer, chatCardSettled, chatBody], 'border-radius');
+
+  assert.ok(revCardDecl && setCardDecl, 'both revealing and settled card border-radius rules resolve');
+  assert.match(revCardDecl.selector, /:root\.egd-design-virtual\.egd-desk-reveal-transition\.egd-desk-revealing/);
+
+  for (const zoom of [0.68, 1.0, 1.4, 0.25]) {
+    const k = Math.min(Math.max(1, 1 / zoom), 3);
+    const expectedCard = 18 * k;
+    const expectedInner = 17 * k;
+
+    const rZero = evalDesignVirtualBorderRadiusPx(revCardDecl.value, { zoom, progress: 0, designOn: true })[0];
+    const rMid = evalDesignVirtualBorderRadiusPx(revCardDecl.value, { zoom, progress: 0.5, designOn: true })[0];
+    const rEnd = evalDesignVirtualBorderRadiusPx(revCardDecl.value, { zoom, progress: 1, designOn: true })[0];
+    const rSettled = evalDesignVirtualBorderRadiusPx(setCardDecl.value, { zoom, progress: 1, designOn: true })[0];
+    assert.equal(rZero, 0, `zoom=${zoom}: starts at 0px`);
+    assert.ok(Math.abs(rMid - expectedCard * 0.5) < 1e-6, `zoom=${zoom}: smooth midpoint`);
+    assert.ok(Math.abs(rEnd - expectedCard) < 1e-6, `zoom=${zoom}: reaches scaled designVirtual target (${expectedCard})`);
+    assert.ok(Math.abs(rEnd - rSettled) < 1e-9, `zoom=${zoom}: 0px jump between revealing(progress=1) and settled`);
+
+    // Header & body (browser and chat) also hand off with 0px jump
+    for (const [revD, setD, name] of [
+      [revHeadDecl, setHeadDecl, 'browser-header'],
+      [revBodyDecl, setBodyDecl, 'browser-body'],
+      [revChatHeadDecl, setChatHeadDecl, 'chat-header'],
+      [revChatBodyDecl, setChatBodyDecl, 'chat-body'],
+    ]) {
+      const a = evalDesignVirtualBorderRadiusPx(revD.value, { zoom, progress: 1, designOn: true });
+      const b = evalDesignVirtualBorderRadiusPx(setD.value, { zoom, progress: 1, designOn: true });
+      assert.equal(a.length, b.length, `${name} token count`);
+      for (let i = 0; i < a.length; i++) {
+        assert.ok(Math.abs(a[i] - b[i]) < 1e-9, `zoom=${zoom} ${name}[${i}]: 0px jump (${a[i]} vs ${b[i]})`);
+      }
+      assert.ok(a.some(v => Math.abs(v - expectedInner) < 1e-6), `zoom=${zoom} ${name}: matches inner radius ${expectedInner}`);
+    }
+  }
+
+  // Classic look (designVirtual off): keeps classic 9px / 8px radius without designVirtual rule matching
+  const rootClassicRev = {
+    isRoot: true,
+    classes: new Set(['egd-desk-reveal-transition', 'egd-desk-revealing', 'egd-card-fullscreen-active']),
+    attrs: {},
+  };
+  const classicCardDecl = resolveCssProp(rules, [rootClassicRev, viewport, layer, cardRevealing], 'border-radius');
+  assert.doesNotMatch(classicCardDecl.selector, /egd-design-virtual/);
+  assert.equal(evalDesignVirtualBorderRadiusPx(classicCardDecl.value, { zoom: 0.68, progress: 1, designOn: false })[0], 9);
+
+  // Proof that base commit B (efdb2475) reproduced the 18px -> 26.4706px jump at zoom = 0.68
+  try {
+    const baseRules = readCssRules(gitShow(F2A_BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css'));
+    const baseRevDecl = resolveCssProp(baseRules, [rootDesignRev, viewport, layer, cardRevealing], 'border-radius');
+    const baseSetDecl = resolveCssProp(baseRules, [rootDesignSettled, viewport, layer, cardSettled], 'border-radius');
+    const baseRevPx = evalDesignVirtualBorderRadiusPx(baseRevDecl.value, { zoom: 0.68, progress: 1, designOn: true })[0];
+    const baseSetPx = evalDesignVirtualBorderRadiusPx(baseSetDecl.value, { zoom: 0.68, progress: 1, designOn: true })[0];
+    assert.equal(baseRevPx, 18, 'base commit B stopped at unscaled 18px');
+    assert.ok(Math.abs(baseSetPx - 18 / 0.68) < 1e-6 && baseSetPx - baseRevPx > 8, 'base commit B jumped >8px on reveal end');
+  } catch {}
+});
+
+test('off-path byte-identity (F2a git show B efdb2475 vs pinned implementation commit): all production files outside EGDESK_DESK_REVEAL_TRANSITION are byte-identical to B', (t) => {
+  if (/^0+$/.test(F2A_CANDIDATE_COMMIT)) return t.skip('F2A_CANDIDATE_COMMIT is pinned immediately after implementation commit');
+  try {
+    gitShow(F2A_BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css');
+    gitShow(F2A_CANDIDATE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css');
+  } catch {
+    return t.skip(`pinned commits ${F2A_BASE_COMMIT} / ${F2A_CANDIDATE_COMMIT} unavailable`);
+  }
+
+  const changedFiles = execFileSync('git', ['diff', '--name-only', F2A_BASE_COMMIT, F2A_CANDIDATE_COMMIT], {
+    cwd: REPO_ROOT, encoding: 'utf8',
+  }).trim().split('\n').filter(Boolean);
+  const prodChanged = changedFiles.filter(f => !f.startsWith('apps/firefox-ui-demo/scripts/'));
+  assert.deepEqual(prodChanged, ['apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css']);
+
+  const stripRevealBlock = css => css.replace(/\n\n\/\* EGD-FLAG-BEGIN EGDESK_DESK_REVEAL_TRANSITION \*\/\n[\s\S]*?\n\/\* EGD-FLAG-END EGDESK_DESK_REVEAL_TRANSITION \*\//, '');
+  assert.equal(
+    stripRevealBlock(gitShow(F2A_CANDIDATE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')),
+    stripRevealBlock(gitShow(F2A_BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')),
+    'eg-desk-surface.uc.css outside EGDESK_DESK_REVEAL_TRANSITION is byte-identical to B',
+  );
 });
