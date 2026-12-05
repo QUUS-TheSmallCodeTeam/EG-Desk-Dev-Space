@@ -452,11 +452,18 @@ test('isolated browser: neutralizes search badges/hover, memo ask button/input l
   if (!binary) return t.skip('Chrome unavailable for native CSS cascade check');
 
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'w18-accent-layout-'));
-  const proc = spawn(binary, [
-    '--headless', '--remote-debugging-pipe', '--disable-background-networking', '--disable-sync',
-    '--disable-extensions', '--no-first-run', '--no-default-browser-check', '--disable-component-update',
-    '--host-resolver-rules=MAP * ~NOTFOUND', '--disk-cache-size=1', `--user-data-dir=${profile}`, 'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+  let proc;
+  try {
+    proc = spawn(binary, [
+      '--headless', '--remote-debugging-pipe', '--disable-background-networking', '--disable-sync',
+      '--disable-extensions', '--no-first-run', '--no-default-browser-check', '--disable-component-update',
+      '--host-resolver-rules=MAP * ~NOTFOUND', '--disk-cache-size=1', `--user-data-dir=${profile}`, 'about:blank',
+    ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+  } catch (error) {
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 4 });
+    if (error?.code === 'EGUARD') return t.skip('child_process.spawn blocked by gate guard (EGUARD)');
+    throw error;
+  }
   const pending = new Map();
   let seq = 0;
   let buffer = '';
