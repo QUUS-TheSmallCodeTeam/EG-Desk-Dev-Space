@@ -797,7 +797,8 @@ test('W4 top edge indicator: clears Ontology card top border in f4-dark-ontology
   assert.equal(AgentOn.edgeRectsOverlapArea(liftedRect, lowCard), 0);
   assert.equal(liftedRect.top, 58, 'uses comfortable rail+6 margin when it fits');
 
-  // 4) Full-width card pushed flush under rail (top=56): tucks cleanly below rail (0px rail overlap)
+  // 4) Full-width card pushed flush under rail (top=56): uses open 2D fallback space below card (0px rail & card overlap),
+  //    and only tucks below rail as last resort when the entire viewport is covered.
   const flushCard = { left: 0, top: 56, right: 1280, bottom: 684, width: 1280, height: 628 };
   const tucked = AgentOn.layoutOnsiteEdgeDots(rawLower, {
     isOnsite: () => true,
@@ -809,7 +810,20 @@ test('W4 top edge indicator: clears Ontology card top border in f4-dark-ontology
   });
   const tuckedRect = AgentOn.onsiteEdgeDotRect(tucked[0], { width: 135.9, height: 22 }, true);
   assert.equal(AgentOn.edgeRectsOverlapArea(tuckedRect, rail), 0, 'flush card fallback stays clear of top rail');
-  assert.equal(tuckedRect.top, 54, 'tucks cleanly 2px below top rail');
+  assert.equal(AgentOn.edgeRectsOverlapArea(tuckedRect, flushCard), 0, 'flush card fallback avoids card via 2D open strip');
+  assert.ok(tuckedRect.top >= rail.bottom && tuckedRect.bottom <= viewport.height, 'flush card fallback stays inside viewport');
+  const fullCoverCard = { left: 0, top: 56, right: 1280, bottom: 720, width: 1280, height: 664 };
+  const lastResort = AgentOn.layoutOnsiteEdgeDots(rawLower, {
+    isOnsite: () => true,
+    measure: () => ({ width: 135.9, height: 22 }),
+    viewport,
+    safe,
+    avoidTop: [rail],
+    avoidCards: [fullCoverCard],
+  });
+  const lastResortRect = AgentOn.onsiteEdgeDotRect(lastResort[0], { width: 135.9, height: 22 }, true);
+  assert.equal(AgentOn.edgeRectsOverlapArea(lastResortRect, rail), 0, 'full-viewport last resort stays clear of top rail');
+  assert.ok(lastResortRect.top >= rail.bottom && lastResortRect.top <= rail.bottom + 2, 'full-viewport last resort tucks cleanly below top rail');
 
   // 5) Simultaneous F2B #2/#3 preservation (bottom dock + regular dots on all sides + Ontology card)
   const combined = [
