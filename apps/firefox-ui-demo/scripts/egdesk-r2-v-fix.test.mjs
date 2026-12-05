@@ -45,6 +45,7 @@ function makeUiSource({ cardId, uri = 'https://docs.example.test/public', thread
     browserToolPermission: 'observe',
     title,
     sourceRef: { viewId: cardId, uri },
+    browserToolIdentity: { privateBrowsingId: 0 },
     browserToolSelection: { token: `tok-${cardId}`, threadId },
   };
 }

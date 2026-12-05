@@ -422,7 +422,7 @@ test('M9.1: bindTurn re-checks disposed after await browserToolService.bind and 
       selectedByUser: true,
       browserToolPermission: 'observe',
       sourceRef: { viewId: 'card-1', profileId: 'p1', accountId: '', uri: 'https://docs.example.test/page' },
-      browserToolIdentity: { cardEpoch: 'e1', engineAccountKey: ownerKey, authorityEpoch: 1, userContextId: 0 },
+      browserToolIdentity: { cardEpoch: 'e1', engineAccountKey: ownerKey, authorityEpoch: 1, userContextId: 0, privateBrowsingId: 0 },
       browserToolSelection: { token: 'tok-1', threadId: 'room-m9' },
     }],
   })
