@@ -16207,6 +16207,7 @@
   // agent color slots and aria-live="polite", suppresses completion toast while keeping P3 alerts, and attaches off-screen edge cues.
   const AGENT_ONSITE_DIR_GLYPHS = Object.freeze({ left: '\u2190', right: '\u2192', top: '\u2191', bottom: '\u2193' });
   let agentOnsiteOne = null;
+  let agentOnsiteLastRawDots = null;
   function agentOnsitePresenceOn() {
     return !!AgentOn
       && state.codex?.agentOnsitePresenceUi === true
@@ -16307,6 +16308,7 @@
           };
         } else {
           document.documentElement.classList.remove(AgentOn.AGENT_ONSITE_ROOT_CLASS);
+          agentOnsiteLastRawDots = null;
           agentOnsiteOne?.clearAll();
           delete state.agentOnsitePresence;
         }
@@ -16468,29 +16470,73 @@
     }
     return true;
   }
+  function agentOnsiteReadRect(id, skipHiddenHud = false) {
+    try {
+      const node = document.getElementById(id);
+      if (!node || !node.isConnected) return null;
+      if (skipHiddenHud && node.classList.contains('egd-hud-hidden')) return null;
+      const rect = node.getBoundingClientRect();
+      if (!(rect?.width > 0) || !(rect?.height > 0)) return null;
+      return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height };
+    } catch { return null; }
+  }
+  function agentOnsiteEdgeLayoutOptions(ctrl, edgeDotNodes = null) {
+    const safe = safeViewportRect({ margin: 12 });
+    const dock = agentOnsiteReadRect('egd-dock');
+    const zoom = agentOnsiteReadRect('egd-zoom-indicator');
+    const bag = agentOnsiteReadRect('egd-preset-bag');
+    const hud = agentOnsiteReadRect('egd-hud', true);
+    const rail = agentOnsiteReadRect('egd-desk-rail');
+    return {
+      isOnsite: dot => dot?.type === 'view' && Boolean(ctrl.edgeInfo(dot.id)),
+      measure: dot => {
+        if (!edgeDotNodes || !dot?.key) return null;
+        const node = edgeDotNodes.get(dot.key);
+        if (!node || !node.isConnected) return null;
+        const rect = node.getBoundingClientRect();
+        if (!(rect?.width > 0) || !(rect?.height > 0)) return null;
+        return { width: rect.width, height: rect.height };
+      },
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      safe,
+      dock,
+      avoidLeft: [zoom, bag].filter(Boolean),
+      avoidRight: hud ? [hud] : [],
+      avoidTop: rail ? [rail] : [],
+    };
+  }
   function agentOnsiteKeepBottomEdgeBesideDock(dots) {
+    agentOnsiteLastRawDots = null;
     if (!agentOnsitePresenceOn() || !Array.isArray(dots) || !dots.length) return dots;
     try {
       const ctrl = agentOnsiteController();
-      if (!ctrl || !dots.some(dot => dot?.side === 'bottom' && dot.type === 'view' && ctrl.edgeInfo(dot.id))) return dots;
-      const dockRect = document.getElementById('egd-dock')?.getBoundingClientRect();
-      if (!(dockRect?.height > 0)) return dots;
-      return ViewportExtras.edgeDotsBesideDock(dots, {
-        dock: dockRect,
-        viewport: { width: window.innerWidth, height: window.innerHeight },
-        step: 84,
-        margin: 48,
-      });
+      if (!ctrl || !dots.some(dot => dot?.type === 'view' && ctrl.edgeInfo(dot.id))) return dots;
+      agentOnsiteLastRawDots = dots;
+      return AgentOn.layoutOnsiteEdgeDots(dots, agentOnsiteEdgeLayoutOptions(ctrl, null));
     } catch { return dots; }
+  }
+  function agentOnsiteRefineEdgeDotLayout(edgeDotNodes) {
+    const rawDots = agentOnsiteLastRawDots;
+    agentOnsiteLastRawDots = null;
+    if (!agentOnsitePresenceOn() || !rawDots?.length || !edgeDotNodes?.size) return;
+    try {
+      const ctrl = agentOnsiteController();
+      if (!ctrl || !rawDots.some(dot => dot?.type === 'view' && ctrl.edgeInfo(dot.id))) return;
+      const refined = AgentOn.layoutOnsiteEdgeDots(rawDots, agentOnsiteEdgeLayoutOptions(ctrl, edgeDotNodes));
+      for (const dot of refined) {
+        const node = edgeDotNodes.get(dot.key);
+        if (!node) continue;
+        const left = `${Math.round(dot.x)}px`;
+        const top = `${Math.round(dot.y)}px`;
+        if (node.style.left !== left) node.style.left = left;
+        if (node.style.top !== top) node.style.top = top;
+      }
+    } catch { /* display only */ }
   }
   function agentOnsiteOnEdgeDotClick(card) {
     if (!agentOnsitePresenceOn() || !card?.id) return;
     try {
-      const ctrl = agentOnsiteController();
-      const info = ctrl?.edgeInfo(card.id);
-      if (!info) return;
-      ctrl.clearEdgeTrace(card.id);
-      if (info.state === AgentOn.AGENT_ONSITE_STATES.done) ctrl.pulseArrival(card, info);
+      agentOnsiteController()?.handleEdgeDotClick(card);
     } catch { /* display only */ }
   }
   // EGD-DESIGN-V9-ONSITEPRESENCE-JS-END
@@ -35806,6 +35852,7 @@
         node.style.left = `${Math.round(dot.x)}px`;
         node.style.top = `${Math.round(dot.y)}px`;
       }
+      if (typeof agentOnsiteRefineEdgeDotLayout === 'function') agentOnsiteRefineEdgeDotLayout(edgeDotNodes); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     };
     function scheduleEdgeDots() {
       if (edgeDotsFrame) return;

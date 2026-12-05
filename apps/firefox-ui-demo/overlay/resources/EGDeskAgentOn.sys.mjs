@@ -319,6 +319,424 @@ export function onsiteEdgeLabel(baseLabel, entry) {
   return [head, who ? `${who} ${suffix}` : suffix].filter(Boolean).join(' · ');
 }
 
+export const AGENT_ONSITE_EDGE_LAYOUT = Object.freeze({
+  defaultOnsiteWidth: 144,
+  defaultOnsiteHeight: 28,
+  defaultRegularWidth: 22,
+  defaultRegularHeight: 22,
+  defaultMoreMinWidth: 32,
+  dockGap: 12,
+  dotGap: 8,
+  laneGap: 8,
+  edgePad: 8,
+});
+
+function finiteRect(rect) {
+  if (!rect || typeof rect !== 'object') return null;
+  const left = Number(rect.left);
+  const top = Number(rect.top);
+  const right = Number.isFinite(Number(rect.right)) ? Number(rect.right) : left + Number(rect.width);
+  const bottom = Number.isFinite(Number(rect.bottom)) ? Number(rect.bottom) : top + Number(rect.height);
+  if (![left, top, right, bottom].every(Number.isFinite) || right <= left || bottom <= top) return null;
+  return { left, top, right, bottom, width: right - left, height: bottom - top };
+}
+
+function estimateDotSize(dot, measured, isOnsite) {
+  const mw = Number(measured?.width);
+  const mh = Number(measured?.height);
+  if (Number.isFinite(mw) && mw > 0 && Number.isFinite(mh) && mh > 0) {
+    return {
+      width: Math.max(isOnsite ? 28 : AGENT_ONSITE_EDGE_LAYOUT.defaultRegularWidth, Math.ceil(mw)),
+      height: Math.max(isOnsite ? 24 : AGENT_ONSITE_EDGE_LAYOUT.defaultRegularHeight, Math.ceil(mh)),
+    };
+  }
+  if (isOnsite) {
+    return {
+      width: AGENT_ONSITE_EDGE_LAYOUT.defaultOnsiteWidth,
+      height: AGENT_ONSITE_EDGE_LAYOUT.defaultOnsiteHeight,
+    };
+  }
+  if (dot?.type === 'more' || Number(dot?.count) > 1) {
+    const labelLen = String(dot?.text || '+9').length;
+    return {
+      width: Math.max(AGENT_ONSITE_EDGE_LAYOUT.defaultMoreMinWidth, 16 + labelLen * 8),
+      height: AGENT_ONSITE_EDGE_LAYOUT.defaultRegularHeight,
+    };
+  }
+  return {
+    width: AGENT_ONSITE_EDGE_LAYOUT.defaultRegularWidth,
+    height: AGENT_ONSITE_EDGE_LAYOUT.defaultRegularHeight,
+  };
+}
+
+export function onsiteEdgeDotRect(dot, size = null, isOnsite = false) {
+  const s = estimateDotSize(dot, size, isOnsite);
+  const x = Math.round(Number(dot?.x) || 0);
+  const y = Math.round(Number(dot?.y) || 0);
+  if (isOnsite) {
+    if (dot?.side === 'left') return { left: x, top: y - s.height / 2, right: x + s.width, bottom: y + s.height / 2, width: s.width, height: s.height };
+    if (dot?.side === 'right') return { left: x - s.width, top: y - s.height / 2, right: x, bottom: y + s.height / 2, width: s.width, height: s.height };
+    if (dot?.side === 'top') return { left: x - s.width / 2, top: y, right: x + s.width / 2, bottom: y + s.height, width: s.width, height: s.height };
+  }
+  return { left: x - s.width / 2, top: y - s.height / 2, right: x + s.width / 2, bottom: y + s.height / 2, width: s.width, height: s.height };
+}
+
+export function edgeRectsOverlapArea(a, b) {
+  if (!a || !b) return 0;
+  const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  return ox > 0 && oy > 0 ? ox * oy : 0;
+}
+
+function packIntervals1D(items, lo, hi, gap) {
+  if (!items.length) return [];
+  const minLo = Math.ceil(lo);
+  const maxHi = Math.floor(hi);
+  const off = new Array(items.length);
+  off[0] = items[0].half;
+  for (let i = 1; i < items.length; i += 1) {
+    off[i] = off[i - 1] + items[i - 1].half + gap + items[i].half;
+  }
+  const totalSpan = off[items.length - 1] + items[items.length - 1].half;
+  if (minLo + totalSpan > maxHi) return null;
+  const maxU = maxHi - totalSpan;
+  const blocks = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const desired = Math.min(Math.max(items[i].target - off[i], minLo), maxU);
+    blocks.push({ sum: desired, count: 1, start: i, end: i });
+    while (blocks.length >= 2) {
+      const curr = blocks[blocks.length - 1];
+      const prev = blocks[blocks.length - 2];
+      if (prev.sum * curr.count > curr.sum * prev.count) {
+        prev.sum += curr.sum;
+        prev.count += curr.count;
+        prev.end = curr.end;
+        blocks.pop();
+      } else {
+        break;
+      }
+    }
+  }
+  const centers = new Array(items.length);
+  for (const b of blocks) {
+    const u = Math.min(Math.max(Math.round(b.sum / b.count), minLo), maxU);
+    for (let i = b.start; i <= b.end; i += 1) centers[i] = u + off[i];
+  }
+  return centers;
+}
+
+function packEntriesIntoLanes(entries, axis, perpAxis, lo, hi, gap, laneStart, laneStep) {
+  if (!entries.length) return;
+  const sorted = [...entries].sort((a, b) => a[axis] - b[axis]);
+  const span = Math.max(0, Math.floor(hi) - Math.ceil(lo));
+  const lanes = [];
+  let current = [];
+  let used = 0;
+  for (const entry of sorted) {
+    const width = entry.half(axis) * 2;
+    const nextUsed = current.length ? used + gap + width : width;
+    if (current.length && nextUsed > span) {
+      lanes.push(current);
+      current = [entry];
+      used = width;
+    } else {
+      current.push(entry);
+      used = nextUsed;
+    }
+  }
+  if (current.length) lanes.push(current);
+  lanes.forEach((lane, laneIndex) => {
+    const perp = Math.round(laneStart + laneIndex * laneStep);
+    const items = lane.map(entry => ({ target: entry[axis], half: entry.half(axis) }));
+    const packed = packIntervals1D(items, lo, hi, gap);
+    lane.forEach((entry, idx) => {
+      entry[perpAxis] = perp;
+      entry[axis] = packed ? packed[idx] : Math.round((lo + hi) / 2);
+    });
+  });
+}
+
+function spanFor(list, axis, gap) {
+  if (!list.length) return 0;
+  let total = 0;
+  for (let i = 0; i < list.length; i += 1) {
+    if (i > 0) total += gap;
+    total += list[i].half(axis) * 2;
+  }
+  return total;
+}
+
+function bandOverlaps(rect, low, high, verticalBand = true) {
+  if (!rect) return false;
+  return verticalBand ? (rect.bottom > low && rect.top < high) : (rect.right > low && rect.left < high);
+}
+
+/**
+ * Pure non-overlapping layout for W4 onsite edge pills alongside regular edge dots and
+ * viewport chrome (#egd-dock, left rail/zoom indicator, top rail, right HUD).
+ * Untouched on any side that has zero W4 onsite pills.
+ */
+export function layoutOnsiteEdgeDots(dots = [], {
+  isOnsite = null,
+  measure = null,
+  viewport = null,
+  safe = null,
+  dock = null,
+  avoidLeft = [],
+  avoidRight = [],
+  avoidTop = [],
+  dockGap = AGENT_ONSITE_EDGE_LAYOUT.dockGap,
+  dotGap = AGENT_ONSITE_EDGE_LAYOUT.dotGap,
+  laneGap = AGENT_ONSITE_EDGE_LAYOUT.laneGap,
+  edgePad = AGENT_ONSITE_EDGE_LAYOUT.edgePad,
+} = {}) {
+  const list = Array.isArray(dots) ? dots : [];
+  if (!list.length || typeof isOnsite !== 'function') return list;
+  const vw = Number(viewport?.width);
+  const vh = Number(viewport?.height);
+  if (!(vw > 0) || !(vh > 0)) return list;
+
+  const dockBox = finiteRect(dock);
+  const safeBox = finiteRect(safe);
+  const leftBoxes = (Array.isArray(avoidLeft) ? avoidLeft : []).map(finiteRect).filter(Boolean);
+  const rightBoxes = (Array.isArray(avoidRight) ? avoidRight : []).map(finiteRect).filter(Boolean);
+  const topBoxes = (Array.isArray(avoidTop) ? avoidTop : []).map(finiteRect).filter(Boolean);
+
+  const entries = list.map((dot, index) => {
+    const onsite = Boolean(dot && isOnsite(dot));
+    const measured = typeof measure === 'function' ? measure(dot) : null;
+    const size = estimateDotSize(dot, measured, onsite);
+    const halfW = Math.ceil(size.width / 2);
+    const halfH = Math.ceil(size.height / 2);
+    return {
+      index,
+      dot,
+      side: dot?.side || '',
+      onsite,
+      size,
+      halfW,
+      halfH,
+      x: Math.round(Number(dot?.x) || 0),
+      y: Math.round(Number(dot?.y) || 0),
+      half(axis) { return axis === 'x' ? this.halfW : this.halfH; },
+    };
+  });
+
+  if (!entries.some(e => e.onsite)) return list;
+
+  const horizontalBoundsForBand = (bandTop, bandBottom) => {
+    let lo = edgePad;
+    let hi = Math.floor(vw - edgePad);
+    for (const r of leftBoxes) {
+      if (bandOverlaps(r, bandTop, bandBottom, true)) lo = Math.max(lo, Math.ceil(r.right) + edgePad);
+    }
+    for (const r of rightBoxes) {
+      if (bandOverlaps(r, bandTop, bandBottom, true)) hi = Math.min(hi, Math.floor(r.left) - edgePad);
+    }
+    if (hi <= lo + 24) {
+      lo = edgePad;
+      hi = Math.floor(vw - edgePad);
+    }
+    return { lo, hi };
+  };
+
+  const bySide = new Map([['top', []], ['bottom', []], ['left', []], ['right', []]]);
+  for (const e of entries) {
+    if (bySide.has(e.side)) bySide.get(e.side).push(e);
+  }
+
+  // 1. Bottom side with dock: keep every W4 pill (and companion bottom dots) strictly outside dock & viewport/left-rail bounds.
+  const bottomEntries = bySide.get('bottom');
+  if (bottomEntries.length && bottomEntries.some(e => e.onsite)) {
+    if (dockBox) {
+      const dockY = Math.round(dockBox.top + dockBox.height / 2);
+      const maxHalfH = Math.max(...bottomEntries.map(e => e.halfH));
+      const { lo: minX, hi: maxX } = horizontalBoundsForBand(dockY - maxHalfH, dockY + maxHalfH);
+      const leftHi = Math.floor(dockBox.left - dockGap);
+      const rightLo = Math.ceil(dockBox.right + dockGap);
+      const leftCap = Math.max(0, leftHi - minX);
+      const rightCap = Math.max(0, maxX - rightLo);
+      const dockMid = (dockBox.left + dockBox.right) / 2;
+
+      const sorted = [...bottomEntries].sort((a, b) => a.x - b.x || a.index - b.index);
+      const leftList = sorted.filter(e => e.x <= dockMid);
+      const rightList = sorted.filter(e => e.x > dockMid);
+      const aboveList = [];
+
+      const pickSpill = (arr, cap, fromEnd) => {
+        const tooWideIdx = arr.findIndex(e => e.halfW * 2 > cap);
+        if (tooWideIdx >= 0) return arr.splice(tooWideIdx, 1)[0];
+        return fromEnd ? arr.pop() : arr.shift();
+      };
+
+      while (leftList.length && spanFor(leftList, 'x', dotGap) > leftCap) {
+        const spilled = pickSpill(leftList, leftCap, true);
+        if (spanFor([spilled, ...rightList], 'x', dotGap) <= rightCap) {
+          rightList.unshift(spilled);
+        } else {
+          aboveList.push(spilled);
+        }
+      }
+      while (rightList.length && spanFor(rightList, 'x', dotGap) > rightCap) {
+        const spilled = pickSpill(rightList, rightCap, false);
+        if (spanFor([...leftList, spilled], 'x', dotGap) <= leftCap) {
+          leftList.push(spilled);
+        } else {
+          aboveList.push(spilled);
+        }
+      }
+
+      if (leftList.length) {
+        const packed = packIntervals1D(leftList.map(e => ({ target: e.x, half: e.halfW })), minX, leftHi, dotGap);
+        leftList.forEach((e, i) => {
+          e.y = dockY;
+          if (packed) e.x = packed[i];
+        });
+      }
+      if (rightList.length) {
+        const packed = packIntervals1D(rightList.map(e => ({ target: e.x, half: e.halfW })), rightLo, maxX, dotGap);
+        rightList.forEach((e, i) => {
+          e.y = dockY;
+          if (packed) e.x = packed[i];
+        });
+      }
+      if (aboveList.length) {
+        const aboveHalfH = Math.max(...aboveList.map(e => e.halfH));
+        const aboveY = Math.max(edgePad + aboveHalfH, Math.floor(Math.min(dockBox.top, dockY - maxHalfH) - dockGap - aboveHalfH));
+        const aboveBounds = horizontalBoundsForBand(aboveY - aboveHalfH, aboveY + aboveHalfH);
+        packEntriesIntoLanes(aboveList, 'x', 'y', aboveBounds.lo, aboveBounds.hi, dotGap, aboveY, -(aboveHalfH * 2 + laneGap));
+      }
+    } else {
+      // Bottom side without dock
+      const maxHalfH = Math.max(...bottomEntries.map(e => e.halfH));
+      const yAvg = Math.min(Math.floor(vh - edgePad - maxHalfH), Math.max(...bottomEntries.map(e => e.y)));
+      const { lo: minX, hi: maxX } = horizontalBoundsForBand(yAvg - maxHalfH, yAvg + maxHalfH);
+      const sorted = [...bottomEntries].sort((a, b) => a.x - b.x || a.index - b.index);
+      const packed = packIntervals1D(sorted.map(e => ({ target: e.x, half: e.halfW })), minX, maxX, dotGap);
+      if (packed) {
+        sorted.forEach((e, i) => { e.x = packed[i]; });
+      } else {
+        const regs = sorted.filter(e => !e.onsite);
+        const ons = sorted.filter(e => e.onsite);
+        const regPacked = packIntervals1D(regs.map(e => ({ target: e.x, half: e.halfW })), minX, maxX, dotGap);
+        if (regPacked) regs.forEach((e, i) => { e.x = regPacked[i]; });
+        const minRegTop = regs.length ? Math.min(...regs.map(e => onsiteEdgeDotRect(e, e.size, false).top)) : (vh - edgePad);
+        const onsHalfH = Math.max(...ons.map(e => e.halfH));
+        const laneY = Math.max(edgePad + onsHalfH, Math.floor(minRegTop - laneGap - onsHalfH));
+        packEntriesIntoLanes(ons, 'x', 'y', minX, maxX, dotGap, laneY, -(onsHalfH * 2 + laneGap));
+      }
+    }
+  }
+
+  // 2. Top side: separate W4 pills and regular dots along x (or move W4 pills to inner lane if crowded)
+  const topEntries = bySide.get('top');
+  const layoutTopEntries = (extraLo = -Infinity, extraHi = Infinity) => {
+    if (!topEntries.length || !topEntries.some(e => e.onsite)) return;
+    const minTopY = Math.max(edgePad, topBoxes.length ? Math.max(...topBoxes.map(r => Math.ceil(r.bottom) + 6)) : edgePad);
+    for (const e of topEntries) {
+      if (e.onsite && e.y < minTopY) e.y = minTopY;
+    }
+    const bandTop = Math.min(...topEntries.map(e => onsiteEdgeDotRect(e, e.size, e.onsite).top));
+    const bandBottom = Math.max(...topEntries.map(e => onsiteEdgeDotRect(e, e.size, e.onsite).bottom));
+    const bandBounds = horizontalBoundsForBand(bandTop, bandBottom);
+    const baseLo = safeBox ? Math.max(bandBounds.lo, Math.ceil(safeBox.left)) : bandBounds.lo;
+    const baseHi = safeBox ? Math.min(bandBounds.hi, Math.floor(safeBox.right)) : bandBounds.hi;
+    const lo = Math.max(baseHi > baseLo + 40 ? baseLo : bandBounds.lo, extraLo);
+    const hi = Math.min(baseHi > baseLo + 40 ? baseHi : bandBounds.hi, extraHi);
+
+    const sorted = [...topEntries].sort((a, b) => a.x - b.x || a.index - b.index);
+    const packed = hi > lo ? packIntervals1D(sorted.map(e => ({ target: e.x, half: e.halfW })), lo, hi, dotGap) : null;
+    if (packed) {
+      sorted.forEach((e, i) => { e.x = packed[i]; });
+    } else {
+      const regs = sorted.filter(e => !e.onsite);
+      const ons = sorted.filter(e => e.onsite);
+      const regPacked = hi > lo ? packIntervals1D(regs.map(e => ({ target: e.x, half: e.halfW })), lo, hi, dotGap) : null;
+      if (regPacked) regs.forEach((e, i) => { e.x = regPacked[i]; });
+      const maxRegBottom = regs.length ? Math.max(...regs.map(e => onsiteEdgeDotRect(e, e.size, false).bottom)) : minTopY;
+      const maxOnsH = Math.max(...ons.map(e => e.size.height));
+      const laneY = Math.max(minTopY, Math.ceil(maxRegBottom + laneGap));
+      packEntriesIntoLanes(ons, 'x', 'y', lo, hi, dotGap, laneY, maxOnsH + laneGap);
+    }
+  };
+  layoutTopEntries();
+
+  // 3. Left and Right sides: separate along y (clearing top/bottom corner occupants, or move W4 pills to inner lane if crowded)
+  for (const side of ['left', 'right']) {
+    const sideEntries = bySide.get(side);
+    if (!sideEntries.length || !sideEntries.some(e => e.onsite)) continue;
+    const minTopY = Math.max(edgePad, topBoxes.length ? Math.max(...topBoxes.map(r => Math.ceil(r.bottom) + 6)) : edgePad);
+    let lo = Math.max(minTopY, safeBox ? Math.ceil(safeBox.top) : edgePad);
+    let hi = Math.min(Math.floor(vh - edgePad), safeBox ? Math.floor(safeBox.bottom) : Math.floor(vh - edgePad));
+
+    for (const e of sideEntries) {
+      if (!e.onsite) continue;
+      if (side === 'left') {
+        const minLeftX = Math.max(edgePad, safeBox ? Math.ceil(safeBox.left) : edgePad);
+        const maxLeftX = Math.max(minLeftX, Math.floor(vw - edgePad - e.size.width));
+        e.x = Math.min(Math.max(e.x, minLeftX), maxLeftX);
+      } else {
+        const maxRightX = Math.min(Math.floor(vw - edgePad), safeBox ? Math.floor(safeBox.right) : Math.floor(vw - edgePad));
+        const minRightX = Math.min(maxRightX, Math.ceil(edgePad + e.size.width));
+        e.x = Math.min(Math.max(e.x, minRightX), maxRightX);
+      }
+    }
+
+    const sideMinX = Math.min(...sideEntries.map(e => onsiteEdgeDotRect(e, e.size, e.onsite).left));
+    const sideMaxX = Math.max(...sideEntries.map(e => onsiteEdgeDotRect(e, e.size, e.onsite).right));
+    for (const t of topEntries) {
+      const rt = onsiteEdgeDotRect(t, t.size, t.onsite);
+      if (bandOverlaps(rt, sideMinX, sideMaxX, false)) lo = Math.max(lo, Math.ceil(rt.bottom) + dotGap);
+    }
+    for (const b of bottomEntries) {
+      const rb = onsiteEdgeDotRect(b, b.size, b.onsite);
+      if (bandOverlaps(rb, sideMinX, sideMaxX, false)) hi = Math.min(hi, Math.floor(rb.top) - dotGap);
+    }
+    const yLo = hi > lo + 40 ? lo : minTopY;
+    const yHi = hi > lo + 40 ? hi : Math.floor(vh - edgePad);
+
+    const sorted = [...sideEntries].sort((a, b) => a.y - b.y || a.index - b.index);
+    const packed = packIntervals1D(sorted.map(e => ({ target: e.y, half: e.halfH })), yLo, yHi, dotGap);
+    if (packed) {
+      sorted.forEach((e, i) => { e.y = packed[i]; });
+    } else {
+      const regs = sorted.filter(e => !e.onsite);
+      const ons = sorted.filter(e => e.onsite);
+      const regPacked = packIntervals1D(regs.map(e => ({ target: e.y, half: e.halfH })), yLo, yHi, dotGap);
+      if (regPacked) regs.forEach((e, i) => { e.y = regPacked[i]; });
+      const maxOnsW = Math.max(...ons.map(e => e.size.width));
+      if (side === 'left') {
+        const maxRegRight = regs.length ? Math.max(...regs.map(e => onsiteEdgeDotRect(e, e.size, false).right)) : edgePad;
+        const laneX = Math.min(Math.floor(vw - edgePad - maxOnsW), Math.ceil(maxRegRight + laneGap));
+        packEntriesIntoLanes(ons, 'y', 'x', yLo, yHi, dotGap, laneX, maxOnsW + laneGap);
+      } else {
+        const minRegLeft = regs.length ? Math.min(...regs.map(e => onsiteEdgeDotRect(e, e.size, false).left)) : (vw - edgePad);
+        const laneX = Math.max(Math.ceil(edgePad + maxOnsW), Math.floor(minRegLeft - laneGap));
+        packEntriesIntoLanes(ons, 'y', 'x', yLo, yHi, dotGap, laneX, -(maxOnsW + laneGap));
+      }
+    }
+  }
+
+  // 4. Cross-side corner check: if a top W4 pill overlaps an untouched left/right regular dot, tighten top bounds and re-pack top.
+  if (topEntries.length && topEntries.some(e => e.onsite)) {
+    let extraLo = -Infinity;
+    let extraHi = Infinity;
+    for (const p of topEntries) {
+      if (!p.onsite) continue;
+      const rp = onsiteEdgeDotRect(p, p.size, true);
+      for (const q of [...bySide.get('left'), ...bySide.get('right')]) {
+        const rq = onsiteEdgeDotRect(q, q.size, q.onsite);
+        if (edgeRectsOverlapArea(rp, rq) <= 0) continue;
+        if (q.side === 'left') extraLo = Math.max(extraLo, Math.ceil(rq.right + dotGap));
+        if (q.side === 'right') extraHi = Math.min(extraHi, Math.floor(rq.left - dotGap));
+      }
+    }
+    if (extraLo > -Infinity || extraHi < Infinity) layoutTopEntries(extraLo, extraHi);
+  }
+
+  return entries.map(e => (e.x === e.dot.x && e.y === e.dot.y ? e.dot : { ...e.dot, x: e.x, y: e.y }));
+}
+
 export function createOnsitePresence({
   isOn,
   setTimer,
@@ -456,7 +874,7 @@ export function createOnsitePresence({
   };
 
   return {
-    sync(card, fact, { completeOnClear = true } = {}) {
+    sync(card, fact, { completeOnClear = true, emitEdge = true } = {}) {
       if (!on()) {
         if (card) dropCard(card);
         if (card?.id) clearEdgeTrace(card.id);
@@ -485,13 +903,13 @@ export function createOnsitePresence({
         const rec = marks.get(card);
 
         if (payload.state === AGENT_ONSITE_STATES.working) {
-          if (cardId) setEdgeTrace(cardId, payload, 0);
+          if (emitEdge && cardId) setEdgeTrace(cardId, payload, 0);
           return true;
         }
         const holdMs = payload.state === AGENT_ONSITE_STATES.done ? doneMs : stoppedMs;
-        if (cardId && payload.state === AGENT_ONSITE_STATES.done) {
+        if (emitEdge && cardId && payload.state === AGENT_ONSITE_STATES.done) {
           setEdgeTrace(cardId, payload, edgeMs);
-        } else if (cardId) {
+        } else if (emitEdge && cardId) {
           setEdgeTrace(cardId, payload, holdMs);
         }
         if (typeof setTimer !== 'function') {
@@ -554,7 +972,16 @@ export function createOnsitePresence({
         avatar: entry.avatar || null,
         colorSlot: entry.colorSlot,
         statusText: AGENT_ONSITE_TEXT.done,
-      });
+      }, { emitEdge: false });
+    },
+
+    handleEdgeDotClick(card) {
+      if (!on() || !card?.id) return false;
+      const info = edges.get(card.id);
+      if (!info || info.state !== AGENT_ONSITE_STATES.done) return false;
+      clearEdgeTrace(card.id);
+      this.pulseArrival(card, info);
+      return true;
     },
 
     edgeInfo(cardId) {
