@@ -24,7 +24,7 @@ import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const BASE_COMMIT = '9bccfb4fb6212c1db91d5ac35013e6a3c0b93983';
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = '542294cbd33cf1a4fb434af99ea195e3b3d10c0a';
 const APP_PREFIX = 'apps/firefox-ui-demo/';
 const SURFACE_REL = 'overlay/JS/eg-desk-surface.uc.js';
 
