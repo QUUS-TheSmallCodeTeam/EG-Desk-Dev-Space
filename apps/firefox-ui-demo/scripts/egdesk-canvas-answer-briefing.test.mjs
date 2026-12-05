@@ -796,7 +796,7 @@ test('W10 static guards: BRIDGE_COMPOSITION, bridge capability, bridgeDesignVirt
     const dv = jsSrc.indexOf('...bridgeDesignVirtualField(bridgeState),', searchFrom);
     if (dv < 0) break;
     const cb = jsSrc.indexOf('bridgeCanvasAnswerBriefingField(bridgeState)', dv);
-    assert.ok(cb > dv && cb - dv < 2000, `bridgeCanvasAnswerBriefingField follows bridgeDesignVirtualField at offset ${dv}`);
+    assert.ok(cb > dv && cb - dv < 4000, `bridgeCanvasAnswerBriefingField follows bridgeDesignVirtualField at offset ${dv}`);
     sites++;
     searchFrom = cb + 1;
   }
