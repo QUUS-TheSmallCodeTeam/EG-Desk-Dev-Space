@@ -554,6 +554,8 @@ function matchesCompound(compound, el) {
       const m = rest.match(/^\.([\w-]+)/);
       if (!m || !classes.has(m[1])) return false;
       rest = rest.slice(m[0].length);
+    } else if (rest[0] === '*') {
+      rest = rest.slice(1);
     } else if (rest[0] === '[') {
       const m = rest.match(/^\[([\w-]+)(?:="([^"]*)")?\]/);
       if (!m) return false;
@@ -571,14 +573,17 @@ function matchesCompound(compound, el) {
   return true;
 }
 
-function splitDescendantChain(sel) {
+function splitSelectorChain(sel) {
   const tokens = [];
   let depth = 0, cur = '';
   for (let i = 0; i < sel.length; i++) {
     const ch = sel[i];
     if (ch === '(' || ch === '[') depth++;
     else if (ch === ')' || ch === ']') depth--;
-    if (depth === 0 && /\s/.test(ch)) {
+    if (depth === 0 && ch === '>') {
+      if (cur) { tokens.push(cur); cur = ''; }
+      tokens.push('>');
+    } else if (depth === 0 && /\s/.test(ch)) {
       if (cur) { tokens.push(cur); cur = ''; }
     } else {
       cur += ch;
@@ -589,17 +594,31 @@ function splitDescendantChain(sel) {
 }
 
 function matchesElementChain(sel, chain) {
-  if (/[>+~]|::/.test(sel.replace(/\([^)]*\)/g, ''))) return false;
-  const parts = splitDescendantChain(sel);
-  if (!parts.length || !matchesCompound(parts[parts.length - 1], chain[chain.length - 1])) return false;
+  if (/[+~]|::/.test(sel.replace(/\([^)]*\)/g, ''))) return false;
+  const tokens = splitSelectorChain(sel);
+  if (!tokens.length || tokens[tokens.length - 1] === '>') return false;
+  if (!matchesCompound(tokens[tokens.length - 1], chain[chain.length - 1])) return false;
   let ci = chain.length - 2;
-  for (let pi = parts.length - 2; pi >= 0; pi--) {
-    let found = false;
-    while (ci >= 0) {
-      if (matchesCompound(parts[pi], chain[ci])) { found = true; ci--; break; }
-      ci--;
+  let ti = tokens.length - 2;
+  while (ti >= 0) {
+    let directChild = false;
+    if (tokens[ti] === '>') {
+      directChild = true;
+      ti--;
+      if (ti < 0) return false;
     }
-    if (!found) return false;
+    if (directChild) {
+      if (ci < 0 || !matchesCompound(tokens[ti], chain[ci])) return false;
+      ci--;
+    } else {
+      let found = false;
+      while (ci >= 0) {
+        if (matchesCompound(tokens[ti], chain[ci])) { found = true; ci--; break; }
+        ci--;
+      }
+      if (!found) return false;
+    }
+    ti--;
   }
   return true;
 }
@@ -666,19 +685,35 @@ test('F3-fix #1 (W5 x W1): Esc zoom-out chrome enter-from (opacity:0, transition
     }
   }
 
-  // 3) Settled (after entering class is removed): W5 ambient rest, overlap yield, and hover wake apply normally.
+  // 3) Settled (after entering class is removed): W6-overlap-fix keeps chrome shells opaque
+  //    (opacity-full) while W5 ambient rest, overlap yield, and hover wake apply on inner > * controls.
   const rootSettled = makeRoot([]);
-  assert.equal(resolveCssProp(rules, [rootSettled, { id: 'egd-preset-bag' }], 'opacity')?.value, 'var(--egd-ambient-opacity-rest)');
-  assert.equal(resolveCssProp(rules, [rootSettled, { id: 'egd-dock' }], 'opacity')?.value, 'var(--egd-ambient-opacity-rest)');
-  assert.equal(resolveCssProp(rules, [rootSettled, { id: 'egd-zoom-indicator' }], 'opacity')?.value, 'var(--egd-ambient-opacity-zoom-rest)');
+  const innerChild = { classes: new Set(), attrs: {}, pseudos: new Set() };
+  assert.equal(resolveCssProp(rules, [rootSettled, { id: 'egd-preset-bag' }], 'opacity')?.value, 'var(--egd-ambient-opacity-full)');
+  assert.equal(resolveCssProp(rules, [rootSettled, { id: 'egd-dock' }], 'opacity')?.value, 'var(--egd-ambient-opacity-full)');
+  assert.equal(resolveCssProp(rules, [rootSettled, { id: 'egd-zoom-indicator' }], 'opacity')?.value, 'var(--egd-ambient-opacity-full)');
   assert.equal(
     resolveCssProp(rules, [rootSettled, { id: 'egd-preset-bag', attrs: { 'data-egd-ambient-overlap': 'true' } }], 'opacity')?.value,
+    'var(--egd-ambient-opacity-full)',
+  );
+  assert.equal(resolveCssProp(rules, [rootSettled, { id: 'egd-preset-bag' }, innerChild], 'opacity')?.value, 'var(--egd-ambient-opacity-rest)');
+  assert.equal(resolveCssProp(rules, [rootSettled, { id: 'egd-dock' }, innerChild], 'opacity')?.value, 'var(--egd-ambient-opacity-rest)');
+  assert.equal(resolveCssProp(rules, [rootSettled, { id: 'egd-zoom-indicator' }, innerChild], 'opacity')?.value, 'var(--egd-ambient-opacity-zoom-rest)');
+  assert.equal(
+    resolveCssProp(rules, [rootSettled, { id: 'egd-preset-bag', attrs: { 'data-egd-ambient-overlap': 'true' } }, innerChild], 'opacity')?.value,
     'var(--egd-ambient-opacity-yield)',
   );
   assert.equal(
     resolveCssProp(rules, [rootSettled, { id: 'egd-dock', pseudos: new Set(['hover']) }], 'opacity')?.value,
     'var(--egd-ambient-opacity-full)',
   );
+  assert.equal(
+    resolveCssProp(rules, [rootSettled, { id: 'egd-dock', pseudos: new Set(['hover']) }, innerChild], 'opacity')?.value,
+    'var(--egd-ambient-opacity-full)',
+  );
+  // Inner > * controls are also excluded from W5 rest/yield during W1 enter-from and entering
+  assert.equal(resolveCssProp(rules, [rootEnterFrom, { id: 'egd-preset-bag' }, innerChild], 'opacity'), null);
+  assert.equal(resolveCssProp(rules, [rootEntering, { id: 'egd-preset-bag' }, innerChild], 'opacity'), null);
 
   // 4) Proof that base commit 3d51642d reproduced the W5 x W1 specificity bug
   try {
