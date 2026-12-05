@@ -28,6 +28,14 @@ test('every CodexErrorInfo string variant maps to a fixed kind', () => {
   }
 })
 
+test('0.174 spend limits use the existing quota kind and preserve the native message', () => {
+  for (const cause of ['apiKeySpendLimitExceeded', 'projectSpendLimitExceeded', 'organizationSpendLimitExceeded']) {
+    const error = publicError(turnError(cause, 'Spend limit reached'), 'TURN_ERROR', 'codex')
+    assert.equal(error.kind, 'quota', cause)
+    assert.equal(error.message, 'Spend limit reached')
+  }
+})
+
 test('transport object variants are network unless the upstream HTTP status says otherwise', () => {
   for (const variant of ['httpConnectionFailed', 'responseStreamConnectionFailed', 'responseStreamDisconnected', 'responseTooManyFailedAttempts']) {
     assert.equal(publicError(turnError({ [variant]: { httpStatusCode: null } }), 'TURN_ERROR', 'codex').kind, 'network', variant)

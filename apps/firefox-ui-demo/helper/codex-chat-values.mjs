@@ -50,6 +50,7 @@ export const ERROR_KINDS = ['auth', 'quota', 'permission', 'network', 'model', '
 const CODEX_ERROR_KINDS = new Map([
   ['unauthorized', 'auth'],
   ['usageLimitExceeded', 'quota'], ['rateLimitExceeded', 'quota'],
+  ['apiKeySpendLimitExceeded', 'quota'], ['projectSpendLimitExceeded', 'quota'], ['organizationSpendLimitExceeded', 'quota'],
   ['cyberPolicy', 'permission'], ['misalignmentPolicyViolation', 'permission'], ['tooManyDenials', 'permission'], ['sandboxError', 'permission'],
   ['serverOverloaded', 'network'], ['internalServerError', 'network'],
   ['contextWindowExceeded', 'model'], ['sessionBudgetExceeded', 'model'], ['flexUnavailable', 'model'], ['badRequest', 'model'],
