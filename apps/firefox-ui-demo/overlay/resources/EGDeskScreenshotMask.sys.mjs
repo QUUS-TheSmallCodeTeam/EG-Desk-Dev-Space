@@ -217,3 +217,223 @@ export function fitsBudget(dataUrl, budgetChars = SCREENSHOT_DEFAULTS.budgetChar
   return typeof dataUrl === "string" && /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+=*$/.test(dataUrl) &&
     dataUrl.length <= (positiveInt(budgetChars) ? budgetChars : SCREENSHOT_DEFAULTS.budgetChars);
 }
+
+// EGDESK_ZOOM_CONTENT_LANDMARKS-BEGIN (W6, default off): fail-closed sensitive
+// page detection and bounded masked thumbnail cache for zoom-out landmark tiles.
+export const LANDMARK_THUMBNAIL_DEFAULTS = Object.freeze({
+  maxEdge: 280,
+  minEdge: 120,
+  quality: 0.55,
+  budgetChars: 36000,
+  maxCachedCards: 16,
+  minRefreshMs: 2500,
+});
+
+export const SENSITIVE_PREVIEW_HOSTS = Object.freeze([
+  "accounts.google.com",
+  "myaccount.google.com",
+  "pay.google.com",
+  "payments.google.com",
+  "login.microsoftonline.com",
+  "login.live.com",
+  "account.microsoft.com",
+  "appleid.apple.com",
+  "idmsa.apple.com",
+  "nid.naver.com",
+  "naverpay.com",
+  "accounts.kakao.com",
+  "kakaopay.com",
+  "kakaobank.com",
+  "toss.im",
+  "tossbank.com",
+  "kbanknow.com",
+  "kbstar.com",
+  "shinhan.com",
+  "wooribank.com",
+  "hanabank.com",
+  "ibk.co.kr",
+  "nhbank.com",
+  "nonghyup.com",
+  "sc.co.kr",
+  "citibank.co.kr",
+  "citibank.com",
+  "chase.com",
+  "bankofamerica.com",
+  "wellsfargo.com",
+  "capitalone.com",
+  "americanexpress.com",
+  "hsbc.com",
+  "schwab.com",
+  "fidelity.com",
+  "vanguard.com",
+  "paypal.com",
+  "stripe.com",
+  "coinbase.com",
+  "binance.com",
+  "upbit.com",
+  "bithumb.com",
+  "1password.com",
+  "bitwarden.com",
+  "lastpass.com",
+  "okta.com",
+  "auth0.com",
+  "duosecurity.com",
+  "auth.openai.com",
+  "auth0.openai.com",
+  "claude.ai",
+  "console.anthropic.com",
+  "signin.aws.amazon.com",
+]);
+
+const SENSITIVE_HOST_LABEL_RE = /(?:^|[.-])(?:bank|banking|ibanking|ebank|mybank|creditcard|cardpay|pay|payment|payments|billing|checkout|wallet|vault|auth|oauth|oauth2|sso|signin|sign-in|login|log-in|account|accounts|identity|passkey|2fa|mfa|security|brokerage|securities|crypto)(?:$|[.-])/i;
+const SENSITIVE_PATH_RE = /\/(?:login|log-in|signin|sign-in|sign_in|signup|sign-up|auth|oauth|oauth2|authorize|sso|saml|oidc|session|password|passwd|reset-password|forgot-password|account|accounts|billing|payment|payments|checkout|wallet|transfer|wire|banking|statement|tax|verify|verification|2fa|mfa|otp|totp|security|tokens|api-keys|credentials)(?:\/|$)/i;
+const SENSITIVE_PARAM_NAMES = new Set([
+  "code", "token", "access_token", "id_token", "refresh_token", "auth",
+  "session", "state", "otp", "totp", "password", "passwd", "secret",
+  "apikey", "api_key", "key", "card", "cvv", "cvc",
+]);
+const SENSITIVE_ABOUT_PAGES = new Set(["logins", "passwords", "preferences", "config", "profiles", "certificate"]);
+
+function parsePreviewUrl(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 8192 || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  try { return new URL(trimmed); } catch { return null; }
+}
+
+export function isSnapshotEligibleProtocol(value) {
+  const url = parsePreviewUrl(value);
+  if (!url) return false;
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  return !url.username && !url.password;
+}
+
+export function safePreviewHost(value) {
+  const url = parsePreviewUrl(value);
+  if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return "";
+  return url.hostname.toLowerCase().replace(/\.$/, "");
+}
+
+export function isSensitivePreviewUrl(value) {
+  const url = parsePreviewUrl(value);
+  if (!url) return false;
+  if (url.protocol === "about:") {
+    const page = String(url.pathname || "").toLowerCase().replace(/^\/+/, "");
+    return SENSITIVE_ABOUT_PAGES.has(page);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  if (url.username || url.password) return true;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (!host) return true;
+  if (SENSITIVE_PREVIEW_HOSTS.some(item => host === item || host.endsWith(`.${item}`))) return true;
+  if (SENSITIVE_HOST_LABEL_RE.test(host)) return true;
+  if (SENSITIVE_PATH_RE.test(url.pathname || "/")) return true;
+  for (const key of url.searchParams.keys()) {
+    if (SENSITIVE_PARAM_NAMES.has(key.toLowerCase())) return true;
+  }
+  if (url.hash && url.hash.length > 1) {
+    try {
+      const hashParams = new URLSearchParams(url.hash.slice(1));
+      for (const key of hashParams.keys()) {
+        if (SENSITIVE_PARAM_NAMES.has(key.toLowerCase())) return true;
+      }
+    } catch {}
+  }
+  return false;
+}
+
+function hasBlockingMaskRegion(regions) {
+  if (!Array.isArray(regions)) return true;
+  return regions.some(region =>
+    region?.kind === "sensitive-field" || (region?.kind === "frame" && region?.reason === "private"));
+}
+
+export function previewThumbnailPolicy({
+  url = "",
+  privateBrowsing = false,
+  authRole = false,
+  userExcluded = false,
+  maskReport = null,
+  beforeMask = null,
+  afterMask = null,
+  image = null,
+  marginPx = SCREENSHOT_DEFAULTS.marginPx,
+} = {}) {
+  if (privateBrowsing === true) return { allowSnapshot: false, sensitive: true, reason: "private-browsing", masks: [] };
+  if (authRole === true) return { allowSnapshot: false, sensitive: true, reason: "auth-card", masks: [] };
+  if (userExcluded === true) return { allowSnapshot: false, sensitive: true, reason: "user-excluded", masks: [] };
+  if (isSensitivePreviewUrl(url)) return { allowSnapshot: false, sensitive: true, reason: "sensitive-url", masks: [] };
+  if (!isSnapshotEligibleProtocol(url)) return { allowSnapshot: false, sensitive: false, reason: "unsupported-protocol", masks: [] };
+  if (beforeMask != null || afterMask != null || image != null) {
+    const decision = screenshotDecision({ before: beforeMask, after: afterMask, image, marginPx });
+    if (!decision.send) return { allowSnapshot: false, sensitive: true, reason: decision.reason, masks: [] };
+    if (hasBlockingMaskRegion(decision.maskedRegions)) {
+      return { allowSnapshot: false, sensitive: true, reason: "sensitive-field-detected", masks: [] };
+    }
+    return { allowSnapshot: true, sensitive: false, reason: "masked-capture-ready", masks: decision.masks };
+  }
+  if (maskReport != null) {
+    const normalized = normalizeMaskReport(maskReport);
+    if (!normalized.ok) return { allowSnapshot: false, sensitive: true, reason: normalized.reason, masks: [] };
+    if (hasBlockingMaskRegion(normalized.report.regions)) {
+      return { allowSnapshot: false, sensitive: true, reason: "sensitive-field-detected", masks: [] };
+    }
+    return { allowSnapshot: true, sensitive: false, reason: "mask-report-clean", masks: [] };
+  }
+  return { allowSnapshot: true, sensitive: false, reason: "url-clean", masks: [] };
+}
+
+export function createMaskedThumbnailCache({
+  maxEntries = LANDMARK_THUMBNAIL_DEFAULTS.maxCachedCards,
+  budgetChars = LANDMARK_THUMBNAIL_DEFAULTS.budgetChars,
+} = {}) {
+  const cap = positiveInt(maxEntries) ? maxEntries : LANDMARK_THUMBNAIL_DEFAULTS.maxCachedCards;
+  const maxChars = positiveInt(budgetChars) ? budgetChars : LANDMARK_THUMBNAIL_DEFAULTS.budgetChars;
+  const map = new Map();
+  return {
+    set(cardId, entry) {
+      if (typeof cardId !== "string" || !cardId) return false;
+      if (!record(entry) || typeof entry.url !== "string" || !isSnapshotEligibleProtocol(entry.url) || isSensitivePreviewUrl(entry.url)) {
+        map.delete(cardId);
+        return false;
+      }
+      if (!fitsBudget(entry.dataUrl, maxChars)) {
+        map.delete(cardId);
+        return false;
+      }
+      const stored = {
+        dataUrl: entry.dataUrl,
+        url: entry.url,
+        capturedAt: Number.isFinite(entry.capturedAt) ? entry.capturedAt : Date.now(),
+        width: positiveInt(entry.width) ? entry.width : 0,
+        height: positiveInt(entry.height) ? entry.height : 0,
+      };
+      map.delete(cardId);
+      map.set(cardId, stored);
+      while (map.size > cap) map.delete(map.keys().next().value);
+      return true;
+    },
+    get(cardId, currentUrl = null) {
+      if (typeof cardId !== "string" || !cardId) return null;
+      if (currentUrl != null && (isSensitivePreviewUrl(currentUrl) || !isSnapshotEligibleProtocol(currentUrl))) {
+        map.delete(cardId);
+        return null;
+      }
+      const existing = map.get(cardId);
+      if (!existing) return null;
+      if (currentUrl != null && existing.url !== currentUrl) return null;
+      if (isSensitivePreviewUrl(existing.url)) {
+        map.delete(cardId);
+        return null;
+      }
+      map.delete(cardId);
+      map.set(cardId, existing);
+      return existing;
+    },
+    purge(cardId) { return map.delete(cardId); },
+    clear() { map.clear(); },
+    size() { return map.size; },
+    keys() { return [...map.keys()]; },
+  };
+}
+// EGDESK_ZOOM_CONTENT_LANDMARKS-END
