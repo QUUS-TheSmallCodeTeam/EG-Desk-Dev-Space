@@ -14704,6 +14704,78 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-FLAG-END EGDESK_PLACE_OBJECT_ONTOLOGY */
 
+/* EGD-FLAG-BEGIN EGDESK_FOCUS_VIEW_QUIET_CHROME */
+/* W14 (flag EGDESK_FOCUS_VIEW_QUIET_CHROME, root class egd-focus-view-quiet-chrome, default off):
+   1) Hide resource rings inside focus view browser address toolbar while preserving P7 warning/error/critical alerts;
+   2) Immediately hide dismissed zoom tooltips so Canvas zoom hints never cover card content;
+   3) Apply safe collision-avoidance offsets to zoomed-out (35% etc.) board region labels without moving cards.
+   Tokens only: no virtual look refs, no color or numeric opacity literals in rules, no backdrop-filter, no bounce easing. */
+:root.egd-focus-view-quiet-chrome {
+  --egd-focus-quiet-dur: 140ms;
+  --egd-focus-quiet-ease: cubic-bezier(.2, .8, .2, 1);
+  --egd-focus-quiet-label-bg: var(--egd-surface-elevated);
+  --egd-focus-quiet-label-border: var(--egd-outline-variant);
+  --egd-focus-quiet-label-shadow: var(--egd-chrome-shadow);
+  --egd-focus-quiet-alert-warn: var(--egd-warning-ink);
+  --egd-focus-quiet-alert-error: var(--egd-danger-line);
+}
+
+/* 1. Focus view: hide resource rings unless a P7 warning/error/critical alert is active */
+:root.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"].egd-card-focus-active .egd-resource-gadget:not([data-egd-resource-alert="true"], [data-egd-attention="true"], [data-state="error"], [data-state="warn"], [data-state="warning"], [data-state="critical"], .is-error, .is-warning, .is-critical),
+:root.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"].egd-browser-fullscreen-active .egd-resource-gadget:not([data-egd-resource-alert="true"], [data-egd-attention="true"], [data-state="error"], [data-state="warn"], [data-state="warning"], [data-state="critical"], .is-error, .is-warning, .is-critical),
+:root.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"].egd-initial-browser-focus .egd-resource-gadget:not([data-egd-resource-alert="true"], [data-egd-attention="true"], [data-state="error"], [data-state="warn"], [data-state="warning"], [data-state="critical"], .is-error, .is-warning, .is-critical),
+:root.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"] .egd-browser-card.egd-card-fullscreen .egd-desk-window-toolbar .egd-resource-gadget:not([data-egd-resource-alert="true"], [data-egd-attention="true"], [data-state="error"], [data-state="warn"], [data-state="warning"], [data-state="critical"], .is-error, .is-warning, .is-critical),
+:root.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"] .egd-resource-gadget[data-egd-focus-quiet-hidden="true"] {
+  display: none;
+}
+
+/* P7 exception highlight when resource alert surfaces during focus view */
+:root.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"] .egd-browser-card.egd-card-fullscreen .egd-desk-window-toolbar .egd-resource-gadget[data-egd-resource-alert="true"] {
+  border-color: var(--egd-focus-quiet-alert-warn);
+}
+:root.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"] .egd-browser-card.egd-card-fullscreen .egd-desk-window-toolbar .egd-resource-gadget[data-egd-resource-alert="true"]:is([data-egd-resource-severity="critical"], [data-egd-resource-severity="error"]) {
+  border-color: var(--egd-focus-quiet-alert-error);
+}
+
+/* 2. Dismissed zoom tooltip stays hidden without intercepting pointer events */
+:root.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"] #egd-key-tooltip[data-egd-zoom-dismissed="true"] {
+  display: none;
+  pointer-events: none;
+}
+
+/* 3. Zoomed-out (e.g. 35%) board label collision-avoidance offset */
+:root.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"] #egd-canvas-layer[data-egd-board-label="far"] .egd-board-region-head[data-egd-focus-quiet-label-offset="true"] {
+  transform: translate(var(--egd-focus-quiet-label-tx, 0px), var(--egd-focus-quiet-label-ty, 0px)) scale(var(--egd-board-label-scale, 1));
+  background: var(--egd-focus-quiet-label-bg);
+  border: 1px solid var(--egd-focus-quiet-label-border);
+  border-radius: var(--egd-radius-pill);
+  padding: 2px 8px;
+  box-shadow: var(--egd-focus-quiet-label-shadow);
+  transition: transform var(--egd-focus-quiet-dur) var(--egd-focus-quiet-ease);
+}
+:root.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"] #egd-canvas-layer:not([data-egd-board-label="far"]) .egd-board-region-head[data-egd-focus-quiet-label-offset="true"] {
+  transform: translate(var(--egd-focus-quiet-label-tx, 0px), var(--egd-focus-quiet-label-ty, 0px));
+}
+
+/* Accessibility: high-contrast, forced-colors, and reduced-motion pair */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-focus-view-quiet-chrome {
+    --egd-focus-quiet-label-border: var(--egd-on-surface);
+  }
+  :root.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"] .egd-browser-card.egd-card-fullscreen .egd-desk-window-toolbar .egd-resource-gadget[data-egd-resource-alert="true"] {
+    border-width: 2px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"] #egd-canvas-layer[data-egd-board-label="far"] .egd-board-region-head[data-egd-focus-quiet-label-offset="true"] {
+    transition: none;
+  }
+}
+:root.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"][data-egd-motion="reduce"] #egd-canvas-layer[data-egd-board-label="far"] .egd-board-region-head[data-egd-focus-quiet-label-offset="true"] {
+  transition: none;
+}
+/* EGD-FLAG-END EGDESK_FOCUS_VIEW_QUIET_CHROME */
+
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
    over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is

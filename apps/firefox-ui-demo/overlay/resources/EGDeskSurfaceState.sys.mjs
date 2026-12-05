@@ -2266,3 +2266,239 @@ export function placeSwitcherKeyAction(key, { index = -1, count = 0, query = '',
   return { action: 'none' };
 }
 // EGDESK_PLACE_OBJECT_ONTOLOGY-END
+
+// EGDESK_FOCUS_VIEW_QUIET_CHROME-BEGIN (W14, default off): hide resource rings inside
+// focus-view browser toolbar (with P7 warning/error/critical exception), dismiss lingering
+// zoom tooltips, and avoid 35% zoom board label overlaps while preserving 20% landmark
+// 0px non-overlap and invariant card coordinates. Pure rules only.
+export const FOCUS_VIEW_QUIET_CHROME_FLAG = 'EGDESK_FOCUS_VIEW_QUIET_CHROME';
+export const FOCUS_VIEW_QUIET_CHROME_CAPABILITY = 'focusViewQuietChrome';
+export const FOCUS_VIEW_QUIET_CHROME_ROOT_CLASS = 'egd-focus-view-quiet-chrome';
+export const FOCUS_VIEW_QUIET_CHROME_ATTR = 'data-egd-focus-quiet-chrome';
+
+export const FOCUS_QUIET_RESOURCE_THRESHOLDS = Object.freeze({
+  cpuPercent: 90,
+  cpuCriticalPercent: 98,
+  memoryPercent: 90,
+  memoryCriticalPercent: 98,
+  diskPercent: 95,
+  diskCriticalPercent: 99,
+});
+
+export const FOCUS_QUIET_BOARD_LABEL_DEFAULTS = Object.freeze({
+  gap: 8,
+  detectMargin: 2,
+  maxSpiralSteps: 20,
+});
+
+export const FOCUS_VIEW_QUIET_CHROME_COPY = Object.freeze({
+  resourceWarningLabel: '자원 주의',
+  resourceCriticalLabel: '자원 경고',
+  resourceErrorLabel: '자원 오류',
+  focusHiddenState: '집중 보기 동안 숨김',
+});
+
+export function focusViewQuietChromeEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[FOCUS_VIEW_QUIET_CHROME_CAPABILITY] === true;
+}
+
+const FOCUS_QUIET_ALERT_STATES = Object.freeze(['warn', 'warning', 'error', 'critical']);
+const FOCUS_QUIET_TOOLTIP_DISMISS_EVENTS = Object.freeze([
+  'pointerleave', 'mouseleave', 'click', 'pointerdown', 'mousedown',
+  'focusout', 'blur', 'wheel', 'zoom-change', 'zoom-input-close',
+  'visibility-hidden', 'escape',
+]);
+
+export function classifyResourceGadgetAlert(snapshot, thresholds = FOCUS_QUIET_RESOURCE_THRESHOLDS) {
+  const th = {
+    cpuPercent: Number.isFinite(thresholds?.cpuPercent) ? thresholds.cpuPercent : FOCUS_QUIET_RESOURCE_THRESHOLDS.cpuPercent,
+    cpuCriticalPercent: Number.isFinite(thresholds?.cpuCriticalPercent) ? thresholds.cpuCriticalPercent : FOCUS_QUIET_RESOURCE_THRESHOLDS.cpuCriticalPercent,
+    memoryPercent: Number.isFinite(thresholds?.memoryPercent) ? thresholds.memoryPercent : FOCUS_QUIET_RESOURCE_THRESHOLDS.memoryPercent,
+    memoryCriticalPercent: Number.isFinite(thresholds?.memoryCriticalPercent) ? thresholds.memoryCriticalPercent : FOCUS_QUIET_RESOURCE_THRESHOLDS.memoryCriticalPercent,
+    diskPercent: Number.isFinite(thresholds?.diskPercent) ? thresholds.diskPercent : FOCUS_QUIET_RESOURCE_THRESHOLDS.diskPercent,
+    diskCriticalPercent: Number.isFinite(thresholds?.diskCriticalPercent) ? thresholds.diskCriticalPercent : FOCUS_QUIET_RESOURCE_THRESHOLDS.diskCriticalPercent,
+  };
+  if (!snapshot || typeof snapshot !== 'object') {
+    return { alert: false, severity: 'normal', label: '', reasons: [] };
+  }
+  const reasons = [];
+  let rank = 0; // 0: normal, 1: warning, 2: error, 3: critical
+  const bump = (nextRank, reason) => {
+    if (nextRank > rank) rank = nextRank;
+    if (reason && !reasons.includes(reason)) reasons.push(reason);
+  };
+  const topLevel = typeof snapshot.level === 'string' ? snapshot.level.trim().toLowerCase() : '';
+  if (topLevel === 'critical') bump(3, 'snapshot:critical');
+  else if (topLevel === 'error') bump(2, 'snapshot:error');
+  else if (topLevel === 'warn' || topLevel === 'warning') bump(1, 'snapshot:warning');
+  if (snapshot.alert === true) bump(1, 'snapshot:alert');
+  if (snapshot.error) bump(2, 'snapshot:error');
+
+  for (const key of ['cpu', 'memory', 'disk', 'diskIo', 'network']) {
+    const metric = snapshot[key];
+    if (!metric || typeof metric !== 'object') continue;
+    const st = typeof metric.status === 'string' ? metric.status.trim().toLowerCase() : '';
+    const lv = typeof metric.level === 'string' ? metric.level.trim().toLowerCase() : '';
+    if (st === 'critical' || lv === 'critical') bump(3, `${key}:critical`);
+    else if (st === 'error' || lv === 'error') bump(2, `${key}:error`);
+    else if (st === 'warn' || st === 'warning' || lv === 'warn' || lv === 'warning' || metric.alert === true) bump(1, `${key}:warning`);
+    if (st === 'ok' && typeof metric.percent === 'number' && Number.isFinite(metric.percent)) {
+      if (key === 'cpu') {
+        if (metric.percent >= th.cpuCriticalPercent) bump(3, 'cpu:critical');
+        else if (metric.percent >= th.cpuPercent) bump(1, 'cpu:threshold');
+      } else if (key === 'memory') {
+        if (metric.percent >= th.memoryCriticalPercent) bump(3, 'memory:critical');
+        else if (metric.percent >= th.memoryPercent) bump(1, 'memory:threshold');
+      } else if (key === 'disk') {
+        if (metric.percent >= th.diskCriticalPercent) bump(3, 'disk:critical');
+        else if (metric.percent >= th.diskPercent) bump(1, 'disk:threshold');
+      }
+    }
+  }
+
+  if (rank === 0) return { alert: false, severity: 'normal', label: '', reasons: [] };
+  const severity = rank >= 3 ? 'critical' : rank === 2 ? 'error' : 'warning';
+  const label = severity === 'critical'
+    ? FOCUS_VIEW_QUIET_CHROME_COPY.resourceCriticalLabel
+    : severity === 'error'
+      ? FOCUS_VIEW_QUIET_CHROME_COPY.resourceErrorLabel
+      : FOCUS_VIEW_QUIET_CHROME_COPY.resourceWarningLabel;
+  return { alert: true, severity, label, reasons };
+}
+
+export function isFocusQuietAlertStateName(value) {
+  return typeof value === 'string' && FOCUS_QUIET_ALERT_STATES.includes(value.trim().toLowerCase());
+}
+
+export function shouldHideFocusResourceGadget({ inFocus = false, resourceAlert = false, domAttention = false } = {}) {
+  return Boolean(inFocus && !resourceAlert && !domAttention);
+}
+
+export function shouldDismissZoomTooltipEvent(eventType) {
+  return typeof eventType === 'string' && FOCUS_QUIET_TOOLTIP_DISMISS_EVENTS.includes(eventType.trim().toLowerCase());
+}
+
+function focusQuietRectValid(r) {
+  return Boolean(r && Number.isFinite(r.x) && Number.isFinite(r.y) && Number.isFinite(r.width) && Number.isFinite(r.height) && r.width > 0 && r.height > 0);
+}
+
+export function resolveFocusQuietBoardLabelPlacements(
+  labels = [],
+  obstacles = [],
+  {
+    gap = FOCUS_QUIET_BOARD_LABEL_DEFAULTS.gap,
+    detectMargin = FOCUS_QUIET_BOARD_LABEL_DEFAULTS.detectMargin,
+    maxSpiralSteps = FOCUS_QUIET_BOARD_LABEL_DEFAULTS.maxSpiralSteps,
+  } = {},
+) {
+  const safeGap = Number.isFinite(gap) && gap >= 0 ? gap : FOCUS_QUIET_BOARD_LABEL_DEFAULTS.gap;
+  const safeDetect = Number.isFinite(detectMargin) && detectMargin >= 0 ? detectMargin : FOCUS_QUIET_BOARD_LABEL_DEFAULTS.detectMargin;
+  const safeSteps = Number.isInteger(maxSpiralSteps) && maxSpiralSteps > 0 ? maxSpiralSteps : FOCUS_QUIET_BOARD_LABEL_DEFAULTS.maxSpiralSteps;
+  const staticObs = (Array.isArray(obstacles) ? obstacles : []).filter(focusQuietRectValid);
+  const placed = [];
+  const results = [];
+
+  for (const raw of (Array.isArray(labels) ? labels : [])) {
+    const r = raw?.rect || {};
+    const reg = raw?.region || r;
+    const rect = {
+      x: Number(r.x) || 0,
+      y: Number(r.y) || 0,
+      width: Math.max(0, Number(r.width) || 0),
+      height: Math.max(0, Number(r.height) || 0),
+    };
+    const region = {
+      x: Number(reg.x) || 0,
+      y: Number(reg.y) || 0,
+      width: Math.max(0, Number(reg.width) || 0),
+      height: Math.max(0, Number(reg.height) || 0),
+    };
+    const blockers = [...staticObs, ...placed];
+
+    // Preserve a non-overlapping existing placement (e.g. W6 20% landmark label placement).
+    if (focusQuietRectValid(raw?.existingPlacement)) {
+      const existing = {
+        x: Number(raw.existingPlacement.x),
+        y: Number(raw.existingPlacement.y),
+        width: Math.max(0, Number(raw.existingPlacement.width)),
+        height: Math.max(0, Number(raw.existingPlacement.height)),
+      };
+      if (!landmarkRectOverlapsAny(existing, blockers, 0)) {
+        const dx = existing.x - rect.x;
+        const dy = existing.y - rect.y;
+        const keptExisting = {
+          id: raw.id,
+          x: existing.x,
+          y: existing.y,
+          width: existing.width,
+          height: existing.height,
+          dx,
+          dy,
+          shifted: Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5,
+          keepExisting: true,
+        };
+        placed.push(keptExisting);
+        results.push(keptExisting);
+        continue;
+      }
+    }
+
+    const hit = landmarkRectOverlapsAny(rect, blockers, safeDetect);
+    if (!hit) {
+      const kept = { id: raw.id, ...rect, dx: 0, dy: 0, shifted: false, keepExisting: false };
+      placed.push(kept);
+      results.push(kept);
+      continue;
+    }
+
+    const colliding = blockers.filter(obs => landmarkRectOverlapsAny(rect, [obs], safeDetect));
+    const candidates = [
+      { x: region.x, y: region.y - rect.height - safeGap },
+      { x: region.x + region.width - rect.width, y: rect.y },
+      { x: region.x + (region.width - rect.width) / 2, y: rect.y },
+      { x: region.x, y: region.y + region.height + safeGap },
+      { x: region.x + region.width - rect.width, y: region.y + region.height + safeGap },
+      { x: region.x + (region.width - rect.width) / 2, y: region.y + region.height + safeGap },
+      { x: region.x - rect.width - safeGap, y: region.y },
+      { x: region.x + region.width + safeGap, y: region.y },
+      { x: region.x - rect.width - safeGap, y: rect.y },
+      { x: region.x + region.width + safeGap, y: rect.y },
+    ];
+    for (const obs of colliding) {
+      candidates.push(
+        { x: rect.x, y: obs.y + obs.height + safeGap },
+        { x: region.x, y: obs.y + obs.height + safeGap },
+        { x: obs.x + obs.width + safeGap, y: rect.y },
+        { x: obs.x - rect.width - safeGap, y: rect.y },
+        { x: rect.x, y: obs.y - rect.height - safeGap },
+        { x: region.x, y: obs.y - rect.height - safeGap },
+        { x: obs.x + obs.width + safeGap, y: obs.y + obs.height + safeGap },
+        { x: obs.x - rect.width - safeGap, y: obs.y + obs.height + safeGap },
+        { x: obs.x + obs.width + safeGap, y: obs.y },
+        { x: obs.x - rect.width - safeGap, y: obs.y },
+      );
+    }
+    const resolved = landmarkPickClearCandidate(rect, candidates, blockers, safeGap)
+      || landmarkPickClearCandidate(rect, candidates, blockers, 2)
+      || landmarkSpiralCandidates(rect, blockers, safeGap, safeSteps)
+      || landmarkSpiralCandidates(rect, blockers, 2, safeSteps)
+      || rect;
+    const dx = resolved.x - rect.x;
+    const dy = resolved.y - rect.y;
+    const item = {
+      id: raw.id,
+      x: resolved.x,
+      y: resolved.y,
+      width: rect.width,
+      height: rect.height,
+      dx,
+      dy,
+      shifted: Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5,
+      keepExisting: false,
+    };
+    placed.push(item);
+    results.push(item);
+  }
+  return results;
+}
+// EGDESK_FOCUS_VIEW_QUIET_CHROME-END
