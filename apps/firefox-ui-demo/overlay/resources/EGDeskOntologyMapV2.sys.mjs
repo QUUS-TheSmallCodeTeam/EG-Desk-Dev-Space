@@ -428,7 +428,8 @@ function buildSnapshotParts(snapshot, allOccurrences, nodesById, logsByRef, logs
  * buildOntologyWorldModel(graph, { roomId = 'all', subjectId = null })
  * Builds the complete power-user debugging view model from a stored ontology graph.
  */
-export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = null } = {}) {
+export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = null, factSplit } = {}) {
+  const factSplitOn = factSplit === undefined ? graph?.factSplit === true : factSplit === true;
   const prohibited = collectProhibitedRecords(graph);
   const safeGraph = prohibited.ids.size > 0 || prohibited.entries.length > 0
     ? filterProhibitedGraph(graph, prohibited.ids)
@@ -656,6 +657,8 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
       ? (str(occ.label) || str(nodesById.get(occ.conceptId)?.label) || occ.conceptId)
       : (partNode ? (str(partNode.label) || partNode.id) : (aboutNode && aboutNode.id !== ownerId && rootConceptToSubject.get(aboutNode.id) !== ownerId ? (str(aboutNode.label) || aboutNode.id) : null));
     const value = str(node.value) || str(node.summary) || str(node.body) || str(node.label) || node.id;
+    const rawDisplayFact = factSplitOn ? str(node.displayFact) : '';
+    const displayFact = rawDisplayFact && !looksLikeInternalKey(rawDisplayFact) ? rawDisplayFact : null;
     const item = {
       itemKey: `fact:${node.id}`,
       id: node.id,
@@ -669,6 +672,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
       attribute: str(node.attribute) || null,
       label: str(node.label) || str(node.attribute) || node.id,
       value,
+      ...(displayFact ? { displayFact } : {}),
       timeSlice: slice,
       timeSliceLabel: sliceLabel(slice),
       time: str(node.time) || null,
@@ -937,7 +941,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
     const parts = [f.kindLabel, f.timeSliceLabel, ONTOLOGY_MAP_V2_TEXT.layers[f.layer]];
     if (f.occurrenceLabel) parts.push(f.occurrenceLabel);
     if (f.time) parts.push(f.time);
-    register(f, { title: f.attribute ? `${f.attribute}: ${f.value}` : f.value, subtitle: parts.join(' · '), kind: f.kind });
+    register(f, { title: f.displayFact || (f.attribute ? `${f.attribute}: ${f.value}` : f.value), subtitle: parts.join(' · '), kind: f.kind });
   }
   for (const t of thoughts) {
     const parts = [t.kindLabel, t.timeSliceLabel];
@@ -1028,6 +1032,7 @@ export const ONTOLOGY_HUMAN_MAP_TEXT = Object.freeze({
   }),
   sourceMeta: (when, room) => [when, room].filter(Boolean).join(' · '),
   quotedBy: (who) => `${who}의 말`,
+  originalQuoteLabel: '원래 한 말',
 });
 
 const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -1162,7 +1167,11 @@ function orderFactsForHuman(facts) {
   return ordered;
 }
 
-function formatHumanFactTitle(fact) {
+function formatHumanFactTitle(fact, { factSplit = false } = {}) {
+  if (factSplit === true) {
+    const splitTitle = sanitizeHumanLabel(fact.displayFact, '');
+    if (splitTitle) return splitTitle;
+  }
   const occ = str(fact.occurrenceLabel);
   const attr = str(fact.attribute);
   const val = sanitizeHumanLabel(fact.value, '');
@@ -1237,9 +1246,11 @@ export function buildOntologyHumanModel(graph, {
   resolveRoomName = null,
   nowMs = Date.now(),
   layoutWidth = null,
+  factSplit,
 } = {}) {
   const T = ONTOLOGY_HUMAN_MAP_TEXT;
-  const world = buildOntologyWorldModel(graph, { roomId: 'all', subjectId: null });
+  const factSplitOn = factSplit === undefined ? graph?.factSplit === true : factSplit === true;
+  const world = buildOntologyWorldModel(graph, { roomId: 'all', subjectId: null, ...(factSplit !== undefined ? { factSplit: factSplitOn } : {}) });
   const provOpts = { resolveRoomName, nowMs };
 
   const focusedHit = findSubjectAndItemForFocus(world, { pendingSnapshotId, pendingConceptId, pendingChangeId });
@@ -1275,12 +1286,18 @@ export function buildOntologyHumanModel(graph, {
 
       // 1. Facts (current first, superseded receded behind)
       for (const fact of orderFactsForHuman(col.facts)) {
-        const title = formatHumanFactTitle(fact);
+        const title = formatHumanFactTitle(fact, { factSplit: factSplitOn });
         const notes = [];
         if (fact.time && !looksLikeInternalKey(fact.time)) notes.push(fact.time);
         if (fact.supersededBy) notes.push(T.supersededMark);
         if (fact.contradicts?.length) notes.push(T.contradictsMark);
-        const provenance = buildHumanProvenance(fact.evidence, provOpts);
+        let provenance = buildHumanProvenance(fact.evidence, provOpts);
+        const splitFactActive = Boolean(factSplitOn && fact.displayFact);
+        if (splitFactActive && provenance.quotes.length === 0) {
+          const fallbackQuote = sanitizeHumanLabel(fact.value, '');
+          if (fallbackQuote) provenance = { ...provenance, quotes: [fallbackQuote] };
+        }
+        const hasSplitFact = Boolean(splitFactActive && provenance.quotes.length > 0);
         const entry = {
           itemKey: fact.itemKey,
           kind: 'fact',
@@ -1290,9 +1307,10 @@ export function buildOntologyHumanModel(graph, {
           contradicts: Boolean(fact.contradicts?.length),
           parts: [],
           provenance,
+          ...(hasSplitFact ? { hasSplitFact: true } : {}),
         };
         entries.push(entry);
-        register(fact.itemKey, { title, sliceLabel: sliceName, provenance });
+        register(fact.itemKey, { title, sliceLabel: sliceName, provenance, ...(hasSplitFact ? { hasSplitFact: true } : {}) });
       }
 
       // 2. Snapshots & parts (clean composition without nested boxes)
@@ -2156,11 +2174,13 @@ export function buildOntologyWorldLoopModel(graph, {
   sourceExists = null,
   nowMs = Date.now(),
   layoutWidth = null,
+  factSplit,
 } = {}) {
   const C = ONTOLOGY_WORLD_LOOP_COPY;
   const H = ONTOLOGY_HUMAN_MAP_TEXT;
   const prohibited = collectProhibitedRecords(graph);
   const safeGraph = filterProhibitedGraph(graph, prohibited.ids);
+  const factSplitOn = factSplit === undefined ? safeGraph?.factSplit === true : factSplit === true;
   const deletedSources = collectDeletedSourceIds(safeGraph);
 
   const rawNodesById = new Map((Array.isArray(safeGraph?.nodes) ? safeGraph.nodes : []).map((n) => [n.id, n]));
@@ -2179,7 +2199,7 @@ export function buildOntologyWorldLoopModel(graph, {
     if (str(entry.subjectId)) pushMapList(rawLogsByNode, str(entry.subjectId), entry);
   }
 
-  const world = buildOntologyWorldModel(safeGraph, { roomId: 'all', subjectId: null });
+  const world = buildOntologyWorldModel(safeGraph, { roomId: 'all', subjectId: null, ...(factSplit !== undefined ? { factSplit: factSplitOn } : {}) });
   const usedHit = findSubjectAndItemsForUsedMemory(world, { pendingFactIds, pendingSnapshotIds });
   const effectiveSubjectId = usedHit.subjectId || subjectId;
   const effectiveSelectedKey = usedHit.itemKey || selectedKey;
@@ -2193,6 +2213,7 @@ export function buildOntologyWorldLoopModel(graph, {
     resolveRoomName,
     nowMs,
     layoutWidth,
+    ...(factSplit !== undefined ? { factSplit: factSplitOn } : {}),
   });
 
   const highlightedSet = new Set(usedHit.highlightedKeys);
@@ -2299,7 +2320,7 @@ export function buildOntologyWorldLoopModel(graph, {
               return {
                 id: peer.id,
                 itemKey: peer.itemKey,
-                title: formatHumanFactTitle(peer),
+                title: formatHumanFactTitle(peer, { factSplit: factSplitOn }),
                 asOfLine: peerProv.asOfLine,
                 humanProtected: protectedByFactId.get(peer.id) === true,
               };
@@ -2320,7 +2341,7 @@ export function buildOntologyWorldLoopModel(graph, {
               return {
                 id: oldFact.id,
                 itemKey: oldFact.itemKey,
-                title: formatHumanFactTitle(oldFact),
+                title: formatHumanFactTitle(oldFact, { factSplit: factSplitOn }),
                 asOfLine: oldProv.asOfLine,
                 depth,
               };

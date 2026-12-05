@@ -19,6 +19,7 @@ const COLLECTIONS = {
 const MAX_BODY_CHARS = 20000;
 const MAX_LOG_ENTRIES = 200;
 const MAX_CONCEPT_LABEL = 40;
+const MAX_DISPLAY_FACT_CHARS = 300;
 // A new concept's id: the label as a slug (letters and digits of any script, '-' between), made unique among the existing concept ids.
 function conceptSlug(label, taken) {
   const base = label.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '') || 'concept';
@@ -631,7 +632,7 @@ export class OntologyStore {
   // Round o (lane ONTOCONFLICT, flag EGDESK_MEMBRAIN_CONFLICT): conflict { mode: 'replace'|'conflict', priors: [{ id, source }] } (aboutConceptId only, at most 3 earlier facts of the same thing and scope) adds, in the SAME change record,
   // one edge new fact --supersedes--> earlier fact (mode replace: the earlier node also gets supersededBy / supersededAt; its value and text stay) or --contradicts--> (mode conflict: both stay, nothing else changes).
   // The edge carries the date and both sources. Existing formats only (edge payload and node payload are free JSON); revertChange() puts the earlier node back byte for byte (absentBefore) and removes the edges.
-  applyFactNote({ aboutConceptId, newConcept, label, text, scope = null, provenance, expectedGraphHash, conflict = null } = {}) {
+  applyFactNote({ aboutConceptId, newConcept, label, text, displayFact, scope = null, provenance, expectedGraphHash, conflict = null } = {}) {
     this.#open();
     if (newConcept !== undefined) {
       if (aboutConceptId !== undefined) fail('INVALID_ONTOLOGY_CHANGE', 'give aboutConceptId or newConcept, not both');
@@ -640,6 +641,11 @@ export class OntologyStore {
     } else textId(aboutConceptId, 'aboutConceptId');
     if (typeof label !== 'string' || !label.trim() || label !== label.trim() || label.length > 120 || /[\r\n\0]/.test(label)) fail('INVALID_ONTOLOGY_CHANGE', 'A fact needs a one-line label');
     if (typeof text !== 'string' || !text.trim() || text.length > MAX_BODY_CHARS || text.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A fact needs a text of 1..' + MAX_BODY_CHARS + ' characters');
+    let cleanDisplayFact = null;
+    if (displayFact !== undefined) {
+      if (typeof displayFact !== 'string' || !displayFact.trim() || displayFact.trim().length > MAX_DISPLAY_FACT_CHARS || /[\r\n\0]/.test(displayFact)) fail('INVALID_ONTOLOGY_CHANGE', 'displayFact must be one line of 1..' + MAX_DISPLAY_FACT_CHARS + ' characters');
+      cleanDisplayFact = displayFact.trim();
+    }
     if (scope !== null) {
       if (!plain(scope)) fail('INVALID_ONTOLOGY_CHANGE', 'scope must be an object');
       textId(scope.agentProfileId, 'scope.agentProfileId');
@@ -673,6 +679,7 @@ export class OntologyStore {
         aliases: [], abbreviations: {}, path: 'ontology/facts/' + id + '.md', ontologyPath: 'facts/' + id + '.md', relations: {}, relationEdges: [], viewCells: [],
         subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [],
         body: '# ' + label + '\n\n' + text.trim(), about: aboutConceptId, value: text.trim(),
+        ...(cleanDisplayFact ? { displayFact: cleanDisplayFact } : {}),
         ...(scope ? { scope: { agentProfileId: scope.agentProfileId, agentLabel: scope.agentLabel ?? null } } : {}) };
       const edge = { id: id + ':about:' + aboutConceptId, source: id, target: aboutConceptId, relation: 'about', declaredBy: null, kind: 'fact' };
       const entry = {
@@ -720,6 +727,7 @@ export class OntologyStore {
       } else textId(item.aboutConceptId, 'aboutConceptId');
       if (typeof item.label !== 'string' || !item.label.trim() || item.label !== item.label.trim() || item.label.length > 120 || /[\r\n\0]/.test(item.label)) fail('INVALID_ONTOLOGY_CHANGE', 'A fact needs a one-line label');
       if (typeof item.text !== 'string' || !item.text.trim() || item.text.length > MAX_BODY_CHARS || item.text.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'A fact needs a text of 1..' + MAX_BODY_CHARS + ' characters');
+      if (item.displayFact !== undefined && (typeof item.displayFact !== 'string' || !item.displayFact.trim() || item.displayFact.trim().length > MAX_DISPLAY_FACT_CHARS || /[\r\n\0]/.test(item.displayFact))) fail('INVALID_ONTOLOGY_CHANGE', 'displayFact must be one line of 1..' + MAX_DISPLAY_FACT_CHARS + ' characters');
     }
     if (scope !== null) {
       if (!plain(scope)) fail('INVALID_ONTOLOGY_CHANGE', 'scope must be an object');
@@ -763,6 +771,7 @@ export class OntologyStore {
           aliases: [], abbreviations: {}, path: 'ontology/facts/' + id + '.md', ontologyPath: 'facts/' + id + '.md', relations: {}, relationEdges: [], viewCells: [],
           subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null, rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [],
           body: '# ' + item.label + '\n\n' + text, about: aboutConceptId, value: text,
+          ...(item.displayFact !== undefined ? { displayFact: item.displayFact.trim() } : {}),
           ...(scope ? { scope: { agentProfileId: scope.agentProfileId, agentLabel: scope.agentLabel ?? null } } : {}) };
         const edge = { id: id + ':about:' + aboutConceptId, source: id, target: aboutConceptId, relation: 'about', declaredBy: null, kind: 'fact' };
         added.push({ collection: 'nodes', key: id, record }, { collection: 'edges', key: edge.id, record: edge });

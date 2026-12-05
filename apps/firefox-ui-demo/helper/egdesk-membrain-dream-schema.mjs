@@ -10,6 +10,14 @@ const text = (v, max = 2000) => {
   requireFit(typeof v === 'string' && v.trim() && v.length <= max && !v.includes('\0'), 'invalid_text')
   return v.trim()
 }
+// Flag EGDESK_MEMBRAIN_FACT_SPLIT (default off): structural bounds only on model-normalized displayFact; never strips words.
+function validateDisplayFact(v) {
+  if (typeof v !== 'string' || /[\r\n\0]/.test(v)) return null
+  const clean = v.trim()
+  if (!clean || clean.length > 300 || clean.includes('```')) return null
+  if ((clean.startsWith('{') && clean.endsWith('}')) || (clean.startsWith('[') && clean.endsWith(']'))) return null
+  return clean
+}
 const norm = (s) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, '')
 // Fresh person text, not a guessed snapshot, prior fact, assistant answer or stale turn, must identify the owner.
 const localNames = { macbook: ['맥북'], 'server-rack': ['랙 서버', 'rack server', 'server rack'] }
@@ -94,6 +102,7 @@ export function dreamSlice(graph, window, profile) {
           occurrenceId,
           attribute,
           value,
+          displayFact,
           timeSlice,
           time,
           term,
@@ -121,6 +130,7 @@ export function dreamSlice(graph, window, profile) {
           occurrenceId,
           attribute,
           value,
+          ...(displayFact !== undefined ? { displayFact } : {}),
           timeSlice,
           time,
           term,
@@ -196,6 +206,7 @@ export function compileDream({
   allowed,
   at,
   reportedScopes = [],
+  factSplit = false,
 }) {
   requireFit(
     op && typeof op === 'object' && Array.isArray(op.evidence) && op.evidence.length > 0 && op.evidence.length <= 12,
@@ -561,6 +572,11 @@ export function compileDream({
       fields.attribute = text(op.attribute, 100)
       fields.value = literal(text(op.value, 500), true)
       requireFit(fields.value, 'unquoted_value')
+      if (factSplit === true && op.displayFact !== undefined) {
+        const cleanDisplayFact = validateDisplayFact(op.displayFact)
+        requireFit(cleanDisplayFact, 'invalid_display_fact')
+        fields.displayFact = cleanDisplayFact
+      }
       const visible = graph.snapshots.filter((s) => graph.nodes.some((n) => n.id === s.id && nodeVisibleTo(n, profile)))
       const names = ownerNames(graph, visible, s, part)
       const mentioned = (c, names) => names.some((name) => norm(c).includes(name))
@@ -767,11 +783,17 @@ export function compileDream({
       if (op.ownerTopic) requireFit(partIds.size === 1 || configuredOwner, 'unknown_world_part')
       const subjectId = [...partIds][0] ?? configuredOwner ?? ensure('world_subject', topic)
       entry.subjectId = subjectId
+      let cleanDisplayFact
+      if (factSplit === true && op.displayFact !== undefined) {
+        cleanDisplayFact = validateDisplayFact(op.displayFact)
+        requireFit(cleanDisplayFact, 'invalid_display_fact')
+      }
       make(id, 'fact', topic, statement, {
         topic,
         subjectId,
         about: subjectId,
         value: statement,
+        ...(cleanDisplayFact !== undefined ? { displayFact: cleanDisplayFact } : {}),
         timeSlice: op.timeSlice,
         layer: op.layer,
       })
