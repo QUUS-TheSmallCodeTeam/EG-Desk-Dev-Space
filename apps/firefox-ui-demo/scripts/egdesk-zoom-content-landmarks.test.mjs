@@ -178,7 +178,7 @@ test('W6 sensitive URL detection blocks banking, login, accounts.google.com, OAu
     'https://shop.example.org/checkout',
     'https://example.org/settings/tokens',
     'https://portal.example.org/?access_token=abc',
-    'https://user:pass@example.org/page',
+    'https://user:pass@example.test/page',
     'https://auth.openai.com/authorize',
     'https://claude.ai/login',
     'about:logins',
