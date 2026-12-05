@@ -920,13 +920,27 @@ export function buildChatRequest(thread, message, requestId, runtime = {}) {
   }
   return body;
 }
+function nativeContextToolsAvailable(codex) {
+  if (!codex || typeof codex !== 'object') return true;
+  if (codex.nativeSchemaMatch === false || codex.schemaMatch === false || codex.native?.schemaMatch === false) return false;
+  const contextCaps = Array.isArray(codex.contextCapabilities)
+    ? codex.contextCapabilities
+    : Array.isArray(codex.capabilities?.context) ? codex.capabilities.context : null;
+  if (contextCaps && !contextCaps.includes('native-dynamic-tools')) return false;
+  const codexEngine = Array.isArray(codex.engines) ? codex.engines.find(row => row?.id === DEFAULT_CHAT_ENGINE_ID) : null;
+  if (codexEngine?.versionSupported === false) return false;
+  return true;
+}
 export function contextCapabilitiesForRequest(thread, auth, sourceIds = [], codex = null) {
   if (thread?.engineId === 'antigravity') return null;
   // Plain legacy conversations must not require tools never registered on that
   // native thread. An explicit context request never silently replaces it.
+  // SUB-13: when native dynamic tools are unavailable (schemaMatch === false or
+  // capabilities.context omits 'native-dynamic-tools'), ordinary Codex chat must
+  // omit contextCapabilities so plain conversations still run across CLI updates.
   // L1 c24: with the room-account flag the sign-in that counts is the room's own (codex given), else the default's as before
   const signedIn = codex ? roomAccountScope(thread, codex).accountKey : codexAccountKey(auth);
-  return sourceIds.length || (signedIn && (!thread.conversationId || thread.contextToolsAvailable === true))
+  return sourceIds.length || (signedIn && nativeContextToolsAvailable(codex) && (!thread.conversationId || thread.contextToolsAvailable === true))
     ? { read: true, reader: true, publishBriefing: true } : null;
 }
 

@@ -110,6 +110,61 @@ function optionalBoardPeerFingerprint(directory) {
   } catch { return null }
 }
 
+function resolveDefinitionRef(root, schema) {
+  const name = schema?.$ref?.match(/^#\/definitions\/([A-Za-z0-9_]+)$/)?.[1]
+  return name ? (root?.definitions && Object.hasOwn(root.definitions, name) ? root.definitions[name] : undefined) : schema
+}
+
+const DYNAMIC_TOOL_REPLY_KEYS = new Set(['success', 'contentItems'])
+
+function matchesOneOfForContentItemsReply(root, entry) {
+  const branch = resolveDefinitionRef(root, entry)
+  if (!branch || typeof branch !== 'object') return false
+  if (branch.type !== undefined && branch.type !== 'object') return false
+  if (branch.additionalProperties === false) {
+    const props = branch.properties
+    if (!props || typeof props !== 'object' || !has(props, 'success', 'contentItems')) return false
+  }
+  if (branch.required !== undefined) {
+    if (!Array.isArray(branch.required)) return false
+    if (!branch.required.every(key => DYNAMIC_TOOL_REPLY_KEYS.has(key))) return false
+  }
+  return true
+}
+
+// DynamicToolCallResponse: accepts both the legacy root object shape (0.160.1..0.171.0-alpha.13.2)
+// and the 0.174+ anyOf union carrying a { success: boolean, contentItems: DynamicToolCallOutputContentItem[] } branch.
+export function verifyDynamicToolCallResponseSchema(toolOut) {
+  if (!toolOut || typeof toolOut !== 'object') return false
+  const outputItemDef = toolOut.definitions && Object.hasOwn(toolOut.definitions, 'DynamicToolCallOutputContentItem')
+    ? toolOut.definitions.DynamicToolCallOutputContentItem : undefined
+  const toolText = outputItemDef?.oneOf?.find(item => item?.title === 'InputTextDynamicToolCallOutputContentItem')
+  if (!(toolText?.type === 'object'
+    && Array.isArray(toolText.required) && requires(toolText, 'type', 'text')
+    && toolText.required.every(key => key === 'type' || key === 'text')
+    && toolText.properties?.type?.enum?.includes('inputText')
+    && toolText.properties?.text?.type === 'string')) return false
+  if (Array.isArray(toolOut.oneOf)) {
+    const matched = toolOut.oneOf.filter(entry => matchesOneOfForContentItemsReply(toolOut, entry)).length
+    if (matched !== 1) return false
+  }
+  const isContentItemsBranch = candidate => {
+    const shape = resolveDefinitionRef(toolOut, candidate)
+    if (!shape || typeof shape !== 'object' || shape.type !== 'object') return false
+    if (!Array.isArray(shape.required) || !requires(shape, 'success', 'contentItems')) return false
+    if (!shape.required.every(key => key === 'success' || key === 'contentItems')) return false
+    if (!has(shape.properties, 'success', 'contentItems')) return false
+    const success = shape.properties.success
+    const contentItems = shape.properties.contentItems
+    if (success?.type !== 'boolean' || Object.hasOwn(success, 'const') || Object.hasOwn(success, 'enum')) return false
+    if (contentItems?.type !== 'array') return false
+    if (resolveDefinitionRef(toolOut, contentItems?.items) !== outputItemDef) return false
+    return true
+  }
+  return isContentItemsBranch(toolOut)
+    || (toolOut.additionalProperties !== false && Array.isArray(toolOut.anyOf) && toolOut.anyOf.some(isContentItemsBranch))
+}
+
 export function verifyNativeSchemaDirectory(directory) {
   const schemas = new Map(), digest = createHash('sha256')
   try {
@@ -131,7 +186,6 @@ export function verifyNativeSchemaDirectory(directory) {
   const toolIn = get('DynamicToolCallParams.json'), toolOut = get('DynamicToolCallResponse.json')
   const functionSpec = start?.definitions?.DynamicToolSpec?.oneOf?.find(item => item.title === 'FunctionDynamicToolSpec')
   const dynamicItem = startOut?.definitions?.ThreadItem?.oneOf?.find(item => item.title === 'DynamicToolCallThreadItem')
-  const toolText = toolOut?.definitions?.DynamicToolCallOutputContentItem?.oneOf?.find(item => item.title === 'InputTextDynamicToolCallOutputContentItem')
   const model = models?.definitions?.Model?.properties
   const contextContract = Boolean(
     has(start?.properties, 'dynamicTools', 'config', 'model', 'sandbox', 'approvalPolicy', 'ephemeral') &&
@@ -142,9 +196,7 @@ export function verifyNativeSchemaDirectory(directory) {
     requires(dynamicItem, 'id', 'tool', 'status', 'type') &&
     requires(toolIn, 'threadId', 'turnId', 'callId', 'tool', 'arguments') &&
     has(toolIn?.properties, 'threadId', 'turnId', 'callId', 'tool', 'arguments') &&
-    requires(toolOut, 'success', 'contentItems') && has(toolOut?.properties, 'success', 'contentItems') &&
-    requires(toolText, 'type', 'text') &&
-    toolText?.properties?.type?.enum?.includes('inputText') &&
+    verifyDynamicToolCallResponseSchema(toolOut) &&
     has(configIn?.properties, 'cwd', 'includeLayers') &&
     has(configOut?.definitions?.Config?.properties, 'model', 'model_reasoning_effort', 'developer_instructions') &&
     has(model, 'id', 'model', 'defaultReasoningEffort', 'supportedReasoningEfforts') &&
@@ -164,12 +216,17 @@ export function verifyNativeSchemaDirectory(directory) {
     threadDeleteSchemaFingerprint: optionalThreadDeleteFingerprint(directory), turnSteerSchemaFingerprint: optionalTurnSteerFingerprint(directory) }
 }
 
-// thread/delete (Codex app-server, e.g. 0.171): the request is in the client request union, its params are exactly { threadId: string }
-// and its response is an object. Optional: a binary without it keeps every other contract. (L2 c18: deleting a conversation.)
+// thread/delete (Codex app-server, e.g. 0.171 / 0.174): the request is in the client request union, its required params are
+// exactly ['threadId'] with threadId: string (optional params such as savedSideChatIds allowed), and its response is an object.
+// Optional: a binary without it keeps every other contract. (L2 c18: deleting a conversation.)
 export function verifyThreadDeleteSchema(request, params, response) {
   const listed = (request?.oneOf ?? request?.anyOf ?? []).some(item => item?.properties?.method?.enum?.length === 1 && item.properties.method.enum[0] === 'thread/delete')
-  return Boolean(listed && params?.title === 'ThreadDeleteParams' && params.type === 'object' && requires(params, 'threadId') && params.required.length === 1 &&
-    params.properties?.threadId?.type === 'string' && Object.keys(params.properties).length === 1 && response?.title === 'ThreadDeleteResponse' && response.type === 'object')
+  const threadId = params?.properties?.threadId
+  return Boolean(listed && params?.title === 'ThreadDeleteParams' && params.type === 'object'
+    && !params.oneOf && !params.anyOf && !params.allOf
+    && Array.isArray(params.required) && params.required.length === 1 && params.required[0] === 'threadId'
+    && threadId?.type === 'string' && !Object.hasOwn(threadId, 'const') && !Object.hasOwn(threadId, 'enum')
+    && response?.title === 'ThreadDeleteResponse' && response.type === 'object')
 }
 // turn/steer by schema capability (c23; Main's smoke-3 proved turn/steer { threadId, expectedTurnId, input } -> { turnId } on the official 0.171, whose
 // generated schema also passes verifyBoardPeerSchema; the version pin, not the schema, kept the steer contract to 0.162.1). A message steered into the
