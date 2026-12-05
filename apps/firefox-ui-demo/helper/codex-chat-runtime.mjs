@@ -1057,6 +1057,7 @@ export class CodexChatRuntime {
       procedures: () => { try { return typeof procedures === 'function' ? procedures() ?? null : null } catch { return null } } })
     for (const provider of this.toolProviders) provider.runtime = provider === contexts ? this : providerRuntime
     this.providerRuntime = providerRuntime // u1: for registerToolProvider
+    this.antigravityLiveBrowser = null
     this.ownedRuns = new WeakSet()
     this.qaOutputMarkersByRun = new Map()
     this.streamId = randomUUID()
@@ -1353,10 +1354,20 @@ export class CodexChatRuntime {
       const nonempty = value => value != null && (!Array.isArray(value) || value.length > 0)
       const capabilities = body.contextCapabilities
       const resolution = body.contextResolution
-      if (['contextSnapshotIds', 'attachments', 'selectedSources'].some(key => nonempty(body[key])) ||
+      const liveBrowserAllowed = this.antigravityLiveBrowserSelection(body)
+      const blockedKeys = liveBrowserAllowed
+        ? ['contextSnapshotIds', 'attachments']
+        : ['contextSnapshotIds', 'attachments', 'selectedSources']
+      if (blockedKeys.some(key => nonempty(body[key])) ||
           (capabilities != null && (typeof capabilities !== 'object' || Array.isArray(capabilities) || Object.values(capabilities).some(value => value !== false))) ||
           (resolution != null && (typeof resolution !== 'object' || Array.isArray(resolution) || nonempty(resolution.chosen)))) {
         throw chatError('ANTIGRAVITY_CONTEXT_UNSUPPORTED', '현재 Antigravity 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내세요.', 409)
+      }
+      if (liveBrowserAllowed) {
+        if (body.selectedSources.some(source => source?.kind !== 'browser' || source?.selectedByUser !== true ||
+            source?.browserToolPermission !== 'observe' || !source?.browserToolSelection?.token)) {
+          throw chatError('BROWSER_INTERACTION_NOT_GRANTED', ANTIGRAVITY_USER_MESSAGES.liveBrowserObserveOnly, 403)
+        }
       }
       return
     }
@@ -1723,7 +1734,10 @@ export class CodexChatRuntime {
       if (provider === this.contexts && typeof provider.getAuthority === 'function') continue
       provider.reset?.()
     }
-    else for (const [, run] of own) for (const provider of this.toolProviders) try { provider.cancelRun?.(run) } catch {}
+    else for (const [, run] of own) {
+      for (const provider of this.toolProviders) try { provider.cancelRun?.(run) } catch {}
+      this.releaseAntigravityLiveBrowser(run)
+    }
     if (slot) this.engineState(`${engineId}/${slot}`).epoch++
     else if (engineId === 'codex') this.epoch++
     else this.engineState(engineId).epoch++
@@ -1786,6 +1800,7 @@ export class CodexChatRuntime {
       if (!scopeMatches(run.conversationId)) continue
       // Tool providers keep serving the other engines; stop only this run.
       if (!globalProviders) for (const provider of this.toolProviders) try { provider.cancelRun?.(run) } catch {}
+      this.releaseAntigravityLiveBrowser(run)
       // A child Agent can outlive its parent turn; its last state is now unknown.
       this.updateSubAgentRows(run, (run.subAgents || []).filter(row => !SUBAGENT_DONE.has(row.state) && row.state !== 'unknown').map(row => ({ threadId: row.threadId, state: 'unknown', nativeStatus: null })), true)
       const guarded = this.topicAnswerGuards.get(run)
@@ -2092,7 +2107,9 @@ export class CodexChatRuntime {
     // Ceilings are applied through Codex thread settings; refuse rather than run an unlimited Agent elsewhere.
     if (ceilingNarrows(profileRun?.toolCeiling) && engineId !== 'codex' && !this.claudeBoardCeilingOk(engineId, profileRun.toolCeiling, boardTurn)) throw chatError('PROFILE_CEILING_UNSUPPORTED', 'This AI engine cannot enforce the Agent tool limits yet', 409)
     const instructions = this.threadOverrides(body, profileRun).developerInstructions || ''
-    const requestedPolicy = requestedExecutionPolicy(body.executionPolicy)
+    const antigravityLiveBrowser = engineId === 'antigravity' && this.antigravityLiveBrowserSelection(body)
+    const rawRequestedPolicy = requestedExecutionPolicy(body.executionPolicy)
+    const requestedPolicy = antigravityLiveBrowser && rawRequestedPolicy === BROWSER_BOUNDED ? null : rawRequestedPolicy
     const legacyQaNonce = validateQaCommandNonce(body.qaCommandNonce)
     const qaOutputMarkers = validateQaOutputMarkers(body.qaOutputMarkers)
     if (legacyQaNonce && qaOutputMarkers) throw chatError('INVALID_QA_OUTPUT_MARKERS', 'Choose one QA marker contract per request', 400)
@@ -2189,6 +2206,14 @@ export class CodexChatRuntime {
     }
     // A Board replay has already returned above; only a new launch reserves
     // a slot. This callback is internal, never a send body field.
+    const antigravityLivePrepared = antigravityLiveBrowser
+      ? this.antigravityLiveBrowser.prepareTurn({
+          clientThreadId,
+          selectedSources: body.selectedSources,
+          browserTransportId: body.browserTransportId,
+          engineProfileId: route?.engineProfileId ?? null,
+        })
+      : null
     const boardQueueReason = internal?.board?.reserve?.()
     if (boardQueueReason) return { accepted: false, deferred: true, code: boardQueueReason }
     const lock = conversationId || `client:${clientThreadId || 'legacy'}`
@@ -2288,6 +2313,7 @@ export class CodexChatRuntime {
       board: internal?.board?.record || null,
       ...(boardTurn ? { boardActor } : {}),
       checkBoard, checkAudience, channelKind, peerDispatch: internal?.board?.peers,
+      ...(antigravityLivePrepared ? { antigravityLivePrepared } : {}),
       extraContext: { ...(typeof internal?.board?.block === 'string' ? { egdesk_board: internal.board.block } : {}), ...(internal?.blocks || {}) },
     }
     // The heartbeat's internal time zero: the moment this message was accepted (monotonic, not the wall clock).
@@ -3136,6 +3162,7 @@ export class CodexChatRuntime {
     let turnStartAttempted = false
     let reservedTopicAnswer = false
     let browserPre = null // the direct entry's pre-turn binding, until the turn's run adopts it
+    let antigravityLiveBinding = null
     const compact = engine.id === 'codex' ? this.hostCompaction : null
     try {
       // Run claimed, thread loaded on its verified slot. Recheck all context grants below, after either wait.
@@ -3271,6 +3298,9 @@ export class CodexChatRuntime {
       const ask = this.dreamAskNext && !dfLocal?.finished && engine.id === 'codex' && !context.stateless && ![READ_ONLY_QA, FIXTURE_BROWSER_QA].includes(policy) ? this.dreamAskNext.ticket(cid, process.env.EGDESK_ONTOLOGY_AGENT_SCOPE === 'on' ? context.profileRun?.binding?.profileId ?? context.board?.profileId ?? null : null) : null
       const engineShape = this.shapeEngineContext(restored ? { ...(dfContext || {}), ...restored } : dfContext)
       const engineContext = this.claudeBrowserTurnContext(engine, policy, ask ? { ...engineShape.context, ...ask.context } : engineShape.context)
+      if (context.antigravityLivePrepared && this.antigravityLiveBrowser) {
+        antigravityLiveBinding = await this.antigravityLiveBrowser.bindTurn(context.antigravityLivePrepared, { threadId: cid })
+      }
       turnStartAttempted = context.turnStartAttempted = true
       if (!dfLocal?.finished) this.markTurnStage(context.requestId, 'engine') // u1: the engine speaks once, after the layers above
       const result = dfLocal?.finished ? { turn: { id: dfLocal.turnId, status: 'inProgress', items: [] } } : await this.startTurnWatched(engine, {
@@ -3317,6 +3347,10 @@ export class CodexChatRuntime {
       }
       const run = this.ensureRun(cid, result?.turn?.id, context)
       if (!run) throw chatError('INVALID_TURN_RESPONSE', 'Codex did not return a turn ID', 502)
+      if (antigravityLiveBinding) {
+        run.antigravityLiveBinding = antigravityLiveBinding
+        antigravityLiveBinding = null
+      }
       if (ask) this.dreamAskNext.bind(run, ask)
       if (this.waitStatus && !dfLocal?.finished && !TERMINAL.has(result.turn.status)) this.waitStatus.accept(run)
       try { this.gateHookBroker()?.turnStarted({ conversationId: cid, turnId: run.runId }) } catch { /* the gate hook never affects a turn */ }
@@ -3429,6 +3463,7 @@ export class CodexChatRuntime {
         try { this.store.cancelTopicAnswer(context.clientThreadId, context.requestId) } catch { this.storeHealthy = false }
       }
       if (browserPre && !browserPre.adopted) { try { void Promise.resolve(browserPre.provider.cancelRun?.(browserPre.preRun)).catch(() => {}) } catch { /* best effort */ } }
+      if (antigravityLiveBinding) { try { void Promise.resolve(antigravityLiveBinding.release()).catch(() => {}) } catch {} antigravityLiveBinding = null }
       // A session that was already live goes on (idle); one opened for this message alone ends with it.
       if (context.heartbeatReused) context.heartbeat?.settle(); else this.stopHeartbeat(context.heartbeat, 'start_failed')
       if (epoch === this.epochOf(engine.id, slot) && uncertain) this.uncertainThreads.add(cid)
@@ -3439,6 +3474,7 @@ export class CodexChatRuntime {
         const run = this.runs.get(runKey(cid, context.nativeTurnId))
         if (run) {
           for (const provider of this.toolProviders) try { provider.cancelRun?.(run) } catch {}
+          this.releaseAntigravityLiveBrowser(run)
           run.status = 'unknown'
           run.historyComplete = false
           run.error = publicError(error, 'RUN_BINDING_FAILED')
@@ -3927,6 +3963,7 @@ export class CodexChatRuntime {
     const run = this.findRun(body)
     if (TERMINAL.has(run.status)) return { accepted: false, alreadyTerminal: true, conversationId: run.conversationId, runId: run.runId, status: run.status }
     for (const provider of this.toolProviders) provider.cancelRun?.(run)
+    this.releaseAntigravityLiveBrowser(run)
     if (run.stopRequested) return { accepted: true, stopRequested: true, conversationId: run.conversationId, runId: run.runId }
     // A held-open browser-task run has no live native turn while it waits for the reply or while the objective loop works: it is stopped here.
     const held = this.browserRunHolds.get(run)
@@ -6233,6 +6270,21 @@ export class CodexChatRuntime {
     return true
   }
 
+  setAntigravityLiveBrowser(observer) {
+    this.antigravityLiveBrowser = observer && typeof observer.prepareTurn === 'function' ? observer : null
+  }
+
+  antigravityLiveBrowserSelection(body) {
+    return Boolean(this.antigravityLiveBrowser) && Array.isArray(body?.selectedSources) && body.selectedSources.length > 0
+  }
+
+  releaseAntigravityLiveBrowser(run) {
+    if (!run?.antigravityLiveBinding) return
+    const binding = run.antigravityLiveBinding
+    run.antigravityLiveBinding = null
+    try { void Promise.resolve(binding.release()).catch(() => {}) } catch {}
+  }
+
   browserEntryIdle() { return Promise.allSettled([...this.browserEntryRuns]) }
 
   // The same gate as held answers, without the per-turn eligibility (a browser-task turn is bounded): the held mode is on and Decisions is usable.
@@ -6628,6 +6680,7 @@ export class CodexChatRuntime {
       if (run?.clientThreadId !== key || TERMINAL.has(run.status) || run.stopRequested) continue
       run.stopRequested = true
       for (const provider of this.toolProviders) { try { provider.cancelRun?.(run) } catch { /* ignore */ } }
+      this.releaseAntigravityLiveBrowser(run)
       const held = this.browserRunHolds.get(run)
       if (held && held.phase !== 'turn') { held.cancelled = true; out.interrupted++; continue }
       try { void Promise.resolve(this.engineOf(run.conversationId)?.interruptTurn(run.conversationId, held?.turnId || run.runId, this.threadOperationSlot(run.conversationId))).catch(() => {}); out.interrupted++ } catch { /* ignore */ }
@@ -10094,6 +10147,7 @@ export class CodexChatRuntime {
     this.recordPlaceTopics(run) // round j (L70, flag EGDESK_PLACE_TOPICS, default off): the turn's ontology items become its Board's topics
     this.startProposalRegistration(run) // c33 (flag, default off): what the answer left open to the person, as defined items
     for (const provider of this.toolProviders) provider.cancelRun?.(run)
+    this.releaseAntigravityLiveBrowser(run)
     run.stopConfirmed = turn.status === 'interrupted'
     run.error = turn.error
     if (run.error?.kind === 'quota' && run.rateLimit?.resetsAt) run.error = { ...run.error, retryAt: run.rateLimit.resetsAt }

@@ -183,6 +183,7 @@ export function createAntigravityEngineAdapter(options = {}) {
     readPriorMessages = null,
     mcpServer = null,
     mcpPreferHttp = null,
+    mcpLiveStats = null,
     log = null,
     randomUUID = nodeRandomUUID,
     now = Date.now,
@@ -294,11 +295,13 @@ export function createAntigravityEngineAdapter(options = {}) {
   })
   const runtimeMcpSnapshot = () => {
     const s = typeof mcpServer?.stats === 'function' ? mcpServer.stats() : null
+    const live = typeof mcpLiveStats === 'function' ? mcpLiveStats() : null
     return {
       enabled: Boolean(mcpServer),
       calls: s?.toolsCall ?? 0,
       allowed: s?.allowed ?? 0,
       rejected: s?.rejected ?? 0,
+      ...(s?.unsupportedMethods > 0 ? { unsupportedMethods: s.unsupportedMethods } : {}),
       authFailed: s?.authFailed ?? 0,
       toolCallsByName: {
         egdesk_list_cards: s?.toolCallsByName?.egdesk_list_cards ?? 0,
@@ -307,6 +310,14 @@ export function createAntigravityEngineAdapter(options = {}) {
       permissionAutoApproved: permissionTelemetry.autoApprovedReadOnlyMcp,
       permissionAutoDenied: permissionTelemetry.autoDenied,
       lastDeniedReason: permissionTelemetry.lastDeniedReason,
+      ...(live?.enabled === true ? {
+        live: {
+          enabled: true,
+          observed: live.observed ?? 0,
+          opaqueBlocked: live.opaqueBlocked ?? 0,
+          failed: live.failed ?? 0,
+        },
+      } : {}),
     }
   }
 

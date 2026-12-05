@@ -9,6 +9,7 @@ import {
   createAntigravityEngineStatus,
   isAntigravityEngineEnabled,
   isAntigravityMcpEnabled,
+  isAntigravityMcpLiveEnabled,
   isAntigravityResumeEnabled,
   probeAntigravityEngine,
 } from './antigravity-engine-auth.mjs'
@@ -18,6 +19,7 @@ import {
   createAntigravityCardMcpServer,
   createEgdeskReadOnlyCardReader,
 } from './antigravity-card-mcp-server.mjs'
+import { createAntigravityLiveBrowserObserver } from './antigravity-live-browser-observer.mjs'
 
 export function createAntigravityBridgeWiring({
   env = process.env,
@@ -32,6 +34,11 @@ export function createAntigravityBridgeWiring({
   getChatStore = () => null,
   getDeskStore = () => null,
   getScreenSnapshot = () => null,
+  browserTransport = null,
+  browserToolService = null,
+  getBrowserOwnerKey = () => null,
+  browserOwnerKeyFor = null,
+  liveObserverOptions = {},
   cardReader = null,
   log = line => console.log(line),
   mcpServerOptions = {},
@@ -42,11 +49,33 @@ export function createAntigravityBridgeWiring({
   const safeLog = typeof log === 'function' ? log : () => {}
   const resumeEnabled = isAntigravityResumeEnabled(env)
   const mcpEnabled = isAntigravityMcpEnabled(env)
+  const mcpLiveEnabled = isAntigravityMcpLiveEnabled(env)
+  const liveBrowserObserver = mcpLiveEnabled
+    ? createAntigravityLiveBrowserObserver({
+        browserTransport,
+        browserToolService,
+        getOwnerKey: getBrowserOwnerKey,
+        ownerKeyFor: browserOwnerKeyFor,
+        getDeskStore,
+        ...liveObserverOptions,
+        onEvent: event => {
+          const parts = ['[egdesk-codex-bridge] antigravity mcp live', `event=${event?.kind || 'unknown'}`, `outcome=${event?.outcome || 'unknown'}`]
+          if (event?.reason) parts.push(`reason=${event.reason}`)
+          try { safeLog(parts.join(' ')) } catch {}
+          try { liveObserverOptions.onEvent?.(event) } catch {}
+          try { onStatusChange() } catch {}
+        },
+      })
+    : null
   const cardMcpServer = mcpEnabled
     ? createAntigravityCardMcpServer({
         cardReader: cardReader || createEgdeskReadOnlyCardReader({
           getDeskStore,
           getScreenSnapshot,
+          ...(liveBrowserObserver ? {
+            listLiveCards: ctx => liveBrowserObserver.listLiveCards(ctx),
+            observeLiveCard: (cardId, ctx) => liveBrowserObserver.observeLiveCard(cardId, ctx),
+          } : {}),
         }),
         ...mcpServerOptions,
         onEvent: event => {
@@ -82,6 +111,7 @@ export function createAntigravityBridgeWiring({
       readPriorMessages: (clientThreadId, opts) => readPriorMessagesFromStore(getChatStore?.(), clientThreadId, opts),
     } : {}),
     ...(cardMcpServer ? { mcpServer: cardMcpServer } : {}),
+    ...(liveBrowserObserver ? { mcpLiveStats: () => liveBrowserObserver.stats() } : {}),
     ...adapterOptions,
   })
   engineRegistry.register(adapter)
@@ -90,7 +120,11 @@ export function createAntigravityBridgeWiring({
     engine: adapter,
     status,
     mcpServer: cardMcpServer,
+    liveBrowserObserver,
     attachChat(chat) {
+      if (liveBrowserObserver && typeof chat?.setAntigravityLiveBrowser === 'function') {
+        chat.setAntigravityLiveBrowser(liveBrowserObserver)
+      }
       adapter.subscribe({
         notification: (_engineId, message) => { void chat.handleNotification(message) },
         serverRequest: (_engineId, message) => { void chat.handleServerRequest(message) },
@@ -116,6 +150,7 @@ export function createAntigravityBridgeWiring({
     },
     async dispose() {
       await adapter.dispose()
+      if (liveBrowserObserver) await liveBrowserObserver.dispose().catch(() => {})
       if (cardMcpServer) await cardMcpServer.close().catch(() => {})
     },
   }

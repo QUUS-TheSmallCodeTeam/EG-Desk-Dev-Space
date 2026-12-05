@@ -24,6 +24,7 @@ import { publicModelRows } from './codex-model-catalog.mjs'
 export const ANTIGRAVITY_ENGINE_FLAG = 'EGDESK_ENGINE_ANTIGRAVITY'
 export const ANTIGRAVITY_RESUME_FLAG = 'EGDESK_ENGINE_ANTIGRAVITY_RESUME'
 export const ANTIGRAVITY_MCP_FLAG = 'EGDESK_ENGINE_ANTIGRAVITY_MCP'
+export const ANTIGRAVITY_MCP_LIVE_FLAG = 'EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE'
 export const ANTIGRAVITY_ENGINE_ID = 'antigravity'
 export const ANTIGRAVITY_ENGINE_PROFILE_ID = 'antigravity-default'
 export const ANTIGRAVITY_MIN_VERSION = '1.5.24'
@@ -55,6 +56,10 @@ export function isAntigravityResumeEnabled(env = process.env) {
 
 export function isAntigravityMcpEnabled(env = process.env) {
   return isAntigravityEngineEnabled(env) && env?.[ANTIGRAVITY_MCP_FLAG] === 'on'
+}
+
+export function isAntigravityMcpLiveEnabled(env = process.env) {
+  return isAntigravityMcpEnabled(env) && env?.[ANTIGRAVITY_MCP_LIVE_FLAG] === 'on'
 }
 
 export function parseAntigravityVersion(stdout) {

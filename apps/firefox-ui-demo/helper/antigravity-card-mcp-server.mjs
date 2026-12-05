@@ -94,14 +94,55 @@ const cleanLine = (value, max) => {
 
 const EXTRA_OPAQUE_AUTH_HOSTS = Object.freeze(['accounts.google.com'])
 
-function isOpaqueCardUrl(url) {
+export function isOpaqueCardUrl(url) {
   if (isAuthOpaqueUrl(url)) return true
   try {
-    const host = new URL(url).hostname.toLowerCase().replace(/\.$/, '')
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '')
     return EXTRA_OPAQUE_AUTH_HOSTS.some(h => host === h || host.endsWith(`.${h}`))
   } catch {
     return false
   }
+}
+
+function classifyCardUrl(raw, maxChars = ANTIGRAVITY_CARD_MCP_LIMITS.maxUrlChars) {
+  if (typeof raw !== 'string') return { url: null, host: null, path: null, opaque: false, nonHttp: false, present: false }
+  const trimmed = raw.trim()
+  if (!trimmed) return { url: null, host: null, path: null, opaque: false, nonHttp: false, present: false }
+  if (trimmed.length > maxChars || /[\u0000-\u0020\u007f]/.test(trimmed)) {
+    return { url: null, host: null, path: null, opaque: false, nonHttp: true, present: true }
+  }
+  let parsed
+  try { parsed = new URL(trimmed) } catch { return { url: null, host: null, path: null, opaque: false, nonHttp: true, present: true } }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { url: null, host: null, path: null, opaque: false, nonHttp: true, present: true }
+  }
+  parsed.username = ''
+  parsed.password = ''
+  const cleanUrl = parsed.href
+  if (isOpaqueCardUrl(cleanUrl)) {
+    return { url: null, host: null, path: null, opaque: true, nonHttp: false, present: true }
+  }
+  return {
+    url: cleanUrl.slice(0, maxChars),
+    host: parsed.host.toLowerCase(),
+    path: parsed.pathname || '/',
+    opaque: false,
+    nonHttp: false,
+    present: true,
+  }
+}
+
+/**
+ * Returns true when a non-empty browser card URL must be blocked before live
+ * DOM observation: AI-service auth pages (`isAuthOpaqueUrl`), Google sign-in
+ * (`accounts.google.com`), non-http(s) schemes, or malformed URLs.
+ */
+export function isBlockedLiveCardUrl(raw, maxChars = ANTIGRAVITY_CARD_MCP_LIMITS.maxUrlChars) {
+  const info = classifyCardUrl(raw, maxChars)
+  if (!info.present) return false
+  return info.opaque || info.nonHttp || info.url === null
 }
 
 /**
@@ -109,27 +150,12 @@ function isOpaqueCardUrl(url) {
  * clamps length, and flags AI-service / Google sign-in URLs as opaque.
  */
 export function sanitizeCardUrl(raw, maxChars = ANTIGRAVITY_CARD_MCP_LIMITS.maxUrlChars) {
-  if (typeof raw !== 'string') return { url: null, host: null, path: null, opaque: false }
-  const trimmed = raw.trim()
-  if (!trimmed || trimmed.length > maxChars || /[\u0000-\u0020\u007f]/.test(trimmed)) {
-    return { url: null, host: null, path: null, opaque: false }
-  }
-  let parsed
-  try { parsed = new URL(trimmed) } catch { return { url: null, host: null, path: null, opaque: false } }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { url: null, host: null, path: null, opaque: false }
-  }
-  parsed.username = ''
-  parsed.password = ''
-  const cleanUrl = parsed.href
-  if (isOpaqueCardUrl(cleanUrl)) {
-    return { url: null, host: null, path: null, opaque: true }
-  }
+  const info = classifyCardUrl(raw, maxChars)
   return {
-    url: cleanUrl.slice(0, maxChars),
-    host: parsed.host.toLowerCase(),
-    path: parsed.pathname || '/',
-    opaque: false,
+    url: info.url,
+    host: info.host,
+    path: info.path,
+    opaque: info.opaque,
   }
 }
 
@@ -262,15 +288,17 @@ export function createEgdeskReadOnlyCardReader({
       for (const live of await safeLiveCards(ctx)) {
         const cardId = cleanLine(live.cardId ?? live.id, L.maxCardIdChars)
         if (!cardId || byId.has(cardId)) continue
-        const urlInfo = sanitizeCardUrl(live.url ?? live.lastObservedUrl ?? live.uri, L.maxUrlChars)
+        const rawLiveUrl = live.url ?? live.lastObservedUrl ?? live.uri
+        const urlInfo = classifyCardUrl(rawLiveUrl, L.maxUrlChars)
+        const isOpaque = live.opaque === true || urlInfo.opaque || urlInfo.nonHttp
         const screen = screenById.get(cardId)
         byId.set(cardId, {
           cardId,
           type: cleanLine(live.type, 40) || 'browser',
           title: cleanLine(live.title, L.maxTitleChars) || screen?.title || '',
-          url: urlInfo.url,
-          ...(urlInfo.opaque ? { opaque: true } : {}),
-          liveReadable: !urlInfo.opaque,
+          url: isOpaque ? null : urlInfo.url,
+          ...(isOpaque ? { opaque: true } : {}),
+          liveReadable: !isOpaque && live.liveReadable !== false,
           ...(screen ? { focused: screen.focused, selected: screen.selected, ...(screen.board ? { board: screen.board } : {}) } : {}),
         })
         if (byId.size >= L.maxCards) break
@@ -286,7 +314,9 @@ export function createEgdeskReadOnlyCardReader({
         if (!cardId || byId.has(cardId)) continue
         const type = cleanLine(card.type, 40) || 'card'
         const rawUrl = type === 'browser' ? (card.runtimeState?.uri ?? card.sourceRef?.uri ?? null) : null
-        const urlInfo = type === 'browser' ? sanitizeCardUrl(rawUrl, L.maxUrlChars) : { url: null, host: null, path: null, opaque: false }
+        const urlInfo = type === 'browser' ? classifyCardUrl(rawUrl, L.maxUrlChars) : { url: null, host: null, path: null, opaque: false, nonHttp: false, present: false }
+        const isBlockedLive = typeof observeLiveCard === 'function' && type === 'browser' && urlInfo.nonHttp
+        const isOpaque = urlInfo.opaque || isBlockedLive
         const screen = screenById.get(cardId)
         const title = cardTitleFromDeskCard(card, L) || screen?.title || ''
         const hasDeskText = deskCardText(card, state) !== null
@@ -294,9 +324,9 @@ export function createEgdeskReadOnlyCardReader({
           cardId,
           type,
           title,
-          url: urlInfo.url,
-          ...(urlInfo.opaque ? { opaque: true } : {}),
-          liveReadable: !urlInfo.opaque && (hasDeskText || (type === 'browser' && typeof observeLiveCard === 'function')),
+          url: isOpaque ? null : urlInfo.url,
+          ...(isOpaque ? { opaque: true } : {}),
+          liveReadable: !isOpaque && (hasDeskText || (type === 'browser' && typeof observeLiveCard === 'function' && urlInfo.url !== null)),
           ...(screen ? { focused: screen.focused, selected: screen.selected, ...(screen.board ? { board: screen.board } : {}) } : {}),
         })
       }
@@ -349,45 +379,78 @@ export function createEgdeskReadOnlyCardReader({
         return { isError: true, body: { error: { code: 'INVALID_CARD_ID', message: 'cardId is required' } } }
       }
 
+      const state = readDeskState()
+      const card = Array.isArray(state?.cards)
+        ? state.cards.find(item => plainObject(item) && cleanLine(item.id, L.maxCardIdChars) === id)
+        : null
+      const deskType = card ? (cleanLine(card.type, 40) || 'card') : null
+      const deskRawUrl = deskType === 'browser' ? (card.runtimeState?.uri ?? card.sourceRef?.uri ?? null) : null
+      const deskUrlInfo = deskType === 'browser'
+        ? classifyCardUrl(deskRawUrl, L.maxUrlChars)
+        : { url: null, host: null, path: null, opaque: false, nonHttp: false, present: false }
+
+      // Pre-call opaque/non-http block: never invoke live DOM observation on
+      // auth-opaque pages (isAuthOpaqueUrl / accounts.google.com) or non-http(s) URLs.
+      if (deskType === 'browser' && (deskUrlInfo.opaque || (typeof observeLiveCard === 'function' && deskUrlInfo.nonHttp))) {
+        return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
+      }
+
       // 1. Live browser card observation (strictly read-only).
+      let liveError = null
       if (typeof observeLiveCard === 'function') {
         let live = null
-        try { live = await observeLiveCard(id, ctx) } catch { live = null }
-        if (plainObject(live)) {
-          const urlInfo = sanitizeCardUrl(live.url ?? live.uri, L.maxUrlChars)
-          if (urlInfo.opaque) {
+        try {
+          live = await observeLiveCard(id, ctx)
+        } catch (err) {
+          if (err?.code === 'BROWSER_CARD_OPAQUE') {
             return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
           }
-          const rawText = live.visibleText ?? live.text ?? live.lines ?? []
-          const { lines, truncated } = condenseVisibleText(rawText, L)
-          return {
-            isError: false,
-            body: {
-              status: 'read',
-              readOnly: true,
-              source: 'live',
-              cardId: id,
-              type: cleanLine(live.type, 40) || 'browser',
-              title: cleanLine(live.title ?? lines[0] ?? '', L.maxTitleChars),
-              url: urlInfo.url,
-              host: urlInfo.host,
-              path: urlInfo.path,
-              visibleText: lines,
-              truncated: truncated || live.truncated === true,
-            },
+          const errCode = typeof err?.code === 'string' && /^[A-Z0-9_]{1,64}$/.test(err.code) ? err.code : 'BROWSER_OBSERVATION_UNAVAILABLE'
+          liveError = { code: errCode, message: 'Live Browser observation failed' }
+          live = null
+        }
+        if (plainObject(live)) {
+          if (live.opaque === true || (live.status === 'refused' && live.code === 'BROWSER_CARD_OPAQUE')) {
+            return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
+          }
+          if (plainObject(live.error) && typeof live.error.code === 'string') {
+            const errCode = /^[A-Z0-9_]{1,64}$/.test(live.error.code) ? live.error.code : 'BROWSER_OBSERVATION_UNAVAILABLE'
+            liveError = {
+              code: errCode,
+              message: cleanLine(live.error.message, 200) || 'Live Browser observation unavailable',
+            }
+          } else {
+            const rawLiveUrl = live.url ?? live.uri
+            const urlInfo = classifyCardUrl(rawLiveUrl, L.maxUrlChars)
+            if (urlInfo.opaque || urlInfo.nonHttp) {
+              return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
+            }
+            const rawText = live.visibleText ?? live.text ?? live.lines ?? []
+            const { lines, truncated } = condenseVisibleText(rawText, L)
+            return {
+              isError: false,
+              body: {
+                status: 'read',
+                readOnly: true,
+                source: 'live',
+                cardId: id,
+                type: cleanLine(live.type, 40) || 'browser',
+                title: cleanLine(live.title ?? lines[0] ?? '', L.maxTitleChars),
+                url: urlInfo.url,
+                host: urlInfo.host,
+                path: urlInfo.path,
+                visibleText: lines,
+                truncated: truncated || live.truncated === true,
+              },
+            }
           }
         }
       }
 
       // 2. Desk store card lookup (read-only).
-      const state = readDeskState()
-      const card = Array.isArray(state?.cards)
-        ? state.cards.find(item => plainObject(item) && cleanLine(item.id, L.maxCardIdChars) === id)
-        : null
       if (card) {
-        const type = cleanLine(card.type, 40) || 'card'
-        const rawUrl = type === 'browser' ? (card.runtimeState?.uri ?? card.sourceRef?.uri ?? null) : null
-        const urlInfo = type === 'browser' ? sanitizeCardUrl(rawUrl, L.maxUrlChars) : { url: null, host: null, path: null, opaque: false }
+        const type = deskType
+        const urlInfo = deskUrlInfo
         if (urlInfo.opaque) {
           return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
         }
@@ -426,6 +489,7 @@ export function createEgdeskReadOnlyCardReader({
             path: urlInfo.path,
             visibleText: [],
             truncated: false,
+            ...(liveError ? { liveErrorCode: liveError.code } : {}),
           },
         }
       }
@@ -475,7 +539,15 @@ export function createEgdeskReadOnlyCardReader({
             path: null,
             visibleText: [],
             truncated: false,
+            ...(liveError ? { liveErrorCode: liveError.code } : {}),
           },
+        }
+      }
+
+      if (liveError) {
+        return {
+          isError: true,
+          body: { error: { code: liveError.code, message: liveError.message } },
         }
       }
 
@@ -555,6 +627,7 @@ export function createAntigravityCardMcpServer({
     allowed: 0,
     toolCallsByName: { egdesk_list_cards: 0, egdesk_read_card: 0 },
     rejected: 0,
+    unsupportedMethods: 0,
     authFailed: 0,
   }
   const notify = event => {
@@ -667,7 +740,11 @@ export function createAntigravityCardMcpServer({
       }
     }
 
-    stats.rejected++
+    // Optional/unsupported JSON-RPC methods (e.g. `resources/list`,
+    // `prompts/list`) are tracked separately from rejected tool calls so
+    // `runtime.mcp.rejected` reflects real policy/tool rejections only.
+    stats.unsupportedMethods++
+    notify({ kind: 'rpc', outcome: 'unsupported_method', reason: 'method_not_found' })
     return rpcErr(id, METHOD_NOT_FOUND, `Method not found: ${publicText(method, 64)}`)
   }
 
