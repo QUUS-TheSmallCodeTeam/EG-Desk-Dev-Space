@@ -278,6 +278,53 @@ export function countReadyEngines(engines) {
   )).length;
 }
 
+const ENGINE_ERROR_STATUSES = new Set([
+  'error',
+  'warning',
+  'warn',
+  'offline',
+  'loginrequired',
+  'unauthenticated',
+  'signedout',
+  'notinstalled',
+  'versionunsupported',
+  'disabled',
+]);
+
+// P7 fact guard: returns true when the room's active engine is in an error,
+// warning, disconnected, or login-required state so .egd-codex-engine-chip is
+// never hidden by Stage 0 Progressive Disclosure.
+export function isEngineChipErrorState(thread, codex = null, readiness = null, chipEngineId = null) {
+  if (readiness && typeof readiness === 'object' && readiness.ready === false) return true;
+  const c = codex && typeof codex === 'object' ? codex : {};
+  if (Boolean(c.bridgeError)) return true;
+  const engines = Array.isArray(c.engines)
+    ? c.engines
+    : (c.engines && typeof c.engines === 'object' ? Object.values(c.engines) : []);
+  const engineId = (typeof readiness?.engineId === 'string' && readiness.engineId)
+    || (typeof chipEngineId === 'string' && chipEngineId)
+    || (typeof thread?.engineId === 'string' && thread.engineId)
+    || (typeof c.recentEngineId === 'string' && c.recentEngineId)
+    || 'codex';
+  if (engineId === 'codex') {
+    if (c.connected === false || Boolean(c.error)) return true;
+    if (c.authStatus && typeof c.authStatus === 'object' && c.authStatus.isLoggedIn === false) return true;
+  }
+  const row = engines.find(item => item && item.id === engineId) || null;
+  if (!row) return false;
+  if (row.statusReason || row.error) return true;
+  const status = String(row.status || '').trim().toLowerCase();
+  if (status && ENGINE_ERROR_STATUSES.has(status)) return true;
+  if (Array.isArray(row.profiles)) {
+    const active = row.profiles.filter(p => p && p.active === true);
+    if (active.some(p => p.auth && typeof p.auth === 'object'
+      && String(p.auth.status || '').trim().toLowerCase() === 'signedout')) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function countThreadsTurns(threads) {
   if (!Array.isArray(threads)) return { chatTurnCount: 0, memoryEventCount: 0 };
   let chatTurnCount = 0;

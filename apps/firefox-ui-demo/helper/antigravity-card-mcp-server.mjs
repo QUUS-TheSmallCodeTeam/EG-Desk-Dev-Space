@@ -401,7 +401,10 @@ export function createEgdeskReadOnlyCardReader({
           title,
           url: isOpaque ? null : urlInfo.url,
           ...(isOpaque ? { opaque: true } : {}),
-          liveReadable: !isOpaque && (hasDeskText || (type === 'browser' && typeof observeLiveCard === 'function' && urlInfo.url !== null)),
+          // Only explicitly observe-bound live cards (handled in step 1 via
+          // listLiveCards) are live-readable as Browser Cards; unselected Desk
+          // browser cards expose metadata only until explicitly selected.
+          liveReadable: !isOpaque && hasDeskText,
           ...(screen ? { focused: screen.focused, selected: screen.selected, ...(screen.board ? { board: screen.board } : {}) } : {}),
         })
       }
