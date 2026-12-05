@@ -842,3 +842,21 @@ export function diffCardGeometries(beforeMap, afterMap) {
   }
   return diffs;
 }
+
+/**
+ * W10 live-read receipt (EGDESK_CANVAS_ANSWER_BRIEFING only; no separate flag). Pure builder: after a SUCCESSFUL
+ * live read it links the answer, the run and the card instance (sourceId) into a contextCaptures-shaped record that
+ * extractBriefingSteps can target. Looks only at the read result passed in (no DOM). Returns null unless every
+ * identity part is present; a URL or a card number is never used as an instance ID, and past answers are never relinked.
+ */
+export function buildLiveReadReceipt({ answerId, runId, conversationId, card, read } = {}) {
+  const sourceId = card?.sourceId;
+  if (!answerId || !runId || !conversationId || !card?.id || !sourceId) return null;
+  if (!read || read.ok !== true || typeof read.hash !== 'string' || !read.hash) return null;
+  if (['private', 'opaque', 'isPrivate', 'dataPrivate', 'sensitive'].some(key => read[key] === true || card[key] === true)) return null;
+  const sourceRef = { viewId: card.id, sourceId, kind: card.kind };
+  if (card.kind === 'browser') Object.assign(sourceRef, { url: card.url, browserProfileId: card.profileId || '', siteAccount: card.accountId || '' });
+  else if (card.kind === 'file') sourceRef.path = card.path;
+  return { sourceId, snapshotId: sourceId, hash: read.hash, kind: card.kind, label: card.title || '', sourceRef,
+    receiptId: `live-${runId}-${sourceId}`, origin: 'live-read', answerId, runId, conversationId };
+}
