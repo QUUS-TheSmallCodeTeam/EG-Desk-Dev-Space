@@ -1358,9 +1358,11 @@ const LANDMARK_FAVICON_SENSITIVE_PARAM_NAMES = new Set([
   'password', 'passwd', 'secret', 'apikey', 'api_key', 'key', 'card', 'cvv', 'cvc',
 ]);
 
+const LANDMARK_FAVICON_SVG_PATH_RE = /\.svgz?(?:$|[/?#;\s\u0000-\u001f\u007f])/i;
+
 function landmarkSafeDecode(raw) {
   let current = typeof raw === 'string' ? raw : '';
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 4; pass++) {
     let next;
     try {
       next = decodeURIComponent(current);
@@ -1382,6 +1384,29 @@ function landmarkHasSensitiveQuery(rawQuery) {
       if (LANDMARK_FAVICON_SENSITIVE_PARAM_NAMES.has(normalized)) return true;
     }
   } catch {}
+  return false;
+}
+
+function landmarkHasSensitiveHash(rawHash) {
+  const candidates = [rawHash];
+  const decodedHash = landmarkSafeDecode(rawHash);
+  if (decodedHash !== rawHash) candidates.push(decodedHash);
+  for (const candidate of candidates) {
+    const qIdx = candidate.indexOf('?');
+    const hashRoute = (qIdx >= 0 ? candidate.slice(0, qIdx) : candidate).replace(/^!+/, '');
+    if (hashRoute) {
+      const normalizedRoute = hashRoute.startsWith('/') ? hashRoute : `/${hashRoute}`;
+      if (LANDMARK_FAVICON_SENSITIVE_PATH_RE.test(normalizedRoute)
+          || LANDMARK_FAVICON_SENSITIVE_PATH_RE.test(landmarkSafeDecode(normalizedRoute))) {
+        return true;
+      }
+    }
+    const hashQuery = qIdx >= 0 ? candidate.slice(qIdx + 1) : candidate;
+    if (landmarkHasSensitiveQuery(hashQuery)
+        || landmarkHasSensitiveQuery(landmarkSafeDecode(hashQuery))) {
+      return true;
+    }
+  }
   return false;
 }
 
@@ -1409,8 +1434,13 @@ function landmarkSafeFavicon(value) {
     if (parsed.port && parsed.port !== '443') return '';
     if (landmarkFaviconHostBlocked(parsed.hostname)) return '';
     const rawPath = parsed.pathname || '/';
+    const decodedPath = landmarkSafeDecode(rawPath);
+    if (LANDMARK_FAVICON_SVG_PATH_RE.test(rawPath)
+        || LANDMARK_FAVICON_SVG_PATH_RE.test(decodedPath)) {
+      return '';
+    }
     if (LANDMARK_FAVICON_SENSITIVE_PATH_RE.test(rawPath)
-        || LANDMARK_FAVICON_SENSITIVE_PATH_RE.test(landmarkSafeDecode(rawPath))) {
+        || LANDMARK_FAVICON_SENSITIVE_PATH_RE.test(decodedPath)) {
       return '';
     }
     for (const key of parsed.searchParams.keys()) {
@@ -1422,21 +1452,7 @@ function landmarkSafeFavicon(value) {
       if (landmarkHasSensitiveQuery(decodedSearch)) return '';
     }
     if (parsed.hash && parsed.hash.length > 1) {
-      const rawHash = parsed.hash.slice(1);
-      const qIdx = rawHash.indexOf('?');
-      const hashRoute = (qIdx >= 0 ? rawHash.slice(0, qIdx) : rawHash).replace(/^!+/, '');
-      if (hashRoute) {
-        const normalizedRoute = hashRoute.startsWith('/') ? hashRoute : `/${hashRoute}`;
-        if (LANDMARK_FAVICON_SENSITIVE_PATH_RE.test(normalizedRoute)
-            || LANDMARK_FAVICON_SENSITIVE_PATH_RE.test(landmarkSafeDecode(normalizedRoute))) {
-          return '';
-        }
-      }
-      const hashQuery = qIdx >= 0 ? rawHash.slice(qIdx + 1) : rawHash;
-      if (landmarkHasSensitiveQuery(hashQuery)
-          || landmarkHasSensitiveQuery(landmarkSafeDecode(hashQuery))) {
-        return '';
-      }
+      if (landmarkHasSensitiveHash(parsed.hash.slice(1))) return '';
     }
     parsed.hash = '';
     return parsed.href;

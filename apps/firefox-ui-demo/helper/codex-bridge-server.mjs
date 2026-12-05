@@ -15,7 +15,7 @@ import { EngineRegistry, createEngineStatusEmitter } from './engine-registry.mjs
 import { claudeLoginTerminalCommand, createClaudeEngineStatus, probeClaudeEngine, resolveClaudeExecutable } from './claude-engine-auth.mjs'
 import { createClaudeEngineAdapter } from './claude-engine-adapter.mjs'
 import { createAntigravityBridgeWiring } from './antigravity-engine-bridge.mjs'
-import { ANTIGRAVITY_ENGINE_PROFILE_ID } from './antigravity-engine-auth.mjs'
+import { ANTIGRAVITY_ENGINE_PROFILE_ID, isAntigravityEngineEnabled } from './antigravity-engine-auth.mjs'
 import { createModelCatalogSync } from './codex-model-catalog.mjs'
 import { BrowserToolTransport } from './codex-browser-tool-transport.mjs'
 import { createCodexBrowserToolProvider } from './codex-browser-tool-provider.mjs'
@@ -603,7 +603,7 @@ const claudeEngineStatus = createClaudeEngineStatus({
 })
 // Google Antigravity third chat engine via official `agy acp` (Antigravity Additional Terms §6).
 // Default-off flag EGDESK_ENGINE_ANTIGRAVITY: when off, nothing is registered, probed, or routed.
-antigravityBridge = process.env.EGDESK_ENGINE_ANTIGRAVITY === 'on'
+antigravityBridge = isAntigravityEngineEnabled(process.env)
   ? createAntigravityBridgeWiring({ engineRegistry, publicEngines, onStatusChange: () => engineStatus.check(), sendJson, dataDir, getChatStore: () => chatStore, getDeskStore: () => deskStore, getScreenSnapshot: () => screenSnapshotStore.get(), browserTransport, browserToolService, getBrowserOwnerKey: () => browserOwnerKeyFor(ANTIGRAVITY_ENGINE_PROFILE_ID), browserOwnerKeyFor })
   : null
 // CU-01/02/05: this Mac's control lease behind the fail-closed input gate,

@@ -1,5 +1,6 @@
 import { publicEpochMs } from './codex-account-usage.mjs'
 import { chatError } from './codex-chat-values.mjs'
+import { isAntigravityEngineEnabled } from './antigravity-engine-auth.mjs'
 
 // One chat runtime drives every AI engine through this adapter contract
 // (docs/references/engine-adapter-design.md §4). The internal reference is the
@@ -37,7 +38,7 @@ export const ENGINE_IDS = Object.freeze(['codex', 'claude'])
 // ['codex', 'claude'] so off-path callers and tests observe no change.
 export const OPTIONAL_ENGINE_IDS = Object.freeze(['antigravity'])
 export function isKnownEngineId(id, env = process.env) {
-  return ENGINE_IDS.includes(id) || (id === 'antigravity' && env?.EGDESK_ENGINE_ANTIGRAVITY === 'on')
+  return ENGINE_IDS.includes(id) || (id === 'antigravity' && isAntigravityEngineEnabled(env))
 }
 
 export const ENGINE_CAPABILITIES = Object.freeze([
