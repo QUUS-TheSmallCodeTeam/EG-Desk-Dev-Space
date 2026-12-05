@@ -947,3 +947,15 @@ test('W10 projects two captured attachment view IDs from the saved answer into c
     assert.equal(h.api.canvasAnswerBriefingPlaceChips(stack, thread, { ...answer, contextCaptures: subset }, null), null);
   }
 });
+
+test('W10 review fix does not project captures or touch cards with the flag off', () => {
+  for (const ref of ['674e1e685de2f5f645ddbb210028797c41519a90', '2846b7be854a5792ecdd4dc9dd4cb2ee5647690d']) {
+    const src = gitShow(ref, 'overlay/JS/eg-desk-surface.uc.js');
+    assert.ok(src.ok);
+    const h = compileCanvasBriefingHarness(src.out, { initialLookOn: true });
+    assert.deepEqual(h.api.bridgeCanvasAnswerBriefingField({ capabilities: {} }), {});
+    const noRead = new Proxy({}, { get() { throw Error('unexpected read while off'); } });
+    assert.equal(h.api.canvasAnswerBriefingPlaceChips(noRead, noRead, noRead, null), null);
+    assert.deepEqual([h.winListeners.size, h.cameraMoves.length, h.returnViewCalls.length], [0, 0, 0]);
+  }
+});

@@ -759,10 +759,37 @@ test('W17 selected answer keeps its run and never borrows current context', () =
 });
 
 test('W17 recovery falls through once after drawer render failure and resets open state', () => {
-  const rt = loadRuntime({ exprs: hookExprs(jsSrc), mod: { ...Inspector, buildUnifiedDebugDrawerModel() { throw Error('synthetic failure'); } } });
+  const rt = loadRuntime({ exprs: hookExprs(jsSrc), mod: { ...Inspector,
+    buildUnifiedDebugDrawerModel(input) { return { ...Inspector.buildUnifiedDebugDrawerModel(input), tabs: null }; },
+  } });
   rt.enable();
   rt.exprs.recovery({ currentTarget: makeOpener(rt), stopPropagation() {} });
   assert.equal(rt.calls.recovery, 1);
   assert.equal(rt.drawer(), null);
+  assert.equal(rt.root.getAttribute('data-egd-debug-drawer'), 'closed');
+  assert.equal(rt.document.getElementById('egd-unified-debug-drawer-open').getAttribute('aria-expanded'), 'false');
   assert.equal(rt.api.closeUnifiedDebugDrawer(), false);
+});
+
+test('W17 review fix preserves bytes outside enabled sections and has no off-path effects', () => {
+  const base = '674e1e685de2f5f645ddbb210028797c41519a90', fixed = '2846b7be854a5792ecdd4dc9dd4cb2ee5647690d';
+  const before = gitShow(base, JS_REL), after = gitShow(fixed, JS_REL);
+  const withoutSections = src => removeBlock(src).replace(/\n  \/\/ EGD-DESIGN-V9-CANVASBRIEFING-JS-BEGIN[\s\S]*?\n  \/\/ EGD-DESIGN-V9-CANVASBRIEFING-JS-END/, '');
+  const oldCall = "unifiedDebugEntryOpen('answerActivity', ev, onOpenActivity)";
+  const newCall = "unifiedDebugEntryOpen('answerActivity', ev, onOpenActivity, thread)";
+  assert.equal(after.split(newCall).length, 2);
+  assert.equal(withoutSections(after.replace(newCall, oldCall)), withoutSections(before));
+  for (const rel of ['helper/codex-bridge-server.mjs', 'helper/egdesk-real-engine-check.mjs', 'overlay/CSS/eg-desk-surface.uc.css']) {
+    assert.equal(gitShow(fixed, rel), gitShow(base, rel));
+  }
+  for (const src of [before, after]) {
+    const log = [], rt = loadRuntime({ src, traceLog: log, exprs: hookExprs(src) });
+    log.length = 0;
+    assert.deepEqual(rt.api.bridgeUnifiedDebugDrawerField({ capabilities: {} }), {});
+    assert.equal(rt.api.openUnifiedDebugDrawer({ tab: 'context' }), false);
+    rt.exprs.activity({ stopPropagation() {} });
+    rt.exprs.recovery({});
+    assert.deepEqual([rt.calls.activity, rt.calls.recovery], [1, 1]);
+    assert.deepEqual(log, []);
+  }
 });
