@@ -29,6 +29,7 @@ export const ACP_CLIENT_TIMEOUTS = Object.freeze({
   promptMs: 0, // turns can run for minutes and are stopped via session/cancel
   closeGraceMs: 3000,
   closeTermMs: 2000,
+  closeKillFallbackMs: 2000,
 })
 
 // Allowlisted environment variables only (OS basics, locale, proxy, TLS).
@@ -101,6 +102,7 @@ export function createAcpClient({
   let serverInfo = null
   let exitInfo = null
   let closingPromise = null
+  const closeWaiters = new Set()
   const pending = new Map() // id → { resolve, reject, timer, method }
 
   function rejectAllPending(error) {
@@ -159,8 +161,21 @@ export function createAcpClient({
     })
   }
 
+  function failOversizedFrame() {
+    stdoutBuffer = ''
+    const err = Object.assign(new Error(`Antigravity ACP stdout frame exceeded ${L.maxLineChars} characters`), {
+      code: 'ACP_FRAME_TOO_LARGE',
+    })
+    settleExit(null, null, null, err)
+    try { child?.kill?.('SIGKILL') } catch {}
+  }
+
   function handleLine(line) {
-    if (!line || line.length > L.maxLineChars) return
+    if (!line) return
+    if (line.length > L.maxLineChars) {
+      failOversizedFrame()
+      return
+    }
     let message
     try { message = JSON.parse(line) } catch { return }
     if (!message || typeof message !== 'object' || Array.isArray(message)) return
@@ -182,17 +197,24 @@ export function createAcpClient({
     else entry.resolve(message.result)
   }
 
-  function settleExit(code, signal, spawnError = null) {
+  function settleExit(code, signal, spawnError = null, fatalError = null) {
     if (state === 'exited') return
     state = 'exited'
     exitInfo = {
       code: Number.isInteger(code) ? code : null,
       signal: typeof signal === 'string' ? signal : null,
       stderrTail: publicText(stderrTail.trim(), 1000) || null,
+      ...(fatalError?.code ? { errorCode: fatalError.code, errorMessage: fatalError.message } : {}),
     }
-    const reason = spawnError
-      ? Object.assign(new Error(publicText(spawnError.message || 'Failed to spawn agy acp', 500)), { code: spawnError.code || 'ACP_SPAWN_FAILED' })
-      : Object.assign(new Error(`Antigravity ACP process exited${exitInfo.code !== null ? ` (code ${exitInfo.code})` : exitInfo.signal ? ` (${exitInfo.signal})` : ''}`), { code: 'ACP_PROCESS_EXITED', ...exitInfo })
+    const reason = fatalError
+      ? Object.assign(new Error(publicText(fatalError.message || 'Antigravity ACP frame error', 500)), { ...exitInfo, code: fatalError.code || 'ACP_ERROR' })
+      : spawnError
+        ? Object.assign(new Error(publicText(spawnError.message || 'Failed to spawn agy acp', 500)), { code: spawnError.code || 'ACP_SPAWN_FAILED' })
+        : Object.assign(new Error(`Antigravity ACP process exited${exitInfo.code !== null ? ` (code ${exitInfo.code})` : exitInfo.signal ? ` (${exitInfo.signal})` : ''}`), { ...exitInfo, code: 'ACP_PROCESS_EXITED' })
+    for (const waiter of [...closeWaiters]) {
+      try { waiter() } catch {}
+    }
+    closeWaiters.clear()
     rejectAllPending(reason)
     try { onExit(exitInfo) } catch {}
   }
@@ -217,15 +239,24 @@ export function createAcpClient({
     child.stdout?.on('data', chunk => {
       if (state === 'exited') return
       stdoutBuffer += String(chunk)
-      if (stdoutBuffer.length > L.maxLineChars * 2) {
-        stdoutBuffer = ''
-        return
-      }
       let newline
       while ((newline = stdoutBuffer.indexOf('\n')) !== -1) {
+        if (newline > L.maxLineChars) {
+          failOversizedFrame()
+          return
+        }
         const line = stdoutBuffer.slice(0, newline).replace(/\r$/, '').trim()
         stdoutBuffer = stdoutBuffer.slice(newline + 1)
+        if (line.length > L.maxLineChars) {
+          failOversizedFrame()
+          return
+        }
         if (line) handleLine(line)
+        if (state === 'exited') return
+      }
+      if (stdoutBuffer.length > L.maxLineChars) {
+        failOversizedFrame()
+        return
       }
     })
     child.stderr?.setEncoding?.('utf8')
@@ -268,22 +299,51 @@ export function createAcpClient({
     if (closingPromise) return closingPromise
     state = 'closing'
     closingPromise = new Promise(resolve => {
-      if (!child) { settleExit(null, null); resolve(exitInfo); return }
-      let termTimer = null, killTimer = null
+      let settled = false
+      let termTimer = null
+      let killTimer = null
+      let fallbackTimer = null
+      const clearTimers = () => {
+        if (termTimer) { clearTimeout(termTimer); termTimer = null }
+        if (killTimer) { clearTimeout(killTimer); killTimer = null }
+        if (fallbackTimer) { clearTimeout(fallbackTimer); fallbackTimer = null }
+      }
       const done = () => {
-        if (termTimer) clearTimeout(termTimer)
-        if (killTimer) clearTimeout(killTimer)
+        if (settled) return
+        settled = true
+        clearTimers()
+        closeWaiters.delete(done)
         resolve(exitInfo)
       }
-      child.once('close', done)
+      if (!child || state === 'exited') {
+        settleExit(null, null)
+        done()
+        return
+      }
+      closeWaiters.add(done)
       try { child.stdin?.end() } catch {}
+      if (state === 'exited' || settled) { done(); return }
+      const sendKill = () => {
+        if (state === 'exited' || settled) return
+        try { child.kill('SIGKILL') } catch {}
+        if (state === 'exited' || settled) return
+        const fallbackMs = Number.isFinite(T.closeKillFallbackMs) && T.closeKillFallbackMs >= 0 ? T.closeKillFallbackMs : 2000
+        fallbackTimer = setTimeout(() => {
+          fallbackTimer = null
+          if (state !== 'exited') settleExit(null, 'SIGKILL')
+          done()
+        }, fallbackMs)
+        fallbackTimer.unref?.()
+      }
       const sendTerm = () => {
-        if (state === 'exited') return
+        if (state === 'exited' || settled) return
         try { child.kill('SIGTERM') } catch {}
-        killTimer = setTimeout(() => {
-          if (state === 'exited') return
-          try { child.kill('SIGKILL') } catch {}
-        }, T.closeTermMs)
+        if (state === 'exited' || settled) return
+        if (!(Number.isFinite(T.closeTermMs) && T.closeTermMs > 0)) {
+          sendKill()
+          return
+        }
+        killTimer = setTimeout(sendKill, T.closeTermMs)
         killTimer.unref?.()
       }
       if (graceMs <= 0) sendTerm()

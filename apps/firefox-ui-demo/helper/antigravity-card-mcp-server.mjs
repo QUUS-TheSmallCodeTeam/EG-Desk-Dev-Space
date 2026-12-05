@@ -686,6 +686,14 @@ function readRequestBody(req, maxBytes) {
       done = true
       resolve(Buffer.concat(chunks).toString('utf8'))
     })
+    req.on('aborted', () => {
+      fail(Object.assign(new Error('Request aborted before completion'), { code: 'REQUEST_ABORTED' }))
+    })
+    req.on('close', () => {
+      if (!done && !req.complete) {
+        fail(Object.assign(new Error('Request connection closed before completion'), { code: 'REQUEST_ABORTED' }))
+      }
+    })
     req.on('error', fail)
   })
 }
@@ -729,8 +737,11 @@ export function createAntigravityCardMcpServer({
   }
 
   let httpServer = null
+  let pendingServer = null
   let listeningPort = null
   let startPromise = null
+  let rejectPendingStart = null
+  let closePromise = null
   let closed = false
 
   const rpcOk = (id, result) => ({ jsonrpc: JSONRPC, id, result })
@@ -846,6 +857,12 @@ export function createAntigravityCardMcpServer({
     if (listeningPort !== null) return { host, port: listeningPort, url: `http://${host}:${listeningPort}/mcp` }
     if (startPromise) return startPromise
     startPromise = new Promise((resolve, reject) => {
+      rejectPendingStart = reject
+      const settleStart = (ok, value) => {
+        if (rejectPendingStart === reject) rejectPendingStart = null
+        if (ok) resolve(value)
+        else reject(value)
+      }
       const srv = createServer(async (req, res) => {
         const send = (statusCode, payload = null) => {
           if (res.writableEnded) return
@@ -906,6 +923,9 @@ export function createAntigravityCardMcpServer({
           }
           send(200, reply)
         } catch (error) {
+          if (error?.code === 'REQUEST_ABORTED' || res.destroyed || res.writableEnded) {
+            return
+          }
           if (error?.statusCode === 413) {
             send(413, rpcErr(null, INVALID_REQUEST, 'Payload too large'))
             return
@@ -913,16 +933,27 @@ export function createAntigravityCardMcpServer({
           send(500, rpcErr(null, INTERNAL_ERROR, 'Internal MCP server error'))
         }
       })
+      pendingServer = srv
       srv.on('error', err => {
+        if (pendingServer === srv) pendingServer = null
         startPromise = null
-        reject(err)
+        settleStart(false, err)
       })
       srv.listen(port, host, () => {
+        if (pendingServer === srv) pendingServer = null
+        if (closed) {
+          startPromise = null
+          try { srv.close(() => {}) } catch {}
+          try { srv.closeIdleConnections?.() } catch {}
+          try { srv.closeAllConnections?.() } catch {}
+          settleStart(false, new Error('Antigravity card MCP server is closed'))
+          return
+        }
         const addr = srv.address()
         httpServer = srv
         listeningPort = typeof addr === 'object' && addr ? addr.port : port
         srv.unref?.()
-        resolve({ host, port: listeningPort, url: `http://${host}:${listeningPort}/mcp` })
+        settleStart(true, { host, port: listeningPort, url: `http://${host}:${listeningPort}/mcp` })
       })
     })
     return startPromise
@@ -974,16 +1005,42 @@ export function createAntigravityCardMcpServer({
   }
 
   async function close() {
-    if (closed) return
+    if (closePromise) return closePromise
     closed = true
     sessions.clear()
-    const srv = httpServer
+    const rejectStart = rejectPendingStart
+    rejectPendingStart = null
+    const srv = httpServer || pendingServer
     httpServer = null
+    pendingServer = null
     listeningPort = null
+    startPromise = null
+    if (rejectStart) {
+      rejectStart(new Error('Antigravity card MCP server is closed'))
+    }
     if (!srv) return
-    await new Promise(resolve => {
-      try { srv.close(() => resolve()) } catch { resolve() }
+    closePromise = new Promise(resolve => {
+      let settled = false
+      const finish = () => {
+        if (settled) return
+        settled = true
+        resolve()
+      }
+      const fallback = setTimeout(finish, 2000)
+      fallback.unref?.()
+      try {
+        srv.close(() => {
+          clearTimeout(fallback)
+          finish()
+        })
+        srv.closeIdleConnections?.()
+        srv.closeAllConnections?.()
+      } catch {
+        clearTimeout(fallback)
+        finish()
+      }
     })
+    return closePromise
   }
 
   return {
