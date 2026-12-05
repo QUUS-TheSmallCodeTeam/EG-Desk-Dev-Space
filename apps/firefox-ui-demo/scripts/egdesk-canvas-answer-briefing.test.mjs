@@ -16,7 +16,7 @@ import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const BASE_COMMIT = '8d11e2abc97cd5d9a1a09df0292b4f94946ca981';
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = 'e154a1d81c255487d3ff26bf2138d1f0afa7a87d';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
 
@@ -753,6 +753,10 @@ test('W10 surface runtime ON: step chips -> smooth glide -> onsite annotations -
   rowAskBtn.onclick({ preventDefault() {}, stopPropagation() {} });
   assert.equal(h.drafts.length, 2);
   assert.match(h.drafts[1].text, /\[브리핑 1단계 · 매출 대시보드\]/);
+  // Flush the composer focus RAF and keep gliding active before testing pointerdown interrupt
+  h.stepRaf(16);
+  assert.equal(h.api.getFlow().status, 'gliding');
+  assert.equal(h.rafs.size, 1);
   h.dispatchWin('pointerdown', { target: createFakeDomElement('div', { id: 'egd-other-card' }) });
   assert.equal(h.api.getFlow().status, 'interrupted');
   assert.equal(h.rafs.size, 0, 'glide RAF cancelled immediately on pointerdown');
