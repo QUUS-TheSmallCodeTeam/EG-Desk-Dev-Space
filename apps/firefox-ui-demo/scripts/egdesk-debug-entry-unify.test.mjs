@@ -577,10 +577,23 @@ test('W17 adds no CSS: reused classes keep their dark / high-contrast / reduced-
   const git = (() => { try { return gitShow(BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css'); } catch { return null; } })();
   if (git == null) return t.skip('B unavailable');
   assert.equal(gitShow(CANDIDATE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css'), git, 'W17 CSS byte-identical to B');
-  assert.equal(gitShow(INTEGRATED_W17, 'overlay/CSS/eg-desk-surface.uc.css'), gitShow(PRE_W17, 'overlay/CSS/eg-desk-surface.uc.css'), 'W17 preserves every byte of integrated CSS');
-  assert.equal(gitShow(INTEGRATED_W17, 'helper/codex-bridge-server.mjs'), gitShow(BASE_COMMIT, 'helper/codex-bridge-server.mjs'));
-  assert.equal(gitShow(INTEGRATED_W17, 'helper/egdesk-real-engine-check.mjs'), gitShow(BASE_COMMIT, 'helper/egdesk-real-engine-check.mjs'));
-  assert.equal(gitShow(INTEGRATED_W17, 'overlay/resources/surface/EGDeskSurfaceOntology.mjs'), gitShow(BASE_COMMIT, 'overlay/resources/surface/EGDeskSurfaceOntology.mjs'));
+  const firstCombo = '37c0c40838ffc220e5bb79919440cfe38c0ffaca';
+  const qaBase = '330d31701c627893a01f7da9cd669ca3a1054b90';
+  const qaFix = 'b33ae7c58c4e555587f6031044ec301c553566a6';
+  const qaTip = 'c8f854ca72c7e79c747a59bfd0798d0bdf3f9029';
+  const cssFile = 'overlay/CSS/eg-desk-surface.uc.css';
+  const ontology = 'overlay/resources/surface/EGDeskSurfaceOntology.mjs';
+  for (const ref of [INTEGRATED_W17, firstCombo]) {
+    assert.equal(gitShow(ref, cssFile), gitShow(PRE_W17, cssFile), 'W17 preserves every byte of integrated CSS');
+    for (const file of ['helper/codex-bridge-server.mjs', 'helper/egdesk-real-engine-check.mjs', ontology]) {
+      assert.equal(gitShow(ref, file), gitShow(BASE_COMMIT, file));
+    }
+  }
+  assert.equal(gitShow(qaTip, cssFile), gitShow(qaFix, cssFile));
+  for (const file of ['helper/codex-bridge-server.mjs', 'helper/egdesk-real-engine-check.mjs']) {
+    assert.equal(gitShow(qaTip, file), gitShow(qaBase, file));
+  }
+  assert.equal(gitShow(qaTip, ontology), gitShow(BASE_COMMIT, ontology));
 });
 
 // ---- E. git show byte-identity proof of the off path (B vs the pinned implementation commit) ----

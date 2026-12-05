@@ -255,6 +255,10 @@ export function extractBriefingSteps({ message, cards = [], maxSteps = BRIEFING_
       ...(Array.isArray(message.inputReferences) ? message.inputReferences : []),
       ...(Array.isArray(message.artifacts) ? message.artifacts : []),
       ...(Array.isArray(message.outputs) ? message.outputs : []),
+      // Only the final projected answer owns these send-time capture descriptors.
+      ...(Array.isArray(message.contextCaptures) ? message.contextCaptures.map(c => ({
+        viewId: c?.sourceRef?.viewId, label: c?.label,
+      })) : []),
     ];
     for (let i = 0; i < candidates.length; i++) {
       const ref = candidates[i];

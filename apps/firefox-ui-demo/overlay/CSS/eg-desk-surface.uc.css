@@ -15679,7 +15679,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   position: fixed;
   top: 56px;
   right: 16px;
-  bottom: 16px;
+  bottom: 68px;
   width: min(680px, calc(100vw - 32px));
   max-width: calc(100vw - 32px);
   min-width: 0;

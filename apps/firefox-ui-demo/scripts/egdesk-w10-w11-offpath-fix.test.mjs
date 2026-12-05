@@ -475,6 +475,14 @@ test('reverting guards restores the exact standalone and integrated surface file
       assert.ok(merge.ok, merge.reason);
     }
     assert.equal(revertGuards(source('32a370147b81abce3de47eff79611f4bb56fd8a5')), fs.readFileSync(expected, 'utf8'));
+    const integrated = source('37c0c40838ffc220e5bb79919440cfe38c0ffaca');
+    assert.equal(revertGuards(integrated), fs.readFileSync(expected, 'utf8'));
+    // Replay subsequent independent changes onto the guard-free expected file.
+    fs.writeFileSync(common, integrated);
+    fs.writeFileSync(review, source('b33ae7c58c4e555587f6031044ec301c553566a6'));
+    const later = safeGit(['merge-file', expected, common, review]);
+    assert.ok(later.ok, later.reason);
+    assert.equal(revertGuards(source('c8f854ca72c7e79c747a59bfd0798d0bdf3f9029')), fs.readFileSync(expected, 'utf8'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

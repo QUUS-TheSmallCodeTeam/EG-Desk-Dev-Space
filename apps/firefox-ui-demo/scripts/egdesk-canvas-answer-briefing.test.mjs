@@ -892,3 +892,26 @@ test('W10 off-path byte-identity via git show (BASE_COMMIT vs pinned CANDIDATE_C
   assert.equal(h.rootEl.classList.contains(BriefingFlow.CANVAS_ANSWER_BRIEFING_ROOT_CLASS), false);
   assert.equal(h.canvasLayer.querySelector('#egd-briefing-onsite-layer'), null);
 });
+
+test('W10 projects two captured attachment view IDs from the saved answer into clickable steps', async () => {
+  const { projectRunMessages } = await import('../overlay/resources/EGDeskChatState.sys.mjs');
+  const captures = ['card-browser-1', 'card-file-2'].map((viewId, i) => ({ sourceId: `snap-${i}`, sourceRef: { viewId } }));
+  const run = { runId: 'run-a', conversationId: 'conv-a', answerId: 'answer-a', requestId: 'req-a',
+    messages: [{ id: 'answer', role: 'assistant', content: '결과' }], contextCaptures: captures };
+  const messages = projectRunMessages([{ id: 'prompt', role: 'user', requestId: run.requestId, inputReferences: captures }], run);
+  const answer = messages.find(m => m.role === 'assistant');
+  assert.equal(answer.briefing, null);
+  assert.equal(answer.inputReferences, undefined);
+  const h = compileCanvasBriefingHarness(readApp('overlay/JS/eg-desk-surface.uc.js'), { initialLookOn: true, reducedMotion: true });
+  h.api.bridgeCanvasAnswerBriefingField({ capabilities: { canvasAnswerBriefing: true } });
+  const stack = createFakeDomElement('div'), thread = { id: 't1', messages };
+  const row = h.api.canvasAnswerBriefingPlaceChips(stack, thread, answer, null);
+  assert.ok(row);
+  const chips = row.querySelectorAll('.egd-canvas-briefing-chip');
+  assert.deepEqual(chips.map(chip => chip.dataset.targetCardId), captures.map(c => c.sourceRef.viewId));
+  chips[0].onclick({});
+  assert.equal(h.returnViewCalls.length, 1);
+  for (const subset of [[], [captures[0]], [captures[0], captures[0]]]) {
+    assert.equal(h.api.canvasAnswerBriefingPlaceChips(stack, thread, { ...answer, contextCaptures: subset }, null), null);
+  }
+});

@@ -21535,14 +21535,17 @@
           return true;
         }
       }
+      const visible = node => node && !node.hidden && !node.closest?.('[hidden], [inert]')
+        && (typeof node.checkVisibility !== 'function' || node.checkVisibility({ visibilityProperty: true }));
       const higherIds = ['egd-desk-history', 'egd-board-history', 'egd-agenda-close-guard', 'egd-codex-input-panel', 'egd-agenda-switcher'];
       for (const id of higherIds) {
         const node = document?.getElementById?.(id);
-        if (node && !node.hidden) return true;
+        if (visible(node)) return true;
       }
-      const modalSel = '.egd-store-panel:not([hidden]), .egd-portable-dialog:not([hidden]), .egd-review-dialog:not([hidden]), .egd-placement-dialog:not([hidden]), .egd-board-agent-ask-dialog:not([hidden]), [role="alertdialog"]:not([hidden]), [role="dialog"]:not(#egd-unified-debug-drawer):not([hidden])';
-      const otherDialog = document?.querySelector?.(modalSel);
-      if (otherDialog && otherDialog.id !== 'egd-unified-debug-drawer' && !otherDialog.hidden) return true;
+      const focusedDialog = document?.activeElement?.closest?.('[role="dialog"]');
+      if (focusedDialog && !unifiedDebugNodeInside(unifiedDebugDrawerEl, focusedDialog) && visible(focusedDialog)) return true;
+      const modalSel = '.egd-store-panel:not([hidden]), .egd-portable-dialog:not([hidden]), .egd-review-dialog:not([hidden]), .egd-placement-dialog:not([hidden]), .egd-board-agent-ask-dialog:not([hidden]), [role="alertdialog"]:not([hidden]), [role="dialog"][aria-modal="true"]:not([hidden])';
+      if (Array.from(document?.querySelectorAll?.(modalSel) || []).some(visible)) return true;
     } catch {}
     return false;
   }

@@ -884,7 +884,6 @@ export function layoutOnsiteEdgeDots(dots = [], {
     const railBottom = topBoxes.length ? Math.max(...topBoxes.map(r => Math.ceil(r.bottom))) : 0;
     const minTopY = Math.max(edgePad, railBottom ? railBottom + 6 : edgePad);
     const tightTopY = Math.max(edgePad, railBottom ? railBottom + 1 : edgePad);
-    const flushTopY = Math.max(edgePad, railBottom);
     for (const e of topEntries) {
       if (e.onsite && e.y < minTopY) e.y = minTopY;
     }
@@ -932,7 +931,7 @@ export function layoutOnsiteEdgeDots(dots = [], {
     };
     const validTop = (entry, x, y, size, gap = 0) => {
       const r = pillRectAt('top', x, y, size, true);
-      if (r.left < edgePad || r.right > vw - edgePad || r.top < flushTopY || r.bottom > vh - edgePad) return false;
+      if (r.left < edgePad || r.right > vw - edgePad || r.top < tightTopY || r.bottom > vh - edgePad) return false;
       if (hitsCardsTop(r, gap).length > 0) return false;
       if (hitsRectList(r, topBoxes, 0) || hitsRectList(r, leftBoxes, 0) || hitsRectList(r, rightBoxes, 0)) return false;
       if (hitsDockRect(r, dockGap)) return false;
@@ -963,9 +962,7 @@ export function layoutOnsiteEdgeDots(dots = [], {
       return findNearestFree1D(entry.x, halfW, spanLo, spanHi, blocked, candX => validTop(entry, candX, y, size, gap));
     };
 
-    const topCandYs = [...new Set([minTopY, tightTopY, flushTopY])];
-    const topClearCandYs = [...new Set([minTopY, tightTopY])];
-    const tightCandYs = [...new Set([tightTopY, flushTopY])];
+    const topCandYs = [...new Set([minTopY, tightTopY])];
     const searchTopHoriz = (entry, size, candYs = topCandYs) => {
       for (const gap of topCardGap > 0 ? [topCardGap, 0] : [0]) {
         for (const candY of candYs) {
@@ -1015,8 +1012,8 @@ export function layoutOnsiteEdgeDots(dots = [], {
     };
     const searchTopFallback2D = (entry, size) => {
       const maxY = Math.floor(vh - edgePad - size.height);
-      if (maxY < flushTopY) return null;
-      const rawYs = [flushTopY, tightTopY, minTopY, maxY];
+      if (maxY < tightTopY) return null;
+      const rawYs = [tightTopY, minTopY, maxY];
       for (const b of [...cardBoxes, ...leftBoxes, ...rightBoxes, ...topBoxes]) {
         rawYs.push(Math.ceil(b.bottom) + cardGap, Math.ceil(b.bottom));
       }
@@ -1026,13 +1023,13 @@ export function layoutOnsiteEdgeDots(dots = [], {
           Math.round(dockBox.top + (dockBox.height - size.height) / 2),
         );
       }
-      const candYs = [...new Set(rawYs.filter(y => Number.isFinite(y) && y >= flushTopY && y <= maxY))].sort((a, b) => a - b);
+      const candYs = [...new Set(rawYs.filter(y => Number.isFinite(y) && y >= tightTopY && y <= maxY))].sort((a, b) => a - b);
       for (const gap of cardGap > 0 ? [cardGap, 0] : [0]) {
         let best = null;
         for (const candY of candYs) {
           const candX = findFreeXFallback(entry, candY, size, gap);
           if (candX === null) continue;
-          const score = (candY - flushTopY) * 2 + Math.abs(candX - entry.x);
+          const score = (candY - tightTopY) * 2 + Math.abs(candX - entry.x);
           if (!best || score < best.score) best = { x: candX, y: candY, score };
         }
         if (best) return { x: best.x, y: best.y };
@@ -1065,7 +1062,7 @@ export function layoutOnsiteEdgeDots(dots = [], {
       }
 
       // Pass T2: slide horizontally along the top edge (keeping >= 1px rail clearance) to the nearest card-free slot at full width.
-      const horizFull = searchTopHoriz(e, e.size, topClearCandYs);
+      const horizFull = searchTopHoriz(e, e.size, topCandYs);
       if (horizFull) {
         e.x = horizFull.x;
         e.y = horizFull.y;
@@ -1087,16 +1084,6 @@ export function layoutOnsiteEdgeDots(dots = [], {
         }
       }
 
-      // Pass T2c: allow flush-rail horizontal slide at full width before shrinking height.
-      if (flushTopY < tightTopY) {
-        const horizFlush = searchTopHoriz(e, e.size, [flushTopY]);
-        if (horizFlush) {
-          e.x = horizFlush.x;
-          e.y = horizFlush.y;
-          continue;
-        }
-      }
-
       // Pass T3: tight vertical height (18px) in a narrow top gutter keeping full agent name (centered first, then horizontal slide).
       const tightH = Math.min(e.size.height, Math.ceil(tightTopHeight));
       const tightSize = tightH < e.size.height ? { width: e.size.width, height: tightH } : null;
@@ -1104,15 +1091,8 @@ export function layoutOnsiteEdgeDots(dots = [], {
         if (hit.every(c => c.top > railBottom)) {
           const minCardTop = Math.min(...hit.map(c => Math.floor(c.top)));
           const gutter = minCardTop - railBottom;
-          if (gutter >= tightH) {
-            let candY;
-            if (gutter >= tightH + 2) {
-              candY = Math.max(flushTopY, railBottom + Math.floor((gutter - tightH) / 2));
-            } else if (gutter >= tightH + 1) {
-              candY = Math.max(flushTopY, minCardTop - tightH - 1);
-            } else {
-              candY = flushTopY;
-            }
+          if (minCardTop - tightTopY >= tightH) {
+            const candY = Math.max(tightTopY, railBottom + Math.floor((gutter - tightH) / 2));
             if (validTop(e, e.x, candY, tightSize, 0)) {
               applyFit(e, 'tight', tightSize);
               e.y = candY;
@@ -1120,7 +1100,7 @@ export function layoutOnsiteEdgeDots(dots = [], {
             }
           }
         }
-        const horizTight = searchTopHoriz(e, tightSize, tightCandYs);
+        const horizTight = searchTopHoriz(e, tightSize, [tightTopY]);
         if (horizTight) {
           applyFit(e, 'tight', tightSize);
           e.x = horizTight.x;
@@ -1145,7 +1125,7 @@ export function layoutOnsiteEdgeDots(dots = [], {
         ? { width: compactW, height: tightH }
         : null;
       if (tightCompactSize) {
-        const horizTightCompact = searchTopHoriz(e, tightCompactSize, tightCandYs);
+        const horizTightCompact = searchTopHoriz(e, tightCompactSize, [tightTopY]);
         if (horizTightCompact) {
           applyFit(e, 'tight-compact', tightCompactSize);
           e.x = horizTightCompact.x;
