@@ -1726,6 +1726,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_ZOOM_RAIL_CARD_CLEARANCE === 'on' ? { zoomRailCardClearance: true } : {}),
         // Round w 10b (EGDESK_MEMBRAIN_FACT_SPLIT, default off): separates model-normalized displayFact from verbatim provenance quote in MemBrain/DREAM and W2 memory card.
         ...(process.env.EGDESK_MEMBRAIN_FACT_SPLIT === 'on' ? { membrainFactSplit: true } : {}),
+        // Round w-perf-e (EGDESK_PERF_ZOOM_COMPOSITE, default off): while the camera glides, card and tile shadow transitions stand still and the camera CSS variables are stepped or throttled; the settled look is unchanged (screen only).
+        ...(process.env.EGDESK_PERF_ZOOM_COMPOSITE === 'on' ? { perfZoomComposite: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

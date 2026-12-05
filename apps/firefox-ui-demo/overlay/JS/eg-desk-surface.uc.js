@@ -16133,6 +16133,7 @@
         if (typeof syncBoardSwitcherCalmActive === 'function') syncBoardSwitcherCalmActive(); // EGDESK_BOARD_SWITCHER_CALM (default off)
         if (typeof syncAccentRoleDisciplineActive === 'function') syncAccentRoleDisciplineActive(); // EGDESK_ACCENT_ROLE_DISCIPLINE (default off)
         if (typeof syncZoomRailCardClearanceActive === 'function') syncZoomRailCardClearanceActive(); // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off)
+        if (typeof syncPerfZoomCompositeActive === 'function') syncPerfZoomCompositeActive(); // EGDESK_PERF_ZOOM_COMPOSITE (default off)
       }
     } catch {}
     return {};
@@ -25919,6 +25920,184 @@
     return on || state.codex?.zoomRailCardClearanceUi !== undefined ? { zoomRailCardClearanceUi: on } : {};
   }
   // EGD-DESIGN-V9-ZOOMRAILCLEARANCE-JS-END
+  // EGD-DESIGN-V9-PERFZOOMCOMPOSITE-JS-BEGIN (flag EGDESK_PERF_ZOOM_COMPOSITE, capability perfZoomComposite, default off):
+  // While the camera glides (zoom or pan), every frame used to write 4 CSS variables on #egd-canvas-viewport, which restyled all
+  // cards, re-targeted every card box-shadow transition and resampled the full-window desk background. With the flag on, the
+  // viewport carries the class egd-camera-moving during the glide (the stylesheet then freezes the shadow and border transitions),
+  // each camera variable is written only when its rounded value changes during movement, and the
+  // exact values are written on the settled frame; the class is released one frame later, so the settle makes no transition.
+  // Reads the look through designVirtualWatch?.isOn?.(). The off path never touches the DOM (perfZoomCompositeEverActive).
+  // No user-visible text: nothing here needs a copy constant.
+  const PERF_ZOOM_COMPOSITE_ROOT_CLASS = 'egd-perf-zoom-composite';
+  const PERF_ZOOM_COMPOSITE_MOVING_CLASS = 'egd-camera-moving';
+  const PERF_ZOOM_COMPOSITE_STEP = 1.04;
+  let perfZoomCompositeCap = false;
+  let perfZoomCompositeEverActive = false;
+  let perfZoomCompositeLookObserver = null;
+  let perfZoomCompositeLastLook = null;
+  let perfZoomCompositeUnloadBound = false;
+  let perfZoomCompositeViewport = null;
+  let perfZoomCompositeAnimating = false;
+  let perfZoomCompositeFramePending = false;
+  let perfZoomCompositeReleaseFrame = 0;
+  const perfZoomCompositeValues = new Map();
+
+  function perfZoomCompositeEnabled(bridgeState) {
+    return bridgeState?.capabilities?.perfZoomComposite === true;
+  }
+  function perfZoomCompositeReadLook() {
+    try {
+      return typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    } catch {
+      return false;
+    }
+  }
+  function perfZoomCompositeOn() {
+    return perfZoomCompositeCap === true && perfZoomCompositeReadLook();
+  }
+  function perfZoomCompositeZoomStep(zoom) {
+    return Number.isFinite(zoom) && zoom > 0 ? Math.round(Math.log(zoom) / Math.log(PERF_ZOOM_COMPOSITE_STEP)) : 0;
+  }
+  function perfZoomCompositeZoomValue(zoom, step) {
+    if (!Number.isFinite(zoom) || zoom <= 0) return zoom;
+    return Number(Math.pow(PERF_ZOOM_COMPOSITE_STEP, step).toFixed(4));
+  }
+  function perfZoomCompositeRelease(immediate) {
+    if (perfZoomCompositeReleaseFrame) {
+      try { window.cancelAnimationFrame(perfZoomCompositeReleaseFrame); } catch { /* display only */ }
+      perfZoomCompositeReleaseFrame = 0;
+    }
+    const viewport = perfZoomCompositeViewport;
+    if (!viewport) return;
+    const drop = () => { try { viewport.classList.remove(PERF_ZOOM_COMPOSITE_MOVING_CLASS); } catch { /* display only */ } };
+    if (immediate || typeof window === 'undefined' || typeof window?.requestAnimationFrame !== 'function') {
+      drop();
+      return;
+    }
+    perfZoomCompositeReleaseFrame = window.requestAnimationFrame(() => {
+      perfZoomCompositeReleaseFrame = 0;
+      if (!perfZoomCompositeAnimating) drop();
+    });
+  }
+  // Called once per glide frame, just before apply(); `settled` is true on the last frame.
+  function perfZoomCompositeFrame(viewport, settled) {
+    if (!perfZoomCompositeOn() || !viewport) return;
+    perfZoomCompositeViewport = viewport;
+    if (settled) {
+      const wasAnimating = perfZoomCompositeAnimating;
+      perfZoomCompositeAnimating = false;
+      perfZoomCompositeFramePending = false;
+      if (wasAnimating) perfZoomCompositeRelease(false);
+      return;
+    }
+    if (perfZoomCompositeReleaseFrame) {
+      try { window.cancelAnimationFrame(perfZoomCompositeReleaseFrame); } catch { /* display only */ }
+      perfZoomCompositeReleaseFrame = 0;
+    }
+    if (!perfZoomCompositeAnimating) {
+      perfZoomCompositeAnimating = true;
+      perfZoomCompositeValues.clear();
+      try { if (!viewport.classList.contains(PERF_ZOOM_COMPOSITE_MOVING_CLASS)) viewport.classList.add(PERF_ZOOM_COMPOSITE_MOVING_CLASS); } catch { /* display only */ }
+    }
+    perfZoomCompositeFramePending = true;
+  }
+  // Called from apply() in place of the 4 viewport variable writes. Returns true when it handled them (written or skipped
+  // on purpose); false hands the exact writes back to apply(): settled frame, immediate camera move, flag off.
+  function perfZoomCompositeCameraVars(viewport, camera) {
+    if (!perfZoomCompositeOn() || !viewport || !camera) return false;
+    const fromGlideFrame = perfZoomCompositeFramePending;
+    perfZoomCompositeFramePending = false;
+    if (!fromGlideFrame) {
+      if (perfZoomCompositeAnimating) {
+        perfZoomCompositeAnimating = false;
+        perfZoomCompositeRelease(false);
+      }
+      return false;
+    }
+    const zoom = perfZoomCompositeZoomValue(camera.zoom, perfZoomCompositeZoomStep(camera.zoom));
+    perfZoomCompositeWrite(viewport, '--egd-camera-pan-x', 2 * Math.round(camera.pan.x / 2) + 'px');
+    perfZoomCompositeWrite(viewport, '--egd-camera-pan-y', 2 * Math.round(camera.pan.y / 2) + 'px');
+    perfZoomCompositeWrite(viewport, '--egd-camera-zoom', String(zoom));
+    perfZoomCompositeWrite(viewport, '--egd-wood-opacity', String(Math.round(100 * Math.max(0, Math.min(1, (camera.zoom * 100 - 2) / 10))) / 100));
+    return true;
+  }
+  function perfZoomCompositeWrite(node, name, value) {
+    if (perfZoomCompositeValues.get(name) === value) return;
+    node.style.setProperty(name, value);
+    perfZoomCompositeValues.set(name, value);
+  }
+  function perfZoomCompositeLabel(layer, scale) {
+    if (!perfZoomCompositeAnimating) return false;
+    perfZoomCompositeWrite(layer, '--egd-board-label-scale', String(perfZoomCompositeZoomValue(scale, perfZoomCompositeZoomStep(scale))));
+    return true;
+  }
+  function perfZoomCompositeOnUnload() {
+    perfZoomCompositeUnloadBound = false;
+    perfZoomCompositeSyncLookObserver(false);
+  }
+  function perfZoomCompositeSyncLookObserver(enabled) {
+    if (!enabled) {
+      if (perfZoomCompositeLookObserver) {
+        try { perfZoomCompositeLookObserver.disconnect(); } catch { /* display only */ }
+        perfZoomCompositeLookObserver = null;
+      }
+      if (perfZoomCompositeUnloadBound && typeof window !== 'undefined' && typeof window?.removeEventListener === 'function') {
+        window.removeEventListener('unload', perfZoomCompositeOnUnload);
+        perfZoomCompositeUnloadBound = false;
+      }
+      perfZoomCompositeLastLook = null;
+      return;
+    }
+    perfZoomCompositeLastLook = perfZoomCompositeReadLook();
+    if (!perfZoomCompositeUnloadBound && typeof window !== 'undefined' && typeof window?.addEventListener === 'function') {
+      window.addEventListener('unload', perfZoomCompositeOnUnload, { once: true });
+      perfZoomCompositeUnloadBound = true;
+    }
+    if (perfZoomCompositeLookObserver) return;
+    const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      perfZoomCompositeLookObserver = new MO(() => {
+        const nextLook = perfZoomCompositeReadLook();
+        if (nextLook === perfZoomCompositeLastLook) return;
+        perfZoomCompositeLastLook = nextLook;
+        syncPerfZoomCompositeActive();
+      });
+      perfZoomCompositeLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch { perfZoomCompositeLookObserver = null; }
+  }
+  function syncPerfZoomCompositeActive() {
+    const active = perfZoomCompositeOn();
+    // Off and never on: zero DOM reads or mutations (including across designVirtual toggles).
+    if (!active && !perfZoomCompositeEverActive) return active;
+    const root = document.documentElement;
+    if (!root) return active;
+    try {
+      if (active) {
+        perfZoomCompositeEverActive = true;
+        if (!root.classList.contains(PERF_ZOOM_COMPOSITE_ROOT_CLASS)) root.classList.add(PERF_ZOOM_COMPOSITE_ROOT_CLASS);
+      } else {
+        perfZoomCompositeAnimating = false;
+        perfZoomCompositeFramePending = false;
+        perfZoomCompositeRelease(true);
+        root.classList.remove(PERF_ZOOM_COMPOSITE_ROOT_CLASS);
+        perfZoomCompositeViewport = null;
+        perfZoomCompositeEverActive = false;
+      }
+    } catch { /* display only */ }
+    return active;
+  }
+  function bridgePerfZoomCompositeField(bridgeState) {
+    const on = perfZoomCompositeEnabled(bridgeState);
+    const prev = perfZoomCompositeCap;
+    perfZoomCompositeCap = on;
+    if (on !== prev || (!on && perfZoomCompositeEverActive)) {
+      perfZoomCompositeSyncLookObserver(on);
+      syncPerfZoomCompositeActive();
+    }
+    return on || state.codex?.perfZoomCompositeUi !== undefined ? { perfZoomCompositeUi: on } : {};
+  }
+  // EGD-DESIGN-V9-PERFZOOMCOMPOSITE-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -31028,6 +31207,7 @@
           ...(typeof bridgeAccentRoleDisciplineField === 'function' ? bridgeAccentRoleDisciplineField(bridgeState) : {}), // EGDESK_ACCENT_ROLE_DISCIPLINE (default off): no key
           ...(typeof bridgeZoomRailCardClearanceField === 'function' ? bridgeZoomRailCardClearanceField(bridgeState) : {}), // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off): no key
           ...(typeof bridgeMembrainFactSplitField === 'function' ? bridgeMembrainFactSplitField(bridgeState) : {}), // EGDESK_MEMBRAIN_FACT_SPLIT (default off): no key
+          ...(typeof bridgePerfZoomCompositeField === 'function' ? bridgePerfZoomCompositeField(bridgeState) : {}), // EGDESK_PERF_ZOOM_COMPOSITE (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -33623,6 +33803,7 @@
           ...(typeof bridgeAccentRoleDisciplineField === 'function' ? bridgeAccentRoleDisciplineField(bridgeState) : {}), // EGDESK_ACCENT_ROLE_DISCIPLINE (default off): no key
           ...(typeof bridgeZoomRailCardClearanceField === 'function' ? bridgeZoomRailCardClearanceField(bridgeState) : {}), // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off): no key
           ...(typeof bridgeMembrainFactSplitField === 'function' ? bridgeMembrainFactSplitField(bridgeState) : {}), // EGDESK_MEMBRAIN_FACT_SPLIT (default off): no key
+          ...(typeof bridgePerfZoomCompositeField === 'function' ? bridgePerfZoomCompositeField(bridgeState) : {}), // EGDESK_PERF_ZOOM_COMPOSITE (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -45270,13 +45451,17 @@
       syncReturnButton();
       scheduleEdgeDots();
       syncCardFullscreenLayout();
+      if (!(typeof perfZoomCompositeCameraVars === 'function' && perfZoomCompositeCameraVars(viewport, state))) { // EGDESK_PERF_ZOOM_COMPOSITE (default off): a glide frame may skip or step these 4 writes; the 4 lines stay at the base indent on purpose
       viewport.style.setProperty('--egd-camera-pan-x', state.pan.x + 'px');
       viewport.style.setProperty('--egd-camera-pan-y', state.pan.y + 'px');
       viewport.style.setProperty('--egd-camera-zoom', String(state.zoom));
       viewport.style.setProperty('--egd-wood-opacity', String(Math.max(0, Math.min(1, (state.zoom * 100 - 2) / 10))));
+      } // EGDESK_PERF_ZOOM_COMPOSITE
       // Far out, Board names leave the shrinking title row and keep their screen size.
       const boardLabel = SurfaceState.boardRegionLabelScale(state.zoom);
+      if (!(typeof perfZoomCompositeLabel === 'function' && perfZoomCompositeLabel(layer, boardLabel.scale))) { // EGDESK_PERF_ZOOM_COMPOSITE
       layer.style.setProperty('--egd-board-label-scale', String(boardLabel.scale));
+      } // EGDESK_PERF_ZOOM_COMPOSITE
       const boardLabelMode = boardLabel.far ? 'far' : 'near';
       if (layer.dataset.egdBoardLabel !== boardLabelMode) layer.dataset.egdBoardLabel = boardLabelMode;
       state.renderSemanticProjections?.();
@@ -45303,6 +45488,7 @@
         state.zoom = state.zoomTarget;
         if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled(); // EGDESK_ONTOLOGY_SINCE (default off)
       }
+      if (typeof perfZoomCompositeFrame === 'function') perfZoomCompositeFrame(viewport, settled); // EGDESK_PERF_ZOOM_COMPOSITE (default off)
       apply();
       if (!settled) frame = window.requestAnimationFrame(animateToTargets);
     };

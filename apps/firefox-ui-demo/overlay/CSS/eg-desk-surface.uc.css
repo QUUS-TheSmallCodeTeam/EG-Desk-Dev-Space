@@ -17333,6 +17333,29 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-FLAG-END EGDESK_ZOOM_RAIL_CARD_CLEARANCE */
 
+/* EGD-FLAG-BEGIN EGDESK_PERF_ZOOM_COMPOSITE */
+/* Flag EGDESK_PERF_ZOOM_COMPOSITE (root class egd-perf-zoom-composite, default off):
+   While the camera glides, the runtime puts egd-camera-moving on #egd-canvas-viewport and writes the camera
+   variables only now and then (see the JS section). Here the shadow and border transitions of the cards and of
+   the low-zoom tiles stand still for that time, so a variable step moves the shadow once instead of starting
+   a new 180 ms transition on every card at every frame. The class is released one frame after the settled
+   frame, with the exact variables already in place, so nothing animates at the end and the resting look is the
+   one the stylesheet always had. The card keeps its transform transition; cards that glide, drag, settle, are
+   full screen or sit in briefing mode keep their own transitions. Pre-look tokens only: zero color literals,
+   zero literal opacity values, complete reduced-motion pair.
+   No containment changes are made to resting cards. */
+:root.egd-perf-zoom-composite:where(:not([data-egd-chrome-mode="briefing"])) :where(#egd-canvas-viewport.egd-camera-moving) .egd-canvas-card:where(:not(.egd-card-fullscreen, .egd-card-dragging, .egd-card-settling)) {
+  transition: transform 0.14s ease;
+}
+:root.egd-perf-zoom-composite #egd-canvas-viewport.egd-camera-moving .egd-canvas-card > .egd-semantic-proxy,
+:root.egd-perf-zoom-composite #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-semantic-cluster {
+  transition: none;
+}
+:root.egd-perf-zoom-composite:where([data-egd-motion="reduce"]) :where(#egd-canvas-viewport.egd-camera-moving) .egd-canvas-card:where(:not(.egd-card-fullscreen, .egd-card-dragging, .egd-card-settling)) {
+  transition: none;
+}
+/* EGD-FLAG-END EGDESK_PERF_ZOOM_COMPOSITE */
+
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
    over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is
