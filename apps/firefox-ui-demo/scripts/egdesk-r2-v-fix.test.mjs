@@ -23,7 +23,7 @@ const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
 const BASE_COMMIT = '72d9d98126473509b33f6dba992dd44204974718';
-const CANDIDATE_COMMIT = process.env.R2_V_FIX_COMMIT || '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = process.env.R2_V_FIX_COMMIT || '076469ff52ccea52de5970e3ef01db1ee6056d44';
 
 const CSS_PATH = path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css');
 const JS_PATH = path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js');
