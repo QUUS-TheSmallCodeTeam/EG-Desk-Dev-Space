@@ -581,6 +581,8 @@ test('W17 adds no CSS: reused classes keep their dark / high-contrast / reduced-
   const qaBase = '330d31701c627893a01f7da9cd669ca3a1054b90';
   const qaFix = 'b33ae7c58c4e555587f6031044ec301c553566a6';
   const qaTip = 'c8f854ca72c7e79c747a59bfd0798d0bdf3f9029';
+  const merged = 'e3162c70ee9e895771db5efe70547ba84b168635';
+  const beforeMerge = '9b6b09e4ab4c61c3da842da804aa83fc3923d287';
   const cssFile = 'overlay/CSS/eg-desk-surface.uc.css';
   const ontology = 'overlay/resources/surface/EGDeskSurfaceOntology.mjs';
   for (const ref of [INTEGRATED_W17, firstCombo]) {
@@ -590,10 +592,22 @@ test('W17 adds no CSS: reused classes keep their dark / high-contrast / reduced-
     }
   }
   assert.equal(gitShow(qaTip, cssFile), gitShow(qaFix, cssFile));
+  // Apply the exact QA drawer block to the independently pinned pre-merge sheet.
+  const drawerBlock = ref => {
+    const match = gitShow(ref, cssFile).match(/\/\* EGD-FLAG-BEGIN EGDESK_UNIFIED_DEBUG_DRAWER \*\/[\s\S]*?\/\* EGD-FLAG-END EGDESK_UNIFIED_DEBUG_DRAWER \*\//g);
+    assert.equal(match?.length, 1);
+    return match[0];
+  };
+  const oldBlock = drawerBlock(qaBase), newBlock = drawerBlock(qaFix);
+  assert.equal(drawerBlock(beforeMerge), oldBlock);
+  assert.notEqual(oldBlock, newBlock);
+  assert.equal(gitShow(merged, cssFile), gitShow(beforeMerge, cssFile).replace(oldBlock, () => newBlock));
   for (const file of ['helper/codex-bridge-server.mjs', 'helper/egdesk-real-engine-check.mjs']) {
     assert.equal(gitShow(qaTip, file), gitShow(qaBase, file));
+    assert.equal(gitShow(merged, file), gitShow(qaBase, file));
   }
   assert.equal(gitShow(qaTip, ontology), gitShow(BASE_COMMIT, ontology));
+  assert.equal(gitShow(merged, ontology), gitShow(BASE_COMMIT, ontology));
 });
 
 // ---- E. git show byte-identity proof of the off path (B vs the pinned implementation commit) ----

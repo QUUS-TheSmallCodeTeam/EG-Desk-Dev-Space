@@ -483,6 +483,12 @@ test('reverting guards restores the exact standalone and integrated surface file
     const later = safeGit(['merge-file', expected, common, review]);
     assert.ok(later.ok, later.reason);
     assert.equal(revertGuards(source('c8f854ca72c7e79c747a59bfd0798d0bdf3f9029')), fs.readFileSync(expected, 'utf8'));
+    // Replay the independent combo changes onto the QA guard-free expectation.
+    fs.writeFileSync(common, source('330d31701c627893a01f7da9cd669ca3a1054b90'));
+    fs.writeFileSync(review, source('9b6b09e4ab4c61c3da842da804aa83fc3923d287'));
+    const combo = safeGit(['merge-file', expected, common, review]);
+    assert.ok(combo.ok, combo.reason);
+    assert.equal(revertGuards(source('e3162c70ee9e895771db5efe70547ba84b168635')), fs.readFileSync(expected, 'utf8'));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
