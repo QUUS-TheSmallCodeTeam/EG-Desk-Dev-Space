@@ -126,6 +126,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_ACCENT_ROLE_DISCIPLINE', // W18: reserve --egd-primary for selection and keyboard focus (neutralize search popup type/current badges and pointer hover, memo ask button accent fill and input clipping, topbar save button accent fill; screen only), default off
            'EGDESK_ZOOM_RAIL_CARD_CLEARANCE', // zoom-out left rail (#egd-preset-bag) visual yield when overlapping left-side cards or landmark proxies without changing stored card coordinates (screen only), default off
            'EGDESK_PERF_CAMERA_BATCH', // Screen-only camera frame scheduling.
+           'EGDESK_PERF_ZOOM_COMPOSITE', // w-perf-e: while the camera glides, freeze card/tile shadow transitions and step or throttle the camera CSS variable writes (screen only, no chat runtime effect), default off
            'EGDESK_IDLE_QUIET_POLLING', // w-perf-a: idle quiet resource polling, closed detail popup DOM skip, roving MutationObserver filter, and EventSource(39217) reconnect backoff, default off
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)
            'EGDESK_ONTOLOGY_SEED_SCOPE', // round l (L100): first-import seed scope for the ontology store (system = no work subjects), read only at bridge start, default whole seed

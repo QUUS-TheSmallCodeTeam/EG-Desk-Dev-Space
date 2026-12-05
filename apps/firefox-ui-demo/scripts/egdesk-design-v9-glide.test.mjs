@@ -84,8 +84,10 @@ test('v9 glide is one marked block inside the look, before REVEAL', () => {
   assert.equal(css.split(BEGIN).length, 2);
   assert.equal(css.split(END).length, 2);
   assert.ok(end < css.indexOf(REVEAL_BEGIN), 'before REVEAL');
-  assert.equal(css.split('egd-glide').length - 1, block.split('egd-glide').length - 1, 'the class is styled nowhere else');
-  assert.equal(css.split('--egdv-glide-dur').length - 1, block.split('--egdv-glide-dur').length - 1);
+  // The moving camera may keep left/top while suppressing paint transitions.
+  const normal = css.replace(/\/\* EGD-FLAG-BEGIN EGDESK_PERF_ZOOM_COMPOSITE \*\/[\s\S]*?\/\* EGD-FLAG-END EGDESK_PERF_ZOOM_COMPOSITE \*\//g, '');
+  assert.equal(normal.split('egd-glide').length - 1, block.split('egd-glide').length - 1, 'the class is styled nowhere else');
+  assert.equal(normal.split('--egdv-glide-dur').length - 1, block.split('--egdv-glide-dur').length - 1);
 });
 
 test('every rule is under the look and the class the surface writes; only left/top are added, on the look\'s time and curve', () => {

@@ -1730,6 +1730,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_ZOOM_RAIL_CARD_CLEARANCE === 'on' ? { zoomRailCardClearance: true } : {}),
         // Round w 10b (EGDESK_MEMBRAIN_FACT_SPLIT, default off): separates model-normalized displayFact from verbatim provenance quote in MemBrain/DREAM and W2 memory card.
         ...(process.env.EGDESK_MEMBRAIN_FACT_SPLIT === 'on' ? { membrainFactSplit: true } : {}),
+        // Round w-perf-e (EGDESK_PERF_ZOOM_COMPOSITE, default off): while the camera glides, card and tile shadow transitions stand still and the camera CSS variables are stepped or throttled; the settled look is unchanged (screen only).
+        ...(process.env.EGDESK_PERF_ZOOM_COMPOSITE === 'on' ? { perfZoomComposite: true } : {}),
         // Idle quiet polling (EGDESK_IDLE_QUIET_POLLING, default off): reduces idle resource polling and external netstat/ioreg forks, skips closed resource detail popup DOM updates, filters roving MutationObserver rAF triggers, and adds exponential backoff with dormant sleep to EventSource(39217).
         ...(process.env.EGDESK_PERF_CAMERA_BATCH === 'on' ? { perfCameraBatch: true } : {}),
         ...(process.env.EGDESK_IDLE_QUIET_POLLING === 'on' ? { idleQuietPolling: true } : {}),

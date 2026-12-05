@@ -17333,6 +17333,32 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-FLAG-END EGDESK_ZOOM_RAIL_CARD_CLEARANCE */
 
+/* EGD-FLAG-BEGIN EGDESK_PERF_ZOOM_COMPOSITE */
+/* Both IDs describe the actual canvas ancestry. This outranks the landmark shell
+   without disabling independent rail or focus chrome transitions outside the canvas. */
+:root.egd-perf-zoom-composite #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-canvas-card:where(:not(.egd-glide)) {
+  transition: transform 0.14s ease;
+}
+/* Only the property list changes: left and top keep their original durations and curves. */
+:root.egd-perf-zoom-composite #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-canvas-card.egd-glide {
+  transition-property: left, top;
+}
+:root.egd-perf-zoom-composite:where(.egd-desk-object-physics) #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-canvas-card.egd-card-settling {
+  transition: transform var(--egd-physics-dur-settle) var(--egd-physics-ease);
+}
+:root.egd-perf-zoom-composite #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-canvas-card > .egd-semantic-proxy,
+:root.egd-perf-zoom-composite #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-semantic-cluster,
+:root.egd-perf-zoom-composite #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-canvas-card:is(.egd-card-fullscreen, .egd-card-dragging),
+:root.egd-perf-zoom-composite[data-egd-motion="reduce"] #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-canvas-card {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root.egd-perf-zoom-composite #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-canvas-card {
+    transition: none;
+  }
+}
+/* EGD-FLAG-END EGDESK_PERF_ZOOM_COMPOSITE */
+
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
    over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is
