@@ -1196,6 +1196,15 @@ export function createOntologyZone(deps) {
             layout: hvm.layout,
             subjectId: hvm.focusedTopic?.id || '',
           },
+          onkeydown: (ev) => {
+            if (ev?.key !== 'Escape' || !v2.humanSelectedKey) return;
+            if (ev.isComposing || ev.keyCode === 229) return;
+            ev?.preventDefault?.();
+            ev?.stopPropagation?.();
+            const closedKey = v2.humanSelectedKey;
+            selectHumanItem(null, ev);
+            humanButtonsByKey.get(closedKey)?.[0]?.focus?.();
+          },
         },
           topicBar,
           humanMain,

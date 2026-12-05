@@ -7160,6 +7160,15 @@
     if (!deskObjectPhysicsOn()) return;
     deskPhysicsScheduleRelations();
   }
+  function deskPhysicsOnCardClose(card) {
+    if (!deskObjectPhysicsOn() || !card) return;
+    if (deskPhysics.drag && (deskPhysics.drag.card === card || deskPhysics.drag.cards?.includes?.(card))) {
+      deskPhysicsEndDrag({ skipSettle: true, skipRelations: true });
+    }
+    if (deskPhysics.hoveredId === card.id) deskPhysics.hoveredId = null;
+    deskPhysicsClearSettle(card);
+    deskPhysicsScheduleRelations();
+  }
   function deskPhysicsTeardown({ restoreSnap = false } = {}) {
     if (deskPhysics.detachListeners) {
       try { deskPhysics.detachListeners(); } catch {}
@@ -7266,7 +7275,21 @@
     };
     const onKeyDown = ev => {
       if (!deskObjectPhysicsOn() || !deskPhysics.drag) return;
-      if (ev?.key === 'Escape') deskPhysicsEndDrag({ skipSettle: true });
+      if (ev?.key === 'Escape') {
+        deskPhysicsEndDrag({ skipSettle: true });
+        try {
+          if (typeof window?.dispatchEvent === 'function') {
+            const EvCtor = typeof window.Event === 'function' ? window.Event : (typeof Event === 'function' ? Event : null);
+            if (EvCtor) window.dispatchEvent(new EvCtor('pointercancel', { bubbles: true }));
+          }
+          const MouseCtor = typeof window?.MouseEvent === 'function' ? window.MouseEvent : (typeof MouseEvent === 'function' ? MouseEvent : null);
+          if (MouseCtor && typeof document?.dispatchEvent === 'function') {
+            document.dispatchEvent(new MouseCtor('mouseup', { bubbles: true }));
+          } else if (MouseCtor && typeof window?.dispatchEvent === 'function') {
+            window.dispatchEvent(new MouseCtor('mouseup', { bubbles: true }));
+          }
+        } catch {}
+      }
     };
     const onUnload = () => {
       deskPhysics.enabled = false;
@@ -16544,7 +16567,39 @@
   let agentOnsiteLastRawDots = null;
   let agentOnsiteLookObserver = null;
   let agentOnsiteLastLook = null;
+  let agentOnsiteUnloadBound = false;
   const agentOnsiteRunCards = new Map(); // runId -> Set<card>
+  function agentOnsiteOnUnload() {
+    agentOnsiteUnloadBound = false;
+    agentOnsiteCap = false;
+    agentOnsiteSyncLookObserver(false);
+    agentOnsiteLastRawDots = null;
+    try { agentOnsiteOne?.dispose?.(); } catch {}
+    agentOnsiteOne = null;
+    agentOnsiteClearRunBindings();
+    delete state.agentOnsitePresence;
+  }
+  function agentOnsiteSyncUnload(enabled) {
+    if (typeof window?.addEventListener !== 'function') return;
+    if (enabled) {
+      if (agentOnsiteUnloadBound) return;
+      agentOnsiteUnloadBound = true;
+      try { window.addEventListener('unload', agentOnsiteOnUnload, { once: true }); } catch { agentOnsiteUnloadBound = false; }
+    } else if (agentOnsiteUnloadBound) {
+      agentOnsiteUnloadBound = false;
+      try { window.removeEventListener?.('unload', agentOnsiteOnUnload); } catch {}
+    }
+  }
+  function agentOnsiteOnCardClose(card) {
+    if (!card) return;
+    if (!agentOnsiteCap && !agentOnsiteOne && !card._agentOnsiteRunId) return;
+    try {
+      agentOnsiteUnbindCardRun(card);
+      agentOnsiteOne?.dropCard?.(card, { clearEdge: true });
+      delete card._egdOnsiteStepLine;
+      delete card._egdOnsiteMemoReplies;
+    } catch { /* display only */ }
+  }
   function agentOnsitePresenceOn() {
     return !!AgentOn
       && agentOnsiteCap === true
@@ -16791,6 +16846,7 @@
   function bridgeAgentOnsitePresenceField(bridgeState) {
     const on = !!AgentOn && AgentOn.agentOnsiteEnabled(bridgeState);
     agentOnsiteCap = on;
+    agentOnsiteSyncUnload(on);
     agentOnsiteSyncLookObserver(on);
     syncAgentOnsitePresenceActive();
     return on || state.codex?.agentOnsitePresenceUi !== undefined ? { agentOnsitePresenceUi: on } : {};
@@ -17073,6 +17129,24 @@
   let ambientChromeSettleTimer = 0;
   let ambientChromeLookObserver = null;
   let ambientChromeLastLook = null;
+  let ambientChromeUnloadBound = false;
+  function ambientChromeOnWindowUnload() {
+    ambientChromeUnloadBound = false;
+    ambientChromeCap = false;
+    ambientChromeSyncLookObserver(false);
+    ambientChromeDetachListeners();
+  }
+  function ambientChromeSyncUnload(enabled) {
+    if (typeof window?.addEventListener !== 'function') return;
+    if (enabled) {
+      if (ambientChromeUnloadBound) return;
+      ambientChromeUnloadBound = true;
+      try { window.addEventListener('unload', ambientChromeOnWindowUnload, { once: true }); } catch { ambientChromeUnloadBound = false; }
+    } else if (ambientChromeUnloadBound) {
+      ambientChromeUnloadBound = false;
+      try { window.removeEventListener?.('unload', ambientChromeOnWindowUnload); } catch {}
+    }
+  }
 
   function ambientChromeSyncLookObserver(enabled) {
     if (!enabled) {
@@ -17351,6 +17425,7 @@
       ambientChromeScheduleSync();
     };
     const onUnload = () => {
+      ambientChromeSyncLookObserver(false);
       ambientChromeDetachListeners();
     };
     document.addEventListener('focusin', onFocusIn, true);
@@ -17411,6 +17486,7 @@
   function bridgeAmbientDeskChromeField(bridgeState) {
     const on = ambientDeskChromeEnabled(bridgeState);
     ambientChromeCap = on;
+    ambientChromeSyncUnload(on);
     ambientChromeSyncLookObserver(on);
     syncAmbientDeskChromeActive();
     return on || state.codex?.ambientDeskChromeUi !== undefined ? { ambientDeskChromeUi: on } : {};
@@ -17426,11 +17502,30 @@
   let zoomLandmarksCache = null;
   let zoomLandmarksLookObserver = null;
   let zoomLandmarksLastLook = null;
+  let zoomLandmarksUnloadBound = false;
   const zoomLandmarksInFlight = new Set();
   const zoomLandmarksSensitiveUrls = new Map();
   const zoomLandmarksNavGen = new Map();
   const zoomLandmarksTrackedEntries = new Set();
   const zoomLandmarksTrackedHeads = new Set();
+  function zoomLandmarksOnUnload() {
+    zoomLandmarksUnloadBound = false;
+    zoomLandmarksCap = false;
+    zoomLandmarksSyncLookObserver(false);
+    zoomLandmarksClearAll();
+    delete state.zoomContentLandmarks;
+  }
+  function zoomLandmarksSyncUnload(enabled) {
+    if (typeof window?.addEventListener !== 'function') return;
+    if (enabled) {
+      if (zoomLandmarksUnloadBound) return;
+      zoomLandmarksUnloadBound = true;
+      try { window.addEventListener('unload', zoomLandmarksOnUnload, { once: true }); } catch { zoomLandmarksUnloadBound = false; }
+    } else if (zoomLandmarksUnloadBound) {
+      zoomLandmarksUnloadBound = false;
+      try { window.removeEventListener?.('unload', zoomLandmarksOnUnload); } catch {}
+    }
+  }
   function zoomContentLandmarksOn() {
     return zoomLandmarksCap === true
       && typeof designVirtualWatch !== 'undefined'
@@ -17540,19 +17635,27 @@
     }
   }
   function zoomLandmarksOnLocationChange(card, nextSpec = '') {
-    if (!zoomContentLandmarksOn()) return;
+    if (!zoomContentLandmarksOn() || !card?.isConnected) return;
     const id = card?.id;
     if (!id) return;
     zoomLandmarksNavGen.set(id, (zoomLandmarksNavGen.get(id) || 0) + 1);
     const purged = zoomLandmarksCache?.purge?.(id) === true;
-    zoomLandmarksSensitiveUrls.delete(id);
+    let wasSensitive = zoomLandmarksSensitiveUrls.delete(id);
+    if (!wasSensitive) {
+      for (const entry of zoomLandmarksTrackedEntries) {
+        if (entry?.card?.id === id && entry.proxy?.dataset?.egdLandmarkSensitive === 'true') {
+          wasSensitive = true;
+          break;
+        }
+      }
+    }
     const mask = zoomLandmarksMaskModule();
     const url = String(nextSpec || card?._browserState?.uri || '');
     const sensitive = Boolean(url && mask?.isSensitivePreviewUrl?.(url));
     if (sensitive) {
       zoomLandmarksSensitiveUrls.set(id, url);
     }
-    if (purged || sensitive) {
+    if (purged || sensitive || wasSensitive) {
       state.refreshSemanticProjections?.();
     }
   }
@@ -17980,6 +18083,30 @@
     if (entry?.proxy?.dataset?.egdLandmark === 'true') zoomLandmarksDetachProxy(entry);
     if (entry?.kind === 'browser') void zoomLandmarksCaptureBrowser(entry, { immediate: false });
   }
+  function zoomLandmarksSensitiveSafeAria(entry) {
+    if (!zoomContentLandmarksOn() || !entry?.card || entry.kind !== 'browser') return null;
+    try {
+      const input = zoomLandmarksExtractInput(entry);
+      if (!input || input.kind !== 'browser' || input.sensitive !== true) return null;
+      const model = SurfaceState.buildCardLandmarkModel(input);
+      if (!model || model.sensitive !== true) return null;
+      return model.host && model.host !== model.badgeText
+        ? `${model.host} \u00b7 ${model.badgeText}`
+        : `${model.kindLabel} \u00b7 ${model.badgeText}`;
+    } catch { return null; }
+  }
+  function zoomLandmarksAccessibleLabel(entry, fallback, marker) {
+    if (!zoomContentLandmarksOn() || marker?.identity) return fallback;
+    return zoomLandmarksSensitiveSafeAria(entry) || fallback;
+  }
+  function zoomLandmarksMaskClusterNames(memberIds, entryById, names) {
+    if (!zoomContentLandmarksOn() || !Array.isArray(memberIds) || !Array.isArray(names)) return;
+    for (let i = 0; i < memberIds.length; i += 1) {
+      const entry = entryById?.get?.(memberIds[i]);
+      const safe = zoomLandmarksSensitiveSafeAria(entry);
+      if (safe) names[i] = safe;
+    }
+  }
   function zoomLandmarksSyncProxy(entry, info = {}) {
     if (!entry?.proxy) return false;
     if (!zoomContentLandmarksOn() || info.marker?.identity || info.level === 'detail') {
@@ -18216,6 +18343,7 @@
     const on = typeof SurfaceState?.zoomContentLandmarksEnabled === 'function'
       && SurfaceState.zoomContentLandmarksEnabled(bridgeState);
     zoomLandmarksCap = on;
+    zoomLandmarksSyncUnload(on);
     zoomLandmarksSyncLookObserver(on);
     syncZoomContentLandmarksActive();
     return on || state.codex?.zoomContentLandmarksUi !== undefined ? { zoomContentLandmarksUi: on } : {};
@@ -30370,7 +30498,9 @@
       console.warn(TAG, 'card cleanup failed', error);
     }
     if (state.activeEntityId === card.id) setActiveEntity(null);
+    if (typeof agentOnsiteOnCardClose === 'function') agentOnsiteOnCardClose(card); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     card.remove();
+    if (typeof deskPhysicsOnCardClose === 'function') deskPhysicsOnCardClose(card); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     syncOntologyPresentationState();
     markAgendaDirty('close-card', card);
     return true;
@@ -38668,6 +38798,7 @@
     const browserLocationListener = {
       QueryInterface: ChromeUtils.generateQI(['nsIWebProgressListener', 'nsISupportsWeakReference']),
       onLocationChange(webProgress, _request, location) {
+        if (typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn() && !card.isConnected) return; // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         if (webProgress && webProgress.isTopLevel === false) return;
         reportBrowserLocation(location?.spec || '');
         enforceAgentNavigationGuard(location?.spec || '');
@@ -38679,6 +38810,7 @@
         if (card._signinSessionId || signinGuardOn()) scrubCredentialPage(location?.spec || '');
       },
       onStateChange(webProgress, _request, stateFlags) {
+        if (typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn() && !card.isConnected) return; // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         if (webProgress && webProgress.isTopLevel === false) return;
         const flags = Ci.nsIWebProgressListener;
         if ((stateFlags & flags.STATE_STOP) && (stateFlags & flags.STATE_IS_WINDOW)) reportBrowserLoaded();
@@ -38854,6 +38986,7 @@
       for (const eventName of ['FullZoomChange', 'TextZoomChange']) {
         xulBrowser.removeEventListener(eventName, onBrowserPageZoom, true);
       }
+      if (typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn()) { try { xulBrowser.webProgress?.removeProgressListener(browserLocationListener); } catch {} delete card._browserLocationListener; } // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
     };
 
     console.warn(TAG, 'browser Desk Window spawned', id, normalizedUrl);
@@ -39975,7 +40108,8 @@
           : title + (sourceText && sourceText !== title ? ` · ${sourceText}` : '');
         const partial = (entry.briefingReading || entry.briefingReadingRequest) && proxy.dataset.briefingExposure === 'partial'
           ? ' · 읽기 배율 유지 · 일부 영역은 이동해 확인' : '';
-        const accessible = `${identity} · ${marker?.identity ? entry.briefingReading ? '읽기 중 · Escape로 카드 탐색' : 'Enter로 카드 읽기' : `${typeLabels[entry.kind] || '화면'}으로 이동`}${partial}`;
+        let accessible = `${identity} · ${marker?.identity ? entry.briefingReading ? '읽기 중 · Escape로 카드 탐색' : 'Enter로 카드 읽기' : `${typeLabels[entry.kind] || '화면'}으로 이동`}${partial}`;
+        if (typeof zoomLandmarksAccessibleLabel === 'function' && level !== 'detail') accessible = zoomLandmarksAccessibleLabel(entry, accessible, marker); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         if (proxy.getAttribute('aria-label') !== accessible) proxy.setAttribute('aria-label', accessible);
         if (level === 'detail' && !marker?.identity) {
           entry.wasProxyFocused = document.activeElement === proxy;
@@ -40029,6 +40163,7 @@
         if (button.dataset.count !== String(memberIds.length)) button.dataset.count = String(memberIds.length);
         if (button.firstChild.textContent !== `${memberIds.length}개`) button.firstChild.textContent = `${memberIds.length}개`;
         const names = memberIds.map(id => entryById.get(id)?.label.textContent || id);
+        if (typeof zoomLandmarksMaskClusterNames === 'function') zoomLandmarksMaskClusterNames(memberIds, entryById, names); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         const accessible = `${names.join(', ')} · ${memberIds.length}개 화면 영역으로 이동`;
         if (button.getAttribute('aria-label') !== accessible) button.setAttribute('aria-label', accessible);
         const clusterZ = String(Math.max(...memberIds.map(id => parsePxNumber(entryById.get(id)?.card.style.zIndex, 0))));
@@ -41215,6 +41350,7 @@
         markAgendaDirty('move-card', node);
       }
       scheduleGroupFrames();
+      if (typeof deskPhysicsScheduleRelations === 'function') deskPhysicsScheduleRelations(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       keyStatus.textContent = SurfaceKeys.windowKeyMoveStatus(point, { snap, free: action.free });
     }, true);
     // Option/Alt releases the snap for as long as it is held, even mid-drag.
@@ -41260,6 +41396,7 @@
         scheduleDeskSessionSave();
       }
       scheduleGroupFrames();
+      if (typeof deskPhysicsScheduleRelations === 'function') deskPhysicsScheduleRelations(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       return true;
     };
     const readLiveRect = id => rectOf(document.getElementById(id));
@@ -41304,6 +41441,7 @@
         markAgendaDirty('arrange-cards', node);
       }
       scheduleGroupFrames();
+      if (typeof deskPhysicsScheduleRelations === 'function') deskPhysicsScheduleRelations(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       return true;
     };
 

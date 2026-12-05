@@ -711,9 +711,12 @@ test('F3-fix #1 (W5 x W1): Esc zoom-out chrome enter-from (opacity:0, transition
     resolveCssProp(rules, [rootSettled, { id: 'egd-dock', pseudos: new Set(['hover']) }, innerChild], 'opacity')?.value,
     'var(--egd-ambient-opacity-full)',
   );
-  // Inner > * controls are also excluded from W5 rest/yield during W1 enter-from and entering
-  assert.equal(resolveCssProp(rules, [rootEnterFrom, { id: 'egd-preset-bag' }, innerChild], 'opacity'), null);
-  assert.equal(resolveCssProp(rules, [rootEntering, { id: 'egd-preset-bag' }, innerChild], 'opacity'), null);
+  // R2-v2 Low #6 (W1 x W5): outer chrome bars fade 0 -> 1 in a single 150ms pass while inner > * controls
+  // already carry their resting opacity during enter-from/entering so no second fade fires at 180ms.
+  assert.equal(resolveCssProp(rules, [rootEnterFrom, { id: 'egd-preset-bag' }, innerChild], 'opacity')?.value, 'var(--egd-ambient-opacity-rest)');
+  assert.equal(resolveCssProp(rules, [rootEntering, { id: 'egd-preset-bag' }, innerChild], 'opacity')?.value, 'var(--egd-ambient-opacity-rest)');
+  assert.equal(resolveCssProp(rules, [rootEnterFrom, { id: 'egd-preset-bag' }, innerChild], 'transition')?.value, 'none');
+  assert.equal(resolveCssProp(rules, [rootEntering, { id: 'egd-preset-bag' }, innerChild], 'transition')?.value, 'none');
 
   // 4) Proof that base commit 3d51642d reproduced the W5 x W1 specificity bug
   try {
