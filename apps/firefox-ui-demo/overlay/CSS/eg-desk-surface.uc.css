@@ -15503,7 +15503,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   transition: none;
 }
 
-:root.egd-canvas-answer-briefing .egd-briefing-ann-arrow {
+:root.egd-canvas-answer-briefing *|*.egd-briefing-ann-arrow {
   position: absolute;
   overflow: visible;
   color: var(--egd-briefing-accent);

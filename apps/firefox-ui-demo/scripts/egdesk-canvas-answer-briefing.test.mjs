@@ -996,3 +996,69 @@ test('W10 records the actual card source locally only if it survives capture unc
   card.dataset.sourceId = 'synthetic replacement';
   assert.equal(record().briefingOriginUnavailable, true);
 });
+
+test('W10 arrow SVG selector matches SVG namespace under XHTML default @namespace (and stays inactive when flag is off)', () => {
+  const cssSrc = readApp('overlay/CSS/eg-desk-surface.uc.css');
+  const nsMatch = /@namespace\s+url\(["']([^"']+)["']\)\s*;/.exec(cssSrc);
+  assert.ok(nsMatch, 'default @namespace declaration present');
+  const defaultNs = nsMatch[1];
+  assert.equal(defaultNs, 'http://www.w3.org/1999/xhtml');
+
+  const flagBegin = cssSrc.indexOf('/* EGD-FLAG-BEGIN EGDESK_CANVAS_ANSWER_BRIEFING */');
+  const flagEnd = cssSrc.indexOf('/* EGD-FLAG-END EGDESK_CANVAS_ANSWER_BRIEFING */');
+  assert.ok(flagBegin > 0 && flagEnd > flagBegin);
+  const block = cssSrc.slice(flagBegin, flagEnd + '/* EGD-FLAG-END EGDESK_CANVAS_ANSWER_BRIEFING */'.length);
+  const rules = readCssRules(block);
+
+  // CSS Namespaces Level 3 matcher for `:root.egd-canvas-answer-briefing <target>` against an element's namespace + tag + classes.
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function matchesUnderDefaultNs(selector, { rootHasFlag, elementNs, tagName, classes }) {
+    const trimmed = selector.trim();
+    const parts = trimmed.split(/\s+/);
+    if (parts.length < 2) return false;
+    const rootPart = parts[0];
+    if (rootPart === ':root.egd-canvas-answer-briefing' && !rootHasFlag) return false;
+    const target = parts.at(-1);
+    const classNames = [...target.matchAll(/\.([A-Za-z0-9_-]+)/g)].map(m => m[1]);
+    if (!classNames.length || !classNames.every(c => classes.includes(c))) return false;
+    const head = target.split(/[.:[#]/)[0];
+    if (head.includes('|')) {
+      const [prefix, local] = head.split('|');
+      if (prefix !== '*' && prefix !== 'svg') return false;
+      if (local && local !== '*' && local.toLowerCase() !== tagName.toLowerCase()) return false;
+      return true;
+    }
+    // Without a namespace prefix, CSS Namespaces Level 3 binds type and universal selectors to defaultNs.
+    if (elementNs !== defaultNs) return false;
+    if (head && head !== '*' && head.toLowerCase() !== tagName.toLowerCase()) return false;
+    return true;
+  }
+
+  const arrowEl = { elementNs: SVG_NS, tagName: 'svg', classes: ['egd-briefing-ann-arrow'] };
+  // Sensitivity check: the unprefixed bug selector fails to match SVG under XHTML @namespace.
+  assert.equal(
+    matchesUnderDefaultNs(':root.egd-canvas-answer-briefing .egd-briefing-ann-arrow', { rootHasFlag: true, ...arrowEl }),
+    false,
+    'unprefixed .egd-briefing-ann-arrow must fail to match SVG under XHTML default @namespace',
+  );
+
+  // Every SVG class constructed by canvasAnswerBriefingRenderLayer must have a namespace-qualified rule in W10 CSS.
+  const jsSrc = readApp('overlay/JS/eg-desk-surface.uc.js');
+  const renderStart = jsSrc.indexOf('  function canvasAnswerBriefingRenderLayer(');
+  const renderEnd = jsSrc.indexOf('\n  }\n', renderStart);
+  const renderBody = jsSrc.slice(renderStart, renderEnd + 4);
+  const svgClasses = [...renderBody.matchAll(/makeSvg\('svg',\s*\{[^}]*class:\s*'([^']+)'/g)].map(m => m[1]);
+  assert.deepEqual(svgClasses, ['egd-briefing-ann-arrow']);
+
+  const arrowRules = rules.filter(r => r.selectors.some(s => s.includes('.egd-briefing-ann-arrow')));
+  assert.equal(arrowRules.length, 1, 'exact single arrow rule in W10 block');
+  for (const sel of arrowRules[0].selectors) {
+    assert.equal(matchesUnderDefaultNs(sel, { rootHasFlag: true, ...arrowEl }), true, `selector ${sel} matches SVG arrow when flag is on`);
+    assert.equal(matchesUnderDefaultNs(sel, { rootHasFlag: false, ...arrowEl }), false, `selector ${sel} stays inactive when flag is off`);
+  }
+  const declMap = Object.fromEntries(arrowRules[0].declarations);
+  assert.equal(declMap.position, 'absolute');
+  assert.equal(declMap.overflow, 'visible');
+  assert.equal(declMap.color, 'var(--egd-briefing-accent)');
+  assert.equal(declMap['pointer-events'], 'none');
+});
