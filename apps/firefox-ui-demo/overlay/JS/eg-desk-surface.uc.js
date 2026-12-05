@@ -6296,6 +6296,14 @@
   // EGD-DESIGN-V9-DESKREVEAL-JS-BEGIN (W1; flag EGDESK_DESK_REVEAL_TRANSITION, capability deskRevealTransition, default off):
   let DeskReveal = null;
   try { DeskReveal = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRevealTransition.sys.mjs'); } catch (error) { console.warn(TAG, 'deskReveal', error); }
+  const DESK_REVEAL_STYLE_PROPS = Object.freeze([
+    '--egd-reveal-progress',
+    '--egd-reveal-surround',
+    '--egd-reveal-edge-pct',
+    '--egd-reveal-shadow-pct',
+    '--egd-reveal-radius',
+    '--egd-reveal-header-radius',
+  ]);
   const deskReveal = {
     enabled: false,
     active: false,
@@ -6308,9 +6316,66 @@
     chromeRaf2: 0,
     outlineTimer: 0,
     outlineCard: null,
+    unloadBound: false,
+    motionObserver: null,
   };
   function deskRevealTransitionOn() {
     return deskReveal.enabled === true && !!DeskReveal;
+  }
+  function deskRevealClearStyleVars(root = document.documentElement) {
+    if (!root?.style) return;
+    for (const prop of DESK_REVEAL_STYLE_PROPS) root.style.removeProperty(prop);
+  }
+  function deskRevealClearOutline() {
+    if (deskReveal.outlineTimer) { try { window.clearTimeout(deskReveal.outlineTimer); } catch {} deskReveal.outlineTimer = 0; }
+    if (deskReveal.outlineCard?.classList && DeskReveal) {
+      deskReveal.outlineCard.classList.remove(DeskReveal.DESK_REDUCED_OUTLINE_CLASS);
+    }
+    deskReveal.outlineCard = null;
+  }
+  function deskRevealOnUnload() {
+    deskReveal.unloadBound = false;
+    deskRevealBindMotionObserver(false);
+    deskRevealResetState();
+    deskRevealFinishChromeEnter();
+    deskRevealClearOutline();
+  }
+  function deskRevealBindUnload(bind) {
+    if (bind && !deskReveal.unloadBound) {
+      deskReveal.unloadBound = true;
+      window.addEventListener?.('unload', deskRevealOnUnload, { once: true });
+    } else if (!bind && deskReveal.unloadBound) {
+      deskReveal.unloadBound = false;
+      window.removeEventListener?.('unload', deskRevealOnUnload);
+    }
+  }
+  function syncDeskRevealStartPageMotion(pageRoot) {
+    if (!pageRoot) return;
+    if (!deskRevealTransitionOn()) {
+      if (pageRoot.hasAttribute?.('data-egd-motion')) pageRoot.removeAttribute('data-egd-motion');
+      return;
+    }
+    const motion = document.documentElement?.getAttribute?.('data-egd-motion');
+    if (motion) pageRoot.setAttribute('data-egd-motion', motion);
+    else if (pageRoot.hasAttribute?.('data-egd-motion')) pageRoot.removeAttribute('data-egd-motion');
+  }
+  function deskRevealBindMotionObserver(bind) {
+    if (bind) {
+      if (deskReveal.motionObserver || typeof MutationObserver !== 'function' || !document.documentElement) return;
+      try {
+        deskReveal.motionObserver = new MutationObserver(() => {
+          if (typeof syncStartPageTheme === 'function') syncStartPageTheme();
+        });
+        deskReveal.motionObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-egd-motion'] });
+      } catch {
+        deskReveal.motionObserver = null;
+      }
+      return;
+    }
+    if (deskReveal.motionObserver) {
+      try { deskReveal.motionObserver.disconnect(); } catch {}
+      deskReveal.motionObserver = null;
+    }
   }
   function deskRevealClearTimers() {
     if (deskReveal.animFrame) { try { window.cancelAnimationFrame(deskReveal.animFrame); } catch {} deskReveal.animFrame = 0; }
@@ -6375,14 +6440,9 @@
     deskReveal.active = false;
     deskReveal.focusCamera = null;
     deskReveal.focusZoom = 1;
-    if (!DeskReveal) return;
     const root = document.documentElement;
-    if (root?.classList?.contains(DeskReveal.DESK_REVEALING_CLASS)) root.classList.remove(DeskReveal.DESK_REVEALING_CLASS);
-    if (root?.style) {
-      for (const prop of ['--egd-reveal-progress', '--egd-reveal-surround', '--egd-reveal-edge-pct', '--egd-reveal-shadow-pct', '--egd-reveal-radius', '--egd-reveal-header-radius']) {
-        root.style.removeProperty(prop);
-      }
-    }
+    if (DeskReveal && root?.classList?.contains(DeskReveal.DESK_REVEALING_CLASS)) root.classList.remove(DeskReveal.DESK_REVEALING_CLASS);
+    deskRevealClearStyleVars(root);
   }
   function deskRevealInFocusContext() {
     return !!state.surface?.initialBrowserFocus || state.cardFullscreen?.mode === 'focus';
@@ -6409,6 +6469,7 @@
     const attr = FirstRun.START_PAGE_REVEAL_ATTRIBUTE;
     if (!deskRevealTransitionOn()) {
       if (doc.documentElement.hasAttribute?.(attr)) doc.documentElement.removeAttribute(attr);
+      syncDeskRevealStartPageMotion(doc.documentElement);
       return;
     }
     const val = FirstRun.startPageDeskReveal({
@@ -6419,6 +6480,7 @@
     });
     if (val) doc.documentElement.setAttribute(attr, val);
     else if (doc.documentElement.hasAttribute?.(attr)) doc.documentElement.removeAttribute(attr);
+    syncDeskRevealStartPageMotion(doc.documentElement);
   }
   function syncDeskRevealEntryButton(card) {
     const btn = card?.querySelector?.('.egd-first-run-desk');
@@ -6448,12 +6510,20 @@
         deskReveal.enabled = on;
         DeskReveal.applyDeskRevealClass(document.documentElement, on);
         if (!on) {
+          deskRevealBindUnload(false);
+          deskRevealBindMotionObserver(false);
           deskRevealResetState();
           deskRevealFinishChromeEnter();
-        } else if (deskRevealInFocusContext() && !deskReveal.focusCamera) {
-          deskRevealCaptureFocusCamera();
+          deskRevealClearOutline();
+        } else {
+          deskRevealBindUnload(true);
+          deskRevealBindMotionObserver(true);
+          if (deskRevealInFocusContext() && !deskReveal.focusCamera) {
+            deskRevealCaptureFocusCamera();
+          }
         }
         syncDeskRevealFirstRunUi();
+        if (typeof syncStartPageTheme === 'function') syncStartPageTheme();
       }
     } catch {}
     return {};
@@ -6521,7 +6591,7 @@
       if (returnToFocus) {
         deskReveal.active = false;
         document.documentElement.classList.remove(DeskReveal.DESK_REVEALING_CLASS);
-        deskRevealSyncVisuals();
+        deskRevealClearStyleVars();
         return true;
       }
       if (commitOnDone) return deskRevealCommit({ preserveCamera: true, reduced: true });
@@ -6548,12 +6618,7 @@
       if (returnToFocus) {
         deskReveal.active = false;
         document.documentElement.classList.remove(DeskReveal.DESK_REVEALING_CLASS);
-        const root = document.documentElement;
-        if (root?.style) {
-          for (const prop of ['--egd-reveal-progress', '--egd-reveal-surround', '--egd-reveal-edge-pct', '--egd-reveal-shadow-pct']) {
-            root.style.removeProperty(prop);
-          }
-        }
+        deskRevealClearStyleVars();
         return;
       }
       if (commitOnDone) deskRevealCommit({ preserveCamera: true, reduced: false });
@@ -6588,12 +6653,7 @@
       const target = deskReveal.focusCamera || { pan: { ...state.pan }, zoom: focusZoom };
       deskReveal.active = false;
       document.documentElement.classList.remove(DeskReveal.DESK_REVEALING_CLASS);
-      const root = document.documentElement;
-      if (root?.style) {
-        for (const prop of ['--egd-reveal-progress', '--egd-reveal-surround', '--egd-reveal-edge-pct', '--egd-reveal-shadow-pct']) {
-          root.style.removeProperty(prop);
-        }
-      }
+      deskRevealClearStyleVars();
       state.setCanvasViewportTarget?.(target, { immediate: true });
       return true;
     }
@@ -6684,7 +6744,10 @@
   const deskPhysics = {
     enabled: false,
     userExplicitSnap: false,
+    hasPreEnableSnap: false,
+    preEnableSnap: undefined,
     installed: false,
+    detachListeners: null,
     viewport: null,
     layer: null,
     drag: null,
@@ -6716,10 +6779,29 @@
     if (button) deskPhysics.snapToggleButton = button;
     const btn = button || deskPhysics.snapToggleButton;
     if (!btn || !deskObjectPhysicsOn()) return;
+    if (btn._deskPhysicsOrigTitle === undefined) {
+      btn._deskPhysicsOrigTitle = btn.title;
+      btn._deskPhysicsOrigAriaLabel = btn.getAttribute?.('aria-label') ?? null;
+    }
     const on = state.canvasSnapEnabled !== false;
     const title = on ? MemoLink.DESK_OBJECT_PHYSICS_TEXT.snapOnTitle : MemoLink.DESK_OBJECT_PHYSICS_TEXT.snapOffTitle;
     btn.title = title;
     btn.setAttribute?.('aria-label', title);
+  }
+  function deskPhysicsRestoreSnapToggle() {
+    const btn = deskPhysics.snapToggleButton;
+    if (!btn) return;
+    if (typeof ViewportExtras !== 'undefined' && typeof ViewportExtras?.snapToggleView === 'function') {
+      const view = ViewportExtras.snapToggleView(state.canvasSnapEnabled);
+      btn.title = view.title;
+      btn.setAttribute?.('aria-label', view.title);
+    } else if (btn._deskPhysicsOrigTitle !== undefined) {
+      btn.title = btn._deskPhysicsOrigTitle;
+      if (btn._deskPhysicsOrigAriaLabel === null) btn.removeAttribute?.('aria-label');
+      else btn.setAttribute?.('aria-label', btn._deskPhysicsOrigAriaLabel);
+    }
+    delete btn._deskPhysicsOrigTitle;
+    delete btn._deskPhysicsOrigAriaLabel;
   }
   function deskPhysicsClearSettle(card) {
     if (!card) return;
@@ -6817,13 +6899,14 @@
       savedSnap: state.canvasSnapEnabled,
     };
     deskPhysics.drag = drag;
-    if (mode === 'move' && !isOutlineProxy) deskPhysicsActivateDragVisuals(drag);
     deskPhysicsScheduleRelations();
     return true;
   }
-  function deskPhysicsEndDrag() {
+  function deskPhysicsEndDrag(options = null) {
     const drag = deskPhysics.drag;
     if (!drag) return false;
+    const skipSettle = Boolean(options && typeof options === 'object' && options.skipSettle === true);
+    const skipRelations = Boolean(options && typeof options === 'object' && options.skipRelations === true);
     deskPhysics.drag = null;
     if (drag.tempSnap) {
       drag.tempSnap = false;
@@ -6840,7 +6923,7 @@
     for (const card of drag.cards) {
       if (!card?.classList) continue;
       card.classList.remove(MemoLink.DESK_CARD_DRAGGING_CLASS);
-      if (drag.visualsActive && !reduced && card.isConnected && !isCardFullscreen(card)) {
+      if (!skipSettle && drag.visualsActive && !reduced && card.isConnected && !isCardFullscreen(card)) {
         deskPhysicsClearSettle(card);
         card.classList.add(MemoLink.DESK_CARD_SETTLING_CLASS);
         const timer = window.setTimeout(() => {
@@ -6850,7 +6933,7 @@
         deskPhysics.settleTimers.set(card, timer);
       }
     }
-    deskPhysicsScheduleRelations();
+    if (!skipRelations && deskObjectPhysicsOn()) deskPhysicsScheduleRelations();
     return true;
   }
   function deskPhysicsResolveChatCardForSource(source, layer) {
@@ -7069,10 +7152,45 @@
     if (!deskObjectPhysicsOn()) return;
     deskPhysicsScheduleRelations();
   }
+  function deskPhysicsTeardown({ restoreSnap = false } = {}) {
+    if (deskPhysics.detachListeners) {
+      try { deskPhysics.detachListeners(); } catch {}
+      deskPhysics.detachListeners = null;
+    }
+    deskPhysics.installed = false;
+    deskPhysicsEndDrag({ skipSettle: true, skipRelations: true });
+    if (deskPhysics.relationRaf) {
+      try { window.cancelAnimationFrame(deskPhysics.relationRaf); } catch {}
+      deskPhysics.relationRaf = 0;
+    }
+    for (const [card, timer] of [...deskPhysics.settleTimers.entries()]) {
+      try { window.clearTimeout(timer); } catch {}
+      deskPhysics.settleTimers.delete(card);
+      card?.classList?.remove?.(MemoLink.DESK_CARD_SETTLING_CLASS);
+    }
+    deskPhysics.hoveredId = null;
+    deskPhysicsClearRelations({ immediate: true });
+    if (restoreSnap) {
+      if (!deskPhysics.userExplicitSnap && deskPhysics.hasPreEnableSnap) {
+        const prevSnap = deskPhysics.preEnableSnap;
+        deskPhysics.hasPreEnableSnap = false;
+        deskPhysics.preEnableSnap = undefined;
+        if (typeof state.setCanvasSnapEnabled === 'function') {
+          state.setCanvasSnapEnabled(prevSnap !== false, { persist: false });
+        } else {
+          state.canvasSnapEnabled = prevSnap;
+        }
+      } else {
+        deskPhysics.hasPreEnableSnap = false;
+        deskPhysics.preEnableSnap = undefined;
+      }
+      deskPhysicsRestoreSnapToggle();
+    }
+  }
   function deskPhysicsInstallCanvas(viewport, layer) {
     deskPhysics.viewport = viewport || null;
     deskPhysics.layer = layer || null;
-    if (deskPhysics.installed || !viewport || !layer) return;
+    if (!deskObjectPhysicsOn() || deskPhysics.installed || !viewport || !layer) return false;
     deskPhysics.installed = true;
     const cardOf = target => {
       const card = target?.closest?.('.egd-canvas-card') || null;
@@ -7129,21 +7247,54 @@
         deskPhysicsSyncRelations();
       }
     };
+    const onViewportLeave = () => {
+      if (!deskObjectPhysicsOn() || deskPhysics.hoveredId === null) return;
+      deskPhysics.hoveredId = null;
+      deskPhysicsSyncRelations();
+    };
+    const onContextMenu = () => {
+      if (!deskObjectPhysicsOn() || !deskPhysics.drag) return;
+      deskPhysicsEndDrag({ skipSettle: true });
+    };
+    const onKeyDown = ev => {
+      if (!deskObjectPhysicsOn() || !deskPhysics.drag) return;
+      if (ev?.key === 'Escape') deskPhysicsEndDrag({ skipSettle: true });
+    };
+    const onUnload = () => {
+      deskPhysics.enabled = false;
+      deskPhysicsTeardown({ restoreSnap: false });
+    };
     window.addEventListener('pointerdown', onPress, true);
     window.addEventListener('mousedown', onPress, true);
     window.addEventListener('pointermove', onMove, true);
     window.addEventListener('mousemove', onMove, true);
     for (const type of ['pointerup', 'pointercancel', 'mouseup']) window.addEventListener(type, deskPhysicsEndDrag, true);
     window.addEventListener('blur', deskPhysicsEndDrag);
+    window.addEventListener('contextmenu', onContextMenu, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('unload', onUnload, { once: true });
     layer.addEventListener('pointerover', onHover, true);
     layer.addEventListener('mouseover', onHover, true);
     layer.addEventListener('pointerout', onLeave, true);
     layer.addEventListener('mouseout', onLeave, true);
-    viewport.addEventListener('pointerleave', () => {
-      if (!deskObjectPhysicsOn() || deskPhysics.hoveredId === null) return;
-      deskPhysics.hoveredId = null;
-      deskPhysicsSyncRelations();
-    });
+    viewport.addEventListener('pointerleave', onViewportLeave);
+    deskPhysics.detachListeners = () => {
+      window.removeEventListener?.('pointerdown', onPress, true);
+      window.removeEventListener?.('mousedown', onPress, true);
+      window.removeEventListener?.('pointermove', onMove, true);
+      window.removeEventListener?.('mousemove', onMove, true);
+      for (const type of ['pointerup', 'pointercancel', 'mouseup']) window.removeEventListener?.(type, deskPhysicsEndDrag, true);
+      window.removeEventListener?.('blur', deskPhysicsEndDrag);
+      window.removeEventListener?.('contextmenu', onContextMenu, true);
+      window.removeEventListener?.('keydown', onKeyDown, true);
+      window.removeEventListener?.('unload', onUnload);
+      layer.removeEventListener?.('pointerover', onHover, true);
+      layer.removeEventListener?.('mouseover', onHover, true);
+      layer.removeEventListener?.('pointerout', onLeave, true);
+      layer.removeEventListener?.('mouseout', onLeave, true);
+      viewport.removeEventListener?.('pointerleave', onViewportLeave);
+    };
+    return true;
   }
   function bridgeDeskObjectPhysicsField(bridgeState) {
     try {
@@ -7152,16 +7303,17 @@
         deskPhysics.enabled = on;
         MemoLink.applyDeskObjectPhysicsClass(document.documentElement, on);
         if (on) {
+          if (deskPhysics.viewport && deskPhysics.layer) deskPhysicsInstallCanvas(deskPhysics.viewport, deskPhysics.layer);
           if (!deskPhysics.userExplicitSnap) {
+            deskPhysics.hasPreEnableSnap = true;
+            deskPhysics.preEnableSnap = state.canvasSnapEnabled;
             if (typeof state.setCanvasSnapEnabled === 'function') state.setCanvasSnapEnabled(false, { persist: false });
             else state.canvasSnapEnabled = false;
           }
           deskPhysicsAfterSyncSnapToggle(null);
           deskPhysicsScheduleRelations();
         } else {
-          deskPhysicsEndDrag();
-          deskPhysics.hoveredId = null;
-          deskPhysicsClearRelations({ immediate: true });
+          deskPhysicsTeardown({ restoreSnap: true });
         }
       }
     } catch {}
@@ -16250,17 +16402,13 @@
       setTimer: (fn, ms) => window.setTimeout(fn, ms),
       clearTimer: id => window.clearTimeout(id),
       face: (avatar, name) => codexMessageAvatarFace(avatar, name),
-      make: payload => {
-        const node = el('div', {
-          class: AgentOn.AGENT_ONSITE_CLASS,
-          role: 'status',
-          'aria-live': 'polite',
-          'aria-atomic': 'true',
-          data: { testid: 'card-agent-onsite' },
-        });
-        agentOnsiteRenderChildren(node, payload);
-        return node;
-      },
+      make: () => el('div', {
+        class: AgentOn.AGENT_ONSITE_CLASS,
+        role: 'status',
+        'aria-live': 'polite',
+        'aria-atomic': 'true',
+        data: { testid: 'card-agent-onsite' },
+      }),
       update: (node, payload) => {
         agentOnsiteRenderChildren(node, payload);
       },
@@ -16780,11 +16928,15 @@
     if (!ambientDeskChromeOn()) return;
     ambientChromeSyncState();
   }
-  function ambientChromeOnCardFocus(card) {
+  let ambientChromeLastInput = 'pointer';
+  function ambientChromeOnCardFocus(card, options = {}) {
     if (!ambientDeskChromeOn()) return;
+    const viaPointer = options.viaPointer !== undefined
+      ? options.viaPointer === true
+      : ambientChromeLastInput !== 'keyboard';
     try {
       const ae = document.activeElement;
-      if (ae?.closest?.(AMBIENT_CHROME_BAR_SELECTOR)) ae.blur?.();
+      if (viaPointer && ae?.closest?.(AMBIENT_CHROME_BAR_SELECTOR)) ae.blur?.();
     } catch { /* display only */ }
     ambientChromeEnsureCardClearance(card);
     ambientChromeSyncState();
@@ -16803,6 +16955,15 @@
   }
   function ambientChromeAttachListeners() {
     if (ambientChromeListeners) return;
+    ambientChromeLastInput = 'pointer';
+    const onPointerDown = () => {
+      ambientChromeLastInput = 'pointer';
+    };
+    const onKeyDown = (ev) => {
+      if (ev?.key && !['Shift', 'Control', 'Alt', 'Meta'].includes(ev.key)) {
+        ambientChromeLastInput = 'keyboard';
+      }
+    };
     const onFocusIn = (ev) => {
       if (!ambientDeskChromeOn()) return;
       const card = ev.target instanceof Element ? ev.target.closest('.egd-canvas-card:not(.egd-card-fullscreen)') : null;
@@ -16817,15 +16978,25 @@
       if (!ambientDeskChromeOn()) return;
       ambientChromeScheduleSync();
     };
+    const onUnload = () => {
+      ambientChromeDetachListeners();
+    };
     document.addEventListener('focusin', onFocusIn, true);
     document.addEventListener('focusout', onFocusOut, true);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('pointerup', onViewportSettle, { passive: true });
     window.addEventListener('wheel', onViewportSettle, { passive: true });
+    window.addEventListener('unload', onUnload, { once: true });
     ambientChromeListeners = () => {
       document.removeEventListener('focusin', onFocusIn, true);
       document.removeEventListener('focusout', onFocusOut, true);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('pointerup', onViewportSettle);
       window.removeEventListener('wheel', onViewportSettle);
+      window.removeEventListener('unload', onUnload);
+      ambientChromeLastInput = 'pointer';
     };
   }
   function ambientChromeDetachListeners() {
@@ -16929,6 +17100,12 @@
     delete entry.proxy.dataset.egdLandmarkAccent;
     delete entry.proxy.dataset.egdLandmarkTransition;
     delete entry._egdLandmarkSig;
+    if (entry._egdLandmarkAriaOverridden) {
+      if (typeof entry._egdLandmarkOrigAria === 'string') entry.proxy.setAttribute?.('aria-label', entry._egdLandmarkOrigAria);
+      else entry.proxy.removeAttribute?.('aria-label');
+      delete entry._egdLandmarkAriaOverridden;
+      delete entry._egdLandmarkOrigAria;
+    }
     zoomLandmarksTrackedEntries.delete(entry);
   }
   function zoomLandmarksResetHead(head) {
@@ -17000,9 +17177,14 @@
         return { role, text: body?.textContent || '' };
       });
     }
-    const activeId = state.codex?.activeThreadId;
+    const cardThreadId = card?.dataset?.threadId
+      || card?.querySelector?.('.egd-codex-messages, .egd-codex-input')?.dataset?.threadId
+      || null;
+    const isPrimaryChat = Boolean(card?.id && state.codex?.chatCardEntityId && card.id === state.codex.chatCardEntityId);
+    const targetThreadId = cardThreadId || (isPrimaryChat ? state.codex?.activeThreadId : null);
+    if (!targetThreadId) return [];
     const thread = Array.isArray(state.codex?.threads)
-      ? state.codex.threads.find(item => item?.id === activeId) : null;
+      ? state.codex.threads.find(item => item?.id === targetThreadId) : null;
     if (Array.isArray(thread?.messages)) {
       return thread.messages.slice(-8).map(msg => ({
         role: msg?.role === 'user' ? 'user' : 'assistant',
@@ -17085,7 +17267,9 @@
   async function zoomLandmarksCaptureBrowser(entry, { immediate = false } = {}) {
     if (!zoomContentLandmarksOn() || !entry?.card?.isConnected || entry.kind !== 'browser') return false;
     const card = entry.card;
-    if (card._browserState?.loading === true || zoomLandmarksInFlight.has(card.id)) return false;
+    if (card._browserState?.loading === true || zoomLandmarksInFlight.has(card.id)
+        || card.classList?.contains?.('egd-card-dragging')
+        || document.documentElement?.classList?.contains?.('egd-card-drag-active')) return false;
     const mask = zoomLandmarksMaskModule();
     const cache = zoomLandmarksThumbCache();
     if (!mask?.previewThumbnailPolicy || !cache) return false;
@@ -17399,9 +17583,16 @@
     try {
       const input = zoomLandmarksExtractInput(entry);
       const model = SurfaceState.buildCardLandmarkModel(input);
+      let layoutWidth = info.width;
+      let layoutHeight = info.height;
+      if (typeof looseGridUi !== 'undefined' && looseGridUi && info.level === 'outline' && !info.marker?.identity
+          && typeof LooseGrid?.looseTileRect === 'function' && Number.isFinite(info.width) && Number.isFinite(info.height)) {
+        const tile = LooseGrid.looseTileRect({ x: 0, y: 0, width: info.width, height: info.height });
+        if (tile) { layoutWidth = tile.width; layoutHeight = tile.height; }
+      }
       const layoutMode = SurfaceState.semanticLandmarkLayoutMode({
-        width: info.width,
-        height: info.height,
+        width: layoutWidth,
+        height: layoutHeight,
         level: info.level,
       });
       const sig = JSON.stringify([layoutMode, model]);
@@ -17411,6 +17602,20 @@
       entry.proxy.dataset.egdLandmarkSensitive = model.sensitive ? 'true' : 'false';
       if (model.kind === 'browser') entry.proxy.dataset.egdLandmarkAccent = String(model.accentSlot);
       else delete entry.proxy.dataset.egdLandmarkAccent;
+      if (model.kind === 'browser' && model.sensitive === true) {
+        const safeAria = model.host && model.host !== model.badgeText
+          ? `${model.host} \u00b7 ${model.badgeText}`
+          : `${model.kindLabel} \u00b7 ${model.badgeText}`;
+        const curAria = entry.proxy.getAttribute?.('aria-label') ?? null;
+        if (curAria !== safeAria) {
+          entry._egdLandmarkOrigAria = curAria;
+          entry.proxy.setAttribute?.('aria-label', safeAria);
+        }
+        entry._egdLandmarkAriaOverridden = true;
+      } else if (entry._egdLandmarkAriaOverridden) {
+        delete entry._egdLandmarkAriaOverridden;
+        delete entry._egdLandmarkOrigAria;
+      }
       zoomLandmarksTrackedEntries.add(entry);
       if (entry._egdLandmarkSig === sig) return true;
       entry._egdLandmarkSig = sig;
@@ -26797,6 +27002,7 @@
 
   function enterCardFullscreen(card) {
     if (!card || !card.isConnected) return;
+    if (typeof deskPhysicsEndDrag === 'function') deskPhysicsEndDrag({ skipSettle: true }); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (state.cardFullscreen && state.cardFullscreen.cardId !== card.id) {
       exitCardFullscreen();
     }
@@ -39738,6 +39944,7 @@
       if (!pageRoot) continue;
       if (theme) pageRoot.setAttribute(FirstRun.START_PAGE_THEME_ATTRIBUTE, theme);
       else pageRoot.removeAttribute(FirstRun.START_PAGE_THEME_ATTRIBUTE);
+      if (typeof syncDeskRevealStartPageMotion === 'function') syncDeskRevealStartPageMotion(pageRoot); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     }
   }
 

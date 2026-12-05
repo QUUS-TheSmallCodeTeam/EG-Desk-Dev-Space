@@ -371,15 +371,17 @@ test('runtime: flag on defaults snap false, applies drag lift/inert/no-select, S
   // Old snapshot restore with snap: true keeps free placement default
   assert.equal(h.state.setCanvasSnapEnabled(true, { persist: false }), false);
 
-  // Drag start on browser header: .egd-card-dragging + body inert (header NOT inert) + drag-active root
+  // Drag start on browser header: 0px press keeps body non-inert; after >=2px move, .egd-card-dragging + body inert (header NOT inert) + drag-active root
   h.windowObj.emit('pointerdown', { button: 0, isPrimary: true, target: h.browser.header, clientX: 100, clientY: 100 });
+  assert.equal(h.browser.card.classList.contains(MemoLink.DESK_CARD_DRAGGING_CLASS), false);
+  assert.equal(h.browser.body.inert, false);
+
+  // Move >=2px activates drag visuals/inert and triggers text-selection clear; Shift enables temporary snap without triggering panModifier
+  h.windowObj.emit('pointermove', { clientX: 140, clientY: 120, shiftKey: false, altKey: false });
   assert.equal(h.browser.card.classList.contains(MemoLink.DESK_CARD_DRAGGING_CLASS), true);
   assert.equal(h.rootEl.classList.contains(MemoLink.DESK_DRAG_ACTIVE_CLASS), true);
   assert.equal(h.browser.body.inert, true);
   assert.equal(h.browser.header.inert, false);
-
-  // Move triggers text-selection clear; Shift enables temporary snap without triggering panModifier
-  h.windowObj.emit('pointermove', { clientX: 140, clientY: 120, shiftKey: false, altKey: false });
   assert.equal(h.selectionCleared, 1);
   assert.equal(h.state.canvasSnapEnabled, false);
   assert.equal(h.api.deskPhysicsHandleShiftKey(true, { altKey: false }), true);
@@ -454,6 +456,7 @@ test('runtime: prefers-reduced-motion skips settle animation class and toggles r
   const h = createPhysicsHarness({ reducedMotion: true });
   h.api.bridgeDeskObjectPhysicsField({ capabilities: { deskObjectPhysics: true } });
   h.windowObj.emit('pointerdown', { button: 0, isPrimary: true, target: h.browser.header, clientX: 10, clientY: 10 });
+  h.windowObj.emit('pointermove', { clientX: 30, clientY: 30, shiftKey: false, altKey: false });
   h.windowObj.emit('pointerup', { button: 0 });
   assert.equal(h.browser.card.classList.contains(MemoLink.DESK_CARD_SETTLING_CLASS), false);
 
