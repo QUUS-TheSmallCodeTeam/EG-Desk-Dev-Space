@@ -16144,10 +16144,10 @@ test('Chat room rows are buttons a keyboard can reach and choose, with the open 
     const choice = { selectListRoom: id => calls.push(['selectListRoom', id]) };
     const api = compileFunction(['let focusOpenedRoom = false;',
       'const render = newInput => {', handoff, '};', opener, 'return { openRoomFromKeyboard, render, flag: () => focusOpenedRoom };'].join('\n'),
-    ['codexBridge', 'body', 'restoreChatFocus', 'focusState', 'choice'])(
+    ['codexBridge', 'body', 'restoreChatFocus', 'focusState', 'choice', 'codex', 'activeThread'])(
       { selectThread(id, options) { calls.push([id, options]); api.render(composer); } },
       { querySelector: selector => selector === '.egd-codex-conversation-back' ? back : null },
-      () => calls.push(['restore']), null, choice);
+      () => calls.push(['restore']), null, choice, {}, null);
     return { api, calls };
   };
   const composer = focusable('composer'), back = focusable('back');

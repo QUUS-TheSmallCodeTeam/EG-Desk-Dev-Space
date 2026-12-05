@@ -12320,8 +12320,9 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   }
 }
 .egd-ontology-mapv2 :is(button, [tabindex]):focus-visible {
+  --egd-focus-outline-offset: var(--egd-focus-outline-inset);
   outline: var(--egd-focus-outline);
-  outline-offset: var(--egd-focus-outline-inset);
+  outline-offset: var(--egd-focus-outline-offset);
 }
 @media (prefers-contrast: more) {
   .egd-ontology-mapv2 .egd-ontology-mapv2-mini-badge,
@@ -12348,8 +12349,9 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
     box-shadow: none;
   }
   .egd-ontology-mapv2 :is(button, [tabindex]):focus-visible {
+    --egd-focus-outline-offset: var(--egd-focus-outline-inset);
     outline: var(--egd-focus-outline);
-    outline-offset: var(--egd-focus-outline-inset);
+    outline-offset: var(--egd-focus-outline-offset);
   }
 }
 /* EGD-FLAG-END EGDESK_ONTOLOGY_MAP_V2 */
@@ -16107,8 +16109,9 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 
 :root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-panel:focus-visible {
+  --egd-focus-outline-offset: var(--egd-focus-outline-inset);
   outline: var(--egd-focus-outline);
-  outline-offset: var(--egd-focus-outline-inset);
+  outline-offset: var(--egd-focus-outline-offset);
 }
 
 @media (max-height: 520px) {
