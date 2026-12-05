@@ -19928,19 +19928,24 @@
   ]);
   const STATE_TOKEN_COPY = Object.freeze({});
   let stateTokenCap = false;
+  let stateTokenEverActive = false;
   let stateTokenLookObserver = null;
+  let stateTokenLastLook = null;
   let stateTokenUnloadBound = false;
 
   function stateTokenUnificationEnabled(bridgeState) {
     return bridgeState?.capabilities?.stateTokenUnification === true;
   }
-  function stateTokenUnificationOn() {
-    if (!stateTokenCap) return false;
+  function stateTokenReadLook() {
     try {
-      return designVirtualWatch?.isOn?.() === true;
+      return typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
     } catch {
       return false;
     }
+  }
+  function stateTokenUnificationOn() {
+    if (!stateTokenCap) return false;
+    return stateTokenReadLook();
   }
   function stateTokenSyncSurfaceAttrs(active) {
     for (const id of STATE_TOKEN_SURFACE_IDS) {
@@ -19967,17 +19972,30 @@
     } catch { /* display only */ }
   }
   function stateTokenSyncLookObserver(enabled) {
-    if (enabled && !stateTokenLookObserver && typeof MutationObserver === 'function') {
-      try {
-        stateTokenLookObserver = new MutationObserver(() => {
-          syncStateTokenUnificationActive();
-        });
-        stateTokenLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
-      } catch {
+    if (!enabled) {
+      if (stateTokenLookObserver) {
+        try { stateTokenLookObserver.disconnect(); } catch {}
         stateTokenLookObserver = null;
       }
-    } else if (!enabled && stateTokenLookObserver) {
-      try { stateTokenLookObserver.disconnect(); } catch {}
+      stateTokenLastLook = null;
+      return;
+    }
+    stateTokenLastLook = stateTokenReadLook();
+    stateTokenBindUnload();
+    if (stateTokenLookObserver) return;
+    const MO = typeof MutationObserver === 'function'
+      ? MutationObserver
+      : (typeof window !== 'undefined' ? window?.MutationObserver : null);
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      stateTokenLookObserver = new MO(() => {
+        const nextLook = stateTokenReadLook();
+        if (nextLook === stateTokenLastLook) return;
+        stateTokenLastLook = nextLook;
+        syncStateTokenUnificationActive();
+      });
+      stateTokenLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch {
       stateTokenLookObserver = null;
     }
   }
@@ -19993,10 +20011,14 @@
   }
   function syncStateTokenUnificationActive() {
     const active = stateTokenUnificationOn();
+    if (stateTokenLookObserver) stateTokenLastLook = stateTokenReadLook();
+    if (!active && !stateTokenEverActive) return;
     const root = document.documentElement;
+    if (!root) return;
     const hasClass = root.classList.contains(STATE_TOKEN_ROOT_CLASS);
     const hasAttr = root.getAttribute(STATE_TOKEN_ROOT_ATTR) === '1';
     if (active) {
+      stateTokenEverActive = true;
       try {
         stateTokenBindUnload();
         if (!hasClass) root.classList.add(STATE_TOKEN_ROOT_CLASS);
@@ -20021,9 +20043,10 @@
   }
   function bridgeStateTokenUnificationField(bridgeState) {
     const on = stateTokenUnificationEnabled(bridgeState);
+    const prev = stateTokenCap;
     stateTokenCap = on;
     stateTokenSyncLookObserver(on);
-    syncStateTokenUnificationActive();
+    if (on || prev || stateTokenEverActive) syncStateTokenUnificationActive();
     return on || state.codex?.stateTokenUnificationUi !== undefined ? { stateTokenUnificationUi: on } : {};
   }
   // EGD-DESIGN-V9-STATETOKEN-JS-END
@@ -22978,6 +23001,12 @@
     return zoomTileRailCraftMod;
   }
 
+  function zoomTileAndRailCraftEnabled(bridgeState) {
+    const mod = zoomTileRailCraftModule();
+    return typeof mod?.zoomTileAndRailCraftEnabled === 'function'
+      && mod.zoomTileAndRailCraftEnabled(bridgeState) === true;
+  }
+
   function zoomTileAndRailCraftOn() {
     return zoomTileRailCraftCap === true
       && typeof designVirtualWatch !== 'undefined'
@@ -23365,7 +23394,7 @@
   }
 
   function bridgeZoomTileAndRailCraftField(bridgeState) {
-    const on = bridgeState?.capabilities?.zoomTileAndRailCraft === true;
+    const on = zoomTileAndRailCraftEnabled(bridgeState);
     const prev = zoomTileRailCraftCap;
     zoomTileRailCraftCap = on;
     zoomTileRailCraftSyncLookObserver(on);
