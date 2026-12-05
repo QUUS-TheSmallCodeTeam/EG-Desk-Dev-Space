@@ -189,7 +189,7 @@ function findAll(root, pred, out = []) {
 }
 const byTest = (root, id) => findAll(root, n => n?.dataset?.testid === id);
 
-function createSurfaceRuntime({ surface = jsSrc, virtualOn = true, stateInit = null, resourceSnapshot = null, recoveryList = [] } = {}) {
+function createSurfaceRuntime({ drawerReuse = false, surface = jsSrc, virtualOn = true, stateInit = null, resourceSnapshot = null, recoveryList = [] } = {}) {
   const root = makeFakeEl('html');
   const railRight = makeFakeEl('div', { class: 'egd-rail-right' });
   const rail = makeFakeEl('div', { id: 'egd-desk-rail' }, railRight);
@@ -302,7 +302,9 @@ function createSurfaceRuntime({ surface = jsSrc, virtualOn = true, stateInit = n
       if (idx >= 0) winListeners.splice(idx, 1);
     },
   };
+  let nodesMade = 0;
   const el = (tag, props = {}, ...children) => {
+    nodesMade += 1 + children.flat().filter(child => typeof child === 'string').length;
     const n = makeFakeEl(tag, props, ...children);
     n._ownerDoc = document;
     return n;
@@ -320,7 +322,7 @@ function createSurfaceRuntime({ surface = jsSrc, virtualOn = true, stateInit = n
   const api = new Function(
     'ChromeUtils', 'state', 'document', 'window', 'el', 'designVirtualWatch', 'resourceGadget',
     'recoveryStore', 'deskHistory', 'progressiveDisclosureOnSignal', 'spawnOntologyMapCard',
-    'openDeskRecoveryEntry', 'TAG', 'console',
+    'openDeskRecoveryEntry', 'TAG', 'console', 'drawerReuseOn',
     `${block}
     return {
       UNIFIED_DEBUG_ROOT_CLASS,
@@ -338,11 +340,12 @@ function createSurfaceRuntime({ surface = jsSrc, virtualOn = true, stateInit = n
   )(
     ChromeUtils, state, document, windowObj, el, designVirtualWatch, resourceGadget,
     recoveryStore, deskHistory, progressiveDisclosureOnSignal, spawnOntologyMapCard,
-    openDeskRecoveryEntry, '[test]', console
+    openDeskRecoveryEntry, '[test]', console, () => drawerReuse
   );
 
   return {
     api, root, railRight, state, document, docListeners, winListeners, pdSignals,
+    nodesMade: () => nodesMade,
     getOntologySpawned: () => ontologySpawned,
     getRecoveryOpened: () => recoveryOpened,
     setLookOn: v => { lookOn = v; },
@@ -1162,4 +1165,28 @@ test('W11 diagnosticErrorText hardening leaves the pinned disabled drawer and br
       assert.equal(rt.document.getElementById('egd-unified-debug-drawer'), null);
     }
   } catch (error) { if (isGuardError(error)) return t.skip('git blocked by gate-d'); throw error; }
+});
+
+// Measure the real renderer, including the text children supplied to el().
+test('drawer reuse: warm diagnostics open-close creates no replacement nodes', t => {
+  const counts = [false, true].map(drawerReuse => {
+    const r = createSurfaceRuntime({ drawerReuse });
+    r.api.bridgeUnifiedDebugDrawerField({ capabilities: { unifiedDebugDrawer: true } });
+    const open = () => assert.equal(r.api.openUnifiedDebugDrawer({ tab: 'diagnostics' }), true);
+    open();
+    const first = r.document.getElementById('egd-unified-debug-drawer');
+    r.api.closeUnifiedDebugDrawer();
+    const start = r.nodesMade();
+    open();
+    const second = r.document.getElementById('egd-unified-debug-drawer');
+    assert.equal(first === second, drawerReuse);
+    r.api.closeUnifiedDebugDrawer();
+    const count = r.nodesMade() - start;
+    r.state.codex.bridgeFailures = 123;
+    open();
+    assert.notEqual(r.document.getElementById('egd-unified-debug-drawer'), second);
+    return count;
+  });
+  t.diagnostic('warm diagnostics nodes off/on: ' + counts.join('/'));
+  assert.ok(counts[0] > 0); assert.equal(counts[1], 0);
 });
