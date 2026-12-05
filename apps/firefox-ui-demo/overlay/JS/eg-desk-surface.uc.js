@@ -16608,7 +16608,7 @@
     delete state.agentOnsitePresence;
   }
   function agentOnsiteSyncUnload(enabled) {
-    if (typeof window?.addEventListener !== 'function') return;
+    if (typeof window === 'undefined' || typeof window?.addEventListener !== 'function') return;
     if (enabled) {
       if (agentOnsiteUnloadBound) return;
       agentOnsiteUnloadBound = true;
@@ -17260,7 +17260,7 @@
     ambientChromeDetachListeners();
   }
   function ambientChromeSyncUnload(enabled) {
-    if (typeof window?.addEventListener !== 'function') return;
+    if (typeof window === 'undefined' || typeof window?.addEventListener !== 'function') return;
     if (enabled) {
       if (ambientChromeUnloadBound) return;
       ambientChromeUnloadBound = true;
@@ -17672,7 +17672,7 @@
     delete state.zoomContentLandmarks;
   }
   function zoomLandmarksSyncUnload(enabled) {
-    if (typeof window?.addEventListener !== 'function') return;
+    if (typeof window === 'undefined' || typeof window?.addEventListener !== 'function') return;
     if (enabled) {
       if (zoomLandmarksUnloadBound) return;
       zoomLandmarksUnloadBound = true;
@@ -17792,7 +17792,7 @@
     }
   }
   function zoomLandmarksOnLocationChange(card, nextSpec = '') {
-    if (!zoomContentLandmarksOn() || !card?.isConnected) return;
+    if (!zoomContentLandmarksOn() || !card || card.isConnected === false) return;
     const id = card?.id;
     if (!id) return;
     zoomLandmarksNavGen.set(id, (zoomLandmarksNavGen.get(id) || 0) + 1);
@@ -40258,22 +40258,22 @@
     const browserLocationListener = {
       QueryInterface: ChromeUtils.generateQI(['nsIWebProgressListener', 'nsISupportsWeakReference']),
       onLocationChange(webProgress, _request, location) {
-        if (typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn() && !card.isConnected) return; // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         if (webProgress && webProgress.isTopLevel === false) return;
         reportBrowserLocation(location?.spec || '');
         enforceAgentNavigationGuard(location?.spec || '');
         // c35 (UX-6): a page popup's first navigation finished before the card's load events were listened to, so its address bar stayed 'about:blank'; the location change itself syncs it
         try { syncBrowserStateFromBrowser({ markDirtyOnLocationChange: true }); } catch {}
         if (typeof zoomLandmarksOnLocationChange === 'function') zoomLandmarksOnLocationChange(card, location?.spec || ''); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
+        if (typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn() && !card.isConnected) return; // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         // c36 (UX/security): a sign-in that finishes in a card whose CLI is gone lands on the loopback callback with the code in its address; a failed load keeps that address in about:neterror?u=.
         // The card goes blank and its history forgets the address.
         if (card._signinSessionId || signinGuardOn()) scrubCredentialPage(location?.spec || '');
       },
       onStateChange(webProgress, _request, stateFlags) {
-        if (typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn() && !card.isConnected) return; // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         if (webProgress && webProgress.isTopLevel === false) return;
         const flags = Ci.nsIWebProgressListener;
         if ((stateFlags & flags.STATE_STOP) && (stateFlags & flags.STATE_IS_WINDOW)) reportBrowserLoaded();
+        if (typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn() && !card.isConnected) return; // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         // c35 (UX-6): a popup is no longer shown as loading, and shows its real address and title, once its load stopped
         if ((stateFlags & flags.STATE_STOP) && (stateFlags & flags.STATE_IS_WINDOW)) { try { setBrowserLoading(false); syncBrowserStateFromBrowser({ markDirtyOnLocationChange: true }); } catch {} }
       },
