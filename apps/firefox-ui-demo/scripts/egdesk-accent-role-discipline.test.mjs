@@ -26,7 +26,7 @@ const REPO_ROOT = path.resolve(APP_DIR, '../..');
 const BASE_COMMIT = 'c4c5e2ab5ebc5e821f32bfed91caf5ea8ac9df43';
 const CANDIDATE_COMMIT = '011cd2ba94b199bc23ebc5e720526c69aac4aeb4';
 const FIX_BASE_COMMIT = '9bccfb4fb6212c1db91d5ac35013e6a3c0b93983';
-const FIX_CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const FIX_CANDIDATE_COMMIT = '9dad2e47c03cd0c712982d61dd1a9a37c649e65b';
 
 const JS_REL = 'overlay/JS/eg-desk-surface.uc.js';
 const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css';
