@@ -25,6 +25,8 @@ const APP_DIR = path.resolve(HERE, '..');
 const REPO_ROOT = path.resolve(APP_DIR, '../..');
 const BASE_COMMIT = 'c4c5e2ab5ebc5e821f32bfed91caf5ea8ac9df43';
 const CANDIDATE_COMMIT = '011cd2ba94b199bc23ebc5e720526c69aac4aeb4';
+const FIX_BASE_COMMIT = '9bccfb4fb6212c1db91d5ac35013e6a3c0b93983';
+const FIX_CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
 
 const JS_REL = 'overlay/JS/eg-desk-surface.uc.js';
 const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css';
@@ -182,6 +184,7 @@ function makeHarness(src, { lookOn = true, buttons = [] } = {}) {
       accentRoleDisciplineDecorateMemoAsk,
       syncAccentRoleDisciplineActive,
       bridgeAccentRoleDisciplineField,
+      decoratedCount: () => accentRoleDecoratedButtons.size,
     };`,
     ['document', 'window', 'designVirtualWatch', 'state'],
   );
@@ -359,6 +362,47 @@ test('runtime ON/OFF: activates with capability + look, decorates long memo ask 
   assert.deepEqual(btn.counts(), { reads: 0, writes: 0 });
 });
 
+test('review regressions (w-08): prunes detached buttons from Set, restores aria-label on empty text, and matches forced-colors box-shadow specificity', () => {
+  // Medium #4a: detached buttons (isConnected === false) are pruned so closed memo subtrees do not leak
+  const detachedButtons = Array.from({ length: 15 }, (_, i) => {
+    const b = makeFakeButton({ textContent: `Agent${i}에게 묻기` });
+    b.isConnected = true;
+    return b;
+  });
+  const liveBtn = makeFakeButton({ textContent: 'Codex에게 묻기' });
+  liveBtn.isConnected = true;
+  const h = makeHarness(CAND_JS, { lookOn: true, buttons: [] });
+  h.api.bridgeAccentRoleDisciplineField({ capabilities: { accentRoleDiscipline: true } });
+  for (const b of detachedButtons) h.api.accentRoleDisciplineDecorateMemoAsk(b);
+  assert.equal(h.api.decoratedCount(), 15);
+  for (const b of detachedButtons) b.isConnected = false;
+  h.api.accentRoleDisciplineDecorateMemoAsk(liveBtn);
+  assert.equal(h.api.decoratedCount(), 1, 'all 15 detached buttons pruned on decorate');
+
+  // Medium #4b: empty label restores original aria-label (or removes it when originally absent)
+  assert.equal(liveBtn.getAttribute('aria-label'), 'Codex에게 묻기');
+  liveBtn.textContent = '';
+  h.api.accentRoleDisciplineDecorateMemoAsk(liveBtn);
+  assert.equal(liveBtn.getAttribute('aria-label'), null, 'stale aria-label removed when text becomes empty');
+
+  const btnWithOrigAria = makeFakeButton({ textContent: 'Codex에게 묻기', ariaLabel: '메모 질문 보내기' });
+  btnWithOrigAria.isConnected = true;
+  h.api.accentRoleDisciplineDecorateMemoAsk(btnWithOrigAria);
+  assert.equal(btnWithOrigAria.getAttribute('aria-label'), 'Codex에게 묻기');
+  btnWithOrigAria.textContent = '   ';
+  h.api.accentRoleDisciplineDecorateMemoAsk(btnWithOrigAria);
+  assert.equal(btnWithOrigAria.getAttribute('aria-label'), '메모 질문 보내기', 'restores original aria-label when text becomes empty');
+
+  // Low #1: @media (forced-colors: active) selector specificity matches (1,5,0) type badge rules
+  const cssBlock = extractCssBlock(CAND_CSS);
+  const forcedStart = cssBlock.indexOf('@media (forced-colors: active)');
+  const forcedEnd = cssBlock.indexOf('@media (prefers-reduced-motion: reduce)', forcedStart);
+  assert.ok(forcedStart > 0 && forcedEnd > forcedStart);
+  const forcedBlock = cssBlock.slice(forcedStart, forcedEnd);
+  assert.match(forcedBlock, /\.egd-rail-search-type:is\([\s\S]*\.egd-rail-search-type-agenda[\s\S]*\.egd-rail-search-type-ask[\s\S]*\)/);
+  assert.match(forcedBlock, /box-shadow:\s*none;/);
+});
+
 // ---------------------------------------------------------------------------------------------------------------------
 // 4. Off-path byte-identity proof against B (git show, pinned commit SHAs only)
 // ---------------------------------------------------------------------------------------------------------------------
@@ -423,6 +467,37 @@ test('off path (runtime via git show): candidate with flag off produces byte-ide
     assert.deepEqual(candBtn.snapshot(), baseBtn.snapshot(), `scenario ${sc.label}`);
     assert.deepEqual(candBtn.counts(), { reads: 0, writes: 0 });
   }
+});
+
+test('review-fix off-path byte-identity via git show (FIX_BASE_COMMIT vs pinned FIX_CANDIDATE_COMMIT, EGUARD-safe)', needsGit, t => {
+  if (/^0+$/.test(FIX_CANDIDATE_COMMIT)) return t.skip('FIX_CANDIDATE_COMMIT pinned right after review-fix implementation commit');
+
+  const fixBaseJs = gitShow(FIX_BASE_COMMIT, JS_REL);
+  const fixCandJs = gitShow(FIX_CANDIDATE_COMMIT, JS_REL);
+  const stripJs = src => src
+    .replace(/  \/\/ EGD-DESIGN-V9-ACCENTROLE-JS-BEGIN[\s\S]*?\n  \/\/ EGD-DESIGN-V9-ACCENTROLE-JS-END/, '')
+    .replace(/  \/\/ EGD-DESIGN-V9-ZOOMRAILCLEARANCE-JS-BEGIN[\s\S]*?\n  \/\/ EGD-DESIGN-V9-ZOOMRAILCLEARANCE-JS-END/, '');
+  assert.equal(stripJs(fixCandJs), stripJs(fixBaseJs), 'eg-desk-surface.uc.js outside both V9 blocks === 9bccfb4f');
+
+  const fixBaseCss = gitShow(FIX_BASE_COMMIT, CSS_REL);
+  const fixCandCss = gitShow(FIX_CANDIDATE_COMMIT, CSS_REL);
+  const stripCss = src => src
+    .replace(/\/\* EGD-FLAG-BEGIN EGDESK_ACCENT_ROLE_DISCIPLINE \*\/[\s\S]*?\/\* EGD-FLAG-END EGDESK_ACCENT_ROLE_DISCIPLINE \*\//, '')
+    .replace(/\/\* EGD-FLAG-BEGIN EGDESK_ZOOM_RAIL_CARD_CLEARANCE \*\/[\s\S]*?\/\* EGD-FLAG-END EGDESK_ZOOM_RAIL_CARD_CLEARANCE \*\//, '');
+  assert.equal(stripCss(fixCandCss), stripCss(fixBaseCss), 'eg-desk-surface.uc.css outside both flag blocks === 9bccfb4f');
+
+  const candBtn = makeFakeButton({ textContent: 'Conversational Coding Agent에게 묻기' });
+  const beforeSnap = candBtn.snapshot();
+  const h = makeHarness(fixCandJs, { lookOn: true, buttons: [candBtn] });
+  assert.deepEqual(h.api.bridgeAccentRoleDisciplineField({ capabilities: {} }), {});
+  h.setLookDirect(false);
+  h.api.syncAccentRoleDisciplineActive();
+  h.setLookDirect(true);
+  h.api.syncAccentRoleDisciplineActive();
+  assert.equal(h.api.accentRoleDisciplineDecorateMemoAsk(candBtn), false);
+  assert.deepEqual(candBtn.snapshot(), beforeSnap);
+  assert.equal(h.counts().domReads, 0);
+  assert.equal(h.counts().domWrites, 0);
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -654,4 +729,18 @@ test('isolated browser: neutralizes search badges/hover, memo ask button/input l
     assert.notDeepEqual(parseAnyColor(hoverSnap.rowBg), parseAnyColor(hoverSnap.activeBg), `${theme} search result hover stays distinct from keyboard-active row`);
     await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
   }
+
+  // Low #1: forced-colors active drops inset box-shadow on type badges (specificity >= 1,5,0)
+  await call('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] });
+  const forcedShadows = await run(`(() => {
+    const cs = sel => getComputedStyle(document.querySelector(sel)).boxShadow;
+    return {
+      agenda: cs('.egd-rail-search-type-agenda'),
+      ask: cs('.egd-rail-search-type-ask'),
+      current: cs('.egd-rail-search-current'),
+    };
+  })()`);
+  assert.equal(forcedShadows.agenda, 'none', 'forced-colors clears agenda badge box-shadow');
+  assert.equal(forcedShadows.ask, 'none', 'forced-colors clears ask badge box-shadow');
+  assert.equal(forcedShadows.current, 'none', 'forced-colors clears current badge box-shadow');
 });

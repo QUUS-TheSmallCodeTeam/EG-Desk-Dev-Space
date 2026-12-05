@@ -24728,9 +24728,18 @@
     } catch { /* display only */ }
   }
 
+  function accentRoleDisciplinePruneDetached() {
+    for (const btn of [...accentRoleDecoratedButtons]) {
+      if (btn && btn.isConnected === false) {
+        accentRoleDecoratedButtons.delete(btn);
+      }
+    }
+  }
+
   function accentRoleDisciplineDecorateMemoAsk(askButton) {
     if (!askButton || !accentRoleDisciplineOn()) return false;
     try {
+      accentRoleDisciplinePruneDetached();
       if (!Object.prototype.hasOwnProperty.call(askButton, '_egdAccentOrigTitle')) {
         askButton._egdAccentOrigTitle = askButton.getAttribute?.('title') ?? null;
       }
@@ -24744,13 +24753,26 @@
         askButton.setAttribute?.('title', nextTitle);
       }
       const nextAria = ACCENT_ROLE_DISCIPLINE_COPY.memoAskSendAria(label);
-      if (nextAria && askButton.getAttribute?.('aria-label') !== nextAria) {
-        askButton.setAttribute?.('aria-label', nextAria);
+      if (nextAria) {
+        if (askButton.getAttribute?.('aria-label') !== nextAria) {
+          askButton.setAttribute?.('aria-label', nextAria);
+        }
+      } else if (Object.prototype.hasOwnProperty.call(askButton, '_egdAccentOrigAria')) {
+        const origAria = askButton._egdAccentOrigAria;
+        if (origAria === null) {
+          if (askButton.hasAttribute?.('aria-label')) askButton.removeAttribute?.('aria-label');
+        } else if (askButton.getAttribute?.('aria-label') !== origAria) {
+          askButton.setAttribute?.('aria-label', origAria);
+        }
       }
       if (askButton.dataset && askButton.dataset.egdAccentClipped !== '1') {
         askButton.dataset.egdAccentClipped = '1';
       }
-      accentRoleDecoratedButtons.add(askButton);
+      if (askButton.isConnected === false) {
+        accentRoleDecoratedButtons.delete(askButton);
+      } else {
+        accentRoleDecoratedButtons.add(askButton);
+      }
       return true;
     } catch {
       return false;
@@ -24817,6 +24839,7 @@
         if (root.getAttribute(ACCENT_ROLE_DISCIPLINE_ROOT_ATTR) !== '1') {
           root.setAttribute(ACCENT_ROLE_DISCIPLINE_ROOT_ATTR, '1');
         }
+        accentRoleDisciplinePruneDetached();
         for (const btn of document.querySelectorAll?.('.egd-memo-card .egd-memo-ask-send') || []) {
           accentRoleDisciplineDecorateMemoAsk(btn);
         }
@@ -24861,6 +24884,7 @@
   let zoomRailClearanceLookObserver = null;
   let zoomRailClearanceLastLook = null;
   let zoomRailClearanceMenuObserver = null;
+  let zoomRailClearanceBagAttrObserver = null;
   let zoomRailClearanceUnloadBound = false;
   let zoomRailClearanceBagEl = null;
   let zoomRailClearanceBagHandlers = null;
@@ -24894,21 +24918,6 @@
 
   function zoomRailClearanceReadHomeRect(bag) {
     if (!bag) return null;
-    const yieldedNow = bag.getAttribute?.(ZOOM_RAIL_CLEARANCE_RAIL_ATTR) === 'yield';
-    if (!yieldedNow) {
-      const r = bag.getBoundingClientRect?.();
-      if (r && r.width > 0 && r.height > 0) {
-        zoomRailClearanceHomeRect = {
-          left: r.left,
-          top: r.top,
-          width: r.width,
-          height: r.height,
-          right: r.left + r.width,
-          bottom: r.top + r.height,
-        };
-        return zoomRailClearanceHomeRect;
-      }
-    }
     if (Number.isFinite(bag.offsetWidth) && bag.offsetWidth > 0
         && Number.isFinite(bag.offsetHeight) && bag.offsetHeight > 0
         && Number.isFinite(bag.offsetLeft) && Number.isFinite(bag.offsetTop)
@@ -24922,6 +24931,28 @@
         bottom: bag.offsetTop + bag.offsetHeight,
       };
       return zoomRailClearanceHomeRect;
+    }
+    const yieldedNow = bag.getAttribute?.(ZOOM_RAIL_CLEARANCE_RAIL_ATTR) === 'yield';
+    let transformUntouched = true;
+    if (typeof window !== 'undefined' && typeof window?.getComputedStyle === 'function') {
+      try {
+        const tf = window.getComputedStyle(bag)?.transform;
+        if (tf && tf !== 'none') transformUntouched = false;
+      } catch {}
+    }
+    if (!yieldedNow && transformUntouched) {
+      const r = bag.getBoundingClientRect?.();
+      if (r && r.width > 0 && r.height > 0) {
+        zoomRailClearanceHomeRect = {
+          left: r.left,
+          top: r.top,
+          width: r.width,
+          height: r.height,
+          right: r.left + r.width,
+          bottom: r.top + r.height,
+        };
+        return zoomRailClearanceHomeRect;
+      }
     }
     if (zoomRailClearanceHomeRect) return zoomRailClearanceHomeRect;
     const raw = bag.getBoundingClientRect?.();
@@ -24949,11 +24980,15 @@
     const out = [];
     const seen = new Set();
     const list = entries || zoomRailClearanceLastEntries;
+    let sawEntryList = false;
     if (list && typeof list.values === 'function') {
       for (const entry of list.values()) {
+        sawEntryList = true;
         const card = entry?.card;
+        if (card?.id) seen.add(card.id);
         if (!card || card.isConnected === false || card.hidden || card.dataset?.closeState) continue;
         if (typeof isCardFullscreen === 'function' && isCardFullscreen(card)) continue;
+        if (entry.level === null || entry.authorVisible === false) continue;
         const level = entry.level || 'detail';
         let rect = null;
         if (level === 'detail') {
@@ -24970,15 +25005,15 @@
           else if (entry.rect && entry.rect.width > 0 && entry.rect.height > 0) rect = entry.rect;
         }
         if (!rect) continue;
-        if (card.id) seen.add(card.id);
         out.push({ id: card.id || `entry-${out.length}`, level, rect });
       }
     }
-    if (out.length === 0) {
+    if (!sawEntryList && out.length === 0) {
       const layer = document.getElementById?.('egd-canvas-layer');
       const cards = layer?.querySelectorAll?.('.egd-canvas-card') || [];
       for (const card of cards) {
         if (!card || card.isConnected === false || card.hidden || card.dataset?.closeState) continue;
+        if (card.style?.display === 'none' || card.style?.visibility === 'hidden' || card.style?.opacity === '0') continue;
         if (card.classList?.contains?.('egd-card-fullscreen')) continue;
         if (typeof isCardFullscreen === 'function' && isCardFullscreen(card)) continue;
         if (card.id && seen.has(card.id)) continue;
@@ -25017,6 +25052,10 @@
       for (const [type, fn] of zoomRailClearanceBagHandlers) {
         try { zoomRailClearanceBagEl.removeEventListener?.(type, fn); } catch {}
       }
+    }
+    if (zoomRailClearanceBagAttrObserver) {
+      try { zoomRailClearanceBagAttrObserver.disconnect(); } catch {}
+      zoomRailClearanceBagAttrObserver = null;
     }
     zoomRailClearanceBagEl = null;
     zoomRailClearanceBagHandlers = null;
@@ -25060,6 +25099,19 @@
     }
     zoomRailClearanceBagEl = bag;
     zoomRailClearanceBagHandlers = handlers;
+    const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
+    if (typeof MO === 'function') {
+      try {
+        zoomRailClearanceBagAttrObserver = new MO(() => {
+          if (zoomRailCardClearanceOn()) zoomRailCardClearanceSync();
+        });
+        zoomRailClearanceBagAttrObserver.observe(bag, {
+          attributes: true,
+          subtree: true,
+          attributeFilter: ['aria-expanded'],
+        });
+      } catch { zoomRailClearanceBagAttrObserver = null; }
+    }
   }
 
   function zoomRailClearanceSyncWindowListeners(enabled) {
@@ -25083,6 +25135,12 @@
         zoomRailClearanceDragging = false;
         zoomRailCardClearanceSync();
       };
+      const onWindowBlur = () => {
+        if (!zoomRailClearanceDragging && !zoomRailClearanceHovered) return;
+        zoomRailClearanceDragging = false;
+        zoomRailClearanceHovered = false;
+        zoomRailCardClearanceSync();
+      };
       const onResize = () => {
         zoomRailClearanceHomeRect = null;
         zoomRailCardClearanceSync();
@@ -25090,6 +25148,8 @@
       zoomRailClearanceWindowHandlers = [
         ['pointerup', onPointerUp],
         ['pointercancel', onPointerUp],
+        ['dragend', onPointerUp],
+        ['blur', onWindowBlur],
         ['resize', onResize],
       ];
       for (const [type, fn] of zoomRailClearanceWindowHandlers) {
