@@ -322,6 +322,7 @@ export function onsiteEdgeLabel(baseLabel, entry) {
 export const AGENT_ONSITE_EDGE_LAYOUT = Object.freeze({
   defaultOnsiteWidth: 144,
   defaultOnsiteHeight: 28,
+  defaultTopOnsiteHeight: 22,
   defaultRegularWidth: 22,
   defaultRegularHeight: 22,
   defaultMoreMinWidth: 32,
@@ -329,6 +330,7 @@ export const AGENT_ONSITE_EDGE_LAYOUT = Object.freeze({
   dotGap: 8,
   laneGap: 8,
   edgePad: 8,
+  topCardGap: 2,
 });
 
 function finiteRect(rect) {
@@ -344,16 +346,17 @@ function finiteRect(rect) {
 function estimateDotSize(dot, measured, isOnsite) {
   const mw = Number(measured?.width);
   const mh = Number(measured?.height);
+  const topOnsite = isOnsite && dot?.side === 'top';
   if (Number.isFinite(mw) && mw > 0 && Number.isFinite(mh) && mh > 0) {
     return {
       width: Math.max(isOnsite ? 28 : AGENT_ONSITE_EDGE_LAYOUT.defaultRegularWidth, Math.ceil(mw)),
-      height: Math.max(isOnsite ? 24 : AGENT_ONSITE_EDGE_LAYOUT.defaultRegularHeight, Math.ceil(mh)),
+      height: Math.max(topOnsite ? AGENT_ONSITE_EDGE_LAYOUT.defaultTopOnsiteHeight : (isOnsite ? 24 : AGENT_ONSITE_EDGE_LAYOUT.defaultRegularHeight), Math.ceil(mh)),
     };
   }
   if (isOnsite) {
     return {
       width: AGENT_ONSITE_EDGE_LAYOUT.defaultOnsiteWidth,
-      height: AGENT_ONSITE_EDGE_LAYOUT.defaultOnsiteHeight,
+      height: topOnsite ? AGENT_ONSITE_EDGE_LAYOUT.defaultTopOnsiteHeight : AGENT_ONSITE_EDGE_LAYOUT.defaultOnsiteHeight,
     };
   }
   if (dot?.type === 'more' || Number(dot?.count) > 1) {
@@ -485,10 +488,12 @@ export function layoutOnsiteEdgeDots(dots = [], {
   avoidLeft = [],
   avoidRight = [],
   avoidTop = [],
+  avoidCards = [],
   dockGap = AGENT_ONSITE_EDGE_LAYOUT.dockGap,
   dotGap = AGENT_ONSITE_EDGE_LAYOUT.dotGap,
   laneGap = AGENT_ONSITE_EDGE_LAYOUT.laneGap,
   edgePad = AGENT_ONSITE_EDGE_LAYOUT.edgePad,
+  topCardGap = AGENT_ONSITE_EDGE_LAYOUT.topCardGap,
 } = {}) {
   const list = Array.isArray(dots) ? dots : [];
   if (!list.length || typeof isOnsite !== 'function') return list;
@@ -501,6 +506,7 @@ export function layoutOnsiteEdgeDots(dots = [], {
   const leftBoxes = (Array.isArray(avoidLeft) ? avoidLeft : []).map(finiteRect).filter(Boolean);
   const rightBoxes = (Array.isArray(avoidRight) ? avoidRight : []).map(finiteRect).filter(Boolean);
   const topBoxes = (Array.isArray(avoidTop) ? avoidTop : []).map(finiteRect).filter(Boolean);
+  const cardBoxes = (Array.isArray(avoidCards) ? avoidCards : []).map(finiteRect).filter(Boolean);
 
   const entries = list.map((dot, index) => {
     const onsite = Boolean(dot && isOnsite(dot));
@@ -628,11 +634,14 @@ export function layoutOnsiteEdgeDots(dots = [], {
     }
   }
 
-  // 2. Top side: separate W4 pills and regular dots along x (or move W4 pills to inner lane if crowded)
+  // 2. Top side: separate W4 pills and regular dots along x (or move W4 pills to inner lane if crowded),
+  // and keep top W4 pills clear of visible card top borders whenever vertical gutter or horizontal space permits.
   const topEntries = bySide.get('top');
   const layoutTopEntries = (extraLo = -Infinity, extraHi = Infinity) => {
     if (!topEntries.length || !topEntries.some(e => e.onsite)) return;
-    const minTopY = Math.max(edgePad, topBoxes.length ? Math.max(...topBoxes.map(r => Math.ceil(r.bottom) + 6)) : edgePad);
+    const railBottom = topBoxes.length ? Math.max(...topBoxes.map(r => Math.ceil(r.bottom))) : 0;
+    const minTopY = Math.max(edgePad, railBottom ? railBottom + 6 : edgePad);
+    const tightTopY = Math.max(edgePad, railBottom ? railBottom + 1 : edgePad);
     for (const e of topEntries) {
       if (e.onsite && e.y < minTopY) e.y = minTopY;
     }
@@ -657,6 +666,108 @@ export function layoutOnsiteEdgeDots(dots = [], {
       const maxOnsH = Math.max(...ons.map(e => e.size.height));
       const laneY = Math.max(minTopY, Math.ceil(maxRegBottom + laneGap));
       packEntriesIntoLanes(ons, 'x', 'y', lo, hi, dotGap, laneY, maxOnsH + laneGap);
+    }
+
+    if (!cardBoxes.length) return;
+    const topPillRectAt = (x, y, size) => ({ left: x - size.width / 2, top: y, right: x + size.width / 2, bottom: y + size.height, width: size.width, height: size.height });
+    const hitsCards = (x, y, size) => {
+      const r = topPillRectAt(x, y, size);
+      return cardBoxes.filter(c => edgeRectsOverlapArea(r, c) > 0);
+    };
+    const hitsSibling = (entry, x, y) => {
+      const r = topPillRectAt(x, y, entry.size);
+      const padded = { left: r.left - dotGap, top: r.top, right: r.right + dotGap, bottom: r.bottom };
+      for (const other of topEntries) {
+        if (other === entry) continue;
+        const ro = onsiteEdgeDotRect(other, other.size, other.onsite);
+        if (edgeRectsOverlapArea(padded, ro) > 0) return true;
+      }
+      return false;
+    };
+    const findFreeX = (entry, y) => {
+      const blocked = [];
+      for (const c of cardBoxes) {
+        if (bandOverlaps(c, y, y + entry.size.height, true)) {
+          blocked.push([c.left - topCardGap, c.right + topCardGap]);
+        }
+      }
+      for (const other of topEntries) {
+        if (other === entry) continue;
+        const ro = onsiteEdgeDotRect(other, other.size, other.onsite);
+        if (bandOverlaps(ro, y, y + entry.size.height, true)) {
+          blocked.push([ro.left - dotGap, ro.right + dotGap]);
+        }
+      }
+      blocked.sort((a, b) => a[0] - b[0]);
+      const merged = [];
+      for (const seg of blocked) {
+        if (!merged.length || seg[0] > merged[merged.length - 1][1]) merged.push([...seg]);
+        else merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], seg[1]);
+      }
+      let cursor = lo;
+      let bestX = null;
+      let bestDist = Infinity;
+      const testSpan = (spanLo, spanHi) => {
+        const minCenter = Math.ceil(spanLo + entry.halfW);
+        const maxCenter = Math.floor(spanHi - entry.halfW);
+        if (maxCenter < minCenter) return;
+        const candX = Math.min(Math.max(entry.x, minCenter), maxCenter);
+        const dist = Math.abs(candX - entry.x);
+        if (dist < bestDist && hitsCards(candX, y, entry.size).length === 0 && !hitsSibling(entry, candX, y)) {
+          bestDist = dist;
+          bestX = candX;
+        }
+      };
+      for (const [bLo, bHi] of merged) {
+        if (bLo > cursor) testSpan(cursor, Math.min(bLo, hi));
+        cursor = Math.max(cursor, bHi);
+        if (cursor >= hi) break;
+      }
+      if (cursor < hi) testSpan(cursor, hi);
+      return bestX;
+    };
+
+    for (const e of sorted) {
+      if (!e.onsite) continue;
+      const hit = hitsCards(e.x, e.y, e.size);
+      if (!hit.length) continue;
+
+      // Pass A: fit vertically in the clear gutter between #egd-desk-rail and the card's top border.
+      if (hit.every(c => c.top > railBottom)) {
+        const minCardTop = Math.min(...hit.map(c => Math.floor(c.top)));
+        let candY = null;
+        if (minTopY + e.size.height <= minCardTop) {
+          candY = minTopY;
+        } else if (minCardTop - railBottom >= e.size.height + 1) {
+          candY = Math.min(
+            minCardTop - e.size.height,
+            Math.max(tightTopY, Math.floor(railBottom + (minCardTop - railBottom - e.size.height) / 2)),
+          );
+        }
+        if (candY !== null && hitsCards(e.x, candY, e.size).length === 0 && !hitsSibling(e, e.x, candY)) {
+          e.y = candY;
+          continue;
+        }
+      }
+
+      // Pass B: slide horizontally along the top edge to the nearest card-free slot.
+      let placedHorizontally = false;
+      for (const candY of minTopY === tightTopY ? [minTopY] : [minTopY, tightTopY]) {
+        const candX = findFreeX(e, candY);
+        if (candX !== null) {
+          e.x = candX;
+          e.y = candY;
+          placedHorizontally = true;
+          break;
+        }
+      }
+      if (placedHorizontally) continue;
+
+      // Pass C: card covers full width right up to the top rail -> tuck cleanly below the top rail.
+      const fallbackY = Math.max(edgePad, railBottom ? railBottom + 2 : edgePad);
+      if (fallbackY < e.y && !hitsSibling(e, e.x, fallbackY)) {
+        e.y = fallbackY;
+      }
     }
   };
   layoutTopEntries();

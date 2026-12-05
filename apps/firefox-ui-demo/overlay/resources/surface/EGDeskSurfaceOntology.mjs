@@ -678,6 +678,7 @@ export function createOntologyZone(deps) {
       const humanCard = stage.closest?.('.egd-ontology-card');
       if (humanCard) {
         humanCard.dataset.ontologyMapV2 = 'true';
+        humanCard.dataset.ontologyHumanMap = 'true';
         bindMapV2AutoReload(humanCard, v2);
       }
       const pendingConceptId = localState.pendingConceptId || null;
@@ -948,6 +949,9 @@ export function createOntologyZone(deps) {
         }
         return true;
       }
+    } else {
+      const offCard = stage.closest?.('.egd-ontology-card');
+      if (offCard?.dataset?.ontologyHumanMap !== undefined) delete offCard.dataset.ontologyHumanMap;
     }
     // EGD-DESIGN-V9-ONTOHUMANMAP-JS-END
     const prevWorld = stage.querySelectorAll?.('.egd-ontology-mapv2-world')?.[0] || null;
@@ -3326,6 +3330,7 @@ export function createOntologyZone(deps) {
       },
     });
     const card = deskWindow.root;
+    if (recordLinks?.humanMapOn?.() === true) card.dataset.ontologyHumanMap = 'true'; // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
     if (options?.reveal) revealPlacedCanvasCard(card, placement, options.reveal); else revealPlacedCanvasCard(card, placement);
     deskWindow.slots.identity.classList.add('egd-ontology-titlebar-identity');
     deskWindow.slots.identity.append(
