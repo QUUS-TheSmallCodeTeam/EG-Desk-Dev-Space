@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
-const base = '3752bbbd', candidate = '1a4548ba';
+const base = '3752bbbd', candidate = '90f83988';
 const surface = 'overlay/JS/eg-desk-surface.uc.js';
 const app = new URL('../', import.meta.url);
 const current = readFileSync(new URL(surface, app), 'utf8');
