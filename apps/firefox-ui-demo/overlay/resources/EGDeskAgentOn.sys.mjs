@@ -915,6 +915,14 @@ export function layoutOnsiteEdgeDots(dots = [], {
     const sideBlockDots = extraLo > -Infinity || extraHi < Infinity
       ? [...bySide.get('left'), ...bySide.get('right')]
       : untouchedSideDots();
+    const hitsCardsTop = (r, gap = 0) => {
+      const pad = Math.max(0, Number(gap) || 0);
+      if (pad <= 0) return hitsCardsRect(r);
+      return cardBoxes.filter(c => {
+        const padded = { left: c.left, top: c.top - pad, right: c.right, bottom: c.bottom };
+        return edgeRectsOverlapArea(r, padded) > 0;
+      });
+    };
     const hitsSiblingTop = (entry, x, y, size) => {
       const r = pillRectAt('top', x, y, size, true);
       if (hitsDotsPool(entry, r, topEntries, dotGap, 0)) return true;
@@ -922,10 +930,10 @@ export function layoutOnsiteEdgeDots(dots = [], {
       if (bottomEntries.length && hitsDotsPool(entry, r, bottomEntries, dotGap, dotGap)) return true;
       return false;
     };
-    const validTop = (entry, x, y, size) => {
+    const validTop = (entry, x, y, size, gap = 0) => {
       const r = pillRectAt('top', x, y, size, true);
       if (r.left < edgePad || r.right > vw - edgePad || r.top < flushTopY || r.bottom > vh - edgePad) return false;
-      if (hitsCardsRect(r).length > 0) return false;
+      if (hitsCardsTop(r, gap).length > 0) return false;
       if (hitsRectList(r, topBoxes, 0) || hitsRectList(r, leftBoxes, 0) || hitsRectList(r, rightBoxes, 0)) return false;
       if (hitsDockRect(r, dockGap)) return false;
       if (hitsSiblingTop(entry, x, y, size)) return false;
@@ -935,7 +943,7 @@ export function layoutOnsiteEdgeDots(dots = [], {
       const halfW = Math.ceil(size.width / 2);
       const blocked = [];
       for (const c of cardBoxes) {
-        if (bandOverlaps(c, y, y + size.height, true)) {
+        if (bandOverlaps(c, y, y + size.height + gap, true)) {
           blocked.push([c.left - gap, c.right + gap]);
         }
       }
@@ -952,18 +960,19 @@ export function layoutOnsiteEdgeDots(dots = [], {
           blocked.push([ro.left - dotGap, ro.right + dotGap]);
         }
       }
-      return findNearestFree1D(entry.x, halfW, spanLo, spanHi, blocked, candX => validTop(entry, candX, y, size));
+      return findNearestFree1D(entry.x, halfW, spanLo, spanHi, blocked, candX => validTop(entry, candX, y, size, gap));
     };
 
     const topCandYs = [...new Set([minTopY, tightTopY, flushTopY])];
-    const searchTopHoriz = (entry, size) => {
+    const topClearCandYs = [...new Set([minTopY, tightTopY])];
+    const searchTopHoriz = (entry, size, candYs = topCandYs) => {
       for (const gap of topCardGap > 0 ? [topCardGap, 0] : [0]) {
-        for (const candY of topCandYs) {
+        for (const candY of candYs) {
           const candX = findFreeX(entry, candY, size, lo, hi, gap);
           if (candX !== null) return { x: candX, y: candY };
         }
         // Widen to actual top-band horizontal bounds (uses open top-left/top-right margins above side rails).
-        for (const candY of topCandYs) {
+        for (const candY of candYs) {
           const wide = horizontalBoundsForBand(candY, candY + size.height);
           const wLo = Math.max(wide.lo, extraLo);
           const wHi = Math.min(wide.hi, extraHi);
@@ -977,33 +986,59 @@ export function layoutOnsiteEdgeDots(dots = [], {
 
     for (const e of sorted) {
       if (!e.onsite) continue;
-      const hit = hitsCardsRect(entryRect(e));
+      const hit = hitsCardsTop(entryRect(e), topCardGap);
       if (!hit.length) continue;
 
-      // Pass T1: fit vertically at normal height in the clear gutter between #egd-desk-rail and the card's top border.
+      // Pass T1: fit vertically at normal height in the clear gutter between #egd-desk-rail and the card's top border with topCardGap clearance.
       if (hit.every(c => c.top > railBottom)) {
         const minCardTop = Math.min(...hit.map(c => Math.floor(c.top)));
+        const clearanceTop = minCardTop - topCardGap;
         let candY = null;
-        if (minTopY + e.size.height <= minCardTop) {
+        if (minTopY + e.size.height <= clearanceTop) {
           candY = minTopY;
-        } else if (minCardTop - railBottom >= e.size.height + 1) {
+        } else if (clearanceTop - railBottom >= e.size.height + 1) {
           candY = Math.min(
-            minCardTop - e.size.height,
-            Math.max(tightTopY, Math.floor(railBottom + (minCardTop - railBottom - e.size.height) / 2)),
+            clearanceTop - e.size.height,
+            Math.max(tightTopY, Math.floor(railBottom + (clearanceTop - railBottom - e.size.height) / 2)),
           );
         }
-        if (candY !== null && validTop(e, e.x, candY, e.size)) {
+        if (candY !== null && validTop(e, e.x, candY, e.size, topCardGap)) {
           e.y = candY;
           continue;
         }
       }
 
-      // Pass T2: slide horizontally along the top edge to the nearest card-free slot at full width.
-      const horizFull = searchTopHoriz(e, e.size);
+      // Pass T2: slide horizontally along the top edge (keeping >= 1px rail clearance) to the nearest card-free slot at full width.
+      const horizFull = searchTopHoriz(e, e.size, topClearCandYs);
       if (horizFull) {
         e.x = horizFull.x;
         e.y = horizFull.y;
         continue;
+      }
+
+      // Pass T2b: if no horizontal slot exists, still prefer a 0px-overlap normal-height vertical gutter over flush-rail or shrinking.
+      if (hit.every(c => c.top > railBottom)) {
+        const minCardTop = Math.min(...hit.map(c => Math.floor(c.top)));
+        if (minCardTop - railBottom >= e.size.height + 1) {
+          const candY = Math.min(
+            minCardTop - e.size.height,
+            Math.max(tightTopY, Math.floor(railBottom + (minCardTop - railBottom - e.size.height) / 2)),
+          );
+          if (validTop(e, e.x, candY, e.size, 0)) {
+            e.y = candY;
+            continue;
+          }
+        }
+      }
+
+      // Pass T2c: allow flush-rail horizontal slide at full width before shrinking height.
+      if (flushTopY < tightTopY) {
+        const horizFlush = searchTopHoriz(e, e.size, [flushTopY]);
+        if (horizFlush) {
+          e.x = horizFlush.x;
+          e.y = horizFlush.y;
+          continue;
+        }
       }
 
       // Pass T3: tight vertical height in a narrow top gutter (e.g. 19px between rail=52 and card=71) keeping full agent name.
@@ -1021,7 +1056,7 @@ export function layoutOnsiteEdgeDots(dots = [], {
           } else {
             candY = flushTopY;
           }
-          if (validTop(e, e.x, candY, tightSize)) {
+          if (validTop(e, e.x, candY, tightSize, 0)) {
             applyFit(e, 'tight', tightSize);
             e.y = candY;
             continue;

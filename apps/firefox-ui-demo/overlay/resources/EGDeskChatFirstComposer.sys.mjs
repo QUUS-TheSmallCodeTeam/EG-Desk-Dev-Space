@@ -40,12 +40,45 @@ const ENGINE_ERROR_STATUSES = Object.freeze({
   warning: true,
   warn: true,
   offline: true,
+  disconnected: true,
+  decisionpending: true,
+  decision_pending: true,
   loginrequired: true,
   unauthenticated: true,
   signedout: true,
+  authfailed: true,
+  auth_failed: true,
+  permissiondenied: true,
+  permission_denied: true,
+  forbidden: true,
+  unauthorized: true,
+  expired: true,
   notinstalled: true,
   versionunsupported: true,
   disabled: true,
+});
+
+const AUTH_ACCESS_ERROR_STATES = Object.freeze({
+  authfailed: true,
+  auth_failed: true,
+  permissiondenied: true,
+  permission_denied: true,
+  loginrequired: true,
+  expired: true,
+  unauthorized: true,
+  forbidden: true,
+});
+
+const PROFILE_AUTH_ERROR_STATUSES = Object.freeze({
+  signedout: true,
+  error: true,
+  expired: true,
+  permissiondenied: true,
+  permission_denied: true,
+  unauthorized: true,
+  authfailed: true,
+  auth_failed: true,
+  loginrequired: true,
 });
 
 const NON_DEFAULT_PROJECT_SOURCES = Object.freeze({
@@ -92,9 +125,11 @@ export function chatFirstComposerEnabled(bridgeState) {
 }
 
 export function isEngineInP7ErrorState(thread, codex = null, readiness = null) {
-  if (readiness && typeof readiness === 'object' && readiness.ready === false) return true;
+  if (readiness && typeof readiness === 'object') {
+    if (readiness.ready === false || readiness.permissionDenied === true || readiness.disconnected === true) return true;
+  }
   const c = codex && typeof codex === 'object' ? codex : {};
-  if (Boolean(c.bridgeError)) return true;
+  if (Boolean(c.bridgeError) || c.permissionDenied === true) return true;
   const engines = Array.isArray(c.engines)
     ? c.engines
     : (c.engines && typeof c.engines === 'object' ? Object.values(c.engines) : []);
@@ -104,17 +139,21 @@ export function isEngineInP7ErrorState(thread, codex = null, readiness = null) {
     || 'codex';
   if (engineId === 'codex') {
     if (c.connected === false || Boolean(c.error)) return true;
-    if (c.authStatus && typeof c.authStatus === 'object' && c.authStatus.isLoggedIn === false) return true;
+    if (c.authStatus && typeof c.authStatus === 'object') {
+      if (c.authStatus.isLoggedIn === false) return true;
+      const accessState = String(c.authStatus.access?.state || '').trim().toLowerCase();
+      if (accessState && AUTH_ACCESS_ERROR_STATES[accessState] === true) return true;
+    }
   }
   const row = engines.find(item => item && item.id === engineId) || null;
   if (!row) return false;
-  if (row.statusReason || row.error) return true;
+  if (row.statusReason || row.error || row.permissionDenied === true || row.disconnected === true) return true;
   const status = String(row.status || '').trim().toLowerCase();
   if (status && ENGINE_ERROR_STATUSES[status] === true) return true;
   if (Array.isArray(row.profiles)) {
     const active = row.profiles.filter(p => p && p.active === true);
     if (active.some(p => p.auth && typeof p.auth === 'object'
-      && String(p.auth.status || '').trim().toLowerCase() === 'signedout')) {
+      && PROFILE_AUTH_ERROR_STATUSES[String(p.auth.status || '').trim().toLowerCase()] === true)) {
       return true;
     }
   }
@@ -133,7 +172,13 @@ function threadHasApprovalOrPermissionWait(thread, codex, waitingAskCount = 0) {
     const convId = thread?.conversationId || null;
     for (const run of Object.values(runsMap)) {
       if (!run || typeof run !== 'object') continue;
-      if (threadId && run.threadId && run.threadId !== threadId && (!convId || run.conversationId !== convId)) continue;
+      const runThreadId = run.localThreadId || run.clientThreadId || run.threadId || null;
+      const runConvId = run.conversationId || null;
+      if (threadId || convId) {
+        const matchesThread = Boolean(threadId && runThreadId && runThreadId === threadId);
+        const matchesConv = Boolean(convId && runConvId && runConvId === convId);
+        if (!matchesThread && !matchesConv && (runThreadId || runConvId)) continue;
+      }
       const st = String(run.status || '').trim().toLowerCase();
       if (APPROVAL_RUN_STATUSES[st] === true) return true;
       if (Array.isArray(run.approvals) && run.approvals.some(a => a && a.status === 'pending')) return true;

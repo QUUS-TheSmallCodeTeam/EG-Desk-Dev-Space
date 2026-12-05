@@ -538,6 +538,7 @@ export function createIdleBriefingFlowState() {
   return Object.freeze({
     status: 'idle',
     answerId: null,
+    jumpBackAnswerId: null,
     threadId: null,
     steps: Object.freeze([]),
     activeIndex: -1,
@@ -603,6 +604,7 @@ export function startBriefingFlow({
   const nextState = Object.freeze({
     status: glide ? 'gliding' : 'active',
     answerId: String(answerId || ''),
+    jumpBackAnswerId: String(answerId || '') || null,
     threadId: String(threadId || ''),
     steps: Object.freeze(list.slice()),
     activeIndex: idx,
@@ -717,6 +719,7 @@ export function interruptBriefingFlow(flowState, { reason = 'pointer' } = {}) {
       state: Object.freeze({
         ...createIdleBriefingFlowState(),
         originCamera: flowState.originCamera,
+        jumpBackAnswerId: flowState.answerId || flowState.jumpBackAnswerId || null,
         interruptedBy: 'escape',
         canJumpBack: Boolean(flowState.originCamera),
       }),
@@ -728,6 +731,7 @@ export function interruptBriefingFlow(flowState, { reason = 'pointer' } = {}) {
     state: Object.freeze({
       ...flowState,
       status: 'interrupted',
+      jumpBackAnswerId: flowState.answerId || flowState.jumpBackAnswerId || null,
       glide: null,
       annotations: Object.freeze([]),
       interruptedBy: String(reason || 'pointer'),

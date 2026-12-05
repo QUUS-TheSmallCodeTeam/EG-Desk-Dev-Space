@@ -75,11 +75,12 @@ export function classifyCalmPlaceholderState({
   needsLogin = false,
   bindingBlocked = false,
   projectBlock = false,
+  recoveryNeeded = false,
   empty = false,
 } = {}) {
-  // P7 & P14: factual failure, disconnect, auth, or permission issues are never shown as empty.
+  // P7 & P14: factual failure, disconnect, auth, permission, or recovery issues are never shown as empty.
   if (error || failed || unavailable || disconnected || permissionDenied
-      || authNeeded || needsLogin || bindingBlocked || projectBlock) {
+      || authNeeded || needsLogin || bindingBlocked || projectBlock || recoveryNeeded) {
     return 'error';
   }
   if (loading === true || connecting === true) return 'loading';
