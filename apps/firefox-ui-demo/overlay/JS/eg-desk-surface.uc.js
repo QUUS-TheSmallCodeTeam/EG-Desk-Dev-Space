@@ -16052,6 +16052,7 @@
         if (typeof syncZoomTileAndRailCraftActive === 'function') syncZoomTileAndRailCraftActive(); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
         if (typeof syncBoardSwitcherCalmActive === 'function') syncBoardSwitcherCalmActive(); // EGDESK_BOARD_SWITCHER_CALM (default off)
         if (typeof syncAccentRoleDisciplineActive === 'function') syncAccentRoleDisciplineActive(); // EGDESK_ACCENT_ROLE_DISCIPLINE (default off)
+        if (typeof syncZoomRailCardClearanceActive === 'function') syncZoomRailCardClearanceActive(); // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off)
       }
     } catch {}
     return {};
@@ -24442,6 +24443,429 @@
     return on || state.codex?.accentRoleDisciplineUi !== undefined ? { accentRoleDisciplineUi: on } : {};
   }
   // EGD-DESIGN-V9-ACCENTROLE-JS-END
+  // EGD-DESIGN-V9-ZOOMRAILCLEARANCE-JS-BEGIN (flag EGDESK_ZOOM_RAIL_CARD_CLEARANCE, capability zoomRailCardClearance, default off):
+  // At zoomed-out views (e.g. 35%), visually yields #egd-preset-bag when left-side cards (detail cards or
+  // landmark proxies) overlap it, without moving stored card coordinates (Desk Principle 4). Restores immediately
+  // on hover, keyboard focus, drag, or open menu. Reads look through designVirtualWatch?.isOn?.().
+  // zoomRailClearanceEverActive guarantees zero DOM reads or writes when the flag is off, including across
+  // designVirtual toggles.
+  const ZOOM_RAIL_CLEARANCE_ROOT_CLASS = SurfaceState?.ZOOM_RAIL_CARD_CLEARANCE_ROOT_CLASS || 'egd-zoom-rail-card-clearance';
+  const ZOOM_RAIL_CLEARANCE_ROOT_ATTR = SurfaceState?.ZOOM_RAIL_CARD_CLEARANCE_ROOT_ATTR || 'data-egd-zoom-rail-clearance';
+  const ZOOM_RAIL_CLEARANCE_RAIL_ATTR = SurfaceState?.ZOOM_RAIL_CARD_CLEARANCE_RAIL_ATTR || 'data-egd-zoom-rail-yield';
+  const ZOOM_RAIL_CLEARANCE_COPY = Object.freeze({});
+  let zoomRailClearanceCap = false;
+  let zoomRailClearanceEverActive = false;
+  let zoomRailClearanceLookObserver = null;
+  let zoomRailClearanceLastLook = null;
+  let zoomRailClearanceMenuObserver = null;
+  let zoomRailClearanceUnloadBound = false;
+  let zoomRailClearanceBagEl = null;
+  let zoomRailClearanceBagHandlers = null;
+  let zoomRailClearanceWindowHandlers = null;
+  let zoomRailClearanceHovered = false;
+  let zoomRailClearanceFocused = false;
+  let zoomRailClearanceDragging = false;
+  let zoomRailClearanceHomeRect = null;
+  let zoomRailClearanceLastShiftX = 0;
+  let zoomRailClearanceLastEntries = null;
+  let zoomRailClearanceLastClusterButtons = null;
+  let zoomRailClearanceLastState = null;
+
+  function zoomRailCardClearanceEnabled(bridgeState) {
+    return typeof SurfaceState?.zoomRailCardClearanceEnabled === 'function'
+      ? SurfaceState.zoomRailCardClearanceEnabled(bridgeState)
+      : bridgeState?.capabilities?.zoomRailCardClearance === true;
+  }
+
+  function zoomRailClearanceReadLook() {
+    try {
+      return typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function zoomRailCardClearanceOn() {
+    return zoomRailClearanceCap === true && zoomRailClearanceReadLook();
+  }
+
+  function zoomRailClearanceReadHomeRect(bag) {
+    if (!bag) return null;
+    const yieldedNow = bag.getAttribute?.(ZOOM_RAIL_CLEARANCE_RAIL_ATTR) === 'yield';
+    if (!yieldedNow) {
+      const r = bag.getBoundingClientRect?.();
+      if (r && r.width > 0 && r.height > 0) {
+        zoomRailClearanceHomeRect = {
+          left: r.left,
+          top: r.top,
+          width: r.width,
+          height: r.height,
+          right: r.left + r.width,
+          bottom: r.top + r.height,
+        };
+        return zoomRailClearanceHomeRect;
+      }
+    }
+    if (Number.isFinite(bag.offsetWidth) && bag.offsetWidth > 0
+        && Number.isFinite(bag.offsetHeight) && bag.offsetHeight > 0
+        && Number.isFinite(bag.offsetLeft) && Number.isFinite(bag.offsetTop)
+        && (bag.offsetLeft > 0 || bag.offsetTop > 0)) {
+      zoomRailClearanceHomeRect = {
+        left: bag.offsetLeft,
+        top: bag.offsetTop,
+        width: bag.offsetWidth,
+        height: bag.offsetHeight,
+        right: bag.offsetLeft + bag.offsetWidth,
+        bottom: bag.offsetTop + bag.offsetHeight,
+      };
+      return zoomRailClearanceHomeRect;
+    }
+    if (zoomRailClearanceHomeRect) return zoomRailClearanceHomeRect;
+    const raw = bag.getBoundingClientRect?.();
+    if (!raw || !(raw.width > 0 && raw.height > 0)) return null;
+    const left = raw.left - zoomRailClearanceLastShiftX;
+    return {
+      left,
+      top: raw.top,
+      width: raw.width,
+      height: raw.height,
+      right: left + raw.width,
+      bottom: raw.top + raw.height,
+    };
+  }
+
+  function zoomRailClearanceIsMenuOpen(bag) {
+    const switcher = document.getElementById?.('egd-agenda-switcher');
+    if (switcher && !switcher.hidden && switcher.getAttribute?.('aria-hidden') !== 'true') return true;
+    if (state.agenda?.switcherOpen === true) return true;
+    if (bag?.querySelector?.('[aria-expanded="true"]')) return true;
+    return false;
+  }
+
+  function zoomRailClearanceCollectCardRects(entries, clusterButtons) {
+    const out = [];
+    const seen = new Set();
+    const list = entries || zoomRailClearanceLastEntries;
+    if (list && typeof list.values === 'function') {
+      for (const entry of list.values()) {
+        const card = entry?.card;
+        if (!card || card.isConnected === false || card.hidden || card.dataset?.closeState) continue;
+        if (typeof isCardFullscreen === 'function' && isCardFullscreen(card)) continue;
+        const level = entry.level || 'detail';
+        let rect = null;
+        if (level === 'detail') {
+          if (entry.rect && entry.rect.width > 0 && entry.rect.height > 0) {
+            rect = entry.rect;
+          } else {
+            const r = card.getBoundingClientRect?.();
+            if (r && r.width > 0 && r.height > 0) rect = r;
+          }
+        } else {
+          if (entry.inView === false || entry.proxy?.hidden) continue;
+          const pr = entry.proxy?.getBoundingClientRect?.();
+          if (pr && pr.width > 0 && pr.height > 0) rect = pr;
+          else if (entry.rect && entry.rect.width > 0 && entry.rect.height > 0) rect = entry.rect;
+        }
+        if (!rect) continue;
+        if (card.id) seen.add(card.id);
+        out.push({ id: card.id || `entry-${out.length}`, level, rect });
+      }
+    }
+    if (out.length === 0) {
+      const layer = document.getElementById?.('egd-canvas-layer');
+      const cards = layer?.querySelectorAll?.('.egd-canvas-card') || [];
+      for (const card of cards) {
+        if (!card || card.isConnected === false || card.hidden || card.dataset?.closeState) continue;
+        if (card.classList?.contains?.('egd-card-fullscreen')) continue;
+        if (typeof isCardFullscreen === 'function' && isCardFullscreen(card)) continue;
+        if (card.id && seen.has(card.id)) continue;
+        const r = card.getBoundingClientRect?.();
+        if (r && r.width > 0 && r.height > 0) {
+          out.push({ id: card.id || `card-${out.length}`, level: card.dataset?.egdSemanticLevel || 'detail', rect: r });
+        }
+      }
+    }
+    const clusters = clusterButtons || zoomRailClearanceLastClusterButtons;
+    if (clusters && typeof clusters.values === 'function') {
+      for (const button of clusters.values()) {
+        if (!button || button.hidden) continue;
+        const r = button.getBoundingClientRect?.();
+        if (r && r.width > 0 && r.height > 0) {
+          out.push({ id: `cluster:${button.dataset?.memberIds || out.length}`, level: 'marker', rect: r });
+        }
+      }
+    }
+    return out;
+  }
+
+  function zoomRailClearanceResetRail() {
+    const bag = zoomRailClearanceBagEl || document.getElementById?.('egd-preset-bag');
+    if (bag) {
+      if (bag.hasAttribute?.(ZOOM_RAIL_CLEARANCE_RAIL_ATTR)) bag.removeAttribute(ZOOM_RAIL_CLEARANCE_RAIL_ATTR);
+      bag.style?.removeProperty?.('--egd-zoom-rail-shift-x');
+    }
+    zoomRailClearanceLastShiftX = 0;
+    zoomRailClearanceHomeRect = null;
+    zoomRailClearanceLastState = null;
+  }
+
+  function zoomRailClearanceDetachBagListeners() {
+    if (zoomRailClearanceBagEl && zoomRailClearanceBagHandlers) {
+      for (const [type, fn] of zoomRailClearanceBagHandlers) {
+        try { zoomRailClearanceBagEl.removeEventListener?.(type, fn); } catch {}
+      }
+    }
+    zoomRailClearanceBagEl = null;
+    zoomRailClearanceBagHandlers = null;
+  }
+
+  function zoomRailClearanceBindBagListeners(bag) {
+    if (!bag || typeof bag.addEventListener !== 'function') return;
+    if (zoomRailClearanceBagEl === bag && zoomRailClearanceBagHandlers) return;
+    zoomRailClearanceDetachBagListeners();
+    const onEnter = () => { zoomRailClearanceHovered = true; zoomRailCardClearanceSync(); };
+    const onLeave = () => { zoomRailClearanceHovered = false; zoomRailCardClearanceSync(); };
+    const onFocusIn = () => { zoomRailClearanceFocused = true; zoomRailCardClearanceSync(); };
+    const onFocusOut = (ev) => {
+      const next = ev?.relatedTarget;
+      zoomRailClearanceFocused = Boolean(next && typeof bag.contains === 'function' && bag.contains(next));
+      zoomRailCardClearanceSync({ fromFocusOut: true });
+    };
+    const onPointerDown = () => { zoomRailClearanceDragging = true; zoomRailCardClearanceSync(); };
+    const onDragEnter = () => { zoomRailClearanceDragging = true; zoomRailCardClearanceSync(); };
+    const onDragLeave = (ev) => {
+      const next = ev?.relatedTarget;
+      if (!next || !(typeof bag.contains === 'function' && bag.contains(next))) {
+        zoomRailClearanceDragging = false;
+        zoomRailCardClearanceSync();
+      }
+    };
+    const onDrop = () => { zoomRailClearanceDragging = false; zoomRailCardClearanceSync(); };
+    const handlers = [
+      ['pointerenter', onEnter],
+      ['pointerleave', onLeave],
+      ['focusin', onFocusIn],
+      ['focusout', onFocusOut],
+      ['pointerdown', onPointerDown],
+      ['dragenter', onDragEnter],
+      ['dragover', onDragEnter],
+      ['dragleave', onDragLeave],
+      ['drop', onDrop],
+    ];
+    for (const [type, fn] of handlers) {
+      try { bag.addEventListener(type, fn); } catch {}
+    }
+    zoomRailClearanceBagEl = bag;
+    zoomRailClearanceBagHandlers = handlers;
+  }
+
+  function zoomRailClearanceSyncWindowListeners(enabled) {
+    if (!enabled) {
+      if (zoomRailClearanceWindowHandlers && typeof window !== 'undefined') {
+        for (const [type, fn] of zoomRailClearanceWindowHandlers) {
+          try { window.removeEventListener?.(type, fn); } catch {}
+        }
+      }
+      zoomRailClearanceWindowHandlers = null;
+      if (zoomRailClearanceMenuObserver) {
+        try { zoomRailClearanceMenuObserver.disconnect(); } catch {}
+        zoomRailClearanceMenuObserver = null;
+      }
+      zoomRailClearanceDetachBagListeners();
+      return;
+    }
+    if (!zoomRailClearanceWindowHandlers && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      const onPointerUp = () => {
+        if (!zoomRailClearanceDragging) return;
+        zoomRailClearanceDragging = false;
+        zoomRailCardClearanceSync();
+      };
+      const onResize = () => {
+        zoomRailClearanceHomeRect = null;
+        zoomRailCardClearanceSync();
+      };
+      zoomRailClearanceWindowHandlers = [
+        ['pointerup', onPointerUp],
+        ['pointercancel', onPointerUp],
+        ['resize', onResize],
+      ];
+      for (const [type, fn] of zoomRailClearanceWindowHandlers) {
+        try { window.addEventListener(type, fn); } catch {}
+      }
+    }
+    const bag = document.getElementById?.('egd-preset-bag');
+    if (bag) zoomRailClearanceBindBagListeners(bag);
+    if (!zoomRailClearanceMenuObserver) {
+      const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
+      if (typeof MO === 'function' && document?.documentElement) {
+        try {
+          zoomRailClearanceMenuObserver = new MO(() => {
+            if (zoomRailCardClearanceOn()) zoomRailCardClearanceSync();
+          });
+          zoomRailClearanceMenuObserver.observe(document.documentElement, { childList: true });
+        } catch { zoomRailClearanceMenuObserver = null; }
+      }
+    }
+  }
+
+  function zoomRailCardClearanceSync(info = {}) {
+    if (!zoomRailCardClearanceOn()) {
+      if (zoomRailClearanceEverActive) zoomRailClearanceResetRail();
+      return null;
+    }
+    if (info && info.entries) zoomRailClearanceLastEntries = info.entries;
+    if (info && info.clusterButtons) zoomRailClearanceLastClusterButtons = info.clusterButtons;
+    try {
+      const bag = document.getElementById?.('egd-preset-bag');
+      if (!bag) {
+        zoomRailClearanceLastState = null;
+        return null;
+      }
+      zoomRailClearanceBindBagListeners(bag);
+      const root = document.documentElement;
+      const zoom = Number.isFinite(info?.zoom) ? info.zoom : state.zoom;
+      const fullscreen = Boolean(
+        state.cardFullscreen
+        || root?.classList?.contains?.('egd-browser-fullscreen-active')
+        || root?.classList?.contains?.('egd-card-focus-active')
+        || root?.classList?.contains?.('egd-initial-browser-focus'),
+      );
+      const activeEl = info?.fromFocusOut ? null : document.activeElement;
+      const focusedNow = zoomRailClearanceFocused || Boolean(activeEl && typeof bag.contains === 'function' && bag.contains(activeEl));
+      const hoveredNow = zoomRailClearanceHovered || (typeof bag.matches === 'function' && (() => { try { return bag.matches(':hover'); } catch { return false; } })());
+      const menuOpenNow = zoomRailClearanceIsMenuOpen(bag);
+      const railRect = zoomRailClearanceReadHomeRect(bag);
+      const cardRects = zoomRailClearanceCollectCardRects(info?.entries, info?.clusterButtons);
+      const result = SurfaceState.computeZoomRailCardClearanceState({
+        zoom,
+        railRect,
+        cardRects,
+        hovered: hoveredNow,
+        focused: focusedNow,
+        dragging: zoomRailClearanceDragging,
+        menuOpen: menuOpenNow,
+        fullscreen,
+      });
+      zoomRailClearanceLastState = result;
+      if (result.yielded) {
+        if (bag.getAttribute?.(ZOOM_RAIL_CLEARANCE_RAIL_ATTR) !== 'yield') {
+          bag.setAttribute?.(ZOOM_RAIL_CLEARANCE_RAIL_ATTR, 'yield');
+        }
+        const shiftVal = `${result.shiftX}px`;
+        if (bag.style?.getPropertyValue?.('--egd-zoom-rail-shift-x') !== shiftVal) {
+          bag.style?.setProperty?.('--egd-zoom-rail-shift-x', shiftVal);
+        }
+        zoomRailClearanceLastShiftX = result.shiftX;
+      } else if (result.state === 'restored') {
+        if (bag.getAttribute?.(ZOOM_RAIL_CLEARANCE_RAIL_ATTR) !== 'restored') {
+          bag.setAttribute?.(ZOOM_RAIL_CLEARANCE_RAIL_ATTR, 'restored');
+        }
+        if (bag.style?.getPropertyValue?.('--egd-zoom-rail-shift-x') !== '0px') {
+          bag.style?.setProperty?.('--egd-zoom-rail-shift-x', '0px');
+        }
+        zoomRailClearanceLastShiftX = 0;
+      } else {
+        if (bag.hasAttribute?.(ZOOM_RAIL_CLEARANCE_RAIL_ATTR)) {
+          bag.removeAttribute(ZOOM_RAIL_CLEARANCE_RAIL_ATTR);
+        }
+        bag.style?.removeProperty?.('--egd-zoom-rail-shift-x');
+        zoomRailClearanceLastShiftX = 0;
+      }
+      return result;
+    } catch { return null; /* display only */ }
+  }
+
+  function zoomRailClearanceOnUnload() {
+    zoomRailClearanceUnloadBound = false;
+    zoomRailClearanceCap = false;
+    zoomRailClearanceSyncLookObserver(false);
+    zoomRailClearanceSyncWindowListeners(false);
+  }
+
+  function zoomRailClearanceSyncLookObserver(enabled) {
+    if (!enabled) {
+      if (zoomRailClearanceLookObserver) {
+        try { zoomRailClearanceLookObserver.disconnect(); } catch {}
+        zoomRailClearanceLookObserver = null;
+      }
+      zoomRailClearanceLastLook = null;
+      if (zoomRailClearanceUnloadBound) {
+        zoomRailClearanceUnloadBound = false;
+        try { window.removeEventListener?.('unload', zoomRailClearanceOnUnload); } catch { /* display only */ }
+      }
+      return;
+    }
+    zoomRailClearanceLastLook = zoomRailClearanceReadLook();
+    if (!zoomRailClearanceUnloadBound && typeof window?.addEventListener === 'function') {
+      try {
+        window.addEventListener('unload', zoomRailClearanceOnUnload, { once: true });
+        zoomRailClearanceUnloadBound = true;
+      } catch { /* display only */ }
+    }
+    if (zoomRailClearanceLookObserver) return;
+    const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      zoomRailClearanceLookObserver = new MO(() => {
+        const nextLook = zoomRailClearanceReadLook();
+        if (nextLook === zoomRailClearanceLastLook) return;
+        zoomRailClearanceLastLook = nextLook;
+        syncZoomRailCardClearanceActive();
+      });
+      zoomRailClearanceLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch { zoomRailClearanceLookObserver = null; }
+  }
+
+  function syncZoomRailCardClearanceActive() {
+    const active = zoomRailCardClearanceOn();
+    if (zoomRailClearanceLookObserver) zoomRailClearanceLastLook = zoomRailClearanceReadLook();
+    // Off and never on: zero DOM reads or mutations (including across designVirtual toggles).
+    if (!active && !zoomRailClearanceEverActive) return active;
+    const root = document.documentElement;
+    if (!root) return active;
+    try {
+      if (active) {
+        zoomRailClearanceEverActive = true;
+        if (!root.classList.contains(ZOOM_RAIL_CLEARANCE_ROOT_CLASS)) root.classList.add(ZOOM_RAIL_CLEARANCE_ROOT_CLASS);
+        if (root.getAttribute(ZOOM_RAIL_CLEARANCE_ROOT_ATTR) !== '1') root.setAttribute(ZOOM_RAIL_CLEARANCE_ROOT_ATTR, '1');
+        zoomRailClearanceSyncWindowListeners(true);
+        state.zoomRailCardClearance = {
+          isOn: zoomRailCardClearanceOn,
+          sync: info => zoomRailCardClearanceSync(info),
+          lastState: () => zoomRailClearanceLastState,
+          copy: ZOOM_RAIL_CLEARANCE_COPY,
+        };
+        zoomRailCardClearanceSync();
+      } else {
+        root.classList.remove(ZOOM_RAIL_CLEARANCE_ROOT_CLASS);
+        root.removeAttribute(ZOOM_RAIL_CLEARANCE_ROOT_ATTR);
+        zoomRailClearanceSyncWindowListeners(false);
+        zoomRailClearanceResetRail();
+        zoomRailClearanceHovered = false;
+        zoomRailClearanceFocused = false;
+        zoomRailClearanceDragging = false;
+        zoomRailClearanceLastEntries = null;
+        zoomRailClearanceLastClusterButtons = null;
+        delete state.zoomRailCardClearance;
+        zoomRailClearanceEverActive = false;
+      }
+    } catch { /* display only */ }
+    return active;
+  }
+
+  function bridgeZoomRailCardClearanceField(bridgeState) {
+    const on = zoomRailCardClearanceEnabled(bridgeState);
+    const prev = zoomRailClearanceCap;
+    zoomRailClearanceCap = on;
+    if (on || prev) {
+      zoomRailClearanceSyncLookObserver(on);
+      syncZoomRailCardClearanceActive();
+    } else if (zoomRailClearanceEverActive) {
+      syncZoomRailCardClearanceActive();
+    }
+    return on || state.codex?.zoomRailCardClearanceUi !== undefined ? { zoomRailCardClearanceUi: on } : {};
+  }
+  // EGD-DESIGN-V9-ZOOMRAILCLEARANCE-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -29503,6 +29927,7 @@
           ...(typeof bridgeZoomTileAndRailCraftField === 'function' ? bridgeZoomTileAndRailCraftField(bridgeState) : {}), // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off): no key
           ...(typeof bridgeBoardSwitcherCalmField === 'function' ? bridgeBoardSwitcherCalmField(bridgeState) : {}), // EGDESK_BOARD_SWITCHER_CALM (default off): no key
           ...(typeof bridgeAccentRoleDisciplineField === 'function' ? bridgeAccentRoleDisciplineField(bridgeState) : {}), // EGDESK_ACCENT_ROLE_DISCIPLINE (default off): no key
+          ...(typeof bridgeZoomRailCardClearanceField === 'function' ? bridgeZoomRailCardClearanceField(bridgeState) : {}), // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -32090,6 +32515,7 @@
           ...(typeof bridgeZoomTileAndRailCraftField === 'function' ? bridgeZoomTileAndRailCraftField(bridgeState) : {}), // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off): no key
           ...(typeof bridgeBoardSwitcherCalmField === 'function' ? bridgeBoardSwitcherCalmField(bridgeState) : {}), // EGDESK_BOARD_SWITCHER_CALM (default off): no key
           ...(typeof bridgeAccentRoleDisciplineField === 'function' ? bridgeAccentRoleDisciplineField(bridgeState) : {}), // EGDESK_ACCENT_ROLE_DISCIPLINE (default off): no key
+          ...(typeof bridgeZoomRailCardClearanceField === 'function' ? bridgeZoomRailCardClearanceField(bridgeState) : {}), // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -43548,6 +43974,7 @@
       }
       if (typeof zoomLandmarksResolveOverlaps === 'function') zoomLandmarksResolveOverlaps({ entries, clusterButtons, layer, pan, zoom, place, markerSize, coarse, briefingMarkers }); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
       if (typeof focusViewQuietChromeResolveBoardLabels === 'function') focusViewQuietChromeResolveBoardLabels({ entries, clusterButtons, layer, zoom }); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
+      if (typeof zoomRailCardClearanceSync === 'function') zoomRailCardClearanceSync({ entries, clusterButtons, zoom }); // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off)
       const readingBodies = new Set();
       for (const entry of entries.values()) {
         const cluster = Array.from(clusterButtons.values()).find(button => button._egdMembers?.includes(entry.card.id));

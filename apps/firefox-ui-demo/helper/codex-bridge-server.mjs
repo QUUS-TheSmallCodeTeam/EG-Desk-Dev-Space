@@ -1718,6 +1718,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_BOARD_SWITCHER_CALM === 'on' ? { boardSwitcherCalm: true } : {}),
         // W18 (EGDESK_ACCENT_ROLE_DISCIPLINE, default off): reserve --egd-primary for selection and keyboard focus by neutralizing search popup type/current badges and pointer hover, memo ask send button fill and truncation, and topbar save button accent fill.
         ...(process.env.EGDESK_ACCENT_ROLE_DISCIPLINE === 'on' ? { accentRoleDiscipline: true } : {}),
+        // Zoom-out left rail card clearance (EGDESK_ZOOM_RAIL_CARD_CLEARANCE, default off): visually yields #egd-preset-bag when zoomed-out left-side cards or landmark proxies overlap it, without moving stored card coordinates, restoring immediately on hover, focus, drag or open menu.
+        ...(process.env.EGDESK_ZOOM_RAIL_CARD_CLEARANCE === 'on' ? { zoomRailCardClearance: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
