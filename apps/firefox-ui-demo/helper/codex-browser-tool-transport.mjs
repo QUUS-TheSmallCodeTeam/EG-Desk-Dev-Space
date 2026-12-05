@@ -141,13 +141,23 @@ export class BrowserToolTransport {
       wireRequestId: entry.wireRequestId })
   }
 
-  reset({ dropClients = false } = {}) {
+  reset({ dropClients = false, filter = null } = {}) {
+    const match = typeof filter === 'function'
+      ? (entry, runId) => Boolean(filter(entry, runId))
+      : () => true
     for (const [requestId, entry] of this.pending) {
+      if (!match(entry, entry.runId)) continue
       this.clearTimer(entry.timer)
       entry.reject(fail('BROWSER_UI_DISCONNECTED', 'Browser transport was reset'))
       this.pending.delete(requestId)
     }
-    this.runs.clear()
+    if (typeof filter === 'function') {
+      for (const [runId, entry] of [...this.runs]) {
+        if (match(entry, runId)) this.runs.delete(runId)
+      }
+    } else {
+      this.runs.clear()
+    }
     // The SSE connection belongs to the visible UI, not to the native
     // account. Its next run must still pass a fresh owner/Card binding.
     if (dropClients) this.clients.clear()

@@ -44,7 +44,7 @@ import { DEFAULT_COMPUTER_CONTROL_POLICY, loadComputerControlOffOverrides, norma
 import { RunOutputStore } from './codex-run-outputs.mjs'
 import { claudeRpcThreadId } from './claude-engine-adapter.mjs'
 import { ANTIGRAVITY_USER_MESSAGES, antigravityRpcThreadId } from './antigravity-engine-adapter.mjs'
-import { isAntigravityResumeEnabled } from './antigravity-engine-auth.mjs'
+import { ANTIGRAVITY_ENGINE_PROFILE_ID, isAntigravityResumeEnabled } from './antigravity-engine-auth.mjs'
 import { readPriorMessagesFromStore } from './antigravity-engine-resume.mjs'
 import { CLAUDE_RATE_LIMIT_WINDOWS } from './claude-stream-translate.mjs'
 import { collectDecisionCandidates } from './egdesk-decision-candidates.mjs'
@@ -1732,7 +1732,11 @@ export class CodexChatRuntime {
     if (typeof this.contexts?.getAuthority === 'function') this.contexts.reset?.(this.lifecycleScope(engineId, slot))
     if (globalProviders) for (const provider of this.toolProviders) {
       if (provider === this.contexts && typeof provider.getAuthority === 'function') continue
-      provider.reset?.()
+      if (this.antigravityLiveBrowser && provider.providerId === 'egdesk-browser') {
+        provider.reset?.({ filter: (entry, id) => entry?.engineProfileId !== ANTIGRAVITY_ENGINE_PROFILE_ID && !String(id || entry?.runId || '').startsWith('agy-live-') })
+      } else {
+        provider.reset?.()
+      }
     }
     else for (const [, run] of own) {
       for (const provider of this.toolProviders) try { provider.cancelRun?.(run) } catch {}
@@ -1790,7 +1794,11 @@ export class CodexChatRuntime {
     if (typeof this.contexts?.getAuthority === 'function') this.contexts.disconnect?.({ ...this.lifecycleScope(engineId, slot), processLost })
     if (globalProviders) for (const provider of this.toolProviders) {
       if (provider === this.contexts && typeof provider.getAuthority === 'function') continue
-      provider.disconnect?.({ processLost })
+      if (this.antigravityLiveBrowser && provider.providerId === 'egdesk-browser') {
+        provider.disconnect?.({ processLost, filter: (entry, id) => entry?.engineProfileId !== ANTIGRAVITY_ENGINE_PROFILE_ID && !String(id || entry?.runId || '').startsWith('agy-live-') })
+      } else {
+        provider.disconnect?.({ processLost })
+      }
     }
     if (slot) this.engineState(`${engineId}/${slot}`).epoch++
     else if (codex) this.epoch++

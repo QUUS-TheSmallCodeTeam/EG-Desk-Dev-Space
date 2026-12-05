@@ -20,6 +20,7 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import readline from 'node:readline'
 import {
+  ANTIGRAVITY_ENGINE_PROFILE_ID,
   ANTIGRAVITY_MCP_LIVE_FLAG,
   isAntigravityMcpLiveEnabled,
 } from './antigravity-engine-auth.mjs'
@@ -34,6 +35,7 @@ import {
 import { createAntigravityBridgeWiring } from './antigravity-engine-bridge.mjs'
 import { createAntigravityLiveBrowserObserver } from './antigravity-live-browser-observer.mjs'
 import { BrowserToolTransport } from './codex-browser-tool-transport.mjs'
+import { createCodexBrowserToolProvider } from './codex-browser-tool-provider.mjs'
 import { CodexChatRuntime } from './codex-chat-runtime.mjs'
 import { createCodexEngineAdapter } from './codex-engine-adapter.mjs'
 import { EngineRegistry, publicEngineRow } from './engine-registry.mjs'
@@ -863,4 +865,212 @@ test('flag OFF: EGDESK_ENGINE_ANTIGRAVITY_MCP=on without MCP_LIVE=on returns met
   })
   assert.deepEqual(sanitized.runtime.mcp.live, { enabled: true, observed: 3, opaqueBlocked: 1, failed: 0 })
   assert.equal(sanitized.runtime.mcp.unsupportedMethods, 2)
+})
+
+test('C1 regression: Antigravity live observe succeeds when Codex is logged out and survives mid-turn Codex logout/disconnect', async t => {
+  const dir = makeTempDir('agy-live-c1-cwd-')
+  const deskDir = makeTempDir('agy-live-c1-desk-')
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(deskDir, { recursive: true, force: true })
+  })
+
+  const prev = {
+    agy: process.env.EGDESK_ENGINE_ANTIGRAVITY,
+    mcp: process.env.EGDESK_ENGINE_ANTIGRAVITY_MCP,
+    live: process.env.EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE,
+  }
+  process.env.EGDESK_ENGINE_ANTIGRAVITY = 'on'
+  process.env.EGDESK_ENGINE_ANTIGRAVITY_MCP = 'on'
+  process.env.EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE = 'on'
+  t.after(() => {
+    for (const [k, v] of [['EGDESK_ENGINE_ANTIGRAVITY', prev.agy], ['EGDESK_ENGINE_ANTIGRAVITY_MCP', prev.mcp], ['EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE', prev.live]]) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v
+    }
+  })
+
+  const deskStore = openDeskStore({ dataDir: deskDir, ownerScope: 'test-live-c1' })
+  t.after(() => deskStore.close())
+  const docUrl = 'https://docs.example.test/c1-live'
+  deskStore.saveCurrent({
+    parentGeneration: null,
+    reason: 'explicit',
+    state: {
+      cards: [
+        { id: 'card-c1', type: 'browser', title: 'C1 Doc', runtimeState: { uri: docUrl, title: 'C1 Doc' } },
+      ],
+      memos: [],
+      shapes: [],
+    },
+  })
+
+  // Codex starts logged out (codexOwnerKey = null); Antigravity has its own ownerKey.
+  let codexOwnerKey = null
+  let wiring = null
+  const browserOwnerKeyFor = id => (id === ANTIGRAVITY_ENGINE_PROFILE_ID && wiring?.engine
+    ? wiring.engine.ownerKey()
+    : codexOwnerKey)
+
+  const browserTransport = new BrowserToolTransport({
+    getOwnerKey: () => codexOwnerKey,
+    ownerKeyFor: browserOwnerKeyFor,
+  })
+  const browserToolService = createBrowserToolService({
+    sendToUi: req => browserTransport.sendToUi(req),
+    getOwnerKey: () => codexOwnerKey,
+    ownerKeyFor: browserOwnerKeyFor,
+  })
+  const browserProvider = createCodexBrowserToolProvider({
+    transport: browserTransport,
+    getOwnerKey: () => codexOwnerKey,
+    ownerKeyFor: browserOwnerKeyFor,
+    service: browserToolService,
+  })
+
+  let pauseObserve = null
+  let releaseObserve = null
+  const ui = attachStubFirefoxBrowserUi(browserTransport, {
+    pages: new Map([
+      ['card-c1', {
+        url: docUrl,
+        title: 'C1 Rendered Title',
+        text: ['C1_LIVE_DOM_CONTENT_VERIFIED'],
+      }],
+    ]),
+    async onObserve(req) {
+      if (req.cardId === 'card-c1' && pauseObserve) {
+        const wait = pauseObserve
+        pauseObserve = null
+        await wait
+      }
+      return null
+    },
+  })
+
+  const reg = new EngineRegistry({ defaultEngineId: 'codex' })
+  // Basic codex adapter without profiles (so globalProviders === true in CodexChatRuntime).
+  reg.register(createCodexEngineAdapter({ request: async () => ({}), respond: () => {}, isReady: () => Boolean(codexOwnerKey) }))
+  wiring = createAntigravityBridgeWiring({
+    env: {
+      EGDESK_ENGINE_ANTIGRAVITY: 'on',
+      EGDESK_ENGINE_ANTIGRAVITY_MCP: 'on',
+      EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE: 'on',
+    },
+    engineRegistry: reg,
+    publicEngines: () => reg.publicEngines(),
+    sendJson: () => {},
+    defaultCwd: dir,
+    probe: async () => readySnapshot(),
+    getDeskStore: () => deskStore,
+    browserTransport,
+    browserToolService,
+    getBrowserOwnerKey: () => browserOwnerKeyFor(ANTIGRAVITY_ENGINE_PROFILE_ID),
+    browserOwnerKeyFor,
+    adapterOptions: {
+      resolveExecutable: () => NODE_BIN,
+      clientOptions: { spawnImpl: makeStubAcpForMcp() },
+    },
+  })
+  t.after(() => wiring.dispose())
+  await wiring.refresh({ force: true })
+
+  const chat = new CodexChatRuntime({
+    engines: reg,
+    toolProviders: [browserProvider],
+    getOwnerKey: () => codexOwnerKey,
+  })
+  wiring.attachChat(chat)
+  chat.setConnection('antigravity', true)
+
+  // Case 1: Codex is completely logged out (codexOwnerKey === null) -> Antigravity observe still succeeds.
+  const sent1 = await chat.send({
+    clientThreadId: 'room-c1-1',
+    engineId: 'antigravity',
+    cwd: dir,
+    browserTransportId: ui.transportId,
+    executionPolicy: { mode: 'browserBounded' },
+    selectedSources: [
+      makeBrowserSource({ cardId: 'card-c1', url: docUrl, title: 'C1 Doc', threadId: 'room-c1-1', token: 'tok-c1-1' }),
+    ],
+    message: `MCP_LIVE_FLOW:${JSON.stringify(['card-c1'])}`,
+  })
+  const done1 = await waitFor(() => {
+    const r = chat.snapshot(sent1.conversationId).runs.find(x => x.runId === sent1.runId)
+    return r?.status === 'completed' ? r : null
+  })
+  const reply1 = JSON.parse(done1.messages.find(m => m.role === 'assistant').text)
+  assert.equal(reply1.reads['card-c1'].isError, false)
+  assert.equal(reply1.reads['card-c1'].body.status, 'read')
+  assert.equal(reply1.reads['card-c1'].body.source, 'live')
+  assert.deepEqual(reply1.reads['card-c1'].body.visibleText, ['C1_LIVE_DOM_CONTENT_VERIFIED'])
+  await waitFor(() => wiring.liveBrowserObserver.activeBindings() === 0)
+
+  // Case 2: Both signed in; mid-turn Codex logout (chat.reset('codex') + setConnection('codex', false))
+  // tears down Codex's own browser run but keeps active agy-live-* binding alive.
+  codexOwnerKey = 'codex-owner-key-active'
+  chat.setConnection('codex', true)
+
+  // Bind an independent Codex browser run on the shared transport & service.
+  const codexPrepared = browserToolService.prepare({
+    selectedSources: [
+      makeBrowserSource({ cardId: 'card-c1', url: docUrl, title: 'C1 Doc', threadId: 'room-codex-1', token: 'tok-codex-1' }),
+    ],
+    ownerKey: codexOwnerKey,
+  })
+  const codexRun = { runId: 'codex-run-1', answerId: 'codex-run-1', clientThreadId: 'room-codex-1', status: 'inProgress' }
+  browserTransport.bindRun(codexRun.runId, codexRun.clientThreadId, ui.transportId)
+  await browserToolService.bind(codexRun, codexPrepared)
+  assert.equal(browserTransport.runs.has('codex-run-1'), true)
+
+  // Pause Antigravity's observe mid-turn, then trigger Codex logout & disconnect.
+  let observeEntered = false
+  pauseObserve = new Promise(resolve => {
+    releaseObserve = resolve
+  })
+  const origSend = ui.client.send
+  ui.client.send = chunk => {
+    if (chunk.includes('"kind":"observe"') && chunk.includes('"runId":"agy-live-')) observeEntered = true
+    return origSend.call(ui.client, chunk)
+  }
+
+  const sent2 = await chat.send({
+    clientThreadId: 'room-c1-2',
+    engineId: 'antigravity',
+    cwd: dir,
+    browserTransportId: ui.transportId,
+    executionPolicy: { mode: 'browserBounded' },
+    selectedSources: [
+      makeBrowserSource({ cardId: 'card-c1', url: docUrl, title: 'C1 Doc', threadId: 'room-c1-2', token: 'tok-c1-2' }),
+    ],
+    message: `MCP_LIVE_FLOW:${JSON.stringify(['card-c1'])}`,
+  })
+
+  await waitFor(() => observeEntered)
+  assert.equal(wiring.liveBrowserObserver.activeBindings(), 1)
+  const agyLiveRunId = [...browserTransport.runs.keys()].find(id => id.startsWith('agy-live-'))
+  assert.ok(agyLiveRunId, 'expected active agy-live-* binding in BrowserToolTransport')
+
+  // Codex logs out and disconnects while Antigravity live observe is in flight.
+  codexOwnerKey = null
+  chat.reset('codex')
+  chat.setConnection('codex', false)
+
+  // Wait for async reset/disconnect cleanup to settle.
+  await waitFor(() => !browserTransport.runs.has('codex-run-1'))
+  assert.equal(browserTransport.runs.has(agyLiveRunId), true, 'Codex logout/disconnect must not drop active agy-live-* run')
+  assert.equal(wiring.liveBrowserObserver.activeBindings(), 1)
+
+  // Unblock Antigravity observe and confirm it completes cleanly with live DOM text.
+  releaseObserve()
+  const done2 = await waitFor(() => {
+    const r = chat.snapshot(sent2.conversationId).runs.find(x => x.runId === sent2.runId)
+    return r?.status === 'completed' ? r : null
+  })
+  const reply2 = JSON.parse(done2.messages.find(m => m.role === 'assistant').text)
+  assert.equal(reply2.reads['card-c1'].isError, false)
+  assert.equal(reply2.reads['card-c1'].body.status, 'read')
+  assert.equal(reply2.reads['card-c1'].body.source, 'live')
+  assert.deepEqual(reply2.reads['card-c1'].body.visibleText, ['C1_LIVE_DOM_CONTENT_VERIFIED'])
+  await waitFor(() => wiring.liveBrowserObserver.activeBindings() === 0)
+  assert.equal(browserTransport.runs.has(agyLiveRunId), false, 'agy-live-* binding released after turn end')
 })

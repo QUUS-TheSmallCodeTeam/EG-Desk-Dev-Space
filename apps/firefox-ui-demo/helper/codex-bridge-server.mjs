@@ -15,6 +15,7 @@ import { EngineRegistry, createEngineStatusEmitter } from './engine-registry.mjs
 import { claudeLoginTerminalCommand, createClaudeEngineStatus, probeClaudeEngine, resolveClaudeExecutable } from './claude-engine-auth.mjs'
 import { createClaudeEngineAdapter } from './claude-engine-adapter.mjs'
 import { createAntigravityBridgeWiring } from './antigravity-engine-bridge.mjs'
+import { ANTIGRAVITY_ENGINE_PROFILE_ID } from './antigravity-engine-auth.mjs'
 import { createModelCatalogSync } from './codex-model-catalog.mjs'
 import { BrowserToolTransport } from './codex-browser-tool-transport.mjs'
 import { createCodexBrowserToolProvider } from './codex-browser-tool-provider.mjs'
@@ -459,7 +460,10 @@ contexts = new ContextRuntime({
 for (const root of pendingFileRoots.values()) contexts.noteRoot(root)
 // L1 c24 (flag EGDESK_ROOM_ACCOUNT=on, default off; owner decision U11): a Browser grant is bound to the account of the slot running the room. A room on an
 // Agent profile uses THAT profile's account for binding and for every later check; the default room, and every room with the flag off, the default sign-in.
-const browserOwnerKeyFor = id => (process.env.EGDESK_ROOM_ACCOUNT === 'on' && isProfileSlot(id) ? codexEngine.ownerKey(id) : publicAuthIdentityKey(authState))
+let antigravityBridge = null
+const browserOwnerKeyFor = id => (id === ANTIGRAVITY_ENGINE_PROFILE_ID && antigravityBridge?.engine
+  ? antigravityBridge.engine.ownerKey()
+  : process.env.EGDESK_ROOM_ACCOUNT === 'on' && isProfileSlot(id) ? codexEngine.ownerKey(id) : publicAuthIdentityKey(authState))
 const browserTransport = new BrowserToolTransport({ getOwnerKey: () => publicAuthIdentityKey(authState), ownerKeyFor: browserOwnerKeyFor })
 // Browser-only transfer generation; restored settings never revive older work.
 let browserDecisionGeneration = 0
@@ -599,8 +603,8 @@ const claudeEngineStatus = createClaudeEngineStatus({
 })
 // Google Antigravity third chat engine via official `agy acp` (Antigravity Additional Terms §6).
 // Default-off flag EGDESK_ENGINE_ANTIGRAVITY: when off, nothing is registered, probed, or routed.
-const antigravityBridge = process.env.EGDESK_ENGINE_ANTIGRAVITY === 'on'
-  ? createAntigravityBridgeWiring({ engineRegistry, publicEngines, onStatusChange: () => engineStatus.check(), sendJson, dataDir, getChatStore: () => chatStore, getDeskStore: () => deskStore, getScreenSnapshot: () => screenSnapshotStore.get(), browserTransport, browserToolService, getBrowserOwnerKey: () => publicAuthIdentityKey(authState), browserOwnerKeyFor })
+antigravityBridge = process.env.EGDESK_ENGINE_ANTIGRAVITY === 'on'
+  ? createAntigravityBridgeWiring({ engineRegistry, publicEngines, onStatusChange: () => engineStatus.check(), sendJson, dataDir, getChatStore: () => chatStore, getDeskStore: () => deskStore, getScreenSnapshot: () => screenSnapshotStore.get(), browserTransport, browserToolService, getBrowserOwnerKey: () => browserOwnerKeyFor(ANTIGRAVITY_ENGINE_PROFILE_ID), browserOwnerKeyFor })
   : null
 // CU-01/02/05: this Mac's control lease behind the fail-closed input gate,
 // the observe-only host helper (started when the host-activity view first
