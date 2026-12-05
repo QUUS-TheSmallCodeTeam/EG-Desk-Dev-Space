@@ -25597,7 +25597,6 @@
                 el('button', { class: 'egd-codex-chip egd-codex-chip-primary', type: 'button', onclick: () => spawnSettingsCard({ tab: 'account' }) }, '계정 설정')) : null));
           // V9-SHOWNOTTELL: with the look on, the state that only explains is marked. Look off: a read, no write.
           if (typeof syncShowNotTell === 'function') syncShowNotTell(messages.lastElementChild, { authCard, needsLogin, engineReady: activeEngine.ready, bindingBlocked, projectBlock });
-          if (typeof firstRunCalmSyncEmptyStates === 'function') firstRunCalmSyncEmptyStates(messages); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
         } else if (!hasConversation) {
           const canStart = activeEngine.engineId === 'codex' ? codex.authStatus.isLoggedIn : activeEngine.ready;
           const emptyChildren = [
@@ -25626,7 +25625,6 @@
             ));
           }
           messages.appendChild(el('div', { class: 'egd-codex-empty-state' }, ...emptyChildren));
-          if (typeof firstRunCalmSyncEmptyStates === 'function') firstRunCalmSyncEmptyStates(messages); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
           // The conversation header has the same engine choices in HUD and Canvas.
           const stateless = ChatState.chatStatelessStartView(activeThread, codex.chatCapabilities, codex);
           if (canStart && (stateless.available || stateless.on)) messages.appendChild(renderStatelessStart(activeThread));
@@ -26035,6 +26033,7 @@
           // CHAT-03: copies saved after the last bubble, or just moved and not saved yet, close the conversation.
           appendSharedBlocks(sharedPlacement.trailing);
         }
+        if (!hasConversation && typeof firstRunCalmSyncEmptyStates === 'function') firstRunCalmSyncEmptyStates(messages); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
         // CHAT-03: while choosing, the count and the way out sit above the log.
         if (codex.messageSelect?.threadId === activeThread.id) conversation.appendChild(el('div', {
           class: 'egd-codex-select-bar', role: 'toolbar', 'aria-label': '옮길 메시지 고르기',
