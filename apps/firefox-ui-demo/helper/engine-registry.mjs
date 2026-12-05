@@ -26,11 +26,13 @@ function publicAntigravityRuntimeTelemetry(source) {
   }
   if (source?.mcp && typeof source.mcp === 'object' && !Array.isArray(source.mcp)) {
     const m = source.mcp
+    const unsupportedMethods = count(m.unsupportedMethods)
     out.mcp = {
       enabled: m.enabled === true,
       calls: count(m.calls),
       allowed: count(m.allowed),
       rejected: count(m.rejected),
+      ...(unsupportedMethods > 0 ? { unsupportedMethods } : {}),
       authFailed: count(m.authFailed),
       toolCallsByName: {
         egdesk_list_cards: count(m.toolCallsByName?.egdesk_list_cards),
@@ -39,6 +41,14 @@ function publicAntigravityRuntimeTelemetry(source) {
       permissionAutoApproved: count(m.permissionAutoApproved),
       permissionAutoDenied: count(m.permissionAutoDenied),
       lastDeniedReason: typeof m.lastDeniedReason === 'string' && /^[a-z0-9_.-]{1,40}$/i.test(m.lastDeniedReason) ? m.lastDeniedReason : null,
+      ...(m.live && typeof m.live === 'object' && !Array.isArray(m.live) && m.live.enabled === true ? {
+        live: {
+          enabled: true,
+          observed: count(m.live.observed),
+          opaqueBlocked: count(m.live.opaqueBlocked),
+          failed: count(m.live.failed),
+        },
+      } : {}),
     }
   }
   return out

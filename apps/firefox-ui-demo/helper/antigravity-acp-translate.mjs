@@ -22,6 +22,7 @@ export const ANTIGRAVITY_USER_MESSAGES = Object.freeze({
   permissionDeclined: '권한 요청이 거부되어 작업을 실행하지 않았습니다.',
   permissionAutoDenied: '허용되지 않은 도구 권한 요청이 자동으로 거부되어 작업을 실행하지 않았습니다.',
   interrupted: 'Antigravity response was interrupted.',
+  liveBrowserObserveOnly: 'Antigravity는 읽기 전용(관찰) 브라우저 카드만 허용합니다.',
 })
 
 const plainObject = value => value && typeof value === 'object' && !Array.isArray(value) ? value : null

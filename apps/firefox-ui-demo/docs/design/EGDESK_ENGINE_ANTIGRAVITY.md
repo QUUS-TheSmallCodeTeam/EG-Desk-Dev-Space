@@ -55,11 +55,12 @@ CodexChatRuntime ◄─────────────── EngineAdapter 
 ### 신규 모듈 (`apps/firefox-ui-demo/helper/`)
 | 모듈 | 역할 |
 |---|---|
-| `antigravity-engine-auth.mjs` | 플래그 판정(`EGDESK_ENGINE_ANTIGRAVITY`, `EGDESK_ENGINE_ANTIGRAVITY_RESUME`, `EGDESK_ENGINE_ANTIGRAVITY_MCP`), 바이너리 탐색(`EGDESK_AGY_BIN` → `PATH` → `~/.local/bin/agy`), 버전 검사(`>= 1.5.24`), `agy models` 파싱(모델 목록 및 로그인 여부 추정), 터미널 로그인 명령(`agy acp --login`), 캐시형 상태 프로브 |
+| `antigravity-engine-auth.mjs` | 플래그 판정(`EGDESK_ENGINE_ANTIGRAVITY`, `EGDESK_ENGINE_ANTIGRAVITY_RESUME`, `EGDESK_ENGINE_ANTIGRAVITY_MCP`, `EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE`), 바이너리 탐색(`EGDESK_AGY_BIN` → `PATH` → `~/.local/bin/agy`), 버전 검사(`>= 1.5.24`), `agy models` 파싱(모델 목록 및 로그인 여부 추정), 터미널 로그인 명령(`agy acp --login`), 캐시형 상태 프로브 |
 | `antigravity-acp-client.mjs` | 무수정 `agy acp` 자식 프로세스 실행, 허용 목록 환경변수 구성, NDJSON JSON-RPC 2.0 프레이밍, `initialize`(포함: `loadSession` 및 `mcpCapabilities` 판독) / `session/new` / `session/load` / `session/set_model` / `session/set_config_option` / `session/prompt` / `session/cancel` 송신 및 서버→클라이언트 요청 응답 |
 | `antigravity-acp-translate.mjs` | `session/update`(`agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, `plan`, `usage_update`) → 내부 알림 번역, `session/request_permission` 브로커(MCP 플래그 활성 시 읽기 전용 `egdesk_list_cards`/`egdesk_read_card`에 한해 1회 허용), 오류 분류(로그인 필요·한도 초과·프로세스 종료·모델 불가) |
 | `antigravity-engine-resume.mjs` | `EGDESK_ENGINE_ANTIGRAVITY_RESUME=on` 시 폴백용 순수 대화 요약 모듈. `egdesk-chat-store.mjs`의 공개 `user`/`assistant` 메시지만 읽어(현재 진행 중 메시지·비공개 필드·중간 해설 제외) 상한(24메시지·1,200자/메시지·12,000자 총합) 내의 신뢰 불가 이력 요약 블록을 생성 |
-| `antigravity-card-mcp-server.mjs` | `EGDESK_ENGINE_ANTIGRAVITY_MCP=on` 시 구동되는 루프백 전용(`127.0.0.1:0`) 읽기 전용 MCP 서버 및 Desk/실시간 카드 리더. `egdesk_list_cards`·`egdesk_read_card` 2개 읽기 전용 도구만 허용하고 세션별 무작위 논스(`X-EGDesk-Mcp-Nonce`)·`Host` 검사·URL 자격정보 제거·인증 불투명 페이지(`isAuthOpaqueUrl` 및 `accounts.google.com`) 차단을 강제 |
+| `antigravity-card-mcp-server.mjs` | `EGDESK_ENGINE_ANTIGRAVITY_MCP=on` 시 구동되는 루프백 전용(`127.0.0.1:0`) 읽기 전용 MCP 서버 및 Desk/실시간 카드 리더. `egdesk_list_cards`·`egdesk_read_card` 2개 읽기 전용 도구만 허용하고 세션별 무작위 논스(`X-EGDesk-Mcp-Nonce`)·`Host` 검사·URL 자격정보 제거·인증 불투명 페이지(`isAuthOpaqueUrl`, `accounts.google.com`, 비-`http(s)`) 사전 차단·선택적 미지원 JSON-RPC 메서드(`unsupportedMethods`)와 실제 도구 거부(`rejected`) 분리를 강제 |
+| `antigravity-live-browser-observer.mjs` | `EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE=on` 시 기존 `BrowserToolTransport`·`browserToolService`(`egdesk_browser_observe` 전용)를 Antigravity 읽기 전용 카드 MCP 서버의 `listLiveCards`·`observeLiveCard`에 연결. 사용자가 읽기(`observe`) 권한으로 선택한 브라우저 카드만 허용하고, 바인딩·관찰 전후 불투명/비-`http(s)` 차단(`BROWSER_CARD_OPAQUE`), 타임아웃·미연결 시 정직한 `metadata_only`/오류 코드 반환, 턴 종료·중단 시 즉시 바인딩 해제를 강제 |
 | `antigravity-card-mcp-stdio.mjs` | ACP `McpServerStdio`용 경량 NDJSON stdio 브리지. `agy acp`가 `mcpCapabilities.http`를 지원하지 않을 때 실행되어 루프백 `127.0.0.1:<port>/mcp`로만 JSON-RPC 2.0 메시지를 중계 |
 | `antigravity-engine-adapter.mjs` | `EngineAdapter` 구현. 대화방별 ACP 세션 유지(최대 상주 2개, 유휴 5분 종료), 기본 세션용 전용 빈 중립 폴더 준비(`prepareAntigravityNeutralFolder`: `<dataDir>/engine-folders/antigravity-empty`), `startThread` → `session/new`(`mcpServers` 전달), `resumeThread` → `session/load` 또는 요약 폴백(`threadId → acpSessionId` 매핑 유지), `startTurn` → 모델 반영 + 첫 턴 요약 주입 + `session/prompt`, `interruptTurn` → `session/cancel`, `respond` → `session/request_permission` 응답 |
 | `antigravity-engine-bridge.mjs` | 브리지 서버 연결 전용 래퍼(`EGDESK_ENGINE_ANTIGRAVITY=on`일 때만 레지스트리 등록·구독·HTTP 라우트·`dataDir` 기반 기본 빈 중립 폴더 격리·선택적 재시작 요약 리더 및 읽기 전용 카드 MCP 서버 수명 주기 관리) |
@@ -99,7 +100,14 @@ CodexChatRuntime ◄─────────────── EngineAdapter 
      - `egdesk_list_cards`: 열린 EG-Desk 카드 목록(`cardId`, `type`, `title`, 정제된 `http(s)` URL, `liveReadable`, 선택적 화면 포커스/보드 정보).
      - `egdesk_read_card`: 지정 `cardId`의 제목·정제된 URL·보이는 글(최대 120줄, 줄당 240자, 총 12,000자 상한).
      - 클릭·입력·이동·열기·닫기·쓰기 등 상태를 바꾸는 도구는 일절 등록하지 않으며, 미등록 도구 호출은 JSON-RPC `-32602`로 거절한다.
-     - URL의 `username`/`password`는 제거하고, 비-`http(s)` 스킴 및 AI 서비스·Google 로그인 페이지(`isAuthOpaqueUrl` 및 `accounts.google.com`)는 `BROWSER_CARD_OPAQUE`로 차단한다.
+     - URL의 `username`/`password`는 제거하고, 비-`http(s)` 스킴 및 AI 서비스·Google 로그인 페이지(`isAuthOpaqueUrl` 및 `accounts.google.com`)는 실시간 관찰 호출 전(`bind`/`observe` 이전)에 차단하여 `BROWSER_CARD_OPAQUE`로 거부한다.
+   - **실시간 브라우저 카드 본문 관찰 (`EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE`, 기본 꺼짐)**:
+     - `EGDESK_ENGINE_ANTIGRAVITY=on`, `EGDESK_ENGINE_ANTIGRAVITY_MCP=on`, `EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE=on`이 모두 켜진 경우에만 `antigravity-live-browser-observer.mjs`가 활성화되어 `codex-bridge-server.mjs`의 `browserTransport`/`browserToolService`를 `antigravity-engine-bridge.mjs` ↔ `antigravity-card-mcp-server.mjs`의 `listLiveCards`/`observeLiveCard`에 연결한다.
+     - 사용자가 읽기(`observe`) 권한으로 선택한 브라우저 카드만 바인딩한다(`interact` 권한이나 변경 도구는 거부). 오직 읽기 전용 `egdesk_browser_observe`만 호출하며, 클릭·입력·스크롤·네비게이션·실행 도구는 절대 추가하지 않는다.
+     - 바인딩 전, 관찰 호출 전, 관찰 응답 수신 후 세 단계에서 `isAuthOpaqueUrl`·`accounts.google.com`·비-`http(s)` URL을 차단하고 `BROWSER_CARD_OPAQUE`로 거부한다(불투명 페이지로 리디렉션된 경우에도 본문을 폐기).
+     - 관찰 실패·타임아웃·UI 스트림 미연결 시 가짜 본문을 생성하지 않고 Desk 메타데이터가 있으면 `status: 'metadata_only'`(`visibleText: []`, `liveErrorCode`), 없으면 오류 코드(`BROWSER_UI_TIMEOUT`/`BROWSER_UI_DISCONNECTED`/`BROWSER_OBSERVATION_UNAVAILABLE`)를 정직하게 반환한다.
+     - 플래그가 꺼져 있으면 기존과 동일하게 Desk 메타데이터(`metadata_only`)만 응답하고 `selectedSources` 및 `executionPolicy`를 차단한다.
+   - **관측성 구분**: `resources/list`·`prompts/list` 등 미지원 선택적 JSON-RPC 메서드(`-32601`)는 `unsupportedMethods`로 집계하고, 실제 도구 거부(`tools/call` 미등록/변경 도구·잘못된 인자)만 `runtime.mcp.rejected`에 집계한다. `EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE=on` 시 `/v1/state` `engines.antigravity.runtime.mcp.live`에 비민감 카운터(`enabled`, `observed`, `opaqueBlocked`, `failed`)만 노출한다.
    - 권한 브로커: `EGDESK_ENGINE_ANTIGRAVITY_MCP=on`일 때 `agy acp`가 `egdesk_list_cards`·`egdesk_read_card`에 대해 읽기 전용 `session/request_permission`을 보내면 정확히 일치하는 도구명과 읽기 전용 `kind`에 한해 1회 허용(`allow_once`)으로 응답한다(`execute`/`edit`/`delete`/`move` 및 타 도구는 기존 승인·거부 규칙 유지).
 
 3. **모델 선택 (`agy models` + `session/set_model` / `session/set_config_option`)**
@@ -134,8 +142,8 @@ CodexChatRuntime ◄─────────────── EngineAdapter 
 
 ## 5. 플래그 꺼짐 동일성 및 회귀 보호
 
-- `EGDESK_ENGINE_ANTIGRAVITY`, `EGDESK_ENGINE_ANTIGRAVITY_RESUME`, `EGDESK_ENGINE_ANTIGRAVITY_MCP`는 모두 `helper/egdesk-real-engine-check.mjs`의 `BRIDGE_COMPOSITION.notReproduced.flags`에 등록한다.
-- 하위 플래그(`_RESUME`, `_MCP`)는 기본 꺼짐이며, `EGDESK_ENGINE_ANTIGRAVITY=on`과 함께 정확히 `'on'`일 때만 활성화된다.
+- `EGDESK_ENGINE_ANTIGRAVITY`, `EGDESK_ENGINE_ANTIGRAVITY_RESUME`, `EGDESK_ENGINE_ANTIGRAVITY_MCP`, `EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE`는 모두 `helper/egdesk-real-engine-check.mjs`의 `BRIDGE_COMPOSITION.notReproduced.flags`에 등록한다.
+- 하위 플래그(`_RESUME`, `_MCP`, `_MCP_LIVE`)는 기본 꺼짐이며, 상위 플래그(`EGDESK_ENGINE_ANTIGRAVITY=on`, `_MCP_LIVE`는 `_MCP=on` 포함)와 함께 정확히 `'on'`일 때만 활성화된다.
 - `helper/engine-adapter.mjs`의 `ENGINE_IDS`는 `['codex', 'claude']`를 유지하고, `antigravity`는 플래그가 켜진 경우에만 `isKnownEngineId`로 허용한다.
 - `overlay/CSS/eg-desk-surface.uc.css`와 `overlay/JS/eg-desk-surface.uc.js`는 이번 단계에서 수정하지 않는다(기준 커밋 `d71a03d1`과 바이트 동일).
 - 화면 문구는 `EGDeskAccountSettingsView.sys.mjs`의 단일 상수 `ANTIGRAVITY_UI_TEXT`에 모은다.
@@ -153,7 +161,7 @@ CodexChatRuntime ◄─────────────── EngineAdapter 
    - 다만 이 1회 실측 시점에는 `agy acp`가 MCP 도구 호출 전 `session/request_permission`을 보냈고 기존 권한 브로커가 읽기 전용 MCP 종류를 자동 거부하여 `tools/call`이 실행되지 않았다(`toolsCall: 0`). 이후 `createAntigravityPermissionBroker`에 읽기 전용 `egdesk_list_cards`/`egdesk_read_card` 1회 허용 규칙을 추가하고 스텁 시험으로 검증했으나, 실제 `agy` 1회 실행 제한 규칙에 따라 실 `agy` 재호출은 수행하지 않았다(실 `agy`에서의 `tools/call` 왕복은 다음 라운드 확인 항목).
 
 ### 남은 한계 및 다음 단계
-1. **실시간 브라우저 카드 DOM 관찰 연결**: 현재 `createEgdeskReadOnlyCardReader`는 Desk 저장소(`deskStore.current()`)·화면 스냅샷(`screenSnapshotStore`) 및 주입형 실시간 관찰 훅(`listLiveCards`/`observeLiveCard`)을 지원한다. Desk에 저장된 메모/결과 카드와 브라우저 카드의 제목·URL은 즉시 읽을 수 있으나, Firefox 크롬의 실시간 브라우저 DOM 본문(`egdesk_browser_observe`)을 Antigravity 턴에 자동 바인딩하려면 Antigravity용 관찰 전용 선택·바인딩 경로를 후속 단계에서 연결해야 한다(현재는 실시간 훅이 없는 브라우저 카드에 대해 `status: 'metadata_only'`, `visibleText: []`로 정직하게 응답).
-2. **실 `agy` MCP `tools/call` 1회 확인 및 시험 사본 실창 확인 (포트 39228/39229)**: 읽기 전용 MCP 1회 허용 패치 적용 후 실 `agy`에서의 `egdesk_list_cards`/`egdesk_read_card` 호출 왕복과, 시험 사본 Firefox 창에서의 재시작 대화 이어 가기·MCP 카드 읽기를 검증한다.
+1. **실시간 브라우저 카드 DOM 관찰 연결 (`EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE`, 구현 완료 / 실 Firefox 실창 검증 대기)**: `EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE=on` 뒤에 `codex-bridge-server.mjs` ↔ `antigravity-engine-bridge.mjs` ↔ `antigravity-live-browser-observer.mjs` ↔ `antigravity-card-mcp-server.mjs`의 `listLiveCards`/`observeLiveCard` 경로를 연결하고 단위·스텁 통합·보안·꺼짐 동일성 시험을 완료했다. 현재는 사용자가 채팅에 읽기(`observe`) 권한으로 명시 선택한 브라우저 카드만 실시간 DOM 관찰 대상이 되며(미선택 열린 브라우저 카드는 `metadata_only` 유지), 실제 시험 사본 Firefox 창(포트 39228/39229) 및 실 `agy`를 이용한 종단 확인은 별도 라운드에서 수행한다.
+2. **실 `agy` MCP `tools/call` 1회 확인 및 시험 사본 실창 확인 (포트 39228/39229)**: 읽기 전용 MCP 1회 허용 및 실시간 브라우저 DOM 관찰(`EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE=on`) 적용 후 실 `agy`에서의 `egdesk_list_cards`/`egdesk_read_card` 호출 왕복과, 시험 사본 Firefox 창에서의 재시작 대화 이어 가기·MCP 카드 읽기를 검증한다.
 3. **상태 변경 카드 도구(향후)**: 클릭·입력·이동 등 변경 도구는 이번 범위에서 의도적으로 제외했다. 도입 시 기존 EG-Desk 승인 카드·행동 게이트·사이트 범위 규칙을 MCP 경계에서 동일하게 강제해야 한다.
 4. **사용량 표시**: `agy usage` 공개 요약 표시를 후속 라운드에서 검토한다.
