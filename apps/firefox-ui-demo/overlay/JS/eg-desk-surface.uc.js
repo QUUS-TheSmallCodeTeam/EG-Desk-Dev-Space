@@ -16033,6 +16033,7 @@
         if (typeof syncUnifiedDebugDrawerActive === 'function') syncUnifiedDebugDrawerActive(); // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
         if (typeof syncChatFirstComposerActive === 'function') syncChatFirstComposerActive(); // EGDESK_CHAT_FIRST_COMPOSER (default off)
         if (typeof syncFocusViewQuietChromeActive === 'function') syncFocusViewQuietChromeActive(); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
+        if (typeof syncZoomTileAndRailCraftActive === 'function') syncZoomTileAndRailCraftActive(); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
       }
     } catch {}
     return {};
@@ -17860,7 +17861,7 @@
       }
     }
     const mask = zoomLandmarksMaskModule();
-    const url = String(nextSpec || card?._browserState?.uri || '');
+    const url = String(nextSpec || card?._xulBrowser?.currentURI?.spec || card?._browserState?.uri || '');
     const sensitive = Boolean(url && mask?.isSensitivePreviewUrl?.(url));
     if (sensitive) {
       zoomLandmarksSensitiveUrls.set(id, url);
@@ -18524,10 +18525,12 @@
           zoomLandmarksResetHead(head);
           continue;
         }
-        const prev = head._egdLandmarkLabelOffset || { tx: 0, ty: 0 };
+        const activeQuiet = head.dataset?.egdFocusQuietLabelOffset === 'true' && head._egdFocusQuietLabelOffset
+          ? head._egdFocusQuietLabelOffset : null;
+        const prev = activeQuiet || head._egdLandmarkLabelOffset || { tx: 0, ty: 0 };
         const natural = {
-          x: hRect.left - prev.tx * zoom,
-          y: hRect.top - prev.ty * zoom,
+          x: hRect.left - (Number(prev.tx) || 0) * zoom,
+          y: hRect.top - (Number(prev.ty) || 0) * zoom,
           width: hRect.width,
           height: hRect.height,
         };
@@ -22014,8 +22017,18 @@
       return result;
     } catch { return null; }
   }
+  function focusViewQuietChromeNodeInside(host, node) {
+    if (!host || !node) return false;
+    if (typeof host.contains === 'function') return host.contains(node);
+    let cur = node;
+    while (cur) {
+      if (cur === host) return true;
+      cur = cur.parentNode || cur.parentElement || null;
+    }
+    return false;
+  }
   function focusViewQuietChromeStashZoomTitle(node) {
-    if (!node || typeof node.getAttribute !== 'function') return;
+    if (!node || node.isConnected === false || typeof node.getAttribute !== 'function') return;
     const existing = node.getAttribute('title');
     if (existing) {
       focusQuietStashedTitles.set(node, existing);
@@ -22024,8 +22037,10 @@
   }
   function focusViewQuietChromeRestoreZoomTitle(node) {
     if (!node || typeof node.getAttribute !== 'function') return;
-    if (!node.getAttribute('title') && focusQuietStashedTitles.has(node)) {
-      node.setAttribute('title', focusQuietStashedTitles.get(node));
+    if (focusQuietStashedTitles.has(node)) {
+      const saved = focusQuietStashedTitles.get(node);
+      if (!node.getAttribute('title') && saved) node.setAttribute('title', saved);
+      focusQuietStashedTitles.delete(node);
     }
   }
   function focusViewQuietChromeRestoreAllZoomTitles() {
@@ -22052,7 +22067,9 @@
           focusViewQuietChromeStashZoomTitle(ctrl);
         }
       }
-      if (target && target !== host) focusViewQuietChromeStashZoomTitle(target);
+      if (target && target !== host && focusViewQuietChromeNodeInside(host, target)) {
+        focusViewQuietChromeStashZoomTitle(target);
+      }
       return true;
     } catch { return false; }
   }
@@ -22094,11 +22111,11 @@
   function focusViewQuietChromeOnWindowWheel() {
     focusViewQuietChromeDismissZoomTooltips({ eventType: 'wheel' });
   }
-  function focusViewQuietChromeOnWindowPointerDown(ev) {
-    focusViewQuietChromeDismissZoomTooltips({ target: ev?.target || null, eventType: 'pointerdown' });
+  function focusViewQuietChromeOnWindowPointerDown() {
+    focusViewQuietChromeDismissZoomTooltips({ eventType: 'pointerdown' });
   }
-  function focusViewQuietChromeOnWindowClick(ev) {
-    focusViewQuietChromeDismissZoomTooltips({ target: ev?.target || null, eventType: 'click' });
+  function focusViewQuietChromeOnWindowClick() {
+    focusViewQuietChromeDismissZoomTooltips({ eventType: 'click' });
   }
   function focusViewQuietChromeOnVisibilityChange() {
     if (document?.hidden) focusViewQuietChromeDismissZoomTooltips({ eventType: 'visibility-hidden' });
@@ -22186,6 +22203,17 @@
     }
     focusQuietLastZoomPct = pct;
     return true;
+  }
+  function focusViewQuietChromeClearW6Head(head) {
+    if (!head) return;
+    if (typeof zoomLandmarksResetHead === 'function') {
+      zoomLandmarksResetHead(head);
+      return;
+    }
+    if (head.dataset?.egdLandmarkLabelOffset !== undefined) delete head.dataset.egdLandmarkLabelOffset;
+    head.style?.removeProperty?.('--egd-landmark-label-tx');
+    head.style?.removeProperty?.('--egd-landmark-label-ty');
+    delete head._egdLandmarkLabelOffset;
   }
   function focusViewQuietChromeResetHead(head) {
     if (!head) return;
@@ -22312,6 +22340,7 @@
         } else if (res.shifted && (Math.abs(res.dx) > 0.5 || Math.abs(res.dy) > 0.5)) {
           const tx = res.dx / zoom;
           const ty = res.dy / zoom;
+          focusViewQuietChromeClearW6Head(head);
           head.dataset.egdFocusQuietLabelOffset = 'true';
           head.style?.setProperty?.('--egd-focus-quiet-label-tx', `${tx.toFixed(2)}px`);
           head.style?.setProperty?.('--egd-focus-quiet-label-ty', `${ty.toFixed(2)}px`);
@@ -22319,6 +22348,7 @@
           focusQuietTrackedHeads.add(head);
         } else {
           focusViewQuietChromeResetHead(head);
+          if (head.dataset?.egdLandmarkLabelOffset === 'true') focusViewQuietChromeClearW6Head(head);
         }
       }
       return true;
@@ -22371,6 +22401,7 @@
   let zoomTileRailCraftLookObserver = null;
   let zoomTileRailCraftLastLook = null;
   let zoomTileRailCraftUnloadBound = false;
+  let zoomTileRailCraftActiveState = false;
   const zoomTileRailCraftFallbackEntries = new Set();
 
   function zoomTileRailCraftModule() {
@@ -22394,6 +22425,31 @@
       && designVirtualWatch?.isOn?.() === true;
   }
 
+  function zoomTileRailCraftOnUnload() {
+    zoomTileRailCraftUnloadBound = false;
+    zoomTileRailCraftSyncLookObserver(false);
+    for (const entry of [...zoomTileRailCraftFallbackEntries]) {
+      zoomTileRailCraftDetachFallbackMemoProxy(entry);
+    }
+    zoomTileRailCraftFallbackEntries.clear();
+  }
+
+  function zoomTileRailCraftSyncUnload(enabled) {
+    if (typeof window === 'undefined' || typeof window?.addEventListener !== 'function') return;
+    if (enabled) {
+      if (zoomTileRailCraftUnloadBound) return;
+      try {
+        window.addEventListener('unload', zoomTileRailCraftOnUnload, { once: true });
+        zoomTileRailCraftUnloadBound = true;
+      } catch { /* display only */ }
+    } else if (zoomTileRailCraftUnloadBound) {
+      zoomTileRailCraftUnloadBound = false;
+      try {
+        window.removeEventListener?.('unload', zoomTileRailCraftOnUnload);
+      } catch { /* display only */ }
+    }
+  }
+
   function zoomTileRailCraftSyncLookObserver(enabled) {
     if (!enabled) {
       if (zoomTileRailCraftLookObserver) {
@@ -22401,9 +22457,11 @@
         zoomTileRailCraftLookObserver = null;
       }
       zoomTileRailCraftLastLook = null;
+      zoomTileRailCraftSyncUnload(false);
       return;
     }
     zoomTileRailCraftLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    zoomTileRailCraftSyncUnload(true);
     if (zoomTileRailCraftLookObserver) return;
     const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
@@ -22416,17 +22474,6 @@
       });
       zoomTileRailCraftLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     } catch { zoomTileRailCraftLookObserver = null; }
-  }
-
-  function zoomTileRailCraftBindUnload() {
-    if (zoomTileRailCraftUnloadBound) return;
-    zoomTileRailCraftUnloadBound = true;
-    try {
-      window.addEventListener('unload', () => {
-        zoomTileRailCraftSyncLookObserver(false);
-        zoomTileRailCraftUnloadBound = false;
-      }, { once: true });
-    } catch { /* display only */ }
   }
 
   function zoomTileRailCraftDetachProxy(entry) {
@@ -22455,15 +22502,47 @@
     } catch { return null; }
   }
 
+  function zoomTileRailCraftHasSensitiveNode(node) {
+    if (!node) return false;
+    const hasActiveAttr = (elNode, datasetKey, attrName) => {
+      if (elNode?.dataset && Object.prototype.hasOwnProperty.call(elNode.dataset, datasetKey)) {
+        if (String(elNode.dataset[datasetKey]).toLowerCase() !== 'false') return true;
+      }
+      if (typeof elNode?.getAttribute === 'function') {
+        const val = elNode.getAttribute(attrName);
+        if (val !== null && String(val).toLowerCase() !== 'false') return true;
+      } else if (elNode?.hasAttribute?.(attrName) === true) {
+        return true;
+      }
+      return false;
+    };
+    if (hasActiveAttr(node, 'private', 'data-private') || hasActiveAttr(node, 'sensitive', 'data-sensitive')) {
+      return true;
+    }
+    const descendants = typeof node.querySelectorAll === 'function'
+      ? [
+          ...(node.querySelectorAll('[data-private]') || []),
+          ...(node.querySelectorAll('[data-sensitive]') || []),
+        ]
+      : [
+          node.querySelector?.('[data-private]'),
+          node.querySelector?.('[data-sensitive]'),
+        ].filter(Boolean);
+    for (const desc of descendants) {
+      if (hasActiveAttr(desc, 'private', 'data-private') || hasActiveAttr(desc, 'sensitive', 'data-sensitive')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function zoomTileRailCraftMemoSensitive(card) {
     if (!card) return false;
     try {
       if (card._contextUserExcluded === true
           || card.dataset?.egdExcluded === 'true'
           || card.dataset?.codexRole === 'auth'
-          || (card.dataset && Object.prototype.hasOwnProperty.call(card.dataset, 'private'))
-          || card.hasAttribute?.('data-private') === true
-          || Boolean(card.querySelector?.('[data-private]'))) {
+          || zoomTileRailCraftHasSensitiveNode(card)) {
         return true;
       }
       const anchor = card._memoRecord?.anchor;
@@ -22471,19 +22550,34 @@
         if (typeof zoomLandmarksSensitiveUrls !== 'undefined' && zoomLandmarksSensitiveUrls?.has?.(anchor.cardId)) {
           return true;
         }
+        if (typeof zoomLandmarksTrackedEntries !== 'undefined' && zoomLandmarksTrackedEntries) {
+          for (const tracked of zoomLandmarksTrackedEntries) {
+            if (tracked?.card?.id === anchor.cardId && tracked.proxy?.dataset?.egdLandmarkSensitive === 'true') {
+              return true;
+            }
+          }
+        }
         const target = document.getElementById?.(anchor.cardId);
         if (target) {
           if (target._contextUserExcluded === true
               || target.dataset?.egdExcluded === 'true'
               || target.dataset?.codexRole === 'auth'
               || target.dataset?.egdLandmarkSensitive === 'true'
-              || target.hasAttribute?.('data-private') === true) {
+              || target._xulBrowser?.browsingContext?.originAttributes?.privateBrowsingId > 0
+              || zoomTileRailCraftHasSensitiveNode(target)) {
             return true;
           }
-          if (typeof zoomLandmarksMaskModule === 'function' && typeof zoomLandmarksBrowserSecurityContext === 'function') {
-            const mask = zoomLandmarksMaskModule();
+          if (typeof zoomLandmarksBrowserSecurityContext === 'function') {
             const ctx = zoomLandmarksBrowserSecurityContext(target);
-            if (ctx.url && mask?.previewThumbnailPolicy?.(ctx)?.sensitive === true) return true;
+            if (ctx.privateBrowsing === true || ctx.authRole === true || ctx.userExcluded === true) return true;
+            const liveSpec = typeof zoomLandmarksWindowGlobalDocSpec === 'function'
+              ? zoomLandmarksWindowGlobalDocSpec(target?._xulBrowser?.browsingContext?.currentWindowGlobal)
+              : '';
+            const mask = typeof zoomLandmarksMaskModule === 'function' ? zoomLandmarksMaskModule() : null;
+            if (liveSpec && mask?.isSensitivePreviewUrl?.(liveSpec) === true) return true;
+            const effectiveUrl = liveSpec && mask?.isSensitivePreviewUrl?.(liveSpec) ? liveSpec : (ctx.url || liveSpec);
+            if (effectiveUrl && mask?.previewThumbnailPolicy?.({ ...ctx, url: effectiveUrl })?.sensitive === true) return true;
+            if (ctx.url && liveSpec && ctx.url !== liveSpec && mask?.previewThumbnailPolicy?.({ ...ctx, url: liveSpec })?.sensitive === true) return true;
           }
         }
       }
@@ -22676,19 +22770,27 @@
 
   function syncZoomTileAndRailCraftActive() {
     const active = zoomTileAndRailCraftOn();
-    const mod = active || zoomTileRailCraftMod ? zoomTileRailCraftModule() : null;
     const root = document?.documentElement;
+    const hasClass = Boolean(root?.classList?.contains?.('egd-zoom-tile-rail-craft'));
+    const hasAttr = root?.getAttribute?.('data-egd-zoom-tile-rail-craft') === '1';
+    const rootMatches = !root || (hasClass === active && hasAttr === active);
+    if (active === zoomTileRailCraftActiveState && rootMatches && (active || zoomTileRailCraftFallbackEntries.size === 0)) {
+      return active;
+    }
+    zoomTileRailCraftActiveState = active;
+    const mod = active || zoomTileRailCraftMod ? zoomTileRailCraftModule() : null;
     if (root) {
       if (mod?.applyZoomTileAndRailCraftClass) {
         mod.applyZoomTileAndRailCraftClass(root, active);
-      } else if (!active) {
+      } else if (active) {
+        root.classList?.add?.('egd-zoom-tile-rail-craft');
+        root.setAttribute?.('data-egd-zoom-tile-rail-craft', '1');
+      } else {
         root.classList?.remove?.('egd-zoom-tile-rail-craft');
         root.removeAttribute?.('data-egd-zoom-tile-rail-craft');
       }
     }
-    if (active) {
-      zoomTileRailCraftBindUnload();
-    } else {
+    if (!active) {
       for (const entry of [...zoomTileRailCraftFallbackEntries]) {
         zoomTileRailCraftDetachFallbackMemoProxy(entry);
       }
@@ -40356,11 +40458,12 @@
       onLocationChange(webProgress, _request, location) {
         if (webProgress && webProgress.isTopLevel === false) return;
         reportBrowserLocation(location?.spec || '');
+        if (typeof zoomLandmarksOnLocationChange === 'function') zoomLandmarksOnLocationChange(card, location?.spec || ''); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
+        if (typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn() && !card.isConnected && (card._signinSessionId || signinGuardOn())) scrubCredentialPage(location?.spec || ''); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
+        if (typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn() && !card.isConnected) return; // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         enforceAgentNavigationGuard(location?.spec || '');
         // c35 (UX-6): a page popup's first navigation finished before the card's load events were listened to, so its address bar stayed 'about:blank'; the location change itself syncs it
         try { syncBrowserStateFromBrowser({ markDirtyOnLocationChange: true }); } catch {}
-        if (typeof zoomLandmarksOnLocationChange === 'function') zoomLandmarksOnLocationChange(card, location?.spec || ''); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
-        if (typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn() && !card.isConnected) return; // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         // c36 (UX/security): a sign-in that finishes in a card whose CLI is gone lands on the loopback callback with the code in its address; a failed load keeps that address in about:neterror?u=.
         // The card goes blank and its history forgets the address.
         if (card._signinSessionId || signinGuardOn()) scrubCredentialPage(location?.spec || '');

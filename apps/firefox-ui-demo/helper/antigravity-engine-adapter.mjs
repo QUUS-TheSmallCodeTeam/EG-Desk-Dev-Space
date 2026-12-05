@@ -967,7 +967,7 @@ export function createAntigravityEngineAdapter(options = {}) {
 
         let cwd = params?.cwd != null ? params.cwd : (session?.spec.cwd ?? resolveDefaultSessionCwd({ exceptThreadId: threadId }))
         if (!isAbsolute(cwd)) throw definite(chatError('INVALID_CWD', 'The working folder must be an absolute path', 400))
-        if (isManagedNeutralPath(cwd) && (!session?.proc || session.proc.exited)) {
+        if (isManagedNeutralPath(cwd) && !isProcUsable(session?.proc)) {
           if (!validateResumeCwd(cwd, { threadId })) {
             cwd = resolveDefaultSessionCwd({ exceptThreadId: threadId })
           }
