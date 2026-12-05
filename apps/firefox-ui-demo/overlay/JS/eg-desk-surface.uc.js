@@ -11497,17 +11497,18 @@
     state.railSearch.activeIndex = Math.max(0, Math.min(state.railSearch.activeIndex, Math.max(0, results.length - 1)));
     const activeScope = RailSearchView.normalizeScope(state.railSearch.scope);
   // DRAWER-REUSE-BEGIN
+    let reuseKey;
     if (typeof drawerReuseOn === 'function' && drawerReuseOn()) {
-      const key = JSON.stringify([activeScope, state.railSearch.activeIndex, state.railSearch.moreCount, RailSearchView.emptyState({ scope: activeScope, results }),
+      renderRailSearchPanel.keys ||= new WeakMap();
+      reuseKey = JSON.stringify([activeScope, state.railSearch.activeIndex, state.railSearch.moreCount, RailSearchView.emptyState({ scope: activeScope, results }),
         results.map(r => [r.key, r.section, r.type, r.typeLabel, r.title, r.subtitle, r.active, r.hint])]);
-      if (key === panel._drawerRowsKey) {
+      if (reuseKey === renderRailSearchPanel.keys.get(panel)) {
         updateRailSearchActiveRow(panel);
         updateRailSearchPanelPlacement(panel);
         if (typeof firstRunCalmSyncEmptyStates === 'function') firstRunCalmSyncEmptyStates(panel);
         return;
       }
-      panel._drawerRowsKey = key;
-    }
+    } else renderRailSearchPanel.keys?.delete(panel);
   // DRAWER-REUSE-END
     // A chip or the widen button used from the keyboard keeps focus across the redraw.
     const focused = panel.contains(document.activeElement) ? document.activeElement : null;
@@ -11598,6 +11599,7 @@
       },
     }, moreLabel) : null;
     panel.replaceChildren(scopes, el('div', { class: 'egd-rail-search-list' }, ...children), ...(more ? [more] : []));
+    if (reuseKey !== undefined) renderRailSearchPanel.keys.set(panel, reuseKey); // DRAWER-REUSE
     if (focusedScope) {
       Array.from(panel.querySelectorAll('.egd-rail-search-scope'))
         .find((chip) => chip.dataset.scope === focusedScope)?.focus({ preventScroll: true });
@@ -15836,48 +15838,77 @@
   let drawerReuseEnabled = false;
   function drawerReuseOn() { return drawerReuseEnabled; }
   function drawerReuseField(snapshot) {
-    drawerReuseEnabled = snapshot?.capabilities?.perfDrawerReuse === true;
+    const enabled = snapshot?.capabilities?.perfDrawerReuse === true;
+    if (enabled === drawerReuseEnabled) return {};
+    drawerReuseEnabled = enabled;
+    if (typeof renderRailSearchPanel === 'function') delete renderRailSearchPanel.keys;
+    if (typeof closeRailSearchPanel === 'function') delete closeRailSearchPanel.cache;
+    if (typeof closeAgendaSwitcher === 'function') delete closeAgendaSwitcher.cache;
+    if (typeof closeDeskHistoryPanel === 'function') delete closeDeskHistoryPanel.cache;
+    if (typeof unifiedDebugRenderDrawer === 'function') delete unifiedDebugRenderDrawer.cache;
+    if (!enabled) document.getElementById('egd-hud-body')?._drawerDisable?.();
     return {};
   }
-  const drawerRootListeners = new Set();
-  let drawerRootObserver = null;
-  function drawerClassObserver(MO) {
-    return class {
-      constructor(notify) { this.notify = notify; }
-      observe(target, options) {
-        if (!drawerRootObserver) {
-          drawerRootObserver = new MO(records => {
-            for (const listener of [...drawerRootListeners]) {
-              if (drawerRootListeners.has(listener)) try { listener.notify(records); } catch (error) { console.error(error); }
-            }
-          });
-          drawerRootObserver.observe(target, options);
-        }
-        drawerRootListeners.add(this);
-      }
-      disconnect() {
-        drawerRootListeners.delete(this);
-        if (!drawerRootListeners.size) { drawerRootObserver?.disconnect(); drawerRootObserver = null; }
-      }
-    };
-  }
+  // Cache no geometry across opens. Only static, positive, axis-aligned transforms
+  // are affine in CSS left; other transforms retain the original frame sampling.
   function drawerFit(hud) {
-    if (hud.classList.contains('egd-hud-hidden')) return;
+    if (hud.classList.contains('egd-hud-hidden')) return true;
+    let scale = 1;
+    const own = getComputedStyle(hud);
+    if (own.transform && own.transform !== 'none') {
+      const matrix = /^matrix\(([^)]+)\)$/.exec(own.transform)?.[1].split(',').map(Number);
+      if (!matrix || matrix.length !== 6 || matrix[0] !== 1 || matrix[1] !== 0 || matrix[2] !== 0 || matrix[3] !== 1) return false;
+    }
+    for (let node = hud; node; node = node.parentElement) {
+      const css = node === hud ? own : getComputedStyle(node);
+      if (css.zoom && !['normal', '1', '100%'].includes(String(css.zoom))) return false;
+      if ([css.scale, css.rotate, css.perspective, css.translate].some(value => value && value !== 'none')) return false;
+      if (node !== hud && css.transform && css.transform !== 'none') {
+        const matrix = /^matrix\(([^)]+)\)$/.exec(css.transform)?.[1].split(',').map(Number);
+        if (!matrix || matrix.length !== 6 || matrix.some(v => !Number.isFinite(v)) || matrix[1] || matrix[2] || matrix[0] <= 0 || matrix[3] <= 0) return false;
+        if (node.getAnimations?.().some(animation => animation.playState === 'running')) return false;
+        scale *= matrix[0];
+      }
+    }
+    if (scale !== 1) {
+      if (own.transform && own.transform !== 'none') return false;
+      const viewport = window.innerWidth || document.documentElement.clientWidth;
+      if (!viewport) return false;
+      const limit = Math.max(240, viewport - 20);
+      // Establish the baseline's right anchor and width before the one read batch.
+      if (hud.style.left) hud.style.left = '';
+      if (hud.style.right && hud.style.right !== '10px') hud.style.right = '10px';
+      if (hud.style.maxWidth !== limit + 'px') hud.style.maxWidth = limit + 'px';
+      const rect = hud.getBoundingClientRect();
+      const origin = Number.parseFloat(getComputedStyle(hud).left);
+      if (!Number.isFinite(origin)) return false;
+      const x = cssLeft => rect.left + scale * (cssLeft - origin);
+      let left = origin;
+      for (let pass = 0; pass < 3; pass++) {
+        const offset = x(left) - left;
+        left = Math.max(10, viewport - Math.min(rect.width || 396, limit) - 10 - offset);
+        left = Math.max(10, left - Math.max(0, x(left) + rect.width - viewport + 10));
+        left += Math.max(0, 10 - x(left));
+      }
+      hud.style.left = left + 'px';
+      hud.style.right = 'auto';
+      return true;
+    }
     const rect = hud.getBoundingClientRect();
-    const computed = getComputedStyle(hud);
-    const cssLeft = Number.parseFloat(computed.left);
+    const cssLeft = Number.parseFloat(own.left);
     let tx = 0;
-    try { if (computed.transform !== 'none') tx = new DOMMatrixReadOnly(computed.transform).e; } catch {}
+    try { if (own.transform !== 'none') tx = new DOMMatrixReadOnly(own.transform).e; } catch {}
     const offset = Number.isFinite(cssLeft) ? rect.left - tx - cssLeft : 0;
     hud.style.maxWidth = '';
     hud.style.left = '';
     hud.style.right = (10 + offset) + 'px';
+    return true;
   }
   // DRAWER-REUSE-END
   function syncHudViewportFit() {
     const hud = document.getElementById('egd-hud');
     if (!hud) return;
-    if (typeof drawerReuseOn === 'function' && drawerReuseOn()) return drawerFit(hud); // DRAWER-REUSE
+    if (typeof drawerReuseOn === 'function' && drawerReuseOn() && drawerFit(hud)) return; // DRAWER-REUSE
     const margin = 10;
     hud.style.maxWidth = '';
     hud.style.left = '';
@@ -16734,7 +16765,7 @@
     const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
-      ontologyWorldLoopLookObserver = new (typeof drawerReuseOn === 'function' && drawerReuseOn() ? drawerClassObserver(MO) : MO)(() => {
+      ontologyWorldLoopLookObserver = new MO(() => {
         const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
         if (nextLook === ontologyWorldLoopLastLook) return;
         ontologyWorldLoopLastLook = nextLook;
@@ -16958,7 +16989,7 @@
     const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
-      membrainFactSplitLookObserver = new (typeof drawerReuseOn === 'function' && drawerReuseOn() ? drawerClassObserver(MO) : MO)(() => {
+      membrainFactSplitLookObserver = new MO(() => {
         const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
         if (nextLook === membrainFactSplitLastLook) return;
         membrainFactSplitLastLook = nextLook;
@@ -17042,7 +17073,7 @@
     const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
-      agentOnsiteLookObserver = new (typeof drawerReuseOn === 'function' && drawerReuseOn() ? drawerClassObserver(MO) : MO)(() => {
+      agentOnsiteLookObserver = new MO(() => {
         const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
         if (nextLook === agentOnsiteLastLook) return;
         agentOnsiteLastLook = nextLook;
@@ -17777,7 +17808,7 @@
     const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
-      ambientChromeLookObserver = new (typeof drawerReuseOn === 'function' && drawerReuseOn() ? drawerClassObserver(MO) : MO)(() => {
+      ambientChromeLookObserver = new MO(() => {
         const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
         if (nextLook === ambientChromeLastLook) return;
         ambientChromeLastLook = nextLook;
@@ -18196,7 +18227,7 @@
     const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
-      zoomLandmarksLookObserver = new (typeof drawerReuseOn === 'function' && drawerReuseOn() ? drawerClassObserver(MO) : MO)(() => {
+      zoomLandmarksLookObserver = new MO(() => {
         const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
         if (nextLook === zoomLandmarksLastLook) return;
         zoomLandmarksLastLook = nextLook;
@@ -19746,7 +19777,7 @@
     const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
-      progressiveDisclosureLookObserver = new (typeof drawerReuseOn === 'function' && drawerReuseOn() ? drawerClassObserver(MO) : MO)(() => {
+      progressiveDisclosureLookObserver = new MO(() => {
         const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
         if (nextLook === progressiveDisclosureLastLook) return;
         progressiveDisclosureLastLook = nextLook;
@@ -19885,7 +19916,7 @@
     const MO = window?.MutationObserver || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
-      placeOntologyLookObserver = new (typeof drawerReuseOn === 'function' && drawerReuseOn() ? drawerClassObserver(MO) : MO)(() => {
+      placeOntologyLookObserver = new MO(() => {
         const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
         if (nextLook === placeOntologyLastLook) return;
         placeOntologyLastLook = nextLook;
@@ -20901,7 +20932,7 @@
       : (typeof window !== 'undefined' ? window?.MutationObserver : null);
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
-      stateTokenLookObserver = new (typeof drawerReuseOn === 'function' && drawerReuseOn() ? drawerClassObserver(MO) : MO)(() => {
+      stateTokenLookObserver = new MO(() => {
         const nextLook = stateTokenReadLook();
         if (nextLook === stateTokenLastLook) return;
         stateTokenLastLook = nextLook;
@@ -22034,7 +22065,7 @@
     const MO = window?.MutationObserver || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
-      canvasAnswerBriefingLookObserver = new (typeof drawerReuseOn === 'function' && drawerReuseOn() ? drawerClassObserver(MO) : MO)(() => {
+      canvasAnswerBriefingLookObserver = new MO(() => {
         const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
         if (nextLook === canvasAnswerBriefingLastLook) return;
         canvasAnswerBriefingLastLook = nextLook;
@@ -22894,7 +22925,7 @@
     const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
-      unifiedDebugLookObserver = new (typeof drawerReuseOn === 'function' && drawerReuseOn() ? drawerClassObserver(MO) : MO)(() => {
+      unifiedDebugLookObserver = new MO(() => {
         const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
         if (nextLook === unifiedDebugLastLook) return;
         unifiedDebugLastLook = nextLook;
@@ -23354,7 +23385,7 @@
     const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
-      firstRunCalmLookObserver = new (typeof drawerReuseOn === 'function' && drawerReuseOn() ? drawerClassObserver(MO) : MO)(() => {
+      firstRunCalmLookObserver = new MO(() => {
         const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
         if (nextLook === firstRunCalmLastLook) return;
         firstRunCalmLastLook = nextLook;
@@ -23502,7 +23533,7 @@
     const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
-      chatFirstComposerLookObserver = new (typeof drawerReuseOn === 'function' && drawerReuseOn() ? drawerClassObserver(MO) : MO)(() => {
+      chatFirstComposerLookObserver = new MO(() => {
         const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
         if (nextLook === chatFirstComposerLastLook) return;
         chatFirstComposerLastLook = nextLook;
@@ -23944,7 +23975,7 @@
     const MO = typeof MutationObserver === 'function' ? MutationObserver : (typeof window !== 'undefined' ? window?.MutationObserver : null);
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
-      focusViewQuietChromeLookObserver = new (typeof drawerReuseOn === 'function' && drawerReuseOn() ? drawerClassObserver(MO) : MO)(() => {
+      focusViewQuietChromeLookObserver = new MO(() => {
         const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
         if (nextLook === focusViewQuietChromeLastLook) return;
         focusViewQuietChromeLastLook = nextLook;
@@ -24574,7 +24605,7 @@
     const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
-      zoomTileRailCraftLookObserver = new (typeof drawerReuseOn === 'function' && drawerReuseOn() ? drawerClassObserver(MO) : MO)(() => {
+      zoomTileRailCraftLookObserver = new MO(() => {
         const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
         if (nextLook === zoomTileRailCraftLastLook) return;
         zoomTileRailCraftLastLook = nextLook;
@@ -25323,7 +25354,7 @@
     const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
-      boardSwitcherCalmLookObserver = new (typeof drawerReuseOn === 'function' && drawerReuseOn() ? drawerClassObserver(MO) : MO)(() => {
+      boardSwitcherCalmLookObserver = new MO(() => {
         const nextLook = boardSwitcherCalmReadLook();
         if (nextLook === boardSwitcherCalmLastLook) return;
         boardSwitcherCalmLastLook = nextLook;
@@ -25528,7 +25559,7 @@
     const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
-      accentRoleDisciplineLookObserver = new (typeof drawerReuseOn === 'function' && drawerReuseOn() ? drawerClassObserver(MO) : MO)(() => {
+      accentRoleDisciplineLookObserver = new MO(() => {
         const nextLook = accentRoleDisciplineReadLook();
         if (nextLook === accentRoleDisciplineLastLook) return;
         accentRoleDisciplineLastLook = nextLook;
@@ -25986,7 +26017,7 @@
     const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
-      zoomRailClearanceLookObserver = new (typeof drawerReuseOn === 'function' && drawerReuseOn() ? drawerClassObserver(MO) : MO)(() => {
+      zoomRailClearanceLookObserver = new MO(() => {
         const nextLook = zoomRailClearanceReadLook();
         if (nextLook === zoomRailClearanceLastLook) return;
         zoomRailClearanceLastLook = nextLook;
@@ -27672,12 +27703,12 @@
     body.addEventListener('pointerdown', onComposerViewportGesture, true);
 
     const render = (codex) => {
-      if (typeof drawerPaused !== 'undefined' && drawerPaused) { drawerDirty = true; return; } // DRAWER-REUSE
       choice.sync();
       if (compositionInProgress) {
         deferredCodex = codex;
         return;
       }
+      if (typeof drawerPaused !== 'undefined' && drawerPaused) { drawerDirty = true; return; } // DRAWER-REUSE
       taskAnswerReveal.beforeRender();
       membrainLastCodex = codex; // after the pinned prologue (composition defer, reveal), so a deferred render records its own codex
       const quietMemory = typeof memoryQuiet === 'function' && memoryQuiet(codex);
@@ -28378,6 +28409,7 @@
               ),
             ),
           );
+          if (typeof drawerReuseOn === 'function' && drawerReuseOn() && mode === 'hud' && lastMsg?.createdAt) item.querySelector('.egd-codex-thread-time')._drawerTimestamp = lastMsg.createdAt; // DRAWER-REUSE
           if (threadMenuOpen) {
             item.appendChild(renderThreadMenu(thread));
           }
@@ -29831,23 +29863,27 @@
   // DRAWER-REUSE-BEGIN
     if (typeof drawerReuseOn === 'function' && drawerReuseOn() && mode === 'hud') {
       body._drawerBridge = codexBridge;
-      body._drawerPause = () => {
+      body._drawerPause = closing => {
+        // The baseline creates a fresh seen map after a real close, not a fullscreen cover.
+        if (closing) waitingAskSeen.clear();
         if (drawerPaused) return;
         drawerPaused = true;
         composerObserver?.disconnect();
-        if (state.codex.hudView === 'conversation') drawerDirty = true;
-        choice.dispose();
-        codexBridge.closeMemoryEvidence?.(body);
-        body._codexManualSendOwner?.release?.();
-        body._codexManualSendOwner = null;
-        codexBridge.clearTaskAnswers?.();
-        if (compositionInProgress) { finishBoardComposition?.(); compositionInProgress = false; drawerDirty = true; }
-        deferredCodex = null;
-        pendingMessageScroll = null;
+      };
+      body._drawerDisable = () => {
+        body.inert = false;
+        delete body._drawerWasInert;
+        if (state.hudOpen) body._drawerResume();
       };
       body._drawerInvalidate = () => { drawerDirty = true; };
       body._drawerResume = () => {
+        if (!drawerPaused) return;
         drawerPaused = false;
+        if (!drawerDirty) for (const label of body.querySelectorAll?.('.egd-codex-thread-time') || []) {
+          if (!label._drawerTimestamp) continue;
+          const text = formatRelativeTime(label._drawerTimestamp);
+          if (label.textContent !== text) label.textContent = text;
+        }
         if (drawerDirty) { drawerDirty = false; render(state.codex); }
         else if (composerObserver) {
           const input = body.querySelector('.egd-codex-input');
@@ -29859,7 +29895,7 @@
   // DRAWER-REUSE-END
     unsubscribe = codexBridge.subscribe(render)
     body._codexCleanup = () => {
-      if (body._drawerPause) { delete body._drawerPause; delete body._drawerResume; delete body._drawerInvalidate; delete body._drawerBridge; } // DRAWER-REUSE
+      if (body._drawerPause) { delete body._drawerPause; delete body._drawerResume; delete body._drawerInvalidate; delete body._drawerDisable; delete body._drawerBridge; } // DRAWER-REUSE
       codexBridge.closeMemoryEvidence?.(body);
       unsubscribe?.();
       body._codexManualSendOwner?.release?.();
@@ -35123,7 +35159,7 @@
     if (revealPresentationHiddenHud(hud, appId)) return;
     const body = document.getElementById('egd-hud-body');
     const cached = typeof drawerReuseOn === 'function' && drawerReuseOn() && body?._drawerBridge && body._drawerBridge === state.codexBridge && (!appId || appId === 'chat'); // DRAWER-REUSE
-    if (cached) body._drawerPause(); else // DRAWER-REUSE
+    if (!cached) // DRAWER-REUSE
     body?._codexCleanup?.();
     if (appId === 'chat' && state.codex.chatDockMode === 'canvas' && state.codex.chatCardEntityId) {
       const chatCard = document.getElementById(state.codex.chatCardEntityId);
@@ -35136,7 +35172,7 @@
       state.codex.chatCardEntityId = null;
     }
     if (!appId || (state.hudOpen && state.hudApp === appId)) {
-      if (cached) { body.inert = true; body._drawerWasInert = true; } // DRAWER-REUSE
+      if (cached) { body._drawerPause(true); body.inert = true; body._drawerWasInert = true; } // DRAWER-REUSE
       hud.classList.add('egd-hud-hidden');
       state.hudOpen = false;
       state.hudApp = null;
@@ -35625,9 +35661,10 @@
     const hud = document.getElementById('egd-hud');
     if (!hud) return;
   // DRAWER-REUSE-BEGIN
-    if (typeof drawerReuseOn === 'function' && drawerReuseOn() && state.hudOpen) {
+    if (typeof drawerReuseOn === 'function' && state.hudOpen) {
       const body = document.getElementById('egd-hud-body');
-      if (body?._drawerBridge) { body.inert = hidden; if (hidden) body._drawerPause(); else body._drawerResume(); }
+      if (body?._drawerBridge && drawerReuseOn()) { body.inert = hidden; if (hidden) body._drawerPause(); else body._drawerResume(); }
+      else if (!hidden) body?._drawerDisable?.();
     }
   // DRAWER-REUSE-END
     hud.classList.toggle('egd-hud-hidden', hidden);
