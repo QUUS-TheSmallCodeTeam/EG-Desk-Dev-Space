@@ -634,3 +634,67 @@ test('off-path byte-identity (git show B vs pinned implementation commit): flag-
 
   assert.equal(await renderOff(candDir), await renderOff(baseDir));
 });
+
+test('H13 regression (W2 orderFactsForHuman): preserves 2+ hop superseded chains, orphan sub-chains, and cyclic references without dropping facts or hanging', () => {
+  // Build a synthetic graph with:
+  // 1) 4-hop superseded chain: f1 -> f2 -> f3 -> f4 (f4 active)
+  // 2) Orphan superseded chain: o1 -> o2 -> missing-id
+  // 3) 2-node cycle with tail: c0 -> c1 -> c2 -> c1
+  // 4) Self-cycle: s1 -> s1
+  const factNode = (id, value, supersededBy = null) => ({
+    id,
+    type: 'fact',
+    layer: 'physical',
+    timeSlice: 'present',
+    subjectId: 'company-server',
+    snapshotId: 'company-server@present',
+    occurrenceId: 'present.server.computer.macbook.ram',
+    attribute: '용량',
+    value,
+    label: value,
+    ...(supersededBy ? { supersededBy } : {}),
+  });
+  const graph = JSON.parse(JSON.stringify(SEED));
+  graph.nodes.push(
+    factNode('fact-hop-1', '16GB', 'fact-hop-2'),
+    factNode('fact-hop-2', '32GB', 'fact-hop-3'),
+    factNode('fact-hop-3', '64GB', 'fact-hop-4'),
+    factNode('fact-hop-4', '128GB', null),
+    factNode('fact-orphan-child', '8GB-old', 'fact-orphan-root'),
+    factNode('fact-orphan-root', '12GB-orphan', 'nonexistent-fact-id'),
+    factNode('fact-cycle-tail', 'cycle-tail', 'fact-cycle-a'),
+    factNode('fact-cycle-a', 'cycle-a', 'fact-cycle-b'),
+    factNode('fact-cycle-b', 'cycle-b', 'fact-cycle-a'),
+    factNode('fact-self-cycle', 'self-loop', 'fact-self-cycle'),
+  );
+
+  const model = MapV2.buildOntologyHumanModel(graph, {
+    focusSubjectId: 'company-server',
+    now: Date.UTC(2026, 11, 5, 12, 0, 0),
+  });
+  assert.ok(model.focusedTopic, 'focused topic exists');
+  const presentSlice = model.focusedTopic.slices.find((s) => s.slice === 'present');
+  assert.ok(presentSlice, 'present slice exists');
+  const factEntries = presentSlice.entries.filter((entry) => entry.kind === 'fact');
+  const titles = factEntries.map((entry) => entry.title);
+  const idxOf = (val) => titles.findIndex((t) => t.includes(val));
+
+  // Every single fact from multi-hop chain, orphan chain, and cycles MUST be present exactly once
+  const expectedValues = [
+    '128GB', '64GB', '32GB', '16GB',
+    '12GB-orphan', '8GB-old',
+    'cycle-tail', 'cycle-a', 'cycle-b',
+    'self-loop',
+  ];
+  for (const val of expectedValues) {
+    assert.equal(titles.filter((t) => t.includes(val)).length, 1, `${val} appears exactly once in timeline`);
+  }
+
+  // Multi-hop chain ordered newest-to-oldest: 128GB -> 64GB -> 32GB -> 16GB
+  assert.ok(idxOf('128GB') < idxOf('64GB'), 'f4 before f3');
+  assert.ok(idxOf('64GB') < idxOf('32GB'), 'f3 before f2');
+  assert.ok(idxOf('32GB') < idxOf('16GB'), 'f2 before f1');
+
+  // Orphan parent precedes its superseded child
+  assert.ok(idxOf('12GB-orphan') < idxOf('8GB-old'), 'orphan root before orphan child');
+});

@@ -865,3 +865,42 @@ test('F3-fix off-path byte-identity (git show B 3d51642d vs pinned implementatio
   };
   assert.equal(runOff(F3_FIX_CANDIDATE_COMMIT), runOff(F3_FIX_BASE_COMMIT));
 });
+
+test('H10 regression (W5 x designVirtualWatch): bridgeDesignVirtualField runs before W5 and toggling designVirtual cleans up listeners, root class, and chrome attrs', () => {
+  const dvIdx = [...jsSrc.matchAll(/\.\.\.bridgeDesignVirtualField\(bridgeState\),/g)].map(m => m.index);
+  const w5Idx = [...jsSrc.matchAll(/\? bridgeAmbientDeskChromeField\(bridgeState\)/g)].map(m => m.index);
+  assert.equal(dvIdx.length, 2);
+  assert.equal(w5Idx.length, 2);
+  for (let i = 0; i < 2; i += 1) {
+    assert.ok(dvIdx[i] < w5Idx[i], `site ${i + 1}: bridgeDesignVirtualField runs before bridgeAmbientDeskChromeField`);
+  }
+
+  // Simulate designVirtual=false arriving with ambientDeskChrome=true:
+  // after bridgeDesignVirtualField turns look off, W5 installs zero root classes, attrs, or listeners.
+  const rt = createRuntime({ virtualOn: true, activeEntityId: 'card-memo-12' });
+  rt.setLookOn(false);
+  const field = rt.api.bridgeAmbientDeskChromeField({ capabilities: { designVirtual: false, ambientDeskChrome: true } });
+  assert.deepEqual(field, { ambientDeskChromeUi: true });
+  assert.equal(rt.root.classList.contains('egd-ambient-desk-chrome'), false);
+  assert.equal(rt.root.getAttribute('data-egd-ambient-rest'), null);
+  assert.equal(rt.root.writes.length, 0, 'zero DOM writes when designVirtual is off');
+  assert.equal(rt.docListeners.get('focusin') || 0, 0, 'zero document listeners attached when designVirtual is off');
+  assert.equal(rt.winListeners.get('wheel') || 0, 0, 'zero window listeners attached when designVirtual is off');
+
+  // Toggle designVirtual ON -> activates W5 cleanly
+  rt.setLookOn(true);
+  rt.api.bridgeAmbientDeskChromeField({ capabilities: { designVirtual: true, ambientDeskChrome: true } });
+  assert.equal(rt.root.classList.contains('egd-ambient-desk-chrome'), true);
+  assert.equal(rt.docListeners.get('focusin'), 1);
+  assert.equal(rt.winListeners.get('wheel'), 1);
+
+  // Toggle designVirtual OFF -> removes root class, detaches all 4 listeners, clears attrs
+  rt.setLookOn(false);
+  rt.api.bridgeAmbientDeskChromeField({ capabilities: { designVirtual: false, ambientDeskChrome: true } });
+  assert.equal(rt.root.classList.contains('egd-ambient-desk-chrome'), false);
+  assert.equal(rt.root.getAttribute('data-egd-ambient-rest'), null);
+  assert.equal(rt.docListeners.get('focusin'), 0);
+  assert.equal(rt.docListeners.get('focusout'), 0);
+  assert.equal(rt.winListeners.get('pointerup'), 0);
+  assert.equal(rt.winListeners.get('wheel'), 0);
+});

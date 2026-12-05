@@ -1122,7 +1122,7 @@ function orderFactsForHuman(facts) {
   const active = [];
   const supersededByTarget = new Map();
   const orphanSuperseded = [];
-  const byId = new Set(facts.map((f) => f.id));
+  const byId = new Set(facts.map((f) => f.id).filter(Boolean));
   for (const f of facts) {
     if (!f.supersededBy) {
       active.push(f);
@@ -1135,11 +1135,26 @@ function orderFactsForHuman(facts) {
     }
   }
   const ordered = [];
-  for (const f of active) {
-    ordered.push(f);
-    for (const old of supersededByTarget.get(f.id) || []) ordered.push(old);
-  }
-  for (const old of orphanSuperseded) ordered.push(old);
+  const visited = new Set();
+  const expandFrom = (root) => {
+    if (!root || visited.has(root)) return;
+    const queue = [root];
+    visited.add(root);
+    for (let head = 0; head < queue.length; head += 1) {
+      const cur = queue[head];
+      ordered.push(cur);
+      const children = cur.id ? supersededByTarget.get(cur.id) : null;
+      if (!children) continue;
+      for (const old of children) {
+        if (visited.has(old)) continue;
+        visited.add(old);
+        queue.push(old);
+      }
+    }
+  };
+  for (const f of active) expandFrom(f);
+  for (const old of orphanSuperseded) expandFrom(old);
+  for (const f of facts) expandFrom(f);
   return ordered;
 }
 
