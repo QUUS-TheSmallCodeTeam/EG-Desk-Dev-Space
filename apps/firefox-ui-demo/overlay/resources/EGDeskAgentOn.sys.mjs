@@ -323,6 +323,8 @@ export const AGENT_ONSITE_EDGE_LAYOUT = Object.freeze({
   defaultOnsiteWidth: 144,
   defaultOnsiteHeight: 28,
   defaultTopOnsiteHeight: 22,
+  tightTopOnsiteHeight: 18,
+  compactOnsiteWidth: 44,
   defaultRegularWidth: 22,
   defaultRegularHeight: 22,
   defaultMoreMinWidth: 32,
@@ -331,6 +333,7 @@ export const AGENT_ONSITE_EDGE_LAYOUT = Object.freeze({
   laneGap: 8,
   edgePad: 8,
   topCardGap: 2,
+  cardGap: 4,
 });
 
 function finiteRect(rect) {
@@ -343,20 +346,29 @@ function finiteRect(rect) {
   return { left, top, right, bottom, width: right - left, height: bottom - top };
 }
 
-function estimateDotSize(dot, measured, isOnsite) {
+function estimateDotSize(dot, measured, isOnsite, opts = null) {
   const mw = Number(measured?.width);
   const mh = Number(measured?.height);
   const topOnsite = isOnsite && dot?.side === 'top';
+  const tightFit = isOnsite && dot?.fit === 'tight';
+  const compactFit = isOnsite && dot?.fit === 'compact';
+  const tightH = Number(opts?.tightTopHeight) > 0 ? Math.ceil(Number(opts.tightTopHeight)) : AGENT_ONSITE_EDGE_LAYOUT.tightTopOnsiteHeight;
+  const compactW = Number(opts?.compactWidth) > 0 ? Math.ceil(Number(opts.compactWidth)) : AGENT_ONSITE_EDGE_LAYOUT.compactOnsiteWidth;
   if (Number.isFinite(mw) && mw > 0 && Number.isFinite(mh) && mh > 0) {
+    const rawW = Math.max(isOnsite ? 28 : AGENT_ONSITE_EDGE_LAYOUT.defaultRegularWidth, Math.ceil(mw));
+    const rawH = Math.max(
+      tightFit ? tightH : (topOnsite ? AGENT_ONSITE_EDGE_LAYOUT.defaultTopOnsiteHeight : (isOnsite ? 24 : AGENT_ONSITE_EDGE_LAYOUT.defaultRegularHeight)),
+      Math.ceil(mh),
+    );
     return {
-      width: Math.max(isOnsite ? 28 : AGENT_ONSITE_EDGE_LAYOUT.defaultRegularWidth, Math.ceil(mw)),
-      height: Math.max(topOnsite ? AGENT_ONSITE_EDGE_LAYOUT.defaultTopOnsiteHeight : (isOnsite ? 24 : AGENT_ONSITE_EDGE_LAYOUT.defaultRegularHeight), Math.ceil(mh)),
+      width: compactFit ? Math.min(rawW, compactW) : rawW,
+      height: tightFit ? Math.min(rawH, tightH) : rawH,
     };
   }
   if (isOnsite) {
     return {
-      width: AGENT_ONSITE_EDGE_LAYOUT.defaultOnsiteWidth,
-      height: topOnsite ? AGENT_ONSITE_EDGE_LAYOUT.defaultTopOnsiteHeight : AGENT_ONSITE_EDGE_LAYOUT.defaultOnsiteHeight,
+      width: compactFit ? compactW : AGENT_ONSITE_EDGE_LAYOUT.defaultOnsiteWidth,
+      height: tightFit ? tightH : (topOnsite ? AGENT_ONSITE_EDGE_LAYOUT.defaultTopOnsiteHeight : AGENT_ONSITE_EDGE_LAYOUT.defaultOnsiteHeight),
     };
   }
   if (dot?.type === 'more' || Number(dot?.count) > 1) {
@@ -372,8 +384,8 @@ function estimateDotSize(dot, measured, isOnsite) {
   };
 }
 
-export function onsiteEdgeDotRect(dot, size = null, isOnsite = false) {
-  const s = estimateDotSize(dot, size, isOnsite);
+export function onsiteEdgeDotRect(dot, size = null, isOnsite = false, opts = null) {
+  const s = estimateDotSize(dot, size, isOnsite, opts);
   const x = Math.round(Number(dot?.x) || 0);
   const y = Math.round(Number(dot?.y) || 0);
   if (isOnsite) {
@@ -389,6 +401,13 @@ export function edgeRectsOverlapArea(a, b) {
   const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
   const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
   return ox > 0 && oy > 0 ? ox * oy : 0;
+}
+
+export function edgeRectsMinGap(a, b) {
+  if (!a || !b) return Infinity;
+  const gx = Math.max(a.left - b.right, b.left - a.right);
+  const gy = Math.max(a.top - b.bottom, b.top - a.bottom);
+  return Math.max(gx, gy);
 }
 
 function packIntervals1D(items, lo, hi, gap) {
@@ -474,9 +493,45 @@ function bandOverlaps(rect, low, high, verticalBand = true) {
   return verticalBand ? (rect.bottom > low && rect.top < high) : (rect.right > low && rect.left < high);
 }
 
+function findNearestFree1D(target, halfSpan, lo, hi, blockedIntervals, isValid = null) {
+  const minLo = Math.ceil(lo);
+  const maxHi = Math.floor(hi);
+  if (maxHi - minLo < halfSpan * 2) return null;
+  const sorted = blockedIntervals
+    .filter(seg => Array.isArray(seg) && Number.isFinite(seg[0]) && Number.isFinite(seg[1]) && seg[1] > seg[0])
+    .sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const seg of sorted) {
+    if (!merged.length || seg[0] > merged[merged.length - 1][1]) merged.push([seg[0], seg[1]]);
+    else merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], seg[1]);
+  }
+  let cursor = minLo;
+  let best = null;
+  let bestDist = Infinity;
+  const testSpan = (spanLo, spanHi) => {
+    const minCenter = Math.ceil(spanLo + halfSpan);
+    const maxCenter = Math.floor(spanHi - halfSpan);
+    if (maxCenter < minCenter) return;
+    const cand = Math.min(Math.max(Math.round(target), minCenter), maxCenter);
+    const dist = Math.abs(cand - target);
+    if (dist < bestDist && (!isValid || isValid(cand))) {
+      bestDist = dist;
+      best = cand;
+    }
+  };
+  for (const [bLo, bHi] of merged) {
+    if (bLo > cursor) testSpan(cursor, Math.min(bLo, maxHi));
+    cursor = Math.max(cursor, bHi);
+    if (cursor >= maxHi) break;
+  }
+  if (cursor < maxHi) testSpan(cursor, maxHi);
+  return best;
+}
+
 /**
- * Pure non-overlapping layout for W4 onsite edge pills alongside regular edge dots and
- * viewport chrome (#egd-dock, left rail/zoom indicator, top rail, right HUD).
+ * Pure non-overlapping layout for W4 onsite edge pills alongside regular edge dots,
+ * viewport chrome (#egd-dock, left rail/zoom indicator, top rail, right HUD), and
+ * visible card outer borders on all four sides.
  * Untouched on any side that has zero W4 onsite pills.
  */
 export function layoutOnsiteEdgeDots(dots = [], {
@@ -494,6 +549,9 @@ export function layoutOnsiteEdgeDots(dots = [], {
   laneGap = AGENT_ONSITE_EDGE_LAYOUT.laneGap,
   edgePad = AGENT_ONSITE_EDGE_LAYOUT.edgePad,
   topCardGap = AGENT_ONSITE_EDGE_LAYOUT.topCardGap,
+  cardGap = AGENT_ONSITE_EDGE_LAYOUT.cardGap,
+  tightTopHeight = AGENT_ONSITE_EDGE_LAYOUT.tightTopOnsiteHeight,
+  compactWidth = AGENT_ONSITE_EDGE_LAYOUT.compactOnsiteWidth,
 } = {}) {
   const list = Array.isArray(dots) ? dots : [];
   if (!list.length || typeof isOnsite !== 'function') return list;
@@ -507,11 +565,13 @@ export function layoutOnsiteEdgeDots(dots = [], {
   const rightBoxes = (Array.isArray(avoidRight) ? avoidRight : []).map(finiteRect).filter(Boolean);
   const topBoxes = (Array.isArray(avoidTop) ? avoidTop : []).map(finiteRect).filter(Boolean);
   const cardBoxes = (Array.isArray(avoidCards) ? avoidCards : []).map(finiteRect).filter(Boolean);
+  const sizeOpts = { tightTopHeight, compactWidth };
 
   const entries = list.map((dot, index) => {
     const onsite = Boolean(dot && isOnsite(dot));
     const measured = typeof measure === 'function' ? measure(dot) : null;
-    const size = estimateDotSize(dot, measured, onsite);
+    const baseDot = dot && dot.fit ? { ...dot, fit: undefined } : dot;
+    const size = estimateDotSize(baseDot, measured, onsite, sizeOpts);
     const halfW = Math.ceil(size.width / 2);
     const halfH = Math.ceil(size.height / 2);
     return {
@@ -522,6 +582,7 @@ export function layoutOnsiteEdgeDots(dots = [], {
       size,
       halfW,
       halfH,
+      fit: null,
       x: Math.round(Number(dot?.x) || 0),
       y: Math.round(Number(dot?.y) || 0),
       half(axis) { return axis === 'x' ? this.halfW : this.halfH; },
@@ -529,6 +590,46 @@ export function layoutOnsiteEdgeDots(dots = [], {
   });
 
   if (!entries.some(e => e.onsite)) return list;
+
+  const pillRectAt = (side, x, y, size, onsite = true) => {
+    const rx = Math.round(Number(x) || 0);
+    const ry = Math.round(Number(y) || 0);
+    if (onsite) {
+      if (side === 'left') return { left: rx, top: ry - size.height / 2, right: rx + size.width, bottom: ry + size.height / 2, width: size.width, height: size.height };
+      if (side === 'right') return { left: rx - size.width, top: ry - size.height / 2, right: rx, bottom: ry + size.height / 2, width: size.width, height: size.height };
+      if (side === 'top') return { left: rx - size.width / 2, top: ry, right: rx + size.width / 2, bottom: ry + size.height, width: size.width, height: size.height };
+    }
+    return { left: rx - size.width / 2, top: ry - size.height / 2, right: rx + size.width / 2, bottom: ry + size.height / 2, width: size.width, height: size.height };
+  };
+  const entryRect = e => pillRectAt(e.side, e.x, e.y, e.size, e.onsite);
+  const inViewport = r => r.left >= edgePad && r.right <= vw - edgePad && r.top >= edgePad && r.bottom <= vh - edgePad;
+  const expandRect = (r, padX, padY = padX) => ({
+    left: r.left - padX,
+    top: r.top - padY,
+    right: r.right + padX,
+    bottom: r.bottom + padY,
+  });
+  const hitsCardsRect = r => cardBoxes.filter(c => edgeRectsOverlapArea(r, c) > 0);
+  const hitsRectList = (r, boxes, pad = 0) => {
+    if (!boxes.length) return false;
+    const probe = pad > 0 ? expandRect(r, pad) : r;
+    return boxes.some(b => edgeRectsOverlapArea(probe, b) > 0);
+  };
+  const hitsDockRect = (r, pad = dockGap) => Boolean(dockBox && edgeRectsOverlapArea(pad > 0 ? expandRect(r, pad) : r, dockBox) > 0);
+  const hitsDotsPool = (entry, r, pool, padX = dotGap, padY = dotGap) => {
+    const probe = expandRect(r, padX, padY);
+    for (const other of pool) {
+      if (other === entry) continue;
+      if (edgeRectsOverlapArea(probe, entryRect(other)) > 0) return true;
+    }
+    return false;
+  };
+  const applyFit = (entry, fit, size) => {
+    entry.fit = fit;
+    entry.size = size;
+    entry.halfW = Math.ceil(size.width / 2);
+    entry.halfH = Math.ceil(size.height / 2);
+  };
 
   const horizontalBoundsForBand = (bandTop, bandBottom) => {
     let lo = edgePad;
@@ -550,12 +651,20 @@ export function layoutOnsiteEdgeDots(dots = [], {
   for (const e of entries) {
     if (bySide.has(e.side)) bySide.get(e.side).push(e);
   }
+  const untouchedSideDots = () => {
+    const out = [];
+    for (const side of ['left', 'right']) {
+      const listSide = bySide.get(side);
+      if (listSide.length && !listSide.some(e => e.onsite)) out.push(...listSide);
+    }
+    return out;
+  };
 
-  // 1. Bottom side with dock: keep every W4 pill (and companion bottom dots) strictly outside dock & viewport/left-rail bounds.
+  // 1. Bottom side with dock: keep every W4 pill (and companion bottom dots) strictly outside dock, chrome, and visible cards.
   const bottomEntries = bySide.get('bottom');
   if (bottomEntries.length && bottomEntries.some(e => e.onsite)) {
+    const dockY = dockBox ? Math.round(dockBox.top + dockBox.height / 2) : null;
     if (dockBox) {
-      const dockY = Math.round(dockBox.top + dockBox.height / 2);
       const maxHalfH = Math.max(...bottomEntries.map(e => e.halfH));
       const { lo: minX, hi: maxX } = horizontalBoundsForBand(dockY - maxHalfH, dockY + maxHalfH);
       const leftHi = Math.floor(dockBox.left - dockGap);
@@ -626,27 +735,161 @@ export function layoutOnsiteEdgeDots(dots = [], {
         const ons = sorted.filter(e => e.onsite);
         const regPacked = packIntervals1D(regs.map(e => ({ target: e.x, half: e.halfW })), minX, maxX, dotGap);
         if (regPacked) regs.forEach((e, i) => { e.x = regPacked[i]; });
-        const minRegTop = regs.length ? Math.min(...regs.map(e => onsiteEdgeDotRect(e, e.size, false).top)) : (vh - edgePad);
+        const minRegTop = regs.length ? Math.min(...regs.map(e => entryRect(e).top)) : (vh - edgePad);
         const onsHalfH = Math.max(...ons.map(e => e.halfH));
         const laneY = Math.max(edgePad + onsHalfH, Math.floor(minRegTop - laneGap - onsHalfH));
         packEntriesIntoLanes(ons, 'x', 'y', minX, maxX, dotGap, laneY, -(onsHalfH * 2 + laneGap));
       }
     }
+
+    // Bottom card-border clearance: preserve dock/zoom/HUD/dot 0px overlap while clearing visible cards.
+    if (cardBoxes.length) {
+      const bottomPool = [...bottomEntries, ...untouchedSideDots()];
+      const validBottom = (entry, x, y, size) => {
+        const r = pillRectAt('bottom', x, y, size, true);
+        if (!inViewport(r)) return false;
+        if (hitsCardsRect(r).length > 0) return false;
+        if (hitsDockRect(r, dockGap)) return false;
+        if (hitsRectList(r, topBoxes, 0) || hitsRectList(r, leftBoxes, 0) || hitsRectList(r, rightBoxes, 0)) return false;
+        if (hitsDotsPool(entry, r, bottomPool, dotGap, dotGap)) return false;
+        return true;
+      };
+      const findBottomX = (entry, y, size, gap) => {
+        const halfW = Math.ceil(size.width / 2);
+        const halfH = Math.ceil(size.height / 2);
+        const bounds = horizontalBoundsForBand(y - halfH, y + halfH);
+        const blocked = [];
+        if (dockBox && bandOverlaps(dockBox, y - halfH, y + halfH, true)) {
+          blocked.push([dockBox.left - dockGap, dockBox.right + dockGap]);
+        }
+        for (const c of cardBoxes) {
+          if (bandOverlaps(c, y - halfH, y + halfH, true)) blocked.push([c.left - gap, c.right + gap]);
+        }
+        for (const other of bottomPool) {
+          if (other === entry) continue;
+          const ro = entryRect(other);
+          if (bandOverlaps(ro, y - halfH - dotGap, y + halfH + dotGap, true)) {
+            blocked.push([ro.left - dotGap, ro.right + dotGap]);
+          }
+        }
+        return findNearestFree1D(entry.x, halfW, bounds.lo, bounds.hi, blocked, candX => validBottom(entry, candX, y, size));
+      };
+
+      const sortedBottom = [...bottomEntries].sort((a, b) => a.x - b.x || a.index - b.index);
+      for (const e of sortedBottom) {
+        if (!e.onsite) continue;
+        const hit = hitsCardsRect(entryRect(e));
+        if (!hit.length) continue;
+
+        // Pass B1: shift vertically down into the clear bottom gutter below hitting cards.
+        const maxCardBottom = Math.max(...hit.map(c => Math.ceil(c.bottom)));
+        let placed = false;
+        for (const candY of [
+          Math.min(Math.floor(vh - edgePad - e.halfH), maxCardBottom + cardGap + e.halfH),
+          Math.min(Math.floor(vh - edgePad - e.halfH), maxCardBottom + e.halfH),
+        ]) {
+          if (candY - e.size.height / 2 >= maxCardBottom && validBottom(e, e.x, candY, e.size)) {
+            e.y = candY;
+            placed = true;
+            break;
+          }
+        }
+        if (placed) continue;
+
+        // Pass B2: slide horizontally along the bottom band (checking both sides of dock) at full width.
+        const bottomYs = [...new Set([
+          e.y,
+          ...(dockY != null ? [dockY] : []),
+          Math.floor(vh - edgePad - e.halfH),
+        ])].filter(y => y - e.size.height / 2 >= edgePad && y + e.size.height / 2 <= vh - edgePad);
+        for (const gap of cardGap > 0 ? [cardGap, 0] : [0]) {
+          for (const candY of bottomYs) {
+            const candX = findBottomX(e, candY, e.size, gap);
+            if (candX !== null) {
+              e.x = candX;
+              e.y = candY;
+              placed = true;
+              break;
+            }
+          }
+          if (placed) break;
+        }
+        if (placed) continue;
+
+        // Pass B3: tight vertical height in a narrow bottom gutter below hitting cards.
+        const tightH = Math.min(e.size.height, Math.ceil(tightTopHeight));
+        if (tightH < e.size.height) {
+          const tightSize = { width: e.size.width, height: tightH };
+          const tightHalfH = Math.ceil(tightH / 2);
+          for (const candY of [
+            Math.min(Math.floor(vh - edgePad - tightHalfH), maxCardBottom + cardGap + tightHalfH),
+            Math.min(Math.floor(vh - edgePad - tightHalfH), maxCardBottom + tightHalfH),
+          ]) {
+            if (candY - tightH / 2 >= maxCardBottom && validBottom(e, e.x, candY, tightSize)) {
+              applyFit(e, 'tight', tightSize);
+              e.y = candY;
+              placed = true;
+              break;
+            }
+          }
+          if (placed) continue;
+        }
+
+        // Pass B4: compact pill width in card-free bottom-band margin (beside dock or viewport margin).
+        const compactW = Math.min(e.size.width, Math.ceil(compactWidth));
+        if (compactW < e.size.width) {
+          const compactSize = { width: compactW, height: e.size.height };
+          for (const gap of cardGap > 0 ? [cardGap, 0] : [0]) {
+            for (const candY of bottomYs) {
+              const candX = findBottomX(e, candY, compactSize, gap);
+              if (candX !== null) {
+                applyFit(e, 'compact', compactSize);
+                e.x = candX;
+                e.y = candY;
+                placed = true;
+                break;
+              }
+            }
+            if (placed) break;
+          }
+          if (placed) continue;
+        }
+
+        // Pass B5: above-dock card-free slot when dock-band margins are completely covered by cards.
+        if (dockBox) {
+          const aboveY = Math.max(edgePad + e.halfH, Math.floor(dockBox.top - dockGap - e.halfH));
+          for (const [fitMode, sizeTry] of [
+            [null, e.size],
+            ...(compactW < e.size.width ? [['compact', { width: compactW, height: e.size.height }]] : []),
+          ]) {
+            const candX = findBottomX(e, aboveY, sizeTry, 0);
+            if (candX !== null) {
+              if (fitMode) applyFit(e, fitMode, sizeTry);
+              e.x = candX;
+              e.y = aboveY;
+              break;
+            }
+          }
+        }
+      }
+    }
   }
 
   // 2. Top side: separate W4 pills and regular dots along x (or move W4 pills to inner lane if crowded),
-  // and keep top W4 pills clear of visible card top borders whenever vertical gutter or horizontal space permits.
+  // and keep top W4 pills clear of visible card top borders via normal gutter, horizontal slide,
+  // tight-gutter height, or compact margin fit.
   const topEntries = bySide.get('top');
   const layoutTopEntries = (extraLo = -Infinity, extraHi = Infinity) => {
     if (!topEntries.length || !topEntries.some(e => e.onsite)) return;
     const railBottom = topBoxes.length ? Math.max(...topBoxes.map(r => Math.ceil(r.bottom))) : 0;
     const minTopY = Math.max(edgePad, railBottom ? railBottom + 6 : edgePad);
     const tightTopY = Math.max(edgePad, railBottom ? railBottom + 1 : edgePad);
+    const flushTopY = Math.max(edgePad, railBottom);
     for (const e of topEntries) {
       if (e.onsite && e.y < minTopY) e.y = minTopY;
     }
-    const bandTop = Math.min(...topEntries.map(e => onsiteEdgeDotRect(e, e.size, e.onsite).top));
-    const bandBottom = Math.max(...topEntries.map(e => onsiteEdgeDotRect(e, e.size, e.onsite).bottom));
+    const bandTop = Math.min(...topEntries.map(e => entryRect(e).top));
+    const bandBottom = Math.max(...topEntries.map(e => entryRect(e).bottom));
     const bandBounds = horizontalBoundsForBand(bandTop, bandBottom);
     const baseLo = safeBox ? Math.max(bandBounds.lo, Math.ceil(safeBox.left)) : bandBounds.lo;
     const baseHi = safeBox ? Math.min(bandBounds.hi, Math.floor(safeBox.right)) : bandBounds.hi;
@@ -662,77 +905,82 @@ export function layoutOnsiteEdgeDots(dots = [], {
       const ons = sorted.filter(e => e.onsite);
       const regPacked = hi > lo ? packIntervals1D(regs.map(e => ({ target: e.x, half: e.halfW })), lo, hi, dotGap) : null;
       if (regPacked) regs.forEach((e, i) => { e.x = regPacked[i]; });
-      const maxRegBottom = regs.length ? Math.max(...regs.map(e => onsiteEdgeDotRect(e, e.size, false).bottom)) : minTopY;
+      const maxRegBottom = regs.length ? Math.max(...regs.map(e => entryRect(e).bottom)) : minTopY;
       const maxOnsH = Math.max(...ons.map(e => e.size.height));
       const laneY = Math.max(minTopY, Math.ceil(maxRegBottom + laneGap));
       packEntriesIntoLanes(ons, 'x', 'y', lo, hi, dotGap, laneY, maxOnsH + laneGap);
     }
 
     if (!cardBoxes.length) return;
-    const topPillRectAt = (x, y, size) => ({ left: x - size.width / 2, top: y, right: x + size.width / 2, bottom: y + size.height, width: size.width, height: size.height });
-    const hitsCards = (x, y, size) => {
-      const r = topPillRectAt(x, y, size);
-      return cardBoxes.filter(c => edgeRectsOverlapArea(r, c) > 0);
-    };
-    const hitsSibling = (entry, x, y) => {
-      const r = topPillRectAt(x, y, entry.size);
-      const padded = { left: r.left - dotGap, top: r.top, right: r.right + dotGap, bottom: r.bottom };
-      for (const other of topEntries) {
-        if (other === entry) continue;
-        const ro = onsiteEdgeDotRect(other, other.size, other.onsite);
-        if (edgeRectsOverlapArea(padded, ro) > 0) return true;
-      }
+    const sideBlockDots = extraLo > -Infinity || extraHi < Infinity
+      ? [...bySide.get('left'), ...bySide.get('right')]
+      : untouchedSideDots();
+    const hitsSiblingTop = (entry, x, y, size) => {
+      const r = pillRectAt('top', x, y, size, true);
+      if (hitsDotsPool(entry, r, topEntries, dotGap, 0)) return true;
+      if (sideBlockDots.length && hitsDotsPool(entry, r, sideBlockDots, dotGap, dotGap)) return true;
+      if (bottomEntries.length && hitsDotsPool(entry, r, bottomEntries, dotGap, dotGap)) return true;
       return false;
     };
-    const findFreeX = (entry, y) => {
+    const validTop = (entry, x, y, size) => {
+      const r = pillRectAt('top', x, y, size, true);
+      if (r.left < edgePad || r.right > vw - edgePad || r.top < flushTopY || r.bottom > vh - edgePad) return false;
+      if (hitsCardsRect(r).length > 0) return false;
+      if (hitsRectList(r, topBoxes, 0) || hitsRectList(r, leftBoxes, 0) || hitsRectList(r, rightBoxes, 0)) return false;
+      if (hitsDockRect(r, dockGap)) return false;
+      if (hitsSiblingTop(entry, x, y, size)) return false;
+      return true;
+    };
+    const findFreeX = (entry, y, size, spanLo, spanHi, gap) => {
+      const halfW = Math.ceil(size.width / 2);
       const blocked = [];
       for (const c of cardBoxes) {
-        if (bandOverlaps(c, y, y + entry.size.height, true)) {
-          blocked.push([c.left - topCardGap, c.right + topCardGap]);
+        if (bandOverlaps(c, y, y + size.height, true)) {
+          blocked.push([c.left - gap, c.right + gap]);
         }
       }
       for (const other of topEntries) {
         if (other === entry) continue;
-        const ro = onsiteEdgeDotRect(other, other.size, other.onsite);
-        if (bandOverlaps(ro, y, y + entry.size.height, true)) {
+        const ro = entryRect(other);
+        if (bandOverlaps(ro, y, y + size.height, true)) {
           blocked.push([ro.left - dotGap, ro.right + dotGap]);
         }
       }
-      blocked.sort((a, b) => a[0] - b[0]);
-      const merged = [];
-      for (const seg of blocked) {
-        if (!merged.length || seg[0] > merged[merged.length - 1][1]) merged.push([...seg]);
-        else merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], seg[1]);
-      }
-      let cursor = lo;
-      let bestX = null;
-      let bestDist = Infinity;
-      const testSpan = (spanLo, spanHi) => {
-        const minCenter = Math.ceil(spanLo + entry.halfW);
-        const maxCenter = Math.floor(spanHi - entry.halfW);
-        if (maxCenter < minCenter) return;
-        const candX = Math.min(Math.max(entry.x, minCenter), maxCenter);
-        const dist = Math.abs(candX - entry.x);
-        if (dist < bestDist && hitsCards(candX, y, entry.size).length === 0 && !hitsSibling(entry, candX, y)) {
-          bestDist = dist;
-          bestX = candX;
+      for (const other of [...sideBlockDots, ...bottomEntries]) {
+        const ro = entryRect(other);
+        if (bandOverlaps(ro, y - dotGap, y + size.height + dotGap, true)) {
+          blocked.push([ro.left - dotGap, ro.right + dotGap]);
         }
-      };
-      for (const [bLo, bHi] of merged) {
-        if (bLo > cursor) testSpan(cursor, Math.min(bLo, hi));
-        cursor = Math.max(cursor, bHi);
-        if (cursor >= hi) break;
       }
-      if (cursor < hi) testSpan(cursor, hi);
-      return bestX;
+      return findNearestFree1D(entry.x, halfW, spanLo, spanHi, blocked, candX => validTop(entry, candX, y, size));
+    };
+
+    const topCandYs = [...new Set([minTopY, tightTopY, flushTopY])];
+    const searchTopHoriz = (entry, size) => {
+      for (const gap of topCardGap > 0 ? [topCardGap, 0] : [0]) {
+        for (const candY of topCandYs) {
+          const candX = findFreeX(entry, candY, size, lo, hi, gap);
+          if (candX !== null) return { x: candX, y: candY };
+        }
+        // Widen to actual top-band horizontal bounds (uses open top-left/top-right margins above side rails).
+        for (const candY of topCandYs) {
+          const wide = horizontalBoundsForBand(candY, candY + size.height);
+          const wLo = Math.max(wide.lo, extraLo);
+          const wHi = Math.min(wide.hi, extraHi);
+          if (wLo >= lo && wHi <= hi) continue;
+          const candX = findFreeX(entry, candY, size, wLo, wHi, gap);
+          if (candX !== null) return { x: candX, y: candY };
+        }
+      }
+      return null;
     };
 
     for (const e of sorted) {
       if (!e.onsite) continue;
-      const hit = hitsCards(e.x, e.y, e.size);
+      const hit = hitsCardsRect(entryRect(e));
       if (!hit.length) continue;
 
-      // Pass A: fit vertically in the clear gutter between #egd-desk-rail and the card's top border.
+      // Pass T1: fit vertically at normal height in the clear gutter between #egd-desk-rail and the card's top border.
       if (hit.every(c => c.top > railBottom)) {
         const minCardTop = Math.min(...hit.map(c => Math.floor(c.top)));
         let candY = null;
@@ -744,28 +992,59 @@ export function layoutOnsiteEdgeDots(dots = [], {
             Math.max(tightTopY, Math.floor(railBottom + (minCardTop - railBottom - e.size.height) / 2)),
           );
         }
-        if (candY !== null && hitsCards(e.x, candY, e.size).length === 0 && !hitsSibling(e, e.x, candY)) {
+        if (candY !== null && validTop(e, e.x, candY, e.size)) {
           e.y = candY;
           continue;
         }
       }
 
-      // Pass B: slide horizontally along the top edge to the nearest card-free slot.
-      let placedHorizontally = false;
-      for (const candY of minTopY === tightTopY ? [minTopY] : [minTopY, tightTopY]) {
-        const candX = findFreeX(e, candY);
-        if (candX !== null) {
-          e.x = candX;
-          e.y = candY;
-          placedHorizontally = true;
-          break;
+      // Pass T2: slide horizontally along the top edge to the nearest card-free slot at full width.
+      const horizFull = searchTopHoriz(e, e.size);
+      if (horizFull) {
+        e.x = horizFull.x;
+        e.y = horizFull.y;
+        continue;
+      }
+
+      // Pass T3: tight vertical height in a narrow top gutter (e.g. 19px between rail=52 and card=71) keeping full agent name.
+      const tightH = Math.min(e.size.height, Math.ceil(tightTopHeight));
+      if (tightH < e.size.height && hit.every(c => c.top > railBottom)) {
+        const minCardTop = Math.min(...hit.map(c => Math.floor(c.top)));
+        const gutter = minCardTop - railBottom;
+        if (gutter >= tightH) {
+          const tightSize = { width: e.size.width, height: tightH };
+          let candY;
+          if (gutter >= tightH + 2) {
+            candY = Math.max(flushTopY, railBottom + Math.floor((gutter - tightH) / 2));
+          } else if (gutter >= tightH + 1) {
+            candY = Math.max(flushTopY, minCardTop - tightH - 1);
+          } else {
+            candY = flushTopY;
+          }
+          if (validTop(e, e.x, candY, tightSize)) {
+            applyFit(e, 'tight', tightSize);
+            e.y = candY;
+            continue;
+          }
         }
       }
-      if (placedHorizontally) continue;
 
-      // Pass C: card covers full width right up to the top rail -> tuck cleanly below the top rail.
+      // Pass T4: compact pill width in card-free top-left/top-right margin when vertical gutter is too small.
+      const compactW = Math.min(e.size.width, Math.ceil(compactWidth));
+      if (compactW < e.size.width) {
+        const compactSize = { width: compactW, height: e.size.height };
+        const horizCompact = searchTopHoriz(e, compactSize);
+        if (horizCompact) {
+          applyFit(e, 'compact', compactSize);
+          e.x = horizCompact.x;
+          e.y = horizCompact.y;
+          continue;
+        }
+      }
+
+      // Pass T5: card covers full viewport width right up to the top rail -> tuck cleanly below the top rail.
       const fallbackY = Math.max(edgePad, railBottom ? railBottom + 2 : edgePad);
-      if (fallbackY < e.y && !hitsSibling(e, e.x, fallbackY)) {
+      if (fallbackY < e.y && !hitsSiblingTop(e, e.x, fallbackY, e.size)) {
         e.y = fallbackY;
       }
     }
@@ -773,6 +1052,7 @@ export function layoutOnsiteEdgeDots(dots = [], {
   layoutTopEntries();
 
   // 3. Left and Right sides: separate along y (clearing top/bottom corner occupants, or move W4 pills to inner lane if crowded)
+  // and avoid visible card outer borders via edge nudge, vertical slide, or compact side-margin fit.
   for (const side of ['left', 'right']) {
     const sideEntries = bySide.get(side);
     if (!sideEntries.length || !sideEntries.some(e => e.onsite)) continue;
@@ -793,14 +1073,14 @@ export function layoutOnsiteEdgeDots(dots = [], {
       }
     }
 
-    const sideMinX = Math.min(...sideEntries.map(e => onsiteEdgeDotRect(e, e.size, e.onsite).left));
-    const sideMaxX = Math.max(...sideEntries.map(e => onsiteEdgeDotRect(e, e.size, e.onsite).right));
+    const sideMinX = Math.min(...sideEntries.map(e => entryRect(e).left));
+    const sideMaxX = Math.max(...sideEntries.map(e => entryRect(e).right));
     for (const t of topEntries) {
-      const rt = onsiteEdgeDotRect(t, t.size, t.onsite);
+      const rt = entryRect(t);
       if (bandOverlaps(rt, sideMinX, sideMaxX, false)) lo = Math.max(lo, Math.ceil(rt.bottom) + dotGap);
     }
     for (const b of bottomEntries) {
-      const rb = onsiteEdgeDotRect(b, b.size, b.onsite);
+      const rb = entryRect(b);
       if (bandOverlaps(rb, sideMinX, sideMaxX, false)) hi = Math.min(hi, Math.floor(rb.top) - dotGap);
     }
     const yLo = hi > lo + 40 ? lo : minTopY;
@@ -817,13 +1097,133 @@ export function layoutOnsiteEdgeDots(dots = [], {
       if (regPacked) regs.forEach((e, i) => { e.y = regPacked[i]; });
       const maxOnsW = Math.max(...ons.map(e => e.size.width));
       if (side === 'left') {
-        const maxRegRight = regs.length ? Math.max(...regs.map(e => onsiteEdgeDotRect(e, e.size, false).right)) : edgePad;
+        const maxRegRight = regs.length ? Math.max(...regs.map(e => entryRect(e).right)) : edgePad;
         const laneX = Math.min(Math.floor(vw - edgePad - maxOnsW), Math.ceil(maxRegRight + laneGap));
         packEntriesIntoLanes(ons, 'y', 'x', yLo, yHi, dotGap, laneX, maxOnsW + laneGap);
       } else {
-        const minRegLeft = regs.length ? Math.min(...regs.map(e => onsiteEdgeDotRect(e, e.size, false).left)) : (vw - edgePad);
+        const minRegLeft = regs.length ? Math.min(...regs.map(e => entryRect(e).left)) : (vw - edgePad);
         const laneX = Math.max(Math.ceil(edgePad + maxOnsW), Math.floor(minRegLeft - laneGap));
         packEntriesIntoLanes(ons, 'y', 'x', yLo, yHi, dotGap, laneX, -(maxOnsW + laneGap));
+      }
+    }
+
+    if (!cardBoxes.length) continue;
+    const otherSide = side === 'left' ? 'right' : 'left';
+    const sideDotPool = [...sideEntries, ...topEntries, ...bottomEntries, ...bySide.get(otherSide)];
+    const railBottom = topBoxes.length ? Math.max(...topBoxes.map(r => Math.ceil(r.bottom))) : 0;
+    const sideTopFloor = Math.max(edgePad, railBottom ? railBottom + 1 : edgePad);
+    const sideBotCeil = Math.floor(vh - edgePad);
+
+    const validSide = (entry, x, y, size) => {
+      const r = pillRectAt(side, x, y, size, true);
+      if (!inViewport(r) || r.top < sideTopFloor) return false;
+      if (hitsCardsRect(r).length > 0) return false;
+      if (hitsDockRect(r, dockGap)) return false;
+      if (hitsRectList(r, topBoxes, 0) || hitsRectList(r, leftBoxes, 0) || hitsRectList(r, rightBoxes, 0)) return false;
+      if (hitsDotsPool(entry, r, sideDotPool, dotGap, dotGap)) return false;
+      return true;
+    };
+    const findSideY = (entry, x, size, gap) => {
+      const halfH = Math.ceil(size.height / 2);
+      const xLo = side === 'left' ? x : x - size.width;
+      const xHi = side === 'left' ? x + size.width : x;
+      const blocked = [];
+      for (const c of cardBoxes) {
+        if (bandOverlaps(c, xLo, xHi, false)) blocked.push([c.top - gap, c.bottom + gap]);
+      }
+      if (dockBox && bandOverlaps(dockBox, xLo - dockGap, xHi + dockGap, false)) {
+        blocked.push([dockBox.top - dockGap, dockBox.bottom + dockGap]);
+      }
+      for (const b of [...leftBoxes, ...rightBoxes]) {
+        if (bandOverlaps(b, xLo - edgePad, xHi + edgePad, false)) blocked.push([b.top - edgePad, b.bottom + edgePad]);
+      }
+      for (const other of sideDotPool) {
+        if (other === entry) continue;
+        const ro = entryRect(other);
+        if (bandOverlaps(ro, xLo - dotGap, xHi + dotGap, false)) {
+          blocked.push([ro.top - dotGap, ro.bottom + dotGap]);
+        }
+      }
+      return findNearestFree1D(entry.y, halfH, sideTopFloor, sideBotCeil, blocked, candY => validSide(entry, x, candY, size));
+    };
+
+    const outerEdgeX = side === 'left' ? edgePad : Math.floor(vw - edgePad);
+    for (const e of sorted) {
+      if (!e.onsite) continue;
+      const hit = hitsCardsRect(entryRect(e));
+      if (!hit.length) continue;
+
+      const rowBounds = horizontalBoundsForBand(e.y - e.halfH, e.y + e.halfH);
+      const bandOuterX = side === 'left' ? rowBounds.lo : rowBounds.hi;
+      const candXs = [...new Set([
+        e.x,
+        bandOuterX,
+        outerEdgeX,
+        ...(side === 'left'
+          ? [Math.max(edgePad, Math.min(...hit.map(c => Math.floor(c.left))) - cardGap - e.size.width)]
+          : [Math.min(Math.floor(vw - edgePad), Math.max(...hit.map(c => Math.ceil(c.right))) + cardGap + e.size.width)]),
+      ])].filter(x => (side === 'left' ? x >= edgePad && x + e.size.width <= vw - edgePad : x - e.size.width >= edgePad && x <= vw - edgePad));
+
+      // Pass LR1: horizontal nudge toward outer viewport gutter at the same y.
+      let placed = false;
+      for (const candX of candXs) {
+        if (validSide(e, candX, e.y, e.size)) {
+          e.x = candX;
+          placed = true;
+          break;
+        }
+      }
+      if (placed) continue;
+
+      // Pass LR2: slide vertically along the side edge at full width (preferring minimal vertical travel).
+      let bestMove = null;
+      for (const gap of cardGap > 0 ? [cardGap, 0] : [0]) {
+        for (const candX of [...new Set([e.x, bandOuterX, outerEdgeX])]) {
+          const candY = findSideY(e, candX, e.size, gap);
+          if (candY === null) continue;
+          const dist = Math.abs(candY - e.y) + (candX === e.x ? 0 : 1);
+          if (!bestMove || dist < bestMove.dist) bestMove = { x: candX, y: candY, dist };
+        }
+        if (bestMove) break;
+      }
+      if (bestMove) {
+        e.x = bestMove.x;
+        e.y = bestMove.y;
+        continue;
+      }
+
+      // Pass LR3: compact pill width in the side gutter (at current y first, then nearest vertical slot).
+      const compactW = Math.min(e.size.width, Math.ceil(compactWidth));
+      if (compactW < e.size.width) {
+        const compactSize = { width: compactW, height: e.size.height };
+        const compactXs = [...new Set([bandOuterX, outerEdgeX, e.x])].filter(x => (
+          side === 'left' ? x >= edgePad && x + compactW <= vw - edgePad : x - compactW >= edgePad && x <= vw - edgePad
+        ));
+        for (const candX of compactXs) {
+          if (validSide(e, candX, e.y, compactSize)) {
+            applyFit(e, 'compact', compactSize);
+            e.x = candX;
+            placed = true;
+            break;
+          }
+        }
+        if (placed) continue;
+
+        let bestCompact = null;
+        for (const gap of cardGap > 0 ? [cardGap, 0] : [0]) {
+          for (const candX of compactXs) {
+            const candY = findSideY(e, candX, compactSize, gap);
+            if (candY === null) continue;
+            const dist = Math.abs(candY - e.y) + (candX === outerEdgeX ? 0 : 1);
+            if (!bestCompact || dist < bestCompact.dist) bestCompact = { x: candX, y: candY, dist };
+          }
+          if (bestCompact) break;
+        }
+        if (bestCompact) {
+          applyFit(e, 'compact', compactSize);
+          e.x = bestCompact.x;
+          e.y = bestCompact.y;
+        }
       }
     }
   }
@@ -834,9 +1234,9 @@ export function layoutOnsiteEdgeDots(dots = [], {
     let extraHi = Infinity;
     for (const p of topEntries) {
       if (!p.onsite) continue;
-      const rp = onsiteEdgeDotRect(p, p.size, true);
+      const rp = entryRect(p);
       for (const q of [...bySide.get('left'), ...bySide.get('right')]) {
-        const rq = onsiteEdgeDotRect(q, q.size, q.onsite);
+        const rq = entryRect(q);
         if (edgeRectsOverlapArea(rp, rq) <= 0) continue;
         if (q.side === 'left') extraLo = Math.max(extraLo, Math.ceil(rq.right + dotGap));
         if (q.side === 'right') extraHi = Math.min(extraHi, Math.floor(rq.left - dotGap));
@@ -845,7 +1245,11 @@ export function layoutOnsiteEdgeDots(dots = [], {
     if (extraLo > -Infinity || extraHi < Infinity) layoutTopEntries(extraLo, extraHi);
   }
 
-  return entries.map(e => (e.x === e.dot.x && e.y === e.dot.y ? e.dot : { ...e.dot, x: e.x, y: e.y }));
+  return entries.map(e => (
+    e.x === e.dot.x && e.y === e.dot.y && !e.fit
+      ? e.dot
+      : { ...e.dot, x: e.x, y: e.y, ...(e.fit ? { fit: e.fit } : {}) }
+  ));
 }
 
 export function createOnsitePresence({

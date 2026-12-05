@@ -16943,6 +16943,7 @@
         delete node.dataset.agentOnsite;
         delete node.dataset.egdAgentColor;
         delete node.dataset.onsiteEdgeSig;
+        delete node.dataset.onsiteFit;
         node.textContent = dot.text;
       }
       return false;
@@ -16951,6 +16952,11 @@
     const sig = [info.state, info.colorSlot, info.name, dot.side, info.face.photo || info.face.text, info.face.toneClass].join('\u0000');
     if (node.dataset.agentOnsite !== info.state) node.dataset.agentOnsite = info.state;
     if (node.dataset.egdAgentColor !== String(info.colorSlot)) node.dataset.egdAgentColor = String(info.colorSlot);
+    if (dot.fit) {
+      if (node.dataset.onsiteFit !== dot.fit) node.dataset.onsiteFit = dot.fit;
+    } else if (node.dataset.onsiteFit !== undefined) {
+      delete node.dataset.onsiteFit;
+    }
     if (node.dataset.onsiteEdgeSig !== sig) {
       node.dataset.onsiteEdgeSig = sig;
       node.replaceChildren(
@@ -16976,21 +16982,48 @@
       return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height };
     } catch { return null; }
   }
+  function agentOnsiteCardOuterExpandPx(card) {
+    try {
+      if (typeof window?.getComputedStyle !== 'function') return 0;
+      const cs = window.getComputedStyle(card);
+      if (!cs || cs.outlineStyle === 'none' || cs.outlineStyle === 'hidden') return 0;
+      const ow = Number.parseFloat(cs.outlineWidth);
+      if (!(ow > 0)) return 0;
+      const oo = Number.parseFloat(cs.outlineOffset);
+      const zoom = Number.isFinite(Number(state?.zoom)) && Number(state.zoom) > 0 ? Number(state.zoom) : 1;
+      return Math.min(16, Math.ceil((ow + (Number.isFinite(oo) && oo > 0 ? oo : 0)) * zoom));
+    } catch { return 0; }
+  }
   function agentOnsiteVisibleCardRects() {
     try {
       const layer = document.getElementById('egd-canvas-layer');
       if (!layer) return [];
+      const vw = Number(window.innerWidth) || 0;
+      const vh = Number(window.innerHeight) || 0;
       const out = [];
       for (const card of layer.querySelectorAll(':scope > .egd-canvas-card')) {
         if (!card.isConnected || card.hidden || card.dataset?.closeState) continue;
         const rect = card.getBoundingClientRect();
         if (!(rect?.width > 0) || !(rect?.height > 0)) continue;
-        out.push({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height });
+        const expand = agentOnsiteCardOuterExpandPx(card);
+        const left = rect.left - expand;
+        const top = rect.top - expand;
+        const right = rect.right + expand;
+        const bottom = rect.bottom + expand;
+        if (vw > 0 && vh > 0 && (right <= 0 || left >= vw || bottom <= 0 || top >= vh)) continue;
+        out.push({ left, top, right, bottom, width: right - left, height: bottom - top });
+        const badge = card.querySelector?.(`:scope > .${AgentOn.AGENT_ONSITE_CLASS}`);
+        if (badge?.isConnected) {
+          const br = badge.getBoundingClientRect?.();
+          if (br?.width > 0 && br?.height > 0 && (!(vw > 0 && vh > 0) || (br.right > 0 && br.left < vw && br.bottom > 0 && br.top < vh))) {
+            out.push({ left: br.left, top: br.top, right: br.right, bottom: br.bottom, width: br.width, height: br.height });
+          }
+        }
       }
       return out;
     } catch { return []; }
   }
-  function agentOnsiteEdgeLayoutOptions(ctrl, edgeDotNodes = null) {
+  function agentOnsiteEdgeLayoutOptions(ctrl, edgeDotNodes = null, extra = null) {
     const safe = safeViewportRect({ margin: 12 });
     const dock = agentOnsiteReadRect('egd-dock');
     const zoom = agentOnsiteReadRect('egd-zoom-indicator');
@@ -16999,14 +17032,14 @@
     const rail = agentOnsiteReadRect('egd-desk-rail');
     return {
       isOnsite: dot => dot?.type === 'view' && Boolean(ctrl.edgeInfo(dot.id)),
-      measure: dot => {
+      measure: extra?.measure || (dot => {
         if (!edgeDotNodes || !dot?.key) return null;
         const node = edgeDotNodes.get(dot.key);
         if (!node || !node.isConnected) return null;
         const rect = node.getBoundingClientRect();
         if (!(rect?.width > 0) || !(rect?.height > 0)) return null;
         return { width: rect.width, height: rect.height };
-      },
+      }),
       viewport: { width: window.innerWidth, height: window.innerHeight },
       safe,
       dock,
@@ -17014,6 +17047,8 @@
       avoidRight: hud ? [hud] : [],
       avoidTop: rail ? [rail] : [],
       avoidCards: agentOnsiteVisibleCardRects(),
+      ...(extra?.tightTopHeight ? { tightTopHeight: extra.tightTopHeight } : {}),
+      ...(extra?.compactWidth ? { compactWidth: extra.compactWidth } : {}),
     };
   }
   function agentOnsiteKeepBottomEdgeBesideDock(dots) {
@@ -17033,10 +17068,52 @@
     try {
       const ctrl = agentOnsiteController();
       if (!ctrl || !rawDots.some(dot => dot?.type === 'view' && ctrl.edgeInfo(dot.id))) return;
-      const refined = AgentOn.layoutOnsiteEdgeDots(rawDots, agentOnsiteEdgeLayoutOptions(ctrl, edgeDotNodes));
+      for (const node of edgeDotNodes.values()) {
+        if (node?.dataset?.onsiteFit !== undefined) delete node.dataset.onsiteFit;
+      }
+      const naturalSizes = new Map();
+      for (const dot of rawDots) {
+        const node = edgeDotNodes.get(dot?.key);
+        if (!node || !node.isConnected) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect?.width > 0 && rect?.height > 0) naturalSizes.set(dot.key, { width: rect.width, height: rect.height });
+      }
+      const measureNatural = dot => (dot?.key ? naturalSizes.get(dot.key) || null : null);
+      let refined = AgentOn.layoutOnsiteEdgeDots(rawDots, agentOnsiteEdgeLayoutOptions(ctrl, edgeDotNodes, { measure: measureNatural }));
+      let needsSecondPass = false;
+      let maxTightH = AgentOn.AGENT_ONSITE_EDGE_LAYOUT.tightTopOnsiteHeight;
+      let maxCompactW = AgentOn.AGENT_ONSITE_EDGE_LAYOUT.compactOnsiteWidth;
       for (const dot of refined) {
         const node = edgeDotNodes.get(dot.key);
         if (!node) continue;
+        if (dot.fit) {
+          node.dataset.onsiteFit = dot.fit;
+          const fitRect = node.getBoundingClientRect();
+          if (dot.fit === 'tight' && fitRect?.height > maxTightH) {
+            maxTightH = Math.ceil(fitRect.height);
+            needsSecondPass = true;
+          }
+          if (dot.fit === 'compact' && fitRect?.width > maxCompactW) {
+            maxCompactW = Math.ceil(fitRect.width);
+            needsSecondPass = true;
+          }
+        }
+      }
+      if (needsSecondPass) {
+        refined = AgentOn.layoutOnsiteEdgeDots(rawDots, agentOnsiteEdgeLayoutOptions(ctrl, edgeDotNodes, {
+          measure: measureNatural,
+          tightTopHeight: maxTightH,
+          compactWidth: maxCompactW,
+        }));
+      }
+      for (const dot of refined) {
+        const node = edgeDotNodes.get(dot.key);
+        if (!node) continue;
+        if (dot.fit) {
+          if (node.dataset.onsiteFit !== dot.fit) node.dataset.onsiteFit = dot.fit;
+        } else if (node.dataset.onsiteFit !== undefined) {
+          delete node.dataset.onsiteFit;
+        }
         const left = `${Math.round(dot.x)}px`;
         const top = `${Math.round(dot.y)}px`;
         if (node.style.left !== left) node.style.left = left;
