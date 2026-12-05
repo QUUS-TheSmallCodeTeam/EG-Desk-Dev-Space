@@ -14254,8 +14254,8 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   display: none;
 }
 
-/* Group 2: engineControl (Chat engine/model/effort chip; never hides while expanded/open) */
-:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-engine="0"] .egd-codex-engine-chip:not(.egd-codex-engine-chip-open, [aria-expanded="true"]) {
+/* Group 2: engineControl (Chat engine/model/effort chip; never hides while expanded/open or in P7 error/warning/login-required state) */
+:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-engine="0"] .egd-codex-engine-chip:not(.egd-codex-engine-chip-open, [aria-expanded="true"], [data-egd-engine-error="true"], [data-egd-attention="true"], [data-state="error"], [data-state="warn"], [data-state="warning"], [data-state="unavailable"], [data-state="login-required"], .is-error, .is-warning) {
   display: none;
 }
 

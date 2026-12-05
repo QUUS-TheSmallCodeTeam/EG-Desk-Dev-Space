@@ -550,6 +550,12 @@ test('end-to-end live Browser Card observation + pre-call opaque blocking + obse
   const listedOk = reply.listed.cards.find(c => c.cardId === 'card-live-ok')
   assert.equal(listedOk.url, 'https://docs.example.test/manual?v=2')
   assert.equal(listedOk.liveReadable, true)
+  const listedUnselected = reply.listed.cards.find(c => c.cardId === 'card-desk-unselected')
+  assert.equal(listedUnselected.url, 'https://news.example.test/headline')
+  assert.equal(listedUnselected.liveReadable, false, 'unselected Desk browser card must not report liveReadable: true')
+  const listedOpaqueUnselected = reply.listed.cards.find(c => c.cardId === 'card-desk-opaque-unselected')
+  assert.equal(listedOpaqueUnselected.opaque, true)
+  assert.equal(listedOpaqueUnselected.liveReadable, false)
   for (const opaqueId of ['card-google-auth', 'card-ai-auth', 'card-non-http']) {
     const row = reply.listed.cards.find(c => c.cardId === opaqueId)
     assert.equal(row.title, '', `${opaqueId} title must be blanked`)
@@ -719,6 +725,8 @@ test('live observer security & honest degradation: post-redirect opaque block, t
   // 1. Cross-conversation isolation: room-B / thread-B cannot observe room-A's live cards
   const otherList = await reader.listCards({ threadId: 'thread-B', clientThreadId: 'room-B' })
   assert.equal(otherList.cards.some(c => c.cardId === 'c-live-only'), false)
+  assert.equal(otherList.cards.find(c => c.cardId === 'c-timeout').liveReadable, false)
+  assert.equal(otherList.cards.find(c => c.cardId === 'c-redirect').liveReadable, false)
   const otherRead = await reader.readCard('c-live-only', { threadId: 'thread-B', clientThreadId: 'room-B' })
   assert.equal(otherRead.isError, true)
   assert.equal(otherRead.body.error.code, 'CARD_NOT_FOUND')
@@ -1088,4 +1096,90 @@ test('C1 regression: Antigravity live observe succeeds when Codex is logged out 
   assert.deepEqual(reply2.reads['card-c1'].body.visibleText, ['C1_LIVE_DOM_CONTENT_VERIFIED'])
   await waitFor(() => wiring.liveBrowserObserver.activeBindings() === 0)
   assert.equal(browserTransport.runs.has(agyLiveRunId), false, 'agy-live-* binding released after turn end')
+})
+
+test('S10-polish regression: egdesk_list_cards sets liveReadable: true only for observe-bound non-opaque live cards, false for unselected Desk browser cards', async t => {
+  const deskDir = makeTempDir('agy-s10-polish-desk-')
+  t.after(() => fs.rmSync(deskDir, { recursive: true, force: true }))
+
+  const deskStore = openDeskStore({ dataDir: deskDir, ownerScope: 'test-s10-polish' })
+  t.after(() => deskStore.close())
+  deskStore.saveCurrent({
+    parentGeneration: null,
+    reason: 'explicit',
+    state: {
+      cards: [
+        { id: 'c-selected', type: 'browser', title: 'Selected Doc', runtimeState: { uri: 'https://docs.example.test/selected', title: 'Selected Doc' } },
+        { id: 'c-unselected-a', type: 'browser', title: 'Background Tab A', runtimeState: { uri: 'https://news.example.test/a', title: 'Background Tab A' } },
+        { id: 'c-unselected-b', type: 'browser', title: 'Background Tab B', runtimeState: { uri: 'https://wiki.example.test/b', title: 'Background Tab B' } },
+        { id: 'c-selected-opaque', type: 'browser', title: 'Google Login', runtimeState: { uri: 'https://accounts.google.com/signin/v2', title: 'Google Login' } },
+        { id: 'c-memo', type: 'memo', title: 'Desk Note', runtimeState: { text: 'Saved note body' } },
+      ],
+      memos: [],
+      shapes: [],
+    },
+  })
+
+  const transport = new BrowserToolTransport({ getOwnerKey: () => OWNER_KEY })
+  const service = createBrowserToolService({ sendToUi: req => transport.sendToUi(req), getOwnerKey: () => OWNER_KEY })
+  const ui = attachStubFirefoxBrowserUi(transport, {
+    pages: new Map([
+      ['c-selected', { url: 'https://docs.example.test/selected', title: 'Selected Doc Live', text: ['Live body'] }],
+      ['c-unselected-a', { url: 'https://news.example.test/a', title: 'Background Tab A', text: ['Unselected A'] }],
+      ['c-unselected-b', { url: 'https://wiki.example.test/b', title: 'Background Tab B', text: ['Unselected B'] }],
+    ]),
+  })
+
+  const observer = createAntigravityLiveBrowserObserver({
+    browserTransport: transport,
+    browserToolService: service,
+    getOwnerKey: () => OWNER_KEY,
+    getDeskStore: () => deskStore,
+  })
+  t.after(() => observer.dispose())
+
+  const liveReader = createEgdeskReadOnlyCardReader({
+    getDeskStore: () => deskStore,
+    listLiveCards: ctx => observer.listLiveCards(ctx),
+    observeLiveCard: (cardId, ctx) => observer.observeLiveCard(cardId, ctx),
+  })
+
+  // Before any card is observe-bound in the turn, all Desk browser cards are liveReadable: false; memo stays true.
+  const beforeBind = await liveReader.listCards({ threadId: 't-pol', clientThreadId: 'room-pol' })
+  assert.equal(beforeBind.cards.find(c => c.cardId === 'c-selected').liveReadable, false)
+  assert.equal(beforeBind.cards.find(c => c.cardId === 'c-unselected-a').liveReadable, false)
+  assert.equal(beforeBind.cards.find(c => c.cardId === 'c-unselected-b').liveReadable, false)
+  assert.equal(beforeBind.cards.find(c => c.cardId === 'c-selected-opaque').liveReadable, false)
+  assert.equal(beforeBind.cards.find(c => c.cardId === 'c-memo').liveReadable, true)
+
+  // Bind only c-selected and c-selected-opaque for observe in this turn.
+  const prepared = observer.prepareTurn({
+    clientThreadId: 'room-pol',
+    browserTransportId: ui.transportId,
+    selectedSources: [
+      makeBrowserSource({ cardId: 'c-selected', url: 'https://docs.example.test/selected', title: 'Selected Doc', threadId: 'room-pol' }),
+      makeBrowserSource({ cardId: 'c-selected-opaque', url: 'https://accounts.google.com/signin/v2', title: 'Google Login', threadId: 'room-pol' }),
+    ],
+  })
+  const binding = await observer.bindTurn(prepared, { threadId: 't-pol' })
+
+  const duringTurn = await liveReader.listCards({ threadId: 't-pol', clientThreadId: 'room-pol' })
+  assert.equal(duringTurn.cards.find(c => c.cardId === 'c-selected').liveReadable, true, 'observe-bound non-opaque live card must be liveReadable: true')
+  assert.equal(duringTurn.cards.find(c => c.cardId === 'c-selected-opaque').liveReadable, false, 'observe-bound opaque card must be liveReadable: false')
+  assert.equal(duringTurn.cards.find(c => c.cardId === 'c-unselected-a').liveReadable, false, 'unselected Desk browser card A must be liveReadable: false')
+  assert.equal(duringTurn.cards.find(c => c.cardId === 'c-unselected-b').liveReadable, false, 'unselected Desk browser card B must be liveReadable: false')
+  assert.equal(duringTurn.cards.find(c => c.cardId === 'c-memo').liveReadable, true, 'Desk memo with stored text remains liveReadable: true')
+
+  // After turn ends (binding released), c-selected returns to liveReadable: false.
+  await binding.release()
+  const afterTurn = await liveReader.listCards({ threadId: 't-pol', clientThreadId: 'room-pol' })
+  assert.equal(afterTurn.cards.find(c => c.cardId === 'c-selected').liveReadable, false)
+  assert.equal(afterTurn.cards.find(c => c.cardId === 'c-unselected-a').liveReadable, false)
+
+  // MCP_LIVE off (no listLiveCards / observeLiveCard): browser cards liveReadable: false, memo true.
+  const offReader = createEgdeskReadOnlyCardReader({ getDeskStore: () => deskStore })
+  const offListed = await offReader.listCards({ threadId: 't-pol', clientThreadId: 'room-pol' })
+  assert.equal(offListed.cards.find(c => c.cardId === 'c-selected').liveReadable, false)
+  assert.equal(offListed.cards.find(c => c.cardId === 'c-unselected-a').liveReadable, false)
+  assert.equal(offListed.cards.find(c => c.cardId === 'c-memo').liveReadable, true)
 })

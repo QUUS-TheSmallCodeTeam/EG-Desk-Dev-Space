@@ -18319,6 +18319,24 @@
     if (!mod) return null;
     return progressiveDisclosureOnSignal('engines_synced', { readyCount: mod.countReadyEngines(engines) });
   }
+  function progressiveDisclosureMarkEngineChip(chip, thread, codex) {
+    if (!progressiveDisclosureOn() || !chip) return chip;
+    const mod = progressiveDisclosureModule();
+    if (!mod || typeof mod.isEngineChipErrorState !== 'function') return chip;
+    try {
+      const ctx = codex || state.codex;
+      const readiness = typeof ChatState !== 'undefined' && typeof ChatState?.chatThreadReadiness === 'function'
+        ? ChatState.chatThreadReadiness(thread, ctx)
+        : null;
+      const chipEngineId = chip.dataset?.engine || chip.getAttribute?.('data-engine') || null;
+      if (mod.isEngineChipErrorState(thread, ctx, readiness, chipEngineId)) {
+        chip.setAttribute('data-egd-engine-error', 'true');
+      } else {
+        chip.removeAttribute('data-egd-engine-error');
+      }
+    } catch { /* display only */ }
+    return chip;
+  }
   function progressiveDisclosureNoteMemoryEvent(key) {
     if (!progressiveDisclosureOn()) return null;
     if (key) {
@@ -19920,6 +19938,7 @@
             codexBridge.toggleEngineMenu(thread.id, ev.currentTarget);
           },
         }, el('span', { class: 'egd-codex-engine-chip-text' }, thread.type === 'dm' ? 'AI 설정' : view.text), deskIcon('chevron', 'egd-codex-engine-chip-icon'));
+        if (typeof progressiveDisclosureMarkEngineChip === 'function') progressiveDisclosureMarkEngineChip(engineChip, thread, codex); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
         return typeof talkFxPaint === 'function' ? talkFxPaint(engineChip, `settings/${thread.id}`) : engineChip; // V9-TALKFX: marked once after a talk-made change (look on only)
       };
       // Round k (L77, flag EGDESK_BOARD_THREAD_BIND): the Board a Board Thread is bound to, in its head and in the room list.

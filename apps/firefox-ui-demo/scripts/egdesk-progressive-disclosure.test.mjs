@@ -4,10 +4,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as PD from '../overlay/resources/EGDeskProgressiveDisclosure.sys.mjs';
+import * as ChatState from '../overlay/resources/EGDeskChatState.sys.mjs';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
 import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
 
@@ -15,6 +17,8 @@ const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const BASE_COMMIT = 'aa7d942b7f90776c3d97b03a59cd1dc38688568c';
 const CANDIDATE_COMMIT = '09fab7646521b2fc864bdef8d509ff91e4272e6b';
+const POLISH_BASE_COMMIT = '705da1a17ebc75c311ab3e41796e56edc8816336';
+const POLISH_CANDIDATE_COMMIT = '172858355847063ba14a9583a7cc2173f9a4fe9f';
 
 const CSS_PATH = path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css');
 const JS_PATH = path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js');
@@ -172,7 +176,7 @@ function createSurfaceRuntime({ virtualOn = true, initialPref = null, initialBro
   const designVirtualWatch = { isOn: () => lookOn };
   const block = extractJsBlock(jsSrc);
   const api = new Function(
-    'ChromeUtils', 'servicesRef', 'state', 'document', 'el', 'deskIcon', 'designVirtualWatch', 'TAG', 'console',
+    'ChromeUtils', 'servicesRef', 'state', 'document', 'el', 'deskIcon', 'designVirtualWatch', 'ChatState', 'TAG', 'console',
     `${block}
     return {
       PROGRESSIVE_DISCLOSURE_ROOT_CLASS,
@@ -183,10 +187,11 @@ function createSurfaceRuntime({ virtualOn = true, initialPref = null, initialBro
       progressiveDisclosureHandleDockMenuKey,
       progressiveDisclosureOnSignal,
       progressiveDisclosureSyncEngines,
+      progressiveDisclosureMarkEngineChip,
       progressiveDisclosureNoteMemoryEvent,
       bridgeProgressiveDisclosureField,
     };`
-  )(ChromeUtils, servicesRef, state, document, el, deskIcon, designVirtualWatch, '[test]', console);
+  )(ChromeUtils, servicesRef, state, document, el, deskIcon, designVirtualWatch, ChatState, '[test]', console);
 
   function buildFakeDockMenu() {
     const menu = makeFakeEl('div', { id: 'egd-dock-menu', class: 'egd-dock-menu' });
@@ -629,4 +634,235 @@ test('off-path byte-identity (git show B vs pinned implementation commit): all u
     stripSurfacePd(gitShow(BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js')),
     'eg-desk-surface.uc.js outside EGDESK_PROGRESSIVE_DISCLOSURE is byte-identical to B'
   );
+});
+
+// ---- E. S11-polish P7 engine-chip error exception & S10-S11-polish git-show off-path proof ----
+
+test('S11-polish unit: isEngineChipErrorState detects P7 engine error/warning/login-required states without false positives', () => {
+  // Healthy Codex (even when unused Antigravity is notInstalled) -> false
+  const healthyCodex = {
+    connected: true,
+    error: null,
+    bridgeError: null,
+    authStatus: { isLoggedIn: true },
+    engines: [
+      { id: 'codex', status: 'ready', installed: true },
+      { id: 'antigravity', status: 'notInstalled', installed: false },
+    ],
+  };
+  assert.equal(PD.isEngineChipErrorState({ id: 't1', engineId: 'codex' }, healthyCodex, { engineId: 'codex', ready: true, reason: null }), false);
+
+  // Healthy Antigravity even when Codex is logged out / disconnected -> false
+  const healthyAgy = {
+    connected: false,
+    authStatus: { isLoggedIn: false },
+    engines: [
+      { id: 'codex', status: 'loginRequired', installed: true },
+      { id: 'antigravity', status: 'ready', installed: true, profiles: [{ id: 'agy-1', active: true, auth: { status: 'signedIn' } }] },
+    ],
+  };
+  assert.equal(PD.isEngineChipErrorState({ id: 't2', engineId: 'antigravity' }, healthyAgy, { engineId: 'antigravity', ready: true, reason: null }), false);
+
+  // P7 factual error / warning / login-required / disconnected states -> true
+  assert.equal(PD.isEngineChipErrorState({ id: 't1', engineId: 'codex' }, { ...healthyCodex, authStatus: { isLoggedIn: false } }), true);
+  assert.equal(PD.isEngineChipErrorState({ id: 't1', engineId: 'codex' }, { ...healthyCodex, connected: false }), true);
+  assert.equal(PD.isEngineChipErrorState({ id: 't1', engineId: 'codex' }, { ...healthyCodex, error: 'Codex failure' }), true);
+  assert.equal(PD.isEngineChipErrorState({ id: 't2', engineId: 'antigravity' }, { ...healthyAgy, bridgeError: 'Bridge offline' }), true);
+  assert.equal(PD.isEngineChipErrorState({ id: 't2', engineId: 'antigravity' }, healthyAgy, { engineId: 'antigravity', ready: false, reason: 'Login required' }), true);
+
+  for (const status of ['loginRequired', 'offline', 'error', 'warning', 'warn', 'unauthenticated', 'notInstalled', 'versionUnsupported', 'disabled']) {
+    assert.equal(
+      PD.isEngineChipErrorState({ id: 't3', engineId: 'claude' }, { engines: [{ id: 'claude', status }] }),
+      true,
+      `status ${status} must trigger P7 engine-chip error state`,
+    );
+  }
+  assert.equal(
+    PD.isEngineChipErrorState({ id: 't3', engineId: 'claude' }, { engines: [{ id: 'claude', status: 'ready', statusReason: 'CLAUDE_API_KEY_DETECTED' }] }),
+    true,
+  );
+  assert.equal(
+    PD.isEngineChipErrorState({ id: 't3', engineId: 'claude' }, { engines: [{ id: 'claude', status: 'ready', profiles: [{ id: 'p1', active: true, auth: { status: 'signedOut' } }] }] }),
+    true,
+  );
+});
+
+test('S11-polish surface runtime: progressiveDisclosureMarkEngineChip marks data-egd-engine-error only when active and in P7 error state', () => {
+  const errCodex = {
+    connected: true,
+    authStatus: { isLoggedIn: false },
+    engines: [{ id: 'codex', status: 'loginRequired', installed: true }],
+  };
+  const okCodex = {
+    connected: true,
+    authStatus: { isLoggedIn: true },
+    engines: [{ id: 'codex', status: 'ready', installed: true }],
+  };
+  const thread = { id: 'room-1', engineId: 'codex' };
+
+  // Flag OFF: never touches chip attributes even during an engine error
+  const offRun = createSurfaceRuntime({ virtualOn: true });
+  offRun.api.bridgeProgressiveDisclosureField({ capabilities: {} });
+  const offChip = makeFakeEl('button', { class: 'egd-codex-engine-chip', data: { engine: 'codex' } });
+  offRun.api.progressiveDisclosureMarkEngineChip(offChip, thread, errCodex);
+  assert.equal(offChip.getAttribute('data-egd-engine-error'), null, 'off path writes zero attributes');
+
+  // Flag ON (Stage 0, data-egd-pd-engine="0"):
+  const onRun = createSurfaceRuntime({ virtualOn: true, initialBrowserFocus: true });
+  onRun.api.bridgeProgressiveDisclosureField({ capabilities: { progressiveDisclosure: true }, engines: okCodex.engines, threads: [] });
+  assert.equal(onRun.root.getAttribute('data-egd-pd-engine'), '0');
+
+  // Healthy engine -> no error attribute (remains hidden by Group 2)
+  const chip = makeFakeEl('button', { class: 'egd-codex-engine-chip', data: { engine: 'codex' } });
+  onRun.api.progressiveDisclosureMarkEngineChip(chip, thread, okCodex);
+  assert.equal(chip.getAttribute('data-egd-engine-error'), null);
+
+  // Login required / error -> data-egd-engine-error="true" (exempt from hiding by Group 2 CSS)
+  onRun.api.progressiveDisclosureMarkEngineChip(chip, thread, errCodex);
+  assert.equal(chip.getAttribute('data-egd-engine-error'), 'true');
+
+  // Recovery back to ready clears attribute
+  onRun.api.progressiveDisclosureMarkEngineChip(chip, thread, okCodex);
+  assert.equal(chip.getAttribute('data-egd-engine-error'), null);
+});
+
+test('S11-polish CSS & static guard: Group 2 preserves .egd-codex-engine-chip in P7 error/warning/login-required states', () => {
+  assert.match(jsSrc, /progressiveDisclosureMarkEngineChip\(engineChip, thread, codex\); \/\/ EGDESK_PROGRESSIVE_DISCLOSURE \(default off\)/);
+
+  const cssBegin = cssSrc.indexOf('/* EGD-FLAG-BEGIN EGDESK_PROGRESSIVE_DISCLOSURE */');
+  const cssEnd = cssSrc.indexOf('/* EGD-FLAG-END EGDESK_PROGRESSIVE_DISCLOSURE */');
+  const cssBlock = cssSrc.slice(cssBegin, cssEnd + '/* EGD-FLAG-END EGDESK_PROGRESSIVE_DISCLOSURE */'.length);
+  const group2Match = cssBlock.match(/:root\.egd-progressive-disclosure\[data-egd-pd="on"\]\[data-egd-pd-engine="0"\]\s+\.egd-codex-engine-chip:not\(([^)]+)\)\s*\{\s*display:\s*none;\s*\}/);
+  assert.ok(group2Match, 'Group 2 engine-chip hide rule must exist inside EGDESK_PROGRESSIVE_DISCLOSURE block');
+
+  const exclusions = group2Match[1].split(',').map(s => s.trim());
+  for (const required of [
+    '.egd-codex-engine-chip-open',
+    '[aria-expanded="true"]',
+    '[data-egd-engine-error="true"]',
+    '[data-egd-attention="true"]',
+    '[data-state="error"]',
+    '[data-state="warn"]',
+    '[data-state="warning"]',
+    '[data-state="unavailable"]',
+    '[data-state="login-required"]',
+    '.is-error',
+    '.is-warning',
+  ]) {
+    assert.ok(exclusions.includes(required), `Group 2 :not(...) must exempt ${required}`);
+  }
+});
+
+test('S10-S11-polish off-path byte-identity (git show 705da1a1 vs pinned implementation commit): all unflagged bytes and MCP_LIVE-off outputs match B byte-for-byte', async (t) => {
+  if (/^0+$/.test(POLISH_CANDIDATE_COMMIT)) return t.skip('POLISH_CANDIDATE_COMMIT is pinned right after implementation commit');
+  try {
+    gitShow(POLISH_BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css');
+    gitShow(POLISH_CANDIDATE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css');
+  } catch {
+    return t.skip(`pinned commits ${POLISH_BASE_COMMIT} / ${POLISH_CANDIDATE_COMMIT} unavailable`);
+  }
+
+  // 1. Only expected flagged production files changed outside test files
+  const changed = execFileSync('git', ['diff', '--name-only', POLISH_BASE_COMMIT, POLISH_CANDIDATE_COMMIT], {
+    cwd: REPO_ROOT, encoding: 'utf8',
+  }).trim().split('\n').filter(Boolean);
+  const prodChanged = changed.filter(f => !f.endsWith('.test.mjs')).sort();
+  assert.deepEqual(prodChanged, [
+    'apps/firefox-ui-demo/helper/antigravity-card-mcp-server.mjs',
+    'apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css',
+    'apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js',
+    'apps/firefox-ui-demo/overlay/resources/EGDeskProgressiveDisclosure.sys.mjs',
+  ]);
+
+  // 2. Core/unflagged files remain byte-identical to POLISH_BASE_COMMIT
+  for (const untouched of [
+    'helper/codex-bridge-server.mjs',
+    'helper/egdesk-real-engine-check.mjs',
+    'helper/antigravity-engine-bridge.mjs',
+  ]) {
+    assert.equal(gitShow(POLISH_CANDIDATE_COMMIT, untouched), gitShow(POLISH_BASE_COMMIT, untouched), `${untouched} byte-identical to B`);
+  }
+
+  // 3. eg-desk-surface.uc.css outside EGDESK_PROGRESSIVE_DISCLOSURE block is byte-identical to B
+  const stripCssPd = src => src.replace(
+    /\n\n\/\* EGD-FLAG-BEGIN EGDESK_PROGRESSIVE_DISCLOSURE \*\/\n[\s\S]*?\n\/\* EGD-FLAG-END EGDESK_PROGRESSIVE_DISCLOSURE \*\//,
+    '',
+  );
+  assert.equal(
+    stripCssPd(gitShow(POLISH_CANDIDATE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')),
+    stripCssPd(gitShow(POLISH_BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')),
+    'eg-desk-surface.uc.css outside EGDESK_PROGRESSIVE_DISCLOSURE matches B byte-for-byte',
+  );
+
+  // 4. eg-desk-surface.uc.js outside EGDESK_PROGRESSIVE_DISCLOSURE block & default-off hooks is byte-identical to B
+  const stripSurfacePd = src => src
+    .replace(/\n  \/\/ EGD-DESIGN-V9-PROGRESSIVEDISCLOSURE-JS-BEGIN[\s\S]*?\n  \/\/ EGD-DESIGN-V9-PROGRESSIVEDISCLOSURE-JS-END/, '')
+    .replace(/\n[^\n]*\/\/ EGDESK_PROGRESSIVE_DISCLOSURE \(default off\)[^\n]*/g, '');
+  assert.equal(
+    stripSurfacePd(gitShow(POLISH_CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js')),
+    stripSurfacePd(gitShow(POLISH_BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js')),
+    'eg-desk-surface.uc.js outside EGDESK_PROGRESSIVE_DISCLOSURE matches B byte-for-byte',
+  );
+
+  // 5. Materialize helper/antigravity-card-mcp-server.mjs from git show B vs pinned commit and prove MCP_LIVE-off outputs are byte-for-byte identical
+  const tmpRoot = process.env.TMPDIR || os.tmpdir();
+  const workDir = fs.mkdtempSync(path.join(tmpRoot, 's10-s11-off-'));
+  t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
+
+  function materialize(ref, subDir, entry) {
+    const seen = new Set();
+    const copy = rel => {
+      if (seen.has(rel)) return;
+      seen.add(rel);
+      const src = gitShow(ref, rel);
+      const dest = path.join(workDir, subDir, rel);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, src, 'utf8');
+      for (const m of src.matchAll(/\bfrom\s+['"](\.\.?\/[^'"]+\.mjs)['"]/g)) {
+        copy(path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1])));
+      }
+    };
+    copy(entry);
+    return path.join(workDir, subDir, entry);
+  }
+
+  const baseMcpPath = materialize(POLISH_BASE_COMMIT, 'base', 'helper/antigravity-card-mcp-server.mjs');
+  const candMcpPath = materialize(POLISH_CANDIDATE_COMMIT, 'cand', 'helper/antigravity-card-mcp-server.mjs');
+  const baseMod = await import(pathToFileURL(baseMcpPath).href);
+  const candMod = await import(pathToFileURL(candMcpPath).href);
+
+  const deskFixture = {
+    current: () => ({
+      state: {
+        cards: [
+          { id: 'c-br', type: 'browser', title: 'Docs', runtimeState: { uri: 'https://docs.example.test/page', title: 'Docs' } },
+          { id: 'c-auth', type: 'browser', title: 'Sign in', runtimeState: { uri: 'https://accounts.google.com/signin/v2', title: 'Sign in' } },
+          { id: 'c-memo', type: 'memo', title: 'Note', runtimeState: { text: 'Hello memo' } },
+        ],
+        memos: [{ id: 'm-standalone', title: 'Standalone', text: 'Standalone body' }],
+      },
+    }),
+  };
+  const screenFixture = {
+    windows: [
+      { id: 'c-br', kind: 'browser', title: 'Docs', board: 'Main', focused: true, selected: false },
+      { id: 'w-only', kind: 'terminal', title: 'Term', focused: false, selected: false },
+    ],
+  };
+
+  const baseReader = baseMod.createEgdeskReadOnlyCardReader({ getDeskStore: () => deskFixture, getScreenSnapshot: () => screenFixture });
+  const candReader = candMod.createEgdeskReadOnlyCardReader({ getDeskStore: () => deskFixture, getScreenSnapshot: () => screenFixture });
+
+  assert.equal(
+    JSON.stringify(await candReader.listCards({ threadId: 't1' })),
+    JSON.stringify(await baseReader.listCards({ threadId: 't1' })),
+    'egdesk_list_cards with MCP_LIVE off is byte-for-byte identical to B',
+  );
+  for (const id of ['c-br', 'c-auth', 'c-memo', 'm-standalone', 'w-only']) {
+    assert.equal(
+      JSON.stringify(await candReader.readCard(id, { threadId: 't1' })),
+      JSON.stringify(await baseReader.readCard(id, { threadId: 't1' })),
+      `egdesk_read_card(${id}) with MCP_LIVE off is byte-for-byte identical to B`,
+    );
+  }
 });
