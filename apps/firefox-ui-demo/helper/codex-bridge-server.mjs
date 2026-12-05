@@ -1712,6 +1712,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_CHAT_FIRST_COMPOSER === 'on' ? { chatFirstComposer: true } : {}),
         // W14 (EGDESK_FOCUS_VIEW_QUIET_CHROME, default off): hide resource rings inside focus view browser toolbar (preserving P7 warning/error/critical alerts), dismiss lingering zoom tooltips, and avoid 35% zoom board label overlaps.
         ...(process.env.EGDESK_FOCUS_VIEW_QUIET_CHROME === 'on' ? { focusViewQuietChrome: true } : {}),
+        // W15 (EGDESK_ZOOM_TILE_AND_RAIL_CRAFT, default off): 20%/35% zoom landmark tile readability (narrow chat line, settings text spacing, 35% memo preview with sensitive guard), left-rail single-line label ellipsis, and stale pending memo distinction.
+        ...(process.env.EGDESK_ZOOM_TILE_AND_RAIL_CRAFT === 'on' ? { zoomTileAndRailCraft: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
