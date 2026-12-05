@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
-const base = '3752bbbd', candidate = '299592ca';
+const base = '3752bbbd', candidate = 'a4b3bffe';
 const surface = 'overlay/JS/eg-desk-surface.uc.js';
 const app = new URL('../', import.meta.url);
 const current = readFileSync(new URL(surface, app), 'utf8');
@@ -43,11 +43,13 @@ function measureFit(on, width, offset, scale = 1, frames = null) {
     on, document: { getElementById: () => hud }, getComputedStyle(node) { measure(); if (node === ancestor) return { transform: scale === 1 ? 'none' : `matrix(${scale},0,0,${scale},0,0)` }; return { left: left() + 'px', transform: 'none' }; },
     window: { innerWidth: width, requestAnimationFrame: cb => { tasks[0] = cb; }, setTimeout: cb => { tasks[1] = cb; } },
   });
+  const rightEdge = () => (left() + w) * scale + offset;
+  const positions = [rightEdge()];
   for (let i = 0; i < 2; i++) {
     if (frames && scale !== frames[i]) { scale = frames[i]; dirty = true; }
-    tasks[i]?.();
+    tasks[i]?.(); positions.push(rightEdge());
   }
-  return { flushes, reads, left: left() * scale + offset, right: (left() + w) * scale + offset };
+  return { flushes, reads, positions, left: left() * scale + offset, right: rightEdge() };
 }
 test('layout dirty/read barrier and CSS box read counts across open, animation frame and settled timer', t => {
   for (const width of [1280, 320]) {
@@ -55,6 +57,11 @@ test('layout dirty/read barrier and CSS box read counts across open, animation f
     assert.equal(on.left, off.left); assert.equal(on.reads, 1); assert.equal(off.reads, 9);
     assert.equal(on.flushes, 2); assert.ok(on.flushes <= off.flushes); t.diagnostic(`${width}px off/on flushes ${off.flushes}/${on.flushes}, box reads ${off.reads}/${on.reads}`);
   }
+});
+test('default aligned right anchor is retained without a corrective write', t => {
+  const off = measureFit(false, 1280, 0), on = measureFit(true, 1280, 0);
+  assert.equal(on.right, off.right); assert.equal(on.flushes, 1); assert.equal(on.reads, 1);
+  t.diagnostic('aligned box reads off/on ' + off.reads + '/' + on.reads + '; flushes ' + off.flushes + '/' + on.flushes);
 });
 test('one root class action preserves native deliveries, including externally interleaved observers', t => {
   const setups = [...current.matchAll(/(\w+LookObserver) = new (.+?)\(\(\) => \{[^]*?\1\.observe\(document\.documentElement, (\{ attributes: true, attributeFilter: \['class'\] \})\)/g)];
@@ -215,9 +222,9 @@ test('B7 real closes bound the waiting-question map to the current HUD session',
 });
 
 test('review 2.1: toggling reuse under fullscreen never enables the hidden opener or composer', () => {
-  const r = presentationHarness(); let focus = 'dock', text = '', controlsExpanded = false;
+  const r = presentationHarness(); let focus = 'dock', focusAttempts = 0, text = '', controlsExpanded = false;
   const canInteract = () => !r.body.inert && !r.hud.inert;
-  const opener = { isConnected: true, tabIndex: 0, closest: () => r.hud, focus() { if (canInteract()) focus = 'opener'; } };
+  const opener = { isConnected: true, tabIndex: 0, closest: () => r.hud, focus() { focusAttempts++; if (!r.hud.inert) focus = 'opener'; } };
   const input = { tabIndex: 0, focus() { if (canInteract()) focus = 'input'; } };
   const close = current.slice(current.indexOf('  function closeUnifiedDebugDrawer('), current.indexOf('  function toggleUnifiedDebugDrawer('));
   const returnFocus = () => runInNewContext(close + '\ncloseUnifiedDebugDrawer({restoreFocus:true})', {
@@ -231,7 +238,8 @@ test('review 2.1: toggling reuse under fullscreen never enables the hidden opene
   for (const transition of [r.api.disable, r.api.enable, r.api.disable, r.api.enable]) {
     transition(); returnFocus(); input.focus(); type();
     assert.deepEqual([focus, text, controlsExpanded], ['dock', '', false]);
-    assert.deepEqual([opener.tabIndex, input.tabIndex], [0, 0]);
+    assert.equal(focusAttempts, 0, 'a hidden opener is not even asked to take focus');
+    assert.equal(r.hud.inert, true); assert.deepEqual([opener.tabIndex, input.tabIndex], [0, 0]);
   }
   r.api.hide(false); returnFocus(); assert.equal(focus, 'opener'); input.focus(); type(); assert.deepEqual([text, controlsExpanded], ['x', true]);
 });
@@ -247,5 +255,5 @@ test('review 2.2: actual close discards the draft and invalidates an outstanding
 test('review 2.3: a transform starting after open matches native frame and settled correction', t => {
   const off = measureFit(false, 1280, 0, 1, [1.1, 1.25]), on = measureFit(true, 1280, 0, 1, [1.1, 1.25]);
   t.diagnostic('moving right off/on ' + off.right + '/' + on.right + '; reads ' + off.reads + '/' + on.reads + '; flushes ' + off.flushes + '/' + on.flushes);
-  assert.ok(Math.abs(off.right - 1230.31) < 0.02); assert.ok(Math.abs(on.right - off.right) < 0.01);
+  assert.deepEqual(on.positions, off.positions); assert.ok(Math.abs(off.right - 1230.31) < 0.02); assert.ok(Math.abs(on.right - off.right) < 0.01);
 });
