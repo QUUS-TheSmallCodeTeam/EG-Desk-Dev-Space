@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import { compileFunction } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import * as BriefingFlow from '../overlay/resources/EGDeskBriefingFlow.sys.mjs';
@@ -450,10 +451,33 @@ function revertGuards(src) {
   return out;
 }
 
-test('current tree: reverting the guard edits reproduces BASE_COMMIT eg-desk-surface.uc.js byte for byte (git show)', (t) => {
+test('reverting guards restores the exact standalone and integrated surface files', (t) => {
   const base = gitShow(BASE_COMMIT, JS_REL);
   if (!base.ok) return t.skip(base.reason);
-  assert.equal(revertGuards(readApp(JS_REL)), base.out);
+  const source = (ref) => {
+    const result = gitShow(ref, JS_REL);
+    assert.ok(result.ok, result.reason);
+    return result.out;
+  };
+  assert.equal(revertGuards(source(CANDIDATE_COMMIT)), base.out);
+  // Rebuild the independent W8/W14, review, and W17 changes without the guard branch.
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'w10-expected-'));
+  try {
+    const refs = ['33ae3b419176c20803263c401a5a28c13e02fc93', 'b4a3997aa9f0d78a9cf57769afb10e9d44cda35f',
+      '7139f5d920c74bb0a7685afe093e6e7a900f89e0', 'dfac579ed247842ca3dc9db4a284ba160204de10'];
+    const [expected, common, review, w17] = refs.map((ref) => {
+      const file = path.join(dir, ref);
+      fs.writeFileSync(file, source(ref));
+      return file;
+    });
+    for (const incoming of [review, w17]) {
+      const merge = safeGit(['merge-file', expected, common, incoming]);
+      assert.ok(merge.ok, merge.reason);
+    }
+    assert.equal(revertGuards(readApp(JS_REL)), fs.readFileSync(expected, 'utf8'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('off-path identity via git show (BASE_COMMIT vs pinned CANDIDATE_COMMIT, EGUARD-safe)', (t) => {
