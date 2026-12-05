@@ -215,6 +215,26 @@ function safeDecode(text) {
   return out;
 }
 
+// W17 (same flag EGDESK_UNIFIED_DEBUG_DRAWER, no new flag): the scattered diagnostic/debug entry points open the
+// matching tab of this drawer while it is on. Entry id -> drawer tab. Every entry keeps its earlier surface as a fallback.
+export const UNIFIED_DEBUG_ENTRY_TABS = Object.freeze({
+  recovery: 'diagnostics', // top bar 복구 기록
+  deskWork: 'runtime', // top bar Desk 작업 menu
+  answerActivity: 'context', // chat answer 기록 link
+  ontologyDebug: 'ontology', // ontology card [디버그] switch
+});
+
+// Single frozen constant holding all new user-facing copy for W17.
+export const UNIFIED_DEBUG_ENTRY_COPY = Object.freeze({
+  deskMenuLabel: '진단 서랍 열기…',
+  deskMenuTitle: '엔진·MCP·자원 상태를 통합 디버그 서랍에서 보기',
+  activityFallbackLabel: '이 답변의 활동 기록 열기',
+});
+
+export function unifiedDebugEntryTab(entryId) {
+  return Object.hasOwn(UNIFIED_DEBUG_ENTRY_TABS, entryId) ? UNIFIED_DEBUG_ENTRY_TABS[entryId] : null;
+}
+
 export function unifiedDebugDrawerEnabled(bridgeState) {
   return bridgeState?.capabilities?.[UNIFIED_DEBUG_DRAWER_CAPABILITY] === true;
 }
