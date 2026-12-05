@@ -231,3 +231,118 @@ export function directCardRelationIds(subjectId, cards = []) {
   return new Set(rels.map(item => item.toId));
 }
 // EGD-FLAG-END EGDESK_DESK_OBJECT_PHYSICS
+
+// EGD-FLAG-BEGIN EGDESK_PLACE_OBJECT_ONTOLOGY
+// W8 (flag EGDESK_PLACE_OBJECT_ONTOLOGY, capability placeObjectOntology, default off):
+// 1:N intent-based card-to-place reference lines (ontology-bridge.md section 1.4).
+// Connects a single hovered/selected card to non-owning open Board regions that explicitly
+// reference the same card/resource without creating copies or linking by proximity.
+export function placeObjectOntologyEnabled(bridgeState) {
+  return bridgeState?.capabilities?.placeObjectOntology === true;
+}
+
+export function directPlaceReferenceLines(subjectId, cards = [], regions = [], { segment } = {}) {
+  if (!subjectId || !Array.isArray(cards) || !cards.length || !Array.isArray(regions) || !regions.length) return [];
+  const byId = new Map();
+  for (const card of cards) {
+    if (!card?.id || !finiteRect(card.rect)) continue;
+    byId.set(card.id, card);
+  }
+  const subject = byId.get(subjectId);
+  if (!subject) return [];
+
+  const regionById = new Map();
+  const regionByBoardId = new Map();
+  for (const region of regions) {
+    if (!region?.id || !finiteRect(region.rect)) continue;
+    regionById.set(region.id, region);
+    if (region.boardId) regionByBoardId.set(region.boardId, region);
+  }
+  if (!regionById.size) return [];
+
+  const ownerProjId = normRefText(subject.projectionId);
+  const ownerBoardId = normRefText(subject.boardId);
+  const subjectFile = normRefText(subject.filePath);
+  const subjectUri = normUri(subject.browserUri);
+
+  const matched = new Map(); // regionId -> { region, reason }
+  const addRegion = (region, reason) => {
+    if (!region?.id) return;
+    if (ownerProjId && region.id === ownerProjId) return;
+    if (ownerBoardId && region.boardId && region.boardId === ownerBoardId) return;
+    if (!matched.has(region.id)) matched.set(region.id, { region, reason });
+  };
+
+  // 1. Explicit referencedBoardIds / referencedProjectionIds on subject
+  for (const bid of Array.isArray(subject.referencedBoardIds) ? subject.referencedBoardIds : []) {
+    addRegion(regionByBoardId.get(bid) || regionById.get(bid), 'explicit-ref');
+  }
+  for (const pid of Array.isArray(subject.referencedProjectionIds) ? subject.referencedProjectionIds : []) {
+    addRegion(regionById.get(pid), 'explicit-ref');
+  }
+
+  // 2. Region context bindings matching subject card, filePath, or browserUri
+  for (const region of regionById.values()) {
+    for (const b of Array.isArray(region.bindings) ? region.bindings : []) {
+      if (!b) continue;
+      if (typeof b === 'string') {
+        if (b === subjectId || (subjectFile && b === subjectFile) || (subjectUri && normUri(b) === subjectUri)) {
+          addRegion(region, 'board-binding');
+        }
+        continue;
+      }
+      const bViewId = normRefText(b.viewId || b.cardId || b.sourceRef?.viewId);
+      const bPath = normRefText(b.path || b.filePath || b.sourceRef?.path);
+      const bUri = normUri(b.uri || b.browserUri || b.sourceRef?.uri);
+      if (bViewId === subjectId || (subjectFile && bPath === subjectFile) || (subjectUri && bUri === subjectUri)) {
+        addRegion(region, 'board-binding');
+      }
+    }
+  }
+
+  // 3. Explicit cross-board links from/to cards belonging to other open Boards
+  const directPeers = directCardRelations(subjectId, cards, { includeMemo: true });
+  for (const rel of directPeers) {
+    const peer = byId.get(rel.toId);
+    const peerProjId = normRefText(peer?.projectionId);
+    if (peerProjId && regionById.has(peerProjId)) {
+      addRegion(regionById.get(peerProjId), rel.relation);
+    }
+  }
+
+  // 4. Shared filePath or browserUri in another open Board (1:N resource across places)
+  if (subjectFile || subjectUri) {
+    for (const other of byId.values()) {
+      if (other.id === subjectId) continue;
+      const otherProjId = normRefText(other.projectionId);
+      if (!otherProjId || !regionById.has(otherProjId)) continue;
+      if (subjectFile && normRefText(other.filePath) === subjectFile) {
+        addRegion(regionById.get(otherProjId), 'shared-file');
+      } else if (subjectUri && normUri(other.browserUri) === subjectUri) {
+        addRegion(regionById.get(otherProjId), 'shared-uri');
+      }
+    }
+  }
+
+  const out = [];
+  for (const { region, reason } of matched.values()) {
+    const line = typeof segment === 'function' ? segment(subject.rect, region.rect) : null;
+    if (typeof segment === 'function' && !line) continue;
+    out.push({
+      key: `place-ref:${subjectId}::${region.id}`,
+      fromId: subjectId,
+      toRegionId: region.id,
+      boardId: region.boardId || null,
+      boardTitle: normRefText(region.title) || 'Board',
+      relation: 'place-ref',
+      reason,
+      segment: line,
+    });
+  }
+  return out;
+}
+
+export function cardReferencedPlaceIds(subjectId, cards = [], regions = []) {
+  return new Set(directPlaceReferenceLines(subjectId, cards, regions).map(item => item.toRegionId));
+}
+// EGD-FLAG-END EGDESK_PLACE_OBJECT_ONTOLOGY

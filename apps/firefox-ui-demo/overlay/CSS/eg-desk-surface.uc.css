@@ -14481,6 +14481,229 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-FLAG-END EGDESK_PROGRESSIVE_DISCLOSURE */
 
+/* EGD-FLAG-BEGIN EGDESK_PLACE_OBJECT_ONTOLOGY */
+/* W8 (flag EGDESK_PLACE_OBJECT_ONTOLOGY, root class egd-place-object-ontology, default off):
+   Place (Board) x Object (Card) visual ontology: quiet place-kind and place_topics markers
+   with subtle boundary tones (no nested boxes, P6), Desk Principle 5 unaffiliated vs member
+   clarity, 1:N object-place reference lines and quiet inline context text, and lightweight
+   Place Switcher (<= 4 chunks, 0px overflow at 1280x720 and narrow widths).
+   Tokens only: no color or opacity literals in rules, no backdrop-filter, no bounce easing. */
+:root.egd-place-object-ontology {
+  --egd-place-dur: 150ms;
+  --egd-place-dur-out: 100ms;
+  --egd-place-ease: cubic-bezier(.2, .8, .2, 1);
+  --egd-place-opacity-hidden: 0;
+  --egd-place-opacity-visible: 1;
+  --egd-place-personal-edge: color-mix(in srgb, var(--egd-region-line) 100%, transparent);
+  --egd-place-personal-fill: color-mix(in srgb, var(--egd-surface-elevated) 4%, transparent);
+  --egd-place-shared-edge: color-mix(in srgb, var(--egd-account) 36%, transparent);
+  --egd-place-shared-fill: color-mix(in srgb, var(--egd-account) 5%, transparent);
+  --egd-place-library-edge: color-mix(in srgb, var(--egd-wood-line) 42%, transparent);
+  --egd-place-library-fill: color-mix(in srgb, var(--egd-wood) 12%, transparent);
+  --egd-place-ink-muted: var(--egd-on-surface-variant);
+  --egd-place-ink-shared: var(--egd-account);
+  --egd-place-ink-strong: var(--egd-on-surface);
+  --egd-place-unaffiliated-ring: color-mix(in srgb, var(--egd-wood-line) 46%, transparent);
+  --egd-place-ref-line-color: color-mix(in srgb, var(--egd-primary) 54%, transparent);
+  --egd-place-switcher-border: var(--egd-outline);
+  --egd-place-switcher-sep: var(--egd-outline-variant);
+}
+
+/* 1. Board place visual ontology: subtle boundary tone by place kind, no nested boxes (P6) */
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-canvas-layer .egd-board-region[data-egd-place-kind="personal"]:not([data-active="true"]) {
+  border-color: var(--egd-place-personal-edge);
+  background: var(--egd-place-personal-fill);
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-canvas-layer .egd-board-region[data-egd-place-kind="shared"]:not([data-active="true"]) {
+  border-style: dashed;
+  border-color: var(--egd-place-shared-edge);
+  background: var(--egd-place-shared-fill);
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-canvas-layer .egd-board-region[data-egd-place-kind="library"]:not([data-active="true"]) {
+  border-style: dotted;
+  border-color: var(--egd-place-library-edge);
+  background: var(--egd-place-library-fill);
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-canvas-layer .egd-board-region-head .egd-board-place-kind {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--egd-place-ink-muted);
+  font: 500 var(--egd-text-sm)/1.25 var(--egd-font);
+  white-space: nowrap;
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-canvas-layer .egd-board-region-head .egd-board-place-kind[data-place-kind="shared"] {
+  color: var(--egd-place-ink-shared);
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-canvas-layer .egd-board-region-head .egd-board-place-topics {
+  min-width: 0;
+  flex: 0 3 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--egd-place-ink-muted);
+  font: 500 var(--egd-text-sm)/1.25 var(--egd-font);
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-canvas-layer .egd-board-region-head .egd-board-region-topic {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-canvas-layer[data-egd-board-label="far"] .egd-board-place-topics {
+  display: none;
+}
+
+/* 2. Desk Principle 5: unaffiliated cards resting over a Board stay visibly distinct */
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-canvas-layer .egd-canvas-card[data-egd-place-state="unaffiliated-over-board"]:not(.egd-entity-active, .egd-entity-selected, .egd-card-fullscreen) {
+  outline: calc(1px / var(--egd-camera-zoom, 1)) dashed var(--egd-place-unaffiliated-ring);
+  outline-offset: calc(3px / var(--egd-camera-zoom, 1));
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-canvas-layer .egd-card-place-status,
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-canvas-layer .egd-card-place-refs {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--egd-place-ink-muted);
+  font: 500 var(--egd-text-xs)/1.2 var(--egd-font);
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-canvas-layer .egd-card-place-status[data-place-state="member-over-foreign-board"] {
+  color: var(--egd-place-ink-strong);
+}
+
+/* 3. 1:N intent-based card-to-place reference lines (zero copies) */
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-place-ref-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-place-ref-layer .egd-place-ref-line {
+  position: absolute;
+  height: 0;
+  border-top: calc(1.5px / var(--egd-camera-zoom, 1)) dashed var(--egd-place-ref-line-color);
+  transform-origin: 0 50%;
+  pointer-events: none;
+  opacity: var(--egd-place-opacity-hidden);
+  transition: opacity var(--egd-place-dur-out) var(--egd-place-ease);
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-place-ref-layer .egd-place-ref-line[data-visible="true"] {
+  opacity: var(--egd-place-opacity-visible);
+  transition: opacity var(--egd-place-dur) var(--egd-place-ease);
+}
+
+/* 4. Lightweight Place Switcher (<= 4 chunks, 0px narrow overflow, single row-more menu) */
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] {
+  width: min(340px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  border-color: var(--egd-place-switcher-border);
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-switch-head {
+  flex-wrap: nowrap;
+  gap: 8px;
+  min-width: 0;
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-agenda-switch-actions {
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-width: 0;
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-switch-row {
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  min-height: 44px;
+  padding: 7px 8px;
+  gap: 8px;
+  transition: background-color var(--egd-place-dur) var(--egd-place-ease), border-color var(--egd-place-dur) var(--egd-place-ease);
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-kind-dot[data-place-kind="shared"] {
+  background: var(--egd-account);
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-kind-dot[data-place-kind="library"] {
+  background: var(--egd-wood-line);
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-row-drawer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 6px;
+  min-width: 0;
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-row-drawer-btn {
+  padding: 2px 7px;
+  border: 1px solid var(--egd-outline);
+  border-radius: var(--egd-radius-xs);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  font: 500 var(--egd-text-sm)/1.3 var(--egd-font);
+  white-space: nowrap;
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-row-drawer-btn:hover {
+  background: var(--egd-hover);
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-row-drawer-btn:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-row-drawer-danger {
+  border-color: var(--egd-danger-line);
+  color: var(--egd-danger-ink);
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-switch-more-drawer {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--egd-place-switcher-sep);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-switch-more-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* Accessibility: high-contrast, forced-colors, and reduced-motion pair */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-place-object-ontology {
+    --egd-place-personal-edge: var(--egd-outline);
+    --egd-place-shared-edge: var(--egd-on-surface);
+    --egd-place-library-edge: var(--egd-on-surface);
+    --egd-place-ink-muted: var(--egd-on-surface);
+    --egd-place-ink-shared: var(--egd-on-surface);
+    --egd-place-unaffiliated-ring: var(--egd-on-surface);
+    --egd-place-ref-line-color: var(--egd-on-surface);
+    --egd-place-switcher-border: var(--egd-on-surface);
+    --egd-place-switcher-sep: var(--egd-outline);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-place-ref-layer .egd-place-ref-line,
+  :root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-switch-row {
+    transition: none;
+  }
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"][data-egd-motion="reduce"] #egd-place-ref-layer .egd-place-ref-line,
+:root.egd-place-object-ontology[data-egd-place-ontology="on"][data-egd-motion="reduce"] #egd-agenda-switcher[data-egd-place-switcher="light"] .egd-place-switch-row {
+  transition: none;
+}
+/* EGD-FLAG-END EGDESK_PLACE_OBJECT_ONTOLOGY */
+
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
    over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is
