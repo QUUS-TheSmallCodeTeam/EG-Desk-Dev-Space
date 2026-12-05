@@ -438,6 +438,8 @@ const insetFocusSelectors = [
   '.egd-ontology-stage-mini-tool:focus-visible',
   '.egd-ontology-human-topic:focus-visible',
   '.egd-rail-search-result:focus-visible',
+  '.egd-ontology-mapv2 :is(button, [tabindex]):focus-visible',
+  ':root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-panel:focus-visible',
 ];
 // The focused row passes its local inset variable to descendants. Its button
 // needs an explicit outward reset while the row itself keeps the inset ring.

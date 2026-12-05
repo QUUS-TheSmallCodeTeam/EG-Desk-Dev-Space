@@ -2409,7 +2409,7 @@ export function buildLightweightPlaceSwitcherModel({
 /**
  * Pure keyboard navigation reducer for the lightweight Place Switcher.
  */
-export function placeSwitcherKeyAction(key, { index = -1, count = 0, query = '', moreOpen = false, shiftKey = false, editing = false } = {}) {
+export function placeSwitcherKeyAction(key, { index = -1, count = 0, query = '', moreOpen = false, rowMenuOpen = false, shiftKey = false, editing = false } = {}) {
   if (editing === true) return { action: 'none' };
   const n = Number.isInteger(count) && count > 0 ? count : 0;
   if (key === 'ArrowDown') return n > 0 ? { action: 'focus-row', index: index < 0 ? 0 : (index + 1) % n } : { action: 'none' };
@@ -2418,6 +2418,7 @@ export function placeSwitcherKeyAction(key, { index = -1, count = 0, query = '',
   if (key === 'End') return n > 0 ? { action: 'focus-row', index: n - 1 } : { action: 'none' };
   if (key === 'Enter' || key === ' ') return index >= 0 && index < n ? { action: 'open', index } : { action: 'none' };
   if (key === 'Escape') {
+    if (rowMenuOpen === true) return { action: 'close-row-menu' };
     if (moreOpen === true) return { action: 'close-more' };
     if (placeNormText(query)) return { action: 'clear-query' };
     return { action: 'close' };
@@ -2910,3 +2911,77 @@ export function computeZoomRailCardClearanceState({
   };
 }
 // EGDESK_ZOOM_RAIL_CARD_CLEARANCE-END
+
+// EGDESK_IDLE_QUIET_POLLING-BEGIN (default off): pure scheduling, backoff, and
+// MutationObserver relevance rules for w-perf-a idle quiet polling.
+export const IDLE_QUIET_POLLING_FLAG = 'EGDESK_IDLE_QUIET_POLLING';
+export const IDLE_QUIET_COPY = Object.freeze({
+  helperDormantStatus: '입력 보조: 대기 중',
+});
+export const IDLE_QUIET_POLL_DEFAULTS = Object.freeze({
+  detailMs: 3000,
+  idleMs: 5000,
+  unfocusedMs: 10000,
+  staleMarginMs: 5000,
+});
+export const IDLE_QUIET_RECONNECT_DELAYS_MS = Object.freeze([1200, 2400, 5000, 10000, 30000, 60000]);
+export const IDLE_QUIET_WAKE_RETRY_COOLDOWN_MS = 60000;
+
+export function idleQuietPollingEnabled(bridgeState) {
+  return bridgeState?.capabilities?.idleQuietPolling === true;
+}
+
+export function computeIdleQuietPollMs({ detailOpen = false, occluded = false, focused = true } = {}, opts = {}) {
+  if (occluded) return null;
+  const detailMs = Number.isFinite(opts.detailMs) ? opts.detailMs : IDLE_QUIET_POLL_DEFAULTS.detailMs;
+  const idleMs = Number.isFinite(opts.idleMs) ? opts.idleMs : IDLE_QUIET_POLL_DEFAULTS.idleMs;
+  const unfocusedMs = Number.isFinite(opts.unfocusedMs) ? opts.unfocusedMs : IDLE_QUIET_POLL_DEFAULTS.unfocusedMs;
+  if (detailOpen) return detailMs;
+  return focused ? idleMs : unfocusedMs;
+}
+
+export function computeIdleQuietReconnect({ consecutiveFailures = 0, occluded = false } = {}, delays = IDLE_QUIET_RECONNECT_DELAYS_MS) {
+  if (occluded) return { delayMs: null, dormant: true, reason: 'occluded' };
+  const list = Array.isArray(delays) && delays.length ? delays : IDLE_QUIET_RECONNECT_DELAYS_MS;
+  const count = Number.isFinite(consecutiveFailures) && consecutiveFailures > 0 ? Math.floor(consecutiveFailures) : 1;
+  if (count > list.length) return { delayMs: null, dormant: true, reason: 'max-failures' };
+  return { delayMs: list[count - 1], dormant: false, reason: 'backoff' };
+}
+
+export function canIdleQuietWakeRetry({ dormant = false, occluded = false, nowMs = 0, lastAttemptAt = -Infinity, cooldownMs = IDLE_QUIET_WAKE_RETRY_COOLDOWN_MS } = {}) {
+  if (!dormant || occluded) return false;
+  if (!Number.isFinite(lastAttemptAt)) return true;
+  return (nowMs - lastAttemptAt) >= cooldownMs;
+}
+
+export function isRovingMutationRelevant(records, itemSelector = 'button, [role="button"]') {
+  if (!Array.isArray(records)) return true;
+  if (records.length === 0) return false;
+  const nodeHasItem = (node) => {
+    if (!node || node.nodeType !== 1) return false;
+    try {
+      if (typeof node.matches === 'function' && node.matches(itemSelector)) return true;
+      if (typeof node.querySelector === 'function' && node.querySelector(itemSelector)) return true;
+    } catch { return true; }
+    return false;
+  };
+  for (const record of records) {
+    if (!record) continue;
+    if (record.type === 'attributes') {
+      if (nodeHasItem(record.target)) return true;
+      continue;
+    }
+    if (record.type === 'childList') {
+      for (const node of record.addedNodes || []) {
+        if (nodeHasItem(node)) return true;
+      }
+      for (const node of record.removedNodes || []) {
+        if (nodeHasItem(node)) return true;
+      }
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+// EGDESK_IDLE_QUIET_POLLING-END

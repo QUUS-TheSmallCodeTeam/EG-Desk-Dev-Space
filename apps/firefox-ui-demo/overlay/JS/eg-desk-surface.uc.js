@@ -10447,7 +10447,10 @@
     if (result.changed && !renameAgenda(agendaId, result.title)) boardNotice('Board 이름을 바꾸지 못했습니다. 이전 이름을 유지합니다.');
     const panel = document.getElementById('egd-agenda-switcher');
     if (panel) renderAgendaSwitcherPanel(panel);
-    if (refocus) agendaSwitcherRow(agendaId)?.focus?.();
+    if (refocus) {
+      const row = agendaSwitcherRow(agendaId);
+      (row?.querySelector?.('.egd-place-switch-row-open, .egd-switcher-calm-row-open') || row)?.focus?.();
+    }
     return result;
   }
 
@@ -10624,6 +10627,7 @@
       const failure = 'Board를 휴지통으로 옮기지 못했습니다. 저장된 Board는 그대로 있습니다.';
       if (!writeBoardLifecycleStore(result, receipt ? '외부 질문은 먼저 차단했습니다. ' + failure : failure, true)) return false;
       boardTrashOpen = true;
+      if (typeof placeOntologyEnsureTrashVisible === 'function') placeOntologyEnsureTrashVisible(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
       syncViewportAgendaRail();
       boardDoneNotice(`'${result.title}' Board를 휴지통으로 옮겼습니다. Board 목록 아래 휴지통에서 복구할 수 있습니다.`);
       focusBoardTrashToggle();
@@ -10642,7 +10646,9 @@
     boardDoneNotice(archived
       ? `'${result.title}' Board를 보관함으로 옮겼습니다. Board 목록의 '보관함'에서 다시 꺼낼 수 있습니다.`
       : `'${result.title}' Board를 보관함에서 꺼냈습니다.`);
-    (agendaSwitcherRow(agendaId) || document.querySelector('#egd-agenda-switcher .egd-agenda-switch-filter-active'))?.focus?.();
+    if (typeof placeOntologyFocusAfterArchive === 'function' && placeOntologyFocusAfterArchive(agendaId)) { /* handled */ }
+    else if (typeof boardSwitcherCalmFocusAfterArchive === 'function' && boardSwitcherCalmFocusAfterArchive(agendaId)) { /* handled */ }
+    else (agendaSwitcherRow(agendaId) || document.querySelector('#egd-agenda-switcher .egd-agenda-switch-filter-active'))?.focus?.();
     return true;
   }
 
@@ -10656,7 +10662,8 @@
         ? `같은 이름의 Board가 있어 '${result.title}' 이름으로 복구했습니다. Board 목록에서 열 수 있습니다.`
         : `'${result.title}' Board를 복구했습니다. Board 목록에서 열 수 있습니다.`);
       const row = agendaSwitcherRow(agendaId);
-      if (row) row.focus?.(); else focusBoardTrashToggle();
+      const rowTarget = row?.querySelector?.('.egd-place-switch-row-open, .egd-switcher-calm-row-open') || row;
+      if (rowTarget) rowTarget.focus?.(); else focusBoardTrashToggle();
       return true;
     }, { eligible });
   }
@@ -11708,7 +11715,7 @@
     window.__egdeskRailSearchShortcutCleanup = () => window.removeEventListener('keydown', handler, true);
   }
 
-  function closeAgendaSwitcher() {
+  function closeAgendaSwitcher({ restoreFocus = false } = {}) {
     const panel = document.getElementById('egd-agenda-switcher');
     if (panel?._outsideHandler) window.removeEventListener('mousedown', panel._outsideHandler, true);
     panel?.remove();
@@ -11716,6 +11723,8 @@
     document.querySelector('.egd-rail-switcher')?.classList.remove('egd-rail-switcher-open');
     if (typeof ambientChromeSyncSwitcherExpanded === 'function') ambientChromeSyncSwitcherExpanded(false); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof stateTokenSyncSwitcherExpanded === 'function') stateTokenSyncSwitcherExpanded(false); // EGDESK_STATE_TOKEN_UNIFICATION (default off)
+    if (typeof boardSwitcherCalmOnClose === 'function') boardSwitcherCalmOnClose({ restoreFocus }); // EGDESK_BOARD_SWITCHER_CALM (default off)
+    if (typeof placeOntologyOnSwitcherClose === 'function') placeOntologyOnSwitcherClose({ restoreFocus }); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
   }
 
   function showAgendaTransitionGuard({
@@ -12418,6 +12427,7 @@
     document.documentElement.appendChild(panel);
     state.agenda.switcherOpen = true;
     if (typeof boardSwitcherCalmFocusOpened === 'function') boardSwitcherCalmFocusOpened(panel, ev); // EGDESK_BOARD_SWITCHER_CALM (default off)
+    if (typeof placeOntologyFocusSwitcherOpened === 'function') placeOntologyFocusSwitcherOpened(panel, ev); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
     document.querySelector('.egd-rail-switcher')?.classList.add('egd-rail-switcher-open');
     if (typeof ambientChromeSyncSwitcherExpanded === 'function') ambientChromeSyncSwitcherExpanded(true); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof stateTokenSyncSwitcherExpanded === 'function') stateTokenSyncSwitcherExpanded(true); // EGDESK_STATE_TOKEN_UNIFICATION (default off)
@@ -13518,7 +13528,14 @@
     registerEscapeLayer({
       id: 'board-switcher', kind: 'panel',
       isOpen: () => !!state.agenda?.switcherOpen, contains: within('#egd-agenda-switcher, .egd-rail-switcher'),
-      dismiss: () => closeAgendaSwitcher(),
+      dismiss: () => {
+        if (typeof placeOntologyHandleEscapeLayer === 'function' && placeOntologyHandleEscapeLayer()) return;
+        if (typeof boardSwitcherCalmHandleEscapeLayer === 'function' && boardSwitcherCalmHandleEscapeLayer()) return;
+        closeAgendaSwitcher({
+          restoreFocus: (typeof boardSwitcherCalmOn === 'function' && boardSwitcherCalmOn())
+            || (typeof placeObjectOntologyOn === 'function' && placeObjectOntologyOn()),
+        });
+      },
     });
     registerEscapeLayer({
       id: 'rail-search', kind: 'search',
@@ -14697,8 +14714,11 @@
     let timer = null;
     let disposed = false;
     let refreshOnResume = false;
+    let lastFetchDetail = false; // EGDESK_IDLE_QUIET_POLLING (default off)
+    let lastFetchAt = -Infinity; // EGDESK_IDLE_QUIET_POLLING (default off)
     // L38: egdesk.perf.slowResourcePoll="on" polls every 3 s instead of 1 s (each poll makes the bridge run route/netstat/ioreg).
-    const pollMs = (() => { try { return readSurfacePref('egdesk.perf.slowResourcePoll') === 'on' ? 3000 : 1000; } catch { return 1000; } })();
+    const pollMs = (() => { try { return (typeof perfSlowResourcePollEnabled === 'function' && perfSlowResourcePollEnabled()) ? 3000 : 1000; } catch { return 1000; } })(); // EGDESK_IDLE_QUIET_POLLING (default off)
+    let lastScheduledIntervalMs = pollMs; // EGDESK_IDLE_QUIET_POLLING (default off)
     const staleMs = pollMs + 3000;
     const requestTimeoutMs = 2500;
     const buttons = new Map();
@@ -14784,7 +14804,9 @@
       if (!snapshot) return;
       const sampleTime = Date.parse(snapshot.sampledAt);
       const age = Date.now() - sampleTime;
-      if (!Number.isFinite(sampleTime) || age > staleMs || age < -2000) snapshot = null;
+      const currentIntervalMs = (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) ? (idleQuietPollIntervalMs(Boolean(opened)) || staleMs) : pollMs; // EGDESK_IDLE_QUIET_POLLING (default off)
+      const limitMs = (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) ? Math.max(staleMs, lastScheduledIntervalMs + 5000, currentIntervalMs + 5000) : staleMs; // EGDESK_IDLE_QUIET_POLLING (default off)
+      if (!Number.isFinite(sampleTime) || age > limitMs || age < -2000) snapshot = null;
     };
     // The popup's parts are made once; a sample rewrites text in place.
     const detailTitle = el('div', { class: 'egd-resource-detail-title' });
@@ -14814,6 +14836,8 @@
       list.forEach(([, value], index) => ResourceReadout.syncValue(detailValues[index], value, makeCell));
     };
     const render = () => {
+      const quietActive = typeof idleQuietPollingOn === 'function' && idleQuietPollingOn(); // EGDESK_IDLE_QUIET_POLLING (default off)
+      if (quietActive && idleQuietIsWindowOccluded()) return; // EGDESK_IDLE_QUIET_POLLING (default off)
       discardStale();
       for (const spec of specs) {
         const button = buttons.get(spec.id);
@@ -14828,7 +14852,7 @@
         const label = spec.id === 'memory' ? '메모리 사용(캐시 포함)' : spec.label;
         put(`${spec.id}:aria`, `${label} ${value}, 상세 보기`, (text) => button.setAttribute('aria-label', text));
         put(`${spec.id}:title`, `${label} · ${value}`, (text) => { button.title = text; });
-        ResourceReadout.syncValue(overviewValues.get(spec.id), overviewModel(spec), makeCell);
+        if (!quietActive || opened) ResourceReadout.syncValue(overviewValues.get(spec.id), overviewModel(spec), makeCell); // EGDESK_IDLE_QUIET_POLLING (default off)
         const ring = rings.get(spec.id);
         if (!isRate) {
           const measured = metricReady(metric) && numeric(metric.percent);
@@ -14873,6 +14897,9 @@
           opened = spec.id;
           detail.hidden = false;
           for (const [id, control] of buttons) control.setAttribute('aria-expanded', String(id === opened));
+          if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn() && (!lastFetchDetail || !snapshot || (performance.now() - lastFetchAt) >= 1000)) { // EGDESK_IDLE_QUIET_POLLING (default off)
+            if (!pending) { if (timer) { window.clearTimeout(timer); timer = null; } refreshOnResume = false; void refresh(); } else { refreshOnResume = true; } // EGDESK_IDLE_QUIET_POLLING (default off)
+          } // EGDESK_IDLE_QUIET_POLLING (default off)
           render();
         },
       }, ring);
@@ -14885,18 +14912,21 @@
     document.addEventListener('mousedown', onOutside, true);
     document.addEventListener('keydown', onKeydown, true);
     const refresh = async () => {
-      if (disposed || document.hidden || pending) return;
+      const quietActive = typeof idleQuietPollingOn === 'function' && idleQuietPollingOn(); // EGDESK_IDLE_QUIET_POLLING (default off)
+      if (disposed || document.hidden || (quietActive && idleQuietIsWindowOccluded()) || pending) return; // EGDESK_IDLE_QUIET_POLLING (default off)
       const startedAt = performance.now();
+      const fetchDetail = quietActive && Boolean(opened); // EGDESK_IDLE_QUIET_POLLING (default off)
       const controller = new AbortController();
       pending = controller;
       const timeout = window.setTimeout(() => controller.abort(), requestTimeoutMs);
       try {
-        const response = await fetch(bridgeUrl('http://127.0.0.1:39218/system/resources'), {
+        const response = await fetch(bridgeUrl(`http://127.0.0.1:39218/system/resources${fetchDetail ? '?detail=1' : ''}`), {
           method: 'GET', cache: 'no-store', signal: controller.signal,
         });
         if (!response.ok) throw new Error(`resource status ${response.status}`);
         const payload = await response.json();
         snapshot = payload?.version === 1 && payload.scope === 'host' ? payload : null;
+        if (quietActive) { lastFetchDetail = fetchDetail; lastFetchAt = startedAt; } // EGDESK_IDLE_QUIET_POLLING (default off)
       } catch {
         // An intentional visibility abort is a pause, not a collector error.
         if (!disposed && !refreshOnResume) snapshot = null;
@@ -14905,17 +14935,24 @@
         if (pending === controller) pending = null;
         if (!disposed) {
           render();
-          if (!document.hidden) {
-            const delay = refreshOnResume ? 0 : Math.max(0, pollMs - (performance.now() - startedAt));
+          const quietNow = typeof idleQuietPollingOn === 'function' && idleQuietPollingOn(); // EGDESK_IDLE_QUIET_POLLING (default off)
+          const hiddenNow = document.hidden || (quietNow && idleQuietIsWindowOccluded()); // EGDESK_IDLE_QUIET_POLLING (default off)
+          if (!hiddenNow) {
+            const nextInterval = quietNow ? idleQuietPollIntervalMs(Boolean(opened)) : pollMs; // EGDESK_IDLE_QUIET_POLLING (default off)
+            if (nextInterval != null) { // EGDESK_IDLE_QUIET_POLLING (default off)
+            if (quietNow) lastScheduledIntervalMs = nextInterval; // EGDESK_IDLE_QUIET_POLLING (default off)
+            const delay = refreshOnResume ? 0 : Math.max(0, nextInterval - (performance.now() - startedAt));
             timer = window.setTimeout(refresh, delay);
             refreshOnResume = false;
+            } // EGDESK_IDLE_QUIET_POLLING (default off)
           }
         }
       }
     };
     const onWake = () => {
       if (disposed) return;
-      if (document.hidden) {
+      const hiddenNow = document.hidden || (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn() && idleQuietIsWindowOccluded()); // EGDESK_IDLE_QUIET_POLLING (default off)
+      if (hiddenNow) {
         if (timer) window.clearTimeout(timer);
         timer = null;
         refreshOnResume = true;
@@ -14932,6 +14969,11 @@
     };
     document.addEventListener('visibilitychange', onWake);
     window.addEventListener('focus', onWake);
+    let quietOcclusionBound = false; // EGDESK_IDLE_QUIET_POLLING (default off)
+    const bindQuietOcclusion = () => { if (quietOcclusionBound || disposed) return; quietOcclusionBound = true; window.addEventListener('occlusionstatechange', onWake); }; // EGDESK_IDLE_QUIET_POLLING (default off)
+    const unbindQuietOcclusion = () => { if (!quietOcclusionBound) return; quietOcclusionBound = false; window.removeEventListener('occlusionstatechange', onWake); }; // EGDESK_IDLE_QUIET_POLLING (default off)
+    if (typeof idleQuietRegisterActivate === 'function') idleQuietRegisterActivate(bindQuietOcclusion); // EGDESK_IDLE_QUIET_POLLING (default off)
+    if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) bindQuietOcclusion(); // EGDESK_IDLE_QUIET_POLLING (default off)
     window.addEventListener('unload', () => {
       disposed = true;
       if (timer) window.clearTimeout(timer);
@@ -14940,6 +14982,8 @@
       document.removeEventListener('keydown', onKeydown, true);
       document.removeEventListener('visibilitychange', onWake);
       window.removeEventListener('focus', onWake);
+      unbindQuietOcclusion(); // EGDESK_IDLE_QUIET_POLLING (default off)
+      if (typeof idleQuietUnregisterActivate === 'function') idleQuietUnregisterActivate(bindQuietOcclusion); // EGDESK_IDLE_QUIET_POLLING (default off)
     }, { once: true });
     void refresh();
     return gadget;
@@ -15439,6 +15483,7 @@
       const left = Math.max(8, Math.min(window.innerWidth - width - 8, anchorRect.left + anchorRect.width / 2 - width / 2));
       menu.style.left = `${Math.round(left)}px`;
       menu.style.bottom = `${Math.round(window.innerHeight - dockRect.top + 8)}px`;
+      if (typeof progressiveDisclosureClampDockMenu === 'function') progressiveDisclosureClampDockMenu(menu, dockRect); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
       const items = menuItems(menu);
       const activeTool = focusTool ? items.find(item => item.classList.contains('egd-dock-menu-tool') && item.dataset.id === state.activeTool) : null;
       (activeTool || items[0])?.focus();
@@ -19285,6 +19330,14 @@
       progressiveDisclosureSyncDockMenu(menu);
     } catch { /* display only */ }
   }
+  function progressiveDisclosureClampDockMenu(menu, dockRect) {
+    if (!progressiveDisclosureOn() || !menu?.style) return;
+    try {
+      const top = Number.isFinite(dockRect?.top) ? dockRect.top : ((window?.innerHeight || 720) - 64);
+      const maxH = Math.max(120, Math.floor(top - 16));
+      menu.style.maxHeight = `${maxH}px`;
+    } catch { /* display only */ }
+  }
   function progressiveDisclosureDockItemVisible(item, disclosure) {
     if (!item) return false;
     const id = item.dataset?.id || item.getAttribute?.('data-id') || '';
@@ -20240,6 +20293,102 @@
     return typeof boardDrawBegins === 'function' ? boardDrawBegins(ev) : false;
   }
 
+  function placeOntologyEnsureTrashVisible() {
+    if (!placeObjectOntologyOn()) return false;
+    placeOntologySwitcherMoreOpen = true;
+    return true;
+  }
+
+  function placeOntologyFocusSwitcherOpened(panel, ev) {
+    if (!placeObjectOntologyOn() || !panel || panel.dataset?.egdPlaceSwitcher !== 'light') return false;
+    const keyboardOpen = ev?.detail === 0 || document?.activeElement?.classList?.contains?.('egd-rail-switcher');
+    if (!keyboardOpen) return false;
+    const target = panel.querySelector?.('.egd-agenda-switch-search-input') || panel.querySelector?.('.egd-place-switch-row-open');
+    target?.focus?.({ preventScroll: true });
+    return Boolean(target);
+  }
+
+  function placeOntologyOnSwitcherClose({ restoreFocus = false } = {}) {
+    if (!placeObjectOntologyOn()) return false;
+    placeOntologySwitcherMoreOpen = false;
+    placeOntologyExpandedRowId = null;
+    if (typeof boardTrashOpen !== 'undefined') boardTrashOpen = false;
+    if (restoreFocus) document.querySelector?.('.egd-rail-switcher')?.focus?.({ preventScroll: true });
+    return true;
+  }
+
+  function placeOntologyFocusAfterArchive(agendaId) {
+    if (!placeObjectOntologyOn()) return false;
+    const panel = document.getElementById?.('egd-agenda-switcher');
+    if (!panel || panel.dataset?.egdPlaceSwitcher !== 'light') return false;
+    const rowBtn = agendaId
+      ? Array.from(panel.querySelectorAll?.('.egd-place-switch-row-open') || []).find(n => n?.dataset?.boardId === agendaId || n?.dataset?.agendaId === agendaId)
+      : null;
+    const target = rowBtn
+      || panel.querySelector?.('.egd-place-switch-row-open')
+      || panel.querySelector?.('.egd-agenda-switch-search-input')
+      || panel.querySelector?.('.egd-place-switch-more-btn');
+    target?.focus?.({ preventScroll: true });
+    return true;
+  }
+
+  function placeOntologyHandlePanelEscape(panel, ev) {
+    if (!placeObjectOntologyOn() || !panel || panel.dataset?.egdPlaceSwitcher !== 'light') return false;
+    if (ev && (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape')) return false;
+    if (ev?.target?.classList?.contains?.('egd-agenda-switch-row-rename')) return false;
+    const act = SurfaceState.placeSwitcherKeyAction('Escape', {
+      rowMenuOpen: Boolean(placeOntologyExpandedRowId),
+      moreOpen: placeOntologySwitcherMoreOpen,
+      query: state.agenda?.switcherQuery || '',
+    });
+    if (act.action === 'none') return false;
+    ev?.preventDefault?.();
+    ev?.stopPropagation?.();
+    if (act.action === 'close-row-menu') {
+      const closedId = placeOntologyExpandedRowId;
+      placeOntologyExpandedRowId = null;
+      placeOntologyRenderSwitcher(panel);
+      const moreBtn = closedId
+        ? Array.from(panel.querySelectorAll?.('.egd-place-row-more') || []).find(n => n?.dataset?.boardId === closedId)
+        : null;
+      const openBtn = !moreBtn && closedId
+        ? Array.from(panel.querySelectorAll?.('.egd-place-switch-row-open') || []).find(n => n?.dataset?.boardId === closedId)
+        : null;
+      (moreBtn || openBtn || panel.querySelector?.('.egd-agenda-switch-search-input'))?.focus?.({ preventScroll: true });
+      return true;
+    }
+    if (act.action === 'close-more') {
+      placeOntologySwitcherMoreOpen = false;
+      if (typeof boardTrashOpen !== 'undefined') boardTrashOpen = false;
+      placeOntologyRenderSwitcher(panel);
+      panel.querySelector?.('.egd-place-switch-more-btn')?.focus?.({ preventScroll: true });
+      return true;
+    }
+    if (act.action === 'clear-query') {
+      state.agenda.switcherQuery = '';
+      placeOntologyRenderSwitcher(panel);
+      const input = panel.querySelector?.('.egd-agenda-switch-search-input');
+      input?.focus?.({ preventScroll: true });
+      input?.setSelectionRange?.(input.value.length, input.value.length);
+      return true;
+    }
+    if (act.action === 'close') {
+      closeAgendaSwitcher({ restoreFocus: true });
+      return true;
+    }
+    return false;
+  }
+
+  function placeOntologyHandleEscapeLayer() {
+    if (!placeObjectOntologyOn()) return false;
+    const panel = document.getElementById?.('egd-agenda-switcher');
+    if (!panel || panel.dataset?.egdPlaceSwitcher !== 'light') return false;
+    if (placeOntologyExpandedRowId || placeOntologySwitcherMoreOpen || String(state.agenda?.switcherQuery || '').trim()) {
+      return placeOntologyHandlePanelEscape(panel, null);
+    }
+    return false;
+  }
+
   function placeOntologyRenderSwitcher(panel) {
     if (!placeObjectOntologyOn() || !panel) return false;
     const copy = SurfaceState.PLACE_OBJECT_ONTOLOGY_COPY;
@@ -20271,6 +20420,10 @@
     panel._egdPlaceDrawAvailable = state.codex?.boardDrawUi === true;
     panel.dataset.egdPlaceSwitcher = 'light';
     panel.dataset.egdPlaceChunks = String(model.visibleChunkCount);
+    if (!panel._egdPlaceKeyHandler && typeof panel.addEventListener === 'function') {
+      panel._egdPlaceKeyHandler = ev => { placeOntologyHandlePanelEscape(panel, ev); };
+      panel.addEventListener('keydown', panel._egdPlaceKeyHandler);
+    }
     const findFocusTarget = (selector) => {
       if (!selector) return null;
       if (typeof selector === 'function') return selector(panel);
@@ -20329,11 +20482,13 @@
               switchAgenda(row.id);
             },
             onkeydown: ev => {
+              if (ev.isComposing || ev.keyCode === 229) return;
               const act = SurfaceState.placeSwitcherKeyAction(ev.key, {
                 index: rowIndex,
                 count: model.rows.length,
                 query: state.agenda?.switcherQuery || '',
                 moreOpen: placeOntologySwitcherMoreOpen,
+                rowMenuOpen: Boolean(placeOntologyExpandedRowId),
                 shiftKey: ev.shiftKey,
                 editing: false,
               });
@@ -20347,13 +20502,18 @@
               else if (act.action === 'row-menu') {
                 placeOntologyExpandedRowId = expanded ? null : row.id;
                 rerender(`.egd-place-switch-row-open[data-board-id="${row.id}"]`);
+              } else if (act.action === 'close-row-menu') {
+                const closedId = placeOntologyExpandedRowId;
+                placeOntologyExpandedRowId = null;
+                rerender(closedId ? `.egd-place-row-more[data-board-id="${closedId}"]` : `.egd-place-switch-row-open[data-board-id="${row.id}"]`);
               } else if (act.action === 'close-more') {
                 placeOntologySwitcherMoreOpen = false;
-                rerender(`.egd-place-switch-row-open[data-board-id="${row.id}"]`);
+                if (typeof boardTrashOpen !== 'undefined') boardTrashOpen = false;
+                rerender('.egd-place-switch-more-btn');
               } else if (act.action === 'clear-query') {
                 state.agenda.switcherQuery = '';
                 rerender('.egd-agenda-switch-search-input');
-              } else if (act.action === 'close') closeAgendaSwitcher();
+              } else if (act.action === 'close') closeAgendaSwitcher({ restoreFocus: true });
             },
           },
             el('span', { class: 'egd-agenda-switch-row-dot egd-place-kind-dot', data: { placeKind: row.placeKind }, 'aria-hidden': 'true' }),
@@ -20380,12 +20540,19 @@
             placeOntologyExpandedRowId = expanded ? null : row.id;
             rerender(`.egd-place-row-more[data-board-id="${row.id}"]`);
           },
+          onkeydown: ev => { if (ev.key === 'Escape') placeOntologyHandlePanelEscape(panel, ev); },
         }, deskIcon('menu')) : null,
-        expanded && !row.joint ? el('div', { class: 'egd-place-row-drawer', role: 'group', 'aria-label': copy.switcherRowMenuLabel, data: { testid: 'place-row-drawer', boardId: row.id } },
-          el('button', { type: 'button', class: 'egd-place-row-drawer-btn', data: { action: 'rename' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; beginAgendaRename(row.id); } }, copy.switcherRename),
-          el('button', { type: 'button', class: 'egd-place-row-drawer-btn', data: { action: 'duplicate' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; duplicateAgenda(row.id); } }, copy.switcherDuplicate),
-          archiveAction ? el('button', { type: 'button', class: 'egd-place-row-drawer-btn', data: { action: 'archive' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; setAgendaArchived(row.id, archiveAction.archive); } }, archiveAction.label) : null,
-          el('button', { type: 'button', class: 'egd-place-row-drawer-btn egd-place-row-drawer-danger', data: { action: 'delete' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; deleteAgenda(row.id); } }, copy.switcherDelete),
+        expanded && !row.joint ? el('div', {
+          class: 'egd-place-row-drawer',
+          role: 'group',
+          'aria-label': copy.switcherRowMenuLabel,
+          data: { testid: 'place-row-drawer', boardId: row.id },
+          onkeydown: ev => { if (ev.key === 'Escape') placeOntologyHandlePanelEscape(panel, ev); },
+        },
+          el('button', { type: 'button', class: 'egd-place-row-drawer-btn', data: { action: 'rename' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; beginAgendaRename(row.id); }, onkeydown: ev => { if (ev.key === 'Escape') placeOntologyHandlePanelEscape(panel, ev); } }, copy.switcherRename),
+          el('button', { type: 'button', class: 'egd-place-row-drawer-btn', data: { action: 'duplicate' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; duplicateAgenda(row.id); }, onkeydown: ev => { if (ev.key === 'Escape') placeOntologyHandlePanelEscape(panel, ev); } }, copy.switcherDuplicate),
+          archiveAction ? el('button', { type: 'button', class: 'egd-place-row-drawer-btn', data: { action: 'archive' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; setAgendaArchived(row.id, archiveAction.archive); }, onkeydown: ev => { if (ev.key === 'Escape') placeOntologyHandlePanelEscape(panel, ev); } }, archiveAction.label) : null,
+          el('button', { type: 'button', class: 'egd-place-row-drawer-btn egd-place-row-drawer-danger', data: { action: 'delete' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; deleteAgenda(row.id); }, onkeydown: ev => { if (ev.key === 'Escape') placeOntologyHandlePanelEscape(panel, ev); } }, copy.switcherDelete),
         ) : null,
       );
     });
@@ -20396,7 +20563,11 @@
       ['closed', copy.switcherFilterClosed, counts.closed],
       ['archived', copy.switcherFilterArchived, counts.archived],
     ];
-    const moreDrawer = model.moreOpen ? el('div', { class: 'egd-place-switch-more-drawer', data: { testid: 'place-switcher-more-drawer' } },
+    const moreDrawer = model.moreOpen ? el('div', {
+      class: 'egd-place-switch-more-drawer',
+      data: { testid: 'place-switcher-more-drawer' },
+      onkeydown: ev => { if (ev.key === 'Escape') placeOntologyHandlePanelEscape(panel, ev); },
+    },
       el('div', { class: 'egd-agenda-switch-filters' },
         ...filterPairs.map(([id, label, count]) => el('button', {
           type: 'button',
@@ -20462,6 +20633,7 @@
               placeOntologySwitcherMoreOpen = !placeOntologySwitcherMoreOpen;
               rerender('.egd-place-switch-more-btn');
             },
+            onkeydown: ev => { if (ev.key === 'Escape') placeOntologyHandlePanelEscape(panel, ev); },
           }, model.moreToggle.label),
         ),
       ),
@@ -20478,16 +20650,19 @@
             rerender('.egd-agenda-switch-search-input');
           },
           onkeydown: ev => {
+            if (ev.isComposing || ev.keyCode === 229) return;
             const act = SurfaceState.placeSwitcherKeyAction(ev.key, {
               index: -1,
               count: model.rows.length,
               query: state.agenda?.switcherQuery || '',
               moreOpen: placeOntologySwitcherMoreOpen,
+              rowMenuOpen: Boolean(placeOntologyExpandedRowId),
             });
             if (act.action === 'focus-row') { ev.preventDefault(); ev.stopPropagation(); focusRowAt(act.index); }
-            else if (act.action === 'close-more') { ev.preventDefault(); ev.stopPropagation(); placeOntologySwitcherMoreOpen = false; rerender('.egd-agenda-switch-search-input'); }
+            else if (act.action === 'close-row-menu') { ev.preventDefault(); ev.stopPropagation(); placeOntologyHandlePanelEscape(panel, null); }
+            else if (act.action === 'close-more') { ev.preventDefault(); ev.stopPropagation(); placeOntologySwitcherMoreOpen = false; if (typeof boardTrashOpen !== 'undefined') boardTrashOpen = false; rerender('.egd-place-switch-more-btn'); }
             else if (act.action === 'clear-query') { ev.preventDefault(); ev.stopPropagation(); state.agenda.switcherQuery = ''; rerender('.egd-agenda-switch-search-input'); }
-            else if (act.action === 'close') { ev.preventDefault(); ev.stopPropagation(); closeAgendaSwitcher(); }
+            else if (act.action === 'close') { ev.preventDefault(); ev.stopPropagation(); closeAgendaSwitcher({ restoreFocus: true }); }
           },
         }),
       ),
@@ -20531,6 +20706,10 @@
       for (const view of document.querySelectorAll?.('.egd-desk-window, .egd-canvas-card') || []) placeOntologyClearCardView(view);
       const openSwitcher = document.getElementById?.('egd-agenda-switcher');
       if (openSwitcher) {
+        if (openSwitcher._egdPlaceKeyHandler) {
+          openSwitcher.removeEventListener?.('keydown', openSwitcher._egdPlaceKeyHandler);
+          delete openSwitcher._egdPlaceKeyHandler;
+        }
         if (openSwitcher.dataset?.egdPlaceSwitcher !== undefined) delete openSwitcher.dataset.egdPlaceSwitcher;
         delete openSwitcher._egdPlaceDrawAvailable;
         if (openSwitcher.dataset?.egdPlaceChunks !== undefined) delete openSwitcher.dataset.egdPlaceChunks;
@@ -20710,6 +20889,8 @@
   let canvasAnswerBriefingFlow = null;
   let canvasAnswerBriefingRaf = 0;
   let canvasAnswerBriefingListenersBound = false;
+  let canvasAnswerBriefingKeyListenerBound = false;
+  let canvasAnswerBriefingEscapeCleanup = null;
   let canvasAnswerBriefingLookObserver = null;
   let canvasAnswerBriefingLastLook = null;
   let canvasAnswerBriefingUnloadBound = false;
@@ -20833,13 +21014,17 @@
       'egd-board-history',
       'egd-board-conflict',
       'egd-portable-dialog',
+      'egd-agenda-switcher',
+      'egd-rail-search-results',
+      'egd-board-confirm',
+      'egd-codex-input-panel',
     ];
     for (const id of modalIds) {
       const node = document?.getElementById?.(id);
       if (node && !node.hidden && !node.hasAttribute?.('hidden')) return true;
     }
     try {
-      const dialogs = document?.querySelectorAll?.('[role="dialog"][aria-modal="true"]') || [];
+      const dialogs = document?.querySelectorAll?.('[role="dialog"], [role="alertdialog"], [role="menu"], .egd-codex-mention-menu') || [];
       for (const d of dialogs) {
         if (d && !d.hidden && !d.hasAttribute?.('hidden')) return true;
       }
@@ -20858,18 +21043,32 @@
     return activeEl === layer;
   }
 
+  function canvasAnswerBriefingShouldRestoreFocus({ willHideJumpBack = false } = {}) {
+    if (canvasAnswerBriefingFocusInsideLayer()) return true;
+    const activeEl = document?.activeElement || null;
+    if (!activeEl) return false;
+    const testid = activeEl.dataset?.testid || activeEl.getAttribute?.('data-testid') || '';
+    if (testid === 'canvas-briefing-close' || testid === 'canvas-briefing-ask') return true;
+    if (willHideJumpBack && testid === 'canvas-briefing-jumpback') return true;
+    if (activeEl.classList?.contains?.('egd-canvas-briefing-action')) {
+      return willHideJumpBack || testid !== 'canvas-briefing-jumpback';
+    }
+    return false;
+  }
+
   function canvasAnswerBriefingRestoreFocus(prevFlow = null) {
     try {
       const step = prevFlow?.steps?.[prevFlow?.activeIndex] || null;
-      const answerId = prevFlow?.answerId || null;
-      if (answerId && step?.id && typeof document?.querySelectorAll === 'function') {
+      const answerId = prevFlow?.answerId || prevFlow?.jumpBackAnswerId || null;
+      if (answerId && typeof document?.querySelectorAll === 'function') {
         for (const row of document.querySelectorAll('.egd-canvas-briefing-row')) {
           if (row.dataset?.answerId !== answerId) continue;
-          for (const btn of row.querySelectorAll('.egd-canvas-briefing-chip')) {
-            if (btn.dataset?.stepId === step.id && btn.isConnected !== false) {
-              btn.focus?.({ preventScroll: true });
-              return true;
-            }
+          const chips = Array.from(row.querySelectorAll('.egd-canvas-briefing-chip') || []);
+          const matched = step?.id ? chips.find(btn => btn.dataset?.stepId === step.id && btn.isConnected !== false) : null;
+          const fallback = matched || chips.find(btn => btn.isConnected !== false) || null;
+          if (fallback) {
+            fallback.focus?.({ preventScroll: true });
+            return true;
           }
         }
       }
@@ -20883,10 +21082,12 @@
 
   function canvasAnswerBriefingOnKeyDown(ev) {
     if (!canvasAnswerBriefingFlow || (canvasAnswerBriefingFlow.status !== 'gliding' && canvasAnswerBriefingFlow.status !== 'active')) return;
-    if (!ev || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
+    if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
+    const tag = String(ev.target?.localName || ev.target?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'browser' || tag === 'iframe' || tag === 'webview' || ev.target?.isContentEditable) return;
     if (canvasAnswerBriefingHasOpenModal()) return;
     const prevFlow = canvasAnswerBriefingFlow;
-    const shouldRestore = canvasAnswerBriefingFocusInsideLayer();
+    const shouldRestore = canvasAnswerBriefingShouldRestoreFocus({ willHideJumpBack: false });
     ev.preventDefault?.();
     ev.stopPropagation?.();
     canvasAnswerBriefingInterrupt('escape');
@@ -20895,15 +21096,42 @@
 
   function canvasAnswerBriefingSyncListeners(active) {
     if (typeof window?.addEventListener !== 'function') return;
+    const hasEscapeStack = typeof escapeLayers !== 'undefined' && typeof escapeLayers?.push === 'function';
+    if (active) {
+      if (hasEscapeStack && !canvasAnswerBriefingEscapeCleanup) {
+        const layerId = escapeLayers.push({
+          id: 'canvas-answer-briefing',
+          kind: 'briefing',
+          isOpen: () => Boolean(canvasAnswerBriefingFlow && (canvasAnswerBriefingFlow.status === 'gliding' || canvasAnswerBriefingFlow.status === 'active')),
+          contains: target => canvasAnswerBriefingIsUiTarget(target),
+          dismiss: () => {
+            const prevFlow = canvasAnswerBriefingFlow;
+            const shouldRestore = canvasAnswerBriefingShouldRestoreFocus({ willHideJumpBack: false });
+            canvasAnswerBriefingInterrupt('escape');
+            if (shouldRestore) canvasAnswerBriefingRestoreFocus(prevFlow);
+          },
+        });
+        canvasAnswerBriefingEscapeCleanup = () => { if (layerId) escapeLayers.remove(layerId); };
+      }
+    } else if (canvasAnswerBriefingEscapeCleanup) {
+      try { canvasAnswerBriefingEscapeCleanup(); } catch {}
+      canvasAnswerBriefingEscapeCleanup = null;
+    }
     if (active && !canvasAnswerBriefingListenersBound) {
       window.addEventListener('wheel', canvasAnswerBriefingOnWheel, { capture: true, passive: true });
       window.addEventListener('pointerdown', canvasAnswerBriefingOnPointerDown, true);
-      window.addEventListener('keydown', canvasAnswerBriefingOnKeyDown, true);
+      if (!hasEscapeStack) {
+        window.addEventListener('keydown', canvasAnswerBriefingOnKeyDown, false);
+        canvasAnswerBriefingKeyListenerBound = true;
+      }
       canvasAnswerBriefingListenersBound = true;
     } else if (!active && canvasAnswerBriefingListenersBound) {
       window.removeEventListener?.('wheel', canvasAnswerBriefingOnWheel, true);
       window.removeEventListener?.('pointerdown', canvasAnswerBriefingOnPointerDown, true);
-      window.removeEventListener?.('keydown', canvasAnswerBriefingOnKeyDown, true);
+      if (canvasAnswerBriefingKeyListenerBound) {
+        window.removeEventListener?.('keydown', canvasAnswerBriefingOnKeyDown, false);
+        canvasAnswerBriefingKeyListenerBound = false;
+      }
       canvasAnswerBriefingListenersBound = false;
     }
     if (active && !canvasAnswerBriefingUnloadBound) {
@@ -21363,11 +21591,14 @@
 
   function canvasAnswerBriefingInterrupt(reason = 'pointer') {
     canvasAnswerBriefingCancelGlide();
+    const prevFlow = canvasAnswerBriefingFlow;
+    const shouldRestore = canvasAnswerBriefingShouldRestoreFocus({ willHideJumpBack: false });
     const mod = canvasAnswerBriefingMod || canvasAnswerBriefingModule();
     if (!mod || !canvasAnswerBriefingFlow || canvasAnswerBriefingFlow.status === 'idle') {
       canvasAnswerBriefingClearLayer();
       canvasAnswerBriefingSyncListeners(false);
       canvasAnswerBriefingSyncRootFlowAttr();
+      if (shouldRestore) canvasAnswerBriefingRestoreFocus(prevFlow);
       return null;
     }
     const res = mod.interruptBriefingFlow(canvasAnswerBriefingFlow, { reason });
@@ -21376,15 +21607,19 @@
     canvasAnswerBriefingSyncListeners(false);
     canvasAnswerBriefingSyncRootFlowAttr();
     canvasAnswerBriefingSyncChipStates();
+    if (shouldRestore) canvasAnswerBriefingRestoreFocus(prevFlow);
     return res;
   }
 
   function canvasAnswerBriefingJumpBack() {
     canvasAnswerBriefingCancelGlide();
+    const prevFlow = canvasAnswerBriefingFlow;
+    const shouldRestore = canvasAnswerBriefingShouldRestoreFocus({ willHideJumpBack: true });
     const mod = canvasAnswerBriefingMod || canvasAnswerBriefingModule();
     if (!mod || !canvasAnswerBriefingFlow) {
       canvasAnswerBriefingClearLayer();
       canvasAnswerBriefingSyncListeners(false);
+      if (shouldRestore) canvasAnswerBriefingRestoreFocus(prevFlow);
       return null;
     }
     const res = mod.jumpBackBriefingFlow(canvasAnswerBriefingFlow);
@@ -21396,13 +21631,14 @@
     if (res.restoreCamera) {
       state.setCanvasViewportTarget?.(res.restoreCamera, { immediate: canvasAnswerBriefingReducedMotion() });
     }
+    if (shouldRestore) canvasAnswerBriefingRestoreFocus(prevFlow);
     return res;
   }
 
   function canvasAnswerBriefingClose({ restoreOrigin = false } = {}) {
     canvasAnswerBriefingCancelGlide();
     const prevFlow = canvasAnswerBriefingFlow;
-    const shouldRestore = canvasAnswerBriefingFocusInsideLayer();
+    const shouldRestore = canvasAnswerBriefingShouldRestoreFocus({ willHideJumpBack: true });
     const mod = canvasAnswerBriefingMod || canvasAnswerBriefingModule();
     const res = mod && canvasAnswerBriefingFlow
       ? mod.closeBriefingFlow(canvasAnswerBriefingFlow, { restoreOrigin })
@@ -21781,6 +22017,7 @@
   let unifiedDebugOntologyBinding = null;
   let unifiedDebugBridgeMeta = null;
   let unifiedDebugKeyBound = false;
+  let unifiedDebugEscapeCleanup = null;
   let unifiedDebugUnloadBound = false;
   let unifiedDebugLookObserver = null;
   let unifiedDebugLastLook = null;
@@ -21824,6 +22061,8 @@
       const btn = document.getElementById('egd-unified-debug-drawer-open');
       if (!btn) return;
       btn.setAttribute('aria-expanded', unifiedDebugOpen ? 'true' : 'false');
+      if (unifiedDebugOpen) btn.setAttribute('aria-controls', 'egd-unified-debug-drawer');
+      else btn.removeAttribute?.('aria-controls');
     } catch { /* display only */ }
   }
   function unifiedDebugMountRailTrigger(rightGroup) {
@@ -21845,7 +22084,7 @@
       class: 'egd-rail-icon egd-unified-debug-trigger',
       title: C.triggerTitle,
       'aria-label': C.triggerAriaLabel,
-      'aria-controls': 'egd-unified-debug-drawer',
+      'aria-controls': unifiedDebugOpen ? 'egd-unified-debug-drawer' : null,
       'aria-expanded': unifiedDebugOpen ? 'true' : 'false',
       data: { testid: 'unified-debug-drawer-trigger' },
       onclick: (ev) => {
@@ -22086,7 +22325,7 @@
       }
       const visible = node => node && !node.hidden && !node.closest?.('[hidden], [inert]')
         && (typeof node.checkVisibility !== 'function' || node.checkVisibility({ visibilityProperty: true }));
-      const higherIds = ['egd-desk-history', 'egd-board-history', 'egd-agenda-close-guard', 'egd-codex-input-panel', 'egd-agenda-switcher'];
+      const higherIds = ['egd-desk-history', 'egd-desk-recovery', 'egd-board-history', 'egd-board-scope', 'egd-agenda-close-guard', 'egd-codex-input-panel', 'egd-agenda-switcher'];
       for (const id of higherIds) {
         const node = document?.getElementById?.(id);
         if (visible(node)) return true;
@@ -22143,7 +22382,10 @@
         data: { testid: 'unified-debug-drawer', activeTab: model.activeTab },
       });
       drawer.addEventListener?.('keydown', (ev) => {
-        if (ev?.key !== 'Escape') return;
+        if (typeof escapeLayers !== 'undefined' && typeof escapeLayers?.push === 'function') return;
+        if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
+        const tag = String(ev.target?.localName || ev.target?.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'browser' || tag === 'iframe' || tag === 'webview' || ev.target?.isContentEditable) return;
         if (unifiedDebugHasHigherOverlay()) return;
         ev.preventDefault?.();
         ev.stopPropagation?.();
@@ -22199,7 +22441,7 @@
         role: 'tab',
         tabindex: tab.tabindex,
         'aria-selected': tab.selected ? 'true' : 'false',
-        'aria-controls': `egd-unified-debug-panel-${tab.id}`,
+        'aria-controls': tab.selected ? `egd-unified-debug-panel-${tab.id}` : null,
         class: `egd-ud-tab${tab.selected ? ' egd-ud-tab-active' : ''}${tab.hasAttention ? ' egd-ud-tab-attention' : ''}`,
         data: { testid: `unified-debug-tab-${tab.id}`, tabId: tab.id },
         onclick: (ev) => { ev?.stopPropagation?.(); selectTab(tab.id, true); },
@@ -22447,6 +22689,17 @@
     unifiedDebugAnswerScope = options.answerScope || null;
     unifiedDebugEntryFallback = options.entryFallback || null;
     unifiedDebugOpen = true;
+    if (typeof escapeLayers !== 'undefined' && typeof escapeLayers?.push === 'function') {
+      try { unifiedDebugEscapeCleanup?.(); } catch {}
+      const layerId = escapeLayers.push({
+        id: 'unified-debug-drawer',
+        kind: 'panel',
+        isOpen: () => unifiedDebugOpen,
+        contains: target => unifiedDebugNodeInside(unifiedDebugDrawerEl, target),
+        dismiss: () => closeUnifiedDebugDrawer({ restoreFocus: true }),
+      });
+      unifiedDebugEscapeCleanup = () => { if (layerId) escapeLayers.remove(layerId); };
+    }
     unifiedDebugSyncRootState();
     unifiedDebugSyncTriggerState();
     if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('debug_opened');
@@ -22460,6 +22713,10 @@
     const wasOpen = unifiedDebugOpen;
     const opener = unifiedDebugLastOpener;
     unifiedDebugOpen = false;
+    if (unifiedDebugEscapeCleanup) {
+      try { unifiedDebugEscapeCleanup(); } catch {}
+      unifiedDebugEscapeCleanup = null;
+    }
     unifiedDebugLastOpener = null;
     unifiedDebugAnswerScope = null;
     unifiedDebugEntryFallback = null;
@@ -22491,7 +22748,13 @@
   }
   function unifiedDebugOnGlobalKeydown(ev) {
     if (!unifiedDebugDrawerOn() || !ev || ev.isComposing) return;
+    if (ev.defaultPrevented || ev.keyCode === 229) return;
     if (ev.key === 'Escape' && unifiedDebugOpen) {
+      // Production runtime routes Escape through UX-06 escapeLayers (LIFO order, field/content/IME safe).
+      if (typeof escapeLayers !== 'undefined' && typeof escapeLayers?.push === 'function') return;
+      if (ev.repeat) return;
+      const escTag = String(ev.target?.localName || ev.target?.tagName || '').toLowerCase();
+      if (escTag === 'input' || escTag === 'textarea' || escTag === 'select' || escTag === 'browser' || escTag === 'iframe' || escTag === 'webview' || ev.target?.isContentEditable) return;
       if (unifiedDebugHasHigherOverlay()) return;
       ev.preventDefault?.();
       ev.stopPropagation?.();
@@ -23285,6 +23548,17 @@
         existing?.remove?.();
         return;
       }
+      const hintSig = [
+        hint.kind || '',
+        hint.message || '',
+        hint.primaryAction?.id || '',
+        hint.primaryAction?.label || '',
+        hint.secondaryAction?.id || '',
+        hint.secondaryAction?.label || '',
+      ].join('|');
+      if (existing && existing.dataset?.intentKind === hint.kind && existing.dataset?.hintSig === hintSig) {
+        return;
+      }
       const actionNodes = [];
       if (hint.primaryAction) {
         const primaryId = hint.primaryAction.id;
@@ -23319,12 +23593,12 @@
 
       const bar = el('div', {
         class: 'egd-cfc-speech-hint',
-        role: 'status',
-        'aria-live': 'polite',
+        role: 'group',
         'aria-label': copy.speechHintAria,
-        data: { testid: 'chat-composer-speech-hint', intentKind: hint.kind },
+        data: { testid: 'chat-composer-speech-hint', intentKind: hint.kind, hintSig },
+        onkeydown: (ev) => onComposerKeydown(ev),
       },
-      el('span', { class: 'egd-cfc-speech-text' }, hint.message),
+      el('span', { class: 'egd-cfc-speech-text', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, hint.message),
       el('div', { class: 'egd-cfc-speech-actions' }, ...actionNodes, dismissBtn));
 
       if (existing && typeof existing.replaceWith === 'function') {
@@ -23387,6 +23661,7 @@
 
     const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
     const listenerOpts = abortCtrl ? { signal: abortCtrl.signal } : undefined;
+    const handledKeyEvents = typeof WeakSet === 'function' ? new WeakSet() : null;
     const onInput = (ev) => {
       if (!chatFirstComposerOn() || ev?.isComposing) return;
       syncSpeechHint(readRevealState());
@@ -23396,7 +23671,11 @@
       syncSpeechHint(readRevealState());
     };
     const onComposerKeydown = (ev) => {
-      if (!chatFirstComposerOn() || ev?.defaultPrevented) return;
+      if (!chatFirstComposerOn() || !ev || ev.defaultPrevented) return;
+      if (handledKeyEvents && typeof ev === 'object') {
+        if (handledKeyEvents.has(ev)) return;
+        handledKeyEvents.add(ev);
+      }
       if (mod.isComposerRevealShortcut(ev)) {
         ev.preventDefault?.();
         ev.stopPropagation?.();
@@ -23412,7 +23691,8 @@
         }
         return;
       }
-      if (mod.isComposerCollapseKey(ev) && chatFirstManualOpen.has(threadId)) {
+      if (mod.isComposerCollapseKey(ev)) {
+        if (typeof escapeLayers !== 'undefined' && typeof escapeLayers?.top === 'function' && escapeLayers.top()) return;
         const mentionNodes = typeof footer.querySelectorAll === 'function'
           ? Array.from(footer.querySelectorAll('.egd-codex-mention-menu:not([hidden])'))
           : [];
@@ -23420,10 +23700,28 @@
         const mentionOpen = mentionNodes.some(m => m && !m.hidden && !m.hasAttribute?.('hidden'))
           || Boolean(mentionFallback && !mentionFallback.hidden && !mentionFallback.hasAttribute?.('hidden'));
         const panelOpen = Boolean(document.getElementById?.('egd-codex-input-panel'));
-        if (!mentionOpen && !panelOpen) {
+        if (mentionOpen || panelOpen) return;
+        const hintEl = footer.querySelector?.('.egd-cfc-speech-hint');
+        const activeEl = document?.activeElement || null;
+        const inHint = Boolean(hintEl && (
+          ev.target === hintEl
+          || ev.target?.closest?.('.egd-cfc-speech-hint') === hintEl
+          || (typeof hintEl.contains === 'function' && (hintEl.contains(ev.target) || (activeEl && hintEl.contains(activeEl))))
+        ));
+        if (inHint) {
           ev.preventDefault?.();
           ev.stopPropagation?.();
-          const wasInTray = Boolean(document?.activeElement && typeof tray.contains === 'function' && tray.contains(document.activeElement));
+          const kind = hintEl.dataset?.intentKind || hintEl.getAttribute?.('data-intent-kind') || '';
+          if (kind) chatFirstDismissedHints.set(threadId, kind);
+          hintEl.remove?.();
+          try { input.focus?.({ preventScroll: true }); } catch {}
+          return;
+        }
+        const cur = readRevealState();
+        if (cur.reveal && cur.canCollapseManually) {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          const wasInTray = Boolean(activeEl && typeof tray.contains === 'function' && tray.contains(activeEl));
           chatFirstManualOpen.delete(threadId);
           syncReveal(false);
           if (wasInTray) { try { (toggleBtn || input).focus?.({ preventScroll: true }); } catch {} }
@@ -23434,21 +23732,25 @@
       if (!chatFirstComposerOn()) return;
       if (inputRow.dataset?.egdComposerRevealed !== 'true') syncReveal(true);
     };
+    footer.addEventListener?.('keydown', onComposerKeydown, listenerOpts);
     inputRow.addEventListener?.('keydown', onComposerKeydown, listenerOpts);
     input.addEventListener?.('input', onInput, listenerOpts);
     input.addEventListener?.('compositionend', onCompEnd, listenerOpts);
     input.addEventListener?.('keydown', onComposerKeydown, listenerOpts);
     tray.addEventListener?.('focusin', onTrayFocusIn, listenerOpts);
+    footer._egdCfcKeyBound = true;
     inputRow._egdCfcKeyBound = true;
     input._egdCfcBound = true;
     tray._egdCfcBound = true;
     footer._egdCfcCleanupListeners = () => {
       try { abortCtrl?.abort?.(); } catch {}
+      try { footer.removeEventListener?.('keydown', onComposerKeydown); } catch {}
       try { inputRow.removeEventListener?.('keydown', onComposerKeydown); } catch {}
       try { input.removeEventListener?.('input', onInput); } catch {}
       try { input.removeEventListener?.('compositionend', onCompEnd); } catch {}
       try { input.removeEventListener?.('keydown', onComposerKeydown); } catch {}
       try { tray.removeEventListener?.('focusin', onTrayFocusIn); } catch {}
+      if (footer._egdCfcKeyBound !== undefined) delete footer._egdCfcKeyBound;
       if (inputRow._egdCfcKeyBound !== undefined) delete inputRow._egdCfcKeyBound;
       if (input._egdCfcBound !== undefined) delete input._egdCfcBound;
       if (tray._egdCfcBound !== undefined) delete tray._egdCfcBound;
@@ -24572,18 +24874,121 @@
     }
   }
 
+  function boardSwitcherCalmIsVisible(item) {
+    return Boolean(item && !item.disabled && !item.hidden && !item.hasAttribute?.('hidden') && !item.closest?.('[hidden], [inert]'));
+  }
+
+  function boardSwitcherCalmPrimaryItems(panel) {
+    return Array.from(panel.querySelectorAll('button, input, [tabindex="0"]'))
+      .filter(item => boardSwitcherCalmIsVisible(item) && !item.classList?.contains?.('egd-agenda-switch-row-action'));
+  }
+
+  function boardSwitcherCalmHandleEscape(panel, ev) {
+    if (!boardSwitcherCalmOn() || !panel || panel.dataset?.egdPlaceSwitcher) return false;
+    if (ev && (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape')) return false;
+    if (ev?.target?.classList?.contains?.('egd-agenda-switch-row-rename')) return false;
+    if (boardSwitcherCalmMoreOpen === true) {
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      boardSwitcherCalmClose(panel);
+      return true;
+    }
+    const inSearch = Boolean(ev?.target?.classList?.contains?.('egd-agenda-switch-search-input'));
+    const hasQuery = String(state.agenda?.switcherQuery || (inSearch ? ev?.target?.value : '') || '').length > 0;
+    if (inSearch && hasQuery) {
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      state.agenda.switcherQuery = '';
+      if (typeof renderAgendaSwitcherPanel === 'function') renderAgendaSwitcherPanel(panel);
+      const nextInput = panel.querySelector?.('.egd-agenda-switch-search-input');
+      nextInput?.focus?.();
+      nextInput?.setSelectionRange?.(0, 0);
+      return true;
+    }
+    if (!ev && hasQuery) {
+      state.agenda.switcherQuery = '';
+      if (typeof renderAgendaSwitcherPanel === 'function') renderAgendaSwitcherPanel(panel);
+      panel.querySelector?.('.egd-agenda-switch-search-input')?.focus?.();
+      return true;
+    }
+    ev?.preventDefault?.();
+    ev?.stopPropagation?.();
+    if (typeof closeAgendaSwitcher === 'function') closeAgendaSwitcher({ restoreFocus: true });
+    return true;
+  }
+
+  function boardSwitcherCalmHandleEscapeLayer() {
+    if (!boardSwitcherCalmOn()) return false;
+    const panel = document.getElementById?.('egd-agenda-switcher');
+    if (!panel || panel.dataset?.egdPlaceSwitcher) return false;
+    if (boardSwitcherCalmMoreOpen === true || String(state.agenda?.switcherQuery || '').length > 0) {
+      return boardSwitcherCalmHandleEscape(panel, null);
+    }
+    return false;
+  }
+
+  function boardSwitcherCalmOnClose({ restoreFocus = false } = {}) {
+    if (!boardSwitcherCalmOn()) return false;
+    boardSwitcherCalmMoreOpen = false;
+    if (typeof boardTrashOpen !== 'undefined') boardTrashOpen = false;
+    if (restoreFocus) document.querySelector?.('.egd-rail-switcher')?.focus?.({ preventScroll: true });
+    return true;
+  }
+
+  function boardSwitcherCalmFocusAfterArchive(agendaId) {
+    if (!boardSwitcherCalmOn()) return false;
+    const panel = document.getElementById?.('egd-agenda-switcher');
+    if (!panel || panel.dataset?.egdSwitcherCalm !== '1' || panel.dataset?.egdPlaceSwitcher) return false;
+    const rowBtn = agendaId
+      ? Array.from(panel.querySelectorAll?.('.egd-switcher-calm-row-open') || []).find(n => n?.dataset?.boardId === agendaId || n?.dataset?.agendaId === agendaId)
+      : null;
+    const target = rowBtn
+      || panel.querySelector?.('.egd-switcher-calm-row-open')
+      || panel.querySelector?.('.egd-agenda-switch-search-input')
+      || panel.querySelector?.('.egd-switcher-calm-more');
+    target?.focus?.({ preventScroll: true });
+    return true;
+  }
+
   function boardSwitcherCalmNavigate(ev) {
     const panel = ev.currentTarget;
-    if (panel.dataset.egdPlaceSwitcher || ev.defaultPrevented || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
-    const forward = ev.key === 'ArrowDown' || ev.key === 'ArrowRight';
-    if (!forward && ev.key !== 'ArrowUp' && ev.key !== 'ArrowLeft') return;
-    if (ev.target.matches('input') && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) return;
-    const items = Array.from(panel.querySelectorAll('button, input, [tabindex="0"]')).filter(item => !item.disabled);
-    const index = items.indexOf(ev.target);
+    if (panel.dataset.egdPlaceSwitcher || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
+    if (ev.key === 'Escape') {
+      boardSwitcherCalmHandleEscape(panel, ev);
+      return;
+    }
+    const isVertical = ev.key === 'ArrowDown' || ev.key === 'ArrowUp';
+    const isHorizontal = ev.key === 'ArrowRight' || ev.key === 'ArrowLeft';
+    if (!isVertical && !isHorizontal) return;
+    if (ev.target?.matches?.('input') && isHorizontal) return;
+    if (isHorizontal) {
+      const row = ev.target?.closest?.('.egd-agenda-switch-row');
+      if (row) {
+        const openBtn = row.querySelector?.('.egd-switcher-calm-row-open');
+        const actions = Array.from(row.querySelectorAll?.('.egd-agenda-switch-row-action') || []).filter(boardSwitcherCalmIsVisible);
+        const rowStops = [openBtn, ...actions].filter(item => item && boardSwitcherCalmIsVisible(item) && item.tagName?.toLowerCase?.() !== 'div');
+        const idx = rowStops.indexOf(ev.target);
+        if (idx >= 0 && rowStops.length > 1) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const next = ev.key === 'ArrowRight' ? Math.min(rowStops.length - 1, idx + 1) : Math.max(0, idx - 1);
+          rowStops[next]?.focus?.();
+          return;
+        }
+      }
+    }
+    const items = boardSwitcherCalmPrimaryItems(panel);
+    if (!items.length) return;
+    let current = ev.target;
+    if (current?.classList?.contains?.('egd-agenda-switch-row-action')) {
+      current = current.closest?.('.egd-agenda-switch-row')?.querySelector?.('.egd-switcher-calm-row-open') || current;
+    }
+    const index = items.indexOf(current);
     if (index < 0) return;
+    const forward = ev.key === 'ArrowDown' || ev.key === 'ArrowRight';
     ev.preventDefault();
     ev.stopPropagation();
-    items[(index + (forward ? 1 : -1) + items.length) % items.length].focus();
+    items[(index + (forward ? 1 : -1) + items.length) % items.length]?.focus?.();
   }
 
   function boardSwitcherCalmClose(panel) {
@@ -24611,6 +25016,8 @@
       const actions = head ? Array.from(head.children || []).find(node => node?.classList?.contains?.('egd-agenda-switch-actions')) : null;
       const filters = byClass('egd-agenda-switch-filters');
       const trash = byClass('egd-agenda-switch-trash');
+      const searchBox = byClass('egd-agenda-switch-search');
+      const listEl = byClass('egd-agenda-switch-list');
       if (!actions) return false;
       const secondary = Array.from(actions.children || []).filter(node => !node?.classList?.contains?.('egd-agenda-switch-action-primary'));
       const trashOpen = typeof boardTrashOpen !== 'undefined' && boardTrashOpen === true;
@@ -24619,6 +25026,106 @@
       for (const node of secondary) node.remove();
       filters?.remove?.();
       trash?.remove?.();
+      // Replace legacy search input so Escape steps cleanly: IME -> drawer -> query -> close with focus restore.
+      const oldSearch = searchBox?.querySelector?.('.egd-agenda-switch-search-input');
+      if (oldSearch && searchBox) {
+        const wasFocused = document?.activeElement === oldSearch;
+        const selStart = typeof oldSearch.selectionStart === 'number' ? oldSearch.selectionStart : null;
+        const selEnd = typeof oldSearch.selectionEnd === 'number' ? oldSearch.selectionEnd : null;
+        const nextSearch = el('input', {
+          type: 'search',
+          class: 'egd-agenda-switch-search-input',
+          placeholder: oldSearch.getAttribute?.('placeholder') || oldSearch.placeholder || '',
+          'aria-label': oldSearch.getAttribute?.('aria-label') || oldSearch.getAttribute?.('placeholder') || oldSearch.placeholder || '',
+          value: state.agenda?.switcherQuery ?? oldSearch.value ?? '',
+          oninput: (ev) => {
+            state.agenda.switcherQuery = ev.target.value;
+            if (typeof renderAgendaSwitcherPanel === 'function') renderAgendaSwitcherPanel(panel);
+            const inp = panel.querySelector?.('.egd-agenda-switch-search-input');
+            inp?.focus?.();
+            inp?.setSelectionRange?.(inp.value.length, inp.value.length);
+          },
+          onkeydown: (ev) => {
+            if (ev.key === 'Escape') boardSwitcherCalmHandleEscape(panel, ev);
+          },
+        });
+        if (typeof searchBox.insertBefore === 'function') searchBox.insertBefore(nextSearch, oldSearch);
+        else searchBox.appendChild(nextSearch);
+        oldSearch.remove?.();
+        if (wasFocused) {
+          nextSearch.focus?.();
+          if (selStart !== null && selEnd !== null) nextSearch.setSelectionRange?.(selStart, selEnd);
+        }
+      }
+      // Restructure legacy role="button" rows into listitem + sibling open button + roving-tabindex actions.
+      if (listEl) {
+        const rowNodes = Array.from(listEl.children || []).filter(n => n?.classList?.contains?.('egd-agenda-switch-row'));
+        if (rowNodes.length) listEl.setAttribute?.('role', 'list');
+        for (const row of rowNodes) {
+          if (row.getAttribute?.('role') !== 'button') continue;
+          const boardId = row.dataset?.boardId || row.dataset?.agendaId || '';
+          const ariaCurrent = row.getAttribute?.('aria-current') || null;
+          const ariaLabel = row.getAttribute?.('aria-label') || null;
+          row.removeAttribute?.('role');
+          row.removeAttribute?.('tabindex');
+          row.removeAttribute?.('aria-current');
+          row.removeAttribute?.('aria-label');
+          if (row.dataset?.testid !== undefined) delete row.dataset.testid;
+          row.removeAttribute?.('data-testid');
+          row.setAttribute?.('role', 'listitem');
+          const rowKids = Array.from(row.children || []);
+          const rowActions = rowKids.find(c => c?.classList?.contains?.('egd-agenda-switch-row-actions')) || null;
+          const mainParts = rowKids.filter(c => c !== rowActions);
+          const renameInput = row.querySelector?.('.egd-agenda-switch-row-rename') || null;
+          const renameFocused = Boolean(renameInput && document?.activeElement === renameInput);
+          const renameStart = renameFocused && typeof renameInput.selectionStart === 'number' ? renameInput.selectionStart : null;
+          const renameEnd = renameFocused && typeof renameInput.selectionEnd === 'number' ? renameInput.selectionEnd : null;
+          const opener = renameInput
+            ? el('div', { class: 'egd-switcher-calm-row-open egd-switcher-calm-row-renaming', data: { agendaId: boardId, boardId } })
+            : el('button', {
+                type: 'button',
+                class: 'egd-switcher-calm-row-open',
+                'aria-current': ariaCurrent,
+                'aria-label': ariaLabel,
+                data: { agendaId: boardId, boardId, testid: 'board-open' },
+                onclick: (ev) => {
+                  ev.stopPropagation();
+                  if (typeof switchAgenda === 'function') switchAgenda(boardId);
+                },
+                onkeydown: (ev) => {
+                  if (ev.key === 'Escape' && boardSwitcherCalmMoreOpen) {
+                    boardSwitcherCalmHandleEscape(panel, ev);
+                    return;
+                  }
+                  if (ev.key !== 'Enter' && ev.key !== ' ') {
+                    if (typeof handleAgendaRowKey === 'function') {
+                      const entry = (typeof agendaListEntries === 'function' ? agendaListEntries() : []).find(e => e.id === boardId) || { id: boardId };
+                      handleAgendaRowKey(ev, entry, row);
+                    }
+                    return;
+                  }
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  if (typeof switchAgenda === 'function') switchAgenda(boardId);
+                },
+              });
+          for (const part of mainParts) opener.appendChild(part);
+          if (rowActions && typeof row.insertBefore === 'function') row.insertBefore(opener, rowActions);
+          else row.appendChild(opener);
+          if (renameFocused && renameInput) {
+            renameInput.focus?.();
+            if (renameStart !== null && renameEnd !== null) renameInput.setSelectionRange?.(renameStart, renameEnd);
+          }
+          if (rowActions) {
+            for (const actBtn of Array.from(rowActions.querySelectorAll?.('.egd-agenda-switch-row-action') || [])) {
+              actBtn.setAttribute?.('tabindex', '-1');
+              actBtn.addEventListener?.('keydown', (ev) => {
+                if (ev.key === 'Escape') boardSwitcherCalmHandleEscape(panel, ev);
+              });
+            }
+          }
+        }
+      }
       const moreButton = el('button', {
         type: 'button',
         class: 'egd-agenda-switch-action egd-switcher-calm-more',
@@ -24634,6 +25141,9 @@
           if (typeof renderAgendaSwitcherPanel === 'function') renderAgendaSwitcherPanel(panel);
           panel.querySelector?.('.egd-switcher-calm-more')?.focus?.();
         },
+        onkeydown: (ev) => {
+          if (ev.key === 'Escape' && boardSwitcherCalmMoreOpen) boardSwitcherCalmHandleEscape(panel, ev);
+        },
       }, copy.moreGlyph);
       actions.appendChild(moreButton);
       if (open) {
@@ -24645,9 +25155,7 @@
           data: { testid: 'board-switcher-more-drawer' },
           onkeydown: (ev) => {
             if (ev.key !== 'Escape') return;
-            ev.preventDefault();
-            ev.stopPropagation();
-            boardSwitcherCalmClose(panel);
+            boardSwitcherCalmHandleEscape(panel, ev);
           },
         },
         el('div', { class: 'egd-agenda-switch-actions egd-switcher-calm-drawer-actions' }, ...secondary),
@@ -25438,6 +25946,96 @@
     return on || state.codex?.zoomRailCardClearanceUi !== undefined ? { zoomRailCardClearanceUi: on } : {};
   }
   // EGD-DESIGN-V9-ZOOMRAILCLEARANCE-JS-END
+  // EGD-DESIGN-V9-IDLEQUIET-JS-BEGIN (w-perf-a, flag EGDESK_IDLE_QUIET_POLLING / pref egdesk.perf.slowResourcePoll, capability idleQuietPolling, default off):
+  // Reduces idle wakeups by slowing/pausing resource polling, skipping closed #egd-resource-detail DOM updates,
+  // filtering roving MutationObserver rAF triggers, and applying exponential backoff + dormant sleep to EventSource(39217).
+  // Note: existing L38 pref egdesk.perf.slowResourcePoll="on" shares this quiet-polling bundle (no duplicate pref).
+  const IDLE_QUIET_COPY = Object.freeze(
+    typeof SurfaceState?.IDLE_QUIET_COPY === 'object' && SurfaceState.IDLE_QUIET_COPY
+      ? SurfaceState.IDLE_QUIET_COPY
+      : { helperDormantStatus: '입력 보조: 대기 중' },
+  );
+  let idleQuietPollingCap = false;
+  const idleQuietActivateCallbacks = new Set();
+
+  function perfSlowResourcePollEnabled() {
+    try { return readSurfacePref('egdesk.perf.slowResourcePoll') === 'on'; } catch { return false; }
+  }
+
+  function idleQuietPollingEnabled(bridgeState) {
+    return typeof SurfaceState?.idleQuietPollingEnabled === 'function'
+      ? SurfaceState.idleQuietPollingEnabled(bridgeState)
+      : bridgeState?.capabilities?.idleQuietPolling === true;
+  }
+
+  function idleQuietPollingOn() {
+    return idleQuietPollingCap === true || perfSlowResourcePollEnabled();
+  }
+
+  function idleQuietRegisterActivate(fn) {
+    if (typeof fn === 'function') idleQuietActivateCallbacks.add(fn);
+  }
+
+  function idleQuietUnregisterActivate(fn) {
+    idleQuietActivateCallbacks.delete(fn);
+  }
+
+  function idleQuietIsWindowOccluded() {
+    try {
+      if (document.hidden || document.visibilityState === 'hidden') return true;
+      if (window.isFullyOccluded === true) return true;
+      if (typeof window.STATE_MINIMIZED === 'number' && window.windowState === window.STATE_MINIMIZED) return true;
+      return false;
+    } catch { return false; }
+  }
+
+  function idleQuietPollIntervalMs(detailOpen = false) {
+    const occluded = idleQuietIsWindowOccluded();
+    let focused = true;
+    try { if (typeof document.hasFocus === 'function') focused = document.hasFocus(); } catch { focused = true; }
+    if (typeof SurfaceState?.computeIdleQuietPollMs === 'function') {
+      return SurfaceState.computeIdleQuietPollMs({ detailOpen: Boolean(detailOpen), occluded, focused });
+    }
+    if (occluded) return null;
+    if (detailOpen) return 3000;
+    return focused ? 5000 : 10000;
+  }
+
+  function idleQuietRovingMutationRelevant(records, itemSelector = 'button, [role="button"]') {
+    if (typeof SurfaceState?.isRovingMutationRelevant === 'function') {
+      return SurfaceState.isRovingMutationRelevant(records, itemSelector);
+    }
+    return true;
+  }
+
+  function idleQuietReconnectStep(consecutiveFailures) {
+    const occluded = idleQuietIsWindowOccluded();
+    if (typeof SurfaceState?.computeIdleQuietReconnect === 'function') {
+      return SurfaceState.computeIdleQuietReconnect({ consecutiveFailures, occluded });
+    }
+    const delays = [1200, 2400, 5000, 10000, 30000, 60000];
+    if (occluded || consecutiveFailures > delays.length) return { delayMs: null, dormant: true, reason: occluded ? 'occluded' : 'max-failures' };
+    return { delayMs: delays[Math.max(0, consecutiveFailures - 1)], dormant: false, reason: 'backoff' };
+  }
+
+  function idleQuietCanWakeRetry(dormant, lastAttemptAt) {
+    const occluded = idleQuietIsWindowOccluded();
+    if (typeof SurfaceState?.canIdleQuietWakeRetry === 'function') {
+      return SurfaceState.canIdleQuietWakeRetry({ dormant, occluded, nowMs: Date.now(), lastAttemptAt });
+    }
+    return Boolean(dormant && !occluded && (Date.now() - lastAttemptAt >= 60000));
+  }
+
+  function bridgeIdleQuietPollingField(bridgeState) {
+    const on = idleQuietPollingEnabled(bridgeState);
+    const prev = idleQuietPollingCap;
+    idleQuietPollingCap = on;
+    if (on && !prev) {
+      for (const fn of idleQuietActivateCallbacks) { try { fn(); } catch {} }
+    }
+    return on || state.codex?.idleQuietPollingUi !== undefined ? { idleQuietPollingUi: on } : {};
+  }
+  // EGD-DESIGN-V9-IDLEQUIET-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -26925,6 +27523,7 @@
       // that opens the engine/model/effort panel, and the new-room choices.
       const engineContext = { recentEngineId: codex.recentEngineId, engines: codex.engines, profileEngines: codex.profileEngines,
         auth: codex.authStatus, engineConfiguration: codex.engineConfiguration };
+      const antigravityFocusOn = Array.isArray(codex.engines) && codex.engines.some((row) => row?.id === 'antigravity'); // EGDESK_ENGINE_ANTIGRAVITY (default off)
       const renderEngineBadge = (thread) => {
         const view = ChatState.chatEngineChipView(thread, engineContext);
         return el('span', { class: 'egd-codex-engine-badge', title: view.title, data: { engine: view.engineId } }, view.label);
@@ -26936,7 +27535,7 @@
           class: `egd-codex-engine-chip${open ? ' egd-codex-engine-chip-open' : ''}`,
           title: view.title, 'aria-label': `${view.title} · AI 엔진과 추론 강도 선택`,
           'aria-haspopup': 'dialog', 'aria-expanded': open ? 'true' : 'false',
-          data: { testid: 'chat-engine-chip', engine: view.engineId, locked: view.locked ? 'true' : 'false' },
+          data: { testid: 'chat-engine-chip', engine: view.engineId, locked: view.locked ? 'true' : 'false', ...(antigravityFocusOn ? { focusKey: 'chat-engine-chip' } : {}) },
           onclick: (ev) => {
             ev.stopPropagation();
             codexBridge.toggleEngineMenu(thread.id, ev.currentTarget);
@@ -26995,7 +27594,7 @@
             class: `egd-codex-engine-choice${choice.id === current ? ' egd-codex-engine-choice-selected' : ''}`,
             role: 'radio', 'aria-checked': choice.id === current ? 'true' : 'false',
             disabled: choice.selectable ? null : 'true',
-            data: { testid: 'chat-engine-choice', engine: choice.id },
+            data: { testid: 'chat-engine-choice', engine: choice.id, ...(antigravityFocusOn ? { focusKey: `engine-choice:${choice.id}` } : {}) },
             onclick: () => codexBridge.setThreadEngine(thread.id, choice.id),
           },
           el('span', { class: 'egd-codex-engine-choice-name' }, choice.label),
@@ -27017,7 +27616,7 @@
               class: `egd-codex-engine-model-choice${option.selected ? ' egd-codex-engine-model-choice-selected' : ''}`,
               role: 'radio', 'aria-checked': option.selected ? 'true' : 'false',
               title: option.note ? `${option.label} · ${option.note}` : option.label,
-              data: { testid: 'chat-engine-model', model: option.id || 'default' },
+              data: { testid: 'chat-engine-model', model: option.id || 'default', ...(antigravityFocusOn ? { focusKey: `engine-model:${option.id || 'default'}` } : {}) },
               onclick: () => codexBridge.setThreadModel(thread.id, option.value),
             },
             el('span', { class: 'egd-codex-engine-model-name' }, option.label),
@@ -27034,7 +27633,7 @@
               choice?.account ? el('span', { class: 'egd-codex-engine-choice-note' }, choice.account) : null),
             el('p', { class: 'egd-codex-engine-hint' }, ChatState.nativeBindingHoldText(thread) || `이 대화는 ${label}로 이어집니다. 다른 AI로 바꾸려면 새 대화로 이어가세요.`),
             el('button', {
-              class: 'egd-codex-chip egd-codex-chip-subtle', data: { testid: 'chat-engine-continue' },
+              class: 'egd-codex-chip egd-codex-chip-subtle', data: { testid: 'chat-engine-continue', ...(antigravityFocusOn ? { focusKey: 'engine-continue' } : {}) },
               onclick: () => codexBridge.continueInNewThread(thread.id),
             }, ChatState.nativeBindingHeld(thread) ? '새 방' : '새 대화로 이어가기'))
           : renderEngineChoices(thread);
@@ -27060,7 +27659,7 @@
             class: `egd-codex-engine-effort${option.value === effort ? ' egd-codex-engine-effort-selected' : ''}`,
             role: 'radio', 'aria-checked': option.value === effort ? 'true' : 'false',
             title: option.isDefault ? `${option.label} · 이 모델의 기본 강도` : null,
-            data: { testid: 'chat-engine-effort', effort: option.value || 'default' },
+            data: { testid: 'chat-engine-effort', effort: option.value || 'default', ...(antigravityFocusOn ? { focusKey: `engine-effort:${option.value || 'default'}` } : {}) },
             onclick: () => codexBridge.setThreadEffort(thread.id, option.value),
           }, option.label))) : null,
         effortChoices.length || modelView.listed ? el('p', { class: 'egd-codex-engine-hint' }, '이 설정은 다음에 보낼 때 사용하며, 진행 중인 실행은 바꾸지 않습니다.') : null,
@@ -28767,6 +29366,14 @@
       if (focusOpenedRoom) {
         const target = newInput && !newInput.disabled ? newInput : body.querySelector('.egd-codex-conversation-back');
         target?.focus({ preventScroll: true });
+      } else if (codex.engineMenu?.focusPanel === true && codex.engineMenu?.threadId === activeThread?.id) {
+        codex.engineMenu.focusPanel = false;
+        const panel = body.querySelector('.egd-codex-engine-panel');
+        const target = panel?.querySelector('[role="radio"][aria-checked="true"]:not([disabled])')
+          || panel?.querySelector('button:not([disabled])')
+          || panel;
+        if (target) target.focus({ preventScroll: true });
+        else restoreChatFocus(body, focusState);
       } else restoreChatFocus(body, focusState);
       taskAnswerReveal.afterRender();
       // CHAT-04 '채팅에서 보기': once the scroll above has settled, the asked answer comes into view.
@@ -28808,15 +29415,89 @@
     let source = null;
     let retryTimer = null;
     let lastLatency = null;
+    let consecutiveFailures = 0; // EGDESK_IDLE_QUIET_POLLING (default off)
+    let dormant = false; // EGDESK_IDLE_QUIET_POLLING (default off)
+    let lastAttemptAt = -Infinity; // EGDESK_IDLE_QUIET_POLLING (default off)
+    let wakeBound = false; // EGDESK_IDLE_QUIET_POLLING (default off)
+    let disposed = false; // EGDESK_IDLE_QUIET_POLLING (default off)
+    let unloadBound = false; // EGDESK_IDLE_QUIET_POLLING (default off)
 
     const updateStatus = (text, mode = 'off') => {
       if (!status) return;
+      if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn() && status.textContent === text && status.dataset.mode === mode) return; // EGDESK_IDLE_QUIET_POLLING (default off)
       status.textContent = text;
       status.dataset.mode = mode;
     };
 
+    const unbindWakeListeners = () => { // EGDESK_IDLE_QUIET_POLLING (default off)
+      if (!wakeBound) return; // EGDESK_IDLE_QUIET_POLLING (default off)
+      wakeBound = false; // EGDESK_IDLE_QUIET_POLLING (default off)
+      window.removeEventListener('focus', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default off)
+      window.removeEventListener('occlusionstatechange', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default off)
+      document.removeEventListener('visibilitychange', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default off)
+      document.removeEventListener('pointerdown', onWakeRetry, true); // EGDESK_IDLE_QUIET_POLLING (default off)
+      document.removeEventListener('keydown', onWakeRetry, true); // EGDESK_IDLE_QUIET_POLLING (default off)
+    }; // EGDESK_IDLE_QUIET_POLLING (default off)
+
+    const onUnloadQuiet = () => { // EGDESK_IDLE_QUIET_POLLING (default off)
+      disposed = true; // EGDESK_IDLE_QUIET_POLLING (default off)
+      if (retryTimer) { window.clearTimeout(retryTimer); retryTimer = null; } // EGDESK_IDLE_QUIET_POLLING (default off)
+      try { source?.close(); } catch {} // EGDESK_IDLE_QUIET_POLLING (default off)
+      source = null; // EGDESK_IDLE_QUIET_POLLING (default off)
+      unbindWakeListeners(); // EGDESK_IDLE_QUIET_POLLING (default off)
+      if (typeof idleQuietUnregisterActivate === 'function') idleQuietUnregisterActivate(bindUnloadQuiet); // EGDESK_IDLE_QUIET_POLLING (default off)
+    }; // EGDESK_IDLE_QUIET_POLLING (default off)
+
+    const bindUnloadQuiet = () => { // EGDESK_IDLE_QUIET_POLLING (default off)
+      if (unloadBound || disposed) return; // EGDESK_IDLE_QUIET_POLLING (default off)
+      unloadBound = true; // EGDESK_IDLE_QUIET_POLLING (default off)
+      window.addEventListener('unload', onUnloadQuiet, { once: true }); // EGDESK_IDLE_QUIET_POLLING (default off)
+    }; // EGDESK_IDLE_QUIET_POLLING (default off)
+
+    const onWakeRetry = () => { // EGDESK_IDLE_QUIET_POLLING (default off)
+      if (disposed || !dormant || source || retryTimer) return; // EGDESK_IDLE_QUIET_POLLING (default off)
+      if (typeof idleQuietCanWakeRetry !== 'function' || !idleQuietCanWakeRetry(dormant, lastAttemptAt)) return; // EGDESK_IDLE_QUIET_POLLING (default off)
+      dormant = false; // EGDESK_IDLE_QUIET_POLLING (default off)
+      lastAttemptAt = Date.now(); // EGDESK_IDLE_QUIET_POLLING (default off)
+      unbindWakeListeners(); // EGDESK_IDLE_QUIET_POLLING (default off)
+      connect(); // EGDESK_IDLE_QUIET_POLLING (default off)
+    }; // EGDESK_IDLE_QUIET_POLLING (default off)
+
+    const bindWakeListeners = () => { // EGDESK_IDLE_QUIET_POLLING (default off)
+      if (wakeBound || disposed) return; // EGDESK_IDLE_QUIET_POLLING (default off)
+      wakeBound = true; // EGDESK_IDLE_QUIET_POLLING (default off)
+      window.addEventListener('focus', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default off)
+      window.addEventListener('occlusionstatechange', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default off)
+      document.addEventListener('visibilitychange', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default off)
+      document.addEventListener('pointerdown', onWakeRetry, true); // EGDESK_IDLE_QUIET_POLLING (default off)
+      document.addEventListener('keydown', onWakeRetry, true); // EGDESK_IDLE_QUIET_POLLING (default off)
+      bindUnloadQuiet(); // EGDESK_IDLE_QUIET_POLLING (default off)
+    }; // EGDESK_IDLE_QUIET_POLLING (default off)
+
+    if (typeof idleQuietRegisterActivate === 'function') idleQuietRegisterActivate(bindUnloadQuiet); // EGDESK_IDLE_QUIET_POLLING (default off)
+    if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) bindUnloadQuiet(); // EGDESK_IDLE_QUIET_POLLING (default off)
+
     const scheduleReconnect = () => {
       if (retryTimer) return;
+      if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) { // EGDESK_IDLE_QUIET_POLLING (default off)
+        if (disposed) return; // EGDESK_IDLE_QUIET_POLLING (default off)
+        bindUnloadQuiet(); // EGDESK_IDLE_QUIET_POLLING (default off)
+        consecutiveFailures += 1; // EGDESK_IDLE_QUIET_POLLING (default off)
+        const step = idleQuietReconnectStep(consecutiveFailures); // EGDESK_IDLE_QUIET_POLLING (default off)
+        if (step.dormant || step.delayMs == null) { // EGDESK_IDLE_QUIET_POLLING (default off)
+          dormant = true; // EGDESK_IDLE_QUIET_POLLING (default off)
+          lastAttemptAt = step.reason === 'occluded' ? -Infinity : Date.now(); // EGDESK_IDLE_QUIET_POLLING (default off)
+          updateStatus(IDLE_QUIET_COPY.helperDormantStatus, 'off'); // EGDESK_IDLE_QUIET_POLLING (default off)
+          bindWakeListeners(); // EGDESK_IDLE_QUIET_POLLING (default off)
+          return; // EGDESK_IDLE_QUIET_POLLING (default off)
+        } // EGDESK_IDLE_QUIET_POLLING (default off)
+        updateStatus('입력 보조: 재연결 중', 'off'); // EGDESK_IDLE_QUIET_POLLING (default off)
+        retryTimer = window.setTimeout(() => { // EGDESK_IDLE_QUIET_POLLING (default off)
+          retryTimer = null; // EGDESK_IDLE_QUIET_POLLING (default off)
+          if (!disposed) connect(); // EGDESK_IDLE_QUIET_POLLING (default off)
+        }, step.delayMs); // EGDESK_IDLE_QUIET_POLLING (default off)
+        return; // EGDESK_IDLE_QUIET_POLLING (default off)
+      } // EGDESK_IDLE_QUIET_POLLING (default off)
       updateStatus('입력 보조: 재연결 중', 'off');
       retryTimer = window.setTimeout(() => {
         retryTimer = null;
@@ -28825,6 +29506,7 @@
     };
 
     const connect = () => {
+      if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn() && (disposed || source)) return; // EGDESK_IDLE_QUIET_POLLING (default off)
       try {
         source = new EventSource('http://127.0.0.1:39217/events');
       } catch (error) {
@@ -28834,6 +29516,7 @@
       }
 
       source.addEventListener('ready', () => {
+        if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) { consecutiveFailures = 0; dormant = false; unbindWakeListeners(); } // EGDESK_IDLE_QUIET_POLLING (default off)
         updateStatus(lastLatency == null ? '입력 보조: 켜짐' : `입력 보조: ${lastLatency}ms`, 'on');
       });
 
@@ -30538,6 +31221,7 @@
           ...(typeof bridgeAccentRoleDisciplineField === 'function' ? bridgeAccentRoleDisciplineField(bridgeState) : {}), // EGDESK_ACCENT_ROLE_DISCIPLINE (default off): no key
           ...(typeof bridgeZoomRailCardClearanceField === 'function' ? bridgeZoomRailCardClearanceField(bridgeState) : {}), // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off): no key
           ...(typeof bridgeMembrainFactSplitField === 'function' ? bridgeMembrainFactSplitField(bridgeState) : {}), // EGDESK_MEMBRAIN_FACT_SPLIT (default off): no key
+          ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -32524,7 +33208,12 @@
           state.codex.engineMenu = null;
         } else {
           const rect = anchorEl?.getBoundingClientRect?.();
-          state.codex.engineMenu = { threadId, ...(rect ? resolveFloatingMenuPlacement(rect, 264, 320) : { left: 12, top: 12 }) };
+          const antigravityFocusOn = Array.isArray(state.codex.engines) && state.codex.engines.some((row) => row?.id === 'antigravity'); // EGDESK_ENGINE_ANTIGRAVITY (default off)
+          state.codex.engineMenu = {
+            threadId,
+            ...(rect ? resolveFloatingMenuPlacement(rect, 264, 320) : { left: 12, top: 12 }),
+            ...(antigravityFocusOn ? { focusPanel: true } : {}),
+          };
           if (typeof rememberMenuInView === 'function') rememberMenuInView('engineMenu', anchorEl, rect); // EGDESK_MENU_IN_VIEW
           if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('engine_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
           state.codex.threadMenu = null;
@@ -33128,6 +33817,7 @@
           ...(typeof bridgeAccentRoleDisciplineField === 'function' ? bridgeAccentRoleDisciplineField(bridgeState) : {}), // EGDESK_ACCENT_ROLE_DISCIPLINE (default off): no key
           ...(typeof bridgeZoomRailCardClearanceField === 'function' ? bridgeZoomRailCardClearanceField(bridgeState) : {}), // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off): no key
           ...(typeof bridgeMembrainFactSplitField === 'function' ? bridgeMembrainFactSplitField(bridgeState) : {}), // EGDESK_MEMBRAIN_FACT_SPLIT (default off): no key
+          ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -47843,8 +48533,9 @@
       if (!bar) continue;
       syncRovingGroupsWithin(bar);
       let queued = 0;
-      const observer = new MutationObserver(() => {
+      const observer = new MutationObserver((records) => {
         if (queued) return;
+        if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn() && !idleQuietRovingMutationRelevant(records, ARROW_ROW_ITEMS)) return; // EGDESK_IDLE_QUIET_POLLING (default off)
         queued = requestAnimationFrame(() => { queued = 0; syncRovingGroupsWithin(bar); });
       });
       observer.observe(bar, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'disabled'] });
