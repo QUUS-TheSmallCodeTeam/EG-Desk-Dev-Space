@@ -13,8 +13,8 @@ import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
-const BASE_COMMIT = '3d51642d41a2bd884847376035bc9f4c20b9e00c';
-const CANDIDATE_COMMIT = '1b23e6920eafeba2bd28cce0fca550b1489962d1';
+const BASE_COMMIT = 'aa7d942b7f90776c3d97b03a59cd1dc38688568c';
+const CANDIDATE_COMMIT = '09fab7646521b2fc864bdef8d509ff91e4272e6b';
 
 const CSS_PATH = path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css');
 const JS_PATH = path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js');
@@ -87,6 +87,14 @@ function makeFakeEl(tag, props = {}, ...children) {
       return idx >= 0 && idx + 1 < node.parentNode.children.length ? node.parentNode.children[idx + 1] : null;
     },
     focus() { node._focused = true; },
+    closest(sel) {
+      let cur = node;
+      while (cur) {
+        if (sel.startsWith('.') && cur.classList.contains(sel.slice(1))) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    },
     querySelectorAll(sel) {
       const parts = sel.split(',').map(s => s.trim());
       const out = [];
@@ -133,6 +141,7 @@ function createSurfaceRuntime({ virtualOn = true, initialPref = null, initialBro
   let lookOn = virtualOn;
   let dockMenu = null;
   let activeElement = null;
+  const docListeners = [];
 
   const servicesRef = () => ({
     prefs: {
@@ -151,6 +160,11 @@ function createSurfaceRuntime({ virtualOn = true, initialPref = null, initialBro
     get activeElement() { return activeElement; },
     getElementById: id => (id === 'egd-dock-menu' ? dockMenu : null),
     querySelectorAll: sel => (sel === '.egd-canvas-card' ? cards : []),
+    addEventListener: (type, fn, capture = false) => { docListeners.push({ type, fn, capture: Boolean(capture) }); },
+    removeEventListener: (type, fn, capture = false) => {
+      const idx = docListeners.findIndex(l => l.type === type && l.fn === fn && l.capture === Boolean(capture));
+      if (idx >= 0) docListeners.splice(idx, 1);
+    },
   };
   const el = (tag, props = {}, ...children) => makeFakeEl(tag, props, ...children);
   const deskIcon = name => makeFakeEl('span', { class: `egd-icon-${name}` });
@@ -168,6 +182,8 @@ function createSurfaceRuntime({ virtualOn = true, initialPref = null, initialBro
       progressiveDisclosureSyncDockMenu,
       progressiveDisclosureHandleDockMenuKey,
       progressiveDisclosureOnSignal,
+      progressiveDisclosureSyncEngines,
+      progressiveDisclosureNoteMemoryEvent,
       bridgeProgressiveDisclosureField,
     };`
   )(ChromeUtils, servicesRef, state, document, el, deskIcon, designVirtualWatch, '[test]', console);
@@ -189,7 +205,12 @@ function createSurfaceRuntime({ virtualOn = true, initialPref = null, initialBro
   }
 
   return {
-    api, root, prefs, prefWrites, state, buildFakeDockMenu,
+    api, root, prefs, prefWrites, state, buildFakeDockMenu, docListeners,
+    dispatchDocClick: target => {
+      for (const l of docListeners.slice()) {
+        if (l.type === 'click') l.fn({ target });
+      }
+    },
     setLookOn: v => { lookOn = v; },
     setActiveElement: node => { activeElement = node; },
     getDockMenu: () => dockMenu,
@@ -317,6 +338,39 @@ test('S11 passive derivation preserves returning users existing stage instead of
   assert.equal(d.diagnosticsDebug, false);
 });
 
+test('S11-fix regression: countReadyEngines recognizes real /v1/state { id, status: "ready", installed: true } schema', () => {
+  const realThreeReady = [
+    { id: 'codex', status: 'ready', installed: true },
+    { id: 'claude', status: 'ready', installed: true },
+    { id: 'antigravity', status: 'ready', installed: true },
+  ];
+  assert.equal(PD.countReadyEngines(realThreeReady), 3);
+
+  const realTwoReady = [
+    { id: 'codex', status: 'ready', installed: true },
+    { id: 'claude', status: ' READY ', installed: true },
+    { id: 'antigravity', status: 'offline', installed: false },
+  ];
+  assert.equal(PD.countReadyEngines(realTwoReady), 2);
+
+  const mergedTwo = PD.mergePassiveProgressiveState(null, { readyEngineCount: PD.countReadyEngines(realTwoReady) });
+  assert.equal(mergedTwo.multiEngineReady, true);
+  assert.equal(PD.evaluateDisclosure(mergedTwo).engineControl, true);
+
+  const onlyOneReady = [
+    { id: 'codex', status: 'ready', installed: true },
+    { id: 'claude', status: 'unauthenticated', installed: true },
+    { id: 'antigravity', status: 'offline', installed: false },
+  ];
+  assert.equal(PD.countReadyEngines(onlyOneReady), 1);
+  const mergedOne = PD.mergePassiveProgressiveState(null, { readyEngineCount: PD.countReadyEngines(onlyOneReady) });
+  assert.equal(mergedOne.multiEngineReady, false);
+  assert.equal(PD.evaluateDisclosure(mergedOne).engineControl, false);
+
+  // Legacy boolean schema continues to work
+  assert.equal(PD.countReadyEngines([{ available: true }, { selectable: true }]), 2);
+});
+
 // ---- B. Surface runtime integration tests ----
 
 test('S11 surface runtime: off path and look-off path leave zero class, attributes, prefs, or DOM changes', () => {
@@ -392,6 +446,85 @@ test('S11 surface runtime: active path syncs root attributes, pref persistence, 
   assert.equal(r.root.classList.contains('egd-progressive-disclosure'), false);
   assert.equal(r.root.getAttribute('data-egd-pd'), null);
   assert.equal(menu.querySelector('.egd-pd-escape-toggle'), null);
+  assert.equal(r.docListeners.length, 0, 'capture click listener removed on teardown');
+});
+
+test('S11-fix surface runtime: 5 behavioral signals (chat_turn, memory_event, ontology_opened, debug_opened, engines_synced) unlock milestones only when flag is on', () => {
+  // Off path: zero listeners, zero signals applied
+  const offRun = createSurfaceRuntime({ virtualOn: true });
+  offRun.api.bridgeProgressiveDisclosureField({
+    capabilities: {},
+    engines: [
+      { id: 'codex', status: 'ready', installed: true },
+      { id: 'claude', status: 'ready', installed: true },
+    ],
+  });
+  assert.equal(offRun.docListeners.length, 0);
+  assert.equal(offRun.api.progressiveDisclosureSyncEngines([{ id: 'codex', status: 'ready' }, { id: 'claude', status: 'ready' }]), null);
+  assert.equal(offRun.api.progressiveDisclosureNoteMemoryEvent('receipt/c1/a1'), null);
+  assert.equal(offRun.prefWrites.length, 0);
+
+  // Active path: real /v1/state 2+ ready engines unlocks engineControl via multiEngineReady
+  const r = createSurfaceRuntime({ virtualOn: true, initialBrowserFocus: true });
+  r.api.bridgeProgressiveDisclosureField({
+    capabilities: { progressiveDisclosure: true },
+    engines: [{ id: 'codex', status: 'ready', installed: true }],
+    threads: [],
+  });
+  assert.equal(r.root.getAttribute('data-egd-pd-engine'), '0');
+  assert.equal(r.docListeners.length, 1, 'capture click listener bound when active');
+  assert.equal(r.docListeners[0].capture, true);
+
+  // 1) engines_synced with real schema 2+ ready unlocks engineControl
+  r.api.progressiveDisclosureSyncEngines([
+    { id: 'codex', status: 'ready', installed: true },
+    { id: 'claude', status: 'ready', installed: true },
+    { id: 'antigravity', status: 'ready', installed: true },
+  ]);
+  assert.equal(r.root.getAttribute('data-egd-pd-engine'), '1');
+  assert.equal(JSON.parse(r.prefs.get(PD.PROGRESSIVE_DISCLOSURE_PREF)).multiEngineReady, true);
+
+  // 2) chat_turn advances chatTurnCount and unlocks workspaceTools after desk_entered
+  r.api.progressiveDisclosureOnSignal('desk_entered');
+  assert.equal(r.root.getAttribute('data-egd-pd-workspace'), '0');
+  r.api.progressiveDisclosureOnSignal('chat_turn');
+  assert.equal(r.root.getAttribute('data-egd-pd-workspace'), '1');
+  assert.equal(JSON.parse(r.prefs.get(PD.PROGRESSIVE_DISCLOSURE_PREF)).chatTurnCount, 1);
+
+  // 3) memory_event deduplicates per key and unlocks ontologyMap
+  assert.equal(r.root.getAttribute('data-egd-pd-ontology'), '0');
+  r.api.progressiveDisclosureNoteMemoryEvent('receipt/c1/a1');
+  r.api.progressiveDisclosureNoteMemoryEvent('receipt/c1/a1'); // duplicate render ignored
+  assert.equal(r.root.getAttribute('data-egd-pd-ontology'), '1');
+  assert.equal(JSON.parse(r.prefs.get(PD.PROGRESSIVE_DISCLOSURE_PREF)).memoryEventCount, 1);
+
+  // 4) ontology_opened directly unlocks ontologyMap in fresh runtime
+  const r2 = createSurfaceRuntime({ virtualOn: true, initialBrowserFocus: true });
+  r2.api.bridgeProgressiveDisclosureField({ capabilities: { progressiveDisclosure: true }, engines: [], threads: [] });
+  assert.equal(r2.root.getAttribute('data-egd-pd-ontology'), '0');
+  r2.api.progressiveDisclosureOnSignal('ontology_opened');
+  assert.equal(r2.root.getAttribute('data-egd-pd-ontology'), '1');
+
+  // 5) debug_opened triggered by clicking .egd-ontology-human-debug-btn (or nested span), ignored for unrelated clicks
+  assert.equal(r2.root.getAttribute('data-egd-pd-debug'), '0');
+  const otherBtn = makeFakeEl('button', { class: 'egd-other-btn' });
+  r2.dispatchDocClick(otherBtn);
+  assert.equal(r2.root.getAttribute('data-egd-pd-debug'), '0');
+  const debugBtn = makeFakeEl('button', { class: 'egd-ontology-human-debug-btn' });
+  const innerSpan = makeFakeEl('span');
+  debugBtn.appendChild(innerSpan);
+  r2.dispatchDocClick(innerSpan);
+  assert.equal(r2.root.getAttribute('data-egd-pd-debug'), '1');
+});
+
+test('S11-fix static wiring guard: overlay hooks wire chat_turn, memory_event, ontology_opened, debug_opened, and engines_synced behind default-off guards', () => {
+  assert.match(jsSrc, /run\.completed[\s\S]{0,160}progressiveDisclosureOnSignal\('chat_turn'\).*EGDESK_PROGRESSIVE_DISCLOSURE \(default off\)/);
+  assert.match(jsSrc, /progressiveDisclosureNoteMemoryEvent\(`receipt\/.*EGDESK_PROGRESSIVE_DISCLOSURE \(default off\)/);
+  assert.match(jsSrc, /progressiveDisclosureNoteMemoryEvent\(`chip\/.*EGDESK_PROGRESSIVE_DISCLOSURE \(default off\)/);
+  assert.match(jsSrc, /function openOntologyConcept[\s\S]{0,600}progressiveDisclosureOnSignal\('ontology_opened'\).*EGDESK_PROGRESSIVE_DISCLOSURE \(default off\)/);
+  assert.match(jsSrc, /function openOntologyRecord[\s\S]{0,2000}progressiveDisclosureOnSignal\('ontology_opened'\).*EGDESK_PROGRESSIVE_DISCLOSURE \(default off\)/);
+  assert.match(jsSrc, /progressiveDisclosureSyncEngines\(patch\.engines\).*EGDESK_PROGRESSIVE_DISCLOSURE \(default off\)/);
+  assert.match(extractJsBlock(jsSrc), /\.egd-ontology-human-debug-btn[\s\S]{0,220}progressiveDisclosureOnSignal\('debug_opened'\)/);
 });
 
 // ---- C. Static, rules, CSS token, design doc, and hygiene guards ----
@@ -479,25 +612,21 @@ test('off-path byte-identity (git show B vs pinned implementation commit): all u
     return t.skip(`pinned commits ${BASE_COMMIT} / ${CANDIDATE_COMMIT} unavailable`);
   }
 
-  const stripCss = gitShow(CANDIDATE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')
-    .replace(/\n\n\/\* EGD-FLAG-BEGIN EGDESK_PROGRESSIVE_DISCLOSURE \*\/\n[\s\S]*?\n\/\* EGD-FLAG-END EGDESK_PROGRESSIVE_DISCLOSURE \*\//, '');
-  assert.equal(stripCss, gitShow(BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css'));
+  for (const untouched of [
+    'overlay/CSS/eg-desk-surface.uc.css',
+    'helper/codex-bridge-server.mjs',
+    'helper/egdesk-real-engine-check.mjs',
+    'scripts/egdesk-round-m-off-path.test.mjs',
+  ]) {
+    assert.equal(gitShow(CANDIDATE_COMMIT, untouched), gitShow(BASE_COMMIT, untouched), `${untouched} byte-identical to B`);
+  }
 
-  const stripSurface = gitShow(CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js')
+  const stripSurfacePd = src => src
     .replace(/\n  \/\/ EGD-DESIGN-V9-PROGRESSIVEDISCLOSURE-JS-BEGIN[\s\S]*?\n  \/\/ EGD-DESIGN-V9-PROGRESSIVEDISCLOSURE-JS-END/, '')
     .replace(/\n[^\n]*\/\/ EGDESK_PROGRESSIVE_DISCLOSURE \(default off\)[^\n]*/g, '');
-  assert.equal(stripSurface, gitShow(BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js'));
-
-  const stripBridge = gitShow(CANDIDATE_COMMIT, 'helper/codex-bridge-server.mjs')
-    .replace(/\n +\/\/ S11 \(EGDESK_PROGRESSIVE_DISCLOSURE[^\n]*\n +\.\.\.\(process\.env\.EGDESK_PROGRESSIVE_DISCLOSURE === 'on' \? \{ progressiveDisclosure: true \} : \{\}\),/, '');
-  assert.equal(stripBridge, gitShow(BASE_COMMIT, 'helper/codex-bridge-server.mjs'));
-
-  const stripCheck = gitShow(CANDIDATE_COMMIT, 'helper/egdesk-real-engine-check.mjs')
-    .replace(/\n +'EGDESK_PROGRESSIVE_DISCLOSURE',[^\n]*/, '');
-  assert.equal(stripCheck, gitShow(BASE_COMMIT, 'helper/egdesk-real-engine-check.mjs'));
-
-  const stripOffTest = gitShow(CANDIDATE_COMMIT, 'scripts/egdesk-round-m-off-path.test.mjs')
-    .replace("'progressiveDisclosure', ", '')
-    .replace('; progressiveDisclosure (EGDESK_PROGRESSIVE_DISCLOSURE, default off, S11) too', '');
-  assert.equal(stripOffTest, gitShow(BASE_COMMIT, 'scripts/egdesk-round-m-off-path.test.mjs'));
+  assert.equal(
+    stripSurfacePd(gitShow(CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js')),
+    stripSurfacePd(gitShow(BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js')),
+    'eg-desk-surface.uc.js outside EGDESK_PROGRESSIVE_DISCLOSURE is byte-identical to B'
+  );
 });
