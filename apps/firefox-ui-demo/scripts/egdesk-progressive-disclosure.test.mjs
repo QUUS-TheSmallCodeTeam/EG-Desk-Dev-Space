@@ -18,7 +18,7 @@ const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const BASE_COMMIT = 'aa7d942b7f90776c3d97b03a59cd1dc38688568c';
 const CANDIDATE_COMMIT = '09fab7646521b2fc864bdef8d509ff91e4272e6b';
 const POLISH_BASE_COMMIT = '705da1a17ebc75c311ab3e41796e56edc8816336';
-const POLISH_CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const POLISH_CANDIDATE_COMMIT = '172858355847063ba14a9583a7cc2173f9a4fe9f';
 
 const CSS_PATH = path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css');
 const JS_PATH = path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js');
