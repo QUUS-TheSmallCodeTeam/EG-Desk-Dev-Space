@@ -21111,6 +21111,26 @@
     return res;
   }
 
+  // W10: a successful live read leaves a receipt (answer, run, card instance) that the briefing targets. Callers check the flag first; no DOM here.
+  function recordLiveReadReceipt(request, card, snapshot) {
+    try {
+      const mod = canvasAnswerBriefingModule();
+      const runs = state.codex?.chatProtocol?.runs || {};
+      const run = Object.values(runs).find(item => item?.runId === request?.runId && item?.answerId);
+      if (!mod?.buildLiveReadReceipt || !run) return null;
+      const receipt = mod.buildLiveReadReceipt({ answerId: run.answerId, runId: run.runId, conversationId: run.conversationId,
+        card: { id: request.cardId, kind: 'browser', url: card?.url, profileId: card?.profileId, accountId: card?.accountId, title: card?.title, sourceId: card?.sourceId },
+        read: { ok: true, hash: snapshot?.hash || snapshot?.contentHash } });
+      if (!receipt) return null;
+      const details = { packetId: `live-${receipt.receiptId}`, sourceId: receipt.sourceId, receiptId: receipt.receiptId, hash: receipt.hash,
+        mode: 'direct', coverage: { live: true }, deliveryStatus: 'sent-to-app-server' };
+      if ((run.contextPackets ||= []).some(item => item?.receiptId === receipt.receiptId)) return receipt;
+      run.contextPackets.push(details);
+      (run.contextCaptures ||= []).push(receipt);
+      return receipt;
+    } catch { return null; }
+  }
+
   function canvasAnswerBriefingPlaceChips(messageStack, activeThread, message, meta) {
     if (!canvasAnswerBriefingOn() || !messageStack || !message) return null;
     const mod = canvasAnswerBriefingModule();
@@ -38107,6 +38127,7 @@
         const observed = { requestId, status: 'observed', snapshot,
           navigationPolicy: browserToolNavigationPolicy(request.clientThreadId), timing: browserToolTiming({ receivedAtMs }) };
         browserToolActivityEnd(activity, observed, false);
+        if (typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true) recordLiveReadReceipt(request, card, snapshot); // EGDESK_CANVAS_ANSWER_BRIEFING (default off)
         return observed;
       }
       if (['allow-site', 'open-card', 'close-card', 'history'].includes(request.kind)) {
