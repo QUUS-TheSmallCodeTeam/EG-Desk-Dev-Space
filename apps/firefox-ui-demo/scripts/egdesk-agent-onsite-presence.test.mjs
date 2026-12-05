@@ -828,3 +828,46 @@ test('F2B off-path byte-identity (git show B efdb2475 vs pinned fix commit): fla
 
   assert.equal(await runOff(candDir), await runOff(baseDir));
 });
+
+test('C3 regression: W4 border selectors beat designVirtual V9-STATESHAPE specificity and legacy agentOn skips mount when onsite presence is on', () => {
+  const cssSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8').replace(/\r\n/g, '\n');
+  const surfaceSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+
+  const cssBlock = cssSrc.match(/\/\* EGD-FLAG-BEGIN EGDESK_AGENT_ONSITE_PRESENCE \*\/[\s\S]*?\/\* EGD-FLAG-END EGDESK_AGENT_ONSITE_PRESENCE \*\//)?.[0];
+  assert.ok(cssBlock, 'W4 CSS flag block exists');
+  const lookBegin = cssSrc.indexOf('/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====');
+  assert.ok(cssSrc.indexOf('/* EGD-FLAG-END EGDESK_AGENT_ONSITE_PRESENCE */') < lookBegin, 'W4 CSS stays before EGD-DESIGN-VIRTUAL-BEGIN');
+
+  for (const stateName of ['working', 'done', 'interrupted', 'failed']) {
+    const selRe = new RegExp(`:root\\.egd-agent-onsite-presence #egd-canvas-layer \\.egd-canvas-card:has\\(> \\.egd-agent-onsite\\[data-egd-onsite-state="${stateName}"\\]\\):not\\([^)]+\\)`);
+    assert.match(cssBlock, selRe, `W4 ${stateName} border selector must include #egd-canvas-layer for (1, 6, 0) specificity`);
+  }
+
+  // Legacy agentOn section skips mounting when agentOnsitePresenceOn() is true, and drops existing legacy mark when toggled on.
+  const agentOnSection = surfaceSrc.match(/\/\/ EGD-DESIGN-V9-AGENTON-JS-BEGIN[\s\S]*?\/\/ EGD-DESIGN-V9-AGENTON-JS-END/)?.[0];
+  assert.ok(agentOnSection, 'V9-AGENTON JS section exists');
+  assert.match(agentOnSection, /designVirtualWatch\?\.isOn\?\.\(\) === true && !\(typeof agentOnsitePresenceOn === 'function' && agentOnsitePresenceOn\(\)\)/);
+  assert.match(agentOnSection, /function agentOnBrowser\([^)]*\) \{\s*if \(typeof agentOnsitePresenceOn === 'function' && agentOnsitePresenceOn\(\)\)/);
+  assert.match(agentOnSection, /function agentOnFile\([^)]*\) \{\s*if \(typeof agentOnsitePresenceOn === 'function' && agentOnsitePresenceOn\(\)\)/);
+
+  // Runtime check on createAgentOn: when isOn transitions to false (because onsite presence turned on),
+  // existing legacy .egd-agent-on mark is immediately removed rather than left in DOM for V9-STATESHAPE :has().
+  let onsiteOn = false;
+  const legacyCard = fakeNode('egd-browser-card-c3', 'card');
+  const legacyCtrl = AgentOn.createAgentOn({
+    isOn: () => !onsiteOn,
+    setTimer: () => 1,
+    clearTimer: () => {},
+    face: (_a, name) => ({ text: name.slice(0, 1), photo: null, toneClass: '' }),
+    make: spec => { const n = fakeNode('', 'mark'); n.classes.add(AgentOn.AGENTON_CLASS); n.spec = spec; return n; },
+  });
+  const fact = AgentOn.browserFact({ mode: 'operating' }, { shown: true, name: 'Codex', avatar: null });
+  assert.equal(legacyCtrl.sync(legacyCard, fact), true);
+  assert.equal(legacyCard.children.length, 1);
+
+  onsiteOn = true;
+  assert.equal(legacyCtrl.sync(legacyCard, null), false);
+  assert.equal(legacyCard.children.length, 0, 'legacy .egd-agent-on mark removed when onsite presence is active');
+  assert.equal(legacyCtrl.sync(legacyCard, fact), false, 'legacy .egd-agent-on mark is not re-mounted while onsite presence is active');
+  assert.equal(legacyCard.children.length, 0);
+});
