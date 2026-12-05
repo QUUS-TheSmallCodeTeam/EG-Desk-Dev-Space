@@ -1348,7 +1348,7 @@
       children.push(el('button', {
         class: 'egd-codex-message-activity', type: 'button', title: '이 답변의 실행 내역 보기', 'aria-label': '이 답변의 실행 내역 보기',
         data: { testid: 'chat-answer-activity', runId: message.runId || '', conversationId: message.conversationId || '', focusKey: `answer-activity-${thread?.type === 'group' ? ChatState.answerPeekKey(message) : message.id}` },
-        onclick: (ev) => { ev.stopPropagation(); onOpenActivity(); },
+        onclick: (ev) => { ev.stopPropagation(); if (typeof unifiedDebugEntryOpen === 'function' && unifiedDebugEntryOpen('answerActivity', ev, onOpenActivity) === true) return; onOpenActivity(); }, // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
       }, thread?.type === 'dm' ? '기록' : el('span', { class: 'egd-codex-message-activity-dots', 'aria-hidden': 'true' }, el('span'), el('span'), el('span'))));
     }
     if (children.length === 0) return null;
@@ -15020,7 +15020,7 @@
         'aria-haspopup': 'menu', 'aria-expanded': 'false', hidden: !portableExportReady() && !portableImportReady() && !reviewHandoffReady(), data: { testid: 'desk-menu' },
         onclick: (ev) => { ev.stopPropagation(); toggleDeskMenu(ev.currentTarget); },
       }, deskIcon('menu')),
-      el('button', { id: 'egd-recovery-open', class: 'egd-rail-icon', 'aria-label': '복구 기록', title: '복구 기록', hidden: true, onclick: () => openDeskRecoveryEntry() }, deskIcon('recovery')),
+      el('button', { id: 'egd-recovery-open', class: 'egd-rail-icon', 'aria-label': '복구 기록', title: '복구 기록', hidden: true, onclick: (ev) => { if (typeof unifiedDebugEntryOpen === 'function' && unifiedDebugEntryOpen('recovery', ev) === true) return; openDeskRecoveryEntry(); } }, deskIcon('recovery')), // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
       // Notifications are not connected yet: the bell stays out of the bar until it has something to say.
       el('button', { class: 'egd-rail-icon egd-rail-notice-btn', title: '알림', 'aria-label': '알림', hidden: true, disabled: 'true' }, deskIcon('alert')),
       buildResourceGadget(),
@@ -21250,6 +21250,7 @@
   let unifiedDebugLastOntologyGraph = null;
   // Off-path isolation: true only after the drawer has been active at least once, so a never-enabled flag runs no DOM lookup or write.
   let unifiedDebugEverActive = false;
+  let unifiedDebugEntryFallback = null; // W17: the earlier surface of the entry that opened the drawer (shown as one button on its tab)
   function unifiedDebugModule() {
     if (unifiedDebugMod) return unifiedDebugMod;
     try {
@@ -21816,6 +21817,21 @@
       );
     }
 
+    const entryFallback = unifiedDebugEntryFallback;
+    const entryFallbackLabel = entryFallback?.entryId === 'answerActivity' ? mod.UNIFIED_DEBUG_ENTRY_COPY?.activityFallbackLabel : null; // W17
+    if (entryFallback && entryFallbackLabel && entryFallback.tab === model.activeTab) {
+      panelBody.push(el('button', {
+        type: 'button',
+        class: 'egd-ud-btn',
+        data: { testid: 'unified-debug-entry-fallback', entryId: entryFallback.entryId },
+        onclick: (ev) => {
+          ev?.stopPropagation?.();
+          closeUnifiedDebugDrawer({ restoreFocus: false });
+          try { entryFallback.run(); } catch (error) { console.warn(TAG, 'unifiedDebugEntryFallback', error); }
+        },
+      }, entryFallbackLabel));
+    }
+
     const tabpanel = el('div', {
       id: `egd-unified-debug-panel-${model.activeTab}`,
       role: 'tabpanel',
@@ -21868,6 +21884,7 @@
         renderWorldDebug: options.renderWorldDebug || options.card?._renderUnifiedOntologyDebug || null,
       };
     }
+    unifiedDebugEntryFallback = options.entryFallback || null;
     unifiedDebugOpen = true;
     unifiedDebugSyncRootState();
     unifiedDebugSyncTriggerState();
@@ -21880,6 +21897,7 @@
     const opener = unifiedDebugLastOpener;
     unifiedDebugOpen = false;
     unifiedDebugLastOpener = null;
+    unifiedDebugEntryFallback = null;
     unifiedDebugLastRenderKey = null;
     unifiedDebugLastOntologyGraph = null;
     const drawer = unifiedDebugDrawerEl || document.getElementById('egd-unified-debug-drawer');
@@ -21887,8 +21905,14 @@
     unifiedDebugDrawerEl = null;
     unifiedDebugSyncRootState();
     unifiedDebugSyncTriggerState();
-    if (restoreFocus && wasOpen && opener && opener.isConnected !== false) {
-      try { opener.focus?.(); } catch {}
+    if (restoreFocus && wasOpen && opener) {
+      // W17: a redrawn opener (chat redraws replace its buttons) is found again by its focus key.
+      let target = opener.isConnected !== false ? opener : null;
+      const focusKey = opener.dataset?.focusKey;
+      if (!target && focusKey && typeof document?.querySelector === 'function') {
+        try { target = document.querySelector(`[data-focus-key="${String(focusKey).replace(/["\\]/g, '\\$&')}"]`); } catch {}
+      }
+      if (target) { try { target.focus?.(); } catch {} }
     }
     return wasOpen;
   }
@@ -22001,6 +22025,26 @@
     unifiedDebugSyncLookObserver(on);
     syncUnifiedDebugDrawerActive();
     return on || state.codex?.unifiedDebugDrawerUi !== undefined ? { unifiedDebugDrawerUi: on } : {};
+  }
+  // W17 (same flag; no new flag): the scattered diagnostic entry points (top bar 복구 기록 and Desk 작업, chat answer 기록, ontology [디버그])
+  // open the matching drawer tab while the drawer is on. Off: false/null before any DOM read, so each entry keeps its earlier behavior.
+  function unifiedDebugEntryOpen(entryId, evOrOpts, fallback) {
+    if (!unifiedDebugDrawerOn()) return false;
+    const mod = unifiedDebugModule();
+    const tab = mod?.unifiedDebugEntryTab?.(entryId);
+    if (!tab) return false;
+    const opener = evOrOpts?.opener || evOrOpts?.currentTarget || null;
+    return openUnifiedDebugDrawer({
+      tab,
+      opener,
+      entryFallback: typeof fallback === 'function' ? { entryId, tab, run: fallback } : null,
+    }) === true;
+  }
+  function unifiedDebugDeskMenuItem(item, anchor) {
+    if (!unifiedDebugDrawerOn()) return null;
+    const E = unifiedDebugModule()?.UNIFIED_DEBUG_ENTRY_COPY;
+    if (!E || typeof item !== 'function') return null;
+    return item(E.deskMenuLabel, E.deskMenuTitle, 'desk-debug-drawer-open', () => unifiedDebugEntryOpen('deskWork', { opener: anchor }));
   }
   // EGD-DESIGN-V9-UNIFIEDDEBUGDRAWER-JS-END
   // EGD-DESIGN-V9-FIRSTRUNCALMONBOARDING-JS-BEGIN (W12; flag EGDESK_FIRST_RUN_CALM_ONBOARDING, capability firstRunCalmOnboarding, default off):
@@ -45087,6 +45131,7 @@
       portableExportReady() ? item('내보내기…', 'Desk 전체를 .egdesk 파일로 내보내기', 'desk-export', () => openPortableExport({ scope: 'desk' })) : null,
       portableImportReady() ? item('가져오기…', '.egdesk 파일을 새 사본으로 가져오기', 'desk-import', () => openPortableImport()) : null,
       reviewHandoffReady() ? item('검토 파일 열기…', '검토 요청 또는 회신 파일 열기', 'desk-review-open', () => openReviewDialog('file', anchor)) : null,
+      typeof unifiedDebugDeskMenuItem === 'function' ? unifiedDebugDeskMenuItem(item, anchor) : null, // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
     ].filter(Boolean);
     if (!items.length) return null;
     const pos = resolveFloatingMenuPlacement(anchor.getBoundingClientRect(), reviewHandoffReady() ? 176 : 152, items.length * 36 + 4);
