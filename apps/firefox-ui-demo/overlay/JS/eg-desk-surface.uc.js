@@ -19166,11 +19166,18 @@
       attrs['data-egd-pd-manipulation'] = active && disclosure
         ? (disclosure.workspaceTools || (progressiveDisclosureState.deskEntered >= 1 && progressiveDisclosureState.cardCreatedCount >= 1) ? '1' : '0')
         : null;
-      if (active) root.classList.add(PROGRESSIVE_DISCLOSURE_ROOT_CLASS);
-      else root.classList.remove(PROGRESSIVE_DISCLOSURE_ROOT_CLASS);
+      if (active) {
+        if (!root.classList?.contains?.(PROGRESSIVE_DISCLOSURE_ROOT_CLASS)) root.classList.add(PROGRESSIVE_DISCLOSURE_ROOT_CLASS);
+      } else if (root.classList?.contains?.(PROGRESSIVE_DISCLOSURE_ROOT_CLASS)) {
+        root.classList.remove(PROGRESSIVE_DISCLOSURE_ROOT_CLASS);
+      }
       for (const [name, value] of Object.entries(attrs)) {
-        if (value == null) root.removeAttribute(name);
-        else root.setAttribute(name, value);
+        if (value == null) {
+          if (!root.hasAttribute || root.hasAttribute(name)) root.removeAttribute(name);
+        } else {
+          const next = String(value);
+          if (root.getAttribute?.(name) !== next) root.setAttribute(name, next);
+        }
       }
       if (syncRoving) progressiveDisclosureSyncRovingBars();
       return disclosure;
@@ -19227,13 +19234,14 @@
       const disclosure = mod.evaluateDisclosure(progressiveDisclosureEnsureState(mod));
       const view = mod.disclosureEscapeHatchView(disclosure);
       const ariaLabel = view.detail ? `${view.label} · ${view.detail}` : view.label;
-      item.setAttribute('aria-checked', String(view.checked));
-      item.title = view.title;
-      item.setAttribute('aria-label', ariaLabel);
+      const checkedStr = String(view.checked);
+      if (item.getAttribute?.('aria-checked') !== checkedStr) item.setAttribute('aria-checked', checkedStr);
+      if (item.title !== view.title) item.title = view.title;
+      if (item.getAttribute?.('aria-label') !== ariaLabel) item.setAttribute('aria-label', ariaLabel);
       const labelEl = item.querySelector?.('.egd-dock-menu-label');
-      if (labelEl) labelEl.textContent = view.label;
+      if (labelEl && labelEl.textContent !== view.label) labelEl.textContent = view.label;
       const detailEl = item.querySelector?.('.egd-dock-menu-detail');
-      if (detailEl) detailEl.textContent = view.detail;
+      if (detailEl && detailEl.textContent !== view.detail) detailEl.textContent = view.detail;
     } catch { /* display only */ }
   }
   function progressiveDisclosureMountDockMenu(menu) {
@@ -19395,10 +19403,10 @@
         : null;
       const chipEngineId = chip.dataset?.engine || chip.getAttribute?.('data-engine') || null;
       if (mod.isEngineChipErrorState(thread, ctx, readiness, chipEngineId)) {
-        chip.setAttribute('data-egd-engine-error', 'true');
+        if (chip.getAttribute?.('data-egd-engine-error') !== 'true') chip.setAttribute('data-egd-engine-error', 'true');
         progressiveDisclosureOwnedErrorChips.add(chip);
       } else {
-        chip.removeAttribute('data-egd-engine-error');
+        if (!chip.hasAttribute || chip.hasAttribute('data-egd-engine-error')) chip.removeAttribute('data-egd-engine-error');
         progressiveDisclosureOwnedErrorChips.delete(chip);
       }
     } catch { /* display only */ }
@@ -19486,8 +19494,8 @@
           delete target.dataset.egdPdResourceAlert;
           const w14On = typeof focusViewQuietChromeOn === 'function' && focusViewQuietChromeOn();
           if (!w14On) {
-            delete target.dataset.egdResourceAlert;
-            delete target.dataset.egdResourceSeverity;
+            if (target.dataset?.egdResourceAlert !== undefined) delete target.dataset.egdResourceAlert;
+            if (target.dataset?.egdResourceSeverity !== undefined) delete target.dataset.egdResourceSeverity;
           }
         }
         return null;
@@ -19496,15 +19504,16 @@
       if (typeof SurfaceState === 'undefined' || typeof SurfaceState?.classifyResourceGadgetAlert !== 'function') return null;
       const result = SurfaceState.classifyResourceGadgetAlert(snap);
       if (result?.alert) {
-        target.dataset.egdResourceAlert = 'true';
-        target.dataset.egdResourceSeverity = result.severity;
-        target.dataset.egdPdResourceAlert = 'true';
+        const nextSeverity = result.severity == null ? '' : String(result.severity);
+        if (target.dataset?.egdResourceAlert !== 'true') target.dataset.egdResourceAlert = 'true';
+        if (target.dataset?.egdResourceSeverity !== nextSeverity) target.dataset.egdResourceSeverity = nextSeverity;
+        if (target.dataset?.egdPdResourceAlert !== 'true') target.dataset.egdPdResourceAlert = 'true';
       } else if (target.dataset?.egdPdResourceAlert === 'true') {
         delete target.dataset.egdPdResourceAlert;
         const w14On = typeof focusViewQuietChromeOn === 'function' && focusViewQuietChromeOn();
         if (!w14On) {
-          delete target.dataset.egdResourceAlert;
-          delete target.dataset.egdResourceSeverity;
+          if (target.dataset?.egdResourceAlert !== undefined) delete target.dataset.egdResourceAlert;
+          if (target.dataset?.egdResourceSeverity !== undefined) delete target.dataset.egdResourceSeverity;
         }
       }
       return result;
@@ -19563,8 +19572,11 @@
         && !state.surface?.recoveryAcknowledged
       );
       const attention = (count > 0) || hasNotice;
-      if (attention) opener.setAttribute('data-egd-attention', 'true');
-      else if (opener.hasAttribute?.('data-egd-attention')) opener.removeAttribute('data-egd-attention');
+      if (attention) {
+        if (opener.getAttribute?.('data-egd-attention') !== 'true') opener.setAttribute('data-egd-attention', 'true');
+      } else if (opener.hasAttribute?.('data-egd-attention')) {
+        opener.removeAttribute('data-egd-attention');
+      }
       if (syncRoving && attention !== prevAttention) progressiveDisclosureSyncRovingBars();
       return attention;
     } catch {
@@ -23575,7 +23587,7 @@
       const shouldHide = SurfaceState.shouldHideFocusResourceGadget({ inFocus, resourceAlert, domAttention });
       const railRight = document.querySelector?.('#egd-desk-rail .egd-rail-right') || null;
       if (shouldHide) {
-        target.dataset.egdFocusQuietHidden = 'true';
+        if (target.dataset?.egdFocusQuietHidden !== 'true') target.dataset.egdFocusQuietHidden = 'true';
         const detail = target.querySelector?.('#egd-resource-detail, .egd-resource-detail');
         if (detail && !detail.hidden) detail.hidden = true;
         for (const btn of target.querySelectorAll?.('.egd-resource-button[aria-expanded="true"]') || []) {
@@ -23609,9 +23621,11 @@
       const result = SurfaceState.classifyResourceGadgetAlert(snapshot);
       const prevAlert = gadget.dataset?.egdResourceAlert === 'true';
       if (result.alert) {
-        gadget.dataset.egdResourceAlert = 'true';
-        gadget.dataset.egdResourceSeverity = result.severity;
-        gadget.dataset.egdResourceAlertLabel = result.label;
+        const nextSeverity = result.severity == null ? '' : String(result.severity);
+        const nextLabel = result.label == null ? '' : String(result.label);
+        if (gadget.dataset?.egdResourceAlert !== 'true') gadget.dataset.egdResourceAlert = 'true';
+        if (gadget.dataset?.egdResourceSeverity !== nextSeverity) gadget.dataset.egdResourceSeverity = nextSeverity;
+        if (gadget.dataset?.egdResourceAlertLabel !== nextLabel) gadget.dataset.egdResourceAlertLabel = nextLabel;
       } else {
         if (gadget.dataset?.egdResourceAlert !== undefined) delete gadget.dataset.egdResourceAlert;
         if (gadget.dataset?.egdResourceSeverity !== undefined) delete gadget.dataset.egdResourceSeverity;
@@ -23664,7 +23678,7 @@
       const tip = document.getElementById?.('egd-key-tooltip');
       if (tip) {
         if (!tip.hidden) tip.hidden = true;
-        if (tip.dataset) tip.dataset.egdZoomDismissed = 'true';
+        if (tip.dataset && tip.dataset.egdZoomDismissed !== 'true') tip.dataset.egdZoomDismissed = 'true';
       }
       if (typeof hideKeyboardTooltip === 'function') hideKeyboardTooltip();
       const host = indicator || document.getElementById?.('egd-zoom-indicator');
@@ -23689,7 +23703,7 @@
     if (focusQuietSuppressKeyTipTarget && target === focusQuietSuppressKeyTipTarget) {
       focusQuietSuppressKeyTipTarget = null;
       const tip = document.getElementById?.('egd-key-tooltip');
-      if (tip?.dataset) tip.dataset.egdZoomDismissed = 'true';
+      if (tip?.dataset && tip.dataset.egdZoomDismissed !== 'true') tip.dataset.egdZoomDismissed = 'true';
       return false;
     }
     focusQuietSuppressKeyTipTarget = null;
