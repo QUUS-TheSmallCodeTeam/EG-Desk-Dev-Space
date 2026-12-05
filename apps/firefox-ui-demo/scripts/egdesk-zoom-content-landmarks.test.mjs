@@ -16,6 +16,8 @@ const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const BASE_COMMIT = 'f18f5a84671a2d464bc9fe8387e9c1cc6c66a7af';
 const CANDIDATE_COMMIT = 'c7887400537a05e7039524e44fab53862dbc4083';
+const W6_FIX_BASE_COMMIT = '3ccf0612332c011b6bab4b920471cb914b2213ec';
+const W6_FIX_CANDIDATE_COMMIT = '37c2ddcfba8a4a7766bb159e5e5db3098b8af7c0';
 
 const SAMPLE_JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==';
 
@@ -286,7 +288,7 @@ test('W6 createMaskedThumbnailCache bounds memory (LRU) and immediately purges o
 
 // ---- C. DOM & runtime integration tests (real uc.js W6 section) ----
 
-function makeDomHarness({ flagOn = true, lookOn = true, reducedMotion = false } = {}) {
+function makeDomHarness({ flagOn = true, lookOn = true, reducedMotion = false, surfaceSource = null } = {}) {
   const rootClasses = new Set();
   const timers = new Map();
   let nextTimer = 1;
@@ -413,11 +415,11 @@ function makeDomHarness({ flagOn = true, lookOn = true, reducedMotion = false } 
     setTimeout: (fn, ms) => { const id = nextTimer++; timers.set(id, { fn, ms }); return id; },
     clearTimeout: id => timers.delete(id),
   };
-  const surfaceSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+  const surfaceSrc = surfaceSource ?? fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
   const jsBlock = surfaceSrc.match(/\/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-BEGIN[\s\S]*?\/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-END/)?.[0];
   assert.ok(jsBlock, 'W6 JS section exists');
   const api = compileFunction(
-    `${jsBlock}\nreturn { bridgeZoomContentLandmarksField, zoomContentLandmarksOn, zoomLandmarksLevelFor, zoomLandmarksNoteTransition, zoomLandmarksDetailTick, zoomLandmarksSyncProxy, zoomLandmarksCleanupEntry, zoomLandmarksCaptureBrowser, zoomLandmarksClearAll };`,
+    `${jsBlock}\nreturn { bridgeZoomContentLandmarksField, zoomContentLandmarksOn, zoomLandmarksLevelFor, zoomLandmarksNoteTransition, zoomLandmarksDetailTick, zoomLandmarksSyncProxy, zoomLandmarksCleanupEntry, zoomLandmarksCaptureBrowser, zoomLandmarksClearAll, zoomLandmarksExtractChatMessages };`,
     ['state', 'document', 'window', 'el', 'deskIcon', 'SurfaceState', 'ScreenshotMask', 'designVirtualWatch', 'prefersReducedMotion', 'BROWSER_AGENT_ACTOR_NAME', 'ensureBrowserAgentActor', 'ChromeUtils', 'console', 'TAG'],
   )(
     state,
@@ -583,6 +585,81 @@ test('W6 DOM integration: flag ON renders browser (masked snapshot + sensitive s
   assert.equal(restoreProxy.querySelector('.egd-landmark-shell'), null);
 });
 
+test('W6-fix DOM regression: real .egd-codex-message-row + .egd-codex-bubble-content excludes avatar, role, menu, chips, and timestamps', () => {
+  const h = makeDomHarness({ flagOn: true, lookOn: true });
+  const chatCard = h.el('div', { id: 'card-chat-real-dom', class: 'egd-canvas-card egd-chat-card' },
+    h.el('div', { class: 'egd-codex-message-row egd-codex-message-row-user', data: { testid: 'chat-message', role: 'user' } },
+      h.el('div', { class: 'egd-codex-message-stack' },
+        h.el('div', { class: 'egd-codex-message-line' },
+          h.el('button', { class: 'egd-codex-message-menu-trigger', type: 'button' }, '⋯'),
+          h.el('div', { class: 'egd-codex-bubble egd-codex-bubble-user' },
+            h.el('div', { class: 'egd-codex-bubble-content egd-codex-richtext' }, '하나부터 셋까지 세어줘'),
+            h.el('span', { class: 'egd-codex-message-time', role: 'status' }, '보내는 중'),
+          ),
+        ),
+        h.el('div', { class: 'egd-codex-message-meta' },
+          h.el('span', { class: 'egd-codex-message-time' }, '오후 1:30'),
+        ),
+      ),
+    ),
+    h.el('div', { class: 'egd-codex-message-row egd-codex-message-row-assistant', data: { testid: 'chat-message', role: 'assistant' } },
+      h.el('button', { class: 'egd-codex-message-avatar', type: 'button' }, 'A'),
+      h.el('div', { class: 'egd-codex-message-stack' },
+        h.el('div', { class: 'egd-codex-message-role' },
+          h.el('button', { class: 'egd-codex-message-role-name', type: 'button' }, 'Agent'),
+        ),
+        h.el('div', { class: 'egd-codex-message-line' },
+          h.el('div', { class: 'egd-codex-bubble egd-codex-bubble-assistant' },
+            h.el('div', { class: 'egd-codex-bubble-content egd-codex-richtext' }, '하나, 둘, 셋입니다.'),
+          ),
+          h.el('button', { class: 'egd-codex-message-menu-trigger', type: 'button' }, '⋯'),
+        ),
+        h.el('div', { class: 'egd-codex-result-chips' },
+          h.el('button', { class: 'egd-codex-result-chip egd-codex-result-chip-card', type: 'button' },
+            h.el('span', { class: 'egd-codex-result-label' }, '카드로 보기'),
+          ),
+        ),
+        h.el('div', { class: 'egd-codex-message-meta' },
+          h.el('span', { class: 'egd-codex-message-time' }, '오후 1:31'),
+        ),
+      ),
+    ),
+  );
+
+  const extracted = h.api.zoomLandmarksExtractChatMessages(chatCard);
+  assert.deepEqual(extracted, [
+    { role: 'user', text: '하나부터 셋까지 세어줘' },
+    { role: 'assistant', text: '하나, 둘, 셋입니다.' },
+  ]);
+
+  const chatProxy = h.el('button', { class: 'egd-semantic-proxy' }, h.el('span', { class: 'egd-semantic-center' }));
+  chatCard.appendChild(chatProxy);
+  const chatEntry = { card: chatCard, proxy: chatProxy, kind: 'chat', level: 'outline', titleNode: h.el('span', {}, '대화') };
+  assert.equal(h.api.zoomLandmarksSyncProxy(chatEntry, { level: 'outline', width: 200, height: 220 }), true);
+  assert.equal(chatProxy.querySelectorAll('.egd-landmark-bubble').length, 2);
+  const conclusion = chatProxy.querySelector('.egd-landmark-chat-conclusion').textContent;
+  assert.equal(conclusion, '하나, 둘, 셋입니다.');
+  assert.doesNotMatch(conclusion, /AAgent|Agent|카드로 보기|⋯|오후 1:31|보내는 중/);
+
+  // Fallback to .egd-codex-bubble when .egd-codex-bubble-content is absent still excludes row metadata
+  const bubbleOnlyCard = h.el('div', { id: 'card-chat-bubble-only', class: 'egd-canvas-card egd-chat-card' },
+    h.el('div', { class: 'egd-codex-message-row egd-codex-message-row-assistant' },
+      h.el('button', { class: 'egd-codex-message-avatar', type: 'button' }, 'A'),
+      h.el('div', { class: 'egd-codex-message-stack' },
+        h.el('div', { class: 'egd-codex-message-role' }, 'Agent'),
+        h.el('div', { class: 'egd-codex-message-line' },
+          h.el('div', { class: 'egd-codex-bubble egd-codex-bubble-assistant' }, '두 번째 답변 요약'),
+          h.el('button', { class: 'egd-codex-message-menu-trigger', type: 'button' }, '⋯'),
+        ),
+        h.el('div', { class: 'egd-codex-message-meta' }, '오후 1:32'),
+      ),
+    ),
+  );
+  assert.deepEqual(h.api.zoomLandmarksExtractChatMessages(bubbleOnlyCard), [
+    { role: 'assistant', text: '두 번째 답변 요약' },
+  ]);
+});
+
 // ---- D. Static guards ----
 
 test('static guards: BRIDGE_COMPOSITION, bridge capability, single copy constant, CSS tokens & forbidden patterns, hygiene', () => {
@@ -724,4 +801,65 @@ test('off-path byte-identity (git show B vs pinned implementation commit): flag-
   };
 
   assert.equal(await runOff(candDir), await runOff(baseDir));
+});
+
+test('W6-fix off-path byte-identity (git show 3ccf0612 vs pinned fix implementation commit): flag-off outputs and all code outside ZOOMLANDMARKS block match B byte-for-byte', (t) => {
+  try {
+    gitShow(W6_FIX_BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+    gitShow(W6_FIX_CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+  } catch {
+    return t.skip(`pinned commits ${W6_FIX_BASE_COMMIT} / ${W6_FIX_CANDIDATE_COMMIT} unavailable`);
+  }
+
+  // 1. Structural byte-identity: only the existing ZOOMLANDMARKS JS block changed relative to B
+  const stripLandmarkBlock = (src) => src.replace(
+    /\n  \/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-BEGIN[\s\S]*?\n  \/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-END/,
+    '',
+  );
+  const baseSurface = gitShow(W6_FIX_BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+  const candSurface = gitShow(W6_FIX_CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+  assert.equal(stripLandmarkBlock(candSurface), stripLandmarkBlock(baseSurface));
+
+  for (const rel of [
+    'overlay/CSS/eg-desk-surface.uc.css',
+    'overlay/resources/EGDeskSurfaceState.sys.mjs',
+    'overlay/resources/EGDeskScreenshotMask.sys.mjs',
+  ]) {
+    assert.equal(gitShow(W6_FIX_CANDIDATE_COMMIT, rel), gitShow(W6_FIX_BASE_COMMIT, rel), `${rel} matches B byte-for-byte`);
+  }
+
+  // 2. Runtime off-path byte-identity: with flag OFF, B and fix implementation produce identical outputs and untouched DOM
+  const runOffSurface = (surfaceSource) => {
+    const h = makeDomHarness({ flagOn: false, lookOn: true, surfaceSource });
+    const field = h.applyCapability(false);
+    const chatCard = h.el('div', { id: 'card-chat-off', class: 'egd-canvas-card egd-chat-card' },
+      h.el('div', { class: 'egd-codex-message-row egd-codex-message-row-assistant' },
+        h.el('button', { class: 'egd-codex-message-avatar', type: 'button' }, 'A'),
+        h.el('div', { class: 'egd-codex-message-stack' },
+          h.el('div', { class: 'egd-codex-message-role' }, 'Agent'),
+          h.el('div', { class: 'egd-codex-message-line' },
+            h.el('div', { class: 'egd-codex-bubble egd-codex-bubble-assistant' },
+              h.el('div', { class: 'egd-codex-bubble-content egd-codex-richtext' }, '하나, 둘, 셋입니다.'),
+            ),
+          ),
+        ),
+      ),
+    );
+    const proxy = h.el('button', { class: 'egd-semantic-proxy' }, h.el('span', { class: 'egd-semantic-center' }));
+    chatCard.appendChild(proxy);
+    const entry = { card: chatCard, proxy, kind: 'chat', level: 'detail', titleNode: h.el('span', {}, '대화') };
+    const level = h.api.zoomLandmarksLevelFor(entry, 'outline', { rect: { width: 200, height: 220 }, zoom: 0.28, semanticFont: 2.5 });
+    const synced = h.api.zoomLandmarksSyncProxy(entry, { level, width: 200, height: 220 });
+    return JSON.stringify({
+      field,
+      on: h.api.zoomContentLandmarksOn(),
+      rootHasClass: h.rootClasses.has(SurfaceState.ZOOM_LANDMARK_ROOT_CLASS),
+      level,
+      synced,
+      proxyDataset: proxy.dataset,
+      hasShell: Boolean(proxy.querySelector('.egd-landmark-shell')),
+    });
+  };
+
+  assert.equal(runOffSurface(candSurface), runOffSurface(baseSurface));
 });
