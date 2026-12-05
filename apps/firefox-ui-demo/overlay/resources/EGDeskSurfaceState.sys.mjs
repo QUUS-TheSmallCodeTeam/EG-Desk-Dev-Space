@@ -1180,3 +1180,350 @@ export function scrubBrowserRecord(record, { guard = false } = {}) {
       ...(Array.isArray(runtime.history) ? { history: runtime.history.map(clean) } : {}), ...(runtime.title !== undefined && urlFields.some(bad) ? { title: '' } : {}) } } : {}),
     ...(source ? { sourceRef: { ...source, ...(source.uri !== undefined ? { uri: clean(source.uri) } : {}) } } : {}) };
 }
+
+// EGDESK_ZOOM_CONTENT_LANDMARKS-BEGIN (W6, default off): visual landmark LOD
+// transition buffering and pure card content outline view-models.
+export const ZOOM_LANDMARK_ROOT_CLASS = 'egd-zoom-content-landmarks';
+export const ZOOM_LANDMARK_ACCENT_SLOTS = 6;
+export const ZOOM_LANDMARK_TEXT = Object.freeze({
+  kindBrowser: '브라우저',
+  kindChat: '대화',
+  kindMemo: '메모',
+  kindTerminal: '터미널',
+  kindFile: '파일',
+  kindOntology: '온톨로지',
+  kindResult: '결과',
+  kindEvidence: '자료',
+  kindSettings: '설정',
+  kindRestore: '복원 대기',
+  kindView: '화면',
+  sensitiveProtected: '보호된 페이지',
+  emptyChat: '대화 시작 전',
+  emptyMemo: '빈 메모',
+  emptyTerminal: '대기 중',
+  restorePending: '다시 연결 필요',
+});
+
+const LANDMARK_KIND_KEYS = Object.freeze({
+  browser: 'kindBrowser',
+  chat: 'kindChat',
+  memo: 'kindMemo',
+  terminal: 'kindTerminal',
+  file: 'kindFile',
+  ontology: 'kindOntology',
+  result: 'kindResult',
+  'input-evidence': 'kindEvidence',
+  settings: 'kindSettings',
+  restore: 'kindRestore',
+});
+
+export function zoomContentLandmarksEnabled(bridgeState) {
+  return bridgeState?.capabilities?.zoomContentLandmarks === true;
+}
+
+export function normalizeLandmarkKind(kind, { isRestore = false } = {}) {
+  if (isRestore === true || kind === 'restore') return 'restore';
+  return typeof kind === 'string' && Object.hasOwn(LANDMARK_KIND_KEYS, kind) ? kind : 'view';
+}
+
+export function landmarkKindLabel(kind) {
+  const normalized = normalizeLandmarkKind(kind);
+  return ZOOM_LANDMARK_TEXT[LANDMARK_KIND_KEYS[normalized] || 'kindView'];
+}
+
+export function landmarkAccentSlot(key, slots = ZOOM_LANDMARK_ACCENT_SLOTS) {
+  const count = Number.isInteger(slots) && slots > 0 ? slots : ZOOM_LANDMARK_ACCENT_SLOTS;
+  const text = typeof key === 'string' ? key.trim().toLowerCase() : '';
+  if (!text) return 0;
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return hash % count;
+}
+
+// Buffered semantic LOD level for W6:
+// - Keeps restore cards (.egd-board-missing) in lockstep with browser/chat/memo
+//   cards by normalizing their nominal font scale (11px * zoom), so restore cards
+//   never linger in detail with a tiny action button while neighbours are tiled.
+// - Widens stay hysteresis slightly (0.84 vs 0.88) to prevent flicker when zooming
+//   across the detail <-> outline <-> marker boundaries.
+export function semanticLandmarkLevel({
+  width, height, fontPx, previous = null, kind = 'view', zoom = null,
+  detailWidth = 240, detailHeight = 180,
+  outlineWidth = 88, outlineHeight = 52,
+} = {}) {
+  if (![width, height, fontPx].every(value => Number.isFinite(value) && value > 0)) return 'marker';
+  const normalizedKind = normalizeLandmarkKind(kind);
+  const effectiveFont = normalizedKind === 'restore' && Number.isFinite(zoom) && zoom > 0
+    ? Math.min(fontPx, zoom * 11)
+    : fontPx;
+  const detailEnterWidth = detailWidth * 0.42;
+  const detailEnterHeight = detailHeight * 0.42;
+  const detailEnter = effectiveFont >= 3.3 && width >= detailEnterWidth && height >= detailEnterHeight;
+  const detailStay = previous === 'detail' && effectiveFont >= 2.75
+    && width >= detailEnterWidth * 0.84 && height >= detailEnterHeight * 0.84;
+  if (detailEnter || detailStay) return 'detail';
+  const outlineEnter = width >= outlineWidth && height >= outlineHeight;
+  const outlineStay = previous === 'outline' && width >= outlineWidth * 0.84
+    && height >= outlineHeight * 0.84;
+  return outlineEnter || outlineStay ? 'outline' : 'marker';
+}
+
+export function semanticLandmarkLayoutMode({ width, height, level } = {}) {
+  if (level === 'marker') return 'marker';
+  if (!Number.isFinite(width) || !Number.isFinite(height)) return 'compact';
+  if (height < 56 || width < 96) return 'compact';
+  if (height < 96 || width < 136) return 'summary';
+  return 'rich';
+}
+
+function landmarkTrimLine(value, maxChars = 90) {
+  const clean = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const chars = Array.from(clean);
+  return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join('').trimEnd()}\u2026` : clean;
+}
+
+function landmarkSafeFavicon(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 4096 || /[\u0000-\u001f\u007f]/.test(trimmed)) return '';
+  if (/^data:image\/(?:png|jpeg|webp|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]+=*$/i.test(trimmed)) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password) return parsed.href;
+  } catch {}
+  return '';
+}
+
+function landmarkWidthBand(text) {
+  const len = Array.from(String(text || '').trim()).length;
+  if (len <= 18) return 'short';
+  if (len <= 48) return 'mid';
+  return 'long';
+}
+
+export function extractChatLandmark(messages = []) {
+  const list = (Array.isArray(messages) ? messages : [])
+    .map(item => ({
+      role: item?.role === 'user' ? 'user' : 'assistant',
+      text: landmarkTrimLine(item?.text ?? item?.content ?? '', 96),
+    }))
+    .filter(item => item.text.length > 0);
+  if (!list.length) {
+    return {
+      empty: true,
+      bubbles: [
+        { role: 'user', widthBand: 'short' },
+        { role: 'assistant', widthBand: 'mid' },
+      ],
+      conclusion: ZOOM_LANDMARK_TEXT.emptyChat,
+    };
+  }
+  const recent = list.slice(-4);
+  const lastAssistant = [...list].reverse().find(item => item.role === 'assistant');
+  const conclusion = (lastAssistant || list[list.length - 1]).text;
+  return {
+    empty: false,
+    bubbles: recent.map(item => ({ role: item.role, widthBand: landmarkWidthBand(item.text) })),
+    conclusion,
+  };
+}
+
+export function extractMemoLandmark(text = '') {
+  const raw = String(text ?? '').replace(/\r\n?/g, '\n');
+  const lines = raw
+    .split('\n')
+    .map(line => landmarkTrimLine(line, 76))
+    .filter(Boolean);
+  if (!lines.length) {
+    return { empty: true, lines: [ZOOM_LANDMARK_TEXT.emptyMemo] };
+  }
+  if (lines.length === 1) {
+    const sentences = lines[0].split(/(?<=[.!?])\s+/).map(s => landmarkTrimLine(s, 76)).filter(Boolean);
+    if (sentences.length >= 2) return { empty: false, lines: sentences.slice(0, 2) };
+  }
+  return { empty: false, lines: lines.slice(0, 2) };
+}
+
+const TERMINAL_SECRET_ASSIGN_RE = /\b([A-Za-z0-9_]*(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|AUTH)[A-Za-z0-9_]*\s*[=:]\s*)(?:"[^"]*"|'[^']*'|\S+)/gi;
+
+function sanitizeTerminalLine(value, maxChars = 68) {
+  const redacted = String(value ?? '').replace(TERMINAL_SECRET_ASSIGN_RE, '$1***');
+  return landmarkTrimLine(redacted, maxChars);
+}
+
+export function extractTerminalLandmark({ bufferText = '', sessionText = '', runLabel = '' } = {}) {
+  const rawLines = String(bufferText ?? '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map(line => sanitizeTerminalLine(line, 68))
+    .filter(Boolean);
+  const tail = rawLines.slice(-4);
+  const promptCandidate = [...tail].reverse().find(line => /^[$%>#]\s*\S|@\S+[:\s].*[$%>#]/.test(line))
+    || (runLabel ? `$ ${sanitizeTerminalLine(runLabel, 64)}` : '')
+    || (tail.length ? tail[tail.length - 1] : '');
+  const session = landmarkTrimLine(sessionText, 40);
+  const prompt = promptCandidate || (session ? `$ ${session}` : `$ ${ZOOM_LANDMARK_TEXT.emptyTerminal}`);
+  const outputLines = tail.filter(line => line !== promptCandidate).slice(-2);
+  return {
+    empty: !rawLines.length && !runLabel,
+    prompt,
+    lines: outputLines.map(line => ({ text: line, widthBand: landmarkWidthBand(line) })),
+    session: session || ZOOM_LANDMARK_TEXT.emptyTerminal,
+  };
+}
+
+export function buildCardLandmarkModel({
+  kind = 'view',
+  isRestore = false,
+  title = '',
+  host = '',
+  faviconUrl = '',
+  snapshotUrl = '',
+  sensitive = false,
+  protectedReason = '',
+  messages = [],
+  memoText = '',
+  terminalBuffer = '',
+  terminalSession = '',
+  terminalRunLabel = '',
+  fileLines = [],
+  fileStatus = '',
+  restoreReason = '',
+  snippetText = '',
+  ontologySummary = '',
+} = {}) {
+  const resolvedKind = normalizeLandmarkKind(kind, { isRestore });
+  const kindLabel = landmarkKindLabel(resolvedKind);
+  const safeHost = landmarkTrimLine(host, 64).toLowerCase();
+  const cleanTitle = landmarkTrimLine(title, 72) || safeHost || kindLabel;
+
+  if (resolvedKind === 'browser') {
+    const accentSlot = landmarkAccentSlot(safeHost || cleanTitle);
+    if (sensitive === true) {
+      return {
+        kind: 'browser',
+        kindLabel,
+        sensitive: true,
+        protectedReason: String(protectedReason || 'sensitive-url'),
+        accentSlot,
+        title: safeHost || ZOOM_LANDMARK_TEXT.sensitiveProtected,
+        host: safeHost,
+        badgeText: ZOOM_LANDMARK_TEXT.sensitiveProtected,
+        faviconUrl: '',
+        snapshotUrl: '',
+        previewKind: 'protected',
+      };
+    }
+    const cleanSnapshot = typeof snapshotUrl === 'string' && /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+=*$/.test(snapshotUrl)
+      ? snapshotUrl : '';
+    return {
+      kind: 'browser',
+      kindLabel,
+      sensitive: false,
+      protectedReason: '',
+      accentSlot,
+      title: cleanTitle,
+      host: safeHost,
+      badgeText: '',
+      faviconUrl: landmarkSafeFavicon(faviconUrl),
+      snapshotUrl: cleanSnapshot,
+      previewKind: cleanSnapshot ? 'snapshot' : 'wireframe',
+    };
+  }
+
+  if (resolvedKind === 'chat') {
+    const chat = extractChatLandmark(messages);
+    return {
+      kind: 'chat',
+      kindLabel,
+      sensitive: false,
+      title: cleanTitle,
+      empty: chat.empty,
+      bubbles: chat.bubbles,
+      conclusion: chat.conclusion,
+    };
+  }
+
+  if (resolvedKind === 'memo') {
+    const memo = extractMemoLandmark(memoText);
+    return {
+      kind: 'memo',
+      kindLabel,
+      sensitive: false,
+      title: cleanTitle,
+      empty: memo.empty,
+      lines: memo.lines,
+    };
+  }
+
+  if (resolvedKind === 'terminal') {
+    const term = extractTerminalLandmark({
+      bufferText: terminalBuffer,
+      sessionText: terminalSession,
+      runLabel: terminalRunLabel,
+    });
+    return {
+      kind: 'terminal',
+      kindLabel,
+      sensitive: false,
+      title: cleanTitle,
+      empty: term.empty,
+      prompt: term.prompt,
+      lines: term.lines,
+      session: term.session,
+    };
+  }
+
+  if (resolvedKind === 'restore') {
+    const reason = landmarkTrimLine(restoreReason, 84) || ZOOM_LANDMARK_TEXT.restorePending;
+    return {
+      kind: 'restore',
+      kindLabel,
+      sensitive: false,
+      title: cleanTitle,
+      statusLine: reason,
+    };
+  }
+
+  if (resolvedKind === 'file') {
+    const lines = (Array.isArray(fileLines) ? fileLines : String(snippetText || '').split('\n'))
+      .map(line => landmarkTrimLine(line, 64))
+      .filter(Boolean)
+      .slice(0, 2);
+    return {
+      kind: 'file',
+      kindLabel,
+      sensitive: false,
+      title: cleanTitle,
+      statusLine: landmarkTrimLine(fileStatus, 40),
+      lines,
+    };
+  }
+
+  if (resolvedKind === 'ontology') {
+    return {
+      kind: 'ontology',
+      kindLabel,
+      sensitive: false,
+      title: cleanTitle,
+      summary: landmarkTrimLine(ontologySummary || snippetText, 76),
+    };
+  }
+
+  const lines = String(snippetText || '').replace(/\r\n?/g, '\n').split('\n')
+    .map(line => landmarkTrimLine(line, 72))
+    .filter(Boolean)
+    .slice(0, 2);
+  return {
+    kind: resolvedKind,
+    kindLabel,
+    sensitive: false,
+    title: cleanTitle,
+    lines,
+  };
+}
+// EGDESK_ZOOM_CONTENT_LANDMARKS-END

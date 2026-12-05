@@ -16837,6 +16837,506 @@
     return on || state.codex?.ambientDeskChromeUi !== undefined ? { ambientDeskChromeUi: on } : {};
   }
   // EGD-DESIGN-V9-AMBIENTCHROME-JS-END
+  // EGD-DESIGN-V9-ZOOMLANDMARKS-JS-BEGIN (W6; flag EGDESK_ZOOM_CONTENT_LANDMARKS, capability zoomContentLandmarks, default off):
+  // Visual landmark LOD zoom-out tiles keeping each card's shell material and content outline
+  // (browser masked snapshot or accent wireframe, chat bubble rhythm + last line, memo paper + 2 lines,
+  // terminal dark screen + prompt outline, unified restore card), buffered LOD transitions,
+  // and fail-closed sensitive page protection via EGDeskScreenshotMask.
+  let zoomLandmarksMaskMod = null;
+  let zoomLandmarksCache = null;
+  const zoomLandmarksInFlight = new Set();
+  const zoomLandmarksSensitiveUrls = new Map();
+  const zoomLandmarksTrackedEntries = new Set();
+  function zoomContentLandmarksOn() {
+    return state.codex?.zoomContentLandmarksUi === true
+      && typeof designVirtualWatch !== 'undefined'
+      && designVirtualWatch?.isOn?.() === true;
+  }
+  function zoomLandmarksMaskModule() {
+    if (zoomLandmarksMaskMod) return zoomLandmarksMaskMod;
+    if (typeof ScreenshotMask !== 'undefined' && ScreenshotMask) {
+      zoomLandmarksMaskMod = ScreenshotMask;
+      return zoomLandmarksMaskMod;
+    }
+    try {
+      zoomLandmarksMaskMod = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskScreenshotMask.sys.mjs');
+    } catch (error) {
+      console.warn(TAG, 'zoomContentLandmarks mask module', error);
+      zoomLandmarksMaskMod = null;
+    }
+    return zoomLandmarksMaskMod;
+  }
+  function zoomLandmarksThumbCache() {
+    if (zoomLandmarksCache) return zoomLandmarksCache;
+    const mask = zoomLandmarksMaskModule();
+    if (!mask?.createMaskedThumbnailCache) return null;
+    zoomLandmarksCache = mask.createMaskedThumbnailCache({
+      maxEntries: mask.LANDMARK_THUMBNAIL_DEFAULTS.maxCachedCards,
+      budgetChars: mask.LANDMARK_THUMBNAIL_DEFAULTS.budgetChars,
+    });
+    return zoomLandmarksCache;
+  }
+  function zoomLandmarksIsRestoreCard(card) {
+    return Boolean(card?.classList?.contains?.('egd-board-missing') || card?.dataset?.testid === 'board-missing-member');
+  }
+  function zoomLandmarksDetachProxy(entry) {
+    if (!entry?.proxy) return;
+    if (entry._egdLandmarkTransitionTimer) {
+      try { window.clearTimeout(entry._egdLandmarkTransitionTimer); } catch {}
+      entry._egdLandmarkTransitionTimer = 0;
+    }
+    const shell = entry.proxy.querySelector?.(':scope > .egd-landmark-shell')
+      || Array.from(entry.proxy.children || []).find(child => child.classList?.contains?.('egd-landmark-shell'));
+    if (shell) shell.remove();
+    delete entry.proxy.dataset.egdLandmark;
+    delete entry.proxy.dataset.egdLandmarkKind;
+    delete entry.proxy.dataset.egdLandmarkMode;
+    delete entry.proxy.dataset.egdLandmarkSensitive;
+    delete entry.proxy.dataset.egdLandmarkAccent;
+    delete entry.proxy.dataset.egdLandmarkTransition;
+    delete entry._egdLandmarkSig;
+    zoomLandmarksTrackedEntries.delete(entry);
+  }
+  function zoomLandmarksClearAll() {
+    for (const entry of [...zoomLandmarksTrackedEntries]) zoomLandmarksDetachProxy(entry);
+    zoomLandmarksTrackedEntries.clear();
+    zoomLandmarksSensitiveUrls.clear();
+    zoomLandmarksInFlight.clear();
+    zoomLandmarksCache?.clear?.();
+  }
+  function zoomLandmarksCleanupEntry(entry) {
+    if (!entry) return;
+    zoomLandmarksDetachProxy(entry);
+    const id = entry.card?.id;
+    if (id) {
+      zoomLandmarksCache?.purge?.(id);
+      zoomLandmarksSensitiveUrls.delete(id);
+      zoomLandmarksInFlight.delete(id);
+    }
+  }
+  function zoomLandmarksBrowserSecurityContext(card) {
+    const url = String(card?._browserState?.uri || card?._sourceRef?.uri || '');
+    const privateBrowsing = Boolean(card?._xulBrowser?.browsingContext?.originAttributes?.privateBrowsingId > 0);
+    const authRole = card?.dataset?.codexRole === 'auth';
+    const userExcluded = Boolean(card?._contextUserExcluded === true || card?.dataset?.egdExcluded === 'true');
+    return { url, privateBrowsing, authRole, userExcluded };
+  }
+  function zoomLandmarksExtractChatMessages(card) {
+    const rows = Array.from(card?.querySelectorAll?.('.egd-codex-message-row') || []);
+    if (rows.length) {
+      return rows.slice(-8).map(row => {
+        const role = row.classList?.contains?.('egd-codex-message-row-user') ? 'user' : 'assistant';
+        const body = row.querySelector?.('.egd-codex-message-content, .egd-codex-message-bubble, .egd-codex-message-text') || row;
+        return { role, text: body?.textContent || '' };
+      });
+    }
+    const activeId = state.codex?.activeThreadId;
+    const thread = Array.isArray(state.codex?.threads)
+      ? state.codex.threads.find(item => item?.id === activeId) : null;
+    if (Array.isArray(thread?.messages)) {
+      return thread.messages.slice(-8).map(msg => ({
+        role: msg?.role === 'user' ? 'user' : 'assistant',
+        text: typeof msg?.text === 'string' ? msg.text : typeof msg?.content === 'string' ? msg.content : '',
+      }));
+    }
+    return [];
+  }
+  function zoomLandmarksExtractInput(entry) {
+    const card = entry.card;
+    const isRestore = zoomLandmarksIsRestoreCard(card);
+    const kind = SurfaceState.normalizeLandmarkKind(entry.kind, { isRestore });
+    const title = (entry.titleNode?.textContent || card.querySelector?.('strong')?.textContent || card.getAttribute?.('aria-label') || '').trim();
+    if (kind === 'browser') {
+      const mask = zoomLandmarksMaskModule();
+      const cache = zoomLandmarksThumbCache();
+      const ctx = zoomLandmarksBrowserSecurityContext(card);
+      const prePolicy = mask?.previewThumbnailPolicy
+        ? mask.previewThumbnailPolicy(ctx)
+        : { allowSnapshot: false, sensitive: true, reason: 'mask-unavailable' };
+      const flaggedSensitive = zoomLandmarksSensitiveUrls.get(card.id) === ctx.url;
+      const sensitive = prePolicy.sensitive === true || flaggedSensitive;
+      if (sensitive || !prePolicy.allowSnapshot) cache?.purge?.(card.id);
+      const cached = !sensitive && prePolicy.allowSnapshot ? cache?.get?.(card.id, ctx.url) : null;
+      const host = mask?.safePreviewHost ? mask.safePreviewHost(ctx.url) : '';
+      const faviconUrl = sensitive ? '' : String(card?._browserState?.faviconUrl || card?._xulBrowser?.mIconURL || '');
+      return {
+        kind: 'browser',
+        title,
+        host,
+        faviconUrl,
+        snapshotUrl: cached?.dataUrl || '',
+        sensitive,
+        protectedReason: flaggedSensitive ? 'sensitive-field-detected' : prePolicy.reason,
+      };
+    }
+    if (kind === 'chat') {
+      return { kind: 'chat', title, messages: zoomLandmarksExtractChatMessages(card) };
+    }
+    if (kind === 'memo') {
+      const textarea = card.querySelector?.('.egd-memo-text');
+      const memoText = typeof textarea?.value === 'string' && textarea.value.trim()
+        ? textarea.value : String(card._memoRecord?.text || '');
+      return { kind: 'memo', title, memoText };
+    }
+    if (kind === 'terminal') {
+      let bufferText = '';
+      try {
+        bufferText = String(card._termBrowser?.contentWindow?.terminalAPI?.bufferText?.() || '');
+      } catch { bufferText = ''; }
+      const sessionText = card.querySelector?.('.egd-terminal-session')?.textContent?.trim() || '';
+      const runLabel = card.querySelector?.('.egd-terminal-run-chip')?.textContent?.trim() || '';
+      return { kind: 'terminal', title, terminalBuffer: bufferText, terminalSession: sessionText, terminalRunLabel: runLabel };
+    }
+    if (kind === 'restore') {
+      const restoreTitle = card.querySelector?.('strong')?.textContent?.trim() || title;
+      const restoreReason = card.querySelector?.('p')?.textContent?.trim() || '';
+      return { kind: 'restore', isRestore: true, title: restoreTitle, restoreReason };
+    }
+    if (kind === 'file') {
+      const fileStatus = card.querySelector?.('.egd-file-card-state')?.textContent?.trim() || '';
+      const previewNode = card.querySelector?.('.egdesk-file-editor, .egdesk-file-preview, textarea, pre');
+      const raw = typeof previewNode?.value === 'string' ? previewNode.value : (previewNode?.textContent || '');
+      const fallbackPath = card._fileView?.snapshot?.()?.path || card._sourceRef?.path || '';
+      const fileLines = raw.trim() ? raw.split('\n').slice(0, 4) : (fallbackPath ? [fallbackPath] : []);
+      return { kind: 'file', title, fileLines, fileStatus };
+    }
+    if (kind === 'ontology') {
+      const summary = card.querySelector?.('.egd-ontology-human-sub, .egd-ontology-summary, .egd-ontology-header-lens')?.textContent?.trim() || '';
+      return { kind: 'ontology', title, ontologySummary: summary };
+    }
+    const body = card.querySelector?.('.egd-result-card-body, .egd-card-body');
+    return { kind, title, snippetText: body?.textContent || '' };
+  }
+  async function zoomLandmarksCaptureBrowser(entry, { immediate = false } = {}) {
+    if (!zoomContentLandmarksOn() || !entry?.card?.isConnected || entry.kind !== 'browser') return false;
+    const card = entry.card;
+    if (card._browserState?.loading === true || zoomLandmarksInFlight.has(card.id)) return false;
+    const mask = zoomLandmarksMaskModule();
+    const cache = zoomLandmarksThumbCache();
+    if (!mask?.previewThumbnailPolicy || !cache) return false;
+    const ctx = zoomLandmarksBrowserSecurityContext(card);
+    const prePolicy = mask.previewThumbnailPolicy(ctx);
+    if (!prePolicy.allowSnapshot) {
+      cache.purge(card.id);
+      if (prePolicy.sensitive) zoomLandmarksSensitiveUrls.set(card.id, ctx.url);
+      return false;
+    }
+    const existing = cache.get(card.id, ctx.url);
+    if (!immediate && existing && (Date.now() - existing.capturedAt) < mask.LANDMARK_THUMBNAIL_DEFAULTS.minRefreshMs) {
+      return false;
+    }
+    const browser = card._xulBrowser;
+    const windowGlobal = browser?.browsingContext?.currentWindowGlobal;
+    if (!windowGlobal || typeof windowGlobal.drawSnapshot !== 'function' || typeof windowGlobal.getActor !== 'function') return false;
+    zoomLandmarksInFlight.add(card.id);
+    let bitmap = null;
+    try {
+      if (typeof ensureBrowserAgentActor === 'function') ensureBrowserAgentActor();
+      const actor = windowGlobal.getActor(BROWSER_AGENT_ACTOR_NAME);
+      if (!actor || typeof actor.sendQuery !== 'function') return false;
+      let beforeMask = null;
+      try { beforeMask = await actor.sendQuery('screenshotMask', {}); } catch { return false; }
+      try { bitmap = await windowGlobal.drawSnapshot(null, 1, 'white'); } catch { return false; }
+      if (!zoomContentLandmarksOn() || !card.isConnected) return false;
+      let afterMask = null;
+      try { afterMask = await actor.sendQuery('screenshotMask', {}); } catch {
+        cache.purge(card.id);
+        return false;
+      }
+      const capture = { width: bitmap.width, height: bitmap.height };
+      const finalPolicy = mask.previewThumbnailPolicy({
+        ...ctx,
+        beforeMask,
+        afterMask,
+        image: capture,
+      });
+      if (!finalPolicy.allowSnapshot) {
+        cache.purge(card.id);
+        if (finalPolicy.sensitive) zoomLandmarksSensitiveUrls.set(card.id, ctx.url);
+        state.refreshSemanticProjections?.();
+        return false;
+      }
+      const canvas = document.createElement('canvas');
+      for (const attempt of mask.encodeAttempts({
+        width: capture.width,
+        height: capture.height,
+        maxEdge: mask.LANDMARK_THUMBNAIL_DEFAULTS.maxEdge,
+        minEdge: mask.LANDMARK_THUMBNAIL_DEFAULTS.minEdge,
+        quality: mask.LANDMARK_THUMBNAIL_DEFAULTS.quality,
+      })) {
+        const scaledMasks = mask.scaleMasks(finalPolicy.masks, capture, attempt);
+        if (!scaledMasks) { cache.purge(card.id); return false; }
+        canvas.width = attempt.width;
+        canvas.height = attempt.height;
+        const ctx2d = canvas.getContext('2d', { alpha: false });
+        if (!ctx2d) return false;
+        ctx2d.drawImage(bitmap, 0, 0, attempt.width, attempt.height);
+        ctx2d.fillStyle = mask.MASK_COLOR;
+        for (const box of scaledMasks) ctx2d.fillRect(box.x, box.y, box.width, box.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', attempt.quality);
+        if (!mask.fitsBudget(dataUrl, mask.LANDMARK_THUMBNAIL_DEFAULTS.budgetChars)) continue;
+        zoomLandmarksSensitiveUrls.delete(card.id);
+        const stored = cache.set(card.id, {
+          dataUrl,
+          url: ctx.url,
+          capturedAt: Date.now(),
+          width: attempt.width,
+          height: attempt.height,
+        });
+        if (stored) state.refreshSemanticProjections?.();
+        return stored;
+      }
+      return false;
+    } catch {
+      cache.purge(card.id);
+      return false;
+    } finally {
+      try { bitmap?.close?.(); } catch {}
+      zoomLandmarksInFlight.delete(card.id);
+    }
+  }
+  function zoomLandmarksIconName(model) {
+    if (model.kind === 'browser' && model.sensitive) return 'lock';
+    const map = {
+      browser: 'browser', chat: 'chat', memo: 'note', terminal: 'terminal',
+      file: 'file', ontology: 'ontology', result: 'result', 'input-evidence': 'file',
+      settings: 'settings', restore: 'recovery',
+    };
+    return map[model.kind] || 'square';
+  }
+  function zoomLandmarksRenderBody(model, layoutMode) {
+    if (layoutMode === 'marker' || layoutMode === 'compact') return null;
+    if (model.kind === 'browser') {
+      if (model.previewKind === 'protected') {
+        return el('span', { class: 'egd-landmark-body egd-landmark-browser-protected', data: { testid: 'landmark-browser-protected' } },
+          el('span', { class: 'egd-landmark-shield-badge' },
+            el('span', { class: 'egd-landmark-shield-icon', 'aria-hidden': 'true' }, deskIcon('lock')),
+            el('span', { class: 'egd-landmark-shield-text' }, model.badgeText),
+          ),
+          layoutMode === 'rich' ? el('span', { class: 'egd-landmark-shield-bars', 'aria-hidden': 'true' },
+            el('span', { class: 'egd-landmark-bar egd-landmark-bar-long' }),
+            el('span', { class: 'egd-landmark-bar egd-landmark-bar-mid' }),
+          ) : null,
+        );
+      }
+      if (model.previewKind === 'snapshot' && model.snapshotUrl) {
+        return el('span', { class: 'egd-landmark-body egd-landmark-browser-frame', data: { testid: 'landmark-browser-snapshot' } },
+          el('img', { class: 'egd-landmark-snapshot', src: model.snapshotUrl, alt: '', draggable: 'false' }),
+        );
+      }
+      return el('span', { class: 'egd-landmark-body egd-landmark-browser-wire', data: { testid: 'landmark-browser-wireframe' }, 'aria-hidden': 'true' },
+        el('span', { class: 'egd-landmark-wire-hero' }),
+        layoutMode === 'rich' ? el('span', { class: 'egd-landmark-wire-rows' },
+          el('span', { class: 'egd-landmark-bar egd-landmark-bar-long' }),
+          el('span', { class: 'egd-landmark-bar egd-landmark-bar-mid' }),
+          el('span', { class: 'egd-landmark-bar egd-landmark-bar-short' }),
+        ) : null,
+      );
+    }
+    if (model.kind === 'chat') {
+      return el('span', { class: 'egd-landmark-body egd-landmark-chat-body', data: { testid: 'landmark-chat-body' } },
+        layoutMode === 'rich' ? el('span', { class: 'egd-landmark-chat-bubbles', 'aria-hidden': 'true' },
+          ...model.bubbles.map(b => el('span', {
+            class: 'egd-landmark-bubble',
+            data: { role: b.role, width: b.widthBand },
+          })),
+        ) : null,
+        el('span', { class: 'egd-landmark-chat-conclusion', data: { empty: model.empty ? 'true' : 'false' } }, model.conclusion),
+      );
+    }
+    if (model.kind === 'memo') {
+      return el('span', { class: 'egd-landmark-body egd-landmark-memo-body', data: { testid: 'landmark-memo-body', empty: model.empty ? 'true' : 'false' } },
+        ...model.lines.slice(0, layoutMode === 'rich' ? 2 : 1).map(line => el('span', { class: 'egd-landmark-memo-line' }, line)),
+      );
+    }
+    if (model.kind === 'terminal') {
+      return el('span', { class: 'egd-landmark-body egd-landmark-term-body', data: { testid: 'landmark-terminal-body', empty: model.empty ? 'true' : 'false' } },
+        el('span', { class: 'egd-landmark-term-prompt' }, model.prompt),
+        layoutMode === 'rich' ? el('span', { class: 'egd-landmark-term-lines' },
+          ...(model.lines.length
+            ? model.lines.map(item => el('span', { class: 'egd-landmark-term-line' }, item.text))
+            : [el('span', { class: 'egd-landmark-term-bar', 'aria-hidden': 'true' })]),
+        ) : null,
+      );
+    }
+    if (model.kind === 'restore') {
+      return el('span', { class: 'egd-landmark-body egd-landmark-restore-body', data: { testid: 'landmark-restore-body' } },
+        el('span', { class: 'egd-landmark-restore-status' }, model.statusLine),
+      );
+    }
+    if (model.kind === 'ontology') {
+      return el('span', { class: 'egd-landmark-body egd-landmark-ontology-body', data: { testid: 'landmark-ontology-body' } },
+        layoutMode === 'rich' ? el('span', { class: 'egd-landmark-onto-motif', 'aria-hidden': 'true' },
+          el('span', { class: 'egd-landmark-onto-node' }),
+          el('span', { class: 'egd-landmark-onto-link' }),
+          el('span', { class: 'egd-landmark-onto-node egd-landmark-onto-node-main' }),
+          el('span', { class: 'egd-landmark-onto-link' }),
+          el('span', { class: 'egd-landmark-onto-node' }),
+        ) : null,
+        model.summary ? el('span', { class: 'egd-landmark-snippet' }, model.summary) : null,
+      );
+    }
+    if (model.kind === 'file') {
+      return el('span', { class: 'egd-landmark-body egd-landmark-file-body', data: { testid: 'landmark-file-body' } },
+        ...(model.lines || []).slice(0, layoutMode === 'rich' ? 2 : 1).map(line => el('span', { class: 'egd-landmark-code-line' }, line)),
+        model.statusLine ? el('span', { class: 'egd-landmark-sub' }, model.statusLine) : null,
+      );
+    }
+    const snippetLines = (model.lines || []).slice(0, layoutMode === 'rich' ? 2 : 1);
+    if (!snippetLines.length) return null;
+    return el('span', { class: 'egd-landmark-body egd-landmark-generic-body' },
+      ...snippetLines.map(line => el('span', { class: 'egd-landmark-snippet' }, line)),
+    );
+  }
+  function zoomLandmarksBuildShell(model, layoutMode) {
+    const iconChild = model.kind === 'browser' && !model.sensitive && model.faviconUrl
+      ? el('img', { class: 'egd-landmark-favicon', src: model.faviconUrl, alt: '', draggable: 'false' })
+      : deskIcon(zoomLandmarksIconName(model));
+    const glyph = el('span', { class: 'egd-landmark-icon', 'aria-hidden': 'true' }, iconChild);
+    if (layoutMode === 'marker') {
+      return el('span', { class: 'egd-landmark-shell egd-landmark-shell-marker', data: { testid: `landmark-tile-${model.kind}` } },
+        model.kind === 'browser' ? el('span', { class: 'egd-landmark-accent', 'aria-hidden': 'true' }) : null,
+        glyph,
+      );
+    }
+    const headMeta = model.kind === 'browser' && model.host && model.host !== model.title
+      ? el('span', { class: 'egd-landmark-sub' }, model.host)
+      : model.kind === 'restore'
+        ? el('span', { class: 'egd-landmark-kind-tag' }, model.kindLabel)
+        : null;
+    return el('span', { class: 'egd-landmark-shell', data: { testid: `landmark-tile-${model.kind}` } },
+      model.kind === 'browser' ? el('span', { class: 'egd-landmark-accent', 'aria-hidden': 'true' }) : null,
+      el('span', { class: 'egd-landmark-head' },
+        glyph,
+        el('span', { class: 'egd-landmark-head-text' },
+          el('span', { class: 'egd-landmark-title' }, model.title),
+          headMeta,
+        ),
+      ),
+      zoomLandmarksRenderBody(model, layoutMode),
+    );
+  }
+  function zoomLandmarksLevelFor(entry, baseLevel, info = {}) {
+    if (!zoomContentLandmarksOn()) return baseLevel;
+    if (info.fullscreen) return 'detail';
+    try {
+      const kind = SurfaceState.normalizeLandmarkKind(entry?.kind, { isRestore: zoomLandmarksIsRestoreCard(entry?.card) });
+      return SurfaceState.semanticLandmarkLevel({
+        width: info.rect?.width,
+        height: info.rect?.height,
+        fontPx: info.semanticFont,
+        previous: entry?.level,
+        kind,
+        zoom: info.zoom,
+        detailWidth: info.detailWidth,
+        detailHeight: info.detailHeight,
+      });
+    } catch { return baseLevel; }
+  }
+  function zoomLandmarksNoteTransition(entry, prevLevel, nextLevel) {
+    if (!zoomContentLandmarksOn() || !entry?.proxy) return;
+    if (entry._egdLandmarkTransitionTimer) {
+      try { window.clearTimeout(entry._egdLandmarkTransitionTimer); } catch {}
+      entry._egdLandmarkTransitionTimer = 0;
+    }
+    if (prevLevel && prevLevel !== nextLevel && nextLevel !== 'detail') {
+      const reduced = typeof prefersReducedMotion === 'function' && prefersReducedMotion();
+      if (!reduced) {
+        entry.proxy.dataset.egdLandmarkTransition = 'in';
+        entry._egdLandmarkTransitionTimer = window.setTimeout(() => {
+          entry._egdLandmarkTransitionTimer = 0;
+          if (entry.proxy) delete entry.proxy.dataset.egdLandmarkTransition;
+        }, 180);
+      } else {
+        delete entry.proxy.dataset.egdLandmarkTransition;
+      }
+      if (prevLevel === 'detail' && entry.kind === 'browser') {
+        void zoomLandmarksCaptureBrowser(entry, { immediate: true });
+      }
+    } else if (nextLevel === 'detail') {
+      delete entry.proxy.dataset.egdLandmarkTransition;
+    }
+  }
+  function zoomLandmarksDetailTick(entry) {
+    if (!zoomContentLandmarksOn()) {
+      if (entry?.proxy?.dataset?.egdLandmark === 'true') zoomLandmarksDetachProxy(entry);
+      return;
+    }
+    if (entry?.proxy?.dataset?.egdLandmark === 'true') zoomLandmarksDetachProxy(entry);
+    if (entry?.kind === 'browser') void zoomLandmarksCaptureBrowser(entry, { immediate: false });
+  }
+  function zoomLandmarksSyncProxy(entry, info = {}) {
+    if (!entry?.proxy) return false;
+    if (!zoomContentLandmarksOn() || info.marker?.identity || info.level === 'detail') {
+      if (entry.proxy.dataset?.egdLandmark === 'true') zoomLandmarksDetachProxy(entry);
+      return false;
+    }
+    try {
+      const input = zoomLandmarksExtractInput(entry);
+      const model = SurfaceState.buildCardLandmarkModel(input);
+      const layoutMode = SurfaceState.semanticLandmarkLayoutMode({
+        width: info.width,
+        height: info.height,
+        level: info.level,
+      });
+      const sig = JSON.stringify([layoutMode, model]);
+      entry.proxy.dataset.egdLandmark = 'true';
+      entry.proxy.dataset.egdLandmarkKind = model.kind;
+      entry.proxy.dataset.egdLandmarkMode = layoutMode;
+      entry.proxy.dataset.egdLandmarkSensitive = model.sensitive ? 'true' : 'false';
+      if (model.kind === 'browser') entry.proxy.dataset.egdLandmarkAccent = String(model.accentSlot);
+      else delete entry.proxy.dataset.egdLandmarkAccent;
+      zoomLandmarksTrackedEntries.add(entry);
+      if (entry._egdLandmarkSig === sig) return true;
+      entry._egdLandmarkSig = sig;
+      const existing = entry.proxy.querySelector?.(':scope > .egd-landmark-shell')
+        || Array.from(entry.proxy.children || []).find(child => child.classList?.contains?.('egd-landmark-shell'));
+      const nextShell = zoomLandmarksBuildShell(model, layoutMode);
+      if (existing) existing.remove();
+      entry.proxy.appendChild(nextShell);
+      return true;
+    } catch { return false; }
+  }
+  function bridgeZoomContentLandmarksField(bridgeState) {
+    const on = typeof SurfaceState?.zoomContentLandmarksEnabled === 'function'
+      && SurfaceState.zoomContentLandmarksEnabled(bridgeState);
+    const prev = state.codex?.zoomContentLandmarksUi === true;
+    if (on !== prev) {
+      try {
+        if (on) {
+          document.documentElement.classList.add(SurfaceState.ZOOM_LANDMARK_ROOT_CLASS);
+          state.zoomContentLandmarks = {
+            isOn: zoomContentLandmarksOn,
+            cacheSize: () => zoomLandmarksCache?.size?.() || 0,
+            purgeCard: id => {
+              zoomLandmarksSensitiveUrls.delete(id);
+              return zoomLandmarksCache?.purge?.(id) === true;
+            },
+            clearAll: () => zoomLandmarksClearAll(),
+            modelFor: card => {
+              if (!card) return null;
+              const entry = {
+                card,
+                kind: card.dataset?.deskWindowKind
+                  || (card.classList?.contains?.('egd-chat-card') ? 'chat'
+                    : card.classList?.contains?.('egd-terminal-card') ? 'terminal'
+                      : card.classList?.contains?.('egd-settings-card') ? 'settings' : 'view'),
+                titleNode: card.querySelector?.('.egd-card-page-title, .egd-chat-card-title, .egd-file-card-title, .egd-terminal-title, .egd-settings-title, .egd-ontology-title, .egd-result-card-title, .egd-memo-title, strong'),
+              };
+              return SurfaceState.buildCardLandmarkModel(zoomLandmarksExtractInput(entry));
+            },
+          };
+        } else {
+          document.documentElement.classList.remove(SurfaceState.ZOOM_LANDMARK_ROOT_CLASS);
+          zoomLandmarksClearAll();
+          delete state.zoomContentLandmarks;
+        }
+        state.refreshSemanticProjections?.();
+      } catch { /* display only */ }
+    }
+    return on || state.codex?.zoomContentLandmarksUi !== undefined ? { zoomContentLandmarksUi: on } : {};
+  }
+  // EGD-DESIGN-V9-ZOOMLANDMARKS-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -21822,6 +22322,7 @@
           ...(typeof bridgeOntologyHumanMapField === 'function' ? bridgeOntologyHumanMapField(bridgeState) : {}), // EGDESK_ONTOLOGY_HUMAN_MAP (default off): no key
           ...(typeof bridgeAgentOnsitePresenceField === 'function' ? bridgeAgentOnsitePresenceField(bridgeState) : {}), // EGDESK_AGENT_ONSITE_PRESENCE (default off): no key
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
+          ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -24395,6 +24896,7 @@
           ...(typeof bridgeOntologyHumanMapField === 'function' ? bridgeOntologyHumanMapField(bridgeState) : {}), // EGDESK_ONTOLOGY_HUMAN_MAP (default off): no key
           ...(typeof bridgeAgentOnsitePresenceField === 'function' ? bridgeAgentOnsitePresenceField(bridgeState) : {}), // EGDESK_AGENT_ONSITE_PRESENCE (default off): no key
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
+          ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -35474,6 +35976,7 @@
       entry.geometryObserver.disconnect();
       entry.titleObserver?.disconnect();
       restoreProjectionAccessibility(entry);
+      if (typeof zoomLandmarksCleanupEntry === 'function') zoomLandmarksCleanupEntry(entry); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
       entry.proxy.remove();
       delete card.dataset.egdSemanticLevel;
       entries.delete(card);
@@ -35688,14 +36191,17 @@
         // measured page font for the explicit focus reading target.
         const nominalFont = entry.bodyFontPx * zoom;
         const semanticFont = measuredFont ? Math.max(projectedFont, nominalFont) : nominalFont;
-        const level = isCardFullscreen(card) ? 'detail' : SurfaceState.surfaceSemanticLevel({
+        let level = isCardFullscreen(card) ? 'detail' : SurfaceState.surfaceSemanticLevel({
           width: rect.width, height: rect.height, fontPx: semanticFont, previous: entry.level,
           detailWidth, detailHeight,
         });
+        if (typeof zoomLandmarksLevelFor === 'function') level = zoomLandmarksLevelFor(entry, level, { rect, zoom, semanticFont, fullscreen: isCardFullscreen(card), detailWidth, detailHeight }); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         if (level !== entry.level) {
+          const prevLevel = entry.level; // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
           entry.level = level;
           card.dataset.egdSemanticLevel = level;
           proxy.dataset.lod = level;
+          if (typeof zoomLandmarksNoteTransition === 'function') zoomLandmarksNoteTransition(entry, prevLevel, level); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         }
         const marker = briefingMarkers.get(card.id);
         setBriefingIdentity(entry, marker);
@@ -35733,6 +36239,7 @@
         if (level === 'detail' && !marker?.identity) {
           entry.wasProxyFocused = document.activeElement === proxy;
           if (!proxy.hidden) proxy.hidden = true;
+          if (typeof zoomLandmarksDetailTick === 'function') zoomLandmarksDetailTick(entry); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
           continue;
         }
         const cx = rect.x + rect.width / 2;
@@ -35755,6 +36262,7 @@
           const tile = LooseGrid.looseTileRect({ x: px, y: py, width: pw, height: ph });
           place(proxy, tile.x, tile.y, tile.width, tile.height, rect.x, rect.y, zoom);
         } else place(proxy, px, py, pw, ph, rect.x, rect.y, zoom);
+        if (typeof zoomLandmarksSyncProxy === 'function') zoomLandmarksSyncProxy(entry, { level, rect, zoom, marker, width: pw, height: ph }); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         if (level === 'marker') visibleMarkers.push({ id: card.id, cx, cy, width: markerSize, height: markerSize });
       }
       const clustered = new Set();
