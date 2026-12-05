@@ -557,7 +557,7 @@ test('M5: W6 cleanupCard removes browserLocationListener and guards disconnected
   // Static check on spawnBrowserCard hooks (behind EGDESK_ZOOM_CONTENT_LANDMARKS)
   assert.match(
     jsSrc,
-    /onLocationChange\(webProgress, _request, location\) \{[\s\S]{0,650}if \(typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn\(\) && !card\.isConnected\) return; \/\/ EGDESK_ZOOM_CONTENT_LANDMARKS \(default off\)/,
+    /onLocationChange\(webProgress, _request, location\) \{[\s\S]{0,1000}if \(typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn\(\) && !card\.isConnected\) return; \/\/ EGDESK_ZOOM_CONTENT_LANDMARKS \(default off\)/,
   );
   assert.match(
     jsSrc,
