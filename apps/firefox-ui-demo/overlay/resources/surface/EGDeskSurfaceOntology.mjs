@@ -725,7 +725,7 @@ export function createOntologyZone(deps) {
     }
     return { cls: cls ? ` ${cls}` : '', data, nodes };
   }
-  function worldLoopProvenanceExtras(selected, mapV2, v2, topicLabel, updateProvenancePane) {
+  function worldLoopProvenanceExtras(selected, mapV2, v2, topicLabel, updateProvenancePane, talkRefs = null) {
     const C = mapV2.ONTOLOGY_WORLD_LOOP_COPY;
     const prov = selected?.provenance || {};
     const out = [];
@@ -782,21 +782,27 @@ export function createOntologyZone(deps) {
           }) === true;
         } catch { ok = false; }
         v2.composeMissingKey = ok ? null : selected.itemKey;
-        updateProvenancePane();
+        updateProvenancePane({ restoreFocus: ok ? null : (action === 'forbid' ? 'forbid-talk' : 'correct-talk') });
       };
+      const correctBtn = el('button', {
+        type: 'button',
+        class: 'egd-ontology-loop-talk-btn',
+        data: { testid: 'ontology-loop-correct-talk', itemKey: selected.itemKey || '' },
+        onclick: (ev) => triggerTalk('correct', talk.correct.promptText, ev),
+      }, C.correctByTalk);
+      const forbidBtn = el('button', {
+        type: 'button',
+        class: 'egd-ontology-loop-talk-btn egd-ontology-loop-forbid-btn',
+        data: { testid: 'ontology-loop-forbid-talk', itemKey: selected.itemKey || '' },
+        onclick: (ev) => triggerTalk('forbid', talk.forbid.promptText, ev),
+      }, C.forbidByTalk);
+      if (talkRefs && typeof talkRefs === 'object') {
+        talkRefs.correctBtn = correctBtn;
+        talkRefs.forbidBtn = forbidBtn;
+      }
       out.push(el('div', { class: 'egd-ontology-loop-talk-actions', data: { testid: 'ontology-loop-talk-actions' } },
-        el('button', {
-          type: 'button',
-          class: 'egd-ontology-loop-talk-btn',
-          data: { testid: 'ontology-loop-correct-talk', itemKey: selected.itemKey || '' },
-          onclick: (ev) => triggerTalk('correct', talk.correct.promptText, ev),
-        }, C.correctByTalk),
-        el('button', {
-          type: 'button',
-          class: 'egd-ontology-loop-talk-btn egd-ontology-loop-forbid-btn',
-          data: { testid: 'ontology-loop-forbid-talk', itemKey: selected.itemKey || '' },
-          onclick: (ev) => triggerTalk('forbid', talk.forbid.promptText, ev),
-        }, C.forbidByTalk),
+        correctBtn,
+        forbidBtn,
         ...(v2.composeMissingKey === selected.itemKey
           ? [el('span', { class: 'egd-ontology-human-prov-missing', role: 'status', data: { testid: 'ontology-loop-compose-missing' } }, C.composerUnavailable)]
           : []),
@@ -857,6 +863,10 @@ export function createOntologyZone(deps) {
             restoreFocus = { kind: 'jump' };
           } else if (activeTid === 'ontology-human-provenance-close') {
             restoreFocus = { kind: 'prov-close' };
+          } else if (worldLoopOn && activeTid === 'ontology-loop-correct-talk') { // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+            restoreFocus = { kind: 'correct-talk' }; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+          } else if (worldLoopOn && activeTid === 'ontology-loop-forbid-talk') { // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+            restoreFocus = { kind: 'forbid-talk' }; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           } else if (activeEl.dataset?.itemKey) {
             restoreFocus = { kind: 'item', itemKey: activeEl.dataset.itemKey };
           }
@@ -916,9 +926,12 @@ export function createOntologyZone(deps) {
         };
         let provenanceCloseBtn = null;
         let provenanceJumpBtn = null;
+        const worldLoopTalkRefs = { correctBtn: null, forbidBtn: null }; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         const buildProvenanceChildren = (selected) => {
           provenanceCloseBtn = null;
           provenanceJumpBtn = null;
+          worldLoopTalkRefs.correctBtn = null; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+          worldLoopTalkRefs.forbidBtn = null; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           if (!selected) return [];
           const prov = selected.provenance || {};
           const canJump = Boolean(prov.canJump && typeof recordLinks?.openSource === 'function');
@@ -974,7 +987,7 @@ export function createOntologyZone(deps) {
             );
             children.push(actionRow);
           }
-          if (worldLoopOn) for (const node of worldLoopProvenanceExtras(selected, mapV2, v2, hvm.focusedTopic?.label || '', updateProvenancePane)) children.push(node); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+          if (worldLoopOn) for (const node of worldLoopProvenanceExtras(selected, mapV2, v2, hvm.focusedTopic?.label || '', updateProvenancePane, worldLoopTalkRefs)) children.push(node); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           return children;
         };
         const provenancePane = el('aside', {
@@ -986,11 +999,15 @@ export function createOntologyZone(deps) {
           const prevActive = typeof document !== 'undefined' ? document.activeElement : null;
           const hadJumpFocus = provFocus === 'jump' || prevActive?.dataset?.testid === 'ontology-human-jump-source';
           const hadCloseFocus = provFocus === 'close' || prevActive?.dataset?.testid === 'ontology-human-provenance-close';
+          const hadCorrectTalkFocus = worldLoopOn && (provFocus === 'correct-talk' || prevActive?.dataset?.testid === 'ontology-loop-correct-talk'); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+          const hadForbidTalkFocus = worldLoopOn && (provFocus === 'forbid-talk' || prevActive?.dataset?.testid === 'ontology-loop-forbid-talk'); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           const selected = v2.humanSelectedKey ? (hvm.itemsByKey.get(v2.humanSelectedKey) || null) : null;
           provenancePane.textContent = '';
           if (!selected) {
             provenanceCloseBtn = null;
             provenanceJumpBtn = null;
+            worldLoopTalkRefs.correctBtn = null; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+            worldLoopTalkRefs.forbidBtn = null; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
             provenancePane.hidden = true;
             try { provenancePane.setAttribute?.('hidden', ''); } catch { /* plain element */ }
             return;
@@ -1000,6 +1017,8 @@ export function createOntologyZone(deps) {
           for (const child of buildProvenanceChildren(selected)) provenancePane.appendChild(child);
           if (hadJumpFocus) provenanceJumpBtn?.focus?.();
           else if (hadCloseFocus) provenanceCloseBtn?.focus?.();
+          else if (hadCorrectTalkFocus) worldLoopTalkRefs.correctBtn?.focus?.(); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+          else if (hadForbidTalkFocus) worldLoopTalkRefs.forbidBtn?.focus?.(); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         };
         const selectHumanItem = (itemKey, ev) => {
           ev?.stopPropagation?.();
@@ -1210,6 +1229,7 @@ export function createOntologyZone(deps) {
           humanMain,
           provenancePane,
         ));
+        recordLinks?.syncCalmEmptyStates?.(stage); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
         if (v2.resetHumanScroll) {
           v2.resetHumanScroll = false;
           humanMain.scrollTop = 0;
@@ -1225,6 +1245,10 @@ export function createOntologyZone(deps) {
             (provenanceJumpBtn || humanButtonsByKey.get(v2.humanSelectedKey)?.[0])?.focus?.();
           } else if (restoreFocus.kind === 'prov-close') {
             (provenanceCloseBtn || humanButtonsByKey.get(v2.humanSelectedKey)?.[0])?.focus?.();
+          } else if (worldLoopOn && restoreFocus.kind === 'correct-talk') { // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+            (worldLoopTalkRefs.correctBtn || humanButtonsByKey.get(v2.humanSelectedKey)?.[0])?.focus?.(); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+          } else if (worldLoopOn && restoreFocus.kind === 'forbid-talk') { // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+            (worldLoopTalkRefs.forbidBtn || humanButtonsByKey.get(v2.humanSelectedKey)?.[0])?.focus?.(); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           } else if (restoreFocus.kind === 'item') {
             humanButtonsByKey.get(restoreFocus.itemKey)?.[0]?.focus?.();
           }
@@ -2179,6 +2203,7 @@ export function createOntologyZone(deps) {
     if (!model.snapshots.length) {
       stage.textContent = '';
       stage.appendChild(el('div', { class: 'egd-ontology-empty' }, '표시할 composite snapshot이 없습니다.'));
+      recordLinks?.syncCalmEmptyStates?.(stage); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
       return;
     }
     const rerender = () => renderOntologyMap(stage, graph, localState);
@@ -3682,6 +3707,7 @@ export function createOntologyZone(deps) {
     const body = deskWindow.slots.content;
     body.style.position = 'relative';
     body.appendChild(stage);
+    recordLinks?.syncCalmEmptyStates?.(body); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
     deskWindow.onResize(() => {
       if (card._ontologyGraph) renderOntologyMap(stage, card._ontologyGraph, localState);
     });
@@ -3831,6 +3857,7 @@ export function createOntologyZone(deps) {
             borderRadius: '8px', background: '#fff8f5', boxShadow: '0 2px 12px rgba(30, 38, 45, 0.18)' },
         }, el('span', {}, message), el('button', { type: 'button', onclick: () => { void loadGraph(); } }, '다시 시도'));
         body.appendChild(notice);
+        recordLinks?.syncCalmEmptyStates?.(body); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
       }
     };
     card._ontologyReload = loadGraph;

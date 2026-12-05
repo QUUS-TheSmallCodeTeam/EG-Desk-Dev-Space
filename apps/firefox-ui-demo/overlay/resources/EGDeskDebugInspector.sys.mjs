@@ -163,9 +163,15 @@ export const UNIFIED_DEBUG_DRAWER_COPY = Object.freeze({
   }),
 });
 
-const SENSITIVE_KEY_RE = /(?:^|[_.-])(token|secret|password|passwd|pwd|cookie|cookies|authorization|authheader|apikey|api_key|accesstoken|access_token|refreshtoken|refresh_token|oauth|credential|credentials|privatekey|private_key|sessionsecret|session_secret|nonce|x-egdesk-mcp-nonce|bearer|keychain)(?:$|[_.-])/i;
+const SENSITIVE_KEY_TOKENS = new Set([
+  'token', 'secret', 'password', 'passwd', 'pwd', 'cookie', 'cookies',
+  'authorization', 'authheader', 'apikey', 'accesstoken', 'refreshtoken',
+  'oauth', 'credential', 'credentials', 'privatekey', 'sessionsecret',
+  'nonce', 'bearer', 'keychain',
+]);
+const SENSITIVE_KEY_COMPOUND_RE = /(?:^|_)(?:api_key|auth_header|access_token|refresh_token|private_key|session_secret|secret_key|x_egdesk_mcp_nonce)(?:$|_)/;
 const INLINE_SECRET_RE = /\b(?:Bearer\s+[A-Za-z0-9._~+/=-]{8,}|(?:sk|pk|rk|whsec|ghp|gho|ghu|ghs|ghr|AIza)[-_A-Za-z0-9]{12,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g;
-const SENSITIVE_PATH_RE = /(?:\/(?:Users|home)\/[^\s"'`,;)]+|[A-Za-z]:\\Users\\[^\s"'`,;)]+|~\/(?:\.gemini|\.codex|\.claude|\.ssh|\.aws|\.config\/[^\s"'`,;)]+)|[^\s"'`,;)]*(?:cookies\.sqlite|credentials\.json|keychain|\.env(?:\.local)?)\b)/gi;
+const SENSITIVE_PATH_RE = /(?:(?<=")(?:\/(?:Users|home)\/|~\/|[A-Za-z]:\\Users\\)[^"\r\n]+(?=")|(?<=')(?:\/(?:Users|home)\/|~\/|[A-Za-z]:\\Users\\)[^'\r\n]+(?=')|(?<=`)(?:\/(?:Users|home)\/|~\/|[A-Za-z]:\\Users\\)[^`\r\n]+(?=`)|(?:\/(?:Users|home)\/|(?:^|(?<=[\s"'`(=,:]))~\/)(?:[^\s"'`,;:()[\]=/\\]+(?:[ \t]+[^\s"'`,;:()[\]=/\\]+){0,4}\/)*[^\s"'`,;)]+|[A-Za-z]:\\Users\\(?:[^\s"'`,;:()[\]=/\\]+(?:[ \t]+[^\s"'`,;:()[\]=/\\]+){0,4}\\)*[^\s"'`,;)]+|[^\s"'`,;)]*(?:cookies\.sqlite|credentials\.json|keychain|\.env(?:\.local)?)\b)/gi;
 const OPAQUE_HOST_RE = /(?:^|\.)(?:accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com|auth0\.com|okta\.com|appleid\.apple\.com|id\.atlassian\.com|sso\.|signin\.|login\.|auth\.)/i;
 const OPAQUE_PATH_RE = /(?:^|\/)(?:login|signin|sign-in|sign_in|logout|oauth|oauth2|authorize|sso|auth|authenticate|password|passwd|reset-password|2fa|mfa|totp|billing|checkout|payment|payments|wallet|bank|banking|credit-card|account\/security)(?:\.[a-z0-9]{1,6})?(?:\/|$)/i;
 const SENSITIVE_QUERY_KEY_RE = /(?:token|secret|key|auth|code|session|pass|pwd|cookie|sig|signature|nonce|state|credential|jwt|bearer)/i;
@@ -191,7 +197,18 @@ export function unifiedDebugDrawerEnabled(bridgeState) {
 
 export function isSensitiveKey(key) {
   if (typeof key !== 'string' || !key.trim()) return false;
-  return SENSITIVE_KEY_RE.test(key.trim());
+  const normalized = key.trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .replace(/[-.\s]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .toLowerCase();
+  if (!normalized) return false;
+  if (SENSITIVE_KEY_COMPOUND_RE.test(normalized)) return true;
+  for (const part of normalized.split('_')) {
+    if (part && SENSITIVE_KEY_TOKENS.has(part)) return true;
+  }
+  return false;
 }
 
 export function isSensitivePath(text) {

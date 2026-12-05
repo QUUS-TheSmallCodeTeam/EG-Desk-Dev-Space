@@ -12970,6 +12970,19 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
     color: var(--egd-on-surface);
   }
 }
+@media (forced-colors: active) {
+  .egd-ontology-human-contradicts {
+    border-inline-start: 2px solid var(--egd-warning-ink);
+  }
+  .egd-ontology-human-selected,
+  .egd-ontology-human-entry.egd-ontology-human-selected {
+    border: 1px solid var(--egd-primary);
+    border-inline-start-width: 3px;
+  }
+  .egd-ontology-human-part.egd-ontology-human-selected {
+    border: 2px solid var(--egd-primary);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .egd-ontology-human-topic,
   .egd-ontology-human-debug-btn,
@@ -13018,7 +13031,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   width: 100%;
   min-width: 0;
   font: 500 11px/1.35 var(--egd-font);
-  color: var(--egd-warning-ink);
+  color: color-mix(in srgb, var(--egd-warning-ink) 75%, var(--egd-on-surface));
   word-break: keep-all;
   overflow-wrap: break-word;
 }
@@ -13044,7 +13057,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   box-shadow: inset 2px 0 0 var(--egd-primary);
 }
 .egd-ontology-loop-conflict {
-  box-shadow: inset 2px 0 0 var(--egd-warning);
+  box-shadow: inset 2px 0 0 var(--egd-warning-ink);
   background: color-mix(in srgb, var(--egd-warning) 6%, transparent);
 }
 .egd-ontology-loop-highlight {
@@ -13070,7 +13083,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   border-left: 2px solid var(--egd-outline-variant);
 }
 .egd-ontology-loop-prov-conflicts {
-  border-left-color: var(--egd-warning);
+  border-left-color: var(--egd-warning-ink);
 }
 .egd-ontology-loop-prov-conflict-row,
 .egd-ontology-loop-prov-history-row {
@@ -13143,10 +13156,22 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
     box-shadow: inset 3px 0 0 var(--egd-primary);
   }
   .egd-ontology-loop-prov-conflicts {
-    border-left-color: var(--egd-warning);
+    border-left-color: var(--egd-warning-ink);
   }
   .egd-ontology-loop-prov-history {
     border-left-color: var(--egd-outline);
+  }
+}
+@media (forced-colors: active) {
+  .egd-ontology-loop-protected {
+    border-inline-start: 2px solid var(--egd-primary);
+  }
+  .egd-ontology-loop-conflict {
+    border-inline-start: 2px solid var(--egd-warning-ink);
+  }
+  .egd-ontology-loop-highlight {
+    border: 1px solid var(--egd-primary);
+    border-inline-start-width: 3px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -14663,7 +14688,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   --egd-place-library-edge: color-mix(in srgb, var(--egd-wood-line) 42%, transparent);
   --egd-place-library-fill: color-mix(in srgb, var(--egd-wood) 12%, transparent);
   --egd-place-ink-muted: var(--egd-on-surface-variant);
-  --egd-place-ink-shared: var(--egd-account);
+  --egd-place-ink-shared: color-mix(in srgb, var(--egd-account) 60%, var(--egd-on-surface));
   --egd-place-ink-strong: var(--egd-on-surface);
   --egd-place-unaffiliated-ring: color-mix(in srgb, var(--egd-wood-line) 46%, transparent);
   --egd-place-ref-line-color: color-mix(in srgb, var(--egd-primary) 54%, transparent);
@@ -15716,6 +15741,11 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   color: var(--egd-ud-attention-ink);
 }
 
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-tab-attention:hover,
+:root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-tab-attention.egd-ud-tab-active {
+  color: var(--egd-ud-ink);
+}
+
 :root.egd-unified-debug-drawer #egd-unified-debug-drawer .egd-ud-tab:focus-visible {
   outline: var(--egd-focus-outline);
   outline-offset: var(--egd-focus-outline-offset);
@@ -15941,9 +15971,22 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   color: var(--egd-ud-muted);
 }
 
-/* Forced dark theme border clarity */
-:root.egd-unified-debug-drawer[data-egd-theme="dark"] #egd-unified-debug-drawer {
+/* System dark + forced dark symmetry: native scrollbars/controls and outer border */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-egd-theme="light"]) #egd-unified-debug-drawer {
+    color-scheme: dark;
+    color: var(--egd-on-surface);
+    border-color: var(--egd-line-strong);
+  }
+}
+:root[data-egd-theme="dark"] #egd-unified-debug-drawer {
+  color-scheme: dark;
+  color: var(--egd-on-surface);
   border-color: var(--egd-line-strong);
+}
+:root[data-egd-theme="light"] #egd-unified-debug-drawer {
+  color-scheme: light;
+  color: var(--egd-on-surface);
 }
 
 /* Accessibility: high-contrast, forced-colors, and reduced-motion pair */

@@ -233,7 +233,7 @@ function createRuntime({ virtualOn = true, activeEntityId = null, source = jsSrc
 
   const state = {
     activeEntityId,
-    codex: {},
+    codex: { boardDrawUi: true },
     agenda: { switcherQuery: '', switcherFilter: 'all' },
     boards: {
       projections: {
