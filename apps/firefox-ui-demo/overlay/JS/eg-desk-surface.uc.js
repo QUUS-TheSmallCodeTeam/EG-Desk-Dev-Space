@@ -8699,6 +8699,7 @@
       const region = document.getElementById(projection.id);
       if (region) syncBoardRegionMarks(region, projection);
     }
+    if (typeof placeOntologySyncAllBoardRegions === 'function') placeOntologySyncAllBoardRegions(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
   }
 
   // A titlebar only names a uniquely recorded owner; neither the active Board
@@ -8745,6 +8746,7 @@
   function syncAllDeskWindowBoardMetadata() {
     const index = deskWindowBoardIndex();
     for (const view of document.querySelectorAll('.egd-desk-window')) syncDeskWindowBoardMetadata(view, index);
+    if (typeof placeOntologySyncAllCards === 'function') placeOntologySyncAllCards(index); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
   }
 
   // ── CNV-03: Board membership of a Desk Window (D-V1~D-V4) ──
@@ -8883,6 +8885,7 @@
   // leaves on '아니요', Esc, the next drop, or a membership change. Restored
   // Views keep their recorded membership and get no chip.
   function offerBoardMembershipSuggestion(view, trigger = 'drop') {
+    if (typeof placeOntologySyncCardView === 'function') placeOntologySyncCardView(view); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
     if (view?.dataset?.jointManaged) return false;
     if (!view?.isConnected || !view._deskWindowShell || isCardFullscreen(view)) return null;
     const quiet = !!(state.agenda.suppressDirty || state.agenda.restoreInProgress || state.surface.restoring);
@@ -11932,6 +11935,7 @@
   }
 
   function renderAgendaSwitcherPanel(panel) {
+    if (typeof placeOntologyRenderSwitcher === 'function' && placeOntologyRenderSwitcher(panel)) return; // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
     // A redraw while a name is being typed keeps the typed text and the caret.
     const editing = boardRenamingId ? panel.querySelector?.('.egd-agenda-switch-row-rename') : null;
     const renameDraft = editing && document.activeElement === editing
@@ -15808,6 +15812,7 @@
         if (typeof syncAgentOnsitePresenceActive === 'function') syncAgentOnsitePresenceActive(); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
         if (typeof syncAmbientDeskChromeActive === 'function') syncAmbientDeskChromeActive(); // EGDESK_AMBIENT_DESK_CHROME (default off)
         if (typeof syncZoomContentLandmarksActive === 'function') syncZoomContentLandmarksActive(); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
+        if (typeof syncPlaceObjectOntologyActive === 'function') syncPlaceObjectOntologyActive(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
       }
     } catch {}
     return {};
@@ -18124,6 +18129,705 @@
     return on || state.codex?.progressiveDisclosureUi !== undefined ? { progressiveDisclosureUi: on } : {};
   }
   // EGD-DESIGN-V9-PROGRESSIVEDISCLOSURE-JS-END
+  // EGD-DESIGN-V9-PLACEONTOLOGY-JS-BEGIN (W8; flag EGDESK_PLACE_OBJECT_ONTOLOGY, capability placeObjectOntology, default off):
+  // Place (Board) x Object (Card) visual ontology: quiet Board place-kind and place_topics summary
+  // without nested boxes (P6), Desk Principle 5 unaffiliated vs member card clarity without
+  // mutating membership or permissions, 1:N object-place reference context and intent-based
+  // reference lines (EGDeskSurfaceMemoLink.mjs) with zero copies, and lightweight Place Switcher
+  // (<= 4 decision chunks, keyboard navigation, canvas draw entry, 0px narrow-width overflow).
+  const PLACE_ONTOLOGY_ROOT_CLASS = SurfaceState.PLACE_OBJECT_ONTOLOGY_ROOT_CLASS || 'egd-place-object-ontology';
+  const PLACE_ONTOLOGY_ROOT_ATTR = 'data-egd-place-ontology';
+  let placeOntologyCap = false;
+  let placeOntologyLookObserver = null;
+  let placeOntologyLastLook = null;
+  let placeOntologyListeners = null;
+  let placeOntologyHoveredCardId = null;
+  let placeOntologyRefLayer = null;
+  const placeOntologyRefNodes = new Map();
+  const placeOntologyRefTimers = new Map();
+  let placeOntologyRefRaf = 0;
+  let placeOntologySwitcherMoreOpen = false;
+  let placeOntologyExpandedRowId = null;
+
+  function placeObjectOntologyEnabled(bridgeState) {
+    return typeof SurfaceState?.placeObjectOntologyEnabled === 'function'
+      ? SurfaceState.placeObjectOntologyEnabled(bridgeState)
+      : bridgeState?.capabilities?.placeObjectOntology === true;
+  }
+
+  function placeObjectOntologyOn() {
+    return placeOntologyCap === true
+      && typeof designVirtualWatch !== 'undefined'
+      && designVirtualWatch?.isOn?.() === true;
+  }
+
+  function placeOntologySyncLookObserver(enabled) {
+    if (!enabled) {
+      if (placeOntologyLookObserver) {
+        try { placeOntologyLookObserver.disconnect(); } catch {}
+        placeOntologyLookObserver = null;
+      }
+      placeOntologyLastLook = null;
+      return;
+    }
+    placeOntologyLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    if (placeOntologyLookObserver) return;
+    const MO = window?.MutationObserver || globalThis.MutationObserver;
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      placeOntologyLookObserver = new MO(() => {
+        const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+        if (nextLook === placeOntologyLastLook) return;
+        placeOntologyLastLook = nextLook;
+        syncPlaceObjectOntologyActive();
+      });
+      placeOntologyLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch { placeOntologyLookObserver = null; }
+  }
+
+  function placeOntologyOpenRegions() {
+    const out = [];
+    for (const projection of Object.values(state.boards?.projections || {})) {
+      if (!projection?.id) continue;
+      const region = document.getElementById?.(projection.id);
+      if (!region || region.hidden) continue;
+      const rect = typeof persistentEntityGeometry === 'function' ? persistentEntityGeometry(region) : null;
+      if (!rect || !(rect.width > 0 && rect.height > 0)) continue;
+      const bindings = [
+        ...(Array.isArray(projection.bindings) ? projection.bindings : []),
+        ...(Array.isArray(projection.source?.agenda?.contextBindings) ? projection.source.agenda.contextBindings : []),
+        ...(Array.isArray(projection.source?.agenda?.referencedCards) ? projection.source.agenda.referencedCards : []),
+      ];
+      out.push({
+        id: projection.id,
+        boardId: projection.boardId || null,
+        title: projection.title || 'Board',
+        jointAccess: projection.jointAccess === true,
+        rect,
+        bindings,
+      });
+    }
+    return out;
+  }
+
+  function placeOntologyCardDescriptor(view) {
+    if (!view?.id) return null;
+    const rect = typeof persistentEntityGeometry === 'function' ? persistentEntityGeometry(view) : null;
+    const item = {
+      id: view.id,
+      kind: view.dataset?.deskWindowKind || '',
+      projectionId: view.dataset?.projectionId || null,
+      boardId: view.dataset?.boardId || null,
+      jointManaged: Boolean(view.dataset?.jointManaged),
+      rect,
+    };
+    if (view._memoRecord) {
+      if (view.dataset?.memoAnchor === 'attached' && view._memoRecord.anchor?.kind === 'card') {
+        item.memoAnchorCardId = view._memoRecord.anchor.cardId || null;
+      }
+      if (Array.isArray(view._memoRecord.links) && view._memoRecord.links.length) {
+        item.memoLinkIds = view._memoRecord.links.map(l => l?.targetViewId).filter(Boolean);
+      }
+    }
+    if (view._resultRecord) {
+      if (Array.isArray(view._resultRecord.artifacts) && view._resultRecord.artifacts.length) {
+        item.resultFilePaths = view._resultRecord.artifacts.map(a => a?.target?.path).filter(Boolean);
+      }
+    }
+    if (view._inputReference) {
+      const localRef = view._inputReference.localSource?.sourceRef;
+      if (localRef?.viewId) item.evidenceSourceViewId = localRef.viewId;
+      if (localRef?.path) item.evidenceSourcePath = localRef.path;
+      if (localRef?.uri) item.evidenceSourceUri = localRef.uri;
+    }
+    if (view.classList?.contains?.('egd-file-card')) {
+      item.filePath = view._fileView?.snapshot?.()?.path || view._fileRecord?.path || view._sourceRef?.path || null;
+    }
+    if (view.classList?.contains?.('egd-browser-card')) {
+      item.browserUri = view._browserState?.uri || view._sourceRef?.uri || null;
+    }
+    if (Array.isArray(view._referencedBoardIds) && view._referencedBoardIds.length) {
+      item.referencedBoardIds = view._referencedBoardIds;
+    }
+    return item;
+  }
+
+  function placeOntologyCollectCards(layer) {
+    if (!layer?.querySelectorAll) return [];
+    return Array.from(layer.querySelectorAll(':scope > .egd-canvas-card'))
+      .filter(card => card?.isConnected && card.id && !card.hidden && !card.dataset?.closeState && !(typeof isCardFullscreen === 'function' && isCardFullscreen(card)))
+      .map(placeOntologyCardDescriptor)
+      .filter(Boolean);
+  }
+
+  function placeOntologySyncBoardRegion(region, projection) {
+    if (!region || !projection) return false;
+    if (!placeObjectOntologyOn()) {
+      placeOntologyClearBoardRegion(region);
+      return false;
+    }
+    try {
+      const cachedTopics = (typeof placeTopicCache !== 'undefined' && projection.boardId ? placeTopicCache.get(projection.boardId)?.topics : null) || [];
+      const pathObj = typeof boardDrawPathLabel === 'function' ? boardDrawPathLabel(projection) : null;
+      const model = SurfaceState.classifyBoardPlace(projection, { topics: cachedTopics, pathLabel: pathObj?.text || '' });
+      if (region.dataset.egdPlaceKind !== model.kind) region.dataset.egdPlaceKind = model.kind;
+      if (region.dataset.egdPlaceNested !== String(model.nested)) region.dataset.egdPlaceNested = String(model.nested);
+      region.setAttribute('aria-label', model.accessibleSummary);
+
+      const head = region.querySelector?.('.egd-board-region-head');
+      if (!head) return true;
+      let kindNode = head.querySelector?.(':scope > .egd-board-place-kind');
+      if (!kindNode) {
+        kindNode = el('span', { class: 'egd-board-place-kind', data: { testid: 'board-place-kind', placeKind: model.kind } });
+        const titleBtn = head.querySelector?.(':scope > .egd-board-region-title');
+        if (titleBtn && titleBtn.nextSibling) head.insertBefore(kindNode, titleBtn.nextSibling);
+        else head.appendChild(kindNode);
+      }
+      if (kindNode.dataset.placeKind !== model.kind) kindNode.dataset.placeKind = model.kind;
+      if (kindNode.textContent !== model.kindLabel) kindNode.textContent = model.kindLabel;
+      if (kindNode.title !== model.attributeHint) kindNode.title = model.attributeHint;
+
+      const hasNativeTopics = Boolean(head.querySelector?.(':scope > .egd-board-region-topics'));
+      let topicNode = head.querySelector?.(':scope > .egd-board-place-topics');
+      if (model.topicSummary && !hasNativeTopics) {
+        if (!topicNode) {
+          topicNode = el('span', { class: 'egd-board-place-topics', data: { testid: 'board-place-topics' } });
+          const menuBtn = head.querySelector?.(':scope > .egd-board-region-menu-button') || null;
+          head.insertBefore(topicNode, menuBtn);
+        }
+        if (topicNode.textContent !== model.topicSummary) topicNode.textContent = model.topicSummary;
+        if (topicNode.title !== model.topicSummary) topicNode.title = model.topicSummary;
+      } else if (topicNode) {
+        topicNode.remove();
+      }
+      return true;
+    } catch { return false; }
+  }
+
+  function placeOntologyClearBoardRegion(region) {
+    if (!region) return;
+    if (region.dataset?.egdPlaceKind !== undefined) delete region.dataset.egdPlaceKind;
+    if (region.dataset?.egdPlaceNested !== undefined) delete region.dataset.egdPlaceNested;
+    region.querySelector?.('.egd-board-place-kind')?.remove?.();
+    region.querySelector?.('.egd-board-place-topics')?.remove?.();
+  }
+
+  function placeOntologySyncAllBoardRegions() {
+    if (!placeObjectOntologyOn()) return false;
+    for (const projection of Object.values(state.boards?.projections || {})) {
+      const region = projection?.id ? document.getElementById?.(projection.id) : null;
+      if (region) placeOntologySyncBoardRegion(region, projection);
+    }
+    return true;
+  }
+
+  function placeOntologyCardHeaderHost(view) {
+    return view?._deskWindowShell?.slots?.header
+      || view?.querySelector?.(':scope > .egd-card-header > .egd-desk-window-titlebar')
+      || view?.querySelector?.(':scope > .egd-card-header')
+      || null;
+  }
+
+  function placeOntologyClearCardView(view) {
+    if (!view) return;
+    if (view.dataset?.egdPlaceState !== undefined) delete view.dataset.egdPlaceState;
+    if (view.dataset?.egdPlaceRefCount !== undefined) delete view.dataset.egdPlaceRefCount;
+    view.querySelector?.('.egd-card-place-status')?.remove?.();
+    view.querySelector?.('.egd-card-place-refs')?.remove?.();
+  }
+
+  function placeOntologySyncCardView(view, _index = null, { regions = null, allCards = null } = {}) {
+    if (!view?.id) return false;
+    if (!placeObjectOntologyOn()) {
+      placeOntologyClearCardView(view);
+      return false;
+    }
+    try {
+      const desc = placeOntologyCardDescriptor(view);
+      if (!desc) return false;
+      const openRegions = regions || placeOntologyOpenRegions();
+      const placement = SurfaceState.evaluateCardPlacePlacement(desc, openRegions, state.boards?.projections || {});
+      if (view.dataset.egdPlaceState !== placement.state) view.dataset.egdPlaceState = placement.state;
+
+      const host = placeOntologyCardHeaderHost(view);
+      let statusNode = view.querySelector?.('.egd-card-place-status');
+      if (placement.badgeText && host) {
+        if (!statusNode) {
+          statusNode = el('span', { class: 'egd-card-place-status', data: { testid: 'card-place-status', placeState: placement.state } });
+          host.appendChild(statusNode);
+        }
+        if (statusNode.dataset.placeState !== placement.state) statusNode.dataset.placeState = placement.state;
+        if (statusNode.textContent !== placement.badgeText) statusNode.textContent = placement.badgeText;
+        if (statusNode.title !== placement.accessibleHint) statusNode.title = placement.accessibleHint;
+        statusNode.setAttribute('aria-label', placement.accessibleHint);
+      } else if (statusNode) {
+        statusNode.remove();
+      }
+
+      const layer = document.getElementById?.('egd-canvas-layer');
+      const cards = allCards || placeOntologyCollectCards(layer);
+      const refs = SurfaceState.resolveCardPlaceReferences(desc, { projections: state.boards?.projections || {}, cards });
+      if (refs.isMultiPlace) {
+        if (view.dataset.egdPlaceRefCount !== String(refs.references.length)) view.dataset.egdPlaceRefCount = String(refs.references.length);
+      } else if (view.dataset.egdPlaceRefCount !== undefined) {
+        delete view.dataset.egdPlaceRefCount;
+      }
+      let refNode = view.querySelector?.('.egd-card-place-refs');
+      if (refs.isMultiPlace && refs.contextSummary && host) {
+        if (!refNode) {
+          refNode = el('span', { class: 'egd-card-place-refs', data: { testid: 'card-place-refs' } });
+          host.appendChild(refNode);
+        }
+        if (refNode.textContent !== refs.contextSummary) refNode.textContent = refs.contextSummary;
+        if (refNode.title !== refs.accessibleHint) refNode.title = refs.accessibleHint;
+        refNode.setAttribute('aria-label', refs.accessibleHint);
+      } else if (refNode) {
+        refNode.remove();
+      }
+      return true;
+    } catch { return false; }
+  }
+
+  function placeOntologySyncAllCards(index = null) {
+    if (!placeObjectOntologyOn()) return false;
+    placeOntologySyncAllBoardRegions();
+    const layer = document.getElementById?.('egd-canvas-layer');
+    const regions = placeOntologyOpenRegions();
+    const allCards = placeOntologyCollectCards(layer);
+    for (const view of document.querySelectorAll?.('.egd-desk-window, .egd-canvas-card') || []) {
+      placeOntologySyncCardView(view, index, { regions, allCards });
+    }
+    placeOntologyScheduleRefLines();
+    return true;
+  }
+
+  function placeOntologyClearRefLines({ immediate = false } = {}) {
+    if (placeOntologyRefRaf) {
+      try { window.cancelAnimationFrame?.(placeOntologyRefRaf); } catch {}
+      placeOntologyRefRaf = 0;
+    }
+    for (const [key, timer] of placeOntologyRefTimers) {
+      try { window.clearTimeout?.(timer); } catch {}
+      placeOntologyRefTimers.delete(key);
+    }
+    for (const [key, node] of placeOntologyRefNodes) {
+      node.remove?.();
+      placeOntologyRefNodes.delete(key);
+    }
+    if (immediate && placeOntologyRefLayer) {
+      placeOntologyRefLayer.remove?.();
+      placeOntologyRefLayer = null;
+    }
+  }
+
+  function placeOntologyEnsureRefLayer(layer) {
+    if (placeOntologyRefLayer?.isConnected && placeOntologyRefLayer.parentNode === layer) return placeOntologyRefLayer;
+    const host = el('div', { id: 'egd-place-ref-layer', 'aria-hidden': 'true', data: { testid: 'place-ref-layer' } });
+    const firstCard = layer.querySelector?.(':scope > .egd-canvas-card') || null;
+    if (firstCard) layer.insertBefore(host, firstCard);
+    else layer.appendChild(host);
+    placeOntologyRefLayer = host;
+    return host;
+  }
+
+  function placeOntologySyncRefLines() {
+    placeOntologyRefRaf = 0;
+    if (!placeObjectOntologyOn()) {
+      placeOntologyClearRefLines({ immediate: true });
+      return false;
+    }
+    const layer = document.getElementById?.('egd-canvas-layer');
+    if (!layer || typeof MemoLink?.directPlaceReferenceLines !== 'function' || typeof MemoState?.memoTetherSegment !== 'function') return false;
+    const subjectId = placeOntologyHoveredCardId || state.activeEntityId || null;
+    const cards = subjectId ? placeOntologyCollectCards(layer) : [];
+    const regions = subjectId ? placeOntologyOpenRegions() : [];
+    const wanted = subjectId
+      ? MemoLink.directPlaceReferenceLines(subjectId, cards, regions, { segment: MemoState.memoTetherSegment })
+      : [];
+    const live = new Set(wanted.map(item => item.key));
+    const reduced = typeof prefersReducedMotion === 'function' && prefersReducedMotion();
+
+    for (const [key, node] of [...placeOntologyRefNodes.entries()]) {
+      if (live.has(key) && node.isConnected) continue;
+      if (!node.isConnected || reduced) {
+        node.remove?.();
+        placeOntologyRefNodes.delete(key);
+        const t = placeOntologyRefTimers.get(key);
+        if (t) { try { window.clearTimeout?.(t); } catch {} placeOntologyRefTimers.delete(key); }
+        continue;
+      }
+      if (node.dataset.visible !== 'false') node.dataset.visible = 'false';
+      if (!placeOntologyRefTimers.has(key)) {
+        const timer = window.setTimeout(() => {
+          placeOntologyRefTimers.delete(key);
+          const cur = placeOntologyRefNodes.get(key);
+          if (cur && cur.dataset.visible === 'false') {
+            cur.remove?.();
+            placeOntologyRefNodes.delete(key);
+          }
+        }, 130);
+        placeOntologyRefTimers.set(key, timer);
+      }
+    }
+    if (!wanted.length) return true;
+    const host = placeOntologyEnsureRefLayer(layer);
+    for (const item of wanted) {
+      const cancelTimer = placeOntologyRefTimers.get(item.key);
+      if (cancelTimer) { try { window.clearTimeout?.(cancelTimer); } catch {} placeOntologyRefTimers.delete(item.key); }
+      let node = placeOntologyRefNodes.get(item.key);
+      let isNew = false;
+      if (!node?.isConnected) {
+        isNew = true;
+        node = el('div', {
+          class: 'egd-place-ref-line',
+          'aria-hidden': 'true',
+          data: { testid: 'place-ref-line', fromId: item.fromId, toRegionId: item.toRegionId, reason: item.reason, visible: reduced ? 'true' : 'false' },
+        });
+        host.appendChild(node);
+        placeOntologyRefNodes.set(item.key, node);
+      }
+      node.style.left = `${item.segment.x1}px`;
+      node.style.top = `${item.segment.y1}px`;
+      node.style.width = `${item.segment.length}px`;
+      node.style.transform = `rotate(${item.segment.angle}deg)`;
+      if (isNew && !reduced) {
+        const show = () => { if (node.isConnected && placeOntologyRefNodes.get(item.key) === node && !placeOntologyRefTimers.has(item.key)) node.dataset.visible = 'true'; };
+        try { window.requestAnimationFrame?.(show); } catch { show(); }
+      } else {
+        node.dataset.visible = 'true';
+      }
+    }
+    return true;
+  }
+
+  function placeOntologyScheduleRefLines() {
+    if (!placeObjectOntologyOn() || placeOntologyRefRaf) return;
+    try { placeOntologyRefRaf = window.requestAnimationFrame(placeOntologySyncRefLines); }
+    catch { placeOntologySyncRefLines(); }
+  }
+
+  function placeOntologyAttachListeners(active) {
+    if (!active) {
+      if (placeOntologyListeners) {
+        placeOntologyListeners();
+        placeOntologyListeners = null;
+      }
+      placeOntologyHoveredCardId = null;
+      return;
+    }
+    if (placeOntologyListeners) return;
+    const onOver = ev => {
+      if (!placeObjectOntologyOn()) return;
+      const card = ev.target?.closest?.('.egd-canvas-card') || null;
+      const next = card?.id && !(typeof isCardFullscreen === 'function' && isCardFullscreen(card)) ? card.id : null;
+      if (next !== placeOntologyHoveredCardId) {
+        placeOntologyHoveredCardId = next;
+        placeOntologyScheduleRefLines();
+      }
+    };
+    const onOut = ev => {
+      if (!placeObjectOntologyOn()) return;
+      const related = ev.relatedTarget?.closest?.('.egd-canvas-card') || null;
+      const next = related?.id && !(typeof isCardFullscreen === 'function' && isCardFullscreen(related)) ? related.id : null;
+      if (next !== placeOntologyHoveredCardId) {
+        placeOntologyHoveredCardId = next;
+        placeOntologyScheduleRefLines();
+      }
+    };
+    const onPointerUp = () => {
+      if (!placeObjectOntologyOn()) return;
+      placeOntologySyncAllCards();
+    };
+    const onUnload = () => {
+      placeOntologyAttachListeners(false);
+      placeOntologySyncLookObserver(false);
+      placeOntologyClearRefLines({ immediate: true });
+    };
+    document.addEventListener?.('pointerover', onOver, true);
+    document.addEventListener?.('pointerout', onOut, true);
+    window.addEventListener?.('pointerup', onPointerUp, true);
+    window.addEventListener?.('unload', onUnload, { once: true });
+    placeOntologyListeners = () => {
+      document.removeEventListener?.('pointerover', onOver, true);
+      document.removeEventListener?.('pointerout', onOut, true);
+      window.removeEventListener?.('pointerup', onPointerUp, true);
+      window.removeEventListener?.('unload', onUnload);
+    };
+  }
+
+  function placeOntologyTryBoardDraw(ev) {
+    if (!placeObjectOntologyOn()) return false;
+    if (typeof boardDrawSession === 'undefined' || boardDrawSession?.stage !== 'armed') return false;
+    return typeof boardDrawBegins === 'function' ? boardDrawBegins(ev) : false;
+  }
+
+  function placeOntologyRenderSwitcher(panel) {
+    if (!placeObjectOntologyOn() || !panel) return false;
+    const copy = SurfaceState.PLACE_OBJECT_ONTOLOGY_COPY;
+    const editing = typeof boardRenamingId !== 'undefined' && boardRenamingId ? panel.querySelector?.('.egd-agenda-switch-row-rename') : null;
+    const renameDraft = editing && document.activeElement === editing
+      ? { value: editing.value, start: editing.selectionStart, end: editing.selectionEnd } : null;
+    const entries = typeof agendaListEntries === 'function' ? agendaListEntries() : [];
+    const counts = typeof agendaFilterCounts === 'function' ? agendaFilterCounts() : { all: entries.length, recent: 0, closed: 0, archived: 0 };
+    const trashed = typeof BoardLifecycle?.trashedBoardEntries === 'function' && typeof coerceAgendaStore === 'function'
+      ? BoardLifecycle.trashedBoardEntries(coerceAgendaStore()) : [];
+    const model = SurfaceState.buildLightweightPlaceSwitcherModel({
+      entries,
+      query: state.agenda?.switcherQuery || '',
+      filter: state.agenda?.switcherFilter || 'all',
+      moreOpen: placeOntologySwitcherMoreOpen,
+      boardDrawAvailable: typeof startBoardDraw === 'function',
+      canSave: typeof saveBoardWithNotice === 'function',
+      canShare: typeof jointUI === 'function',
+      trashedCount: trashed.length,
+      trashOpen: typeof boardTrashOpen !== 'undefined' ? Boolean(boardTrashOpen) : false,
+      viewportWidth: window?.innerWidth || 1280,
+      viewportHeight: window?.innerHeight || 720,
+      placeTopicsByBoard: typeof placeTopicCache !== 'undefined' ? placeTopicCache : null,
+    });
+
+    panel.dataset.egdPlaceSwitcher = 'light';
+    panel.dataset.egdPlaceChunks = String(model.visibleChunkCount);
+    const rerender = (focusSelector = null) => {
+      placeOntologyRenderSwitcher(panel);
+      if (focusSelector) {
+        const target = panel.querySelector?.(focusSelector);
+        target?.focus?.();
+        if (focusSelector === '.egd-agenda-switch-search-input' && target?.setSelectionRange) {
+          target.setSelectionRange(target.value.length, target.value.length);
+        }
+      }
+    };
+    const focusRowAt = idx => {
+      const list = Array.from(panel.querySelectorAll?.('.egd-agenda-switch-row') || []);
+      if (idx >= 0 && idx < list.length) list[idx]?.focus?.();
+    };
+
+    const rows = model.rows.map((row, rowIndex) => {
+      const rawEntry = entries[rowIndex] || row;
+      const expanded = placeOntologyExpandedRowId === row.id;
+      const archiveAction = !row.joint && typeof BoardLifecycle?.boardArchiveAction === 'function'
+        ? BoardLifecycle.boardArchiveAction(rawEntry) : null;
+      return el('div', {
+        class: 'egd-agenda-switch-row egd-place-switch-row' + (row.current ? ' egd-agenda-switch-row-current' : ''),
+        role: 'button',
+        tabindex: '0',
+        'aria-current': row.current ? 'true' : null,
+        'aria-label': `${row.title} (${row.placeKindLabel})`,
+        data: { agendaId: row.id, boardId: row.id, placeKind: row.placeKind, testid: 'board-open' },
+        onclick: ev => {
+          if (ev.target?.closest?.('.egd-place-row-more, .egd-place-row-drawer')) return;
+          ev.stopPropagation();
+          switchAgenda(row.id);
+        },
+        onkeydown: ev => {
+          if (ev.target?.closest?.('.egd-place-row-more, .egd-place-row-drawer, .egd-agenda-switch-row-rename')) return;
+          const act = SurfaceState.placeSwitcherKeyAction(ev.key, {
+            index: rowIndex,
+            count: model.rows.length,
+            query: state.agenda?.switcherQuery || '',
+            moreOpen: placeOntologySwitcherMoreOpen,
+            shiftKey: ev.shiftKey,
+            editing: typeof boardRenamingId !== 'undefined' && boardRenamingId === row.id,
+          });
+          if (act.action === 'none') return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (act.action === 'focus-row') focusRowAt(act.index);
+          else if (act.action === 'open') switchAgenda(row.id);
+          else if (act.action === 'rename') beginAgendaRename(row.id);
+          else if (act.action === 'delete') deleteAgenda(row.id);
+          else if (act.action === 'row-menu') { placeOntologyExpandedRowId = expanded ? null : row.id; rerender(); }
+          else if (act.action === 'close-more') { placeOntologySwitcherMoreOpen = false; rerender(); }
+          else if (act.action === 'clear-query') { state.agenda.switcherQuery = ''; rerender('.egd-agenda-switch-search-input'); }
+          else if (act.action === 'close') closeAgendaSwitcher();
+        },
+      },
+        el('span', { class: 'egd-agenda-switch-row-dot egd-place-kind-dot', data: { placeKind: row.placeKind }, 'aria-hidden': 'true' }),
+        el('span', { class: 'egd-agenda-switch-row-main' },
+          typeof boardRenamingId !== 'undefined' && boardRenamingId === row.id && typeof buildAgendaRenameField === 'function'
+            ? buildAgendaRenameField(rawEntry)
+            : el('span', { class: 'egd-agenda-switch-row-title' }, row.title),
+          el('span', { class: 'egd-agenda-switch-row-meta' }, row.metaText),
+          expanded && !row.joint ? el('span', { class: 'egd-place-row-drawer', role: 'group', 'aria-label': copy.switcherRowMenuLabel, data: { testid: 'place-row-drawer' } },
+            el('button', { type: 'button', class: 'egd-place-row-drawer-btn', data: { action: 'rename' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; beginAgendaRename(row.id); } }, copy.switcherRename),
+            el('button', { type: 'button', class: 'egd-place-row-drawer-btn', data: { action: 'duplicate' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; duplicateAgenda(row.id); } }, copy.switcherDuplicate),
+            archiveAction ? el('button', { type: 'button', class: 'egd-place-row-drawer-btn', data: { action: 'archive' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; setAgendaArchived(row.id, archiveAction.archive); } }, archiveAction.label) : null,
+            el('button', { type: 'button', class: 'egd-place-row-drawer-btn egd-place-row-drawer-danger', data: { action: 'delete' }, onclick: ev => { ev.stopPropagation(); placeOntologyExpandedRowId = null; deleteAgenda(row.id); } }, copy.switcherDelete),
+          ) : null,
+        ),
+        !row.joint ? el('button', {
+          type: 'button',
+          class: 'egd-agenda-switch-row-action egd-place-row-more',
+          title: copy.switcherRowMenuLabel,
+          'aria-label': `${row.title} ${copy.switcherRowMenuLabel}`,
+          'aria-expanded': expanded ? 'true' : 'false',
+          data: { action: 'row-more', testid: 'place-row-more' },
+          onclick: ev => {
+            ev.stopPropagation();
+            placeOntologyExpandedRowId = expanded ? null : row.id;
+            rerender();
+          },
+        }, deskIcon('menu')) : null,
+      );
+    });
+
+    const filterPairs = [
+      ['all', copy.switcherFilterAll, counts.all],
+      ['recent', copy.switcherFilterRecent, counts.recent],
+      ['closed', copy.switcherFilterClosed, counts.closed],
+      ['archived', copy.switcherFilterArchived, counts.archived],
+    ];
+    const moreDrawer = model.moreOpen ? el('div', { class: 'egd-place-switch-more-drawer', data: { testid: 'place-switcher-more-drawer' } },
+      el('div', { class: 'egd-agenda-switch-filters' },
+        ...filterPairs.map(([id, label, count]) => el('button', {
+          type: 'button',
+          class: 'egd-agenda-switch-filter' + (state.agenda?.switcherFilter === id ? ' egd-agenda-switch-filter-active' : ''),
+          data: { filter: id },
+          onclick: ev => { ev.stopPropagation(); state.agenda.switcherFilter = id; rerender(); },
+        }, `${label} ${count}`)),
+      ),
+      el('div', { class: 'egd-place-switch-more-actions' },
+        ...model.secondaryActions.map(item => el('button', {
+          type: 'button',
+          class: 'egd-agenda-switch-action',
+          data: { testid: item.id === 'save' ? 'board-save' : item.id === 'arrange' ? 'desk-fast-arrange' : 'joint-hub', action: item.id },
+          onclick: ev => {
+            ev.stopPropagation();
+            if (item.id === 'save') { saveBoardWithNotice(); rerender(); }
+            else if (item.id === 'arrange') { closeAgendaSwitcher(); arrange().open('@desk', document.querySelector('[data-testid="rail-board-list"]')); }
+            else if (item.id === 'share' && typeof jointUI === 'function') { closeAgendaSwitcher(); jointUI().panel('hub'); }
+          },
+        }, item.label)),
+      ),
+      el('button', {
+        type: 'button',
+        class: 'egd-agenda-switch-trash-toggle',
+        'aria-expanded': typeof boardTrashOpen !== 'undefined' && boardTrashOpen ? 'true' : 'false',
+        data: { testid: 'board-trash-toggle' },
+        onclick: ev => { ev.stopPropagation(); boardTrashOpen = !boardTrashOpen; rerender(); },
+      }, deskIcon('trash'), el('span', { class: 'egd-agenda-switch-trash-label' }, `${copy.switcherTrashPrefix} ${trashed.length}`)),
+      typeof boardTrashOpen !== 'undefined' && boardTrashOpen ? el('div', { class: 'egd-agenda-switch-trash-list', role: 'list' },
+        ...(trashed.length ? trashed.map(entry => el('div', { class: 'egd-agenda-switch-trash-row', role: 'listitem', data: { boardId: entry.id, testid: 'board-trash-row' } },
+          el('span', { class: 'egd-agenda-switch-row-main' }, el('span', { class: 'egd-agenda-switch-row-title' }, entry.title)),
+          el('button', { type: 'button', class: 'egd-agenda-switch-trash-action', data: { action: 'restore', testid: 'board-restore' }, onclick: ev => { ev.stopPropagation(); restoreAgendaFromTrash(entry.id); } }, copy.switcherRestore),
+          el('button', { type: 'button', class: 'egd-agenda-switch-trash-action egd-agenda-switch-trash-action-danger', data: { action: 'purge', testid: 'board-purge' }, onclick: ev => { ev.stopPropagation(); purgeAgendaFromTrash(entry.id); } }, copy.switcherPurge),
+        )) : [el('div', { class: 'egd-agenda-switch-empty' }, copy.switcherTrashEmpty)]),
+      ) : null,
+    ) : null;
+
+    panel.replaceChildren(
+      el('div', { class: 'egd-agenda-switch-head egd-place-switch-head', data: { chunk: 'header-primary' } },
+        el('div', { class: 'egd-agenda-switch-title' }, model.title),
+        el('div', { class: 'egd-agenda-switch-actions' },
+          el('button', {
+            type: 'button',
+            class: 'egd-agenda-switch-action egd-agenda-switch-action-primary',
+            title: model.primaryAction.title,
+            'aria-label': model.primaryAction.title,
+            data: { testid: 'place-switcher-draw', action: model.primaryAction.id },
+            onclick: ev => {
+              ev.stopPropagation();
+              if (model.primaryAction.mode === 'canvas-draw' && typeof startBoardDraw === 'function') startBoardDraw();
+              else createNewAgenda();
+            },
+          }, model.primaryAction.label),
+          el('button', {
+            type: 'button',
+            class: 'egd-agenda-switch-action egd-place-switch-more-btn',
+            title: model.moreToggle.title,
+            'aria-label': model.moreToggle.title,
+            'aria-expanded': model.moreToggle.expanded ? 'true' : 'false',
+            data: { chunk: 'more-toggle', testid: 'place-switcher-more' },
+            onclick: ev => {
+              ev.stopPropagation();
+              placeOntologySwitcherMoreOpen = !placeOntologySwitcherMoreOpen;
+              rerender();
+            },
+          }, model.moreToggle.label),
+        ),
+      ),
+      el('div', { class: 'egd-agenda-switch-search', data: { chunk: 'search' } },
+        el('span', { class: 'egd-agenda-switch-search-icon', 'aria-hidden': 'true' }, '⌕'),
+        el('input', {
+          type: 'search',
+          class: 'egd-agenda-switch-search-input',
+          placeholder: model.search.placeholder,
+          'aria-label': model.search.ariaLabel,
+          value: state.agenda?.switcherQuery || '',
+          oninput: ev => {
+            state.agenda.switcherQuery = ev.target.value;
+            rerender('.egd-agenda-switch-search-input');
+          },
+          onkeydown: ev => {
+            const act = SurfaceState.placeSwitcherKeyAction(ev.key, {
+              index: -1,
+              count: model.rows.length,
+              query: state.agenda?.switcherQuery || '',
+              moreOpen: placeOntologySwitcherMoreOpen,
+            });
+            if (act.action === 'focus-row') { ev.preventDefault(); ev.stopPropagation(); focusRowAt(act.index); }
+            else if (act.action === 'close-more') { ev.preventDefault(); ev.stopPropagation(); placeOntologySwitcherMoreOpen = false; rerender('.egd-agenda-switch-search-input'); }
+            else if (act.action === 'clear-query') { ev.preventDefault(); ev.stopPropagation(); state.agenda.switcherQuery = ''; rerender('.egd-agenda-switch-search-input'); }
+            else if (act.action === 'close') { ev.preventDefault(); ev.stopPropagation(); closeAgendaSwitcher(); }
+          },
+        }),
+      ),
+      el('div', { class: 'egd-agenda-switch-list', role: 'list', data: { chunk: 'list' } },
+        ...(rows.length ? rows : [el('div', { class: 'egd-agenda-switch-empty' }, model.emptyMessage)]),
+      ),
+      moreDrawer,
+    );
+
+    const field = renameDraft && panel.querySelector?.('.egd-agenda-switch-row-rename');
+    if (field) {
+      field.value = renameDraft.value;
+      field.focus?.();
+      field.setSelectionRange?.(renameDraft.start, renameDraft.end);
+    }
+    return true;
+  }
+
+  function syncPlaceObjectOntologyActive() {
+    const active = placeObjectOntologyOn();
+    const root = document.documentElement;
+    const hasClass = Boolean(root?.classList?.contains?.(PLACE_ONTOLOGY_ROOT_CLASS));
+    const hasAttr = Boolean(root?.hasAttribute?.(PLACE_ONTOLOGY_ROOT_ATTR));
+    if (active) {
+      if (!hasClass) root?.classList?.add?.(PLACE_ONTOLOGY_ROOT_CLASS);
+      if (root?.getAttribute?.(PLACE_ONTOLOGY_ROOT_ATTR) !== 'on') root?.setAttribute?.(PLACE_ONTOLOGY_ROOT_ATTR, 'on');
+      placeOntologyAttachListeners(true);
+      placeOntologySyncAllBoardRegions();
+      placeOntologySyncAllCards();
+      const openSwitcher = document.getElementById?.('egd-agenda-switcher');
+      if (openSwitcher) placeOntologyRenderSwitcher(openSwitcher);
+    } else if (hasClass || hasAttr || placeOntologyListeners || placeOntologyRefNodes.size || placeOntologyRefLayer) {
+      if (hasClass) root?.classList?.remove?.(PLACE_ONTOLOGY_ROOT_CLASS);
+      if (hasAttr) root?.removeAttribute?.(PLACE_ONTOLOGY_ROOT_ATTR);
+      placeOntologyAttachListeners(false);
+      placeOntologyClearRefLines({ immediate: true });
+      placeOntologySwitcherMoreOpen = false;
+      placeOntologyExpandedRowId = null;
+      for (const region of document.querySelectorAll?.('.egd-board-region') || []) placeOntologyClearBoardRegion(region);
+      for (const view of document.querySelectorAll?.('.egd-desk-window, .egd-canvas-card') || []) placeOntologyClearCardView(view);
+      const openSwitcher = document.getElementById?.('egd-agenda-switcher');
+      if (openSwitcher) {
+        if (openSwitcher.dataset?.egdPlaceSwitcher !== undefined) delete openSwitcher.dataset.egdPlaceSwitcher;
+        if (openSwitcher.dataset?.egdPlaceChunks !== undefined) delete openSwitcher.dataset.egdPlaceChunks;
+        if (typeof renderAgendaSwitcherPanel === 'function') renderAgendaSwitcherPanel(openSwitcher);
+      }
+    }
+    return active;
+  }
+
+  function bridgePlaceObjectOntologyField(bridgeState) {
+    const on = placeObjectOntologyEnabled(bridgeState);
+    placeOntologyCap = on;
+    placeOntologySyncLookObserver(on);
+    syncPlaceObjectOntologyActive();
+    return on || state.codex?.placeObjectOntologyUi !== undefined ? { placeObjectOntologyUi: on } : {};
+  }
+  // EGD-DESIGN-V9-PLACEONTOLOGY-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -23116,6 +23820,7 @@
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key
           ...(typeof bridgeProgressiveDisclosureField === 'function' ? bridgeProgressiveDisclosureField(bridgeState) : {}), // EGDESK_PROGRESSIVE_DISCLOSURE (default off): no key
+          ...(typeof bridgePlaceObjectOntologyField === 'function' ? bridgePlaceObjectOntologyField(bridgeState) : {}), // EGDESK_PLACE_OBJECT_ONTOLOGY (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -25692,6 +26397,7 @@
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key
           ...(typeof bridgeProgressiveDisclosureField === 'function' ? bridgeProgressiveDisclosureField(bridgeState) : {}), // EGDESK_PROGRESSIVE_DISCLOSURE (default off): no key
+          ...(typeof bridgePlaceObjectOntologyField === 'function' ? bridgePlaceObjectOntologyField(bridgeState) : {}), // EGDESK_PLACE_OBJECT_ONTOLOGY (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -37643,6 +38349,7 @@
       if (ev.button !== 0) return;
       // Round i (L64): Option+drag on the select tool, or the next drag after '+' / 'Board로 저장', draws a Board.
       if (state.codex?.boardDrawUi === true && boardDrawBegins(ev)) return;
+      if (typeof placeOntologyTryBoardDraw === 'function' && placeOntologyTryBoardDraw(ev)) return; // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
       if (ev.metaKey) {        // Cmd+드래그 = 팬 (Cmd+휠 팬과 일관된 modifier)
         beginCanvasPan(ev);
         return;

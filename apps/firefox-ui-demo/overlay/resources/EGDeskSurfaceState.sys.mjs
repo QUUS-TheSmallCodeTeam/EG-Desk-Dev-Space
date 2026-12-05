@@ -1748,3 +1748,521 @@ export function resolveLandmarkBoardLabelPlacements(labels = [], obstacles = [],
   return results;
 }
 // EGDESK_ZOOM_CONTENT_LANDMARKS-END
+
+// EGDESK_PLACE_OBJECT_ONTOLOGY-BEGIN (W8, default off): place (Board) x object (Card)
+// visual ontology, Desk principle 5 unaffiliated clarity, 1:N object-place references
+// without copies, and lightweight place switcher (<= 4 decision chunks). Pure rules only.
+export const PLACE_OBJECT_ONTOLOGY_FLAG = 'EGDESK_PLACE_OBJECT_ONTOLOGY';
+export const PLACE_OBJECT_ONTOLOGY_ROOT_CLASS = 'egd-place-object-ontology';
+export const PLACE_SWITCHER_MAX_CHUNKS = 4;
+export const PLACE_TOPIC_MAX_SUMMARY = 3;
+
+export const PLACE_OBJECT_ONTOLOGY_COPY = Object.freeze({
+  placeKinds: Object.freeze({
+    personal: '개인 작업실',
+    shared: '공유 Board',
+    library: '참고 서재',
+  }),
+  placeAttributes: Object.freeze({
+    personal: '내 작업 공간',
+    shared: '함께 보는 공간',
+    library: '보관·참고 공간',
+  }),
+  topicSeparator: ' · ',
+  unaffiliatedLabel: '미소속',
+  unaffiliatedOverBoardHint: 'Board 영역 위에 놓여 있으나 소속과 공유 권한은 바뀌지 않습니다',
+  foreignBoardPrefix: '소속',
+  multiPlacePrefix: '연결된 장소',
+  multiPlaceCountSuffix: '곳',
+  multiPlaceNoCopyHint: '복사본 없이 참조로 연결됨',
+  switcherTitle: '장소',
+  switcherSearchPlaceholder: '장소 찾기...',
+  switcherSearchLabel: '장소 검색',
+  switcherDrawAction: '영역 그리기',
+  switcherDrawTitle: '캔버스에서 영역을 직접 그려 새 Board 만들기',
+  switcherNewAction: '새 Board',
+  switcherMoreLabel: '더보기',
+  switcherMoreTitle: '저장·정리·공유·필터 더보기',
+  switcherRowMenuLabel: '장소 작업',
+  switcherRename: '이름 변경',
+  switcherDuplicate: '복제',
+  switcherDelete: '휴지통으로',
+  switcherSave: '현재 Board 저장',
+  switcherArrange: '책상 빠른 정리',
+  switcherShare: '사람과 공유',
+  switcherTrashPrefix: '휴지통',
+  switcherRestore: '복구',
+  switcherPurge: '완전히 삭제',
+  switcherTrashEmpty: '휴지통이 비어 있습니다.',
+  switcherEmpty: '저장된 장소가 없습니다.',
+  switcherNoMatch: '일치하는 장소가 없습니다.',
+  switcherFilterAll: '전체',
+  switcherFilterRecent: '최근',
+  switcherFilterClosed: '닫힘',
+  switcherFilterArchived: '보관함',
+  switcherCurrent: '현재',
+  switcherCountUnit: '개',
+  slices: Object.freeze({
+    past: '과거',
+    present: '현재',
+    planned: '계획',
+    hypothetical: '가정',
+  }),
+});
+
+const PLACE_IMPLICIT_ATTRIBUTES = Object.freeze({
+  personal: Object.freeze({ scale: 'desk', access: 'private', visibility: 'private', persistence: 'active', sharing: 'none' }),
+  shared: Object.freeze({ scale: 'room', access: 'members', visibility: 'shared', persistence: 'active', sharing: 'collaborative' }),
+  library: Object.freeze({ scale: 'library', access: 'reference', visibility: 'indexed', persistence: 'archive', sharing: 'read-only' }),
+});
+
+export function placeObjectOntologyEnabled(bridgeState) {
+  return bridgeState?.capabilities?.placeObjectOntology === true;
+}
+
+function placeNormText(value) {
+  return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+}
+
+function placeNormUri(value) {
+  const raw = placeNormText(value);
+  return raw ? raw.replace(/#.*$/, '').replace(/\/+$/, '') : '';
+}
+
+function placeFiniteRect(rect) {
+  return !!rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) && rect.width > 0 && rect.height > 0;
+}
+
+function placeRectsIntersect(a, b) {
+  if (!placeFiniteRect(a) || !placeFiniteRect(b)) return false;
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
+function placeNormalizeTopics(list, limit = PLACE_TOPIC_MAX_SUMMARY) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(list) ? list : []) {
+    const title = placeNormText(typeof raw === 'string' ? raw : (raw?.title || raw?.name || ''));
+    if (!title) continue;
+    const slice = typeof raw === 'object' && raw ? (PLACE_OBJECT_ONTOLOGY_COPY.slices[raw.timeSlice] || PLACE_OBJECT_ONTOLOGY_COPY.slices[raw.slice] || placeNormText(raw.label)) : '';
+    const cleanTitle = slice ? title.replace(new RegExp(`\\s*[·・]\\s*${slice}$`), '').trim() || title : title;
+    const key = `${cleanTitle}\u0000${slice}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: typeof raw === 'object' && typeof raw?.id === 'string' ? raw.id : `topic:${cleanTitle}`,
+      title: cleanTitle,
+      sliceLabel: slice,
+      display: slice ? `${cleanTitle} · ${slice}` : cleanTitle,
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/**
+ * Classify a Board projection or saved Board entry into a quiet visual place ontology
+ * (personal studio / shared Board / reference library) and summarize its place_topics
+ * without nested boxes (P6) or fabricated guesses (P7).
+ */
+export function classifyBoardPlace(board, { topics = [], pathLabel = '' } = {}) {
+  const src = board && typeof board === 'object' ? board : {};
+  const agenda = src.source?.agenda && typeof src.source.agenda === 'object' ? src.source.agenda : {};
+  const explicitKind = placeNormText(src.placeKind || agenda.placeKind || '').toLowerCase();
+  const isShared = explicitKind === 'shared'
+    || src.jointAccess === true
+    || src.joint === true
+    || src.shared === true
+    || agenda.shared === true;
+  const members = Array.isArray(src.members) ? src.members : [];
+  const memberKinds = members
+    .map(m => placeNormText(m?.kind || m?.record?.kind || m?.cardKind || '').toLowerCase())
+    .filter(Boolean);
+  const allReferenceMembers = memberKinds.length > 0
+    && memberKinds.every(k => k === 'ontology' || k === 'input-evidence' || k === 'reference');
+  const isLibrary = !isShared && (
+    explicitKind === 'library'
+    || src.archived === true
+    || Boolean(src.archivedAt || agenda.archivedAt)
+    || src.readOnly === true
+    || agenda.readOnly === true
+    || src.referenceOnly === true
+    || agenda.referenceOnly === true
+    || allReferenceMembers
+  );
+  const kind = isShared ? 'shared' : isLibrary ? 'library' : 'personal';
+  const kindLabel = PLACE_OBJECT_ONTOLOGY_COPY.placeKinds[kind];
+  const attributeHint = PLACE_OBJECT_ONTOLOGY_COPY.placeAttributes[kind];
+  const attributes = PLACE_IMPLICIT_ATTRIBUTES[kind];
+  const normTopics = placeNormalizeTopics(topics.length ? topics : (src.placeTopics || agenda.placeTopics || []));
+  const topicSummary = normTopics.map(t => t.display).join(PLACE_OBJECT_ONTOLOGY_COPY.topicSeparator);
+  const nested = Boolean(src.parentBoardId || agenda.parentBoardId);
+  const cleanPath = placeNormText(pathLabel);
+  const memberCount = Number.isFinite(src.count) ? Math.max(0, Math.round(src.count)) : members.length;
+  const title = placeNormText(src.title || agenda.title || '') || 'Board';
+  const summaryParts = [title, kindLabel];
+  if (topicSummary) summaryParts.push(topicSummary);
+  return {
+    kind,
+    kindLabel,
+    attributeHint,
+    attributes,
+    topics: normTopics,
+    topicSummary,
+    nested,
+    pathLabel: cleanPath,
+    memberCount,
+    accessibleSummary: summaryParts.join(PLACE_OBJECT_ONTOLOGY_COPY.topicSeparator),
+  };
+}
+
+/**
+ * Desk Principle 5 invariant evaluator: physical placement or overlap with any Board
+ * region NEVER changes a card's recorded Board membership or sharing permissions.
+ * Distinguishes actual Board members from unaffiliated cards resting over a Board,
+ * and from members of another Board resting over a foreign Board.
+ */
+export function evaluateCardPlacePlacement(card, regions = [], projections = {}) {
+  const c = card && typeof card === 'object' ? card : {};
+  const cardId = placeNormText(c.id);
+  const projMap = projections instanceof Map
+    ? projections
+    : new Map(
+      (Array.isArray(projections) ? projections : Object.values(projections || {}))
+        .filter(p => p && p.id)
+        .map(p => [p.id, p]),
+    );
+  const rawOwnerId = placeNormText(c.projectionId);
+  const ownerProj = rawOwnerId ? (projMap.get(rawOwnerId) || null) : null;
+  const ownerProjectionId = rawOwnerId && (projMap.size === 0 || ownerProj) ? rawOwnerId : null;
+  const ownerBoardId = ownerProjectionId ? placeNormText(ownerProj?.boardId || c.boardId || '') || null : null;
+  const ownerTitle = ownerProjectionId ? placeNormText(ownerProj?.title || c.ownerTitle || '') : '';
+
+  const overlapping = [];
+  for (const reg of Array.isArray(regions) ? regions : []) {
+    if (!reg?.id || !placeRectsIntersect(c.rect, reg.rect)) continue;
+    overlapping.push(reg);
+  }
+  const overlappingRegionIds = overlapping.map(r => r.id);
+  const overlappingBoardIds = overlapping.map(r => r.boardId).filter(Boolean);
+
+  let state = 'free';
+  let badgeText = '';
+  let accessibleHint = '';
+  if (ownerProjectionId) {
+    const foreign = overlapping.some(r => r.id !== ownerProjectionId);
+    state = foreign ? 'member-over-foreign-board' : 'member';
+    if (foreign && ownerTitle) {
+      badgeText = `${PLACE_OBJECT_ONTOLOGY_COPY.foreignBoardPrefix} ${ownerTitle}`;
+      accessibleHint = `${PLACE_OBJECT_ONTOLOGY_COPY.foreignBoardPrefix} ${ownerTitle}`;
+    }
+  } else if (overlapping.length > 0) {
+    state = 'unaffiliated-over-board';
+    badgeText = PLACE_OBJECT_ONTOLOGY_COPY.unaffiliatedLabel;
+    accessibleHint = `${PLACE_OBJECT_ONTOLOGY_COPY.unaffiliatedLabel} · ${PLACE_OBJECT_ONTOLOGY_COPY.unaffiliatedOverBoardHint}`;
+  }
+
+  return {
+    cardId,
+    state,
+    ownerProjectionId,
+    ownerBoardId,
+    ownerTitle,
+    overlappingRegionIds,
+    overlappingBoardIds,
+    badgeText,
+    accessibleHint,
+    membershipMutated: false,
+    permissionInherited: false,
+  };
+}
+
+/**
+ * Resolve 1:N object-to-place references (ontology-bridge.md section 1.4) without
+ * duplicating the card. Only explicit links, shared file/URI references in another
+ * Board, or explicit context bindings qualify; physical proximity never creates a link.
+ */
+export function resolveCardPlaceReferences(card, { projections = {}, cards = [] } = {}) {
+  const c = card && typeof card === 'object' ? card : {};
+  const cardId = placeNormText(c.id);
+  const projList = Array.isArray(projections)
+    ? projections.filter(p => p?.id)
+    : projections instanceof Map
+      ? [...projections.values()].filter(p => p?.id)
+      : Object.values(projections || {}).filter(p => p?.id);
+  const projById = new Map(projList.map(p => [p.id, p]));
+  const projByBoardId = new Map(projList.filter(p => p.boardId).map(p => [p.boardId, p]));
+
+  const ownerProjId = placeNormText(c.projectionId) || null;
+  const ownerProj = ownerProjId ? (projById.get(ownerProjId) || null) : null;
+  const owner = ownerProj
+    ? { projectionId: ownerProj.id, boardId: ownerProj.boardId || null, title: placeNormText(ownerProj.title) || 'Board' }
+    : (ownerProjId ? { projectionId: ownerProjId, boardId: placeNormText(c.boardId) || null, title: placeNormText(c.ownerTitle) || 'Board' } : null);
+
+  const cardFile = placeNormText(c.filePath);
+  const cardUri = placeNormUri(c.browserUri);
+  const refMap = new Map(); // projectionId -> { projectionId, boardId, title, kind, viaCardIds: Set, reasons: Set }
+  const addRef = (proj, reason, viaCardId = null) => {
+    if (!proj?.id) return;
+    if (owner && (proj.id === owner.projectionId || (owner.boardId && proj.boardId && proj.boardId === owner.boardId))) return;
+    let entry = refMap.get(proj.id);
+    if (!entry) {
+      entry = {
+        projectionId: proj.id,
+        boardId: proj.boardId || null,
+        title: placeNormText(proj.title) || 'Board',
+        kind: classifyBoardPlace(proj).kind,
+        viaCardIds: new Set(),
+        reasons: new Set(),
+      };
+      refMap.set(proj.id, entry);
+    }
+    if (viaCardId) entry.viaCardIds.add(viaCardId);
+    if (reason) entry.reasons.add(reason);
+  };
+
+  // 1. Explicit referencedBoardIds / referencedProjectionIds on card
+  for (const bid of Array.isArray(c.referencedBoardIds) ? c.referencedBoardIds : []) {
+    const proj = projByBoardId.get(bid) || projById.get(bid);
+    if (proj) addRef(proj, 'explicit-ref');
+  }
+  for (const pid of Array.isArray(c.referencedProjectionIds) ? c.referencedProjectionIds : []) {
+    const proj = projById.get(pid);
+    if (proj) addRef(proj, 'explicit-ref');
+  }
+
+  // 2. Projection bindings / agenda referencedCards pointing to this card or its file/URI
+  for (const proj of projList) {
+    const bindings = [
+      ...(Array.isArray(proj.bindings) ? proj.bindings : []),
+      ...(Array.isArray(proj.source?.agenda?.contextBindings) ? proj.source.agenda.contextBindings : []),
+      ...(Array.isArray(proj.source?.agenda?.referencedCards) ? proj.source.agenda.referencedCards : []),
+    ];
+    for (const b of bindings) {
+      if (!b) continue;
+      if (typeof b === 'string') {
+        if (b === cardId || (cardFile && b === cardFile) || (cardUri && placeNormUri(b) === cardUri)) {
+          addRef(proj, 'board-binding');
+        }
+        continue;
+      }
+      const bViewId = placeNormText(b.viewId || b.cardId || b.sourceRef?.viewId || '');
+      const bPath = placeNormText(b.path || b.filePath || b.sourceRef?.path || '');
+      const bUri = placeNormUri(b.uri || b.browserUri || b.sourceRef?.uri || '');
+      if ((cardId && bViewId === cardId)
+          || (cardFile && bPath === cardFile)
+          || (cardUri && bUri === cardUri)) {
+        addRef(proj, 'board-binding');
+      }
+    }
+  }
+
+  // 3. Explicit cross-board card links and shared resource references (never proximity)
+  for (const other of Array.isArray(cards) ? cards : []) {
+    if (!other?.id || other.id === cardId) continue;
+    const otherProjId = placeNormText(other.projectionId);
+    const otherProj = otherProjId ? projById.get(otherProjId) : null;
+    if (!otherProj) continue;
+
+    const linksCard = other.memoAnchorCardId === cardId
+      || (Array.isArray(other.memoLinkIds) && other.memoLinkIds.includes(cardId))
+      || other.resultChatCardId === cardId
+      || other.evidenceSourceViewId === cardId
+      || other.evidenceChatCardId === cardId
+      || (Array.isArray(other.chatAttachedViewIds) && other.chatAttachedViewIds.includes(cardId))
+      || c.memoAnchorCardId === other.id
+      || (Array.isArray(c.memoLinkIds) && c.memoLinkIds.includes(other.id))
+      || c.resultChatCardId === other.id
+      || c.evidenceSourceViewId === other.id
+      || c.evidenceChatCardId === other.id
+      || (Array.isArray(c.chatAttachedViewIds) && c.chatAttachedViewIds.includes(other.id));
+    if (linksCard) {
+      addRef(otherProj, 'card-link', other.id);
+      continue;
+    }
+
+    if (cardFile) {
+      const otherFiles = [
+        placeNormText(other.filePath),
+        placeNormText(other.evidenceSourcePath),
+        ...(Array.isArray(other.resultFilePaths) ? other.resultFilePaths.map(placeNormText) : []),
+        ...(Array.isArray(other.chatArtifactPaths) ? other.chatArtifactPaths.map(placeNormText) : []),
+      ].filter(Boolean);
+      if (otherFiles.includes(cardFile)) {
+        addRef(otherProj, 'shared-file', other.id);
+        continue;
+      }
+    }
+
+    if (cardUri) {
+      const otherUris = [
+        placeNormUri(other.browserUri),
+        placeNormUri(other.evidenceSourceUri),
+      ].filter(Boolean);
+      if (otherUris.includes(cardUri)) {
+        addRef(otherProj, 'shared-uri', other.id);
+      }
+    }
+  }
+
+  const references = [...refMap.values()]
+    .map(item => ({
+      projectionId: item.projectionId,
+      boardId: item.boardId,
+      title: item.title,
+      kind: item.kind,
+      viaCardIds: [...item.viaCardIds].sort(),
+      reason: [...item.reasons][0] || 'explicit-ref',
+    }))
+    .sort((a, b) => a.title.localeCompare(b.title, 'ko') || a.projectionId.localeCompare(b.projectionId));
+
+  const isMultiPlace = references.length > 0;
+  let contextSummary = '';
+  let accessibleHint = '';
+  if (references.length === 1) {
+    contextSummary = `${PLACE_OBJECT_ONTOLOGY_COPY.multiPlacePrefix}${PLACE_OBJECT_ONTOLOGY_COPY.topicSeparator}${references[0].title}`;
+    accessibleHint = `${contextSummary} (${PLACE_OBJECT_ONTOLOGY_COPY.multiPlaceNoCopyHint})`;
+  } else if (references.length > 1) {
+    contextSummary = `${PLACE_OBJECT_ONTOLOGY_COPY.multiPlacePrefix} ${references.length}${PLACE_OBJECT_ONTOLOGY_COPY.multiPlaceCountSuffix}`;
+    accessibleHint = `${contextSummary}: ${references.map(r => r.title).join(', ')} (${PLACE_OBJECT_ONTOLOGY_COPY.multiPlaceNoCopyHint})`;
+  }
+
+  return {
+    cardId,
+    owner,
+    references,
+    isMultiPlace,
+    contextSummary,
+    accessibleHint,
+    copyCount: 0,
+  };
+}
+
+/**
+ * Compute lightweight Place Switcher box coordinates guaranteed to produce 0px horizontal
+ * overflow at 1280x720 and narrow viewports.
+ */
+export function computePlaceSwitcherBox({ viewportWidth = 1280, viewportHeight = 720, anchorLeft = 88, margin = 12 } = {}) {
+  const vw = Number.isFinite(viewportWidth) && viewportWidth > 0 ? Math.round(viewportWidth) : 1280;
+  const vh = Number.isFinite(viewportHeight) && viewportHeight > 0 ? Math.round(viewportHeight) : 720;
+  const pad = Math.max(8, Math.round(margin));
+  const width = Math.max(220, Math.min(340, vw - pad * 2));
+  const preferredLeft = Number.isFinite(anchorLeft) ? Math.round(anchorLeft) : pad;
+  const left = Math.max(pad, Math.min(preferredLeft, vw - width - pad));
+  const top = 64;
+  const maxHeight = Math.max(200, Math.min(440, vh - top - pad * 2));
+  const overflowX = Math.max(0, left + width - vw, -left);
+  return { left, top, width, maxHeight, overflowX };
+}
+
+/**
+ * Lightweight Place Switcher view-model (V1 Wall of Options fix):
+ * keeps visible top-level decision chunks <= 4 (header primary create, search input,
+ * scannable place list with 1 quiet row menu trigger instead of 4 icons, and collapsed
+ * more-tools toggle) and connects primary creation directly to canvas drawing.
+ */
+export function buildLightweightPlaceSwitcherModel({
+  entries = [],
+  query = '',
+  filter = 'all',
+  moreOpen = false,
+  boardDrawAvailable = true,
+  canSave = true,
+  canShare = false,
+  trashedCount = 0,
+  trashOpen = false,
+  viewportWidth = 1280,
+  viewportHeight = 720,
+  placeTopicsByBoard = null,
+} = {}) {
+  const normalizedQuery = placeNormText(query);
+  const primaryAction = boardDrawAvailable
+    ? { id: 'draw', label: PLACE_OBJECT_ONTOLOGY_COPY.switcherDrawAction, title: PLACE_OBJECT_ONTOLOGY_COPY.switcherDrawTitle, mode: 'canvas-draw' }
+    : { id: 'new', label: PLACE_OBJECT_ONTOLOGY_COPY.switcherNewAction, title: PLACE_OBJECT_ONTOLOGY_COPY.switcherNewAction, mode: 'dialog' };
+
+  const topicLookup = boardId => {
+    if (!boardId || !placeTopicsByBoard) return [];
+    if (placeTopicsByBoard instanceof Map) return placeTopicsByBoard.get(boardId)?.topics || placeTopicsByBoard.get(boardId) || [];
+    if (typeof placeTopicsByBoard === 'object') return placeTopicsByBoard[boardId]?.topics || placeTopicsByBoard[boardId] || [];
+    return [];
+  };
+
+  const rows = (Array.isArray(entries) ? entries : []).map(entry => {
+    const place = classifyBoardPlace(entry, { topics: topicLookup(entry.id) });
+    const count = Number.isFinite(entry.count) ? Math.max(0, Math.round(entry.count)) : 0;
+    const metaParts = [place.kindLabel];
+    if (entry.current) metaParts.push(PLACE_OBJECT_ONTOLOGY_COPY.switcherCurrent);
+    if (count > 0) metaParts.push(`${count}${PLACE_OBJECT_ONTOLOGY_COPY.switcherCountUnit}`);
+    if (place.topicSummary) metaParts.push(place.topicSummary);
+    return {
+      id: entry.id,
+      title: placeNormText(entry.title) || 'Board',
+      current: entry.current === true,
+      joint: entry.joint === true,
+      archived: entry.archived === true,
+      placeKind: place.kind,
+      placeKindLabel: place.kindLabel,
+      topicSummary: place.topicSummary,
+      metaText: metaParts.join(PLACE_OBJECT_ONTOLOGY_COPY.topicSeparator),
+      inlineActionCount: entry.joint ? 0 : 1,
+    };
+  });
+
+  const secondaryActions = [];
+  if (canSave) secondaryActions.push({ id: 'save', label: PLACE_OBJECT_ONTOLOGY_COPY.switcherSave });
+  secondaryActions.push({ id: 'arrange', label: PLACE_OBJECT_ONTOLOGY_COPY.switcherArrange });
+  if (canShare) secondaryActions.push({ id: 'share', label: PLACE_OBJECT_ONTOLOGY_COPY.switcherShare });
+
+  const chunks = ['header-primary', 'search', 'list', 'more-toggle'];
+  const layout = computePlaceSwitcherBox({ viewportWidth, viewportHeight });
+
+  return {
+    title: PLACE_OBJECT_ONTOLOGY_COPY.switcherTitle,
+    chunks,
+    visibleChunkCount: chunks.length,
+    maxChunks: PLACE_SWITCHER_MAX_CHUNKS,
+    primaryAction,
+    moreToggle: {
+      id: 'more',
+      label: PLACE_OBJECT_ONTOLOGY_COPY.switcherMoreLabel,
+      title: PLACE_OBJECT_ONTOLOGY_COPY.switcherMoreTitle,
+      expanded: moreOpen === true,
+    },
+    search: {
+      query: normalizedQuery,
+      placeholder: PLACE_OBJECT_ONTOLOGY_COPY.switcherSearchPlaceholder,
+      ariaLabel: PLACE_OBJECT_ONTOLOGY_COPY.switcherSearchLabel,
+    },
+    rows,
+    emptyMessage: normalizedQuery ? PLACE_OBJECT_ONTOLOGY_COPY.switcherNoMatch : PLACE_OBJECT_ONTOLOGY_COPY.switcherEmpty,
+    moreOpen: moreOpen === true,
+    filter,
+    secondaryActions,
+    trashedCount: Number.isFinite(trashedCount) ? Math.max(0, Math.round(trashedCount)) : 0,
+    trashOpen: moreOpen === true && trashOpen === true,
+    layout,
+  };
+}
+
+/**
+ * Pure keyboard navigation reducer for the lightweight Place Switcher.
+ */
+export function placeSwitcherKeyAction(key, { index = -1, count = 0, query = '', moreOpen = false, shiftKey = false, editing = false } = {}) {
+  if (editing === true) return { action: 'none' };
+  const n = Number.isInteger(count) && count > 0 ? count : 0;
+  if (key === 'ArrowDown') return n > 0 ? { action: 'focus-row', index: index < 0 ? 0 : (index + 1) % n } : { action: 'none' };
+  if (key === 'ArrowUp') return n > 0 ? { action: 'focus-row', index: index <= 0 ? n - 1 : index - 1 } : { action: 'none' };
+  if (key === 'Home') return n > 0 ? { action: 'focus-row', index: 0 } : { action: 'none' };
+  if (key === 'End') return n > 0 ? { action: 'focus-row', index: n - 1 } : { action: 'none' };
+  if (key === 'Enter' || key === ' ') return index >= 0 && index < n ? { action: 'open', index } : { action: 'none' };
+  if (key === 'Escape') {
+    if (moreOpen === true) return { action: 'close-more' };
+    if (placeNormText(query)) return { action: 'clear-query' };
+    return { action: 'close' };
+  }
+  if (key === 'F2') return index >= 0 && index < n ? { action: 'rename', index } : { action: 'none' };
+  if (key === 'Delete') return index >= 0 && index < n ? { action: 'delete', index } : { action: 'none' };
+  if (key === 'F10' && shiftKey === true) return index >= 0 && index < n ? { action: 'row-menu', index } : { action: 'none' };
+  return { action: 'none' };
+}
+// EGDESK_PLACE_OBJECT_ONTOLOGY-END

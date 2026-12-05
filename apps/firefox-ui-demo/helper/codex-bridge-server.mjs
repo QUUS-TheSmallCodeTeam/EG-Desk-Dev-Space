@@ -1694,6 +1694,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_ZOOM_CONTENT_LANDMARKS === 'on' ? { zoomContentLandmarks: true } : {}),
         // S11 (EGDESK_PROGRESSIVE_DISCLOSURE, default off): progressive disclosure of advanced tools (workspace tools, engine selector, ontology map, diagnostics/debug) behind usage milestones and a minimal Dock menu escape hatch.
         ...(process.env.EGDESK_PROGRESSIVE_DISCLOSURE === 'on' ? { progressiveDisclosure: true } : {}),
+        // W8 (EGDESK_PLACE_OBJECT_ONTOLOGY, default off): place (Board) x object (Card) visual ontology, Desk principle 5 membership clarity, 1:N object-place references, and lightweight place switcher.
+        ...(process.env.EGDESK_PLACE_OBJECT_ONTOLOGY === 'on' ? { placeObjectOntology: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
