@@ -1231,7 +1231,27 @@ export function usableArtifact(artifact) {
     && typeof artifact.target?.path === 'string' && artifact.target.path.startsWith('/')
     && artifact.relation === 'referenced' && artifact.verifiedAt != null;
 }
-export function reduceChatEvent(state, event, engineIds = [DEFAULT_CHAT_ENGINE_ID]) {
+const isLiveReadCapture = item => item?.origin === 'live-read' && typeof item.receiptId === 'string' && item.receiptId.length > 0;
+const isLiveReadPacket = item => item?.origin === 'live-read';
+function isValidServerDeliveryPacket(item) {
+  return Boolean(item && item.origin !== 'live-read'
+    && typeof item.sourceId === 'string' && item.sourceId
+    && typeof item.packetId === 'string' && item.packetId
+    && typeof item.receiptId === 'string' && item.receiptId
+    && typeof item.hash === 'string' && item.hash
+    && ['direct', 'reader'].includes(item.mode)
+    && item.coverage && typeof item.coverage === 'object'
+    && item.deliveryStatus === 'sent-to-app-server');
+}
+function pruneOrphanLiveReadPackets(run) {
+  if (!Array.isArray(run?.contextPackets) || !run.contextPackets.some(isLiveReadPacket)) return;
+  const liveCaptureIds = new Set((run.contextCaptures || []).filter(isLiveReadCapture).map(item => item.receiptId));
+  const serverSourceIds = new Set(run.contextPackets.filter(isValidServerDeliveryPacket).map(item => item.sourceId));
+  run.contextPackets = run.contextPackets.filter(item => !isLiveReadPacket(item)
+    || (typeof item.receiptId === 'string' && liveCaptureIds.has(item.receiptId) && !serverSourceIds.has(item.sourceId)));
+}
+
+export function reduceChatEvent(state, event, engineIds = [DEFAULT_CHAT_ENGINE_ID], options = null) {
   // An engine the bridge has not listed is ignored, never shown as Codex.
   const engineId = chatEventEngineId(event);
   if (event?.type !== 'chat.event' || event.v !== 2 || !engineIds.includes(engineId)) return null;
@@ -1316,7 +1336,13 @@ export function reduceChatEvent(state, event, engineIds = [DEFAULT_CHAT_ENGINE_I
     const artifacts = Array.isArray(details.artifacts) ? details.artifacts : [details.artifact || details];
     for (const artifact of artifacts) if (usableArtifact(artifact)) upsert(run.artifacts, copy(artifact));
   } else if (event.event === 'context.bound') {
+    const keepLive = options?.preserveLiveReadReceipts !== undefined ? options.preserveLiveReadReceipts === true : state?.preserveLiveReadReceipts === true;
+    const liveCaptures = keepLive ? (run.contextCaptures || []).filter(isLiveReadCapture) : [];
     run.contextCaptures = copy(details.captures || []);
+    for (const item of liveCaptures) {
+      if (!run.contextCaptures.some(x => x?.receiptId === item.receiptId)) run.contextCaptures.push(item);
+    }
+    pruneOrphanLiveReadPackets(run);
     run.contextResolver = copy(details.resolver || null);
   } else if (/^(context\.read|reader)\.(started|completed|failed)$/.test(event.event)) {
     run.contextEvents ||= [];
@@ -1399,7 +1425,7 @@ function mergeItems(existing, incoming, preferExisting) {
   }
   return result;
 }
-export function mergeChatSnapshot(state, snapshot, clientThreadId) {
+export function mergeChatSnapshot(state, snapshot, clientThreadId, options = null) {
   if (!snapshot?.conversationId) return [];
   if (snapshot.streamId && !Number.isSafeInteger(snapshot.seq)) return [];
   // A refused envelope must not advance the checkpoint and swallow valid SSE.
@@ -1443,7 +1469,9 @@ export function mergeChatSnapshot(state, snapshot, clientThreadId) {
     recordRunComputerControl(run, incoming.computerControl);
     recordRunSettings(run, { configuration: incoming.parentTurnConfiguration, profileBinding: incoming.profileBinding });
     if (!preserve) {
-      const liveReceipts = { captures: (run.contextCaptures || []).filter(item => item?.origin === 'live-read'), packets: (run.contextPackets || []).filter(item => typeof item?.packetId === 'string' && item.packetId.startsWith('live-live-')) }; // W10 live-read receipts are local; a re-received run keeps them
+      const keepLive = options?.preserveLiveReadReceipts !== undefined ? options.preserveLiveReadReceipts === true : state?.preserveLiveReadReceipts === true;
+      const liveCaptures = keepLive ? (run.contextCaptures || []).filter(isLiveReadCapture) : [];
+      const livePackets = keepLive ? (run.contextPackets || []).filter(isLiveReadPacket) : []; // W10 live-read receipts are local; a re-received run keeps them when enabled
       const localInputs = run.pendingUserInputs || [];
       for (const key of ['status', 'stopRequested', 'error', 'summary', 'plan', 'pendingApprovals', 'pendingUserInputs', 'subAgents', 'truncated', 'historyComplete', 'contextCaptures', 'contextEvents', 'briefing', 'replyOpen']) if (key in incoming) run[key] = copy(incoming[key]);
       if (incoming.engineWait) run.engineWait = copy(incoming.engineWait); else delete run.engineWait;
@@ -1471,11 +1499,15 @@ export function mergeChatSnapshot(state, snapshot, clientThreadId) {
         // CHAT-08: the bridge lists every stored version; the screen keeps one entry per outputKey.
         if (incoming.context.outputs?.length) run.outputs = publishedOutputs(incoming.context.outputs);
       }
-      for (const [key, list] of [['contextCaptures', liveReceipts.captures], ['contextPackets', liveReceipts.packets]]) {
-        if (!list.length) continue;
-        run[key] = Array.isArray(run[key]) ? run[key] : [];
-        for (const item of list) if (!run[key].some(x => x?.receiptId === item.receiptId)) run[key].push(item);
+      if (liveCaptures.length) {
+        run.contextCaptures = Array.isArray(run.contextCaptures) ? run.contextCaptures : [];
+        for (const item of liveCaptures) if (!run.contextCaptures.some(x => x?.receiptId === item.receiptId)) run.contextCaptures.push(item);
       }
+      if (livePackets.length) {
+        run.contextPackets = Array.isArray(run.contextPackets) ? run.contextPackets : [];
+        for (const item of livePackets) if (!run.contextPackets.some(x => x?.receiptId === item.receiptId)) run.contextPackets.push(item);
+      }
+      pruneOrphanLiveReadPackets(run);
       if (stream) { run.streamId = snapshot.streamId; run.seq = snapshot.seq; }
     }
     changed.push(run);

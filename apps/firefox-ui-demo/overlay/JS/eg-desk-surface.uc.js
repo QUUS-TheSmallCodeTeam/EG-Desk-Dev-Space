@@ -20723,6 +20723,91 @@
     };
   }
 
+  function canvasAnswerBriefingCardPrivateOrSensitive(card, extra = null) {
+    try {
+      if (!card || typeof card !== 'object') return true;
+      const hasActiveAttr = (node, datasetKey, attrName) => {
+        if (!node) return false;
+        if (node.dataset && Object.prototype.hasOwnProperty.call(node.dataset, datasetKey)) {
+          const val = node.dataset[datasetKey];
+          if (val !== undefined && val !== null && String(val).toLowerCase() !== 'false') return true;
+        }
+        if (typeof node.getAttribute === 'function') {
+          const val = node.getAttribute(attrName);
+          if (val !== null && val !== undefined && String(val).toLowerCase() !== 'false') return true;
+        } else if (typeof node.hasAttribute === 'function' && node.hasAttribute(attrName) === true) {
+          return true;
+        }
+        return false;
+      };
+      if (hasActiveAttr(card, 'private', 'data-private') || hasActiveAttr(card, 'sensitive', 'data-sensitive')) return true;
+      if (typeof card.querySelectorAll === 'function') {
+        const marked = [
+          ...(card.querySelectorAll('[data-private]') || []),
+          ...(card.querySelectorAll('[data-sensitive]') || []),
+        ];
+        for (const desc of marked) {
+          if (hasActiveAttr(desc, 'private', 'data-private') || hasActiveAttr(desc, 'sensitive', 'data-sensitive')) return true;
+        }
+      } else if (typeof card.querySelector === 'function') {
+        for (const desc of [card.querySelector('[data-private]'), card.querySelector('[data-sensitive]')]) {
+          if (desc && (hasActiveAttr(desc, 'private', 'data-private') || hasActiveAttr(desc, 'sensitive', 'data-sensitive'))) return true;
+        }
+      }
+      if ((typeof card._xulBrowser?.browsingContext?.originAttributes?.privateBrowsingId === 'number'
+            && card._xulBrowser.browsingContext.originAttributes.privateBrowsingId > 0)
+          || (typeof card._browserIdentity?.privateBrowsingId === 'number' && card._browserIdentity.privateBrowsingId > 0)
+          || (typeof card.privateBrowsingId === 'number' && card.privateBrowsingId > 0)
+          || card.privateBrowsing === true) {
+        return true;
+      }
+      if (card.dataset?.codexRole === 'auth'
+          || Boolean(card.id && state?.codex?.authCardEntityId && card.id === state.codex.authCardEntityId)
+          || card.authRole === true || card.loginOnly === true) {
+        return true;
+      }
+      if (card._contextUserExcluded === true
+          || card.dataset?.egdExcluded === 'true'
+          || card.userExcluded === true
+          || card.dataset?.egdLandmarkSensitive === 'true'
+          || (typeof zoomLandmarksSensitiveUrls !== 'undefined' && Boolean(card.id && zoomLandmarksSensitiveUrls?.has?.(card.id)))) {
+        return true;
+      }
+      const mod = canvasAnswerBriefingModule();
+      const flags = ['private', 'opaque', 'isPrivate', 'dataPrivate', 'sensitive', 'dataSensitive',
+        'privateBrowsing', 'authRole', 'loginOnly', 'userExcluded'];
+      for (const item of [card, card._sourceRef, card._browserState, extra]) {
+        if (!item || typeof item !== 'object') continue;
+        if (flags.some(key => item[key] === true)) return true;
+        if (typeof item.privateBrowsingId === 'number' && item.privateBrowsingId > 0) return true;
+        if (mod?.isBriefingCardPrivateOrSensitive?.(item) === true) return true;
+      }
+      const mask = typeof zoomLandmarksMaskModule === 'function'
+        ? zoomLandmarksMaskModule()
+        : (typeof ScreenshotMask !== 'undefined' ? ScreenshotMask : null);
+      const neverSuggest = state?.contextSuggestSettings?.value?.neverSuggest || [];
+      const urls = [
+        card._xulBrowser?.currentURI?.spec,
+        card._xulBrowser?.browsingContext?.currentWindowGlobal?.documentURI?.spec,
+        card._browserState?.uri,
+        card._sourceRef?.uri,
+        extra?.url,
+        extra?.uri,
+      ].filter(u => typeof u === 'string' && u.trim());
+      for (const u of urls) {
+        if (mask?.isSensitivePreviewUrl?.(u) === true) return true;
+        if (mod?.isSensitiveBriefingUrl?.(u) === true) return true;
+        if (neverSuggest.length && typeof ContextSuggestSettings !== 'undefined'
+            && typeof ContextSuggestSettings?.siteExcluded === 'function'
+            && typeof ContextSuggestSettings?.siteHostFromUrl === 'function'
+            && ContextSuggestSettings.siteExcluded(ContextSuggestSettings.siteHostFromUrl(u), neverSuggest)) {
+          return true;
+        }
+      }
+      return false;
+    } catch { return true; }
+  }
+
   function canvasAnswerBriefingCollectCards(threadId = null) {
     const layer = document?.getElementById?.('egd-canvas-layer');
     if (!layer || typeof layer.querySelectorAll !== 'function') return [];
@@ -20741,10 +20826,15 @@
         title = typeof minimapEntityTitle === 'function' ? String(minimapEntityTitle(card) || '') : '';
       } catch {}
       if (!title) {
-        title = String(card.dataset?.title || card.querySelector?.('.egd-card-title, .egd-window-title')?.textContent || card.id);
+        title = String(card._browserState?.title || card.dataset?.title || card.querySelector?.('.egd-card-title, .egd-window-title')?.textContent || card.id);
       }
       let fileView = null;
       try { fileView = card._fileView?.snapshot?.(); } catch { /* No current file identity. */ }
+      let cardEpoch = '';
+      try {
+        const roomKey = threadId && typeof browserToolRoomKeyFor === 'function' ? browserToolRoomKeyFor(threadId) : undefined;
+        cardEpoch = card._browserControls?.toolBinding?.(roomKey)?.cardEpoch || '';
+      } catch {}
       out.push({
         id: card.id,
         kind: canvasAnswerBriefingCardKind(card),
@@ -20752,13 +20842,17 @@
         profileId: card._sourceRef?.profileId || state.sourceRefs?.defaultProfileId || '',
         accountId: card._sourceRef?.accountId || '',
         fileView,
+        cardEpoch,
         matchesEpoch(epoch) {
-          try { return !!threadId && epoch === card._browserControls?.toolBinding?.(browserToolRoomKeyFor(threadId))?.cardEpoch; }
-          catch { return false; }
+          try {
+            if (!threadId || !epoch) return false;
+            const roomKey = typeof browserToolRoomKeyFor === 'function' ? browserToolRoomKeyFor(threadId) : undefined;
+            return epoch === card._browserControls?.toolBinding?.(roomKey)?.cardEpoch;
+          } catch { return false; }
         },
-        private: card.hasAttribute?.('data-private') || false,
+        private: canvasAnswerBriefingCardPrivateOrSensitive(card),
         title,
-        sourceId: card.dataset?.sourceId || card._sourceRef?.sourceId || '',
+        sourceId: card.dataset?.sourceId || card._sourceRef?.sourceId || cardEpoch || '',
         artifactId: card.dataset?.artifactId || '',
         path: fileView ? '' : card._fileRecord?.path || card._sourceRef?.path || card.dataset?.filePath || card._filePath || '',
         geometry,
@@ -21111,30 +21205,173 @@
     return res;
   }
 
-  // W10: a successful live read leaves a receipt (answer, run, card instance) that the briefing targets. Callers check the flag first; no DOM here.
+  // W10: a successful live read leaves a receipt (answer, run, card instance) that the briefing targets. Callers check the flag first; no DOM mutations here.
   function liveReadHash(snapshot) { // no hash field on the observe snapshot: a stable local digest of what was read
     let h = 2166136261; const text = JSON.stringify(snapshot ?? null);
     for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619) >>> 0;
     return `live-${h.toString(16)}`;
   }
-  function recordLiveReadReceipt(request, card, snapshot) {
+  function liveReadResolveRun(request) {
+    if (!request || typeof request.runId !== 'string' || !request.runId) return null;
+    const reqClientThreadId = typeof request.clientThreadId === 'string' && request.clientThreadId ? request.clientThreadId : '';
+    const reqConversationId = typeof request.conversationId === 'string' && request.conversationId ? request.conversationId : '';
+    if (!reqClientThreadId && !reqConversationId) return null;
+    const runs = state.codex?.chatProtocol?.runs || {};
+    const threads = Array.isArray(state.codex?.threads) ? state.codex.threads : [];
+    const matchedThread = reqClientThreadId
+      ? threads.find(t => t && (t.id === reqClientThreadId || t.clientBindingId === reqClientThreadId
+        || (typeof ChatState !== 'undefined' && typeof ChatState?.clientThreadBinding === 'function' && ChatState.clientThreadBinding(t) === reqClientThreadId)))
+      : null;
+    const matches = Object.values(runs).filter(item => {
+      if (!item || item.runId !== request.runId || !item.answerId) return false;
+      if (reqConversationId && item.conversationId !== reqConversationId) return false;
+      if (reqClientThreadId) {
+        if (typeof item.clientThreadId === 'string' && item.clientThreadId) return item.clientThreadId === reqClientThreadId;
+        if (typeof item.localThreadId === 'string' && item.localThreadId) {
+          return item.localThreadId === reqClientThreadId || Boolean(matchedThread && item.localThreadId === matchedThread.id);
+        }
+        if (matchedThread?.conversationId && item.conversationId) return item.conversationId === matchedThread.conversationId;
+        return false;
+      }
+      return true;
+    });
+    return matches.length === 1 ? matches[0] : null;
+  }
+  function recordLiveReadReceipt(request, card, snapshot, authorized = null) {
     try {
+      if (!request || !card || canvasAnswerBriefingCardPrivateOrSensitive(card, snapshot)) return null;
       const mod = canvasAnswerBriefingModule();
-      const runs = state.codex?.chatProtocol?.runs || {};
-      const run = Object.values(runs).find(item => item?.runId === request?.runId && item?.answerId);
+      const run = liveReadResolveRun(request);
       if (!mod?.buildLiveReadReceipt || !run) return null;
-      const receipt = mod.buildLiveReadReceipt({ answerId: run.answerId, runId: run.runId, conversationId: run.conversationId,
-        card: { id: request.cardId, kind: 'browser', url: card?._xulBrowser?.currentURI?.spec || card?._browserState?.uri || '', profileId: card?._sourceRef?.profileId || state.sourceRefs?.defaultProfileId || '',
-          accountId: card?._sourceRef?.accountId || '', title: card?.dataset?.title || '', sourceId: card?.dataset?.sourceId || card?._sourceRef?.sourceId || '' },
-        read: { ok: true, hash: snapshot?.hash || snapshot?.contentHash || liveReadHash(snapshot) } });
+      const roomKey = request.clientThreadId && typeof browserToolRoomKeyFor === 'function'
+        ? browserToolRoomKeyFor(request.clientThreadId) : undefined;
+      let bindingEpoch = authorized?.binding?.cardEpoch || request?.binding?.cardEpoch || request?.targetCardEpoch || '';
+      if (!bindingEpoch) {
+        try { bindingEpoch = card._browserControls?.toolBinding?.(roomKey)?.cardEpoch || card._browserControls?.toolBinding?.()?.cardEpoch || ''; }
+        catch { bindingEpoch = ''; }
+      }
+      let selectionSourceId = '';
+      if (authorized?.selectionToken && typeof browserToolUserSelections !== 'undefined' && typeof browserToolUserSelections?.get === 'function') {
+        selectionSourceId = browserToolUserSelections.get(authorized.selectionToken)?.sourceId || '';
+      }
+      if (!selectionSourceId && typeof request?.selection?.sourceId === 'string') selectionSourceId = request.selection.sourceId;
+      const sourceId = bindingEpoch || selectionSourceId || card._sourceRef?.sourceId || card.dataset?.sourceId || '';
+      let title = typeof card._browserState?.title === 'string' ? card._browserState.title.trim() : '';
+      if (!title) {
+        try { if (typeof minimapEntityTitle === 'function') title = String(minimapEntityTitle(card) || '').trim(); } catch {}
+      }
+      if (!title && typeof card.dataset?.title === 'string') title = card.dataset.title.trim();
+      if (!title && typeof snapshot?.title === 'string') title = snapshot.title.trim();
+      const url = card._xulBrowser?.currentURI?.spec || card._browserState?.uri || snapshot?.url || card._sourceRef?.uri || '';
+      const cardId = request.cardId || card.id || '';
+      const receipt = mod.buildLiveReadReceipt({
+        answerId: run.answerId,
+        runId: run.runId,
+        conversationId: run.conversationId,
+        card: {
+          id: cardId,
+          kind: 'browser',
+          url,
+          profileId: card._sourceRef?.profileId || authorized?.binding?.profileId || state.sourceRefs?.defaultProfileId || '',
+          accountId: card._sourceRef?.accountId || authorized?.binding?.accountId || '',
+          title,
+          sourceId,
+          cardEpoch: bindingEpoch,
+        },
+        read: { ok: true, hash: snapshot?.hash || snapshot?.contentHash || liveReadHash(snapshot), url: snapshot?.url || '' },
+      });
       if (!receipt) return null;
-      const details = { packetId: `live-${receipt.receiptId}`, sourceId: receipt.sourceId, receiptId: receipt.receiptId, hash: receipt.hash,
-        mode: 'direct', coverage: { live: true }, deliveryStatus: 'sent-to-app-server' };
-      if ((run.contextPackets ||= []).some(item => item?.receiptId === receipt.receiptId)) return receipt;
-      run.contextPackets.push(details);
-      (run.contextCaptures ||= []).push(receipt);
+      const captures = (run.contextCaptures ||= []);
+      const packets = (run.contextPackets ||= []);
+      const hasServerPacket = packets.some(item => item && item.origin !== 'live-read'
+        && item.sourceId === receipt.sourceId
+        && typeof item.packetId === 'string' && item.packetId
+        && typeof item.receiptId === 'string' && item.receiptId
+        && typeof item.hash === 'string' && item.hash
+        && ['direct', 'reader'].includes(item.mode)
+        && item.coverage && typeof item.coverage === 'object'
+        && item.deliveryStatus === 'sent-to-app-server');
+      const hasServerCapture = captures.some(item => item && item.origin !== 'live-read' && item.sourceId === receipt.sourceId);
+      if (hasServerPacket) {
+        const stalePktIdx = packets.findIndex(item => item?.origin === 'live-read' && item?.receiptId === receipt.receiptId);
+        if (stalePktIdx >= 0) packets.splice(stalePktIdx, 1);
+        if (hasServerCapture) return receipt;
+      }
+      const capIdx = captures.findIndex(item => item?.origin === 'live-read' && item?.receiptId === receipt.receiptId);
+      const pktIdx = packets.findIndex(item => item?.origin === 'live-read' && item?.receiptId === receipt.receiptId);
+      const maxReceipts = Number.isInteger(mod.BRIEFING_MAX_LIVE_READ_RECEIPTS) ? mod.BRIEFING_MAX_LIVE_READ_RECEIPTS : 16;
+      if (capIdx < 0) {
+        const liveCount = captures.filter(item => item?.origin === 'live-read').length;
+        if (liveCount >= maxReceipts) return null;
+      }
+      const details = {
+        packetId: `read-${receipt.receiptId}`,
+        sourceId: receipt.sourceId,
+        receiptId: receipt.receiptId,
+        hash: receipt.hash,
+        origin: 'live-read',
+        kind: receipt.kind,
+        label: receipt.label,
+        url: receipt.sourceRef?.url || '',
+        mode: 'direct',
+        coverage: { live: true },
+        deliveryStatus: 'sent-to-app-server',
+      };
+      if (capIdx >= 0) captures[capIdx] = receipt;
+      else captures.push(receipt);
+      if (!hasServerPacket) {
+        if (pktIdx >= 0) packets[pktIdx] = details;
+        else packets.push(details);
+      }
+      if (state.codex?.chatProtocol) state.codex.chatProtocol.preserveLiveReadReceipts = true;
       return receipt;
     } catch { return null; }
+  }
+  function canvasAnswerBriefingLiveReadDelivered(thread, reference, message) {
+    try {
+      if (!reference || reference.origin !== 'live-read') return false;
+      if (typeof reference.sourceId !== 'string' || !reference.sourceId
+          || reference.snapshotId !== reference.sourceId
+          || typeof reference.hash !== 'string' || !reference.hash
+          || typeof reference.receiptId !== 'string' || !reference.receiptId) return false;
+      if (!['conversationId', 'runId', 'answerId'].every(key =>
+          typeof message?.[key] === 'string' && message[key] && reference[key] === message[key])) return false;
+      const matchesCapture = cap => cap && cap.origin === 'live-read'
+        && cap.sourceId === reference.sourceId
+        && cap.snapshotId === reference.snapshotId
+        && cap.hash === reference.hash
+        && cap.receiptId === reference.receiptId;
+      const answers = Array.isArray(thread?.messages)
+        ? thread.messages.filter(row => row && row.role === 'assistant'
+          && ['conversationId', 'runId', 'answerId'].every(key => row[key] === message[key])
+          && Array.isArray(row.contextCaptures) && row.contextCaptures.filter(matchesCapture).length === 1)
+        : [];
+      if (answers.length !== 1) return false;
+      const answer = answers[0];
+      const matchesPacket = item => item && item.origin === 'live-read'
+        && item.sourceId === reference.sourceId
+        && item.receiptId === reference.receiptId
+        && item.hash === reference.hash
+        && typeof item.packetId === 'string' && item.packetId
+        && ['direct', 'reader'].includes(item.mode)
+        && item.coverage && typeof item.coverage === 'object'
+        && item.deliveryStatus === 'sent-to-app-server';
+      const answerPackets = (answer.contextPackets || []).filter(matchesPacket);
+      const uniquePacketIds = new Set(answerPackets.map(item => item.packetId));
+      if (uniquePacketIds.size !== 1) return false;
+      const packetId = [...uniquePacketIds][0];
+      const runs = state.codex?.chatProtocol?.runs;
+      if (runs && typeof runs === 'object') {
+        const key = typeof ChatState?.runKey === 'function'
+          ? ChatState.runKey(message.conversationId, message.runId)
+          : `${message.conversationId}:${message.runId}`;
+        const run = runs[key] || Object.values(runs).find(r => r && r.conversationId === message.conversationId && r.runId === message.runId);
+        if (!run) return false;
+        if (!Array.isArray(run.contextCaptures) || run.contextCaptures.filter(matchesCapture).length !== 1) return false;
+        if (!Array.isArray(run.contextPackets) || !run.contextPackets.some(item => matchesPacket(item) && item.packetId === packetId)) return false;
+      }
+      return true;
+    } catch { return false; }
   }
 
   function canvasAnswerBriefingPlaceChips(messageStack, activeThread, message, meta) {
@@ -21145,10 +21382,13 @@
       let origins;
       return mod.extractBriefingSteps({ message, cards: canvasAnswerBriefingCollectCards(activeThread?.id),
         captureOrigin(reference) {
+          if (reference?.origin === 'live-read') return null;
           origins ??= briefingInputReferences(activeThread, message);
           return origins.find(item => item.sourceId === reference.sourceId && item.hash === reference.hash)?.localSource;
         },
-        captureDelivered: reference => !!inputDeliveryProof(activeThread?.id, reference, message) });
+        captureDelivered: reference => reference?.origin === 'live-read'
+          ? canvasAnswerBriefingLiveReadDelivered(activeThread, reference, message)
+          : !!inputDeliveryProof(activeThread?.id, reference, message) });
     };
     const extracted = extract();
     if (!extracted || !extracted.steps.length) return null;
@@ -21307,6 +21547,7 @@
   function bridgeCanvasAnswerBriefingField(bridgeState) {
     const on = bridgeState?.capabilities?.canvasAnswerBriefing === true;
     canvasAnswerBriefingCap = on;
+    if ((on || canvasAnswerBriefingEverActive) && state.codex?.chatProtocol) state.codex.chatProtocol.preserveLiveReadReceipts = on;
     canvasAnswerBriefingSyncLookObserver(on);
     if (on || canvasAnswerBriefingEverActive) syncCanvasAnswerBriefingActive();
     return on || state.codex?.canvasAnswerBriefingUi !== undefined ? { canvasAnswerBriefingUi: on } : {};
@@ -21474,10 +21715,22 @@
       if (contextRun) {
         for (const pkt of Array.isArray(contextRun.contextPackets) ? contextRun.contextPackets : []) {
           if (!pkt || typeof pkt !== 'object') continue;
+          const isLiveRead = pkt.origin === 'live-read';
+          const liveCapture = isLiveRead && Array.isArray(contextRun.contextCaptures)
+            ? contextRun.contextCaptures.find(c => c?.origin === 'live-read' && c?.receiptId === pkt.receiptId)
+            : null;
+          const pktKind = isLiveRead ? (pkt.kind || liveCapture?.kind || 'browser') : 'memory';
+          const pktTitle = pkt.label || liveCapture?.label || (isLiveRead ? pkt.sourceId : (pkt.mode || pkt.sourceId));
           if (pkt.deliveryStatus === 'sent-to-app-server') {
-            attached.push({ id: pkt.packetId || pkt.sourceId, kind: 'memory', title: pkt.label || pkt.mode || pkt.sourceId, detail: pkt.mode });
+            attached.push({
+              id: pkt.packetId || pkt.sourceId,
+              kind: pktKind,
+              title: pktTitle,
+              ...(isLiveRead && (pkt.url || liveCapture?.sourceRef?.url) ? { url: pkt.url || liveCapture?.sourceRef?.url } : {}),
+              detail: isLiveRead ? 'live-read' : pkt.mode,
+            });
           } else {
-            excluded.push({ id: pkt.packetId || pkt.sourceId, kind: 'memory', title: pkt.label || pkt.sourceId, reason: 'unverifiedReceipt' });
+            excluded.push({ id: pkt.packetId || pkt.sourceId, kind: pktKind, title: pkt.label || liveCapture?.label || pkt.sourceId, reason: 'unverifiedReceipt' });
           }
         }
         for (const ev of Array.isArray(contextRun.contextEvents) ? contextRun.contextEvents : []) {
@@ -38133,7 +38386,7 @@
         const observed = { requestId, status: 'observed', snapshot,
           navigationPolicy: browserToolNavigationPolicy(request.clientThreadId), timing: browserToolTiming({ receivedAtMs }) };
         browserToolActivityEnd(activity, observed, false);
-        if (typeof canvasAnswerBriefingCap !== 'undefined' && canvasAnswerBriefingCap === true) recordLiveReadReceipt(request, card, snapshot); // EGDESK_CANVAS_ANSWER_BRIEFING (default off)
+        if (typeof canvasAnswerBriefingCap !== 'undefined' && canvasAnswerBriefingCap === true) recordLiveReadReceipt(request, card, snapshot, authorized); // EGDESK_CANVAS_ANSWER_BRIEFING (default off)
         return observed;
       }
       if (['allow-site', 'open-card', 'close-card', 'history'].includes(request.kind)) {
