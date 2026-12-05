@@ -25,7 +25,7 @@ const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const SEED = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'overlay/resources/ontology/graph.json'), 'utf8'));
 
 const BASE_COMMIT = 'e0fcbb1cc6a1865d4aa94f2a8abfb953f24d0a9f';
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = 'e59978ec172a94d3c5362a7a822670f3b7eb8737';
 
 const CSS_PATH = path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css');
 const JS_PATH = path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js');
