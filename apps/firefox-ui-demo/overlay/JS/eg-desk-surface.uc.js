@@ -16762,6 +16762,7 @@
   // unifies card working/done/interrupted/failed presence across Browser/File/Chat/Terminal/Memo cards with distinct non-primary
   // agent color slots and aria-live="polite", suppresses completion toast while keeping P3 alerts, and attaches off-screen edge cues.
   const AGENT_ONSITE_DIR_GLYPHS = Object.freeze({ left: '\u2190', right: '\u2192', top: '\u2191', bottom: '\u2193' });
+  const AGENT_ONSITE_INSET_LAYOUT = Object.freeze({ badgeOutsetPx: 30, railGapPx: 4, insetPadPx: 6 });
   let agentOnsiteCap = false;
   let agentOnsiteOne = null;
   let agentOnsiteLastRawDots = null;
@@ -16857,6 +16858,7 @@
       }),
       update: (node, payload) => {
         agentOnsiteRenderChildren(node, payload);
+        if (node?.parentNode) agentOnsiteSyncBadgeInset(node.parentNode, node);
       },
       onEdgeChange: () => {
         try { state.refreshCanvasEdgeDots?.(); } catch { /* display only */ }
@@ -16923,6 +16925,7 @@
     const ctrl = agentOnsiteController();
     if (!ctrl || !card) return false;
     const ok = ctrl.sync(card, fact, opts) === true;
+    if (ok) agentOnsiteSyncBadgeInset(card);
     if (runId) {
       if (fact?.state === AgentOn.AGENT_ONSITE_STATES.working) {
         if (ok) agentOnsiteBindCardRun(card, runId);
@@ -17027,8 +17030,11 @@
           isOn: agentOnsitePresenceOn,
           syncCard: (card, kind, input, opts) => {
             const fact = input ? AgentOn.onsiteCardFact(kind, input) : null;
-            return agentOnsiteController()?.sync(card, fact, opts) === true;
+            const synced = agentOnsiteController()?.sync(card, fact, opts) === true;
+            if (synced) agentOnsiteSyncBadgeInset(card);
+            return synced;
           },
+          syncBadgeInsets: () => agentOnsiteSyncAllBadgeInsets(),
           markInterrupted: (card, reasonText) => agentOnsiteController()?.markCardInterrupted(card, reasonText) === true,
           edgeInfo: cardId => agentOnsiteController()?.edgeInfo(cardId) || null,
           activeEdgeIds: () => agentOnsiteController()?.activeEdgeIds() || [],
@@ -17096,7 +17102,9 @@
       const prevReplies = Number(card._egdOnsiteMemoReplies ?? repliesCount);
       card._egdOnsiteMemoReplies = repliesCount;
       const completeOnClear = repliesCount > prevReplies;
-      return agentOnsiteController()?.sync(card, fact, { completeOnClear }) === true;
+      const synced = agentOnsiteController()?.sync(card, fact, { completeOnClear }) === true;
+      if (synced) agentOnsiteSyncBadgeInset(card);
+      return synced;
     } catch { return false; }
   }
   function agentOnsiteChatEvent(event, run) {
@@ -17182,6 +17190,7 @@
       for (const card of cards) {
         ctrl.markCardInterrupted(card, AgentOn.AGENT_ONSITE_TEXT.disconnected);
       }
+      agentOnsiteSyncAllBadgeInsets();
       agentOnsiteClearRunBindings();
     } catch { /* display only */ }
   }
@@ -17329,9 +17338,68 @@
       ...(extra?.compactWidth ? { compactWidth: extra.compactWidth } : {}),
     };
   }
+  function agentOnsiteSyncBadgeInset(card, badge = null, railRect = undefined) {
+    if (!agentOnsitePresenceOn() || !card || card.isConnected === false || card.hidden || card.dataset?.closeState) return false;
+    try {
+      const mark = badge
+        || card.querySelector?.(`:scope > .${AgentOn.AGENT_ONSITE_CLASS}`)
+        || [...(card.children || [])].find(child => child?.classList?.contains?.(AgentOn.AGENT_ONSITE_CLASS))
+        || null;
+      if (!mark || mark.isConnected === false || mark.hidden) return false;
+      const cardRect = typeof card.getBoundingClientRect === 'function' ? card.getBoundingClientRect() : null;
+      if (!cardRect || !(cardRect.width > 0) || !(cardRect.height > 0)) return false;
+      const rail = railRect !== undefined ? railRect : agentOnsiteReadRect('egd-desk-rail');
+      const railBottom = rail && Number.isFinite(rail.bottom) ? rail.bottom : 0;
+      const zoom = Number.isFinite(Number(state?.zoom)) && Number(state.zoom) > 0 ? Number(state.zoom) : 1;
+      const markRect = typeof mark.getBoundingClientRect === 'function' ? mark.getBoundingClientRect() : null;
+      const badgeHeightScreen = markRect && markRect.height > 0 ? markRect.height : AGENT_ONSITE_INSET_LAYOUT.badgeOutsetPx * zoom;
+      const outsetScreen = Math.max(AGENT_ONSITE_INSET_LAYOUT.badgeOutsetPx * zoom, badgeHeightScreen);
+      const minTopScreen = railBottom + AGENT_ONSITE_INSET_LAYOUT.railGapPx;
+      const clippedAbove = (cardRect.top - outsetScreen) < minTopScreen;
+      if (clippedAbove) {
+        const badgeHeightWorld = badgeHeightScreen / zoom;
+        const cardHeightWorld = cardRect.height / zoom;
+        const maxInsetWorld = Math.max(
+          AGENT_ONSITE_INSET_LAYOUT.insetPadPx,
+          Math.floor(cardHeightWorld - badgeHeightWorld - AGENT_ONSITE_INSET_LAYOUT.insetPadPx),
+        );
+        const neededInsetWorld = Math.ceil((minTopScreen - cardRect.top) / zoom);
+        const insetTopWorld = Math.min(maxInsetWorld, Math.max(AGENT_ONSITE_INSET_LAYOUT.insetPadPx, neededInsetWorld));
+        if (mark.dataset && mark.dataset.egdOnsiteInset !== 'true') mark.dataset.egdOnsiteInset = 'true';
+        const topVal = `${insetTopWorld}px`;
+        if (mark.style?.getPropertyValue?.('--egd-onsite-inset-top') !== topVal) {
+          mark.style?.setProperty?.('--egd-onsite-inset-top', topVal);
+        }
+        return true;
+      }
+      if (mark.dataset?.egdOnsiteInset !== undefined) delete mark.dataset.egdOnsiteInset;
+      mark.style?.removeProperty?.('--egd-onsite-inset-top');
+      return false;
+    } catch { return false; }
+  }
+  function agentOnsiteSyncAllBadgeInsets() {
+    if (!agentOnsitePresenceOn()) return 0;
+    try {
+      const layer = document.getElementById('egd-canvas-layer');
+      if (!layer) return 0;
+      const rail = agentOnsiteReadRect('egd-desk-rail');
+      let insetCount = 0;
+      for (const card of layer.querySelectorAll(':scope > .egd-canvas-card')) {
+        if (!card || card.isConnected === false || card.hidden || card.dataset?.closeState) continue;
+        const mark = card.querySelector?.(`:scope > .${AgentOn.AGENT_ONSITE_CLASS}`)
+          || [...(card.children || [])].find(child => child?.classList?.contains?.(AgentOn.AGENT_ONSITE_CLASS))
+          || null;
+        if (!mark) continue;
+        if (agentOnsiteSyncBadgeInset(card, mark, rail)) insetCount += 1;
+      }
+      return insetCount;
+    } catch { return 0; }
+  }
   function agentOnsiteKeepBottomEdgeBesideDock(dots) {
     agentOnsiteLastRawDots = null;
-    if (!agentOnsitePresenceOn() || !Array.isArray(dots) || !dots.length) return dots;
+    if (!agentOnsitePresenceOn()) return dots;
+    agentOnsiteSyncAllBadgeInsets();
+    if (!Array.isArray(dots) || !dots.length) return dots;
     try {
       const ctrl = agentOnsiteController();
       if (!ctrl || !dots.some(dot => dot?.type === 'view' && ctrl.edgeInfo(dot.id))) return dots;
@@ -23766,26 +23834,43 @@
         const activeW6 = head.dataset?.egdLandmarkLabelOffset === 'true' && head._egdLandmarkLabelOffset
           ? head._egdLandmarkLabelOffset : null;
         const applied = activeQuiet || activeW6 || { tx: 0, ty: 0 };
+        const hasRegionAnchor = activeQuiet
+          && Number.isFinite(activeQuiet.anchorDx)
+          && Number.isFinite(activeQuiet.anchorDy);
+        const naturalX = hasRegionAnchor
+          ? rRect.left + activeQuiet.anchorDx
+          : hRect.left - (Number(applied.tx) || 0) * zoom;
+        const naturalY = hasRegionAnchor
+          ? rRect.top + activeQuiet.anchorDy
+          : hRect.top - (Number(applied.ty) || 0) * zoom;
+        const anchorDx = hasRegionAnchor ? activeQuiet.anchorDx : (naturalX - rRect.left);
+        const anchorDy = hasRegionAnchor ? activeQuiet.anchorDy : (naturalY - rRect.top);
+        const naturalWidth = activeQuiet && Number.isFinite(activeQuiet.naturalWidth) && activeQuiet.naturalWidth > 0
+          ? Math.max(hRect.width, activeQuiet.naturalWidth)
+          : hRect.width;
+        const naturalHeight = activeQuiet && Number.isFinite(activeQuiet.naturalHeight) && activeQuiet.naturalHeight > 0
+          ? Math.max(hRect.height, activeQuiet.naturalHeight)
+          : hRect.height;
         const natural = {
-          x: hRect.left - (Number(applied.tx) || 0) * zoom,
-          y: hRect.top - (Number(applied.ty) || 0) * zoom,
+          x: naturalX,
+          y: naturalY,
           width: hRect.width,
           height: hRect.height,
         };
-        const existingPlacement = activeW6 ? {
+        const existingPlacement = !activeQuiet && activeW6 ? {
           x: natural.x + (Number(activeW6.tx) || 0) * zoom,
           y: natural.y + (Number(activeW6.ty) || 0) * zoom,
           width: natural.width,
           height: natural.height,
         } : null;
         const regRect = { x: rRect.left, y: rRect.top, width: rRect.width, height: rRect.height };
-        targets.push({ head, natural });
+        targets.push({ head, natural, anchorDx, anchorDy, naturalWidth, naturalHeight, activeQuiet });
         input.push({ id: region.id || String(input.length), rect: natural, region: regRect, existingPlacement });
       }
       for (const head of [...focusQuietTrackedHeads]) {
         if (!seenHeads.has(head)) focusViewQuietChromeResetHead(head);
       }
-      const applyPlacements = (items, list) => {
+      const applyPlacements = (items, list, allowUnoffsetRetry = false) => {
         let needsRemeasure = false;
         for (let i = 0; i < list.length; i += 1) {
           const res = list[i];
@@ -23797,11 +23882,26 @@
           } else if (res.shifted && (Math.abs(res.dx) > 0.5 || Math.abs(res.dy) > 0.5)) {
             const tx = res.dx / zoom;
             const ty = res.dy / zoom;
+            const prev = target.activeQuiet;
             focusViewQuietChromeClearW6Head(head);
-            head.dataset.egdFocusQuietLabelOffset = 'true';
-            head.style?.setProperty?.('--egd-focus-quiet-label-tx', `${tx.toFixed(2)}px`);
-            head.style?.setProperty?.('--egd-focus-quiet-label-ty', `${ty.toFixed(2)}px`);
-            head._egdFocusQuietLabelOffset = { tx, ty, dx: res.dx, dy: res.dy };
+            if (head.dataset.egdFocusQuietLabelOffset !== 'true') head.dataset.egdFocusQuietLabelOffset = 'true';
+            const sameOffset = wasOffset && prev
+              && Math.abs((Number(prev.tx) || 0) - tx) <= 0.05
+              && Math.abs((Number(prev.ty) || 0) - ty) <= 0.05;
+            if (!sameOffset) {
+              head.style?.setProperty?.('--egd-focus-quiet-label-tx', `${tx.toFixed(2)}px`);
+              head.style?.setProperty?.('--egd-focus-quiet-label-ty', `${ty.toFixed(2)}px`);
+            }
+            head._egdFocusQuietLabelOffset = {
+              tx,
+              ty,
+              dx: res.dx,
+              dy: res.dy,
+              anchorDx: target.anchorDx,
+              anchorDy: target.anchorDy,
+              naturalWidth: target.naturalWidth,
+              naturalHeight: target.naturalHeight,
+            };
             focusQuietTrackedHeads.add(head);
             if (!wasOffset) {
               const after = head.getBoundingClientRect?.();
@@ -23812,6 +23912,19 @@
                 needsRemeasure = true;
               }
             }
+          } else if ((target.activeQuiet || wasOffset)
+              && (target.naturalWidth > target.natural.width + 1 || target.naturalHeight > target.natural.height + 1)
+              && obstacles.some(obs => SurfaceState.landmarkRectOverlapPx(
+                { x: target.natural.x, y: target.natural.y, width: target.naturalWidth, height: target.naturalHeight },
+                obs,
+              ).area > 0)) {
+            if (allowUnoffsetRetry) {
+              input[i] = {
+                ...input[i],
+                rect: { x: target.natural.x, y: target.natural.y, width: target.naturalWidth, height: target.naturalHeight },
+              };
+              needsRemeasure = true;
+            }
           } else {
             focusViewQuietChromeResetHead(head);
             if (head.dataset?.egdLandmarkLabelOffset === 'true') focusViewQuietChromeClearW6Head(head);
@@ -23820,9 +23933,9 @@
         return needsRemeasure;
       };
       const resolved = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles);
-      if (applyPlacements(targets, resolved)) {
+      if (applyPlacements(targets, resolved, true)) {
         const refined = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles);
-        applyPlacements(targets, refined);
+        applyPlacements(targets, refined, false);
       }
       return true;
     } catch { return false; }
