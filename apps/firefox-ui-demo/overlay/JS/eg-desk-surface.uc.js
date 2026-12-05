@@ -16245,6 +16245,7 @@
       const on = LooseGrid?.looseGridOn(bridgeState) === true;
       if (on !== looseGridUi) {
         looseGridUi = LooseGrid.applyLooseGrid(document.documentElement, on);
+        if (typeof cameraBatchSetTileLayout === 'function') cameraBatchSetTileLayout(on ? LooseGrid : null); // EGDESK_PERF_CAMERA_BATCH
         state.refreshSemanticProjections?.();
       }
     } catch {}
@@ -25960,7 +25961,12 @@
     return {};
   }
   let cameraBatchPrepare = null;
-  const cameraBatchLevels = new WeakMap(), cameraBatchWorldFonts = new WeakMap();
+  const cameraBatchLevels = new Map(), cameraBatchWorldFonts = new WeakMap();
+  const cameraBatchPaintedLevels = new WeakMap();
+  let cameraBatchTileLayout = null;
+  function cameraBatchSetTileLayout(layout) {
+    cameraBatchTileLayout = layout;
+  }
   const cameraBatchHiddenClusters = new Set();
   function cameraBatchLevel(entry, rect, zoom, semanticFont, detailWidth, detailHeight) {
     const previous = cameraBatchLevels.get(entry) ?? entry.level;
@@ -26005,6 +26011,14 @@
   }
   function cameraBatchEnd() {
     cameraBatchMoving = false;
+    // Hand the last logical level to the normal hysteresis calculation. Discard
+    // predictions before any new camera pose, including an immediate jump.
+    for (const [entry, previous] of cameraBatchLevels) {
+      if (entry.level === previous) continue;
+      cameraBatchPaintedLevels.set(entry, entry.level);
+      entry.level = previous;
+    }
+    cameraBatchLevels.clear();
     for (const button of cameraBatchHiddenClusters) button.hidden = false;
     cameraBatchHiddenClusters.clear();
     cameraBatchLastDots = -Infinity;
@@ -26015,7 +26029,7 @@
   }
   // Follow LOD hysteresis without committing interim access or thumbnail changes.
   // Projections stay in their last committed mode until the exact render.
-  function cameraBatchPlan(entries, clusterButtons, screenRect, place, coarse, detailWidth, detailHeight) {
+  function cameraBatchPlan(entries, clusterButtons, screenRect, place, coarse, detailWidth, detailHeight, viewport) {
     const { zoom, pan } = state, width = window.innerWidth, height = window.innerHeight;
     const size = coarse ? 44 : 36, writes = [], visibility = [], centers = new Map(), items = [];
     const grouped = new Set();
@@ -26054,12 +26068,15 @@
       if (hidden) continue;
       if (marker) writes.push([proxy, x, y, size, size, r.x, r.y, zoom]);
       else {
-        const tile = typeof looseGridUi !== 'undefined' && looseGridUi ? LooseGrid.looseTileRect(r) : r;
+        const tile = cameraBatchTileLayout?.looseTileRect(r) ?? r;
         writes.push([proxy, tile.x, tile.y, tile.width, tile.height, r.x, r.y, zoom]);
       }
     }
     return () => {
-      for (const [node, hidden] of visibility) node.hidden = hidden;
+      for (const [node, hidden] of visibility) {
+        if (hidden && cameraBatchHiddenClusters.has(node) && document.activeElement === node) viewport.focus({ preventScroll: true });
+        node.hidden = hidden;
+      }
       for (const args of writes) place(...args);
     };
   }
@@ -45549,6 +45566,7 @@
         const { card, proxy } = entry;
         if (!card.isConnected) continue;
         if (!authorVisible(entry)) {
+          if (typeof cameraBatchPaintedLevels !== 'undefined' && cameraBatchPaintedLevels.has(entry)) cameraBatchPaintedLevels.delete(entry); // EGDESK_PERF_CAMERA_BATCH
           setBriefingIdentity(entry, null);
           entry.inView = false;
           entry.level = null;
@@ -45578,9 +45596,10 @@
         });
         if (typeof zoomLandmarksLevelFor === 'function') level = zoomLandmarksLevelFor(entry, level, { rect, zoom, semanticFont, fullscreen: isCardFullscreen(card), detailWidth, detailHeight }); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         if (typeof cameraBatchEnabled !== 'undefined' && cameraBatchEnabled && entry.kind === 'browser') cameraBatchWorldFonts.set(entry, measuredFont ? projectedFont / zoom : 0); // EGDESK_PERF_CAMERA_BATCH
-        if (typeof cameraBatchLevels !== 'undefined' && cameraBatchLevels.has(entry)) { // CAMERA_BATCH_BEGIN
-          level = cameraBatchLevel(entry, rect, zoom, semanticFont, detailWidth, detailHeight);
-          cameraBatchLevels.delete(entry);
+        if (typeof cameraBatchPaintedLevels !== 'undefined' && cameraBatchPaintedLevels.has(entry)) { // CAMERA_BATCH_BEGIN
+          // Compare the exact result with the actual UI, never replace that result.
+          entry.level = cameraBatchPaintedLevels.get(entry);
+          cameraBatchPaintedLevels.delete(entry);
         } // CAMERA_BATCH_END
         if (level !== entry.level) {
           const prevLevel = entry.level; // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
@@ -45729,7 +45748,7 @@
       briefingPanel?._syncBriefingSemanticMarkers?.(activeBriefingMarkers, currentBriefingTargets);
     };
     syncEntries();
-    if (typeof cameraBatchPlan === 'function') cameraBatchPrepare = () => cameraBatchPlan(entries, clusterButtons, screenRect, place, coarsePointer?.matches, detailWidth, detailHeight); // EGDESK_PERF_CAMERA_BATCH
+    if (typeof cameraBatchPlan === 'function') cameraBatchPrepare = () => cameraBatchPlan(entries, clusterButtons, screenRect, place, coarsePointer?.matches, detailWidth, detailHeight, viewport); // EGDESK_PERF_CAMERA_BATCH
     state.renderSemanticProjections = render;
     state.refreshSemanticProjections = request;
     return {
@@ -46041,10 +46060,10 @@
           bounds: { left: safe.left + 6, top: safe.top + 6, right: safe.right - 6, bottom: safe.bottom - 6 } });
         // c35: the bottom-side dots sit beside the dock, not on top of the card above it
         // u1: and no dot sits on a View (the dots of the other sides did, and a bottom dot beside a dock a View reaches)
-        const avoidCards = () => { try { dots = ViewportExtras.edgeDotsAvoidCards(dots, { viewport: { width: window.innerWidth, height: window.innerHeight },
+        const avoidBatchCards = () => { dots = ViewportExtras.edgeDotsAvoidCards(dots, { viewport: { width: window.innerWidth, height: window.innerHeight }, cards: batchRects.screen }); }; // EGDESK_PERF_CAMERA_BATCH
+        const avoidCards = batchRects ? avoidBatchCards : () => { try { dots = ViewportExtras.edgeDotsAvoidCards(dots, { viewport: { width: window.innerWidth, height: window.innerHeight },
           cards: cards.map(card => { const r = card.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }; }) }); } catch (error) { console.warn(TAG, 'edge dots could not avoid the Views:', error?.message || error); } };
         try { const dockRect = document.getElementById('egd-dock')?.getBoundingClientRect(); if (dockRect?.height > 0) dots = ViewportExtras.edgeDotsBesideDock(dots, { dock: dockRect, viewport: { width: window.innerWidth, height: window.innerHeight } }); } catch {}
-        if (batchRects) dots = ViewportExtras.edgeDotsAvoidCards(dots, { viewport: { width: window.innerWidth, height: window.innerHeight }, cards: batchRects.screen }); else // EGDESK_PERF_CAMERA_BATCH
         avoidCards();
         if (typeof agentOnsiteKeepBottomEdgeBesideDock === 'function') dots = agentOnsiteKeepBottomEdgeBesideDock(dots); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
         if (batchRects) dots = cameraBatchOnsiteDots(dots, safe, batchRects.screen, edgeDotNodes); // EGDESK_PERF_CAMERA_BATCH
