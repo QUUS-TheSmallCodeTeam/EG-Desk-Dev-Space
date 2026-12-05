@@ -789,7 +789,7 @@ test('W10 static guards: BRIDGE_COMPOSITION, bridge capability, bridgeDesignVirt
   assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes('EGDESK_CANVAS_ANSWER_BRIEFING'));
 
   const bridgeSrc = readApp('helper/codex-bridge-server.mjs');
-  assert.match(bridgeSrc, /\.\.\.\(process\.env\.EGDESK_CANVAS_ANSWER_BRIEFING === 'on' \? \{ canvasAnswerBriefing: true \} : \{\}\),/);
+  assert.match(bridgeSrc, /\.\.\.\(isDefaultOnFlag\(process\.env\.EGDESK_CANVAS_ANSWER_BRIEFING\) \? \{ canvasAnswerBriefing: true \} : \{\}\),/);
 
   const jsSrc = readApp('overlay/JS/eg-desk-surface.uc.js');
   // V9 hook scope

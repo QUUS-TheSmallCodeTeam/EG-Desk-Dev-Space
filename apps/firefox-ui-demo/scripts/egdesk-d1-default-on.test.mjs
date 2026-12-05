@@ -1,7 +1,7 @@
 // D1: default-on promotion for W1..W5 (EGDESK_DESK_REVEAL_TRANSITION, EGDESK_ONTOLOGY_HUMAN_MAP,
 // EGDESK_DESK_OBJECT_PHYSICS, EGDESK_AGENT_ONSITE_PRESENCE, EGDESK_AMBIENT_DESK_CHROME) with
 // explicit =off/0/false opt-out, W2 mapV2 coupling verification, and strict default-off preservation
-// for W7..W16 and S10 Stage-2 flags (W6, S11, S10 Stage-1 promoted in D2).
+// for W7/W8/W11/W12/W13/W16 and S10 Stage-2 flags (W6, S11, S10 Stage-1 promoted in D2; W9, W10, W14, W15 promoted in D3).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -34,13 +34,9 @@ const D1_DEFAULT_ON_FLAGS = Object.freeze([
 const MUST_STAY_DEFAULT_OFF_CAPS = Object.freeze([
   { wave: 'W7', flag: 'EGDESK_ONTOLOGY_WORLD_LOOP', cap: 'ontologyWorldLoop' },
   { wave: 'W8', flag: 'EGDESK_PLACE_OBJECT_ONTOLOGY', cap: 'placeObjectOntology' },
-  { wave: 'W9', flag: 'EGDESK_STATE_TOKEN_UNIFICATION', cap: 'stateTokenUnification' },
-  { wave: 'W10', flag: 'EGDESK_CANVAS_ANSWER_BRIEFING', cap: 'canvasAnswerBriefing' },
   { wave: 'W11', flag: 'EGDESK_UNIFIED_DEBUG_DRAWER', cap: 'unifiedDebugDrawer' },
   { wave: 'W12', flag: 'EGDESK_FIRST_RUN_CALM_ONBOARDING', cap: 'firstRunCalmOnboarding' },
   { wave: 'W13', flag: 'EGDESK_CHAT_FIRST_COMPOSER', cap: 'chatFirstComposer' },
-  { wave: 'W14', flag: 'EGDESK_FOCUS_VIEW_QUIET_CHROME', cap: 'focusViewQuietChrome' },
-  { wave: 'W15', flag: 'EGDESK_ZOOM_TILE_AND_RAIL_CRAFT', cap: 'zoomTileAndRailCraft' },
   { wave: 'W16', flag: 'EGDESK_BOARD_SWITCHER_CALM', cap: 'boardSwitcherCalm' },
 ]);
 
@@ -162,8 +158,8 @@ test('D1/W2: mapV2 coupling is on by default with W2, and both W2 and mapV2 turn
   assert.equal(mapV2Only.data.mapV2, true);
 });
 
-test('D1+D2 boundary: W7..W16 and S10 Stage-2 flags strictly remain default-off', () => {
-  // Capability-backed flags: W7..W16 must evaluate to {} on empty env and only turn on for === 'on'
+test('D1+D2+D3 boundary: W7/W8/W11/W12/W13/W16 and S10 Stage-2 flags strictly remain default-off', () => {
+  // Capability-backed flags: non-D1/D2/D3 flags must evaluate to {} on empty env and only turn on for === 'on'
   for (const { wave, flag, cap } of MUST_STAY_DEFAULT_OFF_CAPS) {
     assert.deepEqual(evalCapabilitySpread(flag, cap, {}), {}, `${wave} ${flag} must stay default-off`);
     assert.deepEqual(evalCapabilitySpread(flag, cap, { [flag]: '1' }), {}, `${wave} ${flag}=1 must stay off`);

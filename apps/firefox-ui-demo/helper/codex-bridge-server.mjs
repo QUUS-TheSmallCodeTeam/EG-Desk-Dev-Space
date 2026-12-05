@@ -138,7 +138,7 @@ import { BROWSER_STEP_FRAME_TYPE, browserStepsUiMode, createBrowserStepsChannel 
 import { windowLogRoomName, windowLogRunRoomName } from './egdesk-ontology-window-log.mjs'
 // Lane GAP (EGDESK_DESIGN_ARRANGE_GAP, default off): 'on' is 24 screen pixels, a whole number 16~48 is itself, anything else is off. Same rule as overlay/resources/EGDeskArrangeGap.sys.mjs parseArrangeGapFlag.
 const parseArrangeGapFlag = value => value === 'on' ? 24 : typeof value === 'string' && /^[1-9][0-9]$/.test(value) && Number(value) >= 16 && Number(value) <= 48 ? Number(value) : null
-// D1 (W1-W5) and D2 (W6, S11) default-on flags: enabled when unset or not explicitly 'off', '0', or 'false' (case-insensitive).
+// D1 (W1-W5), D2 (W6, S11), and D3 (W9, W10, W14, W15) default-on flags: enabled when unset or not explicitly 'off', '0', or 'false' (case-insensitive).
 const isDefaultOnFlag = value => !['off', '0', 'false'].includes(String(value ?? '').trim().toLowerCase())
 
 // Ignore prerelease variables; do not pass them on in direct bridge launches.
@@ -1762,20 +1762,20 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_ONTOLOGY_WORLD_LOOP === 'on' ? { ontologyWorldLoop: true } : {}),
         // W8 (EGDESK_PLACE_OBJECT_ONTOLOGY, default off): place (Board) x object (Card) visual ontology, Desk principle 5 membership clarity, 1:N object-place references, and lightweight place switcher.
         ...(process.env.EGDESK_PLACE_OBJECT_ONTOLOGY === 'on' ? { placeObjectOntology: true } : {}),
-        // W9 (EGDESK_STATE_TOKEN_UNIFICATION, default off): V6 accent meaning separation, V7 5-level state hierarchy (M1-M9), and object craft polish.
-        ...(process.env.EGDESK_STATE_TOKEN_UNIFICATION === 'on' ? { stateTokenUnification: true } : {}),
-        // W10 (EGDESK_CANVAS_ANSWER_BRIEFING, default off): spatial answer briefing step chips under chat answers with ephemeral canvas on-site annotations, interruptible glide, JUMPBACK return, and one-line follow-up ask.
-        ...(process.env.EGDESK_CANVAS_ANSWER_BRIEFING === 'on' ? { canvasAnswerBriefing: true } : {}),
+        // W9 (EGDESK_STATE_TOKEN_UNIFICATION, D3 default on; opt out with =off/0/false): V6 accent meaning separation, V7 5-level state hierarchy (M1-M9), and object craft polish.
+        ...(isDefaultOnFlag(process.env.EGDESK_STATE_TOKEN_UNIFICATION) ? { stateTokenUnification: true } : {}),
+        // W10 (EGDESK_CANVAS_ANSWER_BRIEFING, D3 default on; opt out with =off/0/false): spatial answer briefing step chips under chat answers with ephemeral canvas on-site annotations, interruptible glide, JUMPBACK return, and one-line follow-up ask.
+        ...(isDefaultOnFlag(process.env.EGDESK_CANVAS_ANSWER_BRIEFING) ? { canvasAnswerBriefing: true } : {}),
         // W11 (EGDESK_UNIFIED_DEBUG_DRAWER, default off): power-user unified hidden debug drawer (world/ontology debug, execution context & decision trace, engine/MCP/resources, recovery/bridge diagnostics).
         ...(process.env.EGDESK_UNIFIED_DEBUG_DRAWER === 'on' ? { unifiedDebugDrawer: true } : {}),
         // W12 (EGDESK_FIRST_RUN_CALM_ONBOARDING, default off): behavior-driven first-3-minute calm onboarding (V10 empty-state spec, P14 empty/loading/error separation, quiet one-shot milestone glow, P7 fact protection, shortcut/search natural unlock).
         ...(process.env.EGDESK_FIRST_RUN_CALM_ONBOARDING === 'on' ? { firstRunCalmOnboarding: true } : {}),
         // W13 (EGDESK_CHAT_FIRST_COMPOSER, default off): chat-first composer quieting (collapses idle manual attach/project strip behind a single trigger, auto-reveals on active items or P7 facts, and offers non-intrusive speech intent hints).
         ...(process.env.EGDESK_CHAT_FIRST_COMPOSER === 'on' ? { chatFirstComposer: true } : {}),
-        // W14 (EGDESK_FOCUS_VIEW_QUIET_CHROME, default off): hide resource rings inside focus view browser toolbar (preserving P7 warning/error/critical alerts), dismiss lingering zoom tooltips, and avoid 35% zoom board label overlaps.
-        ...(process.env.EGDESK_FOCUS_VIEW_QUIET_CHROME === 'on' ? { focusViewQuietChrome: true } : {}),
-        // W15 (EGDESK_ZOOM_TILE_AND_RAIL_CRAFT, default off): 20%/35% zoom landmark tile readability (narrow chat line, settings text spacing, 35% memo preview with sensitive guard), left-rail single-line label ellipsis, and stale pending memo distinction.
-        ...(process.env.EGDESK_ZOOM_TILE_AND_RAIL_CRAFT === 'on' ? { zoomTileAndRailCraft: true } : {}),
+        // W14 (EGDESK_FOCUS_VIEW_QUIET_CHROME, D3 default on; opt out with =off/0/false): hide resource rings inside focus view browser toolbar (preserving P7 warning/error/critical alerts), dismiss lingering zoom tooltips, and avoid 35% zoom board label overlaps.
+        ...(isDefaultOnFlag(process.env.EGDESK_FOCUS_VIEW_QUIET_CHROME) ? { focusViewQuietChrome: true } : {}),
+        // W15 (EGDESK_ZOOM_TILE_AND_RAIL_CRAFT, D3 default on; opt out with =off/0/false): 20%/35% zoom landmark tile readability (narrow chat line, settings text spacing, 35% memo preview with sensitive guard), left-rail single-line label ellipsis, and stale pending memo distinction.
+        ...(isDefaultOnFlag(process.env.EGDESK_ZOOM_TILE_AND_RAIL_CRAFT) ? { zoomTileAndRailCraft: true } : {}),
         // W16 (EGDESK_BOARD_SWITCHER_CALM, default off): the Board switcher popup keeps switch, search and new Board in view, moves save, quick arrange, share, list views and trash behind (...), reveals row actions on hover or focus, and paints on a solid token background.
         ...(process.env.EGDESK_BOARD_SWITCHER_CALM === 'on' ? { boardSwitcherCalm: true } : {}),
         // W18 (EGDESK_ACCENT_ROLE_DISCIPLINE, default off): reserve --egd-primary for selection and keyboard focus by neutralizing search popup type/current badges and pointer hover, memo ask send button fill and truncation, and topbar save button accent fill.

@@ -1,7 +1,7 @@
 // D2: default-on promotion for S11 (EGDESK_PROGRESSIVE_DISCLOSURE), W6 (EGDESK_ZOOM_CONTENT_LANDMARKS),
 // and S10 Stage-1 base engine (EGDESK_ENGINE_ANTIGRAVITY) with explicit =off/0/false opt-out,
-// strict default-off preservation for S10 Stage-2 (RESUME, MCP, MCP_LIVE) and W7..W16/W18/zoomRailCardClearance,
-// and preservation of D1 (W1..W5) default-on flags.
+// strict default-off preservation for S10 Stage-2 (RESUME, MCP, MCP_LIVE) and W7/W8/W11/W12/W13/W16/W18/zoomRailCardClearance
+// (W9, W10, W14, W15 promoted in D3), and preservation of D1 (W1..W5) default-on flags.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -42,13 +42,9 @@ const D1_CAP_DEFAULT_ON_FLAGS = Object.freeze([
 const MUST_STAY_DEFAULT_OFF_CAPS = Object.freeze([
   { wave: 'W7', flag: 'EGDESK_ONTOLOGY_WORLD_LOOP', cap: 'ontologyWorldLoop' },
   { wave: 'W8', flag: 'EGDESK_PLACE_OBJECT_ONTOLOGY', cap: 'placeObjectOntology' },
-  { wave: 'W9', flag: 'EGDESK_STATE_TOKEN_UNIFICATION', cap: 'stateTokenUnification' },
-  { wave: 'W10', flag: 'EGDESK_CANVAS_ANSWER_BRIEFING', cap: 'canvasAnswerBriefing' },
   { wave: 'W11', flag: 'EGDESK_UNIFIED_DEBUG_DRAWER', cap: 'unifiedDebugDrawer' },
   { wave: 'W12', flag: 'EGDESK_FIRST_RUN_CALM_ONBOARDING', cap: 'firstRunCalmOnboarding' },
   { wave: 'W13', flag: 'EGDESK_CHAT_FIRST_COMPOSER', cap: 'chatFirstComposer' },
-  { wave: 'W14', flag: 'EGDESK_FOCUS_VIEW_QUIET_CHROME', cap: 'focusViewQuietChrome' },
-  { wave: 'W15', flag: 'EGDESK_ZOOM_TILE_AND_RAIL_CRAFT', cap: 'zoomTileAndRailCraft' },
   { wave: 'W16', flag: 'EGDESK_BOARD_SWITCHER_CALM', cap: 'boardSwitcherCalm' },
   { wave: 'W18', flag: 'EGDESK_ACCENT_ROLE_DISCIPLINE', cap: 'accentRoleDiscipline' },
   { wave: 'W8B', flag: 'EGDESK_ZOOM_RAIL_CARD_CLEARANCE', cap: 'zoomRailCardClearance' },
@@ -168,7 +164,7 @@ test('D2: S10 Stage-1 (EGDESK_ENGINE_ANTIGRAVITY) defaults ON with =off/0/false 
   }
 });
 
-test('D2: W7..W16, W18, and zoomRailCardClearance strictly remain default-off', () => {
+test('D2+D3 boundary: W7, W8, W11, W12, W13, W16, W18, and zoomRailCardClearance strictly remain default-off', () => {
   for (const { wave, flag, cap } of MUST_STAY_DEFAULT_OFF_CAPS) {
     assert.deepEqual(evalCapabilitySpread(flag, cap, {}), {}, `${wave} ${flag} must stay default-off`);
     assert.deepEqual(evalCapabilitySpread(flag, cap, { [flag]: '1' }), {}, `${wave} ${flag}=1 must stay off`);
