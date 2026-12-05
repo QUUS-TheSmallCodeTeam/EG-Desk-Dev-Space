@@ -802,3 +802,195 @@ test('permission broker: read-only EG-Desk MCP tools allow-once only when enable
   assert.equal(deniedOff.denied, true)
   assert.equal(deniedOff.reason, 'unsupported_tool_kind')
 })
+
+test('C2 regression: idle shutdown preserves history via clientThreadId without duplicating current prompt, and uses adapter resume state instead of global process.env', async t => {
+  const dir = makeTempDir('agy-c2-cwd-')
+  const dataDir = makeTempDir('agy-c2-store-')
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(dataDir, { recursive: true, force: true })
+  })
+
+  // Enable Antigravity engine in process.env, but keep EGDESK_ENGINE_ANTIGRAVITY_RESUME unset globally!
+  const prevAgy = process.env.EGDESK_ENGINE_ANTIGRAVITY
+  const prevRes = process.env.EGDESK_ENGINE_ANTIGRAVITY_RESUME
+  process.env.EGDESK_ENGINE_ANTIGRAVITY = 'on'
+  delete process.env.EGDESK_ENGINE_ANTIGRAVITY_RESUME
+  t.after(() => {
+    if (prevAgy === undefined) delete process.env.EGDESK_ENGINE_ANTIGRAVITY
+    else process.env.EGDESK_ENGINE_ANTIGRAVITY = prevAgy
+    if (prevRes === undefined) delete process.env.EGDESK_ENGINE_ANTIGRAVITY_RESUME
+    else process.env.EGDESK_ENGINE_ANTIGRAVITY_RESUME = prevRes
+  })
+
+  const chatStore = openChatStore({ dataDir, ownerScope: 'test-c2-resume' })
+  t.after(() => chatStore.close())
+
+  // Capture only the 60_000ms idle timer manually; let short settle/RPC timers run normally.
+  const timers = new Map()
+  const setTimer = (fn, ms) => {
+    if (ms === 60_000) {
+      const token = { idle: true, fn }
+      timers.set(token, fn)
+      return token
+    }
+    return setTimeout(fn, ms)
+  }
+  const clearTimer = id => {
+    if (timers.has(id)) timers.delete(id)
+    else clearTimeout(id)
+  }
+  const fireIdleTimers = () => {
+    const entries = [...timers.entries()]
+    timers.clear()
+    for (const [, fn] of entries) fn()
+  }
+
+  const trace1 = []
+  const reg1 = new EngineRegistry({ defaultEngineId: 'codex' })
+  reg1.register(makeFakeCodex())
+  const wiring1 = createAntigravityBridgeWiring({
+    env: { EGDESK_ENGINE_ANTIGRAVITY: 'on', EGDESK_ENGINE_ANTIGRAVITY_RESUME: 'on' },
+    engineRegistry: reg1,
+    publicEngines: () => reg1.publicEngines(),
+    sendJson: () => {},
+    defaultCwd: dir,
+    probe: async () => readySnapshot(),
+    getChatStore: () => chatStore,
+    adapterOptions: {
+      resolveExecutable: () => NODE_BIN,
+      idleTimeoutMs: 60_000,
+      setTimer,
+      clearTimer,
+      clientOptions: { spawnImpl: createConfigurableStubAcp({ loadSupported: false, sessionPrefix: 'c2-s1', trace: trace1 }) },
+    },
+  })
+  t.after(() => wiring1.dispose())
+  await wiring1.refresh({ force: true })
+
+  const chat1 = new CodexChatRuntime({ engines: reg1, store: chatStore })
+  wiring1.attachChat(chat1)
+  chat1.setConnection('antigravity', true)
+
+  // Turn 1: starts thread and records clientThreadId on session.
+  const turn1 = await chat1.send({
+    clientThreadId: 'room-c2',
+    engineId: 'antigravity',
+    cwd: dir,
+    message: 'FIRST_TURN_FACT_ALPHA',
+  })
+  await waitFor(() => chat1.snapshot(turn1.conversationId).runs.find(r => r.runId === turn1.runId)?.status === 'completed')
+  assert.equal(wiring1.engine.stats().residentProcesses, 1)
+
+  // Trigger idle shutdown (process exits, session.loaded remains true).
+  fireIdleTimers()
+  await waitFor(() => wiring1.engine.stats().residentProcesses === 0)
+
+  // Turn 2: same runtime after idle exit -> must inject Turn 1 history AND NOT duplicate Turn 2 prompt.
+  const turn2 = await chat1.send({
+    clientThreadId: 'room-c2',
+    conversationId: turn1.conversationId,
+    engineId: 'antigravity',
+    cwd: dir,
+    message: 'SECOND_TURN_QUESTION_BETA',
+  })
+  await waitFor(() => chat1.snapshot(turn2.conversationId).runs.find(r => r.runId === turn2.runId)?.status === 'completed')
+
+  const prompts1 = trace1.filter(e => e.method === 'session/prompt')
+  assert.equal(prompts1.length, 2)
+  const turn2Texts = prompts1[1].blocks.filter(b => b.type === 'text').map(b => b.text)
+  assert.equal(turn2Texts.length, 2, 'Turn 2 after idle exit must prepend bounded prior summary')
+  assert.match(turn2Texts[0], /\[EG-Desk previous conversation summary/)
+  assert.match(turn2Texts[0], /FIRST_TURN_FACT_ALPHA/)
+  assert.equal(turn2Texts[0].includes('SECOND_TURN_QUESTION_BETA'), false, 'Turn 2 prompt must NOT be duplicated in prior summary')
+  assert.equal(turn2Texts[1], 'SECOND_TURN_QUESTION_BETA')
+
+  await wiring1.dispose()
+
+  // Simulate bridge restart: new registry, wiring, and chat runtime (global process.env still unset!).
+  const timers2 = new Map()
+  const setTimer2 = (fn, ms) => {
+    if (ms === 60_000) {
+      const token = { idle: true, fn }
+      timers2.set(token, fn)
+      return token
+    }
+    return setTimeout(fn, ms)
+  }
+  const clearTimer2 = id => {
+    if (timers2.has(id)) timers2.delete(id)
+    else clearTimeout(id)
+  }
+  const fireIdleTimers2 = () => {
+    const entries = [...timers2.entries()]
+    timers2.clear()
+    for (const [, fn] of entries) fn()
+  }
+
+  const trace2 = []
+  const reg2 = new EngineRegistry({ defaultEngineId: 'codex' })
+  reg2.register(makeFakeCodex())
+  const wiring2 = createAntigravityBridgeWiring({
+    env: { EGDESK_ENGINE_ANTIGRAVITY: 'on', EGDESK_ENGINE_ANTIGRAVITY_RESUME: 'on' },
+    engineRegistry: reg2,
+    publicEngines: () => reg2.publicEngines(),
+    sendJson: () => {},
+    defaultCwd: dir,
+    probe: async () => readySnapshot(),
+    getChatStore: () => chatStore,
+    adapterOptions: {
+      resolveExecutable: () => NODE_BIN,
+      idleTimeoutMs: 60_000,
+      setTimer: setTimer2,
+      clearTimer: clearTimer2,
+      clientOptions: { spawnImpl: createConfigurableStubAcp({ loadSupported: false, sessionPrefix: 'c2-s2', trace: trace2 }) },
+    },
+  })
+  t.after(() => wiring2.dispose())
+  await wiring2.refresh({ force: true })
+
+  const chat2 = new CodexChatRuntime({ engines: reg2, store: chatStore })
+  wiring2.attachChat(chat2)
+  chat2.setConnection('antigravity', true)
+
+  // Turn 3 after bridge restart (with global process.env unset): restoreThread must read adapter state, inject Turn 1-2 summary, and exclude Turn 3.
+  const turn3 = await chat2.send({
+    clientThreadId: 'room-c2',
+    conversationId: turn1.conversationId,
+    engineId: 'antigravity',
+    cwd: dir,
+    message: 'THIRD_TURN_AFTER_RESTART_GAMMA',
+  })
+  await waitFor(() => chat2.snapshot(turn3.conversationId).runs.find(r => r.runId === turn3.runId)?.status === 'completed')
+
+  // Trigger idle shutdown again after restart, then send Turn 4.
+  fireIdleTimers2()
+  await waitFor(() => wiring2.engine.stats().residentProcesses === 0)
+
+  const turn4 = await chat2.send({
+    clientThreadId: 'room-c2',
+    conversationId: turn1.conversationId,
+    engineId: 'antigravity',
+    cwd: dir,
+    message: 'FOURTH_TURN_AFTER_IDLE_DELTA',
+  })
+  await waitFor(() => chat2.snapshot(turn4.conversationId).runs.find(r => r.runId === turn4.runId)?.status === 'completed')
+
+  const prompts2 = trace2.filter(e => e.method === 'session/prompt')
+  assert.equal(prompts2.length, 2)
+
+  const turn3Texts = prompts2[0].blocks.filter(b => b.type === 'text').map(b => b.text)
+  assert.equal(turn3Texts.length, 2, 'Turn 3 after restart must inject summary via adapter resume state without global process.env')
+  assert.match(turn3Texts[0], /FIRST_TURN_FACT_ALPHA/)
+  assert.match(turn3Texts[0], /SECOND_TURN_QUESTION_BETA/)
+  assert.equal(turn3Texts[0].includes('THIRD_TURN_AFTER_RESTART_GAMMA'), false, 'Turn 3 prompt must NOT be duplicated in summary')
+  assert.equal(turn3Texts[1], 'THIRD_TURN_AFTER_RESTART_GAMMA')
+
+  const turn4Texts = prompts2[1].blocks.filter(b => b.type === 'text').map(b => b.text)
+  assert.equal(turn4Texts.length, 2, 'Turn 4 after post-restart idle exit must inject prior summary')
+  assert.match(turn4Texts[0], /FIRST_TURN_FACT_ALPHA/)
+  assert.match(turn4Texts[0], /SECOND_TURN_QUESTION_BETA/)
+  assert.match(turn4Texts[0], /THIRD_TURN_AFTER_RESTART_GAMMA/)
+  assert.equal(turn4Texts[0].includes('FOURTH_TURN_AFTER_IDLE_DELTA'), false, 'Turn 4 prompt must NOT be duplicated in summary')
+  assert.equal(turn4Texts[1], 'FOURTH_TURN_AFTER_IDLE_DELTA')
+})

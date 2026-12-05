@@ -44,7 +44,7 @@ import { DEFAULT_COMPUTER_CONTROL_POLICY, loadComputerControlOffOverrides, norma
 import { RunOutputStore } from './codex-run-outputs.mjs'
 import { claudeRpcThreadId } from './claude-engine-adapter.mjs'
 import { ANTIGRAVITY_USER_MESSAGES, antigravityRpcThreadId } from './antigravity-engine-adapter.mjs'
-import { ANTIGRAVITY_ENGINE_PROFILE_ID, isAntigravityResumeEnabled } from './antigravity-engine-auth.mjs'
+import { ANTIGRAVITY_ENGINE_PROFILE_ID } from './antigravity-engine-auth.mjs'
 import { readPriorMessagesFromStore } from './antigravity-engine-resume.mjs'
 import { CLAUDE_RATE_LIMIT_WINDOWS } from './claude-stream-translate.mjs'
 import { collectDecisionCandidates } from './egdesk-decision-candidates.mjs'
@@ -3093,7 +3093,10 @@ export class CodexChatRuntime {
       }
       await assertWorkspaceCurrent()
       assertPreparationActive()
-      const result = await engine.startThread(overrides, slot)
+      const startParams = engine.id === 'antigravity' && context.clientThreadId
+        ? { ...overrides, clientThreadId: context.clientThreadId }
+        : overrides
+      const result = await engine.startThread(startParams, slot)
       if (epoch !== this.epochOf(engine.id, slot)) throw chatError('ACCOUNT_CHANGED', 'Codex account changed', 409)
       cid = result?.thread?.id
       if (cid) this.continueSwitchedRoom(context.clientThreadId, cid) // L1 c21: a switched room's first thread on its new account
@@ -3311,10 +3314,13 @@ export class CodexChatRuntime {
       }
       turnStartAttempted = context.turnStartAttempted = true
       if (!dfLocal?.finished) this.markTurnStage(context.requestId, 'engine') // u1: the engine speaks once, after the layers above
+      const antigravityResumeOn = engine.id === 'antigravity' && engine.describe?.()?.runtime?.resume?.enabled === true
       const result = dfLocal?.finished ? { turn: { id: dfLocal.turnId, status: 'inProgress', items: [] } } : await this.startTurnWatched(engine, {
         threadId: cid,
         input: [...this.carriedInputFor(context.clientThreadId), { type: 'text', text: body.message, text_elements: [] }, ...(ask ? [ask.cue] : [])],
         clientUserMessageId: context.requestId,
+        ...(antigravityResumeOn && context.clientThreadId ? { clientThreadId: context.clientThreadId } : {}),
+        ...(antigravityResumeOn && context.localMessageId ? { excludeLocalMessageId: context.localMessageId } : {}),
         ...(bounded ? QA_TURN_OVERRIDES : {}),
         ...(ownTools && engine.id === 'codex' ? OWN_TOOLS_TURN_OVERRIDES : {}),
         ...(engineContext ? { additionalContext: engineContext } : {}),
@@ -3667,10 +3673,12 @@ export class CodexChatRuntime {
         await this.restoreClaudeContext(cid, clientThreadId, contextAuthority)
       } else if (engineId === 'antigravity') {
         const cwd = overrides.cwd || this.threadResumeCwds.get(cid) || undefined
+        const antigravityEngine = this.engineOf(cid)
+        const antigravityResumeOn = antigravityEngine?.describe?.()?.runtime?.resume?.enabled === true
         resumeOverrides = {
           ...overrides,
           ...(cwd ? { cwd } : {}),
-          ...(isAntigravityResumeEnabled() ? {
+          ...(antigravityResumeOn ? {
             ...(clientThreadId ? { clientThreadId } : {}),
             priorMessages: () => (this.store && clientThreadId
               ? readPriorMessagesFromStore(this.store, clientThreadId, { excludeLocalMessageId })
