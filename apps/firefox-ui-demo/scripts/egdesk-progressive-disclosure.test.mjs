@@ -14,7 +14,7 @@ import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const BASE_COMMIT = '3d51642d41a2bd884847376035bc9f4c20b9e00c';
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = '1b23e6920eafeba2bd28cce0fca550b1489962d1';
 
 const CSS_PATH = path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css');
 const JS_PATH = path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js');
