@@ -207,10 +207,15 @@ test('8: screen: with an inherited project the chip and its panel button are gon
   }
 })
 
-test('9: screen: the send block is the base commit\'s code, byte for byte; sendMessage only gained its one guarded first line', { skip: baseSkip }, () => {
+test('9: screen: the send block is the base commit\'s code, byte for byte; sendMessage only gained its registered guarded lines', { skip: baseSkip }, () => {
   for (const head of ['  function chatRoomProjectSendBlock(thread) {', '  function chatRequestProjectCandidates() {']) assert.equal(block(surface, head), block(baseSurface, head))
   const guard = "        if (state.codex.runProjectTalkUi === true && options.runProjectTalkDone !== true && typeof this?.runProjectTalkSend === 'function') return this.runProjectTalkSend(options);\n"
-  assert.equal(block(surface, '      async sendMessage(options = {}) {').replace(guard, ''), block(baseSurface, '      async sendMessage(options = {}) {'))
+  // S10 decides once from the submitted draft, then strips native-only fields before dispatch.
+  const plan = "        if (engineId === 'antigravity' && antigravityLiveDraft(selectedInputs, submittedDraft.briefingInputs.length)) token.antigravityLiveSend = true;\n", finish = "          if (token.antigravityLiveSend === true) omitAntigravityLiveContext(chatRequest);\n"
+  const send = block(surface, '      async sendMessage(options = {}) {')
+  assert.ok(send.includes("        const selectedInputs = submittedDraft.inputSources;\n" + plan))
+  assert.ok(send.includes(finish + "          receiptWatch = createAcceptedReceiptWatch(activeThread.id"))
+  assert.equal(send.replace(guard, '').replace(plan, '').replace(finish, ''), block(baseSurface, '      async sendMessage(options = {}) {'))
   assert.equal(surface.split('실행 프로젝트 확인 필요').length, baseSurface.split('실행 프로젝트 확인 필요').length)
   // the new screen state is read only behind the capability
   assert.equal(surface.split('runProjectTalkUi === true').length - 1, 4); assert.equal(baseSurface.includes('runProjectTalk'), false)

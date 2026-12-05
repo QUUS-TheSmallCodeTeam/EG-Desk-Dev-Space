@@ -239,11 +239,21 @@ test('off-identity: without the section and the three call lines the touched fun
   const baseJs = gitFile(BASE_COMMIT, JS_REL), baseCss = gitFile(BASE_COMMIT, CSS_REL);
   if (baseJs == null || baseCss == null) return t.skip('the base commit is not in this checkout');
   assert.equal(baseJs.includes('glideBegin') || baseCss.includes('egd-glide'), false, 'the base has none of it');
+  // Physics queues relation painting after group frames on arrange, history and keyboard moves.
+  const physics = "      if (typeof deskPhysicsScheduleRelations === 'function') deskPhysicsScheduleRelations(); // EGDESK_DESK_OBJECT_PHYSICS (default off)\n";
+  const withoutPhysics = body => {
+    assert.ok(body.includes('      scheduleGroupFrames();\n' + physics));
+    return body.replace(physics, '');
+  };
   for (const [name, [start, endMark]] of Object.entries(SITES)) {
-    assert.equal(cutOf(js, start, endMark).replace(HOOKS[name], ''), cutOf(baseJs, start, endMark), name);
+    const body = cutOf(js, start, endMark).replace(HOOKS[name], '');
+    assert.equal(name === 'move' ? body : withoutPhysics(body), cutOf(baseJs, start, endMark), name);
   }
   for (const [start, endMark] of [['  function applyPersistentEntityGeometry(entity, geometry = {}) {', '\n  function '], ['  function prefersReducedMotion() {', '\n  function '],
-    ['    const applyGestureSnap = () => {', '    // --- undo / redo']]) assert.equal(cutOf(js, start, endMark), cutOf(baseJs, start, endMark), start);
+    ['    const applyGestureSnap = () => {', '    // --- undo / redo']]) {
+    const body = cutOf(js, start, endMark);
+    assert.equal(start.includes('applyGestureSnap') ? withoutPhysics(body) : body, cutOf(baseJs, start, endMark), start);
+  }
   // The section stands alone on its own lines: taking it out leaves the lines around it as they were.
   assert.ok(js.slice(0, jsFrom).endsWith('\n'));
   assert.ok(baseJs.includes(js.slice(jsTo + JS_END.length, jsTo + JS_END.length + 200)), 'the text after the section is the base text');
