@@ -2683,3 +2683,210 @@ export function resolveFocusQuietBoardLabelPlacements(
   return results;
 }
 // EGDESK_FOCUS_VIEW_QUIET_CHROME-END
+
+// EGDESK_ZOOM_RAIL_CARD_CLEARANCE-BEGIN (default off): at zoomed-out levels (e.g. 35%),
+// detects overlap between the left rail (#egd-preset-bag) and left-side cards (both detail
+// cards and landmark proxies) and computes a visual-only rail yield state without ever
+// changing stored card coordinates (Desk Principle 4). Restores immediately on hover,
+// focus, drag, or open menu. Pure rules only.
+export const ZOOM_RAIL_CARD_CLEARANCE_FLAG = 'EGDESK_ZOOM_RAIL_CARD_CLEARANCE';
+export const ZOOM_RAIL_CARD_CLEARANCE_ROOT_CLASS = 'egd-zoom-rail-card-clearance';
+export const ZOOM_RAIL_CARD_CLEARANCE_ROOT_ATTR = 'data-egd-zoom-rail-clearance';
+export const ZOOM_RAIL_CARD_CLEARANCE_RAIL_ATTR = 'data-egd-zoom-rail-yield';
+export const ZOOM_RAIL_CARD_CLEARANCE_DEFAULTS = Object.freeze({
+  maxZoom: 0.75,
+  padPx: 6,
+  minOverlapPx: 2,
+  minVisibleEdgePx: 14,
+  minShiftPx: 24,
+});
+
+export function zoomRailCardClearanceEnabled(bridgeState) {
+  return bridgeState?.capabilities?.zoomRailCardClearance === true;
+}
+
+export function normalizeZoomRailRect(rect) {
+  if (!rect || typeof rect !== 'object') return null;
+  const left = Number.isFinite(rect.left) ? rect.left : (Number.isFinite(rect.x) ? rect.x : NaN);
+  const top = Number.isFinite(rect.top) ? rect.top : (Number.isFinite(rect.y) ? rect.y : NaN);
+  const width = Number.isFinite(rect.width)
+    ? rect.width
+    : (Number.isFinite(rect.right) && Number.isFinite(left) ? rect.right - left : NaN);
+  const height = Number.isFinite(rect.height)
+    ? rect.height
+    : (Number.isFinite(rect.bottom) && Number.isFinite(top) ? rect.bottom - top : NaN);
+  if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(width) || !Number.isFinite(height)) {
+    return null;
+  }
+  if (!(width > 0 && height > 0)) return null;
+  return {
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+  };
+}
+
+export function computeZoomRailCardOverlap(
+  railRect,
+  cardRects = [],
+  {
+    padPx = ZOOM_RAIL_CARD_CLEARANCE_DEFAULTS.padPx,
+    minOverlapPx = ZOOM_RAIL_CARD_CLEARANCE_DEFAULTS.minOverlapPx,
+  } = {},
+) {
+  const rail = normalizeZoomRailRect(railRect);
+  const safePad = Number.isFinite(padPx) && padPx >= 0 ? padPx : ZOOM_RAIL_CARD_CLEARANCE_DEFAULTS.padPx;
+  const safeMin = Number.isFinite(minOverlapPx) && minOverlapPx > 0 ? minOverlapPx : ZOOM_RAIL_CARD_CLEARANCE_DEFAULTS.minOverlapPx;
+  if (!rail || !Array.isArray(cardRects) || cardRects.length === 0) {
+    return {
+      overlapped: false,
+      overlapCount: 0,
+      directOverlapCount: 0,
+      overlappingCardIds: [],
+      maxOverlapWidthPx: 0,
+      maxOverlapAreaPx: 0,
+      minCardLeft: null,
+    };
+  }
+  const overlappingCardIds = [];
+  let directOverlapCount = 0;
+  let maxOverlapWidthPx = 0;
+  let maxOverlapAreaPx = 0;
+  let minCardLeft = null;
+
+  for (let i = 0; i < cardRects.length; i += 1) {
+    const raw = cardRects[i];
+    const card = normalizeZoomRailRect(raw?.rect || raw);
+    if (!card) continue;
+    const overlapW = Math.min(rail.right + safePad, card.right) - Math.max(rail.left, card.left);
+    const overlapH = Math.min(rail.bottom + safePad, card.bottom) - Math.max(rail.top - safePad, card.top);
+    if (overlapW >= safeMin && overlapH >= safeMin) {
+      const id = raw?.id != null && String(raw.id).trim() !== '' ? String(raw.id) : `card-${i}`;
+      overlappingCardIds.push(id);
+      const area = overlapW * overlapH;
+      if (overlapW > maxOverlapWidthPx) maxOverlapWidthPx = overlapW;
+      if (area > maxOverlapAreaPx) maxOverlapAreaPx = area;
+      if (minCardLeft === null || card.left < minCardLeft) minCardLeft = card.left;
+      const directW = Math.min(rail.right, card.right) - Math.max(rail.left, card.left);
+      const directH = Math.min(rail.bottom, card.bottom) - Math.max(rail.top, card.top);
+      if (directW > 0 && directH > 0) directOverlapCount += 1;
+    }
+  }
+
+  return {
+    overlapped: overlappingCardIds.length > 0,
+    overlapCount: overlappingCardIds.length,
+    directOverlapCount,
+    overlappingCardIds,
+    maxOverlapWidthPx: Math.round(maxOverlapWidthPx * 100) / 100,
+    maxOverlapAreaPx: Math.round(maxOverlapAreaPx * 100) / 100,
+    minCardLeft,
+  };
+}
+
+export function computeZoomRailCardClearanceState({
+  zoom,
+  railRect,
+  cardRects = [],
+  hovered = false,
+  focused = false,
+  dragging = false,
+  menuOpen = false,
+  fullscreen = false,
+  focusMode = false,
+  config = {},
+} = {}) {
+  const maxZoom = Number.isFinite(config?.maxZoom) && config.maxZoom > 0
+    ? config.maxZoom : ZOOM_RAIL_CARD_CLEARANCE_DEFAULTS.maxZoom;
+  const padPx = Number.isFinite(config?.padPx) && config.padPx >= 0
+    ? config.padPx : ZOOM_RAIL_CARD_CLEARANCE_DEFAULTS.padPx;
+  const minOverlapPx = Number.isFinite(config?.minOverlapPx) && config.minOverlapPx > 0
+    ? config.minOverlapPx : ZOOM_RAIL_CARD_CLEARANCE_DEFAULTS.minOverlapPx;
+  const minVisibleEdgePx = Number.isFinite(config?.minVisibleEdgePx) && config.minVisibleEdgePx >= 0
+    ? config.minVisibleEdgePx : ZOOM_RAIL_CARD_CLEARANCE_DEFAULTS.minVisibleEdgePx;
+  const minShiftPx = Number.isFinite(config?.minShiftPx) && config.minShiftPx >= 0
+    ? config.minShiftPx : ZOOM_RAIL_CARD_CLEARANCE_DEFAULTS.minShiftPx;
+
+  const empty = (active, state, reason, extra = {}) => ({
+    active,
+    overlapped: false,
+    yielded: false,
+    state,
+    reason,
+    shiftX: 0,
+    effectiveRailRight: null,
+    clearedFully: true,
+    overlappingCardIds: [],
+    overlapCount: 0,
+    directOverlapCount: 0,
+    maxOverlapWidthPx: 0,
+    ...extra,
+  });
+
+  if (fullscreen || focusMode) return empty(false, 'none', 'fullscreen');
+  if (!Number.isFinite(zoom) || zoom <= 0 || zoom > maxZoom) return empty(false, 'none', 'disabled-zoom');
+
+  const rail = normalizeZoomRailRect(railRect);
+  if (!rail) return empty(true, 'none', 'no-rail');
+
+  const overlap = computeZoomRailCardOverlap(rail, cardRects, { padPx, minOverlapPx });
+  if (!overlap.overlapped) {
+    return empty(true, 'clear', 'no-overlap', { effectiveRailRight: rail.right, clearedFully: true });
+  }
+
+  const restoreReason = menuOpen
+    ? 'menu-open'
+    : dragging
+      ? 'drag'
+      : focused
+        ? 'focus'
+        : hovered
+          ? 'hover'
+          : null;
+  if (restoreReason) {
+    return {
+      active: true,
+      overlapped: true,
+      yielded: false,
+      state: 'restored',
+      reason: restoreReason,
+      shiftX: 0,
+      effectiveRailRight: rail.right,
+      clearedFully: false,
+      overlappingCardIds: overlap.overlappingCardIds,
+      overlapCount: overlap.overlapCount,
+      directOverlapCount: overlap.directOverlapCount,
+      maxOverlapWidthPx: overlap.maxOverlapWidthPx,
+    };
+  }
+
+  const maxRetreat = Math.max(0, Math.round((rail.left + rail.width) - minVisibleEdgePx));
+  const neededRetreat = overlap.minCardLeft !== null
+    ? Math.ceil((rail.right + padPx) - overlap.minCardLeft)
+    : maxRetreat;
+  const retreat = maxRetreat > 0
+    ? Math.max(Math.min(minShiftPx, maxRetreat), Math.min(maxRetreat, Math.max(0, neededRetreat)))
+    : 0;
+  const shiftX = retreat > 0 ? -retreat : 0;
+  const effectiveRailRight = rail.right + shiftX;
+  const clearedFully = overlap.minCardLeft === null || overlap.minCardLeft >= effectiveRailRight;
+
+  return {
+    active: true,
+    overlapped: true,
+    yielded: true,
+    state: 'yield',
+    reason: 'overlap-yield',
+    shiftX,
+    effectiveRailRight,
+    clearedFully,
+    overlappingCardIds: overlap.overlappingCardIds,
+    overlapCount: overlap.overlapCount,
+    directOverlapCount: overlap.directOverlapCount,
+    maxOverlapWidthPx: overlap.maxOverlapWidthPx,
+  };
+}
+// EGDESK_ZOOM_RAIL_CARD_CLEARANCE-END

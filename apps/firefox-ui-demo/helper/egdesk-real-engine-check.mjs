@@ -123,6 +123,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_FOCUS_VIEW_QUIET_CHROME', // W14: hide focus-view browser toolbar resource rings (with P7 warning/error/critical exception), dismiss lingering zoom tooltips, and avoid 35% zoom board label overlaps (screen only), default off
            'EGDESK_ZOOM_TILE_AND_RAIL_CRAFT', // W15: 20%/35% zoom tile readability, left-rail single-line ellipsis, and stale pending memo distinction (screen only), default off
            'EGDESK_BOARD_SWITCHER_CALM', // W16: Board switcher popup calm (switch, search and new Board in view; save, arrange, share, list views, trash behind (...); row actions on hover or focus; solid token background; screen only), default off
+           'EGDESK_ZOOM_RAIL_CARD_CLEARANCE', // zoom-out left rail (#egd-preset-bag) visual yield when overlapping left-side cards or landmark proxies without changing stored card coordinates (screen only), default off
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)
            'EGDESK_ONTOLOGY_SEED_SCOPE', // round l (L100): first-import seed scope for the ontology store (system = no work subjects), read only at bridge start, default whole seed
            'EGDESK_MEMBRAIN_CREATE', // round l (L101): MemBrain creates subjects and snapshots from a conversation; lives in the bridge's ontology job like the flag above, default off

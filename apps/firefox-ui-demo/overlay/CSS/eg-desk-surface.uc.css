@@ -16931,6 +16931,69 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-FLAG-END EGDESK_BOARD_SWITCHER_CALM */
 
+/* EGD-FLAG-BEGIN EGDESK_ZOOM_RAIL_CARD_CLEARANCE */
+/* Flag EGDESK_ZOOM_RAIL_CARD_CLEARANCE (root class egd-zoom-rail-card-clearance, default off):
+   At zoomed-out views (e.g. 35%), visually yields #egd-preset-bag when it overlaps left-side
+   cards or landmark proxies without mutating stored card coordinates (Desk Principle 4), and
+   restores immediately on hover, focus, drag, or open menu. Pre-look tokens only: zero color
+   literals, zero literal opacity values, zero backdrop-filter, complete reduced-motion pair. */
+:root.egd-zoom-rail-card-clearance {
+  --egd-zoom-rail-dur-yield: 160ms;
+  --egd-zoom-rail-dur-wake: 120ms;
+  --egd-zoom-rail-ease: cubic-bezier(.2, .8, .2, 1);
+  --egd-zoom-rail-alpha-full: 1;
+  --egd-zoom-rail-alpha-yield: 0.32;
+  --egd-zoom-rail-alpha-yield-more-contrast: 0.88;
+  --egd-zoom-rail-alpha-yield-forced: 1;
+  --egd-zoom-rail-scale-yield: 0.94;
+  --egd-zoom-rail-scale-full: 1;
+  --egd-zoom-rail-shift-x: 0px;
+}
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag {
+  transform-origin: left center;
+  transition: transform var(--egd-zoom-rail-dur-wake) var(--egd-zoom-rail-ease),
+              opacity var(--egd-zoom-rail-dur-wake) var(--egd-zoom-rail-ease);
+}
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:not(:hover, :focus-within, :has([aria-expanded="true"])) {
+  transform: translateX(var(--egd-zoom-rail-shift-x, 0px)) scale(var(--egd-zoom-rail-scale-yield));
+  opacity: var(--egd-zoom-rail-alpha-yield);
+  box-shadow: var(--egd-chrome-shadow);
+  transition: transform var(--egd-zoom-rail-dur-yield) var(--egd-zoom-rail-ease),
+              opacity var(--egd-zoom-rail-dur-yield) var(--egd-zoom-rail-ease);
+}
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:is(:hover, :focus-within, :has([aria-expanded="true"])),
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="restored"] {
+  transform: translateX(0px) scale(var(--egd-zoom-rail-scale-full));
+  opacity: var(--egd-zoom-rail-alpha-full);
+  transition: transform var(--egd-zoom-rail-dur-wake) var(--egd-zoom-rail-ease),
+              opacity var(--egd-zoom-rail-dur-wake) var(--egd-zoom-rail-ease);
+}
+@media (prefers-contrast: more) {
+  :root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"] {
+    --egd-zoom-rail-alpha-yield: var(--egd-zoom-rail-alpha-yield-more-contrast);
+  }
+}
+@media (forced-colors: active) {
+  :root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"] {
+    --egd-zoom-rail-alpha-yield: var(--egd-zoom-rail-alpha-yield-forced);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag,
+  :root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:not(:hover, :focus-within, :has([aria-expanded="true"])),
+  :root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:is(:hover, :focus-within, :has([aria-expanded="true"])),
+  :root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="restored"] {
+    transition: none;
+  }
+}
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"][data-egd-motion="reduce"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag,
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"][data-egd-motion="reduce"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:not(:hover, :focus-within, :has([aria-expanded="true"])),
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"][data-egd-motion="reduce"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:is(:hover, :focus-within, :has([aria-expanded="true"])),
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"][data-egd-motion="reduce"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="restored"] {
+  transition: none;
+}
+/* EGD-FLAG-END EGDESK_ZOOM_RAIL_CARD_CLEARANCE */
+
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
    over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is
