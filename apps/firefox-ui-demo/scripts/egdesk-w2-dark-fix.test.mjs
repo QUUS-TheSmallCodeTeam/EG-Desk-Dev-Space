@@ -821,9 +821,7 @@ test('W4 top edge indicator: clears Ontology card top border in f4-dark-ontology
     avoidTop: [rail],
     avoidCards: [fullCoverCard],
   });
-  const lastResortRect = AgentOn.onsiteEdgeDotRect(lastResort[0], { width: 135.9, height: 22 }, true);
-  assert.equal(AgentOn.edgeRectsOverlapArea(lastResortRect, rail), 0, 'full-viewport last resort stays clear of top rail');
-  assert.ok(lastResortRect.top >= rail.bottom && lastResortRect.top <= rail.bottom + 2, 'full-viewport last resort tucks cleanly below top rail');
+  assert.deepEqual(lastResort, [], 'full-cover card leaves no room for a pill clear of both the rail and the card');
 
   // 5) Simultaneous F2B #2/#3 preservation (bottom dock + regular dots on all sides + Ontology card)
   const combined = [

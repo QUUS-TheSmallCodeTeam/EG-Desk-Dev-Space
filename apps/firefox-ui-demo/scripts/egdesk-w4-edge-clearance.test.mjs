@@ -649,6 +649,16 @@ test('Surface DOM refinement: agentOnsiteVisibleCardRects (outline + corner badg
   assert.ok(hcRect.right <= 1280 - 8);
   assert.deepEqual(hcCard.writes, []);
 
+  // A slot accepted before measurement can disappear during refinement.
+  layer.children = [ontologyCard];
+  assert.equal(api.agentOnsiteKeepBottomEdgeBesideDock(rawDots).length, 1);
+  ontologyCard.getBoundingClientRect = () => ({ left: 0, top: 60, right: 1280, bottom: 720, width: 1280, height: 660 });
+  let removed = 0;
+  dotNode.remove = () => { removed++; };
+  api.agentOnsiteRefineEdgeDotLayout(nodes);
+  assert.equal(removed, 1);
+  assert.equal(nodes.has(rawDots[0].key), false);
+
   // 3. Flag OFF: returns exact input reference and does zero writes
   Object.assign(state.codex, api.bridgeAgentOnsitePresenceField({ capabilities: {} }));
   assert.equal(api.agentOnsitePresenceOn(), false);
@@ -798,4 +808,19 @@ test('W4-edge-clearance off-path byte-identity (git show 1d3dc036 vs pinned impl
   };
 
   assert.equal(await runOff(candDir), await runOff(baseDir), 'flag-off runtime matches B byte-for-byte');
+});
+
+for (const gap of [19, 8, 0]) test('W4 full-width card and rail with ' + gap + 'px clearance', () => {
+  const viewport = { width: 640, height: 400 };
+  const rail = { left: 0, top: 0, right: 640, bottom: 52 };
+  const card = { left: 0, top: 52 + gap, right: 640, bottom: 400 };
+  const raw = { key: 'view:pill', id: 'pill', type: 'view', side: 'top', x: 320, y: 54 };
+  const size = { width: 136, height: 22 };
+  const dots = AgentOn.layoutOnsiteEdgeDots([raw], { viewport, isOnsite: () => true, measure: () => size, avoidTop: [rail], avoidCards: [card] });
+  for (const dot of dots) {
+    const r = AgentOn.onsiteEdgeDotRect(dot, size, true);
+    assert.equal(AgentOn.edgeRectsOverlapArea(r, card), 0);
+    assert.ok(r.top >= rail.bottom + 1);
+  }
+  assert.equal(dots.length, gap === 19 ? 1 : 0);
 });

@@ -10827,6 +10827,7 @@
 
   function agendaListEntries(options = {}) {
     const store = coerceAgendaStore();
+    const batch = typeof placeOntologyListBatch === 'function' ? placeOntologyListBatch(store, options.placeBatch) : null;
     const filter = options.filter ?? state.agenda.switcherFilter ?? 'all';
     const query = options.query ?? state.agenda.switcherQuery ?? '';
     const ids = new Set([
@@ -10864,9 +10865,9 @@
         ...(state.codex?.boardDrawUi === true ? { parentBoardId: snapshot?.agenda?.parentBoardId
           || Object.values(state.boards.projections).find(item => item?.boardId === id)?.source?.agenda?.parentBoardId || null } : {}),
       };
-    }).concat(typeof jointDesk !== 'undefined' && jointDesk ? jointDesk.rows() : []).filter((entry) => (
+    }).concat(typeof jointDesk !== 'undefined' && jointDesk ? jointDesk.rows() : []).filter((entry, index, rows) => (
+      (!batch || placeOntologyCollectEntry(batch, entry, rows)) &&
       agendaEntryMatchesFilter(entry, filter) && agendaEntryMatchesQuery(entry, query)
-      && (typeof placeOntologyAllowsBoardEntry === 'function' ? placeOntologyAllowsBoardEntry(entry) : true) // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
     )).sort((a, b) => {
       if (a.current) return -1;
       if (b.current) return 1;
@@ -10876,10 +10877,12 @@
 
   function agendaFilterCounts() {
     return {
-      all: agendaListEntries({ filter: 'all', query: '' }).length,
-      recent: agendaListEntries({ filter: 'recent', query: '' }).length,
-      closed: agendaListEntries({ filter: 'closed', query: '' }).length,
-      archived: agendaListEntries({ filter: 'archived', query: '' }).length,
+      ...(typeof placeObjectOntologyOn === 'function' && placeObjectOntologyOn() && state.codex?.boardDrawUi !== true ? placeOntologyListCounts() : {
+        all: agendaListEntries({ filter: 'all', query: '' }).length,
+        recent: agendaListEntries({ filter: 'recent', query: '' }).length,
+        closed: agendaListEntries({ filter: 'closed', query: '' }).length,
+        archived: agendaListEntries({ filter: 'archived', query: '' }).length,
+      }),
     };
   }
 
@@ -17342,6 +17345,14 @@
           compactWidth: maxCompactW,
         }));
       }
+      if (refined.length < rawDots.length) {
+        const visible = new Set(refined.map(dot => dot.key));
+        for (const dot of rawDots) {
+          if (visible.has(dot.key)) continue;
+          edgeDotNodes.get(dot.key)?.remove();
+          edgeDotNodes.delete(dot.key);
+        }
+      }
       for (const dot of refined) {
         const node = edgeDotNodes.get(dot.key);
         if (!node) continue;
@@ -19958,55 +19969,54 @@
     };
   }
 
-  function placeOntologyResolveParentBoardId(boardId, entry = null, store = null) {
-    if (!boardId) return null;
-    if (typeof entry?.parentBoardId === 'string' && entry.parentBoardId) return entry.parentBoardId;
-    const saved = store?.agendas?.[boardId]?.agenda?.parentBoardId;
-    if (typeof saved === 'string' && saved) return saved;
-    const open = Object.values(state.boards?.projections || {}).find(item => item?.boardId === boardId)?.source?.agenda?.parentBoardId;
-    return typeof open === 'string' && open ? open : null;
+  function placeOntologyListCounts() {
+    const placeBatch = {};
+    agendaListEntries({ placeBatch });
+    return placeBatch.counts;
   }
 
-  function placeOntologyIsNestedUnderLiveParent(entry, list = null, storeOverride = null) {
-    if (!entry?.id || entry.joint === true || entry.current === true) return false;
-    const store = storeOverride || (typeof coerceAgendaStore === 'function' ? coerceAgendaStore() : null);
-    const byId = new Map((Array.isArray(list) ? list : []).filter(item => item?.id).map(item => [item.id, item]));
-    const isLiveBoard = id => {
-      if (!id) return false;
-      const meta = store?.meta?.[id];
-      if (meta && typeof BoardLifecycle?.isBoardTrashed === 'function' && BoardLifecycle.isBoardTrashed(meta)) return false;
-      if (store?.agendas?.[id] || meta) return true;
-      if (Object.values(state.boards?.projections || {}).some(item => item?.boardId === id)) return true;
-      return byId.has(id);
-    };
-    const seen = new Set([entry.id]);
-    let cursor = placeOntologyResolveParentBoardId(entry.id, entry, store);
-    if (!cursor || !isLiveBoard(cursor) || seen.has(cursor)) return false;
-    while (cursor) {
-      if (seen.has(cursor)) return false;
-      seen.add(cursor);
-      const next = placeOntologyResolveParentBoardId(cursor, byId.get(cursor) || null, store);
-      if (!next || !isLiveBoard(next)) return true;
-      cursor = next;
+  function placeOntologyListBatch(store, requested) {
+    if (!placeObjectOntologyOn() || state.codex?.boardDrawUi === true) return null;
+    const batch = requested || {};
+    batch.store = store;
+    if (requested) batch.counts = { all: 0, recent: 0, closed: 0, archived: 0 };
+    batch.projections = new Map();
+    for (const projection of Object.values(state.boards?.projections || {})) {
+      if (!batch.projections.has(projection?.boardId)) batch.projections.set(projection?.boardId, projection);
     }
-    return false;
+    return batch;
   }
 
-  function placeOntologyAllowsBoardEntry(entry, list = null) {
-    if (!placeObjectOntologyOn()) return true;
-    if (state.codex?.boardDrawUi === true) return true;
-    return !placeOntologyIsNestedUnderLiveParent(entry, list);
-  }
-
-  function placeOntologyFilterSwitcherEntries(entries) {
-    const list = Array.isArray(entries) ? entries : [];
-    if (!placeObjectOntologyOn() || state.codex?.boardDrawUi === true) return list;
-    const store = typeof coerceAgendaStore === 'function' ? coerceAgendaStore() : null;
-    return list
-      .filter(entry => !placeOntologyIsNestedUnderLiveParent(entry, list, store))
-      .map(entry => (entry && Object.prototype.hasOwnProperty.call(entry, 'parentBoardId')
-        ? { ...entry, parentBoardId: null }
-        : entry));
+  function placeOntologyCollectEntry(batch, entry, rows) {
+    if (!batch.byId) {
+      batch.byId = new Map(rows.map(row => [row.id, row]));
+      batch.acyclic = new Map();
+    }
+    const { byId, store, projections, acyclic } = batch;
+    const parent = id => {
+      for (const value of [byId.get(id)?.parentBoardId, store.agendas?.[id]?.agenda?.parentBoardId,
+        projections.get(id)?.source?.agenda?.parentBoardId]) if (typeof value === 'string' && value) return value;
+      return null;
+    };
+    const live = id => !BoardLifecycle.isBoardTrashed(store.meta?.[id])
+      && (store.agendas?.[id] || store.meta?.[id] || projections.has(id) || byId.has(id));
+    if (entry.id && entry.joint !== true && entry.current !== true) {
+      let id = parent(entry.id);
+      if (id && live(id)) {
+        const path = new Set();
+        while (id && live(id) && !acyclic.has(id) && !path.has(id)) {
+          path.add(id);
+          id = parent(id);
+        }
+        const nested = acyclic.get(id) ?? !path.has(id);
+        for (const visited of path) acyclic.set(visited, nested);
+        if (nested) return false;
+      }
+    }
+    if (batch.counts) {
+      for (const filter of Object.keys(batch.counts)) if (agendaEntryMatchesFilter(entry, filter)) batch.counts[filter]++;
+    }
+    return true;
   }
 
   function placeOntologyTryBoardDraw(ev) {
@@ -20022,22 +20032,13 @@
     const editing = typeof boardRenamingId !== 'undefined' && boardRenamingId ? panel.querySelector?.('.egd-agenda-switch-row-rename') : null;
     const renameDraft = editing && document.activeElement === editing
       ? { value: editing.value, start: editing.selectionStart, end: editing.selectionEnd } : null;
-    const rawEntries = typeof agendaListEntries === 'function' ? agendaListEntries() : [];
-    const entries = placeOntologyFilterSwitcherEntries(rawEntries);
-    const rawCounts = typeof agendaFilterCounts === 'function' ? agendaFilterCounts() : { all: entries.length, recent: 0, closed: 0, archived: 0 };
-    const droppedCount = Math.max(0, rawEntries.length - entries.length);
-    const counts = droppedCount > 0 && typeof BoardLifecycle?.boardListFilterMatch === 'function'
-      ? {
-          all: entries.filter(e => BoardLifecycle.boardListFilterMatch(e, 'all')).length,
-          recent: entries.filter(e => BoardLifecycle.boardListFilterMatch(e, 'recent')).length,
-          closed: entries.filter(e => BoardLifecycle.boardListFilterMatch(e, 'closed')).length,
-          archived: entries.filter(e => BoardLifecycle.boardListFilterMatch(e, 'archived')).length,
-        }
-      : droppedCount > 0
-        ? { ...rawCounts, all: Math.max(0, (rawCounts.all || 0) - droppedCount) }
-        : rawCounts;
+    const placeBatch = {};
+    const rawEntries = typeof agendaListEntries === 'function' ? agendaListEntries({ placeBatch }) : [];
+    const entries = state.codex?.boardDrawUi === true ? rawEntries : rawEntries.map(row =>
+      Object.hasOwn(row, 'parentBoardId') ? { ...row, parentBoardId: null } : row);
+    const counts = placeBatch.counts || (typeof agendaFilterCounts === 'function' ? agendaFilterCounts() : { all: entries.length, recent: 0, closed: 0, archived: 0 });
     const trashed = typeof BoardLifecycle?.trashedBoardEntries === 'function' && typeof coerceAgendaStore === 'function'
-      ? BoardLifecycle.trashedBoardEntries(coerceAgendaStore()) : [];
+      ? BoardLifecycle.trashedBoardEntries(placeBatch.store || coerceAgendaStore()) : [];
     const model = SurfaceState.buildLightweightPlaceSwitcherModel({
       entries,
       query: state.agenda?.switcherQuery || '',
@@ -20053,6 +20054,7 @@
       placeTopicsByBoard: typeof placeTopicCache !== 'undefined' ? placeTopicCache : null,
     });
 
+    panel._egdPlaceDrawAvailable = state.codex?.boardDrawUi === true;
     panel.dataset.egdPlaceSwitcher = 'light';
     panel.dataset.egdPlaceChunks = String(model.visibleChunkCount);
     const findFocusTarget = (selector) => {
@@ -20303,7 +20305,7 @@
       placeOntologySyncAllBoardRegions();
       placeOntologySyncAllCards();
       const openSwitcher = document.getElementById?.('egd-agenda-switcher');
-      if (openSwitcher) placeOntologyRenderSwitcher(openSwitcher);
+      if (openSwitcher && (openSwitcher.dataset?.egdPlaceSwitcher !== 'light' || openSwitcher._egdPlaceDrawAvailable !== (state.codex?.boardDrawUi === true))) placeOntologyRenderSwitcher(openSwitcher);
     } else if (hasClass || hasAttr || placeOntologyListeners || placeOntologyRefNodes.size || placeOntologyRefLayer) {
       if (hasClass) root?.classList?.remove?.(PLACE_ONTOLOGY_ROOT_CLASS);
       if (hasAttr) root?.removeAttribute?.(PLACE_ONTOLOGY_ROOT_ATTR);
@@ -20316,6 +20318,7 @@
       const openSwitcher = document.getElementById?.('egd-agenda-switcher');
       if (openSwitcher) {
         if (openSwitcher.dataset?.egdPlaceSwitcher !== undefined) delete openSwitcher.dataset.egdPlaceSwitcher;
+        delete openSwitcher._egdPlaceDrawAvailable;
         if (openSwitcher.dataset?.egdPlaceChunks !== undefined) delete openSwitcher.dataset.egdPlaceChunks;
         if (typeof renderAgendaSwitcherPanel === 'function') renderAgendaSwitcherPanel(openSwitcher);
       }
@@ -20325,9 +20328,21 @@
 
   function bridgePlaceObjectOntologyField(bridgeState) {
     const on = placeObjectOntologyEnabled(bridgeState);
+    const wasOn = placeOntologyCap;
     placeOntologyCap = on;
-    placeOntologySyncLookObserver(on);
-    syncPlaceObjectOntologyActive();
+    if (on || wasOn) {
+      placeOntologySyncLookObserver(on);
+      syncPlaceObjectOntologyActive();
+      // The bridge applies boardDrawUi after computing its capability fields.
+      if (placeObjectOntologyOn() && document.getElementById?.('egd-agenda-switcher')
+          && (bridgeState?.capabilities?.boardDraw === true) !== (state.codex?.boardDrawUi === true)) {
+        queueMicrotask(() => {
+          if (!placeObjectOntologyOn()) return;
+          const panel = document.getElementById?.('egd-agenda-switcher');
+          if (panel && panel._egdPlaceDrawAvailable !== (state.codex?.boardDrawUi === true)) placeOntologyRenderSwitcher(panel);
+        });
+      }
+    }
     return on || state.codex?.placeObjectOntologyUi !== undefined ? { placeObjectOntologyUi: on } : {};
   }
   // EGD-DESIGN-V9-PLACEONTOLOGY-JS-END
@@ -24147,7 +24162,7 @@
           panel.removeEventListener('keydown', boardSwitcherCalmNavigate);
           delete panel._egdSwitcherCalmSeen;
         }
-        if ((!active || !panel._egdSwitcherCalmSeen) && typeof renderAgendaSwitcherPanel === 'function') renderAgendaSwitcherPanel(panel);
+        if (panel.dataset?.egdPlaceSwitcher !== 'light' && (!active || !panel._egdSwitcherCalmSeen) && typeof renderAgendaSwitcherPanel === 'function') renderAgendaSwitcherPanel(panel);
       }
       if (!active) boardSwitcherCalmEverActive = false;
     } catch { /* display only */ }

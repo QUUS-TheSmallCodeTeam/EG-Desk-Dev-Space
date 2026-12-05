@@ -1154,16 +1154,10 @@ export function layoutOnsiteEdgeDots(dots = [], {
       }
       if (placedFallback) continue;
 
-      // Pass T5: last resort when the entire viewport is covered with zero free space -> tuck below top rail with minimal height.
-      const lastSize = tightSize || e.size;
-      const fallbackY = Math.max(edgePad, railBottom ? railBottom + (tightSize ? 0 : 2) : edgePad);
-      if (tightSize && !hitsSiblingTop(e, e.x, fallbackY, lastSize)) {
-        applyFit(e, 'tight', lastSize);
-        e.y = fallbackY;
-      } else if (fallbackY < e.y && !hitsSiblingTop(e, e.x, fallbackY, e.size)) {
-        e.y = fallbackY;
-      }
+      // No legal slot remains. Never cover a card or touch the top rail.
+      e.omit = true;
     }
+    for (let i = topEntries.length - 1; i >= 0; i--) if (topEntries[i].omit) topEntries.splice(i, 1);
   };
   layoutTopEntries();
 
@@ -1361,7 +1355,7 @@ export function layoutOnsiteEdgeDots(dots = [], {
     if (extraLo > -Infinity || extraHi < Infinity) layoutTopEntries(extraLo, extraHi);
   }
 
-  return entries.map(e => (
+  return entries.filter(e => !e.omit).map(e => (
     e.x === e.dot.x && e.y === e.dot.y && !e.fit
       ? e.dot
       : { ...e.dot, x: e.x, y: e.y, ...(e.fit ? { fit: e.fit } : {}) }

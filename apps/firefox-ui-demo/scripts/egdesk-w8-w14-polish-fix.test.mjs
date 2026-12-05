@@ -199,7 +199,7 @@ function makeNode(tag, props = {}, ...children) {
   return node;
 }
 
-function createW8Harness({ source = jsSrc, virtualOn = true, boardDrawUi = false, store = null, projections = null } = {}) {
+function createW8Harness({ source = jsSrc, virtualOn = true, boardDrawUi = false, store = null, projections = null, withCalm = false } = {}) {
   const root = makeNode('html', { id: 'root' });
   root.isConnected = true;
   const layer = makeNode('div', { id: 'egd-canvas-layer' });
@@ -242,6 +242,8 @@ function createW8Harness({ source = jsSrc, virtualOn = true, boardDrawUi = false
   let boardDrawSession = { stage: 'armed' };
   let drawBegunCalls = 0;
   let pathLabelCalls = 0;
+  let storeReads = 0;
+  let fallbackRenders = 0;
 
   const state = {
     activeEntityId: null,
@@ -303,7 +305,9 @@ function createW8Harness({ source = jsSrc, virtualOn = true, boardDrawUi = false
     'getBoardDrawSession',
     `${agendaListSrc}
     ${placeBlock}
+    ${withCalm ? extractMarkedBlock(source, "  // EGD-DESIGN-V9-SWITCHERCALM-JS-BEGIN", "  // EGD-DESIGN-V9-SWITCHERCALM-JS-END") : ""}
     return {
+      ${withCalm ? "bridgeBoardSwitcherCalmField," : ""}
       agendaListEntries,
       agendaFilterCounts,
       placeObjectOntologyOn,
@@ -322,7 +326,7 @@ function createW8Harness({ source = jsSrc, virtualOn = true, boardDrawUi = false
     () => ({ x: 0, y: 0, width: 500, height: 320 }),
     makeNode,
     name => makeNode('span', { class: `egd-icon-${name}` }),
-    () => defaultStore,
+    () => { storeReads++; return defaultStore; },
     () => '본사',
     snap => (Array.isArray(snap?.cards) ? snap.cards.length : 0),
     (entry, filter) => BoardLifecycle.boardListFilterMatch(entry, filter),
@@ -336,7 +340,7 @@ function createW8Harness({ source = jsSrc, virtualOn = true, boardDrawUi = false
     () => true,
     () => {},
     () => {},
-    () => {},
+    () => { fallbackRenders++; },
     () => boardDrawSession,
   );
 
@@ -345,6 +349,8 @@ function createW8Harness({ source = jsSrc, virtualOn = true, boardDrawUi = false
     setLookOn: v => { lookOn = v; },
     setBoardDrawSession: s => { boardDrawSession = s; },
     getDrawBegunCalls: () => drawBegunCalls,
+    reads: () => storeReads,
+    fallbackRenders: () => fallbackRenders,
     getPathLabelCalls: () => pathLabelCalls,
   };
 }
@@ -645,14 +651,20 @@ test('Static guards: V9 hook scope clean, onCodexChange first line intact, desig
 // 4. Off-path byte-identity proof via git show (BASE_COMMIT vs pinned CANDIDATE_COMMIT)
 // ============================================================================
 
-test('Off-path byte-identity (git show 9e02f292 vs pinned implementation commit): unflagged bytes and off-path runtime match BASE_COMMIT byte-for-byte', t => {
-  if (/^0+$/.test(CANDIDATE_COMMIT)) return t.skip('CANDIDATE_COMMIT is pinned in step 2 commit right after implementation commit');
+function checkPolishPins(t, show = gitShow) {
   try {
-    gitShow(BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
-    gitShow(CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+    show(BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+    show(CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+    return true;
   } catch (err) {
-    return t.skip(`git show unavailable (${err?.code || 'skipped'})`);
+    if (err?.code !== 'EGUARD') throw err;
+    t.skip('git blocked by guard');
+    return false;
   }
+}
+
+test('Off-path byte-identity (git show 9e02f292 vs pinned implementation commit): unflagged bytes and off-path runtime match BASE_COMMIT byte-for-byte', t => {
+  if (!checkPolishPins(t)) return;
 
   const changedFiles = execFileSync('git', ['diff', '--name-only', BASE_COMMIT, CANDIDATE_COMMIT], {
     cwd: REPO_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
@@ -706,4 +718,63 @@ test('Off-path byte-identity (git show 9e02f292 vs pinned implementation commit)
     );
     assert.deepEqual(cW14.root.writes, bW14.root.writes);
   }
+});
+
+test('W8 list and counts share bounded reads with 120 boards', () => {
+  const store = { agendas: {}, meta: {} };
+  for (let i = 0; i < 120; i++) store.agendas['b' + i] = { agenda: { parentBoardId: i % 2 ? 'b0' : null } };
+  const h = createW8Harness({ store });
+  h.api.bridgePlaceObjectOntologyField({ capabilities: { placeObjectOntology: true } });
+  const before = h.reads();
+  assert.equal(h.api.agendaListEntries().length, 60);
+  assert.equal(h.api.agendaFilterCounts().all, 60);
+  assert.equal(h.reads() - before, 2, 'one snapshot per independent calculation');
+  const panel = makeNode('div');
+  const start = h.reads();
+  h.api.placeOntologyRenderSwitcher(panel);
+  assert.equal(h.reads() - start, 1, 'rows, filter counts and trash share one snapshot');
+  store.meta.b2 = { archivedAt: 1 };
+  store.meta.b4 = { closedAt: 1, updatedAt: 1 };
+  h.state.agenda.switcherQuery = 'no-match';
+  assert.deepEqual(h.api.agendaListEntries(), []);
+  assert.deepEqual(h.api.agendaFilterCounts(), { all: 59, recent: 1, closed: 1, archived: 1 });
+});
+
+test('W8 and W16 coalesce unchanged bridge responses on the open popup', async () => {
+  const h = createW8Harness({ withCalm: true });
+  const panel = makeNode('div', { id: 'egd-agenda-switcher' });
+  h.root.appendChild(panel);
+  let renders = 0;
+  const replace = panel.replaceChildren;
+  panel.replaceChildren = (...nodes) => { renders++; return replace(...nodes); };
+  const bridge = { capabilities: { placeObjectOntology: true, boardSwitcherCalm: true } };
+  for (let i = 0; i < 3; i++) {
+    h.api.bridgePlaceObjectOntologyField(bridge);
+    h.api.bridgeBoardSwitcherCalmField(bridge);
+  }
+  assert.equal(renders, 1);
+  assert.equal(h.fallbackRenders(), 0);
+  h.setLookOn(false);
+  h.api.syncPlaceObjectOntologyActive();
+  assert.equal(h.fallbackRenders(), 1);
+  h.setLookOn(true);
+  h.api.syncPlaceObjectOntologyActive();
+  assert.equal(renders, 2);
+  bridge.capabilities.boardDraw = true;
+  h.api.bridgePlaceObjectOntologyField(bridge);
+  h.state.codex.boardDrawUi = true;
+  await Promise.resolve();
+  assert.equal(renders, 3, 'board draw capability changes the visible popup');
+  assert.equal(panel.querySelector('.egd-agenda-switch-action-primary').dataset.action, 'draw');
+  h.api.bridgePlaceObjectOntologyField(bridge);
+  assert.equal(renders, 3);
+});
+
+test('missing required git objects are errors, not skips', () => {
+  let skipped = false;
+  const probe = () => checkPolishPins({ skip() { skipped = true; } }, () => { throw Object.assign(new Error('invalid object'), { status: 128 }); });
+  assert.throws(probe, /invalid object/);
+  assert.equal(skipped, false);
+  assert.equal(checkPolishPins({ skip() { skipped = true; } }, () => { throw Object.assign(new Error(), { code: 'EGUARD' }); }), false);
+  assert.equal(skipped, true);
 });

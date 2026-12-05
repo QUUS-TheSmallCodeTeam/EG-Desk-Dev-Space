@@ -73,13 +73,40 @@ test('wiring: capability field in both bridge-state spreads, one guarded draw li
   assert.deepEqual(read({}, { boardOpenTalkUi: true }), { boardOpenTalkUi: false });
 });
 
-test('off identity: every line of the surface outside this lane\'s marked section and hook lines is the base (lane commit vs 38dd025c)', t => {
-  const git = commit => { try { return execFileSync('git', ['show', `${commit}:apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
-  const base = git('38dd025c');
-  if (!base) return t.skip('base commit not in this checkout');
-  const head = git('edc6e535');
-  if (!head || !head.includes(BEGIN)) return t.skip('lane commit not in this checkout');
-  const strip = text => text.split('\n').filter(line => !/boardOpenTalk|BoardOpenTalk/.test(line));
-  const mine = new Set(strip(head.slice(0, head.indexOf(BEGIN)) + head.slice(head.indexOf(END) + END.length)));
-  assert.deepEqual(base.split('\n').filter(line => !mine.has(line)), [], 'no base line was changed or removed');
+const DRAW_HOOK = "        if (typeof boardOpenTalkDraw === 'function') boardOpenTalkDraw(codex, run, activeThread); // EGDESK_BOARD_OPEN_BY_TALK (default off): a read of codex.boardOpenTalkUi only";
+const BRIDGE_HOOK = "          ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key";
+function stripBoardOpen(text) {
+  const start = text.indexOf(BEGIN);
+  const stop = text.indexOf(END, start);
+  assert.ok(start >= 0 && stop > start);
+  assert.equal(text.indexOf(BEGIN, start + BEGIN.length), -1);
+  assert.equal(text.indexOf(END, stop + END.length), -1);
+  assert.equal(text.slice(stop + END.length, stop + END.length + 2), '\n\n');
+  let outside = text.slice(0, start) + text.slice(stop + END.length + 2);
+  for (const [hook, count] of [[DRAW_HOOK, 1], [BRIDGE_HOOK, 2]]) {
+    const parts = outside.split('\n' + hook + '\n');
+    assert.equal(parts.length, count + 1, 'exact hook count');
+    outside = parts.join('\n');
+  }
+  return outside;
+}
+
+test('off identity: the entire stripped lane commit is byte-identical to 38dd025c', t => {
+  const git = commit => execFileSync('git', ['show', commit + ':apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  try {
+    assert.equal(stripBoardOpen(git('edc6e535')), git('38dd025c'));
+  } catch (error) {
+    if (error.code === 'EGUARD') return t.skip('git blocked by guard');
+    throw error;
+  }
+});
+
+test('identity rejects inserted, repeated and reordered non-hook lines', () => {
+  const block = BEGIN + '\n' + END + '\n\n';
+  const hooks = '\n' + DRAW_HOOK + '\nx\n' + BRIDGE_HOOK + '\ny\n' + BRIDGE_HOOK + '\n';
+  const base = 'one\ntwo\n\nx\ny\n';
+  assert.equal(stripBoardOpen(block + 'one\ntwo\n' + hooks), base);
+  for (const mutant of ['one\nextra\ntwo\n', 'one\none\ntwo\n', 'two\none\n']) {
+    assert.notEqual(stripBoardOpen(block + mutant + hooks), base);
+  }
 });
