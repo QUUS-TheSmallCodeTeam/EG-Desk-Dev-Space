@@ -39,7 +39,7 @@ export const ENGINE_VERSION_STATUSES = Object.freeze(['supported', 'untested', '
 // 0.162.1 is the schema the Chat usage, model list and account code was
 // written against (codex-account-usage.mjs, codex-auth-state.mjs).
 export const CODEX_CHAT_VERSION_POLICY = Object.freeze({
-  verified: Object.freeze([...CONTEXT_CONTRACT_VERSIONS]),
+  verified: Object.freeze(['0.157.1', '0.160.1', '0.162.1', '0.163.0-alpha.10.2', '0.171.0-alpha.13', '0.171.0-alpha.13.2']),
   minimum: '0.157.0',
 })
 
@@ -200,11 +200,11 @@ export function inspectNativeCapabilities({ executable, env = process.env, cwd =
       if (proof?.contextContract && /^[a-f0-9]{64}$/.test(proof.schemaFingerprint || '')) binaryFingerprint = fingerprint(executable)
     } catch { proof = null; binaryFingerprint = null }
   }
-  // thread/delete (L2 c18): an optional contract of the generated schema. A contract version reads it from the same probe; any other identified
-  // version is checked for it alone (deleteProbe), which grants nothing else.
+  // Reuse the optional results from a complete probe. If the context schema could not be read,
+  // check each optional contract separately, just as for a version outside the context list.
   let deleteFingerprint = null, deleteBinary = binaryFingerprint
   try {
-    deleteFingerprint = CONTEXT_CONTRACT_VERSIONS.has(version) ? proof?.threadDeleteSchemaFingerprint ?? null : version ? deleteProbe({ executable, env, cwd, run }) : null
+    deleteFingerprint = proof ? proof.threadDeleteSchemaFingerprint ?? null : version ? deleteProbe({ executable, env, cwd, run }) : null
     if (/^[a-f0-9]{64}$/.test(deleteFingerprint || '') && !deleteBinary) deleteBinary = fingerprint(executable)
   } catch { deleteFingerprint = null }
   const threadDelete = /^[a-f0-9]{64}$/.test(deleteFingerprint || '') && /^[a-f0-9]{64}$/.test(deleteBinary || '')
@@ -212,7 +212,7 @@ export function inspectNativeCapabilities({ executable, env = process.env, cwd =
   // steered into a working turn only, never additional context (that stays the board peer contract).
   let steerFingerprint = null, steerBinary = deleteBinary || binaryFingerprint
   try {
-    steerFingerprint = CONTEXT_CONTRACT_VERSIONS.has(version) ? proof?.turnSteerSchemaFingerprint ?? null : version ? steerProbe({ executable, env, cwd, run }) : null
+    steerFingerprint = proof ? proof.turnSteerSchemaFingerprint ?? null : version ? steerProbe({ executable, env, cwd, run }) : null
     if (/^[a-f0-9]{64}$/.test(steerFingerprint || '') && !steerBinary) steerBinary = fingerprint(executable)
   } catch { steerFingerprint = null }
   const steerContract = /^[a-f0-9]{64}$/.test(steerFingerprint || '') && /^[a-f0-9]{64}$/.test(steerBinary || '')

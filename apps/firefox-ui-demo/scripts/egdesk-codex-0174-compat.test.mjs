@@ -181,6 +181,45 @@ test('(a) 0.174 DynamicToolCallResponse anyOf union and ThreadDeleteParams optio
   }
 });
 
+test('0.174 checks delete and steer independently when the model list schema is missing', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'codex-0174-independent-'));
+  try {
+    await cp(FIXTURE_0171_2, dir, { recursive: true });
+    await cp(FIXTURE_0174, dir, { recursive: true });
+    const request = clone(CLIENT_REQUEST_THREAD_DELETE);
+    request.oneOf.push({ properties: { method: { enum: ['turn/steer'] } } });
+    await writeFile(path.join(dir, 'ClientRequest.json'), JSON.stringify(request));
+    await writeFile(path.join(dir, 'v2', 'ThreadDeleteParams.json'), JSON.stringify(THREAD_DELETE_PARAMS_0174));
+    await writeFile(path.join(dir, 'v2', 'ThreadDeleteResponse.json'), JSON.stringify(THREAD_DELETE_RESPONSE_0174));
+    for (const name of ['TurnSteerParams', 'TurnSteerResponse']) {
+      await cp(path.join(path.dirname(FIXTURE_0171), name + '-0.171.0-alpha.13.json'), path.join(dir, 'v2', name + '.json'));
+    }
+    const inspect = () => inspectNativeCapabilities({ executable: '/selected/native', fingerprint: () => 'a'.repeat(64),
+      run: (_bin, args) => {
+        if (args[0] === '--version') return { status: 0, stdout: 'codex-cli 0.174.0-alpha.17' };
+        assert.deepEqual(args.slice(0, -1), ['app-server', 'generate-json-schema', '--experimental', '--out']);
+        fs.cpSync(dir, args.at(-1), { recursive: true });
+        return { status: 0 };
+      } });
+    const full = inspect();
+    assert.equal(full.schemaMatch, true);
+    assert.equal(full.threadDelete, true);
+    assert.match(full.steerContract, HEX64);
+    await rm(path.join(dir, 'v2', 'ModelListResponse.json'));
+    const partial = inspect();
+    assert.deepEqual([partial.schemaMatch, partial.dynamicTools, partial.readerReadOnly, partial.qaReadOnly], [false, false, false, false]);
+    assert.equal(partial.threadDelete, true);
+    assert.equal(partial.steerContract, full.steerContract);
+    assert.deepEqual([full.versionStatus, partial.versionStatus], ['untested', 'untested']);
+    await rm(path.join(dir, 'v2', 'ThreadDeleteParams.json'));
+    const noDelete = inspect();
+    assert.equal(noDelete.threadDelete, false);
+    assert.equal(noDelete.steerContract, full.steerContract);
+    await rm(path.join(dir, 'v2', 'TurnSteerParams.json'));
+    assert.equal(inspect().steerContract, null);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test('(a) installed 0.174.0-alpha.17 Codex CLI generated schema passes contextContract, qaContract, and threadDelete (EGUARD-safe)', async t => {
   const codexBin = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex';
   if (!fs.existsSync(codexBin)) { t.skip('installed ChatGPT.app codex CLI not present'); return; }
