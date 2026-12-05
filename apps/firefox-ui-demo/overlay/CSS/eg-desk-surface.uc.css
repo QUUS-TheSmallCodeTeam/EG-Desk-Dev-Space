@@ -13669,6 +13669,83 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-FLAG-END EGDESK_AMBIENT_DESK_CHROME */
 
+/* EGD-FLAG-BEGIN EGDESK_PROGRESSIVE_DISCLOSURE */
+/* S11 (flag EGDESK_PROGRESSIVE_DISCLOSURE, root class egd-progressive-disclosure, default off):
+   Progressive Disclosure keeps the first-run Desk focused on core tools (Browser, Chat, Memo,
+   Select/Pan, File, Settings, and all P3/P7 facts) while revealing advanced feature groups
+   (workspaceTools, engineControl, ontologyMap, diagnosticsDebug) as natural usage milestones
+   occur or when expanded via the minimal Dock [새 카드] menu escape hatch.
+   Tokens only: no color or opacity literals, no backdrop-filter, no bounce easing, no virtual look tokens. */
+:root.egd-progressive-disclosure {
+  --egd-pd-dur: 150ms;
+  --egd-pd-ease: cubic-bezier(.2, .8, .2, 1);
+  --egd-pd-escape-ink: var(--egd-on-surface-variant);
+  --egd-pd-escape-ink-active: var(--egd-on-surface);
+  --egd-pd-escape-sep: var(--egd-outline-variant);
+  --egd-pd-escape-detail: var(--egd-on-surface-variant);
+}
+
+/* Group 1: workspaceTools (Terminal, IDE, Drawing tools, Minimap) */
+:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-dock .egd-dock-btn[data-id="terminal"],
+:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-dock-menu .egd-dock-menu-item[data-id="ide"],
+:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-dock-menu .egd-dock-menu-tools,
+:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-dock-menu .egd-pd-draw-section,
+:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-desk-rail .egd-rail-icon[aria-label="미니맵"] {
+  display: none;
+}
+
+/* Group 2: engineControl (Chat engine/model/effort chip; never hides while expanded/open) */
+:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-engine="0"] .egd-codex-engine-chip:not(.egd-codex-engine-chip-open, [aria-expanded="true"]) {
+  display: none;
+}
+
+/* Group 3: ontologyMap (Dock [새 카드] ontology entry; receipt links still open ontology directly) */
+:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-ontology="0"] #egd-dock-menu .egd-dock-menu-item[data-id="ontology"] {
+  display: none;
+}
+
+/* Group 4: diagnosticsDebug (Resource telemetry, idle Desk/Recovery menus, Ontology debug view button) */
+:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-debug="0"] #egd-desk-rail .egd-resource-gadget,
+:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-debug="0"] #egd-desk-rail #egd-desk-menu-open:not([aria-expanded="true"]),
+:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-debug="0"] #egd-desk-rail #egd-recovery-open:not([data-egd-attention="true"]),
+:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-debug="0"] .egd-ontology-human-debug-btn:not([aria-pressed="true"]) {
+  display: none;
+}
+
+/* Minimal escape hatch row inside existing #egd-dock-menu (zero extra persistent chrome) */
+:root.egd-progressive-disclosure[data-egd-pd="on"] #egd-dock-menu .egd-pd-escape-sep {
+  background: var(--egd-pd-escape-sep);
+}
+:root.egd-progressive-disclosure[data-egd-pd="on"] #egd-dock-menu .egd-pd-escape-toggle {
+  color: var(--egd-pd-escape-ink);
+  transition: color var(--egd-pd-dur) var(--egd-pd-ease), background-color var(--egd-pd-dur) var(--egd-pd-ease);
+}
+:root.egd-progressive-disclosure[data-egd-pd="on"] #egd-dock-menu .egd-pd-escape-toggle:is(:hover, :focus-visible, [aria-checked="true"]) {
+  color: var(--egd-pd-escape-ink-active);
+}
+:root.egd-progressive-disclosure[data-egd-pd="on"] #egd-dock-menu .egd-pd-escape-toggle .egd-dock-menu-detail {
+  color: var(--egd-pd-escape-detail);
+}
+
+/* Accessibility: high-contrast, forced-colors, and reduced-motion pair */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-progressive-disclosure {
+    --egd-pd-escape-ink: var(--egd-on-surface);
+    --egd-pd-escape-ink-active: var(--egd-on-surface);
+    --egd-pd-escape-sep: var(--egd-outline);
+    --egd-pd-escape-detail: var(--egd-on-surface);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root.egd-progressive-disclosure[data-egd-pd="on"] #egd-dock-menu .egd-pd-escape-toggle {
+    transition: none;
+  }
+}
+:root.egd-progressive-disclosure[data-egd-pd="on"][data-egd-motion="reduce"] #egd-dock-menu .egd-pd-escape-toggle {
+  transition: none;
+}
+/* EGD-FLAG-END EGDESK_PROGRESSIVE_DISCLOSURE */
+
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
    over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is
