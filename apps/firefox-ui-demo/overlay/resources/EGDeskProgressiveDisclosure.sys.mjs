@@ -269,7 +269,13 @@ export function disclosureEscapeHatchView(disclosure) {
 export function countReadyEngines(engines) {
   if (!engines) return 0;
   const list = Array.isArray(engines) ? engines : Object.values(engines);
-  return list.filter(item => item && (item.available === true || item.selectable === true || item.authenticated === true || item.isLoggedIn === true)).length;
+  return list.filter(item => item && (
+    String(item?.status || '').trim().toLowerCase() === 'ready'
+    || item.available === true
+    || item.selectable === true
+    || item.authenticated === true
+    || item.isLoggedIn === true
+  )).length;
 }
 
 export function countThreadsTurns(threads) {

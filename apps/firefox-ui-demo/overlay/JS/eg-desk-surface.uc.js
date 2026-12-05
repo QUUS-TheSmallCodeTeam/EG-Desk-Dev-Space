@@ -8454,6 +8454,7 @@
     if ((typeof conceptId !== 'string' || !conceptId) && !snapshot) return null;
     const card = spawnOntologyMapCard(conceptId ? { selectedConceptId: conceptId } : {});
     if (card?._ontologyState) { card._ontologyState.pendingConceptId = conceptId || null; card._ontologyState.pendingSnapshotId = snapshot || null; card._ontologyRender?.(); }
+    if (card && typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('ontology_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     return card;
   }
   // Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO): a receipt line asks to open what it recorded. The same window and the same pending ids as a place topic; recordFocus tells the
@@ -8475,6 +8476,7 @@
         value: { changeId: request.changeId || '', reverted: request.reverted === true, conversationId: request.conversationId || '', answerId: request.answerId || '', flashMs: ontologyRecordLinks.flashMs(), flashUntil: 0, refId: null } });
       card._ontologyRender?.();
     }
+    if (card && typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('ontology_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     return card;
   }
   // Lane ONTOLINK2: the Chat card on the Canvas (null while the Chat is docked or closed: then nothing of this lane places or moves anything)
@@ -15032,6 +15034,7 @@
                 spawnMemoFromDock();
               } else if (item.id === 'ontology') {
                 spawnOntologyMapCard();
+                if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('ontology_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
               } else if (item.id === 'chat') {
                 dismissChatReturnCue();
                 state.codex.hudView = 'conversation';
@@ -17374,6 +17377,8 @@
   let progressiveDisclosureMod = null;
   let progressiveDisclosureCap = false;
   let progressiveDisclosureState = null;
+  const progressiveDisclosureMemorySeen = new Set();
+  let progressiveDisclosureDebugListenerBound = false;
 
   function progressiveDisclosureModule() {
     if (!progressiveDisclosureMod) {
@@ -17581,29 +17586,69 @@
       return null;
     }
   }
+  function progressiveDisclosureSyncEngines(engines) {
+    if (!progressiveDisclosureOn() || !engines) return null;
+    const mod = progressiveDisclosureModule();
+    if (!mod) return null;
+    return progressiveDisclosureOnSignal('engines_synced', { readyCount: mod.countReadyEngines(engines) });
+  }
+  function progressiveDisclosureNoteMemoryEvent(key) {
+    if (!progressiveDisclosureOn()) return null;
+    if (key) {
+      const k = String(key);
+      if (progressiveDisclosureMemorySeen.has(k)) return null;
+      progressiveDisclosureMemorySeen.add(k);
+      if (progressiveDisclosureMemorySeen.size > 400) {
+        progressiveDisclosureMemorySeen.delete(progressiveDisclosureMemorySeen.values().next().value);
+      }
+    }
+    return progressiveDisclosureOnSignal('memory_event');
+  }
+  function progressiveDisclosureOnDocumentClick(event) {
+    if (!progressiveDisclosureOn()) return;
+    const target = event?.target;
+    const debugBtn = target?.closest?.('.egd-ontology-human-debug-btn')
+      || (target?.classList?.contains?.('egd-ontology-human-debug-btn') ? target : null);
+    if (debugBtn) progressiveDisclosureOnSignal('debug_opened');
+  }
+  function progressiveDisclosureSyncDebugListener(active) {
+    if (typeof document?.addEventListener !== 'function') return;
+    if (active && !progressiveDisclosureDebugListenerBound) {
+      document.addEventListener('click', progressiveDisclosureOnDocumentClick, true);
+      progressiveDisclosureDebugListenerBound = true;
+    } else if (!active && progressiveDisclosureDebugListenerBound) {
+      document.removeEventListener?.('click', progressiveDisclosureOnDocumentClick, true);
+      progressiveDisclosureDebugListenerBound = false;
+    }
+  }
   function bridgeProgressiveDisclosureField(bridgeState) {
     const on = progressiveDisclosureEnabled(bridgeState);
     progressiveDisclosureCap = on;
     const active = progressiveDisclosureOn();
     const mod = active || progressiveDisclosureMod ? progressiveDisclosureModule() : null;
     if (active && mod) {
+      progressiveDisclosureSyncDebugListener(true);
       const prev = progressiveDisclosureEnsureState(mod);
       const merged = mod.mergePassiveProgressiveState(prev, progressiveDisclosureCollectSnapshot(mod, bridgeState));
       if (JSON.stringify(merged) !== JSON.stringify(prev)) {
         progressiveDisclosureState = merged;
         progressiveDisclosureWritePref(mod, merged);
       }
+      if (bridgeState?.engines) progressiveDisclosureSyncEngines(bridgeState.engines);
       progressiveDisclosureApplyRoot(mod, true);
       const menu = document.getElementById('egd-dock-menu');
       if (menu) progressiveDisclosureSyncDockMenu(menu);
-    } else if (document.documentElement?.classList?.contains?.(PROGRESSIVE_DISCLOSURE_ROOT_CLASS)
-        || document.documentElement?.hasAttribute?.('data-egd-pd')) {
-      progressiveDisclosureApplyRoot(mod, false);
-      try {
-        const menu = document.getElementById('egd-dock-menu');
-        menu?.querySelector?.('.egd-pd-escape-sep')?.remove?.();
-        menu?.querySelector?.('.egd-pd-escape-toggle')?.remove?.();
-      } catch { /* display only */ }
+    } else {
+      progressiveDisclosureSyncDebugListener(false);
+      if (document.documentElement?.classList?.contains?.(PROGRESSIVE_DISCLOSURE_ROOT_CLASS)
+          || document.documentElement?.hasAttribute?.('data-egd-pd')) {
+        progressiveDisclosureApplyRoot(mod, false);
+        try {
+          const menu = document.getElementById('egd-dock-menu');
+          menu?.querySelector?.('.egd-pd-escape-sep')?.remove?.();
+          menu?.querySelector?.('.egd-pd-escape-toggle')?.remove?.();
+        } catch { /* display only */ }
+      }
     }
     return on || state.codex?.progressiveDisclosureUi !== undefined ? { progressiveDisclosureUi: on } : {};
   }
@@ -20153,6 +20198,7 @@
               if (receiptBlock && liveKey && typeof membrainLiveDrawn !== 'undefined') { if (liveMembrain) membrainLiveDrawn.add(`membrain/${liveKey}`); if (liveTalk) membrainLiveDrawn.add(`talk/${liveKey}`); }
               // the stored line of this answer is in the block: the end-of-conversation chip of the same answer is not drawn again
               if (receiptBlock && autoReceipt?.text && typeof membrainLiveDrawn !== 'undefined') membrainLiveDrawn.add(Receipts.storedReceiptKey(message.conversationId, message.answerId));
+              if ((autoReceipt || liveMembrain) && typeof progressiveDisclosureNoteMemoryEvent === 'function') progressiveDisclosureNoteMemoryEvent(`receipt/${message.conversationId || ''}/${message.answerId || ''}`); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
             }
             // Flag EGDESK_BOARD_BIND_BY_TALK: the quiet receipt of a talk-made Board change stays under its own answer, also after a redraw or restart.
             const bindTalkRoom = message.role === 'assistant' && message.answerId && codex.boardBindTalkUi === true && typeof boardBindTalkChat !== 'undefined' && boardBindTalkChat && BoardThread.isBoardRoom(activeThread)
@@ -20375,6 +20421,7 @@
           // a receipt already drawn in the block under this very answer in this draw (the stored line or the live one) is not drawn again here; a receipt without a row of its own
           // (a cancelling message's) stays. What decides is what this draw really placed (membrainLiveDrawn), not a bridge capability (the old condition read a membrainAuto value that nothing ever set, so the chip was always drawn twice).
           const chip = Membrain.receiptAlreadyDrawn(chipEntry, membrainLiveDrawn, { key: membrainKey, conversationId: run.conversationId, answerId: run.answerId }) ? null : Membrain.chipView(chipEntry);
+          if (chip && typeof progressiveDisclosureNoteMemoryEvent === 'function') progressiveDisclosureNoteMemoryEvent(`chip/${membrainKey}`); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
           if (!quietMemory && chip) conversation.appendChild(el('div', {
             class: chip.tone === 'error' ? 'egd-codex-error egd-codex-run-error' : 'egd-codex-run-status', role: chip.tone === 'error' ? 'alert' : 'status',
             data: { testid: 'chat-membrain-ontology', tone: chip.tone, runId: run.runId },
@@ -21623,6 +21670,7 @@
       }
       if (accountKey) state.codex.codexAccountKey = accountKey;
       Object.assign(state.codex, patch);
+      if (Object.hasOwn(patch, 'engines') && typeof progressiveDisclosureSyncEngines === 'function') progressiveDisclosureSyncEngines(patch.engines); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
       state.codex.threads = state.codex.threads.map(thread => ChatState.reconcileNativeThread(thread, state.codex.authStatus, state.codex));
       emit();
     };
@@ -22515,6 +22563,7 @@
             // Cycle 8 (state hooks, like noteChatAttention): an older result card of the same output key is marked superseded; the briefing observer is off unless egdesk.briefingFlow is "advisory".
             if (run && event.event === 'output.published') state.noteOutputSuperseded?.(event.details?.output);
             if (run && event.event === 'run.completed') state.observeBriefing?.(run);
+            if (run && event.event === 'run.completed' && (event.details?.status || 'completed') === 'completed' && typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('chat_turn'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
             // Round j (L73): flag off → never true. The typeof guard keeps handlers lifted into test harnesses without the module (annotation-memo) working.
             if (typeof PlaceTopics !== 'undefined' && PlaceTopics.shouldRefreshTopics(state.codex?.placeTopicsUi, event.event)) refreshPlaceTopicsNow();
             // L54: the run's terminal event (run.completed carries completed/failed/cancelled/interrupted; run.unavailable is a lost run) ends its lease on every card.
