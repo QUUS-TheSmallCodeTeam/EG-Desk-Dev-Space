@@ -62,6 +62,7 @@ test('H1: classifyCardUrl / sanitizeCardUrl strips OAuth query secrets and fragm
     'https://app.example.test/view?v=2&access_token=sample_access_1',
     'https://app.example.test/view?token=sample_tok_1',
     'https://app.example.test/view?api_key=sample_key_1&lang=en',
+    'https://app.example.test/view?client_secret=sample_s&lang=en',
     'https://app.example.test/view#id_token=sample_id_1',
     'https://app.example.test/view#access_token=sample_frag_tok',
   ]) {
@@ -72,7 +73,7 @@ test('H1: classifyCardUrl / sanitizeCardUrl strips OAuth query secrets and fragm
   }
 
   // Additional sensitive query param names + arbitrary fragments are stripped even on non-opaque pages
-  const stripped = sanitizeCardUrl('https://docs.example.test/page?v=2&client_secret=sample_s&authCode=sample_c&sessionId=sample_sid#section-private');
+  const stripped = sanitizeCardUrl('https://docs.example.test/page?v=2&authCode=sample_c&sessionId=sample_sid#section-private');
   assert.equal(stripped.opaque, false);
   assert.equal(stripped.url, 'https://docs.example.test/page?v=2');
 

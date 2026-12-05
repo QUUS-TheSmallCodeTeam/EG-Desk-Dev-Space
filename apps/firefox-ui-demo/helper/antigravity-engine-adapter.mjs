@@ -699,12 +699,24 @@ export function createAntigravityEngineAdapter(options = {}) {
       if (session?.proc && !session.proc.exited) {
         if (clientThreadId && !session.clientThreadId) session.clientThreadId = clientThreadId
         if (requestedModel && requestedModel !== session.currentModelId) {
-          await session.proc.client.setModel({ sessionId: session.acpSessionId || threadId, modelId: requestedModel, configOptions: session.configOptions })
-          session.currentModelId = requestedModel
-          session.spec.model = requestedModel
+          try {
+            await session.proc.client.setModel({ sessionId: session.acpSessionId || threadId, modelId: requestedModel, configOptions: session.configOptions })
+            session.currentModelId = requestedModel
+            session.spec.model = requestedModel
+          } catch (error) {
+            session.lastUsedAt = now()
+            scheduleIdle(session)
+            const classified = classifyAntigravityError(error)
+            if (classified.kind === 'auth') {
+              markAuthRequired()
+              throw definite(engineError('ENGINE_LOGIN_REQUIRED', classified.message), classified.code)
+            }
+            throw definite(chatError(classified.kind === 'model' ? 'MODEL_UNAVAILABLE' : 'INVALID_ENGINE_OPTION', classified.message, 400), classified.code)
+          }
         }
         session.loaded = true
         session.lastUsedAt = now()
+        scheduleIdle(session)
         return { thread: { id: threadId, turns: [], cwd: session.spec.cwd }, cwd: session.spec.cwd, model: session.currentModelId }
       }
 
@@ -774,6 +786,7 @@ export function createAntigravityEngineAdapter(options = {}) {
       }
 
       let fallbackReason = supportsLoad ? null : 'load_session_unsupported'
+      let loadSucceeded = false
       if (supportsLoad) {
         ensureSessionRecord(proc, targetAcpSessionId, true)
         try {
@@ -782,14 +795,7 @@ export function createAntigravityEngineAdapter(options = {}) {
           if (sessionModels) { discoveredModels = sessionModels; statusChanged() }
           if (typeof loaded?.models?.currentModelId === 'string') session.currentModelId = loaded.models.currentModelId
           if (Array.isArray(loaded?.configOptions)) session.configOptions = loaded.configOptions
-          if (requestedModel && requestedModel !== session.currentModelId) {
-            await proc.client.setModel({ sessionId: targetAcpSessionId, modelId: requestedModel, configOptions: session.configOptions })
-            session.currentModelId = requestedModel
-          }
-          session.spec.model = session.currentModelId
-          session.resumeMode = 'session_load'
-          session.fallbackReason = null
-          session.pendingResumeSummary = null
+          loadSucceeded = true
         } catch (error) {
           session.replaying = false
           const classified = classifyAntigravityError(error)
@@ -810,6 +816,28 @@ export function createAntigravityEngineAdapter(options = {}) {
           fallbackReason = 'load_session_failed'
         } finally {
           session.replaying = false
+        }
+        if (loadSucceeded) {
+          if (requestedModel && requestedModel !== session.currentModelId) {
+            try {
+              await proc.client.setModel({ sessionId: targetAcpSessionId, modelId: requestedModel, configOptions: session.configOptions })
+              session.currentModelId = requestedModel
+            } catch (error) {
+              session.proc = null
+              releaseProcMcp(proc)
+              await proc.client.close({ graceMs: 0 }).catch(() => {})
+              const classified = classifyAntigravityError(error)
+              if (classified.kind === 'auth') {
+                markAuthRequired()
+                throw definite(engineError('ENGINE_LOGIN_REQUIRED', classified.message), classified.code)
+              }
+              throw definite(chatError(classified.kind === 'model' ? 'MODEL_UNAVAILABLE' : 'INVALID_ENGINE_OPTION', classified.message, 400), classified.code)
+            }
+          }
+          session.spec.model = session.currentModelId
+          session.resumeMode = 'session_load'
+          session.fallbackReason = null
+          session.pendingResumeSummary = null
         }
       }
 
@@ -906,7 +934,13 @@ export function createAntigravityEngineAdapter(options = {}) {
           session.currentModelId = requestedModel
           session.spec.model = requestedModel
         } catch (error) {
+          session.lastUsedAt = now()
+          scheduleIdle(session)
           const classified = classifyAntigravityError(error)
+          if (classified.kind === 'auth') {
+            markAuthRequired()
+            throw definite(engineError('ENGINE_LOGIN_REQUIRED', classified.message), classified.code)
+          }
           throw definite(chatError(classified.kind === 'model' ? 'MODEL_UNAVAILABLE' : 'INVALID_ENGINE_OPTION', classified.message, 400), classified.code)
         }
       }

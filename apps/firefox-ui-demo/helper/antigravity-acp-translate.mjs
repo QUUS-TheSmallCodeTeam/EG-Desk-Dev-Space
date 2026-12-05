@@ -279,6 +279,12 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
       if (!currentTurn) return []
       const turnId = currentTurn
       const events = flushMessage(status === 'completed' ? 'final_answer' : null)
+      for (const item of tools.values()) {
+        if (item.status === 'inProgress') {
+          const terminalStatus = status === 'completed' ? 'completed' : status === 'interrupted' ? 'declined' : 'failed'
+          events.push(n('item/completed', { item: { ...item, status: terminalStatus } }, turnId))
+        }
+      }
       if (status === 'completed' && !hasAssistantText && typeof fallbackMessage === 'string' && fallbackMessage.trim()) {
         const itemId = `${turnId}:msg:${++messageSeq}`
         const text = fallbackMessage.trim()

@@ -749,10 +749,11 @@ export function createOnsitePresence({
   stoppedMs = AGENT_ONSITE_STOPPED_MS,
   edgeMs = AGENT_ONSITE_EDGE_MS,
 } = {}) {
-  const on = () => { try { return typeof isOn === 'function' && isOn() === true; } catch { return false; } };
+  let disposed = false;
+  const on = () => { if (disposed) return false; try { return typeof isOn === 'function' && isOn() === true; } catch { return false; } };
   const marks = new WeakMap(); // card -> { mark, timer, payload }
   const cards = new Set(); // mounted cards (for clearAll)
-  const edges = new Map(); // cardId -> { cardId, state, name, agentKey, avatar, colorSlot, face, timer }
+  const edges = new Map(); // cardId -> { cardId, kind, state, name, agentKey, avatar, colorSlot, face, timer }
 
   const findExisting = card => {
     try { return [...(card?.children || [])].find(child => child?.classList?.contains(AGENT_ONSITE_CLASS)) || null; }
@@ -772,16 +773,25 @@ export function createOnsitePresence({
     entry.timer = undefined;
     try { if (typeof clearTimer === 'function') clearTimer(id); } catch { /* gone */ }
   };
-  const dropCard = card => {
+  const dropMark = card => {
+    if (!card) return false;
+    let removed = false;
     const entry = marks.get(card);
     if (entry) {
       dropTimer(entry);
       try { entry.mark?.remove(); } catch { /* gone */ }
       marks.delete(card);
       cards.delete(card);
+      removed = true;
+    } else {
+      cards.delete(card);
     }
     const stray = findExisting(card);
-    if (stray) { try { stray.remove(); } catch { /* gone */ } }
+    if (stray) {
+      try { stray.remove(); } catch { /* gone */ }
+      removed = true;
+    }
+    return removed;
   };
   const clearEdgeTrace = cardId => {
     if (!cardId || !edges.has(cardId)) return false;
@@ -791,12 +801,24 @@ export function createOnsitePresence({
     notifyEdge();
     return true;
   };
+  const dropCard = (card, { clearEdge = true } = {}) => {
+    const removedMark = dropMark(card);
+    const cardId = nameOf(card?.id);
+    const removedEdge = clearEdge !== false && cardId ? clearEdgeTrace(cardId) : false;
+    return removedMark || removedEdge;
+  };
+  const pruneDisconnected = () => {
+    for (const card of [...cards]) {
+      if (card?.isConnected === false) dropCard(card, { clearEdge: true });
+    }
+  };
   const setEdgeTrace = (cardId, payload, ttlMs = 0) => {
     if (!cardId || !payload) return;
     const prev = edges.get(cardId);
     if (prev) dropTimer(prev);
     const next = {
       cardId,
+      kind: payload.kind || 'chat',
       state: payload.state,
       name: payload.name,
       agentKey: payload.agentKey,
@@ -836,7 +858,11 @@ export function createOnsitePresence({
     const existing = marks.get(card);
     const mark = existing?.mark || findExisting(card);
     if (mark && mark.getAttribute(AGENT_ONSITE_SIG_ATTR) === signature) {
-      if (existing) existing.payload = payload;
+      const rec = existing || { mark, timer: undefined, payload };
+      rec.mark = mark;
+      rec.payload = payload;
+      marks.set(card, rec);
+      cards.add(card);
       return mark;
     }
     if (mark && typeof update === 'function') {
@@ -873,14 +899,26 @@ export function createOnsitePresence({
     } catch { return null; }
   };
 
+  const clearAll = () => {
+    for (const card of [...cards]) dropMark(card);
+    for (const entry of edges.values()) dropTimer(entry);
+    const hadEdges = edges.size > 0;
+    edges.clear();
+    if (hadEdges) notifyEdge();
+  };
+
   return {
     sync(card, fact, { completeOnClear = true, emitEdge = true } = {}) {
       if (!on()) {
-        if (card) dropCard(card);
-        if (card?.id) clearEdgeTrace(card.id);
+        if (card) dropCard(card, { clearEdge: true });
         return false;
       }
+      pruneDisconnected();
       if (!card || typeof card.appendChild !== 'function') return false;
+      if (card.isConnected === false) {
+        dropCard(card, { clearEdge: true });
+        return false;
+      }
       const cardId = nameOf(card.id);
       const existing = marks.get(card);
 
@@ -913,11 +951,11 @@ export function createOnsitePresence({
           setEdgeTrace(cardId, payload, holdMs);
         }
         if (typeof setTimer !== 'function') {
-          dropCard(card);
+          dropMark(card);
           return false;
         }
         rec.timer = setTimer(() => {
-          if (marks.get(card) === rec) dropCard(card);
+          if (marks.get(card) === rec) dropMark(card);
         }, holdMs);
         return true;
       }
@@ -932,8 +970,7 @@ export function createOnsitePresence({
         return true; // done / stopped ring is already running down
       }
       if (!completeOnClear || typeof setTimer !== 'function') {
-        dropCard(card);
-        if (cardId) clearEdgeTrace(cardId);
+        dropCard(card, { clearEdge: true });
         return false;
       }
       const donePayload = {
@@ -942,10 +979,10 @@ export function createOnsitePresence({
         statusText: AGENT_ONSITE_TEXT.done,
       };
       const mark = renderMark(card, donePayload);
-      if (!mark) { dropCard(card); return false; }
+      if (!mark) { dropMark(card); return false; }
       const rec = marks.get(card);
       rec.timer = setTimer(() => {
-        if (marks.get(card) === rec) dropCard(card);
+        if (marks.get(card) === rec) dropMark(card);
       }, doneMs);
       if (cardId) setEdgeTrace(cardId, donePayload, edgeMs);
       return true;
@@ -986,22 +1023,25 @@ export function createOnsitePresence({
 
     edgeInfo(cardId) {
       if (!on() || !cardId) return null;
+      pruneDisconnected();
       return edges.get(cardId) || null;
     },
 
     activeEdgeIds() {
       if (!on()) return [];
+      pruneDisconnected();
       return [...edges.keys()];
     },
 
+    dropCard,
+
     clearEdgeTrace,
 
-    clearAll() {
-      for (const card of [...cards]) dropCard(card);
-      for (const entry of edges.values()) dropTimer(entry);
-      const hadEdges = edges.size > 0;
-      edges.clear();
-      if (hadEdges) notifyEdge();
+    clearAll,
+
+    dispose() {
+      disposed = true;
+      clearAll();
     },
   };
 }

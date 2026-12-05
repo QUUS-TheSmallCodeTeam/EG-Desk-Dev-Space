@@ -280,19 +280,63 @@ export const SENSITIVE_PREVIEW_HOSTS = Object.freeze([
   "duosecurity.com",
   "auth.openai.com",
   "auth0.openai.com",
+  "platform.openai.com",
+  "chatgpt.com",
   "claude.ai",
+  "claude.com",
+  "anthropic.com",
   "console.anthropic.com",
   "signin.aws.amazon.com",
+  "metadata.google.internal",
+  "metadata.goog",
 ]);
 
 const SENSITIVE_HOST_LABEL_RE = /(?:^|[.-])(?:bank|banking|ibanking|ebank|mybank|creditcard|cardpay|pay|payment|payments|billing|checkout|wallet|vault|auth|oauth|oauth2|sso|signin|sign-in|login|log-in|account|accounts|identity|passkey|2fa|mfa|security|brokerage|securities|crypto)(?:$|[.-])/i;
-const SENSITIVE_PATH_RE = /\/(?:login|log-in|signin|sign-in|sign_in|signup|sign-up|auth|oauth|oauth2|authorize|sso|saml|oidc|session|password|passwd|reset-password|forgot-password|account|accounts|billing|payment|payments|checkout|wallet|transfer|wire|banking|statement|tax|verify|verification|2fa|mfa|otp|totp|security|tokens|api-keys|credentials)(?:\/|$)/i;
+const SENSITIVE_PATH_RE = /\/(?:login|log-in|signin|sign-in|sign_in|signup|sign-up|auth|oauth|oauth2|oauth2?[-_]?callback|auth[-_]?callback|sso[-_]?callback|saml[-_]?callback|oidc[-_]?callback|authorize|sso|saml|oidc|session|password|passwd|reset-password|forgot-password|account|accounts|billing|payment|payments|checkout|wallet|transfer|wire|banking|statement|tax|verify|verification|2fa|mfa|otp|totp|security|tokens|api-keys|credentials)(?:\/|$|\.[a-z0-9]{1,8}(?:\/|$))/i;
 const SENSITIVE_PARAM_NAMES = new Set([
   "code", "token", "access_token", "id_token", "refresh_token", "auth",
-  "session", "state", "otp", "totp", "password", "passwd", "secret",
-  "apikey", "api_key", "key", "card", "cvv", "cvc",
+  "session", "session_id", "jwt", "client_secret", "state", "otp", "totp",
+  "password", "passwd", "secret", "apikey", "api_key", "key", "card", "cvv", "cvc",
 ]);
-const SENSITIVE_ABOUT_PAGES = new Set(["logins", "passwords", "preferences", "config", "profiles", "certificate"]);
+const SENSITIVE_ABOUT_PAGES = new Set([
+  "logins", "passwords", "preferences", "config", "profiles", "certificate",
+  "neterror", "privatebrowsing",
+]);
+
+function safeDecodePath(raw) {
+  let current = typeof raw === "string" ? raw : "";
+  for (let pass = 0; pass < 2; pass++) {
+    let next;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      next = current.replace(/%([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    }
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+function isMetadataHost(host) {
+  const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(bare)) return true;
+  if (bare === "fd00:ec2::254" || bare === "::ffff:169.254.169.254" || bare === "::ffff:a9fe:a9fe") return true;
+  if (bare.startsWith("fe80:") || bare.startsWith("::ffff:169.254.")) return true;
+  return bare === "instance-data";
+}
+
+function hasSensitiveSearchParams(rawQuery) {
+  if (!rawQuery) return false;
+  try {
+    const params = new URLSearchParams(rawQuery);
+    for (const key of params.keys()) {
+      const normalized = safeDecodePath(key).trim().toLowerCase();
+      if (SENSITIVE_PARAM_NAMES.has(normalized)) return true;
+    }
+  } catch {}
+  return false;
+}
 
 function parsePreviewUrl(value) {
   if (typeof value !== "string") return null;
@@ -318,26 +362,32 @@ export function isSensitivePreviewUrl(value) {
   const url = parsePreviewUrl(value);
   if (!url) return false;
   if (url.protocol === "about:") {
-    const page = String(url.pathname || "").toLowerCase().replace(/^\/+/, "");
+    const page = String(url.pathname || "").toLowerCase().replace(/^\/+/, "").split(/[?#]/)[0];
     return SENSITIVE_ABOUT_PAGES.has(page);
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return false;
   if (url.username || url.password) return true;
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
   if (!host) return true;
+  if (isMetadataHost(host)) return true;
   if (SENSITIVE_PREVIEW_HOSTS.some(item => host === item || host.endsWith(`.${item}`))) return true;
   if (SENSITIVE_HOST_LABEL_RE.test(host)) return true;
-  if (SENSITIVE_PATH_RE.test(url.pathname || "/")) return true;
+  const rawPath = url.pathname || "/";
+  if (SENSITIVE_PATH_RE.test(rawPath) || SENSITIVE_PATH_RE.test(safeDecodePath(rawPath))) return true;
   for (const key of url.searchParams.keys()) {
-    if (SENSITIVE_PARAM_NAMES.has(key.toLowerCase())) return true;
+    const normalized = safeDecodePath(key).trim().toLowerCase();
+    if (SENSITIVE_PARAM_NAMES.has(normalized)) return true;
   }
   if (url.hash && url.hash.length > 1) {
-    try {
-      const hashParams = new URLSearchParams(url.hash.slice(1));
-      for (const key of hashParams.keys()) {
-        if (SENSITIVE_PARAM_NAMES.has(key.toLowerCase())) return true;
-      }
-    } catch {}
+    const rawHash = url.hash.slice(1);
+    const qIdx = rawHash.indexOf("?");
+    const hashRoute = (qIdx >= 0 ? rawHash.slice(0, qIdx) : rawHash).replace(/^!+/, "");
+    if (hashRoute) {
+      const normalizedRoute = hashRoute.startsWith("/") ? hashRoute : `/${hashRoute}`;
+      if (SENSITIVE_PATH_RE.test(normalizedRoute) || SENSITIVE_PATH_RE.test(safeDecodePath(normalizedRoute))) return true;
+    }
+    const hashQuery = qIdx >= 0 ? rawHash.slice(qIdx + 1) : rawHash;
+    if (hasSensitiveSearchParams(hashQuery)) return true;
   }
   return false;
 }
