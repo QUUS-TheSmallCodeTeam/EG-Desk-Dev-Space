@@ -199,7 +199,7 @@ function makeNode(tag, props = {}, ...children) {
   return node;
 }
 
-function createW8Harness({ source = jsSrc, virtualOn = true, boardDrawUi = false, store = null, projections = null, withCalm = false } = {}) {
+function createW8Harness({ source = jsSrc, virtualOn = true, boardDrawUi = false, store = null, projections = null, withCalm = false, realPrefs = false } = {}) {
   const root = makeNode('html', { id: 'root' });
   root.isConnected = true;
   const layer = makeNode('div', { id: 'egd-canvas-layer' });
@@ -294,6 +294,18 @@ function createW8Harness({ source = jsSrc, virtualOn = true, boardDrawUi = false
     '  // EGD-DESIGN-V9-PLACEONTOLOGY-JS-END',
   ).replace(/\bboardDrawSession\b/g, 'getBoardDrawSession()');
 
+  let readStore = () => { storeReads++; return defaultStore; };
+  if (realPrefs) {
+    const declaration = name => {
+      const start = source.indexOf('  function ' + name + '(');
+      const end = source.indexOf('\n  }', start);
+      assert.ok(start > 0 && end > start);
+      return source.slice(start, end + 4);
+    };
+    const prefs = { getStringPref() { storeReads++; return JSON.stringify({ version: 2, ...defaultStore }); } };
+    readStore = new Function('servicesRef', 'AGENDA_STORAGE_PREF', 'state',
+      declaration('readAgendaStore') + '\n' + declaration('coerceAgendaStore') + '\nreturn coerceAgendaStore;')(() => ({ prefs }), 'boards', state);
+  }
   const hasAllowsFn = placeBlock.includes('function placeOntologyAllowsBoardEntry');
   const api = new Function(
     'state', 'document', 'window', 'SurfaceState', 'BoardLifecycle', 'MemoState', 'MemoLink',
@@ -326,7 +338,7 @@ function createW8Harness({ source = jsSrc, virtualOn = true, boardDrawUi = false
     () => ({ x: 0, y: 0, width: 500, height: 320 }),
     makeNode,
     name => makeNode('span', { class: `egd-icon-${name}` }),
-    () => { storeReads++; return defaultStore; },
+    readStore,
     () => '본사',
     snap => (Array.isArray(snap?.cards) ? snap.cards.length : 0),
     (entry, filter) => BoardLifecycle.boardListFilterMatch(entry, filter),
@@ -723,7 +735,7 @@ test('Off-path byte-identity (git show 9e02f292 vs pinned implementation commit)
 test('W8 list and counts share bounded reads with 120 boards', () => {
   const store = { agendas: {}, meta: {} };
   for (let i = 0; i < 120; i++) store.agendas['b' + i] = { agenda: { parentBoardId: i % 2 ? 'b0' : null } };
-  const h = createW8Harness({ store });
+  const h = createW8Harness({ store, realPrefs: true });
   h.api.bridgePlaceObjectOntologyField({ capabilities: { placeObjectOntology: true } });
   const before = h.reads();
   assert.equal(h.api.agendaListEntries().length, 60);
@@ -777,4 +789,81 @@ test('missing required git objects are errors, not skips', () => {
   assert.equal(skipped, false);
   assert.equal(checkPolishPins({ skip() { skipped = true; } }, () => { throw Object.assign(new Error(), { code: 'EGUARD' }); }), false);
   assert.equal(skipped, true);
+});
+
+test('W4 W8 W16 outside enabled paths and disabled side effects match pinned 674e1e68', t => {
+  const raw = (ref, file) => execFileSync('git', ['show', `${ref}:apps/firefox-ui-demo/overlay/${file}`], {
+    cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
+  });
+  const once = (text, from, to) => {
+    assert.equal(text.split(from).length, 2, 'one exact approved sequence');
+    return text.replace(from, to);
+  };
+  const outside = text => {
+    for (const lane of ['ONSITEPRESENCE', 'PLACEONTOLOGY', 'SWITCHERCALM']) {
+      const marker = '  // EGD-DESIGN-V9-' + lane + '-JS-';
+      text = once(text, extractMarkedBlock(text, marker + 'BEGIN', marker + 'END'), '');
+    }
+    return text;
+  };
+  const read = ref => [raw(ref, 'JS/eg-desk-surface.uc.js'), raw(ref, 'resources/EGDeskAgentOn.sys.mjs')];
+  let base, fix;
+  try { base = read('674e1e68'); fix = read('16f0d7c4'); } catch (err) {
+    if (err.code === 'EGUARD') return t.skip('git blocked by guard');
+    throw err;
+  }
+  const store = { agendas: {}, meta: {} };
+  for (let i = 0; i < 120; i++) {
+    const id = 'b' + i;
+    store.agendas[id] = { agenda: { parentBoardId: i % 2 ? 'b0' : null } };
+    store.meta[id] = { updatedAt: 1, closedAt: i === 2 ? 1 : null };
+  }
+  const calculate = (source, expected) => {
+    const h = createW8Harness({ source, store, realPrefs: true });
+    h.api.bridgePlaceObjectOntologyField({ capabilities: { placeObjectOntology: true } });
+    const before = h.reads();
+    const result = [h.api.agendaListEntries(), h.api.agendaFilterCounts()];
+    assert.equal(h.reads() - before, expected);
+    return result;
+  };
+  assert.deepEqual(calculate(fix[0], 2), calculate(base[0], 366));
+  const rowFilter = "    }).concat(typeof jointDesk !== 'undefined' && jointDesk ? jointDesk.rows() : []).filter((entry";
+  const match = '      agendaEntryMatchesFilter(entry, filter) && agendaEntryMatchesQuery(entry, query)';
+  let before = outside(base[0]), after = outside(fix[0]);
+  before = once(before, "\n      && (typeof placeOntologyAllowsBoardEntry === 'function' ? placeOntologyAllowsBoardEntry(entry) : true) // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)", '');
+  after = once(after, "\n    const batch = typeof placeOntologyListBatch === 'function' ? placeOntologyListBatch(store, options.placeBatch) : null;", '');
+  after = once(after, rowFilter + ', index, rows) => (\n      (!batch || placeOntologyCollectEntry(batch, entry, rows)) &&\n' + match, rowFilter + ') => (\n' + match);
+  const countLines = ['all', 'recent', 'closed', 'archived'].map(k => `${k}: agendaListEntries({ filter: '${k}', query: '' }).length,`);
+  after = once(after, ["      ...(typeof placeObjectOntologyOn === 'function' && placeObjectOntologyOn() && state.codex?.boardDrawUi !== true ? placeOntologyListCounts() : {",
+    ...countLines.map(l => '        ' + l), '      }),'].join('\n'), countLines.map(l => '      ' + l).join('\n'));
+  assert.equal(after, before);
+  const outsideLayout = text => once(text, extractMarkedBlock(text, 'export function layoutOnsiteEdgeDots(', '\n}\n'), '');
+  assert.equal(outsideLayout(fix[1]), outsideLayout(base[1]));
+  for (const look of [true, false]) {
+    const exercise = source => {
+      const h = createW8Harness({ source, virtualOn: look, withCalm: true, realPrefs: true });
+      const panel = makeNode('div', { id: 'egd-agenda-switcher' });
+      h.root.appendChild(panel);
+      const writes = h.root.writes.length;
+      assert.deepEqual(h.api.bridgePlaceObjectOntologyField({ capabilities: {} }), {});
+      assert.deepEqual(h.api.bridgeBoardSwitcherCalmField({ capabilities: {} }), {});
+      assert.equal(h.api.placeOntologyRenderSwitcher(panel), false);
+      assert.equal(h.fallbackRenders(), 0);
+      assert.equal(h.root.writes.length, writes);
+      const rows = h.api.agendaListEntries(), counts = h.api.agendaFilterCounts();
+      assert.equal(h.reads(), 5);
+      return { rows, counts };
+    };
+    assert.deepEqual(exercise(fix[0]), exercise(base[0]));
+  }
+  for (const source of [base[0], fix[0]]) {
+    const lane = extractMarkedBlock(source, '  // EGD-DESIGN-V9-ONSITEPRESENCE-JS-BEGIN', '  // EGD-DESIGN-V9-ONSITEPRESENCE-JS-END');
+    const start = lane.indexOf('  function agentOnsiteKeepBottomEdgeBesideDock');
+    const end = lane.indexOf('  function agentOnsiteOnEdgeDotClick', start);
+    assert.ok(start > 0 && end > start);
+    const [layout, refine] = new Function('agentOnsitePresenceOn', 'let agentOnsiteLastRawDots;\n' + lane.slice(start, end) + '\nreturn [agentOnsiteKeepBottomEdgeBesideDock, agentOnsiteRefineEdgeDotLayout]')(() => false);
+    const dots = [{ key: 'off', side: 'top' }];
+    assert.equal(layout(dots), dots);
+    refine(new Proxy({}, { get() { assert.fail('disabled W4 must not inspect nodes'); } }));
+  }
 });
