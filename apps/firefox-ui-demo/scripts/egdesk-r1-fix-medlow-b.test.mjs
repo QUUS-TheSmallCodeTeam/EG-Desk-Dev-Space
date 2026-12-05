@@ -26,7 +26,7 @@ const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
 const BASE_COMMIT = '278091b0b31d7486909d55ae58a233a212630820';
-const CANDIDATE_COMMIT = process.env.R1_FIX_MEDLOW_B_COMMIT || '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = process.env.R1_FIX_MEDLOW_B_COMMIT || 'e2ec35cad0f8bf8e5c7f92eab51d02acf556a663';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
 
