@@ -273,7 +273,7 @@ export function extractBriefingSteps({ message, cards = [], captureDelivered, ca
             : ref.path && ref.path === card.path);
         const sourceIds = [ref.sourceId, local?.sourceRef?.sourceId].filter(Boolean);
         const epoch = local?.browserToolIdentity?.cardEpoch;
-        if (sourceIds.some(id => id !== card.sourceId) || (epoch && epoch !== card.cardEpoch)) return [];
+        if (sourceIds.some(id => id !== card.sourceId) || (epoch && !card.matchesEpoch?.(epoch))) return [];
         // The manifest ID belongs to the capture; a URL or a view ID is not an instance ID.
         const sameInstance = sourceIds.length > 0 || (kind === 'browser' && !!epoch)
           || (kind === 'file' && !!managed) || (card.sourceId && card.sourceId === c.sourceId);

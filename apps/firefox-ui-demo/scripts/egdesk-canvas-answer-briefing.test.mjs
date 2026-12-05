@@ -551,7 +551,7 @@ function compileCanvasBriefingHarness(jsSource, { initialLookOn = true, reducedM
       'ChromeUtils', 'TAG', 'console', 'window', 'document', 'performance', 'state',
       'designVirtualWatch', 'prefersReducedMotion', 'el', 'svgEl',
       'persistentEntityGeometry', 'minimapEntityTitle', 'safeViewportRect',
-      'getCodexThreadDraft', 'syncAllDeskWindowBoardMetadata', 'getCodexThreadById', 'ChatState', 'briefingInputReferences',
+      'getCodexThreadDraft', 'syncAllDeskWindowBoardMetadata', 'getCodexThreadById', 'ChatState', 'briefingInputReferences', 'browserToolRoomKeyFor',
     ],
   );
 
@@ -575,6 +575,7 @@ function compileCanvasBriefingHarness(jsSource, { initialLookOn = true, reducedM
     (codex, id) => codex.threads?.find(t => t.id === id),
     { chatThreadEngineId: () => 'codex' },
     (thread, message) => message.contextCaptures.map(c => ({ ...c, localSource: thread.origins?.get(c.sourceId) })),
+    id => `room ${id}`,
   );
 
   const dispatchWin = (type, ev) => {
@@ -941,7 +942,7 @@ test('W10 projects two captured attachment view IDs from the saved answer into c
   thread.messages = [saved];
   assert.equal(h.api.canvasAnswerBriefingPlaceChips(stack, thread, saved, null), null, 'missing origin fails closed');
   thread.origins = new Map([[captures[0].sourceId, { sourceRef: { sourceId: priorSource }, browserToolIdentity: { cardEpoch: 'sample instance' } }]]);
-  h.cards[0]._browserControls = { toolBinding: () => ({ cardEpoch: 'sample instance' }) };
+  h.cards[0]._browserControls = { toolBinding: key => ({ cardEpoch: key === 'room t1' ? 'sample instance' : null }) };
   assert.ok(h.api.canvasAnswerBriefingPlaceChips(stack, thread, saved, null));
   h.cards[0].dataset.sourceId = 'replacement source';
   assert.equal(h.api.canvasAnswerBriefingPlaceChips(stack, thread, saved, null), null);

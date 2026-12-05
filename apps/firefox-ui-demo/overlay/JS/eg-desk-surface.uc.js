@@ -20708,7 +20708,7 @@
     };
   }
 
-  function canvasAnswerBriefingCollectCards() {
+  function canvasAnswerBriefingCollectCards(threadId = null) {
     const layer = document?.getElementById?.('egd-canvas-layer');
     if (!layer || typeof layer.querySelectorAll !== 'function') return [];
     const out = [];
@@ -20728,8 +20728,6 @@
       if (!title) {
         title = String(card.dataset?.title || card.querySelector?.('.egd-card-title, .egd-window-title')?.textContent || card.id);
       }
-      let cardEpoch = null;
-      try { cardEpoch = card._browserControls?.toolBinding?.()?.cardEpoch; } catch { /* Unknown instance. */ }
       let fileView = null;
       try { fileView = card._fileView?.snapshot?.(); } catch { /* No current file identity. */ }
       out.push({
@@ -20738,7 +20736,11 @@
         url: card._xulBrowser?.currentURI?.spec || card._browserState?.uri || '',
         profileId: card._sourceRef?.profileId || state.sourceRefs?.defaultProfileId || '',
         accountId: card._sourceRef?.accountId || '',
-        fileView, cardEpoch,
+        fileView,
+        matchesEpoch(epoch) {
+          try { return !!threadId && epoch === card._browserControls?.toolBinding?.(browserToolRoomKeyFor(threadId))?.cardEpoch; }
+          catch { return false; }
+        },
         private: card.hasAttribute?.('data-private') || false,
         title,
         sourceId: card.dataset?.sourceId || card._sourceRef?.sourceId || '',
@@ -21100,7 +21102,7 @@
     if (!mod) return null;
     const extract = () => {
       let origins;
-      return mod.extractBriefingSteps({ message, cards: canvasAnswerBriefingCollectCards(),
+      return mod.extractBriefingSteps({ message, cards: canvasAnswerBriefingCollectCards(activeThread?.id),
         captureOrigin(reference) {
           origins ??= briefingInputReferences(activeThread, message);
           return origins.find(item => item.sourceId === reference.sourceId && item.hash === reference.hash)?.localSource;
