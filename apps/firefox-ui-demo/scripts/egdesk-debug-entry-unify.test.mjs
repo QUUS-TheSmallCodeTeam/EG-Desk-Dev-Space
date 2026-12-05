@@ -795,3 +795,23 @@ test('W17 review fix preserves bytes outside enabled sections and has no off-pat
     assert.deepEqual(log, []);
   }
 });
+
+test('W10 review follow-up keeps the off-path sender and the rest of the surface byte-identical', t => {
+  const base = '46f180d38e386a43eeb6f434154782daa5012ddb', fixed = '414a72f1de914b7938449cb5c4957734f372feff';
+  let before, after;
+  try { before = gitShow(base, JS_REL); after = gitShow(fixed, JS_REL); }
+  catch (error) { if (error?.code === 'EGUARD') return t.skip('git blocked by gate-d'); throw error; }
+  const withoutBriefing = src => src.replace(/\n  \/\/ EGD-DESIGN-V9-CANVASBRIEFING-JS-BEGIN[\s\S]*?\n  \/\/ EGD-DESIGN-V9-CANVASBRIEFING-JS-END/, '');
+  const inactive = withoutBriefing(after)
+    .replace("      const origins = typeof canvasAnswerBriefingOn === 'function' && canvasAnswerBriefingOn() ? new Map() : null;\n", '')
+    .replace('        const origin = origins && canvasAnswerBriefingCaptureOrigin(source);\n', '')
+    .replace('        if (origin) origins.set(source, origin());\n', '')
+    .replace('InputContext.capturedInputReference(origins?.get(source) || source,', 'InputContext.capturedInputReference(source,');
+  assert.equal(inactive, withoutBriefing(before));
+  for (const ref of [base, fixed]) {
+    const log = [], src = gitShow(ref, JS_REL), rt = loadRuntime({ src, traceLog: log, exprs: hookExprs(src) });
+    log.length = 0;
+    assert.equal(rt.api.openUnifiedDebugDrawer({ tab: 'diagnostics' }), false);
+    assert.deepEqual(log, []);
+  }
+});

@@ -972,7 +972,8 @@ test('W10 projects two captured attachment view IDs from the saved answer into c
 });
 
 test('W10 review fix does not project captures or touch cards with the flag off', t => {
-  for (const ref of ['674e1e685de2f5f645ddbb210028797c41519a90', '2846b7be854a5792ecdd4dc9dd4cb2ee5647690d']) {
+  for (const ref of ['674e1e685de2f5f645ddbb210028797c41519a90', '2846b7be854a5792ecdd4dc9dd4cb2ee5647690d',
+    '46f180d38e386a43eeb6f434154782daa5012ddb', '414a72f1de914b7938449cb5c4957734f372feff']) {
     const src = gitShow(ref, 'overlay/JS/eg-desk-surface.uc.js');
     if (src.guarded) return t.skip(src.reason);
     assert.ok(src.ok, src.reason);
@@ -983,7 +984,6 @@ test('W10 review fix does not project captures or touch cards with the flag off'
     assert.deepEqual([h.winListeners.size, h.cameraMoves.length, h.returnViewCalls.length], [0, 0, 0]);
   }
 });
-
 
 test('W10 records the actual card source locally only if it survives capture unchanged', () => {
   const h = compileCanvasBriefingHarness(readApp('overlay/JS/eg-desk-surface.uc.js'));
