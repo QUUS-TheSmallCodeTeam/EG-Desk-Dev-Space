@@ -10866,6 +10866,7 @@
       };
     }).concat(typeof jointDesk !== 'undefined' && jointDesk ? jointDesk.rows() : []).filter((entry) => (
       agendaEntryMatchesFilter(entry, filter) && agendaEntryMatchesQuery(entry, query)
+      && (typeof placeOntologyAllowsBoardEntry === 'function' ? placeOntologyAllowsBoardEntry(entry) : true) // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
     )).sort((a, b) => {
       if (a.current) return -1;
       if (b.current) return 1;
@@ -19305,11 +19306,13 @@
       return false;
     }
     try {
+      const boardDrawOn = state.codex?.boardDrawUi === true;
       const cachedTopics = (typeof placeTopicCache !== 'undefined' && projection.boardId ? placeTopicCache.get(projection.boardId)?.topics : null) || [];
-      const pathObj = typeof boardDrawPathLabel === 'function' ? boardDrawPathLabel(projection) : null;
+      const pathObj = boardDrawOn && typeof boardDrawPathLabel === 'function' ? boardDrawPathLabel(projection) : null;
       const model = SurfaceState.classifyBoardPlace(projection, { topics: cachedTopics, pathLabel: pathObj?.text || '' });
+      const nested = boardDrawOn && model.nested === true;
       if (region.dataset.egdPlaceKind !== model.kind) region.dataset.egdPlaceKind = model.kind;
-      if (region.dataset.egdPlaceNested !== String(model.nested)) region.dataset.egdPlaceNested = String(model.nested);
+      if (region.dataset.egdPlaceNested !== String(nested)) region.dataset.egdPlaceNested = String(nested);
       if (region._egdPlacePrevAriaLabel === undefined) {
         region._egdPlacePrevAriaLabel = region.hasAttribute?.('aria-label') ? region.getAttribute('aria-label') : null;
       }
@@ -19602,8 +19605,60 @@
     };
   }
 
+  function placeOntologyResolveParentBoardId(boardId, entry = null, store = null) {
+    if (!boardId) return null;
+    if (typeof entry?.parentBoardId === 'string' && entry.parentBoardId) return entry.parentBoardId;
+    const saved = store?.agendas?.[boardId]?.agenda?.parentBoardId;
+    if (typeof saved === 'string' && saved) return saved;
+    const open = Object.values(state.boards?.projections || {}).find(item => item?.boardId === boardId)?.source?.agenda?.parentBoardId;
+    return typeof open === 'string' && open ? open : null;
+  }
+
+  function placeOntologyIsNestedUnderLiveParent(entry, list = null, storeOverride = null) {
+    if (!entry?.id || entry.joint === true || entry.current === true) return false;
+    const store = storeOverride || (typeof coerceAgendaStore === 'function' ? coerceAgendaStore() : null);
+    const byId = new Map((Array.isArray(list) ? list : []).filter(item => item?.id).map(item => [item.id, item]));
+    const isLiveBoard = id => {
+      if (!id) return false;
+      const meta = store?.meta?.[id];
+      if (meta && typeof BoardLifecycle?.isBoardTrashed === 'function' && BoardLifecycle.isBoardTrashed(meta)) return false;
+      if (store?.agendas?.[id] || meta) return true;
+      if (Object.values(state.boards?.projections || {}).some(item => item?.boardId === id)) return true;
+      return byId.has(id);
+    };
+    const seen = new Set([entry.id]);
+    let cursor = placeOntologyResolveParentBoardId(entry.id, entry, store);
+    if (!cursor || !isLiveBoard(cursor) || seen.has(cursor)) return false;
+    while (cursor) {
+      if (seen.has(cursor)) return false;
+      seen.add(cursor);
+      const next = placeOntologyResolveParentBoardId(cursor, byId.get(cursor) || null, store);
+      if (!next || !isLiveBoard(next)) return true;
+      cursor = next;
+    }
+    return false;
+  }
+
+  function placeOntologyAllowsBoardEntry(entry, list = null) {
+    if (!placeObjectOntologyOn()) return true;
+    if (state.codex?.boardDrawUi === true) return true;
+    return !placeOntologyIsNestedUnderLiveParent(entry, list);
+  }
+
+  function placeOntologyFilterSwitcherEntries(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    if (!placeObjectOntologyOn() || state.codex?.boardDrawUi === true) return list;
+    const store = typeof coerceAgendaStore === 'function' ? coerceAgendaStore() : null;
+    return list
+      .filter(entry => !placeOntologyIsNestedUnderLiveParent(entry, list, store))
+      .map(entry => (entry && Object.prototype.hasOwnProperty.call(entry, 'parentBoardId')
+        ? { ...entry, parentBoardId: null }
+        : entry));
+  }
+
   function placeOntologyTryBoardDraw(ev) {
     if (!placeObjectOntologyOn()) return false;
+    if (state.codex?.boardDrawUi !== true) return false;
     if (typeof boardDrawSession === 'undefined' || boardDrawSession?.stage !== 'armed') return false;
     return typeof boardDrawBegins === 'function' ? boardDrawBegins(ev) : false;
   }
@@ -19614,8 +19669,20 @@
     const editing = typeof boardRenamingId !== 'undefined' && boardRenamingId ? panel.querySelector?.('.egd-agenda-switch-row-rename') : null;
     const renameDraft = editing && document.activeElement === editing
       ? { value: editing.value, start: editing.selectionStart, end: editing.selectionEnd } : null;
-    const entries = typeof agendaListEntries === 'function' ? agendaListEntries() : [];
-    const counts = typeof agendaFilterCounts === 'function' ? agendaFilterCounts() : { all: entries.length, recent: 0, closed: 0, archived: 0 };
+    const rawEntries = typeof agendaListEntries === 'function' ? agendaListEntries() : [];
+    const entries = placeOntologyFilterSwitcherEntries(rawEntries);
+    const rawCounts = typeof agendaFilterCounts === 'function' ? agendaFilterCounts() : { all: entries.length, recent: 0, closed: 0, archived: 0 };
+    const droppedCount = Math.max(0, rawEntries.length - entries.length);
+    const counts = droppedCount > 0 && typeof BoardLifecycle?.boardListFilterMatch === 'function'
+      ? {
+          all: entries.filter(e => BoardLifecycle.boardListFilterMatch(e, 'all')).length,
+          recent: entries.filter(e => BoardLifecycle.boardListFilterMatch(e, 'recent')).length,
+          closed: entries.filter(e => BoardLifecycle.boardListFilterMatch(e, 'closed')).length,
+          archived: entries.filter(e => BoardLifecycle.boardListFilterMatch(e, 'archived')).length,
+        }
+      : droppedCount > 0
+        ? { ...rawCounts, all: Math.max(0, (rawCounts.all || 0) - droppedCount) }
+        : rawCounts;
     const trashed = typeof BoardLifecycle?.trashedBoardEntries === 'function' && typeof coerceAgendaStore === 'function'
       ? BoardLifecycle.trashedBoardEntries(coerceAgendaStore()) : [];
     const model = SurfaceState.buildLightweightPlaceSwitcherModel({
@@ -22839,9 +22906,20 @@
         return false;
       }
       const obstacles = [];
+      const seenCards = new Set();
       for (const entry of (entries?.values?.() || [])) {
+        if (entry?.card) seenCards.add(entry.card);
         const box = focusViewQuietChromeEntryScreenRect(entry, zoom);
         if (box) obstacles.push(box);
+      }
+      for (const card of Array.from(layer?.querySelectorAll?.('.egd-canvas-card') || [])) {
+        if (!card || seenCards.has(card) || card.hidden || card.dataset?.closeState || card.isConnected === false) continue;
+        if (typeof isCardFullscreen === 'function' && isCardFullscreen(card)) continue;
+        seenCards.add(card);
+        const r = card.getBoundingClientRect?.();
+        if (r && r.width > 0 && r.height > 0) {
+          obstacles.push({ id: card.id || 'card', x: r.left, y: r.top, width: r.width, height: r.height });
+        }
       }
       for (const button of (clusterButtons?.values?.() || [])) {
         if (!button || button.hidden) continue;
@@ -22890,25 +22968,44 @@
       for (const head of [...focusQuietTrackedHeads]) {
         if (!seenHeads.has(head)) focusViewQuietChromeResetHead(head);
       }
-      const resolved = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles);
-      for (let i = 0; i < resolved.length; i += 1) {
-        const res = resolved[i];
-        const { head } = targets[i];
-        if (res.keepExisting) {
-          focusViewQuietChromeResetHead(head);
-        } else if (res.shifted && (Math.abs(res.dx) > 0.5 || Math.abs(res.dy) > 0.5)) {
-          const tx = res.dx / zoom;
-          const ty = res.dy / zoom;
-          focusViewQuietChromeClearW6Head(head);
-          head.dataset.egdFocusQuietLabelOffset = 'true';
-          head.style?.setProperty?.('--egd-focus-quiet-label-tx', `${tx.toFixed(2)}px`);
-          head.style?.setProperty?.('--egd-focus-quiet-label-ty', `${ty.toFixed(2)}px`);
-          head._egdFocusQuietLabelOffset = { tx, ty, dx: res.dx, dy: res.dy };
-          focusQuietTrackedHeads.add(head);
-        } else {
-          focusViewQuietChromeResetHead(head);
-          if (head.dataset?.egdLandmarkLabelOffset === 'true') focusViewQuietChromeClearW6Head(head);
+      const applyPlacements = (items, list) => {
+        let needsRemeasure = false;
+        for (let i = 0; i < list.length; i += 1) {
+          const res = list[i];
+          const target = items[i];
+          const { head } = target;
+          const wasOffset = head.dataset?.egdFocusQuietLabelOffset === 'true';
+          if (res.keepExisting) {
+            focusViewQuietChromeResetHead(head);
+          } else if (res.shifted && (Math.abs(res.dx) > 0.5 || Math.abs(res.dy) > 0.5)) {
+            const tx = res.dx / zoom;
+            const ty = res.dy / zoom;
+            focusViewQuietChromeClearW6Head(head);
+            head.dataset.egdFocusQuietLabelOffset = 'true';
+            head.style?.setProperty?.('--egd-focus-quiet-label-tx', `${tx.toFixed(2)}px`);
+            head.style?.setProperty?.('--egd-focus-quiet-label-ty', `${ty.toFixed(2)}px`);
+            head._egdFocusQuietLabelOffset = { tx, ty, dx: res.dx, dy: res.dy };
+            focusQuietTrackedHeads.add(head);
+            if (!wasOffset) {
+              const after = head.getBoundingClientRect?.();
+              if (after && after.width > 0 && after.height > 0
+                  && (Math.abs(after.width - target.natural.width) > 1 || Math.abs(after.height - target.natural.height) > 1)) {
+                target.natural = { ...target.natural, width: after.width, height: after.height };
+                input[i] = { ...input[i], rect: target.natural };
+                needsRemeasure = true;
+              }
+            }
+          } else {
+            focusViewQuietChromeResetHead(head);
+            if (head.dataset?.egdLandmarkLabelOffset === 'true') focusViewQuietChromeClearW6Head(head);
+          }
         }
+        return needsRemeasure;
+      };
+      const resolved = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles);
+      if (applyPlacements(targets, resolved)) {
+        const refined = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles);
+        applyPlacements(targets, refined);
       }
       return true;
     } catch { return false; }
