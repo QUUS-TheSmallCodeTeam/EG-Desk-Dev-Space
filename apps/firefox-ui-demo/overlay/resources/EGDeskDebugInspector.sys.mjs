@@ -359,22 +359,113 @@ function resolveContextKind(rawKind) {
 }
 
 // ---- Tab 1: World / Ontology Debug ----
+const ONTOLOGY_NON_SUBJECT_TYPES = new Set([
+  'goal', 'working_rule', 'open_question', 'hypothesis', 'person_state', 'present_intent', 'future_option',
+  'fact', 'world_correction', 'plan_progress', 'schedule', 'event', 'agent_note',
+  'composite_snapshot', 'snapshot', 'world_subject', 'world_part',
+  'source_statement', 'statement_source', 'document_claim', 'DocumentCarrier', 'ConceptSense', 'Boundary',
+  'place', 'reference', 'projection', 'view', 'view_model', 'meta_model', 'facet', 'primary_axis',
+  'representative', 'relation_map', 'schema', 'index', 'implementation_plan', 'primitive', 'operation',
+  'output', 'action', 'actor', 'architecture', 'world', 'reality',
+]);
+
+const ONTOLOGY_FACT_TYPES = new Set([
+  'fact', 'world_correction', 'plan_progress', 'schedule', 'event', 'agent_note',
+]);
+
+function countOntologyGraphSubjects(graph) {
+  if (!graph || typeof graph !== 'object') return null;
+  if (graph.counts?.subjects != null) return graph.counts.subjects;
+  if (Array.isArray(graph.subjects)) return graph.subjects.length;
+  if (Array.isArray(graph.entities)) return graph.entities.length;
+  const hasNodes = Array.isArray(graph.nodes);
+  const hasSnapshots = Array.isArray(graph.snapshots);
+  if (!hasNodes && !hasSnapshots) return null;
+
+  const nodes = hasNodes ? graph.nodes.filter(n => n && typeof n === 'object') : [];
+  const snapshots = hasSnapshots ? graph.snapshots.filter(s => s && typeof s === 'object') : [];
+  const occurrences = Array.isArray(graph.occurrences) ? graph.occurrences.filter(o => o && typeof o === 'object') : [];
+  const rawLog = Array.isArray(graph.membrainLog) ? graph.membrainLog.filter(e => e && typeof e === 'object') : [];
+
+  const occurrencesByRef = new Map(occurrences.map(o => [o.refId, o]));
+  const createdNodeIds = new Set();
+  for (const raw of rawLog) {
+    for (const item of Array.isArray(raw.added) ? raw.added : []) {
+      if (item && typeof item === 'object' && item.collection === 'nodes') {
+        const key = typeof item.key === 'string' && item.key.trim()
+          ? item.key.trim()
+          : (typeof item.record?.id === 'string' && item.record.id.trim() ? item.record.id.trim() : '');
+        if (key) createdNodeIds.add(key);
+      }
+    }
+  }
+
+  const subjectIds = new Set();
+  const occConceptIds = new Set();
+
+  for (const snap of snapshots) {
+    const sid = typeof snap.subjectId === 'string' ? snap.subjectId.trim() : '';
+    if (!sid) continue;
+    subjectIds.add(sid);
+    const rootOcc = occurrencesByRef.get(snap.rootRef)
+      || occurrences.find(o => o.snapshotId === snap.snapshotId && !o.parentRef)
+      || null;
+    if (rootOcc?.conceptId) occConceptIds.add(rootOcc.conceptId);
+    for (const occ of occurrences) {
+      if (occ.snapshotId === snap.snapshotId && occ.conceptId) occConceptIds.add(occ.conceptId);
+    }
+  }
+
+  let anonymousCount = 0;
+  for (const node of nodes) {
+    if (node.type === 'world_subject' || node.type === 'subject') {
+      const nid = typeof node.id === 'string' && node.id.trim() ? node.id.trim() : '';
+      if (nid) subjectIds.add(nid);
+      else anonymousCount += 1;
+    }
+  }
+
+  for (const node of nodes) {
+    if (ONTOLOGY_NON_SUBJECT_TYPES.has(node.type) || node.type === 'subject' || node.snapshotId != null) continue;
+    const id = typeof node.id === 'string' ? node.id.trim() : '';
+    const isDreamOrCreated = id.startsWith('dream-') || createdNodeIds.has(id) || node.scope != null;
+    if (!isDreamOrCreated) continue;
+    if (occConceptIds.has(id)) continue;
+    if (id) subjectIds.add(id);
+    else anonymousCount += 1;
+  }
+
+  return subjectIds.size + anonymousCount;
+}
+
 export function buildOntologyDebugSection(input = {}) {
   const ont = input?.ontology && typeof input.ontology === 'object' ? input.ontology : {};
   const graph = ont.graph && typeof ont.graph === 'object' ? ont.graph : null;
-  const counts = ont.counts && typeof ont.counts === 'object' ? ont.counts : null;
+  const model = ont.model && typeof ont.model === 'object' ? ont.model : null;
+  const counts = (ont.counts && typeof ont.counts === 'object' ? ont.counts : null)
+    || (model?.counts && typeof model.counts === 'object' ? model.counts : null)
+    || (graph?.counts && typeof graph.counts === 'object' ? graph.counts : null);
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : null;
   const logs = Array.isArray(graph?.membrainLog) ? graph.membrainLog : null;
   const lintList = Array.isArray(ont.lintFindings)
     ? ont.lintFindings
     : Array.isArray(graph?.lint?.findings) ? graph.lint.findings : null;
 
-  const subjectCount = counts?.subjects != null
-    ? formatCountOrUnmeasured(counts.subjects)
-    : nodes ? formatCountOrUnmeasured(nodes.filter(n => n?.type === 'subject').length) : formatCountOrUnmeasured(null);
+  const rawSubjectCount = counts?.subjects != null
+    ? counts.subjects
+    : Array.isArray(ont.subjects) ? ont.subjects.length
+      : Array.isArray(ont.entities) ? ont.entities.length
+        : Array.isArray(model?.subjects) ? model.subjects.length
+          : Array.isArray(model?.entities) ? model.entities.length
+            : countOntologyGraphSubjects(graph);
+  const subjectCount = formatCountOrUnmeasured(rawSubjectCount);
   const factCount = counts?.facts != null
     ? formatCountOrUnmeasured(counts.facts)
-    : nodes ? formatCountOrUnmeasured(nodes.filter(n => n?.type === 'fact').length) : formatCountOrUnmeasured(null);
+    : Array.isArray(ont.facts) ? formatCountOrUnmeasured(ont.facts.length)
+      : Array.isArray(model?.facts) ? formatCountOrUnmeasured(model.facts.length)
+        : Array.isArray(graph?.facts) ? formatCountOrUnmeasured(graph.facts.length)
+          : nodes ? formatCountOrUnmeasured(nodes.filter(n => ONTOLOGY_FACT_TYPES.has(n?.type)).length)
+            : formatCountOrUnmeasured(null);
   const logCount = counts?.totalLogs != null
     ? formatCountOrUnmeasured(counts.totalLogs)
     : logs ? formatCountOrUnmeasured(logs.length) : formatCountOrUnmeasured(null);

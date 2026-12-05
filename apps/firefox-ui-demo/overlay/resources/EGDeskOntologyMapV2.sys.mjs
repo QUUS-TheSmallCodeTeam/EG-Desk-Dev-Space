@@ -1634,13 +1634,122 @@ function isSourceDeletedFor({ rawNode = null, evidence = null, rawLogs = [], del
   return false;
 }
 
+const WORLD_LOOP_INTERNAL_TYPE_LABELS = new Set([
+  'card', 'board', 'desk', 'desktop', 'window', 'panel', 'tab', 'browser', 'file', 'memo',
+  'terminal', 'chat', 'canvas', 'region', 'group', 'shape', 'widget', 'drawer', 'dialog',
+  'popup', 'surface', 'chrome', 'run bubble', 'run playback',
+  'fact', 'node', 'edge', 'entity', 'subject', 'object', 'memory', 'concept', 'snapshot',
+  'occurrence', 'record', 'item', 'document', 'note', 'entry', 'claim', 'thought', 'goal',
+  'plan', 'rule', 'event', 'schedule', 'question', 'hold', 'hypothesis', 'reference', 'source',
+  'sourceref', 'source_ref', 'source ref', 'projection', 'facet', 'axis', 'view', 'schema',
+  'index', 'world', 'reality', 'ontology', 'action', 'actor', 'architecture', 'operation',
+  'output', 'primitive', 'representative', 'boundary', 'carrier', 'statement', 'log', 'trace',
+  'run', 'thread', 'message', 'attachment', 'context', 'artifact', 'unknown', 'unlabeled',
+  'untitled', 'product_concept', 'world_subject', 'world_part', 'concept_handle',
+  'composite_snapshot', 'source_statement', 'statement_source', 'document_claim',
+  'canonical_entity', 'runtime_surface', 'hardware_group', 'hardware_resource', 'software_resource',
+  'meta_model', 'view_model', 'relation_map', 'primary_axis', 'implementation_plan',
+  'eg-desk world', 'eg-desk ontology', 'ontology schema', 'binding type', 'canonical concept',
+  'cross-facet binding', 'action execution', 'runtime actors', 'architecture runtime',
+  'operation layer', 'structured output', 'hardware compute', 'chat memory', 'desktop runtime',
+  'llm chat session', 'future representative', 'past representative', 'present representative',
+  'multiverse representative',
+]);
+
+const WORLD_LOOP_INTERNAL_ID_PREFIXES = [
+  'egdesk.', 'ontology.', 'projection.', 'facet.', 'facets/', 'axis.', 'axes/',
+  'view.', 'map.', 'binding.', 'action.', 'actor.', 'architecture.', 'entity.',
+  'operation.', 'output.', 'reality.', 'source.ref', 'time.', 'history.', 'logs.',
+];
+
+function isInternalOntologyMetaId(nodeId) {
+  const raw = str(nodeId).toLowerCase();
+  if (!raw) return false;
+  return WORLD_LOOP_INTERNAL_ID_PREFIXES.some((prefix) => raw === prefix || raw.startsWith(prefix));
+}
+
+function isInternalMemoryTypeLabel(label, item = null) {
+  const clean = str(label);
+  if (!clean) return true;
+  const lower = clean.toLowerCase().replace(/\s+/g, ' ');
+  if (WORLD_LOOP_INTERNAL_TYPE_LABELS.has(lower)) return true;
+  if (/^(?:projection|facet|axis|view|map|binding|history|logs|axes|facets)\s+/i.test(lower)) return true;
+  if (/\s+(?:facet|axis|projection|representative|schema|md)$/i.test(lower)) return true;
+  const kind = str(item?.kind).toLowerCase();
+  const type = str(item?.type).toLowerCase();
+  if ((kind && lower === kind) || (type && lower === type)) return true;
+  return false;
+}
+
+function buildUsedMemoryGraphIndex(graph) {
+  if (!graph || typeof graph !== 'object') return null;
+  const nodesById = new Map();
+  for (const node of Array.isArray(graph.nodes) ? graph.nodes : []) {
+    if (node && typeof node === 'object' && str(node.id)) nodesById.set(str(node.id), node);
+  }
+  const snapshotsById = new Map();
+  for (const snap of Array.isArray(graph.snapshots) ? graph.snapshots : []) {
+    if (snap && typeof snap === 'object' && str(snap.snapshotId)) snapshotsById.set(str(snap.snapshotId), snap);
+  }
+  return { nodesById, snapshotsById };
+}
+
+function resolveUsedMemoryLabel(item, { nodeId = '', snapshotId = '', isInternalMeta = false, graphIndex = null } = {}) {
+  const candidates = [
+    item.displayTitle,
+    item.memoryTitle,
+    item.factTitle,
+    item.title,
+    item.label,
+    item.name,
+    item.subjectLabel,
+    item.subjectName,
+    item.topicLabel,
+    item.topic,
+  ];
+  const attr = str(item.attribute);
+  const val = str(item.value);
+  if (attr && val) candidates.push(`${attr}: ${val}`);
+  if (val) candidates.push(val);
+  if (!isInternalMeta) {
+    candidates.push(item.summary, item.statement, item.description);
+  }
+  if (graphIndex) {
+    if (snapshotId && graphIndex.snapshotsById.has(snapshotId)) {
+      const snap = graphIndex.snapshotsById.get(snapshotId);
+      candidates.push(snap.label);
+      const subj = str(snap.subjectId) ? graphIndex.nodesById.get(str(snap.subjectId)) : null;
+      if (subj) candidates.push(subj.label);
+    }
+    if (nodeId && !isInternalMeta && graphIndex.nodesById.has(nodeId)) {
+      const node = graphIndex.nodesById.get(nodeId);
+      candidates.push(node.label);
+      const nAttr = str(node.attribute);
+      const nVal = str(node.value);
+      if (nAttr && nVal) candidates.push(`${nAttr}: ${nVal}`);
+      else if (nVal) candidates.push(nVal);
+      const subj = str(node.subjectId) ? graphIndex.nodesById.get(str(node.subjectId)) : null;
+      if (subj) candidates.push(subj.label);
+    }
+  }
+  for (const raw of candidates) {
+    const cleaned = sanitizeHumanLabel(raw, '');
+    if (!cleaned) continue;
+    if (isInternalMemoryTypeLabel(cleaned, item)) continue;
+    return clipWorldLoopText(cleaned, 60);
+  }
+  return '';
+}
+
 /**
- * extractUsedMemoriesFromRun(run, { prohibitedIds }) -> [{ id, nodeId, snapshotId, kind, title }]
+ * extractUsedMemoriesFromRun(run, { prohibitedIds, graph }) -> [{ id, nodeId, snapshotId, kind, title, isInternalMeta }]
  * Reads attached ontology items from the turn's decisionContext activity (or explicit usedMemories).
+ * Prioritizes human-readable memory names and never falls back to internal type names (e.g. "Card").
  */
-export function extractUsedMemoriesFromRun(run, { prohibitedIds = null } = {}) {
+export function extractUsedMemoriesFromRun(run, { prohibitedIds = null, graph = null } = {}) {
   if (!run || typeof run !== 'object') return [];
   const blocked = prohibitedIds && typeof prohibitedIds.has === 'function' ? prohibitedIds : new Set(Array.isArray(prohibitedIds) ? prohibitedIds : []);
+  const graphIndex = buildUsedMemoryGraphIndex(graph);
   const rawItems = [];
   const activities = Array.isArray(run.activities) ? run.activities : [];
   const attachedRows = activities.filter((row) => row?.kind === 'decisionContext' && row.detail?.attached === true && Array.isArray(row.detail.items));
@@ -1669,13 +1778,15 @@ export function extractUsedMemoriesFromRun(run, { prohibitedIds = null } = {}) {
     const dedupKey = nodeId ? `n:${nodeId}` : `s:${snapshotId}`;
     if (seen.has(dedupKey)) continue;
     seen.add(dedupKey);
-    const title = sanitizeHumanLabel(item.title || item.label || '', '');
+    const isInternalMeta = Boolean(nodeId && !snapshotId && isInternalOntologyMetaId(nodeId));
+    const title = resolveUsedMemoryLabel(item, { nodeId, snapshotId, isInternalMeta, graphIndex });
     out.push({
       id: rawId || (nodeId ? `${WORLD_LOOP_ONTOLOGY_PREFIX}${nodeId}` : `${WORLD_LOOP_SNAPSHOT_PREFIX}${snapshotId}`),
       nodeId: nodeId || null,
       snapshotId: snapshotId || null,
       kind: kind || (snapshotId ? 'snapshot' : 'fact'),
-      title: clipWorldLoopText(title, 60),
+      title,
+      isInternalMeta,
     });
   }
   return out;
@@ -1684,11 +1795,22 @@ export function extractUsedMemoriesFromRun(run, { prohibitedIds = null } = {}) {
 /**
  * buildUsedMemoryReceipt(run, options) -> quiet one-line receipt view model for chat answers, or null.
  */
-export function buildUsedMemoryReceipt(run, { prohibitedIds = null } = {}) {
+export function buildUsedMemoryReceipt(run, { prohibitedIds = null, graph = null } = {}) {
   const C = ONTOLOGY_WORLD_LOOP_COPY;
-  const items = extractUsedMemoriesFromRun(run, { prohibitedIds });
+  const items = extractUsedMemoriesFromRun(run, { prohibitedIds, graph });
   if (!items.length) return null;
-  const titled = items.map((item) => item.title).filter(Boolean);
+  const rankItem = (item) => {
+    if (item.title && !item.isInternalMeta && (item.kind === 'fact' || item.kind === 'snapshot')) return 0;
+    if (item.title && !item.isInternalMeta) return 1;
+    if (item.title) return 2;
+    if (!item.isInternalMeta) return 3;
+    return 4;
+  };
+  const ranked = items
+    .map((item, idx) => ({ item, idx, rank: rankItem(item) }))
+    .sort((a, b) => a.rank - b.rank || a.idx - b.idx)
+    .map((entry) => entry.item);
+  const titled = ranked.map((item) => item.title).filter(Boolean);
   const summary = titled.length === 1 && items.length === 1
     ? titled[0]
     : titled.length >= 1 && items.length > 1
@@ -1696,7 +1818,7 @@ export function buildUsedMemoryReceipt(run, { prohibitedIds = null } = {}) {
       : C.usedMemoryCount(items.length);
   const factIds = items.map((item) => item.nodeId).filter(Boolean);
   const snapshotIds = items.map((item) => item.snapshotId).filter(Boolean);
-  const first = items[0];
+  const primary = ranked[0];
   return {
     testid: 'chat-used-memory-receipt',
     text: C.usedMemoryLine(summary),
@@ -1706,10 +1828,32 @@ export function buildUsedMemoryReceipt(run, { prohibitedIds = null } = {}) {
     factIds,
     snapshotIds,
     primaryTarget: {
-      conceptId: first.nodeId || null,
-      snapshotId: first.snapshotId || null,
+      conceptId: primary.nodeId || null,
+      snapshotId: primary.snapshotId || null,
     },
   };
+}
+
+/**
+ * mergeMemoryTalkDraft({ currentDraft, previousAutoPrompt, nextPrompt }) -> string
+ * Replaces a previously auto-inserted W7 memory talk prompt with the new single prompt,
+ * while preserving any text the person typed manually.
+ */
+export function mergeMemoryTalkDraft({ currentDraft = '', previousAutoPrompt = '', nextPrompt = '' } = {}) {
+  const prompt = str(nextPrompt);
+  const current = str(currentDraft);
+  if (!prompt) return current;
+  if (!current) return prompt;
+  const prev = str(previousAutoPrompt);
+  if (prev) {
+    const idx = current.lastIndexOf(prev);
+    if (idx >= 0) {
+      const before = current.slice(0, idx).trim();
+      const after = current.slice(idx + prev.length).trim();
+      return [before, after, prompt].filter(Boolean).join('\n');
+    }
+  }
+  return current.includes(prompt) ? current : `${current}\n${prompt}`;
 }
 
 /**
@@ -1868,11 +2012,12 @@ export function buildOntologyWorldLoopModel(graph, {
     const deleted = isSourceDeletedFor({ rawNode, evidence, rawLogs, deletedSources, sourceExists });
     if (deleted) {
       const asOfLine = C.asOfSource(safeTime, C.sourceDeleted) || C.sourceDeleted;
+      const originLine = safeTime ? C.asOfSource(safeTime, '') : '';
       return {
         ...baseProv,
         whenLabel: safeTime,
         roomLabel: C.sourceDeleted,
-        originLine: asOfLine,
+        originLine,
         asOfLine,
         sourceDeleted: true,
         canJump: false,
