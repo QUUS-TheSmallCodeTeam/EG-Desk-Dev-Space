@@ -14920,8 +14920,7 @@
       pending = controller;
       const timeout = window.setTimeout(() => controller.abort(), requestTimeoutMs);
       try {
-        const resourceEndpoint = fetchDetail ? 'http://127.0.0.1:39218/system/resources?detail=1' : 'http://127.0.0.1:39218/system/resources'; // EGDESK_IDLE_QUIET_POLLING (default off)
-        const response = await fetch(bridgeUrl(resourceEndpoint), {
+        const response = await fetch(bridgeUrl(`http://127.0.0.1:39218/system/resources${fetchDetail ? '?detail=1' : ''}`), {
           method: 'GET', cache: 'no-store', signal: controller.signal,
         });
         if (!response.ok) throw new Error(`resource status ${response.status}`);
