@@ -97,7 +97,147 @@ const cleanLine = (value, max) => {
 }
 
 const EXTRA_OPAQUE_AUTH_HOSTS = Object.freeze(['accounts.google.com'])
-const SENSITIVE_QUERY_PARAM_TOKEN_RE = /(?:^|[_.-])(?:code|token|auth|oauth|oauth2|saml|oidc|session|sess|sid|state|nonce|otp|totp|pass|passwd|password|pwd|secret|apikey|key|jwt|bearer|sig|signature|cred|credential|credentials|cookie|card|cvv|cvc|pin|ssn|ticket|grant|assertion)(?:$|[_.-])/
+const SENSITIVE_QUERY_PARAM_TOKEN_RE = /(?:^|[_.-])(?:codes?|tokens?|auth|oauth|oauth2|saml|oidc|sessions?|sess|sid|states?|nonces?|otps?|totps?|pass|passwds?|passwords?|pwd|secrets?|apikeys?|keys?|jwts?|bearer|sig|signatures?|creds?|credentials?|cookies?|cards?|cvv|cvc|pins?|ssn|tickets?|grants?|assertions?|passkeys?)(?:$|[_.-])/
+const EXTRA_SENSITIVE_PARAM_NAMES = new Set([
+  'codes', 'tokens', 'access_tokens', 'id_tokens', 'refresh_tokens',
+  'sessions', 'session_ids', 'jwts', 'client_secrets', 'states',
+  'otps', 'totps', 'passwords', 'passwds', 'secrets', 'apikeys',
+  'api_keys', 'keys', 'cards', 'cookie', 'cookies', 'credential',
+  'credentials', 'passkey', 'passkeys', 'bearer', 'private_key', 'private_keys',
+])
+const EXTRA_SENSITIVE_PATH_RE = /\/(?:logins|token|api[-_]?key|api[-_]?keys|apikey|apikeys|credential|passwords|sessions|wallets|statements|transfers|secret|secrets|cookie|cookies|key|keys|ssh[-_]?keys|access[-_]?keys|vault|vaults|passkey|passkeys|grant|grants|cert|certs|certificate|certificates|taxes)(?:\/|$|\.[a-z0-9]{1,8}(?:\/|$))/i
+
+function safeDecodeUrlSegment(raw) {
+  let current = typeof raw === 'string' ? raw : ''
+  for (let pass = 0; pass < 2; pass++) {
+    let next
+    try {
+      next = decodeURIComponent(current)
+    } catch {
+      next = current.replace(/%([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    }
+    if (next === current) break
+    current = next
+  }
+  return current
+}
+
+function isPrivateOrLoopbackIpv4(a, b, c) {
+  if (a === 0) return true // 0.0.0.0/8
+  if (a === 10) return true // RFC 1918 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return true // RFC 6598 100.64.0.0/10
+  if (a === 127) return true // Loopback 127.0.0.0/8
+  if (a === 169 && b === 254) return true // Link-local / metadata 169.254.0.0/16
+  if (a === 172 && b >= 16 && b <= 31) return true // RFC 1918 172.16.0.0/12
+  if (a === 192 && b === 0 && c === 0) return true // 192.0.0.0/24
+  if (a === 192 && b === 168) return true // RFC 1918 192.168.0.0/16
+  if (a === 198 && (b === 18 || b === 19)) return true // 198.18.0.0/15
+  if (a >= 224) return true // Multicast & reserved 224.0.0.0/4+
+  return false
+}
+
+function parseIpv6Groups(raw) {
+  const withoutZone = raw.split('%')[0]
+  if (!withoutZone) return null
+  const halves = withoutZone.split('::')
+  if (halves.length > 2) return null
+  const expandSide = side => {
+    if (!side) return []
+    const parts = side.split(':')
+    const out = []
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]
+      if (part.includes('.')) {
+        if (i !== parts.length - 1) return null
+        const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(part)
+        if (!m) return null
+        const octets = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])]
+        if (octets.some(n => n > 255)) return null
+        out.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3])
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(part)) return null
+        out.push(parseInt(part, 16))
+      }
+    }
+    return out
+  }
+  const left = expandSide(halves[0])
+  if (!left) return null
+  if (halves.length === 1) return left.length === 8 ? left : null
+  const right = expandSide(halves[1])
+  if (!right) return null
+  const missing = 8 - (left.length + right.length)
+  if (missing < 1) return null
+  return [...left, ...new Array(missing).fill(0), ...right]
+}
+
+function isPrivateOrLoopbackHost(hostname) {
+  if (typeof hostname !== 'string') return true
+  const lower = hostname.trim().toLowerCase()
+  if (!lower || lower.includes('..')) return true
+  const host = lower.replace(/\.+$/, '')
+  if (!host) return true
+  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
+  if (!bare) return true
+
+  // IPv6 literal
+  if (bare.includes(':')) {
+    const groups = parseIpv6Groups(bare)
+    if (!groups) return true // fail-closed on malformed IPv6
+    const allZeroPrefix6 = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0
+    const allZeroPrefix7 = allZeroPrefix6 && groups[6] === 0
+    if (allZeroPrefix7 && (groups[7] === 0 || groups[7] === 1)) return true // :: and ::1
+    if ((groups[0] & 0xfe00) === 0xfc00) return true // fc00::/7 ULA
+    if ((groups[0] & 0xffc0) === 0xfe80) return true // fe80::/10 link-local
+    if ((groups[0] & 0xffc0) === 0xfec0) return true // fec0::/10 site-local
+    if ((groups[0] & 0xff00) === 0xff00) return true // ff00::/8 multicast
+    if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) return true // 100::/64
+    // IPv4-mapped (::ffff:a.b.c.d), IPv4-compatible (::a.b.c.d), NAT64 (64:ff9b::a.b.c.d)
+    const isV4Mapped = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0xffff
+    const isNat64 = groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0
+    if (isV4Mapped || allZeroPrefix6 || isNat64) {
+      const a = (groups[6] >> 8) & 0xff
+      const b = groups[6] & 0xff
+      const c = (groups[7] >> 8) & 0xff
+      if (isPrivateOrLoopbackIpv4(a, b, c)) return true
+    }
+    return false
+  }
+
+  // IPv4 dotted-quad (URL parser already canonicalizes hex/octal/short IPv4)
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(bare)
+  if (v4) {
+    const octets = [Number(v4[1]), Number(v4[2]), Number(v4[3]), Number(v4[4])]
+    if (octets.some(n => n > 255)) return true
+    return isPrivateOrLoopbackIpv4(octets[0], octets[1], octets[2])
+  }
+
+  // Localhost, local/internal domains, and single-label internal hostnames
+  if (
+    bare === 'localhost'
+    || bare.endsWith('.localhost')
+    || bare === 'localdomain'
+    || bare.endsWith('.localdomain')
+    || bare.endsWith('.local')
+    || bare.endsWith('.internal')
+    || !bare.includes('.')
+  ) {
+    return true
+  }
+  return false
+}
+
+function hasExtraSensitiveParams(rawQuery) {
+  if (!rawQuery) return false
+  try {
+    const params = new URLSearchParams(rawQuery)
+    for (const key of params.keys()) {
+      const normalized = safeDecodeUrlSegment(key).trim().toLowerCase()
+      if (EXTRA_SENSITIVE_PARAM_NAMES.has(normalized)) return true
+    }
+  } catch {}
+  return false
+}
 
 function isSensitiveQueryParam(name) {
   if (typeof name !== 'string' || !name) return false
@@ -105,23 +245,41 @@ function isSensitiveQueryParam(name) {
   return SENSITIVE_QUERY_PARAM_TOKEN_RE.test(normalized)
 }
 
+function isPrivateBrowsingIdFlag(value) {
+  if (value === undefined) return false
+  if (value === 0) return false
+  if (typeof value === 'string' && value.trim() === '0') return false
+  return true
+}
+
+function isPrivateBoolFlag(value) {
+  if (value === undefined) return false
+  if (value === false || value === 0) return false
+  if (typeof value === 'string') {
+    const norm = value.trim().toLowerCase()
+    if (norm === '' || norm === 'false' || norm === '0' || norm === 'no') return false
+  }
+  return true
+}
+
+function hasPrivateFields(target) {
+  if (!plainObject(target)) return false
+  if (target.usePrivateBrowsing === true) return true
+  if (isPrivateBoolFlag(target.privateBrowsing)) return true
+  if (isPrivateBrowsingIdFlag(target.privateBrowsingId)) return true
+  return false
+}
+
 export function isPrivateFlag(obj) {
   if (!plainObject(obj)) return false
-  const pb = obj.privateBrowsing
-  if (pb === true || pb === 1) return true
-  if (typeof pb === 'string') {
-    const norm = pb.trim().toLowerCase()
-    if (norm === 'true' || norm === '1' || norm === 'yes') return true
-  }
-  if (Number(obj.privateBrowsingId) > 0) return true
+  if (hasPrivateFields(obj)) return true
   const oa = plainObject(obj.originAttributes) ? obj.originAttributes : null
-  if (oa) {
-    if (Number(oa.privateBrowsingId) > 0) return true
-    if (oa.privateBrowsing === true || oa.privateBrowsing === 1) return true
-    if (typeof oa.privateBrowsing === 'string') {
-      const norm = oa.privateBrowsing.trim().toLowerCase()
-      if (norm === 'true' || norm === '1' || norm === 'yes') return true
-    }
+  if (oa && hasPrivateFields(oa)) return true
+  const bi = plainObject(obj.browserIdentity) ? obj.browserIdentity : null
+  if (bi) {
+    if (hasPrivateFields(bi)) return true
+    const bioa = plainObject(bi.originAttributes) ? bi.originAttributes : null
+    if (bioa && hasPrivateFields(bioa)) return true
   }
   return false
 }
@@ -176,8 +334,24 @@ export function isOpaqueCardUrl(url, policy = null) {
   try {
     const parsed = new URL(url)
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
-    const host = parsed.hostname.toLowerCase().replace(/\.$/, '')
-    return EXTRA_OPAQUE_AUTH_HOSTS.some(h => host === h || host.endsWith(`.${h}`))
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '')
+    if (isPrivateOrLoopbackHost(parsed.hostname)) return true
+    if (EXTRA_OPAQUE_AUTH_HOSTS.some(h => host === h || host.endsWith(`.${h}`))) return true
+    const rawPath = parsed.pathname || '/'
+    if (EXTRA_SENSITIVE_PATH_RE.test(rawPath) || EXTRA_SENSITIVE_PATH_RE.test(safeDecodeUrlSegment(rawPath))) return true
+    if (hasExtraSensitiveParams(parsed.search ? parsed.search.slice(1) : '')) return true
+    if (parsed.hash && parsed.hash.length > 1) {
+      const rawHash = parsed.hash.slice(1)
+      const qIdx = rawHash.indexOf('?')
+      const hashRoute = (qIdx >= 0 ? rawHash.slice(0, qIdx) : rawHash).replace(/^!+/, '')
+      if (hashRoute) {
+        const normalizedRoute = hashRoute.startsWith('/') ? hashRoute : `/${hashRoute}`
+        if (EXTRA_SENSITIVE_PATH_RE.test(normalizedRoute) || EXTRA_SENSITIVE_PATH_RE.test(safeDecodeUrlSegment(normalizedRoute))) return true
+      }
+      const hashQuery = qIdx >= 0 ? rawHash.slice(qIdx + 1) : rawHash
+      if (hasExtraSensitiveParams(hashQuery)) return true
+    }
+    return false
   } catch {
     return false
   }
@@ -227,7 +401,9 @@ function classifyCardUrl(raw, maxChars = ANTIGRAVITY_CARD_MCP_LIMITS.maxUrlChars
  * user-excluded cards, authRole cards, non-http(s) schemes, or malformed URLs.
  */
 export function isBlockedLiveCardUrl(raw, maxChars = ANTIGRAVITY_CARD_MCP_LIMITS.maxUrlChars, policy = null) {
-  const info = classifyCardUrl(raw, maxChars, policy)
+  const resolvedMaxChars = plainObject(maxChars) ? ANTIGRAVITY_CARD_MCP_LIMITS.maxUrlChars : maxChars
+  const resolvedPolicy = plainObject(maxChars) ? maxChars : policy
+  const info = classifyCardUrl(raw, resolvedMaxChars, resolvedPolicy)
   if (!info.present) return false
   return info.opaque || info.nonHttp || info.url === null
 }
@@ -238,7 +414,9 @@ export function isBlockedLiveCardUrl(raw, maxChars = ANTIGRAVITY_CARD_MCP_LIMITS
  * auth-opaque / sensitive / policy-excluded URLs as opaque.
  */
 export function sanitizeCardUrl(raw, maxChars = ANTIGRAVITY_CARD_MCP_LIMITS.maxUrlChars, policy = null) {
-  const info = classifyCardUrl(raw, maxChars, policy)
+  const resolvedMaxChars = plainObject(maxChars) ? ANTIGRAVITY_CARD_MCP_LIMITS.maxUrlChars : maxChars
+  const resolvedPolicy = plainObject(maxChars) ? maxChars : policy
+  const info = classifyCardUrl(raw, resolvedMaxChars, resolvedPolicy)
   return {
     url: info.url,
     host: info.host,
@@ -313,6 +491,171 @@ function deskCardText(card, state) {
   return null
 }
 
+function collectBoardNames(value, out) {
+  if (typeof value === 'string') {
+    const clean = cleanLine(value, 160)
+    if (clean) out.add(clean)
+    return
+  }
+  if (Array.isArray(value) || value instanceof Set) {
+    for (const item of value) {
+      if (typeof item === 'string') {
+        const clean = cleanLine(item, 160)
+        if (clean) out.add(clean)
+      }
+    }
+  }
+}
+
+function collectCardIds(value, out) {
+  if (Array.isArray(value) || value instanceof Set) {
+    for (const item of value) {
+      if (typeof item === 'string') {
+        const clean = cleanLine(item, ANTIGRAVITY_CARD_MCP_LIMITS.maxCardIdChars)
+        if (clean) out.add(clean)
+      }
+    }
+  }
+}
+
+function itemBoardIdentifiers(item, state, screen = null) {
+  const boards = new Set()
+  const projections = plainObject(state?.boardProjections?.projections)
+    ? state.boardProjections.projections
+    : (plainObject(state?.boards?.projections) ? state.boards.projections : null)
+  const addProjection = projId => {
+    if (typeof projId !== 'string' || !projId || !projections) return
+    const proj = projections[projId]
+    if (!plainObject(proj)) return
+    collectBoardNames(proj.boardId, boards)
+    collectBoardNames(proj.title, boards)
+  }
+  if (plainObject(item)) {
+    collectBoardNames(item.boardId, boards)
+    collectBoardNames(item.board, boards)
+    collectBoardNames(item.sourceRef?.boardId, boards)
+    collectBoardNames(item.runtimeState?.boardId, boards)
+    collectBoardNames(item.runtimeState?.board, boards)
+    addProjection(item.projectionId)
+    addProjection(item.dataset?.projectionId)
+    addProjection(item.runtimeState?.projectionId)
+    addProjection(item.sourceRef?.projectionId)
+  }
+  if (plainObject(screen)) {
+    collectBoardNames(screen.boardId, boards)
+    collectBoardNames(screen.board, boards)
+    addProjection(screen.projectionId)
+  }
+  return boards
+}
+
+function activeDeskBoardIdentifiers(state) {
+  const boards = new Set()
+  if (!plainObject(state)) return boards
+  collectBoardNames(state.activeBoardId, boards)
+  const bp = plainObject(state.boardProjections) ? state.boardProjections : (plainObject(state.boards) ? state.boards : null)
+  if (bp) {
+    collectBoardNames(bp.activeBoardId, boards)
+    const activeProjId = bp.activeProjectionId
+    const projections = plainObject(bp.projections) ? bp.projections : null
+    if (typeof activeProjId === 'string' && activeProjId && projections && plainObject(projections[activeProjId])) {
+      collectBoardNames(projections[activeProjId].boardId, boards)
+      collectBoardNames(projections[activeProjId].title, boards)
+    }
+  }
+  return boards
+}
+
+function resolveCardScope(ctx, state, liveCardIds, liveBoardIds, resolveScopeFn = null) {
+  let resolved = null
+  if (typeof resolveScopeFn === 'function') {
+    try {
+      const extra = resolveScopeFn(ctx)
+      if (plainObject(extra)) resolved = extra
+    } catch {}
+  }
+  const merged = resolved ? { ...(plainObject(ctx) ? ctx : {}), ...resolved } : (plainObject(ctx) ? ctx : {})
+  const allowedBoards = new Set()
+  const explicitCardIds = new Set(liveCardIds)
+  let explicitScopeProvided = false
+  let includeUnscoped = false
+
+  if (merged.boardId !== undefined && merged.boardId !== null && merged.boardId !== '') {
+    explicitScopeProvided = true
+    collectBoardNames(merged.boardId, allowedBoards)
+  }
+  if (merged.boardIds !== undefined && merged.boardIds !== null) {
+    explicitScopeProvided = true
+    collectBoardNames(merged.boardIds, allowedBoards)
+  }
+  if (merged.allowedCardIds !== undefined && merged.allowedCardIds !== null) {
+    explicitScopeProvided = true
+    collectCardIds(merged.allowedCardIds, explicitCardIds)
+  }
+  if (merged.selectedCardIds !== undefined && merged.selectedCardIds !== null) {
+    explicitScopeProvided = true
+    collectCardIds(merged.selectedCardIds, explicitCardIds)
+  }
+  if (merged.cardIds !== undefined && merged.cardIds !== null) {
+    explicitScopeProvided = true
+    collectCardIds(merged.cardIds, explicitCardIds)
+  }
+
+  const rs = merged.roomScope
+  if (typeof rs === 'string' && rs.trim()) {
+    explicitScopeProvided = true
+    if (rs.trim() === 'active') {
+      for (const b of activeDeskBoardIdentifiers(state)) allowedBoards.add(b)
+    } else {
+      collectBoardNames(rs, allowedBoards)
+    }
+  } else if (plainObject(rs)) {
+    explicitScopeProvided = true
+    collectBoardNames(rs.boardId, allowedBoards)
+    collectBoardNames(rs.boardIds, allowedBoards)
+    collectBoardNames(rs.allowedBoardIds, allowedBoards)
+    collectBoardNames(rs.board, allowedBoards)
+    collectBoardNames(rs.boards, allowedBoards)
+    collectCardIds(rs.allowedCardIds, explicitCardIds)
+    collectCardIds(rs.selectedCardIds, explicitCardIds)
+    collectCardIds(rs.cardIds, explicitCardIds)
+    if (rs.activeBoardOnly === true) {
+      for (const b of activeDeskBoardIdentifiers(state)) allowedBoards.add(b)
+    }
+    if (rs.includeUnscoped === true) includeUnscoped = true
+  }
+
+  if (explicitScopeProvided) {
+    return { mode: 'strict', allowedBoards, explicitCardIds, includeUnscoped }
+  }
+
+  const inferredBoards = new Set(liveBoardIds)
+  for (const b of activeDeskBoardIdentifiers(state)) inferredBoards.add(b)
+  if (inferredBoards.size > 0) {
+    return { mode: 'inferred', allowedBoards: inferredBoards, explicitCardIds, includeUnscoped: true }
+  }
+  return { mode: 'unscoped', allowedBoards, explicitCardIds, includeUnscoped: true }
+}
+
+function isItemInScope(cardId, itemBoards, scope) {
+  if (scope.explicitCardIds.has(cardId)) return true
+  if (scope.mode === 'strict') {
+    if (itemBoards.size > 0) {
+      for (const b of itemBoards) if (scope.allowedBoards.has(b)) return true
+      return false
+    }
+    return scope.includeUnscoped === true
+  }
+  if (scope.mode === 'inferred') {
+    if (itemBoards.size === 0) return true
+    for (const b of itemBoards) if (scope.allowedBoards.has(b)) return true
+    return false
+  }
+  // Unscoped session: allow unscoped items (no boardId) for backward
+  // compatibility; deny board-owned items that were not explicitly scoped.
+  return itemBoards.size === 0
+}
+
 /**
  * Builds a strictly read-only card reader backed by EG-Desk's live browser
  * observer hooks (when present), Desk store (`deskStore.current()`), and
@@ -324,6 +667,7 @@ export function createEgdeskReadOnlyCardReader({
   listLiveCards = null,
   observeLiveCard = null,
   onOpaqueLiveCardBlocked = null,
+  resolveScope = null,
   limits = {},
 } = {}) {
   const L = { ...ANTIGRAVITY_CARD_MCP_LIMITS, ...limits }
@@ -369,6 +713,8 @@ export function createEgdeskReadOnlyCardReader({
           focused: win.focused === true,
           selected: win.selected === true,
           board: cleanLine(win.board, 80) || null,
+          boardId: cleanLine(win.boardId, 160) || null,
+          projectionId: cleanLine(win.projectionId, 160) || null,
           title: cleanLine(win.title, L.maxTitleChars) || null,
           kind: cleanLine(win.kind, 40) || null,
           opaque: win.opaque === true || hasOpaquePolicy(winPolicy),
@@ -386,9 +732,20 @@ export function createEgdeskReadOnlyCardReader({
         deskCardById.set(id, card)
       }
 
+      const liveItems = await safeLiveCards(ctx)
+      const liveCardIds = new Set()
+      const liveBoardIds = new Set()
+      for (const live of liveItems) {
+        const cardId = cleanLine(live.cardId ?? live.id, L.maxCardIdChars)
+        if (!cardId) continue
+        liveCardIds.add(cardId)
+        for (const b of itemBoardIdentifiers(live, state, null)) liveBoardIds.add(b)
+      }
+      const scope = resolveCardScope(ctx, state, liveCardIds, liveBoardIds, resolveScope)
+
       // 1. Live observable Browser Cards (if bound/provided), cross-checked
       //    against deskStore security policy and current runtimeState URI.
-      for (const live of await safeLiveCards(ctx)) {
+      for (const live of liveItems) {
         const cardId = cleanLine(live.cardId ?? live.id, L.maxCardIdChars)
         if (!cardId || byId.has(cardId)) continue
         const screen = screenById.get(cardId)
@@ -426,14 +783,18 @@ export function createEgdeskReadOnlyCardReader({
         if (byId.size >= L.maxCards) break
       }
 
-      // 2. Open Desk cards (read-only snapshot from deskStore).
+      // 2. Open Desk cards (read-only snapshot from deskStore, scoped to board/room).
+      let inScopeDeskCount = 0
       for (const card of deskCards) {
-        if (byId.size >= L.maxCards) break
         if (!plainObject(card)) continue
         const cardId = cleanLine(card.id, L.maxCardIdChars)
-        if (!cardId || byId.has(cardId)) continue
-        const type = cleanLine(card.type, 40) || 'card'
+        if (!cardId) continue
         const screen = screenById.get(cardId)
+        if (!isItemInScope(cardId, itemBoardIdentifiers(card, state, screen), scope)) continue
+        inScopeDeskCount++
+        if (byId.size >= L.maxCards) continue
+        if (byId.has(cardId)) continue
+        const type = cleanLine(card.type, 40) || 'card'
         const policy = cardSecurityPolicy(card, screen)
         const rawUrl = type === 'browser' ? (card.runtimeState?.uri ?? card.sourceRef?.uri ?? null) : null
         const urlInfo = type === 'browser'
@@ -463,6 +824,7 @@ export function createEgdeskReadOnlyCardReader({
         const cardId = cleanLine(memo.id, L.maxCardIdChars)
         if (!cardId || byId.has(cardId)) continue
         const screen = screenById.get(cardId)
+        if (!isItemInScope(cardId, itemBoardIdentifiers(memo, state, screen), scope)) continue
         const policy = cardSecurityPolicy(memo, screen)
         const isOpaque = screen?.opaque === true || hasOpaquePolicy(policy)
         const firstLine = cleanLine(typeof memo.text === 'string' ? memo.text.split(/\r?\n/, 1)[0] : '', L.maxTitleChars)
@@ -480,6 +842,7 @@ export function createEgdeskReadOnlyCardReader({
       for (const [cardId, screen] of screenById.entries()) {
         if (byId.size >= L.maxCards) break
         if (byId.has(cardId)) continue
+        if (!isItemInScope(cardId, itemBoardIdentifiers(null, state, screen), scope)) continue
         const isOpaque = screen.opaque === true || hasOpaquePolicy(screen)
         byId.set(cardId, {
           cardId,
@@ -500,7 +863,7 @@ export function createEgdeskReadOnlyCardReader({
         readOnly: true,
         count: cards.length,
         cards,
-        truncated: deskCards.length > L.maxCards,
+        truncated: inScopeDeskCount > L.maxCards,
       }
     },
 
@@ -515,6 +878,26 @@ export function createEgdeskReadOnlyCardReader({
       const card = Array.isArray(state?.cards)
         ? state.cards.find(item => plainObject(item) && cleanLine(item.id, L.maxCardIdChars) === id)
         : null
+      const memo = Array.isArray(state?.memos)
+        ? state.memos.find(item => plainObject(item) && cleanLine(item.id, L.maxCardIdChars) === id)
+        : null
+
+      const liveItems = await safeLiveCards(ctx)
+      const liveCardIds = new Set()
+      const liveBoardIds = new Set()
+      for (const live of liveItems) {
+        const cid = cleanLine(live.cardId ?? live.id, L.maxCardIdChars)
+        if (!cid) continue
+        liveCardIds.add(cid)
+        for (const b of itemBoardIdentifiers(live, state, null)) liveBoardIds.add(b)
+      }
+      const scope = resolveCardScope(ctx, state, liveCardIds, liveBoardIds, resolveScope)
+
+      const knownItem = card || memo || screen
+      if (knownItem && !isItemInScope(id, itemBoardIdentifiers(card || memo, state, screen), scope)) {
+        return { isError: false, body: { status: 'refused', code: 'CARD_OUT_OF_SCOPE', cardId: id, readOnly: true } }
+      }
+
       const deskPolicy = cardSecurityPolicy(card, screen)
       const deskType = card ? (cleanLine(card.type, 40) || 'card') : null
       const deskRawUrl = deskType === 'browser' ? (card.runtimeState?.uri ?? card.sourceRef?.uri ?? null) : null
@@ -632,9 +1015,6 @@ export function createEgdeskReadOnlyCardReader({
       }
 
       // 3. Standalone Desk memo lookup.
-      const memo = Array.isArray(state?.memos)
-        ? state.memos.find(item => plainObject(item) && cleanLine(item.id, L.maxCardIdChars) === id)
-        : null
       if (memo) {
         if (hasOpaquePolicy(cardSecurityPolicy(memo, screen))) {
           return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
@@ -1009,10 +1389,16 @@ export function createAntigravityCardMcpServer({
     return startPromise
   }
 
-  function registerSession({ threadId = null, clientThreadId = null } = {}) {
+  function registerSession({ threadId = null, clientThreadId = null, boardId = null, roomScope = null, allowedCardIds = null } = {}) {
     if (closed) throw new Error('Antigravity card MCP server is closed')
     const nonce = randomBytes(24).toString('hex')
-    sessions.set(nonce, { threadId, clientThreadId })
+    sessions.set(nonce, {
+      threadId,
+      clientThreadId,
+      ...(boardId != null ? { boardId } : {}),
+      ...(roomScope != null ? { roomScope } : {}),
+      ...(allowedCardIds != null ? { allowedCardIds } : {}),
+    })
     return nonce
   }
 
