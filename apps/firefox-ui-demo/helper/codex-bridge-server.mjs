@@ -267,7 +267,10 @@ function ensureOntologyStore() {
   return ontologyStore
 }
 ensureOntologyStore()
-const systemResourceMonitor = createSystemResourceMonitor({ profilePath: dataDir })
+const systemResourceMonitor = createSystemResourceMonitor({
+  profilePath: dataDir,
+  ...(process.env.EGDESK_IDLE_QUIET_POLLING === 'on' ? { idleQuietPolling: true, hasActiveClients: () => clients.size > 0 } : {}), // EGDESK_IDLE_QUIET_POLLING (default off)
+})
 const localCapacity = createLocalCapacity({ monitor: systemResourceMonitor })
 let chatStore = null
 let chatStoreError = null
@@ -1552,7 +1555,8 @@ const bridgeServer = createServer(async (req, res) => {
     try {
       // The bridge's loopback/Origin/Fetch Metadata guard above is the local
       // caller boundary. Host metrics must work before any AI account login.
-      sendJson(res, 200, await systemResourceMonitor.sample())
+      const idleQuietSampleOpts = process.env.EGDESK_IDLE_QUIET_POLLING === 'on' ? { detailOpen: url.searchParams.get('detail') === '1', occluded: url.searchParams.get('occluded') === '1' } : undefined // EGDESK_IDLE_QUIET_POLLING (default off)
+      sendJson(res, 200, await systemResourceMonitor.sample(idleQuietSampleOpts))
     } catch (error) {
       sendJson(res, 503, { code: 'RESOURCE_MONITOR_UNAVAILABLE', error: 'System resource monitor unavailable' })
     }
@@ -1726,6 +1730,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_ZOOM_RAIL_CARD_CLEARANCE === 'on' ? { zoomRailCardClearance: true } : {}),
         // Round w 10b (EGDESK_MEMBRAIN_FACT_SPLIT, default off): separates model-normalized displayFact from verbatim provenance quote in MemBrain/DREAM and W2 memory card.
         ...(process.env.EGDESK_MEMBRAIN_FACT_SPLIT === 'on' ? { membrainFactSplit: true } : {}),
+        // Idle quiet polling (EGDESK_IDLE_QUIET_POLLING, default off): reduces idle resource polling and external netstat/ioreg forks, skips closed resource detail popup DOM updates, filters roving MutationObserver rAF triggers, and adds exponential backoff with dormant sleep to EventSource(39217).
+        ...(process.env.EGDESK_IDLE_QUIET_POLLING === 'on' ? { idleQuietPolling: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
