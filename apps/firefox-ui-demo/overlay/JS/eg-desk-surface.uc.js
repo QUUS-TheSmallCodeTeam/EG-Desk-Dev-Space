@@ -822,6 +822,8 @@
       // /v1/state capabilities.chat ('stateless', 'fork') and inheritedMcp;
       // null until a bridge reports them (older bridges never do).
       chatCapabilities: null,
+      contextCapabilities: null,
+      nativeSchemaMatch: null,
       boardDeliverySupported: false,
       inheritedMcp: null,
       // CU-01: /v1/state computerControl { policy, verified }; null until a bridge reports it.
@@ -16064,6 +16066,28 @@
     return { browserStepsUi: bridgeState?.capabilities?.browserSteps === true };
   }
 
+  // SUB-13: /v1/state native.schemaMatch and capabilities.context (null on older bridges).
+  function bridgeNativeContextField(bridgeState) {
+    const context = bridgeState?.capabilities?.context;
+    return {
+      nativeSchemaMatch: typeof bridgeState?.native?.schemaMatch === 'boolean' ? bridgeState.native.schemaMatch : null,
+      contextCapabilities: Array.isArray(context) ? context.filter((name) => typeof name === 'string') : null,
+    };
+  }
+
+  // SUB-13: keep nativeSchemaMatch and contextCapabilities aligned with live SSE engine.status updates.
+  function syncNativeContextFromEngines(engines, codex) {
+    const codexRow = Array.isArray(engines) ? engines.find(row => row?.id === 'codex') : null;
+    if (typeof codexRow?.versionSupported !== 'boolean' || codexRow.versionSupported === codex?.nativeSchemaMatch) return {};
+    const next = { nativeSchemaMatch: codexRow.versionSupported };
+    if (codexRow.versionSupported === false && Array.isArray(codex?.contextCapabilities)) {
+      next.contextCapabilities = codex.contextCapabilities.filter(name => name !== 'native-dynamic-tools');
+    } else if (codexRow.versionSupported === true && Array.isArray(codex?.contextCapabilities) && !codex.contextCapabilities.includes('native-dynamic-tools')) {
+      next.contextCapabilities = null;
+    }
+    return next;
+  }
+
   // Round m (L187): the look also turns on while the bridge reports capabilities.designVirtual (EGDESK_DESIGN_VIRTUAL=on) or false (=off); since 12-01 the default is on.
   // Called on every state read (first and later), so a late capability is applied. Adds no state field.
   function bridgeDesignVirtualField(bridgeState) {
@@ -30033,7 +30057,7 @@
     // right after connecting is held so the panel does not flicker.
     const engineStatus = ChatState.createEngineStatusDebouncer({
       current: () => state.codex.engines,
-      apply: (engines) => update({ engines }),
+      apply: (engines) => update({ engines, ...syncNativeContextFromEngines(engines, state.codex) }),
       setTimer: (fn, ms) => window.setTimeout(fn, ms),
       clearTimer: (id) => window.clearTimeout(id),
     });
@@ -30341,6 +30365,7 @@
           ...bridgeEngineFields(bridgeState),
           ...bridgeSessionFields(bridgeState),
           ...bridgeBrowserStepsField(bridgeState),
+          ...bridgeNativeContextField(bridgeState),
           ...bridgeProceduresField(bridgeState),
           ...bridgeProcedureTalkField(bridgeState),
           ...bridgeBoardMembershipTalkField(bridgeState),
@@ -30405,7 +30430,7 @@
           const status = await fetchJson('/auth/status', { signal: token.signal });
           if (!epochScope.valid(token)) return;
           update({ authStatus: status, isStartingLogin: Boolean(status.loginInProgress), connected: true, error: null,
-            ...bridgeConnectionFields(null), ...bridgeSessionFields(null) });
+            ...bridgeConnectionFields(null), ...bridgeSessionFields(null), ...bridgeNativeContextField(null) });
           // An older bridge without /v1/state: preferences only, as before.
           portableBridgeObserved(null);
           void deskStoreBridgeObserved(null);
@@ -32929,6 +32954,7 @@
             ...bridgeEngineFields(bridgeState),
             ...bridgeSessionFields(bridgeState),
             ...bridgeBrowserStepsField(bridgeState),
+            ...bridgeNativeContextField(bridgeState),
             ...bridgeProceduresField(bridgeState),
           ...bridgeProcedureTalkField(bridgeState),
           ...bridgeBoardMembershipTalkField(bridgeState),
