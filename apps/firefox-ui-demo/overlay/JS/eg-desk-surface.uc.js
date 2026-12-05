@@ -12359,6 +12359,7 @@
       field.setSelectionRange?.(renameDraft.start, renameDraft.end);
     }
     if (typeof firstRunCalmSyncEmptyStates === 'function') firstRunCalmSyncEmptyStates(panel); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
+    if (typeof boardSwitcherCalmDecoratePanel === 'function') boardSwitcherCalmDecoratePanel(panel); // EGDESK_BOARD_SWITCHER_CALM (default off)
   }
 
   function toggleAgendaSwitcher(ev = null) {
@@ -12372,6 +12373,7 @@
     renderAgendaSwitcherPanel(panel);
     document.documentElement.appendChild(panel);
     state.agenda.switcherOpen = true;
+    if (typeof boardSwitcherCalmFocusOpened === 'function') boardSwitcherCalmFocusOpened(panel, ev); // EGDESK_BOARD_SWITCHER_CALM (default off)
     document.querySelector('.egd-rail-switcher')?.classList.add('egd-rail-switcher-open');
     if (typeof ambientChromeSyncSwitcherExpanded === 'function') ambientChromeSyncSwitcherExpanded(true); // EGDESK_AMBIENT_DESK_CHROME (default off)
     if (typeof stateTokenSyncSwitcherExpanded === 'function') stateTokenSyncSwitcherExpanded(true); // EGDESK_STATE_TOKEN_UNIFICATION (default off)
@@ -16044,6 +16046,7 @@
         if (typeof syncChatFirstComposerActive === 'function') syncChatFirstComposerActive(); // EGDESK_CHAT_FIRST_COMPOSER (default off)
         if (typeof syncFocusViewQuietChromeActive === 'function') syncFocusViewQuietChromeActive(); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
         if (typeof syncZoomTileAndRailCraftActive === 'function') syncZoomTileAndRailCraftActive(); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
+        if (typeof syncBoardSwitcherCalmActive === 'function') syncBoardSwitcherCalmActive(); // EGDESK_BOARD_SWITCHER_CALM (default off)
       }
     } catch {}
     return {};
@@ -23740,6 +23743,253 @@
     return on || state.codex?.zoomTileAndRailCraftUi !== undefined ? { zoomTileAndRailCraftUi: on } : {};
   }
   // EGD-DESIGN-V9-ZOOMTILERAIL-JS-END
+  // EGD-DESIGN-V9-SWITCHERCALM-JS-BEGIN (W16, flag EGDESK_BOARD_SWITCHER_CALM, capability boardSwitcherCalm, default off):
+  // The Board switcher popup shows only what is used all the time (switch, search, 새 Board). Save, quick arrange,
+  // share, the four list views and the trash move behind one more button (...); the four row actions (rename,
+  // duplicate, folder, delete) show on row hover or focus. Every control remains keyboard-reachable,
+  // and with the flag on the popup paints on a solid token background. The look is read through designVirtualWatch.
+  // Without the capability nothing here touches the DOM (BoardSwitcherCalmEverActive guards the clean-up path).
+  const BOARD_SWITCHER_CALM_ROOT_CLASS = 'egd-board-switcher-calm';
+  const BOARD_SWITCHER_CALM_ROOT_ATTR = 'data-egd-board-switcher-calm';
+  const BOARD_SWITCHER_CALM_DRAWER_ID = 'egd-switcher-calm-drawer';
+  // The one constant that holds every user-facing string this feature adds.
+  const BOARD_SWITCHER_CALM_COPY = Object.freeze({
+    moreGlyph: '…',
+    moreTitle: '더보기',
+    moreAria: 'Board 목록 더보기 (저장, 정리, 공유, 목록 보기 구분, 휴지통)',
+    drawerAria: 'Board 목록 더보기 항목',
+    filterNote: '‘{filter}’ Board만 보는 중',
+    filterNoteReset: '전체 보기',
+    filterNoteResetAria: '전체 Board 보기로 돌아가기',
+    filterLabels: Object.freeze({ recent: '최근', closed: '닫힘', archived: '보관함' }),
+  });
+  let boardSwitcherCalmCap = false;
+  let boardSwitcherCalmEverActive = false;
+  let boardSwitcherCalmMoreOpen = false;
+  let boardSwitcherCalmLookObserver = null;
+  let boardSwitcherCalmLastLook = null;
+  let boardSwitcherCalmUnloadBound = false;
+
+  function boardSwitcherCalmEnabled(bridgeState) {
+    return bridgeState?.capabilities?.boardSwitcherCalm === true;
+  }
+
+  function boardSwitcherCalmReadLook() {
+    try {
+      return typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function boardSwitcherCalmOn() {
+    return boardSwitcherCalmCap === true && boardSwitcherCalmReadLook();
+  }
+
+  function boardSwitcherCalmFocusOpened(panel, ev) {
+    if (boardSwitcherCalmOn() && ev?.detail === 0 && panel.dataset.egdSwitcherCalm === '1') {
+      panel.querySelector('.egd-agenda-switch-search-input')?.focus();
+    }
+  }
+
+  function boardSwitcherCalmNavigate(ev) {
+    const panel = ev.currentTarget;
+    if (panel.dataset.egdPlaceSwitcher || ev.defaultPrevented || ev.isComposing || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
+    const forward = ev.key === 'ArrowDown' || ev.key === 'ArrowRight';
+    if (!forward && ev.key !== 'ArrowUp' && ev.key !== 'ArrowLeft') return;
+    if (ev.target.matches('input') && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) return;
+    const items = Array.from(panel.querySelectorAll('button, input, [tabindex="0"]')).filter(item => !item.disabled);
+    const index = items.indexOf(ev.target);
+    if (index < 0) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    items[(index + (forward ? 1 : -1) + items.length) % items.length].focus();
+  }
+
+  function boardSwitcherCalmClose(panel) {
+    boardSwitcherCalmMoreOpen = false;
+    if (typeof boardTrashOpen !== 'undefined') boardTrashOpen = false;
+    if (typeof renderAgendaSwitcherPanel === 'function') renderAgendaSwitcherPanel(panel);
+    panel.querySelector?.('.egd-switcher-calm-more')?.focus?.();
+  }
+
+  // Rebuilds a legacy switcher panel that was just drawn: the secondary controls are moved (not cloned) into the
+  // drawer, so every handler, test id and focus helper of the original controls stays as it was.
+  function boardSwitcherCalmDecoratePanel(panel) {
+    if (!panel || !boardSwitcherCalmOn()) return false;
+    try {
+      const copy = BOARD_SWITCHER_CALM_COPY;
+      if (!panel._egdSwitcherCalmSeen) {
+        panel._egdSwitcherCalmSeen = true;
+        panel.addEventListener('keydown', boardSwitcherCalmNavigate);
+        boardSwitcherCalmMoreOpen = false;
+      }
+      if (panel.dataset.egdSwitcherCalm !== '1') panel.dataset.egdSwitcherCalm = '1';
+      const kids = Array.from(panel.children || []);
+      const byClass = cls => kids.find(node => node?.classList?.contains?.(cls)) || null;
+      const head = byClass('egd-agenda-switch-head');
+      const actions = head ? Array.from(head.children || []).find(node => node?.classList?.contains?.('egd-agenda-switch-actions')) : null;
+      const filters = byClass('egd-agenda-switch-filters');
+      const trash = byClass('egd-agenda-switch-trash');
+      if (!actions) return false;
+      const secondary = Array.from(actions.children || []).filter(node => !node?.classList?.contains?.('egd-agenda-switch-action-primary'));
+      const trashOpen = typeof boardTrashOpen !== 'undefined' && boardTrashOpen === true;
+      if (trashOpen) boardSwitcherCalmMoreOpen = true; // a trash that is open keeps its drawer open until (...) closes both
+      const open = boardSwitcherCalmMoreOpen === true;
+      for (const node of secondary) node.remove();
+      filters?.remove?.();
+      trash?.remove?.();
+      const moreButton = el('button', {
+        type: 'button',
+        class: 'egd-agenda-switch-action egd-switcher-calm-more',
+        title: copy.moreTitle,
+        'aria-label': copy.moreAria,
+        'aria-expanded': open ? 'true' : 'false',
+        'aria-controls': open ? BOARD_SWITCHER_CALM_DRAWER_ID : null,
+        data: { testid: 'board-switcher-more' },
+        onclick: (ev) => {
+          ev.stopPropagation();
+          if (open) { boardSwitcherCalmClose(panel); return; }
+          boardSwitcherCalmMoreOpen = true;
+          if (typeof renderAgendaSwitcherPanel === 'function') renderAgendaSwitcherPanel(panel);
+          panel.querySelector?.('.egd-switcher-calm-more')?.focus?.();
+        },
+      }, copy.moreGlyph);
+      actions.appendChild(moreButton);
+      if (open) {
+        const drawer = el('div', {
+          id: BOARD_SWITCHER_CALM_DRAWER_ID,
+          class: 'egd-switcher-calm-drawer',
+          role: 'group',
+          'aria-label': copy.drawerAria,
+          data: { testid: 'board-switcher-more-drawer' },
+          onkeydown: (ev) => {
+            if (ev.key !== 'Escape') return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            boardSwitcherCalmClose(panel);
+          },
+        },
+        el('div', { class: 'egd-agenda-switch-actions egd-switcher-calm-drawer-actions' }, ...secondary),
+        filters,
+        trash);
+        panel.insertBefore(drawer, byClass('egd-agenda-switch-search'));
+        // These legacy handlers redraw the controls. Restore focus to the corresponding new button.
+        for (const button of drawer.querySelectorAll('[data-testid="board-save"], .egd-agenda-switch-filter')) {
+          button.addEventListener('click', () => {
+            const selector = button.dataset.filter ? '.egd-agenda-switch-filter[data-filter="' + button.dataset.filter + '"]' : '[data-testid="board-save"]';
+            panel.querySelector(selector)?.focus();
+          });
+        }
+      } else {
+        const filter = state.agenda?.switcherFilter;
+        if (filter && filter !== 'all') {
+          const label = copy.filterLabels[filter] || String(filter);
+          const note = el('div', { class: 'egd-switcher-calm-filter-note', data: { testid: 'board-switcher-filter-note' } },
+            el('span', { class: 'egd-switcher-calm-filter-note-text' }, copy.filterNote.replace('{filter}', label)),
+            el('button', {
+              type: 'button',
+              class: 'egd-switcher-calm-filter-reset',
+              'aria-label': copy.filterNoteResetAria,
+              data: { filter: 'all' },
+              onclick: (ev) => {
+                ev.stopPropagation();
+                state.agenda.switcherFilter = 'all';
+                if (typeof renderAgendaSwitcherPanel === 'function') renderAgendaSwitcherPanel(panel);
+                panel.querySelector('.egd-agenda-switch-search-input')?.focus();
+              },
+            }, copy.filterNoteReset));
+          const list = byClass('egd-agenda-switch-list');
+          if (list) panel.insertBefore(note, list); else panel.appendChild(note);
+        }
+      }
+      return true;
+    } catch { return false; /* display only */ }
+  }
+
+  function boardSwitcherCalmOnUnload() {
+    boardSwitcherCalmUnloadBound = false;
+    boardSwitcherCalmSyncLookObserver(false);
+  }
+
+  function boardSwitcherCalmSyncLookObserver(enabled) {
+    if (!enabled) {
+      if (boardSwitcherCalmLookObserver) {
+        try { boardSwitcherCalmLookObserver.disconnect(); } catch {}
+        boardSwitcherCalmLookObserver = null;
+      }
+      boardSwitcherCalmLastLook = null;
+      if (boardSwitcherCalmUnloadBound) {
+        boardSwitcherCalmUnloadBound = false;
+        try { window.removeEventListener?.('unload', boardSwitcherCalmOnUnload); } catch { /* display only */ }
+      }
+      return;
+    }
+    boardSwitcherCalmLastLook = boardSwitcherCalmReadLook();
+    if (!boardSwitcherCalmUnloadBound && typeof window?.addEventListener === 'function') {
+      try {
+        window.addEventListener('unload', boardSwitcherCalmOnUnload, { once: true });
+        boardSwitcherCalmUnloadBound = true;
+      } catch { /* display only */ }
+    }
+    if (boardSwitcherCalmLookObserver) return;
+    const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      boardSwitcherCalmLookObserver = new MO(() => {
+        const nextLook = boardSwitcherCalmReadLook();
+        if (nextLook === boardSwitcherCalmLastLook) return;
+        boardSwitcherCalmLastLook = nextLook;
+        syncBoardSwitcherCalmActive();
+      });
+      boardSwitcherCalmLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch { boardSwitcherCalmLookObserver = null; }
+  }
+
+  function syncBoardSwitcherCalmActive() {
+    const active = boardSwitcherCalmOn();
+    if (boardSwitcherCalmLookObserver) boardSwitcherCalmLastLook = boardSwitcherCalmReadLook();
+    // Off and never on: no DOM access at all.
+    if (!active && !boardSwitcherCalmEverActive) return active;
+    const root = document.documentElement;
+    if (!root) return active;
+    try {
+      if (active) {
+        boardSwitcherCalmEverActive = true;
+        if (!root.classList.contains(BOARD_SWITCHER_CALM_ROOT_CLASS)) root.classList.add(BOARD_SWITCHER_CALM_ROOT_CLASS);
+        if (root.getAttribute(BOARD_SWITCHER_CALM_ROOT_ATTR) !== '1') root.setAttribute(BOARD_SWITCHER_CALM_ROOT_ATTR, '1');
+      } else {
+        root.classList.remove(BOARD_SWITCHER_CALM_ROOT_CLASS);
+        root.removeAttribute(BOARD_SWITCHER_CALM_ROOT_ATTR);
+        boardSwitcherCalmMoreOpen = false;
+      }
+      const panel = document.getElementById('egd-agenda-switcher');
+      if (panel) {
+        if (!active) {
+          delete panel.dataset.egdSwitcherCalm;
+          panel.removeEventListener('keydown', boardSwitcherCalmNavigate);
+          delete panel._egdSwitcherCalmSeen;
+        }
+        if ((!active || !panel._egdSwitcherCalmSeen) && typeof renderAgendaSwitcherPanel === 'function') renderAgendaSwitcherPanel(panel);
+      }
+      if (!active) boardSwitcherCalmEverActive = false;
+    } catch { /* display only */ }
+    return active;
+  }
+
+  function bridgeBoardSwitcherCalmField(bridgeState) {
+    const on = boardSwitcherCalmEnabled(bridgeState);
+    const prev = boardSwitcherCalmCap;
+    boardSwitcherCalmCap = on;
+    if (on || prev) {
+      boardSwitcherCalmSyncLookObserver(on);
+      syncBoardSwitcherCalmActive();
+    } else if (boardSwitcherCalmEverActive) {
+      syncBoardSwitcherCalmActive();
+    }
+    return on || state.codex?.boardSwitcherCalmUi !== undefined ? { boardSwitcherCalmUi: on } : {};
+  }
+  // EGD-DESIGN-V9-SWITCHERCALM-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -28783,6 +29033,7 @@
           ...(typeof bridgeChatFirstComposerField === 'function' ? bridgeChatFirstComposerField(bridgeState) : {}), // EGDESK_CHAT_FIRST_COMPOSER (default off): no key
           ...(typeof bridgeFocusViewQuietChromeField === 'function' ? bridgeFocusViewQuietChromeField(bridgeState) : {}), // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off): no key
           ...(typeof bridgeZoomTileAndRailCraftField === 'function' ? bridgeZoomTileAndRailCraftField(bridgeState) : {}), // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off): no key
+          ...(typeof bridgeBoardSwitcherCalmField === 'function' ? bridgeBoardSwitcherCalmField(bridgeState) : {}), // EGDESK_BOARD_SWITCHER_CALM (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -31368,6 +31619,7 @@
           ...(typeof bridgeChatFirstComposerField === 'function' ? bridgeChatFirstComposerField(bridgeState) : {}), // EGDESK_CHAT_FIRST_COMPOSER (default off): no key
           ...(typeof bridgeFocusViewQuietChromeField === 'function' ? bridgeFocusViewQuietChromeField(bridgeState) : {}), // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off): no key
           ...(typeof bridgeZoomTileAndRailCraftField === 'function' ? bridgeZoomTileAndRailCraftField(bridgeState) : {}), // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off): no key
+          ...(typeof bridgeBoardSwitcherCalmField === 'function' ? bridgeBoardSwitcherCalmField(bridgeState) : {}), // EGDESK_BOARD_SWITCHER_CALM (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
