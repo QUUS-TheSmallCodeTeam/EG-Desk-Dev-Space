@@ -530,8 +530,9 @@ function compileCanvasBriefingHarness(jsSource, { initialLookOn = true, reducedM
   const el = (tag, props = {}, ...children) => createFakeDomElement(tag, props, children);
   const svgEl = (tag, attrs = {}) => createFakeDomElement(tag, attrs);
 
+  const proofHooks = jsSource.slice(jsSource.indexOf('  function visibleInputAnswer('), jsSource.indexOf('  function inputDeliveryMatches('));
   const compiled = compileFunction(
-    `${designVirtualBlock}\n${briefingBlock}\nreturn {
+    `${designVirtualBlock}\n${proofHooks}\n${briefingBlock}\nreturn {
       bridgeDesignVirtualField,
       bridgeCanvasAnswerBriefingField,
       canvasAnswerBriefingOn,
@@ -549,7 +550,7 @@ function compileCanvasBriefingHarness(jsSource, { initialLookOn = true, reducedM
       'ChromeUtils', 'TAG', 'console', 'window', 'document', 'performance', 'state',
       'designVirtualWatch', 'prefersReducedMotion', 'el', 'svgEl',
       'persistentEntityGeometry', 'minimapEntityTitle', 'safeViewportRect',
-      'getCodexThreadDraft', 'syncAllDeskWindowBoardMetadata',
+      'getCodexThreadDraft', 'syncAllDeskWindowBoardMetadata', 'getCodexThreadById', 'ChatState',
     ],
   );
 
@@ -570,6 +571,8 @@ function compileCanvasBriefingHarness(jsSource, { initialLookOn = true, reducedM
     () => ({ ...SAMPLE_SAFE }),
     () => composerInput.value || '',
     () => {},
+    (codex, id) => codex.threads?.find(t => t.id === id),
+    { chatThreadEngineId: () => 'codex' },
   );
 
   const dispatchWin = (type, ev) => {
@@ -895,22 +898,51 @@ test('W10 off-path byte-identity via git show (BASE_COMMIT vs pinned CANDIDATE_C
 
 test('W10 projects two captured attachment view IDs from the saved answer into clickable steps', async () => {
   const { projectRunMessages } = await import('../overlay/resources/EGDeskChatState.sys.mjs');
-  const captures = ['card-browser-1', 'card-file-2'].map((viewId, i) => ({ sourceId: `snap-${i}`, sourceRef: { viewId } }));
+  const captures = SAMPLE_CARDS.slice(0, 2).map((card, i) => ({ kind: card.kind, sourceId: `snap-${i}`, snapshotId: `snap-${i}`, hash: `sample digest ${i}`, label: `합성 자료 ${i}`,
+    sourceRef: { viewId: card.id, ...(i ? { path: card.path } : { url: 'https://example.test/sample' }) } }));
+  const contextPackets = captures.map((c, i) => ({ sourceId: c.sourceId, packetId: `packet-${i}`, receiptId: `receipt-${i}`,
+    hash: 'synthetic digest', coverage: { complete: true }, mode: 'direct', deliveryStatus: 'sent-to-app-server' }));
   const run = { runId: 'run-a', conversationId: 'conv-a', answerId: 'answer-a', requestId: 'req-a',
-    messages: [{ id: 'answer', role: 'assistant', content: '결과' }], contextCaptures: captures };
+    messages: [{ id: 'answer', role: 'assistant', content: '결과' }], contextPackets, contextCaptures: captures };
   const messages = projectRunMessages([{ id: 'prompt', role: 'user', requestId: run.requestId, inputReferences: captures }], run);
   const answer = messages.find(m => m.role === 'assistant');
   assert.equal(answer.briefing, null);
   assert.equal(answer.inputReferences, undefined);
   const h = compileCanvasBriefingHarness(readApp('overlay/JS/eg-desk-surface.uc.js'), { initialLookOn: true, reducedMotion: true });
   h.api.bridgeCanvasAnswerBriefingField({ capabilities: { canvasAnswerBriefing: true } });
+  h.cards[0]._browserState = { uri: captures[0].sourceRef.url };
   const stack = createFakeDomElement('div'), thread = { id: 't1', messages };
+  h.state.codex.threads = [thread];
   const row = h.api.canvasAnswerBriefingPlaceChips(stack, thread, answer, null);
   assert.ok(row);
   const chips = row.querySelectorAll('.egd-canvas-briefing-chip');
   assert.deepEqual(chips.map(chip => chip.dataset.targetCardId), captures.map(c => c.sourceRef.viewId));
   chips[0].onclick({});
   assert.equal(h.returnViewCalls.length, 1);
+  for (const invalid of [{ contextPackets: [] }, { contextPackets: [contextPackets[0], { ...contextPackets[1], receiptId: '' }] },
+    { contextCaptures: [captures[0], { ...captures[1], private: true }] }]) {
+    const changed = { ...answer, ...invalid };
+    thread.messages = [changed];
+    assert.equal(h.api.canvasAnswerBriefingPlaceChips(stack, thread, changed, null), null);
+  }
+  thread.messages = messages;
+  const moveCount = h.cameraMoves.length;
+  h.cards[0]._browserState.uri = 'https://example.test/replacement';
+  assert.equal(h.api.canvasAnswerBriefingPlaceChips(stack, thread, answer, null), null);
+  chips[0].onclick({});
+  assert.equal(h.cameraMoves.length, moveCount, 'a stale chip cannot navigate to the replacement');
+  h.cards[0]._browserState.uri = captures[0].sourceRef.url;
+  const managed = { fileId: 'example file', draftId: 'example draft', revision: 3, head: 'example head' };
+  const managedAnswer = { ...answer, contextCaptures: [captures[0], { ...captures[1],
+    sourceRef: { viewId: captures[1].sourceRef.viewId, managedFileView: managed } }] };
+  thread.messages = [managedAnswer];
+  let snapshot = { fileId: managed.fileId, draftId: managed.draftId, bufferRevision: managed.revision };
+  h.cards[1]._fileView = { snapshot: () => snapshot };
+  assert.ok(h.api.canvasAnswerBriefingPlaceChips(stack, thread, managedAnswer, null));
+  snapshot = { ...snapshot, draftId: 'replacement draft' };
+  assert.equal(h.api.canvasAnswerBriefingPlaceChips(stack, thread, managedAnswer, null), null);
+  delete h.cards[1]._fileView;
+  thread.messages = messages;
   for (const subset of [[], [captures[0]], [captures[0], captures[0]]]) {
     assert.equal(h.api.canvasAnswerBriefingPlaceChips(stack, thread, { ...answer, contextCaptures: subset }, null), null);
   }

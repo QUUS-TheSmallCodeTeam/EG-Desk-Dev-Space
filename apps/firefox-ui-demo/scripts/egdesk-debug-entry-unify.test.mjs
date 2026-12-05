@@ -213,6 +213,7 @@ function loadRuntime({ src = jsSrc, exprs = {}, traceLog = null, mod = Inspector
   const env = {
     ChromeUtils: { importESModule: () => mod },
     state: SNAPSHOT_STATE(),
+    thread: { id: 'th-1' },
     document,
     window: windowObj,
     el,
@@ -560,7 +561,7 @@ test('W17 V9 hook scope and pinned first lines; new hooks sit inside the existin
   assert.equal((jsSrc.match(/unifiedDebugEntryOpen\(/g) || []).length, 2 + 1 + 1 /* definition + desk item */ , 'call sites');
   // Shape is read through designVirtualWatch?.isOn?.() inside unifiedDebugDrawerOn (unchanged), the entry code only calls it.
   const entryFn = jsSrc.slice(jsSrc.indexOf('  function unifiedDebugEntryOpen('), jsSrc.indexOf('  function unifiedDebugDeskMenuItem('));
-  assert.match(entryFn, /^\s*function unifiedDebugEntryOpen\(entryId, evOrOpts, fallback\) \{\n    if \(!unifiedDebugDrawerOn\(\)\) return false;\n/m);
+  assert.match(entryFn, /^\s*function unifiedDebugEntryOpen\(entryId, evOrOpts, fallback, thread\) \{\n    if \(!unifiedDebugDrawerOn\(\)\) return false;\n/m);
   assert.match(jsSrc, /designVirtualWatch\?\.isOn\?\.\(\) === true;\n  \}\n  function unifiedDebugSyncRootState/);
 });
 
@@ -730,4 +731,38 @@ test('W17 off-path byte-identity (git show B vs pinned implementation commit): b
   const candRun = run(candJs, cm);
   assert.deepEqual(candRun.results, baseRun.results);
   assert.deepEqual(candRun.log, baseRun.log);
+});
+
+test('W17 selected answer keeps its run and never borrows current context', () => {
+  const rt = loadRuntime({ exprs: hookExprs(jsSrc) });
+  const codex = rt.env.state.codex;
+  codex.threads[0].inputSources.push({ kind: 'file', label: 'live sample' });
+  const run = (runId, label) => ({ localThreadId: 'th-1', conversationId: 'conversation', runId,
+    contextPackets: [{ label, packetId: label, deliveryStatus: 'sent-to-app-server' }] });
+  codex.chatProtocol.runs = { first: run('first', 'selected sample'), second: run('second', 'later sample'),
+    other: { ...run('first', 'other sample'), conversationId: 'other' } };
+  const link = makeOpener(rt, { data: { runId: 'first', conversationId: 'conversation' } });
+  rt.enable();
+  rt.exprs.activity({ currentTarget: link, stopPropagation() {} });
+  assert.match(rt.drawer().textContent, /selected sample/);
+  assert.doesNotMatch(rt.drawer().textContent, /later sample|other sample|live sample/);
+  codex.activeThreadId = 'other thread';
+  codex.threads.push({ id: codex.activeThreadId });
+  codex.chatProtocol.runs.duplicate = { ...run('first', 'wrong thread sample'), localThreadId: codex.activeThreadId };
+  byTest(rt.drawer(), 'unified-debug-refresh')[0].dispatch('click');
+  assert.match(rt.drawer().textContent, /selected sample/);
+  assert.doesNotMatch(rt.drawer().textContent, /wrong thread sample/);
+  delete codex.chatProtocol.runs.first;
+  byTest(rt.drawer(), 'unified-debug-refresh')[0].dispatch('click');
+  assert.match(rt.drawer().textContent, /선택한 실행 자료가 없습니다/);
+  assert.doesNotMatch(rt.drawer().textContent, /selected sample|later sample|other sample|live sample/);
+});
+
+test('W17 recovery falls through once after drawer render failure and resets open state', () => {
+  const rt = loadRuntime({ exprs: hookExprs(jsSrc), mod: { ...Inspector, buildUnifiedDebugDrawerModel() { throw Error('synthetic failure'); } } });
+  rt.enable();
+  rt.exprs.recovery({ currentTarget: makeOpener(rt), stopPropagation() {} });
+  assert.equal(rt.calls.recovery, 1);
+  assert.equal(rt.drawer(), null);
+  assert.equal(rt.api.closeUnifiedDebugDrawer(), false);
 });
