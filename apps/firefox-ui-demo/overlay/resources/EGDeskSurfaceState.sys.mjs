@@ -1321,23 +1321,80 @@ const LANDMARK_FAVICON_BLOCKED_HOSTS = Object.freeze([
   'chase.com',
   'bankofamerica.com',
   'wellsfargo.com',
+  'capitalone.com',
+  'americanexpress.com',
+  'hsbc.com',
+  'schwab.com',
+  'fidelity.com',
+  'vanguard.com',
   'paypal.com',
   'stripe.com',
+  'coinbase.com',
+  'binance.com',
+  'upbit.com',
+  'bithumb.com',
+  '1password.com',
+  'bitwarden.com',
+  'lastpass.com',
+  'okta.com',
+  'auth0.com',
+  'duosecurity.com',
   'auth.openai.com',
-  'claude.ai',
+  'auth0.openai.com',
+  'platform.openai.com',
   'chatgpt.com',
+  'claude.ai',
+  'claude.com',
+  'anthropic.com',
+  'console.anthropic.com',
+  'signin.aws.amazon.com',
 ]);
 const LANDMARK_FAVICON_BLOCKED_SUFFIXES = Object.freeze(['.localhost', '.local', '.internal', '.home.arpa', '.localdomain']);
-const LANDMARK_FAVICON_SENSITIVE_PATH_RE = /(?:^|\/)(?:login|signin|sign-in|log-in|oauth|oauth2|auth|sso|passwd|password|checkout|payment|billing|bank|banking|account|security|settings\/tokens)(?:\/|$)/i;
-const LANDMARK_FAVICON_SENSITIVE_QUERY_RE = /(?:^|[?&])(?:access_token|id_token|refresh_token|auth|token|code|session|sid|password|passwd|secret|apikey|api_key)=/i;
+const LANDMARK_FAVICON_SENSITIVE_HOST_LABEL_RE = /(?:^|[.-])(?:bank|banking|ibanking|ebank|mybank|creditcard|cardpay|pay|payment|payments|billing|checkout|wallet|vault|auth|oauth|oauth2|sso|signin|sign-in|login|log-in|account|accounts|identity|passkey|2fa|mfa|security|brokerage|securities|crypto)(?:$|[.-])/i;
+const LANDMARK_FAVICON_SENSITIVE_PATH_RE = /\/(?:login|log-in|signin|sign-in|sign_in|signup|sign-up|auth|oauth|oauth2|oauth2?[-_]?callback|auth[-_]?callback|sso[-_]?callback|saml[-_]?callback|oidc[-_]?callback|authorize|sso|saml|oidc|session|password|passwd|reset-password|forgot-password|account|accounts|billing|payment|payments|checkout|wallet|transfer|wire|bank|banking|statement|tax|verify|verification|2fa|mfa|otp|totp|security|tokens|settings\/tokens|api-keys|credentials)(?:\/|$|\.[a-z0-9]{1,8}(?:\/|$))/i;
+const LANDMARK_FAVICON_SENSITIVE_PARAM_NAMES = new Set([
+  'code', 'token', 'access_token', 'id_token', 'refresh_token', 'auth',
+  'session', 'session_id', 'sid', 'jwt', 'client_secret', 'state', 'otp', 'totp',
+  'password', 'passwd', 'secret', 'apikey', 'api_key', 'key', 'card', 'cvv', 'cvc',
+]);
+
+function landmarkSafeDecode(raw) {
+  let current = typeof raw === 'string' ? raw : '';
+  for (let pass = 0; pass < 2; pass++) {
+    let next;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      next = current.replace(/%([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    }
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+function landmarkHasSensitiveQuery(rawQuery) {
+  if (!rawQuery) return false;
+  try {
+    const params = new URLSearchParams(rawQuery);
+    for (const key of params.keys()) {
+      const normalized = landmarkSafeDecode(key).trim().toLowerCase();
+      if (LANDMARK_FAVICON_SENSITIVE_PARAM_NAMES.has(normalized)) return true;
+    }
+  } catch {}
+  return false;
+}
 
 function landmarkFaviconHostBlocked(hostname) {
-  const host = String(hostname || '').trim().toLowerCase().replace(/\.$/, '');
-  if (!host || !host.includes('.')) return true;
+  const rawHost = String(hostname || '').trim().toLowerCase();
+  if (!rawHost || rawHost.includes('..')) return true;
+  const host = rawHost.replace(/\.+$/, '');
+  if (!host || !host.includes('.') || host.startsWith('.') || host.includes('..')) return true;
   if (host.startsWith('[') || host.includes(':')) return true;
   if (/^\d+(?:\.\d+){0,3}$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) return true;
   if (LANDMARK_FAVICON_BLOCKED_SUFFIXES.some(suffix => host.endsWith(suffix))) return true;
   if (LANDMARK_FAVICON_BLOCKED_HOSTS.some(blocked => host === blocked || host.endsWith(`.${blocked}`))) return true;
+  if (LANDMARK_FAVICON_SENSITIVE_HOST_LABEL_RE.test(host)) return true;
   return false;
 }
 
@@ -1351,8 +1408,37 @@ function landmarkSafeFavicon(value) {
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return '';
     if (parsed.port && parsed.port !== '443') return '';
     if (landmarkFaviconHostBlocked(parsed.hostname)) return '';
-    if (LANDMARK_FAVICON_SENSITIVE_PATH_RE.test(parsed.pathname || '')) return '';
-    if (LANDMARK_FAVICON_SENSITIVE_QUERY_RE.test(parsed.search || '')) return '';
+    const rawPath = parsed.pathname || '/';
+    if (LANDMARK_FAVICON_SENSITIVE_PATH_RE.test(rawPath)
+        || LANDMARK_FAVICON_SENSITIVE_PATH_RE.test(landmarkSafeDecode(rawPath))) {
+      return '';
+    }
+    for (const key of parsed.searchParams.keys()) {
+      const normalized = landmarkSafeDecode(key).trim().toLowerCase();
+      if (LANDMARK_FAVICON_SENSITIVE_PARAM_NAMES.has(normalized)) return '';
+    }
+    if (parsed.search && parsed.search.length > 1) {
+      const decodedSearch = landmarkSafeDecode(parsed.search.slice(1));
+      if (landmarkHasSensitiveQuery(decodedSearch)) return '';
+    }
+    if (parsed.hash && parsed.hash.length > 1) {
+      const rawHash = parsed.hash.slice(1);
+      const qIdx = rawHash.indexOf('?');
+      const hashRoute = (qIdx >= 0 ? rawHash.slice(0, qIdx) : rawHash).replace(/^!+/, '');
+      if (hashRoute) {
+        const normalizedRoute = hashRoute.startsWith('/') ? hashRoute : `/${hashRoute}`;
+        if (LANDMARK_FAVICON_SENSITIVE_PATH_RE.test(normalizedRoute)
+            || LANDMARK_FAVICON_SENSITIVE_PATH_RE.test(landmarkSafeDecode(normalizedRoute))) {
+          return '';
+        }
+      }
+      const hashQuery = qIdx >= 0 ? rawHash.slice(qIdx + 1) : rawHash;
+      if (landmarkHasSensitiveQuery(hashQuery)
+          || landmarkHasSensitiveQuery(landmarkSafeDecode(hashQuery))) {
+        return '';
+      }
+    }
+    parsed.hash = '';
     return parsed.href;
   } catch {}
   return '';

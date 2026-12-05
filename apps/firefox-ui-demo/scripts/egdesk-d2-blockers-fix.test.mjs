@@ -610,27 +610,31 @@ test('S11 [High]: fresh profile ignores untouched auto initial browser card (zer
   assert.equal(s1.root.getAttribute('data-egd-pd-debug'), '0');
   assert.equal(s1.prefWrites.length, 0, 'untouched initial browser card writes zero S11 prefs on first boot');
 
-  // User exits fullscreen into Desk, creates 4 cards, completes 8 chat turns in Session 1
+  // User exits fullscreen into Desk, creates 3 cards and completes 7 chat turns in Session 1 (below Stage 4 thresholds)
   s1.api.progressiveDisclosureOnSignal('desk_entered');
-  for (let i = 0; i < 4; i += 1) s1.api.progressiveDisclosureOnSignal('card_created', { kind: 'memo' });
-  s1.api.progressiveDisclosureOnSignal('chat_turn', { count: 8 });
-  assert.equal(s1.root.getAttribute('data-egd-pd-debug'), '0', 'still deskEntered=1 in session 1');
+  for (let i = 0; i < 3; i += 1) s1.api.progressiveDisclosureOnSignal('card_created', { kind: 'memo' });
+  s1.api.progressiveDisclosureOnSignal('chat_turn', { count: 7 });
+  assert.equal(s1.root.getAttribute('data-egd-pd-debug'), '0', 'still deskEntered=1 below Stage 4 threshold in session 1');
   const savedPref = s1.prefs.get(PD.PROGRESSIVE_DISCLOSURE_PREF);
   assert.ok(savedPref);
   assert.equal(JSON.parse(savedPref).deskEntered, 1);
 
-  // Session 2: restarts directly into Desk mode (initialBrowserFocus: false) -> deskEntered increments once to 2 -> Stage 4 unlocks!
+  // Session 2: restarts directly into Desk mode (initialBrowserFocus: false) -> deskEntered increments once to 2
   const s2 = makeS11Harness({
     initialBrowserFocus: false,
     initialPrefs: { [PD.PROGRESSIVE_DISCLOSURE_PREF]: savedPref },
   });
   s2.api.bridgeProgressiveDisclosureField({ capabilities: { progressiveDisclosure: true }, engines: [] });
   assert.equal(JSON.parse(s2.prefs.get(PD.PROGRESSIVE_DISCLOSURE_PREF)).deskEntered, 2);
-  assert.equal(s2.root.getAttribute('data-egd-pd-debug'), '1', 'Stage 4 reachable on second Desk session');
 
   // Additional bridge state ticks in the same session do not keep incrementing deskEntered
   s2.api.bridgeProgressiveDisclosureField({ capabilities: { progressiveDisclosure: true }, engines: [] });
   assert.equal(JSON.parse(s2.prefs.get(PD.PROGRESSIVE_DISCLOSURE_PREF)).deskEntered, 2);
+
+  // Reaching 4 cards and 8 turns unlocks Stage 4
+  s2.api.progressiveDisclosureOnSignal('card_created', { kind: 'memo' });
+  s2.api.progressiveDisclosureOnSignal('chat_turn', { count: 1 });
+  assert.equal(s2.root.getAttribute('data-egd-pd-debug'), '1', 'Stage 4 reachable on second Desk session');
 });
 
 // =========================================================================

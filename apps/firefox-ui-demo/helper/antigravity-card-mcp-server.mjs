@@ -105,6 +105,27 @@ function isSensitiveQueryParam(name) {
   return SENSITIVE_QUERY_PARAM_TOKEN_RE.test(normalized)
 }
 
+export function isPrivateFlag(obj) {
+  if (!plainObject(obj)) return false
+  const pb = obj.privateBrowsing
+  if (pb === true || pb === 1) return true
+  if (typeof pb === 'string') {
+    const norm = pb.trim().toLowerCase()
+    if (norm === 'true' || norm === '1' || norm === 'yes') return true
+  }
+  if (Number(obj.privateBrowsingId) > 0) return true
+  const oa = plainObject(obj.originAttributes) ? obj.originAttributes : null
+  if (oa) {
+    if (Number(oa.privateBrowsingId) > 0) return true
+    if (oa.privateBrowsing === true || oa.privateBrowsing === 1) return true
+    if (typeof oa.privateBrowsing === 'string') {
+      const norm = oa.privateBrowsing.trim().toLowerCase()
+      if (norm === 'true' || norm === '1' || norm === 'yes') return true
+    }
+  }
+  return false
+}
+
 function cardSecurityPolicy(card, screen = null) {
   const rt = plainObject(card?.runtimeState) ? card.runtimeState : null
   const src = plainObject(card?.sourceRef) ? card.sourceRef : null
@@ -112,20 +133,10 @@ function cardSecurityPolicy(card, screen = null) {
   const cardBrowserIdent = plainObject(card?.browserIdentity) ? card.browserIdentity : null
   const rtBrowserIdent = plainObject(rt?.browserIdentity) ? rt.browserIdentity : null
   const screenBrowserIdent = plainObject(screen?.browserIdentity) ? screen.browserIdentity : null
-  const privateBrowsing = card?.privateBrowsing === true
-    || rt?.privateBrowsing === true
-    || cardBrowserIdent?.privateBrowsing === true
-    || rtBrowserIdent?.privateBrowsing === true
-    || screenBrowserIdent?.privateBrowsing === true
-    || Number(card?.privateBrowsingId) > 0
-    || Number(rt?.privateBrowsingId) > 0
-    || Number(src?.privateBrowsingId) > 0
-    || Number(ident?.privateBrowsingId) > 0
-    || Number(cardBrowserIdent?.privateBrowsingId) > 0
-    || Number(rtBrowserIdent?.privateBrowsingId) > 0
-    || Number(screenBrowserIdent?.privateBrowsingId) > 0
-    || screen?.privateBrowsing === true
-    || Number(screen?.privateBrowsingId) > 0
+  const privateBrowsing = [
+    card, rt, src, ident, cardBrowserIdent, rtBrowserIdent, screen, screenBrowserIdent,
+    screen?.browserToolIdentity, screen?.sourceRef,
+  ].some(isPrivateFlag)
   const userExcluded = card?.userExcluded === true
     || rt?.userExcluded === true
     || src?.userExcluded === true

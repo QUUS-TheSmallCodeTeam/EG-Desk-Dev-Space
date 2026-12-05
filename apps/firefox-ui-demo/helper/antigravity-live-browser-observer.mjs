@@ -18,6 +18,7 @@ import { classifyPublicToolError } from './codex-tool-errors.mjs'
 import {
   ANTIGRAVITY_CARD_MCP_LIMITS,
   isBlockedLiveCardUrl,
+  isPrivateFlag,
   sanitizeCardUrl,
 } from './antigravity-card-mcp-server.mjs'
 import { ANTIGRAVITY_ENGINE_PROFILE_ID } from './antigravity-engine-auth.mjs'
@@ -41,16 +42,7 @@ function sourceSecurityPolicy(source) {
   const srcBrowserIdent = plainObject(source?.browserIdentity) ? source.browserIdentity : null
   const rtBrowserIdent = plainObject(rt?.browserIdentity) ? rt.browserIdentity : null
   return {
-    privateBrowsing: source?.privateBrowsing === true
-      || rt?.privateBrowsing === true
-      || srcBrowserIdent?.privateBrowsing === true
-      || rtBrowserIdent?.privateBrowsing === true
-      || Number(source?.privateBrowsingId) > 0
-      || Number(rt?.privateBrowsingId) > 0
-      || Number(ref?.privateBrowsingId) > 0
-      || Number(ident?.privateBrowsingId) > 0
-      || Number(srcBrowserIdent?.privateBrowsingId) > 0
-      || Number(rtBrowserIdent?.privateBrowsingId) > 0,
+    privateBrowsing: [source, rt, ref, ident, srcBrowserIdent, rtBrowserIdent].some(isPrivateFlag),
     userExcluded: source?.userExcluded === true || rt?.userExcluded === true || ref?.userExcluded === true,
     authRole: source?.authRole === true || source?.role === 'auth' || source?.codexRole === 'auth'
       || rt?.authRole === true || rt?.role === 'auth' || rt?.codexRole === 'auth',
