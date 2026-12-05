@@ -17827,10 +17827,11 @@
       const model = SurfaceState.buildCardLandmarkModel(input);
       let layoutWidth = info.width;
       let layoutHeight = info.height;
-      if (typeof looseGridUi !== 'undefined' && looseGridUi && info.level === 'outline' && !info.marker?.identity
-          && typeof LooseGrid?.looseTileRect === 'function' && Number.isFinite(info.width) && Number.isFinite(info.height)) {
-        const tile = LooseGrid.looseTileRect({ x: 0, y: 0, width: info.width, height: info.height });
-        if (tile) { layoutWidth = tile.width; layoutHeight = tile.height; }
+      if (info.level === 'outline' && !info.marker?.identity) {
+        const proxyW = Number.parseFloat(entry.proxy.style?.width);
+        const proxyH = Number.parseFloat(entry.proxy.style?.height);
+        if (Number.isFinite(proxyW) && proxyW > 0) layoutWidth = proxyW;
+        if (Number.isFinite(proxyH) && proxyH > 0) layoutHeight = proxyH;
       }
       const layoutMode = SurfaceState.semanticLandmarkLayoutMode({
         width: layoutWidth,
