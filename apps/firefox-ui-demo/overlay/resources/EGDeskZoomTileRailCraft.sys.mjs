@@ -1,0 +1,337 @@
+// W15 (flag EGDESK_ZOOM_TILE_AND_RAIL_CRAFT, capability zoomTileAndRailCraft, default off):
+// Pure logic for four craft improvements behind the default-off flag:
+// 1. 20% zoom landmark tile readability:
+//    - Narrow chat tiles keep a latest conversation summary line instead of collapsing to title only.
+//    - Settings / generic tile snippets normalize whitespace across element boundaries.
+// 2. 35% zoom memo tile content preview:
+//    - Shows 1-2 quiet body outline lines while enforcing sensitive protection rules.
+// 3. Left rail single-line ellipsis styling (paired CSS under .egd-zoom-tile-rail-craft).
+// 4. Stale pending memo distinction:
+//    - Separates actively running memo asks from stale prior pending asks so aged waits
+//      never masquerade as live "정리 중" progress.
+// Pure ES module: no DOM global assumptions, no built-in instanceof checks (cross-realm safe).
+
+export const ZOOM_TILE_AND_RAIL_CRAFT_CAPABILITY = 'zoomTileAndRailCraft';
+export const ZOOM_TILE_AND_RAIL_CRAFT_ROOT_CLASS = 'egd-zoom-tile-rail-craft';
+export const ZOOM_TILE_AND_RAIL_CRAFT_ROOT_ATTR = 'data-egd-zoom-tile-rail-craft';
+
+// Pending memo asks older than this without an actively running run are treated as stale waits.
+export const STALE_MEMO_ASK_MS = 15 * 60 * 1000;
+
+// Single frozen copy constant for all W15 user-facing strings.
+export const ZOOM_TILE_AND_RAIL_CRAFT_COPY = Object.freeze({
+  memoProtected: '보호된 메모',
+  memoStaleWait: '이전 질문 대기',
+  memoStaleAria: '실행 중이 아닌 이전 메모 질문',
+});
+
+export const MEMO_RUN_LIVE_STATUSES = Object.freeze([
+  'running',
+  'inProgress',
+  'queued',
+  'starting',
+  'stopping',
+  'submitting',
+]);
+
+export const MEMO_RUN_ENDED_STATUSES = Object.freeze([
+  'completed',
+  'failed',
+  'interrupted',
+  'cancelled',
+  'blocked',
+  'unavailable',
+]);
+
+const SECRET_ASSIGN_RE = /\b([A-Za-z0-9_]*(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AUTH)[A-Za-z0-9_]*\s*[=:]\s*)(?:"[^"]*"|'[^']*'|\S+)/gi;
+const BEARER_TOKEN_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
+const PEM_PRIVATE_KEY_RE = /-----BEGIN\s+[A-Z0-9 ]*PRIVATE KEY-----/i;
+const HIGH_ENTROPY_PREFIX_RE = /\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,})\b/g;
+
+export function zoomTileAndRailCraftEnabled(bridgeState) {
+  return bridgeState?.capabilities?.[ZOOM_TILE_AND_RAIL_CRAFT_CAPABILITY] === true;
+}
+
+export function applyZoomTileAndRailCraftClass(rootEl, enabled) {
+  if (!rootEl?.classList) return false;
+  const on = enabled === true;
+  const hasClass = rootEl.classList.contains?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_CLASS) === true;
+  const hasAttr = rootEl.getAttribute?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_ATTR) === '1';
+  if (on) {
+    if (!hasClass) rootEl.classList.add?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_CLASS);
+    if (!hasAttr) rootEl.setAttribute?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_ATTR, '1');
+    return true;
+  }
+  if (hasClass) rootEl.classList.remove?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_CLASS);
+  if (hasAttr) rootEl.removeAttribute?.(ZOOM_TILE_AND_RAIL_CRAFT_ROOT_ATTR);
+  return false;
+}
+
+export function craftTrimLine(value, maxChars = 76) {
+  const clean = String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const chars = Array.from(clean);
+  return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join('').trimEnd()}\u2026` : clean;
+}
+
+export function redactSensitiveInlineText(value) {
+  const raw = String(value ?? '');
+  if (!raw) return '';
+  if (PEM_PRIVATE_KEY_RE.test(raw)) return ZOOM_TILE_AND_RAIL_CRAFT_COPY.memoProtected;
+  return raw
+    .replace(SECRET_ASSIGN_RE, '$1***')
+    .replace(BEARER_TOKEN_RE, '$1***')
+    .replace(HIGH_ENTROPY_PREFIX_RE, '***');
+}
+
+function isHiddenOrPrivateNode(node) {
+  if (!node || typeof node !== 'object') return false;
+  if (node.hidden === true) return true;
+  if (node.dataset && Object.prototype.hasOwnProperty.call(node.dataset, 'private')) return true;
+  const getAttr = typeof node.getAttribute === 'function' ? name => node.getAttribute(name) : null;
+  if (getAttr) {
+    if (getAttr('hidden') !== null) return true;
+    if (getAttr('aria-hidden') === 'true') return true;
+    if (getAttr('data-private') !== null) return true;
+    if (String(getAttr('type') || '').toLowerCase() === 'password') return true;
+  }
+  if (String(node.type || '').toLowerCase() === 'password') return true;
+  const style = node.style;
+  if (style && (style.display === 'none' || style.visibility === 'hidden')) return true;
+  const tag = String(node.tagName || node.nodeName || node.tag || '').toLowerCase();
+  if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'template') return true;
+  return false;
+}
+
+function childListOf(node) {
+  if (node?.childNodes && typeof node.childNodes.length === 'number' && node.childNodes.length > 0) {
+    return Array.from(node.childNodes);
+  }
+  if (Array.isArray(node?.children) && node.children.length > 0) {
+    return node.children;
+  }
+  return [];
+}
+
+/**
+ * Normalizes text across DOM element boundaries so sibling labels such as
+ * <div>상세 설정</div><button>계정</button><button>Agent</button>
+ * become "상세 설정 계정 Agent" instead of "상세 설정계정Agent".
+ * Skips hidden, aria-hidden, script/style, password, and [data-private] subtrees.
+ */
+export function extractNormalizedElementText(rootNode, { maxLength = 320 } = {}) {
+  if (!rootNode) return '';
+  if (typeof rootNode === 'string') {
+    return craftTrimLine(redactSensitiveInlineText(rootNode), maxLength);
+  }
+  const tokens = [];
+  let charBudget = Math.max(64, maxLength * 2);
+
+  const visit = (node) => {
+    if (!node || charBudget <= 0) return;
+    if (typeof node === 'string') {
+      const piece = node.replace(/\s+/g, ' ').trim();
+      if (piece) {
+        tokens.push(piece);
+        charBudget -= piece.length + 1;
+      }
+      return;
+    }
+    if (node.nodeType === 3) {
+      const piece = String(node.nodeValue ?? node.data ?? node.textContent ?? '').replace(/\s+/g, ' ').trim();
+      if (piece) {
+        tokens.push(piece);
+        charBudget -= piece.length + 1;
+      }
+      return;
+    }
+    if (isHiddenOrPrivateNode(node)) return;
+    const kids = childListOf(node);
+    if (kids.length > 0) {
+      for (const child of kids) {
+        visit(child);
+        if (charBudget <= 0) break;
+      }
+      return;
+    }
+    const leaf = typeof node.text === 'string'
+      ? node.text
+      : typeof node.textContent === 'string'
+        ? node.textContent
+        : '';
+    const piece = leaf.replace(/\s+/g, ' ').trim();
+    if (piece) {
+      tokens.push(piece);
+      charBudget -= piece.length + 1;
+    }
+  };
+
+  visit(rootNode);
+  if (!tokens.length) return '';
+  const joined = tokens.join(' ').replace(/\s+([,.;:!?])/g, '$1');
+  return craftTrimLine(redactSensitiveInlineText(joined), maxLength);
+}
+
+/**
+ * 20% zoom narrow chat tile: keep the latest conversation summary line even when
+ * width < 96px drops W6 into layoutMode === 'compact' (never on 'marker').
+ */
+export function shouldRenderCompactChatSummary({ model, layoutMode, height } = {}) {
+  if (model?.kind !== 'chat') return false;
+  if (layoutMode !== 'compact') return false;
+  if (Number.isFinite(height) && height < 44) return false;
+  return true;
+}
+
+export function shouldRenderCompactChatBubbles({ model, layoutMode, height } = {}) {
+  if (!shouldRenderCompactChatSummary({ model, layoutMode, height })) return false;
+  return Number.isFinite(height) && height >= 96;
+}
+
+/**
+ * 35% zoom memo tile: compute how many body preview lines fit cleanly in compact mode.
+ * Returns 0 if the tile is too small to show any preview line cleanly.
+ */
+export function compactMemoPreviewLineLimit({ height } = {}) {
+  if (!Number.isFinite(height)) return 1;
+  if (height >= 54) return 2;
+  if (height >= 36) return 1;
+  return 0;
+}
+
+export function sanitizeMemoPreviewLines(text = '', { sensitive = false, maxLines = 2, maxChars = 72 } = {}) {
+  if (sensitive === true) {
+    return {
+      sensitive: true,
+      empty: false,
+      lines: [ZOOM_TILE_AND_RAIL_CRAFT_COPY.memoProtected],
+    };
+  }
+  const raw = String(text ?? '').replace(/\r\n?/g, '\n');
+  if (!raw.trim()) {
+    return { sensitive: false, empty: true, lines: [] };
+  }
+  if (PEM_PRIVATE_KEY_RE.test(raw)) {
+    return {
+      sensitive: true,
+      empty: false,
+      lines: [ZOOM_TILE_AND_RAIL_CRAFT_COPY.memoProtected],
+    };
+  }
+  const cleanLines = raw
+    .split('\n')
+    .map(line => craftTrimLine(redactSensitiveInlineText(line), maxChars))
+    .filter(Boolean);
+  if (!cleanLines.length) {
+    return { sensitive: false, empty: true, lines: [] };
+  }
+  if (cleanLines.length === 1 && maxLines >= 2) {
+    const sentences = cleanLines[0]
+      .split(/(?<=[.!?])\s+/)
+      .map(s => craftTrimLine(s, maxChars))
+      .filter(Boolean);
+    if (sentences.length >= 2) {
+      return { sensitive: false, empty: false, lines: sentences.slice(0, maxLines) };
+    }
+  }
+  return { sensitive: false, empty: false, lines: cleanLines.slice(0, Math.max(1, maxLines)) };
+}
+
+function collectRunList(runs) {
+  if (!runs || typeof runs !== 'object') return [];
+  if (Array.isArray(runs)) return runs.filter(item => item && typeof item === 'object');
+  const out = [];
+  for (const key of Object.keys(runs)) {
+    const val = runs[key];
+    if (val && typeof val === 'object') out.push(val);
+  }
+  return out;
+}
+
+function isLiveRunRecord(run) {
+  if (!run || typeof run !== 'object') return false;
+  const status = String(run.status || '');
+  if (run.error?.code === 'RUNTIME_LOST' || MEMO_RUN_ENDED_STATUSES.includes(status)) return false;
+  return MEMO_RUN_LIVE_STATUSES.includes(status) || run.busy === true;
+}
+
+function isEndedRunRecord(run) {
+  if (!run || typeof run !== 'object') return false;
+  const status = String(run.status || '');
+  return run.error?.code === 'RUNTIME_LOST' || MEMO_RUN_ENDED_STATUSES.includes(status);
+}
+
+function findMatchingMemoRun(ask, runList) {
+  if (!ask || !runList.length) return null;
+  if (ask.requestId) {
+    const byReq = runList.find(run => run.requestId === ask.requestId);
+    if (byReq) return byReq;
+  }
+  if (!ask.requestId && ask.threadId) {
+    const byLiveThread = runList.find(run =>
+      (run.localThreadId === ask.threadId || run.conversationId === ask.threadId) && isLiveRunRecord(run));
+    if (byLiveThread) return byLiveThread;
+  }
+  return null;
+}
+
+/**
+ * Classifies a pending memo ask as actively running ('active') vs stale/prior wait ('stale').
+ * Prevents multi-day aged pending memo asks (e.g. "3일째") with no live run from showing
+ * real-time "메모 답 정리 중" / live progress indicators.
+ */
+export function classifyPendingMemoAsk(ask, {
+  runs = null,
+  sending = false,
+  reserved = false,
+  connected = true,
+  now = Date.now(),
+  staleAfterMs = STALE_MEMO_ASK_MS,
+} = {}) {
+  if (!ask || typeof ask !== 'object') return { state: 'stale', reason: 'invalid' };
+  if (sending === true || reserved === true) return { state: 'active', reason: 'sending' };
+
+  const runList = collectRunList(runs);
+  const matching = findMatchingMemoRun(ask, runList);
+  if (matching) {
+    if (isEndedRunRecord(matching)) return { state: 'stale', reason: 'run-ended' };
+    if (isLiveRunRecord(matching)) {
+      if (connected === false || matching.stopUnconfirmed === true) {
+        return { state: 'stale', reason: 'disconnected' };
+      }
+      return { state: 'active', reason: 'live-run' };
+    }
+  }
+
+  if (connected === false) return { state: 'stale', reason: 'disconnected' };
+
+  const askedAt = Number(ask.askedAt);
+  const threshold = Number.isFinite(staleAfterMs) && staleAfterMs >= 0 ? staleAfterMs : STALE_MEMO_ASK_MS;
+  if (Number.isFinite(askedAt) && askedAt > 0 && Number.isFinite(now)) {
+    const elapsed = Math.max(0, now - askedAt);
+    if (elapsed >= threshold) return { state: 'stale', reason: 'aged-out' };
+    return { state: 'active', reason: 'recent-pending' };
+  }
+
+  return { state: 'stale', reason: 'no-active-run' };
+}
+
+export function partitionPendingMemoAsks(pending = [], ctx = {}) {
+  const list = Array.isArray(pending) ? pending : [];
+  const active = [];
+  const stale = [];
+  const byAskId = Object.create(null);
+  const reservedThreads = ctx.reservedThreads || null;
+  for (const ask of list) {
+    const reserved = Boolean(
+      ctx.reserved === true
+      || (ask?.threadId && reservedThreads && typeof reservedThreads.has === 'function' && reservedThreads.has(ask.threadId))
+      || (ask?.threadId && Array.isArray(reservedThreads) && reservedThreads.includes(ask.threadId)),
+    );
+    const info = classifyPendingMemoAsk(ask, { ...ctx, reserved });
+    if (ask?.askId) byAskId[ask.askId] = info;
+    if (info.state === 'active') active.push(ask);
+    else stale.push(ask);
+  }
+  return { active, stale, byAskId };
+}

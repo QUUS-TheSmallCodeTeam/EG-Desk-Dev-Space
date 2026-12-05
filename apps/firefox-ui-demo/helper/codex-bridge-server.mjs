@@ -1702,6 +1702,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_STATE_TOKEN_UNIFICATION === 'on' ? { stateTokenUnification: true } : {}),
         // W10 (EGDESK_CANVAS_ANSWER_BRIEFING, default off): spatial answer briefing step chips under chat answers with ephemeral canvas on-site annotations, interruptible glide, JUMPBACK return, and one-line follow-up ask.
         ...(process.env.EGDESK_CANVAS_ANSWER_BRIEFING === 'on' ? { canvasAnswerBriefing: true } : {}),
+        // W15 (EGDESK_ZOOM_TILE_AND_RAIL_CRAFT, default off): 20%/35% zoom landmark tile readability (narrow chat line, settings text spacing, 35% memo preview with sensitive guard), left-rail single-line label ellipsis, and stale pending memo distinction.
+        ...(process.env.EGDESK_ZOOM_TILE_AND_RAIL_CRAFT === 'on' ? { zoomTileAndRailCraft: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

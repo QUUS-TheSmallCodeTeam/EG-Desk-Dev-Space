@@ -15350,6 +15350,180 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-FLAG-END EGDESK_CANVAS_ANSWER_BRIEFING */
 
+/* EGD-FLAG-BEGIN EGDESK_ZOOM_TILE_AND_RAIL_CRAFT */
+/* W15 (flag EGDESK_ZOOM_TILE_AND_RAIL_CRAFT, root class egd-zoom-tile-rail-craft, default off):
+   1) 20% narrow chat landmark tile summary layout, 2) 35% memo landmark and fallback body preview,
+   3) Left rail (#egd-preset-bag) single-line ellipsis with safe padding, 4) Calm stale pending memo rows.
+   Pre-look tokens only: var(--egd-...) only, zero hardcoded color or opacity literals, zero backdrop-filter. */
+:root.egd-zoom-tile-rail-craft #egd-preset-bag {
+  width: 68px;
+  padding: 10px 6px;
+  box-sizing: border-box;
+}
+:root.egd-zoom-tile-rail-craft #egd-preset-bag .egd-bag-header,
+:root.egd-zoom-tile-rail-craft #egd-preset-bag .egd-bag-chip {
+  width: 54px;
+  padding-inline: 4px;
+  box-sizing: border-box;
+  min-width: 0;
+}
+:root.egd-zoom-tile-rail-craft #egd-preset-bag .egd-bag-chip.egd-bag-board {
+  width: 54px;
+  max-width: 100%;
+  padding: 6px 4px 5px;
+  box-sizing: border-box;
+}
+:root.egd-zoom-tile-rail-craft #egd-preset-bag :is(.egd-bag-header > span, .egd-bag-chip > span, .egd-bag-board .egd-bag-label) {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  -webkit-line-clamp: unset;
+  overflow-wrap: normal;
+  text-align: center;
+  line-height: 1.2;
+}
+@media (max-width: 700px) {
+  :root.egd-zoom-tile-rail-craft #egd-preset-bag {
+    width: 60px;
+    padding-inline: 4px;
+  }
+  :root.egd-zoom-tile-rail-craft #egd-preset-bag .egd-bag-header,
+  :root.egd-zoom-tile-rail-craft #egd-preset-bag .egd-bag-chip,
+  :root.egd-zoom-tile-rail-craft #egd-preset-bag .egd-bag-chip.egd-bag-board {
+    width: 50px;
+    padding-inline: 3px;
+  }
+}
+
+/* 20% narrow chat landmark tile: keep title and latest conversation summary line readable */
+:root.egd-zoom-tile-rail-craft.egd-zoom-content-landmarks .egd-semantic-proxy[data-egd-landmark="true"][data-egd-landmark-mode="compact"][data-egd-craft-compact-body="chat"] > .egd-landmark-shell {
+  justify-content: space-between;
+  padding: 6px 7px;
+  gap: 4px;
+}
+:root.egd-zoom-tile-rail-craft.egd-zoom-content-landmarks .egd-semantic-proxy[data-egd-landmark="true"][data-egd-landmark-mode="compact"][data-egd-craft-compact-body="chat"] .egd-landmark-head {
+  gap: 4px;
+}
+:root.egd-zoom-tile-rail-craft.egd-zoom-content-landmarks .egd-semantic-proxy[data-egd-landmark="true"][data-egd-landmark-mode="compact"][data-egd-craft-compact-body="chat"] .egd-landmark-icon {
+  width: 14px;
+  height: 14px;
+}
+:root.egd-zoom-tile-rail-craft.egd-zoom-content-landmarks .egd-semantic-proxy[data-egd-landmark="true"][data-egd-landmark-mode="compact"][data-egd-craft-compact-body="chat"] .egd-landmark-icon .egd-ui-icon {
+  width: 13px;
+  height: 13px;
+}
+:root.egd-zoom-tile-rail-craft.egd-zoom-content-landmarks .egd-semantic-proxy[data-egd-landmark="true"][data-egd-landmark-mode="compact"][data-egd-craft-compact-body="chat"] .egd-landmark-title {
+  font-size: var(--egd-text-xs);
+  line-height: 1.2;
+}
+:root.egd-zoom-tile-rail-craft.egd-zoom-content-landmarks .egd-landmark-chat-compact {
+  justify-content: flex-end;
+  gap: 4px;
+}
+:root.egd-zoom-tile-rail-craft.egd-zoom-content-landmarks .egd-landmark-chat-compact .egd-landmark-chat-bubbles {
+  gap: 3px;
+}
+:root.egd-zoom-tile-rail-craft.egd-zoom-content-landmarks .egd-landmark-chat-compact .egd-landmark-bubble {
+  height: 6px;
+}
+:root.egd-zoom-tile-rail-craft.egd-zoom-content-landmarks .egd-landmark-chat-compact .egd-landmark-chat-conclusion {
+  padding-top: 3px;
+  font-size: var(--egd-text-xs);
+  line-height: 1.25;
+}
+
+/* 35% zoom memo tile: quiet 1-2 line body preview with sensitive protection styling */
+:root.egd-zoom-tile-rail-craft.egd-zoom-content-landmarks .egd-semantic-proxy[data-egd-landmark="true"][data-egd-landmark-mode="compact"][data-egd-craft-compact-body="memo"] > .egd-landmark-shell {
+  justify-content: flex-start;
+  padding: 4px 7px 5px;
+  gap: 2px;
+}
+:root.egd-zoom-tile-rail-craft.egd-zoom-content-landmarks .egd-semantic-proxy[data-egd-landmark="true"][data-egd-landmark-mode="compact"][data-egd-craft-compact-body="memo"] .egd-landmark-head {
+  gap: 4px;
+}
+:root.egd-zoom-tile-rail-craft.egd-zoom-content-landmarks .egd-semantic-proxy[data-egd-landmark="true"][data-egd-landmark-mode="compact"][data-egd-craft-compact-body="memo"] .egd-landmark-icon {
+  width: 13px;
+  height: 13px;
+}
+:root.egd-zoom-tile-rail-craft.egd-zoom-content-landmarks .egd-semantic-proxy[data-egd-landmark="true"][data-egd-landmark-mode="compact"][data-egd-craft-compact-body="memo"] .egd-landmark-icon .egd-ui-icon {
+  width: 12px;
+  height: 12px;
+}
+:root.egd-zoom-tile-rail-craft.egd-zoom-content-landmarks .egd-semantic-proxy[data-egd-landmark="true"][data-egd-landmark-mode="compact"][data-egd-craft-compact-body="memo"] .egd-landmark-title {
+  font-size: var(--egd-text-2xs);
+  line-height: 1.2;
+}
+:root.egd-zoom-tile-rail-craft.egd-zoom-content-landmarks .egd-landmark-memo-compact {
+  gap: 1px;
+  padding-top: 2px;
+  border-top: 1px solid var(--egd-note-line);
+}
+:root.egd-zoom-tile-rail-craft.egd-zoom-content-landmarks .egd-landmark-memo-compact .egd-landmark-memo-line {
+  font-size: var(--egd-text-2xs);
+  line-height: 1.25;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-zoom-tile-rail-craft.egd-zoom-content-landmarks .egd-semantic-proxy[data-egd-landmark-sensitive="true"] .egd-landmark-memo-line {
+  color: var(--egd-on-surface-variant);
+  font-weight: 600;
+}
+:root.egd-zoom-tile-rail-craft .egd-craft-memo-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  min-width: 0;
+  margin-top: 2px;
+  padding-top: 2px;
+  border-top: 1px solid var(--egd-note-line);
+  overflow: hidden;
+  text-align: left;
+}
+:root.egd-zoom-tile-rail-craft .egd-craft-memo-preview-line {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--egd-text-2xs);
+  line-height: 1.25;
+  color: var(--egd-on-surface-variant);
+}
+
+/* Stale pending memo asks: calm prior-wait styling, never live progress */
+:root.egd-zoom-tile-rail-craft .egd-memo-ask-pending[data-egd-memo-ask-stale="true"] {
+  color: var(--egd-on-surface-variant);
+  background: var(--egd-surface);
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: var(--egd-radius-sm);
+  padding: 2px 6px;
+}
+:root.egd-zoom-tile-rail-craft .egd-memo-ask-pending[data-egd-memo-ask-stale="true"] > span {
+  color: var(--egd-on-surface-variant);
+  font-weight: 500;
+}
+:root.egd-zoom-tile-rail-craft .egd-memo-card[data-egd-memo-ask-state="stale"] .egd-memo-status {
+  color: var(--egd-on-surface-variant);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root.egd-zoom-tile-rail-craft #egd-preset-bag :is(.egd-bag-header, .egd-bag-chip),
+  :root.egd-zoom-tile-rail-craft .egd-memo-ask-pending[data-egd-memo-ask-stale="true"] {
+    animation: none;
+    transition: none;
+  }
+}
+:root.egd-zoom-tile-rail-craft[data-egd-motion="reduce"] #egd-preset-bag :is(.egd-bag-header, .egd-bag-chip),
+:root.egd-zoom-tile-rail-craft[data-egd-motion="reduce"] .egd-memo-ask-pending[data-egd-memo-ask-stale="true"] {
+  animation: none;
+  transition: none;
+}
+/* EGD-FLAG-END EGDESK_ZOOM_TILE_AND_RAIL_CRAFT */
+
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
    over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is

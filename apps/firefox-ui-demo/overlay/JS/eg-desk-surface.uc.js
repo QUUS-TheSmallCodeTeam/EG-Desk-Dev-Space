@@ -16817,6 +16817,7 @@
   }
   function agentOnsiteMemo(card, memo, pending, failedRows) {
     if (!agentOnsitePresenceOn() || !card) return false;
+    if (typeof zoomTileRailCraftFilterActiveMemoAsks === 'function') pending = zoomTileRailCraftFilterActiveMemoAsks(card, pending); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
     try {
       const fact = AgentOn.onsiteCardFact('memo', {
         pending,
@@ -17475,6 +17476,7 @@
     delete entry.proxy.dataset.egdLandmarkSensitive;
     delete entry.proxy.dataset.egdLandmarkAccent;
     delete entry.proxy.dataset.egdLandmarkTransition;
+    if (typeof zoomTileRailCraftDetachProxy === 'function') zoomTileRailCraftDetachProxy(entry); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
     delete entry._egdLandmarkSig;
     if (entry._egdLandmarkAriaOverridden) {
       if (typeof entry._egdLandmarkOrigAria === 'string') entry.proxy.setAttribute?.('aria-label', entry._egdLandmarkOrigAria);
@@ -17642,6 +17644,7 @@
       return { kind: 'ontology', title, ontologySummary: summary };
     }
     const body = card.querySelector?.('.egd-result-card-body, .egd-card-body');
+    if (typeof zoomTileRailCraftExtractSnippet === 'function') { const craftSnippet = zoomTileRailCraftExtractSnippet(body); if (craftSnippet !== null) return { kind, title, snippetText: craftSnippet }; } // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
     return { kind, title, snippetText: body?.textContent || '' };
   }
   async function zoomLandmarksCaptureBrowser(entry, { immediate = false } = {}) {
@@ -17794,6 +17797,7 @@
     return map[model.kind] || 'square';
   }
   function zoomLandmarksRenderBody(model, layoutMode) {
+    if (layoutMode === 'compact' && typeof zoomTileRailCraftRenderCompactBody === 'function') { const compactBody = zoomTileRailCraftRenderCompactBody(model, layoutMode); if (compactBody !== undefined) return compactBody; } // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
     if (layoutMode === 'marker' || layoutMode === 'compact') return null;
     if (model.kind === 'browser') {
       if (model.previewKind === 'protected') {
@@ -17976,6 +17980,7 @@
         height: layoutHeight,
         level: info.level,
       });
+      if (typeof zoomTileRailCraftApplyModel === 'function') zoomTileRailCraftApplyModel(entry, model, layoutMode, layoutHeight); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
       const sig = JSON.stringify([layoutMode, model]);
       entry.proxy.dataset.egdLandmark = 'true';
       entry.proxy.dataset.egdLandmarkKind = model.kind;
@@ -20033,6 +20038,357 @@
     return on || state.codex?.canvasAnswerBriefingUi !== undefined ? { canvasAnswerBriefingUi: on } : {};
   }
   // EGD-DESIGN-V9-CANVASBRIEFING-JS-END
+  // EGD-DESIGN-V9-ZOOMTILERAIL-JS-BEGIN (W15, flag EGDESK_ZOOM_TILE_AND_RAIL_CRAFT, capability zoomTileAndRailCraft, default off):
+  // 20% narrow chat summary line + settings element-boundary whitespace normalization, 35% memo body preview
+  // with sensitive protection, left-rail single-line label ellipsis, and stale pending memo distinction.
+  let zoomTileRailCraftCap = false;
+  let zoomTileRailCraftMod = null;
+  let zoomTileRailCraftLookObserver = null;
+  let zoomTileRailCraftLastLook = null;
+  let zoomTileRailCraftUnloadBound = false;
+  const zoomTileRailCraftFallbackEntries = new Set();
+
+  function zoomTileRailCraftModule() {
+    if (zoomTileRailCraftMod) return zoomTileRailCraftMod;
+    if (typeof ZoomTileRailCraft !== 'undefined' && ZoomTileRailCraft) {
+      zoomTileRailCraftMod = ZoomTileRailCraft;
+      return zoomTileRailCraftMod;
+    }
+    try {
+      zoomTileRailCraftMod = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskZoomTileRailCraft.sys.mjs');
+    } catch (error) {
+      console.warn(TAG, 'zoomTileAndRailCraft', error);
+      zoomTileRailCraftMod = null;
+    }
+    return zoomTileRailCraftMod;
+  }
+
+  function zoomTileAndRailCraftOn() {
+    return zoomTileRailCraftCap === true
+      && typeof designVirtualWatch !== 'undefined'
+      && designVirtualWatch?.isOn?.() === true;
+  }
+
+  function zoomTileRailCraftSyncLookObserver(enabled) {
+    if (!enabled) {
+      if (zoomTileRailCraftLookObserver) {
+        try { zoomTileRailCraftLookObserver.disconnect(); } catch {}
+        zoomTileRailCraftLookObserver = null;
+      }
+      zoomTileRailCraftLastLook = null;
+      return;
+    }
+    zoomTileRailCraftLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    if (zoomTileRailCraftLookObserver) return;
+    const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      zoomTileRailCraftLookObserver = new MO(() => {
+        const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+        if (nextLook === zoomTileRailCraftLastLook) return;
+        zoomTileRailCraftLastLook = nextLook;
+        syncZoomTileAndRailCraftActive();
+      });
+      zoomTileRailCraftLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch { zoomTileRailCraftLookObserver = null; }
+  }
+
+  function zoomTileRailCraftBindUnload() {
+    if (zoomTileRailCraftUnloadBound) return;
+    zoomTileRailCraftUnloadBound = true;
+    try {
+      window.addEventListener('unload', () => {
+        zoomTileRailCraftSyncLookObserver(false);
+        zoomTileRailCraftUnloadBound = false;
+      }, { once: true });
+    } catch { /* display only */ }
+  }
+
+  function zoomTileRailCraftDetachProxy(entry) {
+    if (entry?.proxy?.dataset?.egdCraftCompactBody !== undefined) {
+      delete entry.proxy.dataset.egdCraftCompactBody;
+    }
+  }
+
+  function zoomTileRailCraftDetachFallbackMemoProxy(entry) {
+    if (!entry?.proxy) return;
+    const center = entry.proxy.querySelector?.('.egd-semantic-center')
+      || Array.from(entry.proxy.children || []).find(child => child.classList?.contains?.('egd-semantic-center'));
+    const existing = center?.querySelector?.(':scope > .egd-craft-memo-preview')
+      || Array.from(center?.children || []).find(child => child.classList?.contains?.('egd-craft-memo-preview'));
+    if (existing) existing.remove();
+    delete entry._egdCraftMemoFallbackSig;
+    zoomTileRailCraftFallbackEntries.delete(entry);
+  }
+
+  function zoomTileRailCraftExtractSnippet(body) {
+    if (!zoomTileAndRailCraftOn()) return null;
+    const mod = zoomTileRailCraftModule();
+    if (!mod?.extractNormalizedElementText) return null;
+    try {
+      return mod.extractNormalizedElementText(body);
+    } catch { return null; }
+  }
+
+  function zoomTileRailCraftMemoSensitive(card) {
+    if (!card) return false;
+    try {
+      if (card._contextUserExcluded === true
+          || card.dataset?.egdExcluded === 'true'
+          || card.dataset?.codexRole === 'auth'
+          || (card.dataset && Object.prototype.hasOwnProperty.call(card.dataset, 'private'))
+          || card.hasAttribute?.('data-private') === true
+          || Boolean(card.querySelector?.('[data-private]'))) {
+        return true;
+      }
+      const anchor = card._memoRecord?.anchor;
+      if (anchor?.kind === 'card' && anchor.cardId) {
+        if (typeof zoomLandmarksSensitiveUrls !== 'undefined' && zoomLandmarksSensitiveUrls?.has?.(anchor.cardId)) {
+          return true;
+        }
+        const target = document.getElementById?.(anchor.cardId);
+        if (target) {
+          if (target._contextUserExcluded === true
+              || target.dataset?.egdExcluded === 'true'
+              || target.dataset?.codexRole === 'auth'
+              || target.dataset?.egdLandmarkSensitive === 'true'
+              || target.hasAttribute?.('data-private') === true) {
+            return true;
+          }
+          if (typeof zoomLandmarksMaskModule === 'function' && typeof zoomLandmarksBrowserSecurityContext === 'function') {
+            const mask = zoomLandmarksMaskModule();
+            const ctx = zoomLandmarksBrowserSecurityContext(target);
+            if (ctx.url && mask?.previewThumbnailPolicy?.(ctx)?.sensitive === true) return true;
+          }
+        }
+      }
+    } catch { return true; } // fail closed on unexpected error
+    return false;
+  }
+
+  function zoomTileRailCraftReadMemoText(card) {
+    const textarea = card?.querySelector?.('.egd-memo-text');
+    if (typeof textarea?.value === 'string' && textarea.value.trim()) return textarea.value;
+    return String(card?._memoRecord?.text || '');
+  }
+
+  function zoomTileRailCraftApplyModel(entry, model, layoutMode, layoutHeight) {
+    if (!zoomTileAndRailCraftOn() || !entry?.proxy || !model) {
+      zoomTileRailCraftDetachProxy(entry);
+      return;
+    }
+    const mod = zoomTileRailCraftModule();
+    if (!mod) return;
+    if (model.kind === 'chat') {
+      if (mod.shouldRenderCompactChatSummary({ model, layoutMode, height: layoutHeight })) {
+        model._craftCompact = 'chat';
+        model._craftBubbles = mod.shouldRenderCompactChatBubbles({ model, layoutMode, height: layoutHeight });
+        entry.proxy.dataset.egdCraftCompactBody = 'chat';
+      } else {
+        zoomTileRailCraftDetachProxy(entry);
+      }
+      return;
+    }
+    if (model.kind === 'memo') {
+      const sensitive = zoomTileRailCraftMemoSensitive(entry.card);
+      const sanitized = mod.sanitizeMemoPreviewLines(zoomTileRailCraftReadMemoText(entry.card), { sensitive, maxLines: 2 });
+      model.sensitive = sanitized.sensitive === true;
+      if (sanitized.lines.length) {
+        model.lines = sanitized.lines;
+        model.empty = false;
+      }
+      if (layoutMode === 'compact') {
+        const maxLines = mod.compactMemoPreviewLineLimit({ height: layoutHeight });
+        if (maxLines > 0 && Array.isArray(model.lines) && model.lines.length > 0) {
+          model._craftCompact = 'memo';
+          model._craftMaxLines = maxLines;
+          entry.proxy.dataset.egdCraftCompactBody = 'memo';
+        } else {
+          zoomTileRailCraftDetachProxy(entry);
+        }
+      } else {
+        zoomTileRailCraftDetachProxy(entry);
+      }
+      return;
+    }
+    zoomTileRailCraftDetachProxy(entry);
+  }
+
+  function zoomTileRailCraftRenderCompactBody(model, layoutMode) {
+    if (!zoomTileAndRailCraftOn() || layoutMode !== 'compact' || !model) return undefined;
+    if (model._craftCompact === 'chat') {
+      const bubbles = Array.isArray(model.bubbles) ? model.bubbles : [];
+      return el('span', { class: 'egd-landmark-body egd-landmark-chat-body egd-landmark-chat-compact', data: { testid: 'landmark-chat-compact-body' } },
+        model._craftBubbles && bubbles.length ? el('span', { class: 'egd-landmark-chat-bubbles', 'aria-hidden': 'true' },
+          ...bubbles.slice(-3).map(b => el('span', {
+            class: 'egd-landmark-bubble',
+            data: { role: b.role, width: b.widthBand },
+          })),
+        ) : null,
+        el('span', { class: 'egd-landmark-chat-conclusion', data: { empty: model.empty ? 'true' : 'false' } }, model.conclusion || ''),
+      );
+    }
+    if (model._craftCompact === 'memo') {
+      const maxLines = Number(model._craftMaxLines) > 0 ? Number(model._craftMaxLines) : 1;
+      const lines = (Array.isArray(model.lines) ? model.lines : []).slice(0, maxLines);
+      if (!lines.length) return undefined;
+      return el('span', {
+        class: 'egd-landmark-body egd-landmark-memo-body egd-landmark-memo-compact',
+        data: { testid: 'landmark-memo-compact-body', empty: model.empty ? 'true' : 'false', sensitive: model.sensitive ? 'true' : 'false' },
+      }, ...lines.map(line => el('span', { class: 'egd-landmark-memo-line' }, line)));
+    }
+    return undefined;
+  }
+
+  function zoomTileRailCraftSyncFallbackMemoProxy(entry, info = {}) {
+    if (!entry?.proxy) return false;
+    if (!zoomTileAndRailCraftOn() || entry.kind !== 'memo' || info.level !== 'outline'
+        || info.marker?.identity || entry.proxy.dataset?.egdLandmark === 'true') {
+      zoomTileRailCraftDetachFallbackMemoProxy(entry);
+      return false;
+    }
+    const mod = zoomTileRailCraftModule();
+    if (!mod) return false;
+    const maxLines = mod.compactMemoPreviewLineLimit({ height: info.height });
+    if (!(maxLines > 0)) {
+      zoomTileRailCraftDetachFallbackMemoProxy(entry);
+      return false;
+    }
+    const sensitive = zoomTileRailCraftMemoSensitive(entry.card);
+    const sanitized = mod.sanitizeMemoPreviewLines(zoomTileRailCraftReadMemoText(entry.card), { sensitive, maxLines });
+    if (!sanitized.lines.length) {
+      zoomTileRailCraftDetachFallbackMemoProxy(entry);
+      return false;
+    }
+    const center = entry.proxy.querySelector?.('.egd-semantic-center')
+      || Array.from(entry.proxy.children || []).find(child => child.classList?.contains?.('egd-semantic-center'));
+    if (!center) return false;
+    const sig = JSON.stringify([sanitized.sensitive, sanitized.lines]);
+    zoomTileRailCraftFallbackEntries.add(entry);
+    if (entry._egdCraftMemoFallbackSig === sig) return true;
+    entry._egdCraftMemoFallbackSig = sig;
+    const prev = center.querySelector?.(':scope > .egd-craft-memo-preview')
+      || Array.from(center.children || []).find(child => child.classList?.contains?.('egd-craft-memo-preview'));
+    if (prev) prev.remove();
+    center.appendChild(el('span', {
+      class: 'egd-craft-memo-preview',
+      data: { testid: 'craft-memo-preview', sensitive: sanitized.sensitive ? 'true' : 'false' },
+    }, ...sanitized.lines.map(line => el('span', { class: 'egd-craft-memo-preview-line' }, line))));
+    return true;
+  }
+
+  function zoomTileRailCraftPartitionMemoAsks(card, pending) {
+    const mod = zoomTileRailCraftModule();
+    if (!mod?.partitionPendingMemoAsks) return null;
+    const sending = card?.dataset?.memoAsking === 'true';
+    const runs = state.codex?.chatProtocol?.runs || null;
+    const connected = state.codex?.connected !== false;
+    const reservedThreads = typeof memoAskSendReservations !== 'undefined' ? memoAskSendReservations : null;
+    return mod.partitionPendingMemoAsks(pending, {
+      runs,
+      sending,
+      reservedThreads,
+      connected,
+      now: Date.now(),
+    });
+  }
+
+  function zoomTileRailCraftFilterActiveMemoAsks(card, pending) {
+    if (!zoomTileAndRailCraftOn() || !Array.isArray(pending) || !pending.length) return pending;
+    try {
+      const part = zoomTileRailCraftPartitionMemoAsks(card, pending);
+      return part ? part.active : pending;
+    } catch { return pending; }
+  }
+
+  function zoomTileRailCraftDecorateMemoPending(root, memo, pending, pendingNames, status, askStatus) {
+    if (!root) return;
+    if (!zoomTileAndRailCraftOn()) {
+      if (root.dataset?.egdMemoAskState !== undefined) delete root.dataset.egdMemoAskState;
+      return;
+    }
+    const mod = zoomTileRailCraftModule();
+    if (!mod) return;
+    if (!Array.isArray(pending) || !pending.length) {
+      if (root.dataset?.egdMemoAskState !== undefined) delete root.dataset.egdMemoAskState;
+      return;
+    }
+    try {
+      const part = zoomTileRailCraftPartitionMemoAsks(root, pending);
+      if (!part) return;
+      const staleLabel = mod.ZOOM_TILE_AND_RAIL_CRAFT_COPY.memoStaleWait;
+      const staleAria = mod.ZOOM_TILE_AND_RAIL_CRAFT_COPY.memoStaleAria;
+      const rows = Array.from(askStatus?.children || []);
+      for (const row of rows) {
+        const askId = row?.dataset?.askId;
+        if (!askId) continue;
+        const info = part.byAskId[askId];
+        if (!info) continue;
+        if (info.state === 'stale') {
+          row.dataset.egdMemoAskStale = 'true';
+          row.dataset.egdMemoAskReason = info.reason;
+          row.setAttribute?.('aria-label', staleAria);
+          const factNode = row.querySelector?.('.egd-memo-ask-fact')
+            || Array.from(row.children || []).find(child => child.classList?.contains?.('egd-memo-ask-fact'));
+          if (factNode) factNode.textContent = staleLabel;
+        } else {
+          delete row.dataset.egdMemoAskStale;
+          delete row.dataset.egdMemoAskReason;
+        }
+      }
+      if (part.active.length === 0 && part.stale.length > 0) {
+        root.dataset.egdMemoAskState = 'stale';
+        const statusFact = status?.querySelector?.('.egd-memo-ask-fact')
+          || Array.from(status?.children || []).find(child => child.classList?.contains?.('egd-memo-ask-fact'));
+        if (statusFact) statusFact.textContent = staleLabel;
+      } else if (part.active.length > 0) {
+        root.dataset.egdMemoAskState = 'active';
+      } else {
+        delete root.dataset.egdMemoAskState;
+      }
+    } catch { /* display only */ }
+  }
+
+  function syncZoomTileAndRailCraftActive() {
+    const active = zoomTileAndRailCraftOn();
+    const mod = active || zoomTileRailCraftMod ? zoomTileRailCraftModule() : null;
+    const root = document?.documentElement;
+    if (root) {
+      if (mod?.applyZoomTileAndRailCraftClass) {
+        mod.applyZoomTileAndRailCraftClass(root, active);
+      } else if (!active) {
+        root.classList?.remove?.('egd-zoom-tile-rail-craft');
+        root.removeAttribute?.('data-egd-zoom-tile-rail-craft');
+      }
+    }
+    if (active) {
+      zoomTileRailCraftBindUnload();
+    } else {
+      for (const entry of [...zoomTileRailCraftFallbackEntries]) {
+        zoomTileRailCraftDetachFallbackMemoProxy(entry);
+      }
+      zoomTileRailCraftFallbackEntries.clear();
+    }
+    try {
+      if (typeof memoCards === 'function' && typeof renderMemoCard === 'function') {
+        for (const card of memoCards()) renderMemoCard(card);
+      }
+    } catch { /* display only */ }
+    try { state.refreshSemanticProjections?.(); } catch { /* display only */ }
+    return active;
+  }
+
+  function bridgeZoomTileAndRailCraftField(bridgeState) {
+    const on = bridgeState?.capabilities?.zoomTileAndRailCraft === true;
+    const prev = zoomTileRailCraftCap;
+    zoomTileRailCraftCap = on;
+    zoomTileRailCraftSyncLookObserver(on);
+    if (on || prev || document?.documentElement?.classList?.contains?.('egd-zoom-tile-rail-craft')) {
+      syncZoomTileAndRailCraftActive();
+    }
+    return on || state.codex?.zoomTileAndRailCraftUi !== undefined ? { zoomTileAndRailCraftUi: on } : {};
+  }
+  // EGD-DESIGN-V9-ZOOMTILERAIL-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -25032,6 +25388,7 @@
           ...(typeof bridgePlaceObjectOntologyField === 'function' ? bridgePlaceObjectOntologyField(bridgeState) : {}), // EGDESK_PLACE_OBJECT_ONTOLOGY (default off): no key
           ...(typeof bridgeStateTokenUnificationField === 'function' ? bridgeStateTokenUnificationField(bridgeState) : {}), // EGDESK_STATE_TOKEN_UNIFICATION (default off): no key
           ...(typeof bridgeCanvasAnswerBriefingField === 'function' ? bridgeCanvasAnswerBriefingField(bridgeState) : {}), // EGDESK_CANVAS_ANSWER_BRIEFING (default off): no key
+          ...(typeof bridgeZoomTileAndRailCraftField === 'function' ? bridgeZoomTileAndRailCraftField(bridgeState) : {}), // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -27612,6 +27969,7 @@
           ...(typeof bridgePlaceObjectOntologyField === 'function' ? bridgePlaceObjectOntologyField(bridgeState) : {}), // EGDESK_PLACE_OBJECT_ONTOLOGY (default off): no key
           ...(typeof bridgeStateTokenUnificationField === 'function' ? bridgeStateTokenUnificationField(bridgeState) : {}), // EGDESK_STATE_TOKEN_UNIFICATION (default off): no key
           ...(typeof bridgeCanvasAnswerBriefingField === 'function' ? bridgeCanvasAnswerBriefingField(bridgeState) : {}), // EGDESK_CANVAS_ANSWER_BRIEFING (default off): no key
+          ...(typeof bridgeZoomTileAndRailCraftField === 'function' ? bridgeZoomTileAndRailCraftField(bridgeState) : {}), // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -30740,6 +31098,7 @@
       if (root._memoAskNotice) rows.unshift(el('span', { class: 'egd-memo-ask-pending', role: 'status',
         data: { testid: 'memo-ask-notice' } }, root._memoAskNotice));
       askStatus.replaceChildren(...rows);
+      if (typeof zoomTileRailCraftDecorateMemoPending === 'function') zoomTileRailCraftDecorateMemoPending(root, memo, pending, pendingNames, status, askStatus); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
       askStatus.hidden = !sending && !pending.length && !root._memoAskNotice && !failedRows.length;
       if (typeof agentOnsiteMemo === 'function') agentOnsiteMemo(root, memo, pending, failedRows); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
     }
@@ -38697,6 +39056,7 @@
       entry.titleObserver?.disconnect();
       restoreProjectionAccessibility(entry);
       if (typeof zoomLandmarksCleanupEntry === 'function') zoomLandmarksCleanupEntry(entry); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
+      if (typeof zoomTileRailCraftDetachFallbackMemoProxy === 'function') zoomTileRailCraftDetachFallbackMemoProxy(entry); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
       entry.proxy.remove();
       delete card.dataset.egdSemanticLevel;
       entries.delete(card);
@@ -38960,6 +39320,7 @@
           entry.wasProxyFocused = document.activeElement === proxy;
           if (!proxy.hidden) proxy.hidden = true;
           if (typeof zoomLandmarksDetailTick === 'function') zoomLandmarksDetailTick(entry); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
+          if (typeof zoomTileRailCraftDetachFallbackMemoProxy === 'function') zoomTileRailCraftDetachFallbackMemoProxy(entry); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
           continue;
         }
         const cx = rect.x + rect.width / 2;
@@ -38984,6 +39345,7 @@
         } else place(proxy, px, py, pw, ph, rect.x, rect.y, zoom);
         if (level === 'marker') visibleMarkers.push({ id: card.id, cx, cy, width: markerSize, height: markerSize });
         if (typeof zoomLandmarksSyncProxy === 'function') zoomLandmarksSyncProxy(entry, { level, rect, zoom, marker, width: pw, height: ph }); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
+        if (typeof zoomTileRailCraftSyncFallbackMemoProxy === 'function') zoomTileRailCraftSyncFallbackMemoProxy(entry, { level, marker, width: pw, height: ph }); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
       }
       const clustered = new Set();
       const currentClusters = new Set();
