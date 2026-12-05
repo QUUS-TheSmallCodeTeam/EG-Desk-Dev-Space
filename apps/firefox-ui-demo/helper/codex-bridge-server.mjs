@@ -138,7 +138,7 @@ import { BROWSER_STEP_FRAME_TYPE, browserStepsUiMode, createBrowserStepsChannel 
 import { windowLogRoomName, windowLogRunRoomName } from './egdesk-ontology-window-log.mjs'
 // Lane GAP (EGDESK_DESIGN_ARRANGE_GAP, default off): 'on' is 24 screen pixels, a whole number 16~48 is itself, anything else is off. Same rule as overlay/resources/EGDeskArrangeGap.sys.mjs parseArrangeGapFlag.
 const parseArrangeGapFlag = value => value === 'on' ? 24 : typeof value === 'string' && /^[1-9][0-9]$/.test(value) && Number(value) >= 16 && Number(value) <= 48 ? Number(value) : null
-// D1 (W1-W5 default-on flags): enabled when unset or not explicitly 'off', '0', or 'false' (case-insensitive).
+// D1 (W1-W5) and D2 (W6, S11) default-on flags: enabled when unset or not explicitly 'off', '0', or 'false' (case-insensitive).
 const isDefaultOnFlag = value => !['off', '0', 'false'].includes(String(value ?? '').trim().toLowerCase())
 
 // Ignore prerelease variables; do not pass them on in direct bridge launches.
@@ -607,7 +607,7 @@ const claudeEngineStatus = createClaudeEngineStatus({
   },
 })
 // Google Antigravity third chat engine via official `agy acp` (Antigravity Additional Terms §6).
-// Default-off flag EGDESK_ENGINE_ANTIGRAVITY: when off, nothing is registered, probed, or routed.
+// D2 default-on flag EGDESK_ENGINE_ANTIGRAVITY (opt out with =off/0/false): when off, nothing is registered, probed, or routed.
 antigravityBridge = isAntigravityEngineEnabled(process.env)
   ? createAntigravityBridgeWiring({ engineRegistry, publicEngines, onStatusChange: () => engineStatus.check(), sendJson, dataDir, getChatStore: () => chatStore, getDeskStore: () => deskStore, getScreenSnapshot: () => screenSnapshotStore.get(), browserTransport, browserToolService, getBrowserOwnerKey: () => browserOwnerKeyFor(ANTIGRAVITY_ENGINE_PROFILE_ID), browserOwnerKeyFor })
   : null
@@ -1754,10 +1754,10 @@ const bridgeServer = createServer(async (req, res) => {
         ...(isDefaultOnFlag(process.env.EGDESK_AGENT_ONSITE_PRESENCE) ? { agentOnsitePresence: true } : {}),
         // W5 (EGDESK_AMBIENT_DESK_CHROME, D1 default on; opt out with =off/0/false): ambient 4-edge desk chrome quieting, primary/secondary chrome hierarchy, Board popup overflow fix, left-rail clearance, M1-M9 state hierarchy and dark-mode rings.
         ...(isDefaultOnFlag(process.env.EGDESK_AMBIENT_DESK_CHROME) ? { ambientDeskChrome: true } : {}),
-        // W6 (EGDESK_ZOOM_CONTENT_LANDMARKS, default off): visual landmark LOD zoom-out tiles with sensitive page masking.
-        ...(process.env.EGDESK_ZOOM_CONTENT_LANDMARKS === 'on' ? { zoomContentLandmarks: true } : {}),
-        // S11 (EGDESK_PROGRESSIVE_DISCLOSURE, default off): progressive disclosure of advanced tools (workspace tools, engine selector, ontology map, diagnostics/debug) behind usage milestones and a minimal Dock menu escape hatch.
-        ...(process.env.EGDESK_PROGRESSIVE_DISCLOSURE === 'on' ? { progressiveDisclosure: true } : {}),
+        // W6 (EGDESK_ZOOM_CONTENT_LANDMARKS, D2 default on; opt out with =off/0/false): visual landmark LOD zoom-out tiles with sensitive page masking.
+        ...(isDefaultOnFlag(process.env.EGDESK_ZOOM_CONTENT_LANDMARKS) ? { zoomContentLandmarks: true } : {}),
+        // S11 (EGDESK_PROGRESSIVE_DISCLOSURE, D2 default on; opt out with =off/0/false): progressive disclosure of advanced tools (workspace tools, engine selector, ontology map, diagnostics/debug) behind usage milestones and a minimal Dock menu escape hatch.
+        ...(isDefaultOnFlag(process.env.EGDESK_PROGRESSIVE_DISCLOSURE) ? { progressiveDisclosure: true } : {}),
         // W7 (EGDESK_ONTOLOGY_WORLD_LOOP, default off): bidirectional chat-memory-source loop (used-memory receipt line, fact conflicts/as-of/deleted-source/P4 protection, talk-based correction and forbid).
         ...(process.env.EGDESK_ONTOLOGY_WORLD_LOOP === 'on' ? { ontologyWorldLoop: true } : {}),
         // W8 (EGDESK_PLACE_OBJECT_ONTOLOGY, default off): place (Board) x object (Card) visual ontology, Desk principle 5 membership clarity, 1:N object-place references, and lightweight place switcher.

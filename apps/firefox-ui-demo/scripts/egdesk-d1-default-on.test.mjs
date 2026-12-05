@@ -1,7 +1,7 @@
 // D1: default-on promotion for W1..W5 (EGDESK_DESK_REVEAL_TRANSITION, EGDESK_ONTOLOGY_HUMAN_MAP,
 // EGDESK_DESK_OBJECT_PHYSICS, EGDESK_AGENT_ONSITE_PRESENCE, EGDESK_AMBIENT_DESK_CHROME) with
 // explicit =off/0/false opt-out, W2 mapV2 coupling verification, and strict default-off preservation
-// for W6, S11, S10 (Antigravity), and W7..W16.
+// for W7..W16 and S10 Stage-2 flags (W6, S11, S10 Stage-1 promoted in D2).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -32,8 +32,6 @@ const D1_DEFAULT_ON_FLAGS = Object.freeze([
 ]);
 
 const MUST_STAY_DEFAULT_OFF_CAPS = Object.freeze([
-  { wave: 'W6', flag: 'EGDESK_ZOOM_CONTENT_LANDMARKS', cap: 'zoomContentLandmarks' },
-  { wave: 'S11', flag: 'EGDESK_PROGRESSIVE_DISCLOSURE', cap: 'progressiveDisclosure' },
   { wave: 'W7', flag: 'EGDESK_ONTOLOGY_WORLD_LOOP', cap: 'ontologyWorldLoop' },
   { wave: 'W8', flag: 'EGDESK_PLACE_OBJECT_ONTOLOGY', cap: 'placeObjectOntology' },
   { wave: 'W9', flag: 'EGDESK_STATE_TOKEN_UNIFICATION', cap: 'stateTokenUnification' },
@@ -46,8 +44,7 @@ const MUST_STAY_DEFAULT_OFF_CAPS = Object.freeze([
   { wave: 'W16', flag: 'EGDESK_BOARD_SWITCHER_CALM', cap: 'boardSwitcherCalm' },
 ]);
 
-const S10_DEFAULT_OFF_FLAGS = Object.freeze([
-  'EGDESK_ENGINE_ANTIGRAVITY',
+const S10_STAGE2_DEFAULT_OFF_FLAGS = Object.freeze([
   'EGDESK_ENGINE_ANTIGRAVITY_RESUME',
   'EGDESK_ENGINE_ANTIGRAVITY_MCP',
   'EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE',
@@ -165,8 +162,8 @@ test('D1/W2: mapV2 coupling is on by default with W2, and both W2 and mapV2 turn
   assert.equal(mapV2Only.data.mapV2, true);
 });
 
-test('D1: W6, S11, S10 (Antigravity), and W7..W16 strictly remain default-off', () => {
-  // Capability-backed flags: W6, S11, W7..W16 must evaluate to {} on empty env and only turn on for === 'on'
+test('D1+D2 boundary: W7..W16 and S10 Stage-2 flags strictly remain default-off', () => {
+  // Capability-backed flags: W7..W16 must evaluate to {} on empty env and only turn on for === 'on'
   for (const { wave, flag, cap } of MUST_STAY_DEFAULT_OFF_CAPS) {
     assert.deepEqual(evalCapabilitySpread(flag, cap, {}), {}, `${wave} ${flag} must stay default-off`);
     assert.deepEqual(evalCapabilitySpread(flag, cap, { [flag]: '1' }), {}, `${wave} ${flag}=1 must stay off`);
@@ -176,15 +173,15 @@ test('D1: W6, S11, S10 (Antigravity), and W7..W16 strictly remain default-off', 
     assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes(flag), `${flag} stays registered in BRIDGE_COMPOSITION`);
   }
 
-  // S10 Antigravity flags: all four predicates must return false on empty env and only turn on with explicit === 'on'
-  assert.equal(isAntigravityEngineEnabled({}), false);
+  // S10 Stage-1 (D2 default on, opt out =off/0/false) and Stage-2 (strictly default-off === 'on')
+  assert.equal(isAntigravityEngineEnabled({}), true);
+  assert.equal(isAntigravityEngineEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'off' }), false);
   assert.equal(isAntigravityResumeEnabled({}), false);
   assert.equal(isAntigravityMcpEnabled({}), false);
   assert.equal(isAntigravityMcpLiveEnabled({}), false);
-  assert.equal(isAntigravityEngineEnabled({ EGDESK_ENGINE_ANTIGRAVITY: '1' }), false);
-  assert.equal(isAntigravityEngineEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'true' }), false);
   assert.match(bridgeSrc, /antigravityBridge = isAntigravityEngineEnabled\(process\.env\)/);
-  for (const flag of S10_DEFAULT_OFF_FLAGS) {
+  assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes('EGDESK_ENGINE_ANTIGRAVITY'));
+  for (const flag of S10_STAGE2_DEFAULT_OFF_FLAGS) {
     assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes(flag), `${flag} stays registered in BRIDGE_COMPOSITION`);
   }
 });

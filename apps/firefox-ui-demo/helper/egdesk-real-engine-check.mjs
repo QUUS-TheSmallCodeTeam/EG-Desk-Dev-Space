@@ -112,8 +112,8 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_ONTOLOGY_WORLD_LOOP', // W7: bidirectional chat-memory-source loop (used-memory receipt, fact conflicts/as-of/deleted-source/P4 protection, talk correction/forbid; screen only), default off
            'EGDESK_AGENT_ONSITE_PRESENCE', // W4: unified on-site agent presence across cards and edge completion cue (screen only), D1 default on (opt out =off/0/false)
            'EGDESK_AMBIENT_DESK_CHROME', // W5: ambient 4-edge desk chrome quieting, Board popup overflow fix, left-rail clearance, M1-M9 state hierarchy and dark-mode rings (screen only), D1 default on (opt out =off/0/false)
-           'EGDESK_ZOOM_CONTENT_LANDMARKS', // W6: visual landmark LOD zoom-out tiles with sensitive page masking (screen only), default off
-           'EGDESK_PROGRESSIVE_DISCLOSURE', // S11: progressive disclosure of advanced tools behind usage milestones and Dock menu escape hatch (screen only), default off
+           'EGDESK_ZOOM_CONTENT_LANDMARKS', // W6: visual landmark LOD zoom-out tiles with sensitive page masking (screen only), D2 default on (opt out =off/0/false)
+           'EGDESK_PROGRESSIVE_DISCLOSURE', // S11: progressive disclosure of advanced tools behind usage milestones and Dock menu escape hatch (screen only), D2 default on (opt out =off/0/false)
            'EGDESK_PLACE_OBJECT_ONTOLOGY', // W8: place (Board) x object (Card) visual ontology, Desk principle 5 unaffiliated clarity, 1:N context references, and lightweight place switcher (screen only), default off
            'EGDESK_STATE_TOKEN_UNIFICATION', // W9: V6 accent meaning separation, V7 5-level state hierarchy (M1-M9), and object craft polish (screen only), default off
            'EGDESK_CANVAS_ANSWER_BRIEFING', // W10: spatial answer briefing step chips and ephemeral canvas on-site annotations (screen only), default off
@@ -200,7 +200,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_ONTOLOGY_SELF_SKIP', // round k (L75): ontology self-description documents left out of the turn candidates, default off; read by the bridge's collect
            'EGDESK_AMBIGUITY_HINT', // pre-turn ontology multi-candidate ambiguity hint, default off; read by the bridge's decisionContext and collect
            'EGDESK_CLAUDE_PLAIN_DRAFT_CHECK', // round k 5th lane (L99): a plain Claude conversation left out of the draft check as Codex's is; the check's Codex path is unaffected, default off
-           'EGDESK_ENGINE_ANTIGRAVITY', // Google Antigravity third chat engine via official `agy acp` stdio server; default off, never used for DREAM/Decision internal calls
+           'EGDESK_ENGINE_ANTIGRAVITY', // Google Antigravity third chat engine via official `agy acp` stdio server; D2 default on (opt out =off/0/false), never used for DREAM/Decision internal calls
            'EGDESK_ENGINE_ANTIGRAVITY_RESUME', // Cross-restart session continuation for Antigravity (`session/load` with bounded history-summary fallback); default off
            'EGDESK_ENGINE_ANTIGRAVITY_MCP', // Read-only EG-Desk card tools exposed to Antigravity sessions via local MCP server (`session/new.mcpServers`); default off
            'EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE', // Read-only live Browser Card DOM observation (`egdesk_browser_observe`) wired into Antigravity card MCP (`listLiveCards`/`observeLiveCard`); default off

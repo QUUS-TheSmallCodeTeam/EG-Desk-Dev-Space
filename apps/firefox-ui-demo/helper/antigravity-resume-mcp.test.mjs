@@ -299,17 +299,23 @@ function buildRuntime({ dir, store, spawnImpl, env, mcpServer = null, mcpPreferH
   return { agy, chat, registry }
 }
 
-test('flag helpers: sub-flags require EGDESK_ENGINE_ANTIGRAVITY=on and exact "on"', () => {
+test('flag helpers: sub-flags require EGDESK_ENGINE_ANTIGRAVITY not opted out and exact "on"', () => {
   assert.equal(isAntigravityResumeEnabled({}), false)
-  assert.equal(isAntigravityResumeEnabled({ EGDESK_ENGINE_ANTIGRAVITY_RESUME: 'on' }), false)
+  assert.equal(isAntigravityResumeEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'off', EGDESK_ENGINE_ANTIGRAVITY_RESUME: 'on' }), false)
+  assert.equal(isAntigravityResumeEnabled({ EGDESK_ENGINE_ANTIGRAVITY: '0', EGDESK_ENGINE_ANTIGRAVITY_RESUME: 'on' }), false)
+  assert.equal(isAntigravityResumeEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'false', EGDESK_ENGINE_ANTIGRAVITY_RESUME: 'on' }), false)
   assert.equal(isAntigravityResumeEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'on' }), false)
   assert.equal(isAntigravityResumeEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'on', EGDESK_ENGINE_ANTIGRAVITY_RESUME: 'true' }), false)
+  assert.equal(isAntigravityResumeEnabled({ EGDESK_ENGINE_ANTIGRAVITY_RESUME: 'on' }), true)
   assert.equal(isAntigravityResumeEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'on', EGDESK_ENGINE_ANTIGRAVITY_RESUME: 'on' }), true)
 
   assert.equal(isAntigravityMcpEnabled({}), false)
-  assert.equal(isAntigravityMcpEnabled({ EGDESK_ENGINE_ANTIGRAVITY_MCP: 'on' }), false)
+  assert.equal(isAntigravityMcpEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'off', EGDESK_ENGINE_ANTIGRAVITY_MCP: 'on' }), false)
+  assert.equal(isAntigravityMcpEnabled({ EGDESK_ENGINE_ANTIGRAVITY: '0', EGDESK_ENGINE_ANTIGRAVITY_MCP: 'on' }), false)
+  assert.equal(isAntigravityMcpEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'false', EGDESK_ENGINE_ANTIGRAVITY_MCP: 'on' }), false)
   assert.equal(isAntigravityMcpEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'on' }), false)
   assert.equal(isAntigravityMcpEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'on', EGDESK_ENGINE_ANTIGRAVITY_MCP: '1' }), false)
+  assert.equal(isAntigravityMcpEnabled({ EGDESK_ENGINE_ANTIGRAVITY_MCP: 'on' }), true)
   assert.equal(isAntigravityMcpEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'on', EGDESK_ENGINE_ANTIGRAVITY_MCP: 'on' }), true)
 })
 

@@ -1,5 +1,5 @@
 // Google Antigravity behind the EngineAdapter contract (engine-adapter.mjs),
-// gated by default-off flag EGDESK_ENGINE_ANTIGRAVITY.
+// gated by D2 default-on flag EGDESK_ENGINE_ANTIGRAVITY (opt out =off/0/false).
 //
 // Terms boundary (Antigravity Additional Terms §6, https://antigravity.google/terms):
 //   - Wraps the unmodified official `agy` CLI (>= 1.5.24) over its official

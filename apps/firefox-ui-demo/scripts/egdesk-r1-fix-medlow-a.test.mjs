@@ -690,7 +690,7 @@ test('M9.4 + L4.1: stdio bridge caps pre-newline buffering, enforces fetch timeo
 
 test('M9.5: EngineRegistry.register accepts optional env so createAntigravityBridgeWiring works without mutating process.env', async t => {
   const prevFlag = process.env.EGDESK_ENGINE_ANTIGRAVITY
-  delete process.env.EGDESK_ENGINE_ANTIGRAVITY
+  process.env.EGDESK_ENGINE_ANTIGRAVITY = 'off'
   t.after(() => {
     if (prevFlag !== undefined) process.env.EGDESK_ENGINE_ANTIGRAVITY = prevFlag
     else delete process.env.EGDESK_ENGINE_ANTIGRAVITY
@@ -714,7 +714,7 @@ test('M9.5: EngineRegistry.register accepts optional env so createAntigravityBri
   reg2.register(wiring.engine)
   assert.equal(reg2.has('antigravity'), true)
 
-  // Without flag in process.env or opts, antigravity registration is still refused
+  // When process.env opts out (=off) and no opts.env overrides it, antigravity registration is still refused
   const regOff = new EngineRegistry({ defaultEngineId: 'codex' })
   assert.throws(() => regOff.register(wiring.engine), { code: 'INVALID_ENGINE_ADAPTER' })
 })

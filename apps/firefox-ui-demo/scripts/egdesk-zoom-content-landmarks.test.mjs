@@ -818,7 +818,7 @@ test('static guards: BRIDGE_COMPOSITION, bridge capability, single copy constant
   const surfaceSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
 
   assert.match(checkSrc, /'EGDESK_ZOOM_CONTENT_LANDMARKS'/);
-  assert.match(bridgeSrc, /process\.env\.EGDESK_ZOOM_CONTENT_LANDMARKS === 'on' \? \{ zoomContentLandmarks: true \} : \{\}/);
+  assert.match(bridgeSrc, /isDefaultOnFlag\(process\.env\.EGDESK_ZOOM_CONTENT_LANDMARKS\) \? \{ zoomContentLandmarks: true \} : \{\}/);
 
   // Single copy constant in EGDeskSurfaceState.sys.mjs; zero Korean outside ZOOM_LANDMARK_TEXT
   const stateBlock = stateSrc.match(/\/\/ EGDESK_ZOOM_CONTENT_LANDMARKS-BEGIN[\s\S]*?\/\/ EGDESK_ZOOM_CONTENT_LANDMARKS-END/)?.[0];
