@@ -16478,6 +16478,7 @@
   let ontologyWorldLoopLookObserver = null;
   let ontologyWorldLoopLastLook = null;
   let ontologyWorldLoopUnloadBound = false;
+  let ontologyWorldLoopWasActive = false;
   function ontologyWorldLoopOn() {
     return (ontologyWorldLoopCap === true || state.codex?.ontologyWorldLoopUi === true)
       && typeof designVirtualWatch !== 'undefined'
@@ -16485,6 +16486,8 @@
   }
   function syncOntologyWorldLoopActive() {
     const active = ontologyWorldLoopOn();
+    if (!active && !ontologyWorldLoopWasActive) return false;
+    ontologyWorldLoopWasActive = active;
     try {
       for (const card of document.querySelectorAll?.('.egd-ontology-card') || []) {
         if (card._ontologyGraph?.mapV2 === true) card._ontologyRender?.();
@@ -22416,17 +22419,18 @@
         try {
           if (typeof footer._egdCfcSync === 'function') {
             footer._egdCfcSync();
-          } else if (footer._egdCfcContext?.thread) {
-            chatFirstComposerEnhance({
-              footer,
-              thread: footer._egdCfcContext.thread,
-              codex: footer._egdCfcContext.codex || state.codex,
-            });
           } else {
             const input = footer.querySelector?.('.egd-codex-input');
-            const tid = input?.dataset?.threadId || state.codex?.activeThreadId || null;
-            const thread = (state.codex?.threads || []).find(t => t && t.id === tid) || null;
-            if (thread) chatFirstComposerEnhance({ footer, thread, codex: state.codex });
+            const tid = input?.dataset?.threadId || footer._egdCfcContext?.thread?.id || state.codex?.activeThreadId || null;
+            const liveThread = tid ? (state.codex?.threads || []).find(t => t && t.id === tid) || null : null;
+            const thread = liveThread || footer._egdCfcContext?.thread || null;
+            if (thread) {
+              chatFirstComposerEnhance({
+                footer,
+                thread,
+                codex: liveThread ? state.codex : (footer._egdCfcContext?.codex || state.codex),
+              });
+            }
           }
         } catch {}
       }
