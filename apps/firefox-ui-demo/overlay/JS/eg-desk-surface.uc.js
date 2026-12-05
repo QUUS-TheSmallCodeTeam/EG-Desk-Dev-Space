@@ -36262,8 +36262,8 @@
           const tile = LooseGrid.looseTileRect({ x: px, y: py, width: pw, height: ph });
           place(proxy, tile.x, tile.y, tile.width, tile.height, rect.x, rect.y, zoom);
         } else place(proxy, px, py, pw, ph, rect.x, rect.y, zoom);
-        if (typeof zoomLandmarksSyncProxy === 'function') zoomLandmarksSyncProxy(entry, { level, rect, zoom, marker, width: pw, height: ph }); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         if (level === 'marker') visibleMarkers.push({ id: card.id, cx, cy, width: markerSize, height: markerSize });
+        if (typeof zoomLandmarksSyncProxy === 'function') zoomLandmarksSyncProxy(entry, { level, rect, zoom, marker, width: pw, height: ph }); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
       }
       const clustered = new Set();
       const currentClusters = new Set();
