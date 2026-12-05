@@ -28,7 +28,7 @@ const APP_DIR = path.resolve(HERE, '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 
 const BASE_COMMIT = '56f14bd48054acf921f8a96162bae9556ec75d98';
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = '6426a5a8d4fcd75c5a6db31abe8e6606c53a79f4';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
 const cssSrc = readApp('overlay/CSS/eg-desk-surface.uc.css');
