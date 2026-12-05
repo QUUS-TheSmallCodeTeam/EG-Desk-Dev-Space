@@ -1710,6 +1710,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_FIRST_RUN_CALM_ONBOARDING === 'on' ? { firstRunCalmOnboarding: true } : {}),
         // W13 (EGDESK_CHAT_FIRST_COMPOSER, default off): chat-first composer quieting (collapses idle manual attach/project strip behind a single trigger, auto-reveals on active items or P7 facts, and offers non-intrusive speech intent hints).
         ...(process.env.EGDESK_CHAT_FIRST_COMPOSER === 'on' ? { chatFirstComposer: true } : {}),
+        // W14 (EGDESK_FOCUS_VIEW_QUIET_CHROME, default off): hide resource rings inside focus view browser toolbar (preserving P7 warning/error/critical alerts), dismiss lingering zoom tooltips, and avoid 35% zoom board label overlaps.
+        ...(process.env.EGDESK_FOCUS_VIEW_QUIET_CHROME === 'on' ? { focusViewQuietChrome: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

@@ -13269,6 +13269,7 @@
       const railRight = document.querySelector('#egd-desk-rail .egd-rail-right');
       if (railRight && gadget.parentElement !== railRight) railRight.appendChild(gadget);
     }
+    if (typeof focusViewQuietChromeSyncResourceGadget === 'function') focusViewQuietChromeSyncResourceGadget({ gadget, focusedBrowserToolbar, fullscreenCard }); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
     syncViewportBoardName();
     syncAllBoardRegionMarks();
     jointDesk?.syncMaterialsControl();
@@ -14766,6 +14767,7 @@
         }
       }
       renderDetail();
+      if (typeof focusViewQuietChromeOnResourceSnapshot === 'function') focusViewQuietChromeOnResourceSnapshot(gadget, snapshot); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
     };
     const close = (restoreFocus = false) => {
       if (!opened) return;
@@ -16007,6 +16009,7 @@
         if (typeof syncCanvasAnswerBriefingActive === 'function') syncCanvasAnswerBriefingActive(); // EGDESK_CANVAS_ANSWER_BRIEFING (default off)
         if (typeof syncUnifiedDebugDrawerActive === 'function') syncUnifiedDebugDrawerActive(); // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
         if (typeof syncChatFirstComposerActive === 'function') syncChatFirstComposerActive(); // EGDESK_CHAT_FIRST_COMPOSER (default off)
+        if (typeof syncFocusViewQuietChromeActive === 'function') syncFocusViewQuietChromeActive(); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
       }
     } catch {}
     return {};
@@ -21579,6 +21582,481 @@
     return on || state.codex?.chatFirstComposerUi !== undefined ? { chatFirstComposerUi: on } : {};
   }
   // EGD-DESIGN-V9-CHATFIRSTCOMPOSER-JS-END
+  // EGD-DESIGN-V9-FOCUSQUIETCHROME-JS-BEGIN (W14; flag EGDESK_FOCUS_VIEW_QUIET_CHROME, capability focusViewQuietChrome, default off):
+  // 1) Hides resource rings inside focus view browser toolbar while preserving P7 warning/error/critical alerts and restoring immediately on exit;
+  // 2) Dismisses lingering Canvas zoom tooltips immediately on pointer leave, click, blur, wheel, zoom change, and zoom input close;
+  // 3) Offsets zoomed-out (35% etc.) board region labels clear of detail cards and chrome while preserving W6 20% landmark placements and invariant card coordinates.
+  let focusViewQuietChromeCap = false;
+  let focusViewQuietChromeLookObserver = null;
+  let focusViewQuietChromeLastLook = null;
+  let focusQuietWindowListenersBound = false;
+  let focusQuietBoundIndicator = null;
+  let focusQuietUnloadBound = false;
+  let focusQuietSuppressKeyTipTarget = null;
+  let focusQuietLastZoomPct = null;
+  const focusQuietStashedTitles = new Map();
+  const focusQuietTrackedHeads = new Set();
+
+  function focusViewQuietChromeOn() {
+    return focusViewQuietChromeCap === true
+      && typeof designVirtualWatch !== 'undefined'
+      && designVirtualWatch?.isOn?.() === true;
+  }
+  function focusViewQuietChromeSyncLookObserver(enabled) {
+    if (!enabled) {
+      if (focusViewQuietChromeLookObserver) {
+        try { focusViewQuietChromeLookObserver.disconnect(); } catch {}
+        focusViewQuietChromeLookObserver = null;
+      }
+      focusViewQuietChromeLastLook = null;
+      return;
+    }
+    focusViewQuietChromeLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    if (focusViewQuietChromeLookObserver) return;
+    const MO = typeof MutationObserver === 'function' ? MutationObserver : (typeof window !== 'undefined' ? window?.MutationObserver : null);
+    if (typeof MO !== 'function' || !document?.documentElement) return;
+    try {
+      focusViewQuietChromeLookObserver = new MO(() => {
+        const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+        if (nextLook === focusViewQuietChromeLastLook) return;
+        focusViewQuietChromeLastLook = nextLook;
+        syncFocusViewQuietChromeActive();
+      });
+      focusViewQuietChromeLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    } catch { focusViewQuietChromeLookObserver = null; }
+  }
+  function focusViewQuietChromeResourceHasDomAttention(gadget) {
+    if (!gadget) return false;
+    try {
+      if (gadget.getAttribute?.('data-egd-attention') === 'true') return true;
+      if (SurfaceState.isFocusQuietAlertStateName(gadget.getAttribute?.('data-state'))) return true;
+      if (gadget.classList?.contains?.('is-error') || gadget.classList?.contains?.('is-warning') || gadget.classList?.contains?.('is-critical')) return true;
+      const flagged = gadget.querySelector?.('[data-egd-attention="true"], [data-state="error"], [data-state="warn"], [data-state="warning"], [data-state="critical"], .is-error, .is-warning, .is-critical');
+      return Boolean(flagged);
+    } catch { return false; }
+  }
+  function focusViewQuietChromeSyncResourceGadget({ gadget = null, focusedBrowserToolbar = null } = {}) {
+    const target = gadget || (typeof resourceGadget !== 'undefined' ? resourceGadget : null);
+    if (!target) return false;
+    if (!focusViewQuietChromeOn()) {
+      if (target.dataset?.egdFocusQuietHidden !== undefined) delete target.dataset.egdFocusQuietHidden;
+      if (target.dataset?.egdResourceAlert !== undefined) delete target.dataset.egdResourceAlert;
+      if (target.dataset?.egdResourceSeverity !== undefined) delete target.dataset.egdResourceSeverity;
+      if (target.dataset?.egdResourceAlertLabel !== undefined) delete target.dataset.egdResourceAlertLabel;
+      return false;
+    }
+    try {
+      const root = document.documentElement;
+      const inFocus = Boolean(
+        focusedBrowserToolbar
+        || state.cardFullscreen?.mode === 'focus'
+        || state.surface?.initialBrowserFocus
+        || root?.classList?.contains?.('egd-card-focus-active')
+        || root?.classList?.contains?.('egd-browser-fullscreen-active')
+        || root?.classList?.contains?.('egd-initial-browser-focus'),
+      );
+      const resourceAlert = target.dataset?.egdResourceAlert === 'true';
+      const domAttention = focusViewQuietChromeResourceHasDomAttention(target);
+      const shouldHide = SurfaceState.shouldHideFocusResourceGadget({ inFocus, resourceAlert, domAttention });
+      const railRight = document.querySelector?.('#egd-desk-rail .egd-rail-right') || null;
+      if (shouldHide) {
+        target.dataset.egdFocusQuietHidden = 'true';
+        const detail = target.querySelector?.('#egd-resource-detail, .egd-resource-detail');
+        if (detail && !detail.hidden) detail.hidden = true;
+        for (const btn of target.querySelectorAll?.('.egd-resource-button[aria-expanded="true"]') || []) {
+          btn.setAttribute?.('aria-expanded', 'false');
+        }
+        if (railRight && target.parentElement !== railRight) railRight.appendChild(target);
+        return true;
+      }
+      if (target.dataset?.egdFocusQuietHidden !== undefined) delete target.dataset.egdFocusQuietHidden;
+      if (inFocus) {
+        const card = state.cardFullscreen?.cardId ? document.getElementById?.(state.cardFullscreen.cardId) : null;
+        const toolbar = focusedBrowserToolbar
+          || (card?.classList?.contains?.('egd-browser-card') ? card.querySelector?.('.egd-desk-window-toolbar') : null);
+        if (toolbar) {
+          const duplicate = toolbar.querySelector?.('.egd-card-duplicate');
+          if (duplicate && (target.parentElement !== toolbar || target.nextElementSibling !== duplicate)) {
+            toolbar.insertBefore(target, duplicate);
+          } else if (!duplicate && target.parentElement !== toolbar) {
+            toolbar.appendChild(target);
+          }
+        }
+      } else if (railRight && target.parentElement !== railRight) {
+        railRight.appendChild(target);
+      }
+      return false;
+    } catch { return false; }
+  }
+  function focusViewQuietChromeOnResourceSnapshot(gadget, snapshot) {
+    if (!gadget || !focusViewQuietChromeOn()) return null;
+    try {
+      const result = SurfaceState.classifyResourceGadgetAlert(snapshot);
+      const prevAlert = gadget.dataset?.egdResourceAlert === 'true';
+      if (result.alert) {
+        gadget.dataset.egdResourceAlert = 'true';
+        gadget.dataset.egdResourceSeverity = result.severity;
+        gadget.dataset.egdResourceAlertLabel = result.label;
+      } else {
+        if (gadget.dataset?.egdResourceAlert !== undefined) delete gadget.dataset.egdResourceAlert;
+        if (gadget.dataset?.egdResourceSeverity !== undefined) delete gadget.dataset.egdResourceSeverity;
+        if (gadget.dataset?.egdResourceAlertLabel !== undefined) delete gadget.dataset.egdResourceAlertLabel;
+      }
+      if (prevAlert !== result.alert || gadget.dataset?.egdFocusQuietHidden === 'true') {
+        focusViewQuietChromeSyncResourceGadget({ gadget });
+      }
+      return result;
+    } catch { return null; }
+  }
+  function focusViewQuietChromeStashZoomTitle(node) {
+    if (!node || typeof node.getAttribute !== 'function') return;
+    const existing = node.getAttribute('title');
+    if (existing) {
+      focusQuietStashedTitles.set(node, existing);
+      node.removeAttribute('title');
+    }
+  }
+  function focusViewQuietChromeRestoreZoomTitle(node) {
+    if (!node || typeof node.getAttribute !== 'function') return;
+    if (!node.getAttribute('title') && focusQuietStashedTitles.has(node)) {
+      node.setAttribute('title', focusQuietStashedTitles.get(node));
+    }
+  }
+  function focusViewQuietChromeRestoreAllZoomTitles() {
+    for (const [node, saved] of focusQuietStashedTitles.entries()) {
+      try {
+        if (!node.getAttribute?.('title') && saved) node.setAttribute?.('title', saved);
+      } catch {}
+    }
+    focusQuietStashedTitles.clear();
+  }
+  function focusViewQuietChromeDismissZoomTooltips({ indicator = null, target = null, eventType = 'click' } = {}) {
+    if (!focusViewQuietChromeOn()) return false;
+    if (!SurfaceState.shouldDismissZoomTooltipEvent(eventType)) return false;
+    try {
+      const tip = document.getElementById?.('egd-key-tooltip');
+      if (tip) {
+        if (!tip.hidden) tip.hidden = true;
+        if (tip.dataset) tip.dataset.egdZoomDismissed = 'true';
+      }
+      if (typeof hideKeyboardTooltip === 'function') hideKeyboardTooltip();
+      const host = indicator || document.getElementById?.('egd-zoom-indicator');
+      if (host) {
+        for (const ctrl of host.querySelectorAll?.('button, input, [title]') || []) {
+          focusViewQuietChromeStashZoomTitle(ctrl);
+        }
+      }
+      if (target && target !== host) focusViewQuietChromeStashZoomTitle(target);
+      return true;
+    } catch { return false; }
+  }
+  function focusViewQuietChromeBeforeZoomInputClose(zoomValue, { restoreFocus = false } = {}) {
+    if (!focusViewQuietChromeOn()) return false;
+    if (restoreFocus && zoomValue) focusQuietSuppressKeyTipTarget = zoomValue;
+    return focusViewQuietChromeDismissZoomTooltips({ target: zoomValue, eventType: 'zoom-input-close' });
+  }
+  function focusViewQuietChromeAllowKeyTooltip(target) {
+    if (!focusViewQuietChromeOn()) return true;
+    if (focusQuietSuppressKeyTipTarget && target === focusQuietSuppressKeyTipTarget) {
+      focusQuietSuppressKeyTipTarget = null;
+      const tip = document.getElementById?.('egd-key-tooltip');
+      if (tip?.dataset) tip.dataset.egdZoomDismissed = 'true';
+      return false;
+    }
+    focusQuietSuppressKeyTipTarget = null;
+    const tip = document.getElementById?.('egd-key-tooltip');
+    if (tip?.dataset?.egdZoomDismissed !== undefined) delete tip.dataset.egdZoomDismissed;
+    return true;
+  }
+  function focusViewQuietChromeOnIndicatorLeave(ev) {
+    focusViewQuietChromeDismissZoomTooltips({ indicator: focusQuietBoundIndicator, target: ev?.target || null, eventType: ev?.type || 'pointerleave' });
+  }
+  function focusViewQuietChromeOnIndicatorClick(ev) {
+    focusViewQuietChromeDismissZoomTooltips({ indicator: focusQuietBoundIndicator, target: ev?.target || null, eventType: ev?.type || 'click' });
+  }
+  function focusViewQuietChromeOnIndicatorFocusOut(ev) {
+    focusViewQuietChromeDismissZoomTooltips({ indicator: focusQuietBoundIndicator, target: ev?.target || null, eventType: 'focusout' });
+  }
+  function focusViewQuietChromeOnIndicatorPointerOver(ev) {
+    if (!focusViewQuietChromeOn()) return;
+    const btn = ev?.target?.closest?.('button, input') || ev?.target;
+    if (btn) focusViewQuietChromeRestoreZoomTitle(btn);
+  }
+  function focusViewQuietChromeOnWindowBlur() {
+    focusViewQuietChromeDismissZoomTooltips({ eventType: 'blur' });
+  }
+  function focusViewQuietChromeOnWindowWheel() {
+    focusViewQuietChromeDismissZoomTooltips({ eventType: 'wheel' });
+  }
+  function focusViewQuietChromeOnWindowPointerDown(ev) {
+    focusViewQuietChromeDismissZoomTooltips({ target: ev?.target || null, eventType: 'pointerdown' });
+  }
+  function focusViewQuietChromeOnWindowClick(ev) {
+    focusViewQuietChromeDismissZoomTooltips({ target: ev?.target || null, eventType: 'click' });
+  }
+  function focusViewQuietChromeOnVisibilityChange() {
+    if (document?.hidden) focusViewQuietChromeDismissZoomTooltips({ eventType: 'visibility-hidden' });
+  }
+  function focusViewQuietChromeUnbindIndicator() {
+    const ind = focusQuietBoundIndicator;
+    if (!ind) return;
+    try {
+      ind.removeEventListener?.('pointerleave', focusViewQuietChromeOnIndicatorLeave);
+      ind.removeEventListener?.('mouseleave', focusViewQuietChromeOnIndicatorLeave);
+      ind.removeEventListener?.('click', focusViewQuietChromeOnIndicatorClick, true);
+      ind.removeEventListener?.('pointerdown', focusViewQuietChromeOnIndicatorClick, true);
+      ind.removeEventListener?.('mousedown', focusViewQuietChromeOnIndicatorClick, true);
+      ind.removeEventListener?.('focusout', focusViewQuietChromeOnIndicatorFocusOut);
+      ind.removeEventListener?.('pointerover', focusViewQuietChromeOnIndicatorPointerOver, true);
+      ind.removeEventListener?.('pointerenter', focusViewQuietChromeOnIndicatorPointerOver, true);
+    } catch {}
+    focusQuietBoundIndicator = null;
+  }
+  function focusViewQuietChromeBindIndicator() {
+    const ind = document.getElementById?.('egd-zoom-indicator') || null;
+    if (ind === focusQuietBoundIndicator) return;
+    focusViewQuietChromeUnbindIndicator();
+    if (!ind || typeof ind.addEventListener !== 'function') return;
+    ind.addEventListener('pointerleave', focusViewQuietChromeOnIndicatorLeave);
+    ind.addEventListener('mouseleave', focusViewQuietChromeOnIndicatorLeave);
+    ind.addEventListener('click', focusViewQuietChromeOnIndicatorClick, true);
+    ind.addEventListener('pointerdown', focusViewQuietChromeOnIndicatorClick, true);
+    ind.addEventListener('mousedown', focusViewQuietChromeOnIndicatorClick, true);
+    ind.addEventListener('focusout', focusViewQuietChromeOnIndicatorFocusOut);
+    ind.addEventListener('pointerover', focusViewQuietChromeOnIndicatorPointerOver, true);
+    ind.addEventListener('pointerenter', focusViewQuietChromeOnIndicatorPointerOver, true);
+    focusQuietBoundIndicator = ind;
+  }
+  function focusViewQuietChromeOnUnload() {
+    focusQuietUnloadBound = false;
+    focusViewQuietChromeSyncZoomListeners(false);
+    focusViewQuietChromeSyncLookObserver(false);
+    focusViewQuietChromeRestoreAllZoomTitles();
+    focusViewQuietChromeResetAllBoardLabels();
+  }
+  function focusViewQuietChromeSyncZoomListeners(active) {
+    const win = typeof window !== 'undefined' ? window : null;
+    if (active) {
+      focusViewQuietChromeBindIndicator();
+      if (!focusQuietWindowListenersBound) {
+        win?.addEventListener?.('blur', focusViewQuietChromeOnWindowBlur);
+        win?.addEventListener?.('wheel', focusViewQuietChromeOnWindowWheel, { capture: true, passive: true });
+        win?.addEventListener?.('pointerdown', focusViewQuietChromeOnWindowPointerDown, true);
+        win?.addEventListener?.('click', focusViewQuietChromeOnWindowClick, true);
+        document?.addEventListener?.('visibilitychange', focusViewQuietChromeOnVisibilityChange);
+        focusQuietWindowListenersBound = true;
+      }
+      if (!focusQuietUnloadBound && win?.addEventListener) {
+        win.addEventListener('unload', focusViewQuietChromeOnUnload, { once: true });
+        focusQuietUnloadBound = true;
+      }
+    } else {
+      focusViewQuietChromeUnbindIndicator();
+      if (focusQuietWindowListenersBound) {
+        win?.removeEventListener?.('blur', focusViewQuietChromeOnWindowBlur);
+        win?.removeEventListener?.('wheel', focusViewQuietChromeOnWindowWheel, true);
+        win?.removeEventListener?.('pointerdown', focusViewQuietChromeOnWindowPointerDown, true);
+        win?.removeEventListener?.('click', focusViewQuietChromeOnWindowClick, true);
+        document?.removeEventListener?.('visibilitychange', focusViewQuietChromeOnVisibilityChange);
+        focusQuietWindowListenersBound = false;
+      }
+      if (focusQuietUnloadBound && win?.removeEventListener) {
+        win.removeEventListener('unload', focusViewQuietChromeOnUnload);
+        focusQuietUnloadBound = false;
+      }
+      focusQuietSuppressKeyTipTarget = null;
+      focusQuietLastZoomPct = null;
+      const tip = document.getElementById?.('egd-key-tooltip');
+      if (tip?.dataset?.egdZoomDismissed !== undefined) delete tip.dataset.egdZoomDismissed;
+      focusViewQuietChromeRestoreAllZoomTitles();
+    }
+  }
+  function focusViewQuietChromeOnZoomApply(zoom) {
+    if (!focusViewQuietChromeOn()) return false;
+    focusViewQuietChromeBindIndicator();
+    const pct = Number.isFinite(zoom) ? Math.round(zoom * 100) : null;
+    if (pct !== null && focusQuietLastZoomPct !== null && pct !== focusQuietLastZoomPct) {
+      focusViewQuietChromeDismissZoomTooltips({ eventType: 'zoom-change' });
+    }
+    focusQuietLastZoomPct = pct;
+    return true;
+  }
+  function focusViewQuietChromeResetHead(head) {
+    if (!head) return;
+    if (head.dataset?.egdFocusQuietLabelOffset !== undefined) delete head.dataset.egdFocusQuietLabelOffset;
+    head.style?.removeProperty?.('--egd-focus-quiet-label-tx');
+    head.style?.removeProperty?.('--egd-focus-quiet-label-ty');
+    delete head._egdFocusQuietLabelOffset;
+    focusQuietTrackedHeads.delete(head);
+  }
+  function focusViewQuietChromeResetAllBoardLabels() {
+    for (const head of [...focusQuietTrackedHeads]) focusViewQuietChromeResetHead(head);
+    focusQuietTrackedHeads.clear();
+  }
+  function focusViewQuietChromeReadChromeRects(ids) {
+    const out = [];
+    for (const id of ids) {
+      const node = document.getElementById?.(id);
+      if (!node || node.hidden) continue;
+      const r = node.getBoundingClientRect?.();
+      if (!r || !(r.width > 0 && r.height > 0)) continue;
+      out.push({ id, x: r.left, y: r.top, width: r.width, height: r.height });
+    }
+    return out;
+  }
+  function focusViewQuietChromeEntryScreenRect(entry, zoom) {
+    if (!entry?.card || entry.card.hidden || entry.card.dataset?.closeState || entry.card.isConnected === false) return null;
+    if ((entry.level === 'outline' || entry.level === 'marker') && entry.proxy && !entry.proxy.hidden) {
+      const parts = typeof entry.proxy._egdSemanticPlacement === 'string'
+        ? entry.proxy._egdSemanticPlacement.split(',').map(Number)
+        : null;
+      if (parts && parts.length >= 4 && parts.every(Number.isFinite) && entry.rect && parts[2] > 0 && parts[3] > 0) {
+        return {
+          id: entry.card.id || 'card',
+          x: entry.rect.x + parts[0] * zoom,
+          y: entry.rect.y + parts[1] * zoom,
+          width: parts[2],
+          height: parts[3],
+        };
+      }
+      if (entry.level === 'marker' && entry.rect) {
+        const cx = entry.rect.x + entry.rect.width / 2;
+        const cy = entry.rect.y + entry.rect.height / 2;
+        return { id: entry.card.id || 'marker', x: cx - 18, y: cy - 18, width: 36, height: 36 };
+      }
+    }
+    if (entry.rect && Number.isFinite(entry.rect.x) && Number.isFinite(entry.rect.y) && entry.rect.width > 0 && entry.rect.height > 0) {
+      return { id: entry.card.id || 'card', x: entry.rect.x, y: entry.rect.y, width: entry.rect.width, height: entry.rect.height };
+    }
+    const r = entry.card.getBoundingClientRect?.();
+    if (r && r.width > 0 && r.height > 0) {
+      return { id: entry.card.id || 'card', x: r.left, y: r.top, width: r.width, height: r.height };
+    }
+    return null;
+  }
+  function focusViewQuietChromeResolveBoardLabels({ entries, clusterButtons, layer, zoom } = {}) {
+    if (!focusViewQuietChromeOn() || !(zoom > 0)) {
+      focusViewQuietChromeResetAllBoardLabels();
+      return false;
+    }
+    try {
+      const labelScale = SurfaceState.boardRegionLabelScale(zoom);
+      if (!labelScale.far) {
+        focusViewQuietChromeResetAllBoardLabels();
+        return false;
+      }
+      const obstacles = [];
+      for (const entry of (entries?.values?.() || [])) {
+        const box = focusViewQuietChromeEntryScreenRect(entry, zoom);
+        if (box) obstacles.push(box);
+      }
+      for (const button of (clusterButtons?.values?.() || [])) {
+        if (!button || button.hidden) continue;
+        const r = button.getBoundingClientRect?.();
+        if (r && r.width > 0 && r.height > 0) {
+          obstacles.push({ id: button.dataset?.memberIds || 'cluster', x: r.left, y: r.top, width: r.width, height: r.height });
+        }
+      }
+      obstacles.push(...focusViewQuietChromeReadChromeRects(['egd-preset-bag', 'egd-desk-rail', 'egd-dock', 'egd-zoom-indicator']));
+
+      const regions = Array.from(layer?.querySelectorAll?.('.egd-board-region') || []);
+      const seenHeads = new Set();
+      const targets = [];
+      const input = [];
+      for (const region of regions) {
+        const head = region.querySelector?.('.egd-board-region-head');
+        if (!head || region.hidden || head.hidden) continue;
+        seenHeads.add(head);
+        const hRect = head.getBoundingClientRect?.();
+        const rRect = region.getBoundingClientRect?.();
+        if (!hRect || !(hRect.width > 0 && hRect.height > 0) || !rRect) {
+          focusViewQuietChromeResetHead(head);
+          continue;
+        }
+        const activeQuiet = head.dataset?.egdFocusQuietLabelOffset === 'true' && head._egdFocusQuietLabelOffset
+          ? head._egdFocusQuietLabelOffset : null;
+        const activeW6 = head.dataset?.egdLandmarkLabelOffset === 'true' && head._egdLandmarkLabelOffset
+          ? head._egdLandmarkLabelOffset : null;
+        const applied = activeQuiet || activeW6 || { tx: 0, ty: 0 };
+        const natural = {
+          x: hRect.left - (Number(applied.tx) || 0) * zoom,
+          y: hRect.top - (Number(applied.ty) || 0) * zoom,
+          width: hRect.width,
+          height: hRect.height,
+        };
+        const existingPlacement = activeW6 ? {
+          x: natural.x + (Number(activeW6.tx) || 0) * zoom,
+          y: natural.y + (Number(activeW6.ty) || 0) * zoom,
+          width: natural.width,
+          height: natural.height,
+        } : null;
+        const regRect = { x: rRect.left, y: rRect.top, width: rRect.width, height: rRect.height };
+        targets.push({ head, natural });
+        input.push({ id: region.id || String(input.length), rect: natural, region: regRect, existingPlacement });
+      }
+      for (const head of [...focusQuietTrackedHeads]) {
+        if (!seenHeads.has(head)) focusViewQuietChromeResetHead(head);
+      }
+      const resolved = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles);
+      for (let i = 0; i < resolved.length; i += 1) {
+        const res = resolved[i];
+        const { head } = targets[i];
+        if (res.keepExisting) {
+          focusViewQuietChromeResetHead(head);
+        } else if (res.shifted && (Math.abs(res.dx) > 0.5 || Math.abs(res.dy) > 0.5)) {
+          const tx = res.dx / zoom;
+          const ty = res.dy / zoom;
+          head.dataset.egdFocusQuietLabelOffset = 'true';
+          head.style?.setProperty?.('--egd-focus-quiet-label-tx', `${tx.toFixed(2)}px`);
+          head.style?.setProperty?.('--egd-focus-quiet-label-ty', `${ty.toFixed(2)}px`);
+          head._egdFocusQuietLabelOffset = { tx, ty, dx: res.dx, dy: res.dy };
+          focusQuietTrackedHeads.add(head);
+        } else {
+          focusViewQuietChromeResetHead(head);
+        }
+      }
+      return true;
+    } catch { return false; }
+  }
+  function syncFocusViewQuietChromeActive() {
+    const active = focusViewQuietChromeOn();
+    const root = document.documentElement;
+    if (!root) return;
+    const hasClass = root.classList?.contains?.(SurfaceState.FOCUS_VIEW_QUIET_CHROME_ROOT_CLASS);
+    const hasAttr = root.getAttribute?.(SurfaceState.FOCUS_VIEW_QUIET_CHROME_ATTR) === 'on';
+    if (active === hasClass && active === hasAttr && Boolean(state.focusViewQuietChrome) === active) return;
+    try {
+      if (active) {
+        root.classList.add(SurfaceState.FOCUS_VIEW_QUIET_CHROME_ROOT_CLASS);
+        root.setAttribute(SurfaceState.FOCUS_VIEW_QUIET_CHROME_ATTR, 'on');
+        focusViewQuietChromeSyncZoomListeners(true);
+        state.focusViewQuietChrome = {
+          isOn: focusViewQuietChromeOn,
+          dismissZoomTooltips: opts => focusViewQuietChromeDismissZoomTooltips(opts),
+          syncResourceGadget: opts => focusViewQuietChromeSyncResourceGadget(opts),
+          resolveBoardLabels: opts => focusViewQuietChromeResolveBoardLabels(opts),
+        };
+      } else {
+        root.classList.remove(SurfaceState.FOCUS_VIEW_QUIET_CHROME_ROOT_CLASS);
+        if (root.hasAttribute?.(SurfaceState.FOCUS_VIEW_QUIET_CHROME_ATTR)) root.removeAttribute(SurfaceState.FOCUS_VIEW_QUIET_CHROME_ATTR);
+        focusViewQuietChromeSyncZoomListeners(false);
+        focusViewQuietChromeResetAllBoardLabels();
+        focusViewQuietChromeSyncResourceGadget();
+        delete state.focusViewQuietChrome;
+      }
+      if (typeof syncViewportAgendaRail === 'function') syncViewportAgendaRail();
+      state.refreshSemanticProjections?.();
+    } catch { /* display only */ }
+  }
+  function bridgeFocusViewQuietChromeField(bridgeState) {
+    const on = typeof SurfaceState?.focusViewQuietChromeEnabled === 'function'
+      && SurfaceState.focusViewQuietChromeEnabled(bridgeState);
+    focusViewQuietChromeCap = on;
+    focusViewQuietChromeSyncLookObserver(on);
+    syncFocusViewQuietChromeActive();
+    return on || state.codex?.focusViewQuietChromeUi !== undefined ? { focusViewQuietChromeUi: on } : {};
+  }
+  // EGD-DESIGN-V9-FOCUSQUIETCHROME-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -26586,6 +27064,7 @@
           ...(typeof bridgeUnifiedDebugDrawerField === 'function' ? bridgeUnifiedDebugDrawerField(bridgeState) : {}), // EGDESK_UNIFIED_DEBUG_DRAWER (default off): no key
           ...(typeof bridgeFirstRunCalmOnboardingField === 'function' ? bridgeFirstRunCalmOnboardingField(bridgeState) : {}), // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off): no key
           ...(typeof bridgeChatFirstComposerField === 'function' ? bridgeChatFirstComposerField(bridgeState) : {}), // EGDESK_CHAT_FIRST_COMPOSER (default off): no key
+          ...(typeof bridgeFocusViewQuietChromeField === 'function' ? bridgeFocusViewQuietChromeField(bridgeState) : {}), // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -29169,6 +29648,7 @@
           ...(typeof bridgeUnifiedDebugDrawerField === 'function' ? bridgeUnifiedDebugDrawerField(bridgeState) : {}), // EGDESK_UNIFIED_DEBUG_DRAWER (default off): no key
           ...(typeof bridgeFirstRunCalmOnboardingField === 'function' ? bridgeFirstRunCalmOnboardingField(bridgeState) : {}), // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off): no key
           ...(typeof bridgeChatFirstComposerField === 'function' ? bridgeChatFirstComposerField(bridgeState) : {}), // EGDESK_CHAT_FIRST_COMPOSER (default off): no key
+          ...(typeof bridgeFocusViewQuietChromeField === 'function' ? bridgeFocusViewQuietChromeField(bridgeState) : {}), // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -40606,6 +41086,7 @@
         if (entry.proxy.hidden !== hidden) entry.proxy.hidden = hidden;
       }
       if (typeof zoomLandmarksResolveOverlaps === 'function') zoomLandmarksResolveOverlaps({ entries, clusterButtons, layer, pan, zoom, place, markerSize, coarse, briefingMarkers }); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
+      if (typeof focusViewQuietChromeResolveBoardLabels === 'function') focusViewQuietChromeResolveBoardLabels({ entries, clusterButtons, layer, zoom }); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
       const readingBodies = new Set();
       for (const entry of entries.values()) {
         const cluster = Array.from(clusterButtons.values()).find(button => button._egdMembers?.includes(entry.card.id));
@@ -40707,6 +41188,7 @@
       layer.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
       const zoomText = Math.round(state.zoom * 100) + '%';
       if (zoomValue.textContent !== zoomText) zoomValue.textContent = zoomText;
+      if (typeof focusViewQuietChromeOnZoomApply === 'function') focusViewQuietChromeOnZoomApply(state.zoom); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
       syncReturnButton();
       scheduleEdgeDots();
       syncCardFullscreenLayout();
@@ -40831,6 +41313,7 @@
       zoomInput.removeAttribute('aria-invalid');
       zoomInput.title = '';
       zoomValue.hidden = false;
+      if (typeof focusViewQuietChromeBeforeZoomInputClose === 'function') focusViewQuietChromeBeforeZoomInputClose(zoomValue, { restoreFocus }); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
       if (restoreFocus) zoomValue.focus({ preventScroll: true });
     };
     zoomValue.addEventListener('click', () => {
@@ -43713,6 +44196,7 @@
     let visible = false;
     try { visible = target.matches(':focus-visible'); } catch {}
     if (!visible) { hideKeyboardTooltip(); return; }
+    if (typeof focusViewQuietChromeAllowKeyTooltip === 'function' && !focusViewQuietChromeAllowKeyTooltip(target)) { hideKeyboardTooltip(); return; } // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
     const name = SurfaceKeys.keyboardTooltipText({ ariaLabel: target.getAttribute('aria-label'), title: target.getAttribute('title'),
       text: target.textContent });
     if (!SurfaceKeys.keyboardTooltipNeeded({ name, visibleText: target.textContent })) { hideKeyboardTooltip(); return; }
