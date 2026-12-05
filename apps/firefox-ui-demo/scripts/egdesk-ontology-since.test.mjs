@@ -225,7 +225,7 @@ test('wiring: bridge capability, surface field (both capability copies), record-
   assert.match(js, /sinceOn: \(\) => state\.codex\?\.ontologySinceUi === true,/);
   assert.match(js, /cardShown: card => \{ try \{ return ontologyRecordLinks\.module\(\)\.recordCardShown\(persistentEntityGeometry\(card\), safeViewportWorldRect\(\)\); \} catch \{ return true; \} \},/);
   assert.match(read(CHECK_REL), /'EGDESK_ONTOLOGY_SINCE',/);
-  assert.match(read('scripts/egdesk-round-m-off-path.test.mjs'), /'ontologyLogLink', 'ontologySince', 'procedureByTalk'/);
+  assert.match(read('scripts/egdesk-round-m-off-path.test.mjs'), /'ontologyLogLink', 'ontologySince',.*'procedureByTalk'/);
 });
 
 test('flag off is identical to the base commit outside the lane\'s marked sections and its single lines', t => {

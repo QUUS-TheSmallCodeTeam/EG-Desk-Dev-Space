@@ -1640,7 +1640,7 @@ function isSourceDeletedFor({ rawNode = null, evidence = null, rawLogs = [], del
  */
 export function extractUsedMemoriesFromRun(run, { prohibitedIds = null } = {}) {
   if (!run || typeof run !== 'object') return [];
-  const blocked = prohibitedIds instanceof Set ? prohibitedIds : new Set(Array.isArray(prohibitedIds) ? prohibitedIds : []);
+  const blocked = prohibitedIds && typeof prohibitedIds.has === 'function' ? prohibitedIds : new Set(Array.isArray(prohibitedIds) ? prohibitedIds : []);
   const rawItems = [];
   const activities = Array.isArray(run.activities) ? run.activities : [];
   const attachedRows = activities.filter((row) => row?.kind === 'decisionContext' && row.detail?.attached === true && Array.isArray(row.detail.items));

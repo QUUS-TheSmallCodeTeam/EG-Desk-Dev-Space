@@ -414,12 +414,15 @@ test('surface: the placement and the paired reveal are asked for only from a rec
   assert.match(zone, /function spawnOntologyMapCard\(initialState = \{\}, options = null\) \{/)
   assert.match(zone, /const placement = options\?\.placement \|\| resolveCanvasCardPlacement\('ontology', \{ avoidHud: false, margin: 12 \}\);/)
   assert.match(zone, /if \(options\?\.reveal\) revealPlacedCanvasCard\(card, placement, options\.reveal\); else revealPlacedCanvasCard\(card, placement\);/)
-  // two callers pass options: the receipt's open (reached only through a receipt link, which exists only with AUTO on) and, since round p lane MEMUSED2,
-  // the memory-used facts mark (flag EGDESK_MEMORY_USED_FACTS, default off), which opens the window by the same rule (beside its Chat card, paired reveal)
+  // three callers pass options: the receipt's open (reached only through a receipt link, which exists only with AUTO on),
+  // the memory-used facts mark (flag EGDESK_MEMORY_USED_FACTS, default off), and W7 world-loop used-memory receipt (flag EGDESK_ONTOLOGY_WORLD_LOOP, default off),
+  // each opening the window by the same rule (beside its Chat card, paired reveal)
   const optionCalls = surface.match(/spawnOntologyMapCard\([^\n]*?\)[;\s]/g).filter(call => /reveal|placement/.test(call))
-  assert.equal(optionCalls.length, 2)
+  assert.equal(optionCalls.length, 3)
   const factsOpen = surface.slice(surface.indexOf('EGD-DESIGN-V9-MEMUSED-JS-BEGIN'), surface.indexOf('EGD-DESIGN-V9-MEMUSED-JS-END'))
-  assert.equal(optionCalls.filter(call => factsOpen.includes(call.trim().replace(/[;\s]$/, ''))).length, 1, 'the second caller sits in the memory-used section')
+  assert.equal((factsOpen.match(/spawnOntologyMapCard\([^\n]*?\)[;\s]/g) || []).filter(call => /reveal|placement/.test(call)).length, 1, 'the second caller sits in the memory-used section')
+  const worldLoopOpen = surface.slice(surface.indexOf('EGD-DESIGN-V9-ONTOWORLDLOOP-JS-BEGIN'), surface.indexOf('EGD-DESIGN-V9-ONTOWORLDLOOP-JS-END'))
+  assert.equal((worldLoopOpen.match(/spawnOntologyMapCard\([^\n]*?\)[;\s]/g) || []).filter(call => /reveal|placement/.test(call)).length, 1, 'the third caller sits in the W7 world-loop section')
   const open = surface.slice(surface.indexOf('function openOntologyRecord(request)'), surface.indexOf('function recordChatCard()'))
   assert.match(open, /const placement = chatCard && !wasOpen\.size \? recordWindowPlacement\(chatCard\) : null;/)
   assert.match(open, /chatCard \? \{ \.\.\.\(placement \? \{ placement \} : \{\}\), reveal: \{ opener: chatCard, kind: 'ontology' \} \} : null\)/)

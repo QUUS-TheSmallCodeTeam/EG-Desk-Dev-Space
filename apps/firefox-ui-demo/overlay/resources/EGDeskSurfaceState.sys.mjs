@@ -1925,7 +1925,7 @@ export function classifyBoardPlace(board, { topics = [], pathLabel = '' } = {}) 
 export function evaluateCardPlacePlacement(card, regions = [], projections = {}) {
   const c = card && typeof card === 'object' ? card : {};
   const cardId = placeNormText(c.id);
-  const projMap = projections instanceof Map
+  const projMap = projections && typeof projections.get === 'function' && typeof projections.size === 'number'
     ? projections
     : new Map(
       (Array.isArray(projections) ? projections : Object.values(projections || {}))
@@ -1987,7 +1987,7 @@ export function resolveCardPlaceReferences(card, { projections = {}, cards = [] 
   const cardId = placeNormText(c.id);
   const projList = Array.isArray(projections)
     ? projections.filter(p => p?.id)
-    : projections instanceof Map
+    : projections && typeof projections.values === 'function'
       ? [...projections.values()].filter(p => p?.id)
       : Object.values(projections || {}).filter(p => p?.id);
   const projById = new Map(projList.map(p => [p.id, p]));
@@ -2182,7 +2182,7 @@ export function buildLightweightPlaceSwitcherModel({
 
   const topicLookup = boardId => {
     if (!boardId || !placeTopicsByBoard) return [];
-    if (placeTopicsByBoard instanceof Map) return placeTopicsByBoard.get(boardId)?.topics || placeTopicsByBoard.get(boardId) || [];
+    if (typeof placeTopicsByBoard.get === 'function') return placeTopicsByBoard.get(boardId)?.topics || placeTopicsByBoard.get(boardId) || [];
     if (typeof placeTopicsByBoard === 'object') return placeTopicsByBoard[boardId]?.topics || placeTopicsByBoard[boardId] || [];
     return [];
   };
