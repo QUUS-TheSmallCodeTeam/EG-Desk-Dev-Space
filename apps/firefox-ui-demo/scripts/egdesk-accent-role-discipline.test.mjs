@@ -1,0 +1,650 @@
+// W18 (flag EGDESK_ACCENT_ROLE_DISCIPLINE, capability accentRoleDiscipline, default off):
+// Reserves --egd-primary strictly for selection and keyboard focus across three remaining
+// accent-mixed surfaces from V2 section 2 #4:
+//   1) Search popup (#egd-rail-search-results): Board/Canvas/File/Agent type badges, current chip, hover.
+//   2) Memo card ask row (#egd-canvas-layer .egd-memo-card): neutral ask send button, bounded long
+//      Agent name so the optional question input stays readable, and neutral open/cancel links.
+//   3) Topbar save button (#egd-desk-rail .egd-rail-icon.egd-rail-save-btn): neutral action surface.
+// Verifies flag registration, V9 hook scope, CSS token/a11y/reduced-motion rules, zero DOM access
+// when off (including designVirtual toggling), on/off lifecycle cleanup, isolated headless browser
+// cascade/contrast/layout, and pinned git show off-path byte-identity against B.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { compileFunction } from 'node:vm';
+import { contrastRatio, parseColor } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const APP_DIR = path.resolve(HERE, '..');
+const REPO_ROOT = path.resolve(APP_DIR, '../..');
+const BASE_COMMIT = 'c4c5e2ab5ebc5e821f32bfed91caf5ea8ac9df43';
+const CANDIDATE_COMMIT = '011cd2ba94b199bc23ebc5e720526c69aac4aeb4';
+
+const JS_REL = 'overlay/JS/eg-desk-surface.uc.js';
+const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css';
+const BRIDGE_REL = 'helper/codex-bridge-server.mjs';
+const CHECK_REL = 'helper/egdesk-real-engine-check.mjs';
+
+function gitShow(ref, rel) {
+  return execFileSync('git', ['show', `${ref}:apps/firefox-ui-demo/${rel}`], {
+    cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+const baseText = rel => gitShow(BASE_COMMIT, rel);
+const candidateText = rel => gitShow(CANDIDATE_COMMIT, rel);
+const workingText = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8');
+
+const BASE_JS = (() => {
+  try { return baseText(JS_REL); }
+  catch (error) {
+    if (error.code !== 'EGUARD') throw error;
+    return null;
+  }
+})();
+const needsGit = { skip: BASE_JS === null && 'gate guard blocks git' };
+const CAND_JS = workingText(JS_REL);
+const CAND_CSS = workingText(CSS_REL);
+
+function extractSection(src) {
+  const begin = src.indexOf('  // EGD-DESIGN-V9-ACCENTROLE-JS-BEGIN');
+  const endMarker = '  // EGD-DESIGN-V9-ACCENTROLE-JS-END';
+  const end = src.indexOf(endMarker, begin);
+  assert.ok(begin > 0 && end > begin, 'ACCENTROLE V9 JS section found');
+  return src.slice(begin, end + endMarker.length);
+}
+
+function extractCssBlock(css) {
+  const m = css.match(/\/\* EGD-FLAG-BEGIN EGDESK_ACCENT_ROLE_DISCIPLINE \*\/[\s\S]*?\/\* EGD-FLAG-END EGDESK_ACCENT_ROLE_DISCIPLINE \*\//);
+  assert.ok(m, 'EGDESK_ACCENT_ROLE_DISCIPLINE CSS block found');
+  return m[0];
+}
+
+function makeFakeButton({ textContent = 'Conversational Coding Agent에게 묻기', title = '선택한 Agent의 대화방으로 이 메모와 질문을 보냅니다. 저장만으로는 아무 Agent도 부르지 않습니다.', ariaLabel = null } = {}) {
+  const attrs = new Map();
+  if (title !== null) attrs.set('title', title);
+  if (ariaLabel !== null) attrs.set('aria-label', ariaLabel);
+  let reads = 0;
+  let writes = 0;
+  const datasetStore = {};
+  const dataset = new Proxy(datasetStore, {
+    get(target, prop) { reads += 1; return target[prop]; },
+    set(target, prop, value) { writes += 1; target[prop] = String(value); return true; },
+    deleteProperty(target, prop) { writes += 1; delete target[prop]; return true; },
+  });
+  return {
+    textContent,
+    dataset,
+    getAttribute(k) { reads += 1; return attrs.has(k) ? attrs.get(k) : null; },
+    setAttribute(k, v) { writes += 1; attrs.set(k, String(v)); },
+    removeAttribute(k) { writes += 1; attrs.delete(k); },
+    hasAttribute(k) { reads += 1; return attrs.has(k); },
+    snapshot() {
+      return {
+        textContent: this.textContent,
+        attrs: Object.fromEntries([...attrs.entries()].sort()),
+        dataset: { ...datasetStore },
+      };
+    },
+    counts() { return { reads, writes }; },
+    resetCounts() { reads = 0; writes = 0; },
+  };
+}
+
+function makeHarness(src, { lookOn = true, buttons = [] } = {}) {
+  const section = extractSection(src);
+  let look = lookOn;
+  let domReads = 0;
+  let domWrites = 0;
+  let moCreated = 0;
+  let moDisconnected = 0;
+  let winAddCount = 0;
+  let winRemoveCount = 0;
+  const observers = [];
+  const winListeners = new Map();
+
+  const rootClasses = new Set();
+  const rootAttrs = new Map();
+
+  const root = {
+    classList: {
+      contains(c) { domReads += 1; return rootClasses.has(c); },
+      add(c) { domWrites += 1; rootClasses.add(c); },
+      remove(c) { domWrites += 1; rootClasses.delete(c); },
+    },
+    getAttribute(k) { domReads += 1; return rootAttrs.has(k) ? rootAttrs.get(k) : null; },
+    setAttribute(k, v) { domWrites += 1; rootAttrs.set(k, String(v)); },
+    removeAttribute(k) { domWrites += 1; rootAttrs.delete(k); },
+    hasAttribute(k) { domReads += 1; return rootAttrs.has(k); },
+  };
+
+  const doc = {
+    get documentElement() { domReads += 1; return root; },
+    getElementById() { domReads += 1; return null; },
+    querySelector() { domReads += 1; return buttons[0] || null; },
+    querySelectorAll(sel) {
+      domReads += 1;
+      if (sel === '.egd-memo-card .egd-memo-ask-send') return buttons;
+      return [];
+    },
+  };
+
+  class FakeMO {
+    constructor(cb) {
+      moCreated += 1;
+      this.cb = cb;
+      this.observed = false;
+      observers.push(this);
+    }
+    observe() { this.observed = true; }
+    disconnect() {
+      if (this.observed) moDisconnected += 1;
+      this.observed = false;
+    }
+    trigger() {
+      if (this.observed) this.cb([]);
+    }
+  }
+
+  const win = {
+    MutationObserver: FakeMO,
+    addEventListener(type, fn) {
+      winAddCount += 1;
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      winRemoveCount += 1;
+      winListeners.get(type)?.delete(fn);
+    },
+    fireUnload() {
+      for (const fn of [...(winListeners.get('unload') || [])]) fn();
+    },
+  };
+
+  const designVirtualWatch = {
+    isOn() { return look; },
+  };
+  const state = { codex: {} };
+
+  const fn = compileFunction(
+    `${section}
+    return {
+      ACCENT_ROLE_DISCIPLINE_COPY,
+      accentRoleDisciplineEnabled,
+      accentRoleDisciplineOn,
+      accentRoleDisciplineDecorateMemoAsk,
+      syncAccentRoleDisciplineActive,
+      bridgeAccentRoleDisciplineField,
+    };`,
+    ['document', 'window', 'designVirtualWatch', 'state'],
+  );
+
+  const api = fn(doc, win, designVirtualWatch, state);
+  return {
+    api,
+    state,
+    rootClasses,
+    rootAttrs,
+    observers,
+    win,
+    setLook(next) {
+      look = next === true;
+      for (const obs of observers) obs.trigger();
+    },
+    setLookDirect(next) {
+      look = next === true;
+    },
+    counts() {
+      return { domReads, domWrites, moCreated, moDisconnected, winAddCount, winRemoveCount };
+    },
+    resetCounts() {
+      domReads = 0;
+      domWrites = 0;
+      moCreated = 0;
+      moDisconnected = 0;
+      winAddCount = 0;
+      winRemoveCount = 0;
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 1. Flag registration, V9 hook scope, fixed first lines, and single copy constant
+// ---------------------------------------------------------------------------------------------------------------------
+test('flag registration: BRIDGE_COMPOSITION lists EGDESK_ACCENT_ROLE_DISCIPLINE and bridge exposes default-off conditional spread', () => {
+  assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes('EGDESK_ACCENT_ROLE_DISCIPLINE'));
+  assert.equal(BRIDGE_COMPOSITION.notReproduced.flags.filter(f => f === 'EGDESK_ACCENT_ROLE_DISCIPLINE').length, 1);
+  const bridge = workingText(BRIDGE_REL);
+  assert.match(bridge, /^ {8}\.\.\.\(process\.env\.EGDESK_ACCENT_ROLE_DISCIPLINE === 'on' \? \{ accentRoleDiscipline: true \} : \{\}\),$/m);
+  assert.equal((bridge.match(/EGDESK_ACCENT_ROLE_DISCIPLINE/g) || []).length, 2, 'comment + condition only');
+});
+
+test('V9 hook scope, fixed first lines, designVirtualWatch look check, and single copy constant', () => {
+  const { problems } = scopeProblems(CAND_JS);
+  assert.deepEqual(problems, []);
+  assert.match(CAND_JS, /const onCodexChange = \(\) => \{\n\s*refreshDecisionOnTurnEnd\(\);/);
+  const section = extractSection(CAND_JS);
+  assert.match(section, /designVirtualWatch\?\.isOn\?\.\(\) === true/);
+  assert.match(section, /const ACCENT_ROLE_DISCIPLINE_COPY = Object\.freeze\(/);
+  // Every user-facing Korean string inside the section lives inside ACCENT_ROLE_DISCIPLINE_COPY or the pure suffix helper.
+  const withoutCopy = section
+    .replace(/const ACCENT_ROLE_DISCIPLINE_COPY = Object\.freeze\(\{[\s\S]*?\}\);/, '')
+    .replace(/const suffix = '에게 묻기';/, '');
+  const commentsRemoved = withoutCopy.replace(/\/\/[^\n]*/g, '');
+  assert.equal(/[가-힣]/.test(commentsRemoved), false, 'no stray Korean copy outside ACCENT_ROLE_DISCIPLINE_COPY');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 2. CSS discipline, token purity, contrast/forced-colors/reduced-motion pairs
+// ---------------------------------------------------------------------------------------------------------------------
+test('CSS: pre-look flagged block is token-only with no color/opacity literals, no backdrop-filter, and full a11y/reduced-motion pairs', () => {
+  const lookBegin = CAND_CSS.indexOf('/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====');
+  const blockStart = CAND_CSS.indexOf('/* EGD-FLAG-BEGIN EGDESK_ACCENT_ROLE_DISCIPLINE */');
+  const blockEnd = CAND_CSS.indexOf('/* EGD-FLAG-END EGDESK_ACCENT_ROLE_DISCIPLINE */');
+  assert.ok(blockStart > 0 && blockEnd > blockStart && blockEnd < lookBegin, 'flag block sits strictly before look marker');
+
+  const block = extractCssBlock(CAND_CSS);
+  assert.doesNotMatch(block, /egd-design-virtual|egdv-/, 'pre-look pure');
+  const rulesOnly = block.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(rulesOnly, /backdrop-filter/, 'no backdrop-filter');
+  assert.doesNotMatch(rulesOnly, /#[0-9a-fA-F]{3,8}\b/, 'no hex color literals');
+  assert.doesNotMatch(rulesOnly, /\brgba?\s*\(/, 'no rgb/rgba literals');
+  assert.doesNotMatch(rulesOnly, /\bopacity\s*:/, 'no numeric opacity literals');
+
+  assert.match(block, /@media \(prefers-contrast: more\)/);
+  assert.match(block, /@media \(forced-colors: active\)/);
+  assert.match(block, /@media \(prefers-reduced-motion: reduce\)/);
+  assert.match(block, /:root\.egd-accent-role-discipline\[data-egd-accent-role-discipline="1"\]\[data-egd-motion="reduce"\]/);
+
+  // Verify all three V2 section 2 #4 targets are covered and do not paint with --egd-primary
+  assert.match(rulesOnly, /#egd-rail-search-results \.egd-rail-search-type:is\(/);
+  assert.match(rulesOnly, /\.egd-rail-search-type-agenda/);
+  assert.match(rulesOnly, /\.egd-rail-search-type-card/);
+  assert.match(rulesOnly, /\.egd-rail-search-type-ask/);
+  assert.match(rulesOnly, /#egd-rail-search-results \.egd-rail-search-current/);
+  assert.match(rulesOnly, /#egd-rail-search-results \.egd-rail-search-result:hover:not\(\.egd-rail-search-result-active\)/);
+  assert.match(rulesOnly, /#egd-canvas-layer \.egd-memo-card button\.egd-memo-ask-send/);
+  assert.match(rulesOnly, /#egd-canvas-layer \.egd-memo-card \.egd-memo-ask-question/);
+  assert.match(rulesOnly, /#egd-desk-rail \.egd-rail-icon\.egd-rail-save-btn/);
+  assert.doesNotMatch(rulesOnly, /var\(--egd-primary/, 'flag block never paints non-focus elements with --egd-primary');
+  assert.match(rulesOnly, /outline: var\(--egd-focus-outline\);/, 'keyboard focus ring preserved');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 3. Runtime proof: zero DOM queries/mutations when off (including designVirtual toggle) + clean on/off lifecycle
+// ---------------------------------------------------------------------------------------------------------------------
+test('runtime OFF: zero DOM queries or mutations even while designVirtual toggles on and off', () => {
+  const btn = makeFakeButton();
+  const h = makeHarness(CAND_JS, { lookOn: true, buttons: [btn] });
+
+  assert.deepEqual(h.api.bridgeAccentRoleDisciplineField({ capabilities: {} }), {});
+  assert.equal(h.api.accentRoleDisciplineOn(), false);
+  assert.equal(h.api.syncAccentRoleDisciplineActive(), false);
+  assert.equal(h.api.accentRoleDisciplineDecorateMemoAsk(btn), false);
+
+  // Simulate designVirtual toggling multiple times while capability is off
+  for (const nextLook of [false, true, false, true]) {
+    h.setLookDirect(nextLook);
+    assert.equal(h.api.syncAccentRoleDisciplineActive(), false);
+    assert.deepEqual(h.api.bridgeAccentRoleDisciplineField({ capabilities: { designVirtual: nextLook } }), {});
+    assert.equal(h.api.accentRoleDisciplineDecorateMemoAsk(btn), false);
+  }
+
+  assert.deepEqual(h.counts(), {
+    domReads: 0,
+    domWrites: 0,
+    moCreated: 0,
+    moDisconnected: 0,
+    winAddCount: 0,
+    winRemoveCount: 0,
+  });
+  assert.deepEqual(btn.counts(), { reads: 0, writes: 0 });
+  assert.equal(h.rootClasses.size, 0);
+  assert.equal(h.rootAttrs.size, 0);
+});
+
+test('runtime ON/OFF: activates with capability + look, decorates long memo ask button, restores cleanly on look-off and cap-off', () => {
+  const btn = makeFakeButton({ textContent: 'Conversational Coding Agent에게 묻기' });
+  const beforeSnap = btn.snapshot();
+  const h = makeHarness(CAND_JS, { lookOn: true, buttons: [btn] });
+
+  // Turn capability ON
+  const fieldOn = h.api.bridgeAccentRoleDisciplineField({ capabilities: { accentRoleDiscipline: true } });
+  assert.deepEqual(fieldOn, { accentRoleDisciplineUi: true });
+  h.state.codex.accentRoleDisciplineUi = true;
+  assert.equal(h.rootClasses.has('egd-accent-role-discipline'), true);
+  assert.equal(h.rootAttrs.get('data-egd-accent-role-discipline'), '1');
+  assert.equal(btn.snapshot().dataset.egdAccentClipped, '1');
+  assert.match(btn.snapshot().attrs.title, /Conversational Coding Agent에게 이 메모와 질문을 보냅니다/);
+  assert.equal(btn.snapshot().attrs['aria-label'], 'Conversational Coding Agent에게 묻기');
+
+  // Toggle designVirtual OFF via MutationObserver -> root and button restore cleanly
+  h.setLook(false);
+  assert.equal(h.api.accentRoleDisciplineOn(), false);
+  assert.equal(h.rootClasses.has('egd-accent-role-discipline'), false);
+  assert.equal(h.rootAttrs.has('data-egd-accent-role-discipline'), false);
+  assert.deepEqual(btn.snapshot(), beforeSnap);
+
+  // Toggle designVirtual back ON -> reactivates and re-decorates
+  h.setLook(true);
+  assert.equal(h.api.accentRoleDisciplineOn(), true);
+  assert.equal(h.rootClasses.has('egd-accent-role-discipline'), true);
+  assert.equal(btn.snapshot().dataset.egdAccentClipped, '1');
+
+  // Turn capability OFF -> cleans up root, buttons, observer, and unload listener
+  const fieldOff = h.api.bridgeAccentRoleDisciplineField({ capabilities: {} });
+  assert.deepEqual(fieldOff, { accentRoleDisciplineUi: false });
+  assert.equal(h.rootClasses.has('egd-accent-role-discipline'), false);
+  assert.equal(h.rootAttrs.has('data-egd-accent-role-discipline'), false);
+  assert.deepEqual(btn.snapshot(), beforeSnap);
+  assert.equal(h.counts().moDisconnected, 1);
+  assert.equal(h.counts().winRemoveCount, 1);
+
+  // Subsequent OFF toggles touch zero DOM
+  h.resetCounts();
+  btn.resetCounts();
+  h.setLookDirect(false);
+  h.api.syncAccentRoleDisciplineActive();
+  h.setLookDirect(true);
+  h.api.syncAccentRoleDisciplineActive();
+  assert.equal(h.counts().domReads, 0);
+  assert.equal(h.counts().domWrites, 0);
+  assert.deepEqual(btn.counts(), { reads: 0, writes: 0 });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 4. Off-path byte-identity proof against B (git show, pinned commit SHAs only)
+// ---------------------------------------------------------------------------------------------------------------------
+function without(text, predicate) {
+  return text.split('\n').filter(line => !predicate(line)).join('\n');
+}
+
+test('pinned commits: BASE_COMMIT is ancestor of CANDIDATE_COMMIT and only expected production files changed', needsGit, () => {
+  const baseSha = execFileSync('git', ['rev-parse', `${BASE_COMMIT}^{commit}`], { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
+  const candSha = execFileSync('git', ['rev-parse', `${CANDIDATE_COMMIT}^{commit}`], { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
+  assert.equal(baseSha, BASE_COMMIT);
+  assert.equal(candSha, CANDIDATE_COMMIT);
+  execFileSync('git', ['merge-base', '--is-ancestor', BASE_COMMIT, CANDIDATE_COMMIT], { cwd: REPO_ROOT });
+  const changed = execFileSync('git', ['diff', '--name-only', BASE_COMMIT, CANDIDATE_COMMIT], { cwd: REPO_ROOT, encoding: 'utf8' })
+    .trim().split('\n').filter(Boolean).filter(f => !f.endsWith('.test.mjs')).sort();
+  assert.deepEqual(changed, [
+    'apps/firefox-ui-demo/helper/codex-bridge-server.mjs',
+    'apps/firefox-ui-demo/helper/egdesk-real-engine-check.mjs',
+    'apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css',
+    'apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js',
+  ]);
+});
+
+test('off path (static via git show): stripping EGDESK_ACCENT_ROLE_DISCIPLINE additions yields BASE_COMMIT byte-for-byte', needsGit, () => {
+  const candJs = candidateText(JS_REL);
+  const lines = candJs.split('\n');
+  const begin = lines.findIndex(l => l.includes('EGD-DESIGN-V9-ACCENTROLE-JS-BEGIN'));
+  const end = lines.findIndex(l => l.includes('EGD-DESIGN-V9-ACCENTROLE-JS-END'));
+  assert.ok(begin > 0 && end > begin);
+  const outside = [...lines.slice(0, begin), ...lines.slice(end + 1)];
+  const hookLines = outside.filter(l => /accentRoleDiscipline|AccentRoleDiscipline|ACCENT_ROLE_DISCIPLINE/.test(l));
+  assert.equal(hookLines.length, 4, 'exactly four guarded hook lines outside the V9 section');
+  const jsBack = outside.filter(l => !hookLines.includes(l)).join('\n');
+  assert.equal(jsBack, BASE_JS, 'JS minus flagged additions === BASE_COMMIT');
+
+  const cssBack = candidateText(CSS_REL).replace(
+    /\/\* EGD-FLAG-BEGIN EGDESK_ACCENT_ROLE_DISCIPLINE \*\/[\s\S]*?\/\* EGD-FLAG-END EGDESK_ACCENT_ROLE_DISCIPLINE \*\/\n\n/,
+    '',
+  );
+  assert.equal(cssBack, baseText(CSS_REL), 'CSS minus flagged block === BASE_COMMIT');
+
+  const bridgeBack = without(candidateText(BRIDGE_REL), l => /EGDESK_ACCENT_ROLE_DISCIPLINE/.test(l));
+  assert.equal(bridgeBack, baseText(BRIDGE_REL), 'bridge minus flagged spread === BASE_COMMIT');
+
+  const checkBack = without(candidateText(CHECK_REL), l => /EGDESK_ACCENT_ROLE_DISCIPLINE/.test(l));
+  assert.equal(checkBack, baseText(CHECK_REL), 'BRIDGE_COMPOSITION minus flagged line === BASE_COMMIT');
+});
+
+test('off path (runtime via git show): candidate with flag off produces byte-identical memo ask button state as BASE_COMMIT', needsGit, () => {
+  const pinnedCandJs = candidateText(JS_REL);
+  const scenarios = [
+    { label: 'Agent에게 묻기…', disabled: true },
+    { label: 'Codex에게 묻기', disabled: false },
+    { label: 'Conversational Coding Agent에게 묻기', disabled: false },
+  ];
+  for (const sc of scenarios) {
+    const baseBtn = makeFakeButton({ textContent: sc.label });
+    const candBtn = makeFakeButton({ textContent: sc.label });
+    const h = makeHarness(pinnedCandJs, { lookOn: true, buttons: [candBtn] });
+    h.api.bridgeAccentRoleDisciplineField({ capabilities: {} });
+    h.api.accentRoleDisciplineDecorateMemoAsk(candBtn);
+    assert.deepEqual(candBtn.snapshot(), baseBtn.snapshot(), `scenario ${sc.label}`);
+    assert.deepEqual(candBtn.counts(), { reads: 0, writes: 0 });
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// 5. Isolated headless browser cascade, contrast, layout, dark mode, and reduced-motion proof
+// ---------------------------------------------------------------------------------------------------------------------
+function parseAnyColor(raw) {
+  const direct = parseColor(raw);
+  if (direct) return direct;
+  const srgb = /^color\(\s*srgb\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)(?:\s*\/\s*([0-9.]+))?\s*\)$/i.exec(String(raw || '').trim());
+  if (!srgb) return null;
+  const to255 = v => Math.max(0, Math.min(255, Math.round(Number(v) * 255)));
+  return {
+    r: to255(srgb[1]),
+    g: to255(srgb[2]),
+    b: to255(srgb[3]),
+    a: srgb[4] !== undefined ? Number(srgb[4]) : 1,
+  };
+}
+
+test('isolated browser: neutralizes search badges/hover, memo ask button/input layout, and topbar save fill across light and dark themes', async t => {
+  const binary = [
+    process.env.CHROME_BIN,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/google-chrome',
+  ].find(p => p && fs.existsSync(p));
+  if (!binary) return t.skip('Chrome unavailable for native CSS cascade check');
+
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'w18-accent-layout-'));
+  const proc = spawn(binary, [
+    '--headless', '--remote-debugging-pipe', '--disable-background-networking', '--disable-sync',
+    '--disable-extensions', '--no-first-run', '--no-default-browser-check', '--disable-component-update',
+    '--host-resolver-rules=MAP * ~NOTFOUND', '--disk-cache-size=1', `--user-data-dir=${profile}`, 'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+  const pending = new Map();
+  let seq = 0;
+  let buffer = '';
+  const closed = new Promise(resolve => proc.once('close', resolve));
+  t.after(async () => {
+    proc.kill();
+    await closed;
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 4 });
+  });
+  proc.once('exit', () => { for (const p of pending.values()) p.reject(Error('layout engine exited')); });
+  proc.stdio[4].setEncoding('utf8');
+  proc.stdio[4].on('data', chunk => {
+    buffer += chunk;
+    let end;
+    while ((end = buffer.indexOf('\0')) !== -1) {
+      const packet = JSON.parse(buffer.slice(0, end));
+      buffer = buffer.slice(end + 1);
+      const p = pending.get(packet.id);
+      if (!p) continue;
+      pending.delete(packet.id);
+      if (packet.error) p.reject(Error(packet.error.message));
+      else p.resolve(packet.result);
+    }
+  });
+  const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    proc.stdio[3].write(JSON.stringify({ method, params, sessionId, id }) + '\0');
+  });
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  const call = (method, params) => send(method, params, sessionId);
+  const run = async expression => {
+    const { result, exceptionDetails } = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    assert.equal(exceptionDetails?.exception?.description ?? exceptionDetails?.text, undefined);
+    return result.value;
+  };
+
+  await run(`
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(CAND_CSS)};
+    document.head.append(style);
+    document.documentElement.classList.add('egd-design-virtual');
+    document.body.innerHTML = \`
+      <div id="egd-desk-rail">
+        <div class="egd-rail-section egd-rail-right">
+          <button type="button" class="egd-rail-icon egd-rail-save-btn">S</button>
+        </div>
+      </div>
+      <div id="egd-rail-search-results">
+        <div class="egd-rail-search-scopes">
+          <button type="button" class="egd-rail-search-scope" aria-pressed="false">전체</button>
+          <button type="button" class="egd-rail-search-scope" aria-pressed="true">Board</button>
+        </div>
+        <div class="egd-rail-search-list">
+          <button type="button" class="egd-rail-search-result" id="res-hover">
+            <span class="egd-rail-search-type egd-rail-search-type-agenda">Board</span>
+            <span class="egd-rail-search-main"><span class="egd-rail-search-title">물류</span></span>
+            <span class="egd-rail-search-current">현재</span>
+          </button>
+          <button type="button" class="egd-rail-search-result egd-rail-search-result-active" id="res-active">
+            <span class="egd-rail-search-type egd-rail-search-type-card">Canvas</span>
+            <span class="egd-rail-search-main"><span class="egd-rail-search-title">브라우저</span></span>
+          </button>
+          <button type="button" class="egd-rail-search-result" id="res-file">
+            <span class="egd-rail-search-type egd-rail-search-type-file">파일</span>
+            <span class="egd-rail-search-main"><span class="egd-rail-search-title">README</span></span>
+          </button>
+          <button type="button" class="egd-rail-search-result" id="res-ask">
+            <span class="egd-rail-search-type egd-rail-search-type-ask">Agent</span>
+            <span class="egd-rail-search-main"><span class="egd-rail-search-title">묻기</span></span>
+          </button>
+        </div>
+      </div>
+      <div id="egd-canvas-layer">
+        <div class="egd-canvas-card egd-memo-card" style="width: 300px; padding: 10px; box-sizing: border-box;">
+          <div class="egd-memo-detail">
+            <div class="egd-memo-ask">
+              <input type="text" class="egd-memo-ask-question" placeholder="질문 (선택)" />
+              <button type="button" class="egd-memo-ask-send">Conversational Coding Agent에게 묻기</button>
+            </div>
+            <button type="button" class="egd-memo-ask-open">대화 열기</button>
+          </div>
+        </div>
+      </div>
+    \`;
+  `);
+
+  // Baseline (flag OFF): verify the three surfaces currently paint with primary/primary-container under virtual look
+  const offSnap = await run(`(() => {
+    const cs = sel => getComputedStyle(document.querySelector(sel));
+    const rootCs = getComputedStyle(document.documentElement);
+    return {
+      primary: rootCs.getPropertyValue('--egd-primary').trim(),
+      primaryContainer: rootCs.getPropertyValue('--egd-primary-container').trim(),
+      agendaBg: cs('.egd-rail-search-type-agenda').backgroundColor,
+      memoBtnBg: cs('button.egd-memo-ask-send').backgroundColor,
+      saveBtnBg: cs('.egd-rail-save-btn').backgroundColor,
+    };
+  })()`);
+  assert.deepEqual(parseColor(offSnap.agendaBg), parseColor(offSnap.primaryContainer));
+  assert.deepEqual(parseColor(offSnap.memoBtnBg), parseColor(offSnap.primary));
+  assert.deepEqual(parseColor(offSnap.saveBtnBg), parseColor(offSnap.primaryContainer));
+
+  // Turn flag ON + reduced-motion attribute
+  await run(`
+    document.documentElement.classList.add('egd-accent-role-discipline');
+    document.documentElement.setAttribute('data-egd-accent-role-discipline', '1');
+    document.documentElement.setAttribute('data-egd-motion', 'reduce');
+  `);
+
+  for (const theme of ['light', 'dark']) {
+    await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
+    await run(`document.documentElement.setAttribute('data-egd-theme', ${JSON.stringify(theme)})`);
+
+    const onSnap = await run(`(() => {
+      const cs = sel => getComputedStyle(document.querySelector(sel));
+      const rootCs = getComputedStyle(document.documentElement);
+      const qRect = document.querySelector('.egd-memo-ask-question').getBoundingClientRect();
+      const bRect = document.querySelector('button.egd-memo-ask-send').getBoundingClientRect();
+      return {
+        primary: rootCs.getPropertyValue('--egd-primary').trim(),
+        primaryContainer: rootCs.getPropertyValue('--egd-primary-container').trim(),
+        agenda: { bg: cs('.egd-rail-search-type-agenda').backgroundColor, fg: cs('.egd-rail-search-type-agenda').color },
+        card: { bg: cs('.egd-rail-search-type-card').backgroundColor, fg: cs('.egd-rail-search-type-card').color },
+        file: { bg: cs('.egd-rail-search-type-file').backgroundColor, fg: cs('.egd-rail-search-type-file').color },
+        ask: { bg: cs('.egd-rail-search-type-ask').backgroundColor, fg: cs('.egd-rail-search-type-ask').color },
+        current: { bg: cs('.egd-rail-search-current').backgroundColor, fg: cs('.egd-rail-search-current').color },
+        memoBtn: {
+          bg: cs('button.egd-memo-ask-send').backgroundColor,
+          fg: cs('button.egd-memo-ask-send').color,
+          overflow: cs('button.egd-memo-ask-send').overflowX,
+          ellipsis: cs('button.egd-memo-ask-send').textOverflow,
+          transition: cs('button.egd-memo-ask-send').transitionDuration,
+          width: bRect.width,
+        },
+        memoQuestionWidth: qRect.width,
+        memoOpenFg: cs('button.egd-memo-ask-open').color,
+        saveBtn: {
+          bg: cs('.egd-rail-save-btn').backgroundColor,
+          fg: cs('.egd-rail-save-btn').color,
+          shadow: cs('.egd-rail-save-btn').boxShadow,
+          transition: cs('.egd-rail-save-btn').transitionDuration,
+        },
+      };
+    })()`);
+
+    const prim = parseAnyColor(onSnap.primary);
+    const primCont = parseAnyColor(onSnap.primaryContainer);
+    for (const [name, pair] of Object.entries({
+      agenda: onSnap.agenda,
+      card: onSnap.card,
+      file: onSnap.file,
+      ask: onSnap.ask,
+      current: onSnap.current,
+      memoBtn: onSnap.memoBtn,
+      saveBtn: onSnap.saveBtn,
+    })) {
+      const bg = parseAnyColor(pair.bg);
+      const fg = parseAnyColor(pair.fg);
+      assert.ok(bg && fg, `${theme} ${name} colors parse (${pair.bg} / ${pair.fg})`);
+      assert.notDeepEqual(bg, prim, `${theme} ${name} bg must not be --egd-primary`);
+      assert.notDeepEqual(bg, primCont, `${theme} ${name} bg must not be --egd-primary-container`);
+      assert.notDeepEqual(fg, prim, `${theme} ${name} fg must not be --egd-primary`);
+      assert.ok(contrastRatio(fg, bg) >= 4.5, `${theme} ${name} WCAG AA >= 4.5`);
+    }
+    assert.notDeepEqual(parseAnyColor(onSnap.memoOpenFg), prim, `${theme} memo open link must not be --egd-primary`);
+    assert.equal(onSnap.saveBtn.shadow, 'none', `${theme} save button drops primary glow`);
+    assert.equal(onSnap.saveBtn.transition, '0s', `${theme} save button respects reduced motion`);
+    assert.equal(onSnap.memoBtn.transition, '0s', `${theme} memo ask button respects reduced motion`);
+    assert.equal(onSnap.memoBtn.overflow, 'hidden');
+    assert.equal(onSnap.memoBtn.ellipsis, 'ellipsis');
+    assert.ok(onSnap.memoQuestionWidth >= 84, `${theme} memo question input stays readable (${onSnap.memoQuestionWidth}px)`);
+    assert.ok(onSnap.memoBtn.width <= 150, `${theme} long memo ask button is bounded (${onSnap.memoBtn.width}px)`);
+
+    // Hover over a non-active search result row: pointer hover must use neutral --egd-hover, not --egd-primary wash
+    const [hx, hy] = await run(`(() => { const r = document.querySelector('#res-hover').getBoundingClientRect(); return [r.left + 8, r.top + r.height / 2]; })()`);
+    await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: hx, y: hy });
+    const hoverSnap = await run(`(() => {
+      const rootCs = getComputedStyle(document.documentElement);
+      return {
+        hoverToken: rootCs.getPropertyValue('--egd-hover').trim(),
+        rowBg: getComputedStyle(document.querySelector('#res-hover')).backgroundColor,
+        activeBg: getComputedStyle(document.querySelector('#res-active')).backgroundColor,
+      };
+    })()`);
+    assert.deepEqual(parseAnyColor(hoverSnap.rowBg), parseAnyColor(hoverSnap.hoverToken), `${theme} search result hover uses neutral --egd-hover`);
+    assert.notDeepEqual(parseAnyColor(hoverSnap.rowBg), parseAnyColor(hoverSnap.activeBg), `${theme} search result hover stays distinct from keyboard-active row`);
+    await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+  }
+});
