@@ -11324,6 +11324,7 @@
         ...buildRailSearchHistoryResults(q),
         ...buildRailSearchFileResults(q),
         ...buildRailSearchThreadResults(q),
+        ...(typeof firstRunCalmSearchToolRows === 'function' ? firstRunCalmSearchToolRows(q) : []), // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
       ],
       web: buildRailSearchWebResult(q),
       ask: buildRailSearchAskResult(q),
@@ -11372,6 +11373,7 @@
       : resultOrKey;
     if (!result || typeof result.execute !== 'function') return false;
     const outcome = result.execute();
+    if (typeof firstRunCalmOnRailSearchExecuted === 'function') firstRunCalmOnRailSearchExecuted(result); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
     // A request that could not be drafted keeps the typed words in the field.
     if (result.type === 'ask' && outcome === false) return false;
     const input = document.querySelector('.egd-rail-search-input');
@@ -11488,6 +11490,7 @@
         .find((chip) => chip.dataset.scope === focusedScope)?.focus({ preventScroll: true });
     }
     updateRailSearchPanelPlacement(panel);
+    if (typeof firstRunCalmSyncEmptyStates === 'function') firstRunCalmSyncEmptyStates(panel); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
   }
 
   function openRailSearchPanel() {
@@ -18462,12 +18465,14 @@
     if (!mod) return null;
     try {
       const prev = progressiveDisclosureEnsureState(mod);
+      const prevDisclosure = mod.evaluateDisclosure(prev); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
       const next = mod.recordProgressiveSignal(prev, signal, payload);
       if (JSON.stringify(next) !== JSON.stringify(prev)) {
         progressiveDisclosureState = next;
         progressiveDisclosureWritePref(mod, next);
       }
       const disclosure = progressiveDisclosureApplyRoot(mod, true);
+      if (typeof firstRunCalmOnDisclosureChange === 'function') firstRunCalmOnDisclosureChange(prevDisclosure, disclosure, signal); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
       const menu = document.getElementById('egd-dock-menu');
       if (menu) progressiveDisclosureSyncDockMenu(menu);
       return disclosure;
@@ -18577,6 +18582,7 @@
       }
       if (bridgeState?.engines) progressiveDisclosureSyncEngines(bridgeState.engines);
       progressiveDisclosureApplyRoot(mod, true);
+      if (typeof firstRunCalmSeedDisclosure === 'function') firstRunCalmSeedDisclosure(mod.evaluateDisclosure(progressiveDisclosureEnsureState(mod))); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
       progressiveDisclosureSyncRecoveryAttention();
       const menu = document.getElementById('egd-dock-menu');
       if (menu) progressiveDisclosureSyncDockMenu(menu);
@@ -20645,6 +20651,403 @@
     return on || state.codex?.unifiedDebugDrawerUi !== undefined ? { unifiedDebugDrawerUi: on } : {};
   }
   // EGD-DESIGN-V9-UNIFIEDDEBUGDRAWER-JS-END
+  // EGD-DESIGN-V9-FIRSTRUNCALMONBOARDING-JS-BEGIN (W12; flag EGDESK_FIRST_RUN_CALM_ONBOARDING, capability firstRunCalmOnboarding, default off):
+  // Completes behavior-driven first-3-minute calm onboarding behind a default-off capability:
+  // (1) V10/P14 calm empty-state shape spec and empty/loading/error semantic distinction across Board, Memo, Search, Ontology, and Chat;
+  // (2) P10 quiet one-shot milestone reveal glow (no toast/popup, CLS 0px, reduced-motion static indicator);
+  // (3) P7 Stage 0 fact protection (engine error, recovery needed, connection loss, permission denial) + language-neutral tool markers;
+  // (4) natural S11 group unlock when hidden tools are invoked via keyboard shortcut or ⌘K search.
+  const FIRST_RUN_CALM_ROOT_CLASS = 'egd-first-run-calm-onboarding';
+  const FIRST_RUN_CALM_ATTR = 'data-egd-calm-onboarding';
+  const FIRST_RUN_CALM_LIVE_ID = 'egd-calm-unlock-live';
+  let firstRunCalmCap = false;
+  let firstRunCalmFirstRunMod = null;
+  let firstRunCalmLastDisclosure = null;
+  let firstRunCalmKeyListenerBound = false;
+  let firstRunCalmUnloadBound = false;
+  const firstRunCalmGlowTimers = new Map();
+
+  function firstRunCalmModule() {
+    if (!firstRunCalmFirstRunMod) {
+      if (typeof FirstRun !== 'undefined' && FirstRun) {
+        firstRunCalmFirstRunMod = FirstRun;
+      } else {
+        try {
+          firstRunCalmFirstRunMod = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskFirstRun.sys.mjs');
+        } catch (error) {
+          console.warn(TAG, 'firstRunCalmOnboarding', error);
+          firstRunCalmFirstRunMod = null;
+        }
+      }
+    }
+    return firstRunCalmFirstRunMod;
+  }
+  function firstRunCalmEnabled(bridgeState) {
+    const mod = firstRunCalmModule();
+    if (mod && typeof mod.firstRunCalmOnboardingEnabled === 'function') {
+      return mod.firstRunCalmOnboardingEnabled(bridgeState);
+    }
+    return bridgeState?.capabilities?.firstRunCalmOnboarding === true;
+  }
+  function firstRunCalmOn() {
+    return firstRunCalmCap === true
+      && typeof designVirtualWatch !== 'undefined'
+      && designVirtualWatch?.isOn?.() === true;
+  }
+  function firstRunCalmIsEditableTarget(target) {
+    if (!target) return false;
+    const tag = String(target.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (target.isContentEditable === true) return true;
+    return Boolean(target.closest?.('input, textarea, select, [contenteditable="true"], [contenteditable=""]'));
+  }
+  function firstRunCalmFindMinimapButton() {
+    const marked = document.querySelector?.('#egd-desk-rail .egd-rail-icon[data-egd-pd-tool="minimap"]');
+    if (marked) return marked;
+    const deskMenuBtn = document.getElementById?.('egd-desk-menu-open');
+    const prev = deskMenuBtn?.previousElementSibling;
+    if (prev && prev.classList?.contains?.('egd-rail-icon')
+        && !prev.classList?.contains?.('egd-rail-close-agenda-btn')
+        && !prev.classList?.contains?.('egd-rail-restore-btn')) {
+      return prev;
+    }
+    return null;
+  }
+  function firstRunCalmSyncToolAttributes(active) {
+    try {
+      const pdMod = typeof progressiveDisclosureModule === 'function' ? progressiveDisclosureModule() : null;
+      const toolAttr = pdMod?.PROGRESSIVE_TOOL_ATTR || 'data-egd-pd-tool';
+      const minimapBtn = firstRunCalmFindMinimapButton();
+      const deskMenuBtn = document.getElementById?.('egd-desk-menu-open');
+      const recoveryBtn = document.getElementById?.('egd-recovery-open');
+      const resourceGadget = document.querySelector?.('#egd-desk-rail .egd-resource-gadget');
+      const pairs = [
+        [minimapBtn, 'minimap'],
+        [deskMenuBtn, 'desk-menu'],
+        [recoveryBtn, 'recovery'],
+        [resourceGadget, 'resources'],
+      ];
+      for (const [node, toolName] of pairs) {
+        if (!node) continue;
+        if (active) {
+          if (node.getAttribute?.(toolAttr) !== toolName) node.setAttribute?.(toolAttr, toolName);
+        } else if (node.hasAttribute?.(toolAttr)) {
+          node.removeAttribute?.(toolAttr);
+        }
+      }
+    } catch { /* display only */ }
+  }
+  function firstRunCalmSyncEmptyStates(scope = document) {
+    if (!firstRunCalmOn()) return;
+    if (typeof ShowNotTell === 'undefined' || !ShowNotTell || typeof ShowNotTell.applyCalmPlaceholderState !== 'function') return;
+    try {
+      const root = scope || document;
+      if (typeof root.querySelectorAll !== 'function') return;
+      for (const node of root.querySelectorAll('.egd-agenda-switch-empty')) {
+        ShowNotTell.applyCalmPlaceholderState(node, 'empty', 'board');
+      }
+      for (const node of root.querySelectorAll('.egd-memo-thread > .egd-memo-thread-empty')) {
+        ShowNotTell.applyCalmPlaceholderState(node, 'empty', 'memo');
+      }
+      for (const node of root.querySelectorAll('.egd-rail-search-empty, .egd-minimap-empty')) {
+        ShowNotTell.applyCalmPlaceholderState(node, 'empty', 'search');
+      }
+      for (const node of root.querySelectorAll('.egd-ontology-empty, .egd-ontology-human-empty')) {
+        ShowNotTell.applyCalmPlaceholderState(node, 'empty', 'ontology');
+      }
+      for (const node of root.querySelectorAll('.egd-ontology-loading')) {
+        ShowNotTell.applyCalmPlaceholderState(node, 'loading', 'ontology');
+      }
+      for (const node of root.querySelectorAll('.egd-ontology-error')) {
+        ShowNotTell.applyCalmPlaceholderState(node, 'error', 'ontology');
+      }
+      for (const node of root.querySelectorAll('.egd-codex-thread-empty')) {
+        ShowNotTell.applyCalmPlaceholderState(node, 'empty', 'chat');
+      }
+      for (const node of root.querySelectorAll('.egd-codex-empty-state')) {
+        const isPureEmpty = node.hasAttribute?.('data-egd-show')
+          && !node.querySelector?.('.egd-codex-auth-card, .egd-codex-empty-actions');
+        const stateKind = ShowNotTell.classifyCalmPlaceholderState(
+          isPureEmpty ? { empty: true } : { error: true },
+        );
+        ShowNotTell.applyCalmPlaceholderState(node, stateKind, 'chat');
+      }
+    } catch { /* display only */ }
+  }
+  function firstRunCalmClearEmptyStates() {
+    try {
+      if (typeof document?.querySelectorAll !== 'function') return;
+      for (const node of document.querySelectorAll('[data-egd-calm-state], [data-egd-calm-place]')) {
+        node.removeAttribute?.('data-egd-calm-state');
+        node.removeAttribute?.('data-egd-calm-place');
+      }
+    } catch { /* display only */ }
+  }
+  function firstRunCalmClearGlowTimers() {
+    for (const [node, timer] of firstRunCalmGlowTimers.entries()) {
+      try { clearTimeout(timer); } catch {}
+      try { node?.removeAttribute?.('data-egd-pd-just-unlocked'); } catch {}
+    }
+    firstRunCalmGlowTimers.clear();
+  }
+  function firstRunCalmEnsureLiveRegion() {
+    let live = document.getElementById?.(FIRST_RUN_CALM_LIVE_ID);
+    if (!live && document.documentElement?.appendChild && typeof el === 'function') {
+      live = el('div', {
+        id: FIRST_RUN_CALM_LIVE_ID,
+        class: 'egd-visually-hidden',
+        role: 'status',
+        'aria-live': 'polite',
+      });
+      document.documentElement.appendChild(live);
+    }
+    return live;
+  }
+  function firstRunCalmPulseGroupTargets(group) {
+    if (!firstRunCalmOn() || !group) return 0;
+    const pdMod = typeof progressiveDisclosureModule === 'function' ? progressiveDisclosureModule() : null;
+    const glowAttr = pdMod?.PROGRESSIVE_UNLOCK_GLOW_ATTR || 'data-egd-pd-just-unlocked';
+    const glowMs = pdMod?.PROGRESSIVE_UNLOCK_GLOW_MS || 1800;
+    const selectors = pdMod?.PROGRESSIVE_GROUP_TARGETS?.[group] || [];
+    let pulsed = 0;
+    try {
+      firstRunCalmSyncToolAttributes(true);
+      const seen = new Set();
+      for (const sel of selectors) {
+        const nodes = typeof document?.querySelectorAll === 'function' ? document.querySelectorAll(sel) : [];
+        for (const node of nodes) {
+          if (!node || seen.has(node)) continue;
+          seen.add(node);
+          const prevTimer = firstRunCalmGlowTimers.get(node);
+          if (prevTimer) clearTimeout(prevTimer);
+          node.setAttribute?.(glowAttr, group);
+          const timer = setTimeout(() => {
+            firstRunCalmGlowTimers.delete(node);
+            try { node.removeAttribute?.(glowAttr); } catch {}
+          }, glowMs);
+          firstRunCalmGlowTimers.set(node, timer);
+          pulsed += 1;
+        }
+      }
+      const copy = firstRunCalmModule()?.FIRST_RUN_CALM_ONBOARDING_COPY?.unlockLive;
+      const phrase = copy?.[group] || '';
+      if (phrase) {
+        const live = firstRunCalmEnsureLiveRegion();
+        if (live) live.textContent = phrase;
+      }
+    } catch { /* display only */ }
+    return pulsed;
+  }
+  function firstRunCalmSeedDisclosure(disclosure) {
+    if (!firstRunCalmOn() || !disclosure) return;
+    firstRunCalmLastDisclosure = { ...disclosure };
+  }
+  function firstRunCalmOnDisclosureChange(prevDisclosure, nextDisclosure, signal = null) {
+    if (!firstRunCalmOn() || !nextDisclosure) return [];
+    const pdMod = typeof progressiveDisclosureModule === 'function' ? progressiveDisclosureModule() : null;
+    if (!pdMod || typeof pdMod.diffNewlyUnlockedGroups !== 'function') return [];
+    const baseline = prevDisclosure || firstRunCalmLastDisclosure;
+    const unlocked = pdMod.diffNewlyUnlockedGroups(baseline, nextDisclosure, {
+      allowExpandedAll: false,
+    });
+    firstRunCalmLastDisclosure = { ...nextDisclosure };
+    if (signal === 'toggle_expanded' || signal === 'set_expanded') return [];
+    for (const group of unlocked) firstRunCalmPulseGroupTargets(group);
+    return unlocked;
+  }
+  function firstRunCalmUnlockToolAction(toolId) {
+    if (!firstRunCalmOn()) return null;
+    const pdMod = typeof progressiveDisclosureModule === 'function' ? progressiveDisclosureModule() : null;
+    if (!pdMod || typeof pdMod.disclosureSignalForToolAction !== 'function') return null;
+    const mapping = pdMod.disclosureSignalForToolAction(toolId);
+    if (!mapping) return null;
+    let disclosure = null;
+    if (typeof progressiveDisclosureOnSignal === 'function' && typeof progressiveDisclosureOn === 'function' && progressiveDisclosureOn()) {
+      disclosure = progressiveDisclosureOnSignal(mapping.signal, mapping.payload);
+    } else {
+      firstRunCalmPulseGroupTargets(mapping.group);
+    }
+    return { group: mapping.group, signal: mapping.signal, disclosure };
+  }
+  function firstRunCalmRunToolCommand(toolId) {
+    firstRunCalmUnlockToolAction(toolId);
+    try {
+      if (toolId === 'terminal' && typeof spawnTerminalCard === 'function') return spawnTerminalCard({ idle: true });
+      if (toolId === 'ide' && typeof openIdeFromUserAction === 'function') return openIdeFromUserAction();
+      if (toolId === 'minimap' && typeof toggleDeskMinimap === 'function') return toggleDeskMinimap();
+      if (toolId === 'ontology' && typeof spawnOntologyMapCard === 'function') return spawnOntologyMapCard();
+      if (toolId === 'recovery' && typeof openDeskRecoveryEntry === 'function') return openDeskRecoveryEntry();
+      if (toolId === 'desk-menu' && typeof toggleDeskMenu === 'function') {
+        const anchor = document.getElementById?.('egd-desk-menu-open');
+        if (anchor) return toggleDeskMenu(anchor);
+      }
+      if (toolId === 'debug') {
+        const debugBtn = document.querySelector?.('.egd-ontology-human-debug-btn');
+        if (debugBtn && typeof debugBtn.click === 'function') { debugBtn.click(); return debugBtn; }
+        if (typeof openDeskRecoveryEntry === 'function') return openDeskRecoveryEntry();
+      }
+      if (toolId === 'settings' && typeof spawnSettingsCard === 'function') return spawnSettingsCard();
+    } catch { /* tool launch best effort */ }
+    return null;
+  }
+  function firstRunCalmSearchToolRows(query) {
+    if (!firstRunCalmOn()) return [];
+    const mod = firstRunCalmModule();
+    if (!mod || typeof mod.matchCalmSearchToolCommands !== 'function') return [];
+    return mod.matchCalmSearchToolCommands(query).map(cmd => ({
+      ...cmd,
+      execute: () => firstRunCalmRunToolCommand(cmd.id),
+    }));
+  }
+  function firstRunCalmOnRailSearchExecuted(result) {
+    if (!firstRunCalmOn() || !result) return null;
+    if (result.type === 'tool' && result.id) return firstRunCalmUnlockToolAction(result.id);
+    if (result.type === 'card' && typeof result.key === 'string' && result.key.startsWith('card:')) {
+      const card = document.getElementById?.(result.key.slice(5));
+      if (card?.classList?.contains?.('egd-terminal-card')) return firstRunCalmUnlockToolAction('terminal');
+      if (card?.classList?.contains?.('egd-ontology-card')) return firstRunCalmUnlockToolAction('ontology');
+    }
+    return null;
+  }
+  function firstRunCalmMarkEngineChip(chip, thread, codex) {
+    if (!firstRunCalmOn() || !chip) return chip;
+    const pdMod = typeof progressiveDisclosureModule === 'function' ? progressiveDisclosureModule() : null;
+    if (!pdMod || typeof pdMod.evaluateP7FactExceptions !== 'function') return chip;
+    try {
+      const ctx = codex || state.codex;
+      const readiness = typeof ChatState !== 'undefined' && typeof ChatState?.chatThreadReadiness === 'function'
+        ? ChatState.chatThreadReadiness(thread, ctx)
+        : null;
+      const chipEngineId = chip.dataset?.engine || chip.getAttribute?.('data-engine') || null;
+      const facts = pdMod.evaluateP7FactExceptions({ thread, codex: ctx, readiness, chipEngineId });
+      const factAttr = pdMod.PROGRESSIVE_P7_FACT_ATTR || 'data-egd-p7-fact';
+      if (facts.engineChipExempt) {
+        chip.setAttribute?.('data-egd-engine-error', 'true');
+        chip.setAttribute?.(factAttr, 'true');
+      } else {
+        if (chip.hasAttribute?.(factAttr)) chip.removeAttribute?.(factAttr);
+      }
+    } catch { /* display only */ }
+    return chip;
+  }
+  function firstRunCalmSyncRecoveryFact(recordCount = null) {
+    if (!firstRunCalmOn()) return false;
+    const pdMod = typeof progressiveDisclosureModule === 'function' ? progressiveDisclosureModule() : null;
+    if (!pdMod || typeof pdMod.evaluateP7FactExceptions !== 'function') return false;
+    try {
+      const opener = document.getElementById?.('egd-recovery-open');
+      if (!opener) return false;
+      let count = Number.isFinite(recordCount) ? recordCount : null;
+      if (count == null && typeof recoveryStore === 'function') {
+        try { count = recoveryStore().list().length; } catch { count = 0; }
+      }
+      const facts = pdMod.evaluateP7FactExceptions({
+        recoveryRecordCount: count || 0,
+        recoveryProtected: Boolean(state.surface?.recoveryProtected),
+        recoveryBackupKey: state.surface?.recoveryBackupKey || null,
+        recoveryAcknowledged: Boolean(state.surface?.recoveryAcknowledged),
+      });
+      const factAttr = pdMod.PROGRESSIVE_P7_FACT_ATTR || 'data-egd-p7-fact';
+      if (facts.recoveryExempt) {
+        opener.setAttribute?.('data-egd-attention', 'true');
+        opener.setAttribute?.(factAttr, 'true');
+      } else {
+        if (opener.hasAttribute?.(factAttr)) opener.removeAttribute?.(factAttr);
+      }
+      return facts.recoveryExempt;
+    } catch {
+      return false;
+    }
+  }
+  function firstRunCalmSyncP7Facts(bridgeState) {
+    if (!firstRunCalmOn()) return;
+    firstRunCalmSyncRecoveryFact();
+    try {
+      const pdMod = typeof progressiveDisclosureModule === 'function' ? progressiveDisclosureModule() : null;
+      const factAttr = pdMod?.PROGRESSIVE_P7_FACT_ATTR || 'data-egd-p7-fact';
+      const notice = document.getElementById?.('egd-first-entry-notice');
+      if (notice) notice.setAttribute?.(factAttr, 'true');
+      const chips = typeof document?.querySelectorAll === 'function' ? document.querySelectorAll('.egd-codex-engine-chip') : [];
+      const ctx = { ...(state.codex || {}), ...(bridgeState || {}) };
+      const activeThread = (ctx.threads || []).find(t => t && t.id === ctx.activeThreadId) || null;
+      for (const chip of chips) firstRunCalmMarkEngineChip(chip, activeThread, ctx);
+    } catch { /* display only */ }
+  }
+  function firstRunCalmOnKeydown(ev) {
+    if (!firstRunCalmOn()) return;
+    const pdMod = typeof progressiveDisclosureModule === 'function' ? progressiveDisclosureModule() : null;
+    if (!pdMod || typeof pdMod.shortcutToolActionFromKeyEvent !== 'function') return;
+    const toolId = pdMod.shortcutToolActionFromKeyEvent(ev, {
+      isEditable: firstRunCalmIsEditableTarget(ev?.target),
+    });
+    if (!toolId) return;
+    ev.preventDefault?.();
+    ev.stopPropagation?.();
+    firstRunCalmRunToolCommand(toolId);
+  }
+  function firstRunCalmSyncListeners(active) {
+    if (typeof window === 'undefined' || typeof window?.addEventListener !== 'function') return;
+    if (active && !firstRunCalmKeyListenerBound) {
+      window.addEventListener('keydown', firstRunCalmOnKeydown, true);
+      firstRunCalmKeyListenerBound = true;
+      if (!firstRunCalmUnloadBound) {
+        window.addEventListener('unload', firstRunCalmOnUnload, { once: true });
+        firstRunCalmUnloadBound = true;
+      }
+    } else if (!active && firstRunCalmKeyListenerBound) {
+      window.removeEventListener?.('keydown', firstRunCalmOnKeydown, true);
+      firstRunCalmKeyListenerBound = false;
+      if (firstRunCalmUnloadBound) {
+        window.removeEventListener?.('unload', firstRunCalmOnUnload);
+        firstRunCalmUnloadBound = false;
+      }
+    }
+  }
+  function firstRunCalmTeardown() {
+    firstRunCalmSyncListeners(false);
+    firstRunCalmClearGlowTimers();
+    firstRunCalmLastDisclosure = null;
+    firstRunCalmSyncToolAttributes(false);
+    firstRunCalmClearEmptyStates();
+    try {
+      const root = document.documentElement;
+      root?.classList?.remove?.(FIRST_RUN_CALM_ROOT_CLASS);
+      if (root?.hasAttribute?.(FIRST_RUN_CALM_ATTR)) root.removeAttribute(FIRST_RUN_CALM_ATTR);
+      document.getElementById?.(FIRST_RUN_CALM_LIVE_ID)?.remove?.();
+      if (typeof document?.querySelectorAll === 'function') {
+        for (const node of document.querySelectorAll('[data-egd-p7-fact]')) {
+          node.removeAttribute?.('data-egd-p7-fact');
+        }
+      }
+    } catch { /* display only */ }
+  }
+  function firstRunCalmOnUnload() {
+    firstRunCalmUnloadBound = false;
+    firstRunCalmTeardown();
+  }
+  function bridgeFirstRunCalmOnboardingField(bridgeState) {
+    const on = firstRunCalmEnabled(bridgeState);
+    firstRunCalmCap = on;
+    const active = firstRunCalmOn();
+    if (active) {
+      try {
+        const root = document.documentElement;
+        root?.classList?.add?.(FIRST_RUN_CALM_ROOT_CLASS);
+        root?.setAttribute?.(FIRST_RUN_CALM_ATTR, 'on');
+      } catch { /* display only */ }
+      firstRunCalmSyncListeners(true);
+      firstRunCalmSyncToolAttributes(true);
+      firstRunCalmSyncEmptyStates();
+      firstRunCalmSyncP7Facts(bridgeState);
+    } else if (document.documentElement?.classList?.contains?.(FIRST_RUN_CALM_ROOT_CLASS)
+        || document.documentElement?.hasAttribute?.(FIRST_RUN_CALM_ATTR)
+        || firstRunCalmKeyListenerBound
+        || firstRunCalmGlowTimers.size > 0) {
+      firstRunCalmTeardown();
+    }
+    return on || state.codex?.firstRunCalmOnboardingUi !== undefined ? { firstRunCalmOnboardingUi: on } : {};
+  }
+  // EGD-DESIGN-V9-FIRSTRUNCALMONBOARDING-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -22150,6 +22553,7 @@
           },
         }, el('span', { class: 'egd-codex-engine-chip-text' }, thread.type === 'dm' ? 'AI 설정' : view.text), deskIcon('chevron', 'egd-codex-engine-chip-icon'));
         if (typeof progressiveDisclosureMarkEngineChip === 'function') progressiveDisclosureMarkEngineChip(engineChip, thread, codex); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
+        if (typeof firstRunCalmMarkEngineChip === 'function') firstRunCalmMarkEngineChip(engineChip, thread, codex); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
         return typeof talkFxPaint === 'function' ? talkFxPaint(engineChip, `settings/${thread.id}`) : engineChip; // V9-TALKFX: marked once after a talk-made change (look on only)
       };
       // Round k (L77, flag EGDESK_BOARD_THREAD_BIND): the Board a Board Thread is bound to, in its head and in the room list.
@@ -25646,6 +26050,7 @@
           ...(typeof bridgeStateTokenUnificationField === 'function' ? bridgeStateTokenUnificationField(bridgeState) : {}), // EGDESK_STATE_TOKEN_UNIFICATION (default off): no key
           ...(typeof bridgeCanvasAnswerBriefingField === 'function' ? bridgeCanvasAnswerBriefingField(bridgeState) : {}), // EGDESK_CANVAS_ANSWER_BRIEFING (default off): no key
           ...(typeof bridgeUnifiedDebugDrawerField === 'function' ? bridgeUnifiedDebugDrawerField(bridgeState) : {}), // EGDESK_UNIFIED_DEBUG_DRAWER (default off): no key
+          ...(typeof bridgeFirstRunCalmOnboardingField === 'function' ? bridgeFirstRunCalmOnboardingField(bridgeState) : {}), // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -28227,6 +28632,7 @@
           ...(typeof bridgeStateTokenUnificationField === 'function' ? bridgeStateTokenUnificationField(bridgeState) : {}), // EGDESK_STATE_TOKEN_UNIFICATION (default off): no key
           ...(typeof bridgeCanvasAnswerBriefingField === 'function' ? bridgeCanvasAnswerBriefingField(bridgeState) : {}), // EGDESK_CANVAS_ANSWER_BRIEFING (default off): no key
           ...(typeof bridgeUnifiedDebugDrawerField === 'function' ? bridgeUnifiedDebugDrawerField(bridgeState) : {}), // EGDESK_UNIFIED_DEBUG_DRAWER (default off): no key
+          ...(typeof bridgeFirstRunCalmOnboardingField === 'function' ? bridgeFirstRunCalmOnboardingField(bridgeState) : {}), // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -41798,6 +42204,7 @@
     document.documentElement.appendChild(menu);
     anchor.setAttribute('aria-expanded', 'true');
     deskMenu = menu;
+    if (typeof firstRunCalmUnlockToolAction === 'function') firstRunCalmUnlockToolAction('desk-menu'); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
     items[0].focus();
     return menu;
   }
@@ -42120,10 +42527,12 @@
     try { records = recoveryStore().list().length; } catch { records = 0; }
     opener.hidden = records === 0 && !deskStoreSync().status().ready;
     if (typeof progressiveDisclosureSyncRecoveryAttention === 'function') progressiveDisclosureSyncRecoveryAttention(records); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
+    if (typeof firstRunCalmSyncRecoveryFact === 'function') firstRunCalmSyncRecoveryFact(records); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
   }
 
   // The rail '복구 기록': the store's list when it is ready, otherwise the earlier notice.
   function openDeskRecoveryEntry() {
+    if (typeof firstRunCalmUnlockToolAction === 'function') firstRunCalmUnlockToolAction('recovery'); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
     if (deskStoreSync().status().ready) return openDeskHistoryPanel();
     renderDeskRecoveryNotice(true);
     return null;
@@ -42353,6 +42762,7 @@
     const opener = document.getElementById('egd-recovery-open');
     if (opener) opener.hidden = records.length === 0 && !deskStoreSync().status().ready;
     if (typeof progressiveDisclosureSyncRecoveryAttention === 'function') progressiveDisclosureSyncRecoveryAttention(records.length); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
+    if (typeof firstRunCalmSyncRecoveryFact === 'function') firstRunCalmSyncRecoveryFact(records.length); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
     document.getElementById('egd-desk-recovery')?.remove();
     if (!force && (!state.surface.recoveryBackupKey && !state.surface.recoveryProtected || state.surface.recoveryAcknowledged)) return;
     const key = state.surface.recoveryBackupKey || records[0]?.key || null;
@@ -42398,6 +42808,7 @@
     if (saved) document.getElementById('egd-desk-recovery')?.remove();
     else { state.surface.recoveryAcknowledged = false; boardNotice('현재 작업을 저장하지 못했습니다. 다시 시도해 주세요.'); }
     if (typeof progressiveDisclosureSyncRecoveryAttention === 'function') progressiveDisclosureSyncRecoveryAttention(); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
+    if (typeof firstRunCalmSyncRecoveryFact === 'function') firstRunCalmSyncRecoveryFact(); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
     return saved;
   }
 

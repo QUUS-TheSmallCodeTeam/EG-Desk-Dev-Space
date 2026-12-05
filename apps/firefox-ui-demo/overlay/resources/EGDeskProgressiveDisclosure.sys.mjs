@@ -283,21 +283,30 @@ const ENGINE_ERROR_STATUSES = new Set([
   'warning',
   'warn',
   'offline',
+  'disconnected',
   'loginrequired',
   'unauthenticated',
   'signedout',
+  'authfailed',
+  'auth_failed',
+  'permissiondenied',
+  'permission_denied',
+  'forbidden',
+  'unauthorized',
   'notinstalled',
   'versionunsupported',
   'disabled',
 ]);
 
 // P7 fact guard: returns true when the room's active engine is in an error,
-// warning, disconnected, or login-required state so .egd-codex-engine-chip is
-// never hidden by Stage 0 Progressive Disclosure.
+// warning, disconnected, permission-denied, or login-required state so
+// .egd-codex-engine-chip is never hidden by Stage 0 Progressive Disclosure.
 export function isEngineChipErrorState(thread, codex = null, readiness = null, chipEngineId = null) {
-  if (readiness && typeof readiness === 'object' && readiness.ready === false) return true;
+  if (readiness && typeof readiness === 'object') {
+    if (readiness.ready === false || readiness.permissionDenied === true || readiness.disconnected === true) return true;
+  }
   const c = codex && typeof codex === 'object' ? codex : {};
-  if (Boolean(c.bridgeError)) return true;
+  if (Boolean(c.bridgeError) || c.permissionDenied === true) return true;
   const engines = Array.isArray(c.engines)
     ? c.engines
     : (c.engines && typeof c.engines === 'object' ? Object.values(c.engines) : []);
@@ -308,17 +317,23 @@ export function isEngineChipErrorState(thread, codex = null, readiness = null, c
     || 'codex';
   if (engineId === 'codex') {
     if (c.connected === false || Boolean(c.error)) return true;
-    if (c.authStatus && typeof c.authStatus === 'object' && c.authStatus.isLoggedIn === false) return true;
+    if (c.authStatus && typeof c.authStatus === 'object') {
+      if (c.authStatus.isLoggedIn === false) return true;
+      const accessState = String(c.authStatus.access?.state || '').trim().toLowerCase();
+      if (accessState && ['authfailed', 'permissiondenied', 'loginrequired'].includes(accessState)) return true;
+    }
   }
   const row = engines.find(item => item && item.id === engineId) || null;
   if (!row) return false;
-  if (row.statusReason || row.error) return true;
+  if (row.statusReason || row.error || row.permissionDenied === true || row.disconnected === true) return true;
   const status = String(row.status || '').trim().toLowerCase();
   if (status && ENGINE_ERROR_STATUSES.has(status)) return true;
   if (Array.isArray(row.profiles)) {
     const active = row.profiles.filter(p => p && p.active === true);
     if (active.some(p => p.auth && typeof p.auth === 'object'
-      && String(p.auth.status || '').trim().toLowerCase() === 'signedout')) {
+      && ['signedout', 'error', 'expired', 'permissiondenied', 'unauthorized'].includes(
+        String(p.auth.status || '').trim().toLowerCase()
+      ))) {
       return true;
     }
   }
@@ -346,4 +361,127 @@ export function countThreadsTurns(threads) {
     }
   }
   return { chatTurnCount, memoryEventCount };
+}
+
+// W12 (EGDESK_FIRST_RUN_CALM_ONBOARDING, default off): quiet one-shot milestone
+// reveal tracking, shortcut/search natural group unlock mapping, and P7 fact
+// protection helpers. Pure: no DOM access, no timers, no user-facing copy here.
+export const PROGRESSIVE_UNLOCK_GLOW_ATTR = 'data-egd-pd-just-unlocked';
+export const PROGRESSIVE_UNLOCK_GLOW_MS = 1800;
+export const PROGRESSIVE_TOOL_ATTR = 'data-egd-pd-tool';
+export const PROGRESSIVE_P7_FACT_ATTR = 'data-egd-p7-fact';
+
+export const PROGRESSIVE_GROUP_TARGETS = Object.freeze({
+  workspaceTools: Object.freeze([
+    '#egd-dock .egd-dock-btn[data-id="terminal"]',
+    '#egd-desk-rail .egd-rail-icon[data-egd-pd-tool="minimap"]',
+    '#egd-dock .egd-dock-btn[data-id="create"]',
+  ]),
+  engineControl: Object.freeze([
+    '.egd-codex-engine-chip',
+  ]),
+  ontologyMap: Object.freeze([
+    '#egd-dock .egd-dock-btn[data-id="create"]',
+    '#egd-dock-menu .egd-dock-menu-item[data-id="ontology"]',
+  ]),
+  diagnosticsDebug: Object.freeze([
+    '#egd-desk-rail .egd-resource-gadget',
+    '#egd-desk-rail #egd-desk-menu-open',
+    '#egd-desk-rail #egd-recovery-open',
+    '.egd-ontology-human-debug-btn',
+  ]),
+});
+
+// Returns only groups that transitioned from hidden (false) to visible (true).
+// Returns [] on initial/passive derivation (prevDisclosure == null) so returning
+// users never see spurious unlock flashes on startup.
+export function diffNewlyUnlockedGroups(prevDisclosure, nextDisclosure, { allowExpandedAll = false } = {}) {
+  if (!prevDisclosure || !nextDisclosure) return [];
+  if (!allowExpandedAll && nextDisclosure.expandedAll === true && prevDisclosure.expandedAll !== true) {
+    return [];
+  }
+  return PROGRESSIVE_DISCLOSURE_GROUPS.filter(
+    group => prevDisclosure[group] === false && nextDisclosure[group] === true,
+  );
+}
+
+const DRAW_TOOL_IDS = new Set(['draw', 'pencil', 'highlighter', 'line', 'arrow', 'rect', 'ellipse', 'text']);
+
+export function disclosureSignalForToolAction(toolId) {
+  const id = String(toolId || '').trim().toLowerCase();
+  if (!id) return null;
+  if (id === 'terminal' || id === 'ide' || id === 'minimap' || DRAW_TOOL_IDS.has(id)) {
+    const kind = DRAW_TOOL_IDS.has(id) ? 'draw' : id;
+    return { signal: 'card_created', payload: { kind }, group: 'workspaceTools' };
+  }
+  if (id === 'engine' || id === 'engine-chip' || id === 'engine-menu') {
+    return { signal: 'engine_opened', payload: null, group: 'engineControl' };
+  }
+  if (id === 'ontology' || id === 'memory-map') {
+    return { signal: 'ontology_opened', payload: null, group: 'ontologyMap' };
+  }
+  if (id === 'debug' || id === 'desk-menu' || id === 'recovery' || id === 'resources' || id === 'diagnostics') {
+    return { signal: 'debug_opened', payload: null, group: 'diagnosticsDebug' };
+  }
+  if (id === 'settings') {
+    return { signal: 'card_created', payload: { kind: 'settings' }, group: 'diagnosticsDebug' };
+  }
+  return null;
+}
+
+// Non-colliding direct tool shortcuts (Ctrl/Cmd+Alt+T/I/M/O/D) for natural
+// unlock when invoking hidden tools via keyboard while outside text fields.
+export function shortcutToolActionFromKeyEvent(ev, { isEditable = false } = {}) {
+  if (!ev || isEditable === true || ev.isComposing === true || ev.repeat === true) return null;
+  if (!(ev.metaKey || ev.ctrlKey) || !ev.altKey || ev.shiftKey) return null;
+  const code = String(ev.code || '');
+  const key = String(ev.key || '').toLowerCase();
+  if (code === 'KeyT' || key === 't') return 'terminal';
+  if (code === 'KeyI' || key === 'i') return 'ide';
+  if (code === 'KeyM' || key === 'm') return 'minimap';
+  if (code === 'KeyO' || key === 'o') return 'ontology';
+  if (code === 'KeyD' || key === 'd') return 'debug';
+  return null;
+}
+
+// Unified P7 fact-exception evaluator for Stage 0 protection: engine errors,
+// recovery needed, connection loss, and permission denial are never hidden.
+export function evaluateP7FactExceptions({
+  thread = null,
+  codex = null,
+  readiness = null,
+  chipEngineId = null,
+  recoveryRecordCount = 0,
+  recoveryProtected = false,
+  recoveryBackupKey = null,
+  recoveryAcknowledged = false,
+  bridgeDisconnected = false,
+  permissionDenied = false,
+} = {}) {
+  const c = codex && typeof codex === 'object' ? codex : {};
+  const engineError = isEngineChipErrorState(thread, c, readiness, chipEngineId);
+  const connectionLost = Boolean(
+    bridgeDisconnected === true
+    || c.bridgeError
+    || (c.connected === false && (!thread?.engineId || thread.engineId === 'codex')),
+  );
+  const permissionMissing = Boolean(
+    permissionDenied === true
+    || c.permissionDenied === true
+    || readiness?.permissionDenied === true
+    || String(c.authStatus?.access?.state || '').trim().toLowerCase() === 'permissiondenied',
+  );
+  const recoveryNeeded = Boolean(
+    (Number.isFinite(recoveryRecordCount) && recoveryRecordCount > 0)
+    || ((Boolean(recoveryProtected) || Boolean(recoveryBackupKey)) && recoveryAcknowledged !== true),
+  );
+  return {
+    engineError,
+    connectionLost,
+    permissionMissing,
+    recoveryNeeded,
+    engineChipExempt: engineError || connectionLost || permissionMissing,
+    recoveryExempt: recoveryNeeded,
+    anyFact: engineError || connectionLost || permissionMissing || recoveryNeeded,
+  };
 }

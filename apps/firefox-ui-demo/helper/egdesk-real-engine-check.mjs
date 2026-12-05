@@ -118,6 +118,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_STATE_TOKEN_UNIFICATION', // W9: V6 accent meaning separation, V7 5-level state hierarchy (M1-M9), and object craft polish (screen only), default off
            'EGDESK_CANVAS_ANSWER_BRIEFING', // W10: spatial answer briefing step chips and ephemeral canvas on-site annotations (screen only), default off
            'EGDESK_UNIFIED_DEBUG_DRAWER', // W11: power-user unified hidden debug drawer (ontology debug, execution context, engine/MCP/resources, recovery/bridge diagnostics; screen only), default off
+           'EGDESK_FIRST_RUN_CALM_ONBOARDING', // W12: behavior-driven first-3-minute calm onboarding (V10 empty-state shape spec, quiet milestone glow, P7 fact protection, shortcut/search unlock; screen only), default off
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)
            'EGDESK_ONTOLOGY_SEED_SCOPE', // round l (L100): first-import seed scope for the ontology store (system = no work subjects), read only at bridge start, default whole seed
            'EGDESK_MEMBRAIN_CREATE', // round l (L101): MemBrain creates subjects and snapshots from a conversation; lives in the bridge's ontology job like the flag above, default off
