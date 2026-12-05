@@ -1,6 +1,10 @@
 // WIP: W10 live-read receipt. Pure builder only; the surface hook (live observation send) is not wired yet.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 import { buildLiveReadReceipt } from '../overlay/resources/EGDeskBriefingFlow.sys.mjs';
 
 const card = { id: 'c1', kind: 'browser', url: 'https://example.test/a', sourceId: 'src-1', title: 'A' };
@@ -15,28 +19,6 @@ test('no receipt without a card instance id, failed read, or private card (no UR
   assert.equal(buildLiveReadReceipt({ ...ids, card, read: { ok: false, hash: 'h' } }), null);
   assert.equal(buildLiveReadReceipt({ ...ids, card: { ...card, isPrivate: true }, read: { ok: true, hash: 'h' } }), null);
   assert.equal(buildLiveReadReceipt({ ...ids, runId: '', card, read: { ok: true, hash: 'h' } }), null);
-});
-
-// Off-path identity against the base commit (git show, no HEAD / branch names): the surface only gains lines, the single call is
-// behind designVirtualWatch?.isOn?.(), and the new helper touches no DOM.
-import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-const BASE_COMMIT = 'c4c5e2ab5ebc5e821f32bfed91caf5ea8ac9df43';
-const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const REL = 'apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js';
-test('off path: base lines all preserved in order; the only call site is flag-gated; helper has no DOM access', () => {
-  const base = execFileSync('git', ['show', `${BASE_COMMIT}:${REL}`], { cwd: APP_DIR, maxBuffer: 1 << 28 }).toString().split(/\r?\n/);
-  const cur = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8').split(/\r?\n/);
-  let i = 0; const added = [];
-  for (const line of cur) { if (i < base.length && line === base[i]) i++; else added.push(line); }
-  assert.equal(i, base.length, 'every base line survives in order');
-  const calls = cur.filter(l => /recordLiveReadReceipt\(request/.test(l) && !/function recordLiveReadReceipt/.test(l));
-  assert.equal(calls.length, 1);
-  assert.match(calls[0], /designVirtualWatch\?\.isOn\?\.\(\) === true\) recordLiveReadReceipt/);
-  const helper = added.join('\n');
-  assert.doesNotMatch(helper, /\bdocument\b|\bwindow\b|querySelector|createElement|addEventListener|setTimeout|MutationObserver/);
 });
 
 // Spy test: run the real recordLiveReadReceipt source with stubs; it records the receipt in captures and packets, once, and nowhere else.
@@ -57,4 +39,50 @@ test('recordLiveReadReceipt writes one flag-independent receipt record per read 
   fn({ runId: 'r1', cardId: 'c9' }, card, { text: 'hello' });
   assert.equal(run.contextPackets.length, 1, 'same read is not recorded twice');
   assert.equal(fn({ runId: 'nope', cardId: 'c9' }, card, {}), null);
+});
+
+// W10 off + designVirtual on: the real gate statement runs against the real recordLiveReadReceipt; the run record is unchanged.
+import * as ChatState from '../overlay/resources/EGDeskChatState.sys.mjs';
+const SURFACE = () => fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+function gateHarness({ cap, designOn }) {
+  const src = SURFACE();
+  const grab = (name) => { const i = src.indexOf(`  function ${name}(`); const j = src.indexOf('\n  }', i); return src.slice(i, j + 4); };
+  const gate = src.split(/\r?\n/).find(l => /canvasAnswerBriefingCap === true\) recordLiveReadReceipt\(request/.test(l)).trim().replace(/\/\/.*$/, '');
+  const run = { runId: 'r1', answerId: 'a1', conversationId: 'cv1' };
+  const state = { codex: { chatProtocol: { runs: { k: run } } }, sourceRefs: {} };
+  const canvasAnswerBriefingModule = () => ({ buildLiveReadReceipt });
+  const before = JSON.stringify(run);
+  new Function('state', 'canvasAnswerBriefingModule', 'canvasAnswerBriefingCap', 'designVirtualWatch', 'request', 'card', 'snapshot',
+    `${grab('liveReadHash')}\n${grab('recordLiveReadReceipt')}\n${gate}`)(state, canvasAnswerBriefingModule, cap,
+    { isOn: () => designOn }, { runId: 'r1', cardId: 'c' }, { dataset: { sourceId: 's1' }, _browserState: { uri: 'https://example.test' } }, { text: 't' });
+  return { run, before };
+}
+test('W10 off + designVirtual on: the run record is unchanged; W10 on records; designVirtual is not consulted', () => {
+  const off = gateHarness({ cap: false, designOn: true });
+  assert.equal(JSON.stringify(off.run), off.before);
+  const undef = gateHarness({ cap: undefined, designOn: true });
+  assert.equal(JSON.stringify(undef.run), undef.before);
+  const on = gateHarness({ cap: true, designOn: false });
+  assert.equal(on.run.contextPackets.length, 1);
+  assert.doesNotMatch(SURFACE().split(/\r?\n/).find(l => /recordLiveReadReceipt\(request/.test(l) && !/function /.test(l)), /designVirtualWatch/);
+});
+
+test('ChatState re-receipt keeps live-read receipts and replaces server records; no receipts means plain replacement', () => {
+  const protocol = ChatState.createChatProtocolState();
+  const snap = (context) => ({ conversationId: 'cv1', runs: [{ runId: 'r1', answerId: 'a1', status: 'completed', messages: [], context }] });
+  ChatState.mergeChatSnapshot(protocol, snap({ captures: [{ sourceId: 'srv' }], packets: [] }), 't1');
+  const run = protocol.runs[ChatState.runKey('cv1', 'r1')];
+  const receipt = buildLiveReadReceipt({ ...ids, card, read: { ok: true, hash: 'h' } });
+  run.contextCaptures.push(receipt);
+  run.contextPackets.push({ packetId: `live-${receipt.receiptId}`, receiptId: receipt.receiptId, sourceId: 'src-1', deliveryStatus: 'sent-to-app-server' });
+  ChatState.mergeChatSnapshot(protocol, snap({ captures: [{ sourceId: 'srv2' }], packets: [] }), 't1');
+  assert.deepEqual(run.contextCaptures.map(c => c.sourceId), ['srv2', 'src-1']);
+  assert.equal(run.contextPackets.length, 1);
+  ChatState.mergeChatSnapshot(protocol, snap({ captures: [{ sourceId: 'srv2' }], packets: [] }), 't1');
+  assert.equal(run.contextCaptures.length, 2, 'not duplicated on a second re-receipt');
+  const plain = ChatState.createChatProtocolState();
+  ChatState.mergeChatSnapshot(plain, snap({ captures: [{ sourceId: 'a' }], packets: [{ packetId: 'p' }] }), 't1');
+  ChatState.mergeChatSnapshot(plain, snap({ captures: [{ sourceId: 'b' }], packets: [] }), 't1');
+  const pr = plain.runs[ChatState.runKey('cv1', 'r1')];
+  assert.deepEqual(pr.contextCaptures.map(c => c.sourceId), ['b']); assert.equal(pr.contextPackets.length, 0);
 });

@@ -38133,7 +38133,7 @@
         const observed = { requestId, status: 'observed', snapshot,
           navigationPolicy: browserToolNavigationPolicy(request.clientThreadId), timing: browserToolTiming({ receivedAtMs }) };
         browserToolActivityEnd(activity, observed, false);
-        if (typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true) recordLiveReadReceipt(request, card, snapshot); // EGDESK_CANVAS_ANSWER_BRIEFING (default off)
+        if (typeof canvasAnswerBriefingCap !== 'undefined' && canvasAnswerBriefingCap === true) recordLiveReadReceipt(request, card, snapshot); // EGDESK_CANVAS_ANSWER_BRIEFING (default off)
         return observed;
       }
       if (['allow-site', 'open-card', 'close-card', 'history'].includes(request.kind)) {
