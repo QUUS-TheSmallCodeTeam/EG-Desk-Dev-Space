@@ -1694,6 +1694,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_ZOOM_CONTENT_LANDMARKS === 'on' ? { zoomContentLandmarks: true } : {}),
         // S11 (EGDESK_PROGRESSIVE_DISCLOSURE, default off): progressive disclosure of advanced tools (workspace tools, engine selector, ontology map, diagnostics/debug) behind usage milestones and a minimal Dock menu escape hatch.
         ...(process.env.EGDESK_PROGRESSIVE_DISCLOSURE === 'on' ? { progressiveDisclosure: true } : {}),
+        // W12 (EGDESK_FIRST_RUN_CALM_ONBOARDING, default off): behavior-driven first-3-minute calm onboarding (V10 empty-state spec, P14 empty/loading/error separation, quiet one-shot milestone glow, P7 fact protection, shortcut/search natural unlock).
+        ...(process.env.EGDESK_FIRST_RUN_CALM_ONBOARDING === 'on' ? { firstRunCalmOnboarding: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

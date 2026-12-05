@@ -113,6 +113,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_AMBIENT_DESK_CHROME', // W5: ambient 4-edge desk chrome quieting, Board popup overflow fix, left-rail clearance, M1-M9 state hierarchy and dark-mode rings (screen only), default off
            'EGDESK_ZOOM_CONTENT_LANDMARKS', // W6: visual landmark LOD zoom-out tiles with sensitive page masking (screen only), default off
            'EGDESK_PROGRESSIVE_DISCLOSURE', // S11: progressive disclosure of advanced tools behind usage milestones and Dock menu escape hatch (screen only), default off
+           'EGDESK_FIRST_RUN_CALM_ONBOARDING', // W12: behavior-driven first-3-minute calm onboarding (V10 empty-state shape spec, quiet milestone glow, P7 fact protection, shortcut/search unlock; screen only), default off
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)
            'EGDESK_ONTOLOGY_SEED_SCOPE', // round l (L100): first-import seed scope for the ontology store (system = no work subjects), read only at bridge start, default whole seed
            'EGDESK_MEMBRAIN_CREATE', // round l (L101): MemBrain creates subjects and snapshots from a conversation; lives in the bridge's ontology job like the flag above, default off

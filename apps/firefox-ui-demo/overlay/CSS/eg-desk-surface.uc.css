@@ -14306,6 +14306,163 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 /* EGD-FLAG-END EGDESK_PROGRESSIVE_DISCLOSURE */
 
+/* EGD-FLAG-BEGIN EGDESK_FIRST_RUN_CALM_ONBOARDING */
+/* W12 (flag EGDESK_FIRST_RUN_CALM_ONBOARDING, root class egd-first-run-calm-onboarding, default off):
+   Behavior-driven first-3-minute calm onboarding:
+   (1) V10/P14/P17 shared empty-state shape + 1-line fact rhythm (Board, Memo, Search, Ontology, Chat),
+       visually and semantically distinct from loading and factual error states;
+   (2) P10 quiet one-shot milestone reveal glow (paint-only box-shadow, CLS 0px, no toast/popup,
+       static calm ring under reduced-motion);
+   (3) P7 Stage 0 fact protection and language-neutral minimap tool selector.
+   Tokens only: no color or opacity literals, no backdrop-filter, no bounce easing, no virtual look tokens. */
+:root.egd-first-run-calm-onboarding {
+  --egd-calm-dur: 1600ms;
+  --egd-calm-load-dur: 900ms;
+  --egd-calm-ease: cubic-bezier(.2, .8, .2, 1);
+  --egd-calm-outline: var(--egd-outline);
+  --egd-calm-ink: var(--egd-on-surface-variant);
+  --egd-calm-error-ink: var(--egd-danger-ink);
+  --egd-calm-error-edge: color-mix(in srgb, var(--egd-danger-ink) 40%, transparent);
+  --egd-calm-glow-ring: var(--egd-primary);
+  --egd-calm-glow-halo: color-mix(in srgb, var(--egd-primary) 18%, transparent);
+}
+
+@keyframes egd-calm-unlock-glow {
+  0%, 40% {
+    box-shadow: 0 0 0 2px var(--egd-calm-glow-ring), 0 0 0 5px var(--egd-calm-glow-halo);
+  }
+  100% {
+    box-shadow: 0 0 0 2px transparent, 0 0 0 5px transparent;
+  }
+}
+
+@keyframes egd-calm-loading-pulse {
+  0% {
+    background-position: 0 0;
+  }
+  100% {
+    background-position: 12px 0;
+  }
+}
+
+/* 1. V10 / P14 / P17 shared empty-state shape + factual single-line rhythm */
+:root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"] [data-egd-calm-state="empty"] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--egd-calm-ink);
+  text-align: center;
+}
+:root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"] [data-egd-calm-state="empty"]::before {
+  content: "";
+  display: block;
+  width: 34px;
+  height: 22px;
+  border: 1.5px dashed var(--egd-calm-outline);
+  border-radius: 6px;
+  box-sizing: border-box;
+  flex: 0 0 auto;
+}
+:root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"] [data-egd-calm-state="empty"][data-egd-calm-place="board"]::before {
+  width: 40px;
+  height: 26px;
+  border-radius: 8px;
+}
+:root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"] [data-egd-calm-state="empty"][data-egd-calm-place="memo"]::before {
+  width: 28px;
+  height: 20px;
+  border-radius: 4px;
+}
+:root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"] [data-egd-calm-state="empty"][data-egd-calm-place="search"]::before {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+}
+:root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"] [data-egd-calm-state="empty"][data-egd-calm-place="ontology"]::before {
+  width: 38px;
+  height: 20px;
+  border-radius: 999px;
+}
+:root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"] [data-egd-calm-state="empty"][data-egd-calm-place="chat"]::before {
+  width: 40px;
+  height: 26px;
+  border-radius: 12px 12px 12px 4px;
+}
+
+/* 2. P14 distinct loading state vs factual error state (errors never look empty) */
+:root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"] [data-egd-calm-state="loading"] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--egd-calm-ink);
+}
+:root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"] [data-egd-calm-state="loading"]::before {
+  content: "";
+  display: block;
+  width: 36px;
+  height: 6px;
+  background-image: radial-gradient(circle, var(--egd-calm-ink) 0 2.5px, transparent 3px);
+  background-size: 12px 6px;
+  background-repeat: repeat-x;
+  animation: egd-calm-loading-pulse var(--egd-calm-load-dur) var(--egd-calm-ease) infinite alternate;
+}
+:root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"] [data-egd-calm-state="error"] {
+  color: var(--egd-calm-error-ink);
+  border-inline-start: 2px solid var(--egd-calm-error-edge);
+  padding-inline-start: 10px;
+  font-weight: 600;
+}
+:root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"] [data-egd-calm-state="error"]::before {
+  content: none;
+}
+
+/* 3. P10 quiet one-shot milestone unlock glow (paint-only box-shadow, CLS 0px) */
+:root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"] [data-egd-pd-just-unlocked] {
+  box-shadow: 0 0 0 2px var(--egd-calm-glow-ring), 0 0 0 5px var(--egd-calm-glow-halo);
+  animation: egd-calm-unlock-glow var(--egd-calm-dur) var(--egd-calm-ease) 1 both;
+}
+
+/* 4. P7 Stage 0 fact protection + language-neutral minimap selector */
+:root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"].egd-progressive-disclosure[data-egd-pd="on"][data-egd-pd-workspace="0"] #egd-desk-rail .egd-rail-icon[data-egd-pd-tool="minimap"]:not([data-egd-p7-fact="true"]) {
+  display: none;
+}
+:root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"].egd-progressive-disclosure[data-egd-pd="on"] [data-egd-p7-fact="true"] {
+  display: inline-flex;
+}
+
+/* 5. Accessibility: high-contrast, forced-colors, and reduced-motion pair */
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-first-run-calm-onboarding {
+    --egd-calm-outline: var(--egd-outline);
+    --egd-calm-ink: var(--egd-on-surface);
+    --egd-calm-error-edge: var(--egd-danger-ink);
+    --egd-calm-glow-halo: transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"] [data-egd-pd-just-unlocked] {
+    animation: none;
+    transition: none;
+    box-shadow: 0 0 0 2px var(--egd-calm-glow-ring);
+  }
+  :root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"] [data-egd-calm-state="loading"]::before {
+    animation: none;
+  }
+}
+:root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"][data-egd-motion="reduce"] [data-egd-pd-just-unlocked] {
+  animation: none;
+  transition: none;
+  box-shadow: 0 0 0 2px var(--egd-calm-glow-ring);
+}
+:root.egd-first-run-calm-onboarding[data-egd-calm-onboarding="on"][data-egd-motion="reduce"] [data-egd-calm-state="loading"]::before {
+  animation: none;
+}
+/* EGD-FLAG-END EGDESK_FIRST_RUN_CALM_ONBOARDING */
+
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
    over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is

@@ -41,3 +41,69 @@ export function applyShow(node, want) {
     return false;
   } catch { return false; }
 }
+
+// W12 (EGDESK_FIRST_RUN_CALM_ONBOARDING, default off): V10/P14 calm placeholder
+// classification and shared shape spec for Board, Memo, Search, Ontology, and Chat.
+// Pure: no copy, no timers, no DOM lookups; facts and errors never collapse into empty.
+export const CALM_STATE_ATTR = 'data-egd-calm-state';
+export const CALM_PLACE_ATTR = 'data-egd-calm-place';
+export const CALM_EMPTY_PLACES = Object.freeze(['board', 'memo', 'search', 'ontology', 'chat']);
+export const CALM_PLACEHOLDER_STATES = Object.freeze(['empty', 'loading', 'error']);
+
+export const CALM_EMPTY_SPEC = Object.freeze([
+  Object.freeze({ place: 'board', shape: 'frame', selector: '.egd-agenda-switch-empty' }),
+  Object.freeze({ place: 'memo', shape: 'note', selector: '.egd-memo-thread > .egd-memo-thread-empty' }),
+  Object.freeze({ place: 'search', shape: 'lens', selector: '.egd-rail-search-empty, .egd-minimap-empty' }),
+  Object.freeze({ place: 'ontology', shape: 'nodes', selector: '.egd-ontology-empty, .egd-ontology-human-empty' }),
+  Object.freeze({ place: 'chat', shape: 'bubble', selector: '.egd-codex-empty-state[data-egd-calm-state="empty"], .egd-codex-thread-empty' }),
+]);
+
+export function calmEmptyShapeFor(place) {
+  const row = CALM_EMPTY_SPEC.find(item => item.place === place);
+  return row ? row.shape : 'frame';
+}
+
+export function classifyCalmPlaceholderState({
+  loading = false,
+  connecting = false,
+  error = false,
+  failed = false,
+  unavailable = false,
+  disconnected = false,
+  permissionDenied = false,
+  authNeeded = false,
+  needsLogin = false,
+  bindingBlocked = false,
+  projectBlock = false,
+  empty = false,
+} = {}) {
+  // P7 & P14: factual failure, disconnect, auth, or permission issues are never shown as empty.
+  if (error || failed || unavailable || disconnected || permissionDenied
+      || authNeeded || needsLogin || bindingBlocked || projectBlock) {
+    return 'error';
+  }
+  if (loading === true || connecting === true) return 'loading';
+  if (empty === true) return 'empty';
+  return 'content';
+}
+
+export function applyCalmPlaceholderState(node, stateKind, place = null) {
+  try {
+    if (!node || typeof node.getAttribute !== 'function') return '';
+    const wantState = CALM_PLACEHOLDER_STATES.includes(stateKind) ? stateKind : '';
+    const hasState = node.getAttribute(CALM_STATE_ATTR) || '';
+    if (wantState) {
+      if (hasState !== wantState) node.setAttribute(CALM_STATE_ATTR, wantState);
+    } else if (hasState) {
+      node.removeAttribute(CALM_STATE_ATTR);
+    }
+    const wantPlace = wantState && CALM_EMPTY_PLACES.includes(place) ? place : '';
+    const hasPlace = node.getAttribute(CALM_PLACE_ATTR) || '';
+    if (wantPlace) {
+      if (hasPlace !== wantPlace) node.setAttribute(CALM_PLACE_ATTR, wantPlace);
+    } else if (hasPlace) {
+      node.removeAttribute(CALM_PLACE_ATTR);
+    }
+    return wantState;
+  } catch { return ''; }
+}
