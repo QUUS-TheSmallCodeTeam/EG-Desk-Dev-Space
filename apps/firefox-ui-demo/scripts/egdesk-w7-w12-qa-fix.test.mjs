@@ -30,7 +30,7 @@ const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const SEED = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'overlay/resources/ontology/graph.json'), 'utf8'));
 
 const BASE_COMMIT = 'c2705d675139eb785d5b3c68ff0b3a391e8979a3';
-const CANDIDATE_COMMIT = '1f610b86cb36ec045a1ba9ac432dc494a46f2098';
+const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
 const cssSrc = readApp('overlay/CSS/eg-desk-surface.uc.css');
@@ -771,6 +771,192 @@ test('W7: deleted-source notice ("출처가 지워졌음") renders once (not dup
 });
 
 // ============================================================================
+// 6b. W7 receipt polish (EGDESK_ONTOLOGY_WORLD_LOOP): no internal type names ("Card" etc.)
+// ============================================================================
+test('W7 receipt polish: prioritizes human memory labels and forbids internal type name fallback (e.g. "Card")', () => {
+  // 1. Internal schema/type items before real human memory -> picks human memory name, never "Card"
+  const mixedRun = {
+    activities: [{
+      kind: 'decisionContext',
+      detail: {
+        attached: true,
+        items: [
+          { id: 'ontology:egdesk.card', title: 'Card', source: 'ontology/concepts/egdesk-card.md' },
+          { id: 'ontology:egdesk.desk', title: 'Desk', source: 'ontology/concepts/egdesk-desk.md' },
+          { id: 'ontology:egdesk.agenda', title: 'Board', source: 'ontology/concepts/egdesk-agenda.md' },
+          { id: 'ontology:fact-orion-1', title: '오리온-QA 테스트 노트북', source: 'ontology/facts/fact-orion-1.md' },
+          { id: 'ontology:projection.desktop_runtime.space.desktop_plane', title: 'Projection Desktop Runtime Space Desktop Plane' },
+          { id: 'ontology:facet.action', title: 'Action Facet' },
+          { id: 'ontology:fact-server-ram', title: '회사 서버 RAM 128GB', source: 'ontology/facts/fact-server-ram.md' },
+        ],
+      },
+    }],
+  };
+  const mixed = MapV2.buildUsedMemoryReceipt(mixedRun);
+  assert.ok(mixed);
+  assert.equal(mixed.text, '이 답에 쓰인 기억 · 오리온-QA 테스트 노트북 외 6건');
+  assert.doesNotMatch(mixed.text, /\b(Card|Desk|Board|Projection|Facet)\b/i);
+  assert.doesNotMatch(mixed.detail, /\b(Card|Desk|Board|Projection|Facet)\b/i);
+  assert.equal(mixed.primaryTarget.conceptId, 'fact-orion-1', 'primaryTarget prefers real memory over internal meta node');
+
+  // 2. Item with internal type title ("Card"/"Fact") falls through to human subjectLabel/summary
+  const enrichedRun = {
+    activities: [{
+      kind: 'decisionContext',
+      detail: {
+        attached: true,
+        items: [
+          { id: 'ontology:fact-sub-1', title: 'Card', subjectLabel: '오리온-QA', source: 'ontology/facts/fact-sub-1.md' },
+          { id: 'ontology:fact-sum-2', title: 'Fact', summary: '맥북 메모리 64GB 증설', source: 'ontology/facts/fact-sum-2.md' },
+        ],
+      },
+    }],
+  };
+  const enriched = MapV2.buildUsedMemoryReceipt(enrichedRun);
+  assert.ok(enriched);
+  assert.equal(enriched.text, '이 답에 쓰인 기억 · 오리온-QA 외 1건');
+  assert.match(enriched.detail, /오리온-QA/);
+  assert.match(enriched.detail, /맥북 메모리 64GB 증설/);
+  assert.doesNotMatch(enriched.detail, /\b(Card|Fact)\b/i);
+
+  // 3. All internal type names -> count-only fallback ("이 답에 쓰인 기억 · 7건"), NEVER "Card 외 6건"
+  const internalOnlyRun = {
+    activities: [{
+      kind: 'decisionContext',
+      detail: {
+        attached: true,
+        items: [
+          { id: 'ontology:egdesk.card', title: 'Card' },
+          { id: 'ontology:egdesk.desk', title: 'Desk' },
+          { id: 'ontology:egdesk.agenda', title: 'Board' },
+          { id: 'ontology:n1', title: 'Fact' },
+          { id: 'ontology:n2', title: 'Node' },
+          { id: 'ontology:n3', title: 'Entity' },
+          { id: 'ontology-snapshot:s1', title: 'Snapshot' },
+        ],
+      },
+    }],
+  };
+  const countOnly = MapV2.buildUsedMemoryReceipt(internalOnlyRun);
+  assert.ok(countOnly);
+  assert.equal(countOnly.text, '이 답에 쓰인 기억 · 7건');
+  assert.equal(countOnly.detail, '이 답에 쓰인 기억 · 7건');
+  assert.doesNotMatch(countOnly.text, /\b(Card|Desk|Board|Fact|Node|Entity|Snapshot)\b/i);
+
+  // 4. Optional live graph lookup resolves human name when item only carries internal/bare title
+  const bareRun = {
+    activities: [{
+      kind: 'decisionContext',
+      detail: {
+        attached: true,
+        items: [{ id: 'ontology:fact-live-1', title: 'Fact', source: 'ontology/facts/fact-live-1.md' }],
+      },
+    }],
+  };
+  const liveGraph = {
+    nodes: [
+      { id: 'orion-qa', type: 'world_subject', label: '오리온-QA' },
+      { id: 'fact-live-1', type: 'fact', subjectId: 'orion-qa', attribute: '색상', value: '실버' },
+    ],
+    snapshots: [],
+  };
+  const resolved = MapV2.buildUsedMemoryReceipt(bareRun, { graph: liveGraph });
+  assert.ok(resolved);
+  assert.equal(resolved.text, '이 답에 쓰인 기억 · 색상: 실버');
+});
+
+// ============================================================================
+// 6c. W7 composer handoff polish: consecutive [대화로 고치기]/[이건 기억하지 마] replace auto-draft, preserve user typing
+// ============================================================================
+test('W7 composer handoff: consecutive correct/forbid clicks replace previous auto-inserted W7 draft while preserving user-typed text', () => {
+  const correctPrompt = '"오리온-QA"의 기억("색상은 실버야.")을 고칠게: ';
+  const forbidPrompt = '"오리온-QA"의 기억("색상은 실버야.")은 앞으로 기억하지 마.';
+  const otherPrompt = '"회사 서버"의 기억("RAM 128GB")을 고칠게: ';
+
+  // Pure helper checks
+  assert.equal(
+    MapV2.mergeMemoryTalkDraft({ currentDraft: correctPrompt.trim(), previousAutoPrompt: correctPrompt.trim(), nextPrompt: forbidPrompt }),
+    forbidPrompt,
+  );
+  assert.equal(
+    MapV2.mergeMemoryTalkDraft({
+      currentDraft: `참고 메모입니다.\n${correctPrompt.trim()}`,
+      previousAutoPrompt: correctPrompt.trim(),
+      nextPrompt: forbidPrompt,
+    }),
+    `참고 메모입니다.\n${forbidPrompt}`,
+  );
+  assert.equal(
+    MapV2.mergeMemoryTalkDraft({
+      currentDraft: `${correctPrompt.trim()} 실제로는 블랙이야`,
+      previousAutoPrompt: correctPrompt.trim(),
+      nextPrompt: forbidPrompt,
+    }),
+    `실제로는 블랙이야\n${forbidPrompt}`,
+  );
+
+  // Surface runtime checks (including consecutive clicks, user-typed preservation, and re-mounted input node)
+  const w7Block = extractJsSection(jsSrc, 'ONTOWORLDLOOP');
+  const root = makeNode('html');
+  root.isConnected = true;
+  let composer = makeNode('textarea', { class: 'egd-codex-input', data: { threadId: 'th-w7' } });
+  root.appendChild(composer);
+
+  const state = {
+    codex: {
+      ontologyWorldLoopUi: true,
+      activeThreadId: 'th-w7',
+      threads: [{ id: 'th-w7', conversationId: 'conv-w7', title: 'QA 방' }],
+    },
+  };
+  const doc = {
+    documentElement: root,
+    querySelectorAll: sel => root.querySelectorAll(sel),
+    querySelector: sel => root.querySelector(sel),
+  };
+  const api = new Function(
+    'state', 'designVirtualWatch', 'window', 'document', 'el', 'Event', 'ontologyMapV2Module',
+    `${w7Block}\nreturn { ontologyWorldLoopComposeTalk };`
+  )(
+    state,
+    { isOn: () => true },
+    { setTimeout: fn => fn() },
+    doc,
+    (tag, props, ...c) => makeNode(tag, props, ...c),
+    function FakeEvent(type, opts) { this.type = type; Object.assign(this, opts); },
+    () => MapV2,
+  );
+
+  // 1. Empty composer -> [대화로 고치기] then [이건 기억하지 마] -> replaces cleanly (zero accumulation)
+  assert.equal(api.ontologyWorldLoopComposeTalk({ action: 'correct', promptText: correctPrompt, conversationId: 'conv-w7', itemKey: 'fact:f1' }), true);
+  assert.equal(composer.value, correctPrompt.trim());
+  assert.equal(api.ontologyWorldLoopComposeTalk({ action: 'forbid', promptText: forbidPrompt, conversationId: 'conv-w7', itemKey: 'fact:f1' }), true);
+  assert.equal(composer.value, forbidPrompt, 'second W7 click replaces first auto-inserted W7 prompt');
+  assert.equal(composer.value.includes('을 고칠게:'), false, 'previous correct prompt must not remain');
+
+  // 2. Click another fact's [대화로 고치기] -> replaces previous forbid prompt
+  assert.equal(api.ontologyWorldLoopComposeTalk({ action: 'correct', promptText: otherPrompt, conversationId: 'conv-w7', itemKey: 'fact:f2' }), true);
+  assert.equal(composer.value, otherPrompt.trim());
+  assert.equal(composer.value.includes('기억하지 마'), false);
+
+  // 3. Re-mounted input node for same thread still replaces previous auto-inserted prompt
+  const oldVal = composer.value;
+  composer.remove();
+  composer = makeNode('textarea', { class: 'egd-codex-input', value: oldVal, data: { threadId: 'th-w7' } });
+  root.appendChild(composer);
+  assert.equal(api.ontologyWorldLoopComposeTalk({ action: 'forbid', promptText: forbidPrompt, conversationId: 'conv-w7', itemKey: 'fact:f1' }), true);
+  assert.equal(composer.value, forbidPrompt, 're-mounted input replaces prior W7 prompt via thread tracking');
+
+  // 4. User manually typed text BEFORE W7 clicks -> manual text preserved across consecutive clicks
+  composer.value = '내가 직접 적은 안내 문장';
+  assert.equal(api.ontologyWorldLoopComposeTalk({ action: 'correct', promptText: correctPrompt, conversationId: 'conv-w7', itemKey: 'fact:f1' }), true);
+  assert.equal(composer.value, `내가 직접 적은 안내 문장\n${correctPrompt.trim()}`);
+  assert.equal(api.ontologyWorldLoopComposeTalk({ action: 'forbid', promptText: forbidPrompt, conversationId: 'conv-w7', itemKey: 'fact:f1' }), true);
+  assert.equal(composer.value, `내가 직접 적은 안내 문장\n${forbidPrompt}`, 'manual text preserved while W7 prompt replaced');
+  assert.equal(composer.value.includes('을 고칠게:'), false);
+});
+
+// ============================================================================
 // 7. Static hook scope & off-path byte-identity proof via git show (EGUARD-safe)
 // ============================================================================
 function isGuardError(err) {
@@ -828,14 +1014,15 @@ test('W7-W12-qa-fix hook scope & no-new-flags off-path byte-identity (git show B
     'CSS outside W10 & W11 flag blocks is byte-identical to B',
   );
 
-  // 2. eg-desk-surface.uc.js outside W8 & W10 flag blocks matches B byte-for-byte
+  // 2. eg-desk-surface.uc.js outside W7, W8 & W10 flag blocks matches B byte-for-byte
   const stripJsFlags = s => s
+    .replace(/\/\/ EGD-DESIGN-V9-ONTOWORLDLOOP-JS-BEGIN[\s\S]*?\/\/ EGD-DESIGN-V9-ONTOWORLDLOOP-JS-END/g, '')
     .replace(/\/\/ EGD-DESIGN-V9-PLACEONTOLOGY-JS-BEGIN[\s\S]*?\/\/ EGD-DESIGN-V9-PLACEONTOLOGY-JS-END/g, '')
     .replace(/\/\/ EGD-DESIGN-V9-CANVASBRIEFING-JS-BEGIN[\s\S]*?\/\/ EGD-DESIGN-V9-CANVASBRIEFING-JS-END/g, '');
   assert.equal(
     stripJsFlags(gitShow(CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js')),
     stripJsFlags(gitShow(BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js')),
-    'JS outside W8 & W10 flag blocks is byte-identical to B',
+    'JS outside W7, W8 & W10 flag blocks is byte-identical to B',
   );
 
   // 3. EGDeskOntologyMapV2.sys.mjs outside EGDESK_ONTOLOGY_WORLD_LOOP block matches B byte-for-byte
