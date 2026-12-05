@@ -63,6 +63,7 @@ export const UNIFIED_DEBUG_DRAWER_COPY = Object.freeze({
     attachedHeading: '이번 턴에 붙은 맥락',
     excludedHeading: '제외 / 누락된 항목',
     decisionHeading: '결정 트레이스',
+    missingRun: '선택한 실행 자료가 없습니다.',
     emptyAttached: '이번 턴에 연결된 카드·기억 맥락이 없습니다.',
     emptyExcluded: '제외되거나 누락된 항목이 없습니다.',
     emptyDecisions: '기록된 결정 트레이스가 없습니다.',
@@ -137,6 +138,7 @@ export const UNIFIED_DEBUG_DRAWER_COPY = Object.freeze({
   diagnostics: Object.freeze({
     heading: '복구 / 브리지 진단',
     connectionHeading: '브리지 연결 & 스키마',
+    errorKinds: Object.freeze({ reset: 'ECONNRESET', timeout: 'ETIMEDOUT', timedOut: 'timed out' }),
     recoveryHeading: '최근 복구 & 오류 요약',
     openRecoveryAction: '복구 기록 열기',
     labels: Object.freeze({
@@ -351,12 +353,37 @@ export function sanitizeDebugUrl(rawUrl) {
     const base = `${parsed.origin}${safePath}`;
     return safeParams.length > 0 ? `${base}?[${safeParams.slice(0, 4).join(',')}]` : base;
   } catch {
-    return sanitizeDebugText(trimmed, 160);
+    return UNIFIED_DEBUG_DRAWER_COPY.redactedPrivateItem;
   }
 }
 
-export function sanitizeDebugText(value, maxLen = 200) {
+function structuredDebugText(value, maxLen, depth) {
+  if (depth > 4) return UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
+  try {
+    let parsed = value;
+    while (typeof parsed === 'string') {
+      if (depth++ > 4 || parsed.length > 65536) return UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
+      parsed = JSON.parse(parsed);
+    }
+    if (!parsed || typeof parsed !== 'object') return UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
+    const text = JSON.stringify(sanitizeDebugValue(parsed, depth));
+    return text.length > maxLen ? text.slice(0, maxLen - 1) + '…' : text;
+  } catch { return UNIFIED_DEBUG_DRAWER_COPY.redactedSecret; }
+}
+
+function diagnosticErrorText(value) {
+  if (typeof value !== 'string' || /^\s*[[{"]/.test(value)) return structuredDebugText(value, 200, 0);
+  // Emit only canonical labels, never a substring of the input or its arguments.
+  const kinds = UNIFIED_DEBUG_DRAWER_COPY.diagnostics.errorKinds;
+  if (/\bECONNRESET\b/.test(value)) return kinds.reset;
+  if (/\bETIMEDOUT\b/.test(value)) return kinds.timeout;
+  if (/\btimed out\b/i.test(value)) return kinds.timedOut;
+  return UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
+}
+
+export function sanitizeDebugText(value, maxLen = 200, depth = 0) {
   if (value == null) return '';
+  if (typeof value === 'object' || /^\s*[[{"]/.test(value)) return structuredDebugText(value, maxLen, depth);
   let text = String(value).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
   if (!text) return '';
   if (PRIVATE_MARKER_TEST_RE.test(text)) {
@@ -386,7 +413,7 @@ export function sanitizeDebugValue(value, depth = 0) {
   if (typeof value === 'boolean' || typeof value === 'number') {
     return typeof value === 'number' && !Number.isFinite(value) ? null : value;
   }
-  if (typeof value === 'string') return sanitizeDebugText(value, 220);
+  if (typeof value === 'string') return sanitizeDebugText(value, 220, depth);
   if (Array.isArray(value)) {
     return value.slice(0, 32).map(item => sanitizeDebugValue(item, depth + 1));
   }
@@ -691,6 +718,7 @@ export function buildExecutionContextTrace(input = {}) {
 
   return {
     tabId: 'context',
+    ...(ctx.missingRun ? { missingRun: true } : {}),
     roomName,
     engineId,
     attached,
@@ -881,9 +909,7 @@ export function buildRecoveryBridgeDiagnostics(input = {}) {
   const recentErrors = [];
   for (const raw of Array.isArray(diag.recentErrors) ? diag.recentErrors.slice(0, 12) : []) {
     if (!raw) continue;
-    const text = typeof raw === 'string'
-      ? sanitizeDebugText(raw, 200)
-      : sanitizeDebugText(raw.message || raw.summary || raw.code || '', 200);
+    const text = diagnosticErrorText(typeof raw === 'string' ? raw : raw.message || raw.summary || raw.code || raw);
     if (!text) continue;
     recentErrors.push({
       source: typeof raw === 'object' && raw.source ? sanitizeDebugText(raw.source, 40) : null,

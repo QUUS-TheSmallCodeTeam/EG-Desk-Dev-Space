@@ -913,3 +913,39 @@ test('W11 off-path byte-identity (git show B vs pinned implementation commit): a
     'egdesk-real-engine-check.mjs outside EGDESK_UNIFIED_DEBUG_DRAWER is byte-identical to B',
   );
 });
+
+test('W11 masks structured arrays in objects and serialized diagnostic errors', () => {
+  const sample = { note: 'public sample', nested: { cookies: ['synthetic hidden peach', 'synthetic hidden plum'] } };
+  assert.deepEqual(Inspector.sanitizeDebugValue(sample), { note: 'public sample', nested: {} });
+  for (const raw of [sample, JSON.stringify(sample), JSON.stringify(JSON.stringify(sample))]) {
+    const row = Inspector.buildRecoveryBridgeDiagnostics({ diagnostics: { recentErrors: [{ message: raw }] } }).recentErrors[0];
+    assert.match(row.text, /public sample/);
+    assert.doesNotMatch(row.text, /synthetic hidden/);
+  }
+  for (const raw of ['synthetic hidden unstructured', '{"cookies":["synthetic hidden truncated"']) {
+    const row = Inspector.buildRecoveryBridgeDiagnostics({ diagnostics: { recentErrors: [raw] } }).recentErrors[0];
+    assert.ok(row.text);
+    assert.doesNotMatch(row.text, /synthetic hidden/);
+  }
+});
+
+test('W11 invalid URL masking terminates with a fixed substitute', () => {
+  const masked = Inspector.UNIFIED_DEBUG_DRAWER_COPY.redactedPrivateItem;
+  assert.equal(Inspector.sanitizeDebugUrl('http://['), masked);
+  assert.equal(Inspector.sanitizeDebugText('bad uri: http://['), `bad uri: ${masked}`);
+});
+
+test('W11 unstructured diagnostics retain only an allowlisted error classification', () => {
+  const hidden = Inspector.UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
+  for (const [message, expected] of [
+    ['ECONNRESET', 'ECONNRESET'], ['Bridge connection timed out', 'timed out'], ['ETIMEDOUT synthetic hidden plum', 'ETIMEDOUT'],
+    ['synthetic hidden peach: ECONNRESET', 'ECONNRESET'], ['Bridge connection timed out: synthetic hidden pear', 'timed out'],
+    ['NOTECONNRESETTABLE synthetic hidden plum', hidden], ['synthetic unknown error', hidden],
+    ['{"cookies":["timed out synthetic hidden plum"]}', '{}'],
+  ]) {
+    for (const raw of [message, { message }]) {
+      const row = Inspector.buildRecoveryBridgeDiagnostics({ diagnostics: { recentErrors: [raw] } }).recentErrors[0];
+      assert.equal(row.text, expected);
+    }
+  }
+});

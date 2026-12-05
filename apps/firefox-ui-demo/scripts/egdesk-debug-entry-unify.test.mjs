@@ -213,6 +213,7 @@ function loadRuntime({ src = jsSrc, exprs = {}, traceLog = null, mod = Inspector
   const env = {
     ChromeUtils: { importESModule: () => mod },
     state: SNAPSHOT_STATE(),
+    thread: { id: 'th-1' },
     document,
     window: windowObj,
     el,
@@ -560,7 +561,7 @@ test('W17 V9 hook scope and pinned first lines; new hooks sit inside the existin
   assert.equal((jsSrc.match(/unifiedDebugEntryOpen\(/g) || []).length, 2 + 1 + 1 /* definition + desk item */ , 'call sites');
   // Shape is read through designVirtualWatch?.isOn?.() inside unifiedDebugDrawerOn (unchanged), the entry code only calls it.
   const entryFn = jsSrc.slice(jsSrc.indexOf('  function unifiedDebugEntryOpen('), jsSrc.indexOf('  function unifiedDebugDeskMenuItem('));
-  assert.match(entryFn, /^\s*function unifiedDebugEntryOpen\(entryId, evOrOpts, fallback\) \{\n    if \(!unifiedDebugDrawerOn\(\)\) return false;\n/m);
+  assert.match(entryFn, /^\s*function unifiedDebugEntryOpen\(entryId, evOrOpts, fallback, thread\) \{\n    if \(!unifiedDebugDrawerOn\(\)\) return false;\n/m);
   assert.match(jsSrc, /designVirtualWatch\?\.isOn\?\.\(\) === true;\n  \}\n  function unifiedDebugSyncRootState/);
 });
 
@@ -730,4 +731,87 @@ test('W17 off-path byte-identity (git show B vs pinned implementation commit): b
   const candRun = run(candJs, cm);
   assert.deepEqual(candRun.results, baseRun.results);
   assert.deepEqual(candRun.log, baseRun.log);
+});
+
+test('W17 selected answer keeps its run and never borrows current context', () => {
+  const rt = loadRuntime({ exprs: hookExprs(jsSrc) });
+  const codex = rt.env.state.codex;
+  codex.threads[0].inputSources.push({ kind: 'file', label: 'live sample' });
+  const run = (runId, label) => ({ localThreadId: 'th-1', conversationId: 'conversation', runId,
+    contextPackets: [{ label, packetId: label, deliveryStatus: 'sent-to-app-server' }] });
+  codex.chatProtocol.runs = { first: run('first', 'selected sample'), second: run('second', 'later sample'),
+    other: { ...run('first', 'other sample'), conversationId: 'other' } };
+  const link = makeOpener(rt, { data: { runId: 'first', conversationId: 'conversation' } });
+  rt.enable();
+  rt.exprs.activity({ currentTarget: link, stopPropagation() {} });
+  assert.match(rt.drawer().textContent, /selected sample/);
+  assert.doesNotMatch(rt.drawer().textContent, /later sample|other sample|live sample/);
+  codex.activeThreadId = 'other thread';
+  codex.threads.push({ id: codex.activeThreadId });
+  codex.chatProtocol.runs.duplicate = { ...run('first', 'wrong thread sample'), localThreadId: codex.activeThreadId };
+  byTest(rt.drawer(), 'unified-debug-refresh')[0].dispatch('click');
+  assert.match(rt.drawer().textContent, /selected sample/);
+  assert.doesNotMatch(rt.drawer().textContent, /wrong thread sample/);
+  delete codex.chatProtocol.runs.first;
+  byTest(rt.drawer(), 'unified-debug-refresh')[0].dispatch('click');
+  assert.match(rt.drawer().textContent, /선택한 실행 자료가 없습니다/);
+  assert.doesNotMatch(rt.drawer().textContent, /selected sample|later sample|other sample|live sample/);
+});
+
+test('W17 recovery falls through once after drawer render failure and resets open state', () => {
+  const rt = loadRuntime({ exprs: hookExprs(jsSrc), mod: { ...Inspector,
+    buildUnifiedDebugDrawerModel(input) { return { ...Inspector.buildUnifiedDebugDrawerModel(input), tabs: null }; },
+  } });
+  rt.enable();
+  rt.exprs.recovery({ currentTarget: makeOpener(rt), stopPropagation() {} });
+  assert.equal(rt.calls.recovery, 1);
+  assert.equal(rt.drawer(), null);
+  assert.equal(rt.root.getAttribute('data-egd-debug-drawer'), 'closed');
+  assert.equal(rt.document.getElementById('egd-unified-debug-drawer-open').getAttribute('aria-expanded'), 'false');
+  assert.equal(rt.api.closeUnifiedDebugDrawer(), false);
+});
+
+test('W17 review fix preserves bytes outside enabled sections and has no off-path effects', t => {
+  const base = '674e1e685de2f5f645ddbb210028797c41519a90', fixed = '2846b7be854a5792ecdd4dc9dd4cb2ee5647690d';
+  let before, after;
+  try { before = gitShow(base, JS_REL); after = gitShow(fixed, JS_REL); }
+  catch (error) { if (error?.code === 'EGUARD') return t.skip('git blocked by gate-d'); throw error; }
+  const withoutSections = src => removeBlock(src).replace(/\n  \/\/ EGD-DESIGN-V9-CANVASBRIEFING-JS-BEGIN[\s\S]*?\n  \/\/ EGD-DESIGN-V9-CANVASBRIEFING-JS-END/, '');
+  const oldCall = "unifiedDebugEntryOpen('answerActivity', ev, onOpenActivity)";
+  const newCall = "unifiedDebugEntryOpen('answerActivity', ev, onOpenActivity, thread)";
+  assert.equal(after.split(newCall).length, 2);
+  assert.equal(withoutSections(after.replace(newCall, oldCall)), withoutSections(before));
+  for (const rel of ['helper/codex-bridge-server.mjs', 'helper/egdesk-real-engine-check.mjs', 'overlay/CSS/eg-desk-surface.uc.css']) {
+    assert.equal(gitShow(fixed, rel), gitShow(base, rel));
+  }
+  for (const src of [before, after]) {
+    const log = [], rt = loadRuntime({ src, traceLog: log, exprs: hookExprs(src) });
+    log.length = 0;
+    assert.deepEqual(rt.api.bridgeUnifiedDebugDrawerField({ capabilities: {} }), {});
+    assert.equal(rt.api.openUnifiedDebugDrawer({ tab: 'context' }), false);
+    rt.exprs.activity({ stopPropagation() {} });
+    rt.exprs.recovery({});
+    assert.deepEqual([rt.calls.activity, rt.calls.recovery], [1, 1]);
+    assert.deepEqual(log, []);
+  }
+});
+
+test('W10 review follow-up keeps the off-path sender and the rest of the surface byte-identical', t => {
+  const base = '46f180d38e386a43eeb6f434154782daa5012ddb', fixed = '5b6368702949df2f24b92599ed425367784727c2';
+  let before, after;
+  try { before = gitShow(base, JS_REL); after = gitShow(fixed, JS_REL); }
+  catch (error) { if (error?.code === 'EGUARD') return t.skip('git blocked by gate-d'); throw error; }
+  const withoutBriefing = src => src.replace(/\n  \/\/ EGD-DESIGN-V9-CANVASBRIEFING-JS-BEGIN[\s\S]*?\n  \/\/ EGD-DESIGN-V9-CANVASBRIEFING-JS-END/, '');
+  const inactive = withoutBriefing(after)
+    .replace("      const origins = typeof canvasAnswerBriefingOn === 'function' && canvasAnswerBriefingOn() ? new Map() : null;\n", '')
+    .replace('        const origin = origins && canvasAnswerBriefingCaptureOrigin(source);\n', '')
+    .replace('        if (origin) origins.set(source, origin());\n', '')
+    .replace('InputContext.capturedInputReference(origins?.get(source) || source,', 'InputContext.capturedInputReference(source,');
+  assert.equal(inactive, withoutBriefing(before));
+  for (const ref of [base, fixed]) {
+    const log = [], src = gitShow(ref, JS_REL), rt = loadRuntime({ src, traceLog: log, exprs: hookExprs(src) });
+    log.length = 0;
+    assert.equal(rt.api.openUnifiedDebugDrawer({ tab: 'diagnostics' }), false);
+    assert.deepEqual(log, []);
+  }
 });

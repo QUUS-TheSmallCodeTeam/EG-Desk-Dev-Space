@@ -1348,7 +1348,7 @@
       children.push(el('button', {
         class: 'egd-codex-message-activity', type: 'button', title: '이 답변의 실행 내역 보기', 'aria-label': '이 답변의 실행 내역 보기',
         data: { testid: 'chat-answer-activity', runId: message.runId || '', conversationId: message.conversationId || '', focusKey: `answer-activity-${thread?.type === 'group' ? ChatState.answerPeekKey(message) : message.id}` },
-        onclick: (ev) => { ev.stopPropagation(); if (typeof unifiedDebugEntryOpen === 'function' && unifiedDebugEntryOpen('answerActivity', ev, onOpenActivity) === true) return; onOpenActivity(); }, // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
+        onclick: (ev) => { ev.stopPropagation(); if (typeof unifiedDebugEntryOpen === 'function' && unifiedDebugEntryOpen('answerActivity', ev, onOpenActivity, thread) === true) return; onOpenActivity(); }, // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
       }, thread?.type === 'dm' ? '기록' : el('span', { class: 'egd-codex-message-activity-dots', 'aria-hidden': 'true' }, el('span'), el('span'), el('span'))));
     }
     if (children.length === 0) return null;
@@ -20710,7 +20710,20 @@
     return 'card';
   }
 
-  function canvasAnswerBriefingCollectCards() {
+  function canvasAnswerBriefingCaptureOrigin(source) {
+    const view = source?.sourceRef?.viewId;
+    const card = view && document.getElementById(view);
+    const readId = () => card?.dataset?.sourceId || card?._sourceRef?.sourceId || null;
+    const sourceId = readId();
+    return () => {
+      if (!card || card.isConnected === false || document.getElementById(view) !== card || readId() !== sourceId) {
+        return { ...source, briefingOriginUnavailable: true };
+      }
+      return sourceId ? { ...source, sourceRef: { ...source.sourceRef, sourceId } } : source;
+    };
+  }
+
+  function canvasAnswerBriefingCollectCards(threadId = null) {
     const layer = document?.getElementById?.('egd-canvas-layer');
     if (!layer || typeof layer.querySelectorAll !== 'function') return [];
     const out = [];
@@ -20730,13 +20743,24 @@
       if (!title) {
         title = String(card.dataset?.title || card.querySelector?.('.egd-card-title, .egd-window-title')?.textContent || card.id);
       }
+      let fileView = null;
+      try { fileView = card._fileView?.snapshot?.(); } catch { /* No current file identity. */ }
       out.push({
         id: card.id,
         kind: canvasAnswerBriefingCardKind(card),
+        url: card._xulBrowser?.currentURI?.spec || card._browserState?.uri || '',
+        profileId: card._sourceRef?.profileId || state.sourceRefs?.defaultProfileId || '',
+        accountId: card._sourceRef?.accountId || '',
+        fileView,
+        matchesEpoch(epoch) {
+          try { return !!threadId && epoch === card._browserControls?.toolBinding?.(browserToolRoomKeyFor(threadId))?.cardEpoch; }
+          catch { return false; }
+        },
+        private: card.hasAttribute?.('data-private') || false,
         title,
         sourceId: card.dataset?.sourceId || card._sourceRef?.sourceId || '',
         artifactId: card.dataset?.artifactId || '',
-        path: card.dataset?.filePath || card._filePath || '',
+        path: fileView ? '' : card._fileRecord?.path || card._sourceRef?.path || card.dataset?.filePath || card._filePath || '',
         geometry,
       });
     }
@@ -21091,7 +21115,16 @@
     if (!canvasAnswerBriefingOn() || !messageStack || !message) return null;
     const mod = canvasAnswerBriefingModule();
     if (!mod) return null;
-    const extracted = mod.extractBriefingSteps({ message, cards: canvasAnswerBriefingCollectCards() });
+    const extract = () => {
+      let origins;
+      return mod.extractBriefingSteps({ message, cards: canvasAnswerBriefingCollectCards(activeThread?.id),
+        captureOrigin(reference) {
+          origins ??= briefingInputReferences(activeThread, message);
+          return origins.find(item => item.sourceId === reference.sourceId && item.hash === reference.hash)?.localSource;
+        },
+        captureDelivered: reference => !!inputDeliveryProof(activeThread?.id, reference, message) });
+    };
+    const extracted = extract();
     if (!extracted || !extracted.steps.length) return null;
     const copy = mod.CANVAS_ANSWER_BRIEFING_COPY;
     const flow = canvasAnswerBriefingFlow;
@@ -21118,7 +21151,9 @@
         ev?.preventDefault?.();
         ev?.stopPropagation?.();
         canvasAnswerBriefingLastTrigger = ev?.currentTarget || null;
-        canvasAnswerBriefingSelectStep(extracted, activeThread, step.stepIndex);
+        const current = message.contextCaptures?.length ? extract() : extracted;
+        if (!current || current.steps[step.stepIndex]?.targetCardId !== step.targetCardId) return;
+        canvasAnswerBriefingSelectStep(current, activeThread, step.stepIndex);
       },
     },
     el('span', { class: 'egd-canvas-briefing-step-num', 'aria-hidden': 'true' }, String(step.stepNumber)),
@@ -21272,6 +21307,7 @@
   let unifiedDebugLastOntologyGraph = null;
   // Off-path isolation: true only after the drawer has been active at least once, so a never-enabled flag runs no DOM lookup or write.
   let unifiedDebugEverActive = false;
+  let unifiedDebugAnswerScope = null;
   let unifiedDebugEntryFallback = null; // W17: the earlier surface of the entry that opened the drawer (shown as one button on its tab)
   function unifiedDebugModule() {
     if (unifiedDebugMod) return unifiedDebugMod;
@@ -21359,7 +21395,8 @@
   function unifiedDebugCollectSnapshot() {
     const codex = state?.codex || {};
     const threads = Array.isArray(codex.threads) ? codex.threads : [];
-    const activeThread = threads.find(t => t?.id === codex.activeThreadId) || threads[0] || null;
+    const pin = unifiedDebugAnswerScope;
+    const activeThread = pin ? threads.find(t => pin.threadId && t?.id === pin.threadId) : threads.find(t => t?.id === codex.activeThreadId) || threads[0] || null;
     const openOntologyCard = typeof document?.querySelector === 'function'
       ? document.querySelector('.egd-ontology-card')
       : null;
@@ -21367,9 +21404,12 @@
     const attached = [];
     const excluded = [];
     const decisions = [];
+    const runs = Object.values(codex.chatProtocol?.runs || {});
+    const selected = pin && activeThread && pin.runId && pin.conversationId ? runs.filter(r => r?.localThreadId === pin.threadId
+      && r.conversationId === pin.conversationId && r.runId === pin.runId) : [];
     if (activeThread) {
       const engineId = activeThread.engineId || codex.recentEngineId || '';
-      const sources = Array.isArray(activeThread.inputSources) ? activeThread.inputSources : [];
+      const sources = !pin && Array.isArray(activeThread.inputSources) ? activeThread.inputSources : [];
       for (const src of sources) {
         if (!src || typeof src !== 'object') continue;
         const srcSensitive = src.opaque === true || src.private === true || src.isPrivate === true || src.sensitive === true || src.dataPrivate === true;
@@ -21394,7 +21434,7 @@
           attached.push({ id: src.id, kind: src.kind || 'attachment', title: src.label || src.title, url: src.sourceRef?.uri, detail: src.browserToolPermission || null });
         }
       }
-      for (const bi of Array.isArray(activeThread.briefingInputs) ? activeThread.briefingInputs : []) {
+      for (const bi of !pin && Array.isArray(activeThread.briefingInputs) ? activeThread.briefingInputs : []) {
         if (!bi || typeof bi !== 'object') continue;
         const biSensitive = bi.opaque === true || bi.private === true || bi.isPrivate === true || bi.sensitive === true || bi.dataPrivate === true;
         if (biSensitive) {
@@ -21403,10 +21443,10 @@
           attached.push({ id: bi.id, kind: 'attachment', title: bi.label || bi.title, url: bi.sourceRef?.uri });
         }
       }
-      const runs = Object.values(codex.chatProtocol?.runs || {}).filter(r => r && (r.localThreadId === activeThread.id || (activeThread.conversationId && r.conversationId === activeThread.conversationId)));
-      const latestRun = runs.length ? runs[runs.length - 1] : null;
-      if (latestRun) {
-        for (const pkt of Array.isArray(latestRun.contextPackets) ? latestRun.contextPackets : []) {
+      const threadRuns = pin ? selected : runs.filter(r => r && (r.localThreadId === activeThread.id || (activeThread.conversationId && r.conversationId === activeThread.conversationId)));
+      const contextRun = pin ? (selected.length === 1 ? selected[0] : null) : threadRuns.at(-1);
+      if (contextRun) {
+        for (const pkt of Array.isArray(contextRun.contextPackets) ? contextRun.contextPackets : []) {
           if (!pkt || typeof pkt !== 'object') continue;
           if (pkt.deliveryStatus === 'sent-to-app-server') {
             attached.push({ id: pkt.packetId || pkt.sourceId, kind: 'memory', title: pkt.label || pkt.mode || pkt.sourceId, detail: pkt.mode });
@@ -21414,12 +21454,12 @@
             excluded.push({ id: pkt.packetId || pkt.sourceId, kind: 'memory', title: pkt.label || pkt.sourceId, reason: 'unverifiedReceipt' });
           }
         }
-        for (const ev of Array.isArray(latestRun.contextEvents) ? latestRun.contextEvents : []) {
+        for (const ev of Array.isArray(contextRun.contextEvents) ? contextRun.contextEvents : []) {
           if (!ev || typeof ev !== 'object') continue;
           decisions.push({ step: ev.event || ev.type || 'context', outcome: ev.status || ev.details?.deliveryStatus || 'recorded', reason: ev.reason || ev.details?.reason || null });
         }
       }
-      const suggest = state?.contextSuggest?.byThread?.[activeThread.id];
+      const suggest = !pin && state?.contextSuggest?.byThread?.[activeThread.id];
       if (suggest && typeof suggest === 'object') {
         const candidates = Array.isArray(suggest.resolution?.candidates) ? suggest.resolution.candidates : [];
         for (const cand of candidates) {
@@ -21488,10 +21528,11 @@
         hasMapV2: Boolean(ontologyGraph?.mapV2 === true || unifiedDebugOntologyBinding?.renderWorldDebug || openOntologyCard?._renderUnifiedOntologyDebug),
       },
       context: {
-        roomName: activeThread?.title || activeBoardName || null,
-        boardName: activeBoardName,
-        boardAttached: activeThread?.type === 'group' && Boolean(activeBoardName),
-        engineId: activeThread?.engineId || codex.recentEngineId || null,
+        missingRun: !!pin && selected.length !== 1,
+        roomName: activeThread?.title || (!pin && activeBoardName) || null,
+        boardName: pin ? null : activeBoardName,
+        boardAttached: !pin && activeThread?.type === 'group' && Boolean(activeBoardName),
+        engineId: pin ? selected[0]?.engineId : activeThread?.engineId || codex.recentEngineId || null,
         attached,
         excluded,
         decisions,
@@ -21718,6 +21759,7 @@
       const sec = model.sections.context;
       panelBody.push(
         el('div', { class: 'egd-ud-section-head' }, C.context.heading),
+        ...(sec.missingRun ? [el('p', { class: 'egd-ud-empty' }, C.context.missingRun)] : []),
         el('dl', { class: 'egd-ud-kv-list', data: { testid: 'unified-debug-context-summary' } },
           el('div', { class: 'egd-ud-kv-row' }, el('dt', {}, C.context.roomLabel), el('dd', {}, sec.roomName)),
         ),
@@ -21909,19 +21951,24 @@
         renderWorldDebug: options.renderWorldDebug || options.card?._renderUnifiedOntologyDebug || null,
       };
     }
+    unifiedDebugAnswerScope = options.answerScope || null;
     unifiedDebugEntryFallback = options.entryFallback || null;
     unifiedDebugOpen = true;
     unifiedDebugSyncRootState();
     unifiedDebugSyncTriggerState();
     if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('debug_opened');
-    unifiedDebugRenderDrawer({ focusTab: true });
-    return true;
+    try {
+      if (unifiedDebugRenderDrawer({ focusTab: true })) return true;
+    } catch { /* Let the opener use its original action. */ }
+    closeUnifiedDebugDrawer({ restoreFocus: false });
+    return false;
   }
   function closeUnifiedDebugDrawer({ restoreFocus = false } = {}) {
     const wasOpen = unifiedDebugOpen;
     const opener = unifiedDebugLastOpener;
     unifiedDebugOpen = false;
     unifiedDebugLastOpener = null;
+    unifiedDebugAnswerScope = null;
     unifiedDebugEntryFallback = null;
     unifiedDebugLastRenderKey = null;
     unifiedDebugLastOntologyGraph = null;
@@ -22053,7 +22100,7 @@
   }
   // W17 (same flag; no new flag): the scattered diagnostic entry points (top bar 복구 기록 and Desk 작업, chat answer 기록, ontology [디버그])
   // open the matching drawer tab while the drawer is on. Off: false/null before any DOM read, so each entry keeps its earlier behavior.
-  function unifiedDebugEntryOpen(entryId, evOrOpts, fallback) {
+  function unifiedDebugEntryOpen(entryId, evOrOpts, fallback, thread) {
     if (!unifiedDebugDrawerOn()) return false;
     const mod = unifiedDebugModule();
     const tab = mod?.unifiedDebugEntryTab?.(entryId);
@@ -22062,6 +22109,7 @@
     return openUnifiedDebugDrawer({
       tab,
       opener,
+      answerScope: entryId === 'answerActivity' ? { threadId: thread?.id, conversationId: opener?.dataset?.conversationId, runId: opener?.dataset?.runId } : null,
       entryFallback: typeof fallback === 'function' ? { entryId, tab, run: fallback } : null,
     }) === true;
   }
@@ -27872,19 +27920,22 @@
       if (contextScope.engineId === 'claude') await requireClaudeContext(thread, token);
       assertCurrent();
       const attachments = [];
+      const origins = typeof canvasAnswerBriefingOn === 'function' && canvasAnswerBriefingOn() ? new Map() : null;
       for (const source of sources || []) {
         assertCurrent();
+        const origin = origins && canvasAnswerBriefingCaptureOrigin(source);
         const snapshot = source.kind === 'file' ? null : (await captureChatInputs([source]))[0];
         const managedFileView = source.kind === 'file' && source.sourceRef?.draftId
           ? await captureManagedFileInput(source) : null;
         assertCurrent();
         attachments.push(InputContext.captureAttachment(source, snapshot, Date.now(), managedFileView));
+        if (origin) origins.set(source, origin());
       }
       const result = await fetchJson('/context/captures', { method: 'POST', signal: token.signal,
         body: JSON.stringify({ ...contextScope, ...(contextScope.engineId === 'claude' ? { expectedContextScope: token.expectedContextScope } : {}), attachments }) });
       assertCurrent();
       if (!Array.isArray(result.captures) || result.captures.length !== sources.length) throw new Error('일부 첨부의 캡처 저장을 확인하지 못했습니다.');
-      return sources.map(source => InputContext.capturedInputReference(source, result.captures.find(capture => capture.id === source.id), contextScope));
+      return sources.map(source => InputContext.capturedInputReference(origins?.get(source) || source, result.captures.find(capture => capture.id === source.id), contextScope));
     }
 
     // CTX-03: ask the helper which sources fit what is on screen now. Suggest

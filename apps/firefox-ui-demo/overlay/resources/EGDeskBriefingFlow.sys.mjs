@@ -187,7 +187,7 @@ function resolveCardForTarget(target, cardIndex) {
  * inputReferences/artifacts/outputs matched against open canvas cards.
  * Never mutates input message or card objects.
  */
-export function extractBriefingSteps({ message, cards = [], maxSteps = BRIEFING_MAX_STEPS } = {}) {
+export function extractBriefingSteps({ message, cards = [], captureDelivered, captureOrigin, maxSteps = BRIEFING_MAX_STEPS } = {}) {
   if (!message || message.role !== 'assistant') return null;
   if (['streaming', 'error', 'failed'].includes(message.status)) return null;
 
@@ -255,10 +255,30 @@ export function extractBriefingSteps({ message, cards = [], maxSteps = BRIEFING_
       ...(Array.isArray(message.inputReferences) ? message.inputReferences : []),
       ...(Array.isArray(message.artifacts) ? message.artifacts : []),
       ...(Array.isArray(message.outputs) ? message.outputs : []),
-      // Only the final projected answer owns these send-time capture descriptors.
-      ...(Array.isArray(message.contextCaptures) ? message.contextCaptures.map(c => ({
-        viewId: c?.sourceRef?.viewId, label: c?.label,
-      })) : []),
+      ...(Array.isArray(message.contextCaptures) ? message.contextCaptures.flatMap(c => {
+        const ref = c?.sourceRef;
+        const card = cardIndex.byId.get(ref?.viewId);
+        const local = c && captureOrigin?.(c);
+        if (!card || local?.briefingOriginUnavailable || !c.sourceId || c.snapshotId !== c.sourceId || !c.hash
+            || !message.answerId || !message.runId || !message.conversationId
+            || [c, ref, c.source, c.localSource, local, card].some(item =>
+          ['private', 'opaque', 'isPrivate', 'dataPrivate', 'sensitive'].some(key => item?.[key] === true))) return [];
+        const kind = c.kind || ref.kind;
+        const managed = ref.managedFileView;
+        const matches = kind === 'browser' && card.kind === kind && ref.url && ref.url === card.url
+          && (ref.browserProfileId || '') === (card.profileId || '') && (ref.siteAccount || '') === (card.accountId || '')
+          || kind === 'file' && card.kind === kind && (managed
+            ? ['fileId', 'draftId'].every(k => managed[k] && managed[k] === card.fileView?.[k])
+              && Number.isSafeInteger(managed.revision) && managed.revision === card.fileView.bufferRevision
+            : ref.path && ref.path === card.path);
+        const sourceIds = [ref.sourceId, local?.sourceRef?.sourceId].filter(Boolean);
+        const epoch = local?.browserToolIdentity?.cardEpoch;
+        if (sourceIds.some(id => id !== card.sourceId) || (epoch && !card.matchesEpoch?.(epoch))) return [];
+        // The manifest ID belongs to the capture; a URL or a view ID is not an instance ID.
+        const sameInstance = sourceIds.length > 0 || (kind === 'browser' && !!epoch)
+          || (kind === 'file' && !!managed) || (card.sourceId && card.sourceId === c.sourceId);
+        return sameInstance && matches && captureDelivered?.(c) === true ? [{ viewId: card.id, label: c.label }] : [];
+      }) : []),
     ];
     for (let i = 0; i < candidates.length; i++) {
       const ref = candidates[i];
