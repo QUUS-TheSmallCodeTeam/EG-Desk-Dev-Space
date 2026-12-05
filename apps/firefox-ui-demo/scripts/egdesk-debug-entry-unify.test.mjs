@@ -797,7 +797,7 @@ test('W17 review fix preserves bytes outside enabled sections and has no off-pat
 });
 
 test('W10 review follow-up keeps the off-path sender and the rest of the surface byte-identical', t => {
-  const base = '46f180d38e386a43eeb6f434154782daa5012ddb', fixed = '414a72f1de914b7938449cb5c4957734f372feff';
+  const base = '46f180d38e386a43eeb6f434154782daa5012ddb', fixed = '5b6368702949df2f24b92599ed425367784727c2';
   let before, after;
   try { before = gitShow(base, JS_REL); after = gitShow(fixed, JS_REL); }
   catch (error) { if (error?.code === 'EGUARD') return t.skip('git blocked by gate-d'); throw error; }
