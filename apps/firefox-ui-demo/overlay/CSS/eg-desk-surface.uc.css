@@ -16327,6 +16327,8 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   --egd-focus-quiet-label-bg: var(--egd-surface-elevated);
   --egd-focus-quiet-label-border: var(--egd-outline-variant);
   --egd-focus-quiet-label-shadow: var(--egd-chrome-shadow);
+  --egd-focus-quiet-label-min-w: 140px;
+  --egd-focus-quiet-label-max-w: 280px;
   --egd-focus-quiet-alert-warn: var(--egd-warning-ink);
   --egd-focus-quiet-alert-error: var(--egd-danger-line);
 }
@@ -16356,6 +16358,9 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 
 /* 3. Zoomed-out (e.g. 35%) board label collision-avoidance offset */
 :root.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"] #egd-canvas-layer[data-egd-board-label="far"] .egd-board-region-head[data-egd-focus-quiet-label-offset="true"] {
+  right: auto;
+  width: fit-content;
+  max-width: clamp(var(--egd-focus-quiet-label-min-w), calc(100% / var(--egd-board-label-scale, 1)), var(--egd-focus-quiet-label-max-w));
   transform: translate(var(--egd-focus-quiet-label-tx, 0px), var(--egd-focus-quiet-label-ty, 0px)) scale(var(--egd-board-label-scale, 1));
   background: var(--egd-focus-quiet-label-bg);
   border: 1px solid var(--egd-focus-quiet-label-border);
@@ -16365,6 +16370,9 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   transition: transform var(--egd-focus-quiet-dur) var(--egd-focus-quiet-ease);
 }
 :root.egd-focus-view-quiet-chrome[data-egd-focus-quiet-chrome="on"] #egd-canvas-layer:not([data-egd-board-label="far"]) .egd-board-region-head[data-egd-focus-quiet-label-offset="true"] {
+  right: auto;
+  width: fit-content;
+  max-width: min(100%, var(--egd-focus-quiet-label-max-w));
   transform: translate(var(--egd-focus-quiet-label-tx, 0px), var(--egd-focus-quiet-label-ty, 0px));
 }
 
