@@ -46,10 +46,10 @@ test('A30 the pressed veil is one theme-independent token made from the text ink
     const veil = resolveColor('var(--egd-pressed-veil)', root);
     assert.ok(veil && veil.a > 0 && veil.a < 0.2, `${scheme}: the veil stays a light wash`);
   }
-  // Declared once: no per-theme override that a theme switch could miss.
-  const declarations = surfaceRules.flatMap(rule => rule.declarations.filter(([name]) => name === '--egd-pressed-veil'));
+  // Declared once (W2 ontology card re-inherits it with `inherit`, which sets no value): no per-theme override that a theme switch could miss.
+  const declarations = surfaceRules.flatMap(rule => rule.declarations.filter(([name, value]) => name === '--egd-pressed-veil' && String(value).trim() !== 'inherit'));
   assert.equal(declarations.length, 1);
-  const owner = surfaceRules.find(rule => rule.declarations.some(([name]) => name === '--egd-pressed-veil'));
+  const owner = surfaceRules.find(rule => rule.declarations.some(([name, value]) => name === '--egd-pressed-veil' && String(value).trim() !== 'inherit'));
   assert.deepEqual(owner.selectors, [':root', '.egd-ontology-card'], 'the always-light Ontology lens resolves its own veil');
   assert.equal(owner.media.length, 0);
 });
