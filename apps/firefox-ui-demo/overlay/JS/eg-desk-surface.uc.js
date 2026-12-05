@@ -11460,6 +11460,7 @@
     state.agenda.switcherOpen = false;
     document.querySelector('.egd-rail-switcher')?.classList.remove('egd-rail-switcher-open');
     if (typeof ambientChromeSyncSwitcherExpanded === 'function') ambientChromeSyncSwitcherExpanded(false); // EGDESK_AMBIENT_DESK_CHROME (default off)
+    if (typeof stateTokenSyncSwitcherExpanded === 'function') stateTokenSyncSwitcherExpanded(false); // EGDESK_STATE_TOKEN_UNIFICATION (default off)
   }
 
   function showAgendaTransitionGuard({
@@ -12160,6 +12161,7 @@
     state.agenda.switcherOpen = true;
     document.querySelector('.egd-rail-switcher')?.classList.add('egd-rail-switcher-open');
     if (typeof ambientChromeSyncSwitcherExpanded === 'function') ambientChromeSyncSwitcherExpanded(true); // EGDESK_AMBIENT_DESK_CHROME (default off)
+    if (typeof stateTokenSyncSwitcherExpanded === 'function') stateTokenSyncSwitcherExpanded(true); // EGDESK_STATE_TOKEN_UNIFICATION (default off)
     panel._outsideHandler = (event) => {
       if (event.target?.closest?.('#egd-agenda-switcher, .egd-rail-switcher, #egd-board-confirm')) return;
       closeAgendaSwitcher();
@@ -14358,6 +14360,7 @@
       input.focus({ preventScroll: true });
     });
     document.documentElement.appendChild(panel);
+    if (typeof stateTokenSyncSurfaceAttrs === 'function' && stateTokenUnificationOn()) stateTokenSyncSurfaceAttrs(true); // EGDESK_STATE_TOKEN_UNIFICATION (default off)
     installDeskMinimapPan(panel);
     refreshDeskMinimap();
   }
@@ -15808,6 +15811,7 @@
         if (typeof syncAgentOnsitePresenceActive === 'function') syncAgentOnsitePresenceActive(); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
         if (typeof syncAmbientDeskChromeActive === 'function') syncAmbientDeskChromeActive(); // EGDESK_AMBIENT_DESK_CHROME (default off)
         if (typeof syncZoomContentLandmarksActive === 'function') syncZoomContentLandmarksActive(); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
+        if (typeof syncStateTokenUnificationActive === 'function') syncStateTokenUnificationActive(); // EGDESK_STATE_TOKEN_UNIFICATION (default off)
       }
     } catch {}
     return {};
@@ -18124,6 +18128,122 @@
     return on || state.codex?.progressiveDisclosureUi !== undefined ? { progressiveDisclosureUi: on } : {};
   }
   // EGD-DESIGN-V9-PROGRESSIVEDISCLOSURE-JS-END
+  // EGD-DESIGN-V9-STATETOKEN-JS-BEGIN (W9; flag EGDESK_STATE_TOKEN_UNIFICATION, capability stateTokenUnification, default off):
+  // Scopes V6 accent meaning separation, V7 5-level state hierarchy (M1-M9), and V1 object craft
+  // polish under :root.egd-state-token-unification[data-egd-state-token-unification="1"], while
+  // keeping topbar Board switcher aria-expanded synced for M5 open vs hover distinction.
+  const STATE_TOKEN_ROOT_CLASS = 'egd-state-token-unification';
+  const STATE_TOKEN_ROOT_ATTR = 'data-egd-state-token-unification';
+  const STATE_TOKEN_SURFACE_IDS = Object.freeze([
+    'egd-canvas-viewport',
+    'egd-desk-rail',
+    'egd-preset-bag',
+    'egd-dock',
+    'egd-zoom-indicator',
+    'egd-agenda-switcher',
+    'egd-desk-minimap',
+  ]);
+  const STATE_TOKEN_COPY = Object.freeze({});
+  let stateTokenCap = false;
+  let stateTokenLookObserver = null;
+  let stateTokenUnloadBound = false;
+
+  function stateTokenUnificationEnabled(bridgeState) {
+    return bridgeState?.capabilities?.stateTokenUnification === true;
+  }
+  function stateTokenUnificationOn() {
+    if (!stateTokenCap) return false;
+    try {
+      return designVirtualWatch?.isOn?.() === true;
+    } catch {
+      return false;
+    }
+  }
+  function stateTokenSyncSurfaceAttrs(active) {
+    for (const id of STATE_TOKEN_SURFACE_IDS) {
+      const node = document.getElementById(id);
+      if (!node) continue;
+      if (active) {
+        if (node.getAttribute(STATE_TOKEN_ROOT_ATTR) !== '1') {
+          node.setAttribute(STATE_TOKEN_ROOT_ATTR, '1');
+        }
+      } else if (node.hasAttribute(STATE_TOKEN_ROOT_ATTR)) {
+        node.removeAttribute(STATE_TOKEN_ROOT_ATTR);
+      }
+    }
+  }
+  function stateTokenSyncSwitcherExpanded(open) {
+    if (!stateTokenUnificationOn()) return;
+    try {
+      const switcher = document.querySelector('.egd-rail-switcher');
+      if (switcher) switcher.setAttribute('aria-expanded', open ? 'true' : 'false');
+      const panel = document.getElementById('egd-agenda-switcher');
+      if (panel && panel.getAttribute(STATE_TOKEN_ROOT_ATTR) !== '1') {
+        panel.setAttribute(STATE_TOKEN_ROOT_ATTR, '1');
+      }
+    } catch { /* display only */ }
+  }
+  function stateTokenSyncLookObserver(enabled) {
+    if (enabled && !stateTokenLookObserver && typeof MutationObserver === 'function') {
+      try {
+        stateTokenLookObserver = new MutationObserver(() => {
+          syncStateTokenUnificationActive();
+        });
+        stateTokenLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+      } catch {
+        stateTokenLookObserver = null;
+      }
+    } else if (!enabled && stateTokenLookObserver) {
+      try { stateTokenLookObserver.disconnect(); } catch {}
+      stateTokenLookObserver = null;
+    }
+  }
+  function stateTokenBindUnload() {
+    if (stateTokenUnloadBound) return;
+    stateTokenUnloadBound = true;
+    try {
+      window.addEventListener('unload', () => {
+        stateTokenSyncLookObserver(false);
+        stateTokenUnloadBound = false;
+      }, { once: true });
+    } catch { /* display only */ }
+  }
+  function syncStateTokenUnificationActive() {
+    const active = stateTokenUnificationOn();
+    const root = document.documentElement;
+    const hasClass = root.classList.contains(STATE_TOKEN_ROOT_CLASS);
+    const hasAttr = root.getAttribute(STATE_TOKEN_ROOT_ATTR) === '1';
+    if (active) {
+      try {
+        stateTokenBindUnload();
+        if (!hasClass) root.classList.add(STATE_TOKEN_ROOT_CLASS);
+        if (!hasAttr) root.setAttribute(STATE_TOKEN_ROOT_ATTR, '1');
+        stateTokenSyncSurfaceAttrs(true);
+        const switcher = document.querySelector('.egd-rail-switcher');
+        if (switcher && !switcher.hasAttribute('aria-expanded')) {
+          switcher.setAttribute('aria-expanded', state.agenda?.switcherOpen ? 'true' : 'false');
+        }
+      } catch { /* display only */ }
+    } else if (hasClass || hasAttr) {
+      try {
+        root.classList.remove(STATE_TOKEN_ROOT_CLASS);
+        root.removeAttribute(STATE_TOKEN_ROOT_ATTR);
+        stateTokenSyncSurfaceAttrs(false);
+        if (!root.classList.contains('egd-ambient-desk-chrome')) {
+          const switcher = document.querySelector('.egd-rail-switcher');
+          if (switcher?.hasAttribute('aria-expanded')) switcher.removeAttribute('aria-expanded');
+        }
+      } catch { /* display only */ }
+    }
+  }
+  function bridgeStateTokenUnificationField(bridgeState) {
+    const on = stateTokenUnificationEnabled(bridgeState);
+    stateTokenCap = on;
+    stateTokenSyncLookObserver(on);
+    syncStateTokenUnificationActive();
+    return on || state.codex?.stateTokenUnificationUi !== undefined ? { stateTokenUnificationUi: on } : {};
+  }
+  // EGD-DESIGN-V9-STATETOKEN-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -23116,6 +23236,7 @@
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key
           ...(typeof bridgeProgressiveDisclosureField === 'function' ? bridgeProgressiveDisclosureField(bridgeState) : {}), // EGDESK_PROGRESSIVE_DISCLOSURE (default off): no key
+          ...(typeof bridgeStateTokenUnificationField === 'function' ? bridgeStateTokenUnificationField(bridgeState) : {}), // EGDESK_STATE_TOKEN_UNIFICATION (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -25692,6 +25813,7 @@
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key
           ...(typeof bridgeProgressiveDisclosureField === 'function' ? bridgeProgressiveDisclosureField(bridgeState) : {}), // EGDESK_PROGRESSIVE_DISCLOSURE (default off): no key
+          ...(typeof bridgeStateTokenUnificationField === 'function' ? bridgeStateTokenUnificationField(bridgeState) : {}), // EGDESK_STATE_TOKEN_UNIFICATION (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key

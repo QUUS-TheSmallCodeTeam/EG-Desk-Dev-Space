@@ -1694,6 +1694,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_ZOOM_CONTENT_LANDMARKS === 'on' ? { zoomContentLandmarks: true } : {}),
         // S11 (EGDESK_PROGRESSIVE_DISCLOSURE, default off): progressive disclosure of advanced tools (workspace tools, engine selector, ontology map, diagnostics/debug) behind usage milestones and a minimal Dock menu escape hatch.
         ...(process.env.EGDESK_PROGRESSIVE_DISCLOSURE === 'on' ? { progressiveDisclosure: true } : {}),
+        // W9 (EGDESK_STATE_TOKEN_UNIFICATION, default off): V6 accent meaning separation, V7 5-level state hierarchy (M1-M9), and object craft polish.
+        ...(process.env.EGDESK_STATE_TOKEN_UNIFICATION === 'on' ? { stateTokenUnification: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
