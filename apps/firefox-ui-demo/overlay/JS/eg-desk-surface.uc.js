@@ -8715,7 +8715,6 @@
     const placement = chatCard && !wasOpen.size ? recordWindowPlacement(chatCard) : null;
     const card = spawnOntologyMapCard(request.conceptId ? { selectedConceptId: request.conceptId } : {}, chatCard ? { ...(placement ? { placement } : {}), reveal: { opener: chatCard, kind: 'ontology' } } : null);
     try {
-      if (card && typeof ontologyFitCardWidthToViewport === 'function') ontologyFitCardWidthToViewport(card); // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
       if (card && wasOpen.has(card) && ontologyRecordLinks.module().recordCardShown(persistentEntityGeometry(card), safeViewportWorldRect()) === false) revealOpenCanvasCard(card, chatCard ? { opener: chatCard, kind: 'ontology' } : {});
     } catch { /* the window is in front either way */ }
     if (card?._ontologyState) {
@@ -8820,7 +8819,7 @@
     humanMapOn: () => state.codex?.ontologyHumanMapUi === true, // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
     factSplitOn: () => (typeof membrainFactSplitOn === 'function' ? membrainFactSplitOn() : false), // EGDESK_MEMBRAIN_FACT_SPLIT (default off)
     roomNameFor: conversationId => (typeof ontologyHumanRoomName === 'function' ? ontologyHumanRoomName(conversationId) : null), // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
-    fitCardToViewport: card => (typeof ontologyFitCardWidthToViewport === 'function' ? ontologyFitCardWidthToViewport(card) : false), // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
+    fitCardToViewport: card => (typeof ontologyFitCardWidthToViewport === 'function' ? ontologyFitCardWidthToViewport(card) : false), // EGDESK_ONTOLOGY_HUMAN_MAP (default on)
     worldLoopOn: () => (typeof ontologyWorldLoopOn === 'function' ? ontologyWorldLoopOn() : false), // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
     composeMemoryTalk: request => (typeof ontologyWorldLoopComposeTalk === 'function' ? ontologyWorldLoopComposeTalk(request) : false), // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
     sourceExists: (conversationId, answerId) => (typeof ontologyWorldLoopSourceExists === 'function' ? ontologyWorldLoopSourceExists(conversationId, answerId) : null), // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -14202,8 +14201,8 @@
   function moveCameraToMinimapNode(node) {
     // 크게 보는 중에 지도에서 다른 곳을 고르면 먼저 원래 크기로 되돌린 뒤 그곳으로 간다.
     if (state.cardFullscreen && state.cardFullscreen.cardId !== node?.id) exitCardFullscreen(null, { immediate: true }); // EGDESK_DESK_REVEAL_TRANSITION (default off)
-    if (typeof ontologyFitCardWidthToViewport === 'function') ontologyFitCardWidthToViewport(node); // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
     const rect = persistentEntityGeometry(node);
+    if (typeof ontologyFitCardWidthToViewport === 'function' && ontologyFitCardWidthToViewport(node)) rect.width = persistentEntityGeometry(node).width; // EGDESK_ONTOLOGY_HUMAN_MAP (default on)
     const safe = safeViewportRect();
     const currentZoom = state.zoomTarget || state.zoom || 1;
     // Do not change zoom: semantic zoom can otherwise transfer keyboard focus

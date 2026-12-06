@@ -580,9 +580,12 @@ test('P2-02 surface integration: ontologyFitCardWidthToViewport clamps oversized
   // All ontology flags off -> untouched (off-path identity)
   assert.deepEqual(runFit({ humanFlag: false, dataset: {} }), { changed: false, width: '1224px' });
 
-  // Edge-dot camera jump (moveCameraToMinimapNode) and openOntologyRecord call ontologyFitCardWidthToViewport
+  // Edge-dot camera jump (moveCameraToMinimapNode) preserves exitCardFullscreen -> rect ordering
+  // and updates rect.width when clamping an oversized ontology card.
   const minimapFn = surfaceSrc.slice(surfaceSrc.indexOf('function moveCameraToMinimapNode('), surfaceSrc.indexOf('function focusBoardFromMinimap('));
-  assert.match(minimapFn, /ontologyFitCardWidthToViewport\(node\)/, 'edge-dot jump must fit ontology card width before measuring rect');
+  assert.match(minimapFn, /if \(state\.cardFullscreen && state\.cardFullscreen\.cardId !== node\?\.id\) exitCardFullscreen\([^)]*\);[^\n]*\s*const rect = persistentEntityGeometry\(node\)/, 'maximize-hud ordering must stay intact');
+  assert.match(minimapFn, /ontologyFitCardWidthToViewport\(node\)\) rect\.width = persistentEntityGeometry\(node\)\.width/, 'edge-dot jump must update rect.width after fitting ontology card');
+  assert.doesNotMatch(minimapFn, /ontologyFitCardWidthToViewport[^\n]*default off/, 'EGDESK_ONTOLOGY_HUMAN_MAP hook comment must not claim default off');
 });
 
 // ---- P2-07: reverted quote removed + bottom provenance buttons on one horizontal row ----
