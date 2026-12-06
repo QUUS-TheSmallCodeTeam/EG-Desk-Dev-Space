@@ -179,12 +179,17 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
   // L144 (same flag): only the branches are options (see egdesk-membrain-branch.mjs); the names below a branch and the concept's aliases go into its option text
   const view = asked ? branchView(occurrences, nodes, labelOf) : null
   const branchOf = occurrence => view?.branches.find(entry => entry.occurrence === occurrence)
+  const leafParts = []
   for (const occurrence of occurrences) {
     if (occurrence.parentRef == null || !nodes.has(occurrence.conceptId)) continue // the root is the plan's subject itself
-    if (view && !branchOf(occurrence)) continue
     const parent = occurrences.find(item => item.refId === occurrence.parentRef)
     const held = nodes.get(occurrence.conceptId)
     const base = asked ? structurePartDescription({ relation: occurrence.relation, parent: parent ? labelOf(parent) : '', layer: held?.layer, type: held?.type }) : `${occurrence.relation}${parent ? ` of ${labelOf(parent)}` : ''}`
+    if (view && !branchOf(occurrence)) {
+      const aliases = view.aliasesOf(occurrence)
+      leafParts.push({ label: labelOf(occurrence), description: `${base}${aliases.length ? ` Also called: ${aliases.join(', ')}.` : ''}`, item: occurrence })
+      continue
+    }
     parts.push({ label: labelOf(occurrence), description: view ? branchDescription(base, { below: branchOf(occurrence).below, aliases: view.aliasesOf(occurrence), labelOf }) : base, item: occurrence })
   }
   if (!client || !parts.length) return { status: 'none', receipt: null }
@@ -198,9 +203,25 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
   } catch { return { status: 'fallback', receipt } }
   const pick = readChoice(first.answers, 'plan_part', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   Object.assign(receipt, { part: { value: pick.value, confidence: pick.confidence, state: pick.state }, usage: first.usage })
-  if (pick.state !== 'accepted') return { status: 'uncertain', receipt }
-  let part = options.find(option => option.value === pick.value)?.item ?? null
-  if (!part) return { status: 'none', receipt }
+  let part = pick.state === 'accepted' ? (options.find(option => option.value === pick.value)?.item ?? null) : null
+  if (!part && view && leafParts.length && (pick.state === 'uncertain' || pick.state === 'accepted')) {
+    const leafOptions = uniqueOptions([{ label: STRUCTURE_NONE, description: 'The message changes the plan without replacing any listed part by another.', item: null }, ...leafParts])
+    let leafFirst
+    try {
+      leafFirst = await client.decide({ input, questions: [choiceQuestion('plan_part', STRUCTURE_QUESTION_PART + only, leafOptions)], timeoutMs, signal })
+    } catch { return { status: 'fallback', receipt } }
+    const leafPick = readChoice(leafFirst.answers, 'plan_part', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+    receipt.leafPart = { value: leafPick.value, confidence: leafPick.confidence, state: leafPick.state }
+    if (leafPick.state !== 'accepted') return { status: 'uncertain', receipt }
+    const leafChosen = leafOptions.find(option => option.value === leafPick.value)?.item ?? null
+    if (!leafChosen) return { status: 'none', receipt }
+    receipt.branchPart = receipt.part
+    receipt.part = receipt.leafPart
+    part = leafChosen
+  } else {
+    if (pick.state !== 'accepted') return { status: 'uncertain', receipt }
+    if (!part) return { status: 'none', receipt }
+  }
   // L144: a branch with parts below is asked once more: all of it, or one part inside it (unsure: nothing is proposed)
   const entry = branchOf(part)
   if (entry && entry.below.length) {
@@ -348,9 +369,14 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
   // Round m (L194, EGDESK_MEMBRAIN_SPLIT): when the whole message is judged as no proposal and it has two or more sentences, each sentence (at most 3) is judged by the same flow, the whole message
   // only as context. The first proposal wins; its target is that sentence. One sentence, or a whole message already proposed: no extra call. Off: exactly proposeOne.
   const NO_SPLIT_REASONS = ['provider_fallback', 'bad_message', 'no_ontology']
+  // With both judgments enabled, a partial or uncertain whole-plan reading may still yield a fact,
+  // but neither a new snapshot nor a second transition judgment on an isolated sentence.
+  const keepPlanOpen = plan => (plan.partial === true || (plan.status === 'uncertain' && plan.receipt?.useCase === 'timeline.transition'
+    && (plan.receipt.plan?.state === 'accepted' || splitOn()))) && partialStepOn() && changeFactOn()
   async function proposeBase(args = {}) {
     const first = await proposeOne(args)
     if (!splitOn() || ['disabled', 'applied', 'proposal'].includes(first.status) || (first.status === 'skipped' && NO_SPLIT_REASONS.includes(first.reason))) return first
+    if (keepPlanOpen(first)) return first
     const text = typeof args.message === 'string' ? args.message.trim() : ''
     const pieces = splitSentences(text)
     if (pieces.length < 2) return first
@@ -450,6 +476,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
         if (pointed.status === 'prev') { content = previous; judged = withPreviousAnswer(text, previous); fromAnswer = true }
       }
     }
+    const keepOpen = keepPlanOpen(plan)
     const withPrev = receipt => (rememberReceipt && receipt ? { ...receipt, rememberPrev: rememberReceipt } : receipt)
     if (plan.status !== 'proposal' && factsOn() && ['none', 'uncertain', 'skipped'].includes(plan.status)) {
       // Round l (L114): not a report on an open plan. Is it a concrete fact about a listed thing? The Agent's turn reads the common layer and its own records only. Nothing is written here.
@@ -466,9 +493,10 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
           turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null, ...(agent ? { agent } : {}) })
         trim(pending, MAX_PENDING)
         const sentence = isGuide ? guideConfirmText({ label: isNew ? null : found.fact.label, message: content, fromAnswer }) : isMulti ? multiFactConfirmText({ message: content, count: found.count, plus: found.plus === true, fromAnswer }) : isNew ? newFactConfirmText({ message: content, fromAnswer }) : fromAnswer ? prevFactConfirmText({ label: found.fact.label, message: content }) : factConfirmText({ label: found.fact.label, message: content })
-        return { status: 'proposal', proposalId, kind: 'fact', title: isNew ? null : found.fact.label, ...(isNew ? { newThing: true } : {}), ...(isGuide ? { guide: true } : {}), ...(isMulti ? { multiCount: found.count } : {}), confirmText: scoped(sentence, agent), ...(agent ? { scope: 'agent' } : {}), receipt: withPrev(found.receipt) }
+        return { status: 'proposal', proposalId, kind: 'fact', title: isNew ? null : found.fact.label, ...(isNew ? { newThing: true } : {}), ...(isGuide ? { guide: true } : {}), ...(isMulti ? { multiCount: found.count } : {}), confirmText: scoped(sentence, agent), ...(agent ? { scope: 'agent' } : {}), receipt: withPrev(keepOpen ? { ...found.receipt, transition: plan.receipt } : found.receipt) }
       }
     }
+    if (keepOpen) return { status: plan.status, ...(plan.partial ? { partial: true } : {}), receipt: plan.receipt }
     if (plan.status !== 'proposal' && createOn() && ['none', 'uncertain', 'skipped'].includes(plan.status)) {
       // Round l (L101): not a report on an open plan. Is it the present state or a plan of a real thing (a new subject, or a listed one)? Nothing is written here.
       const made = log.find(row => sameSay(row) && String(row?.kind).startsWith('create'))

@@ -126,6 +126,7 @@ import { seedScopeFromEnv } from './egdesk-ontology-seed-scope.mjs'
 import { createDreamGate } from './egdesk-membrain-dream-gate.mjs'
 import { committedLabels } from './egdesk-host-compaction.mjs'
 import { createDream, DREAM_QUESTION_TEXT } from './egdesk-membrain-dream.mjs'
+import { TURN_READ_FLAG, createOntologyTurnRead } from './egdesk-ontology-turn-read.mjs'
 import { agentScopeOn } from './egdesk-ontology-agent-scope.mjs'
 import { createOntologyHttpHandler, ontologyHealth, openBoundOntologyStore, ontologyStoragePaths, readOntologyProfileBinding } from './egdesk-ontology-http.mjs'
 import { introspectDatabases, storeFilesIn } from './egdesk-db-introspect.mjs'
@@ -777,6 +778,11 @@ const chat = new CodexChatRuntime({
 // U1 B1: EG-Desk's own computer observe tools (flag EGDESK_COMPUTER_OBSERVE=on; otherwise null and nothing is added). Registered after the runtime is built, so the
 // toolProviders list above (which the own-tools wiring test pins) stays as it is. The provider needs no runtime handle; collectToolSpecs reads the live list.
 if (computerObserve) chat.toolProviders.push(computerObserve.provider)
+if (process.env[TURN_READ_FLAG] === 'on') chat.registerToolProvider(createOntologyTurnRead({
+  enabled: () => process.env[TURN_READ_FLAG] === 'on', readGraph: () => ontologyStore?.readGraph(),
+  options: actor => ({ agentScope: { agentProfileId: agentScopeOn() ? actor : null }, selfSkip: process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on',
+    snapshotParts: process.env.EGDESK_ONTOLOGY_SNAPSHOT_PARTS === 'on', conflictRead: process.env.EGDESK_MEMBRAIN_CONFLICT === 'on' }),
+}))
 // Owned Codex events reach only Chat on their originating profile, never
 // the shared Reader, WebSocket, default account state, or inherited MCP sync.
 codexEngine.subscribe({

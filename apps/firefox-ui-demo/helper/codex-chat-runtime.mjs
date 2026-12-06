@@ -1521,6 +1521,12 @@ export class CodexChatRuntime {
     // block the ordered native notification queue.
     const epoch = this.runEpoch(run)
     const current = () => epoch === this.runEpoch(run) && this.runConnected(run) && run.status === 'inProgress'
+    // A bounded ontology reread goes straight from the synchronous live grant check to this run's verified responder.
+    // Never pass a private block through an asynchronous judgment or keep it in spill storage after revocation.
+    if (provider.providerId === 'egdesk-ontology-turn-read') {
+      if (current()) this.respond(event.rpcId, provider.dispatch(run, event))
+      return
+    }
     const pending = this.dynamicRequestProviders.get(event.rpcId)
     void Promise.resolve().then(() => current() ? provider.dispatch(run, event) : null).then(response => {
       if (response == null) return
@@ -3396,6 +3402,19 @@ export class CodexChatRuntime {
       }
       const run = this.ensureRun(cid, result?.turn?.id, context)
       if (!run) throw chatError('INVALID_TURN_RESPONSE', 'Codex did not return a turn ID', 502)
+      if (!dfLocal?.finished && !bounded && decision?.mode === 'on' && !engineShape.spilled.has(DECISION_CONTEXT_KEY)) {
+        const provider = this.toolProviders.find(p => p.providerId === 'egdesk-ontology-turn-read')
+        provider?.bindDelivery(run, decision.result, engineContext, () => {
+          context.checkBoard?.()
+          const setup = this.decisionContext, binding = run.profileBinding
+          if (binding) {
+            const live = this.profiles?.runProfile(binding.profileId)?.binding
+            if (!live || live.profileId !== binding.profileId || live.hash !== binding.hash || live.revision !== binding.revision) return false
+          }
+          return setup?.mode() === 'on' && setup.configured() === true && (!setup.settingsGeneration || setup.settingsGeneration() === decision.generation) &&
+            (!decision.result.mayDispatch || decision.result.mayDispatch() === true)
+        })
+      }
       if (antigravityLiveBinding) {
         run.antigravityLiveBinding = antigravityLiveBinding
         antigravityLiveBinding = null

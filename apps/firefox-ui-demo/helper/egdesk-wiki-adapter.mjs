@@ -53,7 +53,21 @@ export async function pagesFromCandidates(candidates, { max = MAX.candidates, sk
   return out
 }
 
-export const pagesFromOntologyGraph = (graph, options = {}) => pagesFromCandidates(candidatesFromOntologyGraph(graph), { max: MAX.ontology, ...options })
+// Existing ontology read-policy options only (never agentScope: turn wiki stays common-only until lower mode is confirmed).
+function ontologyReadOptions(options) {
+  if (!record(options)) return {}
+  return {
+    ...(options.selfSkip === true ? { selfSkip: true } : {}),
+    ...(options.snapshotParts === true ? { snapshotParts: true } : {}),
+    ...(options.conflictRead === true ? { conflictRead: true } : {}),
+  }
+}
+
+export const pagesFromOntologyGraph = (graph, options = {}) => {
+  const read = ontologyReadOptions(options)
+  const candidates = Object.keys(read).length ? candidatesFromOntologyGraph(graph, read) : candidatesFromOntologyGraph(graph)
+  return pagesFromCandidates(candidates, { max: MAX.ontology, ...options })
+}
 
 /**
  * Speech records (the consenting DM's recent utterances, already verified against the chat store by the runtime) -> utterance pages.
@@ -226,10 +240,11 @@ export function createWikiAdapter({ writes = null } = {}) {
       const key = scopeKey(context), board = typeof body?.boardId === 'string' && body.boardId.trim() ? body.boardId : null
       return { allowedScopes: [...(key ? [key] : []), ...(board ? [`board:${board}`, 'board:current'] : [])], writeScope: key }
     },
-    async snapshot({ context = null, body = null, graph = null, candidates = [], speechRecords = null, topicTurns = null, speechGuard = null, topicGuard = null } = {}) {
+    async snapshot({ context = null, body = null, graph = null, candidates = [], speechRecords = null, topicTurns = null, speechGuard = null, topicGuard = null, ontologyRead = null } = {}) {
       const scope = scopeKey(context), counts = {}
       const take = async (name, read) => { try { const list = await read(); counts[name] = list.length; return list } catch { counts[name] = -1; return [] } }
-      const ontology = graph ? await take('ontology', () => pagesFromOntologyGraph(graph)) : []
+      const read = ontologyReadOptions(ontologyRead)
+      const ontology = graph ? await take('ontology', () => (Object.keys(read).length ? pagesFromOntologyGraph(graph, read) : pagesFromOntologyGraph(graph))) : []
       const boards = await take('candidates', () => pagesFromCandidates(candidates, { dmScope: scope }))
       const speech = speechRecords && scope ? await take('speech', async () => pagesFromSpeechRecords(await speechRecords(), { scope, mayRead: speechGuard })) : []
       const topic = topicTurns && scope ? await take('topic', async () => pagesFromTopicTurns(await topicTurns(), { scope, mayRead: topicGuard })) : []
