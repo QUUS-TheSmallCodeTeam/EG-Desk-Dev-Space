@@ -14966,10 +14966,14 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   font: 500 var(--egd-text-sm)/1.25 var(--egd-font);
 }
 :root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-canvas-layer .egd-board-region-head .egd-board-region-topic {
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
+  padding: 2px 7px;
+  border: 1px solid var(--egd-outline);
+  border-radius: var(--egd-radius-sm);
+  background: var(--egd-surface-elevated);
+}
+:root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-canvas-layer .egd-board-region-head .egd-board-region-topic:hover {
+  background: var(--egd-hover);
+  color: var(--egd-on-surface);
 }
 :root.egd-place-object-ontology[data-egd-place-ontology="on"] #egd-canvas-layer[data-egd-board-label="far"] .egd-board-place-topics {
   display: none;

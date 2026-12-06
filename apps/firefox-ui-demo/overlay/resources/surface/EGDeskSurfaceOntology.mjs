@@ -1963,6 +1963,8 @@ export function createOntologyZone(deps) {
       )) : [el('div', { class: 'egd-ontology-mapv2-empty' }, T.evidenceFields.emptySection)]),
     );
 
+    const logToggleLabel = (v2.logsOpen ? T.collapse : T.expand) || T.sections.logs;
+    const logToggleAria = logToggleLabel === T.sections.logs ? T.sections.logs : `${T.sections.logs} ${logToggleLabel}`;
     const logSection = el('section', { class: 'egd-ontology-mapv2-section', data: { testid: 'ontology-map-v2-logs' } },
       el('div', { class: 'egd-ontology-mapv2-section-head egd-ontology-mapv2-section-head-row' },
         el('span', {}, T.counts.logs(vm.counts.filteredLogs, vm.counts.totalLogs)),
@@ -1971,8 +1973,9 @@ export function createOntologyZone(deps) {
           class: 'egd-ontology-mapv2-toggle-btn',
           data: { testid: 'ontology-map-v2-logs-toggle' },
           'aria-expanded': v2.logsOpen ? 'true' : 'false',
+          'aria-label': logToggleAria,
           onclick: (ev) => { ev?.stopPropagation?.(); v2.logsOpen = !v2.logsOpen; rerender(); },
-        }, T.sections.logs),
+        }, logToggleLabel),
       ),
       ...(v2.logsOpen ? (vm.logs.length ? vm.logs.map((row) => el('div', { class: 'egd-ontology-mapv2-log-row-wrap', data: { testid: 'ontology-map-v2-log-row', changeId: row.changeId } },
         itemBtn(
