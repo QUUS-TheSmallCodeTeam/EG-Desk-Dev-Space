@@ -8,7 +8,6 @@ import { openChatStore } from './egdesk-chat-store.mjs'
 import { CALIBRATION_FILE, openCalibrationLog } from './egdesk-decision-calibration-log.mjs'
 import { createTurnMemoryConfig, ONTOLOGY_READ_FLAGS, turnMemoryFlagsFromEnv } from './egdesk-turn-memory-wiring.mjs'
 import { createWikiAdapter } from './egdesk-wiki-adapter.mjs'
-import { CONFLICT_READ_NOTE } from './egdesk-membrain-conflict-read.mjs'
 import { SNAPSHOT_PARTS_HEADER } from './egdesk-context-setup.mjs'
 import { buildWiki } from './egdesk-wiki-reconstruction.mjs'
 import { SYNTHETIC_PAGES, createFakeClock, mockJudge, until } from './egdesk-wiki-reconstruction.fixture.mjs'
@@ -211,7 +210,7 @@ test('y-O-2 wiring: turnMemoryFlagsFromEnv forwards existing ontology read flags
   assert.ok(!joined.includes('메모리 32GB'), 'superseded auto fact never reaches turn-memory judge')
   assert.ok(!joined.includes('SELF_DESC_DOC'), 'self-description doc skipped')
   assert.ok(!joined.includes('AGENT_A_PRIVATE_RECORD'), 'Agent-only record never enters turn wiki')
-  assert.ok(joined.includes(CONFLICT_READ_NOTE), 'contradicting facts carry disagreement note')
+  assert.ok(joined.includes('Disagreement between recorded facts:') && joined.includes('Do not resolve it yourself'), 'contradicting facts carry disagreement note')
   assert.ok(joined.includes(SNAPSHOT_PARTS_HEADER) && joined.includes('MacBook (runs_on of 서버)'), 'snapshot parts reach turn-memory judge')
   r.store.close()
 

@@ -2,10 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import os from 'node:os'
 import path from 'node:path'
-import { chmod, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs'
 import { candidatesFromOntologyGraph, linkTypeForRelation, SNAPSHOT_PARTS_HEADER } from './egdesk-context-setup.mjs'
 import { collectDecisionCandidates } from './egdesk-decision-candidates.mjs'
-import { CONFLICT_READ_NOTE } from './egdesk-membrain-conflict-read.mjs'
 import { createWikiAdapter, openWikiWrites, overlayWrites, pagesFromCandidates, pagesFromOntologyGraph, pagesFromSpeechRecords, pagesFromTopicTurns, safeId } from './egdesk-wiki-adapter.mjs'
 import { createTurnMemoryConfig, ONTOLOGY_READ_FLAGS, TURN_MEMORY_FLAGS, turnMemoryFlagsFromEnv } from './egdesk-turn-memory-wiring.mjs'
 import { allowsPage, buildWiki, reconstructMemory } from './egdesk-wiki-reconstruction.mjs'
@@ -412,7 +413,8 @@ test('y-O-2: general context and turn wiki produce the same common ontology evid
   // Contradicting facts carry the same disagreement note, values, times, and sources
   for (const id of ['ontology:f_c1', 'ontology:f_c2']) {
     const body = wiki.pages.get(id).body
-    assert.ok(body.includes(CONFLICT_READ_NOTE), `${id} carries disagreement note`)
+    assert.ok(body.includes('Disagreement between recorded facts:'), `${id} carries disagreement note`)
+    assert.ok(body.includes('Do not resolve it yourself and do not pick one'), `${id} forbids model side-picking`)
     assert.match(body, /포트 8080/)
     assert.match(body, /포트 9090/)
     assert.match(body, /2026-01-10T00:00:00Z/)
@@ -490,4 +492,110 @@ test('y-O-2: Agent-only ontology records never auto-enter turn wiki and separate
   // Page-level scope check: a DM A page is refused by DM B's scope
   assert.equal(allowsPage(wikiA.pages.get('speech/ma1'), adapter.scopeFor(ctxB)), false)
   assert.equal(allowsPage(wikiA.pages.get('browser-task/dm-a-1'), adapter.scopeFor(ctxB)), false)
+})
+
+test('y-O-2 off-equivalence (pinned git show): with all options off, body and list serialization match base commit e2f516c7 byte-for-byte', async t => {
+  const BASE_COMMIT = 'e2f516c72fbeb494b1f4724778e747efdade8c47'
+  const IMPL_COMMIT = '2e57bbf2e1027b2176670ff17e80cef080c8bfc3'
+  const HELPER_DIR = path.dirname(fileURLToPath(import.meta.url))
+  const REPO_ROOT = path.resolve(HELPER_DIR, '..', '..', '..')
+  const show = (commit, rel) => {
+    assert.match(commit, /^[0-9a-f]{40}$/)
+    try {
+      return { ok: true, out: execGitSyncCached(['show', `${commit}:apps/firefox-ui-demo/${rel}`], { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) }
+    } catch (err) {
+      if (err?.code === 'EGUARD') return { ok: false, reason: 'git blocked by guard.mjs (EGUARD)' }
+      return { ok: false, reason: `commit ${commit} unavailable (${err?.code ?? 'git_error'})` }
+    }
+  }
+  const baseAdapterSrc = show(BASE_COMMIT, 'helper/egdesk-wiki-adapter.mjs')
+  if (!baseAdapterSrc.ok) return t.skip(baseAdapterSrc.reason)
+  const implAdapterSrc = show(IMPL_COMMIT, 'helper/egdesk-wiki-adapter.mjs')
+  if (!implAdapterSrc.ok) return t.skip(implAdapterSrc.reason)
+  const baseWiringSrc = show(BASE_COMMIT, 'helper/egdesk-turn-memory-wiring.mjs')
+  if (!baseWiringSrc.ok) return t.skip(baseWiringSrc.reason)
+  const implWiringSrc = show(IMPL_COMMIT, 'helper/egdesk-turn-memory-wiring.mjs')
+  if (!implWiringSrc.ok) return t.skip(implWiringSrc.reason)
+
+  const workDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-yo2-offpin-'))
+  try {
+    await chmod(workDir, 0o700)
+    const rewriteImports = src => src.replace(/from\s+['"]\.\/([^'"]+)['"]/g, (_, rel) => `from '${pathToFileURL(path.join(HELPER_DIR, rel)).href}'`)
+    const loadPair = async (tag, adapterSrc, wiringSrc) => {
+      const adapterFile = path.join(workDir, `${tag}-adapter.mjs`)
+      const wiringFile = path.join(workDir, `${tag}-wiring.mjs`)
+      await writeFile(adapterFile, rewriteImports(adapterSrc), 'utf8')
+      await writeFile(wiringFile, rewriteImports(wiringSrc), 'utf8')
+      return { adapterMod: await import(pathToFileURL(adapterFile).href), wiringMod: await import(pathToFileURL(wiringFile).href) }
+    }
+    const base = await loadPair('base', baseAdapterSrc.out, baseWiringSrc.out)
+    const impl = await loadPair('impl', implAdapterSrc.out, implWiringSrc.out)
+    const { prepareTurnMemory } = await import('./egdesk-turn-memory.mjs')
+
+    const runOff = async ({ adapterMod, wiringMod }, env) => {
+      const graph = policyFixtureGraph()
+      const ctx = { clientThreadId: 'dm-off-1', profileRun: { binding: { profileId: 'agent-a' } } }
+      const speech = [{ localMessageId: 'm1', role: 'user', quote: '서버 메모리 64GB 확인했어', spokenAt: '2026-11-24T01:00:00.000Z', sequence: 1, hash: 'a'.repeat(64), interpretations: [] }]
+      const turns = [{ key: 'k1', topic: 'k1', parent: null, needs: [], userText: '포트 확인해줘', assistantText: '8080입니다.', userHash: 'u'.repeat(16), assistantHash: 'v'.repeat(16), seq: 2 }]
+      const directPages = await adapterMod.pagesFromOntologyGraph(graph)
+      const flags = wiringMod.turnMemoryFlagsFromEnv(env)
+      const adapter = adapterMod.createWikiAdapter({})
+      const cfg = wiringMod.createTurnMemoryConfig({
+        settings: { turnMemory: { mode: 'on' } },
+        ontologyStore: { readGraph: async () => graph },
+        getAdapter: () => adapter,
+        ...flags,
+      })
+      const wiki = await cfg.wiki({
+        body: { message: '서버 메모리랑 포트 알려줘', selectedSources: [{ id: 's1', title: '선택 문서', kind: 'doc' }] },
+        context: ctx,
+        sources: { speech: { records: async () => speech, allowed: () => true }, topic: { turns: async () => turns, current: () => true } },
+      })
+      const scope = cfg.scope({ context: ctx, body: {} })
+      const serializedPages = [...wiki.pages.values()].map(p => ({ ...p, mayRead: Boolean(p.mayRead), links: wiki.links(p.id) }))
+      const scanInputs = []
+      const firstRec = await reconstructMemory({
+        message: '서버 메모리 64GB랑 포트 8080 알려줘',
+        wiki,
+        client: mockJudge(scanInputs),
+        scope,
+        askedAt: Date.UTC(2026, 10, 24),
+      })
+      const midInputs = []
+      const midPrep = await prepareTurnMemory({
+        message: '포트 8080 다시 알려줘',
+        wiki,
+        client: {
+          async decide(req) {
+            midInputs.push(req.input)
+            return mockJudge().decide(req)
+          },
+        },
+        scope,
+        askedAt: Date.UTC(2026, 10, 24),
+        position: { kind: 'mid', reason: 'live_thread' },
+        delivered: { ...firstRec.nextDelivered(), threadKey: 'th-1' },
+        threadKey: 'th-1',
+      })
+      return JSON.stringify({
+        flags,
+        configKeys: Object.keys(cfg),
+        directPages,
+        adapter: wiki.adapter,
+        serializedPages,
+        scanInputs,
+        firstPacket: firstRec.packet,
+        midInputs,
+        midPacket: midPrep.packet,
+      })
+    }
+
+    for (const env of [{}, { EGDESK_MEMBRAIN_CONFLICT: 'off', EGDESK_ONTOLOGY_SELF_SKIP: 'off', EGDESK_ONTOLOGY_SNAPSHOT_PARTS: 'off' }]) {
+      const baseBytes = await runOff(base, env)
+      const implBytes = await runOff(impl, env)
+      assert.equal(implBytes, baseBytes, `byte-identical body & list serialization for env=${JSON.stringify(env)}`)
+    }
+  } finally {
+    await rm(workDir, { recursive: true, force: true })
+  }
 })
