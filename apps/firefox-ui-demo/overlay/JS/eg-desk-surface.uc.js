@@ -11246,6 +11246,7 @@
 
   function buildRailSearchHistoryResults(query) {
     const q = railSearchQuery(query);
+    if (typeof perfBoardScaleRailSearchHistory === 'function' && perfBoardScaleOn()) return perfBoardScaleRailSearchHistory(q); // EGDESK_PERF_BOARD_SCALE-P1
     if (q.length < 2) return [];
     const store = coerceAgendaStore();
     const seen = new Set();
@@ -11421,6 +11422,7 @@
 
   function buildRailSearchResults(query = state.railSearch.query) {
     const q = railSearchQuery(query);
+    if (typeof perfBoardScaleRailSearchResults === 'function' && perfBoardScaleOn()) return perfBoardScaleRailSearchResults(q); // EGDESK_PERF_BOARD_SCALE-P1
     const all = RailSearchView.composeResults({
       scope: state.railSearch.scope,
       local: [
@@ -11645,11 +11647,13 @@
     }
     state.railSearch.open = true;
     document.querySelector('.egd-rail-search')?.classList.add('egd-rail-search-open');
+    if (typeof perfBoardScaleShouldDeferRailRender === 'function' && perfBoardScaleShouldDeferRailRender()) return; // EGDESK_PERF_BOARD_SCALE-P1
     renderRailSearchPanel(panel);
   }
 
   function setRailSearchQuery(query, options = {}) {
     if (String(query || '') !== state.railSearch.query) state.railSearch.visibleLimit = RailSearchView.RAIL_SEARCH_PAGE_ROWS;
+    if (typeof perfBoardScaleSetRailSearchQuery === 'function' && perfBoardScaleOn()) return perfBoardScaleSetRailSearchQuery(query, options); // EGDESK_PERF_BOARD_SCALE-P1
     state.railSearch.query = String(query || '');
     if (options.resetActive !== false) state.railSearch.activeIndex = 0;
     const input = document.querySelector('.egd-rail-search-input');
@@ -20252,6 +20256,7 @@
     const layer = document.getElementById?.('egd-canvas-layer');
     const regions = placeOntologyOpenRegions();
     const allCards = placeOntologyCollectCards(layer);
+    if (typeof perfBoardScaleOn === 'function' && perfBoardScaleOn() && typeof SurfaceState?.withCardPlaceBatch === 'function') return SurfaceState.withCardPlaceBatch({ projections: state.boards?.projections || {}, cards: allCards, regions }, () => { for (const view of document.querySelectorAll?.('.egd-desk-window, .egd-canvas-card') || []) placeOntologySyncCardView(view, index, { regions, allCards }); placeOntologyScheduleRefLines(); return true; }); // EGDESK_PERF_BOARD_SCALE-P1
     for (const view of document.querySelectorAll?.('.egd-desk-window, .egd-canvas-card') || []) {
       placeOntologySyncCardView(view, index, { regions, allCards });
     }
@@ -27135,6 +27140,140 @@
     return on || state.codex?.perfBoardScaleUi !== undefined ? { perfBoardScaleUi: on } : {};
   }
   // EGD-DESIGN-V9-PERFBOARDSCALE-JS-END
+  // EGD-DESIGN-V9-PERFBOARDSCALEP1-JS-BEGIN (x-08, flag EGDESK_PERF_BOARD_SCALE, capability perfBoardScale, default off):
+  // Synchronous-parity Rail Search optimizations: scope pre-filtering before builders,
+  // invalidation-key normalized history index cache with early exit at 6 results, and
+  // eliminating duplicate synchronous renderRailSearchPanel() in setRailSearchQuery.
+  let perfBoardScaleHistoryCache = null;
+  let perfBoardScaleRailRenderDeferred = 0;
+
+  function perfBoardScaleShouldDeferRailRender() {
+    return perfBoardScaleRailRenderDeferred > 0 && perfBoardScaleOn();
+  }
+
+  function perfBoardScaleRailSearchHistory(q) {
+    if (q.length < 2) return [];
+    let raw = '';
+    let readFailed = false;
+    try {
+      raw = servicesRef().prefs.getStringPref(AGENDA_STORAGE_PREF, '');
+    } catch {
+      readFailed = true;
+    }
+    let entries;
+    if (
+      !readFailed
+      && perfBoardScaleHistoryCache
+      && perfBoardScaleHistoryCache.epoch === perfBoardScaleAgendaEpoch
+      && perfBoardScaleHistoryCache.raw === raw
+    ) {
+      entries = perfBoardScaleHistoryCache.entries;
+    } else {
+      const store = perfBoardScaleWithReadOnly(() => coerceAgendaStore());
+      entries = [];
+      for (const [agendaId, snapshot] of Object.entries(store.agendas || {})) {
+        if (BoardLifecycle.isBoardTrashed(store.meta?.[agendaId])) continue;
+        const agendaTitle = snapshot?.agenda?.title || store.meta?.[agendaId]?.title || agendaId;
+        const titleLower = agendaTitle ? String(agendaTitle).toLowerCase() : '';
+        for (const card of snapshot?.cards || []) {
+          if (card?.type !== 'browser') continue;
+          const uri = normalizeBrowserUri(card.runtimeState?.uri || card.sourceRef?.uri || '');
+          if (!uri) continue;
+          entries.push({
+            agendaId,
+            agendaTitle,
+            titleLower,
+            cardId: card.id,
+            cardIdLower: card.id ? String(card.id).toLowerCase() : '',
+            uri,
+            uriLower: uri.toLowerCase(),
+            urlTitle: null,
+          });
+        }
+      }
+      if (!readFailed) {
+        perfBoardScaleHistoryCache = { epoch: perfBoardScaleAgendaEpoch, raw, entries };
+      } else {
+        perfBoardScaleHistoryCache = null;
+      }
+    }
+    const qLower = q.toLowerCase();
+    const seen = new Set();
+    const results = [];
+    let section = null;
+    for (let i = 0; i < entries.length; i += 1) {
+      const item = entries[i];
+      if (seen.has(item.uri)) continue;
+      if (!(item.uriLower.includes(qLower) || item.titleLower.includes(qLower) || item.cardIdLower.includes(qLower))) continue;
+      seen.add(item.uri);
+      if (section === null) section = SurfaceState.railSearchSectionLabel('history');
+      if (item.urlTitle === null) item.urlTitle = railSearchUrlTitle(item.uri);
+      const targetUri = item.uri;
+      results.push({
+        key: `history:${item.agendaId}:${item.cardId}:${targetUri}`,
+        type: 'history',
+        section,
+        title: item.urlTitle,
+        subtitle: `${item.agendaTitle} · 저장된 Browser`,
+        active: false,
+        execute: () => spawnBrowserCard(targetUri, { openMode: 'focus-existing', applySiteDefault: true }),
+      });
+      if (results.length >= 6) break;
+    }
+    return results;
+  }
+
+  function perfBoardScaleRailSearchResults(q) {
+    return perfBoardScaleWithReadOnly(() => {
+      const scope = RailSearchView.normalizeScope(state.railSearch.scope);
+      let local;
+      if (scope === 'canvas') {
+        local = [...buildRailSearchCardResults(q)];
+      } else if (scope === 'boards') {
+        local = [
+          ...buildRailSearchAgendaResults(q),
+          ...buildRailSearchHistoryResults(q),
+        ];
+      } else {
+        local = [
+          ...buildRailSearchAgendaResults(q),
+          ...buildRailSearchCardResults(q),
+          ...buildRailSearchHistoryResults(q),
+          ...buildRailSearchFileResults(q),
+          ...buildRailSearchThreadResults(q),
+          ...(typeof firstRunCalmSearchToolRows === 'function' ? firstRunCalmSearchToolRows(q) : []),
+        ];
+      }
+      const all = RailSearchView.composeResults({
+        scope: state.railSearch.scope,
+        local,
+        web: scope === 'all' ? buildRailSearchWebResult(q) : null,
+        ask: buildRailSearchAskResult(q),
+        navigation: scope === 'all' ? railSearchLooksLikeNavigation(q) : false,
+        limit: 14,
+      });
+      const page = RailSearchView.pageResults(all, state.railSearch.visibleLimit);
+      state.railSearch.moreCount = page.hidden;
+      return page.rows;
+    });
+  }
+
+  function perfBoardScaleSetRailSearchQuery(query, options = {}) {
+    state.railSearch.query = String(query || '');
+    if (options.resetActive !== false) state.railSearch.activeIndex = 0;
+    const input = document.querySelector('.egd-rail-search-input');
+    if (input && input.value !== state.railSearch.query) input.value = state.railSearch.query;
+    perfBoardScaleRailRenderDeferred += 1;
+    try {
+      openRailSearchPanel();
+    } finally {
+      perfBoardScaleRailRenderDeferred -= 1;
+    }
+    scheduleRailSearchFiles(state.railSearch.query);
+    state.railSearch.personMoved = false; state.railSearch.suggestion = null;
+    scheduleHudRouting();
+  }
+  // EGD-DESIGN-V9-PERFBOARDSCALEP1-JS-END
   // EGD-DESIGN-V9-IDLEQUIET-JS-BEGIN (w-perf-a, flag EGDESK_IDLE_QUIET_POLLING / pref egdesk.perf.slowResourcePoll, capability idleQuietPolling, default off):
   // Reduces idle wakeups by slowing/pausing resource polling, skipping closed #egd-resource-detail DOM updates,
   // filtering roving MutationObserver rAF triggers, and applying exponential backoff + dormant sleep to EventSource(39217).

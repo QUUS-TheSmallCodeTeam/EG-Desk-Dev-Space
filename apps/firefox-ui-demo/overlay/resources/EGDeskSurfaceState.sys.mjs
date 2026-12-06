@@ -53,6 +53,7 @@ export function surfaceSemanticLevel({
 // forms one local region, while unrelated markers remain independent.
 export function surfaceProximityClusters(items, distance = 42) {
   if (!Array.isArray(items)) return [];
+  if (arguments[2]?.perfBoardScale === true || (arguments[2]?.perfBoardScale !== false && perfBoardScaleActive)) return surfaceProximityClustersSpatial(items, distance); // EGDESK_PERF_BOARD_SCALE-P1
   const threshold = Number.isFinite(distance) && distance > 0 ? distance : 42;
   const valid = items.filter(item => item && item.id != null
     && Number.isFinite(item.cx) && Number.isFinite(item.cy)
@@ -1798,6 +1799,7 @@ export function resolveLandmarkRailClearance(tiles = [], rails = [], { gap = 8 }
 }
 
 export function resolveLandmarkMarkerPlacements(markers = [], obstacles = [], { gap = 6 } = {}) {
+  if (arguments[2]?.perfBoardScale === true || (arguments[2]?.perfBoardScale !== false && perfBoardScaleActive)) return resolveLandmarkMarkerPlacementsSpatial(markers, obstacles, arguments[2]); // EGDESK_PERF_BOARD_SCALE-P1
   const staticObs = (Array.isArray(obstacles) ? obstacles : []).filter(o => o && o.width > 0 && o.height > 0);
   const placed = [];
   const results = [];
@@ -1852,6 +1854,7 @@ export function resolveLandmarkMarkerPlacements(markers = [], obstacles = [], { 
 }
 
 export function resolveLandmarkBoardLabelPlacements(labels = [], obstacles = [], { gap = 6 } = {}) {
+  if (arguments[2]?.perfBoardScale === true || (arguments[2]?.perfBoardScale !== false && perfBoardScaleActive)) return resolveLandmarkBoardLabelPlacementsSpatial(labels, obstacles, arguments[2]); // EGDESK_PERF_BOARD_SCALE-P1
   const staticObs = (Array.isArray(obstacles) ? obstacles : []).filter(o => o && o.width > 0 && o.height > 0);
   const placed = [];
   const results = [];
@@ -2084,6 +2087,7 @@ export function classifyBoardPlace(board, { topics = [], pathLabel = '' } = {}) 
  * and from members of another Board resting over a foreign Board.
  */
 export function evaluateCardPlacePlacement(card, regions = [], projections = {}) {
+  if (arguments[3]?.perfBoardScale === true || (arguments[3]?.perfBoardScale !== false && perfBoardScaleActive)) return evaluateCardPlacePlacementFast(card, regions, projections, arguments[3]); // EGDESK_PERF_BOARD_SCALE-P1
   const c = card && typeof card === 'object' ? card : {};
   const cardId = placeNormText(c.id);
   const projMap = projections && typeof projections.get === 'function' && typeof projections.size === 'number'
@@ -2144,6 +2148,7 @@ export function evaluateCardPlacePlacement(card, regions = [], projections = {})
  * Board, or explicit context bindings qualify; physical proximity never creates a link.
  */
 export function resolveCardPlaceReferences(card, { projections = {}, cards = [] } = {}) {
+  if (arguments[1]?.perfBoardScale === true || (arguments[1]?.perfBoardScale !== false && perfBoardScaleActive)) { const fast = resolveCardPlaceReferencesIndexed(card, arguments[1]); if (fast) return fast; } // EGDESK_PERF_BOARD_SCALE-P1
   const c = card && typeof card === 'object' ? card : {};
   const cardId = placeNormText(c.id);
   const projList = Array.isArray(projections)
@@ -2588,6 +2593,7 @@ export function resolveFocusQuietBoardLabelPlacements(
     maxSpiralSteps = FOCUS_QUIET_BOARD_LABEL_DEFAULTS.maxSpiralSteps,
   } = {},
 ) {
+  if (arguments[2]?.perfBoardScale === true || (arguments[2]?.perfBoardScale !== false && perfBoardScaleActive)) return resolveFocusQuietBoardLabelPlacementsSpatial(labels, obstacles, arguments[2]); // EGDESK_PERF_BOARD_SCALE-P1
   const safeGap = Number.isFinite(gap) && gap >= 0 ? gap : FOCUS_QUIET_BOARD_LABEL_DEFAULTS.gap;
   const safeDetect = Number.isFinite(detectMargin) && detectMargin >= 0 ? detectMargin : FOCUS_QUIET_BOARD_LABEL_DEFAULTS.detectMargin;
   const safeSteps = Number.isInteger(maxSpiralSteps) && maxSpiralSteps > 0 ? maxSpiralSteps : FOCUS_QUIET_BOARD_LABEL_DEFAULTS.maxSpiralSteps;
@@ -3222,3 +3228,935 @@ function nearestFreeCanvasSpotSpatial(opts = {}) {
   return best;
 }
 // EGDESK_PERF_BOARD_SCALE-END
+
+// EGDESK_PERF_BOARD_SCALE-P1-BEGIN (default off): 2D spatial grid for zoom label/marker/cluster collision
+// and inverted Map index for resolveCardPlaceReferences / evaluateCardPlacePlacement.
+let activeCardPlaceBatch = null;
+
+function perfCellKey(cx, cy) {
+  return (cx > -1048576 && cx < 1048576 && cy > -1048576 && cy < 1048576)
+    ? (cx + 1048576) * 2097152 + (cy + 1048576)
+    : `${cx},${cy}`;
+}
+
+function createRectSpatialGrid(initialRects = [], { mode = 'overlapPx', skipInitialInsert = false } = {}) {
+  let sumW = 0;
+  let sumH = 0;
+  let validCount = 0;
+  for (let i = 0; i < initialRects.length; i += 1) {
+    const r = initialRects[i];
+    if (r && Number.isFinite(r.x) && Number.isFinite(r.y) && Number.isFinite(r.width) && Number.isFinite(r.height) && r.width > 0 && r.height > 0) {
+      sumW += r.width;
+      sumH += r.height;
+      validCount += 1;
+    }
+  }
+  const cellW = validCount > 0 ? Math.max(128, Math.min(2048, Math.round(sumW / validCount) || 256)) : 256;
+  const cellH = validCount > 0 ? Math.max(128, Math.min(2048, Math.round(sumH / validCount) || 256)) : 256;
+  const grid = new Map();
+  const large = [];
+  const all = [];
+  let stamps = new Int32Array(Math.max(64, initialRects.length + 32));
+  let stampId = 0;
+
+  const ensureStamps = (len) => {
+    if (stamps.length >= len) return;
+    let nextLen = stamps.length;
+    while (nextLen < len) nextLen *= 2;
+    stamps = new Int32Array(nextLen);
+    stampId = 0;
+  };
+
+  const nextStamp = () => {
+    ensureStamps(all.length);
+    stampId += 1;
+    if (stampId >= 2147483640) {
+      stamps.fill(0);
+      stampId = 1;
+    }
+    return stampId;
+  };
+
+  const insert = (rect, payload = rect) => {
+    if (!rect || !Number.isFinite(rect.x) || !Number.isFinite(rect.y)
+        || !Number.isFinite(rect.width) || !Number.isFinite(rect.height)
+        || !(rect.width > 0 && rect.height > 0)) return;
+    const entry = { rect, payload, seq: all.length };
+    all.push(entry);
+    const cMinX = Math.floor(rect.x / cellW);
+    const cMaxX = Math.floor((rect.x + rect.width) / cellW);
+    const cMinY = Math.floor(rect.y / cellH);
+    const cMaxY = Math.floor((rect.y + rect.height) / cellH);
+    const span = (cMaxX - cMinX + 1) * (cMaxY - cMinY + 1);
+    if (!(span > 0 && span <= 25)) {
+      large.push(entry);
+      return;
+    }
+    for (let cx = cMinX; cx <= cMaxX; cx += 1) {
+      for (let cy = cMinY; cy <= cMaxY; cy += 1) {
+        const k = perfCellKey(cx, cy);
+        let bucket = grid.get(k);
+        if (!bucket) { bucket = []; grid.set(k, bucket); }
+        bucket.push(entry);
+      }
+    }
+  };
+
+  if (!skipInitialInsert) {
+    for (let i = 0; i < initialRects.length; i += 1) insert(initialRects[i], initialRects[i]);
+  }
+
+  const intersects = mode === 'placeRects'
+    ? (probe, target) => placeRectsIntersect(probe, target)
+    : (probe, target) => landmarkRectOverlapPx(probe, target).area > 0;
+
+  const overlapsAny = (rect, pad = 0) => {
+    const probe = pad > 0
+      ? { x: rect.x - pad, y: rect.y - pad, width: rect.width + pad * 2, height: rect.height + pad * 2 }
+      : rect;
+    if (!(probe.width > 0 && probe.height > 0)) return false;
+    for (let i = 0; i < large.length; i += 1) {
+      if (intersects(probe, large[i].rect)) return true;
+    }
+    if (grid.size === 0) return false;
+    const cMinX = Math.floor(probe.x / cellW);
+    const cMaxX = Math.floor((probe.x + probe.width) / cellW);
+    const cMinY = Math.floor(probe.y / cellH);
+    const cMaxY = Math.floor((probe.y + probe.height) / cellH);
+    const span = (cMaxX - cMinX + 1) * (cMaxY - cMinY + 1);
+    if (!(span > 0 && span <= all.length + 16)) {
+      for (let i = 0; i < all.length; i += 1) {
+        if (intersects(probe, all[i].rect)) return true;
+      }
+      return false;
+    }
+    const sid = nextStamp();
+    for (let cx = cMinX; cx <= cMaxX; cx += 1) {
+      for (let cy = cMinY; cy <= cMaxY; cy += 1) {
+        const bucket = grid.get(perfCellKey(cx, cy));
+        if (!bucket) continue;
+        for (let k = 0; k < bucket.length; k += 1) {
+          const entry = bucket[k];
+          if (stamps[entry.seq] === sid) continue;
+          stamps[entry.seq] = sid;
+          if (intersects(probe, entry.rect)) return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const collectOverlapping = (rect, pad = 0) => {
+    const probe = pad > 0
+      ? { x: rect.x - pad, y: rect.y - pad, width: rect.width + pad * 2, height: rect.height + pad * 2 }
+      : rect;
+    if (!(probe.width > 0 && probe.height > 0)) return [];
+    const hits = [];
+    const sid = nextStamp();
+    for (let i = 0; i < large.length; i += 1) {
+      const entry = large[i];
+      if (stamps[entry.seq] === sid) continue;
+      stamps[entry.seq] = sid;
+      if (intersects(probe, entry.rect)) hits.push(entry);
+    }
+    if (grid.size > 0) {
+      const cMinX = Math.floor(probe.x / cellW);
+      const cMaxX = Math.floor((probe.x + probe.width) / cellW);
+      const cMinY = Math.floor(probe.y / cellH);
+      const cMaxY = Math.floor((probe.y + probe.height) / cellH);
+      const span = (cMaxX - cMinX + 1) * (cMaxY - cMinY + 1);
+      if (!(span > 0 && span <= all.length + 16)) {
+        for (let i = 0; i < all.length; i += 1) {
+          const entry = all[i];
+          if (stamps[entry.seq] === sid) continue;
+          stamps[entry.seq] = sid;
+          if (intersects(probe, entry.rect)) hits.push(entry);
+        }
+      } else {
+        for (let cx = cMinX; cx <= cMaxX; cx += 1) {
+          for (let cy = cMinY; cy <= cMaxY; cy += 1) {
+            const bucket = grid.get(perfCellKey(cx, cy));
+            if (!bucket) continue;
+            for (let k = 0; k < bucket.length; k += 1) {
+              const entry = bucket[k];
+              if (stamps[entry.seq] === sid) continue;
+              stamps[entry.seq] = sid;
+              if (intersects(probe, entry.rect)) hits.push(entry);
+            }
+          }
+        }
+      }
+    }
+    if (hits.length > 1) hits.sort((a, b) => a.seq - b.seq);
+    return hits.map(h => h.payload);
+  };
+
+  return { insert, overlapsAny, collectOverlapping };
+}
+
+function landmarkPickClearCandidateSpatial(origin, candidates, spatial, gap) {
+  let bestGap = null;
+  let bestZero = null;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const cand = candidates[i];
+    if (!Number.isFinite(cand.x) || !Number.isFinite(cand.y)) continue;
+    const dx = cand.x - origin.x;
+    const dy = cand.y - origin.y;
+    const d = dx * dx + dy * dy;
+    if (bestGap && !(d < bestGap.d)) continue;
+    const rect = { x: cand.x, y: cand.y, width: origin.width, height: origin.height };
+    if (spatial.overlapsAny(rect, 0)) continue;
+    if (!spatial.overlapsAny(rect, gap)) {
+      bestGap = { rect, d };
+    } else if (!bestZero || d < bestZero.d) {
+      bestZero = { rect, d };
+    }
+  }
+  return bestGap?.rect || bestZero?.rect || null;
+}
+
+function landmarkSpiralCandidatesSpatial(origin, spatial, gap, maxRings = 14) {
+  const stepX = Math.max(24, Math.ceil(origin.width) + gap);
+  const stepY = Math.max(24, Math.ceil(origin.height) + gap);
+  const dirs = [
+    [0, -1], [1, 0], [0, 1], [-1, 0],
+    [1, -1], [-1, -1], [1, 1], [-1, 1],
+  ];
+  for (let ring = 1; ring <= maxRings; ring += 1) {
+    const batch = [];
+    for (let i = 0; i < dirs.length; i += 1) {
+      const [ux, uy] = dirs[i];
+      batch.push({ x: origin.x + ux * stepX * ring, y: origin.y + uy * stepY * ring });
+    }
+    const found = landmarkPickClearCandidateSpatial(origin, batch, spatial, gap);
+    if (found) return found;
+  }
+  return null;
+}
+
+function surfaceProximityClustersSpatial(items, distance = 42) {
+  const threshold = Number.isFinite(distance) && distance > 0 ? distance : 42;
+  const valid = items.filter(item => item && item.id != null
+    && Number.isFinite(item.cx) && Number.isFinite(item.cy)
+    && (item.width == null || (Number.isFinite(item.width) && item.width > 0))
+    && (item.height == null || (Number.isFinite(item.height) && item.height > 0)));
+  const n = valid.length;
+  if (n <= 1) return [];
+  const near = (a, b) => {
+    const dx = Math.abs(a.cx - b.cx);
+    const dy = Math.abs(a.cy - b.cy);
+    const overlap = dx <= ((a.width || 0) + (b.width || 0)) / 2
+      && dy <= ((a.height || 0) + (b.height || 0)) / 2;
+    return overlap || Math.hypot(dx, dy) < threshold;
+  };
+  const halfThresh = threshold / 2;
+  const rx = new Float64Array(n);
+  const ry = new Float64Array(n);
+  let sumW = 0;
+  let sumH = 0;
+  for (let i = 0; i < n; i += 1) {
+    const w = valid[i].width || 0;
+    const h = valid[i].height || 0;
+    const rxi = Math.max(w / 2, halfThresh);
+    const ryi = Math.max(h / 2, halfThresh);
+    rx[i] = rxi;
+    ry[i] = ryi;
+    sumW += rxi * 2;
+    sumH += ryi * 2;
+  }
+  const avgW = sumW / n;
+  const avgH = sumH / n;
+  const cellW = Number.isFinite(avgW) ? Math.max(threshold, Math.min(4096, Math.ceil(avgW) || threshold)) : threshold;
+  const cellH = Number.isFinite(avgH) ? Math.max(threshold, Math.min(4096, Math.ceil(avgH) || threshold)) : threshold;
+  if (!Number.isFinite(cellW) || !Number.isFinite(cellH) || cellW <= 0 || cellH <= 0) {
+    return surfaceProximityClusters(items, distance, { perfBoardScale: false });
+  }
+  const grid = new Map();
+  const large = [];
+  const isLarge = new Uint8Array(n);
+  const cMinXs = new Array(n);
+  const cMaxXs = new Array(n);
+  const cMinYs = new Array(n);
+  const cMaxYs = new Array(n);
+  for (let i = 0; i < n; i += 1) {
+    const item = valid[i];
+    const epsX = Math.max(1e-6, Math.abs(item.cx) * 1e-12);
+    const epsY = Math.max(1e-6, Math.abs(item.cy) * 1e-12);
+    const minX = Math.floor((item.cx - rx[i] - epsX) / cellW);
+    const maxX = Math.floor((item.cx + rx[i] + epsX) / cellW);
+    const minY = Math.floor((item.cy - ry[i] - epsY) / cellH);
+    const maxY = Math.floor((item.cy + ry[i] + epsY) / cellH);
+    const span = (maxX - minX + 1) * (maxY - minY + 1);
+    if (!(span > 0 && span <= 25)) {
+      isLarge[i] = 1;
+      large.push(i);
+      continue;
+    }
+    cMinXs[i] = minX;
+    cMaxXs[i] = maxX;
+    cMinYs[i] = minY;
+    cMaxYs[i] = maxY;
+    for (let cx = minX; cx <= maxX; cx += 1) {
+      for (let cy = minY; cy <= maxY; cy += 1) {
+        const k = perfCellKey(cx, cy);
+        let bucket = grid.get(k);
+        if (!bucket) { bucket = []; grid.set(k, bucket); }
+        bucket.push(i);
+      }
+    }
+  }
+  const seen = new Uint8Array(n);
+  const stamp = new Int32Array(n);
+  let stampId = 0;
+  const groups = [];
+  for (let index = 0; index < n; index += 1) {
+    if (seen[index]) continue;
+    const queue = [index];
+    const members = [];
+    seen[index] = 1;
+    for (let head = 0; head < queue.length; head += 1) {
+      const current = queue[head];
+      const curItem = valid[current];
+      members.push(curItem.id);
+      if (isLarge[current]) {
+        for (let next = 0; next < n; next += 1) {
+          if (seen[next] || !near(curItem, valid[next])) continue;
+          seen[next] = 1;
+          queue.push(next);
+        }
+        continue;
+      }
+      stampId += 1;
+      if (stampId >= 2147483640) {
+        stamp.fill(0);
+        stampId = 1;
+      }
+      const neighbors = [];
+      for (let l = 0; l < large.length; l += 1) {
+        const next = large[l];
+        if (seen[next] || stamp[next] === stampId) continue;
+        stamp[next] = stampId;
+        if (near(curItem, valid[next])) neighbors.push(next);
+      }
+      for (let cx = cMinXs[current]; cx <= cMaxXs[current]; cx += 1) {
+        for (let cy = cMinYs[current]; cy <= cMaxYs[current]; cy += 1) {
+          const bucket = grid.get(perfCellKey(cx, cy));
+          if (!bucket) continue;
+          for (let k = 0; k < bucket.length; k += 1) {
+            const next = bucket[k];
+            if (seen[next] || stamp[next] === stampId) continue;
+            stamp[next] = stampId;
+            if (near(curItem, valid[next])) neighbors.push(next);
+          }
+        }
+      }
+      if (neighbors.length > 1) neighbors.sort((a, b) => a - b);
+      for (let k = 0; k < neighbors.length; k += 1) {
+        const next = neighbors[k];
+        seen[next] = 1;
+        queue.push(next);
+      }
+    }
+    if (members.length > 1) groups.push(members);
+  }
+  return groups;
+}
+
+function resolveFocusQuietBoardLabelPlacementsSpatial(
+  labels = [],
+  obstacles = [],
+  {
+    gap = FOCUS_QUIET_BOARD_LABEL_DEFAULTS.gap,
+    detectMargin = FOCUS_QUIET_BOARD_LABEL_DEFAULTS.detectMargin,
+    maxSpiralSteps = FOCUS_QUIET_BOARD_LABEL_DEFAULTS.maxSpiralSteps,
+  } = {},
+) {
+  const safeGap = Number.isFinite(gap) && gap >= 0 ? gap : FOCUS_QUIET_BOARD_LABEL_DEFAULTS.gap;
+  const safeDetect = Number.isFinite(detectMargin) && detectMargin >= 0 ? detectMargin : FOCUS_QUIET_BOARD_LABEL_DEFAULTS.detectMargin;
+  const safeSteps = Number.isInteger(maxSpiralSteps) && maxSpiralSteps > 0 ? maxSpiralSteps : FOCUS_QUIET_BOARD_LABEL_DEFAULTS.maxSpiralSteps;
+  const staticObs = (Array.isArray(obstacles) ? obstacles : []).filter(focusQuietRectValid);
+  const spatial = createRectSpatialGrid(staticObs);
+  const results = [];
+
+  for (const raw of (Array.isArray(labels) ? labels : [])) {
+    const r = raw?.rect || {};
+    const reg = raw?.region || r;
+    const rect = {
+      x: Number(r.x) || 0,
+      y: Number(r.y) || 0,
+      width: Math.max(0, Number(r.width) || 0),
+      height: Math.max(0, Number(r.height) || 0),
+    };
+    const region = {
+      x: Number(reg.x) || 0,
+      y: Number(reg.y) || 0,
+      width: Math.max(0, Number(reg.width) || 0),
+      height: Math.max(0, Number(reg.height) || 0),
+    };
+
+    if (focusQuietRectValid(raw?.existingPlacement)) {
+      const existing = {
+        x: Number(raw.existingPlacement.x),
+        y: Number(raw.existingPlacement.y),
+        width: Math.max(0, Number(raw.existingPlacement.width)),
+        height: Math.max(0, Number(raw.existingPlacement.height)),
+      };
+      if (!spatial.overlapsAny(existing, 0)) {
+        const dx = existing.x - rect.x;
+        const dy = existing.y - rect.y;
+        const keptExisting = {
+          id: raw.id,
+          x: existing.x,
+          y: existing.y,
+          width: existing.width,
+          height: existing.height,
+          dx,
+          dy,
+          shifted: Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5,
+          keepExisting: true,
+        };
+        spatial.insert(keptExisting);
+        results.push(keptExisting);
+        continue;
+      }
+    }
+
+    if (!spatial.overlapsAny(rect, safeDetect)) {
+      const kept = { id: raw.id, ...rect, dx: 0, dy: 0, shifted: false, keepExisting: false };
+      spatial.insert(kept);
+      results.push(kept);
+      continue;
+    }
+
+    const colliding = spatial.collectOverlapping(rect, safeDetect);
+    const candidates = [
+      { x: region.x, y: region.y - rect.height - safeGap },
+      { x: region.x + region.width - rect.width, y: rect.y },
+      { x: region.x + (region.width - rect.width) / 2, y: rect.y },
+      { x: region.x, y: region.y + region.height + safeGap },
+      { x: region.x + region.width - rect.width, y: region.y + region.height + safeGap },
+      { x: region.x + (region.width - rect.width) / 2, y: region.y + region.height + safeGap },
+      { x: region.x - rect.width - safeGap, y: region.y },
+      { x: region.x + region.width + safeGap, y: region.y },
+      { x: region.x - rect.width - safeGap, y: rect.y },
+      { x: region.x + region.width + safeGap, y: rect.y },
+    ];
+    for (let i = 0; i < colliding.length; i += 1) {
+      const obs = colliding[i];
+      candidates.push(
+        { x: rect.x, y: obs.y + obs.height + safeGap },
+        { x: region.x, y: obs.y + obs.height + safeGap },
+        { x: obs.x + obs.width + safeGap, y: rect.y },
+        { x: obs.x - rect.width - safeGap, y: rect.y },
+        { x: rect.x, y: obs.y - rect.height - safeGap },
+        { x: region.x, y: obs.y - rect.height - safeGap },
+        { x: obs.x + obs.width + safeGap, y: obs.y + obs.height + safeGap },
+        { x: obs.x - rect.width - safeGap, y: obs.y + obs.height + safeGap },
+        { x: obs.x + obs.width + safeGap, y: obs.y },
+        { x: obs.x - rect.width - safeGap, y: obs.y },
+      );
+    }
+    const resolved = landmarkPickClearCandidateSpatial(rect, candidates, spatial, safeGap)
+      || landmarkPickClearCandidateSpatial(rect, candidates, spatial, 2)
+      || landmarkSpiralCandidatesSpatial(rect, spatial, safeGap, safeSteps)
+      || landmarkSpiralCandidatesSpatial(rect, spatial, 2, safeSteps)
+      || rect;
+    const dx = resolved.x - rect.x;
+    const dy = resolved.y - rect.y;
+    const item = {
+      id: raw.id,
+      x: resolved.x,
+      y: resolved.y,
+      width: rect.width,
+      height: rect.height,
+      dx,
+      dy,
+      shifted: Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5,
+      keepExisting: false,
+    };
+    spatial.insert(item);
+    results.push(item);
+  }
+  return results;
+}
+
+function resolveLandmarkBoardLabelPlacementsSpatial(labels = [], obstacles = [], { gap = 6 } = {}) {
+  const staticObs = (Array.isArray(obstacles) ? obstacles : []).filter(o => o && o.width > 0 && o.height > 0);
+  const spatial = createRectSpatialGrid(staticObs);
+  const results = [];
+  for (const raw of (Array.isArray(labels) ? labels : [])) {
+    const r = raw?.rect || {};
+    const reg = raw?.region || r;
+    const rect = {
+      x: Number(r.x) || 0,
+      y: Number(r.y) || 0,
+      width: Math.max(0, Number(r.width) || 0),
+      height: Math.max(0, Number(r.height) || 0),
+    };
+    const region = {
+      x: Number(reg.x) || 0,
+      y: Number(reg.y) || 0,
+      width: Math.max(0, Number(reg.width) || 0),
+      height: Math.max(0, Number(reg.height) || 0),
+    };
+    if (!spatial.overlapsAny(rect, 0)) {
+      const kept = { id: raw.id, ...rect, dx: 0, dy: 0, shifted: false };
+      spatial.insert(kept);
+      results.push(kept);
+      continue;
+    }
+    const colliding = spatial.collectOverlapping(rect, 0);
+    const candidates = [
+      { x: region.x + region.width - rect.width, y: rect.y },
+      { x: region.x + (region.width - rect.width) / 2, y: rect.y },
+      { x: region.x, y: region.y + region.height + gap },
+      { x: region.x + region.width - rect.width, y: region.y + region.height + gap },
+      { x: region.x + (region.width - rect.width) / 2, y: region.y + region.height + gap },
+      { x: region.x - rect.width - gap, y: region.y },
+      { x: region.x + region.width + gap, y: region.y },
+      { x: region.x - rect.width - gap, y: rect.y },
+      { x: region.x + region.width + gap, y: rect.y },
+    ];
+    for (let i = 0; i < colliding.length; i += 1) {
+      const obs = colliding[i];
+      candidates.push(
+        { x: obs.x + obs.width + gap, y: rect.y },
+        { x: obs.x - rect.width - gap, y: rect.y },
+        { x: rect.x, y: obs.y - rect.height - gap },
+        { x: region.x, y: obs.y - rect.height - gap },
+        { x: rect.x, y: obs.y + obs.height + gap },
+        { x: region.x, y: obs.y + obs.height + gap },
+        { x: obs.x + obs.width + gap, y: obs.y },
+        { x: obs.x - rect.width - gap, y: obs.y },
+      );
+    }
+    const resolved = landmarkPickClearCandidateSpatial(rect, candidates, spatial, gap)
+      || landmarkSpiralCandidatesSpatial(rect, spatial, gap, 18)
+      || rect;
+    const dx = resolved.x - rect.x;
+    const dy = resolved.y - rect.y;
+    const item = { id: raw.id, x: resolved.x, y: resolved.y, width: rect.width, height: rect.height, dx, dy, shifted: dx !== 0 || dy !== 0 };
+    spatial.insert(item);
+    results.push(item);
+  }
+  return results;
+}
+
+function resolveLandmarkMarkerPlacementsSpatial(markers = [], obstacles = [], { gap = 6 } = {}) {
+  const staticObs = (Array.isArray(obstacles) ? obstacles : []).filter(o => o && o.width > 0 && o.height > 0);
+  const spatial = createRectSpatialGrid(staticObs);
+  const results = [];
+  for (const raw of (Array.isArray(markers) ? markers : [])) {
+    const m = {
+      id: raw.id,
+      x: Number(raw.x) || 0,
+      y: Number(raw.y) || 0,
+      width: Math.max(0, Number(raw.width) || 0),
+      height: Math.max(0, Number(raw.height) || 0),
+    };
+    if (!spatial.overlapsAny(m, 0)) {
+      const kept = { ...m, shifted: false };
+      spatial.insert(kept);
+      results.push(kept);
+      continue;
+    }
+    const colliding = spatial.collectOverlapping(m, 0);
+    const candidates = [];
+    for (let i = 0; i < colliding.length; i += 1) {
+      const obs = colliding[i];
+      const aboveY = obs.y - m.height - gap;
+      const belowY = obs.y + obs.height + gap;
+      const leftX = obs.x - m.width - gap;
+      const rightX = obs.x + obs.width + gap;
+      candidates.push(
+        { x: m.x, y: aboveY },
+        { x: obs.x, y: aboveY },
+        { x: obs.x + obs.width - m.width, y: aboveY },
+        { x: rightX, y: m.y },
+        { x: rightX, y: obs.y },
+        { x: rightX, y: aboveY },
+        { x: leftX, y: m.y },
+        { x: leftX, y: obs.y },
+        { x: leftX, y: aboveY },
+        { x: m.x, y: belowY },
+        { x: obs.x, y: belowY },
+        { x: obs.x + obs.width - m.width, y: belowY },
+        { x: rightX, y: belowY },
+        { x: leftX, y: belowY },
+      );
+    }
+    const resolved = landmarkPickClearCandidateSpatial(m, candidates, spatial, gap)
+      || landmarkSpiralCandidatesSpatial(m, spatial, gap, 16)
+      || m;
+    const item = { ...m, x: resolved.x, y: resolved.y, shifted: resolved.x !== m.x || resolved.y !== m.y };
+    spatial.insert(item);
+    results.push(item);
+  }
+  return results;
+}
+
+export function buildCardPlaceReferenceIndex({ projections = {}, cards = [], regions = null } = {}) {
+  const projList = Array.isArray(projections)
+    ? projections.filter(p => p?.id)
+    : projections && typeof projections.values === 'function'
+      ? [...projections.values()].filter(p => p?.id)
+      : Object.values(projections || {}).filter(p => p?.id);
+  const projById = new Map();
+  const projByBoardId = new Map();
+  const projKindByObj = new WeakMap();
+  const bindingByExactStr = new Map();
+  const bindingByCardId = new Map();
+  const bindingByFile = new Map();
+  const bindingByUri = new Map();
+  const pushMap = (map, key, val) => {
+    let list = map.get(key);
+    if (!list) { list = []; map.set(key, list); }
+    list.push(val);
+  };
+
+  for (let i = 0; i < projList.length; i += 1) {
+    const proj = projList[i];
+    projById.set(proj.id, proj);
+    if (proj.boardId) projByBoardId.set(proj.boardId, proj);
+    projKindByObj.set(proj, classifyBoardPlace(proj).kind);
+
+    const sources = [proj.bindings, proj.source?.agenda?.contextBindings, proj.source?.agenda?.referencedCards];
+    for (let s = 0; s < sources.length; s += 1) {
+      const list = sources[s];
+      if (!Array.isArray(list)) continue;
+      for (let j = 0; j < list.length; j += 1) {
+        const b = list[j];
+        if (!b) continue;
+        if (typeof b === 'string') {
+          pushMap(bindingByExactStr, b, proj);
+          const bu = placeNormUri(b);
+          if (bu) pushMap(bindingByUri, bu, proj);
+          continue;
+        }
+        const bViewId = placeNormText(b.viewId || b.cardId || b.sourceRef?.viewId || '');
+        const bPath = placeNormText(b.path || b.filePath || b.sourceRef?.path || '');
+        const bUri = placeNormUri(b.uri || b.browserUri || b.sourceRef?.uri || '');
+        if (bViewId) pushMap(bindingByCardId, bViewId, proj);
+        if (bPath) pushMap(bindingByFile, bPath, proj);
+        if (bUri) pushMap(bindingByUri, bUri, proj);
+      }
+    }
+  }
+
+  const cardsById = new Map();
+  const cardsLinkingTo = new Map();
+  const cardsByFile = new Map();
+  const cardsByUri = new Map();
+  const cardList = Array.isArray(cards) ? cards : [];
+  for (let i = 0; i < cardList.length; i += 1) {
+    const other = cardList[i];
+    if (!other?.id) continue;
+    const otherProjId = placeNormText(other.projectionId);
+    const otherProj = otherProjId ? projById.get(otherProjId) : null;
+    if (!otherProj) continue;
+    const entry = { idx: i, id: other.id, proj: otherProj };
+    pushMap(cardsById, other.id, entry);
+
+    if (other.memoAnchorCardId) pushMap(cardsLinkingTo, other.memoAnchorCardId, entry);
+    if (Array.isArray(other.memoLinkIds)) {
+      for (let k = 0; k < other.memoLinkIds.length; k += 1) {
+        if (other.memoLinkIds[k]) pushMap(cardsLinkingTo, other.memoLinkIds[k], entry);
+      }
+    }
+    if (other.resultChatCardId) pushMap(cardsLinkingTo, other.resultChatCardId, entry);
+    if (other.evidenceSourceViewId) pushMap(cardsLinkingTo, other.evidenceSourceViewId, entry);
+    if (other.evidenceChatCardId) pushMap(cardsLinkingTo, other.evidenceChatCardId, entry);
+    if (Array.isArray(other.chatAttachedViewIds)) {
+      for (let k = 0; k < other.chatAttachedViewIds.length; k += 1) {
+        if (other.chatAttachedViewIds[k]) pushMap(cardsLinkingTo, other.chatAttachedViewIds[k], entry);
+      }
+    }
+
+    const f1 = placeNormText(other.filePath);
+    const f2 = placeNormText(other.evidenceSourcePath);
+    if (f1) pushMap(cardsByFile, f1, entry);
+    if (f2 && f2 !== f1) pushMap(cardsByFile, f2, entry);
+    if (Array.isArray(other.resultFilePaths)) {
+      for (let k = 0; k < other.resultFilePaths.length; k += 1) {
+        const fp = placeNormText(other.resultFilePaths[k]);
+        if (fp) pushMap(cardsByFile, fp, entry);
+      }
+    }
+    if (Array.isArray(other.chatArtifactPaths)) {
+      for (let k = 0; k < other.chatArtifactPaths.length; k += 1) {
+        const fp = placeNormText(other.chatArtifactPaths[k]);
+        if (fp) pushMap(cardsByFile, fp, entry);
+      }
+    }
+
+    const u1 = placeNormUri(other.browserUri);
+    const u2 = placeNormUri(other.evidenceSourceUri);
+    if (u1) pushMap(cardsByUri, u1, entry);
+    if (u2 && u2 !== u1) pushMap(cardsByUri, u2, entry);
+  }
+
+  let regionIndex = null;
+  if (Array.isArray(regions)) {
+    const validRegionRects = [];
+    for (let i = 0; i < regions.length; i += 1) {
+      const reg = regions[i];
+      if (reg?.id && placeFiniteRect(reg.rect)) validRegionRects.push(reg.rect);
+    }
+    regionIndex = createRectSpatialGrid(validRegionRects, { mode: 'placeRects', skipInitialInsert: true });
+    for (let i = 0; i < regions.length; i += 1) {
+      const reg = regions[i];
+      if (reg?.id && placeFiniteRect(reg.rect)) regionIndex.insert(reg.rect, reg);
+    }
+  }
+
+  return {
+    projections,
+    cards,
+    regions,
+    projById,
+    projByBoardId,
+    projKindByObj,
+    bindingByExactStr,
+    bindingByCardId,
+    bindingByFile,
+    bindingByUri,
+    cardsById,
+    cardsLinkingTo,
+    cardsByFile,
+    cardsByUri,
+    regionIndex,
+  };
+}
+
+export function withCardPlaceBatch(batchInput, fn) {
+  const batch = batchInput && batchInput.projById && batchInput.cardsByFile
+    ? batchInput
+    : buildCardPlaceReferenceIndex(batchInput || {});
+  const prev = activeCardPlaceBatch;
+  activeCardPlaceBatch = batch;
+  try {
+    return fn(batch);
+  } finally {
+    activeCardPlaceBatch = prev;
+  }
+}
+
+function evaluateCardPlacePlacementFast(card, regions = [], projections = {}, opts = null) {
+  const c = card && typeof card === 'object' ? card : {};
+  const cardId = placeNormText(c.id);
+  const batch = activeCardPlaceBatch && activeCardPlaceBatch.projections === projections ? activeCardPlaceBatch : null;
+  const projMap = opts?.projMap && typeof opts.projMap.get === 'function'
+    ? opts.projMap
+    : projections && typeof projections.get === 'function' && typeof projections.size === 'number'
+      ? projections
+      : batch
+        ? batch.projById
+        : new Map(
+          (Array.isArray(projections) ? projections : Object.values(projections || {}))
+            .filter(p => p && p.id)
+            .map(p => [p.id, p]),
+        );
+  const rawOwnerId = placeNormText(c.projectionId);
+  const ownerProj = rawOwnerId ? (projMap.get(rawOwnerId) || null) : null;
+  const ownerProjectionId = rawOwnerId && (projMap.size === 0 || ownerProj) ? rawOwnerId : null;
+  const ownerBoardId = ownerProjectionId ? placeNormText(ownerProj?.boardId || c.boardId || '') || null : null;
+  const ownerTitle = ownerProjectionId ? placeNormText(ownerProj?.title || c.ownerTitle || '') : '';
+
+  const regionIndex = opts?.regionIndex
+    || (activeCardPlaceBatch && activeCardPlaceBatch.regions === regions ? activeCardPlaceBatch.regionIndex : null);
+  let overlapping;
+  if (regionIndex) {
+    overlapping = placeFiniteRect(c.rect) ? regionIndex.collectOverlapping(c.rect, 0) : [];
+  } else {
+    overlapping = [];
+    for (const reg of Array.isArray(regions) ? regions : []) {
+      if (!reg?.id || !placeRectsIntersect(c.rect, reg.rect)) continue;
+      overlapping.push(reg);
+    }
+  }
+  const overlappingRegionIds = overlapping.map(r => r.id);
+  const overlappingBoardIds = overlapping.map(r => r.boardId).filter(Boolean);
+
+  let state = 'free';
+  let badgeText = '';
+  let accessibleHint = '';
+  if (ownerProjectionId) {
+    const foreign = overlapping.some(r => r.id !== ownerProjectionId);
+    state = foreign ? 'member-over-foreign-board' : 'member';
+    if (foreign && ownerTitle) {
+      badgeText = `${PLACE_OBJECT_ONTOLOGY_COPY.foreignBoardPrefix} ${ownerTitle}`;
+      accessibleHint = `${PLACE_OBJECT_ONTOLOGY_COPY.foreignBoardPrefix} ${ownerTitle}`;
+    }
+  } else if (overlapping.length > 0) {
+    state = 'unaffiliated-over-board';
+    badgeText = PLACE_OBJECT_ONTOLOGY_COPY.unaffiliatedLabel;
+    accessibleHint = `${PLACE_OBJECT_ONTOLOGY_COPY.unaffiliatedLabel} · ${PLACE_OBJECT_ONTOLOGY_COPY.unaffiliatedOverBoardHint}`;
+  }
+
+  return {
+    cardId,
+    state,
+    ownerProjectionId,
+    ownerBoardId,
+    ownerTitle,
+    overlappingRegionIds,
+    overlappingBoardIds,
+    badgeText,
+    accessibleHint,
+    membershipMutated: false,
+    permissionInherited: false,
+  };
+}
+
+function resolveCardPlaceReferencesIndexed(card, opts = {}) {
+  const idx = opts?.refIndex
+    || (activeCardPlaceBatch && activeCardPlaceBatch.projections === opts?.projections && activeCardPlaceBatch.cards === opts?.cards
+      ? activeCardPlaceBatch
+      : null);
+  if (!idx) return null;
+
+  const c = card && typeof card === 'object' ? card : {};
+  const cardId = placeNormText(c.id);
+  const {
+    projById,
+    projByBoardId,
+    projKindByObj,
+    bindingByExactStr,
+    bindingByCardId,
+    bindingByFile,
+    bindingByUri,
+    cardsById,
+    cardsLinkingTo,
+    cardsByFile,
+    cardsByUri,
+  } = idx;
+
+  const ownerProjId = placeNormText(c.projectionId) || null;
+  const ownerProj = ownerProjId ? (projById.get(ownerProjId) || null) : null;
+  const owner = ownerProj
+    ? { projectionId: ownerProj.id, boardId: ownerProj.boardId || null, title: placeNormText(ownerProj.title) || 'Board' }
+    : (ownerProjId ? { projectionId: ownerProjId, boardId: placeNormText(c.boardId) || null, title: placeNormText(c.ownerTitle) || 'Board' } : null);
+
+  const cardFile = placeNormText(c.filePath);
+  const cardUri = placeNormUri(c.browserUri);
+  const refMap = new Map();
+  const addRef = (proj, reason, viaCardId = null) => {
+    if (!proj?.id) return;
+    if (owner && (proj.id === owner.projectionId || (owner.boardId && proj.boardId && proj.boardId === owner.boardId))) return;
+    let entry = refMap.get(proj.id);
+    if (!entry) {
+      entry = {
+        projectionId: proj.id,
+        boardId: proj.boardId || null,
+        title: placeNormText(proj.title) || 'Board',
+        kind: projKindByObj.get(proj) || classifyBoardPlace(proj).kind,
+        viaCardIds: new Set(),
+        reasons: new Set(),
+      };
+      refMap.set(proj.id, entry);
+    }
+    if (viaCardId) entry.viaCardIds.add(viaCardId);
+    if (reason) entry.reasons.add(reason);
+  };
+
+  // 1. Explicit referencedBoardIds / referencedProjectionIds on card
+  for (const bid of Array.isArray(c.referencedBoardIds) ? c.referencedBoardIds : []) {
+    const proj = projByBoardId.get(bid) || projById.get(bid);
+    if (proj) addRef(proj, 'explicit-ref');
+  }
+  for (const pid of Array.isArray(c.referencedProjectionIds) ? c.referencedProjectionIds : []) {
+    const proj = projById.get(pid);
+    if (proj) addRef(proj, 'explicit-ref');
+  }
+
+  // 2. Projection bindings / agenda referencedCards via inverted maps
+  const addBindingList = (list) => {
+    if (!list) return;
+    for (let i = 0; i < list.length; i += 1) addRef(list[i], 'board-binding');
+  };
+  if (cardId) {
+    addBindingList(bindingByExactStr.get(cardId));
+    addBindingList(bindingByCardId.get(cardId));
+  }
+  if (cardFile) {
+    addBindingList(bindingByExactStr.get(cardFile));
+    addBindingList(bindingByFile.get(cardFile));
+  }
+  if (cardUri) {
+    addBindingList(bindingByUri.get(cardUri));
+  }
+
+  // 3. Explicit cross-board card links and shared resource references (ordered by cards array index)
+  const step3Matches = new Map();
+  const recordStep3 = (list, prio, reason) => {
+    if (!list) return;
+    for (let i = 0; i < list.length; i += 1) {
+      const item = list[i];
+      if (item.id === cardId) continue;
+      const existing = step3Matches.get(item.idx);
+      if (!existing || prio < existing.prio) {
+        step3Matches.set(item.idx, { item, prio, reason });
+      }
+    }
+  };
+  if (cardId) recordStep3(cardsLinkingTo.get(cardId), 1, 'card-link');
+  if (c.memoAnchorCardId) recordStep3(cardsById.get(c.memoAnchorCardId), 1, 'card-link');
+  if (Array.isArray(c.memoLinkIds)) {
+    for (let i = 0; i < c.memoLinkIds.length; i += 1) {
+      if (c.memoLinkIds[i]) recordStep3(cardsById.get(c.memoLinkIds[i]), 1, 'card-link');
+    }
+  }
+  if (c.resultChatCardId) recordStep3(cardsById.get(c.resultChatCardId), 1, 'card-link');
+  if (c.evidenceSourceViewId) recordStep3(cardsById.get(c.evidenceSourceViewId), 1, 'card-link');
+  if (c.evidenceChatCardId) recordStep3(cardsById.get(c.evidenceChatCardId), 1, 'card-link');
+  if (Array.isArray(c.chatAttachedViewIds)) {
+    for (let i = 0; i < c.chatAttachedViewIds.length; i += 1) {
+      if (c.chatAttachedViewIds[i]) recordStep3(cardsById.get(c.chatAttachedViewIds[i]), 1, 'card-link');
+    }
+  }
+  if (cardFile) recordStep3(cardsByFile.get(cardFile), 2, 'shared-file');
+  if (cardUri) recordStep3(cardsByUri.get(cardUri), 3, 'shared-uri');
+
+  if (step3Matches.size > 0) {
+    const ordered = step3Matches.size > 1
+      ? [...step3Matches.values()].sort((a, b) => a.item.idx - b.item.idx)
+      : [...step3Matches.values()];
+    for (let i = 0; i < ordered.length; i += 1) {
+      const m = ordered[i];
+      addRef(m.item.proj, m.reason, m.item.id);
+    }
+  }
+
+  const references = [...refMap.values()]
+    .map(item => ({
+      projectionId: item.projectionId,
+      boardId: item.boardId,
+      title: item.title,
+      kind: item.kind,
+      viaCardIds: [...item.viaCardIds].sort(),
+      reason: [...item.reasons][0] || 'explicit-ref',
+    }))
+    .sort((a, b) => a.title.localeCompare(b.title, 'ko') || a.projectionId.localeCompare(b.projectionId));
+
+  const isMultiPlace = references.length > 0;
+  let contextSummary = '';
+  let accessibleHint = '';
+  if (references.length === 1) {
+    contextSummary = `${PLACE_OBJECT_ONTOLOGY_COPY.multiPlacePrefix}${PLACE_OBJECT_ONTOLOGY_COPY.topicSeparator}${references[0].title}`;
+    accessibleHint = `${contextSummary} (${PLACE_OBJECT_ONTOLOGY_COPY.multiPlaceNoCopyHint})`;
+  } else if (references.length > 1) {
+    contextSummary = `${PLACE_OBJECT_ONTOLOGY_COPY.multiPlacePrefix} ${references.length}${PLACE_OBJECT_ONTOLOGY_COPY.multiPlaceCountSuffix}`;
+    accessibleHint = `${contextSummary}: ${references.map(r => r.title).join(', ')} (${PLACE_OBJECT_ONTOLOGY_COPY.multiPlaceNoCopyHint})`;
+  }
+
+  return {
+    cardId,
+    owner,
+    references,
+    isMultiPlace,
+    contextSummary,
+    accessibleHint,
+    copyCount: 0,
+  };
+}
+// EGDESK_PERF_BOARD_SCALE-P1-END

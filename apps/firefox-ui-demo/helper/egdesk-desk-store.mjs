@@ -787,6 +787,7 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
     try { return rev ? JSON.parse(rev.body_json) : null } catch { return null }
   }
   function treeIndex() {
+    if (perfBoardScaleOn()) return treeIndexFast() // EGDESK_PERF_BOARD_SCALE-P1
     const map = new Map()
     for (const row of q.boards.all(MAX_BOARDS)) {
       const body = headBody(row)
@@ -824,6 +825,7 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
   }
   // changes: Map(boardId -> parsed body about to be written). Throws before any write.
   function checkBoardTree(changes) {
+    if (perfBoardScaleOn()) return checkBoardTreeFast(changes) // EGDESK_PERF_BOARD_SCALE-P1
     let touched = false
     for (const [, value] of changes) { boardAgentsOf(value); if (parentOfBody(value)) touched = true }
     if (!touched) return
@@ -858,6 +860,134 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
     if (scope === 'down' || scope === 'tree') for (const down of descendantsOf(map, id)) out.add(down)
     return out
   }
+  // EGDESK_PERF_BOARD_SCALE-P1-BEGIN (default off): single-pass kids adjacency list (O(B)) and immutable head_revision metadata cache (no DDL change).
+  const perfBoardScaleOpt = arguments[0]?.perfBoardScale
+  const perfBoardScaleOn = () => perfBoardScaleOpt === true || (perfBoardScaleOpt === undefined && process.env.EGDESK_PERF_BOARD_SCALE === 'on')
+  const perfBoardMetaCache = new Map()
+  let perfBoardsWithHeadStmt = null
+  const perfCloneAgents = agents => agents.length ? agents.map(agent => ({ profileId: agent.profileId, scope: agent.scope })) : []
+  function perfParseBoardMeta(bodyJson) {
+    let body = null
+    try { body = bodyJson ? JSON.parse(bodyJson) : null } catch { body = null }
+    return { parent: parentOfBody(body), agents: agentsOfBodyLoose(body) }
+  }
+  function perfLoadBoardMetaRows() {
+    if (perfBoardMetaCache.size === 0) {
+      if (!perfBoardsWithHeadStmt) {
+        perfBoardsWithHeadStmt = db.prepare('SELECT b.*, r.body_json FROM boards b LEFT JOIN board_revisions r ON r.board_id=b.board_id AND r.revision=b.head_revision ORDER BY b.updated DESC, b.board_id LIMIT ?')
+      }
+      return perfBoardsWithHeadStmt.all(MAX_BOARDS).map(row => {
+        const meta = perfParseBoardMeta(row.body_json)
+        if (row.body_json !== null && row.body_json !== undefined) {
+          perfBoardMetaCache.set(row.board_id, { rev: row.head_revision, parent: meta.parent, agents: meta.agents })
+        }
+        return { row, parent: meta.parent, agents: perfCloneAgents(meta.agents) }
+      })
+    }
+    return q.boards.all(MAX_BOARDS).map(row => {
+      const cached = perfBoardMetaCache.get(row.board_id)
+      if (cached && cached.rev === row.head_revision) {
+        return { row, parent: cached.parent, agents: perfCloneAgents(cached.agents) }
+      }
+      const rev = q.revision.get(row.board_id, row.head_revision)
+      const meta = perfParseBoardMeta(rev?.body_json)
+      if (rev) perfBoardMetaCache.set(row.board_id, { rev: row.head_revision, parent: meta.parent, agents: meta.agents })
+      return { row, parent: meta.parent, agents: perfCloneAgents(meta.agents) }
+    })
+  }
+  function treeIndexFast() {
+    const map = new Map()
+    for (const item of perfLoadBoardMetaRows()) {
+      map.set(item.row.board_id, { id: item.row.board_id, title: item.row.title, lifecycle: item.row.lifecycle, parent: item.parent, agents: item.agents })
+    }
+    return map
+  }
+  function buildKidsIndex(map) {
+    const kids = new Map()
+    for (const node of map.values()) {
+      const up = liveParent(map, node)
+      if (up) {
+        let list = kids.get(up.id)
+        if (!list) { list = []; kids.set(up.id, list) }
+        list.push(node.id)
+      }
+    }
+    return kids
+  }
+  function descendantsOfFast(map, id, kids) {
+    const out = []
+    const seen = new Set([id])
+    const stack = [id]
+    while (stack.length) {
+      for (const kid of kids.get(stack.pop()) ?? []) {
+        if (!seen.has(kid)) { seen.add(kid); out.push(kid); stack.push(kid) }
+      }
+    }
+    return out
+  }
+  function expandScopeFast(map, id, scope, kids) {
+    const out = new Set([id])
+    if (scope === 'up' || scope === 'tree') for (const up of ancestorsOf(map, id)) out.add(up)
+    if (scope === 'down' || scope === 'tree') for (const down of descendantsOfFast(map, id, kids)) out.add(down)
+    return out
+  }
+  function checkBoardTreeFast(changes) {
+    let touched = false
+    for (const [, value] of changes) { boardAgentsOf(value); if (parentOfBody(value)) touched = true }
+    if (!touched) return
+    const map = treeIndexFast()
+    for (const [id, value] of changes) {
+      const old = map.get(id)
+      map.set(id, { id, title: old?.title ?? '', lifecycle: old?.lifecycle ?? 'active', parent: parentOfBody(value), agents: [] })
+    }
+    for (const [id, value] of changes) {
+      const parent = parentOfBody(value)
+      if (!parent) continue
+      if (parent === id) fail('BOARD_PARENT_CYCLE', 'A Board cannot be its own parent', 409)
+      if (!map.has(parent)) fail('BOARD_PARENT_MISSING', 'The parent Board does not exist', 409)
+      const seen = new Set()
+      for (let at = parent; at && !seen.has(at); at = map.get(at)?.parent) {
+        if (at === id) fail('BOARD_PARENT_CYCLE', 'A Board cannot sit under its own descendant', 409)
+        seen.add(at)
+      }
+    }
+    const kids = buildKidsIndex(map)
+    for (const [id] of changes) {
+      if (!map.get(id).parent) continue
+      const baseDepth = ancestorsOf(map, id).length
+      const levels = baseDepth + 1
+      let height = 0
+      const seen = new Set([id])
+      const stack = [[id, 0]]
+      while (stack.length) {
+        const [cur, depth] = stack.pop()
+        for (const kid of kids.get(cur) ?? []) {
+          if (!seen.has(kid)) {
+            seen.add(kid)
+            const nextDepth = depth + 1
+            if (nextDepth > height) height = nextDepth
+            stack.push([kid, nextDepth])
+          }
+        }
+      }
+      if (levels + height > MAX_BOARD_DEPTH) fail('BOARD_DEPTH_LIMIT', `Boards can be nested at most ${MAX_BOARD_DEPTH} levels`, 409)
+    }
+  }
+  function listBoardsFast() {
+    return { boards: perfLoadBoardMetaRows().map(item => ({ ...boardSummary(item.row), parentBoardId: item.parent, agents: item.agents })) }
+  }
+  function visibleBoardsForAgentFast(profileId) {
+    const map = treeIndexFast()
+    const kids = buildKidsIndex(map)
+    const seen = new Set()
+    for (const node of map.values()) {
+      if (node.lifecycle !== 'active') continue
+      const hit = node.agents.find(agent => agent.profileId === profileId)
+      if (hit) for (const id of expandScopeFast(map, node.id, hit.scope, kids)) seen.add(id)
+    }
+    return [...seen].filter(id => map.get(id)?.lifecycle === 'active')
+  }
+  // EGDESK_PERF_BOARD_SCALE-P1-END
 
   // ── Import of the screen's earlier preference values ──
   function importItems({ deskSnapshot, boards } = {}) {
@@ -959,6 +1089,7 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
     },
     listBoards() {
       ensureOpen()
+      if (perfBoardScaleOn()) return listBoardsFast() // EGDESK_PERF_BOARD_SCALE-P1
       return { boards: q.boards.all(MAX_BOARDS).map(row => {
         const body = headBody(row)
         return { ...boardSummary(row), parentBoardId: parentOfBody(body), agents: agentsOfBodyLoose(body) }
@@ -1000,6 +1131,7 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
     },
     visibleBoardsForAgent(profileId) {
       ensureOpen()
+      if (perfBoardScaleOn()) return visibleBoardsForAgentFast(profileId) // EGDESK_PERF_BOARD_SCALE-P1
       const map = treeIndex()
       const seen = new Set()
       for (const node of map.values()) {
