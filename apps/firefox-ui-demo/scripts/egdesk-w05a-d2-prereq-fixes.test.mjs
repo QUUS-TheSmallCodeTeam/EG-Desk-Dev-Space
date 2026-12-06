@@ -175,7 +175,7 @@ test('W6 isSensitivePreviewUrl enforces decoded url.search, decoded hashQuery, h
 // 3. S10 Single Source of Truth (EGDESK_ENGINE_ANTIGRAVITY, default off kept)
 // =========================================================================
 
-test('S10 EGDESK_ENGINE_ANTIGRAVITY stays default-off and is unified onto isAntigravityEngineEnabled', () => {
+test('S10 EGDESK_ENGINE_ANTIGRAVITY is unified onto isAntigravityEngineEnabled (D2 default-on with =off/0/false opt-out)', () => {
   assert.equal(ANTIGRAVITY_ENGINE_FLAG, 'EGDESK_ENGINE_ANTIGRAVITY');
   assert.deepEqual(ENGINE_IDS, ['codex', 'claude']);
 
@@ -196,8 +196,8 @@ test('S10 EGDESK_ENGINE_ANTIGRAVITY stays default-off and is unified onto isAnti
     dispose: async () => {},
   };
 
-  for (const val of [undefined, '', 'off', '0', '1', 'true', 'ON', 'yes']) {
-    const env = val === undefined ? {} : { EGDESK_ENGINE_ANTIGRAVITY: val };
+  for (const val of ['off', '0', 'false', 'OFF', 'False', ' off ']) {
+    const env = { EGDESK_ENGINE_ANTIGRAVITY: val };
     assert.equal(isAntigravityEngineEnabled(env), false, `disabled for ${String(val)}`);
     assert.equal(isAntigravityResumeEnabled({ ...env, EGDESK_ENGINE_ANTIGRAVITY_RESUME: 'on' }), false);
     assert.equal(isAntigravityMcpEnabled({ ...env, EGDESK_ENGINE_ANTIGRAVITY_MCP: 'on' }), false);
@@ -208,10 +208,15 @@ test('S10 EGDESK_ENGINE_ANTIGRAVITY stays default-off and is unified onto isAnti
     assert.equal(createAntigravityBridgeWiring({ env, engineRegistry: reg, publicEngines: () => reg.publicEngines(), sendJson: () => {} }), null);
   }
 
-  const onEnv = { EGDESK_ENGINE_ANTIGRAVITY: 'on' };
-  assert.equal(isAntigravityEngineEnabled(onEnv), true);
-  assert.equal(isKnownEngineId('antigravity', onEnv), true);
-  assert.doesNotThrow(() => validateEngineAdapter(dummyAdapter, { env: onEnv }));
+  for (const val of [undefined, '', 'on', '1', 'true', 'ON']) {
+    const env = val === undefined ? {} : { EGDESK_ENGINE_ANTIGRAVITY: val };
+    assert.equal(isAntigravityEngineEnabled(env), true, `enabled for ${String(val)}`);
+    assert.equal(isKnownEngineId('antigravity', env), true, `isKnownEngineId on for ${String(val)}`);
+    assert.doesNotThrow(() => validateEngineAdapter(dummyAdapter, { env }));
+    assert.equal(isAntigravityResumeEnabled(env), false, 'Stage-2 RESUME remains default-off');
+    assert.equal(isAntigravityMcpEnabled(env), false, 'Stage-2 MCP remains default-off');
+    assert.equal(isAntigravityMcpLiveEnabled(env), false, 'Stage-2 MCP_LIVE remains default-off');
+  }
 
   // Static verification: no scattered direct `=== 'on'` checks for EGDESK_ENGINE_ANTIGRAVITY
   const bridgeSrc = fs.readFileSync(path.join(APP_DIR, 'helper/codex-bridge-server.mjs'), 'utf8');
@@ -222,7 +227,7 @@ test('S10 EGDESK_ENGINE_ANTIGRAVITY stays default-off and is unified onto isAnti
   assert.match(bridgeSrc, /isAntigravityEngineEnabled\(process\.env\)/);
   assert.doesNotMatch(adapterSrc, /EGDESK_ENGINE_ANTIGRAVITY\s*===\s*['"]on['"]/);
   assert.match(adapterSrc, /isAntigravityEngineEnabled\(env\)/);
-  assert.match(authSrc, /export function isAntigravityEngineEnabled\(env = process\.env\) \{\n\s*return env\?\.\[ANTIGRAVITY_ENGINE_FLAG\] === 'on'\n\}/);
+  assert.match(authSrc, /export function isAntigravityEngineEnabled\(env = process\.env\) \{\n\s*return !\['off', '0', 'false'\]\.includes\(String\(env\?\.\[ANTIGRAVITY_ENGINE_FLAG\] \?\? ''\)\.trim\(\)\.toLowerCase\(\)\)\n\}/);
 });
 
 // =========================================================================

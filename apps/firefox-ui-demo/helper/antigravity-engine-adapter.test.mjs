@@ -357,9 +357,13 @@ async function waitFor(predicate, timeoutMs = 4000) {
 }
 
 test('auth & models parsing: version, ANSI spinner models output, login command, and flag gating', async () => {
-  assert.equal(isAntigravityEngineEnabled({}), false)
-  assert.equal(isAntigravityEngineEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'true' }), false)
+  assert.equal(isAntigravityEngineEnabled({}), true)
+  assert.equal(isAntigravityEngineEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'true' }), true)
   assert.equal(isAntigravityEngineEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'on' }), true)
+  assert.equal(isAntigravityEngineEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'off' }), false)
+  assert.equal(isAntigravityEngineEnabled({ EGDESK_ENGINE_ANTIGRAVITY: '0' }), false)
+  assert.equal(isAntigravityEngineEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'false' }), false)
+  assert.equal(isAntigravityEngineEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'OFF' }), false)
 
   assert.equal(parseAntigravityVersion('1.5.24\n'), '1.5.24')
   assert.equal(parseAntigravityVersion('agy 1.6.0-rc.1'), '1.6.0-rc.1')
@@ -641,9 +645,9 @@ test('stub ACP: session/load resume (suppressing replay), config_option model fa
   assert.equal(antigravityRpcThreadId('claude:abc:perm:1'), null)
 })
 
-test('bridge wiring: disabled when flag is off, registers and serves routes when EGDESK_ENGINE_ANTIGRAVITY=on', async () => {
+test('bridge wiring: disabled when flag is opted out, registers and serves routes by default or when EGDESK_ENGINE_ANTIGRAVITY=on', async () => {
   const offRegistry = new EngineRegistry({ defaultEngineId: 'codex' })
-  const off = createAntigravityBridgeWiring({ env: {}, engineRegistry: offRegistry, publicEngines: () => offRegistry.publicEngines(), sendJson: () => {} })
+  const off = createAntigravityBridgeWiring({ env: { EGDESK_ENGINE_ANTIGRAVITY: 'off' }, engineRegistry: offRegistry, publicEngines: () => offRegistry.publicEngines(), sendJson: () => {} })
   assert.equal(off, null)
   assert.equal(offRegistry.has('antigravity'), false)
 

@@ -405,7 +405,7 @@ test('rules: BRIDGE_COMPOSITION, V9 hook scope, designVirtualWatch, single copy 
   assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes('EGDESK_DESK_REVEAL_TRANSITION'));
   const bridgeSrc = readApp('helper/codex-bridge-server.mjs');
   const capLine = bridgeSrc.split('\n').map(l => l.trim()).filter(l => l.includes('EGDESK_DESK_REVEAL_TRANSITION') && !l.startsWith('//'));
-  assert.deepEqual(capLine, ["...(process.env.EGDESK_DESK_REVEAL_TRANSITION === 'on' ? { deskRevealTransition: true } : {}),"]);
+  assert.deepEqual(capLine, ['...(isDefaultOnFlag(process.env.EGDESK_DESK_REVEAL_TRANSITION) ? { deskRevealTransition: true } : {}),']);
 
   const jsSrc = readApp('overlay/JS/eg-desk-surface.uc.js');
   assert.deepEqual(scopeProblems(jsSrc).problems, []);

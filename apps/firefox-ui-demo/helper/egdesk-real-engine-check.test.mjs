@@ -14,6 +14,7 @@ import { stallLine } from './egdesk-engine-stall.mjs'
 import { BRIDGE_COMPOSITION, DECISION_KEY_ENV, HELP, stallFlag, LEDGER_FILE, appServerArgs, assertCleanupGuaranteed, childEnv, cleanupLeftovers, closedRow, closedRateLimits, createGroupKiller, createLedger, formatPlan, leftoverThreads, loadScripts, parseArgs, planRun, preflight, runCheck } from './egdesk-real-engine-check.mjs'
 import { APPROVER_TEXT, REAL_ENGINE_SCRIPT_SCHEMA, checkTurnExpectations, validateEngineScript } from './egdesk-real-engine-script.mjs'
 import { createPrivateQaTempDirectory } from '../scripts/egdesk-qa-platform.mjs'
+import { useVirtualClock } from '../scripts/egdesk-test-scaled-clock.support.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const app = path.join(here, '..')
@@ -29,6 +30,7 @@ function tmp(t) {
 
 // ---- fakes ----
 function world(t, fakeScript, { decisions = false, home = { kind: 'person', dir: null }, model = null, effort = null, downgrade = false } = {}) {
+  useVirtualClock(t)
   const base = tmp(t), out = path.join(base, 'out'), codexHome = path.join(base, 'codex-home')
   fs.mkdirSync(codexHome)
   const spawns = [], ranCommands = [], decisionCalls = [], stderrLines = []

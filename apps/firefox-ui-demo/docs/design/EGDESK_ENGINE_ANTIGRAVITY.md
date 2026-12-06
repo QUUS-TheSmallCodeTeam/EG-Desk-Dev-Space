@@ -7,7 +7,7 @@ EG-Desk의 기존 대화 엔진(Codex, Claude)에 이어 세 번째 대화 엔�
 
 - **에이전트 루프**: `agy acp` 프로세스가 전담한다(도구 계획·호출·스트리밍·세션 상태).
 - **EG-Desk**: 채팅 화면(엔진·모델 선택, 실시간 스트리밍 출력, 취소, 승인 카드, 오류 표시)과 대화방-세션 매핑만 맡는다.
-- **기능 플래그**: 기본 꺼짐(`EGDESK_ENGINE_ANTIGRAVITY=on`일 때만 활성). 플래그가 꺼져 있으면 브리지 등록·라우트·`/v1/state` 응답·화면 DOM·CSS 동작이 기준 커밋(`7ad0339b`)과 바이트/동작 단위로 동일하다.
+- **기능 플래그**: 1단계 기본 엔진(`EGDESK_ENGINE_ANTIGRAVITY`)은 D2 기본 켜짐(`=off`/`0`/`false`로 해제)이며, 2단계 하위 플래그(`_RESUME`, `_MCP`, `_MCP_LIVE`)는 기본 꺼짐(`=== 'on'`일 때만 활성)을 유지한다. `EGDESK_ENGINE_ANTIGRAVITY`를 해제하면 브리지 등록·라우트·`/v1/state` 응답·화면 DOM·CSS 동작이 기준 커밋(`7ad0339b`)과 바이트/동작 단위로 동일하다.
 
 ---
 
@@ -39,7 +39,7 @@ EG-Desk의 기존 대화 엔진(Codex, Claude)에 이어 세 번째 대화 엔�
 EG-Desk Surface (eg-desk-surface.uc.js / EGDeskChatState / EGDeskAccountSettingsView)
        │ HTTP (/v1/state, /chat/*, /engines/antigravity/*) + SSE (/events)
        ▼
-codex-bridge-server.mjs  ──(EGDESK_ENGINE_ANTIGRAVITY=on 일 때만)──► antigravity-engine-bridge.mjs
+codex-bridge-server.mjs  ──(EGDESK_ENGINE_ANTIGRAVITY 기본 켜짐, =off/0/false 해제)──► antigravity-engine-bridge.mjs
        │                                                                    │
        ▼                                                                    ▼
 CodexChatRuntime ◄─────────────── EngineAdapter ────────────────── antigravity-engine-adapter.mjs
@@ -63,7 +63,7 @@ CodexChatRuntime ◄─────────────── EngineAdapter 
 | `antigravity-live-browser-observer.mjs` | `EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE=on` 시 기존 `BrowserToolTransport`·`browserToolService`(`egdesk_browser_observe` 전용)를 Antigravity 읽기 전용 카드 MCP 서버의 `listLiveCards`·`observeLiveCard`에 연결. 사용자가 읽기(`observe`) 권한으로 선택한 브라우저 카드만 허용하고, 바인딩·관찰 전후 불투명/비-`http(s)` 차단(`BROWSER_CARD_OPAQUE`), 타임아웃·미연결 시 정직한 `metadata_only`/오류 코드 반환, 턴 종료·중단 시 즉시 바인딩 해제를 강제 |
 | `antigravity-card-mcp-stdio.mjs` | ACP `McpServerStdio`용 경량 NDJSON stdio 브리지. `agy acp`가 `mcpCapabilities.http`를 지원하지 않을 때 실행되어 루프백 `127.0.0.1:<port>/mcp`로만 JSON-RPC 2.0 메시지를 중계 |
 | `antigravity-engine-adapter.mjs` | `EngineAdapter` 구현. 대화방별 ACP 세션 유지(최대 상주 2개, 유휴 5분 종료), 기본 세션용 전용 빈 중립 폴더 준비(`prepareAntigravityNeutralFolder`: `<dataDir>/engine-folders/antigravity-empty`), `startThread` → `session/new`(`mcpServers` 전달), `resumeThread` → `session/load` 또는 요약 폴백(`threadId → acpSessionId` 매핑 유지), `startTurn` → 모델 반영 + 첫 턴 요약 주입 + `session/prompt`, `interruptTurn` → `session/cancel`, `respond` → `session/request_permission` 응답 |
-| `antigravity-engine-bridge.mjs` | 브리지 서버 연결 전용 래퍼(`EGDESK_ENGINE_ANTIGRAVITY=on`일 때만 레지스트리 등록·구독·HTTP 라우트·`dataDir` 기반 기본 빈 중립 폴더 격리·선택적 재시작 요약 리더 및 읽기 전용 카드 MCP 서버 수명 주기 관리) |
+| `antigravity-engine-bridge.mjs` | 브리지 서버 연결 전용 래퍼(`EGDESK_ENGINE_ANTIGRAVITY` 활성 시, D2 기본 켜짐 / `=off`/`0`/`false` 해제 시 미등록·레지스트리 등록·구독·HTTP 라우트·`dataDir` 기반 기본 빈 중립 폴더 격리·선택적 재시작 요약 리더 및 읽기 전용 카드 MCP 서버 수명 주기 관리) |
 
 ---
 
@@ -102,7 +102,7 @@ CodexChatRuntime ◄─────────────── EngineAdapter 
      - 클릭·입력·이동·열기·닫기·쓰기 등 상태를 바꾸는 도구는 일절 등록하지 않으며, 미등록 도구 호출은 JSON-RPC `-32602`로 거절한다.
      - URL의 `username`/`password`는 제거하고, 비-`http(s)` 스킴 및 AI 서비스·Google 로그인 페이지(`isAuthOpaqueUrl` 및 `accounts.google.com`)는 실시간 관찰 호출 전(`bind`/`observe` 이전)에 차단하여 `BROWSER_CARD_OPAQUE`로 거부한다.
    - **실시간 브라우저 카드 본문 관찰 (`EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE`, 기본 꺼짐)**:
-     - `EGDESK_ENGINE_ANTIGRAVITY=on`, `EGDESK_ENGINE_ANTIGRAVITY_MCP=on`, `EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE=on`이 모두 켜진 경우에만 `antigravity-live-browser-observer.mjs`가 활성화되어 `codex-bridge-server.mjs`의 `browserTransport`/`browserToolService`를 `antigravity-engine-bridge.mjs` ↔ `antigravity-card-mcp-server.mjs`의 `listLiveCards`/`observeLiveCard`에 연결한다.
+     - `EGDESK_ENGINE_ANTIGRAVITY`가 해제(`=off`/`0`/`false`)되지 않은 상태에서 `EGDESK_ENGINE_ANTIGRAVITY_MCP=on`, `EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE=on`이 모두 켜진 경우에만 `antigravity-live-browser-observer.mjs`가 활성화되어 `codex-bridge-server.mjs`의 `browserTransport`/`browserToolService`를 `antigravity-engine-bridge.mjs` ↔ `antigravity-card-mcp-server.mjs`의 `listLiveCards`/`observeLiveCard`에 연결한다.
      - 사용자가 읽기(`observe`) 권한으로 선택한 브라우저 카드만 바인딩한다(`interact` 권한이나 변경 도구는 거부). 오직 읽기 전용 `egdesk_browser_observe`만 호출하며, 클릭·입력·스크롤·네비게이션·실행 도구는 절대 추가하지 않는다.
      - 바인딩 전, 관찰 호출 전, 관찰 응답 수신 후 세 단계에서 `isAuthOpaqueUrl`·`accounts.google.com`·비-`http(s)` URL을 차단하고 `BROWSER_CARD_OPAQUE`로 거부한다(불투명 페이지로 리디렉션된 경우에도 본문을 폐기).
      - 관찰 실패·타임아웃·UI 스트림 미연결 시 가짜 본문을 생성하지 않고 Desk 메타데이터가 있으면 `status: 'metadata_only'`(`visibleText: []`, `liveErrorCode`), 없으면 오류 코드(`BROWSER_UI_TIMEOUT`/`BROWSER_UI_DISCONNECTED`/`BROWSER_OBSERVATION_UNAVAILABLE`)를 정직하게 반환한다.
@@ -143,7 +143,7 @@ CodexChatRuntime ◄─────────────── EngineAdapter 
 ## 5. 플래그 꺼짐 동일성 및 회귀 보호
 
 - `EGDESK_ENGINE_ANTIGRAVITY`, `EGDESK_ENGINE_ANTIGRAVITY_RESUME`, `EGDESK_ENGINE_ANTIGRAVITY_MCP`, `EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE`는 모두 `helper/egdesk-real-engine-check.mjs`의 `BRIDGE_COMPOSITION.notReproduced.flags`에 등록한다.
-- 하위 플래그(`_RESUME`, `_MCP`, `_MCP_LIVE`)는 기본 꺼짐이며, 상위 플래그(`EGDESK_ENGINE_ANTIGRAVITY=on`, `_MCP_LIVE`는 `_MCP=on` 포함)와 함께 정확히 `'on'`일 때만 활성화된다.
+- 상위 플래그(`EGDESK_ENGINE_ANTIGRAVITY`)는 D2 기본 켜짐(`=off`/`0`/`false`로 해제)이며, 하위 플래그(`_RESUME`, `_MCP`, `_MCP_LIVE`)는 기본 꺼짐을 유지하고 상위 플래그가 해제되지 않은 상태에서(`_MCP_LIVE`는 `_MCP=on` 포함) 정확히 `'on'`일 때만 활성화된다.
 - `helper/engine-adapter.mjs`의 `ENGINE_IDS`는 `['codex', 'claude']`를 유지하고, `antigravity`는 플래그가 켜진 경우에만 `isKnownEngineId`로 허용한다.
 - `overlay/CSS/eg-desk-surface.uc.css`와 `overlay/JS/eg-desk-surface.uc.js`는 이번 단계에서 수정하지 않는다(기준 커밋 `d71a03d1`과 바이트 동일).
 - 화면 문구는 `EGDeskAccountSettingsView.sys.mjs`의 단일 상수 `ANTIGRAVITY_UI_TEXT`에 모은다.
