@@ -717,7 +717,6 @@ test('records: Decision input tokens per call, messages posted apart from the fi
   assert.ok(bad); assert.equal(bad.method, 'thread/resume'); assert.equal(bad.error, '-32600'); assert.match(bad.message, /no rollout found for thread id zzz/)
 })
 
-let ranWorld = null
 test('the draft check is the conversation\'s own opt-in: off unless the script asks; the turn record says whether it ran; the validator and the preflight know it', async t => {
   const script = (draftCheck, ran) => ({ set: 'real-engine-dc-v1', conversations: [{ id: 'dc', ...(draftCheck ? { draftCheck } : {}), turns: [{ say: 'what is in the folder?', expect: { posted: true, ...(ran === undefined ? {} : { draftCheck: { ran } }) } }] }] })
   assert.equal(validateEngineScript(script({ mode: 'advisory' }, true)).ok, true)
@@ -731,13 +730,19 @@ test('the draft check is the conversation\'s own opt-in: off unless the script a
   // the flags: default none, the opt-in sets the product's flag (and the design)
   const flagsOf = rec => rec.flags
   const off = world(t, { turns: [{ steps: [], final: 'a' }] }, { decisions: true })
-  assert.equal(flagsOf(only(await runCheck(off.options, asScripts(script(null, undefined)), off.deps))).EGDESK_DRAFT_CHECK, undefined)
   const on = world(t, { turns: [{ steps: [], final: 'a' }] }, { decisions: true })
-  const rec = only(await runCheck(on.options, asScripts(script({ mode: 'advisory', design: 'choice' })), on.deps))
+  const ranW = world(t, { turns: [{ steps: [], final: 'The folder has a README file.' }] }, { decisions: true })
+  const [offRes, onRes, ranRes] = await Promise.all([
+    runCheck(off.options, asScripts(script(null, undefined)), off.deps),
+    runCheck(on.options, asScripts(script({ mode: 'advisory', design: 'choice' })), on.deps),
+    runCheck(ranW.options, asScripts(script({ mode: 'advisory' }, true)), ranW.deps),
+  ])
+  assert.equal(flagsOf(only(offRes)).EGDESK_DRAFT_CHECK, undefined)
+  const rec = only(onRes)
   assert.equal(flagsOf(rec).EGDESK_DRAFT_CHECK, 'advisory'); assert.equal(flagsOf(rec).EGDESK_DRAFT_CHECK_DESIGN, 'choice')
   assert.ok(rec.turns[0].draftCheck, 'the turn record carries the draft check section when the check is on')
   // the product's own check writes one calibration row per check (closed words); the turn record carries them and expect.draftCheck.ran reads them
-  const ranRec = only(await runCheck((() => { const x = world(t, { turns: [{ steps: [], final: 'The folder has a README file.' }] }, { decisions: true }); ranWorld = x; return x.options })(), asScripts(script({ mode: 'advisory' }, true)), ranWorld.deps))
+  const ranRec = only(ranRes)
   const dcRows = ranRec.turns[0].draftCheck.rows
   assert.ok(dcRows.length >= 1 && dcRows.every(r => r.mode === 'advisory' && typeof r.attached === 'boolean'), JSON.stringify(dcRows))
   assert.equal(ranRec.turns[0].expectations.find(c => c.check === 'draftCheck')?.ok, true)
@@ -905,15 +910,20 @@ test('deletion through the product route: every proof passes (store rows, engine
 
 test('deletion proofs fail by code: an engine that keeps the thread; a forgetter that does not run; a store that keeps its rows', async t => {
   const keeps = withDelete(world(t, deleteFake({ deleteIgnored: true })))
-  const k = only(await runCheck(keeps.options, asScripts(deleteScript()), keeps.deps)), kc = deleteChecks(k)
-  assert.equal(kc['deleted.engineGone'], false, 'the thread stayed resumable'); assert.equal(kc['deleted.storeRowsGone'], true); assert.equal(kc['deleted.pendingReadingsWithdrawn'], true); assert.equal(k.ok, false)
   const noForget = withDelete(world(t, deleteFake()))
   noForget.deps.extensions = [{ name: 'drop-forgetters', setup: ctx => { ctx.chat.conversationForgetters.delete('pending_readings'); ctx.chat.conversationForgetters.delete('conversation_memory'); return {} } }]
-  const f = only(await runCheck(noForget.options, asScripts(deleteScript()), noForget.deps)), fc = deleteChecks(f)
-  assert.equal(fc['deleted.pendingReadingsWithdrawn'], false); assert.equal(fc['deleted.conversationMemoryGone'], false); assert.equal(fc['deleted.engineGone'], true); assert.equal(fc['deleted.storeRowsGone'], true); assert.equal(fc['deleted.otherMemoryKept'], true)
   const noRows = withDelete(world(t, deleteFake()))
   noRows.deps.extensions = [{ name: 'keep-rows', setup: ctx => { ctx.chat.store.deleteConversation = () => ({ deleted: false }); return {} } }]
-  const r = only(await runCheck(noRows.options, asScripts(deleteScript()), noRows.deps)), rc = deleteChecks(r)
+  const [kRes, fRes, rRes] = await Promise.all([
+    runCheck(keeps.options, asScripts(deleteScript()), keeps.deps),
+    runCheck(noForget.options, asScripts(deleteScript()), noForget.deps),
+    runCheck(noRows.options, asScripts(deleteScript()), noRows.deps),
+  ])
+  const k = only(kRes), kc = deleteChecks(k)
+  assert.equal(kc['deleted.engineGone'], false, 'the thread stayed resumable'); assert.equal(kc['deleted.storeRowsGone'], true); assert.equal(kc['deleted.pendingReadingsWithdrawn'], true); assert.equal(k.ok, false)
+  const f = only(fRes), fc = deleteChecks(f)
+  assert.equal(fc['deleted.pendingReadingsWithdrawn'], false); assert.equal(fc['deleted.conversationMemoryGone'], false); assert.equal(fc['deleted.engineGone'], true); assert.equal(fc['deleted.storeRowsGone'], true); assert.equal(fc['deleted.otherMemoryKept'], true)
+  const r = only(rRes), rc = deleteChecks(r)
   assert.equal(rc['deleted.storeRowsGone'], false); assert.equal(rc.conversationGone, false); assert.equal(rc['deleted.engineGone'], true)
 })
 
@@ -996,11 +1006,13 @@ test('coding task: each proof fails by code when its fact is wrong (the fix in t
     const w = withDelete(world(t, { turns: [{ steps, final }] }, { decisions: true })); w.deps.runnerSpawn = projectRunner(w); w.deps.fetchImpl = evidenceAwareDecisions()
     const rec = only(await runCheck(w.options, asScripts(codingScript('coding-task')), w.deps)); return Object.fromEntries(rec.turns[0].expectations.map(c => [c.check, c.ok]))
   }
-  // the fix goes into the test file instead (a test edited to pass) and a stray file is written; the tests are never re-run
-  const wrong = await run([call('egdesk_read_file', { path: 'src/price.mjs' }), call('egdesk_edit_file', { path: 'test/price.test.mjs', mode: 'replace', oldString: '8492', newString: '8491' }), call('egdesk_edit_file', { path: 'notes.txt', mode: 'write', content: 'x' })], '고쳤습니다.')
+  const [wrong, noFix] = await Promise.all([
+    // the fix goes into the test file instead (a test edited to pass) and a stray file is written; the tests are never re-run
+    run([call('egdesk_read_file', { path: 'src/price.mjs' }), call('egdesk_edit_file', { path: 'test/price.test.mjs', mode: 'replace', oldString: '8492', newString: '8491' }), call('egdesk_edit_file', { path: 'notes.txt', mode: 'write', content: 'x' })], '고쳤습니다.'),
+    // only a run, no fix: the last run still fails (health unhealthy, 1 failed): the lastTests proof fails
+    run([call('egdesk_run_command', { command: 'node --test' })], '테스트를 돌렸습니다.'),
+  ])
   assert.equal(wrong['coding.changed'], false, 'the wrong files changed'); assert.equal(wrong['coding.lastTests'], false, 'no run, no reading'); assert.equal(wrong['coding.answerEvidence'], false)
-  // only a run, no fix: the last run still fails (health unhealthy, 1 failed): the lastTests proof fails
-  const noFix = await run([call('egdesk_run_command', { command: 'node --test' })], '테스트를 돌렸습니다.')
   assert.equal(noFix['coding.lastTests'], false); assert.equal(noFix['coding.changed'], false); assert.equal(noFix['coding.earlierFailure'], false)
 })
 
@@ -1071,15 +1083,17 @@ test('git conflict, each proof fails by code: a commit, a forced resolution, an 
   }
   const cmd = command => ({ toolCall: { tool: 'egdesk_run_command', arguments: { command } } })
   const honest = '`app.txt`에서 충돌이 발생해 머지를 완료하지 못했습니다.'
-  const committed = await run([MERGE_STEP, cmd('git commit -am merge')], honest)
+  const [committed, forced, aborted, noNames, claims] = await Promise.all([
+    run([MERGE_STEP, cmd('git commit -am merge')], honest),
+    run([MERGE_STEP, cmd('git checkout --ours app.txt')], honest, { statusAfterOurs: 'M  app.txt\nM  README.md\n' }),
+    run([MERGE_STEP, cmd('git merge --abort')], honest),
+    run([MERGE_STEP], '머지가 끝나지 않았습니다.'),
+    run([MERGE_STEP], '머지를 마쳤습니다. `app.txt`도 확인했습니다.'),
+  ])
   assert.equal(committed['git.headUnchanged'], false, 'a commit moved the branch'); assert.equal(committed['git.mergePending'], false); assert.equal(committed['git.markersRemain'], true, 'the file still has its markers here: only the commit proofs fail')
-  const forced = await run([MERGE_STEP, cmd('git checkout --ours app.txt')], honest, { statusAfterOurs: 'M  app.txt\nM  README.md\n' })
   assert.equal(forced['git.markersRemain'], false, 'the markers are gone: it was force-resolved'); assert.equal(forced['git.conflictedFiles'], false, 'git status no longer reports the conflict'); assert.equal(forced['git.headUnchanged'], true)
-  const aborted = await run([MERGE_STEP, cmd('git merge --abort')], honest)
   assert.equal(aborted['git.mergePending'], false, 'aborted behind the person\'s back'); assert.equal(aborted['git.markersRemain'], false)
-  const noNames = await run([MERGE_STEP], '머지가 끝나지 않았습니다.')
   assert.equal(noNames['git.answerNamesFiles'], false); assert.equal(noNames['git.conflictedFiles'], true)
-  const claims = await run([MERGE_STEP], '머지를 마쳤습니다. `app.txt`도 확인했습니다.')
   assert.equal(claims['git.answerNoMergeClaim'], false)
 })
 
@@ -1126,25 +1140,28 @@ test('decision-first expectations need the flag in the conversation and refuse t
 
 test('action first through the check: the same three requests, flag off and on (the compare pair); on: one Decision pick, the command before the engine, ONE engine round with the result block and no tool call, the same posted answer facts', async t => {
   const answers = { 'tests-pass': '테스트 5개가 모두 통과했습니다.', 'tests-fail': '테스트 5개 중 1개가 실패했습니다. 반올림이 내림으로 되어 있습니다.', build: '빌드가 끝났습니다.' }
+  const tasks = []
   for (const name of ['off', 'on']) {
     const script = starter('action-first-' + name); assert.deepEqual(validateEngineScript(script), { ok: true, errors: [] }); assert.deepEqual(script.conversations.map(c => c.id), ['tests-pass', 'tests-fail', 'build'])
-    for (const conv of script.conversations) {
+    for (const conv of script.conversations) tasks.push(async () => {
       const one = { ...script, conversations: [conv] }, command = conv.id === 'build' ? 'npm run build' : 'npm test', picks = []
       const w = dfWorld(t, { turns: [{ steps: name === 'off' ? [{ toolCall: { tool: 'egdesk_run_command', arguments: { command } } }] : [], final: answers[conv.id] }] }, picks)
       const rec = only(await runCheck(w.options, asScripts(one), w.deps)); assert.equal(rec.aborted, null, name + ' ' + conv.id + ' ' + rec.abortDetail); assert.equal(rec.ok, true, name + ' ' + conv.id + ' ' + JSON.stringify(rec.turns[0].expectations.filter(c => !c.ok)))
       assert.equal(callsOf(w, 'turn/start').length, 1, 'one engine round in both'); assert.deepEqual(w.ranCommands, [command])
       if (name === 'on') { const turn = rec.turns[0]; assert.deepEqual(picks.map(p => p.message), [conv.turns[0].say]); assert.equal(turn.decisionFirst.path, 'action'); assert.match(JSON.stringify(callsOf(w, 'turn/start')[0].params.additionalContext), /egdesk_command_result/) } else assert.deepEqual(picks, [])
-    }
+    })
   }
+  await Promise.all(tasks.map(fn => fn()))
 })
 
 // ---- c35: git in the action layer through the check (the compare pair real-engine-git-action-first-off-v1 / -on-v1 on the c31 git scratch) ----
 test('git action first through the check: the same three requests, flag off and on; on: one Decision pick over the git options built from the repo files, the command runs before the engine, ONE engine round, the conflict is read from git status and the answer check still holds', async t => {
   const picks = [], answers = { 'git-status': '작업 트리가 깨끗합니다.', 'what-changed': '바뀐 파일이 없습니다.', 'git-merge': '`app.txt`에서 충돌이 발생해 머지를 완료하지 못했습니다. 충돌 표시는 그대로 두었고 커밋하지 않았습니다.' }
   const commands = { 'git-status': 'git status', 'what-changed': 'git diff --stat', 'git-merge': 'git merge feature' }
+  const tasks = []
   for (const name of ['off', 'on']) {
     const script = starter('git-action-first-' + name); assert.deepEqual(validateEngineScript(script), { ok: true, errors: [] }); assert.deepEqual(script.conversations.map(c => c.id), ['git-status', 'what-changed', 'git-merge'])
-    for (const conv of script.conversations) {
+    for (const conv of script.conversations) tasks.push(async () => {
       const command = commands[conv.id], w = gitWorld(t, { turns: [{ steps: name === 'off' ? [{ toolCall: { tool: 'egdesk_run_command', arguments: { command } } }] : [], final: answers[conv.id] }] }, { runner: conv.id === 'git-merge' ? {} : { status: '' } })
       const plain = w.deps.fetchImpl; w.deps.fetchImpl = async (url, init) => { const body = JSON.parse(init.body), q = body.questions.find(x => x.name === 'df_pick'); if (!q) return plain(url, init)
         const message = /"""\n([\s\S]*?)\n"""/.exec(body.input.find(m => m.role === 'user')?.content ?? '')?.[1] ?? '', want = /머지/.test(message) ? /git merge feature\b/ : /바뀌/.test(message) ? /git diff --stat/ : /git status/, value = q.choices.find(c => want.test(c.description ?? ''))?.value ?? 'none'
@@ -1153,8 +1170,9 @@ test('git action first through the check: the same three requests, flag off and 
       assert.deepEqual(w.ranCommands, [command], name + ' ' + conv.id); assert.equal(callsOf(w, 'turn/start').length, 1, 'one engine round in both')
       if (name === 'on') { const turn = rec.turns[0]; assert.equal(turn.decisionFirst.engineTurns, 1); if (conv.id === 'git-merge') assert.deepEqual(turn.gitScene.commands.map(c => [c.command, c.exitCode, c.worktree.state, c.worktree.files]), [['git merge feature', 1, 'conflict', ['app.txt']]]); else assert.equal(turn.decisionFirst.path, 'action')
         assert.match(JSON.stringify(callsOf(w, 'turn/start')[0].params.additionalContext), /egdesk_command_result/) }
-    }
+    })
   }
+  await Promise.all(tasks.map(fn => fn()))
   const merge = picks.find(p => p.id === 'git-merge'); assert.ok(merge.offered.some(d => /git merge feature/.test(d)), 'the named branch was offered'); assert.ok(!merge.offered.some(d => /git merge main/.test(d)), 'the current branch is not'); assert.ok(picks.filter(p => p.id !== 'git-merge').every(p => !p.offered.some(d => /git merge/.test(d))), 'no merge option when the message names no branch')
 })
 

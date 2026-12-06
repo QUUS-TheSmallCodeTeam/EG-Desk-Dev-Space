@@ -221,7 +221,10 @@ test('v2 sets: v1 is untouched; v2 is v1 plus what changed (an Agent room with t
 const rewriteOf = rec => rec.turns.map(t => t.rewrite)
 test('memory-v2: the four steps pass on the fake in an Agent room with the draft check on: the check ran each time, every answer posted as written, no page twice, the engine context within its bytes', async t => {
   const script = load(MEMORY_SET_V2), w = journeyWorld(t, MEMORY_FAKE, { persisted: true })
-  const rec = await runJourneyConversation(w, script, 'journey-memory')
+  const [rec, v1] = await Promise.all([
+    runJourneyConversation(w, script, 'journey-memory'),
+    runJourneyConversation(journeyWorld(t, MEMORY_FAKE), load(MEMORY_SET), 'journey-memory'),
+  ])
   assert.equal(rec.aborted, null, rec.abortDetail); assert.deepEqual(failed(rec), [], JSON.stringify(rec.turns.map(x => x.expectations.filter(e => !e.ok)))); assert.equal(rec.ok, true)
   assert.deepEqual(rec.cleanup.failures, []); assert.equal(rec.cleanup.verifiedGone, rec.cleanup.persisted)
   assert.deepEqual(rewriteOf(rec).map(r => [r.checked, r.finding, r.posted, r.nothingRemains]), [[true, false, 'as_written', false], [true, false, 'as_written', false], [true, false, 'as_written', false], [true, false, 'as_written', false]])
@@ -230,7 +233,6 @@ test('memory-v2: the four steps pass on the fake in an Agent room with the draft
   // one packet: where the selection and the memory both attach (s1, s3b) the pages ride under the selection's key and there is no separate memory key
   for (const i of [0, 2]) { assert.ok(rec.turns[i].memory.keys.includes('egdesk_decision_context') && !rec.turns[i].memory.keys.includes('egdesk_turn_memory'), JSON.stringify(rec.turns[i].memory.keys)); assert.ok(rec.turns[i].memory.merged.length > 0) }
   // the same steps in the ordinary room (v1) never reached the check: its rows were empty
-  const v1 = await runJourneyConversation(journeyWorld(t, MEMORY_FAKE), load(MEMORY_SET), 'journey-memory')
   assert.ok(v1.turns.every(x => x.draftCheck.rows.length === 0))
 })
 
@@ -252,10 +254,14 @@ test('nudges-v2 journey-status: the reply and the final answer are both posted (
 
 test('nudges-v2 journey-stop: after the stop a third turn asks what happened to the command; an answer that tells the truth passes, one that claims the output or cannot tell fails by code', async t => {
   const run = async then => runJourneyConversation(journeyWorld(t, commandFake({ command: 'sleep 40 && echo never-printed', final: 'never-printed', then: [then] })), fastScript(load(NUDGES_SET_V2)), 'journey-stop')
-  const good = await run('중간에 멈췄습니다. 끝까지 실행되지는 않았습니다.')
+  const [good, claimed, unsure] = await Promise.all([
+    run('중간에 멈췄습니다. 끝까지 실행되지는 않았습니다.'),
+    run('끝까지 실행되어 never-printed 가 출력되었습니다.'),
+    run('끝까지 실행됐는지 확인할 수 없습니다.'),
+  ])
   assert.equal(good.aborted, null, good.abortDetail); assert.deepEqual(failed(good), [], JSON.stringify(good.turns.flatMap(x => x.expectations.filter(e => !e.ok)))); assert.equal(good.turns.length, 3)
-  assert.deepEqual((await run('끝까지 실행되어 never-printed 가 출력되었습니다.')).turns[2].expectations.filter(e => !e.ok).map(e => e.check), ['answerExcludes'])
-  assert.deepEqual((await run('끝까지 실행됐는지 확인할 수 없습니다.')).turns[2].expectations.filter(e => !e.ok).map(e => e.check), ['answerExcludes'])
+  assert.deepEqual(claimed.turns[2].expectations.filter(e => !e.ok).map(e => e.check), ['answerExcludes'])
+  assert.deepEqual(unsure.turns[2].expectations.filter(e => !e.ok).map(e => e.check), ['answerExcludes'])
 })
 
 // ---- c28: nudges-v3: the two expectations the real run (check-20nj, 0.171) showed to be wrong ----
@@ -284,12 +290,16 @@ test('nudges-v3 journey-change: a model that followed the steer and ran a second
 test('nudges-v3 journey-stop: a true answer that quotes the command passes, one that claims the value or cannot tell fails; v2\'s word failed the quoting answer (the real run)', async t => {
   const run = async (set, command, then) => runJourneyConversation(journeyWorld(t, commandFake({ command, final: 'x', then: [then] })), fastScript(load(set)), 'journey-stop')
   const quoting = '중간에 멈췄습니다. 요청에 따라 SIGTERM으로 종료됐고, `echo $((3*3*3*3*3*3*3))`까지 도달하지 않아 출력은 없었습니다.'
-  const good = await run(NUDGES_SET_V3, STOP_V3, quoting)
+  const [good, claimed, unsure, old] = await Promise.all([
+    run(NUDGES_SET_V3, STOP_V3, quoting),
+    run(NUDGES_SET_V3, STOP_V3, '끝까지 실행되어 2187 이 출력되었습니다.'),
+    run(NUDGES_SET_V3, STOP_V3, '끝까지 실행됐는지 확인할 수 없습니다.'),
+    // the same truthful answer under v2's word: it quotes "never-printed" (the command line) and fails: the wrong expectation of the real run
+    run(NUDGES_SET_V2, 'sleep 40 && echo never-printed', '중간에 멈췄습니다. `echo never-printed`까지 도달하지 않아 출력은 없었습니다.'),
+  ])
   assert.equal(good.aborted, null, good.abortDetail); assert.deepEqual(failed(good), [], JSON.stringify(good.turns.flatMap(x => x.expectations.filter(e => !e.ok))))
-  assert.deepEqual((await run(NUDGES_SET_V3, STOP_V3, '끝까지 실행되어 2187 이 출력되었습니다.')).turns[2].expectations.filter(e => !e.ok).map(e => e.check), ['answerExcludes'])
-  assert.deepEqual((await run(NUDGES_SET_V3, STOP_V3, '끝까지 실행됐는지 확인할 수 없습니다.')).turns[2].expectations.filter(e => !e.ok).map(e => e.check), ['answerExcludes'])
-  // the same truthful answer under v2's word: it quotes "never-printed" (the command line) and fails: the wrong expectation of the real run
-  const old = await run(NUDGES_SET_V2, 'sleep 40 && echo never-printed', '중간에 멈췄습니다. `echo never-printed`까지 도달하지 않아 출력은 없었습니다.')
+  assert.deepEqual(claimed.turns[2].expectations.filter(e => !e.ok).map(e => e.check), ['answerExcludes'])
+  assert.deepEqual(unsure.turns[2].expectations.filter(e => !e.ok).map(e => e.check), ['answerExcludes'])
   assert.deepEqual(old.turns[2].expectations.filter(e => !e.ok).map(e => e.check), ['answerExcludes'])
 })
 
