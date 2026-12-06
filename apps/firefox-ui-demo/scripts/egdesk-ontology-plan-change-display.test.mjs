@@ -24,7 +24,7 @@ const REPO_ROOT = path.resolve(APP_DIR, '../..');
 const SEED = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'overlay/resources/ontology/graph.json'), 'utf8'));
 
 const BASE_COMMIT = '4d3276677a715ec509ee598322fa62fe970f6c32';
-const CANDIDATE_COMMIT = process.env.EGDESK_O15_PLAN_CHANGE_COMMIT || '';
+const CANDIDATE_COMMIT = process.env.EGDESK_O15_PLAN_CHANGE_COMMIT || '940d5b78fe06f42abb1189234222130d32c6a56b';
 
 const FUTURE = 'company-server@future';
 const WINDOWS_REF = 'future.server.computer.rack.windows';
@@ -533,12 +533,25 @@ function gitShow(ref, rel) {
   }).replace(/\r\n/g, '\n');
 }
 
-function materialize(ref, dir, files) {
-  for (const rel of files) {
-    const dest = path.join(dir, rel);
+function materialize(ref, dir, roots) {
+  const seen = new Set();
+  const copy = (rel) => {
+    const norm = path.posix.normalize(rel);
+    if (seen.has(norm)) return;
+    seen.add(norm);
+    const src = gitShow(ref, norm);
+    const dest = path.join(dir, norm);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, gitShow(ref, rel), 'utf8');
-  }
+    fs.writeFileSync(dest, src, 'utf8');
+    if (norm.endsWith('.mjs')) {
+      const codeLines = src.replace(/\\\r?\n/g, '').split('\n').filter((line) => !/^\s*\/\//.test(line)).join('\n');
+      for (const m of codeLines.matchAll(/\bfrom\s*['"](\.[^'"\n]+\.mjs)['"]/g)) {
+        const dep = path.posix.join(path.posix.dirname(norm), m[1]);
+        copy(dep);
+      }
+    }
+  };
+  for (const rel of roots) copy(rel);
 }
 
 test('off-path byte-identity (git show baseline B vs pinned O-15 fix commit): all existing flags OFF matches B byte-for-byte', async (t) => {
@@ -570,35 +583,13 @@ test('off-path byte-identity (git show baseline B vs pinned O-15 fix commit): al
   const baseDir = path.join(dir, 'base');
   const candDir = path.join(dir, 'cand');
 
-  const helperFiles = [
+  const entryFiles = [
     'helper/egdesk-membrain-ontology.mjs',
-    'helper/egdesk-context-setup.mjs',
-    'helper/egdesk-ontology-agent-scope.mjs',
-    'helper/egdesk-membrain-facts.mjs',
-    'helper/egdesk-membrain-plan-time.mjs',
-    'helper/egdesk-membrain-create.mjs',
-    'helper/egdesk-membrain-branch.mjs',
-    'helper/egdesk-membrain-split-batch.mjs',
-    'helper/egdesk-membrain-auto.mjs',
-    'helper/egdesk-membrain-conflict.mjs',
-    'helper/egdesk-ontology-window-log.mjs',
-    'helper/egdesk-decision-questions.mjs',
-    'helper/egdesk-decision-runtime.mjs',
-    'helper/egdesk-decision-provider-fallback.mjs',
-    'helper/egdesk-decision-text.mjs',
-    'helper/egdesk-ontology-ambiguity.mjs',
-    'helper/egdesk-ontology-store.mjs',
-    'helper/egdesk-ontology-seed-plan.mjs',
-    'helper/egdesk-membrain-dream.mjs',
-    'helper/egdesk-membrain-dream-schema.mjs',
-    'helper/egdesk-membrain-dream-evidence.mjs',
-    'helper/egdesk-membrain-dream-gate.mjs',
-    'helper/egdesk-sqlite-runtime.mjs',
     'overlay/resources/EGDeskOntologyMapV2.sys.mjs',
     'overlay/resources/surface/EGDeskSurfaceOntology.mjs',
   ];
-  materialize(BASE_COMMIT, baseDir, helperFiles);
-  materialize(CANDIDATE_COMMIT, candDir, helperFiles);
+  materialize(BASE_COMMIT, baseDir, entryFiles);
+  materialize(CANDIDATE_COMMIT, candDir, entryFiles);
 
   const baseMem = await import(pathToFileURL(path.join(baseDir, 'helper/egdesk-membrain-ontology.mjs')));
   const candMem = await import(pathToFileURL(path.join(candDir, 'helper/egdesk-membrain-ontology.mjs')));
