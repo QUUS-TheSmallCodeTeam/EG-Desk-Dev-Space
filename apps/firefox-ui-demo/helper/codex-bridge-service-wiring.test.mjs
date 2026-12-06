@@ -296,7 +296,7 @@ async function harness(t, { constructionRoots = false, failingUnsubscribe = fals
       lifecycle.push('ontology.close')
       if (failingOntologyClose) throw new Error('test ontology close failure')
     } },
-    process: { exit: code => lifecycle.push(`exit:${code}`) },
+    process: { env: {}, exit: code => lifecycle.push(`exit:${code}`) },
   })
   t.after(async () => {
     try { if (wired) await vm.runInContext('shutdown()', sandbox) }
