@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { readFile as readFileAsync } from 'node:fs/promises' // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -61,6 +62,9 @@ export function computeBridgeBuildHash(options = {}) {
 // Read once when the bridge starts. A failed read leaves buildHash null and
 // keeps the bridge running; it never reports a mismatch it cannot know.
 export function startBridgeBuild({ now = Date.now, compute = computeBridgeBuildHash } = {}) {
+  if (process.env.EGDESK_PERF_FAST_BRIDGE_BOOT === 'on' && compute === computeBridgeBuildHash) { // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
+    return createDeferredBridgeBuild({ now })
+  }
   let buildHash = null
   try {
     const value = compute()
@@ -68,6 +72,95 @@ export function startBridgeBuild({ now = Date.now, compute = computeBridgeBuildH
   } catch {}
   return Object.freeze({ buildHash, startedAt: now() })
 }
+
+// EGDESK_PERF_FAST_BRIDGE_BOOT-BEGIN
+const deferredBridgeBuilds = new WeakMap()
+
+export async function bridgeSourceFilesAsync({ entry = BRIDGE_ENTRY, readFile = readFileAsync, concurrency = 16 } = {}) {
+  const root = path.dirname(entry)
+  const files = new Map()
+  const seen = new Set()
+  const queue = []
+  let active = 0
+  let firstError = null
+  const limit = Number.isInteger(concurrency) && concurrency > 0 ? concurrency : 16
+  const enqueue = file => {
+    const name = path.relative(root, file).split(path.sep).join('/')
+    if (seen.has(name) || name.startsWith('../') || path.isAbsolute(name)) return
+    seen.add(name)
+    queue.push({ file, name })
+  }
+  enqueue(path.resolve(entry))
+  await new Promise((resolve, reject) => {
+    const pump = () => {
+      if (firstError) {
+        if (active === 0) reject(firstError)
+        return
+      }
+      if (queue.length === 0 && active === 0) {
+        resolve()
+        return
+      }
+      while (!firstError && active < limit && queue.length > 0) {
+        const { file, name } = queue.shift()
+        active += 1
+        Promise.resolve().then(() => readFile(file, 'utf8')).then(raw => {
+          const text = String(raw).replace(/\r\n/g, '\n')
+          files.set(name, text)
+          for (const specifier of localModuleReferences(text)) enqueue(path.resolve(path.dirname(file), specifier))
+        }, error => {
+          if (error?.code !== 'ENOENT' && !firstError) firstError = error
+        }).finally(() => {
+          active -= 1
+          pump()
+        })
+      }
+    }
+    pump()
+  })
+  return [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, text]) => ({ name, text }))
+}
+
+export async function computeBridgeBuildHashAsync(options = {}) {
+  const hash = createHash('sha256')
+  for (const { name, text } of await bridgeSourceFilesAsync(options)) {
+    const bytes = Buffer.from(text, 'utf8')
+    hash.update(`${name}\0${bytes.length}\0`)
+    hash.update(bytes)
+  }
+  return hash.digest('hex')
+}
+
+export function createDeferredBridgeBuild({ now = Date.now, compute = computeBridgeBuildHashAsync } = {}) {
+  const startedAt = now()
+  let buildHash = null
+  let pending = null
+  const build = Object.freeze({
+    get buildHash() { return buildHash },
+    startedAt,
+  })
+  const start = () => {
+    if (!pending) {
+      pending = Promise.resolve().then(() => compute()).then(value => {
+        if (BUILD_HASH.test(value)) buildHash = value
+        return build
+      }, () => build)
+    }
+    return pending
+  }
+  deferredBridgeBuilds.set(build, { start })
+  return build
+}
+
+export function startDeferredBridgeBuild(build) {
+  const control = deferredBridgeBuilds.get(build)
+  return control ? control.start() : Promise.resolve(build)
+}
+
+export function waitForBridgeBuild(build) {
+  return startDeferredBridgeBuild(build)
+}
+// EGDESK_PERF_FAST_BRIDGE_BOOT-END
 
 // The overlay's expected build from the X-EGDesk-Overlay-Build header, or the
 // overlayBuild query when a header cannot be sent. Anything else counts as

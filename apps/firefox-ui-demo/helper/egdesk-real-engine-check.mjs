@@ -132,6 +132,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_DESK_AUTOSAVE_413_NOTICE', // w-E7a: re-alerts Desk 413 failures on explicit save, post-recovery recurrence, and oversized import, and skips unchanged 413 autosave spam without format changes, default off
            'EGDESK_PERF_BOARD_SCALE', // w-E7b: board-scale performance optimizations (indexed/batched syncPlaceGraph, 2D spatial grid nearestFreeCanvasSpot, and invalidation-key agenda store parse cache), default off
            'EGDESK_PERF_ASYNC_STARTUP_PROBE', // w-E5b: async non-blocking Codex native capability probe and shared optional schema probe at bridge startup, default off
+           'EGDESK_PERF_FAST_BRIDGE_BOOT', // x-07: in-process profile validation, deferred async bridge build hash, fast warm ontology open and health cache, and parallel engine probes, default off
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)
            'EGDESK_ONTOLOGY_SEED_SCOPE', // round l (L100): first-import seed scope for the ontology store (system = no work subjects), read only at bridge start, default whole seed
            'EGDESK_MEMBRAIN_CREATE', // round l (L101): MemBrain creates subjects and snapshots from a conversation; lives in the bridge's ontology job like the flag above, default off
