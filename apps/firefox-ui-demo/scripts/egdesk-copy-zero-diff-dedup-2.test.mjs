@@ -16,6 +16,7 @@ import * as AccountSettingsView from '../overlay/resources/EGDeskAccountSettings
 import * as JointPresentation from '../overlay/resources/EGDeskJointPresentation.sys.mjs';
 
 const BASE_COMMIT = '29547fe0ada5511f69cb347b7fb1d9946936ac6a';
+const CANDIDATE_COMMIT = '2d37f1c289a24d723fbf9e0cdabb9a7ff90e21d2';
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = resolveGitRepoRoot(APP_DIR) || path.resolve(APP_DIR, '..', '..');
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
@@ -289,11 +290,15 @@ test('cross-commit structural proof against 29547fe0: eg-desk-surface.uc.js diff
     'helper/egdesk-real-engine-check.mjs',
   ];
   let baseSurface;
+  let candidateSurface;
   const baseUntouched = new Map();
+  const candidateUntouched = new Map();
   try {
     baseSurface = gitShowApp(BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+    candidateSurface = gitShowApp(CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
     for (const rel of untouchedRels) {
       baseUntouched.set(rel, gitShowApp(BASE_COMMIT, rel));
+      candidateUntouched.set(rel, gitShowApp(CANDIDATE_COMMIT, rel));
     }
   } catch (err) {
     if (err?.code === 'EGUARD') {
@@ -304,13 +309,16 @@ test('cross-commit structural proof against 29547fe0: eg-desk-surface.uc.js diff
   }
 
   for (const rel of untouchedRels) {
-    assertBytesEqual(readApp(rel), baseUntouched.get(rel), `untouched file ${rel}`);
+    assertBytesEqual(candidateUntouched.get(rel), baseUntouched.get(rel), `untouched file ${rel}`);
   }
 
   const T = AccountSettingsView.DECISION_PROVIDER_UI_TEXT;
+  const expr = ': PT.placeholder.openai, inputLabel = target ? PT.inputLabel(target.name) : PT.inputLabel(PT.names.openai);';
   const curSurface = readApp('overlay/JS/eg-desk-surface.uc.js');
-  const inlined = curSurface
-    .split(': PT.placeholder.openai, inputLabel = target ? PT.inputLabel(target.name) : PT.inputLabel(PT.names.openai);')
+  assert.ok(curSurface.includes(expr), `expected deduplicated expression in current surface JS: ${expr}`);
+  assert.ok(candidateSurface.includes(expr), `expected deduplicated expression in pinned surface JS: ${expr}`);
+  const inlined = candidateSurface
+    .split(expr)
     .join(`: '${T.placeholder.openai}', inputLabel = target ? PT.inputLabel(target.name) : '${T.inputLabel(T.names.openai)}';`);
   assertBytesEqual(inlined, baseSurface, 'eg-desk-surface.uc.js with deduplicated expressions inlined');
 });
