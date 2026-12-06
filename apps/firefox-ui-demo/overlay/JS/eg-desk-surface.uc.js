@@ -11244,6 +11244,18 @@
       }));
   }
 
+  function railSearchHistoryRow(agendaId, cardId, uri, title, agendaTitle, section = SurfaceState.railSearchSectionLabel('history')) { // EGDESK_PERF_BOARD_SCALE-P1
+    return {
+      key: `history:${agendaId}:${cardId}:${uri}`,
+      type: 'history',
+      section,
+      title,
+      subtitle: `${agendaTitle} · 저장된 Browser`,
+      active: false,
+      execute: () => spawnBrowserCard(uri, { openMode: 'focus-existing', applySiteDefault: true }),
+    };
+  }
+
   function buildRailSearchHistoryResults(query) {
     const q = railSearchQuery(query);
     if (typeof perfBoardScaleRailSearchHistory === 'function' && perfBoardScaleOn()) return perfBoardScaleRailSearchHistory(q); // EGDESK_PERF_BOARD_SCALE-P1
@@ -11260,15 +11272,7 @@
         if (!uri || seen.has(uri)) continue;
         if (!railSearchMatches(q, [uri, agendaTitle, card.id])) continue;
         seen.add(uri);
-        results.push({
-          key: `history:${agendaId}:${card.id}:${uri}`,
-          type: 'history',
-          section: SurfaceState.railSearchSectionLabel('history'),
-          title: railSearchUrlTitle(uri),
-          subtitle: `${agendaTitle} · 저장된 Browser`,
-          active: false,
-          execute: () => spawnBrowserCard(uri, { openMode: 'focus-existing', applySiteDefault: true }),
-        });
+        results.push(railSearchHistoryRow(agendaId, card.id, uri, railSearchUrlTitle(uri), agendaTitle));
       }
     }
     return results.slice(0, 6);
@@ -27209,15 +27213,7 @@
       if (section === null) section = SurfaceState.railSearchSectionLabel('history');
       if (item.urlTitle === null) item.urlTitle = railSearchUrlTitle(item.uri);
       const targetUri = item.uri;
-      results.push({
-        key: `history:${item.agendaId}:${item.cardId}:${targetUri}`,
-        type: 'history',
-        section,
-        title: item.urlTitle,
-        subtitle: `${item.agendaTitle} · 저장된 Browser`,
-        active: false,
-        execute: () => spawnBrowserCard(targetUri, { openMode: 'focus-existing', applySiteDefault: true }),
-      });
+      results.push(railSearchHistoryRow(item.agendaId, item.cardId, targetUri, item.urlTitle, item.agendaTitle, section));
       if (results.length >= 6) break;
     }
     return results;

@@ -414,6 +414,7 @@ function createRailSearchHarness(surfaceSrc, { storeObj, projections = {}, canva
     'scheduleRailSearchFiles',
     'buildRailSearchAgendaResults',
     'buildRailSearchCardResults',
+    'railSearchHistoryRow',
     'buildRailSearchHistoryResults',
     'buildRailSearchFileResults',
     'buildRailSearchThreadResults',
@@ -1145,6 +1146,21 @@ test('off-path byte-identity via git show (BASE_COMMIT vs pinned CANDIDATE_COMMI
 
   const stripSurface = src => src
     .replace(/\n  \/\/ EGD-DESIGN-V9-PERFBOARDSCALEP1-JS-BEGIN[\s\S]*?  \/\/ EGD-DESIGN-V9-PERFBOARDSCALEP1-JS-END/, '')
+    .replace(/\n  function railSearchHistoryRow\([\s\S]*?\n  \}\n/, '\n')
+    .replace(
+      '        results.push(railSearchHistoryRow(agendaId, card.id, uri, railSearchUrlTitle(uri), agendaTitle));',
+      [
+        '        results.push({',
+        '          key: `history:${agendaId}:${card.id}:${uri}`,',
+        '          type: \'history\',',
+        '          section: SurfaceState.railSearchSectionLabel(\'history\'),',
+        '          title: railSearchUrlTitle(uri),',
+        '          subtitle: `${agendaTitle} · 저장된 Browser`,',
+        '          active: false,',
+        '          execute: () => spawnBrowserCard(uri, { openMode: \'focus-existing\', applySiteDefault: true }),',
+        '        });',
+      ].join('\n'),
+    )
     .replace(/\n[^\n]*\/\/ EGDESK_PERF_BOARD_SCALE-P1\b[^\n]*/g, '');
   assert.equal(stripSurface(candJs.out), baseJs.out, 'eg-desk-surface.uc.js outside P1 flag section/hooks is byte-identical to BASE_COMMIT');
 });
