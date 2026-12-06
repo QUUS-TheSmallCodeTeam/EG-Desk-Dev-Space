@@ -10,6 +10,9 @@ use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
+mod moves;
+pub use moves::anchor_moves;
+
 pub const MAX_PARSE_BYTES: u64 = 1_000_000;
 pub const MAX_UNTRACKED: usize = 2000;
 const JS_EXTS: [&str; 8] = [".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".mts", ".cts"];

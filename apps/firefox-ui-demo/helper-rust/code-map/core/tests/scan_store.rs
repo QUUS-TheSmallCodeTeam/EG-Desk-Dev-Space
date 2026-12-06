@@ -317,3 +317,100 @@ fn repo_id_is_the_first_commit_and_unknown_in_a_shallow_clone() {
     git(&format!("{base}/empty"), &["init", "-q"]);
     assert_eq!(scan::repo_id(&format!("{base}/empty")).unwrap(), scan::RepoId { id: None, shallow: false, root_commits: 0 });
 }
+
+fn move_edges(root: &str, src: &str) -> Vec<(String, String)> {
+    scan::anchor_moves(root, "HEAD^", "HEAD", src).unwrap().into_iter().map(|e| {
+        assert_eq!(e.src, src);
+        (e.dst, e.kind)
+    }).collect()
+}
+
+#[test]
+fn moved_anchor_unique_survives_rescan_without_changing_export() {
+    use code_map_core::export::export_notes;
+    let repo = Repo::new("move");
+    let (mut store, db) = repo.store();
+    let r = &repo.root;
+    scan::scan(&mut store, r).unwrap();
+    let path = "src/b.mjs#bee";
+    let hash = store.anchor_of(r, path).unwrap();
+    store.upsert_note(&serde_json::json!({
+        "id": "n-000000000001", "path": path, "anchor_blob": hash, "text": "keep this note", "kind": "rule",
+        "time_state": "present", "author": "person", "created_at": 1, "updated_at": 2,
+    })).unwrap();
+    let old_export = export_notes(&store).unwrap();
+    // Bytes produced by this fixture on the pre-move-support implementation.
+    let golden = concat!(
+        "{\"code_map_notes\":1}\n",
+        "{\"anchor_blob\":\"b2095e97d572b16d7c67bdee55da42ff5c42600a\",\"author\":\"person\",\"created_at\":1,\"id\":\"n-000000000001\",",
+        "\"kind\":\"rule\",\"path\":\"src/b.mjs#bee\",\"replaced_by\":null,\"source\":null,\"stale\":0,",
+        "\"text\":\"keep this note\",\"time_state\":\"present\",\"updated_at\":2}\n",
+    );
+    assert_eq!(old_export.as_bytes(), golden.as_bytes());
+    git(r, &["mv", "src/b.mjs", "pkg/renamed.mjs"]);
+    git(r, &["commit", "-qm", "rename"]);
+    scan::scan(&mut store, r).unwrap();
+    drop(store);
+    let mut store = Store::open(&db).unwrap();
+    assert_eq!(scan::scan(&mut store, r).unwrap().applied.written, 0);
+    repo.write("pkg/renamed.mjs", "// lookup must ignore uncommitted edits\n");
+    for suffix in ["", "#bee"] {
+        let old = format!("src/b.mjs{suffix}");
+        let new = format!("pkg/renamed.mjs{suffix}");
+        assert_eq!(move_edges(r, &old), [(new, "moved_to".into())]);
+    }
+    assert_eq!(export_notes(&store).unwrap().as_bytes(), old_export.as_bytes());
+}
+
+#[test]
+fn moved_anchor_changed_namesake_is_only_a_candidate() {
+    let repo = Repo::new("namesake");
+    let r = &repo.root;
+    git(r, &["mv", "src/b.mjs", "pkg/b.mjs"]);
+    repo.write("pkg/b.mjs", "export default function bee() { return 42 }\n");
+    git(r, &["commit", "-qam", "move and edit"]);
+    for suffix in ["", "#bee"] {
+        assert_eq!(move_edges(r, &format!("src/b.mjs{suffix}")), [(format!("pkg/b.mjs{suffix}"), "moved_to_candidate".into())]);
+    }
+}
+
+#[test]
+fn moved_anchor_duplicate_fingerprints_are_only_candidates() {
+    let repo = Repo::new("copies");
+    let r = &repo.root;
+    git(r, &["mv", "src/b.mjs", "pkg/one.mjs"]);
+    repo.write("pkg/two.mjs", FILES[1].1);
+    git(r, &["add", "-A"]);
+    git(r, &["commit", "-qm", "copies"]);
+    for suffix in ["", "#bee"] {
+        let edges = move_edges(r, &format!("src/b.mjs{suffix}"));
+        assert_eq!(edges, ["pkg/one.mjs", "pkg/two.mjs"].map(|path| (format!("{path}{suffix}"), "moved_to_candidate".into())));
+    }
+}
+
+#[test]
+fn moved_anchor_nonunique_origin_does_not_claim_sole_survivor() {
+    let repo = Repo::new("survivor");
+    let r = &repo.root;
+    repo.write("pkg/clone.mjs", FILES[1].1);
+    git(r, &["add", "-A"]);
+    git(r, &["commit", "-qm", "two origins"]);
+    git(r, &["rm", "src/b.mjs"]);
+    git(r, &["commit", "-qm", "remove one copy"]);
+    for suffix in ["", "#bee"] {
+        assert_eq!(move_edges(r, &format!("src/b.mjs{suffix}")), [(format!("pkg/clone.mjs{suffix}"), "moved_to_candidate".into())]);
+        assert!(move_edges(r, &format!("pkg/clone.mjs{suffix}")).is_empty());
+    }
+}
+
+#[test]
+fn moved_anchor_symbol_only_move_with_reused_file_path() {
+    let repo = Repo::new("symbol");
+    let r = &repo.root;
+    repo.write("src/b.mjs", "export default function bee() { return 4 }\n");
+    repo.write("src/merged.mjs", &format!("// merged\n{}", FILES[1].1));
+    git(r, &["add", "-A"]);
+    git(r, &["commit", "-qm", "move original body"]);
+    assert_eq!(move_edges(r, "src/b.mjs#bee"), [("src/merged.mjs#bee".into(), "moved_to".into())]);
+    assert!(move_edges(r, "src/b.mjs").is_empty());
+}
