@@ -48551,7 +48551,7 @@
     let earlierRecords = 0;
     try { earlierRecords = recoveryStore().list().length; } catch { earlierRecords = 0; }
     const selectedRow = deskHistory.rows.find(row => row.generation === deskHistory.selected) || null;
-    panel.replaceChildren(
+    panel.replaceChildren(...[
       (typeof drawerReuseOn === 'function' && drawerReuseOn() && panel.querySelector('.egd-store-panel-head')) || // DRAWER-REUSE
       el('div', { class: 'egd-store-panel-head' },
         el('strong', {}, '복구 기록'),
@@ -48573,7 +48573,8 @@
         onMerge: () => mergeDeskGeneration(deskHistory.selected),
       }),
       earlierRecords ? el('button', { type: 'button', class: 'egd-store-link', data: { focusKey: 'earlier' },
-        onclick: () => { closeDeskHistoryPanel(); renderDeskRecoveryNotice(true); } }, '이전 복구 원본 보기') : null);
+        onclick: () => { closeDeskHistoryPanel(); renderDeskRecoveryNotice(true); } }, '이전 복구 원본 보기') : null,
+    ].filter((node) => node != null));
     if (focusKey) panel.querySelector(`[data-focus-key="${focusKey}"]`)?.focus();
   }
 
