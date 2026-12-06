@@ -2214,12 +2214,17 @@ export class CodexChatRuntime {
     }
     // A Board replay has already returned above; only a new launch reserves
     // a slot. This callback is internal, never a send body field.
+    const antigravityMcpPreCheck = engineId === 'antigravity' && (this.engines.get('antigravity')?.describe?.()?.runtime?.mcp?.enabled === true || Boolean(this.antigravityLiveBrowser))
+    const antigravityPreScope = antigravityMcpPreCheck
+      ? this.antigravityBoardScope(body, { projectScope, clientThreadId }, clientThreadId)
+      : null
     const antigravityLivePrepared = antigravityLiveBrowser
       ? this.antigravityLiveBrowser.prepareTurn({
           clientThreadId,
           selectedSources: body.selectedSources,
           browserTransportId: body.browserTransportId,
           engineProfileId: route?.engineProfileId ?? null,
+          ...(antigravityPreScope?.boardId ? { boardId: antigravityPreScope.boardId } : {}),
         })
       : null
     const boardQueueReason = internal?.board?.reserve?.()
@@ -2972,7 +2977,15 @@ export class CodexChatRuntime {
         // c23: a restored own-tools thread is resumed as pure as a new one (the pure switches, the isolation, EG-Desk's instructions)
         const ownRestore = ownTools ? await this.ownToolsOverridesFor(engine, request, neutralFolder, null, context) : null
         if (ownRestore && epoch !== this.epochOf(engine.id, slot)) throw chatError('ACCOUNT_CHANGED', 'Codex account or connection changed', 409)
-        await this.restoreThread(cid, context.clientThreadId, ownRestore ? mergeCeilingOverrides({ ...(qaOverrides || {}) }, ownRestore) : qaOverrides || {}, { policy, beforeResume, excludeLocalMessageId: context.localMessageId })
+        const antigravityMcpRestore = engine.id === 'antigravity' && (engine.describe?.()?.runtime?.mcp?.enabled === true || Boolean(this.antigravityLiveBrowser))
+        const antigravityRestoreScope = antigravityMcpRestore ? this.antigravityBoardScope(body, context, context.clientThreadId) : null
+        await this.restoreThread(cid, context.clientThreadId, ownRestore ? mergeCeilingOverrides({ ...(qaOverrides || {}) }, ownRestore) : qaOverrides || {}, {
+          policy,
+          beforeResume,
+          excludeLocalMessageId: context.localMessageId,
+          ...(antigravityRestoreScope?.boardId ? { boardId: antigravityRestoreScope.boardId } : {}),
+          ...(antigravityRestoreScope?.roomScope ? { roomScope: antigravityRestoreScope.roomScope } : {}),
+        })
       }
       const assertNoActiveRun = () => {
         if ([...this.runs.values()].some(run => run.conversationId === cid && !TERMINAL.has(run.status))) {
@@ -3058,7 +3071,16 @@ export class CodexChatRuntime {
           // A saved profile always reloads the thread, so a changed ceiling is re-applied here.
           const { computerExtra, merged, shellOff, key } = prepared ?? await prepareResume()
           // A bounded thread resumed with the ceiling's shell_tool false must read it back off.
-          const resumed = await this.restoreThread(cid, context.clientThreadId, merged, { policy, shellOff, beforeResume, excludeLocalMessageId: context.localMessageId })
+          const antigravityMcpReload = engine.id === 'antigravity' && (engine.describe?.()?.runtime?.mcp?.enabled === true || Boolean(this.antigravityLiveBrowser))
+          const antigravityReloadScope = antigravityMcpReload ? this.antigravityBoardScope(body, context, context.clientThreadId) : null
+          const resumed = await this.restoreThread(cid, context.clientThreadId, merged, {
+            policy,
+            shellOff,
+            beforeResume,
+            excludeLocalMessageId: context.localMessageId,
+            ...(antigravityReloadScope?.boardId ? { boardId: antigravityReloadScope.boardId } : {}),
+            ...(antigravityReloadScope?.roomScope ? { roomScope: antigravityReloadScope.roomScope } : {}),
+          })
           if (!bounded && !claudeCeiling) context.ceilingNotices.push(...ceilingReportNotices(ceiling, await verifyCeilingNativeThread(request, ceiling, resumed, cid)))
           if (computerExtra) {
             await this.verifyComputerControl(cid, computerExtra, request)
@@ -3095,8 +3117,15 @@ export class CodexChatRuntime {
       }
       await assertWorkspaceCurrent()
       assertPreparationActive()
-      const startParams = engine.id === 'antigravity' && context.clientThreadId
-        ? { ...overrides, clientThreadId: context.clientThreadId }
+      const antigravityMcpOn = engine.id === 'antigravity' && (engine.describe?.()?.runtime?.mcp?.enabled === true || Boolean(this.antigravityLiveBrowser))
+      const antigravityStartScope = antigravityMcpOn ? this.antigravityBoardScope(body, context, context.clientThreadId) : null
+      const startParams = engine.id === 'antigravity' && (context.clientThreadId || antigravityStartScope?.boardId || antigravityStartScope?.roomScope)
+        ? {
+            ...overrides,
+            ...(context.clientThreadId ? { clientThreadId: context.clientThreadId } : {}),
+            ...(antigravityStartScope?.boardId ? { boardId: antigravityStartScope.boardId } : {}),
+            ...(antigravityStartScope?.roomScope ? { roomScope: antigravityStartScope.roomScope } : {}),
+          }
         : overrides
       const result = await engine.startThread(startParams, slot)
       if (epoch !== this.epochOf(engine.id, slot)) throw chatError('ACCOUNT_CHANGED', 'Codex account changed', 409)
@@ -3317,12 +3346,16 @@ export class CodexChatRuntime {
       turnStartAttempted = context.turnStartAttempted = true
       if (!dfLocal?.finished) this.markTurnStage(context.requestId, 'engine') // u1: the engine speaks once, after the layers above
       const antigravityResumeOn = engine.id === 'antigravity' && engine.describe?.()?.runtime?.resume?.enabled === true
+      const antigravityTurnMcpOn = engine.id === 'antigravity' && (engine.describe?.()?.runtime?.mcp?.enabled === true || Boolean(this.antigravityLiveBrowser))
+      const antigravityTurnScope = antigravityTurnMcpOn ? this.antigravityBoardScope(body, context, context.clientThreadId) : null
       const result = dfLocal?.finished ? { turn: { id: dfLocal.turnId, status: 'inProgress', items: [] } } : await this.startTurnWatched(engine, {
         threadId: cid,
         input: [...this.carriedInputFor(context.clientThreadId), { type: 'text', text: body.message, text_elements: [] }, ...(ask ? [ask.cue] : [])],
         clientUserMessageId: context.requestId,
-        ...(antigravityResumeOn && context.clientThreadId ? { clientThreadId: context.clientThreadId } : {}),
+        ...((antigravityResumeOn || antigravityTurnMcpOn) && context.clientThreadId ? { clientThreadId: context.clientThreadId } : {}),
         ...(antigravityResumeOn && context.localMessageId ? { excludeLocalMessageId: context.localMessageId } : {}),
+        ...(antigravityTurnScope?.boardId ? { boardId: antigravityTurnScope.boardId } : {}),
+        ...(antigravityTurnScope?.roomScope ? { roomScope: antigravityTurnScope.roomScope } : {}),
         ...(bounded ? QA_TURN_OVERRIDES : {}),
         ...(ownTools && engine.id === 'codex' ? OWN_TOOLS_TURN_OVERRIDES : {}),
         ...(engineContext ? { additionalContext: engineContext } : {}),
@@ -3645,7 +3678,7 @@ export class CodexChatRuntime {
     throw chatError('CONTEXT_HISTORY_UNVERIFIED', 'Stored Context history could not be completely verified; no conversation was resumed', 409)
   }
 
-  async restoreThread(cid, clientThreadId, overrides = {}, { policy = null, shellOff = false, beforeResume = null, excludeLocalMessageId = null } = {}) {
+  async restoreThread(cid, clientThreadId, overrides = {}, { policy = null, shellOff = false, beforeResume = null, excludeLocalMessageId = null, boardId = null, roomScope = null } = {}) {
     const engineId = this.threadEngine(cid)
     const slot = this.threadOperationSlot(cid)
     const expectedOwner = this.engineOwnerHash(engineId, this.threadEngineProfile(cid))
@@ -3677,6 +3710,20 @@ export class CodexChatRuntime {
         const cwd = overrides.cwd || this.threadResumeCwds.get(cid) || undefined
         const antigravityEngine = this.engineOf(cid)
         const antigravityResumeOn = antigravityEngine?.describe?.()?.runtime?.resume?.enabled === true
+        const antigravityMcpOn = antigravityEngine?.describe?.()?.runtime?.mcp?.enabled === true || Boolean(this.antigravityLiveBrowser)
+        let effectiveBoardId = null
+        if (antigravityMcpOn) {
+          if (roomScope !== undefined && roomScope !== null) {
+            throw chatError('BOARD_SCOPE_MISMATCH', 'Untrusted roomScope override is not permitted', 403)
+          }
+          const storedBoardId = clientThreadId && typeof this.store?.getRoomBoard === 'function'
+            ? (() => { try { return this.store.getRoomBoard(clientThreadId) || null } catch { return null } })()
+            : null
+          if (storedBoardId && boardId && storedBoardId !== boardId) {
+            throw chatError('BOARD_SCOPE_MISMATCH', 'Requested boardId does not match this conversation Board', 403)
+          }
+          effectiveBoardId = storedBoardId || boardId || null
+        }
         resumeOverrides = {
           ...overrides,
           ...(cwd ? { cwd } : {}),
@@ -3685,6 +3732,10 @@ export class CodexChatRuntime {
             priorMessages: () => (this.store && clientThreadId
               ? readPriorMessagesFromStore(this.store, clientThreadId, { excludeLocalMessageId })
               : { messages: [], totalCount: 0, truncated: false }),
+          } : {}),
+          ...(antigravityMcpOn ? {
+            ...(clientThreadId ? { clientThreadId } : {}),
+            ...(effectiveBoardId ? { boardId: effectiveBoardId } : {}),
           } : {}),
         }
       }
@@ -5360,6 +5411,32 @@ export class CodexChatRuntime {
   placeOriginOf(body, context) {
     const placeBoardId = typeof body?.placeBoardId === 'string' && body.placeBoardId.trim() && body.placeBoardId.length <= 512 && !body.placeBoardId.includes('\0') ? body.placeBoardId : null
     return placeOriginChoice({ boundBoardId: this.boundBoardOf(context), cardBoardId: placeBoardId ?? null, boardId: body?.boardId, projectBoardId: context?.project?.boardId, originBoardId: context?.originBoardId })
+  }
+
+  antigravityBoardScope(body = null, context = null, clientThreadId = null) {
+    const validBoard = value => (typeof value === 'string' && value.trim() && value.length <= 512 && !value.includes('\0') ? value.trim() : null)
+    // Reject untrusted request-supplied roomScope overrides fail-closed.
+    if (body?.roomScope !== undefined && body?.roomScope !== null) {
+      throw chatError('BOARD_SCOPE_MISMATCH', 'Untrusted roomScope override is not permitted', 403)
+    }
+    const cid = clientThreadId || context?.clientThreadId || null
+    // Authoritative store binding (chatStore.getRoomBoard / boundBoardOf) ALWAYS takes precedence over request body.boardId.
+    const fromRoom = cid && typeof this.store?.getRoomBoard === 'function'
+      ? (() => { try { return validBoard(this.store.getRoomBoard(cid)) } catch { return null } })()
+      : null
+    const fromBound = validBoard(this.boundBoardOf(context))
+    const authoritativeBoard = fromRoom || fromBound || null
+
+    const reqBoardId = validBoard(body?.boardId)
+    if (authoritativeBoard) {
+      if (reqBoardId && reqBoardId !== authoritativeBoard) {
+        throw chatError('BOARD_SCOPE_MISMATCH', 'Requested boardId does not match this conversation Board', 403)
+      }
+      return { boardId: authoritativeBoard, roomScope: null }
+    }
+    const fromProject = validBoard(context?.project?.boardId) || validBoard(context?.projectScope?.boardId)
+    const boardId = reqBoardId || fromProject || validBoard(context?.originBoardId) || null
+    return { boardId, roomScope: null }
   }
 
   // The Board the turn's Board Thread is bound to (members' turns carry the room in context.board.room); null while the flag is off.

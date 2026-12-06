@@ -17,8 +17,13 @@ import { chatError } from './codex-chat-values.mjs'
 import { classifyPublicToolError } from './codex-tool-errors.mjs'
 import {
   ANTIGRAVITY_CARD_MCP_LIMITS,
+  activeDeskBoardIdentifiers,
+  expandBoardIdentifiers,
   isBlockedLiveCardUrl,
   isPrivateFlag,
+  resolveAuthoritativeConversationBoardId,
+  resolveCardBoardIdentifiers,
+  resolveConversationBoardId,
   sanitizeCardUrl,
 } from './antigravity-card-mcp-server.mjs'
 import { ANTIGRAVITY_ENGINE_PROFILE_ID } from './antigravity-engine-auth.mjs'
@@ -92,21 +97,132 @@ function hasVerifiedPublicPrivateBrowsingId(source, deskCard = null) {
   return objs.some(obj => Object.hasOwn(obj, 'privateBrowsingId') && obj.privateBrowsingId === 0)
 }
 
-function deskCardInfoFor(getDeskStore, cardId) {
+function readDeskStateOf(getDeskStore) {
   try {
     const store = typeof getDeskStore === 'function' ? getDeskStore() : getDeskStore
-    const cards = store?.current?.()?.state?.cards
-    if (!Array.isArray(cards)) return { uri: null, policy: null, card: null, found: false }
+    const current = store?.current?.()
+    return plainObject(current?.state) ? current.state : null
+  } catch {
+    return null
+  }
+}
+
+function readChatStoreOf(getChatStore) {
+  try {
+    return typeof getChatStore === 'function' ? getChatStore() : getChatStore
+  } catch {
+    return null
+  }
+}
+
+function collectClaimedBoardIds(boardId, roomScope) {
+  const claimed = new Set()
+  if (typeof boardId === 'string' && boardId.trim()) claimed.add(boardId.trim())
+  if (typeof roomScope === 'string' && roomScope.trim() && roomScope.trim() !== 'active') {
+    claimed.add(roomScope.trim())
+  } else if (plainObject(roomScope)) {
+    for (const candidate of [roomScope.boardId, roomScope.board, roomScope.boardIds, roomScope.allowedBoardIds, roomScope.boards]) {
+      if (typeof candidate === 'string' && candidate.trim()) claimed.add(candidate.trim())
+      else if (Array.isArray(candidate) || candidate instanceof Set) {
+        for (const item of candidate) if (typeof item === 'string' && item.trim()) claimed.add(item.trim())
+      }
+    }
+  }
+  return claimed
+}
+
+function resolveAllowedBoardIds({ state, chatStore, clientThreadId = null, threadId = null, boardId = null, roomScope = null } = {}) {
+  const authBoardId = resolveAuthoritativeConversationBoardId({ state, chatStore, clientThreadId, threadId })
+  const claimed = collectClaimedBoardIds(boardId, roomScope)
+
+  if (authBoardId) {
+    const authExpanded = expandBoardIdentifiers(state, authBoardId)
+    for (const candidate of claimed) {
+      if (!authExpanded.has(candidate)) {
+        return {
+          boardId: authBoardId,
+          roomScope: null,
+          allowedBoards: new Set(),
+          conflict: true,
+        }
+      }
+    }
+    return {
+      boardId: authBoardId,
+      roomScope: null,
+      allowedBoards: authExpanded,
+      conflict: false,
+    }
+  }
+
+  const explicitBoardId = typeof boardId === 'string' && boardId.trim() ? boardId.trim() : null
+  if (explicitBoardId) {
+    const explicitExpanded = expandBoardIdentifiers(state, explicitBoardId)
+    for (const candidate of claimed) {
+      if (!explicitExpanded.has(candidate)) {
+        return {
+          boardId: explicitBoardId,
+          roomScope: null,
+          allowedBoards: new Set(),
+          conflict: true,
+        }
+      }
+    }
+    return {
+      boardId: explicitBoardId,
+      roomScope: null,
+      allowedBoards: explicitExpanded,
+      conflict: false,
+    }
+  }
+
+  const raw = new Set()
+  for (const candidate of claimed) raw.add(candidate)
+  if ((typeof roomScope === 'string' && roomScope.trim() === 'active') || (plainObject(roomScope) && roomScope.activeBoardOnly === true)) {
+    for (const b of activeDeskBoardIdentifiers(state)) raw.add(b)
+  }
+  const resolvedBoardId = resolveConversationBoardId({ state, chatStore, clientThreadId, threadId })
+  if (raw.size === 0 && resolvedBoardId) raw.add(resolvedBoardId)
+  if (raw.size === 0) {
+    for (const b of activeDeskBoardIdentifiers(state)) raw.add(b)
+  }
+  const allowedBoards = expandBoardIdentifiers(state, raw)
+  return {
+    boardId: resolvedBoardId,
+    roomScope: null,
+    allowedBoards,
+    conflict: false,
+  }
+}
+
+function isCardCrossBoard(state, cardId, deskCard, allowedBoards) {
+  // Authoritative deskStore ownership ONLY: ignore any untrusted boardId / sourceRef.boardId on source/live items.
+  const authCard = deskCard || (Array.isArray(state?.cards)
+    ? state.cards.find(item => plainObject(item) && item.id === cardId) || null
+    : null)
+  const cardBoards = resolveCardBoardIdentifiers(state, cardId, authCard, null)
+  if (cardBoards.size === 0) return false
+  if (allowedBoards.size === 0) return true
+  for (const b of cardBoards) if (allowedBoards.has(b)) return false
+  return true
+}
+
+function deskCardInfoFor(getDeskStore, cardId) {
+  try {
+    const state = readDeskStateOf(getDeskStore)
+    const cards = state?.cards
+    if (!Array.isArray(cards)) return { uri: null, policy: null, card: null, found: false, state }
     const found = cards.find(item => plainObject(item) && item.type === 'browser' && item.id === cardId)
-    if (!found) return { uri: null, policy: null, card: null, found: false }
+    if (!found) return { uri: null, policy: null, card: null, found: false, state }
     return {
       uri: found.runtimeState?.uri ?? found.sourceRef?.uri ?? null,
       policy: sourceSecurityPolicy(found),
       card: found,
       found: true,
+      state,
     }
   } catch {
-    return { uri: null, policy: null, card: null, found: false }
+    return { uri: null, policy: null, card: null, found: false, state: null }
   }
 }
 
@@ -121,6 +237,7 @@ export function createAntigravityLiveBrowserObserver({
   getOwnerKey = () => null,
   ownerKeyFor = null,
   getDeskStore = () => null,
+  getChatStore = () => null,
   observeTimeoutMs = ANTIGRAVITY_LIVE_OBSERVE_TIMEOUT_MS,
   onEvent = null,
   randomUUID = nodeRandomUUID,
@@ -180,20 +297,38 @@ export function createAntigravityLiveBrowserObserver({
     return selectedSources
   }
 
-  function prepareTurn({ clientThreadId = null, selectedSources = [], browserTransportId = null, engineProfileId = null } = {}) {
+  function prepareTurn({ clientThreadId = null, selectedSources = [], browserTransportId = null, engineProfileId = null, boardId = null, roomScope = null } = {}) {
     if (disposed) throw chatError('BROWSER_UI_UNAVAILABLE', 'Antigravity live browser observer is closed', 409)
     const validated = validateObserveSources(selectedSources, clientThreadId)
     if (!validated) return null
     const resolvedThreadId = short(clientThreadId) ? clientThreadId : validated[0].browserToolSelection.threadId
     const resolvedProfileId = short(engineProfileId) ? engineProfileId : ANTIGRAVITY_ENGINE_PROFILE_ID
+    const deskState = readDeskStateOf(getDeskStore)
+    const turnScope = resolveAllowedBoardIds({
+      state: deskState,
+      chatStore: readChatStoreOf(getChatStore),
+      clientThreadId: resolvedThreadId,
+      boardId,
+      roomScope,
+    })
+    if (turnScope.conflict) {
+      notify({ kind: 'live_observe', outcome: 'blocked', reason: 'board_scope_mismatch' })
+      throw chatError('BOARD_SCOPE_MISMATCH', 'Requested board scope does not match this conversation Board', 403)
+    }
 
     const opaqueCards = []
+    const outOfScopeCards = []
     const observableSources = []
     for (const source of validated) {
       const cardId = source.sourceRef.viewId
       const rawUri = source.sourceRef.uri
       const srcPolicy = sourceSecurityPolicy(source)
       const deskInfo = deskCardInfoFor(getDeskStore, cardId)
+      if (isCardCrossBoard(deskState, cardId, deskInfo.card, turnScope.allowedBoards)) {
+        outOfScopeCards.push({ cardId })
+        notify({ kind: 'live_observe', outcome: 'blocked', reason: 'out_of_scope' })
+        continue
+      }
       const verifiedNonPrivate = hasVerifiedPublicPrivateBrowsingId(source, deskInfo.card)
       const policy = {
         privateBrowsing: srcPolicy.privateBrowsing || deskInfo.policy?.privateBrowsing === true || !verifiedNonPrivate,
@@ -240,10 +375,13 @@ export function createAntigravityLiveBrowserObserver({
       clientThreadId: resolvedThreadId,
       transportId: browserTransportId,
       engineProfileId: resolvedProfileId,
+      boardId: turnScope.boardId,
+      roomScope: turnScope.roomScope,
       ownerKey,
       preparedSelection,
       observableSources,
       opaqueCards,
+      outOfScopeCards,
     }
   }
 
@@ -288,6 +426,12 @@ export function createAntigravityLiveBrowserObserver({
       })
     }
 
+    const outOfScopeCardIds = new Set(
+      (Array.isArray(prepared.outOfScopeCards) ? prepared.outOfScopeCards : [])
+        .map(item => item?.cardId)
+        .filter(id => short(id)),
+    )
+
     const entry = {
       liveRunId,
       run,
@@ -295,7 +439,10 @@ export function createAntigravityLiveBrowserObserver({
       threadId: short(threadId) ? threadId : null,
       transportId: prepared.transportId,
       engineProfileId: prepared.engineProfileId,
+      boardId: short(prepared.boardId) ? prepared.boardId : null,
+      roomScope: prepared.roomScope ?? null,
       cards,
+      outOfScopeCardIds,
       boundInService: false,
       closed: false,
     }
@@ -394,16 +541,44 @@ export function createAntigravityLiveBrowserObserver({
     }))
   }
 
+  function scopeFor(sessionContext = {}) {
+    const entry = resolveEntry(sessionContext)
+    if (!entry) return null
+    if (!entry.boardId && entry.roomScope == null) return null
+    return {
+      ...(entry.boardId ? { boardId: entry.boardId } : {}),
+      ...(entry.roomScope != null ? { roomScope: entry.roomScope } : {}),
+    }
+  }
+
   async function observeLiveCard(cardId, sessionContext = {}) {
     if (!short(cardId)) return null
     const entry = resolveEntry(sessionContext)
     if (!entry) return null
+    if (entry.outOfScopeCardIds?.has(cardId)) {
+      notify({ kind: 'live_observe', outcome: 'blocked', reason: 'out_of_scope' })
+      return { status: 'refused', code: 'CARD_OUT_OF_SCOPE', outOfScope: true }
+    }
     const card = entry.cards.get(cardId)
     if (!card) return null
 
-    // Pre-call opaque & non-http(s) guards: never touch Firefox for auth-opaque,
-    // policy-excluded, or non-http(s) cards.
+    // Pre-call board scope + opaque & non-http(s) guards: never touch Firefox
+    // for cross-board, auth-opaque, policy-excluded, or non-http(s) cards.
     const deskInfo = deskCardInfoFor(getDeskStore, cardId)
+    const preScope = resolveAllowedBoardIds({
+      state: deskInfo.state,
+      chatStore: readChatStoreOf(getChatStore),
+      clientThreadId: entry.clientThreadId,
+      threadId: entry.threadId,
+      boardId: sessionContext?.boardId ?? entry.boardId,
+      roomScope: sessionContext?.roomScope ?? entry.roomScope,
+    })
+    if (preScope.conflict || isCardCrossBoard(deskInfo.state, cardId, deskInfo.card, preScope.allowedBoards)) {
+      entry.outOfScopeCardIds?.add(cardId)
+      entry.cards.delete(cardId)
+      notify({ kind: 'live_observe', outcome: 'blocked', reason: 'out_of_scope' })
+      return { status: 'refused', code: 'CARD_OUT_OF_SCOPE', outOfScope: true }
+    }
     const prePolicy = {
       privateBrowsing: card.policy?.privateBrowsing === true || deskInfo.policy?.privateBrowsing === true,
       userExcluded: card.policy?.userExcluded === true || deskInfo.policy?.userExcluded === true,
@@ -465,6 +640,20 @@ export function createAntigravityLiveBrowserObserver({
       // redirects to login/opaque/private/local URLs and mid-flight policy or
       // deskStore flag changes that occurred while observation was in flight.
       const postDeskInfo = deskCardInfoFor(getDeskStore, cardId)
+      const postScope = resolveAllowedBoardIds({
+        state: postDeskInfo.state,
+        chatStore: readChatStoreOf(getChatStore),
+        clientThreadId: entry.clientThreadId,
+        threadId: entry.threadId,
+        boardId: sessionContext?.boardId ?? entry.boardId,
+        roomScope: sessionContext?.roomScope ?? entry.roomScope,
+      })
+      if (postScope.conflict || isCardCrossBoard(postDeskInfo.state, cardId, postDeskInfo.card, postScope.allowedBoards)) {
+        entry.outOfScopeCardIds?.add(cardId)
+        entry.cards.delete(cardId)
+        notify({ kind: 'live_observe', outcome: 'blocked', reason: 'out_of_scope_post_observe' })
+        return { status: 'refused', code: 'CARD_OUT_OF_SCOPE', outOfScope: true }
+      }
       const snapshotPolicy = sourceSecurityPolicy(snapshot)
       const postPolicy = {
         privateBrowsing: snapshotPolicy.privateBrowsing === true
@@ -555,6 +744,7 @@ export function createAntigravityLiveBrowserObserver({
     bindTurn,
     listLiveCards,
     observeLiveCard,
+    scopeFor,
     recordOpaqueBlock,
     dispose,
     activeBindings: () => activeByRunId.size,

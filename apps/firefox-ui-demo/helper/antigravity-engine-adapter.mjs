@@ -727,10 +727,54 @@ export function createAntigravityEngineAdapter(options = {}) {
     return proc
   }
 
-  async function prepareMcpServers(proc, { threadId = null, clientThreadId = null } = {}) {
+  const scopeBoardId = value => (typeof value === 'string' && value.trim() ? value.trim() : null)
+  const scopeRoom = value => (plainObject(value) || (typeof value === 'string' && value.trim()) ? value : null)
+  const claimedScopeBoards = (params) => {
+    const out = new Set()
+    const direct = scopeBoardId(params?.boardId)
+    if (direct) out.add(direct)
+    const rs = params?.roomScope
+    if (typeof rs === 'string' && rs.trim() && rs.trim() !== 'active') out.add(rs.trim())
+    else if (plainObject(rs)) {
+      for (const candidate of [rs.boardId, rs.board, rs.boardIds, rs.allowedBoardIds, rs.boards]) {
+        if (typeof candidate === 'string' && candidate.trim()) out.add(candidate.trim())
+        else if (Array.isArray(candidate) || candidate instanceof Set) {
+          for (const item of candidate) if (typeof item === 'string' && item.trim()) out.add(item.trim())
+        }
+      }
+    }
+    return out
+  }
+  const resolveLockedSessionScope = (session, params) => {
+    if (!mcpServer) {
+      return { boardId: session?.boardId ?? null, roomScope: session?.roomScope ?? null }
+    }
+    const lockedBoardId = scopeBoardId(session?.boardId)
+    const claimed = claimedScopeBoards(params)
+    const hasUntrustedRoomScope = params?.roomScope !== undefined && params?.roomScope !== null
+    if (lockedBoardId) {
+      for (const candidate of claimed) {
+        if (candidate !== lockedBoardId) {
+          throw definite(chatError('BOARD_SCOPE_MISMATCH', 'Antigravity session is already bound to a different Board', 403))
+        }
+      }
+      if (hasUntrustedRoomScope && !session?.roomScope) {
+        throw definite(chatError('BOARD_SCOPE_MISMATCH', 'Untrusted roomScope override is not permitted on a Board-bound session', 403))
+      }
+      return { boardId: lockedBoardId, roomScope: session?.roomScope ?? null }
+    }
+    if (claimed.size > 1) {
+      throw definite(chatError('BOARD_SCOPE_MISMATCH', 'Conflicting boardId values in session request', 403))
+    }
+    const nextBoardId = claimed.size === 1 ? [...claimed][0] : null
+    const nextRoomScope = hasUntrustedRoomScope && !nextBoardId ? scopeRoom(params.roomScope) : (session?.roomScope ?? null)
+    return { boardId: nextBoardId, roomScope: nextRoomScope }
+  }
+
+  async function prepareMcpServers(proc, { threadId = null, clientThreadId = null, boardId = null, roomScope = null } = {}) {
     if (!mcpServer) return []
     await mcpServer.ensureStarted()
-    const nonce = mcpServer.registerSession({ threadId, clientThreadId })
+    const nonce = mcpServer.registerSession({ threadId, clientThreadId, boardId, roomScope })
     proc.mcpNonce = nonce
     const preferHttp = typeof mcpPreferHttp === 'boolean'
       ? mcpPreferHttp
@@ -861,10 +905,11 @@ export function createAntigravityEngineAdapter(options = {}) {
         const sessionRef = { current: null }
         const proc = await spawnConnectedClient(cwd, sessionRef, flight)
         const clientThreadId = typeof params?.clientThreadId === 'string' && params.clientThreadId ? params.clientThreadId : null
+        const { boardId, roomScope } = resolveLockedSessionScope(null, params)
         let mcpServers = []
         let created
         try {
-          mcpServers = await prepareMcpServers(proc, { clientThreadId })
+          mcpServers = await prepareMcpServers(proc, { clientThreadId, boardId, roomScope })
           assertStillUsable(flight)
           created = await proc.client.newSession({ cwd, mcpServers })
           assertStillUsable(flight)
@@ -906,6 +951,8 @@ export function createAntigravityEngineAdapter(options = {}) {
           threadId: sessionId,
           acpSessionId: sessionId,
           clientThreadId,
+          boardId,
+          roomScope,
           spec: { cwd, model: currentModelId },
           currentModelId,
           configOptions,
@@ -976,9 +1023,19 @@ export function createAntigravityEngineAdapter(options = {}) {
         const clientThreadId = typeof params?.clientThreadId === 'string' && params.clientThreadId
           ? params.clientThreadId
           : (session?.clientThreadId ?? null)
+        const { boardId, roomScope } = resolveLockedSessionScope(session, params)
 
         if (session && !session.evicting && !session.closingPromise && isProcUsable(session.proc)) {
           if (clientThreadId && !session.clientThreadId) session.clientThreadId = clientThreadId
+          if (boardId && !session.boardId) session.boardId = boardId
+          if (roomScope && !session.roomScope) session.roomScope = roomScope
+          if (session.proc.mcpNonce && (session.boardId || session.roomScope || clientThreadId)) {
+            mcpServer?.bindSessionScope?.(session.proc.mcpNonce, {
+              ...(session.boardId ? { boardId: session.boardId } : {}),
+              ...(session.roomScope ? { roomScope: session.roomScope } : {}),
+              ...(clientThreadId ? { clientThreadId } : {}),
+            })
+          }
           if (requestedModel && requestedModel !== session.currentModelId) {
             try {
               await session.proc.client.setModel({ sessionId: session.acpSessionId || threadId, modelId: requestedModel, configOptions: session.configOptions })
@@ -1002,6 +1059,8 @@ export function createAntigravityEngineAdapter(options = {}) {
         const prevSessionState = session ? {
           acpSessionId: session.acpSessionId,
           clientThreadId: session.clientThreadId,
+          boardId: session.boardId ?? null,
+          roomScope: session.roomScope ?? null,
           loaded: session.loaded,
           cwd: session.spec.cwd,
           model: session.spec.model,
@@ -1041,6 +1100,8 @@ export function createAntigravityEngineAdapter(options = {}) {
                 threadId,
                 acpSessionId,
                 clientThreadId,
+                boardId,
+                roomScope,
                 spec: { cwd, model: requestedModel },
                 currentModelId: requestedModel,
                 configOptions: null,
@@ -1062,7 +1123,9 @@ export function createAntigravityEngineAdapter(options = {}) {
             } else {
               session.proc = liveProc
               session.acpSessionId = acpSessionId
-              if (clientThreadId) session.clientThreadId = clientThreadId
+              if (clientThreadId && !session.clientThreadId) session.clientThreadId = clientThreadId
+              if (boardId && !session.boardId) session.boardId = boardId
+              if (roomScope && !session.roomScope) session.roomScope = roomScope
               session.loaded = true
               session.replaying = replaying
               session.spec.cwd = cwd
@@ -1073,7 +1136,7 @@ export function createAntigravityEngineAdapter(options = {}) {
 
           let mcpServers = []
           try {
-            mcpServers = await prepareMcpServers(proc, { threadId, clientThreadId })
+            mcpServers = await prepareMcpServers(proc, { threadId, clientThreadId, boardId, roomScope })
             assertStillUsable(flight)
           } catch (error) {
             if (disposed || flight.aborted || !isReady()) {
@@ -1137,7 +1200,7 @@ export function createAntigravityEngineAdapter(options = {}) {
               assertStillUsable(flight)
               proc = await spawnConnectedClient(cwd, sessionRef, flight)
               try {
-                mcpServers = await prepareMcpServers(proc, { threadId, clientThreadId })
+                mcpServers = await prepareMcpServers(proc, { threadId, clientThreadId, boardId, roomScope })
                 assertStillUsable(flight)
               } catch (error) {
                 if (disposed || flight.aborted || !isReady()) {
@@ -1207,6 +1270,8 @@ export function createAntigravityEngineAdapter(options = {}) {
             if (session && prevSessionState) {
               session.acpSessionId = prevSessionState.acpSessionId
               session.clientThreadId = prevSessionState.clientThreadId
+              session.boardId = prevSessionState.boardId
+              session.roomScope = prevSessionState.roomScope
               session.loaded = prevSessionState.loaded
               session.replaying = false
               session.spec.cwd = prevSessionState.cwd
@@ -1256,7 +1321,10 @@ export function createAntigravityEngineAdapter(options = {}) {
       const excludeLocalMessageId = typeof params?.excludeLocalMessageId === 'string' && params.excludeLocalMessageId
         ? params.excludeLocalMessageId
         : null
+      const { boardId, roomScope } = resolveLockedSessionScope(session, params)
       if (clientThreadId && !session.clientThreadId) session.clientThreadId = clientThreadId
+      if (boardId && !session.boardId) session.boardId = boardId
+      if (roomScope && !session.roomScope) session.roomScope = roomScope
 
       if (session.closingPromise || session.evicting || !isProcUsable(session.proc)) {
         if (session.closingPromise) await session.closingPromise.catch(() => {})
@@ -1267,11 +1335,20 @@ export function createAntigravityEngineAdapter(options = {}) {
           model: requestedModel ?? session.spec.model,
           ...(clientThreadId ? { clientThreadId } : {}),
           ...(excludeLocalMessageId ? { excludeLocalMessageId } : {}),
+          ...(session.boardId ? { boardId: session.boardId } : {}),
+          ...(session.roomScope ? { roomScope: session.roomScope } : {}),
         })
         assertStillUsable()
       }
       const proc = session.proc
       if (!isProcUsable(proc)) throw definite(engineError('ENGINE_UNAVAILABLE', 'Antigravity process is not available'))
+      if (proc.mcpNonce && (session.boardId || session.roomScope || clientThreadId)) {
+        mcpServer?.bindSessionScope?.(proc.mcpNonce, {
+          ...(session.boardId ? { boardId: session.boardId } : {}),
+          ...(session.roomScope ? { roomScope: session.roomScope } : {}),
+          ...(clientThreadId ? { clientThreadId } : {}),
+        })
+      }
       const acpSessionId = session.acpSessionId || threadId
 
       clearIdle(session)
