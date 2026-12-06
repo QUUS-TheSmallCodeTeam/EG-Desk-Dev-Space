@@ -17484,24 +17484,36 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   --egd-zoom-rail-scale-full: 1;
   --egd-zoom-rail-shift-x: 0px;
 }
-:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag {
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag {
   transform-origin: left center;
   transition: transform var(--egd-zoom-rail-dur-wake) var(--egd-zoom-rail-ease),
-              opacity var(--egd-zoom-rail-dur-wake) var(--egd-zoom-rail-ease);
+              opacity var(--egd-zoom-rail-dur-wake) var(--egd-zoom-rail-ease),
+              box-shadow var(--egd-zoom-rail-dur-wake) var(--egd-zoom-rail-ease),
+              border-color var(--egd-zoom-rail-dur-wake) var(--egd-zoom-rail-ease);
 }
-:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:not(:hover, :focus-within, :has([aria-expanded="true"])) {
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:not(:hover, :focus-within, :has([aria-expanded="true"])) {
   transform: translateX(var(--egd-zoom-rail-shift-x, 0px)) scale(var(--egd-zoom-rail-scale-yield));
   opacity: var(--egd-zoom-rail-alpha-yield);
   box-shadow: var(--egd-chrome-shadow);
   transition: transform var(--egd-zoom-rail-dur-yield) var(--egd-zoom-rail-ease),
-              opacity var(--egd-zoom-rail-dur-yield) var(--egd-zoom-rail-ease);
+              opacity var(--egd-zoom-rail-dur-yield) var(--egd-zoom-rail-ease),
+              box-shadow var(--egd-zoom-rail-dur-yield) var(--egd-zoom-rail-ease),
+              border-color var(--egd-zoom-rail-dur-yield) var(--egd-zoom-rail-ease);
 }
-:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:is(:hover, :focus-within, :has([aria-expanded="true"])),
-:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="restored"] {
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"].egd-ambient-desk-chrome[data-egd-ambient-chrome="on"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:not(:hover, :focus-within, :has([aria-expanded="true"])) {
+  opacity: var(--egd-zoom-rail-alpha-full);
+}
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"].egd-ambient-desk-chrome[data-egd-ambient-chrome="on"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:not(:hover, :focus-within, :has([aria-expanded="true"])) > * {
+  opacity: var(--egd-zoom-rail-alpha-yield);
+}
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:is(:hover, :focus-within, :has([aria-expanded="true"])),
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="restored"] {
   transform: translateX(0px) scale(var(--egd-zoom-rail-scale-full));
   opacity: var(--egd-zoom-rail-alpha-full);
   transition: transform var(--egd-zoom-rail-dur-wake) var(--egd-zoom-rail-ease),
-              opacity var(--egd-zoom-rail-dur-wake) var(--egd-zoom-rail-ease);
+              opacity var(--egd-zoom-rail-dur-wake) var(--egd-zoom-rail-ease),
+              box-shadow var(--egd-zoom-rail-dur-wake) var(--egd-zoom-rail-ease),
+              border-color var(--egd-zoom-rail-dur-wake) var(--egd-zoom-rail-ease);
 }
 @media (prefers-contrast: more) {
   :root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"] {
@@ -17514,17 +17526,17 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  :root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag,
-  :root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:not(:hover, :focus-within, :has([aria-expanded="true"])),
-  :root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:is(:hover, :focus-within, :has([aria-expanded="true"])),
-  :root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="restored"] {
+  :root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag,
+  :root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:not(:hover, :focus-within, :has([aria-expanded="true"])),
+  :root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:is(:hover, :focus-within, :has([aria-expanded="true"])),
+  :root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="restored"] {
     transition: none;
   }
 }
-:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"][data-egd-motion="reduce"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag,
-:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"][data-egd-motion="reduce"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:not(:hover, :focus-within, :has([aria-expanded="true"])),
-:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"][data-egd-motion="reduce"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:is(:hover, :focus-within, :has([aria-expanded="true"])),
-:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"][data-egd-motion="reduce"]:not(.egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="restored"] {
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"][data-egd-motion="reduce"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag,
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"][data-egd-motion="reduce"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:not(:hover, :focus-within, :has([aria-expanded="true"])),
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"][data-egd-motion="reduce"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="yield"]:is(:hover, :focus-within, :has([aria-expanded="true"])),
+:root.egd-zoom-rail-card-clearance[data-egd-zoom-rail-clearance="1"][data-egd-motion="reduce"]:not([data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[id="egd-preset-bag"][data-egd-zoom-rail-yield="restored"] {
   transition: none;
 }
 /* EGD-FLAG-END EGDESK_ZOOM_RAIL_CARD_CLEARANCE */
@@ -17545,11 +17557,13 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-perf-zoom-composite #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-canvas-card > .egd-semantic-proxy,
 :root.egd-perf-zoom-composite #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-semantic-cluster,
 :root.egd-perf-zoom-composite #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-canvas-card:is(.egd-card-fullscreen, .egd-card-dragging),
-:root.egd-perf-zoom-composite[data-egd-motion="reduce"] #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-canvas-card {
+:root.egd-perf-zoom-composite[data-egd-motion="reduce"] #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-canvas-card,
+:root.egd-perf-zoom-composite[data-egd-motion="reduce"] #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-canvas-card:is(.egd-card-settling, .egd-glide) {
   transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  :root.egd-perf-zoom-composite #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-canvas-card {
+  :root.egd-perf-zoom-composite #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-canvas-card,
+  :root.egd-perf-zoom-composite #egd-canvas-viewport.egd-camera-moving #egd-canvas-layer > .egd-canvas-card:is(.egd-card-settling, .egd-glide) {
     transition: none;
   }
 }

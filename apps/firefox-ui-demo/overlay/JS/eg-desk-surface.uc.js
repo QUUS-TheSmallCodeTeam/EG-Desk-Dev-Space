@@ -16989,6 +16989,10 @@
       for (const card of document.querySelectorAll?.('.egd-ontology-card') || []) {
         if (card._ontologyGraph?.mapV2 === true) card._ontologyRender?.();
       }
+      if (typeof unifiedDebugIsOpen === 'function' && unifiedDebugIsOpen()
+          && typeof unifiedDebugRenderDrawer === 'function') {
+        unifiedDebugRenderDrawer({ force: true });
+      }
     } catch { /* display only */ }
     return active;
   }
@@ -18981,7 +18985,12 @@
     for (const id of ids) {
       const node = document.getElementById?.(id);
       if (!node || node.hidden) continue;
-      const r = node.getBoundingClientRect?.();
+      const r = id === 'egd-preset-bag'
+        && typeof zoomRailCardClearanceOn === 'function'
+        && zoomRailCardClearanceOn()
+        && typeof zoomRailClearanceReadHomeRect === 'function'
+        ? zoomRailClearanceReadHomeRect(node)
+        : node.getBoundingClientRect?.();
       if (!r || !(r.width > 0 && r.height > 0)) continue;
       out.push({ id, x: r.left, y: r.top, width: r.width, height: r.height });
     }
@@ -19018,8 +19027,12 @@
       for (let i = 0; i < resolvedOutlines.length; i += 1) {
         const res = resolvedOutlines[i];
         const entry = outlineEntries[i];
+        const natural = outlineInput[i];
         if (res.shifted) {
+          entry._egdLandmarkOverlapOffset = { dx: res.x - natural.x, dy: res.y - natural.y };
           place(entry.proxy, res.x, res.y, res.width, res.height, entry.rect.x, entry.rect.y, zoom);
+        } else {
+          delete entry._egdLandmarkOverlapOffset;
         }
       }
 
@@ -19059,10 +19072,17 @@
       for (let i = 0; i < resolvedMarkers.length; i += 1) {
         const res = resolvedMarkers[i];
         const target = markerTargets[i];
-        if (!res.shifted) continue;
+        if (!res.shifted) {
+          if (target.kind === 'marker') delete target.entry._egdLandmarkOverlapOffset;
+          else if (target.kind === 'cluster') delete target.button._egdLandmarkOverlapOffset;
+          continue;
+        }
+        const offset = { dx: res.x - target.natural.x, dy: res.y - target.natural.y };
         if (target.kind === 'marker') {
+          target.entry._egdLandmarkOverlapOffset = offset;
           place(target.entry.proxy, res.x, res.y, res.width, res.height, target.entry.rect.x, target.entry.rect.y, zoom);
         } else if (target.kind === 'cluster' && pan) {
+          target.button._egdLandmarkOverlapOffset = offset;
           place(target.button, res.x, res.y, res.width, res.height, pan.x, pan.y, zoom);
         }
       }
@@ -19688,7 +19708,7 @@
   }
   function progressiveDisclosureSyncResourceAlert(gadget = null, snapshot = undefined) {
     try {
-      const target = gadget || document.querySelector?.('#egd-desk-rail .egd-resource-gadget');
+      const target = gadget || document.querySelector?.('#egd-desk-rail .egd-resource-gadget') || document.querySelector?.('.egd-resource-gadget');
       if (!target) return null;
       if (!progressiveDisclosureOn()) {
         if (target.dataset?.egdPdResourceAlert === 'true') {
@@ -19724,9 +19744,9 @@
   }
   function progressiveDisclosureOnResourceSnapshot(gadget, snapshot) {
     if (!progressiveDisclosureOn() || !gadget) return null;
-    const prevAlert = gadget.dataset?.egdResourceAlert === 'true';
+    const prevAlert = gadget.dataset?.egdPdResourceAlert === 'true';
     const result = progressiveDisclosureSyncResourceAlert(gadget, snapshot);
-    const nextAlert = gadget.dataset?.egdResourceAlert === 'true';
+    const nextAlert = gadget.dataset?.egdPdResourceAlert === 'true';
     if (nextAlert !== prevAlert) progressiveDisclosureSyncRovingBars();
     return result;
   }
@@ -22319,6 +22339,7 @@
   let unifiedDebugLastLook = null;
   let unifiedDebugLastRenderKey = null;
   let unifiedDebugLastOntologyGraph = null;
+  let unifiedDebugLastFactSplit = null;
   // Off-path isolation: true only after the drawer has been active at least once, so a never-enabled flag runs no DOM lookup or write.
   let unifiedDebugEverActive = false;
   let unifiedDebugAnswerScope = null;
@@ -22682,9 +22703,11 @@
     let drawer = unifiedDebugDrawerEl || document.getElementById('egd-unified-debug-drawer');
     const openCardForKey = typeof document?.querySelector === 'function' ? document.querySelector('.egd-ontology-card') : null;
     const hasOntologyRenderer = Boolean(unifiedDebugOntologyBinding?.renderWorldDebug || openCardForKey?._renderUnifiedOntologyDebug);
+    const factSplitOn = model.activeTab === 'ontology' && typeof membrainFactSplitOn === 'function' ? membrainFactSplitOn() : null;
     const renderKey = JSON.stringify({
       model,
       hasOntologyRenderer: model.activeTab === 'ontology' ? hasOntologyRenderer : null,
+      factSplitOn,
       graphNodes: model.activeTab === 'ontology' && Array.isArray(snapshot.ontology.graph?.nodes) ? snapshot.ontology.graph.nodes.length : null,
       graphEdges: model.activeTab === 'ontology' && Array.isArray(snapshot.ontology.graph?.edges) ? snapshot.ontology.graph.edges.length : null,
       graphSnaps: model.activeTab === 'ontology' && Array.isArray(snapshot.ontology.graph?.snapshots) ? snapshot.ontology.graph.snapshots.length : null,
@@ -22834,6 +22857,7 @@
         && focusInsideOntologyHost
         && snapshot.ontology.graph
         && snapshot.ontology.graph === unifiedDebugLastOntologyGraph
+        && factSplitOn === unifiedDebugLastFactSplit
       );
       if (canReuseWorldHost) {
         panelBody.push(prevOntologyHost);
@@ -23025,6 +23049,7 @@
 
     unifiedDebugLastRenderKey = renderKey;
     unifiedDebugLastOntologyGraph = model.activeTab === 'ontology' ? snapshot.ontology.graph : null;
+    unifiedDebugLastFactSplit = factSplitOn;
 
     if (prevTabId === model.activeTab && prevScrollTop > 0) {
       try { tabpanel.scrollTop = prevScrollTop; } catch {}
@@ -23107,6 +23132,7 @@
     unifiedDebugEntryFallback = null;
     unifiedDebugLastRenderKey = null;
     unifiedDebugLastOntologyGraph = null;
+    unifiedDebugLastFactSplit = null;
     const drawer = unifiedDebugDrawerEl || document.getElementById('egd-unified-debug-drawer');
     if (drawer) drawer.remove?.();
     unifiedDebugDrawerEl = null;
@@ -23339,7 +23365,7 @@
       const minimapBtn = firstRunCalmFindMinimapButton();
       const deskMenuBtn = document.getElementById?.('egd-desk-menu-open');
       const recoveryBtn = document.getElementById?.('egd-recovery-open');
-      const resourceGadget = document.querySelector?.('#egd-desk-rail .egd-resource-gadget');
+      const resourceGadget = document.querySelector?.('#egd-desk-rail .egd-resource-gadget') || document.querySelector?.('.egd-resource-gadget');
       const pairs = [
         [minimapBtn, 'minimap'],
         [deskMenuBtn, 'desk-menu'],
@@ -26435,7 +26461,7 @@
           zoomRailClearanceMenuObserver = new MO(() => {
             if (zoomRailCardClearanceOn()) zoomRailCardClearanceSync();
           });
-          zoomRailClearanceMenuObserver.observe(document.documentElement, { childList: true });
+          zoomRailClearanceMenuObserver.observe(document.documentElement, { childList: true, attributes: true, attributeFilter: ['data-egd-chrome-mode'] });
         } catch { zoomRailClearanceMenuObserver = null; }
       }
     }
@@ -26446,7 +26472,10 @@
       if (zoomRailClearanceEverActive) zoomRailClearanceResetRail();
       return null;
     }
-    if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) return; // EGDESK_PERF_CAMERA_BATCH
+    if (typeof cameraBatchMoving !== 'undefined' && cameraBatchMoving) {
+      if (typeof cameraBatchZoomRailPending !== 'undefined') cameraBatchZoomRailPending = true;
+      return null;
+    } // EGDESK_PERF_CAMERA_BATCH
     if (info && info.entries) zoomRailClearanceLastEntries = info.entries;
     if (info && info.clusterButtons) zoomRailClearanceLastClusterButtons = info.clusterButtons;
     try {
@@ -26464,6 +26493,7 @@
         || root?.classList?.contains?.('egd-card-focus-active')
         || root?.classList?.contains?.('egd-initial-browser-focus'),
       );
+      const briefingMode = root?.getAttribute?.('data-egd-chrome-mode') === 'briefing';
       const activeEl = info?.fromFocusOut ? null : document.activeElement;
       const focusedNow = zoomRailClearanceFocused || Boolean(activeEl && typeof bag.contains === 'function' && bag.contains(activeEl));
       const hoveredNow = zoomRailClearanceHovered || (typeof bag.matches === 'function' && (() => { try { return bag.matches(':hover'); } catch { return false; } })());
@@ -26479,6 +26509,7 @@
         dragging: zoomRailClearanceDragging,
         menuOpen: menuOpenNow,
         fullscreen,
+        focusMode: briefingMode,
       });
       zoomRailClearanceLastState = result;
       if (result.yielded) {
@@ -26602,7 +26633,7 @@
   // EGD-DESIGN-V9-ZOOMRAILCLEARANCE-JS-END
   // EGD-DESIGN-V9-CAMERABATCH-JS-BEGIN
   let cameraBatchEnabled = false, cameraBatchMoving = false, cameraBatchInsideTick = false;
-  let cameraBatchLastDots = -Infinity, cameraBatchAmbientPending = false;
+  let cameraBatchLastDots = -Infinity, cameraBatchAmbientPending = false, cameraBatchZoomRailPending = false;
   function bridgeCameraBatchField(bridgeState) {
     cameraBatchEnabled = bridgeState?.capabilities?.perfCameraBatch === true;
     return {};
@@ -26673,6 +26704,10 @@
       cameraBatchAmbientPending = false;
       ambientChromeScheduleSync();
     }
+    if (cameraBatchZoomRailPending) {
+      cameraBatchZoomRailPending = false;
+      if (typeof zoomRailCardClearanceSync === 'function') zoomRailCardClearanceSync();
+    }
   }
   // Follow LOD hysteresis without committing interim access or thumbnail changes.
   // Projections stay in their last committed mode until the exact render.
@@ -26694,6 +26729,7 @@
       items.push({ entry, r, x, y, marker, inView });
       if (marker && inView) centers.set(card.id, { id: card.id, cx, cy, width: size, height: size });
     }
+    const keepW6Offset = typeof zoomContentLandmarksOn === 'function' && zoomContentLandmarksOn();
     for (const button of clusterButtons.values()) {
       const ids = button._egdMembers || [], points = ids.map(id => centers.get(id)).filter(Boolean);
       const intact = points.length > 1 && points.length === ids.length &&
@@ -26707,16 +26743,20 @@
       const w = coarse ? 52 : 48, h = coarse ? 48 : 44;
       const x = points.reduce((sum, p) => sum + p.cx, 0) / points.length;
       const y = points.reduce((sum, p) => sum + p.cy, 0) / points.length;
-      writes.push([button, x - w / 2, y - h / 2, w, h, pan.x, pan.y, zoom]);
+      const cOff = keepW6Offset ? button._egdLandmarkOverlapOffset : null;
+      writes.push([button, x - w / 2 + (cOff?.dx || 0), y - h / 2 + (cOff?.dy || 0), w, h, pan.x, pan.y, zoom]);
     }
-    for (const { entry: { card, proxy }, r, x, y, marker, inView } of items) {
+    for (const { entry, r, x, y, marker, inView } of items) {
+      const { card, proxy } = entry;
       const hidden = !inView || grouped.has(card.id);
       if (proxy.hidden !== hidden) visibility.push([proxy, hidden]);
       if (hidden) continue;
-      if (marker) writes.push([proxy, x, y, size, size, r.x, r.y, zoom]);
+      const off = keepW6Offset ? entry._egdLandmarkOverlapOffset : null;
+      const ox = off?.dx || 0, oy = off?.dy || 0;
+      if (marker) writes.push([proxy, x + ox, y + oy, size, size, r.x, r.y, zoom]);
       else {
         const tile = cameraBatchTileLayout?.looseTileRect(r) ?? r;
-        writes.push([proxy, tile.x, tile.y, tile.width, tile.height, r.x, r.y, zoom]);
+        writes.push([proxy, tile.x + ox, tile.y + oy, tile.width, tile.height, r.x, r.y, zoom]);
       }
     }
     return () => {
