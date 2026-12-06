@@ -495,7 +495,9 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
 
   // 1. Index log entries & rooms
   const logSummaries = rawLog.map((entry, index) => summarizeLogEntry(entry, index));
-  const newestNonReverted = [...logSummaries].reverse().find((item) => !item.reverted) || null;
+  const isPlaceObsKind = (kind) => kind === 'place_topics' || kind === 'place_sync';
+  const newestNonRevertedUser = [...logSummaries].reverse().find((item) => !item.reverted && !isPlaceObsKind(item.kind)) || null;
+  const newestNonRevertedPlace = [...logSummaries].reverse().find((item) => !item.reverted && isPlaceObsKind(item.kind)) || null;
   const logsByNode = new Map();
   const logsBySnapshot = new Map();
   const logsByRef = new Map();
@@ -546,7 +548,11 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
     .map((entry) => ({
       ...entry,
       itemKey: `log:${entry.changeId}`,
-      canRevert: graph?.windowLog === true && !entry.reverted && newestNonReverted?.changeId === entry.changeId,
+      canRevert: graph?.windowLog === true && !entry.reverted && (
+        isPlaceObsKind(entry.kind)
+          ? newestNonRevertedPlace?.changeId === entry.changeId
+          : newestNonRevertedUser?.changeId === entry.changeId
+      ),
       evidence: mergeEvidence([entry]),
     }));
 
@@ -1235,10 +1241,10 @@ function formatHumanFactTitle(fact, { factSplit = false } = {}) {
   return val || head || sanitizeHumanLabel(fact.label);
 }
 
-function findSubjectAndItemForFocus(world, { pendingSnapshotId, pendingConceptId, pendingChangeId }) {
+export function findSubjectAndItemForFocus(world, { pendingSnapshotId, pendingConceptId, pendingChangeId }) {
   if (pendingSnapshotId) {
     for (const subj of world.subjects) {
-      const hit = subj.snapshots.find((s) => s.snapshotId === pendingSnapshotId);
+      const hit = subj.snapshots.find((s) => s.snapshotId === pendingSnapshotId || s.id === pendingSnapshotId);
       if (hit) return { subjectId: subj.id, itemKey: hit.itemKey };
     }
   }
@@ -1265,9 +1271,11 @@ function findSubjectAndItemForFocus(world, { pendingSnapshotId, pendingConceptId
     }
   }
   if (pendingConceptId) {
-    const direct = world.subjects.find((s) => s.id === pendingConceptId);
+    const direct = world.subjects.find((s) => s.id === pendingConceptId || s.node?.id === pendingConceptId);
     if (direct) return { subjectId: direct.id, itemKey: null };
     for (const subj of world.subjects) {
+      const snapHit = subj.snapshots.find((s) => s.id === pendingConceptId || s.snapshotId === pendingConceptId);
+      if (snapHit) return { subjectId: subj.id, itemKey: snapHit.itemKey };
       for (const snap of subj.snapshots) {
         const part = snap.parts.all.find((p) => p.conceptId === pendingConceptId || p.id === pendingConceptId);
         if (part) return { subjectId: subj.id, itemKey: part.itemKey };
@@ -1279,6 +1287,8 @@ function findSubjectAndItemForFocus(world, { pendingSnapshotId, pendingConceptId
       }
       const fact = subj.facts.find((f) => f.id === pendingConceptId || f.partId === pendingConceptId);
       if (fact) return { subjectId: subj.id, itemKey: fact.itemKey };
+      const thought = subj.thoughts.find((th) => th.id === pendingConceptId);
+      if (thought) return { subjectId: subj.id, itemKey: thought.itemKey };
     }
   }
   return { subjectId: null, itemKey: null };

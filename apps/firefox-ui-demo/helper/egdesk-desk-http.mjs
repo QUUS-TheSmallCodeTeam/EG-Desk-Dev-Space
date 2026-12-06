@@ -2,7 +2,7 @@ import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.
 import { publicText } from './codex-chat-values.mjs'
 import { MAX_BOARD_BODY_BYTES, MAX_DESK_STATE_BYTES } from './egdesk-desk-store.mjs'
 import { boardToJsonCanvas } from './egdesk-json-canvas.mjs'
-import { placeTopicsEnabled, shownTopics, PLACE_TOPIC_ROUTE_LIMIT } from './egdesk-place-topics.mjs'
+import { filterPlaceTopics, placeTopicsEnabled, shownTopics, PLACE_TOPIC_ROUTE_LIMIT } from './egdesk-place-topics.mjs'
 
 // RT-07 / CTX-01 / CTX-02 Desk and Board routes over the local Desk store.
 // Same contract as the profile routes: loopback/Origin guard, application/json
@@ -89,8 +89,9 @@ const isDeskPath = pathname => pathname === '/v1/desk' || pathname.startsWith('/
  *                                                 writes nothing (CTX-01: save the merged body with
  *                                                 expectedRevision = headRevision)
  */
-export async function handleDeskHttp(req, url, { store, readJson = readJsonBody, send, port = 39218, placeTopics: placeTopicsFlag = false } = {}) {
+export async function handleDeskHttp(req, url, { store, readJson = readJsonBody, send, port = 39218, placeTopics: placeTopicsFlag = false, ontologySelfSkip: ontologySelfSkipFlag = false } = {}) {
   const placeTopicsOn = () => { try { return placeTopicsEnabled(typeof placeTopicsFlag === 'function' ? placeTopicsFlag() : placeTopicsFlag) } catch { return false } }
+  const ontologySelfSkipOn = () => { try { return placeTopicsEnabled(typeof ontologySelfSkipFlag === 'function' ? ontologySelfSkipFlag() : ontologySelfSkipFlag) } catch { return false } }
   if (!isDeskPath(url.pathname)) return false
   if (typeof send !== 'function') throw new TypeError('send is required')
   if (!guardBridgeRequest(req, port)) {
@@ -134,7 +135,9 @@ export async function handleDeskHttp(req, url, { store, readJson = readJsonBody,
       if (!result) throw httpError('BOARD_NOT_FOUND', 'Board does not exist', 404)
     } else if (action === 'placeTopics') {
       if (!desk.board(match[1])) throw httpError('BOARD_NOT_FOUND', 'Board does not exist', 404)
-      result = { boardId: match[1], topics: shownTopics(desk.placeTopics(match[1]), PLACE_TOPIC_ROUTE_LIMIT) } // the screen folds same names, then keeps 4
+      result = ontologySelfSkipOn()
+        ? { boardId: match[1], topics: shownTopics(filterPlaceTopics(desk.placeTopics(match[1]), { selfSkip: true }), PLACE_TOPIC_ROUTE_LIMIT) }
+        : { boardId: match[1], topics: shownTopics(desk.placeTopics(match[1]), PLACE_TOPIC_ROUTE_LIMIT) } // the screen folds same names, then keeps 4
     } else if (action === 'exportBoard') {
       if (url.searchParams.get('format') !== 'json-canvas') throw httpError('DESK_HTTP_INPUT', 'format must be json-canvas')
       const saved = desk.board(match[1])
@@ -178,6 +181,6 @@ export async function handleDeskHttp(req, url, { store, readJson = readJsonBody,
 
 /** Bridge mount: `if (await handleDeskHttp(req, res, url)) return`. */
 // placeTopics (round j, L70): the flag EGDESK_PLACE_TOPICS=on, read per request; default off.
-export function createDeskHttpHandler({ store, port = 39218, placeTopics = () => process.env.EGDESK_PLACE_TOPICS === 'on' } = {}) {
-  return (req, res, url) => handleDeskHttp(req, url, { store, port, placeTopics, send: (status, data) => sendJson(res, status, data) })
+export function createDeskHttpHandler({ store, port = 39218, ontologySelfSkip = () => process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on', placeTopics = () => process.env.EGDESK_PLACE_TOPICS === 'on' } = {}) {
+  return (req, res, url) => handleDeskHttp(req, url, { store, port, placeTopics, ontologySelfSkip, send: (status, data) => sendJson(res, status, data) })
 }

@@ -3,6 +3,8 @@
 // attached to that turn (id `ontology:...`, with their time slice) are written down as that Board's topic evidence: turn id, time, count.
 // MemBrain owns the ontology itself; this only records which of its items came up where. Pure functions, no I/O.
 
+import { isOntologySelfDescription } from './egdesk-context-setup.mjs'
+
 const text = value => (typeof value === 'string' ? value.trim() : '')
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
@@ -24,8 +26,75 @@ export const PLACE_TOPIC_TEXT = Object.freeze({
 
 export const placeTopicsEnabled = value => value === true || value === 'on'
 
+export const PLACE_TOPIC_SELF_TYPES = Object.freeze([
+  'representative', 'output', 'action', 'canonical_entity', 'product_concept',
+  'relation_map', 'primitive', 'actor', 'reference', 'runtime_surface', 'place',
+])
+export const PLACE_TOPIC_SELF_IDS = Object.freeze([
+  'time.present', 'time.future', 'time.past', 'time.multiverse',
+  'output.structured', 'action.execution',
+  'entity.chat_memory', 'entity.desktop_runtime', 'entity.llm_chat_session',
+  'egdesk.agenda', 'egdesk.card', 'egdesk.desk', 'egdesk.run_bubble', 'egdesk.run_playback',
+  'egdesk.world', 'egdesk.ontology.index', 'egdesk.ontology.schema', 'egdesk.ontology.canvas_rendering_plan',
+  'map.llm_chat_runtime_assembly', 'map.local_runtime_inventory',
+  'source.ref', 'actor.runtime',
+  'history.chat', 'history.git', 'history.tool', 'logs.execution', 'revisions.file',
+  'candidate.future', 'goal', 'plan', 'task', 'vision',
+  'repo.code', 'surface.browser', 'surface.cloud', 'surface.files',
+  'desktop', 'terminal',
+  'architecture.runtime', 'operation.layer', 'reality.base', 'alternate.plan', 'simulated.state',
+])
+const PLACE_TOPIC_SELF_ID_SET = new Set(PLACE_TOPIC_SELF_IDS)
+const PLACE_TOPIC_SELF_PREFIXES = Object.freeze([
+  'ontology.', 'projection.', 'facet.', 'facets/', 'axis.', 'axes/', 'binding.',
+  'view.', 'egdesk.', 'time.', 'output.', 'entity.', 'map.', 'history.',
+  'logs.', 'revisions.', 'surface.', 'board:',
+])
+
+/** True when an ontology node describes EG-Desk/ontology meta concepts rather than a user discussion topic. */
+export function isPlaceTopicSelfNode(node) {
+  if (!record(node)) return false
+  if (isOntologySelfDescription(node)) return true
+  return typeof node.type === 'string' && PLACE_TOPIC_SELF_TYPES.includes(node.type)
+}
+
+/** Fallback id check used when SELF_SKIP=on and a node is not resolved from the ontology graph. */
+export function isPlaceTopicSelfConceptId(conceptId) {
+  const id = text(conceptId)
+  if (!id) return false
+  if (PLACE_TOPIC_SELF_ID_SET.has(id)) return true
+  return PLACE_TOPIC_SELF_PREFIXES.some(prefix => id.startsWith(prefix))
+}
+
+function buildNodeMap(graph) {
+  if (!record(graph) || !Array.isArray(graph.nodes)) return null
+  const byId = new Map()
+  for (const node of graph.nodes) if (record(node) && typeof node.id === 'string') byId.set(node.id, node)
+  return byId
+}
+
+/** True when a place topic (`ontology:<id>`) is a system self-description concept. Snapshot topics (`ontology-snapshot:...`) are never skipped. */
+export function isPlaceTopicSelfTopic(topic, graph = null) {
+  const id = text(typeof topic === 'string' ? topic : topic?.id)
+  if (!id.startsWith(PLACE_TOPIC_PREFIX)) return false
+  const conceptId = id.slice(PLACE_TOPIC_PREFIX.length)
+  const nodesById = graph instanceof Map ? graph : buildNodeMap(graph)
+  if (nodesById?.has(conceptId)) return isPlaceTopicSelfNode(nodesById.get(conceptId))
+  return isPlaceTopicSelfConceptId(conceptId)
+}
+
+/** Drops system self-description topics when `selfSkip` is true; returns the input order unchanged while false. */
+export function filterPlaceTopics(topics, { selfSkip = false, graph = null } = {}) {
+  const list = Array.isArray(topics) ? topics : []
+  if (selfSkip !== true) return list
+  const nodesById = buildNodeMap(graph)
+  return list.filter(topic => !isPlaceTopicSelfTopic(topic, nodesById))
+}
+
 /** The ontology items (concepts `ontology:...` and snapshots `ontology-snapshot:...`) among a turn's selected items (decision model result.selected): [{ id, title, timeSlice }] without repeats. */
-export function placeTopicPicks(selected) {
+export function placeTopicPicks(selected, options = null) {
+  const selfSkip = options?.selfSkip === true
+  const nodesById = selfSkip ? buildNodeMap(options?.graph) : null
   const out = []
   const seen = new Set()
   for (const item of Array.isArray(selected) ? selected : []) {
@@ -33,6 +102,7 @@ export function placeTopicPicks(selected) {
     const id = text(item.id)
     const prefix = topicPrefixOf(id)
     if (!prefix || id.length > 200 || id.length === prefix.length || /[\0\n]/.test(id) || seen.has(id)) continue
+    if (selfSkip && isPlaceTopicSelfTopic(id, nodesById)) continue
     seen.add(id)
     const slice = PLACE_TOPIC_SLICES.includes(item.timeSlice) ? item.timeSlice : 'unknown'
     out.push({ id, title: text(item.title).slice(0, 200) || id.slice(prefix.length), timeSlice: slice })

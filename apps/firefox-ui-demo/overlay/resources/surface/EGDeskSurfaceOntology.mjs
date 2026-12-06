@@ -368,7 +368,9 @@ export function createOntologyZone(deps) {
   }
   function windowLogRows(graph, now = Date.now()) {
     const log = Array.isArray(graph?.membrainLog) ? graph.membrainLog.filter((item) => item && typeof item === 'object') : [];
-    const newest = [...log].reverse().find((item) => !item.revertedAt);
+    const isPlaceObs = (item) => item?.kind === 'place_topics' || item?.kind === 'place_sync';
+    const newestUser = [...log].reverse().find((item) => !item.revertedAt && !isPlaceObs(item));
+    const newestPlace = [...log].reverse().find((item) => !item.revertedAt && isPlaceObs(item));
     const mapped = log.slice().reverse().map((entry) => {
       const T = ONTOLOGY_WINDOW_LOG_TEXT;
       const snapshot = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).find((item) => item?.snapshotId === entry.snapshotId);
@@ -395,7 +397,7 @@ export function createOntologyZone(deps) {
       return {
         changeId: String(entry.changeId ?? ''), kind: String(entry.kind ?? ''), kindLabel: T.kinds[entry.kind] ?? T.unknownKind,
         target: String(target), detail, source, snippet: typeof provenance.messageSnippet === 'string' ? provenance.messageSnippet : '',
-        when: windowLogAgo(at, now), reverted: Boolean(entry.revertedAt), canRevert: graph?.windowLog === true && !entry.revertedAt && newest === entry,
+        when: windowLogAgo(at, now), reverted: Boolean(entry.revertedAt), canRevert: graph?.windowLog === true && !entry.revertedAt && (isPlaceObs(entry) ? newestPlace === entry : newestUser === entry),
         subjectId: String(entry.subjectId ?? ''),
         ...(typeof logLinkRowMarks === 'function' ? logLinkRowMarks(graph, entry) : {}),
         // Lane ONTOLINK: the turn this entry stored, only while the bridge marks the graph (AUTO on). typeof: a test evaluates this block on its own, without the zone's deps.
@@ -913,12 +915,23 @@ export function createOntologyZone(deps) {
             };
           } catch { /* ignore */ }
         }
+        const prevHumanSubjectId = v2.humanSubjectId;
         if (worldLoopOn && worldLoopFocus.hasFocus && Array.isArray(hvm.highlightedKeys)) { v2.worldLoopHighlightedKeys = new Set(hvm.highlightedKeys); v2.worldLoopHighlightKey = hvm.selectedKey || ''; } // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+        if (humanCard?._ontologyReloading === true && (pendingConceptId || pendingSnapshotId) && typeof mapV2.findSubjectAndItemForFocus === 'function') {
+          const checkWorld = mapV2.buildOntologyWorldModel(graph, { roomId: 'all', subjectId: null, ...(factSplitActive ? { factSplit: true } : (graph?.factSplit === true ? { factSplit: false } : {})) });
+          const hit = mapV2.findSubjectAndItemForFocus(checkWorld, { pendingConceptId, pendingSnapshotId, pendingChangeId });
+          if (!hit?.subjectId) {
+            localState.pendingConceptId = pendingConceptId;
+            localState.pendingSnapshotId = pendingSnapshotId;
+          }
+        }
         if (hvm.focusedTopic && (pendingConceptId || pendingSnapshotId || pendingChangeId || worldLoopFocus.hasFocus || !v2.humanSubjectId)) { // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           v2.humanSubjectId = hvm.focusedTopic.id;
         }
         if ((pendingConceptId || pendingSnapshotId || pendingChangeId || worldLoopFocus.hasFocus) && hvm.selectedKey) { // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           v2.humanSelectedKey = hvm.selectedKey;
+        } else if ((pendingConceptId || pendingSnapshotId || pendingChangeId) && hvm.focusedTopic && hvm.focusedTopic.id !== prevHumanSubjectId) {
+          v2.humanSelectedKey = null;
         }
         if (worldLoopOn && worldLoopFocus.hasFocus && !restoreFocus) { // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           const focusItemKey = hvm.selectedKey || (Array.isArray(hvm.highlightedKeys) ? hvm.highlightedKeys[0] : null); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -1294,9 +1307,31 @@ export function createOntologyZone(deps) {
     };
     const designOn = recordLinks?.designOn?.() === true;
     const debugFactSplitActive = designOn && (typeof recordLinks?.factSplitOn === 'function' ? recordLinks.factSplitOn() === true : graph?.factSplit === true); // EGDESK_MEMBRAIN_FACT_SPLIT (default off)
+    const card = stage.closest?.('.egd-ontology-card');
+    const debugPendingConceptId = localState.pendingConceptId || null;
+    const debugPendingSnapshotId = localState.pendingSnapshotId || null;
+    const debugPendingChangeId = localState.recordFocus?.changeId || null;
+    if (debugPendingConceptId || debugPendingSnapshotId || debugPendingChangeId) {
+      const fullWorld = mapV2.buildOntologyWorldModel(graph, { roomId: 'all', subjectId: null, ...(debugFactSplitActive ? { factSplit: true } : (graph?.factSplit === true ? { factSplit: false } : {})) });
+      const hit = typeof mapV2.findSubjectAndItemForFocus === 'function'
+        ? mapV2.findSubjectAndItemForFocus(fullWorld, { pendingConceptId: debugPendingConceptId, pendingSnapshotId: debugPendingSnapshotId, pendingChangeId: debugPendingChangeId })
+        : { subjectId: null, itemKey: null };
+      if (hit?.subjectId) {
+        v2.roomId = 'all';
+        v2.subjectId = hit.subjectId;
+        v2.selectedKey = hit.itemKey || `subject:${hit.subjectId}`;
+        v2.resetWorldScroll = true;
+        localState.pendingConceptId = null;
+        localState.pendingSnapshotId = null;
+        if (localState.recordFocus) localState.recordFocus = null;
+      } else if (card?._ontologyReloading !== true) {
+        localState.pendingConceptId = null;
+        localState.pendingSnapshotId = null;
+        if (localState.recordFocus) localState.recordFocus = null;
+      }
+    }
     const vm = mapV2.buildOntologyWorldModel(graph, { roomId: v2.roomId, subjectId: v2.subjectId, ...(debugFactSplitActive ? { factSplit: true } : (graph?.factSplit === true ? { factSplit: false } : {})) });
     const rerender = () => renderOntologyMap(stage, graph, localState);
-    const card = stage.closest?.('.egd-ontology-card');
     if (card) {
       card.dataset.ontologyMapV2 = 'true';
       bindMapV2AutoReload(card, v2);
@@ -3854,9 +3889,11 @@ export function createOntologyZone(deps) {
     let disposed = false;
     const loadGraph = async () => {
       const generation = ++loadGeneration;
+      card._ontologyReloading = true;
       try {
         const graph = await loadOntologyGraph();
         if (disposed || generation !== loadGeneration) return;
+        card._ontologyReloading = false;
         const previous = card._ontologyGraph;
         try { renderOntologyMap(stage, graph, localState); }
         catch (error) {
@@ -3886,6 +3923,8 @@ export function createOntologyZone(deps) {
         }, el('span', {}, message), el('button', { type: 'button', onclick: () => { void loadGraph(); } }, '다시 시도'));
         body.appendChild(notice);
         recordLinks?.syncCalmEmptyStates?.(body); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
+      } finally {
+        if (generation === loadGeneration) card._ontologyReloading = false;
       }
     };
     card._ontologyReload = loadGraph;

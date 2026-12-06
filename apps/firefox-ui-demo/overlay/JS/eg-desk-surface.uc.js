@@ -8697,11 +8697,15 @@
 
   // Round j (L70): open the ontology window (or bring the open one forward) on one concept; the concept is found when the graph is drawn (pendingConceptId).
   // Round j (L74): snapshotId (`company-server@present`) asks for that snapshot's root; the window falls back to the concept when it has no such snapshot.
+  function openOntologyCardSnapshot() { return new Set(document?.querySelectorAll?.('.egd-ontology-card') || []); }
+  function revealOpenOntologyCard(card, open) { if (card && open.has(card)) { try { revealOpenCanvasCard(card, { kind: 'ontology' }); } catch {} } }
   function openOntologyConcept(conceptId, snapshotId) {
     const snapshot = typeof snapshotId === 'string' ? snapshotId : '';
     if ((typeof conceptId !== 'string' || !conceptId) && !snapshot) return null;
+    const open = openOntologyCardSnapshot();
     const card = spawnOntologyMapCard(conceptId ? { selectedConceptId: conceptId } : {});
-    if (card?._ontologyState) { card._ontologyState.pendingConceptId = conceptId || null; card._ontologyState.pendingSnapshotId = snapshot || null; card._ontologyRender?.(); }
+    revealOpenOntologyCard(card, open);
+    if (card?._ontologyState) { Object.assign(card._ontologyState, { pendingConceptId: conceptId || null, pendingSnapshotId: snapshot || null }); card._ontologyRender?.(); }
     if (card && typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('ontology_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     return card;
   }
