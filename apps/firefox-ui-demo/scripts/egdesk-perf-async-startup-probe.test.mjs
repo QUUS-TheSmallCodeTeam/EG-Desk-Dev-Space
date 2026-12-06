@@ -45,7 +45,7 @@ const FIXTURE_0171_2 = path.join(FIXTURES_DIR, 'native-schema-0.171.0-alpha.13.2
 const FIXTURE_0174 = path.join(FIXTURES_DIR, 'native-schema-0.174.0-alpha.17');
 
 const BASE_COMMIT = 'e0311904';
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = '9250f68245bd0ec5ed1eb55d33b9bd4e63e22f9f';
 const HEX64 = /^[a-f0-9]{64}$/;
 
 const CHATGPT_LAUNCHER = `#!/bin/sh
@@ -899,10 +899,6 @@ test('static invariants: BRIDGE_COMPOSITION registration and default-off flag ga
 // =========================================================================
 
 test('off-path byte-identity & runtime equivalence via git show (BASE_COMMIT e0311904 vs pinned CANDIDATE_COMMIT, EGUARD-safe)', async (t) => {
-  if (CANDIDATE_COMMIT === '0000000000000000000000000000000000000000') {
-    t.skip('CANDIDATE_COMMIT not pinned yet (pre-commit check)');
-    return;
-  }
   assert.match(CANDIDATE_COMMIT, /^[0-9a-f]{40}$/, 'CANDIDATE_COMMIT must be a pinned 40-char commit SHA');
   assert.notEqual(CANDIDATE_COMMIT, '0'.repeat(40), 'CANDIDATE_COMMIT must be pinned');
 
