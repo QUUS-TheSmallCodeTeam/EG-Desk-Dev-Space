@@ -21,6 +21,8 @@ const W6_FIX_BASE_COMMIT = '3ccf0612332c011b6bab4b920471cb914b2213ec';
 const W6_FIX_CANDIDATE_COMMIT = '37c2ddcfba8a4a7766bb159e5e5db3098b8af7c0';
 const W6_OVERLAP_BASE_COMMIT = '15bea1cbc1d9abfc8562064fe85bc1df12eaa7a9';
 const W6_OVERLAP_CANDIDATE_COMMIT = '69f58e6637e2fc340dba746dcfe39fa5f29e6197';
+const W6_LABEL_CLAMP_BASE_COMMIT = '29547fe0ada5511f69cb347b7fb1d9946936ac6a';
+const W6_LABEL_CLAMP_CANDIDATE_COMMIT = '2e81782710647a51d4a553e6757a38291c5d99a3';
 
 const SAMPLE_JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==';
 
@@ -1141,4 +1143,111 @@ test('H10 regression (W6 x designVirtualWatch): W6 gates root class and state on
   assert.equal(rootClasses.has(SurfaceState.ZOOM_LANDMARK_ROOT_CLASS), false, 'W6 root class removed on designVirtual off');
   assert.equal(state.zoomContentLandmarks, undefined, 'state.zoomContentLandmarks removed on designVirtual off');
   assert.ok(refreshes >= 2);
+});
+
+test('w-final-qa-w6-20pct-fix: 20% board label stays anchored to board and inside 1280x720 viewport without +455px runaway', () => {
+  const vp = { width: 1280, height: 720 };
+  const board17 = {
+    id: 'egd-board-17',
+    rect: { x: 741.66, y: 374, width: 254.35, height: 22 },
+    region: { x: 739.67, y: 400, width: 201.6, height: 130 },
+  };
+  const term70 = { id: 'egd-terminal-card-70', x: 730, y: 340, width: 185, height: 110 };
+  const ontoCard = { id: 'card-ontology', x: 950, y: 340, width: 240, height: 130 };
+  const leftCard = { id: 'card-left', x: 520, y: 340, width: 200, height: 120 };
+
+  // (1) Exact wfinal-zoom-20 layout: obstacle right edge at 1190 would previously push label to x=1196.45 (right=1450.80)
+  const [placed] = SurfaceState.resolveLandmarkBoardLabelPlacements([board17], [term70, ontoCard, leftCard], { gap: 6, viewport: vp });
+  assert.equal(placed.shifted, true, 'colliding label shifts clear of terminal/ontology obstacles');
+  assert.ok(placed.x >= 6 && placed.x + placed.width <= vp.width - 6, `label stays inside 1280px viewport (got ${placed.x.toFixed(1)}..${(placed.x + placed.width).toFixed(1)})`);
+  assert.ok(placed.y >= 6 && placed.y + placed.height <= vp.height - 6, `label stays inside 720px viewport (got y=${placed.y.toFixed(1)})`);
+  assert.ok(Math.abs(placed.dx) <= 120, `horizontal shift stays bounded near board (got dx=${placed.dx.toFixed(1)})`);
+  const horizOverlap = Math.min(placed.x + placed.width, board17.region.x + board17.region.width) - Math.max(placed.x, board17.region.x);
+  assert.ok(horizOverlap > 80, `label remains visually attached to board horizontally (overlap=${horizOverlap.toFixed(1)}px)`);
+  for (const obs of [term70, ontoCard, leftCard]) {
+    assert.equal(SurfaceState.landmarkRectOverlapPx(placed, obs).area, 0, `0px overlap with ${obs.id}`);
+  }
+
+  // (2) Surrounded on all sides (no 0px-overlap spot inside bounds): still stays anchored & inside viewport (no runaway)
+  const denseWall = [
+    { id: 'wall-top', x: 500, y: 0, width: 780, height: 398 },
+    { id: 'wall-mid', x: 500, y: 398, width: 780, height: 135 },
+    { id: 'wall-bot', x: 500, y: 533, width: 780, height: 187 },
+  ];
+  const [clamped] = SurfaceState.resolveLandmarkBoardLabelPlacements([board17], denseWall, { gap: 6, viewport: vp });
+  assert.ok(clamped.x >= 6 && clamped.x + clamped.width <= vp.width - 6, 'dense fallback stays inside viewport horizontally');
+  assert.ok(clamped.y >= 6 && clamped.y + clamped.height <= vp.height - 6, 'dense fallback stays inside viewport vertically');
+  assert.ok(Math.abs(clamped.dx) <= 120, `dense fallback stays anchored near board (dx=${clamped.dx.toFixed(1)})`);
+
+  // (3) Clear 35%/100% placement: non-colliding label stays untouched
+  const [untouched] = SurfaceState.resolveLandmarkBoardLabelPlacements([board17], [{ id: 'far', x: 10, y: 10, width: 100, height: 80 }], { gap: 6, viewport: vp });
+  assert.equal(untouched.shifted, false);
+  assert.equal(untouched.dx, 0);
+  assert.equal(untouched.dy, 0);
+
+  // (4) DOM runtime at zoom=0.2 with window 1280x720: --egd-landmark-label-tx stays bounded and on-screen
+  const surfaceSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8').replace(/\r\n/g, '\n');
+  const jsBlock = surfaceSrc.match(/\/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-BEGIN[\s\S]*?\/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-END/)?.[0];
+  const rootClasses = new Set(['egd-design-virtual']);
+  const state = { codex: {}, refreshSemanticProjections: () => {} };
+  const h = makeDomHarness({ flagOn: true, lookOn: true, surfaceSource: surfaceSrc });
+  const win = { innerWidth: 1280, innerHeight: 720, MutationObserver: class { observe() {} disconnect() {} }, setTimeout: () => 1, clearTimeout: () => {} };
+  const doc = {
+    documentElement: { classList: { add: c => rootClasses.add(c), remove: c => rootClasses.delete(c), contains: c => rootClasses.has(c) } },
+    getElementById: () => null,
+  };
+  const api = compileFunction(
+    `${jsBlock}\nreturn { bridgeZoomContentLandmarksField, zoomLandmarksResolveOverlaps };`,
+    ['state', 'document', 'window', 'el', 'deskIcon', 'SurfaceState', 'ScreenshotMask', 'designVirtualWatch', 'prefersReducedMotion', 'BROWSER_AGENT_ACTOR_NAME', 'ensureBrowserAgentActor', 'ChromeUtils', 'console', 'TAG'],
+  )(state, doc, win, h.el, () => ({}), SurfaceState, ScreenshotMask, { isOn: () => true }, () => false, 'Actor', () => true, { importESModule: () => ScreenshotMask }, { warn() {} }, 'test');
+  Object.assign(state.codex, api.bridgeZoomContentLandmarksField({ capabilities: { zoomContentLandmarks: true } }));
+
+  const layer = h.el('div', { id: 'egd-canvas-layer' });
+  const head = h.el('div', { class: 'egd-board-region-head' }).setRect({ left: 741.66, top: 374, width: 254.35, height: 22 });
+  const region = h.el('section', { id: 'egd-board-17', class: 'egd-board-region' }, head)
+    .setRect({ left: 739.67, top: 400, width: 201.6, height: 130 });
+  layer.appendChild(region);
+  const mkOutline = (id, rect) => {
+    const card = h.el('div', { id, class: 'egd-canvas-card' });
+    const proxy = h.el('button', { class: 'egd-semantic-proxy' });
+    card.appendChild(proxy);
+    return [card, { card, proxy, kind: 'restore', level: 'outline', inView: true, rect }];
+  };
+  const entries = new Map([
+    mkOutline('egd-terminal-card-70', term70),
+    mkOutline('card-ontology', ontoCard),
+    mkOutline('card-left', leftCard),
+  ]);
+  assert.equal(api.zoomLandmarksResolveOverlaps({ entries, clusterButtons: new Map(), layer, pan: { x: 0, y: 0 }, zoom: 0.2, place: () => {} }), true);
+  const tx = Number.parseFloat(head.style.getPropertyValue('--egd-landmark-label-tx')) || 0;
+  const finalLeft = 741.66 + tx * 0.2;
+  assert.ok(Math.abs(tx * 0.2) <= 120, `world tx=${tx.toFixed(2)}px must stay within board range (screen dx=${(tx * 0.2).toFixed(1)}px)`);
+  assert.ok(finalLeft >= 6 && finalLeft + 254.35 <= 1280 - 6, `DOM head rect stays inside 1280px viewport (${finalLeft.toFixed(1)}..${(finalLeft + 254.35).toFixed(1)})`);
+});
+
+test('w-final-qa-w6-20pct-fix off-path byte-identity (git show 29547fe0 vs pinned implementation commit): zero changes outside W6 blocks', (t) => {
+  let changed;
+  try {
+    changed = execGitSyncCached(['diff', '--name-only', W6_LABEL_CLAMP_BASE_COMMIT, W6_LABEL_CLAMP_CANDIDATE_COMMIT], { cwd: REPO_ROOT, encoding: 'utf8' })
+      .trim().split('\n').filter(Boolean);
+  } catch (err) {
+    if (err?.code === 'EGUARD') return t.skip('git blocked by test guard (EGUARD)');
+    return t.skip(`pinned commits ${W6_LABEL_CLAMP_BASE_COMMIT} / ${W6_LABEL_CLAMP_CANDIDATE_COMMIT} unavailable`);
+  }
+  assert.deepEqual(changed.sort(), [
+    'apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js',
+    'apps/firefox-ui-demo/overlay/resources/EGDeskSurfaceState.sys.mjs',
+  ]);
+  const stripStateW6 = (src) => src.replace(/\n\n\/\/ EGDESK_ZOOM_CONTENT_LANDMARKS-BEGIN[\s\S]*?\n\/\/ EGDESK_ZOOM_CONTENT_LANDMARKS-END/, '');
+  const stripSurfaceW6 = (src) => src
+    .replace(/\n  \/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-BEGIN[\s\S]*?\n  \/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-END/, '')
+    .replace(/\n[^\n]*\/\/ EGDESK_ZOOM_CONTENT_LANDMARKS \(default off\)[^\n]*/g, '');
+  assert.equal(
+    stripStateW6(gitShow(W6_LABEL_CLAMP_CANDIDATE_COMMIT, 'overlay/resources/EGDeskSurfaceState.sys.mjs')),
+    stripStateW6(gitShow(W6_LABEL_CLAMP_BASE_COMMIT, 'overlay/resources/EGDeskSurfaceState.sys.mjs')),
+  );
+  assert.equal(
+    stripSurfaceW6(gitShow(W6_LABEL_CLAMP_CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js')),
+    stripSurfaceW6(gitShow(W6_LABEL_CLAMP_BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js')),
+  );
 });
