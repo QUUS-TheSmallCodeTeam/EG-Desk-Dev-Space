@@ -24,7 +24,7 @@ const SEED = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'overlay/resources/on
 
 // Baseline B is the starting origin/main commit before O-17 changes.
 const BASE_COMMIT = '1c71cc5d8ef23b52d690443e2466c120d4b6ceaf';
-const CANDIDATE_COMMIT = process.env.EGDESK_O17_COMMIT || 'e94dab19dbdc83b0e8c8854e5755a8983c3724c5';
+const CANDIDATE_COMMIT = process.env.EGDESK_O17_COMMIT || '9eb8045bd07e41762b24b8e0390fd4473de25204';
 
 const PROFILE = 'a'.repeat(64);
 const TOKEN = 'b'.repeat(64);
