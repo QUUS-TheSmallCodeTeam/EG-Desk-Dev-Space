@@ -330,16 +330,34 @@ test('live isolated bridge (OFF vs ON): ON answers /health and /v1/state immedia
     `import fs from 'node:fs';
 const args = process.argv.slice(2);
 const delayMs = Number(process.env.FAKE_PROBE_DELAY_MS || '320');
+const startedFile = process.env.FAKE_PROBE_STARTED_FILE || '';
+const gateFile = process.env.FAKE_PROBE_GATE_FILE || '';
+const doneFile = process.env.FAKE_PROBE_DONE_FILE || '';
 if (args[0] === '--version') {
   process.stdout.write('codex-cli 0.174.0-alpha.17\\n');
   process.exit(0);
 }
 if (args[0] === 'app-server' && args[1] === 'generate-json-schema') {
   const out = args[args.indexOf('--out') + 1];
-  setTimeout(() => {
+  const finish = () => {
     fs.cpSync(${JSON.stringify(schemaFixture)}, out, { recursive: true });
+    if (doneFile) fs.writeFileSync(doneFile, String(process.pid) + '\\n');
     process.exit(0);
-  }, delayMs);
+  };
+  if (startedFile) fs.writeFileSync(startedFile, String(process.pid) + '\\n');
+  if (gateFile) {
+    const deadline = Date.now() + 15000;
+    const poll = setInterval(() => {
+      if (fs.existsSync(gateFile) || Date.now() >= deadline) {
+        clearInterval(poll);
+        finish();
+      }
+    }, 15);
+    process.on('SIGTERM', () => { clearInterval(poll); process.exit(143); });
+    process.on('SIGINT', () => { clearInterval(poll); process.exit(130); });
+  } else {
+    setTimeout(finish, delayMs);
+  }
 } else if (args[0] === 'app-server') {
   const keepAlive = setInterval(() => {}, 60000);
   process.on('SIGTERM', () => { clearInterval(keepAlive); process.exit(0); });
@@ -350,6 +368,15 @@ if (args[0] === 'app-server' && args[1] === 'generate-json-schema') {
 `,
     'utf8',
   );
+
+  async function waitForFile(filePath, timeoutMs, label) {
+    const deadline = performance.now() + timeoutMs;
+    while (performance.now() < deadline) {
+      if (fs.existsSync(filePath)) return;
+      await new Promise(resolve => setTimeout(resolve, 15));
+    }
+    throw new Error(`timed out waiting for ${label} (${filePath})`);
+  }
 
   // Create valid V1-marked isolated Firefox profile
   const profileDir = path.join(root, 'ff-profile');
@@ -364,6 +391,9 @@ if (args[0] === 'app-server' && args[1] === 'generate-json-schema') {
     const codexHome = path.join(runDir, 'codex-home');
     const claudeDir = path.join(runDir, 'claude-config');
     for (const d of [runDir, homeDir, dataDir, codexHome, claudeDir]) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+    const probeStartedFile = path.join(runDir, 'probe-started.flag');
+    const probeGateFile = path.join(runDir, 'probe-gate.flag');
+    const probeDoneFile = path.join(runDir, 'probe-done.flag');
     const bridgePort = await getFreePort();
     const appPort = await getFreePort();
     const env = {
@@ -377,7 +407,9 @@ if (args[0] === 'app-server' && args[1] === 'generate-json-schema') {
       EGDESK_APP_SERVER_PORT: String(appPort),
       EGDESK_CODEX_BIN: fakeCodexBin,
       EGDESK_CLAUDE_BIN: '/nonexistent/egdesk-claude-blocked',
-      FAKE_PROBE_DELAY_MS: '350',
+      FAKE_PROBE_STARTED_FILE: probeStartedFile,
+      FAKE_PROBE_GATE_FILE: probeGateFile,
+      FAKE_PROBE_DONE_FILE: probeDoneFile,
     };
     delete env.EGDESK_PERF_ASYNC_STARTUP_PROBE;
     if (mode === 'on') env.EGDESK_PERF_ASYNC_STARTUP_PROBE = 'on';
@@ -414,7 +446,14 @@ if (args[0] === 'app-server' && args[1] === 'generate-json-schema') {
       });
     });
 
+    const releaseProbeGate = async () => {
+      if (!fs.existsSync(probeGateFile)) {
+        try { await writeFile(probeGateFile, 'go\n'); } catch {}
+      }
+    };
+
     const stop = async () => {
+      await releaseProbeGate();
       if (child.exitCode === null && !child.killed) {
         child.kill('SIGTERM');
         await new Promise(resolve => {
@@ -432,7 +471,7 @@ if (args[0] === 'app-server' && args[1] === 'generate-json-schema') {
       throw err;
     }
 
-    return { guarded: false, child, bridgePort, startedAt, listenAt, stop };
+    return { guarded: false, child, bridgePort, startedAt, listenAt, probeStartedFile, probeDoneFile, releaseProbeGate, stop };
   }
 
   // --- ON mode ---
@@ -442,11 +481,13 @@ if (args[0] === 'app-server' && args[1] === 'generate-json-schema') {
   let onFinalState = null;
   try {
     const baseUrl = `http://127.0.0.1:${onSrv.bridgePort}`;
-    // Immediately attach SSE before probe completes to observe engine.status transition
+    // Connect SSE and await response headers while the probe gate is closed so engine.status cannot be missed
     const sseAbort = new AbortController();
     const sseEvents = [];
-    const ssePromise = fetch(`${baseUrl}/events`, { signal: sseAbort.signal }).then(async res => {
-      const reader = res.body.getReader();
+    const sseRes = await fetch(`${baseUrl}/events`, { signal: sseAbort.signal });
+    assert.equal(sseRes.status, 200, 'ON /events must accept SSE connection while async probe is still running');
+    const ssePromise = (async () => {
+      const reader = sseRes.body.getReader();
       const decoder = new TextDecoder();
       let buf = '';
       try {
@@ -465,21 +506,21 @@ if (args[0] === 'app-server' && args[1] === 'generate-json-schema') {
           }
         }
       } catch {}
-    }).catch(() => {});
+    })().catch(() => {});
 
-    // Hit /health and /v1/state IMMEDIATELY after listen (while 350ms probe is still running!)
-    const tHealthReq = performance.now();
+    // Wait until the generate-json-schema probe child is confirmed in-flight at the gate
+    await waitForFile(onSrv.probeStartedFile, 10000, 'ON probe start');
+    assert.equal(fs.existsSync(onSrv.probeDoneFile), false, 'ON probe must remain held at gate before /health and /v1/state');
+
+    // Hit /health and /v1/state while the probe is held in-flight by the gate
     const firstHealthRes = await fetch(`${baseUrl}/health`);
-    const firstHealthDone = performance.now();
     const firstHealth = await firstHealthRes.json();
 
     const firstStateRes = await fetch(`${baseUrl}/v1/state`);
-    const firstStateDone = performance.now();
     const firstState = await firstStateRes.json();
 
-    const onHealthAfterListenMs = firstHealthDone - onSrv.listenAt;
     assert.equal(firstHealth.ok, true);
-    assert.ok(onHealthAfterListenMs < 220, `ON /health must respond immediately without waiting for 350ms probe (got ${onHealthAfterListenMs.toFixed(1)}ms, req=${(firstHealthDone - tHealthReq).toFixed(1)}ms)`);
+    assert.equal(fs.existsSync(onSrv.probeDoneFile), false, 'ON /health and /v1/state must both respond strictly before probe completes');
 
     // Strictly fail-closed before probe completion!
     assert.equal(firstHealth.native.schemaMatch, false, 'before probe completes: schemaMatch must be false');
@@ -491,10 +532,10 @@ if (args[0] === 'app-server' && args[1] === 'generate-json-schema') {
     assert.equal(firstState.native.qaReadOnly, false);
     assert.equal(firstState.capabilities.context.includes('native-dynamic-tools'), false, 'before probe: no native-dynamic-tools');
     assert.equal(firstState.capabilities.chat.includes('read-only-qa'), false, 'before probe: no read-only-qa');
-    assert.ok(firstStateDone - onSrv.listenAt < 250, 'ON /v1/state must also respond before 350ms probe finishes');
 
-    // Wait for async probe to finish and verify transition + SSE engine.status
-    const deadline = performance.now() + 5000;
+    // Release the probe gate and wait for state transition + SSE engine.status
+    await onSrv.releaseProbeGate();
+    const deadline = performance.now() + 10000;
     while (performance.now() < deadline) {
       const res = await fetch(`${baseUrl}/health`);
       const body = await res.json();
@@ -505,10 +546,11 @@ if (args[0] === 'app-server' && args[1] === 'generate-json-schema') {
       await new Promise(resolve => setTimeout(resolve, 30));
     }
     assert.ok(onFinalHealth, 'ON /health must transition to schemaMatch=true after async probe completes');
+    assert.equal(fs.existsSync(onSrv.probeDoneFile), true, 'ON probe must have completed after gate release');
     onFinalState = await (await fetch(`${baseUrl}/v1/state`)).json();
 
     // Verify SSE engine.status arrived with updated version + versionSupported
-    const sseDeadline = performance.now() + 1000;
+    const sseDeadline = performance.now() + 5000;
     let codexStatusEvent = null;
     while (performance.now() < sseDeadline) {
       codexStatusEvent = sseEvents.find(ev =>
@@ -535,13 +577,26 @@ if (args[0] === 'app-server' && args[1] === 'generate-json-schema') {
   if (offSrv.guarded) { t.skip(offSrv.reason); return; }
   try {
     const baseUrl = `http://127.0.0.1:${offSrv.bridgePort}`;
-    const offHealthRes = await fetch(`${baseUrl}/health`);
-    const offHealthDone = performance.now();
+    // Launch /health immediately while sync probe is held at the gate; OFF must block until probe completes
+    let offHealthResolved = false;
+    const offHealthPromise = fetch(`${baseUrl}/health`);
+    offHealthPromise.then(() => { offHealthResolved = true; }, () => {});
+
+    await waitForFile(offSrv.probeStartedFile, 10000, 'OFF probe start');
+    assert.equal(fs.existsSync(offSrv.probeDoneFile), false, 'OFF sync probe must still be held at gate');
+    assert.equal(offHealthResolved, false, 'OFF /health must stay blocked while sync probe is held at gate');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(fs.existsSync(offSrv.probeDoneFile), false, 'OFF sync probe must remain held at gate');
+    assert.equal(offHealthResolved, false, 'OFF /health must remain blocked until sync probe completes');
+
+    await offSrv.releaseProbeGate();
+    const offHealthRes = await offHealthPromise;
     const offHealth = await offHealthRes.json();
     const offState = await (await fetch(`${baseUrl}/v1/state`)).json();
 
-    const offHealthAfterListenMs = offHealthDone - offSrv.listenAt;
-    assert.ok(offHealthAfterListenMs >= 280, `OFF /health blocks until 350ms sync probe finishes (got ${offHealthAfterListenMs.toFixed(1)}ms)`);
+    assert.equal(fs.existsSync(offSrv.probeDoneFile), true, 'OFF /health resolves only after sync probe finishes');
+    assert.equal(offHealth.ok, true);
+    assert.equal(offHealth.native.schemaMatch, true, 'OFF first /health already reflects completed sync probe');
     assert.equal(Object.hasOwn(offState.capabilities, 'perfAsyncStartupProbe'), false, 'OFF must not advertise perfAsyncStartupProbe');
     assert.deepEqual(onFinalHealth.native, offHealth.native, 'ON final native object must match OFF native object 100%');
     assert.deepEqual(onFinalState.native, offState.native, 'ON final /v1/state native must match OFF 100%');

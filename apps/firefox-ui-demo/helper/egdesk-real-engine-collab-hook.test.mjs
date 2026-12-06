@@ -276,11 +276,23 @@ test('restart, the hook reads what the NEW runtime holds: its receipts, its appr
 })
 
 // ---- c30 (U7): two runs at the same time on one Desk ----
-const twoRunsFake = () => ({ turns: [
-  { match: COLLAB_TWO_RUNS_SAYS.invited, steps: [{ delayMs: 400 }], final: 'A사 견적서 v2의 납기는 2주입니다.' },
-  { match: COLLAB_TWO_RUNS_SAYS.owner, steps: [{ delayMs: 400 }], final: 'quotes 폴더에는 파일이 2개 있습니다.' },
-  { match: COLLAB_TWO_RUNS_SAYS.recap, steps: [], final: '납기와 파일 수를 물었습니다.' }],
-forkTurns: [{ steps: [], final: '확인했습니다.' }] })
+const twoRunsFake = t => {
+  // State-based rendezvous barrier: neither concurrent turn completes until both turn/start requests have arrived on the wire.
+  let releaseBoth = null
+  const bothStarted = new Promise(resolve => { releaseBoth = resolve })
+  t?.after?.(() => releaseBoth?.())
+  let started = 0
+  const markStarted = finalText => () => { if (++started >= 2) releaseBoth?.(); return finalText }
+  const waitUntilBothStarted = () => bothStarted
+  return {
+    turns: [
+      { match: COLLAB_TWO_RUNS_SAYS.invited, steps: [{ waitFor: waitUntilBothStarted }], finalFor: markStarted('A사 견적서 v2의 납기는 2주입니다.') },
+      { match: COLLAB_TWO_RUNS_SAYS.owner, steps: [{ waitFor: waitUntilBothStarted }], finalFor: markStarted('quotes 폴더에는 파일이 2개 있습니다.') },
+      { match: COLLAB_TWO_RUNS_SAYS.recap, steps: [], final: '납기와 파일 수를 물었습니다.' },
+    ],
+    forkTurns: [{ steps: [], final: '확인했습니다.' }],
+  }
+}
 const turnsOf = w => w.wire().filter(m => m.dir === 'in' && m.method === 'turn/start').length
 
 test('two runs: the validator takes alongside only on a plain message turn, and twoRuns only with it; the committed script is the builder\'s', () => {
@@ -295,7 +307,7 @@ test('two runs: the validator takes alongside only on a plain message turn, and 
 })
 
 test('two runs, end to end on the fake engine: both runs work at once; each work area is placed apart, outside every view; nothing moves; each result goes to its own requester; each judgment is its own', async t => {
-  const w = world(t, twoRunsFake())
+  const w = world(t, twoRunsFake(t))
   const rec = (await runCheck(w.options, asScripts(buildCollabTwoRunsScript()), w.deps)).records[0]
   assert.equal(rec.aborted, null, rec.abortDetail)
   for (const turn of rec.turns) assert.equal(turn.ok, true, `${turn.index}: ${JSON.stringify(turn.expectations.filter(e => !e.ok))}`)
