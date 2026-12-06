@@ -32,7 +32,7 @@ const REPO_ROOT = path.resolve(APP_DIR, '../..');
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
 
 export const BASE_COMMIT = 'd3b03d8511477b57ea7c59d66ea11ee08c9ec693';
-export const CANDIDATE_COMMIT = '61c434f3c32b3b208aadb510e59aa7f98fa5e79d';
+export const CANDIDATE_COMMIT = 'b68baf004a64d1851217dc9b77eb677c41e04126';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8');
 
