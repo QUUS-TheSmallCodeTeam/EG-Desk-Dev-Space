@@ -519,35 +519,6 @@ export function engineProfileErrorText(error) {
 // model, its verification result and the mode. The key is typed into a
 // password field the screen clears right after POST /decision/credential;
 // only the bridge's hint (…끝 4자) is ever shown.
-export const DECISION_SECTION_TITLE = '결정 모델 · OpenAI Decisions';
-export const DECISION_MODES = Object.freeze([
-  Object.freeze({ value: 'off', label: '끔', note: '자동 선별에 OpenAI Decisions를 사용하지 않습니다.' }),
-  Object.freeze({ value: 'advisory', label: '기록만', note: '지원되는 요청에서 메시지와 후보 설명을 OpenAI에 보낼 수 있습니다. API 비용이 들 수 있으며, 결과는 해당 실행의 활동 기록에만 남기고 답변 입력에는 붙이지 않습니다.' }),
-  Object.freeze({ value: 'on', label: '사용', note: '지원되는 요청에서 메시지와 후보 설명을 OpenAI에 보낼 수 있습니다. API 비용이 들 수 있으며, 선별에 성공하면 허용된 선택 자료를 답변 입력에 붙입니다. Codex DM의 이전 대화 원문을 주제 선별에 보내려면 그 DM의 기억 근거에서 별도로 허용해야 합니다.' }),
-]);
-export const DECISION_CREDIT_NOTE = 'ChatGPT Pro·Business 요금제의 API 크레딧은 연결한 API 조직의 project key에만 적용됩니다. Plus는 대상이 아닙니다.';
-const DECISION_VERIFICATION_TEXT = Object.freeze({
-  verified: '확인됨',
-  no_credit: '크레딧 없음 · 키는 저장했습니다. 크레딧이 생기면 바로 쓸 수 있습니다.',
-  spend_limit_reached: '지출·사용 한도에 도달 · 키는 저장했습니다. OpenAI에서 한도를 올리거나 다음 달 초기화 뒤에 쓸 수 있습니다.',
-  rate_limited: '요청 한도에 걸림 · 키는 저장했습니다. 잠시 뒤 다시 시도하세요.',
-  invalid_key: '키가 올바르지 않습니다',
-  not_verified: 'OpenAI가 키 확인 질문에 통과시키지 않았습니다',
-  server_error: 'OpenAI 서버 오류입니다. 잠시 뒤 다시 시도하세요',
-  bad_response: 'OpenAI의 답을 해석하지 못했습니다',
-  budget_exceeded: '이번 달 로컬 사용 한도에 도달해 확인하지 못했습니다',
-  model_unavailable: '이 키로는 결정 모델(gpt-6-luna)을 쓸 수 없습니다',
-  unreachable: 'OpenAI에 연결하지 못했습니다',
-  timeout: 'OpenAI가 제때 답하지 않았습니다',
-});
-
-// Why a new key was not swapped in while a saved key exists (it could be saved on its own).
-const DECISION_NOT_REPLACED_TEXT = Object.freeze({
-  no_credit: '새 키에 크레딧이 없습니다',
-  spend_limit_reached: '새 키가 지출·사용 한도에 막혀 있습니다',
-  rate_limited: '새 키가 요청 한도에 걸렸습니다',
-});
-
 // L121 (flag EGDESK_DECISION_PROVIDER_UI): every new word of the provider status line and the per-provider key rows, in one place (awaiting approval).
 // Particles: 이/가 and 을/를 follow the last syllable of the name (Gemini, OpenAI end in a vowel sound).
 export const DECISION_PROVIDER_UI_TEXT = Object.freeze({
@@ -579,6 +550,48 @@ export const DECISION_PROVIDER_UI_TEXT = Object.freeze({
   settingsOpenFailed: dest => `설정의 계정 화면에서 ${dest}를 열 수 없습니다. 설정에서 직접 확인해 주세요. 채팅에는 API 키를 입력하지 마세요.`,
   unreachable: dest => `${dest}에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도할 수 있습니다.`,
   destinationLine: dest => `수신처: ${dest} · 저장한 API 키 사용. 사용량에 따라 API 비용이 청구됩니다. 위 질문과 보기만 보내며, 채팅 기록이나 자료는 보내지 않습니다.`,
+});
+
+export const DECISION_SECTION_TITLE = DECISION_PROVIDER_UI_TEXT.sectionTitle(DECISION_PROVIDER_UI_TEXT.destinations.openai);
+export const DECISION_MODES = Object.freeze([
+  Object.freeze({ value: 'off', label: '끔', note: DECISION_PROVIDER_UI_TEXT.modeOffNote(DECISION_PROVIDER_UI_TEXT.destinations.openai) }),
+  Object.freeze({ value: 'advisory', label: '기록만', note: `${DECISION_PROVIDER_UI_TEXT.modeSendNote(DECISION_PROVIDER_UI_TEXT.names.openai)}결과는 해당 실행의 활동 기록에만 남기고 답변 입력에는 붙이지 않습니다.` }),
+  Object.freeze({ value: 'on', label: '사용', note: `${DECISION_PROVIDER_UI_TEXT.modeSendNote(DECISION_PROVIDER_UI_TEXT.names.openai)}선별에 성공하면 허용된 선택 자료를 답변 입력에 붙입니다. Codex DM의 이전 대화 원문을 주제 선별에 보내려면 그 DM의 기억 근거에서 별도로 허용해야 합니다.` }),
+]);
+export const DECISION_CREDIT_NOTE = 'ChatGPT Pro·Business 요금제의 API 크레딧은 연결한 API 조직의 project key에만 적용됩니다. Plus는 대상이 아닙니다.';
+export const DECISION_FAILURE_COPY = Object.freeze({
+  no_credit: 'OpenAI API 크레딧이 부족해 추천을 받지 못했습니다. OpenAI 결제 설정에서 크레딧을 확인해 주세요.',
+  rate_limited: 'OpenAI가 요청을 잠시 제한했습니다. 잠시 뒤 다시 시도할 수 있습니다.',
+  timeout: '제한 시간 안에 추천이 도착하지 않았습니다. 요청은 이미 보냈으므로 비용이 청구될 수 있고, 다시 시도하면 요청을 한 번 더 보냅니다.',
+  timeout_unsent: '제한 시간 안에 요청을 보내지 못해 아무것도 전송하지 않았습니다. 비용은 없습니다. 다시 시도할 수 있습니다.',
+  budget_exceeded: '이번 달 EG-Desk 결정 모델 사용 한도에 도달해 요청을 보내지 않았습니다.',
+  spend_limit_reached: 'OpenAI의 지출·사용 한도에 도달해 추천을 받지 못했습니다. OpenAI에서 한도를 올리거나 다음 달 초기화 뒤에 쓸 수 있습니다.',
+  invalid_key: 'OpenAI가 저장한 API 키를 받아들이지 않았습니다. 설정에서 키를 확인해 주세요.',
+  unreachable: DECISION_PROVIDER_UI_TEXT.unreachable(DECISION_PROVIDER_UI_TEXT.destinations.openai),
+  server_error: 'OpenAI 서버 오류로 추천을 받지 못했습니다. 잠시 뒤 다시 시도할 수 있습니다.',
+  model_unavailable: '이 키로 결정 모델을 쓸 수 없습니다. 설정과 OpenAI 계정의 모델 접근 권한을 확인해 주세요.',
+  bad_response: '결정 모델의 답이 보기와 맞지 않아 추천으로 쓰지 않았습니다.',
+});
+const DECISION_VERIFICATION_TEXT = Object.freeze({
+  verified: '확인됨',
+  no_credit: '크레딧 없음 · 키는 저장했습니다. 크레딧이 생기면 바로 쓸 수 있습니다.',
+  spend_limit_reached: '지출·사용 한도에 도달 · 키는 저장했습니다. OpenAI에서 한도를 올리거나 다음 달 초기화 뒤에 쓸 수 있습니다.',
+  rate_limited: '요청 한도에 걸림 · 키는 저장했습니다. 잠시 뒤 다시 시도하세요.',
+  invalid_key: '키가 올바르지 않습니다',
+  not_verified: 'OpenAI가 키 확인 질문에 통과시키지 않았습니다',
+  server_error: 'OpenAI 서버 오류입니다. 잠시 뒤 다시 시도하세요',
+  bad_response: 'OpenAI의 답을 해석하지 못했습니다',
+  budget_exceeded: '이번 달 로컬 사용 한도에 도달해 확인하지 못했습니다',
+  model_unavailable: '이 키로는 결정 모델(gpt-6-luna)을 쓸 수 없습니다',
+  unreachable: 'OpenAI에 연결하지 못했습니다',
+  timeout: 'OpenAI가 제때 답하지 않았습니다',
+});
+
+// Why a new key was not swapped in while a saved key exists (it could be saved on its own).
+const DECISION_NOT_REPLACED_TEXT = Object.freeze({
+  no_credit: '새 키에 크레딧이 없습니다',
+  spend_limit_reached: '새 키가 지출·사용 한도에 막혀 있습니다',
+  rate_limited: '새 키가 요청 한도에 걸렸습니다',
 });
 
 const KST_MS = 9 * 3600 * 1000, DAY_MS = 24 * 3600 * 1000;

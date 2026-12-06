@@ -1,5 +1,6 @@
 import {worksitePlans} from './EGDeskAdjacentWorkbench.sys.mjs';
 import {overallPlans,describeComposition} from './EGDeskCompositionChoice.sys.mjs';
+import {DECISION_FAILURE_COPY} from './EGDeskAccountSettingsView.sys.mjs';
 // Privileged Joint Board preview. No preferences, network primitives or direct card mutations.
 export const PRESENTATION_OPTIONS = Object.freeze({ keep: '현재 배치 유지', overview: '선택 자료 전체 보기',
   focus: '지정 자료 한 장에 집중', pair: '선택한 두 장 나란히 비교',front:'지정 자료만 앞으로',redesign:'재배치 제안',retrieval:'오래된 결과 접기',tidy:'자리를 살려 전체 정돈',handoff:'업무 순서대로 인계 보기',workbench:'주 작업과 참고 자료 함께 보기' });
@@ -36,19 +37,7 @@ const undoStillValid = (u, now) => !!u && !!now &&
   (!u.before.camera || same(['x', 'y', 'zoom'].map(k => u.snapshot.camera[k]), ['x', 'y', 'zoom'].map(k => now.camera[k]))) &&
   (u.before.collapse || []).every(({ id, applied }) => (now.cards.find(c => c.id === id) ?? now.folds?.find(c => c.id === id))?.collapsed === applied);
 // What a failed request says on screen: the same sentences the DM chooser shows for the same closed reasons (surface chat-choice outcomes).
-const FAILURE_NOTES = Object.freeze({
-  no_credit: 'OpenAI API 크레딧이 부족해 추천을 받지 못했습니다. OpenAI 결제 설정에서 크레딧을 확인해 주세요.',
-  rate_limited: 'OpenAI가 요청을 잠시 제한했습니다. 잠시 뒤 다시 시도할 수 있습니다.',
-  timeout: '제한 시간 안에 추천이 도착하지 않았습니다. 요청은 이미 보냈으므로 비용이 청구될 수 있고, 다시 시도하면 요청을 한 번 더 보냅니다.',
-  timeout_unsent: '제한 시간 안에 요청을 보내지 못해 아무것도 전송하지 않았습니다. 비용은 없습니다. 다시 시도할 수 있습니다.',
-  budget_exceeded: '이번 달 EG-Desk 결정 모델 사용 한도에 도달해 요청을 보내지 않았습니다.',
-  spend_limit_reached: 'OpenAI의 지출·사용 한도에 도달해 추천을 받지 못했습니다. OpenAI에서 한도를 올리거나 다음 달 초기화 뒤에 쓸 수 있습니다.',
-  invalid_key: 'OpenAI가 저장한 API 키를 받아들이지 않았습니다. 설정에서 키를 확인해 주세요.',
-  unreachable: 'OpenAI Decisions에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도할 수 있습니다.',
-  server_error: 'OpenAI 서버 오류로 추천을 받지 못했습니다. 잠시 뒤 다시 시도할 수 있습니다.',
-  model_unavailable: '이 키로 결정 모델을 쓸 수 없습니다. 설정과 OpenAI 계정의 모델 접근 권한을 확인해 주세요.',
-  bad_response: '결정 모델의 답이 보기와 맞지 않아 추천으로 쓰지 않았습니다.',
-});
+const FAILURE_NOTES = DECISION_FAILURE_COPY;
 const RESULT_TTL_MS = 60_000; // how long a returned preview may be applied; starts when the preview appears
 const expand = (r, n) => ({ x: r.x - n, y: r.y - n, width: r.width + 2 * n, height: r.height + 2 * n });
 const cover = rs => { const x = Math.min(...rs.map(r => r.x)), y = Math.min(...rs.map(r => r.y));
