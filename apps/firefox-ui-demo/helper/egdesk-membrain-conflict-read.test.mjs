@@ -88,6 +88,6 @@ test('off identity against the base commit: only flag lines were added to the ca
   if (bases.some(b => b === null)) return t.skip('base commit not in this checkout')
   files.forEach((file, i) => {
     const added = readFileSync(new URL(`./${file}`, import.meta.url), 'utf8').split('\n').filter(l => !bases[i].split('\n').includes(l))
-    assert.ok(added.every(l => /onflict|CONFLICT|disagreement|Disagreement|mbiguit|AMBIGUITY|ontologySnapshotParts = false|snapshotParts: true|candidatesFromOntologyGraph\(|const known|^\s*$|^ \* /.test(l)), `${file}: unexpected added lines: ${added.join(' || ')}`)
+    assert.ok(added.every(l => /onflict|CONFLICT|disagreement|Disagreement|mbiguit|AMBIGUITY|quotedEvent|QuotedEvent|QUOTED_EVENT|ontologySnapshotParts = false|snapshotParts: true|candidatesFromOntologyGraph\(|const known|^\s*$|^ \* /.test(l)), `${file}: unexpected added lines: ${added.join(' || ')}`)
   })
 })

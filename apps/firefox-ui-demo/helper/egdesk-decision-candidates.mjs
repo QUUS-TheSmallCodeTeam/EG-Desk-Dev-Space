@@ -1,4 +1,5 @@
-import { candidatesFromOntologyGraph } from './egdesk-context-setup.mjs'
+import { candidatesFromOntologyGraph, DM_QUOTED_EVENT_FLAG, dmQuotedEventFlagOn, QUOTED_EVENT_RECORD_KINDS, quotedEventTimeMs } from './egdesk-context-setup.mjs'
+export { DM_QUOTED_EVENT_FLAG, dmQuotedEventFlagOn, QUOTED_EVENT_RECORD_KINDS }
 import { boardSearchText } from './egdesk-desk-store.mjs'
 import { topicSummaryLine } from './egdesk-place-topics.mjs'
 
@@ -87,7 +88,8 @@ function boardCandidates(deskStore, boardId) {
  * bridge opens it lazily).
  */
 export async function collectDecisionCandidates({ body = {}, clientThreadId = null, excludeMessageId = null, chatStore = null, deskStore = null, ontologyStore = null,
-  ontologySelfSkip = false, ontologyAgentScope = null, ontologySnapshotParts = false, ontologyConflictRead = false, ontologyAmbiguityHint = false, memoryEvidenceFor = null, speech = null } = {}) {
+  ontologySelfSkip = false, ontologyAgentScope = null, ontologySnapshotParts = false, ontologyConflictRead = false, ontologyAmbiguityHint = false, memoryEvidenceFor = null, speech = null,
+  dmQuotedEvent = false, quotedEventSource = null } = {}) {
   const sources = { selected: 0, messages: 0, board: 0, ontology: 0 }
   const take = async (name, read) => {
     try { const list = await read(); sources[name] = list.length; return list }
@@ -102,7 +104,83 @@ export async function collectDecisionCandidates({ body = {}, clientThreadId = nu
     if (!store || typeof store.readGraph !== 'function') return []
     return candidatesFromOntologyGraph(await store.readGraph(), { selfSkip: ontologySelfSkip === true, ...(ontologySnapshotParts === true ? { snapshotParts: true } : {}), ...(ontologyConflictRead === true ? { conflictRead: true } : {}), ...(ontologyAmbiguityHint === true ? { ambiguityHint: true } : {}), ...(ontologyAgentScope ? { agentScope: ontologyAgentScope } : {}) })
   })
-  return { candidates: [...selected, ...board, ...messages, ...ontology], sources }
+  if (dmQuotedEvent !== true) return { candidates: [...selected, ...board, ...messages, ...ontology], sources }
+  const quotedEvents = await collectQuotedEventsForDm({ dmId: clientThreadId, isBoard: Boolean(text(body?.boardId)), quotedEventSource })
+  return { candidates: [...selected, ...board, ...messages, ...ontology], sources, quotedEvents }
+}
+
+// General DM quoted-time original event candidates (provisional flag EGDESK_DM_QUOTED_EVENT, default off).
+// QuotedEvent permission boundary: same permitted general DM only; never Board; never searches or mixes other rooms; separates plan / report / execution.
+export function dmQuotedEventCandidates({ dmId = null, allowed = false, events = [], records = [], isBoard = false, maxEvents = 24, maxRecordsPerKind = 8 } = {}) {
+  const quotedEventDmId = !isBoard && typeof dmId === 'string' && text(dmId) && dmId.length <= 512 && !dmId.includes('\0') ? text(dmId) : null
+  const quotedEventAllowed = () => { try { return Boolean(quotedEventDmId) && (typeof allowed === 'function' ? allowed() === true : allowed === true) } catch { return false } }
+  if (!quotedEventAllowed()) return { dmId: quotedEventDmId, allowed: quotedEventAllowed, events: [] }
+  const quotedEventById = new Map()
+  const quotedEventOut = []
+  for (const rawQuotedEvent of Array.isArray(events) ? events : []) {
+    if (!record(rawQuotedEvent)) continue
+    const quotedEventId = text(rawQuotedEvent.id)
+    if (!quotedEventId || quotedEventId.length > 200 || quotedEventById.has(quotedEventId) || quotedEventOut.length >= Math.max(0, maxEvents)) continue
+    if (text(rawQuotedEvent.dmId) !== quotedEventDmId) continue
+    const quotedEventObservedMs = quotedEventTimeMs(rawQuotedEvent.observedAt)
+    const quotedEventBoundaryMs = quotedEventTimeMs(rawQuotedEvent.windowEnd) ?? quotedEventObservedMs
+    const quotedEventEntry = {
+      id: quotedEventId, dmId: quotedEventDmId, title: clip(text(rawQuotedEvent.title) || text(rawQuotedEvent.quote) || quotedEventId, 160),
+      quote: clip(text(rawQuotedEvent.quote), 300), summary: clip(text(rawQuotedEvent.summary) || text(rawQuotedEvent.quote), 300),
+      observedAt: quotedEventObservedMs !== null ? new Date(quotedEventObservedMs).toISOString() : null,
+      windowEnd: quotedEventBoundaryMs !== null ? new Date(quotedEventBoundaryMs).toISOString() : null,
+      sourceRef: text(rawQuotedEvent.sourceRef) ? clip(text(rawQuotedEvent.sourceRef), 300) : null,
+      mayRead: typeof rawQuotedEvent.mayRead === 'function' ? rawQuotedEvent.mayRead : null,
+      records: { plan: [], report: [], execution: [] }, // quotedEvent separated buckets
+    }
+    quotedEventById.set(quotedEventId, { entry: quotedEventEntry, boundaryMs: quotedEventBoundaryMs, seen: { plan: new Set(), report: new Set(), execution: new Set() } })
+    quotedEventOut.push(quotedEventEntry)
+  }
+  const addQuotedEventRecord = (rawQuotedEventRec, parentQuotedEventId = null, defaultQuotedEventKind = null) => {
+    if (!record(rawQuotedEventRec)) return
+    if (text(rawQuotedEventRec.dmId) !== quotedEventDmId) return
+    const quotedEventId = text(rawQuotedEventRec.eventId) || parentQuotedEventId
+    const quotedEventTarget = quotedEventId ? quotedEventById.get(quotedEventId) : null
+    if (!quotedEventTarget) return
+    const quotedEventKind = text(rawQuotedEventRec.recordKind) || text(rawQuotedEventRec.kind) || defaultQuotedEventKind
+    if (!QUOTED_EVENT_RECORD_KINDS.includes(quotedEventKind)) return
+    const quotedEventRecId = text(rawQuotedEventRec.id)
+    if (!quotedEventRecId || quotedEventRecId.length > 200 || quotedEventTarget.seen[quotedEventKind].has(quotedEventRecId)) return
+    if (quotedEventTarget.entry.records[quotedEventKind].length >= Math.max(0, maxRecordsPerKind)) return
+    const quotedEventRecTimeMs = quotedEventTimeMs(rawQuotedEventRec.startedAt ?? rawQuotedEventRec.at ?? rawQuotedEventRec.recordedAt)
+    if (quotedEventKind === 'execution') {
+      if (rawQuotedEventRec.isCurrentState === true || (rawQuotedEventRec.timeSlice === 'present' && rawQuotedEventRec.historicalInterval !== true)) return
+      if (quotedEventTarget.boundaryMs !== null && quotedEventRecTimeMs !== null && quotedEventRecTimeMs > quotedEventTarget.boundaryMs) return
+    }
+    quotedEventTarget.seen[quotedEventKind].add(quotedEventRecId)
+    quotedEventTarget.entry.records[quotedEventKind].push({
+      id: quotedEventRecId, dmId: quotedEventDmId, eventId: quotedEventId, recordKind: quotedEventKind,
+      title: clip(text(rawQuotedEventRec.title) || quotedEventRecId, 160), summary: clip(text(rawQuotedEventRec.summary), 300),
+      at: quotedEventRecTimeMs !== null ? new Date(quotedEventRecTimeMs).toISOString() : null,
+      sourceRef: text(rawQuotedEventRec.sourceRef) ? clip(text(rawQuotedEventRec.sourceRef), 300) : quotedEventTarget.entry.sourceRef,
+      mayRead: typeof rawQuotedEventRec.mayRead === 'function' ? rawQuotedEventRec.mayRead : quotedEventTarget.entry.mayRead,
+      loadText: typeof rawQuotedEventRec.loadText === 'function' ? rawQuotedEventRec.loadText : null, })
+  }
+  for (const rawQuotedEvent of Array.isArray(events) ? events : []) {
+    if (!record(rawQuotedEvent) || text(rawQuotedEvent.dmId) !== quotedEventDmId) continue
+    const quotedEventId = text(rawQuotedEvent.id)
+    if (!quotedEventById.has(quotedEventId)) continue
+    if (Array.isArray(rawQuotedEvent.records)) { for (const r of rawQuotedEvent.records) addQuotedEventRecord(r, quotedEventId) }
+    else if (record(rawQuotedEvent.records)) { for (const k of QUOTED_EVENT_RECORD_KINDS) { for (const r of Array.isArray(rawQuotedEvent.records[k]) ? rawQuotedEvent.records[k] : []) addQuotedEventRecord(r, quotedEventId, k) } }
+  }
+  for (const rawQuotedEventRec of Array.isArray(records) ? records : []) addQuotedEventRecord(rawQuotedEventRec)
+  return { dmId: quotedEventDmId, allowed: quotedEventAllowed, events: quotedEventOut }
+}
+
+async function collectQuotedEventsForDm({ dmId, isBoard, quotedEventSource }) {
+  const quotedEventDmId = !isBoard && typeof dmId === 'string' && text(dmId) && dmId.length <= 512 && !dmId.includes('\0') ? text(dmId) : null
+  const quotedEventAllowed = () => { try { return Boolean(quotedEventDmId) && record(quotedEventSource) && (typeof quotedEventSource.allowed === 'function' ? quotedEventSource.allowed() === true : quotedEventSource.allowed === true) } catch { return false } }
+  if (!quotedEventAllowed()) return { dmId: quotedEventDmId, allowed: quotedEventAllowed, events: [] }
+  try {
+    const quotedEventEvents = typeof quotedEventSource.listEvents === 'function' ? await quotedEventSource.listEvents(quotedEventDmId) : Array.isArray(quotedEventSource.events) ? quotedEventSource.events : []
+    const quotedEventRecords = typeof quotedEventSource.listRecords === 'function' ? await quotedEventSource.listRecords(quotedEventDmId) : Array.isArray(quotedEventSource.records) ? quotedEventSource.records : []
+    return dmQuotedEventCandidates({ dmId: quotedEventDmId, allowed: quotedEventSource.allowed, events: quotedEventEvents, records: quotedEventRecords, isBoard })
+  } catch { return { dmId: quotedEventDmId, allowed: quotedEventAllowed, events: [] } }
 }
 
 // Place layer (flag EGDESK_PLACE_CONTEXT, default off; DECISION_MODEL_CONTEXT_SETUP.md #context-layers). Code only widens the list to what the

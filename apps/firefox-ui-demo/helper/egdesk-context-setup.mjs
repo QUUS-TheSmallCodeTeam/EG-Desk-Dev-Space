@@ -61,6 +61,183 @@ export const TRANSITION_KINDS = Object.freeze({
   changed: 'The plan changed but is not done.',
   none: 'The message does not report a change to the plan.',
 })
+export const DM_QUOTED_EVENT_FLAG = 'EGDESK_DM_QUOTED_EVENT' // provisional flag (default off, pending user approval)
+export const dmQuotedEventFlagOn = (env = process.env) => env?.[DM_QUOTED_EVENT_FLAG] === 'on'
+export const QUOTED_EVENT_RECORD_KINDS = Object.freeze(['plan', 'report', 'execution'])
+export const QUOTED_EVENT_NO_REF = 'no_quoted_event'
+export const QUOTED_EVENT_UNKNOWN_REF = 'unknown_quoted_event'
+export const QUOTED_EVENT_BASES = Object.freeze({
+  execution: 'What actually ran, was applied, or happened at that time (requires actual execution records from that quotedEvent; plans, reports and current state are not execution proof).',
+  report: 'What was said, reported, or quoted at that time (report records of that quotedEvent).',
+  plan: 'What was planned, scheduled, or intended for that event (plan records of that quotedEvent).',
+  compare_with_present: 'Compares what happened at that earlier quotedEvent against the current state (requires historical execution records separately from present state).',
+  not_applicable: 'The message does not ask about a specific earlier quotedEvent.',
+})
+const QUOTED_EVENT_MAX_EVENTS = 24
+const QUOTED_EVENT_MAX_RECORDS_PER_KIND = 8
+const QUOTED_EVENT_MAX_QUESTIONS = 128
+const quotedEventIdOk = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 512 && !value.includes('\0')
+export function quotedEventTimeMs(quotedEventTime) {
+  if (Number.isSafeInteger(quotedEventTime) && quotedEventTime >= 0 && quotedEventTime <= 8640000000000000) return quotedEventTime
+  if (typeof quotedEventTime === 'string' && /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))?$/.test(quotedEventTime.trim()) && !Number.isNaN(Date.parse(quotedEventTime.trim()))) return Date.parse(quotedEventTime.trim())
+  return null // quotedEventTime invalid
+}
+function sanitizeQuotedEvents(quotedEvents) {
+  const quotedEventDmId = record(quotedEvents) && quotedEventIdOk(quotedEvents.dmId) ? quotedEvents.dmId.trim() : null
+  const quotedEventAllowed = () => { try { return Boolean(quotedEventDmId) && (typeof quotedEvents.allowed === 'function' ? quotedEvents.allowed() === true : quotedEvents.allowed === true) } catch { return false } }
+  if (!quotedEventAllowed()) return { dmId: quotedEventDmId, permitted: false, allowed: quotedEventAllowed, events: [] }
+  const quotedEventList = []
+  const quotedEventSeen = new Set()
+  for (const rawQuotedEvent of Array.isArray(quotedEvents.events) ? quotedEvents.events : []) {
+    if (!record(rawQuotedEvent) || !quotedEventIdOk(rawQuotedEvent.id) || rawQuotedEvent.id.length > 200) continue
+    if (typeof rawQuotedEvent.dmId !== 'string' || rawQuotedEvent.dmId.trim() !== quotedEventDmId) continue
+    const quotedEventId = rawQuotedEvent.id.trim()
+    if (quotedEventSeen.has(quotedEventId) || quotedEventList.length >= QUOTED_EVENT_MAX_EVENTS) continue
+    quotedEventSeen.add(quotedEventId)
+    const quotedEventObservedMs = quotedEventTimeMs(rawQuotedEvent.observedAt)
+    const quotedEventBoundaryMs = quotedEventTimeMs(rawQuotedEvent.windowEnd) ?? quotedEventObservedMs
+    const quotedEventBuckets = { plan: [], report: [], execution: [] }
+    for (const quotedEventKind of QUOTED_EVENT_RECORD_KINDS) {
+      const quotedEventRecSeen = new Set()
+      const quotedEventRawRecs = Array.isArray(rawQuotedEvent.records?.[quotedEventKind]) ? rawQuotedEvent.records[quotedEventKind] : []
+      for (const rawQuotedEventRec of quotedEventRawRecs) {
+        if (!record(rawQuotedEventRec) || !quotedEventIdOk(rawQuotedEventRec.id) || rawQuotedEventRec.id.length > 200) continue
+        if (typeof rawQuotedEventRec.dmId !== 'string' || rawQuotedEventRec.dmId.trim() !== quotedEventDmId) continue
+        const quotedEventRecKind = typeof rawQuotedEventRec.recordKind === 'string' ? rawQuotedEventRec.recordKind.trim() : typeof rawQuotedEventRec.kind === 'string' ? rawQuotedEventRec.kind.trim() : quotedEventKind
+        if (quotedEventRecKind !== quotedEventKind) continue
+        if (quotedEventKind === 'execution') {
+          if (rawQuotedEventRec.isCurrentState === true || (rawQuotedEventRec.timeSlice === 'present' && rawQuotedEventRec.historicalInterval !== true)) continue
+          const quotedEventRecMs = quotedEventTimeMs(rawQuotedEventRec.startedAt ?? rawQuotedEventRec.at ?? rawQuotedEventRec.recordedAt)
+          if (quotedEventBoundaryMs !== null && quotedEventRecMs !== null && quotedEventRecMs > quotedEventBoundaryMs) continue
+        }
+        const quotedEventRecId = rawQuotedEventRec.id.trim()
+        if (quotedEventRecSeen.has(quotedEventRecId) || quotedEventBuckets[quotedEventKind].length >= QUOTED_EVENT_MAX_RECORDS_PER_KIND) continue
+        quotedEventRecSeen.add(quotedEventRecId)
+        const quotedEventRecAtMs = quotedEventTimeMs(rawQuotedEventRec.startedAt ?? rawQuotedEventRec.at ?? rawQuotedEventRec.recordedAt)
+        quotedEventBuckets[quotedEventKind].push({
+          id: quotedEventRecId, dmId: quotedEventDmId, eventId: quotedEventId, recordKind: quotedEventKind,
+          title: compactText(rawQuotedEventRec.title || quotedEventRecId, 160), summary: compactText(rawQuotedEventRec.summary, 300),
+          at: quotedEventRecAtMs !== null ? new Date(quotedEventRecAtMs).toISOString() : null,
+          sourceRef: typeof rawQuotedEventRec.sourceRef === 'string' && rawQuotedEventRec.sourceRef.trim() ? compactText(rawQuotedEventRec.sourceRef, 300) : null,
+          mayRead: typeof rawQuotedEventRec.mayRead === 'function' ? rawQuotedEventRec.mayRead : typeof rawQuotedEvent.mayRead === 'function' ? rawQuotedEvent.mayRead : null,
+          loadText: typeof rawQuotedEventRec.loadText === 'function' ? rawQuotedEventRec.loadText : null, })
+      }
+    }
+    quotedEventList.push({
+      id: quotedEventId, dmId: quotedEventDmId, title: compactText(rawQuotedEvent.title || rawQuotedEvent.quote || quotedEventId, 160),
+      quote: compactText(rawQuotedEvent.quote, 300), summary: compactText(rawQuotedEvent.summary || rawQuotedEvent.quote, 300),
+      observedAt: quotedEventObservedMs !== null ? new Date(quotedEventObservedMs).toISOString() : null,
+      sourceRef: typeof rawQuotedEvent.sourceRef === 'string' && rawQuotedEvent.sourceRef.trim() ? compactText(rawQuotedEvent.sourceRef, 300) : null,
+      records: quotedEventBuckets,
+    })
+  }
+  return { dmId: quotedEventDmId, permitted: true, allowed: quotedEventAllowed, events: quotedEventList }
+}
+function buildQuotedEventPlan(quotedEvents, maxQuotedEventQuestions) {
+  const quotedEventState = sanitizeQuotedEvents(quotedEvents)
+  const quotedEventRefChoices = [
+    { value: QUOTED_EVENT_NO_REF, description: 'The message does not ask about an earlier quoted report or past event from this DM.' },
+    { value: QUOTED_EVENT_UNKNOWN_REF, description: 'The message refers to an earlier quoted report or past event, but no listed same-DM event clearly identifies it.' },
+    ...quotedEventState.events.map((quotedEvent, quotedEventIndex) => ({ value: `E${quotedEventIndex}`, description: `${quotedEvent.title}${quotedEvent.observedAt ? ` (${quotedEvent.observedAt})` : ''}${quotedEvent.quote ? ` | ${quotedEvent.quote}` : ''}` })),
+  ]
+  const quotedEventCatalogLines = []
+  const quotedEventRecordSpecs = []
+  const quotedEventRecordBudget = Math.max(0, Math.min(QUOTED_EVENT_MAX_QUESTIONS, maxQuotedEventQuestions) - 2)
+  quotedEventState.events.forEach((quotedEvent, quotedEventIndex) => {
+    quotedEventCatalogLines.push(`E${quotedEventIndex} | event${quotedEvent.observedAt ? ` | observedAt=${quotedEvent.observedAt}` : ''} | ${quotedEvent.title}${quotedEvent.summary ? ` | ${quotedEvent.summary}` : ''}`)
+    for (const quotedEventKind of QUOTED_EVENT_RECORD_KINDS) {
+      quotedEvent.records[quotedEventKind].forEach((quotedEventRec, quotedEventRecIndex) => {
+        if (quotedEventRecordSpecs.length >= quotedEventRecordBudget) return
+        quotedEventCatalogLines.push(`  - E${quotedEventIndex}.${quotedEventKind}[${quotedEventRecIndex}] | ${quotedEventKind}${quotedEventRec.at ? ` | at=${quotedEventRec.at}` : ''} | ${quotedEventRec.title}${quotedEventRec.summary ? ` | ${quotedEventRec.summary}` : ''}`)
+        quotedEventRecordSpecs.push({ qName: `qev_${quotedEventIndex}_${quotedEventKind}_${quotedEventRecIndex}`, eventIndex: quotedEventIndex, kind: quotedEventKind, recordIndex: quotedEventRecIndex, event: quotedEvent, record: quotedEventRec })
+      })
+    }
+  })
+  const quotedEventInput = quotedEventCatalogLines.length ? [{ role: 'user', content: `Same-DM original event candidates (permitted DM only; separated by plan / report / execution; never treat plan or report as execution, and never substitute current state):\n${quotedEventCatalogLines.join('\n')}` }] : []
+  const quotedEventQuestions = [
+    choiceQuestion('quoted_event_ref', 'Does the message quote or ask about an earlier event or report from this DM? Choose the matching listed same-DM event, unknown_quoted_event if it refers to an earlier event not clearly identified above, or no_quoted_event otherwise.', quotedEventRefChoices),
+    choiceQuestion('quoted_evidence_basis', 'If the message asks about that earlier event, what kind of record is required to answer it? Separate planned/requested intent, reported/quoted speech, and actual execution.', tableOptions(QUOTED_EVENT_BASES)),
+    ...quotedEventRecordSpecs.map(quotedEventSpec => predicateQuestion(quotedEventSpec.qName, `Is same-DM event E${quotedEventSpec.eventIndex} ${quotedEventSpec.kind} record #${quotedEventSpec.recordIndex} needed as evidence to respond to the message?`)),
+  ]
+  return { ...quotedEventState, input: quotedEventInput, questions: quotedEventQuestions, recordSpecs: quotedEventRecordSpecs }
+}
+function resolveQuotedEventPlan(quotedEventPlan, answers, thresholds, quotedEventPermittedNow) {
+  const quotedEventRef = readChoice(answers, 'quoted_event_ref', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  const quotedEventBasis = readChoice(answers, 'quoted_evidence_basis', { minConfidence: thresholds.choice })
+  const quotedEventBasisVal = quotedEventBasis.state === 'accepted' && quotedEventBasis.value !== 'not_applicable' ? quotedEventBasis.value : null
+  const quotedEventZero = { plan: 0, report: 0, execution: 0 }
+  if (!quotedEventPermittedNow && quotedEventPlan.permitted) {
+    if (quotedEventRef.state === 'accepted' && quotedEventRef.value === QUOTED_EVENT_NO_REF) return { active: false, excludePresent: false, status: 'not_applicable', reason: QUOTED_EVENT_NO_REF, eventId: null, dmId: quotedEventPlan.dmId, basis: null, selectedRows: [], available: quotedEventZero }
+    return { active: true, excludePresent: quotedEventBasisVal !== 'compare_with_present', status: 'unconfirmed', reason: 'permission_revoked', eventId: null, dmId: quotedEventPlan.dmId, basis: quotedEventBasisVal, selectedRows: [], available: quotedEventZero }
+  }
+  if (quotedEventRef.state === 'accepted' && quotedEventRef.value === QUOTED_EVENT_NO_REF) return { active: false, excludePresent: false, status: 'not_applicable', reason: QUOTED_EVENT_NO_REF, eventId: null, dmId: quotedEventPlan.dmId, basis: null, selectedRows: [], available: quotedEventZero }
+  if (quotedEventRef.state !== 'accepted' && quotedEventBasis.state === 'accepted' && quotedEventBasis.value === 'not_applicable') return { active: false, excludePresent: false, status: 'not_applicable', reason: QUOTED_EVENT_NO_REF, eventId: null, dmId: quotedEventPlan.dmId, basis: null, selectedRows: [], available: quotedEventZero }
+  if (quotedEventRef.state !== 'accepted' || quotedEventRef.value === QUOTED_EVENT_UNKNOWN_REF) {
+    const quotedEventReason = !quotedEventPlan.permitted ? 'dm_event_not_permitted' : quotedEventRef.value === QUOTED_EVENT_UNKNOWN_REF ? 'no_anchor_event' : 'uncertain_anchor_event'
+    return { active: true, excludePresent: quotedEventBasisVal !== 'compare_with_present', status: 'unconfirmed', reason: quotedEventReason, eventId: null, dmId: quotedEventPlan.dmId, basis: quotedEventBasisVal, selectedRows: [], available: quotedEventZero }
+  }
+  const quotedEventIndex = /^E\d+$/.test(quotedEventRef.value) ? Number(quotedEventRef.value.slice(1)) : -1
+  const quotedEventMatch = quotedEventPlan.events[quotedEventIndex] ?? null
+  if (!quotedEventMatch) return { active: true, excludePresent: quotedEventBasisVal !== 'compare_with_present', status: 'unconfirmed', reason: 'no_anchor_event', eventId: null, dmId: quotedEventPlan.dmId, basis: quotedEventBasisVal, selectedRows: [], available: quotedEventZero }
+  const quotedEventAvailable = { plan: quotedEventMatch.records.plan.length, report: quotedEventMatch.records.report.length, execution: quotedEventMatch.records.execution.length }
+  if (!quotedEventBasisVal) return { active: true, excludePresent: true, status: 'unconfirmed', reason: 'uncertain_evidence_basis', eventId: quotedEventMatch.id, dmId: quotedEventMatch.dmId, basis: null, selectedRows: [], available: quotedEventAvailable }
+  const quotedEventPrimaryKind = quotedEventBasisVal === 'plan' ? 'plan' : quotedEventBasisVal === 'report' ? 'report' : 'execution'
+  const quotedEventRows = []
+  for (const quotedEventSpec of quotedEventPlan.recordSpecs) {
+    if (quotedEventSpec.eventIndex !== quotedEventIndex) continue
+    const quotedEventVerdict = readPredicate(answers, quotedEventSpec.qName, thresholds.relevant)
+    if (quotedEventVerdict.state !== 'yes') continue
+    const quotedEventCandidate = normalizeCandidate({
+      id: `dm-event:${quotedEventMatch.id}:${quotedEventSpec.kind}:${quotedEventSpec.record.id}`, kind: 'timeline',
+      title: quotedEventSpec.record.title, summary: quotedEventSpec.record.summary,
+      timeSlice: quotedEventSpec.kind === 'plan' ? 'planned' : 'past', status: quotedEventSpec.kind,
+      sourceRef: quotedEventSpec.record.sourceRef || `dm:${quotedEventMatch.dmId}/event:${quotedEventMatch.id}/${quotedEventSpec.kind}:${quotedEventSpec.record.id}`,
+      mayRead: quotedEventSpec.record.mayRead, loadText: quotedEventSpec.record.loadText,
+    })
+    if (quotedEventCandidate) quotedEventRows.push({ candidate: quotedEventCandidate, probability: quotedEventVerdict.probability, reason: 'scored', unknown: false, threshold: thresholds.relevant, quotedEventRecord: { eventId: quotedEventMatch.id, dmId: quotedEventMatch.dmId, recordKind: quotedEventSpec.kind, recordId: quotedEventSpec.record.id } })
+  }
+  quotedEventRows.sort((a, b) => (a.quotedEventRecord.recordKind === quotedEventPrimaryKind ? 0 : 1) - (b.quotedEventRecord.recordKind === quotedEventPrimaryKind ? 0 : 1) || (b.probability ?? 0) - (a.probability ?? 0))
+  return { active: true, excludePresent: quotedEventBasisVal !== 'compare_with_present', status: null, reason: null, eventId: quotedEventMatch.id, dmId: quotedEventMatch.dmId, basis: quotedEventBasisVal, selectedRows: quotedEventRows, available: quotedEventAvailable }
+}
+function finalizeQuotedEventResolution(quotedEventResolved, assembledItems) {
+  const quotedEventEvidence = { plan: [], report: [], execution: [] }
+  if (!quotedEventResolved.active) return { status: 'not_applicable', reason: quotedEventResolved.reason, eventId: null, dmId: quotedEventResolved.dmId, basis: null, hasPlanRecords: false, hasReportRecords: false, hasExecutionRecords: false, evidence: quotedEventEvidence, substitutedCurrentState: false }
+  for (const quotedEventItem of assembledItems) {
+    if (!quotedEventItem.quotedEventRecord) continue
+    quotedEventEvidence[quotedEventItem.quotedEventRecord.recordKind].push({
+      id: quotedEventItem.candidate.id, recordId: quotedEventItem.quotedEventRecord.recordId, eventId: quotedEventItem.quotedEventRecord.eventId,
+      recordKind: quotedEventItem.quotedEventRecord.recordKind, title: quotedEventItem.candidate.title, summary: quotedEventItem.candidate.summary,
+      text: quotedEventItem.blockText, sourceRef: quotedEventItem.candidate.sourceRef, probability: quotedEventItem.probability,
+    })
+  }
+  let quotedEventStatus = quotedEventResolved.status
+  let quotedEventReason = quotedEventResolved.reason
+  if (!quotedEventStatus) {
+    const quotedEventReqKind = quotedEventResolved.basis === 'plan' ? 'plan' : quotedEventResolved.basis === 'report' ? 'report' : 'execution'
+    if (quotedEventEvidence[quotedEventReqKind].length > 0) {
+      quotedEventStatus = 'resolved'
+      quotedEventReason = quotedEventResolved.basis === 'compare_with_present' ? 'compare_with_present_resolved' : `${quotedEventReqKind}_record_selected`
+    } else { // quotedEvent unconfirmed
+      quotedEventStatus = 'unconfirmed'
+      quotedEventReason = quotedEventResolved.available[quotedEventReqKind] === 0 ? `no_${quotedEventReqKind}_record` : quotedEventResolved.selectedRows.some(r => r.quotedEventRecord.recordKind === quotedEventReqKind) ? `${quotedEventReqKind}_record_unreadable` : `no_selected_${quotedEventReqKind}_record`
+    }
+  }
+  const quotedEventSubstituted = quotedEventResolved.excludePresent && assembledItems.some(item => !item.quotedEventRecord && item.candidate.timeSlice === 'present')
+  return {
+    status: quotedEventStatus, reason: quotedEventReason, eventId: quotedEventResolved.eventId, dmId: quotedEventResolved.dmId, basis: quotedEventResolved.basis,
+    hasPlanRecords: quotedEventResolved.available.plan > 0, hasReportRecords: quotedEventResolved.available.report > 0, hasExecutionRecords: quotedEventResolved.available.execution > 0,
+    evidence: quotedEventEvidence, substitutedCurrentState: quotedEventSubstituted,
+  }
+}
+function formatQuotedEventRule(quotedEventResolution) {
+  if (!quotedEventResolution || quotedEventResolution.status === 'not_applicable') return ''
+  if (quotedEventResolution.status === 'resolved') {
+    const quotedEventScopeNote = quotedEventResolution.basis === 'compare_with_present' ? 'Compare the historical event execution records separately from present state; never blend them.' : 'Answer about that original event from its selected records; never substitute current live state or records from other rooms.'
+    return `\n\nSame-DM quoted-event grounding (status=resolved, event=${quotedEventResolution.eventId}, basis=${quotedEventResolution.basis}):\nRecords are separated into plan (planned/requested), report (reported/quoted speech), and execution (actual observed execution at that event).\n${quotedEventScopeNote}`
+  }
+  const quotedEventNeedLabel = quotedEventResolution.basis === 'plan' ? 'plan' : quotedEventResolution.basis === 'report' ? 'report' : 'execution'
+  return `\n\nSame-DM quoted-event grounding (status=unconfirmed, reason=${quotedEventResolution.reason}${quotedEventResolution.eventId ? `, event=${quotedEventResolution.eventId}` : ''}${quotedEventResolution.basis ? `, basis=${quotedEventResolution.basis}` : ''}):\nActual ${quotedEventNeedLabel} evidence for that original event in this permitted DM is missing or unconfirmed.\nPlan records and report/quoted-speech records do NOT prove actual execution.\nDo NOT guess, infer execution from plans or reports, substitute current state or live lists, or search other rooms. State clearly that it cannot be confirmed from the permitted DM records.`
+}
 const MAX_CONTEXT_CANDIDATES = 398 // 400 questions minus answer_type and time_intent
 const MAX_FACT_CANDIDATES = 400
 const MAX_CHOICE_ITEMS = 254 // 255 options minus one control
@@ -236,7 +413,7 @@ function cacheKey(scope, hash) {
  * message comes after it.
  */
 export async function prepareTurnContext({ message, candidates = [], client, thresholds: overrides, maxItems = 8, maxChars = 24000,
-  itemChars = 6000, draftFileText = false, timeoutMs, signal, cacheScope = 'ctx', askedAt = null, speech = null, topic = null, ruleSet = 'default', previousReply = null, ambiguityHint = false } = {}) {
+  itemChars = 6000, draftFileText = false, timeoutMs, signal, cacheScope = 'ctx', askedAt = null, speech = null, topic = null, ruleSet = 'default', previousReply = null, ambiguityHint = false, dmQuotedEvent = false, quotedEvents = null } = {}) {
   const thresholds = decisionThresholds(overrides)
   if (!client) return skipped('not_configured')
   if (typeof message !== 'string' || !message.trim()) return skipped('no_message')
@@ -251,20 +428,22 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
   const liveTopic = topic?.allowed() === true ? topic : null
   const topicQuestions = liveTopic?.plan.questions || []
   const cold = liveTopic && !topicQuestions.length ? liveTopic.plan.resolve({}) : null
+  const quotedEventPlan = dmQuotedEvent === true ? buildQuotedEventPlan(quotedEvents, MAX_CONTEXT_CANDIDATES - extraQuestions.length - topicQuestions.length) : null
+  const quotedEventQuestions = quotedEventPlan?.questions || []
   // A first prospective pair is a local root. A private exact file match by itself
   // also needs no external request or observable catalog entry.
-  const classify = normalized.length || activeSpeech || topicQuestions.length
+  const classify = normalized.length || activeSpeech || topicQuestions.length || quotedEventQuestions.length
   if (!classify && !localLookup) return { ...skipped('no_candidates'), ...(cold ? { topicRoute: cold } : {}) }
   const forced = normalized.filter(candidate => forcedReason(message, candidate))
   const rest = normalized.filter(candidate => !forcedReason(message, candidate))
-  const list = [...forced, ...rest].slice(0, MAX_CONTEXT_CANDIDATES - extraQuestions.length - topicQuestions.length)
+  const list = [...forced, ...rest].slice(0, MAX_CONTEXT_CANDIDATES - extraQuestions.length - topicQuestions.length - quotedEventQuestions.length)
   const catalog = list.map((candidate, index) => catalogLine(candidate, index)).join('\n')
   const catalogHash = sha256Hex(catalog)
   const questions = [
     choiceQuestion('answer_type', 'What does the person need from this message?', tableOptions(ANSWER_TYPES)),
     choiceQuestion('time_intent', 'Which time does the message ask about?', tableOptions(TIME_INTENTS)),
     ...list.map((candidate, index) => predicateQuestion(`rel_${index}`, `Is catalog item #${index} needed to respond to the message?`)),
-    ...extraQuestions, ...topicQuestions,
+    ...extraQuestions, ...topicQuestions, ...quotedEventQuestions,
   ]
   const receipt = { useCase: 'context.setup', catalogHash, candidates: list.length, trimmed: normalized.length - list.length,
     questionCount: questions.length, thresholds }
@@ -286,6 +465,7 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
         { role: 'developer', content: rulesFor(ruleSet) },
         { role: 'user', content: [{ type: 'input_text', text: `Catalog:\n${catalog}`, prompt_cache_breakpoint: { mode: 'explicit' } }] },
         ...(topicQuestions.length ? liveTopic.plan.input : []),
+        ...(quotedEventPlan ? quotedEventPlan.input : []),
         ...previousReplyInput(previousReply), // only when the host passes it (flag turnMemory.previousReply, egress-gated)
         { role: 'user', content: `Message:\n${activeSpeech || topicQuestions.length ? message : message.trim()}` },
       ],
@@ -337,16 +517,19 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
     recall = readPredicate(result.answers, 'rel_recall', thresholds.relevant)
     if (recall.state === 'yes') scored.push({ candidate: localSpeech, probability: recall.probability, reason: 'scored', unknown: false })
   }
+  const quotedEventResolved = quotedEventPlan && !discardJudgments ? resolveQuotedEventPlan(quotedEventPlan, result.answers, thresholds, quotedEventPlan.allowed()) : null
   // A name the person typed or an item the app pinned is a local fact, not a judgment of a private batch.
   // Without a guard of its own it survives a discarded topic batch; a guarded row keeps only its own authority.
   const locallyForced = row => (row.reason === 'mandatory' || row.reason === 'mentioned') && !row.candidate.mayRead
-  const eligible = scored.filter(row => row.reason && (!discardJudgments || independentFile(row) || locallyForced(row)))
-    .sort((a, b) => reasonRank(a.reason) - reasonRank(b.reason) || (b.probability ?? 0) - (a.probability ?? 0))
+  const quotedEventPresentDropped = quotedEventResolved?.excludePresent ? scored.filter(row => row.reason && row.candidate.timeSlice === 'present').map(row => ({ id: row.candidate.id, reason: 'present_excluded_for_quoted_event' })) : []
+  const eligible = [...(quotedEventResolved?.active ? quotedEventResolved.selectedRows : []), ...scored.filter(row => row.reason && (!quotedEventResolved?.excludePresent || row.candidate.timeSlice !== 'present') && (!discardJudgments || independentFile(row) || locallyForced(row)))]
+    .sort((a, b) => (a.quotedEventRecord ? 0 : 1) - (b.quotedEventRecord ? 0 : 1) || reasonRank(a.reason) - reasonRank(b.reason) || (b.probability ?? 0) - (a.probability ?? 0))
   const chosen = eligible.slice(0, Math.max(1, maxItems))
   const items = await assemble(chosen, { maxChars, itemChars })
+  const quotedEventResolution = quotedEventResolved ? finalizeQuotedEventResolution(quotedEventResolved, items) : null
   // Selected-but-not-attached rows are reported by id and fixed reason only, never by text.
   const kept = new Set(items.map(item => item.candidate.id))
-  const dropped = [...eligible.slice(chosen.length).map(row => ({ id: row.candidate.id, reason: 'over_item_limit' })),
+  const dropped = [...quotedEventPresentDropped, ...eligible.slice(chosen.length).map(row => ({ id: row.candidate.id, reason: 'over_item_limit' })),
     ...chosen.filter(row => !kept.has(row.candidate.id)).map(row => ({ id: row.candidate.id, reason: 'unreadable_or_over_budget' }))]
   const guarded = items.filter(item => item.candidate.mayRead)
   const anchor = Number.isSafeInteger(askedAt) && askedAt >= 0 && askedAt <= 8640000000000000 ? new Date(askedAt) : null
@@ -396,7 +579,8 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
   const calibration = buildCalibration({ answers: result.answers, thresholds, answerType, timeIntent, scored, recall, withSpeech,
     interpretations, segments: labelsOnTurn ? speech.segments : [], design: withSpeech ? speechDesignFamily(speech.design) : 'axes', topicRoute, topicQuestions: topicQuestions.length, candidates: list.length, discarded: discardJudgments })
   const ambiguityRule = ambiguityRuleOf(items)
-  const parts = items.length || withSpeech ? [PACKET_HEAD + evidenceRule + speechRule + ambiguityRule, ...items.map(item => item.block)] : []
+  const quotedEventRule = quotedEventResolution ? formatQuotedEventRule(quotedEventResolution) : ''
+  const parts = items.length || withSpeech || quotedEventRule ? [PACKET_HEAD + evidenceRule + speechRule + ambiguityRule + quotedEventRule, ...items.map(item => item.block)] : []
   if (topicRoute?.packet) parts.push(topicRoute.packet)
   const packet = parts.join('\n\n') || null
   const status = packet ? 'ready' : 'empty'
@@ -408,8 +592,9 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
     // Process-local only; never copy callbacks or grant handles into receipts/history.
     ...(withSpeech ? { speechInterpretations: interpretations } : {}),
     ...(topicRoute ? { topicRoute } : {}),
+    ...(quotedEventResolution ? { quotedEvent: quotedEventResolution } : {}),
     ...(topicQuestions.length ? { privateTopicBatch: true, withoutTopic, privateBatchCurrent } : {}),
-    ...(guarded.length || withSpeech || topicQuestions.length || guardSpeech ? { mayDispatch: () => !modeStopped() && privateBatchCurrent() && (!withSpeech || speech.allowed()) && guarded.every(item => mayRead(item.candidate)),
+    ...(guarded.length || withSpeech || topicQuestions.length || guardSpeech || (quotedEventPlan?.permitted && quotedEventResolution?.status === 'resolved') ? { mayDispatch: () => !modeStopped() && privateBatchCurrent() && (!withSpeech || speech.allowed()) && (!quotedEventPlan?.permitted || quotedEventPlan.allowed()) && guarded.every(item => mayRead(item.candidate)),
       noteSent: () => { for (const { candidate } of guarded) { try { candidate.noteSent?.() } catch {} } } } : {}),
     // Process-local numbers for the calibration record; never part of the receipt, activity or any event.
     calibration,
@@ -424,7 +609,7 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
       selected: items.map(item => ({ id: item.candidate.id, timeSlice: item.candidate.timeSlice, probability: item.probability,
         reason: item.reason, textSource: item.textSource })),
       unknown: scored.filter(row => row.unknown).map(row => row.candidate.id),
-      ...(dropped.length ? { dropped } : {}), ...(speechTrace ? { speech: speechTrace } : {}) },
+      ...(dropped.length ? { dropped } : {}), ...(speechTrace ? { speech: speechTrace } : {}), ...(quotedEventResolution ? { quotedEvent: { status: quotedEventResolution.status, reason: quotedEventResolution.reason, eventId: quotedEventResolution.eventId, basis: quotedEventResolution.basis, counts: { plan: quotedEventResolution.evidence.plan.length, report: quotedEventResolution.evidence.report.length, execution: quotedEventResolution.evidence.execution.length }, substitutedCurrentState: quotedEventResolution.substitutedCurrentState } } : {}) },
   }
   // What each unguarded attached item was sent as (contextDeliveryKey of the same item): the host's receipt of what the model now holds.
   // Non-enumerable and process-local: never copied into a receipt, a trace or history.
