@@ -32,6 +32,7 @@ const D3_CAP_DEFAULT_ON_FLAGS = Object.freeze([
 ]);
 
 const PRIOR_DEFAULT_ON_CAPS = Object.freeze([
+  { wave: 'E7A', flag: 'EGDESK_DESK_AUTOSAVE_413_NOTICE', cap: 'deskAutosaveNotice' },
   { wave: 'PERFE', flag: 'EGDESK_PERF_ZOOM_COMPOSITE', cap: 'perfZoomComposite' },
   { wave: 'PERFF', flag: 'EGDESK_PERF_CAMERA_BATCH', cap: 'perfCameraBatch' },
   { wave: 'PERFG', flag: 'EGDESK_PERF_DRAWER_REUSE', cap: 'perfDrawerReuse' },
@@ -55,7 +56,6 @@ const MUST_STAY_DEFAULT_OFF_CAPS = Object.freeze([
   { wave: 'W18', flag: 'EGDESK_ACCENT_ROLE_DISCIPLINE', cap: 'accentRoleDiscipline' },
   { wave: 'W8B', flag: 'EGDESK_ZOOM_RAIL_CARD_CLEARANCE', cap: 'zoomRailCardClearance' },
   { wave: 'W10B', flag: 'EGDESK_MEMBRAIN_FACT_SPLIT', cap: 'membrainFactSplit' },
-  { wave: 'E7A', flag: 'EGDESK_DESK_AUTOSAVE_413_NOTICE', cap: 'deskAutosaveNotice' },
   { wave: 'E7B', flag: 'EGDESK_PERF_BOARD_SCALE', cap: 'perfBoardScale' },
   { wave: 'E5B', flag: 'EGDESK_PERF_ASYNC_STARTUP_PROBE', cap: 'perfAsyncStartupProbe' },
 ]);

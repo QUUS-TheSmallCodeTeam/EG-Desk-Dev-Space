@@ -450,12 +450,75 @@ test('Rollback compatibility with actual previous main (e0311904) via git show: 
   assert.doesNotMatch(prevStoreSrc, /hydrateCompactedDeskSnapshot/);
 }));
 
+test('Default-on (Z-C2): EGDESK_DESK_AUTOSAVE_413_NOTICE defaults ON when unset and opts out for off/0/false/no/disabled (case-insensitive, trimmed)', async t => {
+  const bridge = readApp(FILES.bridge);
+  const helperDecl = bridge.match(/^const isDefaultOnFlag = .+$/m)?.[0];
+  assert.ok(helperDecl, 'codex-bridge-server.mjs must define isDefaultOnFlag');
+  const capLine = bridge
+    .split('\n')
+    .map(l => l.trim())
+    .find(l => l.startsWith('...(') && l.includes(`process.env.${FLAG}`) && l.includes('{ deskAutosaveNotice: true }'));
+  assert.ok(capLine, `capability line for ${FLAG} -> deskAutosaveNotice must exist`);
+  const evalCap = env => new Function('process', `${helperDecl}; return { ${capLine.replace(/,$/, '')} };`)({ env });
+
+  for (const onVal of [undefined, '', 'on', '1', 'true', 'ON', 'yes']) {
+    const env = onVal === undefined ? {} : { [FLAG]: onVal };
+    assert.deepEqual(evalCap(env), { deskAutosaveNotice: true }, `${FLAG}=${String(onVal)} must enable deskAutosaveNotice`);
+  }
+  const offValues = ['off', '0', 'false', 'no', 'disabled', 'OFF', 'False', 'NO', 'DISABLED', ' off ', ' 0 ', ' false ', ' no ', ' disabled ', '\tDisabled\n'];
+  for (const offVal of offValues) {
+    assert.deepEqual(evalCap({ [FLAG]: offVal }), {}, `${FLAG}=${JSON.stringify(offVal)} must omit deskAutosaveNotice`);
+  }
+
+  // Runtime end-to-end check with real DeskStore: default unset env enables 413 re-alert & unchanged skip
+  const snap10 = buildSyntheticDeskSnapshot(10);
+  const snap150 = buildSyntheticDeskSnapshot(150);
+  {
+    const harness = createRealBridgeHarness(t);
+    const notices = [];
+    const sync = RecoveryState.createDeskStoreSync({
+      request: harness.request,
+      onNotice: msg => notices.push(msg),
+    });
+    await sync.observeBridge({ deskStorageReady: true, capabilities: evalCap({}) });
+    await sync.saveDesk(snap10, { reason: 'autosave' });
+    const r1 = await sync.saveDesk(snap150, { reason: 'autosave' });
+    assert.equal(r1.error, 'BODY_TOO_LARGE');
+    assert.equal(notices.length, 1);
+    const rSkip = await sync.saveDesk(snap150, { reason: 'autosave' });
+    assert.equal(rSkip.skipped, 'too-large-unchanged');
+    const rExplicit = await sync.saveDesk(snap150, { reason: 'explicit' });
+    assert.equal(rExplicit.error, 'BODY_TOO_LARGE');
+    assert.equal(notices.length, 2, 'default unset env must re-alert on explicit 413');
+  }
+
+  // Runtime end-to-end check: explicit opt-out values restore off-path suppression
+  for (const offVal of ['off', '0', 'false', 'no', 'disabled', ' No ', ' DISABLED ']) {
+    const harness = createRealBridgeHarness(t);
+    const notices = [];
+    const sync = RecoveryState.createDeskStoreSync({
+      request: harness.request,
+      onNotice: msg => notices.push(msg),
+    });
+    await sync.observeBridge({ deskStorageReady: true, capabilities: evalCap({ [FLAG]: offVal }) });
+    await sync.saveDesk(snap10, { reason: 'autosave' });
+    const r1 = await sync.saveDesk(snap150, { reason: 'autosave' });
+    assert.equal(r1.error, 'BODY_TOO_LARGE');
+    assert.equal(notices.length, 1);
+    const r2 = await sync.saveDesk(snap150, { reason: 'explicit' });
+    assert.equal(r2.error, 'BODY_TOO_LARGE');
+    assert.equal(notices.length, 1, `${FLAG}=${JSON.stringify(offVal)} must suppress subsequent 413 notices`);
+    const r3 = await sync.saveDesk(snap150, { reason: 'autosave' });
+    assert.notEqual(r3.skipped, 'too-large-unchanged', `${FLAG}=${JSON.stringify(offVal)} must not skip autosave as too-large-unchanged`);
+  }
+});
+
 test('Static invariants: BRIDGE_COMPOSITION, bridge capability spread, V9 hook scope, onCodexChange first line, MAX_DESK_STATE_BYTES unchanged, zero new user strings', () => {
   assert.equal(MAX_DESK_STATE_BYTES, 4 * 1024 * 1024);
   assert.equal(BRIDGE_COMPOSITION.notReproduced.flags.filter(f => f === FLAG).length, 1);
 
   const bridge = readApp(FILES.bridge);
-  assert.match(bridge, /\.\.\.\(process\.env\.EGDESK_DESK_AUTOSAVE_413_NOTICE === 'on' \? \{ deskAutosaveNotice: true \} : \{\}\),/);
+  assert.match(bridge, /\.\.\.\(isDefaultOnFlag\(process\.env\.EGDESK_DESK_AUTOSAVE_413_NOTICE\) \? \{ deskAutosaveNotice: true \} : \{\}\),/);
 
   const surface = readApp(SURFACE_REL);
   assert.deepEqual(scopeProblems(surface).problems, []);
