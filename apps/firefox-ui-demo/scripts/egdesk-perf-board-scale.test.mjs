@@ -29,7 +29,7 @@ const REPO_ROOT = path.resolve(APP_DIR, '../..');
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
 
 export const BASE_COMMIT = '15a033e0';
-export const CANDIDATE_COMMIT = '4585bb15';
+export const CANDIDATE_COMMIT = '1709cd31';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8');
 const RAW_GRAPH = JSON.parse(readApp('overlay/resources/ontology/graph.json'));
