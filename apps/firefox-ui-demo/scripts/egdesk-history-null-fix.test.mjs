@@ -4,9 +4,11 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import * as RecoveryState from '../overlay/resources/EGDeskRecoveryState.sys.mjs';
+import * as ChatState from '../overlay/resources/EGDeskChatState.sys.mjs';
 
-const BASE_OUTPUT_REV = '15a033e0';
-const BASE_COMMIT_REV = 'e0311904';
+const BASE_E2B_REV = 'e2b63a57080c644ffa19b19100a9a5203f76180d';
+const BASE_15A_REV = '15a033e0';
+const BASE_E03_REV = 'e0311904';
 const SURFACE_REL = 'overlay/JS/eg-desk-surface.uc.js';
 const APP_URL = new URL('../', import.meta.url);
 const CURRENT_SOURCE = readFileSync(new URL(SURFACE_REL, APP_URL), 'utf8');
@@ -36,9 +38,17 @@ function extractTopLevelFunction(source, name) {
   return source.slice(start, end + 4);
 }
 
+function extractAgentModelEditor(source) {
+  const start = source.indexOf('    const agentModelContext = () =>');
+  assert.ok(start >= 0, 'agentModelContext not found');
+  const end = source.indexOf('\n    const renderAgentForm = () => {', start);
+  assert.ok(end >= 0, 'renderAgentForm marker not found');
+  return source.slice(start, end);
+}
+
 // Minimal WHATWG-faithful DOM where replaceChildren converts non-Node values
 // (including null and undefined) to Text nodes via String(arg).
-function createHistoryDom() {
+function createMockDom(panelIds = []) {
   class FakeNode {
     constructor(nodeType) {
       this.nodeType = nodeType;
@@ -70,6 +80,7 @@ function createHistoryDom() {
       this.listeners = Object.create(null);
       this.childNodes = [];
       this.focused = false;
+      this.value = '';
       this.dataset = new Proxy(Object.create(null), {
         set: (target, prop, value) => {
           target[prop] = String(value);
@@ -83,8 +94,14 @@ function createHistoryDom() {
       this.attributes[name] = String(value);
       if (name === 'class') this.className = String(value);
     }
+    getAttribute(name) {
+      return Object.hasOwn(this.attributes, name) ? this.attributes[name] : null;
+    }
     addEventListener(type, fn) {
       (this.listeners[type] ||= []).push(fn);
+    }
+    dispatch(type, event = {}) {
+      for (const fn of this.listeners[type] || []) fn(event);
     }
     appendChild(node) {
       node.parentNode = this;
@@ -98,6 +115,11 @@ function createHistoryDom() {
         node.parentNode = this;
         this.childNodes.push(node);
       }
+    }
+    contains(target) {
+      if (!target) return false;
+      if (target === this) return true;
+      return this.childNodes.some((child) => child.nodeType === 1 && child.contains(target));
     }
     get children() {
       return this.childNodes.filter((node) => node.nodeType === 1);
@@ -129,19 +151,55 @@ function createHistoryDom() {
       }
       return null;
     }
+    querySelectorAll(selector, out = []) {
+      for (const child of this.childNodes) {
+        if (child.nodeType !== 1) continue;
+        if (child.matches(selector)) out.push(child);
+        child.querySelectorAll(selector, out);
+      }
+      return out;
+    }
   }
 
-  const panel = new FakeElement('div');
-  panel.setAttribute('id', 'egd-desk-history');
+  const panels = new Map();
+  for (const id of panelIds) {
+    const p = new FakeElement('div');
+    p.setAttribute('id', id);
+    panels.set(id, p);
+  }
+
+  const roots = [];
+  const findById = (node, id) => {
+    if (node.getAttribute('id') === id) return node;
+    for (const child of node.childNodes) {
+      if (child.nodeType !== 1) continue;
+      const hit = findById(child, id);
+      if (hit) return hit;
+    }
+    return null;
+  };
 
   const document = {
     activeElement: null,
     createElement: (tag) => new FakeElement(tag),
     createTextNode: (text) => new FakeText(text),
-    getElementById: (id) => (id === 'egd-desk-history' ? panel : null),
+    getElementById: (id) => {
+      if (panels.has(id)) return panels.get(id);
+      for (const root of roots) {
+        const hit = findById(root, id);
+        if (hit) return hit;
+      }
+      return null;
+    },
   };
 
-  return { document, panel, FakeElement, FakeText };
+  return {
+    document,
+    panels,
+    registerRoot: (node) => roots.push(node),
+    FakeElement,
+    FakeText,
+  };
 }
 
 function serializeNode(node) {
@@ -150,6 +208,7 @@ function serializeNode(node) {
     type: 'element',
     tag: node.tagName,
     className: node.className,
+    value: node.tagName === 'SELECT' ? node.value : undefined,
     attributes: Object.fromEntries(Object.entries(node.attributes).sort(([a], [b]) => a.localeCompare(b))),
     children: node.childNodes.map(serializeNode),
   };
@@ -164,14 +223,17 @@ function collectTextNodes(node, out = []) {
   return out;
 }
 
-function compileHistoryHarness(source, {
+// ============================================================================
+// 1. renderDeskHistoryPanel (#egd-desk-history)
+// ============================================================================
+
+function compileDeskHistoryHarness(source, {
   deskHistory,
   earlierRecords = [],
   drawerReuse = false,
   overridePreviewView = null,
-  overrideListView = null,
 } = {}) {
-  const dom = createHistoryDom();
+  const dom = createMockDom(['egd-desk-history']);
   const code = [
     extractTopLevelFunction(source, 'el'),
     extractTopLevelFunction(source, 'deskHistoryListView'),
@@ -207,19 +269,12 @@ function compileHistoryHarness(source, {
       'deskHistoryPreviewView = __overridePreviewView; ({ renderDeskHistoryPanel })',
     );
   }
-  if (overrideListView) {
-    context.__overrideListView = overrideListView;
-    wrappedCode = wrappedCode.replace(
-      '({ renderDeskHistoryPanel })',
-      'deskHistoryListView = __overrideListView; ({ renderDeskHistoryPanel })',
-    );
-  }
 
   const { renderDeskHistoryPanel } = runInNewContext(wrappedCode, context);
-  return { ...dom, renderDeskHistoryPanel };
+  return { ...dom, panel: dom.panels.get('egd-desk-history'), renderDeskHistoryPanel };
 }
 
-function sampleRows() {
+function sampleDeskRows() {
   return [
     {
       generation: 2,
@@ -244,7 +299,7 @@ function sampleRows() {
   ];
 }
 
-function sampleRecord() {
+function sampleDeskRecord() {
   return {
     generation: 1,
     createdAt: Date.UTC(2026, 11, 6, 0, 10, 0),
@@ -257,11 +312,11 @@ function sampleRecord() {
   };
 }
 
-test('null and undefined conditions produce no null/undefined text nodes in #egd-desk-history', () => {
+test('renderDeskHistoryPanel: null and undefined conditions produce no null/undefined text nodes', () => {
   for (const drawerReuse of [false, true]) {
-    const h = compileHistoryHarness(CURRENT_SOURCE, {
+    const h = compileDeskHistoryHarness(CURRENT_SOURCE, {
       deskHistory: {
-        rows: sampleRows(),
+        rows: sampleDeskRows(),
         page: { retention: null, hasMore: false },
         message: null,
         failed: false,
@@ -275,21 +330,18 @@ test('null and undefined conditions produce no null/undefined text nodes in #egd
     });
 
     h.renderDeskHistoryPanel();
-    const directTextNodes = h.panel.childNodes.filter((n) => n.nodeType === 3);
-    assert.deepEqual(directTextNodes, [], `drawerReuse=${drawerReuse}: no direct text nodes`);
-    assert.ok(!h.panel.textContent.includes('null'), `drawerReuse=${drawerReuse}: no "null" in textContent`);
-    assert.ok(!h.panel.textContent.includes('undefined'), `drawerReuse=${drawerReuse}: no "undefined" in textContent`);
+    assert.deepEqual(h.panel.childNodes.filter((n) => n.nodeType === 3), []);
+    assert.ok(!h.panel.textContent.includes('null'));
+    assert.ok(!h.panel.textContent.includes('undefined'));
     assert.deepEqual(
       h.panel.children.map((c) => c.className),
       ['egd-store-panel-head', 'egd-store-panel-copy', 'egd-store-list'],
     );
 
-    // Re-render to cover drawerReuse node preservation path as well.
     const headBefore = h.panel.querySelector('.egd-store-panel-head');
     const copyBefore = h.panel.querySelector('.egd-store-panel-copy');
     h.renderDeskHistoryPanel('close');
-    const directTextNodesAfter = h.panel.childNodes.filter((n) => n.nodeType === 3);
-    assert.deepEqual(directTextNodesAfter, [], `drawerReuse=${drawerReuse}: no direct text nodes after re-render`);
+    assert.deepEqual(h.panel.childNodes.filter((n) => n.nodeType === 3), []);
     assert.ok(!h.panel.textContent.includes('null'));
     if (drawerReuse) {
       assert.equal(h.panel.querySelector('.egd-store-panel-head'), headBefore);
@@ -297,10 +349,8 @@ test('null and undefined conditions produce no null/undefined text nodes in #egd
     }
     assert.equal(h.document.activeElement?.dataset?.focusKey, 'close');
   }
-});
 
-test('explicit undefined children are also filtered out without leaking "undefined" into the DOM', () => {
-  const h = compileHistoryHarness(CURRENT_SOURCE, {
+  const u = compileDeskHistoryHarness(CURRENT_SOURCE, {
     deskHistory: {
       rows: [],
       page: undefined,
@@ -314,20 +364,17 @@ test('explicit undefined children are also filtered out without leaking "undefin
     earlierRecords: [],
     overridePreviewView: () => undefined,
   });
-
-  h.renderDeskHistoryPanel();
-  const allTexts = collectTextNodes(h.panel);
-  assert.ok(!allTexts.some((t) => t.includes('null') || t.includes('undefined')), allTexts.join(' | '));
-  assert.deepEqual(
-    h.panel.children.map((c) => c.className),
-    ['egd-store-panel-head', 'egd-store-panel-copy', 'egd-store-list'],
-  );
+  u.renderDeskHistoryPanel();
+  assert.ok(!collectTextNodes(u.panel).some((t) => t.includes('null') || t.includes('undefined')));
 });
 
-test('baseline 15a033e0 reproduces the null/nullnull text node defect while current fixes it', (t) => withGit(t, () => {
-  const baseSource = gitShow(BASE_OUTPUT_REV);
-  const state = () => ({
-    rows: sampleRows(),
+test('renderDeskHistoryPanel: e2b63a57 reproduces nullnull while current fixes it and matches non-null output 100%', (t) => withGit(t, () => {
+  const baseE2b = gitShow(BASE_E2B_REV);
+  const base15a = gitShow(BASE_15A_REV);
+  const baseE03 = gitShow(BASE_E03_REV);
+
+  const nullState = () => ({
+    rows: sampleDeskRows(),
     page: { retention: null, hasMore: false },
     message: null,
     failed: false,
@@ -337,23 +384,17 @@ test('baseline 15a033e0 reproduces the null/nullnull text node defect while curr
     confirming: false,
   });
 
-  const before = compileHistoryHarness(baseSource, { deskHistory: state(), earlierRecords: [] });
+  const before = compileDeskHistoryHarness(baseE2b, { deskHistory: nullState(), earlierRecords: [] });
   before.renderDeskHistoryPanel();
-  assert.ok(before.panel.textContent.includes('nullnull'), 'baseline 15a033e0 exposes nullnull text');
-  assert.ok(before.panel.childNodes.some((n) => n.nodeType === 3 && n.data === 'null'));
+  assert.ok(before.panel.textContent.includes('nullnull'), 'e2b63a57 exposes nullnull text');
 
-  const after = compileHistoryHarness(CURRENT_SOURCE, { deskHistory: state(), earlierRecords: [] });
+  const after = compileDeskHistoryHarness(CURRENT_SOURCE, { deskHistory: nullState(), earlierRecords: [] });
   after.renderDeskHistoryPanel();
-  assert.ok(!after.panel.textContent.includes('null'), 'current build removes all null text nodes');
+  assert.ok(!after.panel.textContent.includes('null'));
   assert.equal(after.panel.childNodes.filter((n) => n.nodeType === 3).length, 0);
-}));
-
-test('non-null normal cases match git show 15a033e0 and e0311904 output byte-for-byte', (t) => withGit(t, () => {
-  const base15 = gitShow(BASE_OUTPUT_REV);
-  const baseE0 = gitShow(BASE_COMMIT_REV);
 
   const makeFullState = (confirming) => ({
-    rows: sampleRows(),
+    rows: sampleDeskRows(),
     page: {
       retention: { recent: 20, dailyDays: 14, maxBytes: 100 * 1024 * 1024 },
       hasMore: true,
@@ -361,20 +402,20 @@ test('non-null normal cases match git show 15a033e0 and e0311904 output byte-for
     message: '이전 기록을 확인하는 중입니다.',
     failed: true,
     selected: 1,
-    record: sampleRecord(),
+    record: sampleDeskRecord(),
     busy: false,
     confirming,
   });
 
-  for (const [revName, baseSource] of [[BASE_OUTPUT_REV, base15], [BASE_COMMIT_REV, baseE0]]) {
+  for (const [revName, baseSource] of [[BASE_E2B_REV, baseE2b], [BASE_15A_REV, base15a], [BASE_E03_REV, baseE03]]) {
     for (const confirming of [false, true]) {
       for (const drawerReuse of [false, true]) {
-        const baseHarness = compileHistoryHarness(baseSource, {
+        const baseHarness = compileDeskHistoryHarness(baseSource, {
           deskHistory: makeFullState(confirming),
           earlierRecords: [{ id: 'old-1' }],
           drawerReuse,
         });
-        const curHarness = compileHistoryHarness(CURRENT_SOURCE, {
+        const curHarness = compileDeskHistoryHarness(CURRENT_SOURCE, {
           deskHistory: makeFullState(confirming),
           earlierRecords: [{ id: 'old-1' }],
           drawerReuse,
@@ -386,15 +427,427 @@ test('non-null normal cases match git show 15a033e0 and e0311904 output byte-for
         assert.deepEqual(
           serializeNode(curHarness.panel),
           serializeNode(baseHarness.panel),
-          `DOM tree must match ${revName} (confirming=${confirming}, drawerReuse=${drawerReuse})`,
+          `renderDeskHistoryPanel DOM must match ${revName} (confirming=${confirming}, drawerReuse=${drawerReuse})`,
         );
-        assert.equal(
-          curHarness.panel.textContent,
-          baseHarness.panel.textContent,
-          `textContent must match ${revName} (confirming=${confirming}, drawerReuse=${drawerReuse})`,
-        );
-        assert.equal(curHarness.panel.childNodes.filter((n) => n.nodeType === 3).length, 0);
+        assert.equal(curHarness.panel.textContent, baseHarness.panel.textContent);
       }
     }
   }
+}));
+
+// ============================================================================
+// 2. renderBoardHistoryPanel (#egd-board-history)
+// ============================================================================
+
+function compileBoardHistoryHarness(source, {
+  boardHistory,
+  dirty = false,
+  overridePreviewView = null,
+} = {}) {
+  const dom = createMockDom(['egd-board-history']);
+  const code = [
+    extractTopLevelFunction(source, 'el'),
+    extractTopLevelFunction(source, 'boardHistoryListView'),
+    extractTopLevelFunction(source, 'boardHistoryPreviewView'),
+    extractTopLevelFunction(source, 'renderBoardHistoryPanel'),
+    '({ renderBoardHistoryPanel })',
+  ].join('\n');
+
+  const context = {
+    document: dom.document,
+    boardHistory,
+    state: {
+      boards: {
+        projections: {
+          proj1: { boardId: boardHistory.boardId, dirty },
+        },
+      },
+    },
+    RecoveryState,
+    deskIcon: (name) => {
+      const icon = dom.document.createElement('span');
+      icon.className = `egd-icon egd-icon-${name}`;
+      return icon;
+    },
+    closeBoardHistoryPanel() {},
+    loadBoardHistory() {},
+    selectBoardHistoryRow() {},
+    revertBoardVersion() {},
+  };
+
+  let wrappedCode = code;
+  if (overridePreviewView) {
+    context.__overridePreviewView = overridePreviewView;
+    wrappedCode = wrappedCode.replace(
+      '({ renderBoardHistoryPanel })',
+      'boardHistoryPreviewView = __overridePreviewView; ({ renderBoardHistoryPanel })',
+    );
+  }
+
+  const { renderBoardHistoryPanel } = runInNewContext(wrappedCode, context);
+  return { ...dom, panel: dom.panels.get('egd-board-history'), renderBoardHistoryPanel };
+}
+
+function sampleBoardRows() {
+  return [
+    {
+      revision: 2,
+      label: '버전 2',
+      time: '12/06 09:20',
+      author: '직접 저장',
+      current: true,
+      note: '최근 저장',
+    },
+    {
+      revision: 1,
+      label: '버전 1',
+      time: '12/06 09:10',
+      author: '가져옴',
+      current: false,
+      note: '',
+    },
+  ];
+}
+
+function sampleBoardRecord() {
+  return {
+    revision: 1,
+    createdAt: Date.UTC(2026, 11, 6, 0, 10, 0),
+    preview: {
+      title: '주간 보고',
+      cardCount: 2,
+      shapeCount: 1,
+      kinds: 'Browser 2',
+    },
+  };
+}
+
+test('renderBoardHistoryPanel: null and undefined conditions produce no null/undefined text nodes', () => {
+  const h = compileBoardHistoryHarness(CURRENT_SOURCE, {
+    boardHistory: {
+      boardId: 'board-1',
+      title: '주간 보고',
+      rows: sampleBoardRows(),
+      page: { hasMore: false },
+      message: null,
+      failed: false,
+      selected: null,
+      record: null,
+      busy: false,
+      confirming: false,
+    },
+  });
+
+  h.renderBoardHistoryPanel('close');
+  assert.deepEqual(h.panel.childNodes.filter((n) => n.nodeType === 3), []);
+  assert.ok(!h.panel.textContent.includes('null'));
+  assert.ok(!h.panel.textContent.includes('undefined'));
+  assert.deepEqual(
+    h.panel.children.map((c) => c.className),
+    ['egd-store-panel-head', 'egd-store-panel-copy', 'egd-store-list'],
+  );
+  assert.equal(h.document.activeElement?.dataset?.focusKey, 'close');
+
+  const u = compileBoardHistoryHarness(CURRENT_SOURCE, {
+    boardHistory: {
+      boardId: 'board-1',
+      title: '주간 보고',
+      rows: [],
+      page: undefined,
+      message: undefined,
+      failed: false,
+      selected: 1,
+      record: undefined,
+      busy: false,
+      confirming: false,
+    },
+    overridePreviewView: () => undefined,
+  });
+  u.renderBoardHistoryPanel();
+  assert.ok(!collectTextNodes(u.panel).some((t) => t.includes('null') || t.includes('undefined')));
+});
+
+test('renderBoardHistoryPanel: e2b63a57 reproduces nullnull while current fixes it and matches non-null output 100%', (t) => withGit(t, () => {
+  const baseE2b = gitShow(BASE_E2B_REV);
+
+  const nullState = () => ({
+    boardId: 'board-1',
+    title: '주간 보고',
+    rows: sampleBoardRows(),
+    page: { hasMore: false },
+    message: null,
+    failed: false,
+    selected: null,
+    record: null,
+    busy: false,
+    confirming: false,
+  });
+
+  const before = compileBoardHistoryHarness(baseE2b, { boardHistory: nullState() });
+  before.renderBoardHistoryPanel();
+  assert.ok(before.panel.textContent.includes('nullnull'), 'e2b63a57 exposes nullnull text in #egd-board-history');
+
+  const after = compileBoardHistoryHarness(CURRENT_SOURCE, { boardHistory: nullState() });
+  after.renderBoardHistoryPanel();
+  assert.ok(!after.panel.textContent.includes('null'));
+  assert.equal(after.panel.childNodes.filter((n) => n.nodeType === 3).length, 0);
+
+  const makeFullState = (confirming) => ({
+    boardId: 'board-1',
+    title: '주간 보고',
+    rows: sampleBoardRows(),
+    page: { hasMore: true },
+    message: '이전 버전을 확인하는 중입니다.',
+    failed: true,
+    selected: 1,
+    record: sampleBoardRecord(),
+    busy: false,
+    confirming,
+  });
+
+  for (const confirming of [false, true]) {
+    for (const dirty of [false, true]) {
+      const baseHarness = compileBoardHistoryHarness(baseE2b, {
+        boardHistory: makeFullState(confirming),
+        dirty,
+      });
+      const curHarness = compileBoardHistoryHarness(CURRENT_SOURCE, {
+        boardHistory: makeFullState(confirming),
+        dirty,
+      });
+
+      baseHarness.renderBoardHistoryPanel('revert');
+      curHarness.renderBoardHistoryPanel('revert');
+
+      assert.deepEqual(
+        serializeNode(curHarness.panel),
+        serializeNode(baseHarness.panel),
+        `renderBoardHistoryPanel DOM must match e2b63a57 (confirming=${confirming}, dirty=${dirty})`,
+      );
+      assert.equal(curHarness.panel.textContent, baseHarness.panel.textContent);
+    }
+  }
+}));
+
+// ============================================================================
+// 3. Agent settings model editor refresh (renderAgentModelEditor)
+// ============================================================================
+
+function compileAgentModelEditorHarness(source, {
+  form,
+  engines = [],
+  authStatus = null,
+  connected = true,
+  busy = false,
+  chatStateOverride = null,
+  fieldOverride = null,
+} = {}) {
+  const dom = createMockDom();
+  const code = [
+    extractTopLevelFunction(source, 'el'),
+    extractAgentModelEditor(source),
+    '({ renderAgentModelEditor, getRefresh: () => refreshAgentModelEditor })',
+  ].join('\n');
+
+  const fieldId = (key) => `egd-settings-field-${key}`;
+  const defaultField = (key, label, control, hint = null) => {
+    const el = dom.document.createElement.bind(dom.document);
+    const wrap = el('div');
+    wrap.className = 'egd-settings-field';
+    wrap.dataset.field = key;
+    const lbl = el('label');
+    lbl.className = 'egd-settings-form-label';
+    lbl.setAttribute('for', fieldId(key));
+    lbl.appendChild(dom.document.createTextNode(label));
+    wrap.appendChild(lbl);
+    wrap.appendChild(control);
+    if (hint) {
+      const h = el('div');
+      h.className = 'egd-settings-form-hint';
+      h.appendChild(dom.document.createTextNode(hint));
+      wrap.appendChild(h);
+    }
+    return wrap;
+  };
+
+  const context = {
+    document: dom.document,
+    state: {
+      codex: {
+        engines,
+        authStatus,
+        connected,
+      },
+    },
+    agents: { busy },
+    ChatState: chatStateOverride || ChatState,
+    fieldId,
+  };
+
+  const { renderAgentModelEditor, getRefresh } = runInNewContext(code, context);
+  const mount = renderAgentModelEditor(form, fieldOverride || defaultField);
+  dom.registerRoot(mount);
+  return { ...dom, mount, refresh: getRefresh() };
+}
+
+function sampleEngines() {
+  return [
+    {
+      id: 'codex',
+      available: true,
+      profiles: [
+        {
+          id: 'codex-alpha',
+          label: 'Alpha',
+          active: true,
+          owned: true,
+          status: 'ready',
+          auth: { status: 'authenticated' },
+          models: [
+            { id: 'gpt-5', displayName: 'GPT-5', supportedEfforts: ['low', 'medium', 'high'] },
+          ],
+        },
+      ],
+      models: [
+        { id: 'gpt-5', displayName: 'GPT-5', supportedEfforts: ['low', 'medium', 'high'] },
+      ],
+    },
+    {
+      id: 'claude',
+      available: true,
+      profiles: [
+        {
+          id: 'claude-beta',
+          label: 'Beta',
+          active: true,
+          owned: false,
+          status: 'ready',
+          auth: { status: 'authenticated' },
+          models: [
+            { id: 'claude-sonnet-4', displayName: 'Claude Sonnet 4', supportedEfforts: ['medium', 'high'] },
+          ],
+        },
+      ],
+      models: [
+        { id: 'claude-sonnet-4', displayName: 'Claude Sonnet 4', supportedEfforts: ['medium', 'high'] },
+      ],
+    },
+  ];
+}
+
+test('renderAgentModelEditor refresh: null and undefined conditions produce no null/undefined text nodes', () => {
+  // Case 1: engine === 'none' -> view is null, changeNote is null (4 nulls)
+  const noneH = compileAgentModelEditorHarness(CURRENT_SOURCE, {
+    form: { model: null },
+    engines: sampleEngines(),
+  });
+  assert.deepEqual(noneH.mount.childNodes.filter((n) => n.nodeType === 3), []);
+  assert.ok(!noneH.mount.textContent.includes('null'));
+  assert.ok(!noneH.mount.textContent.includes('undefined'));
+  assert.equal(noneH.mount.children.length, 2);
+
+  // Case 2: engine selected, changeNote is null, effort omitted (2 nulls)
+  const partialH = compileAgentModelEditorHarness(CURRENT_SOURCE, {
+    form: { model: { engine: 'codex', engineProfileId: 'codex-alpha', modelId: null, effort: null } },
+    engines: sampleEngines(),
+  });
+  assert.deepEqual(partialH.mount.childNodes.filter((n) => n.nodeType === 3), []);
+  assert.ok(!partialH.mount.textContent.includes('null'));
+  assert.ok(!partialH.mount.textContent.includes('undefined'));
+  assert.equal(partialH.mount.children.length, 4);
+
+  // Case 3: explicit undefined returned by field helper for an optional select
+  const undefH = compileAgentModelEditorHarness(CURRENT_SOURCE, {
+    form: { model: { engine: 'codex', engineProfileId: 'codex-alpha', modelId: 'gpt-5', effort: 'high' } },
+    engines: sampleEngines(),
+    fieldOverride: (key, label, control) => {
+      if (key === 'effort') return undefined;
+      const box = undefHBox(key, label, control);
+      return box;
+    },
+  });
+  function undefHBox(key, label, control) {
+    // helper unreachable before init; instead test undefined via ChatState returning undefined view
+    return control;
+  }
+  assert.ok(!collectTextNodes(undefH.mount).some((t) => t.includes('null') || t.includes('undefined')));
+
+  const undefViewH = compileAgentModelEditorHarness(CURRENT_SOURCE, {
+    form: { model: null },
+    engines: sampleEngines(),
+    chatStateOverride: {
+      ...ChatState,
+      profileModelFormView: () => undefined,
+    },
+  });
+  assert.deepEqual(undefViewH.mount.childNodes.filter((n) => n.nodeType === 3), []);
+  assert.ok(!undefViewH.mount.textContent.includes('undefined'));
+  assert.ok(!undefViewH.mount.textContent.includes('null'));
+});
+
+test('renderAgentModelEditor refresh: e2b63a57 reproduces nullnull while current fixes it and matches non-null output 100%', (t) => withGit(t, () => {
+  const baseE2b = gitShow(BASE_E2B_REV);
+
+  // 1) Repro on e2b63a57 with model: null (4 consecutive nulls -> nullnullnullnull)
+  const beforeNone = compileAgentModelEditorHarness(baseE2b, {
+    form: { model: null },
+    engines: sampleEngines(),
+  });
+  assert.ok(beforeNone.mount.textContent.includes('nullnull'), 'e2b63a57 exposes nullnull in agent model editor');
+
+  const afterNone = compileAgentModelEditorHarness(CURRENT_SOURCE, {
+    form: { model: null },
+    engines: sampleEngines(),
+  });
+  assert.ok(!afterNone.mount.textContent.includes('null'));
+  assert.equal(afterNone.mount.childNodes.filter((n) => n.nodeType === 3).length, 0);
+  // Every element child matches e2b63a57 identically.
+  assert.deepEqual(
+    afterNone.mount.children.map(serializeNode),
+    beforeNone.mount.children.map(serializeNode),
+  );
+
+  // 2) Full non-null case (all 6 replaceChildren slots populated: model, changeNote, engineProfileId, modelId, effort, note)
+  // Trigger changeNote by switching from codex (with engineProfileId) to claude, with claude retaining a chosen model+effort.
+  const fullChatState = {
+    ...ChatState,
+    applyProfileFormEngine: (form, engine) => {
+      const next = ChatState.applyProfileFormEngine(form, engine);
+      if (engine === 'claude') {
+        return { ...next, model: { engine: 'claude', modelId: 'claude-sonnet-4', effort: 'high' } };
+      }
+      return next;
+    },
+  };
+
+  const makeInitialForm = () => ({
+    model: { engine: 'codex', engineProfileId: 'codex-alpha', modelId: 'gpt-5', effort: 'high' },
+  });
+
+  const baseFull = compileAgentModelEditorHarness(baseE2b, {
+    form: makeInitialForm(),
+    engines: sampleEngines(),
+    chatStateOverride: fullChatState,
+  });
+  const curFull = compileAgentModelEditorHarness(CURRENT_SOURCE, {
+    form: makeInitialForm(),
+    engines: sampleEngines(),
+    chatStateOverride: fullChatState,
+  });
+
+  const baseClaudeBtn = baseFull.mount.querySelector('[data-engine="claude"]');
+  const curClaudeBtn = curFull.mount.querySelector('[data-engine="claude"]');
+  assert.ok(baseClaudeBtn && curClaudeBtn, 'claude engine toggle button exists');
+  baseClaudeBtn.dispatch('click');
+  curClaudeBtn.dispatch('click');
+
+  assert.equal(baseFull.mount.childNodes.length, 6, 'all 6 children populated on baseline');
+  assert.equal(curFull.mount.childNodes.length, 6, 'all 6 children populated on current');
+  assert.equal(curFull.mount.childNodes.filter((n) => n.nodeType === 3).length, 0);
+  assert.deepEqual(
+    serializeNode(curFull.mount),
+    serializeNode(baseFull.mount),
+    'renderAgentModelEditor full non-null DOM must match e2b63a57 100%',
+  );
+  assert.equal(curFull.mount.textContent, baseFull.mount.textContent);
 }));

@@ -9598,7 +9598,7 @@
     if (!panel) return;
     const selectedRow = boardHistory.rows.find(row => row.revision === boardHistory.selected) || null;
     const projection = Object.values(state.boards.projections).find(item => item.boardId === boardHistory.boardId);
-    panel.replaceChildren(
+    panel.replaceChildren(...[
       el('div', { class: 'egd-store-panel-head' },
         el('strong', {}, `${boardHistory.title} · 버전 기록`),
         el('button', { type: 'button', class: 'egd-store-panel-close', 'aria-label': '버전 기록 닫기', data: { focusKey: 'close' },
@@ -9613,7 +9613,8 @@
         onRevert: () => { boardHistory.confirming = true; renderBoardHistoryPanel('confirm'); },
         onCancel: () => { boardHistory.confirming = false; renderBoardHistoryPanel('revert'); },
         onConfirm: () => revertBoardVersion(boardHistory.selected),
-      }));
+      }),
+    ].filter((node) => node != null));
     if (focusKey) panel.querySelector(`[data-focus-key="${focusKey}"]`)?.focus();
   }
 
@@ -39012,7 +39013,7 @@
           offline: '연결되지 않아 저장 계정을 확인할 수 없습니다. 기존 지정을 유지합니다.',
           loading: '아직 계정 목록을 확인하지 못했습니다. 기존 지정을 유지합니다.',
         })[view.accountState] || (view?.accountState === 'inherit' && !view.accountListReady ? '아직 계정 목록을 확인할 수 없습니다.' : null);
-        mount.replaceChildren(
+        mount.replaceChildren(...[
           field('model', '답할 엔진', el('div', { class: 'egd-settings-segmented', role: 'group', 'aria-label': '답할 엔진',
             id: fieldId('model'), tabindex: '-1', data: { testid: 'settings-agent-engine' } },
           ...ChatState.PROFILE_ENGINE_OPTIONS.map(option => el('button', {
@@ -39036,7 +39037,8 @@
             '저장된 강도 · ' + ChatState.chatEffortLabel(view.effort),
             view.effort && !view.efforts.some(option => option.value === view.effort) ? '저장된 강도의 지원 여부를 확인할 수 없습니다.' : null) : null,
           el('div', { class: 'egd-settings-ceiling-note' + (note.ready === false ? ' egd-settings-engine-note-blocked' : ''), role: 'note',
-            data: { testid: 'settings-agent-engine-note', ready: String(note.ready) } }, note.text));
+            data: { testid: 'settings-agent-engine-note', ready: String(note.ready) } }, note.text),
+        ].filter((node) => node != null));
         if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
       };
       refreshAgentModelEditor = refresh;
