@@ -129,6 +129,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_PERF_CAMERA_BATCH', // Screen-only camera frame scheduling.
            'EGDESK_PERF_ZOOM_COMPOSITE', // w-perf-e: while the camera glides, freeze card/tile shadow transitions and step or throttle the camera CSS variable writes (screen only, no chat runtime effect), default off
            'EGDESK_IDLE_QUIET_POLLING', // w-perf-a: idle quiet resource polling, closed detail popup DOM skip, roving MutationObserver filter, and EventSource(39217) reconnect backoff, default off
+           'EGDESK_DESK_AUTOSAVE_413_NOTICE', // w-E7a: re-alerts Desk 413 failures on explicit save, post-recovery recurrence, and oversized import, and skips unchanged 413 autosave spam without format changes, default off
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)
            'EGDESK_ONTOLOGY_SEED_SCOPE', // round l (L100): first-import seed scope for the ontology store (system = no work subjects), read only at bridge start, default whole seed
            'EGDESK_MEMBRAIN_CREATE', // round l (L101): MemBrain creates subjects and snapshots from a conversation; lives in the bridge's ontology job like the flag above, default off
