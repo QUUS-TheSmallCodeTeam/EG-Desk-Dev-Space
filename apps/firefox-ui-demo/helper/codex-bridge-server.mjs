@@ -1736,6 +1736,7 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_PERF_DRAWER_REUSE === 'on' ? { perfDrawerReuse: true } : {}),
         ...(process.env.EGDESK_PERF_CAMERA_BATCH === 'on' ? { perfCameraBatch: true } : {}),
         ...(process.env.EGDESK_IDLE_QUIET_POLLING === 'on' ? { idleQuietPolling: true } : {}),
+        ...(process.env.EGDESK_DESK_AUTOSAVE_413_NOTICE === 'on' ? { deskAutosaveNotice: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
