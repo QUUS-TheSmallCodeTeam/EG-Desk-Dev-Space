@@ -257,20 +257,36 @@ export async function probeAntigravityEngine({ env = process.env, cwd = null, pl
   let models = null
   let auth = { ...UNKNOWN_AUTH }
   try {
-    try {
-      const answer = await run(executable, ['--version'], { ...launch, timeoutMs: Math.min(timeoutMs, 5000), maxBytes: 4096 })
-      version = answer?.status === 0 ? parseAntigravityVersion(answer.stdout) : null
-    } catch { version = null }
-
-    try {
-      const answer = await run(executable, ['models'], { ...launch, maxBytes: 131_072 })
-      if (answer?.status === 0) {
-        models = parseAntigravityModels(answer.stdout)
-        auth = models?.length ? { ...SIGNED_IN } : { ...UNKNOWN_AUTH }
-      } else if (answer && AUTH_ERROR_PATTERN.test(`${answer.stderr || ''}\n${answer.stdout || ''}`)) {
-        auth = { ...SIGNED_OUT }
-      }
-    } catch { auth = { ...UNKNOWN_AUTH } }
+    const readVersion = async () => {
+      try {
+        const answer = await run(executable, ['--version'], { ...launch, timeoutMs: Math.min(timeoutMs, 5000), maxBytes: 4096 })
+        return answer?.status === 0 ? parseAntigravityVersion(answer.stdout) : null
+      } catch { return null }
+    }
+    const readModels = async () => {
+      try {
+        const answer = await run(executable, ['models'], { ...launch, maxBytes: 131_072 })
+        if (answer?.status === 0) {
+          const parsed = parseAntigravityModels(answer.stdout)
+          return { models: parsed, auth: parsed?.length ? { ...SIGNED_IN } : { ...UNKNOWN_AUTH } }
+        }
+        if (answer && AUTH_ERROR_PATTERN.test(`${answer.stderr || ''}\n${answer.stdout || ''}`)) {
+          return { models: null, auth: { ...SIGNED_OUT } }
+        }
+      } catch {}
+      return { models: null, auth: { ...UNKNOWN_AUTH } }
+    }
+    if (env?.EGDESK_PERF_FAST_BRIDGE_BOOT === 'on') { // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
+      const [versionResult, modelsResult] = await Promise.all([readVersion(), readModels()])
+      version = versionResult
+      models = modelsResult.models
+      auth = modelsResult.auth
+    } else {
+      version = await readVersion()
+      const modelsResult = await readModels()
+      models = modelsResult.models
+      auth = modelsResult.auth
+    }
   } finally {
     if (ephemeralDir) {
       try { rmSync(ephemeralDir, { recursive: true, force: true }) } catch {}
