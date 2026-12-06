@@ -3,6 +3,7 @@
 pub mod anchor;
 pub mod bundles;
 pub mod commit_cache;
+pub mod diagnostics;
 pub mod export;
 pub mod hooks;
 pub mod mcp;
