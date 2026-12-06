@@ -156,10 +156,11 @@ test('A-01 (EventSource 39217): runtime ON -> OFF unbinds all 5 dormant wake lis
   doc.visibilityState = 'visible';
 
   const status = { textContent: '', dataset: {} };
+  let connectCalls = 0;
   const api = runInNewContext(
     `${v9Block}
     const state = { codex: {} };
-    const connect = () => {};
+    const connect = () => { connectCalls += 1; };
     ${sseBlock}
     ({ bridgeIdleQuietPollingField, scheduleReconnect, isDormant: () => dormant, isWakeBound: () => wakeBound });`,
     {
@@ -168,6 +169,8 @@ test('A-01 (EventSource 39217): runtime ON -> OFF unbinds all 5 dormant wake lis
       SurfaceState: null,
       status,
       readSurfacePref: () => '',
+      get connectCalls() { return connectCalls; },
+      set connectCalls(v) { connectCalls = v; },
     },
   );
 
@@ -184,7 +187,7 @@ test('A-01 (EventSource 39217): runtime ON -> OFF unbinds all 5 dormant wake lis
   assert.equal(win.count('unload'), 1);
   assert.equal(timers.size, 0);
 
-  // Runtime ON -> OFF: unbinds all 5 global wake listeners + unload, clears dormant, schedules standard 1200ms reconnect
+  // Runtime ON -> OFF: unbinds all 5 global wake listeners + unload, clears dormant, wakes immediately via connect() (F-07), and off-path scheduleReconnect uses 1200ms
   api.bridgeIdleQuietPollingField({ capabilities: { idleQuietPolling: false } });
   assert.equal(api.isDormant(), false);
   assert.equal(api.isWakeBound(), false);
@@ -194,6 +197,8 @@ test('A-01 (EventSource 39217): runtime ON -> OFF unbinds all 5 dormant wake lis
   assert.equal(doc.count('pointerdown'), 0);
   assert.equal(doc.count('keydown'), 0);
   assert.equal(win.count('unload'), 0);
+  assert.equal(connectCalls, 1);
+  api.scheduleReconnect();
   assert.equal(timers.size, 1);
   assert.equal([...timers.values()][0].ms, 1200);
 });
