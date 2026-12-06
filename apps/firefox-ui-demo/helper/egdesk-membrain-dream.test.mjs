@@ -792,7 +792,7 @@ test('reject invalid or conflicting reported times and content cues from outside
 
 const O6_BASE_COMMIT = 'e2f516c72fbeb494b1f4724778e747efdade8c47'
 const O6_CANDIDATE_COMMIT =
-  process.env.EGDESK_DREAM_CANDIDATE_TEST_COMMIT || '82efc84fd667eddebdc4618b0c45604807f85070'
+  process.env.EGDESK_DREAM_CANDIDATE_TEST_COMMIT || '26ae0a3b1f348a35ab9fda8e935d84c34d0d0133'
 const O6_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const O6_TMP_ROOT = process.env.TMPDIR || os.tmpdir()
 
