@@ -156,7 +156,7 @@ for (const seed of ['existing', 'from empty']) {
       const client = compoundClient(kind, choice('changed', 0.4)), m = compoundMem(store, client, { ...options, auto: true })
       const p = await m.propose({ message: compound, turn: compoundTurn })
       assert.equal(p.status, name === 'partial' ? 'none' : 'uncertain'); assert.equal(p.proposalId, undefined); assert.equal(p.jobId, undefined)
-      assert.deepEqual(client.calls.map(r => r.questions[0].name), ['plan', 'membrain_fact_kind']); assert.deepEqual(store.readGraph(), before)
+      assert.deepEqual(client.calls.map(r => r.questions[0].name), ['membrain_forbid_intent', 'plan', 'membrain_fact_kind']); assert.deepEqual(store.readGraph(), before)
     })
   }
   test(`compound ${seed}: explicit completion retains confirmation and undo`, async t => {
@@ -266,15 +266,22 @@ test('relocation: production diagnostic also exists without the optional QA sink
 // Replay the fixed git show 93bab908 module with the same seeds, flags and decisions.
 test('correction and relocation: flag-off output bytes match 93bab908', async t => {
   const trace = []
+  // Replay the fixed git show 93bab908 module with the same seeds, flags and decisions.
+  // Round y (O-14) adds a leading membrain_forbid_intent check whenever auto: true; strip only that check for auto: true while asserting auto: false makes none.
+  const withoutAutoForbid = (calls, auto) => {
+    const isForbid = r => r.questions?.length === 1 && r.questions[0]?.name === 'membrain_forbid_intent'
+    if (!auto) assert.equal(calls.some(isForbid), false)
+    return auto ? calls.filter(r => !isForbid(r)) : calls
+  }
   for (const seed of ['empty', 'existing']) for (const options of [{ auto: false, completeCheck: false, changeFact: false }, { auto: true, completeCheck: false }, { auto: true, completeCheck: true, changeFact: false }, { auto: true, completeCheck: true, factsEnabled: false }]) {
     const store = compoundStore(t, seed), logs = [], client = auditModel({ plan: '회사 서버 · 미래', transition_kind: 'completed', plan_target: 'changed', statement: 'neither' })
     const m = compoundMem(store, client, { ...options, createEnabled: true, failLine: false, failLog: line => logs.push(line) })
-    const p = await m.propose({ message: correction, turn: compoundTurn }); trace.push(p, client.calls, logs)
+    const p = await m.propose({ message: correction, turn: compoundTurn }); trace.push(p, withoutAutoForbid(client.calls, options.auto), logs)
     if (p.jobId) await applyCompound(m, p)
     trace.push(store.readGraph())
     const moveClient = auditModel({ plan: 'no listed plan', transition_kind: 'none', membrain_fact_kind: 'other', statement: 'neither' })
     const move = compoundMem(store, moveClient, { ...options, createEnabled: true, failLine: false, failLog: line => logs.push(line) })
-    trace.push(await move.propose({ message: relocation, turn: { ...compoundTurn, runId: 'other' } }), moveClient.calls)
+    trace.push(await move.propose({ message: relocation, turn: { ...compoundTurn, runId: 'other' } }), withoutAutoForbid(moveClient.calls, options.auto))
   }
   const bytes = JSON.stringify(trace).replace(/chg-[0-9a-f]{16}\b/g, 'CHANGE').replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi, 'UUID').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'TIME').replace(/"confirmedAt":\d+/g, '"confirmedAt":0')
   assert.equal(createHash('sha256').update(bytes).digest('hex'), 'b4f10c86bb6248be678d619b1c3a1c8e37fe67178a7eebf028e5fe186e1c0f71')
