@@ -2,6 +2,8 @@ import { candidatesFromOntologyGraph, DM_QUOTED_EVENT_FLAG, dmQuotedEventFlagOn,
 export { DM_QUOTED_EVENT_FLAG, dmQuotedEventFlagOn, QUOTED_EVENT_RECORD_KINDS }
 import { boardSearchText } from './egdesk-desk-store.mjs'
 import { topicSummaryLine } from './egdesk-place-topics.mjs'
+import { attachOntologyEvidenceFingerprints, compareOntologyEvidenceFingerprint, ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG, ontologyEvidenceFingerprintOn, ontologyEvidenceMetaOf, ontologyItemFingerprint } from './egdesk-evidence-fp.mjs'
+export { compareOntologyEvidenceFingerprint, ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG, ontologyEvidenceFingerprintOn, ontologyEvidenceMetaOf, ontologyItemFingerprint }
 
 // Candidate collection for the pre-turn context setup (DECISION_MODEL_CONTEXT_SETUP.md §3.1).
 // Code only, no model: titles, short summaries and time slices of
@@ -88,7 +90,7 @@ function boardCandidates(deskStore, boardId) {
  * bridge opens it lazily).
  */
 export async function collectDecisionCandidates({ body = {}, clientThreadId = null, excludeMessageId = null, chatStore = null, deskStore = null, ontologyStore = null,
-  ontologySelfSkip = false, ontologyAgentScope = null, ontologySnapshotParts = false, ontologyConflictRead = false, ontologyAmbiguityHint = false, memoryEvidenceFor = null, speech = null,
+  ontologySelfSkip = false, ontologyAgentScope = null, ontologySnapshotParts = false, ontologyConflictRead = false, ontologyAmbiguityHint = false, ontologyEvidenceFingerprint = false, memoryEvidenceFor = null, speech = null,
   dmQuotedEvent = false, quotedEventSource = null } = {}) {
   const sources = { selected: 0, messages: 0, board: 0, ontology: 0 }
   const take = async (name, read) => {
@@ -102,7 +104,7 @@ export async function collectDecisionCandidates({ body = {}, clientThreadId = nu
   const ontology = await take('ontology', async () => {
     const store = typeof ontologyStore === 'function' ? ontologyStore() : ontologyStore
     if (!store || typeof store.readGraph !== 'function') return []
-    return candidatesFromOntologyGraph(await store.readGraph(), { selfSkip: ontologySelfSkip === true, ...(ontologySnapshotParts === true ? { snapshotParts: true } : {}), ...(ontologyConflictRead === true ? { conflictRead: true } : {}), ...(ontologyAmbiguityHint === true ? { ambiguityHint: true } : {}), ...(ontologyAgentScope ? { agentScope: ontologyAgentScope } : {}) })
+    const graph = await store.readGraph(); const list = candidatesFromOntologyGraph(graph, { selfSkip: ontologySelfSkip === true, ...(ontologySnapshotParts === true ? { snapshotParts: true } : {}), ...(ontologyConflictRead === true ? { conflictRead: true } : {}), ...(ontologyAmbiguityHint === true ? { ambiguityHint: true } : {}), ...(ontologyAgentScope ? { agentScope: ontologyAgentScope } : {}) }); return ontologyEvidenceFingerprint === true ? attachOntologyEvidenceFingerprints(graph, list, ontologyAgentScope) : list
   })
   if (dmQuotedEvent !== true) return { candidates: [...selected, ...board, ...messages, ...ontology], sources }
   const quotedEvents = await collectQuotedEventsForDm({ dmId: clientThreadId, isBoard: Boolean(text(body?.boardId)), quotedEventSource })

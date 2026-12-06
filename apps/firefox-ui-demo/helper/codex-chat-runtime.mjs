@@ -48,7 +48,7 @@ import { ANTIGRAVITY_ENGINE_PROFILE_ID } from './antigravity-engine-auth.mjs'
 import { readPriorMessagesFromStore } from './antigravity-engine-resume.mjs'
 import { TURN_READ_TOOL } from './egdesk-ontology-turn-read.mjs'
 import { CLAUDE_RATE_LIMIT_WINDOWS } from './claude-stream-translate.mjs'
-import { collectDecisionCandidates } from './egdesk-decision-candidates.mjs'
+import { collectDecisionCandidates, compareOntologyEvidenceFingerprint, ontologyEvidenceFingerprintOn, ontologyEvidenceMetaOf, ontologyItemFingerprint } from './egdesk-decision-candidates.mjs'
 import { pageTextOn } from './egdesk-browser-reflex.mjs'
 import { CLAUDE_BOUNDED_POLICIES, claudeBoundedThreadOverrides, verifyClaudeBoundedThread } from './egdesk-claude-bounded.mjs'
 import { publicEpochMs } from './codex-account-usage.mjs'
@@ -3509,7 +3509,9 @@ export class CodexChatRuntime {
           else decision.speech.record(context.localMessageId, 'user', body.message, decision.result.speechInterpretations)
         }
       }
-      if (decision) this.noteDecisionContext(run, decision)
+      if (decision) this.noteDecisionContext(run, this.ontologyEvidenceFingerprintOn?.() === true
+        ? { ...decision, contextDispatched: Boolean(turnAdditionalContext?.[DECISION_CONTEXT_KEY]) && !engineShape.spilled.has(DECISION_CONTEXT_KEY) }
+        : decision)
       // c26 (L2 c22 finding): the memory pages reach the check as evidence items (turnMemoryDraftEvidence: the same pages the model got, a guarded page as an opaque item of its own).
       // The generic opaque reference for the memory key stood next to them and switched the unsupported-sentence rule off for every turn that carried memory; it stays only where
       // the items do not cover what the model received (fewer page items than packet pages, or a confirmation note, which is model-seen text not in the items).
@@ -5346,6 +5348,7 @@ export class CodexChatRuntime {
     const expired = new Promise(resolve => { timer = setTimeout(() => { if (!keepLate) controller.abort(); resolve(null) }, budgetMs) })
     if (keepLate) lateTimer = setTimeout(() => controller.abort(), budgetMs + LATE_CONTEXT_MS)
     let speech = null
+    let ontologyFingerprints = null
     // Round m (L171, flag EGDESK_SCREEN_CONTEXT, default off: setup.screenContext is then absent and nothing below runs): the screen walk starts with the context request, inside the same budget and signal.
     const screenWalk = !browserOnly && mode === 'on' && setup.screenContext ? this.startScreenContext(setup, body, context, controller.signal, deadline) : null
     const work = (async () => {
@@ -5358,6 +5361,13 @@ export class CodexChatRuntime {
       }) : []
       const collected = browserOnly ? (await collectDecisionCandidates({ body: { selectedSources } })).candidates
         : await setup.collect({ body, context, signal: controller.signal, memoryEvidenceFor, speech })
+      if (!browserOnly && this.ontologyEvidenceFingerprintOn?.() === true && Array.isArray(collected)) {
+        ontologyFingerprints = new Map()
+        for (const candidate of collected) {
+          const meta = ontologyEvidenceMetaOf(candidate)
+          if (meta) ontologyFingerprints.set(meta.id, meta)
+        }
+      }
       const prefetch = !browserOnly && mode === 'on' ? await this.prefetchCandidates(context) : []
       if (prefetch.length) collected.push(...prefetch)
       // Place layer (flag setup.placeContext, EGDESK_PLACE_CONTEXT, default off): Boards this turn's Agent may see, as candidates for the model to pick from.
@@ -5397,7 +5407,8 @@ export class CodexChatRuntime {
       }
       let placeOrigin = null
       if (this.placeTopicsOn(setup) && !browserOnly) { try { placeOrigin = this.placeOriginOf(body, context) } catch { placeOrigin = null } }
-      return { mode, speech, generation, result: result || { status: 'fallback', reason: 'timeout', selected: [], extraContext: {}, receipt: null }, ...(placeOrigin ? { placeOrigin } : {}), ...(late ? { late } : {}) }
+      return { mode, speech, generation, result: result || { status: 'fallback', reason: 'timeout', selected: [], extraContext: {}, receipt: null }, ...(placeOrigin ? { placeOrigin } : {}), ...(late ? { late } : {}),
+        ...(ontologyFingerprints?.size ? { ontologyFingerprints, ontologyChannel: context.channelKind || (context.board ? 'board' : 'unknown'), ontologyAgentProfileId: context.profileRun?.binding?.profileId ?? context.profileBinding?.profileId ?? context.board?.profileId ?? null } : {}) }
     } catch { return null } finally { clearTimeout(timer); if (!late) clearTimeout(lateTimer) }
   }
 
@@ -6141,7 +6152,16 @@ export class CodexChatRuntime {
     try { return this.decisionContext?.turnMemory?.pruneHeld === true } catch { return false }
   }
 
-  noteDecisionContext(run, { mode, result, placeOrigin = null }) {
+  ontologyEvidenceFingerprintOn() {
+    try {
+      const flag = this.decisionContext?.ontologyEvidenceFingerprint
+      if (typeof flag === 'function') return flag() === true
+      if (typeof flag === 'boolean') return flag
+      return ontologyEvidenceFingerprintOn()
+    } catch { return false }
+  }
+
+  noteDecisionContext(run, { mode, result, placeOrigin = null, ontologyFingerprints = null, ontologyChannel = null, ontologyAgentProfileId = null, contextDispatched = true }) {
     if (placeOrigin && result?.status === 'ready' && mode === 'on' && this.placeTopicsOn()) this.placeTopicPending.set(run, { boardId: placeOrigin, selected: result.selected || [] })
     if (!result || result.status === 'skipped' || result.privateTopicBatch) return
     this.recordCalibration(run, mode, result)
@@ -6152,6 +6172,38 @@ export class CodexChatRuntime {
     else if (mode === 'advisory') activity.title = `컨텍스트 세팅(기록만) · 고른 자료 ${(result.selected || []).length}개`
     activity.detail = { ...activity.detail, mode, outcome: result.status, attached, ...(result.reason ? { reason: result.reason } : {}),
       ...(result.receipt ? { receipt: (({ speech, ...shown }) => shown)(result.receipt) } : {}) }
+    // Round y (O-8, provisional flag EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT, default off): record version fingerprint, source and allowed scope
+    // for selected ontology items delivered in this turn. Identifiers, hashes and scope only; never copies raw text.
+    if (this.ontologyEvidenceFingerprintOn?.() === true && attached && contextDispatched !== false && ontologyFingerprints instanceof Map && ontologyFingerprints.size) {
+      const turnAgent = run.profileBinding?.profileId ?? ontologyAgentProfileId ?? null
+      const channel = ontologyChannel || (run.board ? 'board' : 'unknown')
+      const delivered = result.deliveredKeys instanceof Map ? result.deliveredKeys : null
+      const entries = []
+      const seen = new Set()
+      for (const item of result.selected || []) {
+        const id = item?.id
+        if (typeof id !== 'string' || seen.has(id) || !(id.startsWith('ontology:') || id.startsWith('ontology-snapshot:'))) continue
+        if (delivered && !delivered.has(id)) continue
+        const meta = ontologyFingerprints.get(id)
+        if (!meta) continue
+        if (meta.scope?.visibility === 'agent' && (!meta.scope.agentProfileId || meta.scope.agentProfileId !== turnAgent)) continue
+        seen.add(id)
+        entries.push({
+          id: meta.id,
+          kind: meta.kind,
+          revision: meta.revision,
+          hash: meta.hash,
+          source: meta.source,
+          scope: {
+            visibility: meta.scope.visibility,
+            agentProfileId: meta.scope.agentProfileId ?? null,
+            turnAgentProfileId: turnAgent,
+            channel,
+          },
+        })
+      }
+      if (entries.length) activity.detail.ontologyEvidence = entries
+    }
     // Round j (L71, flag decisionContext.membrainOntology = EGDESK_MEMBRAIN_ONTOLOGY): the decision model read this message as a report that a plan is done or dropped
     // (answer_type 'timeline_update'); the screen then asks for the confirmation line. Flag off: the row is exactly as before.
     try { if (this.decisionContext?.membrainOntology?.() === true && result.status !== 'fallback' && result.answerType === 'timeline_update') activity.detail.timelineUpdate = true } catch { /* the row stays as it was */ }
@@ -6159,6 +6211,111 @@ export class CodexChatRuntime {
     try { const calls = this.callLog()?.callsFor(run.requestId); if (calls?.length) activity.detail.calls = calls } catch { /* u4: the calls so far */ }
     this.put(run, 'activities', activity)
     this.emit(run, 'activity.completed', activity)
+  }
+
+  /**
+   * Read-only lookup of ontology evidence fingerprints recorded on an existing call record
+   * for one conversation (provisional flag EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT, default off).
+   * Respects conversation deletion lifetime: returns [] after deleteConversation / forgetConversation.
+   * Never returns raw text; only identifier, revision/hash, source identifier and allowed scope.
+   */
+  recordedOntologyEvidence({ clientThreadId, runId = null } = {}) {
+    try {
+      if (!this.ontologyEvidenceFingerprintOn() || !idText(clientThreadId) || this.deletedConversations.has(clientThreadId)) return []
+      let targetRun = null
+      if (this.store) {
+        if (!this.store.getConversation(clientThreadId)) return []
+        const savedRuns = []
+        let afterSeq = 0
+        for (let page = 0; page < 20; page++) {
+          const result = this.store.listRuns(clientThreadId, { afterSeq, limit: 100 })
+          for (const saved of result.runs || []) if (saved) savedRuns.push(saved)
+          if (!result.hasMore || !Number.isSafeInteger(result.nextCursor) || result.nextCursor <= afterSeq) break
+          afterSeq = result.nextCursor
+        }
+        targetRun = runId
+          ? savedRuns.find(saved => saved.runId === runId || saved.localRunId === runId || saved.answerId === runId) ?? null
+          : [...savedRuns].reverse().find(saved => Array.isArray(saved.activities) && saved.activities.some(a => a?.kind === 'decisionContext')) ?? savedRuns.at(-1) ?? null
+      } else {
+        const liveRuns = [...this.runs.values()].filter(r => r?.clientThreadId === clientThreadId)
+        targetRun = runId
+          ? liveRuns.find(r => r.runId === runId || r.localRunId === runId || r.answerId === runId) ?? null
+          : [...liveRuns].reverse().find(r => Array.isArray(r.activities) && r.activities.some(a => a?.kind === 'decisionContext')) ?? liveRuns.at(-1) ?? null
+      }
+      const activity = targetRun?.activities?.find(a => a?.kind === 'decisionContext')
+      const raw = activity?.detail?.ontologyEvidence
+      if (!Array.isArray(raw)) return []
+      return raw
+        .filter(e => e && typeof e === 'object' && typeof e.id === 'string' && typeof e.kind === 'string' && typeof e.revision === 'string' && typeof e.hash === 'string' && typeof e.source === 'string' && e.scope && typeof e.scope === 'object')
+        .map(e => ({
+          id: e.id,
+          kind: e.kind,
+          revision: e.revision,
+          hash: e.hash,
+          source: e.source,
+          scope: {
+            visibility: e.scope.visibility === 'agent' ? 'agent' : 'common',
+            agentProfileId: typeof e.scope.agentProfileId === 'string' ? e.scope.agentProfileId : null,
+            turnAgentProfileId: typeof e.scope.turnAgentProfileId === 'string' ? e.scope.turnAgentProfileId : null,
+            channel: typeof e.scope.channel === 'string' ? e.scope.channel : 'unknown',
+          },
+        }))
+    } catch { return [] }
+  }
+
+  /**
+   * Compare a recorded ontology evidence fingerprint against the current ontology graph.
+   * Fails closed (content: null) when unselected, revoked, unauthorized, or after conversation deletion.
+   */
+  async inspectOntologyEvidence({ clientThreadId, runId = null, ref, readGraph = null, graphOptions = {}, authorize = null } = {}) {
+    const deny = (reason, recorded = null, status = 'denied') => ({
+      allowed: false,
+      reason,
+      status,
+      matches: false,
+      changed: status === 'missing_or_unauthorized',
+      recorded,
+      current: null,
+      content: null,
+    })
+    try {
+      if (!this.ontologyEvidenceFingerprintOn()) return deny('flag_off')
+      if (!idText(clientThreadId) || typeof ref !== 'string' || !(ref.startsWith('ontology:') || ref.startsWith('ontology-snapshot:'))) return deny('invalid_ref')
+      if (this.deletedConversations.has(clientThreadId) || (this.store && !this.store.getConversation(clientThreadId))) return deny('conversation_deleted')
+      const recorded = this.recordedOntologyEvidence({ clientThreadId, runId }).find(entry => entry.id === ref) ?? null
+      if (!recorded) return deny('not_selected')
+      if (this.decisionContext?.mode?.() === 'off') return deny('revoked')
+      if (typeof authorize === 'function') {
+        const ok = await authorize({ clientThreadId, runId, ref, recorded })
+        if (ok !== true) return deny('revoked')
+      }
+      const requestedAgent = typeof graphOptions?.agentScope?.agentProfileId === 'string'
+        ? graphOptions.agentScope.agentProfileId
+        : (graphOptions?.agentScope === null ? null : undefined)
+      if (recorded.scope.visibility === 'agent' && requestedAgent !== undefined && requestedAgent !== recorded.scope.agentProfileId) {
+        return deny('revoked')
+      }
+      const effectiveAgentId = recorded.scope.visibility === 'agent'
+        ? (requestedAgent !== undefined ? requestedAgent : recorded.scope.agentProfileId)
+        : (requestedAgent !== undefined ? requestedAgent : recorded.scope.turnAgentProfileId)
+      const graph = typeof readGraph === 'function' ? await readGraph() : null
+      const current = graph ? ontologyItemFingerprint(graph, ref, {
+        ...graphOptions,
+        agentScope: effectiveAgentId ? { agentProfileId: effectiveAgentId } : null,
+      }) : null
+      if (!current) return deny('unavailable_or_revoked', recorded, 'missing_or_unauthorized')
+      const comparison = compareOntologyEvidenceFingerprint(recorded, current)
+      return {
+        allowed: true,
+        reason: null,
+        status: comparison.status,
+        matches: comparison.matches,
+        changed: comparison.changed,
+        recorded,
+        current,
+        content: null,
+      }
+    } catch { return deny('revoked') }
   }
 
   // First turn or mid-session, from real runtime facts: is there a native thread with completed turns in the store whose context
@@ -6892,6 +7049,11 @@ export class CodexChatRuntime {
     }
     // The stored history (messages, runs, events, requests, members, the room record) goes last, after the modules read what they need.
     try { out.history = this.store?.deleteConversation?.(key) ?? null } catch { out.history = { deleted: false, failed: true } }
+    if (this.ontologyEvidenceFingerprintOn?.() === true) {
+      for (const [runIdKey, liveRun] of [...this.runs]) {
+        if (liveRun?.clientThreadId === key) { this.ownedRuns.delete(liveRun); this.runs.delete(runIdKey) }
+      }
+    }
     return { accepted: true, ...out }
   }
 

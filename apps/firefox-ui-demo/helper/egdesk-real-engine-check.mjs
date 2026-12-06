@@ -78,7 +78,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
     'EGDESK_WORKING_MEMORY', 'EGDESK_CONTEXT_RELEVANCE', 'EGDESK_OWN_TOOLS', 'EGDESK_INRUN_MESSAGES', 'EGDESK_FLOW_STALLED_COPY', 'EGDESK_FLOW_NOTE_WORDING', 'EGDESK_ROOM_ACCOUNT', 'EGDESK_DECISION_WARMUP', 'EGDESK_AGENT_RELOAD_REUSE', ...hookFlags(), ...registeredFlags()],
   // present in the bridge, deliberately not reproduced: each needs a window, the Desk, a store this check does not open, or another lane's module
   notReproduced: {
-    keys: ['browserEntry', 'reviewRevision', 'memoryEvidence', 'settingsGeneration', 'nunchi', 'browserSteps', 'placeContext', 'placeSource', 'placeTopics', 'placeTopicsGraph', 'ontologySelfSkip', 'ambiguityHint', 'membrainOntology', 'screenContext'], // screenContext (round m, L171, flag EGDESK_SCREEN_CONTEXT): needs the screen map file and the overlay's snapshot, which the check has not; default off; nunchi (u1, flag EGDESK_NUNCHI): its guidance record and route live in the bridge; the check's own scripts do not exercise it
+    keys: ['browserEntry', 'reviewRevision', 'memoryEvidence', 'settingsGeneration', 'nunchi', 'browserSteps', 'placeContext', 'placeSource', 'placeTopics', 'placeTopicsGraph', 'ontologySelfSkip', 'ambiguityHint', 'ontologyEvidenceFingerprint', 'membrainOntology', 'screenContext'], // screenContext (round m, L171, flag EGDESK_SCREEN_CONTEXT): needs the screen map file and the overlay's snapshot, which the check has not; default off; nunchi (u1, flag EGDESK_NUNCHI): its guidance record and route live in the bridge; the check's own scripts do not exercise it
     // a1 (L1): browserSteps (flag EGDESK_BROWSER_STEPS_UI, read in egdesk-browser-steps-channel.mjs) only sends step lines to the screen; nothing in a turn changes
     // round g: procedures (flag EGDESK_BROWSER_PROCEDURES, default off) needs the workflow store and the act journal of the bridge's own browser tool service
     // round i (L66): placeContext/placeSource (flag EGDESK_PLACE_CONTEXT, default off) read the Desk store's Board tree; the check runs with no Boards, so the place layer is empty by design
@@ -106,6 +106,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_BOARD_DRAW', // round i (L64): a screen-only capability, no chat runtime effect
            'EGDESK_ONTOLOGY_TURN_READ', // 가칭, 사용자 승인 필요. This check has no live ontology store.
            'EGDESK_DM_QUOTED_EVENT', // 가칭, 사용자 승인 필요. General DM quoted-time original event linking first slice, default off.
+           'EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT', // 가칭, 사용자 승인 필요. Default off; records version fingerprint, source and scope for selected ontology items. This check has no live ontology store.
            'EGDESK_ONTOLOGY_AGENT_SCOPE', // round l (L104): Agent-only ontology records (the check has no Agent profile bindings), default off
            'EGDESK_ONTOLOGY_LINT', // round o (ONTOLINT): read-only structure findings of the ontology store for the window log (the check opens no ontology window), default off
            'EGDESK_ONTOLOGY_WINDOW_LOG', // round l (L109): the ontology window's MemBrain log, revert and provenance (the check opens no ontology window), default off
