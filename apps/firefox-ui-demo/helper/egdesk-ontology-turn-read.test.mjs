@@ -84,10 +84,16 @@ async function nativeTurn(Runtime, on) {
 }
 test('accepted runtime turn binds the assembled decision receipt to dynamic and MCP requests', async () => { await nativeTurn(CodexChatRuntime, true) })
 
-test('flag off: b86bebf2 git show native catalog, engine params and Claude projection are byte identical', async () => {
+test('flag off: b86bebf2 git show native catalog, engine params and Claude projection are byte identical', async (t) => {
   // A guarded run cannot spawn git. Supply the pre-extracted blob; verify the immutable Git object ID in *both* cases.
-  const source = process.env.EGDESK_O7_BASE_BLOB ? readFileSync(process.env.EGDESK_O7_BASE_BLOB) :
-    execFileSync('git', ['show', 'b86bebf2:apps/firefox-ui-demo/helper/codex-chat-runtime.mjs'], { cwd: new URL('.', import.meta.url), maxBuffer: 2 ** 23 })
+  let source
+  try {
+    source = process.env.EGDESK_O7_BASE_BLOB ? readFileSync(process.env.EGDESK_O7_BASE_BLOB) :
+      execFileSync('git', ['show', 'b86bebf2:apps/firefox-ui-demo/helper/codex-chat-runtime.mjs'], { cwd: new URL('.', import.meta.url), maxBuffer: 2 ** 23 })
+  } catch (error) {
+    if (error?.code === 'EGUARD') return t.skip('gate guard blocks git')
+    throw error
+  }
   assert.equal(createHash('sha1').update(`blob ${source.length}\0`).update(source).digest('hex'), 'fa45fe01f5a383e02cafa97bc34b1dd5ac4da1c8')
   const linked = source.toString().replace(/(from\s+['"])(\.\.?\/[^'"]+)(['"])/g, (_, pre, rel, end) => pre + new URL(rel, import.meta.url).href + end)
   const base = await import('data:text/javascript;base64,' + Buffer.from(linked).toString('base64'))
