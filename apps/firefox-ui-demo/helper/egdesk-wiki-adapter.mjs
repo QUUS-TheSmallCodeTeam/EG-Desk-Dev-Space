@@ -329,7 +329,7 @@ export function createWikiAdapter({ writes = null } = {}) {
   }
 }
 
-// ---- W0/W1/W2/W3/W4 minimal storage, list-first retrieval, health/supersede/expiry, and inspect/correct/forget contract (first slices, isolated / unwired) ----
+// ---- W0/W1/W2/W3/W4/W5 minimal storage, list-first retrieval, health/supersede/expiry, inspect/correct/forget, and explicit org-share isolation contract (first slices, isolated / unwired) ----
 // Personal local SQLite store explicitly injected with { dbPath, agentId }.
 // Not connected to production turn calls, egdesk-event-bus.mjs, or openWikiWrites (egdesk-wiki-writes.json).
 // Guarantees: per-Agent isolation (independent same-title/eventId/sourceRef preservation, 0 cross-Agent leakage),
@@ -337,12 +337,15 @@ export function createWikiAdapter({ writes = null } = {}) {
 // cross-Board Stage 1 list-first metadata retrieval (no body/payload dump) + Stage 2 selective cite/read,
 // non-destructive supersede chains (supersededBy + status history), expiresAt / expireOverdue handling,
 // read-only auditWikiHealth inspection, read-only inspectWikiEntry detail/history/expiry inspection,
-// explicit-reason correctPage superseding, permanent transactional forgetWikiEntry deletion with link cleanup,
-// personal-only (no automatic org sharing), and no automatic import or promotion of upper-mode DM pages/assets.
+// explicit-reason correctPage superseding, permanent transactional forgetWikiEntry deletion with link and org-share cleanup,
+// private-by-default isolation (0 automatic org sharing, 0 external transport, 0 auto-promotion),
+// explicit owner-only shareWikiEntryToOrg with approvedBy, immediate revokeOrgShare, strict orgId boundary isolation in listOrgSharedIndex,
+// and no automatic import or promotion of upper-mode DM pages/assets.
 
 export const AGENT_WIKI_SCHEMA_VERSION = 1
 export const AGENT_WIKI_EVENT_KINDS = Object.freeze(['file', 'page', 'command', 'utterance', 'procedure', 'task', 'seed', 'board', 'card', 'note'])
 const AGENT_ID_OK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/
+const ORG_ID_OK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/
 const AGENT_WIKI_KINDS = new Set(['entity', 'topic', 'event', 'decision', 'todo', 'answer', 'note'])
 const AGENT_WIKI_EVENT_KIND_SET = new Set(AGENT_WIKI_EVENT_KINDS)
 const AGENT_WIKI_INDEX_TYPES = Object.freeze(['page', 'event'])
@@ -359,6 +362,8 @@ const AGENT_WIKI_MAX_PAGE_LINKS = 32
 const AGENT_WIKI_MAX_CITE_BATCH = 100
 const AGENT_WIKI_MAX_CORRECTION_REASON = 400
 const AGENT_WIKI_MAX_CORRECTED_BY = 60
+const AGENT_WIKI_MAX_APPROVED_BY = 60
+const AGENT_WIKI_MAX_SHARE_REASON = 400
 const AGENT_WIKI_MAX_HISTORY_DEPTH = 256
 const AGENT_WIKI_REQUIRED_TABLES = ['agent_wiki_meta', 'agent_wiki_pages']
 const UPPER_REF_RE = /^(chat-message|chat-pair):/
@@ -392,6 +397,20 @@ const AGENT_WIKI_EVENTS_DDL = `
     CREATE INDEX IF NOT EXISTS agent_wiki_events_agent_source_ref ON agent_wiki_events (agent_id, source_ref);
     CREATE INDEX IF NOT EXISTS agent_wiki_events_agent_board ON agent_wiki_events (agent_id, board_id, occurred_at, event_id);
     CREATE INDEX IF NOT EXISTS agent_wiki_events_agent_expires ON agent_wiki_events (agent_id, expires_at, event_id);`
+const AGENT_WIKI_ORG_SHARES_DDL = `
+    CREATE TABLE IF NOT EXISTS agent_wiki_org_shares (
+      org_id TEXT NOT NULL,
+      owner_agent_id TEXT NOT NULL,
+      item_type TEXT NOT NULL CHECK (item_type IN ('page', 'event')),
+      item_id TEXT NOT NULL,
+      approved_by TEXT NOT NULL,
+      share_reason TEXT,
+      shared_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (org_id, owner_agent_id, item_type, item_id)
+    );
+    CREATE INDEX IF NOT EXISTS agent_wiki_org_shares_org ON agent_wiki_org_shares (org_id, shared_at, owner_agent_id, item_type, item_id);
+    CREATE INDEX IF NOT EXISTS agent_wiki_org_shares_owner_item ON agent_wiki_org_shares (owner_agent_id, item_type, item_id);`
 
 function agentWikiError(code, message) {
   return Object.assign(new Error(message), { code })
@@ -417,6 +436,10 @@ function initializeAgentWikiDb(db) {
     }
     if (!found.has('agent_wiki_events')) {
       db.exec(`BEGIN IMMEDIATE;${AGENT_WIKI_EVENTS_DDL}
+        COMMIT;`)
+    }
+    if (!found.has('agent_wiki_org_shares')) {
+      db.exec(`BEGIN IMMEDIATE;${AGENT_WIKI_ORG_SHARES_DDL}
         COMMIT;`)
     }
     const pageCols = new Set(db.prepare('PRAGMA table_info(agent_wiki_pages)').all().map(c => c.name))
@@ -485,7 +508,7 @@ function initializeAgentWikiDb(db) {
     CREATE INDEX agent_wiki_pages_agent_state ON agent_wiki_pages (agent_id, state, updated_at);
     CREATE INDEX agent_wiki_pages_agent_board ON agent_wiki_pages (agent_id, board_id, updated_at, id);
     CREATE INDEX agent_wiki_pages_agent_superseded ON agent_wiki_pages (agent_id, superseded_by);
-    CREATE INDEX agent_wiki_pages_agent_expires ON agent_wiki_pages (agent_id, expires_at, id);${AGENT_WIKI_EVENTS_DDL}
+    CREATE INDEX agent_wiki_pages_agent_expires ON agent_wiki_pages (agent_id, expires_at, id);${AGENT_WIKI_EVENTS_DDL}${AGENT_WIKI_ORG_SHARES_DDL}
     INSERT INTO agent_wiki_meta (key, value) VALUES ('contract', 'agent-wiki-w0-minimal');
     INSERT INTO agent_wiki_meta (key, value) VALUES ('schema_version', '${AGENT_WIKI_SCHEMA_VERSION}');
     PRAGMA user_version=${AGENT_WIKI_SCHEMA_VERSION};
@@ -594,6 +617,39 @@ function hydrateAgentWikiEventIndexRow(row) {
     expiresAt: row.expires_at ?? null,
     updatedAt: row.registered_at,
   }
+}
+
+function hydrateOrgSharedPageIndexRow(row) {
+  if (!row) return null
+  return {
+    ...hydrateAgentWikiPageIndexRow(row),
+    orgId: row.org_id,
+    ownerAgentId: row.owner_agent_id,
+    approvedBy: row.approved_by,
+    shareReason: row.share_reason ?? null,
+    sharedAt: row.shared_at,
+    shareUpdatedAt: row.share_updated_at,
+  }
+}
+
+function hydrateOrgSharedEventIndexRow(row) {
+  if (!row) return null
+  return {
+    ...hydrateAgentWikiEventIndexRow(row),
+    orgId: row.org_id,
+    ownerAgentId: row.owner_agent_id,
+    approvedBy: row.approved_by,
+    shareReason: row.share_reason ?? null,
+    sharedAt: row.shared_at,
+    shareUpdatedAt: row.share_updated_at,
+  }
+}
+
+function normalizeOrgId(value, label = 'orgId') {
+  if (typeof value !== 'string' || !ORG_ID_OK.test(value) || EVENT_CONTROL_RE.test(value)) {
+    throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `An explicit, valid ${label} is required`)
+  }
+  return value
 }
 
 function citeAgentWikiPageRow(row) {
@@ -813,6 +869,34 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     countEvents: db.prepare('SELECT COUNT(*) AS n FROM agent_wiki_events WHERE agent_id = ?'),
     deleteEvent: db.prepare('DELETE FROM agent_wiki_events WHERE agent_id = ? AND event_id = ?'),
     updateEventPageLinks: db.prepare('UPDATE agent_wiki_events SET page_links_json = ? WHERE agent_id = ? AND event_id = ?'),
+    getOrgShare: db.prepare('SELECT * FROM agent_wiki_org_shares WHERE org_id = ? AND owner_agent_id = ? AND item_type = ? AND item_id = ?'),
+    upsertOrgShare: db.prepare(`INSERT INTO agent_wiki_org_shares
+      (org_id, owner_agent_id, item_type, item_id, approved_by, share_reason, shared_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(org_id, owner_agent_id, item_type, item_id) DO UPDATE SET
+        approved_by = excluded.approved_by,
+        share_reason = excluded.share_reason,
+        updated_at = excluded.updated_at`),
+    deleteOrgShare: db.prepare('DELETE FROM agent_wiki_org_shares WHERE org_id = ? AND owner_agent_id = ? AND item_type = ? AND item_id = ?'),
+    deleteOrgSharesForItem: db.prepare('DELETE FROM agent_wiki_org_shares WHERE owner_agent_id = ? AND item_type = ? AND item_id = ?'),
+    listOrgSharedPagesActive: db.prepare(`SELECT s.org_id, s.owner_agent_id, s.approved_by, s.share_reason, s.shared_at, s.updated_at AS share_updated_at,
+      p.id, p.title, p.summary, p.kind, p.status, p.state, p.revision, p.board_id, p.source_ref, p.superseded_by, p.superseded_at, p.correction_reason, p.corrected_at, p.corrected_by, p.expires_at, p.updated_at
+      FROM agent_wiki_org_shares s
+      INNER JOIN agent_wiki_pages p ON p.agent_id = s.owner_agent_id AND p.id = s.item_id
+      WHERE s.org_id = ? AND s.item_type = 'page' AND p.state = 'active'
+      ORDER BY s.shared_at, s.owner_agent_id, s.item_id`),
+    listOrgSharedPagesAll: db.prepare(`SELECT s.org_id, s.owner_agent_id, s.approved_by, s.share_reason, s.shared_at, s.updated_at AS share_updated_at,
+      p.id, p.title, p.summary, p.kind, p.status, p.state, p.revision, p.board_id, p.source_ref, p.superseded_by, p.superseded_at, p.correction_reason, p.corrected_at, p.corrected_by, p.expires_at, p.updated_at
+      FROM agent_wiki_org_shares s
+      INNER JOIN agent_wiki_pages p ON p.agent_id = s.owner_agent_id AND p.id = s.item_id
+      WHERE s.org_id = ? AND s.item_type = 'page'
+      ORDER BY s.shared_at, s.owner_agent_id, s.item_id`),
+    listOrgSharedEventsAll: db.prepare(`SELECT s.org_id, s.owner_agent_id, s.approved_by, s.share_reason, s.shared_at, s.updated_at AS share_updated_at,
+      e.event_id, e.kind, e.title, e.summary, e.board_id, e.source_ref, e.occurred_at, e.expires_at, e.registered_at
+      FROM agent_wiki_org_shares s
+      INNER JOIN agent_wiki_events e ON e.agent_id = s.owner_agent_id AND e.event_id = s.item_id
+      WHERE s.org_id = ? AND s.item_type = 'event'
+      ORDER BY s.shared_at, s.owner_agent_id, s.item_id`),
   }
 
   let closed = false
@@ -1984,6 +2068,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
           : null
 
         q.deletePage.run(agentId, target.id)
+        const removedOrgShares = Number(q.deleteOrgSharesForItem.run(agentId, 'page', target.id).changes)
 
         let removedPageLinks = 0
         let clearedSupersededRefs = 0
@@ -2034,6 +2119,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
             removedPageLinks,
             removedEventLinks,
             clearedSupersededRefs,
+            removedOrgShares,
           },
         }
       }
@@ -2043,6 +2129,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
         throw agentWikiError('AGENT_WIKI_NOT_FOUND', 'Target event to forget was not found for this agent')
       }
       q.deleteEvent.run(agentId, target.id)
+      const removedOrgShares = Number(q.deleteOrgSharesForItem.run(agentId, 'event', target.id).changes)
       return {
         agentId,
         forgotten: true,
@@ -2054,9 +2141,192 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
           removedPageLinks: 0,
           removedEventLinks: 0,
           clearedSupersededRefs: 0,
+          removedOrgShares,
         },
       }
     })
+  }
+
+  function shareWikiEntryToOrg(request) {
+    ensureOpen()
+    const target = parseEntryTarget(request, 'shareWikiEntryToOrg')
+    if (request.ownerAgentId !== undefined && request.ownerAgentId !== agentId) {
+      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'shareWikiEntryToOrg ownerAgentId does not match the explicit store agentId')
+    }
+    if (request.mode === 'upper' || request.origin === 'upper' || request.sourceMode === 'upper') {
+      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode items cannot be shared through Agent wiki org sharing')
+    }
+    if (request.autoShare === true || request.externalTransport === true || request.externalSend === true || request.autoPromote === true) {
+      throw agentWikiError('AGENT_WIKI_ORG_SHARE_FORBIDDEN', 'Automatic org sharing, external transport, and auto-promotion are forbidden')
+    }
+    const orgId = normalizeOrgId(request.orgId, 'orgId')
+    const rawApprovedBy = typeof request.approvedBy === 'string' ? request.approvedBy.trim() : ''
+    if (!rawApprovedBy || EVENT_CONTROL_RE.test(rawApprovedBy)) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'An explicit non-empty approvedBy is required to share a wiki entry to an organization')
+    }
+    const approvedBy = clip(rawApprovedBy, AGENT_WIKI_MAX_APPROVED_BY)
+
+    let shareReason = null
+    if (request.reason !== undefined && request.reason !== null) {
+      const trimmedReason = typeof request.reason === 'string' ? request.reason.trim() : ''
+      if (!trimmedReason || EVENT_CONTROL_RE.test(trimmedReason)) {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'shareWikiEntryToOrg reason must be a non-empty string when provided')
+      }
+      shareReason = clip(trimmedReason, AGENT_WIKI_MAX_SHARE_REASON)
+    }
+
+    const nowMs = resolveNowMs(request.now, now)
+    const ts = iso(nowMs)
+
+    return transaction(() => {
+      if (target.itemType === 'page') {
+        const row = q.get.get(agentId, target.id)
+        if (!row) {
+          throw agentWikiError('AGENT_WIKI_NOT_FOUND', 'Target page to share was not found for this agent')
+        }
+        if (row.state === 'archived') {
+          throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Archived page cannot be shared to an organization')
+        }
+        if (isSupersededRow(row)) {
+          throw agentWikiError('AGENT_WIKI_ALREADY_SUPERSEDED', 'Superseded page cannot be shared to an organization')
+        }
+        if (isExpiredAt(row.expires_at, nowMs)) {
+          throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Expired page cannot be shared to an organization')
+        }
+      } else {
+        const row = q.eventById.get(agentId, target.id)
+        if (!row) {
+          throw agentWikiError('AGENT_WIKI_NOT_FOUND', 'Target event to share was not found for this agent')
+        }
+        if (isExpiredAt(row.expires_at, nowMs)) {
+          throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Expired event cannot be shared to an organization')
+        }
+      }
+
+      q.upsertOrgShare.run(orgId, agentId, target.itemType, target.id, approvedBy, shareReason, ts, ts)
+      const saved = q.getOrgShare.get(orgId, agentId, target.itemType, target.id)
+      return {
+        orgId,
+        ownerAgentId: agentId,
+        agentId,
+        itemType: target.itemType,
+        id: target.id,
+        ...(target.itemType === 'page' ? { pageId: target.id } : { eventId: target.id }),
+        approvedBy: saved.approved_by,
+        reason: saved.share_reason ?? null,
+        shared: true,
+        explicit: true,
+        externalTransport: false,
+        autoPromoted: false,
+        sharedAt: saved.shared_at,
+        updatedAt: saved.updated_at,
+      }
+    })
+  }
+
+  function revokeOrgShare(request) {
+    ensureOpen()
+    const target = parseEntryTarget(request, 'revokeOrgShare')
+    if (request.ownerAgentId !== undefined && request.ownerAgentId !== agentId) {
+      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'revokeOrgShare ownerAgentId does not match the explicit store agentId')
+    }
+    const orgId = normalizeOrgId(request.orgId, 'orgId')
+    const ts = iso(resolveNowMs(request.now, now))
+
+    return transaction(() => {
+      const res = q.deleteOrgShare.run(orgId, agentId, target.itemType, target.id)
+      if (Number(res.changes) === 0) {
+        throw agentWikiError('AGENT_WIKI_NOT_FOUND', 'Active organization share was not found for this agent')
+      }
+      return {
+        orgId,
+        ownerAgentId: agentId,
+        agentId,
+        itemType: target.itemType,
+        id: target.id,
+        ...(target.itemType === 'page' ? { pageId: target.id } : { eventId: target.id }),
+        revoked: true,
+        revokedAt: ts,
+      }
+    })
+  }
+
+  function listOrgSharedIndex(options) {
+    ensureOpen()
+    if (!record(options)) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'listOrgSharedIndex options object with orgId is required')
+    }
+    if (options.agentId !== undefined && options.agentId !== agentId) {
+      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'listOrgSharedIndex agentId does not match the explicit store agentId')
+    }
+    const orgId = normalizeOrgId(options.orgId, 'orgId')
+    let filterOwnerAgentId = null
+    if (options.ownerAgentId !== undefined && options.ownerAgentId !== null) {
+      if (typeof options.ownerAgentId !== 'string' || !AGENT_ID_OK.test(options.ownerAgentId)) {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'listOrgSharedIndex ownerAgentId is invalid')
+      }
+      filterOwnerAgentId = options.ownerAgentId
+    }
+    const includeArchived = options.includeArchived === true
+    const includeSuperseded = options.includeSuperseded === true
+    const includeExpired = options.includeExpired === true
+    const nowMs = resolveNowMs(options.now, now)
+
+    let includeSet = AGENT_WIKI_INDEX_TYPE_SET
+    if (options.include !== undefined && options.include !== null) {
+      if (!Array.isArray(options.include) || options.include.length === 0 || options.include.some(t => !AGENT_WIKI_INDEX_TYPE_SET.has(t))) {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'include must be a non-empty array of page/event')
+      }
+      includeSet = new Set(options.include)
+    }
+
+    let limit = null
+    if (options.limit !== undefined && options.limit !== null) {
+      if (!Number.isSafeInteger(options.limit) || options.limit < 1) {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'limit must be a positive safe integer')
+      }
+      limit = options.limit
+    }
+
+    let pageItems = includeSet.has('page')
+      ? (includeArchived ? q.listOrgSharedPagesAll.all(orgId) : q.listOrgSharedPagesActive.all(orgId)).map(hydrateOrgSharedPageIndexRow)
+      : []
+    let eventItems = includeSet.has('event')
+      ? q.listOrgSharedEventsAll.all(orgId).map(hydrateOrgSharedEventIndexRow)
+      : []
+
+    if (!includeSuperseded) {
+      pageItems = pageItems.filter(item => item.status !== 'superseded' && item.supersededBy === null)
+    }
+    if (!includeExpired) {
+      pageItems = pageItems.filter(item => !isExpiredAt(item.expiresAt, nowMs))
+      eventItems = eventItems.filter(item => !isExpiredAt(item.expiresAt, nowMs))
+    }
+    if (filterOwnerAgentId !== null) {
+      pageItems = pageItems.filter(item => item.ownerAgentId === filterOwnerAgentId)
+      eventItems = eventItems.filter(item => item.ownerAgentId === filterOwnerAgentId)
+    }
+
+    let items = [...pageItems, ...eventItems]
+    if (limit !== null && items.length > limit) {
+      items = items.slice(0, limit)
+    }
+
+    let pagesCount = 0
+    let eventsCount = 0
+    for (const item of items) {
+      if (item.itemType === 'page') pagesCount += 1
+      else eventsCount += 1
+    }
+
+    return {
+      agentId,
+      orgId,
+      readOnly: true,
+      count: items.length,
+      counts: { pages: pagesCount, events: eventsCount },
+      items,
+    }
   }
 
   function close() {
@@ -2094,6 +2364,9 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     citeWikiItems,
     expireOverdue,
     auditWikiHealth,
+    shareWikiEntryToOrg,
+    revokeOrgShare,
+    listOrgSharedIndex,
     transaction,
     close,
   })
