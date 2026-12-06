@@ -844,7 +844,7 @@ test('y-O-11 (3): existing upper-mode DM pages and write assets are never auto-p
 test('y-O-11 (4) pinned git show byte-identity: existing DM assets and egdesk-wiki-writes.json match base commit B and starting origin/main byte-for-byte', async t => {
   const BASE_COMMIT_B = '4d3276677a715ec509ee598322fa62fe970f6c32'
   const BASE_COMMIT_MAIN = '1c71cc5d8ef23b52d690443e2466c120d4b6ceaf'
-  const IMPL_COMMIT = process.env.EGDESK_O11_IMPL_COMMIT || '0000000000000000000000000000000000000000'
+  const IMPL_COMMIT = '823ffae74f2afb358f0d8d47075484885779c372'
   const HELPER_DIR = path.dirname(fileURLToPath(import.meta.url))
   const REPO_ROOT = path.resolve(HELPER_DIR, '..', '..', '..')
 
