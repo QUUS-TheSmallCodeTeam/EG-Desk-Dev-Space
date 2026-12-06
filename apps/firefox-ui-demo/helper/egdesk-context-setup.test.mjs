@@ -297,7 +297,7 @@ test('speech design flag: isolated predicate design quotes only its own sentence
 })
 
 const O9_BASE_COMMIT = '4d3276677a715ec509ee598322fa62fe970f6c32'
-const O9_CANDIDATE_COMMIT = process.env.EGDESK_O9_QUOTED_EVENT_COMMIT || ''
+const O9_CANDIDATE_COMMIT = process.env.EGDESK_O9_QUOTED_EVENT_COMMIT || '70a2a11c92669b0281ef55970f3bdd087ad1fb84'
 const O9_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 
 function quotedEventDecisionClient({ ref = 'E0', basis = 'execution', timeIntent = 'past', recordPredicates = {}, generalRel = 0.95, refConfidence = 0.94, refRunnerUp = 0.03 } = {}) {
