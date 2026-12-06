@@ -1,6 +1,7 @@
 //! code-map core: the map file, the scan, and symbol extraction (design doc AGENT_LLM_WIKI_DESIGN.md §13-§14).
 
 pub mod anchor;
+pub mod bundles;
 pub mod commit_cache;
 pub mod export;
 pub mod hooks;
