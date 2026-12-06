@@ -734,3 +734,16 @@ test('O-14 first turn: the identical message in another conversation cannot clai
   assert.equal(receipt.changeId, a.changeId)
   assert.equal(q.length, count)
 })
+
+for (const [flag, who, success] of [[true, undefined, false], [true, null, true], [true, { profileId: 'A' }, false], [false, undefined, true], [false, null, true], [false, { profileId: 'A' }, true]]) {
+  test(`O-14 run authority: scope=${flag} identity=${who === undefined ? 'missing' : who === null ? 'common' : 'A'}`, async t => {
+    const { store } = scopedForbidFixture(t), before = store.readGraph(), writes = [], calls = []
+    const client = makeClient({ membrain_forbid_intent: () => choice('forbid'), membrain_forbid_target: () => choice('Subject: common record') }, calls)
+    const m = createMembrainOntology({ enabled: true, auto: true, agentScope: flag, agentOf: () => who, windowLog: true, client,
+      store: { readGraph: () => store.readGraph(), applyMemoryForbid: args => { writes.push(true); return store.applyMemoryForbid(args) } } })
+    const result = await m.propose({ message: 'forget', turn: turnN(3) })
+    assert.equal(writes.length, Number(success)); assert.equal(result.forbidden === true, success)
+    if (!success) assert.deepEqual(store.readGraph(), before)
+    if (flag && who === undefined) assert.equal(calls.length, 0)
+  })
+}

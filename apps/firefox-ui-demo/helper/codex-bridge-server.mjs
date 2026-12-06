@@ -931,7 +931,8 @@ const membrainOntology = dreamOn || process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on
       const own = rows.findIndex(m => m?.role === 'user' && ((run.localRunId && m.localRunId === run.localRunId) || (run.requestId && m.requestId === run.requestId)))
       const before = (own >= 0 ? rows.slice(0, own) : rows).filter(m => m?.role === 'user' && typeof m.text === 'string' && m.text.trim())
       return before.slice(-3).map(m => m.text.trim().slice(0, 500)) },
-    agentOf: turn => { const run = chat.runFor(turn ?? {}); const profileId = run?.profileBinding?.profileId ?? run?.board?.profileId ?? null
+    agentOf: turn => { const run = chat.runFor(turn ?? {}); if (!run) return undefined
+      const profileId = run.profileBinding?.profileId ?? run.board?.profileId ?? null
       if (!profileId) return null
       let label = run?.board?.label ?? null
       if (!label) { try { const p = chat.profiles?.runProfile?.(profileId); label = p?.name ?? p?.binding?.name ?? p?.label ?? null } catch { label = null } }
