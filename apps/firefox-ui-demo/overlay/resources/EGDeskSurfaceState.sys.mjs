@@ -1448,6 +1448,10 @@ function landmarkSafeFavicon(value) {
         || LANDMARK_FAVICON_SENSITIVE_PATH_RE.test(decodedPath)) {
       return '';
     }
+    const decodedPathQueryIdx = decodedPath.indexOf('?');
+    if (decodedPathQueryIdx >= 0 && landmarkHasSensitiveQuery(decodedPath.slice(decodedPathQueryIdx + 1))) {
+      return '';
+    }
     for (const key of parsed.searchParams.keys()) {
       const normalized = landmarkSafeDecode(key).trim().toLowerCase();
       if (LANDMARK_FAVICON_SENSITIVE_PARAM_NAMES.has(normalized)) return '';
