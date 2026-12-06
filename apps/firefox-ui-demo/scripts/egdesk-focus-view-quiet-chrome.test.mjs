@@ -22,7 +22,7 @@ const CANDIDATE_COMMIT = 'd8e117f14a0b653f4af536ce7a0bb950bec45bec';
 const QA_FIX_BASE_COMMIT = 'e1debd10e26f10ac55fd3e29f482bf7a728a3bd6';
 const QA_FIX_CANDIDATE_COMMIT = '519fabfa1a80191747be23c6d957b0f0389c16fa';
 const X12_BASE_COMMIT = '1c71cc5d8ef23b52d690443e2466c120d4b6ceaf';
-const X12_IMPL_COMMIT = 'bc2be6ce585de7c1348834de3d7167317b21f795';
+const X12_IMPL_COMMIT = '47398a982919baaf22cf56c3f3f7fd2ca8d8dea2';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
 const cssSrc = readApp('overlay/CSS/eg-desk-surface.uc.css');
@@ -1504,14 +1504,16 @@ test('x-12 W14 off-path byte-identity (git show 1c71cc5d vs pinned impl commit):
     'apps/firefox-ui-demo/overlay/resources/EGDeskSurfaceState.sys.mjs',
   ]);
 
-  // 1. EGDeskSurfaceState.sys.mjs: every byte outside EGDESK_FOCUS_VIEW_QUIET_CHROME (including W6 label placement) matches e2f516c7 byte-for-byte
-  const stripStateW14 = s => s.replace(/\n\n\/\/ EGDESK_FOCUS_VIEW_QUIET_CHROME-BEGIN[\s\S]*?\n\/\/ EGDESK_FOCUS_VIEW_QUIET_CHROME-END/, '');
+  // 1. EGDeskSurfaceState.sys.mjs: every byte outside EGDESK_FOCUS_VIEW_QUIET_CHROME and default-off EGDESK_PERF_BOARD_SCALE-P1 (including W6 label placement) matches 1c71cc5d byte-for-byte
+  const stripStateW14 = s => s
+    .replace(/\n\n\/\/ EGDESK_FOCUS_VIEW_QUIET_CHROME-BEGIN[\s\S]*?\n\/\/ EGDESK_FOCUS_VIEW_QUIET_CHROME-END/, '')
+    .replace(/\n\n\/\/ EGDESK_PERF_BOARD_SCALE-P1-BEGIN[\s\S]*?\n\/\/ EGDESK_PERF_BOARD_SCALE-P1-END/, '');
   assert.equal(
     stripStateW14(gitShow(X12_IMPL_COMMIT, 'overlay/resources/EGDeskSurfaceState.sys.mjs')),
     stripStateW14(gitShow(X12_BASE_COMMIT, 'overlay/resources/EGDeskSurfaceState.sys.mjs')),
   );
 
-  // 2. eg-desk-surface.uc.js: every byte outside W14 FOCUSQUIETCHROME and PERF_CAMERA_BATCH blocks matches e2f516c7 byte-for-byte
+  // 2. eg-desk-surface.uc.js: every byte outside W14 FOCUSQUIETCHROME and PERF_CAMERA_BATCH blocks matches 1c71cc5d byte-for-byte
   const stripSurface = s => s
     .replace(/^  \/\/ EGD-DESIGN-V9-FOCUSQUIETCHROME-JS-BEGIN[^\n]*\n[\s\S]*?^  \/\/ EGD-DESIGN-V9-FOCUSQUIETCHROME-JS-END\n/gm, '')
     .replace(/^  \/\/ EGD-DESIGN-V9-CAMERABATCH-JS-BEGIN[^\n]*\n[\s\S]*?^  \/\/ EGD-DESIGN-V9-CAMERABATCH-JS-END\n/gm, '')
