@@ -1413,6 +1413,7 @@ export function createOntologyZone(deps) {
       if (hitSubj) {
         v2.subjectId = hitSubj.id;
         v2.selectedKey = hitSubj.itemKey;
+        vm.selectedSubjectId = hitSubj.id;
       }
     }
     const rerender = () => renderOntologyMap(stage, graph, localState);

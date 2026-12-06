@@ -412,16 +412,32 @@ test('P2-03b: W7 ontologyWorldLoopComposeTalk ("이건 기억하지 마") reveal
 test('P2-03c: pendingShowConceptId focuses the requested concept in Human Map and Map V2 debug view', async (t) => {
   const { store, r2 } = buildAuditGraph(t);
   const graph = { ...store.readGraph(), mapV2: true, windowLog: true, factSplit: true };
-  const { card, body } = mountCard(t, { graph, humanMapOn: true, designOn: true, factSplitOn: true });
-  await settled();
 
-  assert.equal(byTest(body, 'ontology-human-topic-title')[0].textContent, '회사 서버');
-  Object.defineProperty(card._ontologyState, 'pendingShowConceptId', {
+  // 1. Human Map focus
+  const humanMounted = mountCard(t, { graph, humanMapOn: true, designOn: true, factSplitOn: true });
+  await settled();
+  assert.equal(byTest(humanMounted.body, 'ontology-human-topic-title')[0].textContent, '회사 서버');
+  Object.defineProperty(humanMounted.card._ontologyState, 'pendingShowConceptId', {
     enumerable: false, writable: true, configurable: true, value: r2.aboutConceptId,
   });
-  card._ontologyRender();
-  assert.equal(byTest(body, 'ontology-human-topic-title')[0].textContent, '테스트 프린터');
-  assert.equal(card._ontologyState.pendingShowConceptId, null);
+  humanMounted.card._ontologyRender();
+  assert.equal(byTest(humanMounted.body, 'ontology-human-topic-title')[0].textContent, '테스트 프린터');
+  assert.equal(humanMounted.card._ontologyState.pendingShowConceptId, null);
+  humanMounted.dispose();
+
+  // 2. Map V2 debug view (humanMapOn: false): first render after pendingShowConceptId filters immediately
+  const mapMounted = mountCard(t, { graph, humanMapOn: false, designOn: true, factSplitOn: true });
+  await settled();
+  assert.equal(byTest(mapMounted.body, 'ontology-map-v2-subject-card').length, 2);
+  Object.defineProperty(mapMounted.card._ontologyState, 'pendingShowConceptId', {
+    enumerable: false, writable: true, configurable: true, value: r2.aboutConceptId,
+  });
+  mapMounted.card._ontologyRender();
+  const focusedCards = byTest(mapMounted.body, 'ontology-map-v2-subject-card');
+  assert.equal(focusedCards.length, 1, 'Map V2 debug view must filter to the requested subject on its first render');
+  assert.equal(focusedCards[0].dataset.subjectId, r2.aboutConceptId);
+  assert.equal(mapMounted.card._ontologyState.pendingShowConceptId, null);
+  mapMounted.dispose();
 });
 
 // ---- P2-04: Map V2 duplicate "Codex" room filter & reverted log count ----
