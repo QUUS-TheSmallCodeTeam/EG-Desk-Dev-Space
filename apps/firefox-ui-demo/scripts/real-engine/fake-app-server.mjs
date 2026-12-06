@@ -26,9 +26,9 @@
 //   as Main saw on 0.171: turn/completed "interrupted", no completed agent message for a partial text.
 //   shared (in-process only, c29): { persisted, threads, used, usedFork, counters } handed to every instance of one test, so a restarted app-server finds the persisted threads and the
 //     scripted turns already used (a process restart of the real binary keeps its threads on disk).
-//   (in-process scripts only) turn.finalFor(inputText, params) → the final text, instead of `final`
+//   (in-process scripts only) turn.finalFor(inputText, params) -> the final text, instead of `final`; step.waitFor({ threadId, turnId, state }) -> await a state-based barrier
 //   step: { agentMessage: "text", phase? } | { toolCall: { tool, arguments } } | { nativeCommand: { command, cwd } } | { compaction: true }
-//         | { usage: { input, cached, output, reasoning } } | { errorNotification: "text" } | { delayMs: n }
+//         | { usage: { input, cached, output, reasoning } } | { errorNotification: "text" } | { delayMs: n } | { waitFor: fn }
 import fs from 'node:fs'
 import readline from 'node:readline'
 import { fileURLToPath } from 'node:url'
@@ -100,6 +100,7 @@ export function runFakeAppServer({ script, input = process.stdin, output = proce
     for (const step of plan.steps ?? []) {
       if (state.interrupted) break
       if (step.delayMs) await wait(step.delayMs)
+      if (typeof step.waitFor === 'function') await step.waitFor({ threadId, turnId, state })
       if (state.interrupted) break
       if (step.agentMessage !== undefined) {
         const item = { type: 'agentMessage', id: itemId(), text: step.agentMessage, phase: MESSAGE_PHASES[step.phase ?? 'commentary'] ?? step.phase }
