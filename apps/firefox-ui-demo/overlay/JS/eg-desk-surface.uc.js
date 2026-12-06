@@ -8766,6 +8766,7 @@
     if (!conversationId || !answerId) return false;
     const thread = (state.codex?.threads || []).find(item => item?.conversationId === conversationId);
     if (!thread) return false;
+    if (typeof dismissChatReturnCue === 'function') dismissChatReturnCue();
     revealChatAnswer.pending = { threadId: thread.id, conversationId, answerId, until: Date.now() + 8000 };
     // Round n (Main): a Chat that already shows this conversation only comes to the front. Opening it again re-reads it ('대화 상태 확인 중' for a moment), and the
     // line coming and going moves the log under the ring the person is looking at.

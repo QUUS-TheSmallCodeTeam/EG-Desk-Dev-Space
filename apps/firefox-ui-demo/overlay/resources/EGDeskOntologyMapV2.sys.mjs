@@ -8,6 +8,8 @@ export const ONTOLOGY_MAP_V2_TEXT = Object.freeze({
   allSubjects: '전체 주체',
   refresh: '새로고침',
   refreshing: '불러오는 중…',
+  expand: '펼치기',
+  collapse: '접기',
   counts: Object.freeze({
     concepts: (n) => `개념 ${n}`,
     subjects: (n) => `주체 ${n}`,
