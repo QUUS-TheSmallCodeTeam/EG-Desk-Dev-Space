@@ -2987,9 +2987,18 @@ test('y-O-31 (2): correctPage requires explicit reason, maintains supersede chai
       assert.equal(cor2.current.correctionReason, '부가세 포함 단가로 명확화')
       assert.equal(cor2.previous.supersededBy, 'page/price-v3')
 
-      // Default listWikiIndex and citeWikiItems exclude v1 and v2 and expose only v3.
+      // Default listWikiIndex and citeWikiItems exclude v1 and v2 and expose only v3 with correction metadata.
       const defaultIdx = storeA.listWikiIndex({ boardId: 'board-2' })
       assert.deepEqual(defaultIdx.items.map(i => i.id), ['page/price-v3'])
+      assert.equal(defaultIdx.items[0].correctionReason, '부가세 포함 단가로 명확화')
+      assert.equal(defaultIdx.items[0].correctedAt, '2026-12-06T17:05:00.000Z')
+      assert.equal(defaultIdx.items[0].correctedBy, 'user')
+      const allIdx = storeA.listWikiIndex({ boardId: 'board-2', includeArchived: true, includeSuperseded: true })
+      assert.deepEqual(allIdx.items.map(i => [i.id, i.correctionReason, i.correctedAt, i.correctedBy]), [
+        ['page/price-v1', null, null, null],
+        ['page/price-v2', '견적서 오기(12,000 -> 15,000) 사용자 정정', '2026-12-06T17:01:00.000Z', 'admin-park'],
+        ['page/price-v3', '부가세 포함 단가로 명확화', '2026-12-06T17:05:00.000Z', 'user'],
+      ])
       const defaultCite = storeA.citeWikiItems({ boardId: 'board-2', pageIds: ['page/price-v1', 'page/price-v2', 'page/price-v3'] })
       assert.deepEqual(defaultCite.items.map(i => i.id), ['page/price-v3'])
       assert.deepEqual(defaultCite.rejected, [
@@ -3018,7 +3027,11 @@ test('y-O-31 (2): correctPage requires explicit reason, maintains supersede chai
       assert.equal(p3?.correctionReason, '부가세 포함 단가로 명확화')
       assert.equal(p3?.correctedAt, '2026-12-06T17:05:00.000Z')
       assert.equal(p3?.correctedBy, 'user')
-      assert.deepEqual(reopenedA.listWikiIndex().items.map(i => i.id), ['page/price-v3'])
+      const reopenedIdx = reopenedA.listWikiIndex()
+      assert.deepEqual(reopenedIdx.items.map(i => i.id), ['page/price-v3'])
+      assert.equal(reopenedIdx.items[0].correctionReason, '부가세 포함 단가로 명확화')
+      assert.equal(reopenedIdx.items[0].correctedAt, '2026-12-06T17:05:00.000Z')
+      assert.equal(reopenedIdx.items[0].correctedBy, 'user')
       const inspReopened = reopenedA.inspectWikiEntry({ pageId: 'page/price-v3' })
       assert.deepEqual(inspReopened.history.chain.map(c => c.id), ['page/price-v1', 'page/price-v2', 'page/price-v3'])
       assert.equal(inspReopened.history.chain[1].correctionReason, '견적서 오기(12,000 -> 15,000) 사용자 정정')
