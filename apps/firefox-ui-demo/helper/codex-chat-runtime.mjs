@@ -2885,7 +2885,6 @@ export class CodexChatRuntime {
     const shares = bounded ? [] : this.pendingShares(context.clientThreadId)
     // Turn memory 'on' (setting turnMemory, default off): the loop starts at message arrival and runs beside the context decision and the
     // thread preparation below. It is awaited once, capped, just before the turn is claimed. null when off, advisory or not eligible.
-    const memoryTurn = !bounded && this.turnMemoryMode() === 'on' ? this.beginTurnMemory(body, context) : null
     // Nunchi (flag EGDESK_NUNCHI, default off; egdesk-nunchi.mjs): the person's reaction to the assistant's last message is read beside the memory loop
     const browserJudgments = policy === BROWSER_BOUNDED && process.env.EGDESK_DRAFT_CHECK_BROWSER === 'on' && !context.stateless && ((!context.board && body.boardId == null) || this.boardConsentAllows(body, context, 'nunchiBrowser')) && [null, undefined, 'direct'].includes(context.channelKind)
     const skipJudgments = bounded && !browserJudgments
@@ -2909,6 +2908,8 @@ export class CodexChatRuntime {
         if (outcome && typeof outcome.contextBlock === 'string' && outcome.contextBlock) membrainActionResult = outcome
       } catch { membrainActionResult = null }
     }
+    // Snapshot only after a memory action has committed. Its old pages must not reach either model.
+    const memoryTurn = !bounded && this.turnMemoryMode() === 'on' ? this.beginTurnMemory(body, context) : null
     // Browser context and nunchi start beside thread preparation and direct entry. Neither can start a browser action.
     const browserContext = browserJudgments ? this.prepareDecisionContext(body, context, { browserOnly: true }) : null
     let decision = bounded ? null : await this.prepareDecisionContext(body, context)

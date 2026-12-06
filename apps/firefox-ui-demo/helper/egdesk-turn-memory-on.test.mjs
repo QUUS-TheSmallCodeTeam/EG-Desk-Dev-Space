@@ -598,3 +598,17 @@ test('memoryKeyCovered: the page items stand for the memory key only when they c
   assert.equal(x.chat.memoryKeyCovered(pages(1), null, null, null), true, 'a note-only or held-only turn has no packet pages to cover')
   x.store.close()
 })
+
+test('O-14: forbid commits before the turn wiki snapshots pages for the engine', async t => {
+  const x = await rig(), latch = deferred(), started = deferred(), old = body('db/pg-plan')
+  t.after(() => x.store.close())
+  x.chat.membrainPreTurn = async () => {
+    started.resolve(); await latch.promise
+    x.wiki = buildWiki(SYNTHETIC_PAGES.filter(p => p.id !== 'db/pg-plan'))
+    return { status: 'forbidden', action: 'forbid', contextBlock: 'verified' }
+  }
+  const sending = x.send(DONE, 'f1'); await started.promise; latch.resolve(); await sending; await x.done(1)
+  assert.equal(x.starts[0].additionalContext.egdesk_memory_action_result.value, 'verified')
+  assert.ok(!JSON.stringify(x.starts[0]).includes(old), 'deleted page body must not reach turn/start')
+  assert.ok(x.decides.every(req => !req.input.includes(old)), 'deleted page body must not reach the reconstruction judge either')
+})
