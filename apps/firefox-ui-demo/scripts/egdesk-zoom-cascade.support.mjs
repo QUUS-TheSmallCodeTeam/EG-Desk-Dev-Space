@@ -1,59 +1,13 @@
-import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
+import { headlessGeckoBinary, withHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
 
-// An isolated page, not a running Desk. DevTools uses anonymous pipes, never a port.
-export const browser = [process.env.CHROME_BIN, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/chromium', '/usr/bin/google-chrome'].find(file => file && existsSync(file));
+// An isolated headless Firefox (Gecko) page, not a running Desk.
+export const browser = headlessGeckoBinary;
 
 export async function inspectCanvas(css, trace, on) {
-  const profile = mkdtempSync(path.join(tmpdir(), 'camera-css-'));
-  const proc = spawn(browser, ['--headless=new', '--disable-background-networking', '--disable-extensions', '--disable-sync',
-    '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-component-update', '--no-proxy-server',
-    '--host-resolver-rules=MAP * ~NOTFOUND', '--remote-debugging-pipe', `--user-data-dir=${profile}`, 'about:blank'],
-  { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
-  const pending = new Map();
-  let seq = 0, remaining = Buffer.alloc(0);
-  const closed = new Promise(resolve => proc.once('close', () => {
-    for (const { reject } of pending.values()) reject(new Error('fixture browser closed'));
-    resolve();
-  }));
-  const timer = setTimeout(() => proc.kill('SIGKILL'), 30000);
-  proc.stdio[4].on('data', chunk => {
-    remaining = Buffer.concat([remaining, chunk]);
-    let end;
-    while ((end = remaining.indexOf(0)) >= 0) {
-      const msg = JSON.parse(remaining.subarray(0, end));
-      remaining = remaining.subarray(end + 1);
-      const item = pending.get(msg.id);
-      if (!item) continue;
-      pending.delete(msg.id);
-      if (msg.error) item.reject(new Error(msg.error.message)); else item.resolve(msg.result);
-    }
-  });
-  function call(method, params = {}, sessionId) {
-    const id = ++seq;
-    return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
-      proc.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + '\0');
-    });
-  }
-  try {
-    const targets = await call('Target.getTargets');
-    const targetId = targets.targetInfos.find(target => target.type === 'page').targetId;
-    const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
-    const reply = await call('Runtime.evaluate', { expression: `(${fixture})(${JSON.stringify(css)},${JSON.stringify(trace)},${on})`,
-      awaitPromise: true, returnByValue: true }, sessionId);
-    assert.ok(!reply.exceptionDetails, reply.exceptionDetails?.exception?.description);
-    return reply.result.value;
-  } finally {
-    if (proc.exitCode === null && !proc.signalCode) await call('Browser.close').catch(() => {});
-    await closed;
-    clearTimeout(timer);
-    rmSync(profile, { recursive: true, force: true });
-  }
+  return withHeadlessGecko(
+    session => session.call(fixture, css, trace, on),
+    { prefix: 'camera-css-', timeoutMs: 30000 },
+  );
 }
 
 async function fixture(css, trace, on) {

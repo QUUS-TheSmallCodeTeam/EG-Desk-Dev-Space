@@ -9,9 +9,8 @@
 // vs pinned CANDIDATE_COMMIT with EGUARD-safe skip under guard.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { compileFunction } from 'node:vm';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +21,7 @@ import * as FirstRunCalm from '../overlay/resources/EGDeskFirstRun.sys.mjs';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
 import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { geckoSkipReason, launchHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(HERE, '..');
@@ -564,71 +564,23 @@ test('F-08: BRIDGE_COMPOSITION.flags has zero duplicate entries (EGDESK_UPPER ap
 });
 
 // =========================================================================
-// Isolated Headless Chrome CSS Cascade Proof (F-02 & F-03, EGUARD-safe)
+// Isolated Headless Firefox (Gecko) CSS Cascade Proof (F-02 & F-03, EGUARD-safe)
 // =========================================================================
 
 test('isolated browser (F-02 & F-03): W5+rail clearance avoids double-attenuation, briefing avoids double-scale, OS reduced-motion stops .egd-card-settling', async t => {
-  const binary = [
-    process.env.CHROME_BIN,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/google-chrome',
-  ].find(p => p && fs.existsSync(p));
-  if (!binary) return t.skip('Chrome unavailable for native CSS cascade check');
-
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'w-cross-flag-css-'));
-  let proc;
+  let gecko;
   try {
-    proc = spawn(binary, [
-      '--headless', '--remote-debugging-pipe', '--disable-background-networking', '--disable-sync',
-      '--disable-extensions', '--no-first-run', '--no-default-browser-check', '--disable-component-update',
-      '--host-resolver-rules=MAP * ~NOTFOUND', '--disk-cache-size=1', `--user-data-dir=${profile}`, 'about:blank',
-    ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+    gecko = await launchHeadlessGecko({ prefix: 'w-cross-flag-css-' });
   } catch (error) {
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 4 });
-    if (error?.code === 'EGUARD') return t.skip('child_process.spawn blocked by guard (EGUARD)');
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
     throw error;
   }
-  const pending = new Map();
-  let seq = 0;
-  let buffer = '';
-  const closed = new Promise(resolve => proc.once('close', resolve));
-  t.after(async () => {
-    proc.kill();
-    await closed;
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 4 });
-  });
-  proc.once('exit', () => { for (const p of pending.values()) p.reject(Error('layout engine exited')); });
-  proc.stdio[4].setEncoding('utf8');
-  proc.stdio[4].on('data', chunk => {
-    buffer += chunk;
-    let end;
-    while ((end = buffer.indexOf('\0')) !== -1) {
-      const packet = JSON.parse(buffer.slice(0, end));
-      buffer = buffer.slice(end + 1);
-      const p = pending.get(packet.id);
-      if (!p) continue;
-      pending.delete(packet.id);
-      if (packet.error) p.reject(Error(packet.error.message));
-      else p.resolve(packet.result);
-    }
-  });
-  const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
-    const id = ++seq;
-    pending.set(id, { resolve, reject });
-    proc.stdio[3].write(JSON.stringify({ method, params, sessionId, id }) + '\0');
-  });
-  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-  const call = (method, params) => send(method, params, sessionId);
-  const run = async expression => {
-    const { result, exceptionDetails } = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-    assert.equal(exceptionDetails?.exception?.description ?? exceptionDetails?.text, undefined);
-    return result.value;
-  };
+  t.after(() => gecko.close());
+  const run = expression => gecko.eval(expression);
 
   const cssSrc = readApp('overlay/CSS/eg-desk-surface.uc.css');
-  await run(`
+  await gecko.exec(`
     const style = document.createElement('style');
     style.textContent = ${JSON.stringify(cssSrc)};
     document.head.append(style);
@@ -680,7 +632,7 @@ test('isolated browser (F-02 & F-03): W5+rail clearance avoids double-attenuatio
   assert.equal(f02b.transform, 'none', 'briefing mode does not multiply transform: scale(0.94) on top of scale: 0.9');
 
   // F-03: OS prefers-reduced-motion: reduce (WITHOUT [data-egd-motion="reduce"]) disables .egd-card-settling & .egd-glide transitions
-  await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await gecko.setEmulatedMedia([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
   const f03 = await run(`(() => {
     const root = document.documentElement;
     root.removeAttribute('data-egd-chrome-mode');
