@@ -1631,3 +1631,505 @@ test('y-O-22 (4) pinned git show byte-identity: base commit B lacks W1 registerE
     await rm(workDir, { recursive: true, force: true })
   }
 })
+
+test('y-O-26 (1): cross-Board Stage 1 list-first returns metadata only (no body/payload dump) and recovers Board #1 pages and events from Board #2 context', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o26-list-first-'))
+  try {
+    await chmod(root, 0o700)
+    const dbPath = path.join(root, 'agent-wiki.sqlite')
+    let clock = Date.parse('2026-12-06T11:00:00.000Z')
+    const pageBodySecret1 = 'PAGE_BODY_SECRET_BOARD1_ALPHA_901'
+    const pageBodySecretNoSummary = 'PAGE_BODY_SECRET_NO_SUMMARY_902'
+    const eventBodySecret1 = 'EVENT_BODY_SECRET_BOARD1_BETA_903'
+    const eventPayloadSecret1 = 'EVENT_PAYLOAD_SECRET_BOARD1_GAMMA_904'
+
+    const storeA = openAgentWikiStore({ dbPath, agentId: 'agent-a', now: () => clock })
+    try {
+      storeA.putPage({
+        id: 'page/b1-decision',
+        title: 'Board 1 API 타임아웃 결정',
+        summary: 'API 타임아웃을 5000ms로 고정한다.',
+        body: `상세 결정 배경: ${pageBodySecret1} 전체 회의록 장문 본문`,
+        boardId: 'board-1',
+        sourceRef: 'board:board-1/card/c-101',
+        kind: 'decision',
+        status: 'done',
+      })
+      clock += 1000
+      storeA.putPage({
+        id: 'page/b1-no-summary',
+        title: 'Board 1 요약 생략 메모',
+        body: `요약 없는 페이지의 긴 본문: ${pageBodySecretNoSummary}`,
+        boardId: 'board-1',
+        sourceRef: 'file:root-1/notes/b1.md@rev1',
+      })
+      clock += 1000
+      storeA.putPage({
+        id: 'page/b1-archived',
+        title: 'Board 1 보관 페이지',
+        summary: '보관 처리된 이전 초안',
+        body: 'ARCHIVED_PAGE_BODY_DO_NOT_DUMP',
+        boardId: 'board-1',
+      })
+      assert.equal(storeA.archivePage('page/b1-archived'), true)
+      clock += 1000
+      storeA.putPage({
+        id: 'page/b2-note',
+        title: 'Board 2 진행 메모',
+        summary: 'Board 2에서 추가한 메모',
+        body: 'BOARD2_PAGE_BODY_DO_NOT_DUMP',
+        boardId: 'board-2',
+        sourceRef: 'board:board-2/card/c-201',
+      })
+      clock += 1000
+      storeA.registerEvent({
+        eventId: 'evt/b1-deploy',
+        idempotencyKey: 'idem/b1-deploy',
+        kind: 'command',
+        title: 'Board 1 배포 검증 완료',
+        summary: '회귀 시험 28건 통과',
+        body: `상세 실행 로그: ${eventBodySecret1}`,
+        boardId: 'board-1',
+        sourceRef: 'terminal:b1-sess#exit-0',
+        payload: { exitCode: 0, detail: eventPayloadSecret1 },
+        occurredAt: '2026-12-06T10:55:00.000Z',
+      })
+    } finally {
+      storeA.close()
+    }
+
+    // Reopen and query from a different Board (#2) context.
+    const reopenedA = openAgentWikiStore({ dbPath, agentId: 'agent-a' })
+    try {
+      const index = reopenedA.listWikiIndex({ boardId: 'board-2' })
+      assert.equal(index.agentId, 'agent-a')
+      assert.equal(index.contextBoardId, 'board-2')
+      assert.equal(index.count, 4)
+      assert.deepEqual(index.counts, { pages: 3, events: 1 })
+
+      const ids = index.items.map(item => item.id)
+      assert.ok(ids.includes('page/b1-decision'), 'Board #1 decision page recovered from Board #2 context')
+      assert.ok(ids.includes('page/b1-no-summary'), 'Board #1 page without explicit summary recovered')
+      assert.ok(ids.includes('page/b2-note'), 'Board #2 page also present')
+      assert.ok(ids.includes('evt/b1-deploy'), 'Board #1 event recovered from Board #2 context')
+      assert.ok(!ids.includes('page/b1-archived'), 'archived page excluded from default Stage 1 index')
+
+      // Strict metadata-only contract: no body or payload fields or sentinel text anywhere in Stage 1 output.
+      for (const item of index.items) {
+        assert.equal(Object.hasOwn(item, 'body'), false, `${item.id} must not expose body in Stage 1`)
+        assert.equal(Object.hasOwn(item, 'payload'), false, `${item.id} must not expose payload in Stage 1`)
+        assert.equal(typeof item.title, 'string')
+        assert.equal(typeof item.updatedAt, 'string')
+      }
+      const serialized = JSON.stringify(index)
+      for (const secret of [pageBodySecret1, pageBodySecretNoSummary, eventBodySecret1, eventPayloadSecret1, 'BOARD2_PAGE_BODY_DO_NOT_DUMP', 'ARCHIVED_PAGE_BODY_DO_NOT_DUMP']) {
+        assert.equal(serialized.includes(secret), false, `Stage 1 list must not leak ${secret}`)
+      }
+
+      const b1Page = index.items.find(item => item.id === 'page/b1-decision')
+      assert.deepEqual(
+        [b1Page.itemType, b1Page.pageId, b1Page.title, b1Page.summary, b1Page.boardId, b1Page.sourceRef],
+        ['page', 'page/b1-decision', 'Board 1 API 타임아웃 결정', 'API 타임아웃을 5000ms로 고정한다.', 'board-1', 'board:board-1/card/c-101'],
+      )
+      const b1NoSummary = index.items.find(item => item.id === 'page/b1-no-summary')
+      assert.equal(b1NoSummary.summary, null)
+      assert.equal(b1NoSummary.boardId, 'board-1')
+
+      const b1Event = index.items.find(item => item.id === 'evt/b1-deploy')
+      assert.deepEqual(
+        [b1Event.itemType, b1Event.eventId, b1Event.title, b1Event.summary, b1Event.boardId, b1Event.sourceRef],
+        ['event', 'evt/b1-deploy', 'Board 1 배포 검증 완료', '회귀 시험 28건 통과', 'board-1', 'terminal:b1-sess#exit-0'],
+      )
+
+      // Explicit includeArchived=true recovers archived page metadata too, still without body.
+      const withArchived = reopenedA.listWikiIndex({ boardId: 'board-2', includeArchived: true })
+      assert.equal(withArchived.count, 5)
+      assert.equal(JSON.stringify(withArchived).includes('ARCHIVED_PAGE_BODY_DO_NOT_DUMP'), false)
+
+      // Boundary checks: DM boardId and mismatched agentId are refused.
+      assert.throws(() => reopenedA.listWikiIndex({ boardId: 'dm:thread-1' }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+      assert.throws(() => reopenedA.listWikiIndex({ boardId: 'board-2', agentId: 'agent-b' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+    } finally {
+      reopenedA.close()
+    }
+    assert.throws(() => reopenedA.listWikiIndex({ boardId: 'board-2' }), err => err?.code === 'AGENT_WIKI_CLOSED')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-26 (2): Stage 2 selective cite/read returns body and citation metadata only for explicitly selected IDs across Boards', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o26-cite-'))
+  try {
+    await chmod(root, 0o700)
+    const dbPath = path.join(root, 'agent-wiki.sqlite')
+    let clock = Date.parse('2026-12-06T12:00:00.000Z')
+
+    const storeA = openAgentWikiStore({ dbPath, agentId: 'agent-a', now: () => clock })
+    let savedPage1, savedEvent1
+    try {
+      savedPage1 = storeA.putPage({
+        id: 'page/b1-picked',
+        title: 'Board 1 결제 재시도 규칙',
+        summary: '최대 3회 지수 백오프',
+        body: 'PICKED_PAGE_BODY: 결제 API 오류 시 1초, 2초, 4초 간격으로 최대 3회 재시도한다.',
+        boardId: 'board-1',
+        sourceRef: 'board:board-1/doc/retry-policy',
+        kind: 'decision',
+        status: 'done',
+      })
+      clock += 2000
+      storeA.putPage({
+        id: 'page/b1-unpicked',
+        title: 'Board 1 미선택 문서',
+        summary: '이번 턴에 고르지 않을 문서',
+        body: 'UNPICKED_PAGE_BODY_MUST_NOT_RETURN',
+        boardId: 'board-1',
+        sourceRef: 'board:board-1/doc/unpicked',
+      })
+      clock += 2000
+      savedEvent1 = storeA.registerEvent({
+        eventId: 'evt/b1-picked',
+        idempotencyKey: 'idem/b1-picked',
+        kind: 'file',
+        title: 'Board 1 재시도 설정 커밋',
+        summary: 'retry.json 수정 감지',
+        body: 'PICKED_EVENT_BODY: retry.json maxAttempts=3 반영',
+        boardId: 'board-1',
+        sourceRef: 'file:root-1/config/retry.json@rev7',
+        payload: { maxAttempts: 3 },
+        occurredAt: '2026-12-06T11:58:00.000Z',
+      })
+      clock += 2000
+      storeA.registerEvent({
+        eventId: 'evt/b1-unpicked',
+        idempotencyKey: 'idem/b1-unpicked',
+        kind: 'note',
+        title: 'Board 1 미선택 사건',
+        summary: '고르지 않을 사건',
+        body: 'UNPICKED_EVENT_BODY_MUST_NOT_RETURN',
+        boardId: 'board-1',
+        sourceRef: 'note:b1/unpicked',
+        occurredAt: '2026-12-06T11:59:00.000Z',
+      })
+    } finally {
+      storeA.close()
+    }
+
+    const reopenedA = openAgentWikiStore({ dbPath, agentId: 'agent-a' })
+    try {
+      // Stage 1: list from Board #2 context and choose only the two target IDs.
+      const index = reopenedA.listWikiIndex({ boardId: 'board-2' })
+      assert.equal(index.count, 4)
+      const pickedPageMeta = index.items.find(item => item.id === 'page/b1-picked')
+      const pickedEventMeta = index.items.find(item => item.id === 'evt/b1-picked')
+      assert.ok(pickedPageMeta && pickedEventMeta)
+
+      // Stage 2: explicitly cite only the selected IDs.
+      const cited = reopenedA.citeWikiItems({
+        boardId: 'board-2',
+        pageIds: [pickedPageMeta.pageId, pickedPageMeta.pageId],
+        eventIds: [pickedEventMeta.eventId],
+      })
+      assert.equal(cited.agentId, 'agent-a')
+      assert.equal(cited.contextBoardId, 'board-2')
+      assert.equal(cited.count, 2)
+      assert.deepEqual(cited.rejected, [])
+
+      const serialized = JSON.stringify(cited)
+      assert.equal(serialized.includes('UNPICKED_PAGE_BODY_MUST_NOT_RETURN'), false)
+      assert.equal(serialized.includes('UNPICKED_EVENT_BODY_MUST_NOT_RETURN'), false)
+
+      const pageOut = cited.items.find(item => item.itemType === 'page')
+      assert.equal(pageOut.body, savedPage1.body)
+      assert.deepEqual(pageOut.citation, {
+        itemType: 'page',
+        pageId: 'page/b1-picked',
+        originBoardId: 'board-1',
+        sourceRef: 'board:board-1/doc/retry-policy',
+        updatedAt: savedPage1.updatedAt,
+        revision: 1,
+      })
+
+      const eventOut = cited.items.find(item => item.itemType === 'event')
+      assert.equal(eventOut.body, savedEvent1.body)
+      assert.deepEqual(eventOut.payload, { maxAttempts: 3 })
+      assert.deepEqual(eventOut.citation, {
+        itemType: 'event',
+        eventId: 'evt/b1-picked',
+        originBoardId: 'board-1',
+        sourceRef: 'file:root-1/config/retry.json@rev7',
+        updatedAt: savedEvent1.registeredAt,
+        occurredAt: '2026-12-06T11:58:00.000Z',
+      })
+
+      // Passing Stage 1 metadata objects via `items` yields the exact same Stage 2 result.
+      const citedViaItems = reopenedA.citeWikiItems({
+        boardId: 'board-2',
+        items: [pickedPageMeta, pickedEventMeta],
+      })
+      assert.deepEqual(citedViaItems, cited)
+
+      // Calling Stage 2 without any explicit selection is refused (no bulk dump).
+      assert.throws(() => reopenedA.citeWikiItems({ boardId: 'board-2' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => reopenedA.citeWikiItems({ boardId: 'dm:thread-1', pageIds: ['page/b1-picked'] }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+    } finally {
+      reopenedA.close()
+    }
+    assert.throws(() => reopenedA.citeWikiItems({ boardId: 'board-2', pageIds: ['page/b1-picked'] }), err => err?.code === 'AGENT_WIKI_CLOSED')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-26 (3): strict Agent isolation across Boards in Stage 1 list-first and Stage 2 cite/read blocks foreign and nonexistent IDs with zero leakage', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o26-isolate-'))
+  try {
+    await chmod(root, 0o700)
+    const dbPath = path.join(root, 'agent-wiki.sqlite')
+    const secretA = 'SECRET_AGENT_A_CROSS_BOARD_401'
+    const secretB = 'SECRET_AGENT_B_CROSS_BOARD_502'
+
+    const storeA = openAgentWikiStore({ dbPath, agentId: 'agent-a' })
+    const storeB = openAgentWikiStore({ dbPath, agentId: 'agent-b' })
+    try {
+      storeA.putPage({
+        id: 'page/shared-id',
+        title: `A 공유 제목 ${secretA}`,
+        summary: `A 요약 ${secretA}`,
+        body: `A 본문 ${secretA}`,
+        boardId: 'board-1',
+        sourceRef: 'board:board-1/a-shared',
+      })
+      storeA.putPage({
+        id: 'page/only-a',
+        title: 'A 전용 문서',
+        summary: `A 전용 요약 ${secretA}`,
+        body: `A 전용 본문 ${secretA}`,
+        boardId: 'board-1',
+        sourceRef: 'board:board-1/a-only',
+      })
+      storeA.registerEvent({
+        eventId: 'evt/shared-id',
+        idempotencyKey: 'idem/shared-id',
+        title: `A 사건 ${secretA}`,
+        summary: `A 사건 요약 ${secretA}`,
+        body: `A 사건 본문 ${secretA}`,
+        boardId: 'board-1',
+        sourceRef: 'file:a/shared.md',
+      })
+      storeA.registerEvent({
+        eventId: 'evt/only-a',
+        idempotencyKey: 'idem/only-a',
+        title: 'A 전용 사건',
+        summary: `A 전용 사건 요약 ${secretA}`,
+        body: `A 전용 사건 본문 ${secretA}`,
+        boardId: 'board-1',
+        sourceRef: 'file:a/only.md',
+      })
+
+      // Agent B (empty) querying from Board #2 and even from Board #1 sees 0 Agent A items.
+      for (const boardId of ['board-2', 'board-1']) {
+        const bIndex = storeB.listWikiIndex({ boardId })
+        assert.equal(bIndex.count, 0)
+        assert.deepEqual(bIndex.counts, { pages: 0, events: 0 })
+        assert.deepEqual(bIndex.items, [])
+        assert.equal(JSON.stringify(bIndex).includes(secretA), false)
+      }
+
+      // Agent B directly requesting Agent A's IDs and nonexistent IDs gets 0 items and identical opaque rejection reason.
+      const bCiteAttempt = storeB.citeWikiItems({
+        boardId: 'board-2',
+        pageIds: ['page/only-a', 'page/shared-id', 'page/missing-id'],
+        eventIds: ['evt/only-a', 'evt/shared-id', 'evt/missing-id'],
+      })
+      assert.equal(bCiteAttempt.count, 0)
+      assert.deepEqual(bCiteAttempt.items, [])
+      assert.equal(JSON.stringify(bCiteAttempt).includes(secretA), false)
+      assert.deepEqual(bCiteAttempt.rejected, [
+        { itemType: 'page', id: 'page/only-a', reason: 'not_found_or_unauthorized' },
+        { itemType: 'page', id: 'page/shared-id', reason: 'not_found_or_unauthorized' },
+        { itemType: 'page', id: 'page/missing-id', reason: 'not_found_or_unauthorized' },
+        { itemType: 'event', id: 'evt/only-a', reason: 'not_found_or_unauthorized' },
+        { itemType: 'event', id: 'evt/shared-id', reason: 'not_found_or_unauthorized' },
+        { itemType: 'event', id: 'evt/missing-id', reason: 'not_found_or_unauthorized' },
+      ])
+
+      // Now Agent B writes its own items using the exact same logical IDs on Board #2.
+      storeB.putPage({
+        id: 'page/shared-id',
+        title: 'B 공유 제목',
+        summary: `B 요약 ${secretB}`,
+        body: `B 본문 ${secretB}`,
+        boardId: 'board-2',
+        sourceRef: 'board:board-2/b-shared',
+      })
+      storeB.registerEvent({
+        eventId: 'evt/shared-id',
+        idempotencyKey: 'idem/shared-id',
+        title: 'B 사건',
+        summary: `B 사건 요약 ${secretB}`,
+        body: `B 사건 본문 ${secretB}`,
+        boardId: 'board-2',
+        sourceRef: 'file:b/shared.md',
+      })
+
+      const bIndexAfter = storeB.listWikiIndex({ boardId: 'board-2' })
+      assert.equal(bIndexAfter.count, 2)
+      assert.equal(JSON.stringify(bIndexAfter).includes(secretA), false)
+
+      const bCiteOwnAndForeign = storeB.citeWikiItems({
+        boardId: 'board-2',
+        pageIds: ['page/shared-id', 'page/only-a'],
+        eventIds: ['evt/shared-id', 'evt/only-a'],
+      })
+      assert.equal(bCiteOwnAndForeign.count, 2)
+      assert.equal(JSON.stringify(bCiteOwnAndForeign).includes(secretA), false)
+      assert.equal(bCiteOwnAndForeign.items.find(i => i.itemType === 'page').citation.originBoardId, 'board-2')
+      assert.equal(bCiteOwnAndForeign.items.find(i => i.itemType === 'event').citation.originBoardId, 'board-2')
+      assert.deepEqual(bCiteOwnAndForeign.rejected, [
+        { itemType: 'page', id: 'page/only-a', reason: 'not_found_or_unauthorized' },
+        { itemType: 'event', id: 'evt/only-a', reason: 'not_found_or_unauthorized' },
+      ])
+
+      // Symmetrically, Agent A sees 0 Agent B items in Board #2 context.
+      const aIndexFromB2 = storeA.listWikiIndex({ boardId: 'board-2' })
+      assert.equal(aIndexFromB2.count, 4)
+      assert.equal(JSON.stringify(aIndexFromB2).includes(secretB), false)
+    } finally {
+      storeA.close()
+      storeB.close()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-26 (4) pinned git show byte-identity: base commit 15c02940 lacks W2 list/cite, W1 DB upgrades additively, and existing DM paths match 15c02940 byte-for-byte', async t => {
+  const BASE_COMMIT_B = '15c029403d5afba393e4c5d9e15b1ad4840cc4df'
+  const HELPER_DIR = path.dirname(fileURLToPath(import.meta.url))
+  const REPO_ROOT = path.resolve(HELPER_DIR, '..', '..', '..')
+
+  const show = (commit, rel) => {
+    assert.match(commit, /^[0-9a-f]{40}$/)
+    try {
+      return {
+        ok: true,
+        out: execGitSyncCached(['show', `${commit}:apps/firefox-ui-demo/${rel}`], {
+          cwd: REPO_ROOT,
+          encoding: 'utf8',
+          maxBuffer: 1 << 28,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }),
+      }
+    } catch (err) {
+      if (err?.code === 'EGUARD') return { ok: false, reason: 'git blocked by guard.mjs (EGUARD)' }
+      return { ok: false, reason: `commit ${commit} unavailable (${err?.code ?? 'git_error'})` }
+    }
+  }
+
+  const baseBSrc = show(BASE_COMMIT_B, 'helper/egdesk-wiki-adapter.mjs')
+  if (!baseBSrc.ok) return t.skip(baseBSrc.reason)
+  const curSrc = await readFile(path.join(HELPER_DIR, 'egdesk-wiki-adapter.mjs'), 'utf8')
+
+  // Production DM/adapter prefix before the isolated W0/W1/W2 section is byte-for-byte identical to base commit 15c02940.
+  const markerBase = baseBSrc.out.indexOf('// ---- W0')
+  const markerCur = curSrc.indexOf('// ---- W0')
+  assert.ok(markerBase > 0 && markerCur > 0)
+  assert.equal(curSrc.slice(0, markerCur), baseBSrc.out.slice(0, markerBase), 'production DM adapter/writes code matches base commit 15c02940 byte-for-byte')
+
+  const workDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o26-dm-pin-'))
+  try {
+    await chmod(workDir, 0o700)
+    const rewriteImports = src => src.replace(/from\s+['"]\.\/([^'"]+)['"]/g, (_, rel) => `from '${pathToFileURL(path.join(HELPER_DIR, rel)).href}'`)
+    const baseFile = path.join(workDir, 'base-b-adapter.mjs')
+    await writeFile(baseFile, rewriteImports(baseBSrc.out), 'utf8')
+    const baseB = await import(pathToFileURL(baseFile).href)
+
+    // Pre-change check (Red): base commit 15c02940 lacks W2 listWikiIndex/citeWikiItems; existing W1 DB upgrades additively.
+    const w1DbPath = path.join(workDir, 'w1-upgrade.sqlite')
+    const baseStore = baseB.openAgentWikiStore({ dbPath: w1DbPath, agentId: 'agent-a' })
+    try {
+      assert.equal(baseStore.listWikiIndex, undefined, 'base commit 15c02940 lacks W2 listWikiIndex')
+      assert.equal(baseStore.citeWikiItems, undefined, 'base commit 15c02940 lacks W2 citeWikiItems')
+      baseStore.putPage({ id: 'w1/kept-page', title: 'W1 보존 페이지', body: 'W1_LEGACY_PAGE_BODY' })
+      baseStore.registerEvent({
+        eventId: 'w1/kept-event',
+        idempotencyKey: 'idem/w1-kept',
+        title: 'W1 보존 사건',
+        summary: 'W1 요약',
+        body: 'W1_LEGACY_EVENT_BODY',
+        sourceRef: 'file:legacy/doc.md',
+      })
+    } finally {
+      baseStore.close()
+    }
+
+    const upgraded = openAgentWikiStore({ dbPath: w1DbPath, agentId: 'agent-a' })
+    try {
+      assert.equal(typeof upgraded.listWikiIndex, 'function')
+      assert.equal(typeof upgraded.citeWikiItems, 'function')
+      const idx = upgraded.listWikiIndex({ boardId: 'board-2' })
+      assert.equal(idx.count, 2)
+      assert.equal(JSON.stringify(idx).includes('W1_LEGACY_PAGE_BODY'), false)
+      assert.equal(JSON.stringify(idx).includes('W1_LEGACY_EVENT_BODY'), false)
+
+      const cited = upgraded.citeWikiItems({ boardId: 'board-2', pageIds: ['w1/kept-page'], eventIds: ['w1/kept-event'] })
+      assert.equal(cited.count, 2)
+      assert.equal(cited.items.find(i => i.itemType === 'page').citation.originBoardId, null)
+      assert.equal(cited.items.find(i => i.itemType === 'event').citation.sourceRef, 'file:legacy/doc.md')
+
+      // Adding a new Board #1 page after upgrade works and is retrieved from Board #2.
+      upgraded.putPage({ id: 'w2/new-page', title: 'W2 새 페이지', summary: 'W2 요약', body: 'W2_BODY', boardId: 'board-1', sourceRef: 'board:board-1/p1' })
+      const idx2 = upgraded.listWikiIndex({ boardId: 'board-2' })
+      assert.equal(idx2.count, 3)
+      assert.equal(idx2.items.find(i => i.id === 'w2/new-page').boardId, 'board-1')
+    } finally {
+      upgraded.close()
+    }
+
+    const runDmLifecycle = async (tag, mod, withIsolatedW2 = false) => {
+      const dataDir = path.join(workDir, `data-${tag}`)
+      const writes = mod.openWikiWrites({ dataDir, log: quiet, now: () => 1764000000000 })
+      const adapter = mod.createWikiAdapter({ writes })
+      const ctx1 = { clientThreadId: 'thread-dm-1' }
+      const speech1 = async () => [{
+        localMessageId: 'm10',
+        role: 'user',
+        quote: '거래처 단가 변경 이야기를 들었어.',
+        spokenAt: '2026-11-24T05:30:00.000Z',
+        sequence: 10,
+        hash: 'a'.repeat(64),
+        interpretations: [],
+      }]
+      const w1 = await adapter.snapshot({ context: ctx1, graph: GRAPH, speechRecords: speech1, speechGuard: () => true })
+      const scope1 = adapter.scopeFor(ctx1)
+      const r1 = adapter.writerFor(w1, { enabled: true, canWrite: () => true }).apply(
+        { op: 'new_page', time: { slice: 'past' }, status: 'done', provenance: { kind: 'agent_note' }, links: [], spokenAt: '2026-11-24T05:31:00.000Z' },
+        { message: '표를 읽어 12행을 가져왔다.', scope: scope1, operationId: 'browser-task:dm-1' },
+      )
+      if (withIsolatedW2) {
+        const iso = mod.openAgentWikiStore({ dbPath: path.join(dataDir, 'agent-wiki.sqlite'), agentId: 'agent-a' })
+        try {
+          iso.putPage({ id: 'iso/b1', title: '격리 페이지', summary: '격리 요약', body: '격리 본문', boardId: 'board-1', sourceRef: 'board:board-1/iso' })
+          iso.listWikiIndex({ boardId: 'board-2' })
+          iso.citeWikiItems({ boardId: 'board-2', pageIds: ['iso/b1'] })
+        } finally {
+          iso.close()
+        }
+      }
+      const writesFile = path.join(dataDir, 'egdesk-wiki-writes.json')
+      const fileBytes = await readFile(writesFile, 'utf8')
+      const finalWiki = await adapter.snapshot({ context: ctx1, graph: GRAPH, speechRecords: speech1, speechGuard: () => true })
+      const serializedPages = [...finalWiki.pages.values()].map(p => ({ ...p, mayRead: Boolean(p.mayRead), links: finalWiki.links(p.id) }))
+      return { fileBytes, summaryJson: JSON.stringify({ r1, reads: writes.read(), adapter: finalWiki.adapter, serializedPages }) }
+    }
+
+    const resBase = await runDmLifecycle('base-b', baseB, false)
+    const resCur = await runDmLifecycle('cur', { openWikiWrites, createWikiAdapter, openAgentWikiStore }, true)
+    assert.equal(resCur.fileBytes, resBase.fileBytes, 'egdesk-wiki-writes.json matches base commit 15c02940 byte-for-byte')
+    assert.equal(resCur.summaryJson, resBase.summaryJson, 'DM snapshot matches base commit 15c02940 byte-for-byte')
+  } finally {
+    await rm(workDir, { recursive: true, force: true })
+  }
+})
