@@ -22,7 +22,7 @@ import * as MapV2 from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs'
 import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs'
 
 const BASE_COMMIT = 'c43afdb357550a5d86f83e184fb45fb4587d4f88'
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000'
+const CANDIDATE_COMMIT = '22d60b6765a6b00832b7cc9bf09e556b761598f6'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const APP_DIR = path.resolve(HERE, '..')
 const REPO_ROOT = path.resolve(APP_DIR, '../..')
