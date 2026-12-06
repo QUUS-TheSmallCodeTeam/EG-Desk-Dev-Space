@@ -6,6 +6,9 @@ import { mkdtemp, readFile, chmod } from 'node:fs/promises'
 import { CodexChatRuntime } from './codex-chat-runtime.mjs'
 import { openChatStore } from './egdesk-chat-store.mjs'
 import { CALIBRATION_FILE, openCalibrationLog } from './egdesk-decision-calibration-log.mjs'
+import { createTurnMemoryConfig, ONTOLOGY_READ_FLAGS, turnMemoryFlagsFromEnv } from './egdesk-turn-memory-wiring.mjs'
+import { createWikiAdapter } from './egdesk-wiki-adapter.mjs'
+import { SNAPSHOT_PARTS_HEADER } from './egdesk-context-setup.mjs'
 import { buildWiki } from './egdesk-wiki-reconstruction.mjs'
 import { SYNTHETIC_PAGES, createFakeClock, mockJudge, until } from './egdesk-wiki-reconstruction.fixture.mjs'
 
@@ -145,4 +148,80 @@ test('the "choice" write target can still be selected for comparison: its calibr
   const [a] = r.calibrationLog.entries().filter(e => e.feature === 'turn_memory')
   assert.deepEqual(a.judgments.map(j => j.q), ['triage_courtesy', 'triage_need', 'triage_record', 'write_target'])
   assert.deepEqual(a.judgments.find(j => j.q === 'write_target'), { q: 'write_target', would: 'accept', top: 0.93, second: 0.01, threshold: 0.75, minMargin: 0.2, confidence: 0.92, margin: 0.92, options: 8 })
+})
+
+test('y-O-2 wiring: turnMemoryFlagsFromEnv forwards existing ontology read flags into createTurnMemoryConfig without auto-including Agent-only records', async () => {
+  assert.deepEqual(ONTOLOGY_READ_FLAGS, { selfSkip: 'EGDESK_ONTOLOGY_SELF_SKIP', snapshotParts: 'EGDESK_ONTOLOGY_SNAPSHOT_PARTS', conflictRead: 'EGDESK_MEMBRAIN_CONFLICT' })
+  assert.deepEqual(turnMemoryFlagsFromEnv({}), {})
+  assert.deepEqual(turnMemoryFlagsFromEnv({ EGDESK_MEMBRAIN_CONFLICT: '1', EGDESK_ONTOLOGY_SELF_SKIP: 'true', EGDESK_ONTOLOGY_SNAPSHOT_PARTS: 'off', EGDESK_ONTOLOGY_AGENT_SCOPE: 'on' }), {})
+  assert.deepEqual(turnMemoryFlagsFromEnv({ EGDESK_MEMBRAIN_CONFLICT: 'on', EGDESK_ONTOLOGY_SELF_SKIP: 'on', EGDESK_ONTOLOGY_SNAPSHOT_PARTS: 'on', EGDESK_ONTOLOGY_AGENT_SCOPE: 'on' }), {
+    ontologySelfSkip: true,
+    ontologySnapshotParts: true,
+    ontologyConflictRead: true,
+  })
+
+  const graph = {
+    snapshots: [{ snapshotId: 'srv@past', label: '서버 과거', timeSlice: 'past', status: 'superseded' }],
+    nodes: [
+      { id: 'meta.o', label: 'Meta', type: 'facet', layer: 'ontology', summary: 'self', body: 'SELF_DESC_DOC' },
+      { id: 'snapshot.srv', label: '서버 과거', type: 'composite_snapshot', layer: 'runtime', summary: 'past', body: '서버 과거 설명', snapshotId: 'srv@past', timeSlice: 'past', snapshotStatus: 'superseded' },
+      { id: 'f_old', label: 'f_old', type: 'fact', layer: 'virtual', summary: '메모리 32GB', body: '메모리 32GB', about: 'srv', value: '메모리 32GB', supersededBy: 'f_new' },
+      { id: 'f_new', label: 'f_new', type: 'fact', layer: 'virtual', summary: '메모리 64GB', body: '메모리 64GB', about: 'srv', value: '메모리 64GB' },
+      { id: 'f_c1', label: 'f_c1', type: 'fact', layer: 'virtual', summary: '포트 8080', body: '포트 8080', about: 'srv', value: '포트 8080' },
+      { id: 'f_c2', label: 'f_c2', type: 'fact', layer: 'virtual', summary: '포트 9090', body: '포트 9090', about: 'srv', value: '포트 9090' },
+      { id: 'priv.a', label: 'priv.a', type: 'fact', layer: 'virtual', summary: 'AGENT_A', body: 'AGENT_A_PRIVATE_RECORD', scope: { agentProfileId: 'sol', agentLabel: '솔' } },
+    ],
+    occurrences: [
+      { refId: 'p1', conceptId: 'srv', snapshotId: 'srv@past', parentRef: null, relation: 'contains', layer: 'physical', label: '서버' },
+      { refId: 'p2', conceptId: 'mb', snapshotId: 'srv@past', parentRef: 'p1', relation: 'runs_on', layer: 'physical', label: 'MacBook' },
+    ],
+    edges: [
+      { id: 'e1', source: 'f_new', target: 'f_old', relation: 'supersedes', kind: 'supersedes' },
+      { id: 'e2', source: 'f_c2', target: 'f_c1', relation: 'contradicts', kind: 'contradicts' },
+    ],
+    referenceEdges: [],
+    membrainLog: [
+      { changeId: 'c1', at: '2026-01-01T00:00:00Z', kind: 'fact_note', provenance: { auto: true }, added: [{ collection: 'nodes', key: 'f_old', record: {} }] },
+      { changeId: 'c2', at: '2026-02-01T00:00:00Z', kind: 'fact_note', provenance: { auto: true }, added: [{ collection: 'nodes', key: 'f_new', record: {} }] },
+      { changeId: 'c3', at: '2026-01-10T00:00:00Z', kind: 'fact_note', provenance: { confirmationId: 'u1' }, added: [{ collection: 'nodes', key: 'f_c1', record: {} }] },
+      { changeId: 'c4', at: '2026-02-10T00:00:00Z', kind: 'fact_note', provenance: { auto: true }, added: [{ collection: 'nodes', key: 'f_c2', record: {} }] },
+    ],
+  }
+
+  // Runtime end-to-end: with flags on, superseded fact, self-description, and Agent-only private record never reach the judge
+  const adapter = createWikiAdapter({})
+  const tmOn = createTurnMemoryConfig({
+    settings: { turnMemory: { mode: 'advisory' } },
+    ontologyStore: { readGraph: async () => graph },
+    getAdapter: () => adapter,
+    ...turnMemoryFlagsFromEnv({ EGDESK_MEMBRAIN_CONFLICT: 'on', EGDESK_ONTOLOGY_SELF_SKIP: 'on', EGDESK_ONTOLOGY_SNAPSHOT_PARTS: 'on', EGDESK_ONTOLOGY_AGENT_SCOPE: 'on' }),
+  })
+  const seenInputs = []
+  const judge = mockJudge()
+  const r = await rig({
+    turnMemory: { ...tmOn, clock: createFakeClock() },
+    client: { model: 'syn', async decide(req) { seenInputs.push(JSON.stringify(req.input)); return judge.decide(req) } },
+  })
+  await r.send('서버 메모리 64GB랑 포트 8080이랑 과거 구성 알려줘', 'r-policy-1')
+  await r.done(1)
+  await r.chat.turnMemoryIdle()
+  const joined = seenInputs.join('\n')
+  assert.ok(joined.includes('메모리 64GB'), 'replacing fact reaches turn-memory judge')
+  assert.ok(!joined.includes('메모리 32GB'), 'superseded auto fact never reaches turn-memory judge')
+  assert.ok(!joined.includes('SELF_DESC_DOC'), 'self-description doc skipped')
+  assert.ok(!joined.includes('AGENT_A_PRIVATE_RECORD'), 'Agent-only record never enters turn wiki')
+  assert.ok(joined.includes('Disagreement between recorded facts:') && joined.includes('Do not resolve it yourself'), 'contradicting facts carry disagreement note')
+  assert.ok(joined.includes(SNAPSHOT_PARTS_HEADER) && joined.includes('MacBook (runs_on of 서버)'), 'snapshot parts reach turn-memory judge')
+  r.store.close()
+
+  // With all options off, adapter.snapshot receives no ontologyRead key at all
+  let seenSnapshotArgs = null
+  const tmOff = createTurnMemoryConfig({
+    settings: { turnMemory: { mode: 'advisory' } },
+    ontologyStore: { readGraph: async () => graph },
+    getAdapter: () => ({ snapshot: async args => { seenSnapshotArgs = args; return buildWiki([]) } }),
+    ...turnMemoryFlagsFromEnv({}),
+  })
+  await tmOff.wiki({ body: { message: 'x' }, context: { clientThreadId: 'dm-1' }, sources: {} })
+  assert.equal(Object.hasOwn(seenSnapshotArgs, 'ontologyRead'), false, 'off path adds no ontologyRead property')
 })

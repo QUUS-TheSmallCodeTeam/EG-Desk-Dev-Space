@@ -2,9 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import os from 'node:os'
 import path from 'node:path'
-import { chmod, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises'
-import { candidatesFromOntologyGraph, linkTypeForRelation } from './egdesk-context-setup.mjs'
+import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs'
+import { candidatesFromOntologyGraph, linkTypeForRelation, SNAPSHOT_PARTS_HEADER } from './egdesk-context-setup.mjs'
+import { collectDecisionCandidates } from './egdesk-decision-candidates.mjs'
 import { createWikiAdapter, openWikiWrites, overlayWrites, pagesFromCandidates, pagesFromOntologyGraph, pagesFromSpeechRecords, pagesFromTopicTurns, safeId } from './egdesk-wiki-adapter.mjs'
+import { createTurnMemoryConfig, ONTOLOGY_READ_FLAGS, TURN_MEMORY_FLAGS, turnMemoryFlagsFromEnv } from './egdesk-turn-memory-wiring.mjs'
 import { allowsPage, buildWiki, reconstructMemory } from './egdesk-wiki-reconstruction.mjs'
 import { mockJudge } from './egdesk-wiki-reconstruction.fixture.mjs'
 
@@ -310,4 +314,288 @@ test('dates recorded where the writer creates or promotes: a written page keeps 
   assert.deepEqual([by('브라우저 작업 기록').time.at, by('브라우저 작업 기록').recordedAt], ['2026-11-21', '2026-11-21'])
   assert.deepEqual([by('PostgreSQL').status, by('PostgreSQL').statusAt, by('PostgreSQL').statusPending], ['done', '2026-11-23', undefined])
   void prepareTurnMemory
+})
+
+function policyFixtureGraph() {
+  const fact = (id, value, extra = {}) => ({ id, label: id, type: 'fact', layer: 'virtual', summary: value, body: `# ${id}\n\n${value}`, about: 'srv', value, ...extra })
+  const row = (changeId, nodeId, at, provenance) => ({ changeId, at, kind: 'fact_note', provenance, added: [{ collection: 'nodes', key: nodeId, record: {} }] })
+  const occ = (snapshotId, refId, conceptId, parentRef, relation, label) => ({ refId, conceptId, snapshotId, parentRef, relation, layer: 'physical', label })
+  return {
+    snapshots: [{ snapshotId: 'srv@past', label: '회사 서버 · 과거', timeSlice: 'past', status: 'superseded' }],
+    nodes: [
+      { id: 'srv', label: '회사 서버', type: 'thing', layer: 'runtime', summary: '운영 서버', body: '운영 서버 설명.' },
+      { id: 'snapshot.srv.past', label: '회사 서버 · 과거', type: 'composite_snapshot', layer: 'runtime', summary: 'Observed past composition.', body: '이전 서버 구성 기록.', snapshotId: 'srv@past', timeSlice: 'past', snapshotStatus: 'superseded' },
+      { id: 'meta.axis', label: 'Primary Axis', type: 'primary_axis', layer: 'ontology', summary: 'meta', body: '온톨로지 자기 설명 문서' },
+      { id: 'proj.time', label: 'Time Projection', type: 'view', layer: 'projection', summary: 'proj', body: '투영 자기 설명 문서' },
+      { id: 'root.runtime', label: 'Runtime Layer', type: 'runtime', layer: 'runtime', summary: 'root', body: '런타임 층 뿌리 문서' },
+      fact('f_old', '메모리 32GB', { supersededBy: 'f_new', supersededAt: '2026-02-01T00:00:00Z' }),
+      fact('f_new', '메모리 64GB'),
+      fact('f_person', '디스크 1TB', { supersededBy: 'f_disk2' }),
+      fact('f_disk2', '디스크 2TB'),
+      fact('f_c1', '포트 8080'),
+      fact('f_c2', '포트 9090'),
+      { id: 'priv.a', label: '비용담당 메모', type: 'fact', layer: 'virtual', summary: 'AGENT_A_ONLY', body: 'SECRET_AGENT_A_120', scope: { agentProfileId: 'agent-a', agentLabel: '비용담당' } },
+      { id: 'priv.b', label: '서버담당 메모', type: 'fact', layer: 'virtual', summary: 'AGENT_B_ONLY', body: 'SECRET_AGENT_B_4BAY', scope: { agentProfileId: 'agent-b', agentLabel: '서버담당' } },
+      { id: 'priv.bad', label: '깨진 범위', type: 'fact', layer: 'virtual', summary: 'BAD_SCOPE', body: 'SECRET_MALFORMED_SCOPE', scope: 'broken' },
+    ],
+    occurrences: [
+      occ('srv@past', 'p.server', 'srv', null, 'contains', '회사 서버'),
+      occ('srv@past', 'p.comp', 'comp', 'p.server', 'runs_on', '컴퓨터'),
+      occ('srv@past', 'p.mb', 'macbook', 'p.comp', 'instance_of', 'MacBook'),
+      occ('srv@past', 'p.cpu', 'cpu', 'p.mb', 'composed_of', 'CPU'),
+    ],
+    edges: [
+      { id: 'e_sup', source: 'f_new', target: 'f_old', relation: 'supersedes', kind: 'supersedes' },
+      { id: 'e_con', source: 'f_c2', target: 'f_c1', relation: 'contradicts', kind: 'contradicts' },
+    ],
+    referenceEdges: [],
+    membrainLog: [
+      row('ch1', 'f_old', '2026-01-01T00:00:00Z', { auto: true }),
+      row('ch2', 'f_new', '2026-02-01T00:00:00Z', { auto: true }),
+      row('ch3', 'f_person', '2026-01-05T00:00:00Z', { confirmationId: 'u1' }),
+      row('ch4', 'f_disk2', '2026-02-05T00:00:00Z', { auto: true }),
+      row('ch5', 'f_c1', '2026-01-10T00:00:00Z', { confirmationId: 'u2' }),
+      row('ch6', 'f_c2', '2026-02-10T00:00:00Z', { auto: true }),
+    ],
+  }
+}
+
+test('y-O-2: general context and turn wiki produce the same common ontology evidence for superseded facts, contradictions, snapshot parts, and self-skip', async () => {
+  const graph = policyFixtureGraph()
+  const env = {
+    EGDESK_MEMBRAIN_CONFLICT: 'on',
+    EGDESK_ONTOLOGY_SELF_SKIP: 'on',
+    EGDESK_ONTOLOGY_SNAPSHOT_PARTS: 'on',
+    EGDESK_ONTOLOGY_AGENT_SCOPE: 'on',
+  }
+  const flags = turnMemoryFlagsFromEnv(env)
+  assert.deepEqual(flags, { ontologySelfSkip: true, ontologySnapshotParts: true, ontologyConflictRead: true })
+  assert.deepEqual(ONTOLOGY_READ_FLAGS, { selfSkip: 'EGDESK_ONTOLOGY_SELF_SKIP', snapshotParts: 'EGDESK_ONTOLOGY_SNAPSHOT_PARTS', conflictRead: 'EGDESK_MEMBRAIN_CONFLICT' })
+  assert.equal(Object.hasOwn(TURN_MEMORY_FLAGS, 'ontologyConflictRead'), false, 'TURN_MEMORY_FLAGS stays unchanged')
+
+  // General context on the common layer
+  const general = await collectDecisionCandidates({
+    ontologyStore: { readGraph: async () => graph },
+    ontologySelfSkip: true,
+    ontologySnapshotParts: true,
+    ontologyConflictRead: true,
+  })
+  const generalById = new Map(general.candidates.map(c => [safeId(c.id), (c.loadText?.() || c.summary || c.title).trim()]))
+
+  // Turn wiki through createTurnMemoryConfig + adapter.snapshot
+  const adapter = createWikiAdapter({})
+  const cfg = createTurnMemoryConfig({
+    settings: { turnMemory: { mode: 'on' } },
+    ontologyStore: { readGraph: async () => graph },
+    getAdapter: () => adapter,
+    ...flags,
+  })
+  const wiki = await cfg.wiki({
+    body: { message: '서버 메모리랑 포트랑 이전 구성 알려줘' },
+    context: { clientThreadId: 'dm-1', profileRun: { binding: { profileId: 'agent-a' } } },
+    sources: {},
+  })
+
+  // Exact same ontology IDs (after safeId) and body evidence on both paths
+  const wikiIds = [...wiki.pages.keys()]
+  assert.deepEqual(wikiIds, general.candidates.map(c => safeId(c.id)))
+  for (const id of wikiIds) {
+    assert.equal(wiki.pages.get(id).body, generalById.get(id), `same evidence body for ${id}`)
+  }
+
+  // Superseded auto fact is absent, replacing fact stays, person-confirmed fact stays
+  assert.equal(wiki.pages.has('ontology:f_old'), false)
+  assert.equal(wiki.pages.has('ontology:f_new'), true)
+  assert.match(wiki.pages.get('ontology:f_new').body, /메모리 64GB/)
+  assert.equal(wiki.pages.has('ontology:f_person'), true)
+  assert.ok(![...wiki.pages.values()].some(p => p.body.includes('메모리 32GB')), 'superseded value never enters turn wiki')
+
+  // Contradicting facts carry the same disagreement note, values, times, and sources
+  for (const id of ['ontology:f_c1', 'ontology:f_c2']) {
+    const body = wiki.pages.get(id).body
+    assert.ok(body.includes('Disagreement between recorded facts:'), `${id} carries disagreement note`)
+    assert.ok(body.includes('Do not resolve it yourself and do not pick one'), `${id} forbids model side-picking`)
+    assert.match(body, /포트 8080/)
+    assert.match(body, /포트 9090/)
+    assert.match(body, /2026-01-10T00:00:00Z/)
+    assert.match(body, /2026-02-10T00:00:00Z/)
+  }
+
+  // Snapshot timeline item and snapshot doc carry parts
+  for (const id of [safeId('ontology-snapshot:srv@past'), 'ontology:snapshot.srv.past']) {
+    const body = wiki.pages.get(id).body
+    assert.ok(body.includes(SNAPSHOT_PARTS_HEADER), `${id} carries snapshot parts header`)
+    assert.match(body, /- MacBook \(instance_of of 컴퓨터\)/)
+    assert.match(body, /- CPU \(composed_of of MacBook\)/)
+  }
+
+  // Self-description nodes are skipped
+  for (const id of ['ontology:meta.axis', 'ontology:proj.time', 'ontology:root.runtime']) {
+    assert.equal(wiki.pages.has(id), false, `self-description ${id} skipped`)
+  }
+})
+
+test('y-O-2: Agent-only ontology records never auto-enter turn wiki and separate Agent DMs never mix speech or written pages', async () => {
+  const graph = policyFixtureGraph()
+  const dataDir = await tmpDir()
+  const writes = openWikiWrites({ dataDir, log: quiet })
+  const adapter = createWikiAdapter({ writes })
+
+  // Even if someone passes agentScope to pagesFromOntologyGraph or adapter.snapshot, turn wiki stays common-only
+  const directPages = await pagesFromOntologyGraph(graph, { selfSkip: true, snapshotParts: true, conflictRead: true, agentScope: { agentProfileId: 'agent-a' } })
+  assert.ok(!directPages.some(p => /SECRET_AGENT_A|SECRET_AGENT_B|SECRET_MALFORMED/.test(p.body)))
+
+  // General context with explicit agentScope isolates Agent A vs Agent B
+  const genA = (await collectDecisionCandidates({ ontologyStore: { readGraph: async () => graph }, ontologyConflictRead: true, ontologySelfSkip: true, ontologySnapshotParts: true, ontologyAgentScope: { agentProfileId: 'agent-a' } })).candidates.map(c => c.id)
+  const genB = (await collectDecisionCandidates({ ontologyStore: { readGraph: async () => graph }, ontologyConflictRead: true, ontologySelfSkip: true, ontologySnapshotParts: true, ontologyAgentScope: { agentProfileId: 'agent-b' } })).candidates.map(c => c.id)
+  assert.ok(genA.includes('ontology:priv.a') && !genA.includes('ontology:priv.b') && !genA.includes('ontology:priv.bad'))
+  assert.ok(genB.includes('ontology:priv.b') && !genB.includes('ontology:priv.a') && !genB.includes('ontology:priv.bad'))
+
+  // Turn wiki snapshots for DM A (Agent A) and DM B (Agent B)
+  const ctxA = { clientThreadId: 'dm-a', profileRun: { binding: { profileId: 'agent-a' } } }
+  const ctxB = { clientThreadId: 'dm-b', profileRun: { binding: { profileId: 'agent-b' } } }
+  const speechA = async () => [{ localMessageId: 'ma1', role: 'user', quote: 'DM_A_SPEECH_ONLY 메모리 64GB 확인했어', spokenAt: '2026-11-24T01:00:00.000Z', sequence: 1, hash: '1'.repeat(64), interpretations: [] }]
+  const speechB = async () => [{ localMessageId: 'mb1', role: 'user', quote: 'DM_B_SPEECH_ONLY 포트 8080 점검했어', spokenAt: '2026-11-24T02:00:00.000Z', sequence: 1, hash: '2'.repeat(64), interpretations: [] }]
+
+  const wikiA0 = await adapter.snapshot({ context: ctxA, graph, speechRecords: speechA, speechGuard: () => true, ontologyRead: { selfSkip: true, snapshotParts: true, conflictRead: true, agentScope: { agentProfileId: 'agent-a' } } })
+  const storedA = adapter.writerFor(wikiA0, { enabled: true, canWrite: () => true }).apply(
+    { op: 'new_page', time: { slice: 'past' }, status: 'done', provenance: { kind: 'agent_note' }, links: [], spokenAt: '2026-11-24T01:05:00.000Z' },
+    { message: 'DM_A_WRITTEN_NOTE', scope: adapter.scopeFor(ctxA), operationId: 'browser-task:dm-a-1' },
+  )
+  assert.equal(storedA.status, 'stored')
+
+  const wikiA = await adapter.snapshot({ context: ctxA, graph, speechRecords: speechA, speechGuard: () => true, ontologyRead: { selfSkip: true, snapshotParts: true, conflictRead: true } })
+  const wikiB = await adapter.snapshot({ context: ctxB, graph, speechRecords: speechB, speechGuard: () => true, ontologyRead: { selfSkip: true, snapshotParts: true, conflictRead: true } })
+
+  for (const [label, wiki] of [['dm-a', wikiA], ['dm-b', wikiB]]) {
+    const allText = [...wiki.pages.values()].map(p => p.body).join('\n')
+    assert.ok(!/SECRET_AGENT_A|SECRET_AGENT_B|SECRET_MALFORMED|메모리 32GB/.test(allText), `${label} has no Agent-only record and no superseded value`)
+  }
+  assert.ok([...wikiA.pages.values()].some(p => p.body.includes('DM_A_SPEECH_ONLY')))
+  assert.ok([...wikiA.pages.values()].some(p => p.body.includes('DM_A_WRITTEN_NOTE')))
+  assert.ok(![...wikiA.pages.values()].some(p => p.body.includes('DM_B_SPEECH_ONLY')))
+  assert.ok([...wikiB.pages.values()].some(p => p.body.includes('DM_B_SPEECH_ONLY')))
+  assert.ok(![...wikiB.pages.values()].some(p => /DM_A_SPEECH_ONLY|DM_A_WRITTEN_NOTE/.test(p.body)))
+
+  // Reconstruct memory for DM B: neither Agent A private records nor DM A utterances/notes ever reach the judge or packet
+  const seenB = []
+  const recB = await reconstructMemory({
+    message: '서버 메모리 64GB랑 포트 8080 상태 알려줘',
+    wiki: wikiB,
+    client: mockJudge(seenB),
+    scope: adapter.scopeFor(ctxB),
+    askedAt: Date.UTC(2026, 10, 24),
+  })
+  const judgeTextB = seenB.map(entry => entry.input).join('\n')
+  assert.ok(!/SECRET_AGENT_A|SECRET_AGENT_B|SECRET_MALFORMED|DM_A_SPEECH_ONLY|DM_A_WRITTEN_NOTE|메모리 32GB/.test(judgeTextB))
+  assert.ok(!/SECRET_AGENT_A|SECRET_AGENT_B|SECRET_MALFORMED|DM_A_SPEECH_ONLY|DM_A_WRITTEN_NOTE|메모리 32GB/.test(recB.packet ?? ''))
+  // Page-level scope check: a DM A page is refused by DM B's scope
+  assert.equal(allowsPage(wikiA.pages.get('speech/ma1'), adapter.scopeFor(ctxB)), false)
+  assert.equal(allowsPage(wikiA.pages.get('browser-task/dm-a-1'), adapter.scopeFor(ctxB)), false)
+})
+
+test('y-O-2 off-equivalence (pinned git show): with all options off, body and list serialization match base commit e2f516c7 byte-for-byte', async t => {
+  const BASE_COMMIT = 'e2f516c72fbeb494b1f4724778e747efdade8c47'
+  const IMPL_COMMIT = '2e57bbf2e1027b2176670ff17e80cef080c8bfc3'
+  const HELPER_DIR = path.dirname(fileURLToPath(import.meta.url))
+  const REPO_ROOT = path.resolve(HELPER_DIR, '..', '..', '..')
+  const show = (commit, rel) => {
+    assert.match(commit, /^[0-9a-f]{40}$/)
+    try {
+      return { ok: true, out: execGitSyncCached(['show', `${commit}:apps/firefox-ui-demo/${rel}`], { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }) }
+    } catch (err) {
+      if (err?.code === 'EGUARD') return { ok: false, reason: 'git blocked by guard.mjs (EGUARD)' }
+      return { ok: false, reason: `commit ${commit} unavailable (${err?.code ?? 'git_error'})` }
+    }
+  }
+  const baseAdapterSrc = show(BASE_COMMIT, 'helper/egdesk-wiki-adapter.mjs')
+  if (!baseAdapterSrc.ok) return t.skip(baseAdapterSrc.reason)
+  const implAdapterSrc = show(IMPL_COMMIT, 'helper/egdesk-wiki-adapter.mjs')
+  if (!implAdapterSrc.ok) return t.skip(implAdapterSrc.reason)
+  const baseWiringSrc = show(BASE_COMMIT, 'helper/egdesk-turn-memory-wiring.mjs')
+  if (!baseWiringSrc.ok) return t.skip(baseWiringSrc.reason)
+  const implWiringSrc = show(IMPL_COMMIT, 'helper/egdesk-turn-memory-wiring.mjs')
+  if (!implWiringSrc.ok) return t.skip(implWiringSrc.reason)
+
+  const workDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-yo2-offpin-'))
+  try {
+    await chmod(workDir, 0o700)
+    const rewriteImports = src => src.replace(/from\s+['"]\.\/([^'"]+)['"]/g, (_, rel) => `from '${pathToFileURL(path.join(HELPER_DIR, rel)).href}'`)
+    const loadPair = async (tag, adapterSrc, wiringSrc) => {
+      const adapterFile = path.join(workDir, `${tag}-adapter.mjs`)
+      const wiringFile = path.join(workDir, `${tag}-wiring.mjs`)
+      await writeFile(adapterFile, rewriteImports(adapterSrc), 'utf8')
+      await writeFile(wiringFile, rewriteImports(wiringSrc), 'utf8')
+      return { adapterMod: await import(pathToFileURL(adapterFile).href), wiringMod: await import(pathToFileURL(wiringFile).href) }
+    }
+    const base = await loadPair('base', baseAdapterSrc.out, baseWiringSrc.out)
+    const impl = await loadPair('impl', implAdapterSrc.out, implWiringSrc.out)
+    const { prepareTurnMemory } = await import('./egdesk-turn-memory.mjs')
+
+    const runOff = async ({ adapterMod, wiringMod }, env) => {
+      const graph = policyFixtureGraph()
+      const ctx = { clientThreadId: 'dm-off-1', profileRun: { binding: { profileId: 'agent-a' } } }
+      const speech = [{ localMessageId: 'm1', role: 'user', quote: '서버 메모리 64GB 확인했어', spokenAt: '2026-11-24T01:00:00.000Z', sequence: 1, hash: 'a'.repeat(64), interpretations: [] }]
+      const turns = [{ key: 'k1', topic: 'k1', parent: null, needs: [], userText: '포트 확인해줘', assistantText: '8080입니다.', userHash: 'u'.repeat(16), assistantHash: 'v'.repeat(16), seq: 2 }]
+      const directPages = await adapterMod.pagesFromOntologyGraph(graph)
+      const flags = wiringMod.turnMemoryFlagsFromEnv(env)
+      const adapter = adapterMod.createWikiAdapter({})
+      const cfg = wiringMod.createTurnMemoryConfig({
+        settings: { turnMemory: { mode: 'on' } },
+        ontologyStore: { readGraph: async () => graph },
+        getAdapter: () => adapter,
+        ...flags,
+      })
+      const wiki = await cfg.wiki({
+        body: { message: '서버 메모리랑 포트 알려줘', selectedSources: [{ id: 's1', title: '선택 문서', kind: 'doc' }] },
+        context: ctx,
+        sources: { speech: { records: async () => speech, allowed: () => true }, topic: { turns: async () => turns, current: () => true } },
+      })
+      const scope = cfg.scope({ context: ctx, body: {} })
+      const serializedPages = [...wiki.pages.values()].map(p => ({ ...p, mayRead: Boolean(p.mayRead), links: wiki.links(p.id) }))
+      const scanInputs = []
+      const firstRec = await reconstructMemory({
+        message: '서버 메모리 64GB랑 포트 8080 알려줘',
+        wiki,
+        client: mockJudge(scanInputs),
+        scope,
+        askedAt: Date.UTC(2026, 10, 24),
+      })
+      const midInputs = []
+      const midPrep = await prepareTurnMemory({
+        message: '포트 8080 다시 알려줘',
+        wiki,
+        client: {
+          async decide(req) {
+            midInputs.push(req.input)
+            return mockJudge().decide(req)
+          },
+        },
+        scope,
+        askedAt: Date.UTC(2026, 10, 24),
+        position: { kind: 'mid', reason: 'live_thread' },
+        delivered: { ...firstRec.nextDelivered(), threadKey: 'th-1' },
+        threadKey: 'th-1',
+      })
+      return JSON.stringify({
+        flags,
+        configKeys: Object.keys(cfg),
+        directPages,
+        adapter: wiki.adapter,
+        serializedPages,
+        scanInputs,
+        firstPacket: firstRec.packet,
+        midInputs,
+        midPacket: midPrep.packet,
+      })
+    }
+
+    for (const env of [{}, { EGDESK_MEMBRAIN_CONFLICT: 'off', EGDESK_ONTOLOGY_SELF_SKIP: 'off', EGDESK_ONTOLOGY_SNAPSHOT_PARTS: 'off' }]) {
+      const baseBytes = await runOff(base, env)
+      const implBytes = await runOff(impl, env)
+      assert.equal(implBytes, baseBytes, `byte-identical body & list serialization for env=${JSON.stringify(env)}`)
+    }
+  } finally {
+    await rm(workDir, { recursive: true, force: true })
+  }
 })

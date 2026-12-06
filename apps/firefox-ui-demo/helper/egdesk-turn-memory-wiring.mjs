@@ -11,6 +11,8 @@ import { collectDecisionCandidates } from './egdesk-decision-candidates.mjs'
 //   EGDESK_TURN_MEMORY_WRITE_TARGET=choice  the old N-way write target, for comparison ('about' is the default)
 //   EGDESK_TURN_MEMORY_CONFIRM=on           pending readings may be confirmed or refused through the conversation
 export const TURN_MEMORY_FLAGS = Object.freeze({ onePacket: 'EGDESK_TURN_MEMORY_ONE_PACKET', writeTarget: 'EGDESK_TURN_MEMORY_WRITE_TARGET', confirmInConversation: 'EGDESK_TURN_MEMORY_CONFIRM', pruneHeld: 'EGDESK_TURN_MEMORY_PRUNE_HELD', keepLate: 'EGDESK_TURN_MEMORY_KEEP_LATE', speechDesign: 'EGDESK_TURN_MEMORY_SPEECH_DESIGN', splitWording: 'EGDESK_TURN_MEMORY_SPLIT_WORDING', previousReply: 'EGDESK_TURN_MEMORY_PREVIOUS_REPLY', selectionHeld: 'EGDESK_TURN_MEMORY_SELECTION_HELD', engineContext: 'EGDESK_TURN_MEMORY_ENGINE_CONTEXT', engineChars: 'EGDESK_TURN_MEMORY_ENGINE_CHARS', engineBytes: 'EGDESK_TURN_MEMORY_ENGINE_BYTES', prefetch: 'EGDESK_TURN_MEMORY_PREFETCH', writeFirst: 'EGDESK_TURN_MEMORY_WRITE_FIRST', confirmWording: 'EGDESK_TURN_MEMORY_CONFIRM_WORDING' })
+// Existing ontology read-policy flags shared with decisionContext.collect (no new flags; never auto-includes Agent-only records).
+export const ONTOLOGY_READ_FLAGS = Object.freeze({ selfSkip: 'EGDESK_ONTOLOGY_SELF_SKIP', snapshotParts: 'EGDESK_ONTOLOGY_SNAPSHOT_PARTS', conflictRead: 'EGDESK_MEMBRAIN_CONFLICT' })
 export function turnMemoryFlagsFromEnv(env = {}) {
   const get = name => (env && typeof env === 'object' && typeof env[name] === 'string' ? env[name] : null)
   return { ...(get(TURN_MEMORY_FLAGS.onePacket) === 'on' ? { onePacket: true } : {}), ...(get(TURN_MEMORY_FLAGS.writeTarget) === 'choice' ? { writeTarget: 'choice' } : {}),
@@ -20,13 +22,22 @@ export function turnMemoryFlagsFromEnv(env = {}) {
     ...(['split', 'mark'].includes(get(TURN_MEMORY_FLAGS.engineContext)) ? { engineContext: get(TURN_MEMORY_FLAGS.engineContext), ...(/^\d{3,6}$/.test(get(TURN_MEMORY_FLAGS.engineChars) ?? '') ? { engineChars: Number(get(TURN_MEMORY_FLAGS.engineChars)) } : {}), ...(/^\d{4,6}$/.test(get(TURN_MEMORY_FLAGS.engineBytes) ?? '') ? { engineBytes: Number(get(TURN_MEMORY_FLAGS.engineBytes)) } : {}) } : {}),
     ...(['v2', 'v3'].includes(get(TURN_MEMORY_FLAGS.confirmWording)) ? { confirmWording: get(TURN_MEMORY_FLAGS.confirmWording) } : {}),
     ...(get(TURN_MEMORY_FLAGS.prefetch) === 'files' ? { prefetch: 'files' } : {}),
-    ...(get(TURN_MEMORY_FLAGS.writeFirst) === 'on' ? { writeFirst: true } : {}) }
+    ...(get(TURN_MEMORY_FLAGS.writeFirst) === 'on' ? { writeFirst: true } : {}),
+    ...(get(ONTOLOGY_READ_FLAGS.selfSkip) === 'on' ? { ontologySelfSkip: true } : {}),
+    ...(get(ONTOLOGY_READ_FLAGS.snapshotParts) === 'on' ? { ontologySnapshotParts: true } : {}),
+    ...(get(ONTOLOGY_READ_FLAGS.conflictRead) === 'on' ? { ontologyConflictRead: true } : {}) }
 }
 
 // createTurnMemoryConfig({ settings, getAdapter, ontologyStore, deskStore, budget?, deadlineMs? }) -> the object the runtime reads:
 //   { mode(), wiki({ body, context, sources }), scope({ context }), writer(wiki, options), budget, caps, deadlineMs, ontologyWrite }
-export function createTurnMemoryConfig({ settings, getAdapter, ontologyStore = null, deskStore = null, budget = { linksFirst: true }, deadlineMs = 15000, caps = null, onePacket = false, writeTarget = 'about', confirmInConversation = false, pruneHeld = false, keepLate = false, speechDesign = null, splitWording = null, previousReply = false, selectionHeld = false, engineContext = null, engineChars = null, engineBytes = null, prefetch = null, confirmWording = null, writeFirst = false } = {}) {
+export function createTurnMemoryConfig({ settings, getAdapter, ontologyStore = null, deskStore = null, budget = { linksFirst: true }, deadlineMs = 15000, caps = null, onePacket = false, writeTarget = 'about', confirmInConversation = false, pruneHeld = false, keepLate = false, speechDesign = null, splitWording = null, previousReply = false, selectionHeld = false, engineContext = null, engineChars = null, engineBytes = null, prefetch = null, confirmWording = null, writeFirst = false, ontologySelfSkip = false, ontologySnapshotParts = false, ontologyConflictRead = false } = {}) {
   const mode = () => (['advisory', 'on'].includes(settings?.turnMemory?.mode) ? settings.turnMemory.mode : 'off')
+  const ontologyRead = {
+    ...(ontologySelfSkip === true ? { selfSkip: true } : {}),
+    ...(ontologySnapshotParts === true ? { snapshotParts: true } : {}),
+    ...(ontologyConflictRead === true ? { conflictRead: true } : {}),
+  }
+  const hasOntologyRead = Object.keys(ontologyRead).length > 0
   return {
     // The same lazy adapter, for other consumers of the wiki write path (the direct browser entry); it opens nothing by itself.
     getAdapter: () => getAdapter(),
@@ -68,7 +79,7 @@ export function createTurnMemoryConfig({ settings, getAdapter, ontologyStore = n
       // Board and explicitly selected sources only (no ontology, no transcript): those come from their own, consent-guarded mappers.
       try { candidates = (await collectDecisionCandidates({ body, clientThreadId: context?.clientThreadId ?? null, deskStore, ontologyStore: null, chatStore: null })).candidates } catch { candidates = [] }
       const speech = sources?.speech, topic = sources?.topic
-      return adapter.snapshot({ context, body, graph, candidates,
+      return adapter.snapshot({ context, body, graph, candidates, ...(hasOntologyRead ? { ontologyRead } : {}),
         speechRecords: typeof speech?.records === 'function' ? () => speech.records() : null, speechGuard: typeof speech?.allowed === 'function' ? () => speech.allowed() === true : null,
         topicTurns: typeof topic?.turns === 'function' ? () => topic.turns() ?? [] : null, topicGuard: typeof topic?.current === 'function' ? () => topic.current() === true : null })
     },
