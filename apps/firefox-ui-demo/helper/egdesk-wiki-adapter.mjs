@@ -329,11 +329,12 @@ export function createWikiAdapter({ writes = null } = {}) {
   }
 }
 
-// ---- W0/W1 minimal storage contract (first slices, isolated / unwired) ----
+// ---- W0/W1/W2 minimal storage & list-first retrieval contract (first slices, isolated / unwired) ----
 // Personal local SQLite store explicitly injected with { dbPath, agentId }.
 // Not connected to production turn calls, egdesk-event-bus.mjs, or openWikiWrites (egdesk-wiki-writes.json).
 // Guarantees: per-Agent isolation (independent same-title/eventId/sourceRef preservation, 0 cross-Agent leakage),
 // no silent FIFO page eviction (archive state instead), content-bearing event registration with idempotency,
+// cross-Board Stage 1 list-first metadata retrieval (no body/payload dump) + Stage 2 selective cite/read,
 // personal-only (no automatic org sharing), and no automatic import or promotion of upper-mode DM pages/assets.
 
 export const AGENT_WIKI_SCHEMA_VERSION = 1
@@ -341,6 +342,8 @@ export const AGENT_WIKI_EVENT_KINDS = Object.freeze(['file', 'page', 'command', 
 const AGENT_ID_OK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/
 const AGENT_WIKI_KINDS = new Set(['entity', 'topic', 'event', 'decision', 'todo', 'answer', 'note'])
 const AGENT_WIKI_EVENT_KIND_SET = new Set(AGENT_WIKI_EVENT_KINDS)
+const AGENT_WIKI_INDEX_TYPES = Object.freeze(['page', 'event'])
+const AGENT_WIKI_INDEX_TYPE_SET = new Set(AGENT_WIKI_INDEX_TYPES)
 const AGENT_WIKI_STATES = new Set(['active', 'archived'])
 const AGENT_WIKI_STATUSES = new Set(['plan', 'done', 'superseded', 'unknown'])
 const AGENT_WIKI_MAX_TITLE = 160
@@ -350,9 +353,11 @@ const AGENT_WIKI_MAX_SOURCE_REF = 300
 const AGENT_WIKI_MAX_IDEMPOTENCY_KEY = 200
 const AGENT_WIKI_MAX_PAYLOAD_BYTES = 64 * 1024
 const AGENT_WIKI_MAX_PAGE_LINKS = 32
+const AGENT_WIKI_MAX_CITE_BATCH = 100
 const AGENT_WIKI_REQUIRED_TABLES = ['agent_wiki_meta', 'agent_wiki_pages']
 const UPPER_REF_RE = /^(chat-message|chat-pair):/
 const UPPER_ID_RE = /^(speech|topic|browser-task)\//
+const UPPER_BOARD_RE = /^(dm|chat-message|chat-pair):/
 const EVENT_CONTROL_RE = /[\u0000-\u001f\u007f]/
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}/
 const AGENT_WIKI_EVENTS_DDL = `
@@ -365,6 +370,7 @@ const AGENT_WIKI_EVENTS_DDL = `
       summary TEXT NOT NULL,
       body TEXT NOT NULL,
       source_ref TEXT,
+      board_id TEXT,
       payload_json TEXT NOT NULL DEFAULT '{}',
       page_links_json TEXT NOT NULL DEFAULT '[]',
       occurred_at TEXT NOT NULL,
@@ -376,7 +382,8 @@ const AGENT_WIKI_EVENTS_DDL = `
       UNIQUE (agent_id, idempotency_key)
     );
     CREATE INDEX IF NOT EXISTS agent_wiki_events_agent_occurred ON agent_wiki_events (agent_id, occurred_at, event_id);
-    CREATE INDEX IF NOT EXISTS agent_wiki_events_agent_source_ref ON agent_wiki_events (agent_id, source_ref);`
+    CREATE INDEX IF NOT EXISTS agent_wiki_events_agent_source_ref ON agent_wiki_events (agent_id, source_ref);
+    CREATE INDEX IF NOT EXISTS agent_wiki_events_agent_board ON agent_wiki_events (agent_id, board_id, occurred_at, event_id);`
 
 function agentWikiError(code, message) {
   return Object.assign(new Error(message), { code })
@@ -404,6 +411,20 @@ function initializeAgentWikiDb(db) {
       db.exec(`BEGIN IMMEDIATE;${AGENT_WIKI_EVENTS_DDL}
         COMMIT;`)
     }
+    const pageCols = new Set(db.prepare('PRAGMA table_info(agent_wiki_pages)').all().map(c => c.name))
+    const eventCols = new Set(db.prepare('PRAGMA table_info(agent_wiki_events)').all().map(c => c.name))
+    const migrations = []
+    if (!pageCols.has('summary')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN summary TEXT;')
+    if (!pageCols.has('board_id')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN board_id TEXT;')
+    if (!pageCols.has('source_ref')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN source_ref TEXT;')
+    if (!eventCols.has('board_id')) migrations.push('ALTER TABLE agent_wiki_events ADD COLUMN board_id TEXT;')
+    if (migrations.length > 0) {
+      db.exec(`BEGIN IMMEDIATE;
+        ${migrations.join('\n        ')}
+        CREATE INDEX IF NOT EXISTS agent_wiki_pages_agent_board ON agent_wiki_pages (agent_id, board_id, updated_at, id);
+        CREATE INDEX IF NOT EXISTS agent_wiki_events_agent_board ON agent_wiki_events (agent_id, board_id, occurred_at, event_id);
+        COMMIT;`)
+    }
     return
   }
   if (version !== 0 || db.prepare("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").get()) {
@@ -418,6 +439,7 @@ function initializeAgentWikiDb(db) {
       agent_id TEXT NOT NULL,
       id TEXT NOT NULL,
       title TEXT NOT NULL,
+      summary TEXT,
       body TEXT NOT NULL,
       kind TEXT NOT NULL DEFAULT 'note' CHECK (kind IN ('entity','topic','event','decision','todo','answer','note')),
       status TEXT NOT NULL DEFAULT 'unknown' CHECK (status IN ('plan','done','superseded','unknown')),
@@ -426,6 +448,8 @@ function initializeAgentWikiDb(db) {
       state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','archived')),
       revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
       scope TEXT NOT NULL,
+      board_id TEXT,
+      source_ref TEXT,
       ownership TEXT NOT NULL DEFAULT 'personal' CHECK (ownership = 'personal'),
       provenance_json TEXT NOT NULL,
       links_json TEXT NOT NULL DEFAULT '[]',
@@ -434,7 +458,8 @@ function initializeAgentWikiDb(db) {
       PRIMARY KEY (agent_id, id)
     );
     CREATE INDEX agent_wiki_pages_agent_title ON agent_wiki_pages (agent_id, title);
-    CREATE INDEX agent_wiki_pages_agent_state ON agent_wiki_pages (agent_id, state, updated_at);${AGENT_WIKI_EVENTS_DDL}
+    CREATE INDEX agent_wiki_pages_agent_state ON agent_wiki_pages (agent_id, state, updated_at);
+    CREATE INDEX agent_wiki_pages_agent_board ON agent_wiki_pages (agent_id, board_id, updated_at, id);${AGENT_WIKI_EVENTS_DDL}
     INSERT INTO agent_wiki_meta (key, value) VALUES ('contract', 'agent-wiki-w0-minimal');
     INSERT INTO agent_wiki_meta (key, value) VALUES ('schema_version', '${AGENT_WIKI_SCHEMA_VERSION}');
     PRAGMA user_version=${AGENT_WIKI_SCHEMA_VERSION};
@@ -451,6 +476,7 @@ function hydrateAgentWikiRow(row) {
     agentId: row.agent_id,
     id: row.id,
     title: row.title,
+    summary: row.summary ?? null,
     body: row.body,
     kind: row.kind,
     status: row.status,
@@ -458,6 +484,8 @@ function hydrateAgentWikiRow(row) {
     state: row.state,
     revision: row.revision,
     scope: row.scope,
+    boardId: row.board_id ?? null,
+    sourceRef: row.source_ref ?? null,
     ownership: row.ownership,
     provenance,
     links,
@@ -483,6 +511,7 @@ function hydrateAgentWikiEventRow(row) {
     summary: row.summary,
     body: row.body,
     sourceRef: row.source_ref ?? null,
+    boardId: row.board_id ?? null,
     payload,
     pageLinks,
     occurredAt: row.occurred_at,
@@ -491,6 +520,110 @@ function hydrateAgentWikiEventRow(row) {
     ownership: row.ownership,
     provenance,
   }
+}
+
+function hydrateAgentWikiPageIndexRow(row) {
+  if (!row) return null
+  return {
+    itemType: 'page',
+    id: row.id,
+    pageId: row.id,
+    kind: row.kind,
+    title: row.title,
+    summary: row.summary ?? null,
+    boardId: row.board_id ?? null,
+    sourceRef: row.source_ref ?? null,
+    status: row.status,
+    state: row.state,
+    revision: row.revision,
+    updatedAt: row.updated_at,
+  }
+}
+
+function hydrateAgentWikiEventIndexRow(row) {
+  if (!row) return null
+  return {
+    itemType: 'event',
+    id: row.event_id,
+    eventId: row.event_id,
+    kind: row.kind,
+    title: row.title,
+    summary: row.summary,
+    boardId: row.board_id ?? null,
+    sourceRef: row.source_ref ?? null,
+    occurredAt: row.occurred_at,
+    updatedAt: row.registered_at,
+  }
+}
+
+function citeAgentWikiPageRow(row) {
+  const page = hydrateAgentWikiRow(row)
+  if (!page) return null
+  return {
+    itemType: 'page',
+    ...page,
+    pageId: page.id,
+    citation: {
+      itemType: 'page',
+      pageId: page.id,
+      originBoardId: page.boardId,
+      sourceRef: page.sourceRef,
+      updatedAt: page.updatedAt,
+      revision: page.revision,
+    },
+  }
+}
+
+function citeAgentWikiEventRow(row) {
+  const event = hydrateAgentWikiEventRow(row)
+  if (!event) return null
+  return {
+    itemType: 'event',
+    ...event,
+    id: event.eventId,
+    updatedAt: event.registeredAt,
+    citation: {
+      itemType: 'event',
+      eventId: event.eventId,
+      originBoardId: event.boardId,
+      sourceRef: event.sourceRef,
+      updatedAt: event.registeredAt,
+      occurredAt: event.occurredAt,
+    },
+  }
+}
+
+function normalizeOptionalBoardId(value, label = 'boardId') {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'string') {
+    throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `${label} must be a non-empty string`)
+  }
+  const trimmed = value.trim()
+  if (!trimmed) {
+    throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `${label} must be a non-empty string`)
+  }
+  if (UPPER_BOARD_RE.test(trimmed)) {
+    throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', `Upper-mode DM or chat identifier is forbidden in ${label}`)
+  }
+  if (!SAFE_ID.test(trimmed) || EVENT_CONTROL_RE.test(trimmed)) {
+    throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `${label} is invalid`)
+  }
+  return trimmed
+}
+
+function normalizeOptionalSourceRef(value, label = 'sourceRef') {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'string') {
+    throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `${label} is invalid`)
+  }
+  const trimmed = value.trim()
+  if (UPPER_REF_RE.test(trimmed)) {
+    throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', `Upper-mode chat ${label} cannot be promoted into Agent wiki storage`)
+  }
+  if (!trimmed || trimmed.length > AGENT_WIKI_MAX_SOURCE_REF || EVENT_CONTROL_RE.test(trimmed)) {
+    throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `${label} is invalid`)
+  }
+  return trimmed
 }
 
 function hasMeaningfulEventPayload(value, depth = 0) {
@@ -564,10 +697,11 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
   const q = {
     get: db.prepare('SELECT * FROM agent_wiki_pages WHERE agent_id = ? AND id = ?'),
     upsert: db.prepare(`INSERT INTO agent_wiki_pages
-      (agent_id, id, title, body, kind, status, time_slice, time_at, state, revision, scope, ownership, provenance_json, links_json, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'personal', ?, ?, ?, ?)
+      (agent_id, id, title, summary, body, kind, status, time_slice, time_at, state, revision, scope, board_id, source_ref, ownership, provenance_json, links_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 'personal', ?, ?, ?, ?)
       ON CONFLICT(agent_id, id) DO UPDATE SET
         title = excluded.title,
+        summary = excluded.summary,
         body = excluded.body,
         kind = excluded.kind,
         status = excluded.status,
@@ -575,12 +709,16 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
         time_at = excluded.time_at,
         state = excluded.state,
         revision = agent_wiki_pages.revision + 1,
+        board_id = excluded.board_id,
+        source_ref = excluded.source_ref,
         provenance_json = excluded.provenance_json,
         links_json = excluded.links_json,
         updated_at = excluded.updated_at`),
     listActive: db.prepare("SELECT * FROM agent_wiki_pages WHERE agent_id = ? AND state = 'active' ORDER BY created_at, id"),
     listAll: db.prepare('SELECT * FROM agent_wiki_pages WHERE agent_id = ? ORDER BY created_at, id'),
     listByState: db.prepare('SELECT * FROM agent_wiki_pages WHERE agent_id = ? AND state = ? ORDER BY created_at, id'),
+    listPageIndexActive: db.prepare("SELECT agent_id, id, title, summary, kind, status, state, revision, board_id, source_ref, updated_at FROM agent_wiki_pages WHERE agent_id = ? AND state = 'active' ORDER BY created_at, id"),
+    listPageIndexAll: db.prepare('SELECT agent_id, id, title, summary, kind, status, state, revision, board_id, source_ref, updated_at FROM agent_wiki_pages WHERE agent_id = ? ORDER BY created_at, id'),
     byTitleActive: db.prepare("SELECT * FROM agent_wiki_pages WHERE agent_id = ? AND title = ? AND state = 'active' ORDER BY created_at, id"),
     byTitleAll: db.prepare('SELECT * FROM agent_wiki_pages WHERE agent_id = ? AND title = ? ORDER BY created_at, id'),
     countAll: db.prepare('SELECT COUNT(*) AS n FROM agent_wiki_pages WHERE agent_id = ?'),
@@ -589,9 +727,10 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     eventById: db.prepare('SELECT * FROM agent_wiki_events WHERE agent_id = ? AND event_id = ?'),
     eventByIdempotency: db.prepare('SELECT * FROM agent_wiki_events WHERE agent_id = ? AND idempotency_key = ?'),
     insertEvent: db.prepare(`INSERT INTO agent_wiki_events
-      (agent_id, event_id, idempotency_key, kind, title, summary, body, source_ref, payload_json, page_links_json, occurred_at, registered_at, scope, ownership, provenance_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'personal', ?)`),
+      (agent_id, event_id, idempotency_key, kind, title, summary, body, source_ref, board_id, payload_json, page_links_json, occurred_at, registered_at, scope, ownership, provenance_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'personal', ?)`),
     listEventsAll: db.prepare('SELECT * FROM agent_wiki_events WHERE agent_id = ? ORDER BY occurred_at, registered_at, event_id'),
+    listEventIndexAll: db.prepare('SELECT agent_id, event_id, kind, title, summary, board_id, source_ref, occurred_at, registered_at FROM agent_wiki_events WHERE agent_id = ? ORDER BY occurred_at, registered_at, event_id'),
     listEventsBySourceRef: db.prepare('SELECT * FROM agent_wiki_events WHERE agent_id = ? AND source_ref = ? ORDER BY occurred_at, registered_at, event_id'),
     countEvents: db.prepare('SELECT COUNT(*) AS n FROM agent_wiki_events WHERE agent_id = ?'),
   }
@@ -650,6 +789,16 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     if (!title || !body) {
       throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Page title and body are required')
     }
+    let summary = null
+    if (raw.summary !== undefined && raw.summary !== null) {
+      const trimmedSummary = typeof raw.summary === 'string' ? raw.summary.trim() : ''
+      if (!trimmedSummary) {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Page summary must be non-empty when provided')
+      }
+      summary = clip(trimmedSummary, AGENT_WIKI_MAX_SUMMARY)
+    }
+    const boardId = normalizeOptionalBoardId(raw.boardId, 'Page boardId')
+    const sourceRef = normalizeOptionalSourceRef(raw.sourceRef, 'Page sourceRef')
     const id = raw.id === undefined ? `page/${sha12(`${agentId}\0${title}`)}-${randomBytes(4).toString('hex')}` : raw.id
     if (typeof id !== 'string' || !SAFE_ID.test(id)) {
       throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Page id is invalid')
@@ -687,12 +836,15 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     return {
       id,
       title: clip(title, AGENT_WIKI_MAX_TITLE),
+      summary,
       body: clip(body, AGENT_WIKI_MAX_BODY),
       kind,
       status,
       timeSlice: slice,
       timeAt,
       state,
+      boardId,
+      sourceRef,
       provenanceJson: JSON.stringify(provenance),
       linksJson: JSON.stringify(links),
     }
@@ -706,6 +858,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
       agentId,
       clean.id,
       clean.title,
+      clean.summary,
       clean.body,
       clean.kind,
       clean.status,
@@ -713,6 +866,8 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
       clean.timeAt,
       clean.state,
       expectedScope,
+      clean.boardId,
+      clean.sourceRef,
       clean.provenanceJson,
       clean.linksJson,
       ts,
@@ -856,14 +1011,8 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
       throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Unsupported event kind')
     }
 
-    let sourceRef = null
-    if (raw.sourceRef !== undefined && raw.sourceRef !== null) {
-      const trimmedRef = typeof raw.sourceRef === 'string' ? raw.sourceRef.trim() : ''
-      if (!trimmedRef || trimmedRef.length > AGENT_WIKI_MAX_SOURCE_REF || EVENT_CONTROL_RE.test(trimmedRef)) {
-        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Event sourceRef is invalid')
-      }
-      sourceRef = trimmedRef
-    }
+    const sourceRef = normalizeOptionalSourceRef(raw.sourceRef, 'Event sourceRef')
+    const boardId = normalizeOptionalBoardId(raw.boardId, 'Event boardId')
 
     let occurredAt
     if (raw.occurredAt === undefined) {
@@ -914,6 +1063,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
       summary,
       body,
       sourceRef,
+      boardId,
       payloadJson,
       pageLinksJson: JSON.stringify(pageLinks),
       occurredAt,
@@ -940,6 +1090,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
         clean.summary,
         clean.body,
         clean.sourceRef,
+        clean.boardId,
         clean.payloadJson,
         clean.pageLinksJson,
         clean.occurredAt,
@@ -1010,6 +1161,156 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     return Number(q.countEvents.get(agentId).n)
   }
 
+  function listWikiIndex(options = {}) {
+    ensureOpen()
+    if (!record(options)) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'listWikiIndex options must be an object')
+    }
+    if (options.agentId !== undefined && options.agentId !== agentId) {
+      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'Index request agentId does not match the explicit store agentId')
+    }
+    const contextBoardId = normalizeOptionalBoardId(options.boardId, 'Context boardId')
+    const filterOriginBoardId = normalizeOptionalBoardId(options.originBoardId, 'originBoardId')
+    const includeArchived = options.includeArchived === true
+
+    let includeSet = AGENT_WIKI_INDEX_TYPE_SET
+    if (options.include !== undefined && options.include !== null) {
+      if (!Array.isArray(options.include) || options.include.length === 0 || options.include.some(t => !AGENT_WIKI_INDEX_TYPE_SET.has(t))) {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'include must be a non-empty array of page/event')
+      }
+      includeSet = new Set(options.include)
+    }
+
+    let limit = null
+    if (options.limit !== undefined && options.limit !== null) {
+      if (!Number.isSafeInteger(options.limit) || options.limit < 1) {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'limit must be a positive safe integer')
+      }
+      limit = options.limit
+    }
+
+    let pageItems = includeSet.has('page')
+      ? (includeArchived ? q.listPageIndexAll.all(agentId) : q.listPageIndexActive.all(agentId)).map(hydrateAgentWikiPageIndexRow)
+      : []
+    let eventItems = includeSet.has('event')
+      ? q.listEventIndexAll.all(agentId).map(hydrateAgentWikiEventIndexRow)
+      : []
+
+    if (filterOriginBoardId !== null) {
+      pageItems = pageItems.filter(item => item.boardId === filterOriginBoardId)
+      eventItems = eventItems.filter(item => item.boardId === filterOriginBoardId)
+    }
+
+    let items = [...pageItems, ...eventItems]
+    if (limit !== null && items.length > limit) {
+      items = items.slice(0, limit)
+    }
+
+    let pagesCount = 0
+    let eventsCount = 0
+    for (const item of items) {
+      if (item.itemType === 'page') pagesCount += 1
+      else eventsCount += 1
+    }
+
+    return {
+      agentId,
+      contextBoardId,
+      count: items.length,
+      counts: { pages: pagesCount, events: eventsCount },
+      items,
+    }
+  }
+
+  function citeWikiItems(request) {
+    ensureOpen()
+    if (!record(request)) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Citation request must be an object')
+    }
+    if (request.agentId !== undefined && request.agentId !== agentId) {
+      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'Citation request agentId does not match the explicit store agentId')
+    }
+    const contextBoardId = normalizeOptionalBoardId(request.boardId, 'Context boardId')
+    const includeArchived = request.includeArchived === true
+
+    const hasPageIds = request.pageIds !== undefined
+    const hasEventIds = request.eventIds !== undefined
+    const hasItems = request.items !== undefined
+    if (!hasPageIds && !hasEventIds && !hasItems) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Explicit pageIds, eventIds, or items selection is required')
+    }
+
+    const selections = []
+    const seen = new Set()
+    const addSelection = (itemType, rawId) => {
+      if (typeof rawId !== 'string' || !rawId || rawId !== rawId.trim() || EVENT_CONTROL_RE.test(rawId)) {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `Invalid ${itemType} identifier in citation request`)
+      }
+      const key = `${itemType}\0${rawId}`
+      if (!seen.has(key)) {
+        seen.add(key)
+        selections.push({ itemType, id: rawId })
+      }
+    }
+
+    if (hasPageIds) {
+      if (!Array.isArray(request.pageIds)) {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'pageIds must be an array')
+      }
+      for (const pageId of request.pageIds) addSelection('page', pageId)
+    }
+    if (hasEventIds) {
+      if (!Array.isArray(request.eventIds)) {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'eventIds must be an array')
+      }
+      for (const eventId of request.eventIds) addSelection('event', eventId)
+    }
+    if (hasItems) {
+      if (!Array.isArray(request.items)) {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'items must be an array')
+      }
+      for (const entry of request.items) {
+        if (!record(entry) || !AGENT_WIKI_INDEX_TYPE_SET.has(entry.itemType)) {
+          throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Each citation item must specify itemType page or event')
+        }
+        const targetId = entry.itemType === 'page' ? (entry.pageId ?? entry.id) : (entry.eventId ?? entry.id)
+        addSelection(entry.itemType, targetId)
+      }
+    }
+
+    if (selections.length > AGENT_WIKI_MAX_CITE_BATCH) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Citation request exceeds batch limit')
+    }
+
+    const items = []
+    const rejected = []
+    for (const sel of selections) {
+      if (sel.itemType === 'page') {
+        const row = q.get.get(agentId, sel.id)
+        if (!row || (row.state === 'archived' && !includeArchived)) {
+          rejected.push({ itemType: 'page', id: sel.id, reason: 'not_found_or_unauthorized' })
+        } else {
+          items.push(citeAgentWikiPageRow(row))
+        }
+      } else {
+        const row = q.eventById.get(agentId, sel.id)
+        if (!row) {
+          rejected.push({ itemType: 'event', id: sel.id, reason: 'not_found_or_unauthorized' })
+        } else {
+          items.push(citeAgentWikiEventRow(row))
+        }
+      }
+    }
+
+    return {
+      agentId,
+      contextBoardId,
+      count: items.length,
+      items,
+      rejected,
+    }
+  }
+
   function close() {
     if (closed) return
     closed = true
@@ -1037,6 +1338,8 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     listEvents,
     queryEvents,
     countEvents,
+    listWikiIndex,
+    citeWikiItems,
     transaction,
     close,
   })
