@@ -747,3 +747,12 @@ for (const [flag, who, success] of [[true, undefined, false], [true, null, true]
     if (flag && who === undefined) assert.equal(calls.length, 0)
   })
 }
+
+test('O-14 Dream-owned first turn skips the pre-turn decision without a native run', async t => {
+  const calls = []
+  const rt = makeRuntime({ membrainPreTurn: args => { calls.push(args); return null } })
+  t.after(() => rt.restore()); rt.chat.dream = { afterCompact: () => null }
+  await rt.chat.send({ message: 'example', clientThreadId: 'ui-o14', requestId: 'dream-first' })
+  assert.equal(calls.length, 0)
+  assert.ok(rt.calls.some(([method]) => method === 'turn/start'))
+})

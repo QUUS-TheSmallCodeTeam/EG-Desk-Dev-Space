@@ -2895,7 +2895,8 @@ export class CodexChatRuntime {
     // Round y (O-14): execute memory cancel/forbid before decision context and turn/start so the ontology is updated first and the engine gets the verified host result (succeeded or failed).
     const memoryBindings = [] // private to this send, never keyed globally by message text
     let membrainActionResult = null
-    if (!bounded && !context.stateless && this.membrainPreTurn && this.talkFlowsUsable() && typeof body.message === 'string' && body.message.trim()) {
+    if (!bounded && !context.stateless && this.membrainPreTurn && this.talkFlowsUsable() && typeof body.message === 'string' && body.message.trim()
+      && !(this.dream && this.dreamEligible({ engine: context.engine, executionPolicy: { mode: policy }, stateless: context.stateless }))) {
       try {
         const agentProfileId = context.profileRun?.binding?.profileId ?? context.profileRun?.profileId ?? context.board?.profileId ?? null
         const agentLabel = context.profileRun?.binding?.name ?? context.profileRun?.name ?? context.board?.label ?? null
