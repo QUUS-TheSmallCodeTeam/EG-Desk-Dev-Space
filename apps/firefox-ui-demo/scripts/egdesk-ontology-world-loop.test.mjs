@@ -696,8 +696,9 @@ test('W7 screen ON: renders conflict/human-protection/as-of/deleted-source witho
   });
   card._ontologyRender();
 
-  // Zero edit forms/inputs/textareas inside memory card (P2/P4)
-  const formNodes = findAll(body, (n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName));
+  // Zero edit forms/inputs/textareas inside memory card (P2/P4); read-only search filter input (P2-06) is excluded
+  const formNodes = findAll(body, (n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)
+    && !(n.tagName === 'INPUT' && n.getAttribute('type') === 'search' && n.dataset?.testid === 'ontology-human-search'));
   assert.equal(formNodes.length, 0, 'memory card must never open inline edit forms');
 
   // Zero prohibited sensitive values in DOM
