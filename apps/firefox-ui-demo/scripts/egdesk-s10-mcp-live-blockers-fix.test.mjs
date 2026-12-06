@@ -44,7 +44,7 @@ const TMP_ROOT = process.env.TMPDIR || os.tmpdir()
 const BASE_COMMIT = 'c4c5e2ab5ebc5e821f32bfed91caf5ea8ac9df43'
 const CANDIDATE_COMMIT = 'aed68d81baa0c039d1594a9a5434558b4ed0cfdd'
 const WE2_BASE_COMMIT = 'e0311904b85919221ff6d7e734768fa613674a44'
-const WE2_CANDIDATE_COMMIT = '0000000000000000000000000000000000000000'
+const WE2_CANDIDATE_COMMIT = '55ff9d6cfcc3a64280ff0456a3169843a27907c7'
 
 const SURFACE_JS_PATH = path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js')
 const surfaceJsSrc = fs.readFileSync(SURFACE_JS_PATH, 'utf8').replace(/\r\n/g, '\n')
