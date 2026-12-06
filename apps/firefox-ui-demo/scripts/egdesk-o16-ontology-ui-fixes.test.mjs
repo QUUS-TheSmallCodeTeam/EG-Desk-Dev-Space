@@ -20,7 +20,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(HERE, '..');
 const REPO_ROOT = resolveGitRepoRoot(APP_DIR) || path.resolve(APP_DIR, '../..');
 const BASE_COMMIT = '4d3276677a715ec509ee598322fa62fe970f6c32';
-const CANDIDATE_COMMIT = '02e9a2b209b7c6253eea994f7ccafadc1f995871';
+const CANDIDATE_COMMIT = '231ef698c05644a8703ae81a0e3f820c70465f33';
 
 function isGuardError(err) {
   return Boolean(err && (err.code === 'EGUARD' || String(err.message || '').includes('GUARD_BLOCKED')));
