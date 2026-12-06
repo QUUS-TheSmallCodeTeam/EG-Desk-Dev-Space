@@ -39258,7 +39258,7 @@
       // L121 (flag EGDESK_DECISION_PROVIDER_UI): with a provider block the key field names its provider; without one everything below is as before.
       const PT = AccountSettingsView.DECISION_PROVIDER_UI_TEXT, pv = view.providers || null;
       const target = pv ? pv.rows.find(row => row.provider === decisionTargetProvider()) : null;
-      const inputPlaceholder = target ? PT.placeholder[target.provider] : 'sk-proj-…', inputLabel = target ? PT.inputLabel(target.name) : 'OpenAI API 키';
+      const inputPlaceholder = target ? PT.placeholder[target.provider] : PT.placeholder.openai, inputLabel = target ? PT.inputLabel(target.name) : PT.inputLabel(PT.names.openai);
       const inputOff = !view.canSave || busy || (pv && !target?.canSave);
       const input = el('input', { type: 'password', class: 'egd-settings-decision-input', autocomplete: 'off', spellcheck: 'false',
         placeholder: inputPlaceholder, 'aria-label': inputLabel, disabled: inputOff ? 'true' : null, data: { testid: 'settings-decision-key' },

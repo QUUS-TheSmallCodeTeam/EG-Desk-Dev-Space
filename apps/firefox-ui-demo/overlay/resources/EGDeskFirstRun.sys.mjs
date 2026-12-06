@@ -1,4 +1,5 @@
 import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';
+import { PROGRESSIVE_DISCLOSURE_COPY } from './EGDeskProgressiveDisclosure.sys.mjs';
 import {
   CALM_EMPTY_PLACES,
   calmEmptyShapeFor,
@@ -118,10 +119,10 @@ export const FIRST_RUN_CALM_ONBOARDING_COPY = Object.freeze({
     generic: '불러오지 못했습니다',
   }),
   unlockLive: Object.freeze({
-    workspaceTools: '작업 확장 도구가 열렸습니다',
-    engineControl: 'AI 엔진 선택이 열렸습니다',
-    ontologyMap: '온톨로지 기억 맵이 열렸습니다',
-    diagnosticsDebug: '진단 · 디버그 보기가 열렸습니다',
+    workspaceTools: `${PROGRESSIVE_DISCLOSURE_COPY.groupLabels.workspaceTools}가 열렸습니다`,
+    engineControl: `${PROGRESSIVE_DISCLOSURE_COPY.groupLabels.engineControl}이 열렸습니다`,
+    ontologyMap: `${PROGRESSIVE_DISCLOSURE_COPY.groupLabels.ontologyMap}이 열렸습니다`,
+    diagnosticsDebug: `${PROGRESSIVE_DISCLOSURE_COPY.groupLabels.diagnosticsDebug}가 열렸습니다`,
   }),
   searchSection: '도구 열기',
   searchTypeLabel: '도구',
@@ -130,27 +131,27 @@ export const FIRST_RUN_CALM_ONBOARDING_COPY = Object.freeze({
       id: 'terminal',
       group: 'workspaceTools',
       title: '터미널 열기',
-      subtitle: '작업 확장 도구 · 새 터미널 창',
+      subtitle: `${PROGRESSIVE_DISCLOSURE_COPY.groupLabels.workspaceTools} · 새 터미널 창`,
       keywords: Object.freeze(['터미널', 'terminal', 'term', '쉘', 'shell', '콘솔', 'console']),
     }),
     Object.freeze({
       id: 'ide',
       group: 'workspaceTools',
       title: '개발(IDE) 열기',
-      subtitle: '작업 확장 도구 · 프로젝트 파일',
+      subtitle: `${PROGRESSIVE_DISCLOSURE_COPY.groupLabels.workspaceTools} · 프로젝트 파일`,
       keywords: Object.freeze(['개발', 'ide', '코드', 'code', '에디터', 'editor']),
     }),
     Object.freeze({
       id: 'minimap',
       group: 'workspaceTools',
       title: '미니맵 열기',
-      subtitle: '작업 확장 도구 · 책상 전체 지도',
+      subtitle: `${PROGRESSIVE_DISCLOSURE_COPY.groupLabels.workspaceTools} · 책상 전체 지도`,
       keywords: Object.freeze(['미니맵', 'minimap', '지도', 'map']),
     }),
     Object.freeze({
       id: 'ontology',
       group: 'ontologyMap',
-      title: '온톨로지 기억 맵 열기',
+      title: `${PROGRESSIVE_DISCLOSURE_COPY.groupLabels.ontologyMap} 열기`,
       subtitle: '기억 · 사실과 출처 보기',
       keywords: Object.freeze(['온톨로지', '기억', 'ontology', 'memory', '메모리']),
     }),
