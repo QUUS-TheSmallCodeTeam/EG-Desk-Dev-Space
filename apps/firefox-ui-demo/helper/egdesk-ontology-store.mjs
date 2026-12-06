@@ -1206,7 +1206,7 @@ export class OntologyStore {
       if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
       const fact = graph.nodes.find(node => node.id === factId);
       if (!fact || fact.type !== 'fact') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
-      if (fact.scope != null && !(scope && fact.scope.agentProfileId === scope.agentProfileId)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
+      if (scope ? fact.scope?.agentProfileId !== scope.agentProfileId : fact.scope != null) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
       const nowIso = new Date().toISOString();
       const removedNodes = new Set([fact.id]);
       const removedEdgeIds = new Set();

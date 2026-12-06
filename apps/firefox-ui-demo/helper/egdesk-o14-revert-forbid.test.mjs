@@ -2,6 +2,7 @@
 // Fake decision client, fake engine, throwaway stores only. No real model or engine.
 // Off-path identity is proven against pinned base commit B (4d3276677a715ec509ee598322fa62fe970f6c32).
 import test from 'node:test'
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
@@ -44,10 +45,10 @@ const PRINTER_CANCEL_MSG = '방금 프린터 기록한 거 취소해줘.'
 const PRINTER_FORBID_PROMPT = '"테스트 프린터"의 기억("사용자의 테스트 프린터 모델은 블루젯-900이다.")은 앞으로 기억하지 마.'
 const PRINTER_DISPLAY_FACT = '사용자의 테스트 프린터 모델은 블루젯-900이다.'
 
-function fixture(t) {
+function fixture(t, graph = SEED) {
   const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'egdesk-o14-')))
   const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') })
-  store.importGraph(JSON.parse(JSON.stringify(SEED)))
+  store.importGraph(structuredClone(graph))
   t.after(() => { try { store.close() } catch {} rmSync(dir, { recursive: true, force: true }) })
   return { dir, store }
 }
@@ -425,6 +426,74 @@ test('P1-04c: forbidding a fact on an existing shared concept keeps the concept 
   assert.equal(after.nodes.some(n => n.id === ramFact.id), false, 'RAM fact removed')
   assert.equal(after.nodes.some(n => n.id === ramNode.id), true, 'shared RAM concept stays intact')
   assert.equal(fx.store.integrity().ok, true)
+})
+
+// The model may return an unlisted value. It is not authority to delete a readable fact.
+function scopedForbidFixture(t) {
+  const about = { id: 'subject', label: 'Subject', type: 'concept_handle' }
+  const { store } = fixture(t, { schemaVersion: 1, nodes: [about], edges: [], snapshots: [], occurrences: [], referenceEdges: [] })
+  const scope = { agentProfileId: 'A' }
+  for (const [value, owner] of [['common record', null], ['private record', scope]]) {
+    store.applyFactNote({ aboutConceptId: about.id, label: value, text: value, scope: owner, provenance: { confirmationId: value } })
+  }
+  const calls = [], writes = []
+  const client = makeClient({ membrain_forbid_intent: () => choice('forbid'),
+    membrain_forbid_target: (_q, req) => choice(about.label + ': ' + (req.input.endsWith('private') ? 'private record' : 'common record')) }, calls)
+  const seenStore = { readGraph: () => store.readGraph(), applyMemoryForbid: args => { writes.push(args); return store.applyMemoryForbid(args) } }
+  const run = (agentScope, message, agent = { profileId: 'A' }) => createMembrainOntology({ enabled: true, auto: true,
+    agentScope, agentOf: () => ({ profileId: 'A' }), store: seenStore, client }).handlePreTurn({ message, turn: turnN(1), agent })
+  return { store, scope, calls, writes, run }
+}
+
+test('O-14 Agent forbid: an unlisted common choice is refused without a store write', async t => {
+  const { store, calls, writes, run } = scopedForbidFixture(t)
+  const before = JSON.stringify(store.readGraph())
+  const out = await run(true, 'forbid common')
+  assert.equal(out.status, 'forbid_failed')
+  assert.equal(out.reason, 'no_matching_memory')
+  assert.equal(writes.length, 0)
+  assert.equal(JSON.stringify(store.readGraph()), before)
+  const options = calls[1].questions[0].choices
+  assert.ok(options.some(o => o.value.endsWith('private record')))
+  assert.ok(!options.some(o => o.value.endsWith('common record')))
+})
+
+test('O-14 Agent forbid: choosing the owned fact succeeds and keeps the common fact', async t => {
+  const { store, writes, run } = scopedForbidFixture(t)
+  const out = await run(true, 'forbid private')
+  assert.equal(out.status, 'forbidden')
+  assert.equal(writes.length, 1)
+  assert.deepEqual(writes[0].scope, { agentProfileId: 'A' })
+  const graph = store.readGraph()
+  assert.ok(graph.nodes.some(n => n.value === 'common record'))
+  assert.ok(!graph.nodes.some(n => n.value === 'private record'))
+  assert.equal(graph.membrainLog.at(-1).targetId, out.targetId)
+  assert.equal(store.integrity().ok, true)
+})
+
+test('O-14 Agent forbid: the store refuses common, foreign and unowned writes independently', t => {
+  const { store, scope } = scopedForbidFixture(t)
+  const before = store.readGraph()
+  const id = value => before.nodes.find(n => n.value === value).id
+  for (const [value, actor] of [['common record', scope], ['private record', { agentProfileId: 'B' }], ['private record', null]]) {
+    assert.throws(() => store.applyMemoryForbid({ factId: id(value), scope: actor }), { code: 'ONTOLOGY_CHANGE_REFUSED' })
+    assert.deepEqual(store.readGraph(), before)
+  }
+})
+
+test('O-14 Agent forbid: scope off preserves common-target choices and verified result bytes', async t => {
+  // Pin only the clock and randomness used for transaction IDs; compare every returned byte.
+  t.mock.timers.enable({ apis: ['Date'], now: 1700000000000 })
+  t.mock.method(Math, 'random', () => 0.25)
+  const { store, calls, run } = scopedForbidFixture(t)
+  const before = store.readGraph(), fact = before.nodes.find(n => n.value === 'common record')
+  const out = await run(false, 'forbid common')
+  assert.equal(out.status, 'forbidden')
+  assert.equal(out.targetId, fact.id)
+  assert.ok(store.readGraph().nodes.some(n => n.value === 'private record'))
+  assert.ok(!store.readGraph().nodes.some(n => n.id === fact.id))
+  const wire = JSON.stringify({ calls, result: out, graph: store.readGraph() })
+  assert.equal(createHash('sha256').update(wire).digest('hex'), '49a7e012687290a609ee15b5b8ed8de3f1e01082582587ce5a1aed2ed96e7ffd')
 })
 
 test('P1-04d: forbidding a replacing fact restores prior superseded fact without polluting W7 collectProhibitedRecords', t => {

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { candidatesFromOntologyGraph, planTimelineTransition } from './egdesk-context-setup.mjs'
-import { AGENT_SCOPE_TEXT, graphForAgent } from './egdesk-ontology-agent-scope.mjs'
+import { AGENT_SCOPE_TEXT, graphForAgent, scopeAgentOf } from './egdesk-ontology-agent-scope.mjs'
 import { MEMBRAIN_FACT_TEXT, MEMBRAIN_GUIDE_TEXT, MEMBRAIN_NEW_THING_TEXT, guideConfirmText, guideNamePrompt, askRememberPrev, cleanPrev, factConfirmText, factStatementPrompt, multiFactConfirmText, MULTI_THING_TEXT, multiThingPrompt, recordedFactNames, cleanFactRecent, newFactConfirmText, newThingNamePrompt, planFact, prevFactConfirmText, readFactStatement, readMultiThings, withPreviousAnswer } from './egdesk-membrain-facts.mjs'
 import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
@@ -319,9 +319,9 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
   const on = () => { try { return (typeof enabled === 'function' ? enabled() : enabled) === true } catch { return false } }
-  const scopeOn = () => { try { return (typeof agentScope === 'function' ? agentScope() : agentScope) === true && typeof agentOf === 'function' } catch { return false } }
+  const scopeOn = () => { try { return (typeof agentScope === 'function' ? agentScope() : agentScope) === true } catch { return false } }
   // the Agent of this turn while the flag is on, else null (a failure to tell is 'no Agent': the report is then written as before, never to another Agent)
-  const whoAsked = async turn => { if (!scopeOn()) return null; try { const who = await agentOf(turn); return who && typeof who.profileId === 'string' && who.profileId ? { profileId: who.profileId, label: typeof who.label === 'string' && who.label ? who.label : null } : null } catch { return null } }
+  const whoAsked = async turn => { if (!scopeOn() || typeof agentOf !== 'function') return null; try { const who = await agentOf(turn); return who && typeof who.profileId === 'string' && who.profileId ? { profileId: who.profileId, label: typeof who.label === 'string' && who.label ? who.label : null } : null } catch { return null } }
   // Round l (L101, flag EGDESK_MEMBRAIN_CREATE, default off; only with the ontology flag): conversations may also create subjects and snapshots.
   const createOn = () => { try { return on() && (typeof createEnabled === 'function' ? createEnabled() : createEnabled) === true } catch { return false } }
   // Round l (L112, flag EGDESK_MEMBRAIN_PLAN_TIME, default off; only with the create flag): a plan's time is recorded with the plan.
@@ -930,10 +930,12 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     let graph = null
     try { graph = target ? target.readGraph() : null } catch { graph = null }
     const agent = args.agent !== undefined ? args.agent : await whoAsked(args.turn)
+    const owner = scopeOn() ? agent?.profileId : null
     const scopedGraph = graph ? graphForAgent(graph, agent?.profileId ?? null) : null
     const nodesById = new Map((Array.isArray(scopedGraph?.nodes) ? scopedGraph.nodes : []).map(n => [n?.id, n]))
     const facts = (Array.isArray(scopedGraph?.nodes) ? scopedGraph.nodes : [])
-      .filter(node => node && node.type === 'fact' && typeof node.id === 'string' && !node.supersededBy && node.prohibited !== true)
+      .filter(node => node && node.type === 'fact' && typeof node.id === 'string' && !node.supersededBy && node.prohibited !== true
+        && (!owner || scopeAgentOf(node) === owner))
       .reverse()
       .map(node => {
         const about = typeof node.about === 'string' ? nodesById.get(node.about) : null
@@ -955,7 +957,8 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
       try {
         const done = target.applyMemoryForbid({
           factId: verdict.target.id,
-          scope: agent && typeof agent.profileId === 'string' && agent.profileId ? { agentProfileId: agent.profileId } : null,
+          // With scoping off, keep the original common and private choices for an explicit turn Agent.
+          scope: owner || scopeAgentOf(nodesById.get(verdict.target.id)) ? { agentProfileId: agent.profileId } : null,
           provenance: { turn: turnOf(args.turn) },
         })
         if (conversationId && done.revertedChangeId) {
