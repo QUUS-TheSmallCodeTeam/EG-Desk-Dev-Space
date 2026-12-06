@@ -24983,7 +24983,7 @@
               if (after && after.width > 0 && after.height > 0
                   && (Math.abs(after.width - target.natural.width) > 1 || Math.abs(after.height - target.natural.height) > 1)) {
                 target.natural = { ...target.natural, width: after.width, height: after.height };
-                input[i] = { ...input[i], rect: target.natural };
+                input[i] = { ...input[i], rect: target.natural, existingPlacement: null };
                 needsRemeasure = true;
               }
             }
@@ -24997,6 +24997,7 @@
               input[i] = {
                 ...input[i],
                 rect: { x: target.natural.x, y: target.natural.y, width: target.naturalWidth, height: target.naturalHeight },
+                existingPlacement: null,
               };
               needsRemeasure = true;
             }
@@ -25007,9 +25008,12 @@
         }
         return needsRemeasure;
       };
-      const resolved = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles);
+      const vw = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : null;
+      const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : null;
+      const placementOpts = vw && vh ? { viewport: { width: vw, height: vh } } : {};
+      const resolved = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles, placementOpts);
       if (applyPlacements(targets, resolved, true)) {
-        const refined = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles);
+        const refined = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles, placementOpts);
         applyPlacements(targets, refined, false);
       }
       return true;
@@ -26710,8 +26714,17 @@
   // EGD-DESIGN-V9-CAMERABATCH-JS-BEGIN
   let cameraBatchEnabled = false, cameraBatchMoving = false, cameraBatchInsideTick = false;
   let cameraBatchLastDots = -Infinity, cameraBatchAmbientPending = false, cameraBatchZoomRailPending = false;
+  let cameraBatchSettleTimer = 0, cameraBatchLastTickAt = -Infinity;
+  const CAMERA_BATCH_STALL_MS = 140;
+  function cameraBatchClearSettleTimer() {
+    if (cameraBatchSettleTimer && typeof window?.clearTimeout === 'function') {
+      try { window.clearTimeout(cameraBatchSettleTimer); } catch { /* ignore */ }
+    }
+    cameraBatchSettleTimer = 0;
+  }
   function bridgeCameraBatchField(bridgeState) {
     cameraBatchEnabled = bridgeState?.capabilities?.perfCameraBatch === true;
+    if (!cameraBatchEnabled && cameraBatchMoving) cameraBatchEnd();
     return {};
   }
   let cameraBatchPrepare = null;
@@ -26765,6 +26778,8 @@
   }
   function cameraBatchEnd() {
     cameraBatchMoving = false;
+    cameraBatchClearSettleTimer();
+    cameraBatchLastTickAt = -Infinity;
     // Hand the last logical level to the normal hysteresis calculation. Discard
     // predictions before any new camera pose, including an immediate jump.
     for (const [entry, previous] of cameraBatchLevels) {
@@ -26843,16 +26858,31 @@
       for (const args of writes) place(...args);
     };
   }
-  function cameraBatchTick(settled, renderDots) {
-    if (settled || !cameraBatchEnabled || state.cardFullscreen?.cardId || state.codex?.briefingSession ||
+  function cameraBatchTick(settled, renderDots, onStallSettle) {
+    const now = performance.now();
+    const dt = now - cameraBatchLastTickAt;
+    const nearTargetSlowFrame = !settled && dt >= 60 && dt < Infinity
+      && state?.panTarget && state?.pan && Number.isFinite(state?.zoomTarget) && Number.isFinite(state?.zoom)
+      && Math.abs(state.zoomTarget - state.zoom) < Math.max(0.01, state.zoomTarget * 0.04)
+      && Math.abs(state.panTarget.x - state.pan.x) < 12
+      && Math.abs(state.panTarget.y - state.pan.y) < 12;
+    if (settled || nearTargetSlowFrame || document.hidden || !cameraBatchEnabled || state.cardFullscreen?.cardId || state.codex?.briefingSession ||
         state.surface.initialBrowserFocus || state.surface.restoring || state.agenda.restoreInProgress || document.getElementById('egd-desk-minimap')) {
       if (cameraBatchMoving) cameraBatchEnd();
       return;
     }
     cameraBatchMoving = true;
     cameraBatchInsideTick = true;
+    cameraBatchLastTickAt = now;
+    cameraBatchClearSettleTimer();
+    if (typeof onStallSettle === 'function' && typeof window?.setTimeout === 'function') {
+      cameraBatchSettleTimer = window.setTimeout(() => {
+        cameraBatchSettleTimer = 0;
+        if (!cameraBatchMoving) return;
+        onStallSettle();
+      }, CAMERA_BATCH_STALL_MS);
+    }
     const paint = cameraBatchPrepare?.();
-    const now = performance.now();
     if (now - cameraBatchLastDots >= 80) {
       cameraBatchLastDots = now;
       renderDots();
@@ -46916,6 +46946,17 @@
         cameraBatchTick(settled, () => {
           if (edgeDotsFrame) window.cancelAnimationFrame(edgeDotsFrame);
           renderEdgeDots();
+        }, () => {
+          if (frame) {
+            window.cancelAnimationFrame(frame);
+            frame = 0;
+          }
+          state.pan.x = state.panTarget.x;
+          state.pan.y = state.panTarget.y;
+          state.zoom = state.zoomTarget;
+          if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled();
+          if (typeof cameraBatchEnd === 'function' && cameraBatchMoving) cameraBatchEnd();
+          apply(); // settle fallback
         });
       } // CAMERA_BATCH_END
       // EGDESK_PERF_CAMERA_BATCH: shared pre-apply hook point, after layout reads.
