@@ -19119,8 +19119,11 @@
       for (const head of [...zoomLandmarksTrackedHeads]) {
         if (!seenHeads.has(head)) zoomLandmarksResetHead(head);
       }
+      const vw = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : null;
+      const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : null;
+      const labelViewport = vw && vh ? { width: vw, height: vh } : null;
       const resolvedLabels = typeof SurfaceState?.resolveLandmarkBoardLabelPlacements === 'function'
-        ? SurfaceState.resolveLandmarkBoardLabelPlacements(labelInput, labelObstacles, { gap: 6 })
+        ? SurfaceState.resolveLandmarkBoardLabelPlacements(labelInput, labelObstacles, { gap: 6, viewport: labelViewport })
         : labelInput.map(l => ({ id: l.id, ...l.rect, dx: 0, dy: 0, shifted: false }));
       for (let i = 0; i < resolvedLabels.length; i += 1) {
         const res = resolvedLabels[i];

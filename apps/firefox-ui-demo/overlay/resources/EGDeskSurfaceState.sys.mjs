@@ -1851,7 +1851,106 @@ export function resolveLandmarkMarkerPlacements(markers = [], obstacles = [], { 
   return results;
 }
 
-export function resolveLandmarkBoardLabelPlacements(labels = [], obstacles = [], { gap = 6 } = {}) {
+function landmarkBoardLabelBounds(rect, region, { gap = 6, viewport = null, maxDx = null } = {}) {
+  const boardLeft = Math.min(rect.x, region.x, region.x + region.width - rect.width);
+  const boardRight = Math.max(rect.x, region.x, region.x + region.width - rect.width);
+  const slackX = Math.min(Math.min(region.width, rect.width) * 0.35, 48);
+  let minX = boardLeft - slackX;
+  let maxX = boardRight + slackX;
+  if (typeof maxDx === 'number' && Number.isFinite(maxDx) && maxDx >= 0) {
+    minX = Math.max(minX, rect.x - maxDx);
+    maxX = Math.min(maxX, rect.x + maxDx);
+  }
+  const slackY = Math.max(region.height, rect.height * 4, 140);
+  let minY = Math.min(rect.y, region.y) - slackY;
+  let maxY = Math.max(rect.y, region.y + region.height) + slackY;
+  const vpW = Number(viewport?.width);
+  const vpH = Number(viewport?.height);
+  if (Number.isFinite(vpW) && vpW > 0 && Number.isFinite(vpH) && vpH > 0) {
+    const regionInView = region.x < vpW && region.x + region.width > 0
+      && region.y < vpH && region.y + region.height > 0;
+    const rectInView = rect.x < vpW && rect.x + rect.width > 0
+      && rect.y < vpH && rect.y + rect.height > 0;
+    if (regionInView || rectInView) {
+      const padX = rect.width + gap * 2 <= vpW ? gap : 0;
+      const vpMinX = padX;
+      const vpMaxX = Math.max(vpMinX, vpW - rect.width - padX);
+      const clampedMinX = Math.max(minX, vpMinX);
+      const clampedMaxX = Math.min(maxX, vpMaxX);
+      if (clampedMinX <= clampedMaxX) {
+        minX = clampedMinX;
+        maxX = clampedMaxX;
+      } else {
+        const nearest = Math.min(Math.max(rect.x, vpMinX), vpMaxX);
+        minX = Math.min(minX, nearest);
+        maxX = Math.min(maxX, vpMaxX);
+        if (minX > maxX) { minX = nearest; maxX = nearest; }
+      }
+      const padY = rect.height + gap * 2 <= vpH ? gap : 0;
+      const vpMinY = padY;
+      const vpMaxY = Math.max(vpMinY, vpH - rect.height - padY);
+      const clampedMinY = Math.max(minY, vpMinY);
+      const clampedMaxY = Math.min(maxY, vpMaxY);
+      if (clampedMinY <= clampedMaxY) {
+        minY = clampedMinY;
+        maxY = clampedMaxY;
+      }
+    }
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+function landmarkInBounds(cand, bounds) {
+  return Number.isFinite(cand?.x) && Number.isFinite(cand?.y)
+    && cand.x >= bounds.minX - 0.01 && cand.x <= bounds.maxX + 0.01
+    && cand.y >= bounds.minY - 0.01 && cand.y <= bounds.maxY + 0.01;
+}
+
+function landmarkBoundedSpiralCandidates(origin, obstacles, gap, bounds, maxRings = 12) {
+  const spanX = Math.max(0, bounds.maxX - bounds.minX);
+  const stepX = Math.max(20, Math.min(Math.ceil(origin.width / 2) + gap, spanX > 0 ? Math.ceil(spanX / 2) : 20));
+  const stepY = Math.max(16, Math.ceil(origin.height) + gap);
+  const dirs = [
+    [0, 1], [0, -1], [-1, 0], [1, 0],
+    [-1, 1], [1, 1], [-1, -1], [1, -1],
+  ];
+  for (let ring = 1; ring <= maxRings; ring += 1) {
+    const batch = [];
+    for (const [ux, uy] of dirs) {
+      const cand = {
+        x: Math.min(bounds.maxX, Math.max(bounds.minX, origin.x + ux * stepX * ring)),
+        y: origin.y + uy * stepY * ring,
+      };
+      if (landmarkInBounds(cand, bounds)) batch.push(cand);
+    }
+    if (!batch.length) continue;
+    const found = landmarkPickClearCandidate(origin, batch, obstacles, gap);
+    if (found) return found;
+  }
+  return null;
+}
+
+function landmarkPickMinOverlapCandidate(origin, candidates, obstacles) {
+  let best = null;
+  for (const cand of candidates) {
+    if (!Number.isFinite(cand?.x) || !Number.isFinite(cand?.y)) continue;
+    const box = { x: cand.x, y: cand.y, width: origin.width, height: origin.height };
+    let area = 0;
+    for (const obs of obstacles) {
+      if (!obs || !(obs.width > 0 && obs.height > 0)) continue;
+      area += landmarkRectOverlapPx(box, obs).area;
+    }
+    const dx = cand.x - origin.x;
+    const dy = cand.y - origin.y;
+    const d = dx * dx + dy * dy;
+    if (!best || area < best.area - 0.5 || (Math.abs(area - best.area) <= 0.5 && d < best.d)) {
+      best = { rect: box, area, d };
+    }
+  }
+  return best?.rect || origin;
+}
+
+export function resolveLandmarkBoardLabelPlacements(labels = [], obstacles = [], { gap = 6, viewport = null, maxDx = null } = {}) {
   const staticObs = (Array.isArray(obstacles) ? obstacles : []).filter(o => o && o.width > 0 && o.height > 0);
   const placed = [];
   const results = [];
@@ -1878,13 +1977,30 @@ export function resolveLandmarkBoardLabelPlacements(labels = [], obstacles = [],
       results.push(kept);
       continue;
     }
+    const bounds = landmarkBoardLabelBounds(rect, region, { gap, viewport, maxDx });
+    const clampX = (x) => Math.min(bounds.maxX, Math.max(bounds.minX, x));
     const colliding = blockers.filter(obs => landmarkRectOverlapPx(rect, obs).area > 0);
+    const alignedXs = [
+      region.x,
+      region.x + region.width - rect.width,
+      region.x + (region.width - rect.width) / 2,
+      clampX(rect.x),
+    ];
+    const belowY = region.y + region.height + gap;
+    const insideTopY = region.y + gap;
+    const insideBottomY = region.y + Math.max(gap, region.height - rect.height - gap);
     const candidates = [
       { x: region.x + region.width - rect.width, y: rect.y },
       { x: region.x + (region.width - rect.width) / 2, y: rect.y },
-      { x: region.x, y: region.y + region.height + gap },
-      { x: region.x + region.width - rect.width, y: region.y + region.height + gap },
-      { x: region.x + (region.width - rect.width) / 2, y: region.y + region.height + gap },
+      { x: region.x, y: belowY },
+      { x: region.x + region.width - rect.width, y: belowY },
+      { x: region.x + (region.width - rect.width) / 2, y: belowY },
+      { x: region.x, y: insideTopY },
+      { x: region.x + region.width - rect.width, y: insideTopY },
+      { x: region.x + (region.width - rect.width) / 2, y: insideTopY },
+      { x: region.x, y: insideBottomY },
+      { x: region.x + region.width - rect.width, y: insideBottomY },
+      { x: region.x + (region.width - rect.width) / 2, y: insideBottomY },
       { x: region.x - rect.width - gap, y: region.y },
       { x: region.x + region.width + gap, y: region.y },
       { x: region.x - rect.width - gap, y: rect.y },
@@ -1901,10 +2017,21 @@ export function resolveLandmarkBoardLabelPlacements(labels = [], obstacles = [],
         { x: obs.x + obs.width + gap, y: obs.y },
         { x: obs.x - rect.width - gap, y: obs.y },
       );
+      for (const ax of alignedXs) {
+        candidates.push(
+          { x: clampX(ax), y: obs.y - rect.height - gap },
+          { x: clampX(ax), y: obs.y + obs.height + gap },
+        );
+      }
     }
-    const resolved = landmarkPickClearCandidate(rect, candidates, blockers, gap)
-      || landmarkSpiralCandidates(rect, blockers, gap, 18)
-      || rect;
+    const boundedCandidates = candidates.filter(c => landmarkInBounds(c, bounds));
+    const clampedAnchor = {
+      x: clampX(rect.x),
+      y: Math.min(bounds.maxY, Math.max(bounds.minY, rect.y)),
+    };
+    const resolved = landmarkPickClearCandidate(rect, boundedCandidates, blockers, gap)
+      || landmarkBoundedSpiralCandidates(rect, blockers, gap, bounds, 12)
+      || landmarkPickMinOverlapCandidate(rect, [clampedAnchor, ...boundedCandidates], blockers);
     const dx = resolved.x - rect.x;
     const dy = resolved.y - rect.y;
     const item = { id: raw.id, x: resolved.x, y: resolved.y, width: rect.width, height: rect.height, dx, dy, shifted: dx !== 0 || dy !== 0 };
