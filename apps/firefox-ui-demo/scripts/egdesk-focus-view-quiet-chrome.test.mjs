@@ -21,6 +21,8 @@ const BASE_COMMIT = 'c6606899867c2265aa79616a722fe8ce980decf6';
 const CANDIDATE_COMMIT = 'd8e117f14a0b653f4af536ce7a0bb950bec45bec';
 const QA_FIX_BASE_COMMIT = 'e1debd10e26f10ac55fd3e29f482bf7a728a3bd6';
 const QA_FIX_CANDIDATE_COMMIT = '519fabfa1a80191747be23c6d957b0f0389c16fa';
+const X12_BASE_COMMIT = '2b6a04600a1c4d9e769c7ad8a94c6d719f939140';
+const X12_IMPL_COMMIT = 'fe742f3dde0e1bb2cd7dad6b06e4868e2db5e26c';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
 const cssSrc = readApp('overlay/CSS/eg-desk-surface.uc.css');
@@ -1032,4 +1034,258 @@ test('W14-qa-fix off-path byte-identity (git show B e1debd10 vs pinned implement
     memory: { status: 'ok', percent: 99, basis: 'total-minus-os-free' },
   }), null);
   assert.equal(candRt.resourceGadget.dataset.egdResourceAlert, undefined);
+});
+
+// ============================================================================
+// E. x-12 regressions (#1 dock-adjacent runaway, #2 top < padY, #3 Fit settle)
+//    + W14 off-path byte-identity against pinned 2b6a0460
+// ============================================================================
+
+test('x-12 #1 & #2 regression: dock-adjacent 20% board label stays bounded and top-rail-adjacent 20%/35%/Fit labels never escape above top < padY', () => {
+  const vp = { width: 1280, height: 720 };
+  const pad = SurfaceState.FOCUS_QUIET_BOARD_LABEL_DEFAULTS.gap;
+  const dock = { id: 'egd-dock', x: 468, y: 662, width: 344, height: 46 };
+  const topRail = { id: 'egd-desk-rail', x: 0, y: 0, width: 1280, height: 52 };
+
+  // #1: Real 20% dock-adjacent framing (#egd-board-17 directly above #egd-dock, surrounded by terminal/ontology/member cards)
+  // Pre-fix 2b6a0460 pushes label leftward to x ~ 406.8 (dx = -340px..-396.8px).
+  const board17 = {
+    id: 'egd-board-17',
+    rect: { x: 747.8, y: 491.5, width: 140.4, height: 30 },
+    region: { x: 746.8, y: 520.5, width: 201.6, height: 133.4 },
+  };
+  const dockObstacles = [
+    { id: 'card-above-band', x: 640, y: 200, width: 420, height: 215 },
+    { id: 'card-term', x: 720, y: 410, width: 220, height: 112 },
+    { id: 'card-onto', x: 948, y: 460, width: 240, height: 220 },
+    { id: 'card-in1', x: 752, y: 528, width: 92, height: 116 },
+    { id: 'card-in2', x: 850, y: 528, width: 92, height: 116 },
+    { id: 'card-left', x: 560, y: 460, width: 185, height: 195 },
+    dock,
+  ];
+  const [placed17] = SurfaceState.resolveFocusQuietBoardLabelPlacements([board17], dockObstacles, { viewport: vp });
+  assert.ok(placed17.x >= pad && placed17.x + placed17.width <= vp.width - pad, `board17 stays inside viewport X (got ${placed17.x.toFixed(1)}..${(placed17.x + placed17.width).toFixed(1)})`);
+  assert.ok(placed17.y >= pad && placed17.y + placed17.height <= vp.height - pad, `board17 stays inside viewport Y (got ${placed17.y.toFixed(1)}..${(placed17.y + placed17.height).toFixed(1)})`);
+  assert.ok(Math.abs(placed17.dx) <= 120, `board17 horizontal shift stays bounded near board without -340px runaway (got dx=${placed17.dx.toFixed(1)})`);
+  assert.equal(SurfaceState.landmarkRectOverlapPx(placed17, dock).area, 0, 'board17 label does not overlap bottom dock');
+
+  // #1b: When dense surrounding obstacles leave no 0px-overlap spot inside bounds, preserve valid bounded W6 existingPlacement
+  const denseWall = [
+    { id: 'wall-top', x: 640, y: 380, width: 420, height: 142 },
+    { id: 'wall-mid', x: 640, y: 522, width: 420, height: 134 },
+    { id: 'wall-bot', x: 640, y: 656, width: 420, height: 64 },
+    dock,
+  ];
+  const w6Bounded = { x: 747.8, y: 659.9, width: 140.4, height: 30 };
+  const [keptW6] = SurfaceState.resolveFocusQuietBoardLabelPlacements(
+    [{ ...board17, existingPlacement: w6Bounded }],
+    denseWall,
+    { viewport: vp },
+  );
+  assert.ok(Math.abs(keptW6.dx) <= 120, `dense fallback stays anchored near board (dx=${keptW6.dx.toFixed(1)})`);
+  assert.ok(keptW6.x >= pad && keptW6.x + keptW6.width <= vp.width - pad, 'dense fallback stays inside viewport X');
+  assert.ok(keptW6.y >= pad && keptW6.y + keptW6.height <= vp.height - pad, 'dense fallback stays inside viewport Y');
+
+  // #2: Real 20%, 35%, and Fit 23% top-rail-adjacent framing (#egd-board-14 near #egd-desk-rail y=0..52)
+  // Pre-fix 2b6a0460 pushes label to y = -40px (above viewport top).
+  const topScenarios = [
+    { name: '20%', rect: { x: 551, y: -7, width: 224.4, height: 30 }, region: { x: 550, y: 22, width: 331.2, height: 117.2 } },
+    { name: '35%', rect: { x: 484.8, y: -15.2, width: 224.4, height: 30 }, region: { x: 484, y: 13.8, width: 579.4, height: 205 } },
+    { name: 'fit-23%', rect: { x: 494.5, y: 41.1, width: 224.4, height: 30 }, region: { x: 493.5, y: 70.1, width: 382.8, height: 135.5 } },
+  ];
+  for (const sc of topScenarios) {
+    const boardMembers = [
+      { id: `${sc.name}-m1`, x: sc.region.x, y: sc.region.y + 4, width: sc.region.width, height: sc.region.height - 8 },
+    ];
+    const [placed14] = SurfaceState.resolveFocusQuietBoardLabelPlacements(
+      [{ id: `egd-board-14-${sc.name}`, rect: sc.rect, region: sc.region }],
+      [topRail, ...boardMembers],
+      { viewport: vp },
+    );
+    assert.ok(placed14.y >= pad, `${sc.name}: label top must stay >= padY (${pad}), got ${placed14.y.toFixed(1)}`);
+    assert.ok(placed14.y + placed14.height <= vp.height - pad, `${sc.name}: label bottom inside viewport`);
+    assert.equal(SurfaceState.landmarkRectOverlapPx(placed14, topRail).area, 0, `${sc.name}: 0px overlap with top rail`);
+  }
+
+  // Runtime DOM check: focusViewQuietChromeResolveBoardLabels passes viewport and keeps both boards in-viewport & bounded
+  const rt = createRuntime({ virtualOn: true });
+  rt.win.innerWidth = 1280;
+  rt.win.innerHeight = 720;
+  rt.api.bridgeFocusViewQuietChromeField({ capabilities: { focusViewQuietChrome: true } });
+  const dockEl = makeNode('div', { id: 'egd-dock' }).setRect({ left: 468, top: 662, width: 344, height: 46 });
+  rt.root.appendChild(dockEl);
+  for (const o of dockObstacles.filter(x => x.id !== 'egd-dock')) {
+    rt.layer.appendChild(makeNode('div', { id: o.id, class: 'egd-canvas-card' }).setRect({ left: o.x, top: o.y, width: o.width, height: o.height }));
+  }
+  const head17 = makeNode('div', { class: 'egd-board-region-head' }, makeNode('span', { class: 'egd-board-region-title', textContent: '물류 Board' }))
+    .setRect({ left: 747.8, top: 491.5, width: 140.4, height: 30 });
+  const reg17 = makeNode('section', { id: 'egd-board-17', class: 'egd-board-region' }, head17)
+    .setRect({ left: 746.8, top: 520.5, width: 201.6, height: 133.4 });
+  const head14 = makeNode('div', { class: 'egd-board-region-head' }, makeNode('span', { class: 'egd-board-region-title', textContent: 'EG-Desk Agenda' }))
+    .setRect({ left: 494.5, top: 41.1, width: 224.4, height: 30 });
+  const reg14 = makeNode('section', { id: 'egd-board-14', class: 'egd-board-region' }, head14)
+    .setRect({ left: 493.5, top: 70.1, width: 382.8, height: 135.5 });
+  rt.layer.appendChild(reg17);
+  rt.layer.appendChild(reg14);
+
+  const ok = rt.api.focusViewQuietChromeResolveBoardLabels({ entries: new Map(), clusterButtons: new Map(), layer: rt.layer, zoom: 0.2 });
+  assert.equal(ok, true);
+  const dx17 = parseFloat(head17.style.getPropertyValue('--egd-focus-quiet-label-tx') || '0') * 0.2;
+  const dy14 = parseFloat(head14.style.getPropertyValue('--egd-focus-quiet-label-ty') || '0') * 0.2;
+  assert.ok(Math.abs(dx17) <= 120, `runtime #1 board17 dx stays bounded (got ${dx17.toFixed(1)}px)`);
+  assert.ok(41.1 + dy14 >= pad, `runtime #2 board14 top stays >= padY (got ${(41.1 + dy14).toFixed(1)}px)`);
+});
+
+test('x-12 #3 regression: 100% -> Fit 23% under PERF_CAMERA_BATCH completes semantic level transition and board label avoidance on stalled/throttled/hidden rAF', () => {
+  const section = (src, start, end) => {
+    const a = src.indexOf(start);
+    const b = src.indexOf(end, a + start.length);
+    assert.ok(a >= 0 && b > a, `missing section ${start}`);
+    return src.slice(a, b);
+  };
+  const camBatchBlock = section(jsSrc, '  // EGD-DESIGN-V9-CAMERABATCH-JS-BEGIN', '  // EGD-DESIGN-V9-CAMERABATCH-JS-END');
+  const animateBlock = section(jsSrc, '    function apply() {\n      ', '    const scheduleAnimate =');
+
+  const runFitScenario = (mode) => {
+    const rafs = new Map();
+    const timers = new Map();
+    let seq = 0;
+    let nowMs = 0;
+    let semanticRenderCalls = 0;
+    let boardAvoidCalls = 0;
+    const cards = Array.from({ length: 4 }, (_, i) => ({
+      id: `card-${i}`,
+      level: 'detail',
+    }));
+    const state = {
+      pan: { x: 830, y: 2416 },
+      panTarget: { x: 715.44, y: 832.96 },
+      zoom: 1,
+      zoomTarget: 0.23116,
+      surface: {},
+      agenda: {},
+      codex: {},
+      cardFullscreen: null,
+      renderSemanticProjections: () => {
+        if (api.isBatchMoving()) return;
+        semanticRenderCalls += 1;
+        for (const c of cards) {
+          c.level = state.zoom <= 0.35 ? 'marker' : 'detail';
+        }
+        if (SurfaceState.boardRegionLabelScale(state.zoom).far) boardAvoidCalls += 1;
+      },
+    };
+    const style = { setProperty() {} };
+    const layer = { style, dataset: {} };
+    const viewport = { style, classList: { contains: () => false, add() {}, remove() {} } };
+    const doc = { hidden: false, getElementById: () => null };
+    const win = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      requestAnimationFrame: fn => { const id = ++seq; rafs.set(id, fn); return id; },
+      cancelAnimationFrame: id => { rafs.delete(id); },
+      setTimeout: (fn, ms) => { const id = ++seq; timers.set(id, { fn, ms }); return id; },
+      clearTimeout: id => { timers.delete(id); },
+    };
+    const api = Function(
+      'state', 'layer', 'viewport', 'document', 'window', 'SurfaceState', 'zoomValue',
+      'syncReturnButton', 'scheduleEdgeDots', 'syncCardFullscreenLayout', 'refreshDeskMinimap',
+      'scheduleViewportBoardSync', 'PAN_SMOOTHING', 'ZOOM_SMOOTHING', 'performance',
+      'edgeDotsFrame', 'renderEdgeDots',
+      `${camBatchBlock}\n${animateBlock}\nreturn { animateToTargets, apply, bridgeCameraBatchField, isBatchMoving: () => cameraBatchMoving };`,
+    )(
+      state, layer, viewport, doc, win, SurfaceState, { textContent: '' },
+      () => {}, () => {}, () => {}, () => {}, () => {}, 0.24, 0.22, { now: () => nowMs },
+      0, () => {},
+    );
+    api.bridgeCameraBatchField({ capabilities: { perfCameraBatch: true } });
+
+    // Drive 20 normal 60fps glide frames so zoom visually reaches ~23% while pan tail is still > 0.25px
+    win.requestAnimationFrame(api.animateToTargets);
+    for (let i = 0; i < 20; i += 1) {
+      nowMs += 16.67;
+      for (const [id, fn] of [...rafs]) if (rafs.delete(id)) fn();
+    }
+    assert.ok(state.zoom < 0.25, `zoom visually reached ~23% (got ${state.zoom.toFixed(4)})`);
+    assert.equal(api.isBatchMoving(), true, 'batch moving during normal 60fps glide');
+    assert.equal(cards.every(c => c.level === 'detail'), true, 'cards stayed detail while gliding');
+
+    if (mode === 'stall') {
+      // Simulate rAF pausing while visually at 23%: settle watchdog timer must exist and settle everything cleanly
+      assert.ok(timers.size >= 1, 'stall settle watchdog timer must be scheduled while cameraBatchMoving');
+      for (const [id, t] of [...timers]) {
+        timers.delete(id);
+        t.fn();
+      }
+    } else if (mode === 'throttled') {
+      // Simulate rAF throttling to 100ms/frame (10fps) when near target
+      nowMs += 100;
+      for (const [id, fn] of [...rafs]) if (rafs.delete(id)) fn();
+    } else if (mode === 'hidden') {
+      // Simulate window becoming occluded (document.hidden = true) mid-glide
+      doc.hidden = true;
+      nowMs += 16.67;
+      for (const [id, fn] of [...rafs]) if (rafs.delete(id)) fn();
+    }
+
+    assert.equal(api.isBatchMoving(), false, `${mode}: cameraBatchMoving cleared`);
+    assert.ok(semanticRenderCalls >= 1, `${mode}: semantic projection render executed`);
+    assert.ok(boardAvoidCalls >= 1, `${mode}: board label avoidance executed`);
+    assert.equal(cards.every(c => c.level === 'marker'), true, `${mode}: cards transitioned off detail to marker`);
+    if (mode === 'stall') {
+      assert.equal(state.zoom, state.zoomTarget, 'stall watchdog snaps zoom to exact Fit target');
+      assert.deepEqual(state.pan, state.panTarget, 'stall watchdog snaps pan to exact Fit target');
+    }
+  };
+
+  runFitScenario('stall');
+  runFitScenario('throttled');
+  runFitScenario('hidden');
+});
+
+test('x-12 W14 off-path byte-identity (git show 2b6a0460 vs pinned impl commit): W14-off label behavior and unflagged bytes match 2b6a0460 byte-for-byte', (t) => {
+  try {
+    gitShow(X12_BASE_COMMIT, 'overlay/resources/EGDeskSurfaceState.sys.mjs');
+    gitShow(X12_IMPL_COMMIT, 'overlay/resources/EGDeskSurfaceState.sys.mjs');
+  } catch (err) {
+    return t.skip(`git show unavailable (${isGitGuardError(err) ? 'EGUARD' : (err?.code || 'skipped')}): ${X12_BASE_COMMIT} / ${X12_IMPL_COMMIT}`);
+  }
+
+  let changedFiles;
+  try {
+    changedFiles = execFileSync('git', ['diff', '--name-only', X12_BASE_COMMIT, X12_IMPL_COMMIT], {
+      cwd: REPO_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim().split('\n').filter(Boolean);
+  } catch (err) {
+    return t.skip(`git diff unavailable (${isGitGuardError(err) ? 'EGUARD' : (err?.code || 'skipped')})`);
+  }
+
+  assert.deepEqual(changedFiles.sort(), [
+    'apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js',
+    'apps/firefox-ui-demo/overlay/resources/EGDeskSurfaceState.sys.mjs',
+  ]);
+
+  // 1. EGDeskSurfaceState.sys.mjs: every byte outside EGDESK_FOCUS_VIEW_QUIET_CHROME (including W6 label placement) matches 2b6a0460 byte-for-byte
+  const stripStateW14 = s => s.replace(/\n\n\/\/ EGDESK_FOCUS_VIEW_QUIET_CHROME-BEGIN[\s\S]*?\n\/\/ EGDESK_FOCUS_VIEW_QUIET_CHROME-END/, '');
+  assert.equal(
+    stripStateW14(gitShow(X12_IMPL_COMMIT, 'overlay/resources/EGDeskSurfaceState.sys.mjs')),
+    stripStateW14(gitShow(X12_BASE_COMMIT, 'overlay/resources/EGDeskSurfaceState.sys.mjs')),
+  );
+
+  // 2. eg-desk-surface.uc.js: every byte outside W14 FOCUSQUIETCHROME and PERF_CAMERA_BATCH blocks matches 2b6a0460 byte-for-byte
+  const stripSurface = s => s
+    .replace(/^  \/\/ EGD-DESIGN-V9-FOCUSQUIETCHROME-JS-BEGIN[^\n]*\n[\s\S]*?^  \/\/ EGD-DESIGN-V9-FOCUSQUIETCHROME-JS-END\n/gm, '')
+    .replace(/^  \/\/ EGD-DESIGN-V9-CAMERABATCH-JS-BEGIN[^\n]*\n[\s\S]*?^  \/\/ EGD-DESIGN-V9-CAMERABATCH-JS-END\n/gm, '')
+    .replace(/^.*\/\/ CAMERA_BATCH_BEGIN\n[\s\S]*?^.*\/\/ CAMERA_BATCH_END\n/gm, '');
+  assert.equal(
+    stripSurface(gitShow(X12_IMPL_COMMIT, 'overlay/JS/eg-desk-surface.uc.js')),
+    stripSurface(gitShow(X12_BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js')),
+  );
+
+  // 3. Runtime W14 off-path: flag OFF in X12_IMPL_COMMIT produces zero mutations and skips board label resolution
+  const implRt = createRuntime({ virtualOn: true, source: gitShow(X12_IMPL_COMMIT, 'overlay/JS/eg-desk-surface.uc.js') });
+  assert.deepEqual(implRt.api.bridgeFocusViewQuietChromeField({ capabilities: {} }), {});
+  assert.deepEqual(implRt.root.writes, []);
+  assert.equal(implRt.api.focusViewQuietChromeOn(), false);
+  assert.equal(implRt.api.focusViewQuietChromeResolveBoardLabels({ entries: new Map(), clusterButtons: new Map(), layer: implRt.layer, zoom: 0.2 }), false);
 });
