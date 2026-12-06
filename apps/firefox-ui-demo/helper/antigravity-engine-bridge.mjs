@@ -18,6 +18,9 @@ import { readPriorMessagesFromStore } from './antigravity-engine-resume.mjs'
 import {
   createAntigravityCardMcpServer,
   createEgdeskReadOnlyCardReader,
+  expandBoardIdentifiers,
+  resolveAuthoritativeConversationBoardId,
+  resolveConversationBoardId,
 } from './antigravity-card-mcp-server.mjs'
 import { createAntigravityLiveBrowserObserver } from './antigravity-live-browser-observer.mjs'
 
@@ -57,6 +60,7 @@ export function createAntigravityBridgeWiring({
         getOwnerKey: getBrowserOwnerKey,
         ownerKeyFor: browserOwnerKeyFor,
         getDeskStore,
+        getChatStore,
         ...liveObserverOptions,
         onEvent: event => {
           const parts = ['[egdesk-codex-bridge] antigravity mcp live', `event=${event?.kind || 'unknown'}`, `outcome=${event?.outcome || 'unknown'}`]
@@ -72,6 +76,82 @@ export function createAntigravityBridgeWiring({
         cardReader: cardReader || createEgdeskReadOnlyCardReader({
           getDeskStore,
           getScreenSnapshot,
+          resolveScope: ctx => {
+            let state = null
+            try {
+              const store = typeof getDeskStore === 'function' ? getDeskStore() : getDeskStore
+              const current = store?.current?.()
+              state = current?.state && typeof current.state === 'object' ? current.state : null
+            } catch { state = null }
+            let chatStore = null
+            try { chatStore = typeof getChatStore === 'function' ? getChatStore() : getChatStore } catch { chatStore = null }
+
+            const collectClaimed = (obj, out) => {
+              if (!obj || typeof obj !== 'object') return
+              for (const field of [obj.boardId, obj.boardIds]) {
+                if (typeof field === 'string' && field.trim()) out.add(field.trim())
+                else if (Array.isArray(field)) {
+                  for (const item of field) if (typeof item === 'string' && item.trim()) out.add(item.trim())
+                }
+              }
+              const rs = obj.roomScope
+              if (typeof rs === 'string' && rs.trim() && rs.trim() !== 'active') out.add(rs.trim())
+              else if (rs && typeof rs === 'object' && !Array.isArray(rs)) {
+                for (const field of [rs.boardId, rs.board, rs.boardIds, rs.allowedBoardIds, rs.boards]) {
+                  if (typeof field === 'string' && field.trim()) out.add(field.trim())
+                  else if (Array.isArray(field)) {
+                    for (const item of field) if (typeof item === 'string' && item.trim()) out.add(item.trim())
+                  }
+                }
+              }
+            }
+
+            const liveScope = liveBrowserObserver?.scopeFor?.(ctx) || null
+            const claimed = new Set()
+            collectClaimed(ctx, claimed)
+            collectClaimed(liveScope, claimed)
+
+            // 1. Authoritative store binding (chatStore.getRoomBoard / deskStore chat card) ALWAYS wins.
+            const authBoardId = resolveAuthoritativeConversationBoardId({
+              state,
+              chatStore,
+              clientThreadId: ctx?.clientThreadId ?? null,
+              threadId: ctx?.threadId ?? null,
+            })
+            if (authBoardId) {
+              const authExpanded = expandBoardIdentifiers(state, authBoardId)
+              for (const candidate of claimed) {
+                if (!authExpanded.has(candidate)) {
+                  return { scopeConflict: true, authoritative: true }
+                }
+              }
+              return { boardId: authBoardId, authoritative: true }
+            }
+
+            // 2. Fallback when no authoritative binding exists yet: use locked liveScope or ctx boardId,
+            //    failing closed if multiple conflicting boards were claimed.
+            const liveBoardId = typeof liveScope?.boardId === 'string' && liveScope.boardId.trim() ? liveScope.boardId.trim() : null
+            const explicitBoardId = typeof ctx?.boardId === 'string' && ctx.boardId.trim() ? ctx.boardId.trim() : null
+            const primaryBoardId = liveBoardId || explicitBoardId || null
+            if (primaryBoardId) {
+              const primaryExpanded = expandBoardIdentifiers(state, primaryBoardId)
+              for (const candidate of claimed) {
+                if (!primaryExpanded.has(candidate)) {
+                  return { scopeConflict: true, authoritative: true }
+                }
+              }
+              return { boardId: primaryBoardId, authoritative: true }
+            }
+
+            // 3. Ambient deskStore chat card fallback.
+            const inferredBoardId = resolveConversationBoardId({
+              state,
+              chatStore,
+              clientThreadId: ctx?.clientThreadId ?? null,
+              threadId: ctx?.threadId ?? null,
+            })
+            return inferredBoardId ? { boardId: inferredBoardId, authoritative: true } : null
+          },
           ...(liveBrowserObserver ? {
             listLiveCards: ctx => liveBrowserObserver.listLiveCards(ctx),
             observeLiveCard: (cardId, ctx) => liveBrowserObserver.observeLiveCard(cardId, ctx),

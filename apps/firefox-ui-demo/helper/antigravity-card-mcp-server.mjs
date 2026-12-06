@@ -518,17 +518,74 @@ function collectCardIds(value, out) {
   }
 }
 
-function itemBoardIdentifiers(item, state, screen = null) {
+function projectionsOf(state) {
+  if (plainObject(state?.boardProjections?.projections)) return state.boardProjections.projections
+  if (plainObject(state?.boards?.projections)) return state.boards.projections
+  return null
+}
+
+function collectProjectionBoardIds(proj, projKey, out) {
+  if (!plainObject(proj)) return
+  collectBoardNames(proj.boardId, out)
+  collectBoardNames(proj.id || projKey, out)
+  if (typeof projKey === 'string' && projKey && projKey !== proj.id) {
+    collectBoardNames(projKey, out)
+  }
+}
+
+function projectionMatchesCardId(proj, cardId) {
+  if (!plainObject(proj) || !cardId) return false
+  if (Array.isArray(proj.members)) {
+    for (const member of proj.members) {
+      if (!plainObject(member)) continue
+      if (
+        member.viewId === cardId
+        || member.sourceId === cardId
+        || member.id === cardId
+        || member.record?.id === cardId
+      ) {
+        return true
+      }
+    }
+  }
+  if (plainObject(proj.idMap)) {
+    for (const [srcId, viewId] of Object.entries(proj.idMap)) {
+      if (viewId === cardId || srcId === cardId) return true
+    }
+  }
+  if (Array.isArray(proj.memberIds) && proj.memberIds.includes(cardId)) return true
+  if (Array.isArray(proj.cardIds) && proj.cardIds.includes(cardId)) return true
+  return false
+}
+
+export function expandBoardIdentifiers(state, boards) {
+  const expanded = new Set()
+  if (boards) collectBoardNames(boards, expanded)
+  const projections = projectionsOf(state)
+  if (!projections || expanded.size === 0) return expanded
+  for (const [projKey, proj] of Object.entries(projections)) {
+    if (!plainObject(proj)) continue
+    const projIds = new Set()
+    collectProjectionBoardIds(proj, projKey, projIds)
+    let matched = false
+    for (const id of projIds) {
+      if (expanded.has(id)) { matched = true; break }
+    }
+    if (matched) {
+      for (const id of projIds) expanded.add(id)
+    }
+  }
+  return expanded
+}
+
+export function resolveCardBoardIdentifiers(state, cardId, item = null, screen = null) {
   const boards = new Set()
-  const projections = plainObject(state?.boardProjections?.projections)
-    ? state.boardProjections.projections
-    : (plainObject(state?.boards?.projections) ? state.boards.projections : null)
+  const projections = projectionsOf(state)
   const addProjection = projId => {
     if (typeof projId !== 'string' || !projId || !projections) return
     const proj = projections[projId]
     if (!plainObject(proj)) return
-    collectBoardNames(proj.boardId, boards)
-    collectBoardNames(proj.title, boards)
+    collectProjectionBoardIds(proj, projId, boards)
   }
   if (plainObject(item)) {
     collectBoardNames(item.boardId, boards)
@@ -546,10 +603,25 @@ function itemBoardIdentifiers(item, state, screen = null) {
     collectBoardNames(screen.board, boards)
     addProjection(screen.projectionId)
   }
-  return boards
+  const resolvedId = cleanLine(
+    cardId ?? item?.cardId ?? item?.id ?? item?.sourceRef?.viewId,
+    ANTIGRAVITY_CARD_MCP_LIMITS.maxCardIdChars,
+  )
+  if (resolvedId && projections) {
+    for (const [projKey, proj] of Object.entries(projections)) {
+      if (projectionMatchesCardId(proj, resolvedId)) {
+        collectProjectionBoardIds(proj, projKey, boards)
+      }
+    }
+  }
+  return expandBoardIdentifiers(state, boards)
 }
 
-function activeDeskBoardIdentifiers(state) {
+function itemBoardIdentifiers(item, state, screen = null, cardId = null) {
+  return resolveCardBoardIdentifiers(state, cardId, item, screen)
+}
+
+export function activeDeskBoardIdentifiers(state) {
   const boards = new Set()
   if (!plainObject(state)) return boards
   collectBoardNames(state.activeBoardId, boards)
@@ -559,14 +631,152 @@ function activeDeskBoardIdentifiers(state) {
     const activeProjId = bp.activeProjectionId
     const projections = plainObject(bp.projections) ? bp.projections : null
     if (typeof activeProjId === 'string' && activeProjId && projections && plainObject(projections[activeProjId])) {
-      collectBoardNames(projections[activeProjId].boardId, boards)
-      collectBoardNames(projections[activeProjId].title, boards)
+      collectProjectionBoardIds(projections[activeProjId], activeProjId, boards)
     }
   }
-  return boards
+  return expandBoardIdentifiers(state, boards)
 }
 
-function resolveCardScope(ctx, state, liveCardIds, liveBoardIds, resolveScopeFn = null) {
+function collectRequestedScopeBoards(scopeObj, out) {
+  if (typeof scopeObj === 'string' && scopeObj.trim()) {
+    if (scopeObj.trim() !== 'active') collectBoardNames(scopeObj, out)
+    return
+  }
+  if (!plainObject(scopeObj)) return
+  collectBoardNames(scopeObj.boardId, out)
+  collectBoardNames(scopeObj.boardIds, out)
+  collectBoardNames(scopeObj.allowedBoardIds, out)
+  collectBoardNames(scopeObj.board, out)
+  collectBoardNames(scopeObj.boards, out)
+}
+
+export function resolveAuthoritativeConversationBoardId({
+  state = null,
+  chatStore = null,
+  clientThreadId = null,
+  threadId = null,
+} = {}) {
+  const cid = cleanLine(clientThreadId, 160)
+  const tid = cleanLine(threadId, 160)
+  if (cid && typeof chatStore?.getRoomBoard === 'function') {
+    try {
+      const bound = cleanLine(chatStore.getRoomBoard(cid), 160)
+      if (bound) return bound
+    } catch {}
+  }
+  if (!plainObject(state)) return null
+
+  // 1. Check serialized chat thread metadata in deskStore for explicit boardId
+  const threads = Array.isArray(state.chat?.threads) ? state.chat.threads : []
+  for (const thread of threads) {
+    if (!plainObject(thread)) continue
+    const matches = (cid && (thread.clientBindingId === cid || thread.clientThreadId === cid || thread.id === cid))
+      || (tid && thread.conversationId === tid)
+    if (!matches) continue
+    const threadBoard = cleanLine(thread.boardId, 160)
+    if (threadBoard) return threadBoard
+  }
+
+  // 2. Check boardProjections.projections[*].members for exact chat-card thread binding
+  const projections = projectionsOf(state)
+  if (!projections || !cid) return null
+  for (const [projKey, proj] of Object.entries(projections)) {
+    if (!plainObject(proj)) continue
+    const projBoardId = cleanLine(proj.boardId, 160) || cleanLine(proj.id || projKey, 160)
+    if (!projBoardId) continue
+    if (Array.isArray(proj.members)) {
+      for (const member of proj.members) {
+        if (!plainObject(member)) continue
+        const boundCid = cleanLine(member.record?.runtimeState?.threadBinding?.clientThreadId, 160)
+        if (boundCid && boundCid === cid) return projBoardId
+      }
+    }
+  }
+  return null
+}
+
+export function resolveConversationBoardId({
+  state = null,
+  chatStore = null,
+  clientThreadId = null,
+  threadId = null,
+  boardId = null,
+} = {}) {
+  const authoritative = resolveAuthoritativeConversationBoardId({
+    state,
+    chatStore,
+    clientThreadId,
+    threadId,
+  })
+  if (authoritative) return authoritative
+
+  const explicit = cleanLine(boardId, 160)
+  if (explicit) return explicit
+
+  if (!plainObject(state)) return null
+
+  // Fallback: infer from boardProjections chat card membership when neither
+  // authoritative room binding nor explicit boardId is available.
+  const projections = projectionsOf(state)
+  if (!projections) return null
+  const chatCardIds = new Set()
+  for (const card of Array.isArray(state.cards) ? state.cards : []) {
+    if (!plainObject(card) || card.type !== 'chat') continue
+    const id = cleanLine(card.id, ANTIGRAVITY_CARD_MCP_LIMITS.maxCardIdChars)
+    if (id) chatCardIds.add(id)
+  }
+
+  const chatHits = []
+  for (const [projKey, proj] of Object.entries(projections)) {
+    if (!plainObject(proj)) continue
+    const projBoardId = cleanLine(proj.boardId, 160) || cleanLine(proj.id || projKey, 160)
+    if (!projBoardId) continue
+    const projId = cleanLine(proj.id || projKey, 160)
+    if (Array.isArray(proj.members)) {
+      for (const member of proj.members) {
+        if (!plainObject(member)) continue
+        const memberViewId = cleanLine(member.viewId, ANTIGRAVITY_CARD_MCP_LIMITS.maxCardIdChars)
+        const isChatMember = member.record?.type === 'chat' || (memberViewId && chatCardIds.has(memberViewId))
+        if (isChatMember) {
+          chatHits.push({ boardId: projBoardId, projId, viewId: memberViewId || null })
+        }
+      }
+    }
+    if (plainObject(proj.idMap)) {
+      for (const viewId of Object.values(proj.idMap)) {
+        const cleanViewId = cleanLine(viewId, ANTIGRAVITY_CARD_MCP_LIMITS.maxCardIdChars)
+        if (cleanViewId && chatCardIds.has(cleanViewId)) {
+          chatHits.push({ boardId: projBoardId, projId, viewId: cleanViewId })
+        }
+      }
+    }
+  }
+
+  if (chatHits.length === 0) return null
+  const activeCardId = cleanLine(state.desk?.activeCardId, ANTIGRAVITY_CARD_MCP_LIMITS.maxCardIdChars)
+  if (activeCardId) {
+    const activeHit = chatHits.find(hit => hit.viewId === activeCardId)
+    if (activeHit) return activeHit.boardId
+  }
+  const activeProjId = cleanLine(state.boardProjections?.activeProjectionId ?? state.boards?.activeProjectionId, 160)
+  if (activeProjId) {
+    const activeProjHit = chatHits.find(hit => hit.projId === activeProjId)
+    if (activeProjHit) return activeProjHit.boardId
+  }
+  const uniqueBoards = new Set(chatHits.map(hit => hit.boardId))
+  if (uniqueBoards.size === 1) return [...uniqueBoards][0]
+  return null
+}
+
+function hasBoardOverlap(itemBoards, allowedBoards) {
+  for (const b of itemBoards) if (allowedBoards.has(b)) return true
+  return false
+}
+
+function resolveCardScope(ctx, state, liveCardIds, resolveScopeFn = null) {
+  if (ctx?.scopeConflict === true) {
+    return { mode: 'strict', allowedBoards: new Set(), explicitCardIds: new Set(), liveCardIds: new Set(), includeUnscoped: false, conflict: true }
+  }
   let resolved = null
   if (typeof resolveScopeFn === 'function') {
     try {
@@ -574,19 +784,30 @@ function resolveCardScope(ctx, state, liveCardIds, liveBoardIds, resolveScopeFn 
       if (plainObject(extra)) resolved = extra
     } catch {}
   }
-  const merged = resolved ? { ...(plainObject(ctx) ? ctx : {}), ...resolved } : (plainObject(ctx) ? ctx : {})
+  if (resolved?.scopeConflict === true) {
+    return { mode: 'strict', allowedBoards: new Set(), explicitCardIds: new Set(), liveCardIds: new Set(), includeUnscoped: false, conflict: true }
+  }
+  // When resolveScopeFn returns an authoritative scope (backed by chatStore/deskStore),
+  // it completely replaces untrusted boardId/boardIds/roomScope/allowedCardIds on ctx.
+  const merged = resolved?.authoritative === true
+    ? {
+        ...(plainObject(ctx) ? { threadId: ctx.threadId, clientThreadId: ctx.clientThreadId } : {}),
+        ...resolved,
+      }
+    : (resolved ? { ...(plainObject(ctx) ? ctx : {}), ...resolved } : (plainObject(ctx) ? ctx : {}))
   const allowedBoards = new Set()
-  const explicitCardIds = new Set(liveCardIds)
+  const explicitCardIds = new Set()
   let explicitScopeProvided = false
   let includeUnscoped = false
 
+  const primaryBoards = new Set()
   if (merged.boardId !== undefined && merged.boardId !== null && merged.boardId !== '') {
     explicitScopeProvided = true
-    collectBoardNames(merged.boardId, allowedBoards)
+    collectBoardNames(merged.boardId, primaryBoards)
   }
   if (merged.boardIds !== undefined && merged.boardIds !== null) {
     explicitScopeProvided = true
-    collectBoardNames(merged.boardIds, allowedBoards)
+    collectBoardNames(merged.boardIds, primaryBoards)
   }
   if (merged.allowedCardIds !== undefined && merged.allowedCardIds !== null) {
     explicitScopeProvided = true
@@ -601,59 +822,79 @@ function resolveCardScope(ctx, state, liveCardIds, liveBoardIds, resolveScopeFn 
     collectCardIds(merged.cardIds, explicitCardIds)
   }
 
+  const roomScopeBoards = new Set()
   const rs = merged.roomScope
   if (typeof rs === 'string' && rs.trim()) {
     explicitScopeProvided = true
     if (rs.trim() === 'active') {
-      for (const b of activeDeskBoardIdentifiers(state)) allowedBoards.add(b)
+      for (const b of activeDeskBoardIdentifiers(state)) roomScopeBoards.add(b)
     } else {
-      collectBoardNames(rs, allowedBoards)
+      collectBoardNames(rs, roomScopeBoards)
     }
   } else if (plainObject(rs)) {
     explicitScopeProvided = true
-    collectBoardNames(rs.boardId, allowedBoards)
-    collectBoardNames(rs.boardIds, allowedBoards)
-    collectBoardNames(rs.allowedBoardIds, allowedBoards)
-    collectBoardNames(rs.board, allowedBoards)
-    collectBoardNames(rs.boards, allowedBoards)
+    collectRequestedScopeBoards(rs, roomScopeBoards)
     collectCardIds(rs.allowedCardIds, explicitCardIds)
     collectCardIds(rs.selectedCardIds, explicitCardIds)
     collectCardIds(rs.cardIds, explicitCardIds)
     if (rs.activeBoardOnly === true) {
-      for (const b of activeDeskBoardIdentifiers(state)) allowedBoards.add(b)
+      for (const b of activeDeskBoardIdentifiers(state)) roomScopeBoards.add(b)
     }
     if (rs.includeUnscoped === true) includeUnscoped = true
   }
 
-  if (explicitScopeProvided) {
-    return { mode: 'strict', allowedBoards, explicitCardIds, includeUnscoped }
+  if (primaryBoards.size > 0 && roomScopeBoards.size > 0) {
+    const expandedPrimary = expandBoardIdentifiers(state, primaryBoards)
+    for (const b of roomScopeBoards) {
+      if (!expandedPrimary.has(b)) {
+        return { mode: 'strict', allowedBoards: new Set(), explicitCardIds: new Set(), liveCardIds: new Set(), includeUnscoped: false, conflict: true }
+      }
+    }
+    for (const b of expandedPrimary) allowedBoards.add(b)
+  } else {
+    for (const b of primaryBoards) allowedBoards.add(b)
+    for (const b of roomScopeBoards) allowedBoards.add(b)
   }
 
-  const inferredBoards = new Set(liveBoardIds)
-  for (const b of activeDeskBoardIdentifiers(state)) inferredBoards.add(b)
-  if (inferredBoards.size > 0) {
-    return { mode: 'inferred', allowedBoards: inferredBoards, explicitCardIds, includeUnscoped: true }
+  const expandedAllowed = expandBoardIdentifiers(state, allowedBoards)
+  if (explicitScopeProvided) {
+    return { mode: 'strict', allowedBoards: expandedAllowed, explicitCardIds, liveCardIds, includeUnscoped }
   }
-  return { mode: 'unscoped', allowedBoards, explicitCardIds, includeUnscoped: true }
+
+  const inferredBoards = activeDeskBoardIdentifiers(state)
+  if (inferredBoards.size > 0) {
+    return { mode: 'inferred', allowedBoards: inferredBoards, explicitCardIds, liveCardIds, includeUnscoped: true }
+  }
+  return { mode: 'unscoped', allowedBoards: expandedAllowed, explicitCardIds, liveCardIds, includeUnscoped: true }
 }
 
-function isItemInScope(cardId, itemBoards, scope) {
-  if (scope.explicitCardIds.has(cardId)) return true
+function isItemInScope(cardId, itemBoards, scope, { deskBoards = itemBoards } = {}) {
+  if (scope?.conflict === true) return false
+  // Hard cross-board boundary: a card owned by another board is NEVER allowed
+  // in a conversation scoped to a different board (attached or unattached).
+  if (scope.allowedBoards.size > 0 && itemBoards.size > 0) {
+    return hasBoardOverlap(itemBoards, scope.allowedBoards)
+  }
   if (scope.mode === 'strict') {
     if (itemBoards.size > 0) {
-      for (const b of itemBoards) if (scope.allowedBoards.has(b)) return true
-      return false
+      return scope.allowedBoards.size === 0 && scope.explicitCardIds.has(cardId)
     }
-    return scope.includeUnscoped === true
+    return scope.explicitCardIds.has(cardId) || scope.liveCardIds.has(cardId) || scope.includeUnscoped === true
   }
   if (scope.mode === 'inferred') {
-    if (itemBoards.size === 0) return true
-    for (const b of itemBoards) if (scope.allowedBoards.has(b)) return true
-    return false
+    return true
   }
-  // Unscoped session: allow unscoped items (no boardId) for backward
-  // compatibility; deny board-owned items that were not explicitly scoped.
-  return itemBoards.size === 0
+  // Unscoped session (no board scope on session at all):
+  // - Desk/projection board-owned cards are blocked unless explicitly granted.
+  // - Live cards with only a screen display label (no deskStore board ownership)
+  //   stay accessible for backward compatibility.
+  if (deskBoards.size > 0) {
+    return scope.explicitCardIds.has(cardId)
+  }
+  if (itemBoards.size > 0) {
+    return scope.explicitCardIds.has(cardId) || scope.liveCardIds.has(cardId)
+  }
+  return true
 }
 
 /**
@@ -734,22 +975,26 @@ export function createEgdeskReadOnlyCardReader({
 
       const liveItems = await safeLiveCards(ctx)
       const liveCardIds = new Set()
-      const liveBoardIds = new Set()
       for (const live of liveItems) {
         const cardId = cleanLine(live.cardId ?? live.id, L.maxCardIdChars)
         if (!cardId) continue
         liveCardIds.add(cardId)
-        for (const b of itemBoardIdentifiers(live, state, null)) liveBoardIds.add(b)
       }
-      const scope = resolveCardScope(ctx, state, liveCardIds, liveBoardIds, resolveScope)
+      const scope = resolveCardScope(ctx, state, liveCardIds, resolveScope)
 
       // 1. Live observable Browser Cards (if bound/provided), cross-checked
-      //    against deskStore security policy and current runtimeState URI.
+      //    against board scope, deskStore security policy, and runtimeState URI.
       for (const live of liveItems) {
         const cardId = cleanLine(live.cardId ?? live.id, L.maxCardIdChars)
         if (!cardId || byId.has(cardId)) continue
         const screen = screenById.get(cardId)
         const deskCard = deskCardById.get(cardId) || null
+        // Use authoritative deskStore ownership only (ignore untrusted live.boardId / sourceRef.boardId).
+        const deskBoards = itemBoardIdentifiers(deskCard, state, null, cardId)
+        const liveBoards = deskBoards.size > 0
+          ? deskBoards
+          : itemBoardIdentifiers(null, state, screen, cardId)
+        if (!isItemInScope(cardId, liveBoards, scope, { deskBoards })) continue
         const livePolicy = cardSecurityPolicy(live, screen)
         const deskPolicy = deskCard ? cardSecurityPolicy(deskCard, screen) : null
         const policy = {
@@ -790,7 +1035,9 @@ export function createEgdeskReadOnlyCardReader({
         const cardId = cleanLine(card.id, L.maxCardIdChars)
         if (!cardId) continue
         const screen = screenById.get(cardId)
-        if (!isItemInScope(cardId, itemBoardIdentifiers(card, state, screen), scope)) continue
+        const deskBoards = itemBoardIdentifiers(card, state, null, cardId)
+        const allBoards = deskBoards.size > 0 ? deskBoards : itemBoardIdentifiers(null, state, screen, cardId)
+        if (!isItemInScope(cardId, allBoards, scope, { deskBoards })) continue
         inScopeDeskCount++
         if (byId.size >= L.maxCards) continue
         if (byId.has(cardId)) continue
@@ -824,7 +1071,9 @@ export function createEgdeskReadOnlyCardReader({
         const cardId = cleanLine(memo.id, L.maxCardIdChars)
         if (!cardId || byId.has(cardId)) continue
         const screen = screenById.get(cardId)
-        if (!isItemInScope(cardId, itemBoardIdentifiers(memo, state, screen), scope)) continue
+        const deskBoards = itemBoardIdentifiers(memo, state, null, cardId)
+        const allBoards = deskBoards.size > 0 ? deskBoards : itemBoardIdentifiers(null, state, screen, cardId)
+        if (!isItemInScope(cardId, allBoards, scope, { deskBoards })) continue
         const policy = cardSecurityPolicy(memo, screen)
         const isOpaque = screen?.opaque === true || hasOpaquePolicy(policy)
         const firstLine = cleanLine(typeof memo.text === 'string' ? memo.text.split(/\r?\n/, 1)[0] : '', L.maxTitleChars)
@@ -842,7 +1091,9 @@ export function createEgdeskReadOnlyCardReader({
       for (const [cardId, screen] of screenById.entries()) {
         if (byId.size >= L.maxCards) break
         if (byId.has(cardId)) continue
-        if (!isItemInScope(cardId, itemBoardIdentifiers(null, state, screen), scope)) continue
+        const deskBoards = itemBoardIdentifiers(null, state, null, cardId)
+        const allBoards = itemBoardIdentifiers(null, state, screen, cardId)
+        if (!isItemInScope(cardId, allBoards, scope, { deskBoards })) continue
         const isOpaque = screen.opaque === true || hasOpaquePolicy(screen)
         byId.set(cardId, {
           cardId,
@@ -884,17 +1135,22 @@ export function createEgdeskReadOnlyCardReader({
 
       const liveItems = await safeLiveCards(ctx)
       const liveCardIds = new Set()
-      const liveBoardIds = new Set()
+      let liveItem = null
       for (const live of liveItems) {
         const cid = cleanLine(live.cardId ?? live.id, L.maxCardIdChars)
         if (!cid) continue
         liveCardIds.add(cid)
-        for (const b of itemBoardIdentifiers(live, state, null)) liveBoardIds.add(b)
+        if (cid === id && !liveItem) liveItem = live
       }
-      const scope = resolveCardScope(ctx, state, liveCardIds, liveBoardIds, resolveScope)
+      const scope = resolveCardScope(ctx, state, liveCardIds, resolveScope)
 
-      const knownItem = card || memo || screen
-      if (knownItem && !isItemInScope(id, itemBoardIdentifiers(card || memo, state, screen), scope)) {
+      // Use authoritative deskStore ownership only (never union untrusted liveItem.boardId).
+      const deskBoards = itemBoardIdentifiers(card || memo, state, null, id)
+      const allBoards = deskBoards.size > 0
+        ? deskBoards
+        : itemBoardIdentifiers(null, state, screen, id)
+      const knownItem = card || memo || screen || liveItem || allBoards.size > 0
+      if ((knownItem || scope.conflict === true) && !isItemInScope(id, allBoards, scope, { deskBoards })) {
         return { isError: false, body: { status: 'refused', code: 'CARD_OUT_OF_SCOPE', cardId: id, readOnly: true } }
       }
 
@@ -929,6 +1185,9 @@ export function createEgdeskReadOnlyCardReader({
           live = null
         }
         if (plainObject(live)) {
+          if (live.outOfScope === true || (live.status === 'refused' && live.code === 'CARD_OUT_OF_SCOPE')) {
+            return { isError: false, body: { status: 'refused', code: 'CARD_OUT_OF_SCOPE', cardId: id, readOnly: true } }
+          }
           if (live.opaque === true || (live.status === 'refused' && live.code === 'BROWSER_CARD_OPAQUE')) {
             return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
           }
@@ -1407,6 +1666,40 @@ export function createAntigravityCardMcpServer({
     if (entry && typeof threadId === 'string' && threadId) entry.threadId = threadId
   }
 
+  function bindSessionScope(nonce, { boardId = undefined, roomScope = undefined, clientThreadId = undefined, allowedCardIds = undefined } = {}) {
+    const entry = sessions.get(nonce)
+    if (!entry) return
+    if (typeof clientThreadId === 'string' && clientThreadId.trim() && !entry.clientThreadId) {
+      entry.clientThreadId = clientThreadId.trim()
+    }
+    const nextBoardId = typeof boardId === 'string' && boardId.trim() ? boardId.trim() : null
+    if (entry.boardId) {
+      // Locked session boardId cannot be overwritten or cleared.
+      if (nextBoardId && nextBoardId !== entry.boardId) {
+        entry.scopeConflict = true
+        return
+      }
+      if (roomScope !== undefined && roomScope !== null) {
+        const rsBoards = new Set()
+        collectRequestedScopeBoards(roomScope, rsBoards)
+        for (const b of rsBoards) {
+          if (b !== entry.boardId) {
+            entry.scopeConflict = true
+            return
+          }
+        }
+      }
+      return
+    }
+    if (nextBoardId) entry.boardId = nextBoardId
+    if (roomScope !== undefined && roomScope !== null && !entry.roomScope) {
+      entry.roomScope = roomScope
+    }
+    if (allowedCardIds !== undefined && allowedCardIds !== null && !entry.allowedCardIds) {
+      entry.allowedCardIds = allowedCardIds
+    }
+  }
+
   function unregisterSession(nonce) {
     if (nonce) sessions.delete(nonce)
   }
@@ -1484,6 +1777,7 @@ export function createAntigravityCardMcpServer({
     ensureStarted,
     registerSession,
     bindSessionThread,
+    bindSessionScope,
     unregisterSession,
     acpServerSpec,
     handleRpc,
