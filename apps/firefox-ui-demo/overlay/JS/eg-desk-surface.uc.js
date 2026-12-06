@@ -27483,7 +27483,7 @@
       if (type === prefs.PREF_INT) return prefs.getIntPref(key) !== 0;
       const raw = prefs.getStringPref(key).trim();
       const value = raw.startsWith('"') ? JSON.parse(raw) : raw;
-      return !['off', '0', 'false'].includes(String(value).trim().toLowerCase());
+      return !['off', '0', 'false', 'no', 'disabled'].includes(String(value).trim().toLowerCase());
     } catch { return false; }
   }
 

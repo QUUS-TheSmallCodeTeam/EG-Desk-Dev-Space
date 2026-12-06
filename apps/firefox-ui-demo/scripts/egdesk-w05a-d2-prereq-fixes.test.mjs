@@ -196,7 +196,7 @@ test('S10 EGDESK_ENGINE_ANTIGRAVITY is unified onto isAntigravityEngineEnabled (
     dispose: async () => {},
   };
 
-  for (const val of ['off', '0', 'false', 'OFF', 'False', ' off ']) {
+  for (const val of ['off', '0', 'false', 'no', 'disabled', 'OFF', 'False', ' NO ', 'Disabled', ' off ']) {
     const env = { EGDESK_ENGINE_ANTIGRAVITY: val };
     assert.equal(isAntigravityEngineEnabled(env), false, `disabled for ${String(val)}`);
     assert.equal(isAntigravityResumeEnabled({ ...env, EGDESK_ENGINE_ANTIGRAVITY_RESUME: 'on' }), false);
@@ -227,7 +227,7 @@ test('S10 EGDESK_ENGINE_ANTIGRAVITY is unified onto isAntigravityEngineEnabled (
   assert.match(bridgeSrc, /isAntigravityEngineEnabled\(process\.env\)/);
   assert.doesNotMatch(adapterSrc, /EGDESK_ENGINE_ANTIGRAVITY\s*===\s*['"]on['"]/);
   assert.match(adapterSrc, /isAntigravityEngineEnabled\(env\)/);
-  assert.match(authSrc, /export function isAntigravityEngineEnabled\(env = process\.env\) \{\n\s*return !\['off', '0', 'false'\]\.includes\(String\(env\?\.\[ANTIGRAVITY_ENGINE_FLAG\] \?\? ''\)\.trim\(\)\.toLowerCase\(\)\)\n\}/);
+  assert.match(authSrc, /export function isAntigravityEngineEnabled\(env = process\.env\) \{\n\s*return !\['off', '0', 'false', 'no', 'disabled'\]\.includes\(String\(env\?\.\[ANTIGRAVITY_ENGINE_FLAG\] \?\? ''\)\.trim\(\)\.toLowerCase\(\)\)\n\}/);
 });
 
 // =========================================================================
