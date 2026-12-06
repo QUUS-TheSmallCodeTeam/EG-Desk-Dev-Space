@@ -756,3 +756,14 @@ test('O-14 Dream-owned first turn skips the pre-turn decision without a native r
   assert.equal(calls.length, 0)
   assert.ok(rt.calls.some(([method]) => method === 'turn/start'))
 })
+
+test('O-14 undo slot: an irreversible forbid does not displace the previous reversible change', async t => {
+  const { store, scope } = scopedForbidFixture(t)
+  const graph = store.readGraph(), fact = graph.nodes.find(n => n.value === 'private record')
+  const prior = graph.membrainLog[0].changeId
+  const forbid = store.applyMemoryForbid({ factId: fact.id, scope })
+  const { windowLogRevert } = await import('./egdesk-ontology-window-log.mjs')
+  assert.equal(windowLogRevert({ store, changeId: forbid.changeId }).status, 'refused')
+  assert.equal(windowLogRevert({ store, changeId: prior }).status, 'reverted')
+  assert.ok(collectProhibitedRecords(store.readGraph()).ids.has(fact.id))
+})

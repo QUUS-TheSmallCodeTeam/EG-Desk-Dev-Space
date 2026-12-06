@@ -44,8 +44,10 @@ export function windowLogRevert({ store, changeId, now = Date.now } = {}) {
   const known = log.find(item => item?.changeId === changeId)
   if (!known) return { status: 'refused', reason: 'unknown' }
   if (known.revertedAt) return { status: 'refused', reason: 'already_reverted' }
+  const reversible = item => item && item.kind !== 'forbid' && item.redacted !== true && !(item.removed ?? []).some(row => !row?.record)
+  if (!reversible(known)) return { status: 'refused', reason: 'refused' }
   const obs = isPlaceObservation(known)
-  const newest = [...log].reverse().find(item => !item?.revertedAt && isPlaceObservation(item) === obs)
+  const newest = [...log].reverse().find(item => reversible(item) && !item.revertedAt && isPlaceObservation(item) === obs)
   if (newest?.changeId !== changeId) return { status: 'refused', reason: 'not_latest' }
   try { return { status: 'reverted', ...store.revertChange(changeId, { provenance: { source: 'window-log-revert', revertedAt: new Date(now()).toISOString() } }) } }
   catch (error) { return { status: 'refused', reason: REASONS[error?.code] ?? 'revert_failed' } }

@@ -369,8 +369,9 @@ export function createOntologyZone(deps) {
   function windowLogRows(graph, now = Date.now()) {
     const log = Array.isArray(graph?.membrainLog) ? graph.membrainLog.filter((item) => item && typeof item === 'object') : [];
     const isPlaceObs = (item) => item?.kind === 'place_topics' || item?.kind === 'place_sync';
-    const newestUser = [...log].reverse().find((item) => !item.revertedAt && !isPlaceObs(item));
-    const newestPlace = [...log].reverse().find((item) => !item.revertedAt && isPlaceObs(item));
+    const reversible = item => !item.revertedAt && item.kind !== 'forbid' && item.redacted !== true && !(item.removed ?? []).some(row => !row?.record);
+    const newestUser = [...log].reverse().find((item) => reversible(item) && !isPlaceObs(item));
+    const newestPlace = [...log].reverse().find((item) => reversible(item) && isPlaceObs(item));
     const blocked = new Set((graph?.prohibitions ?? []).map(rule => typeof rule === 'string' ? rule : rule?.factId ?? rule?.targetId));
     for (const entry of log) if (entry.kind === 'forbid' && entry.targetId) blocked.add(entry.targetId);
     blocked.delete(undefined);

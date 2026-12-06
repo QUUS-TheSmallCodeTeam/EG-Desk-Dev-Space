@@ -411,3 +411,11 @@ test('P15 window log: stale linked source and forbid rows never show the forbidd
   assert.ok(!JSON.stringify(rows).includes(secret))
   assert.ok(rows.some(r => r.changeId === 'c1' && r.snippet))
 })
+
+test('O-14 undo slot: old reversible user row keeps its button after a forbid', () => {
+  const g = graph(); g.membrainLog.push({ changeId: 'f', kind: 'forbid', targetId: 'removed', prohibited: true })
+  const rows = L.windowLogRows(g, NOW)
+  assert.equal(rows.find(r => r.changeId === 'f').canRevert, false)
+  assert.equal(rows.find(r => r.changeId === 'c4').canRevert, true)
+  assert.equal(rows.find(r => r.changeId === 'c5').canRevert, true)
+})
