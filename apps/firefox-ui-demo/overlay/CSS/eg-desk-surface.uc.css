@@ -13193,6 +13193,74 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   gap: 8px;
   min-width: 0;
 }
+.egd-ontology-human-prov-actions > .egd-ontology-loop-talk-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.egd-ontology-loop-used-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: 8px;
+  background: var(--egd-surface-elevated);
+}
+.egd-ontology-loop-used-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.egd-ontology-loop-used-title {
+  font: 600 11px/1.35 var(--egd-font);
+  color: var(--egd-on-surface-variant);
+  min-width: 0;
+}
+.egd-ontology-loop-used-items {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.egd-ontology-loop-used-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px 9px;
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: 999px;
+  background: var(--egd-surface);
+  color: var(--egd-on-surface);
+  font: 500 11px/1.35 var(--egd-font);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background-color 150ms cubic-bezier(.2, .8, .2, 1), border-color 150ms cubic-bezier(.2, .8, .2, 1);
+}
+.egd-ontology-loop-used-chip:hover {
+  background: var(--egd-hover);
+  border-color: var(--egd-outline);
+}
+.egd-ontology-loop-used-chip-active {
+  border-color: var(--egd-primary);
+  background: color-mix(in srgb, var(--egd-primary) 12%, var(--egd-surface));
+  color: var(--egd-primary-strong);
+  font-weight: 600;
+}
+.egd-ontology-loop-used-chip-static {
+  cursor: default;
+  color: var(--egd-on-surface-variant);
+}
 .egd-ontology-loop-talk-btn {
   appearance: none;
   padding: 4px 10px;
@@ -13218,6 +13286,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   background: color-mix(in srgb, var(--egd-danger) 8%, transparent);
 }
 .egd-ontology-loop-used-link:focus-visible,
+.egd-ontology-loop-used-chip:focus-visible,
 .egd-ontology-loop-talk-btn:focus-visible,
 .egd-ontology-loop-forbid-btn:focus-visible {
   outline: var(--egd-focus-outline);
@@ -13262,12 +13331,14 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 @media (prefers-reduced-motion: reduce) {
   .egd-ontology-loop-used-link,
+  .egd-ontology-loop-used-chip,
   .egd-ontology-loop-highlight,
   .egd-ontology-loop-talk-btn {
     transition: none;
   }
 }
 :root[data-egd-motion="reduce"] .egd-ontology-loop-used-link,
+:root[data-egd-motion="reduce"] .egd-ontology-loop-used-chip,
 :root[data-egd-motion="reduce"] .egd-ontology-loop-highlight,
 :root[data-egd-motion="reduce"] .egd-ontology-loop-talk-btn {
   transition: none;
@@ -21257,10 +21328,25 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 /* EGD-DESIGN-V9-RCPTONELINE-BEGIN */
 /* lane RCPTVALUE2: a receipt line that carries the recorded value stays one line; the end is cut with an ellipsis at the card edge. The full text is the line's
    title and stays in the DOM. The link is a sibling of the clipped words, so its canonical focus ring is never clipped. Lines without a value are untouched. */
+:root.egd-design-virtual .egd-codex-message-stack > .egd-codex-receipts[data-testid="chat-receipts"]:has(> [data-testid="chat-membrain-receipt"][data-receipt-value="true"]) {
+  align-self: stretch;
+  justify-self: stretch;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+:root.egd-design-virtual [data-testid="chat-membrain-receipt"][data-receipt-value="true"] {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
 :root.egd-design-virtual [data-testid="chat-membrain-receipt"][data-receipt-value="true"] > span {
   display: block;
   flex: 1 1 auto;
   min-width: 0;
+  max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
   overflow-wrap: normal;

@@ -8715,6 +8715,7 @@
     const placement = chatCard && !wasOpen.size ? recordWindowPlacement(chatCard) : null;
     const card = spawnOntologyMapCard(request.conceptId ? { selectedConceptId: request.conceptId } : {}, chatCard ? { ...(placement ? { placement } : {}), reveal: { opener: chatCard, kind: 'ontology' } } : null);
     try {
+      if (card && typeof ontologyFitCardWidthToViewport === 'function') ontologyFitCardWidthToViewport(card); // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
       if (card && wasOpen.has(card) && ontologyRecordLinks.module().recordCardShown(persistentEntityGeometry(card), safeViewportWorldRect()) === false) revealOpenCanvasCard(card, chatCard ? { opener: chatCard, kind: 'ontology' } : {});
     } catch { /* the window is in front either way */ }
     if (card?._ontologyState) {
@@ -8819,6 +8820,7 @@
     humanMapOn: () => state.codex?.ontologyHumanMapUi === true, // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
     factSplitOn: () => (typeof membrainFactSplitOn === 'function' ? membrainFactSplitOn() : false), // EGDESK_MEMBRAIN_FACT_SPLIT (default off)
     roomNameFor: conversationId => (typeof ontologyHumanRoomName === 'function' ? ontologyHumanRoomName(conversationId) : null), // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
+    fitCardToViewport: card => (typeof ontologyFitCardWidthToViewport === 'function' ? ontologyFitCardWidthToViewport(card) : false), // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
     worldLoopOn: () => (typeof ontologyWorldLoopOn === 'function' ? ontologyWorldLoopOn() : false), // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
     composeMemoryTalk: request => (typeof ontologyWorldLoopComposeTalk === 'function' ? ontologyWorldLoopComposeTalk(request) : false), // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
     sourceExists: (conversationId, answerId) => (typeof ontologyWorldLoopSourceExists === 'function' ? ontologyWorldLoopSourceExists(conversationId, answerId) : null), // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -14200,6 +14202,7 @@
   function moveCameraToMinimapNode(node) {
     // 크게 보는 중에 지도에서 다른 곳을 고르면 먼저 원래 크기로 되돌린 뒤 그곳으로 간다.
     if (state.cardFullscreen && state.cardFullscreen.cardId !== node?.id) exitCardFullscreen(null, { immediate: true }); // EGDESK_DESK_REVEAL_TRANSITION (default off)
+    if (typeof ontologyFitCardWidthToViewport === 'function') ontologyFitCardWidthToViewport(node); // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
     const rect = persistentEntityGeometry(node);
     const safe = safeViewportRect();
     const currentZoom = state.zoomTarget || state.zoom || 1;
@@ -16772,6 +16775,25 @@
     const title = typeof thread?.title === 'string' ? thread.title.trim() : '';
     return title || null;
   }
+  function ontologyFitCardWidthToViewport(card) {
+    try {
+      if (!card?.classList?.contains?.('egd-ontology-card')) return false;
+      const active = state.codex?.ontologyHumanMapUi === true
+        || card.dataset?.ontologyHumanMap === 'true'
+        || card.dataset?.ontologyMapV2 === 'true';
+      if (!active) return false;
+      if (typeof isCardFullscreen === 'function' && isCardFullscreen(card)) return false;
+      const mod = typeof ontologyMapV2Module === 'function' ? ontologyMapV2Module() : null;
+      if (!mod || typeof mod.fitOntologyCardWidth !== 'function') return false;
+      const rect = persistentEntityGeometry(card);
+      const safe = safeViewportRect();
+      const zoom = Math.max(0.001, state.zoomTarget || state.zoom || 1);
+      const nextWidth = mod.fitOntologyCardWidth(rect, safe, { zoom, minWidth: 680 });
+      if (!(nextWidth > 0) || !card.style) return false;
+      card.style.width = `${nextWidth}px`;
+      return true;
+    } catch { return false; }
+  }
   // EGD-DESIGN-V9-ONTOHUMANMAP-JS-END
   // EGD-DESIGN-V9-ONTOWORLDLOOP-JS-BEGIN (W7; flag EGDESK_ONTOLOGY_WORLD_LOOP, capability ontologyWorldLoop, default off):
   // Connects used-memory receipt lines under assistant answers to the W2 human memory card, checks whether
@@ -16926,27 +16948,29 @@
       if (!ontologyWorldLoopOn() || !receipt) return null;
       const factIds = Array.isArray(receipt.factIds) ? receipt.factIds.slice() : [];
       const snapshotIds = Array.isArray(receipt.snapshotIds) ? receipt.snapshotIds.slice() : [];
-      if (!factIds.length && !snapshotIds.length) return null;
+      const usedItems = Array.isArray(receipt.items) ? receipt.items.slice() : [];
+      if (!factIds.length && !snapshotIds.length && !usedItems.length) return null;
       const chatCard = recordChatCard(), wasOpen = new Set(document.querySelectorAll('.egd-ontology-card'));
       const placement = chatCard && !wasOpen.size ? recordWindowPlacement(chatCard) : null;
       const card = spawnOntologyMapCard({}, chatCard ? { ...(placement ? { placement } : {}), reveal: { opener: chatCard, kind: 'ontology' } } : null);
-      try {
-        if (card && wasOpen.has(card) && ontologyRecordLinks.module().recordCardShown(persistentEntityGeometry(card), safeViewportWorldRect()) === false) {
-          revealOpenCanvasCard(card, chatCard ? { opener: chatCard, kind: 'ontology' } : {});
-        }
-      } catch { /* window is in front either way */ }
       if (card?._ontologyState) {
         // not enumerable: saved Desk state never carries transient jump focus
         Object.defineProperty(card._ontologyState, 'pendingWorldLoopFocus', {
           enumerable: false,
           writable: true,
           configurable: true,
-          value: { factIds, snapshotIds, conversationId, answerId },
+          value: { factIds, snapshotIds, usedItems, conversationId, answerId },
         });
         if (receipt.primaryTarget?.conceptId) card._ontologyState.pendingConceptId = receipt.primaryTarget.conceptId;
         if (receipt.primaryTarget?.snapshotId) card._ontologyState.pendingSnapshotId = receipt.primaryTarget.snapshotId;
         card._ontologyRender?.();
       }
+      try {
+        if (card && typeof ontologyFitCardWidthToViewport === 'function') ontologyFitCardWidthToViewport(card);
+        if (card && wasOpen.has(card) && ontologyRecordLinks.module().recordCardShown(persistentEntityGeometry(card), safeViewportWorldRect()) === false) {
+          revealOpenCanvasCard(card, chatCard ? { opener: chatCard, kind: 'ontology' } : {});
+        }
+      } catch { /* window is in front either way */ }
       return card;
     } catch { return null; }
   }

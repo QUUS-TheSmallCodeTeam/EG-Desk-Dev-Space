@@ -1089,7 +1089,9 @@ export function buildHumanProvenance(evidence, { resolveRoomName = null, nowMs =
   const T = ONTOLOGY_HUMAN_MAP_TEXT;
   const ev = evidence && typeof evidence === 'object' ? evidence : {};
   const entries = Array.isArray(ev.logEntries) ? ev.logEntries : [];
-  const activeEntry = entries.find((e) => e && !e.reverted) || entries[0] || null;
+  const hasEntries = entries.length > 0;
+  const activeEntries = hasEntries ? entries.filter((e) => e && !e.reverted) : [];
+  const activeEntry = hasEntries ? (activeEntries[0] || null) : null;
   const latestAt = str(activeEntry?.at) || null;
   const whenLabel = formatHumanTime(latestAt, nowMs);
 
@@ -1101,16 +1103,34 @@ export function buildHumanProvenance(evidence, { resolveRoomName = null, nowMs =
     seenQuotes.add(clean);
     rawQuotes.push(clean);
   };
-  for (const span of Array.isArray(ev.quotes) ? ev.quotes : []) pushQuote(span?.quote);
-  if (!rawQuotes.length) {
-    for (const snip of Array.isArray(ev.messageSnippets) ? ev.messageSnippets : []) pushQuote(snip);
+  if (hasEntries) {
+    for (const entry of activeEntries) {
+      for (const span of Array.isArray(entry.evidence) ? entry.evidence : []) pushQuote(span?.quote);
+    }
+    if (!rawQuotes.length) {
+      for (const entry of activeEntries) pushQuote(entry.messageSnippet);
+    }
+  } else {
+    for (const span of Array.isArray(ev.quotes) ? ev.quotes : []) pushQuote(span?.quote);
+    if (!rawQuotes.length) {
+      for (const snip of Array.isArray(ev.messageSnippets) ? ev.messageSnippets : []) pushQuote(snip);
+    }
   }
   const quotes = rawQuotes.slice(0, 2);
 
-  const conversationId = str(ev.conversationId) || null;
-  const answerId = str(ev.answerId) || null;
-  const isSeed = Boolean(ev.isSeed && !conversationId && !quotes.length);
-  const roomLabel = isSeed ? '' : resolveHumanRoomLabel(ev.roomName, conversationId, resolveRoomName);
+  const conversationId = hasEntries
+    ? (str(activeEntries.find((e) => str(e.conversationId))?.conversationId) || null)
+    : (str(ev.conversationId) || null);
+  const answerId = hasEntries
+    ? (str(activeEntries.find((e) => str(e.answerId))?.answerId) || null)
+    : (str(ev.answerId) || null);
+  const rawRoomName = hasEntries
+    ? (str(activeEntries.find((e) => str(e.roomName))?.roomName) || null)
+    : ev.roomName;
+  const isSeed = hasEntries
+    ? (activeEntries.length === 0 || Boolean(ev.isSeed && !conversationId && !quotes.length))
+    : Boolean(ev.isSeed && !conversationId && !quotes.length);
+  const roomLabel = isSeed ? '' : resolveHumanRoomLabel(rawRoomName, conversationId, resolveRoomName);
   const originLine = isSeed
     ? T.seedOrigin
     : (T.sourceMeta(whenLabel, roomLabel) || T.unknownRoom);
@@ -1456,6 +1476,23 @@ export function buildOntologyHumanModel(graph, {
     itemsByKey,
     isEmpty: !focusedTopic,
   };
+}
+
+/**
+ * fitOntologyCardWidth(rect, safe, { zoom = 1, minWidth = 680 }) -> clamped world width or null.
+ * Shrinks an oversized ontology card to fit inside the visible safe viewport width so right-side
+ * controls (debug toggle, provenance close button, evidence pane) are not clipped at 1280x720.
+ */
+export function fitOntologyCardWidth(rect, safe, { zoom = 1, minWidth = 680 } = {}) {
+  const width = Number(rect?.width);
+  const safeWidth = Number.isFinite(safe?.width)
+    ? Number(safe.width)
+    : (Number.isFinite(safe?.right) && Number.isFinite(safe?.left) ? Number(safe.right) - Number(safe.left) : NaN);
+  const scale = Number(zoom);
+  const floor = Number.isFinite(minWidth) && minWidth > 0 ? Math.round(minWidth) : 680;
+  if (!(width > 0) || !(safeWidth > 0) || !(scale > 0)) return null;
+  const maxWorldWidth = Math.max(floor, Math.floor(safeWidth / scale));
+  return width > maxWorldWidth ? maxWorldWidth : null;
 }
 // EGDESK_ONTOLOGY_HUMAN_MAP-END
 
@@ -2082,42 +2119,129 @@ export function buildMemoryTalkPrompt({ action = 'correct', topicLabel = '', tit
   return { action: normalizedAction, promptText };
 }
 
-function findSubjectAndItemsForUsedMemory(world, { pendingFactIds = null, pendingSnapshotIds = null } = {}) {
+function findSubjectAndItemsForUsedMemory(world, {
+  pendingFactIds = null,
+  pendingSnapshotIds = null,
+  pendingUsedItems = null,
+  prohibitedIds = null,
+  rawNodesById = null,
+  factSplitOn = false,
+} = {}) {
   const factIdList = (Array.isArray(pendingFactIds) ? pendingFactIds : []).map(str).filter(Boolean);
   const snapIdList = (Array.isArray(pendingSnapshotIds) ? pendingSnapshotIds : []).map(str).filter(Boolean);
+  const rawItems = Array.isArray(pendingUsedItems) ? pendingUsedItems : [];
   let subjectId = null;
   let primaryItemKey = null;
   const highlightedKeys = [];
+  const usedMemories = [];
+  const seenMemoryKeys = new Set();
+
+  const subjLabelOf = (subj) => sanitizeHumanLabel(subj?.label, '');
   const pushKey = (sid, key) => {
     if (!subjectId && sid) subjectId = sid;
     if (key && !highlightedKeys.includes(key)) highlightedKeys.push(key);
     if (!primaryItemKey && key) primaryItemKey = key;
   };
-  for (const fid of factIdList) {
+  const pushMemory = ({ id, label, sid = null, sLabel = '', itemKey = null }) => {
+    const cleanLabel = clipWorldLoopText(sanitizeHumanLabel(label, ''), 60);
+    if (!cleanLabel) return;
+    const dedup = itemKey || (id ? `id:${id}` : `label:${cleanLabel}`);
+    if (seenMemoryKeys.has(dedup)) return;
+    seenMemoryKeys.add(dedup);
+    usedMemories.push({
+      id: str(id) || dedup,
+      label: cleanLabel,
+      subjectId: sid || null,
+      subjectLabel: sLabel || '',
+      itemKey: itemKey || null,
+      selectable: Boolean(sid && itemKey),
+    });
+  };
+  const resolveFactId = (fid, fallbackTitle = '') => {
+    if (!fid || (prohibitedIds && isBlockedMemoryId(prohibitedIds, fid))) return false;
+    let matched = false;
     for (const subj of world.subjects) {
+      const sLabel = subjLabelOf(subj);
       const hitFact = subj.facts.find((f) => f.id === fid || f.partId === fid);
-      if (hitFact) { pushKey(subj.id, hitFact.itemKey); continue; }
+      if (hitFact) {
+        pushKey(subj.id, hitFact.itemKey);
+        pushMemory({ id: fid, label: formatHumanFactTitle(hitFact, { factSplit: factSplitOn }) || fallbackTitle, sid: subj.id, sLabel, itemKey: hitFact.itemKey });
+        matched = true;
+        continue;
+      }
       const hitThought = subj.thoughts.find((t) => t.id === fid);
-      if (hitThought) { pushKey(subj.id, hitThought.itemKey); continue; }
+      if (hitThought) {
+        pushKey(subj.id, hitThought.itemKey);
+        pushMemory({ id: fid, label: hitThought.title || hitThought.label || fallbackTitle, sid: subj.id, sLabel, itemKey: hitThought.itemKey });
+        matched = true;
+        continue;
+      }
       const hitSource = subj.sourceStatements.find((s) => s.id === fid);
-      if (hitSource) { pushKey(subj.id, hitSource.itemKey); continue; }
+      if (hitSource) {
+        pushKey(subj.id, hitSource.itemKey);
+        pushMemory({ id: fid, label: hitSource.title || hitSource.label || fallbackTitle, sid: subj.id, sLabel, itemKey: hitSource.itemKey });
+        matched = true;
+        continue;
+      }
       for (const snap of subj.snapshots) {
         const part = snap.parts.all.find((p) => p.conceptId === fid || p.id === fid);
-        if (part) pushKey(subj.id, part.itemKey);
+        if (part) {
+          pushKey(subj.id, part.itemKey);
+          pushMemory({ id: fid, label: part.label || fallbackTitle, sid: subj.id, sLabel, itemKey: part.itemKey });
+          matched = true;
+        }
       }
       for (const part of [...subj.parts.physical, ...subj.parts.virtual]) {
-        if (part.conceptId === fid || part.id === fid) pushKey(subj.id, part.itemKey);
+        if (part.conceptId === fid || part.id === fid) {
+          pushKey(subj.id, part.itemKey);
+          pushMemory({ id: fid, label: part.label || fallbackTitle, sid: subj.id, sLabel, itemKey: part.itemKey });
+          matched = true;
+        }
       }
-      if (subj.id === fid) pushKey(subj.id, subj.itemKey);
+      if (subj.id === fid) {
+        const firstKey = subj.snapshots[0]?.itemKey || subj.facts[0]?.itemKey || subj.itemKey;
+        pushKey(subj.id, subj.itemKey);
+        pushMemory({ id: fid, label: sLabel || fallbackTitle, sid: subj.id, sLabel, itemKey: firstKey });
+        matched = true;
+      }
     }
-  }
-  for (const sid of snapIdList) {
+    if (!matched) {
+      const rawNode = rawNodesById?.get?.(fid) || null;
+      const candidate = fallbackTitle || rawNode?.displayFact || rawNode?.label || '';
+      if (candidate && !isInternalOntologyMetaId(fid) && !isInternalMemoryTypeLabel(candidate, rawNode)) {
+        pushMemory({ id: fid, label: candidate });
+      }
+    }
+    return matched;
+  };
+  const resolveSnapshotId = (sid, fallbackTitle = '') => {
+    if (!sid || (prohibitedIds && isBlockedMemoryId(prohibitedIds, sid))) return false;
+    let matched = false;
     for (const subj of world.subjects) {
+      const sLabel = subjLabelOf(subj);
       const hitSnap = subj.snapshots.find((s) => s.snapshotId === sid || s.id === sid);
-      if (hitSnap) pushKey(subj.id, hitSnap.itemKey);
+      if (hitSnap) {
+        pushKey(subj.id, hitSnap.itemKey);
+        pushMemory({ id: sid, label: hitSnap.label || fallbackTitle || sLabel, sid: subj.id, sLabel, itemKey: hitSnap.itemKey });
+        matched = true;
+      }
     }
+    if (!matched && fallbackTitle) pushMemory({ id: sid, label: fallbackTitle });
+    return matched;
+  };
+
+  for (const item of rawItems) {
+    if (!item || typeof item !== 'object' || isProhibitedMemoryNode(item)) continue;
+    const itemSid = str(item.snapshotId);
+    const itemFid = str(item.nodeId || item.factId);
+    const itemTitle = str(item.title);
+    if (itemSid) resolveSnapshotId(itemSid, itemTitle);
+    else if (itemFid) resolveFactId(itemFid, itemTitle);
+    else if (itemTitle && !item.isInternalMeta) pushMemory({ id: str(item.id), label: itemTitle });
   }
-  return { subjectId, itemKey: primaryItemKey, highlightedKeys };
+  for (const fid of factIdList) resolveFactId(fid);
+  for (const sid of snapIdList) resolveSnapshotId(sid);
+  return { subjectId, itemKey: primaryItemKey, highlightedKeys, usedMemories };
 }
 
 function buildFactChainMeta(facts) {
@@ -2170,6 +2294,7 @@ export function buildOntologyWorldLoopModel(graph, {
   pendingChangeId = null,
   pendingFactIds = null,
   pendingSnapshotIds = null,
+  pendingUsedItems = null,
   resolveRoomName = null,
   sourceExists = null,
   nowMs = Date.now(),
@@ -2186,7 +2311,7 @@ export function buildOntologyWorldLoopModel(graph, {
   const rawNodesById = new Map((Array.isArray(safeGraph?.nodes) ? safeGraph.nodes : []).map((n) => [n.id, n]));
   const rawLogsByNode = new Map();
   for (const entry of Array.isArray(safeGraph?.membrainLog) ? safeGraph.membrainLog : []) {
-    if (!entry || typeof entry !== 'object') continue;
+    if (!entry || typeof entry !== 'object' || entry.revertedAt) continue;
     for (const item of Array.isArray(entry.added) ? entry.added : []) {
       const key = str(item?.key) || str(item?.record?.id);
       if (key) pushMapList(rawLogsByNode, key, entry);
@@ -2200,7 +2325,14 @@ export function buildOntologyWorldLoopModel(graph, {
   }
 
   const world = buildOntologyWorldModel(safeGraph, { roomId: 'all', subjectId: null, ...(factSplit !== undefined ? { factSplit: factSplitOn } : {}) });
-  const usedHit = findSubjectAndItemsForUsedMemory(world, { pendingFactIds, pendingSnapshotIds });
+  const usedHit = findSubjectAndItemsForUsedMemory(world, {
+    pendingFactIds,
+    pendingSnapshotIds,
+    pendingUsedItems,
+    prohibitedIds: prohibited.ids,
+    rawNodesById,
+    factSplitOn,
+  });
   const effectiveSubjectId = usedHit.subjectId || subjectId;
   const effectiveSelectedKey = usedHit.itemKey || selectedKey;
 
@@ -2490,6 +2622,7 @@ export function buildOntologyWorldLoopModel(graph, {
     ...base,
     worldLoop: true,
     highlightedKeys: [...highlightedSet],
+    usedMemories: usedHit.usedMemories,
     prohibitedCount: prohibited.entries.length,
     prohibitedItems: prohibited.entries,
     selectedProvenance: base.selectedKey ? (base.itemsByKey.get(base.selectedKey) || null) : null,
