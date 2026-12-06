@@ -43,7 +43,179 @@ const doneToday = (s) =>
   /오늘|today/i.test(s) &&
   /늘린|늘렸|올렸|교체했|설치했|upgraded|increased|installed|replaced/i.test(s) &&
   !/[?？]|예정|계획|할까|않았|did not|if /i.test(s)
-export function dreamSlice(graph, window, profile, { factSplit = false } = {}) {
+const DREAM_CANDIDATE_MAX = 64
+const DREAM_CANDIDATE_TITLE_MAX = 80
+const DREAM_CANDIDATE_ITEM_MAX = 40
+const DREAM_CANDIDATE_PARTS_MAX = 12
+const DREAM_CANDIDATE_ALIASES_MAX = 6
+const DREAM_CHILD_TYPES = new Set([
+  'fact',
+  'plan_progress',
+  'person_state',
+  'present_intent',
+  'future_option',
+  'world_correction',
+  'goal',
+  'working_rule',
+  'open_question',
+  'hypothesis',
+  'schedule',
+  'event',
+  'source_statement',
+  'agent_note',
+])
+const shortText = (v, max = DREAM_CANDIDATE_TITLE_MAX) => {
+  if (typeof v !== 'string') return ''
+  const clean = v.replace(/\s+/g, ' ').trim()
+  return clean.length > max ? clean.slice(0, max) : clean
+}
+const isSelfDescriptionNode = (n) =>
+  n?.synthetic === true ||
+  n?.layer === 'ontology' ||
+  n?.layer === 'projection' ||
+  (typeof n?.layer === 'string' && n.layer.length > 0 && n.type === n.layer)
+
+// Host-only permission-filtered candidate catalog (short titles and structure only; never bodies, fact values, or other Agents' private records).
+export function dreamCandidates(graph, profile, { maxCandidates = DREAM_CANDIDATE_MAX } = {}) {
+  const rawNodes = Array.isArray(graph?.nodes) ? graph.nodes : []
+  const nodes = rawNodes.filter((n) => n && typeof n.id === 'string' && n.id.trim() && nodeVisibleTo(n, profile))
+  const visibleById = new Map(nodes.map((n) => [n.id, n]))
+  const rawSnapshots = Array.isArray(graph?.snapshots) ? graph.snapshots : []
+  const visibleSnapshots = rawSnapshots.filter((s) => s && typeof s.id === 'string' && visibleById.has(s.id))
+  const rawEdges = Array.isArray(graph?.edges) ? graph.edges : []
+  const limit = Number.isInteger(maxCandidates) && maxCandidates > 0 ? Math.min(maxCandidates, 400) : DREAM_CANDIDATE_MAX
+  const out = []
+  const coveredNodeIds = new Set()
+  const coveredSubjectIds = new Set()
+  const snapsBySubject = new Map()
+  for (const s of visibleSnapshots) {
+    if (!snapsBySubject.has(s.subjectId)) snapsBySubject.set(s.subjectId, [])
+    snapsBySubject.get(s.subjectId).push(s)
+  }
+  for (const [subjectId, snaps] of snapsBySubject) {
+    if (out.length >= limit) break
+    const primary = snaps.find((s) => s.timeSlice === 'present') ?? snaps[0]
+    const rootOcc = primary.occurrences?.find((o) => o.refId === primary.rootRef)
+    const rootNode = rootOcc ? visibleById.get(rootOcc.conceptId) : null
+    const docNode = visibleById.get(primary.id)
+    const title = shortText(rootOcc?.label || rootNode?.label || docNode?.label || subjectId)
+    if (!title) continue
+    const aliases = []
+    for (const a of rootNode?.aliases ?? []) {
+      const clean = shortText(a, DREAM_CANDIDATE_ITEM_MAX)
+      if (clean && clean !== title && !aliases.includes(clean)) aliases.push(clean)
+      if (aliases.length >= DREAM_CANDIDATE_ALIASES_MAX) break
+    }
+    const slices = []
+    const parts = []
+    for (const s of snaps) {
+      coveredNodeIds.add(s.id)
+      const sliceTag = shortText([s.timeSlice, s.status].filter(Boolean).join('/'), DREAM_CANDIDATE_ITEM_MAX)
+      if (sliceTag && !slices.includes(sliceTag)) slices.push(sliceTag)
+      for (const o of s.occurrences ?? []) {
+        if (typeof o?.conceptId === 'string') coveredNodeIds.add(o.conceptId)
+        if (o?.refId === s.rootRef) continue
+        const partLabel = shortText(o?.label || visibleById.get(o?.conceptId)?.label || '', DREAM_CANDIDATE_ITEM_MAX)
+        if (partLabel && partLabel !== title && !parts.includes(partLabel) && parts.length < DREAM_CANDIDATE_PARTS_MAX)
+          parts.push(partLabel)
+      }
+    }
+    coveredSubjectIds.add(subjectId)
+    out.push({
+      id: primary.id,
+      kind: 'subject',
+      title,
+      ...(aliases.length ? { aliases } : {}),
+      ...(slices.length ? { slices } : {}),
+      ...(parts.length ? { parts } : {}),
+    })
+  }
+  const worldPartsBySubject = new Map()
+  const coveredWorldPartIds = new Set()
+  for (const e of rawEdges) {
+    if (e?.relation !== 'includes-part') continue
+    const factNode = visibleById.get(e.source)
+    const partNode = visibleById.get(e.target)
+    if (!factNode || !partNode || partNode.type !== 'world_part') continue
+    const ownerId = typeof factNode.subjectId === 'string' ? factNode.subjectId : factNode.about
+    if (!ownerId || !visibleById.has(ownerId)) continue
+    if (!worldPartsBySubject.has(ownerId)) worldPartsBySubject.set(ownerId, [])
+    const partLabel = shortText(partNode.label, DREAM_CANDIDATE_ITEM_MAX)
+    if (partLabel && !worldPartsBySubject.get(ownerId).includes(partLabel)) {
+      worldPartsBySubject.get(ownerId).push(partLabel)
+    }
+    coveredWorldPartIds.add(partNode.id)
+  }
+  const primaryNodeIds = new Set(out.map((c) => c.id))
+  for (const n of nodes) {
+    if (out.length >= limit) break
+    if (coveredNodeIds.has(n.id) || coveredWorldPartIds.has(n.id) || isSelfDescriptionNode(n) || n.type === 'place')
+      continue
+    if (DREAM_CHILD_TYPES.has(n.type)) continue
+    if (n.type === 'ConceptSense') {
+      const title = shortText(n.term || n.label)
+      if (!title) continue
+      const boundary = shortText(n.boundary, 60)
+      out.push({ id: n.id, kind: 'term_sense', title, ...(boundary ? { boundary } : {}) })
+      primaryNodeIds.add(n.id)
+      continue
+    }
+    if (n.type === 'DocumentCarrier' || n.type === 'document_claim') {
+      const title = shortText(n.carrier || n.label)
+      if (!title) continue
+      const locator = shortText(n.locator, 60)
+      out.push({ id: n.id, kind: 'document', title, ...(locator ? { locator } : {}) })
+      primaryNodeIds.add(n.id)
+      continue
+    }
+    const title = shortText(n.label || n.topic || '')
+    if (!title) continue
+    const aliases = []
+    for (const a of n.aliases ?? []) {
+      const clean = shortText(a, DREAM_CANDIDATE_ITEM_MAX)
+      if (clean && clean !== title && !aliases.includes(clean)) aliases.push(clean)
+      if (aliases.length >= DREAM_CANDIDATE_ALIASES_MAX) break
+    }
+    const parts = (worldPartsBySubject.get(n.id) ?? []).slice(0, DREAM_CANDIDATE_PARTS_MAX)
+    out.push({
+      id: n.id,
+      kind: shortText(n.type || 'concept', DREAM_CANDIDATE_ITEM_MAX) || 'concept',
+      title,
+      ...(aliases.length ? { aliases } : {}),
+      ...(parts.length ? { parts } : {}),
+    })
+    primaryNodeIds.add(n.id)
+  }
+  for (const n of nodes) {
+    if (out.length >= limit) break
+    if (coveredNodeIds.has(n.id) || isSelfDescriptionNode(n) || !DREAM_CHILD_TYPES.has(n.type)) continue
+    if (
+      (typeof n.subjectId === 'string' && (coveredSubjectIds.has(n.subjectId) || primaryNodeIds.has(n.subjectId))) ||
+      (typeof n.about === 'string' && (coveredSubjectIds.has(n.about) || primaryNodeIds.has(n.about) || coveredNodeIds.has(n.about)))
+    )
+      continue
+    const title = shortText(n.topic || n.label || '')
+    if (!title) continue
+    out.push({ id: n.id, kind: shortText(n.type, DREAM_CANDIDATE_ITEM_MAX) || 'record', title })
+  }
+  return out
+}
+
+export function dreamGraphDigest(graph, profile) {
+  const nodes = (Array.isArray(graph?.nodes) ? graph.nodes : []).filter(
+    (n) => n && typeof n.id === 'string' && nodeVisibleTo(n, profile),
+  )
+  const visibleIds = new Set(nodes.map((n) => n.id))
+  const snapshots = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).filter(
+    (s) => s && typeof s.id === 'string' && visibleIds.has(s.id),
+  )
+  const edges = (Array.isArray(graph?.edges) ? graph.edges : []).filter(
+    (e) => e && visibleIds.has(e.source) && visibleIds.has(e.target),
+  )
+  return createHash('sha256').update(JSON.stringify({ nodes, snapshots, edges })).digest('hex')
+}
+
+export function dreamSlice(graph, window, profile, { factSplit = false, selectedIds = null } = {}) {
   const nodes = graph.nodes.filter((n) => nodeVisibleTo(n, profile)),
     words = norm(window.map((t) => t.text + ' ' + (t.answer ?? '')).join(' '))
   const ids = new Set(
@@ -58,6 +230,25 @@ export function dreamSlice(graph, window, profile, { factSplit = false } = {}) {
       )
       .map((n) => n.id),
   )
+  const hasSelected = selectedIds != null
+  const visibleIds = hasSelected ? new Set(nodes.map((n) => n.id)) : null
+  if (hasSelected) {
+    const visibleSnaps = graph.snapshots.filter((s) => visibleIds.has(s.id))
+    const snapBySnapId = new Map(visibleSnaps.map((s) => [s.snapshotId, s]))
+    const snapsBySubject = new Map()
+    for (const s of visibleSnaps) {
+      if (!snapsBySubject.has(s.subjectId)) snapsBySubject.set(s.subjectId, [])
+      snapsBySubject.get(s.subjectId).push(s)
+    }
+    for (const rawId of selectedIds) {
+      if (typeof rawId !== 'string' || !rawId) continue
+      if (visibleIds.has(rawId)) ids.add(rawId)
+      else if (snapBySnapId.has(rawId)) ids.add(snapBySnapId.get(rawId).id)
+      else if (snapsBySubject.has(rawId)) {
+        for (const s of snapsBySubject.get(rawId)) ids.add(s.id)
+      }
+    }
+  }
   const snapshots = graph.snapshots.filter(
     (s) =>
       nodes.some((n) => n.id === s.id) &&
@@ -74,9 +265,29 @@ export function dreamSlice(graph, window, profile, { factSplit = false } = {}) {
     if (
       subjects.has(n.subjectId) ||
       ids.has(n.about) ||
+      (hasSelected && typeof n.subjectId === 'string' && ids.has(n.subjectId)) ||
       [n.term, n.boundary, n.carrier, n.concept].some((l) => typeof l === 'string' && l && words.includes(norm(l)))
     )
       ids.add(n.id)
+  if (hasSelected && Array.isArray(graph.edges)) {
+    let added = false
+    for (const e of graph.edges) {
+      if (
+        ['includes-part', 'states', 'in-boundary'].includes(e?.relation) &&
+        ids.has(e.source) &&
+        visibleIds.has(e.target) &&
+        !ids.has(e.target)
+      ) {
+        ids.add(e.target)
+        added = true
+      }
+    }
+    if (added) {
+      for (const n of nodes) {
+        if (ids.has(n.about) || (typeof n.subjectId === 'string' && ids.has(n.subjectId))) ids.add(n.id)
+      }
+    }
+  }
   return {
     snapshots: all.map(({ snapshotId, subjectId, timeSlice, status, rootRef, occurrences }) => ({
       snapshotId,
