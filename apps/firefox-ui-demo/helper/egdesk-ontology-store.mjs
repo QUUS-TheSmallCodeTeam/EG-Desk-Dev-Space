@@ -618,6 +618,11 @@ export class OntologyStore {
       const graph = this.readGraph();
       if (!graph || !this.#archiveRow() || !this.integrity().ok) invalid('Unavailable ontology');
       if (expected && JSON.stringify(expected) !== JSON.stringify(graph)) invalid('stale_graph');
+      for (const { record } of entry.added ?? []) if (record?.type === 'fact') {
+        const reserved = new Set();
+        forbidFactWrite(graph, record.scope?.agentProfileId, record.about, [record.value, record.displayFact, record.body], reserved);
+        if (reserved.has(record.id)) fail('MEMORY_PROHIBITED', 'prohibited', 409);
+      }
       this.#writeChanges(graph, entry.changes, 'after', entry); this.#db.exec('COMMIT'); return { changeId: entry.changeId };
     } catch (e) { this.#db.exec('ROLLBACK'); throw e; }
   }
