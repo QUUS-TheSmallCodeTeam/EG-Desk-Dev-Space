@@ -46,7 +46,7 @@ import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs'
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir()
 const BASE_COMMIT = '1c71cc5d8ef23b52d690443e2466c120d4b6ceaf'
-const CANDIDATE_COMMIT = process.env.EGDESK_O19_COMMIT || '0000000000000000000000000000000000000000'
+const CANDIDATE_COMMIT = process.env.EGDESK_O19_COMMIT || 'ba762033b3335a441b9688e573ecc02c1b9528d5'
 const REF_ONE = 'ontology:one'
 
 function isGuardError(error) {
