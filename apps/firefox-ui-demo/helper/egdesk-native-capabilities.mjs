@@ -1,9 +1,9 @@
 import { NATIVE_COMPACT_TOKENS } from './egdesk-host-compaction.mjs'
 import { accessSync, constants, realpathSync, statSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import { fingerprintNativeExecutable, probeGeneratedNativeSchema, probeThreadDeleteSchema, probeTurnSteerSchema } from './codex-native-schema-probe.mjs'
+import { cleanupActiveAsyncProbeDirsSync, fingerprintNativeExecutable, fingerprintNativeExecutableAsync, probeGeneratedNativeSchema, probeGeneratedNativeSchemaAsync, probeOptionalNativeSchemasAsync, probeThreadDeleteSchema, probeThreadDeleteSchemaAsync, probeTurnSteerSchema, probeTurnSteerSchemaAsync } from './codex-native-schema-probe.mjs'
 
 // These exact versions were checked against their generated experimental
 // schemas and the public App Server contract. Each selected binary must still
@@ -275,3 +275,159 @@ export function createNativeCapabilityCache({ inspect = inspectNativeCapabilitie
     return caps
   }
 }
+
+// EGDESK_PERF_ASYNC_STARTUP_PROBE-BEGIN
+const activeAsyncProbeChildren = new Set()
+
+function terminateAsyncProbeChild(child, sig = 'SIGKILL') {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return
+  try { child.kill(sig) } catch {}
+  if (Number.isInteger(child.pid) && child.pid > 0) {
+    try { process.kill(child.pid, sig) } catch {}
+  }
+}
+
+export function cleanupActiveAsyncProbesSync() {
+  for (const child of [...activeAsyncProbeChildren]) {
+    activeAsyncProbeChildren.delete(child)
+    terminateAsyncProbeChild(child, 'SIGKILL')
+  }
+  cleanupActiveAsyncProbeDirsSync()
+}
+
+function failClosedCapabilities(executable) {
+  return {
+    executable, version: null, schemaVersion: NATIVE_SCHEMA_VERSION,
+    versionStatus: null,
+    schemaMatch: false, experimentalApi: true,
+    dynamicTools: false, readerReadOnly: false, qaReadOnly: false,
+    boardPeerContract: null,
+    threadDelete: false,
+    steerContract: null,
+    binaryFingerprint: null,
+    schemaFingerprint: null,
+    contractFingerprint: null,
+  }
+}
+
+function runCommandAsync(executable, args, { env, cwd, encoding = 'utf8', timeout = 5000, maxBuffer = 4096, signal } = {}) {
+  if (signal?.aborted) {
+    return Promise.resolve({ status: null, stdout: '', stderr: '', error: Object.assign(new Error('Native probe aborted'), { code: 'ABORT_ERR' }), aborted: true })
+  }
+  return new Promise((resolve, reject) => {
+    let child
+    let onAbort = null
+    const cleanupChild = () => {
+      if (child) activeAsyncProbeChildren.delete(child)
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort)
+        onAbort = null
+      }
+    }
+    try {
+      child = execFile(executable, args, {
+        env, cwd, encoding, timeout, maxBuffer, shell: false, windowsHide: true,
+        ...(signal ? { signal, killSignal: 'SIGKILL' } : {}),
+      }, (error, stdout, stderr) => {
+        cleanupChild()
+        if (error) {
+          if (error?.code === 'EGUARD' || String(error?.message || '').includes('EGUARD')) {
+            reject(error)
+            return
+          }
+          resolve({ status: typeof error.code === 'number' ? error.code : null, stdout: stdout ?? '', stderr: stderr ?? '', error })
+          return
+        }
+        resolve({ status: 0, stdout: stdout ?? '', stderr: stderr ?? '', error: null })
+      })
+    } catch (error) {
+      cleanupChild()
+      if (error?.code === 'EGUARD' || String(error?.message || '').includes('EGUARD')) {
+        reject(error)
+        return
+      }
+      resolve({ status: null, stdout: '', stderr: '', error })
+      return
+    }
+    if (child) {
+      activeAsyncProbeChildren.add(child)
+      child.once('exit', () => activeAsyncProbeChildren.delete(child))
+      child.once('close', () => activeAsyncProbeChildren.delete(child))
+      if (signal) {
+        onAbort = () => terminateAsyncProbeChild(child, 'SIGKILL')
+        if (signal.aborted) {
+          onAbort()
+        } else {
+          signal.addEventListener('abort', onAbort, { once: true })
+        }
+      }
+      try { child.stdin?.end() } catch {}
+    }
+  })
+}
+
+export async function inspectNativeCapabilitiesAsync({ executable, env = process.env, cwd = process.cwd(), run = runCommandAsync, probe = probeGeneratedNativeSchemaAsync, fingerprint = fingerprintNativeExecutableAsync, deleteProbe, steerProbe, optionalProbe = probeOptionalNativeSchemasAsync, signal }) {
+  if (signal?.aborted) return failClosedCapabilities(executable)
+  const result = await run(executable, ['--version'], { env, cwd, encoding: 'utf8', timeout: 5000, maxBuffer: 4096, stdio: ['ignore', 'pipe', 'pipe'], ...(signal ? { signal } : {}) })
+  if (signal?.aborted) return failClosedCapabilities(executable)
+  const version = result?.status === 0 ? String(result.stdout || '').trim().match(/^codex-cli (\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$/)?.[1] || null : null
+  const runFingerprint = () => (signal ? fingerprint(executable, { signal }) : fingerprint(executable))
+  let proof = null, binaryFingerprint = null
+  if (CONTEXT_CONTRACT_VERSIONS.has(version)) {
+    try {
+      proof = await probe({ executable, env, cwd, run, ...(signal ? { signal } : {}) })
+      if (signal?.aborted) return failClosedCapabilities(executable)
+      if (proof?.contextContract && /^[a-f0-9]{64}$/.test(proof.schemaFingerprint || '')) binaryFingerprint = await runFingerprint()
+    } catch { proof = null; binaryFingerprint = null }
+  }
+  if (signal?.aborted) return failClosedCapabilities(executable)
+  let sharedOptional = null
+  const customOptionalProbes = deleteProbe !== undefined || steerProbe !== undefined
+  if (!proof && version && !customOptionalProbes) {
+    try { sharedOptional = await optionalProbe({ executable, env, cwd, run, ...(signal ? { signal } : {}) }) } catch { sharedOptional = null }
+  }
+  if (signal?.aborted) return failClosedCapabilities(executable)
+  let deleteFingerprint = null, deleteBinary = binaryFingerprint
+  try {
+    deleteFingerprint = proof
+      ? proof.threadDeleteSchemaFingerprint ?? null
+      : version
+        ? (customOptionalProbes ? await (deleteProbe ?? probeThreadDeleteSchemaAsync)({ executable, env, cwd, run, ...(signal ? { signal } : {}) }) : sharedOptional?.threadDeleteSchemaFingerprint ?? null)
+        : null
+    if (signal?.aborted) return failClosedCapabilities(executable)
+    if (/^[a-f0-9]{64}$/.test(deleteFingerprint || '') && !deleteBinary) deleteBinary = await runFingerprint()
+  } catch { deleteFingerprint = null }
+  if (signal?.aborted) return failClosedCapabilities(executable)
+  const threadDelete = /^[a-f0-9]{64}$/.test(deleteFingerprint || '') && /^[a-f0-9]{64}$/.test(deleteBinary || '')
+  let steerFingerprint = null, steerBinary = deleteBinary || binaryFingerprint
+  try {
+    steerFingerprint = proof
+      ? proof.turnSteerSchemaFingerprint ?? null
+      : version
+        ? (customOptionalProbes ? await (steerProbe ?? probeTurnSteerSchemaAsync)({ executable, env, cwd, run, ...(signal ? { signal } : {}) }) : sharedOptional?.turnSteerSchemaFingerprint ?? null)
+        : null
+    if (signal?.aborted) return failClosedCapabilities(executable)
+    if (/^[a-f0-9]{64}$/.test(steerFingerprint || '') && !steerBinary) steerBinary = await runFingerprint()
+  } catch { steerFingerprint = null }
+  if (signal?.aborted) return failClosedCapabilities(executable)
+  const steerContract = /^[a-f0-9]{64}$/.test(steerFingerprint || '') && /^[a-f0-9]{64}$/.test(steerBinary || '')
+    ? createHash('sha256').update(`steer\0${version}\0${steerBinary}\0${steerFingerprint}`).digest('hex') : null
+  const contextContract = CONTEXT_CONTRACT_VERSIONS.has(version) && proof?.contextContract === true && /^[a-f0-9]{64}$/.test(binaryFingerprint || '')
+  const qaContract = contextContract && QA_POLICY_CONTRACT_VERSIONS.has(version) && proof.qaContract === true
+  const contractFingerprint = contextContract ? createHash('sha256').update(`${version}\0${binaryFingerprint}\0${proof.schemaFingerprint}`).digest('hex') : null
+  return {
+    executable, version, schemaVersion: NATIVE_SCHEMA_VERSION,
+    versionStatus: engineVersionStatus(version, CODEX_CHAT_VERSION_POLICY),
+    schemaMatch: contextContract, experimentalApi: true,
+    dynamicTools: contextContract, readerReadOnly: contextContract,
+    qaReadOnly: qaContract,
+    boardPeerContract: contextContract && version === '0.162.1' && /^[a-f0-9]{64}$/.test(proof?.boardPeerSchemaFingerprint || '')
+      ? createHash('sha256').update(contractFingerprint + '\0' + proof.boardPeerSchemaFingerprint).digest('hex') : null,
+    threadDelete,
+    steerContract,
+    binaryFingerprint: contextContract ? binaryFingerprint : null,
+    schemaFingerprint: contextContract ? proof.schemaFingerprint : null,
+    contractFingerprint,
+  }
+}
+// EGDESK_PERF_ASYNC_STARTUP_PROBE-END
