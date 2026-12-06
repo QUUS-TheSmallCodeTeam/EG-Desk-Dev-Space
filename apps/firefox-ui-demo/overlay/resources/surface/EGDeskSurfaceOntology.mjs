@@ -1123,8 +1123,13 @@ export function createOntologyZone(deps) {
             humanRerender();
           },
         }, H.debugToggle);
+        const hasTopics = topicTabNodes.length > 0;
         const topicBar = el('div', { class: 'egd-ontology-human-bar', data: { testid: 'ontology-human-bar' } },
-          el('div', { class: 'egd-ontology-human-topics', role: 'tablist', 'aria-label': H.topicsAriaLabel, data: { testid: 'ontology-human-topics' } },
+          el('div', {
+            class: 'egd-ontology-human-topics',
+            ...(hasTopics ? { role: 'tablist', 'aria-label': H.topicsAriaLabel } : {}),
+            data: { testid: 'ontology-human-topics' },
+          },
             ...topicTabNodes,
           ),
           debugToggleBtn,
@@ -1205,8 +1210,7 @@ export function createOntologyZone(deps) {
         }
         const humanMain = el('div', {
           id: humanPanelId,
-          role: 'tabpanel',
-          ...(activeTabId ? { 'aria-labelledby': activeTabId } : {}),
+          ...(hasTopics ? { role: 'tabpanel', ...(activeTabId ? { 'aria-labelledby': activeTabId } : {}) } : {}),
           class: 'egd-ontology-human-main',
           data: { testid: 'ontology-human-main' },
         }, ...mainChildren);

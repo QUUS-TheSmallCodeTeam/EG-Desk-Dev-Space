@@ -16935,7 +16935,6 @@
       linkSpan.addEventListener('keydown', ev => { if (ev?.key === 'Enter' || ev?.key === ' ') open(ev); });
       const line = el('div', {
         class: 'egd-codex-run-status egd-ontology-loop-used-row',
-        role: 'status',
         data: { testid: receipt.testid, answerId: message.answerId, state: 'used', count: String(receipt.items.length) },
       }, linkSpan);
       let block = receiptBlock;
@@ -20980,8 +20979,11 @@
         if (!hasAttr) root.setAttribute(STATE_TOKEN_ROOT_ATTR, '1');
         stateTokenSyncSurfaceAttrs(true);
         const switcher = document.querySelector('.egd-rail-switcher');
-        if (switcher && !switcher.hasAttribute('aria-expanded')) {
-          switcher.setAttribute('aria-expanded', state.agenda?.switcherOpen ? 'true' : 'false');
+        if (switcher) {
+          const wantExpanded = state.agenda?.switcherOpen ? 'true' : 'false';
+          if (switcher.getAttribute('aria-expanded') !== wantExpanded) {
+            switcher.setAttribute('aria-expanded', wantExpanded);
+          }
         }
       } catch { /* display only */ }
     } else if (hasClass || hasAttr) {
@@ -23107,6 +23109,21 @@
       }
     } catch { /* display only */ }
   }
+  const FIRST_RUN_CALM_ROLE_ATTR = 'data-egd-calm-role';
+  function firstRunCalmSyncPlaceholderRole(node, stateKind) {
+    if (!node || typeof node.getAttribute !== 'function') return;
+    const wantRole = stateKind === 'error' ? 'alert' : (stateKind === 'loading' ? 'status' : '');
+    const ownedRole = node.getAttribute(FIRST_RUN_CALM_ROLE_ATTR) || '';
+    if (wantRole) {
+      if (!node.hasAttribute?.('role') || ownedRole) {
+        if (node.getAttribute('role') !== wantRole) node.setAttribute?.('role', wantRole);
+        if (ownedRole !== wantRole) node.setAttribute?.(FIRST_RUN_CALM_ROLE_ATTR, wantRole);
+      }
+    } else if (ownedRole) {
+      if (node.getAttribute('role') === ownedRole) node.removeAttribute?.('role');
+      node.removeAttribute?.(FIRST_RUN_CALM_ROLE_ATTR);
+    }
+  }
   function firstRunCalmSyncEmptyStates(scope = document) {
     if (!firstRunCalmOn()) return;
     if (typeof ShowNotTell === 'undefined' || !ShowNotTell || typeof ShowNotTell.applyCalmPlaceholderState !== 'function') return;
@@ -23115,24 +23132,31 @@
       if (typeof root.querySelectorAll !== 'function') return;
       for (const node of root.querySelectorAll('.egd-agenda-switch-empty')) {
         ShowNotTell.applyCalmPlaceholderState(node, 'empty', 'board');
+        firstRunCalmSyncPlaceholderRole(node, 'empty');
       }
       for (const node of root.querySelectorAll('.egd-memo-thread > .egd-memo-thread-empty')) {
         ShowNotTell.applyCalmPlaceholderState(node, 'empty', 'memo');
+        firstRunCalmSyncPlaceholderRole(node, 'empty');
       }
       for (const node of root.querySelectorAll('.egd-rail-search-empty, .egd-minimap-empty')) {
         ShowNotTell.applyCalmPlaceholderState(node, 'empty', 'search');
+        firstRunCalmSyncPlaceholderRole(node, 'empty');
       }
       for (const node of root.querySelectorAll('.egd-ontology-empty, .egd-ontology-human-empty')) {
         ShowNotTell.applyCalmPlaceholderState(node, 'empty', 'ontology');
+        firstRunCalmSyncPlaceholderRole(node, 'empty');
       }
       for (const node of root.querySelectorAll('.egd-ontology-loading')) {
         ShowNotTell.applyCalmPlaceholderState(node, 'loading', 'ontology');
+        firstRunCalmSyncPlaceholderRole(node, 'loading');
       }
       for (const node of root.querySelectorAll('.egd-ontology-error')) {
         ShowNotTell.applyCalmPlaceholderState(node, 'error', 'ontology');
+        firstRunCalmSyncPlaceholderRole(node, 'error');
       }
       for (const node of root.querySelectorAll('.egd-codex-thread-empty')) {
         ShowNotTell.applyCalmPlaceholderState(node, 'empty', 'chat');
+        firstRunCalmSyncPlaceholderRole(node, 'empty');
       }
       for (const node of root.querySelectorAll('.egd-codex-empty-state')) {
         const hasBlocker = Boolean(
@@ -23145,15 +23169,21 @@
           isPureEmpty ? { empty: true } : { error: true },
         );
         ShowNotTell.applyCalmPlaceholderState(node, stateKind, 'chat');
+        firstRunCalmSyncPlaceholderRole(node, stateKind);
       }
     } catch { /* display only */ }
   }
   function firstRunCalmClearEmptyStates() {
     try {
       if (typeof document?.querySelectorAll !== 'function') return;
-      for (const node of document.querySelectorAll('[data-egd-calm-state], [data-egd-calm-place]')) {
+      for (const node of document.querySelectorAll(`[data-egd-calm-state], [data-egd-calm-place], [${FIRST_RUN_CALM_ROLE_ATTR}]`)) {
         node.removeAttribute?.('data-egd-calm-state');
         node.removeAttribute?.('data-egd-calm-place');
+        const ownedRole = node.getAttribute?.(FIRST_RUN_CALM_ROLE_ATTR) || '';
+        if (ownedRole) {
+          if (node.getAttribute?.('role') === ownedRole) node.removeAttribute?.('role');
+          node.removeAttribute?.(FIRST_RUN_CALM_ROLE_ATTR);
+        }
       }
     } catch { /* display only */ }
   }
@@ -23253,14 +23283,14 @@
       if (toolId === 'recovery' && typeof openDeskRecoveryEntry === 'function') return openDeskRecoveryEntry();
       if (toolId === 'desk-menu' && typeof toggleDeskMenu === 'function') {
         const anchor = document.getElementById?.('egd-desk-menu-open');
-        if (anchor) return toggleDeskMenu(anchor);
+        if (anchor && !anchor.hidden && !anchor.hasAttribute?.('hidden') && !anchor.closest?.('[hidden]')) return toggleDeskMenu(anchor);
       }
       if (toolId === 'debug') {
         if (typeof unifiedDebugDrawerOn === 'function' && unifiedDebugDrawerOn() && typeof openUnifiedDebugDrawer === 'function') {
           return openUnifiedDebugDrawer();
         }
         const debugBtn = document.querySelector?.('.egd-ontology-human-debug-btn');
-        if (debugBtn && typeof debugBtn.click === 'function') { debugBtn.click(); return debugBtn; }
+        if (debugBtn && !debugBtn.hidden && !debugBtn.hasAttribute?.('hidden') && !debugBtn.closest?.('[hidden]') && typeof debugBtn.click === 'function') { debugBtn.click(); return debugBtn; }
         if (typeof openDeskRecoveryEntry === 'function') return openDeskRecoveryEntry();
       }
       if (toolId === 'settings' && typeof spawnSettingsCard === 'function') return spawnSettingsCard();
@@ -24091,29 +24121,118 @@
     }
     return false;
   }
+  const FOCUS_QUIET_ZOOM_HINT_ID = 'egd-focus-quiet-zoom-hint';
+  const FOCUS_QUIET_ZOOM_ERROR_ID = 'egd-focus-quiet-zoom-error';
+  function focusViewQuietChromeIsZoomInput(node) {
+    return Boolean(node?.classList?.contains?.('egd-zoom-input') || node?.getAttribute?.('aria-invalid') === 'true');
+  }
+  function focusViewQuietChromeSetDescribedByToken(node, tokenId, on) {
+    if (!node || !tokenId || typeof node.getAttribute !== 'function') return;
+    const raw = String(node.getAttribute('aria-describedby') || '').trim();
+    const tokens = raw ? raw.split(/\s+/).filter(Boolean) : [];
+    const has = tokens.includes(tokenId);
+    if (on) {
+      if (!has) node.setAttribute?.('aria-describedby', [...tokens, tokenId].join(' '));
+    } else if (has) {
+      const next = tokens.filter(t => t !== tokenId);
+      if (next.length) node.setAttribute?.('aria-describedby', next.join(' '));
+      else node.removeAttribute?.('aria-describedby');
+    }
+  }
+  function focusViewQuietChromeEnsureHiddenNode(id, { role = '', ariaLive = '' } = {}) {
+    let node = document.getElementById?.(id) || null;
+    if (node) return node;
+    const host = document.getElementById?.('egd-zoom-indicator') || document.documentElement;
+    if (!host || typeof host.appendChild !== 'function') return null;
+    if (typeof el === 'function') {
+      node = el('span', {
+        id,
+        class: 'egd-visually-hidden',
+        ...(role ? { role } : {}),
+        ...(ariaLive ? { 'aria-live': ariaLive } : {}),
+      });
+    } else if (typeof document?.createElement === 'function') {
+      node = document.createElement('span');
+      node.id = id;
+      node.className = 'egd-visually-hidden';
+      if (role) node.setAttribute?.('role', role);
+      if (ariaLive) node.setAttribute?.('aria-live', ariaLive);
+    } else {
+      return null;
+    }
+    host.appendChild(node);
+    return node;
+  }
+  function focusViewQuietChromeClearZoomAriaHelpers() {
+    try {
+      const host = document.getElementById?.('egd-zoom-indicator') || document;
+      const zoomVal = host?.querySelector?.('.egd-zoom-value');
+      if (zoomVal) focusViewQuietChromeSetDescribedByToken(zoomVal, FOCUS_QUIET_ZOOM_HINT_ID, false);
+      const zoomInp = host?.querySelector?.('.egd-zoom-input');
+      if (zoomInp) focusViewQuietChromeSetDescribedByToken(zoomInp, FOCUS_QUIET_ZOOM_ERROR_ID, false);
+      document.getElementById?.(FOCUS_QUIET_ZOOM_HINT_ID)?.remove?.();
+      document.getElementById?.(FOCUS_QUIET_ZOOM_ERROR_ID)?.remove?.();
+    } catch { /* display only */ }
+  }
+  function focusViewQuietChromeSyncZoomError(input, message) {
+    if (!focusViewQuietChromeOn() || !input) return false;
+    try {
+      const text = typeof message === 'string' ? message.trim() : '';
+      if (text) {
+        const live = focusViewQuietChromeEnsureHiddenNode(FOCUS_QUIET_ZOOM_ERROR_ID, { role: 'alert', ariaLive: 'assertive' });
+        if (live) {
+          if (live.textContent !== text) live.textContent = text;
+          focusViewQuietChromeSetDescribedByToken(input, FOCUS_QUIET_ZOOM_ERROR_ID, true);
+          return true;
+        }
+      } else {
+        focusViewQuietChromeSetDescribedByToken(input, FOCUS_QUIET_ZOOM_ERROR_ID, false);
+        const live = document.getElementById?.(FOCUS_QUIET_ZOOM_ERROR_ID);
+        if (live && live.textContent) live.textContent = '';
+      }
+      return false;
+    } catch { return false; }
+  }
   function focusViewQuietChromeStashZoomTitle(node) {
     if (!node || node.isConnected === false || typeof node.getAttribute !== 'function') return;
+    if (focusViewQuietChromeIsZoomInput(node)) return;
     const existing = node.getAttribute('title');
     if (existing) {
       focusQuietStashedTitles.set(node, existing);
       node.removeAttribute('title');
+      if (node.classList?.contains?.('egd-zoom-value')) {
+        const hint = focusViewQuietChromeEnsureHiddenNode(FOCUS_QUIET_ZOOM_HINT_ID);
+        if (hint) {
+          if (hint.textContent !== existing) hint.textContent = existing;
+          focusViewQuietChromeSetDescribedByToken(node, FOCUS_QUIET_ZOOM_HINT_ID, true);
+        }
+      }
     }
   }
   function focusViewQuietChromeRestoreZoomTitle(node) {
     if (!node || typeof node.getAttribute !== 'function') return;
+    if (focusViewQuietChromeIsZoomInput(node)) {
+      focusQuietStashedTitles.delete(node);
+      return;
+    }
     if (focusQuietStashedTitles.has(node)) {
       const saved = focusQuietStashedTitles.get(node);
       if (!node.getAttribute('title') && saved) node.setAttribute('title', saved);
       focusQuietStashedTitles.delete(node);
+      if (node.classList?.contains?.('egd-zoom-value')) {
+        focusViewQuietChromeSetDescribedByToken(node, FOCUS_QUIET_ZOOM_HINT_ID, false);
+        try { document.getElementById?.(FOCUS_QUIET_ZOOM_HINT_ID)?.remove?.(); } catch {}
+      }
     }
   }
   function focusViewQuietChromeRestoreAllZoomTitles() {
     for (const [node, saved] of focusQuietStashedTitles.entries()) {
       try {
-        if (!node.getAttribute?.('title') && saved) node.setAttribute?.('title', saved);
+        if (!focusViewQuietChromeIsZoomInput(node) && !node.getAttribute?.('title') && saved) node.setAttribute?.('title', saved);
       } catch {}
     }
     focusQuietStashedTitles.clear();
+    focusViewQuietChromeClearZoomAriaHelpers();
   }
   function focusViewQuietChromeDismissZoomTooltips({ indicator = null, target = null, eventType = 'click' } = {}) {
     if (!focusViewQuietChromeOn()) return false;
@@ -24127,7 +24246,7 @@
       if (typeof hideKeyboardTooltip === 'function') hideKeyboardTooltip();
       const host = indicator || document.getElementById?.('egd-zoom-indicator');
       if (host) {
-        for (const ctrl of host.querySelectorAll?.('button, input, [title]') || []) {
+        for (const ctrl of host.querySelectorAll?.('button, [title]') || []) {
           focusViewQuietChromeStashZoomTitle(ctrl);
         }
       }
@@ -24166,8 +24285,8 @@
   }
   function focusViewQuietChromeOnIndicatorPointerOver(ev) {
     if (!focusViewQuietChromeOn()) return;
-    const btn = ev?.target?.closest?.('button, input') || ev?.target;
-    if (btn) focusViewQuietChromeRestoreZoomTitle(btn);
+    const btn = ev?.target?.closest?.('button') || ev?.target;
+    if (btn && !focusViewQuietChromeIsZoomInput(btn)) focusViewQuietChromeRestoreZoomTitle(btn);
   }
   function focusViewQuietChromeOnWindowBlur() {
     focusViewQuietChromeDismissZoomTooltips({ eventType: 'blur' });
@@ -46180,6 +46299,7 @@
       zoomInput.hidden = true;
       zoomInput.removeAttribute('aria-invalid');
       zoomInput.title = '';
+      if (typeof focusViewQuietChromeSyncZoomError === 'function') focusViewQuietChromeSyncZoomError(zoomInput, ''); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
       zoomValue.hidden = false;
       if (typeof focusViewQuietChromeBeforeZoomInputClose === 'function') focusViewQuietChromeBeforeZoomInputClose(zoomValue, { restoreFocus }); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
       if (restoreFocus) zoomValue.focus({ preventScroll: true });
@@ -46191,7 +46311,7 @@
       zoomInput.focus({ preventScroll: true });
       zoomInput.select();
     });
-    zoomInput.addEventListener('input', () => { zoomInput.removeAttribute('aria-invalid'); zoomInput.title = ''; });
+    zoomInput.addEventListener('input', () => { zoomInput.removeAttribute('aria-invalid'); zoomInput.title = ''; if (typeof focusViewQuietChromeSyncZoomError === 'function') focusViewQuietChromeSyncZoomError(zoomInput, ''); }); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
     zoomInput.addEventListener('blur', () => closeZoomInput());
     zoomInput.addEventListener('keydown', ev => {
       if (ev.isComposing || ev.keyCode === 229) return;
@@ -46208,6 +46328,7 @@
       if (!parsed.ok) {
         zoomInput.setAttribute('aria-invalid', 'true');
         zoomInput.title = parsed.message;
+        if (typeof focusViewQuietChromeSyncZoomError === 'function') focusViewQuietChromeSyncZoomError(zoomInput, parsed.message); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
         zoomInput.select();
         return;
       }
