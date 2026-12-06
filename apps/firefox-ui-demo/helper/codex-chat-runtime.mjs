@@ -46,6 +46,7 @@ import { claudeRpcThreadId } from './claude-engine-adapter.mjs'
 import { ANTIGRAVITY_USER_MESSAGES, antigravityRpcThreadId } from './antigravity-engine-adapter.mjs'
 import { ANTIGRAVITY_ENGINE_PROFILE_ID } from './antigravity-engine-auth.mjs'
 import { readPriorMessagesFromStore } from './antigravity-engine-resume.mjs'
+import { TURN_READ_TOOL } from './egdesk-ontology-turn-read.mjs'
 import { CLAUDE_RATE_LIMIT_WINDOWS } from './claude-stream-translate.mjs'
 import { collectDecisionCandidates } from './egdesk-decision-candidates.mjs'
 import { pageTextOn } from './egdesk-browser-reflex.mjs'
@@ -6397,6 +6398,17 @@ export class CodexChatRuntime {
     const binding = run.antigravityLiveBinding
     run.antigravityLiveBinding = null
     try { void Promise.resolve(binding.release()).catch(() => {}) } catch {}
+  }
+
+  readAntigravityTurnOntology({ threadId, turnId, arguments: args } = {}) {
+    const denied = { success: false, contentItems: [] }
+    const tid = idText(threadId), rid = idText(turnId)
+    if (!tid || !rid || this.threadEngine(tid) !== 'antigravity') return denied
+    const run = this.runs.get(runKey(tid, rid))
+    if (!run || !this.ownedRuns.has(run) || run.status !== 'inProgress' || !this.runConnected(run) || run.executionPolicy) return denied
+    const provider = this.toolProviders.find(p => p.providerId === 'egdesk-ontology-turn-read')
+    if (!provider?.dispatch) return denied
+    return provider.dispatch(run, { threadId: tid, turnId: rid, tool: TURN_READ_TOOL, namespace: null, arguments: args })
   }
 
   browserEntryIdle() { return Promise.allSettled([...this.browserEntryRuns]) }

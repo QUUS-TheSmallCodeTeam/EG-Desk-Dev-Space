@@ -1,13 +1,22 @@
-// Internal helper: both native tool transports use this provider. No store object or graph reaches the engine.
+// Internal helper: native tool and Antigravity ACP MCP transports use this provider. No store object or graph reaches the engine.
 import { DECISION_CONTEXT_KEY, candidatesFromOntologyGraph } from './egdesk-context-setup.mjs'
 import { compactText, sha256Hex } from './egdesk-decision-questions.mjs'
 
 // 가칭, 사용자 승인 필요: flag and tool name. No screen copy.
 export const TURN_READ_FLAG = 'EGDESK_ONTOLOGY_TURN_READ'
 export const TURN_READ_TOOL = 'egdesk_read_turn_ontology'
-const SPEC = { type: 'function', name: TURN_READ_TOOL, description: 'Read one ontology evidence reference supplied in this turn.', inputSchema: {
-  type: 'object', properties: { ref: { type: 'string' } }, required: ['ref'], additionalProperties: false,
-} }
+export const TURN_READ_SPEC = Object.freeze({
+  type: 'function',
+  name: TURN_READ_TOOL,
+  description: 'Read one ontology evidence reference supplied in this turn.',
+  inputSchema: Object.freeze({
+    type: 'object',
+    properties: Object.freeze({ ref: Object.freeze({ type: 'string' }) }),
+    required: Object.freeze(['ref']),
+    additionalProperties: false,
+  }),
+})
+const SPEC = TURN_READ_SPEC
 const denied = () => ({ success: false, contentItems: [] })
 // Conservative reconstruction for one graph projection. A matching receipt from the actual assembler,
 // not this reconstruction, determines whether ANY bytes can leave. New/unknown encodings fail closed.

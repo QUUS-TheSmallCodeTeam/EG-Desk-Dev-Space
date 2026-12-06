@@ -23,6 +23,7 @@ import {
   resolveConversationBoardId,
 } from './antigravity-card-mcp-server.mjs'
 import { createAntigravityLiveBrowserObserver } from './antigravity-live-browser-observer.mjs'
+import { TURN_READ_FLAG } from './egdesk-ontology-turn-read.mjs'
 
 export function createAntigravityBridgeWiring({
   env = process.env,
@@ -53,6 +54,8 @@ export function createAntigravityBridgeWiring({
   const resumeEnabled = isAntigravityResumeEnabled(env)
   const mcpEnabled = isAntigravityMcpEnabled(env)
   const mcpLiveEnabled = isAntigravityMcpLiveEnabled(env)
+  const turnOntologyReadEnabled = env?.[TURN_READ_FLAG] === 'on'
+  let attachedChat = null
   const liveBrowserObserver = mcpLiveEnabled
     ? createAntigravityLiveBrowserObserver({
         browserTransport,
@@ -71,9 +74,20 @@ export function createAntigravityBridgeWiring({
         },
       })
     : null
-  const cardMcpServer = mcpEnabled
+  const cardMcpServer = (mcpEnabled || turnOntologyReadEnabled)
     ? createAntigravityCardMcpServer({
-        cardReader: cardReader || createEgdeskReadOnlyCardReader({
+        cardToolsEnabled: mcpEnabled,
+        ...(turnOntologyReadEnabled ? {
+          readTurnOntology: {
+            enabled: () => env?.[TURN_READ_FLAG] === 'on',
+            call: (args, ctx) => attachedChat?.readAntigravityTurnOntology?.({
+              threadId: ctx?.threadId ?? null,
+              turnId: ctx?.turnId ?? null,
+              arguments: args,
+            }) ?? { success: false, contentItems: [] },
+          },
+        } : {}),
+        cardReader: cardReader || (mcpEnabled ? createEgdeskReadOnlyCardReader({
           getDeskStore,
           getScreenSnapshot,
           resolveScope: ctx => {
@@ -157,7 +171,7 @@ export function createAntigravityBridgeWiring({
             observeLiveCard: (cardId, ctx) => liveBrowserObserver.observeLiveCard(cardId, ctx),
             onOpaqueLiveCardBlocked: (cardId, ctx) => liveBrowserObserver.recordOpaqueBlock(cardId, ctx),
           } : {}),
-        }),
+        }) : createEgdeskReadOnlyCardReader()),
         ...mcpServerOptions,
         onEvent: event => {
           const parts = ['[egdesk-codex-bridge] antigravity mcp', `event=${event?.kind || 'unknown'}`, `outcome=${event?.outcome || 'unknown'}`]
@@ -203,6 +217,7 @@ export function createAntigravityBridgeWiring({
     mcpServer: cardMcpServer,
     liveBrowserObserver,
     attachChat(chat) {
+      attachedChat = chat || null
       if (liveBrowserObserver && typeof chat?.setAntigravityLiveBrowser === 'function') {
         chat.setAntigravityLiveBrowser(liveBrowserObserver)
       }
@@ -230,6 +245,7 @@ export function createAntigravityBridgeWiring({
       return false
     },
     async dispose() {
+      attachedChat = null
       await adapter.dispose()
       if (liveBrowserObserver) await liveBrowserObserver.dispose().catch(() => {})
       if (cardMcpServer) await cardMcpServer.close().catch(() => {})

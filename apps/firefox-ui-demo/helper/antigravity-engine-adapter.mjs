@@ -445,7 +445,7 @@ export function createAntigravityEngineAdapter(options = {}) {
     const s = typeof mcpServer?.stats === 'function' ? mcpServer.stats() : null
     const live = typeof mcpLiveStats === 'function' ? mcpLiveStats() : null
     return {
-      enabled: Boolean(mcpServer),
+      enabled: Boolean(mcpServer && mcpServer.cardToolsEnabled !== false),
       calls: s?.toolsCall ?? 0,
       allowed: s?.allowed ?? 0,
       rejected: s?.rejected ?? 0,
@@ -746,7 +746,7 @@ export function createAntigravityEngineAdapter(options = {}) {
     return out
   }
   const resolveLockedSessionScope = (session, params) => {
-    if (!mcpServer) {
+    if (!mcpServer || mcpServer.cardToolsEnabled === false) {
       return { boardId: session?.boardId ?? null, roomScope: session?.roomScope ?? null }
     }
     const lockedBoardId = scopeBoardId(session?.boardId)
@@ -769,6 +769,16 @@ export function createAntigravityEngineAdapter(options = {}) {
     const nextBoardId = claimed.size === 1 ? [...claimed][0] : null
     const nextRoomScope = hasUntrustedRoomScope && !nextBoardId ? scopeRoom(params.roomScope) : (session?.roomScope ?? null)
     return { boardId: nextBoardId, roomScope: nextRoomScope }
+  }
+
+  const mcpBrokerOptions = () => {
+    if (!mcpServer) return {}
+    const opts = {}
+    if (mcpServer.cardToolsEnabled !== false) opts.allowReadOnlyMcpTools = true
+    if (typeof mcpServer.turnOntologyEnabled === 'function') {
+      opts.allowTurnOntologyRead = () => mcpServer.turnOntologyEnabled() === true
+    }
+    return opts
   }
 
   async function prepareMcpServers(proc, { threadId = null, clientThreadId = null, boardId = null, roomScope = null } = {}) {
@@ -945,7 +955,7 @@ export function createAntigravityEngineAdapter(options = {}) {
           threadId: sessionId,
           nextRpcId: () => nextRpcId(sessionId),
           now,
-          ...(mcpServer ? { allowReadOnlyMcpTools: true } : {}),
+          ...mcpBrokerOptions(),
         })
         const session = {
           threadId: sessionId,
@@ -1093,7 +1103,7 @@ export function createAntigravityEngineAdapter(options = {}) {
               threadId,
               nextRpcId: () => nextRpcId(threadId),
               now,
-              ...(mcpServer ? { allowReadOnlyMcpTools: true } : {}),
+              ...mcpBrokerOptions(),
             })
             if (!session) {
               session = {
@@ -1372,6 +1382,7 @@ export function createAntigravityEngineAdapter(options = {}) {
       const turn = { turnId, interruptRequested: false, permissionDenialKind: null }
       session.activeTurn = turn
       session.lastUsedAt = now()
+      if (proc.mcpNonce) mcpServer?.bindSessionTurn?.(proc.mcpNonce, turnId)
 
       const started = session.translator.beginTurn(turnId)
       for (const event of started) deliver('notification', event)
@@ -1380,6 +1391,7 @@ export function createAntigravityEngineAdapter(options = {}) {
       void proc.client.prompt({ sessionId: acpSessionId, prompt }).then(result => {
         if (session.activeTurn !== turn) return
         session.activeTurn = null
+        if (proc.mcpNonce) mcpServer?.clearSessionTurn?.(proc.mcpNonce, turn.turnId)
         session.lastUsedAt = now()
         clearSettle(session)
         if (proc.broker.size() > 0) {
@@ -1399,6 +1411,7 @@ export function createAntigravityEngineAdapter(options = {}) {
       }, error => {
         if (session.activeTurn !== turn) return
         session.activeTurn = null
+        if (proc.mcpNonce) mcpServer?.clearSessionTurn?.(proc.mcpNonce, turn.turnId)
         session.lastUsedAt = now()
         clearSettle(session)
         if (proc.broker.size() > 0) {
@@ -1426,6 +1439,7 @@ export function createAntigravityEngineAdapter(options = {}) {
       if (!turn || (turnId != null && turn.turnId !== turnId)) return {}
       turn.interruptRequested = true
       const proc = session.proc
+      if (proc?.mcpNonce) mcpServer?.clearSessionTurn?.(proc.mcpNonce, turn.turnId)
       if (!proc || proc.exited) return {}
       clearSettle(session)
       session.settleTimer = setTimer(() => {
