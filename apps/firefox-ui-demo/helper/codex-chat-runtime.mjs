@@ -183,6 +183,7 @@ import { safeId as memoryPageId } from './egdesk-wiki-adapter.mjs'
 import { predicateQuestion, sha256Hex } from './egdesk-decision-questions.mjs'
 import { readNowWorkspaceFile, workspaceCandidates } from './egdesk-prefetch.mjs'
 import { TALK_RESULTS_KEY } from './egdesk-talk-results.mjs' // round n: what EG-Desk did in this conversation after the recent answers (flag EGDESK_TALK_RESULTS_TO_ENGINE; absent when off)
+import { MEMORY_ACTION_RESULT_KEY } from './egdesk-membrain-auto.mjs' // round y (O-14): verified pre-turn memory cancel/forbid outcome (EGDESK_MEMBRAIN_ONTOLOGY + EGDESK_MEMBRAIN_AUTO; absent when off)
 import { TALK_NOTE_KEY, talkRequestsNote } from './egdesk-talk-note.mjs' // round n: requests EG-Desk handles itself after the answer (by-talk flags; absent with all of them off)
 import { NUNCHI_KEY, beginNunchi, noteNunchi, nunchiReceiptFor, recentNunchi, settleNunchi, standingNunchi } from './egdesk-nunchi-runtime.mjs'
 import { CONTRADICTION_LIMITS, contradictionPairs, judgeContradictions, judgeRecordConflict, settledRecordText } from './egdesk-record-settled.mjs'
@@ -827,8 +828,9 @@ export function placeOriginChoice({ boundBoardId = null, cardBoardId = null, boa
 }
 
 export class CodexChatRuntime {
-  constructor({ request, respond, engines = null, localCapacity = null, emit = () => {}, emitLegacy = () => {}, verifyFile = verifyLocalFile, now = Date.now, contexts = null, toolProviders = [], agentReloadReuse = false, expectedProcessConfiguration = null, store = null, requireStore = false, getOwnerKey = () => null, qaReady = () => true, getNativeContractFingerprint = () => null, getBoardPeerContract = () => null, getSteerContract = () => null, getThreadDelete = () => false, profiles = null, resolveProjectWorkspace = null, resolveRunProjectOrigin = null, mcpServerKind = null, computerControlPolicy = null, computerControlStore = null, onComputerControlChange = () => {}, hostLease = null, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = handle => clearTimeout(handle), decisionContext = null, monotonicNow = () => performance.now(), ownTools = null, roomAccount = null, engineStall = null, engineWaitStatus = false, engineWaitStatusAfterMs, compactByEgdesk = process.env.EGDESK_COMPACT_BY_EGDESK === 'on', compactEnv = process.env, procedures = null, talkResults = null }) {
+  constructor({ request, respond, engines = null, localCapacity = null, emit = () => {}, emitLegacy = () => {}, verifyFile = verifyLocalFile, now = Date.now, contexts = null, toolProviders = [], agentReloadReuse = false, expectedProcessConfiguration = null, store = null, requireStore = false, getOwnerKey = () => null, qaReady = () => true, getNativeContractFingerprint = () => null, getBoardPeerContract = () => null, getSteerContract = () => null, getThreadDelete = () => false, profiles = null, resolveProjectWorkspace = null, resolveRunProjectOrigin = null, mcpServerKind = null, computerControlPolicy = null, computerControlStore = null, onComputerControlChange = () => {}, hostLease = null, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = handle => clearTimeout(handle), decisionContext = null, monotonicNow = () => performance.now(), ownTools = null, roomAccount = null, engineStall = null, engineWaitStatus = false, engineWaitStatusAfterMs, compactByEgdesk = process.env.EGDESK_COMPACT_BY_EGDESK === 'on', compactEnv = process.env, procedures = null, talkResults = null, membrainPreTurn = null }) {
     this.talkResults = typeof talkResults === 'function' ? talkResults : null // flag EGDESK_TALK_RESULTS_TO_ENGINE: the bridge gives the reader only while the flag is on
+    this.membrainPreTurn = typeof membrainPreTurn === 'function' ? membrainPreTurn : null // round y (O-14): pre-turn memory cancel/forbid host runner (EGDESK_MEMBRAIN_ONTOLOGY + EGDESK_MEMBRAIN_AUTO)
     Object.assign(this, { emitEvent: emit, emitLegacy, verifyFile, now, setTimer, clearTimer, monotonicNow })
     if (resolveProjectWorkspace !== null && typeof resolveProjectWorkspace !== 'function') throw new TypeError('resolveProjectWorkspace must be a server-owned callback')
     this.resolveProjectWorkspace = resolveProjectWorkspace
@@ -2880,6 +2882,22 @@ export class CodexChatRuntime {
     // Decision model context setup: 'on' attaches the selected items, 'advisory' only records them.
     // The folder the engine works in (own tools: the real folder behind the neutral one), for the prefetch candidates (flag turnMemory.prefetch, default off)
     context.prefetchFolder = bounded ? null : (ownFolder ?? (overrides.cwd && overrides.cwd !== neutralFolder ? overrides.cwd : null))
+    // Round y (O-14): execute memory cancel/forbid before decision context and turn/start so the ontology is updated first and the engine gets the verified host result (succeeded or failed).
+    let membrainActionResult = null
+    if (!bounded && !context.stateless && this.membrainPreTurn && this.talkFlowsUsable() && typeof body.message === 'string' && body.message.trim()) {
+      try {
+        const agentProfileId = context.profileRun?.binding?.profileId ?? context.profileRun?.profileId ?? context.board?.profileId ?? null
+        const agentLabel = context.profileRun?.binding?.name ?? context.profileRun?.name ?? context.board?.label ?? null
+        const outcome = await this.membrainPreTurn({
+          message: body.message,
+          turn: { conversationId: context.conversationId ?? '', runId: context.localRunId ?? '', answerId: '' },
+          clientThreadId: context.clientThreadId ?? null,
+          requestId: context.requestId ?? null,
+          agent: agentProfileId ? { profileId: agentProfileId, label: agentLabel } : null,
+        })
+        if (outcome && typeof outcome.contextBlock === 'string' && outcome.contextBlock) membrainActionResult = outcome
+      } catch { membrainActionResult = null }
+    }
     // Browser context and nunchi start beside thread preparation and direct entry. Neither can start a browser action.
     const browserContext = browserJudgments ? this.prepareDecisionContext(body, context, { browserOnly: true }) : null
     let decision = bounded ? null : await this.prepareDecisionContext(body, context)
@@ -3320,8 +3338,9 @@ export class CodexChatRuntime {
       const selectedBrowserContext = browserJudgments && decision?.mode === 'on' && decision.result.extraContext?.[DECISION_CONTEXT_KEY]
         ? { [DECISION_CONTEXT_KEY]: { kind: 'application', value: decision.result.extraContext[DECISION_CONTEXT_KEY] } } : null
       const nunchiContext = nunchiText && !(additionalContext && Object.hasOwn(additionalContext, NUNCHI_KEY)) ? { [NUNCHI_KEY]: { kind: 'application', value: nunchiText } } : null
+      const memoryActionContext = membrainActionResult && !(additionalContext && Object.hasOwn(additionalContext, MEMORY_ACTION_RESULT_KEY)) ? { [MEMORY_ACTION_RESULT_KEY]: { kind: 'application', value: membrainActionResult.contextBlock } } : null
       if (recordRule && memoryTurn?.writeFirst?.inTime === true && recordRule === memoryTurn.writeFirst.text) memoryTurn.writeFirst.sent = true // the settled state went out with this turn
-      const turnAdditionalContext = selectedBrowserContext || browserTaskContext || memoryContext || recordingContext || nunchiContext ? { ...(additionalContext || {}), ...(selectedBrowserContext || {}), ...(browserTaskContext || {}), ...(memoryContext || {}), ...(recordingContext || {}), ...(nunchiContext || {}) } : additionalContext
+      const turnAdditionalContext = selectedBrowserContext || browserTaskContext || memoryContext || recordingContext || nunchiContext || memoryActionContext ? { ...(additionalContext || {}), ...(selectedBrowserContext || {}), ...(browserTaskContext || {}), ...(memoryContext || {}), ...(recordingContext || {}), ...(nunchiContext || {}), ...(memoryActionContext || {}) } : additionalContext
       // What the engine will really show of the entries (flag turnMemory.engineContext, default off): 'split' sends an over-limit entry as parts that each stay under it.
       // c32 (U13, flag EGDESK_DECISION_FIRST=on, default off): a request to run something is picked by the decision model from options code built from the folder and run by EG-Desk's own
       // runner before any engine call; a healthy result ends the turn without the engine, anything else goes to the engine with the result as context. Absent the flag: dfLocal is null.

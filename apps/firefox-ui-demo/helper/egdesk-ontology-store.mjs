@@ -1063,6 +1063,92 @@ export class OntologyStore {
     }
   }
 
+  // Round y (O-14, P1-04): removes a remembered fact node (and its edges, plus an orphan concept created solely with that fact) in one transaction
+  // and logs a P4-redacted 'forbid' entry (no original fact text/quote copied into the forbid entry). When the fact came from a single-fact
+  // fact_note row, that creator row is also marked revertedAt so its original receipt updates.
+  applyMemoryForbid({ factId, scope = null, provenance = {}, expectedGraphHash } = {}) {
+    this.#open();
+    textId(factId, 'factId');
+    if (scope !== null) {
+      if (!plain(scope)) fail('INVALID_ONTOLOGY_CHANGE', 'scope must be an object');
+      textId(scope.agentProfileId, 'scope.agentProfileId');
+    }
+    if (!plain(provenance)) fail('INVALID_ONTOLOGY_CHANGE', 'provenance must be an object');
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const check = this.integrity();
+      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+      const fact = graph.nodes.find(node => node.id === factId);
+      if (!fact || fact.type !== 'fact') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
+      if (fact.scope != null && !(scope && fact.scope.agentProfileId === scope.agentProfileId)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
+      const nowIso = new Date().toISOString();
+      const removedNodes = new Set([fact.id]);
+      const removedEdgeIds = new Set();
+      const removed = [];
+      const addRemovedEdge = edge => {
+        if (!edge || removedEdgeIds.has(edge.id)) return;
+        removedEdgeIds.add(edge.id);
+        removed.push({ collection: 'edges', key: edge.id });
+      };
+      for (const edge of graph.edges) {
+        if (edge.source === fact.id || edge.target === fact.id || edge.declaredBy === fact.id) addRemovedEdge(edge);
+      }
+      const changes = [];
+      for (const node of graph.nodes) {
+        if (node.id !== fact.id && node.supersededBy === fact.id) {
+          changes.push({ collection: 'nodes', key: node.id, before: { supersededBy: node.supersededBy, supersededAt: node.supersededAt ?? null }, after: { supersededBy: null, supersededAt: null } });
+        }
+      }
+      const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : [];
+      const creatorRow = log.find(row => !row?.revertedAt && row?.kind === 'fact_note' && Array.isArray(row.added) && row.added.some(item => item?.collection === 'nodes' && item.key === fact.id)) ?? null;
+      const aboutId = typeof fact.about === 'string' && fact.about ? fact.about : null;
+      let removedConceptId = null;
+      if (aboutId && creatorRow && creatorRow.added.some(item => item?.collection === 'nodes' && item.key === aboutId)) {
+        const aboutUsedElsewhere = graph.nodes.some(node => node.id !== fact.id && node.id !== aboutId && node.about === aboutId)
+          || graph.snapshots.some(snap => snap.id === aboutId || snap.subjectId === aboutId)
+          || graph.occurrences.some(occ => occ.conceptId === aboutId)
+          || graph.edges.some(edge => !removedEdgeIds.has(edge.id) && !(edge.kind === 'observation' && edge.relation === 'discussed_at') && (edge.source === aboutId || edge.target === aboutId || edge.declaredBy === aboutId));
+        if (!aboutUsedElsewhere) {
+          removedConceptId = aboutId;
+          removedNodes.add(aboutId);
+          for (const edge of graph.edges) {
+            if (edge.source === aboutId || edge.target === aboutId || edge.declaredBy === aboutId) addRemovedEdge(edge);
+          }
+        }
+      }
+      for (const nodeId of removedNodes) removed.push({ collection: 'nodes', key: nodeId });
+      if (creatorRow) {
+        const factKeys = creatorRow.added.filter(item => item?.collection === 'nodes' && item.record?.type === 'fact').map(item => item.key);
+        if (factKeys.length === 1 && factKeys[0] === fact.id) {
+          creatorRow.revertedAt = nowIso;
+          creatorRow.revertedBy = { source: 'membrain-forbid', revertedAt: nowIso };
+        }
+      }
+      const entry = {
+        changeId: `chg-${sha256(`forbid\0${fact.id}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
+        at: nowIso,
+        kind: 'forbid',
+        subjectId: null,
+        snapshotId: null,
+        aboutConceptId: aboutId,
+        targetId: fact.id,
+        prohibited: true,
+        provenance: JSON.parse(jsonText({ source: 'membrain-forbid', prohibited: true, ...provenance })),
+        changes,
+        removed,
+      };
+      this.#writeChanges(graph, changes, 'after', entry);
+      this.#db.exec('COMMIT');
+      return { changeId: entry.changeId, kind: 'forbid', targetId: fact.id, aboutConceptId: aboutId, ...(removedConceptId ? { removedConceptId } : {}), ...(creatorRow?.revertedAt === nowIso ? { revertedChangeId: creatorRow.changeId } : {}), changed: changes.length + removed.length };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
   revertChange(changeId, { provenance } = {}) {
     this.#open();
     textId(changeId, 'changeId');
@@ -1072,6 +1158,7 @@ export class OntologyStore {
       const entry = graph?.membrainLog?.find(item => item.changeId === changeId);
       if (!entry) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown change', 404);
       if (entry.revertedAt) fail('ONTOLOGY_CHANGE_REFUSED', 'This change was already reverted', 409);
+      if (entry.kind === 'forbid' || (entry.removed ?? []).some(item => !item || !plain(item.record))) fail('ONTOLOGY_CHANGE_REFUSED', 'This change cannot be reverted', 409);
       for (const change of entry.changes) {
         const record = graph[change.collection].find(item => item[Object.values(COLLECTIONS[change.collection][1])[0]] === change.key);
         for (const [field, value] of Object.entries(change.after)) {
@@ -1085,11 +1172,18 @@ export class OntologyStore {
       for (const removed of entry.removed ?? []) {
         if (graph[removed.collection].some(item => item[Object.values(COLLECTIONS[removed.collection][1])[0]] === removed.key)) fail('ONTOLOGY_CHANGED_SINCE', 'The rows changed after this change; it was not reverted', 409);
       }
+      const removedNodeIds = new Set((entry.added ?? []).filter(item => item?.collection === 'nodes').map(item => item.key));
+      const alreadyRemovedEdgeIds = new Set((entry.added ?? []).filter(item => item?.collection === 'edges').map(item => item.key));
+      const extraRemove = removedNodeIds.size
+        ? graph.edges
+          .filter(edge => edge && edge.kind === 'observation' && edge.relation === 'discussed_at' && !alreadyRemovedEdgeIds.has(edge.id) && (removedNodeIds.has(edge.source) || removedNodeIds.has(edge.target)))
+          .map(edge => ({ collection: 'edges', key: edge.id }))
+        : [];
       entry.revertedAt = new Date().toISOString();
       if (provenance !== undefined) entry.revertedBy = JSON.parse(jsonText(provenance));
-      this.#writeChanges(graph, entry.changes, 'before', entry);
+      this.#writeChanges(graph, entry.changes, 'before', entry, extraRemove);
       this.#db.exec('COMMIT');
-      return { changeId, reverted: true, changed: entry.changes.length + (entry.added?.length ?? 0) + (entry.removed?.length ?? 0) };
+      return { changeId, reverted: true, changed: entry.changes.length + (entry.added?.length ?? 0) + (entry.removed?.length ?? 0) + extraRemove.length };
     } catch (cause) {
       try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
       throw cause;
@@ -1097,14 +1191,14 @@ export class OntologyStore {
   }
 
   // Applies the 'after' (or 'before') side of every change to the rows named by key, then validates and records the log in the envelope.
-  #writeChanges(graph, changes, side, entry) {
+  #writeChanges(graph, changes, side, entry, extraRemove = []) {
     const touched = new Map();
     const added = Array.isArray(entry.added) ? entry.added : [];
     // Round l (L103): an entry may also carry `removed` rows (a Board's place node and its edges, listed edges first). Applying it removes them; reverting puts them back
     // (nodes before edges, foreign keys are on). `added` rows list the node first: reverting removes the edges first.
     const removedList = Array.isArray(entry.removed) ? entry.removed : [];
     const toAdd = side === 'after' ? added : [...removedList].reverse();
-    const toRemove = side === 'after' ? removedList : [...added].reverse();
+    const toRemove = side === 'after' ? [...removedList, ...extraRemove] : [...[...added].reverse(), ...extraRemove];
     const addedRows = [], removedRows = [];
     // Round l (L101 + L103): adds go concepts → edges/snapshots → occurrences → reference edges, removals the other way round (foreign keys);
     // the sort is stable, so each list keeps its own order within one table.

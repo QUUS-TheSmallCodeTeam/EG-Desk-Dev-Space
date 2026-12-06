@@ -6,7 +6,7 @@ import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_PART } from './egdesk-membrain-branch.mjs'
 import { buildSplitBatch, createProbeClient, createReplayClient } from './egdesk-membrain-split-batch.mjs'
-import { AUTO_CANCEL, AUTO_CORRECT, AUTO_CORRECTION_TURNS, MEMBRAIN_AUTO_TEXT, askCorrection, autoSummary, judgedOf, recordDetail, recordSummary, recordValue, recordTarget } from './egdesk-membrain-auto.mjs'
+import { AUTO_CANCEL, AUTO_CORRECT, AUTO_CORRECTION_TURNS, MEMBRAIN_AUTO_TEXT, askCorrection, askMemoryForbid, autoSummary, judgedOf, memoryActionResultBlock, recordDetail, recordSummary, recordValue, recordTarget } from './egdesk-membrain-auto.mjs'
 import { CONFLICT_MODES, conflictReceiptText, planConflict } from './egdesk-membrain-conflict.mjs'
 import { windowLogProvenance } from './egdesk-ontology-window-log.mjs'
 import { choiceQuestion, compactText, decisionInput, decisionThresholds, readChoice, RECENT_ONLY_THIS, uniqueOptions } from './egdesk-decision-questions.mjs'
@@ -706,7 +706,8 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     // the confirming turn's identity wins; the proposal's own turn is the fallback
     const useTurn = given.conversationId ? given : entry.turn
     entry.turnUsed = useTurn
-    void run(job, entry, useTurn).catch(() => fail(job, 'job_crashed'))
+    const promise = run(job, entry, useTurn).catch(() => fail(job, 'job_crashed')).finally(() => { jobPromises.delete(jobId) })
+    jobPromises.set(jobId, promise)
     return { status: 'running', jobId }
   }
 
@@ -715,34 +716,218 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
   const autoOn = () => { try { return on() && (typeof auto === 'function' ? auto() : auto) === true } catch { return false } }
   // Round o (lane ONTOCONFLICT, flag EGDESK_MEMBRAIN_CONFLICT, default off; only with the AUTO flag): an automatic fact about a thing that already has a recorded value asks one question (replace / add / conflict).
   const conflictOn = () => { try { return autoOn() && (typeof conflict === 'function' ? conflict() : conflict) === true } catch { return false } }
+  const jobPromises = new Map() // jobId → in-flight run promise (awaited briefly on immediate cancel)
   const autoLog = new Map() // conversationId → { jobId, title, kind, message, hash, seen: Set, turns }
-  const autoAnswers = new Map() // `${conversationId}/${hash}` → the answer already given to a cancelling message (a reload asks again)
+  const autoAnswers = new Map() // `${conversationId}/${hash}` → the answer already given to a cancelling/forbidding message (a reload asks again)
+  const preTurnUnassigned = new Map() // `${hash}` → pre-turn answer when conversationId was not yet assigned (turn 1)
+  const pendingCorrections = new Map() // `${conversationId}/${hash}` → AUTO_CORRECT revert executed pre-turn, waiting for proposeBase
+  const forbidSeen = new Map() // `${conversationId || ''}/${hash}` → true once membrain_forbid_intent was already judged for this turn
+  async function waitJobReady(jobId) {
+    const inflight = jobPromises.get(jobId)
+    if (!inflight) return
+    const waitMs = Math.min(Number.isFinite(timeoutMs) ? timeoutMs : 1500, 1500)
+    let timer = null
+    try {
+      await Promise.race([inflight, new Promise(resolve => { timer = setTimeout(resolve, waitMs); timer.unref?.() })])
+    } finally { if (timer) clearTimeout(timer) }
+  }
+  async function resolveRecordDetails(record, changeId) {
+    let title = record?.title || null
+    let summary = title || ''
+    try {
+      const target = await activeStore()
+      const graph = target ? target.readGraph() : null
+      const row = graph?.membrainLog?.find(item => item?.changeId === changeId) ?? null
+      if (row) {
+        if (!title && Array.isArray(row.added)) {
+          const madeConcept = row.added.find(item => item?.collection === 'nodes' && item.record && item.record.type !== 'fact')?.record
+          if (typeof madeConcept?.label === 'string' && madeConcept.label.trim()) title = madeConcept.label.trim()
+          else {
+            const factNode = row.added.find(item => item?.collection === 'nodes' && item.record?.type === 'fact')?.record
+            const about = factNode?.about ? graph?.nodes?.find(n => n?.id === factNode.about) : null
+            if (typeof about?.label === 'string' && about.label.trim()) title = about.label.trim()
+          }
+        }
+        summary = summaryOfRow(row, graph) || title || ''
+      }
+    } catch { /* fallback to record.title */ }
+    return { title, summary }
+  }
   async function revertById(changeId) {
     const target = await activeStore()
-    if (!target || !changeId) return null
-    try { return target.revertChange(changeId, { provenance: { source: 'membrain-revert', revertedAt: new Date(now()).toISOString() } }) } catch { return null }
+    if (!target || !changeId) return { ok: false, reason: 'store_unavailable' }
+    try {
+      const result = target.revertChange(changeId, { provenance: { source: 'membrain-revert', revertedAt: new Date(now()).toISOString() } })
+      return { ok: true, result }
+    } catch (error) {
+      return { ok: false, reason: typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'revert_failed' }
+    }
   }
-  async function maybeCorrect(args) {
+  function cacheMemoryAnswer(conversationId, hash, answer, requestId = null) {
+    const entry = { answer, requestId: requestId || null }
+    if (conversationId) {
+      autoAnswers.set(`${conversationId}/${hash}`, entry)
+      trim(autoAnswers, MAX_PENDING)
+    } else {
+      preTurnUnassigned.set(hash, entry)
+      trim(preTurnUnassigned, MAX_PENDING)
+    }
+  }
+  function cachedMemoryAnswer(conversationId, hash, { requestId = null, retryFailed = false } = {}) {
+    const unwrap = entry => {
+      if (!entry) return null
+      const ans = entry.answer
+      if (retryFailed && (ans?.status === 'revert_failed' || ans?.status === 'forbid_failed') && requestId && entry.requestId && entry.requestId !== requestId) return null
+      return ans
+    }
+    if (conversationId) {
+      const hit = autoAnswers.get(`${conversationId}/${hash}`)
+      if (hit) return unwrap(hit)
+    }
+    const unassigned = preTurnUnassigned.get(hash)
+    if (unassigned) {
+      const ans = unwrap(unassigned)
+      if (!ans) return null
+      if (conversationId) {
+        preTurnUnassigned.delete(hash)
+        autoAnswers.set(`${conversationId}/${hash}`, unassigned)
+        trim(autoAnswers, MAX_PENDING)
+      }
+      return ans
+    }
+    return null
+  }
+  async function maybeCorrect(args, { retryFailed = false } = {}) {
     const conversationId = turnOf(args.turn).conversationId
     const text = typeof args.message === 'string' ? args.message.trim() : ''
-    if (!conversationId || !text || text.length > 4000) return null
+    if (!text || text.length > 4000) return null
     const hash = sha(text)
-    const answered = autoAnswers.get(`${conversationId}/${hash}`)
+    const answered = cachedMemoryAnswer(conversationId, hash, { requestId: args.requestId ?? null, retryFailed })
     if (answered) return { answered }
+    if (!conversationId) return null
+    const pendingKey = `${conversationId}/${hash}`
+    if (pendingCorrections.has(pendingKey)) {
+      const carried = pendingCorrections.get(pendingKey)
+      pendingCorrections.delete(pendingKey)
+      return carried
+    }
     const record = autoLog.get(conversationId)
     if (!record || hash === record.hash) return null
     if (record.seen.has(hash)) return null
-    record.seen.add(hash); record.turns += 1
-    if (record.turns > AUTO_CORRECTION_TURNS) { autoLog.delete(conversationId); return null }
-    const job = jobs.get(record.jobId)
+    let job = jobs.get(record.jobId)
+    if (job?.status === 'running') { await waitJobReady(record.jobId); job = jobs.get(record.jobId) }
     if (job?.status === 'failed') { autoLog.delete(conversationId); return null }
     if (!job || job.status !== 'done' || !job.changeId || resting()) return null
-    const verdict = await askCorrection({ record, message: text, client, thresholds })
+    record.seen.add(hash); record.turns += 1
+    if (record.turns > AUTO_CORRECTION_TURNS) { autoLog.delete(conversationId); return null }
+    const details = await resolveRecordDetails(record, job.changeId)
+    const askRecord = details.title && !record.title ? { ...record, title: details.title } : record
+    const verdict = await askCorrection({ record: askRecord, message: text, client, thresholds })
     if (verdict.status !== AUTO_CANCEL && verdict.status !== AUTO_CORRECT) return null
     const reverted = await revertById(job.changeId)
-    if (!reverted) return null
+    if (!reverted.ok) {
+      return { verdict: 'revert_failed', action: 'revert', changeId: job.changeId, reason: reverted.reason, summary: details.summary, receipt: verdict.receipt }
+    }
     autoLog.delete(conversationId)
-    return { verdict: verdict.status, changeId: job.changeId, receipt: verdict.receipt }
+    return { verdict: verdict.status, action: 'revert', changeId: job.changeId, summary: details.summary, receipt: verdict.receipt }
+  }
+  async function maybeForbid(args, { retryFailed = false } = {}) {
+    const conversationId = turnOf(args.turn).conversationId
+    const text = typeof args.message === 'string' ? args.message.trim() : ''
+    if (!text || text.length > 4000 || resting()) return null
+    const hash = sha(text)
+    const reqId = args.requestId ?? null
+    const answered = cachedMemoryAnswer(conversationId, hash, { requestId: reqId, retryFailed })
+    if (answered) return { answered }
+    const seenKey = `${conversationId || ''}/${hash}`
+    const prevSeen = forbidSeen.get(seenKey) ?? forbidSeen.get(`/${hash}`)
+    if (prevSeen && (!retryFailed || !reqId || prevSeen === reqId)) return null
+    const target = await activeStore()
+    let graph = null
+    try { graph = target ? target.readGraph() : null } catch { graph = null }
+    const agent = args.agent !== undefined ? args.agent : await whoAsked(args.turn)
+    const scopedGraph = graph ? graphForAgent(graph, agent?.profileId ?? null) : null
+    const nodesById = new Map((Array.isArray(scopedGraph?.nodes) ? scopedGraph.nodes : []).map(n => [n?.id, n]))
+    const facts = (Array.isArray(scopedGraph?.nodes) ? scopedGraph.nodes : [])
+      .filter(node => node && node.type === 'fact' && typeof node.id === 'string' && !node.supersededBy && node.prohibited !== true)
+      .reverse()
+      .map(node => {
+        const about = typeof node.about === 'string' ? nodesById.get(node.about) : null
+        return {
+          id: node.id,
+          label: typeof node.label === 'string' ? node.label : '',
+          aboutLabel: typeof about?.label === 'string' ? about.label : '',
+          displayText: typeof node.displayFact === 'string' && node.displayFact.trim() ? node.displayFact.trim() : (typeof node.value === 'string' ? node.value.trim() : ''),
+          rawText: typeof node.value === 'string' ? node.value.trim() : '',
+        }
+      })
+    const verdict = await askMemoryForbid({ message: text, facts, client, thresholds })
+    forbidSeen.set(seenKey, reqId || true); trim(forbidSeen, MAX_PENDING * 2)
+    if (verdict.status === 'forbid' && verdict.target) {
+      const summary = verdict.target.aboutLabel || verdict.target.displayText || verdict.target.label || ''
+      if (!target || typeof target.applyMemoryForbid !== 'function') {
+        return { verdict: 'forbid_failed', action: 'forbid', targetId: verdict.target.id, reason: 'store_unavailable', summary, receipt: verdict.receipt }
+      }
+      try {
+        const done = target.applyMemoryForbid({
+          factId: verdict.target.id,
+          scope: agent && typeof agent.profileId === 'string' && agent.profileId ? { agentProfileId: agent.profileId } : null,
+          provenance: { turn: turnOf(args.turn) },
+        })
+        if (conversationId && done.revertedChangeId) {
+          const rec = autoLog.get(conversationId)
+          const recJob = rec ? jobs.get(rec.jobId) : null
+          if (recJob?.changeId === done.revertedChangeId) autoLog.delete(conversationId)
+        }
+        return { verdict: 'forbidden', action: 'forbid', changeId: done.changeId, targetId: verdict.target.id, summary, receipt: verdict.receipt }
+      } catch (error) {
+        return { verdict: 'forbid_failed', action: 'forbid', targetId: verdict.target.id, reason: typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'forbid_failed', summary, receipt: verdict.receipt }
+      }
+    }
+    if (verdict.status === 'no_target' || verdict.status === 'target_uncertain' || verdict.status === 'target_fallback') {
+      return { verdict: 'forbid_failed', action: 'forbid', reason: verdict.reason || verdict.status, summary: '', receipt: verdict.receipt }
+    }
+    return null
+  }
+  async function handlePreTurn(args = {}) {
+    if (dreamFor?.(args.turn) || !autoOn()) return null
+    const conversationId = turnOf(args.turn).conversationId
+    const text = typeof args.message === 'string' ? args.message.trim() : ''
+    if (!text || text.length > 4000) return null
+    const hash = sha(text)
+    const reqId = args.requestId ?? null
+    const fixed = (await maybeCorrect(args, { retryFailed: true })) ?? (await maybeForbid(args, { retryFailed: true }))
+    if (!fixed || fixed.answered) {
+      const prev = fixed?.answered
+      if (!prev) return null
+      const status = prev.forbidden ? 'forbidden' : prev.status
+      const action = prev.action || (prev.forbidden ? 'forbid' : 'revert')
+      const block = memoryActionResultBlock({ status, action, summary: prev.summary || '', reason: prev.reason || '' })
+      return block ? { ...prev, status, action, contextBlock: block } : null
+    }
+    if (fixed.verdict === AUTO_CANCEL) {
+      const answer = { status: 'reverted', changeId: fixed.changeId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt }
+      cacheMemoryAnswer(conversationId, hash, answer, reqId)
+      return { status: 'reverted', action: 'revert', changeId: fixed.changeId, summary: fixed.summary || '', contextBlock: memoryActionResultBlock({ status: 'reverted', action: 'revert', summary: fixed.summary || '' }) }
+    }
+    if (fixed.verdict === AUTO_CORRECT) {
+      if (conversationId) {
+        pendingCorrections.set(`${conversationId}/${hash}`, fixed)
+        trim(pendingCorrections, MAX_PENDING)
+      }
+      return { status: 'reverted', action: 'revert', changeId: fixed.changeId, summary: fixed.summary || '', contextBlock: memoryActionResultBlock({ status: 'reverted', action: 'revert', summary: fixed.summary || '' }) }
+    }
+    if (fixed.verdict === 'forbidden') {
+      const answer = { status: 'reverted', forbidden: true, changeId: fixed.changeId, targetId: fixed.targetId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt }
+      cacheMemoryAnswer(conversationId, hash, answer, reqId)
+      return { status: 'forbidden', action: 'forbid', changeId: fixed.changeId, targetId: fixed.targetId, summary: fixed.summary || '', contextBlock: memoryActionResultBlock({ status: 'forbidden', action: 'forbid', summary: fixed.summary || '' }) }
+    }
+    if (fixed.verdict === 'revert_failed' || fixed.verdict === 'forbid_failed') {
+      const answer = { status: fixed.verdict, action: fixed.action, reason: fixed.reason, ...(fixed.changeId ? { changeId: fixed.changeId } : {}), ...(fixed.targetId ? { targetId: fixed.targetId } : {}), receipt: fixed.receipt }
+      cacheMemoryAnswer(conversationId, hash, answer, reqId)
+      return { ...answer, summary: fixed.summary || '', contextBlock: memoryActionResultBlock({ status: fixed.verdict, action: fixed.action, summary: fixed.summary || '', reason: fixed.reason || '' }) }
+    }
+    return null
   }
   // MBUNSURE: only the opaque handle leaves this process. Expiry and consumption are checked before any await.
   const unsureOn = () => autoOn() && (typeof unsure === 'function' ? unsure() : unsure) === true
@@ -780,11 +965,23 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     if (dreamFor?.(args.turn)) return { status: 'rest' }
     if (!autoOn()) return proposeBase(args)
     const conversationId = turnOf(args.turn).conversationId
-    const fixed = await maybeCorrect(args)
+    const text = typeof args.message === 'string' ? args.message.trim() : ''
+    const hash = text ? sha(text) : ''
+    const fixed = (await maybeCorrect(args)) ?? (await maybeForbid(args))
     if (fixed?.answered) return fixed.answered
     if (fixed?.verdict === AUTO_CANCEL) {
       const answer = { status: 'reverted', changeId: fixed.changeId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt }
-      autoAnswers.set(`${conversationId}/${sha(String(args.message).trim())}`, answer); trim(autoAnswers, MAX_PENDING)
+      cacheMemoryAnswer(conversationId, hash, answer)
+      return answer
+    }
+    if (fixed?.verdict === 'forbidden') {
+      const answer = { status: 'reverted', forbidden: true, changeId: fixed.changeId, targetId: fixed.targetId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt }
+      cacheMemoryAnswer(conversationId, hash, answer)
+      return answer
+    }
+    if (fixed?.verdict === 'revert_failed' || fixed?.verdict === 'forbid_failed') {
+      const answer = { status: fixed.verdict, action: fixed.action, reason: fixed.reason, ...(fixed.changeId ? { changeId: fixed.changeId } : {}), ...(fixed.targetId ? { targetId: fixed.targetId } : {}), receipt: fixed.receipt }
+      cacheMemoryAnswer(conversationId, hash, answer)
       return answer
     }
     const result = await proposeBase(args)
@@ -853,7 +1050,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
   }
 
   return {
-    propose, confirm, receipts, unsureOn, keep,
+    propose, confirm, receipts, unsureOn, keep, handlePreTurn,
     // Lane ONTOLINK: while AUTO is on the graph the window reads is marked, so a log row may link back to the answer that recorded it (provenance.turn, already stored)
     recordLinks: () => autoOn(),
     job: jobId => { const job = jobs.get(jobId); return job ? { jobId: job.jobId, status: job.status, kind: job.kind, ...(job.reason ? { reason: job.reason } : {}), ...(job.reasonDetail ? { reasonDetail: job.reasonDetail } : {}), ...(job.changeId ? { changeId: job.changeId } : {}), ...(job.doneText ? { doneText: job.doneText } : {}), ...(job.scope ? { scope: job.scope } : {}), ...(job.receiptText ? { receiptText: job.receiptText } : {}), ...(job.receiptDetail ? { receiptDetail: job.receiptDetail } : {}), ...(job.receiptValue ? { receiptValue: job.receiptValue } : {}) } : null },

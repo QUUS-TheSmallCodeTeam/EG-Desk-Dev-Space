@@ -1,4 +1,4 @@
-import { choiceQuestion, compactText, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
+import { choiceQuestion, compactText, decisionThresholds, readChoice, uniqueOptions } from './egdesk-decision-questions.mjs'
 
 // MemBrain records on its own (round l/m follow-up, flag EGDESK_MEMBRAIN_AUTO, default off).
 // The person gives quality feedback by talking; nobody configures or confirms anything. When MemBrain's proposal comes out, the same
@@ -201,4 +201,99 @@ export async function askCorrection({ record, message, client, thresholds: overr
   const receipt = { useCase: 'membrain.correction', usage: result?.usage, value: read.value, confidence: read.confidence, state: read.state }
   if (read.state !== 'accepted') return { status: 'uncertain', receipt }
   return { status: [AUTO_CANCEL, AUTO_CORRECT].includes(read.value) ? read.value : AUTO_KEEP, receipt }
+}
+
+// Round y (O-14, P1-04): decision-model memory forbid / forget judgment (no keyword rules).
+// Step 1 (membrain_forbid_intent) reads only the message; Step 2 (membrain_forbid_target) runs only when Step 1 is accepted as forbid.
+// Safe no-op options ('none' / '목록에 없음') sit first so any fallback choice never deletes a memory.
+export const AUTO_FORBID_NONE = 'none'
+export const AUTO_FORBID = 'forbid'
+export const FORBID_TARGET_NONE = '목록에 없음'
+export const FORBID_MAX_CANDIDATES = 40
+export const AUTO_FORBID_INTENT_QUESTION = 'Is the Message asking to forget, delete, remove, undo, or stop remembering a stored memory or fact from the knowledge base (forbid), or not (none)? Judge only from the Message; an ordinary question, statement, or new fact to remember is none.'
+const FORBID_INTENT_OPTIONS = [
+  { value: AUTO_FORBID_NONE, description: 'The Message does not ask to forget, delete, remove, undo, or stop remembering a stored memory.' },
+  { value: AUTO_FORBID, description: 'The Message asks to forget, delete, remove, undo, or stop remembering a stored memory or fact.' },
+]
+export const AUTO_FORBID_TARGET_QUESTION = `The Message asks to forget, delete, remove, undo, or stop remembering a stored memory. Which listed memory does it refer to? Choose ${FORBID_TARGET_NONE} if none of the listed memories matches.`
+
+/**
+ * askMemoryForbid({ message, facts, client, thresholds?, timeoutMs?, signal? })
+ * -> { status: 'none'|'uncertain'|'fallback'|'forbid'|'no_target'|'target_uncertain'|'target_fallback', target?, receipt? }
+ */
+export async function askMemoryForbid({ message, facts = [], client, thresholds: overrides, timeoutMs, signal } = {}) {
+  if (!client) return { status: 'fallback', reason: 'not_configured' }
+  const text = String(message || '').trim()
+  if (!text) return { status: 'none' }
+  const thresholds = decisionThresholds(overrides)
+  let first
+  try {
+    first = await client.decide({
+      input: `Message:\n${text}`,
+      questions: [choiceQuestion('membrain_forbid_intent', AUTO_FORBID_INTENT_QUESTION, FORBID_INTENT_OPTIONS)],
+      timeoutMs,
+      signal,
+    })
+  } catch { return { status: 'fallback', reason: 'unreachable' } }
+  const intent = readChoice(first?.answers, 'membrain_forbid_intent', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  const receipt = { useCase: 'membrain.forbid', intent: { value: intent.value, confidence: intent.confidence, state: intent.state }, usage: first?.usage }
+  if (intent.state !== 'accepted') return { status: 'uncertain', receipt }
+  if (intent.value !== AUTO_FORBID) return { status: 'none', receipt }
+  const list = (Array.isArray(facts) ? facts : []).filter(item => item && typeof item.id === 'string' && item.id).slice(0, FORBID_MAX_CANDIDATES)
+  if (!list.length) return { status: 'no_target', reason: 'no_matching_memory', receipt }
+  const options = uniqueOptions([
+    { label: FORBID_TARGET_NONE, description: 'None of the listed memories matches what the Message asks to forget, remove, or undo.', item: null },
+    ...list.map(item => {
+      const about = compactText(item.aboutLabel, 40)
+      const shown = compactText(item.displayText || item.rawText || item.label, 80)
+      const label = compactText(about ? `${about}: ${shown}` : shown, 120)
+      const raw = compactText(item.rawText, 160)
+      const description = raw && raw !== shown ? raw : (about || 'Stored memory')
+      return { label, description, item }
+    }),
+  ])
+  let second
+  try {
+    second = await client.decide({
+      input: `Message:\n${text}`,
+      questions: [choiceQuestion('membrain_forbid_target', AUTO_FORBID_TARGET_QUESTION, options)],
+      timeoutMs,
+      signal,
+    })
+  } catch { return { status: 'target_fallback', reason: 'unreachable', receipt } }
+  const pick = readChoice(second?.answers, 'membrain_forbid_target', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  receipt.target = { value: pick.value, confidence: pick.confidence, state: pick.state }
+  if (pick.state !== 'accepted') return { status: 'target_uncertain', reason: 'target_uncertain', receipt }
+  const chosen = options.find(opt => opt.value === pick.value)?.item ?? null
+  if (!chosen) return { status: 'no_target', reason: 'no_matching_memory', receipt }
+  return { status: 'forbid', target: chosen, receipt }
+}
+
+// Round y (O-14, P1-03 & P1-04): verified host outcome for a memory cancel/forbid request on this turn, delivered to the engine before turn/start.
+export const MEMORY_ACTION_RESULT_KEY = 'egdesk_memory_action_result'
+export function memoryActionResultBlock({ status, action = 'revert', summary = '', reason = '' } = {}) {
+  const cleanSummary = compactText(summary, 120)
+  const cleanReason = compactText(reason, 80)
+  if (status === 'reverted' || status === 'forbidden') {
+    const label = status === 'forbidden' ? 'forbid (removed and blocked from memory)' : 'revert (removed from memory)'
+    return [
+      'EG-Desk verified host result for this turn: before your reply, EG-Desk already executed the person\'s memory cancellation or forbid request for this message.',
+      `- Action: ${label}`,
+      ...(cleanSummary ? [`- Target: ${cleanSummary}`] : []),
+      '- Result: succeeded (removed from the ontology).',
+      'This verified host result supersedes egdesk_talk_requests for this memory action. Briefly confirm to the person that this memory was undone or removed.',
+    ].join('\n')
+  }
+  if (status === 'revert_failed' || status === 'forbid_failed' || status === 'failed') {
+    const label = action === 'forbid' ? 'forbid (remove and block memory)' : 'revert (undo recent memory record)'
+    return [
+      'EG-Desk verified host result for this turn: before your reply, EG-Desk attempted to handle the person\'s memory cancellation or forbid request for this message, and it FAILED / WAS NOT EXECUTED.',
+      `- Action: ${label}`,
+      ...(cleanSummary ? [`- Target: ${cleanSummary}`] : []),
+      `- Result: failed / not executed${cleanReason ? ` (${cleanReason})` : ''}.`,
+      '- Ontology state: unchanged (the memory was NOT removed or reverted).',
+      'This verified host result supersedes egdesk_talk_requests for this memory action. Do not give a brief okay or neutral completion acknowledgement, and do not claim or imply that the cancellation or removal succeeded or will happen. Clearly tell the person that the cancellation or removal failed or could not be executed and that the memory was not removed.',
+    ].join('\n')
+  }
+  return null
 }
