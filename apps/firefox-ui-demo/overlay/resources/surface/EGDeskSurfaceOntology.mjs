@@ -920,6 +920,11 @@ export function createOntologyZone(deps) {
         if ((pendingConceptId || pendingSnapshotId || pendingChangeId || worldLoopFocus.hasFocus) && hvm.selectedKey) { // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           v2.humanSelectedKey = hvm.selectedKey;
         }
+        if (worldLoopOn && worldLoopFocus.hasFocus && !restoreFocus) { // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+          const focusItemKey = hvm.selectedKey || (Array.isArray(hvm.highlightedKeys) ? hvm.highlightedKeys[0] : null); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+          if (focusItemKey) restoreFocus = { kind: 'world-loop-jump', itemKey: focusItemKey, subjectId: hvm.focusedTopic?.id || v2.humanSubjectId || null }; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+          else if (hvm.focusedTopic?.id) restoreFocus = { kind: 'topic', subjectId: hvm.focusedTopic.id }; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+        } // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         const humanButtonsByKey = new Map();
         const registerHumanBtn = (itemKey, node) => {
           if (!itemKey || !node) return;
@@ -1110,10 +1115,12 @@ export function createOntologyZone(deps) {
           topicButtonsById.set(topic.id, tabBtn);
           return tabBtn;
         });
+        const unifiedDrawerOn = recordLinks?.unifiedDebugDrawerOn?.() === true; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
+        const unifiedDrawerOpen = unifiedDrawerOn && recordLinks?.unifiedDebugDrawerOpen?.() === true; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
         const debugToggleBtn = el('button', {
           type: 'button',
           class: 'egd-ontology-human-debug-btn',
-          'aria-pressed': 'false',
+          ...(unifiedDrawerOn ? { 'aria-haspopup': 'dialog', 'aria-expanded': unifiedDrawerOpen ? 'true' : 'false', ...(unifiedDrawerOpen ? { 'aria-controls': 'egd-unified-debug-drawer' } : {}) } : { 'aria-pressed': 'false' }), // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
           data: { testid: 'ontology-human-debug-toggle' },
           onclick: (ev) => {
             ev?.stopPropagation?.();
@@ -1255,6 +1262,10 @@ export function createOntologyZone(deps) {
             (worldLoopTalkRefs.correctBtn || humanButtonsByKey.get(v2.humanSelectedKey)?.[0])?.focus?.(); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           } else if (worldLoopOn && restoreFocus.kind === 'forbid-talk') { // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
             (worldLoopTalkRefs.forbidBtn || humanButtonsByKey.get(v2.humanSelectedKey)?.[0])?.focus?.(); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+          } else if (worldLoopOn && restoreFocus.kind === 'world-loop-jump') { // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+            const jumpTarget = humanButtonsByKey.get(restoreFocus.itemKey)?.[0] || provenanceCloseBtn || topicButtonsById.get(restoreFocus.subjectId) || topicTabNodes[0]; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+            jumpTarget?.scrollIntoView?.({ block: 'nearest' }); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+            jumpTarget?.focus?.(); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           } else if (restoreFocus.kind === 'item') {
             humanButtonsByKey.get(restoreFocus.itemKey)?.[0]?.focus?.();
           }

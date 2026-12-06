@@ -20,6 +20,8 @@ export const CHAT_FIRST_COMPOSER_COPY = Object.freeze({
   toggleLabel: '＋',
   toggleOpenAria: '첨부 · 실행 프로젝트 도구 열기',
   toggleCloseAria: '첨부 · 실행 프로젝트 도구 접기',
+  toggleActiveAria: '첨부 · 실행 프로젝트 도구로 이동',
+  toggleP7Aria: '확인 필요한 첨부 · 실행 프로젝트 도구로 이동',
   toggleOpenTitle: '첨부 · 실행 프로젝트 (Alt+.)',
   toggleCloseTitle: '수동 도구 접기 (Alt+.)',
   toggleP7Title: '확인 필요한 상태가 있어 도구가 열려 있습니다',
@@ -349,18 +351,24 @@ export function composerToggleView(revealState) {
     : shouldRevealComposerControls(null);
   const expanded = r.reveal === true;
   const attention = r.needsP7Fact === true;
+  const canCollapse = r.canCollapseManually === true;
+  const ariaLabel = !expanded
+    ? CHAT_FIRST_COMPOSER_COPY.toggleOpenAria
+    : canCollapse
+      ? CHAT_FIRST_COMPOSER_COPY.toggleCloseAria
+      : attention
+        ? CHAT_FIRST_COMPOSER_COPY.toggleP7Aria
+        : CHAT_FIRST_COMPOSER_COPY.toggleActiveAria;
   return {
     expanded,
     mode: r.mode || (expanded ? 'manual' : 'collapsed'),
     attention,
     activeCount: nonNegInt(r.activeCount),
     label: CHAT_FIRST_COMPOSER_COPY.toggleLabel,
-    ariaLabel: expanded
-      ? CHAT_FIRST_COMPOSER_COPY.toggleCloseAria
-      : CHAT_FIRST_COMPOSER_COPY.toggleOpenAria,
+    ariaLabel,
     title: attention
       ? CHAT_FIRST_COMPOSER_COPY.toggleP7Title
-      : (expanded ? CHAT_FIRST_COMPOSER_COPY.toggleCloseTitle : CHAT_FIRST_COMPOSER_COPY.toggleOpenTitle),
+      : (expanded ? (canCollapse ? CHAT_FIRST_COMPOSER_COPY.toggleCloseTitle : CHAT_FIRST_COMPOSER_COPY.toggleActiveAria) : CHAT_FIRST_COMPOSER_COPY.toggleOpenTitle),
   };
 }
 
