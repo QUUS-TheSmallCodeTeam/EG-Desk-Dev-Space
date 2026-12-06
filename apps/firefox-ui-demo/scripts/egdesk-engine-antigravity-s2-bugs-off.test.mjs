@@ -14,7 +14,7 @@ import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs'
 import { ANTIGRAVITY_USER_MESSAGES } from '../helper/antigravity-acp-translate.mjs'
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs'
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs'
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir()

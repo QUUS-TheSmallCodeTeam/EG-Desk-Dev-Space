@@ -17,7 +17,7 @@ import * as PD from '../overlay/resources/EGDeskProgressiveDisclosure.sys.mjs';
 import { claudeBrowserSendPlan } from '../overlay/resources/EGDeskClaudeBrowserSend.sys.mjs';
 import { readCssRules, readRootProperties, resolveColor, contrastRatio } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');

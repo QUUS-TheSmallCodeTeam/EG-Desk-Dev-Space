@@ -24,7 +24,7 @@ import { openDeskStore } from '../helper/egdesk-desk-store.mjs';
 import { BrowserToolTransport } from '../helper/codex-browser-tool-transport.mjs';
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import * as ScreenshotMask from '../overlay/resources/EGDeskScreenshotMask.sys.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 const { createBrowserToolService } = await import(['../helper/egdesk', 'browser', 'tool', 'runtime.mjs'].join('-'));
 

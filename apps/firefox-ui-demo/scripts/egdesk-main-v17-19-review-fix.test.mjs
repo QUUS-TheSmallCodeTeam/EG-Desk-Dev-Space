@@ -22,7 +22,7 @@ import * as PD from '../overlay/resources/EGDeskProgressiveDisclosure.sys.mjs';
 import * as ChatState from '../overlay/resources/EGDeskChatState.sys.mjs';
 import * as ZoomTileRailCraft from '../overlay/resources/EGDeskZoomTileRailCraft.sys.mjs';
 import * as Inspector from '../overlay/resources/EGDeskDebugInspector.sys.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(HERE, '..');

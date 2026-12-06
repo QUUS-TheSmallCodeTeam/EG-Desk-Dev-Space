@@ -19,7 +19,7 @@ import * as MapV2 from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs';
 import * as AgentOn from '../overlay/resources/EGDeskAgentOn.sys.mjs';
 import * as Attention from '../overlay/resources/surface/EGDeskSurfaceAttention.mjs';
 import * as ZoomTileRailCraft from '../overlay/resources/EGDeskZoomTileRailCraft.sys.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(HERE, '..');
