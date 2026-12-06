@@ -256,6 +256,129 @@ function prepareDocuments(documents = []) {
   });
 }
 
+function normalizeDeskTurns(turns, fallbackAt) {
+  if (!Array.isArray(turns)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of turns) {
+    if (!plain(item) || typeof item.turnId !== 'string' || !item.turnId || seen.has(item.turnId)) continue;
+    seen.add(item.turnId);
+    out.push({ turnId: item.turnId, at: Number.isFinite(item.at) ? item.at : fallbackAt });
+  }
+  return out.slice(-5);
+}
+
+function revertedPlaceEdgeHistory(membrainLog) {
+  const map = new Map();
+  if (!Array.isArray(membrainLog)) return map;
+  const entryOf = edgeId => {
+    let info = map.get(edgeId);
+    if (!info) {
+      info = { turns: new Set(), count: 0, maxLastAt: -Infinity, addedReverted: false };
+      map.set(edgeId, info);
+    }
+    return info;
+  };
+  for (const entry of membrainLog) {
+    if (!entry || entry.kind !== 'place_topics' || !entry.revertedAt) continue;
+    const provTurn = typeof entry.provenance?.turnId === 'string' && entry.provenance.turnId ? entry.provenance.turnId : null;
+    for (const item of entry.added ?? []) {
+      if (item?.collection !== 'edges' || typeof item.key !== 'string' || !item.record) continue;
+      if (item.record.relation !== 'discussed_at') continue;
+      const info = entryOf(item.key);
+      info.addedReverted = true;
+      const recCount = Number.isSafeInteger(item.record.count) && item.record.count > 0 ? item.record.count : 1;
+      info.count += recCount;
+      if (Number.isFinite(item.record.lastAt) && item.record.lastAt > info.maxLastAt) info.maxLastAt = item.record.lastAt;
+      if (Array.isArray(item.record.turns)) {
+        for (const t of item.record.turns) if (typeof t?.turnId === 'string' && t.turnId) info.turns.add(t.turnId);
+      }
+      if (provTurn) info.turns.add(provTurn);
+    }
+    for (const change of entry.changes ?? []) {
+      if (change?.collection !== 'edges' || typeof change.key !== 'string') continue;
+      if (!change.key.includes(':discussed_at:')) continue;
+      const info = entryOf(change.key);
+      const beforeCount = Number.isSafeInteger(change.before?.count) ? change.before.count : null;
+      const afterCount = Number.isSafeInteger(change.after?.count) ? change.after.count : null;
+      if (beforeCount !== null && afterCount !== null) info.count += Math.max(0, afterCount - beforeCount);
+      if (Number.isFinite(change.after?.lastAt) && change.after.lastAt > info.maxLastAt) info.maxLastAt = change.after.lastAt;
+      const beforeTurnIds = new Set(
+        Array.isArray(change.before?.turns) ? change.before.turns.map(t => t?.turnId).filter(id => typeof id === 'string' && id) : []
+      );
+      if (Array.isArray(change.after?.turns)) {
+        for (const t of change.after.turns) {
+          if (typeof t?.turnId === 'string' && t.turnId && !beforeTurnIds.has(t.turnId)) info.turns.add(t.turnId);
+        }
+      }
+      if (provTurn) info.turns.add(provTurn);
+    }
+  }
+  return map;
+}
+
+function mergeObservedTurns(existingTurns, deskTurns, revertedTurns) {
+  const existing = Array.isArray(existingTurns) ? existingTurns.filter(t => plain(t) && typeof t.turnId === 'string' && t.turnId) : [];
+  const desk = Array.isArray(deskTurns) ? deskTurns : [];
+  if (!desk.length) return existing.slice(-5);
+  const deskIds = new Set(desk.map(t => t.turnId));
+  const older = [];
+  for (const t of existing) {
+    if (deskIds.has(t.turnId)) continue;
+    if (revertedTurns && revertedTurns.has(t.turnId)) continue;
+    older.push({ turnId: t.turnId, at: t.at });
+  }
+  const combined = [
+    ...older.map((t, i) => ({ t, at: Number.isFinite(t.at) ? t.at : -Infinity, src: 0, idx: i })),
+    ...desk.map((t, i) => ({ t, at: Number.isFinite(t.at) ? t.at : -Infinity, src: 1, idx: i })),
+  ].sort((a, b) => (a.at - b.at) || (a.src - b.src) || (a.idx - b.idx));
+  return combined.slice(-5).map(item => item.t);
+}
+
+function planFromDeskEdge(topic, existing, reverted, when) {
+  const deskTurns = normalizeDeskTurns(topic.turns, when);
+  const deskCount = Number.isSafeInteger(topic.count) && topic.count > 0 ? topic.count : (deskTurns.length || 1);
+  const deskFirstAt = Number.isFinite(topic.firstAt) ? topic.firstAt : when;
+  const deskLastAt = Number.isFinite(topic.lastAt) ? topic.lastAt : when;
+  const revertedTurns = reverted?.turns ?? null;
+  const revertedCount = reverted?.count ?? 0;
+  const keptTurns = revertedTurns?.size ? deskTurns.filter(t => !revertedTurns.has(t.turnId)) : deskTurns;
+  const effectiveCount = Math.max(0, deskCount - revertedCount);
+  if (!existing) {
+    if (reverted) {
+      if (effectiveCount <= 0) return null;
+      if (deskTurns.length > 0 && keptTurns.length === 0) return null;
+      if (deskTurns.length === 0 && deskLastAt <= reverted.maxLastAt) return null;
+    }
+    const firstAt = reverted && keptTurns.length > 0 ? keptTurns[0].at : deskFirstAt;
+    const lastAt = reverted && keptTurns.length > 0 ? keptTurns.at(-1).at : deskLastAt;
+    return { mode: 'add', count: effectiveCount > 0 ? effectiveCount : 1, firstAt, lastAt, turns: keptTurns };
+  }
+  const existingCount = Number.isSafeInteger(existing.count) ? existing.count : 0;
+  const existingFirstAt = Number.isFinite(existing.firstAt) ? existing.firstAt : when;
+  const existingLastAt = Number.isFinite(existing.lastAt) ? existing.lastAt : when;
+  const existingTurns = Array.isArray(existing.turns) ? existing.turns : [];
+  const existingTurnIds = new Set(existingTurns.map(t => t?.turnId).filter(id => typeof id === 'string' && id));
+  const missingTurns = keptTurns.filter(t => !existingTurnIds.has(t.turnId));
+  const targetCount = Math.max(existingCount, effectiveCount);
+  const targetLastAt = reverted
+    ? Math.max(existingLastAt, keptTurns.length ? keptTurns.at(-1).at : (effectiveCount > existingCount ? deskLastAt : existingLastAt))
+    : Math.max(existingLastAt, deskLastAt);
+  const targetFirstAt = reverted
+    ? (keptTurns.length ? Math.min(existingFirstAt, keptTurns[0].at) : existingFirstAt)
+    : (deskFirstAt > 0 || existingFirstAt <= 0 ? Math.min(existingFirstAt, deskFirstAt) : existingFirstAt);
+  const nextTurns = missingTurns.length ? mergeObservedTurns(existingTurns, keptTurns, revertedTurns) : existingTurns;
+  const turnsChanged = JSON.stringify(nextTurns) !== JSON.stringify(existingTurns);
+  const before = {};
+  const after = {};
+  if (targetCount !== existingCount) { before.count = existing.count; after.count = targetCount; }
+  if (targetFirstAt !== existingFirstAt) { before.firstAt = existing.firstAt; after.firstAt = targetFirstAt; }
+  if (targetLastAt !== existingLastAt) { before.lastAt = existing.lastAt; after.lastAt = targetLastAt; }
+  if (turnsChanged) { before.turns = existing.turns; after.turns = nextTurns; }
+  if (!Object.keys(after).length) return null;
+  return { mode: 'update', before, after };
+}
+
 export class OntologyStore {
   #db;
   #runtime;
@@ -1204,6 +1327,7 @@ export class OntologyStore {
       if (place && place.type !== 'place') fail('ONTOLOGY_CHANGE_REFUSED', 'That id is not a place', 409);
       const edgeNew = [];
       const seen = new Set();
+      const revertedByEdge = fromDesk ? revertedPlaceEdgeHistory(graph.membrainLog) : null;
       for (const topic of topics) {
         if (!plain(topic)) continue;
         let nodeId = typeof topic.conceptId === 'string' ? topic.conceptId : null;
@@ -1213,16 +1337,25 @@ export class OntologyStore {
         seen.add(nodeId);
         const edgeId = `${nodeId}:discussed_at:${placeId}`;
         const existing = graph.edges.find(edge => edge.id === edgeId);
+        if (fromDesk) {
+          const plan = planFromDeskEdge(topic, existing, revertedByEdge.get(edgeId), when);
+          if (!plan) continue;
+          if (plan.mode === 'add') {
+            edgeNew.push({ collection: 'edges', key: edgeId, record: { id: edgeId, source: nodeId, target: placeId, relation: 'discussed_at', declaredBy: null, kind: 'observation',
+              count: plan.count, firstAt: plan.firstAt, lastAt: plan.lastAt, turns: plan.turns } });
+          } else {
+            changes.push({ collection: 'edges', key: edgeId, before: structuredClone(plan.before), after: structuredClone(plan.after) });
+          }
+          continue;
+        }
         if (existing) {
-          if (fromDesk || (Array.isArray(existing.turns) && existing.turns.some(item => item?.turnId === turnId))) continue;
+          if (Array.isArray(existing.turns) && existing.turns.some(item => item?.turnId === turnId)) continue;
           const turns = [...(Array.isArray(existing.turns) ? existing.turns : []), { turnId, at: when }].slice(-5);
           changes.push({ collection: 'edges', key: edgeId, before: { count: existing.count, lastAt: existing.lastAt, turns: existing.turns }, after: { count: (Number.isSafeInteger(existing.count) ? existing.count : 0) + 1, lastAt: when, turns } });
         } else {
-          const turns = fromDesk ? (Array.isArray(topic.turns) ? topic.turns.filter(item => plain(item) && typeof item.turnId === 'string').map(item => ({ turnId: item.turnId, at: Number.isFinite(item.at) ? item.at : when })).slice(-5) : [])
-            : [{ turnId, at: when }];
+          const turns = [{ turnId, at: when }];
           edgeNew.push({ collection: 'edges', key: edgeId, record: { id: edgeId, source: nodeId, target: placeId, relation: 'discussed_at', declaredBy: null, kind: 'observation',
-            count: fromDesk && Number.isSafeInteger(topic.count) && topic.count > 0 ? topic.count : 1, firstAt: fromDesk && Number.isFinite(topic.firstAt) ? topic.firstAt : when,
-            lastAt: fromDesk && Number.isFinite(topic.lastAt) ? topic.lastAt : when, turns } });
+            count: 1, firstAt: when, lastAt: when, turns } });
         }
       }
       if (!place && edgeNew.length) {
@@ -1285,6 +1418,45 @@ export class OntologyStore {
     this.#open();
     const graph = this.readGraph();
     return (graph?.nodes ?? []).filter(node => node.type === 'place' && typeof node.placeBoardId === 'string').map(node => ({ id: node.id, boardId: node.placeBoardId, label: node.label }));
+  }
+
+  /** Filters Desk observation sync items down to boards that have missing or behind non-reverted topic edges. */
+  pendingPlaceObservations(items = []) {
+    this.#open();
+    if (!Array.isArray(items) || !items.length) return [];
+    return this.#read(() => {
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) return [];
+      const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+      const snapshotsById = new Map(graph.snapshots.map(item => [item.snapshotId, item.id]));
+      const edgesById = new Map(graph.edges.map(edge => [edge.id, edge]));
+      const revertedByEdge = revertedPlaceEdgeHistory(graph.membrainLog);
+      const pending = [];
+      for (const item of items) {
+        if (!plain(item) || typeof item.boardId !== 'string' || !item.boardId.trim() || typeof item.boardTitle !== 'string' || !item.boardTitle.trim() || !Array.isArray(item.topics)) continue;
+        const placeId = `board:${item.boardId}`;
+        const place = nodes.get(placeId);
+        if (place && place.type !== 'place') continue;
+        const when = Number.isFinite(item.at) ? item.at : Date.now();
+        const seen = new Set();
+        let needsWrite = false;
+        for (const topic of item.topics) {
+          if (!plain(topic)) continue;
+          let nodeId = typeof topic.conceptId === 'string' ? topic.conceptId : null;
+          if (!nodeId && typeof topic.snapshotId === 'string') nodeId = snapshotsById.get(topic.snapshotId) ?? null;
+          const target = nodeId ? nodes.get(nodeId) : null;
+          if (!target || target.type === 'place' || seen.has(nodeId)) continue;
+          seen.add(nodeId);
+          const edgeId = `${nodeId}:discussed_at:${placeId}`;
+          if (planFromDeskEdge(topic, edgesById.get(edgeId), revertedByEdge.get(edgeId), when)) {
+            needsWrite = true;
+            break;
+          }
+        }
+        if (needsWrite) pending.push(item);
+      }
+      return pending;
+    });
   }
   // EGDESK_PERF_BOARD_SCALE-BEGIN
   placeBoardIds() {
@@ -1416,6 +1588,7 @@ export class OntologyStore {
       const addedNodes = [], addedEdges = [];
       const updatedNodes = new Map(), updatedEdges = new Map();
       const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : [];
+      const revertedByEdge = revertedPlaceEdgeHistory(log);
       let totalChanged = 0;
       for (const item of items) {
         const { boardId, boardTitle, topics, turnId, at, fromDesk = false } = item || {};
@@ -1439,8 +1612,24 @@ export class OntologyStore {
           seen.add(nodeId);
           const edgeId = `${nodeId}:discussed_at:${placeId}`;
           const existing = edgesById.get(edgeId);
+          if (fromDesk) {
+            const plan = planFromDeskEdge(topic, existing, revertedByEdge.get(edgeId), when);
+            if (!plan) continue;
+            if (plan.mode === 'add') {
+              const record = {
+                id: edgeId, source: nodeId, target: placeId, relation: 'discussed_at', declaredBy: null, kind: 'observation',
+                count: plan.count, firstAt: plan.firstAt, lastAt: plan.lastAt, turns: plan.turns,
+              };
+              edgeNew.push({ collection: 'edges', key: edgeId, record });
+            } else {
+              changes.push({ collection: 'edges', key: edgeId, before: structuredClone(plan.before), after: structuredClone(plan.after) });
+              Object.assign(existing, structuredClone(plan.after));
+              updatedEdges.set(edgeId, existing);
+            }
+            continue;
+          }
           if (existing) {
-            if (fromDesk || (Array.isArray(existing.turns) && existing.turns.some(t => t?.turnId === turnId))) continue;
+            if (Array.isArray(existing.turns) && existing.turns.some(t => t?.turnId === turnId)) continue;
             const turns = [...(Array.isArray(existing.turns) ? existing.turns : []), { turnId, at: when }].slice(-5);
             const nextCount = (Number.isSafeInteger(existing.count) ? existing.count : 0) + 1;
             changes.push({ collection: 'edges', key: edgeId, before: { count: existing.count, lastAt: existing.lastAt, turns: existing.turns }, after: { count: nextCount, lastAt: when, turns } });
@@ -1449,13 +1638,12 @@ export class OntologyStore {
             existing.turns = turns;
             updatedEdges.set(edgeId, existing);
           } else {
-            const turns = fromDesk ? (Array.isArray(topic.turns) ? topic.turns.filter(t => plain(t) && typeof t.turnId === 'string').map(t => ({ turnId: t.turnId, at: Number.isFinite(t.at) ? t.at : when })).slice(-5) : [])
-              : [{ turnId, at: when }];
+            const turns = [{ turnId, at: when }];
             const record = {
               id: edgeId, source: nodeId, target: placeId, relation: 'discussed_at', declaredBy: null, kind: 'observation',
-              count: fromDesk && Number.isSafeInteger(topic.count) && topic.count > 0 ? topic.count : 1,
-              firstAt: fromDesk && Number.isFinite(topic.firstAt) ? topic.firstAt : when,
-              lastAt: fromDesk && Number.isFinite(topic.lastAt) ? topic.lastAt : when,
+              count: 1,
+              firstAt: when,
+              lastAt: when,
               turns,
             };
             edgeNew.push({ collection: 'edges', key: edgeId, record });
