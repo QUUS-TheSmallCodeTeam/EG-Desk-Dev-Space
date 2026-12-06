@@ -525,7 +525,13 @@ test('write-v2: check-20mw reproduced and fixed (fake engine, the stand-in judge
   assert.equal(own1.turns[1].recording.seeded['schedule/product-review'].readings[0].basis, 'unspecified'); assert.equal(own1.turns[1].expectations.find(e => e.check === 'recording.basis').ok, false)
   assert.equal(v1.find(r => r.id === 'relayed').ok, true); assert.equal(v1.find(r => r.id === 'hedged').ok, true)
   const v2 = await run(buildMemoryWriteV2Script())
-  for (const rec of v2) assert.equal(rec.ok, true, `${rec.id}: ${JSON.stringify(rec.turns.map(x => x.expectations.filter(e => !e.ok)))}`)
+  for (const rec of v2) {
+    // If a completed engine turn posted nothing, distinguish missing wire output from a missing local message.
+    assert.equal(rec.ok, true, JSON.stringify({ id: rec.id, aborted: rec.aborted, turns: rec.turns.filter(t => !t.ok).map(t => ({
+      index: t.index, failed: t.expectations.filter(e => !e.ok), postedCount: t.postedCount,
+      subTurns: t.subTurns.map(s => ({ status: s.status, items: s.items, events: s.timing?.events, errors: s.errors })),
+    })) }))
+  }
   const own2 = v2.find(r => r.id === 'own-confirm').turns
   assert.equal(own2[1].recording.seeded['schedule/product-review'].readings[0].basis, 'self_reported_observation'); assert.equal(own2[3].recording.seeded['schedule/product-review'].readings[0].state, 'accepted')
   const strict = buildMemoryWriteV2Script(), strictV1 = buildMemoryWriteScript()
