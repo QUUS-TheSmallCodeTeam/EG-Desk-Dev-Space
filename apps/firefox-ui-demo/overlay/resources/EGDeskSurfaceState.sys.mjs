@@ -2740,8 +2740,9 @@ export function resolveFocusQuietBoardLabelPlacements(
       height: Math.max(0, Number(reg.height) || 0),
     };
     const blockers = [...staticObs, ...placed];
-    const bounds = landmarkBoardLabelBounds(rect, region, { gap: safeGap, viewport, maxDx });
-    if (!viewport && region.y >= 0 && bounds.minY < safeGap) {
+    const hasValidViewport = Number(viewport?.width) > 0 && Number(viewport?.height) > 0;
+    const bounds = landmarkBoardLabelBounds(rect, region, { gap: safeGap, viewport: hasValidViewport ? viewport : null, maxDx });
+    if (!hasValidViewport && region.y >= 0 && bounds.minY < safeGap) {
       bounds.minY = safeGap;
       if (bounds.maxY < bounds.minY) bounds.maxY = bounds.minY;
     }

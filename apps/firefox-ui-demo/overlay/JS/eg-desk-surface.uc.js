@@ -24952,6 +24952,7 @@
             const ty = res.dy / zoom;
             const prev = target.activeQuiet;
             focusViewQuietChromeClearW6Head(head);
+            if (input[i]?.existingPlacement) input[i] = { ...input[i], existingPlacement: null };
             if (head.dataset.egdFocusQuietLabelOffset !== 'true') head.dataset.egdFocusQuietLabelOffset = 'true';
             const titleEl = head.querySelector?.('.egd-board-region-title');
             const nameText = (titleEl?.querySelector?.('.egd-board-region-name')?.textContent || titleEl?.textContent || '').trim();
@@ -25005,7 +25006,10 @@
             }
           } else {
             focusViewQuietChromeResetHead(head);
-            if (head.dataset?.egdLandmarkLabelOffset === 'true') focusViewQuietChromeClearW6Head(head);
+            if (head.dataset?.egdLandmarkLabelOffset === 'true') {
+              focusViewQuietChromeClearW6Head(head);
+              if (input[i]?.existingPlacement) input[i] = { ...input[i], existingPlacement: null };
+            }
           }
         }
         return needsRemeasure;
@@ -26716,7 +26720,7 @@
   // EGD-DESIGN-V9-CAMERABATCH-JS-BEGIN
   let cameraBatchEnabled = false, cameraBatchMoving = false, cameraBatchInsideTick = false;
   let cameraBatchLastDots = -Infinity, cameraBatchAmbientPending = false, cameraBatchZoomRailPending = false;
-  let cameraBatchSettleTimer = 0, cameraBatchLastTickAt = -Infinity;
+  let cameraBatchSettleTimer = 0, cameraBatchLastTickAt = -Infinity, cameraBatchUnloadBound = false;
   const CAMERA_BATCH_STALL_MS = 140;
   function cameraBatchClearSettleTimer() {
     if (cameraBatchSettleTimer && typeof window?.clearTimeout === 'function') {
@@ -26724,9 +26728,34 @@
     }
     cameraBatchSettleTimer = 0;
   }
+  function cameraBatchOnUnload() {
+    cameraBatchUnloadBound = false;
+    cameraBatchEnabled = false;
+    if (cameraBatchMoving) cameraBatchEnd();
+    else cameraBatchClearSettleTimer();
+  }
+  function cameraBatchSyncUnloadListener(enabled) {
+    if (enabled) {
+      if (!cameraBatchUnloadBound && typeof window?.addEventListener === 'function') {
+        try {
+          window.addEventListener('unload', cameraBatchOnUnload, { once: true });
+          cameraBatchUnloadBound = true;
+        } catch { /* ignore */ }
+      }
+      return;
+    }
+    if (cameraBatchUnloadBound && typeof window?.removeEventListener === 'function') {
+      try { window.removeEventListener('unload', cameraBatchOnUnload); } catch { /* ignore */ }
+    }
+    cameraBatchUnloadBound = false;
+  }
   function bridgeCameraBatchField(bridgeState) {
     cameraBatchEnabled = bridgeState?.capabilities?.perfCameraBatch === true;
-    if (!cameraBatchEnabled && cameraBatchMoving) cameraBatchEnd();
+    cameraBatchSyncUnloadListener(cameraBatchEnabled);
+    if (!cameraBatchEnabled) {
+      if (cameraBatchMoving) cameraBatchEnd();
+      else cameraBatchClearSettleTimer();
+    }
     return {};
   }
   let cameraBatchPrepare = null;
@@ -26863,15 +26892,23 @@
   function cameraBatchTick(settled, renderDots, onStallSettle) {
     const now = performance.now();
     const dt = now - cameraBatchLastTickAt;
-    const nearTargetSlowFrame = !settled && dt >= 60 && dt < Infinity
+    const nearTargetSlowFrame = !settled && cameraBatchEnabled && dt >= 60 && dt < Infinity
       && state?.panTarget && state?.pan && Number.isFinite(state?.zoomTarget) && Number.isFinite(state?.zoom)
       && Math.abs(state.zoomTarget - state.zoom) < Math.max(0.01, state.zoomTarget * 0.04)
       && Math.abs(state.panTarget.x - state.pan.x) < 12
       && Math.abs(state.panTarget.y - state.pan.y) < 12;
-    if (settled || nearTargetSlowFrame || document.hidden || !cameraBatchEnabled || state.cardFullscreen?.cardId || state.codex?.briefingSession ||
+    if (nearTargetSlowFrame) {
+      state.pan.x = state.panTarget.x;
+      state.pan.y = state.panTarget.y;
+      state.zoom = state.zoomTarget;
+      if (cameraBatchMoving) cameraBatchEnd();
+      else cameraBatchClearSettleTimer();
+      return true;
+    }
+    if (settled || document.hidden || !cameraBatchEnabled || state.cardFullscreen?.cardId || state.codex?.briefingSession ||
         state.surface.initialBrowserFocus || state.surface.restoring || state.agenda.restoreInProgress || document.getElementById('egd-desk-minimap')) {
       if (cameraBatchMoving) cameraBatchEnd();
-      return;
+      return false;
     }
     cameraBatchMoving = true;
     cameraBatchInsideTick = true;
@@ -26890,6 +26927,7 @@
       renderDots();
     }
     paint?.();
+    return false;
   }
   // EGD-DESIGN-V9-CAMERABATCH-JS-END
   // EGD-DESIGN-V9-PERFZOOMCOMPOSITE-JS-BEGIN (flag EGDESK_PERF_ZOOM_COMPOSITE, capability perfZoomComposite, default off):
@@ -46945,7 +46983,7 @@
       }
       try { // EGDESK_PERF_CAMERA_BATCH
       if (typeof cameraBatchTick === 'function' && (cameraBatchEnabled || cameraBatchMoving)) { // CAMERA_BATCH_BEGIN
-        cameraBatchTick(settled, () => {
+        const batchForceSettled = cameraBatchTick(settled, () => {
           if (edgeDotsFrame) window.cancelAnimationFrame(edgeDotsFrame);
           renderEdgeDots();
         }, () => {
@@ -46960,6 +46998,11 @@
           if (typeof cameraBatchEnd === 'function' && cameraBatchMoving) cameraBatchEnd();
           apply(); // settle fallback
         });
+        if (batchForceSettled) {
+          if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled();
+          apply(); // settle snap
+          return;
+        }
       } // CAMERA_BATCH_END
       // EGDESK_PERF_CAMERA_BATCH: shared pre-apply hook point, after layout reads.
       if (typeof perfZoomCompositeFrame === 'function') perfZoomCompositeFrame(viewport, settled); // EGDESK_PERF_ZOOM_COMPOSITE (default off)
