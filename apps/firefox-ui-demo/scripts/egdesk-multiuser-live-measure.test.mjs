@@ -12,6 +12,7 @@ import { EXIT } from '../helper/egdesk-decision-real-runner.mjs'
 import { TURN_CONTEXT_BUDGET_MS } from '../helper/codex-chat-runtime.mjs'
 import { createMeasureTransport } from './egdesk-all-on-live-measure.mjs'
 import { allOnWorld, DM } from './egdesk-all-on.support.mjs'
+import { useVirtualClock } from './egdesk-test-scaled-clock.support.mjs'
 import { DRAFT_CHECK_COPY } from '../helper/egdesk-draft-check.mjs'
 import { ANSWER, ANSWER_INFO, ASK, CHECK_NAMES, DEFAULT_CAPS, PLAN_FILE, PLAN_FILE_V1, PLAN_FILE_V2, PLAN_FILE_V3, SCRIPT_FILE, STEPS, STEPS_V1, loadScenarioPlan, main, runScenario, scenarioWorld, scriptedScenario } from './egdesk-multiuser-live-measure.mjs'
 
@@ -87,6 +88,7 @@ test('dry run: sends nothing; the whole scenario runs through product code; ever
 })
 
 test('send (mock provider): one request at a time through L6\'s guarded sender; the key only in the Authorization header, never in any output; results carry answers and usage', async t => {
+  useVirtualClock(t)
   const net = provider(), dir = tmp(t), out = path.join(dir, 'sent.json')
   const run = await cli(['--send', '--out', out], { fetchImpl: net.fetchImpl })
   assert.equal(run.code, EXIT.ok)
@@ -100,6 +102,7 @@ test('send (mock provider): one request at a time through L6\'s guarded sender; 
 })
 
 test('caps: the request cap and the token ceiling stop the run before the request that would cross them; later steps are not run', async t => {
+  useVirtualClock(t)
   const capped = provider()
   const one = await runScenario({ plan: loadScenarioPlan(), send: true, key: KEY, fetchImpl: capped.fetchImpl, caps: { tokenCeiling: 20_000, maxRequests: 2 } })
   assert.equal(one.ledger.stopped.reason, 'request_cap'); assert.equal(capped.calls.length, 2, 'the third request was not sent')
@@ -116,7 +119,8 @@ test('caps: the request cap and the token ceiling stop the run before the reques
   for (const argv of [['--max-requests', '21'], ['--token-ceiling', '20001'], ['--bogus']]) assert.equal((await cli(argv, { fetchImpl: noNetwork().fetchImpl })).code, EXIT.usage, argv.join(' '))
 })
 
-test('stop on failure: the first non-200 answer stops the run; nothing more is sent and later steps are not run', async () => {
+test('stop on failure: the first non-200 answer stops the run; nothing more is sent and later steps are not run', async t => {
+  useVirtualClock(t)
   const net = provider({ failAt: 2 })
   const outcome = await runScenario({ plan: loadScenarioPlan(), send: true, key: KEY, fetchImpl: net.fetchImpl })
   assert.equal(outcome.ledger.stopped.reason, 'http_429'); assert.equal(net.calls.length, 2)
@@ -167,8 +171,9 @@ test('product path fixes found by this scenario: a run\'s file viewer finds its 
   assert.equal(w.chat.heartbeatFor('nobody'), null, 'an unknown key answers as before')
 })
 
-test('the bounded wait: a same-matter answer later than 1.5 s on the scenario clock -> the viewer opens at the rule\'s spot; the late answer is recorded only; nothing moves', async () => {
-  // the provider answers the same-matter request slowly (real time), so the window's wait (1.5 s on the scenario clock, a few real ms) runs out first
+test('the bounded wait: a same-matter answer later than 1.5 s on the scenario clock -> the viewer opens at the rule\'s spot; the late answer is recorded only; nothing moves', async t => {
+  useVirtualClock(t)
+  // the provider answers the same-matter request slowly (on the virtual clock), so the window's wait (1.5 s on the scenario clock) runs out first
   const fast = provider(), calls = []
   const fetchImpl = async (url, init) => { const names = JSON.parse(Buffer.from(init.body).toString('utf8')).questions.map(q => q.name); calls.push(names.join(','))
     if (names[0] === 'same_matter_R1') await new Promise(resolve => setTimeout(resolve, 1700)); return fast.fetchImpl(url, init) }
@@ -189,7 +194,8 @@ test('v1 stays runnable as registered (five steps): the same product path, judge
   assert.deepEqual(outcome.scorecard.hard.failed, [], 'with the faithful revision and the decision answer, v1\'s hard expectations hold too')
 })
 
-test('the v1 send, reproduced (c20): a first request slower than the turn\'s Decision-context budget (800 ms in v1\'s send; 1,200 ms since u5, so the request here takes budget + 150 ms) -> the draft check works without evidence (it trims); the owner question quotes what A saw, and A still gets the pointer', async () => {
+test('the v1 send, reproduced (c20): a first request slower than the turn\'s Decision-context budget (800 ms in v1\'s send; 1,200 ms since u5, so the request here takes budget + 150 ms) -> the draft check works without evidence (it trims); the owner question quotes what A saw, and A still gets the pointer', async t => {
+  useVirtualClock(t)
   const fast = provider(), slowFirst = async (url, init) => { const names = JSON.parse(Buffer.from(init.body).toString('utf8')).questions.map(q => q.name)
     if (names.includes('answer_type')) await new Promise(resolve => setTimeout(resolve, TURN_CONTEXT_BUDGET_MS + 150)); return fast.fetchImpl(url, init) }
   const outcome = await runScenario({ plan: loadScenarioPlan(), send: true, key: KEY, fetchImpl: slowFirst })
@@ -210,10 +216,14 @@ test('the v1 send, reproduced (c20): a first request slower than the turn\'s Dec
 // (same_matter, then owner_action) and v2's F1 ("one placement request") fails for that runner-side reason, not for the caveat. v2 stays as registered.
 const V2_F1_AFTER_C19 = false
 test('the v2 send, reproduced (c21 conditions; since L3 c19 the draft check appends nothing): what A sees is the answering model\'s own sentences, the owner question reads no check copy, so "nothing to do" stays the requester\'s branch and A gets no pointer for it', async t => {
+  useVirtualClock(t)
   const fast = provider(), slowFirst = async (url, init) => { const names = JSON.parse(Buffer.from(init.body).toString('utf8')).questions.map(q => q.name)
     if (names.includes('answer_type')) await new Promise(resolve => setTimeout(resolve, 950)); return fast.fetchImpl(url, init) }
   const calls = []; const spy = async (url, init) => { calls.push(Buffer.from(init.body).toString('utf8')); return slowFirst(url, init) }
-  const outcome = await runScenario({ plan: loadScenarioPlan(), send: true, key: KEY, fetchImpl: spy })
+  const [outcome, v2] = await Promise.all([
+    runScenario({ plan: loadScenarioPlan(), send: true, key: KEY, fetchImpl: spy }),
+    runScenario({ plan: loadScenarioPlan(PLAN_FILE_V2), send: true, key: KEY, fetchImpl: slowFirst }),
+  ])
   const follow = outcome.steps.find(s => s.id === 'followup'), result = outcome.steps.find(s => s.id === 'result')
   // what A saw: in the v2 send both answers ended with the check's fixed caveat ("…자료를 알려 주세요."); since c19 no fixed sentence exists
   for (const step of [result, follow]) { const text = step.seen.newMessages.find(m => m.by === 'agent').text; t.diagnostic(`${step.id}: ${text}`)
@@ -230,7 +240,6 @@ test('the v2 send, reproduced (c21 conditions; since L3 c19 the draft check appe
   assert.equal(follow.checks.find(c => c.id === 'F2').pass, true, 'the owner question says no')
   assert.deepEqual(result.checks.filter(c => c.severity === 'hard' && c.pass !== true).map(c => c.id), [], 'the decision result still points A to it')
   // v2 as registered would fail its F1 here (it asked for the whole posted answer, caveat included): kept as it was, not rewritten
-  const v2 = await runScenario({ plan: loadScenarioPlan(PLAN_FILE_V2), send: true, key: KEY, fetchImpl: slowFirst })
   const f1 = v2.steps.find(s => s.id === 'followup').checks.find(c => c.id === 'F1'); t.diagnostic(`v2 F1: ${JSON.stringify(f1)}`)
   assert.equal(f1.pass, V2_F1_AFTER_C19)
   assert.deepEqual(f1.observed.failed, ['requests:2'], 'v2 F1 fails only on the request count (two placement requests since L1 c17), never on quoting the caveat')

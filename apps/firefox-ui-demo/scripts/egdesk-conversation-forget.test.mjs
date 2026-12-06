@@ -5,7 +5,7 @@
 // in it is interrupted and says nothing more, and a reading heard there that is still pending is withdrawn. Kept: ontology pages, promoted
 // records, conversation-scoped memory pages, consented speech and topic records, calibration rows (canon: chat history is not Memory).
 // World: the all-on journey (plan v4, scripted answers) in two conversations; the surface's deleteThread runs in a vm. No network.
-import test from 'node:test'
+import test, { describe } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -35,14 +35,14 @@ function surfaceRooms(post, rooms, { confirm = true } = {}) {
   const sandbox = { state, ChatState, window: { confirm: () => confirm }, update() {}, emit() {}, fetchJson, ForgetQueue: () => queue }
   return { state, bridge: vm.runInNewContext([section('  function getCodexThreadById(', '  function withCodexThread('), '({', section('      deleteThread(threadId) {', '      openFreshRoomAfterAccountHold(threadId) {'), '})'].join('\n'), sandbox, { filename: 'eg-desk-surface.uc.js (delete)' }) }
 }
-const settle = () => new Promise(resolve => setTimeout(resolve, 5))
+const settle = () => new Promise(resolve => setImmediate(resolve))
 
 async function journey(t, { until = null, before = null, world = {} } = {}) {
   const plan = loadJourneyPlan(PLAN_FILE_V4), { transport } = createMeasureTransport({ caps: DEFAULT_CAPS, plan })
   const w = allOnWorld(t, { transport, env: plan.world.env, budgets: plan.world.budgets, ...world })
   if (before) await before(w)
   await w.settings.turnMemory.save('on')
-  const j = { note: {}, sends: [], said: [], async say(text, extra) { try { await w.send(text, extra) } catch {} await w.idle() }, async pause() { await new Promise(r => setTimeout(r, 60)); await w.idle() } }
+  const j = { note: {}, sends: [], said: [], async say(text, extra) { try { await w.send(text, extra) } catch {} await w.idle() }, async pause() { await new Promise(r => setImmediate(r)); await w.idle() } }
   for (const def of STEPS.filter(d => plan.steps.some(s => s.id === d.id))) { w.step(def.id); j.said = []; await def.run(w, j); await w.idle(); if (def.id === until) break }
   w.use(DM)
   w.j = j
@@ -66,6 +66,7 @@ test('surface: deleting a room asks the bridge to forget it, once, by the room\'
   assert.equal(surface.split("'/chat/conversation/forget'").length - 1, 1)
 })
 
+describe('conversation forget bridge journeys', { concurrency: true }, () => {
 test('bridge: a deleted conversation loses its session, receipts, notes, bindings, requester and placement state; the other conversation keeps all of it', async t => {
   const w = await journey(t)
   const cidOf = room => w.state.lastOf.get(room).conversationId, dm = cidOf(DM), browser = cidOf(BROWSER_ROOM)
@@ -251,20 +252,26 @@ test('c18 memory: the conversation-temporary scope goes with it; Board and other
 })
 
 test('c18 engine history: thread/delete for the native thread when the engine\'s schema has it; otherwise the result says the history remains', async t => {
-  const yes = await journey(t, { until: 's2-follow-up', world: { threadDelete: true } })
+  const [yes, no, fails] = await Promise.all([
+    journey(t, { until: 's2-follow-up', world: { threadDelete: true } }),
+    journey(t, { until: 's2-follow-up' }),
+    journey(t, { until: 's2-follow-up', world: { threadDelete: true } }),
+  ])
   const cid = yes.state.lastOf.get(DM).conversationId
-  const out = await yes.http('POST', '/chat/conversation/forget', { clientThreadId: DM }); await yes.settle()
+  fails.state.failThreadDelete = true
+  const [out, nout, fout] = await Promise.all([
+    yes.http('POST', '/chat/conversation/forget', { clientThreadId: DM }).then(async r => { await yes.settle(); return r }),
+    no.http('POST', '/chat/conversation/forget', { clientThreadId: DM }),
+    fails.http('POST', '/chat/conversation/forget', { clientThreadId: DM }),
+  ])
   assert.deepEqual(out.body.engineHistory, [{ conversationId: cid, engineId: 'codex', state: 'deleted' }])
   assert.deepEqual(yes.native.filter(c => c.method === 'thread/delete').map(c => c.params), [{ threadId: cid }])
   assert.deepEqual(yes.state.deletedThreads, [cid]); assert.equal(yes.chat.storeHealthy, true, 'the thread/deleted notification is harmless')
-  const no = await journey(t, { until: 's2-follow-up' })
-  const nout = await no.http('POST', '/chat/conversation/forget', { clientThreadId: DM })
   assert.deepEqual(nout.body.engineHistory, [{ conversationId: no.state.lastOf.get(DM).conversationId, engineId: 'codex', state: 'remains', reason: 'unsupported' }])
   assert.equal(no.native.filter(c => c.method === 'thread/delete').length, 0)
-  const fails = await journey(t, { until: 's2-follow-up', world: { threadDelete: true } }); fails.state.failThreadDelete = true
-  const fout = await fails.http('POST', '/chat/conversation/forget', { clientThreadId: DM })
   assert.deepEqual(fout.body.engineHistory.map(e => [e.state, e.reason]), [['remains', 'failed']])
   assert.equal(fout.body.history.deleted, true, 'EG-Desk\'s own history still goes')
+})
 })
 
 test('c18 the thread/delete capability: the 0.171 schema shape passes; anything else does not; any identified version is checked for it alone', () => {

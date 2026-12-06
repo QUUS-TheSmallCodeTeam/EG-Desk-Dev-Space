@@ -9,6 +9,7 @@ import { AGENT_SAYS, SAYS, loadJourneyPlan, main, runJourney } from './egdesk-al
 import { EXIT } from '../helper/egdesk-decision-real-runner.mjs'
 import { AGENT_KEYS, BASE_PLAN, SAYS_KEYS, VARIANTS, VARIANT_STEP_CAPS, buildAll, buildVariantPlan, decoyIdsOf, idMapOf, planBytesOf, variantPages, variantPlanFile, variantProblems, variantSha256 } from './egdesk-journey-variants.mjs'
 import { GRAPH_PAGES, graphOf } from './egdesk-all-on.support.mjs'
+import { useVirtualClock } from './egdesk-test-scaled-clock.support.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const baseBytes = readFileSync(path.join(here, BASE_PLAN)), baseRaw = JSON.parse(baseBytes.toString('utf8'))
@@ -151,12 +152,25 @@ test('a send above the ceiling a plan declares is refused before any key is read
 
 // The scripted dry run of each variant: the product code builds every body; the person's words are the variant's, the checks read them, and the base's expectations hold.
 const dry = {}
+let dryRunsPromise = null
 async function dryRun(id) {
   const plan = loadJourneyPlan(id === 'base' ? path.join(here, BASE_PLAN) : planPath(id))
   return runJourney({ plan, caps: { tokenCeiling: 200_000, maxRequests: 200 }, switches: ['action-relevance'] })
 }
+function ensureDryRuns() {
+  if (!dryRunsPromise) {
+    dryRunsPromise = (async () => {
+      const release = useVirtualClock(null)
+      try {
+        const entries = await Promise.all(['base', 'V1', 'V2', 'V3', 'V4'].map(async id => [id, await dryRun(id)]))
+        Object.assign(dry, Object.fromEntries(entries))
+      } finally { release() }
+    })()
+  }
+  return dryRunsPromise
+}
 test('dry run of the base plan with the switch (the reference for the variants): eighteen steps, the one hard check the scripted double cannot satisfy', async () => {
-  dry.base = await dryRun('base')
+  await ensureDryRuns()
   assert.equal(dry.base.ledger.stopped, null); assert.equal(dry.base.steps.length, 18)
   // c30: the base is plan v9: the scripted triage always says need, so besides the action rule (a real run applies it) it also fetches the plan page again at s13 (the real v8/v9/V1 runs held it: nothing fetched)
   assert.deepEqual(dry.base.scorecard.hard.failed, ['s4.no-page-for-the-action', 's13.not-resent'], 'the scripted double does not implement the action rule and over-selects pages (a real run does not)')
@@ -164,7 +178,8 @@ test('dry run of the base plan with the switch (the reference for the variants):
 
 for (const id of ['V1', 'V2', 'V3', 'V4']) {
   test(`dry run of ${id}: the person says the variant's words, the steps run in the variant's order, every base hard check holds as in the base dry run, nearly every body is new`, async () => {
-    const outcome = dry[id] = await dryRun(id), variant = VARIANTS[id]
+    await ensureDryRuns()
+    const outcome = dry[id], variant = VARIANTS[id]
     assert.equal(outcome.ledger.stopped, null)
     assert.deepEqual(outcome.steps.map(s => s.id), variant.order ?? stepIds)
     assert.deepEqual(outcome.scorecard.hard.failed, dry.base.scorecard.hard.failed, `${id}: the same hard checks fail in the scripted dry run as in the base's (none of them is a variant effect)`)
