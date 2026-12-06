@@ -23,6 +23,7 @@ import {
   isSensitivePreviewUrl,
   previewThumbnailPolicy,
 } from '../overlay/resources/EGDeskScreenshotMask.sys.mjs'
+import { TURN_READ_SPEC, TURN_READ_TOOL } from './egdesk-ontology-turn-read.mjs'
 
 export const ANTIGRAVITY_CARD_MCP_SERVER_NAME = 'egdesk-cards'
 export const ANTIGRAVITY_CARD_MCP_VERSION = '0.1.0'
@@ -80,6 +81,13 @@ export const ANTIGRAVITY_CARD_MCP_TOOLS = Object.freeze([
     annotations: READ_ONLY_ANNOTATIONS,
   }),
 ])
+
+const TURN_ONTOLOGY_MCP_TOOL = Object.freeze({
+  name: TURN_READ_TOOL,
+  description: TURN_READ_SPEC.description,
+  inputSchema: TURN_READ_SPEC.inputSchema,
+  annotations: READ_ONLY_ANNOTATIONS,
+})
 
 const DEFAULT_STDIO_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'antigravity-card-mcp-stdio.mjs')
 const JSONRPC = '2.0'
@@ -1395,6 +1403,8 @@ function readRequestBody(req, maxBytes) {
  */
 export function createAntigravityCardMcpServer({
   cardReader = createEgdeskReadOnlyCardReader(),
+  cardToolsEnabled = true,
+  readTurnOntology = null,
   serverName = ANTIGRAVITY_CARD_MCP_SERVER_NAME,
   serverVersion = ANTIGRAVITY_CARD_MCP_VERSION,
   host = '127.0.0.1',
@@ -1409,6 +1419,18 @@ export function createAntigravityCardMcpServer({
   }
   const L = { ...ANTIGRAVITY_CARD_MCP_LIMITS, ...limits }
   const sessions = new Map() // nonce → { threadId, clientThreadId }
+  const sessionTurns = new Map() // nonce → active turnId (host-only, kept off cardReader ctx)
+  const turnOntologyEnabled = () => {
+    if (!readTurnOntology) return false
+    if (typeof readTurnOntology === 'function') return true
+    return typeof readTurnOntology.call === 'function'
+      && (typeof readTurnOntology.enabled !== 'function' || readTurnOntology.enabled() === true)
+  }
+  const callTurnOntology = (args, sessionContext) => (
+    typeof readTurnOntology === 'function'
+      ? readTurnOntology(args, sessionContext)
+      : readTurnOntology.call(args, sessionContext)
+  )
   const stats = {
     requests: 0,
     initialize: 0,
@@ -1444,7 +1466,7 @@ export function createAntigravityCardMcpServer({
     return null
   }
 
-  async function handleRpc(message, sessionContext = {}) {
+  async function handleRpc(message, sessionContext = {}, sessionNonce = null) {
     stats.requests++
     if (!plainObject(message) || message.jsonrpc !== JSONRPC || typeof message.method !== 'string') {
       stats.rejected++
@@ -1474,13 +1496,17 @@ export function createAntigravityCardMcpServer({
 
     if (method === 'tools/list') {
       stats.toolsList++
-      return rpcOk(id, { tools: structuredClone(ANTIGRAVITY_CARD_MCP_TOOLS) })
+      const tools = cardToolsEnabled ? structuredClone(ANTIGRAVITY_CARD_MCP_TOOLS) : []
+      if (turnOntologyEnabled()) tools.push(structuredClone(TURN_ONTOLOGY_MCP_TOOL))
+      return rpcOk(id, { tools })
     }
 
     if (method === 'tools/call') {
       const params = plainObject(message.params) ? message.params : null
       const toolName = typeof params?.name === 'string' ? params.name : ''
-      if (!ANTIGRAVITY_CARD_MCP_TOOL_NAMES.includes(toolName)) {
+      const isCardTool = cardToolsEnabled && ANTIGRAVITY_CARD_MCP_TOOL_NAMES.includes(toolName)
+      const isTurnOntologyTool = toolName === TURN_READ_TOOL && turnOntologyEnabled()
+      if (!isCardTool && !isTurnOntologyTool) {
         stats.rejected++
         notify({ kind: 'tool_call', outcome: 'rejected', reason: 'unknown_tool' })
         return rpcErr(id, INVALID_PARAMS, `Unknown or non-read-only tool: ${publicText(toolName, 64)}`)
@@ -1495,6 +1521,23 @@ export function createAntigravityCardMcpServer({
       stats.toolCallsByName[toolName] = (stats.toolCallsByName[toolName] || 0) + 1
 
       try {
+        if (isTurnOntologyTool) {
+          const turnId = (sessionNonce !== null ? sessionTurns.get(sessionNonce) : sessionContext?.turnId) ?? null
+          const response = callTurnOntology(args, { ...sessionContext, turnId })
+          if (response?.success === true && Array.isArray(response.contentItems)) {
+            const content = response.contentItems
+              .filter(item => item?.type === 'inputText' && typeof item.text === 'string')
+              .map(item => ({ type: 'text', text: item.text }))
+            if (content.length > 0) {
+              stats.allowed++
+              notify({ kind: 'tool_call', outcome: 'allowed', tool: toolName })
+              return rpcOk(id, { content })
+            }
+          }
+          stats.rejected++
+          notify({ kind: 'tool_call', outcome: 'rejected', tool: toolName, reason: 'denied' })
+          return rpcOk(id, { content: [], isError: true })
+        }
         if (toolName === 'egdesk_list_cards') {
           if (Object.keys(args).length > 0) {
             stats.rejected++
@@ -1526,6 +1569,11 @@ export function createAntigravityCardMcpServer({
           })
         }
       } catch {
+        if (isTurnOntologyTool) {
+          stats.rejected++
+          notify({ kind: 'tool_call', outcome: 'rejected', tool: toolName, reason: 'denied' })
+          return rpcOk(id, { content: [], isError: true })
+        }
         return rpcOk(id, {
           content: [{ type: 'text', text: JSON.stringify({ error: { code: 'CARD_READ_FAILED', message: 'Failed to read EG-Desk card' } }) }],
           isError: true,
@@ -1590,6 +1638,7 @@ export function createAntigravityCardMcpServer({
           }
           if (req.method === 'DELETE') {
             sessions.delete(matched.nonce)
+            sessionTurns.delete(matched.nonce)
             send(200, { closed: true })
             return
           }
@@ -1605,7 +1654,7 @@ export function createAntigravityCardMcpServer({
             send(400, rpcErr(null, PARSE_ERROR, 'Invalid JSON'))
             return
           }
-          const reply = await handleRpc(parsed, matched.session)
+          const reply = await handleRpc(parsed, matched.session, matched.nonce)
           if (reply === null) {
             send(202, null)
             return
@@ -1700,8 +1749,24 @@ export function createAntigravityCardMcpServer({
     }
   }
 
+  function bindSessionTurn(nonce, turnId) {
+    if (nonce && sessions.has(nonce) && typeof turnId === 'string' && turnId) {
+      sessionTurns.set(nonce, turnId)
+    }
+  }
+
+  function clearSessionTurn(nonce, turnId = null) {
+    if (!nonce) return
+    if (!turnId || sessionTurns.get(nonce) === turnId) {
+      sessionTurns.delete(nonce)
+    }
+  }
+
   function unregisterSession(nonce) {
-    if (nonce) sessions.delete(nonce)
+    if (nonce) {
+      sessions.delete(nonce)
+      sessionTurns.delete(nonce)
+    }
   }
 
   /**
@@ -1737,6 +1802,7 @@ export function createAntigravityCardMcpServer({
     if (closePromise) return closePromise
     closed = true
     sessions.clear()
+    sessionTurns.clear()
     const rejectStart = rejectPendingStart
     rejectPendingStart = null
     const srv = httpServer || pendingServer
@@ -1774,10 +1840,14 @@ export function createAntigravityCardMcpServer({
 
   return {
     serverName,
+    cardToolsEnabled: cardToolsEnabled === true,
+    ...(readTurnOntology ? { turnOntologyEnabled } : {}),
     ensureStarted,
     registerSession,
     bindSessionThread,
     bindSessionScope,
+    bindSessionTurn,
+    clearSessionTurn,
     unregisterSession,
     acpServerSpec,
     handleRpc,

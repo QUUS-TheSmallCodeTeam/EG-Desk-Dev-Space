@@ -6,6 +6,7 @@
 // CodexChatRuntime keeps every sanitizer, approval flow, and durable projection
 // unchanged. Never logs or forwards raw thinking text, file bodies, or secrets.
 import { MAX_TEXT, publicText } from './codex-chat-values.mjs'
+import { TURN_READ_TOOL } from './egdesk-ontology-turn-read.mjs'
 
 export const ANTIGRAVITY_TRANSLATE_LIMITS = Object.freeze({
   maxAgentText: 8 * 1024 * 1024,
@@ -318,8 +319,10 @@ export function createAntigravityTranslator({ threadId, cwd = null, limits = {} 
  */
 const READ_ONLY_PERMISSION_KINDS = new Set(['', 'read', 'other', 'fetch', 'search'])
 const READ_ONLY_MCP_TOOL_EXACT = /^(?:Run\s+)?(?:mcp__?)?egdesk-cards(?:\s*[:/.]\s*|__?)(?:egdesk_list_cards|egdesk_read_card)(?:\(\))?$/
+const READ_ONLY_ONTOLOGY_TURN_TOOL_EXACT = new RegExp(`^(?:Run\\s+)?(?:mcp__?)?egdesk-cards(?:\\s*[:/.]\\s*|__?)${TURN_READ_TOOL}(?:\\(\\))?$`)
 
-function isReadOnlyEgdeskMcpPermission(toolCall, kind, rawInput) {
+function isReadOnlyEgdeskMcpPermission(toolCall, kind, rawInput, { allowCardTools = false, allowTurnOntologyRead = false } = {}) {
+  if (!allowCardTools && !allowTurnOntologyRead) return false
   if (!READ_ONLY_PERMISSION_KINDS.has(kind)) return false
   if (rawInput.command || (Array.isArray(toolCall.locations) && toolCall.locations.length > 0)) return false
   const explicit = [toolCall.name, toolCall.toolName]
@@ -327,17 +330,34 @@ function isReadOnlyEgdeskMcpPermission(toolCall, kind, rawInput) {
     .map(v => v.trim())
     .filter(Boolean)
   if (explicit.length === 0) return false
-  return explicit.every(name => READ_ONLY_MCP_TOOL_EXACT.test(name))
+  if (allowCardTools && explicit.every(name => READ_ONLY_MCP_TOOL_EXACT.test(name))) return true
+  if (allowTurnOntologyRead && explicit.every(name => READ_ONLY_ONTOLOGY_TURN_TOOL_EXACT.test(name))) return true
+  return false
 }
 
-export function createAntigravityPermissionBroker({ threadId, nextRpcId = null, limits = {}, now = Date.now, allowReadOnlyMcpTools = false } = {}) {
+export function createAntigravityPermissionBroker({
+  threadId,
+  nextRpcId = null,
+  limits = {},
+  now = Date.now,
+  allowReadOnlyMcpTools = false,
+  allowTurnOntologyRead = false,
+} = {}) {
   if (!idText(threadId)) throw new TypeError('createAntigravityPermissionBroker requires threadId')
   const L = { ...ANTIGRAVITY_TRANSLATE_LIMITS, ...limits }
   let counter = 0
   const makeId = typeof nextRpcId === 'function' ? nextRpcId : () => `antigravity:${threadId}:perm:${++counter}`
   const pending = new Map() // rpcId → { acpReqId, threadId, turnId, allowOnceOptionId, rejectOnceOptionId }
   const deniedLog = []
-  const stats = { routed: 0, approved: 0, declined: 0, cancelled: 0, autoDenied: 0, ...(allowReadOnlyMcpTools ? { autoApprovedReadOnlyMcp: 0 } : {}) }
+  const turnOntologyAllowed = () => (typeof allowTurnOntologyRead === 'function' ? allowTurnOntologyRead() === true : allowTurnOntologyRead === true)
+  const stats = {
+    routed: 0,
+    approved: 0,
+    declined: 0,
+    cancelled: 0,
+    autoDenied: 0,
+    ...((allowReadOnlyMcpTools || turnOntologyAllowed()) ? { autoApprovedReadOnlyMcp: 0 } : {}),
+  }
 
   function recordDenial(reason, toolCall) {
     stats.autoDenied++
@@ -388,9 +408,14 @@ export function createAntigravityPermissionBroker({ threadId, nextRpcId = null, 
         extraParams = { command, cwd: typeof cwd === 'string' ? cwd : null }
       } else if (kind === 'edit' || kind === 'delete' || kind === 'move') {
         method = 'item/fileChange/requestApproval'
-      } else if (allowReadOnlyMcpTools && isReadOnlyEgdeskMcpPermission(toolCall, kind, rawInput)) {
-        // Strictly allow-once for EG-Desk's own read-only card MCP tools
-        // (`egdesk_list_cards`, `egdesk_read_card`) when EGDESK_ENGINE_ANTIGRAVITY_MCP=on.
+      } else if (isReadOnlyEgdeskMcpPermission(toolCall, kind, rawInput, {
+        allowCardTools: allowReadOnlyMcpTools === true,
+        allowTurnOntologyRead: turnOntologyAllowed(),
+      })) {
+        // Strictly allow-once for EG-Desk's own read-only MCP tools when their
+        // respective flags are on (`egdesk_list_cards`/`egdesk_read_card` under
+        // EGDESK_ENGINE_ANTIGRAVITY_MCP, `egdesk_read_turn_ontology` under
+        // EGDESK_ONTOLOGY_TURN_READ).
         stats.autoApprovedReadOnlyMcp = (stats.autoApprovedReadOnlyMcp || 0) + 1
         return {
           response: { outcome: { outcome: 'selected', optionId: allowOnce.optionId } },
