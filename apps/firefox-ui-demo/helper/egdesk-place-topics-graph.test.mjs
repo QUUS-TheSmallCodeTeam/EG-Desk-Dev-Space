@@ -164,7 +164,7 @@ test('runtime: flag key present writes the graph after the Desk record; key abse
 })
 
 const BASE_COMMIT = 'e2f516c72fbeb494b1f4724778e747efdade8c47'
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000'
+const CANDIDATE_COMMIT = '09a89ac8d21cd10743017e776c9f24a83bd5a575'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const APP_DIR = path.resolve(HERE, '..')
 const REPO_ROOT = path.resolve(APP_DIR, '../..')
