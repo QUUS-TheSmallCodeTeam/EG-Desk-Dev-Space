@@ -31,7 +31,7 @@ const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
 const APP_PREFIX = 'apps/firefox-ui-demo/';
 const BASE_COMMIT = 'ae4d9234cff72f089790774e8bbe8cabfe75aaf5';
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = '8b684f6caa4c0ae56893d0404fc54ca159cb72d5';
 
 const JS_REL = 'overlay/JS/eg-desk-surface.uc.js';
 const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css';
