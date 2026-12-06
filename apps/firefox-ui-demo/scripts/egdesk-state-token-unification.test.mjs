@@ -429,8 +429,8 @@ test('W9 flag is registered in BRIDGE_COMPOSITION and conditionally exposed by c
   );
   assert.match(
     bridgeSrc,
-    /\.\.\.\(process\.env\.EGDESK_STATE_TOKEN_UNIFICATION === 'on' \? \{ stateTokenUnification: true \} : \{\}\),/,
-    'codex-bridge-server.mjs exposes stateTokenUnification: true strictly when EGDESK_STATE_TOKEN_UNIFICATION === "on"',
+    /\.\.\.\(isDefaultOnFlag\(process\.env\.EGDESK_STATE_TOKEN_UNIFICATION\) \? \{ stateTokenUnification: true \} : \{\}\),/,
+    'codex-bridge-server.mjs exposes stateTokenUnification: true via isDefaultOnFlag (D3 default on, opt out =off/0/false)',
   );
 });
 

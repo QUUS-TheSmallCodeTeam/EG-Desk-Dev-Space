@@ -939,8 +939,8 @@ test('D2-blockers-fix static invariants: hook scope, pinned onCodexChange, no ne
   assert.deepEqual(scopeProblems(surfaceJsSrc).problems, []);
   assert.match(surfaceJsSrc, /const onCodexChange = \(\) => \{\n\s*refreshDecisionOnTurnEnd\(\);/);
   const bridgeSrc = fs.readFileSync(BRIDGE_PATH, 'utf8');
-  assert.match(bridgeSrc, /process\.env\.EGDESK_ZOOM_CONTENT_LANDMARKS === 'on'/);
-  assert.match(bridgeSrc, /process\.env\.EGDESK_PROGRESSIVE_DISCLOSURE === 'on'/);
+  assert.match(bridgeSrc, /isDefaultOnFlag\(process\.env\.EGDESK_ZOOM_CONTENT_LANDMARKS\)/);
+  assert.match(bridgeSrc, /isDefaultOnFlag\(process\.env\.EGDESK_PROGRESSIVE_DISCLOSURE\)/);
 });
 
 function isGuardError(err) {
