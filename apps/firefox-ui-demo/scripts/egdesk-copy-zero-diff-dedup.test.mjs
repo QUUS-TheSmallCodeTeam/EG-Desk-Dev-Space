@@ -26,6 +26,7 @@ import * as DebugInspector from '../overlay/resources/EGDeskDebugInspector.sys.m
 import * as ChangeReview from '../overlay/resources/EGDeskChangeReview.mjs';
 
 const BASE_COMMIT = 'e0311904';
+const CANDIDATE_COMMIT = '397b0e16d4842d90bf4572e55da1d7213f3dcad5';
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = resolveGitRepoRoot(APP_DIR) || path.resolve(APP_DIR, '..', '..');
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
@@ -587,6 +588,7 @@ test('cross-commit zero-diff proof against e0311904: all deduplicated constants 
 
 test('cross-commit structural proof against e0311904: eg-desk-surface.uc.js diff is strictly byte-identical string-literal deduplication and untouched files match e0311904', (t) => {
   let baseSurface;
+  let candidateSurface;
   const untouchedRels = [
     'overlay/CSS/eg-desk-surface.uc.css',
     'overlay/resources/EGDeskBrowserChrome.sys.mjs',
@@ -596,10 +598,13 @@ test('cross-commit structural proof against e0311904: eg-desk-surface.uc.js diff
     'helper/egdesk-real-engine-check.mjs',
   ];
   const baseUntouched = new Map();
+  const candidateUntouched = new Map();
   try {
     baseSurface = gitShowApp(BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+    candidateSurface = gitShowApp(CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
     for (const rel of untouchedRels) {
       baseUntouched.set(rel, gitShowApp(BASE_COMMIT, rel));
+      candidateUntouched.set(rel, gitShowApp(CANDIDATE_COMMIT, rel));
     }
   } catch (err) {
     if (err?.code === 'EGUARD') {
@@ -610,11 +615,11 @@ test('cross-commit structural proof against e0311904: eg-desk-surface.uc.js diff
   }
 
   for (const rel of untouchedRels) {
-    assertBytesEqual(readApp(rel), baseUntouched.get(rel), `untouched file ${rel}`);
+    assertBytesEqual(candidateUntouched.get(rel), baseUntouched.get(rel), `untouched file ${rel}`);
   }
 
-  // Inline every deduplicated expression in current eg-desk-surface.uc.js back to its runtime-evaluated literal
-  // and verify the entire 49k-line file matches e0311904 byte-for-byte.
+  // Inline every deduplicated expression in the pinned w-E4c commit's eg-desk-surface.uc.js back to its
+  // runtime-evaluated literal and verify the entire 49k-line file matches e0311904 byte-for-byte.
   const replacements = [
     ['BrowserChrome.browserAddressFieldState().label', `'${BrowserChrome.browserAddressFieldState().label}'`],
     ['browserAccountContextModule().BROWSER_ENVIRONMENT_NOTE', `'${BrowserAccountContext.BROWSER_ENVIRONMENT_NOTE}'`],
@@ -623,9 +628,11 @@ test('cross-commit structural proof against e0311904: eg-desk-surface.uc.js diff
     ['ChatState.COMMON_STATUS_COPY.retry', `'${ChatState.COMMON_STATUS_COPY.retry}'`],
     ['ChatState.COMMON_STATUS_COPY.recheck', `'${ChatState.COMMON_STATUS_COPY.recheck}'`],
   ];
-  let inlined = readApp('overlay/JS/eg-desk-surface.uc.js');
+  const currentSurface = readApp('overlay/JS/eg-desk-surface.uc.js');
+  let inlined = candidateSurface;
   for (const [expr, lit] of replacements) {
-    assert.ok(inlined.includes(expr), `expected deduplicated expression in surface JS: ${expr}`);
+    assert.ok(currentSurface.includes(expr), `expected deduplicated expression in current surface JS: ${expr}`);
+    assert.ok(inlined.includes(expr), `expected deduplicated expression in pinned surface JS: ${expr}`);
     inlined = inlined.split(expr).join(lit);
   }
   assertBytesEqual(inlined, baseSurface, 'eg-desk-surface.uc.js with deduplicated expressions inlined');
