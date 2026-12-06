@@ -106,7 +106,13 @@ function makeNode(tag, props = {}, ...children) {
       if (list) listeners.set(type, list.filter(x => x !== fn));
     },
     dispatchEvent(ev) {
-      for (const fn of (listeners.get(ev.type) || []).slice()) fn(ev);
+      let stopped = false;
+      const origStop = ev?.stopPropagation;
+      const wrapped = ev && typeof ev === 'object' ? { ...ev, target: ev.target || node, currentTarget: node, stopPropagation() { stopped = true; origStop?.call(ev); } } : ev;
+      for (const fn of (listeners.get(ev.type) || []).slice()) fn(wrapped);
+      if (!stopped && node.parentNode && typeof node.parentNode.dispatchEvent === 'function') {
+        node.parentNode.dispatchEvent(wrapped);
+      }
     },
     click() {
       node._clicked += 1;

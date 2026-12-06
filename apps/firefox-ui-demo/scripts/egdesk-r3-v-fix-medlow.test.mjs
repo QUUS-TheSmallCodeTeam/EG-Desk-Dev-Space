@@ -151,17 +151,22 @@ function makeEl(tag, props = {}, ...children) {
       if (list) listeners.set(type, list.filter(x => x !== fn));
     },
     dispatchEvent(ev) {
-      const e = {
+      const e = ev && ev._bubbling ? ev : {
         target: node,
         currentTarget: node,
         defaultPrevented: false,
         preventDefault() { e.defaultPrevented = true; },
         stopPropagation() { e._stopped = true; },
         ...ev,
+        _bubbling: true,
       };
+      e.currentTarget = node;
       if (e.type === 'click' && typeof node.onclick === 'function') node.onclick(e);
       if (e.type === 'keydown' && typeof node.onkeydown === 'function') node.onkeydown(e);
       for (const fn of (listeners.get(e.type) || []).slice()) fn(e);
+      if (!e._stopped && e.type === 'keydown' && node.parentNode && typeof node.parentNode.dispatchEvent === 'function') {
+        node.parentNode.dispatchEvent(e);
+      }
       return e;
     },
     focus() {

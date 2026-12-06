@@ -2414,8 +2414,8 @@ export function placeSwitcherKeyAction(key, { index = -1, count = 0, query = '',
   const n = Number.isInteger(count) && count > 0 ? count : 0;
   if (key === 'ArrowDown') return n > 0 ? { action: 'focus-row', index: index < 0 ? 0 : (index + 1) % n } : { action: 'none' };
   if (key === 'ArrowUp') return n > 0 ? { action: 'focus-row', index: index <= 0 ? n - 1 : index - 1 } : { action: 'none' };
-  if (key === 'Home') return n > 0 ? { action: 'focus-row', index: 0 } : { action: 'none' };
-  if (key === 'End') return n > 0 ? { action: 'focus-row', index: n - 1 } : { action: 'none' };
+  if (key === 'Home') return index >= 0 && n > 0 ? { action: 'focus-row', index: 0 } : { action: 'none' };
+  if (key === 'End') return index >= 0 && n > 0 ? { action: 'focus-row', index: n - 1 } : { action: 'none' };
   if (key === 'Enter' || key === ' ') return index >= 0 && index < n ? { action: 'open', index } : { action: 'none' };
   if (key === 'Escape') {
     if (rowMenuOpen === true) return { action: 'close-row-menu' };
