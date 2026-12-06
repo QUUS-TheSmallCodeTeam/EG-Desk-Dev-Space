@@ -18,7 +18,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(HERE, '..');
 const REPO_ROOT = path.resolve(APP_ROOT, '../..');
 const BASE_COMMIT = '6e1d08c1567e2eab6f348827f0d94e20166aa81a';
-const STAGE1_COMMIT = null;
+const STAGE1_COMMIT = '2d1f132b0ad6956058675b406e4f6b2e0e0ff3e8';
 
 const SURFACE_REL = 'overlay/JS/eg-desk-surface.uc.js';
 const RECOVERY_REL = 'overlay/resources/EGDeskRecoveryState.sys.mjs';
