@@ -371,8 +371,16 @@ export function createOntologyZone(deps) {
     const isPlaceObs = (item) => item?.kind === 'place_topics' || item?.kind === 'place_sync';
     const newestUser = [...log].reverse().find((item) => !item.revertedAt && !isPlaceObs(item));
     const newestPlace = [...log].reverse().find((item) => !item.revertedAt && isPlaceObs(item));
+    const blocked = new Set((graph?.prohibitions ?? []).map(rule => typeof rule === 'string' ? rule : rule?.factId ?? rule?.targetId));
+    for (const entry of log) if (entry.kind === 'forbid' && entry.targetId) blocked.add(entry.targetId);
+    blocked.delete(undefined);
+    const linked = obj => obj && [obj.key, obj.id, obj.factId, obj.nodeId, obj.targetId, obj.source, obj.target, obj.about, obj.supersededBy].some(id => blocked.has(id));
     const mapped = log.slice().reverse().map((entry) => {
       const T = ONTOLOGY_WINDOW_LOG_TEXT;
+      if (entry.redacted === true || entry.kind === 'forbid' || linked(entry) || (blocked.size && [...(entry.added ?? []), ...(entry.removed ?? []), ...(entry.changes ?? [])].some(item => [item, item.record, item.before, item.after].some(linked)))) {
+        return { changeId: String(entry.changeId ?? ''), kind: String(entry.kind ?? ''), kindLabel: T.kinds[entry.kind] ?? T.unknownKind,
+          target: '', detail: '', source: T.noSource, snippet: '', when: windowLogAgo(Date.parse(entry.at), now), reverted: Boolean(entry.revertedAt), canRevert: false, subjectId: '' };
+      }
       const snapshot = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).find((item) => item?.snapshotId === entry.snapshotId);
       const snapshotNode = (Array.isArray(entry.added) ? entry.added : []).find((item) => item?.collection === 'nodes' && item.record?.snapshotId === entry.snapshotId && entry.snapshotId);
       const factName = typeof windowLogFactName === 'function' ? windowLogFactName(graph, entry) : null;

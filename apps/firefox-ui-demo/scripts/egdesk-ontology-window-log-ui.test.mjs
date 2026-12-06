@@ -402,3 +402,12 @@ test('agent records: placed above the minimap with a panel, the Agent named once
   const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8')
   assert.match(css, /\.egd-ontology-agent-records \{[^}]*background: rgba\(255, 255, 255, 0\.94\)/)
 })
+
+test('P15 window log: stale linked source and forbid rows never show the forbidden text', () => {
+  const secret = 'sensitive-snippet', g = graph()
+  g.membrainLog.push({ changeId: 'old', kind: 'fact_note', added: [{ key: 'secret-id', collection: 'nodes', record: { type: 'fact', value: secret } }], provenance: { messageSnippet: secret } },
+    { changeId: 'removed', kind: 'forbid', targetId: 'secret-id', prohibited: true, provenance: { messageSnippet: secret } })
+  const rows = L.windowLogRows(g, NOW)
+  assert.ok(!JSON.stringify(rows).includes(secret))
+  assert.ok(rows.some(r => r.changeId === 'c1' && r.snippet))
+})

@@ -706,3 +706,16 @@ test('P15 forbid: a common tombstone also blocks an Agent writing that value pri
   store.applyMemoryForbid({ factId: fact.id })
   assert.throws(() => store.applyFactNote({ aboutConceptId: fact.about, scope, label: 'new label', text: fact.value, provenance: { confirmationId: 'again' } }), { code: 'MEMORY_PROHIBITED' })
 })
+
+test('P15 window log: forbid erases linked source snippets, evidence quotes and archived fact bodies', t => {
+  const { store } = scopedForbidFixture(t), secret = 'private-source-canary', scope = { agentProfileId: 'A' }
+  const done = store.applyFactNote({ aboutConceptId: 'subject', scope, label: 'fact label', text: secret, displayFact: secret,
+    provenance: { confirmationId: 'fixture', auto: true, messageSnippet: secret, autoSummary: secret, evidence: [{ quote: secret }] } })
+  const prior = store.readGraph().membrainLog.find(r => r.changeId === done.changeId)
+  assert.ok(JSON.stringify(prior).includes(secret))
+  store.applyMemoryForbid({ factId: done.nodeId, scope })
+  const graph = store.readGraph()
+  assert.ok(!JSON.stringify(graph.membrainLog).includes(secret))
+  assert.ok(graph.membrainLog.find(r => r.changeId === done.changeId)?.revertedAt)
+  assert.ok(graph.nodes.some(n => n.value === 'common record'))
+})

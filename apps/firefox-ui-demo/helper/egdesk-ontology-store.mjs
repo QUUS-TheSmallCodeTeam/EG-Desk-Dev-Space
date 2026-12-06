@@ -1271,6 +1271,19 @@ export class OntologyStore {
           creatorRow.revertedBy = { source: 'membrain-forbid', revertedAt: nowIso };
         }
       }
+      // History is an independent copy of the original text. Keep only identifiers on a linked row;
+      // previous quotes, snippets, values and before/after payloads must not survive the transaction.
+      const removedKeys = new Set(removed.map(item => item.key));
+      const linked = obj => obj && [obj.key, obj.id, obj.factId, obj.nodeId, obj.targetId, obj.source, obj.target, obj.about, obj.supersededBy].some(id => removedKeys.has(id));
+      for (const row of log) {
+        const items = [...(row.added ?? []), ...(row.removed ?? []), ...(row.changes ?? [])];
+        if (!linked(row) && !items.some(item => [item, item.record, item.before, item.after].some(linked))) continue;
+        row.redacted = true;
+        const p = row.provenance ?? {};
+        row.provenance = Object.fromEntries(['scope', 'agentProfileId', 'auto', 'confirmationId', 'turn'].filter(key => p[key] !== undefined).map(key => [key, p[key]]));
+        for (const list of ['added', 'removed']) if (row[list]) row[list] = row[list].map(({ collection, key }) => ({ collection, key }));
+        if (row.changes) row.changes = row.changes.map(({ collection, key }) => ({ collection, key, before: {}, after: {} }));
+      }
       const entry = {
         changeId: `chg-${sha256(`forbid\0${fact.id}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
         at: nowIso,
@@ -1280,7 +1293,7 @@ export class OntologyStore {
         aboutConceptId: aboutId,
         targetId: fact.id,
         prohibited: true,
-        provenance: JSON.parse(jsonText({ source: 'membrain-forbid', prohibited: true, ...provenance })),
+        provenance: { source: 'membrain-forbid', prohibited: true, ...(plain(provenance.turn) ? { turn: Object.fromEntries(['conversationId', 'runId', 'answerId'].filter(k => typeof provenance.turn[k] === 'string').map(k => [k, provenance.turn[k]])) } : {}) },
         // Keep restored prior facts out of forbid entry.changes so W7 collectProhibitedRecords only collects the forbidden targetId.
         changes: [],
         removed,
@@ -1303,7 +1316,7 @@ export class OntologyStore {
       const entry = graph?.membrainLog?.find(item => item.changeId === changeId);
       if (!entry) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown change', 404);
       if (entry.revertedAt) fail('ONTOLOGY_CHANGE_REFUSED', 'This change was already reverted', 409);
-      if (entry.kind === 'forbid' || (entry.removed ?? []).some(item => !item || !plain(item.record))) fail('ONTOLOGY_CHANGE_REFUSED', 'This change cannot be reverted', 409);
+      if (entry.redacted === true || entry.kind === 'forbid' || (entry.removed ?? []).some(item => !item || !plain(item.record))) fail('ONTOLOGY_CHANGE_REFUSED', 'This change cannot be reverted', 409);
       for (const change of entry.changes) {
         const record = graph[change.collection].find(item => item[Object.values(COLLECTIONS[change.collection][1])[0]] === change.key);
         for (const [field, value] of Object.entries(change.after)) {
