@@ -329,15 +329,16 @@ export function createWikiAdapter({ writes = null } = {}) {
   }
 }
 
-// ---- W0/W1/W2/W3 minimal storage, list-first retrieval, and health/supersede/expiry contract (first slices, isolated / unwired) ----
+// ---- W0/W1/W2/W3/W4 minimal storage, list-first retrieval, health/supersede/expiry, and inspect/correct/forget contract (first slices, isolated / unwired) ----
 // Personal local SQLite store explicitly injected with { dbPath, agentId }.
 // Not connected to production turn calls, egdesk-event-bus.mjs, or openWikiWrites (egdesk-wiki-writes.json).
 // Guarantees: per-Agent isolation (independent same-title/eventId/sourceRef preservation, 0 cross-Agent leakage),
 // no silent FIFO page eviction (archive state instead), content-bearing event registration with idempotency,
 // cross-Board Stage 1 list-first metadata retrieval (no body/payload dump) + Stage 2 selective cite/read,
 // non-destructive supersede chains (supersededBy + status history), expiresAt / expireOverdue handling,
-// read-only auditWikiHealth inspection, personal-only (no automatic org sharing),
-// and no automatic import or promotion of upper-mode DM pages/assets.
+// read-only auditWikiHealth inspection, read-only inspectWikiEntry detail/history/expiry inspection,
+// explicit-reason correctPage superseding, permanent transactional forgetWikiEntry deletion with link cleanup,
+// personal-only (no automatic org sharing), and no automatic import or promotion of upper-mode DM pages/assets.
 
 export const AGENT_WIKI_SCHEMA_VERSION = 1
 export const AGENT_WIKI_EVENT_KINDS = Object.freeze(['file', 'page', 'command', 'utterance', 'procedure', 'task', 'seed', 'board', 'card', 'note'])
@@ -356,6 +357,9 @@ const AGENT_WIKI_MAX_IDEMPOTENCY_KEY = 200
 const AGENT_WIKI_MAX_PAYLOAD_BYTES = 64 * 1024
 const AGENT_WIKI_MAX_PAGE_LINKS = 32
 const AGENT_WIKI_MAX_CITE_BATCH = 100
+const AGENT_WIKI_MAX_CORRECTION_REASON = 400
+const AGENT_WIKI_MAX_CORRECTED_BY = 60
+const AGENT_WIKI_MAX_HISTORY_DEPTH = 256
 const AGENT_WIKI_REQUIRED_TABLES = ['agent_wiki_meta', 'agent_wiki_pages']
 const UPPER_REF_RE = /^(chat-message|chat-pair):/
 const UPPER_ID_RE = /^(speech|topic|browser-task)\//
@@ -423,6 +427,9 @@ function initializeAgentWikiDb(db) {
     if (!pageCols.has('source_ref')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN source_ref TEXT;')
     if (!pageCols.has('superseded_by')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN superseded_by TEXT;')
     if (!pageCols.has('superseded_at')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN superseded_at TEXT;')
+    if (!pageCols.has('correction_reason')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN correction_reason TEXT;')
+    if (!pageCols.has('corrected_at')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN corrected_at TEXT;')
+    if (!pageCols.has('corrected_by')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN corrected_by TEXT;')
     if (!pageCols.has('expires_at')) migrations.push('ALTER TABLE agent_wiki_pages ADD COLUMN expires_at TEXT;')
     if (!eventCols.has('board_id')) migrations.push('ALTER TABLE agent_wiki_events ADD COLUMN board_id TEXT;')
     if (!eventCols.has('expires_at')) migrations.push('ALTER TABLE agent_wiki_events ADD COLUMN expires_at TEXT;')
@@ -466,6 +473,9 @@ function initializeAgentWikiDb(db) {
       links_json TEXT NOT NULL DEFAULT '[]',
       superseded_by TEXT,
       superseded_at TEXT,
+      correction_reason TEXT,
+      corrected_at TEXT,
+      corrected_by TEXT,
       expires_at TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
@@ -507,6 +517,9 @@ function hydrateAgentWikiRow(row) {
     links,
     supersededBy: row.superseded_by ?? null,
     supersededAt: row.superseded_at ?? null,
+    correctionReason: row.correction_reason ?? null,
+    correctedAt: row.corrected_at ?? null,
+    correctedBy: row.corrected_by ?? null,
     expiresAt: row.expires_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -558,6 +571,9 @@ function hydrateAgentWikiPageIndexRow(row) {
     revision: row.revision,
     supersededBy: row.superseded_by ?? null,
     supersededAt: row.superseded_at ?? null,
+    correctionReason: row.correction_reason ?? null,
+    correctedAt: row.corrected_at ?? null,
+    correctedBy: row.corrected_by ?? null,
     expiresAt: row.expires_at ?? null,
     updatedAt: row.updated_at,
   }
@@ -770,14 +786,17 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
         expires_at = excluded.expires_at,
         updated_at = excluded.updated_at`),
     insertPage: db.prepare(`INSERT INTO agent_wiki_pages
-      (agent_id, id, title, summary, body, kind, status, time_slice, time_at, state, revision, scope, board_id, source_ref, ownership, provenance_json, links_json, superseded_by, superseded_at, expires_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 'personal', ?, ?, NULL, NULL, ?, ?, ?)`),
+      (agent_id, id, title, summary, body, kind, status, time_slice, time_at, state, revision, scope, board_id, source_ref, ownership, provenance_json, links_json, superseded_by, superseded_at, correction_reason, corrected_at, corrected_by, expires_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 'personal', ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?)`),
     markSuperseded: db.prepare("UPDATE agent_wiki_pages SET status = 'superseded', superseded_by = ?, superseded_at = ?, revision = revision + 1, updated_at = ? WHERE agent_id = ? AND id = ?"),
+    pagesSupersededBy: db.prepare('SELECT * FROM agent_wiki_pages WHERE agent_id = ? AND superseded_by = ? ORDER BY created_at, id'),
+    deletePage: db.prepare('DELETE FROM agent_wiki_pages WHERE agent_id = ? AND id = ?'),
+    updatePageLinksAndSupersede: db.prepare('UPDATE agent_wiki_pages SET links_json = ?, superseded_by = ?, superseded_at = ?, revision = revision + 1, updated_at = ? WHERE agent_id = ? AND id = ?'),
     listActive: db.prepare("SELECT * FROM agent_wiki_pages WHERE agent_id = ? AND state = 'active' ORDER BY created_at, id"),
     listAll: db.prepare('SELECT * FROM agent_wiki_pages WHERE agent_id = ? ORDER BY created_at, id'),
     listByState: db.prepare('SELECT * FROM agent_wiki_pages WHERE agent_id = ? AND state = ? ORDER BY created_at, id'),
-    listPageIndexActive: db.prepare("SELECT agent_id, id, title, summary, kind, status, state, revision, board_id, source_ref, superseded_by, superseded_at, expires_at, updated_at FROM agent_wiki_pages WHERE agent_id = ? AND state = 'active' ORDER BY created_at, id"),
-    listPageIndexAll: db.prepare('SELECT agent_id, id, title, summary, kind, status, state, revision, board_id, source_ref, superseded_by, superseded_at, expires_at, updated_at FROM agent_wiki_pages WHERE agent_id = ? ORDER BY created_at, id'),
+    listPageIndexActive: db.prepare("SELECT agent_id, id, title, summary, kind, status, state, revision, board_id, source_ref, superseded_by, superseded_at, correction_reason, corrected_at, corrected_by, expires_at, updated_at FROM agent_wiki_pages WHERE agent_id = ? AND state = 'active' ORDER BY created_at, id"),
+    listPageIndexAll: db.prepare('SELECT agent_id, id, title, summary, kind, status, state, revision, board_id, source_ref, superseded_by, superseded_at, correction_reason, corrected_at, corrected_by, expires_at, updated_at FROM agent_wiki_pages WHERE agent_id = ? ORDER BY created_at, id'),
     byTitleActive: db.prepare("SELECT * FROM agent_wiki_pages WHERE agent_id = ? AND title = ? AND state = 'active' ORDER BY created_at, id"),
     byTitleAll: db.prepare('SELECT * FROM agent_wiki_pages WHERE agent_id = ? AND title = ? ORDER BY created_at, id'),
     countAll: db.prepare('SELECT COUNT(*) AS n FROM agent_wiki_pages WHERE agent_id = ?'),
@@ -792,6 +811,8 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     listEventIndexAll: db.prepare('SELECT agent_id, event_id, kind, title, summary, board_id, source_ref, occurred_at, expires_at, registered_at FROM agent_wiki_events WHERE agent_id = ? ORDER BY occurred_at, registered_at, event_id'),
     listEventsBySourceRef: db.prepare('SELECT * FROM agent_wiki_events WHERE agent_id = ? AND source_ref = ? ORDER BY occurred_at, registered_at, event_id'),
     countEvents: db.prepare('SELECT COUNT(*) AS n FROM agent_wiki_events WHERE agent_id = ?'),
+    deleteEvent: db.prepare('DELETE FROM agent_wiki_events WHERE agent_id = ? AND event_id = ?'),
+    updateEventPageLinks: db.prepare('UPDATE agent_wiki_events SET page_links_json = ? WHERE agent_id = ? AND event_id = ?'),
   }
 
   let closed = false
@@ -942,7 +963,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     return hydrateAgentWikiRow(q.get.get(agentId, clean.id))
   }
 
-  function supersedePage(targetPageId, replacement, options = {}) {
+  function supersedePageInternal(targetPageId, replacement, options = {}, correctionMeta = null) {
     ensureOpen()
     if (typeof targetPageId !== 'string' || !targetPageId.trim() || !SAFE_ID.test(targetPageId.trim())) {
       throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'A valid targetPageId is required to supersede a page')
@@ -961,6 +982,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     }
 
     const targetId = targetPageId.trim()
+    const tsOverride = options.now !== undefined && options.now !== null ? iso(resolveNowMs(options.now, now)) : null
     return transaction(() => {
       const prevRow = q.get.get(agentId, targetId)
       if (!prevRow) {
@@ -995,7 +1017,10 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
         throw agentWikiError('AGENT_WIKI_PAGE_CONFLICT', 'Replacement page id already exists')
       }
 
-      const ts = nowIso()
+      const ts = tsOverride ?? nowIso()
+      const correctionReason = correctionMeta ? correctionMeta.reason : null
+      const correctedAt = correctionMeta ? ts : null
+      const correctedBy = correctionMeta ? correctionMeta.correctedBy : null
       q.insertPage.run(
         agentId,
         cleanNext.id,
@@ -1012,6 +1037,9 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
         cleanNext.sourceRef,
         cleanNext.provenanceJson,
         cleanNext.linksJson,
+        correctionReason,
+        correctedAt,
+        correctedBy,
         cleanNext.expiresAt,
         ts,
         ts,
@@ -1025,6 +1053,58 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
         supersededAt: ts,
       }
     })
+  }
+
+  function supersedePage(targetPageId, replacement, options = {}) {
+    return supersedePageInternal(targetPageId, replacement, options, null)
+  }
+
+  function correctPage(targetPageId, correction, options = {}) {
+    ensureOpen()
+    if (typeof targetPageId !== 'string' || !targetPageId.trim() || !SAFE_ID.test(targetPageId.trim())) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'A valid targetPageId is required to correct a page')
+    }
+    if (!record(correction)) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Correction input must be an object')
+    }
+    if (!record(options)) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'correctPage options must be an object')
+    }
+    if (options.agentId !== undefined && options.agentId !== agentId) {
+      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'Correction options agentId does not match the explicit store agentId')
+    }
+    if (correction.agentId !== undefined && correction.agentId !== agentId) {
+      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'Correction agentId does not match the explicit store agentId')
+    }
+
+    const rawReason = correction.reason !== undefined ? correction.reason : options.reason
+    const trimmedReason = typeof rawReason === 'string' ? rawReason.trim() : ''
+    if (!trimmedReason || EVENT_CONTROL_RE.test(trimmedReason)) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'A non-empty correction reason is required')
+    }
+    const reason = clip(trimmedReason, AGENT_WIKI_MAX_CORRECTION_REASON)
+
+    const rawCorrectedBy = correction.correctedBy !== undefined ? correction.correctedBy : options.correctedBy
+    let correctedBy = 'user'
+    if (rawCorrectedBy !== undefined && rawCorrectedBy !== null) {
+      const trimmedBy = typeof rawCorrectedBy === 'string' ? rawCorrectedBy.trim() : ''
+      if (!trimmedBy || EVENT_CONTROL_RE.test(trimmedBy)) {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'correctedBy must be a non-empty string when provided')
+      }
+      correctedBy = clip(trimmedBy, AGENT_WIKI_MAX_CORRECTED_BY)
+    }
+
+    const replacement = {
+      ...correction,
+      ...(correction.provenance === undefined ? { provenance: { kind: 'own_record', by: correctedBy } } : {}),
+    }
+    const result = supersedePageInternal(targetPageId, replacement, options, { reason, correctedBy })
+    return {
+      ...result,
+      correctionReason: reason,
+      correctedAt: result.supersededAt,
+      correctedBy,
+    }
   }
 
   function putPages(items) {
@@ -1661,6 +1741,324 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     }
   }
 
+  function parseEntryTarget(request, label) {
+    if (!record(request)) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `${label} request must be an object`)
+    }
+    if (request.agentId !== undefined && request.agentId !== agentId) {
+      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', `${label} request agentId does not match the explicit store agentId`)
+    }
+    let itemType
+    let rawId
+    if (request.itemType !== undefined && request.itemType !== null) {
+      if (!AGENT_WIKI_INDEX_TYPE_SET.has(request.itemType)) {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `${label} itemType must be page or event`)
+      }
+      itemType = request.itemType
+      if (itemType === 'page' && request.eventId !== undefined) {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `${label} page request cannot specify eventId`)
+      }
+      if (itemType === 'event' && request.pageId !== undefined) {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `${label} event request cannot specify pageId`)
+      }
+      rawId = itemType === 'page' ? (request.pageId ?? request.id) : (request.eventId ?? request.id)
+    } else if (request.pageId !== undefined && request.eventId === undefined) {
+      itemType = 'page'
+      rawId = request.pageId
+    } else if (request.eventId !== undefined && request.pageId === undefined) {
+      itemType = 'event'
+      rawId = request.eventId
+    } else {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `${label} requires itemType with id, or an explicit pageId or eventId`)
+    }
+    if (typeof rawId !== 'string' || !rawId || rawId !== rawId.trim() || EVENT_CONTROL_RE.test(rawId)) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `Invalid ${itemType} identifier in ${label} request`)
+    }
+    return { itemType, id: rawId }
+  }
+
+  function pageHistorySummary(page, isCurrent = false) {
+    return {
+      itemType: 'page',
+      id: page.id,
+      title: page.title,
+      status: page.status,
+      state: page.state,
+      revision: page.revision,
+      supersededBy: page.supersededBy,
+      supersededAt: page.supersededAt,
+      correctionReason: page.correctionReason,
+      correctedAt: page.correctedAt,
+      correctedBy: page.correctedBy,
+      updatedAt: page.updatedAt,
+      isCurrent,
+    }
+  }
+
+  function directSupersedesIdsFor(page) {
+    const out = []
+    const seen = new Set()
+    for (const link of page.links) {
+      if (link.type === 'supersedes' && !seen.has(link.to)) {
+        seen.add(link.to)
+        out.push(link.to)
+      }
+    }
+    for (const row of q.pagesSupersededBy.all(agentId, page.id)) {
+      if (!seen.has(row.id)) {
+        seen.add(row.id)
+        out.push(row.id)
+      }
+    }
+    return out
+  }
+
+  function inspectWikiEntry(request) {
+    ensureOpen()
+    const target = parseEntryTarget(request, 'inspectWikiEntry')
+    const nowMs = resolveNowMs(request.now, now)
+    const checkedAt = iso(nowMs)
+
+    if (target.itemType === 'page') {
+      const row = q.get.get(agentId, target.id)
+      if (!row) return null
+      const page = hydrateAgentWikiRow(row)
+      const directSupersedes = directSupersedesIdsFor(page)
+
+      // Walk predecessors backwards (cycle-safe, bounded) within this agentId only.
+      const predecessorsRev = []
+      const predVisited = new Set([page.id])
+      const queue = [...directSupersedes]
+      while (queue.length > 0 && predecessorsRev.length < AGENT_WIKI_MAX_HISTORY_DEPTH) {
+        const predId = queue.shift()
+        if (predVisited.has(predId)) continue
+        predVisited.add(predId)
+        const predRow = q.get.get(agentId, predId)
+        if (!predRow) continue
+        const predPage = hydrateAgentWikiRow(predRow)
+        predecessorsRev.push(pageHistorySummary(predPage, false))
+        for (const earlierId of directSupersedesIdsFor(predPage)) {
+          if (!predVisited.has(earlierId)) queue.push(earlierId)
+        }
+      }
+      const predecessors = predecessorsRev.reverse()
+
+      // Walk successors forwards via supersededBy (cycle-safe, bounded) within this agentId only.
+      const successors = []
+      const succVisited = new Set([page.id])
+      let nextId = page.supersededBy
+      while (typeof nextId === 'string' && nextId && !succVisited.has(nextId) && successors.length < AGENT_WIKI_MAX_HISTORY_DEPTH) {
+        succVisited.add(nextId)
+        const nextRow = q.get.get(agentId, nextId)
+        if (!nextRow) break
+        const nextPage = hydrateAgentWikiRow(nextRow)
+        successors.push(pageHistorySummary(nextPage, false))
+        nextId = nextPage.supersededBy
+      }
+
+      const isSuperseded = page.status === 'superseded' || page.supersededBy !== null
+      const latestId = successors.length > 0 ? successors[successors.length - 1].id : page.id
+      const expired = isExpiredAt(page.expiresAt, nowMs)
+
+      return {
+        agentId,
+        readOnly: true,
+        itemType: 'page',
+        id: page.id,
+        pageId: page.id,
+        title: page.title,
+        summary: page.summary,
+        body: page.body,
+        meta: {
+          kind: page.kind,
+          status: page.status,
+          state: page.state,
+          revision: page.revision,
+          time: page.time,
+          scope: page.scope,
+          boardId: page.boardId,
+          sourceRef: page.sourceRef,
+          ownership: page.ownership,
+          provenance: page.provenance,
+          links: page.links,
+          correctionReason: page.correctionReason,
+          correctedAt: page.correctedAt,
+          correctedBy: page.correctedBy,
+          createdAt: page.createdAt,
+          updatedAt: page.updatedAt,
+        },
+        entry: page,
+        history: {
+          isSuperseded,
+          supersededBy: page.supersededBy,
+          supersededAt: page.supersededAt,
+          supersedes: directSupersedes,
+          latestId,
+          correction: (page.correctionReason !== null || page.correctedAt !== null || page.correctedBy !== null)
+            ? { reason: page.correctionReason, correctedAt: page.correctedAt, correctedBy: page.correctedBy }
+            : null,
+          predecessors,
+          successors,
+          chain: [...predecessors, pageHistorySummary(page, true), ...successors],
+        },
+        expiry: {
+          hasExpiry: page.expiresAt !== null,
+          expiresAt: page.expiresAt,
+          expired,
+          status: page.expiresAt === null ? 'none' : (expired ? 'expired' : 'active'),
+          checkedAt,
+        },
+      }
+    }
+
+    const row = q.eventById.get(agentId, target.id)
+    if (!row) return null
+    const ev = hydrateAgentWikiEventRow(row)
+    const expired = isExpiredAt(ev.expiresAt, nowMs)
+    const supersedes = ev.pageLinks.filter(l => l.type === 'supersedes').map(l => l.to)
+    return {
+      agentId,
+      readOnly: true,
+      itemType: 'event',
+      id: ev.eventId,
+      eventId: ev.eventId,
+      title: ev.title,
+      summary: ev.summary,
+      body: ev.body,
+      meta: {
+        kind: ev.kind,
+        idempotencyKey: ev.idempotencyKey,
+        scope: ev.scope,
+        boardId: ev.boardId,
+        sourceRef: ev.sourceRef,
+        ownership: ev.ownership,
+        provenance: ev.provenance,
+        payload: ev.payload,
+        pageLinks: ev.pageLinks,
+        occurredAt: ev.occurredAt,
+        registeredAt: ev.registeredAt,
+      },
+      entry: ev,
+      history: {
+        isSuperseded: false,
+        supersededBy: null,
+        supersededAt: null,
+        supersedes,
+        latestId: ev.eventId,
+        correction: null,
+        predecessors: [],
+        successors: [],
+        chain: [{
+          itemType: 'event',
+          id: ev.eventId,
+          title: ev.title,
+          occurredAt: ev.occurredAt,
+          registeredAt: ev.registeredAt,
+          isCurrent: true,
+        }],
+      },
+      expiry: {
+        hasExpiry: ev.expiresAt !== null,
+        expiresAt: ev.expiresAt,
+        expired,
+        status: ev.expiresAt === null ? 'none' : (expired ? 'expired' : 'active'),
+        checkedAt,
+      },
+    }
+  }
+
+  function forgetWikiEntry(request) {
+    ensureOpen()
+    const target = parseEntryTarget(request, 'forgetWikiEntry')
+    const tsOverride = request.now !== undefined && request.now !== null ? iso(resolveNowMs(request.now, now)) : null
+
+    return transaction(() => {
+      const ts = tsOverride ?? nowIso()
+      if (target.itemType === 'page') {
+        const existing = q.get.get(agentId, target.id)
+        if (!existing) {
+          throw agentWikiError('AGENT_WIKI_NOT_FOUND', 'Target page to forget was not found for this agent')
+        }
+        const replacementSuccessor = (typeof existing.superseded_by === 'string' && existing.superseded_by && existing.superseded_by !== target.id && q.get.get(agentId, existing.superseded_by))
+          ? existing.superseded_by
+          : null
+
+        q.deletePage.run(agentId, target.id)
+
+        let removedPageLinks = 0
+        let clearedSupersededRefs = 0
+        for (const otherRow of q.listAll.all(agentId)) {
+          let links = []
+          try { links = JSON.parse(otherRow.links_json) } catch { links = [] }
+          const filteredLinks = Array.isArray(links) ? links.filter(l => !(record(l) && l.to === target.id)) : []
+          const linksChanged = Array.isArray(links) && filteredLinks.length !== links.length
+          const supersededChanged = otherRow.superseded_by === target.id
+          if (!linksChanged && !supersededChanged) continue
+          if (linksChanged) removedPageLinks += links.length - filteredLinks.length
+          if (supersededChanged) clearedSupersededRefs += 1
+          const nextSupersededBy = supersededChanged
+            ? (replacementSuccessor && replacementSuccessor !== otherRow.id ? replacementSuccessor : null)
+            : otherRow.superseded_by
+          const nextSupersededAt = supersededChanged
+            ? (nextSupersededBy ? otherRow.superseded_at : null)
+            : otherRow.superseded_at
+          q.updatePageLinksAndSupersede.run(
+            JSON.stringify(filteredLinks),
+            nextSupersededBy,
+            nextSupersededAt,
+            ts,
+            agentId,
+            otherRow.id,
+          )
+        }
+
+        let removedEventLinks = 0
+        for (const evRow of q.listEventsAll.all(agentId)) {
+          let pageLinks = []
+          try { pageLinks = JSON.parse(evRow.page_links_json) } catch { pageLinks = [] }
+          const filteredPageLinks = Array.isArray(pageLinks) ? pageLinks.filter(l => !(record(l) && l.to === target.id)) : []
+          if (Array.isArray(pageLinks) && filteredPageLinks.length !== pageLinks.length) {
+            removedEventLinks += pageLinks.length - filteredPageLinks.length
+            q.updateEventPageLinks.run(JSON.stringify(filteredPageLinks), agentId, evRow.event_id)
+          }
+        }
+
+        return {
+          agentId,
+          forgotten: true,
+          itemType: 'page',
+          id: target.id,
+          pageId: target.id,
+          forgottenAt: ts,
+          cleanup: {
+            removedPageLinks,
+            removedEventLinks,
+            clearedSupersededRefs,
+          },
+        }
+      }
+
+      const existingEvent = q.eventById.get(agentId, target.id)
+      if (!existingEvent) {
+        throw agentWikiError('AGENT_WIKI_NOT_FOUND', 'Target event to forget was not found for this agent')
+      }
+      q.deleteEvent.run(agentId, target.id)
+      return {
+        agentId,
+        forgotten: true,
+        itemType: 'event',
+        id: target.id,
+        eventId: target.id,
+        forgottenAt: ts,
+        cleanup: {
+          removedPageLinks: 0,
+          removedEventLinks: 0,
+          clearedSupersededRefs: 0,
+        },
+      }
+    })
+  }
+
   function close() {
     if (closed) return
     closed = true
@@ -1676,6 +2074,9 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     putPage,
     putPages,
     supersedePage,
+    correctPage,
+    inspectWikiEntry,
+    forgetWikiEntry,
     getPage,
     listPages,
     findByTitle,

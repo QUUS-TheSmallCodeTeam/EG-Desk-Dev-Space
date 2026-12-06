@@ -2722,3 +2722,701 @@ test('y-O-30 (4) pinned git show byte-identity: base commit ec470d5b lacks W3 AP
     await rm(workDir, { recursive: true, force: true })
   }
 })
+
+test('y-O-31 (1): inspectWikiEntry reads page/event body, meta, correction/supersede chain, and expiry status read-only while blocking cross-Agent access', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o31-inspect-'))
+  try {
+    await chmod(root, 0o700)
+    const dbPath = path.join(root, 'agent-wiki.sqlite')
+    let clock = Date.parse('2026-12-06T16:00:00.000Z')
+    const expiryAt = '2026-12-06T18:00:00.000Z'
+    const beforeExpiry = '2026-12-06T17:59:00.000Z'
+    const afterExpiry = '2026-12-06T18:05:00.000Z'
+    const secretA = 'AGENT_A_INSPECT_SECRET_411'
+    const secretB = 'AGENT_B_INSPECT_SECRET_522'
+
+    const storeA = openAgentWikiStore({ dbPath, agentId: 'agent-a', now: () => clock })
+    const storeB = openAgentWikiStore({ dbPath, agentId: 'agent-b', now: () => clock })
+    try {
+      storeA.putPage({
+        id: 'page/policy-v1',
+        title: '환불 정책',
+        summary: '초기 환불 기한 7일',
+        body: `환불 기한은 7일이다. ${secretA}`,
+        kind: 'decision',
+        status: 'done',
+        boardId: 'board-1',
+        sourceRef: 'board:board-1/doc/refund@v1',
+      })
+      clock += 10_000
+      storeA.correctPage('page/policy-v1', {
+        id: 'page/policy-v2',
+        summary: '정정 환불 기한 14일',
+        body: `환불 기한은 14일이다. ${secretA}`,
+        reason: '전자상거래 약관 개정 반영',
+        correctedBy: 'owner-lee',
+      })
+      clock += 10_000
+      storeA.correctPage('page/policy-v2', {
+        id: 'page/policy-v3',
+        summary: '최종 환불 기한 30일',
+        body: `환불 기한은 30일이다. ${secretA}`,
+        reason: '연말 특별 정책 적용',
+        expiresAt: expiryAt,
+      })
+
+      storeA.registerEvent({
+        eventId: 'evt/refund-update',
+        idempotencyKey: 'idem/evt-refund-update',
+        kind: 'file',
+        title: '환불 약관 파일 개정',
+        summary: '약관 v3 반영',
+        body: `약관 파일 본문 ${secretA}`,
+        boardId: 'board-1',
+        sourceRef: 'file:docs/refund.md@v3',
+        payload: { revision: 3, lines: [10, 42] },
+        pageLinks: [{ type: 'refers_to', to: 'page/policy-v3' }],
+        expiresAt: expiryAt,
+      })
+
+      storeB.putPage({
+        id: 'page/b-only',
+        title: 'B 전용 정책',
+        body: `B 비밀 본문 ${secretB}`,
+        boardId: 'board-b',
+        sourceRef: 'board:board-b/doc@v1',
+      })
+      storeB.registerEvent({
+        eventId: 'evt/b-only',
+        idempotencyKey: 'idem/evt-b-only',
+        kind: 'note',
+        title: 'B 전용 사건',
+        summary: 'B 사건 요약',
+        body: `B 사건 본문 ${secretB}`,
+      })
+
+      // Snapshot DB state before read-only inspections to guarantee 0 mutations.
+      const pagesBeforeA = storeA.listPages({ includeArchived: true })
+      const eventsBeforeA = storeA.listEvents()
+
+      // Inspect middle page v2: sees predecessor v1, successor v3, own correction meta, and expiry=none.
+      const inspV2 = storeA.inspectWikiEntry({ itemType: 'page', id: 'page/policy-v2', now: beforeExpiry })
+      assert.equal(inspV2.agentId, 'agent-a')
+      assert.equal(inspV2.readOnly, true)
+      assert.equal(inspV2.itemType, 'page')
+      assert.equal(inspV2.id, 'page/policy-v2')
+      assert.equal(inspV2.body, `환불 기한은 14일이다. ${secretA}`)
+      assert.equal(inspV2.meta.boardId, 'board-1')
+      assert.equal(inspV2.meta.sourceRef, 'board:board-1/doc/refund@v1')
+      assert.equal(inspV2.meta.correctionReason, '전자상거래 약관 개정 반영')
+      assert.equal(inspV2.meta.correctedBy, 'owner-lee')
+      assert.equal(inspV2.meta.correctedAt, '2026-12-06T16:00:10.000Z')
+      assert.equal(inspV2.history.isSuperseded, true)
+      assert.equal(inspV2.history.supersededBy, 'page/policy-v3')
+      assert.equal(inspV2.history.supersededAt, '2026-12-06T16:00:20.000Z')
+      assert.deepEqual(inspV2.history.supersedes, ['page/policy-v1'])
+      assert.equal(inspV2.history.latestId, 'page/policy-v3')
+      assert.deepEqual(inspV2.history.correction, {
+        reason: '전자상거래 약관 개정 반영',
+        correctedAt: '2026-12-06T16:00:10.000Z',
+        correctedBy: 'owner-lee',
+      })
+      assert.deepEqual(inspV2.history.predecessors.map(p => p.id), ['page/policy-v1'])
+      assert.deepEqual(inspV2.history.successors.map(p => p.id), ['page/policy-v3'])
+      assert.deepEqual(inspV2.history.chain.map(p => [p.id, p.isCurrent]), [
+        ['page/policy-v1', false],
+        ['page/policy-v2', true],
+        ['page/policy-v3', false],
+      ])
+      assert.deepEqual(inspV2.expiry, {
+        hasExpiry: false,
+        expiresAt: null,
+        expired: false,
+        status: 'none',
+        checkedAt: beforeExpiry,
+      })
+
+      // Inspect latest page v3 before and after expiry via shorthand pageId.
+      const inspV3Before = storeA.inspectWikiEntry({ pageId: 'page/policy-v3', now: beforeExpiry })
+      assert.equal(inspV3Before.history.isSuperseded, false)
+      assert.equal(inspV3Before.history.supersededBy, null)
+      assert.deepEqual(inspV3Before.history.supersedes, ['page/policy-v2'])
+      assert.deepEqual(inspV3Before.history.predecessors.map(p => p.id), ['page/policy-v1', 'page/policy-v2'])
+      assert.deepEqual(inspV3Before.history.successors, [])
+      assert.equal(inspV3Before.history.correction?.reason, '연말 특별 정책 적용')
+      assert.equal(inspV3Before.history.correction?.correctedBy, 'user')
+      assert.equal(inspV3Before.expiry.hasExpiry, true)
+      assert.equal(inspV3Before.expiry.expired, false)
+      assert.equal(inspV3Before.expiry.status, 'active')
+
+      const inspV3After = storeA.inspectWikiEntry({ pageId: 'page/policy-v3', now: afterExpiry })
+      assert.equal(inspV3After.expiry.expired, true)
+      assert.equal(inspV3After.expiry.status, 'expired')
+      assert.equal(inspV3After.expiry.expiresAt, expiryAt)
+
+      // Inspect event before and after expiry.
+      const inspEvtBefore = storeA.inspectWikiEntry({ eventId: 'evt/refund-update', now: beforeExpiry })
+      assert.equal(inspEvtBefore.readOnly, true)
+      assert.equal(inspEvtBefore.itemType, 'event')
+      assert.equal(inspEvtBefore.body, `약관 파일 본문 ${secretA}`)
+      assert.deepEqual(inspEvtBefore.meta.payload, { revision: 3, lines: [10, 42] })
+      assert.deepEqual(inspEvtBefore.meta.pageLinks, [{ type: 'refers_to', to: 'page/policy-v3' }])
+      assert.equal(inspEvtBefore.expiry.expired, false)
+      assert.equal(inspEvtBefore.expiry.status, 'active')
+
+      const inspEvtAfter = storeA.inspectWikiEntry({ itemType: 'event', id: 'evt/refund-update', now: afterExpiry })
+      assert.equal(inspEvtAfter.expiry.expired, true)
+      assert.equal(inspEvtAfter.expiry.status, 'expired')
+
+      // Strictly read-only: zero mutations to pages or events.
+      assert.deepEqual(storeA.listPages({ includeArchived: true }), pagesBeforeA)
+      assert.deepEqual(storeA.listEvents(), eventsBeforeA)
+
+      // Cross-Agent access is blocked: foreign IDs return null (0 leakage), mismatched agentId throws AGENT_WIKI_AGENT_MISMATCH.
+      assert.equal(storeB.inspectWikiEntry({ pageId: 'page/policy-v3' }), null)
+      assert.equal(storeB.inspectWikiEntry({ eventId: 'evt/refund-update' }), null)
+      assert.equal(storeA.inspectWikiEntry({ pageId: 'page/b-only' }), null)
+      assert.equal(storeA.inspectWikiEntry({ eventId: 'evt/b-only' }), null)
+      assert.throws(() => storeB.inspectWikiEntry({ pageId: 'page/b-only', agentId: 'agent-a' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+      assert.throws(() => storeA.inspectWikiEntry({ eventId: 'evt/refund-update', agentId: 'agent-b' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+
+      // Invalid requests are rejected cleanly.
+      assert.throws(() => storeA.inspectWikiEntry(null), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.inspectWikiEntry({}), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.inspectWikiEntry({ itemType: 'page', eventId: 'evt/refund-update' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.inspectWikiEntry({ itemType: 'unknown', id: 'page/policy-v3' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.inspectWikiEntry({ pageId: 'page/bad\nid' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+    } finally {
+      storeA.close()
+      storeB.close()
+    }
+    assert.throws(() => storeA.inspectWikiEntry({ pageId: 'page/policy-v3' }), err => err?.code === 'AGENT_WIKI_CLOSED')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-31 (2): correctPage requires explicit reason, maintains supersede chain with correction metadata, excludes prior version from default reads, and survives DB reopen', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o31-correct-'))
+  try {
+    await chmod(root, 0o700)
+    const dbPath = path.join(root, 'agent-wiki.sqlite')
+    let clock = Date.parse('2026-12-06T17:00:00.000Z')
+    const wrongBody = 'WRONG_FACT_BODY: A사 단가는 12,000원이다.'
+    const fixedBody1 = 'FIXED_FACT_BODY_1: A사 단가는 15,000원이다.'
+    const fixedBody2 = 'FIXED_FACT_BODY_2: A사 단가는 VAT 포함 16,500원이다.'
+
+    const storeA = openAgentWikiStore({ dbPath, agentId: 'agent-a', now: () => clock })
+    const storeB = openAgentWikiStore({ dbPath, agentId: 'agent-b', now: () => clock })
+    try {
+      storeA.putPage({
+        id: 'page/price-v1',
+        title: 'A사 단가 기준',
+        summary: '오류 단가 12,000원',
+        body: wrongBody,
+        boardId: 'board-1',
+        sourceRef: 'board:board-1/quote@v1',
+        kind: 'decision',
+        status: 'done',
+      })
+      storeB.putPage({
+        id: 'page/price-v1',
+        title: 'B사 동일 ID 페이지',
+        body: 'B_AGENT_ORIGINAL_BODY',
+        boardId: 'board-b',
+        sourceRef: 'board:board-b/quote@v1',
+      })
+
+      // Missing, blank, or control-char reason is rejected without mutating DB.
+      assert.throws(() => storeA.correctPage('page/price-v1', { id: 'page/price-v2', body: fixedBody1 }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.correctPage('page/price-v1', { id: 'page/price-v2', body: fixedBody1, reason: '   ' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.correctPage('page/price-v1', { id: 'page/price-v2', body: fixedBody1, reason: 'bad\nreason' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.correctPage('page/price-v1', { id: 'page/price-v2', body: fixedBody1, reason: '사유', correctedBy: '  ' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.equal(storeA.countPages({ includeArchived: true }), 1)
+      assert.equal(storeA.getPage('page/price-v1')?.status, 'done')
+
+      // Upper-mode, org-share, and cross-Agent correction attempts are rejected with 0 mutation.
+      assert.throws(() => storeA.correctPage('page/price-v1', { id: 'page/bad-upper', body: fixedBody1, reason: '사유', mode: 'upper' }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+      assert.throws(() => storeA.correctPage('page/price-v1', { id: 'page/bad-org', body: fixedBody1, reason: '사유', ownership: 'org' }), err => err?.code === 'AGENT_WIKI_ORG_SHARE_FORBIDDEN')
+      assert.throws(() => storeB.correctPage('page/price-v1', { id: 'page/b-mismatch', body: 'x', reason: '사유', agentId: 'agent-a' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+      assert.throws(() => storeB.correctPage('page/price-v1', { id: 'page/b-mismatch2', body: 'x', reason: '사유' }, { agentId: 'agent-a' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+
+      // First correction: v1 -> v2.
+      clock += 60_000
+      const cor1 = storeA.correctPage('page/price-v1', {
+        id: 'page/price-v2',
+        summary: '정정 단가 15,000원',
+        body: fixedBody1,
+        reason: '견적서 오기(12,000 -> 15,000) 사용자 정정',
+        correctedBy: 'admin-park',
+      })
+      assert.equal(cor1.supersededId, 'page/price-v1')
+      assert.equal(cor1.supersededBy, 'page/price-v2')
+      assert.equal(cor1.correctionReason, '견적서 오기(12,000 -> 15,000) 사용자 정정')
+      assert.equal(cor1.correctedAt, '2026-12-06T17:01:00.000Z')
+      assert.equal(cor1.correctedBy, 'admin-park')
+      assert.equal(cor1.previous.status, 'superseded')
+      assert.equal(cor1.previous.supersededBy, 'page/price-v2')
+      assert.equal(cor1.previous.body, wrongBody)
+      assert.equal(cor1.current.body, fixedBody1)
+      assert.equal(cor1.current.correctionReason, '견적서 오기(12,000 -> 15,000) 사용자 정정')
+      assert.equal(cor1.current.correctedAt, '2026-12-06T17:01:00.000Z')
+      assert.equal(cor1.current.correctedBy, 'admin-park')
+      assert.deepEqual(cor1.current.provenance, { kind: 'own_record', by: 'admin-park' })
+      assert.deepEqual(cor1.current.links, [{ type: 'supersedes', to: 'page/price-v1' }])
+
+      // Agent B's same-ID page is completely untouched.
+      assert.equal(storeB.getPage('page/price-v1')?.body, 'B_AGENT_ORIGINAL_BODY')
+      assert.equal(storeB.getPage('page/price-v1')?.supersededBy, null)
+      assert.throws(() => storeB.correctPage('page/price-v2', { id: 'page/b-hijack', body: 'hijack', reason: '타인 정정 시도' }), err => err?.code === 'AGENT_WIKI_NOT_FOUND')
+
+      // Re-correcting an already-superseded page is refused.
+      assert.throws(() => storeA.correctPage('page/price-v1', { id: 'page/price-branch', body: '분기 금지', reason: '재정정' }), err => err?.code === 'AGENT_WIKI_ALREADY_SUPERSEDED')
+
+      // Second correction: v2 -> v3 (explicit options.now & default correctedBy='user').
+      const cor2 = storeA.correctPage('page/price-v2', {
+        id: 'page/price-v3',
+        summary: '부가세 포함 16,500원',
+        body: fixedBody2,
+      }, {
+        reason: '부가세 포함 단가로 명확화',
+        now: '2026-12-06T17:05:00.000Z',
+      })
+      assert.equal(cor2.correctedAt, '2026-12-06T17:05:00.000Z')
+      assert.equal(cor2.correctedBy, 'user')
+      assert.equal(cor2.current.correctionReason, '부가세 포함 단가로 명확화')
+      assert.equal(cor2.previous.supersededBy, 'page/price-v3')
+
+      // Default listWikiIndex and citeWikiItems exclude v1 and v2 and expose only v3 with correction metadata.
+      const defaultIdx = storeA.listWikiIndex({ boardId: 'board-2' })
+      assert.deepEqual(defaultIdx.items.map(i => i.id), ['page/price-v3'])
+      assert.equal(defaultIdx.items[0].correctionReason, '부가세 포함 단가로 명확화')
+      assert.equal(defaultIdx.items[0].correctedAt, '2026-12-06T17:05:00.000Z')
+      assert.equal(defaultIdx.items[0].correctedBy, 'user')
+      const allIdx = storeA.listWikiIndex({ boardId: 'board-2', includeArchived: true, includeSuperseded: true })
+      assert.deepEqual(allIdx.items.map(i => [i.id, i.correctionReason, i.correctedAt, i.correctedBy]), [
+        ['page/price-v1', null, null, null],
+        ['page/price-v2', '견적서 오기(12,000 -> 15,000) 사용자 정정', '2026-12-06T17:01:00.000Z', 'admin-park'],
+        ['page/price-v3', '부가세 포함 단가로 명확화', '2026-12-06T17:05:00.000Z', 'user'],
+      ])
+      const defaultCite = storeA.citeWikiItems({ boardId: 'board-2', pageIds: ['page/price-v1', 'page/price-v2', 'page/price-v3'] })
+      assert.deepEqual(defaultCite.items.map(i => i.id), ['page/price-v3'])
+      assert.deepEqual(defaultCite.rejected, [
+        { itemType: 'page', id: 'page/price-v1', reason: 'superseded' },
+        { itemType: 'page', id: 'page/price-v2', reason: 'superseded' },
+      ])
+
+      // Full history traceable via inspectWikiEntry from either end of the chain.
+      const inspV1 = storeA.inspectWikiEntry({ pageId: 'page/price-v1' })
+      assert.equal(inspV1.history.latestId, 'page/price-v3')
+      assert.deepEqual(inspV1.history.chain.map(c => [c.id, c.correctionReason, c.correctedAt, c.correctedBy]), [
+        ['page/price-v1', null, null, null],
+        ['page/price-v2', '견적서 오기(12,000 -> 15,000) 사용자 정정', '2026-12-06T17:01:00.000Z', 'admin-park'],
+        ['page/price-v3', '부가세 포함 단가로 명확화', '2026-12-06T17:05:00.000Z', 'user'],
+      ])
+    } finally {
+      storeA.close()
+      storeB.close()
+    }
+
+    // Reopen DB: correction metadata, supersede chain, and default exclusions persist intact.
+    const reopenedA = openAgentWikiStore({ dbPath, agentId: 'agent-a' })
+    try {
+      const p3 = reopenedA.getPage('page/price-v3')
+      assert.equal(p3?.body, fixedBody2)
+      assert.equal(p3?.correctionReason, '부가세 포함 단가로 명확화')
+      assert.equal(p3?.correctedAt, '2026-12-06T17:05:00.000Z')
+      assert.equal(p3?.correctedBy, 'user')
+      const reopenedIdx = reopenedA.listWikiIndex()
+      assert.deepEqual(reopenedIdx.items.map(i => i.id), ['page/price-v3'])
+      assert.equal(reopenedIdx.items[0].correctionReason, '부가세 포함 단가로 명확화')
+      assert.equal(reopenedIdx.items[0].correctedAt, '2026-12-06T17:05:00.000Z')
+      assert.equal(reopenedIdx.items[0].correctedBy, 'user')
+      const inspReopened = reopenedA.inspectWikiEntry({ pageId: 'page/price-v3' })
+      assert.deepEqual(inspReopened.history.chain.map(c => c.id), ['page/price-v1', 'page/price-v2', 'page/price-v3'])
+      assert.equal(inspReopened.history.chain[1].correctionReason, '견적서 오기(12,000 -> 15,000) 사용자 정정')
+      assert.equal(reopenedA.auditWikiHealth().orphans.danglingLinks.length, 0)
+    } finally {
+      reopenedA.close()
+    }
+    assert.throws(() => reopenedA.correctPage('page/price-v3', { body: 'closed', reason: '사유' }), err => err?.code === 'AGENT_WIKI_CLOSED')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-31 (3): forgetWikiEntry permanently deletes pages/events with transactional link/index cleanup, returns 0 across all read paths even after DB reopen, and blocks cross-Agent deletion', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o31-forget-'))
+  try {
+    await chmod(root, 0o700)
+    const dbPath = path.join(root, 'agent-wiki.sqlite')
+    const nowAt = '2026-12-06T19:00:00.000Z'
+    const secretForgetPage = 'FORGET_PAGE_SECRET_991'
+    const secretForgetMid = 'FORGET_MID_CHAIN_SECRET_992'
+    const secretForgetHead = 'FORGET_HEAD_CHAIN_SECRET_993'
+    const secretForgetEvent = 'FORGET_EVENT_SECRET_994'
+    const secretAgentB = 'AGENT_B_MUST_SURVIVE_SECRET_995'
+
+    const storeA = openAgentWikiStore({ dbPath, agentId: 'agent-a', now: () => Date.parse(nowAt) })
+    const storeB = openAgentWikiStore({ dbPath, agentId: 'agent-b', now: () => Date.parse(nowAt) })
+    try {
+      // Agent A setup: standalone target page, referencing page, referencing event, target event, and 3-step correction chain.
+      storeA.putPage({
+        id: 'page/shared-id',
+        title: '삭제할 개인 메모',
+        summary: '영구 삭제 대상',
+        body: `삭제할 본문 ${secretForgetPage}`,
+        boardId: 'board-1',
+        sourceRef: 'board:board-1/forget-me',
+      })
+      storeA.putPage({
+        id: 'page/a-keep',
+        title: '유지할 메모',
+        summary: '유지 대상',
+        body: '유지할 본문이며 삭제 대상 페이지를 링크하고 있었다.',
+        boardId: 'board-1',
+        sourceRef: 'board:board-1/keep-me',
+        links: [{ type: 'refers_to', to: 'page/shared-id' }],
+      })
+      storeA.putPage({
+        id: 'page/a-chain-v1',
+        title: '체인 기록',
+        body: '체인 v1 유지 본문',
+        sourceRef: 'file:chain@v1',
+      })
+      storeA.correctPage('page/a-chain-v1', {
+        id: 'page/a-chain-v2',
+        body: `체인 v2 중간 삭제 대상 ${secretForgetMid}`,
+        reason: '중간 정정',
+      })
+      storeA.correctPage('page/a-chain-v2', {
+        id: 'page/a-chain-v3',
+        body: `체인 v3 최신 삭제 대상 ${secretForgetHead}`,
+        reason: '최종 정정',
+      })
+      storeA.registerEvent({
+        eventId: 'evt/a-links',
+        idempotencyKey: 'idem/a-links',
+        kind: 'note',
+        title: '연결 유지 사건',
+        summary: '두 페이지에 연결된 사건',
+        body: '유지 사건 본문',
+        pageLinks: [
+          { type: 'refers_to', to: 'page/shared-id' },
+          { type: 'refers_to', to: 'page/a-keep' },
+        ],
+      })
+      storeA.registerEvent({
+        eventId: 'evt/shared-id',
+        idempotencyKey: 'idem/shared-event',
+        kind: 'file',
+        title: '삭제할 사건',
+        summary: '영구 삭제 대상 사건',
+        body: `삭제할 사건 본문 ${secretForgetEvent}`,
+        sourceRef: 'file:forget/event.md',
+        pageLinks: [{ type: 'refers_to', to: 'page/a-keep' }],
+      })
+
+      // Agent B setup with identical logical IDs so we prove Agent A's forget has 0 impact on Agent B.
+      storeB.putPage({
+        id: 'page/shared-id',
+        title: 'B의 동일 ID 페이지',
+        summary: 'B 유지 대상',
+        body: `B 페이지 본문 ${secretAgentB}`,
+        boardId: 'board-b',
+        sourceRef: 'board:board-b/shared',
+      })
+      storeB.putPage({
+        id: 'page/b-ref',
+        title: 'B 참조 페이지',
+        body: `B 참조 본문 ${secretAgentB}`,
+        sourceRef: 'board:board-b/ref',
+        links: [{ type: 'refers_to', to: 'page/shared-id' }],
+      })
+      storeB.registerEvent({
+        eventId: 'evt/shared-id',
+        idempotencyKey: 'idem/shared-event',
+        kind: 'file',
+        title: 'B의 동일 ID 사건',
+        summary: 'B 사건 요약',
+        body: `B 사건 본문 ${secretAgentB}`,
+        sourceRef: 'file:forget/event.md',
+        pageLinks: [{ type: 'refers_to', to: 'page/shared-id' }],
+      })
+
+      // Cross-Agent deletion attempts are blocked with zero mutation.
+      assert.throws(() => storeB.forgetWikiEntry({ pageId: 'page/a-keep' }), err => err?.code === 'AGENT_WIKI_NOT_FOUND')
+      assert.throws(() => storeB.forgetWikiEntry({ eventId: 'evt/a-links' }), err => err?.code === 'AGENT_WIKI_NOT_FOUND')
+      assert.throws(() => storeB.forgetWikiEntry({ pageId: 'page/shared-id', agentId: 'agent-a' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+      assert.throws(() => storeB.forgetWikiEntry({ eventId: 'evt/shared-id', agentId: 'agent-a' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+      assert.equal(storeA.getPage('page/shared-id')?.body, `삭제할 본문 ${secretForgetPage}`)
+      assert.equal(storeA.getPage('page/a-keep')?.id, 'page/a-keep')
+      assert.equal(storeA.getEvent('evt/shared-id')?.body, `삭제할 사건 본문 ${secretForgetEvent}`)
+
+      // 1) Forget page/shared-id on Agent A: deletes row + cleans page links & event pageLinks.
+      const fgPage = storeA.forgetWikiEntry({ pageId: 'page/shared-id' })
+      assert.equal(fgPage.agentId, 'agent-a')
+      assert.equal(fgPage.forgotten, true)
+      assert.equal(fgPage.itemType, 'page')
+      assert.equal(fgPage.id, 'page/shared-id')
+      assert.equal(fgPage.cleanup.removedPageLinks, 1)
+      assert.equal(fgPage.cleanup.removedEventLinks, 1)
+      assert.equal(fgPage.cleanup.clearedSupersededRefs, 0)
+
+      // Cleaned links: page/a-keep no longer links to page/shared-id; evt/a-links keeps only page/a-keep.
+      assert.deepEqual(storeA.getPage('page/a-keep')?.links, [])
+      assert.deepEqual(storeA.getEvent('evt/a-links')?.pageLinks, [{ type: 'refers_to', to: 'page/a-keep' }])
+
+      // Forgotten page appears on ZERO read paths.
+      assert.equal(storeA.getPage('page/shared-id'), null)
+      assert.equal(storeA.inspectWikiEntry({ pageId: 'page/shared-id' }), null)
+      assert.equal(storeA.findByTitle('삭제할 개인 메모', { includeArchived: true }).length, 0)
+      assert.equal(storeA.listPages({ includeArchived: true }).some(p => p.id === 'page/shared-id'), false)
+      assert.equal(storeA.queryPages({ text: secretForgetPage, includeArchived: true }).count, 0)
+      assert.equal(storeA.listWikiIndex({ includeArchived: true, includeSuperseded: true, includeExpired: true }).items.some(i => i.itemType === 'page' && i.id === 'page/shared-id'), false)
+      const citeGonePage = storeA.citeWikiItems({ pageIds: ['page/shared-id'], includeArchived: true, includeSuperseded: true, includeExpired: true })
+      assert.equal(citeGonePage.count, 0)
+      assert.deepEqual(citeGonePage.rejected, [{ itemType: 'page', id: 'page/shared-id', reason: 'not_found_or_unauthorized' }])
+      assert.throws(() => storeA.forgetWikiEntry({ pageId: 'page/shared-id' }), err => err?.code === 'AGENT_WIKI_NOT_FOUND')
+
+      // 2) Forget middle node page/a-chain-v2: bridges v1.supersededBy -> v3 and removes v3's link to v2 (0 dangling links).
+      const fgMid = storeA.forgetWikiEntry({ itemType: 'page', id: 'page/a-chain-v2' })
+      assert.equal(fgMid.forgotten, true)
+      assert.equal(fgMid.cleanup.clearedSupersededRefs, 1)
+      assert.equal(fgMid.cleanup.removedPageLinks, 1)
+      assert.equal(storeA.getPage('page/a-chain-v2'), null)
+      assert.equal(storeA.getPage('page/a-chain-v1')?.supersededBy, 'page/a-chain-v3')
+      assert.deepEqual(storeA.getPage('page/a-chain-v3')?.links, [])
+      assert.deepEqual(storeA.inspectWikiEntry({ pageId: 'page/a-chain-v3' }).history.chain.map(c => c.id), ['page/a-chain-v1', 'page/a-chain-v3'])
+      assert.equal(storeA.auditWikiHealth({ includeArchived: true }).orphans.danglingLinks.length, 0)
+
+      // 3) Forget head node page/a-chain-v3: clears v1.supersededBy to null (0 dangling links).
+      const fgHead = storeA.forgetWikiEntry({ pageId: 'page/a-chain-v3' })
+      assert.equal(fgHead.forgotten, true)
+      assert.equal(fgHead.cleanup.clearedSupersededRefs, 1)
+      assert.equal(storeA.getPage('page/a-chain-v3'), null)
+      assert.equal(storeA.getPage('page/a-chain-v1')?.supersededBy, null)
+      assert.equal(storeA.getPage('page/a-chain-v1')?.supersededAt, null)
+      assert.equal(storeA.auditWikiHealth({ includeArchived: true }).orphans.danglingLinks.length, 0)
+
+      // 4) Forget event evt/shared-id on Agent A: vanishes from all event/index/cite/inspect paths.
+      const fgEvt = storeA.forgetWikiEntry({ eventId: 'evt/shared-id' })
+      assert.equal(fgEvt.agentId, 'agent-a')
+      assert.equal(fgEvt.forgotten, true)
+      assert.equal(fgEvt.itemType, 'event')
+      assert.equal(fgEvt.id, 'evt/shared-id')
+
+      assert.equal(storeA.getEvent('evt/shared-id'), null)
+      assert.equal(storeA.getEventByIdempotencyKey('idem/shared-event'), null)
+      assert.equal(storeA.inspectWikiEntry({ eventId: 'evt/shared-id' }), null)
+      assert.equal(storeA.listEvents().some(e => e.eventId === 'evt/shared-id'), false)
+      assert.equal(storeA.listEvents({ sourceRef: 'file:forget/event.md' }).length, 0)
+      assert.equal(storeA.queryEvents({ text: secretForgetEvent }).count, 0)
+      assert.equal(storeA.listWikiIndex({ includeArchived: true, includeSuperseded: true, includeExpired: true }).items.some(i => i.itemType === 'event' && i.id === 'evt/shared-id'), false)
+      const citeGoneEvt = storeA.citeWikiItems({ eventIds: ['evt/shared-id'], includeExpired: true })
+      assert.equal(citeGoneEvt.count, 0)
+      assert.deepEqual(citeGoneEvt.rejected, [{ itemType: 'event', id: 'evt/shared-id', reason: 'not_found_or_unauthorized' }])
+      assert.throws(() => storeA.forgetWikiEntry({ eventId: 'evt/shared-id' }), err => err?.code === 'AGENT_WIKI_NOT_FOUND')
+
+      // Agent B's identical IDs and links are 100% untouched.
+      assert.equal(storeB.getPage('page/shared-id')?.body, `B 페이지 본문 ${secretAgentB}`)
+      assert.deepEqual(storeB.getPage('page/b-ref')?.links, [{ type: 'refers_to', to: 'page/shared-id' }])
+      assert.equal(storeB.getEvent('evt/shared-id')?.body, `B 사건 본문 ${secretAgentB}`)
+      assert.deepEqual(storeB.getEvent('evt/shared-id')?.pageLinks, [{ type: 'refers_to', to: 'page/shared-id' }])
+      assert.equal(storeB.inspectWikiEntry({ pageId: 'page/shared-id' })?.body, `B 페이지 본문 ${secretAgentB}`)
+      assert.equal(storeB.inspectWikiEntry({ eventId: 'evt/shared-id' })?.body, `B 사건 본문 ${secretAgentB}`)
+    } finally {
+      storeA.close()
+      storeB.close()
+    }
+
+    // Reopen DB: forgotten entries NEVER come back on any path, and Agent B remains completely intact.
+    const reopenedA = openAgentWikiStore({ dbPath, agentId: 'agent-a' })
+    const reopenedB = openAgentWikiStore({ dbPath, agentId: 'agent-b' })
+    try {
+      assert.equal(reopenedA.getPage('page/shared-id'), null)
+      assert.equal(reopenedA.getPage('page/a-chain-v2'), null)
+      assert.equal(reopenedA.getPage('page/a-chain-v3'), null)
+      assert.equal(reopenedA.getEvent('evt/shared-id'), null)
+      assert.equal(reopenedA.getEventByIdempotencyKey('idem/shared-event'), null)
+      assert.equal(reopenedA.inspectWikiEntry({ pageId: 'page/shared-id' }), null)
+      assert.equal(reopenedA.inspectWikiEntry({ eventId: 'evt/shared-id' }), null)
+      assert.deepEqual(reopenedA.listEvents().map(e => e.eventId), ['evt/a-links'])
+      assert.deepEqual(reopenedA.listEvents()[0].pageLinks, [{ type: 'refers_to', to: 'page/a-keep' }])
+      assert.deepEqual(reopenedA.listPages({ includeArchived: true }).map(p => p.id), ['page/a-chain-v1', 'page/a-keep'])
+      const reopenedIdxA = reopenedA.listWikiIndex({ includeArchived: true, includeSuperseded: true, includeExpired: true })
+      assert.deepEqual(reopenedIdxA.items.map(i => `${i.itemType}:${i.id}`), ['page:page/a-chain-v1', 'page:page/a-keep', 'event:evt/a-links'])
+      const reopenedCiteA = reopenedA.citeWikiItems({
+        pageIds: ['page/shared-id', 'page/a-chain-v2', 'page/a-chain-v3'],
+        eventIds: ['evt/shared-id'],
+        includeArchived: true,
+        includeSuperseded: true,
+        includeExpired: true,
+      })
+      assert.equal(reopenedCiteA.count, 0)
+      assert.equal(reopenedCiteA.rejected.length, 4)
+      assert.equal(reopenedA.auditWikiHealth({ includeArchived: true }).orphans.danglingLinks.length, 0)
+
+      const dumpA = JSON.stringify({
+        pages: reopenedA.listPages({ includeArchived: true }),
+        events: reopenedA.listEvents(),
+        index: reopenedIdxA,
+      })
+      for (const secret of [secretForgetPage, secretForgetMid, secretForgetHead, secretForgetEvent]) {
+        assert.equal(dumpA.includes(secret), false, `forgotten secret ${secret} must not survive DB reopen`)
+      }
+
+      assert.equal(reopenedB.getPage('page/shared-id')?.body, `B 페이지 본문 ${secretAgentB}`)
+      assert.equal(reopenedB.getEvent('evt/shared-id')?.body, `B 사건 본문 ${secretAgentB}`)
+      assert.deepEqual(reopenedB.getPage('page/b-ref')?.links, [{ type: 'refers_to', to: 'page/shared-id' }])
+    } finally {
+      reopenedA.close()
+      reopenedB.close()
+    }
+    assert.throws(() => reopenedA.forgetWikiEntry({ pageId: 'page/a-keep' }), err => err?.code === 'AGENT_WIKI_CLOSED')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-31 (4) pinned git show byte-identity: base commit 867f7618 lacks W4 APIs, W3 DB upgrades additively, and existing DM paths match 867f7618 byte-for-byte', async t => {
+  const BASE_COMMIT_B = '867f76180c7f2ef5f2ded382ca66f7b042977bb6'
+  const HELPER_DIR = path.dirname(fileURLToPath(import.meta.url))
+  const REPO_ROOT = path.resolve(HELPER_DIR, '..', '..', '..')
+
+  const show = (commit, rel) => {
+    assert.match(commit, /^[0-9a-f]{40}$/)
+    try {
+      return {
+        ok: true,
+        out: execGitSyncCached(['show', `${commit}:apps/firefox-ui-demo/${rel}`], {
+          cwd: REPO_ROOT,
+          encoding: 'utf8',
+          maxBuffer: 1 << 28,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }),
+      }
+    } catch (err) {
+      if (err?.code === 'EGUARD') return { ok: false, reason: 'git blocked by guard.mjs (EGUARD)' }
+      return { ok: false, reason: `commit ${commit} unavailable (${err?.code ?? 'git_error'})` }
+    }
+  }
+
+  const baseBSrc = show(BASE_COMMIT_B, 'helper/egdesk-wiki-adapter.mjs')
+  if (!baseBSrc.ok) return t.skip(baseBSrc.reason)
+  const curSrc = await readFile(path.join(HELPER_DIR, 'egdesk-wiki-adapter.mjs'), 'utf8')
+
+  // Production DM/adapter prefix before the isolated W0..W4 section is byte-for-byte identical to base commit 867f7618.
+  const markerBase = baseBSrc.out.indexOf('// ---- W0')
+  const markerCur = curSrc.indexOf('// ---- W0')
+  assert.ok(markerBase > 0 && markerCur > 0)
+  assert.equal(curSrc.slice(0, markerCur), baseBSrc.out.slice(0, markerBase), 'production DM adapter/writes code matches base commit 867f7618 byte-for-byte')
+
+  const workDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o31-dm-pin-'))
+  try {
+    await chmod(workDir, 0o700)
+    const rewriteImports = src => src.replace(/from\s+['"]\.\/([^'"]+)['"]/g, (_, rel) => `from '${pathToFileURL(path.join(HELPER_DIR, rel)).href}'`)
+    const baseFile = path.join(workDir, 'base-b-adapter.mjs')
+    await writeFile(baseFile, rewriteImports(baseBSrc.out), 'utf8')
+    const baseB = await import(pathToFileURL(baseFile).href)
+
+    // Pre-change check (Red): base commit 867f7618 lacks W4 inspectWikiEntry/correctPage/forgetWikiEntry; existing W3 DB upgrades additively.
+    const w3DbPath = path.join(workDir, 'w3-upgrade.sqlite')
+    const baseStore = baseB.openAgentWikiStore({ dbPath: w3DbPath, agentId: 'agent-a' })
+    try {
+      assert.equal(baseStore.inspectWikiEntry, undefined, 'base commit 867f7618 lacks W4 inspectWikiEntry')
+      assert.equal(baseStore.correctPage, undefined, 'base commit 867f7618 lacks W4 correctPage')
+      assert.equal(baseStore.forgetWikiEntry, undefined, 'base commit 867f7618 lacks W4 forgetWikiEntry')
+      baseStore.putPage({
+        id: 'w3/kept-page',
+        title: 'W3 보존 페이지',
+        summary: 'W3 요약',
+        body: 'W3_LEGACY_PAGE_BODY',
+        boardId: 'board-1',
+        sourceRef: 'board:board-1/p1',
+        expiresAt: '2026-12-10T00:00:00.000Z',
+      })
+      baseStore.registerEvent({
+        eventId: 'w3/kept-event',
+        idempotencyKey: 'idem/w3-kept',
+        title: 'W3 보존 사건',
+        summary: 'W3 사건 요약',
+        body: 'W3_LEGACY_EVENT_BODY',
+        boardId: 'board-1',
+        sourceRef: 'file:legacy/w3.md',
+        pageLinks: [{ type: 'refers_to', to: 'w3/kept-page' }],
+      })
+    } finally {
+      baseStore.close()
+    }
+
+    const upgraded = openAgentWikiStore({ dbPath: w3DbPath, agentId: 'agent-a' })
+    try {
+      assert.equal(typeof upgraded.inspectWikiEntry, 'function')
+      assert.equal(typeof upgraded.correctPage, 'function')
+      assert.equal(typeof upgraded.forgetWikiEntry, 'function')
+      const inspLegacy = upgraded.inspectWikiEntry({ pageId: 'w3/kept-page', now: '2026-12-06T12:00:00.000Z' })
+      assert.equal(inspLegacy.body, 'W3_LEGACY_PAGE_BODY')
+      assert.equal(inspLegacy.expiry.expired, false)
+
+      const cor = upgraded.correctPage('w3/kept-page', {
+        id: 'w4/corrected-page',
+        body: 'W4_CORRECTED_BODY',
+        reason: 'W3 페이지 업그레이드 후 교정 검증',
+      })
+      assert.equal(cor.previous.supersededBy, 'w4/corrected-page')
+      assert.equal(cor.current.correctionReason, 'W3 페이지 업그레이드 후 교정 검증')
+
+      const fg = upgraded.forgetWikiEntry({ eventId: 'w3/kept-event' })
+      assert.equal(fg.forgotten, true)
+      assert.equal(upgraded.inspectWikiEntry({ eventId: 'w3/kept-event' }), null)
+    } finally {
+      upgraded.close()
+    }
+
+    const runDmLifecycle = async (tag, mod, withIsolatedW4 = false) => {
+      const dataDir = path.join(workDir, `data-${tag}`)
+      const writes = mod.openWikiWrites({ dataDir, log: quiet, now: () => 1764000000000 })
+      const adapter = mod.createWikiAdapter({ writes })
+      const ctx1 = { clientThreadId: 'thread-dm-1' }
+      const speech1 = async () => [{
+        localMessageId: 'm10',
+        role: 'user',
+        quote: '거래처 단가 변경 이야기를 들었어.',
+        spokenAt: '2026-11-24T05:30:00.000Z',
+        sequence: 10,
+        hash: 'a'.repeat(64),
+        interpretations: [],
+      }]
+      const w1 = await adapter.snapshot({ context: ctx1, graph: GRAPH, speechRecords: speech1, speechGuard: () => true })
+      const scope1 = adapter.scopeFor(ctx1)
+      const r1 = adapter.writerFor(w1, { enabled: true, canWrite: () => true }).apply(
+        { op: 'new_page', time: { slice: 'past' }, status: 'done', provenance: { kind: 'agent_note' }, links: [], spokenAt: '2026-11-24T05:31:00.000Z' },
+        { message: '표를 읽어 12행을 가져왔다.', scope: scope1, operationId: 'browser-task:dm-1' },
+      )
+      if (withIsolatedW4) {
+        const iso = mod.openAgentWikiStore({ dbPath: path.join(dataDir, 'agent-wiki.sqlite'), agentId: 'agent-a' })
+        try {
+          iso.putPage({ id: 'iso/v1', title: '격리 페이지', summary: '격리 요약', body: '격리 본문', boardId: 'board-1', sourceRef: 'board:board-1/iso' })
+          iso.correctPage('iso/v1', { id: 'iso/v2', body: '격리 교정본', reason: '테스트 교정' })
+          iso.inspectWikiEntry({ pageId: 'iso/v2' })
+          iso.forgetWikiEntry({ pageId: 'iso/v1' })
+        } finally {
+          iso.close()
+        }
+      }
+      const writesFile = path.join(dataDir, 'egdesk-wiki-writes.json')
+      const fileBytes = await readFile(writesFile, 'utf8')
+      const finalWiki = await adapter.snapshot({ context: ctx1, graph: GRAPH, speechRecords: speech1, speechGuard: () => true })
+      const serializedPages = [...finalWiki.pages.values()].map(p => ({ ...p, mayRead: Boolean(p.mayRead), links: finalWiki.links(p.id) }))
+      return { fileBytes, summaryJson: JSON.stringify({ r1, reads: writes.read(), adapter: finalWiki.adapter, serializedPages }) }
+    }
+
+    const resBase = await runDmLifecycle('base-b', baseB, false)
+    const resCur = await runDmLifecycle('cur', { openWikiWrites, createWikiAdapter, openAgentWikiStore }, true)
+    assert.equal(resCur.fileBytes, resBase.fileBytes, 'egdesk-wiki-writes.json matches base commit 867f7618 byte-for-byte')
+    assert.equal(resCur.summaryJson, resBase.summaryJson, 'DM snapshot matches base commit 867f7618 byte-for-byte')
+  } finally {
+    await rm(workDir, { recursive: true, force: true })
+  }
+})
