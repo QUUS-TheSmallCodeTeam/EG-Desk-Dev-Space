@@ -441,6 +441,7 @@ const worldBox = rect => !!rect && [rect.x, rect.y, rect.width, rect.height].eve
 // below it instead of stacking in one column.
 export function nearestFreeCanvasSpot({ width, height, target, occupied = [], gap = 24, bounds = null, reach = null } = {}) {
   if (![width, height, target?.x, target?.y, gap].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+  if (arguments[0]?.perfBoardScale === true || (arguments[0]?.perfBoardScale !== false && perfBoardScaleActive)) return nearestFreeCanvasSpotSpatial(arguments[0]); // EGDESK_PERF_BOARD_SCALE (default off)
   const limited = !!bounds && [bounds.left, bounds.top, bounds.right, bounds.bottom].every(Number.isFinite);
   // Whole px inside the bounds. A rect wider or taller than the bounds keeps
   // its top or left edge, where its bar is.
@@ -2985,3 +2986,217 @@ export function isRovingMutationRelevant(records, itemSelector = 'button, [role=
   return false;
 }
 // EGDESK_IDLE_QUIET_POLLING-END
+
+// EGDESK_PERF_BOARD_SCALE-BEGIN (default off): 2D spatial grid hash exact nearest free canvas spot search.
+export const PERF_BOARD_SCALE_FLAG = 'EGDESK_PERF_BOARD_SCALE';
+let perfBoardScaleActive = false;
+
+export function perfBoardScaleEnabled(bridgeState) {
+  return bridgeState?.capabilities?.perfBoardScale === true;
+}
+
+export function setPerfBoardScaleEnabled(on) {
+  perfBoardScaleActive = on === true;
+}
+
+export function isPerfBoardScaleEnabled() {
+  return perfBoardScaleActive === true;
+}
+
+function nearestFreeCanvasSpotSpatial({ width, height, target, occupied = [], gap = 24, bounds = null, reach = null } = {}) {
+  const limited = !!bounds && [bounds.left, bounds.top, bounds.right, bounds.bottom].every(Number.isFinite);
+  const minX = limited ? Math.ceil(bounds.left) : -Infinity;
+  const maxX = limited ? Math.max(minX, Math.floor(bounds.right - width)) : Infinity;
+  const minY = limited ? Math.ceil(bounds.top) : -Infinity;
+  const maxY = limited ? Math.max(minY, Math.floor(bounds.bottom - height)) : Infinity;
+  const proportional = reach?.width > 0 && reach?.height > 0;
+  const reachX = proportional ? reach.width : 1;
+  const reachY = proportional ? reach.height : 1;
+  const rawList = Array.isArray(occupied) ? occupied : [];
+  const blocks = [];
+  const seenBlocks = new Set();
+  let sumW = 0, sumH = 0;
+  for (let i = 0; i < rawList.length; i++) {
+    const rect = rawList[i];
+    if (!worldBox(rect)) continue;
+    const left = rect.x - gap - width;
+    const right = rect.x + rect.width + gap;
+    const top = rect.y - gap - height;
+    const bottom = rect.y + rect.height + gap;
+    if (!(left < maxX && right > minX && top < maxY && bottom > minY)) continue;
+    const sig = `${left},${right},${top},${bottom}`;
+    if (seenBlocks.has(sig)) continue;
+    seenBlocks.add(sig);
+    blocks.push({ left, right, top, bottom, minD: 0 });
+    sumW += right - left;
+    sumH += bottom - top;
+  }
+  const tx = Math.min(maxX, Math.max(minX, Math.round(target.x)));
+  const ty = Math.min(maxY, Math.max(minY, Math.round(target.y)));
+  if (blocks.length === 0) {
+    if (!limited || (tx === target.x && ty === target.y)) return { x: tx, y: ty };
+    const bxs = Array.from(new Set([tx, minX, maxX]));
+    const bys = Array.from(new Set([ty, minY, maxY]));
+    let pick = null, pickD = Infinity;
+    for (const x of bxs) for (const y of bys) {
+      const d = Math.hypot((x - target.x) / reachX, (y - target.y) / reachY);
+      if (d < pickD || (d === pickD && (!pick || y < pick.y || (y === pick.y && x < pick.x)))) {
+        pick = { x, y }; pickD = d;
+      }
+    }
+    return pick;
+  }
+  if (tx === target.x && ty === target.y) {
+    let blocked = false;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.left < tx && tx < b.right && b.top < ty && ty < b.bottom) { blocked = true; break; }
+    }
+    if (!blocked) return { x: tx, y: ty };
+  }
+  const cellW = Math.max(256, Math.min(4096, Math.round(sumW / blocks.length) || 512));
+  const cellH = Math.max(256, Math.min(4096, Math.round(sumH / blocks.length) || 512));
+  const cellKey = (cx, cy) => (cx > -1048576 && cx < 1048576 && cy > -1048576 && cy < 1048576)
+    ? (cx + 1048576) * 2097152 + (cy + 1048576)
+    : `${cx},${cy}`;
+  const grid = new Map();
+  const largeBlocks = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    const cMinX = Math.floor(b.left / cellW);
+    const cMaxX = Math.floor(b.right / cellW);
+    const cMinY = Math.floor(b.top / cellH);
+    const cMaxY = Math.floor(b.bottom / cellH);
+    const span = (cMaxX - cMinX + 1) * (cMaxY - cMinY + 1);
+    if (span > 25) {
+      largeBlocks.push(b);
+    } else {
+      for (let cx = cMinX; cx <= cMaxX; cx++) {
+        for (let cy = cMinY; cy <= cMaxY; cy++) {
+          const k = cellKey(cx, cy);
+          let bucket = grid.get(k);
+          if (!bucket) { bucket = []; grid.set(k, bucket); }
+          bucket.push(b);
+        }
+      }
+    }
+    const clL = limited && b.left < minX ? minX : b.left;
+    const clR = limited && b.right > maxX ? maxX : b.right;
+    const clT = limited && b.top < minY ? minY : b.top;
+    const clB = limited && b.bottom > maxY ? maxY : b.bottom;
+    const minDx = (target.x < clL ? clL - target.x : target.x > clR ? target.x - clR : 0) / reachX;
+    const minDy = (target.y < clT ? clT - target.y : target.y > clB ? target.y - clB : 0) / reachY;
+    b.minD = Math.hypot(minDx, minDy);
+  }
+  const isFree = (x, y) => {
+    for (let i = 0; i < largeBlocks.length; i++) {
+      const b = largeBlocks[i];
+      if (b.left < x && x < b.right && b.top < y && y < b.bottom) return false;
+    }
+    const bucket = grid.get(cellKey(Math.floor(x / cellW), Math.floor(y / cellH)));
+    if (bucket) {
+      for (let i = 0; i < bucket.length; i++) {
+        const b = bucket[i];
+        if (b.left < x && x < b.right && b.top < y && y < b.bottom) return false;
+      }
+    }
+    return true;
+  };
+  let best = null;
+  let bestD = Infinity;
+  const consider = (x, y) => {
+    if (x < minX || x > maxX || y < minY || y > maxY) return;
+    const d = Math.hypot((x - target.x) / reachX, (y - target.y) / reachY);
+    if (d > bestD) return;
+    if (d === bestD && best && (y > best.y || (y === best.y && x >= best.x))) return;
+    if (!isFree(x, y)) return;
+    best = { x, y };
+    bestD = d;
+  };
+  const baseXSet = new Set([tx]);
+  const baseYSet = new Set([ty]);
+  if (limited) {
+    baseXSet.add(minX); baseXSet.add(maxX);
+    baseYSet.add(minY); baseYSet.add(maxY);
+  }
+  const fracX = tx !== target.x;
+  const fracY = ty !== target.y;
+  if (fracX || fracY) {
+    const tolX = Math.abs(tx - target.x);
+    const tolY = Math.abs(ty - target.y);
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (fracX) {
+        if (b.left >= minX && b.left <= maxX && Math.abs(b.left - target.x) <= tolX) baseXSet.add(b.left);
+        if (b.right >= minX && b.right <= maxX && Math.abs(b.right - target.x) <= tolX) baseXSet.add(b.right);
+      }
+      if (fracY) {
+        if (b.top >= minY && b.top <= maxY && Math.abs(b.top - target.y) <= tolY) baseYSet.add(b.top);
+        if (b.bottom >= minY && b.bottom <= maxY && Math.abs(b.bottom - target.y) <= tolY) baseYSet.add(b.bottom);
+      }
+    }
+  }
+  const baseXs = Array.from(baseXSet);
+  const baseYs = Array.from(baseYSet);
+  for (let i = 0; i < baseXs.length; i++) {
+    for (let j = 0; j < baseYs.length; j++) consider(baseXs[i], baseYs[j]);
+  }
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    for (let k = 0; k < baseXs.length; k++) {
+      const x = baseXs[k];
+      if (b.left <= x && x <= b.right) {
+        consider(x, b.top);
+        consider(x, b.bottom);
+      }
+    }
+    for (let k = 0; k < baseYs.length; k++) {
+      const y = baseYs[k];
+      if (b.top <= y && y <= b.bottom) {
+        consider(b.left, y);
+        consider(b.right, y);
+      }
+    }
+  }
+  blocks.sort((a, b) => a.minD - b.minD);
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (b.minD > bestD * (1 + 1e-12) + 1e-12) break;
+    consider(b.left, b.top);
+    consider(b.left, b.bottom);
+    consider(b.right, b.top);
+    consider(b.right, b.bottom);
+    const vEdges = [b.left, b.right];
+    for (let e = 0; e < 2; e++) {
+      const x = vEdges[e];
+      if (x < minX || x > maxX) continue;
+      const dx = Math.abs(x - target.x) / reachX;
+      if (dx > bestD * (1 + 1e-12) + 1e-12) continue;
+      const maxDy = Number.isFinite(bestD) ? Math.sqrt(Math.max(0, bestD * bestD - dx * dx)) * reachY * (1 + 1e-9) + 1e-6 : Infinity;
+      const yLo = Math.max(b.top, minY, target.y - maxDy);
+      const yHi = Math.min(b.bottom, maxY, target.y + maxDy);
+      if (yLo > yHi) continue;
+      for (let l = 0; l < largeBlocks.length; l++) {
+        const o = largeBlocks[l];
+        if (o === b || o.left > x || o.right < x) continue;
+        if (o.top >= yLo && o.top <= yHi) consider(x, o.top);
+        if (o.bottom >= yLo && o.bottom <= yHi) consider(x, o.bottom);
+      }
+      const cx = Math.floor(x / cellW);
+      const cyStart = Math.floor(yLo / cellH);
+      const cyEnd = Math.floor(yHi / cellH);
+      for (let cy = cyStart; cy <= cyEnd; cy++) {
+        const bucket = grid.get(cellKey(cx, cy));
+        if (!bucket) continue;
+        for (let k = 0; k < bucket.length; k++) {
+          const o = bucket[k];
+          if (o === b || o.left > x || o.right < x) continue;
+          if (o.top >= yLo && o.top <= yHi) consider(x, o.top);
+          if (o.bottom >= yLo && o.bottom <= yHi) consider(x, o.bottom);
+        }
+      }
+    }
+  }
+  return best;
+}
+// EGDESK_PERF_BOARD_SCALE-END

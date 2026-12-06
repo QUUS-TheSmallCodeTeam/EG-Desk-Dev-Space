@@ -1007,13 +1007,13 @@ const handleDeskHttp = createDeskHttpHandler({ store: () => deskStore, port: BRI
 const placeGraphOn = () => placeTopicsGraphEnabled(process.env.EGDESK_PLACE_TOPICS_GRAPH, process.env.EGDESK_PLACE_TOPICS)
 function syncPlaceGraphSoon(req) {
   if (req.method === 'GET' || !placeGraphOn() || !/\/boards\/|board-agent|ask/i.test(String(req.url ?? ''))) return
-  setImmediate(() => { syncPlaceGraph({ ontology: ensureOntologyStore, desk: () => deskStore }) })
+  setImmediate(() => { syncPlaceGraph({ ontology: ensureOntologyStore, desk: () => deskStore, ...(process.env.EGDESK_PERF_BOARD_SCALE === 'on' ? { perfBoardScale: true } : {}) }) })
 }
 function syncPlaceGraphAfter(req, res) {
   if (req.method === 'GET' || !placeGraphOn() || !/\/boards\/|board-agent|ask/i.test(String(req.url ?? ''))) return
   res.once('finish', () => { if (res.statusCode < 400) syncPlaceGraphSoon(req) })
 }
-if (placeGraphOn()) setImmediate(() => { syncPlaceGraph({ ontology: ensureOntologyStore, desk: () => deskStore }) })
+if (placeGraphOn()) setImmediate(() => { syncPlaceGraph({ ontology: ensureOntologyStore, desk: () => deskStore, ...(process.env.EGDESK_PERF_BOARD_SCALE === 'on' ? { perfBoardScale: true } : {}) }) })
 // RT-03 .egdesk export/inspect/import over the same local stores (signed out too).
 // Exports go to ~/Downloads/EG-Desk, or <app data>/exports without a Downloads folder.
 // RT-03 opt-in extras: captures of the signed-in account and local File drafts (off unless asked, D-R3).
@@ -1736,6 +1736,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_PERF_DRAWER_REUSE === 'on' ? { perfDrawerReuse: true } : {}),
         ...(process.env.EGDESK_PERF_CAMERA_BATCH === 'on' ? { perfCameraBatch: true } : {}),
         ...(process.env.EGDESK_IDLE_QUIET_POLLING === 'on' ? { idleQuietPolling: true } : {}),
+        // Round w-E7b (EGDESK_PERF_BOARD_SCALE, default off): board-scale performance optimizations (indexed/batched syncPlaceGraph, 2D spatial grid nearestFreeCanvasSpot, and invalidation-key agenda store parse cache).
+        ...(process.env.EGDESK_PERF_BOARD_SCALE === 'on' ? { perfBoardScale: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

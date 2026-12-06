@@ -1217,6 +1217,7 @@ export class OntologyStore {
   syncPlaces({ boards } = {}) {
     this.#open();
     if (!(boards instanceof Map)) fail('INVALID_ONTOLOGY_CHANGE', 'boards must be a Map');
+    if (arguments[0]?.perfBoardScale === true) return this.#syncPlacesFast(boards); // EGDESK_PERF_BOARD_SCALE
     // cheap exit (this runs after Board writes): no place node, nothing to keep in step
     if (!this.#read(() => this.#db.prepare("SELECT 1 FROM ontology_concepts WHERE type='place' LIMIT 1").get())) return { changed: 0 };
     this.#db.exec('BEGIN IMMEDIATE');
@@ -1254,6 +1255,258 @@ export class OntologyStore {
     const graph = this.readGraph();
     return (graph?.nodes ?? []).filter(node => node.type === 'place' && typeof node.placeBoardId === 'string').map(node => ({ id: node.id, boardId: node.placeBoardId, label: node.label }));
   }
+  // EGDESK_PERF_BOARD_SCALE-BEGIN
+  placeBoardIds() {
+    this.#open();
+    return this.#read(() => {
+      const ids = new Set();
+      for (const row of this.#db.prepare("SELECT payload_json FROM ontology_concepts WHERE type='place'").all()) {
+        try {
+          const node = JSON.parse(row.payload_json);
+          if (node?.type === 'place' && typeof node.placeBoardId === 'string') ids.add(node.placeBoardId);
+        } catch { /* ignore malformed row */ }
+      }
+      return ids;
+    });
+  }
+
+  #syncPlacesFast(boards) {
+    if (!this.#read(() => this.#db.prepare("SELECT 1 FROM ontology_concepts WHERE type='place' LIMIT 1").get())) return { changed: 0 };
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) { this.#db.exec('ROLLBACK'); return { changed: 0 }; }
+      const edgesByNode = new Map();
+      for (const edge of graph.edges) {
+        let out = edgesByNode.get(edge.source);
+        if (!out) { out = []; edgesByNode.set(edge.source, out); }
+        out.push(edge);
+        if (edge.target !== edge.source) {
+          let inc = edgesByNode.get(edge.target);
+          if (!inc) { inc = []; edgesByNode.set(edge.target, inc); }
+          inc.push(edge);
+        }
+      }
+      const changes = [], removed = [], changedNodes = [];
+      const removedEdgeIds = new Set(), removedNodeIds = new Set();
+      for (const node of graph.nodes) {
+        if (node.type !== 'place' || typeof node.placeBoardId !== 'string') continue;
+        const title = boards.get(node.placeBoardId);
+        if (typeof title !== 'string') {
+          const incident = edgesByNode.get(node.id);
+          if (incident) {
+            for (const edge of incident) {
+              if (!removedEdgeIds.has(edge.id)) {
+                removedEdgeIds.add(edge.id);
+                removed.push({ collection: 'edges', key: edge.id, record: edge });
+              }
+            }
+          }
+          removedNodeIds.add(node.id);
+          removed.push({ collection: 'nodes', key: node.id, record: node });
+        } else {
+          const label = title.trim().replace(/[\r\n\0]+/g, ' ').slice(0, 200) || node.label;
+          if (label !== node.label) {
+            changes.push({ collection: 'nodes', key: node.id, before: { label: node.label }, after: { label } });
+            changedNodes.push({ node, label });
+          }
+        }
+      }
+      if (!changes.length && !removed.length) { this.#db.exec('ROLLBACK'); return { changed: 0 }; }
+      removed.sort((a, b) => (a.collection === b.collection ? 0 : a.collection === 'edges' ? -1 : 1));
+      if (removedEdgeIds.size) {
+        graph.edges = graph.edges.filter(edge => !removedEdgeIds.has(edge.id));
+        if (graph.edgeCount !== undefined) graph.edgeCount = graph.edges.length;
+      }
+      if (removedNodeIds.size) {
+        graph.nodes = graph.nodes.filter(node => !removedNodeIds.has(node.id));
+        if (graph.nodeCount !== undefined) graph.nodeCount = graph.nodes.length;
+      }
+      for (const item of changedNodes) item.node.label = item.label;
+      const entry = {
+        changeId: `chg-${sha256(`place_sync\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
+        at: new Date().toISOString(),
+        kind: 'place_sync',
+        subjectId: 'place',
+        snapshotId: null,
+        provenance: { source: 'place_sync', confirmedByPerson: false },
+        changes,
+        ...(removed.length ? { removed } : {}),
+      };
+      const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : [];
+      log.push(entry);
+      graph.membrainLog = log.slice(-MAX_LOG_ENTRIES);
+      if (removedEdgeIds.size) {
+        const delEdge = this.#db.prepare('DELETE FROM ontology_edges WHERE id=?');
+        for (const id of removedEdgeIds) delEdge.run(id);
+        this.#db.prepare('UPDATE ontology_edges SET position=position+3000000000').run();
+        const posEdge = this.#db.prepare('UPDATE ontology_edges SET position=? WHERE id=?');
+        graph.edges.forEach((record, position) => posEdge.run(position, record.id));
+      }
+      if (removedNodeIds.size) {
+        const delNode = this.#db.prepare('DELETE FROM ontology_concepts WHERE id=?');
+        for (const id of removedNodeIds) delNode.run(id);
+        this.#db.prepare('UPDATE ontology_concepts SET position=position+3000000000').run();
+        const posNode = this.#db.prepare('UPDATE ontology_concepts SET position=? WHERE id=?');
+        graph.nodes.forEach((record, position) => posNode.run(position, record.id));
+      }
+      if (changedNodes.length) {
+        const updNode = this.#db.prepare('UPDATE ontology_concepts SET id=?,type=?,layer=?,source_path=?,body=?,payload_json=? WHERE id=?');
+        for (const { node } of changedNodes) {
+          updNode.run(node.id ?? null, node.type ?? null, node.layer ?? null, node.path ?? null, node.body ?? null, JSON.stringify(node), node.id);
+        }
+      }
+      const envelope = { ...graph };
+      for (const name of Object.keys(COLLECTIONS)) envelope[name] = [];
+      this.#db.prepare('UPDATE ontology_meta SET envelope_json=? WHERE id=1').run(JSON.stringify(envelope));
+      const fk = this.#db.prepare('PRAGMA foreign_key_check').all();
+      if (fk.length) fail('ONTOLOGY_STORE_CORRUPT', `Change validation failed: Foreign key violation in ${fk[0].table}`, 500);
+      this.#db.exec('COMMIT');
+      return { changeId: entry.changeId, changed: changes.length + removed.length };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
+  applyPlaceObservationsBatch(items = []) {
+    this.#open();
+    if (!Array.isArray(items)) fail('INVALID_ONTOLOGY_CHANGE', 'items must be a list');
+    if (!items.length) return { changed: 0, count: 0 };
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+      const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+      const snapshotsById = new Map(graph.snapshots.map(item => [item.snapshotId, item.id]));
+      const edgesById = new Map(graph.edges.map(edge => [edge.id, edge]));
+      const startNodePos = graph.nodes.length;
+      const startEdgePos = graph.edges.length;
+      const addedNodes = [], addedEdges = [];
+      const updatedNodes = new Map(), updatedEdges = new Map();
+      const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : [];
+      let totalChanged = 0;
+      for (const item of items) {
+        const { boardId, boardTitle, topics, turnId, at, fromDesk = false } = item || {};
+        textId(boardId, 'boardId');
+        if (typeof boardTitle !== 'string' || !boardTitle.trim()) fail('INVALID_ONTOLOGY_CHANGE', 'A Board title is required');
+        if (!Array.isArray(topics)) fail('INVALID_ONTOLOGY_CHANGE', 'topics must be a list');
+        if (!fromDesk) textId(turnId, 'turnId');
+        const when = Number.isFinite(at) ? at : Date.now();
+        const label = boardTitle.trim().replace(/[\r\n\0]+/g, ' ').slice(0, 200);
+        const placeId = `board:${boardId}`;
+        const changes = [], added = [], edgeNew = [];
+        const place = nodes.get(placeId);
+        if (place && place.type !== 'place') fail('ONTOLOGY_CHANGE_REFUSED', 'That id is not a place', 409);
+        const seen = new Set();
+        for (const topic of topics) {
+          if (!plain(topic)) continue;
+          let nodeId = typeof topic.conceptId === 'string' ? topic.conceptId : null;
+          if (!nodeId && typeof topic.snapshotId === 'string') nodeId = snapshotsById.get(topic.snapshotId) ?? null;
+          const target = nodeId ? nodes.get(nodeId) : null;
+          if (!target || target.type === 'place' || seen.has(nodeId)) continue;
+          seen.add(nodeId);
+          const edgeId = `${nodeId}:discussed_at:${placeId}`;
+          const existing = edgesById.get(edgeId);
+          if (existing) {
+            if (fromDesk || (Array.isArray(existing.turns) && existing.turns.some(t => t?.turnId === turnId))) continue;
+            const turns = [...(Array.isArray(existing.turns) ? existing.turns : []), { turnId, at: when }].slice(-5);
+            const nextCount = (Number.isSafeInteger(existing.count) ? existing.count : 0) + 1;
+            changes.push({ collection: 'edges', key: edgeId, before: { count: existing.count, lastAt: existing.lastAt, turns: existing.turns }, after: { count: nextCount, lastAt: when, turns } });
+            existing.count = nextCount;
+            existing.lastAt = when;
+            existing.turns = turns;
+            updatedEdges.set(edgeId, existing);
+          } else {
+            const turns = fromDesk ? (Array.isArray(topic.turns) ? topic.turns.filter(t => plain(t) && typeof t.turnId === 'string').map(t => ({ turnId: t.turnId, at: Number.isFinite(t.at) ? t.at : when })).slice(-5) : [])
+              : [{ turnId, at: when }];
+            const record = {
+              id: edgeId, source: nodeId, target: placeId, relation: 'discussed_at', declaredBy: null, kind: 'observation',
+              count: fromDesk && Number.isSafeInteger(topic.count) && topic.count > 0 ? topic.count : 1,
+              firstAt: fromDesk && Number.isFinite(topic.firstAt) ? topic.firstAt : when,
+              lastAt: fromDesk && Number.isFinite(topic.lastAt) ? topic.lastAt : when,
+              turns,
+            };
+            edgeNew.push({ collection: 'edges', key: edgeId, record });
+          }
+        }
+        if (!place && edgeNew.length) {
+          const placeRecord = {
+            id: placeId, label, type: 'place', layer: 'runtime', summary: 'A Board: the place a conversation happened in.', aliases: [], abbreviations: {},
+            path: null, ontologyPath: null, relations: {}, relationEdges: [], viewCells: [], subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null,
+            rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [], body: '', placeBoardId: boardId, observed: true,
+          };
+          added.push({ collection: 'nodes', key: placeId, record: placeRecord });
+          nodes.set(placeId, placeRecord);
+          graph.nodes.push(placeRecord);
+          addedNodes.push(placeRecord);
+        } else if (place && place.label !== label && (changes.length || edgeNew.length)) {
+          changes.push({ collection: 'nodes', key: placeId, before: { label: place.label }, after: { label } });
+          place.label = label;
+          updatedNodes.set(placeId, place);
+        }
+        for (const edgeItem of edgeNew) {
+          added.push(edgeItem);
+          edgesById.set(edgeItem.key, edgeItem.record);
+          graph.edges.push(edgeItem.record);
+          addedEdges.push(edgeItem.record);
+        }
+        if (!changes.length && !added.length) continue;
+        totalChanged += changes.length + added.length;
+        log.push({
+          changeId: `chg-${sha256(`place\0${boardId}\0${turnId ?? ''}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
+          at: new Date().toISOString(),
+          kind: 'place_topics',
+          subjectId: placeId,
+          snapshotId: null,
+          provenance: { source: 'place_topics', confirmedByPerson: false, boardId, ...(turnId ? { turnId } : {}) },
+          changes,
+          ...(added.length ? { added } : {}),
+        });
+      }
+      if (!totalChanged) { this.#db.exec('ROLLBACK'); return { changed: 0, count: 0 }; }
+      if (graph.nodeCount !== undefined) graph.nodeCount = graph.nodes.length;
+      if (graph.edgeCount !== undefined) graph.edgeCount = graph.edges.length;
+      graph.membrainLog = log.slice(-MAX_LOG_ENTRIES);
+      if (addedNodes.length) {
+        const insNode = this.#db.prepare('INSERT INTO ontology_concepts (id,type,layer,source_path,body,position,payload_json) VALUES (?,?,?,?,?,?,?)');
+        for (let i = 0; i < addedNodes.length; i++) {
+          const rec = addedNodes[i];
+          insNode.run(rec.id ?? null, rec.type ?? null, rec.layer ?? null, rec.path ?? null, rec.body ?? null, startNodePos + i, JSON.stringify(rec));
+        }
+      }
+      if (addedEdges.length) {
+        const insEdge = this.#db.prepare('INSERT INTO ontology_edges (id,source,target,relation,declared_by,position,payload_json) VALUES (?,?,?,?,?,?,?)');
+        for (let i = 0; i < addedEdges.length; i++) {
+          const rec = addedEdges[i];
+          insEdge.run(rec.id ?? null, rec.source ?? null, rec.target ?? null, rec.relation ?? null, rec.declaredBy ?? null, startEdgePos + i, JSON.stringify(rec));
+        }
+      }
+      if (updatedNodes.size) {
+        const updNode = this.#db.prepare('UPDATE ontology_concepts SET id=?,type=?,layer=?,source_path=?,body=?,payload_json=? WHERE id=?');
+        for (const rec of updatedNodes.values()) {
+          updNode.run(rec.id ?? null, rec.type ?? null, rec.layer ?? null, rec.path ?? null, rec.body ?? null, JSON.stringify(rec), rec.id);
+        }
+      }
+      if (updatedEdges.size) {
+        const updEdge = this.#db.prepare('UPDATE ontology_edges SET id=?,source=?,target=?,relation=?,declared_by=?,payload_json=? WHERE id=?');
+        for (const rec of updatedEdges.values()) {
+          updEdge.run(rec.id ?? null, rec.source ?? null, rec.target ?? null, rec.relation ?? null, rec.declaredBy ?? null, JSON.stringify(rec), rec.id);
+        }
+      }
+      const envelope = { ...graph };
+      for (const name of Object.keys(COLLECTIONS)) envelope[name] = [];
+      this.#db.prepare('UPDATE ontology_meta SET envelope_json=? WHERE id=1').run(JSON.stringify(envelope));
+      const fk = this.#db.prepare('PRAGMA foreign_key_check').all();
+      if (fk.length) fail('ONTOLOGY_STORE_CORRUPT', `Change validation failed: Foreign key violation in ${fk[0].table}`, 500);
+      this.#db.exec('COMMIT');
+      return { changed: totalChanged, count: items.length };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+  // EGDESK_PERF_BOARD_SCALE-END
   close() { if (!this.#closed) { this.#db.close(); this.#closed = true; } }
 }
 
