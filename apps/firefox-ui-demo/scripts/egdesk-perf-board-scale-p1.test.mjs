@@ -668,6 +668,112 @@ test('P1-2 parity: resolveFocusQuietBoardLabelPlacements, landmark placements, a
   }
 });
 
+test('P1-2 regression (x-08-fix): non-finite/undefined/string/Infinity obstacles & placed rects and empty cardId match OFF 100%', () => {
+  const checkPlacementParity = (label, labels, markers, obstacles) => {
+    assert.deepStrictEqual(
+      SurfaceState.resolveLandmarkBoardLabelPlacements(labels, obstacles, { perfBoardScale: true }),
+      SurfaceState.resolveLandmarkBoardLabelPlacements(labels, obstacles, { perfBoardScale: false }),
+      `${label}: resolveLandmarkBoardLabelPlacements mismatch`,
+    );
+    assert.deepStrictEqual(
+      SurfaceState.resolveLandmarkMarkerPlacements(markers, obstacles, { perfBoardScale: true }),
+      SurfaceState.resolveLandmarkMarkerPlacements(markers, obstacles, { perfBoardScale: false }),
+      `${label}: resolveLandmarkMarkerPlacements mismatch`,
+    );
+    assert.deepStrictEqual(
+      SurfaceState.resolveFocusQuietBoardLabelPlacements(labels, obstacles, { perfBoardScale: true }),
+      SurfaceState.resolveFocusQuietBoardLabelPlacements(labels, obstacles, { perfBoardScale: false }),
+      `${label}: resolveFocusQuietBoardLabelPlacements mismatch`,
+    );
+  };
+
+  const baseLabels = [
+    { id: 'lbl-0', rect: { x: 10, y: 10, width: 100, height: 24 }, region: { x: 0, y: 0, width: 220, height: 140 } },
+    { id: 'lbl-1', rect: { x: 15, y: 15, width: 90, height: 24 }, region: { x: 0, y: 0, width: 220, height: 140 } },
+  ];
+  const baseMarkers = [
+    { id: 'mk-0', x: 10, y: 10, width: 40, height: 40 },
+    { id: 'mk-1', x: 15, y: 15, width: 40, height: 40 },
+  ];
+
+  // Case 1: x: NaN obstacle (Number(NaN) || 0 === 0 in OFF path)
+  checkPlacementParity('case1-nan-obstacle', baseLabels, baseMarkers, [
+    { x: Number.NaN, y: 0, width: 140, height: 80 },
+  ]);
+
+  // Case 2: x: undefined / y: undefined obstacle
+  checkPlacementParity('case2-undefined-obstacle', baseLabels, baseMarkers, [
+    { x: undefined, y: undefined, width: 140, height: 80 },
+  ]);
+
+  // Case 3: numeric string coordinates/dimensions obstacle ("10", "120")
+  checkPlacementParity('case3-numeric-string-obstacle', baseLabels, baseMarkers, [
+    { x: '10', y: '10', width: '120', height: '60' },
+  ]);
+
+  // Case 4: width: Infinity / height: Infinity obstacle
+  checkPlacementParity('case4-infinity-obstacle', baseLabels, baseMarkers, [
+    { x: 0, y: 0, width: Number.POSITIVE_INFINITY, height: 80 },
+    { x: 300, y: 0, width: 50, height: Number.POSITIVE_INFINITY },
+  ]);
+
+  // Case 5: non-finite / undefined / numeric string / Infinity marker & label rects (placed blockers)
+  const mixedLabels = [
+    { id: 'ml-nan', rect: { x: Number.NaN, y: 5, width: 100, height: 24 }, region: { x: 0, y: 0, width: 200, height: 120 } },
+    { id: 'ml-undef', rect: { x: undefined, y: undefined, width: 100, height: 24 }, region: { x: 0, y: 0, width: 200, height: 120 } },
+    { id: 'ml-str', rect: { x: '10', y: '10', width: '100', height: '24' }, region: { x: '0', y: '0', width: '200', height: '120' } },
+    { id: 'ml-inf', rect: { x: 0, y: 0, width: Number.POSITIVE_INFINITY, height: 24 }, region: { x: 0, y: 0, width: 200, height: 120 } },
+    { id: 'ml-after', rect: { x: 20, y: 10, width: 100, height: 24 }, region: { x: 0, y: 0, width: 200, height: 120 } },
+  ];
+  const mixedMarkers = [
+    { id: 'mm-nan', x: Number.NaN, y: 5, width: 40, height: 40 },
+    { id: 'mm-undef', x: undefined, y: undefined, width: 40, height: 40 },
+    { id: 'mm-str', x: '10', y: '10', width: '40', height: '40' },
+    { id: 'mm-inf', x: 0, y: 0, width: Number.POSITIVE_INFINITY, height: 40 },
+    { id: 'mm-after', x: 20, y: 10, width: 40, height: 40 },
+  ];
+  checkPlacementParity('case5-mixed-placed-rects', mixedLabels, mixedMarkers, [
+    { x: 500, y: 500, width: 60, height: 60 },
+  ]);
+
+  // Case 6: empty cardId ("", "   ", undefined, null) matching empty link fields on other cards
+  const emptyIdProjs = {
+    pA: { id: 'pA', boardId: 'bA', title: 'Alpha' },
+    pB: { id: 'pB', boardId: 'bB', title: 'Beta' },
+    pC: { id: 'pC', boardId: 'bC', title: 'Gamma' },
+  };
+  const emptyIdCards = [
+    { id: 'other-anchor', projectionId: 'pA', memoAnchorCardId: '' },
+    { id: 'other-link', projectionId: 'pB', memoLinkIds: [''] },
+    { id: 'other-result', projectionId: 'pC', resultChatCardId: '' },
+    { id: 'other-ev-src', projectionId: 'pA', evidenceSourceViewId: '' },
+    { id: 'other-ev-chat', projectionId: 'pB', evidenceChatCardId: '' },
+    { id: 'other-attached', projectionId: 'pC', chatAttachedViewIds: [''] },
+  ];
+  const refIndex = SurfaceState.buildCardPlaceReferenceIndex({ projections: emptyIdProjs, cards: emptyIdCards });
+  for (const emptyCard of [
+    { id: '', projectionId: 'pOwner' },
+    { id: '   ', projectionId: 'pOwner' },
+    { id: undefined, projectionId: 'pOwner' },
+    { id: null, projectionId: 'pOwner' },
+  ]) {
+    const offRef = SurfaceState.resolveCardPlaceReferences(emptyCard, { projections: emptyIdProjs, cards: emptyIdCards, perfBoardScale: false });
+    const onRef = SurfaceState.resolveCardPlaceReferences(emptyCard, { projections: emptyIdProjs, cards: emptyIdCards, refIndex, perfBoardScale: true });
+    assert.deepStrictEqual(onRef, offRef, `case6 empty cardId=${String(emptyCard.id)} mismatch`);
+    assert.equal(onRef.references.length, 3, 'empty cardId matches all 3 projections identically to OFF');
+  }
+  try {
+    SurfaceState.setPerfBoardScaleEnabled(true);
+    SurfaceState.withCardPlaceBatch({ projections: emptyIdProjs, cards: emptyIdCards }, () => {
+      const offRef = SurfaceState.resolveCardPlaceReferences({ id: '' }, { projections: emptyIdProjs, cards: emptyIdCards, perfBoardScale: false });
+      const batchRef = SurfaceState.resolveCardPlaceReferences({ id: '' }, { projections: emptyIdProjs, cards: emptyIdCards });
+      assert.deepStrictEqual(batchRef, offRef, 'case6 empty cardId batch mismatch');
+    });
+  } finally {
+    SurfaceState.setPerfBoardScaleEnabled(false);
+  }
+});
+
 // =========================================================================
 // B. P1-3 Parity: DeskStore (10 / 50 / 120 boards, no DDL / user_version change)
 // =========================================================================

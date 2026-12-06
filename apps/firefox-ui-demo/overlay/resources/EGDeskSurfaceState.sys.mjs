@@ -3278,17 +3278,27 @@ function createRectSpatialGrid(initialRects = [], { mode = 'overlapPx', skipInit
   };
 
   const insert = (rect, payload = rect) => {
-    if (!rect || !Number.isFinite(rect.x) || !Number.isFinite(rect.y)
-        || !Number.isFinite(rect.width) || !Number.isFinite(rect.height)
-        || !(rect.width > 0 && rect.height > 0)) return;
+    if (mode === 'placeRects') {
+      if (!placeFiniteRect(rect)) return;
+    } else if (!rect || !(rect.width > 0 && rect.height > 0)) {
+      return;
+    }
     const entry = { rect, payload, seq: all.length };
     all.push(entry);
-    const cMinX = Math.floor(rect.x / cellW);
-    const cMaxX = Math.floor((rect.x + rect.width) / cellW);
-    const cMinY = Math.floor(rect.y / cellH);
-    const cMaxY = Math.floor((rect.y + rect.height) / cellH);
+    const rx = mode === 'placeRects' ? rect.x : (Number(rect.x) || 0);
+    const ry = mode === 'placeRects' ? rect.y : (Number(rect.y) || 0);
+    const rw = mode === 'placeRects' ? rect.width : Math.max(0, Number(rect.width) || 0);
+    const rh = mode === 'placeRects' ? rect.height : Math.max(0, Number(rect.height) || 0);
+    if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rw) || !Number.isFinite(rh)) {
+      large.push(entry);
+      return;
+    }
+    const cMinX = Math.floor(rx / cellW);
+    const cMaxX = Math.floor((rx + rw) / cellW);
+    const cMinY = Math.floor(ry / cellH);
+    const cMaxY = Math.floor((ry + rh) / cellH);
     const span = (cMaxX - cMinX + 1) * (cMaxY - cMinY + 1);
-    if (!(span > 0 && span <= 25)) {
+    if (!Number.isFinite(cMinX) || !Number.isFinite(cMaxX) || !Number.isFinite(cMinY) || !Number.isFinite(cMaxY) || !(span > 0 && span <= 25)) {
       large.push(entry);
       return;
     }
@@ -3314,17 +3324,27 @@ function createRectSpatialGrid(initialRects = [], { mode = 'overlapPx', skipInit
     const probe = pad > 0
       ? { x: rect.x - pad, y: rect.y - pad, width: rect.width + pad * 2, height: rect.height + pad * 2 }
       : rect;
-    if (!(probe.width > 0 && probe.height > 0)) return false;
+    const px = mode === 'placeRects' ? probe.x : (Number(probe.x) || 0);
+    const py = mode === 'placeRects' ? probe.y : (Number(probe.y) || 0);
+    const pw = mode === 'placeRects' ? probe.width : Math.max(0, Number(probe.width) || 0);
+    const ph = mode === 'placeRects' ? probe.height : Math.max(0, Number(probe.height) || 0);
+    if (mode === 'placeRects' ? !placeFiniteRect(probe) : !(pw > 0 && ph > 0)) return false;
     for (let i = 0; i < large.length; i += 1) {
       if (intersects(probe, large[i].rect)) return true;
     }
     if (grid.size === 0) return false;
-    const cMinX = Math.floor(probe.x / cellW);
-    const cMaxX = Math.floor((probe.x + probe.width) / cellW);
-    const cMinY = Math.floor(probe.y / cellH);
-    const cMaxY = Math.floor((probe.y + probe.height) / cellH);
+    if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pw) || !Number.isFinite(ph)) {
+      for (let i = 0; i < all.length; i += 1) {
+        if (intersects(probe, all[i].rect)) return true;
+      }
+      return false;
+    }
+    const cMinX = Math.floor(px / cellW);
+    const cMaxX = Math.floor((px + pw) / cellW);
+    const cMinY = Math.floor(py / cellH);
+    const cMaxY = Math.floor((py + ph) / cellH);
     const span = (cMaxX - cMinX + 1) * (cMaxY - cMinY + 1);
-    if (!(span > 0 && span <= all.length + 16)) {
+    if (!Number.isFinite(cMinX) || !Number.isFinite(cMaxX) || !Number.isFinite(cMinY) || !Number.isFinite(cMaxY) || !(span > 0 && span <= all.length + 16)) {
       for (let i = 0; i < all.length; i += 1) {
         if (intersects(probe, all[i].rect)) return true;
       }
@@ -3350,7 +3370,11 @@ function createRectSpatialGrid(initialRects = [], { mode = 'overlapPx', skipInit
     const probe = pad > 0
       ? { x: rect.x - pad, y: rect.y - pad, width: rect.width + pad * 2, height: rect.height + pad * 2 }
       : rect;
-    if (!(probe.width > 0 && probe.height > 0)) return [];
+    const px = mode === 'placeRects' ? probe.x : (Number(probe.x) || 0);
+    const py = mode === 'placeRects' ? probe.y : (Number(probe.y) || 0);
+    const pw = mode === 'placeRects' ? probe.width : Math.max(0, Number(probe.width) || 0);
+    const ph = mode === 'placeRects' ? probe.height : Math.max(0, Number(probe.height) || 0);
+    if (mode === 'placeRects' ? !placeFiniteRect(probe) : !(pw > 0 && ph > 0)) return [];
     const hits = [];
     const sid = nextStamp();
     for (let i = 0; i < large.length; i += 1) {
@@ -3360,12 +3384,13 @@ function createRectSpatialGrid(initialRects = [], { mode = 'overlapPx', skipInit
       if (intersects(probe, entry.rect)) hits.push(entry);
     }
     if (grid.size > 0) {
-      const cMinX = Math.floor(probe.x / cellW);
-      const cMaxX = Math.floor((probe.x + probe.width) / cellW);
-      const cMinY = Math.floor(probe.y / cellH);
-      const cMaxY = Math.floor((probe.y + probe.height) / cellH);
+      const finiteProbe = Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(pw) && Number.isFinite(ph);
+      const cMinX = finiteProbe ? Math.floor(px / cellW) : NaN;
+      const cMaxX = finiteProbe ? Math.floor((px + pw) / cellW) : NaN;
+      const cMinY = finiteProbe ? Math.floor(py / cellH) : NaN;
+      const cMaxY = finiteProbe ? Math.floor((py + ph) / cellH) : NaN;
       const span = (cMaxX - cMinX + 1) * (cMaxY - cMinY + 1);
-      if (!(span > 0 && span <= all.length + 16)) {
+      if (!finiteProbe || !Number.isFinite(cMinX) || !Number.isFinite(cMaxX) || !Number.isFinite(cMinY) || !Number.isFinite(cMaxY) || !(span > 0 && span <= all.length + 16)) {
         for (let i = 0; i < all.length; i += 1) {
           const entry = all[i];
           if (stamps[entry.seq] === sid) continue;
@@ -4017,6 +4042,7 @@ function resolveCardPlaceReferencesIndexed(card, opts = {}) {
 
   const c = card && typeof card === 'object' ? card : {};
   const cardId = placeNormText(c.id);
+  if (!cardId) return null;
   const {
     projById,
     projByBoardId,
