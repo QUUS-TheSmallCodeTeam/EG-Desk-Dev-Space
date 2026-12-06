@@ -13,7 +13,16 @@ import { CodexChatRuntime } from './codex-chat-runtime.mjs'
 import { openChatStore } from './egdesk-chat-store.mjs'
 import { createDecisionClient, DecisionError } from './egdesk-decision-client.mjs'
 import { choiceQuestion, predicateQuestion, readChoice } from './egdesk-decision-questions.mjs'
-import { collectDecisionCandidates } from './egdesk-decision-candidates.mjs'
+import {
+  collectDecisionCandidates,
+  compareOntologyEvidenceFingerprint,
+  ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG,
+  ontologyEvidenceFingerprintOn,
+  ontologyEvidenceMetaOf,
+  ontologyItemFingerprint,
+} from './egdesk-decision-candidates.mjs'
+import { BRIDGE_COMPOSITION } from './egdesk-real-engine-check.mjs'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs'
 
 const OWNER = 'codex:synthetic:qa', AGENT = 'sol', DM = 'dm-1'
 const profiles = { runProfile: (profileId, revision) => ({ binding: { profileId, revision: revision ?? 1, hash: `hash-${profileId}` }, developerInstructions: `You are ${profileId}`, toolCeiling: null, model: null }) }
@@ -1708,3 +1717,426 @@ for (const [phase, mutation, pinned, fresh, topicOnly] of [
   ['terminal', 'speech rotated'], ['terminal', 'off-on'],
 ]) test(`W3 v2 ${topicOnly ? 'topic-only' : 'mixed'}: ${mutation} while ${phase} pending${pinned ? ' with explicit pin' : ''}${fresh ? ', then fresh grant' : ''}`,
   t => mixedBatch(t, { phase, mutation, pinned, fresh, topicOnly }))
+
+// ---- Round y O-8: ontology evidence version fingerprint, source and allowed scope in existing call records ----
+const O8_BASE_COMMIT = '1c71cc5d8ef23b52d690443e2466c120d4b6ceaf'
+const O8_CANDIDATE_COMMIT = 'dc66f8f24d664cbb77877c953a15705fe22cacc1'
+
+function makeOntologyGraphFixture() {
+  return {
+    nodes: [
+      {
+        id: 'ops-policy',
+        label: '배포 주기 기준',
+        type: 'fact',
+        layer: 'operation',
+        timeSlice: 'present',
+        status: 'active',
+        path: 'ontology/ops/deploy-cadence.md',
+        summary: 'ONTOLOGY_RAW_SUMMARY_CANARY_V1: 주 1회 화요일 배포',
+        body: 'ONTOLOGY_RAW_BODY_CANARY_V1: 정기 배포는 매주 화요일 오전 10시에 진행한다.',
+        revision: 'rev-1',
+      },
+      {
+        id: 'unselected-note',
+        label: '미선택 참고 메모',
+        type: 'fact',
+        layer: 'operation',
+        timeSlice: 'present',
+        status: 'active',
+        path: 'ontology/ops/unselected.md',
+        summary: 'ONTOLOGY_UNSELECTED_SUMMARY_CANARY: 선택되지 않은 참고',
+        body: 'ONTOLOGY_UNSELECTED_RAW_BODY_CANARY: 이 원문은 어떤 호출 기록에도 남으면 안 된다.',
+      },
+      {
+        id: 'agent-memo',
+        label: '담당자 전용 체크리스트',
+        type: 'agent_note',
+        layer: 'runtime',
+        timeSlice: 'present',
+        status: 'active',
+        path: 'ontology/agents/sol-check.md',
+        summary: 'ONTOLOGY_AGENT_SUMMARY_CANARY: 솔빛 전용 확인',
+        body: 'ONTOLOGY_AGENT_RAW_BODY_CANARY: 솔빛 전용 점검 항목 원문.',
+        scope: { agentProfileId: AGENT, agentLabel: '솔빛' },
+      },
+    ],
+    snapshots: [
+      {
+        snapshotId: 'snap-deploy',
+        label: '배포 구성 스냅샷',
+        timeSlice: 'present',
+        status: 'active',
+        sourcePath: 'ontology/snapshots/deploy.md',
+        revision: 'snap-1',
+      },
+    ],
+    occurrences: [
+      { snapshotId: 'snap-deploy', refId: 'r1', conceptId: 'ops-policy', label: '배포 주기 기준', relation: 'subject', parentRef: null },
+    ],
+    edges: [],
+  }
+}
+
+async function runOntologyCallFixture(t, { Runtime = CodexChatRuntime, collectFn = collectDecisionCandidates, flagOn = false, graph, selectIds = ['ontology:ops-policy'], agentScope = null, mode = 'on' } = {}) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o8-')); await chmod(dir, 0o700)
+  const state = { dir, clock: 2_000_000, threads: 0, turnN: 0, turns: [], events: [], collected: [], mode, graph }
+  const boot = () => {
+    state.store = openChatStore({ dataDir: path.join(dir, 'chat'), ownerScope: 'synthetic-o8-qa' })
+    const runtime = new Runtime({
+      now: () => state.clock,
+      store: state.store,
+      requireStore: true,
+      getOwnerKey: () => OWNER,
+      profiles,
+      resolveProjectWorkspace: async () => null,
+      request: async (method, params) => {
+        if (method === 'thread/start') return { thread: { id: `thread-${++state.threads}` }, cwd: '/work', model: 'synthetic' }
+        if (method === 'thread/resume') return { thread: { id: params.threadId, turns: [] }, cwd: '/work' }
+        if (method === 'config/read') return { config: { developer_instructions: null } }
+        if (method === 'thread/unsubscribe') return { status: 'unsubscribed' }
+        if (method === 'turn/interrupt') return {}
+        if (method !== 'turn/start') throw new Error(`Unexpected method: ${method}`)
+        const id = `turn-${++state.turnN}`
+        const packet = params.additionalContext?.egdesk_decision_context?.value || ''
+        state.turns.push({ params, packet })
+        const timing = { threadId: params.threadId, turnId: id }
+        state._pendingTurn = new Promise(resolve => {
+          setImmediate(async () => {
+            try {
+              const n = (m, p) => runtime.handleNotification({ method: m, params: p })
+              const reply = '정기 배포 기준을 확인했어요.'
+              await n('item/started', { ...timing, item: { id: `a${id}`, type: 'agentMessage', phase: 'final_answer', text: '' } })
+              await n('item/completed', { ...timing, item: { id: `a${id}`, type: 'agentMessage', phase: 'final_answer', text: reply } })
+              await n('turn/completed', { threadId: params.threadId, turn: { id, status: 'completed', items: [] } })
+            } finally { resolve() }
+          })
+        })
+        return { turn: { id, status: 'inProgress', items: [] } }
+      },
+      respond: () => {},
+      emit: e => state.events.push(e),
+      emitLegacy: () => {},
+      verifyFile: async () => null,
+      decisionContext: {
+        mode: () => state.mode,
+        settingsGeneration: () => 1,
+        configured: () => true,
+        budgetMs: 5000,
+        ...(flagOn ? { ontologyEvidenceFingerprint: () => true } : {}),
+        client: {
+          model: 'synthetic-decision',
+          async decide(request) {
+            const catalog = String(request.input?.[1]?.content?.[0]?.text || '')
+            const lines = catalog.split('\n').filter(l => /^#\d+\s+\|/.test(l))
+            const answers = {}
+            for (const q of request.questions) {
+              if (q.type === 'choice') {
+                const value = q.name === 'time_intent' ? 'present' : 'answer'
+                answers[q.name] = { type: 'choice', choice: value, confidence: 0.95, probabilities: [{ value, probability: 0.95 }] }
+                continue
+              }
+              const m = /^rel_(\d+)$/.exec(q.name)
+              const idx = m ? Number(m[1]) : -1
+              const line = idx >= 0 ? (lines[idx] || '') : ''
+              const matched = selectIds.some(id => {
+                if (id === 'ontology:ops-policy') return line.includes('배포 주기 기준')
+                if (id === 'ontology:unselected-note') return line.includes('미선택 참고 메모')
+                if (id === 'ontology:agent-memo') return line.includes('담당자 전용 체크리스트')
+                if (id === 'ontology-snapshot:snap-deploy') return line.includes('배포 구성 스냅샷')
+                return false
+              })
+              answers[q.name] = { type: 'predicate', probability: matched ? 0.98 : 0.01 }
+            }
+            return { answers, model: 'synthetic-decision', usage: { inputTokens: 1 }, latencyMs: 1 }
+          },
+        },
+        collect: async ({ body, context, memoryEvidenceFor, speech }) => {
+          const collected = await collectFn({
+            body,
+            clientThreadId: context.clientThreadId,
+            excludeMessageId: context.localMessageId,
+            chatStore: state.store,
+            ontologyStore: { readGraph: async () => state.graph },
+            ...(agentScope ? { ontologyAgentScope: agentScope } : {}),
+            ...(flagOn ? { ontologyEvidenceFingerprint: true } : {}),
+            memoryEvidenceFor,
+            speech,
+          })
+          state.collected.push(collected.candidates.map(c => ({ id: c.id, kind: c.kind, title: c.title, summary: c.summary, timeSlice: c.timeSlice, sourceRef: c.sourceRef ?? null })))
+          return collected.candidates
+        },
+      },
+    })
+    runtime.setConnection(true)
+    state.chat = runtime
+  }
+  boot()
+  state.restart = () => { state.store.close(); boot() }
+  state.send = async (message, requestId = 'o8-req-1') => {
+    state._pendingTurn = null
+    const res = await state.chat.send({ message, clientThreadId: DM, requestId, profileId: AGENT, replyDestination: 'direct' })
+    if (state._pendingTurn) await state._pendingTurn
+    for (let i = 0; i < 200 && state.store.getLatestRun(DM)?.status !== 'completed'; i++) await new Promise(r => setImmediate(r))
+    return res
+  }
+  t.after(async () => { try { state.store.close() } catch {} await rm(dir, { recursive: true, force: true }) })
+  return state
+}
+
+test('O-8 acceptance 1: modifying ontology original after selection distinguishes at-answer revision/hash from current original', async t => {
+  const graph = makeOntologyGraphFixture()
+  const w = await runOntologyCallFixture(t, {
+    flagOn: true,
+    graph,
+    selectIds: ['ontology:ops-policy', 'ontology-snapshot:snap-deploy'],
+    agentScope: { agentProfileId: AGENT },
+  })
+  const accepted = await w.send('정기 배포 기준 알려줘')
+  assert.equal(accepted.accepted, true)
+
+  const recorded = w.chat.recordedOntologyEvidence({ clientThreadId: DM, runId: accepted.runId })
+  assert.deepEqual(recorded.map(r => r.id).sort(), ['ontology-snapshot:snap-deploy', 'ontology:ops-policy'])
+  const policyEntry = recorded.find(r => r.id === 'ontology:ops-policy')
+  const snapEntry = recorded.find(r => r.id === 'ontology-snapshot:snap-deploy')
+  assert.equal(policyEntry.source, 'ontology/ops/deploy-cadence.md')
+  assert.deepEqual(policyEntry.scope, { visibility: 'common', agentProfileId: null, turnAgentProfileId: AGENT, channel: 'direct' })
+  assert.match(policyEntry.hash, /^[0-9a-f]{64}$/)
+  assert.ok(policyEntry.revision.startsWith('rev-1:'))
+
+  // Before modification: recorded fingerprint matches current original.
+  const before = await w.chat.inspectOntologyEvidence({ clientThreadId: DM, runId: accepted.runId, ref: 'ontology:ops-policy', readGraph: () => graph })
+  assert.equal(before.allowed, true)
+  assert.equal(before.status, 'unchanged')
+  assert.equal(before.matches, true)
+  assert.equal(before.changed, false)
+  assert.equal(before.recorded.hash, before.current.hash)
+  assert.equal(before.recorded.revision, before.current.revision)
+
+  // Modify the original ontology node body and snapshot occurrence after the answer.
+  graph.nodes[0].body = 'ONTOLOGY_RAW_BODY_CANARY_V2: 정기 배포는 매주 목요일 오후 3시로 변경됐다.'
+  graph.nodes[0].revision = 'rev-2'
+  graph.occurrences[0].label = '변경된 배포 주기 기준'
+
+  // Reopen store to prove the at-answer fingerprint persisted immutably and diverges from current original.
+  w.restart()
+  const afterNode = await w.chat.inspectOntologyEvidence({ clientThreadId: DM, runId: accepted.runId, ref: 'ontology:ops-policy', readGraph: () => graph })
+  assert.equal(afterNode.allowed, true)
+  assert.equal(afterNode.status, 'modified')
+  assert.equal(afterNode.matches, false)
+  assert.equal(afterNode.changed, true)
+  assert.equal(afterNode.recorded.hash, policyEntry.hash)
+  assert.equal(afterNode.recorded.revision, policyEntry.revision)
+  assert.notEqual(afterNode.current.hash, afterNode.recorded.hash)
+  assert.notEqual(afterNode.current.revision, afterNode.recorded.revision)
+  assert.equal(afterNode.content, null)
+
+  const afterSnap = await w.chat.inspectOntologyEvidence({ clientThreadId: DM, runId: accepted.runId, ref: 'ontology-snapshot:snap-deploy', readGraph: () => graph })
+  assert.equal(afterSnap.allowed, true)
+  assert.equal(afterSnap.status, 'modified')
+  assert.equal(afterSnap.matches, false)
+  assert.equal(afterSnap.changed, true)
+  assert.equal(afterSnap.recorded.hash, snapEntry.hash)
+  assert.notEqual(afterSnap.current.hash, snapEntry.hash)
+  assert.equal(afterSnap.content, null)
+})
+
+test('O-8 acceptance 2: unselected item or revoked permission returns 0 content, and conversation deletion prevents citation recovery', async t => {
+  const graph = makeOntologyGraphFixture()
+  const w = await runOntologyCallFixture(t, {
+    flagOn: true,
+    graph,
+    selectIds: ['ontology:agent-memo'],
+    agentScope: { agentProfileId: AGENT },
+  })
+  const accepted = await w.send('솔빛 전용 확인 항목은?')
+  assert.equal(accepted.accepted, true)
+
+  // Unselected item: not recorded and returns zero content.
+  const recorded = w.chat.recordedOntologyEvidence({ clientThreadId: DM, runId: accepted.runId })
+  assert.deepEqual(recorded.map(r => r.id), ['ontology:agent-memo'])
+  assert.deepEqual(recorded[0].scope, { visibility: 'agent', agentProfileId: AGENT, turnAgentProfileId: AGENT, channel: 'direct' })
+
+  const unselected = await w.chat.inspectOntologyEvidence({ clientThreadId: DM, runId: accepted.runId, ref: 'ontology:unselected-note', readGraph: () => graph })
+  assert.equal(unselected.allowed, false)
+  assert.equal(unselected.reason, 'not_selected')
+  assert.equal(unselected.recorded, null)
+  assert.equal(unselected.current, null)
+  assert.equal(unselected.content, null)
+
+  // Explicit revocation via authorize callback: 0 content.
+  const revokedAuth = await w.chat.inspectOntologyEvidence({ clientThreadId: DM, runId: accepted.runId, ref: 'ontology:agent-memo', readGraph: () => graph, authorize: () => false })
+  assert.equal(revokedAuth.allowed, false)
+  assert.equal(revokedAuth.reason, 'revoked')
+  assert.equal(revokedAuth.current, null)
+  assert.equal(revokedAuth.content, null)
+
+  // Cross-agent scope mismatch: 0 content.
+  const wrongAgent = await w.chat.inspectOntologyEvidence({ clientThreadId: DM, runId: accepted.runId, ref: 'ontology:agent-memo', readGraph: () => graph, graphOptions: { agentScope: { agentProfileId: 'other-agent' } } })
+  assert.equal(wrongAgent.allowed, false)
+  assert.equal(wrongAgent.reason, 'revoked')
+  assert.equal(wrongAgent.current, null)
+  assert.equal(wrongAgent.content, null)
+
+  // Revoked in decision mode 'off': 0 content.
+  w.mode = 'off'
+  const revokedMode = await w.chat.inspectOntologyEvidence({ clientThreadId: DM, runId: accepted.runId, ref: 'ontology:agent-memo', readGraph: () => graph })
+  assert.equal(revokedMode.allowed, false)
+  assert.equal(revokedMode.reason, 'revoked')
+  assert.equal(revokedMode.content, null)
+  w.mode = 'on'
+
+  // Revoked in live ontology graph (item reassigned to another Agent): 0 content and current is null.
+  graph.nodes[2].scope = { agentProfileId: 'other-agent', agentLabel: '다른담당자' }
+  const revokedGraph = await w.chat.inspectOntologyEvidence({ clientThreadId: DM, runId: accepted.runId, ref: 'ontology:agent-memo', readGraph: () => graph })
+  assert.equal(revokedGraph.allowed, false)
+  assert.equal(revokedGraph.reason, 'unavailable_or_revoked')
+  assert.equal(revokedGraph.current, null)
+  assert.equal(revokedGraph.content, null)
+
+  // Advisory mode attaches nothing: no ontologyEvidence recorded.
+  const adv = await runOntologyCallFixture(t, { flagOn: true, graph: makeOntologyGraphFixture(), selectIds: ['ontology:ops-policy'], mode: 'advisory' })
+  await adv.send('기록만 확인')
+  assert.deepEqual(adv.chat.recordedOntologyEvidence({ clientThreadId: DM }), [])
+
+  // Delete conversation: citation must not be recoverable in memory, after restart, or from SQLite bytes.
+  const savedHash = recorded[0].hash
+  const savedRev = recorded[0].revision
+  const forgotten = await w.chat.forgetConversation(DM)
+  assert.equal(forgotten.accepted, true)
+  assert.equal(forgotten.history?.deleted, true)
+  assert.deepEqual(w.chat.recordedOntologyEvidence({ clientThreadId: DM }), [])
+  const afterDelete = await w.chat.inspectOntologyEvidence({ clientThreadId: DM, runId: accepted.runId, ref: 'ontology:agent-memo', readGraph: () => graph })
+  assert.equal(afterDelete.allowed, false)
+  assert.equal(afterDelete.reason, 'conversation_deleted')
+  assert.equal(afterDelete.recorded, null)
+  assert.equal(afterDelete.current, null)
+  assert.equal(afterDelete.content, null)
+
+  w.restart()
+  assert.deepEqual(w.chat.recordedOntologyEvidence({ clientThreadId: DM }), [])
+  const afterRestartDelete = await w.chat.inspectOntologyEvidence({ clientThreadId: DM, runId: accepted.runId, ref: 'ontology:agent-memo', readGraph: () => graph })
+  assert.equal(afterRestartDelete.allowed, false)
+  assert.equal(afterRestartDelete.reason, 'conversation_deleted')
+  assert.equal(afterRestartDelete.recorded, null)
+
+  w.store.close()
+  let rawBytes = ''
+  for (const f of await readdir(path.join(w.dir, 'chat'))) rawBytes += (await readFile(path.join(w.dir, 'chat', f))).toString('latin1')
+  assert.ok(!rawBytes.includes(savedHash), 'deleted conversation SQLite must not retain ontology evidence hash')
+  assert.ok(!rawBytes.includes(savedRev), 'deleted conversation SQLite must not retain ontology evidence revision')
+  assert.ok(!rawBytes.includes('ontology:agent-memo'), 'deleted conversation SQLite must not retain ontology evidence id')
+  w.store = openChatStore({ dataDir: path.join(w.dir, 'chat'), ownerScope: 'synthetic-o8-qa' })
+})
+
+test('O-8 acceptance 3: call record contains only identifier, hash/revision, source and scope with zero raw text duplication', async t => {
+  const graph = makeOntologyGraphFixture()
+  const w = await runOntologyCallFixture(t, {
+    flagOn: true,
+    graph,
+    selectIds: ['ontology:ops-policy'],
+    agentScope: { agentProfileId: AGENT },
+  })
+  await w.send('배포 주기 알려줘')
+
+  const savedRun = w.store.getLatestRun(DM)
+  const activity = savedRun.activities.find(a => a.kind === 'decisionContext')
+  assert.ok(Array.isArray(activity?.detail?.ontologyEvidence))
+  assert.equal(activity.detail.ontologyEvidence.length, 1)
+  const entry = activity.detail.ontologyEvidence[0]
+  assert.deepEqual(Object.keys(entry).sort(), ['hash', 'id', 'kind', 'revision', 'scope', 'source'])
+  assert.deepEqual(Object.keys(entry.scope).sort(), ['agentProfileId', 'channel', 'turnAgentProfileId', 'visibility'])
+  assert.equal(entry.id, 'ontology:ops-policy')
+  assert.equal(entry.kind, 'node')
+  assert.equal(entry.source, 'ontology/ops/deploy-cadence.md')
+
+  const forbidden = /ONTOLOGY_RAW_BODY_CANARY_V1|ONTOLOGY_RAW_SUMMARY_CANARY_V1|ONTOLOGY_UNSELECTED_RAW_BODY_CANARY|ONTOLOGY_AGENT_RAW_BODY_CANARY|정기 배포는 매주 화요일|이 원문은 어떤 호출 기록에도/
+  assert.doesNotMatch(JSON.stringify(entry), forbidden)
+  assert.doesNotMatch(JSON.stringify(savedRun), forbidden)
+  assert.doesNotMatch(JSON.stringify(w.events), forbidden)
+
+  // Raw SQLite bytes must never duplicate raw ontology text.
+  w.store.close()
+  let rawBytes = ''
+  for (const f of await readdir(path.join(w.dir, 'chat'))) rawBytes += (await readFile(path.join(w.dir, 'chat', f))).toString('latin1')
+  assert.doesNotMatch(rawBytes, forbidden)
+  assert.ok(rawBytes.includes(entry.hash), 'persisted call record stores the fingerprint hash')
+  w.store = openChatStore({ dataDir: path.join(w.dir, 'chat'), ownerScope: 'synthetic-o8-qa' })
+
+  // Forged client candidate cannot fabricate a fingerprint entry.
+  assert.equal(ontologyEvidenceMetaOf({ id: 'ontology:ops-policy', kind: 'document', title: 'forged' }), null)
+  assert.equal(compareOntologyEvidenceFingerprint(null, entry).status, 'unavailable')
+  assert.equal(ontologyItemFingerprint(graph, 'selected:not-ontology'), null)
+})
+
+test('O-8 acceptance 4: flag off produces byte-identical call record serialization against pinned base commit via git show', async t => {
+  // Default flag is off and registered in BRIDGE_COMPOSITION.
+  assert.equal(ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG, 'EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT')
+  assert.equal(ontologyEvidenceFingerprintOn({}), false)
+  assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes(ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG))
+  assert.ok(BRIDGE_COMPOSITION.notReproduced.keys.includes('ontologyEvidenceFingerprint'))
+
+  const helperDir = new URL('.', import.meta.url)
+  const gitOpts = { cwd: helperDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
+  for (const rev of [O8_BASE_COMMIT, O8_CANDIDATE_COMMIT]) {
+    try { execGitSyncCached(['cat-file', '-e', `${rev}^{commit}`], { ...gitOpts, stdio: 'ignore' }) }
+    catch (err) {
+      if (err?.code === 'EGUARD') return t.skip('git blocked by guard.mjs (EGUARD)')
+      return t.skip(`pinned commit ${rev} not present in this checkout`)
+    }
+  }
+
+  const loadCommitPair = async rev => {
+    const candSrc = execGitSyncCached(['show', `${rev}:apps/firefox-ui-demo/helper/egdesk-decision-candidates.mjs`], gitOpts)
+    const rtSrc = execGitSyncCached(['show', `${rev}:apps/firefox-ui-demo/helper/codex-chat-runtime.mjs`], gitOpts)
+    let fpUrl = null
+    try {
+      const fpSrc = execGitSyncCached(['show', `${rev}:apps/firefox-ui-demo/helper/egdesk-evidence-fp.mjs`], { ...gitOpts, stdio: ['ignore', 'pipe', 'ignore'] })
+      const linkFp = src => src.replace(/(from\s+['"])(\.\.?\/[^'"]+)(['"])/g, (_, pre, rel, end) => pre + new URL(rel, helperDir).href + end)
+      fpUrl = 'data:text/javascript;base64,' + Buffer.from(linkFp(fpSrc)).toString('base64')
+    } catch { fpUrl = null }
+    const linkRel = src => {
+      let out = src.replace(/(from\s+['"])(\.\.?\/[^'"]+)(['"])/g, (_, pre, rel, end) => pre + new URL(rel, helperDir).href + end)
+      if (fpUrl) out = out.replaceAll(new URL('./egdesk-evidence-fp.mjs', helperDir).href, fpUrl)
+      return out
+    }
+    const candUrl = 'data:text/javascript;base64,' + Buffer.from(linkRel(candSrc)).toString('base64')
+    const rtLinked = linkRel(rtSrc).replaceAll(new URL('./egdesk-decision-candidates.mjs', helperDir).href, candUrl)
+    const rtUrl = 'data:text/javascript;base64,' + Buffer.from(rtLinked).toString('base64')
+    const [candMod, rtMod] = await Promise.all([import(candUrl), import(rtUrl)])
+    return { collectFn: candMod.collectDecisionCandidates, Runtime: rtMod.CodexChatRuntime }
+  }
+
+  const runOff = async rev => {
+    const prev = process.env[ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG]
+    delete process.env[ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG]
+    try {
+      const { collectFn, Runtime } = await loadCommitPair(rev)
+      const w = await runOntologyCallFixture(t, {
+        Runtime,
+        collectFn,
+        flagOn: false,
+        graph: makeOntologyGraphFixture(),
+        selectIds: ['ontology:ops-policy'],
+        agentScope: { agentProfileId: AGENT },
+      })
+      await w.send('정기 배포 기준 알려줘', 'o8-off-req-1')
+      const runs = w.store.listRuns(DM).runs
+      assert.equal(runs.length, 1, `${rev}: one persisted run`)
+      assert.match(runs[0].localConversationId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+      const normalizedRuns = runs.map(({ localConversationId: _cid, ...rest }) => rest)
+      const activity = runs[0]?.activities?.find(a => a.kind === 'decisionContext')
+      assert.ok(activity, `${rev}: decisionContext activity recorded`)
+      assert.equal(Object.hasOwn(activity.detail, 'ontologyEvidence'), false, `${rev}: no ontologyEvidence when flag is off`)
+      const activityEvents = w.events.filter(e => e.event === 'activity.completed').map(e => ({ event: e.event, seq: e.seq, ts: e.ts, requestId: e.requestId, runId: e.runId, answerId: e.answerId, details: e.details }))
+      return Buffer.from(JSON.stringify({ runs: normalizedRuns, activity, activityEvents, collected: w.collected }))
+    } finally {
+      if (prev === undefined) delete process.env[ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG]
+      else process.env[ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG] = prev
+    }
+  }
+
+  const baseBytes = await runOff(O8_BASE_COMMIT)
+  const candBytes = await runOff(O8_CANDIDATE_COMMIT)
+  assert.equal(Buffer.compare(candBytes, baseBytes), 0, 'flag-off call record serialization must be byte-identical to pinned base commit')
+})

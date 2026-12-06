@@ -764,6 +764,8 @@ const chat = new CodexChatRuntime({
     ontologySelfSkip: () => process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on',
     // Flag EGDESK_AMBIGUITY_HINT=on (default off): report multi-candidate ontology structure in pre-turn context setup so the answering model avoids ungrounded assertions.
     ...(process.env.EGDESK_AMBIGUITY_HINT === 'on' ? { ambiguityHint: () => true } : {}),
+    // Provisional flag EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT=on (default off): record version fingerprint, source and allowed scope of selected ontology items in the call record.
+    ...(process.env.EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT === 'on' ? { ontologyEvidenceFingerprint: () => true } : {}),
     collect: async ({ body, context, memoryEvidenceFor, speech }) => (await collectDecisionCandidates({ body, memoryEvidenceFor, speech, clientThreadId: context.clientThreadId,
       excludeMessageId: context.localMessageId, chatStore, deskStore, ontologyStore: ensureOntologyStore,
       ontologySelfSkip: process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on',
@@ -771,6 +773,7 @@ const chat = new CodexChatRuntime({
       ontologySnapshotParts: process.env.EGDESK_ONTOLOGY_SNAPSHOT_PARTS === 'on',
       ontologyConflictRead: process.env.EGDESK_MEMBRAIN_CONFLICT === 'on', // round o (CONFLICTREAD): superseded facts left out, contradicting facts given together
       ...(process.env.EGDESK_AMBIGUITY_HINT === 'on' ? { ontologyAmbiguityHint: true } : {}),
+      ...(process.env.EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT === 'on' ? { ontologyEvidenceFingerprint: true } : {}),
       // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE=on, default off: no key): this turn's Agent (a Board Thread member turn is that member's), read from the run's binding, never from the message.
       ...(agentScopeOn() ? { ontologyAgentScope: { agentProfileId: context?.profileRun?.binding?.profileId ?? context?.profileBinding?.profileId ?? context?.board?.profileId ?? null } } : {}) })).candidates,
   },
