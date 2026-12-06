@@ -8,6 +8,27 @@ export const PLACE_TOPICS_GRAPH_FLAG = 'EGDESK_PLACE_TOPICS_GRAPH'
 export const placeTopicsGraphEnabled = (graphValue, topicsValue) => placeTopicsEnabled(graphValue) && placeTopicsEnabled(topicsValue)
 export const PLACE_GRAPH_RELATION = 'discussed_at'
 export const PLACE_GRAPH_NODE_PREFIX = 'board:'
+// EGDESK_PERF_BOARD_SCALE-BEGIN
+export const PERF_BOARD_SCALE_FLAG = 'EGDESK_PERF_BOARD_SCALE'
+function syncPlaceGraphBatched(store, source) {
+  const boards = aliveBoards(source)
+  const result = store.syncPlaces({ boards, perfBoardScale: true })
+  const present = typeof store.placeBoardIds === 'function'
+    ? store.placeBoardIds()
+    : new Set(store.placeNodes().map(node => node.boardId))
+  const batch = []
+  for (const [boardId, title] of boards) {
+    if (present.has(boardId) || !title.trim()) continue
+    const topics = (source.placeTopics?.(boardId) ?? []).map(topic => ({ ...target(topic), title: topic.title, count: topic.count, firstAt: topic.firstAt, lastAt: topic.lastAt, turns: topic.turns })).filter(topic => topic.conceptId || topic.snapshotId)
+    if (topics.length) batch.push({ boardId, boardTitle: title, topics, fromDesk: true, at: Date.now() })
+  }
+  if (batch.length) {
+    if (typeof store.applyPlaceObservationsBatch === 'function') store.applyPlaceObservationsBatch(batch)
+    else for (const item of batch) store.applyPlaceObservations(item)
+  }
+  return result
+}
+// EGDESK_PERF_BOARD_SCALE-END
 
 const target = topic => { const conceptId = conceptIdOfTopic(topic), snapshotId = snapshotIdOfTopic(topic); return conceptId ? { conceptId } : snapshotId ? { snapshotId } : null }
 const open = value => { try { return typeof value === 'function' ? value() : value } catch { return null } }
@@ -44,6 +65,10 @@ export function syncPlaceGraph({ ontology, desk } = {}) {
   try {
     const store = open(ontology), source = open(desk)
     if (!store || typeof store.syncPlaces !== 'function' || !source) return null
+    // EGDESK_PERF_BOARD_SCALE-BEGIN
+    const perfArg = arguments[0]?.perfBoardScale
+    if (perfArg === true || (perfArg === undefined && process.env.EGDESK_PERF_BOARD_SCALE === 'on')) return syncPlaceGraphBatched(store, source)
+    // EGDESK_PERF_BOARD_SCALE-END
     const boards = aliveBoards(source)
     const result = store.syncPlaces({ boards })
     const present = new Set(store.placeNodes().map(node => node.boardId))

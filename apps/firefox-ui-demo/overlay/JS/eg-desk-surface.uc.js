@@ -7787,6 +7787,7 @@
 
   function readAgendaStore() {
     try {
+      if (typeof perfBoardScaleReadAgendaRaw === 'function' && perfBoardScaleAgendaReadOnly > 0) return perfBoardScaleReadAgendaRaw(); // EGDESK_PERF_BOARD_SCALE
       const raw = servicesRef().prefs.getStringPref(AGENDA_STORAGE_PREF, '');
       if (!raw) return null;
       return JSON.parse(raw);
@@ -7803,6 +7804,7 @@
 
   function writeAgendaPref(value, durable) {
     let prefs, previous, written = false;
+    if (typeof perfBoardScaleInvalidateAgendaCache === 'function') perfBoardScaleInvalidateAgendaCache(); // EGDESK_PERF_BOARD_SCALE
     try {
       prefs = servicesRef().prefs;
       if (durable) previous = prefs.prefHasUserValue(AGENDA_STORAGE_PREF) ? prefs.getStringPref(AGENDA_STORAGE_PREF) : null;
@@ -10877,6 +10879,7 @@
 
   function agendaListEntries(options = {}) {
     const store = coerceAgendaStore();
+    if (typeof perfBoardScaleAgendaEntries === 'function' && perfBoardScaleOn() && !options._perfDirect) return perfBoardScaleAgendaEntries(options, store); // EGDESK_PERF_BOARD_SCALE
     const batch = typeof placeOntologyListBatch === 'function' ? placeOntologyListBatch(store, options.placeBatch) : null;
     const filter = options.filter ?? state.agenda.switcherFilter ?? 'all';
     const query = options.query ?? state.agenda.switcherQuery ?? '';
@@ -10927,7 +10930,8 @@
 
   function agendaFilterCounts() {
     return {
-      ...(typeof placeObjectOntologyOn === 'function' && placeObjectOntologyOn() && state.codex?.boardDrawUi !== true ? placeOntologyListCounts() : {
+      ...(typeof perfBoardScaleOn === 'function' && perfBoardScaleOn() && !(typeof placeObjectOntologyOn === 'function' && placeObjectOntologyOn() && state.codex?.boardDrawUi !== true) ? perfBoardScaleAgendaCounts() : // EGDESK_PERF_BOARD_SCALE
+      typeof placeObjectOntologyOn === 'function' && placeObjectOntologyOn() && state.codex?.boardDrawUi !== true ? placeOntologyListCounts() : {
         all: agendaListEntries({ filter: 'all', query: '' }).length,
         recent: agendaListEntries({ filter: 'recent', query: '' }).length,
         closed: agendaListEntries({ filter: 'closed', query: '' }).length,
@@ -12228,6 +12232,7 @@
 
   function renderAgendaSwitcherPanel(panel) {
     if (typeof placeOntologyRenderSwitcher === 'function' && placeOntologyRenderSwitcher(panel)) return; // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
+    if (typeof perfBoardScaleWithReadOnly === 'function' && perfBoardScaleOn() && !perfBoardScaleAgendaReadOnly) return perfBoardScaleWithReadOnly(() => renderAgendaSwitcherPanel(panel, arguments[1])); // EGDESK_PERF_BOARD_SCALE
     // A redraw while a name is being typed keeps the typed text and the caret.
     const editing = boardRenamingId ? panel.querySelector?.('.egd-agenda-switch-row-rename') : null;
     const renameDraft = editing && document.activeElement === editing
@@ -26939,6 +26944,141 @@
     return on || state.codex?.perfZoomCompositeUi !== undefined ? { perfZoomCompositeUi: on } : {};
   }
   // EGD-DESIGN-V9-PERFZOOMCOMPOSITE-JS-END
+  // EGD-DESIGN-V9-PERFBOARDSCALE-JS-BEGIN (w-E7b, flag EGDESK_PERF_BOARD_SCALE, capability perfBoardScale, default off):
+  // Invalidation-key agenda store parse cache for Board switcher rendering, single-pass filter counts,
+  // O(B+P) parentBoardId lookup, and SurfaceState 2D spatial grid activation. No UI copy changes.
+  let perfBoardScaleCap = false;
+  let perfBoardScaleAgendaEpoch = 0;
+  let perfBoardScaleAgendaCache = null;
+  let perfBoardScaleAgendaReadOnly = 0;
+
+  function perfBoardScaleOn() {
+    return perfBoardScaleCap === true;
+  }
+
+  function perfBoardScaleInvalidateAgendaCache() {
+    perfBoardScaleAgendaEpoch += 1;
+    perfBoardScaleAgendaCache = null;
+  }
+
+  function perfBoardScaleWithReadOnly(fn) {
+    perfBoardScaleAgendaReadOnly += 1;
+    try {
+      return fn();
+    } finally {
+      perfBoardScaleAgendaReadOnly -= 1;
+    }
+  }
+
+  function perfBoardScaleReadAgendaRaw() {
+    try {
+      const raw = servicesRef().prefs.getStringPref(AGENDA_STORAGE_PREF, '');
+      if (!raw) {
+        perfBoardScaleAgendaCache = { epoch: perfBoardScaleAgendaEpoch, raw: '', parsed: null };
+        return null;
+      }
+      if (
+        perfBoardScaleAgendaCache
+        && perfBoardScaleAgendaCache.epoch === perfBoardScaleAgendaEpoch
+        && perfBoardScaleAgendaCache.raw === raw
+      ) {
+        return perfBoardScaleAgendaCache.parsed;
+      }
+      const parsed = JSON.parse(raw);
+      perfBoardScaleAgendaCache = { epoch: perfBoardScaleAgendaEpoch, raw, parsed };
+      return parsed;
+    } catch (error) {
+      perfBoardScaleAgendaCache = null;
+      console.warn(TAG, 'agenda store read failed', error);
+      return null;
+    }
+  }
+
+  function perfBoardScaleAgendaEntries(options = {}, preloadedStore = null) {
+    const store = preloadedStore || perfBoardScaleWithReadOnly(() => coerceAgendaStore());
+    const batch = typeof placeOntologyListBatch === 'function' ? placeOntologyListBatch(store, options.placeBatch) : null;
+    const filter = options.filter ?? state.agenda.switcherFilter ?? 'all';
+    const query = options.query ?? state.agenda.switcherQuery ?? '';
+    const boardDrawUi = state.codex?.boardDrawUi === true;
+    let parentByBoardId = null;
+    if (boardDrawUi) {
+      parentByBoardId = new Map();
+      for (const item of Object.values(state.boards?.projections || {})) {
+        if (item?.boardId && !parentByBoardId.has(item.boardId)) {
+          parentByBoardId.set(item.boardId, item.source?.agenda?.parentBoardId || null);
+        }
+      }
+    }
+    const ids = new Set([
+      ...Object.keys(store.meta || {}),
+      ...Object.keys(store.agendas || {}),
+    ].filter(id => id && !BoardLifecycle.isBoardTrashed(store.meta?.[id])));
+    const baseRows = Array.from(ids).map((id) => {
+      const snapshot = store.agendas?.[id] || null;
+      const meta = store.meta?.[id] || null;
+      const closedAt = meta?.closedAt || null;
+      const current = id === state.agenda.activeAgendaId && !closedAt;
+      const updatedAt = snapshot?.savedAt || meta?.updatedAt || meta?.createdAt || null;
+      const lastOpenedAt = meta?.lastOpenedAt || null;
+      const liveCount = current
+        ? document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape').length
+        : 0;
+      return {
+        id,
+        title: current
+          ? currentViewportAgendaLabel()
+          : snapshot?.agenda?.title || meta?.title || id,
+        current,
+        saved: !!snapshot,
+        dirty: current && state.agenda.dirty,
+        closed: !!closedAt,
+        archived: BoardLifecycle.isBoardArchived(meta),
+        count: snapshot ? agendaCardCountForSnapshot(snapshot) : liveCount,
+        updatedAt,
+        lastOpenedAt,
+        closedAt,
+        activityAt: Math.max(updatedAt || 0, lastOpenedAt || 0, closedAt || 0),
+        ...(boardDrawUi ? { parentBoardId: snapshot?.agenda?.parentBoardId || parentByBoardId.get(id) || null } : {}),
+      };
+    }).concat(typeof jointDesk !== 'undefined' && jointDesk ? jointDesk.rows() : []);
+    if (options._perfRawRows === true) return { rows: baseRows, batch };
+    return baseRows.filter((entry, index, rows) => (
+      (!batch || placeOntologyCollectEntry(batch, entry, rows)) &&
+      agendaEntryMatchesFilter(entry, filter) && agendaEntryMatchesQuery(entry, query)
+    )).sort((a, b) => {
+      if (a.current) return -1;
+      if (b.current) return 1;
+      return (b.activityAt || 0) - (a.activityAt || 0);
+    });
+  }
+
+  function perfBoardScaleAgendaCounts() {
+    const { rows, batch } = perfBoardScaleWithReadOnly(() => perfBoardScaleAgendaEntries({ _perfRawRows: true, filter: 'all', query: '' }));
+    let all = 0, recent = 0, closed = 0, archived = 0;
+    for (let index = 0; index < rows.length; index++) {
+      const entry = rows[index];
+      if (batch && !placeOntologyCollectEntry(batch, entry, rows)) continue;
+      if (agendaEntryMatchesFilter(entry, 'all')) all += 1;
+      if (agendaEntryMatchesFilter(entry, 'recent')) recent += 1;
+      if (agendaEntryMatchesFilter(entry, 'closed')) closed += 1;
+      if (agendaEntryMatchesFilter(entry, 'archived')) archived += 1;
+    }
+    return { all, recent, closed, archived };
+  }
+
+  function bridgePerfBoardScaleField(bridgeState) {
+    const on = typeof SurfaceState?.perfBoardScaleEnabled === 'function'
+      ? SurfaceState.perfBoardScaleEnabled(bridgeState)
+      : bridgeState?.capabilities?.perfBoardScale === true;
+    const prev = perfBoardScaleCap;
+    perfBoardScaleCap = on;
+    if (on !== prev) {
+      perfBoardScaleInvalidateAgendaCache();
+      if (typeof SurfaceState?.setPerfBoardScaleEnabled === 'function') SurfaceState.setPerfBoardScaleEnabled(on);
+    }
+    return on || state.codex?.perfBoardScaleUi !== undefined ? { perfBoardScaleUi: on } : {};
+  }
+  // EGD-DESIGN-V9-PERFBOARDSCALE-JS-END
   // EGD-DESIGN-V9-IDLEQUIET-JS-BEGIN (w-perf-a, flag EGDESK_IDLE_QUIET_POLLING / pref egdesk.perf.slowResourcePoll, capability idleQuietPolling, default off):
   // Reduces idle wakeups by slowing/pausing resource polling, skipping closed #egd-resource-detail DOM updates,
   // filtering roving MutationObserver rAF triggers, and applying exponential backoff + dormant sleep to EventSource(39217).
@@ -32285,6 +32425,7 @@
           ...(typeof bridgeMembrainFactSplitField === 'function' ? bridgeMembrainFactSplitField(bridgeState) : {}), // EGDESK_MEMBRAIN_FACT_SPLIT (default off): no key
           ...(typeof bridgeCameraBatchField === 'function' ? bridgeCameraBatchField(bridgeState) : {}), // EGDESK_PERF_CAMERA_BATCH
           ...(typeof bridgePerfZoomCompositeField === 'function' ? bridgePerfZoomCompositeField(bridgeState) : {}), // EGDESK_PERF_ZOOM_COMPOSITE (default off): no key
+          ...(typeof bridgePerfBoardScaleField === 'function' ? bridgePerfBoardScaleField(bridgeState) : {}), // EGDESK_PERF_BOARD_SCALE (default off): no key
           ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
@@ -34884,6 +35025,7 @@
           ...(typeof bridgeMembrainFactSplitField === 'function' ? bridgeMembrainFactSplitField(bridgeState) : {}), // EGDESK_MEMBRAIN_FACT_SPLIT (default off): no key
           ...(typeof bridgeCameraBatchField === 'function' ? bridgeCameraBatchField(bridgeState) : {}), // EGDESK_PERF_CAMERA_BATCH
           ...(typeof bridgePerfZoomCompositeField === 'function' ? bridgePerfZoomCompositeField(bridgeState) : {}), // EGDESK_PERF_ZOOM_COMPOSITE (default off): no key
+          ...(typeof bridgePerfBoardScaleField === 'function' ? bridgePerfBoardScaleField(bridgeState) : {}), // EGDESK_PERF_BOARD_SCALE (default off): no key
           ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
