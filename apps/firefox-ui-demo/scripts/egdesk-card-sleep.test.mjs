@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import * as Sleep from '../overlay/resources/EGDeskCardSleep.sys.mjs'
 
 const js = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
@@ -249,4 +252,166 @@ test('round j audit: the wake frame waits with a timer that exists in Firefox\'s
   assert.deepEqual(waited, [150])
   assert.equal(Sleep.systemTimer({}), null)
   assert.equal(typeof Sleep.systemTimer(), 'function') // node: the global one
+})
+
+test('w-perf-c-sleep-fix: 100% -> 20% -> 100% zoom round-trip wakes a 23.8% card and clears its low-res frame', async () => {
+  const vp1280 = { width: 1280, height: 720 }
+  const rect238 = rectAt(100, 100, 445, 493) // 23.8% of 1280x720 (between SLEEP_AREA_BELOW 20% and WAKE_AREA_AT 25%)
+  const rect20Pct = rectAt(20, 20, 89, 99)
+  const rectOff = rectAt(100, 1400, 358, 300) // off-screen vertically: visible 358x0 (0%)
+  const rectTiny = rectAt(10, 10, 400, 300) // 13.0% of 1280x720 (< 20%, below SLEEP_BELOW)
+
+  // Direct sleepVerdict checks for low-scale recovery vs fixed-zoom hysteresis
+  assert.equal(Sleep.sleepVerdict({ rect: rect238, viewport: vp1280, asleep: true, scale: 1, sleptScale: 0.2 }), 'wake', 'slept at 20%, readable at 100%, area >= 20% -> wake')
+  assert.equal(Sleep.sleepVerdict({ rect: rect238, viewport: vp1280, asleep: true, scale: 0.55, sleptScale: 0.2 }), 'keep', 'zoom hysteresis 0.5..0.58 still holds')
+  assert.equal(Sleep.sleepVerdict({ rect: rect238, viewport: vp1280, asleep: true, scale: null, sleptScale: 0.2 }), 'keep', 'unknown current scale does not relax wake thresholds')
+  assert.equal(Sleep.sleepVerdict({ rect: rect238, viewport: vp1280, asleep: true, scale: 1, sleptScale: 1 }), 'keep', 'slept at fixed 100% zoom -> stays in hysteresis band')
+  assert.equal(Sleep.sleepVerdict({ rect: rect238, viewport: vp1280, asleep: true, scale: 1, sleptScale: null }), 'keep', 'unknown sleptScale keeps normal hysteresis')
+  assert.equal(Sleep.sleepVerdict({ rect: rectTiny, viewport: vp1280, asleep: true, scale: 1, sleptScale: 0.2 }), 'keep', 'still small and < 20% at 100% -> stays asleep')
+
+  let t = 1000, zoom = 1, wakeTimers = []
+  const drawScales = []
+  const b99 = fakeBrowser({ drawSnapshot: async (_r, s) => { drawScales.push(s); return { width: Math.max(1, Math.round(1200 * s)), height: Math.max(1, Math.round(800 * s)), close() {} } }, onScreenW: 445 })
+  const c99 = { id: 'egd-browser-card-99', r: rect238, awake: true, log: [] }
+  const cOff = { id: 'egd-browser-card-1', r: rectOff, awake: true, log: [] }
+  const cTiny = { id: 'egd-browser-card-tiny', r: rectTiny, awake: true, log: [] }
+  const mkEntry = (c, browser) => ({
+    id: c.id,
+    rect: () => c.r,
+    scale: () => zoom,
+    excluded: () => false,
+    prepareSleep: browser ? () => Sleep.sleepBrowserWithFrame(browser, { dpr: 1 }) : undefined,
+    setAwake: (a) => {
+      c.awake = a; c.log.push(a)
+      if (browser && a) Sleep.wakeBrowserWithFrame(browser, { setTimer: (fn) => wakeTimers.push(fn) })
+    },
+  })
+  const entries = [mkEntry(c99, b99), mkEntry(cOff, null), mkEntry(cTiny, null)]
+  const sleeper = Sleep.createCardSleeper({ cards: () => entries, viewport: () => vp1280, now: () => t })
+  const adv = async (ms) => { for (let i = 0; i < ms; i += Sleep.TICK_MS) { t += Sleep.TICK_MS; sleeper.tick(); await flush() } }
+
+  // Initial 100%: 23.8% card stays awake; off-screen and tiny cards sleep
+  await adv(3000)
+  assert.equal(c99.awake, true, '23.8% card starts awake at 100%')
+  assert.equal(cOff.awake, false, 'off-screen card sleeps at 100%')
+  assert.equal(cTiny.awake, false, 'tiny 13% card sleeps at 100%')
+
+  // Zoom out to 20%: 23.8% card sleeps with a low-res snapshot
+  zoom = 0.2; c99.r = rect20Pct; b99.getBoundingClientRect = () => ({ width: 89, height: 99 })
+  await adv(2500)
+  assert.equal(c99.awake, false, 'sleeps at 20% zoom')
+  assert.ok(b99._egdSleepFrame, 'low-res sleep frame attached at 20% zoom')
+  assert.ok(drawScales.length === 1 && drawScales[0] < 0.1, 'captured low-res snapshot at 20%')
+
+  // Mid-zoom 55%: still inside zoom hysteresis (0.5..0.58)
+  zoom = 0.55; c99.r = rect238
+  await adv(1500)
+  assert.equal(c99.awake, false, 'stays asleep inside zoom hysteresis band')
+
+  // Return to 100%: 23.8% card wakes up and drops the blurry 20% frame; off-screen and tiny cards stay asleep
+  zoom = 1; c99.r = rect238; b99.getBoundingClientRect = () => ({ width: 445, height: 493 })
+  await adv(1000)
+  assert.equal(c99.awake, true, '23.8% card wakes after 100% -> 20% -> 100% round-trip')
+  assert.equal(wakeTimers.length, 1, 'wake frame removal scheduled')
+  wakeTimers.shift()()
+  assert.equal(b99._egdSleepFrame, null, 'low-res sleep frame removed after wake')
+  assert.equal(cOff.awake, false, 'off-screen card stays asleep')
+  assert.equal(cTiny.awake, false, 'tiny 13% card stays asleep')
+
+  // Stays awake with zero oscillation, and handles a second 100% -> 20% -> 100% cycle identically
+  await adv(5000)
+  assert.deepEqual(c99.log, [false, true], 'no oscillation after waking')
+  zoom = 0.2; c99.r = rect20Pct; b99.getBoundingClientRect = () => ({ width: 89, height: 99 })
+  await adv(2500)
+  assert.equal(c99.awake, false, 'sleeps again on second zoom-out')
+  zoom = 1; c99.r = rect238; b99.getBoundingClientRect = () => ({ width: 445, height: 493 })
+  await adv(1000)
+  assert.equal(c99.awake, true, 'wakes again on second return to 100%')
+  wakeTimers.shift()()
+  assert.equal(b99._egdSleepFrame, null)
+
+  // Size-hysteresis band (600x380 in 1440x900: 17.6% area, above SLEEP_BELOW 560x350, below WAKE_AT 640x400)
+  let t2 = 1000, z2 = 1
+  const cMid = { id: 'mid', r: rectAt(0, 0, 600, 380), awake: true, log: [] }
+  const sMid = Sleep.createCardSleeper({
+    cards: () => [{ id: cMid.id, rect: () => cMid.r, scale: () => z2, excluded: () => false, setAwake: (a) => { cMid.awake = a; cMid.log.push(a) } }],
+    viewport: () => VP,
+    now: () => t2,
+  })
+  const adv2 = (ms) => { for (let i = 0; i < ms; i += Sleep.TICK_MS) { t2 += Sleep.TICK_MS; sMid.tick() } }
+  adv2(3000); assert.equal(cMid.awake, true)
+  z2 = 0.2; cMid.r = rectAt(0, 0, 120, 76); adv2(2500); assert.equal(cMid.awake, false)
+  z2 = 1; cMid.r = rectAt(0, 0, 600, 380); adv2(1000); assert.equal(cMid.awake, true, 'size-hysteresis card wakes on 20% -> 100% return')
+  adv2(5000); assert.deepEqual(cMid.log, [false, true])
+})
+
+test('w-perf-c-sleep-fix: fixed 100% zoom micro-panning keeps area hysteresis without sleep/wake oscillation', () => {
+  const vp1280 = { width: 1280, height: 720 }
+  let t = 1000
+  const c = { id: 'pan-card', r: rectAt(0, 0, 400, 400), awake: true, log: [] } // 17.4% (< 20%)
+  const sleeper = Sleep.createCardSleeper({
+    cards: () => [{ id: c.id, rect: () => c.r, scale: () => 1, excluded: () => false, setAwake: (a) => { c.awake = a; c.log.push(a) } }],
+    viewport: () => vp1280,
+    now: () => t,
+  })
+  const adv = (ms) => { for (let i = 0; i < ms; i += Sleep.TICK_MS) { t += Sleep.TICK_MS; sleeper.tick() } }
+  adv(2500)
+  assert.equal(c.awake, false, 'sleeps at 17.4% visible area at fixed 100% zoom')
+
+  // Pan back and forth across 20%..23.8% at fixed 100% zoom: must stay asleep (no oscillation)
+  for (let i = 0; i < 3; i++) {
+    c.r = rectAt(0, 0, 445, 493) // 23.8%
+    adv(3000)
+    assert.equal(c.awake, false, 'stays asleep in 20%..25% hysteresis band during fixed-zoom pan')
+    c.r = rectAt(0, 0, 400, 400) // 17.4%
+    adv(3000)
+  }
+  assert.deepEqual(c.log, [false], 'zero sleep/wake oscillation while panning across 20% at fixed 100% zoom')
+
+  // Panning to >= 25% wakes it
+  c.r = rectAt(0, 0, 470, 500) // 25.5%
+  adv(1000)
+  assert.equal(c.awake, true, 'wakes once visible area reaches WAKE_AREA_AT (25%)')
+})
+
+const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const REPO_ROOT = path.resolve(APP_DIR, '..', '..')
+const BASE_COMMIT = 'e0311904b85919221ff6d7e734768fa613674a44'
+const CANDIDATE_COMMIT = '2d78baf4efbb658a4d52f00f26dbfec38b981357'
+
+function gitFixture(t, read) {
+  try { return read() } catch (err) {
+    if (err?.code !== 'EGUARD') throw err
+    t.skip('git blocked by test guard (EGUARD)')
+    return null
+  }
+}
+
+function gitShowApp(commit, rel) {
+  assert.match(commit, /^[0-9a-f]{40}$/)
+  return execFileSync('git', ['show', `${commit}:apps/firefox-ui-demo/${rel}`], { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+}
+
+test('w-perf-c-sleep-fix: default-off surface path stays byte-identical to pinned base e0311904', (t) => {
+  const changed = gitFixture(t, () => execFileSync('git', ['diff', '--name-only', BASE_COMMIT, CANDIDATE_COMMIT], { cwd: REPO_ROOT, encoding: 'utf8' }).trim().split('\n').filter(Boolean))
+  if (!changed) return
+  assert.deepEqual(changed, ['apps/firefox-ui-demo/overlay/resources/EGDeskCardSleep.sys.mjs'], 'only EGDeskCardSleep.sys.mjs changes in the implementation commit')
+
+  const untouched = [
+    'overlay/JS/eg-desk-surface.uc.js',
+    'overlay/CSS/eg-desk-surface.uc.css',
+    'helper/codex-bridge-server.mjs',
+    'helper/egdesk-real-engine-check.mjs',
+  ]
+  for (const rel of untouched) {
+    const baseText = gitFixture(t, () => gitShowApp(BASE_COMMIT, rel))
+    const candText = gitFixture(t, () => gitShowApp(CANDIDATE_COMMIT, rel))
+    if (baseText === null || candText === null) return
+    assert.equal(candText, baseText, `${rel} is byte-identical to base ${BASE_COMMIT.slice(0, 8)}`)
+    if (rel === 'overlay/JS/eg-desk-surface.uc.js') {
+      assert.match(candText, /function perfSleepHiddenCardsEnabled\(\) \{ try \{ return readSurfacePref\('egdesk\.perf\.sleepHiddenCards'\) === 'on'; \} catch \{ return false; \} \}/)
+      assert.match(candText, /function installCardSleep\(\) \{\n    if \(cardSleeper \|\| !perfSleepHiddenCardsEnabled\(\)\) return;/)
+      assert.match(candText, /let cardSleepModule = null; \/\/ imported only when the flag is on/)
+    }
+  }
 })
