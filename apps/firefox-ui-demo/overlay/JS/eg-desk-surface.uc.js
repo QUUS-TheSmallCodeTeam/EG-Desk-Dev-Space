@@ -14781,11 +14781,11 @@
     let timer = null;
     let disposed = false;
     let refreshOnResume = false;
-    let lastFetchDetail = false; // EGDESK_IDLE_QUIET_POLLING (default off)
-    let lastFetchAt = -Infinity; // EGDESK_IDLE_QUIET_POLLING (default off)
+    let lastFetchDetail = false; // EGDESK_IDLE_QUIET_POLLING (default on)
+    let lastFetchAt = -Infinity; // EGDESK_IDLE_QUIET_POLLING (default on)
     // L38: egdesk.perf.slowResourcePoll="on" polls every 3 s instead of 1 s (each poll makes the bridge run route/netstat/ioreg).
-    const pollMs = (() => { try { return (typeof perfSlowResourcePollEnabled === 'function' && perfSlowResourcePollEnabled()) ? 3000 : 1000; } catch { return 1000; } })(); // EGDESK_IDLE_QUIET_POLLING (default off)
-    let lastScheduledIntervalMs = pollMs; // EGDESK_IDLE_QUIET_POLLING (default off)
+    const pollMs = (() => { try { return (typeof perfSlowResourcePollEnabled === 'function' && perfSlowResourcePollEnabled()) ? 3000 : 1000; } catch { return 1000; } })(); // EGDESK_IDLE_QUIET_POLLING (default on)
+    let lastScheduledIntervalMs = pollMs; // EGDESK_IDLE_QUIET_POLLING (default on)
     const staleMs = pollMs + 3000;
     const requestTimeoutMs = 2500;
     const buttons = new Map();
@@ -14871,8 +14871,8 @@
       if (!snapshot) return;
       const sampleTime = Date.parse(snapshot.sampledAt);
       const age = Date.now() - sampleTime;
-      const currentIntervalMs = (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) ? (idleQuietPollIntervalMs(Boolean(opened)) || staleMs) : pollMs; // EGDESK_IDLE_QUIET_POLLING (default off)
-      const limitMs = (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) ? Math.max(staleMs, lastScheduledIntervalMs + 5000, currentIntervalMs + 5000) : staleMs; // EGDESK_IDLE_QUIET_POLLING (default off)
+      const currentIntervalMs = (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) ? (idleQuietPollIntervalMs(Boolean(opened)) || staleMs) : pollMs; // EGDESK_IDLE_QUIET_POLLING (default on)
+      const limitMs = (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) ? Math.max(staleMs, lastScheduledIntervalMs + 5000, currentIntervalMs + 5000) : staleMs; // EGDESK_IDLE_QUIET_POLLING (default on)
       if (!Number.isFinite(sampleTime) || age > limitMs || age < -2000) snapshot = null;
     };
     // The popup's parts are made once; a sample rewrites text in place.
@@ -14903,8 +14903,8 @@
       list.forEach(([, value], index) => ResourceReadout.syncValue(detailValues[index], value, makeCell));
     };
     const render = () => {
-      const quietActive = typeof idleQuietPollingOn === 'function' && idleQuietPollingOn(); // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (quietActive && idleQuietIsWindowOccluded()) return; // EGDESK_IDLE_QUIET_POLLING (default off)
+      const quietActive = typeof idleQuietPollingOn === 'function' && idleQuietPollingOn(); // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (quietActive && idleQuietIsWindowOccluded()) return; // EGDESK_IDLE_QUIET_POLLING (default on)
       discardStale();
       for (const spec of specs) {
         const button = buttons.get(spec.id);
@@ -14919,7 +14919,7 @@
         const label = spec.id === 'memory' ? '메모리 사용(캐시 포함)' : spec.label;
         put(`${spec.id}:aria`, `${label} ${value}, 상세 보기`, (text) => button.setAttribute('aria-label', text));
         put(`${spec.id}:title`, `${label} · ${value}`, (text) => { button.title = text; });
-        if (!quietActive || opened) ResourceReadout.syncValue(overviewValues.get(spec.id), overviewModel(spec), makeCell); // EGDESK_IDLE_QUIET_POLLING (default off)
+        if (!quietActive || opened) ResourceReadout.syncValue(overviewValues.get(spec.id), overviewModel(spec), makeCell); // EGDESK_IDLE_QUIET_POLLING (default on)
         const ring = rings.get(spec.id);
         if (!isRate) {
           const measured = metricReady(metric) && numeric(metric.percent);
@@ -14965,9 +14965,9 @@
           opened = spec.id;
           detail.hidden = false;
           for (const [id, control] of buttons) control.setAttribute('aria-expanded', String(id === opened));
-          if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn() && (!lastFetchDetail || !snapshot || (performance.now() - lastFetchAt) >= 1000)) { // EGDESK_IDLE_QUIET_POLLING (default off)
-            if (!pending) { if (timer) { window.clearTimeout(timer); timer = null; } refreshOnResume = false; void refresh(); } else { refreshOnResume = true; } // EGDESK_IDLE_QUIET_POLLING (default off)
-          } // EGDESK_IDLE_QUIET_POLLING (default off)
+          if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn() && (!lastFetchDetail || !snapshot || (performance.now() - lastFetchAt) >= 1000)) { // EGDESK_IDLE_QUIET_POLLING (default on)
+            if (!pending) { if (timer) { window.clearTimeout(timer); timer = null; } refreshOnResume = false; void refresh(); } else { refreshOnResume = true; } // EGDESK_IDLE_QUIET_POLLING (default on)
+          } // EGDESK_IDLE_QUIET_POLLING (default on)
           render();
         },
       }, ring);
@@ -14980,10 +14980,10 @@
     document.addEventListener('mousedown', onOutside, true);
     document.addEventListener('keydown', onKeydown, true);
     const refresh = async () => {
-      const quietActive = typeof idleQuietPollingOn === 'function' && idleQuietPollingOn(); // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (disposed || document.hidden || (quietActive && idleQuietIsWindowOccluded()) || pending) return; // EGDESK_IDLE_QUIET_POLLING (default off)
+      const quietActive = typeof idleQuietPollingOn === 'function' && idleQuietPollingOn(); // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (disposed || document.hidden || (quietActive && idleQuietIsWindowOccluded()) || pending) return; // EGDESK_IDLE_QUIET_POLLING (default on)
       const startedAt = performance.now();
-      const fetchDetail = quietActive && Boolean(opened); // EGDESK_IDLE_QUIET_POLLING (default off)
+      const fetchDetail = quietActive && Boolean(opened); // EGDESK_IDLE_QUIET_POLLING (default on)
       const controller = new AbortController();
       pending = controller;
       const timeout = window.setTimeout(() => controller.abort(), requestTimeoutMs);
@@ -14994,7 +14994,7 @@
         if (!response.ok) throw new Error(`resource status ${response.status}`);
         const payload = await response.json();
         snapshot = payload?.version === 1 && payload.scope === 'host' ? payload : null;
-        if (quietActive) { lastFetchDetail = fetchDetail; lastFetchAt = startedAt; } // EGDESK_IDLE_QUIET_POLLING (default off)
+        if (quietActive) { lastFetchDetail = fetchDetail; lastFetchAt = startedAt; } // EGDESK_IDLE_QUIET_POLLING (default on)
       } catch {
         // An intentional visibility abort is a pause, not a collector error.
         if (!disposed && !refreshOnResume) snapshot = null;
@@ -15003,23 +15003,23 @@
         if (pending === controller) pending = null;
         if (!disposed) {
           render();
-          const quietNow = typeof idleQuietPollingOn === 'function' && idleQuietPollingOn(); // EGDESK_IDLE_QUIET_POLLING (default off)
-          const hiddenNow = document.hidden || (quietNow && idleQuietIsWindowOccluded()); // EGDESK_IDLE_QUIET_POLLING (default off)
+          const quietNow = typeof idleQuietPollingOn === 'function' && idleQuietPollingOn(); // EGDESK_IDLE_QUIET_POLLING (default on)
+          const hiddenNow = document.hidden || (quietNow && idleQuietIsWindowOccluded()); // EGDESK_IDLE_QUIET_POLLING (default on)
           if (!hiddenNow) {
-            const nextInterval = quietNow ? idleQuietPollIntervalMs(Boolean(opened)) : pollMs; // EGDESK_IDLE_QUIET_POLLING (default off)
-            if (nextInterval != null) { // EGDESK_IDLE_QUIET_POLLING (default off)
-            if (quietNow) lastScheduledIntervalMs = nextInterval; // EGDESK_IDLE_QUIET_POLLING (default off)
+            const nextInterval = quietNow ? idleQuietPollIntervalMs(Boolean(opened)) : pollMs; // EGDESK_IDLE_QUIET_POLLING (default on)
+            if (nextInterval != null) { // EGDESK_IDLE_QUIET_POLLING (default on)
+            if (quietNow) lastScheduledIntervalMs = nextInterval; // EGDESK_IDLE_QUIET_POLLING (default on)
             const delay = refreshOnResume ? 0 : Math.max(0, nextInterval - (performance.now() - startedAt));
             timer = window.setTimeout(refresh, delay);
             refreshOnResume = false;
-            } // EGDESK_IDLE_QUIET_POLLING (default off)
+            } // EGDESK_IDLE_QUIET_POLLING (default on)
           }
         }
       }
     };
     const onWake = () => {
       if (disposed) return;
-      const hiddenNow = document.hidden || (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn() && idleQuietIsWindowOccluded()); // EGDESK_IDLE_QUIET_POLLING (default off)
+      const hiddenNow = document.hidden || (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn() && idleQuietIsWindowOccluded()); // EGDESK_IDLE_QUIET_POLLING (default on)
       if (hiddenNow) {
         if (timer) window.clearTimeout(timer);
         timer = null;
@@ -15037,17 +15037,17 @@
     };
     document.addEventListener('visibilitychange', onWake);
     window.addEventListener('focus', onWake);
-    let quietOcclusionBound = false; // EGDESK_IDLE_QUIET_POLLING (default off)
-    const bindQuietOcclusion = () => { if (quietOcclusionBound || disposed) return; quietOcclusionBound = true; window.addEventListener('occlusionstatechange', onWake); }; // EGDESK_IDLE_QUIET_POLLING (default off)
-    const unbindQuietOcclusion = () => { if (!quietOcclusionBound) return; quietOcclusionBound = false; window.removeEventListener('occlusionstatechange', onWake); }; // EGDESK_IDLE_QUIET_POLLING (default off)
-    const onQuietDeactivate = () => { // EGDESK_IDLE_QUIET_POLLING (default off)
-      unbindQuietOcclusion(); // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (disposed || document.hidden) return; // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (!pending) { if (timer) { window.clearTimeout(timer); timer = null; } refreshOnResume = false; void refresh(); } // EGDESK_IDLE_QUIET_POLLING (default off)
-    }; // EGDESK_IDLE_QUIET_POLLING (default off)
-    if (typeof idleQuietRegisterActivate === 'function') idleQuietRegisterActivate(bindQuietOcclusion); // EGDESK_IDLE_QUIET_POLLING (default off)
-    if (typeof idleQuietRegisterDeactivate === 'function') idleQuietRegisterDeactivate(onQuietDeactivate); // EGDESK_IDLE_QUIET_POLLING (default off)
-    if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) bindQuietOcclusion(); // EGDESK_IDLE_QUIET_POLLING (default off)
+    let quietOcclusionBound = false; // EGDESK_IDLE_QUIET_POLLING (default on)
+    const bindQuietOcclusion = () => { if (quietOcclusionBound || disposed) return; quietOcclusionBound = true; window.addEventListener('occlusionstatechange', onWake); }; // EGDESK_IDLE_QUIET_POLLING (default on)
+    const unbindQuietOcclusion = () => { if (!quietOcclusionBound) return; quietOcclusionBound = false; window.removeEventListener('occlusionstatechange', onWake); }; // EGDESK_IDLE_QUIET_POLLING (default on)
+    const onQuietDeactivate = () => { // EGDESK_IDLE_QUIET_POLLING (default on)
+      unbindQuietOcclusion(); // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (disposed || document.hidden) return; // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (!pending) { if (timer) { window.clearTimeout(timer); timer = null; } refreshOnResume = false; void refresh(); } // EGDESK_IDLE_QUIET_POLLING (default on)
+    }; // EGDESK_IDLE_QUIET_POLLING (default on)
+    if (typeof idleQuietRegisterActivate === 'function') idleQuietRegisterActivate(bindQuietOcclusion); // EGDESK_IDLE_QUIET_POLLING (default on)
+    if (typeof idleQuietRegisterDeactivate === 'function') idleQuietRegisterDeactivate(onQuietDeactivate); // EGDESK_IDLE_QUIET_POLLING (default on)
+    if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) bindQuietOcclusion(); // EGDESK_IDLE_QUIET_POLLING (default on)
     window.addEventListener('unload', () => {
       disposed = true;
       if (timer) window.clearTimeout(timer);
@@ -15056,9 +15056,9 @@
       document.removeEventListener('keydown', onKeydown, true);
       document.removeEventListener('visibilitychange', onWake);
       window.removeEventListener('focus', onWake);
-      unbindQuietOcclusion(); // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (typeof idleQuietUnregisterActivate === 'function') idleQuietUnregisterActivate(bindQuietOcclusion); // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (typeof idleQuietUnregisterDeactivate === 'function') idleQuietUnregisterDeactivate(onQuietDeactivate); // EGDESK_IDLE_QUIET_POLLING (default off)
+      unbindQuietOcclusion(); // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (typeof idleQuietUnregisterActivate === 'function') idleQuietUnregisterActivate(bindQuietOcclusion); // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (typeof idleQuietUnregisterDeactivate === 'function') idleQuietUnregisterDeactivate(onQuietDeactivate); // EGDESK_IDLE_QUIET_POLLING (default on)
     }, { once: true });
     void refresh();
     return gadget;
@@ -16351,7 +16351,7 @@
         if (typeof syncBoardSwitcherCalmActive === 'function') syncBoardSwitcherCalmActive(); // EGDESK_BOARD_SWITCHER_CALM (default off)
         if (typeof syncAccentRoleDisciplineActive === 'function') syncAccentRoleDisciplineActive(); // EGDESK_ACCENT_ROLE_DISCIPLINE (default off)
         if (typeof syncZoomRailCardClearanceActive === 'function') syncZoomRailCardClearanceActive(); // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off)
-        if (typeof syncPerfZoomCompositeActive === 'function') syncPerfZoomCompositeActive(); // EGDESK_PERF_ZOOM_COMPOSITE (default off)
+        if (typeof syncPerfZoomCompositeActive === 'function') syncPerfZoomCompositeActive(); // EGDESK_PERF_ZOOM_COMPOSITE (default on)
       }
     } catch {}
     return {};
@@ -26999,7 +26999,7 @@
     return false;
   }
   // EGD-DESIGN-V9-CAMERABATCH-JS-END
-  // EGD-DESIGN-V9-PERFZOOMCOMPOSITE-JS-BEGIN (flag EGDESK_PERF_ZOOM_COMPOSITE, capability perfZoomComposite, default off):
+  // EGD-DESIGN-V9-PERFZOOMCOMPOSITE-JS-BEGIN (flag EGDESK_PERF_ZOOM_COMPOSITE, capability perfZoomComposite, default on):
   // While the camera glides (zoom or pan), every frame used to write 4 CSS variables on #egd-canvas-viewport, which restyled all
   // cards, re-targeted every card box-shadow transition and resampled the full-window desk background. With the flag on, the
   // viewport carries the class egd-camera-moving during the glide (the stylesheet then freezes the shadow and border transitions),
@@ -27460,7 +27460,7 @@
     scheduleHudRouting();
   }
   // EGD-DESIGN-V9-PERFBOARDSCALEP1-JS-END
-  // EGD-DESIGN-V9-IDLEQUIET-JS-BEGIN (w-perf-a, flag EGDESK_IDLE_QUIET_POLLING / pref egdesk.perf.slowResourcePoll, capability idleQuietPolling, default off):
+  // EGD-DESIGN-V9-IDLEQUIET-JS-BEGIN (w-perf-a, flag EGDESK_IDLE_QUIET_POLLING / pref egdesk.perf.slowResourcePoll, capability idleQuietPolling, default on):
   // Reduces idle wakeups by slowing/pausing resource polling, skipping closed #egd-resource-detail DOM updates,
   // filtering roving MutationObserver rAF triggers, and applying exponential backoff + dormant sleep to EventSource(39217).
   // Note: existing L38 pref egdesk.perf.slowResourcePoll="on" shares this quiet-polling bundle (no duplicate pref).
@@ -31008,108 +31008,108 @@
     let source = null;
     let retryTimer = null;
     let lastLatency = null;
-    let consecutiveFailures = 0; // EGDESK_IDLE_QUIET_POLLING (default off)
-    let dormant = false; // EGDESK_IDLE_QUIET_POLLING (default off)
-    let lastAttemptAt = -Infinity; // EGDESK_IDLE_QUIET_POLLING (default off)
-    let wakeBound = false; // EGDESK_IDLE_QUIET_POLLING (default off)
-    let disposed = false; // EGDESK_IDLE_QUIET_POLLING (default off)
-    let unloadBound = false; // EGDESK_IDLE_QUIET_POLLING (default off)
+    let consecutiveFailures = 0; // EGDESK_IDLE_QUIET_POLLING (default on)
+    let dormant = false; // EGDESK_IDLE_QUIET_POLLING (default on)
+    let lastAttemptAt = -Infinity; // EGDESK_IDLE_QUIET_POLLING (default on)
+    let wakeBound = false; // EGDESK_IDLE_QUIET_POLLING (default on)
+    let disposed = false; // EGDESK_IDLE_QUIET_POLLING (default on)
+    let unloadBound = false; // EGDESK_IDLE_QUIET_POLLING (default on)
 
     const updateStatus = (text, mode = 'off') => {
       if (!status) return;
-      if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn() && status.textContent === text && status.dataset.mode === mode) return; // EGDESK_IDLE_QUIET_POLLING (default off)
+      if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn() && status.textContent === text && status.dataset.mode === mode) return; // EGDESK_IDLE_QUIET_POLLING (default on)
       status.textContent = text;
       status.dataset.mode = mode;
     };
 
-    const unbindWakeListeners = () => { // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (!wakeBound) return; // EGDESK_IDLE_QUIET_POLLING (default off)
-      wakeBound = false; // EGDESK_IDLE_QUIET_POLLING (default off)
-      window.removeEventListener('focus', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default off)
-      window.removeEventListener('occlusionstatechange', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default off)
-      document.removeEventListener('visibilitychange', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default off)
-      document.removeEventListener('pointerdown', onWakeRetry, true); // EGDESK_IDLE_QUIET_POLLING (default off)
-      document.removeEventListener('keydown', onWakeRetry, true); // EGDESK_IDLE_QUIET_POLLING (default off)
-    }; // EGDESK_IDLE_QUIET_POLLING (default off)
+    const unbindWakeListeners = () => { // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (!wakeBound) return; // EGDESK_IDLE_QUIET_POLLING (default on)
+      wakeBound = false; // EGDESK_IDLE_QUIET_POLLING (default on)
+      window.removeEventListener('focus', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default on)
+      window.removeEventListener('occlusionstatechange', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default on)
+      document.removeEventListener('visibilitychange', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default on)
+      document.removeEventListener('pointerdown', onWakeRetry, true); // EGDESK_IDLE_QUIET_POLLING (default on)
+      document.removeEventListener('keydown', onWakeRetry, true); // EGDESK_IDLE_QUIET_POLLING (default on)
+    }; // EGDESK_IDLE_QUIET_POLLING (default on)
 
-    const onUnloadQuiet = () => { // EGDESK_IDLE_QUIET_POLLING (default off)
-      disposed = true; // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (retryTimer) { window.clearTimeout(retryTimer); retryTimer = null; } // EGDESK_IDLE_QUIET_POLLING (default off)
-      try { source?.close(); } catch {} // EGDESK_IDLE_QUIET_POLLING (default off)
-      source = null; // EGDESK_IDLE_QUIET_POLLING (default off)
-      unbindWakeListeners(); // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (typeof idleQuietUnregisterActivate === 'function') idleQuietUnregisterActivate(bindUnloadQuiet); // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (typeof idleQuietUnregisterDeactivate === 'function') idleQuietUnregisterDeactivate(onQuietDeactivate); // EGDESK_IDLE_QUIET_POLLING (default off)
-    }; // EGDESK_IDLE_QUIET_POLLING (default off)
+    const onUnloadQuiet = () => { // EGDESK_IDLE_QUIET_POLLING (default on)
+      disposed = true; // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (retryTimer) { window.clearTimeout(retryTimer); retryTimer = null; } // EGDESK_IDLE_QUIET_POLLING (default on)
+      try { source?.close(); } catch {} // EGDESK_IDLE_QUIET_POLLING (default on)
+      source = null; // EGDESK_IDLE_QUIET_POLLING (default on)
+      unbindWakeListeners(); // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (typeof idleQuietUnregisterActivate === 'function') idleQuietUnregisterActivate(bindUnloadQuiet); // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (typeof idleQuietUnregisterDeactivate === 'function') idleQuietUnregisterDeactivate(onQuietDeactivate); // EGDESK_IDLE_QUIET_POLLING (default on)
+    }; // EGDESK_IDLE_QUIET_POLLING (default on)
 
-    const bindUnloadQuiet = () => { // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (unloadBound || disposed) return; // EGDESK_IDLE_QUIET_POLLING (default off)
-      unloadBound = true; // EGDESK_IDLE_QUIET_POLLING (default off)
-      window.addEventListener('unload', onUnloadQuiet, { once: true }); // EGDESK_IDLE_QUIET_POLLING (default off)
-    }; // EGDESK_IDLE_QUIET_POLLING (default off)
+    const bindUnloadQuiet = () => { // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (unloadBound || disposed) return; // EGDESK_IDLE_QUIET_POLLING (default on)
+      unloadBound = true; // EGDESK_IDLE_QUIET_POLLING (default on)
+      window.addEventListener('unload', onUnloadQuiet, { once: true }); // EGDESK_IDLE_QUIET_POLLING (default on)
+    }; // EGDESK_IDLE_QUIET_POLLING (default on)
 
-    const onWakeRetry = () => { // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (disposed || !dormant || source || retryTimer) return; // EGDESK_IDLE_QUIET_POLLING (default off)
-      const quietOn = typeof idleQuietPollingOn === 'function' && idleQuietPollingOn(); // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (quietOn && (typeof idleQuietCanWakeRetry !== 'function' || !idleQuietCanWakeRetry(dormant, lastAttemptAt))) return; // EGDESK_IDLE_QUIET_POLLING (default off)
-      dormant = false; // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (!quietOn) consecutiveFailures = 0; // EGDESK_IDLE_QUIET_POLLING (default off)
-      lastAttemptAt = Date.now(); // EGDESK_IDLE_QUIET_POLLING (default off)
-      unbindWakeListeners(); // EGDESK_IDLE_QUIET_POLLING (default off)
-      connect(); // EGDESK_IDLE_QUIET_POLLING (default off)
-    }; // EGDESK_IDLE_QUIET_POLLING (default off)
+    const onWakeRetry = () => { // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (disposed || !dormant || source || retryTimer) return; // EGDESK_IDLE_QUIET_POLLING (default on)
+      const quietOn = typeof idleQuietPollingOn === 'function' && idleQuietPollingOn(); // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (quietOn && (typeof idleQuietCanWakeRetry !== 'function' || !idleQuietCanWakeRetry(dormant, lastAttemptAt))) return; // EGDESK_IDLE_QUIET_POLLING (default on)
+      dormant = false; // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (!quietOn) consecutiveFailures = 0; // EGDESK_IDLE_QUIET_POLLING (default on)
+      lastAttemptAt = Date.now(); // EGDESK_IDLE_QUIET_POLLING (default on)
+      unbindWakeListeners(); // EGDESK_IDLE_QUIET_POLLING (default on)
+      connect(); // EGDESK_IDLE_QUIET_POLLING (default on)
+    }; // EGDESK_IDLE_QUIET_POLLING (default on)
 
-    const onQuietDeactivate = () => { // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (disposed) return; // EGDESK_IDLE_QUIET_POLLING (default off)
-      consecutiveFailures = 0; // EGDESK_IDLE_QUIET_POLLING (default off)
-      unbindWakeListeners(); // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (unloadBound) { unloadBound = false; window.removeEventListener('unload', onUnloadQuiet); } // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (dormant && !source && !retryTimer) { // EGDESK_IDLE_QUIET_POLLING (default off)
-        dormant = false; // EGDESK_IDLE_QUIET_POLLING (default off)
-        lastAttemptAt = Date.now(); // EGDESK_IDLE_QUIET_POLLING (default off)
-        connect(); // EGDESK_IDLE_QUIET_POLLING (default off)
-      } else { // EGDESK_IDLE_QUIET_POLLING (default off)
-        dormant = false; // EGDESK_IDLE_QUIET_POLLING (default off)
-        if (!source && retryTimer) { window.clearTimeout(retryTimer); retryTimer = null; scheduleReconnect(); } // EGDESK_IDLE_QUIET_POLLING (default off)
-      } // EGDESK_IDLE_QUIET_POLLING (default off)
-    }; // EGDESK_IDLE_QUIET_POLLING (default off)
+    const onQuietDeactivate = () => { // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (disposed) return; // EGDESK_IDLE_QUIET_POLLING (default on)
+      consecutiveFailures = 0; // EGDESK_IDLE_QUIET_POLLING (default on)
+      unbindWakeListeners(); // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (unloadBound) { unloadBound = false; window.removeEventListener('unload', onUnloadQuiet); } // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (dormant && !source && !retryTimer) { // EGDESK_IDLE_QUIET_POLLING (default on)
+        dormant = false; // EGDESK_IDLE_QUIET_POLLING (default on)
+        lastAttemptAt = Date.now(); // EGDESK_IDLE_QUIET_POLLING (default on)
+        connect(); // EGDESK_IDLE_QUIET_POLLING (default on)
+      } else { // EGDESK_IDLE_QUIET_POLLING (default on)
+        dormant = false; // EGDESK_IDLE_QUIET_POLLING (default on)
+        if (!source && retryTimer) { window.clearTimeout(retryTimer); retryTimer = null; scheduleReconnect(); } // EGDESK_IDLE_QUIET_POLLING (default on)
+      } // EGDESK_IDLE_QUIET_POLLING (default on)
+    }; // EGDESK_IDLE_QUIET_POLLING (default on)
 
-    const bindWakeListeners = () => { // EGDESK_IDLE_QUIET_POLLING (default off)
-      if (wakeBound || disposed) return; // EGDESK_IDLE_QUIET_POLLING (default off)
-      wakeBound = true; // EGDESK_IDLE_QUIET_POLLING (default off)
-      window.addEventListener('focus', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default off)
-      window.addEventListener('occlusionstatechange', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default off)
-      document.addEventListener('visibilitychange', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default off)
-      document.addEventListener('pointerdown', onWakeRetry, true); // EGDESK_IDLE_QUIET_POLLING (default off)
-      document.addEventListener('keydown', onWakeRetry, true); // EGDESK_IDLE_QUIET_POLLING (default off)
-      bindUnloadQuiet(); // EGDESK_IDLE_QUIET_POLLING (default off)
-    }; // EGDESK_IDLE_QUIET_POLLING (default off)
+    const bindWakeListeners = () => { // EGDESK_IDLE_QUIET_POLLING (default on)
+      if (wakeBound || disposed) return; // EGDESK_IDLE_QUIET_POLLING (default on)
+      wakeBound = true; // EGDESK_IDLE_QUIET_POLLING (default on)
+      window.addEventListener('focus', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default on)
+      window.addEventListener('occlusionstatechange', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default on)
+      document.addEventListener('visibilitychange', onWakeRetry); // EGDESK_IDLE_QUIET_POLLING (default on)
+      document.addEventListener('pointerdown', onWakeRetry, true); // EGDESK_IDLE_QUIET_POLLING (default on)
+      document.addEventListener('keydown', onWakeRetry, true); // EGDESK_IDLE_QUIET_POLLING (default on)
+      bindUnloadQuiet(); // EGDESK_IDLE_QUIET_POLLING (default on)
+    }; // EGDESK_IDLE_QUIET_POLLING (default on)
 
-    if (typeof idleQuietRegisterActivate === 'function') idleQuietRegisterActivate(bindUnloadQuiet); // EGDESK_IDLE_QUIET_POLLING (default off)
-    if (typeof idleQuietRegisterDeactivate === 'function') idleQuietRegisterDeactivate(onQuietDeactivate); // EGDESK_IDLE_QUIET_POLLING (default off)
-    if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) bindUnloadQuiet(); // EGDESK_IDLE_QUIET_POLLING (default off)
+    if (typeof idleQuietRegisterActivate === 'function') idleQuietRegisterActivate(bindUnloadQuiet); // EGDESK_IDLE_QUIET_POLLING (default on)
+    if (typeof idleQuietRegisterDeactivate === 'function') idleQuietRegisterDeactivate(onQuietDeactivate); // EGDESK_IDLE_QUIET_POLLING (default on)
+    if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) bindUnloadQuiet(); // EGDESK_IDLE_QUIET_POLLING (default on)
 
     const scheduleReconnect = () => {
       if (retryTimer) return;
-      if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) { // EGDESK_IDLE_QUIET_POLLING (default off)
-        if (disposed) return; // EGDESK_IDLE_QUIET_POLLING (default off)
-        bindUnloadQuiet(); // EGDESK_IDLE_QUIET_POLLING (default off)
-        consecutiveFailures += 1; // EGDESK_IDLE_QUIET_POLLING (default off)
-        const step = idleQuietReconnectStep(consecutiveFailures); // EGDESK_IDLE_QUIET_POLLING (default off)
-        if (step.dormant || step.delayMs == null) { // EGDESK_IDLE_QUIET_POLLING (default off)
-          dormant = true; // EGDESK_IDLE_QUIET_POLLING (default off)
-          lastAttemptAt = step.reason === 'occluded' ? -Infinity : Date.now(); // EGDESK_IDLE_QUIET_POLLING (default off)
-          updateStatus(IDLE_QUIET_COPY.helperDormantStatus, 'off'); // EGDESK_IDLE_QUIET_POLLING (default off)
-          bindWakeListeners(); // EGDESK_IDLE_QUIET_POLLING (default off)
-          return; // EGDESK_IDLE_QUIET_POLLING (default off)
-        } // EGDESK_IDLE_QUIET_POLLING (default off)
-        updateStatus('입력 보조: 재연결 중', 'off'); // EGDESK_IDLE_QUIET_POLLING (default off)
-        retryTimer = window.setTimeout(() => { // EGDESK_IDLE_QUIET_POLLING (default off)
-          retryTimer = null; // EGDESK_IDLE_QUIET_POLLING (default off)
-          if (!disposed) connect(); // EGDESK_IDLE_QUIET_POLLING (default off)
-        }, step.delayMs); // EGDESK_IDLE_QUIET_POLLING (default off)
-        return; // EGDESK_IDLE_QUIET_POLLING (default off)
-      } // EGDESK_IDLE_QUIET_POLLING (default off)
+      if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) { // EGDESK_IDLE_QUIET_POLLING (default on)
+        if (disposed) return; // EGDESK_IDLE_QUIET_POLLING (default on)
+        bindUnloadQuiet(); // EGDESK_IDLE_QUIET_POLLING (default on)
+        consecutiveFailures += 1; // EGDESK_IDLE_QUIET_POLLING (default on)
+        const step = idleQuietReconnectStep(consecutiveFailures); // EGDESK_IDLE_QUIET_POLLING (default on)
+        if (step.dormant || step.delayMs == null) { // EGDESK_IDLE_QUIET_POLLING (default on)
+          dormant = true; // EGDESK_IDLE_QUIET_POLLING (default on)
+          lastAttemptAt = step.reason === 'occluded' ? -Infinity : Date.now(); // EGDESK_IDLE_QUIET_POLLING (default on)
+          updateStatus(IDLE_QUIET_COPY.helperDormantStatus, 'off'); // EGDESK_IDLE_QUIET_POLLING (default on)
+          bindWakeListeners(); // EGDESK_IDLE_QUIET_POLLING (default on)
+          return; // EGDESK_IDLE_QUIET_POLLING (default on)
+        } // EGDESK_IDLE_QUIET_POLLING (default on)
+        updateStatus('입력 보조: 재연결 중', 'off'); // EGDESK_IDLE_QUIET_POLLING (default on)
+        retryTimer = window.setTimeout(() => { // EGDESK_IDLE_QUIET_POLLING (default on)
+          retryTimer = null; // EGDESK_IDLE_QUIET_POLLING (default on)
+          if (!disposed) connect(); // EGDESK_IDLE_QUIET_POLLING (default on)
+        }, step.delayMs); // EGDESK_IDLE_QUIET_POLLING (default on)
+        return; // EGDESK_IDLE_QUIET_POLLING (default on)
+      } // EGDESK_IDLE_QUIET_POLLING (default on)
       updateStatus('입력 보조: 재연결 중', 'off');
       retryTimer = window.setTimeout(() => {
         retryTimer = null;
@@ -31118,7 +31118,7 @@
     };
 
     const connect = () => {
-      if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn() && (disposed || source)) return; // EGDESK_IDLE_QUIET_POLLING (default off)
+      if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn() && (disposed || source)) return; // EGDESK_IDLE_QUIET_POLLING (default on)
       try {
         source = new EventSource('http://127.0.0.1:39217/events');
       } catch (error) {
@@ -31128,7 +31128,7 @@
       }
 
       source.addEventListener('ready', () => {
-        if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) { consecutiveFailures = 0; dormant = false; unbindWakeListeners(); } // EGDESK_IDLE_QUIET_POLLING (default off)
+        if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) { consecutiveFailures = 0; dormant = false; unbindWakeListeners(); } // EGDESK_IDLE_QUIET_POLLING (default on)
         updateStatus(lastLatency == null ? '입력 보조: 켜짐' : `입력 보조: ${lastLatency}ms`, 'on');
       });
 
@@ -32835,9 +32835,9 @@
           ...(typeof bridgeZoomRailCardClearanceField === 'function' ? bridgeZoomRailCardClearanceField(bridgeState) : {}), // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off): no key
           ...(typeof bridgeMembrainFactSplitField === 'function' ? bridgeMembrainFactSplitField(bridgeState) : {}), // EGDESK_MEMBRAIN_FACT_SPLIT (default off): no key
           ...(typeof bridgeCameraBatchField === 'function' ? bridgeCameraBatchField(bridgeState) : {}), // EGDESK_PERF_CAMERA_BATCH
-          ...(typeof bridgePerfZoomCompositeField === 'function' ? bridgePerfZoomCompositeField(bridgeState) : {}), // EGDESK_PERF_ZOOM_COMPOSITE (default off): no key
+          ...(typeof bridgePerfZoomCompositeField === 'function' ? bridgePerfZoomCompositeField(bridgeState) : {}), // EGDESK_PERF_ZOOM_COMPOSITE (default on): no key
           ...(typeof bridgePerfBoardScaleField === 'function' ? bridgePerfBoardScaleField(bridgeState) : {}), // EGDESK_PERF_BOARD_SCALE (default off): no key
-          ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default off): no key
+          ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default on): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -35435,9 +35435,9 @@
           ...(typeof bridgeZoomRailCardClearanceField === 'function' ? bridgeZoomRailCardClearanceField(bridgeState) : {}), // EGDESK_ZOOM_RAIL_CARD_CLEARANCE (default off): no key
           ...(typeof bridgeMembrainFactSplitField === 'function' ? bridgeMembrainFactSplitField(bridgeState) : {}), // EGDESK_MEMBRAIN_FACT_SPLIT (default off): no key
           ...(typeof bridgeCameraBatchField === 'function' ? bridgeCameraBatchField(bridgeState) : {}), // EGDESK_PERF_CAMERA_BATCH
-          ...(typeof bridgePerfZoomCompositeField === 'function' ? bridgePerfZoomCompositeField(bridgeState) : {}), // EGDESK_PERF_ZOOM_COMPOSITE (default off): no key
+          ...(typeof bridgePerfZoomCompositeField === 'function' ? bridgePerfZoomCompositeField(bridgeState) : {}), // EGDESK_PERF_ZOOM_COMPOSITE (default on): no key
           ...(typeof bridgePerfBoardScaleField === 'function' ? bridgePerfBoardScaleField(bridgeState) : {}), // EGDESK_PERF_BOARD_SCALE (default off): no key
-          ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default off): no key
+          ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default on): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -47139,7 +47139,7 @@
       syncReturnButton();
       scheduleEdgeDots();
       syncCardFullscreenLayout();
-      if (!(typeof perfZoomCompositeCameraVars === 'function' && perfZoomCompositeCameraVars(viewport, state))) { // EGDESK_PERF_ZOOM_COMPOSITE (default off): a glide frame may skip or step these 4 writes; the 4 lines stay at the base indent on purpose
+      if (!(typeof perfZoomCompositeCameraVars === 'function' && perfZoomCompositeCameraVars(viewport, state))) { // EGDESK_PERF_ZOOM_COMPOSITE (default on): a glide frame may skip or step these 4 writes; the 4 lines stay at the base indent on purpose
       viewport.style.setProperty('--egd-camera-pan-x', state.pan.x + 'px');
       viewport.style.setProperty('--egd-camera-pan-y', state.pan.y + 'px');
       viewport.style.setProperty('--egd-camera-zoom', String(state.zoom));
@@ -47200,7 +47200,7 @@
         }
       } // CAMERA_BATCH_END
       // EGDESK_PERF_CAMERA_BATCH: shared pre-apply hook point, after layout reads.
-      if (typeof perfZoomCompositeFrame === 'function') perfZoomCompositeFrame(viewport, settled); // EGDESK_PERF_ZOOM_COMPOSITE (default off)
+      if (typeof perfZoomCompositeFrame === 'function') perfZoomCompositeFrame(viewport, settled); // EGDESK_PERF_ZOOM_COMPOSITE (default on)
       apply();
       } finally { if (typeof cameraBatchInsideTick !== 'undefined' && cameraBatchInsideTick) cameraBatchInsideTick = false; } // EGDESK_PERF_CAMERA_BATCH
       if (!settled) frame = window.requestAnimationFrame(animateToTargets);
@@ -50259,7 +50259,7 @@
       let queued = 0;
       const observer = new MutationObserver((records) => {
         if (queued) return;
-        if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn() && !idleQuietRovingMutationRelevant(records, ARROW_ROW_ITEMS)) return; // EGDESK_IDLE_QUIET_POLLING (default off)
+        if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn() && !idleQuietRovingMutationRelevant(records, ARROW_ROW_ITEMS)) return; // EGDESK_IDLE_QUIET_POLLING (default on)
         queued = requestAnimationFrame(() => { queued = 0; syncRovingGroupsWithin(bar); });
       });
       observer.observe(bar, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'disabled'] });

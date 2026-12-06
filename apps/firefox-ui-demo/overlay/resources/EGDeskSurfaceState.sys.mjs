@@ -3186,7 +3186,7 @@ export function computeZoomRailCardClearanceState({
 }
 // EGDESK_ZOOM_RAIL_CARD_CLEARANCE-END
 
-// EGDESK_IDLE_QUIET_POLLING-BEGIN (default off): pure scheduling, backoff, and
+// EGDESK_IDLE_QUIET_POLLING-BEGIN (default on): pure scheduling, backoff, and
 // MutationObserver relevance rules for w-perf-a idle quiet polling.
 export const IDLE_QUIET_POLLING_FLAG = 'EGDESK_IDLE_QUIET_POLLING';
 export const IDLE_QUIET_COPY = Object.freeze({

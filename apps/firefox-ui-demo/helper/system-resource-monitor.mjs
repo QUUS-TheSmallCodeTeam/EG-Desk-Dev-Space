@@ -265,7 +265,7 @@ const DEFAULT_DISK_IO_READERS = { darwin: readMacDiskCounters, linux: readLinuxD
 // PC ('host', shown as 전체 자원). There is no EG-Desk-only section yet; app
 // values (Firefox and helper processes) wait for the owner's scope decision.
 
-// EGDESK_IDLE_QUIET_POLLING-BEGIN (default off): bridge-side coalescing and external counter subprocess throttling.
+// EGDESK_IDLE_QUIET_POLLING-BEGIN (default on): bridge-side coalescing and external counter subprocess throttling.
 const IDLE_MIN_INTERVAL_MS = 2_500
 const IDLE_COUNTER_INTERVAL_MS = 10_000
 const DETAIL_COUNTER_INTERVAL_MS = 2_000
@@ -285,11 +285,11 @@ export function createSystemResourceMonitor({
   minIntervalMs = SAMPLE_INTERVAL_MS,
   maxCounterGapMs = MAX_COUNTER_GAP_MS,
   diskTimeoutMs = DISK_TIMEOUT_MS,
-  idleQuietPolling = false, // EGDESK_IDLE_QUIET_POLLING (default off)
-  idleMinIntervalMs = IDLE_MIN_INTERVAL_MS, // EGDESK_IDLE_QUIET_POLLING (default off)
-  idleCounterIntervalMs = IDLE_COUNTER_INTERVAL_MS, // EGDESK_IDLE_QUIET_POLLING (default off)
-  detailCounterIntervalMs = DETAIL_COUNTER_INTERVAL_MS, // EGDESK_IDLE_QUIET_POLLING (default off)
-  hasActiveClients = null, // EGDESK_IDLE_QUIET_POLLING (default off)
+  idleQuietPolling = false, // EGDESK_IDLE_QUIET_POLLING (default on)
+  idleMinIntervalMs = IDLE_MIN_INTERVAL_MS, // EGDESK_IDLE_QUIET_POLLING (default on)
+  idleCounterIntervalMs = IDLE_COUNTER_INTERVAL_MS, // EGDESK_IDLE_QUIET_POLLING (default on)
+  detailCounterIntervalMs = DETAIL_COUNTER_INTERVAL_MS, // EGDESK_IDLE_QUIET_POLLING (default on)
+  hasActiveClients = null, // EGDESK_IDLE_QUIET_POLLING (default on)
 } = {}) {
   if (typeof profilePath !== 'string' || !profilePath) throw new TypeError('profilePath is required')
   if (!Number.isSafeInteger(diskTimeoutMs) || diskTimeoutMs < 1 || diskTimeoutMs > 10_000) throw new TypeError('diskTimeoutMs must be between 1 and 10000')
@@ -298,7 +298,7 @@ export function createSystemResourceMonitor({
   let cpuReading = null
   let cached = null, cachedAt = -Infinity, inFlight = null, closed = false
   let cachedDisk = null, cachedDiskAt = -Infinity
-  let cachedNetwork = null, cachedDiskIo = null, cachedCountersAt = -Infinity, cachedDetailOpen = false, inFlightDetailOpen = false // EGDESK_IDLE_QUIET_POLLING (default off)
+  let cachedNetwork = null, cachedDiskIo = null, cachedCountersAt = -Infinity, cachedDetailOpen = false, inFlightDetailOpen = false // EGDESK_IDLE_QUIET_POLLING (default on)
   let pendingDiskReads = 0
   const abort = new AbortController()
   const countersSupported = platform === 'darwin' || platform === 'linux' || platform === 'win32'
@@ -396,7 +396,7 @@ export function createSystemResourceMonitor({
     try { memory = memorySnapshot(readTotalMemory(), readFreeMemory()) } catch {}
 
     const diskPromise = sampleDisk()
-    // EGDESK_IDLE_QUIET_POLLING-BEGIN (default off): throttle external counter subprocess forks (netstat/ioreg) while idle or without active clients.
+    // EGDESK_IDLE_QUIET_POLLING-BEGIN (default on): throttle external counter subprocess forks (netstat/ioreg) while idle or without active clients.
     const quietMode = idleQuietPolling === true
     let reuseCounters = false
     if (quietMode && countersSupported) {
@@ -487,7 +487,7 @@ export function createSystemResourceMonitor({
       } catch { previousDiskIo = null }
     }
 
-    if (idleQuietPolling === true && countersSupported) { cachedNetwork = network; cachedDiskIo = diskIo; cachedCountersAt = networkReading?.at ?? diskIoReading?.at ?? monotonicNow() } // EGDESK_IDLE_QUIET_POLLING (default off)
+    if (idleQuietPolling === true && countersSupported) { cachedNetwork = network; cachedDiskIo = diskIo; cachedCountersAt = networkReading?.at ?? diskIoReading?.at ?? monotonicNow() } // EGDESK_IDLE_QUIET_POLLING (default on)
     return { version: 1, sampledAt: new Date(now()).toISOString(), host: 'local-computer', scope: 'host', cpu, memory, disk, diskIo, network }
   }
 
@@ -495,7 +495,7 @@ export function createSystemResourceMonitor({
     sampleCpu,
     sample(options = null) {
       if (closed) return Promise.reject(new Error('System resource monitor is closed'))
-      // EGDESK_IDLE_QUIET_POLLING-BEGIN (default off): return cached sample when occluded/no active clients, coalesce idle polls, and bypass stale/warming cache on detailOpen.
+      // EGDESK_IDLE_QUIET_POLLING-BEGIN (default on): return cached sample when occluded/no active clients, coalesce idle polls, and bypass stale/warming cache on detailOpen.
       if (idleQuietPolling === true) {
         const runQuietSample = () => {
           if (closed) return Promise.reject(new Error('System resource monitor is closed'))
@@ -541,7 +541,7 @@ export function createSystemResourceMonitor({
       abort.abort()
       cached = null
       cachedDisk = null
-      cachedNetwork = null; cachedDiskIo = null; cachedCountersAt = -Infinity; cachedDetailOpen = false; inFlightDetailOpen = false // EGDESK_IDLE_QUIET_POLLING (default off)
+      cachedNetwork = null; cachedDiskIo = null; cachedCountersAt = -Infinity; cachedDetailOpen = false; inFlightDetailOpen = false // EGDESK_IDLE_QUIET_POLLING (default on)
       cpuReading = null
       previousCpu = null
       previousNetwork = null

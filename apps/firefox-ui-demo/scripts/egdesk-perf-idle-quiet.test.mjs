@@ -1,4 +1,4 @@
-// w-perf-a (EGDESK_IDLE_QUIET_POLLING / egdesk.perf.slowResourcePoll, default off):
+// w-perf-a (EGDESK_IDLE_QUIET_POLLING (default on) / egdesk.perf.slowResourcePoll (default off)):
 // Unit tests, bridge resource monitor subprocess throttling, surface runtime integration
 // (closed popup 0 DOM mutations, same-value 0 DOM rewrites, occluded pause, popup-open
 // immediate refresh, roving MutationObserver rAF filtering, EventSource(39217) exponential
@@ -814,7 +814,7 @@ test('static invariants: BRIDGE_COMPOSITION, bridge capability, single slowResou
   assert.equal(BRIDGE_COMPOSITION.notReproduced.flags.filter(f => f === 'EGDESK_IDLE_QUIET_POLLING').length, 1);
 
   const bridgeSrc = readApp('helper/codex-bridge-server.mjs');
-  assert.match(bridgeSrc, /\.\.\.\(process\.env\.EGDESK_IDLE_QUIET_POLLING === 'on' \? \{ idleQuietPolling: true \} : \{\}\),/);
+  assert.match(bridgeSrc, /\.\.\.\(isDefaultOnFlag\(process\.env\.EGDESK_IDLE_QUIET_POLLING\) \? \{ idleQuietPolling: true \} : \{\}\),/);
 
   const surfaceJs = readApp('overlay/JS/eg-desk-surface.uc.js');
   assert.equal(surfaceJs.split("readSurfacePref('egdesk.perf.slowResourcePoll') === 'on'").length - 1, 1);

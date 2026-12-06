@@ -272,7 +272,7 @@ function ensureOntologyStore() {
 ensureOntologyStore()
 const systemResourceMonitor = createSystemResourceMonitor({
   profilePath: dataDir,
-  ...(process.env.EGDESK_IDLE_QUIET_POLLING === 'on' ? { idleQuietPolling: true, hasActiveClients: () => clients.size > 0 } : {}), // EGDESK_IDLE_QUIET_POLLING (default off)
+  ...(isDefaultOnFlag(process.env.EGDESK_IDLE_QUIET_POLLING) ? { idleQuietPolling: true, hasActiveClients: () => clients.size > 0 } : {}), // EGDESK_IDLE_QUIET_POLLING (default on)
 })
 const localCapacity = createLocalCapacity({ monitor: systemResourceMonitor })
 let chatStore = null
@@ -1621,7 +1621,7 @@ const bridgeServer = createServer(async (req, res) => {
     try {
       // The bridge's loopback/Origin/Fetch Metadata guard above is the local
       // caller boundary. Host metrics must work before any AI account login.
-      const idleQuietSampleOpts = process.env.EGDESK_IDLE_QUIET_POLLING === 'on' ? { detailOpen: url.searchParams.get('detail') === '1', occluded: url.searchParams.get('occluded') === '1' } : undefined // EGDESK_IDLE_QUIET_POLLING (default off)
+      const idleQuietSampleOpts = isDefaultOnFlag(process.env.EGDESK_IDLE_QUIET_POLLING) ? { detailOpen: url.searchParams.get('detail') === '1', occluded: url.searchParams.get('occluded') === '1' } : undefined // EGDESK_IDLE_QUIET_POLLING (default on)
       sendJson(res, 200, await systemResourceMonitor.sample(idleQuietSampleOpts))
     } catch (error) {
       sendJson(res, 503, { code: 'RESOURCE_MONITOR_UNAVAILABLE', error: 'System resource monitor unavailable' })
@@ -1797,12 +1797,12 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_ZOOM_RAIL_CARD_CLEARANCE === 'on' ? { zoomRailCardClearance: true } : {}),
         // Round w 10b (EGDESK_MEMBRAIN_FACT_SPLIT, default off): separates model-normalized displayFact from verbatim provenance quote in MemBrain/DREAM and W2 memory card.
         ...(process.env.EGDESK_MEMBRAIN_FACT_SPLIT === 'on' ? { membrainFactSplit: true } : {}),
-        // Round w-perf-e (EGDESK_PERF_ZOOM_COMPOSITE, default off): while the camera glides, card and tile shadow transitions stand still and the camera CSS variables are stepped or throttled; the settled look is unchanged (screen only).
-        ...(process.env.EGDESK_PERF_ZOOM_COMPOSITE === 'on' ? { perfZoomComposite: true } : {}),
-        // Idle quiet polling (EGDESK_IDLE_QUIET_POLLING, default off): reduces idle resource polling and external netstat/ioreg forks, skips closed resource detail popup DOM updates, filters roving MutationObserver rAF triggers, and adds exponential backoff with dormant sleep to EventSource(39217).
-        ...(process.env.EGDESK_PERF_DRAWER_REUSE === 'on' ? { perfDrawerReuse: true } : {}),
-        ...(process.env.EGDESK_PERF_CAMERA_BATCH === 'on' ? { perfCameraBatch: true } : {}),
-        ...(process.env.EGDESK_IDLE_QUIET_POLLING === 'on' ? { idleQuietPolling: true } : {}),
+        // Round w-perf-e (EGDESK_PERF_ZOOM_COMPOSITE, default on): while the camera glides, card and tile shadow transitions stand still and the camera CSS variables are stepped or throttled; the settled look is unchanged (screen only).
+        ...(isDefaultOnFlag(process.env.EGDESK_PERF_ZOOM_COMPOSITE) ? { perfZoomComposite: true } : {}),
+        // Idle quiet polling (EGDESK_IDLE_QUIET_POLLING, default on): reduces idle resource polling and external netstat/ioreg forks, skips closed resource detail popup DOM updates, filters roving MutationObserver rAF triggers, and adds exponential backoff with dormant sleep to EventSource(39217).
+        ...(isDefaultOnFlag(process.env.EGDESK_PERF_DRAWER_REUSE) ? { perfDrawerReuse: true } : {}),
+        ...(isDefaultOnFlag(process.env.EGDESK_PERF_CAMERA_BATCH) ? { perfCameraBatch: true } : {}),
+        ...(isDefaultOnFlag(process.env.EGDESK_IDLE_QUIET_POLLING) ? { idleQuietPolling: true } : {}),
         ...(process.env.EGDESK_DESK_AUTOSAVE_413_NOTICE === 'on' ? { deskAutosaveNotice: true } : {}),
         // Round w-E7b (EGDESK_PERF_BOARD_SCALE, default off): board-scale performance optimizations (indexed/batched syncPlaceGraph, 2D spatial grid nearestFreeCanvasSpot, and invalidation-key agenda store parse cache).
         ...(process.env.EGDESK_PERF_BOARD_SCALE === 'on' ? { perfBoardScale: true } : {}),

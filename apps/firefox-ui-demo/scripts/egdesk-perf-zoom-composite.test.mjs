@@ -1,4 +1,4 @@
-// Performance fix w-perf-e: per-frame cost of a camera glide, behind the default-off flag
+// Performance fix w-perf-e: per-frame cost of a camera glide, behind the default-on flag
 // EGDESK_PERF_ZOOM_COMPOSITE (capability perfZoomComposite).
 //
 // Compare all five CSS variable writes during camera movement and the exact settled values.
@@ -352,7 +352,7 @@ test('on: a new glide that starts before the release frame keeps the class on at
 test('static guards: BRIDGE_COMPOSITION, capability line, V9 scope, pinned first line, no copy, hygiene', () => {
   assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes(TAG));
   const bridgeSrc = readCurrent(BRIDGE_REL);
-  assert.match(bridgeSrc, /\.\.\.\(process\.env\.EGDESK_PERF_ZOOM_COMPOSITE === 'on' \? \{ perfZoomComposite: true \} : \{\}\),/);
+  assert.match(bridgeSrc, /\.\.\.\(isDefaultOnFlag\(process\.env\.EGDESK_PERF_ZOOM_COMPOSITE\) \? \{ perfZoomComposite: true \} : \{\}\),/);
   assert.deepEqual(scopeProblems(currentSurface).problems, []);
   const onCodex = currentSurface.indexOf('const onCodexChange = () => {');
   assert.ok(onCodex > 0);

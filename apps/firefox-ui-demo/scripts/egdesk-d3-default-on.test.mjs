@@ -3,7 +3,7 @@
 // and W15 (EGDESK_ZOOM_TILE_AND_RAIL_CRAFT) with explicit =off/0/false opt-out,
 // preservation of D1 (W1..W5) and D2 (W6, S11, S10 Stage-1) default-on flags,
 // and strict default-off preservation for W7, W8, W11/W17, W12, W13, W16, W18,
-// zoomRailCardClearance, perf/membrain flags, and S10 Stage-2 (RESUME, MCP, MCP_LIVE).
+// zoomRailCardClearance, remaining perf/membrain flags, and S10 Stage-2 (RESUME, MCP, MCP_LIVE).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -32,6 +32,10 @@ const D3_CAP_DEFAULT_ON_FLAGS = Object.freeze([
 ]);
 
 const PRIOR_DEFAULT_ON_CAPS = Object.freeze([
+  { wave: 'PERFE', flag: 'EGDESK_PERF_ZOOM_COMPOSITE', cap: 'perfZoomComposite' },
+  { wave: 'PERFF', flag: 'EGDESK_PERF_CAMERA_BATCH', cap: 'perfCameraBatch' },
+  { wave: 'PERFG', flag: 'EGDESK_PERF_DRAWER_REUSE', cap: 'perfDrawerReuse' },
+  { wave: 'PERFA', flag: 'EGDESK_IDLE_QUIET_POLLING', cap: 'idleQuietPolling' },
   { wave: 'W1', flag: 'EGDESK_DESK_REVEAL_TRANSITION', cap: 'deskRevealTransition' },
   { wave: 'W2', flag: 'EGDESK_ONTOLOGY_HUMAN_MAP', cap: 'ontologyHumanMap' },
   { wave: 'W3', flag: 'EGDESK_DESK_OBJECT_PHYSICS', cap: 'deskObjectPhysics' },
@@ -51,10 +55,6 @@ const MUST_STAY_DEFAULT_OFF_CAPS = Object.freeze([
   { wave: 'W18', flag: 'EGDESK_ACCENT_ROLE_DISCIPLINE', cap: 'accentRoleDiscipline' },
   { wave: 'W8B', flag: 'EGDESK_ZOOM_RAIL_CARD_CLEARANCE', cap: 'zoomRailCardClearance' },
   { wave: 'W10B', flag: 'EGDESK_MEMBRAIN_FACT_SPLIT', cap: 'membrainFactSplit' },
-  { wave: 'PERFE', flag: 'EGDESK_PERF_ZOOM_COMPOSITE', cap: 'perfZoomComposite' },
-  { wave: 'PERFF', flag: 'EGDESK_PERF_CAMERA_BATCH', cap: 'perfCameraBatch' },
-  { wave: 'PERFG', flag: 'EGDESK_PERF_DRAWER_REUSE', cap: 'perfDrawerReuse' },
-  { wave: 'PERFA', flag: 'EGDESK_IDLE_QUIET_POLLING', cap: 'idleQuietPolling' },
   { wave: 'E7A', flag: 'EGDESK_DESK_AUTOSAVE_413_NOTICE', cap: 'deskAutosaveNotice' },
   { wave: 'E7B', flag: 'EGDESK_PERF_BOARD_SCALE', cap: 'perfBoardScale' },
   { wave: 'E5B', flag: 'EGDESK_PERF_ASYNC_STARTUP_PROBE', cap: 'perfAsyncStartupProbe' },
@@ -109,7 +109,7 @@ test('D3: W9, W10, W14, W15 default ON and opt out cleanly with =off/0/false whi
   assert.equal(isAntigravityEngineEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'false' }), false);
 });
 
-test('D3 boundary: W7, W8, W11/W17, W12, W13, W16, W18, zoomRailCardClearance, perf/membrain flags, and S10 Stage-2 strictly remain default-off', () => {
+test('D3 boundary: W7, W8, W11/W17, W12, W13, W16, W18, zoomRailCardClearance, remaining perf/membrain flags, and S10 Stage-2 strictly remain default-off', () => {
   for (const { wave, flag, cap } of MUST_STAY_DEFAULT_OFF_CAPS) {
     assert.deepEqual(evalCapabilitySpread(flag, cap, {}), {}, `${wave} ${flag} must stay default-off`);
     assert.deepEqual(evalCapabilitySpread(flag, cap, { [flag]: '1' }), {}, `${wave} ${flag}=1 must stay off`);
