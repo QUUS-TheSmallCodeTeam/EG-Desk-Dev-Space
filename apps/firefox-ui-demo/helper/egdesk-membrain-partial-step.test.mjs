@@ -1,4 +1,5 @@
 // Round l 7th pass (L148, flag EGDESK_MEMBRAIN_PARTIAL_STEP): the 'partial' transition kind, no completion proposal for it, flag-off bytes, provider fallback kind, compare frame. Fake client only.
+import { createHash } from 'node:crypto'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -94,4 +95,102 @@ test('compare frame: P1..P3, ps combos, dry requests carry partial only with ps,
   const recs = (run.records ?? []).filter(r => r.task === 'transition')
   assert.ok(recs.length >= 6, 'records: ' + recs.length)
   assert.ok(recs.every(r => r.correct === true), JSON.stringify(recs.filter(r => r.correct !== true).map(r => [r.scenario, r.provider, r.outcome, r.decision])))
+})
+
+const compound = '서버 메모리를 64GB로 늘렸어. 서버 랙만 먼저 들여놨어.'
+const compoundTurn = { conversationId: 'compound', runId: 'r1', answerId: 'a1' }
+const emptySeed = { schemaVersion: 1, nodes: [], edges: [], snapshots: [], occurrences: [], referenceEdges: [], nodeCount: 0, edgeCount: 0 }
+function compoundStore(t, seed) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'egdesk-partial-'))
+  const store = openOntologyStore({ dbPath: path.join(dir, 'test.sqlite') })
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }) })
+  store.importGraph(seed === 'existing' ? JSON.parse(fs.readFileSync(new URL('../overlay/resources/ontology/graph.json', import.meta.url), 'utf8')) : emptySeed)
+  if (seed === 'from empty') {
+    // A previously confirmed plan, not a business seed. The target and plan did not exist at import time.
+    const current = store.applySnapshotCreate({ mode: 'present', subject: { newConcept: { label: '회사 서버', body: '회사 서버' } }, body: '이전하기 전의 서버', provenance: { confirmationId: 'prior-present' } })
+    store.applySnapshotCreate({ mode: 'plan', subject: { existingId: current.subjectId }, components: [{ key: 'ram', relation: 'contains', kind: 'hardware', newConcept: { label: 'RAM', body: 'RAM' } }], body: '메모리 확장과 랙 이전 계획', provenance: { confirmationId: 'prior-plan' } })
+  }
+  return store
+}
+function compoundClient(kind, fact) {
+  const calls = []
+  let transitions = 0
+  return { calls, decide: async r => {
+    calls.push(r)
+    const answers = {}
+    for (const q of r.questions) {
+      if (q.name === 'plan') answers.plan = choice('회사 서버 · 미래')
+      else if (q.name === 'transition_kind') answers.transition_kind = ++transitions === 1 ? kind : choice('completed')
+      else if (q.name === 'membrain_fact_kind') answers[q.name] = fact
+      else if (q.name === 'membrain_fact_target') answers[q.name] = choice('RAM')
+      else answers[q.name] = choice(q.name === 'statement' ? 'present' : q.name === 'subject' ? '회사 서버' : q.choices[0].value)
+    }
+    return { answers, model: 'fake', usage: USAGE, latencyMs: 1 }
+  } }
+}
+function compoundMem(store, client, options = {}) {
+  return createMembrainOntology({ enabled: true, store, client, writeText: async () => '서버 이전을 완료했다.', partialStep: true, changeFact: true, factsEnabled: true, ...options })
+}
+async function applyCompound(m, p) {
+  const started = m.confirm({ proposalId: p.proposalId, turn: compoundTurn })
+  assert.equal(started.status, 'running')
+  for (let i = 0; i < 200 && m.job(started.jobId)?.status === 'running'; i++) await new Promise(r => setTimeout(r, 5))
+  const job = m.job(started.jobId)
+  assert.equal(job?.status, 'done', JSON.stringify(job)); return job.changeId
+}
+for (const seed of ['existing', 'from empty']) {
+  test(`compound ${seed}: partial plus changed writes one fact, not a transition`, async t => {
+    const store = compoundStore(t, seed), before = store.readGraph()
+    const client = compoundClient(choice('partial'), choice('changed')), m = compoundMem(store, client)
+    const p = await m.propose({ message: compound, turn: compoundTurn })
+    assert.equal(p.kind, 'fact'); assert.equal(p.title, 'RAM'); assert.deepEqual(store.readGraph(), before)
+    await applyCompound(m, p)
+    const after = store.readGraph(); assert.deepEqual(after.snapshots, before.snapshots); assert.deepEqual(after.occurrences, before.occurrences)
+    assert.deepEqual(after.membrainLog.slice(before.membrainLog?.length ?? 0).map(x => x.kind), ['fact_note'])
+    assert.equal(after.nodes.length, before.nodes.length + 1); assert.ok(after.nodes.at(-1).body.includes('64GB'))
+    assert.equal(p.receipt.kind.value, 'changed'); assert.equal(p.receipt.transition?.kind.value, 'partial')
+  })
+  for (const [name, kind, options] of [['partial', choice('partial'), { createEnabled: true }], ['uncertain', choice('completed', 0.4), { split: true }]]) {
+    test(`compound ${seed}: ${name} cannot become a snapshot through create or split`, async t => {
+      const store = compoundStore(t, seed), before = store.readGraph()
+      const client = compoundClient(kind, choice('changed', 0.4)), m = compoundMem(store, client, { ...options, auto: true })
+      const p = await m.propose({ message: compound, turn: compoundTurn })
+      assert.equal(p.status, name === 'partial' ? 'none' : 'uncertain'); assert.equal(p.proposalId, undefined); assert.equal(p.jobId, undefined)
+      assert.deepEqual(client.calls.map(r => r.questions[0].name), ['plan', 'membrain_fact_kind']); assert.deepEqual(store.readGraph(), before)
+    })
+  }
+  test(`compound ${seed}: explicit completion retains confirmation and undo`, async t => {
+    const store = compoundStore(t, seed), before = store.readGraph(), m = compoundMem(store, compoundClient(choice('completed'), choice('changed')))
+    const p = await m.propose({ message: compound, turn: compoundTurn }); assert.equal(p.kind, 'complete')
+    assert.equal(p.confirmText, '"회사 서버 · 미래"를 현재 상태로 올릴까요? 지금의 현재 상태는 과거 기록으로 보관합니다.'); assert.deepEqual(store.readGraph(), before)
+    const changeId = await applyCompound(m, p); assert.equal(store.readGraph().membrainLog.at(-1).kind, 'complete')
+    assert.equal((await m.revert({ changeId })).status, 'reverted')
+    const { membrainLog, ...restored } = store.readGraph(), { membrainLog: originalLog, ...original } = before
+    assert.deepEqual(restored, original); assert.ok(membrainLog.at(-1).revertedAt)
+  })
+}
+test('compound empty: a missing plan and target are never manufactured', async t => {
+  const store = compoundStore(t, 'empty'), before = store.readGraph(), client = compoundClient(choice('completed'), choice('changed'))
+  const p = await compoundMem(store, client).propose({ message: compound, turn: compoundTurn })
+  assert.notEqual(p.status, 'proposal'); assert.deepEqual(client.calls, []); assert.deepEqual(store.readGraph(), before)
+})
+
+// Golden of JSON bytes replayed against git show e2f516c7:apps/firefox-ui-demo/helper/egdesk-membrain-ontology.mjs.
+// Normalize only random IDs and ISO timestamps as in the round-m off-path probe.
+test('compound off: requests, proposals, confirmations, stored graph and undo match e2f516c7', async t => {
+  for (const flags of [{}, { partialStep: false, changeFact: false }]) {
+    const output = []
+    for (const seed of ['existing', 'empty']) for (const [plan, fact] of [[choice('completed'), choice('other')], [choice('none'), choice('fact')], [choice('completed', 0.4), choice('fact', 0.4)]]) {
+      const store = compoundStore(t, seed), client = compoundClient(plan, fact), prompts = []
+      const m = createMembrainOntology({ enabled: true, factsEnabled: true, split: true, store, client, now: () => 1700000000000, writeText: async ({ prompt }) => { prompts.push(prompt); return '서버 이전을 완료했다.' }, ...flags })
+      const p = await m.propose({ message: compound, turn: compoundTurn })
+      const trace = [client.calls, p, prompts]
+      if (p.status === 'proposal') {
+        const changeId = await applyCompound(m, p); trace.push(store.readGraph(), await m.revert({ changeId }))
+      }
+      trace.push(store.readGraph()); output.push(trace)
+    }
+    const bytes = JSON.stringify(output).replace(/chg-[0-9a-f]{16}\b/g, 'CHANGE').replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi, 'UUID').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'TIME')
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), 'e785d77c797988dc899e6b771123240801a9d7ff052aeaff46a93d336a50ae11')
+  }
 })
