@@ -492,8 +492,8 @@ test('O-14 Agent forbid: scope off preserves common-target choices and verified 
   assert.equal(out.targetId, fact.id)
   assert.ok(store.readGraph().nodes.some(n => n.value === 'private record'))
   assert.ok(!store.readGraph().nodes.some(n => n.id === fact.id))
-  const wire = JSON.stringify({ calls, result: out, graph: store.readGraph() })
-  assert.equal(createHash('sha256').update(wire).digest('hex'), '49a7e012687290a609ee15b5b8ed8de3f1e01082582587ce5a1aed2ed96e7ffd')
+  const wire = JSON.stringify({ calls, result: out })
+  assert.equal(createHash('sha256').update(wire).digest('hex'), 'eef00b91eecf1a7c602dab0a4f4f906609d650a8505a582d30d608b7c22464cc')
 })
 
 test('P1-04d: forbidding a replacing fact restores prior superseded fact without polluting W7 collectProhibitedRecords', t => {
@@ -654,4 +654,55 @@ test('off-path: with flags off, runtime turn/start and MemBrain propose match pi
   const curServer = readFileSync(path.join(APP_DIR, 'helper/codex-bridge-server.mjs'), 'utf8')
   assert.equal(baseServer.includes('membrainPreTurn'), false)
   assert.match(curServer, /if \(membrainOntology && process\.env\.EGDESK_MEMBRAIN_AUTO === 'on'\) chat\.membrainPreTurn =/)
+})
+
+test('P15 forbid: repeat writes by value are atomic, unrelated facts cannot reuse the prohibited ID', t => {
+  const { store, scope } = scopedForbidFixture(t)
+  const fact = store.readGraph().nodes.find(n => n.value === 'private record')
+  store.applyMemoryForbid({ factId: fact.id, scope })
+  const before = store.readGraph(), provenance = { confirmationId: 'repeat', auto: true }
+  const repeated = { aboutConceptId: fact.about, label: 'different label', text: fact.value }
+  assert.throws(() => store.applyFactNote({ ...repeated, scope, provenance }), { code: 'MEMORY_PROHIBITED' })
+  assert.throws(() => store.applyFactNotes({ things: [repeated], scope, provenance }), { code: 'MEMORY_PROHIBITED' })
+  assert.deepEqual(store.readGraph(), before)
+  const other = store.applyFactNote({ ...repeated, label: fact.label, text: 'different value', scope, provenance })
+  assert.notEqual(other.nodeId, fact.id)
+  assert.ok(collectProhibitedRecords(store.readGraph()).ids.has(fact.id))
+})
+
+test('P15 forbid: an old resurrected fact is absent from decision, turn wiki and map', async t => {
+  const { store } = scopedForbidFixture(t)
+  const fact = store.readGraph().nodes.find(n => n.value === 'common record')
+  store.applyMemoryForbid({ factId: fact.id })
+  const graph = store.readGraph(); graph.nodes.push(fact)
+  const { candidatesFromOntologyGraph } = await import('./egdesk-context-setup.mjs')
+  const { pagesFromOntologyGraph } = await import('./egdesk-wiki-adapter.mjs')
+  assert.ok(!candidatesFromOntologyGraph(graph).some(c => c.id === 'ontology:' + fact.id))
+  assert.ok(!(await pagesFromOntologyGraph(graph)).some(c => c.id === 'ontology:' + fact.id))
+  assert.ok(!filterProhibitedGraph(graph, collectProhibitedRecords(graph).ids).nodes.some(n => n.id === fact.id))
+})
+
+test('P15 forbid: automatic Agent recording with window log refuses the repeat and logs only the reason', async t => {
+  const { store } = fixture(t), lines = []
+  const make = () => createMembrainOntology({ enabled: true, auto: true, agentScope: true, agentOf: () => ({ profileId: 'A' }), windowLog: true,
+    factsEnabled: true, factSplit: true, newThing: true, store, writeText: printerWriter(), failLog: line => lines.push(line), client: makeClient({
+      membrain_fact_kind: () => choice('fact'), membrain_fact_target: () => choice('목록에 없음'), membrain_fact_new_thing: () => choice('real'),
+      membrain_forbid_intent: () => choice('none'), statement: () => choice('neither'),
+    }) })
+  await recordPrinterFact(make())
+  const fact = store.readGraph().nodes.find(n => n.type === 'fact' && n.scope?.agentProfileId === 'A')
+  store.applyMemoryForbid({ factId: fact.id, scope: { agentProfileId: 'A' } })
+  const before = store.readGraph(), m = make()
+  const p = await m.propose({ message: PRINTER_RECORD_MSG, turn: turnN(3) })
+  const job = await waitJob(m, p.jobId)
+  assert.equal(job.reason, 'memory_prohibited')
+  assert.deepEqual(lines, ['[qa-membrain] {"reason":"memory_prohibited"}'])
+  assert.deepEqual(store.readGraph(), before)
+})
+
+test('P15 forbid: a common tombstone also blocks an Agent writing that value privately', t => {
+  const { store, scope } = scopedForbidFixture(t)
+  const fact = store.readGraph().nodes.find(n => n.value === 'common record')
+  store.applyMemoryForbid({ factId: fact.id })
+  assert.throws(() => store.applyFactNote({ aboutConceptId: fact.about, scope, label: 'new label', text: fact.value, provenance: { confirmationId: 'again' } }), { code: 'MEMORY_PROHIBITED' })
 })

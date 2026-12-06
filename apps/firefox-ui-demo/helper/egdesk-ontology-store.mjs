@@ -1,5 +1,5 @@
 import { compileDream } from './egdesk-membrain-dream-schema.mjs';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { constants, closeSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -22,6 +22,22 @@ const MAX_CONCEPT_LABEL = 40;
 const MAX_DISPLAY_FACT_CHARS = 300;
 const DISPLAY_FACT_CTRL_RE = /[\x00-\x1f\x7f\u2028\u2029]/;
 // A new concept's id: the label as a slug (letters and digits of any script, '-' between), made unique among the existing concept ids.
+// Tombstones outlive the bounded change log. Never store target text in them.
+const factDigest = (salt, owner, about, value) => sha256(JSON.stringify([salt, owner ?? null, about, value.trim()]));
+function forbidFactWrite(graph, owner, about, values, taken) {
+  for (const rule of Array.isArray(graph.prohibitions) ? graph.prohibitions : []) {
+    const id = typeof rule === 'string' ? rule : rule?.factId;
+    if (id) taken.add(id);
+    if (rule?.salt && values.some(v => typeof v === 'string' && [owner ?? null, ...(owner ? [null] : [])].some(scope => rule.hashes?.includes(factDigest(rule.salt, scope, about, v))))) fail('MEMORY_PROHIBITED', 'prohibited', 409);
+  }
+  // Pre-tombstone stores still have their original change records.
+  for (const row of graph.membrainLog ?? []) if (row?.kind === 'forbid' && row.targetId) {
+    taken.add(row.targetId);
+    if (row.aboutConceptId !== about) continue;
+    const old = graph.membrainLog.flatMap(r => r.added ?? []).find(a => a.key === row.targetId && a.record?.type === 'fact')?.record;
+    if (old && (!old.scope || old.scope.agentProfileId === owner) && values.some(v => typeof v === 'string' && [old.value, old.displayFact].includes(v.trim()))) fail('MEMORY_PROHIBITED', 'prohibited', 409);
+  }
+}
 function conceptSlug(label, taken) {
   const base = label.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '') || 'concept';
   let id = base;
@@ -828,6 +844,7 @@ export class OntologyStore {
         if (!target || target.snapshotId != null || target.timeSlice != null || target.type === 'fact' || target.type === 'agent_note') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
         if (target.scope != null && !(scope && target.scope.agentProfileId === scope.agentProfileId)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
       }
+      forbidFactWrite(graph, scope?.agentProfileId, aboutConceptId, [text, cleanDisplayFact], taken);
       const id = conceptSlug('fact-' + label, taken);
       const firstLine = text.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? label;
       const record = { id, label, type: 'fact', layer: target.layer ?? 'virtual', summary: firstLine.length > 160 ? firstLine.slice(0, 159) + '…' : firstLine,
@@ -919,6 +936,7 @@ export class OntologyStore {
           if (seen.has(aboutConceptId)) fail('INVALID_ONTOLOGY_CHANGE', 'Two facts name the same thing; give one fact per thing');
         }
         seen.add(aboutConceptId); aboutIds.push(aboutConceptId);
+        forbidFactWrite(graph, scope?.agentProfileId, aboutConceptId, [item.text, item.displayFact], taken);
         const id = conceptSlug('fact-' + item.label, taken); taken.add(id);
         const text = item.text.trim();
         const firstLine = text.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? item.label;
@@ -1208,6 +1226,9 @@ export class OntologyStore {
       if (!fact || fact.type !== 'fact') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
       if (scope ? fact.scope?.agentProfileId !== scope.agentProfileId : fact.scope != null) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
       const nowIso = new Date().toISOString();
+      const salt = randomBytes(16).toString('hex');
+      graph.prohibitions = [...(Array.isArray(graph.prohibitions) ? graph.prohibitions : []), { factId: fact.id, salt,
+        hashes: [...new Set([fact.value, fact.displayFact].filter(v => typeof v === 'string').map(v => factDigest(salt, fact.scope?.agentProfileId, fact.about, v)))] }];
       const removedNodes = new Set([fact.id]);
       const removedEdgeIds = new Set();
       const removed = [];

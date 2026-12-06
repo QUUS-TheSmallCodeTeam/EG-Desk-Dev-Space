@@ -573,7 +573,10 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
 
   const scoped = (sentence, agent) => (agent ? `${sentence} ${AGENT_SCOPE_TEXT.privateNote}` : sentence)
   const finishJob = (job, patch) => { Object.assign(job, patch, { finishedAt: now() }); return job }
-  const fail = (job, reason) => finishJob(job, { status: 'failed', reason })
+  const fail = (job, reason) => {
+    if (reason === 'memory_prohibited') { try { (failLog ?? console.info)('[qa-membrain] ' + JSON.stringify({ reason })) } catch { /* diagnostic only */ } }
+    return finishJob(job, { status: 'failed', reason })
+  }
 
   async function run(job, entry, turn) {
     const target = await activeStore()
