@@ -21,7 +21,7 @@ import { handleOntologyHttp } from '../helper/egdesk-ontology-http.mjs';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
 import * as MapV2 from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs';
 import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(HERE, '..');

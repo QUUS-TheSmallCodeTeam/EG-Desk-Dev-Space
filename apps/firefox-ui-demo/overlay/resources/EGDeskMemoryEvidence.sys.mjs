@@ -1,4 +1,4 @@
-import { canResumeNativeThread, chatSessionKind, clientThreadBinding, nativeBindingHeld } from './EGDeskChatState.sys.mjs';
+import { COMMON_STATUS_COPY, canResumeNativeThread, chatSessionKind, clientThreadBinding, nativeBindingHeld } from './EGDeskChatState.sys.mjs';
 
 // Routing hints only. The local helper verifies every operation against the signed-in owner.
 export function evidenceRoute(thread, codex) {
@@ -230,7 +230,7 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
       }
       drawTopic(state, stamp, focusTopic);
       buildForm(); status.textContent = message;
-    } catch { if (alive() && stamp === formEpoch) { status.textContent = '이 대화의 허용 목록을 확인하지 못했습니다.'; const retry = button('retry', '다시 확인', () => load()); rows.replaceChildren(retry); if (focusTopic) retry.focus(); } }
+    } catch { if (alive() && stamp === formEpoch) { status.textContent = '이 대화의 허용 목록을 확인하지 못했습니다.'; const retry = button('retry', COMMON_STATUS_COPY.recheck, () => load()); rows.replaceChildren(retry); if (focusTopic) retry.focus(); } }
   }
   void load(); return panel;
 }

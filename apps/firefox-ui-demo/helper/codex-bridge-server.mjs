@@ -99,7 +99,7 @@ import { createClaudeReaderEvidence } from './egdesk-claude-capacity.mjs'
 import { createClaudeProcessBudget } from './egdesk-claude-limits.mjs'
 import { ContextRuntime } from './egdesk-context-runtime.mjs'
 import { createContextHttpHandler } from './egdesk-context-http.mjs'
-import { buildCodexAppServerLaunch, createNativeCapabilityCache, inspectNativeCapabilities, preflightOwnedAppServer, resolveCodexExecutable, NATIVE_SCHEMA_VERSION } from './egdesk-native-capabilities.mjs'
+import { buildCodexAppServerLaunch, cleanupActiveAsyncProbesSync, createNativeCapabilityCache, inspectNativeCapabilities, inspectNativeCapabilitiesAsync, preflightOwnedAppServer, resolveCodexExecutable, NATIVE_SCHEMA_VERSION } from './egdesk-native-capabilities.mjs'
 import { createSlotReadiness, isProfileSlot } from './egdesk-slot-readiness.mjs'
 import { browserSchemaReady } from './egdesk-claude-browser-route.mjs' // u5 (U19): a Claude turn's Browser tools are judged by Claude's readiness, not the Codex slot's
 import { createProfileReaders } from './egdesk-profile-readers.mjs'
@@ -1007,13 +1007,13 @@ const handleDeskHttp = createDeskHttpHandler({ store: () => deskStore, port: BRI
 const placeGraphOn = () => placeTopicsGraphEnabled(process.env.EGDESK_PLACE_TOPICS_GRAPH, process.env.EGDESK_PLACE_TOPICS)
 function syncPlaceGraphSoon(req) {
   if (req.method === 'GET' || !placeGraphOn() || !/\/boards\/|board-agent|ask/i.test(String(req.url ?? ''))) return
-  setImmediate(() => { syncPlaceGraph({ ontology: ensureOntologyStore, desk: () => deskStore }) })
+  setImmediate(() => { syncPlaceGraph({ ontology: ensureOntologyStore, desk: () => deskStore, ...(process.env.EGDESK_PERF_BOARD_SCALE === 'on' ? { perfBoardScale: true } : {}) }) })
 }
 function syncPlaceGraphAfter(req, res) {
   if (req.method === 'GET' || !placeGraphOn() || !/\/boards\/|board-agent|ask/i.test(String(req.url ?? ''))) return
   res.once('finish', () => { if (res.statusCode < 400) syncPlaceGraphSoon(req) })
 }
-if (placeGraphOn()) setImmediate(() => { syncPlaceGraph({ ontology: ensureOntologyStore, desk: () => deskStore }) })
+if (placeGraphOn()) setImmediate(() => { syncPlaceGraph({ ontology: ensureOntologyStore, desk: () => deskStore, ...(process.env.EGDESK_PERF_BOARD_SCALE === 'on' ? { perfBoardScale: true } : {}) }) })
 // RT-03 .egdesk export/inspect/import over the same local stores (signed out too).
 // Exports go to ~/Downloads/EG-Desk, or <app data>/exports without a Downloads folder.
 // RT-03 opt-in extras: captures of the signed-in account and local File drafts (off unless asked, D-R3).
@@ -1274,11 +1274,61 @@ function scheduleAppServerReconnect() {
   }, appServerBackoff.next())
 }
 
+// EGDESK_PERF_ASYNC_STARTUP_PROBE-BEGIN
+let nativeProbeGeneration = 0
+let activeNativeProbeController = null
+function failClosedNativeCapabilities(executable = null) {
+  return {
+    executable, version: null, schemaVersion: NATIVE_SCHEMA_VERSION,
+    versionStatus: null,
+    schemaMatch: false, experimentalApi: true,
+    dynamicTools: false, readerReadOnly: false, qaReadOnly: false,
+    boardPeerContract: null, threadDelete: false, steerContract: null,
+    binaryFingerprint: null, schemaFingerprint: null, contractFingerprint: null,
+  }
+}
+function cancelActiveNativeProbe({ syncCleanup = false } = {}) {
+  nativeProbeGeneration += 1
+  const prev = activeNativeProbeController
+  activeNativeProbeController = null
+  if (prev) {
+    try { prev.abort() } catch {}
+  }
+  if (syncCleanup) {
+    try { cleanupActiveAsyncProbesSync() } catch {}
+  }
+}
+function startAsyncNativeProbe(executable) {
+  cancelActiveNativeProbe()
+  const generation = nativeProbeGeneration
+  const controller = new AbortController()
+  activeNativeProbeController = controller
+  nativeCapabilities = failClosedNativeCapabilities(executable)
+  void inspectNativeCapabilitiesAsync({ executable, signal: controller.signal })
+    .then(probed => {
+      if (activeNativeProbeController === controller) activeNativeProbeController = null
+      if (shuttingDown || controller.signal.aborted || generation !== nativeProbeGeneration) return
+      nativeCapabilities = probed
+      engineStatus.check()
+    })
+    .catch(() => {
+      if (activeNativeProbeController === controller) activeNativeProbeController = null
+      if (shuttingDown || controller.signal.aborted || generation !== nativeProbeGeneration) return
+      nativeCapabilities = failClosedNativeCapabilities(executable)
+      engineStatus.check()
+    })
+}
+// EGDESK_PERF_ASYNC_STARTUP_PROBE-END
+
 function spawnAppServer() {
   if (appServerProcess && appServerProcess.exitCode == null && !appServerProcess.killed) return
   if (appServerLaunch.disableMemories) memoryIsolation = { status: 'pending', feature: 'memories' }
   const executable = resolveCodexExecutable()
-  nativeCapabilities = inspectNativeCapabilities({ executable })
+  if (process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on') { // EGDESK_PERF_ASYNC_STARTUP_PROBE (default off)
+    startAsyncNativeProbe(executable)
+  } else {
+    nativeCapabilities = inspectNativeCapabilities({ executable })
+  }
   const child = spawn(executable, appServerLaunch.args, {
     cwd: process.cwd(),
     env: process.env,
@@ -1291,6 +1341,7 @@ function spawnAppServer() {
   child.stderr.on('data', chunk => { const text = publicText(chunk.toString(), 4000).trim(); if (text) console.error(text) })
   const lost = () => {
     if (appServerProcess !== child) return
+    if (process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on') cancelActiveNativeProbe() // EGDESK_PERF_ASYNC_STARTUP_PROBE (default off)
     appServerProcess = null
     appServerReady = false
     rpc?.close(new Error('Local Codex app-server exited'))
@@ -1736,6 +1787,10 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_PERF_DRAWER_REUSE === 'on' ? { perfDrawerReuse: true } : {}),
         ...(process.env.EGDESK_PERF_CAMERA_BATCH === 'on' ? { perfCameraBatch: true } : {}),
         ...(process.env.EGDESK_IDLE_QUIET_POLLING === 'on' ? { idleQuietPolling: true } : {}),
+        ...(process.env.EGDESK_DESK_AUTOSAVE_413_NOTICE === 'on' ? { deskAutosaveNotice: true } : {}),
+        // Round w-E7b (EGDESK_PERF_BOARD_SCALE, default off): board-scale performance optimizations (indexed/batched syncPlaceGraph, 2D spatial grid nearestFreeCanvasSpot, and invalidation-key agenda store parse cache).
+        ...(process.env.EGDESK_PERF_BOARD_SCALE === 'on' ? { perfBoardScale: true } : {}),
+        ...(process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on' ? { perfAsyncStartupProbe: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
@@ -1942,6 +1997,7 @@ let shuttingDown = false
 async function shutdown() {
   if (shuttingDown) return
   shuttingDown = true
+  if (process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on') cancelActiveNativeProbe({ syncCleanup: true }) // EGDESK_PERF_ASYNC_STARTUP_PROBE (default off)
   try { screenRecording.closing() } catch {} // a running recording is told to stop and finish its file
   boardAgentAsk.close()
   acceptingFileRoots = false
@@ -1978,6 +2034,7 @@ async function shutdown() {
 process.on('SIGINT', shutdown)
 process.on('SIGTERM', shutdown)
 process.on('exit', () => {
+  if (process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on') cancelActiveNativeProbe({ syncCleanup: true }) // EGDESK_PERF_ASYNC_STARTUP_PROBE (default off)
   acceptingFileRoots = false
   pendingFileRoots.clear()
   try { detachContextServices() } catch {}

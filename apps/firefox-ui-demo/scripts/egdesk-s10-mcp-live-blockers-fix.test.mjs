@@ -32,7 +32,7 @@ import { createAntigravityBridgeWiring } from '../helper/antigravity-engine-brid
 import { EngineRegistry } from '../helper/engine-registry.mjs'
 import { CodexChatRuntime } from '../helper/codex-chat-runtime.mjs'
 import { BrowserToolTransport } from '../helper/codex-browser-tool-transport.mjs'
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs'
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs'
 
 const { createBrowserToolService } = await import(['../helper/egdesk', 'browser', 'tool', 'runtime.mjs'].join('-'))
 

@@ -17,7 +17,7 @@ import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOn
 import { openOntologyStore } from '../helper/egdesk-ontology-store.mjs';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
 import { contrastRatio, readRootProperties, resolveColor } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 const { dreamSlice } = await import(new URL(`../helper/egdesk-${'membrain-dream-schema'}.mjs`, import.meta.url));
 

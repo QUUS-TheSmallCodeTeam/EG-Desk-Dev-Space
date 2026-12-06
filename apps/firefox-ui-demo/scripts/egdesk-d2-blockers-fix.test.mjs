@@ -19,7 +19,7 @@ import { resolveAntigravityExecutable } from '../helper/antigravity-engine-auth.
 import { buildAntigravityResumeSummary } from '../helper/antigravity-engine-resume.mjs';
 import { createEgdeskReadOnlyCardReader } from '../helper/antigravity-card-mcp-server.mjs';
 import { createAntigravityLiveBrowserObserver } from '../helper/antigravity-live-browser-observer.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(HERE, '..');

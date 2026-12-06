@@ -21,7 +21,7 @@ import * as BriefingFlow from '../overlay/resources/EGDeskBriefingFlow.sys.mjs';
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs';
 import { openOntologyStore } from '../helper/egdesk-ontology-store.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 const { dreamSlice } = await import(new URL(`../helper/egdesk-${'membrain-dream-schema'}.mjs`, import.meta.url));
 

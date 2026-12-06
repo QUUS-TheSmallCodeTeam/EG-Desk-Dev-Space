@@ -32,7 +32,7 @@ import {
 import { BrowserToolTransport } from '../helper/codex-browser-tool-transport.mjs'
 import * as ScreenshotMask from '../overlay/resources/EGDeskScreenshotMask.sys.mjs'
 import * as AgentOn from '../overlay/resources/EGDeskAgentOn.sys.mjs'
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs'
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs'
 
 globalThis.JSWindowActorChild ||= class {}
 const { EGDeskBrowserAgentRuntimeChild } = await import('../overlay/resources/EGDeskBrowserAgentRuntimeChild.sys.mjs')

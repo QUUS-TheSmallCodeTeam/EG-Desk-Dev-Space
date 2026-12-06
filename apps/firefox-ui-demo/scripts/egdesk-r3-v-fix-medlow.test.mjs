@@ -22,7 +22,7 @@ import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOn
 import {
   compositeOver, contrastRatio, readCssRules, readRootProperties, resolveColor,
 } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(HERE, '..');
@@ -151,17 +151,22 @@ function makeEl(tag, props = {}, ...children) {
       if (list) listeners.set(type, list.filter(x => x !== fn));
     },
     dispatchEvent(ev) {
-      const e = {
+      const e = ev && ev._bubbling ? ev : {
         target: node,
         currentTarget: node,
         defaultPrevented: false,
         preventDefault() { e.defaultPrevented = true; },
         stopPropagation() { e._stopped = true; },
         ...ev,
+        _bubbling: true,
       };
+      e.currentTarget = node;
       if (e.type === 'click' && typeof node.onclick === 'function') node.onclick(e);
       if (e.type === 'keydown' && typeof node.onkeydown === 'function') node.onkeydown(e);
       for (const fn of (listeners.get(e.type) || []).slice()) fn(e);
+      if (!e._stopped && e.type === 'keydown' && node.parentNode && typeof node.parentNode.dispatchEvent === 'function') {
+        node.parentNode.dispatchEvent(e);
+      }
       return e;
     },
     focus() {

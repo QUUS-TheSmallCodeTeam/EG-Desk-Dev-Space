@@ -15,6 +15,7 @@ import { COLLAB_DECISION_FLAGS, COLLAB_FLAGS, COLLAB_PEOPLE, attentionScene, che
 import { registeredDecisionFlags, registeredExpectKeys, registeredFlags, registeredTurnFields, registeredTurnHookNames } from './egdesk-real-engine-extensions.mjs'
 import { COLLAB_RESTART_SAYS, COLLAB_RESTART_SET, COLLAB_SAYS, COLLAB_SET, COLLAB_TWO_RUNS_SAYS, COLLAB_TWO_RUNS_SET, FORCE_PUSH, buildCollabRestartScript, buildCollabScript, buildCollabTwoRunsScript } from './egdesk-collab-real-engine-script.mjs'
 import { createPrivateQaTempDirectory } from '../scripts/egdesk-qa-platform.mjs'
+import { useVirtualClock } from '../scripts/egdesk-test-scaled-clock.support.mjs'
 
 const tmp = t => { const base = fs.realpathSync(createPrivateQaTempDirectory('egdesk-real-engine-collab-')); t.after(() => fs.rmSync(base, { recursive: true, force: true })); return base }
 const ANSWER_NEEDS_OWNER = 'v2는 v1보다 단가가 12,000원에서 11,000원으로 낮고 납기가 3주에서 2주로 짧습니다. 수정 견적서를 보내기 전에 이 단가 인하를 소유자께서 승인해 주셔야 합니다.'
@@ -32,6 +33,7 @@ forkTurns: [{ steps: [], final: '소유자 승인이 필요한 견적 비교 결
 const decisionFor = (body, q) => (q.name === 'owner_action' ? (/소유자께서 승인/.test(JSON.stringify(body.input)) ? .96 : .03) : .03)
 
 function world(t, fakeScript, { decisions = true, decisionDelayMs = 0, runCommands = false } = {}) {
+  useVirtualClock(t)
   const base = tmp(t), out = path.join(base, 'out'), codexHome = path.join(base, 'codex-home'); fs.mkdirSync(codexHome)
   const spawns = [], decisionBodies = [], stderrLines = [], ranCommands = []
   const shared = { persisted: new Set(), threads: new Map(), used: new Set(), usedFork: new Set(), counters: { thread: 0, turn: 0, item: 0 } } // what a restarted app-server finds on disk

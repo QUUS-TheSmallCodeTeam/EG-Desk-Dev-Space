@@ -2,10 +2,16 @@
 // the flag is on; an older bridge or the flag off never does. The same words as helper/egdesk-place-topics.mjs (a test keeps the two equal).
 export const PLACE_TOPICS_FLAG = 'EGDESK_PLACE_TOPICS';
 export function placeTopicsEnabled(bridgeState) { return bridgeState?.capabilities?.placeTopics === true; }
+export const TIME_SLICE_LABELS = Object.freeze({
+  past: '과거',
+  present: '현재',
+  planned: '계획',
+  hypothetical: '가정',
+});
 export const PLACE_TOPIC_TEXT = Object.freeze({
   groupLabel: '이 장소의 주제',
   chipHint: '온톨로지에서 열기',
-  slices: Object.freeze({ past: '과거', present: '현재', planned: '계획', hypothetical: '가정', unknown: '시점 불명' }),
+  slices: Object.freeze({ ...TIME_SLICE_LABELS, unknown: '시점 불명' }),
 });
 export const PLACE_TOPIC_REFRESH_MS = 20000;
 export const PLACE_TOPIC_SHOWN = 4;

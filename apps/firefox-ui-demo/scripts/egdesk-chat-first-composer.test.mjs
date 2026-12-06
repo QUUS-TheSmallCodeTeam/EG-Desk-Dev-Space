@@ -17,7 +17,7 @@ import * as PD from '../overlay/resources/EGDeskProgressiveDisclosure.sys.mjs';
 import { claudeBrowserSendPlan } from '../overlay/resources/EGDeskClaudeBrowserSend.sys.mjs';
 import { readCssRules, readRootProperties, resolveColor, contrastRatio } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
@@ -106,7 +106,13 @@ function makeNode(tag, props = {}, ...children) {
       if (list) listeners.set(type, list.filter(x => x !== fn));
     },
     dispatchEvent(ev) {
-      for (const fn of (listeners.get(ev.type) || []).slice()) fn(ev);
+      let stopped = false;
+      const origStop = ev?.stopPropagation;
+      const wrapped = ev && typeof ev === 'object' ? { ...ev, target: ev.target || node, currentTarget: node, stopPropagation() { stopped = true; origStop?.call(ev); } } : ev;
+      for (const fn of (listeners.get(ev.type) || []).slice()) fn(wrapped);
+      if (!stopped && node.parentNode && typeof node.parentNode.dispatchEvent === 'function') {
+        node.parentNode.dispatchEvent(wrapped);
+      }
     },
     click() {
       node._clicked += 1;

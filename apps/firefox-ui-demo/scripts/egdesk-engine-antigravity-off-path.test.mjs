@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import * as ChatState from '../overlay/resources/EGDeskChatState.sys.mjs'
 import * as AccountSettingsView from '../overlay/resources/EGDeskAccountSettingsView.sys.mjs'
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs'
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs'
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs'
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir()

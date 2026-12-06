@@ -39,7 +39,7 @@ import { createAntigravityBridgeWiring } from '../helper/antigravity-engine-brid
 import { EngineRegistry } from '../helper/engine-registry.mjs';
 import { buildAntigravityResumeSummary } from '../helper/antigravity-engine-resume.mjs';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(HERE, '..');

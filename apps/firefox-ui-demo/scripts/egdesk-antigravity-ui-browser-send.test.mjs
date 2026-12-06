@@ -24,7 +24,7 @@ import { CodexChatRuntime } from '../helper/codex-chat-runtime.mjs'
 import { createAntigravityLiveBrowserObserver } from '../helper/antigravity-live-browser-observer.mjs'
 import { createEgdeskReadOnlyCardReader } from '../helper/antigravity-card-mcp-server.mjs'
 import { openDeskStore } from '../helper/egdesk-desk-store.mjs'
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs'
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs'
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir()

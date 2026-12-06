@@ -4,7 +4,7 @@ import { PROFILE_TOOL_CEILING_AXES, toolCeilingNotes, chatEffortLabel } from './
 const BUSY = new Set(['reading', 'previewing', 'committing', 'fetching', 'saving'])
 const TERMINAL_BINDING = new Set(['stale', 'disposed'])
 const EXPORT_UNKNOWN_MESSAGE = '파일이 일부 또는 전부 저장되었을 수 있습니다. 저장 위치의 파일을 확인하기 전에는 다시 저장하지 마세요.'
-const EXPORT_EXISTS_MESSAGE = '같은 이름의 파일이 있습니다. 기존 파일은 덮어쓰지 않습니다. 다른 이름이나 위치를 선택해 주세요.'
+export const EXPORT_EXISTS_MESSAGE = '같은 이름의 파일이 있습니다. 기존 파일은 덮어쓰지 않습니다. 다른 이름이나 위치를 선택해 주세요.'
 const text = value => typeof value === 'string' ? value : ''
 const binding = value => Number.isSafeInteger(value) && value >= 0
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)

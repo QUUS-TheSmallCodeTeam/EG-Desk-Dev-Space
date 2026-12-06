@@ -30,17 +30,25 @@ export function visibleSize(rect, viewport) {
 }
 
 // scale: canvas zoom, or null/undefined when unknown (then ignored).
-export function sleepVerdict({ rect, viewport, asleep, scale = null }) {
+// sleptScale: canvas zoom when the card went to sleep, or null/undefined when unknown.
+// A card put to sleep for unreadable zoom (< SLEEP_SCALE_BELOW) wakes once zoom is readable again
+// (>= WAKE_SCALE_AT) whenever it would stay awake at that zoom (not small, or area >= SLEEP_AREA_BELOW),
+// avoiding a low-resolution snapshot trap after a 100% -> 20% -> 100% round-trip while keeping
+// fixed-zoom panning hysteresis intact.
+export function sleepVerdict({ rect, viewport, asleep, scale = null, sleptScale = null }) {
   const v = visibleSize(rect, viewport);
   const area = viewport && viewport.width > 0 && viewport.height > 0 ? (v.width * v.height) / (viewport.width * viewport.height) : 0;
   const known = typeof scale === 'number' && Number.isFinite(scale) && scale > 0;
+  const small = v.width < SLEEP_BELOW.width || v.height < SLEEP_BELOW.height;
   if (asleep) {
     const readable = !known || scale >= WAKE_SCALE_AT;
-    const big = (v.width >= WAKE_AT.width && v.height >= WAKE_AT.height) || area >= WAKE_AREA_AT;
+    const sleptLowScale = typeof sleptScale === 'number' && Number.isFinite(sleptScale) && sleptScale > 0 && sleptScale < SLEEP_SCALE_BELOW;
+    const zoomedBack = known && scale >= WAKE_SCALE_AT && sleptLowScale;
+    const big = (v.width >= WAKE_AT.width && v.height >= WAKE_AT.height) || area >= WAKE_AREA_AT
+      || (zoomedBack && (!small || area >= SLEEP_AREA_BELOW));
     return readable && big ? 'wake' : 'keep';
   }
   if (known && scale < SLEEP_SCALE_BELOW) return 'sleep';
-  const small = v.width < SLEEP_BELOW.width || v.height < SLEEP_BELOW.height;
   return small && area < SLEEP_AREA_BELOW ? 'sleep' : 'keep';
 }
 
@@ -131,25 +139,27 @@ export function wakeBrowserWithFrame(browser, { setTimer = defaultSetTimer, dela
 // prepareSleep runs before the card is deactivated (snapshot); failure or a changed mind (woken/removed meanwhile) is handled here.
 // onForget(id): a card that vanished while asleep (closed) -> release what was kept for it.
 export function createCardSleeper({ cards, viewport, now = () => Date.now(), onForget = null }) {
-  const known = new Map(); // id -> { asleep, since, verdict }
-  const wake = (id, entry, card) => { entry.token = (entry.token || 0) + 1; entry.preparing = false; entry.failedAt = 0; if (entry.asleep) { entry.asleep = false; try { card.setAwake(true); } catch {} } entry.since = 0; entry.verdict = 'keep'; };
+  const known = new Map(); // id -> { asleep, since, verdict, sleptScale }
+  const wake = (id, entry, card) => { entry.token = (entry.token || 0) + 1; entry.preparing = false; entry.failedAt = 0; entry.sleptScale = null; if (entry.asleep) { entry.asleep = false; try { card.setAwake(true); } catch {} } entry.since = 0; entry.verdict = 'keep'; };
   return {
     tick() {
       const list = cards() || [], t = now(), vp = viewport();
       const live = new Set();
       for (const card of list) {
         live.add(card.id);
-        const entry = known.get(card.id) || { asleep: false, since: 0, verdict: 'keep' };
+        const entry = known.get(card.id) || { asleep: false, since: 0, verdict: 'keep', sleptScale: null };
         known.set(card.id, entry);
         if (card.excluded()) { wake(card.id, entry, card); continue; }
-        const verdict = sleepVerdict({ rect: card.rect(), viewport: vp, asleep: entry.asleep, scale: card.scale ? card.scale() : null });
+        const scale = card.scale ? card.scale() : null;
+        const verdict = sleepVerdict({ rect: card.rect(), viewport: vp, asleep: entry.asleep, scale, sleptScale: entry.sleptScale });
         if (entry.preparing) continue;
         if (verdict === 'keep') { entry.since = 0; entry.verdict = 'keep'; entry.failedAt = 0; continue; }
         if (entry.verdict !== verdict) { entry.verdict = verdict; entry.since = t; }
         const need = verdict === 'sleep' ? SLEEP_DELAY_MS : WAKE_DELAY_MS;
         if (t - entry.since < need) continue;
         if (verdict === 'sleep') {
-          const doSleep = () => { entry.asleep = true; try { card.setAwake(false); } catch {} };
+          const sleepScale = typeof scale === 'number' && Number.isFinite(scale) && scale > 0 ? scale : null;
+          const doSleep = () => { entry.asleep = true; entry.sleptScale = sleepScale; try { card.setAwake(false); } catch {} };
           if (typeof card.prepareSleep === 'function') {
             const token = entry.token = (entry.token || 0) + 1; entry.preparing = true;
             const finish = (r) => {

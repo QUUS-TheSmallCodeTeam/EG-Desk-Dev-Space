@@ -18,7 +18,7 @@ import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import * as ScreenshotMask from '../overlay/resources/EGDeskScreenshotMask.sys.mjs';
 import * as PD from '../overlay/resources/EGDeskProgressiveDisclosure.sys.mjs';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
@@ -823,17 +823,24 @@ test('L-2: S11 dock menu escape hatch syncs dynamic aria-label and treats .egd-d
   const escapeBtn = menu.querySelector('.egd-pd-escape-toggle');
   assert.ok(escapeBtn);
 
-  // Dynamic aria-label at 0/4
+  // Invariant aria-label (M6 menuitemcheckbox a11y fix) + dynamic aria-describedby detail
   const copy = PD.PROGRESSIVE_DISCLOSURE_COPY;
-  assert.equal(escapeBtn.getAttribute('aria-label'), `${copy.escapeExpandLabel} · 0/4 ${copy.escapeCountSuffix}`);
+  const detailEl = escapeBtn.querySelector('.egd-dock-menu-detail');
+  assert.equal(escapeBtn.getAttribute('aria-label'), copy.escapeAriaLabel);
+  assert.equal(escapeBtn.getAttribute('aria-describedby'), 'egd-pd-escape-detail');
+  assert.equal(detailEl?.id, 'egd-pd-escape-detail');
+  assert.equal(detailEl?.textContent, `0/4 ${copy.escapeCountSuffix}`);
 
-  // Unlock 1 group -> aria-label updates to 1/4
+  // Unlock 1 group -> detail updates to 1/4 while aria-label stays invariant
   h.api.progressiveDisclosureOnSignal('ontology_opened');
-  assert.equal(escapeBtn.getAttribute('aria-label'), `${copy.escapeExpandLabel} · 1/4 ${copy.escapeCountSuffix}`);
+  assert.equal(escapeBtn.getAttribute('aria-label'), copy.escapeAriaLabel);
+  assert.equal(detailEl?.textContent, `1/4 ${copy.escapeCountSuffix}`);
 
-  // Toggle expandedAll -> aria-label updates to collapse + all open detail
+  // Toggle expandedAll -> aria-checked flips to true and detail updates to all open while aria-label stays invariant
   escapeBtn.onclick();
-  assert.equal(escapeBtn.getAttribute('aria-label'), `${copy.escapeCollapseLabel} · ${copy.escapeAllOpenDetail}`);
+  assert.equal(escapeBtn.getAttribute('aria-label'), copy.escapeAriaLabel);
+  assert.equal(escapeBtn.getAttribute('aria-checked'), 'true');
+  assert.equal(detailEl?.textContent, copy.escapeAllOpenDetail);
 
   // Keyboard nav with all 7 tools visible and state.activeTool = 'arrow'
   const byId = id => menu.querySelectorAll('.egd-dock-menu-item, .egd-dock-menu-tool').find(n => n.dataset?.id === id);

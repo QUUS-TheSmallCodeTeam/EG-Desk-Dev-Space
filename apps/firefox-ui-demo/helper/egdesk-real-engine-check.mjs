@@ -75,7 +75,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
   // top-level options of the bridge's new CodexChatRuntime({ … }) that this composition passes (request / respond / toolProviders etc. are the check's own)
   runtimeKeys: ['contexts', 'toolProviders', 'ownToolsWiring', 'roomAccount', 'store', 'requireStore', 'getOwnerKey', 'emit', 'emitLegacy', 'agentReloadReuse', 'engineStall', 'engineWaitStatus', 'engineWaitStatusAfterMs'],
   flags: ['EGDESK_COMPACT_BY_EGDESK', 'EGDESK_COMPACT_BY_EGDESK_AT_TOKENS', 'EGDESK_ENGINE_WAIT_STATUS', 'EGDESK_ENGINE_WAIT_STATUS_AFTER_MS', 'EGDESK_DRAFT_CHECK', 'EGDESK_DRAFT_CHECK_DESIGN', 'EGDESK_DRAFT_CHECK_FILES', 'EGDESK_DRAFT_CHECK_INCOMPLETE', 'EGDESK_CONVERSATION_FLOW', 'EGDESK_COMMAND_JUDGE', 'EGDESK_TERMINAL_GATE', 'EGDESK_TERMINAL_GATE_METHOD',
-    'EGDESK_WORKING_MEMORY', 'EGDESK_CONTEXT_RELEVANCE', 'EGDESK_OWN_TOOLS', 'EGDESK_INRUN_MESSAGES', 'EGDESK_FLOW_STALLED_COPY', 'EGDESK_FLOW_NOTE_WORDING', 'EGDESK_UPPER', 'EGDESK_ROOM_ACCOUNT', 'EGDESK_DECISION_WARMUP', 'EGDESK_AGENT_RELOAD_REUSE', ...hookFlags(), ...registeredFlags()],
+    'EGDESK_WORKING_MEMORY', 'EGDESK_CONTEXT_RELEVANCE', 'EGDESK_OWN_TOOLS', 'EGDESK_INRUN_MESSAGES', 'EGDESK_FLOW_STALLED_COPY', 'EGDESK_FLOW_NOTE_WORDING', 'EGDESK_ROOM_ACCOUNT', 'EGDESK_DECISION_WARMUP', 'EGDESK_AGENT_RELOAD_REUSE', ...hookFlags(), ...registeredFlags()],
   // present in the bridge, deliberately not reproduced: each needs a window, the Desk, a store this check does not open, or another lane's module
   notReproduced: {
     keys: ['browserEntry', 'reviewRevision', 'memoryEvidence', 'settingsGeneration', 'nunchi', 'browserSteps', 'placeContext', 'placeSource', 'placeTopics', 'placeTopicsGraph', 'ontologySelfSkip', 'ambiguityHint', 'membrainOntology', 'screenContext'], // screenContext (round m, L171, flag EGDESK_SCREEN_CONTEXT): needs the screen map file and the overlay's snapshot, which the check has not; default off; nunchi (u1, flag EGDESK_NUNCHI): its guidance record and route live in the bridge; the check's own scripts do not exercise it
@@ -129,6 +129,9 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_PERF_CAMERA_BATCH', // Screen-only camera frame scheduling.
            'EGDESK_PERF_ZOOM_COMPOSITE', // w-perf-e: while the camera glides, freeze card/tile shadow transitions and step or throttle the camera CSS variable writes (screen only, no chat runtime effect), default off
            'EGDESK_IDLE_QUIET_POLLING', // w-perf-a: idle quiet resource polling, closed detail popup DOM skip, roving MutationObserver filter, and EventSource(39217) reconnect backoff, default off
+           'EGDESK_DESK_AUTOSAVE_413_NOTICE', // w-E7a: re-alerts Desk 413 failures on explicit save, post-recovery recurrence, and oversized import, and skips unchanged 413 autosave spam without format changes, default off
+           'EGDESK_PERF_BOARD_SCALE', // w-E7b: board-scale performance optimizations (indexed/batched syncPlaceGraph, 2D spatial grid nearestFreeCanvasSpot, and invalidation-key agenda store parse cache), default off
+           'EGDESK_PERF_ASYNC_STARTUP_PROBE', // w-E5b: async non-blocking Codex native capability probe and shared optional schema probe at bridge startup, default off
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)
            'EGDESK_ONTOLOGY_SEED_SCOPE', // round l (L100): first-import seed scope for the ontology store (system = no work subjects), read only at bridge start, default whole seed
            'EGDESK_MEMBRAIN_CREATE', // round l (L101): MemBrain creates subjects and snapshots from a conversation; lives in the bridge's ontology job like the flag above, default off

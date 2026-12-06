@@ -23,7 +23,7 @@ import {
   compositeOver, contrastRatio, readCssRules, readRootProperties, resolveColor,
 } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');
@@ -300,11 +300,18 @@ function makeNode(tag, props = {}, ...children) {
     listenerCount(type) { return (listeners.get(type) || []).length; },
     dispatchEvent(ev) {
       const type = typeof ev === 'string' ? ev : ev?.type;
-      const eventObj = typeof ev === 'string' ? { type, target: this } : { target: this, ...ev };
+      let stopped = Boolean(ev?._stopped);
+      const origStop = typeof ev === 'object' ? ev?.stopPropagation : null;
+      const eventObj = typeof ev === 'string'
+        ? { type, target: this, currentTarget: this, stopPropagation() { stopped = true; this._stopped = true; } }
+        : { ...ev, target: ev.target || this, currentTarget: this, stopPropagation() { stopped = true; this._stopped = true; origStop?.call(ev); } };
       for (const fn of (listeners.get(type) || []).slice()) fn(eventObj);
       if (type === 'click' && typeof this.onclick === 'function') this.onclick(eventObj);
       if (type === 'keydown' && typeof this.onkeydown === 'function') this.onkeydown(eventObj);
       if (type === 'input' && typeof this.oninput === 'function') this.oninput(eventObj);
+      if (!stopped && type === 'keydown' && this.parentNode && typeof this.parentNode.dispatchEvent === 'function') {
+        this.parentNode.dispatchEvent(eventObj);
+      }
       return true;
     },
     click() { this.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {} }); },
@@ -716,6 +723,7 @@ test('High #15 (W13): CSS keeps collapsed suggestion in-flow when tray hidden, h
   lookOn = false;
   pool[0].trigger();
   assert.equal(inputRow.querySelector('.egd-cfc-toggle'), null, 'toggle removed when look turns OFF');
+  assert.equal(footer.listenerCount('keydown'), 0, 'footer keydown listener cleaned up on OFF');
   assert.equal(input.listenerCount('keydown'), 0, 'input keydown listener cleaned up on OFF');
   assert.equal(tray.listenerCount('focusin'), 0, 'tray focusin listener cleaned up on OFF');
   assert.equal(input._egdCfcBound, undefined);
@@ -726,7 +734,8 @@ test('High #15 (W13): CSS keeps collapsed suggestion in-flow when tray hidden, h
   const toggle2 = inputRow.querySelector('.egd-cfc-toggle');
   assert.ok(toggle2, 'toggle button recovered when look flips back ON');
   assert.equal(inputRow.dataset.egdComposerRevealed, 'false');
-  assert.equal(input.listenerCount('keydown'), 1, 'exactly one keydown listener bound after recovery');
+  assert.equal(footer.listenerCount('keydown'), 1, 'exactly one footer keydown listener bound after recovery');
+  assert.equal(input.listenerCount('keydown'), 0, 'no duplicate input keydown listener bound after recovery');
   assert.equal(tray.listenerCount('focusin'), 1, 'exactly one focusin listener bound after recovery');
   toggle2.click();
   assert.equal(inputRow.dataset.egdComposerRevealed, 'true', 'recovered toggle opens controls cleanly');

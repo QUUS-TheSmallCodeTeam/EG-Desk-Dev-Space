@@ -279,7 +279,13 @@ export function allOnWorld(t, { on = true, policy = {}, env = {}, onePacket = fa
   // The body is the exact string the product's Decision client built; it goes to the transport unchanged (scripted answers unless one is given).
   // A request whose caller (the product client) gave up on it (its signal aborted) is answered with an AbortError at once; the transport's work
   // still runs to its end and is recorded (abandoned: true), and settle() waits for it.
-  let inflight = 0
+  let inflight = 0, pending = 0, inflightWaiters = []
+  const notifyInflight = () => {
+    if (inflight === 0 && inflightWaiters.length > 0) {
+      const list = inflightWaiters; inflightWaiters = []
+      for (const resolve of list) resolve()
+    }
+  }
   const scriptedTransport = async ({ wire }) => ({ status: 200, json: { answers: await scripted.answer(wire), usage: { input_tokens: 10 } } })
   const provider = async (_endpoint, init, tag = null) => {
     const body = String(init.body), wire = JSON.parse(body), names = wire.questions.map(q => q.name)
@@ -289,7 +295,7 @@ export function allOnWorld(t, { on = true, policy = {}, env = {}, onePacket = fa
     const started = performance.now()
     const net = (async () => { try { return await (decisionTransport ?? scriptedTransport)({ body, wire, row }) } catch (error) { return { error: error?.code ?? error?.name ?? 'transport_failed' } } })()
       .then(out => { Object.assign(row, { elapsedMs: Math.round(performance.now() - started), ...(out.error ? { error: out.error } : { status: out.status, answers: out.json?.answers ?? null, usage: out.json?.usage ?? null }) }); return out })
-      .finally(() => { inflight-- })
+      .finally(() => { inflight--; notifyInflight() })
     const signal = init.signal, ABANDONED = Symbol('abandoned')
     const gaveUp = signal ? new Promise(resolve => (signal.aborted ? resolve(ABANDONED) : signal.addEventListener('abort', () => resolve(ABANDONED), { once: true }))) : new Promise(() => {})
     const first = await Promise.race([net, gaveUp])
@@ -388,17 +394,20 @@ export function allOnWorld(t, { on = true, policy = {}, env = {}, onePacket = fa
       if (method === 'turn/start' && String(params.threadId).startsWith('fork-')) {
         const text = forkText(params.input[0].text), turnId = `fturn-${state.forks}-${forkPrompts.length}`
         forkPrompts.at(-1).text = text // what the scripted subjective model wrote on that fork (null: it wrote nothing)
-        setTimeout(async () => {
-          if (text != null) await notify('item/completed', { threadId: params.threadId, turnId, item: { id: 'f1', type: 'agentMessage', phase: 'final_answer', text } })
-          await notify('turn/completed', { threadId: params.threadId, turn: { id: turnId, status: text == null ? 'failed' : 'completed', items: [] } })
-        }, 1)
+        pending++
+        setImmediate(async () => {
+          try {
+            if (text != null) await notify('item/completed', { threadId: params.threadId, turnId, item: { id: 'f1', type: 'agentMessage', phase: 'final_answer', text } })
+            await notify('turn/completed', { threadId: params.threadId, turn: { id: turnId, status: text == null ? 'failed' : 'completed', items: [] } })
+          } finally { pending-- }
+        })
         return { turn: { id: turnId, status: 'inProgress', items: [] } }
       }
       if (method === 'turn/start') { const id = `turn-${++state.turns}`; if (!state.turnsOf.has(params.threadId)) state.turnsOf.set(params.threadId, []); state.turnsOf.get(params.threadId).push(id); return { turn: { id, status: 'inProgress', items: [] } } }
       if (method === 'turn/interrupt') return {}
       // Codex 0.171 app-server: thread/delete { threadId } -> {}, then the thread/deleted notification. Only when the world's schema has it.
       if (method === 'thread/delete' && threadDelete === true && state.failThreadDelete === true) throw Object.assign(new Error('thread not found'), { code: -32600 })
-      if (method === 'thread/delete' && threadDelete === true) { state.deletedThreads = [...(state.deletedThreads ?? []), params.threadId]; setTimeout(() => { void notify('thread/deleted', { threadId: params.threadId }) }, 1); return {} }
+      if (method === 'thread/delete' && threadDelete === true) { state.deletedThreads = [...(state.deletedThreads ?? []), params.threadId]; pending++; setImmediate(() => { Promise.resolve(notify('thread/deleted', { threadId: params.threadId })).finally(() => { pending-- }) }); return {} }
       throw new Error(`Unexpected native method: ${method}`)
     },
     ...(decisionContext ? { decisionContext } : {}),
@@ -430,12 +439,31 @@ export function allOnWorld(t, { on = true, policy = {}, env = {}, onePacket = fa
 
   // Settle without waiting on work that waits for virtual time.
   // A Decision request still on its way counts as activity (a real provider answers in seconds), bounded by settleLimitMs of wall time.
+  const waitInflight = until => new Promise(resolve => {
+    if (inflight === 0) { resolve(); return }
+    const rem = Math.max(0, Math.ceil(until - performance.now()))
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      const idx = inflightWaiters.indexOf(finish)
+      if (idx >= 0) inflightWaiters.splice(idx, 1)
+      resolve()
+    }
+    const timer = setTimeout(finish, rem)
+    inflightWaiters.push(finish)
+  })
   const settle = async () => {
     let quiet = 0, last = -1
     const until = performance.now() + settleLimitMs
     for (let i = 0; i < 120 && quiet < 6; i++) {
-      await new Promise(r => setTimeout(r, 2))
-      if (inflight > 0 && performance.now() < until) { quiet = 0; i--; continue }
+      if (inflight > 0 && performance.now() < until) {
+        await waitInflight(until)
+        quiet = 0; i--; continue
+      }
+      await new Promise(r => setImmediate(r))
+      if ((inflight > 0 || pending > 0) && performance.now() < until) { quiet = 0; i--; continue }
       const mark = native.length + events.length + decisions.length + acts.length
       quiet = mark === last ? quiet + 1 : 0; last = mark
     }

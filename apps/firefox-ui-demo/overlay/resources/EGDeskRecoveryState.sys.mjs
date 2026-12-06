@@ -103,6 +103,10 @@ export function deskLayoutKey(state) {
  * preferences only and is counted in skippedBoards.
  */
 export function deskImportBody({ rawDesk = null, agendaStore = null } = {}) {
+  // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
+  const reportOversizedDesk = arguments[0]?.reportOversizedDesk === true;
+  let deskTooLarge = false;
+  // EGD-DESK-AUTOSAVE-413-NOTICE-END
   let deskSnapshot;
   if (typeof rawDesk === 'string') {
     try {
@@ -110,6 +114,9 @@ export function deskImportBody({ rawDesk = null, agendaStore = null } = {}) {
       if (isPlainObject(parsed) && !parsed.unreadable) {
         const text = JSON.stringify(storeSafeCopy(parsed));
         if (textBytes(text) <= DESK_STORE_LIMITS.deskStateBytes) deskSnapshot = text;
+        // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
+        else if (reportOversizedDesk) deskTooLarge = true;
+        // EGD-DESK-AUTOSAVE-413-NOTICE-END
       }
     } catch { /* Unreadable: the recovery record keeps the exact text. */ }
   }
@@ -124,6 +131,12 @@ export function deskImportBody({ rawDesk = null, agendaStore = null } = {}) {
     .sort((a, b) => b.order - a.order)
     .slice(0, DESK_STORE_LIMITS.boards);
   const boards = accepted.map(({ boardId, title, body }) => (typeof title === 'string' ? { boardId, title, body } : { boardId, body }));
+  // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
+  if (reportOversizedDesk && deskTooLarge) {
+    if (deskSnapshot === undefined && !boards.length) return { body: null, skippedBoards: entries.length - boards.length, deskTooLarge: true };
+    return { body: { ...(deskSnapshot === undefined ? {} : { deskSnapshot }), boards }, skippedBoards: entries.length - boards.length, deskTooLarge: true };
+  }
+  // EGD-DESK-AUTOSAVE-413-NOTICE-END
   if (deskSnapshot === undefined && !boards.length) return null;
   return { body: { ...(deskSnapshot === undefined ? {} : { deskSnapshot }), boards }, skippedBoards: entries.length - boards.length };
 }
@@ -252,6 +265,11 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
   const noticed = new Set();
   let available = false, handshake = null, lastHandshakeAt = -Infinity, lastLayout = null;
   let inFlight = null, queued = null;
+  // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
+  const notice413Option = arguments[0]?.notice413 === true;
+  let notice413Enabled = notice413Option;
+  let lastTooLargeKey = null;
+  // EGD-DESK-AUTOSAVE-413-NOTICE-END
   const snapshot = () => ({ ...status, ready: status.mode === 'ready', knownBoards: heads.size });
   const set = patch => {
     Object.assign(status, patch);
@@ -285,6 +303,12 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     set({ mode: 'connecting' });
     let current = await call('GET', '/v1/desk/current');
     if (!ok(current)) return fallback(current);
+    // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
+    if (notice413Enabled && current.body?.generation == null && current.body?.lastImport == null) {
+      const checked = deskImportBody({ rawDesk: readRawDesk(), agendaStore: readAgendaStore(), reportOversizedDesk: true });
+      if (checked?.deskTooLarge) notice('desk-too-large', DESK_STORE_NOTICES.deskTooLarge);
+    }
+    // EGD-DESK-AUTOSAVE-413-NOTICE-END
     if (current.body?.generation == null && current.body?.lastImport == null) {
       const prepared = deskImportBody({ rawDesk: readRawDesk(), agendaStore: readAgendaStore() });
       if (prepared) {
@@ -309,12 +333,20 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
       if (DESK_STORE_BOARD_ID.test(board?.boardId) && Number.isSafeInteger(board.headRevision)) heads.set(board.boardId, board.headRevision);
     }
     lastLayout = null;
+    // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
+    lastTooLargeKey = null;
+    // EGD-DESK-AUTOSAVE-413-NOTICE-END
     set({ mode: 'ready', generation: current.body?.generation ?? null, lastError: null });
     return { ready: true, mode: 'ready', connected: true };
   }
 
   /** Called with each /v1/state read (null for an older bridge). Imports once per store. */
   function observeBridge(bridgeState) {
+    // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
+    if (bridgeState && typeof bridgeState === 'object' && isPlainObject(bridgeState.capabilities)) {
+      notice413Enabled = notice413Option || bridgeState.capabilities.deskAutosaveNotice === true;
+    }
+    // EGD-DESK-AUTOSAVE-413-NOTICE-END
     available = deskStoreAvailable(bridgeState);
     if (!available) {
       if (status.mode !== 'unavailable') set({ mode: 'unavailable' });
@@ -337,6 +369,15 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     const layout = deskLayoutKey(safe);
     if (reason === 'autosave' && layout === lastLayout) return { stored: 'prefs', skipped: 'same-layout' };
     const body = { state: safe, parentGeneration: status.generation, reason: reason === 'explicit' ? 'explicit' : 'autosave' };
+    // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
+    let tooLargeKey = null;
+    if (notice413Enabled) {
+      tooLargeKey = `${textBytes(JSON.stringify(safe))}:${layout}`;
+      if (reason === 'autosave' && tooLargeKey === lastTooLargeKey) {
+        return { stored: 'prefs', error: status.lastError || 'DESK_STATE_TOO_LARGE', skipped: 'too-large-unchanged' };
+      }
+    }
+    // EGD-DESK-AUTOSAVE-413-NOTICE-END
     let response = await call('PUT', '/v1/desk/current', body, { timeoutMs: saveTimeoutMs });
     if (response.status === 409 && response.body?.code === 'DESK_GENERATION_CONFLICT') {
       // This window owns the Desk; the overwritten generation stays in the journal.
@@ -344,6 +385,14 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     }
     if (ok(response)) {
       lastLayout = layout;
+      // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
+      if (notice413Enabled) {
+        lastTooLargeKey = null;
+        noticed.delete('desk-too-large');
+        noticed.delete('desk-private');
+        noticed.delete('desk-failed');
+      }
+      // EGD-DESK-AUTOSAVE-413-NOTICE-END
       set({ generation: response.body?.generation ?? status.generation, lastSavedAt: now(), lastError: null });
       return { stored: 'both', generation: status.generation, unchanged: response.body?.unchanged === true };
     }
@@ -357,6 +406,16 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
       return { stored: 'prefs', conflict: true };
     }
     set({ lastError: code });
+    // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
+    if (notice413Enabled && response.status === 413) {
+      lastTooLargeKey = tooLargeKey;
+      if (reason === 'explicit') {
+        noticed.add('desk-too-large');
+        try { onNotice(DESK_STORE_NOTICES.deskTooLarge); } catch { /* Same. */ }
+        return { stored: 'prefs', error: code };
+      }
+    }
+    // EGD-DESK-AUTOSAVE-413-NOTICE-END
     if (response.status === 413) notice('desk-too-large', DESK_STORE_NOTICES.deskTooLarge);
     else if (/^PRIVATE_/.test(code)) notice('desk-private', DESK_STORE_NOTICES.deskPrivate);
     else notice('desk-failed', DESK_STORE_NOTICES.deskFailed);
@@ -424,6 +483,9 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     const current = await call('GET', '/v1/desk/current');
     if (!ok(current) || !isPlainObject(current.body?.state)) return { error: codeOf(current) };
     lastLayout = null;
+    // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
+    lastTooLargeKey = null;
+    // EGD-DESK-AUTOSAVE-413-NOTICE-END
     set({ generation: current.body.generation, lastSavedAt: now() });
     return { restored: true, generation: current.body.generation, unchanged: response.body?.unchanged === true, state: current.body.state };
   }
@@ -542,6 +604,9 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
       if (!ok(current) || !isPlainObject(current.body?.state)) return { error: codeOf(current) };
       state = current.body.state;
       lastLayout = null;
+      // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
+      lastTooLargeKey = null;
+      // EGD-DESK-AUTOSAVE-413-NOTICE-END
       set({ generation: current.body.generation ?? status.generation, lastSavedAt: now() });
     }
     const boards = await call('GET', '/v1/boards');
