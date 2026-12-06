@@ -63,6 +63,18 @@ export const STRUCTURE_QUESTION_REPLACEMENT = (from) => `What does the message r
 export const structurePartDescription = ({ relation, parent, layer, type }) => `Sits under ${parent ? `"${parent}"` : 'the plan'} as "${relation}"; layer ${layer ?? '-'}; type ${type ?? '-'}.`
 
 const sha = value => createHash('sha256').update(String(value)).digest('hex')
+const semanticGraphHash = graph => {
+  if (!graph || typeof graph !== 'object') return ''
+  const nodes = (Array.isArray(graph.nodes) ? graph.nodes : []).filter(n => n?.type !== 'place')
+  const edges = (Array.isArray(graph.edges) ? graph.edges : []).filter(e => !(e?.kind === 'observation' && e?.relation === 'discussed_at'))
+  return sha(JSON.stringify({
+    nodes,
+    edges,
+    snapshots: Array.isArray(graph.snapshots) ? graph.snapshots : [],
+    occurrences: Array.isArray(graph.occurrences) ? graph.occurrences : [],
+    referenceEdges: Array.isArray(graph.referenceEdges) ? graph.referenceEdges : [],
+  }))
+}
 
 /** The engine's text, checked before anything is written: non-empty plain text of bounded size. → { text } | { reason } */
 /** 을/를 by the last Hangul syllable's final consonant; other endings (digits, Latin) keep the existing '을(를)'. */
@@ -361,8 +373,17 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
   const jobs = new Map()
   const activeStore = async () => { try { return (typeof store === 'function' ? await store() : store) ?? null } catch { return null } }
   const trim = (map, max) => { while (map.size > max) map.delete(map.keys().next().value) }
-  // Round l (L128): the person's earlier messages of the turn's own conversation (context for the subject/target judgment only); any failure is an empty list
-  const earlierOf = async (turn, self = '') => { if (typeof recentOf !== 'function') return []; try { return cleanRecent((await recentOf(turn) ?? []).filter(item => typeof item !== 'string' || item.trim() !== self)) } catch { return [] } }
+  // Round l (L128): the person's earlier messages of the turn's own conversation (context for the subject/target judgment only); any failure is an empty list.
+  // Exclude messages already verified as memory cancel/forbid control actions in autoAnswers (no keyword rules).
+  const isMemoryControlEarlier = (conversationId, text) => {
+    if (!conversationId || typeof text !== 'string') return false
+    const clean = text.trim()
+    if (!clean) return false
+    const hit = autoAnswers.get(`${conversationId}/${sha(clean)}`)
+    const status = hit?.answer?.status
+    return status === 'reverted' || status === 'revert_failed' || status === 'forbid_failed'
+  }
+  const earlierOf = async (turn, self = '') => { if (typeof recentOf !== 'function') return []; const cid = turnOf(turn).conversationId; try { return cleanRecent((await recentOf(turn) ?? []).filter(item => typeof item !== 'string' || (item.trim() !== self && !isMemoryControlEarlier(cid, item)))) } catch { return [] } }
   // a sentence piece is judged with the whole message as the last piece of context (L194); without a whole message this is exactly earlierOf
   const earlierWith = async (turn, self, whole) => { const base = await earlierOf(turn, self); if (!whole) return base; return cleanRecent([...base.filter(item => typeof item !== 'string' || item.trim() !== whole), whole]) }
   // Round m (L216, only with the split and FACT_RECENT flags): a sentence piece's fact judgment gets the whole message and, after it, the last 2 earlier messages (the same ones a whole-message judgment gets). Otherwise exactly earlierWith.
@@ -506,7 +527,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
         const isGuide = found.guide === true
         const proposalId = `prop-${randomUUID()}`
         pending.set(proposalId, { proposalId, kind: 'fact', ...(completeCheckOn() && changeFactOn() && found.receipt?.kind?.value === 'changed' ? { valueCorrection: true } : {}), aboutConceptId: isNew ? null : found.fact.conceptId, title: isNew ? null : found.fact.label, message: content, ...(isNew ? { newThing: true } : {}), ...(isGuide ? { guide: true } : {}), ...(isMulti ? { multi: { count: found.count, plus: found.plus === true, ...(factRecentOn() ? { recent: cleanFactRecent(await factEarlierWith(turn, text, whole)) } : {}) } } : {}), ...(fromAnswer ? { fromAnswer: true } : {}),
-          turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null, ...(agent ? { agent } : {}) })
+          turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), semanticHash: semanticGraphHash(graph), messageHash: sha(text), createdAt: now(), confirmedJob: null, ...(agent ? { agent } : {}) })
         trim(pending, MAX_PENDING)
         const sentence = isGuide ? guideConfirmText({ label: isNew ? null : found.fact.label, message: content, fromAnswer }) : isMulti ? multiFactConfirmText({ message: content, count: found.count, plus: found.plus === true, fromAnswer }) : isNew ? newFactConfirmText({ message: content, fromAnswer }) : fromAnswer ? prevFactConfirmText({ label: found.fact.label, message: content }) : factConfirmText({ label: found.fact.label, message: content })
         return { status: 'proposal', proposalId, kind: 'fact', title: isNew ? null : found.fact.label, ...(isNew ? { newThing: true } : {}), ...(isGuide ? { guide: true } : {}), ...(isMulti ? { multiCount: found.count } : {}), confirmText: scoped(sentence, agent), ...(agent ? { scope: 'agent' } : {}), receipt: withPrev(keepOpen || checked?.status === 'fact' ? { ...found.receipt, transition: plan.receipt } : found.receipt) }
@@ -568,7 +589,20 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     let graph
     try { graph = target.readGraph() } catch { return fail(job, 'store_unreadable') }
     if (!graph) return fail(job, 'no_ontology')
-    if (sha(JSON.stringify(graph)) !== entry.graphHash) return fail(job, 'ontology_changed')
+    let expectedGraphHash = entry.graphHash
+    const refreshIfObservationOnly = () => {
+      const current = target.readGraph()
+      if (!current) return false
+      const currentHash = sha(JSON.stringify(current))
+      if (currentHash === expectedGraphHash) return true
+      if (entry.kind === 'fact' && entry.semanticHash && semanticGraphHash(current) === entry.semanticHash) {
+        graph = current
+        expectedGraphHash = currentHash
+        return true
+      }
+      return false
+    }
+    if (sha(JSON.stringify(graph)) !== expectedGraphHash && !refreshIfObservationOnly()) return fail(job, 'ontology_changed')
     const provenance = { confirmationId: job.confirmationId, proposalId: entry.proposalId, confirmedAt: job.startedAt, turn, messageHash: entry.messageHash, source: 'membrain', ...(entry.auto ? { auto: true, ...(entry.kept ? { kept: true } : {}), ...(entry.autoSummary ? { autoSummary: entry.autoSummary } : {}) } : {}), ...screenProvenance(entry.message, turn) }
     // Round l: an Agent's report is that Agent's own record unless the person chose 'common' (entry.writeScope)
     const privateTo = entry.agent && entry.writeScope !== 'common' ? entry.agent : null
@@ -604,7 +638,8 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
           items.push({ ...(same ? { aboutConceptId: same.id } : { newConcept: { label: thing.name, body: `# ${thing.name}\n\n${MEMBRAIN_NEW_THING_TEXT.thingBody(thing.name)}` } }), label, text: thing.fact })
         }
         try {
-          const done = target.applyFactNotes({ things: items, ...(privateTo ? { scope: { agentProfileId: privateTo.profileId, agentLabel: privateTo.label } } : {}), provenance, expectedGraphHash: entry.graphHash })
+          refreshIfObservationOnly()
+          const done = target.applyFactNotes({ things: items, ...(privateTo ? { scope: { agentProfileId: privateTo.profileId, agentLabel: privateTo.label } } : {}), provenance, expectedGraphHash })
           const created = Number.isInteger(done.createdCount) ? done.createdCount : 0
           return finish(job, { status: 'done', changeId: done.changeId, doneText: MULTI_THING_TEXT.done(created, Math.max(0, items.length - created)), ...(privateTo ? { scope: 'agent' } : {}) })
         } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
@@ -647,7 +682,8 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
         const marked = planned && CONFLICT_MODES.includes(planned.mode)
         const baseWritten = judged ? { ...provenance, judged } : provenance
         const written = splitEvidence ? { ...baseWritten, evidence: splitEvidence } : baseWritten
-        const done = target.applyFactNote({ ...(newConcept ? { newConcept } : { aboutConceptId: aboutId }), label, text: entry.message, ...(splitDisplayFact ? { displayFact: splitDisplayFact } : {}), ...(privateTo ? { scope: { agentProfileId: privateTo.profileId, agentLabel: privateTo.label } } : {}), provenance: marked ? { ...written, conflict: planned.mode } : written, expectedGraphHash: entry.graphHash,
+        refreshIfObservationOnly()
+        const done = target.applyFactNote({ ...(newConcept ? { newConcept } : { aboutConceptId: aboutId }), label, text: entry.message, ...(splitDisplayFact ? { displayFact: splitDisplayFact } : {}), ...(privateTo ? { scope: { agentProfileId: privateTo.profileId, agentLabel: privateTo.label } } : {}), provenance: marked ? { ...written, conflict: planned.mode } : written, expectedGraphHash,
           ...(marked ? { conflict: { mode: planned.mode, priors: planned.priors.map(item => ({ id: item.id, source: item.source })) } } : {}) })
         return finish(job, { status: 'done', changeId: done.changeId, ...(privateTo ? { scope: 'agent' } : {}) })
       } catch (error) { return fail(job, typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'write_failed') }
@@ -821,7 +857,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     const unwrap = entry => {
       if (!entry) return null
       const ans = entry.answer
-      if (retryFailed && (ans?.status === 'revert_failed' || ans?.status === 'forbid_failed') && requestId && entry.requestId && entry.requestId !== requestId) return null
+      if (retryFailed && requestId && entry.requestId && entry.requestId !== requestId) return null
       return ans
     }
     if (conversationId) {
