@@ -80,7 +80,9 @@ async function listenLoopbackServer(t, requestListener, { controllers = [] } = {
     server.once('listening', onListening);
     server.listen(0, '127.0.0.1');
   });
-  return { server, port: server.address().port };
+  const port = server.address().port;
+  assert.notEqual(port, 39218); // never the owner bridge port (kept from the pre-F-5 loopback setup)
+  return { server, port };
 }
 
 async function request(handler, method, url, body = null, token = null, onResponse = () => {}, extraHeaders = {}, rawBody) {
