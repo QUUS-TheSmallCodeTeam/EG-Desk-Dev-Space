@@ -17,7 +17,7 @@ import { CodexChatRuntime } from '../helper/codex-chat-runtime.mjs'
 import { createCodexEngineAdapter } from '../helper/codex-engine-adapter.mjs'
 import { createChatHttpHandler } from '../helper/codex-bridge-http.mjs'
 import { openChatStore } from '../helper/egdesk-chat-store.mjs'
-import { createDecisionClient, decisionTopicRecipient } from '../helper/egdesk-decision-client.mjs'
+import { createDecisionClient, decisionTopicRecipient, FOREGROUND_DECISION_TIMEOUT_MS } from '../helper/egdesk-decision-client.mjs'
 
 const surface = fs.readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
 function section(from, to) {
@@ -85,6 +85,30 @@ function runtime(t, outcome) {
       engine, profileBinding, status: 'completed', messages: [], pendingApprovals: [], pendingUserInputs: [] } })
   const state = { native: 0, posts: [], key: 'egd-synthetic-not-a-key-0002' }
   const noNative = () => { state.native++; throw Error('Unexpected native operation') }
+  const fastTimeout = Boolean(outcome.hang || outcome.stallKey)
+  let pendingExpiry = null
+  let hangWaiting = false
+  const scheduleExpiry = fn => {
+    const token = { cancelled: false, immediate: null }
+    token.immediate = setImmediate(() => { if (!token.cancelled) fn() })
+    return token
+  }
+  const setTimer = fastTimeout ? (fn, ms) => {
+    assert.ok(ms > 0 && ms <= FOREGROUND_DECISION_TIMEOUT_MS && ms >= FOREGROUND_DECISION_TIMEOUT_MS - 1000,
+      `expected foreground timeout near ${FOREGROUND_DECISION_TIMEOUT_MS}ms, got ${ms}ms`)
+    if (outcome.hang && !hangWaiting) {
+      const token = { cancelled: false, immediate: null, fn }
+      pendingExpiry = token
+      return token
+    }
+    return scheduleExpiry(fn)
+  } : (fn, ms) => setTimeout(fn, ms)
+  const clearTimer = fastTimeout ? token => {
+    if (!token) return
+    token.cancelled = true
+    if (token.immediate) clearImmediate(token.immediate)
+    if (pendingExpiry === token) pendingExpiry = null
+  } : handle => clearTimeout(handle)
   const client = createDecisionClient({
     getApiKey: outcome.stallKey ? () => new Promise(() => {}) : async () => state.key, budget: outcome.budget ?? null,
     recipientForKey: (key, endpoint, model) => decisionTopicRecipient(key, 42, endpoint, model),
@@ -92,7 +116,15 @@ function runtime(t, outcome) {
       const body = JSON.parse(req.body)
       state.posts.push({ url, body })
       if (outcome.throws) throw outcome.throws
-      if (outcome.hang) return new Promise((_, reject) => req.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true }))
+      if (outcome.hang) return new Promise((_, reject) => {
+        req.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+        hangWaiting = true
+        if (pendingExpiry && !pendingExpiry.cancelled) {
+          const token = pendingExpiry
+          pendingExpiry = null
+          token.immediate = setImmediate(() => { if (!token.cancelled) token.fn() })
+        }
+      })
       return outcome.respond(body.questions[0])
     } })
   const decisionContext = { client: outcome.decideError ? { decide: async () => { throw outcome.decideError } } : client, mode: () => 'on', configured: () => true, settingsGeneration: () => 1, reviewRevision: () => reviewRevision,
@@ -100,6 +132,7 @@ function runtime(t, outcome) {
   const adapter = createCodexEngineAdapter({ request: noNative, respond: noNative, getOwnerKey: () => author, profiles: { ensureReady: noNative } })
   Object.assign(adapter, { ensureReady: noNative, startTurn: noNative })
   const chat = new CodexChatRuntime({ request: noNative, respond: noNative, engines: [adapter], store, requireStore: true, getOwnerKey: () => author, now: () => time,
+    setTimer, clearTimer,
     profiles: { runProfile: () => ({ binding: profileBinding, developerInstructions: 'synthetic instructions' }) }, decisionContext })
   chat.startTurn = noNative
   const handle = createChatHttpHandler(chat, noNative)
@@ -154,7 +187,10 @@ async function journey(t, name, { probe = 'edit' } = {}) {
   choice.sync()
   const find = id => choice.panel.find(`chat-choice-${id}`)
   const click = id => find(id)[0]?.click()
-  const settle = async () => { for (let i = 0; i < 80 && /기다리는 중|확인 중/.test(choice.panel.text); i++) await new Promise(r => setTimeout(r, 50)) }
+  const settle = async () => {
+    for (let i = 0; i < 40 && /기다리는 중|확인 중/.test(choice.panel.text); i++) await tick()
+    for (let i = 0; i < 200 && /기다리는 중|확인 중/.test(choice.panel.text); i++) await new Promise(r => setTimeout(r, 5))
+  }
   // 1) user opens 보기 추천, edits two options, reviews, confirms.
   choice.trigger.click(); find('option').forEach((node, i) => node.type(options[i]))
   click('review'); await tick()
