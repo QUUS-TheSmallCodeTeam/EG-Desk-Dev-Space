@@ -194,3 +194,99 @@ test('compound off: requests, proposals, confirmations, stored graph and undo ma
     assert.equal(createHash('sha256').update(bytes).digest('hex'), 'e785d77c797988dc899e6b771123240801a9d7ff052aeaff46a93d336a50ae11')
   }
 })
+
+const correction = '사실 사무실 서버 메모리는 128GB야. 64GB가 아니라 128GB로 바꿨어.'
+const relocation = '사무실 서버를 2층 서버 랙으로 옮겼어.'
+function auditModel(answers) {
+  const calls = []
+  return { calls, decide: async request => {
+    calls.push(request)
+    return { usage: USAGE, answers: Object.fromEntries(request.questions.map(q => {
+      const value = answers[q.name] ?? q.choices[0].value
+      return [q.name, choice(q.choices.some(c => c.value === value) ? value : q.choices[0].value)]
+    })) }
+  } }
+}
+for (const seed of ['existing', 'from empty']) {
+  for (const decision of ['changed', 'none', 'Same as the plan']) test(`correction ${seed}: completion checked against ${decision}`, async t => {
+    const store = compoundStore(t, seed), ram = store.readGraph().nodes.find(n => n.label === 'RAM')
+    store.applyFactNote({ aboutConceptId: ram.id, label: 'RAM', text: '메모리는 64GB야.', provenance: { confirmationId: 'prior-fact', auto: true } })
+    const before = store.readGraph(), client = auditModel({ plan: '회사 서버 · 미래', transition_kind: 'completed', plan_target: decision, membrain_fact_kind: 'changed', membrain_fact_target: 'RAM', membrain_fact_conflict: 'replace' })
+    const m = compoundMem(store, client, { completeCheck: true, auto: true, conflict: true, split: true })
+    const out = await m.propose({ message: correction, turn: compoundTurn })
+    if (decision === 'none') {
+      assert.equal(out.status, 'uncertain'); assert.equal(out.jobId, undefined); assert.deepEqual(store.readGraph(), before)
+      assert.equal(client.calls.filter(r => r.questions.some(q => q.name === 'transition_kind')).length, 1); return
+    }
+    assert.equal(out.kind, decision === 'changed' ? 'fact' : 'complete'); assert.ok(out.auto)
+    await applyCompound(m, out)
+    const after = store.readGraph(); assert.equal(after.membrainLog.length, before.membrainLog.length + 1)
+    if (decision === 'changed') {
+      assert.equal(after.membrainLog.at(-1).kind, 'fact_note'); assert.deepEqual(after.snapshots, before.snapshots); assert.deepEqual(after.occurrences, before.occurrences)
+      const old = after.nodes.find(n => n.value === '메모리는 64GB야.'), updated = after.nodes.find(n => n.value === correction)
+      assert.ok(updated); assert.equal(old.supersededBy, updated.id)
+    }
+  })
+}
+for (const seed of ['empty', 'existing']) test(`relocation ${seed}: a declined present-state write leaves only a closed diagnostic`, async t => {
+  const store = compoundStore(t, seed), before = store.readGraph(), logs = []
+  const client = auditModel({ plan: 'no listed plan', transition_kind: 'none', membrain_fact_kind: 'other', statement: 'neither' })
+  const m = compoundMem(store, client, { auto: true, createEnabled: true, failLine: true, failLog: line => logs.push(line) })
+  const out = await m.propose({ message: relocation, turn: compoundTurn }); assert.equal(out.status, 'none'); assert.deepEqual(before, store.readGraph())
+  assert.deepEqual(logs, ['[qa-membrain] {"status":"none","reason":"no_state_change"}'])
+})
+
+for (const verdict of ['none', 'unsure conflict', 'replace']) test(`automatic correction after an earlier fact: ${verdict}`, async t => {
+  const store = compoundStore(t, 'existing'), answers = { plan: 'no listed plan', transition_kind: 'none', membrain_fact_kind: 'changed', membrain_fact_target: 'RAM' }
+  const base = auditModel(answers), client = { decide: async r => {
+    const result = await base.decide(r)
+    if (verdict === 'unsure conflict' && result.answers.membrain_fact_conflict) result.answers.membrain_fact_conflict = choice('replace', 0.4)
+    return result
+  } }
+  const m = compoundMem(store, client, { auto: true, conflict: true, completeCheck: true })
+  const first = await m.propose({ message: '사무실 서버 메모리는 64GB야.', turn: compoundTurn }); await applyCompound(m, first)
+  const before = store.readGraph()
+  Object.assign(answers, { plan: '회사 서버 · 미래', transition_kind: 'completed', membrain_correction: 'correct', plan_target: verdict === 'none' ? 'none' : 'changed', membrain_fact_conflict: 'replace' })
+  const out = await m.propose({ message: correction, turn: { ...compoundTurn, runId: 'r2', answerId: 'a2' } })
+  if (verdict === 'none') { assert.equal(out.status, 'uncertain'); assert.equal(out.jobId, undefined); assert.deepEqual(store.readGraph(), before); return }
+  assert.equal(out.kind, 'fact')
+  for (let i = 0; i < 200 && m.job(out.jobId)?.status === 'running'; i++) await new Promise(r => setTimeout(r, 5))
+  if (verdict === 'unsure conflict') { assert.equal(m.job(out.jobId)?.status, 'failed'); assert.deepEqual(store.readGraph(), before); return }
+  assert.equal(m.job(out.jobId)?.status, 'done'); const after = store.readGraph()
+  assert.equal(after.membrainLog[0].revertedAt, undefined); assert.equal(after.membrainLog.at(-1).provenance.conflict, 'replace'); assert.deepEqual(after.snapshots, before.snapshots)
+})
+
+test('relocation: production diagnostic also exists without the optional QA sink', async t => {
+  const store = compoundStore(t, 'empty'), log = t.mock.method(console, 'info', () => {})
+  const m = compoundMem(store, auditModel({ statement: 'neither' }), { auto: true, createEnabled: true, failLine: true })
+  await m.propose({ message: relocation, turn: compoundTurn })
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [['[qa-membrain] {"status":"none","reason":"no_state_change"}']])
+})
+
+// Replay the fixed git show 93bab908 module with the same seeds, flags and decisions.
+test('correction and relocation: flag-off output bytes match 93bab908', async t => {
+  const trace = []
+  for (const seed of ['empty', 'existing']) for (const options of [{ auto: false, completeCheck: false, changeFact: false }, { auto: true, completeCheck: false }, { auto: true, completeCheck: true, changeFact: false }, { auto: true, completeCheck: true, factsEnabled: false }]) {
+    const store = compoundStore(t, seed), logs = [], client = auditModel({ plan: '회사 서버 · 미래', transition_kind: 'completed', plan_target: 'changed', statement: 'neither' })
+    const m = compoundMem(store, client, { ...options, createEnabled: true, failLine: false, failLog: line => logs.push(line) })
+    const p = await m.propose({ message: correction, turn: compoundTurn }); trace.push(p, client.calls, logs)
+    if (p.jobId) await applyCompound(m, p)
+    trace.push(store.readGraph())
+    const moveClient = auditModel({ plan: 'no listed plan', transition_kind: 'none', membrain_fact_kind: 'other', statement: 'neither' })
+    const move = compoundMem(store, moveClient, { ...options, createEnabled: true, failLine: false, failLog: line => logs.push(line) })
+    trace.push(await move.propose({ message: relocation, turn: { ...compoundTurn, runId: 'other' } }), moveClient.calls)
+  }
+  const bytes = JSON.stringify(trace).replace(/chg-[0-9a-f]{16}\b/g, 'CHANGE').replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi, 'UUID').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'TIME').replace(/"confirmedAt":\d+/g, '"confirmedAt":0')
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), 'b4f10c86bb6248be678d619b1c3a1c8e37fe67178a7eebf028e5fe186e1c0f71')
+})
+
+test('correction: an uncertain completion in a split piece is not retried as completion in another piece', async t => {
+  const store = compoundStore(t, 'existing'), before = store.readGraph(); let plans = 0
+  const client = { decide: async r => {
+    if (r.questions.some(q => q.name === 'plan')) plans++
+    return auditModel({ plan: plans === 1 ? 'no listed plan' : '회사 서버 · 미래', transition_kind: plans === 1 ? 'none' : 'completed', membrain_fact_kind: 'other', plan_target: plans === 2 ? 'none' : 'Same as the plan' }).decide(r)
+  } }
+  const m = compoundMem(store, client, { completeCheck: true, auto: true, split: true })
+  const out = await m.propose({ message: correction, turn: compoundTurn })
+  assert.equal(out.status, 'uncertain'); assert.equal(out.jobId, undefined); assert.equal(plans, 2); assert.deepEqual(store.readGraph(), before)
+})
