@@ -1,8 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs'
 import { DecisionError } from './egdesk-decision-client.mjs'
-import { DECISION_CONTEXT_KEY, candidatesFromOntologyGraph, decisionContextActivity, judgeBranchSave, planBranchContext,
+import { BRIDGE_COMPOSITION } from './egdesk-real-engine-check.mjs'
+import { collectDecisionCandidates, dmQuotedEventCandidates } from './egdesk-decision-candidates.mjs'
+import { DECISION_CONTEXT_KEY, DM_QUOTED_EVENT_FLAG, QUOTED_EVENT_NO_REF, QUOTED_EVENT_RECORD_KINDS, QUOTED_EVENT_UNKNOWN_REF,
+  candidatesFromOntologyGraph, decisionContextActivity, dmQuotedEventFlagOn, judgeBranchSave, planBranchContext,
   planTimelineTransition, prepareTurnContext } from './egdesk-context-setup.mjs'
 
 const USAGE = Object.freeze({ inputTokens: 100, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 100 })
@@ -287,4 +294,372 @@ test('speech design flag: isolated predicate design quotes only its own sentence
   assert.ok(qs.filter(q => q.name.endsWith('_1')).every(q => q.instructions.includes(JSON.stringify(message.slice(19))) && !q.instructions.includes('하린')))
   assert.deepEqual(out.speechInterpretations.map(x => [x.source, x.form, x.time]), [['attributed_report', 'assertion', 'past_unspecified'], ['unspecified', 'plan', 'future_anchored']])
   assert.equal(out.calibration.judgments.filter(j => j.q === 'speech_predicate').length, 24)
+})
+
+const O9_BASE_COMMIT = '4d3276677a715ec509ee598322fa62fe970f6c32'
+const O9_CANDIDATE_COMMIT = process.env.EGDESK_O9_QUOTED_EVENT_COMMIT || ''
+const O9_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
+
+function quotedEventDecisionClient({ ref = 'E0', basis = 'execution', timeIntent = 'past', recordPredicates = {}, generalRel = 0.95, refConfidence = 0.94, refRunnerUp = 0.03 } = {}) {
+  return fakeClient((q) => {
+    if (q.name === 'answer_type') return choice('answer')
+    if (q.name === 'time_intent') return choice(timeIntent)
+    if (q.name === 'quoted_event_ref') return choice(ref, refConfidence, refRunnerUp)
+    if (q.name === 'quoted_evidence_basis') return choice(basis)
+    if (q.name.startsWith('qev_')) {
+      const p = Object.hasOwn(recordPredicates, q.name) ? recordPredicates[q.name] : 0.95
+      return predicate(p)
+    }
+    return predicate(generalRel)
+  })
+}
+
+test('O-9 acceptance 1: flipping only the past execution record flips chosen evidence; flipping only the current list leaves chosen evidence byte-invariant', async () => {
+  const message = '주간 사용량이 72%입니다라고 했는데 그때 혹시 ultrafast 쓴 건 아니겠지?'
+  const runCase = async ({ pastMode, currentMode }) => {
+    const quotedEventSource = {
+      allowed: () => true,
+      listEvents: (dmId) => [{
+        id: 'ev-72pct', dmId, title: '주간 사용량 72% 보고', quote: '주간 사용량이 72%입니다',
+        observedAt: '2026-11-10T09:00:00Z', sourceRef: `dm:${dmId}/msg:101`,
+      }],
+      listRecords: (dmId) => [
+        { id: 'plan-1', dmId, eventId: 'ev-72pct', recordKind: 'plan', title: '예정 실행 계획', summary: '다음 실행은 standard 예정', loadText: () => '계획 기록: standard 예정' },
+        { id: 'rep-1', dmId, eventId: 'ev-72pct', recordKind: 'report', title: '72% 사용량 보고', summary: '주간 사용량이 72%입니다', loadText: () => '보고 원문: 주간 사용량이 72%입니다' },
+        { id: 'exec-1', dmId, eventId: 'ev-72pct', recordKind: 'execution', title: '당시 실제 실행 기록', at: '2026-11-10T08:15:00Z',
+          summary: `적용 모드=${pastMode}`, loadText: () => `실행 ID=run-42, 실제 적용 모드=${pastMode}` },
+      ],
+    }
+    const collected = await collectDecisionCandidates({
+      body: { message }, clientThreadId: 'dm-alpha', dmQuotedEvent: true, quotedEventSource,
+    })
+    const currentCandidates = [
+      { id: 'current-workers', kind: 'source', title: '현재 실행 중 작업자 목록', summary: `현재 가동 모드=${currentMode}`,
+        timeSlice: 'present', loadText: () => `현재 실행 중 작업자: mode=${currentMode}` },
+      ...collected.candidates,
+    ]
+    const { client, calls } = quotedEventDecisionClient({
+      ref: 'E0', basis: 'execution', timeIntent: 'past',
+      recordPredicates: { qev_0_execution_0: 0.96, qev_0_report_0: 0.88, qev_0_plan_0: 0.12 },
+      generalRel: 0.97, // even when the current live list gets a high relevance score, it must not replace past execution evidence
+    })
+    const out = await prepareTurnContext({
+      message, candidates: currentCandidates, client, dmQuotedEvent: true, quotedEvents: collected.quotedEvents,
+    })
+    return { out, calls }
+  }
+
+  const pastFastCurrStd = await runCase({ pastMode: 'ultrafast', currentMode: 'standard' })
+  const pastFastCurrFast = await runCase({ pastMode: 'ultrafast', currentMode: 'ultrafast' })
+  const pastStdCurrStd = await runCase({ pastMode: 'standard', currentMode: 'standard' })
+
+  assert.equal(pastFastCurrStd.out.quotedEvent.status, 'resolved')
+  assert.equal(pastFastCurrStd.out.quotedEvent.reason, 'execution_record_selected')
+  assert.equal(pastFastCurrStd.out.quotedEvent.substitutedCurrentState, false)
+  assert.equal(pastFastCurrStd.out.quotedEvent.evidence.execution.length, 1)
+  assert.match(pastFastCurrStd.out.quotedEvent.evidence.execution[0].text, /ultrafast/)
+  assert.equal(pastFastCurrStd.out.quotedEvent.evidence.plan.length, 0)
+  assert.equal(pastFastCurrStd.out.quotedEvent.evidence.report.length, 1)
+  assert.ok(!pastFastCurrStd.out.selected.some(item => item.id === 'current-workers'))
+  assert.ok(pastFastCurrStd.out.receipt.dropped.some(d => d.id === 'current-workers' && d.reason === 'present_excluded_for_quoted_event'))
+
+  // Flipping ONLY the current live list keeps selected evidence and engine input byte-for-byte identical.
+  assert.deepEqual(pastFastCurrFast.out.selected, pastFastCurrStd.out.selected)
+  assert.deepEqual(pastFastCurrFast.out.quotedEvent, pastFastCurrStd.out.quotedEvent)
+  assert.equal(pastFastCurrFast.out.extraContext[DECISION_CONTEXT_KEY], pastFastCurrStd.out.extraContext[DECISION_CONTEXT_KEY])
+
+  // Flipping ONLY the past execution record flips selected evidence and engine input.
+  assert.notEqual(pastStdCurrStd.out.extraContext[DECISION_CONTEXT_KEY], pastFastCurrStd.out.extraContext[DECISION_CONTEXT_KEY])
+  assert.match(pastStdCurrStd.out.quotedEvent.evidence.execution[0].text, /standard/)
+  assert.doesNotMatch(pastStdCurrStd.out.extraContext[DECISION_CONTEXT_KEY], /ultrafast/)
+
+  // Cross-time comparison ('compare_with_present') explicitly preserves both historical execution and present state separately.
+  const compareClient = quotedEventDecisionClient({ ref: 'E0', basis: 'compare_with_present', timeIntent: 'cross_time', generalRel: 0.95 })
+  const compareEvents = dmQuotedEventCandidates({
+    dmId: 'dm-alpha', allowed: true,
+    events: [{ id: 'ev-72pct', dmId: 'dm-alpha', title: '주간 사용량 72% 보고', observedAt: '2026-11-10T09:00:00Z' }],
+    records: [{ id: 'exec-1', dmId: 'dm-alpha', eventId: 'ev-72pct', recordKind: 'execution', title: '당시 실행', at: '2026-11-10T08:15:00Z', summary: '적용 모드=ultrafast' }],
+  })
+  const compareOut = await prepareTurnContext({
+    message: '그때랑 지금 모드가 달라?',
+    candidates: [{ id: 'current-workers', kind: 'source', title: '현재 작업자', summary: '현재 모드=standard', timeSlice: 'present' }],
+    client: compareClient.client, dmQuotedEvent: true, quotedEvents: compareEvents,
+  })
+  assert.equal(compareOut.quotedEvent.status, 'resolved')
+  assert.equal(compareOut.quotedEvent.reason, 'compare_with_present_resolved')
+  assert.ok(compareOut.selected.some(item => item.id === 'dm-event:ev-72pct:execution:exec-1'))
+  assert.ok(compareOut.selected.some(item => item.id === 'current-workers'))
+  assert.match(compareOut.extraContext[DECISION_CONTEXT_KEY], /Compare the historical event execution records separately from present state/)
+
+  // Baseline contrast (flag off): current-workers enters the packet, so flipping the current list changes the packet (existing failure).
+  const runBaselineOff = async (currentMode) => {
+    const { client } = quotedEventDecisionClient({ generalRel: 0.97 })
+    return prepareTurnContext({
+      message,
+      candidates: [{ id: 'current-workers', kind: 'source', title: '현재 실행 중 작업자 목록', summary: `현재 가동 모드=${currentMode}`, timeSlice: 'present', loadText: () => `현재 실행 중 작업자: mode=${currentMode}` }],
+      client,
+    })
+  }
+  const baseCurrStd = await runBaselineOff('standard')
+  const baseCurrFast = await runBaselineOff('ultrafast')
+  assert.notEqual(baseCurrStd.extraContext[DECISION_CONTEXT_KEY], baseCurrFast.extraContext[DECISION_CONTEXT_KEY], 'baseline without O-9 lets current list changes leak into past query context')
+
+  // Normal non-quoted turn ('no_quoted_event') keeps present candidates available without blocking ordinary turns.
+  const normalOut = await prepareTurnContext({
+    message: '지금 실행 중인 작업자 목록 보여줘',
+    candidates: [{ id: 'current-workers', kind: 'source', title: '현재 작업자', summary: '현재 모드=standard', timeSlice: 'present' }],
+    client: quotedEventDecisionClient({ ref: QUOTED_EVENT_NO_REF, basis: 'not_applicable', timeIntent: 'present', generalRel: 0.95 }).client,
+    dmQuotedEvent: true, quotedEvents: compareEvents,
+  })
+  assert.equal(normalOut.quotedEvent.status, 'not_applicable')
+  assert.ok(normalOut.selected.some(item => item.id === 'current-workers'))
+})
+
+test('O-9 acceptance 2: plan / report / execution are separated; missing execution returns unconfirmed with zero guessing or current-state substitution', async () => {
+  const message = '그때 보고했던 작업, 실제로 ultrafast로 돌아갔어?'
+  const currentLive = [{ id: 'current-workers', kind: 'source', title: '현재 가동 목록', summary: '현재 모드=ultrafast', timeSlice: 'present', loadText: () => '현재 모드: ultrafast' }]
+
+  // Event has plan + report + a post-report execution (started AFTER observedAt) + a current-state record -> 0 valid execution records.
+  const quotedEvents = dmQuotedEventCandidates({
+    dmId: 'dm-alpha', allowed: () => true,
+    events: [{ id: 'ev-1', dmId: 'dm-alpha', title: '주간 사용량 72% 보고', quote: '주간 사용량이 72%입니다', observedAt: '2026-11-10T09:00:00Z' }],
+    records: [
+      { id: 'plan-1', dmId: 'dm-alpha', eventId: 'ev-1', recordKind: 'plan', title: '희망 모드 계획', summary: 'ultrafast로 실행 예정' },
+      { id: 'rep-1', dmId: 'dm-alpha', eventId: 'ev-1', recordKind: 'report', title: '전언 보고', summary: '누군가 ultrafast를 썼다고 들음' },
+      { id: 'exec-after', dmId: 'dm-alpha', eventId: 'ev-1', recordKind: 'execution', title: '보고 이후 시작 실행', at: '2026-11-10T09:30:00Z', summary: 'ultrafast' },
+      { id: 'exec-live', dmId: 'dm-alpha', eventId: 'ev-1', recordKind: 'execution', title: '현재 가동 스냅샷', timeSlice: 'present', summary: 'ultrafast' },
+      { id: 'other-kind', dmId: 'dm-alpha', eventId: 'ev-1', recordKind: 'live_status', title: '무허가 종류', summary: 'ultrafast' },
+    ],
+  })
+  assert.deepEqual(QUOTED_EVENT_RECORD_KINDS, ['plan', 'report', 'execution'])
+  assert.equal(quotedEvents.events[0].records.plan.length, 1)
+  assert.equal(quotedEvents.events[0].records.report.length, 1)
+  assert.equal(quotedEvents.events[0].records.execution.length, 0, 'post-report execution, current state and unknown kinds are excluded')
+
+  const { client } = quotedEventDecisionClient({ ref: 'E0', basis: 'execution', generalRel: 0.99 })
+  const out = await prepareTurnContext({ message, candidates: currentLive, client, dmQuotedEvent: true, quotedEvents })
+  assert.equal(out.quotedEvent.status, 'unconfirmed')
+  assert.equal(out.quotedEvent.reason, 'no_execution_record')
+  assert.equal(out.quotedEvent.hasPlanRecords, true)
+  assert.equal(out.quotedEvent.hasReportRecords, true)
+  assert.equal(out.quotedEvent.hasExecutionRecords, false)
+  assert.equal(out.quotedEvent.evidence.execution.length, 0)
+  assert.equal(out.quotedEvent.evidence.plan.length, 1)
+  assert.equal(out.quotedEvent.evidence.report.length, 1)
+  assert.equal(out.quotedEvent.substitutedCurrentState, false)
+  assert.ok(!out.selected.some(item => item.id === 'current-workers'))
+  assert.match(out.extraContext[DECISION_CONTEXT_KEY], /status=unconfirmed, reason=no_execution_record/)
+  assert.match(out.extraContext[DECISION_CONTEXT_KEY], /Plan records and report\/quoted-speech records do NOT prove actual execution/)
+  assert.doesNotMatch(out.extraContext[DECISION_CONTEXT_KEY], /현재 가동 목록/)
+
+  // When the Decision Model asks for 'plan' basis or 'report' basis, those separated buckets resolve independently.
+  const planOut = await prepareTurnContext({ message: '그때 계획이 뭐였어?', candidates: currentLive,
+    client: quotedEventDecisionClient({ ref: 'E0', basis: 'plan', recordPredicates: { qev_0_plan_0: 0.95, qev_0_report_0: 0.1 } }).client, dmQuotedEvent: true, quotedEvents })
+  assert.equal(planOut.quotedEvent.status, 'resolved')
+  assert.equal(planOut.quotedEvent.reason, 'plan_record_selected')
+  assert.equal(planOut.quotedEvent.evidence.plan.length, 1)
+  assert.equal(planOut.quotedEvent.evidence.report.length, 0)
+
+  const reportOut = await prepareTurnContext({ message: '그때 뭐라고 보고됐어?', candidates: currentLive,
+    client: quotedEventDecisionClient({ ref: 'E0', basis: 'report', recordPredicates: { qev_0_plan_0: 0.1, qev_0_report_0: 0.95 } }).client, dmQuotedEvent: true, quotedEvents })
+  assert.equal(reportOut.quotedEvent.status, 'resolved')
+  assert.equal(reportOut.quotedEvent.reason, 'report_record_selected')
+  assert.equal(reportOut.quotedEvent.evidence.report.length, 1)
+
+  // When an execution record exists but the Decision Model declines to select it, code must NOT override the model.
+  const withExec = dmQuotedEventCandidates({
+    dmId: 'dm-alpha', allowed: true,
+    events: [{ id: 'ev-1', dmId: 'dm-alpha', title: '보고', observedAt: '2026-11-10T09:00:00Z' }],
+    records: [{ id: 'exec-1', dmId: 'dm-alpha', eventId: 'ev-1', recordKind: 'execution', title: '실행', at: '2026-11-10T08:00:00Z', summary: 'standard' }],
+  })
+  const declinedOut = await prepareTurnContext({ message, candidates: currentLive,
+    client: quotedEventDecisionClient({ ref: 'E0', basis: 'execution', recordPredicates: { qev_0_execution_0: 0.15 } }).client, dmQuotedEvent: true, quotedEvents: withExec })
+  assert.equal(declinedOut.quotedEvent.status, 'unconfirmed')
+  assert.equal(declinedOut.quotedEvent.reason, 'no_selected_execution_record')
+  assert.equal(declinedOut.quotedEvent.substitutedCurrentState, false)
+
+  // Unknown anchor event (no matching event in this DM) -> unconfirmed, zero current-state substitution.
+  const noAnchorOut = await prepareTurnContext({ message, candidates: currentLive,
+    client: quotedEventDecisionClient({ ref: QUOTED_EVENT_UNKNOWN_REF, basis: 'execution' }).client, dmQuotedEvent: true, quotedEvents: withExec })
+  assert.equal(noAnchorOut.quotedEvent.status, 'unconfirmed')
+  assert.equal(noAnchorOut.quotedEvent.reason, 'no_anchor_event')
+  assert.ok(!noAnchorOut.selected.some(item => item.id === 'current-workers'))
+  assert.match(noAnchorOut.extraContext[DECISION_CONTEXT_KEY], /status=unconfirmed, reason=no_anchor_event/)
+
+  // Mid-flight permission revocation fails closed.
+  let permitted = true
+  const revocable = dmQuotedEventCandidates({
+    dmId: 'dm-alpha', allowed: () => permitted,
+    events: [{ id: 'ev-1', dmId: 'dm-alpha', title: '보고', observedAt: '2026-11-10T09:00:00Z' }],
+    records: [{ id: 'exec-1', dmId: 'dm-alpha', eventId: 'ev-1', recordKind: 'execution', title: '실행', at: '2026-11-10T08:00:00Z', summary: 'ultrafast' }],
+  })
+  const revokingClient = {
+    async decide(req) {
+      permitted = false
+      return quotedEventDecisionClient({ ref: 'E0', basis: 'execution' }).client.decide(req)
+    },
+  }
+  const revokedOut = await prepareTurnContext({ message, candidates: currentLive, client: revokingClient, dmQuotedEvent: true, quotedEvents: revocable })
+  assert.equal(revokedOut.quotedEvent.status, 'unconfirmed')
+  assert.equal(revokedOut.quotedEvent.reason, 'permission_revoked')
+  assert.equal(revokedOut.selected.length, 0)
+  assert.doesNotMatch(revokedOut.extraContext[DECISION_CONTEXT_KEY], /ultrafast/)
+})
+
+test('O-9 acceptance 3: foreign DM data is never auto-searched or mixed in; unpermitted DM and Board fail closed', async () => {
+  const queriedDmIds = []
+  let globalSearchCalled = false
+  const quotedEventSource = {
+    allowed: () => true,
+    searchAllRooms: () => { globalSearchCalled = true; throw new Error('cross-room search forbidden') },
+    listEvents: (dmId) => {
+      queriedDmIds.push(`events:${dmId}`)
+      return [
+        { id: 'ev-same', dmId: 'dm-alpha', title: '같은 방 보고', observedAt: '2026-11-10T09:00:00Z' },
+        { id: 'ev-foreign', dmId: 'dm-beta', title: '다른 방 비밀 보고', observedAt: '2026-11-10T09:00:00Z' },
+      ]
+    },
+    listRecords: (dmId) => {
+      queriedDmIds.push(`records:${dmId}`)
+      return [
+        { id: 'rep-same', dmId: 'dm-alpha', eventId: 'ev-same', recordKind: 'report', title: '같은 방 보고문', summary: '72% 보고' },
+        { id: 'exec-foreign-ev', dmId: 'dm-beta', eventId: 'ev-foreign', recordKind: 'execution', title: '다른 방 실행', at: '2026-11-10T08:00:00Z', summary: 'FOREIGN_SECRET_MODE' },
+        { id: 'exec-foreign-collision', dmId: 'dm-beta', eventId: 'ev-same', recordKind: 'execution', title: '같은 eventId 사칭 타방 실행', at: '2026-11-10T08:00:00Z', summary: 'FOREIGN_COLLISION_SECRET' },
+        { id: 'exec-untagged', eventId: 'ev-same', recordKind: 'execution', title: 'dmId 없는 실행', at: '2026-11-10T08:00:00Z', summary: 'UNTAGGED_SECRET' },
+      ]
+    },
+  }
+
+  const collected = await collectDecisionCandidates({
+    body: { message: '그때 실행 기록 확인해줘' }, clientThreadId: 'dm-alpha', dmQuotedEvent: true, quotedEventSource,
+  })
+  assert.equal(globalSearchCalled, false)
+  assert.deepEqual(queriedDmIds, ['events:dm-alpha', 'records:dm-alpha'])
+  assert.deepEqual(collected.quotedEvents.events.map(e => e.id), ['ev-same'])
+  assert.equal(collected.quotedEvents.events[0].records.execution.length, 0)
+
+  const { client, calls } = quotedEventDecisionClient({ ref: 'E0', basis: 'execution' })
+  const out = await prepareTurnContext({
+    message: '그때 실행 기록 확인해줘', candidates: collected.candidates, client, dmQuotedEvent: true, quotedEvents: collected.quotedEvents,
+  })
+  const reqText = JSON.stringify(calls[0])
+  assert.doesNotMatch(reqText, /dm-beta|다른 방 비밀 보고|FOREIGN_SECRET_MODE|FOREIGN_COLLISION_SECRET|UNTAGGED_SECRET/)
+  assert.equal(out.quotedEvent.status, 'unconfirmed')
+  assert.equal(out.quotedEvent.reason, 'no_execution_record')
+  assert.doesNotMatch(out.extraContext[DECISION_CONTEXT_KEY], /FOREIGN_SECRET_MODE|FOREIGN_COLLISION_SECRET|UNTAGGED_SECRET/)
+
+  // Board chat and unpermitted DM must never query or expose DM quoted-event records.
+  let deniedReadCount = 0
+  const spySource = {
+    allowed: () => true,
+    listEvents: () => { deniedReadCount++; return [] },
+    listRecords: () => { deniedReadCount++; return [] },
+  }
+  const boardCollected = await collectDecisionCandidates({
+    body: { message: '질문', boardId: 'board-1' }, clientThreadId: 'dm-alpha', dmQuotedEvent: true, quotedEventSource: spySource,
+  })
+  assert.equal(deniedReadCount, 0)
+  assert.deepEqual(boardCollected.quotedEvents.events, [])
+
+  const deniedCollected = await collectDecisionCandidates({
+    body: { message: '질문' }, clientThreadId: 'dm-alpha', dmQuotedEvent: true,
+    quotedEventSource: { allowed: () => false, listEvents: () => { deniedReadCount++; return [] }, listRecords: () => { deniedReadCount++; return [] } },
+  })
+  assert.equal(deniedReadCount, 0)
+  assert.deepEqual(deniedCollected.quotedEvents.events, [])
+})
+
+test('O-9 acceptance 4: provisional flag is default off, registered in BRIDGE_COMPOSITION, and off-path questions and engine input are byte-identical to pinned base commit via git show', async (t) => {
+  assert.equal(DM_QUOTED_EVENT_FLAG, 'EGDESK_DM_QUOTED_EVENT')
+  assert.equal(dmQuotedEventFlagOn({}), false)
+  assert.equal(dmQuotedEventFlagOn({ [DM_QUOTED_EVENT_FLAG]: 'off' }), false)
+  assert.equal(dmQuotedEventFlagOn({ [DM_QUOTED_EVENT_FLAG]: 'on' }), true)
+  assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes(DM_QUOTED_EVENT_FLAG), 'provisional flag must be registered in BRIDGE_COMPOSITION')
+
+  if (!O9_CANDIDATE_COMMIT) return t.skip('set EGDESK_O9_QUOTED_EVENT_COMMIT or pin implementation commit SHA')
+  assert.match(O9_BASE_COMMIT, /^[0-9a-f]{40}$/, 'base commit must be a fixed 40-char SHA, never HEAD or branch')
+  assert.match(O9_CANDIDATE_COMMIT, /^[0-9a-f]{40}$/, 'candidate commit must be a fixed 40-char SHA, never HEAD or branch')
+  assert.notEqual(O9_CANDIDATE_COMMIT, O9_BASE_COMMIT)
+
+  const gitShow = (sha, rel) => execGitSyncCached(['show', `${sha}:apps/firefox-ui-demo/${rel}`], { cwd: O9_REPO_ROOT, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+  const materialize = (sha, dir, roots) => {
+    const seen = new Set()
+    const copy = (rel) => {
+      const norm = path.posix.normalize(rel)
+      if (seen.has(norm)) return
+      seen.add(norm)
+      const src = gitShow(sha, norm)
+      const dest = path.join(dir, norm)
+      mkdirSync(path.dirname(dest), { recursive: true })
+      writeFileSync(dest, src, 'utf8')
+      if (norm.endsWith('.mjs')) {
+        const codeLines = src.replace(/\\\r?\n/g, '').split('\n').filter(line => !/^\s*\/\//.test(line)).join('\n')
+        for (const m of codeLines.matchAll(/\bfrom\s*['"](\.[^'"\n]+\.mjs)['"]/g)) copy(path.posix.join(path.posix.dirname(norm), m[1]))
+      }
+    }
+    for (const rel of roots) copy(rel)
+  }
+
+  const root = mkdtempSync(path.join(tmpdir(), 'o9-off-byte-'))
+  try {
+    const baseDir = path.join(root, 'base')
+    const candDir = path.join(root, 'cand')
+    const roots = ['helper/egdesk-context-setup.mjs', 'helper/egdesk-decision-candidates.mjs']
+    try {
+      materialize(O9_BASE_COMMIT, baseDir, roots)
+      materialize(O9_CANDIDATE_COMMIT, candDir, roots)
+    } catch (error) {
+      if (error?.code === 'EGUARD') return t.skip('gate guard blocks git')
+      throw error
+    }
+
+    const baseSetup = await import(pathToFileURL(path.join(baseDir, 'helper/egdesk-context-setup.mjs')).href)
+    const candSetup = await import(pathToFileURL(path.join(candDir, 'helper/egdesk-context-setup.mjs')).href)
+    const baseCand = await import(pathToFileURL(path.join(baseDir, 'helper/egdesk-decision-candidates.mjs')).href)
+    const candCand = await import(pathToFileURL(path.join(candDir, 'helper/egdesk-decision-candidates.mjs')).href)
+
+    const runOffProbe = async (setupMod, candMod, envOverride) => {
+      const prev = process.env[DM_QUOTED_EVENT_FLAG]
+      if (envOverride === undefined) delete process.env[DM_QUOTED_EVENT_FLAG]
+      else process.env[DM_QUOTED_EVENT_FLAG] = envOverride
+      try {
+        const message = '주간 사용량이 72%입니다라고 했는데 그때 혹시 ultrafast 쓴 건 아니겠지?'
+        const collected = await candMod.collectDecisionCandidates({
+          body: { message, selectedSources: [{ id: 'src-1', label: '현재 가동 목록', kind: 'document' }] },
+          clientThreadId: 'dm-alpha',
+          ontologyStore: { readGraph: async () => ({ nodes: [{ id: 'n1', label: '결제 서버', summary: '운영 중', timeSlice: 'present', body: '현재 standard 모드' }], snapshots: [], edges: [] }) },
+        })
+        const { client, calls } = fakeClient((q) => {
+          if (q.name === 'answer_type') return choice('answer')
+          if (q.name === 'time_intent') return choice('past')
+          return predicate(0.92)
+        })
+        const prepared = await setupMod.prepareTurnContext({
+          message, candidates: collected.candidates, client, cacheScope: 'dm-alpha',
+          ...(setupMod.dmQuotedEventFlagOn ? { dmQuotedEvent: setupMod.dmQuotedEventFlagOn(process.env) } : {}),
+        })
+        const stripFn = list => list.map(({ loadText, mayRead, noteSent, ...rest }) => rest)
+        return Buffer.from(JSON.stringify({
+          collected: { candidates: stripFn(collected.candidates), sources: collected.sources },
+          requests: calls,
+          prepared: {
+            status: prepared.status, answerType: prepared.answerType, timeIntent: prepared.timeIntent,
+            selected: prepared.selected, extraContext: prepared.extraContext,
+            receipt: { ...prepared.receipt, latencyMs: 0 },
+          },
+        }))
+      } finally {
+        if (prev === undefined) delete process.env[DM_QUOTED_EVENT_FLAG]
+        else process.env[DM_QUOTED_EVENT_FLAG] = prev
+      }
+    }
+
+    for (const flagVal of [undefined, 'off']) {
+      const baseBytes = await runOffProbe(baseSetup, baseCand, flagVal)
+      const candBytes = await runOffProbe(candSetup, candCand, flagVal)
+      assert.equal(Buffer.compare(candBytes, baseBytes), 0, `flag=${String(flagVal)} must match pinned base commit ${O9_BASE_COMMIT} byte-for-byte`)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
