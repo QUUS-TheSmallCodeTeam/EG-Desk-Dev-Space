@@ -223,6 +223,14 @@ const NON_SUBJECT_TYPES = new Set([
 
 const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
 const normTopic = (v) => str(v).normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+const normSearch = (v) => str(v).normalize('NFKC').toLowerCase();
+const searchTokens = (query) => normSearch(query).split(/\s+/).filter(Boolean);
+const matchesTokens = (tokens, fields) => {
+  if (!tokens.length) return true;
+  const hay = fields.filter(Boolean).map(normSearch).join('\n');
+  return tokens.every((tok) => hay.includes(tok));
+};
+const GENERIC_ROOM_NAMES = new Set(['Codex', 'Claude']);
 const sliceLabel = (v) => ONTOLOGY_MAP_V2_TEXT.timeSlices[v] || ONTOLOGY_MAP_V2_TEXT.timeSlices.unknown;
 const layerOf = (layer, type) => {
   if (layer === 'physical' || type === 'hardware_resource' || type === 'DocumentCarrier') return 'physical';
@@ -477,8 +485,9 @@ function buildSnapshotParts(snapshot, allOccurrences, nodesById, logsByRef, logs
  * buildOntologyWorldModel(graph, { roomId = 'all', subjectId = null })
  * Builds the complete power-user debugging view model from a stored ontology graph.
  */
-export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = null, factSplit } = {}) {
+export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = null, factSplit, resolveRoomName = null, query = '' } = {}) {
   const factSplitOn = factSplit === undefined ? graph?.factSplit === true : factSplit === true;
+  const tokens = searchTokens(query);
   const prohibited = collectProhibitedRecords(graph);
   const safeGraph = prohibited.ids.size > 0 || prohibited.entries.length > 0
     ? filterProhibitedGraph(graph, prohibited.ids)
@@ -506,14 +515,28 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
     const raw = rawLog[i];
     const summary = logSummaries[i];
     if (summary.conversationId) {
+      let resolvedName = '';
+      if (typeof resolveRoomName === 'function') {
+        try {
+          const cand = str(resolveRoomName(summary.conversationId));
+          if (cand && !looksLikeInternalKey(cand)) resolvedName = cand;
+        } catch { /* fallback below */ }
+      }
+      const entryRoomLabel = resolvedName || summary.roomName || summary.conversationId;
       let room = roomMap.get(summary.conversationId);
       if (!room) {
-        room = { id: summary.conversationId, label: summary.roomName || summary.conversationId, roomName: summary.roomName, logCount: 0, lastAt: summary.at };
+        room = { id: summary.conversationId, label: entryRoomLabel, roomName: resolvedName || summary.roomName, logCount: 0, lastAt: summary.at };
         roomMap.set(summary.conversationId, room);
       }
-      room.logCount += 1;
-      if (summary.roomName && !room.roomName) { room.roomName = summary.roomName; room.label = summary.roomName; }
-      if (summary.at && (!room.lastAt || summary.at > room.lastAt)) room.lastAt = summary.at;
+      if (!summary.reverted) room.logCount += 1;
+      if (resolvedName && (!room.roomName || GENERIC_ROOM_NAMES.has(room.roomName))) {
+        room.roomName = resolvedName;
+        room.label = resolvedName;
+      } else if (summary.roomName && !room.roomName) {
+        room.roomName = summary.roomName;
+        room.label = summary.roomName;
+      }
+      if (!summary.reverted && summary.at && (!room.lastAt || summary.at > room.lastAt)) room.lastAt = summary.at;
     }
     if (summary.snapshotId) pushMapList(logsBySnapshot, summary.snapshotId, summary);
     if (summary.aboutConceptId) pushMapList(logsByNode, summary.aboutConceptId, summary);
@@ -537,9 +560,20 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
     }
   }
 
-  const rooms = [...roomMap.values()].sort((a, b) => String(b.lastAt || '').localeCompare(String(a.lastAt || '')) || a.id.localeCompare(b.id));
-  const activeRoom = roomId && roomId !== 'all' && roomMap.has(String(roomId)) ? String(roomId) : (roomId && roomId !== 'all' ? String(roomId) : 'all');
-  const inRoom = (logs) => (activeRoom === 'all' ? true : (Array.isArray(logs) ? logs : []).some((l) => l.conversationId === activeRoom));
+  const requestedRoom = roomId && roomId !== 'all' ? String(roomId) : 'all';
+  const rooms = [...roomMap.values()]
+    .filter((r) => r.logCount > 0 || (requestedRoom !== 'all' && r.id === requestedRoom))
+    .sort((a, b) => String(b.lastAt || '').localeCompare(String(a.lastAt || '')) || a.id.localeCompare(b.id));
+  const roomLabelCounts = new Map();
+  for (const r of rooms) roomLabelCounts.set(r.label, (roomLabelCounts.get(r.label) || 0) + 1);
+  for (const r of rooms) {
+    if ((roomLabelCounts.get(r.label) || 0) > 1) {
+      const shortId = r.id.slice(0, 8);
+      r.label = shortId && shortId !== r.label ? `${r.label} · ${shortId}` : `${r.label} · ${r.id}`;
+    }
+  }
+  const activeRoom = requestedRoom;
+  const inRoom = (logs) => (activeRoom === 'all' ? true : (Array.isArray(logs) ? logs : []).some((l) => !l.reverted && l.conversationId === activeRoom));
   const filteredLogs = (activeRoom === 'all' ? logSummaries : logSummaries.filter((l) => l.conversationId === activeRoom))
     .slice()
     .reverse()
@@ -549,6 +583,8 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
       canRevert: graph?.windowLog === true && !entry.reverted && newestNonReverted?.changeId === entry.changeId,
       evidence: mergeEvidence([entry]),
     }));
+  const activeLogCount = logSummaries.filter((l) => !l.reverted).length;
+  const activeFilteredLogCount = filteredLogs.filter((l) => !l.reverted).length;
 
   // 2. Index conflict edges & world_part ownership & statement_source edges
   const contradictsById = new Map();
@@ -652,6 +688,15 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
   }
 
   // 4. Resolve facts (and attach to occurrences & subjects)
+  const occLayersByConcept = new Map();
+  for (const occ of occurrences) {
+    if (!occ.conceptId) continue;
+    const cNode = nodesById.get(occ.conceptId);
+    const l = layerOf(occ.layer || cNode?.layer, cNode?.type);
+    let set = occLayersByConcept.get(occ.conceptId);
+    if (!set) { set = new Set(); occLayersByConcept.set(occ.conceptId, set); }
+    set.add(l);
+  }
   const factsByOccurrence = new Map();
   const factsByWorldPart = new Map();
   const allFacts = [];
@@ -708,6 +753,20 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
     const value = str(node.value) || str(node.summary) || str(node.body) || str(node.label) || node.id;
     const rawDisplayFact = factSplitOn ? str(node.displayFact) : '';
     const displayFact = rawDisplayFact && !looksLikeInternalKey(rawDisplayFact) ? rawDisplayFact : null;
+    const explicitNodeLayer = node.layer === 'physical' || node.layer === 'virtual' ? node.layer : null;
+    const occConcept = occ ? nodesById.get(occ.conceptId) : null;
+    const aboutOccLayers = aboutNode ? occLayersByConcept.get(aboutNode.id) : null;
+    const factLayer = explicitNodeLayer
+      || (occ ? layerOf(occ.layer || occConcept?.layer, occConcept?.type) : null)
+      || (partNode ? layerOf(partNode.layer, partNode.type) : null)
+      || (aboutNode
+        ? (aboutNode.layer === 'physical' || aboutNode.type === 'hardware_resource' || aboutNode.type === 'DocumentCarrier'
+          ? 'physical'
+          : aboutNode.layer === 'virtual'
+            ? 'virtual'
+            : (aboutOccLayers && aboutOccLayers.size === 1 && aboutOccLayers.has('physical') ? 'physical' : null))
+        : null)
+      || layerOf(node.layer, node.type);
     const item = {
       itemKey: `fact:${node.id}`,
       id: node.id,
@@ -727,7 +786,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
       time: str(node.time) || null,
       recurrence: str(node.recurrence) || null,
       progress: str(node.progress) || null,
-      layer: layerOf(node.layer, node.type),
+      layer: factLayer,
       supersededBy: str(node.supersededBy) || null,
       contradicts: (contradictsById.get(node.id) || []).slice(),
       scope: node.scope || null,
@@ -969,12 +1028,84 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
   const kindRank = { snapshot: 0, world: 1, concept: 2 };
   subjects.sort((a, b) => (kindRank[a.kind] ?? 3) - (kindRank[b.kind] ?? 3) || a.label.localeCompare(b.label, 'ko'));
 
-  const selectedSubjectId = subjectId && subjects.some((s) => s.id === subjectId) ? subjectId : null;
+  // Optional live text search filtering (active only when query is non-empty)
+  let outSubjects = subjects;
+  let outFacts = allFacts;
+  let outSourceStatements = sourceStatements;
+  let outThoughts = thoughts;
+  let outClaims = claims;
+  let outQuestionsAndHolds = questionsAndHolds;
+  if (tokens.length > 0) {
+    const factMatches = (f, subjLabel = '') => matchesTokens(tokens, [f.displayFact, f.value, f.attribute, f.label, f.occurrenceLabel, f.time, subjLabel, f.id]);
+    const partMatches = (p, subjLabel = '') => matchesTokens(tokens, [p.label, p.conceptId, p.parentLabel, subjLabel, ...(p.facts || []).map((f) => f.displayFact || f.value)]);
+    const snapMatches = (s, subjLabel = '') => matchesTokens(tokens, [s.label, s.planText, s.plannedTime, s.pastTime, subjLabel, ...(s.parts?.all || []).map((p) => p.label)]);
+    const thoughtMatches = (t, subjLabel = '') => matchesTokens(tokens, [t.statement, t.topic, t.kindLabel, t.facetLabel, subjLabel]);
+    const sourceMatches = (s, subjLabel = '') => matchesTokens(tokens, [s.statement, s.source, s.topic, subjLabel]);
+    const claimMatches = (c) => matchesTokens(tokens, [c.title, c.text, c.context, c.kindLabel]);
+    const qhMatches = (q) => matchesTokens(tokens, [q.reason, q.about, q.kindLabel]);
+
+    const filteredSubjects = [];
+    for (const subj of subjects) {
+      const subjOwnMatch = matchesTokens(tokens, [subj.label, subj.id, subj.kindLabel]);
+      if (subjOwnMatch) {
+        filteredSubjects.push(subj);
+        continue;
+      }
+      const nextTimeColumns = {};
+      for (const slice of [...TIME_COLUMNS, 'possible']) {
+        const col = subj.timeColumns[slice];
+        const colSnaps = (col.snapshots || []).filter((s) => snapMatches(s, subj.label)).map((s) => {
+          const snapSelf = matchesTokens(tokens, [s.label, s.planText, s.plannedTime, s.pastTime, subj.label]);
+          if (snapSelf) return s;
+          return {
+            ...s,
+            parts: {
+              ...s.parts,
+              physical: (s.parts.physical || []).filter((p) => partMatches(p, subj.label)),
+              virtual: (s.parts.virtual || []).filter((p) => partMatches(p, subj.label)),
+            },
+          };
+        });
+        const colFacts = (col.facts || []).filter((f) => factMatches(f, subj.label));
+        const colThoughts = (col.thoughts || []).filter((t) => thoughtMatches(t, subj.label));
+        nextTimeColumns[slice] = { snapshots: colSnaps, facts: colFacts, thoughts: colThoughts };
+      }
+      const nextSnaps = TIME_COLUMNS.flatMap((sl) => nextTimeColumns[sl].snapshots);
+      const nextFacts = [...TIME_COLUMNS, 'possible'].flatMap((sl) => nextTimeColumns[sl].facts);
+      const nextThoughts = [...TIME_COLUMNS, 'possible'].flatMap((sl) => nextTimeColumns[sl].thoughts);
+      const nextSources = (subj.sourceStatements || []).filter((s) => sourceMatches(s, subj.label));
+      const nextParts = {
+        physical: (subj.parts.physical || []).filter((p) => partMatches(p, subj.label)),
+        virtual: (subj.parts.virtual || []).filter((p) => partMatches(p, subj.label)),
+      };
+      const hasAny = nextSnaps.length > 0 || nextFacts.length > 0 || nextThoughts.length > 0
+        || nextSources.length > 0 || nextParts.physical.length > 0 || nextParts.virtual.length > 0;
+      if (!hasAny) continue;
+      filteredSubjects.push({
+        ...subj,
+        snapshots: nextSnaps,
+        timeColumns: nextTimeColumns,
+        parts: nextParts,
+        facts: nextFacts,
+        thoughts: nextThoughts,
+        sourceStatements: nextSources,
+      });
+    }
+    const matchedSubjectIds = new Set(filteredSubjects.map((s) => s.id));
+    outSubjects = filteredSubjects;
+    outFacts = allFacts.filter((f) => (f.subjectId && matchedSubjectIds.has(f.subjectId) && matchesTokens(tokens, [subjectsById.get(f.subjectId)?.label])) || factMatches(f, f.subjectId ? subjectsById.get(f.subjectId)?.label : ''));
+    outSourceStatements = sourceStatements.filter((s) => sourceMatches(s));
+    outThoughts = thoughts.filter((t) => thoughtMatches(t, t.subjectId ? subjectsById.get(t.subjectId)?.label : ''));
+    outClaims = claims.filter(claimMatches);
+    outQuestionsAndHolds = questionsAndHolds.filter(qhMatches);
+  }
+
+  const selectedSubjectId = subjectId && outSubjects.some((s) => s.id === subjectId) ? subjectId : null;
 
   // 11. Build flat lookup map for evidence inspector
   const itemsByKey = new Map();
   const register = (item, meta) => { if (item?.itemKey) itemsByKey.set(item.itemKey, { ...meta, item, evidence: item.evidence }); };
-  for (const subj of subjects) {
+  for (const subj of outSubjects) {
     register(subj, { title: subj.label, subtitle: `${subj.kindLabel} · ${subj.layerLabel}`, kind: subj.kind });
     for (const snap of subj.snapshots) {
       register(snap, { title: snap.label, subtitle: `${snap.timeSliceLabel} · ${snap.statusLabel}`, kind: 'snapshot' });
@@ -988,29 +1119,29 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
       }
     }
   }
-  for (const f of allFacts) {
+  for (const f of outFacts) {
     const parts = [f.kindLabel, f.timeSliceLabel, ONTOLOGY_MAP_V2_TEXT.layers[f.layer]];
     if (f.occurrenceLabel) parts.push(f.occurrenceLabel);
     if (f.time) parts.push(f.time);
     register(f, { title: f.displayFact || (f.attribute ? `${f.attribute}: ${f.value}` : f.value), subtitle: parts.join(' · '), kind: f.kind });
   }
-  for (const t of thoughts) {
+  for (const t of outThoughts) {
     const parts = [t.kindLabel, t.timeSliceLabel];
     if (t.facetLabel) parts.push(t.facetLabel);
     if (t.topic) parts.push(t.topic);
     register(t, { title: t.statement || t.topic, subtitle: parts.join(' · '), kind: t.kind });
   }
-  for (const s of sourceStatements) {
+  for (const s of outSourceStatements) {
     register(s, {
       title: s.statement,
       subtitle: `${s.source} · ${ONTOLOGY_MAP_V2_TEXT.sourceFields.statedAt} ${s.statedTimeLabel} · ${ONTOLOGY_MAP_V2_TEXT.sourceFields.referencedAt} ${s.referencedTimeLabel}`,
       kind: 'source_statement',
     });
   }
-  for (const c of claims) {
+  for (const c of outClaims) {
     register(c, { title: `${c.title}: ${c.text}`, subtitle: `${c.kindLabel} · ${c.context}`, kind: c.kind });
   }
-  for (const q of questionsAndHolds) {
+  for (const q of outQuestionsAndHolds) {
     register(q, { title: q.reason || q.about, subtitle: `${q.kindLabel} · ${ONTOLOGY_MAP_V2_TEXT.evidenceFields.aboutLabel(q.about)}`, kind: q.kind });
   }
   for (const l of filteredLogs) {
@@ -1021,24 +1152,24 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
     activeRoom,
     selectedSubjectId,
     rooms,
-    subjects,
-    facts: allFacts,
-    sourceStatements,
-    thoughts,
-    claims,
-    questionsAndHolds,
+    subjects: outSubjects,
+    facts: outFacts,
+    sourceStatements: outSourceStatements,
+    thoughts: outThoughts,
+    claims: outClaims,
+    questionsAndHolds: outQuestionsAndHolds,
     logs: filteredLogs,
     counts: {
       concepts: nodes.length,
-      subjects: subjects.length,
-      snapshots: subjects.reduce((acc, s) => acc + s.snapshots.length, 0),
-      facts: allFacts.length,
-      sourceStatements: sourceStatements.length,
-      thoughts: thoughts.length,
-      claims: claims.length,
-      questionsHolds: questionsAndHolds.length,
-      totalLogs: rawLog.length,
-      filteredLogs: filteredLogs.length,
+      subjects: outSubjects.length,
+      snapshots: outSubjects.reduce((acc, s) => acc + s.snapshots.length, 0),
+      facts: outFacts.length,
+      sourceStatements: outSourceStatements.length,
+      thoughts: outThoughts.length,
+      claims: outClaims.length,
+      questionsHolds: outQuestionsAndHolds.length,
+      totalLogs: activeLogCount,
+      filteredLogs: activeFilteredLogCount,
     },
     itemsByKey,
   };
@@ -1126,13 +1257,14 @@ export function formatHumanTime(input, nowMs = Date.now()) {
 
 function resolveHumanRoomLabel(roomName, conversationId, resolveRoomName) {
   const direct = str(roomName);
-  if (direct && !looksLikeInternalKey(direct)) return direct;
+  if (direct && !looksLikeInternalKey(direct) && !GENERIC_ROOM_NAMES.has(direct)) return direct;
   if (typeof resolveRoomName === 'function' && conversationId) {
     try {
       const resolved = str(resolveRoomName(conversationId));
       if (resolved && !looksLikeInternalKey(resolved)) return resolved;
     } catch { /* fallback below */ }
   }
+  if (direct && !looksLikeInternalKey(direct)) return direct;
   return ONTOLOGY_HUMAN_MAP_TEXT.unknownRoom;
 }
 
@@ -1298,10 +1430,17 @@ export function buildOntologyHumanModel(graph, {
   nowMs = Date.now(),
   layoutWidth = null,
   factSplit,
+  query = '',
 } = {}) {
   const T = ONTOLOGY_HUMAN_MAP_TEXT;
   const factSplitOn = factSplit === undefined ? graph?.factSplit === true : factSplit === true;
-  const world = buildOntologyWorldModel(graph, { roomId: 'all', subjectId: null, ...(factSplit !== undefined ? { factSplit: factSplitOn } : {}) });
+  const world = buildOntologyWorldModel(graph, {
+    roomId: 'all',
+    subjectId: null,
+    ...(factSplit !== undefined ? { factSplit: factSplitOn } : {}),
+    ...(resolveRoomName ? { resolveRoomName } : {}),
+    ...(query ? { query } : {}),
+  });
   const provOpts = { resolveRoomName, nowMs };
 
   const focusedHit = findSubjectAndItemForFocus(world, { pendingSnapshotId, pendingConceptId, pendingChangeId });
@@ -2228,6 +2367,7 @@ export function buildOntologyWorldLoopModel(graph, {
   nowMs = Date.now(),
   layoutWidth = null,
   factSplit,
+  query = '',
 } = {}) {
   const C = ONTOLOGY_WORLD_LOOP_COPY;
   const H = ONTOLOGY_HUMAN_MAP_TEXT;
@@ -2267,6 +2407,7 @@ export function buildOntologyWorldLoopModel(graph, {
     nowMs,
     layoutWidth,
     ...(factSplit !== undefined ? { factSplit: factSplitOn } : {}),
+    ...(query ? { query } : {}),
   });
 
   const highlightedSet = new Set(usedHit.highlightedKeys);

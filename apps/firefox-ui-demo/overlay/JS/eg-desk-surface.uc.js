@@ -16916,6 +16916,21 @@
         if (request.itemKey) input.dataset.memoryLoopItem = String(request.itemKey);
       }
       try { input.dispatchEvent(new Event('input', { bubbles: true })); } catch { /* plain element */ }
+      const targetCard = (typeof input.closest === 'function' ? input.closest('.egd-chat-card') : null)
+        || (typeof recordChatCard === 'function' ? recordChatCard() : null);
+      if (targetCard) {
+        try { if (typeof focusCanvasCard === 'function') focusCanvasCard(targetCard); } catch { /* focus best effort */ }
+        try {
+          const rect = persistentEntityGeometry(targetCard);
+          const safe = safeViewportWorldRect();
+          const clipped = [rect?.x, rect?.y, rect?.width, rect?.height, safe?.left, safe?.top, safe?.right, safe?.bottom].every(Number.isFinite)
+            && (rect.x < safe.left || rect.y < safe.top || rect.x + rect.width > safe.right || rect.y + rect.height > safe.bottom);
+          if (typeof revealOpenCanvasCard === 'function'
+            && (clipped || ontologyRecordLinks.module().recordCardShown(rect, safe) === false)) {
+            revealOpenCanvasCard(targetCard);
+          }
+        } catch { /* reveal best effort */ }
+      }
       try { input.focus(); } catch { /* focus best effort */ }
       try { input.setSelectionRange?.(input.value.length, input.value.length); } catch { /* plain element */ }
       return true;

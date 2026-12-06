@@ -102,14 +102,14 @@ export const RECORD_FLASH_MS = 1600;
 export const RECORD_ANSWER_FLASH_MS = 1200;
 const recordBox = rect => !!rect && [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) && rect.width > 0 && rect.height > 0;
 const recordSafe = safe => !!safe && [safe.left, safe.top, safe.right, safe.bottom].every(Number.isFinite) && safe.right > safe.left && safe.bottom > safe.top;
-// Lane ONTOLINK2: is an open window (world px) on screen enough that the camera should stay? Wholly inside the visible area, or at least half of it shown, or (a window
-// larger than the screen) covering at least half of the visible area. Unusable input counts as shown: the camera never moves on a guess.
+// Lane ONTOLINK2: is an open window (world px) on screen enough that the camera should stay? Wholly inside the visible area, or at least 75% of its visible fitting width and
+// height inside the safe area (so corner slivers or half-clipped cards still pan cleanly into view). Unusable input counts as shown: the camera never moves on a guess.
 export function recordCardShown(rect, safe) {
   if (!recordBox(rect) || !recordSafe(safe)) return true;
   const w = Math.min(rect.x + rect.width, safe.right) - Math.max(rect.x, safe.left), h = Math.min(rect.y + rect.height, safe.bottom) - Math.max(rect.y, safe.top);
   if (!(w > 0 && h > 0)) return false;
-  const seen = w * h;
-  return seen >= rect.width * rect.height * 0.5 || seen >= (safe.right - safe.left) * (safe.bottom - safe.top) * 0.5;
+  const needW = Math.min(rect.width, safe.right - safe.left) * 0.75, needH = Math.min(rect.height, safe.bottom - safe.top) * 0.75;
+  return w >= needW && h >= needH;
 }
 // Lane ONTOLINK2: where the ontology window opens when a receipt in a Chat card asks for it and no such window is open. It never covers the Chat: its size is the room beside the
 // Chat (never under the window's minimum, never over its usual size; as high as the Chat), and the spot is the Desk's own 'beside the opener' rule (placeBeside =
