@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs'
 import { candidatesFromOntologyGraph, linkTypeForRelation, SNAPSHOT_PARTS_HEADER } from './egdesk-context-setup.mjs'
 import { collectDecisionCandidates } from './egdesk-decision-candidates.mjs'
-import { AGENT_WIKI_SCHEMA_VERSION, createWikiAdapter, openAgentWikiStore, openWikiWrites, overlayWrites, pagesFromCandidates, pagesFromOntologyGraph, pagesFromSpeechRecords, pagesFromTopicTurns, safeId } from './egdesk-wiki-adapter.mjs'
+import { AGENT_WIKI_EVENT_KINDS, AGENT_WIKI_SCHEMA_VERSION, createWikiAdapter, openAgentWikiStore, openWikiWrites, overlayWrites, pagesFromCandidates, pagesFromOntologyGraph, pagesFromSpeechRecords, pagesFromTopicTurns, safeId } from './egdesk-wiki-adapter.mjs'
 import { createTurnMemoryConfig, ONTOLOGY_READ_FLAGS, TURN_MEMORY_FLAGS, turnMemoryFlagsFromEnv } from './egdesk-turn-memory-wiring.mjs'
 import { allowsPage, buildWiki, reconstructMemory } from './egdesk-wiki-reconstruction.mjs'
 import { mockJudge } from './egdesk-wiki-reconstruction.fixture.mjs'
@@ -1169,6 +1169,464 @@ test('y-O-11 (4) pinned git show byte-identity: existing DM assets and egdesk-wi
     assert.equal(resImpl.midFileBytes, resMain.midFileBytes, 'egdesk-wiki-writes.json mid-state matches starting origin/main byte-for-byte')
     assert.equal(resImpl.finalFileBytes, resMain.finalFileBytes, 'egdesk-wiki-writes.json final-state matches starting origin/main byte-for-byte')
     assert.equal(resImpl.summaryJson, resMain.summaryJson, 'DM assets and snapshot match starting origin/main byte-for-byte')
+  } finally {
+    await rm(workDir, { recursive: true, force: true })
+  }
+})
+
+test('y-O-22 (1): empty or whitespace-only events and upper/org boundary violations are rejected with zero DB changes', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o22-empty-'))
+  try {
+    await chmod(root, 0o700)
+    const dbPath = path.join(root, 'agent-wiki.sqlite')
+    const store = openAgentWikiStore({ dbPath, agentId: 'agent-a' })
+    try {
+      assert.ok(Array.isArray(AGENT_WIKI_EVENT_KINDS) && AGENT_WIKI_EVENT_KINDS.includes('file') && AGENT_WIKI_EVENT_KINDS.includes('command'))
+      assert.equal(store.countEvents(), 0)
+
+      const emptyCases = [
+        null,
+        undefined,
+        'not-an-object',
+        [],
+        {},
+        { title: '', summary: '요약', body: '본문' },
+        { title: '   \t\n ', summary: '요약', body: '본문' },
+        { title: '제목만 있음' },
+        { title: '제목', summary: '', body: '' },
+        { title: '제목', summary: '   \n\t ', body: '   ' },
+        { title: '제목', summary: '   ', body: '실제 본문' },
+        { title: '제목', summary: '실제 요약', body: ' \t\n ' },
+        { title: '제목', summary: '실제 요약', body: '실제 본문', payload: {} },
+        { title: '제목', summary: '실제 요약', body: '실제 본문', payload: null },
+        { title: '제목', summary: '실제 요약', body: '실제 본문', payload: '   ' },
+        { title: '제목', summary: '실제 요약', body: '실제 본문', payload: { text: '   ', detail: '\n\t' } },
+        { title: '제목', summary: '실제 요약', body: '실제 본문', payload: { nested: { items: ['', '  '] } } },
+        { title: '제목', summary: '실제 요약', body: '실제 본문', payload: { count: Number.NaN } },
+      ]
+      for (const bad of emptyCases) {
+        assert.throws(() => store.registerEvent(bad), err => err?.code === 'AGENT_WIKI_EMPTY_EVENT')
+      }
+
+      // Invalid metadata and upper-mode/personal-only boundary attempts are also rejected without writing rows.
+      assert.throws(() => store.registerEvent({ title: 't', summary: 's', idempotencyKey: '   ' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => store.registerEvent({ title: 't', summary: 's', kind: 'unknown_kind' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => store.registerEvent({ title: 't', summary: 's', sourceRef: '   ' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => store.registerEvent({ title: 't', summary: 's', occurredAt: 'not-a-date' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => store.registerEvent({ title: 't', summary: 's', agentId: 'agent-b' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+      assert.throws(() => store.registerEvent({ title: 't', summary: 's', ownership: 'org' }), err => err?.code === 'AGENT_WIKI_ORG_SHARE_FORBIDDEN')
+      assert.throws(() => store.registerEvent({ title: 't', summary: 's', shared: true }), err => err?.code === 'AGENT_WIKI_ORG_SHARE_FORBIDDEN')
+      assert.throws(() => store.registerEvent({ title: 't', summary: 's', mode: 'upper' }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+      assert.throws(() => store.registerEvent({ title: 't', summary: 's', scope: 'dm:thread-1' }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+      assert.throws(() => store.registerEvent({ title: 't', summary: 's', sourceRef: 'chat-message:m1' }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+      assert.throws(() => store.registerEvent({ title: 't', summary: 's', eventId: 'browser-task/t1' }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+      assert.throws(() => store.registerEvent({ title: 't', summary: 's', pageLinks: [{ type: 'refers_to', to: 'speech/m1' }] }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+      assert.throws(() => store.registerEvent({ title: 't', summary: 's', provenance: { kind: 'agent_note', by: 'browser_task' } }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+
+      // Atomic batch rollback: a valid event followed by an empty event leaves 0 rows.
+      assert.throws(
+        () => store.registerEvents([
+          { eventId: 'evt/batch-1', idempotencyKey: 'idem/batch-1', title: '정상 사건', summary: '정상 요약', body: '정상 본문' },
+          { eventId: 'evt/batch-2', idempotencyKey: 'idem/batch-2', title: '   ', summary: '   ' },
+        ]),
+        err => err?.code === 'AGENT_WIKI_EMPTY_EVENT',
+      )
+
+      assert.equal(store.countEvents(), 0)
+      assert.deepEqual(store.listEvents(), [])
+      assert.deepEqual(store.queryEvents(), { agentId: 'agent-a', count: 0, events: [] })
+    } finally {
+      store.close()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-22 (2): Agent A and Agent B events are fully isolated even with identical eventId/sourceRef and survive DB close and reopen', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o22-isolate-'))
+  try {
+    await chmod(root, 0o700)
+    const dbPath = path.join(root, 'agent-wiki.sqlite')
+    const sharedEventId = 'evt/shared-deploy-1'
+    const sharedSourceRef = 'file:root-1/docs/release-plan.md@rev2'
+    const secretA = 'AGENT_A_EVENT_SECRET_ALPHA_314'
+    const secretB = 'AGENT_B_EVENT_SECRET_BETA_628'
+    let clock = Date.parse('2026-12-06T09:00:00.000Z')
+
+    const storeA = openAgentWikiStore({ dbPath, agentId: 'agent-a', now: () => clock })
+    const storeB = openAgentWikiStore({ dbPath, agentId: 'agent-b', now: () => clock })
+    let regA1, regA2, regB1
+    try {
+      storeA.putPage({ id: 'plan/release-a', title: 'A 배포 계획', body: 'A 배포 절차 본문' })
+      storeB.putPage({ id: 'plan/release-b', title: 'B 배포 계획', body: 'B 배포 절차 본문' })
+
+      regA1 = storeA.registerEvent({
+        eventId: sharedEventId,
+        idempotencyKey: 'idem/shared-key-1',
+        kind: 'file',
+        title: '배포 문서 수정 감지',
+        summary: `Agent A 요약: ${secretA}`,
+        body: `Agent A 본문: ${secretA} 점검 완료`,
+        sourceRef: sharedSourceRef,
+        payload: { relativePath: 'docs/release-plan.md', change: 'change', note: secretA },
+        pageLinks: [
+          { type: 'refers_to', to: 'plan/release-a' },
+          { type: 'refers_to', to: 'plan/release-a' },
+          { type: 'follows_from', to: 'note/prior-a' },
+        ],
+        occurredAt: '2026-12-06T08:55:00.000Z',
+        provenance: { kind: 'own_record', by: 'agent-a' },
+      })
+      clock += 1000
+      regA2 = storeA.registerEvent({
+        eventId: 'evt/only-a',
+        idempotencyKey: 'idem/only-a',
+        kind: 'command',
+        title: 'A 테스트 명령 종료',
+        body: 'unit tests exited with status 0',
+        sourceRef: 'terminal:sess-a#exit-0',
+        payload: { exitCode: 0, outputTail: 'ok 12/12' },
+        pageLinks: [{ type: 'decided_in', to: 'plan/release-a' }],
+        occurredAt: '2026-12-06T08:59:00.000Z',
+      })
+      clock += 1000
+      regB1 = storeB.registerEvent({
+        eventId: sharedEventId,
+        idempotencyKey: 'idem/shared-key-1',
+        kind: 'file',
+        title: 'B 배포 문서 수정 감지',
+        summary: `Agent B 요약: ${secretB}`,
+        body: `Agent B 본문: ${secretB} 반영됨`,
+        sourceRef: sharedSourceRef,
+        payload: { relativePath: 'docs/release-plan.md', change: 'rename', note: secretB },
+        pageLinks: [{ type: 'supersedes', to: 'plan/release-b' }],
+        occurredAt: '2026-12-06T09:00:01.000Z',
+        provenance: { kind: 'agent_note', by: 'agent-b' },
+      })
+
+      // Agent A sees 0 Agent B events and 0 Agent B text.
+      assert.equal(storeA.countEvents(), 2)
+      assert.equal(storeA.getEvent(sharedEventId)?.body, regA1.body)
+      assert.equal(storeA.getEvent(sharedEventId)?.agentId, 'agent-a')
+      assert.equal(storeA.queryEvents({ text: secretB }).count, 0)
+      assert.deepEqual(storeA.queryEvents({ text: secretB }).events, [])
+      assert.equal(storeA.listEvents({ pageId: 'plan/release-b' }).length, 0)
+      assert.equal(storeA.listEvents({ sourceRef: sharedSourceRef }).length, 1)
+      assert.equal(storeA.listEvents({ sourceRef: sharedSourceRef })[0].agentId, 'agent-a')
+      assert.equal(storeA.listEvents({ sourceRef: '   ' }).length, 0)
+      assert.equal(storeA.listEvents().filter(e => e.agentId !== 'agent-a' || JSON.stringify(e).includes(secretB)).length, 0)
+
+      // Agent B sees 0 Agent A events and 0 Agent A text.
+      assert.equal(storeB.countEvents(), 1)
+      assert.equal(storeB.getEvent('evt/only-a'), null)
+      assert.equal(storeB.getEventByIdempotencyKey('idem/only-a'), null)
+      assert.equal(storeB.getEvent(sharedEventId)?.body, regB1.body)
+      assert.equal(storeB.queryEvents({ text: secretA }).count, 0)
+      assert.deepEqual(storeB.queryEvents({ text: secretA }).events, [])
+      assert.equal(storeB.listEvents({ pageId: 'plan/release-a' }).length, 0)
+      assert.equal(storeB.listEvents({ sourceRef: sharedSourceRef }).length, 1)
+      assert.equal(storeB.listEvents({ sourceRef: sharedSourceRef })[0].agentId, 'agent-b')
+    } finally {
+      storeA.close()
+      storeB.close()
+    }
+    assert.throws(() => storeA.countEvents(), err => err?.code === 'AGENT_WIKI_CLOSED')
+
+    // Reopen both stores and verify events and all linked metadata survive intact.
+    const reopenedA = openAgentWikiStore({ dbPath, agentId: 'agent-a' })
+    const reopenedB = openAgentWikiStore({ dbPath, agentId: 'agent-b' })
+    try {
+      assert.equal(reopenedA.countEvents(), 2)
+      const a1 = reopenedA.getEvent(sharedEventId)
+      assert.deepEqual(a1, regA1)
+      assert.equal(a1.sourceRef, sharedSourceRef)
+      assert.equal(a1.occurredAt, '2026-12-06T08:55:00.000Z')
+      assert.equal(a1.registeredAt, '2026-12-06T09:00:00.000Z')
+      assert.deepEqual(a1.pageLinks, [
+        { type: 'refers_to', to: 'plan/release-a' },
+        { type: 'follows_from', to: 'note/prior-a' },
+      ])
+      assert.deepEqual(a1.payload, { relativePath: 'docs/release-plan.md', change: 'change', note: secretA })
+      assert.deepEqual(reopenedA.getEvent('evt/only-a'), regA2)
+      assert.equal(reopenedA.listEvents({ pageId: 'plan/release-a' }).length, 2)
+      assert.equal(reopenedA.queryEvents({ text: secretB }).count, 0)
+
+      assert.equal(reopenedB.countEvents(), 1)
+      const b1 = reopenedB.getEvent(sharedEventId)
+      assert.deepEqual(b1, regB1)
+      assert.equal(b1.sourceRef, sharedSourceRef)
+      assert.equal(b1.occurredAt, '2026-12-06T09:00:01.000Z')
+      assert.equal(b1.registeredAt, '2026-12-06T09:00:02.000Z')
+      assert.deepEqual(b1.pageLinks, [{ type: 'supersedes', to: 'plan/release-b' }])
+      assert.equal(reopenedB.queryEvents({ text: secretA }).count, 0)
+    } finally {
+      reopenedA.close()
+      reopenedB.close()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-22 (3): duplicate registration for same (agentId, idempotencyKey) is idempotent across reopen and never creates duplicate rows', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o22-idempotent-'))
+  try {
+    await chmod(root, 0o700)
+    const dbPath = path.join(root, 'agent-wiki.sqlite')
+    let clock = Date.parse('2026-12-06T10:00:00.000Z')
+
+    const storeA = openAgentWikiStore({ dbPath, agentId: 'agent-a', now: () => clock })
+    let first
+    try {
+      first = storeA.registerEvent({
+        eventId: 'evt/file-edit-1',
+        idempotencyKey: 'idem/file-edit-1',
+        kind: 'file',
+        title: '설정 파일 변경',
+        summary: '타임아웃 값을 5000ms로 조정했다.',
+        body: 'config.json의 timeoutMs를 3000에서 5000으로 변경했다.',
+        sourceRef: 'file:root-1/config.json@rev5',
+        payload: { relativePath: 'config.json', timeoutMs: 5000 },
+        pageLinks: [{ type: 'refers_to', to: 'entity/config' }],
+        occurredAt: '2026-12-06T09:58:00.000Z',
+      })
+      assert.equal(storeA.countEvents(), 1)
+
+      // Same (agentId, idempotencyKey) at a later timestamp returns the original event with 1 row kept.
+      clock += 60_000
+      const second = storeA.registerEvent({
+        eventId: 'evt/file-edit-duplicate-attempt',
+        idempotencyKey: 'idem/file-edit-1',
+        kind: 'file',
+        title: '다른 제목으로 재시도',
+        summary: '다른 요약으로 재시도',
+        body: '다른 본문으로 재시도',
+        sourceRef: 'file:root-1/config.json@rev99',
+        occurredAt: '2026-12-06T10:01:00.000Z',
+      })
+      assert.deepEqual(second, first)
+      assert.equal(storeA.countEvents(), 1)
+      assert.equal(storeA.getEvent('evt/file-edit-duplicate-attempt'), null)
+      assert.deepEqual(storeA.getEventByIdempotencyKey('idem/file-edit-1'), first)
+
+      // Even with an existing idempotencyKey, an empty event payload is still rejected.
+      assert.throws(
+        () => storeA.registerEvent({ idempotencyKey: 'idem/file-edit-1', title: '   ', summary: '   ' }),
+        err => err?.code === 'AGENT_WIKI_EMPTY_EVENT',
+      )
+
+      // Reusing the same eventId with a different idempotencyKey is rejected without altering the row.
+      assert.throws(
+        () => storeA.registerEvent({
+          eventId: 'evt/file-edit-1',
+          idempotencyKey: 'idem/different-key',
+          title: '충돌 사건',
+          summary: '충돌 요약',
+        }),
+        err => err?.code === 'AGENT_WIKI_EVENT_CONFLICT',
+      )
+      assert.equal(storeA.countEvents(), 1)
+    } finally {
+      storeA.close()
+    }
+
+    // Reopen DB and retry the same (agentId, idempotencyKey) again: still idempotent, 1 row total.
+    clock += 120_000
+    const reopenedA = openAgentWikiStore({ dbPath, agentId: 'agent-a', now: () => clock })
+    const storeB = openAgentWikiStore({ dbPath, agentId: 'agent-b', now: () => clock })
+    try {
+      const third = reopenedA.registerEvent({
+        idempotencyKey: 'idem/file-edit-1',
+        title: '재개 후 재시도',
+        summary: '재개 후 요약',
+      })
+      assert.deepEqual(third, first)
+      assert.equal(reopenedA.countEvents(), 1)
+
+      // Another Agent using the exact same idempotencyKey registers independently in its own namespace.
+      const bEvent = storeB.registerEvent({
+        idempotencyKey: 'idem/file-edit-1',
+        title: 'Agent B 동일 키 사건',
+        summary: 'Agent B는 별도 네임스페이스에 등록된다.',
+      })
+      assert.equal(bEvent.agentId, 'agent-b')
+      assert.equal(storeB.countEvents(), 1)
+      assert.equal(reopenedA.countEvents(), 1)
+      assert.deepEqual(reopenedA.getEventByIdempotencyKey('idem/file-edit-1'), first)
+    } finally {
+      reopenedA.close()
+      storeB.close()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-22 (4) pinned git show byte-identity: base commit B lacks W1 registerEvent, W0 DB upgrades additively, and existing DM paths match 4b22c350 byte-for-byte', async t => {
+  const BASE_COMMIT_B = '4b22c3500ded8f14d681f73587eea815c115aa6f'
+  const HELPER_DIR = path.dirname(fileURLToPath(import.meta.url))
+  const REPO_ROOT = path.resolve(HELPER_DIR, '..', '..', '..')
+
+  const show = (commit, rel) => {
+    assert.match(commit, /^[0-9a-f]{40}$/)
+    try {
+      return {
+        ok: true,
+        out: execGitSyncCached(['show', `${commit}:apps/firefox-ui-demo/${rel}`], {
+          cwd: REPO_ROOT,
+          encoding: 'utf8',
+          maxBuffer: 1 << 28,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }),
+      }
+    } catch (err) {
+      if (err?.code === 'EGUARD') return { ok: false, reason: 'git blocked by guard.mjs (EGUARD)' }
+      return { ok: false, reason: `commit ${commit} unavailable (${err?.code ?? 'git_error'})` }
+    }
+  }
+
+  const baseBSrc = show(BASE_COMMIT_B, 'helper/egdesk-wiki-adapter.mjs')
+  if (!baseBSrc.ok) return t.skip(baseBSrc.reason)
+  const curSrc = await readFile(path.join(HELPER_DIR, 'egdesk-wiki-adapter.mjs'), 'utf8')
+
+  // Production DM/adapter prefix before the isolated W0/W1 section is byte-for-byte identical to base commit B.
+  const markerBase = baseBSrc.out.indexOf('// ---- W0')
+  const markerCur = curSrc.indexOf('// ---- W0')
+  assert.ok(markerBase > 0 && markerCur > 0)
+  assert.equal(curSrc.slice(0, markerCur), baseBSrc.out.slice(0, markerBase), 'production DM adapter/writes code matches base commit B byte-for-byte')
+
+  const workDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o22-dm-pin-'))
+  try {
+    await chmod(workDir, 0o700)
+    const rewriteImports = src => src.replace(/from\s+['"]\.\/([^'"]+)['"]/g, (_, rel) => `from '${pathToFileURL(path.join(HELPER_DIR, rel)).href}'`)
+    const baseFile = path.join(workDir, 'base-b-adapter.mjs')
+    await writeFile(baseFile, rewriteImports(baseBSrc.out), 'utf8')
+    const baseB = await import(pathToFileURL(baseFile).href)
+
+    // Pre-change check: base commit B W0 store lacks W1 event registration, and an existing W0 DB opens cleanly with W1.
+    const w0DbPath = path.join(workDir, 'w0-upgrade.sqlite')
+    const baseStore = baseB.openAgentWikiStore({ dbPath: w0DbPath, agentId: 'agent-a' })
+    try {
+      assert.equal(baseStore.registerEvent, undefined, 'base commit B lacks W1 registerEvent')
+      baseStore.putPage({ id: 'w0/kept', title: 'W0 보존 페이지', body: 'W0 본문 보존 확인' })
+    } finally {
+      baseStore.close()
+    }
+    const upgradedStore = openAgentWikiStore({ dbPath: w0DbPath, agentId: 'agent-a' })
+    try {
+      assert.equal(typeof upgradedStore.registerEvent, 'function')
+      assert.equal(upgradedStore.getPage('w0/kept')?.body, 'W0 본문 보존 확인')
+      const ev = upgradedStore.registerEvent({
+        eventId: 'evt/after-upgrade',
+        idempotencyKey: 'idem/after-upgrade',
+        title: '업그레이드 후 첫 사건',
+        summary: 'W0 DB에 W1 사건 테이블이 보존적으로 추가된다.',
+        pageLinks: [{ type: 'refers_to', to: 'w0/kept' }],
+      })
+      assert.equal(ev.eventId, 'evt/after-upgrade')
+      assert.equal(upgradedStore.countEvents(), 1)
+    } finally {
+      upgradedStore.close()
+    }
+
+    const runDmLifecycle = async (tag, mod, withIsolatedEvents = false) => {
+      const dataDir = path.join(workDir, `data-${tag}`)
+      const writes = mod.openWikiWrites({ dataDir, log: quiet, now: () => 1764000000000 })
+      const adapter = mod.createWikiAdapter({ writes })
+      const ctx1 = { clientThreadId: 'thread-dm-1' }
+      const ctx2 = { clientThreadId: 'thread-dm-forget' }
+      const speech1 = async () => [{
+        localMessageId: 'm10',
+        role: 'user',
+        quote: '거래처 단가 변경 이야기를 들었어.',
+        spokenAt: '2026-11-24T05:30:00.000Z',
+        sequence: 10,
+        hash: 'a'.repeat(64),
+        interpretations: [],
+      }]
+      const turns1 = async () => [{
+        key: 'k1',
+        topic: 'k1',
+        parent: null,
+        needs: [],
+        userText: '배포 일정은?',
+        assistantText: '12월 첫째 주입니다.',
+        userHash: 'u'.repeat(16),
+        assistantHash: 'v'.repeat(16),
+        seq: 2,
+      }]
+
+      const w1 = await adapter.snapshot({ context: ctx1, graph: GRAPH, speechRecords: speech1, topicTurns: turns1, speechGuard: () => true, topicGuard: () => true })
+      const writer1 = adapter.writerFor(w1, { enabled: true, canWrite: () => true })
+      const scope1 = adapter.scopeFor(ctx1)
+      const r1 = writer1.apply(
+        { op: 'new_page', time: { slice: 'past' }, status: 'done', provenance: { kind: 'reported_by_other', basis: 'attributed_report' }, links: [], spokenAt: '2026-11-24T05:30:00.000Z' },
+        { message: '거래처 단가 변경 이야기를 들었어.', messageRef: 'chat-message:m10', scope: scope1, operationId: 'op-dm-1' },
+      )
+      const r2 = writer1.apply(
+        { op: 'new_page', time: { slice: 'past' }, status: 'done', provenance: { kind: 'agent_note' }, links: [], spokenAt: '2026-11-24T05:31:00.000Z' },
+        { message: '표를 읽어 12행을 가져왔다.', scope: scope1, operationId: 'browser-task:dm-1' },
+      )
+      const ontoRev = w1.pages.get('ontology:b').revision
+      const r3 = writer1.apply(
+        { op: 'update_status', pageId: 'ontology:b', baseRevision: ontoRev, proposedStatus: 'done', time: { slice: 'past' }, provenance: { kind: 'utterance', by: 'user' }, spokenAt: '2026-11-24T05:32:00.000Z' },
+        { message: '완료됐어', scope: scope1, operationId: 'op-dm-r1' },
+      )
+      const w2 = await adapter.snapshot({ context: ctx1, graph: GRAPH, speechRecords: speech1, topicTurns: turns1, speechGuard: () => true, topicGuard: () => true })
+      const r4 = adapter.writerFor(w2, { enabled: true, canWrite: () => true }).promote('ontology:b', {
+        scope: scope1,
+        confirmation: { by: 'user', at: '2026-11-24T06:00:00.000Z' },
+        operationId: 'op-dm-confirm',
+      })
+
+      if (withIsolatedEvents) {
+        const iso = mod.openAgentWikiStore({ dbPath: path.join(dataDir, 'agent-wiki.sqlite'), agentId: 'agent-a' })
+        try {
+          iso.registerEvent({
+            eventId: 'evt/isolated-only',
+            idempotencyKey: 'idem/isolated-only',
+            title: '격리 사건',
+            summary: 'DM 경로에 절대 섞이지 않는 격리 사건',
+          })
+        } finally {
+          iso.close()
+        }
+      }
+
+      const wForget = await adapter.snapshot({ context: ctx2, graph: GRAPH })
+      const r5 = adapter.writerFor(wForget, { enabled: true, canWrite: () => true }).apply(
+        { op: 'new_page', time: { slice: 'past' }, status: 'done', provenance: { kind: 'agent_note' }, links: [] },
+        { message: '임시 대화 메모', scope: adapter.scopeFor(ctx2), operationId: 'browser-task:dm-forget' },
+      )
+
+      const writesFile = path.join(dataDir, 'egdesk-wiki-writes.json')
+      const midFileBytes = await readFile(writesFile, 'utf8')
+      const forgotten = adapter.forgetConversation({ clientThreadId: 'thread-dm-forget', messageRefs: ['chat-message:m10'] })
+      const finalFileBytes = await readFile(writesFile, 'utf8')
+      const finalWiki = await adapter.snapshot({ context: ctx1, graph: GRAPH, speechRecords: speech1, topicTurns: turns1, speechGuard: () => true, topicGuard: () => true })
+      const serializedPages = [...finalWiki.pages.values()].map(p => ({ ...p, mayRead: Boolean(p.mayRead), links: finalWiki.links(p.id) }))
+
+      return {
+        midFileBytes,
+        finalFileBytes,
+        summaryJson: JSON.stringify({
+          receipts: [r1, r2, r3, r4, r5],
+          forgotten,
+          scope1,
+          reads: writes.read(),
+          adapter: finalWiki.adapter,
+          serializedPages,
+        }),
+      }
+    }
+
+    const resBase = await runDmLifecycle('base-b', baseB, false)
+    const resCur = await runDmLifecycle('cur', { openWikiWrites, createWikiAdapter, openAgentWikiStore }, true)
+
+    assert.equal(resCur.midFileBytes, resBase.midFileBytes, 'egdesk-wiki-writes.json mid-state matches base commit B byte-for-byte')
+    assert.equal(resCur.finalFileBytes, resBase.finalFileBytes, 'egdesk-wiki-writes.json final-state matches base commit B byte-for-byte')
+    assert.equal(resCur.summaryJson, resBase.summaryJson, 'DM assets and snapshot match base commit B byte-for-byte')
   } finally {
     await rm(workDir, { recursive: true, force: true })
   }
