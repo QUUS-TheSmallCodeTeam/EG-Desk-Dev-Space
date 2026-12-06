@@ -390,7 +390,10 @@ export function isSensitivePreviewUrl(value) {
   if (SENSITIVE_PREVIEW_HOSTS.some(item => host === item || host.endsWith(`.${item}`))) return true;
   if (SENSITIVE_HOST_LABEL_RE.test(host)) return true;
   const rawPath = url.pathname || "/";
-  if (SENSITIVE_PATH_RE.test(rawPath) || SENSITIVE_PATH_RE.test(safeDecodePath(rawPath))) return true;
+  const decodedPath = safeDecodePath(rawPath);
+  if (SENSITIVE_PATH_RE.test(rawPath) || SENSITIVE_PATH_RE.test(decodedPath)) return true;
+  const decodedPathQueryIdx = decodedPath.indexOf("?");
+  if (decodedPathQueryIdx >= 0 && hasSensitiveSearchParams(decodedPath.slice(decodedPathQueryIdx + 1))) return true;
   for (const key of url.searchParams.keys()) {
     const normalized = safeDecodePath(key).trim().toLowerCase();
     if (SENSITIVE_PARAM_NAMES.has(normalized)) return true;
