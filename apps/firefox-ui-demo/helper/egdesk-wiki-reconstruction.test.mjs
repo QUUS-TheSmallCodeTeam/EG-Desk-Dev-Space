@@ -1,7 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import os from 'node:os'
+import path from 'node:path'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs'
 import { DEFAULTS, LINK_TYPES, RECORD_STATUSES, buildWiki, reconstructMemory } from './egdesk-wiki-reconstruction.mjs'
 import { SCENARIOS, SYNTHETIC_PAGES, mockJudge } from './egdesk-wiki-reconstruction.fixture.mjs'
+
+const BASE_COMMIT = '4d3276677a715ec509ee598322fa62fe970f6c32'
+const HERE = path.dirname(fileURLToPath(import.meta.url))
 
 const ASKED = Date.parse('2026-11-24T14:30:00+09:00')
 const wiki = () => buildWiki(SYNTHETIC_PAGES)
@@ -154,4 +162,120 @@ test('packet rules keep the epistemic boundaries: planned is not current, relaye
   assert.match(r.packet, /not proof and not permission to change any record/)
   assert.match(r.packet, /judge, do not compute dates/)
   assert.ok(!/2026-11-1[0-9] 이전|지난주는/.test(r.packet))
+})
+
+test('O-5 acceptance 1: 400 cap stays fixed; 399/400/401 valid inputs and leading invalid/duplicate entries are separated in omissions', async () => {
+  const mk = (i, extra = {}) => ({ id: `p/${i}`, title: `Page ${i}`, body: `Body text for page ${i}`, revision: '1', time: { slice: 'past' }, provenance: { kind: 'document' }, status: 'done', ...extra })
+  const w399 = buildWiki(Array.from({ length: 399 }, (_, i) => mk(i + 1)))
+  assert.equal(w399.pages.size, 399)
+  assert.deepEqual(w399.warnings.omissions, { source_window: 0, global: 0, invalid: 0, duplicate: 0, sources: {} })
+  assert.equal(w399.warnings.droppedPages, 0)
+
+  const w400 = buildWiki(Array.from({ length: 400 }, (_, i) => mk(i + 1)))
+  assert.equal(w400.pages.size, 400)
+  assert.deepEqual(w400.warnings.omissions, { source_window: 0, global: 0, invalid: 0, duplicate: 0, sources: {} })
+  assert.equal(w400.warnings.droppedPages, 0)
+
+  const w401 = buildWiki(Array.from({ length: 401 }, (_, i) => mk(i + 1)))
+  assert.equal(w401.pages.size, 400)
+  assert.equal(w401.pages.has('p/400'), true)
+  assert.equal(w401.pages.has('p/401'), false)
+  assert.deepEqual(w401.warnings.omissions, { source_window: 0, global: 1, invalid: 0, duplicate: 0, sources: {} })
+  assert.equal(w401.warnings.droppedPages, 1)
+
+  // Leading invalid and duplicate items must not be misclassified as global cap overflow; duplicates after 400 also stay duplicate.
+  const mixed = [
+    { id: 'bad id!', title: 'x', body: 'x', revision: '1', provenance: { kind: 'document' } },
+    mk(1),
+    mk(1),
+    ...Array.from({ length: 400 }, (_, i) => mk(i + 2)),
+    mk(401),
+    { id: 'empty', title: 'e', body: '   ', revision: '1', provenance: { kind: 'document' } },
+  ]
+  const wMixed = buildWiki(mixed)
+  assert.equal(wMixed.pages.size, 400)
+  assert.deepEqual(wMixed.warnings.omissions, { source_window: 0, global: 1, invalid: 2, duplicate: 2, sources: {} })
+  assert.equal(wMixed.warnings.droppedPages, 5)
+
+  // Scan-budget receipts stay separate from builder omissions (no double counting).
+  const before = JSON.stringify(w401.warnings.omissions)
+  const scanned = await reconstructMemory({ message: 'Page 1', wiki: w401, client: { async decide() { return { answers: {} } } }, askedAt: ASKED, budget: { maxCatalogChars: 600, maxScanCalls: 1 } })
+  assert.ok(scanned.receipts.unscanned.length > 0)
+  assert.equal(JSON.stringify(w401.warnings.omissions), before)
+})
+
+test('O-5 acceptance 3 (builder): unauthorized rows (other DM or denied guard) never change omission counts or leak text/IDs', () => {
+  const scope = { allowedScopes: ['dm:this-room'] }
+  const own = i => ({ id: `own/${i}`, title: `Own ${i}`, body: `Own body ${i}`, revision: '1', time: { slice: 'past' }, provenance: { kind: 'document' }, status: 'done', scope: 'dm:this-room' })
+  const other = i => ({ id: `secret-other/${i}`, title: `Secret Other ${i}`, body: `Confidential ${i}`, revision: '1', time: { slice: 'past' }, provenance: { kind: 'document' }, status: 'done', scope: 'dm:other-room' })
+  const denied = i => ({ id: `denied/${i}`, title: `Denied ${i}`, body: `Denied body ${i}`, revision: '1', time: { slice: 'past' }, provenance: { kind: 'document' }, status: 'done', mayRead: () => false })
+  const otherInvalid = i => ({ id: 'bad!', title: '', body: '', scope: 'dm:other-room', revision: '1', provenance: { kind: 'document' }, extra: i })
+
+  const base = buildWiki(Array.from({ length: 400 }, (_, i) => own(i + 1)), { maxPages: 400, scope })
+  const withUnauthorized = buildWiki([
+    ...Array.from({ length: 25 }, (_, i) => other(i + 1)),
+    ...Array.from({ length: 10 }, (_, i) => otherInvalid(i + 1)),
+    ...Array.from({ length: 400 }, (_, i) => own(i + 1)),
+    ...Array.from({ length: 30 }, (_, i) => other(i + 100)),
+    ...Array.from({ length: 15 }, (_, i) => denied(i + 1)),
+  ], { maxPages: 400, scope })
+  assert.equal(base.pages.size, 400)
+  assert.equal(withUnauthorized.pages.size, 400)
+  assert.deepEqual(withUnauthorized.warnings.omissions, base.warnings.omissions)
+  assert.deepEqual(withUnauthorized.warnings.omissions, { source_window: 0, global: 0, invalid: 0, duplicate: 0, sources: {} })
+  assert.equal(withUnauthorized.warnings.droppedPages, 0)
+
+  // With 401 own pages, adding any number of other-DM or denied rows keeps global=1 unchanged and leaks nothing.
+  const overflow = buildWiki([
+    ...Array.from({ length: 20 }, (_, i) => other(i + 1)),
+    ...Array.from({ length: 401 }, (_, i) => own(i + 1)),
+    ...Array.from({ length: 40 }, (_, i) => denied(i + 1)),
+  ], { maxPages: 400, scope })
+  assert.equal(overflow.pages.size, 400)
+  assert.deepEqual(overflow.warnings.omissions, { source_window: 0, global: 1, invalid: 0, duplicate: 0, sources: {} })
+  const diagText = JSON.stringify(overflow.warnings)
+  assert.ok(!/secret-other|dm:other-room|Confidential|own\/401|denied/.test(diagText))
+})
+
+test('O-5 acceptance 4 (builder): packet and serialized wiki state match pinned base commit byte-for-byte once omissions diagnostic is stripped', async t => {
+  let baseSource
+  try {
+    baseSource = execGitSyncCached(['show', `${BASE_COMMIT}:apps/firefox-ui-demo/helper/egdesk-wiki-reconstruction.mjs`], { cwd: HERE, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  } catch {
+    return t.skip('base commit git show unavailable')
+  }
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o5-recon-base-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const rewritten = baseSource.replaceAll("'./egdesk-decision-questions.mjs'", JSON.stringify(pathToFileURL(path.join(HERE, 'egdesk-decision-questions.mjs')).href))
+  const baseFile = path.join(dir, 'egdesk-wiki-reconstruction.base.mjs')
+  await writeFile(baseFile, rewritten, 'utf8')
+  const baseMod = await import(pathToFileURL(baseFile).href)
+
+  // Prove base commit failed to report 401st valid item while current buildWiki reports global=1 and keeps identical pages.
+  const fourOhOne = Array.from({ length: 401 }, (_, i) => ({ id: `p/${i + 1}`, title: `Page ${i + 1}`, body: `Body ${i + 1}`, revision: '1', time: { slice: 'past' }, provenance: { kind: 'document' }, status: 'done' }))
+  const base401 = baseMod.buildWiki(fourOhOne)
+  const cur401 = buildWiki(fourOhOne)
+  assert.equal(base401.warnings.droppedPages, 0, 'base commit silently dropped the 401st valid page')
+  assert.equal(base401.warnings.omissions, undefined)
+  assert.equal(cur401.warnings.omissions.global, 1)
+  assert.equal(cur401.warnings.omissions.invalid, 0)
+  const serializeWiki = w => JSON.stringify({
+    pages: [...w.pages.values()].map(({ mayRead: _m, ...rest }) => rest),
+    links: [...w.pages.keys()].map(id => [id, w.links(id), w.backlinks(id)]),
+  })
+  assert.equal(Buffer.compare(Buffer.from(serializeWiki(cur401)), Buffer.from(serializeWiki(base401))), 0)
+
+  // Compare reconstructMemory packets and receipts across all scenarios with a deterministic clock.
+  const fixedNow = () => 1000
+  for (const scenario of SCENARIOS) {
+    const baseWiki = baseMod.buildWiki(SYNTHETIC_PAGES)
+    const curWiki = buildWiki(SYNTHETIC_PAGES)
+    const baseRes = await baseMod.reconstructMemory({ message: scenario.message, wiki: baseWiki, client: mockJudge(), askedAt: ASKED, scope: { allowedScopes: ['dm:this-room'] }, now: fixedNow })
+    const curRes = await reconstructMemory({ message: scenario.message, wiki: curWiki, client: mockJudge(), askedAt: ASKED, scope: { allowedScopes: ['dm:this-room'] }, now: fixedNow })
+    assert.equal(Buffer.compare(Buffer.from(curRes.packet ?? ''), Buffer.from(baseRes.packet ?? '')), 0)
+    const stripRes = r => JSON.stringify({ status: r.status, partial: r.partial, reason: r.reason, packet: r.packet, packetParts: r.packetParts, picks: r.picks, receipts: r.receipts, nextDelivered: r.nextDelivered(), delivered: r.delivered, calls: r.calls, usage: r.usage })
+    assert.equal(Buffer.compare(Buffer.from(stripRes(curRes)), Buffer.from(stripRes(baseRes))), 0)
+    const { omissions: _omissions, ...curWarningsNoDiag } = curWiki.warnings
+    assert.equal(Buffer.compare(Buffer.from(JSON.stringify(curWarningsNoDiag)), Buffer.from(JSON.stringify(baseWiki.warnings))), 0)
+  }
 })

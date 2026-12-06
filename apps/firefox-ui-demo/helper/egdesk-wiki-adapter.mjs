@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { candidatesFromOntologyGraph } from './egdesk-context-setup.mjs'
 import { openPrivateJsonStore } from './egdesk-private-json-store.mjs'
-import { LINK_TYPES, PROVENANCE_BASES, PROVENANCE_KINDS, TIME_SLICES, buildWiki, record } from './egdesk-wiki-reconstruction.mjs'
+import { LINK_TYPES, PROVENANCE_BASES, PROVENANCE_KINDS, TIME_SLICES, buildWiki, countAuthorizedOverflow, record } from './egdesk-wiki-reconstruction.mjs'
 import { createWikiWriter, mergeSpeechLabels } from './egdesk-turn-memory.mjs'
 
 // The llm-wiki ADAPTER: maps the stores the product already has into wiki pages and typed links, once per turn, in memory.
@@ -31,11 +31,16 @@ const REVISION_OK = /^[A-Za-z0-9._-]{1,40}$/
 // this message only in this DM, and the ontology graph is workspace-wide (no scope), as it already is for the decision catalog.
 const candidateScope = (c, dmScope) => (/^board:/.test(c.id) ? c.id : /^selected:/.test(c.id) ? dmScope : null)
 
-export async function pagesFromCandidates(candidates, { max = MAX.candidates, skip = () => false, dmScope = null } = {}) {
-  const out = []
+export async function pagesFromCandidates(candidates, { max = MAX.candidates, skip = () => false, dmScope = null, scope = null, onWindowDrop = null } = {}) {
+  const out = [], overflow = []
   for (const c of Array.isArray(candidates) ? candidates : []) {
-    if (out.length >= max) break
     if (!record(c) || typeof c.id !== 'string' || /^(memory-|conversation:)/.test(c.id) || skip(c)) continue
+    if (out.length >= max) {
+      if (!onWindowDrop) break
+      const hasContent = typeof c.loadText === 'function' || (typeof c.summary === 'string' && c.summary.trim() !== '') || String(c.title ?? '').trim() !== ''
+      if (hasContent) overflow.push(c)
+      continue
+    }
     let body = ''
     try {
       if (typeof c.loadText === 'function') { const loaded = await c.loadText(); if (typeof loaded === 'string') body = loaded }
@@ -50,6 +55,14 @@ export async function pagesFromCandidates(candidates, { max = MAX.candidates, sk
       ...(typeof c.sourceRef === 'string' && c.sourceRef ? { ref: c.sourceRef } : {}), ...(mayRead ? { mayRead } : {}),
       links: (Array.isArray(c.links) ? c.links : []).map(l => ({ type: l.type, to: safeId(l.to) })) })
   }
+  if (onWindowDrop && overflow.length) {
+    const dropped = countAuthorizedOverflow(overflow, new Set(out.map(p => p.id)), {
+      idOf: c => safeId(c.id),
+      pageOf: c => ({ scope: candidateScope(c, dmScope) ?? (typeof c.scope === 'string' ? c.scope : null), mayRead: typeof c.mayRead === 'function' ? c.mayRead : null }),
+      scope,
+    })
+    if (dropped > 0) onWindowDrop(dropped)
+  }
   return out
 }
 
@@ -60,8 +73,15 @@ export const pagesFromOntologyGraph = (graph, options = {}) => pagesFromCandidat
  * record: { localMessageId, role, quote, spokenAt (ISO), sequence, hash, interpretations: [{ source, form, time }] }
  * The time slice and basis come only from labels that were installed (isolated axes above their bars); nothing is guessed.
  */
-export function pagesFromSpeechRecords(records, { scope, mayRead = null, max = MAX.speech } = {}) {
-  const list = (Array.isArray(records) ? records : []).filter(r => record(r) && typeof r.localMessageId === 'string' && typeof r.quote === 'string' && r.quote.trim()).slice(-max)
+export function pagesFromSpeechRecords(records, { scope, mayRead = null, max = MAX.speech, allowedScope = null, onWindowDrop = null } = {}) {
+  const valid = (Array.isArray(records) ? records : []).filter(r => record(r) && typeof r.localMessageId === 'string' && typeof r.quote === 'string' && r.quote.trim())
+  const list = valid.slice(-max)
+  if (onWindowDrop && valid.length > max) {
+    const dropped = countAuthorizedOverflow(valid.slice(0, valid.length - max), new Set(list.map(r => safeId(`speech/${r.localMessageId}`))), {
+      idOf: r => safeId(`speech/${r.localMessageId}`), pageOf: () => ({ scope: scope ?? null, mayRead }), scope: allowedScope,
+    })
+    if (dropped > 0) onWindowDrop(dropped)
+  }
   const out = []
   let previous = null
   for (const r of list) {
@@ -81,8 +101,15 @@ export function pagesFromSpeechRecords(records, { scope, mayRead = null, max = M
 }
 
 /** Completed conversation pairs of the session topic store -> pages, linked by that store's own parent / topic / needs graph. */
-export function pagesFromTopicTurns(turns, { scope, mayRead = null, max = MAX.topic } = {}) {
-  const list = (Array.isArray(turns) ? turns : []).filter(t => record(t) && typeof t.key === 'string' && typeof t.userText === 'string' && typeof t.assistantText === 'string').slice(-max)
+export function pagesFromTopicTurns(turns, { scope, mayRead = null, max = MAX.topic, allowedScope = null, onWindowDrop = null } = {}) {
+  const valid = (Array.isArray(turns) ? turns : []).filter(t => record(t) && typeof t.key === 'string' && typeof t.userText === 'string' && typeof t.assistantText === 'string')
+  const list = valid.slice(-max)
+  if (onWindowDrop && valid.length > max) {
+    const dropped = countAuthorizedOverflow(valid.slice(0, valid.length - max), new Set(list.map(t => safeId(`topic/${t.key}`))), {
+      idOf: t => safeId(`topic/${t.key}`), pageOf: () => ({ scope: scope ?? null, mayRead }), scope: allowedScope,
+    })
+    if (dropped > 0) onWindowDrop(dropped)
+  }
   const known = new Set(list.map(t => t.key))
   return list.map(t => {
     const links = []
@@ -227,12 +254,13 @@ export function createWikiAdapter({ writes = null } = {}) {
       return { allowedScopes: [...(key ? [key] : []), ...(board ? [`board:${board}`, 'board:current'] : [])], writeScope: key }
     },
     async snapshot({ context = null, body = null, graph = null, candidates = [], speechRecords = null, topicTurns = null, speechGuard = null, topicGuard = null } = {}) {
-      const scope = scopeKey(context), counts = {}
+      const scope = scopeKey(context), allowedScope = this.scopeFor(context, body), counts = {}
+      const sourceWindow = { ontology: 0, candidates: 0, speech: 0, topic: 0, written: 0 }
       const take = async (name, read) => { try { const list = await read(); counts[name] = list.length; return list } catch { counts[name] = -1; return [] } }
-      const ontology = graph ? await take('ontology', () => pagesFromOntologyGraph(graph)) : []
-      const boards = await take('candidates', () => pagesFromCandidates(candidates, { dmScope: scope }))
-      const speech = speechRecords && scope ? await take('speech', async () => pagesFromSpeechRecords(await speechRecords(), { scope, mayRead: speechGuard })) : []
-      const topic = topicTurns && scope ? await take('topic', async () => pagesFromTopicTurns(await topicTurns(), { scope, mayRead: topicGuard })) : []
+      const ontology = graph ? await take('ontology', () => pagesFromOntologyGraph(graph, { scope: allowedScope, onWindowDrop: n => { sourceWindow.ontology += n } })) : []
+      const boards = await take('candidates', () => pagesFromCandidates(candidates, { dmScope: scope, scope: allowedScope, onWindowDrop: n => { sourceWindow.candidates += n } }))
+      const speech = speechRecords && scope ? await take('speech', async () => pagesFromSpeechRecords(await speechRecords(), { scope, mayRead: speechGuard, allowedScope, onWindowDrop: n => { sourceWindow.speech += n } })) : []
+      const topic = topicTurns && scope ? await take('topic', async () => pagesFromTopicTurns(await topicTurns(), { scope, mayRead: topicGuard, allowedScope, onWindowDrop: n => { sourceWindow.topic += n } })) : []
       let raw = [...ontology, ...boards, ...speech, ...topic]
       let written = { pages: [], readings: [] }
       try { written = writes ? writes.read() : written } catch { /* a broken store only means no written pages */ }
@@ -256,9 +284,13 @@ export function createWikiAdapter({ writes = null } = {}) {
         raw = raw.filter(p => !replaced.has(p.id)).map(p => (Array.isArray(p.links) && p.links.some(l => replaced.has(l.to)) ? { ...p, links: p.links.map(moved) } : p))
         for (const p of pages) if (Array.isArray(p.links)) p.links = p.links.map(moved).filter(l => l.to !== p.id)
       }
+      const keptWritten = pages.slice(-MAX.written)
+      if (pages.length > MAX.written) {
+        sourceWindow.written = countAuthorizedOverflow(pages.slice(0, pages.length - MAX.written), new Set(keptWritten.map(p => p.id)), { idOf: p => p.id, scope: allowedScope })
+      }
       counts.written = pages.length
-      raw = overlayWrites([...raw, ...pages.slice(-MAX.written)], written)
-      const wiki = buildWiki(raw, { maxPages: 400 })
+      raw = overlayWrites([...raw, ...keptWritten], written)
+      const wiki = buildWiki(raw, { maxPages: 400, scope: allowedScope, sourceWindow })
       wiki.adapter = { counts, dropped: wiki.warnings }
       return wiki
     },

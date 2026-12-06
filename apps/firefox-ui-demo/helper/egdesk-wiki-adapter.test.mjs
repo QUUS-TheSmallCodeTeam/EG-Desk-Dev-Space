@@ -2,11 +2,16 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import os from 'node:os'
 import path from 'node:path'
-import { chmod, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs'
 import { candidatesFromOntologyGraph, linkTypeForRelation } from './egdesk-context-setup.mjs'
 import { createWikiAdapter, openWikiWrites, overlayWrites, pagesFromCandidates, pagesFromOntologyGraph, pagesFromSpeechRecords, pagesFromTopicTurns, safeId } from './egdesk-wiki-adapter.mjs'
 import { allowsPage, buildWiki, reconstructMemory } from './egdesk-wiki-reconstruction.mjs'
 import { mockJudge } from './egdesk-wiki-reconstruction.fixture.mjs'
+
+const BASE_COMMIT = '4d3276677a715ec509ee598322fa62fe970f6c32'
+const HERE = path.dirname(fileURLToPath(import.meta.url))
 
 const quiet = () => {}
 const tmpDir = async () => { const d = await mkdtemp(path.join(os.tmpdir(), 'egdesk-wiki-adapter-')); await chmod(d, 0o700); return path.join(d, 'settings') }
@@ -310,4 +315,186 @@ test('dates recorded where the writer creates or promotes: a written page keeps 
   assert.deepEqual([by('브라우저 작업 기록').time.at, by('브라우저 작업 기록').recordedAt], ['2026-11-21', '2026-11-21'])
   assert.deepEqual([by('PostgreSQL').status, by('PostgreSQL').statusAt, by('PostgreSQL').statusPending], ['done', '2026-11-23', undefined])
   void prepareTurnMemory
+})
+
+test('O-5 acceptance 2: 121st allowed ontology item records source_window=1 and global=0 without loading unread candidate bodies', async () => {
+  const adapter = createWikiAdapter({})
+  const makeGraph = n => ({
+    snapshots: [],
+    edges: [],
+    nodes: Array.from({ length: n }, (_, i) => ({ id: `n${i + 1}`, label: `개념 ${i + 1}`, body: `온톨로지 본문 ${i + 1}`, timeSlice: 'present', status: 'done' })),
+  })
+  const w120 = await adapter.snapshot({ context: { clientThreadId: 'thread-1' }, graph: makeGraph(120) })
+  assert.equal(w120.pages.size, 120)
+  assert.deepEqual(w120.warnings.omissions, { source_window: 0, global: 0, invalid: 0, duplicate: 0, sources: { ontology: 0, candidates: 0, speech: 0, topic: 0, written: 0 } })
+  assert.equal(w120.adapter.dropped, w120.warnings)
+
+  const w121 = await adapter.snapshot({ context: { clientThreadId: 'thread-1' }, graph: makeGraph(121) })
+  assert.equal(w121.pages.size, 120)
+  assert.equal(w121.pages.has('ontology:n120'), true)
+  assert.equal(w121.pages.has('ontology:n121'), false)
+  assert.deepEqual(w121.warnings.omissions, { source_window: 1, global: 0, invalid: 0, duplicate: 0, sources: { ontology: 1, candidates: 0, speech: 0, topic: 0, written: 0 } })
+  assert.equal(w121.warnings.droppedPages, 0)
+
+  // Unread overflow candidates must not trigger extra loadText calls.
+  let overflowLoaded = 0
+  const cands = Array.from({ length: 42 }, (_, i) => ({
+    id: `selected:s${i + 1}`, kind: 'source', title: `선택 ${i + 1}`, summary: `요약 ${i + 1}`, timeSlice: 'present',
+    loadText: async () => { if (i >= 40) overflowLoaded++; return `본문 ${i + 1}` },
+  }))
+  const wCands = await adapter.snapshot({ context: { clientThreadId: 'thread-1' }, candidates: cands })
+  assert.equal(overflowLoaded, 0)
+  assert.equal(wCands.pages.size, 40)
+  assert.deepEqual(wCands.warnings.omissions, { source_window: 2, global: 0, invalid: 0, duplicate: 0, sources: { ontology: 0, candidates: 2, speech: 0, topic: 0, written: 0 } })
+})
+
+test('O-5 acceptance 3 (adapter): increasing unauthorized rows (other DM, other Board, other Agent, revoked consent) produces zero change in omission counts', async t => {
+  const dataDir = await tmpDir()
+  t.after(() => rm(path.dirname(dataDir), { recursive: true, force: true }))
+  const writes = openWikiWrites({ dataDir, log: quiet })
+  const adapter = createWikiAdapter({ writes })
+  const ctx = { clientThreadId: 'thread-1' }
+
+  const makeOntology = (allowedCount, otherAgentCount) => ({
+    snapshots: [],
+    edges: [],
+    nodes: [
+      ...Array.from({ length: allowedCount }, (_, i) => ({ id: `common${i + 1}`, label: `공통 ${i + 1}`, body: `공통 본문 ${i + 1}` })),
+      ...Array.from({ length: otherAgentCount }, (_, i) => ({ id: `priv${i + 1}`, label: `비밀 ${i + 1}`, body: `타 에이전트 ${i + 1}`, scope: { agentProfileId: 'agent-other', agentLabel: 'Other' } })),
+    ],
+  })
+  const makeCandidates = (allowedCount, unauthBoardCount, deniedCount) => [
+    ...Array.from({ length: allowedCount }, (_, i) => ({ id: `selected:s${i + 1}`, kind: 'source', title: `선택 ${i + 1}`, summary: `요약 ${i + 1}` })),
+    ...Array.from({ length: unauthBoardCount }, (_, i) => ({ id: `board:other-${i + 1}`, kind: 'board', title: `타 보드 ${i + 1}`, summary: `타 보드 요약 ${i + 1}` })),
+    ...Array.from({ length: deniedCount }, (_, i) => ({ id: `selected:denied-${i + 1}`, kind: 'source', title: `거부 ${i + 1}`, summary: `거부 요약 ${i + 1}`, mayRead: () => false })),
+  ]
+  const makeSpeech = n => Array.from({ length: n }, (_, i) => ({ localMessageId: `m${i + 1}`, role: 'user', quote: `발화 ${i + 1}`, spokenAt: '2026-11-24T05:30:00.000Z', sequence: i + 1, hash: 'a'.repeat(64), interpretations: [] }))
+  const makeTopic = n => Array.from({ length: n }, (_, i) => ({ key: `t${i + 1}`, topic: `t${i + 1}`, parent: null, needs: [], userText: `질문 ${i + 1}`, assistantText: `답변 ${i + 1}`, seq: i + 1 }))
+
+  // Baseline: 121 allowed ontology (source_window=1), 0 unauthorized rows.
+  const baseline = await adapter.snapshot({
+    context: ctx,
+    graph: makeOntology(121, 0),
+    candidates: makeCandidates(40, 0, 0),
+    speechRecords: async () => makeSpeech(12),
+    speechGuard: () => true,
+    topicTurns: async () => makeTopic(24),
+    topicGuard: () => true,
+  })
+  assert.deepEqual(baseline.warnings.omissions, { source_window: 1, global: 0, invalid: 0, duplicate: 0, sources: { ontology: 1, candidates: 0, speech: 0, topic: 0, written: 0 } })
+
+  // Add 140 written pages belonging to another DM into the shared write store.
+  for (let i = 0; i < 140; i++) {
+    writes.apply({ kind: 'page', page: { id: `other-dm/p${i + 1}`, title: `타 DM ${i + 1}`, body: `타 DM 비밀 ${i + 1}`, revision: '1', time: { slice: 'past' }, provenance: { kind: 'agent_note' }, status: 'done', scope: 'dm:thread-other', links: [] } })
+  }
+
+  // Re-run with many unauthorized rows across all sources (other DM writes, other Agent ontology, other Board, denied guard, revoked speech/topic consent).
+  const withUnauth = await adapter.snapshot({
+    context: ctx,
+    graph: makeOntology(121, 45),
+    candidates: makeCandidates(40, 30, 20),
+    speechRecords: async () => makeSpeech(30),
+    speechGuard: () => false,
+    topicTurns: async () => makeTopic(40),
+    topicGuard: () => false,
+  })
+  assert.deepEqual(withUnauth.warnings.omissions, baseline.warnings.omissions)
+  assert.equal(withUnauth.adapter.counts.written, 0)
+  const diagJson = JSON.stringify(withUnauth.warnings)
+  assert.ok(!/thread-other|other-dm|agent-other|비밀|타 DM|board:other/.test(diagJson))
+
+  // Also verify own DM written pages > 100 are counted when authorized, while other DM written pages do not change the count.
+  for (let i = 0; i < 101; i++) {
+    writes.apply({ kind: 'page', page: { id: `own-dm/p${i + 1}`, title: `내 DM ${i + 1}`, body: `내 DM 본문 ${i + 1}`, revision: '1', time: { slice: 'past' }, provenance: { kind: 'agent_note' }, status: 'done', scope: 'dm:thread-1', links: [] } })
+  }
+  const withOwnWritten = await adapter.snapshot({ context: ctx })
+  assert.deepEqual(withOwnWritten.warnings.omissions, { source_window: 1, global: 0, invalid: 0, duplicate: 0, sources: { ontology: 0, candidates: 0, speech: 0, topic: 0, written: 1 } })
+})
+
+test('O-5 acceptance 4 (adapter): packet and persisted writes serialization match pinned base commit byte-for-byte once omissions diagnostic is stripped', async t => {
+  let baseReconSource, baseAdapterSource
+  try {
+    baseReconSource = execGitSyncCached(['show', `${BASE_COMMIT}:apps/firefox-ui-demo/helper/egdesk-wiki-reconstruction.mjs`], { cwd: HERE, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    baseAdapterSource = execGitSyncCached(['show', `${BASE_COMMIT}:apps/firefox-ui-demo/helper/egdesk-wiki-adapter.mjs`], { cwd: HERE, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  } catch {
+    return t.skip('base commit git show unavailable')
+  }
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o5-adapter-base-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const rewriteImports = (src, localFiles = new Set()) => src.replace(/from '\.\/([^']+)'/g, (match, rel) => (
+    localFiles.has(rel) ? match : `from ${JSON.stringify(pathToFileURL(path.join(HERE, rel)).href)}`
+  ))
+  await writeFile(path.join(dir, 'egdesk-wiki-reconstruction.mjs'), rewriteImports(baseReconSource), 'utf8')
+  await writeFile(path.join(dir, 'egdesk-wiki-adapter.mjs'), rewriteImports(baseAdapterSource, new Set(['egdesk-wiki-reconstruction.mjs'])), 'utf8')
+  const baseRecon = await import(pathToFileURL(path.join(dir, 'egdesk-wiki-reconstruction.mjs')).href)
+  const baseAdapterMod = await import(pathToFileURL(path.join(dir, 'egdesk-wiki-adapter.mjs')).href)
+
+  const graph121 = {
+    snapshots: GRAPH.snapshots,
+    edges: GRAPH.edges,
+    nodes: [
+      ...GRAPH.nodes,
+      ...Array.from({ length: 116 }, (_, i) => ({ id: `extra${i + 1}`, label: `추가 개념 ${i + 1}`, body: `추가 본문 ${i + 1}`, timeSlice: 'present', status: 'done' })),
+    ],
+  }
+  const speech13 = async () => Array.from({ length: 13 }, (_, i) => ({
+    localMessageId: `m${i + 1}`, role: i % 2 === 0 ? 'user' : 'assistant',
+    quote: i === 12 ? '결제 모듈 비동기 전환 이야기를 했어.' : `대화 발화 ${i + 1}`,
+    spokenAt: `2026-11-23T01:${String(i).padStart(2, '0')}:00.000Z`, sequence: i + 1, hash: String(i + 1).repeat(64).slice(0, 64), interpretations: [],
+  }))
+  const topic25 = async () => Array.from({ length: 25 }, (_, i) => ({
+    key: `k${i + 1}`, topic: `k${i + 1}`, parent: i > 0 ? `k${i}` : null, needs: [],
+    userText: `질문 ${i + 1}`, assistantText: `답변 ${i + 1}`, userHash: 'u'.repeat(16), assistantHash: 'a'.repeat(16), seq: i + 1,
+  }))
+  const candidates = [
+    { id: 'selected:s1', kind: 'source', title: '선택 문서', summary: '결제 모듈 메모', timeSlice: 'present', loadText: async () => '결제 모듈 v2 선택 자료 본문', sourceRef: 'https://example.invalid/s1' },
+    { id: 'board:b1', kind: 'board', title: '보드 목표', summary: '비공개 목표', timeSlice: 'present', loadText: async () => '보드 본문', mayRead: () => false },
+  ]
+  const ctx = { clientThreadId: 'thread-1' }
+
+  const runEndToEnd = async (adapterMod, reconMod, sub) => {
+    const dataDir = path.join(dir, sub, 'settings')
+    const writes = adapterMod.openWikiWrites({ dataDir, log: quiet, now: () => 1764000000000 })
+    const adapter = adapterMod.createWikiAdapter({ writes })
+    const scope = adapter.scopeFor(ctx)
+    let wiki = await adapter.snapshot({ context: ctx, graph: graph121, candidates, speechRecords: speech13, speechGuard: () => true, topicTurns: topic25, topicGuard: () => true })
+    const writer = adapter.writerFor(wiki, { enabled: true, canWrite: () => true })
+    writer.apply({ op: 'new_page', time: { slice: 'past' }, status: 'done', provenance: { kind: 'reported_by_other', basis: 'attributed_report' }, links: [], spokenAt: '2026-11-24T05:30:00.000Z' },
+      { message: '결제 모듈 비동기 전환 이야기를 했어.', messageRef: 'chat-message:m13', scope, operationId: 'op-ref-1' })
+    writer.apply({ op: 'new_page', time: { slice: 'past' }, status: 'done', provenance: { kind: 'agent_note' }, links: [] },
+      { message: '표를 읽어 12행을 가져왔다.', scope, operationId: 'browser-task:o5' })
+    const targetRev = wiki.pages.get('ontology:b').revision
+    writer.apply({ op: 'update_status', pageId: 'ontology:b', baseRevision: targetRev, proposedStatus: 'done', time: { slice: 'past' }, provenance: { kind: 'utterance', by: 'user' }, spokenAt: '2026-11-24T05:31:00.000Z' },
+      { message: '배포 완료했어', scope, operationId: 'op-stat-1' })
+    writer.promote('ontology:b', { scope, confirmation: { by: 'user', at: '2026-11-24T06:00:00.000Z' }, operationId: 'op-prom-1' })
+
+    const persistedBytes = await readFile(path.join(dataDir, 'egdesk-wiki-writes.json'))
+    wiki = await adapter.snapshot({ context: ctx, graph: graph121, candidates, speechRecords: speech13, speechGuard: () => true, topicTurns: topic25, topicGuard: () => true })
+    const rec = await reconMod.reconstructMemory({ message: '결제 모듈 v2는 비동기 전환안이다', wiki, client: mockJudge(), scope, askedAt: Date.UTC(2026, 10, 24), now: () => 1000 })
+    const { omissions: _omissions, ...warningsNoDiag } = wiki.warnings
+    return {
+      persistedBytes,
+      packet: rec.packet ?? '',
+      recSerialized: JSON.stringify({ status: rec.status, partial: rec.partial, reason: rec.reason, packet: rec.packet, packetParts: rec.packetParts, picks: rec.picks, receipts: rec.receipts, nextDelivered: rec.nextDelivered(), delivered: rec.delivered, calls: rec.calls, usage: rec.usage }),
+      counts: JSON.stringify(wiki.adapter.counts),
+      warningsNoDiag: JSON.stringify(warningsNoDiag),
+      pagesSerialized: JSON.stringify([...wiki.pages.values()].map(({ mayRead: _m, ...rest }) => rest)),
+      omissions: wiki.warnings.omissions,
+    }
+  }
+
+  const baseOut = await runEndToEnd(baseAdapterMod, baseRecon, 'base')
+  const curOut = await runEndToEnd({ openWikiWrites, createWikiAdapter }, { reconstructMemory }, 'cur')
+
+  // Base commit lacked omission breakdown; current reports ontology(1) + speech(1) + topic(1) = 3 source_window omissions, 0 global.
+  assert.equal(baseOut.omissions, undefined)
+  assert.deepEqual(curOut.omissions, { source_window: 3, global: 0, invalid: 0, duplicate: 0, sources: { ontology: 1, candidates: 0, speech: 1, topic: 1, written: 0 } })
+
+  // Byte-for-byte identity for persisted store, reconstructed packet, receipts, counts, pages, and non-diagnostic warnings.
+  assert.equal(Buffer.compare(curOut.persistedBytes, baseOut.persistedBytes), 0)
+  assert.equal(Buffer.compare(Buffer.from(curOut.packet), Buffer.from(baseOut.packet)), 0)
+  assert.equal(Buffer.compare(Buffer.from(curOut.recSerialized), Buffer.from(baseOut.recSerialized)), 0)
+  assert.equal(Buffer.compare(Buffer.from(curOut.counts), Buffer.from(baseOut.counts)), 0)
+  assert.equal(Buffer.compare(Buffer.from(curOut.warningsNoDiag), Buffer.from(baseOut.warningsNoDiag)), 0)
+  assert.equal(Buffer.compare(Buffer.from(curOut.pagesSerialized), Buffer.from(baseOut.pagesSerialized)), 0)
 })
