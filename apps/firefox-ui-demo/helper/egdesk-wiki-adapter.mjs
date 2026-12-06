@@ -1,6 +1,11 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import { closeSync, constants, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { candidatesFromOntologyGraph } from './egdesk-context-setup.mjs'
+import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
 import { openPrivateJsonStore } from './egdesk-private-json-store.mjs'
+import { assertPatchedSqliteRuntime } from './egdesk-sqlite-runtime.mjs'
 import { LINK_TYPES, PROVENANCE_BASES, PROVENANCE_KINDS, TIME_SLICES, buildWiki, record } from './egdesk-wiki-reconstruction.mjs'
 import { createWikiWriter, mergeSpeechLabels } from './egdesk-turn-memory.mjs'
 
@@ -290,4 +295,392 @@ export function createWikiAdapter({ writes = null } = {}) {
       return createWikiWriter(wiki, { enabled, canWrite, idFor, persist: writes ? change => writes.apply(change) : null })
     },
   }
+}
+
+// ---- W0 minimal storage contract (first slice, isolated / unwired) ----
+// Personal local SQLite store explicitly injected with { dbPath, agentId }.
+// Not connected to production turn calls or openWikiWrites (egdesk-wiki-writes.json).
+// Guarantees: per-Agent isolation (independent same-title preservation, 0 cross-Agent leakage),
+// no silent FIFO page eviction (archive state instead), personal-only (no automatic org sharing),
+// and no automatic import or promotion of upper-mode DM pages/assets.
+
+export const AGENT_WIKI_SCHEMA_VERSION = 1
+const AGENT_ID_OK = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/
+const AGENT_WIKI_KINDS = new Set(['entity', 'topic', 'event', 'decision', 'todo', 'answer', 'note'])
+const AGENT_WIKI_STATES = new Set(['active', 'archived'])
+const AGENT_WIKI_STATUSES = new Set(['plan', 'done', 'superseded', 'unknown'])
+const AGENT_WIKI_MAX_TITLE = 160
+const AGENT_WIKI_MAX_BODY = 64 * 1024
+const AGENT_WIKI_REQUIRED_TABLES = ['agent_wiki_meta', 'agent_wiki_pages']
+const UPPER_REF_RE = /^(chat-message|chat-pair):/
+const UPPER_ID_RE = /^(speech|topic|browser-task)\//
+
+function agentWikiError(code, message) {
+  return Object.assign(new Error(message), { code })
+}
+
+function initializeAgentWikiDb(db) {
+  db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;')
+  if (String(db.prepare('PRAGMA journal_mode=WAL').get().journal_mode).toLowerCase() !== 'wal') {
+    throw agentWikiError('AGENT_WIKI_OPEN_FAILED', 'WAL journal mode could not be enabled')
+  }
+  db.exec('PRAGMA synchronous=FULL;')
+  if (db.prepare('PRAGMA synchronous').get().synchronous !== 2) {
+    throw agentWikiError('AGENT_WIKI_OPEN_FAILED', 'FULL durability could not be enabled')
+  }
+  if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') {
+    throw agentWikiError('AGENT_WIKI_CORRUPT', 'Agent wiki database failed integrity check; it was not reset')
+  }
+  const version = db.prepare('PRAGMA user_version').get().user_version
+  if (version === AGENT_WIKI_SCHEMA_VERSION) {
+    const found = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name))
+    if (AGENT_WIKI_REQUIRED_TABLES.some(name => !found.has(name))) {
+      throw agentWikiError('AGENT_WIKI_CORRUPT', 'Agent wiki schema is incomplete; it was not reset')
+    }
+    return
+  }
+  if (version !== 0 || db.prepare("SELECT name FROM sqlite_master WHERE type='table' LIMIT 1").get()) {
+    throw agentWikiError('AGENT_WIKI_UNSUPPORTED_VERSION', 'Existing database has an unsupported schema; it was not reset')
+  }
+  db.exec(`BEGIN IMMEDIATE;
+    CREATE TABLE agent_wiki_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+    CREATE TABLE agent_wiki_pages (
+      agent_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'note' CHECK (kind IN ('entity','topic','event','decision','todo','answer','note')),
+      status TEXT NOT NULL DEFAULT 'unknown' CHECK (status IN ('plan','done','superseded','unknown')),
+      time_slice TEXT NOT NULL DEFAULT 'unknown' CHECK (time_slice IN ('past','present','planned','hypothetical','unknown')),
+      time_at TEXT,
+      state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','archived')),
+      revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+      scope TEXT NOT NULL,
+      ownership TEXT NOT NULL DEFAULT 'personal' CHECK (ownership = 'personal'),
+      provenance_json TEXT NOT NULL,
+      links_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (agent_id, id)
+    );
+    CREATE INDEX agent_wiki_pages_agent_title ON agent_wiki_pages (agent_id, title);
+    CREATE INDEX agent_wiki_pages_agent_state ON agent_wiki_pages (agent_id, state, updated_at);
+    INSERT INTO agent_wiki_meta (key, value) VALUES ('contract', 'agent-wiki-w0-minimal');
+    INSERT INTO agent_wiki_meta (key, value) VALUES ('schema_version', '${AGENT_WIKI_SCHEMA_VERSION}');
+    PRAGMA user_version=${AGENT_WIKI_SCHEMA_VERSION};
+    COMMIT;`)
+}
+
+function hydrateAgentWikiRow(row) {
+  if (!row) return null
+  let provenance = { kind: 'agent_note' }
+  let links = []
+  try { provenance = JSON.parse(row.provenance_json) } catch { /* keep default */ }
+  try { links = JSON.parse(row.links_json) } catch { /* keep empty */ }
+  return {
+    agentId: row.agent_id,
+    id: row.id,
+    title: row.title,
+    body: row.body,
+    kind: row.kind,
+    status: row.status,
+    time: { slice: row.time_slice, ...(typeof row.time_at === 'string' && row.time_at ? { at: row.time_at } : {}) },
+    state: row.state,
+    revision: row.revision,
+    scope: row.scope,
+    ownership: row.ownership,
+    provenance,
+    links,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+/**
+ * Isolated W0 minimal storage factory (not wired into production bridge/turn paths).
+ * openAgentWikiStore({ dbPath, agentId, ownership?, now? }) -> frozen Agent-scoped SQLite store handle.
+ * Explicitly requires a target agentId and an absolute private SQLite path.
+ * Never reads or promotes egdesk-wiki-writes.json or upper-mode DM pages.
+ */
+export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', autoShare = false, importLegacyWrites = false, promoteUpper = false, now = Date.now } = {}) {
+  if (typeof agentId !== 'string' || !AGENT_ID_OK.test(agentId)) {
+    throw agentWikiError('AGENT_WIKI_INVALID_AGENT_ID', 'An explicit, valid agentId is required')
+  }
+  if (ownership !== 'personal' || autoShare === true) {
+    throw agentWikiError('AGENT_WIKI_ORG_SHARE_FORBIDDEN', 'W0 minimal storage supports personal local storage only; automatic org sharing is forbidden')
+  }
+  if (importLegacyWrites === true || promoteUpper === true) {
+    throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode DM pages and legacy write assets are never auto-imported or promoted')
+  }
+  if (typeof dbPath !== 'string' || !path.isAbsolute(dbPath) || dbPath.includes('\0')) {
+    throw agentWikiError('AGENT_WIKI_INVALID_PATH', 'An explicit absolute SQLite dbPath is required')
+  }
+  const baseName = path.basename(dbPath)
+  const parentDir = path.dirname(dbPath)
+  if (!baseName || baseName === '.' || baseName === '..' || baseName === WRITES_FILE || parentDir === path.parse(dbPath).root) {
+    throw agentWikiError('AGENT_WIKI_INVALID_PATH', 'A dedicated private SQLite file path is required')
+  }
+
+  assertPatchedSqliteRuntime()
+
+  mkdirSync(parentDir, { recursive: true, mode: 0o700 })
+  const dirStat = lstatSync(parentDir)
+  const canonicalDir = dirStat.isDirectory() && !dirStat.isSymbolicLink() ? realpathSync.native(parentDir) : null
+  if (!canonicalDir || !isOwnedAndPrivate(canonicalDir, dirStat, 0o077)) {
+    throw agentWikiError('AGENT_WIKI_INVALID_PATH', 'Agent wiki directory must be a real, private (0700) directory owned by this user')
+  }
+  const filename = path.join(canonicalDir, baseName)
+  const isPrivateFile = info => info.isFile() && !info.isSymbolicLink() && info.nlink === 1 && isOwnedAndPrivate(filename, info, 0o077)
+  try {
+    if (!isPrivateFile(lstatSync(filename))) {
+      throw agentWikiError('AGENT_WIKI_INVALID_PATH', 'Agent wiki database must be a private, unlinked regular file')
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+  closeSync(openSync(filename, constants.O_CREAT | constants.O_RDWR | (constants.O_NOFOLLOW || 0), 0o600))
+  if (!isPrivateFile(lstatSync(filename))) {
+    throw agentWikiError('AGENT_WIKI_INVALID_PATH', 'Agent wiki database must be a private, unlinked regular file')
+  }
+
+  let db
+  try {
+    db = new DatabaseSync(filename)
+    initializeAgentWikiDb(db)
+  } catch (error) {
+    try { db?.close() } catch { /* preserve original error */ }
+    if (typeof error?.code === 'string' && error.code.startsWith('AGENT_WIKI_')) throw error
+    throw agentWikiError('AGENT_WIKI_OPEN_FAILED', 'Agent wiki database could not be opened; it was not reset')
+  }
+
+  const expectedScope = `agent:${agentId}`
+  const q = {
+    get: db.prepare('SELECT * FROM agent_wiki_pages WHERE agent_id = ? AND id = ?'),
+    upsert: db.prepare(`INSERT INTO agent_wiki_pages
+      (agent_id, id, title, body, kind, status, time_slice, time_at, state, revision, scope, ownership, provenance_json, links_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'personal', ?, ?, ?, ?)
+      ON CONFLICT(agent_id, id) DO UPDATE SET
+        title = excluded.title,
+        body = excluded.body,
+        kind = excluded.kind,
+        status = excluded.status,
+        time_slice = excluded.time_slice,
+        time_at = excluded.time_at,
+        state = excluded.state,
+        revision = agent_wiki_pages.revision + 1,
+        provenance_json = excluded.provenance_json,
+        links_json = excluded.links_json,
+        updated_at = excluded.updated_at`),
+    listActive: db.prepare("SELECT * FROM agent_wiki_pages WHERE agent_id = ? AND state = 'active' ORDER BY created_at, id"),
+    listAll: db.prepare('SELECT * FROM agent_wiki_pages WHERE agent_id = ? ORDER BY created_at, id'),
+    listByState: db.prepare('SELECT * FROM agent_wiki_pages WHERE agent_id = ? AND state = ? ORDER BY created_at, id'),
+    byTitleActive: db.prepare("SELECT * FROM agent_wiki_pages WHERE agent_id = ? AND title = ? AND state = 'active' ORDER BY created_at, id"),
+    byTitleAll: db.prepare('SELECT * FROM agent_wiki_pages WHERE agent_id = ? AND title = ? ORDER BY created_at, id'),
+    countAll: db.prepare('SELECT COUNT(*) AS n FROM agent_wiki_pages WHERE agent_id = ?'),
+    countActive: db.prepare("SELECT COUNT(*) AS n FROM agent_wiki_pages WHERE agent_id = ? AND state = 'active'"),
+    archive: db.prepare("UPDATE agent_wiki_pages SET state = 'archived', revision = revision + 1, updated_at = ? WHERE agent_id = ? AND id = ? AND state != 'archived'"),
+  }
+
+  let closed = false
+  let txDepth = 0
+  const ensureOpen = () => {
+    if (closed) throw agentWikiError('AGENT_WIKI_CLOSED', 'Agent wiki store is closed')
+  }
+  const nowIso = () => iso(typeof now === 'function' ? now() : Date.now()) ?? new Date().toISOString()
+
+  function transaction(action) {
+    ensureOpen()
+    if (typeof action !== 'function') throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Transaction callback is required')
+    if (txDepth > 0) return action()
+    db.exec('BEGIN IMMEDIATE')
+    txDepth += 1
+    try {
+      const result = action()
+      db.exec('COMMIT')
+      return result
+    } catch (error) {
+      try { db.exec('ROLLBACK') } catch { /* preserve original failure */ }
+      throw error
+    } finally {
+      txDepth -= 1
+    }
+  }
+
+  function validatePageInput(raw) {
+    if (!record(raw)) throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Page input must be an object')
+    if (raw.agentId !== undefined && raw.agentId !== agentId) {
+      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'Page agentId does not match the explicit store agentId')
+    }
+    if ((raw.ownership !== undefined && raw.ownership !== 'personal') || raw.shared === true || raw.orgShared === true) {
+      throw agentWikiError('AGENT_WIKI_ORG_SHARE_FORBIDDEN', 'Automatic organization sharing is forbidden in W0 minimal storage')
+    }
+    if (raw.mode === 'upper' || raw.origin === 'upper' || raw.sourceMode === 'upper') {
+      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode pages cannot be promoted into Agent wiki storage')
+    }
+    if (raw.scope !== undefined && raw.scope !== null && raw.scope !== expectedScope) {
+      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'DM or foreign-scoped pages cannot be stored in this Agent wiki')
+    }
+    if (typeof raw.ref === 'string' && UPPER_REF_RE.test(raw.ref.trim())) {
+      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode chat references cannot be promoted into Agent wiki storage')
+    }
+    if (typeof raw.id === 'string' && UPPER_ID_RE.test(raw.id.trim())) {
+      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode DM or browser-task page IDs cannot be promoted into Agent wiki storage')
+    }
+    if (raw.provenance?.by === 'browser_task') {
+      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode browser task notes cannot be promoted into Agent wiki storage')
+    }
+
+    const title = typeof raw.title === 'string' ? raw.title.trim() : ''
+    const body = typeof raw.body === 'string' ? raw.body.trim() : ''
+    if (!title || !body) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Page title and body are required')
+    }
+    const id = raw.id === undefined ? `page/${sha12(`${agentId}\0${title}`)}-${randomBytes(4).toString('hex')}` : raw.id
+    if (typeof id !== 'string' || !SAFE_ID.test(id)) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Page id is invalid')
+    }
+    const kind = raw.kind === undefined ? 'note' : raw.kind
+    if (!AGENT_WIKI_KINDS.has(kind)) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Unsupported page kind')
+    }
+    const status = raw.status === undefined ? 'unknown' : raw.status
+    if (!AGENT_WIKI_STATUSES.has(status)) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Unsupported page status')
+    }
+    const state = raw.state === undefined ? 'active' : raw.state
+    if (!AGENT_WIKI_STATES.has(state)) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Unsupported page state')
+    }
+    const slice = raw.time?.slice === undefined ? 'unknown' : raw.time.slice
+    if (!TIME_SLICES.includes(slice)) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Unsupported time slice')
+    }
+    const timeAt = typeof raw.time?.at === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw.time.at) && !Number.isNaN(Date.parse(raw.time.at))
+      ? raw.time.at
+      : null
+    const provKind = PROVENANCE_KINDS.includes(raw.provenance?.kind) ? raw.provenance.kind : 'agent_note'
+    const provenance = {
+      kind: provKind,
+      by: typeof raw.provenance?.by === 'string' && raw.provenance.by.trim() ? clip(raw.provenance.by.trim(), 60) : agentId,
+      ...(PROVENANCE_BASES.includes(raw.provenance?.basis) ? { basis: raw.provenance.basis } : {}),
+    }
+    const links = (Array.isArray(raw.links) ? raw.links : [])
+      .filter(l => record(l) && Object.hasOwn(LINK_TYPES, l.type) && typeof l.to === 'string' && SAFE_ID.test(l.to) && l.to !== id)
+      .slice(0, 32)
+      .map(l => ({ type: l.type, to: l.to }))
+
+    return {
+      id,
+      title: clip(title, AGENT_WIKI_MAX_TITLE),
+      body: clip(body, AGENT_WIKI_MAX_BODY),
+      kind,
+      status,
+      timeSlice: slice,
+      timeAt,
+      state,
+      provenanceJson: JSON.stringify(provenance),
+      linksJson: JSON.stringify(links),
+    }
+  }
+
+  function putPage(raw) {
+    ensureOpen()
+    const clean = validatePageInput(raw)
+    const ts = nowIso()
+    q.upsert.run(
+      agentId,
+      clean.id,
+      clean.title,
+      clean.body,
+      clean.kind,
+      clean.status,
+      clean.timeSlice,
+      clean.timeAt,
+      clean.state,
+      expectedScope,
+      clean.provenanceJson,
+      clean.linksJson,
+      ts,
+      ts,
+    )
+    return hydrateAgentWikiRow(q.get.get(agentId, clean.id))
+  }
+
+  function putPages(items) {
+    ensureOpen()
+    if (!Array.isArray(items)) throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Pages must be an array')
+    return transaction(() => items.map(putPage))
+  }
+
+  function getPage(id) {
+    ensureOpen()
+    if (typeof id !== 'string' || !id) return null
+    return hydrateAgentWikiRow(q.get.get(agentId, id))
+  }
+
+  function listPages({ state = 'active', includeArchived = false, title = null } = {}) {
+    ensureOpen()
+    if (typeof title === 'string') {
+      const rows = includeArchived ? q.byTitleAll.all(agentId, title) : q.byTitleActive.all(agentId, title)
+      return rows.map(hydrateAgentWikiRow)
+    }
+    if (includeArchived) return q.listAll.all(agentId).map(hydrateAgentWikiRow)
+    if (state === 'active') return q.listActive.all(agentId).map(hydrateAgentWikiRow)
+    if (AGENT_WIKI_STATES.has(state)) return q.listByState.all(agentId, state).map(hydrateAgentWikiRow)
+    return []
+  }
+
+  function findByTitle(title, { includeArchived = false } = {}) {
+    ensureOpen()
+    if (typeof title !== 'string' || !title.trim()) return []
+    return listPages({ title: title.trim(), includeArchived })
+  }
+
+  function queryPages({ title = null, text = null, includeArchived = false } = {}) {
+    ensureOpen()
+    let pages = listPages({ includeArchived, ...(typeof title === 'string' ? { title: title.trim() } : {}) })
+    if (typeof text === 'string' && text.length > 0) {
+      pages = pages.filter(p => p.title.includes(text) || p.body.includes(text))
+    }
+    return { agentId, count: pages.length, pages }
+  }
+
+  function countPages({ includeArchived = true } = {}) {
+    ensureOpen()
+    return Number((includeArchived ? q.countAll.get(agentId) : q.countActive.get(agentId)).n)
+  }
+
+  function archivePage(id) {
+    ensureOpen()
+    if (typeof id !== 'string' || !id) return false
+    const res = q.archive.run(nowIso(), agentId, id)
+    return Number(res.changes) > 0
+  }
+
+  function close() {
+    if (closed) return
+    closed = true
+    db.close()
+  }
+
+  return Object.freeze({
+    agentId,
+    ownership: 'personal',
+    scope: expectedScope,
+    dbPath: filename,
+    get closed() { return closed },
+    putPage,
+    putPages,
+    getPage,
+    listPages,
+    findByTitle,
+    queryPages,
+    countPages,
+    archivePage,
+    transaction,
+    close,
+  })
 }

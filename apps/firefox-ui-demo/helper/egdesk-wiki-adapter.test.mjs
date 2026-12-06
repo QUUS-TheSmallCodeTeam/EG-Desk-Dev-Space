@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs'
 import { candidatesFromOntologyGraph, linkTypeForRelation, SNAPSHOT_PARTS_HEADER } from './egdesk-context-setup.mjs'
 import { collectDecisionCandidates } from './egdesk-decision-candidates.mjs'
-import { createWikiAdapter, openWikiWrites, overlayWrites, pagesFromCandidates, pagesFromOntologyGraph, pagesFromSpeechRecords, pagesFromTopicTurns, safeId } from './egdesk-wiki-adapter.mjs'
+import { AGENT_WIKI_SCHEMA_VERSION, createWikiAdapter, openAgentWikiStore, openWikiWrites, overlayWrites, pagesFromCandidates, pagesFromOntologyGraph, pagesFromSpeechRecords, pagesFromTopicTurns, safeId } from './egdesk-wiki-adapter.mjs'
 import { createTurnMemoryConfig, ONTOLOGY_READ_FLAGS, TURN_MEMORY_FLAGS, turnMemoryFlagsFromEnv } from './egdesk-turn-memory-wiring.mjs'
 import { allowsPage, buildWiki, reconstructMemory } from './egdesk-wiki-reconstruction.mjs'
 import { mockJudge } from './egdesk-wiki-reconstruction.fixture.mjs'
@@ -595,6 +595,395 @@ test('y-O-2 off-equivalence (pinned git show): with all options off, body and li
       const implBytes = await runOff(impl, env)
       assert.equal(implBytes, baseBytes, `byte-identical body & list serialization for env=${JSON.stringify(env)}`)
     }
+  } finally {
+    await rm(workDir, { recursive: true, force: true })
+  }
+})
+
+test('y-O-11 (1): isolated Agent SQLite store preserves same-title pages for Agent A and Agent B plus 1000 pages for Agent A across close and reopen', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o11-persist-'))
+  try {
+    await chmod(root, 0o700)
+    const dbPath = path.join(root, 'agent-wiki.sqlite')
+    const sharedTitle = '분기 배포 계획'
+
+    assert.equal(AGENT_WIKI_SCHEMA_VERSION, 1)
+    const storeA = openAgentWikiStore({ dbPath, agentId: 'agent-a' })
+    const storeB = openAgentWikiStore({ dbPath, agentId: 'agent-b' })
+    try {
+      assert.equal(storeA.agentId, 'agent-a')
+      assert.equal(storeA.ownership, 'personal')
+      assert.equal(storeA.scope, 'agent:agent-a')
+      assert.equal(storeB.agentId, 'agent-b')
+      assert.equal(storeB.ownership, 'personal')
+      assert.equal(storeB.scope, 'agent:agent-b')
+      assert.equal((await stat(dbPath)).mode & 0o777, 0o600)
+
+      // Both agents store the exact same title and even the exact same logical id independently.
+      const savedA = storeA.putPage({
+        id: 'plan/q4-release',
+        title: sharedTitle,
+        body: 'AGENT_A_SHARED_TITLE_BODY: 12월 첫째 주 배포 절차',
+        kind: 'decision',
+        status: 'plan',
+        time: { slice: 'planned', at: '2026-12-07' },
+      })
+      const savedB = storeB.putPage({
+        id: 'plan/q4-release',
+        title: sharedTitle,
+        body: 'AGENT_B_SHARED_TITLE_BODY: 별도 팀 일정 메모',
+        kind: 'note',
+        status: 'done',
+        time: { slice: 'past', at: '2026-12-01' },
+      })
+      assert.equal(savedA.revision, 1)
+      assert.equal(savedB.revision, 1)
+
+      // Updating Agent A's same-id page bumps only Agent A's revision; Agent B's same-id/same-title page stays untouched.
+      const updatedA = storeA.putPage({
+        id: 'plan/q4-release',
+        title: sharedTitle,
+        body: 'AGENT_A_SHARED_TITLE_BODY: 12월 첫째 주 배포 절차',
+        kind: 'decision',
+        status: 'plan',
+        time: { slice: 'planned', at: '2026-12-07' },
+      })
+      assert.equal(updatedA.revision, 2)
+      assert.equal(storeB.getPage('plan/q4-release')?.revision, 1)
+
+      // Bulk insert 1000 pages into Agent A (no 200-page FIFO eviction).
+      const bulk = Array.from({ length: 1000 }, (_, i) => ({
+        id: `bulk/p-${String(i + 1).padStart(4, '0')}`,
+        title: `Agent A 기록 ${i + 1}`,
+        body: `AGENT_A_BULK_BODY_${i + 1}: durable page content`,
+        kind: 'note',
+        status: 'done',
+        time: { slice: 'past' },
+      }))
+      storeA.putPages(bulk)
+
+      // Archiving keeps the page in storage while removing it from default active list.
+      assert.equal(storeA.archivePage('bulk/p-0001'), true)
+      assert.equal(storeA.countPages({ includeArchived: true }), 1001)
+      assert.equal(storeA.countPages({ includeArchived: false }), 1000)
+      assert.equal(storeB.countPages({ includeArchived: true }), 1)
+    } finally {
+      storeA.close()
+      storeB.close()
+    }
+    assert.equal(storeA.closed, true)
+    assert.throws(() => storeA.countPages(), err => err?.code === 'AGENT_WIKI_CLOSED')
+
+    // Reopen the same SQLite DB and verify all pages survive intact.
+    const reopenedA = openAgentWikiStore({ dbPath, agentId: 'agent-a' })
+    const reopenedB = openAgentWikiStore({ dbPath, agentId: 'agent-b' })
+    try {
+      assert.equal(reopenedA.countPages({ includeArchived: true }), 1001)
+      assert.equal(reopenedA.countPages({ includeArchived: false }), 1000)
+      assert.equal(reopenedA.listPages({ state: 'archived' }).map(p => p.id).join(','), 'bulk/p-0001')
+      const aShared = reopenedA.findByTitle(sharedTitle)
+      assert.equal(aShared.length, 1)
+      assert.equal(aShared[0].id, 'plan/q4-release')
+      assert.equal(aShared[0].body, 'AGENT_A_SHARED_TITLE_BODY: 12월 첫째 주 배포 절차')
+      assert.equal(reopenedA.getPage('bulk/p-0001')?.state, 'archived')
+      assert.equal(reopenedA.getPage('bulk/p-0001')?.body, 'AGENT_A_BULK_BODY_1: durable page content')
+      assert.equal(reopenedA.getPage('bulk/p-0500')?.body, 'AGENT_A_BULK_BODY_500: durable page content')
+      assert.equal(reopenedA.getPage('bulk/p-1000')?.body, 'AGENT_A_BULK_BODY_1000: durable page content')
+
+      assert.equal(reopenedB.countPages({ includeArchived: true }), 1)
+      const bShared = reopenedB.findByTitle(sharedTitle)
+      assert.equal(bShared.length, 1)
+      assert.equal(bShared[0].id, 'plan/q4-release')
+      assert.equal(bShared[0].revision, 1)
+      assert.equal(bShared[0].body, 'AGENT_B_SHARED_TITLE_BODY: 별도 팀 일정 메모')
+    } finally {
+      reopenedA.close()
+      reopenedB.close()
+    }
+
+    // Corrupt or unsupported existing file is refused and never reset.
+    const corruptPath = path.join(root, 'corrupt.sqlite')
+    await writeFile(corruptPath, 'NOT_A_SQLITE_FILE', { mode: 0o600 })
+    assert.throws(() => openAgentWikiStore({ dbPath: corruptPath, agentId: 'agent-a' }), err => err?.code === 'AGENT_WIKI_OPEN_FAILED' || err?.code === 'AGENT_WIKI_CORRUPT')
+    assert.equal(await readFile(corruptPath, 'utf8'), 'NOT_A_SQLITE_FILE')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-11 (2): Agent A queries have 0 count and 0 body from Agent B, and explicit personal-only boundaries are enforced', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o11-isolate-'))
+  try {
+    await chmod(root, 0o700)
+    const dbPath = path.join(root, 'shared-file.sqlite')
+    const sharedTitle = '동일 제목 문서'
+    const secretB = 'AGENT_B_PRIVATE_SECRET_BODY_991'
+    const secretA = 'AGENT_A_PRIVATE_SECRET_BODY_771'
+
+    const storeA = openAgentWikiStore({ dbPath, agentId: 'agent-a' })
+    const storeB = openAgentWikiStore({ dbPath, agentId: 'agent-b' })
+    try {
+      storeA.putPage({ id: 'doc/1', title: sharedTitle, body: secretA })
+      storeB.putPage({ id: 'doc/1', title: sharedTitle, body: secretB })
+      storeB.putPage({ id: 'doc/only-b', title: 'B 전용 제목', body: `${secretB} extra` })
+
+      // Agent A queries see 0 Agent B records and 0 Agent B body text.
+      const aAll = storeA.listPages({ includeArchived: true })
+      const aByTitle = storeA.findByTitle(sharedTitle, { includeArchived: true })
+      const aQueryAll = storeA.queryPages({ includeArchived: true })
+      const aQuerySecretB = storeA.queryPages({ text: secretB, includeArchived: true })
+      const aQueryTitleB = storeA.queryPages({ title: 'B 전용 제목', includeArchived: true })
+
+      assert.equal(storeA.getPage('doc/only-b'), null)
+      assert.equal(aAll.filter(p => p.agentId !== 'agent-a').length, 0)
+      assert.equal(aAll.filter(p => p.body.includes(secretB)).length, 0)
+      assert.equal(aByTitle.length, 1)
+      assert.equal(aByTitle[0].body, secretA)
+      assert.equal(aQueryAll.count, 1)
+      assert.equal(aQuerySecretB.count, 0)
+      assert.deepEqual(aQuerySecretB.pages, [])
+      assert.equal(aQueryTitleB.count, 0)
+      assert.deepEqual(aQueryTitleB.pages, [])
+
+      // Symmetrically, Agent B queries see 0 Agent A records and 0 Agent A body text.
+      const bQuerySecretA = storeB.queryPages({ text: secretA, includeArchived: true })
+      assert.equal(bQuerySecretA.count, 0)
+      assert.equal(storeB.listPages({ includeArchived: true }).filter(p => p.body.includes(secretA)).length, 0)
+
+      // Explicit target & personal-only checks (no implicit target, no cross-agent write, no auto org share).
+      assert.throws(() => openAgentWikiStore({ dbPath }), err => err?.code === 'AGENT_WIKI_INVALID_AGENT_ID')
+      assert.throws(() => openAgentWikiStore({ dbPath, agentId: 'dm:thread-1' }), err => err?.code === 'AGENT_WIKI_INVALID_AGENT_ID')
+      assert.throws(() => openAgentWikiStore({ dbPath: 'relative/wiki.sqlite', agentId: 'agent-a' }), err => err?.code === 'AGENT_WIKI_INVALID_PATH')
+      assert.throws(() => openAgentWikiStore({ dbPath, agentId: 'agent-a', ownership: 'org' }), err => err?.code === 'AGENT_WIKI_ORG_SHARE_FORBIDDEN')
+      assert.throws(() => openAgentWikiStore({ dbPath, agentId: 'agent-a', autoShare: true }), err => err?.code === 'AGENT_WIKI_ORG_SHARE_FORBIDDEN')
+      assert.throws(() => storeA.putPage({ agentId: 'agent-b', title: 'x', body: 'y' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+      assert.throws(() => storeA.putPage({ title: 'x', body: 'y', ownership: 'org' }), err => err?.code === 'AGENT_WIKI_ORG_SHARE_FORBIDDEN')
+      assert.throws(() => storeA.putPage({ title: 'x', body: 'y', shared: true }), err => err?.code === 'AGENT_WIKI_ORG_SHARE_FORBIDDEN')
+    } finally {
+      storeA.close()
+      storeB.close()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-11 (3): existing upper-mode DM pages and write assets are never auto-promoted or imported into Agent wiki storage', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o11-no-upper-'))
+  try {
+    await chmod(root, 0o700)
+    const dataDir = path.join(root, 'settings')
+    const writes = openWikiWrites({ dataDir, log: quiet })
+    const adapter = createWikiAdapter({ writes })
+    const ctx = { clientThreadId: 'thread-upper-1' }
+    const speechRecords = async () => [{
+      localMessageId: 'm90',
+      role: 'user',
+      quote: 'UPPER_DM_MESSAGE_DO_NOT_PROMOTE',
+      spokenAt: '2026-11-24T05:30:00.000Z',
+      sequence: 90,
+      hash: '9'.repeat(64),
+      interpretations: [],
+    }]
+
+    const wiki = await adapter.snapshot({ context: ctx, graph: GRAPH, speechRecords, speechGuard: () => true })
+    const writer = adapter.writerFor(wiki, { enabled: true, canWrite: () => true })
+    assert.equal(writer.apply(
+      { op: 'new_page', time: { slice: 'past' }, status: 'done', provenance: { kind: 'reported_by_other', basis: 'attributed_report' }, links: [], spokenAt: '2026-11-24T05:30:00.000Z' },
+      { message: 'UPPER_DM_MESSAGE_DO_NOT_PROMOTE', messageRef: 'chat-message:m90', scope: adapter.scopeFor(ctx), operationId: 'op-upper-1' },
+    ).status, 'stored')
+    assert.equal(writer.apply(
+      { op: 'new_page', time: { slice: 'past' }, status: 'done', provenance: { kind: 'agent_note' }, links: [] },
+      { message: 'UPPER_BROWSER_TASK_DO_NOT_PROMOTE', scope: adapter.scopeFor(ctx), operationId: 'browser-task:upper-1' },
+    ).status, 'stored')
+
+    const writesFile = path.join(dataDir, 'egdesk-wiki-writes.json')
+    const beforeBytes = await readFile(writesFile)
+
+    // Opening Agent wiki SQLite in the exact same directory never imports or promotes egdesk-wiki-writes.json.
+    const dbPath = path.join(dataDir, 'agent-wiki.sqlite')
+    assert.throws(() => openAgentWikiStore({ dbPath, agentId: 'agent-a', importLegacyWrites: true }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+    assert.throws(() => openAgentWikiStore({ dbPath, agentId: 'agent-a', promoteUpper: true }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+    assert.throws(() => openAgentWikiStore({ dbPath: writesFile, agentId: 'agent-a' }), err => err?.code === 'AGENT_WIKI_INVALID_PATH')
+
+    const storeA = openAgentWikiStore({ dbPath, agentId: 'agent-a' })
+    try {
+      assert.equal(storeA.countPages({ includeArchived: true }), 0)
+      assert.deepEqual(storeA.listPages({ includeArchived: true }), [])
+
+      // Even explicitly attempting to feed existing upper-mode DM pages into putPage is refused.
+      for (const existingUpperPage of writes.read().pages) {
+        assert.throws(
+          () => storeA.putPage({ ...existingUpperPage, body: existingUpperPage.body ?? 'UPPER_DM_MESSAGE_DO_NOT_PROMOTE' }),
+          err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN',
+        )
+      }
+      assert.throws(() => storeA.putPage({ title: 'dm page', body: 'x', scope: 'dm:thread-upper-1' }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+      assert.throws(() => storeA.putPage({ title: 'upper page', body: 'x', mode: 'upper' }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+      assert.throws(() => storeA.putPage({ title: 'upper ref', body: 'x', ref: 'chat-message:m90' }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+      assert.throws(() => storeA.putPage({ id: 'speech/m90', title: 'speech', body: 'x' }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+      assert.throws(() => storeA.putPage({ id: 'browser-task/upper-1', title: 'task', body: 'x' }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+      assert.equal(storeA.countPages({ includeArchived: true }), 0)
+
+      // Writing an explicit Agent-scoped page succeeds without touching egdesk-wiki-writes.json.
+      storeA.putPage({ id: 'note/agent-only', title: '아래 Agent 메모', body: 'LOWER_AGENT_ONLY_BODY' })
+      assert.equal(storeA.countPages({ includeArchived: true }), 1)
+    } finally {
+      storeA.close()
+    }
+
+    const afterBytes = await readFile(writesFile)
+    assert.equal(Buffer.compare(afterBytes, beforeBytes), 0, 'existing DM writes file bytes stay untouched')
+    const afterWiki = await adapter.snapshot({ context: ctx, graph: GRAPH, speechRecords, speechGuard: () => true })
+    assert.equal(afterWiki.pages.has('note/agent-only'), false, 'existing DM adapter never pulls in isolated Agent wiki pages')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-11 (4) pinned git show byte-identity: existing DM assets and egdesk-wiki-writes.json match base commit B and starting origin/main byte-for-byte', async t => {
+  const BASE_COMMIT_B = '4d3276677a715ec509ee598322fa62fe970f6c32'
+  const BASE_COMMIT_MAIN = '1c71cc5d8ef23b52d690443e2466c120d4b6ceaf'
+  const IMPL_COMMIT = process.env.EGDESK_O11_IMPL_COMMIT || '0000000000000000000000000000000000000000'
+  const HELPER_DIR = path.dirname(fileURLToPath(import.meta.url))
+  const REPO_ROOT = path.resolve(HELPER_DIR, '..', '..', '..')
+
+  const show = (commit, rel) => {
+    assert.match(commit, /^[0-9a-f]{40}$/)
+    try {
+      return {
+        ok: true,
+        out: execGitSyncCached(['show', `${commit}:apps/firefox-ui-demo/${rel}`], {
+          cwd: REPO_ROOT,
+          encoding: 'utf8',
+          maxBuffer: 1 << 28,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }),
+      }
+    } catch (err) {
+      if (err?.code === 'EGUARD') return { ok: false, reason: 'git blocked by guard.mjs (EGUARD)' }
+      return { ok: false, reason: `commit ${commit} unavailable (${err?.code ?? 'git_error'})` }
+    }
+  }
+
+  const baseBSrc = show(BASE_COMMIT_B, 'helper/egdesk-wiki-adapter.mjs')
+  if (!baseBSrc.ok) return t.skip(baseBSrc.reason)
+  const baseMainSrc = show(BASE_COMMIT_MAIN, 'helper/egdesk-wiki-adapter.mjs')
+  if (!baseMainSrc.ok) return t.skip(baseMainSrc.reason)
+  const implSrc = show(IMPL_COMMIT, 'helper/egdesk-wiki-adapter.mjs')
+  if (!implSrc.ok) return t.skip(implSrc.reason)
+
+  const workDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o11-dm-pin-'))
+  try {
+    await chmod(workDir, 0o700)
+    const rewriteImports = src => src.replace(/from\s+['"]\.\/([^'"]+)['"]/g, (_, rel) => `from '${pathToFileURL(path.join(HELPER_DIR, rel)).href}'`)
+    const loadAdapter = async (tag, src) => {
+      const file = path.join(workDir, `${tag}-adapter.mjs`)
+      await writeFile(file, rewriteImports(src), 'utf8')
+      return import(pathToFileURL(file).href)
+    }
+    const baseB = await loadAdapter('base-b', baseBSrc.out)
+    const baseMain = await loadAdapter('base-main', baseMainSrc.out)
+    const impl = await loadAdapter('impl', implSrc.out)
+    assert.equal(baseB.openAgentWikiStore, undefined)
+    assert.equal(baseMain.openAgentWikiStore, undefined)
+    assert.equal(typeof impl.openAgentWikiStore, 'function')
+
+    const runDmLifecycle = async (tag, mod) => {
+      const dataDir = path.join(workDir, `data-${tag}`)
+      const writes = mod.openWikiWrites({ dataDir, log: quiet, now: () => 1764000000000 })
+      const adapter = mod.createWikiAdapter({ writes })
+      const ctx1 = { clientThreadId: 'thread-dm-1' }
+      const ctx2 = { clientThreadId: 'thread-dm-forget' }
+      const speech1 = async () => [{
+        localMessageId: 'm10',
+        role: 'user',
+        quote: '거래처 단가 변경 이야기를 들었어.',
+        spokenAt: '2026-11-24T05:30:00.000Z',
+        sequence: 10,
+        hash: 'a'.repeat(64),
+        interpretations: [],
+      }]
+      const turns1 = async () => [{
+        key: 'k1',
+        topic: 'k1',
+        parent: null,
+        needs: [],
+        userText: '배포 일정은?',
+        assistantText: '12월 첫째 주입니다.',
+        userHash: 'u'.repeat(16),
+        assistantHash: 'v'.repeat(16),
+        seq: 2,
+      }]
+
+      const w1 = await adapter.snapshot({ context: ctx1, graph: GRAPH, speechRecords: speech1, topicTurns: turns1, speechGuard: () => true, topicGuard: () => true })
+      const writer1 = adapter.writerFor(w1, { enabled: true, canWrite: () => true })
+      const scope1 = adapter.scopeFor(ctx1)
+      const r1 = writer1.apply(
+        { op: 'new_page', time: { slice: 'past' }, status: 'done', provenance: { kind: 'reported_by_other', basis: 'attributed_report' }, links: [], spokenAt: '2026-11-24T05:30:00.000Z' },
+        { message: '거래처 단가 변경 이야기를 들었어.', messageRef: 'chat-message:m10', scope: scope1, operationId: 'op-dm-1' },
+      )
+      const r2 = writer1.apply(
+        { op: 'new_page', time: { slice: 'past' }, status: 'done', provenance: { kind: 'agent_note' }, links: [], spokenAt: '2026-11-24T05:31:00.000Z' },
+        { message: '표를 읽어 12행을 가져왔다.', scope: scope1, operationId: 'browser-task:dm-1' },
+      )
+      const ontoRev = w1.pages.get('ontology:b').revision
+      const r3 = writer1.apply(
+        { op: 'update_status', pageId: 'ontology:b', baseRevision: ontoRev, proposedStatus: 'done', time: { slice: 'past' }, provenance: { kind: 'utterance', by: 'user' }, spokenAt: '2026-11-24T05:32:00.000Z' },
+        { message: '완료됐어', scope: scope1, operationId: 'op-dm-r1' },
+      )
+      const w2 = await adapter.snapshot({ context: ctx1, graph: GRAPH, speechRecords: speech1, topicTurns: turns1, speechGuard: () => true, topicGuard: () => true })
+      const r4 = adapter.writerFor(w2, { enabled: true, canWrite: () => true }).promote('ontology:b', {
+        scope: scope1,
+        confirmation: { by: 'user', at: '2026-11-24T06:00:00.000Z' },
+        operationId: 'op-dm-confirm',
+      })
+      const r5 = adapter.writerFor(w2, { enabled: true, canWrite: () => true }).apply(
+        { op: 'update_status', pageId: 'ontology:a', baseRevision: w2.pages.get('ontology:a').revision, proposedStatus: 'superseded', time: { slice: 'past' }, provenance: { kind: 'utterance', by: 'user' }, spokenAt: '2026-11-24T06:05:00.000Z' },
+        { scope: scope1, from: 'conv-temp', operationId: 'op-dm-r2' },
+      )
+
+      const wForget = await adapter.snapshot({ context: ctx2, graph: GRAPH })
+      const r6 = adapter.writerFor(wForget, { enabled: true, canWrite: () => true }).apply(
+        { op: 'new_page', time: { slice: 'past' }, status: 'done', provenance: { kind: 'agent_note' }, links: [] },
+        { message: '임시 대화 메모', scope: adapter.scopeFor(ctx2), operationId: 'browser-task:dm-forget' },
+      )
+
+      const writesFile = path.join(dataDir, 'egdesk-wiki-writes.json')
+      const midFileBytes = await readFile(writesFile, 'utf8')
+      const withdrawn = adapter.withdrawPendingFrom(['conv-temp'])
+      const forgotten = adapter.forgetConversation({ clientThreadId: 'thread-dm-forget', messageRefs: ['chat-message:m10'] })
+      const finalFileBytes = await readFile(writesFile, 'utf8')
+
+      const finalWiki = await adapter.snapshot({ context: ctx1, graph: GRAPH, speechRecords: speech1, topicTurns: turns1, speechGuard: () => true, topicGuard: () => true })
+      const serializedPages = [...finalWiki.pages.values()].map(p => ({ ...p, mayRead: Boolean(p.mayRead), links: finalWiki.links(p.id) }))
+
+      return {
+        midFileBytes,
+        finalFileBytes,
+        summaryJson: JSON.stringify({
+          receipts: [r1, r2, r3, r4, r5, r6],
+          withdrawn,
+          forgotten,
+          scope1,
+          reads: writes.read(),
+          adapter: finalWiki.adapter,
+          serializedPages,
+        }),
+      }
+    }
+
+    const resB = await runDmLifecycle('b', baseB)
+    const resMain = await runDmLifecycle('main', baseMain)
+    const resImpl = await runDmLifecycle('impl', impl)
+
+    assert.equal(resImpl.midFileBytes, resB.midFileBytes, 'egdesk-wiki-writes.json mid-state matches base commit B byte-for-byte')
+    assert.equal(resImpl.finalFileBytes, resB.finalFileBytes, 'egdesk-wiki-writes.json final-state matches base commit B byte-for-byte')
+    assert.equal(resImpl.summaryJson, resB.summaryJson, 'DM assets and snapshot match base commit B byte-for-byte')
+
+    assert.equal(resImpl.midFileBytes, resMain.midFileBytes, 'egdesk-wiki-writes.json mid-state matches starting origin/main byte-for-byte')
+    assert.equal(resImpl.finalFileBytes, resMain.finalFileBytes, 'egdesk-wiki-writes.json final-state matches starting origin/main byte-for-byte')
+    assert.equal(resImpl.summaryJson, resMain.summaryJson, 'DM assets and snapshot match starting origin/main byte-for-byte')
   } finally {
     await rm(workDir, { recursive: true, force: true })
   }
