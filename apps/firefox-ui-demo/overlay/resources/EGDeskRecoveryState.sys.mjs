@@ -1,4 +1,128 @@
-import { recoverDeskSnapshot } from './EGDeskSurfaceState.sys.mjs';
+import { recoverDeskSnapshot, remapMemberReferences } from './EGDeskSurfaceState.sys.mjs';
+
+const isPlainObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
+const cloneJson = value => (value == null ? value : JSON.parse(JSON.stringify(value)));
+
+export const DESK_COMPACT_VERSION = 1;
+
+export function isCompactedDeskSnapshot(snapshot) {
+  return isPlainObject(snapshot) && Object.hasOwn(snapshot, '_deskCompact');
+}
+
+export function reconstructCompactedMemberRecord(live, projection, member, inverseIdMap = null) {
+  const rebuilt = cloneJson(live);
+  rebuilt.id = member.sourceId;
+  if (isPlainObject(rebuilt.geometry)) {
+    const ox = Number.isFinite(projection?.offset?.x) ? projection.offset.x : 0;
+    const oy = Number.isFinite(projection?.offset?.y) ? projection.offset.y : 0;
+    if (Number.isFinite(rebuilt.geometry.x)) {
+      const nx = rebuilt.geometry.x - ox;
+      rebuilt.geometry.x = nx === 0 ? 0 : nx;
+    }
+    if (Number.isFinite(rebuilt.geometry.y)) {
+      const ny = rebuilt.geometry.y - oy;
+      rebuilt.geometry.y = ny === 0 ? 0 : ny;
+    }
+  }
+  if (rebuilt.type === 'memo' && Object.hasOwn(rebuilt, 'runtimeState') && isPlainObject(projection?.idMap)) {
+    const inverse = inverseIdMap || Object.fromEntries(Object.entries(projection.idMap).map(([src, view]) => [view, src]));
+    rebuilt.runtimeState = remapMemberReferences(rebuilt.runtimeState, inverse);
+  }
+  return rebuilt;
+}
+
+export function hydrateCompactedDeskSnapshot(snapshot) {
+  if (!isCompactedDeskSnapshot(snapshot)) return snapshot;
+  const compact = snapshot._deskCompact;
+  if (!isPlainObject(compact) || compact.v !== DESK_COMPACT_VERSION || !isPlainObject(compact.projections)) {
+    return { unreadable: true, compactError: 'UNSUPPORTED_COMPACT_VERSION' };
+  }
+  for (const key of Object.keys(compact)) {
+    if (key !== 'v' && key !== 'projections') {
+      return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' };
+    }
+  }
+  let hydrated;
+  try { hydrated = cloneJson(snapshot); }
+  catch { return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' }; }
+  const compactEntries = Object.entries(compact.projections);
+  const projections = hydrated.boardProjections?.projections;
+  if (compactEntries.length > 0 && !isPlainObject(projections)) {
+    return { unreadable: true, compactError: 'COMPACT_PROJECTION_MISSING' };
+  }
+  const liveCardsById = new Map();
+  if (Array.isArray(hydrated.cards)) {
+    for (const card of hydrated.cards) {
+      if (isPlainObject(card) && typeof card.id === 'string') liveCardsById.set(card.id, card);
+    }
+  }
+  const liveShapesById = new Map();
+  if (Array.isArray(hydrated.shapes)) {
+    for (const shape of hydrated.shapes) {
+      if (isPlainObject(shape) && typeof shape.id === 'string') liveShapesById.set(shape.id, shape);
+    }
+  }
+  // Pass 1: restore compacted members[].record entries (Tier 2a and Tier 2b-Lossless).
+  for (const [projId, meta] of compactEntries) {
+    if (!isPlainObject(meta)) return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' };
+    for (const key of Object.keys(meta)) {
+      if (key !== 'members' && key !== 'sourceCards' && key !== 'sourceShapes') {
+        return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' };
+      }
+    }
+    const projection = projections[projId];
+    if (!isPlainObject(projection) || !Array.isArray(projection.members)) {
+      return { unreadable: true, compactError: 'COMPACT_PROJECTION_MISSING' };
+    }
+    if (!Object.hasOwn(meta, 'members')) continue;
+    if (!isPlainObject(meta.members)) return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' };
+    const inverseIdMap = isPlainObject(projection.idMap)
+      ? Object.fromEntries(Object.entries(projection.idMap).map(([src, view]) => [view, src]))
+      : null;
+    for (const [idxStr, spec] of Object.entries(meta.members)) {
+      if (!/^(0|[1-9]\d*)$/.test(idxStr)) return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' };
+      const member = projection.members[Number(idxStr)];
+      const live = isPlainObject(member)
+        ? (member.kind === 'shape' ? liveShapesById : liveCardsById).get(member.viewId)
+        : null;
+      if (!isPlainObject(member) || !isPlainObject(live)) {
+        return { unreadable: true, compactError: 'COMPACT_LIVE_MISSING' };
+      }
+      const rebuilt = reconstructCompactedMemberRecord(live, projection, member, inverseIdMap);
+      if (spec === 'live') {
+        member.record = rebuilt;
+      } else if (isPlainObject(spec) && Object.hasOwn(spec, 'g') && Object.keys(spec).length === 1 && (spec.g === null || isPlainObject(spec.g))) {
+        rebuilt.geometry = cloneJson(spec.g);
+        member.record = rebuilt;
+      } else if (isPlainObject(spec) && spec.noGeo === true && Object.keys(spec).length === 1) {
+        delete rebuilt.geometry;
+        member.record = rebuilt;
+      } else {
+        return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' };
+      }
+    }
+  }
+  // Pass 2: restore source.cards and source.shapes from hydrated members (Tier 1).
+  for (const [projId, meta] of compactEntries) {
+    const projection = projections[projId];
+    if (Object.hasOwn(meta, 'sourceCards')) {
+      if (meta.sourceCards !== 'members') return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' };
+      if (!isPlainObject(projection.source)) return { unreadable: true, compactError: 'COMPACT_PROJECTION_MISSING' };
+      projection.source.cards = projection.members
+        .filter(m => isPlainObject(m) && m.kind !== 'shape' && m.record?.type !== 'missing')
+        .map(m => cloneJson(m.record));
+    }
+    if (Object.hasOwn(meta, 'sourceShapes')) {
+      if (meta.sourceShapes !== 'members') return { unreadable: true, compactError: 'INVALID_COMPACT_SPEC' };
+      if (!isPlainObject(projection.source)) return { unreadable: true, compactError: 'COMPACT_PROJECTION_MISSING' };
+      projection.source.shapes = projection.members
+        .filter(m => isPlainObject(m) && m.kind === 'shape' && m.record?.type !== 'missing')
+        .map(m => cloneJson(m.record));
+    }
+  }
+  delete hydrated._deskCompact;
+  return hydrated;
+}
 
 // The adapter stores exact preference strings. Backups are internal recovery
 // records, not new Desks or Saved Boards; this module never deletes a record.
@@ -25,7 +149,7 @@ export function createDeskRecoveryStore({ read, write, listKeys, prefix = 'egdes
   };
   const recover = (raw, restore) => {
     let snapshot = null;
-    try { snapshot = raw == null ? null : JSON.parse(raw); }
+    try { snapshot = raw == null ? null : hydrateCompactedDeskSnapshot(JSON.parse(raw)); }
     catch { snapshot = { unreadable: true }; }
     const result = recoverDeskSnapshot(snapshot, restore);
     if (!result.protected) return { ...result, backupKey: null, recoveryProtected: false };
@@ -72,7 +196,6 @@ const DESK_STORE_BOARD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const PRIVATE_KEY_SET = new Set(DESK_STORE_PRIVATE_KEYS);
 const CARD_KIND_LABELS = { browser: 'Browser', file: '파일', chat: 'Chat', terminal: '터미널', settings: '설정', ontology: '지도', result: '결과', 'input-evidence': '첨부 자료' };
 const textBytes = text => new TextEncoder().encode(text).length;
-const isPlainObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const countOf = value => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
 
 /** The bridge reports the Desk store: capabilities.desk 'local-store' or deskStorageReady. */
@@ -467,7 +590,9 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     const response = await call('GET', `/v1/desk/generations/${id}`);
     if (response.status === 404) return { missing: true };
     if (!ok(response)) return { error: codeOf(response) };
-    return { ...response.body, preview: deskStatePreview(response.body?.state) };
+    const state = hydrateCompactedDeskSnapshot(response.body?.state);
+    if (state?.unreadable) return { error: state.compactError || 'DESK_STATE_UNREADABLE' };
+    return { ...response.body, ...(response.body && Object.hasOwn(response.body, 'state') ? { state } : {}), preview: deskStatePreview(state) };
   }
 
   /** Publish an earlier generation as a new one (reason restore) and return the Desk to draw. */
@@ -482,12 +607,14 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     if (!ok(response)) return { error: codeOf(response) };
     const current = await call('GET', '/v1/desk/current');
     if (!ok(current) || !isPlainObject(current.body?.state)) return { error: codeOf(current) };
+    const state = hydrateCompactedDeskSnapshot(current.body.state);
+    if (state?.unreadable) return { error: state.compactError || 'DESK_STATE_UNREADABLE' };
     lastLayout = null;
     // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
     lastTooLargeKey = null;
     // EGD-DESK-AUTOSAVE-413-NOTICE-END
     set({ generation: current.body.generation, lastSavedAt: now() });
-    return { restored: true, generation: current.body.generation, unchanged: response.body?.unchanged === true, state: current.body.state };
+    return { restored: true, generation: current.body.generation, unchanged: response.body?.unchanged === true, state };
   }
 
   async function putBoard(boardId, body, title, expectedRevision) {
@@ -602,7 +729,8 @@ export function createDeskStoreSync({ request, readRawDesk = () => null, readAge
     if (desk) {
       const current = await call('GET', '/v1/desk/current');
       if (!ok(current) || !isPlainObject(current.body?.state)) return { error: codeOf(current) };
-      state = current.body.state;
+      state = hydrateCompactedDeskSnapshot(current.body.state);
+      if (state?.unreadable) return { error: state.compactError || 'DESK_STATE_UNREADABLE' };
       lastLayout = null;
       // EGD-DESK-AUTOSAVE-413-NOTICE-BEGIN
       lastTooLargeKey = null;

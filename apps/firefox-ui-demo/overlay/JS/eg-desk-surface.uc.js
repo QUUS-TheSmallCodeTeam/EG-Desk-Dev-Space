@@ -10033,6 +10033,8 @@
 
   function restoreDeskSession(snapshot, options = {}) {
     if (!snapshot?.agenda?.id) return false;
+    snapshot = RecoveryState.hydrateCompactedDeskSnapshot(snapshot);
+    if (!snapshot || snapshot.unreadable) return false;
     if (!canRestoreDeskSnapshotIdentity(snapshot, options)) return false;
     if (!options.merge && document.querySelector('.egd-canvas-card, .egd-canvas-shape')) return false;
     invalidateReviewContext();
