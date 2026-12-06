@@ -19,7 +19,7 @@ import * as ProgressiveDisclosure from '../overlay/resources/EGDeskProgressiveDi
 import * as ScreenshotMask from '../overlay/resources/EGDeskScreenshotMask.sys.mjs';
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 globalThis.JSWindowActorChild ||= class {};
 const { EGDeskBrowserAgentRuntimeChild } = await import('../overlay/resources/EGDeskBrowserAgentRuntimeChild.sys.mjs');

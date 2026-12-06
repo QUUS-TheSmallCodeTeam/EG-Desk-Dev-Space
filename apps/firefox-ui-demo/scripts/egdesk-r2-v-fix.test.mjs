@@ -18,7 +18,7 @@ import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import * as ScreenshotMask from '../overlay/resources/EGDeskScreenshotMask.sys.mjs';
 import * as PD from '../overlay/resources/EGDeskProgressiveDisclosure.sys.mjs';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '..', '..');

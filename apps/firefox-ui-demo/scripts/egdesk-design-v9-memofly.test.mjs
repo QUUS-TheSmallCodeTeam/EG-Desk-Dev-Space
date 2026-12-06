@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as F from '../overlay/resources/EGDeskFlyFx.sys.mjs';
 import { memoFlightSource, rectCentreWithin } from '../overlay/resources/EGDeskMemoByTalk.sys.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE = '772f5aab';

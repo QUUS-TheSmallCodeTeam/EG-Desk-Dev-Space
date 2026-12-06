@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import * as MemoState from '../overlay/resources/EGDeskMemoState.sys.mjs';
 import * as MemoLink from '../overlay/resources/surface/EGDeskSurfaceMemoLink.mjs';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '../..');

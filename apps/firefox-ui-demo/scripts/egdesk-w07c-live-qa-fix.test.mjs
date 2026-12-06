@@ -21,7 +21,7 @@ import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import * as AgentOn from '../overlay/resources/EGDeskAgentOn.sys.mjs';
 import * as Attention from '../overlay/resources/surface/EGDeskSurfaceAttention.mjs';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
-import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
+import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(HERE, '..');
