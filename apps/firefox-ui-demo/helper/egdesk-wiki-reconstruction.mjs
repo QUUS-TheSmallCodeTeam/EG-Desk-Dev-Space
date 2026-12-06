@@ -72,13 +72,69 @@ function normalizePage(raw, maxBody) {
     statusReadings: Array.isArray(raw.statusReadings) ? raw.statusReadings.filter(r => record(r) && STATUS_KEYS.includes(r.status)).slice(-READING_LIMIT) : [],
     rawLinks: Array.isArray(raw.links) ? raw.links : [], mayRead: typeof raw.mayRead === 'function' ? raw.mayRead : null }
 }
-export function buildWiki(input, { maxPages = 400, maxLinks = 16, maxBody = 20000 } = {}) {
-  const pages = new Map(), warnings = { droppedPages: 0, droppedLinks: 0 }
+const visibleToScope = (raw, page, scope) => {
+  const guard = page ? page.mayRead : (record(raw) && typeof raw.mayRead === 'function' ? raw.mayRead : null)
+  if (guard) {
+    try { if (guard() !== true) return false } catch { return false }
+  }
+  const pageScope = page ? page.scope : (record(raw) && typeof raw.scope === 'string' ? raw.scope : null)
+  if (!pageScope || !scope) return true
+  if (typeof scope.allows === 'function') {
+    try { return scope.allows(page ?? { scope: pageScope }) === true } catch { return false }
+  }
+  return Array.isArray(scope.allowedScopes) && scope.allowedScopes.includes(pageScope)
+}
+
+/** Count distinct authorized overflow items without reading unread bodies or leaking unauthorized counts. */
+export function countAuthorizedOverflow(items, keptIds, { idOf, pageOf = x => x, scope = null } = {}) {
+  if (!Array.isArray(items) || !items.length) return 0
+  const seen = keptIds instanceof Set ? new Set(keptIds) : new Set(Array.isArray(keptIds) ? keptIds : [])
+  let count = 0
+  for (const item of items) {
+    const page = pageOf(item)
+    if (!page || !visibleToScope(page, page, scope)) continue
+    const id = idOf(item)
+    if (typeof id !== 'string' || !id || seen.has(id)) continue
+    seen.add(id)
+    count++
+  }
+  return count
+}
+
+export function buildWiki(input, { maxPages = 400, maxLinks = 16, maxBody = 20000, scope = null, sourceWindow = null } = {}) {
+  const pages = new Map(), overflowIds = new Set(), unauthKeys = []
+  const omissions = { source_window: 0, global: 0, invalid: 0, duplicate: 0, sources: {} }
+  if (record(sourceWindow)) {
+    for (const [key, value] of Object.entries(sourceWindow)) {
+      if (Number.isSafeInteger(value) && value >= 0) { omissions.sources[key] = value; omissions.source_window += value }
+    }
+  }
+  const warnings = { droppedPages: 0, droppedLinks: 0, omissions }
   const out = new Map(), back = new Map()
-  for (const raw of Array.isArray(input) ? input.slice(0, maxPages) : []) {
+  for (const raw of Array.isArray(input) ? input : []) {
     const page = normalizePage(raw, maxBody)
-    if (!page || pages.has(page.id)) { warnings.droppedPages++; continue }
+    if (!page) {
+      if (visibleToScope(raw, null, scope)) { omissions.invalid++; warnings.droppedPages++ }
+      continue
+    }
+    const visible = visibleToScope(raw, page, scope)
+    if (pages.has(page.id) || (visible && overflowIds.has(page.id))) {
+      if (visible) { omissions.duplicate++; warnings.droppedPages++ }
+      continue
+    }
+    if (pages.size >= maxPages) {
+      if (!visible) continue
+      if (unauthKeys.length > 0) {
+        pages.delete(unauthKeys.shift())
+      } else {
+        overflowIds.add(page.id)
+        omissions.global++
+        warnings.droppedPages++
+        continue
+      }
+    }
     pages.set(page.id, page)
+    if (!visible) unauthKeys.push(page.id)
   }
   const addLink = (from, type, to) => {
     const page = pages.get(from), list = out.get(from) ?? []
