@@ -1720,7 +1720,7 @@ for (const [phase, mutation, pinned, fresh, topicOnly] of [
 
 // ---- Round y O-8: ontology evidence version fingerprint, source and allowed scope in existing call records ----
 const O8_BASE_COMMIT = '1c71cc5d8ef23b52d690443e2466c120d4b6ceaf'
-const O8_CANDIDATE_COMMIT = 'dc66f8f24d664cbb77877c953a15705fe22cacc1'
+const O8_CANDIDATE_COMMIT = '41a2f1c10a141d579cd01f5f0a493328d513651e'
 
 function makeOntologyGraphFixture() {
   return {
