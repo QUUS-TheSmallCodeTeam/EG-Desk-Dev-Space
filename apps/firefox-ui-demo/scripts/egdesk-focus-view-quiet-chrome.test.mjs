@@ -21,8 +21,8 @@ const BASE_COMMIT = 'c6606899867c2265aa79616a722fe8ce980decf6';
 const CANDIDATE_COMMIT = 'd8e117f14a0b653f4af536ce7a0bb950bec45bec';
 const QA_FIX_BASE_COMMIT = 'e1debd10e26f10ac55fd3e29f482bf7a728a3bd6';
 const QA_FIX_CANDIDATE_COMMIT = '519fabfa1a80191747be23c6d957b0f0389c16fa';
-const X12_BASE_COMMIT = 'e2f516c72fbeb494b1f4724778e747efdade8c47';
-const X12_IMPL_COMMIT = 'a7f172bad6436254f38baf58008b4913cbd4c11a';
+const X12_BASE_COMMIT = '1c71cc5d8ef23b52d690443e2466c120d4b6ceaf';
+const X12_IMPL_COMMIT = 'bc2be6ce585de7c1348834de3d7167317b21f795';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
 const cssSrc = readApp('overlay/CSS/eg-desk-surface.uc.css');
@@ -1358,7 +1358,130 @@ test('x-12 #3 regression: 100% -> Fit 23% under PERF_CAMERA_BATCH completes sema
   runFitScenario('unload');
 });
 
-test('x-12 W14 off-path byte-identity (git show e2f516c7 vs pinned impl commit): W14-off label behavior and unflagged bytes match e2f516c7 byte-for-byte', (t) => {
+test('y-U-1-fix2 QA regressions: (1) 35% real pill width avoids -345px runaway and board14 overlap, (2) Fit 23% 196.9px W8 pill clears dock by 0px, (3) 20% W8 pill never jumps 190px up onto board14', () => {
+  const vp = { width: 1280, height: 720 };
+  const pad = SurfaceState.FOCUS_QUIET_BOARD_LABEL_DEFAULTS.gap;
+  const dock = { id: 'egd-dock', x: 468, y: 662, width: 344, height: 46 };
+  const topRail = { id: 'egd-desk-rail', x: 0, y: 0, width: 1280, height: 52 };
+
+  // --- QA Defect #1 (35% top-panned): naturalWidth=657.38 vs real DOM pill width 140.3/196.9 ---
+  for (const pillW of [140.3, 196.9]) {
+    const rt = createRuntime({ virtualOn: true });
+    rt.win.innerWidth = 1280;
+    rt.win.innerHeight = 720;
+    rt.api.bridgeFocusViewQuietChromeField({ capabilities: { focusViewQuietChrome: true } });
+
+    // Card overlapping only the wide un-offset 657.38px bar (right side of board17)
+    rt.layer.appendChild(makeNode('div', { id: 'card-right-of-pill', class: 'egd-canvas-card' })
+      .setRect({ left: 890, top: 230, width: 280, height: 90 }));
+    // Obstacle just below board14 pushing board14 label to y=234..264
+    const head14 = makeNode('div', { class: 'egd-board-region-head' }, makeNode('span', { class: 'egd-board-region-title', textContent: 'EG-Desk Agenda' }))
+      .setRect({ left: 340, top: -9, width: 224.4, height: 30 });
+    const reg14 = makeNode('section', { id: 'egd-board-14', class: 'egd-board-region' }, head14)
+      .setRect({ left: 340, top: 21, width: 579, height: 205 });
+    rt.layer.appendChild(makeNode('div', { id: 'card-in-14', class: 'egd-canvas-card' })
+      .setRect({ left: 344, top: 26, width: 570, height: 196 }));
+
+    // board17 already has W14 offset active: real DOM pill width is 140.3 / 196.9, saved naturalWidth is 657.38
+    const head17 = makeNode('div', { class: 'egd-board-region-head' }, makeNode('span', { class: 'egd-board-region-title', textContent: '물류 Board' }))
+      .setRect({ left: 660, top: 240, width: pillW, height: 30 });
+    head17.dataset.egdFocusQuietLabelOffset = 'true';
+    head17._egdFocusQuietLabelOffset = {
+      tx: 0,
+      ty: 0,
+      dx: 0,
+      dy: 0,
+      anchorDx: 0,
+      anchorDy: -30,
+      naturalWidth: 657.38,
+      naturalHeight: 30,
+    };
+    const reg17 = makeNode('section', { id: 'egd-board-17', class: 'egd-board-region' }, head17)
+      .setRect({ left: 660, top: 270, width: 353, height: 233 });
+    rt.layer.appendChild(reg14);
+    rt.layer.appendChild(reg17);
+
+    assert.equal(rt.api.focusViewQuietChromeResolveBoardLabels({ entries: new Map(), clusterButtons: new Map(), layer: rt.layer, zoom: 0.35 }), true);
+    assert.equal(head17.dataset.egdFocusQuietLabelOffset, 'true', `pillW=${pillW}: stays offset so 657.38px bar does not re-collide`);
+    const tx17 = parseFloat(head17.style.getPropertyValue('--egd-focus-quiet-label-tx') || '0') * 0.35;
+    const ty17 = parseFloat(head17.style.getPropertyValue('--egd-focus-quiet-label-ty') || '0') * 0.35;
+    const rect17Placed = { x: 660 + tx17, y: 240 + ty17, width: pillW, height: 30 };
+    const tx14 = parseFloat(head14.style.getPropertyValue('--egd-focus-quiet-label-tx') || '0') * 0.35;
+    const ty14 = parseFloat(head14.style.getPropertyValue('--egd-focus-quiet-label-ty') || '0') * 0.35;
+    const rect14Placed = { x: 340 + tx14, y: -9 + ty14, width: 224.4, height: 30 };
+    assert.ok(rect17Placed.x >= 660 - 48, `pillW=${pillW}: board17 never detaches -345px left (got x=${rect17Placed.x.toFixed(1)}, dx=${tx17.toFixed(1)})`);
+    assert.equal(SurfaceState.landmarkRectOverlapPx(rect17Placed, rect14Placed).area, 0, `pillW=${pillW}: 0px overlap with board14 label`);
+  }
+
+  // Also verify pure solver with wide rect (657.38px) cannot open minX to ~308-312px
+  const [widePlaced] = SurfaceState.resolveFocusQuietBoardLabelPlacements(
+    [{ id: 'egd-board-17-wide', rect: { x: 660, y: 240, width: 657.38, height: 30 }, region: { x: 660, y: 270, width: 353, height: 233 } }],
+    [
+      { id: 'above-blocker', x: 560, y: 0, width: 700, height: 235 },
+      { id: 'right-blocker', x: 890, y: 230, width: 360, height: 290 },
+      { id: 'in-blocker', x: 665, y: 275, width: 340, height: 220 },
+      { id: 'below-blocker', x: 640, y: 505, width: 420, height: 200 },
+    ],
+    { viewport: vp },
+  );
+  assert.ok(widePlaced.x >= 660 - 48, `pure wide rect stays within 48px of board left edge (got x=${widePlaced.x.toFixed(1)}, dx=${widePlaced.dx.toFixed(1)})`);
+
+  // --- QA Defect #2 (Fit 23% with W8 196.9px pill): 0px overlap with #egd-dock ---
+  const fitBoard17 = {
+    id: 'egd-board-17',
+    rect: { x: 722, y: 451.4, width: 196.9, height: 30 },
+    region: { x: 721, y: 481.4, width: 233, height: 154.2 },
+  };
+  const fitObs = [
+    { id: 'card-above-band', x: 600, y: 180, width: 520, height: 195 },
+    { id: 'card-term', x: 700, y: 370, width: 240, height: 112 },
+    { id: 'card-in', x: 725, y: 486, width: 225, height: 145 },
+    { id: 'card-left', x: 520, y: 420, width: 195, height: 215 },
+    { id: 'card-onto', x: 960, y: 396, width: 260, height: 135 },
+    dock,
+  ];
+  const [fitPlaced] = SurfaceState.resolveFocusQuietBoardLabelPlacements([fitBoard17], fitObs, { viewport: vp });
+  assert.equal(SurfaceState.landmarkRectOverlapPx(fitPlaced, dock).area, 0, `Fit 23% 196.9px pill has 0px dock overlap (got x=${fitPlaced.x.toFixed(1)}, y=${fitPlaced.y.toFixed(1)})`);
+  assert.ok(fitPlaced.x >= pad && fitPlaced.x + fitPlaced.width <= vp.width - pad, 'Fit 23% 196.9px pill inside viewport X');
+  assert.ok(fitPlaced.y >= pad && fitPlaced.y + fitPlaced.height <= vp.height - pad, 'Fit 23% 196.9px pill inside viewport Y');
+  assert.ok(Math.abs(fitPlaced.dx) <= 120, `Fit 23% 196.9px pill stays attached to board (dx=${fitPlaced.dx.toFixed(1)})`);
+
+  // --- QA Defect #3 (20% dock-adjacent with W8 196.9px pill): no -190px upward drift onto board14 ---
+  const z20Board14 = {
+    id: 'egd-board-14',
+    rect: { x: 554.2, y: 135.2, width: 224.4, height: 30 },
+    region: { x: 553.2, y: 164.2, width: 331.2, height: 117.2 },
+  };
+  const z20Board17 = {
+    id: 'egd-board-17',
+    rect: { x: 750, y: 490, width: 196.9, height: 30 },
+    region: { x: 750, y: 520, width: 201.6, height: 133.4 },
+  };
+  const z20ObsOpenRight = [
+    topRail,
+    { id: 'card-term', x: 720, y: 390, width: 230, height: 125 },
+    { id: 'card-in17', x: 754, y: 525, width: 194, height: 124 },
+    { id: 'card-left', x: 540, y: 450, width: 205, height: 200 },
+    { id: 'card-onto', x: 956, y: 410, width: 250, height: 130 },
+    dock,
+  ];
+  const [, z20PlacedOpen] = SurfaceState.resolveFocusQuietBoardLabelPlacements([z20Board14, z20Board17], z20ObsOpenRight, { viewport: vp });
+  assert.equal(SurfaceState.landmarkRectOverlapPx(z20PlacedOpen, dock).area, 0, '20% dock-adjacent 196.9px pill clears dock');
+  assert.ok(z20PlacedOpen.y >= z20Board17.rect.y - 80, `20% open-right pill does not jump 190px up (got y=${z20PlacedOpen.y.toFixed(1)})`);
+  assert.equal(SurfaceState.landmarkRectOverlapPx(z20PlacedOpen, z20Board14.region).area, 0, '20% open-right pill stays clear of board14');
+
+  // Even when below-right is ALSO blocked (forcing spiral search), vertical drift stays bounded and never lands on/above board14
+  const z20ObsBlockedRight = [
+    ...z20ObsOpenRight,
+    { id: 'card-below-right', x: 816, y: 650, width: 320, height: 70 },
+  ];
+  const [, z20PlacedBlocked] = SurfaceState.resolveFocusQuietBoardLabelPlacements([z20Board14, z20Board17], z20ObsBlockedRight, { viewport: vp });
+  assert.ok(z20PlacedBlocked.y >= z20Board17.rect.y - 80, `20% blocked-right pill never jumps -190px upward (got y=${z20PlacedBlocked.y.toFixed(1)}, dy=${z20PlacedBlocked.dy.toFixed(1)})`);
+  const board14WithHeader = { x: z20Board14.region.x, y: z20Board14.region.y - 38, width: z20Board14.region.width, height: z20Board14.region.height + 38 };
+  assert.equal(SurfaceState.landmarkRectOverlapPx(z20PlacedBlocked, board14WithHeader).area, 0, '20% blocked-right pill never lands on or right above board14');
+});
+
+test('x-12 W14 off-path byte-identity (git show 1c71cc5d vs pinned impl commit): W14-off label behavior and unflagged bytes match 1c71cc5d byte-for-byte', (t) => {
   try {
     gitShow(X12_BASE_COMMIT, 'overlay/resources/EGDeskSurfaceState.sys.mjs');
     gitShow(X12_IMPL_COMMIT, 'overlay/resources/EGDeskSurfaceState.sys.mjs');
