@@ -2133,3 +2133,592 @@ test('y-O-26 (4) pinned git show byte-identity: base commit 15c02940 lacks W2 li
     await rm(workDir, { recursive: true, force: true })
   }
 })
+
+test('y-O-30 (1): supersedePage preserves prior page history with supersededBy/status and hides superseded versions from default listWikiIndex unless includeSuperseded is true', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o30-supersede-'))
+  try {
+    await chmod(root, 0o700)
+    const dbPath = path.join(root, 'agent-wiki.sqlite')
+    let clock = Date.parse('2026-12-06T13:00:00.000Z')
+    const bodyV1 = 'V1_BODY_SECRET: 결제 API 타임아웃은 3000ms로 설정한다.'
+    const bodyV2 = 'V2_BODY_SECRET: 결제 API 타임아웃을 5000ms로 정정한다.'
+    const bodyV3 = 'V3_BODY_SECRET: 결제 API 타임아웃을 8000ms로 최종 정정한다.'
+
+    const storeA = openAgentWikiStore({ dbPath, agentId: 'agent-a', now: () => clock })
+    try {
+      const v1 = storeA.putPage({
+        id: 'page/timeout-v1',
+        title: '결제 API 타임아웃 규칙',
+        summary: '초기 타임아웃 3000ms',
+        body: bodyV1,
+        boardId: 'board-1',
+        sourceRef: 'board:board-1/doc/timeout@v1',
+        kind: 'decision',
+        status: 'done',
+      })
+      assert.equal(v1.status, 'done')
+      assert.equal(v1.supersededBy, null)
+      assert.equal(v1.supersededAt, null)
+
+      clock += 5000
+      const sup1 = storeA.supersedePage('page/timeout-v1', {
+        id: 'page/timeout-v2',
+        summary: '정정 타임아웃 5000ms',
+        body: bodyV2,
+      })
+      assert.equal(sup1.supersededId, 'page/timeout-v1')
+      assert.equal(sup1.supersededBy, 'page/timeout-v2')
+      assert.equal(sup1.supersededAt, '2026-12-06T13:00:05.000Z')
+
+      // Prior page content is preserved, never overwritten or erased.
+      assert.equal(sup1.previous.id, 'page/timeout-v1')
+      assert.equal(sup1.previous.body, bodyV1)
+      assert.equal(sup1.previous.summary, '초기 타임아웃 3000ms')
+      assert.equal(sup1.previous.status, 'superseded')
+      assert.equal(sup1.previous.supersededBy, 'page/timeout-v2')
+      assert.equal(sup1.previous.supersededAt, '2026-12-06T13:00:05.000Z')
+      assert.equal(sup1.previous.revision, 2)
+
+      // Replacement page links back to the superseded version and inherits board/source metadata.
+      assert.equal(sup1.current.id, 'page/timeout-v2')
+      assert.equal(sup1.current.title, '결제 API 타임아웃 규칙')
+      assert.equal(sup1.current.body, bodyV2)
+      assert.equal(sup1.current.status, 'done')
+      assert.equal(sup1.current.boardId, 'board-1')
+      assert.equal(sup1.current.sourceRef, 'board:board-1/doc/timeout@v1')
+      assert.equal(sup1.current.supersededBy, null)
+      assert.deepEqual(sup1.current.links, [{ type: 'supersedes', to: 'page/timeout-v1' }])
+
+      // Overwriting or re-superseding an already-superseded page is refused; same-id or conflicting-id replacement is refused.
+      assert.throws(() => storeA.putPage({ id: 'page/timeout-v1', title: '덮어쓰기', body: '덮어쓰기 금지' }), err => err?.code === 'AGENT_WIKI_ALREADY_SUPERSEDED')
+      assert.throws(() => storeA.supersedePage('page/timeout-v1', { id: 'page/timeout-branch', body: '분기 금지' }), err => err?.code === 'AGENT_WIKI_ALREADY_SUPERSEDED')
+      assert.throws(() => storeA.supersedePage('page/timeout-v2', { id: 'page/timeout-v2', body: '동일 ID 금지' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.supersedePage('page/timeout-v2', { id: 'page/timeout-v1', body: '기존 ID 충돌' }), err => err?.code === 'AGENT_WIKI_PAGE_CONFLICT')
+
+      // Chain supersession: v2 -> v3.
+      clock += 5000
+      const sup2 = storeA.supersedePage('page/timeout-v2', {
+        id: 'page/timeout-v3',
+        summary: '최종 정정 타임아웃 8000ms',
+        body: bodyV3,
+        sourceRef: 'board:board-2/doc/timeout@v3',
+      })
+      assert.equal(sup2.previous.status, 'superseded')
+      assert.equal(sup2.previous.supersededBy, 'page/timeout-v3')
+      assert.equal(sup2.previous.body, bodyV2)
+      assert.equal(sup2.current.id, 'page/timeout-v3')
+      assert.deepEqual(sup2.current.links, [{ type: 'supersedes', to: 'page/timeout-v2' }])
+
+      // Default listWikiIndex returns only the latest non-superseded version (v3), still metadata-only.
+      const defaultIndex = storeA.listWikiIndex({ boardId: 'board-2' })
+      assert.equal(defaultIndex.count, 1)
+      assert.deepEqual(defaultIndex.items.map(i => i.id), ['page/timeout-v3'])
+      assert.equal(JSON.stringify(defaultIndex).includes(bodyV1), false)
+      assert.equal(JSON.stringify(defaultIndex).includes(bodyV2), false)
+      assert.equal(JSON.stringify(defaultIndex).includes(bodyV3), false)
+
+      // includeSuperseded=true reveals the superseded versions with supersededBy metadata (no body dump).
+      const withSuperseded = storeA.listWikiIndex({ boardId: 'board-2', includeSuperseded: true })
+      assert.equal(withSuperseded.count, 3)
+      assert.deepEqual(withSuperseded.items.map(i => [i.id, i.status, i.supersededBy]), [
+        ['page/timeout-v1', 'superseded', 'page/timeout-v2'],
+        ['page/timeout-v2', 'superseded', 'page/timeout-v3'],
+        ['page/timeout-v3', 'done', null],
+      ])
+      assert.equal(JSON.stringify(withSuperseded).includes(bodyV1), false)
+      assert.equal(JSON.stringify(withSuperseded).includes(bodyV3), false)
+
+      // citeWikiItems rejects superseded versions by default and returns preserved body when includeSuperseded=true.
+      const defaultCite = storeA.citeWikiItems({ boardId: 'board-2', pageIds: ['page/timeout-v1', 'page/timeout-v3'] })
+      assert.deepEqual(defaultCite.items.map(i => i.id), ['page/timeout-v3'])
+      assert.deepEqual(defaultCite.rejected, [{ itemType: 'page', id: 'page/timeout-v1', reason: 'superseded' }])
+
+      const historyCite = storeA.citeWikiItems({ boardId: 'board-2', pageIds: ['page/timeout-v1'], includeSuperseded: true })
+      assert.equal(historyCite.count, 1)
+      assert.equal(historyCite.items[0].body, bodyV1)
+      assert.equal(historyCite.items[0].supersededBy, 'page/timeout-v2')
+    } finally {
+      storeA.close()
+    }
+
+    // Reopen DB: entire supersede chain, original bodies, and listWikiIndex filtering survive intact.
+    const reopenedA = openAgentWikiStore({ dbPath, agentId: 'agent-a' })
+    try {
+      assert.equal(reopenedA.countPages({ includeArchived: true }), 3)
+      assert.equal(reopenedA.getPage('page/timeout-v1')?.body, bodyV1)
+      assert.equal(reopenedA.getPage('page/timeout-v1')?.supersededBy, 'page/timeout-v2')
+      assert.equal(reopenedA.getPage('page/timeout-v2')?.body, bodyV2)
+      assert.equal(reopenedA.getPage('page/timeout-v2')?.supersededBy, 'page/timeout-v3')
+      assert.equal(reopenedA.getPage('page/timeout-v3')?.body, bodyV3)
+      assert.deepEqual(reopenedA.listWikiIndex().items.map(i => i.id), ['page/timeout-v3'])
+      assert.deepEqual(reopenedA.listWikiIndex({ includeSuperseded: true }).items.map(i => i.id), ['page/timeout-v1', 'page/timeout-v2', 'page/timeout-v3'])
+    } finally {
+      reopenedA.close()
+    }
+    assert.throws(() => reopenedA.supersedePage('page/timeout-v3', { body: 'closed' }), err => err?.code === 'AGENT_WIKI_CLOSED')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-30 (2): expiresAt overdue pages/events are detected by read-only auditWikiHealth without DB mutation, excluded from default listWikiIndex, and archivable via expireOverdue', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o30-expiry-audit-'))
+  try {
+    await chmod(root, 0o700)
+    const dbPath = path.join(root, 'agent-wiki.sqlite')
+    const baseTime = '2026-12-06T10:00:00.000Z'
+    const beforeExpiry = '2026-12-06T11:59:59.000Z'
+    const expiryAt = '2026-12-06T12:00:00.000Z'
+    const afterExpiry = '2026-12-06T12:05:00.000Z'
+    const futureExpiry = '2026-12-10T00:00:00.000Z'
+    const secretBody = 'AUDIT_MUST_NOT_LEAK_BODY_SECRET_882'
+
+    const storeA = openAgentWikiStore({ dbPath, agentId: 'agent-a', now: () => Date.parse(baseTime) })
+    try {
+      // Invalid expiresAt is rejected without writing.
+      assert.throws(() => storeA.putPage({ id: 'page/bad-exp', title: '잘못된 만료', body: '본문', expiresAt: 'not-a-date' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.registerEvent({ eventId: 'evt/bad-exp', title: '잘못된 만료 사건', summary: '요약', expiresAt: 'not-a-date' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+
+      storeA.putPage({
+        id: 'page/fresh',
+        title: '유효 페이지',
+        summary: '만료 전 유효 페이지',
+        body: `유효 본문 ${secretBody}`,
+        sourceRef: 'file:docs/fresh.md@rev1',
+        expiresAt: futureExpiry,
+        status: 'done',
+      })
+      storeA.putPage({
+        id: 'page/expiring',
+        title: '곧 만료될 임시 공지',
+        summary: '정오 만료 임시 공지',
+        body: `만료 대상 본문 ${secretBody}`,
+        sourceRef: 'file:docs/temp-notice.md@rev1',
+        expiresAt: expiryAt,
+        status: 'plan',
+      })
+      storeA.registerEvent({
+        eventId: 'evt/expiring',
+        idempotencyKey: 'idem/evt-expiring',
+        kind: 'note',
+        title: '만료 대상 사건',
+        summary: '정오 만료 사건',
+        body: `만료 사건 본문 ${secretBody}`,
+        expiresAt: expiryAt,
+        pageLinks: [{ type: 'refers_to', to: 'page/fresh' }],
+      })
+      storeA.registerEvent({
+        eventId: 'evt/fresh',
+        idempotencyKey: 'idem/evt-fresh',
+        kind: 'note',
+        title: '유효 사건',
+        summary: '유효 사건 요약',
+        body: `유효 사건 본문 ${secretBody}`,
+        expiresAt: futureExpiry,
+      })
+
+      // Superseded page + stale consumer references (page & event).
+      storeA.putPage({
+        id: 'page/old-spec',
+        title: '구 사양',
+        body: `구 사양 본문 ${secretBody}`,
+        sourceRef: 'file:docs/spec.md@v1',
+        status: 'done',
+      })
+      storeA.supersedePage('page/old-spec', {
+        id: 'page/new-spec',
+        title: '신 사양',
+        body: `신 사양 본문 ${secretBody}`,
+        sourceRef: 'file:docs/spec.md@v2',
+      })
+      storeA.putPage({
+        id: 'page/stale-consumer',
+        title: '구 사양 참조 문서',
+        body: '구 사양을 여전히 가리키는 문서',
+        sourceRef: 'file:docs/consumer.md@rev1',
+        links: [{ type: 'refers_to', to: 'page/old-spec' }],
+      })
+      storeA.registerEvent({
+        eventId: 'evt/stale-consumer',
+        idempotencyKey: 'idem/evt-stale-consumer',
+        kind: 'note',
+        title: '구 사양 참조 사건',
+        summary: '구 사양을 참조하는 사건',
+        pageLinks: [{ type: 'refers_to', to: 'page/old-spec' }],
+      })
+
+      // Orphan / ungrounded items: missing evidence and dangling links.
+      storeA.putPage({
+        id: 'page/no-evidence',
+        title: '근거 없는 메모',
+        body: 'sourceRef와 연결 사건이 모두 없는 페이지',
+      })
+      storeA.putPage({
+        id: 'page/dangling',
+        title: '고아 링크 페이지',
+        body: '존재하지 않는 페이지를 가리킨다.',
+        sourceRef: 'file:docs/dangling.md@rev1',
+        links: [{ type: 'refers_to', to: 'page/ghost-missing' }],
+      })
+      storeA.registerEvent({
+        eventId: 'evt/dangling',
+        idempotencyKey: 'idem/evt-dangling',
+        kind: 'note',
+        title: '고아 링크 사건',
+        summary: '존재하지 않는 페이지를 링크한 사건',
+        pageLinks: [{ type: 'refers_to', to: 'page/ghost-event-target' }],
+      })
+
+      // Before expiry: neither expiring page nor expiring event is flagged as expired, and both appear in default listWikiIndex.
+      const auditBefore = storeA.auditWikiHealth({ now: beforeExpiry })
+      assert.equal(auditBefore.expired.count, 0)
+      assert.deepEqual(auditBefore.expired.ids, [])
+      const idxBefore = storeA.listWikiIndex({ now: beforeExpiry })
+      assert.ok(idxBefore.items.some(i => i.id === 'page/expiring'))
+      assert.ok(idxBefore.items.some(i => i.id === 'evt/expiring'))
+      assert.ok(!idxBefore.items.some(i => i.id === 'page/old-spec'), 'superseded page excluded by default')
+
+      // Snapshot entire DB state before read-only auditWikiHealth at afterExpiry.
+      const pagesSnapshotBefore = storeA.listPages({ includeArchived: true })
+      const eventsSnapshotBefore = storeA.listEvents()
+
+      const auditAfter = storeA.auditWikiHealth({ now: afterExpiry })
+      assert.equal(auditAfter.agentId, 'agent-a')
+      assert.equal(auditAfter.checkedAt, afterExpiry)
+      assert.equal(auditAfter.readOnly, true)
+      assert.equal(auditAfter.healthy, false)
+      assert.equal(JSON.stringify(auditAfter).includes(secretBody), false, 'auditWikiHealth never leaks page/event body text')
+
+      // Expired detection.
+      assert.equal(auditAfter.expired.count, 2)
+      assert.deepEqual(auditAfter.expired.pageIds, ['page/expiring'])
+      assert.deepEqual(auditAfter.expired.eventIds, ['evt/expiring'])
+      assert.deepEqual(auditAfter.expired.ids, ['page/expiring', 'evt/expiring'])
+
+      // Superseded & stale reference detection (legitimate `supersedes` link on page/new-spec is NOT flagged).
+      assert.deepEqual(auditAfter.superseded.pageIds, ['page/old-spec'])
+      assert.deepEqual(auditAfter.superseded.staleReferenceIds, ['page/stale-consumer', 'evt/stale-consumer'])
+      assert.equal(auditAfter.superseded.staleReferenceIds.includes('page/new-spec'), false)
+      assert.equal(auditAfter.superseded.staleReferenceCount, 2)
+      assert.deepEqual(auditAfter.superseded.ids, ['page/old-spec', 'page/stale-consumer', 'evt/stale-consumer'])
+      assert.equal(auditAfter.superseded.count, 3)
+
+      // Orphans detection (missing evidence + dangling links).
+      assert.deepEqual(auditAfter.orphans.missingBodyIds, [])
+      assert.deepEqual(auditAfter.orphans.missingEvidenceIds, ['page/no-evidence'])
+      assert.deepEqual(auditAfter.orphans.danglingLinkIds, ['page/dangling', 'evt/dangling'])
+      assert.deepEqual(auditAfter.orphans.ids, ['page/no-evidence', 'page/dangling', 'evt/dangling'])
+      assert.equal(auditAfter.orphans.count, 3)
+
+      // Verify auditWikiHealth caused ZERO DB mutations.
+      assert.deepEqual(storeA.listPages({ includeArchived: true }), pagesSnapshotBefore)
+      assert.deepEqual(storeA.listEvents(), eventsSnapshotBefore)
+      assert.equal(storeA.getPage('page/expiring')?.state, 'active')
+
+      // Default listWikiIndex excludes expired pages and events; includeExpired=true restores them.
+      const idxAfter = storeA.listWikiIndex({ now: afterExpiry })
+      assert.ok(!idxAfter.items.some(i => i.id === 'page/expiring'))
+      assert.ok(!idxAfter.items.some(i => i.id === 'evt/expiring'))
+      assert.ok(idxAfter.items.some(i => i.id === 'page/fresh'))
+      assert.ok(idxAfter.items.some(i => i.id === 'evt/fresh'))
+
+      const idxAfterWithExpired = storeA.listWikiIndex({ now: afterExpiry, includeExpired: true })
+      assert.ok(idxAfterWithExpired.items.some(i => i.id === 'page/expiring' && i.expiresAt === expiryAt))
+      assert.ok(idxAfterWithExpired.items.some(i => i.id === 'evt/expiring' && i.expiresAt === expiryAt))
+
+      // citeWikiItems excludes expired items by default and includes them when includeExpired=true.
+      const citeExpiredDefault = storeA.citeWikiItems({ now: afterExpiry, pageIds: ['page/expiring'], eventIds: ['evt/expiring'] })
+      assert.equal(citeExpiredDefault.count, 0)
+      assert.deepEqual(citeExpiredDefault.rejected, [
+        { itemType: 'page', id: 'page/expiring', reason: 'expired' },
+        { itemType: 'event', id: 'evt/expiring', reason: 'expired' },
+      ])
+      const citeExpiredAllowed = storeA.citeWikiItems({ now: afterExpiry, pageIds: ['page/expiring'], eventIds: ['evt/expiring'], includeExpired: true })
+      assert.equal(citeExpiredAllowed.count, 2)
+
+      // Explicit expireOverdue archives overdue active pages (no silent delete) and is idempotent.
+      const countBeforeExpire = storeA.countPages({ includeArchived: true })
+      const expRes1 = storeA.expireOverdue({ now: afterExpiry })
+      assert.deepEqual(expRes1, {
+        agentId: 'agent-a',
+        checkedAt: afterExpiry,
+        archivedPageCount: 1,
+        archivedPageIds: ['page/expiring'],
+        expiredEventCount: 1,
+        expiredEventIds: ['evt/expiring'],
+      })
+      assert.equal(storeA.countPages({ includeArchived: true }), countBeforeExpire, 'expired page is archived, never deleted')
+      assert.equal(storeA.getPage('page/expiring')?.state, 'archived')
+      assert.equal(storeA.getPage('page/expiring')?.body, `만료 대상 본문 ${secretBody}`)
+
+      const expRes2 = storeA.expireOverdue({ now: afterExpiry })
+      assert.equal(expRes2.archivedPageCount, 0)
+      assert.deepEqual(expRes2.archivedPageIds, [])
+    } finally {
+      storeA.close()
+    }
+
+    // Reopen DB and confirm archived expiry state and expiresAt fields persist.
+    const reopenedA = openAgentWikiStore({ dbPath, agentId: 'agent-a' })
+    try {
+      assert.equal(reopenedA.getPage('page/expiring')?.state, 'archived')
+      assert.equal(reopenedA.getPage('page/expiring')?.expiresAt, expiryAt)
+      assert.equal(reopenedA.getEvent('evt/expiring')?.expiresAt, expiryAt)
+      const auditReopened = reopenedA.auditWikiHealth({ now: afterExpiry })
+      assert.deepEqual(auditReopened.expired.pageIds, [], 'archived expired page is no longer an active overdue page')
+      assert.deepEqual(auditReopened.expired.eventIds, ['evt/expiring'])
+      const auditReopenedAll = reopenedA.auditWikiHealth({ now: afterExpiry, includeArchived: true })
+      assert.deepEqual(auditReopenedAll.expired.pageIds, ['page/expiring'])
+    } finally {
+      reopenedA.close()
+    }
+    assert.throws(() => reopenedA.auditWikiHealth({ now: afterExpiry }), err => err?.code === 'AGENT_WIKI_CLOSED')
+    assert.throws(() => reopenedA.expireOverdue({ now: afterExpiry }), err => err?.code === 'AGENT_WIKI_CLOSED')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-30 (3): Agent A/B isolation blocks cross-Agent supersede, isolates expireOverdue, and guarantees 0 cross-leakage in auditWikiHealth across reopen', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o30-isolate-'))
+  try {
+    await chmod(root, 0o700)
+    const dbPath = path.join(root, 'agent-wiki.sqlite')
+    const nowAt = '2026-12-06T15:00:00.000Z'
+    const pastExpiry = '2026-12-06T14:00:00.000Z'
+    const futureExpiry = '2026-12-09T00:00:00.000Z'
+    const secretA = 'AGENT_A_W3_SECRET_771'
+    const secretB = 'AGENT_B_W3_SECRET_882'
+
+    const storeA = openAgentWikiStore({ dbPath, agentId: 'agent-a', now: () => Date.parse('2026-12-06T13:00:00.000Z') })
+    const storeB = openAgentWikiStore({ dbPath, agentId: 'agent-b', now: () => Date.parse('2026-12-06T13:00:00.000Z') })
+    try {
+      // Agent A creates superseded, expired, and orphan items.
+      storeA.putPage({ id: 'page/shared-id', title: `A 공유 ${secretA}`, body: `A 초기 ${secretA}`, sourceRef: 'file:a/shared@v1', status: 'done' })
+      storeA.supersedePage('page/shared-id', { id: 'page/a-v2', body: `A 정정본 ${secretA}` })
+      storeA.putPage({ id: 'page/a-only', title: `A 전용 ${secretA}`, body: `A 전용 본문 ${secretA}`, sourceRef: 'file:a/only@v1' })
+      storeA.putPage({ id: 'page/a-expired', title: `A 만료 ${secretA}`, body: `A 만료 본문 ${secretA}`, sourceRef: 'file:a/exp@v1', expiresAt: pastExpiry })
+      storeA.putPage({ id: 'page/a-orphan', title: `A 고아 ${secretA}`, body: `A 고아 본문 ${secretA}` })
+      storeA.registerEvent({ eventId: 'evt/a-expired', idempotencyKey: 'idem/a-exp', title: `A 만료 사건 ${secretA}`, summary: '요약', body: secretA, expiresAt: pastExpiry })
+
+      // Agent B creates its own clean page under the same logical ID and a clean future-expiring page + event.
+      storeB.putPage({ id: 'page/shared-id', title: `B 공유 ${secretB}`, body: `B 초기 ${secretB}`, sourceRef: 'file:b/shared@v1', expiresAt: futureExpiry, status: 'done' })
+      storeB.putPage({ id: 'page/b-expired', title: `B 만료 ${secretB}`, body: `B 만료 본문 ${secretB}`, sourceRef: 'file:b/exp@v1', expiresAt: pastExpiry })
+      storeB.registerEvent({ eventId: 'evt/b-clean', idempotencyKey: 'idem/b-clean', title: `B 정상 사건 ${secretB}`, summary: '요약', body: secretB, expiresAt: futureExpiry })
+
+      // Cross-agent supersede attempts are blocked with zero mutation on Agent A.
+      assert.throws(() => storeB.supersedePage('page/a-only', { id: 'page/b-hijack', body: 'hijack' }), err => err?.code === 'AGENT_WIKI_NOT_FOUND')
+      assert.throws(() => storeB.supersedePage('page/a-v2', { id: 'page/b-hijack-2', body: 'hijack' }), err => err?.code === 'AGENT_WIKI_NOT_FOUND')
+      assert.throws(() => storeB.supersedePage('page/shared-id', { id: 'page/b-v2', body: 'bad', agentId: 'agent-a' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+      assert.throws(() => storeB.supersedePage('page/shared-id', { id: 'page/b-v2', body: 'bad' }, { agentId: 'agent-a' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+      assert.throws(() => storeB.supersedePage('page/shared-id', { id: 'page/b-v2', body: 'bad', mode: 'upper' }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+      assert.throws(() => storeB.supersedePage('page/shared-id', { id: 'page/b-v2', body: 'bad', ownership: 'org' }), err => err?.code === 'AGENT_WIKI_ORG_SHARE_FORBIDDEN')
+      assert.throws(() => storeB.auditWikiHealth({ now: nowAt, agentId: 'agent-a' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+      assert.throws(() => storeB.expireOverdue({ now: nowAt, agentId: 'agent-a' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+
+      assert.equal(storeA.getPage('page/a-only')?.status, 'unknown')
+      assert.equal(storeA.getPage('page/a-only')?.supersededBy, null)
+      assert.equal(storeA.getPage('page/a-v2')?.supersededBy, null)
+
+      // Agent B superseding its own same-ID page does not affect Agent A's page/shared-id.
+      const bSup = storeB.supersedePage('page/shared-id', { id: 'page/b-v2', body: `B 정정본 ${secretB}` })
+      assert.equal(bSup.previous.supersededBy, 'page/b-v2')
+      assert.equal(storeA.getPage('page/shared-id')?.supersededBy, 'page/a-v2')
+      assert.equal(storeA.getPage('page/shared-id')?.body, `A 초기 ${secretA}`)
+
+      // Agent A running expireOverdue archives ONLY Agent A's overdue page; Agent B's overdue page stays active.
+      const expA = storeA.expireOverdue({ now: nowAt })
+      assert.deepEqual(expA.archivedPageIds, ['page/a-expired'])
+      assert.deepEqual(expA.expiredEventIds, ['evt/a-expired'])
+      assert.equal(storeB.getPage('page/b-expired')?.state, 'active', 'Agent A expireOverdue must have 0 effect on Agent B')
+
+      // Audit reports have 0 cross-Agent IDs, counts, or secrets.
+      const auditA = storeA.auditWikiHealth({ now: nowAt })
+      const auditB = storeB.auditWikiHealth({ now: nowAt })
+      const auditAJson = JSON.stringify(auditA)
+      const auditBJson = JSON.stringify(auditB)
+
+      assert.equal(auditAJson.includes(secretB), false)
+      assert.equal(auditAJson.includes('page/b-'), false)
+      assert.equal(auditAJson.includes('evt/b-'), false)
+      assert.equal(auditBJson.includes(secretA), false)
+      assert.equal(auditBJson.includes('page/a-'), false)
+      assert.equal(auditBJson.includes('evt/a-'), false)
+
+      assert.deepEqual(auditB.expired.pageIds, ['page/b-expired'])
+      assert.deepEqual(auditB.expired.eventIds, [])
+      assert.deepEqual(auditB.superseded.pageIds, ['page/shared-id'])
+      assert.deepEqual(auditB.orphans.ids, [])
+
+      // Even if Agent B links to an ID owned only by Agent A, Agent B's audit sees it as dangling (cannot resolve Agent A's page).
+      storeB.putPage({
+        id: 'page/b-links-foreign',
+        title: '외부 ID 참조 시도',
+        body: '타 Agent ID를 링크해도 해석 불가',
+        sourceRef: 'file:b/foreign@v1',
+        links: [{ type: 'refers_to', to: 'page/a-only' }],
+      })
+      const auditBWithForeignLink = storeB.auditWikiHealth({ now: nowAt })
+      assert.deepEqual(auditBWithForeignLink.orphans.danglingLinkIds, ['page/b-links-foreign'])
+      assert.equal(JSON.stringify(auditBWithForeignLink).includes(secretA), false)
+    } finally {
+      storeA.close()
+      storeB.close()
+    }
+
+    // Reopen both stores and verify full state & isolation survive restart.
+    const reopenedA = openAgentWikiStore({ dbPath, agentId: 'agent-a' })
+    const reopenedB = openAgentWikiStore({ dbPath, agentId: 'agent-b' })
+    try {
+      assert.equal(reopenedA.getPage('page/shared-id')?.supersededBy, 'page/a-v2')
+      assert.equal(reopenedA.getPage('page/a-expired')?.state, 'archived')
+      assert.equal(reopenedB.getPage('page/shared-id')?.supersededBy, 'page/b-v2')
+      assert.equal(reopenedB.getPage('page/b-expired')?.state, 'active')
+      assert.equal(JSON.stringify(reopenedA.auditWikiHealth({ now: nowAt })).includes('page/b-'), false)
+      assert.equal(JSON.stringify(reopenedB.auditWikiHealth({ now: nowAt })).includes('page/a-v2'), false)
+    } finally {
+      reopenedA.close()
+      reopenedB.close()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-30 (4) pinned git show byte-identity: base commit ec470d5b lacks W3 APIs, W2 DB upgrades additively, and existing DM paths match ec470d5b byte-for-byte', async t => {
+  const BASE_COMMIT_B = 'ec470d5b0a56421bea4b3cf184041d728fc4c926'
+  const HELPER_DIR = path.dirname(fileURLToPath(import.meta.url))
+  const REPO_ROOT = path.resolve(HELPER_DIR, '..', '..', '..')
+
+  const show = (commit, rel) => {
+    assert.match(commit, /^[0-9a-f]{40}$/)
+    try {
+      return {
+        ok: true,
+        out: execGitSyncCached(['show', `${commit}:apps/firefox-ui-demo/${rel}`], {
+          cwd: REPO_ROOT,
+          encoding: 'utf8',
+          maxBuffer: 1 << 28,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }),
+      }
+    } catch (err) {
+      if (err?.code === 'EGUARD') return { ok: false, reason: 'git blocked by guard.mjs (EGUARD)' }
+      return { ok: false, reason: `commit ${commit} unavailable (${err?.code ?? 'git_error'})` }
+    }
+  }
+
+  const baseBSrc = show(BASE_COMMIT_B, 'helper/egdesk-wiki-adapter.mjs')
+  if (!baseBSrc.ok) return t.skip(baseBSrc.reason)
+  const curSrc = await readFile(path.join(HELPER_DIR, 'egdesk-wiki-adapter.mjs'), 'utf8')
+
+  // Production DM/adapter prefix before the isolated W0/W1/W2/W3 section is byte-for-byte identical to base commit ec470d5b.
+  const markerBase = baseBSrc.out.indexOf('// ---- W0')
+  const markerCur = curSrc.indexOf('// ---- W0')
+  assert.ok(markerBase > 0 && markerCur > 0)
+  assert.equal(curSrc.slice(0, markerCur), baseBSrc.out.slice(0, markerBase), 'production DM adapter/writes code matches base commit ec470d5b byte-for-byte')
+
+  const workDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o30-dm-pin-'))
+  try {
+    await chmod(workDir, 0o700)
+    const rewriteImports = src => src.replace(/from\s+['"]\.\/([^'"]+)['"]/g, (_, rel) => `from '${pathToFileURL(path.join(HELPER_DIR, rel)).href}'`)
+    const baseFile = path.join(workDir, 'base-b-adapter.mjs')
+    await writeFile(baseFile, rewriteImports(baseBSrc.out), 'utf8')
+    const baseB = await import(pathToFileURL(baseFile).href)
+
+    // Pre-change check (Red): base commit ec470d5b lacks W3 supersedePage/expireOverdue/auditWikiHealth; existing W2 DB upgrades additively.
+    const w2DbPath = path.join(workDir, 'w2-upgrade.sqlite')
+    const baseStore = baseB.openAgentWikiStore({ dbPath: w2DbPath, agentId: 'agent-a' })
+    try {
+      assert.equal(baseStore.supersedePage, undefined, 'base commit ec470d5b lacks W3 supersedePage')
+      assert.equal(baseStore.expireOverdue, undefined, 'base commit ec470d5b lacks W3 expireOverdue')
+      assert.equal(baseStore.auditWikiHealth, undefined, 'base commit ec470d5b lacks W3 auditWikiHealth')
+      baseStore.putPage({
+        id: 'w2/kept-page',
+        title: 'W2 보존 페이지',
+        summary: 'W2 요약',
+        body: 'W2_LEGACY_PAGE_BODY',
+        boardId: 'board-1',
+        sourceRef: 'board:board-1/p1',
+      })
+      baseStore.registerEvent({
+        eventId: 'w2/kept-event',
+        idempotencyKey: 'idem/w2-kept',
+        title: 'W2 보존 사건',
+        summary: 'W2 사건 요약',
+        body: 'W2_LEGACY_EVENT_BODY',
+        boardId: 'board-1',
+        sourceRef: 'file:legacy/w2.md',
+      })
+    } finally {
+      baseStore.close()
+    }
+
+    const upgraded = openAgentWikiStore({ dbPath: w2DbPath, agentId: 'agent-a' })
+    try {
+      assert.equal(typeof upgraded.supersedePage, 'function')
+      assert.equal(typeof upgraded.expireOverdue, 'function')
+      assert.equal(typeof upgraded.auditWikiHealth, 'function')
+      assert.equal(upgraded.getPage('w2/kept-page')?.body, 'W2_LEGACY_PAGE_BODY')
+      assert.equal(upgraded.getEvent('w2/kept-event')?.body, 'W2_LEGACY_EVENT_BODY')
+
+      const sup = upgraded.supersedePage('w2/kept-page', {
+        id: 'w3/corrected-page',
+        summary: 'W3 정정 요약',
+        body: 'W3_CORRECTED_BODY',
+        expiresAt: '2026-12-06T12:00:00.000Z',
+      })
+      assert.equal(sup.previous.supersededBy, 'w3/corrected-page')
+      const audit = upgraded.auditWikiHealth({ now: '2026-12-06T12:05:00.000Z' })
+      assert.deepEqual(audit.expired.pageIds, ['w3/corrected-page'])
+      assert.deepEqual(audit.superseded.pageIds, ['w2/kept-page'])
+    } finally {
+      upgraded.close()
+    }
+
+    const runDmLifecycle = async (tag, mod, withIsolatedW3 = false) => {
+      const dataDir = path.join(workDir, `data-${tag}`)
+      const writes = mod.openWikiWrites({ dataDir, log: quiet, now: () => 1764000000000 })
+      const adapter = mod.createWikiAdapter({ writes })
+      const ctx1 = { clientThreadId: 'thread-dm-1' }
+      const speech1 = async () => [{
+        localMessageId: 'm10',
+        role: 'user',
+        quote: '거래처 단가 변경 이야기를 들었어.',
+        spokenAt: '2026-11-24T05:30:00.000Z',
+        sequence: 10,
+        hash: 'a'.repeat(64),
+        interpretations: [],
+      }]
+      const w1 = await adapter.snapshot({ context: ctx1, graph: GRAPH, speechRecords: speech1, speechGuard: () => true })
+      const scope1 = adapter.scopeFor(ctx1)
+      const r1 = adapter.writerFor(w1, { enabled: true, canWrite: () => true }).apply(
+        { op: 'new_page', time: { slice: 'past' }, status: 'done', provenance: { kind: 'agent_note' }, links: [], spokenAt: '2026-11-24T05:31:00.000Z' },
+        { message: '표를 읽어 12행을 가져왔다.', scope: scope1, operationId: 'browser-task:dm-1' },
+      )
+      if (withIsolatedW3) {
+        const iso = mod.openAgentWikiStore({ dbPath: path.join(dataDir, 'agent-wiki.sqlite'), agentId: 'agent-a' })
+        try {
+          iso.putPage({ id: 'iso/v1', title: '격리 페이지', summary: '격리 요약', body: '격리 본문', boardId: 'board-1', sourceRef: 'board:board-1/iso' })
+          iso.supersedePage('iso/v1', { id: 'iso/v2', body: '격리 정정본', expiresAt: '2026-12-06T12:00:00.000Z' })
+          iso.auditWikiHealth({ now: '2026-12-06T12:05:00.000Z' })
+          iso.expireOverdue({ now: '2026-12-06T12:05:00.000Z' })
+        } finally {
+          iso.close()
+        }
+      }
+      const writesFile = path.join(dataDir, 'egdesk-wiki-writes.json')
+      const fileBytes = await readFile(writesFile, 'utf8')
+      const finalWiki = await adapter.snapshot({ context: ctx1, graph: GRAPH, speechRecords: speech1, speechGuard: () => true })
+      const serializedPages = [...finalWiki.pages.values()].map(p => ({ ...p, mayRead: Boolean(p.mayRead), links: finalWiki.links(p.id) }))
+      return { fileBytes, summaryJson: JSON.stringify({ r1, reads: writes.read(), adapter: finalWiki.adapter, serializedPages }) }
+    }
+
+    const resBase = await runDmLifecycle('base-b', baseB, false)
+    const resCur = await runDmLifecycle('cur', { openWikiWrites, createWikiAdapter, openAgentWikiStore }, true)
+    assert.equal(resCur.fileBytes, resBase.fileBytes, 'egdesk-wiki-writes.json matches base commit ec470d5b byte-for-byte')
+    assert.equal(resCur.summaryJson, resBase.summaryJson, 'DM snapshot matches base commit ec470d5b byte-for-byte')
+  } finally {
+    await rm(workDir, { recursive: true, force: true })
+  }
+})
