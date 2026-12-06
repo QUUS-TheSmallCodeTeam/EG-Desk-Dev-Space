@@ -16985,7 +16985,10 @@
       }
       try {
         if (card && typeof ontologyFitCardWidthToViewport === 'function') ontologyFitCardWidthToViewport(card);
-        if (card && wasOpen.has(card) && ontologyRecordLinks.module().recordCardShown(persistentEntityGeometry(card), safeViewportWorldRect()) === false) {
+        const rect = card ? persistentEntityGeometry(card) : null;
+        const safe = card ? safeViewportWorldRect() : null;
+        const topClipped = Boolean(rect && safe && Number.isFinite(rect.y) && Number.isFinite(safe.top) && rect.y < safe.top);
+        if (card && wasOpen.has(card) && (topClipped || ontologyRecordLinks.module().recordCardShown(rect, safe) === false)) {
           revealOpenCanvasCard(card, chatCard ? { opener: chatCard, kind: 'ontology' } : {});
         }
       } catch { /* window is in front either way */ }
@@ -18147,14 +18150,32 @@
       || ambientChromeDragEndSuppress) return false;
     if (state.panModifier || state.surface?.restoring || state.agenda?.restoreInProgress) return false;
     try {
+      const rawRect = card.getBoundingClientRect();
+      const curPan = state.pan;
+      const targetPan = state.panTarget || curPan;
+      let projectedRect = rawRect;
+      if (rawRect && rawRect.width > 0 && rawRect.height > 0
+        && curPan && targetPan && Number.isFinite(curPan.x) && Number.isFinite(curPan.y)
+        && Number.isFinite(targetPan.x) && Number.isFinite(targetPan.y)) {
+        const curZoom = Number.isFinite(state.zoom) && state.zoom > 0 ? state.zoom : 1;
+        const targetZoom = Number.isFinite(state.zoomTarget) && state.zoomTarget > 0 ? state.zoomTarget : curZoom;
+        if (curPan.x !== targetPan.x || curPan.y !== targetPan.y || curZoom !== targetZoom) {
+          const ratio = targetZoom / curZoom;
+          const left = (rawRect.left - curPan.x) * ratio + targetPan.x;
+          const top = (rawRect.top - curPan.y) * ratio + targetPan.y;
+          const width = rawRect.width * ratio;
+          const height = rawRect.height * ratio;
+          projectedRect = { left, top, right: left + width, bottom: top + height, width, height };
+        }
+      }
       const nextPan = ambientChromeComputeClearancePan({
-        cardRect: card.getBoundingClientRect(),
+        cardRect: projectedRect,
         railRect: document.getElementById('egd-desk-rail')?.getBoundingClientRect?.() || null,
         bagRect: document.getElementById('egd-preset-bag')?.getBoundingClientRect?.() || null,
         dockRect: document.getElementById('egd-dock')?.getBoundingClientRect?.() || null,
         zoomRect: document.getElementById('egd-zoom-indicator')?.getBoundingClientRect?.() || null,
         viewport: { width: window.innerWidth, height: window.innerHeight },
-        pan: state.panTarget || state.pan,
+        pan: targetPan,
       });
       if (nextPan && typeof state.setCanvasPanTarget === 'function') {
         state.setCanvasPanTarget(nextPan);

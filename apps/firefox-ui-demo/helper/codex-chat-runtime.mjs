@@ -3350,6 +3350,11 @@ export class CodexChatRuntime {
         ? { [DECISION_CONTEXT_KEY]: { kind: 'application', value: decision.result.extraContext[DECISION_CONTEXT_KEY] } } : null
       const nunchiContext = nunchiText && !(additionalContext && Object.hasOwn(additionalContext, NUNCHI_KEY)) ? { [NUNCHI_KEY]: { kind: 'application', value: nunchiText } } : null
       const memoryActionContext = membrainActionResult && !(additionalContext && Object.hasOwn(additionalContext, MEMORY_ACTION_RESULT_KEY)) ? { [MEMORY_ACTION_RESULT_KEY]: { kind: 'application', value: membrainActionResult.contextBlock } } : null
+      if (memoryActionContext && cid) {
+        this.memoryActionThreads ??= new Set()
+        this.memoryActionThreads.add(cid)
+        if (this.memoryActionThreads.size > 200) this.memoryActionThreads.delete(this.memoryActionThreads.values().next().value)
+      }
       if (recordRule && memoryTurn?.writeFirst?.inTime === true && recordRule === memoryTurn.writeFirst.text) memoryTurn.writeFirst.sent = true // the settled state went out with this turn
       const turnAdditionalContext = selectedBrowserContext || browserTaskContext || memoryContext || recordingContext || nunchiContext || memoryActionContext ? { ...(additionalContext || {}), ...(selectedBrowserContext || {}), ...(browserTaskContext || {}), ...(memoryContext || {}), ...(recordingContext || {}), ...(nunchiContext || {}), ...(memoryActionContext || {}) } : additionalContext
       // What the engine will really show of the entries (flag turnMemory.engineContext, default off): 'split' sends an over-limit entry as parts that each stay under it.
@@ -8231,8 +8236,18 @@ export class CodexChatRuntime {
   async internalText(run, text, { timeoutMs = 20_000, signal = null, outputSchema = null, preamble = true, effort, model, onStart = null } = {}) {
     try {
       if (!this.canInternalTurn(run)) return null
+      const engine = this.engineOf(run.conversationId)
+      const claudeFork = this.claudePrivateForkOn(run)
+      // When a conversation has received pre-turn memory cancel/forbid directives (egdesk_memory_action_result),
+      // standalone internal turns (preamble: false, e.g. MemBrain naming/split) run on a clean fresh ephemeral
+      // thread instead of forking the undo-contaminated conversation history.
+      const isolateAfterMemoryAction = preamble === false
+        && !claudeFork
+        && !this.privateFreshOnly(run)
+        && this.memoryActionThreads?.has?.(run?.conversationId) === true
+        && typeof engine?.startThread === 'function'
       // outputSchema (cycle 30, briefing flag): the turn's final message is constrained by it; absent, the turn is exactly what it was.
-      const out = await this.internalTurns.run({ freshOnly: this.privateFreshOnly(run), ...(this.claudePrivateForkOn(run) ? { privateFork: true } : {}), engine: this.engineOf(run.conversationId), slot: this.threadOperationSlot(run.conversationId), parentThreadId: run.conversationId, signal, timeoutMs, text, parentEphemeral: run.stateless === true, fresh: this.internalFresh(run, { preamble, effort, model }), ...(typeof onStart === 'function' ? { onStart } : {}), ...(outputSchema ? { outputSchema } : {}) })
+      const out = await this.internalTurns.run({ freshOnly: this.privateFreshOnly(run), ...(claudeFork ? { privateFork: true } : {}), engine, slot: this.threadOperationSlot(run.conversationId), parentThreadId: run.conversationId, signal, timeoutMs, text, parentEphemeral: run.stateless === true || isolateAfterMemoryAction, fresh: this.internalFresh(run, { preamble, effort, model }), ...(typeof onStart === 'function' ? { onStart } : {}), ...(outputSchema ? { outputSchema } : {}) })
       return out.text || null
     } catch { return null }
   }

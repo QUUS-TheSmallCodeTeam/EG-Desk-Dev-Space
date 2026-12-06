@@ -2223,16 +2223,30 @@ export function extractUsedMemoriesFromRun(run, { prohibitedIds = null, graph = 
     ) continue;
     const graphNode = nodeId && graphIndex ? graphIndex.nodesById.get(nodeId) : null;
     if (graphNode && (isBlockedMemoryId(blocked, graphNode.subjectId) || isBlockedMemoryId(blocked, graphNode.snapshotId))) continue;
+    const linkedSnap = graphNode?.snapshotId && graphIndex ? graphIndex.snapshotsById.get(str(graphNode.snapshotId)) : null;
+    const isSnapDoc = Boolean(
+      nodeId && !snapshotId && graphNode && graphNode.type !== 'fact' && graphNode.snapshotId
+      && (linkedSnap?.id === nodeId || graphNode.type === 'snapshot_doc' || graphNode.type === 'snapshot' || String(nodeId).startsWith('snapshot.')),
+    );
+    if (isSnapDoc) {
+      snapshotId = str(graphNode.snapshotId);
+      if (!kind || kind === 'concept' || kind === 'fact') kind = 'snapshot';
+    }
     const graphSnap = snapshotId && graphIndex ? graphIndex.snapshotsById.get(snapshotId) : null;
     if (graphSnap && isBlockedMemoryId(blocked, graphSnap.subjectId)) continue;
-    const dedupKey = nodeId ? `n:${nodeId}` : `s:${snapshotId}`;
-    if (seen.has(dedupKey)) continue;
-    seen.add(dedupKey);
     const isInternalMeta = Boolean(nodeId && !snapshotId && isInternalOntologyMetaId(nodeId));
     const title = resolveUsedMemoryLabel(item, { nodeId, snapshotId, isInternalMeta, graphIndex, blocked });
+    const dedupKey = snapshotId ? `s:${snapshotId}` : `n:${nodeId}`;
+    const snapDocKey = graphSnap?.id ? `n:${str(graphSnap.id)}` : '';
+    const titleKey = !isInternalMeta && title ? `t:${title.replace(/\s+/g, ' ').trim().toLowerCase()}` : '';
+    if (seen.has(dedupKey) || (snapDocKey && seen.has(snapDocKey)) || (titleKey && seen.has(titleKey))) continue;
+    seen.add(dedupKey);
+    if (nodeId) seen.add(`n:${nodeId}`);
+    if (snapDocKey) seen.add(snapDocKey);
+    if (titleKey) seen.add(titleKey);
     out.push({
-      id: rawId || (nodeId ? `${WORLD_LOOP_ONTOLOGY_PREFIX}${nodeId}` : `${WORLD_LOOP_SNAPSHOT_PREFIX}${snapshotId}`),
-      nodeId: nodeId || null,
+      id: rawId || (snapshotId ? `${WORLD_LOOP_SNAPSHOT_PREFIX}${snapshotId}` : `${WORLD_LOOP_ONTOLOGY_PREFIX}${nodeId}`),
+      nodeId: snapshotId ? null : (nodeId || null),
       snapshotId: snapshotId || null,
       kind: kind || (snapshotId ? 'snapshot' : 'fact'),
       title,
@@ -2260,7 +2274,7 @@ export function buildUsedMemoryReceipt(run, { prohibitedIds = null, graph = null
     .map((item, idx) => ({ item, idx, rank: rankItem(item) }))
     .sort((a, b) => a.rank - b.rank || a.idx - b.idx)
     .map((entry) => entry.item);
-  const titled = ranked.map((item) => item.title).filter(Boolean);
+  const titled = [...new Set(ranked.map((item) => item.title).filter(Boolean))];
   const summary = titled.length === 1 && items.length === 1
     ? titled[0]
     : titled.length >= 1 && items.length > 1
@@ -2336,7 +2350,7 @@ function findSubjectAndItemsForUsedMemory(world, {
   let primaryItemKey = null;
   const highlightedKeys = [];
   const usedMemories = [];
-  const seenMemoryKeys = new Set();
+  const memoryIndexByKey = new Map();
 
   const subjLabelOf = (subj) => sanitizeHumanLabel(subj?.label, '');
   const pushKey = (sid, key) => {
@@ -2344,77 +2358,40 @@ function findSubjectAndItemsForUsedMemory(world, {
     if (key && !highlightedKeys.includes(key)) highlightedKeys.push(key);
     if (!primaryItemKey && key) primaryItemKey = key;
   };
-  const pushMemory = ({ id, label, sid = null, sLabel = '', itemKey = null }) => {
+  const pushMemory = ({ id, conceptKey = '', label, sid = null, sLabel = '', itemKey = null }) => {
     const cleanLabel = clipWorldLoopText(sanitizeHumanLabel(label, ''), 60);
     if (!cleanLabel) return;
-    const dedup = itemKey || (id ? `id:${id}` : `label:${cleanLabel}`);
-    if (seenMemoryKeys.has(dedup)) return;
-    seenMemoryKeys.add(dedup);
-    usedMemories.push({
-      id: str(id) || dedup,
+    const normLabel = cleanLabel.replace(/\s+/g, ' ').trim().toLowerCase();
+    const keys = [];
+    if (itemKey) keys.push(`k:${itemKey}`);
+    if (conceptKey) keys.push(`c:${conceptKey}`);
+    if (id) keys.push(`id:${id}`);
+    if (normLabel) keys.push(`l:${normLabel}`);
+    let existingIdx = -1;
+    for (const k of keys) {
+      if (memoryIndexByKey.has(k)) {
+        existingIdx = memoryIndexByKey.get(k);
+        break;
+      }
+    }
+    const nextEntry = {
+      id: str(id) || itemKey || cleanLabel,
       label: cleanLabel,
       subjectId: sid || null,
       subjectLabel: sLabel || '',
       itemKey: itemKey || null,
       selectable: Boolean(sid && itemKey),
-    });
-  };
-  const resolveFactId = (fid, fallbackTitle = '') => {
-    if (!fid || (prohibitedIds && isBlockedMemoryId(prohibitedIds, fid))) return false;
-    let matched = false;
-    for (const subj of world.subjects) {
-      const sLabel = subjLabelOf(subj);
-      const hitFact = subj.facts.find((f) => f.id === fid || f.partId === fid);
-      if (hitFact) {
-        pushKey(subj.id, hitFact.itemKey);
-        pushMemory({ id: fid, label: formatHumanFactTitle(hitFact, { factSplit: factSplitOn }) || fallbackTitle, sid: subj.id, sLabel, itemKey: hitFact.itemKey });
-        matched = true;
-        continue;
+    };
+    if (existingIdx >= 0) {
+      if (!usedMemories[existingIdx].selectable && nextEntry.selectable) {
+        usedMemories[existingIdx] = nextEntry;
       }
-      const hitThought = subj.thoughts.find((t) => t.id === fid);
-      if (hitThought) {
-        pushKey(subj.id, hitThought.itemKey);
-        pushMemory({ id: fid, label: hitThought.title || hitThought.label || fallbackTitle, sid: subj.id, sLabel, itemKey: hitThought.itemKey });
-        matched = true;
-        continue;
-      }
-      const hitSource = subj.sourceStatements.find((s) => s.id === fid);
-      if (hitSource) {
-        pushKey(subj.id, hitSource.itemKey);
-        pushMemory({ id: fid, label: hitSource.title || hitSource.label || fallbackTitle, sid: subj.id, sLabel, itemKey: hitSource.itemKey });
-        matched = true;
-        continue;
-      }
-      for (const snap of subj.snapshots) {
-        const part = snap.parts.all.find((p) => p.conceptId === fid || p.id === fid);
-        if (part) {
-          pushKey(subj.id, part.itemKey);
-          pushMemory({ id: fid, label: part.label || fallbackTitle, sid: subj.id, sLabel, itemKey: part.itemKey });
-          matched = true;
-        }
-      }
-      for (const part of [...subj.parts.physical, ...subj.parts.virtual]) {
-        if (part.conceptId === fid || part.id === fid) {
-          pushKey(subj.id, part.itemKey);
-          pushMemory({ id: fid, label: part.label || fallbackTitle, sid: subj.id, sLabel, itemKey: part.itemKey });
-          matched = true;
-        }
-      }
-      if (subj.id === fid) {
-        const firstKey = subj.snapshots[0]?.itemKey || subj.facts[0]?.itemKey || subj.itemKey;
-        pushKey(subj.id, subj.itemKey);
-        pushMemory({ id: fid, label: sLabel || fallbackTitle, sid: subj.id, sLabel, itemKey: firstKey });
-        matched = true;
-      }
+      for (const k of keys) memoryIndexByKey.set(k, existingIdx);
+      return;
     }
-    if (!matched) {
-      const rawNode = rawNodesById?.get?.(fid) || null;
-      const candidate = fallbackTitle || rawNode?.displayFact || rawNode?.label || '';
-      if (candidate && !isInternalOntologyMetaId(fid) && !isInternalMemoryTypeLabel(candidate, rawNode)) {
-        pushMemory({ id: fid, label: candidate });
-      }
-    }
-    return matched;
+    const idx = usedMemories.length;
+    usedMemories.push(nextEntry);
+    for (const k of keys) memoryIndexByKey.set(k, idx);
   };
   const resolveSnapshotId = (sid, fallbackTitle = '') => {
     if (!sid || (prohibitedIds && isBlockedMemoryId(prohibitedIds, sid))) return false;
@@ -2424,11 +2401,75 @@ function findSubjectAndItemsForUsedMemory(world, {
       const hitSnap = subj.snapshots.find((s) => s.snapshotId === sid || s.id === sid);
       if (hitSnap) {
         pushKey(subj.id, hitSnap.itemKey);
-        pushMemory({ id: sid, label: hitSnap.label || fallbackTitle || sLabel, sid: subj.id, sLabel, itemKey: hitSnap.itemKey });
+        pushMemory({ id: hitSnap.snapshotId || sid, conceptKey: `snap:${hitSnap.snapshotId || sid}`, label: hitSnap.label || fallbackTitle || sLabel, sid: subj.id, sLabel, itemKey: hitSnap.itemKey });
         matched = true;
       }
     }
-    if (!matched && fallbackTitle) pushMemory({ id: sid, label: fallbackTitle });
+    if (!matched && fallbackTitle) pushMemory({ id: sid, conceptKey: `snap:${sid}`, label: fallbackTitle });
+    return matched;
+  };
+  const resolveFactId = (fid, fallbackTitle = '') => {
+    if (!fid || (prohibitedIds && isBlockedMemoryId(prohibitedIds, fid))) return false;
+    const rawNode = rawNodesById?.get?.(fid) || null;
+    for (const subj of world.subjects) {
+      const snapHit = subj.snapshots.find((s) => s.id === fid || s.snapshotId === fid);
+      if (snapHit) return resolveSnapshotId(snapHit.snapshotId || fid, fallbackTitle || snapHit.label || '');
+    }
+    if (rawNode && rawNode.type !== 'fact' && rawNode.snapshotId
+      && (rawNode.type === 'snapshot_doc' || rawNode.type === 'snapshot' || String(fid).startsWith('snapshot.'))
+      && resolveSnapshotId(str(rawNode.snapshotId), fallbackTitle || rawNode.label || '')) return true;
+    let matched = false;
+    for (const subj of world.subjects) {
+      const sLabel = subjLabelOf(subj);
+      const hitFact = subj.facts.find((f) => f.id === fid || f.partId === fid);
+      if (hitFact) {
+        pushKey(subj.id, hitFact.itemKey);
+        pushMemory({ id: fid, conceptKey: `fact:${hitFact.id}`, label: formatHumanFactTitle(hitFact, { factSplit: factSplitOn }) || fallbackTitle, sid: subj.id, sLabel, itemKey: hitFact.itemKey });
+        matched = true;
+        continue;
+      }
+      const hitThought = subj.thoughts.find((t) => t.id === fid);
+      if (hitThought) {
+        pushKey(subj.id, hitThought.itemKey);
+        pushMemory({ id: fid, conceptKey: `thought:${hitThought.id}`, label: hitThought.title || hitThought.label || fallbackTitle, sid: subj.id, sLabel, itemKey: hitThought.itemKey });
+        matched = true;
+        continue;
+      }
+      const hitSource = subj.sourceStatements.find((s) => s.id === fid);
+      if (hitSource) {
+        pushKey(subj.id, hitSource.itemKey);
+        pushMemory({ id: fid, conceptKey: `source:${hitSource.id}`, label: hitSource.title || hitSource.label || fallbackTitle, sid: subj.id, sLabel, itemKey: hitSource.itemKey });
+        matched = true;
+        continue;
+      }
+      for (const snap of subj.snapshots) {
+        const part = snap.parts.all.find((p) => p.conceptId === fid || p.id === fid);
+        if (part) {
+          pushKey(subj.id, part.itemKey);
+          pushMemory({ id: fid, conceptKey: `concept:${fid}`, label: part.label || fallbackTitle, sid: subj.id, sLabel, itemKey: part.itemKey });
+          matched = true;
+        }
+      }
+      for (const part of [...subj.parts.physical, ...subj.parts.virtual]) {
+        if (part.conceptId === fid || part.id === fid) {
+          pushKey(subj.id, part.itemKey);
+          pushMemory({ id: fid, conceptKey: `concept:${fid}`, label: part.label || fallbackTitle, sid: subj.id, sLabel, itemKey: part.itemKey });
+          matched = true;
+        }
+      }
+      if (subj.id === fid) {
+        const firstKey = subj.snapshots[0]?.itemKey || subj.facts[0]?.itemKey || subj.itemKey;
+        pushKey(subj.id, subj.itemKey);
+        pushMemory({ id: fid, conceptKey: `concept:${fid}`, label: sLabel || fallbackTitle, sid: subj.id, sLabel, itemKey: firstKey });
+        matched = true;
+      }
+    }
+    if (!matched) {
+      const candidate = fallbackTitle || rawNode?.displayFact || rawNode?.label || '';
+      if (candidate && !isInternalOntologyMetaId(fid) && !isInternalMemoryTypeLabel(candidate, rawNode)) {
+        pushMemory({ id: fid, conceptKey: `concept:${fid}`, label: candidate });
+      }
+    }
     return matched;
   };
 
