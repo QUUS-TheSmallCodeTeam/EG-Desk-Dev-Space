@@ -107,21 +107,21 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_ONTOLOGY_AGENT_SCOPE', // round l (L104): Agent-only ontology records (the check has no Agent profile bindings), default off
            'EGDESK_ONTOLOGY_LINT', // round o (ONTOLINT): read-only structure findings of the ontology store for the window log (the check opens no ontology window), default off
            'EGDESK_ONTOLOGY_WINDOW_LOG', // round l (L109): the ontology window's MemBrain log, revert and provenance (the check opens no ontology window), default off
-           'EGDESK_ONTOLOGY_MAP_V2', // Ontology window power-user world debug view (/ontology/graph marker only; the check opens no ontology window), default off
-           'EGDESK_ONTOLOGY_HUMAN_MAP', // W2: human-readable Ontology memory card and provenance jump with hidden debug layer (screen only), default off
+           'EGDESK_ONTOLOGY_MAP_V2', // Ontology window power-user world debug view (/ontology/graph marker only; the check opens no ontology window), enabled via D1 W2 coupling unless =off/0/false
+           'EGDESK_ONTOLOGY_HUMAN_MAP', // W2: human-readable Ontology memory card and provenance jump with hidden debug layer (screen only), D1 default on (opt out =off/0/false)
            'EGDESK_ONTOLOGY_WORLD_LOOP', // W7: bidirectional chat-memory-source loop (used-memory receipt, fact conflicts/as-of/deleted-source/P4 protection, talk correction/forbid; screen only), default off
-           'EGDESK_AGENT_ONSITE_PRESENCE', // W4: unified on-site agent presence across cards and edge completion cue (screen only), default off
-           'EGDESK_AMBIENT_DESK_CHROME', // W5: ambient 4-edge desk chrome quieting, Board popup overflow fix, left-rail clearance, M1-M9 state hierarchy and dark-mode rings (screen only), default off
-           'EGDESK_ZOOM_CONTENT_LANDMARKS', // W6: visual landmark LOD zoom-out tiles with sensitive page masking (screen only), default off
-           'EGDESK_PROGRESSIVE_DISCLOSURE', // S11: progressive disclosure of advanced tools behind usage milestones and Dock menu escape hatch (screen only), default off
+           'EGDESK_AGENT_ONSITE_PRESENCE', // W4: unified on-site agent presence across cards and edge completion cue (screen only), D1 default on (opt out =off/0/false)
+           'EGDESK_AMBIENT_DESK_CHROME', // W5: ambient 4-edge desk chrome quieting, Board popup overflow fix, left-rail clearance, M1-M9 state hierarchy and dark-mode rings (screen only), D1 default on (opt out =off/0/false)
+           'EGDESK_ZOOM_CONTENT_LANDMARKS', // W6: visual landmark LOD zoom-out tiles with sensitive page masking (screen only), D2 default on (opt out =off/0/false)
+           'EGDESK_PROGRESSIVE_DISCLOSURE', // S11: progressive disclosure of advanced tools behind usage milestones and Dock menu escape hatch (screen only), D2 default on (opt out =off/0/false)
            'EGDESK_PLACE_OBJECT_ONTOLOGY', // W8: place (Board) x object (Card) visual ontology, Desk principle 5 unaffiliated clarity, 1:N context references, and lightweight place switcher (screen only), default off
-           'EGDESK_STATE_TOKEN_UNIFICATION', // W9: V6 accent meaning separation, V7 5-level state hierarchy (M1-M9), and object craft polish (screen only), default off
-           'EGDESK_CANVAS_ANSWER_BRIEFING', // W10: spatial answer briefing step chips and ephemeral canvas on-site annotations (screen only), default off
+           'EGDESK_STATE_TOKEN_UNIFICATION', // W9: V6 accent meaning separation, V7 5-level state hierarchy (M1-M9), and object craft polish (screen only), D3 default on (opt out =off/0/false)
+           'EGDESK_CANVAS_ANSWER_BRIEFING', // W10: spatial answer briefing step chips and ephemeral canvas on-site annotations (screen only), D3 default on (opt out =off/0/false)
            'EGDESK_UNIFIED_DEBUG_DRAWER', // W11: power-user unified hidden debug drawer (ontology debug, execution context, engine/MCP/resources, recovery/bridge diagnostics; screen only), default off
            'EGDESK_FIRST_RUN_CALM_ONBOARDING', // W12: behavior-driven first-3-minute calm onboarding (V10 empty-state shape spec, quiet milestone glow, P7 fact protection, shortcut/search unlock; screen only), default off
            'EGDESK_CHAT_FIRST_COMPOSER', // W13: chat-first composer quieting, P7 auto-reveal, explicit toggle/shortcut, and non-intrusive speech intent hints (screen only), default off
-           'EGDESK_FOCUS_VIEW_QUIET_CHROME', // W14: hide focus-view browser toolbar resource rings (with P7 warning/error/critical exception), dismiss lingering zoom tooltips, and avoid 35% zoom board label overlaps (screen only), default off
-           'EGDESK_ZOOM_TILE_AND_RAIL_CRAFT', // W15: 20%/35% zoom tile readability, left-rail single-line ellipsis, and stale pending memo distinction (screen only), default off
+           'EGDESK_FOCUS_VIEW_QUIET_CHROME', // W14: hide focus-view browser toolbar resource rings (with P7 warning/error/critical exception), dismiss lingering zoom tooltips, and avoid 35% zoom board label overlaps (screen only), D3 default on (opt out =off/0/false)
+           'EGDESK_ZOOM_TILE_AND_RAIL_CRAFT', // W15: 20%/35% zoom tile readability, left-rail single-line ellipsis, and stale pending memo distinction (screen only), D3 default on (opt out =off/0/false)
            'EGDESK_BOARD_SWITCHER_CALM', // W16: Board switcher popup calm (switch, search and new Board in view; save, arrange, share, list views, trash behind (...); row actions on hover or focus; solid token background; screen only), default off
            'EGDESK_ACCENT_ROLE_DISCIPLINE', // W18: reserve --egd-primary for selection and keyboard focus (neutralize search popup type/current badges and pointer hover, memo ask button accent fill and input clipping, topbar save button accent fill; screen only), default off
            'EGDESK_ZOOM_RAIL_CARD_CLEARANCE', // zoom-out left rail (#egd-preset-bag) visual yield when overlapping left-side cards or landmark proxies without changing stored card coordinates (screen only), default off
@@ -183,8 +183,8 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_BOARD_THREAD_BIND', // round k (L77): a Board Thread's Board id (kept in the chat store, read as the place layer's first origin Board, shown on the screen), default off; the check has no Board Thread rooms
            'EGDESK_SCREEN_CONTEXT', 'EGDESK_SCREEN_TWO_STEP', 'EGDESK_SCREEN_CODE_AREA', 'EGDESK_SCREEN_MAP_FILE', 'EGDESK_SCREEN_MAP_ROOT', // round m (L171): the screen -> code -> data walk of the decision model and its map file, default off
            'EGDESK_DESIGN_LOOSE_GRID', // plan B3: looser overview on the screen only (tile gaps, Board frame as space), default off
-           'EGDESK_DESK_REVEAL_TRANSITION', // W1: continuous zoom-out reveal from focused Browser to Desk (screen only), default off
-           'EGDESK_DESK_OBJECT_PHYSICS', // W3: desk object physics (free placement default, drag lift/inert/settle, direct relation lines; screen only), default off
+           'EGDESK_DESK_REVEAL_TRANSITION', // W1: continuous zoom-out reveal from focused Browser to Desk (screen only), D1 default on (opt out =off/0/false)
+           'EGDESK_DESK_OBJECT_PHYSICS', // W3: desk object physics (free placement default, drag lift/inert/settle, direct relation lines; screen only), D1 default on (opt out =off/0/false)
            'EGDESK_DESIGN_ARRANGE_GAP', // lane GAP: wider clear space for arranging actions on the screen only (saved coordinates untouched), default off
            'EGDESK_DESIGN_HEADER_ONE', // round n (lane HDR): one-line card head through a capability (screen only), default off
            'EGDESK_DESIGN_VIRTUAL', // round m (L187): the 'virtual' look on through the capability, default off
@@ -200,7 +200,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_ONTOLOGY_SELF_SKIP', // round k (L75): ontology self-description documents left out of the turn candidates, default off; read by the bridge's collect
            'EGDESK_AMBIGUITY_HINT', // pre-turn ontology multi-candidate ambiguity hint, default off; read by the bridge's decisionContext and collect
            'EGDESK_CLAUDE_PLAIN_DRAFT_CHECK', // round k 5th lane (L99): a plain Claude conversation left out of the draft check as Codex's is; the check's Codex path is unaffected, default off
-           'EGDESK_ENGINE_ANTIGRAVITY', // Google Antigravity third chat engine via official `agy acp` stdio server; default off, never used for DREAM/Decision internal calls
+           'EGDESK_ENGINE_ANTIGRAVITY', // Google Antigravity third chat engine via official `agy acp` stdio server; D2 default on (opt out =off/0/false), never used for DREAM/Decision internal calls
            'EGDESK_ENGINE_ANTIGRAVITY_RESUME', // Cross-restart session continuation for Antigravity (`session/load` with bounded history-summary fallback); default off
            'EGDESK_ENGINE_ANTIGRAVITY_MCP', // Read-only EG-Desk card tools exposed to Antigravity sessions via local MCP server (`session/new.mcpServers`); default off
            'EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE', // Read-only live Browser Card DOM observation (`egdesk_browser_observe`) wired into Antigravity card MCP (`listLiveCards`/`observeLiveCard`); default off

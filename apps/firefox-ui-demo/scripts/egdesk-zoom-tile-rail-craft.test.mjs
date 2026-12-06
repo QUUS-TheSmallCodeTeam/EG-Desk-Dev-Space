@@ -731,7 +731,7 @@ test('W15 static invariants: BRIDGE_COMPOSITION, capability, hook scope, bridge 
 
   // 2. Conditional capability in codex-bridge-server.mjs
   const bridgeSrc = readApp('helper/codex-bridge-server.mjs');
-  assert.match(bridgeSrc, /\.\.\.\(process\.env\.EGDESK_ZOOM_TILE_AND_RAIL_CRAFT === 'on' \? \{ zoomTileAndRailCraft: true \} : \{\}\),/);
+  assert.match(bridgeSrc, /\.\.\.\(isDefaultOnFlag\(process\.env\.EGDESK_ZOOM_TILE_AND_RAIL_CRAFT\) \? \{ zoomTileAndRailCraft: true \} : \{\}\),/);
 
   // 3. V9 hook scope rules
   const jsSrc = readApp('overlay/JS/eg-desk-surface.uc.js');

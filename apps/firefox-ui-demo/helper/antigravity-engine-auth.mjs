@@ -1,5 +1,5 @@
-// Google Antigravity engine status for Settings and Chat (behind default-off
-// flag EGDESK_ENGINE_ANTIGRAVITY).
+// Google Antigravity engine status for Settings and Chat (D2 default-on
+// flag EGDESK_ENGINE_ANTIGRAVITY; opt out with =off/0/false).
 //
 // Terms boundary (Antigravity Additional Terms §6, https://antigravity.google/terms):
 //   - Permitted: wrapping the unmodified official `agy` binary (>= 1.5.24) over
@@ -47,8 +47,9 @@ const SPINNER_PREFIX = /^[\u2800-\u28ff\s]*Fetching available models\.{0,3}/i
 const AUTH_ERROR_PATTERN = /\b(?:unauthenticated|unauthorized|not (?:logged|signed) in|login required|sign in|authenticate|auth(?:entication)? (?:required|failed|expired)|oauth)\b|\b(?:http(?:\/\d(?:\.\d)?)?(?:\s+status)?|status(?:[_\s-]?code)?)\s*[:=]?\s*401\b|\b401\s+(?:unauthorized|unauthenticated)\b/i
 const MODEL_LINE = /^([A-Za-z0-9][A-Za-z0-9._:/-]{0,127})(?:\t+|\s{2,})(.+)$/
 
+// D2 default-on Stage-1 engine flag: enabled when unset or not explicitly 'off', '0', or 'false' (case-insensitive).
 export function isAntigravityEngineEnabled(env = process.env) {
-  return env?.[ANTIGRAVITY_ENGINE_FLAG] === 'on'
+  return !['off', '0', 'false'].includes(String(env?.[ANTIGRAVITY_ENGINE_FLAG] ?? '').trim().toLowerCase())
 }
 
 export function isAntigravityResumeEnabled(env = process.env) {

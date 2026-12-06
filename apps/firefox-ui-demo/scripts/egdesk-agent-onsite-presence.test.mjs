@@ -590,7 +590,7 @@ test('static guards: BRIDGE_COMPOSITION, bridge capability, single copy constant
   const surfaceSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
 
   assert.match(checkSrc, /'EGDESK_AGENT_ONSITE_PRESENCE'/);
-  assert.match(bridgeSrc, /process\.env\.EGDESK_AGENT_ONSITE_PRESENCE === 'on' \? \{ agentOnsitePresence: true \} : \{\}/);
+  assert.match(bridgeSrc, /isDefaultOnFlag\(process\.env\.EGDESK_AGENT_ONSITE_PRESENCE\) \? \{ agentOnsitePresence: true \} : \{\}/);
 
   // Single copy constant in EGDeskAgentOn.sys.mjs; no Korean outside AGENT_ONSITE_TEXT
   const agentBlock = agentOnSrc.match(/\/\/ EGDESK_AGENT_ONSITE_PRESENCE-BEGIN[\s\S]*?\/\/ EGDESK_AGENT_ONSITE_PRESENCE-END/)?.[0];

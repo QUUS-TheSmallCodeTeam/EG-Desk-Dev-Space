@@ -537,7 +537,7 @@ test('S11-fix static wiring guard: overlay hooks wire chat_turn, memory_event, o
 
 test('static guards: BRIDGE_COMPOSITION, capability, V9 hook scope, designVirtualWatch, copy constant, CSS tokens, doc, and hygiene', () => {
   assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes('EGDESK_PROGRESSIVE_DISCLOSURE'), 'registered in BRIDGE_COMPOSITION');
-  assert.match(bridgeSrc, /process\.env\.EGDESK_PROGRESSIVE_DISCLOSURE === 'on' \? \{ progressiveDisclosure: true \} : \{\}/);
+  assert.match(bridgeSrc, /isDefaultOnFlag\(process\.env\.EGDESK_PROGRESSIVE_DISCLOSURE\) \? \{ progressiveDisclosure: true \} : \{\}/);
 
   // V9 hook scope check
   const { problems } = scopeProblems(jsSrc);

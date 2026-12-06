@@ -1,7 +1,7 @@
 # EG-Desk 점진적 공개(Progressive Disclosure) 설계 메모
 
 작성: 2026-12-05
-상태: 설계 메모 및 기본 꺼짐 플래그(`EGDESK_PROGRESSIVE_DISCLOSURE`) 뒤 초기 구현
+상태: 설계 메모 및 D2 기본 켜짐 플래그(`EGDESK_PROGRESSIVE_DISCLOSURE`, `=off`/`0`/`false`로 해제) 구현
 기준 문서: `EGDESK_UIUX_PHILOSOPHY.md` (Desk 경험 최우선, P1/P5/P7/P8/P10/P15/P17), `ideas/confirmed/EGDESK_PRODUCT_VISION_AND_DEV_TODO.md`, `EGDESK_ONTOLOGY_WORLD.md`, V1 경험 리뷰
 
 ## 1. 왜 "초보자 모드 토글 · 튜토리얼 투어 · 툴팁 벽"을 피하고 점진적 공개를 택하는가
@@ -69,9 +69,9 @@ EG-Desk의 첫 경험은 크롬처럼 익숙한 브라우저 한 장으로 시�
 5. **`EGDESK_AMBIENT_DESK_CHROME` (W5: 숨 쉬는 4면 크롬 정숙화)**
    - W5는 **보이는 크롬의 시각 볼륨(쉼 0.62~0.72 / 깨어남 1.0)**과 상태 위계(M1~M9)를 다룬다. S11은 **고급 도구 그룹의 점진적 노출 여부**만 다룬다. 두 플래그는 독립된 루트 클래스(`.egd-ambient-desk-chrome` vs `.egd-progressive-disclosure`)와 독립된 `data-egd-*` 속성을 써서 선택자 충돌 없이 함께 켜거나 따로 켤 수 있다.
 
-## 5. 기본 꺼짐 불변식 및 검증 기준
+## 5. 플래그 해제(opt-out) 불변식 및 검증 기준
 
-- 플래그 이름: `EGDESK_PROGRESSIVE_DISCLOSURE` (기본값 꺼짐, 브리지 capability 키 `progressiveDisclosure`).
+- 플래그 이름: `EGDESK_PROGRESSIVE_DISCLOSURE` (D2 기본 켜짐, `=off`/`0`/`false`로 해제, 브리지 capability 키 `progressiveDisclosure`).
 - `helper/egdesk-real-engine-check.mjs`의 `BRIDGE_COMPOSITION.notReproduced.flags`에 등록한다.
-- 플래그가 꺼져 있으면 `capabilities`에 `progressiveDisclosure` 키가 생기지 않고, 루트 클래스·`data-egd-pd*` 속성·`[새 카드]` 메뉴 탈출구 행·프리프 쓰기가 전혀 실행되지 않아 기준 커밋과 동일하게 동작한다.
+- 플래그를 해제(`=off`/`0`/`false`)하면 `capabilities`에 `progressiveDisclosure` 키가 생기지 않고, 루트 클래스·`data-egd-pd*` 속성·`[새 카드]` 메뉴 탈출구 행·프리프 쓰기가 전혀 실행되지 않아 기준 커밋과 동일하게 동작한다.
 - CSS 규칙은 `eg-desk-surface.uc.css`의 `EGD-DESIGN-VIRTUAL-BEGIN` 이전의 독립 마커(`EGD-FLAG-BEGIN EGDESK_PROGRESSIVE_DISCLOSURE`) 안에 두며, `egd-design-virtual`·`--egdv-`·리터럴 색상/투명도·`backdrop-filter`·바운스를 쓰지 않는다. `@media (prefers-reduced-motion: reduce)`는 `[data-egd-motion="reduce"]` 쌍과 함께 둔다.

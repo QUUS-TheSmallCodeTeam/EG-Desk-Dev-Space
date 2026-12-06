@@ -328,7 +328,7 @@ test('W5 clearance pan clears focused cards covered by left rail, top bar, dock,
 
 test('static guards: BRIDGE_COMPOSITION, capability, V9 hook scope, designVirtualWatch, copy constant, CSS tokens and hygiene', () => {
   assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes('EGDESK_AMBIENT_DESK_CHROME'), 'registered in BRIDGE_COMPOSITION');
-  assert.match(bridgeSrc, /process\.env\.EGDESK_AMBIENT_DESK_CHROME === 'on' \? \{ ambientDeskChrome: true \} : \{\}/);
+  assert.match(bridgeSrc, /isDefaultOnFlag\(process\.env\.EGDESK_AMBIENT_DESK_CHROME\) \? \{ ambientDeskChrome: true \} : \{\}/);
 
   // V9 hook scope check
   const { problems } = scopeProblems(jsSrc);

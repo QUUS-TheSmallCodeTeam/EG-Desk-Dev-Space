@@ -837,7 +837,7 @@ test('W14 runtime: look OFF disables active behavior cleanly even if capability 
 
 test('W14 registers EGDESK_FOCUS_VIEW_QUIET_CHROME in BRIDGE_COMPOSITION and exposes conditional capability in bridge', () => {
   assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes('EGDESK_FOCUS_VIEW_QUIET_CHROME'));
-  assert.match(bridgeSrc, /\.\.\.\(process\.env\.EGDESK_FOCUS_VIEW_QUIET_CHROME === 'on' \? \{ focusViewQuietChrome: true \} : \{\}\),/);
+  assert.match(bridgeSrc, /\.\.\.\(isDefaultOnFlag\(process\.env\.EGDESK_FOCUS_VIEW_QUIET_CHROME\) \? \{ focusViewQuietChrome: true \} : \{\}\),/);
 });
 
 test('W14 respects bridgeDesignVirtualField order, onCodexChange first line, hook scope, and single copy constant', () => {

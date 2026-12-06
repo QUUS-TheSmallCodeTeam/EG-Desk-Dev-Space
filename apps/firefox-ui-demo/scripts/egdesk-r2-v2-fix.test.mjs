@@ -67,18 +67,21 @@ function stripCssFlagBlocks(src, flags) {
 // Critical #1 [D1 / W2]: mapV2 follows EGDESK_ONTOLOGY_HUMAN_MAP unless MAP_V2=off
 // ============================================================================
 
-test('Critical #1 (D1/W2): codex-bridge-server mapV2 turns on with EGDESK_ONTOLOGY_HUMAN_MAP=on unless EGDESK_ONTOLOGY_MAP_V2=off', async () => {
+test('Critical #1 (D1/W2): codex-bridge-server mapV2 follows default-on EGDESK_ONTOLOGY_HUMAN_MAP unless opted out via =off/0/false or EGDESK_ONTOLOGY_MAP_V2=off', async () => {
   const match = bridgeSrc.match(/mapV2:\s*(\(\)\s*=>[\s\S]*?)(?:,\s*\n|\s*\}\))/);
   assert.ok(match, 'mapV2 option must exist on createOntologyHttpHandler in codex-bridge-server.mjs');
   const evalMapV2 = env => new Function('process', `return (${match[1]})()`)({ env });
 
-  // Off-path identical to B
-  assert.equal(evalMapV2({}), false);
+  // D1: W2 is default on, so default env enables mapV2 unless W2 or MAP_V2 is explicitly opted out
+  assert.equal(evalMapV2({}), true);
   assert.equal(evalMapV2({ EGDESK_ONTOLOGY_HUMAN_MAP: 'off' }), false);
+  assert.equal(evalMapV2({ EGDESK_ONTOLOGY_HUMAN_MAP: '0' }), false);
+  assert.equal(evalMapV2({ EGDESK_ONTOLOGY_HUMAN_MAP: 'false' }), false);
   assert.equal(evalMapV2({ EGDESK_ONTOLOGY_MAP_V2: 'off' }), false);
   assert.equal(evalMapV2({ EGDESK_ONTOLOGY_MAP_V2: 'on' }), true);
+  assert.equal(evalMapV2({ EGDESK_ONTOLOGY_HUMAN_MAP: 'off', EGDESK_ONTOLOGY_MAP_V2: 'on' }), true);
 
-  // W2 on -> mapV2 on automatically unless explicitly blocked by MAP_V2=off
+  // Explicit W2=on -> mapV2 on automatically unless explicitly blocked by MAP_V2=off
   assert.equal(evalMapV2({ EGDESK_ONTOLOGY_HUMAN_MAP: 'on' }), true);
   assert.equal(evalMapV2({ EGDESK_ONTOLOGY_HUMAN_MAP: 'on', EGDESK_ONTOLOGY_MAP_V2: 'on' }), true);
   assert.equal(evalMapV2({ EGDESK_ONTOLOGY_HUMAN_MAP: 'on', EGDESK_ONTOLOGY_MAP_V2: 'off' }), false);
@@ -115,7 +118,11 @@ test('Critical #1 (D1/W2): codex-bridge-server mapV2 turns on with EGDESK_ONTOLO
     return reply;
   };
 
-  const offRes = await queryGraph({});
+  const defaultRes = await queryGraph({});
+  assert.equal(defaultRes.status, 200);
+  assert.equal(defaultRes.data.mapV2, true);
+
+  const offRes = await queryGraph({ EGDESK_ONTOLOGY_HUMAN_MAP: 'off' });
   assert.equal(offRes.status, 200);
   assert.equal('mapV2' in offRes.data, false);
 
@@ -126,6 +133,10 @@ test('Critical #1 (D1/W2): codex-bridge-server mapV2 turns on with EGDESK_ONTOLO
   const blockedRes = await queryGraph({ EGDESK_ONTOLOGY_HUMAN_MAP: 'on', EGDESK_ONTOLOGY_MAP_V2: 'off' });
   assert.equal(blockedRes.status, 200);
   assert.equal('mapV2' in blockedRes.data, false);
+
+  const defaultBlockedRes = await queryGraph({ EGDESK_ONTOLOGY_MAP_V2: 'off' });
+  assert.equal(defaultBlockedRes.status, 200);
+  assert.equal('mapV2' in defaultBlockedRes.data, false);
 });
 
 // ============================================================================

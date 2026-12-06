@@ -480,7 +480,7 @@ test('static guards: BRIDGE_COMPOSITION, bridge capability, single copy constant
   const surfaceSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
 
   assert.match(checkSrc, /'EGDESK_ONTOLOGY_HUMAN_MAP'/);
-  assert.match(bridgeSrc, /process\.env\.EGDESK_ONTOLOGY_HUMAN_MAP === 'on' \? \{ ontologyHumanMap: true \} : \{\}/);
+  assert.match(bridgeSrc, /isDefaultOnFlag\(process\.env\.EGDESK_ONTOLOGY_HUMAN_MAP\) \? \{ ontologyHumanMap: true \} : \{\}/);
 
   // Single copy constant in EGDeskOntologyMapV2.sys.mjs
   const humanModelBlock = mapV2Src.match(/\/\/ EGDESK_ONTOLOGY_HUMAN_MAP-BEGIN[\s\S]*?\/\/ EGDESK_ONTOLOGY_HUMAN_MAP-END/)?.[0];

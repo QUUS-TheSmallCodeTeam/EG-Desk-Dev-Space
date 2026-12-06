@@ -1,5 +1,5 @@
 // Bridge wiring for the optional Google Antigravity engine (flag
-// EGDESK_ENGINE_ANTIGRAVITY=on, default off).
+// EGDESK_ENGINE_ANTIGRAVITY, D2 default on; opt out with =off/0/false).
 //
 // Keeping instantiation, registry registration, and HTTP routes here ensures
 // codex-bridge-server.mjs does zero Antigravity work when the flag is off.

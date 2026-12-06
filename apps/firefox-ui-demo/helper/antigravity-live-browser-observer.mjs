@@ -1,6 +1,6 @@
 // Read-only live Browser Card observer for Antigravity MCP sessions
 // (behind default-off flag EGDESK_ENGINE_ANTIGRAVITY_MCP_LIVE, requiring
-// EGDESK_ENGINE_ANTIGRAVITY=on and EGDESK_ENGINE_ANTIGRAVITY_MCP=on).
+// EGDESK_ENGINE_ANTIGRAVITY not opted out and EGDESK_ENGINE_ANTIGRAVITY_MCP=on).
 //
 // Security & terms boundary:
 //   - Strictly read-only: accepts ONLY user-selected `observe` Browser Cards

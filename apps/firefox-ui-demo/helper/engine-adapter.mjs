@@ -34,7 +34,7 @@ import { isAntigravityEngineEnabled } from './antigravity-engine-auth.mjs'
 //   dispose(reason?)
 // }
 export const ENGINE_IDS = Object.freeze(['codex', 'claude'])
-// Default-off optional engines (EGDESK_ENGINE_ANTIGRAVITY=on). ENGINE_IDS stays
+// Optional engines (EGDESK_ENGINE_ANTIGRAVITY, D2 default on; opt out =off/0/false). ENGINE_IDS stays
 // ['codex', 'claude'] so off-path callers and tests observe no change.
 export const OPTIONAL_ENGINE_IDS = Object.freeze(['antigravity'])
 export function isKnownEngineId(id, env = process.env) {
