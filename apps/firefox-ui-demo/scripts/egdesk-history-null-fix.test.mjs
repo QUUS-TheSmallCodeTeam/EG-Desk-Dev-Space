@@ -246,6 +246,7 @@ function compileDeskHistoryHarness(source, {
     document: dom.document,
     deskHistory,
     RecoveryState,
+    ChatState,
     drawerReuseOn: () => drawerReuse,
     recoveryStore: () => ({ list: () => earlierRecords }),
     deskIcon: (name) => {
@@ -464,6 +465,7 @@ function compileBoardHistoryHarness(source, {
       },
     },
     RecoveryState,
+    ChatState,
     deskIcon: (name) => {
       const icon = dom.document.createElement('span');
       icon.className = `egd-icon egd-icon-${name}`;
