@@ -24983,13 +24983,16 @@
           height: natural.height,
         } : null;
         const regRect = { x: rRect.left, y: rRect.top, width: rRect.width, height: rRect.height };
+        const unoffsetRect = activeQuiet && (naturalWidth > hRect.width + 1 || naturalHeight > hRect.height + 1)
+          ? { x: naturalX, y: naturalY, width: naturalWidth, height: naturalHeight }
+          : null;
         targets.push({ head, natural, anchorDx, anchorDy, naturalWidth, naturalHeight, activeQuiet });
-        input.push({ id: region.id || String(input.length), rect: natural, region: regRect, existingPlacement });
+        input.push({ id: region.id || String(input.length), rect: natural, region: regRect, existingPlacement, unoffsetRect });
       }
       for (const head of [...focusQuietTrackedHeads]) {
         if (!seenHeads.has(head)) focusViewQuietChromeResetHead(head);
       }
-      const applyPlacements = (items, list, allowUnoffsetRetry = false) => {
+      const applyPlacements = (items, list) => {
         let needsRemeasure = false;
         for (let i = 0; i < list.length; i += 1) {
           const res = list[i];
@@ -24998,11 +25001,14 @@
           const wasOffset = head.dataset?.egdFocusQuietLabelOffset === 'true';
           if (res.keepExisting) {
             focusViewQuietChromeResetHead(head);
-          } else if (res.shifted && (Math.abs(res.dx) > 0.5 || Math.abs(res.dy) > 0.5)) {
-            const tx = res.dx / zoom;
-            const ty = res.dy / zoom;
-            const prev = target.activeQuiet;
+          } else if (res.keepOffset || (res.shifted && (Math.abs(res.dx) > 0.5 || Math.abs(res.dy) > 0.5))) {
+            const dx = res.keepOffset ? 0 : res.dx;
+            const dy = res.keepOffset ? 0 : res.dy;
+            const tx = dx / zoom;
+            const ty = dy / zoom;
+            const prev = head._egdFocusQuietLabelOffset || target.activeQuiet;
             focusViewQuietChromeClearW6Head(head);
+            if (input[i]?.existingPlacement) input[i] = { ...input[i], existingPlacement: null };
             if (head.dataset.egdFocusQuietLabelOffset !== 'true') head.dataset.egdFocusQuietLabelOffset = 'true';
             const titleEl = head.querySelector?.('.egd-board-region-title');
             const nameText = (titleEl?.querySelector?.('.egd-board-region-name')?.textContent || titleEl?.textContent || '').trim();
@@ -25023,8 +25029,8 @@
             head._egdFocusQuietLabelOffset = {
               tx,
               ty,
-              dx: res.dx,
-              dy: res.dy,
+              dx,
+              dy,
               anchorDx: target.anchorDx,
               anchorDy: target.anchorDy,
               naturalWidth: target.naturalWidth,
@@ -25036,34 +25042,32 @@
               if (after && after.width > 0 && after.height > 0
                   && (Math.abs(after.width - target.natural.width) > 1 || Math.abs(after.height - target.natural.height) > 1)) {
                 target.natural = { ...target.natural, width: after.width, height: after.height };
-                input[i] = { ...input[i], rect: target.natural };
+                input[i] = {
+                  ...input[i],
+                  rect: target.natural,
+                  unoffsetRect: { x: target.natural.x, y: target.natural.y, width: target.naturalWidth, height: target.naturalHeight },
+                  existingPlacement: null,
+                };
                 needsRemeasure = true;
               }
             }
-          } else if ((target.activeQuiet || wasOffset)
-              && (target.naturalWidth > target.natural.width + 1 || target.naturalHeight > target.natural.height + 1)
-              && obstacles.some(obs => SurfaceState.landmarkRectOverlapPx(
-                { x: target.natural.x, y: target.natural.y, width: target.naturalWidth, height: target.naturalHeight },
-                obs,
-              ).area > 0)) {
-            if (allowUnoffsetRetry) {
-              input[i] = {
-                ...input[i],
-                rect: { x: target.natural.x, y: target.natural.y, width: target.naturalWidth, height: target.naturalHeight },
-              };
-              needsRemeasure = true;
-            }
           } else {
             focusViewQuietChromeResetHead(head);
-            if (head.dataset?.egdLandmarkLabelOffset === 'true') focusViewQuietChromeClearW6Head(head);
+            if (head.dataset?.egdLandmarkLabelOffset === 'true') {
+              focusViewQuietChromeClearW6Head(head);
+              if (input[i]?.existingPlacement) input[i] = { ...input[i], existingPlacement: null };
+            }
           }
         }
         return needsRemeasure;
       };
-      const resolved = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles);
-      if (applyPlacements(targets, resolved, true)) {
-        const refined = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles);
-        applyPlacements(targets, refined, false);
+      const vw = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : null;
+      const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : null;
+      const placementOpts = vw && vh ? { viewport: { width: vw, height: vh } } : {};
+      const resolved = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles, placementOpts);
+      if (applyPlacements(targets, resolved)) {
+        const refined = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles, placementOpts);
+        applyPlacements(targets, refined);
       }
       return true;
     } catch { return false; }
@@ -26763,8 +26767,42 @@
   // EGD-DESIGN-V9-CAMERABATCH-JS-BEGIN
   let cameraBatchEnabled = false, cameraBatchMoving = false, cameraBatchInsideTick = false;
   let cameraBatchLastDots = -Infinity, cameraBatchAmbientPending = false, cameraBatchZoomRailPending = false;
+  let cameraBatchSettleTimer = 0, cameraBatchLastTickAt = -Infinity, cameraBatchUnloadBound = false;
+  const CAMERA_BATCH_STALL_MS = 140;
+  function cameraBatchClearSettleTimer() {
+    if (cameraBatchSettleTimer && typeof window?.clearTimeout === 'function') {
+      try { window.clearTimeout(cameraBatchSettleTimer); } catch { /* ignore */ }
+    }
+    cameraBatchSettleTimer = 0;
+  }
+  function cameraBatchOnUnload() {
+    cameraBatchUnloadBound = false;
+    cameraBatchEnabled = false;
+    if (cameraBatchMoving) cameraBatchEnd();
+    else cameraBatchClearSettleTimer();
+  }
+  function cameraBatchSyncUnloadListener(enabled) {
+    if (enabled) {
+      if (!cameraBatchUnloadBound && typeof window?.addEventListener === 'function') {
+        try {
+          window.addEventListener('unload', cameraBatchOnUnload, { once: true });
+          cameraBatchUnloadBound = true;
+        } catch { /* ignore */ }
+      }
+      return;
+    }
+    if (cameraBatchUnloadBound && typeof window?.removeEventListener === 'function') {
+      try { window.removeEventListener('unload', cameraBatchOnUnload); } catch { /* ignore */ }
+    }
+    cameraBatchUnloadBound = false;
+  }
   function bridgeCameraBatchField(bridgeState) {
     cameraBatchEnabled = bridgeState?.capabilities?.perfCameraBatch === true;
+    cameraBatchSyncUnloadListener(cameraBatchEnabled);
+    if (!cameraBatchEnabled) {
+      if (cameraBatchMoving) cameraBatchEnd();
+      else cameraBatchClearSettleTimer();
+    }
     return {};
   }
   let cameraBatchPrepare = null;
@@ -26818,6 +26856,8 @@
   }
   function cameraBatchEnd() {
     cameraBatchMoving = false;
+    cameraBatchClearSettleTimer();
+    cameraBatchLastTickAt = -Infinity;
     // Hand the last logical level to the normal hysteresis calculation. Discard
     // predictions before any new camera pose, including an immediate jump.
     for (const [entry, previous] of cameraBatchLevels) {
@@ -26896,21 +26936,45 @@
       for (const args of writes) place(...args);
     };
   }
-  function cameraBatchTick(settled, renderDots) {
-    if (settled || !cameraBatchEnabled || state.cardFullscreen?.cardId || state.codex?.briefingSession ||
+  function cameraBatchTick(settled, renderDots, onStallSettle) {
+    const now = performance.now();
+    const dt = now - cameraBatchLastTickAt;
+    const nearTargetSlowFrame = !settled && cameraBatchEnabled && dt >= 60 && dt < Infinity
+      && state?.panTarget && state?.pan && Number.isFinite(state?.zoomTarget) && Number.isFinite(state?.zoom)
+      && Math.abs(state.zoomTarget - state.zoom) < Math.max(0.01, state.zoomTarget * 0.04)
+      && Math.abs(state.panTarget.x - state.pan.x) < 12
+      && Math.abs(state.panTarget.y - state.pan.y) < 12;
+    if (nearTargetSlowFrame) {
+      state.pan.x = state.panTarget.x;
+      state.pan.y = state.panTarget.y;
+      state.zoom = state.zoomTarget;
+      if (cameraBatchMoving) cameraBatchEnd();
+      else cameraBatchClearSettleTimer();
+      return true;
+    }
+    if (settled || document.hidden || !cameraBatchEnabled || state.cardFullscreen?.cardId || state.codex?.briefingSession ||
         state.surface.initialBrowserFocus || state.surface.restoring || state.agenda.restoreInProgress || document.getElementById('egd-desk-minimap')) {
       if (cameraBatchMoving) cameraBatchEnd();
-      return;
+      return false;
     }
     cameraBatchMoving = true;
     cameraBatchInsideTick = true;
+    cameraBatchLastTickAt = now;
+    cameraBatchClearSettleTimer();
+    if (typeof onStallSettle === 'function' && typeof window?.setTimeout === 'function') {
+      cameraBatchSettleTimer = window.setTimeout(() => {
+        cameraBatchSettleTimer = 0;
+        if (!cameraBatchMoving) return;
+        onStallSettle();
+      }, CAMERA_BATCH_STALL_MS);
+    }
     const paint = cameraBatchPrepare?.();
-    const now = performance.now();
     if (now - cameraBatchLastDots >= 80) {
       cameraBatchLastDots = now;
       renderDots();
     }
     paint?.();
+    return false;
   }
   // EGD-DESIGN-V9-CAMERABATCH-JS-END
   // EGD-DESIGN-V9-PERFZOOMCOMPOSITE-JS-BEGIN (flag EGDESK_PERF_ZOOM_COMPOSITE, capability perfZoomComposite, default off):
@@ -47092,10 +47156,26 @@
       }
       try { // EGDESK_PERF_CAMERA_BATCH
       if (typeof cameraBatchTick === 'function' && (cameraBatchEnabled || cameraBatchMoving)) { // CAMERA_BATCH_BEGIN
-        cameraBatchTick(settled, () => {
+        const batchForceSettled = cameraBatchTick(settled, () => {
           if (edgeDotsFrame) window.cancelAnimationFrame(edgeDotsFrame);
           renderEdgeDots();
+        }, () => {
+          if (frame) {
+            window.cancelAnimationFrame(frame);
+            frame = 0;
+          }
+          state.pan.x = state.panTarget.x;
+          state.pan.y = state.panTarget.y;
+          state.zoom = state.zoomTarget;
+          if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled();
+          if (typeof cameraBatchEnd === 'function' && cameraBatchMoving) cameraBatchEnd();
+          apply(); // settle fallback
         });
+        if (batchForceSettled) {
+          if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled();
+          apply(); // settle snap
+          return;
+        }
       } // CAMERA_BATCH_END
       // EGDESK_PERF_CAMERA_BATCH: shared pre-apply hook point, after layout reads.
       if (typeof perfZoomCompositeFrame === 'function') perfZoomCompositeFrame(viewport, settled); // EGDESK_PERF_ZOOM_COMPOSITE (default off)
