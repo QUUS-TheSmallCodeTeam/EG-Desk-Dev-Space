@@ -1164,6 +1164,7 @@ export function createOntologyZone(deps) {
                     entry.itemKey,
                     { kind: entry.kind, timeSlice: sl.slice, superseded: entry.superseded ? 'true' : 'false' },
                     el('span', { class: 'egd-ontology-human-entry-title' }, entry.title),
+                    ...(entry.bodyText ? [el('span', { class: 'egd-ontology-human-entry-note', data: { testid: 'ontology-human-snapshot-body' } }, entry.bodyText)] : []),
                     ...(entry.note ? [el('span', { class: 'egd-ontology-human-entry-note' }, entry.note)] : []),
                   ),
                   el('div', { class: 'egd-ontology-human-parts', data: { testid: 'ontology-human-parts' } },
@@ -1184,6 +1185,7 @@ export function createOntologyZone(deps) {
                 entry.itemKey,
                 { kind: entry.kind, timeSlice: sl.slice, superseded: entry.superseded ? 'true' : 'false', ...wl.data }, // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
                 el('span', { class: 'egd-ontology-human-entry-title' }, entry.title),
+                ...(entry.bodyText ? [el('span', { class: 'egd-ontology-human-entry-note', data: { testid: 'ontology-human-snapshot-body' } }, entry.bodyText)] : []),
                 ...(entry.note ? [el('span', { class: 'egd-ontology-human-entry-note' }, entry.note)] : []),
                 ...wl.nodes, // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
               );
@@ -1603,6 +1605,7 @@ export function createOntologyZone(deps) {
           ),
           ...(snap.plannedTime ? [el('div', { class: 'egd-ontology-mapv2-time-note' }, T.evidenceFields.plannedTime(snap.plannedTime))] : []),
           ...(snap.pastTime ? [el('div', { class: 'egd-ontology-mapv2-time-note' }, T.evidenceFields.pastTime(snap.pastTime))] : []),
+          ...(snap.planText ? [el('div', { class: 'egd-ontology-mapv2-item-text', data: { testid: 'ontology-map-v2-snapshot-body', snapshotId: snap.snapshotId } }, snap.planText)] : []),
           ...renderPartsGroup(snap.parts, 'ontology-map-v2-snap-parts'),
         ));
         const factEls = col.facts.map(renderFactItem);

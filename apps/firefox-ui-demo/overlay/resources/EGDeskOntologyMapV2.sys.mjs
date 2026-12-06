@@ -241,6 +241,55 @@ const formatTimeRecord = (rec) => {
   return expr;
 };
 
+const PLAN_CHANGE_LOG_KINDS = new Set(['change', 'dream_plan_progress']);
+const MAX_SNAPSHOT_PLAN_TEXT = 240;
+
+function extractBodyLines(text) {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  return text
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !/^#{1,6}\s+/.test(line));
+}
+
+function stripUnchangedPrefix(line, beforeLines) {
+  for (const prev of beforeLines) {
+    if (prev && line.startsWith(prev) && line.length > prev.length) {
+      const tail = line.slice(prev.length).trim();
+      if (tail) return tail;
+    }
+  }
+  return line;
+}
+
+function extractActiveSnapshotPlanText(snap, snapNode, rawLog) {
+  if (!snap || snap.status !== 'planned' || typeof snapNode?.body !== 'string' || !snapNode.body.trim()) return null;
+  let firstBeforeBody = null;
+  let hasActiveChange = false;
+  for (const entry of Array.isArray(rawLog) ? rawLog : []) {
+    if (!entry || entry.revertedAt || !PLAN_CHANGE_LOG_KINDS.has(entry.kind)) continue;
+    const bodyChange = (Array.isArray(entry.changes) ? entry.changes : []).find(
+      (c) => c?.collection === 'nodes' && c.key === snap.id && typeof c.after?.body === 'string',
+    );
+    if (!bodyChange) continue;
+    if (!hasActiveChange && typeof bodyChange.before?.body === 'string') firstBeforeBody = bodyChange.before.body;
+    hasActiveChange = true;
+  }
+  if (!hasActiveChange) return null;
+  const currentLines = extractBodyLines(snapNode.body);
+  if (!currentLines.length) return null;
+  const beforeLines = extractBodyLines(firstBeforeBody);
+  const beforeSet = new Set(beforeLines);
+  const diffLines = currentLines
+    .filter((line) => !beforeSet.has(line))
+    .map((line) => stripUnchangedPrefix(line, beforeLines));
+  const chosen = diffLines.length ? diffLines : currentLines;
+  const joined = chosen.join(' ').replace(/\s+/g, ' ').trim();
+  if (!joined) return null;
+  return joined.length > MAX_SNAPSHOT_PLAN_TEXT ? `${joined.slice(0, MAX_SNAPSHOT_PLAN_TEXT - 1)}\u2026` : joined;
+}
+
 function entryConversationId(entry) {
   const p = entry?.provenance && typeof entry.provenance === 'object' ? entry.provenance : null;
   if (!p) return null;
@@ -703,6 +752,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
     const snapLogs = [...(logsBySnapshot.get(snap.snapshotId) || []), ...(logsByNode.get(snap.id) || [])];
     const snapNode = nodesById.get(snap.id) || null;
     const slice = TIME_COLUMNS.includes(snap.timeSlice) ? snap.timeSlice : 'present';
+    const planText = extractActiveSnapshotPlanText(snap, snapNode, rawLog);
     const snapItem = {
       itemKey: `snapshot:${snap.snapshotId}`,
       id: snap.id,
@@ -716,6 +766,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
       continuesFrom: str(snap.continuesFrom) || null,
       plannedTime: formatTimeRecord(snap.plannedTime) || null,
       pastTime: formatTimeRecord(snap.pastTime) || null,
+      ...(planText ? { planText } : {}),
       parts,
       evidence: mergeEvidence(snapLogs, { path: str(snap.sourcePath || snapNode?.ontologyPath || snapNode?.path) || null }),
     };
@@ -1333,10 +1384,12 @@ export function buildOntologyHumanModel(graph, {
           };
         });
         const snapProv = buildHumanProvenance(snap.evidence, provOpts);
+        const bodyText = snap.planText ? sanitizeHumanLabel(snap.planText, '') : '';
         const entry = {
           itemKey: snap.itemKey,
           kind: 'snapshot',
           title: heading,
+          ...(bodyText ? { bodyText } : {}),
           note: [timeNote, superseded ? T.supersededMark : ''].filter(Boolean).join(' · '),
           superseded,
           contradicts: false,
