@@ -262,25 +262,28 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
  * anything unsure, unreadable, failing, or a different target that cannot be named is 'rest' (nothing is proposed). Nothing is written here.
  * → { status: 'same'|'structure'|'rest', structure?, receipt }
  */
-export async function planCompleteTarget({ graph, snapshotId, planTitle, message, client, thresholds: overrides, timeoutMs, signal, recent = [], richSummary = false } = {}) {
+export async function planCompleteTarget({ graph, snapshotId, planTitle, message, client, thresholds: overrides, timeoutMs, signal, recent = [], richSummary = false, checkValue = false } = {}) {
   const thresholds = decisionThresholds(overrides)
   const hasParts = (Array.isArray(graph?.occurrences) ? graph.occurrences : []).some(item => item?.snapshotId === snapshotId && item.parentRef != null)
-  if (!client || !hasParts) return { status: 'same', receipt: null }
+  if (!client || (!hasParts && !checkValue)) return { status: checkValue ? 'rest' : 'same', receipt: null }
   const only = cleanRecent(recent).length ? RECENT_ONLY_THIS : ''
   const held = richSummary ? planItemSummary(graph, snapshotId, { rich: true }) : planDescription(graph, snapshotId) // L130: flag EGDESK_MEMBRAIN_PLAN_SUMMARY adds the plan node's own sentence
   const options = uniqueOptions([
-    { label: TARGET_SAME, description: "The message speaks of the plan's own listed parts as they are.", item: 'same' },
-    { label: TARGET_DIFFERENT, description: "The message speaks of something other than the plan's listed parts (another thing instead of one of them).", item: 'different' }])
+    { label: TARGET_SAME, description: checkValue ? "The message establishes completion of the whole plan as described." : "The message speaks of the plan's own listed parts as they are.", item: 'same' },
+    { label: TARGET_DIFFERENT, description: checkValue ? "The whole plan was completed with a substitution for a listed part." : "The message speaks of something other than the plan's listed parts (another thing instead of one of them).", item: 'different' },
+    ...(checkValue ? [{ label: 'changed', description: 'Only a recorded fact or value is being corrected; the message does not establish completion of the plan.', item: 'fact' },
+      { label: 'none', description: 'The message does not establish either a value correction or completion of the whole plan.', item: 'rest' }] : [])])
   const receipt = { useCase: 'timeline.complete_target' }
   let answered
   try {
     answered = await client.decide({ input: `${decisionInput(message, recent)}\n\nPlan: ${compactText(planTitle, 120)}${held ? `\n${held}` : ''}`,
-      questions: [choiceQuestion('plan_target', 'The message reports that a plan is done. Does it speak of the same things the plan lists, or of something different from them?' + only, options)], timeoutMs, signal })
+      questions: [choiceQuestion('plan_target', (checkValue ? 'What does this message establish: completion of the whole listed plan (as planned or with a substitution), just a correction of a fact, or neither? Sharing a subject is not evidence of completion.' : 'The message reports that a plan is done. Does it speak of the same things the plan lists, or of something different from them?') + only, options)], timeoutMs, signal })
   } catch { return { status: 'rest', receipt } }
   const pick = readChoice(answered.answers, 'plan_target', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   Object.assign(receipt, { target: { value: pick.value, confidence: pick.confidence, state: pick.state }, usage: answered.usage })
   if (pick.state !== 'accepted') return { status: 'rest', receipt }
   const chosen = options.find(option => option.value === pick.value)?.item
+  if (chosen === 'fact') return { status: 'fact', receipt }
   if (chosen === 'same') return { status: 'same', receipt }
   if (chosen !== 'different') return { status: 'rest', receipt }
   const named = await planStructureChange({ graph, snapshotId, planTitle, message, client, thresholds: overrides, timeoutMs, signal, recent })
@@ -376,7 +379,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
   async function proposeBase(args = {}) {
     const first = await proposeOne(args)
     if (!splitOn() || ['disabled', 'applied', 'proposal'].includes(first.status) || (first.status === 'skipped' && NO_SPLIT_REASONS.includes(first.reason))) return first
-    if (keepPlanOpen(first)) return first
+    if (keepPlanOpen(first) || first.reason === 'completion_or_fact') return first
     const text = typeof args.message === 'string' ? args.message.trim() : ''
     const pieces = splitSentences(text)
     if (pieces.length < 2) return first
@@ -389,6 +392,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
       const found = await proposeOne({ message: piece, turn: args.turn, whole: text, ...(batch ? { via: batch.clientFor(index) } : {}) })
       judged += 1
       if (found.status === 'proposal' || found.status === 'applied') return { ...found, receipt: { ...(found.receipt ?? {}), split: counts({ proposed: found.status === 'proposal' }) } }
+      if (found.reason === 'completion_or_fact') return found
       if (found.status === 'skipped' && found.reason === 'provider_fallback') break
     }
     return { ...first, receipt: { ...(first.receipt ?? {}), split: counts({ proposed: false }) } }
@@ -444,7 +448,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     const openItems = candidatesFromOntologyGraph(graph).filter(item => item.id.startsWith(SNAPSHOT_PREFIX) && item.timeSlice === 'planned')
       .map(item => item.summary ? item : { ...item, summary: planItemSummary(graph, item.id.slice(SNAPSHOT_PREFIX.length), { rich: planSummaryOn() }) })
     const planRecent = recentOn() || whole ? await earlierWith(turn, text, whole) : []
-    const plan = await planTimelineTransition({ message: text, openItems, client: askClient, thresholds, ...(planRecent.length ? { recent: planRecent } : {}), ...(planQuestionOn() ? { planQuestion: true } : {}), ...(partialStepOn() ? { partialStep: true } : {}) })
+    let plan = await planTimelineTransition({ message: text, openItems, client: askClient, thresholds, ...(planRecent.length ? { recent: planRecent } : {}), ...(planQuestionOn() ? { planQuestion: true } : {}), ...(partialStepOn() ? { partialStep: true } : {}) })
     if (resting()) return { status: 'skipped', reason: 'provider_fallback' } // the main provider failed during this very turn
     if (plan.status === 'needs_reasoning' && plan.item?.id?.startsWith(SNAPSHOT_PREFIX)) {
       // the decision model chose 'changed': same confirmation flow, the text is rewritten in place after the person confirms
@@ -464,9 +468,20 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
       return { status: 'proposal', proposalId, title: plan.item.title, kind: 'change', confirmText: scoped(MEMBRAIN_CHANGE_TEXT.confirm(plan.item.title, structure) + (changeTime ? MEMBRAIN_PAST_TEXT.planTimeChanged(planTimeSuffix(changeTime)) : ''), agent), ...(agent ? { scope: 'agent' } : {}), ...(changeTime ? { plannedTime: changeTime } : {}),
         ...(structure ? { structure: { from: structure.from, to: structure.to } } : {}), receipt: { ...(changed.receipt ? { ...plan.receipt, structure: changed.receipt } : plan.receipt), ...(timed ? { planTime: timed.receipt } : {}) } }
     }
+    // An automatic completion, or a possible correction of an existing visible fact, must not
+    // bypass the fact judgment merely because the initial transition question picked completion.
+    let checked = null
+    if (plan.proposal?.to === 'present' && completeCheckOn() && factsOn() && changeFactOn()
+      && (autoOn() || graphForAgent(graph, agent?.profileId ?? null).nodes?.some(n => n?.type === 'fact'))) {
+      const p = plan.proposal
+      checked = await planCompleteTarget({ graph, snapshotId: p.itemId.slice(SNAPSHOT_PREFIX.length), planTitle: p.title, message: text, client: askClient, thresholds, recent: planRecent, richSummary: planSummaryOn(), checkValue: true })
+      if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
+      if (checked.status === 'rest' || (agent && checked.status === 'structure')) return { status: 'uncertain', reason: 'completion_or_fact', receipt: { ...plan.receipt, completeTarget: checked.receipt } }
+      if (checked.status === 'fact') plan = { status: 'none', receipt: { ...plan.receipt, completeTarget: checked.receipt } }
+    }
     // Round m (L169): does the message only point at the answer before? Then that answer (masked, clipped) is what the fact / creation judgments read and what is recorded.
     let content = text, judged = text, fromAnswer = false, rememberReceipt = null
-    if (plan.status !== 'proposal' && rememberPrevOn() && ['none', 'uncertain', 'skipped'].includes(plan.status)) {
+    if (checked?.status !== 'fact' && plan.status !== 'proposal' && rememberPrevOn() && ['none', 'uncertain', 'skipped'].includes(plan.status)) {
       let previous = ''
       try { previous = cleanPrev(await prevOf(turn)) } catch { previous = '' }
       if (previous) {
@@ -484,16 +499,17 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
       if (noted) return { status: 'applied', changeId: noted.changeId }
       const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: judged, client: askClient, thresholds, recent: await factEarlierWith(turn, text, whole), ...(whole && factRecentOn() ? { whole } : {}), ...(factTargetsOn() ? { focus: true } : {}), ...(changeFactOn() ? { changeFact: true } : {}), ...(newThingOn() ? { newThing: true } : {}), ...(factRecentOn() ? { factRecent: true } : {}), ...(multiThingOn() ? { multiThing: true } : {}), ...(guideOn() ? { guide: true } : {}), ...(researchOn() ? { research: true } : {}) })
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
+      if (checked?.status === 'fact' && (found.status !== 'fact' || found.receipt?.kind?.value !== 'changed' || found.receipt.kind.state !== 'accepted')) return { status: 'uncertain', reason: 'completion_or_fact', receipt: plan.receipt }
       if (found.status === 'fact' || found.status === 'new_fact' || found.status === 'new_facts') {
         const isMulti = found.status === 'new_facts'
         const isNew = found.status === 'new_fact' || isMulti
         const isGuide = found.guide === true
         const proposalId = `prop-${randomUUID()}`
-        pending.set(proposalId, { proposalId, kind: 'fact', aboutConceptId: isNew ? null : found.fact.conceptId, title: isNew ? null : found.fact.label, message: content, ...(isNew ? { newThing: true } : {}), ...(isGuide ? { guide: true } : {}), ...(isMulti ? { multi: { count: found.count, plus: found.plus === true, ...(factRecentOn() ? { recent: cleanFactRecent(await factEarlierWith(turn, text, whole)) } : {}) } } : {}), ...(fromAnswer ? { fromAnswer: true } : {}),
+        pending.set(proposalId, { proposalId, kind: 'fact', ...(completeCheckOn() && changeFactOn() && found.receipt?.kind?.value === 'changed' ? { valueCorrection: true } : {}), aboutConceptId: isNew ? null : found.fact.conceptId, title: isNew ? null : found.fact.label, message: content, ...(isNew ? { newThing: true } : {}), ...(isGuide ? { guide: true } : {}), ...(isMulti ? { multi: { count: found.count, plus: found.plus === true, ...(factRecentOn() ? { recent: cleanFactRecent(await factEarlierWith(turn, text, whole)) } : {}) } } : {}), ...(fromAnswer ? { fromAnswer: true } : {}),
           turn: turnOf(turn), graphHash: sha(JSON.stringify(graph)), messageHash: sha(text), createdAt: now(), confirmedJob: null, ...(agent ? { agent } : {}) })
         trim(pending, MAX_PENDING)
         const sentence = isGuide ? guideConfirmText({ label: isNew ? null : found.fact.label, message: content, fromAnswer }) : isMulti ? multiFactConfirmText({ message: content, count: found.count, plus: found.plus === true, fromAnswer }) : isNew ? newFactConfirmText({ message: content, fromAnswer }) : fromAnswer ? prevFactConfirmText({ label: found.fact.label, message: content }) : factConfirmText({ label: found.fact.label, message: content })
-        return { status: 'proposal', proposalId, kind: 'fact', title: isNew ? null : found.fact.label, ...(isNew ? { newThing: true } : {}), ...(isGuide ? { guide: true } : {}), ...(isMulti ? { multiCount: found.count } : {}), confirmText: scoped(sentence, agent), ...(agent ? { scope: 'agent' } : {}), receipt: withPrev(keepOpen ? { ...found.receipt, transition: plan.receipt } : found.receipt) }
+        return { status: 'proposal', proposalId, kind: 'fact', title: isNew ? null : found.fact.label, ...(isNew ? { newThing: true } : {}), ...(isGuide ? { guide: true } : {}), ...(isMulti ? { multiCount: found.count } : {}), confirmText: scoped(sentence, agent), ...(agent ? { scope: 'agent' } : {}), receipt: withPrev(keepOpen || checked?.status === 'fact' ? { ...found.receipt, transition: plan.receipt } : found.receipt) }
       }
     }
     if (keepOpen) return { status: plan.status, ...(plan.partial ? { partial: true } : {}), receipt: plan.receipt }
@@ -519,8 +535,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     if (already) return { status: 'applied', changeId: already.changeId }
     const kind = proposal.to === 'present' ? 'complete' : 'cancel'
     // Round l (L129): does the completion speak of the plan's own parts, or of something else? Different and named: proposed as completed WITH the change; different but unsure: rested.
-    let checked = null
-    if (kind === 'complete' && completeCheckOn()) {
+    if (!checked && kind === 'complete' && completeCheckOn()) {
       checked = await planCompleteTarget({ graph, snapshotId: proposal.itemId.slice(SNAPSHOT_PREFIX.length), planTitle: proposal.title, message: text, client: askClient, thresholds, ...(planRecent.length ? { recent: planRecent } : {}), ...(planSummaryOn() ? { richSummary: true } : {}) })
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
       if (checked.status === 'rest' || (checked.status === 'structure' && agent)) return { status: 'uncertain', reason: 'complete_target', receipt: { ...plan.receipt, completeTarget: checked.receipt } }
@@ -628,6 +643,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
         const judged = entry.auto === true ? judgedOf({ kind: entry.judgedKind, thing: newConcept ? 'new' : 'listed' }) : null
         // Round o (lane ONTOCONFLICT): only an automatic write about a listed thing that already has a current recorded value asks (one decision call); 'add' writes exactly as before
         const planned = conflictOn() && entry.auto === true && !newConcept && aboutId ? await planConflict({ graph, aboutId, scope: privateTo, message: entry.message, client, thresholds, timeoutMs }) : null
+        if (entry.valueCorrection && planned?.receipt && (planned.receipt.state !== 'accepted' || !['add', ...CONFLICT_MODES].includes(planned.receipt.value))) return fail(job, 'uncertain')
         const marked = planned && CONFLICT_MODES.includes(planned.mode)
         const baseWritten = judged ? { ...provenance, judged } : provenance
         const written = splitEvidence ? { ...baseWritten, evidence: splitEvidence } : baseWritten
@@ -767,6 +783,9 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     if (!job || job.status !== 'done' || !job.changeId || resting()) return null
     const verdict = await askCorrection({ record, message: text, client, thresholds })
     if (verdict.status !== AUTO_CANCEL && verdict.status !== AUTO_CORRECT) return null
+    // A correction is not a cancellation. With fact replacement enabled, preserve the source
+    // until the fact target and relation are judged; this also preserves it on uncertainty.
+    if (verdict.status === AUTO_CORRECT && record.kind === 'fact' && factsOn() && changeFactOn() && completeCheckOn() && conflictOn()) return null
     const reverted = await revertById(job.changeId)
     if (!reverted) return null
     autoLog.delete(conversationId)
@@ -820,6 +839,13 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     if (fixed?.verdict === AUTO_CORRECT) {
       if (out?.auto) return { ...out, reverted: { changeId: fixed.changeId } }
       return { status: 'reverted', changeId: fixed.changeId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt }
+    }
+    // FAIL_LINE covers decisions that never started a job too. Log only a closed outcome,
+    // not the message, target, model answer, turn IDs or credentials. No ontology write.
+    if (['none', 'uncertain', 'fallback', 'skipped'].includes(out.status) && (typeof failLine === 'function' ? failLine() : failLine) === true) {
+      const reason = ['completion_or_fact', 'complete_target', 'provider_fallback', 'no_structure_change', 'no_open_plans', 'no_ontology', 'plan_exists', 'not_configured', 'unreachable'].includes(out.reason) ? out.reason
+        : out.partial ? 'partial' : out.status === 'none' && out.receipt?.statement?.value === 'neither' ? 'no_state_change' : out.status === 'none' ? 'no_accepted_proposal' : out.status
+      try { (failLog ?? console.info)('[qa-membrain] ' + JSON.stringify({ status: out.status, reason })) } catch { /* diagnostic only */ }
     }
     const value = out.receipt?.statement?.value
     if (unsureOn() && out.status === 'uncertain' && out.receipt?.useCase === 'membrain.create' && ['plan', 'present', ...(pastOn() ? ['past'] : [])].includes(value)) {
