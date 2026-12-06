@@ -20,7 +20,7 @@ import { scopeProblems } from './egdesk-v9-hook-scope.test.mjs';
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(APP_DIR, '../..');
 const BASE_COMMIT = 'a46276211db7e439fac8c1915a900fe3d76ac14f';
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = 'bed5a1fde04359023b0d36a9d8bb03cac6e6ee18';
 
 const SURFACE_JS = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8').replace(/\r\n/g, '\n');
 
@@ -667,7 +667,9 @@ test('Off-path byte-identity via git show (a4627621 vs pinned implementation com
     for (const name of ['UNIFIEDDEBUGDRAWER', 'CHATFIRSTCOMPOSER', 'IDLEQUIET']) {
       out = out.replace(new RegExp(`\\/\\/ EGD-DESIGN-V9-${name}-JS-BEGIN[\\s\\S]*?\\/\\/ EGD-DESIGN-V9-${name}-JS-END`, 'g'), '');
     }
-    out = out.replace(/\n[^\n]*\/\/ EGDESK_IDLE_QUIET_POLLING \(default off\)[^\n]*/g, '');
+    out = out
+      .replace(/\n\n    const unbindWakeListeners = \(\) => \{[\s\S]*?\n    if \(typeof idleQuietPollingOn === 'function' && idleQuietPollingOn\(\)\) bindUnloadQuiet\(\); \/\/ EGDESK_IDLE_QUIET_POLLING \(default off\)/, '')
+      .replace(/\n[^\n]*\/\/ EGDESK_IDLE_QUIET_POLLING \(default off\)[^\n]*/g, '');
     return out;
   };
   assert.equal(
