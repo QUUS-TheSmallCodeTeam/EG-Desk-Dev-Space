@@ -10,7 +10,9 @@ use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
+mod commits;
 mod moves;
+pub use commits::{commit_relations, CommitRelation, CommitRelationKind, CommitRelationQuery, DEFAULT_MAX_COMMITS};
 pub use moves::anchor_moves;
 
 pub const MAX_PARSE_BYTES: u64 = 1_000_000;
