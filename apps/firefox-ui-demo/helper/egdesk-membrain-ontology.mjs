@@ -179,12 +179,17 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
   // L144 (same flag): only the branches are options (see egdesk-membrain-branch.mjs); the names below a branch and the concept's aliases go into its option text
   const view = asked ? branchView(occurrences, nodes, labelOf) : null
   const branchOf = occurrence => view?.branches.find(entry => entry.occurrence === occurrence)
+  const leafParts = []
   for (const occurrence of occurrences) {
     if (occurrence.parentRef == null || !nodes.has(occurrence.conceptId)) continue // the root is the plan's subject itself
-    if (view && !branchOf(occurrence)) continue
     const parent = occurrences.find(item => item.refId === occurrence.parentRef)
     const held = nodes.get(occurrence.conceptId)
     const base = asked ? structurePartDescription({ relation: occurrence.relation, parent: parent ? labelOf(parent) : '', layer: held?.layer, type: held?.type }) : `${occurrence.relation}${parent ? ` of ${labelOf(parent)}` : ''}`
+    if (view && !branchOf(occurrence)) {
+      const aliases = view.aliasesOf(occurrence)
+      leafParts.push({ label: labelOf(occurrence), description: `${base}${aliases.length ? ` Also called: ${aliases.join(', ')}.` : ''}`, item: occurrence })
+      continue
+    }
     parts.push({ label: labelOf(occurrence), description: view ? branchDescription(base, { below: branchOf(occurrence).below, aliases: view.aliasesOf(occurrence), labelOf }) : base, item: occurrence })
   }
   if (!client || !parts.length) return { status: 'none', receipt: null }
@@ -198,9 +203,25 @@ export async function planStructureChange({ graph, snapshotId, planTitle, messag
   } catch { return { status: 'fallback', receipt } }
   const pick = readChoice(first.answers, 'plan_part', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   Object.assign(receipt, { part: { value: pick.value, confidence: pick.confidence, state: pick.state }, usage: first.usage })
-  if (pick.state !== 'accepted') return { status: 'uncertain', receipt }
-  let part = options.find(option => option.value === pick.value)?.item ?? null
-  if (!part) return { status: 'none', receipt }
+  let part = pick.state === 'accepted' ? (options.find(option => option.value === pick.value)?.item ?? null) : null
+  if (!part && view && leafParts.length && (pick.state === 'uncertain' || pick.state === 'accepted')) {
+    const leafOptions = uniqueOptions([{ label: STRUCTURE_NONE, description: 'The message changes the plan without replacing any listed part by another.', item: null }, ...leafParts])
+    let leafFirst
+    try {
+      leafFirst = await client.decide({ input, questions: [choiceQuestion('plan_part', STRUCTURE_QUESTION_PART + only, leafOptions)], timeoutMs, signal })
+    } catch { return { status: 'fallback', receipt } }
+    const leafPick = readChoice(leafFirst.answers, 'plan_part', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+    receipt.leafPart = { value: leafPick.value, confidence: leafPick.confidence, state: leafPick.state }
+    if (leafPick.state !== 'accepted') return { status: 'uncertain', receipt }
+    const leafChosen = leafOptions.find(option => option.value === leafPick.value)?.item ?? null
+    if (!leafChosen) return { status: 'none', receipt }
+    receipt.branchPart = receipt.part
+    receipt.part = receipt.leafPart
+    part = leafChosen
+  } else {
+    if (pick.state !== 'accepted') return { status: 'uncertain', receipt }
+    if (!part) return { status: 'none', receipt }
+  }
   // L144: a branch with parts below is asked once more: all of it, or one part inside it (unsure: nothing is proposed)
   const entry = branchOf(part)
   if (entry && entry.below.length) {
