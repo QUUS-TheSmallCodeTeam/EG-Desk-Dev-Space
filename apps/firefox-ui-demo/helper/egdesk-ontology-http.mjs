@@ -14,6 +14,7 @@ import { appDataDirectory } from './egdesk-context-store.mjs'
 import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
 import { computeBridgeBuildHash } from './egdesk-bridge-build.mjs'
 import { isPatchedSqliteVersion } from './egdesk-sqlite-runtime.mjs'
+import { validateFirefoxProfile } from '../scripts/validate-firefox-profile.mjs' // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const VALIDATOR = path.join(HERE, '../scripts/validate-firefox-profile.mjs')
@@ -27,8 +28,14 @@ const HEX = /^[a-f0-9]{64}$/
 // a profile, a directory or a seed. Revalidate even for direct bridge starts.
 function verifiedProfile(profilePath) {
   if (typeof profilePath !== 'string' || !path.isAbsolute(profilePath)) throw new Error('Firefox profile binding is unavailable')
-  const result = spawnSync(process.execPath, [VALIDATOR, profilePath], { encoding: 'utf8', timeout: 10000, maxBuffer: 8192 })
-  if (result.status === 0 && result.stdout.trim() === profilePath) return profilePath
+  if (process.env.EGDESK_PERF_FAST_BRIDGE_BOOT === 'on') { // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
+    let validated = null
+    try { validated = validateFirefoxProfile(profilePath) } catch {}
+    if (validated === profilePath) return profilePath
+  } else {
+    const result = spawnSync(process.execPath, [VALIDATOR, profilePath], { encoding: 'utf8', timeout: 10000, maxBuffer: 8192 })
+    if (result.status === 0 && result.stdout.trim() === profilePath) return profilePath
+  }
   // The Windows launcher has an existing, exact persistent profile authority
   // (separate from the marker-based disposable-profile validator).
   if (process.platform === 'win32') {
@@ -220,8 +227,10 @@ export function openBoundOntologyStore({ binding, dataDir, openStore, seedScope 
   const { dbPath, baselinePath } = ontologyStoragePaths({ dataDir, profileId: binding.profileId })
   let opened = null
   try {
-    opened = openStore({ dbPath })
-    if (!opened.status().initialized) {
+    const fastBoot = process.env.EGDESK_PERF_FAST_BRIDGE_BOOT === 'on' // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
+    opened = fastBoot ? openStore({ dbPath, fastOpen: true }) : openStore({ dbPath }) // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
+    const initialized = fastBoot && typeof opened.isInitialized === 'function' ? opened.isInitialized() : opened.status().initialized // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
+    if (!initialized) {
       verifyOntologyBaseline(baselinePath)
       // A deployed graph may not correspond to the current repository's
       // Markdown. Preserve its exact bytes without claiming any match.
@@ -231,7 +240,8 @@ export function openBoundOntologyStore({ binding, dataDir, openStore, seedScope 
       const seed = seedScope === 'system' ? scopeSeed({ graph, rawGraphJson, sourceDocuments: [] }, 'system') : { graph, rawGraphJson, sourceDocuments: [] }
       opened.importGraph(seed.graph, { rawGraphJson: seed.rawGraphJson, sourceDocuments: seed.sourceDocuments, sourceLabel: seedScope === 'system' ? 'legacy-graph-baseline:system-scope' : 'legacy-graph-baseline' })
     }
-    if (!opened.integrity().ok) throw new Error('Ontology integrity check failed')
+    const integrity = fastBoot && typeof opened.quickIntegrity === 'function' ? opened.quickIntegrity() : opened.integrity() // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
+    if (!integrity.ok) throw new Error('Ontology integrity check failed')
     return opened
   } catch (error) {
     try { opened?.close() } catch {}
@@ -259,16 +269,28 @@ function publicSummary(value, depth = 0) {
   return Object.fromEntries(Object.entries(value).filter(([key]) => HEALTH_KEYS.has(key)).map(([key, item]) => [key, publicSummary(item, depth + 1)]))
 }
 
+// EGDESK_PERF_FAST_BRIDGE_BOOT-BEGIN
+const ontologyHealthCache = new WeakMap()
+// EGDESK_PERF_FAST_BRIDGE_BOOT-END
+
 export async function ontologyHealth({ binding, store, runtime }) {
   let detail = null
   let ready = Boolean(binding && store)
   if (ready) {
     try {
-      const status = await store.status()
-      detail = publicSummary(status)
-      const integrity = await store.integrity()
-      ready = detail?.initialized === true && integrity?.ok === true
-      detail = { ...detail, sourceMode: status?.initialized ? (status.sourceDocumentCount > 0 ? 'graph-and-archived-documents' : 'graph-only') : null, integrity: { ok: integrity?.ok === true } }
+      const cacheKey = process.env.EGDESK_PERF_FAST_BRIDGE_BOOT === 'on' && typeof store?.healthCacheKey === 'function' ? store.healthCacheKey() : null // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
+      const cached = cacheKey ? ontologyHealthCache.get(store) : null // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
+      if (cached && cached.key === cacheKey) { // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
+        ready = cached.ready
+        detail = cached.detail ? structuredClone(cached.detail) : null
+      } else {
+        const status = await store.status()
+        detail = publicSummary(status)
+        const integrity = await store.integrity()
+        ready = detail?.initialized === true && integrity?.ok === true
+        detail = { ...detail, sourceMode: status?.initialized ? (status.sourceDocumentCount > 0 ? 'graph-and-archived-documents' : 'graph-only') : null, integrity: { ok: integrity?.ok === true } }
+        if (cacheKey) ontologyHealthCache.set(store, { key: cacheKey, ready, detail: structuredClone(detail) }) // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
+      }
     }
     catch { ready = false }
   }

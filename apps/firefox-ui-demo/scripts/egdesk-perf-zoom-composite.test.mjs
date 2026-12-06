@@ -439,7 +439,7 @@ test('off path is byte-identical to the base commit once the flag blocks are tak
 
 // Measure the actual cascade, including every transition rule in the sheet, not just our block.
 import { browser, inspectCanvas } from './egdesk-zoom-cascade.support.mjs';
-test('full-sheet cascade across landmark, craft, rail and focus combinations; measured shadow restarts', { skip: browser ? false : 'set CHROME_BIN to an isolated headless Chromium executable' }, async t => {
+test('full-sheet cascade across landmark, craft, rail and focus combinations; measured shadow restarts', { skip: browser ? false : 'set EGDESK_FIREFOX_BIN to an isolated headless Firefox executable' }, async t => {
   const sc = SCENARIOS[0];
   const fixture = gitFixture(t, () => ({
     oldCss: gitShowApp('dd56338355a25efa598cc44661c53625b5ae7869', CSS_REL),

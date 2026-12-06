@@ -11,14 +11,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compileFunction } from 'node:vm';
 import { contrastRatio, parseColor } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
+import { geckoSkipReason, launchHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(HERE, '..');
@@ -518,66 +518,18 @@ function parseAnyColor(raw) {
 }
 
 test('isolated browser: neutralizes search badges/hover, memo ask button/input layout, and topbar save fill across light and dark themes', async t => {
-  const binary = [
-    process.env.CHROME_BIN,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/google-chrome',
-  ].find(p => p && fs.existsSync(p));
-  if (!binary) return t.skip('Chrome unavailable for native CSS cascade check');
-
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'w18-accent-layout-'));
-  let proc;
+  let gecko;
   try {
-    proc = spawn(binary, [
-      '--headless', '--remote-debugging-pipe', '--disable-background-networking', '--disable-sync',
-      '--disable-extensions', '--no-first-run', '--no-default-browser-check', '--disable-component-update',
-      '--host-resolver-rules=MAP * ~NOTFOUND', '--disk-cache-size=1', `--user-data-dir=${profile}`, 'about:blank',
-    ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+    gecko = await launchHeadlessGecko({ prefix: 'w18-accent-layout-' });
   } catch (error) {
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 4 });
-    if (error?.code === 'EGUARD') return t.skip('child_process.spawn blocked by gate guard (EGUARD)');
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
     throw error;
   }
-  const pending = new Map();
-  let seq = 0;
-  let buffer = '';
-  const closed = new Promise(resolve => proc.once('close', resolve));
-  t.after(async () => {
-    proc.kill();
-    await closed;
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 4 });
-  });
-  proc.once('exit', () => { for (const p of pending.values()) p.reject(Error('layout engine exited')); });
-  proc.stdio[4].setEncoding('utf8');
-  proc.stdio[4].on('data', chunk => {
-    buffer += chunk;
-    let end;
-    while ((end = buffer.indexOf('\0')) !== -1) {
-      const packet = JSON.parse(buffer.slice(0, end));
-      buffer = buffer.slice(end + 1);
-      const p = pending.get(packet.id);
-      if (!p) continue;
-      pending.delete(packet.id);
-      if (packet.error) p.reject(Error(packet.error.message));
-      else p.resolve(packet.result);
-    }
-  });
-  const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
-    const id = ++seq;
-    pending.set(id, { resolve, reject });
-    proc.stdio[3].write(JSON.stringify({ method, params, sessionId, id }) + '\0');
-  });
-  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-  const call = (method, params) => send(method, params, sessionId);
-  const run = async expression => {
-    const { result, exceptionDetails } = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-    assert.equal(exceptionDetails?.exception?.description ?? exceptionDetails?.text, undefined);
-    return result.value;
-  };
+  t.after(() => gecko.close());
+  const run = expression => gecko.eval(expression);
 
-  await run(`
+  await gecko.exec(`
     const style = document.createElement('style');
     style.textContent = ${JSON.stringify(CAND_CSS)};
     document.head.append(style);
@@ -644,15 +596,15 @@ test('isolated browser: neutralizes search badges/hover, memo ask button/input l
   assert.deepEqual(parseColor(offSnap.saveBtnBg), parseColor(offSnap.primaryContainer));
 
   // Turn flag ON + reduced-motion attribute
-  await run(`
+  await gecko.exec(`
     document.documentElement.classList.add('egd-accent-role-discipline');
     document.documentElement.setAttribute('data-egd-accent-role-discipline', '1');
     document.documentElement.setAttribute('data-egd-motion', 'reduce');
   `);
 
   for (const theme of ['light', 'dark']) {
-    await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
-    await run(`document.documentElement.setAttribute('data-egd-theme', ${JSON.stringify(theme)})`);
+    await gecko.setEmulatedMedia([{ name: 'prefers-color-scheme', value: theme }]);
+    await gecko.exec(`document.documentElement.setAttribute('data-egd-theme', ${JSON.stringify(theme)})`);
 
     const onSnap = await run(`(() => {
       const cs = sel => getComputedStyle(document.querySelector(sel));
@@ -716,7 +668,7 @@ test('isolated browser: neutralizes search badges/hover, memo ask button/input l
 
     // Hover over a non-active search result row: pointer hover must use neutral --egd-hover, not --egd-primary wash
     const [hx, hy] = await run(`(() => { const r = document.querySelector('#res-hover').getBoundingClientRect(); return [r.left + 8, r.top + r.height / 2]; })()`);
-    await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: hx, y: hy });
+    await gecko.mouseMove(hx, hy);
     const hoverSnap = await run(`(() => {
       const rootCs = getComputedStyle(document.documentElement);
       return {
@@ -727,11 +679,11 @@ test('isolated browser: neutralizes search badges/hover, memo ask button/input l
     })()`);
     assert.deepEqual(parseAnyColor(hoverSnap.rowBg), parseAnyColor(hoverSnap.hoverToken), `${theme} search result hover uses neutral --egd-hover`);
     assert.notDeepEqual(parseAnyColor(hoverSnap.rowBg), parseAnyColor(hoverSnap.activeBg), `${theme} search result hover stays distinct from keyboard-active row`);
-    await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+    await gecko.mouseMove(0, 0);
   }
 
   // Low #1: forced-colors active drops inset box-shadow on type badges (specificity >= 1,5,0)
-  await call('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] });
+  await gecko.setEmulatedMedia([{ name: 'forced-colors', value: 'active' }]);
   const forcedShadows = await run(`(() => {
     const cs = sel => getComputedStyle(document.querySelector(sel)).boxShadow;
     return {

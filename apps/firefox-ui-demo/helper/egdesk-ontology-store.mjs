@@ -260,7 +260,7 @@ export class OntologyStore {
   #db;
   #runtime;
   #closed = false;
-  constructor({ dbPath } = {}) {
+  constructor({ dbPath, fastOpen = false } = {}) { // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
     // Must precede opening or creating any persistent file; never bypassed in tests.
     this.#runtime = assertPatchedSqliteRuntime();
     const location = safePath(dbPath);
@@ -279,7 +279,7 @@ export class OntologyStore {
         fail('UNSUPPORTED_ONTOLOGY_STORE', 'Existing database is not a supported ontology store; it was not reset', 409);
       }
       this.#db.exec('COMMIT');
-      const result = this.integrity();
+      const result = fastOpen === true ? this.quickIntegrity() : this.integrity(); // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
       if (!result.ok) fail('ONTOLOGY_STORE_CORRUPT', `Ontology store was not reset: ${result.issues.join('; ')}`, 500);
       if (this.dbPath !== ':memory:' && this.#db.prepare('PRAGMA journal_mode=WAL').get().journal_mode !== 'wal') fail('STORE_OPEN_FAILED', 'WAL could not be enabled', 500);
       this.#db.exec('PRAGMA synchronous=FULL;');
@@ -405,6 +405,37 @@ export class OntologyStore {
     return { ok: issues.length === 0, issues };
     });
   }
+
+  // EGDESK_PERF_FAST_BRIDGE_BOOT-BEGIN
+  isInitialized() {
+    this.#open();
+    return this.#read(() => Boolean(this.#db.prepare('SELECT 1 FROM ontology_imports WHERE id=1').get()));
+  }
+
+  quickIntegrity() {
+    this.#open();
+    return this.#read(() => {
+      const issues = [];
+      try {
+        for (const row of this.#db.prepare('PRAGMA quick_check').all()) if (row.quick_check !== 'ok') issues.push(row.quick_check);
+        for (const row of this.#db.prepare('PRAGMA foreign_key_check').all()) issues.push(`Foreign key violation in ${row.table}`);
+        const hasArchive = Boolean(this.#db.prepare('SELECT 1 FROM ontology_imports WHERE id=1').get());
+        const hasMeta = Boolean(this.#db.prepare('SELECT 1 FROM ontology_meta WHERE id=1').get());
+        if (hasArchive !== hasMeta) issues.push('Import marker and current graph disagree');
+        if (!hasMeta) {
+          const sourceCount = this.#db.prepare('SELECT COUNT(*) AS n FROM ontology_source_documents').get().n;
+          if (sourceCount || Object.values(this.#counts()).some(Boolean)) issues.push('Uninitialized store contains data; reseeding refused');
+        }
+      } catch (cause) { issues.push(cause.message); }
+      return { ok: issues.length === 0, issues };
+    });
+  }
+
+  healthCacheKey() {
+    this.#open();
+    return `${this.#db.prepare('SELECT total_changes() AS n').get().n}:${this.#db.prepare('PRAGMA data_version').get().data_version}:${this.#db.prepare('PRAGMA schema_version').get().schema_version}`;
+  }
+  // EGDESK_PERF_FAST_BRIDGE_BOOT-END
 
   // Data-only export: caller chooses a destination and its own overwrite policy.
   exportArchive() {
