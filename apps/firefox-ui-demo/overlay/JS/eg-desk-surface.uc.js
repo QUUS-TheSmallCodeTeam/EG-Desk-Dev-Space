@@ -15868,6 +15868,7 @@
     if (typeof unifiedDebugRenderDrawer === 'function') delete unifiedDebugRenderDrawer.cache;
     if (typeof document !== 'undefined') {
       const hud = document.getElementById('egd-hud'), body = document.getElementById('egd-hud-body');
+      if (hud && !enabled) drawerFitCancel(hud);
       if (hud && body) {
         const hidden = hud.classList?.contains?.('egd-hud-hidden') === true;
         drawerFocusLock(hud, body, hidden);
@@ -15876,6 +15877,25 @@
       }
     }
     return {};
+  }
+  function drawerFitCancel(hud) {
+    if (!hud) return;
+    if (hud._drawerFitRaf != null) {
+      const rafId = hud._drawerFitRaf;
+      delete hud._drawerFitRaf;
+      try { window.cancelAnimationFrame?.(rafId); } catch {}
+    }
+    if (hud._drawerFitTimer != null) {
+      const timerId = hud._drawerFitTimer;
+      delete hud._drawerFitTimer;
+      try { window.clearTimeout?.(timerId); } catch {}
+    }
+    if (hud._drawerFitUnload) {
+      const onUnload = hud._drawerFitUnload;
+      delete hud._drawerFitUnload;
+      try { window.removeEventListener?.('unload', onUnload); } catch {}
+    }
+    if (hud._drawerFitTick) delete hud._drawerFitTick;
   }
   // The lock belongs to the hidden HUD, not to the current bridge capability.
   // Preserve author tabindex values; inert covers pointer, Tab and scripted focus.
@@ -15924,20 +15944,34 @@
       return true;
     };
     if (!project()) return false;
+    drawerFitCancel(hud);
     const tick = () => {
-      if (hud._drawerFitTick !== tick || hud.classList.contains('egd-hud-hidden')) return;
+      if (hud._drawerFitTick !== tick || !drawerReuseEnabled || hud.classList.contains('egd-hud-hidden')) return;
       if (!project()) nativeClamp();
     };
+    const onUnload = () => drawerFitCancel(hud);
     hud._drawerFitTick = tick;
-    window.requestAnimationFrame?.(tick);
-    window.setTimeout(() => { tick(); if (hud._drawerFitTick === tick) delete hud._drawerFitTick; }, 240);
+    hud._drawerFitUnload = onUnload;
+    window.addEventListener?.('unload', onUnload, { once: true });
+    const rafId = window.requestAnimationFrame?.(() => {
+      if (hud._drawerFitTick === tick) delete hud._drawerFitRaf;
+      tick();
+    });
+    if (rafId != null) hud._drawerFitRaf = rafId;
+    const timerId = window.setTimeout(() => {
+      if (hud._drawerFitTick !== tick) return;
+      delete hud._drawerFitTimer;
+      tick();
+      if (hud._drawerFitTick === tick) drawerFitCancel(hud);
+    }, 240);
+    if (timerId != null) hud._drawerFitTimer = timerId;
     return true;
   }
   // DRAWER-REUSE-END
   function syncHudViewportFit() {
     const hud = document.getElementById('egd-hud');
     if (!hud) return;
-    if (hud._drawerFitTick) delete hud._drawerFitTick; // DRAWER-REUSE
+    if (hud._drawerFitTick || hud._drawerFitTimer != null || hud._drawerFitRaf != null) drawerFitCancel(hud); // DRAWER-REUSE
     const margin = 10;
     hud.style.maxWidth = '';
     hud.style.left = '';
@@ -16983,6 +17017,13 @@
   let membrainFactSplitLastLook = null;
   let membrainFactSplitUnloadBound = false;
   let membrainFactSplitWasActive = false;
+  let membrainFactSplitSyncTimer = null;
+  function membrainFactSplitClearSyncTimer() {
+    if (membrainFactSplitSyncTimer == null) return;
+    const id = membrainFactSplitSyncTimer;
+    membrainFactSplitSyncTimer = null;
+    try { window.clearTimeout?.(id); } catch {}
+  }
   function membrainFactSplitOn() {
     return (membrainFactSplitCap === true || state.codex?.membrainFactSplitUi === true)
       && typeof designVirtualWatch !== 'undefined'
@@ -17005,6 +17046,9 @@
   }
   function membrainFactSplitOnUnload() {
     membrainFactSplitUnloadBound = false;
+    membrainFactSplitCap = false;
+    membrainFactSplitWasActive = false;
+    membrainFactSplitClearSyncTimer();
     membrainFactSplitSyncLookObserver(false);
   }
   function membrainFactSplitSyncLookObserver(enabled) {
@@ -17013,7 +17057,7 @@
         try { membrainFactSplitLookObserver.disconnect(); } catch {}
         membrainFactSplitLookObserver = null;
       }
-      if (membrainFactSplitUnloadBound && typeof window !== 'undefined' && typeof window?.removeEventListener === 'function') {
+      if (membrainFactSplitUnloadBound && membrainFactSplitSyncTimer == null && typeof window !== 'undefined' && typeof window?.removeEventListener === 'function') {
         window.removeEventListener('unload', membrainFactSplitOnUnload);
         membrainFactSplitUnloadBound = false;
       }
@@ -17044,7 +17088,20 @@
     membrainFactSplitCap = on;
     membrainFactSplitSyncLookObserver(on);
     if (on !== prev) {
-      window.setTimeout(() => { syncMembrainFactSplitActive(); }, 0);
+      membrainFactSplitClearSyncTimer();
+      if (!membrainFactSplitUnloadBound && typeof window !== 'undefined' && typeof window?.addEventListener === 'function') {
+        window.addEventListener('unload', membrainFactSplitOnUnload, { once: true });
+        membrainFactSplitUnloadBound = true;
+      }
+      membrainFactSplitSyncTimer = window.setTimeout(() => {
+        membrainFactSplitSyncTimer = null;
+        if (!membrainFactSplitCap && !membrainFactSplitLookObserver && membrainFactSplitUnloadBound
+            && typeof window !== 'undefined' && typeof window?.removeEventListener === 'function') {
+          window.removeEventListener('unload', membrainFactSplitOnUnload);
+          membrainFactSplitUnloadBound = false;
+        }
+        syncMembrainFactSplitActive();
+      }, 0);
     }
     return on || state.codex?.membrainFactSplitUi !== undefined ? { membrainFactSplitUi: on } : {};
   }
@@ -30738,6 +30795,7 @@
       if (disposed) return; // EGDESK_IDLE_QUIET_POLLING (default off)
       consecutiveFailures = 0; // EGDESK_IDLE_QUIET_POLLING (default off)
       unbindWakeListeners(); // EGDESK_IDLE_QUIET_POLLING (default off)
+      if (unloadBound) { unloadBound = false; window.removeEventListener('unload', onUnloadQuiet); } // EGDESK_IDLE_QUIET_POLLING (default off)
       if (dormant && !source && !retryTimer) { // EGDESK_IDLE_QUIET_POLLING (default off)
         dormant = false; // EGDESK_IDLE_QUIET_POLLING (default off)
         lastAttemptAt = Date.now(); // EGDESK_IDLE_QUIET_POLLING (default off)
