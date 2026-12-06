@@ -719,3 +719,18 @@ test('P15 window log: forbid erases linked source snippets, evidence quotes and 
   assert.ok(graph.membrainLog.find(r => r.changeId === done.changeId)?.revertedAt)
   assert.ok(graph.nodes.some(n => n.value === 'common record'))
 })
+
+test('O-14 first turn: the identical message in another conversation cannot claim an unbound receipt', async t => {
+  const { store } = scopedForbidFixture(t), q = [], bindings = []
+  const m = createMembrainOntology({ enabled: true, auto: true, store, client: makeClient({
+    membrain_forbid_intent: () => choice('forbid'), membrain_forbid_target: () => choice('Subject: common record'),
+  }, q) }), message = 'identical'
+  const a = await m.handlePreTurn({ message, turn: {}, clientThreadId: 'room-a', requestId: 'r-a', onBound: fn => bindings.push(fn) })
+  assert.equal(a.status, 'forbidden')
+  const b = await m.propose({ message, turn: turnN(1, 'native-b') })
+  assert.equal(b.status, 'forbid_failed')
+  bindings.forEach(fn => fn('native-a'))
+  const count = q.length, receipt = await m.propose({ message, turn: turnN(1, 'native-a') })
+  assert.equal(receipt.changeId, a.changeId)
+  assert.equal(q.length, count)
+})

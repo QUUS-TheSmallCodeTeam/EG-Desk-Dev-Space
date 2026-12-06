@@ -2893,12 +2893,14 @@ export class CodexChatRuntime {
     // The folder the engine works in (own tools: the real folder behind the neutral one), for the prefetch candidates (flag turnMemory.prefetch, default off)
     context.prefetchFolder = bounded ? null : (ownFolder ?? (overrides.cwd && overrides.cwd !== neutralFolder ? overrides.cwd : null))
     // Round y (O-14): execute memory cancel/forbid before decision context and turn/start so the ontology is updated first and the engine gets the verified host result (succeeded or failed).
+    const memoryBindings = [] // private to this send, never keyed globally by message text
     let membrainActionResult = null
     if (!bounded && !context.stateless && this.membrainPreTurn && this.talkFlowsUsable() && typeof body.message === 'string' && body.message.trim()) {
       try {
         const agentProfileId = context.profileRun?.binding?.profileId ?? context.profileRun?.profileId ?? context.board?.profileId ?? null
         const agentLabel = context.profileRun?.binding?.name ?? context.profileRun?.name ?? context.board?.label ?? null
         const outcome = await this.membrainPreTurn({
+          onBound: fn => memoryBindings.push(fn),
           message: body.message,
           turn: { conversationId: context.conversationId ?? '', runId: context.localRunId ?? '', answerId: '' },
           clientThreadId: context.clientThreadId ?? null,
@@ -3211,6 +3213,7 @@ export class CodexChatRuntime {
     }
     // The expected configuration is the Codex app-server's process setting.
     if (engine.id === 'codex') this.assertProcessConfiguration(this.threads.get(cid), { model: overrides.model, effort })
+    for (const bind of memoryBindings) bind(cid)
     // The only wait turn memory adds: what is left of its cap after preparation. Before the synchronous claim below, never inside it.
     const memoryReady = memoryTurn ? await this.awaitTurnMemory(memoryTurn) : false
     let nunchiText = bounded ? null : nunchiJob ? await settleNunchi(this, nunchiJob, context) : standingNunchi(this, context)

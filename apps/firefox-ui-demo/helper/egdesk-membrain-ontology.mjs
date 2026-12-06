@@ -803,7 +803,6 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
   const jobPromises = new Map() // jobId → in-flight run promise (awaited briefly on immediate cancel)
   const autoLog = new Map() // conversationId → { jobId, title, kind, message, hash, seen: Set, turns }
   const autoAnswers = new Map() // `${conversationId}/${hash}` → the answer already given to a cancelling/forbidding message (a reload asks again)
-  const preTurnUnassigned = new Map() // `${hash}` → pre-turn answer when conversationId was not yet assigned (turn 1)
   const pendingCorrections = new Map() // `${conversationId}/${hash}` → AUTO_CORRECT revert executed pre-turn, waiting for proposeBase
   const forbidSeen = new Map() // `${conversationId || ''}/${hash}` → true once membrain_forbid_intent was already judged for this turn
   async function waitJobReady(jobId) {
@@ -847,39 +846,14 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
       return { ok: false, reason: typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'revert_failed' }
     }
   }
-  function cacheMemoryAnswer(conversationId, hash, answer, requestId = null) {
-    const entry = { answer, requestId: requestId || null }
-    if (conversationId) {
-      autoAnswers.set(`${conversationId}/${hash}`, entry)
-      trim(autoAnswers, MAX_PENDING)
-    } else {
-      preTurnUnassigned.set(hash, entry)
-      trim(preTurnUnassigned, MAX_PENDING)
-    }
+  function cacheMemoryAnswer(conversationId, hash, answer, requestId = null, onBound = null) {
+    const save = id => { autoAnswers.set(`${id}/${hash}`, { answer, requestId }); trim(autoAnswers, MAX_PENDING) }
+    if (conversationId) save(conversationId); else onBound?.(save)
   }
   function cachedMemoryAnswer(conversationId, hash, { requestId = null, retryFailed = false } = {}) {
-    const unwrap = entry => {
-      if (!entry) return null
-      const ans = entry.answer
-      if (retryFailed && requestId && entry.requestId && entry.requestId !== requestId) return null
-      return ans
-    }
-    if (conversationId) {
-      const hit = autoAnswers.get(`${conversationId}/${hash}`)
-      if (hit) return unwrap(hit)
-    }
-    const unassigned = preTurnUnassigned.get(hash)
-    if (unassigned) {
-      const ans = unwrap(unassigned)
-      if (!ans) return null
-      if (conversationId) {
-        preTurnUnassigned.delete(hash)
-        autoAnswers.set(`${conversationId}/${hash}`, unassigned)
-        trim(autoAnswers, MAX_PENDING)
-      }
-      return ans
-    }
-    return null
+    const entry = conversationId && autoAnswers.get(`${conversationId}/${hash}`)
+    if (!entry || (retryFailed && requestId && entry.requestId && entry.requestId !== requestId)) return null
+    return entry.answer
   }
   async function maybeCorrect(args, { retryFailed = false } = {}) {
     const conversationId = turnOf(args.turn).conversationId
@@ -927,7 +901,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     const answered = cachedMemoryAnswer(conversationId, hash, { requestId: reqId, retryFailed })
     if (answered) return { answered }
     const seenKey = `${conversationId || ''}/${hash}`
-    const prevSeen = forbidSeen.get(seenKey) ?? forbidSeen.get(`/${hash}`)
+    const prevSeen = conversationId && forbidSeen.get(seenKey)
     if (prevSeen && (!retryFailed || !reqId || prevSeen === reqId)) return null
     const target = await activeStore()
     let graph = null
@@ -951,7 +925,8 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
         }
       })
     const verdict = await askMemoryForbid({ message: text, facts, client, thresholds })
-    forbidSeen.set(seenKey, reqId || true); trim(forbidSeen, MAX_PENDING * 2)
+    const mark = id => { forbidSeen.set(`${id}/${hash}`, reqId || true); trim(forbidSeen, MAX_PENDING * 2) }
+    if (conversationId) mark(conversationId); else args.onBound?.(mark)
     if (verdict.status === 'forbid' && verdict.target) {
       const summary = verdict.target.aboutLabel || verdict.target.displayText || verdict.target.label || ''
       if (!target || typeof target.applyMemoryForbid !== 'function') {
@@ -997,7 +972,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     }
     if (fixed.verdict === AUTO_CANCEL) {
       const answer = { status: 'reverted', changeId: fixed.changeId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt }
-      cacheMemoryAnswer(conversationId, hash, answer, reqId)
+      cacheMemoryAnswer(conversationId, hash, answer, reqId, args.onBound)
       return { status: 'reverted', action: 'revert', changeId: fixed.changeId, summary: fixed.summary || '', contextBlock: memoryActionResultBlock({ status: 'reverted', action: 'revert', summary: fixed.summary || '' }) }
     }
     if (fixed.verdict === AUTO_CORRECT) {
@@ -1009,12 +984,12 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     }
     if (fixed.verdict === 'forbidden') {
       const answer = { status: 'reverted', forbidden: true, changeId: fixed.changeId, targetId: fixed.targetId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt }
-      cacheMemoryAnswer(conversationId, hash, answer, reqId)
+      cacheMemoryAnswer(conversationId, hash, answer, reqId, args.onBound)
       return { status: 'forbidden', action: 'forbid', changeId: fixed.changeId, targetId: fixed.targetId, summary: fixed.summary || '', contextBlock: memoryActionResultBlock({ status: 'forbidden', action: 'forbid', summary: fixed.summary || '' }) }
     }
     if (fixed.verdict === 'revert_failed' || fixed.verdict === 'forbid_failed') {
       const answer = { status: fixed.verdict, action: fixed.action, reason: fixed.reason, ...(fixed.changeId ? { changeId: fixed.changeId } : {}), ...(fixed.targetId ? { targetId: fixed.targetId } : {}), receipt: fixed.receipt }
-      cacheMemoryAnswer(conversationId, hash, answer, reqId)
+      cacheMemoryAnswer(conversationId, hash, answer, reqId, args.onBound)
       return { ...answer, summary: fixed.summary || '', contextBlock: memoryActionResultBlock({ status: fixed.verdict, action: fixed.action, summary: fixed.summary || '', reason: fixed.reason || '' }) }
     }
     return null
