@@ -1146,7 +1146,7 @@ test('off-path byte-identity via git show (BASE_COMMIT vs pinned CANDIDATE_COMMI
 
   const stripSurface = src => src
     .replace(/\n  \/\/ EGD-DESIGN-V9-PERFBOARDSCALEP1-JS-BEGIN[\s\S]*?  \/\/ EGD-DESIGN-V9-PERFBOARDSCALEP1-JS-END/, '')
-    .replace(/\n  function railSearchHistoryRow\([\s\S]*?\n  \}\n/, '\n')
+    .replace(/\n  function railSearchHistoryRow\([\s\S]*?\n  \}\n\n/, '\n')
     .replace(
       '        results.push(railSearchHistoryRow(agendaId, card.id, uri, railSearchUrlTitle(uri), agendaTitle));',
       [
