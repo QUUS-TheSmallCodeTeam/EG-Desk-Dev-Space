@@ -49,7 +49,16 @@ function world(t, fakeScript, { decisions = false, home = { kind: 'person', dir:
     runFakeAppServer({ script: fakeScript, log: path.join(base, 'fake-app-server.log'), input: fakeInput, output: stdout, stderr: { write: line => { stderrLines.push(line); stderr.write(line) } }, env: options.env, exit: code => { child.exitCode = code; child.emit('close', code, null) } })
     return child
   }
-  const killGroup = async child => { child.stdin.end(); await new Promise(resolve => { if (child.exitCode != null) return resolve(); child.once('close', resolve); setTimeout(resolve, 500) }); return { signal: 'SIGTERM' } }
+  const killGroup = async child => {
+    child.stdin.end()
+    await new Promise(resolve => {
+      if (child.exitCode != null) return resolve()
+      const done = () => { clearTimeout(timer); child.off('close', done); resolve() }
+      const timer = setTimeout(done, 500)
+      child.once('close', done)
+    })
+    return { signal: 'SIGTERM' }
+  }
   const runnerSpawn = (file, args) => {
     const child = new EventEmitter()
     Object.assign(child, { pid: 9000 + ranCommands.length, stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true })
@@ -395,7 +404,6 @@ test('a turn that does not finish in time is interrupted once and ends the conve
   assert.equal(rec.turns[0].subTurns[0].status, 'timeout'); assert.equal(rec.turns[0].ok, false)
   assert.equal(wireLog(w).filter(m => m.dir === 'in' && m.method === 'turn/interrupt').length, 1)
   assert.equal(wireLog(w).filter(m => m.dir === 'in' && m.method === 'turn/start').length, 1, 'no retry, no second turn')
-  await new Promise(resolve => setTimeout(resolve, 700)) // the fake's own delayed turn ends before the temp folder goes
 })
 
 test('a binary that exits at once ends the conversation with a closed code and records its stderr tail', async t => {

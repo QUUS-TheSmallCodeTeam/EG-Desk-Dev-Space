@@ -17,11 +17,35 @@ const origPerfNow = origPerf.now.bind(origPerf)
 const origPerfDesc = Object.getOwnPropertyDescriptor(origPerf, 'now')
 const PROMISIFY_CUSTOM = Symbol.for('nodejs.util.promisify.custom')
 
+// Transient libuv threadpool / async I/O request types that only exist while real
+// async OS work (e.g. fs.promises in egdesk_edit_file / egdesk_read_file) is in-flight.
+// Long-lived handles (PipeWrap, TTYWrap, TCPServerWrap, etc.) are intentionally excluded.
+const PENDING_REAL_IO_RESOURCES = new Set([
+  'FSReqPromise',
+  'FSReqCallback',
+  'FileHandleCloseReq',
+  'GetAddrInfoReqWrap',
+  'RandomBytesRequest',
+  'ScryptRequest',
+  'Zlib',
+])
+
+const hasPendingRealIo = () => {
+  if (typeof process.getActiveResourcesInfo !== 'function') return false
+  const resources = process.getActiveResourcesInfo()
+  for (let i = 0; i < resources.length; i++) {
+    if (PENDING_REAL_IO_RESOURCES.has(resources[i])) return true
+  }
+  return false
+}
+
 let active = null
 
-function installClock({ yieldEveryTicks = 64, yieldEveryVirtualMs = 1000 } = {}) {
+function installClock({ yieldEveryTicks = 64, yieldEveryVirtualMs = 1000, maxRealStepMs = 4 } = {}) {
   const baseDate = origDateNow()
   const basePerf = origPerfNow()
+  let lastRealPerf = basePerf
+  let realAccum = 0
   let virtualOffset = 0
   let nextId = 1
   const timers = new Map()
@@ -34,7 +58,17 @@ function installClock({ yieldEveryTicks = 64, yieldEveryVirtualMs = 1000 } = {})
   let virtualAtLastRealYield = 0
   let disposed = false
 
-  const elapsedMs = () => (origPerfNow() - basePerf) + virtualOffset
+  // Clamp each wall-clock sample so CPU preemption or synchronous SQLite fsync stalls
+  // under heavy load do not inject multi-second jumps into virtual timers/deadlines,
+  // while short active-work intervals (< maxRealStepMs) still preserve exact ordering.
+  const sampleReal = () => {
+    const cur = origPerfNow()
+    const raw = cur - lastRealPerf
+    lastRealPerf = cur
+    if (raw > 0) realAccum += Math.min(raw, maxRealStepMs)
+    return realAccum
+  }
+  const elapsedMs = () => sampleReal() + virtualOffset
 
   const cancelPump = () => {
     if (!pumping) return
@@ -64,6 +98,30 @@ function installClock({ yieldEveryTicks = 64, yieldEveryVirtualMs = 1000 } = {})
     return best
   }
 
+  // State-based barrier: while real libuv async I/O (such as fs.promises) is in-flight,
+  // yield to Node's real event loop without advancing virtualOffset or wall-clock drift.
+  const yieldForRealIo = () => {
+    if (disposed || pumping) return
+    lastRealPerf = origPerfNow()
+    pumping = true
+    pumpKind = 'to'
+    const gen = ++pumpGen
+    pumpHandle = origSetTimeout(() => {
+      if (disposed || gen !== pumpGen) return
+      pumping = false
+      pumpHandle = null
+      pumpKind = null
+      lastRealPerf = origPerfNow()
+      if (hasPendingRealIo()) {
+        yieldForRealIo()
+        return
+      }
+      ticksSinceRealYield = 0
+      virtualAtLastRealYield = elapsedMs()
+      step()
+    }, 1)
+  }
+
   const schedulePump = () => {
     if (disposed || pumping) return
     if (!hasRefTimer()) return
@@ -87,14 +145,18 @@ function installClock({ yieldEveryTicks = 64, yieldEveryVirtualMs = 1000 } = {})
           pumping = false
           pumpHandle = null
           pumpKind = null
+          if (hasPendingRealIo()) {
+            yieldForRealIo()
+            return
+          }
           ticksSinceRealYield = 0
           virtualAtLastRealYield = elapsedMs()
           step()
         }, 0)
       } else {
-        // Yield 2 setImmediate turns when advancing virtual time so nested setImmediate chains
+        // Yield setImmediate turns when advancing virtual time so nested setImmediate chains
         // (fake runnerSpawn, silentPreamble) and PassThrough/readline streams settle first.
-        immChainLeft = soonest.fireAt <= now ? 1 : 2
+        immChainLeft = soonest.fireAt <= now ? 1 : 4
         const tickImm = () => {
           if (disposed || gen !== pumpGen) return
           immChainLeft -= 1
@@ -115,6 +177,10 @@ function installClock({ yieldEveryTicks = 64, yieldEveryVirtualMs = 1000 } = {})
 
   const step = () => {
     if (disposed || !hasRefTimer()) return
+    if (hasPendingRealIo()) {
+      yieldForRealIo()
+      return
+    }
     const entry = nextEntry()
     if (!entry) return
     let now = elapsedMs()
