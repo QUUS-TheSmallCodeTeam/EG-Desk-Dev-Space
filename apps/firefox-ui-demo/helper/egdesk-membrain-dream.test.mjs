@@ -1,8 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { createDream } from './egdesk-membrain-dream.mjs'
+import { createDreamCandidateSelector, createDreamGate } from './egdesk-membrain-dream-gate.mjs'
+import { dreamCandidates, dreamSlice } from './egdesk-\
+membrain-dream-schema.mjs'
+import { createDecisionClient } from './egdesk-decision-client.mjs'
+import { createEgressGate, modelDataPermissions } from './egdesk-decision-egress.mjs'
+import { modeGatedClient } from './egdesk-upper-bundle.mjs'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs'
 const seed = JSON.parse(readFileSync(new URL('../overlay/resources/ontology/graph.json', import.meta.url)))
 function fixture(t) {
   const db = openOntologyStore({ dbPath: ':memory:' })
@@ -776,4 +786,823 @@ test('reject invalid or conflicting reported times and content cues from outside
     assert.equal(db.changeLog().at(-1).kind, 'dream_rejected')
   }
   assert.equal(db.readGraph().nodes.filter((n) => n.type === 'source_statement').length, 0)
+})
+
+// ---- Round y O-6: Dream synonym / indirect-reference decision candidate selection ----
+
+const O6_BASE_COMMIT = 'e2f516c72fbeb494b1f4724778e747efdade8c47'
+const O6_CANDIDATE_COMMIT =
+  process.env.EGDESK_DREAM_CANDIDATE_TEST_COMMIT || '82efc84fd667eddebdc4618b0c45604807f85070'
+const O6_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
+const O6_TMP_ROOT = process.env.TMPDIR || os.tmpdir()
+
+function makeGeminiMockClient(responder, { mode = 'on', configured = true } = {}) {
+  const requests = []
+  const provider = createDecisionClient({
+    provider: 'gemini',
+    getApiKey: () => (configured ? 'fixture-key-never-sent' : null),
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body)
+      requests.push(body)
+      const parsedInput = JSON.parse(body.input)
+      const answers = {}
+      for (const [qName, spec] of Object.entries(body.questions)) {
+        const res = responder({ qName, spec, input: parsedInput, body, requestIndex: requests.length - 1 })
+        if (res === 'error') throw new Error('fixture decision transport failure')
+        answers[qName] = res
+      }
+      return Response.json({ answers })
+    },
+  })
+  return {
+    requests,
+    client: modeGatedClient(provider, { mode: () => mode, configured: () => configured }),
+  }
+}
+
+function parseDreamPromptPayload(prompt) {
+  const idx = prompt.lastIndexOf('\n{"freshIds":')
+  assert.ok(idx >= 0, 'dream prompt must contain JSON payload')
+  return JSON.parse(prompt.slice(idx + 1))
+}
+
+test('O-6 acceptance 1: zero-overlap synonym/indirect reference is missed when off, included only when decision model selects it, and never guessed when uncertain/unselected', async (t) => {
+  // Zero lexical overlap with '회사 서버', 'company-server', 'MacBook', '서버랙', 'RAM', etc.
+  const synonymText = '오후 세 시에 우리 주력 장비 정기 점검하자'
+  const scheduleOp = {
+    kind: 'schedule',
+    subjectId,
+    label: '정기 점검',
+    time: '오후 세 시',
+    evidence: [{ turnId: 't1', quote: synonymText, mood: 'statement' }],
+  }
+
+  // 1a. Switch off (default / false): missed by lexical match, 0 decision calls, schedule rejected.
+  for (const flag of [undefined, false]) {
+    const db = openOntologyStore({ dbPath: ':memory:' })
+    db.importGraph(seed)
+    t.after(() => db.close())
+    const { client, requests } = makeGeminiMockClient(() => ({ type: 'noul', noul: 0.99 }))
+    const prompts = []
+    const selector = createDreamCandidateSelector({ client, gapMs: 0 })
+    const d = createDream({
+      store: () => db,
+      candidateSelector: selector,
+      ...(flag !== undefined ? { candidateSelection: flag } : {}),
+      engine: async (_run, p) => {
+        prompts.push(p)
+        return JSON.stringify({ operations: [scheduleOp] })
+      },
+      waitMs: 10,
+    })
+    d.enqueue('room-off', { id: 't1', text: synonymText, answer: 'assistant reply must never leave', answerId: 'a1' })
+    await d.flush('room-off')
+    assert.equal(requests.length, 0, 'off path must make 0 external decision calls')
+    const payload = parseDreamPromptPayload(prompts[0])
+    assert.equal(payload.ontology.snapshots.length, 0, 'lexical slice misses zero-overlap synonym when off')
+    assert.equal(payload.ontology.nodes.length, 0)
+    assert.equal(db.changeLog().at(-1).kind, 'dream_rejected')
+    assert.equal(db.changeLog().at(-1).reason, 'unknown_node')
+    assert.equal(db.readGraph().nodes.filter((n) => n.type === 'schedule').length, 0)
+  }
+
+  // 1b. Switch on + decision model selects '회사 서버': included in ontology slice, schedule commits,
+  // and decision request carries ONLY short titles/structure (never raw bodies, IDs, or assistant replies).
+  {
+    const db = openOntologyStore({ dbPath: ':memory:' })
+    db.importGraph(seed)
+    t.after(() => db.close())
+    const { client, requests } = makeGeminiMockClient(({ qName, input }) => {
+      const idx = Number(qName.replace('dream_cand_', '')) - 1
+      const cand = input.candidates[idx]
+      return { type: 'noul', noul: cand?.title === '회사 서버' ? 0.95 : 0.05 }
+    })
+    const prompts = []
+    const d = createDream({
+      store: () => db,
+      candidateSelector: createDreamCandidateSelector({ client, gapMs: 0 }),
+      candidateSelection: true,
+      engine: async (_run, p) => {
+        prompts.push(p)
+        return JSON.stringify({ operations: [scheduleOp] })
+      },
+      waitMs: 10,
+    })
+    d.enqueue('room-on', { id: 't1', text: synonymText, answer: 'assistant secret reply', answerId: 'a1' })
+    await d.flush('room-on')
+    assert.equal(requests.length, 1, 'single batched decision call for candidate selection')
+    const wireInput = requests[0].input
+    assert.ok(!wireInput.includes('assistant secret reply'), 'assistant text must never cross decision boundary')
+    assert.ok(!wireInput.includes('snapshot.company_server.present'), 'internal node IDs must not cross decision boundary')
+    assert.ok(!wireInput.includes('Runtime actors are entities'), 'raw node bodies must not cross decision boundary')
+    const parsedWire = JSON.parse(wireInput)
+    assert.ok(parsedWire.candidates.some((c) => c.title === '회사 서버' && Array.isArray(c.parts) && c.parts.includes('MacBook')))
+    const payload = parseDreamPromptPayload(prompts[0])
+    assert.ok(payload.ontology.snapshots.some((s) => s.snapshotId === 'company-server@present'))
+    assert.ok(payload.ontology.snapshots.some((s) => s.snapshotId === 'company-server@future'))
+    assert.equal(db.changeLog().at(-1).kind, 'dream_schedule')
+    assert.equal(db.readGraph().nodes.filter((n) => n.type === 'schedule' && n.subjectId === subjectId).length, 1)
+  }
+
+  // 1c. Switch on + decision model does not select / uncertain / malformed / error -> 0 candidates added, 0 speculative commits.
+  for (const [label, answer] of [
+    ['explicit no', { type: 'noul', noul: 0.05 }],
+    ['uncertain mid', { type: 'noul', noul: 0.55 }],
+    ['below threshold', { type: 'noul', noul: 0.84 }],
+    ['malformed response', { type: 'score', score: 1 }],
+    ['transport error', 'error'],
+  ]) {
+    const db = openOntologyStore({ dbPath: ':memory:' })
+    db.importGraph(seed)
+    t.after(() => db.close())
+    const { client } = makeGeminiMockClient(() => answer)
+    const prompts = []
+    const d = createDream({
+      store: () => db,
+      candidateSelector: createDreamCandidateSelector({ client, gapMs: 0 }),
+      candidateSelection: true,
+      engine: async (_run, p) => {
+        prompts.push(p)
+        return JSON.stringify({ operations: [scheduleOp] })
+      },
+      waitMs: 10,
+    })
+    d.enqueue('room-uncertain', { id: 't1', text: synonymText, answerId: 'a1' })
+    await d.flush('room-uncertain')
+    const payload = parseDreamPromptPayload(prompts[0])
+    assert.equal(payload.ontology.snapshots.length, 0, `${label}: must not include unselected/uncertain candidate`)
+    assert.equal(payload.ontology.nodes.length, 0, `${label}: must not include unselected/uncertain nodes`)
+    assert.equal(db.changeLog().at(-1).kind, 'dream_rejected', `${label}: speculative commit must be rejected`)
+    assert.equal(db.readGraph().nodes.filter((n) => n.type === 'schedule').length, 0, `${label}: 0 commits`)
+  }
+
+  // 1d. Non-snapshot world_subject with existing fact: synonym selection brings in subject + fact without sending fact value to decision model.
+  {
+    const db = openOntologyStore({ dbPath: ':memory:' })
+    db.importGraph(seed)
+    t.after(() => db.close())
+    const baseDream = createDream({
+      store: () => db,
+      engine: async () =>
+        JSON.stringify({
+          operations: [
+            {
+              kind: 'world_observation',
+              temporalBasis: 'ongoing',
+              topic: '네뷸라 단말',
+              statement: '네뷸라 단말 전원은 220V 전용이야',
+              timeSlice: 'present',
+              layer: 'physical',
+              evidence: [{ turnId: 'seed1', quote: '네뷸라 단말 전원은 220V 전용이야', mood: 'statement' }],
+            },
+          ],
+        }),
+      waitMs: 10,
+    })
+    baseDream.enqueue('room-ws', { id: 'seed1', text: '네뷸라 단말 전원은 220V 전용이야', answerId: 'sa1' })
+    await baseDream.flush('room-ws')
+
+    const indirectText = '그 기기는 어제 밤에 꺼졌어'
+    const sliceOff = dreamSlice(db.readGraph(), [{ id: 't2', text: indirectText }], null)
+    assert.equal(sliceOff.nodes.some((n) => n.label === '네뷸라 단말'), false)
+
+    const { client, requests } = makeGeminiMockClient(({ qName, input }) => {
+      const idx = Number(qName.replace('dream_cand_', '')) - 1
+      const cand = input.candidates[idx]
+      return { type: 'noul', noul: cand?.title === '네뷸라 단말' ? 0.94 : 0.02 }
+    })
+    const prompts = []
+    const d = createDream({
+      store: () => db,
+      candidateSelector: createDreamCandidateSelector({ client, gapMs: 0 }),
+      candidateSelection: true,
+      engine: async (_run, p) => {
+        prompts.push(p)
+        return '{"operations":[]}'
+      },
+      waitMs: 10,
+    })
+    d.enqueue('room-ws', { id: 't2', text: indirectText, answerId: 'a2' })
+    await d.flush('room-ws')
+    assert.equal(requests.length, 1)
+    assert.ok(!requests[0].input.includes('220V 전용'), 'fact values must never be sent to candidate selector')
+    const payload = parseDreamPromptPayload(prompts[0])
+    assert.ok(payload.ontology.nodes.some((n) => n.type === 'world_subject' && n.label === '네뷸라 단말'))
+    assert.ok(payload.ontology.nodes.some((n) => n.type === 'fact' && n.value === '네뷸라 단말 전원은 220V 전용이야'))
+  }
+})
+
+test('O-6 acceptance 2: permission and external-call boundaries block other Agents, unauthorized/malformed scopes, and disabled/disallowed providers with 0 calls and 0 leaks', async (t) => {
+  const emptyGraph = {
+    schemaVersion: 3,
+    sourceRoot: 'ontology',
+    sourceHash: 'synthetic-o6-empty',
+    nodeCount: 2,
+    edgeCount: 0,
+    nodes: [
+      {
+        id: 'agent-b-private-subject',
+        type: 'world_subject',
+        label: '에이전트B-비공개-장비',
+        body: 'B-비밀-본문',
+        summary: 'B-비밀-요약',
+        layer: 'virtual',
+        path: 'ontology/dream/agent-b-private-subject.md',
+        ontologyPath: 'dream/agent-b-private-subject.md',
+        aliases: ['B전용별칭'],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+        scope: { agentProfileId: 'agent-b', agentLabel: 'Agent B' },
+      },
+      {
+        id: 'malformed-scope-subject',
+        type: 'world_subject',
+        label: '무허가-깨진범위-대상',
+        body: '무허가-비밀-본문',
+        summary: '무허가-요약',
+        layer: 'virtual',
+        path: 'ontology/dream/malformed-scope-subject.md',
+        ontologyPath: 'dream/malformed-scope-subject.md',
+        aliases: [],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+        scope: { agentProfileId: '' },
+      },
+    ],
+    edges: [],
+    snapshots: [],
+    occurrences: [],
+    referenceEdges: [],
+  }
+
+  // 2a. Graph has only Agent B private + malformed-scope nodes: Agent A and common see 0 candidates -> 0 external calls, 0 leaks.
+  for (const profile of ['agent-a', null]) {
+    const db = openOntologyStore({ dbPath: ':memory:' })
+    db.importGraph(emptyGraph)
+    t.after(() => db.close())
+    assert.deepEqual(dreamCandidates(db.readGraph(), profile), [])
+    const { client, requests } = makeGeminiMockClient(() => ({ type: 'noul', noul: 0.99 }))
+    const prompts = []
+    const d = createDream({
+      store: () => db,
+      candidateSelector: createDreamCandidateSelector({ client, gapMs: 0 }),
+      candidateSelection: true,
+      engine: async (_run, p) => {
+        prompts.push(p)
+        return '{"operations":[]}'
+      },
+      waitMs: 10,
+    })
+    d.enqueue('room-perm', { id: 't1', text: '그 비공개 장비 상태 알려줘', profile, answerId: 'a1' })
+    await d.flush('room-perm')
+    assert.equal(requests.length, 0, `profile=${profile}: 0 external decision calls when no permitted candidates`)
+    assert.ok(!prompts[0].includes('에이전트B-비공개-장비'))
+    assert.ok(!prompts[0].includes('무허가-깨진범위-대상'))
+  }
+
+  // 2b. Mixed graph (common + Agent A private + Agent B private): Agent A decision call never sees Agent B data.
+  {
+    const mixed = structuredClone(emptyGraph)
+    mixed.nodes.push({
+      id: 'agent-a-own-subject',
+      type: 'world_subject',
+      label: '오르빗-A-전용장비',
+      body: 'A-본문-내용',
+      summary: 'A-요약',
+      layer: 'virtual',
+      path: 'ontology/dream/agent-a-own-subject.md',
+      ontologyPath: 'dream/agent-a-own-subject.md',
+      aliases: [],
+      relations: {},
+      relationEdges: [],
+      occurrences: [],
+      referenceEdges: [],
+      scope: { agentProfileId: 'agent-a', agentLabel: 'Agent A' },
+    })
+    mixed.nodeCount = mixed.nodes.length
+    const db = openOntologyStore({ dbPath: ':memory:' })
+    db.importGraph(mixed)
+    t.after(() => db.close())
+    const { client, requests } = makeGeminiMockClient(({ qName, input }) => {
+      const idx = Number(qName.replace('dream_cand_', '')) - 1
+      return { type: 'noul', noul: input.candidates[idx]?.title === '오르빗-A-전용장비' ? 0.95 : 0.01 }
+    })
+    const prompts = []
+    const d = createDream({
+      store: () => db,
+      candidateSelector: createDreamCandidateSelector({ client, gapMs: 0 }),
+      candidateSelection: true,
+      engine: async (_run, p) => {
+        prompts.push(p)
+        return '{"operations":[]}'
+      },
+      waitMs: 10,
+    })
+    d.enqueue('room-a', { id: 't1', text: '내 전용 기기 점검했어', profile: 'agent-a', answerId: 'a1' })
+    await d.flush('room-a')
+    assert.equal(requests.length, 1)
+    assert.ok(requests[0].input.includes('오르빗-A-전용장비'))
+    assert.ok(!requests[0].input.includes('에이전트B-비공개-장비'), 'Agent B private title must never leak')
+    assert.ok(!requests[0].input.includes('B전용별칭'), 'Agent B private alias must never leak')
+    assert.ok(!requests[0].input.includes('무허가-깨진범위-대상'), 'malformed-scope title must never leak')
+    assert.ok(!requests[0].input.includes('A-본문-내용'), 'raw body must never leak even for own Agent')
+    const payload = parseDreamPromptPayload(prompts[0])
+    assert.deepEqual(
+      payload.ontology.nodes.map((n) => n.id),
+      ['agent-a-own-subject'],
+    )
+  }
+
+  // 2c. Provider off / unconfigured / null client / disallowed / egress denied / restricted secret input -> 0 external calls.
+  const deniedCases = [
+    {
+      name: 'decision mode off',
+      setup: () => {
+        const { client, requests } = makeGeminiMockClient(() => ({ type: 'noul', noul: 0.99 }), { mode: 'off' })
+        return { selector: createDreamCandidateSelector({ client, gapMs: 0 }), requests }
+      },
+    },
+    {
+      name: 'decision key not configured',
+      setup: () => {
+        const { client, requests } = makeGeminiMockClient(() => ({ type: 'noul', noul: 0.99 }), { configured: false })
+        return { selector: createDreamCandidateSelector({ client, gapMs: 0 }), requests }
+      },
+    },
+    {
+      name: 'null client',
+      setup: () => ({ selector: createDreamCandidateSelector({ client: null, gapMs: 0 }), requests: [] }),
+    },
+    {
+      name: 'allowed() === false',
+      setup: () => {
+        const { client, requests } = makeGeminiMockClient(() => ({ type: 'noul', noul: 0.99 }))
+        return { selector: createDreamCandidateSelector({ client, gapMs: 0, allowed: () => false }), requests }
+      },
+    },
+    {
+      name: 'egress denies memory_page',
+      setup: () => {
+        const { client, requests } = makeGeminiMockClient(() => ({ type: 'noul', noul: 0.99 }))
+        const egress = createEgressGate(modelDataPermissions({ runActive: true }))
+        return { selector: createDreamCandidateSelector({ client, gapMs: 0, egress }), requests }
+      },
+    },
+    {
+      name: 'restricted secret text',
+      text: ['notify admin', 'example.invalid'].join('@'),
+      setup: () => {
+        const { client, requests } = makeGeminiMockClient(() => ({ type: 'noul', noul: 0.99 }))
+        return { selector: createDreamCandidateSelector({ client, gapMs: 0 }), requests }
+      },
+    },
+  ]
+  for (const tc of deniedCases) {
+    const db = openOntologyStore({ dbPath: ':memory:' })
+    db.importGraph(seed)
+    t.after(() => db.close())
+    const { selector, requests } = tc.setup()
+    const prompts = []
+    const d = createDream({
+      store: () => db,
+      candidateSelector: selector,
+      candidateSelection: true,
+      engine: async (_run, p) => {
+        prompts.push(p)
+        return '{"operations":[]}'
+      },
+      waitMs: 10,
+    })
+    d.enqueue('room-denied', { id: 't1', text: tc.text ?? '우리 주력 장비 점검하자', answerId: 'a1' })
+    await d.flush('room-denied')
+    assert.equal(requests.length, 0, `${tc.name}: must make 0 external calls`)
+    const payload = parseDreamPromptPayload(prompts[0])
+    assert.equal(payload.ontology.snapshots.length, 0, `${tc.name}: 0 candidates added`)
+  }
+})
+
+test('O-6 acceptance 3: invalid IDs (out-of-permission or non-existent) and stale/expired sources produce 0 commits', async (t) => {
+  const graphWithPrivate = structuredClone(seed)
+  graphWithPrivate.nodes.push({
+    id: 'agent-b-only-node',
+    type: 'world_subject',
+    label: 'B전용-대상',
+    body: 'B전용-본문',
+    summary: 'B전용-요약',
+    layer: 'virtual',
+    path: 'ontology/dream/agent-b-only-node.md',
+    ontologyPath: 'dream/agent-b-only-node.md',
+    aliases: [],
+    relations: {},
+    relationEdges: [],
+    occurrences: [],
+    referenceEdges: [],
+    scope: { agentProfileId: 'agent-b' },
+  })
+  graphWithPrivate.nodeCount = graphWithPrivate.nodes.length
+
+  // 3a. Selector returns out-of-permission Agent B ID + non-existent ID -> dropped by host, ops rejected, 0 commits.
+  {
+    const db = openOntologyStore({ dbPath: ':memory:' })
+    db.importGraph(graphWithPrivate)
+    t.after(() => db.close())
+    const directSlice = dreamSlice(db.readGraph(), [{ id: 't1', text: '주력 장비 점검하자' }], 'agent-a', {
+      selectedIds: ['agent-b-only-node', 'nonexistent-subject-id'],
+    })
+    assert.equal(directSlice.nodes.length, 0, 'dreamSlice must drop out-of-permission and non-existent IDs')
+    assert.equal(directSlice.snapshots.length, 0)
+
+    const text = '오후 네 시에 주력 장비 점검하자'
+    const prompts = []
+    const d = createDream({
+      store: () => db,
+      candidateSelector: async ({ sourceHash }) => ({
+        status: 'selected',
+        selectedIds: ['agent-b-only-node', 'nonexistent-subject-id'],
+        sourceHash,
+      }),
+      candidateSelection: true,
+      engine: async (_run, p) => {
+        prompts.push(p)
+        return JSON.stringify({
+          operations: [
+            {
+              kind: 'schedule',
+              subjectId: 'agent-b-only-node',
+              label: '점검',
+              time: '오후 네 시',
+              evidence: [{ turnId: 't1', quote: text, mood: 'statement' }],
+            },
+            {
+              kind: 'schedule',
+              subjectId: 'nonexistent-subject-id',
+              label: '점검',
+              time: '오후 네 시',
+              evidence: [{ turnId: 't1', quote: text, mood: 'statement' }],
+            },
+          ],
+        })
+      },
+      waitMs: 10,
+    })
+    d.enqueue('room-bad-id', { id: 't1', text, profile: 'agent-a', answerId: 'a1' })
+    await d.flush('room-bad-id')
+    const payload = parseDreamPromptPayload(prompts[0])
+    assert.equal(payload.ontology.nodes.length, 0)
+    assert.deepEqual(
+      db.changeLog().map((r) => r.kind),
+      ['dream_rejected', 'dream_rejected'],
+    )
+    assert.equal(db.readGraph().nodes.filter((n) => n.type === 'schedule').length, 0)
+  }
+
+  // 3b. Selector returns expired/mismatched sourceHash -> stale_slice audit, engine never commits, 0 commits.
+  {
+    const db = openOntologyStore({ dbPath: ':memory:' })
+    db.importGraph(seed)
+    t.after(() => db.close())
+    const text = '오후 다섯 시에 주력 장비 점검하자'
+    let engineCalls = 0
+    const d = createDream({
+      store: () => db,
+      candidateSelector: async () => ({
+        status: 'selected',
+        selectedIds: ['snapshot.company_server.present'],
+        sourceHash: '0'.repeat(64),
+      }),
+      candidateSelection: true,
+      engine: async () => {
+        engineCalls++
+        return JSON.stringify({
+          operations: [
+            {
+              kind: 'schedule',
+              subjectId,
+              label: '점검',
+              time: '오후 다섯 시',
+              evidence: [{ turnId: 't1', quote: text, mood: 'statement' }],
+            },
+          ],
+        })
+      },
+      waitMs: 10,
+    })
+    d.enqueue('room-expired', { id: 't1', text, answerId: 'a1' })
+    await d.flush('room-expired')
+    assert.equal(engineCalls, 0, 'expired selector source must abort before running engine')
+    assert.equal(db.changeLog().at(-1).kind, 'dream_failed')
+    assert.equal(db.changeLog().at(-1).reason, 'stale_slice')
+    assert.equal(db.readGraph().nodes.filter((n) => n.type === 'schedule').length, 0)
+  }
+
+  // 3c. Source graph mutates while engine runs after candidate selection -> stale_slice on persistent drift, 0 commits.
+  {
+    const db = openOntologyStore({ dbPath: ':memory:' })
+    db.importGraph(seed)
+    t.after(() => db.close())
+    const text = '오후 여섯 시에 주력 장비 점검하자'
+    let driftCount = 0
+    const d = createDream({
+      store: () => db,
+      candidateSelector: async ({ sourceHash }) => ({
+        status: 'selected',
+        selectedIds: ['snapshot.company_server.present'],
+        sourceHash,
+      }),
+      candidateSelection: true,
+      engine: async () => {
+        // Mutate the selected subject while engine is in flight so the snapshot slice expires before commit.
+        driftCount++
+        const driftText = `오후 ${driftCount}시에 회사 서버 백업`
+        const turns = [{ id: 'drift-' + driftCount, text: driftText }]
+        db.applyDream({
+          op: {
+            kind: 'schedule',
+            subjectId,
+            label: '백업-' + driftCount,
+            time: `오후 ${driftCount}시`,
+            evidence: [{ turnId: 'drift-' + driftCount, quote: driftText, mood: 'statement' }],
+          },
+          turns,
+          freshIds: ['drift-' + driftCount],
+          conversationId: 'other-room',
+          profile: null,
+          allowed: dreamSlice(db.readGraph(), turns, null),
+        })
+        return JSON.stringify({
+          operations: [
+            {
+              kind: 'schedule',
+              subjectId,
+              label: '점검',
+              time: '오후 여섯 시',
+              evidence: [{ turnId: 't1', quote: text, mood: 'statement' }],
+            },
+          ],
+        })
+      },
+      waitMs: 10,
+    })
+    d.enqueue('room-drift', { id: 't1', text, answerId: 'a1' })
+    await d.flush('room-drift')
+    assert.equal(driftCount, 2, 'retries once then stops on persistent stale slice')
+    assert.equal(db.changeLog().at(-1).kind, 'dream_failed')
+    assert.equal(db.changeLog().at(-1).reason, 'stale_slice')
+    assert.equal(
+      db.readGraph().nodes.filter((n) => n.type === 'schedule' && n.label === '점검').length,
+      0,
+      'stale turn must commit 0 records',
+    )
+  }
+
+  // 3d. Source graph mutates while candidateSelector is awaiting -> stale_slice on persistent drift, engine never runs, 0 commits.
+  {
+    const db = openOntologyStore({ dbPath: ':memory:' })
+    db.importGraph(seed)
+    t.after(() => db.close())
+    const text = '오후 일곱 시에 주력 장비 점검하자'
+    let selectCalls = 0
+    let engineCalls = 0
+    const d = createDream({
+      store: () => db,
+      candidateSelector: async ({ sourceHash }) => {
+        selectCalls++
+        const driftText = `오후 ${selectCalls}시에 회사 서버 확인`
+        const turns = [{ id: 'sel-drift-' + selectCalls, text: driftText }]
+        db.applyDream({
+          op: {
+            kind: 'schedule',
+            subjectId,
+            label: '확인-' + selectCalls,
+            time: `오후 ${selectCalls}시`,
+            evidence: [{ turnId: 'sel-drift-' + selectCalls, quote: driftText, mood: 'statement' }],
+          },
+          turns,
+          freshIds: ['sel-drift-' + selectCalls],
+          conversationId: 'other-room',
+          profile: null,
+          allowed: dreamSlice(db.readGraph(), turns, null),
+        })
+        return {
+          status: 'selected',
+          selectedIds: ['snapshot.company_server.present'],
+          sourceHash,
+        }
+      },
+      candidateSelection: true,
+      engine: async () => {
+        engineCalls++
+        return JSON.stringify({
+          operations: [
+            {
+              kind: 'schedule',
+              subjectId,
+              label: '점검',
+              time: '오후 일곱 시',
+              evidence: [{ turnId: 't1', quote: text, mood: 'statement' }],
+            },
+          ],
+        })
+      },
+      waitMs: 10,
+    })
+    d.enqueue('room-sel-drift', { id: 't1', text, answerId: 'a1' })
+    await d.flush('room-sel-drift')
+    assert.equal(selectCalls, 2)
+    assert.equal(engineCalls, 0, 'in-flight graph drift during candidate selection must abort before engine')
+    assert.equal(db.changeLog().at(-1).kind, 'dream_failed')
+    assert.equal(db.changeLog().at(-1).reason, 'stale_slice')
+    assert.equal(db.readGraph().nodes.filter((n) => n.type === 'schedule' && n.label === '점검').length, 0)
+  }
+})
+
+test('O-6 acceptance 4: off-path byte identity (git show base commit B vs pinned candidate SHA) for Dream prompts and ledger', async (t) => {
+  if (/^0+$/.test(O6_CANDIDATE_COMMIT)) return t.skip('O6_CANDIDATE_COMMIT is pinned in stage-2 commit')
+  assert.match(O6_BASE_COMMIT, /^[0-9a-f]{40}$/)
+  assert.match(O6_CANDIDATE_COMMIT, /^[0-9a-f]{40}$/)
+  assert.notEqual(O6_CANDIDATE_COMMIT, O6_BASE_COMMIT)
+
+  const gitShow = (ref, rel) =>
+    execGitSyncCached(['show', `${ref}:apps/firefox-ui-demo/${rel}`], {
+      cwd: O6_REPO_ROOT,
+      encoding: 'utf8',
+      maxBuffer: 1 << 26,
+    })
+
+  try {
+    gitShow(O6_BASE_COMMIT, 'helper/egdesk-membrain-dream.mjs')
+    gitShow(O6_CANDIDATE_COMMIT, 'helper/egdesk-membrain-dream.mjs')
+  } catch (error) {
+    if (error?.code === 'EGUARD') return t.skip('Git subprocess prohibited by the process-free gate')
+    throw error
+  }
+
+  const files = [
+    'helper/egdesk-membrain-dream.mjs',
+    'helper/egdesk-' + 'membrain-dream-schema.mjs',
+    'helper/egdesk-membrain-dream-gate.mjs',
+    'helper/egdesk-' + 'membrain-dream-evidence.mjs',
+    'helper/egdesk-' + 'ontology-agent-scope.mjs',
+    'helper/egdesk-ontology-store.mjs',
+    'helper/egdesk-ontology-seed-plan.mjs',
+    'helper/egdesk-ontology-seed-scope.mjs',
+    'helper/egdesk-private-files.mjs',
+    'helper/egdesk-sqlite-runtime.mjs',
+    'helper/egdesk-secret-mask.mjs',
+    'helper/egdesk-decision-client.mjs',
+    'helper/egdesk-decision-gemini.mjs',
+    'helper/egdesk-upper-bundle.mjs',
+  ]
+
+  const workDir = mkdtempSync(path.join(O6_TMP_ROOT, 'o6-dream-off-'))
+  t.after(() => rmSync(workDir, { recursive: true, force: true }))
+
+  function materialize(ref, label) {
+    const dir = path.join(workDir, label)
+    for (const rel of files) {
+      const dest = path.join(dir, rel)
+      mkdirSync(path.dirname(dest), { recursive: true })
+      writeFileSync(dest, gitShow(ref, rel), 'utf8')
+    }
+    return dir
+  }
+
+  async function runOffScenario(sideDir, extraOpts = {}) {
+    const storeMod = await import(pathToFileURL(path.join(sideDir, 'helper/egdesk-ontology-store.mjs')))
+    const dreamMod = await import(pathToFileURL(path.join(sideDir, 'helper/egdesk-membrain-dream.mjs')))
+    const gateMod = await import(pathToFileURL(path.join(sideDir, 'helper/egdesk-membrain-dream-gate.mjs')))
+    const decMod = await import(pathToFileURL(path.join(sideDir, 'helper/egdesk-decision-client.mjs')))
+    const upMod = await import(pathToFileURL(path.join(sideDir, 'helper/egdesk-upper-bundle.mjs')))
+
+    const db = storeMod.openOntologyStore({ dbPath: ':memory:' })
+    db.importGraph(seed)
+    try {
+      const prompts = []
+      const gateBodies = []
+      const provider = decMod.createDecisionClient({
+        provider: 'gemini',
+        getApiKey: () => 'fixture-key-never-sent',
+        fetchImpl: async (_url, init) => {
+          gateBodies.push(init.body)
+          const body = JSON.parse(init.body)
+          const [qName] = Object.keys(body.questions)
+          const noul = qName === 'dream_gate_report' ? 1 : 0
+          return Response.json({ answers: { [qName]: { type: 'noul', noul } } })
+        },
+      })
+      const client = upMod.modeGatedClient(provider, { mode: () => 'on', configured: () => true })
+      const turnsPlan = [
+        {
+          id: 't1',
+          text: '맥북 서버 메모리는 지금 32GB야',
+          answerId: 'a1',
+          ops: [
+            {
+              kind: 'fact',
+              subjectId,
+              snapshotId: 'company-server@present',
+              timeSlice: 'present',
+              occurrenceId: 'present.server.computer.macbook.ram',
+              attribute: 'capacity',
+              value: '32GB',
+              evidence: [{ turnId: 't1', quote: '맥북 서버 메모리는 지금 32GB야', mood: 'statement' }],
+            },
+          ],
+        },
+        {
+          id: 't2',
+          text: '오후 세 시에 우리 주력 장비 정기 점검하자',
+          answerId: 'a2',
+          ops: [
+            {
+              kind: 'schedule',
+              subjectId,
+              label: '정기 점검',
+              time: '오후 세 시',
+              evidence: [{ turnId: 't2', quote: '오후 세 시에 우리 주력 장비 정기 점검하자', mood: 'statement' }],
+            },
+          ],
+        },
+        {
+          id: 't3',
+          text: '네뷸라 단말 전원은 220V야',
+          answerId: 'a3',
+          ops: [
+            {
+              kind: 'world_observation',
+              temporalBasis: 'ongoing',
+              topic: '네뷸라 단말',
+              statement: '네뷸라 단말 전원은 220V야',
+              timeSlice: 'present',
+              layer: 'physical',
+              evidence: [{ turnId: 't3', quote: '네뷸라 단말 전원은 220V야', mood: 'statement' }],
+            },
+          ],
+        },
+      ]
+      let step = 0
+      const dream = dreamMod.createDream({
+        store: () => db,
+        gate: gateMod.createDreamGate({ client, gapMs: 0 }),
+        engine: async (_run, prompt) => {
+          prompts.push(prompt)
+          return JSON.stringify({ reportedScopes: [], operations: turnsPlan[step++].ops })
+        },
+        waitMs: 10,
+        ...extraOpts,
+      })
+      for (const turn of turnsPlan) {
+        dream.enqueue('c-off', { id: turn.id, text: turn.text, answerId: turn.answerId })
+        await dream.flush('c-off')
+      }
+      const normalize = (v) =>
+        JSON.stringify(v)
+          .replace(/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z/g, 'TIME')
+          .replace(/"changeId":"chg-[0-9a-f]{20}"/g, '"changeId":"chg-AUDIT"')
+      return {
+        prompts,
+        gateBodies,
+        changeLogJson: normalize(db.changeLog()),
+        graphJson: normalize(db.readGraph()),
+      }
+    } finally {
+      db.close()
+    }
+  }
+
+  const baseDir = materialize(O6_BASE_COMMIT, 'base')
+  const candDir = materialize(O6_CANDIDATE_COMMIT, 'cand')
+  const baseOut = await runOffScenario(baseDir)
+  const candDefaultOut = await runOffScenario(candDir)
+  const candExplicitOffOut = await runOffScenario(candDir, { candidateSelection: false })
+
+  assert.equal(baseOut.prompts.length, 3)
+  for (const [label, candOut] of [
+    ['default-omitted', candDefaultOut],
+    ['explicit-false', candExplicitOffOut],
+  ]) {
+    assert.equal(candOut.prompts.length, baseOut.prompts.length, `${label}: prompt count`)
+    for (let i = 0; i < baseOut.prompts.length; i++) {
+      assert.equal(
+        Buffer.compare(Buffer.from(candOut.prompts[i], 'utf8'), Buffer.from(baseOut.prompts[i], 'utf8')),
+        0,
+        `${label}: prompt #${i} must be byte-identical to base commit B`,
+      )
+    }
+    assert.deepEqual(candOut.gateBodies, baseOut.gateBodies, `${label}: gate request bodies must be byte-identical`)
+    assert.equal(
+      Buffer.compare(Buffer.from(candOut.changeLogJson, 'utf8'), Buffer.from(baseOut.changeLogJson, 'utf8')),
+      0,
+      `${label}: ledger changeLog must be byte-identical to base commit B`,
+    )
+    assert.equal(
+      Buffer.compare(Buffer.from(candOut.graphJson, 'utf8'), Buffer.from(baseOut.graphJson, 'utf8')),
+      0,
+      `${label}: ontology graph must be byte-identical to base commit B`,
+    )
+  }
 })
