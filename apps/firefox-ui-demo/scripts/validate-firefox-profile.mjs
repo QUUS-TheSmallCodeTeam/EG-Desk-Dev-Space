@@ -4,21 +4,22 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url'; // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
 import { isOwnedAndPrivate } from './egdesk-qa-platform.mjs';
 
 const markerName = '.egdesk-dedicated-firefox-profile';
 const markerContents = 'EGDESK_DEDICATED_FIREFOX_PROFILE_V1\n';
-const defaultProfile = path.join(
-  os.userInfo().homedir,
-  'Library/Application Support/Firefox/Profiles/egtc3irr.egdesk.default-release',
-);
 
 function reject(message) {
   throw new Error(`Unsafe Firefox profile: ${message}`);
 }
 
-try {
-  const input = process.argv[2];
+// EGDESK_PERF_FAST_BRIDGE_BOOT-BEGIN
+export function validateFirefoxProfile(input) {
+  const defaultProfile = path.join(
+    os.userInfo().homedir,
+    'Library/Application Support/Firefox/Profiles/egtc3irr.egdesk.default-release',
+  );
   if (!input || !path.isAbsolute(input) || /[\r\n]/.test(input)) {
     reject('provide an absolute profile path');
   }
@@ -61,8 +62,24 @@ try {
     }
   }
 
-  process.stdout.write(`${profile}\n`);
-} catch (error) {
-  console.error(`[ERROR] ${error.message}`);
-  process.exitCode = 1;
+  return profile;
 }
+
+const isDirectCli = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync.native(path.resolve(process.argv[1])) === fs.realpathSync.native(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+})();
+
+if (isDirectCli) {
+  try {
+    process.stdout.write(`${validateFirefoxProfile(process.argv[2])}\n`);
+  } catch (error) {
+    console.error(`[ERROR] ${error.message}`);
+    process.exitCode = 1;
+  }
+}
+// EGDESK_PERF_FAST_BRIDGE_BOOT-END

@@ -192,16 +192,26 @@ export async function probeClaudeEngine({ env = process.env, cwd = os.tmpdir(), 
   try { executable = resolve(env, { platform, home }) } catch { executable = null }
   if (typeof executable !== 'string' || !executable) return { installed: false, version: null, versionStatus: null, auth: null, checkedAt: now() }
   const launch = { env: claudeProbeEnvironment(env), cwd, timeoutMs }
+  const readVersion = async () => {
+    try {
+      const answer = await run(executable, ['--version'], { ...launch, maxBytes: 4096 })
+      return answer?.status === 0 ? parseClaudeVersion(answer.stdout) : null
+    } catch { return null }
+  }
+  const readAuth = async () => {
+    try {
+      // Exit 1 with valid JSON is the logged-out answer, so stdout is read regardless.
+      const answer = await run(executable, ['auth', 'status', '--json'], { ...launch, maxBytes: 65536 })
+      return typeof answer?.stdout === 'string' ? claudeAuthFromCliStatus(answer.stdout) : null
+    } catch { return null }
+  }
   let version = null, auth = null
-  try {
-    const answer = await run(executable, ['--version'], { ...launch, maxBytes: 4096 })
-    version = answer?.status === 0 ? parseClaudeVersion(answer.stdout) : null
-  } catch { version = null }
-  try {
-    // Exit 1 with valid JSON is the logged-out answer, so stdout is read regardless.
-    const answer = await run(executable, ['auth', 'status', '--json'], { ...launch, maxBytes: 65536 })
-    auth = typeof answer?.stdout === 'string' ? claudeAuthFromCliStatus(answer.stdout) : null
-  } catch { auth = null }
+  if (env?.EGDESK_PERF_FAST_BRIDGE_BOOT === 'on') { // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
+    ;[version, auth] = await Promise.all([readVersion(), readAuth()])
+  } else {
+    version = await readVersion()
+    auth = await readAuth()
+  }
   return { installed: true, version, versionStatus: engineVersionStatus(version, CLAUDE_VERSION_POLICY), auth: auth ?? { ...UNKNOWN_AUTH }, checkedAt: now() }
 }
 
