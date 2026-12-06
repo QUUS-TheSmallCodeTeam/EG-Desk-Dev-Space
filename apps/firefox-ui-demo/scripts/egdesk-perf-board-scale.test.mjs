@@ -408,6 +408,42 @@ test('(a) syncPlaceGraph parity: cold sync, rename, trash, restore, purge, and r
   }
 });
 
+test('(a) regression (Medium #1): duplicate boardId in applyPlaceObservationsBatch keeps added log snapshots immutable for reverse revertChange', (t) => {
+  const dir = fs.mkdtempSync(path.join(TMP_ROOT, 'perf-board-scale-dup.'));
+  t.after(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
+  const ontoOff = openOntologyStore({ dbPath: path.join(dir, 'dup-off.sqlite') });
+  const ontoOn = openOntologyStore({ dbPath: path.join(dir, 'dup-on.sqlite') });
+  t.after(() => { ontoOff.close(); ontoOn.close(); });
+  ontoOff.importGraph(RAW_GRAPH);
+  ontoOn.importGraph(RAW_GRAPH);
+  const conceptId = RAW_GRAPH.nodes.find(n => n.type !== 'place' && !n.snapshotId).id;
+  const T0 = Date.UTC(2026, 11, 6, 9, 0, 0);
+  const items = [
+    { boardId: 'dup-1', boardTitle: 'First Title', topics: [{ conceptId }], turnId: 't1', at: T0 },
+    { boardId: 'dup-1', boardTitle: 'Second Title', topics: [{ conceptId }], turnId: 't2', at: T0 + 50 },
+  ];
+  for (const item of items) ontoOff.applyPlaceObservations(item);
+  ontoOn.applyPlaceObservationsBatch(items);
+
+  const gOff = ontoOff.readGraph();
+  const gOn = ontoOn.readGraph();
+  assert.deepEqual(stripLogMeta(gOn), stripLogMeta(gOff));
+  const onLogs = gOn.membrainLog.slice(-2);
+  const offLogs = gOff.membrainLog.slice(-2);
+  assert.equal(onLogs[0].added[0].record.label, 'First Title');
+  assert.equal(onLogs[0].added[1].record.count, 1);
+
+  // Reverse-order revertChange must succeed on both OFF and ON and return to identical pre-batch state
+  ontoOff.revertChange(offLogs[1].changeId);
+  ontoOn.revertChange(onLogs[1].changeId);
+  assert.deepEqual(stripLogMeta(ontoOn.readGraph()), stripLogMeta(ontoOff.readGraph()));
+  ontoOff.revertChange(offLogs[0].changeId);
+  ontoOn.revertChange(onLogs[0].changeId);
+  assert.deepEqual(stripLogMeta(ontoOn.readGraph()), stripLogMeta(ontoOff.readGraph()));
+  assert.equal(ontoOn.readGraph().nodes.find(n => n.id === 'board:dup-1'), undefined);
+  assert.deepEqual(ontoOn.integrity(), { ok: true, issues: [] });
+});
+
 // =========================================================================
 // B. (b) nearestFreeCanvasSpot parity: 2D spatial grid vs O(N^3) baseline
 // =========================================================================
@@ -501,6 +537,63 @@ test('(b) nearestFreeCanvasSpot parity: 240+ randomized, adversarial, bounded, f
   } finally {
     SurfaceState.setPerfBoardScaleEnabled(false);
   }
+});
+
+test('(b) regression (Medium #2): reach=Infinity, negative gap, bestD>1.34e154 overflow, and giant cards match OFF 100% without scan stalls', () => {
+  const checkExact = (args, label) => {
+    const off = SurfaceState.nearestFreeCanvasSpot({ ...args, perfBoardScale: false });
+    const t0 = performance.now();
+    const on = SurfaceState.nearestFreeCanvasSpot({ ...args, perfBoardScale: true });
+    const onMs = performance.now() - t0;
+    assert.deepEqual(on, off, `mismatch on ${label}: on=${JSON.stringify(on)} off=${JSON.stringify(off)}`);
+    return onMs;
+  };
+
+  // 1. reach = Infinity (obstructed and free target)
+  const sampleBlocks = [
+    { x: 100, y: 0, width: 250, height: 200 },
+    { x: 0, y: -300, width: 400, height: 250 },
+  ];
+  checkExact({ width: 250, height: 200, target: { x: 150, y: 50 }, occupied: sampleBlocks, gap: 24, reach: { width: Infinity, height: Infinity } }, 'reach=Infinity/Infinity');
+  checkExact({ width: 250, height: 200, target: { x: 500, y: 0 }, occupied: sampleBlocks, gap: 24, reach: { width: Infinity, height: 720 } }, 'reach=Infinity/720 free target');
+  checkExact({ width: 250, height: 200, target: { x: 150, y: 50 }, occupied: sampleBlocks, gap: 24, reach: { width: 1280, height: Infinity } }, 'reach=1280/Infinity');
+
+  // 2. Negative gap fallback
+  checkExact({ width: 200, height: 150, target: { x: 120, y: 80 }, occupied: sampleBlocks, gap: -20 }, 'negative gap');
+
+  // 3. bestD > 1.34e154 intersection (no bestD*bestD Infinity - Infinity = NaN)
+  const hugeScale = 1e160;
+  checkExact({
+    width: 1e158, height: 1e158,
+    target: { x: 0, y: 0 },
+    occupied: [
+      { x: -hugeScale, y: -2 * hugeScale, width: 2 * hugeScale, height: 4 * hugeScale },
+      { x: -2 * hugeScale, y: -hugeScale, width: 4 * hugeScale, height: 2 * hugeScale },
+      { x: -0.5 * hugeScale, y: -3 * hugeScale, width: 1 * hugeScale, height: 6 * hugeScale },
+    ],
+    gap: 0,
+  }, 'bestD > 1.34e154 L-intersection');
+
+  // 4. Giant cards: grid.size === 0 and sparse far-apart small cards with (cyEnd - cyStart) > grid.size
+  const giant1Ms = checkExact({
+    width: 300, height: 200,
+    target: { x: 0, y: 0 },
+    occupied: [{ x: -5e8, y: -5e8, width: 1e9, height: 1e9 }],
+    gap: 24,
+  }, 'giant card 1e9 (grid empty)');
+  assert.ok(giant1Ms < 50, `giant card 1e9 completed fast (${giant1Ms.toFixed(2)}ms)`);
+
+  const giant2Ms = checkExact({
+    width: 300, height: 200,
+    target: { x: 0, y: 0 },
+    occupied: [
+      { x: -1e12, y: -1e12, width: 2e12, height: 2e12 },
+      { x: -1e12 - 400, y: -1e12, width: 200, height: 200 },
+      { x: -1e12 - 400, y: 1e12, width: 200, height: 200 },
+    ],
+    gap: 24,
+  }, 'giant card 2e12 + sparse distant small cards');
+  assert.ok(giant2Ms < 50, `giant card 2e12 + sparse grid completed fast (${giant2Ms.toFixed(2)}ms)`);
 });
 
 // =========================================================================

@@ -1436,7 +1436,7 @@ export class OntologyStore {
             path: null, ontologyPath: null, relations: {}, relationEdges: [], viewCells: [], subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null,
             rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [], body: '', placeBoardId: boardId, observed: true,
           };
-          added.push({ collection: 'nodes', key: placeId, record: placeRecord });
+          added.push({ collection: 'nodes', key: placeId, record: structuredClone(placeRecord) });
           nodes.set(placeId, placeRecord);
           graph.nodes.push(placeRecord);
           addedNodes.push(placeRecord);
@@ -1446,7 +1446,7 @@ export class OntologyStore {
           updatedNodes.set(placeId, place);
         }
         for (const edgeItem of edgeNew) {
-          added.push(edgeItem);
+          added.push({ collection: edgeItem.collection, key: edgeItem.key, record: structuredClone(edgeItem.record) });
           edgesById.set(edgeItem.key, edgeItem.record);
           graph.edges.push(edgeItem.record);
           addedEdges.push(edgeItem.record);

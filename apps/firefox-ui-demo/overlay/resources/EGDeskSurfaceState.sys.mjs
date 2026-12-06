@@ -3003,7 +3003,8 @@ export function isPerfBoardScaleEnabled() {
   return perfBoardScaleActive === true;
 }
 
-function nearestFreeCanvasSpotSpatial({ width, height, target, occupied = [], gap = 24, bounds = null, reach = null } = {}) {
+function nearestFreeCanvasSpotSpatial(opts = {}) {
+  const { width, height, target, occupied = [], gap = 24, bounds = null, reach = null } = opts;
   const limited = !!bounds && [bounds.left, bounds.top, bounds.right, bounds.bottom].every(Number.isFinite);
   const minX = limited ? Math.ceil(bounds.left) : -Infinity;
   const maxX = limited ? Math.max(minX, Math.floor(bounds.right - width)) : Infinity;
@@ -3012,6 +3013,9 @@ function nearestFreeCanvasSpotSpatial({ width, height, target, occupied = [], ga
   const proportional = reach?.width > 0 && reach?.height > 0;
   const reachX = proportional ? reach.width : 1;
   const reachY = proportional ? reach.height : 1;
+  if (!Number.isFinite(reachX) || !Number.isFinite(reachY) || gap < 0) {
+    return nearestFreeCanvasSpot({ ...opts, perfBoardScale: false });
+  }
   const rawList = Array.isArray(occupied) ? occupied : [];
   const blocks = [];
   const seenBlocks = new Set();
@@ -3061,6 +3065,8 @@ function nearestFreeCanvasSpotSpatial({ width, height, target, occupied = [], ga
     : `${cx},${cy}`;
   const grid = new Map();
   const largeBlocks = [];
+  let gridMinCy = Infinity;
+  let gridMaxCy = -Infinity;
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     const cMinX = Math.floor(b.left / cellW);
@@ -3068,9 +3074,11 @@ function nearestFreeCanvasSpotSpatial({ width, height, target, occupied = [], ga
     const cMinY = Math.floor(b.top / cellH);
     const cMaxY = Math.floor(b.bottom / cellH);
     const span = (cMaxX - cMinX + 1) * (cMaxY - cMinY + 1);
-    if (span > 25) {
+    if (!(span <= 25)) {
       largeBlocks.push(b);
     } else {
+      if (cMinY < gridMinCy) gridMinCy = cMinY;
+      if (cMaxY > gridMaxCy) gridMaxCy = cMaxY;
       for (let cx = cMinX; cx <= cMaxX; cx++) {
         for (let cy = cMinY; cy <= cMaxY; cy++) {
           const k = cellKey(cx, cy);
@@ -3172,7 +3180,8 @@ function nearestFreeCanvasSpotSpatial({ width, height, target, occupied = [], ga
       if (x < minX || x > maxX) continue;
       const dx = Math.abs(x - target.x) / reachX;
       if (dx > bestD * (1 + 1e-12) + 1e-12) continue;
-      const maxDy = Number.isFinite(bestD) ? Math.sqrt(Math.max(0, bestD * bestD - dx * dx)) * reachY * (1 + 1e-9) + 1e-6 : Infinity;
+      const r = bestD > 0 ? dx / bestD : 0;
+      const maxDy = Number.isFinite(bestD) ? bestD * Math.sqrt(Math.max(0, 1 - r * r)) * reachY * (1 + 1e-9) + 1e-6 : Infinity;
       const yLo = Math.max(b.top, minY, target.y - maxDy);
       const yHi = Math.min(b.bottom, maxY, target.y + maxDy);
       if (yLo > yHi) continue;
@@ -3182,17 +3191,32 @@ function nearestFreeCanvasSpotSpatial({ width, height, target, occupied = [], ga
         if (o.top >= yLo && o.top <= yHi) consider(x, o.top);
         if (o.bottom >= yLo && o.bottom <= yHi) consider(x, o.bottom);
       }
-      const cx = Math.floor(x / cellW);
-      const cyStart = Math.floor(yLo / cellH);
-      const cyEnd = Math.floor(yHi / cellH);
-      for (let cy = cyStart; cy <= cyEnd; cy++) {
-        const bucket = grid.get(cellKey(cx, cy));
-        if (!bucket) continue;
-        for (let k = 0; k < bucket.length; k++) {
-          const o = bucket[k];
-          if (o === b || o.left > x || o.right < x) continue;
-          if (o.top >= yLo && o.top <= yHi) consider(x, o.top);
-          if (o.bottom >= yLo && o.bottom <= yHi) consider(x, o.bottom);
+      if (grid.size > 0) {
+        const cx = Math.floor(x / cellW);
+        const cyStart = Math.max(gridMinCy, Math.floor(yLo / cellH));
+        const cyEnd = Math.min(gridMaxCy, Math.floor(yHi / cellH));
+        if (cyStart <= cyEnd) {
+          if ((cyEnd - cyStart) > grid.size) {
+            for (const bucket of grid.values()) {
+              for (let k = 0; k < bucket.length; k++) {
+                const o = bucket[k];
+                if (o === b || o.left > x || o.right < x) continue;
+                if (o.top >= yLo && o.top <= yHi) consider(x, o.top);
+                if (o.bottom >= yLo && o.bottom <= yHi) consider(x, o.bottom);
+              }
+            }
+          } else {
+            for (let cy = cyStart; cy <= cyEnd; cy++) {
+              const bucket = grid.get(cellKey(cx, cy));
+              if (!bucket) continue;
+              for (let k = 0; k < bucket.length; k++) {
+                const o = bucket[k];
+                if (o === b || o.left > x || o.right < x) continue;
+                if (o.top >= yLo && o.top <= yHi) consider(x, o.top);
+                if (o.bottom >= yLo && o.bottom <= yHi) consider(x, o.bottom);
+              }
+            }
+          }
         }
       }
     }
