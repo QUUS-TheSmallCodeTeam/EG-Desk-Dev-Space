@@ -1606,3 +1606,13 @@ test('O-6 acceptance 4: off-path byte identity (git show base commit B vs pinned
     )
   }
 })
+
+test('P15 Dream: a later automatic fact cannot reintroduce a prohibited value with a different ID', async t => {
+  const { send, db } = fixture(t), msg = '맥북 서버 메모리는 지금 32GB야', op = { kind: 'fact', ...present, attribute: 'capacity', value: '32GB' }
+  const row = await send(msg, [op]); assert.equal(row.kind, 'dream_fact')
+  const fact = row.added.find(a => a.record?.type === 'fact').record
+  db.applyMemoryForbid({ factId: fact.id })
+  const again = await send(msg, [op])
+  assert.equal(again.kind, 'dream_rejected'); assert.equal(again.reason, 'prohibited')
+  assert.ok(!JSON.stringify(again).includes('32GB')); assert.ok(!db.readGraph().nodes.some(n => n.type === 'fact' && n.value === '32GB'))
+})

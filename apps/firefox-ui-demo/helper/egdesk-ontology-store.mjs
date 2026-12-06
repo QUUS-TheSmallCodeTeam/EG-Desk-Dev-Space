@@ -1,5 +1,5 @@
 import { compileDream } from './egdesk-membrain-dream-schema.mjs';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { constants, closeSync, lstatSync, mkdirSync, openSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -22,6 +22,22 @@ const MAX_CONCEPT_LABEL = 40;
 const MAX_DISPLAY_FACT_CHARS = 300;
 const DISPLAY_FACT_CTRL_RE = /[\x00-\x1f\x7f\u2028\u2029]/;
 // A new concept's id: the label as a slug (letters and digits of any script, '-' between), made unique among the existing concept ids.
+// Tombstones outlive the bounded change log. Never store target text in them.
+const factDigest = (salt, owner, about, value) => sha256(JSON.stringify([salt, owner ?? null, about, value.trim()]));
+function forbidFactWrite(graph, owner, about, values, taken) {
+  for (const rule of Array.isArray(graph.prohibitions) ? graph.prohibitions : []) {
+    const id = typeof rule === 'string' ? rule : rule?.factId;
+    if (id) taken.add(id);
+    if (rule?.salt && values.some(v => typeof v === 'string' && [owner ?? null, ...(owner ? [null] : [])].some(scope => rule.hashes?.includes(factDigest(rule.salt, scope, about, v))))) fail('MEMORY_PROHIBITED', 'prohibited', 409);
+  }
+  // Pre-tombstone stores still have their original change records.
+  for (const row of graph.membrainLog ?? []) if (row?.kind === 'forbid' && row.targetId) {
+    taken.add(row.targetId);
+    if (row.aboutConceptId !== about) continue;
+    const old = graph.membrainLog.flatMap(r => r.added ?? []).find(a => a.key === row.targetId && a.record?.type === 'fact')?.record;
+    if (old && (!old.scope || old.scope.agentProfileId === owner) && values.some(v => typeof v === 'string' && [old.value, old.displayFact].includes(v.trim()))) fail('MEMORY_PROHIBITED', 'prohibited', 409);
+  }
+}
 function conceptSlug(label, taken) {
   const base = label.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '') || 'concept';
   let id = base;
@@ -602,6 +618,11 @@ export class OntologyStore {
       const graph = this.readGraph();
       if (!graph || !this.#archiveRow() || !this.integrity().ok) invalid('Unavailable ontology');
       if (expected && JSON.stringify(expected) !== JSON.stringify(graph)) invalid('stale_graph');
+      for (const { record } of entry.added ?? []) if (record?.type === 'fact') {
+        const reserved = new Set();
+        forbidFactWrite(graph, record.scope?.agentProfileId, record.about, [record.value, record.displayFact, record.body], reserved);
+        if (reserved.has(record.id)) fail('MEMORY_PROHIBITED', 'prohibited', 409);
+      }
       this.#writeChanges(graph, entry.changes, 'after', entry); this.#db.exec('COMMIT'); return { changeId: entry.changeId };
     } catch (e) { this.#db.exec('ROLLBACK'); throw e; }
   }
@@ -828,6 +849,7 @@ export class OntologyStore {
         if (!target || target.snapshotId != null || target.timeSlice != null || target.type === 'fact' || target.type === 'agent_note') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
         if (target.scope != null && !(scope && target.scope.agentProfileId === scope.agentProfileId)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown concept', 404);
       }
+      forbidFactWrite(graph, scope?.agentProfileId, aboutConceptId, [text, cleanDisplayFact], taken);
       const id = conceptSlug('fact-' + label, taken);
       const firstLine = text.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? label;
       const record = { id, label, type: 'fact', layer: target.layer ?? 'virtual', summary: firstLine.length > 160 ? firstLine.slice(0, 159) + '…' : firstLine,
@@ -919,6 +941,7 @@ export class OntologyStore {
           if (seen.has(aboutConceptId)) fail('INVALID_ONTOLOGY_CHANGE', 'Two facts name the same thing; give one fact per thing');
         }
         seen.add(aboutConceptId); aboutIds.push(aboutConceptId);
+        forbidFactWrite(graph, scope?.agentProfileId, aboutConceptId, [item.text, item.displayFact], taken);
         const id = conceptSlug('fact-' + item.label, taken); taken.add(id);
         const text = item.text.trim();
         const firstLine = text.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? item.label;
@@ -1206,8 +1229,11 @@ export class OntologyStore {
       if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
       const fact = graph.nodes.find(node => node.id === factId);
       if (!fact || fact.type !== 'fact') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
-      if (fact.scope != null && !(scope && fact.scope.agentProfileId === scope.agentProfileId)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
+      if (scope ? fact.scope?.agentProfileId !== scope.agentProfileId : fact.scope != null) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
       const nowIso = new Date().toISOString();
+      const salt = randomBytes(16).toString('hex');
+      graph.prohibitions = [...(Array.isArray(graph.prohibitions) ? graph.prohibitions : []), { factId: fact.id, salt,
+        hashes: [...new Set([fact.value, fact.displayFact].filter(v => typeof v === 'string').map(v => factDigest(salt, fact.scope?.agentProfileId, fact.about, v)))] }];
       const removedNodes = new Set([fact.id]);
       const removedEdgeIds = new Set();
       const removed = [];
@@ -1250,6 +1276,19 @@ export class OntologyStore {
           creatorRow.revertedBy = { source: 'membrain-forbid', revertedAt: nowIso };
         }
       }
+      // History is an independent copy of the original text. Keep only identifiers on a linked row;
+      // previous quotes, snippets, values and before/after payloads must not survive the transaction.
+      const removedKeys = new Set(removed.map(item => item.key));
+      const linked = obj => obj && [obj.key, obj.id, obj.factId, obj.nodeId, obj.targetId, obj.source, obj.target, obj.about, obj.supersededBy].some(id => removedKeys.has(id));
+      for (const row of log) {
+        const items = [...(row.added ?? []), ...(row.removed ?? []), ...(row.changes ?? [])];
+        if (!linked(row) && !items.some(item => [item, item.record, item.before, item.after].some(linked))) continue;
+        row.redacted = true;
+        const p = row.provenance ?? {};
+        row.provenance = Object.fromEntries(['scope', 'agentProfileId', 'auto', 'confirmationId', 'turn'].filter(key => p[key] !== undefined).map(key => [key, p[key]]));
+        for (const list of ['added', 'removed']) if (row[list]) row[list] = row[list].map(({ collection, key }) => ({ collection, key }));
+        if (row.changes) row.changes = row.changes.map(({ collection, key }) => ({ collection, key, before: {}, after: {} }));
+      }
       const entry = {
         changeId: `chg-${sha256(`forbid\0${fact.id}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
         at: nowIso,
@@ -1259,7 +1298,7 @@ export class OntologyStore {
         aboutConceptId: aboutId,
         targetId: fact.id,
         prohibited: true,
-        provenance: JSON.parse(jsonText({ source: 'membrain-forbid', prohibited: true, ...provenance })),
+        provenance: { source: 'membrain-forbid', prohibited: true, ...(plain(provenance.turn) ? { turn: Object.fromEntries(['conversationId', 'runId', 'answerId'].filter(k => typeof provenance.turn[k] === 'string').map(k => [k, provenance.turn[k]])) } : {}) },
         // Keep restored prior facts out of forbid entry.changes so W7 collectProhibitedRecords only collects the forbidden targetId.
         changes: [],
         removed,
@@ -1282,7 +1321,7 @@ export class OntologyStore {
       const entry = graph?.membrainLog?.find(item => item.changeId === changeId);
       if (!entry) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown change', 404);
       if (entry.revertedAt) fail('ONTOLOGY_CHANGE_REFUSED', 'This change was already reverted', 409);
-      if (entry.kind === 'forbid' || (entry.removed ?? []).some(item => !item || !plain(item.record))) fail('ONTOLOGY_CHANGE_REFUSED', 'This change cannot be reverted', 409);
+      if (entry.redacted === true || entry.kind === 'forbid' || (entry.removed ?? []).some(item => !item || !plain(item.record))) fail('ONTOLOGY_CHANGE_REFUSED', 'This change cannot be reverted', 409);
       for (const change of entry.changes) {
         const record = graph[change.collection].find(item => item[Object.values(COLLECTIONS[change.collection][1])[0]] === change.key);
         for (const [field, value] of Object.entries(change.after)) {

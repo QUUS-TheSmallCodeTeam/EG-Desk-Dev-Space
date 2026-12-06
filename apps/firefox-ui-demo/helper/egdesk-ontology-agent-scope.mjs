@@ -39,8 +39,10 @@ export const nodeVisibleTo = (node, agentProfileId) => !isScoped(node) || (typeo
  */
 export function graphForAgent(graph, agentProfileId = null) {
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : []
-  if (!nodes.some(isScoped)) return graph
-  const kept = nodes.filter(node => nodeVisibleTo(node, agentProfileId))
+  const blocked = new Set((Array.isArray(graph?.prohibitions) ? graph.prohibitions : []).map(r => typeof r === 'string' ? r : r?.factId ?? r?.targetId).filter(Boolean))
+  for (const r of graph?.membrainLog ?? []) if (r?.kind === 'forbid' && r.targetId) blocked.add(r.targetId)
+  if (!blocked.size && !nodes.some(isScoped)) return graph
+  const kept = nodes.filter(node => !blocked.has(node?.id) && nodeVisibleTo(node, agentProfileId))
   const ids = new Set(kept.map(node => node?.id))
   return { ...graph, nodes: kept, edges: (Array.isArray(graph.edges) ? graph.edges : []).filter(edge => ids.has(edge?.source) && ids.has(edge?.target)) }
 }

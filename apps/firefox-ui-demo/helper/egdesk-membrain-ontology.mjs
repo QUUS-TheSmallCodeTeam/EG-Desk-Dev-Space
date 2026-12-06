@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { candidatesFromOntologyGraph, planTimelineTransition } from './egdesk-context-setup.mjs'
-import { AGENT_SCOPE_TEXT, graphForAgent } from './egdesk-ontology-agent-scope.mjs'
+import { AGENT_SCOPE_TEXT, graphForAgent, scopeAgentOf } from './egdesk-ontology-agent-scope.mjs'
 import { MEMBRAIN_FACT_TEXT, MEMBRAIN_GUIDE_TEXT, MEMBRAIN_NEW_THING_TEXT, guideConfirmText, guideNamePrompt, askRememberPrev, cleanPrev, factConfirmText, factStatementPrompt, multiFactConfirmText, MULTI_THING_TEXT, multiThingPrompt, recordedFactNames, cleanFactRecent, newFactConfirmText, newThingNamePrompt, planFact, prevFactConfirmText, readFactStatement, readMultiThings, withPreviousAnswer } from './egdesk-membrain-facts.mjs'
 import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
@@ -319,9 +319,17 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
   // changes are rested for it, so nothing is proposed meanwhile. Absent (flag off): never.
   const resting = () => { try { return typeof fallbackActive === 'function' && fallbackActive() === true } catch { return false } }
   const on = () => { try { return (typeof enabled === 'function' ? enabled() : enabled) === true } catch { return false } }
-  const scopeOn = () => { try { return (typeof agentScope === 'function' ? agentScope() : agentScope) === true && typeof agentOf === 'function' } catch { return false } }
+  const scopeOn = () => { try { return (typeof agentScope === 'function' ? agentScope() : agentScope) === true } catch { return false } }
   // the Agent of this turn while the flag is on, else null (a failure to tell is 'no Agent': the report is then written as before, never to another Agent)
-  const whoAsked = async turn => { if (!scopeOn()) return null; try { const who = await agentOf(turn); return who && typeof who.profileId === 'string' && who.profileId ? { profileId: who.profileId, label: typeof who.label === 'string' && who.label ? who.label : null } : null } catch { return null } }
+  const whoAsked = async turn => { if (!scopeOn() || typeof agentOf !== 'function') return null; try { const who = await agentOf(turn); return who && typeof who.profileId === 'string' && who.profileId ? { profileId: who.profileId, label: typeof who.label === 'string' && who.label ? who.label : null } : null } catch { return null } }
+  // Null is a verified turn without an Agent. An absent run (including an evicted one) has no write authority.
+  async function resolveAutoAgent(args) {
+    if (!scopeOn()) return args
+    let agent
+    try { agent = args.agent !== undefined ? args.agent : await agentOf?.(args.turn) } catch { return null }
+    if (agent !== null && !(typeof agent?.profileId === 'string' && agent.profileId)) return null
+    return { ...args, agent, resolvedAgent: agent && { profileId: agent.profileId, label: typeof agent.label === 'string' && agent.label ? agent.label : null } }
+  }
   // Round l (L101, flag EGDESK_MEMBRAIN_CREATE, default off; only with the ontology flag): conversations may also create subjects and snapshots.
   const createOn = () => { try { return on() && (typeof createEnabled === 'function' ? createEnabled() : createEnabled) === true } catch { return false } }
   // Round l (L112, flag EGDESK_MEMBRAIN_PLAN_TIME, default off; only with the create flag): a plan's time is recorded with the plan.
@@ -410,7 +418,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     const counts = extra => ({ pieces: pieces.length, judged, ...extra, ...(batch ? { batched: batch.receipt } : {}) })
     for (const [index, piece] of pieces.entries()) {
       if (resting()) break
-      const found = await proposeOne({ message: piece, turn: args.turn, whole: text, ...(batch ? { via: batch.clientFor(index) } : {}) })
+      const found = await proposeOne({ message: piece, turn: args.turn, resolvedAgent: args.resolvedAgent, whole: text, ...(batch ? { via: batch.clientFor(index) } : {}) })
       judged += 1
       if (found.status === 'proposal' || found.status === 'applied') return { ...found, receipt: { ...(found.receipt ?? {}), split: counts({ proposed: found.status === 'proposal' }) } }
       if (found.reason === 'completion_or_fact') return found
@@ -422,7 +430,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
   // L206: a dry run of every piece with a client that records its questions and answers nothing (so no stage is passed and no proposal is made), then one real request holding them all.
   async function prefetchPieces(args, text, pieces) {
     const recorded = pieces.map(() => [])
-    for (const [index, piece] of pieces.entries()) await proposeOne({ message: piece, turn: args.turn, whole: text, via: createProbeClient(recorded[index]) })
+    for (const [index, piece] of pieces.entries()) await proposeOne({ message: piece, turn: args.turn, resolvedAgent: args.resolvedAgent, whole: text, via: createProbeClient(recorded[index]) })
     const built = buildSplitBatch(recorded)
     if (!built) return { receipt: { calls: 0, questions: 0 }, clientFor: () => client }
     let result = null
@@ -430,7 +438,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     return { receipt: { calls: 1, questions: built.request.questions.length, ...(result ? {} : { failed: true }) }, clientFor: index => createReplayClient({ client, built, result, index }) }
   }
 
-  async function proposeOne({ message, turn, whole = null, via = null } = {}) {
+  async function proposeOne({ message, turn, resolvedAgent, whole = null, via = null } = {}) {
     const askClient = via ?? client // L206: a piece may be judged through a client that answers from one batched request; otherwise exactly the client
     if (!on()) return { status: 'disabled' }
     const text = typeof message === 'string' ? message.trim() : ''
@@ -446,7 +454,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     // sentence said again about another plan ('끝났어') still asks (second review).
     const asked = turnOf(turn)
     const said = sha(text)
-    const agent = await whoAsked(turn)
+    const agent = resolvedAgent !== undefined ? resolvedAgent : await whoAsked(turn)
     // an Agent-only record answers only that Agent's own repeat; it never stands in for a common change or another Agent's (round l)
     const log = (Array.isArray(graph.membrainLog) ? graph.membrainLog : []).filter(row => !row?.revertedAt && (row?.provenance?.scope !== 'agent' || (agent !== null && row.provenance.agentProfileId === agent.profileId)))
     const applied = asked.conversationId && asked.runId ? log.find(row => row?.provenance?.turn?.conversationId === asked.conversationId
@@ -573,7 +581,10 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
 
   const scoped = (sentence, agent) => (agent ? `${sentence} ${AGENT_SCOPE_TEXT.privateNote}` : sentence)
   const finishJob = (job, patch) => { Object.assign(job, patch, { finishedAt: now() }); return job }
-  const fail = (job, reason) => finishJob(job, { status: 'failed', reason })
+  const fail = (job, reason) => {
+    if (reason === 'memory_prohibited') { try { (failLog ?? console.info)('[qa-membrain] ' + JSON.stringify({ reason })) } catch { /* diagnostic only */ } }
+    return finishJob(job, { status: 'failed', reason })
+  }
 
   async function run(job, entry, turn) {
     const target = await activeStore()
@@ -800,7 +811,6 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
   const jobPromises = new Map() // jobId → in-flight run promise (awaited briefly on immediate cancel)
   const autoLog = new Map() // conversationId → { jobId, title, kind, message, hash, seen: Set, turns }
   const autoAnswers = new Map() // `${conversationId}/${hash}` → the answer already given to a cancelling/forbidding message (a reload asks again)
-  const preTurnUnassigned = new Map() // `${hash}` → pre-turn answer when conversationId was not yet assigned (turn 1)
   const pendingCorrections = new Map() // `${conversationId}/${hash}` → AUTO_CORRECT revert executed pre-turn, waiting for proposeBase
   const forbidSeen = new Map() // `${conversationId || ''}/${hash}` → true once membrain_forbid_intent was already judged for this turn
   async function waitJobReady(jobId) {
@@ -844,39 +854,14 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
       return { ok: false, reason: typeof error?.code === 'string' ? error.code.toLowerCase().slice(0, 60) : 'revert_failed' }
     }
   }
-  function cacheMemoryAnswer(conversationId, hash, answer, requestId = null) {
-    const entry = { answer, requestId: requestId || null }
-    if (conversationId) {
-      autoAnswers.set(`${conversationId}/${hash}`, entry)
-      trim(autoAnswers, MAX_PENDING)
-    } else {
-      preTurnUnassigned.set(hash, entry)
-      trim(preTurnUnassigned, MAX_PENDING)
-    }
+  function cacheMemoryAnswer(conversationId, hash, answer, requestId = null, onBound = null) {
+    const save = id => { autoAnswers.set(`${id}/${hash}`, { answer, requestId }); trim(autoAnswers, MAX_PENDING) }
+    if (conversationId) save(conversationId); else onBound?.(save)
   }
   function cachedMemoryAnswer(conversationId, hash, { requestId = null, retryFailed = false } = {}) {
-    const unwrap = entry => {
-      if (!entry) return null
-      const ans = entry.answer
-      if (retryFailed && requestId && entry.requestId && entry.requestId !== requestId) return null
-      return ans
-    }
-    if (conversationId) {
-      const hit = autoAnswers.get(`${conversationId}/${hash}`)
-      if (hit) return unwrap(hit)
-    }
-    const unassigned = preTurnUnassigned.get(hash)
-    if (unassigned) {
-      const ans = unwrap(unassigned)
-      if (!ans) return null
-      if (conversationId) {
-        preTurnUnassigned.delete(hash)
-        autoAnswers.set(`${conversationId}/${hash}`, unassigned)
-        trim(autoAnswers, MAX_PENDING)
-      }
-      return ans
-    }
-    return null
+    const entry = conversationId && autoAnswers.get(`${conversationId}/${hash}`)
+    if (!entry || (retryFailed && requestId && entry.requestId && entry.requestId !== requestId)) return null
+    return entry.answer
   }
   async function maybeCorrect(args, { retryFailed = false } = {}) {
     const conversationId = turnOf(args.turn).conversationId
@@ -924,16 +909,18 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     const answered = cachedMemoryAnswer(conversationId, hash, { requestId: reqId, retryFailed })
     if (answered) return { answered }
     const seenKey = `${conversationId || ''}/${hash}`
-    const prevSeen = forbidSeen.get(seenKey) ?? forbidSeen.get(`/${hash}`)
+    const prevSeen = conversationId && forbidSeen.get(seenKey)
     if (prevSeen && (!retryFailed || !reqId || prevSeen === reqId)) return null
     const target = await activeStore()
     let graph = null
     try { graph = target ? target.readGraph() : null } catch { graph = null }
     const agent = args.agent !== undefined ? args.agent : await whoAsked(args.turn)
+    const owner = scopeOn() ? agent?.profileId : null
     const scopedGraph = graph ? graphForAgent(graph, agent?.profileId ?? null) : null
     const nodesById = new Map((Array.isArray(scopedGraph?.nodes) ? scopedGraph.nodes : []).map(n => [n?.id, n]))
     const facts = (Array.isArray(scopedGraph?.nodes) ? scopedGraph.nodes : [])
-      .filter(node => node && node.type === 'fact' && typeof node.id === 'string' && !node.supersededBy && node.prohibited !== true)
+      .filter(node => node && node.type === 'fact' && typeof node.id === 'string' && !node.supersededBy && node.prohibited !== true
+        && (!owner || scopeAgentOf(node) === owner))
       .reverse()
       .map(node => {
         const about = typeof node.about === 'string' ? nodesById.get(node.about) : null
@@ -946,7 +933,8 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
         }
       })
     const verdict = await askMemoryForbid({ message: text, facts, client, thresholds })
-    forbidSeen.set(seenKey, reqId || true); trim(forbidSeen, MAX_PENDING * 2)
+    const mark = id => { forbidSeen.set(`${id}/${hash}`, reqId || true); trim(forbidSeen, MAX_PENDING * 2) }
+    if (conversationId) mark(conversationId); else args.onBound?.(mark)
     if (verdict.status === 'forbid' && verdict.target) {
       const summary = verdict.target.aboutLabel || verdict.target.displayText || verdict.target.label || ''
       if (!target || typeof target.applyMemoryForbid !== 'function') {
@@ -955,7 +943,8 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
       try {
         const done = target.applyMemoryForbid({
           factId: verdict.target.id,
-          scope: agent && typeof agent.profileId === 'string' && agent.profileId ? { agentProfileId: agent.profileId } : null,
+          // With scoping off, keep the original common and private choices for an explicit turn Agent.
+          scope: owner || scopeAgentOf(nodesById.get(verdict.target.id)) ? { agentProfileId: agent.profileId } : null,
           provenance: { turn: turnOf(args.turn) },
         })
         if (conversationId && done.revertedChangeId) {
@@ -975,6 +964,8 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
   }
   async function handlePreTurn(args = {}) {
     if (dreamFor?.(args.turn) || !autoOn()) return null
+    args = await resolveAutoAgent(args)
+    if (!args) return null
     const conversationId = turnOf(args.turn).conversationId
     const text = typeof args.message === 'string' ? args.message.trim() : ''
     if (!text || text.length > 4000) return null
@@ -991,7 +982,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     }
     if (fixed.verdict === AUTO_CANCEL) {
       const answer = { status: 'reverted', changeId: fixed.changeId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt }
-      cacheMemoryAnswer(conversationId, hash, answer, reqId)
+      cacheMemoryAnswer(conversationId, hash, answer, reqId, args.onBound)
       return { status: 'reverted', action: 'revert', changeId: fixed.changeId, summary: fixed.summary || '', contextBlock: memoryActionResultBlock({ status: 'reverted', action: 'revert', summary: fixed.summary || '' }) }
     }
     if (fixed.verdict === AUTO_CORRECT) {
@@ -1003,12 +994,12 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     }
     if (fixed.verdict === 'forbidden') {
       const answer = { status: 'reverted', forbidden: true, changeId: fixed.changeId, targetId: fixed.targetId, receiptText: MEMBRAIN_AUTO_TEXT.reverted, receipt: fixed.receipt }
-      cacheMemoryAnswer(conversationId, hash, answer, reqId)
+      cacheMemoryAnswer(conversationId, hash, answer, reqId, args.onBound)
       return { status: 'forbidden', action: 'forbid', changeId: fixed.changeId, targetId: fixed.targetId, summary: fixed.summary || '', contextBlock: memoryActionResultBlock({ status: 'forbidden', action: 'forbid', summary: fixed.summary || '' }) }
     }
     if (fixed.verdict === 'revert_failed' || fixed.verdict === 'forbid_failed') {
       const answer = { status: fixed.verdict, action: fixed.action, reason: fixed.reason, ...(fixed.changeId ? { changeId: fixed.changeId } : {}), ...(fixed.targetId ? { targetId: fixed.targetId } : {}), receipt: fixed.receipt }
-      cacheMemoryAnswer(conversationId, hash, answer, reqId)
+      cacheMemoryAnswer(conversationId, hash, answer, reqId, args.onBound)
       return { ...answer, summary: fixed.summary || '', contextBlock: memoryActionResultBlock({ status: fixed.verdict, action: fixed.action, summary: fixed.summary || '', reason: fixed.reason || '' }) }
     }
     return null
@@ -1048,6 +1039,8 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
   async function propose(args = {}) {
     if (dreamFor?.(args.turn)) return { status: 'rest' }
     if (!autoOn()) return proposeBase(args)
+    args = await resolveAutoAgent(args)
+    if (!args) return { status: 'skipped', reason: 'no_matching_memory' }
     const conversationId = turnOf(args.turn).conversationId
     const text = typeof args.message === 'string' ? args.message.trim() : ''
     const hash = text ? sha(text) : ''
