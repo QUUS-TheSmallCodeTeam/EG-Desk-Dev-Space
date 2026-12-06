@@ -271,13 +271,13 @@ export async function planCompleteTarget({ graph, snapshotId, planTitle, message
   const options = uniqueOptions([
     { label: TARGET_SAME, description: checkValue ? "The message establishes completion of the whole plan as described." : "The message speaks of the plan's own listed parts as they are.", item: 'same' },
     { label: TARGET_DIFFERENT, description: checkValue ? "The whole plan was completed with a substitution for a listed part." : "The message speaks of something other than the plan's listed parts (another thing instead of one of them).", item: 'different' },
-    ...(checkValue ? [{ label: 'changed', description: 'Only a recorded fact or value is being corrected; the message does not establish completion of the plan.', item: 'fact' },
-      { label: 'none', description: 'The message does not establish either a value correction or completion of the whole plan.', item: 'rest' }] : [])])
+    ...(checkValue ? [{ label: 'changed', description: 'Only a fact, value, location, or state update (or correction) is stated; the message does not establish completion of the whole plan.', item: 'fact' },
+      { label: 'none', description: 'The message does not establish either a concrete fact, value, location, or state update or completion of the whole plan.', item: 'rest' }] : [])])
   const receipt = { useCase: 'timeline.complete_target' }
   let answered
   try {
     answered = await client.decide({ input: `${decisionInput(message, recent)}\n\nPlan: ${compactText(planTitle, 120)}${held ? `\n${held}` : ''}`,
-      questions: [choiceQuestion('plan_target', (checkValue ? 'What does this message establish: completion of the whole listed plan (as planned or with a substitution), just a correction of a fact, or neither? Sharing a subject is not evidence of completion.' : 'The message reports that a plan is done. Does it speak of the same things the plan lists, or of something different from them?') + only, options)], timeoutMs, signal })
+      questions: [choiceQuestion('plan_target', (checkValue ? 'What does this message establish: completion of the whole listed plan (as planned or with a substitution), only a fact, value, location, or state update (or correction) without completing the whole plan, or neither? Sharing a subject is not evidence of completion.' : 'The message reports that a plan is done. Does it speak of the same things the plan lists, or of something different from them?') + only, options)], timeoutMs, signal })
   } catch { return { status: 'rest', receipt } }
   const pick = readChoice(answered.answers, 'plan_target', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   Object.assign(receipt, { target: { value: pick.value, confidence: pick.confidence, state: pick.state }, usage: answered.usage })
@@ -497,9 +497,10 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
       // Round l (L114): not a report on an open plan. Is it a concrete fact about a listed thing? The Agent's turn reads the common layer and its own records only. Nothing is written here.
       const noted = log.find(row => sameSay(row) && row?.kind === 'fact_note')
       if (noted) return { status: 'applied', changeId: noted.changeId }
-      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: judged, client: askClient, thresholds, recent: await factEarlierWith(turn, text, whole), ...(whole && factRecentOn() ? { whole } : {}), ...(factTargetsOn() ? { focus: true } : {}), ...(changeFactOn() ? { changeFact: true } : {}), ...(newThingOn() ? { newThing: true } : {}), ...(factRecentOn() ? { factRecent: true } : {}), ...(multiThingOn() ? { multiThing: true } : {}), ...(guideOn() ? { guide: true } : {}), ...(researchOn() ? { research: true } : {}) })
+      const stateChangeFact = changeFactOn() && (newThingOn() || (autoOn() && partialStepOn() && completeCheckOn()))
+      const found = await planFact({ graph: graphForAgent(graph, agent?.profileId ?? null), message: judged, client: askClient, thresholds, recent: await factEarlierWith(turn, text, whole), ...(whole && factRecentOn() ? { whole } : {}), ...(factTargetsOn() ? { focus: true } : {}), ...(changeFactOn() ? { changeFact: true } : {}), ...(stateChangeFact ? { stateChange: true } : {}), ...(newThingOn() ? { newThing: true } : {}), ...(factRecentOn() ? { factRecent: true } : {}), ...(multiThingOn() ? { multiThing: true } : {}), ...(guideOn() ? { guide: true } : {}), ...(researchOn() ? { research: true } : {}) })
       if (resting()) return { status: 'skipped', reason: 'provider_fallback' }
-      if (checked?.status === 'fact' && (found.status !== 'fact' || found.receipt?.kind?.value !== 'changed' || found.receipt.kind.state !== 'accepted')) return { status: 'uncertain', reason: 'completion_or_fact', receipt: plan.receipt }
+      if (checked?.status === 'fact' && (found.status !== 'fact' || !['changed', 'fact'].includes(found.receipt?.kind?.value) || found.receipt.kind.state !== 'accepted')) return { status: 'uncertain', reason: 'completion_or_fact', receipt: plan.receipt }
       if (found.status === 'fact' || found.status === 'new_fact' || found.status === 'new_facts') {
         const isMulti = found.status === 'new_facts'
         const isNew = found.status === 'new_fact' || isMulti

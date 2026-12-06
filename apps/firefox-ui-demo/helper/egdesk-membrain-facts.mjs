@@ -89,6 +89,20 @@ export const NEW_THING_FACT_KINDS = Object.freeze({
   fact: 'The message states a lasting fact (a state, a result, a relation, a name, a value, number, amount, date or specification) as true about one real thing of the person\'s own work or life: a company they deal with, a person, a piece of equipment, an account, a document and the like. The thing may or may not be listed in the knowledge base.',
   other: 'Anything else: general knowledge about the world, something about a thing of someone else that is no part of the person\'s own work, an assumption or what-if, a question, a request or an instruction for work to do, how a thing is set up or composed now or will be (a state or a plan of its parts), or general talk.',
 })
+// Round y (O-29, P1-08): when changeFact is combined with state-change disambiguation (newThing+changeFact or the
+// partial-step/complete-check auto flow), 'changed' also covers physical location, placement, and operating-state
+// updates, 'other' limits its exclusion to component/composition/plan changes (so location/state updates are not
+// pulled into 'other'), and target instructions distinguish a moved/updated subject from its destination.
+// Model-facing English only; off paths stay byte-identical.
+export const FACT_KINDS_STATE_CHANGE_LISTED = Object.freeze({
+  changed: 'The message says that a value, setting, physical location, placement, or state (such as a size, amount, count, version, place, or status) of a listed thing, or of one of its parts, was changed or updated (for example "raised memory to 64GB", "moved the server to the 2nd floor rack"). The new value, location, or state is now the fact about that thing. Replacing one component with another, or adding or removing a component (for example "NAS instead of the MacBook", "a UPS was attached"), is not this kind: it is a change of composition.',
+  other: 'Anything else: a question, an assumption or what-if, a request, something about another person or company, replacing, adding, or removing components of a thing or describing a full composition or plan of its parts (not a location, status, or value update), or general talk.',
+})
+export const FACT_KINDS_STATE_CHANGE_NEW = Object.freeze({
+  changed: 'The message says that a value, setting, physical location, placement, or state (such as a size, amount, count, version, place, or status) of a real thing of the person (whether listed or not), or of one of its parts, was changed or updated (for example "raised memory to 64GB", "moved the server to the 2nd floor rack"). The new value, location, or state is now the fact about that thing. Replacing one component with another, or adding or removing a component (for example "NAS instead of the MacBook", "a UPS was attached"), is not this kind: it is a change of composition.',
+  other: 'Anything else: general knowledge about the world, something about a thing of someone else that is no part of the person\'s own work, an assumption or what-if, a question, a request or an instruction for work to do, replacing, adding, or removing components of a thing or describing a full composition or plan of its parts (not a location, status, or value update), or general talk.',
+})
+export const FACT_TARGET_STATE_SUBJECT = ' However, when the message moves a thing or changes the thing\'s own physical location, placement, or status rather than a part\'s value, choose that thing itself (the subject, for example the server), not the destination or place it was moved to.'
 // Round m (L215, flag EGDESK_MEMBRAIN_RESEARCH, default off; needs the facts flag and EGDESK_MEMBRAIN_NEW_THING; words not approved yet, collected here only): what a person found out or was told for work about another
 // company or the market (a candidate supplier's products, certifications, organisation; market conditions) is a thing of the person's work too. Only the descriptions change (the question names, choice values and the flow stay):
 // the fact kind gets one more sentence, 'real' names researched things, 'other' narrows to general knowledge with no bearing on the person's work. Off: byte-identical. Model instruction only.
@@ -146,9 +160,10 @@ export function factPlacesOf(graph, conceptId) {
   return places.slice(0, MAX_FACT_PLACES)
 }
 
-const focusedDescription = (graph, nodes, item) => {
+const focusedDescription = (graph, nodes, item, { stateChange = false } = {}) => {
   const places = factPlacesOf(graph, item.id)
-  return compactText([places.length ? FACT_TARGET_TEXT.usedIn(places) : '', nodes.get(item.id)?.summary || item.type || ''].filter(Boolean).join(' '), 200)
+  const isSubject = stateChange && (Array.isArray(graph?.occurrences) ? graph.occurrences : []).some(occ => occ?.conceptId === item.id && occ.parentRef == null)
+  return compactText([isSubject ? 'Subject.' : '', places.length ? FACT_TARGET_TEXT.usedIn(places) : '', nodes.get(item.id)?.summary || item.type || ''].filter(Boolean).join(' '), 200)
 }
 
 /**
@@ -168,7 +183,26 @@ export function cleanFactRecent(recent) {
 export const FACT_WHOLE_HEADING = 'The whole message of the person that the Message above is one sentence of (use it only to know what the Message is about; the Message alone is what to judge):'
 export const cleanFactWhole = whole => typeof whole === 'string' ? maskSecrets(whole).replace(/\0/g, '').trim().slice(0, 500) : ''
 export const factRecentInput = (message, earlier, whole = '') => `Message:\n${String(message || '').trim()}` + (whole ? `\n\n${FACT_WHOLE_HEADING}\n${whole}` : '') + (earlier.length ? `\n\n${FACT_RECENT_HEADING}\n${earlier.map(item => `- ${item}`).join('\n')}` : '')
-export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false, changeFact = false, newThing = false, factRecent = false, multiThing = false, guide = false, whole = '', research = false } = {}) {
+function resolveFactKind(answers, { changeFact = false, stateChange = false, thresholds }) {
+  const kind = readChoice(answers, 'membrain_fact_kind', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  if (kind.state === 'accepted' || !changeFact || !stateChange) return kind
+  const raw = answers?.membrain_fact_kind
+  if (raw?.type !== 'choice' || !['fact', 'changed'].includes(raw.choice) || !Array.isArray(raw.probabilities)) return kind
+  const probOf = name => {
+    const row = raw.probabilities.find(item => item?.value === name)
+    return typeof row?.probability === 'number' && Number.isFinite(row.probability) && row.probability >= 0 ? row.probability : 0
+  }
+  const pFact = probOf('fact')
+  const pChanged = probOf('changed')
+  if (!(pFact > 0 && pChanged > 0)) return kind
+  const combined = Math.min(1, pFact + pChanged)
+  const pOther = Math.max(probOf('other'), Math.max(0, 1 - combined))
+  const margin = Math.max(0, combined - pOther)
+  if (combined < thresholds.choice || margin < thresholds.margin) return kind
+  return { ...kind, state: 'accepted', value: pChanged >= pFact ? 'changed' : 'fact', confidence: combined, margin }
+}
+
+export async function planFact({ graph, message, client, thresholds: overrides, timeoutMs, signal, recent = [], focus = false, changeFact = false, stateChange = false, newThing = false, factRecent = false, multiThing = false, guide = false, whole = '', research = false } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   const earlier = factRecent === true ? cleanFactRecent(recent) : cleanRecent(recent)
@@ -177,22 +211,32 @@ export async function planFact({ graph, message, client, thresholds: overrides, 
   const nodes = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node.id, node]))
   // L153: with the change-fact flag the candidates are the things of the person's own records (never the general concepts of the system layer), as with the L138 flag
   const focused = focus === true || changeFact === true
+  const stateChangeOn = changeFact === true && (stateChange === true || newThing === true)
   const targets = factTargets(graph, { focus: focused })
   // L169 (flag EGDESK_MEMBRAIN_NEW_THING): with nothing listed, the kind is still asked (a fact about a new thing); without the flag nothing changes
   if (!targets.length && newThing !== true && guide !== true) return { status: 'none', reason: 'no_target' }
-  const options = !targets.length ? null : uniqueOptions([...targets.map(item => ({ label: item.label, description: focused ? focusedDescription(graph, nodes, item) : compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
+  const options = !targets.length ? null : uniqueOptions([...targets.map(item => ({ label: item.label, description: focused ? focusedDescription(graph, nodes, item, { stateChange: stateChangeOn }) : compactText(nodes.get(item.id)?.summary || item.type || '', 120), item })),
     { label: FACT_NONE, description: focused ? FACT_NONE_FOCUSED : 'The message is about something none of the listed things is.', item: null }])
   const multiOn = newThing === true && multiThing === true
   const researchOn = newThing === true && research === true
+  const kindTable = newThing === true
+    ? (changeFact === true
+        ? { fact: researchOn ? NEW_THING_FACT_KINDS.fact + RESEARCH_SCOPE : NEW_THING_FACT_KINDS.fact, changed: FACT_KINDS_STATE_CHANGE_NEW.changed, other: FACT_KINDS_STATE_CHANGE_NEW.other }
+        : researchOn ? { ...NEW_THING_FACT_KINDS, fact: NEW_THING_FACT_KINDS.fact + RESEARCH_SCOPE } : NEW_THING_FACT_KINDS)
+    : changeFact === true
+      ? (stateChangeOn
+          ? { fact: focused ? FACT_KINDS.fact + FACT_KIND_FACT_EXTRA : FACT_KINDS.fact, changed: FACT_KINDS_STATE_CHANGE_LISTED.changed, other: FACT_KINDS_STATE_CHANGE_LISTED.other }
+          : { ...FACT_KINDS_CHANGE, ...(focused ? { fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : {}) })
+      : focused ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS
   const questions = [
-    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(newThing === true ? (changeFact === true ? { ...FACT_KINDS_CHANGE, ...NEW_THING_FACT_KINDS, changed: FACT_KINDS_CHANGE.changed, ...(researchOn ? { fact: NEW_THING_FACT_KINDS.fact + RESEARCH_SCOPE } : {}) } : researchOn ? { ...NEW_THING_FACT_KINDS, fact: NEW_THING_FACT_KINDS.fact + RESEARCH_SCOPE } : NEW_THING_FACT_KINDS) : changeFact === true ? { ...FACT_KINDS_CHANGE, ...(focused ? { fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : {}) } : focused ? { ...FACT_KINDS, fact: FACT_KINDS.fact + FACT_KIND_FACT_EXTRA } : FACT_KINDS)),
-    ...(!options ? [] : [choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}${focused ? FACT_TARGET_MOST_SPECIFIC : ''}`, options)]),
+    choiceQuestion('membrain_fact_kind', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(kindTable)),
+    ...(!options ? [] : [choiceQuestion('membrain_fact_target', `Which listed thing is the stated fact about? Choose "${FACT_NONE}" if it is about something else.${earlier.length ? ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.' : ''}${focused ? FACT_TARGET_MOST_SPECIFIC : ''}${stateChangeOn ? FACT_TARGET_STATE_SUBJECT : ''}`, options)]),
     ...(multiOn ? [choiceQuestion('membrain_fact_things', MULTI_THING_QUESTION + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(MULTI_THING_KINDS))] : []),
   ]
   let result
   try { result = await client.decide({ input: inputOf(message), questions, timeoutMs, signal }) }
   catch { return { status: 'fallback', reason: 'unreachable' } }
-  const kind = readChoice(result.answers, 'membrain_fact_kind', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+  const kind = resolveFactKind(result.answers, { changeFact, stateChange: stateChangeOn, thresholds })
   const receipt = { useCase: 'membrain.fact', usage: result.usage, kind: { value: kind.value, confidence: kind.confidence, state: kind.state } }
   // L208: the kind answer is 'other' (or under the threshold): one follow-up call asks whether it is a guideline (same message), plus the target when things are listed
   let isGuide = false, guideResult = null
