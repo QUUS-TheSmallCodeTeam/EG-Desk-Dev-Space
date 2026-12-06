@@ -2140,3 +2140,399 @@ test('O-8 acceptance 4: flag off produces byte-identical call record serializati
   const candBytes = await runOff(O8_CANDIDATE_COMMIT)
   assert.equal(Buffer.compare(candBytes, baseBytes), 0, 'flag-off call record serialization must be byte-identical to pinned base commit')
 })
+
+// ---- Round y O-23: ONT-02 first slice (per-call appliedRevision, allowedEvidenceIds, rejectedEvidence) ----
+const O23_BASE_COMMIT = '262b40cc97e1196dc19e603f26e580cd58e42a17'
+
+function makeO23GraphFixture() {
+  const base = makeOntologyGraphFixture()
+  return {
+    revision: 'ont-rev-1',
+    nodes: [
+      ...base.nodes,
+      {
+        id: 'other-agent-secret',
+        label: '타 담당자 비공개 메모',
+        type: 'agent_note',
+        layer: 'runtime',
+        timeSlice: 'present',
+        status: 'active',
+        path: 'ontology/agents/other-secret.md',
+        summary: 'OTHER_AGENT_SUMMARY_CANARY: 다른 담당자 전용 요약',
+        body: 'OTHER_AGENT_SECRET_BODY_CANARY: 다른 담당자 전용 원문 본문은 절대 기록되면 안 된다.',
+        scope: { agentProfileId: 'other-agent', agentLabel: '다른담당자' },
+      },
+      {
+        id: 'malformed-scope-note',
+        label: '깨진 범위 기록',
+        type: 'agent_note',
+        layer: 'runtime',
+        timeSlice: 'present',
+        status: 'active',
+        path: 'ontology/agents/malformed.md',
+        summary: 'MALFORMED_SCOPE_SUMMARY_CANARY: 깨진 범위 요약',
+        body: 'MALFORMED_SCOPE_BODY_CANARY: 범위가 깨진 본문은 절대 기록되면 안 된다.',
+        scope: { agentProfileId: '' },
+      },
+      {
+        id: 'self-meta-doc',
+        label: '온톨로지 메타 설명',
+        type: 'schema',
+        layer: 'ontology',
+        timeSlice: 'present',
+        status: 'active',
+        path: 'ontology/meta/schema.md',
+        summary: 'SELF_META_SUMMARY_CANARY: 자기 설명 문서 요약',
+        body: 'SELF_META_BODY_CANARY: 자기 설명 원문은 제외되어야 한다.',
+      },
+      {
+        id: 'superseded-fact',
+        label: '대체된 배포 기준',
+        type: 'fact',
+        layer: 'operation',
+        timeSlice: 'present',
+        status: 'active',
+        path: 'ontology/ops/old-deploy.md',
+        summary: 'SUPERSEDED_SUMMARY_CANARY: 구 배포 기준',
+        body: 'SUPERSEDED_BODY_CANARY: 대체된 사실 원문은 제외되어야 한다.',
+        supersededBy: 'ops-policy',
+      },
+    ],
+    snapshots: [...base.snapshots],
+    occurrences: [...base.occurrences],
+    edges: [{ id: 'ops-policy:supersedes:superseded-fact', source: 'ops-policy', target: 'superseded-fact', relation: 'supersedes' }],
+    membrainLog: [
+      { changeId: 'chg-old', at: '2026-01-01T00:00:00Z', kind: 'fact_note', provenance: { auto: true }, added: [{ collection: 'nodes', key: 'superseded-fact', record: {} }] },
+      { changeId: 'chg-new', at: '2026-02-01T00:00:00Z', kind: 'fact_note', provenance: { auto: true }, added: [{ collection: 'nodes', key: 'ops-policy', record: {} }] },
+    ],
+  }
+}
+
+async function runO23CallFixture(t, {
+  Runtime = CodexChatRuntime,
+  collectFn = collectDecisionCandidates,
+  flagOn = false,
+  graph,
+  selectIds = ['ontology:ops-policy'],
+  agentScope = null,
+  ontologySelfSkip = false,
+  ontologyConflictRead = false,
+  injectForged = [],
+  mode = 'on',
+} = {}) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o23-')); await chmod(dir, 0o700)
+  const state = { dir, clock: 3_000_000, threads: 0, turnN: 0, turns: [], events: [], collected: [], mode, graph }
+  const boot = () => {
+    state.store = openChatStore({ dataDir: path.join(dir, 'chat'), ownerScope: 'synthetic-o23-qa' })
+    const runtime = new Runtime({
+      now: () => state.clock,
+      store: state.store,
+      requireStore: true,
+      getOwnerKey: () => OWNER,
+      profiles,
+      resolveProjectWorkspace: async () => null,
+      request: async (method, params) => {
+        if (method === 'thread/start') return { thread: { id: `thread-${++state.threads}` }, cwd: '/work', model: 'synthetic' }
+        if (method === 'thread/resume') return { thread: { id: params.threadId, turns: [] }, cwd: '/work' }
+        if (method === 'config/read') return { config: { developer_instructions: null } }
+        if (method === 'thread/unsubscribe') return { status: 'unsubscribed' }
+        if (method === 'turn/interrupt') return {}
+        if (method !== 'turn/start') throw new Error(`Unexpected method: ${method}`)
+        const id = `turn-${++state.turnN}`
+        const packet = params.additionalContext?.egdesk_decision_context?.value || ''
+        state.turns.push({ params, packet })
+        const timing = { threadId: params.threadId, turnId: id }
+        state._pendingTurn = new Promise(resolve => {
+          setImmediate(async () => {
+            try {
+              const n = (m, p) => runtime.handleNotification({ method: m, params: p })
+              const reply = '적용 기준을 확인했어요.'
+              await n('item/started', { ...timing, item: { id: `a${id}`, type: 'agentMessage', phase: 'final_answer', text: '' } })
+              await n('item/completed', { ...timing, item: { id: `a${id}`, type: 'agentMessage', phase: 'final_answer', text: reply } })
+              await n('turn/completed', { threadId: params.threadId, turn: { id, status: 'completed', items: [] } })
+            } finally { resolve() }
+          })
+        })
+        return { turn: { id, status: 'inProgress', items: [] } }
+      },
+      respond: () => {},
+      emit: e => state.events.push(e),
+      emitLegacy: () => {},
+      verifyFile: async () => null,
+      decisionContext: {
+        mode: () => state.mode,
+        settingsGeneration: () => 1,
+        configured: () => true,
+        budgetMs: 5000,
+        ...(flagOn ? { ontologyEvidenceFingerprint: () => true } : {}),
+        client: {
+          model: 'synthetic-decision',
+          async decide(request) {
+            const catalog = String(request.input?.[1]?.content?.[0]?.text || '')
+            const lines = catalog.split('\n').filter(l => /^#\d+\s+\|/.test(l))
+            const answers = {}
+            for (const q of request.questions) {
+              if (q.type === 'choice') {
+                const value = q.name === 'time_intent' ? 'present' : 'answer'
+                answers[q.name] = { type: 'choice', choice: value, confidence: 0.95, probabilities: [{ value, probability: 0.95 }] }
+                continue
+              }
+              const m = /^rel_(\d+)$/.exec(q.name)
+              const idx = m ? Number(m[1]) : -1
+              const line = idx >= 0 ? (lines[idx] || '') : ''
+              const matched = selectIds.some(id => {
+                if (id === 'ontology:ops-policy') return line.includes('배포 주기 기준')
+                if (id === 'ontology:agent-memo') return line.includes('담당자 전용 체크리스트')
+                if (id === 'ontology-snapshot:snap-deploy') return line.includes('배포 구성 스냅샷')
+                if (id === 'ontology:forged-inject') return line.includes('위조 주입 후보')
+                return false
+              })
+              answers[q.name] = { type: 'predicate', probability: matched ? 0.98 : 0.01 }
+            }
+            return { answers, model: 'synthetic-decision', usage: { inputTokens: 1 }, latencyMs: 1 }
+          },
+        },
+        collect: async ({ body, context, memoryEvidenceFor, speech }) => {
+          const collected = await collectFn({
+            body,
+            clientThreadId: context.clientThreadId,
+            excludeMessageId: context.localMessageId,
+            chatStore: state.store,
+            ontologyStore: { readGraph: async () => state.graph },
+            ...(ontologySelfSkip ? { ontologySelfSkip: true } : {}),
+            ...(ontologyConflictRead ? { ontologyConflictRead: true } : {}),
+            ...(agentScope ? { ontologyAgentScope: agentScope } : {}),
+            ...(flagOn ? { ontologyEvidenceFingerprint: true } : {}),
+            memoryEvidenceFor,
+            speech,
+          })
+          if (injectForged.length) collected.candidates.push(...injectForged)
+          state.collected.push(collected.candidates.map(c => ({ id: c.id, kind: c.kind, title: c.title, summary: c.summary, timeSlice: c.timeSlice, sourceRef: c.sourceRef ?? null })))
+          return collected.candidates
+        },
+      },
+    })
+    runtime.setConnection(true)
+    state.chat = runtime
+  }
+  boot()
+  state.conversationId = null
+  state.restart = () => { state.store.close(); boot() }
+  state.send = async (message, requestId = 'o23-req-1', extraBody = {}) => {
+    state._pendingTurn = null
+    const res = await state.chat.send({
+      message,
+      clientThreadId: DM,
+      requestId,
+      ...(state.conversationId ? { conversationId: state.conversationId } : {}),
+      profileId: AGENT,
+      replyDestination: 'direct',
+      ...extraBody,
+    })
+    state.conversationId ||= res.conversationId
+    if (state._pendingTurn) await state._pendingTurn
+    for (let i = 0; i < 200 && state.store.getLatestRun(DM)?.status !== 'completed'; i++) await new Promise(r => setImmediate(r))
+    return res
+  }
+  t.after(async () => { try { state.store.close() } catch {} await rm(dir, { recursive: true, force: true }) })
+  return state
+}
+
+test('O-23 acceptance 1: flag ON records appliedRevision, allowedEvidenceIds and rejectedEvidence with identifiers+reasons only and zero body text leak', async t => {
+  const graph = makeO23GraphFixture()
+  const fakeMemrow = 'memrow:11111111-2222-4333-8444-555555555555'
+  const forgedCandidate = {
+    id: 'ontology:forged-inject',
+    kind: 'document',
+    title: '위조 주입 후보',
+    summary: 'FORGED_SUMMARY_CANARY: 위조 요약 텍스트',
+    timeSlice: 'present',
+    loadText: () => 'FORGED_BODY_CANARY: 위조 원문 텍스트는 절대 기록되면 안 된다.',
+  }
+  const w = await runO23CallFixture(t, {
+    flagOn: true,
+    graph,
+    selectIds: ['ontology:ops-policy', 'ontology:agent-memo', 'ontology-snapshot:snap-deploy', 'ontology:forged-inject'],
+    agentScope: { agentProfileId: AGENT },
+    ontologySelfSkip: true,
+    ontologyConflictRead: true,
+    injectForged: [forgedCandidate],
+  })
+
+  const r1 = await w.send('정기 배포 기준과 솔빛 체크리스트 확인', 'o23-req-1', {
+    selectedSources: [
+      { id: 'ontology:client-forged-ref', label: 'CLIENT_FORGED_LABEL_CANARY', kind: 'ontology' },
+      { id: fakeMemrow, label: 'UNCONSENTED_MEMROW_LABEL_CANARY', kind: 'memory-evidence' },
+    ],
+  })
+  assert.equal(r1.accepted, true)
+
+  const savedRun = w.store.getLatestRun(DM)
+  const activity = savedRun.activities.find(a => a.kind === 'decisionContext')
+  assert.ok(activity, 'decisionContext activity exists')
+  assert.equal(typeof activity.detail.appliedRevision, 'string')
+  assert.ok(activity.detail.appliedRevision.startsWith('ont-rev-1:'), 'appliedRevision carries explicit graph revision and content hash')
+  assert.ok(Array.isArray(activity.detail.allowedEvidenceIds))
+  assert.ok(Array.isArray(activity.detail.rejectedEvidence))
+
+  const callRecord = w.chat.recordedOntologyCallEvidence({ clientThreadId: DM, runId: r1.runId })
+  assert.deepEqual(callRecord, {
+    appliedRevision: activity.detail.appliedRevision,
+    allowedEvidenceIds: activity.detail.allowedEvidenceIds,
+    rejectedEvidence: activity.detail.rejectedEvidence,
+  })
+
+  // Allowed evidence: only verified, authorized, injected ontology items (forged item excluded).
+  assert.deepEqual(
+    callRecord.allowedEvidenceIds.map(e => e.id).sort(),
+    ['ontology-snapshot:snap-deploy', 'ontology:agent-memo', 'ontology:ops-policy'],
+  )
+  for (const entry of callRecord.allowedEvidenceIds) {
+    assert.deepEqual(Object.keys(entry).sort(), ['id', 'kind', 'revision', 'scope', 'source'])
+    assert.deepEqual(Object.keys(entry.scope).sort(), ['agentProfileId', 'channel', 'turnAgentProfileId', 'visibility'])
+  }
+  const allowedPolicy = callRecord.allowedEvidenceIds.find(e => e.id === 'ontology:ops-policy')
+  assert.equal(allowedPolicy.source, 'ontology/ops/deploy-cadence.md')
+  assert.deepEqual(allowedPolicy.scope, { visibility: 'common', agentProfileId: null, turnAgentProfileId: AGENT, channel: 'direct' })
+  const allowedAgent = callRecord.allowedEvidenceIds.find(e => e.id === 'ontology:agent-memo')
+  assert.deepEqual(allowedAgent.scope, { visibility: 'agent', agentProfileId: AGENT, turnAgentProfileId: AGENT, channel: 'direct' })
+
+  // Rejected evidence: exact identifier + reason code only.
+  for (const rej of callRecord.rejectedEvidence) {
+    assert.deepEqual(Object.keys(rej).sort(), ['id', 'reason'])
+  }
+  const hasRej = (id, reason) => callRecord.rejectedEvidence.some(e => e.id === id && e.reason === reason)
+  assert.ok(hasRej('ontology:other-agent-secret', 'scope_mismatch'), 'other-agent node recorded as scope_mismatch')
+  assert.ok(hasRej('ontology:malformed-scope-note', 'malformed_scope'), 'malformed-scope node recorded as malformed_scope')
+  assert.ok(hasRej('ontology:self-meta-doc', 'self_description_excluded'), 'self-description node recorded as self_description_excluded')
+  assert.ok(hasRej('ontology:superseded-fact', 'superseded_excluded'), 'superseded fact recorded as superseded_excluded')
+  assert.ok(hasRej('ontology:forged-inject', 'forged_candidate'), 'forged ontology candidate recorded as forged_candidate')
+  assert.ok(hasRej('ontology:client-forged-ref', 'forged_client_source'), 'client-forged ontology source recorded as forged_client_source')
+  assert.ok(hasRej('memory-selection:1', 'consent_or_scope_denied'), 'unconsented memory handle recorded with sanitized id and reason')
+  assert.ok(!callRecord.rejectedEvidence.some(e => e.id === 'ontology:unselected-note'), 'ordinary unselected candidate is not recorded as rejected')
+
+  // Zero body/summary/secret/memrow text leakage across callRecord, savedRun, events and SQLite bytes.
+  const bodyCanaries = /ONTOLOGY_RAW_BODY_CANARY_V1|ONTOLOGY_RAW_SUMMARY_CANARY_V1|ONTOLOGY_UNSELECTED_RAW_BODY_CANARY|ONTOLOGY_AGENT_RAW_BODY_CANARY|OTHER_AGENT_SECRET_BODY_CANARY|OTHER_AGENT_SUMMARY_CANARY|MALFORMED_SCOPE_BODY_CANARY|MALFORMED_SCOPE_SUMMARY_CANARY|SELF_META_BODY_CANARY|SELF_META_SUMMARY_CANARY|SUPERSEDED_BODY_CANARY|SUPERSEDED_SUMMARY_CANARY|FORGED_BODY_CANARY|FORGED_SUMMARY_CANARY|UNCONSENTED_MEMROW_LABEL_CANARY|11111111-2222-4333-8444-555555555555|memrow:/
+  assert.doesNotMatch(JSON.stringify(callRecord), bodyCanaries)
+  assert.doesNotMatch(JSON.stringify(callRecord), /CLIENT_FORGED_LABEL_CANARY|배포 주기 기준|담당자 전용 체크리스트|위조 주입 후보|타 담당자 비공개 메모/)
+  assert.doesNotMatch(JSON.stringify(savedRun), bodyCanaries)
+  assert.doesNotMatch(JSON.stringify(w.events), bodyCanaries)
+
+  // Cross-agent isolation: editing another Agent's private node must NOT change this Agent's appliedRevision.
+  const rev1 = callRecord.appliedRevision
+  graph.nodes.find(n => n.id === 'other-agent-secret').body = 'OTHER_AGENT_SECRET_BODY_CANARY_V2'
+  const r2 = await w.send('정기 배포 기준 재확인', 'o23-req-2')
+  const call2 = w.chat.recordedOntologyCallEvidence({ clientThreadId: DM, runId: r2.runId })
+  assert.equal(call2.appliedRevision, rev1, 'other-agent private edit must not alter appliedRevision')
+
+  // Visible ontology edit DOES advance appliedRevision, while Call 1 stays immutable across restart.
+  graph.revision = 'ont-rev-2'
+  graph.nodes[0].body = 'ONTOLOGY_RAW_BODY_CANARY_V2: 목요일 오후 3시 배포'
+  const r3 = await w.send('변경된 배포 기준 확인', 'o23-req-3')
+  const call3 = w.chat.recordedOntologyCallEvidence({ clientThreadId: DM, runId: r3.runId })
+  assert.ok(call3.appliedRevision.startsWith('ont-rev-2:'))
+  assert.notEqual(call3.appliedRevision, rev1)
+
+  w.restart()
+  assert.equal(w.chat.recordedOntologyCallEvidence({ clientThreadId: DM, runId: r1.runId }).appliedRevision, rev1)
+
+  // Advisory mode: appliedRevision stays recorded, allowedEvidenceIds is empty, selected item recorded as advisory_not_attached.
+  const adv = await runO23CallFixture(t, {
+    flagOn: true,
+    graph: makeO23GraphFixture(),
+    selectIds: ['ontology:ops-policy'],
+    agentScope: { agentProfileId: AGENT },
+    mode: 'advisory',
+  })
+  const rAdv = await adv.send('기록만 확인', 'o23-adv-1')
+  const advRec = adv.chat.recordedOntologyCallEvidence({ clientThreadId: DM, runId: rAdv.runId })
+  assert.equal(typeof advRec.appliedRevision, 'string')
+  assert.deepEqual(advRec.allowedEvidenceIds, [])
+  assert.ok(advRec.rejectedEvidence.some(e => e.id === 'ontology:ops-policy' && e.reason === 'advisory_not_attached'))
+
+  // Conversation deletion erases persisted per-call evidence records from memory and chat store tables,
+  // and raw SQLite bytes never contain raw body/summary/secret/memrow canaries.
+  const forgotten = await w.chat.forgetConversation(DM)
+  assert.equal(forgotten.accepted, true)
+  assert.equal(forgotten.history?.deleted, true)
+  assert.equal(w.chat.recordedOntologyCallEvidence({ clientThreadId: DM, runId: r1.runId }), null)
+  assert.equal(w.chat.recordedOntologyCallEvidence({ clientThreadId: DM, runId: r2.runId }), null)
+  assert.equal(w.chat.recordedOntologyCallEvidence({ clientThreadId: DM, runId: r3.runId }), null)
+  w.restart()
+  assert.equal(w.store.getConversation(DM), null)
+  assert.throws(() => w.store.listRuns(DM), { code: 'CONVERSATION_NOT_FOUND' })
+  assert.equal(w.chat.recordedOntologyCallEvidence({ clientThreadId: DM, runId: r1.runId }), null)
+  assert.equal(w.chat.recordedOntologyCallEvidence({ clientThreadId: DM, runId: r3.runId }), null)
+  w.store.close()
+  let rawBytes = ''
+  for (const f of await readdir(path.join(w.dir, 'chat'))) rawBytes += (await readFile(path.join(w.dir, 'chat', f))).toString('latin1')
+  assert.doesNotMatch(rawBytes, bodyCanaries)
+  w.store = openChatStore({ dataDir: path.join(w.dir, 'chat'), ownerScope: 'synthetic-o23-qa' })
+})
+
+test('O-23 acceptance 2: flag OFF produces byte-identical call record serialization against base commit 262b40cc via git show', async t => {
+  const helperDir = new URL('.', import.meta.url)
+  const gitOpts = { cwd: helperDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
+  try { execGitSyncCached(['cat-file', '-e', `${O23_BASE_COMMIT}^{commit}`], { ...gitOpts, stdio: 'ignore' }) }
+  catch (err) {
+    if (err?.code === 'EGUARD') return t.skip('git blocked by guard.mjs (EGUARD)')
+    return t.skip(`base commit ${O23_BASE_COMMIT} not present in this checkout`)
+  }
+
+  const loadBasePair = async rev => {
+    const candSrc = execGitSyncCached(['show', `${rev}:apps/firefox-ui-demo/helper/egdesk-decision-candidates.mjs`], gitOpts)
+    const rtSrc = execGitSyncCached(['show', `${rev}:apps/firefox-ui-demo/helper/codex-chat-runtime.mjs`], gitOpts)
+    const fpSrc = execGitSyncCached(['show', `${rev}:apps/firefox-ui-demo/helper/egdesk-evidence-fp.mjs`], gitOpts)
+    const linkFp = src => src.replace(/(from\s+['"])(\.\.?\/[^'"]+)(['"])/g, (_, pre, rel, end) => pre + new URL(rel, helperDir).href + end)
+    const fpUrl = 'data:text/javascript;base64,' + Buffer.from(linkFp(fpSrc)).toString('base64')
+    const linkRel = src => src
+      .replace(/(from\s+['"])(\.\.?\/[^'"]+)(['"])/g, (_, pre, rel, end) => pre + new URL(rel, helperDir).href + end)
+      .replaceAll(new URL('./egdesk-evidence-fp.mjs', helperDir).href, fpUrl)
+    const candUrl = 'data:text/javascript;base64,' + Buffer.from(linkRel(candSrc)).toString('base64')
+    const rtLinked = linkRel(rtSrc).replaceAll(new URL('./egdesk-decision-candidates.mjs', helperDir).href, candUrl)
+    const rtUrl = 'data:text/javascript;base64,' + Buffer.from(rtLinked).toString('base64')
+    const [candMod, rtMod] = await Promise.all([import(candUrl), import(rtUrl)])
+    return { collectFn: candMod.collectDecisionCandidates, Runtime: rtMod.CodexChatRuntime }
+  }
+
+  const runOff = async ({ collectFn, Runtime, label }) => {
+    const prev = process.env[ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG]
+    delete process.env[ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG]
+    try {
+      const w = await runO23CallFixture(t, {
+        Runtime,
+        collectFn,
+        flagOn: false,
+        graph: makeO23GraphFixture(),
+        selectIds: ['ontology:ops-policy'],
+        agentScope: { agentProfileId: AGENT },
+        ontologySelfSkip: true,
+        ontologyConflictRead: true,
+      })
+      await w.send('정기 배포 기준 알려줘', 'o23-off-req-1', {
+        selectedSources: [
+          { id: 'ontology:client-forged-ref', label: 'CLIENT_FORGED_LABEL_CANARY', kind: 'ontology' },
+          { id: 'memrow:11111111-2222-4333-8444-555555555555', label: 'UNCONSENTED_MEMROW_LABEL_CANARY', kind: 'memory-evidence' },
+        ],
+      })
+      const runs = w.store.listRuns(DM).runs
+      assert.equal(runs.length, 1, `${label}: one persisted run`)
+      const normalizedRuns = runs.map(({ localConversationId: _cid, ...rest }) => rest)
+      const activity = runs[0]?.activities?.find(a => a.kind === 'decisionContext')
+      assert.ok(activity, `${label}: decisionContext activity recorded`)
+      for (const key of ['ontologyEvidence', 'appliedRevision', 'allowedEvidenceIds', 'rejectedEvidence']) {
+        assert.equal(Object.hasOwn(activity.detail, key), false, `${label}: no ${key} when flag is off`)
+      }
+      const activityEvents = w.events.filter(e => e.event === 'activity.completed').map(e => ({ event: e.event, seq: e.seq, ts: e.ts, requestId: e.requestId, runId: e.runId, answerId: e.answerId, details: e.details }))
+      return Buffer.from(JSON.stringify({ runs: normalizedRuns, activity, activityEvents, collected: w.collected }))
+    } finally {
+      if (prev === undefined) delete process.env[ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG]
+      else process.env[ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG] = prev
+    }
+  }
+
+  const basePair = await loadBasePair(O23_BASE_COMMIT)
+  const baseBytes = await runOff({ ...basePair, label: O23_BASE_COMMIT })
+  const currBytes = await runOff({ collectFn: collectDecisionCandidates, Runtime: CodexChatRuntime, label: 'current' })
+  assert.equal(Buffer.compare(currBytes, baseBytes), 0, 'flag-off call record serialization must be byte-identical to base commit 262b40cc')
+})

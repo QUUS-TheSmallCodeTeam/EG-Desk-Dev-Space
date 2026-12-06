@@ -1,17 +1,49 @@
 import { createHash } from 'node:crypto'
-import { candidatesFromOntologyGraph } from './egdesk-context-setup.mjs'
+import { candidatesFromOntologyGraph, isOntologySelfDescription } from './egdesk-context-setup.mjs'
 
 // Provisional (default off; owner approval required before any UI/product naming).
 // Records only identifier, version fingerprint (revision/hash), source identifier and allowed scope
-// for selected ontology items. Never copies raw body, summary or title text.
+// for selected ontology items, plus per-call appliedRevision, allowedEvidenceIds and rejectedEvidence
+// (identifier + fixed reason code only). Never copies raw body, summary or title text.
 export const ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG = 'EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT'
 export const ontologyEvidenceFingerprintOn = (env = process.env) => env?.[ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG] === 'on'
 
+export const ONTOLOGY_EVIDENCE_FINGERPRINT_REJECT_REASONS = Object.freeze([
+  'scope_mismatch',
+  'malformed_scope',
+  'self_description_excluded',
+  'superseded_excluded',
+  'forged_candidate',
+  'forged_client_source',
+  'consent_or_scope_denied',
+  'over_item_limit',
+  'unreadable_or_over_budget',
+  'advisory_not_attached',
+  'not_attached',
+  'not_dispatched',
+  'not_delivered',
+  'revoked_or_unavailable',
+  'already_held_pruned',
+])
+const REJECT_REASON_SET = new Set(ONTOLOGY_EVIDENCE_FINGERPRINT_REJECT_REASONS)
+const MAX_REJECTED_EVIDENCE = 200
+const SAFE_EVIDENCE_ID = /^[A-Za-z0-9._:-]{1,160}$/
+
 const ONTOLOGY_FINGERPRINTS = new WeakMap()
+const ONTOLOGY_COLLECTION_META = new WeakMap()
+const CANDIDATE_COLLECTION_META = new WeakMap()
 const text = value => (typeof value === 'string' ? value.trim() : '')
 const clip = (value, max) => (value.length > max ? `${value.slice(0, max - 1)}…` : value)
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const sha256Hex = value => createHash('sha256').update(value).digest('hex')
+const isOntologyRef = value => typeof value === 'string' && (value.startsWith('ontology:') || value.startsWith('ontology-snapshot:'))
+
+/** Sanitize an evidence identifier so malformed or crafted ids never leak raw text or memrow handles. */
+export function safeOntologyEvidenceFingerprintId(rawId) {
+  const s = text(rawId)
+  if (!s || s.startsWith('memrow:')) return `invalid-id:${sha256Hex(String(rawId ?? '')).slice(0, 16)}`
+  return SAFE_EVIDENCE_ID.test(s) ? s : `invalid-id:${sha256Hex(s).slice(0, 16)}`
+}
 
 function stableFingerprintJson(value) {
   if (Array.isArray(value)) return `[${value.map(stableFingerprintJson).join(',')}]`
@@ -104,15 +136,300 @@ function fingerprintForCandidate(rawGraph, candidate, agentId) {
   return null
 }
 
-/** Attach non-forged fingerprint metadata to collected ontology candidates in a module-private WeakMap. */
-export function attachOntologyEvidenceFingerprints(rawGraph, candidates, agentScope = null) {
+/**
+ * Compute a deterministic call-time ontology revision fingerprint over the scoped graph
+ * visible to this turn's Agent only (never hashes other Agents' private records).
+ * Never returns raw text.
+ */
+export function ontologyEvidenceFingerprintAppliedRevision(rawGraph, agentScope = null, candidateById = null) {
+  if (!record(rawGraph)) return null
+  const agentId = typeof agentScope?.agentProfileId === 'string' && agentScope.agentProfileId ? agentScope.agentProfileId : null
+  const explicitRev = explicitRevisionOf(rawGraph.revision ?? rawGraph.version)
+  const visibleNodeIds = new Set()
+  const visibleNodes = []
+  for (const node of Array.isArray(rawGraph.nodes) ? rawGraph.nodes : []) {
+    if (!record(node) || typeof node.id !== 'string') continue
+    if (!scopeVisibleTo(node, agentId)) continue
+    if (isScopedRecord(node) && !scopeAgentIdOf(node)) continue
+    const ref = `ontology:${node.id}`
+    const candidate = candidateById?.get(ref) ?? { id: ref }
+    const fp = ONTOLOGY_FINGERPRINTS.get(candidate) ?? fingerprintForCandidate(rawGraph, candidate, agentId)
+    if (!fp) continue
+    visibleNodeIds.add(node.id)
+    visibleNodes.push({ id: node.id, hash: fp.hash, revision: fp.revision })
+  }
+  visibleNodes.sort((a, b) => a.id.localeCompare(b.id))
+
+  const visibleSnapshots = []
+  for (const snapshot of Array.isArray(rawGraph.snapshots) ? rawGraph.snapshots : []) {
+    if (!record(snapshot) || typeof snapshot.snapshotId !== 'string') continue
+    if (!scopeVisibleTo(snapshot, agentId)) continue
+    if (isScopedRecord(snapshot) && !scopeAgentIdOf(snapshot)) continue
+    const ref = `ontology-snapshot:${snapshot.snapshotId}`
+    const candidate = candidateById?.get(ref) ?? { id: ref }
+    const fp = ONTOLOGY_FINGERPRINTS.get(candidate) ?? fingerprintForCandidate(rawGraph, candidate, agentId)
+    if (!fp) continue
+    visibleSnapshots.push({ id: snapshot.snapshotId, hash: fp.hash, revision: fp.revision })
+  }
+  visibleSnapshots.sort((a, b) => a.id.localeCompare(b.id))
+
+  const visibleEdges = []
+  for (const edge of Array.isArray(rawGraph.edges) ? rawGraph.edges : []) {
+    if (!record(edge) || typeof edge.source !== 'string' || typeof edge.target !== 'string') continue
+    if (!visibleNodeIds.has(edge.source) || !visibleNodeIds.has(edge.target)) continue
+    visibleEdges.push({ source: edge.source, target: edge.target, relation: typeof edge.relation === 'string' ? edge.relation : null })
+  }
+  visibleEdges.sort((a, b) => a.source.localeCompare(b.source) || a.target.localeCompare(b.target) || String(a.relation ?? '').localeCompare(String(b.relation ?? '')))
+
+  const canonical = {
+    graphRevision: explicitRev,
+    updatedAt: typeof rawGraph.updatedAt === 'string' || Number.isSafeInteger(rawGraph.updatedAt) ? String(rawGraph.updatedAt) : null,
+    nodes: visibleNodes,
+    snapshots: visibleSnapshots,
+    edges: visibleEdges,
+  }
+  const hash = sha256Hex(stableFingerprintJson(canonical))
+  return explicitRev ? `${explicitRev}:${hash.slice(0, 16)}` : hash
+}
+
+function collectGraphRejections(rawGraph, candidates, agentId, opts = {}) {
+  if (!record(rawGraph)) return []
+  const allowedIds = new Set((Array.isArray(candidates) ? candidates : []).map(c => c?.id).filter(Boolean))
+  const out = []
+  for (const node of Array.isArray(rawGraph.nodes) ? rawGraph.nodes : []) {
+    if (!record(node) || typeof node.id !== 'string') continue
+    const ref = safeOntologyEvidenceFingerprintId(`ontology:${node.id}`)
+    if (isScopedRecord(node)) {
+      const owner = scopeAgentIdOf(node)
+      if (!owner) { out.push({ id: ref, reason: 'malformed_scope' }); continue }
+      if (!agentId || owner !== agentId) { out.push({ id: ref, reason: 'scope_mismatch' }); continue }
+    }
+    if (opts?.selfSkip === true && isOntologySelfDescription(node)) {
+      out.push({ id: ref, reason: 'self_description_excluded' })
+      continue
+    }
+    if (opts?.conflictRead === true && !allowedIds.has(`ontology:${node.id}`)) {
+      out.push({ id: ref, reason: 'superseded_excluded' })
+    }
+  }
+  for (const snapshot of Array.isArray(rawGraph.snapshots) ? rawGraph.snapshots : []) {
+    if (!record(snapshot) || typeof snapshot.snapshotId !== 'string') continue
+    if (!isScopedRecord(snapshot)) continue
+    const ref = safeOntologyEvidenceFingerprintId(`ontology-snapshot:${snapshot.snapshotId}`)
+    const owner = scopeAgentIdOf(snapshot)
+    if (!owner) out.push({ id: ref, reason: 'malformed_scope' })
+    else if (!agentId || owner !== agentId) out.push({ id: ref, reason: 'scope_mismatch' })
+  }
+  return out
+}
+
+/** Attach non-forged fingerprint metadata and call-level revision/rejection metadata to collected ontology candidates in WeakMaps. */
+export function attachOntologyEvidenceFingerprints(rawGraph, candidates, agentScope = null, opts = {}) {
   if (!Array.isArray(candidates) || !record(rawGraph)) return candidates
   const agentId = typeof agentScope?.agentProfileId === 'string' && agentScope.agentProfileId ? agentScope.agentProfileId : null
+  const candidateById = new Map()
   for (const candidate of candidates) {
+    if (candidate && typeof candidate.id === 'string') candidateById.set(candidate.id, candidate)
     const fp = fingerprintForCandidate(rawGraph, candidate, agentId)
     if (fp) ONTOLOGY_FINGERPRINTS.set(candidate, Object.freeze({ ...fp, scope: Object.freeze({ ...fp.scope }) }))
   }
+  const appliedRevision = ontologyEvidenceFingerprintAppliedRevision(rawGraph, agentScope, candidateById)
+  const rejected = Object.freeze(collectGraphRejections(rawGraph, candidates, agentId, opts).map(r => Object.freeze({ id: r.id, reason: r.reason })))
+  const meta = Object.freeze({ appliedRevision, rejected })
+  ONTOLOGY_COLLECTION_META.set(candidates, meta)
+  for (const candidate of candidates) {
+    if (ONTOLOGY_FINGERPRINTS.has(candidate)) CANDIDATE_COLLECTION_META.set(candidate, meta)
+  }
   return candidates
+}
+
+/** Bind ontology collection revision/rejection metadata onto the combined candidate list and note denied/forged request selections. */
+export function bindOntologyEvidenceFingerprintCollection(candidates, ontologyList, { body = null } = {}) {
+  if (!Array.isArray(candidates)) return candidates
+  const base = (Array.isArray(ontologyList) ? ONTOLOGY_COLLECTION_META.get(ontologyList) : null) ?? { appliedRevision: null, rejected: [] }
+  const rejected = [...base.rejected]
+  const seen = new Set(rejected.map(r => `${r.id}\u0000${r.reason}`))
+  const push = (id, reason) => {
+    if (!REJECT_REASON_SET.has(reason) || rejected.length >= MAX_REJECTED_EVIDENCE) return
+    const safeId = safeOntologyEvidenceFingerprintId(id)
+    const key = `${safeId}\u0000${reason}`
+    if (seen.has(key)) return
+    seen.add(key)
+    rejected.push(Object.freeze({ id: safeId, reason }))
+  }
+  const presentIds = new Set(candidates.map(c => c?.id).filter(Boolean))
+  for (const [field, list] of [['selectedSources', body?.selectedSources], ['attachments', body?.attachments]]) {
+    if (!Array.isArray(list)) continue
+    for (const [index, item] of list.entries()) {
+      if (!record(item)) continue
+      const rawId = text(item.id)
+      if (rawId.startsWith('memrow:') || item.kind === 'memory-evidence') {
+        const expectedId = field === 'selectedSources' ? `memory-selection:${index}` : `memory-attachment:${index}`
+        if (field !== 'selectedSources' || !presentIds.has(expectedId)) push(expectedId, 'consent_or_scope_denied')
+      } else if (isOntologyRef(rawId) || item.kind === 'ontology') {
+        push(rawId || `client-ontology:${index}`, 'forged_client_source')
+      }
+    }
+  }
+  const meta = Object.freeze({ appliedRevision: base.appliedRevision ?? null, rejected: Object.freeze(rejected) })
+  ONTOLOGY_COLLECTION_META.set(candidates, meta)
+  for (const candidate of candidates) {
+    if (ONTOLOGY_FINGERPRINTS.has(candidate)) CANDIDATE_COLLECTION_META.set(candidate, meta)
+  }
+  return candidates
+}
+
+/** Return the non-forged collection metadata (appliedRevision + pre-filter rejections) bound to collected candidates, or null. */
+export function ontologyEvidenceFingerprintCollectionOf(collected) {
+  if (!collected || typeof collected !== 'object') return null
+  const direct = ONTOLOGY_COLLECTION_META.get(collected)
+  if (direct) return direct
+  if (Array.isArray(collected)) {
+    for (const candidate of collected) {
+      const fromItem = candidate && typeof candidate === 'object' ? CANDIDATE_COLLECTION_META.get(candidate) : null
+      if (fromItem) return fromItem
+    }
+  }
+  return null
+}
+
+/**
+ * Assemble the per-call ontology evidence record (O-8 ontologyEvidence + O-23 appliedRevision,
+ * allowedEvidenceIds, rejectedEvidence). Identifiers, hashes, scope/source and fixed reason codes only.
+ */
+export function buildOntologyEvidenceFingerprintCallRecord({
+  appliedRevision = null,
+  initialRejected = [],
+  selected = [],
+  dropped = [],
+  ontologyFingerprints = null,
+  attached = false,
+  mode = null,
+  reason = null,
+  contextDispatched = true,
+  deliveredKeys = null,
+  turnAgent = null,
+  channel = 'unknown',
+} = {}) {
+  const ontologyEvidence = []
+  const allowedEvidenceIds = []
+  const rejectedEvidence = []
+  const seenAllowed = new Set()
+  const seenRejectedPairs = new Set()
+  const seenRejectedIds = new Set()
+
+  const addRejected = (rawId, code) => {
+    if (!REJECT_REASON_SET.has(code) || rejectedEvidence.length >= MAX_REJECTED_EVIDENCE) return
+    const safeId = safeOntologyEvidenceFingerprintId(rawId)
+    const pairKey = `${safeId}\u0000${code}`
+    if (seenRejectedPairs.has(pairKey)) return
+    seenRejectedPairs.add(pairKey)
+    seenRejectedIds.add(safeId)
+    rejectedEvidence.push({ id: safeId, reason: code })
+  }
+
+  for (const entry of Array.isArray(initialRejected) ? initialRejected : []) {
+    if (record(entry) && typeof entry.id === 'string' && typeof entry.reason === 'string') {
+      addRejected(entry.id, entry.reason)
+    }
+  }
+  for (const entry of Array.isArray(dropped) ? dropped : []) {
+    if (record(entry) && isOntologyRef(entry.id) && typeof entry.reason === 'string') {
+      addRejected(entry.id, entry.reason)
+    }
+  }
+
+  const fpMap = ontologyFingerprints instanceof Map ? ontologyFingerprints : null
+  const delivered = deliveredKeys instanceof Map ? deliveredKeys : null
+  for (const item of Array.isArray(selected) ? selected : []) {
+    const id = item?.id
+    if (!isOntologyRef(id) || seenAllowed.has(id)) continue
+    const meta = fpMap?.get(id) ?? null
+    if (!meta) {
+      const safeId = safeOntologyEvidenceFingerprintId(id)
+      if (!seenRejectedIds.has(safeId)) addRejected(safeId, 'forged_candidate')
+      continue
+    }
+    if (meta.scope?.visibility === 'agent' && (!meta.scope.agentProfileId || meta.scope.agentProfileId !== turnAgent)) {
+      addRejected(meta.id, 'scope_mismatch')
+      continue
+    }
+    if (!attached) {
+      addRejected(meta.id, mode === 'advisory' ? 'advisory_not_attached' : (reason === 'evidence_unavailable' ? 'revoked_or_unavailable' : 'not_attached'))
+      continue
+    }
+    if (contextDispatched === false) {
+      addRejected(meta.id, 'not_dispatched')
+      continue
+    }
+    if (delivered && !delivered.has(id)) {
+      addRejected(meta.id, 'not_delivered')
+      continue
+    }
+    seenAllowed.add(id)
+    const scope = {
+      visibility: meta.scope.visibility,
+      agentProfileId: meta.scope.agentProfileId ?? null,
+      turnAgentProfileId: turnAgent,
+      channel,
+    }
+    ontologyEvidence.push({
+      id: meta.id,
+      kind: meta.kind,
+      revision: meta.revision,
+      hash: meta.hash,
+      source: meta.source,
+      scope,
+    })
+    allowedEvidenceIds.push({
+      id: meta.id,
+      kind: meta.kind,
+      revision: meta.revision,
+      source: meta.source,
+      scope: { ...scope },
+    })
+  }
+
+  const normalizedRevision = typeof appliedRevision === 'string' && appliedRevision.trim() && appliedRevision.length <= 128 ? appliedRevision.trim() : null
+  return {
+    ontologyEvidence,
+    appliedRevision: normalizedRevision,
+    allowedEvidenceIds,
+    rejectedEvidence,
+  }
+}
+
+/** Sanitize a persisted per-call ontology evidence record into strictly closed identifier/metadata fields, or null. */
+export function sanitizeOntologyEvidenceFingerprintCallRecord(detail) {
+  if (!record(detail)) return null
+  const hasAny = Object.hasOwn(detail, 'appliedRevision') || Object.hasOwn(detail, 'allowedEvidenceIds') || Object.hasOwn(detail, 'rejectedEvidence')
+  if (!hasAny) return null
+  const appliedRevision = typeof detail.appliedRevision === 'string' && detail.appliedRevision.trim() && detail.appliedRevision.length <= 128
+    ? detail.appliedRevision.trim()
+    : null
+  const allowedEvidenceIds = Array.isArray(detail.allowedEvidenceIds)
+    ? detail.allowedEvidenceIds
+      .filter(e => record(e) && typeof e.id === 'string' && typeof e.kind === 'string' && typeof e.revision === 'string' && typeof e.source === 'string' && record(e.scope))
+      .map(e => ({
+        id: safeOntologyEvidenceFingerprintId(e.id),
+        kind: e.kind === 'snapshot' ? 'snapshot' : 'node',
+        revision: e.revision,
+        source: clip(e.source, 300),
+        scope: {
+          visibility: e.scope.visibility === 'agent' ? 'agent' : 'common',
+          agentProfileId: typeof e.scope.agentProfileId === 'string' ? e.scope.agentProfileId : null,
+          turnAgentProfileId: typeof e.scope.turnAgentProfileId === 'string' ? e.scope.turnAgentProfileId : null,
+          channel: typeof e.scope.channel === 'string' ? e.scope.channel : 'unknown',
+        },
+      }))
+    : []
+  const rejectedEvidence = Array.isArray(detail.rejectedEvidence)
+    ? detail.rejectedEvidence
+      .filter(e => record(e) && typeof e.id === 'string' && typeof e.reason === 'string' && REJECT_REASON_SET.has(e.reason))
+      .slice(0, MAX_REJECTED_EVIDENCE)
+      .map(e => ({ id: safeOntologyEvidenceFingerprintId(e.id), reason: e.reason }))
+    : []
+  return { appliedRevision, allowedEvidenceIds, rejectedEvidence }
 }
 
 /**

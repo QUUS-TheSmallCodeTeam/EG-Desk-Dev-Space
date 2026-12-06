@@ -1,8 +1,8 @@
 import { candidatesFromOntologyGraph } from './egdesk-context-setup.mjs'
 import { boardSearchText } from './egdesk-desk-store.mjs'
 import { topicSummaryLine } from './egdesk-place-topics.mjs'
-import { attachOntologyEvidenceFingerprints, compareOntologyEvidenceFingerprint, ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG, ontologyEvidenceFingerprintOn, ontologyEvidenceMetaOf, ontologyItemFingerprint } from './egdesk-evidence-fp.mjs'
-export { compareOntologyEvidenceFingerprint, ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG, ontologyEvidenceFingerprintOn, ontologyEvidenceMetaOf, ontologyItemFingerprint }
+import { attachOntologyEvidenceFingerprints, bindOntologyEvidenceFingerprintCollection, buildOntologyEvidenceFingerprintCallRecord, compareOntologyEvidenceFingerprint, ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG, ONTOLOGY_EVIDENCE_FINGERPRINT_REJECT_REASONS, ontologyEvidenceFingerprintAppliedRevision, ontologyEvidenceFingerprintCollectionOf, ontologyEvidenceFingerprintOn, ontologyEvidenceMetaOf, ontologyItemFingerprint, safeOntologyEvidenceFingerprintId, sanitizeOntologyEvidenceFingerprintCallRecord } from './egdesk-evidence-fp.mjs'
+export { buildOntologyEvidenceFingerprintCallRecord, compareOntologyEvidenceFingerprint, ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG, ONTOLOGY_EVIDENCE_FINGERPRINT_REJECT_REASONS, ontologyEvidenceFingerprintAppliedRevision, ontologyEvidenceFingerprintCollectionOf, ontologyEvidenceFingerprintOn, ontologyEvidenceMetaOf, ontologyItemFingerprint, safeOntologyEvidenceFingerprintId, sanitizeOntologyEvidenceFingerprintCallRecord }
 
 // Candidate collection for the pre-turn context setup (DECISION_MODEL_CONTEXT_SETUP.md §3.1).
 // Code only, no model: titles, short summaries and time slices of
@@ -102,9 +102,9 @@ export async function collectDecisionCandidates({ body = {}, clientThreadId = nu
   const ontology = await take('ontology', async () => {
     const store = typeof ontologyStore === 'function' ? ontologyStore() : ontologyStore
     if (!store || typeof store.readGraph !== 'function') return []
-    const graph = await store.readGraph(); const list = candidatesFromOntologyGraph(graph, { selfSkip: ontologySelfSkip === true, ...(ontologySnapshotParts === true ? { snapshotParts: true } : {}), ...(ontologyConflictRead === true ? { conflictRead: true } : {}), ...(ontologyAmbiguityHint === true ? { ambiguityHint: true } : {}), ...(ontologyAgentScope ? { agentScope: ontologyAgentScope } : {}) }); return ontologyEvidenceFingerprint === true ? attachOntologyEvidenceFingerprints(graph, list, ontologyAgentScope) : list
+    const graph = await store.readGraph(); const opts = { selfSkip: ontologySelfSkip === true, ...(ontologySnapshotParts === true ? { snapshotParts: true } : {}), ...(ontologyConflictRead === true ? { conflictRead: true } : {}), ...(ontologyAmbiguityHint === true ? { ambiguityHint: true } : {}), ...(ontologyAgentScope ? { agentScope: ontologyAgentScope } : {}) }; const list = candidatesFromOntologyGraph(graph, opts); return ontologyEvidenceFingerprint === true ? attachOntologyEvidenceFingerprints(graph, list, ontologyAgentScope, opts) : list
   })
-  return { candidates: [...selected, ...board, ...messages, ...ontology], sources }
+  const candidates = [...selected, ...board, ...messages, ...ontology]; return { candidates: ontologyEvidenceFingerprint === true ? bindOntologyEvidenceFingerprintCollection(candidates, ontology, { body }) : candidates, sources }
 }
 
 // Place layer (flag EGDESK_PLACE_CONTEXT, default off; DECISION_MODEL_CONTEXT_SETUP.md #context-layers). Code only widens the list to what the
