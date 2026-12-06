@@ -24,6 +24,7 @@ const PENDING_REAL_IO_RESOURCES = new Set([
   'FSReqPromise',
   'FSReqCallback',
   'FileHandleCloseReq',
+  'CloseReq', // FileHandle.close() in process.getActiveResourcesInfo(), including implicit readFile/writeFile closes.
   'GetAddrInfoReqWrap',
   'RandomBytesRequest',
   'ScryptRequest',

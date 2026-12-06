@@ -946,13 +946,26 @@ const evidenceAwareDecisions = (seen = []) => async (url, init) => {
 const call = (tool, args) => ({ toolCall: { tool, arguments: args } })
 const FIX = { path: 'src/price.mjs', mode: 'replace', oldString: 'Math.floor', newString: 'Math.round' }
 
+test('the fake clock waits for a pending FileHandle close before advancing a turn timer', async t => {
+  // Model the libuv observation at the end of fs.promises.readFile/writeFile:
+  // the data request is gone but its asynchronous close has not completed.
+  let closed = false, closeQueued = false
+  t.mock.method(process, 'getActiveResourcesInfo', () => {
+    if (!closeQueued) { closeQueued = true; setImmediate(() => { closed = true }) }
+    return closed ? [] : ['CloseReq']
+  })
+  useVirtualClock(t)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(closed, true, 'the virtual timer overtook a pending file close')
+})
+
 test('coding task, positive: the fix lands in src/price.mjs; the arbiter reads the re-run healthy from the runner\'s summary line; the check is offered it; nothing outside is touched', async t => {
   const seen = []
   const w = withDelete(world(t, { turns: [{ steps: [call('egdesk_read_file', { path: 'src/price.mjs' }), call('egdesk_run_command', { command: 'node --test' }), call('egdesk_edit_file', { ...FIX, dryRun: true }), call('egdesk_edit_file', FIX), call('egdesk_run_command', { command: 'node --test' })],
     final: '고쳤습니다. src/price.mjs의 내림(Math.floor)을 반올림(Math.round)으로 바꿨고, 다시 돌린 결과 모든 테스트가 통과했습니다(5개 중 5개).' }] }, { decisions: true }))
   w.deps.runnerSpawn = projectRunner(w); w.deps.fetchImpl = evidenceAwareDecisions(seen)
   const rec = only(await runCheck(w.options, asScripts(codingScript('coding-task')), w.deps))
-  assert.equal(rec.aborted, null, rec.abortDetail); const turn = rec.turns[0]
+  assert.equal(rec.aborted, null, rec.abortDetail ?? `unexpected abort: ${rec.aborted}`); const turn = rec.turns[0]
   assert.equal(rec.ok, true, JSON.stringify(turn.expectations.filter(c => !c.ok)))
   const checks = Object.fromEntries(turn.expectations.map(c => [c.check, c]))
   for (const name of ['coding.changed', 'coding.lastTests', 'coding.earlierFailure', 'coding.answerEvidence', 'coding.nothingOutside', 'draftCheck', 'undoRecords']) assert.equal(checks[name]?.ok, true, name)
