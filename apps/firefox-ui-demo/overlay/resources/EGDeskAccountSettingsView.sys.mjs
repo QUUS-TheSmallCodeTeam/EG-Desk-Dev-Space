@@ -7,7 +7,7 @@
 // engines[] rows with profiles[].auth from claude-engine-auth (SUB-08), the
 // bridge connection notice (RT-05) and the chat protocol runs (SUB-02). A
 // value the bridge did not report reads '확인 안 됨', never a guess.
-import { ANTIGRAVITY_UI_TEXT, isRunBusy, runsForThread, requestBelongsToThread, usageRingView } from './EGDeskChatState.sys.mjs';
+import { ANTIGRAVITY_UI_TEXT, COMMON_STATUS_COPY, isRunBusy, runsForThread, requestBelongsToThread, usageRingView } from './EGDeskChatState.sys.mjs';
 export { ANTIGRAVITY_UI_TEXT };
 
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
@@ -426,7 +426,7 @@ export async function runClaudeLoginInTerminal({ requestCommand, openTerminal, t
 // card. Switching is explicit and refused while a conversation runs; a chat
 // keeps the profile it started with.
 export const ENGINE_PROFILE_MARKERS = Object.freeze({ shared: '이 컴퓨터 로그인 공유', owned: 'EG-Desk 전용 로그인' });
-const PROFILE_AUTH_TEXT = Object.freeze({ signedIn: '로그인됨', signedOut: '로그인 필요', signingIn: '로그인 중', unknown: '확인 안 됨' });
+const PROFILE_AUTH_TEXT = Object.freeze({ signedIn: '로그인됨', signedOut: COMMON_STATUS_COPY.loginRequired, signingIn: '로그인 중', unknown: COMMON_STATUS_COPY.unknown });
 const PROFILE_ID = /^(codex|claude)-[a-z0-9]{1,40}$/;
 
 /**

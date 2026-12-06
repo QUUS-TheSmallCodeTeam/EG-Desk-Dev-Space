@@ -211,7 +211,8 @@ export function createFileCardZone(deps) {
     try { selected = getProjectTarget?.(); } catch { selected = null; }
     if (!validProjectId(selected?.boardId)) {
       boardProjectRequest++; boardProjectOpening = null;
-      boardNotice('프로젝트를 연결할 보드를 먼저 선택하세요.');
+      const fileModule = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskFileView.sys.mjs');
+      boardNotice(fileModule.BOARD_PROJECT_SELECT_REQUIRED_TEXT);
       return Promise.resolve({ status: 'no-board' });
     }
     const target = Object.freeze({ boardId: selected.boardId, title: selected.title,

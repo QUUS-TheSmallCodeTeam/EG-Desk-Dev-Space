@@ -25,6 +25,8 @@ export async function loadEGDeskFileViewPart(name) {
   try { return await import(url) } catch { return null }
 }
 
+export const BOARD_PROJECT_SELECT_REQUIRED_TEXT = '프로젝트를 연결할 보드를 먼저 선택하세요.'
+
 // Korean messages for the 2-X helper codes (original save, review, resolve).
 const FILE_ERROR_MESSAGES = Object.freeze({
   NOT_IN_ROOT: '이 파일은 연결된 폴더 밖에 있어 열지 않습니다.',
@@ -462,7 +464,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     if (projectConnecting || typeof chooseProject !== 'function') return
     // Read the Board once, synchronously with the click, never after a picker.
     const selectedTarget = getProjectTarget?.()
-    if (!selectedTarget?.boardId) { announce('프로젝트를 연결할 보드를 먼저 선택하세요.'); return }
+    if (!selectedTarget?.boardId) { announce(BOARD_PROJECT_SELECT_REQUIRED_TEXT); return }
     const target = Object.freeze({ boardId: selectedTarget.boardId, title: selectedTarget.title || '선택한 보드' })
     projectConnecting = true
     projectConnectButton.disabled = true; connectButton.disabled = true
@@ -485,7 +487,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   const showProjectTarget = target => {
     projectTargetLabel.textContent = target?.title ? ` · ${target.title}` : ''
     projectConnectButton.setAttribute('aria-label', `보드 프로젝트 연결${target?.title ? ` · ${target.title}` : ''}`)
-    projectConnectButton.title = target?.boardId ? `${target.title || '선택한 보드'}의 기존 프로젝트를 열거나 폴더를 연결합니다.` : '프로젝트를 연결할 보드를 먼저 선택하세요.'
+    projectConnectButton.title = target?.boardId ? `${target.title || '선택한 보드'}의 기존 프로젝트를 열거나 폴더를 연결합니다.` : BOARD_PROJECT_SELECT_REQUIRED_TEXT
   }
   projectConnectButton.hidden = typeof chooseProject !== 'function' || typeof getProjectTarget !== 'function'
   const refreshProjectTarget = () => {

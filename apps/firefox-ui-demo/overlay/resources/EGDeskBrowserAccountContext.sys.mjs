@@ -7,6 +7,7 @@ export const SITE_DEFAULTS_PREF = 'egdesk.browser.site-account-defaults.v1';
 export const SITE_DEFAULT_MODES = Object.freeze(['ask', 'always']);
 export const MAX_SITE_DEFAULTS = 500;
 export const DEFAULT_CONTEXT_LABEL = '기본 환경';
+export const BROWSER_ENVIRONMENT_NOTE = '분리 환경 이름입니다. 사이트 로그인 여부는 별도로 확인해야 합니다.';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SITE_KEY = /^(?=.{1,253}$)[a-z0-9.\-[\]:]+$/;
@@ -149,7 +150,7 @@ export function accountPickerModel({ currentUserContextId = 0, contexts = [], ur
   return {
     currentLabel,
     summary: `계정: ${currentLabel}`,
-    note: '분리 환경 이름입니다. 사이트 로그인 여부는 별도로 확인해야 합니다.',
+    note: BROWSER_ENVIRONMENT_NOTE,
     site,
     items,
     siteDefault: entry ? 'always' : 'ask',

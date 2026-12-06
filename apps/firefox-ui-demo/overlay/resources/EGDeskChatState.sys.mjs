@@ -3,6 +3,12 @@ export { ANTIGRAVITY_LIVE_OWNER_KEY, antigravityLiveBrowserCapable, antigravityL
 // a1 (L1): a run keeps the steps of its Browser tasks (who did what); the surface draws them (EGDeskBrowserStepsView.sys.mjs)
 import { addBrowserStep, BROWSER_STEP_CHAT_EVENT } from './EGDeskBrowserStepsView.sys.mjs'
 // Pure reducer for the additive Codex chat protocol v2.
+export const COMMON_STATUS_COPY = Object.freeze({
+  unknown: '확인 안 됨',
+  loginRequired: '로그인 필요',
+  retry: '다시 시도',
+  recheck: '다시 확인',
+});
 const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
 // Provider commentary is a public work note, not a statement to the people in a chat.
 // Classify by typed metadata only. Never inspect the words to infer a phase or expose raw reasoning.
@@ -627,7 +633,7 @@ export const ANTIGRAVITY_UI_TEXT = Object.freeze({
   loginOpening: '터미널 여는 중…',
   loginButtonTitle: '터미널에서 공식 Antigravity 로그인을 시작합니다',
   loginStarted: '터미널에서 Google Antigravity 공식 로그인을 마친 뒤 다시 확인을 눌러 주세요. EG-Desk는 로그인 정보를 보관하지 않습니다.',
-  refreshButton: '다시 확인',
+  refreshButton: COMMON_STATUS_COPY.recheck,
   refreshChecking: '확인 중…',
   actionErrorPrefix: 'Antigravity 상태를 바꾸지 못했습니다: ',
   bridgeErrorFallback: '연결 프로그램 오류',
@@ -2260,7 +2266,7 @@ export function profileEngineNote(form, { engines = null, auth = null, connected
       : accountAuth === 'signedOut' ? '지정 계정: 계정 설정에서 공식 로그인을 마쳐 주세요.' : ''}`.trim() };
   }
   const choice = chatEngineChoices(engines, auth).find(row => row.id === engine) || null;
-  if (engine === 'codex') return { engine, ready: !!auth?.isLoggedIn, modelText, text: `${lead} Codex: ${choice?.note || '로그인 필요'}` };
+  if (engine === 'codex') return { engine, ready: !!auth?.isLoggedIn, modelText, text: `${lead} Codex: ${choice?.note || COMMON_STATUS_COPY.loginRequired}` };
   const claude = claudeSettingsView(engines, { connected: true });
   const ready = !!choice?.selectable && claude.engineStatus === 'ready' && claude.authStatus === 'signedIn';
   return { engine, ready, modelText, text: ready ? `${lead} Claude: 사용 가능` :
@@ -2318,7 +2324,7 @@ export function answerForPeek(messages, peek) {
 export function agentPeekView({ author = 'Agent', authorAvatar = null, profile = null, detail = null, detailStatus = 'idle',
   modelText = '', boardTitle = '', threadType = 'dm', recordedOnly = false, boardMemberProfileId = null, memberSummary = null } = {}) {
   const board = `${boardTitle || 'EG-Desk'}${threadType === 'group' ? ' · Board Thread' : ' · 지금 열린 Board'}`;
-  const base = { model: modelText || '확인 안 됨', board, profileId: null, loading: false, note: null, expertiseEmpty: '정하지 않음' };
+  const base = { model: modelText || COMMON_STATUS_COPY.unknown, board, profileId: null, loading: false, note: null, expertiseEmpty: '정하지 않음' };
   if (threadType === 'group' || recordedOnly) {
     // A Board answer identifies its author, not the room's current Lead/settings. Profile details are opt-in.
     const profileId = isProfileId(boardMemberProfileId) ? boardMemberProfileId : null;
@@ -2350,7 +2356,7 @@ export function agentPeekView({ author = 'Agent', authorAvatar = null, profile =
 /** Saved Agent model values, independent of live account availability. */
 export function profileModelSummary(model, { includeInheritedAccount = true } = {}) {
   if (model == null) return '방 설정 따르기';
-  if (model.engine !== 'codex' && model.engine !== 'claude') return '확인 안 됨';
+  if (model.engine !== 'codex' && model.engine !== 'claude') return COMMON_STATUS_COPY.unknown;
   const engine = model.engine === 'claude' ? 'Claude' : 'Codex';
   return [typeof model.modelId === 'string' ? (includeInheritedAccount ? `${engine} · ${model.modelId}` : model.modelId) : `${engine} 기본 모델`,
     typeof model.engineProfileId === 'string' ? `지정 계정: ${model.engineProfileId}` : includeInheritedAccount ? '기본 계정 따르기' : null,
@@ -2365,15 +2371,15 @@ function diffValueText(field, value) {
   if (field === 'toolCeiling') return toolCeilingFullText(value);
   if (value === null || value === undefined) return '없음';
   if (field === 'personality.examples') {
-    if (!Array.isArray(value)) return '확인 안 됨';
+    if (!Array.isArray(value)) return COMMON_STATUS_COPY.unknown;
     return value.length ? Array.from(value, (pair, index) => profileExampleShape(pair) && typeof pair.user === 'string' && typeof pair.reply === 'string'
-      ? `${index + 1}. 질문: ${pair.user}\n답변: ${pair.reply}` : `${index + 1}. 확인 안 됨`).join('\n\n') : '없음';
+      ? `${index + 1}. 질문: ${pair.user}\n답변: ${pair.reply}` : `${index + 1}. ${COMMON_STATUS_COPY.unknown}`).join('\n\n') : '없음';
   }
   if (field === 'personality.avoid') {
-    if (!Array.isArray(value)) return '확인 안 됨';
-    return value.length ? Array.from(value, item => typeof item === 'string' ? item : '확인 안 됨').join(', ') : '없음';
+    if (!Array.isArray(value)) return COMMON_STATUS_COPY.unknown;
+    return value.length ? Array.from(value, item => typeof item === 'string' ? item : COMMON_STATUS_COPY.unknown).join(', ') : '없음';
   }
-  if (field === 'personality.tone') return PROFILE_TONE_OPTIONS.find(option => option.value === value)?.label || '확인 안 됨';
+  if (field === 'personality.tone') return PROFILE_TONE_OPTIONS.find(option => option.value === value)?.label || COMMON_STATUS_COPY.unknown;
   if (field === 'avatar') return value?.kind === 'emoji' ? `이모지 ${value.value}` : `이니셜 ${value?.value ?? ''}`;
   if (field === 'model') return profileModelSummary(value, { includeInheritedAccount: false });
   if (Array.isArray(value)) return value.length ? value.join(', ') : '없음';
@@ -2428,7 +2434,7 @@ export const DEFAULT_CHAT_ENGINE_ID = 'codex';
 const isEngineId = value => typeof value === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(value);
 const engineRows = engines => (Array.isArray(engines) ? engines : []).filter(row => isEngineId(row?.id));
 const ENGINE_STATUS_TEXT = [['ready', '사용 가능'], ['starting', '준비 중'], ['offline', '연결 끊김'], ['notInstalled', '설치 안 됨'],
-  ['versionUnsupported', '지원하지 않는 버전'], ['loginRequired', '로그인 필요'], ['decisionPending', '연결 방식 결정 대기'], ['disabled', '사용 중지됨']];
+  ['versionUnsupported', '지원하지 않는 버전'], ['loginRequired', COMMON_STATUS_COPY.loginRequired], ['decisionPending', '연결 방식 결정 대기'], ['disabled', '사용 중지됨']];
 const RUNNABLE_ENGINE_STATUSES = ['ready', 'starting', 'offline', 'loginRequired'];
 
 /**
@@ -2447,7 +2453,7 @@ export function claudeSettingsView(engines, { connected = false } = {}) {
   const authStatus = reportedAuth === 'signedIn' || reportedAuth === 'signedOut' ? reportedAuth : 'unknown';
   // The existing first line introduces the source for the whole status block.
   const source = row ? '연결 프로그램의 마지막 보고 기준' : '연결 프로그램의 보고 확인 안 됨';
-  const authLabel = authStatus === 'signedIn' ? '인증됨' : authStatus === 'signedOut' ? '인증 안 됨' : '확인 안 됨';
+  const authLabel = authStatus === 'signedIn' ? '인증됨' : authStatus === 'signedOut' ? '인증 안 됨' : COMMON_STATUS_COPY.unknown;
   const authText = `${source} · 인증: ${authLabel}`;
 
   const statuses = {
@@ -2459,7 +2465,7 @@ export function claudeSettingsView(engines, { connected = false } = {}) {
     : Object.hasOwn(statuses, row?.status) ? row.status : 'unknown';
   if (engineStatus === 'ready' && row?.statusReason) engineStatus = 'attention';
   const engineLabel = engineStatus === 'attention' ? '사용 전 확인 필요' : statuses[engineStatus];
-  const engineText = `엔진: ${engineLabel || '확인 안 됨'}`;
+  const engineText = `엔진: ${engineLabel || COMMON_STATUS_COPY.unknown}`;
   const connectionText = connected === true ? null : 'EG-Desk에 연결되지 않아 현재 상태는 확인할 수 없습니다.';
   const version = row?.installed !== false && row?.status !== 'notInstalled' && typeof row?.version === 'string'
     && /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:[-+][0-9A-Za-z.-]{1,40})?$/.test(row.version) ? row.version : null;
@@ -2476,7 +2482,7 @@ export function antigravitySettingsView(engines, { connected = false } = {}) {
     ? null : profiles[0]?.auth?.status;
   const authStatus = reportedAuth === 'signedIn' || reportedAuth === 'signedOut' ? reportedAuth : 'unknown';
   const source = '연결 프로그램의 마지막 보고 기준';
-  const authLabel = authStatus === 'signedIn' ? '인증됨' : authStatus === 'signedOut' ? '인증 안 됨' : '확인 안 됨';
+  const authLabel = authStatus === 'signedIn' ? '인증됨' : authStatus === 'signedOut' ? '인증 안 됨' : COMMON_STATUS_COPY.unknown;
   const authText = `${source} · 인증: ${authLabel}`;
   const statuses = {
     ready: '준비됨', starting: '준비 중', offline: '사용 상태 확인 안 됨',
@@ -2487,7 +2493,7 @@ export function antigravitySettingsView(engines, { connected = false } = {}) {
     : Object.hasOwn(statuses, row.status) ? row.status : 'unknown';
   if (engineStatus === 'ready' && row.statusReason) engineStatus = 'attention';
   const engineLabel = engineStatus === 'attention' ? '사용 전 확인 필요' : statuses[engineStatus];
-  const engineText = `엔진: ${engineLabel || '확인 안 됨'}`;
+  const engineText = `엔진: ${engineLabel || COMMON_STATUS_COPY.unknown}`;
   const connectionText = connected === true ? null : 'EG-Desk에 연결되지 않아 현재 상태는 확인할 수 없습니다.';
   const version = row.installed !== false && row.status !== 'notInstalled' && typeof row.version === 'string'
     && /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:[-+][0-9A-Za-z.-]{1,40})?$/.test(row.version) ? row.version : null;
@@ -2519,7 +2525,7 @@ export function chatEngineChoices(engines, auth = null) {
     if (row.id === DEFAULT_CHAT_ENGINE_ID) {
       const plan = auth?.isLoggedIn ? codexPlanLabel(auth.planType) : null;
       return { id: row.id, label, selectable: true, capabilities,
-        account: auth?.isLoggedIn ? `ChatGPT${plan ? ` ${plan}` : ''}` : null, note: auth?.isLoggedIn ? '사용 가능' : '로그인 필요' };
+        account: auth?.isLoggedIn ? `ChatGPT${plan ? ` ${plan}` : ''}` : null, note: auth?.isLoggedIn ? '사용 가능' : COMMON_STATUS_COPY.loginRequired };
     }
     const status = lookup(ENGINE_STATUS_TEXT, row.status) ? row.status : 'offline';
     const text = lookup(ENGINE_STATUS_TEXT, status);
@@ -2825,7 +2831,7 @@ export function usageRingView(auth) {
   const usage = auth.usage && typeof auth.usage === 'object' ? auth.usage : null;
   const level = ['ok', 'warn', 'limit'].includes(usage?.level) ? usage.level : 'unknown';
   if (level === 'unknown') {
-    return { level, percent: null, text: '확인 안 됨', label: '사용 한도 확인 안 됨', title: '사용 한도 확인 안 됨 · 아직 보고된 사용량이 없습니다', stale: false, resetLabel: null };
+    return { level, percent: null, text: COMMON_STATUS_COPY.unknown, label: '사용 한도 확인 안 됨', title: '사용 한도 확인 안 됨 · 아직 보고된 사용량이 없습니다', stale: false, resetLabel: null };
   }
   const reported = [auth.rateLimits?.primary, auth.rateLimits?.secondary].map(usedPercentOf).filter(value => value !== null);
   const parsed = Number.parseInt(String(usage.percentLabel || '').match(/^(\d{1,3})%/)?.[1] ?? '', 10);
@@ -3213,7 +3219,7 @@ export function chatForkErrorText(error) {
 // null when unknown, else [{ name, enabled, status, controlsExternal, kind }];
 // SSE codex { type: 'mcp.inherited', inheritedMcp } replaces it).
 const MCP_STATUS_TEXT = [['connected', '연결됨'], ['starting', '시작 중'], ['notStarted', '시작 전'], ['available', '사용 가능'],
-  ['authenticationRequired', '로그인 필요'], ['failed', '실패'], ['cancelled', '취소됨'], ['disabled', '꺼짐']];
+  ['authenticationRequired', COMMON_STATUS_COPY.loginRequired], ['failed', '실패'], ['cancelled', '취소됨'], ['disabled', '꺼짐']];
 const MCP_STATUS_TONE = { connected: 'ok', available: 'ok', starting: 'idle', notStarted: 'idle', authenticationRequired: 'warn', failed: 'warn', cancelled: 'off', disabled: 'off' };
 const MCP_KIND_TEXT = [['browser', '브라우저 제어'], ['desktop', '컴퓨터 조작'], ['repl', '코드 실행'], ['other', '기타']];
 /**
@@ -3230,7 +3236,7 @@ export function inheritedMcpView(value, { computerControl = null } = {}) {
     const off = controlOff && kind === 'desktop';
     return {
       name: row.name.trim().slice(0, 80),
-      statusLabel: off ? COMPUTER_CONTROL_OFF_ROW_TEXT : status ? lookup(MCP_STATUS_TEXT, status) : '확인 안 됨',
+      statusLabel: off ? COMPUTER_CONTROL_OFF_ROW_TEXT : status ? lookup(MCP_STATUS_TEXT, status) : COMMON_STATUS_COPY.unknown,
       tone: off ? 'off' : status ? MCP_STATUS_TONE[status] : 'idle',
       kind, kindLabel: lookup(MCP_KIND_TEXT, kind),
       controlsExternal: row.controlsExternal === true,

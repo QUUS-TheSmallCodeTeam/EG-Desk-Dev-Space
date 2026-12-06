@@ -1,5 +1,8 @@
 // Pure surface state. No browser, filesystem, network, or execution side effects.
 // Browser-first is a camera pose on the actual Desk, not a second surface mode.
+import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';
+import { TIME_SLICE_LABELS } from './EGDeskPlaceTopics.sys.mjs';
+
 export function initialSurfaceMode() { return 'desk'; }
 
 export function shouldFocusInitialBrowser({ lifecycle, deskSession, legacyStore, recoveryProtected = false } = {}) {
@@ -669,7 +672,7 @@ export function bridgeConnectionNotice({
   }
   if (connected) return { state: 'online', text: '연결됨', action: null, details };
   if ((Number(failures) || 0) < quietAttempts) return { state: 'reconnecting', text: '다시 연결 중…', action: null, details };
-  return { state: 'offline', text: '연결이 끊겼습니다', action: '다시 시도', details };
+  return { state: 'offline', text: '연결이 끊겼습니다', action: COMMON_STATUS_COPY.retry, details };
 }
 
 // Browser card events for workflow gates (BRW-04; helper contract: POST
@@ -1964,12 +1967,7 @@ export const PLACE_OBJECT_ONTOLOGY_COPY = Object.freeze({
   switcherFilterArchived: '보관함',
   switcherCurrent: '현재',
   switcherCountUnit: '개',
-  slices: Object.freeze({
-    past: '과거',
-    present: '현재',
-    planned: '계획',
-    hypothetical: '가정',
-  }),
+  slices: TIME_SLICE_LABELS,
 });
 
 const PLACE_IMPLICIT_ATTRIBUTES = Object.freeze({
