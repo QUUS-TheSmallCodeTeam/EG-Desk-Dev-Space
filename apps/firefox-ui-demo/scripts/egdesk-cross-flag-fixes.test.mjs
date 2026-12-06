@@ -27,7 +27,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(HERE, '..');
 const REPO_ROOT = path.resolve(APP_DIR, '../..');
 const BASE_COMMIT = 'a46276211db7e439fac8c1915a900fe3d76ac14f';
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = 'abb8aec22035c601ba4225917494ad8c5ae6de94';
 
 const readApp = rel => fs.readFileSync(path.join(APP_DIR, rel), 'utf8').replace(/\r\n/g, '\n');
 
