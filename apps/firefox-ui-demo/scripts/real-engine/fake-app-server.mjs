@@ -40,23 +40,25 @@ const MESSAGE_PHASES = { commentary: 'commentary', final: 'final_answer' }
 // exit(code): what ends the fake. The process entry below passes process.exit; a test that runs the fake in-process passes its own.
 // stderr: where the schema-error line goes.
 export function runFakeAppServer({ script, input = process.stdin, output = process.stdout, log = null, home = '/fake/codex-home', env = {}, exit = code => process.exit(code), stderr = process.stderr, shared = null } = {}) {
-  const logLine = entry => { if (log) fs.appendFileSync(log, `${JSON.stringify(entry)}\n`) }
+  const logLine = entry => { if (log && !closed) fs.appendFileSync(log, `${JSON.stringify(entry)}\n`) }
   const person = { mcpServers: [], hooks: 0, features: {}, instructionSources: [], ...(script.person ?? {}) }
   // shared (c29, in-process tests): what a restarted app-server finds on disk. The persisted threads and their contents, which scripted turns were used, and the id counters outlive one instance
   const persisted = shared?.persisted ?? new Set() // thread ids that were started or forked without ephemeral:true
-  const threads = shared?.threads ?? new Map(), used = shared?.used ?? new Set(), usedFork = shared?.usedFork ?? new Set(), pending = new Map(), running = new Map() // turnId -> { threadId, interrupted, steers: [text] }
+  const threads = shared?.threads ?? new Map(), used = shared?.used ?? new Set(), usedFork = shared?.usedFork ?? new Set(), pending = new Map(), running = new Map() // turnId -> { threadId, interrupted, steers: [text], wakers }
+  const activeTurns = new Set()
   const counters = shared?.counters ?? { thread: 0, turn: 0, item: 0 }
   let nextServerRequest = 100
-  const send = message => { output.write(`${JSON.stringify(message)}\n`); logLine({ dir: 'out', ...message }) }
+  let closed = false, exited = false
+  const finishExit = code => { if (exited) return; exited = true; exit(code) }
+  const send = message => { if (closed) return; output.write(`${JSON.stringify(message)}\n`); logLine({ dir: 'out', ...message }) }
   let exitCode = 0
-  const fail = (what, errors) => { stderr.write(`fake app-server: ${what} is off the 0.171 schema: ${errors.slice(0, 3).join('; ')}\n`); logLine({ dir: 'schema_error', what, errors }); exitCode = 3; setImmediate(() => exit(3)) }
+  const fail = (what, errors) => { stderr.write(`fake app-server: ${what} is off the 0.171 schema: ${errors.slice(0, 3).join('; ')}\n`); logLine({ dir: 'schema_error', what, errors }); exitCode = 3; setImmediate(() => finishExit(3)) }
   // c34: account/rateLimits/updated is a real notification (the engine sends it with every model call; its wire shape is read by helper/codex-account-usage.mjs) that protocol-0171.json does not carry yet: the fake sends it unvalidated
   // until the next schema extraction adds it to WANTED (extract-protocol-subset.mjs)
   const UNEXTRACTED = new Set(['account/rateLimits/updated'])
   const notify = (method, params) => { const errors = UNEXTRACTED.has(method) ? [] : validateMessage('notification', method, params); if (errors.length) return fail(`notification ${method}`, errors); send({ method, params }) }
   const result = (id, method, value) => { const errors = validateMessage('result', method, value); if (errors.length) return fail(`result of ${method}`, errors); send({ id, result: value }) }
   const itemId = () => `item-${++counters.item}`
-  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
   const textOf = params => (params.input ?? []).filter(i => i?.type === 'text').map(i => i.text).join('\n')
 
   const effective = thread => {
@@ -96,7 +98,17 @@ export function runFakeAppServer({ script, input = process.stdin, output = proce
     // the state was registered when turn/start was answered: an interrupt or steer that arrives before the first step finds the turn
     state.emit = text => { const item = { type: 'userMessage', id: itemId(), content: [{ type: 'text', text, text_elements: [] }] }; notify('item/started', { threadId, turnId, startedAtMs: Date.now(), item }); notify('item/completed', { threadId, turnId, completedAtMs: Date.now(), item }); items.push(item) }
     for (const text of state.early ?? []) state.emit(text)
-    const wait = async ms => { for (let left = ms; left > 0 && !state.interrupted; left -= 20) await sleep(Math.min(20, left)) }
+    const wait = ms => new Promise(resolve => {
+      if (state.interrupted || closed || ms <= 0) return resolve()
+      let timer = null
+      const wake = () => {
+        if (timer !== null) { clearTimeout(timer); timer = null }
+        state.wakers.delete(wake)
+        resolve()
+      }
+      state.wakers.add(wake)
+      timer = setTimeout(wake, ms)
+    })
     for (const step of plan.steps ?? []) {
       if (state.interrupted) break
       if (step.delayMs) await wait(step.delayMs)
@@ -192,16 +204,25 @@ export function runFakeAppServer({ script, input = process.stdin, output = proce
       if (typeof plan.finalFor === 'function') plan = { ...plan, final: plan.finalFor(thread.lastText, params) }
       const turnId = `turn-${++counters.turn}`
       result(id, 'turn/start', { turn: { id: turnId, items: [], status: 'inProgress' } })
-      const state = { threadId: params.threadId, interrupted: false, steers: [], emit: null }
+      const state = { threadId: params.threadId, interrupted: false, steers: [], emit: null, wakers: new Set() }
       running.set(turnId, state)
-      if (!thread.fork && !thread.internal && Number.isInteger(script.silentTurns) && (counters.silent ?? 0) < script.silentTurns) { counters.silent = (counters.silent ?? 0) + 1; state.silent = true; if (script.silentPreamble === true) setImmediate(() => { const t = { id: turnId, items: [], status: 'inProgress' }, user = { type: 'userMessage', id: itemId(), content: [{ type: 'text', text: thread.lastText, text_elements: [] }] }; notify('turn/started', { threadId: params.threadId, turn: t }); notify('item/started', { threadId: params.threadId, turnId, startedAtMs: Date.now(), item: user }); notify('item/completed', { threadId: params.threadId, turnId, completedAtMs: Date.now(), item: user }) }); return }
-      setImmediate(() => { runTurn(params.threadId, turnId, plan, state).catch(error => fail('turn run', [String(error?.message ?? error)])) })
+      if (!thread.fork && !thread.internal && Number.isInteger(script.silentTurns) && (counters.silent ?? 0) < script.silentTurns) { counters.silent = (counters.silent ?? 0) + 1; state.silent = true; if (script.silentPreamble === true) setImmediate(() => { if (closed) return; const t = { id: turnId, items: [], status: 'inProgress' }, user = { type: 'userMessage', id: itemId(), content: [{ type: 'text', text: thread.lastText, text_elements: [] }] }; notify('turn/started', { threadId: params.threadId, turn: t }); notify('item/started', { threadId: params.threadId, turnId, startedAtMs: Date.now(), item: user }); notify('item/completed', { threadId: params.threadId, turnId, completedAtMs: Date.now(), item: user }) }); return }
+      let resolveDone = null
+      const donePromise = new Promise(resolve => { resolveDone = resolve })
+      activeTurns.add(donePromise)
+      setImmediate(() => {
+        if (closed) { running.delete(turnId); activeTurns.delete(donePromise); resolveDone(); return }
+        runTurn(params.threadId, turnId, plan, state)
+          .catch(error => { if (!closed) fail('turn run', [String(error?.message ?? error)]) })
+          .finally(() => { activeTurns.delete(donePromise); resolveDone() })
+      })
     },
     'thread/unsubscribe': (id) => result(id, 'thread/unsubscribe', { status: 'unsubscribed' }),
     'turn/interrupt': (id, params) => {
       const state = running.get(params.turnId)
       if (!state || state.threadId !== params.threadId) return result(id, 'turn/interrupt', {}) // nothing running: acknowledged, nothing happens
       state.interrupted = true
+      for (const wake of [...state.wakers]) wake()
       result(id, 'turn/interrupt', {})
     },
     'turn/steer': (id, params) => {
@@ -241,7 +262,16 @@ export function runFakeAppServer({ script, input = process.stdin, output = proce
     if (errors.length) { logLine({ dir: 'client_off_schema', method: message.method, errors }); return send({ id: message.id, error: { code: -32602, message: `invalid params for ${message.method}: ${errors.slice(0, 3).join('; ')}` } }) }
     handler(message.id, message.params ?? {})
   })
-  rl.on('close', () => setTimeout(() => exit(exitCode), 20))
+  rl.on('close', () => {
+    closed = true
+    for (const state of running.values()) {
+      state.interrupted = true
+      for (const wake of [...state.wakers]) wake()
+    }
+    for (const waitPending of pending.values()) waitPending.resolve({ error: { code: -32000, message: 'closed' } })
+    pending.clear()
+    Promise.allSettled([...activeTurns]).then(() => setImmediate(() => finishExit(exitCode)))
+  })
   return { close: () => rl.close() }
 }
 
