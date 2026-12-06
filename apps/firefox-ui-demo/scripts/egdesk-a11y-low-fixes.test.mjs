@@ -672,7 +672,7 @@ test('Low 5 (S11 & W7 CSS): explicit :focus-visible outline rules; Low 7 cascade
   const s11Css = extractCssFlagBlock(SURFACE_CSS, 'EGDESK_PROGRESSIVE_DISCLOSURE');
   assert.match(
     s11Css,
-    /:root\.egd-progressive-disclosure\[data-egd-pd="on"\] #egd-dock-menu \.egd-pd-escape-toggle:focus-visible\s*\{[^}]*outline:\s*var\(--egd-focus-outline\);[^}]*outline-offset:\s*var\(--egd-focus-outline-inset\);/,
+    /:root\.egd-progressive-disclosure\[data-egd-pd="on"\] #egd-dock-menu \.egd-pd-escape-toggle:focus-visible\s*\{[^}]*outline:\s*var\(--egd-focus-outline\);[^}]*outline-offset:\s*var\(--egd-focus-outline-offset\);/,
     'Low 5: .egd-pd-escape-toggle has explicit :focus-visible outline',
   );
 

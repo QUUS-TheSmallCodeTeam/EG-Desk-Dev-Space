@@ -14739,7 +14739,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 :root.egd-progressive-disclosure[data-egd-pd="on"] #egd-dock-menu .egd-pd-escape-toggle:focus-visible {
   outline: var(--egd-focus-outline);
-  outline-offset: var(--egd-focus-outline-inset);
+  outline-offset: var(--egd-focus-outline-offset);
 }
 :root.egd-progressive-disclosure[data-egd-pd="on"] #egd-dock-menu .egd-pd-escape-toggle .egd-dock-menu-detail {
   color: var(--egd-pd-escape-detail);
