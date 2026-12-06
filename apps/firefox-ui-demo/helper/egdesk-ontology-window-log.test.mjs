@@ -72,14 +72,19 @@ test('confirmation path: the record gets room name, time and message piece only 
   assert.equal(bare.store.changeLog().at(-1).provenance.messageSnippet, undefined)
 })
 
-test('revert from the window: newest first; success restores bytes; a person-less observation reverts too; already reverted and not-latest are refused with a reason', async t => {
+test('revert from the window: newest per track (user record not blocked by place_topics); success restores bytes; already reverted and not-latest are refused with a reason', async t => {
   const fx = fixture(t)
   const before = JSON.stringify(fx.store.readGraph())
   await confirmed(fx, {})
   const first = fx.store.changeLog().at(-1).changeId
+  const second = fx.store.applyFactNote({ aboutConceptId: 'ram', label: 'RAM 용량', text: '64GB', provenance: { confirmationId: 'conf-2', source: 'membrain-fact', turn: { conversationId: 'c1', runId: 'r2', answerId: 'a2' } } }).changeId
   const placed = fx.store.applyPlaceObservations({ boardId: 'it', boardTitle: '전산', topics: [{ conceptId: 'actor.runtime' }], turnId: 't1', at: 1000 })
   assert.ok(placed.changeId)
+  // Older user record behind a newer unreverted user record is still refused as not_latest
   assert.deepEqual(windowLogRevert({ store: fx.store, changeId: first }), { status: 'refused', reason: 'not_latest' })
+  // Background place_topics observation on top does NOT block reverting the newest user record (P1-05)
+  assert.equal(windowLogRevert({ store: fx.store, changeId: second }).status, 'reverted')
+  // The background observation itself can still be reverted independently
   const reverted = windowLogRevert({ store: fx.store, changeId: placed.changeId })
   assert.equal(reverted.status, 'reverted')
   assert.equal(fx.store.readGraph().edges.some(e => e.relation === 'discussed_at'), false)
@@ -88,7 +93,7 @@ test('revert from the window: newest first; success restores bytes; a person-les
   assert.equal(JSON.stringify({ ...fx.store.readGraph(), membrainLog: undefined }), JSON.stringify({ ...JSON.parse(before), membrainLog: undefined }))
   assert.equal(windowLogRevert({ store: fx.store, changeId: 'nope' }).reason, 'unknown')
   assert.equal(windowLogRevert({ store: fx.store, changeId: 7 }).reason, 'bad_request')
-  // the store's own rule: rows changed after the change → refused, closed reason
+  // the store's own rule: rows changed after the change -> refused, closed reason
   const stub = { changeLog: () => [{ changeId: 'x' }], revertChange: () => { throw Object.assign(new Error('c'), { code: 'ONTOLOGY_CHANGED_SINCE' }) } }
   assert.deepEqual(windowLogRevert({ store: stub, changeId: 'x' }), { status: 'refused', reason: 'changed_since' })
 })

@@ -34,8 +34,9 @@ export function windowLogRunRoomName({ run, titleOf, boardTitleOf = null } = {})
 }
 
 const REASONS = Object.freeze({ ONTOLOGY_CHANGED_SINCE: 'changed_since', ONTOLOGY_CHANGE_REFUSED: 'refused' })
+const isPlaceObservation = item => item?.kind === 'place_topics' || item?.kind === 'place_sync'
 
-/** Reverts one change from the window. Only the newest change that is not reverted yet goes; the store's own rule (rows changed since → refused) still applies. → { status: 'reverted', ... } | { status: 'refused', reason } */
+/** Reverts one change from the window. Background place observation logs (`place_topics`, `place_sync`) have their own newest slot so they do not block reverting the newest user/MemBrain record; the store's own rule (rows changed since -> refused) still applies. -> { status: 'reverted', ... } | { status: 'refused', reason } */
 export function windowLogRevert({ store, changeId, now = Date.now } = {}) {
   if (!store || typeof changeId !== 'string' || !changeId || changeId.length > 80) return { status: 'refused', reason: 'bad_request' }
   let log
@@ -43,7 +44,8 @@ export function windowLogRevert({ store, changeId, now = Date.now } = {}) {
   const known = log.find(item => item?.changeId === changeId)
   if (!known) return { status: 'refused', reason: 'unknown' }
   if (known.revertedAt) return { status: 'refused', reason: 'already_reverted' }
-  const newest = [...log].reverse().find(item => !item?.revertedAt)
+  const obs = isPlaceObservation(known)
+  const newest = [...log].reverse().find(item => !item?.revertedAt && isPlaceObservation(item) === obs)
   if (newest?.changeId !== changeId) return { status: 'refused', reason: 'not_latest' }
   try { return { status: 'reverted', ...store.revertChange(changeId, { provenance: { source: 'window-log-revert', revertedAt: new Date(now()).toISOString() } }) } }
   catch (error) { return { status: 'refused', reason: REASONS[error?.code] ?? 'revert_failed' } }

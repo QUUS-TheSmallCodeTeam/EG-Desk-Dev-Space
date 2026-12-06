@@ -188,10 +188,14 @@ import { NUNCHI_KEY, beginNunchi, noteNunchi, nunchiReceiptFor, recentNunchi, se
 import { CONTRADICTION_LIMITS, contradictionPairs, judgeContradictions, judgeRecordConflict, settledRecordText } from './egdesk-record-settled.mjs'
 import { engineContextConfig, spilledKeys, splitEngineContext } from './egdesk-engine-context.mjs'
 import { placeCandidates } from './egdesk-decision-candidates.mjs'
-import { placeTopicPicks, placeTopicsEnabled } from './egdesk-place-topics.mjs'
+import { filterPlaceTopics, placeTopicPicks, placeTopicsEnabled } from './egdesk-place-topics.mjs'
 import { recordPlaceTopicsGraph } from './egdesk-place-topics-graph.mjs'
 import { DECISION_CONTEXT_KEY, decisionContextActivity, evidenceForSpeaker, prepareTurnContext } from './egdesk-context-setup.mjs'
 import { planScreenContext } from './egdesk-screen-context.mjs'
+
+const ontologySelfSkipOn = setup => {
+  try { return placeTopicsEnabled(typeof setup?.ontologySelfSkip === 'function' ? setup.ontologySelfSkip() : setup?.ontologySelfSkip) } catch { return false }
+}
 
 // Reviewed requests expire after two minutes; only canonical v4 UUID IDs are accepted.
 const CHOICE_REQUEST_WINDOW_MS = 120_000
@@ -5386,7 +5390,10 @@ export class CodexChatRuntime {
       // body.placeBoardId (the Board the chat card sits on) comes first; unlike body.boardId it switches nothing else off.
       const originBoardId = this.placeOriginOf(body, context)
       // Round j (L70, flag setup.placeTopics, EGDESK_PLACE_TOPICS, default off): the recorded topics of the origin Board and the visible Boards above it ride in the summaries.
-      const topicsOf = this.placeTopicsOn(setup) && typeof source?.placeTopics === 'function' ? id => source.placeTopics(id) : null
+      const selfSkip = ontologySelfSkipOn(setup)
+      const topicsOf = this.placeTopicsOn(setup) && typeof source?.placeTopics === 'function'
+        ? id => (selfSkip ? filterPlaceTopics(source.placeTopics(id), { selfSkip: true }) : source.placeTopics(id))
+        : null
       return placeCandidates({ placeSource: source, profileId, originBoardId, ...(topicsOf ? { topicsOf } : {}) })
     } catch { return [] }
   }
@@ -5460,15 +5467,23 @@ export class CodexChatRuntime {
       if (!pending || run.status !== 'completed' || !this.placeTopicsOn()) return
       const source = typeof this.decisionContext?.placeSource === 'function' ? this.decisionContext.placeSource() : this.decisionContext?.placeSource
       if (typeof source?.recordPlaceTopics !== 'function') return
-      const picks = placeTopicPicks(pending.selected)
+      const graph = this.decisionContext?.placeTopicsGraph
+      const selfSkip = ontologySelfSkipOn(this.decisionContext)
+      let ontoGraph = null
+      if (selfSkip && graph?.ontology) {
+        try {
+          const ontoStore = typeof graph.ontology === 'function' ? graph.ontology() : graph.ontology
+          if (typeof ontoStore?.readGraph === 'function') ontoGraph = ontoStore.readGraph()
+        } catch { ontoGraph = null }
+      }
+      const picks = placeTopicPicks(pending.selected, selfSkip ? { selfSkip: true, graph: ontoGraph } : null)
       if (!picks.length) return
       const at = this.now()
       source.recordPlaceTopics(pending.boardId, picks, { turnId: run.runId, at })
       // Round l (L103, flag EGDESK_PLACE_TOPICS_GRAPH, default off: the key is absent): the same topics also go to the ontology graph as observation edges.
-      const graph = this.decisionContext?.placeTopicsGraph
       let graphOn = false
       try { graphOn = graph && (typeof graph.enabled === 'function' ? graph.enabled() : graph.enabled) === true } catch { graphOn = false }
-      if (graphOn) recordPlaceTopicsGraph({ ontology: graph.ontology, desk: source, boardId: pending.boardId, picks, turnId: run.runId, at })
+      if (graphOn) recordPlaceTopicsGraph({ ontology: graph.ontology, desk: source, boardId: pending.boardId, picks, turnId: run.runId, at, selfSkip })
     } catch { /* a topic note is never worth a failed turn */ }
   }
 

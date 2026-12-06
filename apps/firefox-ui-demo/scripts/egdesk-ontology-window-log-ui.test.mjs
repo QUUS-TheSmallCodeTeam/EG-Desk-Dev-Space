@@ -50,9 +50,9 @@ test('rows: newest first, kind, target, structure arrow, created, when, source f
   assert.deepEqual(L.windowLogRows({}, NOW), [])
 })
 
-test('only the newest change that is not reverted can be reverted from the list (an observation too); without the bridge mark nobody can', () => {
+test('newest unreverted user record and newest unreverted observation can each be reverted (place_topics does not hide user revert); without the bridge mark nobody can', () => {
   const rows = L.windowLogRows(graph(), NOW)
-  assert.deepEqual(rows.filter(r => r.canRevert).map(r => r.changeId), ['c5'])
+  assert.deepEqual(rows.filter(r => r.canRevert).map(r => r.changeId), ['c5', 'c4'])
   assert.equal(L.windowLogRows({ ...graph(), windowLog: undefined }, NOW).some(r => r.canRevert), false)
 })
 
@@ -148,8 +148,9 @@ test('window: the log panel toggles open, lists newest first, offers the revert 
   const rows = body.find(e => e.props?.role === 'listitem' && e.props?.data?.changeId)
   assert.deepEqual(rows.map(e => e.props.data.changeId), ['k2', 'k1'])
   assert.match(rows[0].textContent, /논의 관측.*확인 없는 관측/)
-  assert.equal(byTest('ontology-log-revert').length, 1)
+  assert.equal(byTest('ontology-log-revert').length, 2)
   assert.equal(byTest('ontology-log-revert')[0].parent, rows[0])
+  assert.equal(byTest('ontology-log-revert')[1].parent, rows[1])
   byTest('ontology-log-revert')[0].props.onclick({ stopPropagation() {} })
   await settled(); await settled()
   const call = requests.find(r => r.url.endsWith('/ontology/log/revert'))
@@ -321,7 +322,7 @@ test('L132 rows: consecutive observations fold into one line (count, place, newe
   const rows = L.windowLogRows(g, NOW)
   assert.deepEqual(rows.map(r => r.changeId), ['t11', 'c2', 'c1'])
   assert.equal(rows[0].count, 12); assert.equal(rows[0].kindLabel, '논의 관측'); assert.equal(rows[0].target, '12건 · A사'); assert.equal(rows[0].when, '1분 전')
-  assert.deepEqual(rows.filter(r => r.canRevert).map(r => r.changeId), ['t11'])
+  assert.deepEqual(rows.filter(r => r.canRevert).map(r => r.changeId), ['t11', 'c2'])
   // an observation between two changes breaks the run; a single one stays an ordinary row
   const g2 = graph(); g2.membrainLog = [topic('a', 30), topic('b', 20), g.membrainLog[1], topic('c', 5)]
   const rows2 = L.windowLogRows(g2, NOW)
