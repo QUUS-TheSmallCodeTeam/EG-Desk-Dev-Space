@@ -43,8 +43,8 @@ const TMP_ROOT = process.env.TMPDIR || os.tmpdir()
 
 const BASE_COMMIT = 'c4c5e2ab5ebc5e821f32bfed91caf5ea8ac9df43'
 const CANDIDATE_COMMIT = 'aed68d81baa0c039d1594a9a5434558b4ed0cfdd'
-const WE2_BASE_COMMIT = 'e0311904b85919221ff6d7e734768fa613674a44'
-const WE2_CANDIDATE_COMMIT = '55ff9d6cfcc3a64280ff0456a3169843a27907c7'
+const WE2_BASE_COMMIT = '6e1d08c1567e2eab6f348827f0d94e20166aa81a'
+const WE2_CANDIDATE_COMMIT = 'fb6adca34077da20f566dda76f1f49c6db770c7f'
 
 const SURFACE_JS_PATH = path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js')
 const surfaceJsSrc = fs.readFileSync(SURFACE_JS_PATH, 'utf8').replace(/\r\n/g, '\n')
@@ -1778,7 +1778,7 @@ test('w-E2b review bypasses: blocks same-title board collision, untrusted source
   wiring.mcpServer.unregisterSession(lockNonce)
 })
 
-test('w-E2 Cross-Board fix off-path byte-identity (git show e0311904 vs pinned WE2_CANDIDATE_COMMIT, EGUARD-safe)', async (t) => {
+test('w-E2 Cross-Board fix off-path byte-identity (git show 6e1d08c1 vs pinned WE2_CANDIDATE_COMMIT, EGUARD-safe)', async (t) => {
   if (/^0+$/.test(WE2_CANDIDATE_COMMIT)) return t.skip('WE2_CANDIDATE_COMMIT is pinned right after implementation commit')
   try {
     gitShow(WE2_BASE_COMMIT, 'overlay/CSS/eg-desk-surface.uc.css')
@@ -1801,7 +1801,7 @@ test('w-E2 Cross-Board fix off-path byte-identity (git show e0311904 vs pinned W
     'apps/firefox-ui-demo/helper/codex-chat-runtime.mjs',
   ])
 
-  // 2. Overlay JS/CSS, bridge server, auth flags, and flag registry are byte-identical to e0311904
+  // 2. Overlay JS/CSS, bridge server, auth flags, and flag registry are byte-identical to 6e1d08c1
   for (const untouched of [
     'overlay/JS/eg-desk-surface.uc.js',
     'overlay/CSS/eg-desk-surface.uc.css',
@@ -1809,10 +1809,10 @@ test('w-E2 Cross-Board fix off-path byte-identity (git show e0311904 vs pinned W
     'helper/antigravity-engine-auth.mjs',
     'helper/egdesk-real-engine-check.mjs',
   ]) {
-    assert.equal(gitShow(WE2_CANDIDATE_COMMIT, untouched), gitShow(WE2_BASE_COMMIT, untouched), `${untouched} byte-identical to e0311904`)
+    assert.equal(gitShow(WE2_CANDIDATE_COMMIT, untouched), gitShow(WE2_BASE_COMMIT, untouched), `${untouched} byte-identical to 6e1d08c1`)
   }
 
-  // 3. Flag-off runtime outputs from materialized e0311904 vs WE2_CANDIDATE_COMMIT match byte-for-byte
+  // 3. Flag-off runtime outputs from materialized 6e1d08c1 vs WE2_CANDIDATE_COMMIT match byte-for-byte
   const tmpDir = fs.mkdtempSync(path.join(TMP_ROOT, 'egdesk-we2-off-'))
   t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }))
   const entries = [
@@ -1850,7 +1850,7 @@ test('w-E2 Cross-Board fix off-path byte-identity (git show e0311904 vs pinned W
   }
 
   // 3b. With EGDESK_ENGINE_ANTIGRAVITY=on and MCP/MCP_LIVE OFF, CodexChatRuntime sends byte-identical
-  //     startThread and startTurn params to the engine compared to e0311904.
+  //     startThread and startTurn params to the engine compared to 6e1d08c1.
   const runFlagOffSend = async (RegMod, RuntimeMod) => {
     const calls = { startThread: [], startTurn: [] }
     const stubAgyEngine = {
@@ -1909,5 +1909,5 @@ test('w-E2 Cross-Board fix off-path byte-identity (git show e0311904 vs pinned W
     runFlagOffSend(baseRegMod, baseRuntimeMod),
     runFlagOffSend(candRegMod, candRuntimeMod),
   ])
-  assert.equal(JSON.stringify(candCalls), JSON.stringify(baseCalls), 'flag-off engine calls must match e0311904 byte-for-byte')
+  assert.equal(JSON.stringify(candCalls), JSON.stringify(baseCalls), 'flag-off engine calls must match 6e1d08c1 byte-for-byte')
 })
