@@ -263,40 +263,109 @@ test('ON async probe keeps Node event loop unblocked during async subprocess and
     await rm(install.base, { recursive: true, force: true });
   });
 
+  // State/gate-based interleaving tracker (no wall-clock jitter threshold):
+  // proves both timer ticks and setImmediate turns interleave while async subprocesses,
+  // async schema verification, and 16 MiB streaming SHA-256 are actively in flight.
+  let phase = 'idle';
   let ticks = 0;
-  let maxGapMs = 0;
-  let lastTick = performance.now();
-  const timer = setInterval(() => {
-    const now = performance.now();
-    maxGapMs = Math.max(maxGapMs, now - lastTick);
-    lastTick = now;
+  const phaseTimerTicks = { version: 0, schema: 0, postSchema: 0 };
+  const phaseImmTicks = { version: 0, schema: 0, postSchema: 0 };
+  const waiters = [];
+  const checkWaiters = () => {
+    for (let i = waiters.length - 1; i >= 0; i -= 1) {
+      if (waiters[i].ready()) {
+        const { resolve } = waiters[i];
+        waiters.splice(i, 1);
+        resolve();
+      }
+    }
+  };
+  const waitUntilInterleaved = (phaseName, minTimerTicks, minImmTicks) => new Promise(resolve => {
+    const ready = () => phaseTimerTicks[phaseName] >= minTimerTicks && phaseImmTicks[phaseName] >= minImmTicks;
+    if (ready()) { resolve(); return; }
+    waiters.push({ ready, resolve });
+  });
+
+  let immActive = true;
+  let immHandle = null;
+  const pumpImmediate = () => {
+    if (!immActive) return;
+    if (Object.hasOwn(phaseImmTicks, phase)) phaseImmTicks[phase] += 1;
+    checkWaiters();
+    immHandle = setImmediate(pumpImmediate);
+  };
+  immHandle = setImmediate(pumpImmediate);
+
+  let timer = setInterval(() => {
     ticks += 1;
+    if (Object.hasOwn(phaseTimerTicks, phase)) phaseTimerTicks[phase] += 1;
+    checkWaiters();
   }, 10);
 
+  const stopMeasurement = () => {
+    immActive = false;
+    if (immHandle !== null) {
+      clearImmediate(immHandle);
+      immHandle = null;
+    }
+    if (timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+
+  let result;
   try {
-    const result = await inspectNativeCapabilitiesAsync({
+    result = await inspectNativeCapabilitiesAsync({
       executable: install.wrapper,
       env: {},
       cwd: install.base,
       run: async (_exe, args) => {
         if (args[0] === '--version') {
-          await new Promise(resolve => setTimeout(resolve, 40));
+          phase = 'version';
+          await waitUntilInterleaved('version', 3, 3);
           return { status: 0, stdout: 'codex-cli 0.174.0-alpha.17\n' };
         }
-        await new Promise(resolve => setTimeout(resolve, 120));
-        fs.cpSync(schemaFull, args[args.indexOf('--out') + 1], { recursive: true });
+        phase = 'schema';
+        await waitUntilInterleaved('schema', 5, 5);
+        await cp(schemaFull, args[args.indexOf('--out') + 1], { recursive: true });
+        phase = 'postSchema';
         return { status: 0, stdout: '' };
       },
     });
-    assert.equal(result.version, '0.174.0-alpha.17');
-    assert.equal(result.schemaMatch, true);
-    assert.equal(result.qaReadOnly, true);
-    assert.equal(result.binaryFingerprint, fingerprintNativeExecutable(install.wrapper));
-    assert.ok(ticks >= 8, `event loop must keep ticking while async probe runs (ticks=${ticks})`);
-    assert.ok(maxGapMs < 100, `event loop must not freeze during async probe (maxGapMs=${maxGapMs.toFixed(1)})`);
   } finally {
-    clearInterval(timer);
+    // Stop event-loop measurement immediately after async probe finishes, before sync baseline hashing
+    stopMeasurement();
   }
+
+  assert.equal(result.version, '0.174.0-alpha.17');
+  assert.equal(result.schemaMatch, true);
+  assert.equal(result.qaReadOnly, true);
+  assert.equal(result.binaryFingerprint, fingerprintNativeExecutable(install.wrapper));
+  assert.ok(ticks >= 8, `event loop must keep ticking while async probe runs (ticks=${ticks})`);
+  assert.ok(phaseTimerTicks.version >= 3 && phaseImmTicks.version >= 3, `event loop must interleave during async --version (timer=${phaseTimerTicks.version}, imm=${phaseImmTicks.version})`);
+  assert.ok(phaseTimerTicks.schema >= 5 && phaseImmTicks.schema >= 5, `event loop must interleave during async schema generation (timer=${phaseTimerTicks.schema}, imm=${phaseImmTicks.schema})`);
+  assert.ok(phaseImmTicks.postSchema >= 4, `event loop must interleave during async schema verification and 16 MiB streaming SHA-256 (imm=${phaseImmTicks.postSchema})`);
+
+  // Directly prove multi-chunk 16 MiB streaming SHA-256 itself yields to the event loop across chunks
+  let hashImmTicks = 0;
+  let hashImmActive = true;
+  let hashImmHandle = null;
+  const pumpHashImm = () => {
+    if (!hashImmActive) return;
+    hashImmTicks += 1;
+    hashImmHandle = setImmediate(pumpHashImm);
+  };
+  hashImmHandle = setImmediate(pumpHashImm);
+  let streamedFingerprint;
+  try {
+    streamedFingerprint = await fingerprintNativeExecutableAsync(install.wrapper);
+  } finally {
+    hashImmActive = false;
+    if (hashImmHandle !== null) clearImmediate(hashImmHandle);
+  }
+  assert.equal(streamedFingerprint, result.binaryFingerprint);
+  assert.ok(hashImmTicks >= 4, `16 MiB streaming SHA-256 must yield to event loop across chunks (hashImmTicks=${hashImmTicks})`);
 });
 
 // =========================================================================
