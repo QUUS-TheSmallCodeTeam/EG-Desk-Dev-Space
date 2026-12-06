@@ -27473,8 +27473,22 @@
   const idleQuietActivateCallbacks = new Set();
   const idleQuietDeactivateCallbacks = new Set();
 
+  // Existing profiles store JSON strings; also accept native Firefox bool/int and plain strings.
+  function readDefaultOnPerfPref(key) {
+    try {
+      const prefs = servicesRef().prefs;
+      const type = prefs.getPrefType(key);
+      if (type === prefs.PREF_INVALID) return true;
+      if (type === prefs.PREF_BOOL) return prefs.getBoolPref(key);
+      if (type === prefs.PREF_INT) return prefs.getIntPref(key) !== 0;
+      const raw = prefs.getStringPref(key).trim();
+      const value = raw.startsWith('"') ? JSON.parse(raw) : raw;
+      return !['off', '0', 'false'].includes(String(value).trim().toLowerCase());
+    } catch { return false; }
+  }
+
   function perfSlowResourcePollEnabled() {
-    try { return readSurfacePref('egdesk.perf.slowResourcePoll') === 'on'; } catch { return false; }
+    return readDefaultOnPerfPref('egdesk.perf.slowResourcePoll');
   }
 
   function idleQuietPollingEnabled(bridgeState) {
@@ -42882,7 +42896,7 @@
   }
 
 
-  // L42 (egdesk.perf.sleepHiddenCards, default off): a Browser card off the screen or shown small is put to sleep (inactive <browser>),
+  // L42 (egdesk.perf.sleepHiddenCards, default on): a Browser card off the screen or shown small is put to sleep (inactive <browser>),
   // woken when it is seen again or an Agent/Decision-model tool reaches it. See EGDeskCardSleep.sys.mjs. No UI, no text.
   let cardSleeper = null, cardSleepTimer = 0;
   const cardSleepFrames = new Map(); // card id -> browser whose sleep frame must be released if the card closes asleep
@@ -42932,7 +42946,7 @@
     }, true);
     window.addEventListener('mouseup', () => { humDrag = null; }, true);
   }
-  function perfSleepHiddenCardsEnabled() { try { return readSurfacePref('egdesk.perf.sleepHiddenCards') === 'on'; } catch { return false; } }
+  function perfSleepHiddenCardsEnabled() { return readDefaultOnPerfPref('egdesk.perf.sleepHiddenCards'); }
   function cardSleepEntry(card) {
     const browser = card._xulBrowser;
     return {
@@ -43009,7 +43023,7 @@
   }
 
   // L38: staggered load of restored browser cards. Cards in view load at once; the rest one per ~1.2 s so content processes do not all start together.
-  function perfStaggerBrowserLoadEnabled() { try { return readSurfacePref('egdesk.perf.staggerBrowserLoad') === 'on'; } catch { return false; } }
+  function perfStaggerBrowserLoadEnabled() { return readDefaultOnPerfPref('egdesk.perf.staggerBrowserLoad'); }
   const restoredBrowserLoadQueue = [];
   let restoredBrowserLoadTimer = 0;
   function queueRestoredBrowserLoad(xulBrowser, url, wrap) {
@@ -43030,7 +43044,7 @@
   }
 
   function spawnBrowserCard(initialUrl = 'https://duckduckgo.com', options = {}) {
-    // L38 (egdesk.perf.staggerBrowserLoad, default off): a card restored from the saved Desk defers its src and loads through the queue below.
+    // L38 (egdesk.perf.staggerBrowserLoad, default on): a card restored from the saved Desk defers its src and loads through the queue below.
     const staggerLoad = !options.deferInitialLoad && state.agenda?.restoreInProgress === true && perfStaggerBrowserLoadEnabled();
     if (staggerLoad) options = { ...options, deferInitialLoad: true };
     const normalizedUrl = normalizeBrowserNavigationUri(initialUrl);
@@ -50314,7 +50328,7 @@
       // Round g (L61): the procedure panel follows the chat state (it draws nothing unless capabilities.browserProcedures).
       try { state.codexBridge.subscribe(() => renderProcedurePanel()); } catch { /* optional: procedures are default off */ }
       try { installDeskPresence(); } catch { /* optional: the Desk works the same without presence */ }
-      try { installCardSleep(); } catch { /* L42 optional: default off */ }
+      try { installCardSleep(); } catch { /* L42 optional: default on */ }
       try { if (readSurfacePref('egdesk.perf.flatFrost') === 'on') document.documentElement.setAttribute('egd-perf-flat-frost', ''); } catch { /* L38 optional: default off */ }
       state.cardSleepReport = () => cardSleepReport(); // L48 diagnostics under the existing 'state' key: the public root key list is frozen
       window.__egdesk = {

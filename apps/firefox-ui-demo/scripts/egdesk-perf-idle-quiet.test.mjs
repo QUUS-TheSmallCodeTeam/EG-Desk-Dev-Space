@@ -1,4 +1,4 @@
-// w-perf-a (EGDESK_IDLE_QUIET_POLLING (default on) / egdesk.perf.slowResourcePoll (default off)):
+// w-perf-a (EGDESK_IDLE_QUIET_POLLING (default on) / egdesk.perf.slowResourcePoll (default on)):
 // Unit tests, bridge resource monitor subprocess throttling, surface runtime integration
 // (closed popup 0 DOM mutations, same-value 0 DOM rewrites, occluded pause, popup-open
 // immediate refresh, roving MutationObserver rAF filtering, EventSource(39217) exponential
@@ -217,7 +217,8 @@ function createInstrumentedEnv({ prefSlow = false, initialHidden = false, initia
     setClock(ms) { clock = ms; },
     document,
     window,
-    readSurfacePref(key) { return key === 'egdesk.perf.slowResourcePoll' && prefSlow ? 'on' : ''; },
+    servicesRef() { return { prefs: { getPrefType: () => 32, getStringPref: () => prefSlow ? 'on' : 'off' } }; },
+    readSurfacePref(key) { return key === 'egdesk.perf.slowResourcePoll' && prefSlow ? 'on' : 'off'; },
     el(tag, attrs, ...children) { return new TrackedElement(tag, attrs, ...children); },
   };
 }
@@ -452,6 +453,7 @@ test('overlay resource gadget (on): 0 closed-popup DOM mutations, 0 same-value r
       SurfaceState,
       state: { codex: {} },
       bridgeUrl: u => u,
+      servicesRef: env.servicesRef,
       readSurfacePref: env.readSurfacePref,
       document: env.document,
       window: env.window,
@@ -572,6 +574,7 @@ test('overlay resource gadget (Medium #3): opening popup 8.5s after unfocused 10
     SurfaceState,
     state: { codex: {} },
     bridgeUrl: u => u,
+    servicesRef: env.servicesRef,
     readSurfacePref: env.readSurfacePref,
     document: env.document,
     window: env.window,
@@ -649,7 +652,7 @@ test('overlay roving MutationObserver (on): ignores resource numeric text mutati
     handleRovingFocusIn() {},
     hideKeyboardTooltip() {},
     prepareWindowKeyboard() {},
-    readSurfacePref: () => '',
+    servicesRef: () => ({ prefs: { getPrefType: () => 32, getStringPref: () => 'off' } }),
     window: { addEventListener() {}, removeEventListener() {} },
     document: { getElementById: id => (id === 'egd-desk-rail' ? bar : null) },
   };
@@ -699,6 +702,7 @@ test('overlay EventSource(39217) (on): exponential backoff, cap, dormant sleep (
     document: env.document,
     window: env.window,
     el: env.el,
+    servicesRef: env.servicesRef,
     readSurfacePref: env.readSurfacePref,
     Date: class FakeDate extends Date {
       static now() { return env.getClock(); }
@@ -777,6 +781,7 @@ test('overlay EventSource(39217) (Medium #4): occlusionstatechange wakes occlude
     document: env.document,
     window: env.window,
     el: env.el,
+    servicesRef: env.servicesRef,
     readSurfacePref: env.readSurfacePref,
     Date: class FakeDate extends Date { static now() { return env.getClock(); } },
     console: { warn() {} },
@@ -817,7 +822,7 @@ test('static invariants: BRIDGE_COMPOSITION, bridge capability, single slowResou
   assert.match(bridgeSrc, /\.\.\.\(isDefaultOnFlag\(process\.env\.EGDESK_IDLE_QUIET_POLLING\) \? \{ idleQuietPolling: true \} : \{\}\),/);
 
   const surfaceJs = readApp('overlay/JS/eg-desk-surface.uc.js');
-  assert.equal(surfaceJs.split("readSurfacePref('egdesk.perf.slowResourcePoll') === 'on'").length - 1, 1);
+  assert.equal(surfaceJs.split("readDefaultOnPerfPref('egdesk.perf.slowResourcePoll')").length - 1, 1);
   assert.equal(surfaceJs.split('const IDLE_QUIET_COPY =').length - 1, 1);
   const v9Block = extractBetween(surfaceJs, '  // EGD-DESIGN-V9-IDLEQUIET-JS-BEGIN', '  // EGD-DESIGN-V9-IDLEQUIET-JS-END');
   assert.doesNotMatch(v9Block, /egd-design-virtual/, 'must not inspect design-virtual CSS class directly');
@@ -1046,6 +1051,7 @@ test('off-path byte-identity & runtime equivalence via git show (BASE_COMMIT vs 
       hideKeyboardTooltip() {},
       prepareWindowKeyboard() {},
       bridgeUrl: u => u,
+      servicesRef: env.servicesRef,
       readSurfacePref: env.readSurfacePref,
       document: env.document,
       window: env.window,

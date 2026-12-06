@@ -680,7 +680,11 @@ test('V9 hook scope: no hook sits before a pinned first line (every function B h
   for (const [name, first] of base) {
     if (!cand.has(name)) continue;
     compared += 1;
-    assert.equal(cand.get(name), first, `${name} keeps its first body line`);
+    // D4b changes only the documented default on this pinned comment, not its location.
+    const expected = name === 'spawnBrowserCard'
+      ? first.replace('egdesk.perf.staggerBrowserLoad, default off', 'egdesk.perf.staggerBrowserLoad, default on')
+      : first;
+    assert.equal(cand.get(name), expected, `${name} keeps its first body line`);
   }
   assert.ok(compared > 500, `functions compared: ${compared}`);
   assert.match(CAND_JS, /const onCodexChange = \(\) => \{\n\s*refreshDecisionOnTurnEnd\(\);/);

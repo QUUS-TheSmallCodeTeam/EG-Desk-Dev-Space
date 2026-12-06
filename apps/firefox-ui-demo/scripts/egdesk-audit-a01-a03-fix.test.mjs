@@ -1,5 +1,5 @@
 // Regression tests for w-audit-a01-a03-fix (A-01, A-02, A-03):
-// Runtime deactivation & unload timer/listener cleanup strictly inside existing default-off flags:
+// Runtime deactivation & unload timer/listener cleanup strictly inside existing flags:
 // - A-01: EGDESK_IDLE_QUIET_POLLING (buildResourceGauge occlusion listener + EventSource(39217) wake listeners)
 // - A-02: EGDESK_MEMBRAIN_FACT_SPLIT (0ms setTimeout ID tracking & unload cancellation)
 // - A-03: EGDESK_PERF_DRAWER_REUSE (240ms setTimeout/rAF ID tracking & deactivation/unload cancellation)
@@ -76,7 +76,7 @@ test('A-01 (buildResourceGauge): runtime ON -> OFF unbinds occlusionstatechange 
   const win = makeEmitter();
   const doc = makeEmitter();
   let wakeCalls = 0;
-  let prefValue = '';
+  let prefValue = 'off';
 
   const api = runInNewContext(
     `${v9Block}
@@ -93,13 +93,13 @@ test('A-01 (buildResourceGauge): runtime ON -> OFF unbinds occlusionstatechange 
       window: win,
       document: doc,
       SurfaceState: null,
-      readSurfacePref: () => prefValue,
+      servicesRef: () => ({ prefs: { getPrefType: () => 32, getStringPref: () => prefValue } }),
       get wakeCalls() { return wakeCalls; },
       set wakeCalls(v) { wakeCalls = v; },
     },
   );
 
-  // Default OFF: zero occlusionstatechange listeners
+  // Explicit OFF: zero occlusionstatechange listeners
   assert.equal(api.idleQuietPollingOn(), false);
   assert.equal(win.count('occlusionstatechange'), 0);
 
@@ -116,8 +116,8 @@ test('A-01 (buildResourceGauge): runtime ON -> OFF unbinds occlusionstatechange 
   assert.equal(api.idleQuietPollingOn(), true);
   assert.equal(win.count('occlusionstatechange'), 1);
 
-  // Re-enable cap, clear pref, then turn OFF: unbinds occlusionstatechange immediately
-  prefValue = '';
+  // Re-enable cap, opt out via pref, then turn OFF: unbinds occlusionstatechange immediately
+  prefValue = 'off';
   api.bridgeIdleQuietPollingField({ capabilities: { idleQuietPolling: true } });
   api.bridgeIdleQuietPollingField({ capabilities: { idleQuietPolling: false } });
   assert.equal(api.idleQuietPollingOn(), false);
@@ -168,7 +168,7 @@ test('A-01 (EventSource 39217): runtime ON -> OFF unbinds all 5 dormant wake lis
       document: doc,
       SurfaceState: null,
       status,
-      readSurfacePref: () => '',
+      servicesRef: () => ({ prefs: { getPrefType: () => 32, getStringPref: () => 'off' } }),
       get connectCalls() { return connectCalls; },
       set connectCalls(v) { connectCalls = v; },
     },

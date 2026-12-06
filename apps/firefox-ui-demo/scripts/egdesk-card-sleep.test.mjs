@@ -94,8 +94,8 @@ test('setBrowserAwake flips docShellIsActive and renderLayers; skips non-browser
   assert.equal(Sleep.setBrowserAwake(null, false), false)
 })
 
-test('overlay wiring: flag read once, default off, tools wake first, focus and Agent work excluded', () => {
-  assert.equal(js.split("readSurfacePref('egdesk.perf.sleepHiddenCards') === 'on'").length - 1, 1)
+test('overlay wiring: flag read once, default on, tools wake first, focus and Agent work excluded', () => {
+  assert.equal(js.split("readDefaultOnPerfPref('egdesk.perf.sleepHiddenCards')").length - 1, 1)
   assert.match(js, /guardCardForTools\(card, card\._browserControls\)/)
   assert.match(js, /try \{ installCardSleep\(\); \} catch/)
   for (const n of ['agentSnapshot', 'agentAct', 'captureInput', 'toolObserve', 'toolAct', 'toolReconcile', 'toolNavigateChrome', 'toolActivity', 'toolBrowser']) assert.match(js, new RegExp(`'${n}'`), n)

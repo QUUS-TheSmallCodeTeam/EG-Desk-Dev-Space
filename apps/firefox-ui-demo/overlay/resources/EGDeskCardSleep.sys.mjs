@@ -1,4 +1,4 @@
-// L42 (round d, temporary name; flag egdesk.perf.sleepHiddenCards, default off).
+// L42 (round d, temporary name; flag egdesk.perf.sleepHiddenCards, default on).
 // A Browser card whose page is off the screen or shown very small is put to sleep: Firefox treats an inactive
 // <browser> like a background tab (timers throttled, requestAnimationFrame and painting stopped). Nothing here
 // draws UI or text. The decision is pure so it can be tested without Firefox.

@@ -1,5 +1,5 @@
 // Regression and off-path byte-identity test suite for cross-flag audit Low items F-06 and F-07.
-// All fixes live strictly behind existing default-off flags (zero new flags, zero display copy edits,
+// All fixes live strictly behind existing flags (zero new flags, zero display copy edits,
 // zero overlap with F-01..F-05 or F-08).
 // Off-path identity compares fixed BASE_COMMIT (a46276211db7e439fac8c1915a900fe3d76ac14f)
 // vs pinned CANDIDATE_COMMIT via immutable Git blobs (never HEAD or branch names; EGUARD-safe for guard.mjs).
@@ -450,7 +450,7 @@ test('F-07 (EventSource 39217): runtime idleQuietPolling OFF immediately wakes d
   const ctx = {
     SurfaceState,
     state: { codex: {} },
-    readSurfacePref: () => (prefSlow ? 'on' : 'off'),
+    servicesRef: () => ({ prefs: { getPrefType: () => 32, getStringPref: () => prefSlow ? 'on' : 'off' } }),
     document: doc,
     window: win,
     EventSource: FakeEventSource,
@@ -561,7 +561,7 @@ test('F-07 (buildResourceGadget): runtime idleQuietPolling OFF unbinds occlusion
     SurfaceState,
     state: { codex: {} },
     bridgeUrl: u => u,
-    readSurfacePref: () => (prefSlow ? 'on' : 'off'),
+    servicesRef: () => ({ prefs: { getPrefType: () => 32, getStringPref: () => prefSlow ? 'on' : 'off' } }),
     document: doc,
     window: win,
     performance: { now: () => now },
