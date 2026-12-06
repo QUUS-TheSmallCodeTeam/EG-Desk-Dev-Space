@@ -3420,3 +3420,523 @@ test('y-O-31 (4) pinned git show byte-identity: base commit 867f7618 lacks W4 AP
     await rm(workDir, { recursive: true, force: true })
   }
 })
+
+test('y-O-34 (1): private-by-default guarantees newly registered pages, events, and corrections expose 0 items in listOrgSharedIndex across orgs and reopen', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o34-private-'))
+  try {
+    await chmod(root, 0o700)
+    const dbPath = path.join(root, 'agent-wiki.sqlite')
+    const nowAt = '2026-12-06T20:00:00.000Z'
+    const secretA = 'AGENT_A_PRIVATE_DEFAULT_SECRET_101'
+    const secretB = 'AGENT_B_PRIVATE_DEFAULT_SECRET_202'
+
+    const storeA = openAgentWikiStore({ dbPath, agentId: 'agent-a', now: () => Date.parse(nowAt) })
+    const storeB = openAgentWikiStore({ dbPath, agentId: 'agent-b', now: () => Date.parse(nowAt) })
+    try {
+      storeA.putPage({
+        id: 'page/a-default-1',
+        title: 'A 기본 비공유 페이지',
+        summary: 'A 비공유 요약',
+        body: `A 비공유 본문 ${secretA}`,
+        boardId: 'board-1',
+        sourceRef: 'board:board-1/p1',
+      })
+      storeA.putPages([
+        { id: 'page/a-default-2', title: 'A 일괄 등록 페이지', summary: '일괄 요약', body: `A 일괄 본문 ${secretA}` },
+      ])
+      storeA.correctPage('page/a-default-1', {
+        id: 'page/a-default-1-v2',
+        summary: 'A 교정본',
+        body: `A 교정 본문 ${secretA}`,
+        reason: '기본 비공유 교정 검증',
+      })
+      storeA.registerEvent({
+        eventId: 'evt/a-default-1',
+        idempotencyKey: 'idem/a-default-1',
+        kind: 'note',
+        title: 'A 기본 비공유 사건',
+        summary: 'A 사건 요약',
+        body: `A 사건 본문 ${secretA}`,
+        payload: { secret: secretA },
+      })
+      storeB.putPage({
+        id: 'page/b-default-1',
+        title: 'B 기본 비공유 페이지',
+        summary: 'B 비공유 요약',
+        body: `B 비공유 본문 ${secretB}`,
+      })
+      storeB.registerEvent({
+        eventId: 'evt/b-default-1',
+        idempotencyKey: 'idem/b-default-1',
+        kind: 'file',
+        title: 'B 기본 비공유 사건',
+        summary: 'B 사건 요약',
+        body: `B 사건 본문 ${secretB}`,
+      })
+
+      // Auto-sharing flags at creation remain strictly forbidden.
+      assert.throws(() => openAgentWikiStore({ dbPath, agentId: 'agent-a', autoShare: true }), err => err?.code === 'AGENT_WIKI_ORG_SHARE_FORBIDDEN')
+      assert.throws(() => openAgentWikiStore({ dbPath, agentId: 'agent-a', ownership: 'org' }), err => err?.code === 'AGENT_WIKI_ORG_SHARE_FORBIDDEN')
+      assert.throws(() => storeA.putPage({ id: 'page/auto-bad', title: 't', body: 'b', orgShared: true }), err => err?.code === 'AGENT_WIKI_ORG_SHARE_FORBIDDEN')
+      assert.throws(() => storeA.registerEvent({ title: 't', summary: 's', orgShared: true }), err => err?.code === 'AGENT_WIKI_ORG_SHARE_FORBIDDEN')
+
+      // listOrgSharedIndex exposes 0 items across every org for both agents.
+      for (const [label, store] of [['agent-a', storeA], ['agent-b', storeB]]) {
+        for (const orgId of ['org-1', 'org-2']) {
+          const idx = store.listOrgSharedIndex({ orgId, includeArchived: true, includeSuperseded: true, includeExpired: true })
+          assert.equal(idx.agentId, label)
+          assert.equal(idx.orgId, orgId)
+          assert.equal(idx.readOnly, true)
+          assert.equal(idx.count, 0)
+          assert.deepEqual(idx.counts, { pages: 0, events: 0 })
+          assert.deepEqual(idx.items, [])
+          assert.equal(JSON.stringify(idx).includes(secretA), false)
+          assert.equal(JSON.stringify(idx).includes(secretB), false)
+        }
+      }
+
+      // Omitting or supplying invalid orgId is rejected (no wildcard cross-org listing).
+      assert.throws(() => storeA.listOrgSharedIndex(), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.listOrgSharedIndex({}), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.listOrgSharedIndex({ orgId: '' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.listOrgSharedIndex({ orgId: 'dm:thread-1' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.listOrgSharedIndex({ orgId: 'org-1', agentId: 'agent-b' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+    } finally {
+      storeA.close()
+      storeB.close()
+    }
+
+    // Reopen DB: still 0 shared items without explicit shareWikiEntryToOrg.
+    const reopenedA = openAgentWikiStore({ dbPath, agentId: 'agent-a' })
+    try {
+      const idx = reopenedA.listOrgSharedIndex({ orgId: 'org-1', includeArchived: true, includeSuperseded: true, includeExpired: true })
+      assert.equal(idx.count, 0)
+      assert.deepEqual(idx.items, [])
+    } finally {
+      reopenedA.close()
+    }
+    assert.throws(() => reopenedA.listOrgSharedIndex({ orgId: 'org-1' }), err => err?.code === 'AGENT_WIKI_CLOSED')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-34 (2): explicit shareWikiEntryToOrg requires owner + approvedBy, isolates org-1 vs org-2 with list-first metadata, blocks cross-Agent share/revoke, and clears immediately on revokeOrgShare', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o34-share-revoke-'))
+  try {
+    await chmod(root, 0o700)
+    const dbPath = path.join(root, 'agent-wiki.sqlite')
+    let clock = Date.parse('2026-12-06T20:10:00.000Z')
+    const secretPageBody = 'AGENT_A_SHARED_PAGE_BODY_301'
+    const secretEventBody = 'AGENT_A_SHARED_EVENT_BODY_302'
+    const secretPrivateA = 'AGENT_A_UNSHARED_SECRET_303'
+    const secretB = 'AGENT_B_SHARED_BODY_304'
+
+    const storeA = openAgentWikiStore({ dbPath, agentId: 'agent-a', now: () => clock })
+    const storeB = openAgentWikiStore({ dbPath, agentId: 'agent-b', now: () => clock })
+    try {
+      storeA.putPage({
+        id: 'page/a-org-doc',
+        title: '조직 공유 정책',
+        summary: '조직 1 공유용 요약',
+        body: `페이지 상세 본문 ${secretPageBody}`,
+        boardId: 'board-1',
+        sourceRef: 'board:board-1/org-doc',
+        status: 'done',
+      })
+      storeA.putPage({
+        id: 'page/a-private-only',
+        title: 'A 개인 비공개 메모',
+        summary: '절대 노출 금지',
+        body: `비공개 본문 ${secretPrivateA}`,
+      })
+      storeA.putPage({
+        id: 'page/same-id',
+        title: 'A 동일 ID 페이지',
+        summary: 'A 소유 동일 ID',
+        body: `A 동일 ID 본문 ${secretPageBody}`,
+      })
+      storeA.registerEvent({
+        eventId: 'evt/a-org-evt',
+        idempotencyKey: 'idem/a-org-evt',
+        kind: 'note',
+        title: '조직 1 결정 사건',
+        summary: '조직 1 결정 요약',
+        body: `사건 상세 본문 ${secretEventBody}`,
+        boardId: 'board-1',
+        sourceRef: 'file:docs/org1-decision.md',
+        payload: { internalBody: secretEventBody },
+      })
+      storeB.putPage({
+        id: 'page/same-id',
+        title: 'B 동일 ID 페이지',
+        summary: 'B 소유 동일 ID',
+        body: `B 동일 ID 본문 ${secretB}`,
+      })
+
+      // Invalid / missing approval / forbidden auto-share / upper-mode / cross-Agent share attempts are rejected with 0 changes.
+      assert.throws(() => storeA.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/a-org-doc' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/a-org-doc', approvedBy: '   ' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/a-org-doc', approvedBy: 'bad\nuser' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.shareWikiEntryToOrg({ orgId: 'dm:thread-1', pageId: 'page/a-org-doc', approvedBy: 'owner-kim' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/a-org-doc', approvedBy: 'owner-kim', autoShare: true }), err => err?.code === 'AGENT_WIKI_ORG_SHARE_FORBIDDEN')
+      assert.throws(() => storeA.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/a-org-doc', approvedBy: 'owner-kim', externalTransport: true }), err => err?.code === 'AGENT_WIKI_ORG_SHARE_FORBIDDEN')
+      assert.throws(() => storeA.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/a-org-doc', approvedBy: 'owner-kim', autoPromote: true }), err => err?.code === 'AGENT_WIKI_ORG_SHARE_FORBIDDEN')
+      assert.throws(() => storeA.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/a-org-doc', approvedBy: 'owner-kim', mode: 'upper' }), err => err?.code === 'AGENT_WIKI_UPPER_MODE_FORBIDDEN')
+
+      // Cross-Agent share attempts are blocked cleanly.
+      assert.throws(() => storeB.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/a-org-doc', approvedBy: 'owner-lee' }), err => err?.code === 'AGENT_WIKI_NOT_FOUND')
+      assert.throws(() => storeB.shareWikiEntryToOrg({ orgId: 'org-1', eventId: 'evt/a-org-evt', approvedBy: 'owner-lee' }), err => err?.code === 'AGENT_WIKI_NOT_FOUND')
+      assert.throws(() => storeB.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/a-org-doc', agentId: 'agent-a', approvedBy: 'owner-lee' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+      assert.throws(() => storeB.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/same-id', ownerAgentId: 'agent-a', approvedBy: 'owner-lee' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+      assert.equal(storeA.listOrgSharedIndex({ orgId: 'org-1' }).count, 0)
+
+      // Owner Agent A explicitly shares page and event to org-1.
+      const shPage = storeA.shareWikiEntryToOrg({
+        orgId: 'org-1',
+        pageId: 'page/a-org-doc',
+        approvedBy: 'owner-kim',
+        reason: '조직 1 운영 기준 공유',
+      })
+      assert.equal(shPage.orgId, 'org-1')
+      assert.equal(shPage.ownerAgentId, 'agent-a')
+      assert.equal(shPage.itemType, 'page')
+      assert.equal(shPage.id, 'page/a-org-doc')
+      assert.equal(shPage.pageId, 'page/a-org-doc')
+      assert.equal(shPage.approvedBy, 'owner-kim')
+      assert.equal(shPage.reason, '조직 1 운영 기준 공유')
+      assert.equal(shPage.shared, true)
+      assert.equal(shPage.explicit, true)
+      assert.equal(shPage.externalTransport, false)
+      assert.equal(shPage.autoPromoted, false)
+      assert.equal(storeA.getPage('page/a-org-doc')?.ownership, 'personal', 'personal ownership is preserved with no auto-promotion')
+
+      // Re-sharing to the same org updates approval metadata idempotently without duplicate rows.
+      clock += 2_000
+      const shPageUpdated = storeA.shareWikiEntryToOrg({
+        orgId: 'org-1',
+        pageId: 'page/a-org-doc',
+        approvedBy: 'owner-park',
+        reason: '승인자 갱신',
+      })
+      assert.equal(shPageUpdated.sharedAt, shPage.sharedAt)
+      assert.equal(shPageUpdated.approvedBy, 'owner-park')
+      assert.equal(shPageUpdated.reason, '승인자 갱신')
+
+      clock += 5_000
+      const shEvt = storeA.shareWikiEntryToOrg({
+        orgId: 'org-1',
+        eventId: 'evt/a-org-evt',
+        approvedBy: 'owner-kim',
+      })
+      assert.equal(shEvt.itemType, 'event')
+      assert.equal(shEvt.eventId, 'evt/a-org-evt')
+      assert.equal(shEvt.orgId, 'org-1')
+      assert.equal(shEvt.approvedBy, 'owner-kim')
+      assert.equal(storeA.getEvent('evt/a-org-evt')?.ownership, 'personal')
+
+      // org-1 index exposes both shared entries (metadata only, no body/payload dump); org-2 exposes 0.
+      const org1FromA = storeA.listOrgSharedIndex({ orgId: 'org-1' })
+      const org1FromB = storeB.listOrgSharedIndex({ orgId: 'org-1' })
+      assert.equal(org1FromA.count, 2)
+      assert.deepEqual(org1FromA.counts, { pages: 1, events: 1 })
+      assert.deepEqual(org1FromA.items.map(i => `${i.ownerAgentId}:${i.itemType}:${i.id}:${i.approvedBy}`), [
+        'agent-a:page:page/a-org-doc:owner-park',
+        'agent-a:event:evt/a-org-evt:owner-kim',
+      ])
+      assert.equal(storeA.listOrgSharedIndex({ orgId: 'org-1', include: ['page'] }).count, 1)
+      assert.equal(storeA.listOrgSharedIndex({ orgId: 'org-1', include: ['event'] }).count, 1)
+      assert.equal(storeA.listOrgSharedIndex({ orgId: 'org-1', limit: 1 }).count, 1)
+      assert.equal(storeA.listOrgSharedIndex({ orgId: 'org-1', ownerAgentId: 'agent-b' }).count, 0)
+      assert.deepEqual(org1FromB.items, org1FromA.items)
+      for (const item of org1FromB.items) {
+        assert.equal(Object.hasOwn(item, 'body'), false, 'listOrgSharedIndex returns metadata only, never page/event body')
+        assert.equal(Object.hasOwn(item, 'payload'), false, 'listOrgSharedIndex never dumps event payload')
+      }
+      const org1Dump = JSON.stringify(org1FromB)
+      assert.equal(org1Dump.includes(secretPageBody), false)
+      assert.equal(org1Dump.includes(secretEventBody), false)
+      assert.equal(org1Dump.includes(secretPrivateA), false)
+
+      // Strict org boundary isolation: org-2 sees 0 items.
+      assert.equal(storeA.listOrgSharedIndex({ orgId: 'org-2' }).count, 0)
+      assert.equal(storeB.listOrgSharedIndex({ orgId: 'org-2' }).count, 0)
+
+      // Cross-Agent revoke attempts are blocked and leave Agent A's org-1 shares untouched.
+      assert.throws(() => storeB.revokeOrgShare({ orgId: 'org-1', pageId: 'page/a-org-doc' }), err => err?.code === 'AGENT_WIKI_NOT_FOUND')
+      assert.throws(() => storeB.revokeOrgShare({ orgId: 'org-1', eventId: 'evt/a-org-evt' }), err => err?.code === 'AGENT_WIKI_NOT_FOUND')
+      assert.throws(() => storeB.revokeOrgShare({ orgId: 'org-1', pageId: 'page/a-org-doc', ownerAgentId: 'agent-a' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+      assert.throws(() => storeB.revokeOrgShare({ orgId: 'org-1', pageId: 'page/a-org-doc', agentId: 'agent-a' }), err => err?.code === 'AGENT_WIKI_AGENT_MISMATCH')
+      assert.equal(storeB.listOrgSharedIndex({ orgId: 'org-1' }).count, 2)
+
+      // Same logical pageId shared by both Agent A and Agent B: B revoking removes ONLY B's share.
+      storeA.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/same-id', approvedBy: 'owner-kim' })
+      storeB.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/same-id', approvedBy: 'owner-lee' })
+      assert.equal(storeA.listOrgSharedIndex({ orgId: 'org-1' }).count, 4)
+      const revB = storeB.revokeOrgShare({ orgId: 'org-1', pageId: 'page/same-id' })
+      assert.equal(revB.revoked, true)
+      assert.equal(revB.ownerAgentId, 'agent-b')
+      assert.deepEqual(
+        storeA.listOrgSharedIndex({ orgId: 'org-1' }).items.map(i => `${i.ownerAgentId}:${i.id}`),
+        ['agent-a:page/a-org-doc', 'agent-a:page/same-id', 'agent-a:evt/a-org-evt'],
+      )
+
+      // Owner Agent A revokes its shares -> immediately excluded from org-1, personal entries stay intact.
+      const revPage = storeA.revokeOrgShare({ orgId: 'org-1', pageId: 'page/a-org-doc' })
+      const revSame = storeA.revokeOrgShare({ orgId: 'org-1', pageId: 'page/same-id' })
+      const revEvt = storeA.revokeOrgShare({ orgId: 'org-1', eventId: 'evt/a-org-evt' })
+      assert.equal(revPage.revoked, true)
+      assert.equal(revSame.revoked, true)
+      assert.equal(revEvt.revoked, true)
+      assert.equal(storeA.listOrgSharedIndex({ orgId: 'org-1' }).count, 0)
+      assert.equal(storeB.listOrgSharedIndex({ orgId: 'org-1' }).count, 0)
+      assert.equal(storeA.getPage('page/a-org-doc')?.body, `페이지 상세 본문 ${secretPageBody}`)
+      assert.equal(storeA.getEvent('evt/a-org-evt')?.body, `사건 상세 본문 ${secretEventBody}`)
+      assert.throws(() => storeA.revokeOrgShare({ orgId: 'org-1', pageId: 'page/a-org-doc' }), err => err?.code === 'AGENT_WIKI_NOT_FOUND')
+    } finally {
+      storeA.close()
+      storeB.close()
+    }
+
+    // Reopen DB: revoked shares stay 0.
+    const reopenedB = openAgentWikiStore({ dbPath, agentId: 'agent-b' })
+    try {
+      assert.equal(reopenedB.listOrgSharedIndex({ orgId: 'org-1' }).count, 0)
+    } finally {
+      reopenedB.close()
+    }
+    assert.throws(() => reopenedB.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/same-id', approvedBy: 'x' }), err => err?.code === 'AGENT_WIKI_CLOSED')
+    assert.throws(() => reopenedB.revokeOrgShare({ orgId: 'org-1', pageId: 'page/same-id' }), err => err?.code === 'AGENT_WIKI_CLOSED')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-34 (3): forgetWikiEntry immediately cleans up org share records across orgs without affecting other agents, and superseded replacements stay private-by-default', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o34-forget-org-'))
+  try {
+    await chmod(root, 0o700)
+    const dbPath = path.join(root, 'agent-wiki.sqlite')
+    const nowAt = '2026-12-06T20:20:00.000Z'
+
+    const storeA = openAgentWikiStore({ dbPath, agentId: 'agent-a', now: () => Date.parse(nowAt) })
+    const storeB = openAgentWikiStore({ dbPath, agentId: 'agent-b', now: () => Date.parse(nowAt) })
+    try {
+      storeA.putPage({ id: 'page/shared-id', title: 'A 공유 페이지', summary: 'A 요약', body: 'A_FORGET_ORG_BODY' })
+      storeA.putPage({ id: 'page/sup-v1', title: 'A 교정 대상', summary: 'v1', body: 'V1_BODY' })
+      storeA.registerEvent({
+        eventId: 'evt/shared-id',
+        idempotencyKey: 'idem/shared-id',
+        kind: 'note',
+        title: 'A 공유 사건',
+        summary: 'A 사건 요약',
+        body: 'A_FORGET_ORG_EVENT_BODY',
+      })
+      storeB.putPage({ id: 'page/shared-id', title: 'B 동일 ID 페이지', summary: 'B 요약', body: 'B_KEEP_ORG_BODY' })
+      storeB.registerEvent({
+        eventId: 'evt/shared-id',
+        idempotencyKey: 'idem/shared-id',
+        kind: 'note',
+        title: 'B 동일 ID 사건',
+        summary: 'B 사건 요약',
+        body: 'B_KEEP_ORG_EVENT_BODY',
+      })
+
+      // Share Agent A entries to org-1 and org-2; share Agent B same-ID entries to org-1.
+      storeA.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/shared-id', approvedBy: 'owner-kim' })
+      storeA.shareWikiEntryToOrg({ orgId: 'org-2', pageId: 'page/shared-id', approvedBy: 'owner-kim' })
+      storeA.shareWikiEntryToOrg({ orgId: 'org-1', eventId: 'evt/shared-id', approvedBy: 'owner-kim' })
+      storeA.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/sup-v1', approvedBy: 'owner-kim' })
+      storeB.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/shared-id', approvedBy: 'owner-lee' })
+      storeB.shareWikiEntryToOrg({ orgId: 'org-1', eventId: 'evt/shared-id', approvedBy: 'owner-lee' })
+
+      assert.equal(storeA.listOrgSharedIndex({ orgId: 'org-1' }).count, 5)
+      assert.equal(storeA.listOrgSharedIndex({ orgId: 'org-2' }).count, 1)
+
+      // Correcting a shared page hides superseded v1 from default org index and does NOT auto-share v2.
+      storeA.correctPage('page/sup-v1', { id: 'page/sup-v2', summary: 'v2', body: 'V2_PRIVATE_BODY', reason: '교정 후 자동 공유 금지 검증' })
+      const org1AfterCorrect = storeA.listOrgSharedIndex({ orgId: 'org-1' })
+      assert.equal(org1AfterCorrect.items.some(i => i.id === 'page/sup-v1'), false)
+      assert.equal(org1AfterCorrect.items.some(i => i.id === 'page/sup-v2'), false, 'corrected replacement is private-by-default')
+      assert.throws(() => storeA.shareWikiEntryToOrg({ orgId: 'org-2', pageId: 'page/sup-v1', approvedBy: 'owner-kim' }), err => err?.code === 'AGENT_WIKI_ALREADY_SUPERSEDED')
+
+      // Archived or expired items cannot be newly shared.
+      storeA.putPage({ id: 'page/arch-1', title: '보관 페이지', body: 'ARCH_BODY', state: 'archived' })
+      storeA.putPage({ id: 'page/exp-1', title: '만료 페이지', body: 'EXP_BODY', expiresAt: '2026-12-06T20:00:00.000Z' })
+      assert.throws(() => storeA.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/arch-1', approvedBy: 'owner-kim' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+      assert.throws(() => storeA.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'page/exp-1', approvedBy: 'owner-kim' }), err => err?.code === 'AGENT_WIKI_INVALID_INPUT')
+
+      // Forget page/shared-id on Agent A -> removes A's shares in both org-1 and org-2 immediately; B's share survives.
+      const fgPage = storeA.forgetWikiEntry({ pageId: 'page/shared-id' })
+      assert.equal(fgPage.forgotten, true)
+      assert.equal(fgPage.cleanup.removedOrgShares, 2)
+      assert.equal(storeA.listOrgSharedIndex({ orgId: 'org-2' }).count, 0)
+      assert.equal(storeB.listOrgSharedIndex({ orgId: 'org-1' }).items.some(i => i.ownerAgentId === 'agent-a' && i.id === 'page/shared-id'), false)
+      assert.equal(storeB.listOrgSharedIndex({ orgId: 'org-1' }).items.some(i => i.ownerAgentId === 'agent-b' && i.id === 'page/shared-id'), true)
+
+      // Forget evt/shared-id on Agent A -> removes A's event share; B's event share survives.
+      const fgEvt = storeA.forgetWikiEntry({ eventId: 'evt/shared-id' })
+      assert.equal(fgEvt.forgotten, true)
+      assert.equal(fgEvt.cleanup.removedOrgShares, 1)
+      assert.equal(storeB.listOrgSharedIndex({ orgId: 'org-1' }).items.some(i => i.ownerAgentId === 'agent-a' && i.id === 'evt/shared-id'), false)
+      assert.equal(storeB.listOrgSharedIndex({ orgId: 'org-1' }).items.some(i => i.ownerAgentId === 'agent-b' && i.id === 'evt/shared-id'), true)
+
+      // Recreating page/shared-id on Agent A MUST NOT inherit the deleted share record (remains private-by-default).
+      storeA.putPage({ id: 'page/shared-id', title: 'A 재생성 페이지', summary: '재생성', body: 'RECREATED_PRIVATE_BODY' })
+      assert.equal(storeA.listOrgSharedIndex({ orgId: 'org-1' }).items.some(i => i.ownerAgentId === 'agent-a' && i.id === 'page/shared-id'), false)
+      assert.equal(storeA.listOrgSharedIndex({ orgId: 'org-2' }).count, 0)
+    } finally {
+      storeA.close()
+      storeB.close()
+    }
+
+    // Reopen DB: forgotten shares remain absent and Agent B's shares persist intact.
+    const reopenedA = openAgentWikiStore({ dbPath, agentId: 'agent-a' })
+    const reopenedB = openAgentWikiStore({ dbPath, agentId: 'agent-b' })
+    try {
+      assert.equal(reopenedA.listOrgSharedIndex({ orgId: 'org-2' }).count, 0)
+      assert.deepEqual(
+        reopenedB.listOrgSharedIndex({ orgId: 'org-1' }).items.map(i => `${i.ownerAgentId}:${i.itemType}:${i.id}`),
+        ['agent-b:page:page/shared-id', 'agent-b:event:evt/shared-id'],
+      )
+    } finally {
+      reopenedA.close()
+      reopenedB.close()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('y-O-34 (4) pinned git show byte-identity: base commit bdc8257b lacks W5 org-share APIs, W4 DB upgrades additively, and existing DM paths match bdc8257b byte-for-byte', async t => {
+  const BASE_COMMIT_B = 'bdc8257b761fb579c5fbf3cf9776b0afe986c766'
+  const HELPER_DIR = path.dirname(fileURLToPath(import.meta.url))
+  const REPO_ROOT = path.resolve(HELPER_DIR, '..', '..', '..')
+
+  const show = (commit, rel) => {
+    assert.match(commit, /^[0-9a-f]{40}$/)
+    try {
+      return {
+        ok: true,
+        out: execGitSyncCached(['show', `${commit}:apps/firefox-ui-demo/${rel}`], {
+          cwd: REPO_ROOT,
+          encoding: 'utf8',
+          maxBuffer: 1 << 28,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }),
+      }
+    } catch (err) {
+      if (err?.code === 'EGUARD') return { ok: false, reason: 'git blocked by guard.mjs (EGUARD)' }
+      return { ok: false, reason: `commit ${commit} unavailable (${err?.code ?? 'git_error'})` }
+    }
+  }
+
+  const baseBSrc = show(BASE_COMMIT_B, 'helper/egdesk-wiki-adapter.mjs')
+  if (!baseBSrc.ok) return t.skip(baseBSrc.reason)
+  const curSrc = await readFile(path.join(HELPER_DIR, 'egdesk-wiki-adapter.mjs'), 'utf8')
+
+  // Production DM/adapter prefix before the isolated W0..W5 section is byte-for-byte identical to base commit bdc8257b.
+  const markerBase = baseBSrc.out.indexOf('// ---- W0')
+  const markerCur = curSrc.indexOf('// ---- W0')
+  assert.ok(markerBase > 0 && markerCur > 0)
+  assert.equal(curSrc.slice(0, markerCur), baseBSrc.out.slice(0, markerBase), 'production DM adapter/writes code matches base commit bdc8257b byte-for-byte')
+
+  const workDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-o34-dm-pin-'))
+  try {
+    await chmod(workDir, 0o700)
+    const rewriteImports = src => src.replace(/from\s+['"]\.\/([^'"]+)['"]/g, (_, rel) => `from '${pathToFileURL(path.join(HELPER_DIR, rel)).href}'`)
+    const baseFile = path.join(workDir, 'base-b-adapter.mjs')
+    await writeFile(baseFile, rewriteImports(baseBSrc.out), 'utf8')
+    const baseB = await import(pathToFileURL(baseFile).href)
+
+    // Pre-change check (Red): base commit bdc8257b lacks W5 org-share APIs; existing W4 DB upgrades additively.
+    const w4DbPath = path.join(workDir, 'w4-upgrade.sqlite')
+    const baseStore = baseB.openAgentWikiStore({ dbPath: w4DbPath, agentId: 'agent-a' })
+    try {
+      assert.equal(baseStore.shareWikiEntryToOrg, undefined, 'base commit bdc8257b lacks W5 shareWikiEntryToOrg')
+      assert.equal(baseStore.revokeOrgShare, undefined, 'base commit bdc8257b lacks W5 revokeOrgShare')
+      assert.equal(baseStore.listOrgSharedIndex, undefined, 'base commit bdc8257b lacks W5 listOrgSharedIndex')
+      baseStore.putPage({
+        id: 'w4/kept-page',
+        title: 'W4 보존 페이지',
+        summary: 'W4 요약',
+        body: 'W4_LEGACY_PAGE_BODY',
+        boardId: 'board-1',
+        sourceRef: 'board:board-1/p1',
+      })
+      baseStore.registerEvent({
+        eventId: 'w4/kept-event',
+        idempotencyKey: 'idem/w4-kept',
+        title: 'W4 보존 사건',
+        summary: 'W4 사건 요약',
+        body: 'W4_LEGACY_EVENT_BODY',
+        boardId: 'board-1',
+        sourceRef: 'file:legacy/w4.md',
+      })
+    } finally {
+      baseStore.close()
+    }
+
+    const upgraded = openAgentWikiStore({ dbPath: w4DbPath, agentId: 'agent-a' })
+    try {
+      assert.equal(typeof upgraded.shareWikiEntryToOrg, 'function')
+      assert.equal(typeof upgraded.revokeOrgShare, 'function')
+      assert.equal(typeof upgraded.listOrgSharedIndex, 'function')
+      assert.equal(upgraded.listOrgSharedIndex({ orgId: 'org-1' }).count, 0, 'upgraded W4 entries stay private-by-default')
+      upgraded.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'w4/kept-page', approvedBy: 'owner-kim' })
+      assert.equal(upgraded.listOrgSharedIndex({ orgId: 'org-1' }).count, 1)
+      assert.equal(upgraded.listOrgSharedIndex({ orgId: 'org-2' }).count, 0)
+      upgraded.revokeOrgShare({ orgId: 'org-1', pageId: 'w4/kept-page' })
+      assert.equal(upgraded.listOrgSharedIndex({ orgId: 'org-1' }).count, 0)
+      assert.equal(upgraded.getPage('w4/kept-page')?.body, 'W4_LEGACY_PAGE_BODY')
+      assert.equal(upgraded.getEvent('w4/kept-event')?.body, 'W4_LEGACY_EVENT_BODY')
+    } finally {
+      upgraded.close()
+    }
+
+    const runDmLifecycle = async (tag, mod, withIsolatedW5 = false) => {
+      const dataDir = path.join(workDir, `data-${tag}`)
+      const writes = mod.openWikiWrites({ dataDir, log: quiet, now: () => 1764000000000 })
+      const adapter = mod.createWikiAdapter({ writes })
+      const ctx1 = { clientThreadId: 'thread-dm-1' }
+      const speech1 = async () => [{
+        localMessageId: 'm10',
+        role: 'user',
+        quote: '거래처 단가 변경 이야기를 들었어.',
+        spokenAt: '2026-11-24T05:30:00.000Z',
+        sequence: 10,
+        hash: 'a'.repeat(64),
+        interpretations: [],
+      }]
+      const w1 = await adapter.snapshot({ context: ctx1, graph: GRAPH, speechRecords: speech1, speechGuard: () => true })
+      const scope1 = adapter.scopeFor(ctx1)
+      const r1 = adapter.writerFor(w1, { enabled: true, canWrite: () => true }).apply(
+        { op: 'new_page', time: { slice: 'past' }, status: 'done', provenance: { kind: 'agent_note' }, links: [], spokenAt: '2026-11-24T05:31:00.000Z' },
+        { message: '표를 읽어 12행을 가져왔다.', scope: scope1, operationId: 'browser-task:dm-1' },
+      )
+      if (withIsolatedW5) {
+        const iso = mod.openAgentWikiStore({ dbPath: path.join(dataDir, 'agent-wiki.sqlite'), agentId: 'agent-a' })
+        try {
+          iso.putPage({ id: 'iso/v1', title: '격리 페이지', summary: '격리 요약', body: '격리 본문', boardId: 'board-1', sourceRef: 'board:board-1/iso' })
+          iso.shareWikiEntryToOrg({ orgId: 'org-1', pageId: 'iso/v1', approvedBy: 'owner-kim' })
+          iso.listOrgSharedIndex({ orgId: 'org-1' })
+          iso.revokeOrgShare({ orgId: 'org-1', pageId: 'iso/v1' })
+        } finally {
+          iso.close()
+        }
+      }
+      const writesFile = path.join(dataDir, 'egdesk-wiki-writes.json')
+      const fileBytes = await readFile(writesFile, 'utf8')
+      const finalWiki = await adapter.snapshot({ context: ctx1, graph: GRAPH, speechRecords: speech1, speechGuard: () => true })
+      const serializedPages = [...finalWiki.pages.values()].map(p => ({ ...p, mayRead: Boolean(p.mayRead), links: finalWiki.links(p.id) }))
+      return { fileBytes, summaryJson: JSON.stringify({ r1, reads: writes.read(), adapter: finalWiki.adapter, serializedPages }) }
+    }
+
+    const resBase = await runDmLifecycle('base-b', baseB, false)
+    const resCur = await runDmLifecycle('cur', { openWikiWrites, createWikiAdapter, openAgentWikiStore }, true)
+    assert.equal(resCur.fileBytes, resBase.fileBytes, 'egdesk-wiki-writes.json matches base commit bdc8257b byte-for-byte')
+    assert.equal(resCur.summaryJson, resBase.summaryJson, 'DM snapshot matches base commit bdc8257b byte-for-byte')
+  } finally {
+    await rm(workDir, { recursive: true, force: true })
+  }
+})
