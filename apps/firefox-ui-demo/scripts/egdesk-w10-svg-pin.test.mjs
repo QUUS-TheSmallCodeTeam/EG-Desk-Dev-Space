@@ -1,9 +1,10 @@
-// Off-path pin: git show based (fixed 40-char SHAs, no HEAD / branch names, EGUARD-safe).
+// Off-path pin: fixed Git blob comparison (fixed 40-char SHAs, no HEAD / branch names, EGUARD-safe).
 // Compares BASE_COMMIT (9bccfb4f) vs pinned IMPL_COMMIT (075eeaea):
 // the W10 SVG arrow namespace fix sits exclusively inside the default-off EGDESK_CANVAS_ANSWER_BRIEFING
 // CSS block; every byte outside that block (and all JS/bridge/helper files) is byte-identical to BASE_COMMIT.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readPinnedBlobs } from './egdesk-pinned-blobs.support.mjs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +19,7 @@ function safeGit(args) {
   try {
     return {
       ok: true,
-      out: execFileSync('git', args, { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }),
+      out: execFileSync('git', args, { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }),
     };
   } catch (err) {
     if (err?.code === 'EGUARD') return { ok: false, reason: 'git blocked by gate-d guard.mjs (EGUARD)' };
@@ -26,10 +27,14 @@ function safeGit(args) {
   }
 }
 
-function showText(commit, rel) {
-  assert.match(commit, /^[0-9a-f]{40}$/, `commit must be a 40-char SHA, got ${commit}`);
-  const res = safeGit(['show', `${commit}:${APP}${rel}`]);
-  return res.ok ? { ok: true, out: res.out.replace(/\r\n/g, '\n') } : res;
+function readPair(paths, t) {
+  try {
+    return readPinnedBlobs(REPO_ROOT, [BASE_COMMIT, IMPL_COMMIT], paths.map(rel => APP + rel));
+  } catch (err) {
+    if (err?.code !== 'EGUARD') throw err;
+    t.skip('git blocked by gate-d guard.mjs (EGUARD)');
+    return null;
+  }
 }
 
 function stripW10CssBlock(src) {
@@ -45,29 +50,29 @@ test('W10 SVG namespace fix touches only the CSS file and W10 briefing test (no 
     APP + 'scripts/egdesk-' + 'canvas-answer-briefing.test.mjs',
   ].sort());
 
-  for (const untouched of [
+  const paths = [
     'overlay/JS/eg-desk-surface.uc.js',
     'overlay/resources/EGDeskBriefingFlow.sys.mjs',
     'helper/codex-bridge-server.mjs',
     'helper/egdesk-real-engine-check.mjs',
-  ]) {
-    const b = showText(BASE_COMMIT, untouched);
-    const c = showText(IMPL_COMMIT, untouched);
-    assert.ok(b.ok && c.ok);
-    assert.equal(c.out, b.out, `${untouched} is byte-identical to BASE_COMMIT`);
+  ];
+  const blobs = readPair(paths, t);
+  if (!blobs) return;
+  for (const untouched of paths) {
+    assert.equal(blobs.get(IMPL_COMMIT + ':' + APP + untouched), blobs.get(BASE_COMMIT + ':' + APP + untouched), `${untouched} is byte-identical to BASE_COMMIT`);
   }
 });
 
 test('CSS outside W10 flag block is byte-identical to BASE_COMMIT and exact inverse restores BASE_COMMIT byte-for-byte', (t) => {
-  const baseCss = showText(BASE_COMMIT, CSS_REL);
-  if (!baseCss.ok) return t.skip(baseCss.reason);
-  const implCss = showText(IMPL_COMMIT, CSS_REL);
-  if (!implCss.ok) return t.skip(implCss.reason);
+  const blobs = readPair([CSS_REL], t);
+  if (!blobs) return;
+  const baseCss = blobs.get(BASE_COMMIT + ':' + APP + CSS_REL);
+  const implCss = blobs.get(IMPL_COMMIT + ':' + APP + CSS_REL);
 
-  assert.equal(stripW10CssBlock(implCss.out), stripW10CssBlock(baseCss.out), 'CSS outside EGDESK_CANVAS_ANSWER_BRIEFING block matches BASE_COMMIT byte-for-byte');
+  assert.equal(stripW10CssBlock(implCss), stripW10CssBlock(baseCss), 'CSS outside EGDESK_CANVAS_ANSWER_BRIEFING block matches BASE_COMMIT byte-for-byte');
 
   const fixedLine = ':root.egd-canvas-answer-briefing *|*.egd-briefing-ann-arrow {';
   const baseLine = ':root.egd-canvas-answer-briefing .egd-briefing-ann-arrow {';
-  assert.equal(implCss.out.split(fixedLine).length - 1, 1, 'fixed SVG selector appears exactly once');
-  assert.equal(implCss.out.replace(fixedLine, () => baseLine), baseCss.out, 'reverting single selector line restores BASE_COMMIT byte-for-byte');
+  assert.equal(implCss.split(fixedLine).length - 1, 1, 'fixed SVG selector appears exactly once');
+  assert.equal(implCss.replace(fixedLine, () => baseLine), baseCss, 'reverting single selector line restores BASE_COMMIT byte-for-byte');
 });

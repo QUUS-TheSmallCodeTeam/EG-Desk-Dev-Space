@@ -2,11 +2,12 @@
 // All fixes live strictly behind existing default-off flags (zero new flags, zero display copy edits,
 // zero overlap with F-01..F-05 or F-08).
 // Off-path identity compares fixed BASE_COMMIT (a46276211db7e439fac8c1915a900fe3d76ac14f)
-// vs pinned CANDIDATE_COMMIT via `git show` (never HEAD or branch names; EGUARD-safe for guard.mjs).
+// vs pinned CANDIDATE_COMMIT via immutable Git blobs (never HEAD or branch names; EGUARD-safe for guard.mjs).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { readPinnedBlobs } from './egdesk-pinned-blobs.support.mjs';
 import { execFileSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
@@ -43,16 +44,6 @@ function extractBetween(src, startMarker, endMarker) {
 function isGuardError(err) {
   const msg = String(err?.message || err?.stderr || err || '');
   return err?.code === 'EGUARD' || msg.includes('EGUARD');
-}
-
-function gitShow(ref, rel) {
-  assert.match(ref, /^[0-9a-f]{40}$/, `ref must be a fixed 40-char commit hash, got ${ref}`);
-  return execFileSync('git', ['show', `${ref}:apps/firefox-ui-demo/${rel}`], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-    maxBuffer: 1 << 28,
-    stdio: ['ignore', 'pipe', 'ignore'],
-  }).replace(/\r\n/g, '\n');
 }
 
 function createMiniDom() {
@@ -628,13 +619,22 @@ test('Rules check: V9 hook scope clean, onCodexChange first line intact, no new 
 
 test('Off-path byte-identity via git show (a4627621 vs pinned implementation commit, EGUARD-safe)', async (t) => {
   if (/^0+$/.test(CANDIDATE_COMMIT)) return t.skip('CANDIDATE_COMMIT is pinned in Stage 2 commit');
+  const untouched = [
+    'overlay/CSS/eg-desk-surface.uc.css',
+    'overlay/resources/EGDeskSurfaceState.sys.mjs',
+    'helper/egdesk-real-engine-check.mjs',
+    'helper/codex-bridge-server.mjs',
+  ];
+  const app = 'apps/firefox-ui-demo/';
+  let blobs;
   try {
-    gitShow(BASE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
-    gitShow(CANDIDATE_COMMIT, 'overlay/JS/eg-desk-surface.uc.js');
+    blobs = readPinnedBlobs(REPO_ROOT, [BASE_COMMIT, CANDIDATE_COMMIT],
+      ['overlay/JS/eg-desk-surface.uc.js', ...untouched].map(rel => app + rel));
   } catch (err) {
     if (isGuardError(err)) return t.skip('git blocked by guard.mjs EGUARD');
-    return t.skip(`pinned commits ${BASE_COMMIT} / ${CANDIDATE_COMMIT} unavailable`);
+    throw err;
   }
+  const gitShow = (ref, rel) => blobs.get(ref + ':' + app + rel);
 
   let changed;
   try {
@@ -652,12 +652,7 @@ test('Off-path byte-identity via git show (a4627621 vs pinned implementation com
   assert.deepEqual(prodChanged, ['apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js']);
 
   // 2. Unchanged files touched by other cross-flag items remain byte-identical to B
-  for (const rel of [
-    'overlay/CSS/eg-desk-surface.uc.css',
-    'overlay/resources/EGDeskSurfaceState.sys.mjs',
-    'helper/egdesk-real-engine-check.mjs',
-    'helper/codex-bridge-server.mjs',
-  ]) {
+  for (const rel of untouched) {
     assert.equal(gitShow(CANDIDATE_COMMIT, rel), gitShow(BASE_COMMIT, rel), `${rel} byte-identical to B`);
   }
 
