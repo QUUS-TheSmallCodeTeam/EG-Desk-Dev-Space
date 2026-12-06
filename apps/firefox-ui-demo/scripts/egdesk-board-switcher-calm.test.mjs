@@ -7,13 +7,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { execGitSyncCached } from './egdesk-git-show-cache.support.mjs';
 import { fileURLToPath } from 'node:url';
 import { compileFunction } from 'node:vm';
 import { contrastRatio, parseColor, readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs';
+import { geckoSkipReason, launchHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(HERE, '..');
@@ -783,70 +784,45 @@ test('the candidate is the pinned implementation commit', needsGit, () => {
 });
 
 // Native focus traversal, hit testing and the CSS cascade need a layout engine, not FakeNode.
-// Chrome speaks only over an inherited pipe, with a disposable profile and no application server.
+// Headless Firefox (Gecko) speaks over a dynamic Marionette port with a disposable profile and no application server.
 test('isolated browser: native Tab and arrows, pointer reveal, full label, solid surface and zero off mutations', needsGit, async t => {
-  const binary = [process.env.CHROME_BIN, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/usr/bin/chromium', '/usr/bin/google-chrome'].find(p => p && fs.existsSync(p));
-  if (!binary) return t.skip('Chrome unavailable for the native layout check');
-  const profile = fs.mkdtempSync(path.join((await import('node:os')).tmpdir(), 'w16-layout-'));
-  const proc = spawn(binary, ['--headless', '--remote-debugging-pipe', '--disable-background-networking', '--disable-sync',
-    '--disable-extensions', '--no-first-run', '--no-default-browser-check', '--disable-component-update',
-    '--host-resolver-rules=MAP * ~NOTFOUND', '--disk-cache-size=1', `--user-data-dir=${profile}`, 'about:blank'],
-    { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
-  const pending = new Map(); let seq = 0, buffer = '';
-  const closed = new Promise(resolve => proc.once('close', resolve));
-  t.after(async () => { proc.kill(); await closed; fs.rmSync(profile, { recursive: true, force: true, maxRetries: 4 }); });
-  proc.once('exit', () => { for (const p of pending.values()) p.reject(Error('layout engine exited')); });
-  proc.stdio[4].setEncoding('utf8');
-  proc.stdio[4].on('data', chunk => {
-    buffer += chunk; let end;
-    while ((end = buffer.indexOf('\0')) !== -1) {
-      const packet = JSON.parse(buffer.slice(0, end)); buffer = buffer.slice(end + 1);
-      const p = pending.get(packet.id); if (!p) continue;
-      pending.delete(packet.id); if (packet.error) p.reject(Error(packet.error.message)); else p.resolve(packet.result);
-    }
-  });
-  const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
-    const id = ++seq; pending.set(id, { resolve, reject });
-    proc.stdio[3].write(JSON.stringify({ method, params, sessionId, id }) + '\0');
-  });
-  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-  const call = (method, params) => send(method, params, sessionId);
-  const run = async expression => {
-    const { result, exceptionDetails } = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-    assert.equal(exceptionDetails?.exception?.description ?? exceptionDetails?.text, undefined);
-    return result.value;
-  };
-  const key = async (name, code) => {
-    for (const type of ['keyDown', 'keyUp']) await call('Input.dispatchKeyEvent', { type, key: name, code: name, windowsVirtualKeyCode: code, ...(name === 'Enter' && type === 'keyDown' ? { text: '\r' } : {}) });
-  };
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'w16-layout-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+  const run = expression => gecko.eval(expression);
+  const key = async name => gecko.pressKey(name);
   const snippet = src => ['agendaSwitcherEmptyState', 'renderAgendaSwitcherPanel'].map(n => extractFn(src, n)).join('\n') + '\n' + (extractBlock(src) || '');
-  await run(`const ENTRIES=${JSON.stringify(ENTRIES)}, TRASHED=${JSON.stringify(TRASHED)};
-    const assert={ok(x){if(!x) throw Error('missing fixture function')}};
-    const compileFunction=(body,params)=>new Function(...params,body);
+  await gecko.exec(`var ENTRIES=${JSON.stringify(ENTRIES)}, TRASHED=${JSON.stringify(TRASHED)};
+    var assert={ok(x){if(!x) throw Error('missing fixture function')}};
+    var compileFunction=(body,params)=>new Function(...params,body);
     ${extractBlock} ${extractFn} ${makeHarness}
-    const build=(src,cap)=>makeHarness(src,{doc:document,windowStub:window,cap});
-    const css=document.createElement('style'); css.textContent=${JSON.stringify(CAND_CSS)}; document.head.append(css);
-    const base=build(${JSON.stringify(snippet(BASE_JS))},false); base.open(); const baseline=base.panel.outerHTML; base.panel.remove();
-    const h=build(${JSON.stringify(snippet(CAND_JS))},false); h.open();
-    const panel=h.panel, q=s=>panel.querySelector(s), root=document.documentElement;
-    const mo=new MutationObserver(()=>{}); mo.observe(root,{attributes:true,childList:true,subtree:true,characterData:true});
-    h.field({capabilities:{}});h.sync();h.decorate(panel); const changes=mo.takeRecords().length; mo.disconnect();`);
+    var build=(src,cap)=>makeHarness(src,{doc:document,windowStub:window,cap});
+    var css=document.createElement('style'); css.textContent=${JSON.stringify(CAND_CSS)}; document.head.append(css);
+    var base=build(${JSON.stringify(snippet(BASE_JS))},false); base.open(); var baseline=base.panel.outerHTML; base.panel.remove();
+    var h=build(${JSON.stringify(snippet(CAND_JS))},false); h.open();
+    var panel=h.panel, q=s=>panel.querySelector(s), root=document.documentElement;
+    var mo=new MutationObserver(()=>{}); mo.observe(root,{attributes:true,childList:true,subtree:true,characterData:true});
+    h.field({capabilities:{}});h.sync();h.decorate(panel); var changes=mo.takeRecords().length; mo.disconnect();`);
   assert.deepEqual(await run('[baseline===panel.outerHTML,changes]'), [true, 0]);
-  await run(`root.classList.add('egd-design-virtual','egd-ambient-desk-chrome');root.dataset.egdAmbientChrome='on';root.dataset.egdMotion='reduce';
+  await gecko.exec(`root.classList.add('egd-design-virtual','egd-ambient-desk-chrome');root.dataset.egdAmbientChrome='on';root.dataset.egdMotion='reduce';
     h.field({capabilities:{boardSwitcherCalm:true}});
-    const row=q('.egd-agenda-switch-row'), acts=row.querySelector('.egd-agenda-switch-row-actions');
-    const ctl='button:not([tabindex="-1"]), input, [tabindex="0"]', all=()=>Array.from(panel.querySelectorAll(ctl));
-    const cssOf=n=>getComputedStyle(n), focused=()=>all().indexOf(document.activeElement);
-    const show=n=>{for(let p=n;p&&p!==panel;p=p.parentElement)if(cssOf(p).opacity==='0')return false;return n.getClientRects().length>0};`);
+    var row=q('.egd-agenda-switch-row'), acts=row.querySelector('.egd-agenda-switch-row-actions');
+    var ctl='button:not([tabindex="-1"]), input, [tabindex="0"]', all=()=>Array.from(panel.querySelectorAll(ctl));
+    var cssOf=n=>getComputedStyle(n), focused=()=>all().indexOf(document.activeElement);
+    var show=n=>{for(let p=n;p&&p!==panel;p=p.parentElement)if(cssOf(p).opacity==='0')return false;return n.getClientRects().length>0};`);
   assert.equal(await run('all().filter(show).length'), ENTRIES.length + 3);
   assert.match(await run('cssOf(panel).backgroundColor'), /^rgb\(\d+, \d+, \d+\)$/);
   assert.deepEqual(await run('[cssOf(acts).opacity,cssOf(acts).transitionDuration,cssOf(panel).backdropFilter]'), ['0', '0s', 'none']);
   for (const system of ['light', 'dark']) {
-    await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: system }] });
+    await gecko.setEmulatedMedia([{ name: 'prefers-color-scheme', value: system }]);
     for (const setting of [null, 'light', 'dark']) {
-      await run(setting ? 'root.dataset.egdTheme=' + JSON.stringify(setting) : 'delete root.dataset.egdTheme');
+      await gecko.exec(setting ? 'root.dataset.egdTheme=' + JSON.stringify(setting) : 'delete root.dataset.egdTheme');
       const [ink, surface] = await run('[cssOf(panel).color, cssOf(panel).backgroundColor]');
       const expected = (setting || system) === 'dark' ? 'dark' : 'light';
       const tokens = await run("['--egd-on-surface','--egd-surface-elevated'].map(key=>cssOf(root).getPropertyValue(key).trim())");
@@ -855,21 +831,21 @@ test('isolated browser: native Tab and arrows, pointer reveal, full label, solid
       assert.ok(contrastRatio(parseColor(ink), parseColor(surface)) >= 4.5, expected + ' rendered contrast');
     }
   }
-  await run('delete root.dataset.egdTheme');
-  await call('Emulation.setEmulatedMedia', { features: [] });
+  await gecko.exec('delete root.dataset.egdTheme');
+  await gecko.setEmulatedMedia([]);
   const [x,y] = await run('(()=>{const r=row.getBoundingClientRect();return [r.left+5,r.top+r.height/2]})()');
-  await call('Input.dispatchMouseEvent', { type:'mouseMoved', x, y });
+  await gecko.mouseMove(x, y);
   assert.equal(await run('cssOf(acts).opacity'), '1');
-  await call('Input.dispatchMouseEvent', { type:'mouseMoved', x:0, y:0 });
+  await gecko.mouseMove(0, 0);
   assert.equal(await run('h.focusOpened(panel,{detail:0});document.activeElement===q(".egd-agenda-switch-search-input")'), true);
-  await run('all()[0].focus()'); await key('Tab', 9); assert.equal(await run('focused()'), 1);
-  await key('Enter', 13); assert.equal(await run('!!q("#egd-switcher-calm-drawer")'), true);
+  await gecko.exec('all()[0].focus()'); await key('Tab'); assert.equal(await run('focused()'), 1);
+  await key('Enter'); assert.equal(await run('!!q("#egd-switcher-calm-drawer")'), true);
   const total = await run('all().length');
-  for (let i=2;i<total;i++) { await key('Tab',9); assert.equal(await run('focused()'), i, `Tab to control ${i}`); }
+  for (let i=2;i<total;i++) { await key('Tab'); assert.equal(await run('focused()'), i, `Tab to control ${i}`); }
   assert.equal(await run(`q('[data-testid="desk-fast-arrange"]').scrollWidth <= q('[data-testid="desk-fast-arrange"]').clientWidth`), true);
-  await run('all()[0].focus()');
-  for (let i=1;i<=total;i++) { await key('ArrowDown',40); assert.equal(await run('focused()'), i%total, `Arrow to control ${i}`); }
-  await run('const newRow=q(".egd-agenda-switch-row"), openBtn=newRow.querySelector(".egd-switcher-calm-row-open");openBtn.focus()'); assert.deepEqual(await run('[cssOf(newRow.querySelector(".egd-agenda-switch-row-actions")).opacity,cssOf(openBtn).outlineStyle]'),['1','solid']);
-  await key('ArrowRight',39); assert.equal(await run('document.activeElement.dataset.action'), 'rename');
-  await key('ArrowLeft',37); assert.equal(await run('document.activeElement===openBtn'), true);
+  await gecko.exec('all()[0].focus()');
+  for (let i=1;i<=total;i++) { await key('ArrowDown'); assert.equal(await run('focused()'), i%total, `Arrow to control ${i}`); }
+  await gecko.exec('var newRow=q(".egd-agenda-switch-row"), openBtn=newRow.querySelector(".egd-switcher-calm-row-open");openBtn.focus()'); assert.deepEqual(await run('[cssOf(newRow.querySelector(".egd-agenda-switch-row-actions")).opacity,cssOf(openBtn).outlineStyle]'),['1','solid']);
+  await key('ArrowRight'); assert.equal(await run('document.activeElement.dataset.action'), 'rename');
+  await key('ArrowLeft'); assert.equal(await run('document.activeElement===openBtn'), true);
 });

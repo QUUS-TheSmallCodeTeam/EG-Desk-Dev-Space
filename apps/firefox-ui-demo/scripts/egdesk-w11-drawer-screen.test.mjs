@@ -1,10 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { geckoSkipReason, withHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
 
 const app = new URL('../', import.meta.url);
 const source = readFileSync(new URL('overlay/JS/eg-desk-surface.uc.js', app), 'utf8');
@@ -46,7 +45,7 @@ function probe() {
   escape();
   return { size: [innerWidth, innerHeight], samples, focused, yielded, closed: !drawer.isConnected, restored: document.activeElement === trigger };
 }
-function measure() {
+async function measure() {
   const temp = mkdtempSync(join(tmpdir(), 'drawer-'));
   try {
     const resource = name => JSON.stringify(new URL(`overlay/resources/${name}.sys.mjs`, app).href);
@@ -60,15 +59,17 @@ function measure() {
     writeFileSync(join(temp, 'frame.html'), `<!doctype html><html class="egd-design-virtual"><link rel="stylesheet" href="${new URL('overlay/CSS/eg-desk-surface.uc.css', app).href}"><body><div id="egd-desk-rail"><div class="egd-rail-right"></div></div><div id="egd-canvas-layer"></div><section role="dialog"></section><div hidden><section role="dialog" aria-modal="true"></section></div><script type="module" src="probe.mjs"></script>`);
     const html = join(temp, 'main.html');
     writeFileSync(html, `<!doctype html><iframe width="1280" height="720" src="frame.html"></iframe><iframe width="1024" height="640" src="frame.html"></iframe><output></output><script>onload = () => document.querySelector('output').textContent = JSON.stringify(Array.from(frames, w => w.measured))</script>`);
-    const chrome = process.env.CHROME_BIN || (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'chromium');
-    const dom = execFileSync(chrome, ['--headless', '--disable-gpu', '--disable-background-networking', '--disable-component-update', '--disable-extensions', '--no-first-run', '--no-default-browser-check', '--allow-file-access-from-files', `--user-data-dir=${join(temp, 'profile')}`, '--dump-dom', pathToFileURL(html).href], { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] });
-    return JSON.parse(dom.match(/<output>(.*?)<\/output>/s)[1]);
+    const output = await withHeadlessGecko(
+      session => session.loadFileOutput(html, { width: 1400, height: 900 }),
+      { prefix: 'drawer-gecko-' },
+    );
+    return JSON.parse(output);
   } finally { rmSync(temp, { recursive: true, force: true }); }
 }
-const rows = (() => {
-  try { return measure(); } catch (err) {
-    if (err.code !== 'EGUARD' || !err.message.startsWith('GUARD_BLOCKED child_process.execFileSync(')) throw err;
-    return null;
+const rows = await (async () => {
+  try { return await measure(); } catch (err) {
+    if (geckoSkipReason(err)) return null;
+    throw err;
   }
 })();
 const needsRenderer = { skip: rows === null && 'gate guard blocks the renderer' };
