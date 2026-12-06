@@ -13209,7 +13209,8 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   background: color-mix(in srgb, var(--egd-danger) 8%, transparent);
 }
 .egd-ontology-loop-used-link:focus-visible,
-.egd-ontology-loop-talk-btn:focus-visible {
+.egd-ontology-loop-talk-btn:focus-visible,
+.egd-ontology-loop-forbid-btn:focus-visible {
   outline: var(--egd-focus-outline);
   outline-offset: var(--egd-focus-outline-offset);
 }
@@ -14735,6 +14736,10 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 }
 :root.egd-progressive-disclosure[data-egd-pd="on"] #egd-dock-menu .egd-pd-escape-toggle:is(:hover, :focus-visible, [aria-checked="true"]) {
   color: var(--egd-pd-escape-ink-active);
+}
+:root.egd-progressive-disclosure[data-egd-pd="on"] #egd-dock-menu .egd-pd-escape-toggle:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-inset);
 }
 :root.egd-progressive-disclosure[data-egd-pd="on"] #egd-dock-menu .egd-pd-escape-toggle .egd-dock-menu-detail {
   color: var(--egd-pd-escape-detail);
