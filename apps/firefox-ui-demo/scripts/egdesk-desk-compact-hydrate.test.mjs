@@ -17,8 +17,8 @@ import { scopeProblems } from './egdesk-v9-hook-scope.support.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(HERE, '..');
 const REPO_ROOT = path.resolve(APP_ROOT, '../..');
-const BASE_COMMIT = '6e1d08c1567e2eab6f348827f0d94e20166aa81a';
-const STAGE1_COMMIT = '2d1f132b0ad6956058675b406e4f6b2e0e0ff3e8';
+const BASE_COMMIT = 'd3b03d8511477b57ea7c59d66ea11ee08c9ec693';
+const STAGE1_COMMIT = '9048917f2b35ddaa2a9b1776165f5174800bcee7';
 
 const SURFACE_REL = 'overlay/JS/eg-desk-surface.uc.js';
 const RECOVERY_REL = 'overlay/resources/EGDeskRecoveryState.sys.mjs';
@@ -866,11 +866,11 @@ test('Section 5.1 (4): restoreGeneration, generation, reloadAfterImport, and res
   assert.equal(hFail.mounted.length, 0);
 });
 
-test('Pinned BASE_COMMIT (6e1d08c1) byte-identity and behavioral equivalence on uncompacted data via git show (no HEAD or branch refs)', gitOnly(async t => {
+test('Pinned BASE_COMMIT (d3b03d85) byte-identity and behavioral equivalence on uncompacted data via git show (no HEAD or branch refs)', gitOnly(async t => {
   assert.equal(execFileSync('git', ['rev-parse', `${BASE_COMMIT}^{commit}`], { cwd: REPO_ROOT, encoding: 'utf8' }).trim(), BASE_COMMIT);
 
   // Extract BASE_COMMIT recovery module closure into a temp dir via git show
-  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-base-6e1d08c1-'));
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-base-d3b03d85-'));
   t.after(() => fs.rmSync(tmpBase, { recursive: true, force: true }));
   extractResourceTree(BASE_COMMIT, RECOVERY_REL, tmpBase);
   const baseRecovery = await import(pathToFileURL(path.join(tmpBase, 'EGDeskRecoveryState.sys.mjs')).href);
