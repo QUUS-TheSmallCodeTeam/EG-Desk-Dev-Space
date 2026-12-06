@@ -65,20 +65,24 @@ async function newWorld(t, { count, out } = {}) {
         w.turns.push({ params, packet, fields, text })
         const timing = { threadId: params.threadId, turnId: id }
         if (w.hooks.manualAnswer) { w.fixtureRun = timing; return { turn: { id, status: 'inProgress', items: [] } } }
-        setTimeout(async () => {
-          await w.hooks.beforeMockFinal?.()
-          const n = (m, p) => chat.handleNotification({ method: m, params: p })
-          await n('item/started', { ...timing, item: { id: `w${id}`, type: 'agentMessage', phase: 'commentary', text: '' } })
-          await n('item/completed', { ...timing, item: { id: `w${id}`, type: 'agentMessage', phase: 'commentary', text: `NATIVE_WORK_NOTE ${id}` } })
-          if (terminal !== 'completed') {
-            await n('turn/completed', { threadId: params.threadId, turn: { id, status: terminal, items: [] } })
-            return
-          }
-          await n('item/started', { ...timing, item: { id: `a${id}`, type: 'agentMessage', phase: 'final_answer', text: '' } })
-          await n('item/agentMessage/delta', { ...timing, itemId: `a${id}`, delta: text })
-          await n('item/completed', { ...timing, item: { id: `a${id}`, type: 'agentMessage', phase: 'final_answer', text } })
-          await n('turn/completed', { threadId: params.threadId, turn: { id, status: 'completed', items: [] } })
-        }, 5)
+        w._pendingTurn = new Promise(resolve => {
+          setImmediate(async () => {
+            try {
+              await w.hooks.beforeMockFinal?.()
+              const n = (m, p) => chat.handleNotification({ method: m, params: p })
+              await n('item/started', { ...timing, item: { id: `w${id}`, type: 'agentMessage', phase: 'commentary', text: '' } })
+              await n('item/completed', { ...timing, item: { id: `w${id}`, type: 'agentMessage', phase: 'commentary', text: `NATIVE_WORK_NOTE ${id}` } })
+              if (terminal !== 'completed') {
+                await n('turn/completed', { threadId: params.threadId, turn: { id, status: terminal, items: [] } })
+                return
+              }
+              await n('item/started', { ...timing, item: { id: `a${id}`, type: 'agentMessage', phase: 'final_answer', text: '' } })
+              await n('item/agentMessage/delta', { ...timing, itemId: `a${id}`, delta: text })
+              await n('item/completed', { ...timing, item: { id: `a${id}`, type: 'agentMessage', phase: 'final_answer', text } })
+              await n('turn/completed', { threadId: params.threadId, turn: { id, status: 'completed', items: [] } })
+            } finally { resolve() }
+          })
+        })
         return { turn: { id, status: 'inProgress', items: [] } }
       },
       respond: () => {}, emit: e => w.events.push(e), emitLegacy: e => w.legacy.push(e), verifyFile: async () => null,
@@ -119,14 +123,17 @@ async function newWorld(t, { count, out } = {}) {
   w.ask = async (message, handle, { thread = DM, direct = true, profile = true, body = {} } = {}) => {
     const count = () => { try { return w.store.listMessages(thread).messages.filter(m => m.role === 'assistant').length } catch { return 0 } }
     const before = w.turns.length, rows = count()
+    w._pendingTurn = null
     let r; try { r = await w.chat.send({ message, clientThreadId: thread, requestId: `r-${++w.requestN}`,
       ...(w.conv[thread] ? { conversationId: w.conv[thread] } : {}), ...(profile ? { profileId: AGENT } : {}), ...(direct ? { replyDestination: 'direct' } : {}),
       ...(handle ? { selectedSources: [{ id: handle, label: 'UNTRUSTED_LABEL', kind: 'memory-evidence' }] } : {}), ...body }) } catch (e) { w.errors.push(e.code || e.message); return { packet: '', fields: null, params: {}, none: true, error: e.code || e.message } }
     w.conv[thread] ||= r.conversationId
     const complete = () => w.hooks.nativeTerminal
       ? w.store.getLatestRun(thread)?.status === w.hooks.nativeTerminal : count() > rows
-    for (let i = 0; i < 400 && !(w.turns.length > before && complete()); i++) await new Promise(r => setTimeout(r, 10))
-    await new Promise(r => setTimeout(r, 30))
+    if (w._pendingTurn) await w._pendingTurn
+    for (let i = 0; i < 400 && !(w.turns.length > before && complete()); i++) await new Promise(r => setImmediate(r))
+    await new Promise(r => setImmediate(r))
+    await new Promise(r => setImmediate(r))
     return w.turns.length > before ? w.turns.at(-1) : { packet: '', fields: null, params: {}, none: true }
   }
   w.rows = (thread = DM) => { try { return w.store.listMessages(thread).messages.map(m => [m.role, m.text]) } catch { return [] /* thread never created (send refused) */ } }
@@ -295,7 +302,8 @@ test('the actual Board send planner and lead dispatch do not resolve a DM source
   const delivery = await w.chat.sendBoard(plan.body); assert.deepEqual(delivery.recipients.map(r => r.status), ['started'])
   assert.equal(w.turns.length, 1); noPinned(w.turns[0]); assert.deepEqual(seen, [])
   assert.match(w.turns[0].params.additionalContext.egdesk_channel.value, /shared Board/)
-  for (let i = 0; i < 300 && !w.rows(room.id).some(([role]) => role === 'assistant'); i++) await new Promise(r => setTimeout(r, 5))
+  if (w._pendingTurn) await w._pendingTurn
+  for (let i = 0; i < 300 && !w.rows(room.id).some(([role]) => role === 'assistant'); i++) await new Promise(r => setImmediate(r))
   assert.equal(w.rows(room.id).length, 2); assertPublicClean(w, room.id)
 })
 

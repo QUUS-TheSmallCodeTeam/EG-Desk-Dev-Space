@@ -12,6 +12,7 @@ import { runFakeAppServer } from './real-engine/fake-app-server.mjs'
 import { DECISION_KEY_ENV, runConversation } from '../helper/egdesk-real-engine-check.mjs'
 import { independentEstimate } from '../helper/egdesk-decision-real-runner.mjs'
 import { createPrivateQaTempDirectory } from './egdesk-qa-platform.mjs'
+import { useVirtualClock } from './egdesk-test-scaled-clock.support.mjs'
 import { scriptedDecisions } from './egdesk-all-on.support.mjs'
 import { SAYS } from './egdesk-all-on-live-measure.mjs'
 
@@ -43,7 +44,8 @@ const sleepMs = command => { const m = /sleep (\d+)/.exec(command); return m ? N
  * journeyWorld(t, fakeScript, { decisions = true, commandMs: (seconds) => ms }) → { options, deps, wire(), decisions, commands }
  * commandMs maps the "sleep N" of a scripted command to how long the fake command takes (real time); the fake command ends early when it is killed (an interrupt).
  */
-export function journeyWorld(t, fakeScript, { decisions = true, commandMs = seconds => (seconds >= 40 ? 8000 : 3500), steerContract = true, persisted = false, judge = null } = {}) {
+export function journeyWorld(t, fakeScript, { decisions = true, commandMs = seconds => (seconds >= 40 ? 8000 : 3500), steerContract = true, persisted = false, judge = null, virtualClock = true } = {}) {
+  if (virtualClock) useVirtualClock(t)
   const base = fs.realpathSync(createPrivateQaTempDirectory('egdesk-journey-'))
   t.after(() => fs.rmSync(base, { recursive: true, force: true }))
   const out = path.join(base, 'out'), stderrLines = [], spawns = [], commands = [], decisionRows = []
