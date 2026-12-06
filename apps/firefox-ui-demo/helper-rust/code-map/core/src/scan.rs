@@ -306,7 +306,7 @@ pub fn lang_of(path: &str) -> Option<&'static str> {
     })
 }
 
-fn parsed_lang(lang: &str) -> bool {
+pub(crate) fn parsed_lang(lang: &str) -> bool {
     matches!(lang, "js" | "ts" | "python" | "go" | "rust" | "shell")
 }
 
