@@ -50,7 +50,11 @@ async function fixture(css, trace, on) {
       if (a instanceof CSSTransition && a.transitionProperty === 'box-shadow') transitions.add(a);
     }
   }
-  await new Promise(resolve => setTimeout(resolve, 250));
+  // Sample the settled shadow, not the last refresh tick before a wall-clock timer.
+  // getAnimations() flushes the final style change; only this card's shadow is read below.
+  await Promise.all(card.getAnimations()
+    .filter(a => a instanceof CSSTransition && a.transitionProperty === 'box-shadow')
+    .map(a => a.finished));
   const shadow = getComputedStyle(card).boxShadow;
   const rules = [];
   function collect(list) {
